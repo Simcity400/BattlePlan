@@ -211,9 +211,11 @@ fn each_state_carries_the_words_the_interface_shows_today() {
         }),
     }
     .text(&pinned);
-    assert_eq!(outside.title.as_deref(), Some("Data missing"));
-    assert_eq!(outside.detail, None, "nothing about time outside the recording");
+    assert_eq!(outside.title.as_deref(), Some(OUTSIDE_MESSAGE));
+    assert_eq!(outside.detail.as_deref(), Some("The recording covers 1 Jan 1936 · 01:00 to 2 Jan 1936 · 01:00."));
     assert_eq!(outside.actions, [Action::ChangeTime]);
+    let unbounded = Body::OutsideRecording { covers: None }.text(&plain);
+    assert_eq!((unbounded.title.as_deref(), unbounded.detail, unbounded.actions), (Some(OUTSIDE_MESSAGE), None, Vec::new()));
 
     let gap = Body::NotRecorded {
         reason: Some("gap 12".into()),
