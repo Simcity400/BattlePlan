@@ -674,6 +674,7 @@ struct HandedOver {
     inner: Box<dyn Fold>,
     at: Option<i32>,
     ledger: BTreeMap<u128, Vec<u8>>,
+    hour: i32,
 }
 
 impl Fold for HandedOver {
@@ -684,7 +685,16 @@ impl Fold for HandedOver {
             self.inner = (ACTIVE_DATASET.open)(&self.instance, &self.facts);
             self.inner.import(&records).unwrap_or_else(|why| panic!("hour {}: {why}", at.hour));
         }
+        self.hour = at.hour;
         self.inner.hour(at);
+    }
+
+    fn gap(&mut self, why: &str) {
+        self.inner.gap(why);
+    }
+
+    fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        let taken = self.inner.take(out);
         let mut exported = BTreeMap::new();
         self.inner.export(&mut |key, bytes| {
             exported.insert(key, bytes.to_vec());
@@ -697,17 +707,10 @@ impl Fold for HandedOver {
                     None => self.ledger.remove(&key),
                 };
             }
-            assert!(self.ledger == exported, "hour {}: the records the fold says changed do not carry its state forward", at.hour);
+            assert!(self.ledger == exported, "hour {}: the records the fold says changed do not carry its state forward", self.hour);
         }
         self.ledger = exported;
-    }
-
-    fn gap(&mut self, why: &str) {
-        self.inner.gap(why);
-    }
-
-    fn take(&mut self, out: &mut Vec<u8>) -> bool {
-        self.inner.take(out)
+        taken
     }
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
@@ -731,7 +734,7 @@ fn handed_over(at: Option<i32>) -> Registration {
         stored: ACTIVE_DATASET.stored,
         seed: ACTIVE_DATASET.seed,
         series: ACTIVE_DATASET.series,
-        open: |instance, facts| Box::new(HandedOver { instance: instance.clone(), facts: facts.clone(), inner: (ACTIVE_DATASET.open)(instance, facts), at: HAND_OVER.with(std::cell::Cell::get), ledger: BTreeMap::new() }),
+        open: |instance, facts| Box::new(HandedOver { instance: instance.clone(), facts: facts.clone(), inner: (ACTIVE_DATASET.open)(instance, facts), at: HAND_OVER.with(std::cell::Cell::get), ledger: BTreeMap::new(), hour: 0 }),
     }));
     Registration::Chain(dataset)
 }
