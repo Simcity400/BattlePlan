@@ -3,7 +3,7 @@ use std::sync::Arc;
 use scene_marks::{Point, Rect};
 use widget_core::list::{ListEvent, ListRules};
 use widget_core::tooltip::{TipRow, TipValue, Tooltip};
-use widget_core::{Ctx, Drawn, Family, Input, Intent, Nav, Out, Previous, Skeleton};
+use widget_core::{Ctx, Drawn, Family, Input, Intent, Nav, Out, Previous};
 
 use crate::facts::{self, STARTED, said};
 use crate::layout::{self, TimelineLayout, TimelineState, TimelineTarget};
@@ -19,8 +19,6 @@ impl Family for Timeline {
     type Layout = TimelineLayout;
     type Target = TimelineTarget;
     type Hover = Option<TimelineTarget>;
-
-    const SKELETON: Skeleton = Skeleton::Rows;
 
     fn layout(model: &TimelineModel, next: Option<&TimelineModel>, state: &TimelineState, body: Rect, cx: &Ctx<'_>) -> TimelineLayout {
         layout::layout(model, next, state, body, cx)

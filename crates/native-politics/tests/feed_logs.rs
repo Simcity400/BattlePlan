@@ -437,7 +437,7 @@ fn decisions_and_event_choices_views_list_occurrences_with_countries_children_ga
     let page = decisions.page(4, all());
     let model = table(&DECISIONS_VIEW, decisions_table, &page, labels(&campaign, 3), None);
     assert_eq!(model.spec().gaps.len(), 1, "the unread hour is placed");
-    assert!(model.spec().end_note.as_deref().is_some_and(|n| n.starts_with("At least 4 decisions")));
+    assert!(model.spec().end_note.as_deref().is_some_and(|n| n == "4 decisions"));
     assert_eq!(views::log::country(&DECISIONS, "country", &DECISIONS_VIEW.options([("country".to_owned(), OptionValue::Country(Some("MNN#1".into())))]).unwrap(), "country"), Some(Filter::one(decision::COUNTRY as u8, 1)));
 
     let mut choices = bake::testing::log(&campaign, Registration::Stream(&CHOICES_DATASET), &CHOICES.instance(CHOICES.defaults()));

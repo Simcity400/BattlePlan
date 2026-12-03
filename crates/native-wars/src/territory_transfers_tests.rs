@@ -485,7 +485,7 @@ fn territory_transfers_view_shows_columns_sorting_filters_empty_and_partial_stat
     assert_eq!(partial_model.spec().sort, None, "partial table is unranked in key order");
     let partial_keys: Vec<&str> = (0..partial_model.len()).map(|i| partial_model.rows().key(i).as_str()).collect();
     assert_eq!(partial_keys, ["ZQA#0", "ZQB#1", "ZQC#2", "ZQD#3", "ZQE#1"]);
-    assert!(partial_model.spec().end_note.as_deref().is_some_and(|note| note.starts_with("At least 7 transfers:")));
+    assert!(partial_model.spec().end_note.as_deref().is_some_and(|note| note == "7 transfers"));
 
     let fixed = bake::testing::states(&bake::testing::fixed_campaign(), registration(), &defaults());
     let fixed_first = fixed.values().next().unwrap();

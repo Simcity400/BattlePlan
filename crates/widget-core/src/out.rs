@@ -53,6 +53,7 @@ pub struct Pulse {
     pub low: f32,
     pub high: f32,
     pub period: f32,
+    pub phase: f32,
     pub only_playing: bool,
 }
 

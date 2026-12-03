@@ -3,7 +3,7 @@ use std::sync::Arc;
 use scene_marks::Rect;
 use widget_core::list::{ListEvent, ListRules};
 use widget_core::tooltip::{TipRow, TipValue, Tooltip};
-use widget_core::{Ctx, Drawn, Family, Input, Intent, Look, Out, Previous, Skeleton};
+use widget_core::{Ctx, Drawn, Family, Input, Intent, Out, Previous};
 
 use crate::facts::{Cols, Index, compose_edge, compose_node, ends_named, format_of, others_label, tip, title};
 use crate::layout::{self, FlowLayout, FlowState, FlowTarget, end_name};
@@ -21,8 +21,6 @@ impl Family for Flow {
     type Layout = FlowLayout;
     type Target = FlowTarget;
     type Hover = Option<FlowTarget>;
-
-    const SKELETON: Skeleton = Skeleton::Rows;
 
     fn retime(_: &FlowModel, _: &FlowLayout, hour: i32) -> Option<crate::model::FlowDelta> {
         Some(crate::model::FlowDelta { hour: Some(hour), ..crate::model::FlowDelta::default() })
@@ -136,9 +134,6 @@ pub fn tooltip(model: &FlowModel, l: &FlowLayout, target: &FlowTarget) -> Option
                 .collect();
             let total = crate::facts::summed(e.members.iter().filter_map(|k| model.nodes.position(k)).map(|i| compose_node(model, &cols, &ix, i).figure().value().clone()).collect::<Vec<_>>().iter());
             let mut rows = vec![tip(&model.nodes.columns()[cols.total].label, &widget_core::fact::printed(&total, &format))];
-            if let Some((_, r)) = plan.unsure.iter().find(|(s, _)| *s == e.side) {
-                rows.push(TipRow::new(layout::MEMBERSHIP, TipValue::NotRecorded(r.as_str().to_owned())));
-            }
             rows.extend(reads.iter().map(|(n, f)| TipRow { indent: true, ..tip(n, f) }));
             (others_label(model, e.members.len()), rows)
         }
@@ -150,12 +145,7 @@ pub fn tooltip(model: &FlowModel, l: &FlowLayout, target: &FlowTarget) -> Option
                     let e = model.edges.position(one)?;
                     let f = compose_edge(model, &cols, e);
                     let (from, to) = ends_named(model, &cols, &f);
-                    let mut rows = f.tip_rows();
-                    for (label, n) in [("From name", &from), ("To name", &to)] {
-                        if n.look.is_missing() || matches!(n.look, Look::Partial | Look::AtLeast) {
-                            rows.push(tip(label, n));
-                        }
-                    }
+                    let rows = f.tip_rows();
                     (title(model, &from.drawn, &to.drawn), rows)
                 }
                 (edges, _) => {

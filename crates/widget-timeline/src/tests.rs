@@ -5,7 +5,7 @@ use scene_marks::{Color, Fades, Patch, Point, Rect, Role, Scene};
 use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
 use widget_core::model::{Cell, Codec, CodecError, DeltaError, Model, Paint, RowKey, Valid};
 use widget_core::testing::{Expected, KeptKit, MonoMeasure, Names, Poke, Refused, Step, expected_facts_hold, kept_matches_full};
-use widget_core::tooltip::TipValue;
+use widget_core::tooltip::{TipRow, TipValue};
 use widget_core::value::{Bound, Reason, Text};
 use widget_core::{Art, ArtAtlas, Body, Clock, Ctx, Family, FrameContent, Intent, Nav, Out, Panel, Picture, Pose, Shown, Target, TextValue};
 
@@ -221,11 +221,11 @@ fn gapped(hour: i32, since: Since, until: Until) -> TimelineModel {
 }
 
 #[test]
-fn a_run_across_a_recording_gap_is_partial_and_the_gap_is_hatched_across_all_lanes() {
+fn a_run_across_a_recording_gap_is_plain_and_the_gap_is_hatched_across_all_lanes() {
     let kit = Kit::new();
     let m = gapped(FIRST + 400 * DAY, Since::Seen, Until::Seen);
     let d = draw(&kit, &m, 640.0, 200.0);
-    assert_eq!(shown_as(&d.layout, "slot", "run a"), Some(Shown::Partial), "a run through a gap is not observed throughout");
+    assert_eq!(shown_as(&d.layout, "slot", "run a"), Some(Shown::Exact), "a run through a gap draws plain; the gap is its own mark");
     assert_eq!(shown_as(&d.layout, "slot", "run b"), Some(Shown::Exact));
     assert_eq!(shown_as(&d.layout, "gaps", &format!("gap {}", FIRST + 150 * DAY)), Some(Shown::Missing));
     let mut pieces: Vec<Rect> = d.layout.gaps.marks.iter().filter_map(|mk| if let Mark::Hatch { rect, .. } = mk { Some(rect.from) } else { None }).collect();
@@ -236,24 +236,25 @@ fn a_run_across_a_recording_gap_is_partial_and_the_gap_is_hatched_across_all_lan
     assert_eq!(pieces.last().map(|r| r.y1), Some(d.layout.geo.axis.y0), "down to the axis below the lanes: {pieces:?}");
     assert!(pieces.windows(2).all(|w| w[0].y1 == w[1].y0 && w[0].x0 == w[1].x0 && w[0].x1 == w[1].x1), "in pieces that meet exactly: {pieces:?}");
     let p = d.layout.placed(&RowKey::from("slot")).unwrap();
-    assert!(p.cache[0].speech.contains("The ideas were not read during these days."), "{}", p.cache[0].speech);
+    assert!(p.cache[0].speech.contains(widget_core::missing::RECORDING_GAP) && !p.cache[0].speech.contains("not read"), "{}", p.cache[0].speech);
     let tip = crate::tooltip(&m, &d.layout, &TimelineTarget::Run(RowKey::from("slot"), run_key("slot", "a"))).unwrap();
-    assert!(tip.rows.iter().any(|r| matches!(&r.value, TipValue::NotRecorded(why) if why.contains("not read"))), "{:?}", tip.rows);
+    assert!(tip.rows.iter().any(|r| r.label == widget_core::missing::RECORDING_GAP && matches!(&r.value, TipValue::Text(range) if !range.contains("not read"))), "{:?}", tip.rows);
 }
 
 #[test]
-fn a_start_at_the_recordings_first_hour_is_its_earliest_date_and_an_unseen_end_is_partial_with_its_reason() {
+fn a_start_at_the_recordings_first_hour_is_its_earliest_date_and_an_unseen_end_keeps_its_gap_edge_and_typed_reason() {
     let kit = Kit::new();
     let m = gapped(FIRST + 400 * DAY, Since::HeldBefore, Until::Unseen);
     let f = crate::facts::run(&m, m.runs.row(&run_key("slot", "a")).unwrap()).unwrap();
-    assert_eq!((f.start_shown(), f.end_shown()), (Shown::Exact, Shown::Partial), "the time before the recording is not missing data");
+    assert_eq!((f.start_shown(), f.end_shown()), (Shown::Exact, Shown::Exact), "the time before the recording is not missing data, and an unseen end draws plain");
     assert!(!f.speech("Economy law").contains("recording began"), "{}", f.speech("Economy law"));
-    assert!(f.speech("Economy law").contains(crate::facts::ENDED_UNSEEN));
+    assert!(!f.speech("Economy law").contains(crate::facts::ENDED_UNSEEN), "the reason is never said");
     let d = draw(&kit, &m, 640.0, 200.0);
     let hatches = d.layout.placed(&RowKey::from("slot")).unwrap().runs.iter().filter(|mk| matches!(mk, Mark::Hatch { .. })).count();
-    assert_eq!(hatches, 1, "only the unseen end carries a hatch; the recording's first hour carries none");
+    assert_eq!(hatches, 1, "only the unseen end carries a gap edge; the recording's first hour carries none");
     let tip = crate::tooltip(&m, &d.layout, &TimelineTarget::Run(RowKey::from("slot"), run_key("slot", "a"))).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == crate::facts::STARTED && !matches!(&r.value, TipValue::Partial { .. } | TipValue::NotRecorded(_))), "{:?}", tip.rows);
+    assert!(tip.rows.iter().any(|r| r.label == crate::facts::ENDED && matches!(&r.value, TipValue::Partial { reason, .. } if reason == crate::facts::ENDED_UNSEEN)), "the unseen end keeps its typed reason: {:?}", tip.rows);
 }
 
 #[test]
@@ -265,10 +266,10 @@ fn a_lane_name_that_is_not_recorded_is_drawn_and_said_as_missing() {
     let m = b.build().unwrap().into_model();
     let d = draw(&kit, &m, 640.0, 200.0);
     assert_eq!(shown_as(&d.layout, "x", "name"), Some(Shown::Missing));
-    assert_eq!(shown_as(&d.layout, "y", "name"), Some(Shown::Partial));
+    assert_eq!(shown_as(&d.layout, "y", "name"), Some(Shown::Exact));
     let x = d.layout.placed(&RowKey::from("x")).unwrap();
-    assert!(x.spoken.2.contains("The subject's name was not read."), "{}", x.spoken.2);
-    assert!(x.head.iter().any(|mk| matches!(mk, Mark::Hatch { .. })), "a missing name draws its hatch stub");
+    assert!(x.spoken.2.contains(widget_core::missing::DATA_MISSING) && !x.spoken.2.contains("not read"), "{}", x.spoken.2);
+    assert!(!x.head.iter().any(|mk| matches!(mk, Mark::Hatch { .. })), "a missing name draws a dash, not a hatch");
 }
 
 fn kinds(hour: i32) -> TimelineModel {
@@ -397,7 +398,7 @@ fn reset_reindexes_lane_even_when_run_key_matches() {
 }
 
 #[test]
-fn tiny_run_retains_partial_start() {
+fn a_tiny_run_keeps_the_gap_edge_of_a_start_or_end_in_a_gap() {
     let kit = Kit::new();
     let from = |start: i32, since: Since, until: Until, event: bool| {
         let mut b = TimelineBuilder::new(FIRST + 50 * YEAR, FIRST);
@@ -421,9 +422,9 @@ fn tiny_run_retains_partial_start() {
         assert_eq!(held, visible(&from(FIRST, Since::Seen, Until::Seen, event)).1, "event {event}: a tiny run held when the recording began draws its start plain, with no hatch");
         for (since, until) in [(Since::HeldBefore, Until::Seen), (Since::By, Until::Seen), (Since::Seen, Until::Unseen)] {
             let (shown, marks) = visible(&at(since, until, event));
-            assert_eq!(shown, Some(Shown::Partial), "{since:?} {until:?} event {event}");
-            assert_ne!(marks, exact, "{since:?} {until:?} event {event}: the reading says partial, so the tiny mark must differ from the exact one");
-            assert!(marks.iter().any(|mk| matches!(mk, Mark::Hatch { rect, .. } if rect.from.width() > 0.0 && rect.from.height() > 0.0)), "the uncertainty mark has area");
+            assert_eq!(shown, Some(Shown::Exact), "{since:?} {until:?} event {event}");
+            assert_ne!(marks, exact, "{since:?} {until:?} event {event}: a start or end in a gap keeps its gap edge");
+            assert!(marks.iter().any(|mk| matches!(mk, Mark::Hatch { rect, .. } if rect.from.width() > 0.0 && rect.from.height() > 0.0)), "the gap edge has area");
         }
     }
 }
@@ -483,8 +484,10 @@ fn gap_hours_have_no_run_target() {
     let mut intents = p.press(&cx, at, widget_core::Button::Primary);
     intents.extend(p.release(&cx, at, widget_core::Button::Primary));
     assert!(!intents.iter().any(|i| matches!(i, Intent::Seek { .. })), "a click inside a gap seeks to no run: {intents:?}");
+    assert!(matches!(p.state().list.hover, Some(TimelineTarget::Gap(_, h)) if h == FIRST + 4), "the gap hour is the gap target, not the run: {:?}", p.state().list.hover);
     let tip = p.tooltip().unwrap();
-    assert!(tip.rows.iter().any(|r| r.value == TipValue::NotRecorded(paused.into())), "the gap is the target, with its reason: {:?}", tip.rows);
+    let gap = TipRow::new(widget_core::missing::RECORDING_GAP, TipValue::Text(widget_core::date::format_hour_span(FIRST + 4, FIRST + 5)));
+    assert_eq!(tip.rows, [gap], "the gap says Recording gap with its whole span, never its reason");
     let before = Point::new(f32::midpoint(p.layout().unwrap().x(FIRST + 1), p.layout().unwrap().x(FIRST + 2)), y);
     let _ = p.pointer_move(&cx, before);
     let mut intents = p.press(&cx, before, widget_core::Button::Primary);
@@ -516,7 +519,9 @@ fn clicking_a_recording_gap_between_runs_never_seeks() {
         assert!(!intents.iter().any(|i| matches!(i, Intent::Seek { .. })), "a click on the hatched gap at {at:?} seeks to no run: {intents:?}");
         assert_eq!(p.state().list.hover, Some(TimelineTarget::Gap(RowKey::from("l"), FIRST + 4)), "the gap is under {at:?}");
         let tip = p.tooltip().unwrap();
-        assert!(tip.rows.iter().any(|r| r.value == TipValue::NotRecorded(paused.into())), "the gap says its reason at {at:?}: {:?}", tip.rows);
+        let gap = TipRow::new(widget_core::missing::RECORDING_GAP, TipValue::Text(widget_core::date::format_hour_span(FIRST + 4, FIRST + 5)));
+        assert_eq!(tip.rows, [gap], "the gap says Recording gap with its whole span at {at:?}, never its reason");
+        assert!(tip.rows.iter().all(|r| !matches!(&r.value, TipValue::Text(t) if t.contains(paused))));
     }
     let _ = p.pointer_move(&cx, label);
     assert_eq!(p.state().list.hover, Some(TimelineTarget::Lane(RowKey::from("l"))), "the label column outside the hatch is still the lane");
@@ -881,19 +886,19 @@ impl ArtAtlas for NoSprites {
 }
 
 #[test]
-fn a_flag_that_is_not_shown_is_named_in_drawing_speech_and_tooltip() {
+fn a_flag_that_is_not_shown_is_a_placeholder_and_never_a_sentence() {
     let kit = Kit::new();
     let cx = kit.cx().with_art(&NoSprites);
     let m = wars(FIRST + 400 * DAY);
     let d = draw_with(&kit, &cx, &m, None, &TimelineState::default(), Rect::new(0.0, 0.0, 640.0, 200.0));
     assert_eq!(shown_as(&d.layout, "winter", "art"), Some(Shown::Missing));
-    assert!(d.layout.placed(&RowKey::from("winter")).unwrap().spoken.2.contains("ARV picture not available"));
+    assert!(!d.layout.placed(&RowKey::from("winter")).unwrap().spoken.2.contains("picture not available"));
     let tip = crate::tooltip(&m, &d.layout, &TimelineTarget::Lane(RowKey::from("winter"))).unwrap();
-    assert!(tip.rows.iter().any(|r| r.label == crate::facts::PICTURE), "{:?}", tip.rows);
+    assert!(tip.rows.iter().all(|r| r.label != "Picture"), "{:?}", tip.rows);
 }
 
 #[test]
-fn every_state_the_reading_reports_draws_differently_from_the_exact_one() {
+fn every_missing_state_the_reading_reports_draws_differently_and_a_partial_one_draws_plain() {
     let kit = Kit::new();
     let base = |name: TextValue, since: Since, until: Until, label: TextValue, gap: bool, sub: TextValue| {
         let mut b = TimelineBuilder::new(FIRST + 400 * DAY, FIRST);
@@ -919,22 +924,26 @@ fn every_state_the_reading_reports_draws_differently_from_the_exact_one() {
     let (_, plain) = marks(&exact(), &cx);
     let partly = || TextValue::Partial { text: Text::new("Win").unwrap(), reason: reason("cut"), bound: Bound::Partial };
     let unread = || TextValue::NotRecorded(reason("not read"));
-    let cases: Vec<(&str, TimelineModel, &str, &str, Shown)> = vec![
-        ("held from a later session", base(text("Winter War"), Since::HeldBefore, Until::Seen, text("War"), false, text("Detail")), "l", "run r", Shown::Partial),
-        ("started by", base(text("Winter War"), Since::By, Until::Seen, text("War"), false, text("Detail")), "l", "run r", Shown::Partial),
-        ("unseen end", base(text("Winter War"), Since::Seen, Until::Unseen, text("War"), false, text("Detail")), "l", "run r", Shown::Partial),
-        ("through a gap", base(text("Winter War"), Since::Seen, Until::Seen, text("War"), true, text("Detail")), "l", "run r", Shown::Partial),
-        ("partial name", base(partly(), Since::Seen, Until::Seen, text("War"), false, text("Detail")), "l", "name", Shown::Partial),
-        ("missing name", base(unread(), Since::Seen, Until::Seen, text("War"), false, text("Detail")), "l", "name", Shown::Missing),
-        ("partial detail", base(text("Winter War"), Since::Seen, Until::Seen, text("War"), false, partly()), "l", "sub", Shown::Partial),
-        ("missing detail", base(text("Winter War"), Since::Seen, Until::Seen, text("War"), false, unread()), "l", "sub", Shown::Missing),
-        ("partial label", base(text("Winter War"), Since::Seen, Until::Seen, partly(), false, text("Detail")), "l", "label r", Shown::Partial),
-        ("missing label", base(text("Winter War"), Since::Seen, Until::Seen, unread(), false, text("Detail")), "l", "label r", Shown::Missing),
+    let cases: Vec<(&str, TimelineModel, &str, &str, Shown, bool)> = vec![
+        ("held from a later session", base(text("Winter War"), Since::HeldBefore, Until::Seen, text("War"), false, text("Detail")), "l", "run r", Shown::Exact, true),
+        ("started by", base(text("Winter War"), Since::By, Until::Seen, text("War"), false, text("Detail")), "l", "run r", Shown::Exact, true),
+        ("unseen end", base(text("Winter War"), Since::Seen, Until::Unseen, text("War"), false, text("Detail")), "l", "run r", Shown::Exact, true),
+        ("through a gap", base(text("Winter War"), Since::Seen, Until::Seen, text("War"), true, text("Detail")), "l", "run r", Shown::Exact, true),
+        ("partial name", base(partly(), Since::Seen, Until::Seen, text("War"), false, text("Detail")), "l", "name", Shown::Exact, true),
+        ("missing name", base(unread(), Since::Seen, Until::Seen, text("War"), false, text("Detail")), "l", "name", Shown::Missing, true),
+        ("partial detail", base(text("Winter War"), Since::Seen, Until::Seen, text("War"), false, partly()), "l", "sub", Shown::Exact, true),
+        ("missing detail", base(text("Winter War"), Since::Seen, Until::Seen, text("War"), false, unread()), "l", "sub", Shown::Missing, true),
+        ("partial label", base(text("Winter War"), Since::Seen, Until::Seen, partly(), false, text("Detail")), "l", "label r", Shown::Exact, true),
+        ("missing label", base(text("Winter War"), Since::Seen, Until::Seen, unread(), false, text("Detail")), "l", "label r", Shown::Missing, true),
     ];
-    for (what, m, subject, fact, shown) in cases {
+    for (what, m, subject, fact, shown, differs) in cases {
         let (l, drawn) = marks(&m, &cx);
         assert_eq!(shown_as(&l, subject, fact), Some(shown), "{what}");
-        assert_ne!(drawn, plain, "{what}: the reading says {shown:?}, so the drawing must differ from the exact one");
+        if differs {
+            assert_ne!(drawn, plain, "{what}: the drawing must differ from the exact one");
+        } else {
+            assert_eq!(drawn, plain, "{what}: drawn as the exact one");
+        }
     }
     let opening = |since: Since| {
         let mut b = TimelineBuilder::new(FIRST + 400 * DAY, FIRST);
@@ -1363,7 +1372,7 @@ proptest! {
     }
 
     #[test]
-    fn every_node_says_what_is_drawn_and_names_missing_reasons(g in arb_gen()) {
+    fn every_node_says_what_is_drawn_and_never_a_missing_reason(g in arb_gen()) {
         let kit = Kit::new();
         let m = model_of(&g);
         let d = draw(&kit, &m, 800.0, 4000.0);
@@ -1371,7 +1380,7 @@ proptest! {
         for p in &d.layout.placed {
             let lane = crate::facts::lane(&m.lanes, p.index);
             if let Some(r) = crate::facts::said(lane.name, "Name").reason {
-                prop_assert!(p.spoken.2.contains(r.as_str()), "{}", p.spoken.2);
+                prop_assert!(!p.spoken.2.contains(r.as_str()), "a reason is never spoken: {}", p.spoken.2);
             }
             if lane.kind != crate::Kind::Heading {
                 prop_assert!(nodes.iter().any(|n| n.role == Role::ListItem && n.name == p.spoken.0));
@@ -1429,7 +1438,7 @@ proptest! {
                 prop_assert!(!matches!(got, Some(Target::Body(TimelineTarget::Run(..)))), "{:?} inside the gap {:?}", got, gap);
                 if let Some(Target::Body(t @ TimelineTarget::Gap(..))) = got {
                     let tip = crate::tooltip(&m, l, &t).unwrap();
-                    prop_assert!(tip.rows.iter().any(|r| r.value == TipValue::NotRecorded(gap.reason.as_str().to_owned())), "{:?}", tip.rows);
+                    prop_assert!(tip.rows.iter().any(|r| r.label == widget_core::missing::RECORDING_GAP && matches!(r.value, TipValue::Text(_))), "{:?}", tip.rows);
                 }
             }
         }
@@ -1480,14 +1489,14 @@ fn independent_facts_hold_on_the_kept_and_the_rebuilt_panel() {
         if x1 == (h + 1 - l.origin) as f32 { Ok(()) } else { Err(format!("ends at {x1}")) }
     };
     let gap_partial = |p: &Panel<Timeline>| match p.drawn().into_iter().find(|d| &*d.subject == "slot" && d.fact == "run a").map(|d| d.shown) {
-        Some(Shown::Partial) => Ok(()),
+        Some(Shown::Exact) => Ok(()),
         other => Err(format!("{other:?}")),
     };
     let seeks = |p: &Panel<Timeline>| if p.state().flipped.is_empty() { Ok(()) } else { Err("a click changed state".to_owned()) };
     let facts = [
         Expected { name: "pinning Summer War still names it after the lanes swap", steps: vec![step(wars(h), None, Vec::new()), step(wars(h), None, vec![Poke::Click(label), Poke::Key(Nav::Pin)]), step(reordered(), None, Vec::new())], holds: &pinned_summer },
         Expected { name: "an ongoing run ends at the displayed hour even when the next reading is far later", steps: vec![step(wars(h), Some(wars(h + YEAR)), Vec::new())], holds: &ends_at_hour },
-        Expected { name: "a run through a recording gap is partial", steps: vec![step(gapped(h, Since::Seen, Until::Seen), None, Vec::new())], holds: &gap_partial },
+        Expected { name: "a run through a recording gap draws plain", steps: vec![step(gapped(h, Since::Seen, Until::Seen), None, Vec::new())], holds: &gap_partial },
         Expected { name: "a click on a run acts by intent, not state", steps: vec![step(wars(h), None, Vec::new()), step(wars(h), None, vec![Poke::Click(summer)])], holds: &seeks },
     ];
     assert_eq!(expected_facts_hold(&check, &facts), Ok(()));

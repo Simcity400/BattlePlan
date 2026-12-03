@@ -234,7 +234,7 @@ fn the_construction_log_view_lists_projects_newest_first_with_their_owner_gaps_a
     let text = widget_table::exact_text(&model, works, model.column("country").unwrap());
     assert!(text.contains("Korr Republic"), "the owner named through world.countries: {text}");
     assert_eq!(model.spec().gaps.len(), 1);
-    assert!(model.spec().end_note.as_deref().is_some_and(|n| n.starts_with("At least 3 construction projects")), "{:?}", model.spec().end_note);
+    assert!(model.spec().end_note.as_deref().is_some_and(|n| n == "3 construction projects"), "{:?}", model.spec().end_note);
 
     let chosen = CONSTRUCTION_LOG.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("MNN#1"))))]).unwrap();
     assert_eq!(views::log::country(&LOG, "country", &chosen, "country"), Some(Filter::one(log::COUNTRY as u8, 1)), "the country option is the store's filter");

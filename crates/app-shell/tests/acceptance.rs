@@ -277,8 +277,9 @@ fn a_widget_whose_family_is_not_built_shows_the_named_body() {
     pages_file(&run, &document);
     let end = run.play(script([opened(&recording)]), &[]);
     let unbuilt = end["dashboard"]["widgets"].as_array().unwrap().iter().find(|widget| widget["placement"] == 999).cloned().expect("the unbuilt placement is drawn");
-    assert_eq!(unbuilt["body"], "not-applicable");
+    assert_eq!(unbuilt["body"], "unavailable", "a family not built is a state the user acts on, never an empty or missing one");
     assert_eq!(unbuilt["reason"], app_shell::dashboard::NOT_BUILT);
+    assert!(unbuilt["semantics"].as_array().unwrap().iter().any(|node| node["name"] == app_shell::dashboard::NOT_BUILT), "and it says so in plain words: {unbuilt:#}");
 }
 
 #[test]
@@ -981,8 +982,8 @@ fn a_view_switched_to_an_instance_no_bake_planned_is_baked_and_fills() {
     let run = Run::new("placed-instance");
     let recording = run.recording("campaign");
     fixture::install(&run);
-    let race = fixture::VIEWS.iter().position(|view| *view == ("army-size", "race", "Army")).unwrap();
-    let placement = u64::try_from(race).unwrap() + 1;
+    let lines = fixture::VIEWS.iter().position(|view| *view == ("army-size", "lines", "Army")).unwrap();
+    let placement = u64::try_from(lines).unwrap() + 1;
     let progress_frames = u32::try_from(app_shell::shell::PROGRESS_FRAMES).unwrap();
     let host = app(json!({ "Frames": { "Set": [placement, { "Option": ["countFor", { "Choice": "host" }] }] } }));
     let steps = script([
@@ -1182,10 +1183,15 @@ fn a_first_bake_fills_the_dashboard_unit_by_unit_before_it_ends() {
             .collect()
     };
 
+    let prepared = ["Army size · Lines", "Factories · Lines"];
     let waiting_bodies = widget_bodies(&waiting);
     assert!(
-        waiting_bodies.iter().filter(|(name, _)| name.starts_with("Factories · ") && *name != "Factories · One country").all(|(_, body)| body == "waiting"),
-        "before any unit is written, factory widgets are waiting: {waiting_bodies:?}"
+        prepared.iter().all(|name| waiting_bodies.get(*name).map(String::as_str) == Some("waiting")),
+        "before any unit is written, the views that read a prepared series are waiting: {waiting_bodies:?}"
+    );
+    assert!(
+        waiting_bodies.iter().filter(|(name, _)| !prepared.contains(&name.as_str()) && *name != "Factories · One country").all(|(_, body)| body == "picture"),
+        "the views read from the recording at the hour show before any unit is written: {waiting_bodies:?}"
     );
 
     assert!(
@@ -1195,18 +1201,15 @@ fn a_first_bake_fills_the_dashboard_unit_by_unit_before_it_ends() {
     );
     assert_eq!(mid["rebakes"]["bakesEnded"], 0, "the bake child has not ended yet: {:#}", mid["rebakes"]);
     let mid_bodies = widget_bodies(&mid);
-    let factories_pictured: Vec<&String> = mid_bodies
-        .iter()
-        .filter(|(name, body)| name.starts_with("Factories · ") && *body == "picture")
-        .map(|(name, _)| name)
-        .collect();
-    assert!(
-        !factories_pictured.is_empty(),
-        "factory widgets became pictures while the first bake child was still running: {mid_bodies:?}"
+    assert_eq!(
+        mid_bodies.get("Factories · Lines").map(String::as_str),
+        Some("picture"),
+        "the prepared factories view became a picture while the first bake child was still running: {mid_bodies:?}"
     );
-    assert!(
-        mid_bodies.iter().filter(|(name, _)| !name.starts_with("Factories · ")).any(|(_, body)| body == "waiting"),
-        "unbaked units are still waiting while the first bake child runs: {mid_bodies:?}"
+    assert_eq!(
+        mid_bodies.get("Army size · Lines").map(String::as_str),
+        Some("waiting"),
+        "the prepared view whose units are not written yet is still waiting while the first bake child runs: {mid_bodies:?}"
     );
 
     assert!(end["rebakes"]["bakesEnded"].as_u64().unwrap() >= 1, "the bake child ended: {:#}", end["rebakes"]);
@@ -1600,8 +1603,9 @@ fn assigned_widget_reads_its_own_campaign() {
     let steps = script([opened(&recording), vec![frames(2), json!("settle"), frames(2), app(json!({ "Frames": { "Open": [id, "Settings"] } })), frames(3)]]);
     let end = run.play(steps, &[]);
     let shown = widget(&end, id);
-    assert_eq!(shown["body"], "not-applicable", "a widget assigned to another campaign never shows the shown campaign's figures: {shown:#}");
+    assert_eq!(shown["body"], "unavailable", "a widget assigned to another campaign never shows the shown campaign's figures: {shown:#}");
     assert_eq!(shown["reason"], app_shell::dashboard::ASSIGNED, "and says why: {shown:#}");
+    assert!(shown["semantics"].as_array().unwrap().iter().any(|node| node["name"] == app_shell::dashboard::ASSIGNED), "in plain words on the tile: {shown:#}");
     assert_eq!(shown["requests"], Value::Null, "it asks nothing of the shown campaign");
     assert!(find(&end, app_shell::arrange::READS).is_none(), "the control that saves a choice the app cannot honour is not offered");
 }
@@ -3135,6 +3139,8 @@ const SITES: &[(&str, &str, &str, &[&str])] = &[
     ("chrome.rs", "setup_note", CHROME, &[]),
     ("chrome.rs", "search_row", CHROME, &[]),
     ("chrome.rs", "campaigns", CHROME, &[]),
+    ("chrome.rs", "recording_details", CHROME, &["button_ink"]),
+    ("chrome.rs", "recording_details", CHROME_MENU, &["row_ink", "quiet_ink"]),
     ("chrome.rs", "library", CHROME, &[]),
     ("chrome.rs", "breadcrumb", CHROME, &[]),
     ("chrome.rs", "history", CHROME, &["button_ink", "quiet_ink"]),
@@ -4044,59 +4050,20 @@ fn idle_time_before_close_does_not_expire_a_new_save_deadline() {
     assert_eq!(written["document"]["appearance"]["scheme"], "Light", "the change reached the disk");
 }
 
-fn write_twenty_country_army_table(run: &Run, recording: &str) {
-    use std::sync::Arc;
-    use widget_core::{Cell, Column, Fixed, Paint, Reason, RowKey, Table, TextValue, Value as WValue};
-    let cache = timeline::Cache::new(&run.data().join(platform::Layout::CURRENT.app_folder()), u64::MAX).unwrap();
-    let opened = bake_app::open(Path::new(recording), None, None).unwrap();
-    let span = opened.span;
-    dataset::write_manifest(&cache, &dataset::Manifest { recording: opened.recording.clone(), span }).unwrap();
-    let names = [
+fn twenty_armies(run: &Run) -> String {
+    use dashboard_base::test_fixtures::Army;
+    const NAMES: [&str; 20] = [
         "Aldenmark", "Bramwell", "Corvinal", "Dornakia", "Elsworth",
         "Falcoria", "Grimhold", "Halcyona", "Ivernian", "Jorviken",
         "Kestrela", "Loriend", "Mordaina", "Norheima", "Oakhaven",
         "Prydaina", "Quellona", "Rivenora", "Solvanga", "Tarnhelm",
     ];
-    let mut army = Table::new(vec![
-        Column::new("name", "name"),
-        Column::new("paint", "paint"),
-        Column::new("art", "art"),
-        Column::new("tag", "tag"),
-        Column::new("battalions", "Battalions"),
-    ]);
-    let mut countries = Table::new(vec![
-        Column::new("name", "name"),
-        Column::new("paint", "paint"),
-        Column::new("art", "art"),
-        Column::new("tag", "tag"),
-    ]);
-    for (i, name) in names.iter().enumerate() {
-        let tag = format!("Z{:02}", i + 1);
-        let key = format!("{tag}#{}", i + 1);
-        let label = TextValue::from_option(Some(*name), Reason::new("no name").unwrap());
-        let tag_cell = TextValue::from_option(Some(tag.as_str()), Reason::new("no tag").unwrap());
-        let paint = Paint::Series((i % 8) as u8);
-        let count = i64::try_from((names.len() - i) * 10).unwrap();
-        army.push(RowKey::from(key.as_str()), vec![Cell::Text(label.clone()), Cell::Paint(paint), Cell::Empty, Cell::Text(tag_cell.clone()), Cell::Value(WValue::known(Fixed::from(count)))]).unwrap();
-        countries.push(RowKey::from(key.as_str()), vec![Cell::Text(label), Cell::Paint(paint), Cell::Empty, Cell::Text(tag_cell)]).unwrap();
-    }
-    let write_all = |instance: dataset::Instance, state: Arc<dataset::State>| {
-        for chunk in dataset::chunks(span) {
-            let key = dataset::cache_key(&opened.recording, &instance, chunk);
-            let mut writer = cache.writer(&key, chunk, || dataset::StateCodec, || Arc::clone(&state)).unwrap();
-            while let Some(hour) = writer.next_hour() {
-                writer.append_hour(hour, Some(&state)).unwrap();
-            }
-            while let Some(day) = writer.next_day() {
-                writer.append_day(day, Some(&state)).unwrap();
-            }
-            writer.close().unwrap();
-        }
-    };
-    write_all(dataset::catalogue::ARMY.instance(dataset::catalogue::ARMY.defaults()), Arc::new(dataset::State::new(army)));
-    write_all(dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults()), Arc::new(dataset::State::new(countries)));
+    const TAGS: [&str; 20] = ["Q01", "Q02", "Q03", "Q04", "Q05", "Q06", "Q07", "Q08", "Q09", "Q10", "Q11", "Q12", "Q13", "Q14", "Q15", "Q16", "Q17", "Q18", "Q19", "Q20"];
+    let armies: Vec<Army> = NAMES.iter().zip(TAGS).zip((1..=20u32).rev()).map(|((name, tag), divisions)| Army { tag, name, divisions }).collect();
+    let path = run.dir.join("twenty-armies.battleplan");
+    dashboard_base::test_fixtures::bakeable_army_recording(&path, dashboard_core::test_fixtures::CAMPAIGN, 48, &armies);
+    path.to_string_lossy().into_owned()
 }
-
 fn custom_page(placements: Vec<app_state::layout::Placement>) -> app_state::layout::PagesDocument {
     use app_state::layout::{Catalogue, PageId};
     let mut document = Catalogue::default().document();
@@ -4332,7 +4299,7 @@ fn failure_details_open_readable_and_copyable_from_a_failed_widget() {
     use app_state::layout::Cell;
     let run = Run::new("failure-details");
     let recording = run.recording("campaign");
-    pages_file(&run, &custom_page(vec![place_view("factories", "race", 1, Cell { x: 0, y: 0, w: 6, h: 10 })]));
+    pages_file(&run, &custom_page(vec![place_view("factories", "lines", 1, Cell { x: 0, y: 0, w: 6, h: 10 })]));
     let missing_baker = run.path("no-such-baker");
 
     let probe = run.play(script([opened(&recording), vec![frames(2), json!("settle"), frames(2), json!("settle"), frames(2)]]), &["--baker", &missing_baker]);
@@ -4368,8 +4335,7 @@ fn failure_details_open_readable_and_copyable_from_a_failed_widget() {
 fn tables_scroll_down_with_the_wheel_take_typeahead_letters_and_copy_on_ctrl_c() {
     use app_state::layout::{Cell, OptionValue};
     let run = Run::new("table-wheel-keys");
-    let recording = run.recording("campaign");
-    write_twenty_country_army_table(&run, &recording);
+    let recording = twenty_armies(&run);
     let mut table = place_view("army-size", "table", 1, Cell { x: 0, y: 0, w: 6, h: 7 });
     table.options.insert("top".into(), OptionValue::Count(Some(20)));
     pages_file(&run, &custom_page(vec![table]));
@@ -4395,6 +4361,7 @@ fn tables_scroll_down_with_the_wheel_take_typeahead_letters_and_copy_on_ctrl_c()
     assert_eq!(first_in_view(&probe).as_deref(), Some("Aldenmark"), "starts at Aldenmark: {top_rows:?}");
     let r: Vec<f64> = widget(&probe, 1)["shown"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
     let (wx, wy) = ((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0);
+    let name_x = r[0] + (r[2] - r[0]) * 0.15;
 
     let steps = script([
         opened(&recording),
@@ -4404,7 +4371,7 @@ fn tables_scroll_down_with_the_wheel_take_typeahead_letters_and_copy_on_ctrl_c()
             json!({ "snapshot": run.path("scrolled.json") }),
             json!({ "wheel": { "x": wx, "y": wy, "dy": -2.0, "unit": "line" } }), frames(2),
             json!({ "snapshot": run.path("scrolled_lines.json") }),
-            json!({ "click": { "x": wx, "y": wy } }), frames(1),
+            json!({ "click": { "x": name_x, "y": wy } }), frames(1),
             json!({ "key": { "name": "Home" } }), frames(1),
             json!({ "key": { "name": "J" } }), frames(2),
             json!({ "snapshot": run.path("keyed.json") }),
@@ -4633,8 +4600,14 @@ fn a_faction_chosen_from_the_recording_draws_its_goals_is_named_when_gone_by_the
     drop(store);
     pages_file(&run, &custom_page(vec![place_view("faction-goals", "default", 1, Cell { x: 0, y: 0, w: 8, h: 10 })]));
     let at = |hour: i32| vec![app(json!({ "Playback": { "Seek": hour } })), frames(2), json!("settle"), frames(2), json!("settle"), frames(2)];
-    let names = |snapshot: &Value| -> Vec<String> { widget(snapshot, 1)["semantics"].as_array().unwrap().iter().filter_map(|node| node["name"].as_str().map(str::to_owned)).collect() };
-    let shows = |snapshot: &Value, goal: &str| names(snapshot).iter().any(|name| name.contains(goal));
+    let rows = |snapshot: &Value| -> Vec<(String, String, String)> {
+        widget(snapshot, 1)["semantics"].as_array().unwrap().iter().map(|node| (node["role"].as_str().unwrap_or_default().to_owned(), node["name"].as_str().unwrap_or_default().to_owned(), node["value"].as_str().unwrap_or_default().to_owned())).collect()
+    };
+    let (roads, ports) = ("40%", "65%");
+    let shows = |snapshot: &Value, progress: &str| {
+        let nodes = rows(snapshot);
+        nodes.iter().any(|(role, name, _)| role == "Row" && name == app_shell::missing::DATA_MISSING) && nodes.iter().any(|(role, name, value)| role == "Cell" && name == "Progress" && value == progress)
+    };
     let spoken = |snapshot: &Value, text: &str| labels(snapshot).iter().any(|label| label.contains(text));
 
     let steps = script([
@@ -4653,7 +4626,7 @@ fn a_faction_chosen_from_the_recording_draws_its_goals_is_named_when_gone_by_the
     assert_eq!(widget(&unchosen, 1)["body"], "choose", "with no header country and no faction the tile asks for a country: {:#}", widget(&unchosen, 1));
     let following = run.snapshot("following.json");
     assert_eq!(widget(&following, 1)["body"], "picture", "unset, the faction follows the header country's: {:#}", widget(&following, 1));
-    assert!(shows(&following, "zz_goal_roads") && !shows(&following, "zz_goal_ports"), "Zedland's faction's goal and only it: {:?}", names(&following));
+    assert!(shows(&following, roads) && !shows(&following, ports), "Zedland's faction's goal and only it, its unnamed goal said as missing data: {:?}", rows(&following));
 
     let opened_snap = run.snapshot("opened.json");
     assert_eq!(opened_snap["popover"].as_u64(), Some(1), "the tile's Choose country opens its chooser: {:#}", opened_snap["intents"]);
@@ -4667,16 +4640,16 @@ fn a_faction_chosen_from_the_recording_draws_its_goals_is_named_when_gone_by_the
     let chosen = run.snapshot("chosen.json");
     assert!(chosen["popover"].is_null(), "choosing one faction closes the chooser");
     assert_eq!(widget(&chosen, 1)["body"], "picture", "the chosen faction draws without a country: {:#}", widget(&chosen, 1));
-    assert!(shows(&chosen, "zz_goal_ports") && !shows(&chosen, "zz_goal_roads"), "the chosen faction's goals, not the header's faction's: {:?}", names(&chosen));
+    assert!(shows(&chosen, ports) && !shows(&chosen, roads), "the chosen faction's goals, not the header's faction's: {:?}", rows(&chosen));
     assert_eq!(written_pages(&run)["pages"][0]["layouts"][0]["placements"][0]["options"]["faction"], json!({ "Row": "faction#2" }), "the saved choice is the faction's key");
 
     assert_eq!(widget(&gone, 1)["body"], "not-recorded", "a faction dissolved by the hour is a named state: {:#}", widget(&gone, 1));
     assert_eq!(widget(&gone, 1)["reason"], "Faction faction#2 is not in this recording at this hour, so this view draws nothing", "naming its key, and never another faction");
-    assert!(!shows(&gone, "zz_goal_roads"), "no other faction's goals stand in");
+    assert!(!shows(&gone, roads), "no other faction's goals stand in");
 
     let restarted = run.play(script([opened(&recording), at(10), vec![json!({ "a11y-click": "Configure Faction goals" }), frames(2)]]), &[]);
     assert_eq!(widget(&restarted, 1)["body"], "picture", "after a restart the choice is kept: {:#}", widget(&restarted, 1));
-    assert!(shows(&restarted, "zz_goal_ports"), "and draws the chosen faction's goals: {:?}", names(&restarted));
+    assert!(shows(&restarted, ports), "and draws the chosen faction's goals: {:?}", rows(&restarted));
     assert!(spoken(&restarted, "Bexmark Compact") && find(&restarted, "Change faction…").is_some(), "the tile's option editor lists the faction like any other option: {:?}", labels(&restarted));
 }
 
@@ -4925,4 +4898,307 @@ fn battleplan() -> String {
     let test = std::env::current_exe().expect("the test knows its own path");
     let profile = test.parent().and_then(std::path::Path::parent).expect("a test runs from target/<profile>/deps");
     profile.join(format!("battleplan{}", std::env::consts::EXE_SUFFIX)).to_string_lossy().into_owned()
+}
+
+struct CommandLine(PathBuf);
+
+impl CommandLine {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("battleplan-command-line-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("elsewhere")).unwrap();
+        Self(dir)
+    }
+
+    fn command(&self) -> Command {
+        let mut command = Command::new(battleplan());
+        let elsewhere = self.0.join("elsewhere");
+        for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
+            command.env(name, &elsewhere);
+        }
+        command.stdin(std::process::Stdio::null());
+        command
+    }
+
+    fn config(&self) -> PathBuf {
+        let data = self.0.join("data");
+        platform::Folders::under(&data, &data).config().unwrap()
+    }
+}
+
+impl Drop for CommandLine {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn spoken(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+#[cfg(windows)]
+#[test]
+fn the_program_is_a_gui_subsystem_binary() {
+    let image = std::fs::read(battleplan()).unwrap();
+    let header = u32::from_le_bytes(image[0x3c..0x40].try_into().unwrap()) as usize;
+    assert_eq!(&image[header..header + 4], b"PE\0\0");
+    let subsystem = u16::from_le_bytes(image[header + 24 + 68..header + 24 + 70].try_into().unwrap());
+    assert_eq!(subsystem, 2, "IMAGE_SUBSYSTEM_WINDOWS_GUI: Windows gives the program no console window of its own");
+}
+
+#[test]
+fn help_and_a_bad_argument_reach_a_pipe_with_their_exit_status() {
+    let run = CommandLine::new("pipe");
+    let help = run.command().arg("--help").output().unwrap();
+    assert!(help.status.success(), "{:?}: {}", help.status, spoken(&help.stderr));
+    assert_eq!(spoken(&help.stdout).trim_end(), app_shell::args::USAGE, "the usage goes to stdout, whole");
+    assert!(help.stderr.is_empty(), "{}", spoken(&help.stderr));
+    let bad = run.command().arg("--no-such-flag").output().unwrap();
+    assert_eq!(bad.status.code(), Some(2));
+    assert!(spoken(&bad.stderr).starts_with("battleplan: unknown argument --no-such-flag"), "{}", spoken(&bad.stderr));
+    assert!(bad.stdout.is_empty(), "{}", spoken(&bad.stdout));
+}
+
+#[cfg(windows)]
+const CONSOLE_PARENT: &str = "battleplan-console-parent-stand-in";
+
+#[cfg(windows)]
+const CONSOLE_CASES: [&[&str]; 3] = [&["--help"], &["--no-such-flag"], &["data", "datasets", "--json"]];
+
+#[cfg(windows)]
+fn spawned_with_no_handles(program: &str, args: &[&str]) -> u32 {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{CreateProcessW, GetExitCodeProcess, INFINITE, PROCESS_INFORMATION, STARTUPINFOW, WaitForSingleObject};
+    let mut line: Vec<u16> = format!("\"{program}\" {}", args.join(" ")).encode_utf16().chain([0]).collect();
+    // SAFETY: zeroed STARTUPINFOW and PROCESS_INFORMATION are valid; the command line is a writable NUL-terminated buffer; both returned handles are waited on and closed.
+    unsafe {
+        let startup = STARTUPINFOW { cb: size_of::<STARTUPINFOW>() as u32, ..std::mem::zeroed() };
+        let mut info: PROCESS_INFORMATION = std::mem::zeroed();
+        assert_ne!(CreateProcessW(std::ptr::null(), line.as_mut_ptr(), std::ptr::null(), std::ptr::null(), 0, 0, std::ptr::null(), std::ptr::null(), &raw const startup, &raw mut info), 0, "{}", std::io::Error::last_os_error());
+        WaitForSingleObject(info.hProcess, INFINITE);
+        let mut code = 0;
+        GetExitCodeProcess(info.hProcess, &raw mut code);
+        CloseHandle(info.hThread);
+        CloseHandle(info.hProcess);
+        code
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn console_parent_stand_in() {
+    use std::io::Write;
+    use std::os::windows::io::IntoRawHandle;
+    use windows_sys::Win32::System::Console::{STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle};
+    if !std::env::args().any(|arg| arg == CONSOLE_PARENT) {
+        return;
+    }
+    for (stream, name) in [(STD_INPUT_HANDLE, "CONIN$"), (STD_OUTPUT_HANDLE, "CONOUT$"), (STD_ERROR_HANDLE, "CONOUT$")] {
+        let console = std::fs::OpenOptions::new().read(true).write(true).open(name).unwrap();
+        // SAFETY: the handle is a freshly opened handle to this process's own console, given to its standard handle table for the rest of the stand-in.
+        unsafe { SetStdHandle(stream, console.into_raw_handle()) };
+    }
+    for args in CONSOLE_CASES {
+        for inherited in [true, false] {
+            println!("<<case {inherited} {}>>", args.join(" "));
+            std::io::stdout().flush().unwrap();
+            let code = if inherited { Command::new(battleplan()).args(args).status().unwrap().code().unwrap() as u32 } else { spawned_with_no_handles(&battleplan(), args) };
+            println!("<<exit {code}>>");
+            std::io::stdout().flush().unwrap();
+        }
+    }
+}
+
+#[cfg(windows)]
+fn in_a_pseudo_console(args: &[&str]) -> String {
+    use std::io::Read;
+    use std::os::windows::io::FromRawHandle;
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::Console::{COORD, ClosePseudoConsole, CreatePseudoConsole, HPCON};
+    use windows_sys::Win32::System::Pipes::CreatePipe;
+    use windows_sys::Win32::System::Threading::{CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, INFINITE, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROCESS_INFORMATION, STARTUPINFOEXW, UpdateProcThreadAttribute, WaitForSingleObject};
+    let program = std::env::current_exe().unwrap();
+    let mut line: Vec<u16> = std::iter::once(format!("\"{}\"", program.display())).chain(args.iter().map(|arg| (*arg).to_owned())).collect::<Vec<_>>().join(" ").encode_utf16().chain([0]).collect();
+    // SAFETY: every handle made here is closed here, the attribute list outlives the process creation that reads it, and the output is drained on its own thread until the pseudo console closes.
+    unsafe {
+        let (mut input_read, mut input_write, mut output_read, mut output_write): (HANDLE, HANDLE, HANDLE, HANDLE) = Default::default();
+        assert_ne!(CreatePipe(&raw mut input_read, &raw mut input_write, std::ptr::null(), 0), 0);
+        assert_ne!(CreatePipe(&raw mut output_read, &raw mut output_write, std::ptr::null(), 0), 0);
+        let mut console: HPCON = 0;
+        assert_eq!(CreatePseudoConsole(COORD { X: 1000, Y: 3000 }, input_read, output_write, 0, &raw mut console), 0);
+        CloseHandle(input_read);
+        CloseHandle(output_write);
+        let mut output = std::fs::File::from_raw_handle(output_read);
+        let reading = std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = output.read_to_end(&mut bytes);
+            bytes
+        });
+        let mut size = 0;
+        InitializeProcThreadAttributeList(std::ptr::null_mut(), 1, 0, &raw mut size);
+        let mut list = vec![0_u64; size.div_ceil(8)];
+        let attributes: LPPROC_THREAD_ATTRIBUTE_LIST = list.as_mut_ptr().cast();
+        assert_ne!(InitializeProcThreadAttributeList(attributes, 1, 0, &raw mut size), 0);
+        assert_ne!(UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE as usize, console as *const std::ffi::c_void, size_of::<HPCON>(), std::ptr::null_mut(), std::ptr::null()), 0);
+        let mut startup: STARTUPINFOEXW = std::mem::zeroed();
+        startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+        startup.lpAttributeList = attributes;
+        let mut info: PROCESS_INFORMATION = std::mem::zeroed();
+        assert_ne!(CreateProcessW(std::ptr::null(), line.as_mut_ptr(), std::ptr::null(), std::ptr::null(), 0, EXTENDED_STARTUPINFO_PRESENT, std::ptr::null(), std::ptr::null(), &raw const startup.StartupInfo, &raw mut info), 0, "{}", std::io::Error::last_os_error());
+        WaitForSingleObject(info.hProcess, INFINITE);
+        CloseHandle(info.hThread);
+        CloseHandle(info.hProcess);
+        ClosePseudoConsole(console);
+        DeleteProcThreadAttributeList(attributes);
+        CloseHandle(input_write);
+        spoken(&reading.join().unwrap())
+    }
+}
+
+#[cfg(windows)]
+fn plain(screen: &str) -> String {
+    let mut out = String::new();
+    let mut chars = screen.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\u{1b}' => match chars.next() {
+                Some('[') => {
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    while let Some(c) = chars.next() {
+                        if c == '\u{7}' || c == '\u{1b}' && chars.next_if_eq(&'\\').is_some() {
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            },
+            c if c.is_whitespace() || c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+#[cfg(windows)]
+#[test]
+fn help_a_bad_argument_and_data_reach_the_console_they_were_started_from() {
+    let screen = plain(&in_a_pseudo_console(&["--exact", "console_parent_stand_in", "--nocapture", "--test-threads=1", "--", CONSOLE_PARENT]));
+    let compact = |text: &str| text.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+    for inherited in [true, false] {
+        let case = |args: &[&str]| -> (String, String) {
+            let marker = compact(&format!("<<case {inherited} {}>>", args.join(" ")));
+            let after = screen.split_once(&marker).unwrap_or_else(|| panic!("the stand-in ran {marker}: {screen}")).1;
+            let (body, rest) = after.split_once("<<exit").unwrap_or_else(|| panic!("{marker} ended: {after}"));
+            (body.to_owned(), rest.split_once(">>").unwrap().0.to_owned())
+        };
+        let how = if inherited { "with the console's handles inherited" } else { "with no standard handles, as cmd.exe starts a GUI program" };
+        let (body, code) = case(CONSOLE_CASES[0]);
+        assert_eq!(code, "0", "{how}");
+        assert!(body.contains(&compact(app_shell::args::USAGE.lines().next().unwrap())), "--help reaches the console {how}: {body}");
+        let (body, code) = case(CONSOLE_CASES[1]);
+        assert_eq!(code, "2", "{how}");
+        assert!(body.contains("battleplan:unknownargument--no-such-flag"), "a bad argument reaches the console {how}: {body}");
+        let (body, code) = case(CONSOLE_CASES[2]);
+        assert_eq!(code, "0", "{how}");
+        assert!(body.contains("\"world.factories\""), "data output reaches the console {how}: {body}");
+    }
+}
+
+#[cfg(windows)]
+fn not_unicode(text: &str) -> std::ffi::OsString {
+    use std::os::windows::ffi::OsStringExt;
+    std::ffi::OsString::from_wide(&text.encode_utf16().chain([0xD800]).collect::<Vec<_>>())
+}
+
+#[cfg(unix)]
+fn not_unicode(text: &str) -> std::ffi::OsString {
+    use std::os::unix::ffi::OsStringExt;
+    std::ffi::OsString::from_vec(text.bytes().chain([0xFF]).collect())
+}
+
+#[test]
+fn a_data_argument_that_is_not_unicode_is_refused_by_name() {
+    let run = CommandLine::new("data-unicode");
+    let refused = run.command().arg("data").arg("read").arg(run.0.join(not_unicode("campaign "))).arg("world.factories").output().unwrap();
+    assert_eq!(refused.status.code(), Some(2), "{}", spoken(&refused.stderr));
+    assert!(spoken(&refused.stderr).contains("every argument must be Unicode text"), "{}", spoken(&refused.stderr));
+    assert!(refused.stdout.is_empty());
+}
+
+#[test]
+fn data_output_into_a_closed_pipe_ends_without_a_panic() {
+    let run = CommandLine::new("data-closed");
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let ended = run.command().args(["data", "datasets", "--json"]).stdout(writer).stderr(std::process::Stdio::piped()).output().unwrap();
+    assert!(!spoken(&ended.stderr).contains("panicked"), "{}", spoken(&ended.stderr));
+    assert!(matches!(ended.status.code(), Some(0 | 1)), "a closed reader ends the listing by its own status: {:?} {}", ended.status, spoken(&ended.stderr));
+}
+
+#[test]
+fn the_worker_bakes_a_recording_at_a_long_non_ascii_path_with_spaces() {
+    let run = CommandLine::new("worker-paths");
+    let folder = (0..3).fold(run.0.clone(), |folder, depth| folder.join(format!("{depth} {} 戦役 Ünïcødé", "a folder with spaces ".repeat(4))));
+    std::fs::create_dir_all(&folder).unwrap();
+    let recording = folder.join("the campaign ü.battleplan");
+    let cache = folder.join("cache with spaces ü");
+    assert!(cache.as_os_str().len() > 260, "the paths are longer than MAX_PATH");
+    synthetic(&recording);
+    let baked = run.command().arg(app_shell::bake::WORKER).arg(&recording).arg("--cache").arg(&cache).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped()).output().unwrap();
+    assert!(baked.status.success(), "{:?}: {}", baked.status, spoken(&baked.stderr));
+    assert!(std::fs::read_dir(&cache).unwrap().next().is_some(), "the worker wrote its cache under the long path");
+}
+
+fn primary(config: &Path) -> app_shell::instance::Arrivals {
+    match app_shell::instance::claim(config) {
+        Ok(app_shell::instance::Claimed::Owner(owner)) => owner.serve(),
+        Ok(app_shell::instance::Claimed::Running(_)) => panic!("nothing else holds {}", config.display()),
+        Err(why) => panic!("{why}"),
+    }
+}
+
+#[test]
+fn a_second_battleplan_hands_its_recording_to_the_running_one_and_exits() {
+    use app_shell::instance::Arrival;
+    let run = CommandLine::new("second");
+    let data = run.0.join("data");
+    let arrivals = primary(&run.config());
+    let here = run.0.join("戦役 Ünïcødé with spaces");
+    std::fs::create_dir_all(&here).unwrap();
+    let relative = Path::new("the campaign ü.battleplan");
+    let second = run.command().arg("--data").arg(&data).arg("--recording").arg(relative).current_dir(&here).output().unwrap();
+    assert!(second.status.success(), "the second launch hands over and exits: {:?} {}", second.status, spoken(&second.stderr));
+    assert_eq!(arrivals.take(), [Arrival::Open(here.join(relative))], "the running one receives the path resolved where the second was started");
+
+    let long = (0..3).fold(run.0.clone(), |folder, depth| folder.join(format!("{depth} {} 戦役", "a folder with spaces ".repeat(5)))).join("campaign.battleplan");
+    assert!(long.as_os_str().len() > 260);
+    let positional = run.command().arg("--data").arg(&data).arg(&long).output().unwrap();
+    assert!(positional.status.success(), "{}", spoken(&positional.stderr));
+    assert_eq!(arrivals.take(), [Arrival::Open(long)], "a file manager's positional path arrives unchanged");
+
+    let bare = run.command().arg("--data").arg(&data).output().unwrap();
+    assert!(bare.status.success(), "{}", spoken(&bare.stderr));
+    assert_eq!(arrivals.take(), [Arrival::Activate], "a second launch without a recording raises the first");
+
+    arrivals.refuse_when(|| true);
+    let refused = run.command().arg("--data").arg(&data).arg("--recording").arg(here.join(relative)).output().unwrap();
+    assert_eq!(refused.status.code(), Some(1), "a refused handoff exits non-zero");
+    assert!(spoken(&refused.stderr).contains(app_shell::instance::CLOSING), "the second says why by name: {}", spoken(&refused.stderr));
+    assert!(arrivals.take().is_empty());
+}
+
+#[test]
+fn a_profile_held_without_an_endpoint_refuses_by_name() {
+    let run = CommandLine::new("held");
+    let config = run.config();
+    let _held = app_shell::io::lock_profile(&config).unwrap().expect("the test holds the profile, as a headless run does");
+    let refused = run.command().arg("--data").arg(run.0.join("data")).arg("--recording").arg(run.0.join("campaign.battleplan")).output().unwrap();
+    assert_eq!(refused.status.code(), Some(1), "{}", spoken(&refused.stderr));
+    assert!(spoken(&refused.stderr).contains(app_shell::io::IN_USE), "{}", spoken(&refused.stderr));
 }

@@ -121,7 +121,7 @@ pub fn measure(options: &Options, state: &State, _: &Population, beside: &Beside
 
     let measure_caption = if participation {
         if war.partial_group.is_some() {
-            "Partial · Participation within each side of the recorded group".to_owned()
+            "Participation within each side of the recorded group".to_owned()
         } else {
             format!("{label} · Each country's share of its side's participation")
         }

@@ -4,7 +4,7 @@ use scene_marks::Rect;
 use widget_core::list::{ListEvent, ListRules};
 use widget_core::model::RowKey;
 use widget_core::tooltip::{TipRow, TipValue, Tooltip};
-use widget_core::{Ctx, Drawn, Family, Input, Intent, Nav, Out, Previous, Rows, Shown, Skeleton, TextValue};
+use widget_core::{Ctx, Drawn, Family, Input, Intent, Nav, Out, Previous, Rows, Shown, TextValue};
 
 use crate::matrix::facts;
 use crate::matrix::layout::{self, MatrixLayout, MatrixState, MatrixTarget};
@@ -56,8 +56,6 @@ impl Family for HeatMatrix {
     type Layout = MatrixLayout;
     type Target = MatrixTarget;
     type Hover = Option<MatrixTarget>;
-
-    const SKELETON: Skeleton = Skeleton::Rows;
 
     fn retime(_: &MatrixModel, _: &MatrixLayout, hour: i32) -> Option<crate::matrix::model::MatrixDelta> {
         Some(crate::matrix::model::MatrixDelta { hour: Some(hour), ..crate::matrix::model::MatrixDelta::default() })
@@ -166,7 +164,7 @@ impl Family for HeatMatrix {
 fn pending_name(model: &MatrixModel, i: usize, rows: &mut Vec<TipRow>) {
     let name = model.rows.column(col::NAME).and_then(|c| model.rows.get(i, c)).map(MCell::base).and_then(|c| c.text());
     if let Some(TextValue::Pending(reason)) = name {
-        rows.insert(0, TipRow::new("Name", TipValue::Pending(reason.as_str().to_owned())));
+        rows.insert(0, TipRow::new("Name", TipValue::Pending(reason.clone())));
     }
 }
 
@@ -182,7 +180,7 @@ pub fn tooltip(model: &MatrixModel, layout: &MatrixLayout, target: &MatrixTarget
             rows.push(TipRow::new("Group", TipValue::Text(group.to_owned())));
         }
         if let Some(TextValue::Pending(reason)) = model.columns.column(col::NAME).and_then(|col| model.columns.get(ci, col)).and_then(|c| c.text()) {
-            rows.insert(0, TipRow::new("Name", TipValue::Pending(reason.as_str().to_owned())));
+            rows.insert(0, TipRow::new("Name", TipValue::Pending(reason.clone())));
         }
         return Some(Tooltip::new(head.name.drawn, Some(model.hour), rows, layout.column_rect(model, c)?));
     }

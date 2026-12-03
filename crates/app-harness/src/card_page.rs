@@ -181,7 +181,7 @@ pub fn national_focus(hour: i32, f: &Focus) -> Result<Valid<CardModel>, Refusal>
     let undated = f.completed.iter().filter(|(_, d)| d.is_none()).count();
     for (k, (name, date)) in f.completed.iter().enumerate() {
         if date.is_none() && k == f.completed.len() - undated {
-            b.section("undated", text("Date not recorded")).tally(text(&undated.to_string()));
+            b.section("undated", text(widget_core::missing::DASH)).tally(text(&undated.to_string()));
         }
         let row = b.item(&format!("done:{k}"), text(name)).art(Art::new(format!("focus:{k}"), "FO"));
         let _ = match date {

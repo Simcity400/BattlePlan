@@ -1,23 +1,21 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use widget_core::art::ART_UNSHOWN;
 use widget_core::format::{FormatOptions, format_text};
 use widget_core::model::{Paint, RowKey, Table};
 use widget_core::tooltip::{TipRow, TipValue};
-use widget_core::value::{Bound, Reason};
+use widget_core::value::Reason;
 use widget_core::{Art, Fact, Fixed, Format, Formatted, Look, Shown, TextValue, Value};
 
 use crate::model::{FlowModel, Side, col};
 
 pub const FLOWS: &str = "Flows";
-pub const UNACCOUNTED: &str = "Unaccounted";
+pub const UNACCOUNTED: &str = "Not accounted for";
 pub const FLOWS_EXCEED: &str = "The flows recorded for this node add up to more than its recorded total, so what is unaccounted cannot be drawn.";
 pub const FLOWS_ABOVE_PART: &str = "The flows recorded for this node add up to more than the part of its total that was recorded, so what is unaccounted is not known.";
 pub const PARTS_EXCEED: &str = "The parts recorded for this flow add up to more than its amount, so the split is not drawn.";
 pub const PARTS_ABOVE_PART: &str = "The parts recorded for this flow add up to more than the part of its amount that was recorded, so the split is not drawn.";
 pub const TOO_LARGE: &str = "These flows add up to more than can be held.";
-const PICTURE: &str = "Picture";
 
 fn fixed(text: &'static str) -> Reason {
     Reason::new(text).expect("a fixed reason")
@@ -32,14 +30,12 @@ pub fn name_of(t: &TextValue) -> Formatted {
 }
 
 pub fn glides(now: &Value, then: &Value) -> bool {
-    matches!(now, Value::Known(_) | Value::Zero) && matches!(then, Value::Known(_) | Value::Zero)
+    now.measured().is_some() && then.measured().is_some()
 }
 
 pub fn shown_of(v: &Value) -> Shown {
     match v {
-        Value::Known(_) | Value::Zero => Shown::Exact,
-        Value::Partial { bound: Bound::Partial, .. } => Shown::Partial,
-        Value::Partial { bound: Bound::AtLeast, .. } => Shown::AtLeast,
+        Value::Known(_) | Value::Zero | Value::Partial { .. } => Shown::Exact,
         Value::NotRecorded(_) | Value::Pending(_) => Shown::Missing,
         Value::NotApplicable(_) => Shown::Withheld,
     }
@@ -188,6 +184,7 @@ fn unaccounted(total: &Value, flows: &Value) -> Unaccounted {
     }
     match total.difference(flows) {
         Ok(Value::Zero) => Unaccounted::None,
+        Ok(d) if d.measured() == Some(Fixed::ZERO) => Unaccounted::None,
         Ok(d) if d.measured().is_some_and(|x| x < Fixed::ZERO) => Unaccounted::Withheld(fixed(if total.exact().is_some() { FLOWS_EXCEED } else { FLOWS_ABOVE_PART })),
         Ok(d) => Unaccounted::Some(d),
         Err(_) => Unaccounted::Withheld(fixed(TOO_LARGE)),
@@ -317,10 +314,8 @@ impl NodeFacts<'_> {
         }
         match &self.unaccounted {
             Unaccounted::Some(v) => words.push(said(UNACCOUNTED, &widget_core::fact::printed(v, self.flows.format()))),
-            Unaccounted::Withheld(r) => words.push(r.as_str().to_owned()),
-            Unaccounted::None => {}
+            Unaccounted::Withheld(_) | Unaccounted::None => {}
         }
-        words.extend(self.unshown.iter().map(|a| format!("{a} {ART_UNSHOWN}")));
         words.retain(|w| !w.is_empty());
         words.join(", ")
     }
@@ -328,10 +323,6 @@ impl NodeFacts<'_> {
     pub fn tip_rows(&self, m: &FlowModel) -> Vec<TipRow> {
         let s = &m.spec.0;
         let mut rows = Vec::new();
-        let named = self.named();
-        if named.look.is_missing() || matches!(named.look, Look::Partial | Look::AtLeast) {
-            rows.push(tip("Name", &named));
-        }
         match &self.outward {
             Some(out) => {
                 rows.push(tip(&s.left, self.flows.text()));
@@ -346,10 +337,9 @@ impl NodeFacts<'_> {
         }
         match &self.unaccounted {
             Unaccounted::Some(v) => rows.push(tip(UNACCOUNTED, &widget_core::fact::printed(v, self.flows.format()))),
-            Unaccounted::Withheld(r) => rows.push(TipRow::new(UNACCOUNTED, TipValue::NotApplicable(r.as_str().to_owned()))),
+            Unaccounted::Withheld(r) => rows.push(TipRow::new(UNACCOUNTED, TipValue::NotApplicable(r.clone()))),
             Unaccounted::None => {}
         }
-        rows.extend(self.unshown.iter().map(|a| TipRow::new(PICTURE, TipValue::NotRecorded(format!("{a} {ART_UNSHOWN}")))));
         rows
     }
 }
@@ -359,11 +349,7 @@ impl EdgeFacts<'_> {
         let mut words = vec![title.to_owned(), self.amount.text().spoken.clone()];
         for p in &self.parts {
             let label = text_of(p.label, "Part");
-            let reason = label.reason.as_ref().map(|r| format!(" ({r})")).unwrap_or_default();
-            words.push(format!("{}{reason}: {}", label.spoken, p.amount.text().spoken));
-        }
-        if let Some(r) = &self.split {
-            words.push(r.as_str().to_owned());
+            words.push(format!("{}: {}", label.spoken, p.amount.text().spoken));
         }
         words.join(", ")
     }
@@ -377,12 +363,9 @@ impl EdgeFacts<'_> {
                 row = row.swatch(paint);
             }
             rows.push(row);
-            if let Some(r) = &label.reason {
-                rows.push(TipRow { indent: true, ..TipRow::new(r.as_str(), TipValue::Text(String::new())) });
-            }
         }
         if let Some(r) = &self.split {
-            rows.push(TipRow::new("Parts", TipValue::NotApplicable(r.as_str().to_owned())));
+            rows.push(TipRow::new("Parts", TipValue::NotApplicable(r.clone())));
         }
         rows
     }

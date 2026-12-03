@@ -29,17 +29,17 @@ fn a_share_format_refuses_a_reading_it_cannot_show_by_name() {
 }
 
 #[test]
-fn a_lower_bound_is_spoken_as_at_least_wherever_it_is_said() {
+fn a_lower_bound_is_spoken_as_a_plain_number_wherever_it_is_said() {
     let kit = Kit::new();
     let m = gappy();
     let state = ChartState { hover: Some(H1936 + 20), line: Some(RowKey::from("A")), ..ChartState::default() };
     let d = draw(&kit, &m, None, &state, 600.0, 240.0);
     let point = d.scene.semantics().into_iter().find(|n| n.role == Role::Point).unwrap();
     let spoken = point.value.map(|v| v.spoken).unwrap_or_default();
-    assert!(spoken.starts_with("at least 30"), "the point node: {spoken}");
+    assert!(spoken.starts_with("30") && !spoken.contains("at least"), "the point node: {spoken}");
     let s = ChartState { cursor: Some(H1936 + 20), line: Some(RowKey::from("B")), ..ChartState::default() };
     let (_, said) = TimeChart::reduce(&m, &d.layout, &s, &Input::Key { nav: Nav::Down, mods: Mods::default(), time_ms: 0 }, &kit.cx());
-    assert!(said.iter().any(|i| matches!(i, Intent::Announce(t) if t.contains(": at least 30"))), "the announcement: {said:?}");
+    assert!(said.iter().any(|i| matches!(i, Intent::Announce(t) if t.contains(": 30") && !t.contains("at least"))), "the announcement: {said:?}");
 }
 
 #[derive(Clone, Debug)]

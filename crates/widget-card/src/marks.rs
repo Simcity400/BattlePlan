@@ -1,8 +1,8 @@
 use scene_marks::{AreaPaint, ClipId, Color, Key, Node, Rect, RectStyle, Role};
-use widget_core::art::{ART_UNSHOWN, art, unshown};
+use widget_core::art::art;
 use widget_core::ctx::Ctx;
 use widget_core::out::{Moving, Out};
-use widget_core::paint::{band, focus_ring, hatch};
+use widget_core::paint::{band, focus_ring};
 
 use crate::draw::Mark;
 use crate::layout::{CardLayout, CardState, CardTarget, flag_group, head_slot};
@@ -25,7 +25,6 @@ pub fn emit(out: &mut Out<CardTarget>, key: Key, marks: &[Mark], cx: &Ctx<'_>) {
         let k = key.child(n);
         match m {
             Mark::Text { origin, text, ink } => out.b.text(k, *origin, text, *ink),
-            Mark::Hatch { rect, radius } => out.b.hatch(k, *rect, &hatch(cx, *radius)),
             Mark::Fill { rect, radius, ink } => out.b.rect(k, *rect, &RectStyle::fill(*ink).radius(*radius)),
             Mark::Ring { rect, width, ink } => out.b.rect(k, *rect, &RectStyle::fill(Color::TRANSPARENT).radius(f32::midpoint(rect.width(), 0.0)).stroke(*width, *ink)),
             Mark::Line { from, to, width, ink } => out.b.line(k, (*from, *to), *width, *ink),
@@ -40,8 +39,8 @@ pub fn emit(out: &mut Out<CardTarget>, key: Key, marks: &[Mark], cx: &Ctx<'_>) {
 pub fn marks(model: &CardModel, l: &CardLayout, _state: &CardState, cx: &Ctx<'_>, out: &mut Out<CardTarget>) {
     let body = l.body;
     if model.rows.is_empty() && model.spec.0.heroes.is_empty() {
-        let said = widget_core::states::Nothing { said: model.spec.0.empty.as_deref(), detail: None, ranked: false };
-        widget_core::states::nothing("card", model.hour, &said, (&[], &[]), body, cx, out);
+        let said = widget_core::states::Nothing { said: model.spec.0.empty.as_deref(), ranked: false };
+        widget_core::states::nothing("card", model.hour, &said, body, cx, out);
         return;
     }
     let clip = out.b.clip(body);
@@ -55,11 +54,7 @@ pub fn marks(model: &CardModel, l: &CardLayout, _state: &CardState, cx: &Ctx<'_>
         if let Some((rect, a)) = &head.flag {
             out.group(flag_group(), head.flag_stamp, |out| {
                 emit(out, flag_marks(), &head.flag_marks, cx);
-                let name = match unshown(a, cx) {
-                    Some(short) => format!("{short} {ART_UNSHOWN}"),
-                    None => a.short.to_string(),
-                };
-                out.b.node_in(Node::new(flag_node(), Role::Image, *rect).name(name), list_key());
+                out.b.node_in(Node::new(flag_node(), Role::Image, *rect).name(a.short.to_string()), list_key());
             });
         }
         for h in &head.heroes {

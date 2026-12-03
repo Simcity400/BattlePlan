@@ -315,7 +315,7 @@ fn a_hero_figure_keeps_its_state_and_a_change_it_cannot_prove_is_not_drawn_as_a_
     let cases = [
         ("exact", glance([known(412), known(1), known(2)], [known(400), known(1), known(2)]), "figure", Shown::Exact, Some(Shown::Exact)),
         ("missing figure", glance([unread(), known(1), known(2)], [known(400), known(1), known(2)]), "figure", Shown::Missing, Some(Shown::Missing)),
-        ("at-least figure", glance([at_least(412), known(1), known(2)], [known(400), known(1), known(2)]), "figure", Shown::AtLeast, Some(Shown::Withheld)),
+        ("at-least figure", glance([at_least(412), known(1), known(2)], [known(400), known(1), known(2)]), "figure", Shown::Exact, Some(Shown::Withheld)),
         ("partial earlier reading", glance([known(412), known(1), known(2)], [partial(400), known(1), known(2)]), "figure", Shown::Exact, Some(Shown::Withheld)),
         ("unread earlier reading", glance([known(412), known(1), known(2)], [unread(), known(1), known(2)]), "figure", Shown::Exact, Some(Shown::Missing)),
     ];
@@ -327,7 +327,7 @@ fn a_hero_figure_keeps_its_state_and_a_change_it_cannot_prove_is_not_drawn_as_a_
         let h = hero_of(&d.layout, "div");
         if value == Shown::Missing {
             assert!(!digits(&h.drawn.spoken.printed), "{what}: printed {}", h.drawn.spoken.printed);
-            assert!(h.drawn.spoken.spoken.contains("Not recorded at this hour"), "{what}: {}", h.drawn.spoken.spoken);
+            assert!(h.drawn.spoken.spoken.contains("Data missing") && !h.drawn.spoken.spoken.contains("Not recorded at this hour"), "{what}: {}", h.drawn.spoken.spoken);
         }
         if change != Some(Shown::Exact) {
             let wedges = h.drawn.marks.iter().filter(|mk| matches!(mk, crate::Mark::Wedge { .. })).count();
@@ -339,12 +339,12 @@ fn a_hero_figure_keeps_its_state_and_a_change_it_cannot_prove_is_not_drawn_as_a_
 }
 
 #[test]
-fn a_missing_figure_is_a_named_stub_in_the_drawing_the_speech_and_the_tooltip() {
+fn a_missing_figure_is_a_dash_in_the_drawing_and_keeps_its_typed_reason_in_the_tooltip() {
     let kit = Kit::new();
     let m = glance([unread(), known(1), known(2)], [known(400), known(1), known(2)]);
     let d = draw(&kit, &m, 640.0, 400.0);
     let h = hero_of(&d.layout, "div");
-    assert!(h.drawn.marks.iter().any(|mk| matches!(mk, crate::Mark::Hatch { .. })), "the figure slot carries the hatch chip");
+    assert!(h.drawn.marks.iter().any(|mk| matches!(mk, crate::Mark::Text { text, .. } if text.glyphs.iter().any(|g| g.id.0 == u32::from('\u{2014}')))), "the figure slot carries a dash");
     let tip = crate::tooltip(&m, &d.layout, &CardTarget::Hero(Arc::from("div"))).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == "Divisions" && matches!(&r.value, TipValue::NotRecorded(why) if why == "Not recorded at this hour")), "{:?}", tip.rows);
     assert!(tip.rows.iter().any(|r| r.label == "Change in 30 days" && matches!(r.value, TipValue::NotRecorded(_))), "{:?}", tip.rows);
@@ -437,7 +437,8 @@ fn war_goals_keep_their_states_name_a_missing_expiry_and_show_unread_progress_as
         assert!(placed(&d.layout, row).spoken.spoken.contains(said), "{row}: {states:?}");
     }
     assert_eq!(shown_as(&m, &d.layout, "goal:2", "row figure"), Some(Shown::Missing), "an unrecorded expiry is a named stub, never blank");
-    assert!(placed(&d.layout, "goal:2").spoken.spoken.contains("expiry was not recorded"));
+    let said = &placed(&d.layout, "goal:2").spoken.spoken;
+    assert!(said.contains(widget_core::missing::DATA_MISSING) && !said.contains("expiry was not recorded"), "a missing expiry is said as missing, never by its reason: {said}");
     assert_eq!(shown_as(&m, &d.layout, "unread", "fill"), Some(Shown::Missing), "progress not read is not zero");
     assert_eq!(shown_as(&m, &d.layout, "justify:11", "fill"), Some(Shown::Exact));
     assert_eq!(shown_as(&m, &d.layout, "justify:11", "place"), Some(Shown::Exact));
@@ -459,7 +460,8 @@ fn a_narrow_card_folds_the_place_under_the_title_and_keeps_the_state_word() {
     assert!(narrow.layout.geo.state.is_some_and(|(_, w)| w > 0.0), "the state keeps its word at the minimum size");
     assert_eq!(shown_as(&m, &narrow.layout, "goal:1", "place"), Some(Shown::Exact), "the place is folded under the title, still drawn");
     assert_eq!(shown_as(&m, &narrow.layout, "goal:2", "row figure"), None, "a figure the narrow card does not draw is not claimed");
-    assert!(placed(&narrow.layout, "goal:2").spoken.spoken.contains("expiry was not recorded"), "and is still spoken");
+    let said = &placed(&narrow.layout, "goal:2").spoken.spoken;
+    assert!(said.contains(widget_core::missing::DATA_MISSING) && !said.contains("expiry was not recorded"), "and is still spoken as missing: {said}");
 }
 
 fn focus_card() -> CardModel {
@@ -499,12 +501,12 @@ fn a_focus_card_shows_dated_completions_then_undated_ones_under_their_own_headin
     assert_eq!(placed(&d.layout, "__undated").spoken.spoken, "Date not recorded, 1");
     assert_eq!(shown_as(&m, &d.layout, "done:0", "date"), Some(Shown::Exact));
     assert_eq!(shown_as(&m, &d.layout, "done:1", "date"), Some(Shown::Missing), "an undated completion is hatched, never given a date");
-    assert!(placed(&d.layout, "done:1").spoken.spoken.contains("Already complete when first read"));
+    assert!(!placed(&d.layout, "done:1").spoken.spoken.contains("Already complete when first read"), "the reason is never spoken");
     assert_eq!(shown_as(&m, &d.layout, "done:1", "title"), Some(Shown::Missing));
     assert_eq!(shown_as(&m, &d.layout, "done:1", "art"), Some(Shown::Missing), "art not shown is a named placeholder");
-    assert!(placed(&d.layout, "done:1").spoken.spoken.contains("FP picture not available"));
+    assert!(!placed(&d.layout, "done:1").spoken.spoken.contains("picture not available"));
     let tip = crate::tooltip(&m, &d.layout, &CardTarget::Row(RowKey::from("done:1"))).unwrap();
-    assert!(tip.rows.iter().any(|r| r.label == "Picture" && matches!(&r.value, TipValue::NotRecorded(w) if w.contains("FP"))), "{:?}", tip.rows);
+    assert!(tip.rows.iter().all(|r| r.label != "Picture"), "{:?}", tip.rows);
     assert!(tip.rows.iter().any(|r| r.label == "Date" && matches!(&r.value, TipValue::NotRecorded(w) if w == "Already complete when first read")), "{:?}", tip.rows);
     let current = placed(&d.layout, "current:armament");
     assert_eq!(current.spoken.printed, "38 days left");
@@ -560,8 +562,8 @@ fn a_dossier_with_a_partial_battle_history_never_says_no_battles_yet() {
     let d = draw(&kit, &m, 640.0, 600.0);
     let record = placed(&d.layout, "record");
     assert_eq!(shown_as(&m, &d.layout, "record", "items"), Some(Shown::Missing));
-    assert!(!record.spoken.spoken.contains("No traits") && record.spoken.spoken.contains("Battle counts are incomplete"), "{}", record.spoken.spoken);
-    assert_eq!(shown_as(&m, &d.layout, "leader", "row figure"), Some(Shown::Partial), "a partial record is marked partial");
+    assert!(!record.spoken.spoken.contains("No traits") && !record.spoken.spoken.contains("Battle counts are incomplete"), "{}", record.spoken.spoken);
+    assert_eq!(shown_as(&m, &d.layout, "leader", "row figure"), Some(Shown::Exact), "a partial record is a plain figure");
     let unread_xp = dossier(unread(), false);
     let d = draw(&kit, &unread_xp, 640.0, 600.0);
     assert_eq!(shown_as(&unread_xp, &d.layout, "experience", "value"), Some(Shown::Missing), "unread experience is not recorded, never zero");
@@ -589,7 +591,7 @@ fn a_meter_fill_moves_between_proven_readings_holds_an_unread_end_and_keeps_its_
 }
 
 #[test]
-fn every_state_the_reading_can_report_changes_the_scene() {
+fn every_missing_state_the_reading_can_report_changes_the_scene() {
     let kit = Kit::new();
     let shown = kit.cx().with_art(&AllSprites);
     let drawn = |m: &CardModel| draw_with(&kit, &shown, m, None, &CardState::default(), Rect::new(0.0, 0.0, 900.0, 400.0));
@@ -626,27 +628,29 @@ fn every_state_the_reading_can_report_changes_the_scene() {
         m
     };
     let cases: Vec<(&str, CardModel, &str, &str, Shown)> = vec![
-        ("partial hero", hero(partial(5), known(3)), "head:h", "figure", Shown::Partial),
-        ("at-least hero", hero(at_least(5), known(3)), "head:h", "figure", Shown::AtLeast),
+        ("partial hero", hero(partial(5), known(3)), "head:h", "figure", Shown::Exact),
+        ("at-least hero", hero(at_least(5), known(3)), "head:h", "figure", Shown::Exact),
         ("missing hero", hero(unread(), known(3)), "head:h", "figure", Shown::Missing),
         ("withheld change", hero(known(5), partial(3)), "head:h", "change", Shown::Withheld),
         ("missing change", hero(known(5), unread()), "head:h", "change", Shown::Missing),
-        ("partial title", item(partly(), text("Berlin"), text("3 days"), Some(HOUR - 5), text("Running")), "r", "title", Shown::Partial),
+        ("partial title", item(partly(), text("Berlin"), text("3 days"), Some(HOUR - 5), text("Running")), "r", "title", Shown::Exact),
         ("missing title", item(lacking(), text("Berlin"), text("3 days"), Some(HOUR - 5), text("Running")), "r", "title", Shown::Missing),
         ("missing place", item(text("Rail lines"), lacking(), text("3 days"), Some(HOUR - 5), text("Running")), "r", "place", Shown::Missing),
-        ("partial figure", item(text("Rail lines"), text("Berlin"), partly(), Some(HOUR - 5), text("Running")), "r", "row figure", Shown::Partial),
+        ("partial figure", item(text("Rail lines"), text("Berlin"), partly(), Some(HOUR - 5), text("Running")), "r", "row figure", Shown::Exact),
         ("missing figure", item(text("Rail lines"), text("Berlin"), lacking(), Some(HOUR - 5), text("Running")), "r", "row figure", Shown::Missing),
         ("missing date", item(text("Rail lines"), text("Berlin"), text("3 days"), None, text("Running")), "r", "date", Shown::Missing),
         ("missing state", item(text("Rail lines"), text("Berlin"), text("3 days"), Some(HOUR - 5), lacking()), "r", "state", Shown::Missing),
         ("missing list", list(Vec::new(), lacking()), "l", "items", Shown::Missing),
-        ("partly read list", list(vec![text("One")], lacking()), "l", "items", Shown::Partial),
-        ("partial item", list(vec![partly()], text("None")), "l", "items", Shown::Partial),
+        ("partly read list", list(vec![text("One")], lacking()), "l", "items", Shown::Exact),
+        ("partial item", list(vec![partly()], text("None")), "l", "items", Shown::Exact),
     ];
     for (what, m, subject, fact, state) in cases {
         let shown = state;
         let d = drawn(&m);
         assert_eq!(shown_as(&m, &d.layout, subject, fact), Some(shown), "{what}");
-        assert_ne!(d.patch, plain_patch, "{what}: the reading says {shown:?}, so the picture must differ from the exact one");
+        if shown != Shown::Exact {
+            assert_ne!(d.patch, plain_patch, "{what}: the reading says {shown:?}, so the picture must differ from the exact one");
+        }
     }
     assert_eq!(shown_as(&plain, &drawn(&plain).layout, "r", "art"), Some(Shown::Exact));
     let cx = kit.cx().with_art(&NoSprites);
@@ -729,7 +733,7 @@ fn arb_text() -> impl Strategy<Value = TextValue> {
     prop_oneof![
         6 => "[A-Za-zÀ-ÿ ]{1,30}".prop_filter_map("words", |s| Text::new(s.trim().to_owned()).ok().map(TextValue::Known)),
         1 => Just(TextValue::NotRecorded(reason("Not recorded at this hour"))),
-        1 => Just(TextValue::Partial { text: Text::new("Partly").unwrap(), reason: reason("cut"), bound: Bound::Partial }),
+        1 => Just(TextValue::Partial { text: Text::new("Partly").unwrap(), reason: reason("cut short by a recording gap"), bound: Bound::Partial }),
     ]
 }
 
@@ -1017,7 +1021,7 @@ proptest! {
         for p in &d.layout.visible {
             for (fact, shown) in reading(&m, &d.layout, p.key.as_str()) {
                 if fact == "value" && matches!(shown, Shown::Missing | Shown::Withheld) {
-                    prop_assert!(!matches!(shown_as(&m, &d.layout, p.key.as_str(), "fill"), Some(Shown::Exact | Shown::Partial | Shown::AtLeast)), "row {:?} filled a missing reading", p.key);
+                    prop_assert!(!matches!(shown_as(&m, &d.layout, p.key.as_str(), "fill"), Some(Shown::Exact)), "row {:?} filled a missing reading", p.key);
                 }
             }
         }
@@ -1035,7 +1039,7 @@ proptest! {
             if let crate::RowFacts::Item(item) = crate::compose(&m.rows, &d.layout.cols, i, &meters) {
                 for t in [Some(item.title), item.place, item.figure.map(|f| f.1), item.state.map(|s| s.1)].into_iter().flatten() {
                     if let Some(r) = crate::facts::text_of(t, "x").reason {
-                        prop_assert!(p.spoken.spoken.contains(r.as_str()), "the reason {} is spoken: {}", r, p.spoken.spoken);
+                        prop_assert!(!p.spoken.spoken.contains(r.as_str()), "the reason {} is never spoken: {}", r, p.spoken.spoken);
                     }
                 }
             }
@@ -1143,7 +1147,7 @@ fn independent_facts_hold_on_the_kept_and_the_rebuilt_panel() {
         Expected { name: "Manpower, clicked and pinned, is still named after the heroes reverse with the pointer resting on Divisions", steps: vec![step(first.clone(), None, Vec::new()), step(first, None, vec![Poke::Move(mp), Poke::Click(mp), Poke::Key(Nav::Pin)]), step(heroes(true), None, Vec::new())], holds: &pinned_mp },
         Expected { name: "a partial earlier reading withholds the change and keeps the figure exact", steps: vec![step(partial_then, None, Vec::new())], holds: &withheld },
         Expected { name: "an unread hero figure prints no digit", steps: vec![step(plain_glance(), Some(unread_now.clone()), Vec::new()), step(unread_now, None, Vec::new())], holds: &no_digit },
-        Expected { name: "an unread meter arriving as the next reading prints no digit and hatches its track", steps: vec![step(dossier(known(190), false), Some(dossier(unread(), false)), Vec::new()), step(dossier(unread(), false), None, Vec::new())], holds: &unread_meter },
+        Expected { name: "an unread meter arriving as the next reading prints no digit and leaves its track empty", steps: vec![step(dossier(known(190), false), Some(dossier(unread(), false)), Vec::new()), step(dossier(unread(), false), None, Vec::new())], holds: &unread_meter },
         Expected { name: "a list whose items were not recorded never says its empty words", steps: vec![step(dossier(known(190), true), None, Vec::new())], holds: &missing_list },
     ];
     assert_eq!(expected_facts_hold(&check, &facts), Ok(()));
@@ -1154,7 +1158,7 @@ fn mark_bounds(mark: &crate::Mark) -> Vec<Rect> {
     let union = |a: Rect, b: Rect| Rect::new(a.x0.min(b.x0), a.y0.min(b.y0), a.x1.max(b.x1), a.y1.max(b.y1));
     match mark {
         crate::Mark::Text { origin, text, .. } if !text.glyphs.is_empty() => vec![Rect::new(origin.x, origin.y - text.ascent, origin.x + text.width, origin.y + text.descent)],
-        crate::Mark::Hatch { rect, .. } | crate::Mark::Fill { rect, .. } | crate::Mark::Ring { rect, .. } | crate::Mark::Art { rect, .. } => vec![*rect],
+        crate::Mark::Fill { rect, .. } | crate::Mark::Ring { rect, .. } | crate::Mark::Art { rect, .. } => vec![*rect],
         crate::Mark::Line { from, to, .. } => vec![Rect::new(from.x.min(to.x), from.y.min(to.y), from.x.max(to.x), from.y.max(to.y))],
         crate::Mark::Wedge { area, .. } => vec![Rect::new(area.x0, area.top0.min(area.top1).min(area.bottom), area.x1, area.top0.max(area.top1).max(area.bottom))],
         crate::Mark::Meter(row) => row
@@ -1163,7 +1167,7 @@ fn mark_bounds(mark: &crate::Mark) -> Vec<Rect> {
             .filter_map(|m| match m {
                 widget_meter::row::Mark::Text { origin, text, .. } if !text.glyphs.is_empty() => Some(Rect::new(origin.x, origin.y - text.ascent, origin.x + text.width, origin.y + text.descent)),
                 widget_meter::row::Mark::Track { rect, .. } | widget_meter::row::Mark::Art { rect, .. } => Some(*rect),
-                widget_meter::row::Mark::Fill { rect, .. } | widget_meter::row::Mark::Hatch { rect, .. } => Some(union(rect.from, rect.to)),
+                widget_meter::row::Mark::Fill { rect, .. } => Some(union(rect.from, rect.to)),
                 widget_meter::row::Mark::Line { ends, .. } => {
                     let (a, b) = (ends.from, ends.to);
                     Some(Rect::new(a.0.x.min(a.1.x).min(b.0.x).min(b.1.x), a.0.y.min(a.1.y).min(b.0.y).min(b.1.y), a.0.x.max(a.1.x).max(b.0.x).max(b.1.x), a.0.y.max(a.1.y).max(b.0.y).max(b.1.y)))
@@ -1278,7 +1282,7 @@ fn next_meter_schema_invalidates_tween() {
 }
 
 #[test]
-fn list_tooltip_preserves_item_bound() {
+fn list_tooltip_keeps_the_item_reason_typed_and_speech_plain() {
     let kit = Kit::new();
     let mut b = CardBuilder::new(HOUR, "Progress", percent());
     let bound = TextValue::Partial { text: Text::new("12 divisions").unwrap(), reason: reason("Western front unread"), bound: Bound::AtLeast };
@@ -1286,9 +1290,9 @@ fn list_tooltip_preserves_item_bound() {
     let m = b.build().unwrap().into_model();
     let d = draw(&kit, &m, 640.0, 300.0);
     let said = &placed(&d.layout, "l").spoken.spoken;
-    assert!(said.contains("Western front unread"), "{said}");
+    assert!(!said.contains("Western front unread"), "{said}");
     let tip = crate::tooltip(&m, &d.layout, &CardTarget::Row(RowKey::from("l"))).unwrap();
-    assert!(tip.rows.iter().any(|r| matches!(&r.value, TipValue::AtLeast { figure, reason } if figure == "12 divisions" && reason == "Western front unread")), "the tooltip keeps the bound and its reason: {:?}", tip.rows);
+    assert!(tip.rows.iter().any(|r| matches!(&r.value, TipValue::Partial { figure, reason } if figure == "12 divisions" && reason == "Western front unread")), "the tooltip keeps the typed reason: {:?}", tip.rows);
 }
 
 fn standalone_meter(kit: &Kit, cx: &Ctx<'_>, row: &MeterRowGen, w: f32) -> (widget_meter::MeterModel, widget_meter::MeterLayout) {
@@ -1381,7 +1385,7 @@ fn embedded_meter_preserves_missing_art() {
     let (cm, cl) = card_meter(&cx, &row, 640.0);
     let cp = placed(&cl, "m");
     assert_eq!(shown_as(&cm, &cl, "m", "art"), Some(Shown::Missing), "the card reports the missing flag");
-    assert!(cp.spoken.spoken.contains("ARV picture not available"), "{}", cp.spoken.spoken);
+    assert!(!cp.spoken.spoken.contains("picture not available"), "{}", cp.spoken.spoken);
     assert!(cp.marks.iter().any(|mk| matches!(mk, crate::Mark::Meter(r) if r.marks.iter().any(|m| matches!(m, widget_meter::row::Mark::Art { .. })))), "the card draws the named placeholder");
     assert_eq!(seam(&cx, &kit, &row, 640.0), Ok(()));
 }

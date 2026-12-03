@@ -3,7 +3,7 @@ use scene_style::RadiusRole;
 use widget_core::art::art;
 use widget_core::ctx::Ctx;
 use widget_core::out::{Moving, Out};
-use widget_core::paint::{focus_ring, hatch};
+use widget_core::paint::focus_ring;
 
 use crate::layout::{BreakdownLayout, BreakdownState, Mark, Piece};
 use crate::model::BreakdownModel;
@@ -18,7 +18,6 @@ fn emit(m: &Mark, cx: &Ctx<'_>, out: &mut Out<Piece>) {
         Mark::Focus { key, rect } => focus_ring(out, *key, *rect, cx),
         Mark::Fill { key, rect, colour, radius, corners } => out.b.rect(*key, *rect, &RectStyle::fill(*colour).radius(*radius).corners(*corners)),
         Mark::Outline { key, rect, colour, width, radius } => out.b.rect(*key, *rect, &RectStyle::fill(Color::TRANSPARENT).radius(*radius).stroke(*width, *colour)),
-        Mark::Hatch { key, rect, radius } => out.b.hatch(*key, *rect, &hatch(cx, *radius)),
         Mark::Sector { key, centre, radii, angles, gap, colour } => out.b.sector(*key, *centre, *radii, *angles, *gap, *colour),
         Mark::Text { key, origin, text, ink } => out.b.text(*key, *origin, text, *ink),
         Mark::Line { key, from, to, width, colour } => out.b.line(*key, (*from, *to), *width, *colour),
@@ -51,13 +50,18 @@ fn node_key(piece: &Piece) -> Key {
 }
 
 pub(crate) fn says_nothing(model: &BreakdownModel) -> bool {
-    model.rows.is_empty() && (model.spec.0.empty.is_some() || model.spec.0.whole.measured().is_some_and(|f| f.is_zero()))
+    let zero = model.spec.0.whole.measured().is_some_and(|f| f.is_zero());
+    if model.rows.is_empty() {
+        return model.spec.0.empty.is_some() || zero;
+    }
+    let value = crate::facts::Cols::of(&model.rows).value;
+    zero && (0..model.rows.len()).all(|i| crate::facts::cell_value(&model.rows, i, value).measured().is_some_and(widget_core::Fixed::is_zero))
 }
 
 pub fn marks(model: &BreakdownModel, l: &BreakdownLayout, _state: &BreakdownState, cx: &Ctx<'_>, out: &mut Out<Piece>) {
     if says_nothing(model) {
-        let said = widget_core::states::Nothing { said: model.spec.0.empty.as_deref(), detail: None, ranked: false };
-        widget_core::states::nothing("breakdown", model.hour, &said, (&[], &[]), l.body, cx, out);
+        let said = widget_core::states::Nothing { said: model.spec.0.empty.as_deref(), ranked: false };
+        widget_core::states::nothing("breakdown", model.hour, &said, l.body, cx, out);
         return;
     }
     out.clock(model.hour);

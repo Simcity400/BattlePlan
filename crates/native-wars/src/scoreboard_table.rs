@@ -104,13 +104,13 @@ const COLUMNS: [ColumnDef; 9] = [
         key: casualty_totals::DEALT.key,
         toggle: SHOW_DEALT.name,
         label: "Casualties dealt",
-        hint: "Recorded casualties dealt across land, naval and air. † marks a partial recorded subtotal; missing history may omit positive losses or negative corrections.",
+        hint: "Recorded casualties dealt across land, naval and air.",
     },
     ColumnDef {
         key: casualty_totals::TAKEN.key,
         toggle: SHOW_TAKEN.name,
         label: "Casualties taken",
-        hint: "Recorded casualties taken across land, naval and air with a known attacker, as in the Casualties widget's default. Losses without a recorded attacker are excluded; † marks a partial recorded subtotal.",
+        hint: "Recorded casualties taken across land, naval and air with a known attacker, as in the Casualties widget's default. Losses without a recorded attacker are excluded.",
     },
     ColumnDef {
         key: PLANES.key,

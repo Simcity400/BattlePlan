@@ -207,6 +207,7 @@ enum Message {
     Close,
     Redraw,
     Wake,
+    Open(std::path::PathBuf),
 }
 
 enum Back {
@@ -215,6 +216,7 @@ enum Back {
     Resize([u32; 2]),
     Click(egui::Pos2),
     Grab(bool),
+    Arrived,
     Exit,
 }
 
@@ -259,9 +261,27 @@ struct Main {
     frame: Option<std::thread::JoinHandle<()>>,
     close: Arc<crate::update_host::CloseCoordinator>,
     grab: Grab,
+    arrivals: Option<crate::instance::Arrivals>,
 }
 
 impl Main {
+    fn arrived(&self) {
+        let (Some(arrivals), Some(sender), Some(window)) = (&self.arrivals, &self.sender, &self.window) else { return };
+        let arrived = arrivals.take();
+        if arrived.is_empty() {
+            return;
+        }
+        for arrival in arrived {
+            if let crate::instance::Arrival::Open(path) = arrival {
+                drop(sender.send(Message::Open(path)));
+            }
+        }
+        window.set_minimized(false);
+        window.focus_window();
+        #[cfg(not(windows))]
+        window.request_user_attention(Some(winit::window::UserAttentionType::Informational));
+    }
+
     fn grab(&mut self, wanted: bool) {
         let Some(window) = &self.window else { return };
         self.grab = if wanted {
@@ -335,6 +355,7 @@ impl ApplicationHandler<Back> for Main {
         }
         self.window = Some(window);
         self.sender = Some(sender);
+        self.arrived();
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, back: Back) {
@@ -378,6 +399,7 @@ impl ApplicationHandler<Back> for Main {
                     self.grab(on);
                 }
             }
+            Back::Arrived => self.arrived(),
             Back::Exit => {
                 self.grab(false);
                 event_loop.exit();
@@ -476,6 +498,7 @@ fn frames(window: Arc<Winit>, instance: wgpu::Instance, mut surface: wgpu::Surfa
                 Message::Theme(dark) => shell.system_theme(dark),
                 Message::Close => app.push(AppEvent::Leave(Leave::Close)),
                 Message::Redraw | Message::Wake => *redraw = true,
+                Message::Open(path) => app.push(AppEvent::Open(path)),
             };
             match first {
                 Ok(message) => take(message, &mut events, &mut app, &mut redraw),
@@ -555,12 +578,26 @@ fn frames(window: Arc<Winit>, instance: wgpu::Instance, mut surface: wgpu::Surfa
     if failures.is_empty() { Ok(()) } else { Err(failures.join("; ")) }
 }
 
-pub fn run(title: String, size: [u32; 2], build: Build, script: Vec<crate::script::Action>) -> Result<(), String> {
+pub fn run(title: String, size: [u32; 2], build: Build, script: Vec<crate::script::Action>, arrivals: Option<crate::instance::Arrivals>) -> Result<(), String> {
     let event_loop = EventLoop::<Back>::with_user_event().build().map_err(|error| error.to_string())?;
     let failed = Arc::new(Mutex::new(None));
     let close = Arc::new(crate::update_host::CloseCoordinator::interactive());
-    let mut main = Main { build: Some(build), script, title, size, window: None, state: None, sender: None, failed: Arc::clone(&failed), proxy: event_loop.create_proxy(), frame: None, close: Arc::clone(&close), grab: Grab::Free };
-    event_loop.run_app(&mut main).map_err(|error| error.to_string())?;
+    if let Some(arrivals) = &arrivals {
+        let (proxy, leaving) = (event_loop.create_proxy(), Arc::clone(&close));
+        arrivals.wake_with(move || drop(proxy.send_event(Back::Arrived)));
+        arrivals.refuse_when(move || leaving.committed());
+    }
+    let mut main = Main { build: Some(build), script, title, size, window: None, state: None, sender: None, failed: Arc::clone(&failed), proxy: event_loop.create_proxy(), frame: None, close: Arc::clone(&close), grab: Grab::Free, arrivals };
+    let ran = event_loop.run_app(&mut main).map_err(|error| error.to_string());
+    if let Some(arrivals) = &main.arrivals {
+        arrivals.close();
+        for arrival in arrivals.take() {
+            if let crate::instance::Arrival::Open(path) = arrival {
+                eprintln!("BattlePlan closed before it could open {}, which a second launch handed it; open it again.", path.display());
+            }
+        }
+    }
+    ran?;
     drop(main.sender.take());
     if let Some(frame) = main.frame.take() {
         let _ = frame.join();

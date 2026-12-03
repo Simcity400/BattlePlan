@@ -92,7 +92,7 @@ fn expected(b: &Build) -> Vec<(Record, SlotRecord)> {
                     scale: [t.scale.x, t.scale.y],
                     opacity: t.opacity,
                     wave: [0.0, 0.0],
-                    pad: 0.0,
+                    phase: 0.0,
                 }
             };
             out.push((Record { slot: 0, ..*r }, s));
@@ -1318,6 +1318,13 @@ fn a_waving_slot_is_written_once_and_its_opacity_is_the_clock_s_value() {
     assert_eq!(s.opacity_at(2.0), 0.5, "a whole period later it is back at its high");
     assert!(s.opacity_at(1.0) < 1e-6, "half a period on it is at its low");
     assert_eq!(s.opacity_at(0.5), s.opacity_at(4.5), "it is the clock's value, not the number of frames that passed");
+    let half = wave.phased(0.5);
+    assert!(scene.set_wave(Key::of("pulse"), Some(half)), "a new phase is a new wave");
+    shown.apply(&scene.patch());
+    let (_, s) = shown.draw_list()[0];
+    assert_eq!(s.wave(), Some(half), "the phase reaches the drawn slot");
+    assert!(s.opacity_at(0.0) < 1e-6, "half a period out of phase it starts at its low");
+    assert_eq!(s.opacity_at(1.0), 0.5, "and is at its high where the unphased wave is at its low");
     assert!(scene.set_wave(Key::of("pulse"), None));
     shown.apply(&scene.patch());
     assert_eq!(shown.draw_list()[0].1.opacity_at(1.0), 0.5, "a stilled wave rests at its high");

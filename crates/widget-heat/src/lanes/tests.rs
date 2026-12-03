@@ -50,21 +50,25 @@ fn shown_in(m: &LanesModel, l: &LanesLayout, lane: &str, fact: &str) -> Option<S
 }
 
 #[test]
-fn lanes_draw_each_run_in_its_state_and_hatch_what_was_not_recorded() {
+fn lanes_draw_each_run_plain_hatch_recording_gaps_and_fill_missing_hours_neutral() {
     let kit = Kit::new();
     let s = jan_1936();
     let m = convoy(119);
     let d = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(720.0, 220.0));
     assert_eq!(shown_in(&m, &d.layout, "10", &format!("run {s}")), Some(Shown::Exact));
-    assert_eq!(shown_in(&m, &d.layout, "10", &format!("run {}", s + 72)), Some(Shown::Partial));
+    assert_eq!(shown_in(&m, &d.layout, "10", &format!("run {}", s + 72)), Some(Shown::Exact), "a partial run draws plain");
     assert_eq!(shown_in(&m, &d.layout, "11", &format!("run {s}")), Some(Shown::Missing));
     assert_eq!(shown_in(&m, &d.layout, "10", &format!("hole {}", s + 48)), Some(Shown::Missing), "the recording gap is drawn as not recorded");
     assert_eq!(shown_in(&m, &d.layout, "11", &format!("hole {}", s + 72)), Some(Shown::Missing), "hours a lane has no run for are not recorded, not blank");
+    let hole = |k: &str, at: i32| d.layout.placed(&RowKey::from(k)).unwrap().done.iter().chain(&d.layout.placed(&RowKey::from(k)).unwrap().live).find(|t| t.target == LaneTarget::Hole(RowKey::from(k), at)).map(|t| t.look.clone());
+    assert_eq!(hole("10", s + 48), Some(TileLook::Hatch), "a recording gap is hatched");
+    assert_eq!(hole("11", s + 72), Some(TileLook::Missing), "an hour a lane has no run for is the neutral ground, not hatched");
     let gap = crate::lanes::family::tooltip(&m, &d.layout, &LaneTarget::Hole(RowKey::from("10"), s + 48)).unwrap();
-    assert_eq!(gap.rows[0].value, TipValue::NotRecorded("The collector was paused.".into()));
+    assert_eq!(gap.rows[0].label, widget_core::missing::RECORDING_GAP);
+    assert!(matches!(&gap.rows[0].value, TipValue::Text(t) if !t.contains("paused")), "the gap names its dates, not its cause: {:?}", gap.rows);
     let ro = crate::lanes::family::tooltip(&m, &d.layout, &LaneTarget::Readout(RowKey::from("10"))).unwrap();
     assert!(matches!(&ro.rows[0].value, TipValue::Partial { figure, .. } if figure == "40"), "{:?}", ro.rows);
-    assert_eq!(shown_in(&m, &d.layout, "10", "readout"), Some(Shown::Partial));
+    assert_eq!(shown_in(&m, &d.layout, "10", "readout"), Some(Shown::Exact));
     let other = crate::lanes::family::tooltip(&m, &d.layout, &LaneTarget::Readout(RowKey::from("11"))).unwrap();
     assert_eq!(other.rows[0].value, TipValue::NotRecorded(crate::lanes::facts::UNCOVERED.into()), "an hour no run covers is not the current readout");
     let nodes = d.scene.semantics();
@@ -124,7 +128,7 @@ fn the_builder_refuses_runs_a_lane_cannot_draw_by_name() {
 }
 
 #[test]
-fn every_state_a_tile_can_report_draws_a_different_scene_from_the_exact_one() {
+fn every_missing_state_a_tile_can_report_draws_a_different_scene_and_a_partial_one_draws_plain() {
     let kit = Kit::new();
     let s = jan_1936();
     let one = |v: Value| {
@@ -138,7 +142,12 @@ fn every_state_a_tile_can_report_draws_a_different_scene_from_the_exact_one() {
     };
     let (exact, sh) = scene(&one(known(40)));
     assert_eq!(sh, Some(Shown::Exact));
-    for (v, want) in [(partial(40), Shown::Partial), (at_least(40), Shown::AtLeast), (unread(), Shown::Missing), (Value::NotApplicable(reason("No convoys")), Shown::Withheld)] {
+    for v in [partial(40), at_least(40)] {
+        let (other, sh) = scene(&one(v.clone()));
+        assert_eq!(sh, Some(Shown::Exact));
+        assert_eq!(other, exact, "{v:?} draws as an exact 40");
+    }
+    for (v, want) in [(unread(), Shown::Missing), (Value::NotApplicable(reason("No convoys")), Shown::Withheld)] {
         let (other, sh) = scene(&one(v.clone()));
         assert_eq!(sh, Some(want));
         assert_ne!(other, exact, "{want:?} draws the same scene as an exact 40");
@@ -247,13 +256,13 @@ fn gap_hours_have_no_run_target() {
     let got = d.scene.hit(Point::new(x, y)).and_then(|k| d.picture.target(k));
     assert_eq!(got, Some(Target::Body(LaneTarget::Hole(RowKey::from("a"), s + 4))), "an hour inside a gap is the gap's, not the run's");
     let tip = crate::lanes::family::tooltip(&m, &d.layout, &LaneTarget::Hole(RowKey::from("a"), s + 4)).unwrap();
-    assert_eq!(tip.rows[0].value, TipValue::NotRecorded(paused.into()));
+    assert_eq!(tip.rows[0].label, widget_core::missing::RECORDING_GAP);
     assert_eq!(shown_in(&m, &d.layout, "a", &format!("hole {}", s + 4)), Some(Shown::Missing));
     let inside = at(5);
     let d = draw::<HeatLanes>(&kit, &inside, None, &LanesState::default(), body(640.0, 300.0));
     let ro = crate::lanes::family::tooltip(&inside, &d.layout, &LaneTarget::Readout(RowKey::from("a"))).unwrap();
     assert_eq!(ro.rows[0].value, TipValue::NotRecorded(paused.into()), "the displayed hour inside a gap reads as the gap");
-    assert_eq!(d.layout.visible[0].spoken.1, paused);
+    assert_eq!(d.layout.visible[0].spoken.1, widget_core::missing::RECORDING_GAP);
 }
 
 #[test]
@@ -504,7 +513,7 @@ fn kit_of<'a>(kit: &'a Kit, view: &'a dyn Fn(&LanesLayout) -> String, refused: &
 }
 
 fn summary(l: &LanesLayout) -> String {
-    let lanes: Vec<String> = l.visible.iter().map(|p| format!("{:?} {:?} {:?}", (p.index, &p.key, p.top, p.height, &p.section, &p.art, &p.art_unshown), (&p.name, p.name_tab, p.name_shown, p.track), (&p.done, &p.live, &p.readout, &p.spoken))).collect();
+    let lanes: Vec<String> = l.visible.iter().map(|p| format!("{:?} {:?} {:?}", (p.index, &p.key, p.top, p.height, &p.section, &p.art, &p.art_unshown), (&p.name, p.name_shown, p.track), (&p.done, &p.live, &p.readout, &p.spoken))).collect();
     format!("{:?}\n{}\n{:?}\n{:?}\n{:?}", l.geo, lanes.join("\n"), l.legend, l.ticks, (l.scroll, l.window, l.playhead))
 }
 
@@ -539,11 +548,8 @@ proptest! {
         let d = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(w, 900.0));
         for p in &d.layout.visible {
             for t in p.done.iter().chain(&p.live) {
-                let hatched = matches!(t.look, TileLook::Hatch | TileLook::Ramp { hatch: true, .. }) || matches!(&t.look, TileLook::Stripes { rest: Some(_), .. });
-                prop_assert_eq!(hatched, matches!(t.shown, Shown::Missing | Shown::Partial | Shown::AtLeast), "{:?} shown {:?}", t.look, t.shown);
-                if t.shown == Shown::Missing {
-                    prop_assert_eq!(&t.look, &TileLook::Hatch);
-                }
+                let unmarked = matches!(t.look, TileLook::Hatch | TileLook::Missing);
+                prop_assert_eq!(unmarked, t.shown == Shown::Missing, "{:?} shown {:?}", t.look, t.shown);
             }
         }
     }
@@ -560,7 +566,7 @@ proptest! {
             let v = n.and_then(|n| n.value.clone()).unwrap();
             let runs: Vec<&crate::Run> = d.layout.index.runs(&m, &p.key).collect();
             let now = crate::lanes::facts::at_hour(&m, &runs, m.hour).map(|r| crate::lanes::facts::tile(&m, &r.tile));
-            prop_assert_eq!(v.printed, now.as_ref().map_or_else(|| crate::lanes::facts::missing_at(&m, m.hour).to_owned(), |t| t.printed()));
+            prop_assert_eq!(v.printed, now.as_ref().map_or_else(|| crate::lanes::facts::missing_word(&m, m.hour).to_owned(), |t| t.printed()));
         }
     }
 
@@ -620,12 +626,13 @@ proptest! {
                     prop_assert!(matches!(&got, Some(Target::Body(LaneTarget::Hole(..)))), "{got:?} inside the gap {:?}", gap);
                     if let Some(Target::Body(t)) = got {
                         let tip = crate::lanes::family::tooltip(&m, &d.layout, &t).unwrap();
-                        prop_assert_eq!(&tip.rows[0].value, &TipValue::NotRecorded(gap.reason.as_str().to_owned()));
+                        prop_assert_eq!(tip.rows[0].label.as_str(), widget_core::missing::RECORDING_GAP);
+                        prop_assert!(matches!(tip.rows[0].value, TipValue::Text(_)), "{:?}", tip.rows);
                     }
                 }
                 if inside {
                     let n = nodes.iter().find(|n| n.role == Role::ListItem && n.name == p.spoken.0).and_then(|n| n.value.clone()).unwrap();
-                    prop_assert_eq!(n.printed.as_str(), gap.reason.as_str(), "the lane's node at an hour inside a gap says the gap");
+                    prop_assert_eq!(n.printed.as_str(), widget_core::missing::RECORDING_GAP, "the lane's node at an hour inside a gap says the gap");
                 }
             }
         }
@@ -699,7 +706,7 @@ fn independent_lane_facts_hold_on_kept_and_rebuilt_panels() {
     let l = probe.layout().unwrap();
     let ro = l.visible[0].readout.as_ref().unwrap().rect;
     let at = Point::new(ro.centre().x, l.geo.rows_top - l.scroll + ro.centre().y);
-    let readout_partial = |p: &Panel<HeatLanes>| {
+    let readout_plain = |p: &Panel<HeatLanes>| {
         let tip = p.tooltip().ok_or("no tooltip")?;
         match &tip.rows[0].value {
             TipValue::Partial { figure, .. } if figure == "40" => Ok(()),
@@ -721,7 +728,7 @@ fn independent_lane_facts_hold_on_kept_and_rebuilt_panels() {
         if done_has && live_has { Ok(()) } else { Err(format!("{:?}", (&lane.done, &lane.live))) }
     };
     let facts = [
-        Expected { name: "the readout of a partial run is partial in the tooltip", steps: vec![step(first.clone(), Vec::new()), step(first.clone(), vec![Poke::Move(at)])], holds: &readout_partial },
+        Expected { name: "the readout of a partial run keeps its typed reason in the tooltip", steps: vec![step(first.clone(), Vec::new()), step(first.clone(), vec![Poke::Move(at)])], holds: &readout_plain },
         Expected { name: "a recording gap is hatched in every lane", steps: vec![step(first.clone(), Vec::new())], holds: &gap_hatched },
         Expected { name: "a closed run becomes finished and its successor is the open one", steps: vec![step(first, Vec::new()), step(convoy(140), Vec::new())], holds: &later },
     ];

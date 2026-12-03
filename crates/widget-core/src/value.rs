@@ -2,6 +2,7 @@ use std::cmp::Ordering;
 use std::fmt;
 use std::sync::Arc;
 
+use crate::body::Cause;
 use crate::fixed::{Fixed, NumberError, Overflow, Ratio};
 
 pub const NOT_READ: &str = "Not read yet";
@@ -37,7 +38,10 @@ impl From<NumberError> for ValueError {
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
-pub struct Reason(Arc<str>);
+pub struct Reason {
+    text: Arc<str>,
+    cause: Option<Arc<Cause>>,
+}
 
 impl Reason {
     pub fn new(text: impl Into<Arc<str>>) -> Result<Reason, ValueError> {
@@ -45,28 +49,84 @@ impl Reason {
         if text.trim().is_empty() {
             return Err(ValueError::BlankReason);
         }
-        Ok(Reason(text))
+        Ok(Reason { text, cause: None })
+    }
+
+    pub fn caused(text: impl Into<Arc<str>>, cause: Cause) -> Result<Reason, ValueError> {
+        Ok(Reason { cause: Some(Arc::new(cause)), ..Reason::new(text)? })
     }
 
     pub fn as_str(&self) -> &str {
-        &self.0
+        &self.text
+    }
+
+    pub fn cause(&self) -> Option<&Cause> {
+        self.cause.as_deref()
+    }
+
+    fn same_storage(&self, other: &Reason) -> bool {
+        Arc::ptr_eq(&self.text, &other.text) && self.cause == other.cause
+    }
+}
+
+impl std::ops::Deref for Reason {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.text
+    }
+}
+
+impl From<&str> for Reason {
+    fn from(text: &str) -> Reason {
+        Reason::new(text).unwrap_or_else(|_| fixed_reason(NO_VALUE))
+    }
+}
+
+impl From<String> for Reason {
+    fn from(text: String) -> Reason {
+        Reason::new(text).unwrap_or_else(|_| fixed_reason(NO_VALUE))
+    }
+}
+
+impl PartialEq<str> for Reason {
+    fn eq(&self, other: &str) -> bool {
+        *self.text == *other
+    }
+}
+
+impl PartialEq<&str> for Reason {
+    fn eq(&self, other: &&str) -> bool {
+        *self.text == **other
+    }
+}
+
+impl PartialEq<Reason> for str {
+    fn eq(&self, other: &Reason) -> bool {
+        *self == *other.text
+    }
+}
+
+impl PartialEq<Reason> for &str {
+    fn eq(&self, other: &Reason) -> bool {
+        **self == *other.text
     }
 }
 
 impl fmt::Debug for Reason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Debug::fmt(&*self.0, f)
+        fmt::Debug::fmt(&*self.text, f)
     }
 }
 
 impl fmt::Display for Reason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.text)
     }
 }
 
 pub(crate) fn fixed_reason(text: &'static str) -> Reason {
-    Reason(Arc::from(text))
+    Reason { text: Arc::from(text), cause: None }
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -560,11 +620,11 @@ impl TextValue {
         match (self, other) {
             (TextValue::Known(a), TextValue::Known(b)) => Arc::ptr_eq(&a.0, &b.0),
             (TextValue::Partial { text: a, reason: r, bound: x }, TextValue::Partial { text: b, reason: s, bound: y }) => {
-                Arc::ptr_eq(&a.0, &b.0) && Arc::ptr_eq(&r.0, &s.0) && x == y
+                Arc::ptr_eq(&a.0, &b.0) && r.same_storage(s) && x == y
             }
             (TextValue::NotRecorded(a), TextValue::NotRecorded(b))
             | (TextValue::NotApplicable(a), TextValue::NotApplicable(b))
-            | (TextValue::Pending(a), TextValue::Pending(b)) => Arc::ptr_eq(&a.0, &b.0),
+            | (TextValue::Pending(a), TextValue::Pending(b)) => a.same_storage(b),
             _ => false,
         }
     }

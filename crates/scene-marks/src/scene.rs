@@ -1107,7 +1107,7 @@ impl Scene {
                 scale: [st.base.scale.x, st.base.scale.y],
                 opacity: st.base.opacity * st.fade,
                 wave: st.wave.map_or([0.0, 0.0], |w| [w.low, w.period]),
-                pad: 0.0,
+                phase: st.wave.map_or(0.0, |w| w.phase),
             },
             None => SlotRecord::IDENTITY,
         }

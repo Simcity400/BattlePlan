@@ -1076,9 +1076,12 @@ fn sidebar(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, search: &mut String,
     if group.added {
         acts.push(Act::app(AppEvent::Pages(PagesEvent::AddPage)));
     }
+    let rest_id = egui::Id::new("sidebar below pages");
     if open {
-        pages(ui, kit, app, acts);
+        let rest = ui.data(|data| data.get_temp::<f32>(rest_id));
+        pages(ui, kit, app, rest, acts);
     }
+    let below = ui.cursor().top();
     let resolved = app.folders();
     if resolved.game.is_none() || resolved.user.is_none() {
         ui.add_space(c.sidebar_pad);
@@ -1092,14 +1095,25 @@ fn sidebar(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, search: &mut String,
     campaigns(ui, kit, app, shown.header, shown.recording, acts);
     ui.add_space(c.sidebar_pad);
     library(ui, kit, app, search, entered, acts);
+    let rest = (ui.min_rect().bottom() - below).max(0.0);
+    if ui.data(|data| data.get_temp::<f32>(rest_id)).is_none_or(|was| (was - rest).abs() >= 1.0) {
+        ui.data_mut(|data| data.insert_temp(rest_id, rest));
+        ui.ctx().request_repaint();
+    }
 }
 
-fn pages(ui: &mut egui::Ui, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
+fn pages_room(available: f32, rest: Option<f32>, ratio: f32, row: f32) -> f32 {
+    let share = available * ratio;
+    let free = rest.map_or(share, |rest| available - rest);
+    free.max(share).max(row)
+}
+
+fn pages(ui: &mut egui::Ui, kit: &Kit, app: &App, rest: Option<f32>, acts: &mut Vec<Act>) {
     use app_state::pages::Shift;
     let document = app.pages().document();
     let ctx = ui.ctx().clone();
     let menu = page_menu_id();
-    let most = (ui.available_height() * kit.c.nav_pages_height_ratio).max(kit.c.nav_row_height);
+    let most = pages_room(ui.available_height(), rest, kit.c.nav_pages_height_ratio, kit.c.nav_row_height);
     egui::ScrollArea::vertical().id_salt("sidebar pages").max_height(most).auto_shrink([false, true]).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         for page in &document.pages {
@@ -2222,6 +2236,18 @@ pub fn role_name(role: Role) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sidebar_pages_take_the_room_the_rest_of_the_sidebar_leaves_and_scroll_only_without_it() {
+        let (ratio, row) = (0.45, 32.0);
+        let ten = 10.0 * row;
+        let room = pages_room(680.0, Some(260.0), ratio, row);
+        assert!(room >= ten, "ten pages fit when the campaigns and library below leave room for them: {room}");
+        assert_eq!(room, 420.0, "the list may grow into all the room below it is not using");
+        assert_eq!(pages_room(680.0, Some(600.0), ratio, row), 680.0 * ratio, "when the rest of the sidebar needs the room, the list keeps its share and scrolls");
+        assert_eq!(pages_room(680.0, None, ratio, row), 680.0 * ratio, "before the rest is measured the list takes its share");
+        assert_eq!(pages_room(40.0, Some(600.0), ratio, row), row, "and never less than one row");
+    }
 
     #[test]
     fn met_reasons_read_as_their_cause_with_a_count_and_long_lists_collapse() {

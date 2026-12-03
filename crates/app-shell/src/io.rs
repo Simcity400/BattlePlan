@@ -253,20 +253,25 @@ pub const STOPPED: &str = "the rebuild was stopped";
 pub const NOT_OPENED: &str = "The recording was not opened for reading";
 pub const IN_USE: &str = "Another BattlePlan is already using this data folder, so this one is closing";
 
+pub const INSTANCE_LOCK: &str = "instance.lock";
+
 static INSTANCE: std::sync::OnceLock<std::fs::File> = std::sync::OnceLock::new();
 
-pub fn hold_instance(data: &Path) -> Result<(), String> {
+pub fn lock_profile(data: &Path) -> Result<Option<std::fs::File>, String> {
     std::fs::create_dir_all(data).map_err(|error| format!("Couldn’t prepare the data folder {}: {error}", data.display()))?;
-    let path = data.join("instance.lock");
+    let path = data.join(INSTANCE_LOCK);
     let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).map_err(|error| format!("Couldn’t open {}: {error}", path.display()))?;
     match file.try_lock() {
-        Ok(()) => {
-            let _ = INSTANCE.set(file);
-            Ok(())
-        }
-        Err(std::fs::TryLockError::WouldBlock) => Err(format!("{IN_USE}: {}", data.display())),
+        Ok(()) => Ok(Some(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
         Err(std::fs::TryLockError::Error(error)) => Err(format!("Couldn’t lock {}: {error}", path.display())),
     }
+}
+
+pub fn hold_instance(data: &Path) -> Result<(), String> {
+    let file = lock_profile(data)?.ok_or_else(|| format!("{IN_USE}: {}", data.display()))?;
+    let _ = INSTANCE.set(file);
+    Ok(())
 }
 pub const RECORDING_DESTINATION: &str = "BattlePlan never writes over a recording, the game install or the Paradox user folder";
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

@@ -1,5 +1,5 @@
 use widget_core::Shown;
-use widget_core::tooltip::{EXACT_VALUE, TipRow, Tooltip};
+use widget_core::tooltip::{TipRow, Tooltip};
 
 use super::*;
 
@@ -80,28 +80,28 @@ fn bounds() -> TableModel {
 }
 
 #[test]
-fn a_lower_bound_is_drawn_as_one_with_its_exact_digits() {
+fn a_lower_bound_is_drawn_as_a_plain_number_with_its_exact_digits_on_hover() {
     let kit = Kit::new();
     let m = bounds();
     let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 300.0));
-    assert_eq!(shown(&m, &d, "a", "v"), Some(Shown::AtLeast));
+    assert_eq!(shown(&m, &d, "a", "v"), Some(Shown::Exact));
     let focused = tip(&m, &d, TableTarget::Cell(RowKey::from("b"), "v".into()));
-    assert!(!has_row(&focused, |r| r.label == EXACT_VALUE), "an incomplete reading has no exact-value row: {}", rows_said(&focused));
+    assert!(has_row(&focused, |r| r.exact.as_deref() == Some("1.9")), "a rounded figure keeps its exact digits on hover: {}", rows_said(&focused));
     let c = cell_of(placed(&d, "c"), 2);
-    assert!(c.printed.contains("1.9"), "a bound is drawn with its exact digits: {}", c.printed);
+    assert!(!c.printed.contains('\u{2265}'), "no bound mark: {}", c.printed);
 }
 
 #[test]
-fn a_lower_bound_says_at_least_on_every_surface() {
+fn a_lower_bound_reads_as_a_plain_number_on_every_surface() {
     let kit = Kit::new();
     let m = bounds();
     let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 300.0));
     let a = cell_of(placed(&d, "a"), 2);
-    assert!(a.spoken.starts_with("at least 300"), "speech: {}", a.spoken);
-    assert!(copy(&m, "a", 2).starts_with("at least 300"), "copy: {}", copy(&m, "a", 2));
+    assert_eq!(a.spoken, "300", "speech: {}", a.spoken);
+    assert_eq!(copy(&m, "a", 2), "300");
     let t_a = row_tip(&m, &d, "a");
     let row = t_a.rows.iter().find(|r| r.label == "Value").expect("the value's row");
-    assert_eq!(row.value, TipValue::AtLeast { figure: "300".into(), reason: "2 days unread".into() }, "the tooltip keeps the bound: {}", rows_said(&t_a));
+    assert_eq!(row.value, TipValue::Partial { figure: "300".into(), reason: "2 days unread".into() }, "the tooltip keeps the typed reason, shown as a plain number: {}", rows_said(&t_a));
     let mut t = TableBuilder::new(1);
     let who = t.who("c", "Country").id();
     let date = t.date("d", "Date").id();
@@ -109,9 +109,9 @@ fn a_lower_bound_says_at_least_on_every_surface() {
     let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 300.0));
     let when = widget_core::date::format_date_time(60_759_360);
-    assert_eq!(cell_of(placed(&d, "r"), date.index()).spoken, format!("at least {when}: 2 days unread"), "a lower-bound date speaks as every bound does");
+    assert_eq!(cell_of(placed(&d, "r"), date.index()).spoken, when, "a lower-bound date speaks as a plain date");
     let t_r = row_tip(&m, &d, "r");
-    assert!(has_row(&t_r, |r| r.value == TipValue::AtLeast { figure: when.clone(), reason: "2 days unread".into() }), "{}", rows_said(&t_r));
+    assert!(has_row(&t_r, |r| r.value == TipValue::Partial { figure: when.clone(), reason: "2 days unread".into() }), "{}", rows_said(&t_r));
 }
 
 #[test]
@@ -129,8 +129,8 @@ fn each_operand_of_a_compound_cell_keeps_its_own_state() {
     t.row("b").who(who, Who::named("B")).figure(of, Figure::of(Value::NotRecorded(reason("Losses unread"))).out_of(known(20))).stock(sum, run.clone()).stock(ai, run);
     let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(3000.0, 300.0));
-    assert_eq!(shown(&m, &d, "a", "of of"), Some(Shown::AtLeast), "the denominator keeps its lower bound");
-    assert!(cell_of(placed(&d, "a"), of.index()).printed.contains('\u{2265}'), "and draws it: {}", cell_of(placed(&d, "a"), of.index()).printed);
+    assert_eq!(shown(&m, &d, "a", "of of"), Some(Shown::Exact), "a lower-bound denominator is a plain number");
+    assert!(!cell_of(placed(&d, "a"), of.index()).printed.contains('\u{2265}'), "with no bound mark: {}", cell_of(placed(&d, "a"), of.index()).printed);
     let b = cell_of(placed(&d, "b"), of.index());
     assert!(b.printed.contains("20") && b.spoken.contains("20"), "a missing numerator still draws and speaks its recorded denominator: {b:?}");
     assert_eq!((shown(&m, &d, "b", "of"), shown(&m, &d, "b", "of of")), (Some(Shown::Missing), Some(Shown::Exact)));
@@ -157,17 +157,17 @@ fn a_collection_keeps_its_own_state() {
     let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(3000.0, 300.0));
     let p = placed(&d, "r");
-    assert!(cell_of(p, flags.index()).spoken.contains("Pacts unread"), "{}", cell_of(p, flags.index()).spoken);
-    assert_eq!(shown(&m, &d, "r", "f"), Some(Shown::Partial));
+    assert!(!cell_of(p, flags.index()).spoken.contains("Pacts unread"), "{}", cell_of(p, flags.index()).spoken);
+    assert_eq!(shown(&m, &d, "r", "f"), Some(Shown::Exact));
     let none = cell_of(p, empty.index());
-    assert!(none.spoken.contains("None") && none.spoken.contains("Wars unread"), "an empty partial list: {none:?}");
-    assert!(cell_of(p, icons.index()).spoken.contains("Traits unread"));
+    assert!(none.spoken.contains("None") && !none.spoken.contains("Wars unread"), "an empty partial list says only None: {none:?}");
+    assert!(!cell_of(p, icons.index()).spoken.contains("Traits unread"));
     let ideas = cell_of(p, loading.index());
     assert!(ideas.spoken.starts_with("Loading"), "pending icons are loading, not unrecorded: {}", ideas.spoken);
     assert!(copy(&m, "r", loading.index()).starts_with("Loading"));
     assert!(has_row(&row_tip(&m, &d, "r"), |r| r.label == "Ideas" && matches!(r.value, TipValue::Pending(_))));
-    assert_eq!(shown(&m, &d, "r", "t"), Some(Shown::Partial));
-    assert!(marks_of(p, text.index()).iter().any(|k| matches!(k, Mark::Hatch { .. })), "a partial text draws its partial tab");
+    assert_eq!(shown(&m, &d, "r", "t"), Some(Shown::Exact));
+    assert!(!marks_of(p, text.index()).iter().any(|k| matches!(k, Mark::Hatch { .. })), "a partial text draws no partial tab");
 }
 
 #[test]
@@ -183,10 +183,10 @@ fn a_figure_that_cannot_be_printed_keeps_its_state() {
     let p = placed(&d, "r");
     let share = cell_of(p, s.index());
     assert_ne!(share.spoken, "2", "a figure that cannot be printed is not an exact-looking 2");
-    assert!(share.spoken.contains("cannot be printed"), "{}", share.spoken);
+    assert_eq!(share.spoken, "\u{2014}", "{}", share.spoken);
     assert!(!matches!(shown(&m, &d, "r", "s"), Some(Shown::Exact) | None));
-    assert_eq!(shown(&m, &d, "r", "d"), Some(Shown::AtLeast), "a lower-bound date keeps its bound");
-    assert!(cell_of(p, date.index()).spoken.starts_with("at least"), "{}", cell_of(p, date.index()).spoken);
+    assert_eq!(shown(&m, &d, "r", "d"), Some(Shown::Exact), "a lower-bound date is a plain date");
+    assert!(!cell_of(p, date.index()).spoken.starts_with("at least"), "{}", cell_of(p, date.index()).spoken);
 }
 
 #[test]
@@ -267,7 +267,7 @@ fn sort_ranks_on_what_is_reported() {
     let t_r = row_tip(&m, &d, "r");
     assert!(has_row(&t_r, |r| r.label == "Balance" && r.value == TipValue::Figure("\u{2212}4".into())), "the measure a stock ranks on is shown: {}", rows_said(&t_r));
     assert!(!marks_of(placed(&d, "r"), win.index()).iter().any(|k| matches!(k, Mark::Fill { .. })), "a rate the model withholds draws no bar");
-    assert_eq!((shown(&m, &d, "r", "w won"), shown(&m, &d, "r", "w rate")), (Some(Shown::Partial), Some(Shown::Missing)), "the counts are drawn with their states, and the withheld rate as missing");
+    assert_eq!((shown(&m, &d, "r", "w won"), shown(&m, &d, "r", "w rate")), (Some(Shown::Exact), Some(Shown::Missing)), "a partial count is a plain number, and the withheld rate is missing");
     let s = m.rows().position(&RowKey::from("s")).unwrap();
     let f = compose(&m, s, win.index(), None);
     let rate = f.item(Field::Rate).expect("the rate fact");
@@ -330,7 +330,7 @@ fn what_is_only_painted_is_also_said() {
     let head = nodes.iter().find(|n| n.role == Role::ColumnHeader && n.name.starts_with("Factories")).expect("the header");
     assert!(head.name.contains("per day"), "the header's unit is said: {}", head.name);
     let parts = nodes.iter().find(|n| n.role == Role::ColumnHeader && n.name.starts_with("Balance")).expect("the parts header");
-    assert!(parts.value.as_ref().is_some_and(|v| v.spoken.contains("Shortages unread")), "a header part's missing reason is said: {:?}", parts.value);
+    assert!(parts.value.as_ref().is_some_and(|v| v.spoken.starts_with("Short, Data missing; Over") && !v.spoken.contains("Shortages unread")), "a header part that was not recorded is said as missing data, never by its reason: {:?}", parts.value);
     assert!(nodes.iter().any(|n| n.name == "Counted at noon"), "the end note is said");
     let cx = kit.cx();
     let zero = marks_of(placed(&d, "x"), 4).into_iter().find_map(|k| if let Mark::Text { ink, text, .. } = k { glyphs(text).contains('0').then_some(*ink) } else { None }).expect("a drawn zero");
@@ -465,10 +465,9 @@ fn tip_says(row: &TipRow, f: &widget_core::Formatted) -> bool {
         None => printed == &f.exact || (f.exact.contains('/') && printed == &f.drawn),
     };
     match (&row.value, f.look) {
-        (TipValue::Figure(x), Look::Figure | Look::Zero) => exact(x),
-        (TipValue::AtLeast { figure, reason }, Look::AtLeast) => exact(figure) && f.reason.as_ref().is_some_and(|r| r.as_str() == reason),
-        (TipValue::Partial { figure, reason }, Look::Partial) => (exact(figure) || figure.ends_with(" listed") || figure == "None") && f.reason.as_ref().is_some_and(|r| r.as_str() == reason),
-        (TipValue::NotRecorded(r), Look::NotRecorded | Look::GameWindowMissing) | (TipValue::NotApplicable(r), Look::NotApplicable) | (TipValue::Pending(r), Look::Pending) => f.reason.as_ref().is_some_and(|x| x.as_str() == r),
+        (TipValue::Figure(x), Look::Figure | Look::Zero) => f.reason.is_none() && exact(x),
+        (TipValue::Partial { figure, reason }, Look::Figure | Look::Zero) => (exact(figure) || figure == "None") && f.reason.as_ref() == Some(reason),
+        (TipValue::NotRecorded(r), Look::NotRecorded) | (TipValue::NotApplicable(r), Look::NotApplicable) | (TipValue::Pending(r), Look::Pending) => f.reason.as_ref() == Some(r),
         _ => false,
     }
 }
@@ -496,8 +495,8 @@ proptest! {
             let copied = exact_text(&m, 0, c);
             for x in entries {
                 if x.fact.strip_prefix(&spaced).is_some_and(|rest| rest.starts_with("art")) {
-                    prop_assert!(speech.contains("picture not available"), "{}: a missing picture is not spoken: {}", x.fact, speech);
-                    prop_assert!(tip.rows.iter().any(|r| r.label == "Picture"), "{}: a missing picture is not in the tooltip: {}", x.fact, rows_said(&tip));
+                    prop_assert!(!speech.contains("picture not available"), "{}: a missing picture is a placeholder, never a sentence: {}", x.fact, speech);
+                    prop_assert!(tip.rows.iter().all(|r| r.label != "Picture"), "{}: nor a tooltip row: {}", x.fact, rows_said(&tip));
                     continue;
                 }
                 let item = f.items().into_iter().find(|i| i.field.name(&key) == x.fact);
@@ -530,7 +529,7 @@ impl widget_core::art::ArtAtlas for Atlas {
 }
 
 #[test]
-fn art_that_is_not_shown_is_named_in_drawing_speech_and_tooltip() {
+fn art_that_is_not_shown_is_a_placeholder_and_never_a_sentence() {
     let kit = Kit::new();
     let mut t = TableBuilder::new(1);
     let who = t.who("c", "Country").id();
@@ -548,22 +547,20 @@ fn art_that_is_not_shown_is_named_in_drawing_speech_and_tooltip() {
         let read = TableFamily::drawn(&m, &layout);
         let art = |fact: &str| read.iter().find(|x| &*x.subject == "GER" && x.fact == fact).map(|x| x.shown);
         let tip = tooltip(&m, &layout, &TableTarget::Row(RowKey::from("GER"))).unwrap();
-        let named = |short: &str| tip.rows.iter().any(|r| r.label == "Picture" && r.value == TipValue::NotRecorded(format!("{short} picture not available")));
         assert_eq!(art("i art 0"), Some(Shown::Missing), "an icon with no picture is shown as missing art");
-        assert!(cell_of(p, traits.index()).spoken.contains("BRV picture not available") && named("BRV"), "and named in speech and tooltip");
+        assert!(tip.rows.iter().all(|r| r.label != "Picture"), "the tooltip has no picture rows: {}", rows_said(&tip));
+        assert!(p.cells().all(|c| !c.spoken.contains("picture not available")), "and speech no picture sentence");
         let flag = (art("c art 0"), art("f art 0"));
         if flags_shown {
             assert_eq!(flag, (None, None), "a flag the atlas holds is not missing");
-            assert!(!cell_of(p, who.index()).spoken.contains("picture not available") && !named("GER"));
         } else {
             assert_eq!(flag, (Some(Shown::Missing), Some(Shown::Missing)), "a placeholder flag is shown as missing art");
-            assert!(cell_of(p, who.index()).spoken.contains("GER picture not available") && named("GER") && named("ITA"), "and named: {}", rows_said(&tip));
         }
     }
 }
 
 #[test]
-fn a_cell_too_narrow_for_its_missing_mark_still_shows_the_state_with_area() {
+fn a_deep_tree_cell_keeps_room_past_its_indent_and_shows_its_missing_state_with_area() {
     let kit = Kit::new();
     let mut t = TableBuilder::new(1);
     let v = t.figure("v", "Value", Format::Integer).width(Width::Slim).fixed().keep().id();
@@ -585,7 +582,7 @@ fn a_cell_too_narrow_for_its_missing_mark_still_shows_the_state_with_area() {
         let key = format!("{chain}5");
         let p = placed(&d, &key);
         let cell = cell_of(p, v.index()).rect;
-        assert!(cell.width() < kit.cx().styles.missing.stub_width + kit.cx().styles.table.tree_indent * 5.0, "the case needs a cell narrower than its indent and chip: {cell:?}");
+        assert!(cell.width() > kit.cx().styles.table.tree_indent * 5.0 + kit.cx().styles.table.cell_pad_x * 2.0, "the column gives its deepest row room past the indent lanes: {cell:?}");
         let area = |r: Rect| r.width() > 0.0 && r.height() > 0.0;
         let inside = |r: Rect| r.x0 >= cell.x0 - 1e-3 && r.x1 <= cell.x1 + 1e-3 && r.y0 >= cell.y0 - 1e-3 && r.y1 <= cell.y1 + 1e-3;
         let marks = marks_of(p, v.index());
@@ -640,4 +637,13 @@ fn empty_table_draws_sentence_and_hides_column_headers() {
     let nodes = d.scene.semantics();
     assert!(nodes.iter().any(|n| n.role == Role::Status && n.name == "No land battles yet at this date."), "empty table states why: {nodes:?}");
     assert!(!nodes.iter().any(|n| n.role == Role::ColumnHeader), "empty table does not draw empty column headers: {nodes:?}");
+
+    let mut t = TableBuilder::new(1);
+    t.text("d", "Date").id();
+    t.unavailable("Kandor has no navy at this date.");
+    let m = t.build().unwrap().into_model();
+    assert!(matches!(m.body(), Some(widget_core::Body::NotApplicable { .. })));
+    let d = draw(&kit, &m, None, &TableState::default(), body(900.0, 300.0));
+    let said: Vec<String> = d.scene.semantics().into_iter().filter(|n| n.role == Role::Status).map(|n| n.name).collect();
+    assert_eq!(said, [widget_core::body::NOTHING_SHOWN], "a table that does not apply says the family's empty sentence, never data missing");
 }

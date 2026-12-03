@@ -47,7 +47,8 @@ fn a_click_pins_what_the_hover_showed() {
     let mid = Point::new(l.to_px(f32::midpoint(g.x0, g.x1)), l.plot.centre().y);
     moved(&kit, &mut panel, mid);
     let hovered = panel.tooltip().expect("the hover shows the gap");
-    assert_eq!(hovered.note.as_deref(), Some("No session was recorded. Game not running"), "the note is the kind, then the text: {hovered:?}");
+    assert_eq!(hovered.title, format!("{} \u{b7} {}", widget_core::missing::RECORDING_GAP, widget_core::date::format_date_range(H1936 + 5000, H1936 + 5000)), "the gap says Recording gap and its dates: {hovered:?}");
+    assert_eq!(hovered.note, None);
     click(&kit, &mut panel, mid);
     assert_eq!(panel.tooltip(), Some(widget_core::Tooltip { pinned: true, ..hovered }), "the pin shows what the hover showed, and says it is pinned");
 }
