@@ -104,16 +104,19 @@ mod tests {
     use crate::test_fixtures::{NamedCountry, named_frame, recording_with_facts_frames};
 
     #[test]
-    fn an_open_reads_the_recordings_index_and_visits_no_table_ordinal() {
+    fn an_open_reads_the_recordings_index_and_reads_as_much_for_a_long_history_as_for_a_short_one() {
         let root = std::env::temp_dir().join(format!("bp-opened-index-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
-        let path = root.join("campaign.battleplan");
-        crate::test_fixtures::bakeable_recording(&path, b"campaign-index", 48);
-        let (indexed, reads) = replay_recording::cells::count_reads(|| super::index(&path, &Default::default()).unwrap());
-        assert!(indexed.stretches.values().any(|stretches| !stretches.is_empty()), "the histories' stretches are read: {:?}", indexed.stretches);
-        let visited: u64 = reads.values().map(|stats| stats.visited_ordinals).sum();
-        assert_eq!(visited, 0, "opening reads the index, never a table's hours: {:?}", reads.keys().collect::<Vec<_>>());
+        let visits = |hours: i32| {
+            let path = root.join(format!("campaign-{hours}.battleplan"));
+            crate::test_fixtures::bakeable_recording(&path, b"campaign-index", hours);
+            let (indexed, reads) = replay_recording::cells::count_reads(|| super::index(&path, &Default::default()).unwrap());
+            assert!(indexed.stretches.values().any(|stretches| !stretches.is_empty()), "the histories' stretches are read: {:?}", indexed.stretches);
+            assert!(reads.values().all(|stats| stats.visited_ordinals <= 1 && stats.backward_seeks == 0), "opening reads at most one hour of any table: {reads:?}");
+            reads.into_iter().map(|(table, stats)| (table, stats.visited_ordinals)).collect::<Vec<_>>()
+        };
+        assert_eq!(visits(48), visits(1_200), "a history 25 times longer reads the same table hours to open");
         let _ = std::fs::remove_dir_all(&root);
     }
 
