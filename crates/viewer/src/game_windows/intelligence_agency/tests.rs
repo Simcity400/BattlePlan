@@ -115,7 +115,7 @@ fn empty_operations_replace_the_authored_prerequisite_and_unread_is_distinct() {
     view.operations = Err("The synthetic operations were unread.".to_owned());
     configure_main(root, resources.localisation(), &mut instance, &mut tooltips, &view);
     assert_eq!(instance.control(root, control).unwrap().text.as_deref(), Some("\u{2014}"));
-    assert_eq!(tooltips[&control.path].body.as_deref(), Some("Not recorded: The synthetic operations were unread."), "a reason always opens as one, so the composition withholds it from the hover");
+    assert_eq!((tooltips[&control.path].body.as_deref(), tooltips[&control.path].missing.as_slice()), (None, &["The synthetic operations were unread.".to_owned()][..]), "the reason rides as the hover's missing state, never its text");
 }
 
 #[test]
@@ -262,16 +262,16 @@ fn an_unavailable_target_flag_keeps_the_running_operation_and_its_named_placehol
     let (_, rect, label) = plan.placeholders.iter().find(|(path, _, _)| path.ends_with("/btn_target_flag")).unwrap();
     assert_eq!(rect.map(|bounds| [bounds[2], bounds[3]]), Some([19.0, 14.0]));
     assert_eq!(label.title, "SUN");
-    assert!(label.body.as_deref().is_some_and(|reason| reason.contains("flag atlas binding")));
+    assert!(label.body.is_none() && label.missing.is_empty(), "a placeholder names its item; why its art is missing goes to the notes");
     assert!(plan.warnings.iter().any(|warning| warning.contains("flag atlas binding") && warning.contains("SUN")));
     for (label, value) in [("Target", "SUN"), ("Target flag for SUN", UNBOUND_TARGET_FLAG)] {
         let line = plan.text.iter().find(|entry| entry.label == label).unwrap();
         assert_eq!(line.value.as_deref(), Some(value));
         assert!(line.missing.is_none());
     }
-    let details = plan.sub_windows[0].tooltip_overrides.values().next().unwrap().body.as_deref().unwrap();
-    assert!(details.lines().any(|line| line == "Target: SUN"));
-    assert!(details.lines().any(|line| line == format!("Target flag for SUN: {UNBOUND_TARGET_FLAG}")));
+    let details = plan.sub_windows[0].tooltip_overrides.values().next().unwrap();
+    assert_eq!(details.body.as_deref(), Some("Target: SUN"));
+    assert_eq!(details.missing, [NETWORK_NOT_RECORDED.to_owned()]);
 
     let sources = Sources { resources: &fixture, ..sources };
     let mut plan = ComposedPlan::default();
@@ -306,10 +306,10 @@ fn an_unavailable_target_flag_keeps_the_running_operation_and_its_named_placehol
         compose_operations(&mut plan, &layout, root, &sources, &view).unwrap();
         assert!(plan.text.iter().any(|entry| entry.label == "Duration (days)" && entry.value.as_deref() == Some("17")));
         let explains = |reason: &str| reason.contains("operation_duration_text") && reason.contains(detail);
-        assert!(plan.text.iter().any(|entry| entry.label == "Duration display" && entry.value.as_deref().is_some_and(explains)));
+        assert!(plan.text.iter().any(|entry| entry.label == "Duration display" && entry.value.is_none() && entry.missing.as_deref().is_some_and(explains)));
         assert!(plan.warnings.iter().any(|warning| explains(warning)));
         assert!(plan.warnings.iter().all(|warning| !warning.contains("container_tokens")));
-        assert!(plan.sub_windows[0].tooltip_overrides.values().any(|tooltip| tooltip.body.as_deref().is_some_and(explains)));
+        assert!(plan.sub_windows[0].tooltip_overrides.values().any(|tooltip| tooltip.missing.iter().any(|why| explains(why)) && !tooltip.body.as_deref().is_some_and(explains)));
         assert!(plan.sub_windows[0].parts.iter().all(|part| !part.path.ends_with("operation_duration_text")));
     }
 }

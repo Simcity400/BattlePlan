@@ -660,6 +660,9 @@ impl Games {
             Ok(composition) => {
                 let before = held.shown.as_ref().map_or(&[][..], |shown| shown.composition.warnings.as_slice());
                 crate::missing::log_changed("game window", before, &composition.warnings);
+                for (data, why) in &composition.withheld {
+                    crate::missing::met(data, why, composition.read_hour.or(Some(reply.hour)));
+                }
                 let panel = held.shown.take().and_then(|shown| shown.panel);
                 held.note = None;
                 held.hover = None;
@@ -1159,7 +1162,7 @@ mod tests {
         let mut tab = region("root.tab", [0.0, 0.0, 10.0, 10.0]);
         tab.view = Some("policy".to_owned());
         let mut note = region("root.note", [0.0, 0.0, 10.0, 10.0]);
-        note.tooltip = Some(GameWindowTooltip { title: "Funds".to_owned(), body: Some("12".to_owned()), detail: None });
+        note.tooltip = Some(GameWindowTooltip { title: "Funds".to_owned(), body: Some("12".to_owned()), detail: None, missing: Vec::new() });
         let mut scroll = region("root.list", [0.0, 0.0, 10.0, 10.0]);
         scroll.scroll = Some(list("root.list", GameWindowScrollControl::List, 0.0));
         scroll.passthrough = true;
@@ -1169,7 +1172,7 @@ mod tests {
         assert_eq!(role(&scroll), egui::accesskit::Role::ScrollBar);
         assert!(actionable(&close) && actionable(&tab) && actionable(&scroll) && !actionable(&note));
         tab.disabled = true;
-        tab.tooltip = Some(GameWindowTooltip { title: "Policy".to_owned(), body: None, detail: Some("Needs a design team".to_owned()) });
+        tab.tooltip = Some(GameWindowTooltip { title: "Policy".to_owned(), body: None, detail: Some("Needs a design team".to_owned()), missing: Vec::new() });
         assert!(!actionable(&tab));
         assert_eq!(region_value(&tab).as_deref(), Some("unavailable, Needs a design team"));
         assert_eq!(region_name(&close, "Equipment designer"), "Close Equipment designer");
@@ -1178,7 +1181,7 @@ mod tests {
     #[test]
     fn a_wheel_goes_to_the_list_under_the_pointer_and_a_click_to_the_art_above_it() {
         let mut button = region("root.row/button", [10.0, 10.0, 20.0, 10.0]);
-        button.tooltip = Some(GameWindowTooltip { title: "Row".to_owned(), body: None, detail: None });
+        button.tooltip = Some(GameWindowTooltip { title: "Row".to_owned(), body: None, detail: None, missing: Vec::new() });
         let mut scroll = region("root.list", [0.0, 0.0, 100.0, 100.0]);
         scroll.scroll = Some(list("root.list", GameWindowScrollControl::List, 0.0));
         scroll.passthrough = true;
