@@ -163,7 +163,7 @@ fn layout_from(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState
     let presence = Presence::of(model);
     let spec = &model.spec.0;
     let width = body.width();
-    let base = Columns::fit_tab(presence, 0.0, false, width, spec, cx);
+    let base = Columns::fit(presence, 0.0, width, spec, cx);
 
     let mut tops = Vec::with_capacity(t.len());
     let mut y = 0.0;
@@ -182,8 +182,7 @@ fn layout_from(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState
     let next_rows = next.map(|n| (n, if n.rows.columns() == t.columns() { cols.clone() } else { Cols::of(&n.rows) }));
     let mut facts: Vec<Option<Facts<'_>>> = (first..last).map(|i| (!is_heading(t, &cols, i)).then(|| compose(t, &cols, spec, i))).collect();
     let widest = facts.iter().flatten().map(|f| figure_width(f, cx)).fold(0.0f32, f32::max);
-    let any_tab = facts.iter().flatten().any(|f| f.printed().tab);
-    let columns = Columns::fit_tab(presence, widest, any_tab, width, spec, cx);
+    let columns = Columns::fit(presence, widest, width, spec, cx);
 
     let (mut kept, before) = match prior {
         Some(p) if p.columns == columns => {
