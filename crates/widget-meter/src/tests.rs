@@ -792,7 +792,7 @@ proptest! {
             prop_assert_eq!(&p.row.spoken.printed, &printed.drawn);
             prop_assert!(p.row.spoken.spoken.contains(&printed.spoken), "{} lacks {}", p.row.spoken.spoken, printed.spoken);
             if let Some(r) = f.value.value().reason() {
-                prop_assert!(p.row.spoken.spoken.contains(r.as_str()), "the reason is spoken: {}", p.row.spoken.spoken);
+                prop_assert!(!p.row.spoken.spoken.contains(r.as_str()), "a reason is never spoken: {}", p.row.spoken.spoken);
             }
             prop_assert!(nodes.iter().any(|n| n.role == Role::ListItem && n.name == p.row.spoken.name && n.value.as_ref().is_some_and(|v| v.printed == p.row.spoken.printed)));
         }
