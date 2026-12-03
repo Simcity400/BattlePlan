@@ -60,6 +60,7 @@ fn reply_of(event: &AppEvent) -> Option<(Request, Token)> {
         AppEvent::Export(event) => (Request::Export, event.reply()),
         AppEvent::Update(event) => (Request::Update, event.reply()),
         AppEvent::Files(event) => (Request::Files, event.reply()),
+        AppEvent::Edits(event) => (Request::Edits, event.reply()),
         _ => return None,
     };
     token.map(|token| (request, token))
@@ -87,6 +88,7 @@ fn failure(app: &App, request: &Request, token: Token) -> AppEvent {
             _ => AppEvent::Map(*surface, MapEvent::NotCreated { token, why }),
         },
         Request::Library => AppEvent::Library(LibraryEvent::NotListed { token, why }),
+        Request::Edits => AppEvent::Edits(crate::library::EditsEvent::Done { token, result: Err(why) }),
         Request::Layouts => AppEvent::LayoutsWrite(SaveEvent::NotWritten(token, why)),
         Request::Settings => AppEvent::SettingsWrite(SaveEvent::NotWritten(token, why)),
         Request::Notes => AppEvent::NotesWrite(SaveEvent::NotWritten(token, why)),

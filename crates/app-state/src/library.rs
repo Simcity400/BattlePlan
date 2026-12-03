@@ -230,3 +230,195 @@ impl Machine for Library {
         }
     }
 }
+
+pub type Flags = std::collections::BTreeMap<RecordingId, String>;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Job {
+    Rename { recording: RecordingId, path: PathBuf, name: String },
+    Flag { recording: RecordingId, tag: Option<String> },
+}
+
+impl Job {
+    pub fn failed(&self) -> &'static str {
+        match self {
+            Job::Rename { .. } => "Couldn’t rename the recording.",
+            Job::Flag { .. } => "Couldn’t change the campaign flag.",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Finished {
+    pub warning: Option<String>,
+    pub flags: Option<Flags>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Task {
+    Idle,
+    Running { job: Job, token: Token },
+    Failed { job: Job, why: String },
+    Warned { why: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Edits {
+    task: Task,
+    flags: Flags,
+    written: bool,
+    mint: Mint,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EditsEvent {
+    Do(Job),
+    Done { token: Token, result: Result<Finished, String> },
+    Retry,
+    Dismiss,
+    #[serde(skip)]
+    Loaded(Flags),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EditsEffect {
+    Run { token: Token, job: Job },
+}
+
+impl Kind for EditsEvent {
+    fn kind(&self) -> &'static str {
+        match self {
+            EditsEvent::Do(_) => "do",
+            EditsEvent::Done { .. } => "done",
+            EditsEvent::Retry => "retry",
+            EditsEvent::Dismiss => "dismiss",
+            EditsEvent::Loaded(_) => "loaded",
+        }
+    }
+}
+
+impl Event for EditsEvent {
+    fn reply(&self) -> Option<Token> {
+        match self {
+            EditsEvent::Done { token, .. } => Some(*token),
+            _ => None,
+        }
+    }
+}
+
+impl Kind for EditsEffect {
+    fn kind(&self) -> &'static str {
+        match self {
+            EditsEffect::Run { job: Job::Rename { .. }, .. } => "rename",
+            EditsEffect::Run { job: Job::Flag { .. }, .. } => "flag",
+        }
+    }
+}
+
+impl Default for Edits {
+    fn default() -> Self {
+        Edits { task: Task::Idle, flags: Flags::new(), written: false, mint: Mint::default() }
+    }
+}
+
+impl Edits {
+    pub fn task(&self) -> &Task {
+        &self.task
+    }
+
+    pub fn flag(&self, recording: &RecordingId) -> Option<&str> {
+        self.flags.get(recording).map(String::as_str)
+    }
+
+    pub fn busy(&self) -> bool {
+        matches!(self.task, Task::Running { .. })
+    }
+
+    fn run(&mut self, job: Job) -> Outcome<EditsEffect> {
+        let token = self.mint.next();
+        self.task = Task::Running { job: job.clone(), token };
+        Outcome::one(EditsEffect::Run { token, job })
+    }
+}
+
+impl Machine for Edits {
+    type Event = EditsEvent;
+    type Effect = EditsEffect;
+
+    const TABLE: &'static [Transition] = table! {
+        "idle", "do" => "running" ["rename"];
+        "idle", "do" => "running" ["flag"];
+        "failed", "do" => "running" ["rename"];
+        "failed", "do" => "running" ["flag"];
+        "warned", "do" => "running" ["rename"];
+        "warned", "do" => "running" ["flag"];
+        "running", "done" => "idle";
+        "running", "done" => "warned";
+        "running", "done" => "failed";
+        "failed", "retry" => "running" ["rename"];
+        "failed", "retry" => "running" ["flag"];
+        "failed", "dismiss" => "idle";
+        "warned", "dismiss" => "idle";
+        "idle", "loaded" => "idle";
+        "running", "loaded" => "running";
+        "failed", "loaded" => "failed";
+        "warned", "loaded" => "warned";
+    };
+    const RESTING: &'static [&'static str] = &["idle", "running", "failed", "warned"];
+
+    fn step(&mut self, event: EditsEvent) -> Outcome<EditsEffect> {
+        if let Some(token) = event.reply() {
+            if !self.awaiting().contains(&token) {
+                return Outcome::Ignored(Ignored::Stale);
+            }
+        }
+        match (&self.task, event) {
+            (Task::Running { .. }, EditsEvent::Do(_)) => Outcome::Ignored(Ignored::NotNow),
+            (_, EditsEvent::Do(job)) => self.run(job),
+            (Task::Running { job, .. }, EditsEvent::Done { result, .. }) => {
+                self.task = match result {
+                    Ok(Finished { warning, flags }) => {
+                        if let Some(flags) = flags {
+                            self.flags = flags;
+                            self.written = true;
+                        }
+                        warning.map_or(Task::Idle, |why| Task::Warned { why })
+                    }
+                    Err(why) => Task::Failed { job: job.clone(), why },
+                };
+                Outcome::none()
+            }
+            (Task::Failed { job, .. }, EditsEvent::Retry) => {
+                let job = job.clone();
+                self.run(job)
+            }
+            (Task::Failed { .. } | Task::Warned { .. }, EditsEvent::Dismiss) => {
+                self.task = Task::Idle;
+                Outcome::none()
+            }
+            (_, EditsEvent::Loaded(_)) if self.written => Outcome::Ignored(Ignored::Unchanged),
+            (_, EditsEvent::Loaded(flags)) if flags == self.flags => Outcome::Ignored(Ignored::Unchanged),
+            (_, EditsEvent::Loaded(flags)) => {
+                self.flags = flags;
+                Outcome::none()
+            }
+            _ => Outcome::Ignored(Ignored::NotNow),
+        }
+    }
+
+    fn kind(&self) -> &'static str {
+        match self.task {
+            Task::Idle => "idle",
+            Task::Running { .. } => "running",
+            Task::Failed { .. } => "failed",
+            Task::Warned { .. } => "warned",
+        }
+    }
+
+    fn awaiting(&self) -> Vec<Token> {
+        match &self.task {
+            Task::Running { token, .. } => vec![*token],
+            _ => Vec::new(),
+        }
+    }
+}
