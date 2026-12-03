@@ -8,7 +8,7 @@ If a rule here fights the task in front of you, say so and get a human sign-off 
 
 ## Asking the user
 
-- Never put a question in an ordinary reply: it is not seen and will not be answered. Ask only with the question tool (`AskUserQuestion`), and make each question stand on its own.
+- Never put a question in an ordinary reply: it is not seen or answered. Ask only with the question tool (`AskUserQuestion`), and make each question stand on its own.
 
 ## Glossary
 
@@ -71,7 +71,7 @@ All Rust is in `crates/`; names group by prefix.
 
 ## Building
 
-- Rust builds with plain `cargo` through one cache every worktree shares (ADR 1001, local build cache); `tools/cache_warmer.py` fills it with each new commit by itself: never wait for it. Never pass `--target-dir` or `-j`, or set `CARGO_TARGET_DIR`.
+- Rust builds with plain `cargo` via one cache every worktree shares (ADR 1001, local build cache); `tools/cache_warmer.py` fills it with each new commit by itself: never wait for it. Never pass `--target-dir` or `-j`, or set `CARGO_TARGET_DIR`.
 - Before review run `cargo clippy -p <crate> --all-targets --no-deps`, never `cargo check`. Build release only to run a binary; releases build in GitHub Actions (ADR 0001).
 - Desktop app: `cargo build --release -p app-shell`. Command-line recorder: `cargo build --release -p recorder -p collector`.
 
@@ -82,7 +82,7 @@ All Rust is in `crates/`; names group by prefix.
 - Extend before you add: put the case in an existing test where one fits. Test at the lowest layer that fails on `main`, not again in a wrapper.
 - A logic, data or format bug gets a failing test first, then the fix. A recording bug gets a `recorder-oracle-*` case that fails before the fix. A purely visual bug gets before/after captures and no test.
 - Tests never wait on sleeps or wall-clock time. Flaky tests are fixed, not retried. A skipped test needs a tracking issue on the line above: `// quarantine: #1234 why`.
-- Never run a suite: only the test you added or changed (`cargo test -p <crate> -- <name>`).
+- Never run a suite: only the test you added or changed (`cargo test -p <crate> -- <name>`). Suites are CI's.
 - A user-visible UI change gets one pass in the running app, done once by the primary agent after integrating. Subagents don't launch their own.
 
 ## Code
