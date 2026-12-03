@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use proptest::prelude::*;
-use replay_data::rows::{ArmyMixRow, ArmyTotalRow, CountryFactoriesRow, CountryGameScoreRow, LexicalTokenRow, Recorded, RowCodec, SubjectRow, TableId, TagHolderRow, TagNameRow};
+use replay_data::rows::{ArmyMixRow, ArmyTotalRow, CountryFactoriesRow, CountryGameScoreRow, Field, Kind, LexicalTokenRow, List, Recorded, RowCodec, RowsVisit, SubjectRow, TableId, TableRows, TagHolderRow, TagNameRow};
 use replay_journal::synthetic::{Input, Sample, Synthetic};
 use replay_recording::columnar_frames::Recording;
 use timeline::Span;
@@ -383,7 +383,12 @@ impl Plan {
     }
 
     pub fn write_seen(&self, seen: &mut dyn FnMut(&replay_columnar::store::Store, u32, i32, bool)) -> Campaign {
+        self.write_seen_covering(&Covering::none(), seen)
+    }
+
+    pub fn write_seen_covering(&self, covering: &Covering, seen: &mut dyn FnMut(&replay_columnar::store::Store, u32, i32, bool)) -> Campaign {
         let layout = self.layout();
+        let mut generated = Generated::new(covering);
         let writers = recorder_derive_framework::framework::Writers::new(Vec::new());
         let mut file = replay_journal::fixtures::writer(writers, replay_journal::fixtures::identity(b"generated campaign", 0), |_| {});
         for (run, (&first, plan)) in (0u32..).zip(layout.firsts.iter().zip(&self.runs)) {
@@ -391,11 +396,14 @@ impl Plan {
             let units = u32::try_from(plan.hours.len().div_ceil(720).max(1)).unwrap_or(u32::MAX);
             let mut synthetic = Synthetic::new(1, first).unwrap();
             file.start_run(1, replay_columnar::envelope::epoch::START, first).unwrap();
+            generated.begin_run();
             for ordinal in 0..units * replay_columnar::envelope::UNIT_ORDINALS {
                 let at = ordinal as usize;
                 let (world, coverage) = &hours[at.min(hours.len() - 1)];
                 let coverage = if at < hours.len() { *coverage } else { [Coverage::Complete; 7] };
                 write(&mut synthetic, plan, world, coverage, at);
+                let hour = first.saturating_add(i32::try_from(ordinal).unwrap_or(i32::MAX));
+                generated.write(&mut synthetic, hour, at < hours.len());
                 let recorded = plan.hours.get(at).is_some_and(|planned| planned.recorded);
                 synthetic.end_encoded(|manifest, sections| file.hour_seen(manifest, sections, &mut |store, hour| seen(store, run, hour, recorded))).unwrap().unwrap();
             }
@@ -476,6 +484,376 @@ pub fn snapshot<R: replay_data::rows::RowCodec>(synthetic: &mut Synthetic, table
 
 pub fn holder(tag: &str, number: u32, slot: u32, id: u32) -> TagHolderRow {
     TagHolderRow { number, epoch: 0, slot, id, tag: tag.as_bytes().to_vec() }
+}
+
+pub const WRITTEN: [TableId; 8] = [TableId::TagHolders, TableId::TagNames, TableId::LexicalTokens, TableId::CountryFactories, TableId::ArmyTotals, TableId::ArmyMix, TableId::CountryGameScores, TableId::Subjects];
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Covering {
+    pub tables: Vec<TableId>,
+    pub seed: u64,
+}
+
+impl Covering {
+    pub fn none() -> Self {
+        Self::default()
+    }
+
+    pub fn of(tables: impl IntoIterator<Item = TableId>, seed: u64) -> Self {
+        let tables: BTreeSet<TableId> = tables.into_iter().filter(|table| !WRITTEN.contains(table)).collect();
+        Self { tables: tables.into_iter().collect(), seed }
+    }
+}
+
+struct Rng(u64);
+
+fn mix(mut z: u64) -> u64 {
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+impl Rng {
+    fn new(parts: &[u64]) -> Self {
+        Self(parts.iter().fold(0x9E37_79B9_7F4A_7C15, |state, &part| mix(state ^ part)))
+    }
+
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        mix(self.0)
+    }
+
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n.max(1)
+    }
+
+    fn chance(&mut self, percent: u64) -> bool {
+        self.below(100) < percent
+    }
+
+    fn pick<T: Copy>(&mut self, from: &[T]) -> T {
+        from[self.below(from.len() as u64) as usize]
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Val {
+    Int(i128),
+    Flag(bool),
+    Absent,
+    Missing,
+    Text(Vec<u8>),
+    U32s(Vec<u32>),
+    U64s(Vec<u64>),
+}
+
+const TEXTS: [&str; 6] = ["AAA", "BBB", "CCC", "infantry", "armour", "artillery"];
+const HOUR_WORDS: [&str; 12] = ["hour", "hours", "since", "start", "began", "begin", "date", "day", "first", "last", "until", "end"];
+const LATER_WORDS: [&str; 3] = ["until", "end", "expires"];
+const COUNTRY_WORDS: [&str; 24] = [
+    "country", "owner", "holder", "attacker", "defender", "winner", "loser", "target", "raider", "overlord", "subject", "sender", "receiver", "giver", "recipient", "controller", "occupier", "member", "killer", "victim", "seller", "buyer", "capitulated", "leader",
+];
+const SMALL_WORDS: [&str; 14] = ["kind", "type", "class", "phase", "outcome", "status", "state", "level", "result", "category", "mode", "side", "rank", "reason"];
+
+fn words(name: &str) -> Vec<&str> {
+    name.split('_').collect()
+}
+
+fn number(words: &[&str], hour: i32, rng: &mut Rng) -> i128 {
+    let has = |list: &[&str]| words.iter().any(|word| list.contains(word));
+    let hour = i128::from(hour);
+    if has(&LATER_WORDS) {
+        return hour + i128::from(rng.below(8)) - 2;
+    }
+    if has(&HOUR_WORDS) {
+        return hour - i128::from(rng.below(8));
+    }
+    if words.iter().any(|word| word.contains("slot")) {
+        return i128::from(rng.below(5));
+    }
+    if words.iter().any(|word| word.contains("token")) {
+        return i128::from(rng.below(2));
+    }
+    if has(&COUNTRY_WORDS) {
+        return 100 + i128::from(rng.below(5));
+    }
+    if words.iter().any(|word| *word == "id" || word.ends_with("id")) {
+        return 1 + i128::from(rng.below(5));
+    }
+    if has(&SMALL_WORDS) {
+        return i128::from(rng.below(4));
+    }
+    i128::from(rng.pick(&[0u8, 1, 2, 3, 5, 8, 13, 40, 100, 101, 250]))
+}
+
+fn value(kind: Kind, words: &[&str], hour: i32, nullable: bool, rng: &mut Rng) -> Val {
+    if nullable && rng.chance(8) {
+        return Val::Missing;
+    }
+    let small = |rng: &mut Rng| 1 + rng.below(5) + if rng.chance(30) { 99 } else { 0 };
+    match kind {
+        Kind::Bool => Val::Flag(rng.chance(50)),
+        Kind::Bytes if words.contains(&"tag") => Val::Text(TAGS[rng.below(3) as usize].as_bytes().to_vec()),
+        Kind::Bytes => Val::Text(rng.pick(&TEXTS).as_bytes().to_vec()),
+        Kind::U32List => Val::U32s((0..rng.below(3)).map(|_| u32::try_from(small(rng)).unwrap_or(1)).collect()),
+        Kind::U64List => Val::U64s((0..rng.below(3)).map(|_| small(rng)).collect()),
+        Kind::OptionalI32 | Kind::OptionalU32 | Kind::OptionalI64 | Kind::OptionalU64 if rng.chance(15) => Val::Absent,
+        _ => Val::Int(number(words, hour, rng)),
+    }
+}
+
+fn probe(kind: Kind) -> Val {
+    match kind {
+        Kind::Bool => Val::Flag(true),
+        Kind::Bytes => Val::Text(b"AAA".to_vec()),
+        Kind::U32List => Val::U32s(vec![7]),
+        Kind::U64List => Val::U64s(vec![7]),
+        _ => Val::Int(7),
+    }
+}
+
+fn fit(n: i128, low: i128, high: i128) -> i128 {
+    n.clamp(low, high)
+}
+
+fn wire(value: &Val, kind: Kind) -> Field<'_> {
+    let int = |n: &i128, low: i128, high: i128| fit(*n, low, high);
+    match (value, kind) {
+        (Val::Missing, _) => Field::NotRecorded,
+        (Val::Int(n), Kind::U8) => Field::U8(int(n, 0, u8::MAX.into()) as u8),
+        (Val::Int(n), Kind::I8) => Field::I8(int(n, i8::MIN.into(), i8::MAX.into()) as i8),
+        (Val::Int(n), Kind::U16) => Field::U16(int(n, 0, u16::MAX.into()) as u16),
+        (Val::Int(n), Kind::I16) => Field::I16(int(n, i16::MIN.into(), i16::MAX.into()) as i16),
+        (Val::Int(n), Kind::U32) => Field::U32(int(n, 0, u32::MAX.into()) as u32),
+        (Val::Int(n), Kind::I32) => Field::I32(int(n, i32::MIN.into(), i32::MAX.into()) as i32),
+        (Val::Int(n), Kind::U64) => Field::U64(int(n, 0, u64::MAX.into()) as u64),
+        (Val::Int(n), Kind::I64) => Field::I64(int(n, i64::MIN.into(), i64::MAX.into()) as i64),
+        (Val::Int(n), Kind::OptionalI32) => Field::OptionalI32(Some(int(n, i32::MIN.into(), i32::MAX.into()) as i32)),
+        (Val::Int(n), Kind::OptionalU32) => Field::OptionalU32(Some(int(n, 0, u32::MAX.into()) as u32)),
+        (Val::Int(n), Kind::OptionalI64) => Field::OptionalI64(Some(int(n, i64::MIN.into(), i64::MAX.into()) as i64)),
+        (Val::Int(n), Kind::OptionalU64) => Field::OptionalU64(Some(int(n, 0, u64::MAX.into()) as u64)),
+        (Val::Absent, Kind::OptionalI32) => Field::OptionalI32(None),
+        (Val::Absent, Kind::OptionalU32) => Field::OptionalU32(None),
+        (Val::Absent, Kind::OptionalI64) => Field::OptionalI64(None),
+        (Val::Absent, Kind::OptionalU64) => Field::OptionalU64(None),
+        (Val::Flag(flag), Kind::Bool) => Field::Bool(*flag),
+        (Val::Text(text), Kind::Bytes) => Field::Bytes(text),
+        (Val::U32s(list), Kind::U32List) => Field::U32List(List::Native(list)),
+        (Val::U64s(list), Kind::U64List) => Field::U64List(List::Native(list)),
+        _ => Field::Empty,
+    }
+}
+
+fn built(table: TableId, mask: u64, keys: &[u128], values: &[&Vec<Val>]) -> std::io::Result<TableRows> {
+    let kinds = table.schema();
+    table.rows_from_wire_fields(keys, mask, &mut |row: usize, field: usize| Ok(wire(&values[row][field], kinds[field])))
+}
+
+fn compose(bits: u32, x: u128, y: u128, z: u128) -> u128 {
+    let key = (x << 64) | ((y & 0xFFFF_FFFF) << 32) | (z & 0xFFFF_FFFF);
+    match bits {
+        0 => 0,
+        128.. => key,
+        bits => key & ((1u128 << bits) - 1),
+    }
+}
+
+struct Generating {
+    table: TableId,
+    names: Vec<Vec<&'static str>>,
+    set: u64,
+    nullable: u64,
+    log: bool,
+    rows: BTreeMap<u128, Vec<Val>>,
+    counter: u128,
+    refusal: Option<(Coverage, u8)>,
+    written: Option<(TableRows, Coverage)>,
+    snapshotted: bool,
+}
+
+impl Generating {
+    fn new(table: TableId) -> Self {
+        let kinds = table.schema();
+        let key = if table.key_bits() == 0 { 0 } else { 1 };
+        let mut set = 0u64;
+        let mut nullable = 0u64;
+        for (field, &kind) in kinds.iter().enumerate().take(64) {
+            if matches!(kind, Kind::Opaque) {
+                continue;
+            }
+            let bit = 1u64 << field;
+            let mut values = vec![Val::Int(0); kinds.len()];
+            values[field] = probe(kind);
+            if built(table, bit, &[key], &[&values]).is_ok() {
+                set |= bit;
+            }
+            values[field] = Val::Missing;
+            if built(table, bit, &[key], &[&values]).is_ok() {
+                nullable |= bit;
+            }
+        }
+        let names = (0..kinds.len()).map(|field| words(table.field_name(field).unwrap_or(""))).collect();
+        Self { table, names, set, nullable, log: is_log(table), rows: BTreeMap::new(), counter: 0, refusal: None, written: None, snapshotted: false }
+    }
+
+    fn values(&self, hour: i32, rng: &mut Rng) -> Vec<Val> {
+        let kinds = self.table.schema();
+        kinds
+            .iter()
+            .enumerate()
+            .map(|(field, &kind)| {
+                let bit = if field < 64 { 1u64 << field } else { 0 };
+                if self.set & bit == 0 { Val::Int(0) } else { value(kind, &self.names[field], hour, self.nullable & bit != 0, rng) }
+            })
+            .collect()
+    }
+
+    fn key(&mut self, hour: i32, rng: &mut Rng) -> u128 {
+        let bits = self.table.key_bits();
+        let hour = u128::try_from(hour).unwrap_or(0);
+        let x = u128::from(rng.pick(&[0u8, 1, 2, 100]));
+        let slot = u128::from(rng.below(4));
+        if self.log {
+            self.counter += 1;
+            let y = if rng.chance(70) { hour } else { slot };
+            return compose(bits, x, y, self.counter);
+        }
+        let y = match rng.below(10) {
+            0..=5 => slot,
+            6 | 7 => hour,
+            _ => u128::from(rng.pick(&[1u8, 2, 100, 101])),
+        };
+        let z = if rng.chance(50) { 100 + slot } else { u128::from(rng.pick(&[1u8, 2, 3, 101, 102])) };
+        compose(bits, x, y, z)
+    }
+
+    fn evolve(&mut self, seed: u64, hour: i32) -> bool {
+        let mut rng = Rng::new(&[seed, self.table.index() as u64, u64::from(hour.unsigned_abs())]);
+        let mut changed = false;
+        self.refusal = match self.refusal {
+            Some((coverage, left)) if left > 1 => Some((coverage, left - 1)),
+            Some(_) => {
+                changed = true;
+                None
+            }
+            None if rng.chance(2) => {
+                changed = true;
+                Some((rng.pick(&[Coverage::Truncated, Coverage::Unavailable, Coverage::NotRecorded]), 1 + rng.below(3) as u8))
+            }
+            None => None,
+        };
+        if self.log {
+            self.rows.clear();
+            for _ in 0..rng.below(3) {
+                let key = self.key(hour, &mut rng);
+                let values = self.values(hour, &mut rng);
+                self.rows.insert(key, values);
+            }
+            return true;
+        }
+        let born = if self.rows.is_empty() { 3 } else { u64::from(self.rows.len() < 6 && rng.chance(10)) };
+        for _ in 0..born {
+            let key = self.key(hour, &mut rng);
+            if !self.rows.contains_key(&key) {
+                let values = self.values(hour, &mut rng);
+                self.rows.insert(key, values);
+                changed = true;
+            }
+        }
+        if self.rows.len() > 1 && rng.chance(6) {
+            let gone = self.rows.keys().nth(rng.below(self.rows.len() as u64) as usize).copied();
+            if let Some(gone) = gone {
+                self.rows.remove(&gone);
+                changed = true;
+            }
+        }
+        let settable: Vec<usize> = (0..self.names.len().min(64)).filter(|&field| self.set & (1u64 << field) != 0).collect();
+        if !settable.is_empty() {
+            let keys: Vec<u128> = self.rows.keys().copied().collect();
+            for key in keys {
+                if rng.chance(15) {
+                    let field = rng.pick(&settable);
+                    let kind = self.table.schema()[field];
+                    let fresh = value(kind, &self.names[field], hour, self.nullable & (1u64 << field) != 0, &mut rng);
+                    if let Some(values) = self.rows.get_mut(&key)
+                        && values[field] != fresh
+                    {
+                        values[field] = fresh;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        changed
+    }
+
+    fn rows(&self) -> TableRows {
+        let keys: Vec<u128> = self.rows.keys().copied().collect();
+        let values: Vec<&Vec<Val>> = self.rows.values().collect();
+        built(self.table, self.set, &keys, &values)
+            .or_else(|_| built(self.table, self.set & !self.nullable, &keys, &values))
+            .or_else(|_| built(self.table, 0, &keys, &values))
+            .unwrap_or_else(|_| TableRows::empty(self.table))
+    }
+}
+
+struct Put<'s> {
+    synthetic: &'s mut Synthetic,
+    table: TableId,
+    coverage: Coverage,
+}
+
+impl RowsVisit for Put<'_> {
+    type Output = ();
+
+    fn rows<R: RowCodec>(self, rows: &[R]) {
+        let coverage = if self.coverage == Coverage::Truncated && rows.is_empty() { Coverage::Complete } else { self.coverage };
+        put(self.synthetic, self.table, rows, coverage);
+    }
+}
+
+pub fn is_log(table: TableId) -> bool {
+    replay_data::rows::LOGS.contains(&table)
+}
+
+struct Generated {
+    seed: u64,
+    tables: Vec<Generating>,
+}
+
+impl Generated {
+    fn new(covering: &Covering) -> Self {
+        Self { seed: covering.seed, tables: covering.tables.iter().map(|&table| Generating::new(table)).collect() }
+    }
+
+    fn begin_run(&mut self) {
+        for table in &mut self.tables {
+            table.snapshotted = false;
+        }
+    }
+
+    fn write(&mut self, synthetic: &mut Synthetic, hour: i32, planned: bool) {
+        for table in &mut self.tables {
+            if planned {
+                let changed = table.evolve(self.seed, hour);
+                let coverage = table.refusal.map_or(Coverage::Complete, |(coverage, _)| coverage);
+                if changed || table.written.is_none() {
+                    table.written = Some((table.rows(), coverage));
+                } else if let Some((_, held)) = &mut table.written {
+                    *held = coverage;
+                }
+            } else if table.log {
+                table.written = Some((TableRows::empty(table.table), Coverage::Complete));
+            } else if table.snapshotted {
+                synthetic.table::<TagNameRow>(table.table, Input::Same { read: true, sample: Sample::FromReadBit }).unwrap();
+                continue;
+            }
+            let Some((rows, coverage)) = &table.written else { continue };
+            let coverage = if planned { *coverage } else { Coverage::Complete };
+            rows.visit(Put { synthetic: &mut *synthetic, table: table.table, coverage });
+            table.snapshotted = !planned;
+        }
+    }
 }
 
 fn write_runs_with_derived(
