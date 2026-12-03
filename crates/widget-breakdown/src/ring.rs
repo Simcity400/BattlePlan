@@ -472,8 +472,9 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&mut Prior<'_>>) -> Br
         let name_style = cx.ty(st.name_font);
         let item_style = cx.ty(st.item_font);
         let value_left = x + w - st.legend_share_width - st.legend_gap - st.legend_value_width;
+        let in_view = list::in_view(&lines, rect.height(), c.state.list.scroll);
         let use_tags = widget_core::fit::use_alt_for_group_with(
-            &lines,
+            &in_view,
             sample,
             |line| {
                 let Some(i) = line.row else { return 0 };
