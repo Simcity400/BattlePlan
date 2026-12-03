@@ -289,6 +289,7 @@ pub struct Shell {
     finish_budget: std::time::Duration,
     answer_wait: Option<std::time::Duration>,
     asked_live: u64,
+    art_held: Option<(RecordingId, f64)>,
     unconfirmed: BTreeMap<Doc, String>,
     drawn_zoom: f32,
     refusal_offered: Option<RecordingId>,
@@ -404,6 +405,8 @@ fn folder_bytes(folder: &Path, unreadable: &mut Vec<String>) -> u64 {
         })
         .sum()
 }
+
+const ART_HELD_SECONDS: f64 = 1.5;
 
 pub(crate) fn frame_rate(settings: &app_state::settings::Settings) -> f64 {
     match settings.appearance.frame_rate {
@@ -548,6 +551,7 @@ impl Shell {
             finish_budget: std::time::Duration::from_secs(FINISH_SECONDS),
             answer_wait: None,
             asked_live: 0,
+            art_held: None,
             unconfirmed: BTreeMap::new(),
             drawn_zoom: 1.0,
             refusal_offered: None,
@@ -1301,7 +1305,29 @@ impl Shell {
         out.platform
     }
 
+    fn first_pictures_pending(&self) -> bool {
+        if self.app.location() != Location::Analytics {
+            return false;
+        }
+        let dashboard = &self.dashboard;
+        dashboard.shown().is_none() || (0..dashboard.widgets().len()).any(|at| !dashboard.widgets()[at].hidden && matches!(dashboard.body(at), None | Some(widget_core::Body::Loading { .. } | widget_core::Body::Waiting)))
+    }
+
     fn art_pass(&mut self, reader: &Arc<Reader>) {
+        if self.art.loader().is_none() && self.first_pictures_pending() {
+            let since = match &self.art_held {
+                Some((held, since)) if *held == reader.id => *since,
+                _ => {
+                    self.art_held = Some((reader.id.clone(), self.time));
+                    self.time
+                }
+            };
+            let left = ART_HELD_SECONDS - (self.time - since);
+            if left > 0.0 {
+                self.due_for("art held for first pictures", left);
+                return;
+            }
+        }
         let folders = self.app.folders();
         let set = crate::art::Set { recording: reader.path(), game: folders.game.clone(), user: folders.user };
         if let Some(set) = self.art.show(Some(set)) {
