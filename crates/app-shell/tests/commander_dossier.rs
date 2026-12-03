@@ -84,7 +84,7 @@ fn sample_dossier(reference: &str, name: &str, navy: bool, hour: i32) -> Arc<Com
         name: known_text(if navy { "Northern Zed Fleet" } else { "First Zed Army" }),
         start: 0,
         end: None,
-        held_before: true,
+        after_gap: false,
         unseen: false,
     };
     Arc::new(CommanderDossier {
