@@ -699,7 +699,7 @@ pub struct Viewer {
     pub(crate) battles: Option<Arc<viewer_audio::Battles>>,
     pub(crate) interacted: bool,
     pub(crate) interface_points: f32,
-    harness_service: Option<Arc<dashboard::Service>>,
+    harness_map: Option<Arc<playback_cost::harness_map::HarnessMap>>,
     changes: Vec<picker::ViewEvent>,
     hosted: Option<Hosted>,
     extents: BTreeMap<replay_data::BranchId, Option<playback_clock::Extent>>,
@@ -1130,8 +1130,8 @@ impl Viewer {
         }
     }
 
-    pub(crate) fn service(&self) -> Option<Arc<dashboard::Service>> {
-        self.harness_service.clone()
+    pub(crate) fn harness_map(&self) -> Option<Arc<playback_cost::harness_map::HarnessMap>> {
+        self.harness_map.clone()
     }
 
     #[expect(clippy::too_many_arguments, reason = "extends Viewer::new with verified video export replay and settings before initial load")]
@@ -1250,7 +1250,7 @@ impl Viewer {
             battles: None,
             interacted: false,
             interface_points: 1.0,
-            harness_service: None,
+            harness_map: None,
             changes: Vec::new(),
             hosted: None,
             extents: BTreeMap::new(),
@@ -1533,14 +1533,12 @@ impl Viewer {
 
     pub(crate) fn follow_map_settings(
         &mut self,
-        service: &dashboard::Service,
+        store: &dashboard_core::map_settings::Store,
         scope: String,
     ) -> std::sync::Arc<dashboard_core::protocol::ResolvedMapSettings> {
-        let settings =
-            self.resolved_settings
-                .get(service.map_settings_generation(), scope, |scope| {
-                    service.scoped_map_settings(scope)
-                });
+        let settings = self
+            .resolved_settings
+            .get(store.generation(), scope, |scope| store.get(scope));
         self.set_embedded_graphics(&settings);
         settings
     }
@@ -2844,9 +2842,9 @@ impl Viewer {
         }
         self.options.replay = Some(path.clone());
         let options = self.options.clone();
-        let service = self.service();
+        let harness_map = self.harness_map();
         let map_seed = self.uses_map_seed();
-        let verify_revision = service.is_some();
+        let verify_revision = harness_map.is_some();
         let config = self.config.clone();
         let mut content = Vec::new();
         if let (Some(source), Some(document), Some(loaded)) =
@@ -2898,17 +2896,19 @@ impl Viewer {
                     };
                     let source = {
                         let _stage = viewer_runtime::load_record::stage("load.open_map");
-                        service
+                        harness_map
                             .as_ref()
-                            .map(|service| service.open_map(&path, revision.as_deref()))
-                            .transpose()?
+                            .zip(revision.as_deref())
+                            .map(|(map, revision)| map.open_map(&path, revision))
+                            .transpose()
+                            .map_err(|error| error.to_string())?
                     };
                     let preferences = source
                         .as_ref()
                         .and_then(|source| {
-                            service
+                            harness_map
                                 .as_ref()
-                                .map(|service| service.map_settings(&source.replay()))
+                                .map(|map| map.campaign_settings(&source.replay()))
                         })
                         .or_else(|| {
                             video_preload
@@ -3213,8 +3213,8 @@ impl Viewer {
                 self.installed();
                 self.uploaded = Uploaded::default();
                 self.loading = None;
-                if let (Some(service), Some(source)) = (self.service(), &self.source) {
-                    let settings = service.map_settings(&source.replay());
+                if let (Some(map), Some(source)) = (self.harness_map(), &self.source) {
+                    let settings = map.campaign_settings(&source.replay());
                     self.set_embedded_graphics(&settings);
                 }
             }

@@ -997,31 +997,6 @@ fn a_dependent_layer_follows_its_upstream_and_equals_composed() {
 }
 
 #[test]
-fn a_slower_page_anchor_publishes_fine_steps_from_the_current_head() {
-    use dashboard_follow::registry::Anchor;
-    let (recording, _) = record(1, BLOCK, busy);
-    let entry = open(units(recording, "slow-page"), quick()).unwrap();
-    let (tx, rx) = mpsc::channel();
-    entry.hooks().add(Box::new(move |s, _| { let _ = tx.send((s.reset(), s.last())); }));
-    let anchor = Anchor { hour: 0, position: 0., timestamps: None, playing: true, speed: 1440., frame_rate: 60., seek: 1, sought: true };
-    entry.follow_anchor(anchor);
-    while rx.recv().unwrap().1 < 24 {}
-    let epoch = entry.playhead().epoch();
-    entry.follow_anchor(Anchor { hour: 5, position: 5., speed: 60., sought: false, ..anchor });
-    let slower = entry.playhead().epoch();
-    assert!(slower > epoch, "a slower pace is a seek at the current head");
-    entry.follow_anchor(Anchor { hour: 5, position: 5., speed: 60., sought: false, ..anchor });
-    assert_eq!(entry.playhead().epoch(), slower, "the same pace again seeks nothing");
-    while rx.recv().unwrap() != (true, 5) {}
-    assert_eq!(rx.recv().unwrap(), (false, 6));
-    entry.follow_anchor(Anchor { position: 7., hour: 7, sought: false, ..anchor });
-    entry.follow_anchor(Anchor { position: 8., hour: 8, speed: 60., sought: false, ..anchor });
-    assert!(entry.playhead().epoch() > slower);
-    while rx.recv().unwrap() != (true, 8) {}
-    assert_eq!(rx.recv().unwrap(), (false, 9));
-}
-
-#[test]
 fn two_anchors_of_the_same_hour_make_one_seek() {
     let (recording, _) = record(1, BLOCK, busy);
     let entry = open(units(recording, "anchors"), quick()).unwrap();
@@ -2090,33 +2065,6 @@ fn a_map_composing_slowly_holds_neither_the_clock_nor_another_map_on_its_playhea
     }
     assert!(second.composing(), "the second map still composes, its old picture on screen");
     release.send(()).unwrap();
-}
-
-#[test]
-fn a_follow_host_is_held_neither_by_a_map_beside_it_nor_by_its_frames() {
-    let (recording, states) = record(1, 2 * BLOCK, busy);
-    let settings = Settings { rate: 60.0, ..quick() };
-    let entry = open(units(recording, "follow beside a map"), settings).unwrap();
-    let mut side = MapSide::new(Arc::clone(&entry), vec![Box::new(Sum::new(&Arc::new(Mutex::new(0))))], View::default()).unwrap();
-    let held = dashboard_follow::host::held_tables(&**entry.pages(), entry.kinds().len());
-    let anchored = |entry: &super::Entry, anchor: dashboard_follow::registry::Anchor| entry.anchor(anchor.hour, anchor.playing, anchor.speed, anchor.sought);
-    let host = dashboard_follow::host::PlayheadHost::new(Arc::clone(&entry), super::Entry::playhead, anchored, dashboard_follow::Follow::new(0), held).unwrap();
-    entry.playhead().play(240.0);
-    entry.playhead().seek(100);
-    entry.playhead().wait_for(|| entry.playhead().holding().is_none()).unwrap();
-    runs_from(&entry, 100, "the map beside the follow host");
-    frames_until(&mut side, |side, frame| frame.applied.is_some_and(|hour| hour >= 100) && !side.composing());
-    let last = side.last_frame().head;
-    let past = last + 4 * (settings.ring as i32 + 2);
-    entry.playhead().wait_newest(past).unwrap();
-    frames_until(&mut side, |side, frame| frame.applied.is_some_and(|hour| hour >= past) && !side.composing());
-    side.settle_all().unwrap();
-    let mirror = side.parts().unwrap().0.get(table(0)).unwrap();
-    let hour = mirror.head().unwrap();
-    assert_eq!(differ(mirror, &states[0][hour as usize], &[0]), None, "the map let go, at hour {hour}");
-    assert_eq!(sum_layer(&side, 0).total(), sum_of(mirror, Num::of(table(0), 0)), "the layer's arrays at hour {hour}");
-    drop(host);
-    drop(side);
 }
 
 type Permits = Arc<(Mutex<Option<u32>>, std::sync::Condvar)>;

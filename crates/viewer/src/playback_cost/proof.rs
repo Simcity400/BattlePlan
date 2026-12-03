@@ -294,7 +294,7 @@ pub(crate) fn run(args: &[OsString]) -> io::Result<()> {
         told: Instant::now(),
         hz,
         rows: match &options.rows {
-            Some(sets) => Some(playhead_host::views::proof::Line::open(side.views().handle(), document.playback.branch(), sets, options.timing, &document.source_path, &resolve)?),
+            Some(sets) => Some(playhead_host::views::proof::Line::open(side.views().handle(), sets, options.timing)?),
             None => None,
         },
         hovers: match &options.hovers {
@@ -440,9 +440,6 @@ impl Proof<'_> {
             let newest = side.entry().playhead().newest().unwrap_or(first);
             let head = applied.map_or(newest, |hour| newest.min(hour + quantum));
             self.tell(side, "flat")?;
-            if let Some(rows) = &mut self.rows {
-                rows.drive(head);
-            }
             if let Some(scripts) = &mut self.scripts {
                 scripts.frame(side, head, true);
             }
@@ -521,9 +518,6 @@ impl Proof<'_> {
                     return Err(io::Error::other(format!("The playhead stopped: {error}")));
                 }
                 self.tell(side, "seek")?;
-                if let Some(rows) = &mut self.rows {
-                    rows.drive(target);
-                }
                 if let Some(stepper) = &mut self.stepper {
                     stepper.frame(target);
                 }
