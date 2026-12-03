@@ -184,6 +184,7 @@ fn today(registration: Registration) -> Today {
         (Route::Rows, Registration::Stream(stream)) if stream.kind == Kind::Series => Today::Walked,
         (Route::Form(_), _) if registration.chain() && recorder_forms::named::naming_of(registration.name()).is_some() => Today::Named,
         (Route::Form(decl), _) if registration.chain() && back::names_resolve(decl, registration).is_ok() => Today::Baked,
+        (Route::Walked, _) => Today::Baked,
         _ => Today::Refused,
     }
 }
@@ -210,7 +211,7 @@ fn union(prior: &bake::shapes::Rows, local: &bake::shapes::Rows) -> bake::shapes
 fn baked(old: &Campaign, registration: Registration, instance: &Instance, carried_join: bool) -> BTreeMap<i32, State> {
     let decl = match back::route(registration) {
         Route::Form(decl) => Some(decl),
-        Route::Rows | Route::Unwritten(_) => None,
+        Route::Rows | Route::Walked | Route::Unwritten(_) => None,
     };
     let seeded = carried_join && decl.is_some_and(|decl| recorder_forms::carried(decl, registration));
     let unites = decl.is_some_and(|decl| decl.carry == recording_format::Carry::Union);
@@ -399,7 +400,7 @@ fn window_today(registration: Registration, instance: &Instance) -> WindowToday 
     let scope = if logged(registration) { page_scope() } else { chart_scopes()[0].clone() };
     match crate::reader_windows::windowed(catalogue::dataset, catalogue::recorded_series, instance, &scope) {
         Ok(crate::reader_windows::Windowed::Chart(series)) if dataset::live::charted(registration, Some(series)).is_some() => WindowToday::Charted,
-        Ok(crate::reader_windows::Windowed::Chart(_) | crate::reader_windows::Windowed::Form(_)) => WindowToday::Baked,
+        Ok(crate::reader_windows::Windowed::Chart(_) | crate::reader_windows::Windowed::Form(_) | crate::reader_windows::Windowed::Walked(_)) => WindowToday::Baked,
         Ok(crate::reader_windows::Windowed::Log(decl, held)) if back::names_resolve(decl, held).is_ok() => WindowToday::Paged,
         Ok(crate::reader_windows::Windowed::Raw(_)) => WindowToday::Paged,
         Ok(crate::reader_windows::Windowed::Spans(_)) => WindowToday::Spanned,
@@ -583,7 +584,7 @@ fn windows_differ(dual: &Dual, carried: bool, old_live: &Live, new_live: &Live, 
                 let baked = bake::testing::charts(old, registration, instance);
                 let across = match back::route(registration) {
                     Route::Form(decl) => !recorder_forms::carried(decl, registration) || carried,
-                    Route::Rows | Route::Unwritten(_) => true,
+                    Route::Rows | Route::Walked | Route::Unwritten(_) => true,
                 };
                 let hours = if across { hours_both_ways(old.span) } else { hours_both_ways(Span::new(first, last).expect("a stretch")) };
                 for scope in chart_scopes() {
@@ -605,7 +606,7 @@ fn windows_differ(dual: &Dual, carried: bool, old_live: &Live, new_live: &Live, 
             WindowToday::Paged => {
                 let whole_line = match back::route(registration) {
                     Route::Form(decl) => decl.carry == recording_format::Carry::Concatenate || (carried && recorder_forms::carried(decl, registration)),
-                    Route::Rows | Route::Unwritten(_) => true,
+                    Route::Rows | Route::Walked | Route::Unwritten(_) => true,
                 };
                 let rows = paged.entry(instance.to_string()).or_default();
                 let formed = matches!(back::route(registration), Route::Form(_));

@@ -3,10 +3,11 @@ use std::collections::{BTreeMap, BinaryHeap};
 use std::sync::Arc;
 
 use dataset::commands::{ClockReading, Commands};
+use dataset::handover;
 use dataset::rows::reason;
 use dataset::{Cadence, CellKind, ColumnSpec, Dataset, Descriptor, Facts, Fold, Hour, Instance, NAME, Seed, Shape, Shown, State, Stored};
 use game_model::calendar::game_date;
-use widget_core::model::{Cell, Column, RowKey};
+use widget_core::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
 use widget_core::{Bound, Fixed, Format, Text, TextValue, Value};
 
 pub const OVERLAP_REASON: &str = "Overlapping recordings prevent a unique campaign clock total.";
@@ -155,6 +156,38 @@ impl Stretch {
             && regions[0].first_hour <= self.first_hour
             && last_hour.is_some_and(|last| last >= at_hour))
     }
+}
+
+fn put_stretch(w: &mut Writer, stretch: &Stretch) {
+    w.i64(i64::from(stretch.first_hour));
+    w.list(&stretch.regions.iter().collect::<Vec<_>>(), |w, (timeline, region)| {
+        w.u64(u64::from(**timeline));
+        w.u64(region.session);
+        w.i64(i64::from(region.first_hour));
+        w.i64(i64::from(region.last_hour));
+        w.u64(region.from_qpc);
+        w.u64(region.to_qpc);
+        w.bool(region.complete);
+    });
+    w.list(&stretch.clocks.iter().collect::<Vec<_>>(), |w, (frequency, (recorded, playing))| {
+        w.u64(**frequency);
+        w.uv(*recorded);
+        w.opt(playing, |w, playing| w.uv(*playing));
+    });
+}
+
+fn take_stretch(r: &mut Reader<'_>) -> Result<Stretch, CodecError> {
+    let hour = |r: &mut Reader<'_>| i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber);
+    let mut stretch = Stretch::new(hour(r)?);
+    stretch.regions = r
+        .list(|r| {
+            let timeline = u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)?;
+            Ok((timeline, TimelineRegion { session: r.u64()?, first_hour: hour(r)?, last_hour: hour(r)?, from_qpc: r.u64()?, to_qpc: r.u64()?, complete: r.bool()? }))
+        })?
+        .into_iter()
+        .collect();
+    stretch.clocks = r.list(|r| Ok((r.u64()?, (r.uv()?, r.opt(Reader::uv)?))))?.into_iter().collect();
+    Ok(stretch)
 }
 
 fn gcd(mut a: u128, mut b: u128) -> u128 {
@@ -338,5 +371,21 @@ impl Fold for ClockFold {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        if !self.shown.export(handover::SHOWN, out) {
+            return false;
+        }
+        out(handover::key(handover::OWN, 0), &handover::bytes(|w| w.opt(&self.stretch, put_stretch)));
+        true
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[handover::SHOWN, handover::OWN])?;
+        self.shown.import(handover::SHOWN, records)?;
+        let (_, own) = handover::of(records, handover::OWN).next().ok_or_else(|| "the handed-over campaign clock holds no stretch".to_owned())?;
+        self.stretch = handover::read("campaign clock", own, |r| r.opt(take_stretch))?;
+        Ok(())
     }
 }

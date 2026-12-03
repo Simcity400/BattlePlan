@@ -30,11 +30,13 @@ pub const NAMES_UNRESOLVED: &str = "names not resolved";
 pub enum Route {
     Rows,
     Form(&'static Decl),
+    Walked,
     Unwritten(&'static str),
 }
 
 pub fn route(registration: Registration) -> Route {
     match decl_of(registration.name()) {
+        Some(decl) if decl.walked && registration.chain() && registration.inputs().is_empty() => Route::Walked,
         Some(decl) => match decl.not_live {
             Some(why) => Route::Unwritten(why),
             None => Route::Form(decl),

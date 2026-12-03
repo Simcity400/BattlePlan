@@ -24,7 +24,10 @@ content-reader-script.workspace = true
 dataset.workspace = true
 engine-executable.workspace = true
 recording.workspace = true
+replay-capture-spool.workspace = true
 replay-data.workspace = true
+replay-frame.workspace = true
+replay-recording.workspace = true
 
 [dev-dependencies]
 dataset = { workspace = true, features = ["test-support"] }
