@@ -64,6 +64,10 @@ impl<'r> ColumnRef<'r> {
         self.keys.key(ordinal as usize)
     }
 
+    pub fn read(&self, ordinal: u32) -> bool {
+        self.read.as_deref().is_none_or(|read| read.state(ordinal as usize) == VALUE && read.word(ordinal as usize) != 0)
+    }
+
     pub fn get(&self, key: Key) -> Cell<'_> {
         match self.keys.ordinal(key) {
             Some(ordinal) => self.at(ordinal),
@@ -156,6 +160,18 @@ impl<'r> AliveRef<'r> {
 
     pub fn recorded(&self) -> bool {
         self.plane.is_some()
+    }
+
+    pub fn ordinals(&self) -> usize {
+        self.plane.as_ref().map_or(0, |plane| plane.len())
+    }
+
+    pub fn key(&self, ordinal: u32) -> Option<Key> {
+        self.keys.key(ordinal as usize)
+    }
+
+    pub fn ordinal(&self, key: Key) -> Option<u32> {
+        self.keys.ordinal(key)
     }
 
     pub fn get(&self, key: Key) -> Option<Born> {

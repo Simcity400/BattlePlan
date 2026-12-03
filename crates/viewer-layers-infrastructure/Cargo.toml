@@ -59,6 +59,7 @@ content-reader-key-names.workspace = true
 content-reader-map.workspace = true
 content-reader-sound = { workspace = true, features = ["test-support"] }
 engine-heap = { workspace = true }
+recording.workspace = true
 replay-recording.workspace = true
 viewer-layers-infrastructure = { workspace = true, features = ["test-support"] }
 
