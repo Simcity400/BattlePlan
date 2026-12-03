@@ -23,6 +23,7 @@ mod names;
 pub mod parts;
 pub mod resources;
 pub mod rows;
+pub mod session;
 mod state;
 mod store;
 pub mod source;

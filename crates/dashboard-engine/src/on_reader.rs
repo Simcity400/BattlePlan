@@ -246,7 +246,7 @@ impl OnReader {
         }
         let run = back::place_run(&self.reader, &self.line, hour).unwrap_or(RunId(0));
         for (position, formed) in formed {
-            out[position] = formed.and_then(|formed| formed.assemble(&mut answers, &self.reader, run, countries_state.as_deref())).map_err(refusal);
+            out[position] = formed.and_then(|formed| formed.assemble(&mut answers, &self.reader, run, countries_state.as_deref(), &self.facts)).map_err(refusal);
         }
         out
     }

@@ -18,6 +18,7 @@ use widget_core::model::{Cell as Shown, Column, RowKey, Table};
 use crate::chain::{ATTR_COLUMNS, ATTR_KEY, ATTR_MISSING, ATTR_POPULATION, NAME, ROW, column_id, column_of, row_of};
 use crate::decl::{Decl, decl_of, kept};
 use crate::drive::{Driver, Folding};
+use crate::named::{Columns as NamedColumns, Naming, Shared, naming_of};
 use crate::{TABLE, cells, form_name, kind_of};
 
 pub const NOT_IN_FORMAT: &str = "not in this recording format";
@@ -405,6 +406,8 @@ pub fn gapped_readings(registration: Registration, instance: &Instance, facts: &
 pub struct Formed {
     registration: Registration,
     decl: &'static Decl,
+    naming: Option<&'static Naming>,
+    hour: i32,
     totals: bool,
     cells: Slot<CarriedAt>,
     attrs: Slot<CarriedAt>,
@@ -423,7 +426,15 @@ pub fn plan_form<'r>(batch: &mut Batch<'r>, reader: &Reader, at: &At, decl: &'st
     let name = form_name(instance);
     let form = reader.form(&name).ok_or_else(|| unwritten(registration, &format!("the recording holds no form named {name}")))?;
     let attrs = reader.form(&format!("{name}{TABLE}")).ok_or_else(|| unwritten(registration, &format!("the recording holds no form named {name}{TABLE}")))?;
-    Ok(Formed { registration, decl, totals: kind_of(decl, registration) == FormKind::Totals, cells: batch.carried(at, form), attrs: batch.carried(at, attrs) })
+    Ok(Formed {
+        registration,
+        decl,
+        naming: naming_of(registration.name()),
+        hour: at.hour,
+        totals: kind_of(decl, registration) == FormKind::Totals,
+        cells: batch.carried(at, form),
+        attrs: batch.carried(at, attrs),
+    })
 }
 
 const COUNTRY_CELLS: [&str; 4] = [dataset::NAME.key, dataset::PAINT.key, dataset::ART.key, dataset::TAG.key];
@@ -436,15 +447,25 @@ pub const COUNTRIES_AT_THE_HOUR: [&str; 2] = ["naval.losses", "naval.sunk-classe
 
 pub fn names_resolve(decl: &Decl, registration: Registration) -> Result<(), Refusal> {
     let at_the_hour = COUNTRIES_AT_THE_HOUR.contains(&registration.name());
-    let unresolved: Vec<&str> = dropped(decl, registration).filter(|key| !(at_the_hour && COUNTRY_CELLS.contains(key))).collect();
+    let naming = naming_of(registration.name());
+    let unresolved: Vec<&str> = dropped(decl, registration).filter(|key| !(at_the_hour && COUNTRY_CELLS.contains(key)) && !naming.is_some_and(|naming| naming.covers(key))).collect();
     if unresolved.is_empty() {
         return Ok(());
     }
     Err(refused(NAMES_UNRESOLVED, format!("{}'s columns {} are names the recording's facts give, and the reader does not resolve them yet", registration.name(), unresolved.join(", "))))
 }
 
-pub fn needs_countries(decl: &Decl, registration: Registration) -> bool {
+pub fn names_refused(decl: &Decl, registration: Registration) -> Vec<&'static str> {
+    let Some(naming) = naming_of(registration.name()) else { return Vec::new() };
+    registration.descriptor().columns.iter().map(|column| column.key).filter(|&key| !naming.country_cell(key) && (naming.made.contains(&key) || dropped(decl, registration).any(|dropped| dropped == key))).collect()
+}
+
+fn copies_countries(decl: &Decl, registration: Registration) -> bool {
     COUNTRIES_AT_THE_HOUR.contains(&registration.name()) && dropped(decl, registration).next().is_some()
+}
+
+pub fn needs_countries(decl: &Decl, registration: Registration) -> bool {
+    copies_countries(decl, registration) || naming_of(registration.name()).is_some_and(Naming::needs_countries)
 }
 
 fn bytes_of<'c>(cell: &'c Cell<'_>) -> Option<&'c [u8]> {
@@ -467,7 +488,7 @@ fn damaged(name: &str, what: impl std::fmt::Display) -> Refusal {
 }
 
 impl Formed {
-    pub fn assemble(self, answers: &mut Answers<'_>, reader: &Reader, run: RunId, countries: Option<&State>) -> Result<(Arc<State>, Standing), Refusal> {
+    pub fn assemble(self, answers: &mut Answers<'_>, reader: &Reader, run: RunId, countries: Option<&State>, facts: &Facts) -> Result<(Arc<State>, Standing), Refusal> {
         let name = self.registration.name();
         let cells = answers.take(self.cells)?;
         let attrs = answers.take(self.attrs)?;
@@ -518,18 +539,28 @@ impl Formed {
         }
         let mut ordered: Vec<(u64, Option<RowKey>, Vec<Shown>)> = rows.into_values().collect();
         ordered.sort_by_key(|(rank, ..)| *rank);
-        let named: Vec<Option<usize>> = COUNTRY_CELLS.iter().map(|key| at_column.get(key).copied().filter(|_| needs_countries(self.decl, self.registration))).collect();
-        let lookup = match (named.iter().any(Option::is_some), countries) {
+        let named: Vec<Option<usize>> = COUNTRY_CELLS.iter().map(|key| at_column.get(key).copied().filter(|_| copies_countries(self.decl, self.registration))).collect();
+        let lookup = match (named.iter().any(Option::is_some) || self.naming.is_some_and(Naming::needs_countries), countries) {
             (false, _) => None,
             (true, Some(countries)) => Some(Countries::of(countries)),
             (true, None) => return Err(refused(NAMES_UNRESOLVED, format!("{name}: who held each country at the hour was not read"))),
         };
-        let mut table = Table::new(columns);
+        let keys: Vec<&str> = columns.iter().map(|column| &*column.key).collect();
+        let filled = self.naming.map(|naming| (naming, NamedColumns::of(naming, self.registration.descriptor(), &keys, |key| self.registration.descriptor().column(key).is_some_and(|spec| !kept(self.decl, spec)))));
+        let shared = lookup.as_ref().map(|lookup| lookup as &dyn Shared);
+        let mut rows_out: Vec<(RowKey, Vec<Shown>)> = Vec::with_capacity(ordered.len());
         for (_, key, mut held) in ordered {
             let key = key.ok_or_else(|| damaged(name, "a row with no key"))?;
-            if let Some(lookup) = &lookup {
+            if let Some(lookup) = lookup.as_ref().filter(|_| named.iter().any(Option::is_some)) {
                 lookup.into_row(&key, &named, &mut held);
             }
+            if let Some((naming, filled)) = &filled {
+                filled.fill(naming, key.as_str(), &mut held, self.hour, &facts.identities, shared);
+            }
+            rows_out.push((key, held));
+        }
+        let mut table = Table::new(columns);
+        for (key, held) in rows_out {
             table.push(key, held).map_err(|why| damaged(name, format!("{why:?}")))?;
         }
         let standing = match (cells.standing, cells.note.or(attrs.note)) {
@@ -554,6 +585,12 @@ impl<'s> Countries<'s> {
         Countries { state, rows, sources }
     }
 
+    fn shared(&self, key: &str) -> Option<[Shown; 3]> {
+        let row = &self.state.table.rows()[*self.rows.get(key)?];
+        let cell = |source: Option<usize>| source.map_or(Shown::Empty, |source| row.cells[source].clone());
+        Some([cell(self.sources[0]), cell(self.sources[1]), cell(self.sources[2])])
+    }
+
     fn into_row(&self, key: &RowKey, named: &[Option<usize>], held: &mut [Shown]) {
         let row = self.rows.get(key.as_str()).map(|&at| &self.state.table.rows()[at]);
         for ((at, source), spec) in named.iter().zip(self.sources).zip(COUNTRY_CELLS) {
@@ -566,6 +603,12 @@ impl<'s> Countries<'s> {
                 _ => Shown::Empty,
             };
         }
+    }
+}
+
+impl Shared for Countries<'_> {
+    fn cells(&self, key: &str) -> Option<[Shown; 3]> {
+        self.shared(key)
     }
 }
 
