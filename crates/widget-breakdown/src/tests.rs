@@ -1602,3 +1602,15 @@ fn parts_list_reclaims_value_slack_and_switches_country_group_to_tags_on_overflo
     let tip = crate::tooltip(&overflow, &d2.layout, &Piece::Row(RowKey::from("DRC#2"))).unwrap();
     assert_eq!(tip.title, long);
 }
+
+#[test]
+fn a_ring_or_mosaic_with_a_zero_whole_and_no_parts_says_so_instead_of_a_grey_zero() {
+    let kit = Kit::new();
+    for form in [Form::Ring, Form::Mosaic, Form::Parts] {
+        let mut b = BreakdownBuilder::new(1, form, "Used", Format::Integer);
+        b.whole(known(0)).unit("IC");
+        let m = b.build().unwrap();
+        let nodes = draw(&kit, &m, None, &BreakdownState::default(), Rect::new(0.0, 0.0, 400.0, 260.0)).scene.semantics();
+        assert!(nodes.iter().any(|n| n.role == Role::Status && n.name == widget_core::body::NOTHING_SHOWN), "{form:?}: {nodes:?}");
+    }
+}
