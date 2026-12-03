@@ -501,7 +501,7 @@ fn place_lane(f: &Frame<'_>, index: &Index, i: usize, (top, height): (f32, f32),
     let ro = g.readout.map(|r| readout(f, &runs, Rect::new(r.x0, top, r.x1, top + height), cx));
     let current = facts::at_hour(m, &runs, m.hour).map(|r| facts::tile(m, &r.tile));
     let printed = current.as_ref().map_or_else(|| facts::missing_word(m, m.hour).to_owned(), TileFacts::printed);
-    let said = vec![current.as_ref().map_or_else(|| facts::missing_word(m, m.hour).to_owned(), TileFacts::spoken)];
+    let said = current.as_ref().map_or_else(|| facts::missing_word(m, m.hour).to_owned(), TileFacts::spoken);
     let closed = runs.iter().filter(|r| r.end.is_some()).count();
     let last_closed = runs.iter().rev().find(|r| r.end.is_some()).map(|r| Run::key(&r.lane, r.start));
     let signature = (closed, last_closed, runs.len(), runs.last().map(|r| (*r).clone()));
@@ -519,7 +519,7 @@ fn place_lane(f: &Frame<'_>, index: &Index, i: usize, (top, height): (f32, f32),
         done,
         live,
         readout: ro,
-        spoken: (name.spoken, printed, said.join(", ")),
+        spoken: (name.spoken, printed, said),
         signature,
         done_stamp: Stamp::fresh(),
         live_stamp: Stamp::fresh(),

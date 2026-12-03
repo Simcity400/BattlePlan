@@ -298,7 +298,7 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, cx: &Ctx<'_>, out: &mut Ou
                 let Some(slot) = slots.line(line.opacity, x0) else { continue };
                 let tail_slot = line.tail.and_then(|t| slots.tail(t.anchor, line.opacity));
                 out.group(Key::of(("tc", "g", "sparse", line.key.as_str())), line.stamp, |out| {
-                    sparse_line(model, l, line, slot, tail_slot, cx, out);
+                    sparse_line(model, l, line, slot, tail_slot, out);
                 });
             } else if let Some(t) = line.tail {
                 let Some(tail_slot) = slots.tail(t.anchor, line.opacity) else { continue };
@@ -515,7 +515,9 @@ fn dots(l: &ChartLayout, slots: &Slots, cx: &Ctx<'_>, out: &mut Out<ChartTarget>
     let st = &cx.styles.time_chart;
     let mut dots = slots.dots.iter();
     for line in &l.lines {
-        let Some(h) = line.head else { continue };
+        if line.head.is_none() {
+            continue;
+        }
         let Some(dot) = dots.next() else { break };
         out.b.select_slot(*dot);
         let r = st.end_dot_radius + f32::midpoint(st.end_dot_ring, 0.0);
@@ -688,7 +690,7 @@ fn flush(out: &mut Out<ChartTarget>, run: &mut Option<(Point, f32, Color)>, line
     }
 }
 
-fn sparse_line(model: &TimeChartModel, l: &ChartLayout, line: &LinePlace, slot: Key, tail_slot: Option<Key>, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
+fn sparse_line(model: &TimeChartModel, l: &ChartLayout, line: &LinePlace, slot: Key, tail_slot: Option<Key>, out: &mut Out<ChartTarget>) {
     use widget_core::model::series::Reading;
     let Some(trace) = model.trace(&line.key) else { return };
     let covered = l.covered;
@@ -988,14 +990,14 @@ pub fn seam(model: &TimeChartModel, l: &ChartLayout, chunk: u64) -> u64 {
     let mut at: Vec<Option<Knot>> = Vec::new();
     let held = held_end(model);
     if let Some((span, col)) = lo.checked_sub(1).and_then(|b| edge(model, l, b, false)) {
-        let exact = knots(&col, share, known_over(model, held, span), &mut at) == Some(Shown::Exact);
+        let exact = knots(&col, share, known_over(model, held, span), &mut at).map(|c| shown_of(c, share)) == Some(Shown::Exact);
         (span, exact).hash(&mut h);
         for k in at.drain(..) {
             k.map(|k| (k.bottom.to_bits(), k.top.to_bits(), k.up)).hash(&mut h);
         }
     }
     if let Some((span, col)) = (hi < last).then(|| edge(model, l, hi + 1, true)).flatten() {
-        let exact = knots(&col, share, known_over(model, held, span), &mut at) == Some(Shown::Exact);
+        let exact = knots(&col, share, known_over(model, held, span), &mut at).map(|c| shown_of(c, share)) == Some(Shown::Exact);
         (span.0, exact).hash(&mut h);
         for k in at.drain(..) {
             k.map(|k| k.up).hash(&mut h);
