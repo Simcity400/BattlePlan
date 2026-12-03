@@ -236,8 +236,17 @@ impl<'a> Bytes<'a> {
     pub fn unpack(&mut self, count: usize, out: &mut Vec<u64>) -> Result<(), Refused> {
         let width = self.width()?;
         let bytes = self.raw(packed_bytes(count, width))?;
-        out.reserve(count);
-        unpack_into(bytes, count, width, |value| out.push(value));
+        match width {
+            0 => out.resize(out.len() + count, 0),
+            8 => out.extend(bytes.iter().map(|&byte| u64::from(byte))),
+            16 => out.extend(bytes.chunks_exact(2).map(|two| u64::from(u16::from_le_bytes([two[0], two[1]])))),
+            32 => out.extend(bytes.chunks_exact(4).map(|four| u64::from(u32::from_le_bytes([four[0], four[1], four[2], four[3]])))),
+            64 => out.extend(bytes.chunks_exact(8).map(|eight| u64::from_le_bytes([eight[0], eight[1], eight[2], eight[3], eight[4], eight[5], eight[6], eight[7]]))),
+            _ => {
+                out.reserve(count);
+                unpack_into(bytes, count, width, |value| out.push(value));
+            }
+        }
         Ok(())
     }
 
@@ -245,8 +254,17 @@ impl<'a> Bytes<'a> {
         let base = self.zigzag()?;
         let width = self.width()?;
         let bytes = self.raw(packed_bytes(count, width))?;
-        out.reserve(count);
-        unpack_into(bytes, count, width, |value| out.push(base.wrapping_add(value as i64)));
+        match width {
+            0 => out.resize(out.len() + count, base),
+            8 => out.extend(bytes.iter().map(|&byte| base.wrapping_add(i64::from(byte)))),
+            16 => out.extend(bytes.chunks_exact(2).map(|two| base.wrapping_add(i64::from(u16::from_le_bytes([two[0], two[1]]))))),
+            32 => out.extend(bytes.chunks_exact(4).map(|four| base.wrapping_add(i64::from(u32::from_le_bytes([four[0], four[1], four[2], four[3]]))))),
+            64 => out.extend(bytes.chunks_exact(8).map(|eight| base.wrapping_add(i64::from_le_bytes([eight[0], eight[1], eight[2], eight[3], eight[4], eight[5], eight[6], eight[7]])))),
+            _ => {
+                out.reserve(count);
+                unpack_into(bytes, count, width, |value| out.push(base.wrapping_add(value as i64)));
+            }
+        }
         Ok(())
     }
 
@@ -274,13 +292,6 @@ fn unpack_into(bytes: &[u8], count: usize, width: u32, mut put: impl FnMut(u64))
             put(0);
         }
         return;
-    }
-    match width {
-        8 => return bytes.iter().take(count).for_each(|&byte| put(u64::from(byte))),
-        16 => return bytes.chunks_exact(2).take(count).for_each(|pair| put(u64::from(u16::from_le_bytes([pair[0], pair[1]])))),
-        32 => return bytes.chunks_exact(4).take(count).for_each(|four| put(u64::from(u32::from_le_bytes([four[0], four[1], four[2], four[3]])))),
-        64 => return bytes.chunks_exact(8).take(count).for_each(|eight| put(u64::from_le_bytes([eight[0], eight[1], eight[2], eight[3], eight[4], eight[5], eight[6], eight[7]]))),
-        _ => {}
     }
     let mask = if width == 64 { u64::MAX } else { (1u64 << width) - 1 };
     let mut acc: u128 = 0;
