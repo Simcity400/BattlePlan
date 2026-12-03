@@ -386,8 +386,11 @@ fn dropped(decl: &Decl, registration: Registration) -> impl Iterator<Item = &'st
     registration.descriptor().columns.iter().filter(move |column| !kept(decl, column)).map(|column| column.key)
 }
 
+pub const COUNTRIES_AT_THE_HOUR: [&str; 2] = ["naval.losses", "naval.sunk-classes"];
+
 pub fn names_resolve(decl: &Decl, registration: Registration) -> Result<(), Refusal> {
-    let unresolved: Vec<&str> = dropped(decl, registration).filter(|key| !COUNTRY_CELLS.contains(key)).collect();
+    let at_the_hour = COUNTRIES_AT_THE_HOUR.contains(&registration.name());
+    let unresolved: Vec<&str> = dropped(decl, registration).filter(|key| !(at_the_hour && COUNTRY_CELLS.contains(key))).collect();
     if unresolved.is_empty() {
         return Ok(());
     }
@@ -395,12 +398,12 @@ pub fn names_resolve(decl: &Decl, registration: Registration) -> Result<(), Refu
 }
 
 pub fn needs_countries(decl: &Decl, registration: Registration) -> bool {
-    dropped(decl, registration).next().is_some()
+    COUNTRIES_AT_THE_HOUR.contains(&registration.name()) && dropped(decl, registration).next().is_some()
 }
 
 fn bytes_of<'c>(cell: &'c Cell<'_>) -> Option<&'c [u8]> {
     match cell {
-        Cell::Value(Scalar::Bytes(bytes)) => Some(bytes),
+        Cell::Value(Scalar::Bytes(bytes)) => Some(&**bytes),
         _ => None,
     }
 }
