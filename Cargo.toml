@@ -307,7 +307,6 @@ dashboard-declare = { path = "crates/dashboard-declare" }
 dashboard-query = { path = "crates/dashboard-query" }
 dashboard-effects = { path = "crates/dashboard-effects" }
 dashboard-text = { path = "crates/dashboard-text" }
-engine = { path = "crates/engine" }
 engine-mutations = { path = "crates/engine-mutations" }
 engine-focus = { path = "crates/engine-focus" }
 engine-events = { path = "crates/engine-events" }
@@ -363,7 +362,6 @@ engine-heap = { path = "crates/engine-heap" }
 engine-executable = { path = "crates/engine-executable" }
 synthetic-game = { path = "crates/synthetic-game" }
 engine-reference-values = { path = "crates/engine-reference-values" }
-content-reader = { path = "crates/content-reader" }
 content-reader-raids = { path = "crates/content-reader-raids" }
 content-reader-weather = { path = "crates/content-reader-weather" }
 content-reader-sound = { path = "crates/content-reader-sound" }
@@ -447,8 +445,6 @@ replay-rows-projects = { path = "crates/replay-rows-projects" }
 replay-rows-intelligence = { path = "crates/replay-rows-intelligence" }
 replay-rows-politics = { path = "crates/replay-rows-politics" }
 replay-rows-derived = { path = "crates/replay-rows-derived" }
-core-events = { path = "crates/core-events" }
-core-shared-owners = { path = "crates/core-shared-owners" }
 replay-identity = { path = "crates/replay-identity" }
 libc = "0.2.189"
 libloading = "0.8.9"
