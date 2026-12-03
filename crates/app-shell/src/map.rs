@@ -131,6 +131,7 @@ impl MapView {
     }
 
     fn drop_page(&mut self) {
+        self.refused = None;
         if self.page.take().is_some() {
             self.destroyed += 1;
         }
