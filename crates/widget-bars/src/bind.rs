@@ -541,6 +541,14 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
             }
         }
     }
+    if let (Some(shorts), Some(short)) = (table.column(crate::model::col::SHORT), model.rows.column(crate::model::col::SHORT)) {
+        for i in 0..model.rows.len() {
+            let at = table.position(&model.rows.rows()[i].key);
+            if let Some(text) = at.and_then(|at| table.cell(at, shorts).text().and_then(TextValue::text).cloned()) {
+                model.rows.set(i, short, Cell::Text(TextValue::Known(text)));
+            }
+        }
+    }
     if let (Some((key, rank)), Some(column)) = (followed_rank, model.rows.column(crate::model::col::RANK)) {
         let at = model.rows.position(&key);
         let known = at.is_some_and(|i| model.rows.cell(i, model.rows.column(crate::model::col::VALUE).unwrap_or(0)).value().and_then(Value::measured).is_some());

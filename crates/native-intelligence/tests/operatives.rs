@@ -413,6 +413,8 @@ fn who_spies_on_whom_pairs_are_bars_of_operatives_most_first() {
     let order: Vec<&str> = model.rows.rows().iter().map(|r| r.key.as_str()).collect();
     assert_eq!(order[0], "KRR#0>MNN#1");
     assert_eq!(order.len(), 5);
+    let short = model.rows.column(widget_bars::col::SHORT).unwrap();
+    assert_eq!(model.rows.cell(0, short).text().and_then(TextValue::text).map(|t| t.as_str()), Some("KRR → MNN"), "a pair carries its tags as the label it draws where the names do not fit");
 }
 
 #[test]
@@ -421,7 +423,7 @@ fn operative_pairs_are_a_function_of_the_recording_and_pinned() {
     let registration = Registration::Chain(&operative_pairs::DATASET);
     let instance = PAIRS.instance(PAIRS.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[8, 17]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[8, 17], 2, "11550 bytes f44e21e549b03c50e3e0e043fad7a06d4a95c6d059107f26a79075c2bc39f525");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[8, 17], 3, "11455 bytes aa8efa9b786893512879e7a1e5cf9cc03974d66017e51c7590beeb1d23ed91bb");
 }
 
 #[test]
