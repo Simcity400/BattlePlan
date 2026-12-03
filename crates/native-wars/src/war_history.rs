@@ -736,6 +736,10 @@ fn label_of(names: &dataset::Names, definitions: &Definitions, key: &NameKey, co
     None
 }
 
+fn label_steps_of(key: &NameKey) -> &[NameKey] {
+    key.list().get(2..).unwrap_or_default()
+}
+
 fn label_value(label: Result<String, String>) -> TextValue {
     match label {
         Ok(name) => Text::new(name).map_or_else(|_| TextValue::NotRecorded(reason("The recording's war name is empty")), TextValue::Known),
@@ -966,6 +970,10 @@ impl WarLabels {
         let key = self.label_key(at, seen, war);
         let held = at.holders();
         let label = war_label(&self.names, &self.definitions, &key, &mut |slot, _, _| held.country(slot).map(|country| country.cells[0].clone())).expect("a war label key the fold just made reads");
+        let key = match self.named.get(&war.id) {
+            Some(held) if held.label == label && label_steps_of(&held.key) == label_steps_of(&key) => held.key.clone(),
+            _ => key,
+        };
         let named = Named { representative, allied, label: label.clone(), key: key.clone() };
         if self.named.get(&war.id) != Some(&named) {
             self.named.insert(war.id, named);
