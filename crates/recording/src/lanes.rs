@@ -47,7 +47,7 @@ impl Buffer {
         }
     }
 
-    fn move_to(&mut self, first: Hour, epoch: Option<&Epoch>, hour: Hour, open: impl FnOnce(&mut Plane) -> Result<Box<dyn Cursor>, Refusal>) -> Result<(), Refusal> {
+    fn move_to(&mut self, first: Hour, epoch: Option<&Epoch>, hour: Hour, open: impl FnOnce(&mut Plane, Option<Box<dyn Cursor>>) -> Result<Box<dyn Cursor>, Refusal>) -> Result<(), Refusal> {
         let plane = Arc::get_mut(&mut self.plane).expect("a buffer is moved only while no answer holds it");
         let forward = self.epoch == Some(first) && self.hour <= hour;
         let moved = if forward && self.decoding && self.finished {
@@ -64,9 +64,6 @@ impl Buffer {
                 plane.assign(&epoch.snapshot);
                 plane.apply(&epoch.changes, 0..target);
             }
-            if self.decoder.as_ref().is_some_and(|decoder| decoder.first() != first) {
-                self.decoder = None;
-            }
             self.decoding = false;
             self.finished = false;
             self.cursor = target;
@@ -75,7 +72,7 @@ impl Buffer {
             self.finished = false;
             let opened = match self.decoder.take() {
                 Some(mut held) if held.first() == first => held.restart(plane).map(|()| held).map_err(refusal),
-                _ => open(plane),
+                reuse => open(plane, reuse),
             };
             opened.and_then(|held| {
                 self.decoding = true;
@@ -119,7 +116,7 @@ impl Lane {
         self.buffers.is_empty()
     }
 
-    pub fn serve(&mut self, kind: Kind, first: Hour, epoch: Option<&Epoch>, hour: Hour, open: impl FnOnce(&mut Plane) -> Result<Box<dyn Cursor>, Refusal>) -> Result<Arc<Plane>, Refusal> {
+    pub fn serve(&mut self, kind: Kind, first: Hour, epoch: Option<&Epoch>, hour: Hour, open: impl FnOnce(&mut Plane, Option<Box<dyn Cursor>>) -> Result<Box<dyn Cursor>, Refusal>) -> Result<Arc<Plane>, Refusal> {
         let moves = self.moves;
         let best = self
             .buffers

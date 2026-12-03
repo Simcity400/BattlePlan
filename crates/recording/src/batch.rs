@@ -600,9 +600,9 @@ impl<'r> Ctx<'r> {
                     Some(Ok(epoch)) => Some(&**epoch),
                     _ => None,
                 };
-                let open = |plane: &mut Plane| {
+                let open = |plane: &mut Plane, reuse| {
                     self.admit()?;
-                    self.inner.source.cursor(need.run, need.column, entry, plane).map_err(|error| unreadable(&error).into())
+                    self.inner.source.cursor(need.run, need.column, entry, plane, reuse).map_err(|error| unreadable(&error).into())
                 };
                 let plane = lane.serve(need.kind, entry.first, epoch, need.hour, open);
                 lane.served.push(plane);

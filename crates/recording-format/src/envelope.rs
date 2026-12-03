@@ -67,6 +67,10 @@ impl SectionKind {
     }
 }
 
+thread_local! {
+    static STORED: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Extent {
     pub offset: u64,
@@ -102,15 +106,43 @@ impl Extent {
     }
 
     pub fn read_from<R: ReadAt + ?Sized>(&self, file: &R, committed: u64) -> Result<Vec<u8>, Refused> {
+        let mut stored = vec![0; self.stored as usize];
+        self.read_stored(file, committed, &mut stored)?;
+        self.codec.decompress(stored, self.raw as usize)
+    }
+
+    pub fn read_into<R: ReadAt + ?Sized>(&self, file: &R, committed: u64, out: &mut Vec<u8>) -> Result<(), Refused> {
+        if self.codec == Codec::Packed {
+            out.clear();
+            out.resize(self.stored as usize, 0);
+            self.read_stored(file, committed, out)?;
+            return if out.len() == self.raw as usize { Ok(()) } else { Err(Refused::damaged("a section", format!("decompresses to {} bytes, not {}", out.len(), self.raw))) };
+        }
+        let read = STORED.try_with(|held| {
+            let mut stored = held.try_borrow_mut().ok()?;
+            stored.clear();
+            stored.resize(self.stored as usize, 0);
+            Some(self.read_stored(file, committed, &mut stored).and_then(|()| self.codec.decompress_into(&stored, self.raw as usize, out)))
+        });
+        match read.ok().flatten() {
+            Some(done) => done,
+            None => {
+                let mut stored = vec![0; self.stored as usize];
+                self.read_stored(file, committed, &mut stored)?;
+                self.codec.decompress_into(&stored, self.raw as usize, out)
+            }
+        }
+    }
+
+    fn read_stored<R: ReadAt + ?Sized>(&self, file: &R, committed: u64, stored: &mut [u8]) -> Result<(), Refused> {
         if self.offset < HEADER_BYTES as u64 || self.end() > committed {
             return Err(Refused::damaged("an extent", format!("at {} lies outside the committed file", self.offset)));
         }
-        let mut stored = vec![0; self.stored as usize];
-        file.read_at(self.offset, &mut stored)?;
-        if check(&stored) != self.check {
+        file.read_at(self.offset, stored)?;
+        if check(stored) != self.check {
             return Err(Refused::damaged("an extent", format!("at {} differs from its check", self.offset)));
         }
-        self.codec.decompress(stored, self.raw as usize)
+        Ok(())
     }
 }
 
