@@ -287,16 +287,11 @@ struct Open {
     removed_by: &'static str,
 }
 
-const OPEN: [Open; 2] = [
+const OPEN: [Open; 1] = [
     Open {
         dataset: "naval.sunk-classes",
         reason: "the form keeps its columns without paint, and today's fold paints each part column with its class's naval order from the sub-unit definitions (convoys one past the largest); the form would have to keep each part column's paint",
         removed_by: "the package that makes forms keep what names and display need",
-    },
-    Open {
-        dataset: "wars.occupiers",
-        reason: "several OccupierTotals rows feed one occupier and the fold keeps whichever row changed, was born or died last, so its answer depends on which rows changed, not on the hour's rows",
-        removed_by: "native/fix-fold-order",
     },
 ];
 
