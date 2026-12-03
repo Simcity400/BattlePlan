@@ -539,7 +539,7 @@ fn custom_speed_form(ui: &mut Ui, kit: &Kit, id: Id, text: &mut String, focus: b
         ui.spacing_mut().item_spacing.x = c.popover_gap;
         let apply_width = c.speed_button_min_width.max(c.button_height);
         let unit = ui.painter().layout_no_wrap("h/s".to_owned(), kit.font(c.speed_unit_font), kit.ink(c.quiet_ink));
-        let field_width = (ui.available_width() - unit.size().x - apply_width - c.popover_gap * 2.0).max(c.speed_button_min_width);
+        let field_width = (ui.available_width() - unit.size().x - apply_width - c.popover_gap - c.popover_gap).max(c.speed_button_min_width);
         let field = ui.allocate_ui(Vec2::new(field_width, c.field_height), |ui| kit_ui::field(ui, kit, text, CUSTOM_SPEED_FIELD, id)).inner;
         if focus {
             field.request_focus();
