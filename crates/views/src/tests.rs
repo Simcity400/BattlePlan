@@ -2307,3 +2307,149 @@ fn a_binary_scaled_chart_and_state_read_values_above_the_i64_decimal_limit_exact
         other => panic!("unexpected coarse answer at 0: {other:?}"),
     }
 }
+
+#[test]
+fn time_chart_hosts_companion_log_and_steps_markers_and_overlay() {
+    use dataset::log::{Birth, Entry, Occurrence};
+    use dataset::log_read::{Ask, Cost, Page, Row as LogRow};
+    use dataset::{Cadence, Descriptor, Shape};
+    use widget_core::model::{Cell, Paint, RowKey};
+    use widget_core::{Format, TextValue};
+    use widget_time_chart::Role;
+
+    static LOG_DESC: Descriptor = Descriptor {
+        name: "test.markers",
+        version: 1,
+        title: "Test markers",
+        shape: Shape::Log,
+        key: "marker id",
+        columns: &[],
+        cadence: Cadence::Hourly,
+        content: false,
+        params: &[],
+        missing: "dark when unrecorded",
+    };
+    static SERIES_DESC: Descriptor = Descriptor {
+        name: "test.series",
+        version: 1,
+        title: "Test series",
+        shape: Shape::Series,
+        key: "slot",
+        columns: &[],
+        cadence: Cadence::Hourly,
+        content: false,
+        params: &[],
+        missing: "dark when unrecorded",
+    };
+    static READS: &[crate::Read] = &[
+        crate::Read { dataset: &SERIES_DESC, params: &[] },
+        crate::series::HOLDERS,
+        crate::Read { dataset: &LOG_DESC, params: &[] },
+    ];
+    let view = crate::View {
+        kind: "test",
+        view: "marked",
+        title: "Marked",
+        group: "Test",
+        label: "Marked",
+        family: crate::Family::TimeChart,
+        reads: READS,
+        options: crate::series::OPTIONS,
+        choose: None,
+        program: crate::Program::TimeChart(crate::Stepping {
+            project: |_, _, _, _| Err("unused".to_owned()),
+            step: |_, _, _, _, _, _| Err("unused".to_owned()),
+            trailing: |_| None,
+        }),
+    };
+    assert_eq!(view.hosted(), Ok(()));
+
+    let k1 = crate::series::part_key(1, 0);
+    let kcap = crate::series::part_key(0, 1);
+    let mut src = series_hours(0, 40, |h, out| {
+        out.lit();
+        out.set(k1, Stored::Value(10 + i64::from(h)));
+        out.set(kcap, Stored::Value(100));
+    });
+    let look = crate::series::Look { measure: "Score", format: Format::Integer, decimals: 0, step: true, absent: "absent" };
+    let options = crate::Options::defaults(crate::series::OPTIONS);
+    let overlay = crate::series::Overlay { key: kcap, id: Arc::from("cap"), name: "Cap", paint: Paint::Series(0), role: Role::Ceiling };
+
+    let base_page = Page {
+        hour: 20,
+        ask: Ask { offset: 0, limit: u32::MAX, filter: None },
+        total: 1,
+        bounded: false,
+        rows: vec![LogRow {
+            position: 0,
+            occurrence: Occurrence::of(10, Birth { id: 1, index: Vec::new(), cells: vec![Cell::Text(TextValue::Known(widget_core::value::Text::new("First event").unwrap()))], children: Vec::new() }),
+        }],
+        gaps: Vec::new(),
+        light: None,
+        cost: Cost::default(),
+    };
+    let log_win = crate::Window::new(crate::Base::Log(Box::new(base_page)), 0, 20, Vec::new());
+    let wreads = [crate::Read { dataset: &LOG_DESC, params: &[] }];
+    let wsides = [crate::WindowSide::Read(crate::Slice { window: Arc::clone(&log_win), through: 20 })];
+    let beside = crate::Beside::with_windows(&[], &[], &wreads, &wsides);
+    let lines = crate::series::Lines::part(&options, &beside, 0).with_overlay(overlay.clone());
+
+    let mut played = Played::open(&mut src, 0, 20, 0);
+    let markers = match crate::series::log_window(&beside, &LOG_DESC, 20) {
+        crate::series::LogWindow::Page(page) => crate::series::MarkerSet {
+            markers: page.rows.iter().map(|r| crate::series::MarkerEntry {
+                key: format!("m:{}", r.occurrence.id),
+                hour: r.occurrence.born,
+                title: r.occurrence.cells[0].text().cloned().unwrap(),
+                detail: None,
+                art: None,
+                paint: None,
+            }).collect(),
+            gaps: crate::series::log_marker_gaps(&page),
+        },
+        _ => panic!("expected log page"),
+    };
+    let mut model = crate::series::chart_marked(&look, &lines, &played.slice(20), 20, &markers).unwrap();
+    assert!(model.has_line(&RowKey::from("cap")));
+    assert_eq!(model.role(&RowKey::from("cap")), Role::Ceiling);
+    assert_eq!(model.markers.len(), 1);
+
+    let gains = played.extend(&mut src, 30);
+    assert!(log_win.extend(
+        30,
+        vec![(
+            25,
+            crate::Gain::Log {
+                hour: 25,
+                entries: vec![Entry::Born(Birth {
+                    id: 2,
+                    index: Vec::new(),
+                    cells: vec![Cell::Text(TextValue::Known(widget_core::value::Text::new("Second event").unwrap()))],
+                    children: Vec::new(),
+                })],
+            },
+        )],
+    ));
+    let wsides2 = [crate::WindowSide::Read(crate::Slice { window: Arc::clone(&log_win), through: 30 })];
+    let beside2 = crate::Beside::with_windows(&[], &[], &wreads, &wsides2);
+    let lines2 = crate::series::Lines::part(&options, &beside2, 0).with_overlay(overlay);
+    crate::series::step_with_log_markers(&look, &lines2, &played.slice(30), &beside2, &LOG_DESC, true, &mut model, &gains, 30, |at, birth| {
+        Some(crate::series::MarkerEntry {
+            key: format!("m:{}", birth.id),
+            hour: at,
+            title: birth.cells.first()?.text()?.clone(),
+            detail: None,
+            art: None,
+            paint: None,
+        })
+    })
+    .unwrap();
+    assert_eq!(model.markers.len(), 2);
+
+    let refused = [crate::WindowSide::Without(Arc::from("Markers were withheld"))];
+    let beside_refused = crate::Beside::with_windows(&[], &[], &wreads, &refused);
+    assert!(matches!(crate::series::log_window(&beside_refused, &LOG_DESC, 30), crate::series::LogWindow::Without(_)));
+    let gap_set = crate::series::without_marker_gap(0, 30, &Arc::from("Markers were withheld"));
+    let refused_model = crate::series::chart_marked(&look, &lines2, &played.slice(30), 30, &gap_set).unwrap();
+    assert_eq!(refused_model.marker_gap_spans().len(), 1);
+}

@@ -546,3 +546,110 @@ fn same_hour_seek_reuses_log_window() {
     assert!(Arc::ptr_eq(&w2, &w3.window), "playing forward after same-hour seek extends the reused log window");
     assert_eq!((step_cost.hour_entries, step_cost.level_entries), (1, 0), "extending reads only the new hour: {step_cost:?}");
 }
+
+#[test]
+fn time_chart_reads_and_steps_companion_log_side() {
+    use views::series::{self, Lines, Look, MarkerEntry, MarkerSet};
+    use widget_core::{Format, TextValue};
+    use widget_time_chart::{TimeChart, TimeChartModel};
+
+    const LOOK: Look = Look { measure: "Score", format: Format::Integer, decimals: 0, step: true, absent: "absent" };
+
+    fn extract(at: i32, birth: &Birth) -> Option<MarkerEntry> {
+        let what = birth.cells.first().and_then(series::int_cell)?;
+        let title = TextValue::Known(widget_core::value::Text::new(format!("Event {what}")).ok()?);
+        Some(MarkerEntry { key: format!("d:{}", birth.id), hour: at, title, detail: None, art: None, paint: None })
+    }
+
+    fn project(options: &views::Options, slice: &views::Slice, beside: &views::Beside<'_>, hour: i32) -> Result<widget_core::model::Valid<TimeChartModel>, String> {
+        let lines = Lines::of(options, beside);
+        let markers = match series::log_window(beside, &DIARY, hour) {
+            series::LogWindow::None => MarkerSet::default(),
+            series::LogWindow::Without(why) => series::without_marker_gap(slice.window.first, hour, &why),
+            series::LogWindow::Page(page) => MarkerSet {
+                markers: page.rows.iter().filter_map(|r| {
+                    let what = r.occurrence.cells.first().and_then(series::int_cell)?;
+                    let title = TextValue::Known(widget_core::value::Text::new(format!("Event {what}")).ok()?);
+                    Some(MarkerEntry { key: format!("d:{}", r.occurrence.id), hour: r.occurrence.born, title, detail: None, art: None, paint: None })
+                }).collect(),
+                gaps: series::log_marker_gaps(&page),
+            },
+        };
+        series::chart_marked(&LOOK, &lines, slice, hour, &markers)
+    }
+
+    fn step(
+        options: &views::Options,
+        slice: &views::Slice,
+        beside: &views::Beside<'_>,
+        model: &mut widget_core::model::Valid<TimeChartModel>,
+        gains: &[(i32, views::Gain)],
+        hour: i32,
+    ) -> Result<(), String> {
+        let lines = Lines::of(options, beside);
+        series::step_with_log_markers(&LOOK, &lines, slice, beside, &DIARY, true, model, gains, hour, extract)
+    }
+
+    static READS: &[views::Read] = &[
+        views::Read { dataset: &crate::stream_tests::SCORES, params: &[] },
+        views::Read { dataset: &DIARY, params: &[] },
+    ];
+    static MARKED: views::View = views::View {
+        kind: "test",
+        view: "marked-chart",
+        title: "Marked chart",
+        group: "Test",
+        label: "Marked",
+        family: views::Family::TimeChart,
+        reads: READS,
+        options: &[],
+        choose: None,
+        program: views::Program::TimeChart(views::Stepping { project, step, trailing: |_| None }),
+    };
+
+    let branch = Span::new(0, 120).unwrap();
+    let root = Root::new("chart-companion-log", branch);
+    let series_hours = crate::stream_tests::series(branch, 2, &[]);
+    root.write(&crate::stream_tests::scores(), &series_hours, branch.last(), true);
+    let mut out = LogOut::new(&DIARY);
+    let log_hours: Vec<(i32, Vec<u8>)> = branch_hours(branch)
+        .map(|hour| {
+            out.begin(hour);
+            out.lit();
+            if hour == 20 || hour == 50 {
+                out.born(Birth { id: u64::try_from(hour).unwrap(), index: vec![(1, 1)], cells: vec![Cell::Int(i64::from(hour)), Cell::Empty], children: Vec::new() });
+            }
+            let mut bytes = Vec::new();
+            if hour == branch.first() {
+                out.take(&mut Vec::new());
+                out.seed(&mut bytes);
+            } else {
+                out.take(&mut bytes);
+            }
+            (hour, bytes)
+        })
+        .collect();
+    store_log(&root, &log_hours, branch.last());
+
+    let mut store = root.store();
+    let placement = crate::page::Placement { key: 0, view: &MARKED, options: views::Options::defaults(&[]), rect: scene_marks::Rect::new(0.0, 0.0, 640.0, 300.0) };
+    let mut page = crate::page::Page::new(vec![placement], branch).unwrap();
+    let kit = crate::stream_tests::Kit::new();
+    let at = |hour: i32, playing: bool| crate::cadence::Clock { position: f64::from(hour), speed: if playing { 60.0 } else { 0.0 }, frame_rate: 60.0, playing, generation: 0 };
+    for _ in 0..4 {
+        page.read(&mut store, &at(30, false));
+        page.update(&kit.cx(), &at(30, false), 1.0 / 60.0, scene_marks::Fades::NONE, |_, _| {});
+    }
+    assert_eq!(page.hosted(0).body(), &widget_core::Body::Picture);
+    let initial = page.panel_of::<TimeChart>(0).and_then(|p| p.model()).expect("initial chart");
+    assert_eq!(initial.markers.len(), 1);
+    let projected_before = page.hosted(0).work().projected;
+
+    for hour in 31..=60 {
+        page.read(&mut store, &at(hour, true));
+        page.update(&kit.cx(), &at(hour, true), 1.0 / 60.0, scene_marks::Fades::NONE, |_, _| {});
+    }
+    let after = page.panel_of::<TimeChart>(0).and_then(|p| p.model()).expect("stepped chart");
+    assert_eq!(after.markers.len(), 2, "companion log marker at hour 50 stepped into the chart");
+    assert_eq!(page.hosted(0).work().projected, projected_before, "companion log steps incrementally without re-projecting the chart");
+}
