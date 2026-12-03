@@ -199,6 +199,14 @@ fn assembled(columns: Vec<Column>, rows: impl IntoIterator<Item = HeldRow>) -> T
     out
 }
 
+fn withheld_at(file: &RecordingFile, dir: &RunDir, lexicon: &Lexicon, name: &str, hour: Hour) -> Option<Arc<str>> {
+    let attrs = table_of(file, dir, &format!("{name}{TABLE}")).expect("the table's attributes are declared");
+    match dir.tables[attrs].standings.at(hour) {
+        Some(Standing::Withheld(id)) => Some(text(lexicon, id)),
+        _ => None,
+    }
+}
+
 fn chain_at(file: &RecordingFile, dir: &RunDir, lexicon: &Lexicon, name: &str, totals: bool, hour: Hour) -> State {
     let attrs = table_of(file, dir, &format!("{name}{TABLE}")).expect("the table's attributes are declared");
     let (_, values) = fields(file, dir, attrs, hour);
@@ -435,14 +443,22 @@ fn check(recorded: &Recorded) -> Result<BTreeSet<&'static str>, TestCaseError> {
             if branch && stretch.run != recorded.stretches[0].run && real_at(&own, (stretch.first - from) as usize) {
                 seeded.insert(dataset.decl.name);
             }
+            let mut faults: Option<Vec<Option<String>>> = None;
             for hour in stretch.first..=stretch.last {
                 let at = (hour - from) as usize;
                 match &own {
-                    Hours::Chain(states) => {
-                        let totals = crate::kind_of(dataset.decl, dataset.registration) == recording_format::FormKind::Totals;
-                        let got = chain_at(&file, &dir, &lexicon, name, totals, hour);
-                        prop_assert_eq!(&got, &shown(name, &states[at]), "{} at hour {}", name, hour);
-                    }
+                    Hours::Chain(states) => match withheld_at(&file, &dir, &lexicon, name, hour) {
+                        Some(why) => {
+                            let faults = faults.get_or_insert_with(|| bake::shapes::chain_faults(&recorded.campaign, dataset.registration, &dataset.instance, &earlier, from..=stretch.last));
+                            let fault = faults[at].as_deref();
+                            prop_assert!(fault.is_some_and(|fault| why.ends_with(fault)), "{} at hour {}: the form is withheld ({}) where today's fold faults with {:?}", name, hour, why, fault);
+                        }
+                        None => {
+                            let totals = crate::kind_of(dataset.decl, dataset.registration) == recording_format::FormKind::Totals;
+                            let got = chain_at(&file, &dir, &lexicon, name, totals, hour);
+                            prop_assert_eq!(&got, &shown(name, &states[at]), "{} at hour {}", name, hour);
+                        }
+                    },
                     Hours::Series(lines) => {
                         let table = table_of(&file, &dir, name).expect("the series is declared");
                         let (light, got) = if branch { series_on_line(&reader, &reader_at(&reader, &line, hour), name) } else { series_at(&file, &dir, &lexicon, table, hour) };
