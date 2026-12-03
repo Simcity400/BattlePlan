@@ -686,23 +686,39 @@ impl Lab {
         self.forms.datasets[self.at()].registration.descriptor().columns.iter().position(|column| column.indexed).expect("an indexed column") as u8
     }
 
-    fn run(&mut self, run: u32, hour: Hour, join: Option<Join>, entries: &[dataset::log::Entry]) -> io::Result<()> {
+    fn run(&mut self, run: u32, hour: Hour, join: Option<Join>, hours: &[Vec<dataset::log::Entry>]) -> io::Result<()> {
         let id = RunId(run);
         let mut begun = start(hour);
         begun.join = join;
         let committed = RecordingFile::open(Arc::new(self.writer.sink().clone())).ok();
         self.writer.begin_run(id, begun)?;
         let at = self.at();
-        let mut tables = tables(&mut self.writer, id);
+        let mut opened = tables(&mut self.writer, id);
         let dataset = &mut self.forms.datasets[at];
-        RecordedForms::declare(dataset, &mut tables);
+        RecordedForms::declare(dataset, &mut opened);
         if let (Some(join), Some(file)) = (join.filter(|join| join.carried), committed.as_ref()) {
             let read = (join.hour - 1).min(file.run_dir(join.parent).expect("the parent").through);
-            RecordedForms::inherit(dataset, &mut tables, file, &join, read, hour).map_err(io::Error::other)?;
+            RecordedForms::inherit(dataset, &mut opened, file, &join, read, hour).map_err(io::Error::other)?;
         }
-        let Writer::Log(log) = &mut dataset.writer else { panic!("the service record is a log") };
-        log.hour(&mut tables, hour, &dataset::log::encoded(entries))?;
-        self.writer.end_hour(id, hour)?;
+
+        for (step, entries) in hours.iter().enumerate() {
+            let now = hour + step as Hour;
+            let dataset = &mut self.forms.datasets[at];
+            if step > 0 {
+                let Writer::Log(log) = &dataset.writer else { panic!("the service record is a log") };
+                let mut saved = widget_core::model::Writer::default();
+                log.save(&mut saved);
+                self.writer.commit()?;
+                let committed = RecordingFile::open(Arc::new(self.writer.sink().clone())).map_err(|why| io::Error::other(why.to_string()))?;
+                let Writer::Log(mut taken) = RecordedForms::writer(dataset) else { panic!("the service record is a log") };
+                taken.load(&mut widget_core::model::Reader::new(&saved.bytes)).map_err(|why| io::Error::other(format!("{why:?}")))?;
+                taken.reopen(&committed).map_err(io::Error::other)?;
+                dataset.writer = Writer::Log(taken);
+            }
+            let Writer::Log(log) = &mut dataset.writer else { panic!("the service record is a log") };
+            log.hour(&mut tables(&mut self.writer, id), now, &dataset::log::encoded(entries))?;
+            self.writer.end_hour(id, now)?;
+        }
         self.writer.finish_run(id).map(drop)
     }
 }
@@ -718,18 +734,21 @@ fn a_seeded_log_amends_an_occurrence_born_before_the_load_on_its_own_line_only_a
     let mut lab = Lab::new();
     let indexed = lab.indexed();
     let born = Birth { id: 7, index: vec![(indexed, 3)], cells: lab.cells(1), children: Vec::new() };
-    lab.run(0, 100, None, &[Entry::Seed, Entry::Sight, Entry::Born(born)]).expect("the parent records its occurrence");
+    lab.run(0, 100, None, &[vec![Entry::Seed, Entry::Sight, Entry::Born(born)]]).expect("the parent records its occurrence");
     let join = |carried| Some(Join { parent: RunId(0), hour: 101, evidence: Evidence::Only, carried });
     let amendment = Amendment { born: 100, id: 7, index: vec![IndexAdd { column: indexed, prior: vec![3], added: vec![5] }], cells: lab.cells(2), children: vec![Child { hour: 101, cells: lab.cells(4) }] };
-    lab.run(1, 101, join(true), &[Entry::Seed, Entry::Sight, Entry::Amend(amendment)]).expect("a seeded log's hour amends an occurrence born before the load");
-    lab.run(2, 101, join(true), &[Entry::Seed, Entry::Sight]).expect("a second child of the same parent records its hour");
+    let again = Amendment { born: 100, id: 7, index: vec![IndexAdd { column: indexed, prior: vec![3, 5], added: vec![6] }], cells: lab.cells(3), children: vec![Child { hour: 102, cells: lab.cells(5) }] };
+    lab.run(1, 101, join(true), &[vec![Entry::Seed, Entry::Sight, Entry::Amend(amendment)], vec![Entry::Amend(again)]]).expect("a seeded log's hours amend an occurrence born before the load, before and after a stop");
+    lab.run(2, 101, join(true), &[vec![Entry::Seed, Entry::Sight]]).expect("a second child of the same parent records its hour");
     let own = Birth { id: 8, index: Vec::new(), cells: lab.cells(6), children: Vec::new() };
-    lab.run(3, 101, join(false), &[Entry::Seed, Entry::Sight, Entry::Born(own)]).expect("a child of an uncarried join records its hour");
+    lab.run(3, 101, join(false), &[vec![Entry::Seed, Entry::Sight, Entry::Born(own)]]).expect("a child of an uncarried join records its hour");
     let reader = recording::Reader::open_with(Arc::new(lab.writer.into_sink()), recording::Limits::ASSIGNED, recording::Threads::Inline).expect("the reader opens the recording");
     let parent = Occurrence { born: 100, id: 7, index: vec![(indexed, 3)], cells: blank_cells(1), children: Vec::new(), amended: None };
-    let amended = Occurrence { index: vec![(indexed, 3), (indexed, 5)], cells: blank_cells(2), children: vec![Child { hour: 101, cells: blank_cells(4) }], amended: Some(101), ..parent.clone() };
+    let amended = Occurrence { index: vec![(indexed, 3), (indexed, 5)], cells: blank_cells(2), children: vec![Child { hour: 101, cells: blank_cells(4) }], amended: Some(101), ..parent };
     assert_eq!(log_of(&reader, 0, 100).occurrences, vec![parent.clone()], "the parent's own line");
+    let later = Occurrence { index: vec![(indexed, 3), (indexed, 5), (indexed, 6)], cells: blank_cells(3), children: vec![Child { hour: 101, cells: blank_cells(4) }, Child { hour: 102, cells: blank_cells(5) }], amended: Some(102), ..parent };
     assert_eq!(log_of(&reader, 1, 101).occurrences, vec![amended], "the amending child's line shows the parent's occurrence as amended");
+    assert_eq!(log_of(&reader, 1, 102).occurrences, vec![later], "after a stop and a take-up, the child amends its own amendment row");
     assert_eq!(log_of(&reader, 2, 101).occurrences, vec![parent], "another child of the same parent does not see the first child's amendment");
     let uncarried = log_of(&reader, 3, 101).occurrences;
     assert_eq!(uncarried.iter().map(|occurrence| occurrence.id).collect::<Vec<_>>(), vec![8], "an uncarried join reads nothing of the parent's log");

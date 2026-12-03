@@ -240,11 +240,39 @@ impl RecordedForms {
     }
 
     pub(crate) fn inherit(dataset: &mut Recorded, tables: &mut FormTables<'_>, file: &RecordingFile, join: &Join, read: Hour, first: Hour) -> Result<(), String> {
-        let _ = tables;
-        if let Writer::History(history) = &mut dataset.writer
-            && carry::gaps(read, first).is_empty()
-        {
-            history.carry_spans(carry::parent_spans(file, join, &dataset.name, read)?);
+        let gaps = carry::gaps(read, first);
+        let (carry, seed) = (dataset.decl.carry, seed_of(dataset.registration));
+        let series_name = match &mut dataset.writer {
+            Writer::History(history) => {
+                if gaps.is_empty() {
+                    history.carry_spans(carry::parent_spans(file, join, &dataset.name, read)?);
+                }
+                return Ok(());
+            }
+            Writer::Log(_) => {
+                let (reader, line) = logs::opened(file, join.parent)?;
+                let form = reader.form(&dataset.name).ok_or_else(|| format!("the earlier session wrote no {}", dataset.name))?;
+                let amended = decl_form(tables, format!("{}{}", dataset.name, recording::AMENDED), FormKind::Log, carry, seed);
+                let fields = logs::fields(dataset.registration.descriptor(), dataset.decl);
+                let table = tables.declare(TableSpec::log(TableId::Form(amended), &logs::amended_kinds(&fields)));
+                dataset.tables.push((table, true));
+                if let Writer::Log(log) = &mut dataset.writer {
+                    log.inherit((reader, line), logs::Inherited { parent: join.parent, read, form, table });
+                }
+                return Ok(());
+            }
+            Writer::Series(_) => dataset.name.clone(),
+            Writer::Chain { series: Some(_), .. } => format!("{}{SERIES}", dataset.name),
+            Writer::Chain { series: None, .. } | Writer::Withheld => return Ok(()),
+        };
+        let (lines, dark) = carry::parent_lines(file, join.parent, &series_name, read)?;
+        let gone = decl_form(tables, format!("{series_name}{}", recording::GONE), FormKind::Points, carry, seed);
+        let table = tables.declare(state_spec(TableId::Form(gone), &[(ColumnKind::Number, Class::Rare)]));
+        dataset.tables.push((table, false));
+        let inherited = streams::Inherited { lines, dark, read, gap: (!gaps.is_empty()).then_some(gaps.start), gone: table };
+        match &mut dataset.writer {
+            Writer::Series(series) | Writer::Chain { series: Some(series), .. } => series.inherit(inherited),
+            Writer::Chain { series: None, .. } | Writer::History(_) | Writer::Log(_) | Writer::Withheld => {}
         }
         Ok(())
     }
@@ -408,7 +436,7 @@ impl Forms for RecordedForms {
         Ok(w.bytes)
     }
 
-    fn load(&mut self, saved: &[u8], _committed: &RecordingFile) -> io::Result<()> {
+    fn load(&mut self, saved: &[u8], committed: &RecordingFile) -> io::Result<()> {
         if saved.is_empty() {
             return Ok(());
         }
@@ -444,7 +472,10 @@ impl Forms for RecordedForms {
                 }
                 Writer::Series(series) => series.load(&mut r).map_err(save::codec)?,
                 Writer::History(history) => history.load(&mut r).map_err(save::codec)?,
-                Writer::Log(log) => log.load(&mut r).map_err(save::codec)?,
+                Writer::Log(log) => {
+                    log.load(&mut r).map_err(save::codec)?;
+                    log.reopen(committed).map_err(|why| save::invalid(format!("{} cannot be continued after a stop: {why}", dataset.name)))?;
+                }
                 Writer::Withheld => {}
             }
             if r.u8().map_err(save::codec)? == 0 {
