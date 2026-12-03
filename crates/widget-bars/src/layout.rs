@@ -610,7 +610,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
             .iter()
             .map(|&c| {
                 let column = &t.columns()[c];
-                LegendEntry { label: column.label.to_string(), colour: column.paint.map_or(cx.ink(st.missing_mark), |p| p.resolve(cx.tokens)), hatched: false }
+                LegendEntry { label: column.label.to_string(), colour: column.paint.map_or(cx.ink(st.missing_mark), |p| p.resolve(cx.tokens)), hatched: false, dash: None }
             })
             .collect()
     } else {

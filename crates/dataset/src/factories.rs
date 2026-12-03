@@ -3,12 +3,15 @@ use std::sync::Arc;
 
 use replay_data::rows::TableId;
 use widget_core::model::{Cell, Column};
+use widget_core::missing::DASH;
 use widget_core::{Format, NumberFormat, Reason};
 
 use crate::descriptor::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, Shape, TAG};
+use crate::definitions::{Definitions, FactoryBuilding};
 use crate::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, Input, Seed, Stored};
 use crate::rows::{Population, count, reason};
 use crate::state::{Shown, State};
+use crate::Names;
 
 pub const FACTORY_GROUPS: [&str; 3] = ["military", "naval", "civilian"];
 pub const FACTORY_MODES: [&str; 3] = ["built", "available", "top-bar"];
@@ -23,17 +26,17 @@ const fn part_key(slot: u32, part: u32) -> u64 {
 }
 
 macro_rules! factory_columns {
-    ($($group:literal: $label:literal),*) => {
+    ($($group:literal),*) => {
         &[
             NAME,
             PAINT,
             ART,
             TAG,
             $(
-                ColumnSpec::new(concat!($group, ".built"), CellKind::Value, "Factories of the group built, damaged ones included").label($label).unit("factories"),
-                ColumnSpec::new(concat!($group, ".available"), CellKind::Value, "Factories of the group left after damage, factories given away and, for civilian, consumer goods, trade, projects, licences and contracts").label($label).unit("factories"),
-                ColumnSpec::new(concat!($group, ".top-bar"), CellKind::Value, "The top bar's count for the group: built less damaged and given away").label($label).unit("factories"),
-                ColumnSpec::new(concat!($group, ".damaged"), CellKind::Value, "Factories of the group damaged").label($label).unit("factories"),
+                ColumnSpec::new(concat!($group, ".built"), CellKind::Value, "Factories of the group built, damaged ones included").label(DASH).unit("factories"),
+                ColumnSpec::new(concat!($group, ".available"), CellKind::Value, "Factories of the group left after damage, factories given away and, for civilian, consumer goods, trade, projects, licences and contracts").label(DASH).unit("factories"),
+                ColumnSpec::new(concat!($group, ".top-bar"), CellKind::Value, "The top bar's count for the group: built less damaged and given away").label(DASH).unit("factories"),
+                ColumnSpec::new(concat!($group, ".damaged"), CellKind::Value, "Factories of the group damaged").label(DASH).unit("factories"),
             )*
             ColumnSpec::new("all.built", CellKind::Value, "Factories of every group built").label("Factories").unit("factories"),
             ColumnSpec::new("all.available", CellKind::Value, "Factories of every group available").label("Factories").unit("factories"),
@@ -44,11 +47,11 @@ macro_rules! factory_columns {
 
 pub static FACTORIES: Descriptor = Descriptor {
     name: "world.factories",
-    version: 9,
+    version: 10,
     title: "Factories by country",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag that the recording holds factory counts for at the hour; the companion series keys each mode by (slot << 32) | mode (0 built, 1 available, 2 top-bar)",
-    columns: factory_columns!("military": "Military", "naval": "Naval", "civilian": "Civilian"),
+    columns: factory_columns!("military", "naval", "civilian"),
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
@@ -68,7 +71,7 @@ pub static DATASET: Dataset = Dataset {
     stored: Stored::Chain,
     seed: Seed::HourBefore,
     series: true,
-    open: |_, facts| fold::lent(Factories::new(), facts, DATASET.inputs),
+    open: |_, facts| fold::lent(Factories::new(labelled(&facts.names, &facts.definitions)), facts, DATASET.inputs),
 };
 
 const NOT_WHOLE: &str = "A factory count does not fit a whole number the game shows";
@@ -130,7 +133,35 @@ pub fn columns(descriptor: &Descriptor) -> Vec<Column> {
         .collect()
 }
 
+fn group_label(buildings: &[FactoryBuilding], counts: fn(&FactoryBuilding) -> bool, names: &Names) -> Arc<str> {
+    let named: Vec<String> = buildings
+        .iter()
+        .filter(|building| counts(building))
+        .map(|building| match names.get(&building.name_key) {
+            Ok(Some(name)) if !name.trim().is_empty() => name,
+            _ => DASH.to_owned(),
+        })
+        .collect();
+    if named.is_empty() { Arc::from(DASH) } else { Arc::from(named.join(" \u{b7} ")) }
+}
+
+fn labelled(names: &Names, definitions: &Definitions) -> Vec<Column> {
+    let groups: [fn(&FactoryBuilding) -> bool; 3] = [|b| b.military_production, |b| b.naval_production, |b| b.general_production];
+    let labels: [Arc<str>; 3] = match definitions.factory_buildings() {
+        Ok(buildings) => groups.map(|counts| group_label(&buildings, counts, names)),
+        Err(_) => std::array::from_fn(|_| Arc::from(DASH)),
+    };
+    let mut columns = columns(&FACTORIES);
+    for column in &mut columns {
+        if let Some(at) = FACTORY_GROUPS.iter().position(|group| column.key.strip_prefix(group).is_some_and(|mode| mode.starts_with('.'))) {
+            column.label = Arc::clone(&labels[at]);
+        }
+    }
+    columns
+}
+
 pub struct Factories {
+    columns: Vec<Column>,
     shown: Shown<u32>,
     readings: HashMap<u32, Counts>,
     fields: [usize; 17],
@@ -157,9 +188,10 @@ fn series_reading(value: Result<i64, Missing>) -> crate::stream::Reading {
 }
 
 impl Factories {
-    pub fn new() -> Self {
+    fn new(columns: Vec<Column>) -> Self {
         Self {
-            shown: Shown::new(columns(&FACTORIES)),
+            shown: Shown::new(columns.clone()),
+            columns,
             readings: HashMap::new(),
             fields: FIELDS.map(|f| fold::column(TableId::CountryFactories, f)),
             refused: false,
@@ -245,12 +277,6 @@ impl Factories {
 
     fn read(&self, at: &fold::In<'_>, slot: u32) -> Counts {
         counts(&self.fields.map(|f| at.number(f, slot)))
-    }
-}
-
-impl Default for Factories {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -344,7 +370,7 @@ impl Fold for Factories {
 
     fn gap(&mut self, why: &str) {
         let mut shown = std::mem::replace(&mut self.shown, Shown::new(Vec::new()));
-        *self = Factories::new();
+        *self = Factories::new(std::mem::take(&mut self.columns));
         shown.clear();
         shown.populate(Population::default());
         shown.refuse(Some(Arc::from(why)));

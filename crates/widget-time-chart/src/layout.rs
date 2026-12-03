@@ -122,6 +122,7 @@ pub struct LinePlace {
     pub lineage: u64,
     pub colour: Color,
     pub width: f32,
+    pub dash: Option<(f32, f32)>,
     pub opacity: f32,
     pub area: bool,
     pub sparse: bool,
@@ -565,7 +566,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         }
         let from = state.legend_from.as_ref().and_then(|k| all.iter().position(|x| *x == k)).unwrap_or(0);
         let order: Vec<&RowKey> = all[from..].iter().chain(&all[..from]).copied().collect();
-        let mut entries: Vec<LegendEntry> = order.iter().map(|k| LegendEntry { label: name_of(model.name(k)).drawn, colour: line_look(model, k, state, cx).0, hatched: false }).collect();
+        let mut entries: Vec<LegendEntry> = order.iter().map(|k| LegendEntry { label: name_of(model.name(k)).drawn, colour: line_look(model, k, state, cx).0, hatched: false, dash: crate::model::dash(model.stroke(k), &cx.styles.time_chart) }).collect();
         let mut targets: Vec<ChartTarget> = order.iter().map(|k| ChartTarget::Legend((*k).clone())).collect();
         let rows = |e: &[LegendEntry]| legend_rows(e, body.width(), spec.unit.as_deref(), cx).len();
         let most = ((f32::midpoint(body.height(), 0.0) / st.legend_height).floor() as usize).max(1);
@@ -574,7 +575,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         if rows(&entries) > most {
             let more = |count: usize| {
                 let said = crate::facts::hidden(count);
-                (LegendEntry { label: said.drawn, colour: Color::TRANSPARENT, hatched: true }, Shown::of(said.look))
+                (LegendEntry { label: said.drawn, colour: Color::TRANSPARENT, hatched: true, dash: None }, Shown::of(said.look))
             };
             let fits = |shown: usize| {
                 let mut e = entries[..shown].to_vec();
@@ -734,7 +735,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             } else {
                 None
             };
-            LinePlace { index, key: key.clone(), lineage: model.lineage(key).unwrap_or_default(), colour, width, opacity, area, sparse, points, tail, stamp: Stamp::fresh(), head: head_val, now, spoken }
+            LinePlace { index, key: key.clone(), lineage: model.lineage(key).unwrap_or_default(), colour, width, dash: crate::model::dash(model.stroke(key), &cx.styles.time_chart), opacity, area, sparse, points, tail, stamp: Stamp::fresh(), head: head_val, now, spoken }
         })
         .collect();
     let stack_key = Key::of((
