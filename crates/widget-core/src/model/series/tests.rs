@@ -389,6 +389,27 @@ fn a_range_inside_one_bucket_reads_only_its_own_hours() {
 }
 
 #[test]
+fn a_run_ends_only_at_a_reading_never_at_a_storage_block_edge() {
+    let span = 3 * BLOCK_HOURS + 500;
+    let mut s = Series::new(ORIGIN, ORIGIN + span as i32).unwrap();
+    let l = s.add_line(key(0)).unwrap();
+    let seven = Value::known(Fixed::integer(7));
+    s.record(l, ORIGIN, &Value::Zero).unwrap();
+    s.record(l, ORIGIN + 2 * BLOCK_HOURS as i32 + 100, &seven).unwrap();
+    s.record(l, ORIGIN + 3 * BLOCK_HOURS as i32, &seven).unwrap();
+    s.finish();
+    let h = &s.lines()[0].history;
+    let runs = |lo: u64, hi: u64| {
+        let mut out = Vec::new();
+        h.runs(lo, hi, |a, z, r| out.push((a, z, r.and_then(Reading::drawn))));
+        out
+    };
+    let (b, end) = (u64::from(BLOCK_HOURS), h.filled());
+    assert_eq!(runs(0, end), [(0, 2 * b + 100, Some(0.0)), (2 * b + 100, 3 * b, Some(7.0)), (3 * b, end, Some(7.0))]);
+    assert_eq!(runs(100, 2 * b + 200), [(100, 2 * b + 100, Some(0.0)), (2 * b + 100, 2 * b + 200, Some(7.0))]);
+}
+
+#[test]
 fn a_matching_fingerprint_never_stands_in_for_comparing_the_readings() {
     let one = |at: i32, units: i64| {
         let mut s = Series::new(ORIGIN, ORIGIN + 63).unwrap();

@@ -1405,6 +1405,26 @@ proptest! {
 }
 
 #[test]
+fn a_seam_an_hour_and_a_second_seam_keep_the_scene_a_full_rebuild_draws() {
+    let kit = Kit::new();
+    let script = Script { form: 0, step: false, days: None, keys: vec!["L0".into()], born: 1, readings: vec![(H1936, "L0".into(), Value::Zero)], gaps: Vec::new(), markers: Vec::new(), hour: H1936 + 2048, origin: H1936, legend: None };
+    let edits = [(Edit::Seam(vec![None; 4]), Vec::new()), (Edit::GapEnd, Vec::new()), (Edit::Seam(vec![None; 4]), Vec::new())];
+    let steps = script_steps(script, &edits, false, (200.0, 140.0));
+    let check = widget_core::testing::KeptKit::<TimeChart> {
+        cx: kit.cx(),
+        frame: widget_core::FrameContent { title: "Value".into(), ..widget_core::FrameContent::default() },
+        subject: widget_core::body::Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false },
+        fractions: &[0.0, 0.5, 1.0],
+        layout: &summary,
+        targets: &chart_targets,
+        acted: &widget_core::testing::acts_through_intents,
+        refused: &refused_set(),
+        seed: 486_032_457_058_417,
+    };
+    widget_core::testing::kept_matches_full(&check, &steps).unwrap();
+}
+
+#[test]
 fn an_unchanged_panel_step_keeps_every_group_and_a_step_keeps_sealed_history() {
     let kit = Kit::new();
     let cx = kit.cx();
