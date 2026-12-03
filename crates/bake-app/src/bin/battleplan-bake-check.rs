@@ -225,7 +225,7 @@ fn run() -> io::Result<Vec<String>> {
     let recording = args.first().filter(|a| !a.starts_with("--")).map(PathBuf::from).ok_or_else(|| io::Error::other(USAGE))?;
     let cache_dir = value(&args, "--cache").map(PathBuf::from).ok_or_else(|| io::Error::other(USAGE))?;
     platform::refuse_overwriting(&recording, &cache_dir)?;
-    let inputs = bake_app::cli_inputs(&args, &recording, &cache_dir)?;
+    let inputs = bake_app::cli_inputs(&args.iter().map(std::ffi::OsString::from).collect::<Vec<_>>(), &recording, &cache_dir)?;
     let sourced = bake_app::sourced_with(&recording, &inputs)?;
     let cache = timeline::Cache::new(&cache_dir, u64::MAX)?;
     let out = if args.iter().any(|a| a == "exact") {
