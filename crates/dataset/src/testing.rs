@@ -6,6 +6,8 @@ use replay_journal::synthetic::{Input, Sample, Synthetic};
 use replay_recording::columnar_frames::Recording;
 use timeline::Span;
 
+mod scripted;
+
 pub const TAGS: [&str; 5] = ["AAA", "BBB", "CCC", "DDD", "EEE"];
 pub const LITERALS: [&str; 3] = ["infantry", "armour", "artillery"];
 pub const WITHHELD: &str = "the generator withheld this table";
@@ -736,6 +738,8 @@ struct Generating {
     refusal: Option<(Coverage, u8)>,
     written: Option<(TableRows, Coverage)>,
     snapshotted: bool,
+    scripted: bool,
+    at: (u64, i32),
 }
 
 impl Generating {
@@ -764,7 +768,7 @@ impl Generating {
         let links = (0..kinds.len().min(64))
             .filter(|&field| linked && (names[field].iter().any(|word| LINK_WORDS.contains(word)) || (table == TableId::OperationCompletions && names[field] == ["id"])))
             .fold(0u64, |mask, field| mask | (1u64 << field));
-        Self { table, names, set, nullable, links, linked, late: LATE.contains(&table), blind: BLIND_EARLY.contains(&table), planned: 0, sunk: Vec::new(), log: is_log(table), rows: BTreeMap::new(), counter: 0, refusal: None, written: None, snapshotted: false }
+        Self { table, names, set, nullable, links, linked, late: LATE.contains(&table), blind: BLIND_EARLY.contains(&table), planned: 0, sunk: Vec::new(), log: is_log(table), rows: BTreeMap::new(), counter: 0, refusal: None, written: None, snapshotted: false, scripted: scripted::SCRIPTED.contains(&table), at: (0, 0) }
     }
 
     fn field_value(&self, field: usize, kind: Kind, hour: i32, rng: &mut Rng) -> Val {
@@ -834,6 +838,10 @@ impl Generating {
             self.refusal = Some((Coverage::NotRecorded, 1));
             changed = true;
         }
+        if self.scripted {
+            self.at = (seed, hour);
+            return true;
+        }
         if self.table == TableId::SunkShips {
             if early || rng.chance(30) {
                 self.sunk.push(sunk(hour, &mut rng));
@@ -894,6 +902,9 @@ impl Generating {
     }
 
     fn rows(&self) -> TableRows {
+        if self.scripted {
+            return scripted::rows(self.table, self.at.0, self.at.1);
+        }
         if self.table == TableId::SunkShips {
             return TableRows::SunkShips(vec![SunkShipsRow { entries: self.sunk.clone() }]);
         }
