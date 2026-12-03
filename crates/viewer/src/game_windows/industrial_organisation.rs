@@ -56,7 +56,7 @@ mod tests;
 
 const FIXED5_SCALE: f64 = 100_000.0;
 const UNSELECTED_POLICY: u32 = 0x4c17;
-const NOT_RECORDED_VALUE: &str = "n/a";
+const NOT_RECORDED_VALUE: &str = super::DASH;
 const DETAIL_WINDOW_NAME: &str = "industrial_organisation_detail_window";
 const POLICY_WINDOW_NAME: &str = "industrial_organisation_policy_window";
 const TREE_STEP_X: i32 = 88;

@@ -57,6 +57,8 @@ pub const STEADY_TICK: Tick = Tick {
     dt: 0.0,
 };
 pub const DEFAULT_VIEWPORT: [u32; 2] = [2752, 1152];
+pub const DASH: &str = "\u{2014}";
+const REASON_OPENINGS: [&str; 3] = ["Not recorded", "Not decided", "Not shown"];
 pub const WINDOW_BYTES: u64 = 128 * 1024 * 1024;
 pub const DYNAMIC_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
 pub const RENDER_BYTES: u64 = 32 * 1024 * 1024;
@@ -1048,12 +1050,13 @@ impl ComposedPlan {
     pub fn placeholder(&mut self, path: &str, rect: Option<[f32; 4]>, item: &str, asset: &str, reason: &str) {
         let missing = format!("{asset}: {reason}");
         self.text(path, item, Err(missing.clone()));
+        self.warnings.push(format!("{item}: {missing}"));
         self.placeholders.push((
             path.to_owned(),
             rect,
             GameWindowTooltip {
                 title: item.to_owned(),
-                body: Some(missing),
+                body: None,
                 detail: None,
             },
         ));
@@ -1064,11 +1067,7 @@ impl ComposedPlan {
         for (path, rect, tooltip) in std::mem::take(&mut self.placeholders) {
             let rect = rect.or_else(|| blank(layout, &path).map(|region| region.rect));
             let Some(rect) = rect else {
-                self.warnings.push(format!(
-                    "{}: {} is not drawn at {path}, so its placeholder is given in the text only.",
-                    tooltip.title,
-                    tooltip.body.as_deref().unwrap_or_default()
-                ));
+                self.warnings.push(format!("{}: not drawn at {path}", tooltip.title));
                 continue;
             };
             placed.push(GameWindowPlaceholder {
@@ -2945,6 +2944,7 @@ impl Service {
             shift_region(&mut region, extent_origin);
             regions.push(region);
         }
+        withhold_reasons(&mut regions, &mut plan.warnings);
         for placeholder in &mut placeholders {
             placeholder.rect[0] -= extent_origin[0];
             placeholder.rect[1] -= extent_origin[1];
@@ -3055,6 +3055,24 @@ impl Service {
                 .keys()
                 .filter_map(|key| cache.art.get(key).copied())
                 .collect(),
+        }
+    }
+}
+
+fn is_reason(text: &str) -> bool {
+    REASON_OPENINGS.iter().any(|opening| text.starts_with(opening))
+}
+
+fn withhold_reasons(regions: &mut [GameWindowRegion], warnings: &mut Vec<String>) {
+    for region in regions {
+        let Some(tip) = region.tooltip.as_mut() else { continue };
+        for part in [&mut tip.body, &mut tip.detail] {
+            if let Some(why) = part.take_if(|text| is_reason(text)) {
+                warnings.push(format!("{} ({}): {why}", tip.title, region.path));
+            }
+        }
+        if is_reason(&tip.title) {
+            tip.title = DASH.to_owned();
         }
     }
 }

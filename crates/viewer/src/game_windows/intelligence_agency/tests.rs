@@ -114,7 +114,7 @@ fn empty_operations_replace_the_authored_prerequisite_and_unread_is_distinct() {
 
     view.operations = Err("The synthetic operations were unread.".to_owned());
     configure_main(root, resources.localisation(), &mut instance, &mut tooltips, &view);
-    assert_eq!(instance.control(root, control).unwrap().text.as_deref(), Some("n/a"));
+    assert_eq!(instance.control(root, control).unwrap().text.as_deref(), Some("\u{2014}"));
     assert_eq!(tooltips[&control.path].body.as_deref(), Some("The synthetic operations were unread."));
 }
 
@@ -282,7 +282,7 @@ fn an_unavailable_target_flag_keeps_the_running_operation_and_its_named_placehol
     let parts = &plan.sub_windows[0].parts;
     for (name, expected) in [
         ("operatives_required_text", "2"),
-        ("network_strength_text", "n/a"),
+        ("network_strength_text", "\u{2014}"),
         ("operation_duration_text", "17"),
         ("btn_select_button", "Survey"),
     ] {
