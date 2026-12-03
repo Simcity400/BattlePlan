@@ -2272,6 +2272,7 @@ pub struct Store {
     unrecorded_given: Vec<(usize, u16, u32)>,
     logs: Vec<bool>,
     appended: Vec<Option<Box<TableState>>>,
+    reads: Vec<Option<bool>>,
 }
 
 impl Store {
@@ -2299,8 +2300,13 @@ impl Store {
             unrecorded_given: Vec::new(),
             logs: vec![false; count],
             appended: (0..count).map(|_| None).collect(),
+            reads: vec![None; count],
             kinds,
         }
+    }
+
+    pub fn read_this_hour(&self, table: usize) -> Option<bool> {
+        self.reads.get(table).copied().flatten()
     }
 
     pub fn declare_logs(&mut self, logs: &[bool]) -> io::Result<()> {
@@ -2362,6 +2368,9 @@ impl Store {
             encoder.status(table, crate::unit::HourStatus { status, read, sampled });
         }
         let keeps = self.keeps.get(table).copied().unwrap_or(false);
+        if let Some(held) = self.reads.get_mut(table) {
+            *held = Some(read);
+        }
         let state = self.tables.get_mut(table).ok_or_else(|| invalid(format!("No table {table}")))?;
         if keeps && sectioned && matches!(status, Status::Truncated { .. })
             && let Some(Last::Held(read)) = state.last
@@ -2516,6 +2525,7 @@ impl Store {
             return Err(self.strings.full());
         }
         self.clear_log();
+        self.reads.iter_mut().for_each(|read| *read = None);
         let whole = self.run_first == Some(hour);
         if whole || self.whole {
             for held in &mut self.log.tables {

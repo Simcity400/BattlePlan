@@ -1,5 +1,6 @@
 pub mod bits;
 pub mod cell;
+pub mod census;
 pub mod close;
 pub mod codec;
 pub mod directory;
@@ -13,6 +14,7 @@ pub mod ids;
 pub mod keys;
 pub mod lexicon;
 pub mod log;
+pub mod marks;
 pub mod read_at;
 pub mod refused;
 pub mod scan;
