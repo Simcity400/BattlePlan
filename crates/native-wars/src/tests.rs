@@ -19,14 +19,16 @@ struct Variant {
     ids: u32,
     bare: bool,
     alias: bool,
+    twins: Option<bool>,
 }
 
-const ORDINARY: Variant = Variant { ids: 3000, bare: false, alias: false };
+const ORDINARY: Variant = Variant { ids: 3000, bare: false, alias: false, twins: None };
 const UNLINKED: u32 = 4444;
 const ALIAS: u32 = 9000;
 const COUNT: u32 = 12;
 const HOURS: u32 = 120;
 const CUTS: [i32; 2] = [33, 70];
+const TWINS_CHANGE: u32 = 20;
 
 fn tag(number: u32) -> String {
     format!("K{number:02}")
@@ -135,7 +137,16 @@ fn campaign(variant: Variant) -> Campaign {
         snapshot(synthetic, TableId::TagHolders, &holders);
         let names: Vec<TagNameRow> = (0..=COUNT).map(|number| TagNameRow { number, tag: tag(number).into_bytes() }).collect();
         snapshot(synthetic, TableId::TagNames, &names);
-        let occupiers: Vec<OccupierTotalRow> = (0..COUNT).filter_map(|slot| occupier(variant, slot, h)).collect();
+        let mut occupiers: Vec<OccupierTotalRow> = (0..COUNT).filter_map(|slot| occupier(variant, slot, h)).collect();
+        if let Some(second_changes) = variant.twins {
+            let row = |id: u32, mean: i64| OccupierTotalRow { slot: 6, id, resistance_sum: Recorded::Value(mean * 2), compliance_sum: Recorded::Value(mean), states: Recorded::Value(2), held_states: Recorded::Value(2), held_complete: 1 };
+            let (first, second) = match (second_changes, h < TWINS_CHANGE) {
+                (false, true) => (100_000, 400_000),
+                (true, true) => (200_000, 300_000),
+                (_, false) => (200_000, 400_000),
+            };
+            occupiers.extend([row(variant.ids + 6, first), row(variant.ids + 60, second)]);
+        }
         let mut links: Vec<CountryLinkRow> = (0..COUNT).map(|slot| CountryLinkRow { id: id(variant, slot, h), canonical_slot: slot }).collect();
         links.extend((0..COUNT).filter(|_| variant.alias).map(|slot| CountryLinkRow { id: ALIAS + slot, canonical_slot: slot }));
         snapshot(synthetic, TableId::CountryLinks, &links);
@@ -256,6 +267,20 @@ fn occupiers_average_resistance_per_holder_slot_hour_by_hour() {
     assert!(matches!(hours[&46].get(&recorded), Some(Held::Dark(Dark::Gap(_)))) && at(46, 0) == Held::Absent && part(46, 0, COMPLIED) == Held::Absent, "an hour no session recorded is a gap: {:?}", hours[&46]);
     assert!(matches!(hours[&101].get(&recorded), Some(Held::Dark(Dark::Blind(why))) if why.contains("ccupier totals")), "the hour is blind while OccupierTotals is not recorded, naming it: {:?}", hours[&101]);
     assert_eq!((at(110, 0), part(110, 0, COMPLIED)), (mean(0, 110), compliance(0, 110)), "the lines come back with the table");
+}
+
+#[test]
+fn occupiers_answer_two_rows_feeding_one_occupier_from_the_hours_rows_whichever_of_them_changed() {
+    let first_changed = series_hours(&CAPTURED_OCCUPIERS, &campaign(Variant { twins: Some(false), ..ORDINARY }));
+    let second_changed = series_hours(&CAPTURED_OCCUPIERS, &campaign(Variant { twins: Some(true), ..ORDINARY }));
+    let at = |hours: &BTreeMap<i32, BTreeMap<u64, Held>>, h: i32, part: u32| hours[&h].get(&views::series::part_key(6, part)).cloned().unwrap_or_default();
+    let from = i32::try_from(TWINS_CHANGE).unwrap();
+    assert_eq!(at(&first_changed, from + 3, RESISTED), Held::Value(200_000), "the row with the lower recorded key answers for the occupier");
+    for h in (from..=44).chain(50..=99) {
+        for part in [RESISTED, COMPLIED] {
+            assert_eq!(at(&first_changed, h, part), at(&second_changed, h, part), "hour {h}, part {part}: the same rows answer otherwise for which of them changed");
+        }
+    }
 }
 
 #[test]
