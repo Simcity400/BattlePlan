@@ -4,8 +4,8 @@ use super::{
     session_admissions, write_json,
 };
 use crate::recording_name::{self, Contents};
-use replay_recording::{records::RecoveryNote, columnar_frames::{Open, is_not_saved}};
-use replay::campaign::{Replay, Revision, Summary, live::{Admit, Applied, Asked, Committed, FactsFile, Host, LiveWriter, Progress}};
+use replay_recording::records::RecoveryNote;
+use replay::campaign::{Revision, live::{self, Admit, Applied, Asked, Committed, FactsFile, Host, LiveWriter, Progress}, recorded::Recorded};
 use replay_journal::columnar_journal::{Journal, Source};
 use replay_settings::{publication, recorder_settings::RecorderSettings};
 use replay_files::recording_files::{self, NamesLock};
@@ -82,7 +82,7 @@ fn note_restarts(session_dir: &Path, campaign: &str, writer: &mut LiveWriter) ->
         return Ok(());
     }
     let held = match writer.created() {
-        true => Replay::open_newest(writer.path()).map_err(|error| failure(writer.path(), error))?.recovery_notes,
+        true => Recorded::open_newest(writer.path()).map_err(|error| failure(writer.path(), error))?.recovery_notes,
         false => Vec::new(),
     };
     let session = read_file(session_dir.join("bin/collector.json"))
@@ -580,9 +580,9 @@ impl Campaign {
         if writing.is_none() {
             let before = match &located {
                 Some(path) => Some(
-                    Replay::open_newest(path)
+                    live::newest(path)
                         .map_err(|error| failure(path, error))?
-                        .revision(),
+                        .revision,
                 ),
                 None => None,
             };
@@ -863,10 +863,10 @@ fn waiting_bytes(path: Option<&Path>) -> u64 {
     let Some(path) = path else {
         return 0;
     };
-    let Ok(newest) = newest_log(path) else {
+    let Ok(newest) = live::newest(path) else {
         return 0;
     };
-    newest.revision().length - newest.saved().map_or(0, |saved| saved.length)
+    newest.revision.length - newest.saved.map_or(0, |saved| saved.length)
 }
 
 fn predicted(
@@ -878,8 +878,8 @@ fn predicted(
     let (_, writer, _) = held.writer.as_ref()?;
     let existing = locate(replay_dir, campaign).ok()?;
     let base = held.base.get_or_insert_with(|| {
-        let replay = Replay::open_newest(existing.as_deref()?).ok()?;
-        Contents::for_prediction(&replay).ok()
+        let recorded = Recorded::open_newest(existing.as_deref()?).ok()?;
+        Contents::for_prediction(&recorded).ok()
     });
     let added = match (held.observed.span, held.observed.latest) {
         (Some(span), Some((branch, hour))) => {
@@ -934,7 +934,7 @@ fn name_of(
 
 pub fn waiting_name(replay_dir: &Path, campaign: &str, naming: Naming<'_>) -> Option<String> {
     let path = locate(replay_dir, campaign).ok()??;
-    let newest = Replay::open_newest(&path).ok()?;
+    let newest = Recorded::open_newest(&path).ok()?;
     let contents = Contents::for_prediction(&newest).ok()?;
     name_of(&contents, replay_dir, campaign, Some(path), naming)
 }
@@ -961,11 +961,11 @@ fn place(
     path: &Path,
     naming: Naming<'_>,
 ) -> Result<(PathBuf, Option<String>)> {
-    let replay = Replay::open_path(path).map_err(|error| failure(path, error))?;
-    let multiplayer = super::roster(&replay, path)?;
-    let stem = super::recording_stem(&replay, naming, multiplayer)
+    let recorded = Recorded::open_path(path).map_err(|error| failure(path, error))?;
+    let multiplayer = super::roster(&recorded, path)?;
+    let stem = super::recording_stem(&recorded, naming, multiplayer)
         .map_err(|error| failure(path, error))?;
-    drop(replay);
+    drop(recorded);
     let folder = fs::canonicalize(replay_dir).map_err(|error| failure(replay_dir, error))?;
     let settings = RecorderSettings::load_from(naming.settings)
         .map_err(|error| failure(naming.settings, error))?;
@@ -1082,15 +1082,15 @@ fn note_discard_locked(
     campaign: &str,
     dropped: Discarded,
 ) -> Result<()> {
-    let newest = || -> Result<Option<replay_recording::columnar_frames::Recording>> {
+    let newest = || -> Result<Option<live::Newest>> {
         locate(replay_dir, campaign)?
-            .map(|path| newest_log(&path).map_err(|error| failure(&path, error)))
+            .map(|path| live::newest(&path).map_err(|error| failure(&path, error)))
             .transpose()
     };
     let writing = match read_writing(campaign_dir)? {
         Some(writing) => writing,
         None if campaign_dir.is_dir() => Writing {
-            before: newest()?.map(|newest| newest.revision()),
+            before: newest()?.map(|newest| newest.revision),
             saved: None,
             discarding: false,
         },
@@ -1098,7 +1098,7 @@ fn note_discard_locked(
     };
     let saved = match dropped {
         Discarded::Session => writing.saved,
-        Discarded::Unsaved => latest(writing.saved, newest()?.and_then(|newest| newest.saved())),
+        Discarded::Unsaved => latest(writing.saved, newest()?.and_then(|newest| newest.saved)),
     };
     write_writing(
         campaign_dir,
@@ -1133,7 +1133,7 @@ fn note_saved(campaign_dir: &Path, path: &Path) -> Result<()> {
     let Some(writing) = read_writing(campaign_dir)? else {
         return Ok(());
     };
-    let saved = newest_log(path).map_err(|error| failure(path, error))?.revision();
+    let saved = live::newest(path).map_err(|error| failure(path, error))?.revision;
     write_writing(
         campaign_dir,
         Writing {
@@ -1149,10 +1149,9 @@ fn finish_discard(campaign_dir: &Path, replay_dir: &Path, campaign: &str) -> Res
     };
     if let Some(path) = locate(replay_dir, campaign)? {
         cut(&path, campaign, Keep::Session(writing))?;
-        if let (Some(session_dir), Ok(newest)) = (campaign_dir.parent(), newest_log(&path))
-            && Some(newest.revision()) != writing.before
+        if let (Some(session_dir), Ok(newest)) = (campaign_dir.parent(), live::newest(&path))
+            && Some(newest.revision) != writing.before
         {
-            drop(newest);
             let _ = attach_facts(session_dir, &path);
         }
     }
@@ -1192,17 +1191,17 @@ pub fn unsaved(replay_dir: &Path, campaign: &str) -> Result<Option<Unsaved>> {
     let Some(path) = locate(replay_dir, campaign)? else {
         return Ok(None);
     };
-    let newest = Replay::open_newest(&path).map_err(|error| failure(&path, error))?;
+    let newest = Recorded::open_newest(&path).map_err(|error| failure(&path, error))?;
     if !newest.unsaved() {
         return Ok(None);
     }
-    let saved: BTreeSet<(u32, u32)> = match newest.saved_revision() {
-        None => BTreeSet::new(),
-        Some(_) => Replay::open_path(&path)
+    let saved: BTreeMap<u32, Hour> = match newest.saved_revision() {
+        None => BTreeMap::new(),
+        Some(_) => Recorded::open_path(&path)
             .map_err(|error| failure(&path, error))?
             .index
             .iter()
-            .map(|block| (block.run, block.page))
+            .map(|span| (span.run.0, span.last_hour))
             .collect(),
     };
     let mut summary = Unsaved {
@@ -1210,14 +1209,14 @@ pub fn unsaved(replay_dir: &Path, campaign: &str) -> Result<Option<Unsaved>> {
         ..Unsaved::default()
     };
     let mut span = None;
-    for block in newest
-        .index
-        .iter()
-        .filter(|block| !saved.contains(&(block.run, block.page)))
-    {
-        summary.hours += (block.last_hour - block.first_hour + 1) as u64;
-        widen(&mut span, block.first_hour);
-        widen(&mut span, block.last_hour);
+    for held in &newest.index {
+        let first = saved.get(&held.run.0).map_or(held.first_hour, |&last| held.first_hour.max(last + 1));
+        if first > held.last_hour {
+            continue;
+        }
+        summary.hours += (held.last_hour - first + 1) as u64;
+        widen(&mut span, first);
+        widen(&mut span, held.last_hour);
     }
     summary.first_hour = span.map(|(first, _)| first);
     summary.last_hour = span.map(|(_, last)| last);
@@ -1230,13 +1229,8 @@ pub fn unsaved_bytes(session_dir: &Path, replay_dir: &Path, campaign: &str) -> O
         bytes += fs::metadata(&path).ok()?.len();
     }
     if let Some(path) = locate(replay_dir, campaign).ok()? {
-        let newest = Summary::read_as(&path, Open::Newest).ok()?.revision.length;
-        let saved = match Summary::read(&path) {
-            Ok(saved) => saved.revision.length,
-            Err(error) if is_not_saved(&error) => 0,
-            Err(_) => return None,
-        };
-        bytes += newest - saved;
+        let newest = live::newest(&path).ok()?;
+        bytes += newest.revision.length - newest.saved.map_or(0, |saved| saved.length);
     }
     Some(bytes)
 }
@@ -1310,8 +1304,8 @@ pub(super) fn end_campaign(
     };
     if let Some(path) = created.as_ref().or(located.as_ref()) {
         let revision = |path: &Path| {
-            newest_log(path)
-                .map(|newest| (newest.revision(), newest.saved() == Some(newest.revision())))
+            live::newest(path)
+                .map(|newest| (newest.revision, newest.saved == Some(newest.revision)))
                 .map_err(|error| failure(path, error))
         };
         let (written, _) = revision(path)?;
@@ -1349,10 +1343,6 @@ pub(super) fn attach_facts(session_dir: &Path, path: &Path) -> Result<bool> {
         Err(error) => return Err(failure(&facts, format!("{error}; the game facts are kept"))),
     };
     replay::campaign::live::attach_facts(path, &bytes).map_err(|error| failure(path, error))
-}
-
-fn newest_log(path: &Path) -> std::io::Result<replay_recording::columnar_frames::Recording> {
-    replay_recording::columnar_frames::Recording::open_path_as(path, Open::Newest)
 }
 
 fn no_revision(path: &Path) -> bool {
