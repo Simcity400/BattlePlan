@@ -580,7 +580,7 @@ fn production_stockpile_stored_bytes_and_version_pin() {
     let reg = Registration::Chain(&stockpile::DATASET);
     let inst = stockpile::STOCKPILE.instance(stockpile::STOCKPILE.defaults());
     bake::testing::check_dataset(&campaign, reg, &inst, &cuts).unwrap();
-    bake::testing::assert_pin(&campaign, reg, &inst, &cuts, 1, "8105 bytes 4044016642f772d65f695171dc43b9ac177287592948616b461c64400e1e4886");
+    bake::testing::assert_pin(&campaign, reg, &inst, &cuts, 2, "8156 bytes eb2d5cadeb5a5f8fef5158989bb750914a57a1aaa6cb8e3b4a7df464ac881765");
 }
 
 #[test]
