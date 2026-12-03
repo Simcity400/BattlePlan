@@ -758,6 +758,10 @@ impl LiveWriter {
         self.file.as_ref().map(|file| recording_format::Sink::len(file.sink()))
     }
 
+    pub fn resume_bytes(&self) -> Option<recording_writer::ResumeBytes> {
+        self.file.as_ref().map(HourWriter::resume_bytes)
+    }
+
     pub fn writer_blobs(&self) -> io::Result<Vec<(&'static str, usize)>> {
         self.writers.blob_sizes()
     }

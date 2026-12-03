@@ -169,7 +169,8 @@ pub fn revision_line(writer: &LiveWriter, revision: u64, hours: u64, started: In
         })
         .collect();
     let blobs: Map<String, Value> = writer.writer_blobs().unwrap_or_default().into_iter().map(|(writer, bytes)| (writer.to_owned(), json!(bytes))).collect();
-    let Value::Object(line) = json!({ "writer_blobs": blobs, "revision": revision, "hours": hours, "seconds": started.elapsed().as_secs_f64(), "held": parts,
+    let resume = writer.resume_bytes().map(|bytes| json!({ "recorder_tables": bytes.tables, "recorder_live_writer": bytes.caller, "forms": bytes.forms }));
+    let Value::Object(line) = json!({ "resume_entry_bytes": resume, "writer_blobs": blobs, "revision": revision, "hours": hours, "seconds": started.elapsed().as_secs_f64(), "held": parts,
         "key_index": key_index, "tables": tables
     }) else {
         unreachable!("an object")
