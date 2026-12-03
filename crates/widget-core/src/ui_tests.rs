@@ -177,7 +177,6 @@ fn every_body_state_draws_its_sentence_and_offers_its_actions() {
         Body::NotRecorded { reason: Some("spy table absent".into()), span: None },
         Body::OutsideRecording { covers: Some(Span { first: 0, last: 1000 }) },
         Body::Refused { refusal: Refusal { subject: Some("convoy routes".into()), cause: None, reason: "Routes are drawn only for vanilla seas.".into(), detail: "sea zone table".into() } },
-        Body::NotApplicable { reason: "Estrel has no navy at this time.".into() },
     ];
     for body in missing {
         let (spoken, targets, hatched) = state(&body);
@@ -185,6 +184,10 @@ fn every_body_state_draws_its_sentence_and_offers_its_actions() {
         assert_eq!(targets, vec![Target::Action(Action::ChangeTime)], "a pinned widget offers only to change time: {body:?}");
         assert!(!hatched, "missing data is never a hatched box: {body:?}");
     }
+
+    let (spoken, targets, hatched) = state(&Body::NotApplicable { reason: "Estrel has no navy at this time.".into() });
+    assert_eq!(spoken, vec![crate::body::NOTHING_SHOWN.to_owned()], "not applicable is the ordinary empty sentence");
+    assert!(targets.is_empty() && !hatched, "an empty state offers nothing and hatches nothing");
 
     let (spoken, _, hatched) = state(&Body::Empty { reason: crate::body::EmptyReason::Nothing { message: None, partial: true } });
     assert_eq!(spoken, vec!["No battles yet.".to_owned()]);
