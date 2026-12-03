@@ -100,6 +100,13 @@ pub struct Library {
     pub entries: Vec<Entry>,
     pub unread: Vec<Entry>,
     pub why: Option<String>,
+    pub edit: Edit,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Edit {
+    pub state: &'static str,
+    pub why: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -219,6 +226,7 @@ pub enum Request {
     HeaderCountry { role: Role },
     Map { surface: MapSurface },
     Library,
+    Edits,
     Layouts,
     Settings,
     Folders,
@@ -248,6 +256,14 @@ fn each<M: Machine>(machine: &M, request: Request, out: &mut Vec<Awaited>) {
 }
 
 impl App {
+    fn edit(&self) -> Edit {
+        let why = match self.edits().task() {
+            crate::library::Task::Failed { why, .. } | crate::library::Task::Warned { why } => Some(why.clone()),
+            crate::library::Task::Idle | crate::library::Task::Running { .. } => None,
+        };
+        Edit { state: self.edits().kind(), why }
+    }
+
     pub fn snapshot(&self) -> Snapshot {
         let notes = self.notes().value();
         let shown = self.campaigns().shown_role().zip(self.campaigns().shown()).map(|(role, (recording, branch))| Shown {
@@ -291,9 +307,9 @@ impl App {
             })
             .collect();
         let library = match self.library().state() {
-            Listing::NoFolder => Library { state: self.library().kind(), folder: None, entries: Vec::new(), unread: Vec::new(), why: None },
-            Listing::Reading { folder, entries, .. } | Listing::Listed { folder, entries } => Library { state: self.library().kind(), folder: Some(folder.clone()), entries: entries.clone(), unread: self.library().unread().to_vec(), why: None },
-            Listing::Failed { folder, entries, why } => Library { state: self.library().kind(), folder: Some(folder.clone()), entries: entries.clone(), unread: self.library().unread().to_vec(), why: Some(why.clone()) },
+            Listing::NoFolder => Library { state: self.library().kind(), folder: None, entries: Vec::new(), unread: Vec::new(), why: None, edit: self.edit() },
+            Listing::Reading { folder, entries, .. } | Listing::Listed { folder, entries } => Library { state: self.library().kind(), folder: Some(folder.clone()), entries: entries.clone(), unread: self.library().unread().to_vec(), why: None, edit: self.edit() },
+            Listing::Failed { folder, entries, why } => Library { state: self.library().kind(), folder: Some(folder.clone()), entries: entries.clone(), unread: self.library().unread().to_vec(), why: Some(why.clone()), edit: self.edit() },
         };
         let sample = self.sample();
         let extent = self.playback().extent();
@@ -389,6 +405,7 @@ impl App {
         awaiting.extend(self.bakes().awaiting().into_iter().map(|token| Awaited { request: Request::Bake, token }));
         awaiting.extend(self.bakes().rebuilding().into_iter().map(|token| Awaited { request: Request::Rebuild, token }));
         each(self.library(), Request::Library, &mut awaiting);
+        each(self.edits(), Request::Edits, &mut awaiting);
         awaiting.extend(self.folders_asked().map(|token| Awaited { request: Request::Folders, token }));
         each(self.layouts(), Request::Layouts, &mut awaiting);
         each(self.settings(), Request::Settings, &mut awaiting);
