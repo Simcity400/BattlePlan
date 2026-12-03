@@ -1,6 +1,6 @@
 # 1413. The recording format: columns of epochs
 
-A recording must answer "every value of this column at this hour" without restoring and replaying, for 50 years at 1,500 countries. The format (crate `recording-format`, format number 13) stores each column of a state table as a sequence of **epochs**: a snapshot of every key at the epoch's first hour, then every change after it in hour order. A value at an hour is the snapshot plus a prefix of the change run; nothing is folded at read time.
+A recording must answer "every value of this column at this hour" without restoring and replaying, for 50 years at 1,500 countries. The format (crate `recording-format`, format number 14) stores each column of a state table as a sequence of **epochs**: a snapshot of every key at the epoch's first hour, then every change after it in hour order. A value at an hour is the snapshot plus a prefix of the change run; nothing is folded at read time.
 
 ## Decision
 
