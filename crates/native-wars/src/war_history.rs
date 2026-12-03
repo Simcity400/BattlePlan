@@ -850,6 +850,8 @@ impl Fold for WarLabels {
                 for war in &seen.wars {
                     self.war_row(at, &seen, war, quiet);
                 }
+                let open: HashSet<WarId> = seen.wars.iter().map(|war| war.id).collect();
+                self.named.retain(|war, _| open.contains(war));
                 self.capitulations(at, &seen);
                 self.previous = Some(at.hour);
             }
