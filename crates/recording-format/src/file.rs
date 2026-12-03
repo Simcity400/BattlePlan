@@ -1,9 +1,13 @@
 use std::sync::Arc;
 
 use crate::cell::ColumnKind;
-use crate::directory::{AmendEntry, DirectoryPage, EpochEntry, LogBlockEntry, Revision, Root, RunDir, RunRef, TableDir, YearPage, decode_run_list};
+use crate::directory::{
+    AmendEntry, DirectoryPage, EpochEntry, FactRef, LogBlockEntry, Revision, Root, RunDir, RunRef, SummaryEntry, TableDir, YearPage, decode_run_list,
+};
+use crate::facts::{FACT_TABLE, FactTable};
+use crate::summary::SummaryBlock;
 use crate::envelope::{Extent, SectionKind, last_footer, open_section};
-use crate::epoch::Epoch;
+use crate::epoch::{ChunkRange, Epoch};
 use crate::header::{HEADER_BYTES, check};
 use crate::ids::{Hour, RunId, year_of};
 use crate::keys::KeyMap;
@@ -58,10 +62,33 @@ impl RecordingFile {
         extent.read_from(&*self.read, self.revision.length)
     }
 
-    pub fn facts(&self) -> Result<Option<Vec<u8>>, Refused> {
-        let Some(extent) = self.root.facts else { return Ok(None) };
-        let raw = self.section(&extent)?;
-        Ok(Some(open_section(SectionKind::Facts, &raw)?.raw(raw.len() - 1)?.to_vec()))
+    pub fn facts(&self) -> &[FactRef] {
+        &self.root.facts
+    }
+
+    pub fn fact(&self, name: &str) -> Result<Option<(u32, Vec<u8>)>, Refused> {
+        let Some(fact) = self.root.facts.iter().find(|fact| fact.name == name) else { return Ok(None) };
+        let raw = self.section(&fact.extent)?;
+        let body = open_section(SectionKind::Facts, &raw)?.raw(raw.len() - 1)?.to_vec();
+        Ok(Some((fact.format, body)))
+    }
+
+    pub fn fact_table(&self, name: &str) -> Result<Option<FactTable>, Refused> {
+        match self.fact(name)? {
+            None => Ok(None),
+            Some((FACT_TABLE, body)) => FactTable::decode(&body).map(Some),
+            Some((format, _)) => Err(Refused::damaged("a fact pack", format!("{name} is of format {format}, not a fact table"))),
+        }
+    }
+
+    pub fn summary(&self, entry: &SummaryEntry) -> Result<SummaryBlock, Refused> {
+        let block = SummaryBlock::decode(&self.section(&entry.extent)?)?;
+        let first = block.buckets.first().map(|bucket| bucket.first);
+        let last = block.buckets.last().map(|bucket| bucket.last);
+        if block.level != entry.level || block.buckets.len() != entry.buckets as usize || first != Some(entry.first) || last != Some(entry.last) {
+            return Err(Refused::damaged("a summary block", format!("differs from its directory entry at hour {}", entry.first)));
+        }
+        Ok(block)
     }
 
     pub fn named(&self, name: &str) -> Result<Option<Vec<u8>>, Refused> {
@@ -100,27 +127,46 @@ impl RecordingFile {
         }
         let held = dir.tables.get(table).and_then(|table| table.columns.get(column)).ok_or_else(|| Refused::damaged("a run directory", "has no such column"))?;
         let after = held.recent.partition_point(|entry| entry.first <= hour);
-        if let Some(entry) = after.checked_sub(1).map(|at| held.recent[at])
+        if let Some(entry) = after.checked_sub(1).map(|at| &held.recent[at])
             && hour <= entry.last
         {
-            return Ok(Some(entry));
+            return Ok(Some(entry.clone()));
         }
         let year = year_of(dir.start.first, hour);
         for year in [Some(year), year.checked_sub(1)].into_iter().flatten() {
             if let Some(Some(extent)) = held.years.get(year as usize)
                 && let Some(entry) = self.year_page(extent)?.holding(hour)
             {
-                return Ok(Some(*entry));
+                return Ok(Some(entry.clone()));
             }
         }
         Ok(None)
     }
 
-    pub fn epoch(&self, entry: &EpochEntry) -> Result<Epoch, Refused> {
-        let epoch = Epoch::decode(&self.section(&entry.extent)?)?;
-        if epoch.first != entry.first || epoch.last != entry.last || epoch.keys() != entry.keys as usize || epoch.changes.len() != entry.changes as usize {
-            return Err(Refused::damaged("an epoch", format!("differs from its directory entry at hour {}", entry.first)));
+    pub fn epoch(&self, entry: &EpochEntry, chunks: ChunkRange) -> Result<Epoch, Refused> {
+        let differs = || Refused::damaged("an epoch", format!("differs from its directory entry at hour {}", entry.first));
+        let mut raws = Vec::with_capacity(entry.parts.len());
+        let mut after = entry.first;
+        for (at, part) in entry.parts.iter().enumerate() {
+            if part.after != after || part.through < after || (at > 0 && part.changes == 0) {
+                return Err(differs());
+            }
+            raws.push(self.section(&part.extent)?);
+            after = part.through;
         }
+        let parts: Vec<&[u8]> = raws.iter().map(Vec::as_slice).collect();
+        let mut epoch = Epoch::decode_parts(&parts, chunks)?;
+        let last_part = entry.parts.last().map_or(entry.first, |part| part.through);
+        let fits = epoch.first == entry.first
+            && epoch.last == last_part
+            && last_part <= entry.last
+            && (!entry.closed || last_part == entry.last)
+            && epoch.keys() == entry.keys as usize
+            && epoch.changes.len() == entry.changes as usize;
+        if !fits {
+            return Err(differs());
+        }
+        epoch.extend_to(entry.last);
         Ok(epoch)
     }
 

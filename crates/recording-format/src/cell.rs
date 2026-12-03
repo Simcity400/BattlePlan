@@ -139,3 +139,33 @@ pub(crate) fn reason_slot(reason: ReasonId) -> i64 {
 pub(crate) fn reason_of(slot: i64) -> ReasonId {
     StringId(u32::try_from(slot).unwrap_or(u32::MAX))
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Birth {
+    At(crate::ids::Hour),
+    BeforeStretch,
+}
+
+impl Birth {
+    pub fn alive_value(self, run_first: crate::ids::Hour) -> i64 {
+        match self {
+            Birth::BeforeStretch => 0,
+            Birth::At(hour) => i64::from(hour) - i64::from(run_first) + 1,
+        }
+    }
+
+    pub fn from_number(value: i64, run_first: crate::ids::Hour) -> Option<Birth> {
+        match value {
+            0 => Some(Birth::BeforeStretch),
+            value if value > 0 => crate::ids::Hour::try_from(i64::from(run_first) + value - 1).ok().map(Birth::At),
+            _ => None,
+        }
+    }
+
+    pub fn of(cell: Cell<'_>, run_first: crate::ids::Hour) -> Option<Birth> {
+        match cell {
+            Cell::Value(Value::Number(value)) => Birth::from_number(value, run_first),
+            _ => None,
+        }
+    }
+}
