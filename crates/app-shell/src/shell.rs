@@ -2804,7 +2804,8 @@ impl Shell {
 
     fn open_detail(&mut self, placement: Option<app_state::layout::PlacementId>, open: widget_core::family::Open) {
         let (endpoint, subject) = (open.endpoint.0.to_string(), open.subject.0.to_string());
-        let Some(spec) = crate::details::spec(&endpoint) else {
+        let native = self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role)).is_some_and(|reader| reader.native().is_some());
+        let Some(spec) = crate::details::spec(&endpoint).filter(|_| native || crate::details::game::kind(&endpoint).is_none()) else {
             self.post(About::NotBuilt(format!("detail:{endpoint}")), crate::details::not_built(&endpoint, &subject), Dismissal::ByUser);
             return;
         };
@@ -4536,7 +4537,10 @@ impl Shell {
         let service = self.games.bind(&device, &queue, format);
         let campaign = self.app.sample().map(|sample| sample.hour());
         let shown = self.app.campaigns().shown().map(|(recording, branch)| (recording.id.0.clone(), recording.revision.clone(), branch.id));
-        let steps = self.games.follow(self.app.details(), &mut self.renderer, campaign, self.pixels_per_point, shown.as_ref().map(|(recording, revision, branch)| (recording.as_str(), revision.as_str(), *branch)));
+        let reading = self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role)).and_then(|reader| reader.native()).and_then(|native| native.on_reader().ok());
+        let frames = reading.map(|on| move || Arc::new(viewer::embed::reader_frames::Frames::new(on.reader(), on.choices().clone())));
+        let made = frames.as_ref().map(|made| made as &dyn Fn() -> Arc<viewer::embed::reader_frames::Frames>);
+        let steps = self.games.follow(self.app.details(), &mut self.renderer, campaign, self.pixels_per_point, shown.as_ref().map(|(recording, revision, branch)| (recording.as_str(), revision.as_str(), *branch)), made);
         for step in steps {
             match step {
                 Step::Close(id) => self.act(AppEvent::Details(DetailsEvent::Close(id))),
@@ -4571,8 +4575,12 @@ impl Shell {
         self.pool.run(
             move || {
                 let result = guard.check(&cache).map_err(GameWindowError::refused).and_then(|()| {
-                    let store = reader.store(job.asked.branch).map_err(|why| GameWindowError::failed(why.to_string()))?;
-                    let inputs = Inputs { path: reader.path(), replay: reader.replay().map(|(replay, _)| replay), store, game: game_dir, user: user_dir, cache, service, art };
+                    let reading = reader.native().map(crate::native::Native::on_reader).transpose().map_err(GameWindowError::refused)?;
+                    let store = match reading {
+                        Some(_) => None,
+                        None => reader.store(job.asked.branch).map_err(|why| GameWindowError::failed(why.to_string()))?,
+                    };
+                    let inputs = Inputs { path: reader.path(), replay: reader.replay().map(|(replay, _)| replay), reading, store, game: game_dir, user: user_dir, cache, service, art };
                     game::run(&job, &inputs, kind)
                 });
                 Done::GameComposed(Reply { id, epoch, hour, scale, result })

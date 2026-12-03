@@ -2220,10 +2220,33 @@ pub struct ServiceCensus {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Wanted {
+pub enum Wanted {
     Bitmap,
     Panel,
 }
+
+pub enum Made {
+    Bitmap(GameWindowRender),
+    Panel(Box<Composition>),
+}
+
+impl Made {
+    pub fn bitmap(self) -> Result<GameWindowRender, GameWindowError> {
+        match self {
+            Self::Bitmap(render) => Ok(render),
+            Self::Panel(_) => Err(GameWindowError::failed(NOT_A_BITMAP)),
+        }
+    }
+
+    pub fn panel(self) -> Result<Composition, GameWindowError> {
+        match self {
+            Self::Panel(composition) => Ok(*composition),
+            Self::Bitmap(_) => Err(GameWindowError::failed(NOT_A_PANEL)),
+        }
+    }
+}
+
+pub const NO_FRAMES: &str = "The game window was given neither the recording's reader nor its older-format playback.";
 
 enum Composed {
     Hit(GameWindowRender, RenderFrameKey),
@@ -2665,6 +2688,40 @@ impl Service {
                 self.finish_render(&source_id, frame_key.as_ref(), expected_gen, layers, render, false)
             }
             Composed::Panel(_) => Err(GameWindowError::failed(NOT_A_BITMAP)),
+        }
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "the bitmap and the in-frame compose's own inputs, and which of the two is wanted")]
+    pub fn made_from_layers<S>(
+        &self,
+        wanted: Wanted,
+        key: WindowCacheKey,
+        layers: &ResolvedLayers,
+        params: RenderParams<'_>,
+        cancel: &AtomicBool,
+        prepare_assets: impl FnOnce(&SharedInterface) -> Result<Prepared<S>, GameWindowError>,
+        configure_main: impl FnOnce(
+            &Element,
+            &native::Guis,
+            &dyn Resources,
+            &Localisation,
+            &mut Instance,
+            &mut BTreeMap<String, GameWindowTooltip>,
+            &S,
+        ),
+        compose: impl FnOnce(
+            &mut ComposedPlan,
+            &Layout,
+            &Element,
+            &native::Guis,
+            &dyn Resources,
+            &Localisation,
+            &S,
+        ) -> Result<(), GameWindowError>,
+    ) -> Result<Made, GameWindowError> {
+        match wanted {
+            Wanted::Bitmap => self.render_composed_from_layers(key, layers, params, cancel, prepare_assets, configure_main, compose).map(Made::Bitmap),
+            Wanted::Panel => self.compose_from_layers(key, layers, params, cancel, prepare_assets, configure_main, compose).map(|composition| Made::Panel(Box::new(composition))),
         }
     }
 

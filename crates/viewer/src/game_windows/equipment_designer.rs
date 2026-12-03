@@ -1,7 +1,8 @@
 use super::{
-    ComposedPlan, ComposedSubWindow, DEFAULT_VIEWPORT, GameWindowError, GameWindowRegion,
-    GameWindowRender, GameWindowRequest, GameWindowTooltip, Prepared, RenderParams, Service,
-    WindowCacheKey, container_holder, layout_window, strip_markup,
+    ComposedPlan, ComposedSubWindow, Composition, DEFAULT_VIEWPORT, GameWindowError, GameWindowRegion,
+    GameWindowRender, GameWindowRequest, GameWindowTooltip, Made, NO_FRAMES, Prepared, RenderParams, Service,
+    Wanted, WindowCacheKey, container_holder, layout_window, strip_markup,
+    facts::{Art, Facts, View, Window, context_of, request_of, subject_of},
 };
 use super::compose::{disable_by_name, find_direct, hide_by_name, set_text_by_name, spell};
 use content_reader_equipment_graphics::equipment_graphics::countries as graphics_countries;
@@ -770,7 +771,7 @@ pub fn compute_read_hour(request_hour: i32, samples: &[(TableId, i32)]) -> (i32,
 }
 
 pub struct RenderContext<'a> {
-    pub source: &'a Source,
+    pub source: Option<&'a Source>,
     pub frames: Option<&'a viewer_playback::reader_frames::Frames>,
     pub content: &'a Arc<ResolvedContent>,
     pub layers: &'a ResolvedLayers,
@@ -780,6 +781,7 @@ pub struct RenderContext<'a> {
     pub decode: Decode,
     pub admitted_gen: (u64, u64),
     pub extra_warnings: Vec<String>,
+    pub intelligence: Option<&'a std::sync::OnceLock<super::facts::Intelligence>>,
 }
 
 pub(super) fn script_tables() -> Result<(), String> {
@@ -959,12 +961,34 @@ fn fingerprint_frame(data: &EquipmentDesignData, visuals: &impl std::hash::Hash)
     sha2::Digest::finalize(hasher.0).into()
 }
 
-pub fn render(
+pub const SUBJECT: &str = "design:";
+
+pub struct Designer;
+
+pub const DESIGNER: Designer = Designer;
+
+impl Window for Designer {
+    fn compose(&self, service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &AtomicBool) -> Result<Composition, GameWindowError> {
+        let variant = subject_of(facts, SUBJECT, "equipment design")?;
+        compose(service, context_of(service, art, facts)?, request_of(facts, view, serde_json::json!({ "variant": variant })), cancel)
+    }
+}
+
+pub fn render(service: &Service, ctx: RenderContext<'_>, request: GameWindowRequest, cancel: &AtomicBool) -> Result<GameWindowRender, GameWindowError> {
+    made(service, ctx, request, cancel, Wanted::Bitmap)?.bitmap()
+}
+
+pub fn compose(service: &Service, ctx: RenderContext<'_>, request: GameWindowRequest, cancel: &AtomicBool) -> Result<Composition, GameWindowError> {
+    made(service, ctx, request, cancel, Wanted::Panel)?.panel()
+}
+
+fn made(
     service: &Service,
     ctx: RenderContext<'_>,
     request: GameWindowRequest,
     cancel: &AtomicBool,
-) -> Result<GameWindowRender, GameWindowError> {
+    wanted: Wanted,
+) -> Result<Made, GameWindowError> {
     let RenderContext {
         source,
         frames,
@@ -976,6 +1000,7 @@ pub fn render(
         decode,
         admitted_gen,
         mut extra_warnings,
+        intelligence: _,
     } = ctx;
     let target: Target = serde_json::from_value(request.target.clone())
         .map_err(|error| GameWindowError::refused(format!("Invalid equipment designer target: {error}")))?;
@@ -988,9 +1013,10 @@ pub fn render(
         .parse()
         .map_err(|_| GameWindowError::refused(format!("Invalid branch id '{}'.", request.branch_id)))?;
 
-    let frame = match frames {
-        Some(frames) => super::read_through(frames, branch_id, request.hour, REQUIRED_TABLES)?,
-        None => match source
+    let frame = match (frames, source) {
+        (Some(frames), _) => service.frame_through(frames, &request, admitted_gen, branch_id, REQUIRED_TABLES)?,
+        (None, None) => return Err(GameWindowError::refused(NO_FRAMES)),
+        (None, Some(source)) => match source
             .replay_ref()
             .seek_selected(branch_id, request.hour, Some(REQUIRED_TABLES))
             .map_err(|error| {
@@ -999,7 +1025,7 @@ pub fn render(
                     request.hour
                 ))
             })? {
-            SeekResult::Frame(frame) => frame,
+            SeekResult::Frame(frame) => Arc::from(frame),
             SeekResult::Gap { reason, .. } => {
                 return Err(GameWindowError::refused(format!(
                     "Hour {} is not recorded on this branch: {reason}",
@@ -1191,7 +1217,8 @@ pub fn render(
         .collect();
     let (provisional_read_hour, _) = compute_read_hour(request.hour, &base_samples);
 
-    service.render_composed_from_layers(
+    service.made_from_layers(
+        wanted,
         cache_key,
         layers,
         RenderParams {

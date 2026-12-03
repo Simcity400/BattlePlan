@@ -160,6 +160,10 @@ impl Reader {
         locked(&self.inner.lanes).declare(DEFAULT, wanted.iter().map(|interest| interest.column));
     }
 
+    pub fn interest_held(&self) -> Vec<ColumnId> {
+        locked(&self.inner.lanes).interest()
+    }
+
     pub fn asker(&self) -> Asker {
         Asker::new(Arc::downgrade(&self.inner))
     }

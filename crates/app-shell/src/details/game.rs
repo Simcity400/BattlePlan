@@ -13,6 +13,7 @@ use viewer::game_windows::{
 
 use super::Spec;
 use crate::headless::draw::PixelClip;
+use viewer::embed::reader_frames::Frames;
 
 pub const HEADER: f32 = app_state::details::HEADER;
 pub const FOLLOW: &str = "Follow";
@@ -24,6 +25,7 @@ pub const WINDOW: &str = "Game window";
 pub const NO_FOLDERS: &str = "Choose the game and user folders in Settings: a game window draws with the installed game's art.";
 pub const NO_READER: &str = "The campaign reader isn’t ready yet.";
 pub const NOT_BAKED: &str = "The game window can’t be read until this campaign’s tables are built.";
+pub const NO_FRAMES: &str = "The game windows read only through the recording’s reader.";
 pub const LIST: &str = "List";
 pub const UNAVAILABLE: &str = "unavailable";
 
@@ -33,6 +35,7 @@ pub struct Reading<'a> {
     pub asked: &'a Asked,
     pub store: Option<&'a Mutex<dashboard_engine::store::Store>>,
     pub replay: Option<&'a replay::campaign::Replay>,
+    pub frames: Option<&'a Arc<Frames>>,
 }
 
 pub struct Kind {
@@ -42,7 +45,20 @@ pub struct Kind {
     pub window: &'static dyn games::Window,
 }
 
-pub const KINDS: &[Kind] = &[];
+pub const DESIGNER: &str = "game:equipment-designer";
+pub const ORGANISATION: &str = "game:industrial-organisation";
+pub const AGENCY: &str = "game:intelligence-agency";
+
+pub const KINDS: &[Kind] = &[
+    Kind { spec: spec_of(DESIGNER, (960.0, 720.0)), title: "Equipment designer", read: through_reader, window: &games::equipment_designer::DESIGNER },
+    Kind { spec: spec_of(ORGANISATION, (960.0, 720.0)), title: "Military industrial organisation", read: through_reader, window: &games::industrial_organisation::ORGANISATION },
+    Kind { spec: spec_of(AGENCY, (880.0, 680.0)), title: "Intelligence agency", read: through_reader, window: &games::intelligence_agency::AGENCY },
+];
+
+fn through_reader(reading: &Reading<'_>, _cancel: &AtomicBool) -> Result<Facts, GameWindowError> {
+    let frames = reading.frames.ok_or_else(|| GameWindowError::refused(NO_FRAMES))?;
+    Ok(Facts::new(reading.asked.clone(), None, games::facts::Reads(Arc::clone(frames)), Vec::new()))
+}
 
 pub const fn spec_of(endpoint: &'static str, size: (f32, f32)) -> Spec {
     Spec { endpoint, size, fit: Fit::Centred, pauses: false, facts: false }
@@ -177,7 +193,7 @@ pub fn handovers(details: &Details, kind_of: impl Fn(&str) -> bool) -> Vec<(Deta
     out
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Job {
     pub id: DetailId,
     pub endpoint: &'static str,
@@ -185,6 +201,7 @@ pub struct Job {
     pub view: View,
     pub epoch: u64,
     pub cancel: Arc<AtomicBool>,
+    pub frames: Option<Arc<Frames>>,
 }
 
 pub struct Reply {
@@ -236,6 +253,7 @@ pub struct Held {
     rect: Rect,
     laid: Option<Laid>,
     drawn: Option<u64>,
+    frames: Option<Arc<Frames>>,
 }
 
 pub enum Press {
@@ -267,7 +285,12 @@ impl Held {
             rect: Rect::new(0.0, 0.0, 0.0, 0.0),
             laid: None,
             drawn: None,
+            frames: None,
         }
+    }
+
+    pub fn frames(&self) -> Option<&Arc<Frames>> {
+        self.frames.as_ref()
     }
 
     pub fn hour(&self) -> i32 {
@@ -594,7 +617,7 @@ impl Games {
         Arc::clone(&self.art)
     }
 
-    pub fn follow(&mut self, details: &Details, renderer: &mut Renderer, campaign: Option<i32>, ppp: f32, shown: Option<(&str, &str, u64)>) -> Vec<Step> {
+    pub fn follow(&mut self, details: &Details, renderer: &mut Renderer, campaign: Option<i32>, ppp: f32, shown: Option<(&str, &str, u64)>, frames: Option<&dyn Fn() -> Arc<Frames>>) -> Vec<Step> {
         let mut steps = Vec::new();
         let open: Vec<&Window> = details.windows().iter().filter(|window| self.kind(&window.endpoint).is_some()).collect();
         let gone: Vec<DetailId> = self.held.keys().filter(|id| !open.iter().any(|window| window.id == **id)).copied().collect();
@@ -617,6 +640,11 @@ impl Games {
         for window in open {
             let Some(kind) = self.kind(&window.endpoint) else { continue };
             let held = self.held.entry(window.id).or_insert_with(|| Held::new(window.subject.clone(), window.hour));
+            if held.frames.is_none()
+                && let Some(made) = frames
+            {
+                held.frames = Some(made());
+            }
             if held.follow_to(campaign) {
                 held.drawn = None;
             }
@@ -638,6 +666,7 @@ impl Games {
                 view: View { scale, ..held.view.clone() },
                 epoch,
                 cancel,
+                frames: held.frames.clone(),
             }));
         }
         steps
@@ -1083,6 +1112,7 @@ pub struct ArtKey {
 pub struct Inputs {
     pub path: PathBuf,
     pub replay: Option<Arc<replay::campaign::Replay>>,
+    pub reading: Option<Arc<viewer::embed::on_reader::OnReader>>,
     pub store: Option<Arc<Mutex<dashboard_engine::store::Store>>>,
     pub game: PathBuf,
     pub user: PathBuf,
@@ -1098,7 +1128,25 @@ fn resolve_art(job: &Job, inputs: &Inputs) -> Result<Arc<Art>, GameWindowError> 
     {
         return Ok(Arc::clone(art));
     }
-    let replay = inputs.replay.clone().ok_or_else(|| GameWindowError::Waiting(NO_READER.to_owned()))?;
+    let resolve = content_reader_layers::ResolveOptions { game_dir: inputs.game.clone(), user_dir: inputs.user.clone(), cache_dir: inputs.cache.clone() };
+    let replay = match (inputs.replay.clone(), &inputs.reading) {
+        (Some(replay), _) => replay,
+        (None, Some(on)) => {
+            let content = on.content(&resolve).map_err(|error| GameWindowError::refused(format!("Could not resolve recorded content: {error}")))?;
+            let identity = &on.recorded().identity;
+            let mods: Vec<content_reader_layers::content::visual::RecordedMod> =
+                identity.mods.iter().map(|entry| content_reader_layers::content::visual::RecordedMod { id: entry.id.clone(), name: entry.display_name.clone() }).collect();
+            let language = identity.language.strip_prefix("l_").unwrap_or(&identity.language).to_owned();
+            let art = Arc::new(Art::resolve(
+                games::facts::Recorded { source_id: &job.asked.recording, revision: &job.asked.revision, content: Arc::new(content), resolve, mods: &mods, language },
+                &[],
+                &job.cancel,
+            )?);
+            *inputs.art.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((key, Arc::clone(&art)));
+            return Ok(art);
+        }
+        (None, None) => return Err(GameWindowError::Waiting(NO_READER.to_owned())),
+    };
     let source = dashboard_base::Source::from_replay(
         dashboard_base::SourceKey { source_id: job.asked.recording.clone(), revision: job.asked.revision.clone() },
         inputs.path.clone(),
@@ -1106,7 +1154,6 @@ fn resolve_art(job: &Job, inputs: &Inputs) -> Result<Arc<Art>, GameWindowError> 
         &job.cancel,
     )
     .map_err(|error| GameWindowError::failed(format!("Couldn’t open the recording for its game windows: {error}")))?;
-    let resolve = content_reader_layers::ResolveOptions { game_dir: inputs.game.clone(), user_dir: inputs.user.clone(), cache_dir: inputs.cache.clone() };
     let content = source.content(&resolve).map_err(|error| GameWindowError::refused(format!("Could not resolve recorded content: {error}")))?;
     let mods: Vec<content_reader_layers::content::visual::RecordedMod> = source
         .replay_ref()
@@ -1131,7 +1178,7 @@ pub fn run(job: &Job, inputs: &Inputs, kind: &Kind) -> Result<Arc<Composition>, 
         return Err(GameWindowError::Cancelled);
     }
     let art = resolve_art(job, inputs)?;
-    let reading = Reading { asked: &job.asked, store: inputs.store.as_deref(), replay: inputs.replay.as_deref() };
+    let reading = Reading { asked: &job.asked, store: inputs.store.as_deref(), replay: inputs.replay.as_deref(), frames: job.frames.as_ref() };
     let facts = (kind.read)(&reading, &job.cancel)?;
     if job.cancel.load(Ordering::SeqCst) {
         return Err(GameWindowError::Cancelled);
@@ -1254,6 +1301,20 @@ mod tests {
         assert_eq!(details.window(second).unwrap().rect, moved, "the new window opens where the old one was left");
         assert!(details.window(first).is_none());
         assert!(handovers(&details, is_game).is_empty());
+    }
+
+    #[test]
+    fn the_three_game_windows_are_registered_and_read_only_through_the_recordings_reader() {
+        for endpoint in [DESIGNER, ORGANISATION, AGENCY] {
+            assert!(kind(endpoint).is_some() && crate::details::spec(endpoint).is_some(), "{endpoint} is registered");
+        }
+        let asked = Asked { kind: DESIGNER.to_owned(), subject: "design:7".to_owned(), recording: "campaign".to_owned(), revision: "rev-1".to_owned(), branch: 1, hour: 10 };
+        let reading = Reading { asked: &asked, store: None, replay: None, frames: None };
+        for endpoint in [DESIGNER, ORGANISATION, AGENCY] {
+            let read = (kind(endpoint).unwrap().read)(&reading, &AtomicBool::new(false));
+            assert!(matches!(&read, Err(GameWindowError::Refused(why)) if why == NO_FRAMES), "{endpoint} without the reader is refused by name");
+        }
+        assert!(Held::new("design:7".to_owned(), 10).frames().is_none(), "a window holds the reader's frames only once the shell hands them over");
     }
 
     #[test]
