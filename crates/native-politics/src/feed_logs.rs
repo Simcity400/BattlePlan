@@ -1414,7 +1414,7 @@ impl Stream for FeedLog {
         }
         self.light(at.hour);
         let first = self.first.unwrap_or(at.hour);
-        let mut rows = if events.whole { events.rows() } else { events.touched() };
+        let mut rows = if events.whole && !events.resumed { events.rows() } else { events.touched() };
         rows.sort_unstable_by_key(|&(_, key)| key);
         let [_, read_col, kind_col, .., coverage_col] = self.fields;
         let complete_code = i64::from(EventFeedCoverage::Complete as u32);
