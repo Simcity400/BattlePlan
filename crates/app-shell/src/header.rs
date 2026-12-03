@@ -79,6 +79,17 @@ impl Countries {
         Ok(Self { holders, identities, idea_presets })
     }
 
+    pub fn of_tenures(tenures: &dataset::tenures::Tenures, identities: Arc<dataset::Identities>, idea_presets: Vec<app_state::layout::PresetEntry>) -> Result<Self, String> {
+        if let Some(why) = tenures.why() {
+            return Err(format!("Couldn’t read the recording’s countries: {why}"));
+        }
+        let mut holders: BTreeMap<u32, Vec<(String, i32, i32)>> = BTreeMap::new();
+        for tenure in tenures.list() {
+            holders.entry(tenure.slot).or_default().push((tenure.tag.to_string(), tenure.first, tenure.last));
+        }
+        Ok(Self { holders, identities, idea_presets })
+    }
+
     pub fn idea_presets(&self) -> &[app_state::layout::PresetEntry] {
         &self.idea_presets
     }

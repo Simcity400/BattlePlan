@@ -13,12 +13,11 @@ use replay::campaign::recorded::Recorded;
 static OPEN: AtomicUsize = AtomicUsize::new(0);
 
 pub const NO_CAMPAIGN: &str = "The recording names no campaign, so BattlePlan cannot tell which campaign it belongs to";
-pub const NOT_READ_HERE: &str = "is not read from this recording format yet";
 pub const NOT_BAKED: &str = "This recording format is read directly, not through prepared tables, and what reads prepared tables is not read from it yet";
 pub const NO_BAKE: &str = "The background bake does not read this recording format: its dashboard reads the recording directly";
 pub const NO_MAP: &str = "The map is not drawn from this recording format yet";
 pub const NO_AIRCRAFT: &str = "The aircraft catalogue is not read from this recording format yet";
-pub const NO_ART: &str = "Flags and icons are not read from this recording format yet";
+pub const NO_ICONS: &str = "Icons other than flags are not read from this recording format yet";
 
 pub fn readers_open() -> usize {
     OPEN.load(Ordering::Acquire)
@@ -47,7 +46,7 @@ pub struct Native {
     recorded: Recorded,
     choices: Choices,
     withheld: Option<String>,
-    lives: Mutex<HashMap<u64, Result<Arc<Live>, String>>>,
+    lives: Mutex<HashMap<u64, Result<(Arc<Live>, dataset::Facts), String>>>,
 }
 
 impl Drop for Native {
@@ -197,6 +196,14 @@ impl Native {
     }
 
     pub fn live(&self, branch: u64) -> Result<Arc<Live>, String> {
+        self.held(branch).map(|(live, _)| live)
+    }
+
+    pub fn facts(&self, branch: u64) -> Result<dataset::Facts, String> {
+        self.held(branch).map(|(_, facts)| facts)
+    }
+
+    fn held(&self, branch: u64) -> Result<(Arc<Live>, dataset::Facts), String> {
         let mut lives = self.lives.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(held) = lives.get(&branch) {
             return held.clone();
@@ -206,11 +213,11 @@ impl Native {
         made
     }
 
-    fn make_live(&self, branch: u64) -> Result<Arc<Live>, String> {
+    fn make_live(&self, branch: u64) -> Result<(Arc<Live>, dataset::Facts), String> {
         let reader = self.reader().clone();
         let line = reader.line(branch, &self.choices).map_err(|refused| format!("Couldn’t read the recording’s history {branch}: {refused}"))?;
         let facts = dashboard_base::stamps::span("open: recorded facts", || dashboard_engine::facts::of(&reader, &line, Some(&self.recorded.identity), self.withheld.as_deref()));
-        let on = Arc::new(OnReader::new(reader, line, facts));
-        Ok(Arc::new(Live::on_reader(on, catalogue::dataset, catalogue::recorded_series)))
+        let on = Arc::new(OnReader::new(reader, line, facts.clone()));
+        Ok((Arc::new(Live::on_reader(on, catalogue::dataset, catalogue::recorded_series)), facts))
     }
 }
