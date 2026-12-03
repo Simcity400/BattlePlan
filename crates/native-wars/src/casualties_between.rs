@@ -425,7 +425,9 @@ pub fn opponents(options: &Options, state: &State, _: &Population, _: &Beside<'_
         .filter(|id| read.owners.contains_key(id))
         .collect();
     if opponents.is_empty() {
-        return Err(NO_OPPONENT.to_owned());
+        let mut b = BarsBuilder::butterfly(hour, TAKEN_SIDE, DEALT_SIDE, Format::Integer);
+        b.empty(NO_OPPONENT);
+        return b.build().map_err(|e| e.to_string());
     }
     let side = |from: u64, to: u64| read.pairs.get(&(from, to)).cloned().unwrap_or_else(|| Value::NotApplicable(reason(NOT_AT_WAR)));
     let mut rows: Vec<(&Owner, Value, Value)> = opponents.into_iter().map(|id| (&read.owners[&id], side(id, subject), side(subject, id))).collect();

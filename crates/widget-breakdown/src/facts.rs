@@ -50,13 +50,22 @@ pub struct Cols {
     pub value: usize,
     pub count: usize,
     pub note: usize,
+    pub country: Option<usize>,
 }
 
 impl Cols {
     pub fn of(t: &Table) -> Self {
         let c = |k: &str| t.column(k).expect("a checked breakdown column");
-        Cols { name: c(col::NAME), art: c(col::ART), paint: c(col::PAINT), parent: c(col::PARENT), tint: c(col::TINT), value: c(col::VALUE), count: c(col::COUNT), note: c(col::NOTE) }
+        Cols { name: c(col::NAME), art: c(col::ART), paint: c(col::PAINT), parent: c(col::PARENT), tint: c(col::TINT), value: c(col::VALUE), count: c(col::COUNT), note: c(col::NOTE), country: t.column(col::COUNTRY) }
     }
+}
+
+pub fn country_of<'a>(t: &'a Table, cols: &Cols, row: usize) -> Option<&'a str> {
+    cols.country
+        .and_then(|c| t.cell(row, c).text())
+        .and_then(TextValue::text)
+        .map(|s| s.as_str())
+        .filter(|s| !s.is_empty())
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

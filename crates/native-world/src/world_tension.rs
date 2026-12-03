@@ -269,7 +269,7 @@ pub fn race_bars(options: &Options, state: &State, _: &Population, beside: &Besi
     let slots: Vec<u64> = if chosen.is_empty() {
         by_slot
             .iter()
-            .filter(|&(&slot, val)| !labels.vacant(slot) && (Some(slot) == followed_slot || !matches!(val.measured(), Some(n) if n.is_zero())))
+            .filter(|&(&slot, val)| !labels.vacant(slot) && !labels.shared(slot) && (Some(slot) == followed_slot || !matches!(val.measured(), Some(n) if n.is_zero())))
             .map(|(&slot, _)| slot)
             .collect()
     } else {
@@ -293,6 +293,11 @@ pub fn race_bars(options: &Options, state: &State, _: &Population, beside: &Besi
     for (tag, val) in missing_rows {
         let who = BarWho::unpainted(TextValue::from_option(Some(tag.as_str()), reason(NO_COUNTRY_READING)));
         b.row(&tag, who, val);
+    }
+    let shared: Vec<Value> = by_slot.iter().filter(|(slot, _)| labels.shared(**slot)).map(|(_, v)| v.clone()).collect();
+    if chosen.is_empty() && series::real(&shared) {
+        let total = Value::sum(shared.iter()).unwrap_or_else(|_| Value::NotRecorded(reason(CONTRIBUTION_MISSING)));
+        b.row(series::UNATTRIBUTED_KEY, BarWho::unpainted(series::unattributed_name()), total);
     }
     b.build().map_err(|e| e.to_string())
 }

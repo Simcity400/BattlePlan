@@ -55,6 +55,7 @@ pub struct LanesSpec {
     pub start: i32,
     pub end: i32,
     pub gaps: Vec<Gap>,
+    pub empty: Option<Arc<str>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -308,7 +309,7 @@ impl LanesBuilder {
     pub fn new(hour: i32, window: (i32, i32), scale: Scale) -> Self {
         Self {
             hour,
-            spec: LanesSpec { scale, categories: Vec::new(), start: window.0, end: window.1, gaps: Vec::new() },
+            spec: LanesSpec { scale, categories: Vec::new(), start: window.0, end: window.1, gaps: Vec::new(), empty: None },
             lanes: Table::new(LANE_COLUMNS.iter().map(|k| Column::new(*k, *k)).collect()),
             runs: Log::new(vec![Column::new(col::RUN, col::RUN)]),
             error: None,
@@ -326,6 +327,11 @@ impl LanesBuilder {
 
     pub fn gap(&mut self, first: i32, last: i32, reason: Reason) -> &mut Self {
         self.spec.gaps.push(Gap { first, last, reason });
+        self
+    }
+
+    pub fn empty(&mut self, message: &str) -> &mut Self {
+        self.spec.empty = Some(message.into());
         self
     }
 
@@ -420,6 +426,7 @@ impl Codec for LanesSpec {
             w.i64(i64::from(g.last));
             g.reason.encode(w);
         });
+        w.opt(&self.empty, |w, s| w.str(s));
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -429,6 +436,7 @@ impl Codec for LanesSpec {
             start: i32_of(r.i64()?)?,
             end: i32_of(r.i64()?)?,
             gaps: r.list(|r| Ok(Gap { first: i32_of(r.i64()?)?, last: i32_of(r.i64()?)?, reason: Reason::decode(r)? }))?,
+            empty: r.opt(Reader::str)?,
         })
     }
 }

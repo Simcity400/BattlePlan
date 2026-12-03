@@ -10,7 +10,7 @@ use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, Param
 use replay_data::rows::TableId;
 use views::series::part_key;
 use widget_core::model::{Cell, Column, Paint, RowKey};
-use widget_core::{Bound, Text, TextValue};
+use widget_core::{Text, TextValue};
 
 pub const UNATTRIBUTED_PART: u32 = 0;
 
@@ -74,20 +74,24 @@ fn table_columns() -> Vec<Column> {
 struct PartMeta {
     key: String,
     label: String,
-    partial: Option<String>,
+    missing: Option<String>,
     paint: Option<u8>,
 }
 
 impl PartMeta {
     fn unattributed() -> Self {
-        Self { key: "__unattributed__".to_owned(), label: UNATTRIBUTED_LABEL.to_owned(), partial: None, paint: None }
+        Self { key: "__unattributed__".to_owned(), label: UNATTRIBUTED_LABEL.to_owned(), missing: None, paint: None }
     }
 
     fn from_part(part: &Part, groups: &Groups, id: u32) -> Self {
-        let partial = part.key.starts_with("unknown:").then(|| UNRESOLVED_GROUP.to_owned());
-        let label = if partial.is_some() { part.key.trim_start_matches("unknown:").to_owned() } else { part.label.clone() };
+        let missing = part
+            .missing
+            .clone()
+            .or_else(|| part.key.starts_with("unknown:").then(|| UNRESOLVED_GROUP.to_owned()))
+            .or_else(|| part.label.trim().is_empty().then(|| UNRESOLVED_GROUP.to_owned()));
+        let label = if missing.is_some() { String::new() } else { part.label.clone() };
         let ord = groups.order.get(&part.key).copied().unwrap_or(id);
-        Self { key: part.key.clone(), label, partial, paint: Some((ord % 256) as u8) }
+        Self { key: part.key.clone(), label, missing, paint: Some((ord % 256) as u8) }
     }
 }
 
@@ -99,11 +103,8 @@ fn known_cell(text: &str) -> Cell {
 }
 
 fn name_cell(meta: &PartMeta) -> Cell {
-    match &meta.partial {
-        Some(why) => match Text::new(meta.label.as_str()) {
-            Ok(text) => Cell::Text(TextValue::Partial { text, reason: reason(why), bound: Bound::Partial }),
-            Err(_) => Cell::Text(TextValue::NotRecorded(reason(why))),
-        },
+    match &meta.missing {
+        Some(why) => Cell::Text(TextValue::NotRecorded(reason(why))),
         None => match Text::new(meta.label.as_str()) {
             Ok(text) => Cell::Text(TextValue::Known(text)),
             Err(_) => Cell::Text(TextValue::NotRecorded(reason(UNRESOLVED_GROUP))),
@@ -494,5 +495,19 @@ impl Fold for ArmyParts {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_unit_group_name_is_not_recorded_never_raw_key() {
+        let groups = Groups::default();
+        let unknown = groups.part("zz_spec_ops");
+        let meta = PartMeta::from_part(&unknown, &groups, 1);
+        let cell = name_cell(&meta);
+        assert!(matches!(&cell, Cell::Text(TextValue::NotRecorded(why)) if !why.as_str().contains("zz_spec_ops")), "{cell:?}");
     }
 }

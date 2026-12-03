@@ -1,24 +1,19 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use dataset::definitions::Definitions;
+use dataset::definitions::{Definitions, ProvinceNameQuery};
 use dataset::designs::Designs;
 use dataset::fold::{self, Holder, Holders, Hour, In, Input};
 use dataset::rows::reason;
 use dataset::Names;
-use game_model::place_names::victory_point_keys;
 use replay_data::rows::TableId;
-use widget_core::{Bound, Text, TextValue};
-
-use crate::ships::text;
+use widget_core::TextValue;
 
 pub const INPUTS: [Input; 3] = [
     Input { table: TableId::Provinces, columns: &["state"], keyed: true },
     Input { table: TableId::ProvinceNames, columns: &["name"], keyed: true },
     Input { table: TableId::States, columns: &["owner", "custom_name", "owner_name"], keyed: true },
 ];
-
-pub const NOT_LOCALISED: &str = "The province's recorded name is not a name the recording's localisation holds";
 
 pub struct Places {
     names: Arc<Names>,
@@ -38,10 +33,6 @@ fn found(input: &In<'_>, key: u128) -> Option<u32> {
 
 fn not_recorded(why: &str) -> TextValue {
     TextValue::NotRecorded(reason(why))
-}
-
-fn partial(shown: &str, why: &str) -> TextValue {
-    Text::new(shown).map_or_else(|_| not_recorded(why), |text| TextValue::Partial { text, reason: reason(why), bound: Bound::Partial })
 }
 
 impl Places {
@@ -79,33 +70,18 @@ impl Places {
         name
     }
 
-    fn localised(&self, key: &str) -> Result<Option<String>, String> {
-        self.names.get(key).map(|name| name.filter(|name| !name.is_empty()))
-    }
-
     fn resolve(&self, at: &Hour<'_>, holders: &Holders, designs: &Designs, province: u32) -> TextValue {
         let (provinces, renames, states) = (at.input(self.first), at.input(self.first + 1), at.input(self.first + 2));
-        let Some(row) = found(&provinces, u128::from(province)) else {
-            return not_recorded(&if provinces.complete() { format!("Not in this recording: province {province} at this hour") } else { provinces.refusal(TableId::Provinces) });
-        };
-        let state = provinces.number(self.state, row).and_then(|state| u32::try_from(state).ok()).unwrap_or(0);
-        match found(&renames, u128::from(province)) {
-            Some(row) => {
-                if let Some(raw) = renames.text(self.rename, row).filter(|raw| !raw.is_empty()) {
-                    let Ok(raw) = std::str::from_utf8(raw) else {
-                        return not_recorded("The province's recorded name is not text");
-                    };
-                    return match self.localised(raw) {
-                        Ok(Some(name)) => text(name.as_bytes(), NOT_LOCALISED),
-                        Ok(None) => partial(raw, NOT_LOCALISED),
-                        Err(why) => partial(raw, &why),
-                    };
-                }
-            }
+        let rename = match found(&renames, u128::from(province)) {
+            Some(row) => renames.text(self.rename, row).filter(|raw| !raw.is_empty()),
             None if !renames.complete() => return not_recorded(&renames.refusal(TableId::ProvinceNames)),
-            None => {}
-        }
-        let state_row = (state != 0).then(|| found(&states, u128::from(state))).flatten();
+            None => None,
+        };
+        let state = found(&provinces, u128::from(province))
+            .and_then(|row| provinces.number(self.state, row))
+            .and_then(|state| u32::try_from(state).ok())
+            .filter(|&state| state != 0);
+        let state_row = state.and_then(|s| found(&states, u128::from(s)));
         let tag = state_row
             .and_then(|row| states.number(self.owner, row))
             .and_then(|raw| u32::try_from(raw).ok())
@@ -115,21 +91,21 @@ impl Places {
                 Some(Holder::One { tag, .. }) => Some(tag.to_string()),
                 _ => None,
             });
-        for key in victory_point_keys(province, tag.as_deref()) {
-            if let Ok(Some(name)) = self.localised(&key) {
-                return text(name.as_bytes(), NOT_LOCALISED);
-            }
-        }
-        if state == 0 {
-            return match dataset::definitions::province_region_name(province, &self.names, &self.definitions) {
-                Ok(name) => text(name.as_bytes(), NOT_LOCALISED),
-                Err(why) => partial(&format!("Province {province}"), &why),
-            };
-        }
-        let Some(row) = state_row else {
-            let why = if states.complete() { format!("Not in this recording: state {state} at this hour") } else { states.refusal(TableId::States) };
-            return partial(&format!("State {state}"), &why);
-        };
-        dataset::definitions::state_name(state, states.text(self.custom, row), states.text(self.owner_name, row), &self.names, &self.definitions)
+        let state_custom = state_row.and_then(|row| states.text(self.custom, row));
+        let state_owner = state_row.and_then(|row| states.text(self.owner_name, row));
+        let provinces_refusal = (!provinces.complete()).then(|| provinces.refusal(TableId::Provinces));
+        dataset::definitions::province_name(
+            ProvinceNameQuery {
+                province,
+                rename,
+                vp_tag: tag.as_deref(),
+                state,
+                state_custom,
+                state_owner,
+                provinces_refusal: provinces_refusal.as_deref(),
+            },
+            &self.names,
+            &self.definitions,
+        )
     }
 }

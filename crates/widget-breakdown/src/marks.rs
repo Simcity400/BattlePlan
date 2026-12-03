@@ -51,6 +51,11 @@ fn node_key(piece: &Piece) -> Key {
 }
 
 pub fn marks(model: &BreakdownModel, l: &BreakdownLayout, _state: &BreakdownState, cx: &Ctx<'_>, out: &mut Out<Piece>) {
+    if let Some(said) = model.spec.0.empty.as_deref().filter(|_| model.rows.is_empty()) {
+        let said = widget_core::states::Nothing { said: Some(said), detail: None, ranked: false };
+        widget_core::states::nothing("breakdown", model.hour, &said, (&[], &[]), l.body, cx, out);
+        return;
+    }
     out.clock(model.hour);
     out.node(Node::new(list_key(), Role::List, l.body).name(model.spec.0.label.to_string()).clocked());
     out.group(Key::of(("breakdown", "picture")), l.picture_stamp, |out| {

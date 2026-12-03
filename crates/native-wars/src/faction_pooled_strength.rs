@@ -1,6 +1,6 @@
 use dataset::State;
 use views::common::COUNTRY;
-use views::{Beside, Choose, Family, OptionSpec, Options, Population, Program, Read, View};
+use views::{Beside, Choose, Family, Followed, OptionSpec, Options, Population, Program, Read, View};
 use widget_bars::{BarsBuilder, BarsModel, Readout, Who};
 use widget_core::format::{FormatOptions, format_value};
 use widget_core::model::{Cell, Paint, RowKey, Valid};
@@ -25,10 +25,17 @@ pub struct ChosenFaction {
     pub name: TextValue,
 }
 
-pub fn pick_faction(options: &Options, beside: &Beside<'_>) -> Result<ChosenFaction, String> {
-    let picked = views::choices::one(options, beside, &FACTION_OPTION)?;
-    let name = picked.label(&FACTION_CHOICES);
-    Ok(ChosenFaction { key: picked.key, name })
+pub fn pick_faction(options: &Options, beside: &Beside<'_>) -> Result<Followed<ChosenFaction>, String> {
+    Ok(match views::choices::one_followed(options, beside, &FACTION_OPTION)? {
+        Followed::Row(picked) => Followed::Row(ChosenFaction { name: picked.label(&FACTION_CHOICES), key: picked.key }),
+        Followed::Absent(why) => Followed::Absent(why),
+    })
+}
+
+pub(crate) fn no_pool(hour: i32, label: &str, why: &str) -> Result<Valid<BarsModel>, String> {
+    let mut b = BarsBuilder::race(hour, label, Format::Integer);
+    b.empty(why);
+    b.build().map_err(|e| e.to_string())
 }
 
 pub(crate) fn status_refusal(state: &State, status_key: &str, col: Option<usize>) -> Option<String> {
@@ -184,13 +191,19 @@ fn pool(state: &State, faction: &ChosenFaction, spec: &PoolSpec, hour: i32) -> R
 }
 
 fn manpower(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
-    let faction = pick_faction(options, beside)?;
+    let faction = match pick_faction(options, beside)? {
+        Followed::Row(faction) => faction,
+        Followed::Absent(why) => return no_pool(hour, "Pooled", &why),
+    };
     let spec = PoolSpec { wanted: MANPOWER_POOL, status_key: MANPOWER_STATUS_KEY, figure: MANPOWER.key, label: MANPOWER.label, format: Format::Integer, empty: NO_MANPOWER };
     pool(state, &faction, &spec, hour)
 }
 
 fn resources(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
-    let faction = pick_faction(options, beside)?;
+    let faction = match pick_faction(options, beside)? {
+        Followed::Row(faction) => faction,
+        Followed::Absent(why) => return no_pool(hour, "Pooled", &why),
+    };
     let spec = PoolSpec {
         wanted: RESOURCE_POOL,
         status_key: RESOURCES_STATUS_KEY,

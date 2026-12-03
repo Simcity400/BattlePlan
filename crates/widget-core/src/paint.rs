@@ -131,7 +131,6 @@ pub fn legend<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, entries: 
     let l = &cx.styles.legend;
     let rows = legend_rows(entries, rect.width(), note, cx);
     let row_h = if rows.is_empty() { rect.height() } else { rect.height() / rows.len() as f32 };
-    let font = cx.ty(l.font);
     let ink = cx.ink(l.ink);
     let radius = cx.radius(l.swatch_radius).min(l.swatch_radius_max);
     for (r, range) in rows.iter().enumerate() {
@@ -146,7 +145,7 @@ pub fn legend<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, entries: 
             } else {
                 out.b.rect(k, sw, &RectStyle::fill(e.colour).radius(radius));
             }
-            let t = cx.text.shape(&e.label, &font, Some((rect.x1 - x - l.swatch - l.swatch_gap).max(0.0)));
+            let t = cx.fit_label(&e.label, l.font, (rect.x1 - x - l.swatch - l.swatch_gap).max(0.0));
             let tx = sw.x1 + l.swatch_gap;
             out.b.text(k.child("label"), Point::new(tx.round(), baseline(top, row_h, &t)), &t, ink);
             x = tx + t.width + l.entry_gap;
@@ -154,7 +153,7 @@ pub fn legend<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, entries: 
         if r == 0
             && let Some(n) = note
         {
-            let t = cx.text.shape(n, &font, Some(rect.width() * l.unit_max_ratio));
+            let t = cx.fit_label(n, l.font, rect.width() * l.unit_max_ratio);
             out.b.text(key.child("note"), Point::new((rect.x1 - t.width).round(), baseline(top, row_h, &t)), &t, ink);
         }
     }

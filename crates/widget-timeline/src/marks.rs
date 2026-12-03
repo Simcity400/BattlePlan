@@ -3,6 +3,7 @@ use widget_core::art::art;
 use widget_core::ctx::Ctx;
 use widget_core::out::{AxisKey, Moving, Out};
 use widget_core::paint::{focus_ring, hatch, legend};
+use widget_core::states::{Nothing, nothing};
 use widget_core::{Domain, Projection, Window};
 
 use crate::layout::{Mark, TimelineLayout, TimelineState, TimelineTarget, list_key};
@@ -66,6 +67,11 @@ fn data(l: &TimelineLayout, s: Span) -> (f32, f32) {
 }
 
 pub fn marks(model: &TimelineModel, l: &TimelineLayout, _state: &TimelineState, cx: &Ctx<'_>, out: &mut Out<TimelineTarget>) {
+    if l.empty.is_some() {
+        let said = Nothing { said: Some(model.spec.0.empty.as_str()), detail: None, ranked: false };
+        nothing("timeline", model.hour, &said, (&[], &[]), l.body, cx, out);
+        return;
+    }
     let geo = &l.geo;
     let body = l.body;
     let bottom = geo.rows_top + geo.viewport;
@@ -121,10 +127,5 @@ pub fn marks(model: &TimelineModel, l: &TimelineLayout, _state: &TimelineState, 
     let playhead = Key::of(("timeline", "playhead group"));
     out.group(playhead, l.playhead.stamp, |out| draw(out, playhead.child("marks"), &l.playhead.marks, cx));
     out.b.set_clip(ClipId::WIDGET);
-    if let Some(e) = &l.empty {
-        out.still();
-        let empty = Key::of(("timeline", "empty group"));
-        out.group(empty, e.stamp, |out| draw(out, empty.child("marks"), &e.marks, cx));
-    }
     out.still();
 }

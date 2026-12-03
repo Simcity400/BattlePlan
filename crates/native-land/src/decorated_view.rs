@@ -125,6 +125,7 @@ pub fn decorated(options: &Options, state: &State, population: &Population, hour
             r.country(&owner);
         }
     }
+    b.empty("No decorated divisions at this date.", None);
     b.build().map_err(|e| e.to_string())
 }
 

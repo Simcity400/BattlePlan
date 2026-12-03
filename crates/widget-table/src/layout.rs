@@ -164,6 +164,7 @@ pub struct Head {
     pub rect: Rect,
     pub text: ShapedText,
     pub x: f32,
+    pub unit: Option<(f32, ShapedText)>,
     pub ink: Color,
     pub sorted: Option<Direction>,
     pub sortable: bool,
@@ -534,11 +535,17 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     let pane_count = spec.panes.len().max(1);
     let gutter = if pane_count > 1 { st.pane_gutter } else { 0.0 };
     let pane_w = ((body.width() - gutter * (pane_count - 1) as f32) / pane_count as f32).floor().max(1.0);
-    let fit_kept = matches!((&before, &old), (Some(b), Some(o)) if b.body.width() == body.width() && o.sort.map(|(c, _)| c) == sort.map(|(c, _)| c));
+    let same_model = before.as_ref().is_some_and(|b| std::ptr::eq(b.model, model));
+    let top_n = state.top.or(spec.top);
+    let fit_reused = same_model && matches!((&before, &old), (Some(b), Some(o)) if b.body.width() == body.width() && b.state.top == state.top && o.sort.map(|(c, _)| c) == sort.map(|(c, _)| c));
     let fit = match old.as_mut() {
-        Some(o) if fit_kept => std::mem::take(&mut o.fit),
-        _ => fit::fit(model, pane_w, sorted, cx),
+        Some(o) if fit_reused => std::mem::take(&mut o.fit),
+        _ => {
+            let drawn: Option<Vec<usize>> = order::retained(model, &order, 0..order.lines.len(), top_n).0.map(|pick| pick.iter().filter_map(|&l| order.lines.get(l as usize)).filter(|l| l.is_row()).map(|l| l.row as usize).collect());
+            fit::fit(model, pane_w, sorted, drawn.as_deref(), cx)
+        }
     };
+    let fit_kept = fit_reused || old.as_ref().is_some_and(|o| o.fit == fit);
     let max_scroll_x = (fit.content - pane_w).max(0.0);
     let scroll_x = state.scroll_x.clamp(0.0, max_scroll_x);
     let same_place = |o: &TableLayout| o.scroll_x == scroll_x && o.sort.map(|(c, _)| c) == sorted.and_then(|c| u16::try_from(c).ok());
@@ -567,7 +574,6 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     let rows_top = y;
     let viewport = (body.y1 - rows_top - end_note_h).max(1.0);
     let base = row_height(model, st);
-    let top_n = state.top.or(spec.top);
 
     let kept_chrome = match old.as_mut() {
         Some(o) if chrome_kept => {
@@ -736,6 +742,28 @@ pub fn titles_top(l: &TableLayout) -> f32 {
     l.rows_top - st_h
 }
 
+fn unit_in_label(label: &str, unit: &str) -> bool {
+    let label = label.to_ascii_lowercase();
+    let unit = unit.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(at) = label[from..].find(&unit) {
+        let start = from + at;
+        let end = start + unit.len();
+        let before_ok = label[..start].chars().next_back().is_none_or(|c| !c.is_ascii_alphanumeric());
+        let after_ok = label[end..].chars().next().is_none_or(|c| !c.is_ascii_alphanumeric());
+        if before_ok && after_ok {
+            return true;
+        }
+        from = start + label[start..].chars().next().map_or(1, char::len_utf8);
+    }
+    false
+}
+
+pub(crate) fn head_unit<'a>(label: &str, unit: Option<&'a str>) -> Option<&'a str> {
+    let u = unit?.trim();
+    if u.is_empty() || unit_in_label(label, u) { None } else { Some(u) }
+}
+
 fn head_cell(model: &TableModel, c: &Col, pane_x: f32, h: Rect, sort: Option<(u16, Direction)>, scroll_x: f32, cx: &Ctx<'_>) -> Head {
     let st = &cx.styles.table;
     let look = model.look(c.column);
@@ -745,14 +773,18 @@ fn head_cell(model: &TableModel, c: &Col, pane_x: f32, h: Rect, sort: Option<(u1
     let (x0, x1) = (pane_x + x0 - shift, pane_x + x1 - shift);
     let sorted = sort.filter(|(s, _)| usize::from(*s) == c.column).map(|(_, d)| d);
     let sortable = order::sortable(model.spec(), c.column);
-    let label = if let Some(u) = &look.unit { format!("{} {u}", col.label) } else { col.label.to_string() };
     let arrow = if sortable { st.sort_arrow_width } else { 0.0 };
     let declared = look.missing.is_some() || look.partial.is_some();
     let tab = if declared { st.partial_tab_w + st.bar_gap } else { 0.0 };
-    let text = cx.shape(&label, st.head_font, Some((x1 - x0 - arrow - tab).max(0.0)));
+    let text = cx.shape(&col.label, st.head_font, Some((x1 - x0 - arrow - tab).max(0.0)));
     let ink = cx.ink(st.primary_ink);
     let lead = if sorted.is_some() { arrow } else { 0.0 };
     let x = if c.end { x1 - text.width } else { x0 + lead };
+    let unit = head_unit(&col.label, look.unit.as_deref()).map(|u| {
+        let t = cx.shape(u, TypeRole::Label, Some((x1 - x0).max(0.0)));
+        let ux = if c.end { x1 - t.width } else { x0 + lead };
+        (ux.round(), t)
+    });
     let hatch = declared.then(|| {
         let hx = if c.end { x - lead - st.bar_gap - st.partial_tab_w } else { x + text.width + st.bar_gap };
         let mid = f32::midpoint(h.y0, h.y1);
@@ -777,7 +809,7 @@ fn head_cell(model: &TableModel, c: &Col, pane_x: f32, h: Rect, sort: Option<(u1
         }
     }
     let rect = Rect::new(pane_x + c.x - shift, h.y0, pane_x + c.x + c.width - shift, h.y1);
-    Head { column: c.column, rect, text, x: x.round(), ink, sorted, sortable, parts, hatch, scrolled: !c.pinned }
+    Head { column: c.column, rect, text, x: x.round(), unit, ink, sorted, sortable, parts, hatch, scrolled: !c.pinned }
 }
 
 pub const ROW: u16 = u16::MAX;
