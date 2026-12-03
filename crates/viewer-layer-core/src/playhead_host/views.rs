@@ -1673,17 +1673,17 @@ impl ReaderStepped {
 }
 
 pub enum Stepped {
-    Playhead(PlayheadStepped),
-    Reader(ReaderStepped),
+    Playhead(Box<PlayheadStepped>),
+    Reader(Box<ReaderStepped>),
 }
 
 impl Stepped {
     pub fn new(entry: &Arc<Entry>, tables: &[TableId]) -> io::Result<Self> {
-        PlayheadStepped::new(entry, tables).map(Self::Playhead)
+        PlayheadStepped::new(entry, tables).map(|stepped| Self::Playhead(Box::new(stepped)))
     }
 
     pub fn reading(tables: super::at_hour::HourTables, wanted: &[TableId]) -> Self {
-        Self::Reader(ReaderStepped::new(tables, wanted))
+        Self::Reader(Box::new(ReaderStepped::new(tables, wanted)))
     }
 
     pub fn epoch(&self) -> u64 {

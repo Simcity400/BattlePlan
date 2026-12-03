@@ -152,7 +152,7 @@ fn order_rows(lane: &Lane, keys: Option<&BTreeSet<u64>>, order: &mut Vec<(u128, 
 
 pub(super) enum ScriptValues {
     Playhead(Box<ExactColumns>),
-    Reader(Mutex<HourTables>),
+    Reader(Box<Mutex<HourTables>>),
 }
 
 impl ScriptValues {
@@ -164,7 +164,7 @@ impl ScriptValues {
         let width = tables.kinds().get(TABLE.index()).map_or(0, Vec::len);
         let read = crate::layers::Read { columns: (0..width).collect(), watched: Vec::new(), keyed: true, hourly: false };
         tables.declare(&std::collections::BTreeMap::from([(TABLE.index(), read)]));
-        Self::Reader(Mutex::new(tables))
+        Self::Reader(Box::new(Mutex::new(tables)))
     }
 
     pub(super) fn bytes(&self) -> usize {
