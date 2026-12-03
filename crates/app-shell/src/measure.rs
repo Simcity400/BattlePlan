@@ -403,6 +403,58 @@ struct Start {
     beside: Option<PathBuf>,
 }
 
+type Column = (String, &'static str);
+
+fn widget_columns(content: &crate::dashboard::Content, placement: app_state::layout::PlacementId) -> Option<(Vec<String>, std::collections::BTreeSet<Column>)> {
+    let placed = content.placements.iter().find(|placed| placed.id == placement)?;
+    let view = crate::catalogue::find(&placed.view)?;
+    let given = content.effective_options.get(&placement).unwrap_or(&placed.options);
+    let instances = crate::catalogue::options(view, given).ok().and_then(|options| view.sources(&options).ok())?;
+    let mut columns = std::collections::BTreeSet::new();
+    for instance in &instances {
+        if let Some(registration) = ::catalogue::dataset(instance.name()) {
+            for input in registration.inputs() {
+                columns.extend(input.columns.iter().map(|column| (format!("{:?}", input.table), *column)));
+            }
+        }
+    }
+    Some((instances.iter().map(ToString::to_string).collect(), columns))
+}
+
+pub fn reads(shell: &Shell) -> Value {
+    if on_map(shell) {
+        return json!({ "map": "not counted: the map decodes whole frames and which tables it reads depends on its layers; naming them needs a per-scenario log in the viewer crates" });
+    }
+    let Some(content) = shell.dashboard.shown() else { return Value::Null };
+    let holders: std::collections::BTreeSet<Column> = dataset::fold::HOLDER_TABLES.iter().flat_map(|input| input.columns.iter().map(|column| (format!("{:?}", input.table), *column))).collect();
+    let mut distinct: std::collections::BTreeSet<Column> = std::collections::BTreeSet::new();
+    let (mut per, mut widgets) = (Vec::new(), Vec::new());
+    for (at, widget) in shell.dashboard.widgets().iter().enumerate().filter(|(_, widget)| !widget.hidden) {
+        let Some((instances, columns)) = widget_columns(content, widget.placement) else {
+            widgets.push(json!({ "widget": self::widget(shell, at), "columns": Value::Null }));
+            continue;
+        };
+        let own: std::collections::BTreeSet<Column> = columns.difference(&holders).cloned().collect();
+        let tables: std::collections::BTreeSet<_> = own.iter().map(|(table, _)| table).collect();
+        per.push(own.len() as f64);
+        distinct.extend(own.iter().cloned());
+        widgets.push(json!({ "widget": self::widget(shell, at), "instances": instances, "columns": own.len(), "tables": tables.len() }));
+    }
+    let sum: f64 = per.iter().sum();
+    let tables: std::collections::BTreeSet<_> = distinct.iter().map(|(table, _)| table).collect();
+    let mut sorted = per.clone();
+    json!({
+        "distinctColumns": distinct.len(),
+        "distinctTables": tables.len(),
+        "sumOfWidgetColumns": sum,
+        "sharing": (sum > 0.0).then(|| (distinct.len() as f64 / sum * 1000.0).round() / 1000.0),
+        "holderColumnsBesides": holders.len(),
+        "columnsPerWidget": { "each": per, "spread": spread(&mut sorted), "min": sorted.first() },
+        "widgets": widgets,
+        "cacheHitRate": "no cache",
+    })
+}
+
 pub type Peak = std::rc::Rc<std::cell::Cell<(u64, u64)>>;
 
 pub fn sample_memory(peak: &Peak) {
@@ -511,6 +563,7 @@ impl Session {
             "pending": census.map(Census::pending),
             "states": census.map(Census::states),
             "widgets": widgets,
+            "reads": reads(shell),
         });
         self.insert(shell, name, &start, entry);
         Ok(())
