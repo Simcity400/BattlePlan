@@ -40,7 +40,7 @@ pub struct OpenRun {
 
 struct Open {
     at: OpenRun,
-    transposer: Transposer,
+    transposer: Option<Transposer>,
 }
 
 pub struct HourWriter<S: Sink> {
@@ -131,6 +131,11 @@ impl<'r> Cursor<'r> {
     }
 }
 
+pub fn caller_state(file: &RecordingFile) -> io::Result<Option<Vec<u8>>> {
+    let Some(raw) = file.named(RESUME)? else { return Ok(None) };
+    Ok(Some(Resume::decode(&raw)?.caller))
+}
+
 impl<S: Sink> HourWriter<S> {
     pub fn create(sink: S, settings: Settings, forms: Box<dyn Forms>) -> io::Result<HourWriter<S>> {
         let file = FileWriter::create(sink)?.with_codec(settings.codec).with_rules(settings.rules);
@@ -156,10 +161,14 @@ impl<S: Sink> HourWriter<S> {
                 if file.root().open.len() != 1 {
                     return Err(invalid("the recording holds more than one run under way"));
                 }
-                let store = store.ok_or_else(|| invalid("a run under way is taken up with the recorder's tables at its last committed hour"))?;
                 let (first, through) = (held.first, held.through);
-                let run_writer = writer.run(run).ok_or_else(|| invalid("the taken-up writer lost its run"))?;
-                let transposer = Transposer::resumed(run_writer, &settings.tables, store)?;
+                let transposer = match store {
+                    Some(store) => {
+                        let run_writer = writer.run(run).ok_or_else(|| invalid("the taken-up writer lost its run"))?;
+                        Some(Transposer::resumed(run_writer, &settings.tables, store)?)
+                    }
+                    None => None,
+                };
                 committed_hour = through;
                 Some(Open { at: OpenRun { run, branch, first, next: through + 1 }, transposer })
             }
@@ -184,6 +193,16 @@ impl<S: Sink> HourWriter<S> {
         self.open.as_ref().map(|open| open.at)
     }
 
+    pub fn catch_up(&mut self, store: &Store) -> io::Result<()> {
+        let open = self.open.as_mut().ok_or_else(|| invalid("no run under way waits for the recorder's tables"))?;
+        if open.transposer.is_some() {
+            return Err(invalid("the run under way already holds the recorder's tables"));
+        }
+        let run_writer = self.file.run(open.at.run).ok_or_else(|| invalid("the run under way is not open"))?;
+        open.transposer = Some(Transposer::resumed(run_writer, &self.settings.tables, store)?);
+        Ok(())
+    }
+
     pub fn begin_run(&mut self, run: RunId, branch: BranchId, start: RunStart, committed: Option<&RecordingFile>) -> io::Result<()> {
         if let Some(open) = &self.open {
             return Err(invalid(format!("run {} begins while run {} is under way", run.0, open.at.run.0)));
@@ -195,7 +214,7 @@ impl<S: Sink> HourWriter<S> {
         let transposer = Transposer::declare(run_writer, &self.settings.tables);
         let begin = RunBegin { run, branch, start: &held, committed };
         self.forms.begin_run(&begin, &mut FormTables::new(registry, run_writer))?;
-        self.open = Some(Open { at: OpenRun { run, branch, first, next: first }, transposer });
+        self.open = Some(Open { at: OpenRun { run, branch, first, next: first }, transposer: Some(transposer) });
         self.committed_hour = first - 1;
         Ok(())
     }
@@ -207,7 +226,7 @@ impl<S: Sink> HourWriter<S> {
         }
         let at = open.at;
         let (registry, run_writer) = self.file.run_with_forms(at.run).ok_or_else(|| invalid("the run under way is not open"))?;
-        open.transposer.hour(store, run_writer)?;
+        open.transposer.as_mut().ok_or_else(|| invalid("a run taken up writes no hour before it catches up with the recorder's tables"))?.hour(store, run_writer)?;
         let input = HourIn { run: at.run, branch: at.branch, hour, first: hour == at.first, store };
         self.forms.hour(&input, &mut FormTables::new(registry, run_writer))?;
         self.file.end_hour(at.run, hour)?;
