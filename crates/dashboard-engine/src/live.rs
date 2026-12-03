@@ -96,11 +96,12 @@ pub struct Live {
     series: SeriesOf,
     folded: Mutex<Vec<dataset::live::States>>,
     windows: Mutex<Vec<((Instance, u32), Closed)>>,
+    work: Mutex<()>,
 }
 
 impl Live {
     pub fn new(recorded: Arc<dyn Recorded>, registered: fn(&str) -> Option<Registration>, series: SeriesOf) -> Self {
-        Self { recorded, registered, series, folded: Mutex::new(Vec::new()), windows: Mutex::new(Vec::new()) }
+        Self { recorded, registered, series, folded: Mutex::new(Vec::new()), windows: Mutex::new(Vec::new()), work: Mutex::new(()) }
     }
 
     pub fn recorded(&self) -> &Arc<dyn Recorded> {
@@ -116,6 +117,7 @@ impl Live {
     }
 
     pub fn answer(&self, asks: &[Ask], generation: &Generation) -> Vec<Result<Answer, Refusal>> {
+        let _working = self.work.lock().unwrap_or_else(PoisonError::into_inner);
         self.answered(asks, generation).into_iter().map(|(answer, _)| answer).collect()
     }
 
@@ -214,6 +216,11 @@ impl Live {
     }
 
     pub fn windows(&self, asks: &[WindowAsk], generation: &Generation) -> Vec<Result<WindowAnswer, Refusal>> {
+        let _working = self.work.lock().unwrap_or_else(PoisonError::into_inner);
+        self.windowed(asks, generation)
+    }
+
+    fn windowed(&self, asks: &[WindowAsk], generation: &Generation) -> Vec<Result<WindowAnswer, Refusal>> {
         let started = generation.load();
         let here = self.recorded.at(0);
         let going = || generation.load() == started;
@@ -264,6 +271,10 @@ impl Live {
     }
 
     pub fn deliver(&self, asks: &[(Instance, Request)], wanted: &Wanted) -> Vec<Delivery> {
+        if !asks.iter().any(|(_, request)| wanted.wants(request)) {
+            return Vec::new();
+        }
+        let _working = self.work.lock().unwrap_or_else(PoisonError::into_inner);
         let mut hours: Vec<(u64, i32)> = asks.iter().filter(|(_, request)| wanted.wants(request)).map(|(_, request)| (request.generation, request.hour)).collect();
         hours.sort_unstable();
         hours.dedup();
@@ -279,10 +290,10 @@ impl Live {
                 let answered = self.answered(&questions, &Generation::new(generation));
                 out.extend(at_hour.into_iter().zip(answered).filter_map(|((_, request), (answer, gapped))| found(answer, gapped, hour).map(|found| Delivery { request: request.clone(), found })));
             }
-            let questions: Vec<WindowAsk> = windowed.iter().filter_map(|(instance, request)| request.window.clone().map(|scope| WindowAsk { instance: instance.clone(), at: self.at(hour), scope })).collect();
-            if !questions.is_empty() {
-                let answered = self.windows(&questions, &Generation::new(generation));
-                out.extend(windowed.into_iter().zip(answered).filter_map(|((_, request), answer)| windowed_found(answer, request.hour).map(|found| Delivery { request: request.clone(), found })));
+            for (instance, request) in windowed {
+                let Some(scope) = request.window.clone().filter(|_| wanted.wants(request)) else { continue };
+                let answer = self.windowed(&[WindowAsk { instance: instance.clone(), at: self.at(hour), scope }], &Generation::new(generation)).remove(0);
+                out.extend(windowed_found(answer, request.hour).map(|found| Delivery { request: request.clone(), found }));
             }
         }
         out

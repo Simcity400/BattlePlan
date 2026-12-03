@@ -68,6 +68,7 @@ pub struct Dashboard {
     widgets: Vec<Widget>,
     generation: u64,
     epoch: u64,
+    scrubbed: Option<(u64, u64, f64)>,
     pub stats: FrameStats,
     pub dropped: u64,
     pub delivered: u64,
@@ -132,8 +133,13 @@ pub fn clock(sample: &Sample, frame_rate: f64) -> Clock {
 const EPOCH: u64 = 1 << 40;
 
 impl Dashboard {
-    pub fn clock(&self, sample: &Sample, frame_rate: f64) -> Clock {
+    pub fn clock(&mut self, sample: &Sample, frame_rate: f64) -> Clock {
         let plain = clock(sample, frame_rate);
+        let moved = !sample.playing && self.scrubbed.is_some_and(|(generation, branch, position)| generation == sample.generation && branch == sample.branch && position != sample.position);
+        if moved {
+            self.epoch = self.epoch.wrapping_add(1);
+        }
+        self.scrubbed = Some((sample.generation, sample.branch, sample.position));
         Clock { generation: plain.generation.wrapping_add(self.epoch.wrapping_mul(EPOCH)), ..plain }
     }
 
@@ -662,5 +668,33 @@ mod tests {
         }
         let live = dashboard.page.as_ref().unwrap().sources().count();
         assert_eq!(dashboard.asked.len(), live, "one counter per live source, not one per source ever made");
+    }
+
+    #[test]
+    fn during_a_drag_each_frame_asks_the_pointers_hour_shows_it_when_answered_and_wants_nothing_older() {
+        use dashboard_engine::{Content, Delivery, Found, Request};
+        let view = ::catalogue::view("army-size", "table").expect("the army table is listed");
+        let placement = dashboard_engine::Placement { key: 0, view, options: view.options(Vec::new()).unwrap(), rect: scene_marks::Rect::new(0.0, 0.0, 640.0, 300.0) };
+        let mut dashboard = super::Dashboard { page: Some(dashboard_engine::Page::new(vec![placement], timeline::Span::new(0, 5_000).unwrap()).unwrap()), ..super::Dashboard::default() };
+        let sample = |hour: i32| playback_clock::Sample { branch: 1, position: f64::from(hour) + 0.5, playing: false, hours_per_second: 1.0, generation: 3 };
+        let answer = |request: &Request| Delivery { request: request.clone(), found: Found::Reading { shows: request.hour, quality: timeline::Quality::Exact, content: Content::Table(std::sync::Arc::new(dataset::State::default())) } };
+        let mut in_flight: Vec<Request> = Vec::new();
+        for (frame, hour) in [100, 400, 250, 251, 90, 3_000, 2_999, 2_998, 10, 11].into_iter().enumerate() {
+            let clock = dashboard.clock(&sample(hour), 60.0);
+            let asks = dashboard.asks(&clock).unwrap_or_else(|| panic!("the pointer's new hour {hour} is asked in its frame"));
+            assert!(asks.asks.iter().all(|(_, request)| request.hour == hour), "only the pointer's hour is asked: {:?}", asks.asks.iter().map(|(_, request)| request.hour).collect::<Vec<_>>());
+            assert!(in_flight.iter().all(|request| !asks.wanted.wants(request)), "at hour {hour}, an ask still in flight for an earlier pointer hour is no longer wanted, so the reader skips it");
+            in_flight = asks.asks.iter().map(|(_, request)| request.clone()).collect();
+            if frame % 2 == 1 {
+                continue;
+            }
+            dashboard.arrived(dashboard.generation(), in_flight.drain(..).map(|request| answer(&request)).collect());
+            let _ = dashboard.asks(&clock);
+            let page = dashboard.page.as_ref().unwrap();
+            for (source, instance) in page.sources() {
+                let decision = page.engine().decide(source, false);
+                assert_eq!((decision.hour, &decision.body), (hour, &widget_core::Body::Picture), "{instance} shows the pointer's hour in the frame it was answered");
+            }
+        }
     }
 }
