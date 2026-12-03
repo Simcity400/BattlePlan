@@ -557,7 +557,7 @@ mod tests {
         let recorded = replay::campaign::recorded::Recorded::open_path(&native).unwrap();
         let flags_only = read_native(&recorded, &options.options.game_dir, &options.options.user_dir, &root.join("art-cache"));
         let native_flag = dispatch(&*flags_only, &dataset::art::flag(["ZZA_alt", "ZZA"], "ZZA").handle).unwrap();
-        assert_eq!((native_flag.name, native_flag.width, native_flag.height, native_flag.rgba), (flag.name.clone(), flag.width, flag.height, flag.rgba.clone()), "a new-format recording's flag chain is drawn from the installation as the old format's is");
+        assert_eq!((native_flag.name, native_flag.width, native_flag.height, native_flag.rgba), (flag.name.clone(), flag.width, flag.height, flag.rgba), "a new-format recording's flag chain is drawn from the installation as the old format's is");
         let refused = dispatch(&*flags_only, &dataset::art::sprite("GFX_zz_sprite", "spr").handle).expect_err("icons other than flags are refused on the new format");
         assert_eq!(refused.reason, crate::native::NO_ICONS);
 

@@ -29,7 +29,7 @@ mod tests {
         bakeable_identities_recording(&old, b"campaign-identities", false);
         bakeable_identities_recording(&new, b"campaign-identities", true);
         let key = crate::SourceKey { source_id: "identities".into(), revision: old.display().to_string() };
-        let source = Arc::new(crate::Source::open_choosing(key, old.clone(), &Default::default(), &AtomicBool::new(false)).unwrap());
+        let source = Arc::new(crate::Source::open_choosing(key, old, &Default::default(), &AtomicBool::new(false)).unwrap());
         let load = crate::opened::recorded(&root.join("content"));
         let mut branches: Vec<u64> = source.metadata().unwrap().branches.iter().map(|branch| branch.id.parse().unwrap()).collect();
         branches.sort_unstable();
