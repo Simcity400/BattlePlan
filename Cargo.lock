@@ -682,6 +682,7 @@ dependencies = [
  "test-unify",
  "timeline",
  "widget-core",
+ "zstd",
 ]
 
 [[package]]

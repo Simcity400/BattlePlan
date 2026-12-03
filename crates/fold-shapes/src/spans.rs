@@ -36,9 +36,10 @@ impl<K: Ord + Clone, P: Clone + PartialEq, D: Clone + PartialEq> SpanWriter<K, P
         Self { form: SpanForm { first: 0, last: 0, light: Points::default(), spans: BTreeMap::new() }, started: false, open: BTreeMap::new() }
     }
 
-    pub fn push(&mut self, hour: Hour, state: &Open<K, P, D>) {
+    pub fn push(&mut self, hour: Hour, state: &Open<K, P, D>) -> usize {
+        let mut points = 0usize;
         if self.started {
-            assert_eq!(hour, self.form.last + 1, "a span form is written hour after hour");
+            assert!(hour > self.form.last, "a span form is written in hour order");
         } else {
             self.form.first = hour;
             self.started = true;
@@ -51,15 +52,19 @@ impl<K: Ord + Clone, P: Clone + PartialEq, D: Clone + PartialEq> SpanWriter<K, P
             if !continues {
                 if self.open.contains_key(key) {
                     close(&mut self.form.spans, key, hour);
+                    points += 1;
                 }
+                points += 1;
                 self.form.spans.entry(key.clone()).or_default().push(Span { from: hour, to: None, value: value.clone(), began: *began });
             }
             now.insert(key.clone(), value.clone());
         }
         for key in self.open.keys().filter(|key| !now.contains_key(*key)) {
             close(&mut self.form.spans, key, hour);
+            points += 1;
         }
         self.open = now;
+        points
     }
 
     pub fn finish(self) -> SpanForm<K, P, D> {

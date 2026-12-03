@@ -10,7 +10,7 @@ license.workspace = true
 doctest = false
 
 [features]
-test-support = ["dataset/test-support", "dep:fold-shapes", "dep:proptest"]
+test-support = ["dataset/test-support", "dep:fold-shapes", "dep:proptest", "dep:zstd"]
 
 [dependencies]
 blake3.workspace = true
@@ -25,6 +25,7 @@ replay-data.workspace = true
 replay-recording.workspace = true
 timeline.workspace = true
 widget-core.workspace = true
+zstd = { version = "0.13", optional = true }
 
 [dev-dependencies]
 catalogue.workspace = true
