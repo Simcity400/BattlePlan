@@ -298,9 +298,8 @@ fn fill(store: &mut Store, index: usize, declared: &[usize], read: &Took<'_>, sl
         slots.remove(&key);
     }
     for (key, _) in alive.keys.iter() {
-        if !slots.contains_key(&key) {
-            let slot = store.table(index)?.insert(key)?;
-            slots.insert(key, slot);
+        if let std::collections::hash_map::Entry::Vacant(vacant) = slots.entry(key) {
+            vacant.insert(store.table(index)?.insert(key)?);
         }
     }
     for (&column, answer) in declared.iter().zip(columns) {
