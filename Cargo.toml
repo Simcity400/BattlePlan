@@ -78,6 +78,7 @@ scene-render = { path = "crates/scene-render" }
 timeline = { path = "crates/timeline" }
 dataset = { path = "crates/dataset" }
 fold-shapes = { path = "crates/fold-shapes" }
+recording-format = { path = "crates/recording-format" }
 views = { path = "crates/views" }
 catalogue = { path = "crates/catalogue" }
 dashboard-engine = { path = "crates/dashboard-engine" }
