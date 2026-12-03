@@ -493,7 +493,7 @@ fn lit(tables: &[Option<Rows>], before: usize) -> &Rows {
     (0..=before).rev().map(held).find(|table| table.attrs.missing.is_none()).unwrap_or_else(|| held(before))
 }
 
-fn mode(shape: Shape, slice: i32) -> Mode {
+pub fn mode(shape: Shape, slice: i32) -> Mode {
     if shape == Shape::Total { Mode::Totals { slice } } else { Mode::Points }
 }
 
@@ -501,11 +501,11 @@ fn sorted(table: &Rows) -> Rows {
     carry::by_key(table)
 }
 
-fn series_table(light: &Lit, lines: &BTreeMap<u64, Reading>) -> Series {
+pub fn series_table(light: &Lit, lines: &BTreeMap<u64, Reading>) -> Series {
     Table { attrs: light.clone(), rows: lines.iter().map(|(&k, r)| (k, vec![R(r.clone())])).collect() }
 }
 
-fn spans_of(hour: i32, state: &HistoryState) -> Spans {
+pub fn spans_of(hour: i32, state: &HistoryState) -> Spans {
     Open { light: light_of(state.dark.as_ref(), true), open: state.open.iter().map(|r| (r.key, (r.lane, r.id, r.held_before), r.start == hour)).collect() }
 }
 

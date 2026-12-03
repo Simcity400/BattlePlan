@@ -145,19 +145,21 @@ impl<K: Ord + Clone, C: Numeric, A: Clone + PartialEq> TableWriter<K, C, A> {
         Self { mode, first: None, last: 0, attrs: Points::default(), index: BTreeMap::new(), rows: Vec::new(), present: Vec::new(), edges: BTreeSet::new(), gathers: None, spans: None }
     }
 
-    fn slice_start(&self, hour: Hour) -> bool {
+    pub fn slice_start(&self, hour: Hour) -> bool {
         match (self.mode, self.first) {
             (Mode::Totals { slice }, Some(first)) => (hour - first).rem_euclid(slice.max(1)) == 0,
             _ => false,
         }
     }
 
-    pub fn push(&mut self, hour: Hour, table: &Table<K, C, A>) {
+    pub fn push(&mut self, hour: Hour, table: &Table<K, C, A>) -> usize {
         let first = *self.first.get_or_insert(hour);
-        assert!(hour == first || hour == self.last + 1, "a table form is written hour after hour: {hour} after {}", self.last);
+        assert!(hour == first || hour > self.last, "a table form is written in hour order: {hour} after {}", self.last);
+        let prev = self.last;
         self.last = hour;
+        let mut points = 0usize;
         let slice_start = self.slice_start(hour);
-        self.attrs.push(hour, table.attrs.clone());
+        points += usize::from(self.attrs.push(hour, table.attrs.clone()));
         let mut now = Vec::with_capacity(table.rows.len());
         for (position, (key, cells)) in table.rows.iter().enumerate() {
             let at = match self.index.get(key) {
@@ -172,17 +174,19 @@ impl<K: Ord + Clone, C: Numeric, A: Clone + PartialEq> TableWriter<K, C, A> {
             now.push(at);
             let mode = self.mode;
             let row = &mut self.rows[at as usize];
-            row.life.push(hour, true);
-            row.width.push(hour, u32::try_from(cells.len()).expect("fewer than 2^32 cells"));
+            points += usize::from(row.life.push(hour, true));
+            points += usize::from(row.width.push(hour, u32::try_from(cells.len()).expect("fewer than 2^32 cells")));
             row.position.push(hour, u32::try_from(position).expect("fewer than 2^32 rows"));
             while row.cells.len() < cells.len() {
                 row.cells.push(Store::new(mode));
             }
             let mut changed = false;
             for (store, cell) in row.cells.iter_mut().zip(cells) {
-                changed |= store.push(hour, cell, slice_start);
+                let moved = store.push(hour, cell, slice_start);
+                points += usize::from(moved);
+                changed |= moved;
             }
-            if row.last_seen + 1 != hour {
+            if row.last_seen != prev || hour == first {
                 row.present_since = hour;
             }
             row.last_seen = hour;
@@ -196,7 +200,7 @@ impl<K: Ord + Clone, C: Numeric, A: Clone + PartialEq> TableWriter<K, C, A> {
             }
             let alive: BTreeSet<u32> = now.iter().copied().collect();
             for &gone in self.present.iter().filter(|at| !alive.contains(at)) {
-                self.rows[gone as usize].life.push(hour, false);
+                points += usize::from(self.rows[gone as usize].life.push(hour, false));
             }
             if !now.is_empty() && alive.len() < self.rows.len() && self.gathers.is_none()
                 && let Some(row) = self.rows.iter().enumerate().find(|(at, _)| !alive.contains(&(*at as u32))).map(|(_, row)| row)
@@ -212,6 +216,7 @@ impl<K: Ord + Clone, C: Numeric, A: Clone + PartialEq> TableWriter<K, C, A> {
                 }
             }
         }
+        points
     }
 
     fn fixed_order(&self) -> Option<Vec<u32>> {

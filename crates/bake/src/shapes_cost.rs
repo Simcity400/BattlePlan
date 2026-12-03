@@ -30,6 +30,7 @@ pub struct Spent {
     pub changed_hours: u64,
     pub rows_max: u64,
     pub cells_max: u64,
+    pub fixed_order: bool,
 }
 
 impl Spent {
@@ -108,6 +109,7 @@ pub fn measure(recording: &Recording, stretches: &[(u32, i32, i32)], span: Span,
             let started = Instant::now();
             let form = writer.finish();
             spent.form_ns += started.elapsed().as_nanos() as u64;
+            spent.fixed_order = form.order_fixed();
             spent.sized(&form);
         }
         Some(Kind::Series) => {
@@ -133,7 +135,9 @@ pub fn measure(recording: &Recording, stretches: &[(u32, i32, i32)], span: Span,
                 }
                 spent.form_ns += started.elapsed().as_nanos() as u64;
             }
-            spent.sized(&writer.finish());
+            let form = writer.finish();
+            spent.fixed_order = form.order_fixed();
+            spent.sized(&form);
         }
         Some(Kind::History) => {
             spent.form = "spans";

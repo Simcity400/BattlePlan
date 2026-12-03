@@ -52,7 +52,7 @@ impl<B: Clone + Amend<M>, M: Clone, D: Clone + PartialEq> LogForm<B, M, D> {
         if self.last == i32::MIN {
             self.first = hour;
         } else {
-            assert_eq!(hour, self.last + 1, "a log form is written hour after hour");
+            assert!(hour > self.last, "a log form is written in hour order");
         }
         self.last = hour;
         self.light.push(hour, light);
