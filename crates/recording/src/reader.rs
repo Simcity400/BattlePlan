@@ -33,6 +33,7 @@ pub struct ReaderMemory {
     pub materialised: u64,
     pub materialised_cap: u64,
     pub lexicons: u64,
+    pub facts: u64,
 }
 
 pub(crate) struct Inner {
@@ -138,7 +139,8 @@ impl Reader {
         };
         let materialised = locked(&self.inner.lanes).held();
         let lexicons = self.inner.lexicons.iter().filter_map(OnceLock::get).map(|lexicon| lexicon.held() as u64).sum();
-        ReaderMemory { directory, cache, cache_cap, materialised, materialised_cap: self.inner.limits.materialised, lexicons }
+        let facts = self.inner.source.facts().held() as u64;
+        ReaderMemory { directory, cache, cache_cap, materialised, materialised_cap: self.inner.limits.materialised, lexicons, facts }
     }
 
     pub fn text(&self, run: RunId, id: StringId) -> Option<&str> {
@@ -219,6 +221,24 @@ impl Inner {
         }
         cache.insert(Item::Epoch { run, column, first: entry.first, chunks }, Held::Epoch(Arc::new(epoch)), bytes);
         Ok(true)
+    }
+
+    pub fn summary(&self, run: RunId, table: TableId, entry: &crate::source::SummaryEntry) -> io::Result<Arc<crate::source::SummaryBlock>> {
+        let item = Item::Summary { run, table, level: entry.level, first: entry.first };
+        if let Some(Held::Summary(block)) = self.cache().get(&item) {
+            return Ok(block);
+        }
+        let block = Arc::new(self.source.summary(run, table, entry)?);
+        let bytes = crate::source::summary_held(&block) as u64;
+        self.cache().insert(item, Held::Summary(Arc::clone(&block)), bytes);
+        Ok(block)
+    }
+
+    pub fn cached_summary(&self, run: RunId, table: TableId, entry: &crate::source::SummaryEntry) -> Option<Arc<crate::source::SummaryBlock>> {
+        match self.cache().get(&Item::Summary { run, table, level: entry.level, first: entry.first }) {
+            Some(Held::Summary(block)) => Some(block),
+            _ => None,
+        }
     }
 
     pub fn cached_keys(&self, run: RunId, table: TableId) -> Option<Arc<KeyMap>> {

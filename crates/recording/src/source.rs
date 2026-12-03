@@ -5,7 +5,8 @@ use std::sync::Arc;
 use replay_data::scope::CaptureMode;
 
 pub use crate::plane::{ABSENT, Changes, MISSING, Plane, Span, UNRECORDED, VALUE, Width, Words, width};
-use crate::{Bucket, Carry, Cell, ColumnId, Evidence, Facts, Field, Hour, Key, Kind, LogRow, Reason, Revision, RunId, Standing, TableId};
+pub use recording_format::{EpochEntry, EpochPart, Refresh, SummaryBlock, SummaryEntry};
+use crate::{Carry, Cell, ColumnId, Evidence, Facts, Field, Hour, Key, Kind, LogRow, Reason, Revision, RunId, Standing, TableId};
 
 pub const YEAR: Hour = 8760;
 
@@ -20,6 +21,11 @@ impl Chunks {
 
     pub fn of(range: &Range<u32>) -> Chunks {
         Chunks { first: range.start, end: range.end.max(range.start) }
+    }
+
+    pub fn within(self, all: Range<u32>) -> Range<u32> {
+        let first = self.first.clamp(all.start, all.end);
+        first..self.end.clamp(first, all.end)
     }
 }
 
@@ -42,9 +48,7 @@ pub trait Source: Send + Sync {
 
     fn births(&self, run: RunId, table: TableId, hours: RangeInclusive<Hour>) -> io::Result<Range<u64>>;
 
-    fn levels(&self) -> &[u32];
-
-    fn summary(&self, run: RunId, column: ColumnId, width: u32, first: Hour, count: u32) -> io::Result<SummaryRows>;
+    fn summary(&self, run: RunId, table: TableId, entry: &SummaryEntry) -> io::Result<SummaryBlock>;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,7 +57,6 @@ pub struct RunInfo {
     pub first: Hour,
     pub last: Hour,
     pub live: bool,
-    pub mode: CaptureMode,
     pub segments: Vec<Segment>,
     pub parent: Option<Parent>,
     pub candidates: Vec<Parent>,
@@ -90,13 +93,16 @@ pub struct TableInfo {
     pub table: TableId,
     pub title: Arc<str>,
     pub kinds: Vec<Kind>,
+    pub fields: Vec<Field>,
     pub owner: Option<u16>,
     pub log: bool,
     pub truncatable: bool,
+    pub capture: CaptureMode,
     pub carry: Carry,
     pub added: Vec<u16>,
     pub refresh: Refresh,
     pub standing: Vec<(Hour, Standing)>,
+    pub summaries: Vec<SummaryEntry>,
     pub years: u32,
 }
 
@@ -120,6 +126,10 @@ impl TableInfo {
         }
     }
 
+    pub fn position(&self, field: Field) -> Option<u32> {
+        self.fields.iter().position(|&held| held == field).map(|at| at as u32)
+    }
+
     pub fn sampled(&self, hour: Hour, floor: Hour) -> Option<crate::Sampled> {
         let period = replay_data::cadence::STAGGER_PERIOD;
         match self.refresh {
@@ -133,7 +143,14 @@ impl TableInfo {
     }
 }
 
-pub use recording_format::{EpochEntry, Refresh};
+pub fn state_fields(truncatable: bool, values: usize) -> Vec<Field> {
+    let mut fields = vec![Field::Alive];
+    if truncatable {
+        fields.push(Field::Read);
+    }
+    fields.extend((0..values as u16).map(Field::Value));
+    fields
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct YearPage {
@@ -142,12 +159,13 @@ pub struct YearPage {
 
 impl YearPage {
     pub fn held(&self) -> usize {
-        self.epochs.capacity() * std::mem::size_of::<EpochEntry>() + std::mem::size_of::<Self>()
+        let parts: usize = self.epochs.iter().map(|entry| entry.parts.capacity() * std::mem::size_of::<EpochPart>()).sum();
+        self.epochs.capacity() * std::mem::size_of::<EpochEntry>() + parts + std::mem::size_of::<Self>()
     }
 }
 
 pub fn stored(entry: &EpochEntry) -> u64 {
-    u64::from(entry.extent.stored)
+    entry.parts.iter().map(|part| u64::from(part.extent.stored)).sum()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -204,27 +222,22 @@ pub struct Amendment {
     pub cell: Cell<'static>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SummaryRows {
-    pub first: Hour,
-    pub width: u32,
-    pub count: u32,
-    pub ordinals: u32,
-    pub cells: Vec<Bucket>,
-}
-
-impl SummaryRows {
-    pub fn bucket(&self, ordinal: u32, index: u32) -> Option<&Bucket> {
-        if ordinal >= self.ordinals || index >= self.count {
-            return None;
-        }
-        self.cells.get(ordinal as usize * self.count as usize + index as usize)
-    }
+pub fn summary_held(block: &SummaryBlock) -> usize {
+    let cells: usize = block.buckets.iter().map(|bucket| bucket.columns.iter().map(|column| column.capacity()).sum::<usize>()).sum();
+    cells * std::mem::size_of::<recording_format::Summary>() + block.buckets.capacity() * std::mem::size_of::<recording_format::Bucket>() + std::mem::size_of::<SummaryBlock>()
 }
 
 pub fn open(file: Arc<dyn crate::ReadAt + Send + Sync>) -> Result<Arc<dyn Source>, crate::Refused> {
     Ok(Arc::new(crate::file::File::open(file)?))
 }
+
+pub fn capture_of(capture: recording_format::Capture) -> CaptureMode {
+    match capture {
+        recording_format::Capture::Full => CaptureMode::Full,
+        recording_format::Capture::Map => CaptureMode::Map,
+    }
+}
+
 pub fn kind_of(kind: replay_data::rows::Kind) -> Kind {
     use replay_data::rows::Kind as Row;
     match kind {

@@ -5,11 +5,13 @@ use std::sync::Arc;
 
 use recording_format::cell::OPTIONAL_NONE;
 use recording_format::ids::year_of;
-use recording_format::{ColumnKind, FormDecl, FormKind, RecordingFile, RunDir, Shape, TableDir};
-use replay_data::scope::CaptureMode;
+use recording_format::{Birth, ColumnKind, FACT_TABLE, FormDecl, FormKind, RecordingFile, RunDir, Shape, TableDir};
 
+use crate::facts::{FactPack, Pack};
 use crate::plane::{ABSENT, Changes, MISSING, NONE, Plane, UNRECORDED};
-use crate::source::{Amendment, Chunks, Epoch, EpochEntry, Lexicon, LogRows, Parent, RunInfo, Segment, Source, SummaryRows, TableInfo, YearPage, kind_of};
+use crate::source::{
+    Amendment, Chunks, Epoch, EpochEntry, Lexicon, LogRows, Parent, RunInfo, Segment, Source, SummaryBlock, SummaryEntry, TableInfo, YearPage, capture_of, kind_of,
+};
 use crate::{Carry, Cell, ColumnId, Evidence, Facts, Field, Hour, Key, Kind, LogRow, Refused, Revision, RunId, Scalar, Standing, TableId};
 
 pub(crate) struct File {
@@ -43,6 +45,8 @@ fn evidence(held: recording_format::Evidence) -> Evidence {
         recording_format::Evidence::Counters => Evidence::Counters,
         recording_format::Evidence::Only => Evidence::Only,
         recording_format::Evidence::Process => Evidence::Process,
+        recording_format::Evidence::Unrecorded => Evidence::Unrecorded,
+        recording_format::Evidence::Unconfirmed => Evidence::Unconfirmed,
     }
 }
 
@@ -90,34 +94,58 @@ fn run_info(dir: &RunDir, lexicon: &recording_format::Lexicon, forms: &[FormDecl
                 Some(FormKind::Totals) => (0..kinds.len() as u16).filter(|column| column % 2 == 0).collect(),
                 _ => Vec::new(),
             };
+            let mut summaries = table.summaries.clone();
+            summaries.sort_by_key(|entry| (entry.level, entry.first));
             TableInfo {
                 table: table.spec.table,
                 title: title(table.spec.table, forms),
                 kinds,
-                owner: None,
+                fields: table.spec.columns.iter().map(|column| column.field).collect(),
+                owner: table.spec.owner,
                 log: table.spec.shape == Shape::Log,
                 truncatable: table.spec.truncatable,
+                capture: capture_of(table.spec.capture),
                 carry: declared.map_or(Carry::Local, |declared| declared.carry),
                 added,
                 refresh: table.spec.refresh,
                 standing: table.standings.runs().iter().map(|&(hour, held)| (hour, standing(held, lexicon))).collect(),
+                summaries,
                 years: table.columns.iter().map(|column| column.years.len() as u32).max().unwrap_or(0).max(last_year),
             }
         })
         .collect();
     tables.sort_by_key(|table| table.table);
     let parent = dir.start.join.map(|join| Parent { run: join.parent, hour: join.hour, evidence: evidence(join.evidence), carried: join.carried });
+    let candidates = dir.start.candidates.iter().map(|candidate| Parent { run: candidate.parent, hour: candidate.hour, evidence: evidence(candidate.evidence), carried: false }).collect();
     RunInfo {
         id: dir.run,
         first: dir.start.first,
         last: dir.through,
         live: !dir.finished,
-        mode: CaptureMode::Full,
         segments: vec![Segment { first: dir.start.first, last: dir.through, gap_after: None }],
         parent,
-        candidates: Vec::new(),
+        candidates,
         tables,
     }
+}
+
+fn facts(file: &RecordingFile) -> Result<Facts, Refused> {
+    let mut packs = Vec::with_capacity(file.facts().len());
+    for listed in file.facts() {
+        let pack = if listed.format == FACT_TABLE {
+            match file.fact_table(&listed.name).map_err(refused)? {
+                Some(table) => Pack::Table(table),
+                None => continue,
+            }
+        } else {
+            match file.fact(&listed.name).map_err(refused)? {
+                Some((_, bytes)) => Pack::Raw(bytes),
+                None => continue,
+            }
+        };
+        packs.push(FactPack { name: listed.name.clone(), format: listed.format, pack });
+    }
+    Ok(Facts { packs })
 }
 
 impl File {
@@ -134,7 +162,8 @@ impl File {
             runs.push(run_info(&dir, &lexicon, &forms));
             dirs.push(dir);
         }
-        Ok(File { file, revision, runs, dirs, facts: Facts::default() })
+        let facts = facts(&file)?;
+        Ok(File { file, revision, runs, dirs, facts })
     }
 
     fn dir(&self, run: RunId) -> io::Result<&RunDir> {
@@ -203,38 +232,57 @@ fn word(kind: Kind, value: i64) -> u64 {
     }
 }
 
-fn plane_push(plane: &mut Plane, kind: Kind, cell: recording_format::Cell<'_>) {
-    match cell {
-        recording_format::Cell::Value(recording_format::Value::Number(value)) => plane.push_value(word(kind, value)),
-        recording_format::Cell::Value(recording_format::Value::Bytes(bytes)) => plane.push_bytes(bytes),
-        recording_format::Cell::Missing(reason) => plane.push_state(MISSING, reason.0),
-        recording_format::Cell::Unrecorded => plane.push_state(UNRECORDED, 0),
-        recording_format::Cell::Absent => plane.push_state(ABSENT, 0),
-    }
+fn born(value: i64, run_first: Hour) -> u64 {
+    let hour = match Birth::from_number(value, run_first) {
+        Some(Birth::At(hour)) => hour,
+        Some(Birth::BeforeStretch) | None => run_first,
+    };
+    u64::from(hour as u32)
 }
 
-fn changes_push(changes: &mut Changes, kind: Kind, hour: Hour, ordinal: u32, cell: recording_format::Cell<'_>, alive: bool) {
-    match cell {
-        recording_format::Cell::Value(recording_format::Value::Number(_)) if alive => changes.push_value(hour, ordinal, u64::from(hour as u32)),
-        recording_format::Cell::Value(recording_format::Value::Number(value)) => changes.push_value(hour, ordinal, word(kind, value)),
-        recording_format::Cell::Value(recording_format::Value::Bytes(bytes)) => changes.push_bytes(hour, ordinal, bytes),
-        recording_format::Cell::Missing(reason) => changes.push_state(hour, ordinal, MISSING, reason.0),
-        recording_format::Cell::Unrecorded => changes.push_state(hour, ordinal, UNRECORDED, 0),
-        recording_format::Cell::Absent => changes.push_state(hour, ordinal, ABSENT, 0),
-    }
+struct Convert {
+    kind: Kind,
+    alive: bool,
+    run_first: Hour,
 }
 
-fn convert(decoded: &recording_format::Epoch, kind: Kind, alive: bool) -> Epoch {
-    let mut snapshot = Plane::new(kind);
-    for ordinal in 0..decoded.keys() {
-        plane_push(&mut snapshot, kind, decoded.snapshot_cell(ordinal as u32));
+impl Convert {
+    fn value(&self, value: i64) -> u64 {
+        if self.alive { born(value, self.run_first) } else { word(self.kind, value) }
     }
-    let mut changes = Changes::new(kind);
-    for at in 0..decoded.changes.len() {
-        let (hour, ordinal, cell) = decoded.change(at);
-        changes_push(&mut changes, kind, hour, ordinal, cell, alive);
+
+    fn plane(&self, plane: &mut Plane, cell: recording_format::Cell<'_>) {
+        match cell {
+            recording_format::Cell::Value(recording_format::Value::Number(value)) => plane.push_value(self.value(value)),
+            recording_format::Cell::Value(recording_format::Value::Bytes(bytes)) => plane.push_bytes(bytes),
+            recording_format::Cell::Missing(reason) => plane.push_state(MISSING, reason.0),
+            recording_format::Cell::Unrecorded => plane.push_state(UNRECORDED, 0),
+            recording_format::Cell::Absent => plane.push_state(ABSENT, 0),
+        }
     }
-    Epoch { first: decoded.first, last: decoded.last, snapshot, changes }
+
+    fn change(&self, changes: &mut Changes, hour: Hour, ordinal: u32, cell: recording_format::Cell<'_>) {
+        match cell {
+            recording_format::Cell::Value(recording_format::Value::Number(value)) => changes.push_value(hour, ordinal, self.value(value)),
+            recording_format::Cell::Value(recording_format::Value::Bytes(bytes)) => changes.push_bytes(hour, ordinal, bytes),
+            recording_format::Cell::Missing(reason) => changes.push_state(hour, ordinal, MISSING, reason.0),
+            recording_format::Cell::Unrecorded => changes.push_state(hour, ordinal, UNRECORDED, 0),
+            recording_format::Cell::Absent => changes.push_state(hour, ordinal, ABSENT, 0),
+        }
+    }
+
+    fn epoch(&self, decoded: &recording_format::Epoch) -> Epoch {
+        let mut snapshot = Plane::new(self.kind);
+        for ordinal in 0..decoded.keys() {
+            self.plane(&mut snapshot, decoded.snapshot_cell(ordinal as u32));
+        }
+        let mut changes = Changes::new(self.kind);
+        for at in 0..decoded.changes.len() {
+            let (hour, ordinal, cell) = decoded.change(at);
+            self.change(&mut changes, hour, ordinal, cell);
+        }
+        Epoch { first: decoded.first, last: decoded.last, snapshot, changes }
+    }
 }
 
 impl Source for File {
@@ -258,17 +306,18 @@ impl Source for File {
             Some(Some(extent)) => self.file.year_page(extent)?.epochs,
             _ => Vec::new(),
         };
-        epochs.extend(held.recent.iter().copied().filter(|entry| year_of(dir.start.first, entry.first) == year));
+        epochs.extend(held.recent.iter().filter(|entry| year_of(dir.start.first, entry.first) == year).cloned());
         epochs.sort_by_key(|entry| entry.first);
         epochs.dedup_by_key(|entry| entry.first);
         Ok(YearPage { epochs })
     }
 
     fn epoch(&self, run: RunId, column: ColumnId, entry: &EpochEntry, chunks: Chunks) -> io::Result<Epoch> {
-        let _ = chunks;
-        let kind = self.info(run, column.table)?.kind(column.field).ok_or_else(|| io::Error::other(format!("{:?} has no column {:?}", column.table, column.field)))?;
-        let decoded = self.file.epoch(entry)?;
-        Ok(convert(&decoded, kind, column.field == Field::Alive))
+        let info = self.info(run, column.table)?;
+        let kind = info.kind(column.field).ok_or_else(|| io::Error::other(format!("{:?} has no column {:?}", column.table, column.field)))?;
+        let run_first = self.dir(run)?.start.first;
+        let decoded = self.file.epoch(entry, chunks.within(entry.chunks()))?;
+        Ok(Convert { kind, alive: column.field == Field::Alive, run_first }.epoch(&decoded))
     }
 
     fn keys(&self, run: RunId, table: TableId) -> io::Result<Vec<Key>> {
@@ -327,12 +376,8 @@ impl Source for File {
         Ok(low..high.max(low))
     }
 
-    fn levels(&self) -> &[u32] {
-        &[]
-    }
-
-    fn summary(&self, run: RunId, column: ColumnId, width: u32, first: Hour, count: u32) -> io::Result<SummaryRows> {
-        let _ = (run, column, width, first, count);
-        Err(io::Error::other("this recording holds no chart summaries"))
+    fn summary(&self, run: RunId, table: TableId, entry: &SummaryEntry) -> io::Result<SummaryBlock> {
+        let _ = (run, table);
+        Ok(self.file.summary(entry)?)
     }
 }
