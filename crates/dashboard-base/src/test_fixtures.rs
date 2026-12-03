@@ -124,6 +124,39 @@ fn write_replay_with_facts(
     replay: &replay::campaign::Replay,
     tables: engine_executable::executable_tables::Tables,
 ) {
+    let pack = facts_pack(options, identity, tables);
+    std::fs::write(path, replay.bytes()).unwrap();
+    replay::campaign::writer::revise(
+        path,
+        replay.recording(),
+        &replay::campaign::writer::Addition {
+            facts: Some(&pack),
+            ..Default::default()
+        },
+        true,
+        3,
+    )
+    .unwrap();
+}
+
+fn write_native_with_facts(
+    path: &std::path::Path,
+    options: &crate::products::ContentOptions,
+    identity: &replay_data::identity::Identity,
+    campaign: &[u8],
+    segments: &[Vec<Record>],
+    tables: engine_executable::executable_tables::Tables,
+) {
+    let pack = facts_pack(options, identity, tables);
+    replay::campaign::fixtures::record(path, recorder_derive::writers(), campaign, segments).unwrap();
+    replay::campaign::live::revise(path, None, Some(&pack), true).unwrap();
+}
+
+fn facts_pack(
+    options: &crate::products::ContentOptions,
+    identity: &replay_data::identity::Identity,
+    tables: engine_executable::executable_tables::Tables,
+) -> Vec<u8> {
     let gathered = content_reader_layers::gather(&content_reader_layers::GatherOptions {
         game_dir: options.options.game_dir.clone(),
         user_dir: options.options.user_dir.clone(),
@@ -143,18 +176,7 @@ fn write_replay_with_facts(
         content_reader_key_names::equipment_facts::gather,
     )
     .unwrap();
-    std::fs::write(path, replay.bytes()).unwrap();
-    replay::campaign::writer::revise(
-        path,
-        replay.recording(),
-        &replay::campaign::writer::Addition {
-            facts: Some(&pack),
-            ..Default::default()
-        },
-        true,
-        3,
-    )
-    .unwrap();
+    pack
 }
 
 pub fn game_folder(
@@ -412,6 +434,16 @@ pub fn bakeable_recording(path: &std::path::Path, campaign: &[u8], hours: i32) {
     bakeable_sessions(path, campaign, &[(0..hours, 0)], "", &|_, _| {});
 }
 
+pub fn bakeable_native_recording(path: &std::path::Path, campaign: &[u8], hours: i32) {
+    bakeable_sessions_as(path, campaign, &[(0..hours, 0)], "", &|_, _| {}, Written::Native);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Written {
+    Old,
+    Native,
+}
+
 pub fn bakeable_forked_recording(path: &std::path::Path, campaign: &[u8], hours: i32, reload: i32, lift: i64) {
     bakeable_sessions(path, campaign, &[(0..hours, 0), (reload..hours, lift)], "", &|_, _| {});
 }
@@ -481,6 +513,10 @@ pub fn bakeable_army_recording(path: &std::path::Path, campaign: &[u8], hours: i
 }
 
 fn bakeable_sessions(path: &std::path::Path, campaign: &[u8], sessions: &[(std::ops::Range<i32>, i64)], names: &str, extra: &dyn Fn(i32, &mut DecodedFrame)) {
+    bakeable_sessions_as(path, campaign, sessions, names, extra, Written::Old);
+}
+
+fn bakeable_sessions_as(path: &std::path::Path, campaign: &[u8], sessions: &[(std::ops::Range<i32>, i64)], names: &str, extra: &dyn Fn(i32, &mut DecodedFrame), written: Written) {
     use replay_data::rows::{
         AirBaseRegistrationRow, AirWingGameScoreStatsRow, CampaignRow, CountryFactoriesRow,
         CountryGameScoreInputRow, DivisionLandInputsRow, DivisionManpowerContributor, DivisionRow,
@@ -684,7 +720,10 @@ fn bakeable_sessions(path: &std::path::Path, campaign: &[u8], sessions: &[(std::
             input
         })
         .collect();
-    write_segments_with_facts(path, &options, &identity, campaign, &segments, recorded_tables());
+    match written {
+        Written::Old => write_segments_with_facts(path, &options, &identity, campaign, &segments, recorded_tables()),
+        Written::Native => write_native_with_facts(path, &options, &identity, campaign, &segments, recorded_tables()),
+    }
 }
 
 pub fn with_facts(
