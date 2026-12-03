@@ -106,6 +106,7 @@ fn run_chrome(chrome: &mut Chrome, app: &App, detail: Option<&FailureDetail>, ev
         app,
         map: map.as_ref(),
         map_refused: None,
+        map_loading: false,
         grid_height: 0.0,
         semantics: &[],
         spots: &[],

@@ -45,9 +45,10 @@ pub struct Kind {
     pub window: &'static dyn games::Window,
 }
 
-pub const DESIGNER: &str = "game:equipment-designer";
-pub const ORGANISATION: &str = "game:industrial-organisation";
+pub const DESIGNER: &str = native_production::designs_view::DETAIL;
+pub const ORGANISATION: &str = native_production::organisations_view::DETAIL;
 pub const AGENCY: &str = "game:intelligence-agency";
+pub const ENDPOINTS: [&str; 3] = [DESIGNER, ORGANISATION, AGENCY];
 
 pub const KINDS: &[Kind] = &[
     Kind { spec: spec_of(DESIGNER, (960.0, 720.0)), title: "Equipment designer", read: through_reader, window: &games::equipment_designer::DESIGNER },
@@ -1315,6 +1316,10 @@ mod tests {
             assert!(matches!(&read, Err(GameWindowError::Refused(why)) if why == NO_FRAMES), "{endpoint} without the reader is refused by name");
         }
         assert!(Held::new("design:7".to_owned(), 10).frames().is_none(), "a window holds the reader's frames only once the shell hands them over");
+        assert_eq!(native_production::designs_view::SUBJECT, games::equipment_designer::SUBJECT, "a design row names the designer's subject");
+        assert_eq!(native_production::organisations_view::SUBJECT, games::industrial_organisation::SUBJECT, "an organisation row names the organisation window's subject");
+        assert!(crate::details::withheld(true).is_empty(), "a new-format recording offers every row's window");
+        assert_eq!(crate::details::withheld(false), ENDPOINTS, "an older-format recording offers no game window from a row");
     }
 
     #[test]
