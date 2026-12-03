@@ -545,6 +545,7 @@ pub struct Held {
 }
 
 impl Held {
+    #[cfg(test)]
     fn new(kind: BattleKind, subject: String) -> Self {
         Self::new_window(kind, false, subject)
     }

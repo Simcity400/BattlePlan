@@ -1057,7 +1057,18 @@ pub fn text_tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, text: &str, an
 }
 
 pub fn on_hover_tooltip(response: Response, kit: &Kit, text: &str, compact: bool) -> Response {
-    if response.hovered() && !text.is_empty() {
+    let armed = response.id.with("hover tip armed");
+    if !response.hovered() {
+        response.ctx.data_mut(|data| data.remove::<bool>(armed));
+        return response;
+    }
+    let moved = response.ctx.input(|input| input.pointer.delta() != Vec2::ZERO);
+    let ready = response.ctx.data_mut(|data| {
+        let held = data.get_temp_mut_or(armed, moved);
+        *held |= moved;
+        *held
+    });
+    if ready && !text.is_empty() {
         text_tooltip(&response.ctx, kit, response.id.with("hover tip"), text, response.rect, compact);
     }
     response
