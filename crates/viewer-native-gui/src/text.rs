@@ -86,7 +86,11 @@ impl Font {
     }
 
     fn glyph_of(&self, ch: char) -> Option<(&fonts::Glyph, Option<Page>)> {
-        let glyph = self.glyphs.glyphs.get(&(ch as u32))?;
+        let glyph = match self.glyphs.glyphs.get(&(ch as u32)) {
+            Some(glyph) => glyph,
+            None if matches!(ch, '\u{2014}' | '\u{2013}') => self.glyphs.glyphs.get(&('-' as u32))?,
+            None => return None,
+        };
         Some((
             glyph,
             self.pages.get(glyph.page as usize).copied().flatten(),
@@ -1522,6 +1526,12 @@ path=\"{art}\"
             vec![a_uv, a_uv, q_uv, q_uv, q_uv]
         );
         assert_eq!(measure(&fallback_font, "AZB"), 18.0);
+        let mut dash_font = font.clone();
+        dash_font.glyphs.glyphs.insert('-' as u32, Glyph { x: 52, y: 0, width: 5, height: 2, xoffset: 0, yoffset: 6, xadvance: 6, page: 0, kernings: BTreeMap::new() });
+        let hyphen_uv = GlyphMetrics::glyph(&dash_font, '-').unwrap().uv;
+        assert_eq!(measure(&dash_font, "A\u{2014}B"), measure(&dash_font, "A-B"), "a font without an em dash draws its own hyphen in its place");
+        assert_eq!(layout(&dash_font, "\u{2014}", [0.0, 0.0], Align::Left, None).iter().map(|g| g.uv).collect::<Vec<_>>(), vec![hyphen_uv]);
+        assert_eq!(layout(&dash_font, "\u{2014}", [0.0, 0.0], Align::Left, Some(40.0)).iter().map(|g| g.uv).collect::<Vec<_>>(), vec![hyphen_uv]);
         let unbounded_missing = layout(&fallback_font, "AZB", [0.0, 0.0], Align::Left, None);
         assert_eq!(
             unbounded_missing.iter().map(|g| g.uv).collect::<Vec<_>>(),

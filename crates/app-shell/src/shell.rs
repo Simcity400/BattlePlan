@@ -1031,6 +1031,7 @@ impl Shell {
     fn frame(&mut self, input: FrameInput, target: Option<&wgpu::Texture>) -> FrameOutput {
         let cpu = cpu_now();
         let _in = InFrame::enter();
+        let _unheld = self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role)).map(|reader| reader.unheld.enter());
         self.counts.frames += 1;
         let dt = self.resting + input.dt;
         self.time += input.dt;
@@ -1205,6 +1206,7 @@ impl Shell {
             announcement: self.announcement.as_deref(),
             map_access: self.map.access().map(|(tree, ppp)| crate::access::MapTree { tree, scale: ppp / self.pixels_per_point }),
             details: &windows,
+            recording: self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role)).map(|reader| &**reader),
             aircraft: Some(aircraft_view),
             prepared: self.progress.as_ref().and_then(|(rec, branch, progress)| {
                 let (shown_rec, shown_branch) = self.app.campaigns().shown()?;
@@ -2239,6 +2241,10 @@ impl Shell {
             }
             held.failed = out.failed;
             held.note = out.note;
+            crate::missing::log_changed("battle window", &held.notes, &out.notes);
+            if let Some(why) = &out.missing {
+                crate::missing::met("Battle window", why, Some(request.hour));
+            }
             held.notes = out.notes;
             held.hover = out.hover;
             if out.close {
@@ -4553,18 +4559,18 @@ impl Shell {
         use crate::details::game::{self, Inputs, Reply};
         use viewer::game_windows::GameWindowError;
         let (id, epoch, hour, scale) = (job.id, job.epoch, job.asked.hour, job.view.scale);
-        let refuse = |games: &mut game::Games, why: &str| {
-            games.composed(Reply { id, epoch, hour, scale, result: Err(GameWindowError::refused(why)) });
+        let refuse = |games: &mut game::Games, why: GameWindowError| {
+            games.composed(Reply { id, epoch, hour, scale, result: Err(why) });
         };
         let Some(kind) = self.games.kind(job.endpoint) else { return };
         let Some(role) = self.app.campaigns().shown_role() else { return };
         let folders = self.app.folders();
         let (Some(game_dir), Some(user_dir)) = (folders.game.clone(), folders.user) else {
-            refuse(&mut self.games, game::NO_FOLDERS);
+            refuse(&mut self.games, GameWindowError::Setup(game::NO_FOLDERS.to_owned()));
             return;
         };
         let Some(reader) = self.readers.get(&role).map(Arc::clone) else {
-            refuse(&mut self.games, game::NO_READER);
+            refuse(&mut self.games, GameWindowError::Waiting(game::NO_READER.to_owned()));
             return;
         };
         let cache = self.folders.content_cache.clone();

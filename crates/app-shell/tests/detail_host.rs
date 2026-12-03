@@ -139,7 +139,7 @@ fn a_long_list_scrolls_inside_its_window_and_only_visible_rows_are_published() {
     let last = bench.host.access(&bench.details, 1.0);
     assert!(names(&last).contains(&"Country 39".to_owned()) && names(&last).contains(&"Unknown partner".to_owned()), "scrolled to the end: {:?}", names(&last));
     let unknown = last[0].nodes.iter().find(|node| node.name == "Unknown partner").unwrap();
-    assert_eq!(unknown.value.as_deref(), Some("Not recorded, The recording names no partner here."), "a missing figure is read as missing with its reason");
+    assert_eq!(unknown.value.as_deref(), Some(app_shell::missing::DASH), "a missing figure is read as a dash, with no reason");
 }
 
 #[test]

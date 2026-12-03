@@ -377,6 +377,7 @@ fn regions_map_nested_backgrounds_disabled_fallback_close_and_skip_passthrough()
                     title: "n/a".to_owned(),
                     body: None,
                     detail: None,
+                    missing: Vec::new(),
                 },
             )
         })
@@ -1561,9 +1562,11 @@ fn a_placeholder_takes_the_place_and_rectangle_of_the_art_it_stands_for() {
     let tips: Vec<_> = plan.extra_regions.iter().map(|region| (region.path.as_str(), region.rect, region.tooltip.clone())).collect();
     assert_eq!(tips[0], (badge.path.as_str(), drawn, Some(GameWindowTooltip {
         title: "Badge".to_owned(),
-        body: Some("the chosen badge: not recorded".to_owned()),
+        body: None,
         detail: None,
-    })), "its own region names item, asset and reason");
+        missing: Vec::new(),
+    })), "its own region names the item, and its reason goes to the notes");
+    assert!(plan.warnings.iter().any(|warning| warning == "Badge: the chosen badge: not recorded"), "{:?}", plan.warnings);
     assert_eq!(layout.regions.iter().filter(|region| region.path == badge.path).count(), 0, "the replaced art's own region and tooltip are gone");
     assert_eq!(
         plan.text.iter().map(|entry| (entry.label.as_str(), entry.value.clone(), entry.missing.clone())).collect::<Vec<_>>(),
@@ -1574,6 +1577,29 @@ fn a_placeholder_takes_the_place_and_rectangle_of_the_art_it_stands_for() {
         ]
     );
     assert!(plan.warnings.iter().any(|warning| warning.contains("absent")), "{:?}", plan.warnings);
+}
+
+#[test]
+fn a_window_withholds_each_typed_missing_reason_once_under_its_data_and_never_its_art() {
+    let tip = |title: &str, body: Option<&str>, missing: &[&str]| GameWindowTooltip { title: title.to_owned(), body: body.map(str::to_owned), detail: None, missing: missing.iter().map(|why| (*why).to_owned()).collect() };
+    let region = |path: &str, tooltip: GameWindowTooltip| GameWindowRegion { path: path.to_owned(), rect: [0.0; 4], clip: None, disabled: false, close: false, passthrough: false, view: None, tooltip: Some(tooltip), alpha_mask: None, scroll: None };
+    let regions = vec![
+        region("funds", tip("Funds", Some("12"), &["funds are unavailable at this hour"])),
+        region("trait", tip(DASH, None, &["the trait's visibility cannot be evaluated"])),
+        region("again", tip("Funds", None, &["funds are unavailable at this hour"])),
+        region("cost", tip("Cost", Some("40"), &[])),
+    ];
+    let text = |path: &str, label: &str, missing: Option<&str>| GameWindowText { path: path.to_owned(), label: label.to_owned(), value: None, missing: missing.map(str::to_owned) };
+    let entries = [text("size", "Size", Some("the size threshold is unread")), text("badge", "Badge", Some("the badge art: never drawn")), text("name", "Name", None)];
+    let art: BTreeSet<String> = ["badge".to_owned()].into();
+    assert_eq!(
+        withheld(&regions, &entries, &art, "Organisation"),
+        [
+            ("Funds".to_owned(), "funds are unavailable at this hour".to_owned()),
+            ("Organisation".to_owned(), "the trait's visibility cannot be evaluated".to_owned()),
+            ("Size".to_owned(), "the size threshold is unread".to_owned()),
+        ]
+    );
 }
 
 #[test]
@@ -1780,6 +1806,7 @@ fn a_panel_draws_a_native_effect_into_the_frame_as_its_bitmap_lays_over_the_grou
             warnings: Vec::new(),
             text: Vec::new(),
             placeholders: Vec::new(),
+            withheld: Vec::new(),
         });
         let mut panel = Panel::new(&device, &queue, wgpu::TextureFormat::Bgra8Unorm, composition).unwrap();
         let ground = [200, 60, 30, 255];

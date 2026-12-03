@@ -30,14 +30,11 @@ pub const PLAY_SECONDS: f64 = 12.0;
 pub const LAND_TITLE: &str = "Land battle";
 pub const NAVAL_TITLE: &str = "Naval battle";
 pub const SINKING_TITLE: &str = "Ship sunk";
-pub const LINKING: &str = "Finding the battle in the recording…";
 pub const NOT_A_BATTLE: &str = "That row names no battle the window can open.";
 pub const MAP_OTHER_WINDOW: &str = "The map is showing the battle in the window above. Raise this window to show it here.";
 pub const MAP_LENT: &str = "The map is showing a battle in its window.";
 pub const MAP_WAITS: &str = "The battle map waits for the campaign’s map to open.";
-pub const MAP_PLACE: &str = "The recording does not name the battle’s province, so the map cannot be placed.";
-pub const ARTWORK: &str = "Artwork from current installation";
-pub const NOT_RECORDED_HOUR: &str = "not recorded";
+pub const MAP_PLACE: &str = crate::missing::LOCATION_UNKNOWN;
 pub const BATTLE_TIME: &str = "Battle time";
 pub const PLAY: &str = "Play";
 pub const PAUSE: &str = "Pause";
@@ -399,7 +396,7 @@ impl Ending {
                 let until = span.first.max(span.last.min(live.unwrap_or(span.last - 1)));
                 let headline = match selection.end_hour {
                     Some(hour) => format!("The battle ended on {}.", widget_core::date::format_day(hour)),
-                    None => "The battle’s end hour is not recorded.".to_owned(),
+                    None => format!("The battle ended on {}.", crate::missing::DASH),
                 };
                 Some(Self { until, from: span.last, headline, detail: None })
             }
@@ -411,12 +408,9 @@ impl Ending {
                 if live >= selection.as_of_hour {
                     return None;
                 }
-                let headline = if selection.end_seen {
-                    format!("The battle ended on {}.", widget_core::date::format_day(live + 1))
-                } else {
-                    format!("The battle was last recorded on {}; the recording does not show when it ended.", widget_core::date::format_date_time(live))
-                };
-                Some(Self { until: span.first.max(live), from: span.last, headline, detail: Some("Result not recorded".to_owned()) })
+                let ended = if selection.end_seen { widget_core::date::format_day(live + 1) } else { crate::missing::DASH.to_owned() };
+                let headline = format!("The battle ended on {ended}.");
+                Some(Self { until: span.first.max(live), from: span.last, headline, detail: Some(crate::missing::RESULT_UNKNOWN.to_owned()) })
             }
         }
     }
@@ -678,11 +672,11 @@ impl Held {
 
     pub fn battle_note(&self) -> Option<String> {
         let selection = match &self.link {
-            Link::Wanted | Link::Asked => return Some(LINKING.into()),
+            Link::Wanted | Link::Asked => return Some(crate::missing::BUSY.into()),
             Link::Refused(why) => return Some(why.clone()),
             Link::Ready(selection) => selection,
         };
-        let Some(clock) = &self.clock else { return Some(game_model::battle_link::NO_PLAYABLE_HOURS.into()) };
+        let Some(clock) = &self.clock else { return Some(crate::missing::DATA_MISSING.into()) };
         if self.reached {
             let ending = self.ending.as_ref()?;
             return Some(ending.detail.as_ref().map_or_else(|| ending.headline.clone(), |detail| format!("{} {detail}", ending.headline)));
@@ -691,7 +685,11 @@ impl Held {
             Some(ending) if clock.hour() >= ending.from => clock.hour().min(ending.until),
             _ => clock.hour(),
         };
-        selection.battle_tab_refusal(hour).map(str::to_owned).or_else(|| self.note.clone())
+        match selection.battle_tab_refusal(hour) {
+            Some(_) if selection.selection_at(hour).is_err() => Some(crate::missing::HOUR_MISSING.to_owned()),
+            Some(_) => Some(crate::missing::DATA_MISSING.to_owned()),
+            None => self.note.clone(),
+        }
     }
 
     pub fn wants_view(&self) -> bool {
@@ -1222,7 +1220,7 @@ impl Look<'_> {
 
 fn hour_text(hour: i32, gaps: &[HourSpan]) -> String {
     let date = widget_core::date::format_date_time(hour);
-    if in_gap(gaps, hour) { format!("{date} · {NOT_RECORDED_HOUR}") } else { date }
+    if in_gap(gaps, hour) { format!("{date} · {}", crate::missing::RECORDING_GAP) } else { date }
 }
 
 fn lay(look: &Look<'_>, size: (f32, f32), ppp: f32, tokens: &Tokens, text: &dyn TextMeasure) -> (scene_marks::Build, Laid) {
@@ -1361,31 +1359,16 @@ fn lay(look: &Look<'_>, size: (f32, f32), ppp: f32, tokens: &Tokens, text: &dyn 
         hits.push((body, Hit::Body));
         nodes.push(crate::access::Node { key: key(Hit::Body), parent: None, role: egui::accesskit::Role::Group, actionable: false, name: BATTLE_WINDOW.to_owned(), value: note, bounds: body });
     }
-    if held.tab == Tab::Details || unlinked_sinking {
-        let line = if unlinked_sinking {
-            "Recorded sinking facts".to_owned()
-        } else {
-            format!("Recorded battle figures · {}", hour_text(local_hour, &held.gaps))
-        };
+    if unlinked_sinking {
+        let line = "Recorded sinking facts".to_owned();
         let shaped = text.shape(&line, &label_style, Some((w - (pad + pad)).max(0.0)));
         b.text(key(Hit::Notes), Point::new(pad, widget_core::ctx::baseline(notes_line.y0, notes_line.height(), &shaped)), &shaped, ink(ColourRole::TextTertiary));
         nodes.push(crate::access::Node { key: key(Hit::Notes), parent: None, role: egui::accesskit::Role::Label, actionable: false, name: line, value: None, bounds: notes_line });
         hits.push((notes_line, Hit::Notes));
-    } else if let (Some(hover), true) = (&held.hover, look.picture) {
+    } else if let (Some(hover), true, false) = (&held.hover, look.picture, held.tab == Tab::Details) {
         let tip = [hover.label.as_deref(), hover.detail.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" — ");
         let shaped = text.shape(&tip, &label_style, Some((w - (pad + pad)).max(0.0)));
         b.text(Key::of("battle hover"), Point::new(pad, widget_core::ctx::baseline(notes_line.y0, notes_line.height(), &shaped)), &shaped, ink(ColourRole::TextPrimary));
-    } else {
-        let count = held.notes.len();
-        let line = match count {
-            0 => ARTWORK.to_owned(),
-            1 => format!("{ARTWORK} · 1 note on what this window draws"),
-            n => format!("{ARTWORK} · {n} notes on what this window draws"),
-        };
-        let shaped = text.shape(&line, &label_style, Some((w - (pad + pad)).max(0.0)));
-        b.text(key(Hit::Notes), Point::new(pad, widget_core::ctx::baseline(notes_line.y0, notes_line.height(), &shaped)), &shaped, ink(ColourRole::TextTertiary));
-        nodes.push(crate::access::Node { key: key(Hit::Notes), parent: None, role: egui::accesskit::Role::Label, actionable: false, name: line, value: (count > 0).then(|| held.notes.join("\n")), bounds: notes_line });
-        hits.push((notes_line, Hit::Notes));
     }
 
     b.rect(Key::of("battle transport"), transport, &RectStyle::fill(ink(ColourRole::FillControl)).radius(pad));
@@ -1490,9 +1473,9 @@ mod tests {
         assert_eq!(held.gaps, vec![HourSpan { first: 111, last: 115 }, HourSpan { first: 131, last: 131 }]);
         held.clock.as_mut().unwrap().seek(113.0);
         assert!(in_gap(&held.gaps, 113));
-        assert_eq!(held.battle_note().as_deref(), Some(game_model::battle_link::BATTLE_NOT_RECORDED_AT_HOUR));
+        assert_eq!(held.battle_note().as_deref(), Some(crate::missing::HOUR_MISSING));
         assert!(!held.wants_view(), "no read is asked for an hour the battle was not recorded");
-        assert_eq!(hour_text(113, &held.gaps), format!("{} · {NOT_RECORDED_HOUR}", widget_core::date::format_date_time(113)));
+        assert_eq!(hour_text(113, &held.gaps), format!("{} · {}", widget_core::date::format_date_time(113), crate::missing::RECORDING_GAP));
         held.clock.as_mut().unwrap().seek(120.0);
         assert!(held.wants_view());
     }
