@@ -32,6 +32,7 @@ use crate::streams::{HistoryWriter, SeriesWriter};
 pub const SERIES: &str = "#series";
 pub const TABLE: &str = "#table";
 pub const CHILDREN: &str = "#children";
+pub const COUNTS: &str = "#counts";
 
 pub fn registration(name: &str) -> Option<Registration> {
     [
@@ -172,7 +173,7 @@ impl RecordedForms {
             }
             (FormKind::Totals | FormKind::Points, Some(table)) => Writer::Series(SeriesWriter::new(table)),
             (FormKind::Spans, Some(table)) => Writer::History(HistoryWriter::new(table)),
-            (FormKind::Log, Some(table)) => Writer::Log(LogWriter::new(table, index(1).unwrap_or(table), descriptor, decl)),
+            (FormKind::Log, Some(table)) => Writer::Log(LogWriter::new(table, index(1).unwrap_or(table), descriptor, decl).counted(index(2).filter(|_| logs::indexed(descriptor)))),
         }
     }
 
@@ -198,18 +199,23 @@ impl RecordedForms {
                     let mut held = vec![(cells, false), (attrs, false)];
                     if registration.streams().is_some() {
                         let series_form = decl_form(tables, format!("{name}{SERIES}"), FormKind::Totals, carry, seed);
-                        held.push((tables.declare(recording_format::forms::totals_spec(TableId::Form(series_form), &[Class::Hourly])), false));
+                        held.push((tables.declare(streams::series_spec(TableId::Form(series_form))), false));
                     }
                     held
                 }
-                FormKind::Totals | FormKind::Points => vec![(tables.declare(recording_format::forms::totals_spec(TableId::Form(form), &[Class::Hourly])), false)],
+                FormKind::Totals | FormKind::Points => vec![(tables.declare(streams::series_spec(TableId::Form(form))), false)],
                 FormKind::Spans => vec![(tables.declare(recording_format::forms::spans_spec(TableId::Form(form), &[(ColumnKind::Number, Class::Rare); 3])), false)],
                 FormKind::Log => {
                     let fields = logs::fields(descriptor, decl);
                     let index = tables.declare(TableSpec::log(TableId::Form(form), &logs::kinds(&fields)));
                     let children_form = decl_form(tables, format!("{name}{CHILDREN}"), FormKind::Log, carry, seed);
                     let children = tables.declare(TableSpec::log(TableId::Form(children_form), &logs::child_kinds(&fields)));
-                    vec![(index, true), (children, true)]
+                    let mut held = vec![(index, true), (children, true)];
+                    if logs::indexed(descriptor) {
+                        let counts_form = decl_form(tables, format!("{name}{COUNTS}"), FormKind::Totals, Carry::Local, Seed::Run);
+                        held.push((tables.declare(state_spec(TableId::Form(counts_form), &[(ColumnKind::Number, Class::Rare)])), false));
+                    }
+                    held
                 }
             }
         };
