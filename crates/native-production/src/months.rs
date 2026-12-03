@@ -378,7 +378,9 @@ impl Months {
         let mut lines = Vec::new();
         let mut last = HashMap::new();
         let mut last_ctx = HashMap::new();
-        for (row, key) in totals.rows() {
+        let mut rows = totals.rows();
+        rows.sort_unstable_by_key(|&(_, key)| key);
+        for (row, key) in rows {
             let id = (key >> 72) as u32;
             let purpose = OutputPurpose::from_raw(key as u8).unwrap_or_default();
             let spent = match (&all, countries.find(u128::from(id))) {
