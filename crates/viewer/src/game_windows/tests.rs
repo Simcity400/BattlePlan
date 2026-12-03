@@ -1908,3 +1908,100 @@ fn a_composed_window_keeps_its_regions_text_and_placeholders_on_the_art_it_draws
     assert!(matches!(&refused, GameWindowError::Refused(text) if text.contains("bytes of art")), "{refused:?}");
     assert_eq!(tight.census().windows, 0);
 }
+
+fn same_standing_and_keys(window: &str, table: TableId, hour: i32, view: &replay_frame::frame::TableView, old: &viewer_layer_core::playhead_host::mirror::Mirror) {
+    use replay_columnar::manifest::Status;
+    use replay_frame::frame::TableView;
+    match old.status() {
+        Some(Status::Complete) => {
+            let TableView::Complete(rows) = view else { panic!("{window}: {table:?} at hour {hour} reads {view:?}") };
+            assert_eq!(rows.len(), old.rows().count(), "{window}: {table:?} at hour {hour}: one row per live key");
+            assert!(old.rows().all(|slot| old.key(slot).is_some_and(|key| rows.contains_key(key))), "{window}: {table:?} at hour {hour}: the same keys, absent keys absent");
+        }
+        Some(Status::NotRecorded) => assert!(matches!(view, TableView::NotRecorded { .. }), "{window}: {table:?} at hour {hour} reads {view:?}"),
+        Some(Status::Unavailable { .. }) => assert_eq!(view, &TableView::Unavailable { reason: old.reason().unwrap_or_default().to_owned() }, "{window}: {table:?} at hour {hour}"),
+        other => panic!("{window}: {table:?} at hour {hour}: the campaign wrote no {other:?}"),
+    }
+}
+
+#[test]
+fn each_game_window_reads_its_tables_through_the_reader_as_today_s_frame_at_random_hours() {
+    use replay_frame::frame::TableView;
+    use viewer_layer_core::playhead_host::views::view;
+    use viewer_layer_core::test_support::dual::{Rng, campaign, plain, plain_campaign, state_tables};
+    use viewer_playback::reader_frames::Frames;
+    const HOURS: u32 = 120;
+    let windows: [(&str, &[TableId]); 5] = [
+        ("intelligence agency", intelligence_agency::REQUIRED_TABLES),
+        ("equipment designer", equipment_designer::REQUIRED_TABLES),
+        ("organisation traits", industrial_organisation::SubView::Traits.required_tables()),
+        ("organisation history", industrial_organisation::SubView::History.required_tables()),
+        ("organisation policy", industrial_organisation::SubView::Policy.required_tables()),
+    ];
+    let recorded = state_tables();
+    let mut compared = [0usize; 2];
+    for (seed, (window, wanted)) in windows.into_iter().enumerate() {
+        let seed = 300 + seed as u64 * 10;
+        let tables: Vec<TableId> = wanted.iter().copied().filter(|table| recorded.contains(table)).collect();
+        assert!(!tables.is_empty(), "{window} reads recorded tables");
+        let numbers: Vec<TableId> = tables.iter().copied().filter(|&table| plain(table)).collect();
+        let campaigns = [(false, tables.clone()), (true, numbers)];
+        for (exact, tables) in campaigns.into_iter().filter(|(_, tables)| !tables.is_empty()) {
+            let written = if exact { plain_campaign(seed + 1, &tables, HOURS) } else { campaign(seed, &tables, HOURS) };
+            let frames = Frames::new(&written.reader, Default::default());
+            let mut rng = Rng::new(seed + 2);
+            for _ in 0..30 {
+                let hour = rng.below(u64::from(HOURS)) as i32;
+                let asked = frames.asks();
+                let frame = read_through(&frames, 0, hour, &tables).expect("an hour on the line is read");
+                assert_eq!(frames.asks(), asked + 1, "{window} at hour {hour}: one lookup, no hour replayed");
+                assert_eq!(frame.hour, hour);
+                for &table in &tables {
+                    let kinds = &written.kinds[table.index()];
+                    let columns: Vec<usize> = (0..kinds.len()).collect();
+                    let old = written.old_mirror(table, &columns, true, hour);
+                    let view = &*frame.tables[table.index()];
+                    same_standing_and_keys(window, table, hour, view, &old);
+                    if exact && let TableView::Complete(_) = view {
+                        let (today, _) = view::make(table, &old, (kinds.as_slice(), u64::MAX), false, &mut Vec::new());
+                        assert_eq!(view, &today, "{window}: {table:?} at hour {hour}: every cell as today's");
+                    }
+                    compared[usize::from(exact)] += 1;
+                }
+            }
+            match read_through(&frames, 0, HOURS as i32 + 4, &tables) {
+                Err(GameWindowError::Refused(why)) => assert!(why.contains("is not recorded on this branch"), "{why}"),
+                other => panic!("{window}: an hour off the line is refused as today's gap, got {other:?}"),
+            }
+        }
+    }
+    assert!(compared[0] > 200 && compared[1] > 20, "real tables compared: {compared:?}");
+}
+
+#[test]
+fn a_game_window_opened_at_an_hour_never_visited_asks_the_reader_once_and_then_reads_its_kept_frame() {
+    use viewer_layer_core::test_support::dual::campaign;
+    use viewer_playback::reader_frames::Frames;
+    let tables = intelligence_agency::REQUIRED_TABLES.iter().copied().filter(|table| viewer_layer_core::test_support::dual::state_tables().contains(table)).collect::<Vec<_>>();
+    let written = campaign(331, &tables, 120);
+    let frames = Frames::new(&written.reader, Default::default());
+    let service = Service::default();
+    let request = GameWindowRequest {
+        source_id: "a campaign".into(),
+        revision: "one".into(),
+        branch_id: "0".into(),
+        hour: 97,
+        kind: "intelligence agency".into(),
+        target: serde_json::Value::Null,
+        scale: 1.0,
+        sub_view: None,
+        scroll: BTreeMap::new(),
+    };
+    let admitted = service.capture_generation(&request.source_id);
+    let first = service.frame_through(&frames, &request, admitted, 0, &tables).expect("hour 97 is read");
+    assert_eq!(frames.asks(), 1, "the first picture costs one lookup and replays no hour");
+    let again = service.frame_through(&frames, &request, admitted, 0, &tables).expect("hour 97 again");
+    assert!(Arc::ptr_eq(&first, &again), "the window's kept frame is used again");
+    assert_eq!(frames.asks(), 1);
+    assert_eq!(first.hour, 97);
+}
