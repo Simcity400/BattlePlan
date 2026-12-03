@@ -326,6 +326,7 @@ pub fn open_watched(path: &Path, cache: &Path, joins: &app_state::session::Joins
         notices.push(Notice::Damaged { parts: u32::try_from(damaged.parts).unwrap_or(u32::MAX), detail: damaged.reasons.join(" ") });
     }
     notices.extend(metadata.build_warnings.iter().map(|warning| Notice::UnrecognisedBuild { version: warning.clone() }));
+    notices.extend(viewer::embed::omitted(&replay.0).map(|omits| Notice::MapOnly { omits: omits.to_owned() }));
     let identity = dataset::recording_identity(path).map_err(|error| format!("Couldn’t read the recording: {error}"))?;
     let cache = timeline::Cache::new(cache, u64::MAX).map_err(|error| format!("Couldn’t prepare the data folder: {error}"))?;
     let player_slot = metadata.player_country_id.as_deref().and_then(|id| id.parse::<u32>().ok());

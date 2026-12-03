@@ -12,7 +12,7 @@ use dataset::art::EquipmentIcon;
 use scene_marks::ArtId;
 use widget_core::ArtAtlas;
 
-pub const NO_GAME_FOLDER: &str = "Choose the game folder in Settings to draw flags; until then each flag is a named placeholder.";
+pub const NO_GAME_FOLDER: &str = "Choose the game folder in Settings to draw flags.";
 pub const FLAG_EDGE: u32 = 64;
 pub const ICON_EDGE: u32 = dashboard_base::products::artwork::ICON_EDGE;
 
