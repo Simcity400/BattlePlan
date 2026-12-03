@@ -1,6 +1,6 @@
 use crate::flags::{BackgroundPriority, FlagImage};
 use recorder::controller::{self, Waiting, WaitingCampaign, WaitingName, WaitingNames};
-use replay::campaign::Replay;
+use replay::campaign::recorded::Recorded;
 use replay_settings::recorder_settings::{self, RecorderSettings};
 use replay_files::recording_files;
 use std::{
@@ -619,7 +619,7 @@ impl Library {
             let (span, level) = match cache.spans.get(&path) {
                 Some((bytes, time, span, level)) if (*bytes, *time) == version => (*span, *level),
                 _ => {
-                    let span = Replay::read_hour_span(&path).ok().flatten();
+                    let span = Recorded::open_path(&path).ok().and_then(|recorded| recorded.hour_span());
                     let level = replay_files::recompress::level_of(&path).ok().flatten();
                     cache
                         .spans
