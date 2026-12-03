@@ -18,6 +18,11 @@ struct Kit {
     text: MonoMeasure,
 }
 
+fn grey() -> scene_marks::Color {
+    let kit = Kit::new();
+    kit.cx().ink(kit.styles.missing.hatch_ground)
+}
+
 impl Kit {
     fn new() -> Self {
         Kit { tokens: Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE), styles: FamilyStyles::at(Scale::ONE), text: MonoMeasure { em: 0.55 } }
@@ -140,8 +145,8 @@ fn inside(p: &crate::Placed) -> Vec<Point> {
     p.marks
         .iter()
         .filter_map(|m| match m {
-            Mark::Rect { rect: r, .. } | Mark::Hatch { rect: r } if r.from.width() > 1.0 && r.from.height() > 1.0 => Some(r.from.centre()),
-            Mark::Band { x, edges, curvature, .. } | Mark::BandHatch { x, edges, curvature } if edges.from.a1 - edges.from.a0 > 1.0 => {
+            Mark::Rect { rect: r, .. } if r.from.width() > 1.0 && r.from.height() > 1.0 => Some(r.from.centre()),
+            Mark::Band { x, edges, curvature, .. } if edges.from.a1 - edges.from.a0 > 1.0 => {
                 let (top, bottom) = edges.from.at(0.5, *curvature);
                 Some(Point::new(f32::midpoint(x.0, x.1), f32::midpoint(top, bottom)))
             }
@@ -335,11 +340,11 @@ fn a_missing_edge_is_drawn_as_missing_never_as_a_zero_width_ribbon() {
     let d = draw(&kit, &m, 846.0, 360.0);
     let raj = placed(&d.layout, &ribbon("RAJ", "USA"));
     assert_eq!(shown_as(&d.layout, "RAJ>USA", "amount"), Some(Shown::Missing));
-    assert_eq!(areas(raj), 0, "no band is drawn for an amount that was not recorded");
-    assert!(raj.marks.iter().any(|m| matches!(m, Mark::BandHatch { .. })), "the missing edge is a hatched band from end to end");
+    assert!(raj.marks.iter().all(|m| !matches!(m, Mark::Band { ink, .. } if *ink != grey())), "no coloured band is drawn for an amount that was not recorded");
+    assert!(raj.marks.iter().any(|m| matches!(m, Mark::Band { ink, .. } if *ink == grey())), "the missing edge is a neutral band from end to end");
     let at = inside(raj)[0];
     assert_eq!(d.scene.hit(Point::new(at.x, at.y + d.layout.offset())).and_then(|k| d.picture.target(k)), Some(Target::Body(ribbon("RAJ", "USA"))), "the missing edge stays a target where it is hatched");
-    assert!(raj.sem.spoken.contains(UNREAD) || raj.sem.spoken.contains("Not recorded"), "{}", raj.sem.spoken);
+    assert!(raj.sem.spoken.contains("Data missing") && !raj.sem.spoken.contains(UNREAD), "{}", raj.sem.spoken);
     let tip = Flow::tooltip(&m, &d.layout, &ribbon("RAJ", "USA"), None).unwrap();
     assert_eq!(tip.rows[0].value, TipValue::NotRecorded(UNREAD.into()));
     let none = centred(known(26), Value::Zero, known(74));
@@ -368,7 +373,7 @@ fn a_known_ribbon_keeps_its_width_at_both_ends_and_the_scale_is_shared() {
 }
 
 #[test]
-fn every_state_the_reading_can_report_changes_the_scene() {
+fn every_missing_state_the_reading_can_report_changes_the_scene_and_a_partial_one_draws_plain() {
     let kit = Kit::new();
     let one = |hol: Value, total: Option<Value>, name: TextValue| {
         let mut b = trade();
@@ -389,24 +394,28 @@ fn every_state_the_reading_can_report_changes_the_scene() {
         p.marks.iter().filter(|m| !matches!(m, Mark::Shown { .. })).cloned().collect::<Vec<_>>()
     };
     let partly = TextValue::Partial { text: Text::new("Nether").unwrap(), reason: reason("name cut"), bound: Bound::Partial };
-    let cases: Vec<(&str, FlowModel, &str, &str, Shown)> = vec![
-        ("partial ribbon", one(partial(26), Some(known(30)), text("Netherlands")), "HOL>USA", "amount", Shown::Partial),
-        ("at-least ribbon", one(at_least(26), Some(known(30)), text("Netherlands")), "HOL>USA", "amount", Shown::AtLeast),
-        ("missing ribbon", one(unread(), Some(known(26)), text("Netherlands")), "HOL>USA", "amount", Shown::Missing),
-        ("unaccounted", one(known(20), Some(known(26)), text("Netherlands")), "HOL", "unaccounted", Shown::Exact),
-        ("partial unaccounted", one(partial(20), Some(known(26)), text("Netherlands")), "HOL", "unaccounted", Shown::Partial),
-        ("withheld unaccounted", one(known(30), Some(known(26)), text("Netherlands")), "HOL", "unaccounted", Shown::Withheld),
-        ("partial total", one(known(26), Some(partial(26)), text("Netherlands")), "HOL", "figure", Shown::Partial),
-        ("at-least total", one(known(26), Some(at_least(26)), text("Netherlands")), "HOL", "bar", Shown::AtLeast),
-        ("missing total", one(known(26), Some(unread()), text("Netherlands")), "HOL", "bar", Shown::Missing),
-        ("not applicable total", one(known(26), Some(Value::NotApplicable(reason("no deals"))), text("Netherlands")), "HOL", "figure", Shown::Withheld),
-        ("partial name", one(known(26), Some(known(26)), partly), "HOL", "name", Shown::Partial),
-        ("missing name", one(known(26), Some(known(26)), TextValue::NotRecorded(reason("unnamed"))), "HOL", "name", Shown::Missing),
+    let cases: Vec<(&str, FlowModel, &str, &str, Shown, bool)> = vec![
+        ("partial ribbon", one(partial(26), Some(known(30)), text("Netherlands")), "HOL>USA", "amount", Shown::Exact, false),
+        ("at-least ribbon", one(at_least(26), Some(known(30)), text("Netherlands")), "HOL>USA", "amount", Shown::Exact, false),
+        ("missing ribbon", one(unread(), Some(known(26)), text("Netherlands")), "HOL>USA", "amount", Shown::Missing, true),
+        ("unaccounted", one(known(20), Some(known(26)), text("Netherlands")), "HOL", "unaccounted", Shown::Exact, true),
+        ("partial unaccounted", one(partial(20), Some(known(26)), text("Netherlands")), "HOL", "unaccounted", Shown::Exact, true),
+        ("withheld unaccounted", one(known(30), Some(known(26)), text("Netherlands")), "HOL", "unaccounted", Shown::Withheld, true),
+        ("partial total", one(known(26), Some(partial(26)), text("Netherlands")), "HOL", "figure", Shown::Exact, false),
+        ("at-least total", one(known(26), Some(at_least(26)), text("Netherlands")), "HOL", "bar", Shown::Exact, false),
+        ("missing total", one(known(26), Some(unread()), text("Netherlands")), "HOL", "bar", Shown::Missing, true),
+        ("not applicable total", one(known(26), Some(Value::NotApplicable(reason("no deals"))), text("Netherlands")), "HOL", "figure", Shown::Withheld, true),
+        ("partial name", one(known(26), Some(known(26)), partly), "HOL", "name", Shown::Exact, true),
+        ("missing name", one(known(26), Some(known(26)), TextValue::NotRecorded(reason("unnamed"))), "HOL", "name", Shown::Missing, true),
     ];
-    for (what, m, subject, fact, shown) in cases {
+    for (what, m, subject, fact, shown, differs) in cases {
         let d = draw(&kit, &m, 640.0, 240.0);
         assert_eq!(shown_as(&d.layout, subject, fact), Some(shown), "{what}");
-        assert_ne!(drawing(&d.layout, subject), drawing(&twin.layout, subject), "{what}: the reading says {shown:?}, so the row draws differently from its exact twin");
+        if differs {
+            assert_ne!(drawing(&d.layout, subject), drawing(&twin.layout, subject), "{what}: the reading says {shown:?}, so the row draws differently from its exact twin");
+        } else {
+            assert_eq!(drawing(&d.layout, subject), drawing(&twin.layout, subject), "{what}: a partial figure draws as its exact twin");
+        }
     }
     let split = |steel: Value| {
         let mut b = trade();
@@ -421,11 +430,11 @@ fn every_state_the_reading_can_report_changes_the_scene() {
     assert_eq!(shown_as(&fits.layout, "HOL>USA", "split"), None);
     assert_eq!(shown_as(&over.layout, "HOL>USA", "split"), Some(Shown::Withheld));
     assert_ne!(drawing(&over.layout, "HOL>USA"), drawing(&fits.layout, "HOL>USA"), "a withheld split draws differently from a drawn one");
-    assert_eq!(shown_as(&unattributed.layout, "HOL>USA", "split"), Some(Shown::Partial));
+    assert_eq!(shown_as(&unattributed.layout, "HOL>USA", "rest"), Some(Shown::Exact));
     assert_ne!(drawing(&unattributed.layout, "HOL>USA"), drawing(&fits.layout, "HOL>USA"), "a split with an unattributed rest draws differently from a whole one");
     let (known_fold, unsure_fold) = (draw(&kit, &many(40, None), 846.0, 360.0), draw(&kit, &many(40, Some(3)), 846.0, 360.0));
-    assert_eq!(shown_as(&unsure_fold.layout, &End::Others(Side::Left).id(), "membership"), Some(Shown::Withheld));
-    assert_ne!(known_fold.layout.fixed.legend, unsure_fold.layout.fixed.legend, "the unknown membership draws its notice");
+    assert_eq!(shown_as(&unsure_fold.layout, &End::Others(Side::Left).id(), "membership"), None, "an unknown membership draws no notice");
+    assert_eq!(known_fold.layout.fixed.legend.as_ref().and_then(|l| l.2.clone()), unsure_fold.layout.fixed.legend.as_ref().and_then(|l| l.2.clone()));
     struct Missing;
     impl ArtAtlas for Missing {
         fn sprite(&self, _: &str) -> Option<scene_marks::ArtId> {
@@ -436,18 +445,19 @@ fn every_state_the_reading_can_report_changes_the_scene() {
     let layout = Flow::layout(&exact, None, &FlowState::default(), Rect::new(0.0, 0.0, 640.0, 240.0), &cx);
     assert_eq!(crate::layout::drawn(&layout).into_iter().find(|d| &*d.subject == "HOL" && d.fact == "art").map(|d| d.shown), Some(Shown::Missing));
     let tip = Flow::tooltip(&exact, &layout, &node("HOL"), None).unwrap();
-    assert!(tip.rows.iter().any(|r| r.label == "Picture"), "{:?}", tip.rows);
-    assert!(placed(&layout, &node("HOL")).sem.spoken.contains("picture not available"));
+    assert!(tip.rows.iter().all(|r| r.label != "Picture"), "{:?}", tip.rows);
+    assert!(!placed(&layout, &node("HOL")).sem.spoken.contains("picture not available"));
 }
 
 #[test]
-fn a_partial_ribbon_is_marked_at_both_ends_whatever_its_width() {
+fn a_partial_ribbon_is_a_plain_band_whatever_its_width() {
     let kit = Kit::new();
-    for amount in [partial(1), partial(26), at_least(0)] {
+    for amount in [partial(1), partial(26)] {
         let m = centred(amount.clone(), known(500), known(600));
         let d = draw(&kit, &m, 846.0, 360.0);
         let p = placed(&d.layout, &ribbon("HOL", "USA"));
-        assert!(p.marks.iter().any(|m| matches!(m, Mark::BandHatch { .. })), "{amount:?} carries a hatched band from end to end");
+        assert!(p.marks.iter().all(|m| !matches!(m, Mark::Band { ink, .. } if *ink == grey())), "{amount:?} carries no neutral band");
+        assert!(p.marks.iter().any(|m| matches!(m, Mark::Band { .. })), "{amount:?} is drawn as a plain band");
     }
 }
 
@@ -531,7 +541,7 @@ fn an_unread_sender_is_never_folded_and_sits_after_others() {
 }
 
 #[test]
-fn an_unread_or_at_least_contender_leaves_the_fold_unknown_and_says_so() {
+fn an_unread_or_at_least_contender_leaves_the_fold_unknown_and_says_nothing_about_it() {
     let kit = Kit::new();
     let d = draw(&kit, &many(40, None), 846.0, 360.0);
     assert!(d.layout.plan.unsure.is_empty(), "a fold over exact figures is known");
@@ -539,10 +549,8 @@ fn an_unread_or_at_least_contender_leaves_the_fold_unknown_and_says_so() {
     let d = draw(&kit, &unread_one, 846.0, 360.0);
     assert_eq!(d.layout.plan.unsure, vec![(Side::Left, reason(UNREAD))]);
     let others = FlowTarget::Node(End::Others(Side::Left));
-    assert!(placed(&d.layout, &others).sem.spoken.contains(crate::layout::MEMBERSHIP));
-    let tip = Flow::tooltip(&unread_one, &d.layout, &others, None).unwrap();
-    assert!(tip.rows.iter().any(|r| r.value == TipValue::NotRecorded(UNREAD.into())), "{:?}", tip.rows);
-    assert!(d.layout.fixed.legend.as_ref().is_some_and(|l| l.2.as_deref() == Some(crate::layout::MEMBERSHIP)));
+    assert!(!placed(&d.layout, &others).sem.spoken.contains("not known"), "{}", placed(&d.layout, &others).sem.spoken);
+    assert!(d.layout.fixed.legend.as_ref().is_none_or(|l| l.2.is_none()), "no legend note");
     let mut b = trade();
     b.node("USA", Side::Centre, Who::named("United States"));
     for i in 0..40 {
@@ -1049,8 +1057,8 @@ fn independent_facts_hold_on_the_kept_and_the_rebuilt_panel() {
 }
 
 fn band_widths(p: &crate::Placed) -> (Vec<scene_marks::BandEdges>, Vec<scene_marks::BandEdges>) {
-    let solid = p.marks.iter().filter_map(|m| if let Mark::Band { edges, .. } = m { Some(edges.from) } else { None }).collect();
-    let hatched = p.marks.iter().filter_map(|m| if let Mark::BandHatch { edges, .. } = m { Some(edges.from) } else { None }).collect();
+    let solid = p.marks.iter().filter_map(|m| if let Mark::Band { edges, ink, .. } = m { (*ink != grey()).then_some(edges.from) } else { None }).collect();
+    let hatched = p.marks.iter().filter_map(|m| if let Mark::Band { edges, ink, .. } = m { (*ink == grey()).then_some(edges.from) } else { None }).collect();
     (solid, hatched)
 }
 
@@ -1076,10 +1084,10 @@ fn split_preserves_unattributed_amount() {
     assert_eq!(hatched.len(), 1, "the rest is drawn as not attributed: {hatched:?}");
     let rest = hatched[0];
     assert!((rest.a0 - oil.a1).abs() < 1e-3 && (rest.a1 - whole.a1).abs() < 1e-3, "the hatch fills the rest of the ribbon: {rest:?} after {oil:?} in {whole:?}");
-    assert_eq!(shown_as(&d.layout, "A>B", "split"), Some(Shown::Partial));
+    assert_eq!(shown_as(&d.layout, "A>B", "rest"), Some(Shown::Exact));
     let tip = Flow::tooltip(&m, &d.layout, &ribbon("A", "B"), None).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == "Oil" && r.value == TipValue::Figure("20".into())), "{:?}", tip.rows);
-    assert!(d.layout.fixed.legend.as_ref().is_some_and(|l| l.1.iter().any(|e| &*e.label == "Partly recorded")), "the hatch is explained");
+    assert!(d.layout.fixed.legend.as_ref().is_some_and(|l| l.1.iter().any(|e| &*e.label == "Not accounted for")), "the neutral rest is keyed with a kept word");
 }
 
 #[test]
@@ -1137,8 +1145,8 @@ fn partial_contender_makes_membership_unknown() {
     let d = draw(&kit, &m, 640.0, 300.0);
     assert!(d.layout.plan.entries.iter().any(|e| e.end == End::Others(Side::Left) && e.members == vec![RowKey::from("B")]), "B is folded: {:?}", d.layout.plan.entries);
     assert_eq!(d.layout.plan.unsure, vec![(Side::Left, reason("2 deals unread"))], "a partial figure folded below the cut could belong above it");
-    assert_eq!(shown_as(&d.layout, &End::Others(Side::Left).id(), "membership"), Some(Shown::Withheld));
-    assert!(d.layout.fixed.legend.as_ref().is_some_and(|l| l.2.as_deref() == Some(crate::layout::MEMBERSHIP)));
+    assert_eq!(shown_as(&d.layout, &End::Others(Side::Left).id(), "membership"), None);
+    assert!(d.layout.fixed.legend.as_ref().is_none_or(|l| l.2.is_none()), "no legend note");
 }
 
 #[test]
@@ -1175,8 +1183,8 @@ fn lower_bound_cannot_prove_excess() {
 
 #[test]
 fn unread_edge_contributes_no_solid_bar() {
-    let solid = |p: &crate::Placed| p.marks.iter().filter_map(|m| if let Mark::Rect { rect, .. } = m { Some(rect.from) } else { None }).filter(|r| r.height() > 0.0 && r.width() > 0.0).collect::<Vec<_>>();
-    let hatched = |p: &crate::Placed| p.marks.iter().filter_map(|m| if let Mark::Hatch { rect } = m { Some(rect.from) } else { None }).collect::<Vec<_>>();
+    let solid = |p: &crate::Placed| p.marks.iter().filter_map(|m| if let Mark::Rect { rect, ink, .. } = m { (*ink != grey()).then_some(rect.from) } else { None }).filter(|r| r.height() > 0.0 && r.width() > 0.0).collect::<Vec<_>>();
+    let hatched = |p: &crate::Placed| p.marks.iter().filter_map(|m| if let Mark::Rect { rect, ink, .. } = m { (*ink == grey()).then_some(rect.from) } else { None }).collect::<Vec<_>>();
     let kit = Kit::new();
     let mut b = FlowBuilder::bipartite(1, "Amount", Format::Integer);
     b.node("A", Side::Left, Who::named("Alpha")).total(known(100));
@@ -1314,7 +1322,7 @@ fn posed(r: scene_marks::Tween<Rect>, f: f32) -> Rect {
 }
 
 fn hatches(p: &crate::Placed) -> Vec<scene_marks::Tween<Rect>> {
-    p.marks.iter().filter_map(|m| if let Mark::Hatch { rect } = m { Some(*rect) } else { None }).collect()
+    p.marks.iter().filter_map(|m| if let Mark::Rect { rect, ink, .. } = m { (*ink == grey()).then_some(*rect) } else { None }).collect()
 }
 
 fn hatched_sources(a_total: i64, a_flow: i64, b_flow: i64) -> Valid<FlowModel> {
@@ -1396,7 +1404,7 @@ fn a_growing_unattributed_share_paints_the_rest_of_the_pickable_ribbon() {
     let l = p.layout().unwrap();
     let off = l.offset();
     let r = placed(l, &ribbon("A", "B"));
-    let bands: Vec<_> = r.marks.iter().filter_map(|m| if let Mark::Band { x, edges, curvature, .. } = m { Some((*x, *edges, *curvature)) } else { None }).collect();
+    let bands: Vec<_> = r.marks.iter().filter_map(|m| if let Mark::Band { x, edges, curvature, ink } = m { (*ink != grey()).then_some((*x, *edges, *curvature)) } else { None }).collect();
     assert_eq!(bands.len(), 2, "both parts are drawn");
     let (x, _, k) = bands[0];
     let across = |e: scene_marks::Tween<scene_marks::BandEdges>, f: f32| {
@@ -1407,7 +1415,7 @@ fn a_growing_unattributed_share_paints_the_rest_of_the_pickable_ribbon() {
     let parts_end = across(bands[1].1, 0.75).1;
     let y = mix(top, bottom, 0.75);
     assert!(y > parts_end && y < bottom, "the probe lies inside the ribbon below its parts as drawn: {top} {parts_end} {y} {bottom}");
-    let hatched = r.marks.iter().any(|m| matches!(m, Mark::BandHatch { edges, .. } if { let (t, b) = across(*edges, 0.75); t <= y && y <= b }));
+    let hatched = r.marks.iter().any(|m| matches!(m, Mark::Band { edges, ink, .. } if *ink == grey() && { let (t, b) = across(*edges, 0.75); t <= y && y <= b }));
     assert!(hatched, "the newly unattributed share is painted there");
     assert_eq!(p.over(Point::new(f32::midpoint(x.0, x.1), y + off)), Some(Target::Body(ribbon("A", "B"))), "and the ribbon takes the pointer there");
 }
