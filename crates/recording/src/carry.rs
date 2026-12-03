@@ -28,6 +28,7 @@ pub(crate) struct Plan {
     placed: Placed,
     form: FormId,
     carry: Carry,
+    standing: Standing,
     log: bool,
     width: usize,
     added: Vec<u16>,
@@ -43,7 +44,8 @@ pub(crate) fn plan(ctx: &Ctx<'_>, needs: &mut Needs, placed: Placed, form: FormI
     let table = TableId::Form(form);
     let (_, info) = ctx.table(placed.stretch.run, table)?;
     let carry = info.carry;
-    let mut plan = Plan { form, carry, log: info.log, width: info.kinds.len(), added: info.added.clone(), note: None, groups: Vec::new(), placed };
+    let standing = info.standing_at(placed.hour);
+    let mut plan = Plan { form, carry, standing, log: info.log, width: info.kinds.len(), added: info.added.clone(), note: None, groups: Vec::new(), placed };
     if plan.log {
         return Ok(plan);
     }
@@ -186,7 +188,7 @@ pub(crate) fn answer(ctx: &Ctx<'_>, at: &At, plan: Plan, planes: &[Result<Arc<Pl
             let born = ctx.inner.source.births(stretch.run, table, stretch.first..=last).map_err(|error| Refusal::from(crate::reader::unreadable(&error)))?;
             rows.push((*stretch, born));
         }
-        return Ok(CarriedAt { at: *at, form: plan.form, carry: plan.carry, note: plan.note, body: Carried::Log { rows } });
+        return Ok(CarriedAt { at: *at, form: plan.form, carry: plan.carry, standing: plan.standing, note: plan.note, body: Carried::Log { rows } });
     }
     let mut held: Option<Table> = None;
     for group in &plan.groups {
@@ -203,5 +205,5 @@ pub(crate) fn answer(ctx: &Ctx<'_>, at: &At, plan: Plan, planes: &[Result<Arc<Pl
         keys.push(key);
         cells.extend(row);
     }
-    Ok(CarriedAt { at: *at, form: plan.form, carry: plan.carry, note: plan.note, body: Carried::Table { columns: plan.width, keys, cells } })
+    Ok(CarriedAt { at: *at, form: plan.form, carry: plan.carry, standing: plan.standing, note: plan.note, body: Carried::Table { columns: plan.width, keys, cells } })
 }
