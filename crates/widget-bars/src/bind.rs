@@ -42,6 +42,7 @@ pub struct Bind {
     pub top: Option<u32>,
     pub followed: Option<RowKey>,
     pub only: Option<Vec<RowKey>>,
+    pub detail: Option<Arc<str>>,
 }
 
 impl Bind {
@@ -61,6 +62,7 @@ impl Bind {
             top: None,
             followed: None,
             only: None,
+            detail: None,
         }
     }
 
@@ -529,6 +531,11 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
         builder.follow(followed.as_str());
     }
     let mut model = builder.finish().map_err(BindError::Build)?;
+    if let (Some(detail), Some(action)) = (bind.detail.as_deref().and_then(|d| widget_core::Text::new(d).ok()), model.rows.column(crate::model::col::ACTION)) {
+        for i in 0..model.rows.len() {
+            model.rows.set(i, action, Cell::Text(TextValue::Known(detail.clone())));
+        }
+    }
     if let (Some(tags), Some(country)) = (table.column(&bind.country), model.rows.column(crate::model::col::COUNTRY)) {
         for i in 0..model.rows.len() {
             let key = &model.rows.rows()[i].key;
