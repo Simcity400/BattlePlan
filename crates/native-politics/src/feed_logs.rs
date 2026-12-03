@@ -1,8 +1,9 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use dataset::definitions::Definitions;
 use dataset::fold::{self, HOLDER_TABLES, Holder, Holding, Hour, In, Input, Seed};
+use dataset::handover::{self, Kept, Scalars};
 use dataset::log::{Amendment, Birth, Child, LogOut};
 use dataset::rows::reason;
 use dataset::stream::Dark;
@@ -17,7 +18,7 @@ use replay_data::event_feed_rows::{
 };
 use replay_data::rows::{FeedEventRow, TableId, TagHolderRow};
 use widget_core::date::format_date_time;
-use widget_core::model::Cell;
+use widget_core::model::{Cell, Codec, CodecError, Reader, Writer};
 use widget_core::{Bound, Fixed, Text, TextValue, Value};
 
 pub const SCRIPT_EVENT: u8 = 8;
@@ -600,6 +601,7 @@ struct Edge {
     command_power: Option<Option<i64>>,
 }
 
+#[derive(Clone, PartialEq)]
 struct Occurrence {
     born: i32,
     cells: Vec<Cell>,
@@ -615,6 +617,7 @@ struct Occurrence {
     end_lifecycle: Option<Lifecycle>,
     latest_lifecycle: Option<Lifecycle>,
     costs: CostAccumulator,
+    readings: Vec<CostReading>,
     unread: Option<String>,
     touched: bool,
     index: Option<Vec<(u8, u64)>>,
@@ -629,13 +632,241 @@ pub struct FeedLog {
     look: LookTracker,
     history: HistoryReader,
     fields: [usize; 17],
-    seen: HashSet<u128>,
-    partial_reads: HashSet<i32>,
-    open: HashMap<(u64, u64), u64>,
-    occurrences: BTreeMap<u64, Occurrence>,
+    seen: Kept<u128, ()>,
+    partial_reads: Kept<i32, ()>,
+    open: Kept<(u64, u64), u64>,
+    occurrences: Kept<u64, Occurrence>,
     next: u64,
     first: Option<i32>,
     dark: Option<i32>,
+    told: Scalars,
+}
+
+const SCALARS: u8 = handover::OWN;
+const SEEN: u8 = handover::OWN + 1;
+const PARTIAL_READS: u8 = handover::OWN + 2;
+const OPEN: u8 = handover::OWN + 3;
+const OCCURRENCES: u8 = handover::OWN + 4;
+
+const LIFECYCLE_REASONS: [&str; 7] = [
+    decisions::EVENT_FEED_HISTORY_NOT_RECORDED,
+    decisions::EVENT_FEED_HISTORY_INCOMPLETE,
+    decisions::COUNTRY_DECISION_STATE_REFUSED,
+    decisions::DECISION_OCCURRENCE_NOT_FOUND,
+    decisions::DECISION_CONTAINER_NOT_RECORDED,
+    decisions::DECISION_INSTANCE_MISMATCH,
+    decisions::DECISION_NO_MISSION_LIFECYCLE,
+];
+
+fn put_unit(_: &(), _: &mut Writer) {}
+
+fn unit_of(_: &mut Reader<'_>) -> Result<(), CodecError> {
+    Ok(())
+}
+
+fn put_id(id: &u64, w: &mut Writer) {
+    w.u64(*id);
+}
+
+fn id_of(r: &mut Reader<'_>) -> Result<u64, CodecError> {
+    r.u64()
+}
+
+fn put_reason(why: &str, w: &mut Writer) {
+    w.u8(LIFECYCLE_REASONS.iter().position(|known| *known == why).and_then(|at| u8::try_from(at).ok()).unwrap_or(u8::MAX));
+}
+
+fn reason_of(r: &mut Reader<'_>) -> Result<&'static str, CodecError> {
+    let tag = r.u8()?;
+    LIFECYCLE_REASONS.get(usize::from(tag)).copied().ok_or(CodecError::BadTag(tag))
+}
+
+fn put_lifecycle(lifecycle: &Lifecycle, w: &mut Writer) {
+    match *lifecycle {
+        Lifecycle::Active => w.u8(0),
+        Lifecycle::Available => w.u8(1),
+        Lifecycle::Completed => w.u8(2),
+        Lifecycle::Failed { observed_hour } => {
+            w.u8(3);
+            w.i64(i64::from(observed_hour));
+        }
+        Lifecycle::Aborted => w.u8(4),
+        Lifecycle::ReEnableCooldown => w.u8(5),
+        Lifecycle::Unsupported { raw } => {
+            w.u8(6);
+            w.i64(i64::from(raw));
+        }
+        Lifecycle::NotApplicable { reason } => {
+            w.u8(7);
+            put_reason(reason, w);
+        }
+        Lifecycle::NotRecorded { reason } => {
+            w.u8(8);
+            put_reason(reason, w);
+        }
+    }
+}
+
+fn i32_of(r: &mut Reader<'_>) -> Result<i32, CodecError> {
+    i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)
+}
+
+fn lifecycle_of(r: &mut Reader<'_>) -> Result<Lifecycle, CodecError> {
+    Ok(match r.u8()? {
+        0 => Lifecycle::Active,
+        1 => Lifecycle::Available,
+        2 => Lifecycle::Completed,
+        3 => Lifecycle::Failed { observed_hour: i32_of(r)? },
+        4 => Lifecycle::Aborted,
+        5 => Lifecycle::ReEnableCooldown,
+        6 => Lifecycle::Unsupported { raw: i32_of(r)? },
+        7 => Lifecycle::NotApplicable { reason: reason_of(r)? },
+        8 => Lifecycle::NotRecorded { reason: reason_of(r)? },
+        tag => return Err(CodecError::BadTag(tag)),
+    })
+}
+
+fn put_status(status: &CardStatus, w: &mut Writer) {
+    match *status {
+        CardStatus::Active => w.u8(0),
+        CardStatus::Available => w.u8(1),
+        CardStatus::Taken => w.u8(2),
+        CardStatus::Completed => w.u8(3),
+        CardStatus::Failed => w.u8(4),
+        CardStatus::Aborted => w.u8(5),
+        CardStatus::Cancelled => w.u8(6),
+        CardStatus::TimedOut => w.u8(7),
+        CardStatus::Removed => w.u8(8),
+        CardStatus::Unsupported(raw) => {
+            w.u8(9);
+            w.i64(i64::from(raw));
+        }
+    }
+}
+
+fn status_of(r: &mut Reader<'_>) -> Result<CardStatus, CodecError> {
+    Ok(match r.u8()? {
+        0 => CardStatus::Active,
+        1 => CardStatus::Available,
+        2 => CardStatus::Taken,
+        3 => CardStatus::Completed,
+        4 => CardStatus::Failed,
+        5 => CardStatus::Aborted,
+        6 => CardStatus::Cancelled,
+        7 => CardStatus::TimedOut,
+        8 => CardStatus::Removed,
+        9 => CardStatus::Unsupported(i32_of(r)?),
+        tag => return Err(CodecError::BadTag(tag)),
+    })
+}
+
+fn put_end(end: &EndKind, w: &mut Writer) {
+    w.u8(match end {
+        EndKind::Completed => 0,
+        EndKind::Cancelled => 1,
+        EndKind::TimedOut => 2,
+        EndKind::Removed => 3,
+    });
+}
+
+fn end_of(r: &mut Reader<'_>) -> Result<EndKind, CodecError> {
+    Ok(match r.u8()? {
+        0 => EndKind::Completed,
+        1 => EndKind::Cancelled,
+        2 => EndKind::TimedOut,
+        3 => EndKind::Removed,
+        tag => return Err(CodecError::BadTag(tag)),
+    })
+}
+
+fn put_power(power: Option<Option<i64>>, w: &mut Writer) {
+    w.opt(&power, |w, value| w.opt(value, |w, value| w.i64(*value)));
+}
+
+fn power_of(r: &mut Reader<'_>) -> Result<Option<Option<i64>>, CodecError> {
+    r.opt(|r| r.opt(|r| r.i64()))
+}
+
+fn put_cells(cells: &[Cell], w: &mut Writer) {
+    w.list(cells, |w, cell| cell.encode(w));
+}
+
+fn text_of(r: &mut Reader<'_>) -> Result<String, CodecError> {
+    Ok(r.str()?.to_string())
+}
+
+fn put_occurrence(occurrence: &Occurrence, w: &mut Writer) {
+    w.i64(i64::from(occurrence.born));
+    put_cells(&occurrence.cells, w);
+    w.list(&occurrence.children, |w, child| {
+        w.i64(i64::from(child.hour));
+        put_cells(&child.cells, w);
+    });
+    w.opt(&occurrence.token, |w, token| w.str(token));
+    w.opt(&occurrence.card_status, |w, status| put_status(status, w));
+    w.opt(&occurrence.latest_end, |w, end| put_end(end, w));
+    w.bool(occurrence.has_timer);
+    w.bool(occurrence.has_active_edge);
+    w.bool(occurrence.has_selected_edge);
+    w.opt(&occurrence.first_instance, |w, instance| w.u64(u64::from(*instance)));
+    w.bool(occurrence.instance_mismatch);
+    w.opt(&occurrence.end_lifecycle, |w, lifecycle| put_lifecycle(lifecycle, w));
+    w.opt(&occurrence.latest_lifecycle, |w, lifecycle| put_lifecycle(lifecycle, w));
+    w.list(&occurrence.readings, |w, reading| {
+        w.bool(reading.chargeable);
+        w.bool(reading.partial_read);
+        put_power(reading.political, w);
+        put_power(reading.command, w);
+    });
+    w.opt(&occurrence.unread, |w, why| w.str(why));
+    w.bool(occurrence.touched);
+    w.opt(&occurrence.index, |w, index| {
+        w.list(index, |w, &(column, value)| {
+            w.u8(column);
+            w.u64(value);
+        });
+    });
+}
+
+fn occurrence_of(r: &mut Reader<'_>) -> Result<Occurrence, CodecError> {
+    let born = i32_of(r)?;
+    let cells = r.list(Cell::decode)?;
+    let children = r.list(|r| Ok(Child { hour: i32_of(r)?, cells: r.list(Cell::decode)? }))?;
+    let token = r.opt(text_of)?;
+    let card_status = r.opt(status_of)?;
+    let latest_end = r.opt(end_of)?;
+    let has_timer = r.bool()?;
+    let has_active_edge = r.bool()?;
+    let has_selected_edge = r.bool()?;
+    let first_instance = r.opt(|r| u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber))?;
+    let instance_mismatch = r.bool()?;
+    let end_lifecycle = r.opt(lifecycle_of)?;
+    let latest_lifecycle = r.opt(lifecycle_of)?;
+    let readings = r.list(|r| Ok(CostReading { chargeable: r.bool()?, partial_read: r.bool()?, political: power_of(r)?, command: power_of(r)? }))?;
+    let mut costs = CostAccumulator::default();
+    for reading in &readings {
+        costs.push(*reading);
+    }
+    Ok(Occurrence {
+        born,
+        cells,
+        children,
+        token,
+        card_status,
+        latest_end,
+        has_timer,
+        has_active_edge,
+        has_selected_edge,
+        first_instance,
+        instance_mismatch,
+        end_lifecycle,
+        latest_lifecycle,
+        costs,
+        readings,
+        unread: r.opt(text_of)?,
+        touched: r.bool()?,
+        index: r.opt(|r| r.list(|r| Ok((r.u8()?, r.u64()?))))?,
+    })
 }
 
 fn int(n: i64) -> Cell {
@@ -721,19 +952,31 @@ impl FeedLog {
             look: LookTracker::new(),
             history: HistoryReader::new(),
             fields: FEED_FIELDS.map(|name| fold::column(TableId::FeedEvents, name)),
-            seen: HashSet::new(),
-            partial_reads: HashSet::new(),
-            open: HashMap::new(),
-            occurrences: BTreeMap::new(),
+            seen: Kept::new(),
+            partial_reads: Kept::new(),
+            open: Kept::new(),
+            occurrences: Kept::new(),
             next: 0,
             first: None,
             dark: None,
+            told: Scalars::default(),
         }
+    }
+
+    fn scalars(&self) -> Vec<u8> {
+        handover::bytes(|w| {
+            w.u64(self.next);
+            w.opt(&self.first, |w, first| w.i64(i64::from(*first)));
+            w.opt(&self.dark, |w, dark| w.i64(i64::from(*dark)));
+        })
     }
 
     fn reset(&mut self) {
         self.holding = Holding::default();
         self.look.reset();
+        for (&id, occurrence) in self.occurrences.iter() {
+            self.out.close(occurrence.born, id);
+        }
         self.seen.clear();
         self.partial_reads.clear();
         self.open.clear();
@@ -911,6 +1154,7 @@ impl FeedLog {
             end_lifecycle: None,
             latest_lifecycle: None,
             costs: CostAccumulator::default(),
+            readings: Vec::new(),
             unread: None,
             touched: true,
             index: Some(slot.map(|slot| vec![(self.country_column(), slot)]).unwrap_or_default()),
@@ -931,7 +1175,7 @@ impl FeedLog {
 
     fn apply(&mut self, id: u64, edge: &Edge, lifecycle: Option<Lifecycle>) {
         let which = self.which;
-        let partial_read = self.partial_reads.contains(&edge.read);
+        let partial_read = self.partial_reads.contains_key(&edge.read);
         let Some(occurrence) = self.occurrences.get_mut(&id) else { return };
         occurrence.touched = true;
         occurrence.unread = occurrence.unread.take().filter(|why| why == OPENED_BEFORE);
@@ -989,6 +1233,7 @@ impl FeedLog {
                     command: edge.command_power,
                 };
                 occurrence.costs.push(reading);
+                occurrence.readings.push(reading);
                 let mut edge_cost = CostAccumulator::default();
                 edge_cost.push(reading);
                 let child_status = if occurrence.instance_mismatch {
@@ -1088,9 +1333,12 @@ impl FeedLog {
         }
         self.dark = Some(hour);
         let why = format!("Feed events were not recorded from {}", format_date_time(hour));
-        for occurrence in self.occurrences.values_mut().filter(|o| o.card_status == Some(CardStatus::Active)) {
-            occurrence.unread = Some(why.clone());
-            occurrence.touched = true;
+        let active: Vec<u64> = self.occurrences.iter().filter(|(_, o)| o.card_status == Some(CardStatus::Active)).map(|(&id, _)| id).collect();
+        for id in active {
+            if let Some(occurrence) = self.occurrences.get_mut(&id) {
+                occurrence.unread = Some(why.clone());
+                occurrence.touched = true;
+            }
         }
     }
 
@@ -1098,15 +1346,20 @@ impl FeedLog {
         self.out.lit();
         let Some(first) = self.dark.take() else { return };
         let why = format!("Feed events were not recorded from {} to {}", format_date_time(first), format_date_time(hour - 1));
-        for occurrence in self.occurrences.values_mut().filter(|o| o.unread.is_some() && o.card_status == Some(CardStatus::Active)) {
-            occurrence.unread = Some(why.clone());
-            occurrence.touched = true;
+        let unread: Vec<u64> = self.occurrences.iter().filter(|(_, o)| o.unread.is_some() && o.card_status == Some(CardStatus::Active)).map(|(&id, _)| id).collect();
+        for id in unread {
+            if let Some(occurrence) = self.occurrences.get_mut(&id) {
+                occurrence.unread = Some(why.clone());
+                occurrence.touched = true;
+            }
         }
     }
 
     fn settle(&mut self) {
         let which = self.which;
-        for (&id, occurrence) in self.occurrences.iter_mut().filter(|(_, o)| o.touched) {
+        let touched: Vec<u64> = self.occurrences.iter().filter(|(_, o)| o.touched).map(|(&id, _)| id).collect();
+        for id in touched {
+            let Some(occurrence) = self.occurrences.get_mut(&id) else { continue };
             occurrence.touched = false;
             let mut cells = occurrence.cells.clone();
             if which == Which::Decisions {
@@ -1167,14 +1420,16 @@ impl Stream for FeedLog {
         let complete_code = i64::from(EventFeedCoverage::Complete as u32);
         let mut edges = Vec::new();
         for (slot, key) in rows {
-            if !self.seen.insert(key) {
+            if self.seen.contains_key(&key) {
                 continue;
             }
+            self.seen.insert(key, ());
             if events.number(kind_col, slot) == Some(i64::from(FeedEventRow::READ_INCOMPLETE)) {
                 if events.number(coverage_col, slot) != Some(complete_code)
                     && let Some(read) = events.number(read_col, slot).and_then(|r| i32::try_from(r).ok())
+                    && !self.partial_reads.contains_key(&read)
                 {
-                    self.partial_reads.insert(read);
+                    self.partial_reads.insert(read, ());
                 }
                 continue;
             }
@@ -1198,10 +1453,55 @@ impl Stream for FeedLog {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.seen.settle();
+        self.partial_reads.settle();
+        self.open.settle();
+        self.occurrences.settle();
         self.out.take(out)
     }
 
     fn seed(&mut self, out: &mut Vec<u8>) {
         self.out.seed(out);
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        out(handover::key(SCALARS, 0), self.scalars().as_slice());
+        self.out.export(handover::LOG, out)
+            && self.seen.export(SEEN, out, put_unit)
+            && self.partial_reads.export(PARTIAL_READS, out, put_unit)
+            && self.open.export(OPEN, out, put_id)
+            && self.occurrences.export(OCCURRENCES, out, put_occurrence)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[SCALARS, handover::LOG, SEEN, PARTIAL_READS, OPEN, OCCURRENCES])?;
+        let mut scalars = handover::of(records, SCALARS);
+        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
+            return Err("the feed log's loose fields are not one record".to_owned());
+        };
+        let (next, first, dark) = handover::read("feed log's fields", bytes, |r| Ok((r.u64()?, r.opt(i32_of)?, r.opt(i32_of)?)))?;
+        self.next = next;
+        self.first = first;
+        self.dark = dark;
+        self.told.import();
+        self.out.import(handover::LOG, records)?;
+        self.seen.import(SEEN, records, unit_of)?;
+        self.partial_reads.import(PARTIAL_READS, records, unit_of)?;
+        self.open.import(OPEN, records, id_of)?;
+        self.occurrences.import(OCCURRENCES, records, occurrence_of)
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let scalars = self.told.changed(handover::key(SCALARS, 0), self.scalars(), out);
+        let log = self.out.changed(handover::LOG, out);
+        let seen = self.seen.changed(SEEN, out, put_unit);
+        let partial_reads = self.partial_reads.changed(PARTIAL_READS, out, put_unit);
+        let open = self.open.changed(OPEN, out, put_id);
+        let occurrences = self.occurrences.changed(OCCURRENCES, out, put_occurrence);
+        scalars && log && seen && partial_reads && open && occurrences
+    }
+
+    fn closed(&mut self, out: &mut dyn FnMut(i32, u64)) {
+        self.out.closed(out);
     }
 }
