@@ -311,6 +311,10 @@ impl HistoryOut {
         self.said.absent.insert(key);
     }
 
+    pub fn open(&self) -> impl Iterator<Item = (u64, Presence)> + '_ {
+        self.before.open.iter().map(|(&key, &presence)| (key, presence))
+    }
+
     fn settle(&mut self) {
         if std::mem::replace(&mut self.settled, true) {
             return;

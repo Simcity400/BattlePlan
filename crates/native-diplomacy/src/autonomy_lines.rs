@@ -137,6 +137,24 @@ mod tests {
     }
 
     #[test]
+    fn autonomy_series_reads_a_score_that_changed_while_subjects_were_not_recorded_as_a_fresh_seed_does() {
+        let campaign = crate::make_campaign!(dataset::Facts::default(), 5, vec![(0, 0, 4)], |s, h| {
+            let tags = ["KQA", "KQB"];
+            snapshot(s, TableId::TagNames, &tags.iter().zip(1..).map(|(t, n)| TagNameRow { number: n, tag: t.as_bytes().to_vec() }).collect::<Vec<_>>());
+            snapshot(s, TableId::TagHolders, &tags.iter().zip(1u32..).map(|(t, slot)| holder(t, slot, slot, 40 + slot)).collect::<Vec<_>>());
+            if h != 2 {
+                snapshot(s, TableId::Subjects, &[SubjectRow { start_hour: 0, end_hour: 0, ..dataset::testing::subject_row(41, 42) }]);
+            }
+            let score = if h >= 2 { 600_000 } else { 200_000 };
+            snapshot(s, TableId::Autonomy, &[AutonomyRow { subject: 42, score, lower_score: 0, upper_score: 1_000_000, ..AutonomyRow::default() }]);
+        });
+        let instance = AUTONOMY.instance(AUTONOMY.defaults());
+        let read = bake::testing::series(&campaign, Registration::Stream(&DATASET), &instance);
+        assert_eq!(read.keys(3).get(&2), Some(&milli(60_000)), "the score recorded while Subjects were not is the subject's score once they are");
+        bake::testing::check_dataset(&campaign, Registration::Stream(&DATASET), &instance, &[]).unwrap();
+    }
+
+    #[test]
     fn autonomy_lines_name_each_subject_by_the_country_holding_its_slot_and_choose_by_country() {
         assert_eq!(LINES.hosted(), Ok(()));
         let campaign = campaign();

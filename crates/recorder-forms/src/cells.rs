@@ -62,7 +62,7 @@ pub fn joined(number: Option<i64>, status: &[u8]) -> Result<Cell, CodecError> {
 
 pub fn columns(columns: &[Column]) -> Vec<u8> {
     let mut w = Writer::default();
-    w.list(columns, |w, column| Column { paint: None, ..column.clone() }.encode(w));
+    w.list(columns, |w, column| column.encode(w));
     w.bytes
 }
 

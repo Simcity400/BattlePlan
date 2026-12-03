@@ -6,8 +6,8 @@ use dataset::history::{self, Declared, Said};
 use dataset::stream::{Dark, Decoder, Reading, Record};
 use dataset::stream_out::Light;
 use dataset::stream_replay::{SeriesEvent, SeriesReplay};
-use recording_format::forms::{SPAN_BEGAN, SPAN_FROM, SPAN_VALUES, total_number, total_status};
-use recording_format::{Cell as FileCell, Key, Standing};
+use recording_format::forms::{SPAN_BEGAN, SPAN_FROM, SPAN_VALUES};
+use recording_format::{Cell as FileCell, Class, ColumnKind, Key, Refresh, Standing, StringId, TableId, TableSpec};
 use recording_writer::FormTables;
 use widget_core::model::{CodecError, Reader, Writer};
 
@@ -15,9 +15,13 @@ pub const LANE: u16 = SPAN_VALUES;
 pub const ID: u16 = SPAN_VALUES + 1;
 pub const HELD_BEFORE: u16 = SPAN_VALUES + 2;
 
-pub const VALUE: u8 = 0;
-pub const AT_LEAST: u8 = 1;
-pub const MISSING: u8 = 2;
+pub const NUMBER: u16 = 0;
+pub const MARK: u16 = 1;
+pub const EXACT: i64 = 0;
+
+pub fn series_spec(table: TableId) -> TableSpec {
+    TableSpec::state(table, Refresh::Hourly, false, &[(ColumnKind::Number, Class::Hourly), (ColumnKind::Number, Class::Rare)])
+}
 
 fn invalid(what: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, what)
@@ -32,36 +36,51 @@ pub fn standing(tables: &mut FormTables<'_>, light: &Light) -> Option<Standing> 
     }
 }
 
-pub fn reading_status(reading: &Reading) -> (Option<i64>, Vec<u8>) {
-    let mut w = Writer::default();
-    let number = match reading {
-        Reading::Value(value) => {
-            w.u8(VALUE);
-            Some(*value)
-        }
-        Reading::AtLeast(value, why) => {
-            w.u8(AT_LEAST);
-            w.str(why);
-            Some(*value)
-        }
-        Reading::Missing(why) => {
-            w.u8(MISSING);
-            w.str(why);
-            None
-        }
-    };
-    (number, w.bytes)
+fn mark_of(id: StringId) -> i64 {
+    i64::from(id.0) + 1
 }
 
-pub fn reading_of(number: Option<i64>, status: &[u8]) -> Result<Reading, CodecError> {
-    let (&tag, rest) = status.split_first().ok_or(CodecError::BadNumber)?;
-    let mut r = Reader::new(rest);
-    Ok(match (tag, number) {
-        (VALUE, Some(number)) => Reading::Value(number),
-        (AT_LEAST, Some(number)) => Reading::AtLeast(number, r.str()?),
-        (MISSING, _) => Reading::Missing(r.str()?),
-        (tag, _) => return Err(CodecError::BadTag(tag)),
-    })
+pub fn reading_cells(tables: &mut FormTables<'_>, reading: &Reading) -> [FileCell<'static>; 2] {
+    match reading {
+        Reading::Value(value) => [FileCell::number(*value), FileCell::number(EXACT)],
+        Reading::AtLeast(value, why) => [FileCell::number(*value), FileCell::number(mark_of(tables.lexicon().id(why)))],
+        Reading::Missing(why) => [FileCell::Missing(tables.lexicon().id(why)), FileCell::number(EXACT)],
+    }
+}
+
+pub enum Held {
+    Number(i64),
+    Missing(StringId),
+    Other,
+}
+
+pub fn held(row: &[recording::Cell<'_>]) -> (Held, Option<i64>) {
+    let number = |cell: Option<&recording::Cell<'_>>| match cell {
+        Some(recording::Cell::Value(recording::Scalar::Int(value))) => Some(*value),
+        Some(recording::Cell::Value(recording::Scalar::Uint(value))) => i64::try_from(*value).ok(),
+        _ => None,
+    };
+    let at = |field: u16| row.get(usize::from(field));
+    let value = match (at(NUMBER), number(at(NUMBER))) {
+        (_, Some(value)) => Held::Number(value),
+        (Some(recording::Cell::Missing(id)), None) => Held::Missing(*id),
+        _ => Held::Other,
+    };
+    (value, number(at(MARK)))
+}
+
+pub fn reading_of(number: Held, mark: Option<i64>, text: &dyn Fn(StringId) -> Option<Arc<str>>) -> Result<Reading, String> {
+    let why = |id: StringId| text(id).ok_or_else(|| format!("reason {} is not in the session's strings", id.0));
+    match (number, mark) {
+        (Held::Number(value), Some(EXACT)) => Ok(Reading::Value(value)),
+        (Held::Number(value), Some(mark)) => {
+            let id = u32::try_from(mark - 1).map_err(|_| format!("a mark {mark} names no reason"))?;
+            Ok(Reading::AtLeast(value, why(StringId(id))?))
+        }
+        (Held::Missing(id), Some(EXACT)) => Ok(Reading::Missing(why(id)?)),
+        (Held::Missing(_), Some(mark)) => Err(format!("a missing reading carries a mark {mark}")),
+        (Held::Other, _) | (_, None) => Err("a line holds no reading".to_owned()),
+    }
 }
 
 pub(crate) struct Inherited {
@@ -125,7 +144,7 @@ impl SeriesWriter {
         if let Some(baseline) = self.inherit.as_mut().and_then(|inherit| inherit.baseline.take()) {
             set.clear();
             for (&key, (reading, _)) in &self.replay.lines {
-                if baseline.get(&key) != Some(reading) {
+                if baseline.get(&key) != Some(reading) || !matches!(reading, Reading::Value(_)) {
                     set.insert(key, Some(reading.clone()));
                 }
             }
@@ -149,22 +168,21 @@ impl SeriesWriter {
                 }
             }
         }
-        let table = tables.state(self.table);
         if let Some(standing) = standing {
-            table.standing(standing);
+            tables.state(self.table).standing(standing);
         }
         for (key, reading) in set {
             let key = Key::from(key);
             match reading {
                 Some(reading) => {
+                    let [number, mark] = reading_cells(tables, &reading);
+                    let table = tables.state(self.table);
                     let ordinal = table.born(key);
-                    let (number, status) = reading_status(&reading);
-                    if let Some(number) = number {
-                        table.set(ordinal, total_number(0), FileCell::number(number));
-                    }
-                    table.set(ordinal, total_status(0), FileCell::bytes(&status));
+                    table.set(ordinal, NUMBER, number);
+                    table.set(ordinal, MARK, mark);
                 }
                 None => {
+                    let table = tables.state(self.table);
                     if let Some(ordinal) = table.ordinal(key).filter(|&ordinal| table.is_alive(ordinal)) {
                         table.died(ordinal);
                     }

@@ -6,6 +6,7 @@ pub enum Shape {
     Log,
     Spans,
     Points,
+    Counts,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -79,8 +80,38 @@ pub const DECLS: &[Decl] = &[
     decl("world.threat-events", Shape::Log, Carry::Concatenate, &[]),
 ];
 
+pub const STREAMS: &[Decl] = &[
+    decl("diplomacy.autonomy", Shape::Total, Carry::Local, &[]),
+    decl("economy.resource-series", Shape::Total, Carry::Local, &[]),
+    decl("economy.fuel-branches", Shape::Total, Carry::Local, &[]),
+    decl("land.losses-months", Shape::Total, Carry::Local, &[]),
+    decl("politics.command-power", Shape::Total, Carry::Local, &[]),
+    decl("production.produced", Shape::Total, Carry::Local, &[]),
+    decl("wars.occupiers", Shape::Total, Carry::Local, &[]),
+    decl("wars.faction-strength", Shape::Total, Carry::Local, &[]),
+    decl("wars.occupation-reserve", Shape::Total, Carry::Local, &[]),
+    decl("world.tension", Shape::Total, Carry::Local, &[]),
+    decl("diplomacy.subjects", Shape::Spans, Carry::Local, &[]),
+    decl("diplomacy.civil-wars", Shape::Spans, Carry::Local, &[]),
+    decl("diplomacy.pacts", Shape::Spans, Carry::Local, &[]),
+    decl("wars.faction-history", Shape::Spans, Carry::Local, &[]),
+    decl("politics.ideas", Shape::Spans, Carry::Local, &[]),
+    decl("research.history", Shape::Spans, Carry::Local, &[]),
+    decl("research.project-history", Shape::Spans, Carry::Local, &[]),
+    decl("diplomacy.peace-log", Shape::Log, Carry::Concatenate, &["winner", "loser", "terms"]),
+    decl("land.division-log", Shape::Counts, Carry::Local, &[]),
+];
+
 pub fn decl_of(name: &str) -> Option<&'static Decl> {
     DECLS.iter().find(|decl| decl.name == name)
+}
+
+pub fn written() -> impl Iterator<Item = &'static Decl> {
+    DECLS.iter().chain(STREAMS)
+}
+
+pub fn written_of(name: &str) -> Option<&'static Decl> {
+    written().find(|decl| decl.name == name)
 }
 
 pub fn kept(decl: &Decl, column: &dataset::ColumnSpec) -> bool {

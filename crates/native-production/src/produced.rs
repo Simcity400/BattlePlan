@@ -4,7 +4,7 @@ use std::sync::Arc;
 use dataset::fold::{self, HOLDER_TABLES, Holding, Hour, In, Input, Seed};
 use dataset::stream::{Dark, Kind, Reading, Stream, StreamDataset};
 use dataset::stream_out::SeriesOut;
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape};
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape, handover};
 use replay_data::rows::{ProducedValueRow, TableId};
 
 pub const ABSENT: &str = "ProducedValues holds no country total for this country at this hour";
@@ -180,5 +180,18 @@ impl Stream for Produced {
 
     fn seed(&mut self, out: &mut Vec<u8>) {
         self.out.seed(out);
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        self.out.export(handover::SERIES, out)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[handover::SERIES])?;
+        self.out.import(handover::SERIES, records)
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        self.out.changed(handover::SERIES, out)
     }
 }

@@ -20,6 +20,8 @@ pub const INDEX: u16 = 1;
 pub const AMENDED: u16 = 2;
 pub const FIRST_CELL: u16 = 3;
 
+pub const COUNT: u16 = 0;
+
 pub const CHILD_PARENT: u16 = 0;
 pub const CHILD_HOUR: u16 = 1;
 pub const CHILD_FIRST_CELL: u16 = 2;
@@ -31,6 +33,60 @@ pub fn index_bytes(index: &[(u8, u64)]) -> Vec<u8> {
         w.u64(value);
     });
     w.bytes
+}
+
+pub fn count_key(column: u8, value: u64) -> Key {
+    (Key::from(column) << 64) | Key::from(value)
+}
+
+pub fn indexed(descriptor: &Descriptor) -> bool {
+    descriptor.columns.iter().any(|column| column.indexed)
+}
+
+pub(crate) struct Counts {
+    table: u32,
+    held: BTreeMap<(u8, u64), i64>,
+}
+
+impl Counts {
+    pub(crate) fn new(table: u32) -> Counts {
+        Counts { table, held: BTreeMap::new() }
+    }
+
+    fn carry(&mut self, tables: &mut FormTables<'_>, gained: &[(u8, u64)]) {
+        if gained.is_empty() {
+            return;
+        }
+        let table = tables.state(self.table);
+        for &(column, value) in gained {
+            let count = self.held.entry((column, value)).or_default();
+            *count += 1;
+            let ordinal = table.born(count_key(column, value));
+            table.set(ordinal, COUNT, FileCell::number(*count));
+        }
+    }
+
+    fn save(&self, w: &mut Writer) {
+        w.u64(u64::from(self.table));
+        w.list(&self.held.iter().map(|(&key, &count)| (key, count)).collect::<Vec<_>>(), |w, &((column, value), count)| {
+            w.u8(column);
+            w.u64(value);
+            w.i64(count);
+        });
+    }
+
+    fn load(r: &mut Reader<'_>) -> Result<Counts, CodecError> {
+        let table = u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)?;
+        let held = r.list(|r| Ok(((r.u8()?, r.u64()?), r.i64()?)))?.into_iter().collect();
+        Ok(Counts { table, held })
+    }
+}
+
+fn distinct(index: &[(u8, u64)]) -> Vec<(u8, u64)> {
+    let mut pairs = index.to_vec();
+    pairs.sort_unstable();
+    pairs.dedup();
+    pairs
 }
 
 pub fn index_of(bytes: &[u8]) -> Result<Vec<(u8, u64)>, CodecError> {
@@ -157,6 +213,7 @@ pub(crate) struct LogWriter {
     light: Light,
     name: &'static str,
     inherit: Option<Inherit>,
+    counts: Option<Counts>,
 }
 
 fn invalid(what: String) -> io::Error {
@@ -165,7 +222,18 @@ fn invalid(what: String) -> io::Error {
 
 impl LogWriter {
     pub(crate) fn new(table: u32, children: u32, descriptor: &'static Descriptor, decl: &'static Decl) -> LogWriter {
-        LogWriter { table, children, fields: fields(descriptor, decl), held: BTreeMap::new(), light: Light::Never, name: decl.name, inherit: None }
+        LogWriter { table, children, fields: fields(descriptor, decl), held: BTreeMap::new(), light: Light::Never, name: decl.name, inherit: None, counts: None }
+    }
+
+    pub(crate) fn counted(mut self, counts: Option<u32>) -> LogWriter {
+        self.counts = counts.map(Counts::new);
+        self
+    }
+
+    fn count(&mut self, tables: &mut FormTables<'_>, gained: &[(u8, u64)]) {
+        if let Some(counts) = &mut self.counts {
+            counts.carry(tables, gained);
+        }
     }
 
     pub(crate) fn inherit(&mut self, line: (LineReader, Line), given: Inherited) {
@@ -198,23 +266,26 @@ impl LogWriter {
         let Some(mut inherit) = self.inherit.take() else { return Ok(false) };
         let done = self.amend_through(&mut inherit, tables, hour, amendment);
         self.inherit = Some(inherit);
-        done
+        let (done, gained) = done?;
+        self.count(tables, &gained);
+        Ok(done)
     }
 
-    fn amend_through(&self, inherit: &mut Inherit, tables: &mut FormTables<'_>, hour: i32, amendment: &log::Amendment) -> io::Result<bool> {
+    fn amend_through(&self, inherit: &mut Inherit, tables: &mut FormTables<'_>, hour: i32, amendment: &log::Amendment) -> io::Result<(bool, Vec<(u8, u64)>)> {
         let occurrence = (amendment.born, amendment.id);
         let amended = inherit.given.table;
-        match inherit.amended.get_mut(&occurrence) {
+        let gained = match inherit.amended.get_mut(&occurrence) {
             None => {
                 let found = inherit.find(amendment.born, amendment.id).map_err(|why| invalid(format!("{}: an amendment at hour {hour} of occurrence {} born at hour {}, before the load, does not read: {why}", self.name, amendment.id, amendment.born)))?;
-                let Some((origin, mut index)) = found else { return Ok(false) };
-                grow(&mut index, amendment);
+                let Some((origin, mut index)) = found else { return Ok((false, Vec::new())) };
+                let gained = grow(&mut index, amendment);
                 let encoded = self.file_cells(&amendment.cells);
                 let index_cell = index_bytes(&index);
                 let mut file = vec![FileCell::number(i64::from(origin.run.0)), FileCell::number(origin.row as i64), FileCell::number(amendment.id as i64), FileCell::bytes(&index_cell), FileCell::number(i64::from(hour))];
                 file.extend(encoded.iter().map(|bytes| FileCell::bytes(bytes)));
                 let row = tables.log(amended).born(Key::from(origin.row) | (Key::from(origin.run.0) << 64), &file);
                 inherit.amended.insert(occurrence, (origin, Held { row, cells: amendment.cells.clone(), index }));
+                gained
             }
             Some((_, held)) => {
                 let log = tables.log(amended);
@@ -227,20 +298,20 @@ impl LogWriter {
                         *old = new.clone();
                     }
                 }
-                let before = held.index.len();
-                grow(&mut held.index, amendment);
-                if held.index.len() != before {
+                let gained = grow(&mut held.index, amendment);
+                if !gained.is_empty() {
                     log.amend(held.row, AMENDED_CELLS + INDEX, FileCell::bytes(&index_bytes(&held.index)));
                 }
+                gained
             }
-        }
+        };
         if let Some((origin, _)) = inherit.amended.get(&occurrence) {
             let key = ((Key::from(origin.run.0) + 1) << 64) | Key::from(origin.row);
             for child in &amendment.children {
                 self.child_keyed(tables, key, origin.row, child);
             }
         }
-        Ok(true)
+        Ok((true, gained))
     }
 
     fn born(&mut self, tables: &mut FormTables<'_>, hour: i32, birth: Birth) {
@@ -252,6 +323,7 @@ impl LogWriter {
         for child in &birth.children {
             self.child(tables, row, child);
         }
+        self.count(tables, &distinct(&birth.index));
         self.held.insert((hour, birth.id), Held { row, cells: birth.cells, index: birth.index });
     }
 
@@ -271,14 +343,14 @@ impl LogWriter {
                 *old = new.clone();
             }
         }
-        let before = held.index.len();
-        grow(&mut held.index, &amendment);
-        if held.index.len() != before {
+        let gained = grow(&mut held.index, &amendment);
+        if !gained.is_empty() {
             log.amend(row, INDEX, FileCell::bytes(&index_bytes(&held.index)));
         }
         for child in &amendment.children {
             self.child(tables, row, child);
         }
+        self.count(tables, &gained);
         Ok(())
     }
 
@@ -302,6 +374,9 @@ impl LogWriter {
             if let Some(standing) = standing(tables, &light) {
                 tables.log(self.table).standing(standing);
                 tables.log(self.children).standing(standing);
+                if let Some(counts) = &self.counts {
+                    tables.state(counts.table).standing(standing);
+                }
             }
             self.light = light;
         }
@@ -309,16 +384,91 @@ impl LogWriter {
     }
 }
 
+pub(crate) struct CountsWriter {
+    counts: Counts,
+    held: BTreeMap<(i32, u64), Vec<(u8, u64)>>,
+    light: Light,
+    name: &'static str,
+}
+
+impl CountsWriter {
+    pub(crate) fn new(table: u32, decl: &'static Decl) -> CountsWriter {
+        CountsWriter { counts: Counts::new(table), held: BTreeMap::new(), light: Light::Never, name: decl.name }
+    }
+
+    pub(crate) fn close(&mut self, born: i32, id: u64) {
+        self.held.remove(&(born, id));
+    }
+
+    pub(crate) fn hour(&mut self, tables: &mut FormTables<'_>, hour: i32, bytes: &[u8]) -> io::Result<()> {
+        let entries = log::decode(hour, bytes).map_err(|why| invalid(format!("{}: the log hour does not read: {why:?}", self.name)))?;
+        let mut light = self.light.clone();
+        for entry in entries {
+            match entry {
+                Entry::Seed => {}
+                Entry::Sight => light = Light::Lit,
+                Entry::Dark(dark) => light = Light::Dark(dark),
+                Entry::Born(birth) => {
+                    self.counts.carry(tables, &distinct(&birth.index));
+                    self.held.insert((hour, birth.id), birth.index);
+                }
+                Entry::Amend(amendment) => {
+                    let index = self.held.get_mut(&(amendment.born, amendment.id)).ok_or_else(|| invalid(format!("{}: an amendment at hour {hour} of occurrence {} born at hour {}, which this run never saw born", self.name, amendment.id, amendment.born)))?;
+                    let gained = grow(index, &amendment);
+                    self.counts.carry(tables, &gained);
+                }
+            }
+        }
+        if light != self.light {
+            if let Some(standing) = standing(tables, &light) {
+                tables.state(self.counts.table).standing(standing);
+            }
+            self.light = light;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn save(&self, w: &mut Writer) {
+        save::light(w, &self.light);
+        w.usize(self.held.len());
+        for (&(born, id), index) in &self.held {
+            save::hour(w, born);
+            w.u64(id);
+            w.list(index, |w, &(column, value)| {
+                w.u8(column);
+                w.u64(value);
+            });
+        }
+        self.counts.save(w);
+    }
+
+    pub(crate) fn load(&mut self, r: &mut Reader<'_>) -> Result<(), CodecError> {
+        self.light = save::light_of(r)?;
+        self.held.clear();
+        for _ in 0..r.usize()? {
+            let born = save::hour_of(r)?;
+            let id = r.u64()?;
+            let index = r.list(|r| Ok((r.u8()?, r.u64()?)))?;
+            self.held.insert((born, id), index);
+        }
+        self.counts = Counts::load(r)?;
+        Ok(())
+    }
+}
+
 pub const NEVER_AMENDED: &str = "Never amended";
 
-fn grow(index: &mut Vec<(u8, u64)>, amendment: &log::Amendment) {
+fn grow(index: &mut Vec<(u8, u64)>, amendment: &log::Amendment) -> Vec<(u8, u64)> {
+    let mut gained = Vec::new();
     for gain in &amendment.index {
         for &value in &gain.added {
             if !index.contains(&(gain.column, value)) {
                 index.push((gain.column, value));
+                gained.push((gain.column, value));
             }
         }
     }
+    gained
 }
 
 fn put_held(w: &mut Writer, born: i32, id: u64, held: &Held) {
@@ -360,6 +510,7 @@ impl LogWriter {
                 put_held(w, born, id, held);
             }
         });
+        w.opt(&self.counts, |w, counts| counts.save(w));
     }
 
     pub(crate) fn load(&mut self, r: &mut Reader<'_>) -> Result<(), CodecError> {
@@ -383,6 +534,7 @@ impl LogWriter {
             }
             Ok(Inherit { given: Inherited { parent, read, form, table }, line: None, amended })
         })?;
+        self.counts = r.opt(Counts::load)?;
         Ok(())
     }
 }
