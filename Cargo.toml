@@ -38,6 +38,7 @@ unify-ahash = { package = "ahash", version = "0.8.12", default-features = false,
 unify-egui-wgpu = { package = "egui-wgpu", version = "0.36.2", default-features = false, features = ["capture", "default", "fragile-send-sync-non-atomic-wasm", "macos-window-resize-jitter-fix", "winit"] }
 unify-egui-wgpu-linux = { package = "egui-wgpu", version = "0.36.2", default-features = false, features = ["capture", "default", "fragile-send-sync-non-atomic-wasm", "macos-window-resize-jitter-fix", "wayland", "winit", "x11"] }
 unify-egui-winit = { package = "egui-winit", version = "0.36.2", default-features = false, features = ["accesskit", "arboard", "bytemuck", "clipboard", "smithay-clipboard", "wayland", "x11"] }
+unify-either = { package = "either", version = "1.18.0", default-features = false, features = ["default", "std", "use_std"] }
 unify-futures-util = { package = "futures-util", version = "0.3.34", default-features = false, features = ["alloc", "async-await", "async-await-macro", "default", "futures-macro", "slab", "std"] }
 unify-getrandom = { package = "getrandom", version = "0.4.3", default-features = false, features = ["std", "sys_rng"] }
 unify-hashbrown = { package = "hashbrown", version = "0.17.1", default-features = false, features = ["default-hasher", "inline-more"] }
