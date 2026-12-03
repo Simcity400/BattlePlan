@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use recording_format::scan::{column_at, spans_at};
@@ -126,7 +126,7 @@ pub fn gaps(read: Hour, first: Hour) -> std::ops::Range<Hour> {
     read + 1..first
 }
 
-pub fn parent_spans(file: &RecordingFile, join: &Join, name: &str, hour: Hour) -> Result<HashMap<u64, (Hour, u64, i64)>, String> {
+pub fn parent_spans(file: &RecordingFile, join: &Join, name: &str, hour: Hour) -> Result<HashMap<u64, (Hour, u64, i64, bool)>, String> {
     let refused = |why: Refused| format!("the earlier session's {name} does not read: {why}");
     let form = file.root().forms.iter().position(|decl| decl.name == name).ok_or_else(|| format!("the earlier session wrote no {name}"))?;
     let dir = file.run_dir(join.parent).map_err(refused)?;
@@ -139,6 +139,36 @@ pub fn parent_spans(file: &RecordingFile, join: &Join, name: &str, hour: Hour) -
         .map_err(refused)?
         .unwrap_or_default()
         .into_iter()
-        .filter_map(|span| Some((span.key as u64, (span.from, number(span.values.first())? as u64, number(span.values.get(1))?))))
+        .filter_map(|span| Some((span.key as u64, (span.from, number(span.values.first())? as u64, number(span.values.get(1))?, number(span.values.get(2))? != 0))))
         .collect())
+}
+
+pub fn parent_lines(file: &RecordingFile, parent: recording_format::RunId, name: &str, hour: Hour) -> Result<(BTreeMap<u64, dataset::stream::Reading>, Option<dataset::stream::Dark>), String> {
+    let (reader, line) = crate::logs::opened(file, parent)?;
+    let form = reader.form(name).ok_or_else(|| format!("the earlier session wrote no {name}"))?;
+    let generation = recording::Generation::new(0);
+    let mut batch = reader.batch(&generation);
+    let slot = batch.carried(&recording::At { revision: reader.revision(), line: line.id, hour }, form);
+    let held = batch.run(None).take(slot).map_err(|why| format!("the earlier session's {name} does not read at hour {hour}: {why:?}"))?;
+    let recording::Carried::Table { columns, keys, cells } = &held.body else { return Err(format!("the earlier session's {name} is not a table of lines")) };
+    let mut lines = BTreeMap::new();
+    for (at, &key) in keys.iter().enumerate() {
+        let row = &cells[at * columns..(at + 1) * columns];
+        let number = match row.get(usize::from(recording_format::forms::total_number(0))) {
+            Some(recording::Cell::Value(recording::Scalar::Int(number))) => Some(*number),
+            _ => None,
+        };
+        let status = match row.get(usize::from(recording_format::forms::total_status(0))) {
+            Some(recording::Cell::Value(recording::Scalar::Bytes(bytes))) => bytes.to_vec(),
+            other => return Err(format!("the earlier session's {name} holds a line {key} without its status: {other:?}")),
+        };
+        let reading = crate::streams::reading_of(number, &status).map_err(|why| format!("the earlier session's {name} holds a line {key} that does not read: {why:?}"))?;
+        lines.insert(key as u64, reading);
+    }
+    let dark = match held.standing {
+        recording::Standing::NotRecorded(why) => Some(dataset::stream::Dark::Gap(why)),
+        recording::Standing::Unavailable(why) => Some(dataset::stream::Dark::Blind(why)),
+        recording::Standing::Complete | recording::Standing::Truncated { .. } | recording::Standing::Withheld(_) => None,
+    };
+    Ok((lines, dark))
 }

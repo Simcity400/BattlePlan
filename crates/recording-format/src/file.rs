@@ -42,6 +42,10 @@ impl RecordingFile {
         Ok(file)
     }
 
+    pub fn read_at(&self) -> Arc<dyn ReadAt + Send + Sync> {
+        Arc::clone(&self.read)
+    }
+
     pub fn revision(&self) -> Revision {
         self.revision
     }
