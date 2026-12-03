@@ -623,7 +623,9 @@ impl HistoricalJoins {
             self.last_holder_hour = Some(hour);
             return true;
         }
-        for &(_, key) in holders.deleted() {
+        let mut deleted: Vec<u128> = holders.deleted().iter().map(|&(_, key)| key).collect();
+        deleted.sort_unstable();
+        for key in deleted {
             self.close_holder_key(key);
         }
         for (row_slot, key) in holders.touched() {
