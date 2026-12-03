@@ -879,6 +879,8 @@ fn an_optional_value_that_is_none_is_missing_and_never_a_number() {
         (crate::Kind::OptionalI32, Written::Value(Number::Number(recording_format::cell::OPTIONAL_NONE))),
         (crate::Kind::OptionalU32, Written::Value(Number::Number(recording_format::cell::OPTIONAL_NONE))),
         (crate::Kind::OptionalI64, Written::Value(Number::Bytes(&[]))),
+        (crate::Kind::OptionalI64, Written::Missing(recording_format::cell::NONE)),
+        (crate::Kind::OptionalU64, Written::Missing(recording_format::cell::NONE)),
     ] {
         let mut plane = crate::source::Plane::new(kind);
         crate::file::Convert { kind, alive: false, run_first: 0 }.plane(&mut plane, cell).expect("a none value reads");
@@ -887,6 +889,15 @@ fn an_optional_value_that_is_none_is_missing_and_never_a_number() {
     let mut plane = crate::source::Plane::new(crate::Kind::OptionalI32);
     crate::file::Convert { kind: crate::Kind::OptionalI32, alive: false, run_first: 0 }.plane(&mut plane, Written::Value(Number::Number(-4))).expect("a value reads");
     assert_eq!(plane.cell(0), Cell::Value(Scalar::Int(-4)));
+    for (kind, cell, want) in [
+        (crate::Kind::OptionalI64, Written::Value(Number::Number(i64::MIN)), Scalar::Int(i64::MIN)),
+        (crate::Kind::OptionalU64, Written::Value(Number::Number(-1)), Scalar::Uint(u64::MAX)),
+        (crate::Kind::OptionalI64, Written::Value(Number::Bytes(&(-9i64).to_le_bytes())), Scalar::Int(-9)),
+    ] {
+        let mut plane = crate::source::Plane::new(kind);
+        crate::file::Convert { kind, alive: false, run_first: 0 }.plane(&mut plane, cell).expect("a 64-bit optional value reads");
+        assert_eq!(plane.cell(0), Cell::Value(want), "{kind:?}: a stored number is a value, whatever its bits");
+    }
     let (_, memory) = world();
     let reader = open_reader(memory, Limits::ASSIGNED, wall());
     assert_eq!(reader.text(RunId(0), crate::NONE_REASON), Some(crate::NONE_TEXT));

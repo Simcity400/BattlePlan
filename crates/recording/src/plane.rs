@@ -24,8 +24,8 @@ pub const fn width(kind: Kind) -> Width {
         Kind::U8 | Kind::I8 | Kind::Bool => Width::One,
         Kind::U16 | Kind::I16 => Width::Two,
         Kind::U32 | Kind::I32 => Width::Four,
-        Kind::U64 | Kind::I64 | Kind::OptionalI32 | Kind::OptionalU32 => Width::Eight,
-        Kind::OptionalI64 | Kind::OptionalU64 | Kind::Bytes | Kind::U32List | Kind::U64List | Kind::Opaque => Width::Var,
+        Kind::U64 | Kind::I64 | Kind::OptionalI32 | Kind::OptionalU32 | Kind::OptionalI64 | Kind::OptionalU64 => Width::Eight,
+        Kind::Bytes | Kind::U32List | Kind::U64List | Kind::Opaque => Width::Var,
     }
 }
 
@@ -382,14 +382,8 @@ pub fn scalar<'a>(kind: Kind, word: u64, bytes: impl FnOnce() -> &'a [u8]) -> Sc
         Kind::Bool => Scalar::Bool(word != 0),
         Kind::OptionalI32 => Scalar::Int(i64::from(word as u32 as i32)),
         Kind::OptionalU32 => Scalar::Uint(word & u64::from(u32::MAX)),
-        Kind::OptionalI64 | Kind::OptionalU64 => {
-            let held = bytes();
-            match <[u8; 8]>::try_from(held) {
-                Ok(bits) if kind == Kind::OptionalI64 => Scalar::Int(i64::from_le_bytes(bits)),
-                Ok(bits) => Scalar::Uint(u64::from_le_bytes(bits)),
-                Err(_) => Scalar::Bytes(Cow::Borrowed(held)),
-            }
-        }
+        Kind::OptionalI64 => Scalar::Int(word as i64),
+        Kind::OptionalU64 => Scalar::Uint(word),
         Kind::Bytes | Kind::U32List | Kind::U64List | Kind::Opaque => Scalar::Bytes(Cow::Borrowed(bytes())),
     }
 }

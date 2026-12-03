@@ -41,8 +41,10 @@ impl ColumnKind {
             | Kind::I64
             | Kind::Bool
             | Kind::OptionalI32
-            | Kind::OptionalU32 => ColumnKind::Number,
-            Kind::OptionalI64 | Kind::OptionalU64 | Kind::Bytes | Kind::U32List | Kind::U64List | Kind::Opaque => ColumnKind::Bytes,
+            | Kind::OptionalU32
+            | Kind::OptionalI64
+            | Kind::OptionalU64 => ColumnKind::Number,
+            Kind::Bytes | Kind::U32List | Kind::U64List | Kind::Opaque => ColumnKind::Bytes,
         }
     }
 
@@ -63,6 +65,19 @@ impl ColumnKind {
 }
 
 pub const OPTIONAL_NONE: i64 = i64::MIN;
+
+pub const NONE: ReasonId = StringId(u32::MAX);
+
+pub(crate) fn fit(kind: ColumnKind, cell: Cell<'_>) -> Cell<'_> {
+    match (kind, cell) {
+        (ColumnKind::Number, Cell::Value(Value::Bytes(bytes))) => match <[u8; 8]>::try_from(bytes) {
+            Ok(bits) => Cell::Value(Value::Number(i64::from_le_bytes(bits))),
+            Err(_) if bytes.is_empty() => Cell::Missing(NONE),
+            Err(_) => cell,
+        },
+        _ => cell,
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Value<'a> {

@@ -202,7 +202,7 @@ fn damaged(what: impl Into<String>) -> io::Error {
 }
 
 fn optional(kind: Kind) -> bool {
-    matches!(kind, Kind::OptionalI32 | Kind::OptionalU32 | Kind::OptionalI64 | Kind::OptionalU64)
+    matches!(kind, Kind::OptionalI32 | Kind::OptionalU32)
 }
 
 pub(crate) enum Read<'a> {
@@ -232,7 +232,7 @@ impl Convert {
             },
             recording_format::Cell::Value(recording_format::Value::Bytes(bytes)) if matches!(self.kind, Kind::OptionalI64 | Kind::OptionalU64) => match bytes.len() {
                 0 => Read::State(MISSING, NONE_REASON.0),
-                8 => Read::Bytes(bytes),
+                8 => Read::Number(u64::from_le_bytes(bytes.try_into().expect("eight bytes"))),
                 other => return Err(damaged(format!("an optional 64-bit value holds {other} bytes"))),
             },
             recording_format::Cell::Value(recording_format::Value::Bytes(bytes)) => Read::Bytes(bytes),
