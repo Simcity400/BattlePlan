@@ -11792,22 +11792,11 @@ dependencies = [
 name = "recorder-sizes"
 version = "0.1.0"
 dependencies = [
- "content-reader-key-names",
- "content-reader-map",
- "content-reader-province-area",
- "content-reader-regions",
- "either",
- "engine-executable",
- "engine-native-land",
- "recorder-derive-framework",
- "replay",
- "replay-capture-spool",
- "replay-columnar",
+ "engine-allocation",
+ "recording-format",
  "replay-data",
- "replay-derive",
  "replay-identity",
  "serde_json",
- "smallvec",
  "test-unify",
 ]
 
