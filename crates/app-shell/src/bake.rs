@@ -361,6 +361,8 @@ mod tests {
             assert_eq!(planned, !crate::io::live(&instance), "{instance} is planned by the bake exactly when some read of it is not served live");
         }
         assert!(live > 0, "some catalogued reads are served live");
+        let holders = dataset::holders::HOLDERS.instance(dataset::holders::HOLDERS.defaults());
+        assert!(crate::io::live(&holders) && !baked.contains(&holders.name()), "who held each slot is read from the recording at the hour, never waited for from the bake");
         eprintln!("catalogued reads served live: {live} of {reads}");
         eprintln!("reads still on the prepared path:\n{}", prepared.join("\n"));
         let order = order(&Baker::worker(std::env::temp_dir().join("battleplan.exe")), &std::env::temp_dir().join("r.battleplan"), 7, None, &std::env::temp_dir(), &std::env::temp_dir(), &BTreeMap::new(), &wants);
