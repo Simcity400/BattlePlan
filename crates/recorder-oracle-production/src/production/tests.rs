@@ -129,7 +129,7 @@ fn output_frame(
     frame
 }
 
-fn output_replay(frames: Vec<DecodedFrame>) -> Replay {
+fn output_replay(frames: Vec<DecodedFrame>) -> Recording {
     use replay_capture_spool::spool::Record;
     use replay_data::{
         identity::Identity, identity::Roster, identity::SessionStart, identity::Verification,
@@ -191,7 +191,7 @@ fn output_replay(frames: Vec<DecodedFrame>) -> Replay {
             }]));
         records.push(Record::Frame(encoder.encode(frame, false).unwrap()));
     }
-    Replay::from_records(recorder_derive::writers(), b"campaign".to_vec(), &[records]).unwrap()
+    Recording::from_records(recorder_derive::writers(), b"campaign".to_vec(), &[records]).unwrap()
 }
 
 #[test]

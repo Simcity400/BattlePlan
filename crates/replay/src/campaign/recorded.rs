@@ -286,8 +286,8 @@ impl Recorded {
         Some((first, last))
     }
 
-    pub fn recorded_hours(&self, branch: BranchId) -> Vec<Hour> {
-        self.index.iter().filter(|span| span.branch == branch).flat_map(|span| span.first_hour..=span.last_hour).collect()
+    pub fn recorded_hours(&self, branch: BranchId) -> io::Result<Vec<Hour>> {
+        Ok(self.index.iter().filter(|span| span.branch == branch).flat_map(|span| span.first_hour..=span.last_hour).collect())
     }
 
     pub fn span_at(&self, branch: BranchId, hour: Hour) -> Option<&Span> {

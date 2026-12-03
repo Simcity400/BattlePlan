@@ -545,7 +545,7 @@ fn busy_drain_span_never_bridges_an_unrecorded_hour_or_another_branch() {
     );
 }
 
-fn settlement_replay(frames: Vec<DecodedFrame>) -> Replay {
+fn settlement_replay(frames: Vec<DecodedFrame>) -> Recording {
     use replay_capture_spool::spool::Record;
     use replay_data::{
         identity::CaptureMode, identity::Identity, identity::Roster, identity::SampleBoundary,
@@ -614,7 +614,7 @@ fn settlement_replay(frames: Vec<DecodedFrame>) -> Replay {
             }]));
         records.push(Record::Frame(encoder.encode(frame, false).unwrap()));
     }
-    Replay::from_records(recorder_derive::writers(), b"campaign".to_vec(), &[records]).unwrap()
+    Recording::from_records(recorder_derive::writers(), b"campaign".to_vec(), &[records]).unwrap()
 }
 
 #[test]

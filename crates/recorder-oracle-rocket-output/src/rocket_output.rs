@@ -1,10 +1,10 @@
 use super::{Report, complete, daily_read, invalid};
-use replay::campaign::Replay;
+use replay::campaign::recorded::Recorded as Recording;
 use replay_data::{rows::RocketProductionOutputRow, rows::RowCodec, rows::TableId, rows::tables};
 use replay_frame::frame::DecodedFrame;
 use std::{collections::BTreeMap, io};
 
-pub fn compare(replay: &Replay, frame: &DecodedFrame, report: &mut Report) -> io::Result<()> {
+pub fn compare(replay: &Recording, frame: &DecodedFrame, report: &mut Report) -> io::Result<()> {
     report.limitation(
         "rocket ready counts and current progress in a save cannot certify historical IC or deliveries; this self-check verifies recorded continuity only",
         "RocketProductionOutput",
@@ -20,10 +20,10 @@ pub fn compare(replay: &Replay, frame: &DecodedFrame, report: &mut Report) -> io
         .iter()
         .filter(|block| block.branch == frame.branch && block.first_hour <= frame.hour)
     {
-        replay.visit_blocks(
+        replay.visit(
             &[block],
             &selected,
-            |_, _, hour_frame| {
+            |_, hour_frame| {
             if hour_frame.hour > frame.hour {
                 return Ok(false);
             }
@@ -54,7 +54,7 @@ impl Continuity {
         }) {
             self.previous.clear();
         }
-        if !daily_read(&frame.metrics, TableId::RocketProductionOutput) {
+        if !daily_read(frame, TableId::RocketProductionOutput) {
             return Ok(());
         }
         self.read = Some(frame.hour);
