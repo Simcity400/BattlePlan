@@ -810,6 +810,7 @@ enum Lead {
 struct Two<'a> {
     lead: Lead,
     title: &'a str,
+    spoken: Option<&'a str>,
     detail: Option<&'a str>,
     current: bool,
     dot: bool,
@@ -819,7 +820,7 @@ struct Two<'a> {
 fn two_line_row(ui: &mut egui::Ui, kit: &Kit, row: &Two<'_>) -> (egui::Response, bool) {
     let c = &kit.c;
     let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), c.campaign_row_height), egui::Sense::click());
-    let title = row.title.to_owned();
+    let title = row.spoken.unwrap_or(row.title).to_owned();
     response.widget_info(|| {
         let mut info = egui::WidgetInfo::labeled(egui::WidgetType::Button, true, title.as_str());
         info.selected = Some(row.current);
@@ -1226,7 +1227,8 @@ fn campaigns(ui: &mut egui::Ui, kit: &Kit, app: &App, header: Option<&HeaderShow
         let current = shown == Some(role);
         let flag = header.filter(|header| current && header.role == role).and_then(|header| header.flag.clone()).and_then(Result::ok);
         let lead = flag.map_or(Lead::Icon(crate::icons::Icon::Flag), Lead::Flag);
-        let row = Two { lead, title: &label, detail: folder.as_deref(), current, dot: current && several, action: Some((crate::icons::Icon::Close, format!("Close {name}"))) };
+        let spoken = if current { shown_campaign(&label) } else { show_campaign(&label) };
+        let row = Two { lead, title: &label, spoken: Some(&spoken), detail: folder.as_deref(), current, dot: current && several, action: Some((crate::icons::Icon::Close, format!("Close {name}"))) };
         let (response, closed) = two_line_row(ui, kit, &row);
         let response = match slot.path() {
             Some(path) => response.on_hover_text(path.display().to_string()),
@@ -1318,13 +1320,21 @@ fn library(ui: &mut egui::Ui, kit: &Kit, app: &App, search: &str, entered: bool,
             let current = holder.is_some() && holder == app.campaigns().shown_role();
             let text = if holder.is_some() && !current { format!("{label} · {OPEN_ALREADY}") } else { (*label).clone() };
             let folder = entry.path.parent().and_then(|parent| parent.file_name()).map(|name| name.to_string_lossy().into_owned());
-            let row = Two { lead: Lead::Icon(crate::icons::Icon::File), title: &text, detail: folder.as_deref(), current, dot: false, action: None };
+            let row = Two { lead: Lead::Icon(crate::icons::Icon::File), title: &text, spoken: None, detail: folder.as_deref(), current, dot: false, action: None };
             let (response, _) = two_line_row(ui, kit, &row);
             if response.on_hover_text(entry.path.display().to_string()).clicked() {
                 acts.push(Act::app(AppEvent::Open(entry.path.clone())));
             }
         }
     });
+}
+
+pub fn shown_campaign(name: &str) -> String {
+    format!("{name}, shown campaign")
+}
+
+pub fn show_campaign(name: &str) -> String {
+    format!("Show {name}")
 }
 
 pub fn entry_labels(entries: &[app_state::library::Entry], root: Option<&std::path::Path>) -> Vec<String> {
@@ -1597,9 +1607,24 @@ fn play_button(ui: &mut egui::Ui, kit: &Kit, playing: bool, enabled: bool) -> eg
     kit_ui::on_hover_tooltip(response, kit, name, false)
 }
 
+pub const PLAYBACK: &str = "Playback";
+pub const PLAYBACK_CONTROLS: &str = "Playback controls";
+pub const PLAYBACK_HELP: &str = "Dates are in the shown campaign’s game calendar. A date picked in the calendar is a draft until Go to date, or Enter on a day. Only views following playback move with these controls.";
+
+fn named_group(ui: &egui::Ui, label: &str, description: Option<&str>) {
+    ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
+        node.set_role(egui::accesskit::Role::Group);
+        node.set_label(label);
+        if let Some(description) = description {
+            node.set_description(description);
+        }
+    });
+}
+
 fn playback(ui: &mut egui::Ui, kit: &Kit, state: &PlaybackState<'_>, history: &mut dyn FnMut(&mut egui::Ui), acts: &mut Vec<Act>) {
     let c = &kit.c;
     ui.horizontal_centered(|ui| {
+        named_group(ui, PLAYBACK, Some(PLAYBACK_HELP));
         ui.spacing_mut().item_spacing.x = c.header_gap;
         let (first, last) = state.extent.map_or((0, 0), |extent| (extent.first, extent.last));
         let hour = state.sample.map_or(first, |sample| sample.hour());
@@ -1632,6 +1657,7 @@ fn playback(ui: &mut egui::Ui, kit: &Kit, state: &PlaybackState<'_>, history: &m
             crate::components::calendar::header_date_picker(ui, kit, state.sample, state.extent, state.gaps, acts);
         }
         ui.horizontal_centered(|ui| {
+            named_group(ui, PLAYBACK_CONTROLS, None);
             ui.spacing_mut().item_spacing.x = if state.narrow { c.menu_item_gap } else { c.toolbar_gap };
             if step_button(ui, kit, crate::icons::Icon::ChevronsLeft, PREVIOUS_HOUR, open && hour > first).clicked() {
                 acts.push(Act::app(AppEvent::Playback(PlaybackEvent::Step(Step::HourBack))));
@@ -2502,6 +2528,23 @@ mod tests {
         assert!(first_labels.contains(&PLAY), "Play button exposed while paused: {first_labels:?}");
         assert!(first_labels.contains(&NEXT_HOUR), "Next hour button exposed: {first_labels:?}");
         assert!(first_labels.iter().any(|label| label.starts_with("Playback speed:")), "speed trigger has Playback speed accessible name: {first_labels:?}");
+        let group = |label: &str| {
+            first_update
+                .nodes
+                .iter()
+                .find(|(_, node)| node.role() == egui::accesskit::Role::Group && node.label() == Some(label))
+                .map(|(_, node)| node.clone())
+                .unwrap_or_else(|| panic!("a group named {label} for a screen reader: {first_labels:?}"))
+        };
+        let id_of = |label: &str| first_update.nodes.iter().find(|(_, node)| node.label() == Some(label)).map(|(id, _)| *id).unwrap();
+        let section = group(PLAYBACK);
+        assert_eq!(section.description(), Some(PLAYBACK_HELP), "the playback section says what its date is and how a date commits");
+        let controls = group(PLAYBACK_CONTROLS);
+        for button in [PREVIOUS_HOUR, PLAY, NEXT_HOUR] {
+            assert!(controls.children().contains(&id_of(button)), "{button} sits in the Playback controls group");
+        }
+        assert!(section.children().contains(&id_of(PLAYBACK_CONTROLS)), "the controls group sits inside the Playback section");
+        assert_eq!((shown_campaign("Plan Z"), show_campaign("Plan Z")), ("Plan Z, shown campaign".to_owned(), "Show Plan Z".to_owned()), "a campaign row says whether it is the shown campaign");
 
         let playing_state = PlaybackState { sample: Some(playing), ..state };
         let mut out_playing = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
