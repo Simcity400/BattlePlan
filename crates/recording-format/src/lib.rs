@@ -27,11 +27,11 @@ pub use cell::{Cell, ColumnKind, OwnedCell, State, Value};
 pub use close::{Class, CloseRule, CloseRules};
 pub use codec::Codec;
 pub use directory::{
-    AmendEntry, ColumnDir, ColumnSpec, DirectoryPage, EpochEntry, Evidence, Join, KeyBlockEntry, LogBlockEntry, Order, Refresh, Revision, Root,
+    AmendEntry, ColumnDir, ColumnSpec, Continued, DirectoryPage, EpochEntry, EpochPart, Evidence, Join, KeyBlockEntry, LogBlockEntry, Order, Refresh, Revision, Root,
     RunDir, RunRef, RunStart, Shape, StartReason, TableDir, TableSpec, YearPage,
 };
 pub use envelope::{Extent, SectionKind};
-pub use epoch::{Column, Epoch};
+pub use epoch::{ChunkRange, Column, Epoch, chunks_of};
 pub use file::RecordingFile;
 pub use forms::{Carry, FormDecl, FormKind, Seed};
 pub use ids::{ColumnId, Field, FormId, HOURS_A_YEAR, Hour, Key, Ordinal, ReasonId, RunId, StringId, TableId};

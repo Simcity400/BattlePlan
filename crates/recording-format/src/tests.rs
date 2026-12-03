@@ -52,7 +52,7 @@ fn epochs_of(file: &RecordingFile, dir: &RunDir, table: usize, column: usize) ->
     for extent in held.years.iter().flatten() {
         entries.extend(file.year_page(extent).expect("the year page reads").epochs);
     }
-    entries.extend(held.recent.iter().copied());
+    entries.extend(held.recent.iter().cloned());
     entries
 }
 

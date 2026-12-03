@@ -6,11 +6,11 @@ use crate::cell::{Cell, ColumnKind, OwnedCell, State, Value, reason_of, reason_s
 use crate::close::{CloseRule, CloseRules};
 use crate::codec::{CHOSEN, Codec};
 use crate::directory::{
-    AmendEntry, DirectoryPage, EpochEntry, KeyBlockEntry, LogBlockEntry, Revision, Root, RunDir, RunRef, RunStart, Shape, TableDelta,
+    AmendEntry, Continued, DirectoryPage, EpochEntry, EpochPart, KeyBlockEntry, LogBlockEntry, Revision, Root, RunDir, RunRef, RunStart, Shape, TableDelta,
     TableDir, TableSpec, YearPage, encode_run_list,
 };
 use crate::envelope::{Extent, SectionKind, footer, root_digest, section};
-use crate::epoch::{ChangeRun, encode_epoch, encode_snapshot};
+use crate::epoch::{ChangeRun, encode_epoch, encode_part, encode_snapshot};
 use crate::forms::{FormDecl, SPAN_BEGAN, SPAN_FROM, SPAN_VALUES};
 use crate::header::header;
 use crate::ids::{Field, FormId, Hour, Key, Ordinal, RunId, TableId, year_of};
@@ -50,8 +50,10 @@ fn cell_at<'a>(kind: ColumnKind, numbers: &[i64], states: &[u8], bytes: &'a [Vec
 struct OpenEpoch {
     first: Hour,
     keys: usize,
-    snapshot: Vec<u8>,
+    snapshot: Option<Vec<u8>>,
     run: ChangeRun,
+    written: Hour,
+    committed: u32,
 }
 
 #[derive(Debug)]
@@ -66,12 +68,9 @@ struct ColumnWriter {
     open: Option<OpenEpoch>,
 }
 
-struct Closed {
-    first: Hour,
-    last: Hour,
-    keys: u32,
-    changes: u32,
-    raw: Vec<u8>,
+enum Piece {
+    Head { first: Hour, through: Hour, keys: u32, changes: u32, closed: bool, raw: Vec<u8> },
+    Part { first: Hour, after: Hour, through: Hour, changes: u32, closed: bool, raw: Option<Vec<u8>> },
 }
 
 impl ColumnWriter {
@@ -157,21 +156,61 @@ impl ColumnWriter {
         self.pending = pending;
     }
 
-    fn settle(&mut self, hour: Hour, live: u64) -> Option<Closed> {
+    fn settle(&mut self, hour: Hour, live: u64) -> Option<Piece> {
         if self.open.is_none() {
             let snapshot = encode_snapshot(self.kind, &self.numbers, &self.states, &self.bytes);
-            self.open = Some(OpenEpoch { first: hour, keys: self.numbers.len(), snapshot, run: ChangeRun::new(hour) });
+            self.open = Some(OpenEpoch {
+                first: hour,
+                keys: self.numbers.len(),
+                snapshot: Some(snapshot),
+                run: ChangeRun::new(hour),
+                written: hour,
+                committed: 0,
+            });
             return None;
         }
         let open = self.open.as_ref()?;
-        let closes = open.first < hour && self.rule.closes(open.first, hour, open.run.len() as u64, live);
+        let changes = u64::from(open.committed) + open.run.len() as u64;
+        let closes = open.first < hour && self.rule.closes(open.first, hour, changes, live);
         if closes { self.close(hour) } else { None }
     }
 
-    fn close(&mut self, last: Hour) -> Option<Closed> {
-        let open = self.open.take()?;
-        let raw = encode_epoch(self.kind, open.first, last, open.keys, &open.snapshot, &open.run);
-        Some(Closed { first: open.first, last, keys: open.keys as u32, changes: open.run.len() as u32, raw })
+    fn close(&mut self, last: Hour) -> Option<Piece> {
+        let mut open = self.open.take()?;
+        Some(self.piece(&mut open, last, true))
+    }
+
+    fn commit(&mut self, through: Hour) -> Option<Piece> {
+        let mut open = self.open.take()?;
+        let piece = (open.snapshot.is_some() || !open.run.is_empty()).then(|| self.piece(&mut open, through, false));
+        self.open = Some(open);
+        piece
+    }
+
+    fn piece(&self, open: &mut OpenEpoch, through: Hour, closed: bool) -> Piece {
+        let changes = open.run.len() as u32;
+        let piece = match open.snapshot.take() {
+            Some(snapshot) => Piece::Head {
+                first: open.first,
+                through,
+                keys: open.keys as u32,
+                changes,
+                closed,
+                raw: encode_epoch(self.kind, open.first, through, open.keys, &snapshot, &open.run),
+            },
+            None => Piece::Part {
+                first: open.first,
+                after: open.written,
+                through,
+                changes,
+                closed,
+                raw: (changes > 0).then(|| encode_part(self.kind, open.written, through, &open.run)),
+            },
+        };
+        open.committed += changes;
+        open.written = through;
+        open.run = ChangeRun::new(through);
+        piece
     }
 
     fn open_first(&self) -> Option<Hour> {
@@ -180,7 +219,7 @@ impl ColumnWriter {
 }
 
 enum Pending {
-    Epoch { table: u32, column: u32, closed: Closed },
+    Epoch { table: u32, column: u32, piece: Piece },
     Keys { table: u32, first: Ordinal, count: u32, raw: Vec<u8> },
     Rows { table: u32, first_row: u64, rows: u32, first: Hour, last: Hour, raw: Vec<u8> },
     Amend { table: u32, first: Hour, last: Hour, low: u64, high: u64, count: u32, raw: Vec<u8> },
@@ -373,16 +412,24 @@ impl StateTable {
         }
         let live = self.live();
         for (at, column) in self.columns.iter_mut().enumerate() {
-            if let Some(closed) = column.settle(hour, live) {
-                out.push(Pending::Epoch { table: self.index, column: at as u32, closed });
+            if let Some(piece) = column.settle(hour, live) {
+                out.push(Pending::Epoch { table: self.index, column: at as u32, piece });
             }
         }
     }
 
     fn close_all(&mut self, last: Hour, out: &mut Vec<Pending>) {
         for (at, column) in self.columns.iter_mut().enumerate() {
-            if let Some(closed) = column.close(last) {
-                out.push(Pending::Epoch { table: self.index, column: at as u32, closed });
+            if let Some(piece) = column.close(last) {
+                out.push(Pending::Epoch { table: self.index, column: at as u32, piece });
+            }
+        }
+    }
+
+    fn commit_all(&mut self, through: Hour, out: &mut Vec<Pending>) {
+        for (at, column) in self.columns.iter_mut().enumerate() {
+            if let Some(piece) = column.commit(through) {
+                out.push(Pending::Epoch { table: self.index, column: at as u32, piece });
             }
         }
     }
@@ -396,9 +443,6 @@ impl StateTable {
         }
     }
 
-    fn open_first(&self) -> Option<Hour> {
-        self.columns.iter().filter_map(ColumnWriter::open_first).min()
-    }
 }
 
 #[derive(Debug)]
@@ -621,8 +665,10 @@ impl RunWriter {
         for table in &mut self.tables {
             match table {
                 TableWriter::State(table) => {
-                    if finish && let Some(last) = last {
-                        table.close_all(last, out);
+                    match (finish, last) {
+                        (true, Some(last)) => table.close_all(last, out),
+                        (false, Some(last)) => table.commit_all(last, out),
+                        (_, None) => {}
                     }
                     table.flush(out);
                 }
@@ -634,12 +680,22 @@ impl RunWriter {
         }
     }
 
-    fn place(&mut self, pending: Pending, extent: Extent) {
+    fn place(&mut self, pending: Pending, placed: Option<Extent>) {
+        let extent = placed.unwrap_or(Extent::EMPTY);
         match pending {
-            Pending::Epoch { table, column, closed } => {
-                let entry = EpochEntry { first: closed.first, last: closed.last, keys: closed.keys, changes: closed.changes, extent };
-                self.dir.tables[table as usize].columns[column as usize].recent.push(entry);
+            Pending::Epoch { table, column, piece: Piece::Head { first, through, keys, changes, closed, .. } } => {
+                let part = EpochPart { after: first, through, changes, extent };
+                let entry = EpochEntry { first, last: through, closed, keys, changes, parts: vec![part] };
+                self.dir.tables[table as usize].columns[column as usize].recent.push(entry.clone());
                 self.delta(table).epochs.push((column, entry));
+            }
+            Pending::Epoch { table, column, piece: Piece::Part { first, after, through, changes, closed, .. } } => {
+                let part = placed.map(|extent| EpochPart { after, through, changes, extent });
+                let held = &mut self.dir.tables[table as usize].columns[column as usize].recent;
+                if let Some(entry) = held.iter_mut().rev().find(|entry| entry.first == first) {
+                    entry.continue_with(part, through, closed);
+                }
+                self.delta(table).continued.push(Continued { column, first, part, through, closed });
             }
             Pending::Keys { table, first, count, .. } => {
                 let entry = KeyBlockEntry { first, count, extent };
@@ -668,14 +724,7 @@ impl RunWriter {
     }
 
     fn through(&self) -> Hour {
-        let ended = self.ended.unwrap_or(self.dir.start.first - 1);
-        self.tables
-            .iter()
-            .filter_map(|table| match table {
-                TableWriter::State(table) => table.open_first().map(|first| first - 1),
-                TableWriter::Log(_) => None,
-            })
-            .fold(ended, Hour::min)
+        self.ended.unwrap_or(self.dir.start.first - 1)
     }
 
     fn take_standings(&mut self) {
@@ -806,10 +855,14 @@ impl<S: Sink> FileWriter<S> {
     fn place(&mut self, at: usize, pending: Vec<Pending>) -> io::Result<()> {
         for mut item in pending {
             let raw = match &mut item {
-                Pending::Epoch { closed, .. } => std::mem::take(&mut closed.raw),
-                Pending::Keys { raw, .. } | Pending::Rows { raw, .. } | Pending::Amend { raw, .. } | Pending::Lexicon { raw } => std::mem::take(raw),
+                Pending::Epoch { piece: Piece::Head { raw, .. }, .. } => Some(std::mem::take(raw)),
+                Pending::Epoch { piece: Piece::Part { raw, .. }, .. } => raw.take(),
+                Pending::Keys { raw, .. } | Pending::Rows { raw, .. } | Pending::Amend { raw, .. } | Pending::Lexicon { raw } => Some(std::mem::take(raw)),
             };
-            let extent = put(&mut self.sink, self.codec, raw)?;
+            let extent = match raw {
+                Some(raw) => Some(put(&mut self.sink, self.codec, raw)?),
+                None => None,
+            };
             self.runs[at].place(item, extent);
         }
         Ok(())
@@ -824,7 +877,7 @@ impl<S: Sink> FileWriter<S> {
             let run = &mut self.runs[at];
             let first = run.dir.start.first;
             let held = &mut run.dir.tables[table as usize].columns[column as usize];
-            let epochs: Vec<EpochEntry> = held.recent.iter().copied().filter(|entry| year_of(first, entry.first) == year).collect();
+            let epochs: Vec<EpochEntry> = held.recent.iter().cloned().filter(|entry| year_of(first, entry.first) == year).collect();
             let extent = put(&mut self.sink, self.codec, YearPage { epochs }.encode())?;
             let run = &mut self.runs[at];
             let held = &mut run.dir.tables[table as usize].columns[column as usize];
@@ -838,6 +891,7 @@ impl<S: Sink> FileWriter<S> {
         let run = &mut self.runs[at];
         let through = run.through();
         run.dir.through = through;
+        run.dir.extend_open(through);
         run.dir.finished = finish;
         let year = run.dir.year(run.ended.unwrap_or(run.dir.start.first));
         let consolidate = finish || run.directory.is_none() || year > run.directory_year;

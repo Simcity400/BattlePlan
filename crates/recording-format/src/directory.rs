@@ -2,6 +2,7 @@ use crate::bits::{Bytes, Out};
 use crate::cell::ColumnKind;
 use crate::close::Class;
 use crate::envelope::{Extent, SectionKind, open_section, section};
+use crate::epoch::{ChunkRange, chunks_of};
 use crate::forms::FormDecl;
 use crate::ids::{Field, Hour, Ordinal, RunId, TableId, year_of};
 use crate::refused::Refused;
@@ -187,29 +188,96 @@ impl TableSpec {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct EpochEntry {
-    pub first: Hour,
-    pub last: Hour,
-    pub keys: u32,
+pub struct EpochPart {
+    pub after: Hour,
+    pub through: Hour,
     pub changes: u32,
     pub extent: Extent,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct EpochEntry {
+    pub first: Hour,
+    pub last: Hour,
+    pub closed: bool,
+    pub keys: u32,
+    pub changes: u32,
+    pub parts: Vec<EpochPart>,
+}
+
 impl EpochEntry {
+    pub fn chunks(&self) -> ChunkRange {
+        chunks_of(self.keys as usize)
+    }
+
+    pub fn holds(&self, hour: Hour) -> bool {
+        self.first <= hour && hour <= self.last
+    }
+
+    pub(crate) fn continue_with(&mut self, part: Option<EpochPart>, through: Hour, closed: bool) {
+        if let Some(part) = part {
+            self.changes += part.changes;
+            self.parts.push(part);
+        }
+        self.last = self.last.max(through);
+        self.closed = closed;
+    }
+
     fn write(&self, out: &mut Out) {
         out.zigzag(i64::from(self.first));
         out.varint(u64::from((self.last - self.first) as u32));
+        out.u8(u8::from(self.closed));
         out.varint(u64::from(self.keys));
         out.varint(u64::from(self.changes));
-        self.extent.write(out);
+        out.varint(self.parts.len() as u64);
+        for part in &self.parts {
+            write_part(out, self.first, part);
+        }
     }
 
     fn read(bytes: &mut Bytes<'_>) -> Result<EpochEntry, Refused> {
         let first = bytes.hour()?;
-        let span = bytes.varint_u32()?;
-        let last = Hour::try_from(i64::from(first) + i64::from(span)).map_err(|_| Refused::damaged("an epoch entry", "ends out of range"))?;
-        Ok(EpochEntry { first, last, keys: bytes.varint_u32()?, changes: bytes.varint_u32()?, extent: Extent::read(bytes)? })
+        let last = after_span(bytes, first, "an epoch entry")?;
+        let closed = bytes.u8()? != 0;
+        let keys = bytes.varint_u32()?;
+        let changes = bytes.varint_u32()?;
+        let count = bytes.count()?;
+        if count == 0 {
+            return Err(Refused::damaged("an epoch entry", "names no parts"));
+        }
+        let mut parts = Vec::with_capacity(count.min(bytes.remaining()));
+        for _ in 0..count {
+            parts.push(read_part(bytes, first)?);
+        }
+        Ok(EpochEntry { first, last, closed, keys, changes, parts })
     }
+}
+
+fn after_span(bytes: &mut Bytes<'_>, from: Hour, what: &'static str) -> Result<Hour, Refused> {
+    let span = bytes.varint_u32()?;
+    Hour::try_from(i64::from(from) + i64::from(span)).map_err(|_| Refused::damaged(what, "ends out of range"))
+}
+
+fn write_part(out: &mut Out, first: Hour, part: &EpochPart) {
+    out.varint(u64::from((part.after - first) as u32));
+    out.varint(u64::from((part.through - part.after) as u32));
+    out.varint(u64::from(part.changes));
+    part.extent.write(out);
+}
+
+fn read_part(bytes: &mut Bytes<'_>, first: Hour) -> Result<EpochPart, Refused> {
+    let after = after_span(bytes, first, "an epoch's part")?;
+    let through = after_span(bytes, after, "an epoch's part")?;
+    Ok(EpochPart { after, through, changes: bytes.varint_u32()?, extent: Extent::read(bytes)? })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Continued {
+    pub column: u32,
+    pub first: Hour,
+    pub part: Option<EpochPart>,
+    pub through: Hour,
+    pub closed: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -494,9 +562,19 @@ impl RunDir {
             table.keys = table.keys.max(delta.keys);
             table.key_blocks.extend(delta.key_blocks.iter().copied());
             table.standings.extend(&delta.standings);
-            for &(column, entry) in &delta.epochs {
-                let held = table.columns.get_mut(column as usize).ok_or_else(|| Refused::damaged("a directory page", "names a column out of range"))?;
-                held.recent.push(entry);
+            for (column, entry) in &delta.epochs {
+                let held = table.columns.get_mut(*column as usize).ok_or_else(|| Refused::damaged("a directory page", "names a column out of range"))?;
+                held.recent.push(entry.clone());
+            }
+            for continued in &delta.continued {
+                let held = table.columns.get_mut(continued.column as usize).ok_or_else(|| Refused::damaged("a directory page", "names a column out of range"))?;
+                let entry = held
+                    .recent
+                    .iter_mut()
+                    .rev()
+                    .find(|entry| entry.first == continued.first && !entry.closed)
+                    .ok_or_else(|| Refused::damaged("a directory page", format!("continues an epoch of hour {} that is not open", continued.first)))?;
+                entry.continue_with(continued.part, continued.through, continued.closed);
             }
             for &(column, year, extent) in &delta.years {
                 let held = table.columns.get_mut(column as usize).ok_or_else(|| Refused::damaged("a directory page", "names a column out of range"))?;
@@ -510,7 +588,20 @@ impl RunDir {
             table.log_blocks.extend(delta.log_blocks.iter().copied());
             table.amendments.extend(delta.amendments.iter().copied());
         }
+        self.extend_open(self.through);
         Ok(())
+    }
+
+    pub(crate) fn extend_open(&mut self, through: Hour) {
+        for table in &mut self.tables {
+            for column in &mut table.columns {
+                if let Some(entry) = column.recent.last_mut()
+                    && !entry.closed
+                {
+                    entry.last = entry.last.max(through);
+                }
+            }
+        }
     }
 }
 
@@ -522,6 +613,7 @@ pub struct TableDelta {
     pub key_blocks: Vec<KeyBlockEntry>,
     pub standings: Vec<(Hour, Standing)>,
     pub epochs: Vec<(u32, EpochEntry)>,
+    pub continued: Vec<Continued>,
     pub years: Vec<(u32, u32, Extent)>,
     pub log_blocks: Vec<LogBlockEntry>,
     pub amendments: Vec<AmendEntry>,
@@ -565,6 +657,20 @@ impl DirectoryPage {
             for (column, entry) in &delta.epochs {
                 out.varint(u64::from(*column));
                 entry.write(&mut out);
+            }
+            out.varint(delta.continued.len() as u64);
+            for continued in &delta.continued {
+                out.varint(u64::from(continued.column));
+                out.zigzag(i64::from(continued.first));
+                out.zigzag(i64::from(continued.through));
+                out.u8(u8::from(continued.closed));
+                match &continued.part {
+                    None => out.u8(0),
+                    Some(part) => {
+                        out.u8(1);
+                        write_part(&mut out, continued.first, part);
+                    }
+                }
             }
             out.varint(delta.years.len() as u64);
             for (column, year, extent) in &delta.years {
@@ -612,6 +718,19 @@ impl DirectoryPage {
                 epochs.push((column, EpochEntry::read(&mut bytes)?));
             }
             let count = bytes.count()?;
+            let mut continued = Vec::with_capacity(count.min(bytes.remaining()));
+            for _ in 0..count {
+                let column = bytes.varint_u32()?;
+                let first = bytes.hour()?;
+                let through = bytes.hour()?;
+                let closed = bytes.u8()? != 0;
+                let part = match bytes.u8()? {
+                    0 => None,
+                    _ => Some(read_part(&mut bytes, first)?),
+                };
+                continued.push(Continued { column, first, part, through, closed });
+            }
+            let count = bytes.count()?;
             let mut years = Vec::with_capacity(count.min(bytes.remaining()));
             for _ in 0..count {
                 let column = bytes.varint_u32()?;
@@ -628,7 +747,7 @@ impl DirectoryPage {
             for _ in 0..count {
                 amendments.push(read_amend(&mut bytes)?);
             }
-            tables.push(TableDelta { table, spec, keys, key_blocks, standings, epochs, years, log_blocks, amendments });
+            tables.push(TableDelta { table, spec, keys, key_blocks, standings, epochs, continued, years, log_blocks, amendments });
         }
         bytes.finish("a directory page")?;
         Ok(DirectoryPage { previous, through, finished, lexicon, tables })

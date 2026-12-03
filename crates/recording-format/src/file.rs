@@ -3,7 +3,7 @@ use std::sync::Arc;
 use crate::cell::ColumnKind;
 use crate::directory::{AmendEntry, DirectoryPage, EpochEntry, LogBlockEntry, Revision, Root, RunDir, RunRef, TableDir, YearPage, decode_run_list};
 use crate::envelope::{Extent, SectionKind, last_footer, open_section};
-use crate::epoch::Epoch;
+use crate::epoch::{ChunkRange, Epoch};
 use crate::header::{HEADER_BYTES, check};
 use crate::ids::{Hour, RunId, year_of};
 use crate::keys::KeyMap;
@@ -100,27 +100,46 @@ impl RecordingFile {
         }
         let held = dir.tables.get(table).and_then(|table| table.columns.get(column)).ok_or_else(|| Refused::damaged("a run directory", "has no such column"))?;
         let after = held.recent.partition_point(|entry| entry.first <= hour);
-        if let Some(entry) = after.checked_sub(1).map(|at| held.recent[at])
+        if let Some(entry) = after.checked_sub(1).map(|at| &held.recent[at])
             && hour <= entry.last
         {
-            return Ok(Some(entry));
+            return Ok(Some(entry.clone()));
         }
         let year = year_of(dir.start.first, hour);
         for year in [Some(year), year.checked_sub(1)].into_iter().flatten() {
             if let Some(Some(extent)) = held.years.get(year as usize)
                 && let Some(entry) = self.year_page(extent)?.holding(hour)
             {
-                return Ok(Some(*entry));
+                return Ok(Some(entry.clone()));
             }
         }
         Ok(None)
     }
 
-    pub fn epoch(&self, entry: &EpochEntry) -> Result<Epoch, Refused> {
-        let epoch = Epoch::decode(&self.section(&entry.extent)?)?;
-        if epoch.first != entry.first || epoch.last != entry.last || epoch.keys() != entry.keys as usize || epoch.changes.len() != entry.changes as usize {
-            return Err(Refused::damaged("an epoch", format!("differs from its directory entry at hour {}", entry.first)));
+    pub fn epoch(&self, entry: &EpochEntry, chunks: ChunkRange) -> Result<Epoch, Refused> {
+        let differs = || Refused::damaged("an epoch", format!("differs from its directory entry at hour {}", entry.first));
+        let mut raws = Vec::with_capacity(entry.parts.len());
+        let mut after = entry.first;
+        for (at, part) in entry.parts.iter().enumerate() {
+            if part.after != after || part.through < after || (at > 0 && part.changes == 0) {
+                return Err(differs());
+            }
+            raws.push(self.section(&part.extent)?);
+            after = part.through;
         }
+        let parts: Vec<&[u8]> = raws.iter().map(Vec::as_slice).collect();
+        let mut epoch = Epoch::decode_parts(&parts, chunks)?;
+        let last_part = entry.parts.last().map_or(entry.first, |part| part.through);
+        let fits = epoch.first == entry.first
+            && epoch.last == last_part
+            && last_part <= entry.last
+            && (!entry.closed || last_part == entry.last)
+            && epoch.keys() == entry.keys as usize
+            && epoch.changes.len() == entry.changes as usize;
+        if !fits {
+            return Err(differs());
+        }
+        epoch.extend_to(entry.last);
         Ok(epoch)
     }
 
