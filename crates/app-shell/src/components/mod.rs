@@ -471,6 +471,15 @@ fn record_active_popover(ctx: &egui::Context, id: egui::Id, active: bool) {
     });
 }
 
+fn popover_surface(ctx: &egui::Context, layer: egui::LayerId) -> Option<egui::Rect> {
+    let frame = ctx.cumulative_frame_nr();
+    let open = ctx.data(|data| {
+        data.get_temp::<Vec<(egui::Id, u64)>>(egui::Id::new(ACTIVE_POPOVERS_KEY))
+            .is_some_and(|list| list.iter().any(|(entry, seen)| *entry == layer.id && seen.saturating_add(1) >= frame))
+    });
+    if open { ctx.memory(|memory| memory.area_rect(layer.id)) } else { None }
+}
+
 fn managed_map(ctx: &egui::Context) -> Vec<(egui::Id, ManagedPopover)> {
     ctx.data(|data| data.get_temp(egui::Id::new(OPEN_POPOVERS_KEY)).unwrap_or_default())
 }
@@ -996,7 +1005,35 @@ pub fn context_menu(ctx: &egui::Context, kit: &Kit, id: egui::Id, anchor: Anchor
     ContextMenuOutcome { chosen, closed: out.closed }
 }
 
+pub fn tooltip_origin(c: &ChromeStyle, anchor: egui::Rect, surface: Option<egui::Rect>, size: Vec2, viewport: egui::Rect) -> egui::Pos2 {
+    let edge = c.text_tooltip_edge;
+    if let Some(surface) = surface {
+        let top = (anchor.center().y - f32::midpoint(size.y, 0.0)).clamp(viewport.top() + edge, (viewport.bottom() - size.y - edge).max(viewport.top() + edge));
+        let right = surface.right() + c.popover_gap;
+        if right + size.x <= viewport.right() - edge {
+            return egui::pos2(right, top);
+        }
+        let left = surface.left() - c.popover_gap - size.x;
+        if left >= viewport.left() + edge {
+            return egui::pos2(left, top);
+        }
+    }
+    let below = anchor.bottom() + c.popover_gap;
+    let top = if below + size.y <= viewport.bottom() - edge {
+        below
+    } else {
+        (anchor.top() - size.y - c.popover_gap).max(viewport.top() + edge)
+    };
+    let ideal_left = anchor.center().x - f32::midpoint(size.x, 0.0);
+    let left = ideal_left.clamp(viewport.left() + edge, (viewport.right() - size.x - edge).max(viewport.left() + edge));
+    egui::pos2(left, top)
+}
+
 pub fn text_tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, text: &str, anchor: egui::Rect, compact: bool) {
+    text_tooltip_in(ctx, kit, id, text, anchor, None, compact);
+}
+
+fn text_tooltip_in(ctx: &egui::Context, kit: &Kit, id: egui::Id, text: &str, anchor: egui::Rect, surface: Option<egui::Rect>, compact: bool) {
     if text.is_empty() {
         return;
     }
@@ -1029,17 +1066,10 @@ pub fn text_tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, text: &str, an
     let plate = overlay_plate(kit, SurfaceLevel::Tooltip).inner_margin(Kit::margin(c.text_tooltip_pad_x, pad_y));
     let size_key = id.with("tip size");
     let estimated = ctx.data(|data| data.get_temp::<Vec2>(size_key)).unwrap_or(Vec2::new(c.popover_initial_extent, c.button_small_height));
-    let below = anchor.bottom() + c.popover_gap;
-    let top = if below + estimated.y <= viewport.bottom() - c.text_tooltip_edge {
-        below
-    } else {
-        (anchor.top() - estimated.y - c.popover_gap).max(viewport.top() + c.text_tooltip_edge)
-    };
-    let ideal_left = anchor.center().x - f32::midpoint(estimated.x, 0.0);
-    let left = ideal_left.clamp(viewport.left() + c.text_tooltip_edge, (viewport.right() - estimated.x - c.text_tooltip_edge).max(viewport.left() + c.text_tooltip_edge));
+    let origin = tooltip_origin(c, anchor, surface, estimated, viewport);
     let area = egui::Area::new(id)
         .order(egui::Order::Tooltip)
-        .fixed_pos(egui::pos2(left, top))
+        .fixed_pos(origin)
         .constrain(false)
         .interactable(false)
         .show(ctx, |ui| {
@@ -1069,7 +1099,8 @@ pub fn on_hover_tooltip(response: Response, kit: &Kit, text: &str, compact: bool
         *held
     });
     if ready && !text.is_empty() {
-        text_tooltip(&response.ctx, kit, response.id.with("hover tip"), text, response.rect, compact);
+        let surface = popover_surface(&response.ctx, response.layer_id);
+        text_tooltip_in(&response.ctx, kit, response.id.with("hover tip"), text, response.rect, surface, compact);
     }
     response
 }
@@ -1680,6 +1711,30 @@ mod tests {
         let beside_anchor = bottom_anchor.with_aside(600.0);
         let beside = popover_placement(c, beside_anchor, egui::vec2(300.0, 200.0), viewport, PopoverAlign::End);
         assert_eq!(beside, egui::pos2(606.0, 588.0));
+    }
+
+    #[test]
+    fn a_tooltip_inside_a_popover_sits_beside_it_on_the_side_with_room_and_covers_none_of_it() {
+        let styles = FamilyStyles::at(Scale::ONE);
+        let c = &styles.chrome;
+        let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0));
+        let size = egui::vec2(210.0, 26.0);
+        let tip = |origin: egui::Pos2| egui::Rect::from_min_size(origin, size);
+        let anchor = egui::Rect::from_min_size(egui::pos2(500.0, 100.0), egui::vec2(80.0, 24.0));
+        assert_eq!(tooltip_origin(c, anchor, None, size, viewport), egui::pos2(435.0, 124.0 + c.popover_gap), "outside a popover a tooltip sits below its control");
+        let low = anchor.translate(egui::vec2(0.0, 860.0));
+        assert_eq!(tooltip_origin(c, low, None, size, viewport).y, low.top() - c.popover_gap - size.y, "and above it when there is no room below");
+        let popover = egui::Rect::from_min_max(egui::pos2(808.0, 494.0), egui::pos2(1105.0, 612.0));
+        let tab = egui::Rect::from_min_max(egui::pos2(1018.0, 508.0), egui::pos2(1091.0, 534.0));
+        let to_label = egui::Rect::from_min_max(egui::pos2(960.0, 547.0), egui::pos2(978.0, 561.0));
+        let beside = tip(tooltip_origin(c, tab, Some(popover), size, viewport));
+        assert!(!beside.intersects(popover) && !beside.intersects(to_label), "a tab's tooltip covers neither the menu nor its next row's label: {beside:?}");
+        assert_eq!((beside.left(), beside.center().y), (popover.right() + c.popover_gap, tab.center().y), "it sits right of the menu, level with the tab");
+        let edge = popover.translate(egui::vec2(1600.0 - popover.right() - 8.0, 0.0));
+        let tab_at_edge = tab.translate(egui::vec2(edge.right() - popover.right(), 0.0));
+        let left = tip(tooltip_origin(c, tab_at_edge, Some(edge), size, viewport));
+        assert_eq!(left.right(), edge.left() - c.popover_gap, "with no room on the right it takes the left");
+        assert!(!left.intersects(edge));
     }
 
     #[test]

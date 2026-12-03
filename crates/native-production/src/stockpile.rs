@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use dataset::art::{EquipmentIcon, equipment, equipment_type};
 use dataset::designs::{self, Designs};
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Hour, Input, Seed, Stored};
 use dataset::level::RECORDED;
@@ -13,7 +14,7 @@ use views::series::part_key;
 use widget_core::model::{Cell, Column, RowKey};
 use widget_core::{Fixed, Format, NumberFormat, TextValue, Value};
 
-use crate::organisations::{known_text, spell_token, stirred};
+use crate::organisations::{holder_tag, known_text, spell_token, stirred};
 
 pub const ABSENT: &str = "No stockpile reading for this equipment type at this hour";
 
@@ -34,7 +35,7 @@ const COLUMNS: [ColumnSpec; 6] = [NAME, ART, STORED, PRODUCED, NEED, BALANCE];
 
 pub static STOCKPILE: Descriptor = Descriptor {
     name: "production.stockpile",
-    version: 1,
+    version: 2,
     title: "Equipment stockpile",
     shape: Shape::Table,
     key: "Owner tag, holder slot and equipment type token (TAG#slot/t#token); the companion series is keyed by (slot << 32) | token and holds units stored in hundred-thousandths",
@@ -179,6 +180,7 @@ impl Fields {
 pub struct Stockpile {
     names: Arc<Names>,
     designs: Designs,
+    definitions: Arc<dataset::definitions::Definitions>,
     fields: Fields,
     shown: Shown<(u32, u32)>,
     series: SeriesOut,
@@ -189,7 +191,8 @@ pub struct Stockpile {
 impl Stockpile {
     fn new(names: Arc<Names>, definitions: Arc<dataset::definitions::Definitions>) -> Self {
         Self {
-            designs: Designs::new(Arc::clone(&names), definitions, FIRST),
+            designs: Designs::new(Arc::clone(&names), Arc::clone(&definitions), FIRST),
+            definitions,
             names,
             fields: Fields::new(),
             shown: Shown::new(table_columns()),
@@ -217,6 +220,16 @@ impl Stockpile {
             Ok(None) => TextValue::NotRecorded(reason(&format!("Lexical tokens lack equipment type token {token}"))),
             Err(why) => TextValue::NotRecorded(reason(&why)),
         }
+    }
+
+    fn type_art(&self, lexical: &dataset::fold::In<'_>, token: u32, name: &TextValue, tag: Option<&str>) -> Cell {
+        let short = name.text().map_or("Equipment", |text| text.as_str());
+        let art = match spell_token(lexical, self.fields.literal, token) {
+            Ok(Some(archetype)) if token != 0 => equipment_type(&self.definitions, &archetype, tag, short),
+            Ok(_) => equipment(EquipmentIcon::Unresolved(TYPE_NOT_RECORDED), short),
+            Err(why) => equipment(EquipmentIcon::Unresolved(&why), short),
+        };
+        Cell::Art(art)
     }
 
     fn rebuild(&mut self, at: &Hour<'_>) {
@@ -395,7 +408,10 @@ impl Stockpile {
                 };
 
                 let name = self.type_name(&lexical, token);
-                let art = acc.first_variant.map(|v| self.designs.design(at, holders, v).art_cell()).unwrap_or(Cell::Empty);
+                let art = match acc.first_variant {
+                    Some(v) => self.designs.design(at, holders, v).art_cell(),
+                    None => self.type_art(&lexical, token, &name, holder_tag(holders, country_slot)),
+                };
                 let row_key = RowKey::new(format!("{}/t#{token}", country.key.as_str()));
                 self.shown.set(
                     (country_slot, token),
