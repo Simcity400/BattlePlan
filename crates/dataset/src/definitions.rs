@@ -359,10 +359,6 @@ pub trait DefinitionSource: Send + Sync {
         Err(NOT_OPENED.to_owned())
     }
 
-    fn rocket_building(&self) -> Result<Option<Building>, String> {
-        Err(NOT_OPENED.to_owned())
-    }
-
     fn define_fixed5(&self, _section: &str, _name: &str) -> Result<i64, String> {
         Err(NOT_OPENED.to_owned())
     }
@@ -652,10 +648,6 @@ impl Definitions {
 
     pub fn building(&self, token: &str) -> Result<Option<Building>, String> {
         self.source()?.building(token)
-    }
-
-    pub fn rocket_building(&self) -> Result<Option<Building>, String> {
-        self.source()?.rocket_building()
     }
 
     pub fn define_fixed5(&self, section: &str, name: &str) -> Result<i64, String> {
