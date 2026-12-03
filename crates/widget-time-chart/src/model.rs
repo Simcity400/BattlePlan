@@ -204,11 +204,11 @@ pub fn composition(col: &[Summary], share: bool, known: bool, held: bool) -> Opt
     if !known && col.iter().any(|v| !v.is_empty()) {
         return Some(Composition::Dark);
     }
-    if col.iter().any(Summary::is_partial) {
-        return Some(Composition::Partial);
-    }
     if col.iter().any(Summary::is_missing) {
         return Some(Composition::Missing);
+    }
+    if col.iter().any(Summary::is_partial) {
+        return Some(Composition::Partial);
     }
     if share && col.iter().any(|v| v.has_value() && v.last < 0.0) {
         return Some(Composition::Negative);
