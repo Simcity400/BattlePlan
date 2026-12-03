@@ -488,6 +488,7 @@ impl LogTable {
 
     fn flush(&mut self, out: &mut Vec<Pending>) {
         self.close_block(out);
+        self.amend.settle();
         if let Some((first, last, low, high)) = self.amend.span() {
             let count = self.amend.len() as u32;
             let raw = self.amend.encode(&self.kinds);

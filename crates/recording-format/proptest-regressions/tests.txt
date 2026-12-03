@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 7f9b248dd632859d35689c54eec367ecff562ce03f5cc4c62a62ee7a29613e48 # shrinks to first = 0, hours = [(false, [Born(0, [0, 0]), Amend(0, 1, 0), Amend(2017640, 1, 2)])]

@@ -322,12 +322,16 @@ impl AmendWriter {
         Some((first, last, low, high))
     }
 
-    pub fn encode(&mut self, kinds: &[ColumnKind]) -> Vec<u8> {
+    pub fn settle(&mut self) {
         self.entries.sort_by_key(|&(hour, row, field, _)| (hour, row, field));
         self.entries.dedup_by(|later, earlier| (later.0, later.1, later.2) == (earlier.0, earlier.1, earlier.2) && {
             earlier.3 = later.3.clone();
             true
         });
+    }
+
+    pub fn encode(&mut self, kinds: &[ColumnKind]) -> Vec<u8> {
+        self.settle();
         let mut out = Out::new();
         out.varint(self.entries.len() as u64);
         let hours: Vec<Hour> = self.entries.iter().map(|entry| entry.0).collect();
