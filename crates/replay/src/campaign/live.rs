@@ -30,14 +30,6 @@ use std::{
     time::Instant,
 };
 
-fn invalid(what: impl Into<String>) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, what.into())
-}
-
-pub const SESSION_FACTS: &str = "session facts";
-
-pub const SESSION_FACTS_FORMAT: u32 = 1;
-
 pub const CODEC: Codec = recording_format::codec::CHOSEN;
 
 pub fn capture_session(capture: &[u8]) -> io::Result<SessionStart> {
@@ -87,10 +79,8 @@ pub struct Applied<'a> {
 }
 
 pub use replay_columnar::container::Revision;
-
-fn revision_of(revision: recording_format::Revision) -> Revision {
-    Revision { number: revision.number, length: revision.length, root: revision.root }
-}
+use super::file::{Position, ResumeState, Saved, blob, invalid, open_reading, put_blob, reading, revision_of};
+pub use super::file::{Newest, RunEntry, SESSION_FACTS, SESSION_FACTS_FORMAT, holds_no_revision, holds_revision, newest, read_records, saved_revision};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Committed {
@@ -169,8 +159,6 @@ pub enum Progress {
     Finished,
 }
 
-const RESUME_FORMAT: u32 = 3;
-
 pub const COMPACTS: bool = true;
 
 pub type Compactor = Arc<dyn Fn(&Path, Start) -> Running + Send + Sync>;
@@ -212,20 +200,6 @@ struct Known {
     facts: bool,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-struct Position {
-    segment: u32,
-    read: u64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RunEntry {
-    pub run: RunId,
-    pub branch: BranchId,
-    pub epoch: u8,
-    pub first_hour: Hour,
-}
-
 struct Catching {
     to: Position,
 }
@@ -236,30 +210,6 @@ pub struct Spent {
     pub store: std::time::Duration,
     pub writers: std::time::Duration,
     pub ending: std::time::Duration,
-}
-
-pub fn read_records(file: &RecordingFile) -> io::Result<(Records, Vec<RunEntry>)> {
-    let mut held = Records::default();
-    let mut runs = Vec::new();
-    for chunk in records::read(file)? {
-        let mut reader = Reader::new(&chunk);
-        let length = reader.count()?;
-        held.decode_into(reader.raw(length)?)?;
-        let count = reader.count()?;
-        if count > chunk.len() {
-            return Err(invalid("The recording's records count more runs than they hold"));
-        }
-        for _ in 0..count {
-            runs.push(RunEntry {
-                run: RunId(reader.varint_u32()?),
-                branch: reader.varint()?,
-                epoch: reader.u8()?,
-                first_hour: reader.varint_u32()? as i32,
-            });
-        }
-        reader.finish()?;
-    }
-    Ok((held, runs))
 }
 
 fn summarised() -> io::Result<Vec<(usize, Vec<u16>)>> {
@@ -278,18 +228,6 @@ fn summarised() -> io::Result<Vec<(usize, Vec<u16>)>> {
         }
     }
     Ok(out)
-}
-
-fn reading(path: &Path) -> io::Result<File> {
-    let mut options = fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE};
-        options.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE);
-    }
-    options.open(path)
 }
 
 fn held() -> fs::OpenOptions {
@@ -315,124 +253,6 @@ fn check_campaign(store: &Store, campaign: &[u8]) -> io::Result<()> {
         return Err(invalid("An hour's campaign identity differs from its recording's"));
     }
     Ok(())
-}
-
-fn put_blob(out: &mut Bytes, bytes: &[u8]) -> io::Result<()> {
-    out.varint(bytes.len() as u64)?;
-    out.raw(bytes)
-}
-
-fn blob(reader: &mut Reader<'_>) -> io::Result<Vec<u8>> {
-    let length = reader.count()?;
-    Ok(reader.raw(length)?.to_vec())
-}
-
-enum Saved {
-    No,
-    This,
-    Earlier(Revision),
-}
-
-struct ResumeState {
-    source: Vec<u8>,
-    capture: u32,
-    at: Position,
-    saved: Saved,
-    identity: Vec<u8>,
-    campaign: Vec<u8>,
-    records: Vec<u8>,
-    run: Option<RunEntry>,
-    adapter: Vec<u8>,
-    writers: Vec<u8>,
-}
-
-impl ResumeState {
-    fn encode(&self) -> io::Result<Vec<u8>> {
-        let mut out = Bytes::new();
-        out.varint(u64::from(RESUME_FORMAT))?;
-        put_blob(&mut out, &self.source)?;
-        out.varint(u64::from(self.capture))?;
-        out.varint(u64::from(self.at.segment))?;
-        out.varint(self.at.read)?;
-        match self.saved {
-            Saved::No => out.u8(0)?,
-            Saved::This => out.u8(1)?,
-            Saved::Earlier(saved) => {
-                out.u8(2)?;
-                out.varint(saved.number)?;
-                out.varint(saved.length)?;
-                out.raw(&saved.root)?;
-            }
-        }
-        put_blob(&mut out, &self.identity)?;
-        put_blob(&mut out, &self.campaign)?;
-        put_blob(&mut out, &self.records)?;
-        match &self.run {
-            None => out.u8(0)?,
-            Some(run) => {
-                out.u8(1)?;
-                out.varint(u64::from(run.run.0))?;
-                out.varint(run.branch)?;
-                out.u8(run.epoch)?;
-                out.varint(u64::from(run.first_hour as u32))?;
-            }
-        }
-        put_blob(&mut out, &self.adapter)?;
-        put_blob(&mut out, &self.writers)?;
-        Ok(out.into_bytes())
-    }
-
-    fn decode(raw: &[u8]) -> io::Result<ResumeState> {
-        let mut reader = Reader::new(raw);
-        let format = reader.varint_u32()?;
-        if format != RESUME_FORMAT {
-            return Err(invalid(format!("The recording's resume entry is of format {format}; this build takes up format {RESUME_FORMAT}")));
-        }
-        let source = blob(&mut reader)?;
-        let capture = reader.varint_u32()?;
-        let at = Position { segment: reader.varint_u32()?, read: reader.varint()? };
-        let saved = match reader.u8()? {
-            0 => Saved::No,
-            1 => Saved::This,
-            _ => Saved::Earlier(Revision { number: reader.varint()?, length: reader.varint()?, root: reader.raw(16)?.try_into().expect("sixteen bytes") }),
-        };
-        let identity = blob(&mut reader)?;
-        let campaign = blob(&mut reader)?;
-        let records = blob(&mut reader)?;
-        let run = match reader.u8()? {
-            0 => None,
-            _ => Some(RunEntry { run: RunId(reader.varint_u32()?), branch: reader.varint()?, epoch: reader.u8()?, first_hour: reader.varint_u32()? as i32 }),
-        };
-        let adapter = blob(&mut reader)?;
-        let writers = blob(&mut reader)?;
-        reader.finish()?;
-        Ok(ResumeState { source, capture, at, saved, identity, campaign, records, run, adapter, writers })
-    }
-
-    fn campaign_named(&self) -> io::Result<Option<Vec<u8>>> {
-        if !self.campaign.is_empty() {
-            return Ok(Some(self.campaign.clone()));
-        }
-        if self.identity.is_empty() {
-            return Ok(None);
-        }
-        Ok(Some(envelope::Identity::read_capture(&self.identity)?.campaign))
-    }
-
-    fn outside(campaign: &[u8]) -> ResumeState {
-        ResumeState {
-            source: Vec::new(),
-            capture: 0,
-            at: Position::default(),
-            saved: Saved::No,
-            identity: Vec::new(),
-            campaign: campaign.to_vec(),
-            records: Vec::new(),
-            run: None,
-            adapter: Vec::new(),
-            writers: Vec::new(),
-        }
-    }
 }
 
 fn records_chunk(records: &Records, runs: &[RunEntry]) -> io::Result<Vec<u8>> {
@@ -498,24 +318,6 @@ pub fn revise(path: &Path, records: Option<&Records>, facts: Option<&[u8]>, save
     Ok(revision_of(revision))
 }
 
-pub fn saved_revision(file: &RecordingFile) -> io::Result<Option<Revision>> {
-    let Some(caller) = recording_writer::caller_state(file)? else { return Ok(None) };
-    Ok(match ResumeState::decode(&caller)?.saved {
-        Saved::No => None,
-        Saved::This => Some(revision_of(file.revision())),
-        Saved::Earlier(revision) => Some(revision),
-    })
-}
-
-pub fn holds_no_revision(path: &Path) -> bool {
-    reading(path).is_ok_and(|file| matches!(RecordingFile::open(Arc::new(file)), Err(recording_format::Refused::NoRevision)))
-}
-
-fn open_reading(path: &Path) -> io::Result<RecordingFile> {
-    let read: Arc<dyn ReadAt + Send + Sync> = Arc::new(reading(path)?);
-    Ok(RecordingFile::open(read)?)
-}
-
 pub fn attach_facts(path: &Path, session_facts: &[u8]) -> io::Result<bool> {
     let recording = open_reading(path)?;
     if recording.fact(SESSION_FACTS)?.is_some() {
@@ -528,33 +330,6 @@ pub fn attach_facts(path: &Path, session_facts: &[u8]) -> io::Result<bool> {
     drop(recording);
     revise(path, None, Some(pack), saved)?;
     Ok(true)
-}
-
-struct Prefix {
-    file: File,
-    length: u64,
-}
-
-impl ReadAt for Prefix {
-    fn len(&self) -> io::Result<u64> {
-        Ok(self.length)
-    }
-
-    fn read_at(&self, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
-        if offset.checked_add(buffer.len() as u64).is_none_or(|end| end > self.length) {
-            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "a read past the revision asked"));
-        }
-        <File as ReadAt>::read_at(&self.file, offset, buffer)
-    }
-}
-
-pub fn holds_revision(path: &Path, revision: Revision) -> io::Result<bool> {
-    let file = reading(path)?;
-    if file.metadata()?.len() < revision.length {
-        return Ok(false);
-    }
-    let read: Arc<dyn ReadAt + Send + Sync> = Arc::new(Prefix { file, length: revision.length });
-    Ok(RecordingFile::open(read).is_ok_and(|held| revision_of(held.revision()) == revision))
 }
 
 pub fn cut_back(path: &Path, revision: Revision) -> io::Result<()> {
@@ -585,21 +360,6 @@ pub fn compact_ended(path: &Path, compactor: Option<&Compactor>, stop: &dyn Fn()
         Ok(newest) => compact_with(compactor, path, Start::Earliest(newest.saved.filter(|saved| *saved != newest.revision).map(format_revision)), stop),
         Err(error) => Running::finished(Compaction::Failed(error.to_string())),
     })
-}
-
-pub struct Newest {
-    pub revision: Revision,
-    pub saved: Option<Revision>,
-    pub campaign: Option<Vec<u8>>,
-}
-
-pub fn newest(path: &Path) -> io::Result<Newest> {
-    let recording = open_reading(path)?;
-    let campaign = match recording_writer::caller_state(&recording)? {
-        Some(caller) => ResumeState::decode(&caller)?.campaign_named()?,
-        None => None,
-    };
-    Ok(Newest { revision: revision_of(recording.revision()), saved: saved_revision(&recording)?, campaign })
 }
 
 pub fn save_recording(path: &Path, campaign: &[u8]) -> io::Result<bool> {

@@ -1,4 +1,4 @@
-use super::{CampaignHistory, SeekResult, build_history, live, validate_records};
+use super::{CampaignHistory, SeekResult, build_history, file, validate_records};
 use recording::{At, Choices, Generation, Limits, Line, Reader, Refusal, RunId};
 pub use recording::Threads;
 use recording_format::ReadAt;
@@ -149,7 +149,7 @@ impl Recorded {
     }
 
     fn open_with(path: &Path, which: Which, threads: Threads) -> io::Result<Self> {
-        let newest = live::newest(path)?;
+        let newest = file::newest(path)?;
         let revision = match which {
             Which::Newest => newest.revision,
             Which::Saved => newest.saved.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, NotSaved))?,
@@ -172,8 +172,8 @@ impl Recorded {
         let reader = Reader::open_with(held, Limits::ASSIGNED, threads).map_err(|refused| io::Error::new(io::ErrorKind::InvalidData, refused))?;
         let file = reader.file().ok_or_else(|| invalid_static("the reader opened no recording file"))?;
         let revision = revision_of(file.revision());
-        let saved = live::saved_revision(file)?;
-        let (records, runs) = live::read_records(file)?;
+        let saved = file::saved_revision(file)?;
+        let (records, runs) = file::read_records(file)?;
         let replay_recording::records::Records { sessions, branches, mut gaps, mut controls, notes, cursors, stops } = records;
         let first = sessions.first().ok_or_else(|| invalid_static("the recording names no session"))?;
         let identity = first.identity.clone();
@@ -258,7 +258,7 @@ impl Recorded {
             return Ok(true);
         }
         match &self.path {
-            Some(path) if revision.number < self.revision.number => live::holds_revision(path, revision),
+            Some(path) if revision.number < self.revision.number => file::holds_revision(path, revision),
             _ => Ok(false),
         }
     }
@@ -283,7 +283,7 @@ impl Recorded {
     }
 
     pub fn facts(&self) -> Option<&[u8]> {
-        self.reader.facts().raw(live::SESSION_FACTS).map(|(_, pack)| pack)
+        self.reader.facts().raw(file::SESSION_FACTS).map(|(_, pack)| pack)
     }
 
     pub fn hours(&self) -> u64 {
