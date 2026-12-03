@@ -1,3 +1,4 @@
+pub mod carry;
 pub mod cells;
 pub mod chain;
 pub mod decl;
@@ -19,6 +20,7 @@ use recording_writer::{FormTables, Forms, HourIn, RunBegin};
 use replay_data::rows::TableId as RecordedTable;
 use widget_core::model::{CodecError, Reader as WireReader, Writer as WireWriter};
 
+use crate::carry::CarryWriter;
 use crate::chain::ChainWriter;
 use crate::decl::{DECLS, Decl, Shape};
 use crate::drive::{Driver, Folding};
@@ -99,6 +101,7 @@ pub(crate) struct Recorded {
     pub(crate) tables: Vec<(u32, bool)>,
     pub(crate) withheld: Option<String>,
     pub(crate) bytes: Vec<u8>,
+    pub(crate) carry: Option<CarryWriter>,
 }
 
 pub struct RecordedForms {
@@ -110,7 +113,12 @@ pub struct RecordedForms {
 }
 
 fn decl_form(tables: &mut FormTables<'_>, name: String, kind: FormKind, carry: Carry, seed: Seed) -> recording_format::FormId {
-    tables.form(FormDecl { name, kind, carry, seed, carry_table: false })
+    let carry_table = carry == Carry::None && seed == Seed::Branch;
+    tables.form(FormDecl { name, kind, carry, seed, carry_table })
+}
+
+pub fn carried(decl: &Decl, registration: Registration) -> bool {
+    decl.not_live.is_none() && decl.carry == Carry::None && seed_of(registration) == Seed::Branch
 }
 
 fn state_spec(table: TableId, fields: &[(ColumnKind, Class)]) -> TableSpec {
@@ -134,6 +142,7 @@ impl RecordedForms {
                     tables: Vec::new(),
                     withheld: decl.not_live.map(str::to_owned),
                     bytes: Vec::new(),
+                    carry: None,
                 });
             }
         }
@@ -207,6 +216,7 @@ impl RecordedForms {
             }
         };
         dataset.writer = Self::writer(dataset);
+        dataset.carry = carried(decl, registration).then(|| CarryWriter::new(tables.declare(state_spec(TableId::Carry(form), &[(ColumnKind::Bytes, Class::Rare)]))));
     }
 
     fn withhold(dataset: &mut Recorded, tables: &mut FormTables<'_>, why: &str) {
@@ -285,8 +295,27 @@ impl Forms for RecordedForms {
             }
             dataset.withheld = None;
             dataset.fold = Folding::open(dataset.registration, &dataset.instance, &self.facts);
+            if dataset.carry.is_none() {
+                continue;
+            }
+            let outcome = match (&begin.start.join, begin.committed) {
+                (None, _) => Ok(()),
+                (Some(join), Some(file)) if join.carried => carry::parent_records(file, join, &dataset.name).and_then(|records| {
+                    dataset.fold.import(&records)?;
+                    for hour in carry::gaps(join, begin.start.first) {
+                        dataset.fold.gap(hour);
+                    }
+                    Ok(())
+                }),
+                (Some(_), _) => Err(carry::NOT_CARRIED.to_owned()),
+            };
+            if outcome.is_err() {
+                dataset.fold = Folding::open(dataset.registration, &dataset.instance, &self.facts);
+            }
+            if let Some(carry) = &dataset.carry {
+                carry.seeded(tables, outcome);
+            }
         }
-        let _ = begin;
         Ok(())
     }
 
@@ -297,6 +326,11 @@ impl Forms for RecordedForms {
         }
         for dataset in &mut self.datasets {
             Self::write(dataset, tables, hour.hour, hour.first, hour.first || self.resumed)?;
+            if let Some(carry) = &mut dataset.carry
+                && !matches!(dataset.fold, Folding::Off)
+            {
+                carry.hour(tables, dataset.fold.records());
+            }
         }
         self.resumed = false;
         self.last = Some(hour.hour);
@@ -320,6 +354,7 @@ impl Forms for RecordedForms {
                 w.u64(u64::from(index));
                 w.u8(u8::from(log));
             });
+            w.opt(&dataset.carry.as_ref().map(CarryWriter::table), |w, &table| w.u64(u64::from(table)));
             if let Some(why) = &dataset.withheld {
                 w.u8(0);
                 w.str(why);
@@ -363,6 +398,8 @@ impl Forms for RecordedForms {
             dataset.tables = r
                 .list(|r| Ok((u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)?, r.u8()? != 0)))
                 .map_err(save::codec)?;
+            let carry = r.opt(|r| u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)).map_err(save::codec)?;
+            dataset.carry = carry.map(CarryWriter::new);
             if r.u8().map_err(save::codec)? == 0 {
                 dataset.withheld = Some(r.str().map_err(save::codec)?.to_string());
                 dataset.fold = Folding::Off;
@@ -390,6 +427,9 @@ impl Forms for RecordedForms {
             let mut fold = Folding::open(dataset.registration, &dataset.instance, &self.facts);
             fold.import(&records).map_err(|why| save::invalid(format!("{} cannot be continued after a stop: {why}", dataset.name)))?;
             dataset.fold = fold;
+            if let Some(carry) = &mut dataset.carry {
+                carry.resume(Some(&records));
+            }
         }
         self.last = last;
         self.driver.resync();
