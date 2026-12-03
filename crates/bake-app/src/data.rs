@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use dashboard_engine::{Content, Found, Read, Request, Store};
+use dashboard_engine::{Content, Found, Live, Read, Request, Store};
 use dataset::log_read::Page;
 use dataset::stream::Dark;
 use dataset::{Descriptor, Instance, Shape, State};
@@ -25,7 +25,7 @@ WHEN is one of the recording's game hours, or a game date YEAR.MONTH.DAY or YEAR
 A table or a series is read at every hour asked; a log lists the occurrences born in the hours asked, as known at the last of them.
 --branch picks a history (the main history when left out, as the app opens a recording); --join SEGMENT:PARENT picks where a history goes on from.
 --data names the folder holding BattlePlan's data, as the app's own --data does; without it the user's own folder is used.
-Data not baked yet is baked first into that folder's cache, as the app's background bake does, and later reads use it.
+Data not baked yet is baked first into that folder's cache, as the app's background bake does, and later reads use it; a recording in the newer format is read directly, and nothing is baked or written.
 
 exit status: 0 done; 1 the recording, the bake or the read failed; 2 the request names a dataset, parameter, hour or argument it cannot have";
 
@@ -363,6 +363,9 @@ fn read(args: &[String], out: &mut dyn Write) -> Result<(), Refused> {
     if instance.descriptor.shape == Shape::History {
         return Err(Refused::asked(format!("{instance} {HISTORY}")));
     }
+    if reader::is_new(&asked.recording) {
+        return read_on_reader(&asked, &instance, out);
+    }
     let folders = match &asked.data {
         Some(data) => platform::Folders::under(data, data),
         None => platform::Folders::from_env(),
@@ -381,7 +384,7 @@ fn read(args: &[String], out: &mut dyn Write) -> Result<(), Refused> {
     let opened = crate::open_with(&asked.recording, &inputs).map_err(|error| Refused::failed(format!("The recording {} {UNREADABLE}: {error}", asked.recording.display())))?;
     for hour in [asked.from, asked.to] {
         if !(opened.span.first()..=opened.span.last()).contains(&hour) {
-            return Err(Refused::asked(format!("Hour {} {OUTSIDE} (history {}), which holds hours {} to {}", dated(hour), opened.branch, dated(opened.span.first()), dated(opened.span.last()))));
+            return Err(outside(hour, opened.branch, opened.span));
         }
     }
     let cache = timeline::Cache::new(&cache_dir, u64::MAX).map_err(|error| Refused::failed(format!("The cache {} cannot be opened: {error}", cache_dir.display())))?;
@@ -395,16 +398,57 @@ fn read(args: &[String], out: &mut dyn Write) -> Result<(), Refused> {
         bake(&opened, &cache, &wanted)?;
         store.bake_ended();
     }
-    let header = Header { recording: asked.recording.display().to_string(), branch: opened.branch };
+    emit(&mut store, &instance, &asked, opened.branch, out)
+}
+
+fn emit(store: &mut dyn Reads, instance: &Instance, asked: &Asked, branch: u64, out: &mut dyn Write) -> Result<(), Refused> {
+    let header = Header { recording: asked.recording.display().to_string(), branch };
     match &asked.out {
         Some(file) => {
             let created = std::fs::File::create(file).map_err(|error| Refused::failed(format!("--out {} cannot be written: {error}", file.display())))?;
             let mut file_out = io::BufWriter::new(created);
-            write(&mut store, &instance, asked.from, asked.to, asked.format, &header, &mut file_out)?;
+            write(store, instance, asked.from, asked.to, asked.format, &header, &mut file_out)?;
             file_out.flush()?;
             Ok(())
         }
-        None => write(&mut store, &instance, asked.from, asked.to, asked.format, &header, out),
+        None => write(store, instance, asked.from, asked.to, asked.format, &header, out),
+    }
+}
+
+fn outside(hour: i32, branch: u64, span: timeline::Span) -> Refused {
+    Refused::asked(format!("Hour {} {OUTSIDE} (history {branch}), which holds hours {} to {}", dated(hour), dated(span.first()), dated(span.last())))
+}
+
+fn read_on_reader(asked: &Asked, instance: &Instance, out: &mut dyn Write) -> Result<(), Refused> {
+    if let Some(file) = &asked.out
+        && same_file(file, &asked.recording)
+    {
+        return Err(Refused::asked(format!("--out {} is the recording; BattlePlan never writes into a recording", file.display())));
+    }
+    let opened = reader::open(&asked.recording, asked.branch, &asked.joins).map_err(|error| Refused::failed(format!("The recording {} {UNREADABLE}: {error}", asked.recording.display())))?;
+    if let Some(hour) = [asked.from, asked.to].into_iter().find(|hour| !(opened.span.first()..=opened.span.last()).contains(hour)) {
+        return Err(outside(hour, opened.branch, opened.span));
+    }
+    let mut live = opened.live;
+    if instance.descriptor.shape != Shape::Log {
+        table_at(&mut live, instance, asked.from)?;
+    }
+    emit(&mut live, instance, asked, opened.branch, out)
+}
+
+pub trait Reads {
+    fn ask(&mut self, instance: &Instance, request: &Request) -> Found;
+}
+
+impl Reads for Store {
+    fn ask(&mut self, instance: &Instance, request: &Request) -> Found {
+        self.read(instance, request).found
+    }
+}
+
+impl Reads for Live {
+    fn ask(&mut self, instance: &Instance, request: &Request) -> Found {
+        self.found(instance, request).unwrap_or_else(|| Found::Failed(format!("{instance} was not answered at hour {}", dated(request.hour))))
     }
 }
 
@@ -485,13 +529,13 @@ pub struct TableReading {
     pub state: Arc<State>,
 }
 
-pub fn table_at(store: &mut Store, instance: &Instance, hour: i32) -> Result<TableReading, Refused> {
-    let found = store.read(instance, &request(hour, 0, None)).found;
+pub fn table_at(store: &mut dyn Reads, instance: &Instance, hour: i32) -> Result<TableReading, Refused> {
+    let found = store.ask(instance, &request(hour, 0, None));
     let Found::Reading { shows, quality, content: Content::Table(state) } = found else { return Err(refusal(instance, hour, found)) };
     if instance.descriptor.shape != Shape::Series {
         return Ok(TableReading { shows, quality, state });
     }
-    let side = match store.read(&holders(), &request(hour, 0, None)).found {
+    let side = match store.ask(&holders(), &request(hour, 0, None)) {
         Found::Reading { content: Content::Table(held), .. } => Side::Read(held),
         Found::Nothing => Side::Without(Arc::from(format!("world.holders {NOT_BAKED} at this hour, so who held each slot is not known."))),
         Found::Failed(why) | Found::Damaged { why, .. } => Side::Without(Arc::from(why)),
@@ -501,10 +545,10 @@ pub fn table_at(store: &mut Store, instance: &Instance, hour: i32) -> Result<Tab
     Ok(TableReading { shows, quality, state: named })
 }
 
-pub fn log_page(store: &mut Store, instance: &Instance, hour: i32, offset: u64, limit: u32, generation: u64) -> Result<Page, Refused> {
+pub fn log_page(store: &mut dyn Reads, instance: &Instance, hour: i32, offset: u64, limit: u32, generation: u64) -> Result<Page, Refused> {
     let offset = u32::try_from(offset).map_err(|_| Refused::failed(format!("{instance} holds more occurrences after the hours asked than the store's log read can skip ({offset})")))?;
     let scope = Scope { trailing: None, px: 0, zoom: None, log: Some(LogAsk { offset, limit, filter: None }) };
-    let found = store.read(instance, &request(hour, generation, Some(scope))).found;
+    let found = store.ask(instance, &request(hour, generation, Some(scope)));
     match found {
         Found::Reading { shows, content: Content::Window(slice), .. } if shows == hour => match &slice.window.base {
             Base::Log(page) => Ok(page.as_ref().clone()),
@@ -634,7 +678,7 @@ fn notes(state: &State) -> Vec<(&'static str, Said)> {
     notes
 }
 
-pub fn write(store: &mut Store, instance: &Instance, from: i32, to: i32, format: Format, header: &Header, out: &mut dyn Write) -> Result<(), Refused> {
+pub fn write(store: &mut dyn Reads, instance: &Instance, from: i32, to: i32, format: Format, header: &Header, out: &mut dyn Write) -> Result<(), Refused> {
     match instance.descriptor.shape {
         Shape::Log => log(store, instance, from, to, format, header, out),
         Shape::Table | Shape::Series => tables(store, instance, from, to, format, header, out),
@@ -655,7 +699,7 @@ fn opening(instance: &Instance, from: i32, to: i32, header: &Header) -> String {
     )
 }
 
-fn tables(store: &mut Store, instance: &Instance, from: i32, to: i32, format: Format, header: &Header, out: &mut dyn Write) -> Result<(), Refused> {
+fn tables(store: &mut dyn Reads, instance: &Instance, from: i32, to: i32, format: Format, header: &Header, out: &mut dyn Write) -> Result<(), Refused> {
     match format {
         Format::Json => write!(out, "{},\"readings\":[", opening(instance, from, to, header))?,
         Format::Csv => writeln!(out, "hour,date,shows,key,name,column,value,state")?,
@@ -711,7 +755,7 @@ fn dark(dark: &Dark) -> (&'static str, &str) {
     }
 }
 
-fn log(store: &mut Store, instance: &Instance, from: i32, to: i32, format: Format, header: &Header, out: &mut dyn Write) -> Result<(), Refused> {
+fn log(store: &mut dyn Reads, instance: &Instance, from: i32, to: i32, format: Format, header: &Header, out: &mut dyn Write) -> Result<(), Refused> {
     let mut generation = 0u64;
     let mut page = |hour: i32, offset: u64, limit: u32| {
         generation += 1;
@@ -819,6 +863,9 @@ fn store_first(instance: &Instance, from: i32, page: &mut dyn FnMut(i32, u64, u3
         Err(refused) => Err(Refused { why: format!("{instance} before hour {from}: {}", refused.why), ..refused }),
     }
 }
+
+#[path = "data_reader.rs"]
+pub mod reader;
 
 #[cfg(test)]
 #[path = "data_tests.rs"]

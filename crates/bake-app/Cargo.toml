@@ -32,6 +32,10 @@ engine-executable.workspace = true
 engine-heap.workspace = true
 game-model.workspace = true
 platform.workspace = true
+recording.workspace = true
+recording-facts.workspace = true
+recording-format.workspace = true
+replay = { workspace = true, features = ["recorded"] }
 replay-data.workspace = true
 replay-recording.workspace = true
 scene-marks.workspace = true
