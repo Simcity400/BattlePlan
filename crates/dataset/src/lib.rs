@@ -10,6 +10,7 @@ mod descriptor;
 pub mod designs;
 pub mod factories;
 pub mod fold;
+pub mod handover;
 pub mod history;
 pub mod holders;
 mod identity;
@@ -35,6 +36,7 @@ pub use widget_core::Scale;
 pub use commands::Commands;
 pub use descriptor::{ART, COMPOSITION, Cadence, CellKind, ColumnSpec, Descriptor, Instance, NAME, PAINT, ParamError, ParamSpec, Params, Shape, TAG};
 pub use fold::{Dataset, Facts, Fold, Hour, Seed, Stored};
+pub use handover::StateKey;
 pub use stream::{Kind, Registration, Stream, StreamDataset};
 pub use identity::{Identities, Identity};
 pub use names::{Arg, NameSource, Names};
@@ -47,6 +49,8 @@ pub use store::{discard_unit_between, manifest_path_at, unit_keys_at};
 mod fold_tests;
 #[cfg(test)]
 mod chart_read_tests;
+#[cfg(test)]
+mod handover_tests;
 #[cfg(test)]
 mod history_tests;
 #[cfg(test)]
