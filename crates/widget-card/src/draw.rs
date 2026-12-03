@@ -1,18 +1,17 @@
 use std::sync::Arc;
 
 use scene_marks::{Area, Color, Point, Rect, ShapedText};
-use scene_style::{ColourRole, RadiusRole, TypeRole};
+use scene_style::{ColourRole, TypeRole};
 use widget_core::art::unshown;
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::paint::missing_stub;
-use widget_core::{Art, Drawn, Formatted, Look, Shown};
+use widget_core::{Art, Drawn, Formatted, Shown};
 use widget_meter::row::{Columns, Field as MeterField, Mark as MeterMark, Presence, Row as MeterRow, place};
 
 use crate::facts::{HeroFacts, ItemFacts, ListFacts, MeterRowFacts, RowFacts, SectionFacts, Way, text_of};
 use crate::layout::Geo;
 use crate::model::{CardSpec, StateMark};
 
-const AT_LEAST: &str = "\u{2265}";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Field {
@@ -60,7 +59,6 @@ impl Field {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Mark {
     Text { origin: Point, text: ShapedText, ink: Color },
-    Hatch { rect: Rect, radius: f32 },
     Fill { rect: Rect, radius: f32, ink: Color },
     Ring { rect: Rect, width: f32, ink: Color },
     Line { from: Point, to: Point, width: f32, ink: Color },
@@ -124,23 +122,8 @@ impl Pen<'_, '_> {
         self.marks.push(Mark::Shown { field, shown });
     }
 
-    fn tab_width(&self) -> f32 {
-        self.cx.styles.card.tab_gap + self.cx.styles.table.partial_tab_w
-    }
-
-    fn tab(&mut self, x: f32, cy: f32) {
-        let tab = &self.cx.styles.table;
-        let top = (cy - f32::midpoint(tab.partial_tab_h, 0.0)).round().min(self.band.1 - tab.partial_tab_h).max(self.band.0);
-        let rect = Rect::from_size(x, top, tab.partial_tab_w, tab.partial_tab_h);
-        let radius = self.cx.radius(RadiusRole::Mark).min(tab.partial_tab_w);
-        self.marks.push(Mark::Hatch { rect, radius });
-    }
-
     fn stub(&mut self, slot: Rect, f: &Formatted, right: bool) -> Rect {
         let stub = missing_stub(slot, f, right, self.cx);
-        if let Some(r) = stub.hatch {
-            self.marks.push(Mark::Hatch { rect: r, radius: self.cx.radius(self.cx.styles.missing.stub_radius) });
-        }
         if let Some((x, text, ink)) = stub.words {
             self.text(x, slot.centre().y, text, ink);
         }
@@ -151,30 +134,13 @@ impl Pen<'_, '_> {
         let st = &self.cx.styles.card;
         let ink = if f.look.is_missing() { self.ink(st.missing_ink) } else { ink };
         let width = width.max(0.0);
-        let sign = (f.look == Look::AtLeast).then(|| self.cx.shape(AT_LEAST, font, None));
-        let lead = sign.as_ref().map_or(0.0, |s| s.width + st.bound_gap);
-        let trail = if f.look == Look::Partial { self.tab_width() } else { 0.0 };
-        let shaped = self.cx.fit_label(&f.drawn, font, (width - lead - trail).max(0.0));
+        let shaped = self.cx.fit_label(&f.drawn, font, width);
         if shaped.glyphs.is_empty() {
-            let tab = self.cx.styles.table.partial_tab_w;
-            if f.look == Look::Figure || f.look == Look::Zero || width < tab {
-                return (x, x);
-            }
-            let at = if right { x + width - tab } else { x };
-            self.tab(at, cy);
-            self.shows(field, Shown::of(f.look));
-            return (at, at + tab);
+            return (x, x);
         }
-        let total = lead + shaped.width + trail;
+        let total = shaped.width;
         let x0 = if right { x + width - total } else { x };
-        if let Some(s) = sign {
-            self.text(x0, cy, s, self.ink(st.bound_ink));
-        }
-        let end = x0 + lead + shaped.width;
-        self.text(x0 + lead, cy, shaped, ink);
-        if trail > 0.0 {
-            self.tab(end + st.tab_gap, cy);
-        }
+        self.text(x0, cy, shaped, ink);
         self.shows(field, Shown::of(f.look));
         (x0, x0 + total)
     }
@@ -308,11 +274,10 @@ fn columns(name: f32, figure: f32, height: f32) -> Columns {
 
 pub fn wrapped_title_lines(title: &Formatted, font: TypeRole, width: f32, cx: &Ctx<'_>) -> Option<Vec<ShapedText>> {
     let st = &cx.styles.card;
-    if title.look.is_missing() || title.look == Look::AtLeast || !title.drawn.contains(' ') {
+    if title.look.is_missing() || !title.drawn.contains(' ') {
         return None;
     }
-    let trail = if title.look == Look::Partial { st.tab_gap + cx.styles.table.partial_tab_w } else { 0.0 };
-    let avail = (width - trail).max(0.0);
+    let avail = width.max(0.0);
     if avail <= 0.0 || cx.text.width(&title.drawn, &cx.ty(font)) <= avail {
         return None;
     }
@@ -351,16 +316,9 @@ fn item(i: &mut ItemFacts<'_>, later: Option<&widget_meter::Facts<'_>>, (spec, m
         let titles_h = n as f32 * title_lh + n.saturating_sub(1) as f32 * st.wrap_line_gap;
         let block_h = if two { titles_h + st.wrap_line_gap + sub_lh } else { titles_h };
         let y0 = f32::midpoint((height - block_h).max(0.0), 0.0);
-        let mut last_end = tx;
-        let mut last_cy = mid;
         for (k, line) in lines.into_iter().enumerate() {
             let cy = y0 + f32::midpoint(title_lh, 0.0) + k as f32 * (title_lh + st.wrap_line_gap);
-            last_end = tx + line.width;
-            last_cy = cy;
             pen.text(tx, cy, line, ink);
-        }
-        if title_fmt.look == Look::Partial {
-            pen.tab(last_end + st.tab_gap, last_cy);
         }
         pen.shows(Field::Title, Shown::of(title_fmt.look));
         y0 + titles_h + st.wrap_line_gap + f32::midpoint(sub_lh, 0.0)
@@ -429,13 +387,11 @@ fn fit(l: &ListFacts<'_>, room: f32, cx: &Ctx<'_>) -> usize {
 
 fn list(l: &ListFacts<'_>, geo: &Geo, height: f32, cx: &Ctx<'_>) -> DrawnRow {
     let st = &cx.styles.card;
-    let m = &cx.styles.missing;
     let mut pen = Pen { cx, marks: Vec::new(), band: (0.0, height) };
     let cy = f32::midpoint(height, 0.0);
     gutter(&mut pen, l.gutter, geo, cy);
     let (x, x1) = geo.span;
     let missing = l.missing();
-    let partly = l.items.iter().any(|t| !matches!(t, widget_core::TextValue::Known(_)));
     if l.items.is_empty() {
         match &missing {
             Some(f) => {
@@ -447,23 +403,11 @@ fn list(l: &ListFacts<'_>, geo: &Geo, height: f32, cx: &Ctx<'_>) -> DrawnRow {
             }
         }
     } else {
-        let reserve = if missing.is_some() { m.stub_width + m.gap } else if partly { pen.tab_width() } else { 0.0 };
-        let room = (x1 - x - reserve).max(0.0);
+        let room = (x1 - x).max(0.0);
         let shown = fit(l, room, cx);
         let text = cx.fit_label(&l.items_text(shown), st.list_font, room);
-        let end = x + text.width;
         pen.text(x, cy, text, cx.ink(st.list_ink));
-        match &missing {
-            Some(f) => {
-                let _ = pen.stub(Rect::new(end + m.gap, 0.0, x1, height), f, false);
-                pen.shows(Field::Items, Shown::Partial);
-            }
-            None if partly => {
-                pen.tab(end + st.tab_gap, cy);
-                pen.shows(Field::Items, Shown::Partial);
-            }
-            None => pen.shows(Field::Items, Shown::Exact),
-        }
+        pen.shows(Field::Items, Shown::Exact);
     }
     DrawnRow { marks: pen.marks, spoken: Spoken { name: l.label(), printed: String::new(), spoken: l.speech() }, unshown: Vec::new() }
 }

@@ -5,7 +5,7 @@ use widget_core::date::format_day;
 use widget_core::fit::sample_widest_with;
 use widget_core::model::{Cell, RowKey, Table};
 use widget_core::stamp::{At, row_stamp, unchanged};
-use widget_core::{Ctx, ListState, Look, Previous, Rows};
+use widget_core::{Ctx, ListState, Previous, Rows};
 
 use crate::draw::{self, HeroDrawn, Mark, Spoken};
 use crate::facts::{Cols, Meters, RowFacts, cell, compose, hero, kind, text_of, words};
@@ -399,7 +399,6 @@ fn measure_columns(model: &CardModel, cols: &Cols, has_figure: bool, cx: &Ctx<'_
     } else {
         0.0
     };
-    let tab = st.tab_gap + cx.styles.table.partial_tab_w;
     let figure = if has_figure {
         let fig_style = cx.ty(st.figure_font);
         sample_widest_with(
@@ -412,7 +411,7 @@ fn measure_columns(model: &CardModel, cols: &Cols, has_figure: bool, cx: &Ctx<'_
                     if f.look.is_missing() {
                         st.figure_min_width
                     } else {
-                        cx.text.width(&f.drawn, &fig_style) + if f.look == Look::Partial { tab } else { 0.0 }
+                        cx.text.width(&f.drawn, &fig_style)
                     }
                 })
             },
@@ -430,7 +429,7 @@ fn measure_columns(model: &CardModel, cols: &Cols, has_figure: bool, cx: &Ctx<'_
             |&i| {
                 cell(t, i, cols.state).text().map_or(0.0, |tv| {
                     let f = text_of(tv, "State");
-                    lead + cx.text.width(&f.drawn, &state_style) + if f.look == Look::Partial { tab } else { 0.0 }
+                    lead + cx.text.width(&f.drawn, &state_style)
                 })
             },
         )
@@ -479,7 +478,6 @@ struct Prior<'a> {
 }
 
 fn widest(facts: &[(usize, RowFacts<'_>)], kind: RowKind, base: f32, cx: &Ctx<'_>) -> f32 {
-    let m = &cx.styles.meter;
     let w = facts
         .iter()
         .filter_map(|(_, f)| match (f, kind) {
@@ -489,7 +487,7 @@ fn widest(facts: &[(usize, RowFacts<'_>)], kind: RowKind, base: f32, cx: &Ctx<'_
         })
         .map(|f| widget_meter::row::figure_width(f, cx))
         .fold(0.0f32, f32::max);
-    base.max(w.ceil() + m.partial_tab_gap + cx.styles.table.partial_tab_w)
+    base.max(w.ceil())
 }
 
 fn head_layout(model: &CardModel, body: Rect, state: &CardState, prior: Option<&Prior<'_>>, cx: &Ctx<'_>) -> Head {

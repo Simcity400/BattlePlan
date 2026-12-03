@@ -1,7 +1,6 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use widget_core::art::ART_UNSHOWN;
 use widget_core::date::format_day;
 use widget_core::fact::printed;
 use widget_core::format::{FormatOptions, format_text};
@@ -335,10 +334,6 @@ fn join(parts: Vec<String>) -> String {
     parts.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ")
 }
 
-pub fn unshown_said<'a>(names: &'a [(&'static str, Arc<str>)]) -> impl Iterator<Item = String> + 'a {
-    names.iter().map(|(_, a)| format!("{a} {ART_UNSHOWN}"))
-}
-
 impl SectionFacts<'_> {
     pub fn name(&self) -> String {
         text_of(self.title, "Title").spoken
@@ -373,7 +368,6 @@ impl ItemFacts<'_> {
         }
         said.extend(self.figure_text().map(|f| f.spoken));
         said.extend(self.state_text().map(|s| s.spoken));
-        said.extend(unshown_said(&self.unshown));
         join(said)
     }
 
@@ -402,7 +396,6 @@ impl ItemFacts<'_> {
         if let Some((_, s)) = self.state {
             rows.push(TipRow::new("State", shown_text(s, "State")));
         }
-        rows.extend(self.unshown.iter().map(|(label, a)| TipRow::new(*label, TipValue::NotRecorded(format!("{a} {ART_UNSHOWN}")))));
         rows
     }
 }
