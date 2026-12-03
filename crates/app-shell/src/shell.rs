@@ -154,7 +154,7 @@ pub enum Done {
     Listed { token: Token, born: Option<std::time::SystemTime>, result: Result<Vec<Entry>, String> },
     Written { doc: Doc, token: Token, destination: PathBuf, result: Result<Option<String>, String> },
     Filed { destination: PathBuf, event: FilesEvent, warning: Option<String> },
-    Delivered { generation: u64, deliveries: Vec<Delivery> },
+    Delivered { generation: u64, ask: u64, deliveries: Vec<Delivery> },
     Progressed { generation: u64, role: Role, revision: String, recording: RecordingId, branch: u64, progress: Vec<(Instance, Progress)>, baked: bool, ended: bool, measured: u64 },
     Rebaked { token: Token, damage: dashboard_engine::Damage, result: Result<io::Rebuilt, String> },
     BakeStarted { token: Token, child: Result<platform::child::Tied, String> },
@@ -290,6 +290,9 @@ pub struct Shell {
     dispatched: Vec<(app_state::snapshot::Request, Token, Arc<std::sync::atomic::AtomicBool>)>,
     held_pool: Option<Arc<(Mutex<bool>, std::sync::Condvar)>>,
     finish_budget: std::time::Duration,
+    answer_wait: Option<std::time::Duration>,
+    asked_live: u64,
+    art_held: Option<(RecordingId, f64)>,
     unconfirmed: BTreeMap<Doc, String>,
     drawn_zoom: f32,
     refusal_offered: Option<RecordingId>,
@@ -409,6 +412,8 @@ fn folder_bytes(folder: &Path, unreadable: &mut Vec<String>) -> u64 {
         })
         .sum()
 }
+
+const ART_HELD_SECONDS: f64 = 1.5;
 
 pub(crate) fn frame_rate(settings: &app_state::settings::Settings) -> f64 {
     match settings.appearance.frame_rate {
@@ -551,6 +556,9 @@ impl Shell {
             dispatched: Vec::new(),
             held_pool: None,
             finish_budget: std::time::Duration::from_secs(FINISH_SECONDS),
+            answer_wait: None,
+            asked_live: 0,
+            art_held: None,
             unconfirmed: BTreeMap::new(),
             drawn_zoom: 1.0,
             refusal_offered: None,
@@ -749,6 +757,27 @@ impl Shell {
 
     pub fn finish_within(&mut self, budget: std::time::Duration) {
         self.finish_budget = budget;
+    }
+
+    pub fn answer_within(&mut self, budget: std::time::Duration) {
+        self.answer_wait = Some(budget);
+    }
+
+    fn answered_in_frame(&mut self, ask: u64, budget: std::time::Duration) {
+        let deadline = std::time::Instant::now() + budget;
+        while let Some(done) = self.pool.wait_until(deadline) {
+            match done {
+                Done::Delivered { generation, ask: arrived, deliveries } => {
+                    dashboard_base::stamps::first("first answers applied");
+                    self.dashboard.arrived(generation, deliveries);
+                    if arrived == ask {
+                        break;
+                    }
+                }
+                other => self.held.push(other),
+            }
+        }
+        self.dashboard.offer();
     }
 
     pub fn bind_close_coordinator(&mut self, coordinator: Arc<crate::update_host::CloseCoordinator>) {
@@ -1002,6 +1031,7 @@ impl Shell {
     fn frame(&mut self, input: FrameInput, target: Option<&wgpu::Texture>) -> FrameOutput {
         let cpu = cpu_now();
         let _in = InFrame::enter();
+        let _unheld = self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role)).map(|reader| reader.unheld.enter());
         self.counts.frames += 1;
         let dt = self.resting + input.dt;
         self.time += input.dt;
@@ -1055,6 +1085,9 @@ impl Shell {
         let analytics = location == Location::Analytics && sample.is_some();
         if analytics && let Some(sample) = sample {
             self.dashboard_pass(&sample, dt);
+            if self.dashboard.stats.models > 0 {
+                dashboard_base::stamps::first("first model built");
+            }
             self.redraw |= self.dashboard.patched || self.renderer.waving();
             if sample.playing && self.trace {
                 let held = (0..self.dashboard.widgets().len()).filter(|at| matches!(self.dashboard.body(*at), Some(widget_core::Body::Held { .. }))).count();
@@ -1090,6 +1123,7 @@ impl Shell {
         }
         self.restyle(input.pixels_per_point);
         self.frame_cpu_ns = cpu_now().saturating_sub(cpu);
+        dashboard_base::stamps::first("first frame drawn");
         let mode = format!("{}/{}", if location == Location::Map { "map" } else { "dashboard" }, if sample.is_some_and(|sample| sample.playing) { "playing" } else { "paused" });
         let entry = self.meter.entry(mode).or_default();
         *entry = (entry.0 + 1, entry.1 + self.frame_cpu_ns, entry.2.max(self.frame_cpu_ns));
@@ -1172,6 +1206,7 @@ impl Shell {
             announcement: self.announcement.as_deref(),
             map_access: self.map.access().map(|(tree, ppp)| crate::access::MapTree { tree, scale: ppp / self.pixels_per_point }),
             details: &windows,
+            recording: self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role)).map(|reader| &**reader),
             aircraft: Some(aircraft_view),
             prepared: self.progress.as_ref().and_then(|(rec, branch, progress)| {
                 let (shown_rec, shown_branch) = self.app.campaigns().shown()?;
@@ -1303,7 +1338,29 @@ impl Shell {
         out.platform
     }
 
+    fn first_pictures_pending(&self) -> bool {
+        if self.app.location() != Location::Analytics {
+            return false;
+        }
+        let dashboard = &self.dashboard;
+        dashboard.shown().is_none() || (0..dashboard.widgets().len()).any(|at| !dashboard.widgets()[at].hidden && matches!(dashboard.body(at), None | Some(widget_core::Body::Loading { .. } | widget_core::Body::Waiting)))
+    }
+
     fn art_pass(&mut self, reader: &Arc<Reader>) {
+        if self.art.loader().is_none() && self.first_pictures_pending() {
+            let since = match &self.art_held {
+                Some((held, since)) if *held == reader.id => *since,
+                _ => {
+                    self.art_held = Some((reader.id.clone(), self.time));
+                    self.time
+                }
+            };
+            let left = ART_HELD_SECONDS - (self.time - since);
+            if left > 0.0 {
+                self.due_for("art held for first pictures", left);
+                return;
+            }
+        }
         let folders = self.app.folders();
         let set = crate::art::Set { recording: reader.path(), game: folders.game.clone(), user: folders.user };
         if let Some(set) = self.art.show(Some(set)) {
@@ -1979,27 +2036,39 @@ impl Shell {
             self.refusal_offered = None;
         }
         if let Some(asks) = self.dashboard.asks(&clock) {
-            let (reader, branch, content) = (Arc::clone(&reader), branch.id, self.folders.content_cache.clone());
-            let (generation, asked): (u64, Vec<dashboard_engine::Request>) = (asks.generation, asks.asks.iter().map(|(_, request)| request.clone()).collect());
-            self.pool.run(move || {
-                let (live, stored): (Vec<(Instance, dashboard_engine::Request)>, Vec<(Instance, dashboard_engine::Request)>) = asks.asks.iter().cloned().partition(|(instance, request)| dashboard_engine::live::serves(catalogue::dataset, catalogue::recorded_series, instance, request));
-                let failed = |asks: &[(Instance, dashboard_engine::Request)], why: &str| asks.iter().map(|(_, request)| Delivery { request: request.clone(), found: dashboard_engine::Found::Failed(why.to_owned()) }).collect::<Vec<_>>();
-                let mut deliveries = match live.is_empty() {
-                    true => Vec::new(),
-                    false => match reader.live(branch, &content) {
-                        Ok(held) => io::deliver_live(&held, &live, &asks.wanted),
-                        Err(why) => failed(&live, &why),
-                    },
-                };
-                if !stored.is_empty() {
-                    deliveries.extend(match reader.store(branch) {
-                        Ok(Some(store)) => io::deliver(&store, &stored, &asks.wanted),
+            dashboard_base::stamps::first("first ask sent");
+            let (branch, content, generation, wanted) = (branch.id, self.folders.content_cache.clone(), asks.generation, asks.wanted);
+            let (live, stored): (Vec<(Instance, dashboard_engine::Request)>, Vec<(Instance, dashboard_engine::Request)>) = asks.asks.into_iter().partition(|(instance, request)| dashboard_engine::live::serves(catalogue::dataset, catalogue::recorded_series, instance, request));
+            let failed = |ask: u64, asks: Vec<dashboard_engine::Request>| move |why: String| Done::Delivered { generation, ask, deliveries: asks.into_iter().map(|request| Delivery { request, found: dashboard_engine::Found::Failed(why.clone()) }).collect() };
+            let unread = |asks: &[(Instance, dashboard_engine::Request)], why: &str| asks.iter().map(|(_, request)| Delivery { request: request.clone(), found: dashboard_engine::Found::Failed(why.to_owned()) }).collect::<Vec<_>>();
+            let live_ask = (!live.is_empty()).then(|| {
+                self.asked_live += 1;
+                let (ask, reader, wanted, asked) = (self.asked_live, Arc::clone(&reader), wanted.clone(), live.iter().map(|(_, request)| request.clone()).collect());
+                let failed = failed(ask, asked);
+                self.pool.run(move || {
+                    let deliveries = match reader.live(branch, &content) {
+                        Ok(held) => dashboard_base::stamps::first_span("first live answer", || io::deliver_live(&held, &live, &wanted)),
+                        Err(why) => unread(&live, &why),
+                    };
+                    Done::Delivered { generation, ask, deliveries }
+                }, failed);
+                ask
+            });
+            if !stored.is_empty() {
+                let (reader, asked) = (Arc::clone(&reader), stored.iter().map(|(_, request)| request.clone()).collect());
+                self.pool.run(move || {
+                    let deliveries = match reader.store(branch) {
+                        Ok(Some(store)) => dashboard_base::stamps::first_span("first prepared answer", || io::deliver(&store, &stored, &wanted)),
                         Ok(None) => stored.iter().map(|(_, request)| Delivery { request: request.clone(), found: refused.clone().map_or(dashboard_engine::Found::Nothing, dashboard_engine::Found::Failed) }).collect(),
-                        Err(why) => failed(&stored, &why.to_string()),
-                    });
-                }
-                Done::Delivered { generation: asks.generation, deliveries }
-            }, move |why| Done::Delivered { generation, deliveries: asked.into_iter().map(|request| Delivery { request, found: dashboard_engine::Found::Failed(why.clone()) }).collect() });
+                        Err(why) => unread(&stored, &why.to_string()),
+                    };
+                    Done::Delivered { generation, ask: 0, deliveries }
+                }, failed(0, asked));
+            }
+            if let Some(ask) = live_ask {
+                let budget = self.answer_wait.unwrap_or_else(|| std::time::Duration::from_secs_f64(0.5 / frame_rate(self.app.settings().value())));
+                self.answered_in_frame(ask, budget);
+            }
         }
         let damaged: VecDeque<AppEvent> = self.dashboard.take_damaged().iter().map(|damage| AppEvent::Damaged { role, revision: revision.clone(), branch: branch.id, part: crate::bake::part(damage) }).collect();
         self.drain(damaged);
@@ -2172,6 +2241,10 @@ impl Shell {
             }
             held.failed = out.failed;
             held.note = out.note;
+            crate::missing::log_changed("battle window", &held.notes, &out.notes);
+            if let Some(why) = &out.missing {
+                crate::missing::met("Battle window", why, Some(request.hour));
+            }
             held.notes = out.notes;
             held.hover = out.hover;
             if out.close {
@@ -3947,7 +4020,10 @@ impl Shell {
                 self.step(event, &mut queue);
                 self.pump();
             }
-            Done::Delivered { generation, deliveries } => self.dashboard.arrived(generation, deliveries),
+            Done::Delivered { generation, deliveries, .. } => {
+                dashboard_base::stamps::first("first answers applied");
+                self.dashboard.arrived(generation, deliveries);
+            }
             Done::Progressed { generation, role, revision, recording, branch, progress, baked, ended, measured } => {
                 if ended {
                     self.dashboard.bake_ended(generation);
@@ -3965,7 +4041,7 @@ impl Shell {
                     let wants = self.wants();
                     let chain = self.chain_of(role);
                     let covered = chain.as_ref().and_then(|chain| self.app.bakes().of(chain)).is_none_or(|launch| launch.order.wants.covers(&wants));
-                    if incomplete || !covered {
+                    if (incomplete || !covered) && !wants.first.is_empty() {
                         let from = self.app.sample().map(|sample| sample.hour());
                         self.step(AppEvent::Missing { role, revision, branch, from, wants }, &mut queue);
                     }
@@ -4483,18 +4559,18 @@ impl Shell {
         use crate::details::game::{self, Inputs, Reply};
         use viewer::game_windows::GameWindowError;
         let (id, epoch, hour, scale) = (job.id, job.epoch, job.asked.hour, job.view.scale);
-        let refuse = |games: &mut game::Games, why: &str| {
-            games.composed(Reply { id, epoch, hour, scale, result: Err(GameWindowError::refused(why)) });
+        let refuse = |games: &mut game::Games, why: GameWindowError| {
+            games.composed(Reply { id, epoch, hour, scale, result: Err(why) });
         };
         let Some(kind) = self.games.kind(job.endpoint) else { return };
         let Some(role) = self.app.campaigns().shown_role() else { return };
         let folders = self.app.folders();
         let (Some(game_dir), Some(user_dir)) = (folders.game.clone(), folders.user) else {
-            refuse(&mut self.games, game::NO_FOLDERS);
+            refuse(&mut self.games, GameWindowError::Setup(game::NO_FOLDERS.to_owned()));
             return;
         };
         let Some(reader) = self.readers.get(&role).map(Arc::clone) else {
-            refuse(&mut self.games, game::NO_READER);
+            refuse(&mut self.games, GameWindowError::Waiting(game::NO_READER.to_owned()));
             return;
         };
         let cache = self.folders.content_cache.clone();

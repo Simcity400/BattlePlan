@@ -19,7 +19,7 @@ pub const FOLLOW: &str = "Follow";
 pub const FOLLOW_NAME: &str = "Follow playback";
 pub const FOLLOWING: &str = "following playback";
 pub const PAUSED: &str = "held at its date";
-pub const READING: &str = "Reading the game window…";
+pub const READING: &str = crate::missing::BUSY;
 pub const WINDOW: &str = "Game window";
 pub const NO_FOLDERS: &str = "Choose the game and user folders in Settings: a game window draws with the installed game's art.";
 pub const NO_READER: &str = "The campaign reader isn’t ready yet.";
@@ -658,10 +658,24 @@ impl Games {
         held.answered = Some((reply.epoch, reply.hour));
         match reply.result {
             Ok(composition) => {
+                let before = held.shown.as_ref().map_or(&[][..], |shown| shown.composition.warnings.as_slice());
+                crate::missing::log_changed("game window", before, &composition.warnings);
+                for (data, why) in &composition.withheld {
+                    crate::missing::met(data, why, composition.read_hour.or(Some(reply.hour)));
+                }
                 let panel = held.shown.take().and_then(|shown| shown.panel);
                 held.note = None;
                 held.hover = None;
                 held.shown = Some(Shown { composition, epoch: reply.epoch, hour: reply.hour, scale: reply.scale, panel });
+            }
+            Err(GameWindowError::Waiting(_)) => {
+                held.shown = None;
+                held.note = Some(crate::missing::BUSY.to_owned());
+            }
+            Err(GameWindowError::Refused(why)) => {
+                crate::missing::met("Game window", &why, Some(reply.hour));
+                held.shown = None;
+                held.note = Some(crate::missing::DATA_MISSING.to_owned());
             }
             Err(why) => {
                 held.shown = None;
@@ -1034,7 +1048,7 @@ fn lay(look: &Look<'_>, size: (f32, f32)) -> (scene_marks::Build, scene_marks::B
             let bounds = shown.composition.regions.iter().find(|region| region.path == entry.path).map_or(body, |region| place(region.rect));
             let value = match (&entry.value, &entry.missing) {
                 (Some(value), _) => Some(value.clone()),
-                (None, Some(missing)) => Some(format!("{}: {missing}", widget_core::format::NOT_RECORDED_LABEL)),
+                (None, Some(_)) => Some(crate::missing::DASH.to_owned()),
                 (None, None) => None,
             };
             nodes.push(crate::access::Node { key: Key::of(("game text", at)), parent: None, role: egui::accesskit::Role::Label, actionable: false, name: entry.label.clone(), value, bounds });
@@ -1048,23 +1062,12 @@ fn lay(look: &Look<'_>, size: (f32, f32)) -> (scene_marks::Build, scene_marks::B
     let tip = shown.and(hovered).and_then(|at| held.regions().get(at)).and_then(tooltip_line);
     let line = match (&tip, shown) {
         (Some(tip), _) => tip.clone(),
-        (None, Some(shown)) => {
-            let date = held.shown_hour().map(hour_text);
-            let label = shown.composition.art_label.clone().unwrap_or_else(|| games::ART_FROM_CURRENT_INSTALL.to_owned());
-            let count = shown.composition.warnings.len();
-            let notes = match count {
-                0 => String::new(),
-                1 => " · 1 note on what this window draws".to_owned(),
-                n => format!(" · {n} notes on what this window draws"),
-            };
-            [date, Some(format!("{label}{notes}"))].into_iter().flatten().collect::<Vec<_>>().join(" · ")
-        }
+        (None, Some(shown)) => hour_text(held.shown_hour().unwrap_or(shown.hour)),
         (None, None) => hour_text(held.hour),
     };
     let shaped = text.shape(&line, &label_style, Some((w - 2.0 * pad).max(0.0)));
     b.text(key(Hit::Notes), Point::new(pad, widget_core::ctx::baseline(notes_line.y0, notes_line.height(), &shaped)), &shaped, ink(if tip.is_some() { ColourRole::TextPrimary } else { ColourRole::TextTertiary }));
-    let warnings = shown.map(|shown| shown.composition.warnings.join("\n")).filter(|joined| !joined.is_empty());
-    nodes.push(crate::access::Node { key: key(Hit::Notes), parent: None, role: egui::accesskit::Role::Label, actionable: false, name: line, value: warnings, bounds: notes_line });
+    nodes.push(crate::access::Node { key: key(Hit::Notes), parent: None, role: egui::accesskit::Role::Label, actionable: false, name: line, value: None, bounds: notes_line });
     hits.push((notes_line, Hit::Notes));
     (b.finish(), f.finish(), Laid { hits, nodes, body: laid_body })
 }
@@ -1095,7 +1098,7 @@ fn resolve_art(job: &Job, inputs: &Inputs) -> Result<Arc<Art>, GameWindowError> 
     {
         return Ok(Arc::clone(art));
     }
-    let replay = inputs.replay.clone().ok_or_else(|| GameWindowError::refused(NO_READER))?;
+    let replay = inputs.replay.clone().ok_or_else(|| GameWindowError::Waiting(NO_READER.to_owned()))?;
     let source = dashboard_base::Source::from_replay(
         dashboard_base::SourceKey { source_id: job.asked.recording.clone(), revision: job.asked.revision.clone() },
         inputs.path.clone(),
@@ -1159,7 +1162,7 @@ mod tests {
         let mut tab = region("root.tab", [0.0, 0.0, 10.0, 10.0]);
         tab.view = Some("policy".to_owned());
         let mut note = region("root.note", [0.0, 0.0, 10.0, 10.0]);
-        note.tooltip = Some(GameWindowTooltip { title: "Funds".to_owned(), body: Some("12".to_owned()), detail: None });
+        note.tooltip = Some(GameWindowTooltip { title: "Funds".to_owned(), body: Some("12".to_owned()), detail: None, missing: Vec::new() });
         let mut scroll = region("root.list", [0.0, 0.0, 10.0, 10.0]);
         scroll.scroll = Some(list("root.list", GameWindowScrollControl::List, 0.0));
         scroll.passthrough = true;
@@ -1169,7 +1172,7 @@ mod tests {
         assert_eq!(role(&scroll), egui::accesskit::Role::ScrollBar);
         assert!(actionable(&close) && actionable(&tab) && actionable(&scroll) && !actionable(&note));
         tab.disabled = true;
-        tab.tooltip = Some(GameWindowTooltip { title: "Policy".to_owned(), body: None, detail: Some("Needs a design team".to_owned()) });
+        tab.tooltip = Some(GameWindowTooltip { title: "Policy".to_owned(), body: None, detail: Some("Needs a design team".to_owned()), missing: Vec::new() });
         assert!(!actionable(&tab));
         assert_eq!(region_value(&tab).as_deref(), Some("unavailable, Needs a design team"));
         assert_eq!(region_name(&close, "Equipment designer"), "Close Equipment designer");
@@ -1178,7 +1181,7 @@ mod tests {
     #[test]
     fn a_wheel_goes_to_the_list_under_the_pointer_and_a_click_to_the_art_above_it() {
         let mut button = region("root.row/button", [10.0, 10.0, 20.0, 10.0]);
-        button.tooltip = Some(GameWindowTooltip { title: "Row".to_owned(), body: None, detail: None });
+        button.tooltip = Some(GameWindowTooltip { title: "Row".to_owned(), body: None, detail: None, missing: Vec::new() });
         let mut scroll = region("root.list", [0.0, 0.0, 100.0, 100.0]);
         scroll.scroll = Some(list("root.list", GameWindowScrollControl::List, 0.0));
         scroll.passthrough = true;

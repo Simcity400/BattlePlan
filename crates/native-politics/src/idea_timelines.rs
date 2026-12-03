@@ -228,7 +228,7 @@ struct Held {
     id: String,
 }
 
-fn clipped(runs: &[Run], stints: &[(u64, i32, i32)], hour: i32) -> Vec<Held> {
+fn clipped(runs: &[Run], stints: &[(u64, i32, i32)], first: i32, hour: i32) -> Vec<Held> {
     let mut held = Vec::new();
     for run in runs {
         let slot = u64::from(run_slot(run.key));
@@ -240,7 +240,11 @@ fn clipped(runs: &[Run], stints: &[(u64, i32, i32)], hour: i32) -> Vec<Held> {
             let start = run.start.max(a);
             let cut_end = z < hour && end.is_none_or(|e| e > z);
             let end = if cut_end { Some(z) } else { end };
-            let since = if start > run.start || run.held_before { Since::HeldBefore } else { Since::Seen };
+            let since = match (start > run.start, run.held_before) {
+                (false, true) if start > first => Since::By,
+                (false, true) => Since::HeldBefore,
+                _ => Since::Seen,
+            };
             let until = if !cut_end && run.unseen { Until::Unseen } else { Until::Seen };
             held.push(Held {
                 idea: run_idea(run.key),
@@ -311,7 +315,7 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32, sho
     for g in merged_gaps {
         b.gap(g.first, g.last, g.kind, g.reason);
     }
-    let held: Vec<Held> = clipped(&runs, &stints, hour).into_iter().filter(|h| is_spirit(&names.text(tag, h.idea, h.character, KIND_AT)) == (shown == Shown::Spirits)).collect();
+    let held: Vec<Held> = clipped(&runs, &stints, first, hour).into_iter().filter(|h| is_spirit(&names.text(tag, h.idea, h.character, KIND_AT)) == (shown == Shown::Spirits)).collect();
     match shown {
         Shown::Spirits => {
             let show_ended = options.choice(ENDED.name) != "hidden";
@@ -349,7 +353,8 @@ fn spirit_sub(kind: TextValue, runs: &[Held]) -> TextValue {
     let Some(last) = runs.last() else { return kind };
     match last.end {
         None => match last.since {
-            Since::Seen | Since::HeldBefore | Since::By => known_text(&format!("Active since {}", format_day(last.start))),
+            Since::Seen | Since::HeldBefore => known_text(&format!("Active since {}", format_day(last.start))),
+            Since::By => known_text(&format!("First seen {}, after a gap", format_day(last.start))),
         },
         Some(end) => match last.until {
             Until::Seen => known_text(&format!("Ended {}", format_day(end.saturating_add(1)))),

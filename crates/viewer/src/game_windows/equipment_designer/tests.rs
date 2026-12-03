@@ -556,7 +556,7 @@ fn roles_resources_read_hour_and_missing_inputs_never_guess() {
     let mut warnings = Vec::new();
     assert_eq!(
         format_resources_text(None, &empty_resources, &loc, &mut warnings),
-        "n/a"
+        "\u{2014}"
     );
     let bill = vec![
         RecordedResource {
@@ -572,7 +572,7 @@ fn roles_resources_read_hour_and_missing_inputs_never_guess() {
     ];
     assert_eq!(
         format_resources_text(Some(&bill), &empty_resources, &loc, &mut warnings),
-        "3 Custom Ore 2 n/a"
+        "3 Custom Ore 2 \u{2014}"
     );
     assert_eq!(warnings.len(), 2);
     assert!(warnings[0].contains("custom_ore"));
@@ -855,8 +855,8 @@ fn an_unknown_auto_upgrade_hides_the_box_and_shows_n_a_with_its_reason() {
     let region = &plan.extra_regions[0];
     assert!(region.path.ends_with("auto_upgraded_checkbox_button"));
     assert_eq!(
-        region.tooltip.as_ref().and_then(|tip| tip.body.as_deref()),
-        Some("Not recorded: synthetic reason.")
+        region.tooltip.as_ref().map(|tip| (tip.body.as_deref(), tip.missing.as_slice())),
+        Some((None, &["Not recorded: synthetic reason.".to_owned()][..]))
     );
 
     let mut known_inputs = inputs(DesignerKind::Tank, tank, &db, &definition);
@@ -871,7 +871,7 @@ fn an_unknown_auto_upgrade_hides_the_box_and_shows_n_a_with_its_reason() {
 }
 
 #[test]
-fn a_missing_or_refused_icon_hides_the_template_art_and_says_why() {
+fn a_missing_or_refused_icon_hides_the_template_art_and_gives_no_hover() {
     content_reader_script::test_game::enter();
     let gui = native::read_at(
         br#"guiTypes = {
@@ -898,7 +898,6 @@ fn a_missing_or_refused_icon_hides_the_template_art_and_says_why() {
             construct: "corneredTileSpriteType".to_owned(),
         },
     ] {
-        let mut tooltips = BTreeMap::new();
         let layout = layout_window(root, &resources, [400, 300], |instance| {
             apply_equipment_icon(
                 instance,
@@ -906,13 +905,10 @@ fn a_missing_or_refused_icon_hides_the_template_art_and_says_why() {
                 "icon_selection_container/btn_equipment_icon",
                 &icon,
                 &resources,
-                &mut tooltips,
             );
         })
         .unwrap();
         assert!(hidden(&layout, "btn_equipment_icon"), "{icon:?}");
-        let parent = find_direct(root, "icon_selection_container").unwrap();
-        assert!(tooltips.get(&parent.path).and_then(|tip| tip.body.as_deref()).is_some());
     }
 }
 

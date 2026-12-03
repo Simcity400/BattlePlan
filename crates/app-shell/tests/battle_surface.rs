@@ -122,12 +122,12 @@ fn a_land_battle_row_opens_a_window_that_finds_its_battle_and_plays_it_as_the_le
 }
 
 #[test]
-fn a_battle_whose_attacker_country_is_not_recorded_names_why_and_asks_for_no_window() {
+fn a_battle_whose_attacker_country_is_not_recorded_says_data_missing_and_asks_for_no_window() {
     let mut bench = Bench::new(Area::new(0.0, 40.0, 1280.0, 760.0), 1.0);
     let id = bench.open(None);
     let held = bench.battles.get(id).unwrap();
     assert!(!held.wants_view());
-    assert_eq!(held.battle_note().as_deref(), Some(game_model::battle_link::LEAD_TAG_NOT_RECORDED));
+    assert_eq!(held.battle_note().as_deref(), Some(app_shell::missing::DATA_MISSING));
     bench.sync();
     let faults = bench.battles.faults(id).expect("the window is held");
     assert!(faults.is_empty(), "the window draws its note beside its body, and neither mark is dropped: {faults}");
@@ -208,9 +208,9 @@ fn a_battle_window_hit_tests_its_controls_and_publishes_them_to_a_screen_reader(
     bench.sync();
     let windows = bench.battles.access(&bench.details, 1.0);
     let slider = windows[0].nodes.iter().find(|node| node.role == egui::accesskit::Role::Slider).unwrap();
-    assert!(slider.value.as_deref().is_some_and(|value| value.ends_with(battle::NOT_RECORDED_HOUR)), "an hour in a gap is read as not recorded: {:?}", slider.value);
+    assert!(slider.value.as_deref().is_some_and(|value| value.ends_with(app_shell::missing::RECORDING_GAP)), "an hour in a gap is read as a recording gap: {:?}", slider.value);
     let body = windows[0].nodes.iter().find(|node| node.name == battle::BATTLE_WINDOW).unwrap();
-    assert_eq!(body.value.as_deref(), Some(game_model::battle_link::BATTLE_NOT_RECORDED_AT_HOUR));
+    assert_eq!(body.value.as_deref(), Some(app_shell::missing::HOUR_MISSING));
 }
 
 #[test]

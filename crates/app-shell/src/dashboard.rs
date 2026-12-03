@@ -508,6 +508,13 @@ impl Dashboard {
         }
     }
 
+    pub fn chart(&self, at: usize) -> Option<(usize, u64)> {
+        let Drawn::Engine(index) = &self.widgets.get(at)?.drawn else { return None };
+        let panel = self.page.as_ref()?.hosted(*index).panel().downcast_ref::<Panel<widget_time_chart::TimeChart>>()?;
+        let lines = &panel.layout()?.lines;
+        Some((lines.len(), lines.iter().map(|line| line.points).sum()))
+    }
+
     pub fn shown_hour(&self, at: usize) -> Option<dashboard_engine::Shown> {
         match &self.widgets.get(at)?.drawn {
             Drawn::Engine(index) => self.page.as_ref()?.hosted(*index).shown(),

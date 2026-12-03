@@ -21,6 +21,7 @@ pub mod linux_update;
 pub mod map;
 pub mod map_controls;
 pub mod measure;
+pub mod missing;
 pub mod pool;
 pub mod popovers;
 pub mod progress;

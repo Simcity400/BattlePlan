@@ -18,6 +18,7 @@ pub trait Glyphs {
 
     fn glyph(&self, ch: char) -> Option<Glyph> {
         self.own(ch)
+            .or_else(|| matches!(ch, '\u{2014}' | '\u{2013}').then(|| self.own('-')).flatten())
             .or_else(|| (u32::from(ch) > 0x1F).then(|| self.own('?')).flatten())
     }
 }
