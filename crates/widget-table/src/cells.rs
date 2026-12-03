@@ -489,9 +489,7 @@ fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: 
     };
     let role = if cc.strong && status.is_none() { TypeRole::BodyStrong } else { st.name_font };
     cc.shown(Field::Value, facts::shown(f));
-    let tag = (who.is_some() && cc.col.country_who && !f.look.is_missing())
-        .then(|| cc.model.rows.info(cc.row).country.as_ref().map(|t| &**t))
-        .flatten();
+    let tag = who.filter(|_| cc.col.country_who && !f.look.is_missing()).and_then(|who| crate::fit::country_tag(cc.model, cc.row, who));
     let end = if tag.is_some() {
         let t = cc.cx.fit_group_label(&f.drawn, tag, cc.col.use_tags, role, (right - x).max(0.0));
         x + cc.text_at(x, t, ink)
