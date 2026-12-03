@@ -371,8 +371,9 @@ impl Prior {
             }
         }
         let groups = bytes.count()?;
-        let mut hours: Vec<Hour> = Vec::with_capacity(count);
+        let mut runs: Vec<(Hour, usize)> = Vec::with_capacity(groups.min(count));
         let mut hour = i64::from(after);
+        let mut held_total = 0usize;
         for _ in 0..groups {
             hour += bytes.zigzag()?;
             let held = bytes.count()?;
@@ -380,39 +381,62 @@ impl Prior {
             if at <= after || at > through {
                 return Err(bad("holds a change outside its part"));
             }
-            if hours.len() + held > count {
+            held_total += held;
+            if held_total > count {
                 return Err(bad("holds more changes than its entry"));
             }
-            hours.extend(std::iter::repeat_n(at, held));
+            runs.push((at, held));
         }
-        if hours.len() != count {
+        if held_total != count {
             return Err(bad("holds another number of changes than its entry"));
         }
-        let mut deltas = Vec::with_capacity(count);
-        bytes.unpack(count, &mut deltas)?;
-        let mut keys: Vec<Ordinal> = Vec::with_capacity(count);
-        let mut key = 0u64;
-        for at in 0..count {
-            let fresh = at == 0 || hours[at] != hours[at - 1];
-            key = if fresh { deltas[at] } else { key + deltas[at] };
-            keys.push(u32::try_from(key).map_err(|_| bad("names a key out of range"))?);
+        let mut keys = Vec::with_capacity(count);
+        bytes.unpack(count, &mut keys)?;
+        let mut begin = 0usize;
+        for &(_, held) in &runs {
+            let mut key = 0u64;
+            for slot in &mut keys[begin..begin + held] {
+                key = key.saturating_add(*slot);
+                *slot = key;
+            }
+            if key > u64::from(Ordinal::MAX) {
+                return Err(bad("names a key out of range"));
+            }
+            begin += held;
         }
         let mut states: Vec<u8> = Vec::new();
         let planed = bytes.u8()? != 0;
         if planed {
             bytes.plane(count, &mut states)?;
         }
-        let state_at = |at: usize| if planed { states[at] } else { VALUE };
-        let numbered = (0..count).filter(|&at| carries(state_at(at))).count();
+        let numbered = if planed { states.iter().filter(|&&state| carries(state)).count() } else { count };
         let mut encoded = Vec::with_capacity(numbered);
         bytes.unpack_signed(numbered, &mut encoded)?;
+        let top = keys.iter().copied().max().unwrap_or(0) as usize;
+        if count > 0 && top >= self.numbers.len() {
+            self.numbers.resize(top + 1, 0);
+            self.states.resize(top + 1, ABSENT);
+        }
+        if !planed && self.kind == ColumnKind::Number {
+            let mut at = 0usize;
+            for &(hour, held) in &runs {
+                for (&key, &raw) in keys[at..at + held].iter().zip(&encoded[at..at + held]) {
+                    let key = key as usize;
+                    let number = if self.states[key] == VALUE { self.numbers[key].wrapping_add(raw) } else { raw };
+                    self.numbers[key] = number;
+                    self.states[key] = VALUE;
+                    sink.change(hour, key as Ordinal, Cell::Value(Value::Number(number)))?;
+                }
+                at += held;
+            }
+            return Ok(());
+        }
+        let state_at = |at: usize| if planed { states[at] } else { VALUE };
         let mut encoded = encoded.into_iter();
+        let mut run = runs.iter().flat_map(|&(hour, held)| std::iter::repeat_n(hour, held));
         for at in 0..count {
             let key = keys[at] as usize;
-            if key >= self.numbers.len() {
-                self.numbers.resize(key + 1, 0);
-                self.states.resize(key + 1, ABSENT);
-            }
+            let hour = run.next().unwrap_or(after);
             let state = state_at(at);
             let raw = if carries(state) { encoded.next().unwrap_or(0) } else { 0 };
             let number = if state != VALUE {
@@ -442,7 +466,7 @@ impl Prior {
             };
             self.numbers[key] = number;
             self.states[key] = state;
-            sink.change(hours[at], keys[at], self.cell(key))?;
+            sink.change(hour, key as Ordinal, self.cell(key))?;
         }
         Ok(())
     }
