@@ -1,0 +1,144 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::io;
+use std::sync::Arc;
+
+use dataset::testing::{Campaign, Plan, plans};
+use proptest::strategy::{Strategy, ValueTree};
+use proptest::test_runner::TestRunner;
+use recording::{Choices, Limits, Line, ReadAt, Reader, RunId};
+use recording_format::{CloseRules, Evidence, Join, RecordingFile, RunStart, StartReason};
+use recording_writer::{Cadence, HourWriter, NoForms, Settings};
+use replay_data::identity::{Identity, Verification};
+use replay_data::rows::TableId as Table;
+use replay_data::scope::CaptureMode;
+use widget_core::TextValue;
+
+use crate::session::{NO_CONTENT, NO_DEFINITIONS, NO_IDENTITIES, NO_SESSION, NO_TENURES};
+
+const DAILY_EPOCHS: CloseRules = {
+    let daily = recording_format::CloseRule { ceiling: 24, ..recording_format::CloseRule::START };
+    CloseRules { hourly: daily, daily, rare: daily }
+};
+
+fn settings() -> Settings {
+    let held = [Table::TagHolders.index(), Table::TagNames.index()];
+    let tables = recording_writer::recorded_tables(CaptureMode::Full, &[]).into_iter().filter(|table| held.contains(&table.store)).collect();
+    Settings { codec: recording_format::codec::CHOSEN, rules: DAILY_EPOCHS, cadence: Cadence::RECORDING, tables }
+}
+
+fn dual(plan: &Plan) -> (Campaign, Option<(Reader, Line)>) {
+    let mut writer = HourWriter::create(Vec::new(), settings(), Box::new(NoForms)).expect("a recording in memory");
+    let mut open: Option<(i32, u32)> = None;
+    let mut runs = 0u32;
+    let mut failed: Option<io::Error> = None;
+    let campaign = plan.write_seen(&mut |store, run, hour, recorded| {
+        if failed.is_some() {
+            return;
+        }
+        let mut step = || -> io::Result<()> {
+            let continues = matches!(open, Some((last, at)) if at == run && last + 1 == hour);
+            if (!recorded || !continues) && open.take().is_some() {
+                writer.finish_run(&[])?;
+            }
+            if !recorded {
+                return Ok(());
+            }
+            if !continues {
+                let join = runs.checked_sub(1).map(|parent| Join { parent: RunId(parent), hour, evidence: Evidence::Only, carried: false });
+                let reason = if join.is_some() { StartReason::Load } else { StartReason::Start };
+                let loaded = join.is_some().then_some(hour);
+                let committed = join.is_some().then(|| RecordingFile::open(Arc::new(writer.sink().clone()))).transpose().map_err(|why| io::Error::other(why.to_string()))?;
+                writer.begin_run(RunId(runs), 1, RunStart { first: hour, reason, join, candidates: Vec::new(), branch: Some(1), loaded }, committed.as_ref())?;
+                runs += 1;
+            }
+            writer.hour(store, hour)?;
+            open = Some((hour, run));
+            Ok(())
+        };
+        if let Err(error) = step() {
+            failed = Some(error);
+        }
+    });
+    if let Some(error) = failed {
+        panic!("the campaign was not written in the new format: {error}");
+    }
+    if open.is_some() {
+        writer.finish_run(&[]).expect("the last run finishes");
+    }
+    let Some(tip) = runs.checked_sub(1) else { return (campaign, None) };
+    let file = Arc::new(writer.into_sink()) as Arc<dyn ReadAt + Send + Sync>;
+    let reader = Reader::open(file, Limits::ASSIGNED).expect("the reader opens the campaign");
+    let line = reader.line(u64::from(tip), &Choices::default()).expect("the line through the last run");
+    (campaign, Some((reader, line)))
+}
+
+#[test]
+fn tenures_read_from_the_written_recording_equal_today_s_from_the_old_recording_on_generated_campaigns() {
+    let mut runner = TestRunner::deterministic();
+    let (mut moved, mut shared) = (0, 0);
+    for case in 0..96 {
+        let mut plan = plans().new_tree(&mut runner).expect("a generated campaign").current();
+        for hour in plan.runs.iter_mut().flat_map(|run| &mut run.hours) {
+            hour.recorded = true;
+        }
+        let (campaign, written) = dual(&plan);
+        let today = &*campaign.facts.tenures;
+        let Some((reader, line)) = written else {
+            assert!(today.list().is_empty(), "case {case}: a campaign with no recorded hour holds no tenure");
+            continue;
+        };
+        assert_eq!(crate::tenures(&reader, &line), *today, "case {case}: {plan:?}");
+        let mut slots: BTreeMap<&str, BTreeSet<u32>> = BTreeMap::new();
+        let mut tags: BTreeMap<u32, BTreeSet<&str>> = BTreeMap::new();
+        for tenure in today.list() {
+            slots.entry(&tenure.tag).or_default().insert(tenure.slot);
+            tags.entry(tenure.slot).or_default().insert(&tenure.tag);
+        }
+        moved += usize::from(slots.values().any(|held| held.len() > 1));
+        shared += usize::from(tags.values().any(|held| held.len() > 1));
+    }
+    assert!(moved > 0 && shared > 0, "the cases hold a tag that changes slot ({moved}) and a slot two tags held ({shared})");
+}
+
+fn identity(verification: Verification) -> Identity {
+    Identity {
+        game_version: "synthetic".into(),
+        exe_hash: [1; 32],
+        exe_size: 1,
+        vanilla_hash: [2; 32],
+        dlc: vec![],
+        mods: vec![],
+        coverage_policy: 1,
+        language: "l_english".into(),
+        recorder_version: "test".into(),
+        collector_hash: [3; 32],
+        verification,
+    }
+}
+
+fn names_refusal(facts: &dataset::Facts) -> String {
+    facts.names.get("ZZ_ANY").expect_err("the names are unavailable")
+}
+
+#[test]
+fn a_part_the_pack_does_not_hold_is_unavailable_with_its_reason_never_empty() {
+    let session = identity(Verification::Unchecked);
+    let none = crate::facts(None, Some(&session), None);
+    assert_eq!(names_refusal(&none), NO_CONTENT);
+    assert_eq!(none.tenures.why().map(|why| &**why), Some(NO_TENURES));
+    let country = none.identities.at("ZZA", 10);
+    assert!(matches!(&country.name, TextValue::Partial { text, reason, .. } if text.as_str() == "ZZA" && reason.as_str() == NO_IDENTITIES), "a country shows its tag with the reason: {:?}", country.name);
+    let pack = Arc::new(b"not a pack".to_vec());
+    assert_eq!(names_refusal(&crate::facts(Some((1, Arc::clone(&pack))), None, None)), NO_SESSION);
+    assert!(names_refusal(&crate::facts(Some((2, Arc::clone(&pack))), Some(&session), None)).contains("format 2"));
+    let warning = crate::unverified(&session, [&session]).expect("an unchecked session is warned about");
+    assert!(warning.starts_with(crate::WITHHELD), "{warning}");
+    let withheld = crate::facts(Some((1, Arc::clone(&pack))), Some(&session), Some(&warning));
+    assert_eq!(names_refusal(&withheld), warning);
+    let broken = crate::facts(Some((1, pack)), Some(&session), None);
+    let why = names_refusal(&broken);
+    assert!(why.starts_with("Content names are unavailable from the recording's own facts") && why.contains("cannot be read"), "{why}");
+    assert_eq!(*broken.groups, dataset::army::Groups::default(), "unreadable content gives no unit groups, as today");
+    assert!(broken.definitions.idea("zz_idea").is_err_and(|why| why == NO_DEFINITIONS), "definitions are refused by name");
+}
+
