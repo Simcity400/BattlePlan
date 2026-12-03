@@ -78,7 +78,7 @@ pub struct AssignmentEntry {
     pub name: TextValue,
     pub start: i32,
     pub end: Option<i32>,
-    pub held_before: bool,
+    pub after_gap: bool,
     pub unseen: bool,
 }
 
@@ -100,11 +100,7 @@ pub enum TraitDateRead {
 impl TraitDateRead {
     pub fn short_label(&self) -> String {
         match self {
-            Self::HeldBefore(hour) => {
-                let shown = game_date(*hour).map_or_else(|| format_day(*hour), |d| d.year.to_string());
-                format!("before {shown}")
-            }
-            Self::Gained(hour) | Self::FirstObserved(hour) => {
+            Self::HeldBefore(hour) | Self::Gained(hour) | Self::FirstObserved(hour) => {
                 game_date(*hour).map_or_else(|| format_day(*hour), |d| d.year.to_string())
             }
             Self::NotRecorded(_) => "date not recorded".to_owned(),
@@ -113,7 +109,7 @@ impl TraitDateRead {
 
     pub fn detail_label(&self) -> String {
         match self {
-            Self::HeldBefore(hour) => format!("Held before {}", format_day(*hour)),
+            Self::HeldBefore(hour) => format!("Held since {}", format_day(*hour)),
             Self::Gained(hour) => format!("Gained {}", format_day(*hour)),
             Self::FirstObserved(hour) => format!("First observed {}", format_day(*hour)),
             Self::NotRecorded(why) => why.as_str().to_owned(),
@@ -368,7 +364,7 @@ fn read_assignments(leader: u64, hour: i32, commands: Option<Result<&Slice, &str
             name,
             start: run.start,
             end: run.end,
-            held_before: run.held_before,
+            after_gap: run.held_before && run.start > first,
             unseen: run.end.is_some() && run.unseen,
         };
         if entry.end.is_none() && current_missing.is_none() {

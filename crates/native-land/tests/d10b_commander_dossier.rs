@@ -405,6 +405,8 @@ fn commander_dossier_builds_general_and_admiral_facts_with_assignments_and_switc
     assert_eq!(traits.len(), 2);
     assert_eq!(traits[0].name.text().map(|t| t.as_str()), Some("Korr Alpha Knack"));
     assert_eq!(traits[0].date, TraitDateRead::HeldBefore(0));
+    assert!(!traits[0].date.short_label().contains("before"), "a trait held at the recording's first hour shows its earliest date plain: {}", traits[0].date.short_label());
+    assert_eq!(traits[0].date.detail_label(), format!("Held since {}", widget_core::date::format_day(0)), "held at the recording's first hour: no \"before\"");
     assert_eq!(traits[1].name.text().map(|t| t.as_str()), Some("Gamma Craft"));
     assert_eq!(traits[1].date, TraitDateRead::Gained(25));
 
@@ -426,6 +428,13 @@ fn commander_dossier_builds_general_and_admiral_facts_with_assignments_and_switc
     assert_eq!(adm.assignments.current.len(), 1);
     assert_eq!(adm.assignments.current[0].kind_label, "Fleet");
     assert_eq!(adm.assignments.current[0].name.text().map(|t| t.as_str()), Some("Northern Zed Fleet"));
+    assert!(!adm.assignments.current[0].after_gap, "a command held at the recording's first hour is plain");
+
+    let slice55 = Slice { window: Arc::clone(&win), through: 55 };
+    let resumed = build_dossier(&three, 55, Ok(&career_states[&55]), Some(Ok(&choice_states[&55])), Some(Ok(&slice55)), Some(Ok(&names_states[&55]))).unwrap();
+    assert_eq!(resumed.assignments.current.len(), 1);
+    assert_eq!(resumed.assignments.current[0].start, 50);
+    assert!(resumed.assignments.current[0].after_gap, "a command first held after the gap inside the recording keeps saying so");
 }
 
 #[test]
