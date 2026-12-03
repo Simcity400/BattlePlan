@@ -189,7 +189,7 @@ fn build_chrome(gpu: &app_shell::shell::Gpu, size: [u32; 2], pixels_per_point: f
         settings: Restored::Missing,
         notes: Restored::Missing,
         updates_off: None,
-        content_ready: false,
+        content_ready: true,
         launch: None,
         session: Folders::default(),
         set_aside: Folders::default(),

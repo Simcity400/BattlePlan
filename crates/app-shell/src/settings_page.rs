@@ -520,7 +520,7 @@ fn folder_row(ui: &mut egui::Ui, kit: &Kit, app: &App, folder: Folder, first: bo
             if !focused && *draft != saved {
                 *draft = saved.clone();
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), c.field_height.max(c.button_small_height)), egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = c.button_gap;
                 if kit_ui::button(ui, kit, Kind::Secondary, Size::Small, CHOOSE)
                     .on_hover_text(format!("Choose the {}", folder.label().to_lowercase()))
@@ -586,13 +586,22 @@ fn choice_row<T: PartialEq + Copy>(ui: &mut egui::Ui, kit: &Kit, meta: RowMeta<'
         ui.horizontal(|ui| {
             ui.label(kit.text(meta.label, TypeRole::BodyStrong, c.overlay_ink));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                kit_ui::tabs(ui, kit, |ui| {
-                    for (value, name) in options {
-                        if kit_ui::tab(ui, kit, current == *value, name).clicked() && current != *value {
-                            set(*value);
+                let width_id = egui::Id::new(("choice width", meta.target_id));
+                let was = ui.data(|data| data.get_temp::<f32>(width_id)).unwrap_or_default();
+                let placed = ui.allocate_ui_with_layout(egui::vec2(was, 0.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    kit_ui::tabs(ui, kit, |ui| {
+                        for (value, name) in options {
+                            if kit_ui::tab(ui, kit, current == *value, name).clicked() && current != *value {
+                                set(*value);
+                            }
                         }
-                    }
+                    });
                 });
+                let now = placed.response.rect.width();
+                if (now - was).abs() >= c.control_stroke {
+                    ui.data_mut(|data| data.insert_temp(width_id, now));
+                    ui.ctx().request_repaint();
+                }
             });
         });
         if let Some(hint) = meta.hint {

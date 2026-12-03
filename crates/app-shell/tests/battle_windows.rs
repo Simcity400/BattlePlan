@@ -218,6 +218,7 @@ fn land_battle_details_tab_sides_and_local_clock_scrub_work_without_moving_the_c
     let id = bench.open_land(200);
     bench.battles.land_course_loaded(id, Ok(Some(sample_land_course())));
     bench.sync();
+    assert!(bench.battles.borrow_map(), "a battle window on its Battle tab draws from the page map");
 
     let access = bench.battles.access(&bench.details, 1.0);
     let nodes = &access[0].nodes;
@@ -250,6 +251,7 @@ fn land_battle_details_tab_sides_and_local_clock_scrub_work_without_moving_the_c
     assert!(nodes.iter().any(|n| n.name == land_battle::RESULT_LABEL && n.value.as_deref() == Some("Attacker won")));
     assert!(nodes.iter().any(|n| n.name == "Rifle Mk I (2 designs)"), "same-name equipment designs merge cleanly");
     assert!(bench.battles.lend(&bench.details).is_none(), "Details tab never borrows the map");
+    assert!(!bench.battles.borrow_map(), "so with every window on its Details tab the page map can be released");
 }
 
 #[test]
@@ -416,12 +418,13 @@ fn naval_battle_keeps_hulls_and_convoys_separate_reports_unknown_result_and_scro
     assert!(def_val.contains("Ships: 8"), "ships remain known when convoys are missing: {def_val}");
     assert!(def_val.contains(CONVOYS_NOT_RECORDED), "missing convoys name their refusal: {def_val}");
     assert!(nodes.iter().any(|n| n.name == "First Battle Fleet"));
-    assert!(nodes.iter().any(|n| n.name == "BNS Ship 39"), "all 40 named ships are listed");
-    assert!(bench.battles.get(id).unwrap().max_scroll() > 0.0, "long named-ship list scrolls");
+    assert!(!nodes.iter().any(|n| n.name.starts_with("BNS Ship")), "no ship is listed before the hour it was known to be lost");
 
     bench.battles.get_mut(id).unwrap().clock.as_mut().unwrap().seek(120.0);
     bench.sync();
     let access = bench.battles.access(&bench.details, 1.0);
+    assert!(access[0].nodes.iter().any(|n| n.name == "BNS Ship 39"), "all 40 named ships are listed once the clock has passed their losses");
+    assert!(bench.battles.get(id).unwrap().max_scroll() > 0.0, "long named-ship list scrolls");
     assert!(
         access[0]
             .nodes
