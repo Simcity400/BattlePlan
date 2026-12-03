@@ -1077,6 +1077,41 @@ fn an_optional_value_that_is_none_is_missing_and_never_a_number() {
 }
 
 #[test]
+fn an_epoch_handed_over_whole_reads_as_its_cells_read_one_by_one() {
+    use recording_format::EpochSink;
+    let written = [(0u8, 5i64), (0, recording_format::cell::OPTIONAL_NONE), (0, -1), (1, 2), (2, 0), (3, 0), (0, 0)];
+    let (states, numbers): (Vec<u8>, Vec<i64>) = written.iter().copied().unzip();
+    let ordinals: Vec<u32> = (0..written.len() as u32).collect();
+    for kind in [crate::Kind::OptionalI32, crate::Kind::OptionalU32, crate::Kind::I32, crate::Kind::U8, crate::Kind::I64, crate::Kind::OptionalU64] {
+        let convert = || crate::file::Convert { kind, alive: false, run_first: 0 };
+        let mut sink = crate::file::Sink { convert: convert(), epoch: None };
+        sink.begin(recording_format::ColumnKind::Number, 0, 1, written.len(), written.len()).expect("an epoch begins");
+        sink.snapshot_numbers(&states, &numbers).expect("a snapshot reads whole");
+        sink.numbers(1, &ordinals, &states, &numbers).expect("a change run reads whole");
+        let epoch = sink.epoch.expect("the epoch");
+        let mut one = crate::source::Plane::new(kind);
+        for &(state, number) in &written {
+            convert().plane(&mut one, recording_format::number_cell(state, number)).expect("a cell reads alone");
+        }
+        assert_eq!(epoch.snapshot, one, "{kind:?}: a snapshot read whole equals one read cell by cell");
+        for at in 0..written.len() {
+            assert_eq!(epoch.changes.cell(kind, at), one.cell(at), "{kind:?}: change {at} read whole equals the cell read alone");
+            assert_eq!(epoch.changes.words.get(at), one.words.get(at), "{kind:?}: change {at} holds the word the cell read alone holds");
+        }
+    }
+    let mut sink = crate::file::Sink { convert: crate::file::Convert { kind: crate::Kind::Bytes, alive: false, run_first: 0 }, epoch: None };
+    sink.begin(recording_format::ColumnKind::Bytes, 0, 1, 5, 0).expect("an epoch begins");
+    sink.snapshot(0, recording_format::Cell::Value(recording_format::Value::Bytes(b"ab"))).expect("a value reads");
+    sink.snapshot_absent(1, 3).expect("absent keys read whole");
+    sink.snapshot(4, recording_format::Cell::Value(recording_format::Value::Bytes(b"c"))).expect("a value reads");
+    let mut one = crate::source::Plane::new(crate::Kind::Bytes);
+    for cell in [recording_format::Cell::Value(recording_format::Value::Bytes(b"ab")), recording_format::Cell::Absent, recording_format::Cell::Absent, recording_format::Cell::Absent, recording_format::Cell::Value(recording_format::Value::Bytes(b"c"))] {
+        crate::file::Convert { kind: crate::Kind::Bytes, alive: false, run_first: 0 }.plane(&mut one, cell).expect("a cell reads alone");
+    }
+    assert_eq!(sink.epoch.expect("the epoch").snapshot, one, "absent keys read whole equal absent keys read one by one");
+}
+
+#[test]
 fn a_negative_alive_value_refuses_its_table_as_damaged() {
     use recording_format::EpochSink;
     let mut sink = crate::file::Sink { convert: crate::file::Convert { kind: crate::Kind::I32, alive: true, run_first: 0 }, epoch: None };
