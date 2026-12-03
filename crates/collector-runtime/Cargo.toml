@@ -85,7 +85,7 @@ engine-native-air.workspace = true
 engine-native-naval.workspace = true
 engine-native-intelligence.workspace = true
 engine-native-land.workspace = true
-replay-files.workspace = true
+replay-files = { workspace = true, features = ["recording"] }
 replay-settings.workspace = true
 collector-railway-guns.workspace = true
 collector-advisors.workspace = true
