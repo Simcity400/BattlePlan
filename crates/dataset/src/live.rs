@@ -23,6 +23,18 @@ pub struct Revision {
     pub root: [u8; 16],
 }
 
+impl From<replay_columnar::container::Revision> for Revision {
+    fn from(revision: replay_columnar::container::Revision) -> Self {
+        Self { number: revision.number, length: revision.length, root: revision.root }
+    }
+}
+
+impl Revision {
+    pub fn identity(self) -> Vec<u8> {
+        crate::revision_identity(self)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct LineId(pub u64);
 
@@ -139,8 +151,7 @@ pub trait Recorded: Send + Sync {
     fn scoped(&self, work: &mut dyn FnMut());
 
     fn revision(&self) -> Revision {
-        let revision = self.recording().revision();
-        Revision { number: revision.number, length: revision.length, root: revision.root }
+        self.recording().revision().into()
     }
 
     fn line(&self) -> LineId {

@@ -7,6 +7,7 @@ use replay_columnar::container::{self, Open, ReadAt};
 use timeline::{CacheKey, Span, ViewKey};
 
 use crate::Instance;
+use crate::live::Revision;
 
 pub const CHUNK_HOURS: i32 = 4320;
 
@@ -64,30 +65,29 @@ impl Recording {
 
 pub const BAKE_EPOCH: u32 = 2;
 
-const BLOCK: usize = 1 << 20;
+const IDENTITY_DOMAIN: &[u8] = b"battleplan-recording-revision/v3";
 
 pub fn recording_identity(path: &Path) -> io::Result<Vec<u8>> {
     committed_identity(&File::open(path)?)
 }
 
 pub fn committed_identity(held: &(impl ReadAt + ?Sized)) -> io::Result<Vec<u8>> {
-    let (_, length) = container::locate(held, Open::Saved)?.ok_or_else(|| io::Error::other("the recording holds no saved revision yet, so it has no key"))?;
-    recording_identity_with(length, |at, out| held.read_at(at, out))
+    committed_revision(held).map(revision_identity)
 }
 
-pub fn recording_identity_with(length: u64, mut read: impl FnMut(u64, &mut [u8]) -> io::Result<()>) -> io::Result<Vec<u8>> {
-    let mut hash = blake3::Hasher::new();
-    hash.update(b"battleplan-recording-identity/v2");
-    hash.update(&length.to_le_bytes());
-    let mut buffer = vec![0u8; BLOCK];
-    let mut left = length;
-    while left > 0 {
-        let take = usize::try_from(left.min(BLOCK as u64)).unwrap_or(BLOCK);
-        read(length - left, &mut buffer[..take])?;
-        hash.update(&buffer[..take]);
-        left -= take as u64;
-    }
-    Ok(hash.finalize().as_bytes().to_vec())
+pub fn committed_revision(held: &(impl ReadAt + ?Sized)) -> io::Result<Revision> {
+    let (root, length) = container::locate(held, Open::Saved)?.ok_or_else(|| io::Error::other("the recording holds no saved revision yet, so it has no key"))?;
+    let number = container::read_root(held, &root)?.revision;
+    Ok(Revision { number, length, root: root.digest })
+}
+
+pub fn revision_identity(revision: Revision) -> Vec<u8> {
+    let mut out = Vec::with_capacity(IDENTITY_DOMAIN.len() + 32);
+    out.extend_from_slice(IDENTITY_DOMAIN);
+    out.extend_from_slice(&revision.number.to_le_bytes());
+    out.extend_from_slice(&revision.length.to_le_bytes());
+    out.extend_from_slice(&revision.root);
+    out
 }
 
 pub fn cache_key(recording: &Recording, instance: &Instance, chunk: Span) -> CacheKey {
