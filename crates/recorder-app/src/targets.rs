@@ -150,7 +150,7 @@ pub(crate) mod tests {
             path,
             recorder_derive::writers(),
             campaign.as_bytes(),
-            &[vec![replay_capture_spool::spool::Record::SessionStart(
+            &[opened(
                 replay_data::identity::SessionStart {
                     id: 1,
                     process_id: 1,
@@ -172,9 +172,23 @@ pub(crate) mod tests {
                         verification: replay_data::identity::Verification::Unchecked,
                     },
                 },
-            )]],
+            )],
         )
         .unwrap();
+    }
+
+    fn opened(session: replay_data::identity::SessionStart) -> Vec<replay_capture_spool::spool::Record> {
+        use replay_capture_spool::spool::Record;
+        use replay_frame::branches::{BranchReason, BranchStart, Parentage};
+        let branch = BranchStart {
+            id: 1,
+            session: session.id,
+            loaded_hour: None,
+            first_hour: 100,
+            parent: Parentage::Unknown,
+            reason: BranchReason::SessionStart,
+        };
+        vec![Record::SessionStart(session), Record::BranchStart(branch)]
     }
 
     fn scratch() -> PathBuf {
@@ -191,7 +205,6 @@ pub(crate) mod tests {
     }
 
     fn recorded_in(folder: &Path, mode: CaptureMode) {
-        use replay_capture_spool::spool::Record;
         use replay_data::identity::{SampleBoundary, SessionStart};
         let session = SessionStart {
             id: 1,
@@ -203,7 +216,7 @@ pub(crate) mod tests {
             identity: replay_identity::test_fixtures::identity(),
         };
         fs::create_dir_all(folder).unwrap();
-        replay::campaign::fixtures::record(&folder.join("Recording.battleplan"), recorder_derive::writers(), CAMPAIGN.as_bytes(), &[vec![Record::SessionStart(session)]]).unwrap();
+        replay::campaign::fixtures::record(&folder.join("Recording.battleplan"), recorder_derive::writers(), CAMPAIGN.as_bytes(), &[opened(session)]).unwrap();
     }
 
     #[test]
