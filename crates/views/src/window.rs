@@ -158,7 +158,7 @@ impl Window {
         if let Some(kept) = &self.kept {
             kept.count(rows);
         }
-        f(&opened)
+        f(&*opened)
     }
 
     pub fn shift(&self) -> u32 {
