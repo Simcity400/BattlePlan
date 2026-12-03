@@ -4955,6 +4955,7 @@ dependencies = [
  "job-priority",
  "log",
  "once_cell",
+ "platform",
  "playhead",
  "png",
  "proc-macro2",

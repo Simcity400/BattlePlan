@@ -4,6 +4,8 @@ use std::sync::Arc;
 
 use widget_core::{Bound, Reason, Text, TextValue};
 
+use crate::later::Later;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Arg<'a> {
     Text(&'a str),
@@ -35,7 +37,10 @@ enum Backing {
     Map(BTreeMap<Arc<str>, Arc<str>>),
     Source(Arc<dyn NameSource>),
     Unavailable(Arc<str>),
+    Later(Arc<Later<Names>>),
 }
+
+const NOT_MADE: &str = "The recording's names could not be read";
 
 impl fmt::Debug for Backing {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -43,6 +48,7 @@ impl fmt::Debug for Backing {
             Backing::Map(entries) => f.debug_tuple("Map").field(&entries.len()).finish(),
             Backing::Source(_) => f.write_str("Source(..)"),
             Backing::Unavailable(reason) => f.debug_tuple("Unavailable").field(reason).finish(),
+            Backing::Later(later) => later.fmt(f),
         }
     }
 }
@@ -76,6 +82,17 @@ impl Names {
         Self { backing: Backing::Source(source) }
     }
 
+    pub fn later(make: impl FnOnce() -> Names + Send + 'static) -> Self {
+        Self { backing: Backing::Later(Arc::new(Later::new(make, || Names::unavailable(NOT_MADE)))) }
+    }
+
+    fn held(&self) -> &Names {
+        match &self.backing {
+            Backing::Later(later) => later.get().held(),
+            _ => self,
+        }
+    }
+
     pub fn insert(&mut self, key: impl Into<Arc<str>>, value: impl Into<Arc<str>>) {
         let entries = match &mut self.backing {
             Backing::Map(entries) => entries,
@@ -91,17 +108,19 @@ impl Names {
     }
 
     pub fn get(&self, key: &str) -> Result<Option<String>, String> {
-        match &self.backing {
+        match &self.held().backing {
             Backing::Map(entries) => Ok(entries.get(key).map(|value| value.to_string())),
             Backing::Source(source) => source.lookup(key),
             Backing::Unavailable(reason) => Err(reason.to_string()),
+            Backing::Later(_) => Err(NOT_MADE.to_owned()),
         }
     }
 
     pub fn format(&self, key: &str, args: &[(&str, Arg<'_>)]) -> Result<Option<String>, String> {
-        match &self.backing {
+        let held = self.held();
+        match &held.backing {
             Backing::Map(_) if !args.is_empty() => Err(format!("{NO_FORMATTER} {key} with its arguments")),
-            Backing::Map(_) | Backing::Unavailable(_) => self.get(key),
+            Backing::Map(_) | Backing::Unavailable(_) | Backing::Later(_) => held.get(key),
             Backing::Source(source) => source.format(key, args),
         }
     }
@@ -130,7 +149,7 @@ impl Names {
     }
 
     pub fn digest(&self, hash: &mut blake3::Hasher) {
-        match &self.backing {
+        match &self.held().backing {
             Backing::Unavailable(reason) => {
                 hash.update(&[0]);
                 hash_text(hash, reason);
@@ -146,6 +165,10 @@ impl Names {
             Backing::Source(source) => {
                 hash.update(&[1]);
                 source.digest(hash);
+            }
+            Backing::Later(_) => {
+                hash.update(&[0]);
+                hash_text(hash, NOT_MADE);
             }
         }
     }

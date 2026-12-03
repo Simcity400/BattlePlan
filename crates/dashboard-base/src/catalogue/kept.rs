@@ -199,10 +199,10 @@ pub(crate) fn kept<P: Part>(
     }
     #[cfg(test)]
     BUILT.with(|built| built.set(built.get() + 1));
-    let (built, diagnostics) = build();
+    let (built, diagnostics) = crate::stamps::span(&format!("kept: {} build", P::NAME), build);
     if let Ok(part) = &built
         && !diagnostics.has_uncovered()
-        && let Err(why) = write(&place, part, &diagnostics)
+        && let Err(why) = crate::stamps::span(&format!("kept: {} write", P::NAME), || write(&place, part, &diagnostics))
     {
         eprintln!(
             "The content catalogue's {} is not kept in {}: {why}; each new source of the recording builds it again.",
@@ -211,6 +211,37 @@ pub(crate) fn kept<P: Part>(
         );
     }
     (built, diagnostics)
+}
+
+pub(crate) fn kept_behind<P: Part + Clone + Send + 'static>(
+    place: Option<Place>,
+    build: impl FnOnce() -> (io::Result<P>, Diagnostics),
+) -> (io::Result<P>, Diagnostics, Option<std::thread::JoinHandle<()>>) {
+    let Some(place) = place else {
+        let (built, diagnostics) = build();
+        return (built, diagnostics, None);
+    };
+    if let Some((read, diagnostics)) = read(&place) {
+        return (read, diagnostics, None);
+    }
+    #[cfg(test)]
+    BUILT.with(|built| built.set(built.get() + 1));
+    let (built, diagnostics) = crate::stamps::span(&format!("kept: {} build", P::NAME), build);
+    let writing = match &built {
+        Ok(part) if !diagnostics.has_uncovered() => {
+            let (part, noted) = (part.clone(), diagnostics.clone());
+            std::thread::Builder::new()
+                .name(format!("battleplan keep {}", P::NAME))
+                .spawn(move || {
+                    if let Err(why) = crate::stamps::span(&format!("kept: {} write", P::NAME), || write(&place, &part, &noted)) {
+                        eprintln!("The content catalogue's {} is not kept in {}: {why}; each new source of the recording builds it again.", P::NAME, place.path.display());
+                    }
+                })
+                .ok()
+        }
+        _ => None,
+    };
+    (built, diagnostics, writing)
 }
 
 fn checksum(bytes: &[u8], parallel: bool) -> [u8; CHECKSUM] {

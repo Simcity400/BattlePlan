@@ -1,12 +1,13 @@
 use std::collections::BTreeMap;
 use std::io;
+use std::ops::Range;
 use std::sync::Arc;
 
 use dataset::chart_read::{self, Read};
 use dataset::country_series::CountrySeries;
 use dataset::fold::refusal_of;
 use dataset::level::{Bucket, Held, RECORDED, Sum, bucket_of, bucket_start};
-use dataset::live::GAP;
+use dataset::live::{GAP, Walked};
 use dataset::stream::{Dark, StreamDataset};
 use dataset::{Facts, Instance};
 use replay_columnar::manifest::Status;
@@ -15,6 +16,7 @@ use replay_data::rows::TableId;
 use replay_lanes::lanes::{self, Chart, WALKED};
 use replay_recording::columnar_frames::Recording;
 use timeline::Span;
+use views::series::Kept;
 use views::{Base, Gain, Scope, Slice, Window};
 use widget_core::model::series::flag;
 
@@ -28,7 +30,28 @@ pub struct Coverage {
     pub gap: u32,
 }
 
-pub(crate) type Closed = BTreeMap<i64, (BTreeMap<u64, Bucket>, Coverage)>;
+pub type Shut = (BTreeMap<u64, Bucket>, Coverage);
+
+pub trait Buckets {
+    fn span(&self) -> Span;
+
+    fn closed(&mut self, shift: u32, buckets: Range<i64>, going: &dyn Fn() -> bool) -> Result<Option<Vec<Shut>>, String>;
+
+    fn hours(&mut self, from: i32, through: i32) -> Result<Walked, String>;
+}
+
+#[derive(Default)]
+pub(crate) struct Stock {
+    shut: BTreeMap<i64, (Arc<BTreeMap<u64, Bucket>>, Coverage)>,
+    open: Option<Open>,
+    kept: Arc<Kept>,
+}
+
+struct Open {
+    bucket: i64,
+    first: i32,
+    window: Arc<Window>,
+}
 
 pub(crate) struct Line<'a> {
     pub recording: &'a Recording,
@@ -290,39 +313,88 @@ fn one(line: &Line<'_>, series: &Series, pieces: &[Piece], first: i32, last: i32
     Ok((out, coverage))
 }
 
-pub(crate) fn chart(line: &Line<'_>, series: &Series, scope: &Scope, hour: i32, held: &mut Closed, going: &dyn Fn() -> bool) -> Result<Option<Charted>, String> {
-    let (first, last, shift) = shape(line.span, scope, hour);
-    let (a, b) = (bucket_of(first, shift), bucket_of(last, shift));
-    let start = |bucket: i64| i32::try_from(bucket_start(bucket, shift)).unwrap_or(i32::MAX).max(line.span.first());
-    let edge = start(b);
-    held.retain(|bucket, _| (a..b).contains(bucket));
-    let wanted: Vec<i64> = (a..b).filter(|bucket| !held.contains_key(bucket)).collect();
-    if let (Some(&lo), Some(&hi)) = (wanted.first(), wanted.last()) {
-        let pieces = pieces(line, series.table, start(lo), start(hi + 1) - 1).map_err(|why| format!("{} could not be read: {why}", series.instance))?;
-        for bucket in wanted {
+pub(crate) struct FromRecording<'a> {
+    pub line: Line<'a>,
+    pub series: &'a Series,
+}
+
+impl Buckets for FromRecording<'_> {
+    fn span(&self) -> Span {
+        self.line.span
+    }
+
+    fn closed(&mut self, shift: u32, buckets: Range<i64>, going: &dyn Fn() -> bool) -> Result<Option<Vec<Shut>>, String> {
+        let (line, series) = (&self.line, self.series);
+        let unreadable = |why: io::Error| format!("{} could not be read: {why}", series.instance);
+        let start = |bucket: i64| i32::try_from(bucket_start(bucket, shift)).unwrap_or(i32::MAX).max(line.span.first());
+        if buckets.is_empty() {
+            return Ok(Some(Vec::new()));
+        }
+        let pieces = pieces(line, series.table, start(buckets.start), start(buckets.end) - 1).map_err(unreadable)?;
+        let mut out = Vec::new();
+        for bucket in buckets {
             if !going() {
                 return Ok(None);
             }
-            let read = one(line, series, &pieces, start(bucket), start(bucket + 1) - 1).map_err(|why| format!("{} could not be read: {why}", series.instance))?;
-            held.insert(bucket, read);
+            out.push(one(line, series, &pieces, start(bucket), start(bucket + 1) - 1).map_err(unreadable)?);
         }
+        Ok(Some(out))
+    }
+
+    fn hours(&mut self, from: i32, through: i32) -> Result<Walked, String> {
+        dataset::live::walk(self.line.recording, self.line.stretches, self.line.facts, self.series.stream, &self.series.instance, from, through).map_err(|why| format!("{} could not be read: {why}", self.series.instance))
+    }
+}
+
+pub(crate) fn chart(source: &mut dyn Buckets, instance: &Instance, scope: &Scope, hour: i32, stock: &mut Stock, going: &dyn Fn() -> bool) -> Result<Option<Charted>, String> {
+    let span = source.span();
+    let (first, last, shift) = shape(span, scope, hour);
+    let (a, b) = (bucket_of(first, shift), bucket_of(last, shift));
+    let edge = i32::try_from(bucket_start(b, shift)).unwrap_or(i32::MAX).max(span.first());
+    let ahead = b.saturating_add((b - a).max(1));
+    stock.shut.retain(|bucket, _| (a..ahead).contains(bucket));
+    let mut at = a;
+    while at < b {
+        if stock.shut.contains_key(&at) {
+            at += 1;
+            continue;
+        }
+        let end = (at..b).find(|bucket| stock.shut.contains_key(bucket)).unwrap_or(b);
+        let Some(read) = source.closed(shift, at..end, going)? else { return Ok(None) };
+        for (bucket, (buckets, covered)) in (at..end).zip(read) {
+            stock.kept.saw(bucket, &buckets);
+            stock.shut.insert(bucket, (Arc::new(buckets), covered));
+        }
+        at = end;
     }
     if !going() {
         return Ok(None);
     }
-    let mut closed = Vec::new();
-    let mut coverage = Vec::new();
-    for bucket in a..b {
-        let (buckets, covered) = held.get(&bucket).ok_or_else(|| format!("{} lost bucket {bucket} of its window", series.instance))?;
-        closed.push(buckets.clone());
-        coverage.push(*covered);
-    }
-    let opened = edge > line.span.first();
-    let from = if opened { edge - 1 } else { edge };
-    let walked = dataset::live::walk(line.recording, line.stretches, line.facts, series.stream, &series.instance, from, last).map_err(|why| format!("{} could not be read: {why}", series.instance))?;
-    let (entered, hours) = if opened { (walked.first, walked.hours.into_iter().skip(1).collect::<Vec<_>>()) } else { (BTreeMap::new(), walked.hours) };
-    let gains: Vec<(i32, Gain)> = hours.into_iter().map(|(hour, changes)| (hour, Gain::Series(chart_read::Gain::Hour { hour, changes }))).collect();
-    let read = Read::assembled(shift, a, closed, entered, edge, last);
-    let window = Window::new(Base::Series(Box::new(read)), first, last, gains);
+    let lost = |bucket: i64| format!("{instance} lost bucket {bucket} of its window");
+    let coverage = (a..b).map(|bucket| stock.shut.get(&bucket).map(|(_, covered)| *covered).ok_or_else(|| lost(bucket))).collect::<Result<Vec<Coverage>, String>>()?;
+    let reused = stock.open.as_ref().filter(|open| open.bucket == b && open.first == first).map(|open| Arc::clone(&open.window));
+    let window = match reused {
+        Some(window) => {
+            let through = window.through();
+            if last > through && !window.extend(last, gains_of(source.hours(through, last)?.hours.into_iter().skip(1))) {
+                return Err(format!("{instance} could not carry its open bucket on from hour {through} to {last}"));
+            }
+            window
+        }
+        None => {
+            let closed = (a..b).map(|bucket| stock.shut.get(&bucket).map(|(buckets, _)| Arc::clone(buckets)).ok_or_else(|| lost(bucket))).collect::<Result<Vec<_>, String>>()?;
+            let opened = edge > span.first();
+            let walked = source.hours(if opened { edge - 1 } else { edge }, last)?;
+            let (entered, hours) = if opened { (walked.first, walked.hours.into_iter().skip(1).collect::<Vec<_>>()) } else { (BTreeMap::new(), walked.hours) };
+            let read = Read::assembled(shift, a, closed, entered, edge, last);
+            let window = Window::keeping(Base::Series(Box::new(read)), first, last, gains_of(hours), Arc::clone(&stock.kept));
+            stock.open = Some(Open { bucket: b, first, window: Arc::clone(&window) });
+            window
+        }
+    };
     Ok(Some(Charted { first, last, shift, slice: Slice { window, through: last }, coverage }))
+}
+
+fn gains_of(hours: impl IntoIterator<Item = (i32, Vec<(u64, Held)>)>) -> Vec<(i32, Gain)> {
+    hours.into_iter().map(|(hour, changes)| (hour, Gain::Series(chart_read::Gain::Hour { hour, changes }))).collect()
 }

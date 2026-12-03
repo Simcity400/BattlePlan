@@ -5,6 +5,8 @@ use scene_style::ColourRole;
 use widget_core::model::{Cell, Paint};
 use widget_core::{Art, Bound, Reason, Text, TextValue};
 
+use crate::later::Later;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Identity {
     pub name: TextValue,
@@ -43,11 +45,25 @@ pub struct Identities {
     known: Vec<(i32, i32)>,
     edges: BTreeSet<i32>,
     unknown: Option<Arc<str>>,
+    later: Option<Arc<Later<Identities>>>,
 }
+
+const NOT_MADE: &str = "Country identities could not be read from the recording";
 
 impl Identities {
     pub fn unavailable(reason: impl Into<Arc<str>>) -> Self {
         Self { unknown: Some(reason.into()), ..Self::default() }
+    }
+
+    pub fn later(make: impl FnOnce() -> Identities + Send + 'static) -> Self {
+        Self { later: Some(Arc::new(Later::new(make, || Identities::unavailable(NOT_MADE)))), ..Self::default() }
+    }
+
+    fn held(&self) -> &Identities {
+        match &self.later {
+            Some(later) => later.get().held(),
+            None => self,
+        }
     }
 
     pub fn known(&mut self, first: i32, last: i32) {
@@ -86,6 +102,11 @@ impl Identities {
     }
 
     pub fn at(&self, tag: &str, hour: i32) -> Identity {
+        let this = self.held();
+        this.at_held(tag, hour)
+    }
+
+    fn at_held(&self, tag: &str, hour: i32) -> Identity {
         if let Some(reason) = &self.unknown {
             return Identity::unknown(tag, reason);
         }
@@ -101,24 +122,25 @@ impl Identities {
     }
 
     pub fn changes_in(&self, after: i32, through: i32) -> bool {
-        after < through && self.edges.range(after + 1..=through).next().is_some()
+        after < through && self.held().edges.range(after + 1..=through).next().is_some()
     }
 
     pub fn digest(&self, hash: &mut blake3::Hasher) {
+        let this = self.held();
         let text = |hash: &mut blake3::Hasher, text: &str| {
             hash.update(&(text.len() as u64).to_le_bytes());
             hash.update(text.as_bytes());
         };
-        text(hash, self.unknown.as_deref().unwrap_or(""));
-        for &(first, last) in &self.known {
+        text(hash, this.unknown.as_deref().unwrap_or(""));
+        for &(first, last) in &this.known {
             hash.update(&first.to_le_bytes());
             hash.update(&last.to_le_bytes());
         }
-        let mut tags: Vec<&Arc<str>> = self.runs.keys().collect();
+        let mut tags: Vec<&Arc<str>> = this.runs.keys().collect();
         tags.sort_unstable();
         for tag in tags {
             text(hash, tag);
-            for run in &self.runs[tag] {
+            for run in &this.runs[tag] {
                 hash.update(&run.from.to_le_bytes());
                 text(hash, &format!("{:?}|{:?}|{:?}", run.identity.name, run.identity.paint, run.identity.art));
             }
@@ -126,10 +148,14 @@ impl Identities {
     }
 
     pub fn len(&self) -> usize {
-        self.runs.len()
+        self.held().runs.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.runs.is_empty()
+        self.held().runs.is_empty()
+    }
+
+    pub fn made(&self) -> bool {
+        self.later.as_ref().is_none_or(|later| later.made())
     }
 }
