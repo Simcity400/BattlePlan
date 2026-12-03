@@ -3,13 +3,14 @@ use std::sync::Arc;
 
 use dataset::definitions::{LEXICON, Lexicon, NamingLook};
 use dataset::fold::{self, Dataset, Facts, Fold, Holder, Holders, Hour, Input, Seed, Stored};
+use dataset::handover::{self, Kept};
 use dataset::rows::{Population, reason};
 use dataset::stream::{Dark, Kind, Stream, StreamDataset};
 use dataset::stream_out::HistoryOut;
 use dataset::{ART, Arg, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, Shape, Shown, State, TAG};
 use game_model::war_overview::{self, Capitulated, Capitulations, GoalCountry, NameArguments, NameKeys, WarGoal};
 use replay_data::rows::TableId;
-use widget_core::model::{Cell, Column, RowKey};
+use widget_core::model::{Cell, CodecError, Column, Reader as WireReader, RowKey, Writer};
 use widget_core::{Fixed, Text, TextValue, Value};
 
 use crate::contributions::WAR;
@@ -198,7 +199,19 @@ fn sides(war: &War) -> [(i64, &[u32]); 2] {
 pub struct WarParticipants {
     out: HistoryOut,
     watch: Watch,
-    placed: BTreeMap<u64, (u64, i64)>,
+    placed: Kept<u64, (u64, i64)>,
+}
+
+const PLACED_PART: u8 = handover::OWN;
+const PARTICIPANTS_WATCH_PART: u8 = handover::OWN + 1;
+
+fn put_placed(placed: &(u64, i64), w: &mut Writer) {
+    w.u64(placed.0);
+    w.i64(placed.1);
+}
+
+fn placed_of(r: &mut WireReader<'_>) -> Result<(u64, i64), CodecError> {
+    Ok((r.u64()?, r.i64()?))
 }
 
 impl WarParticipants {
@@ -224,14 +237,22 @@ impl Stream for WarParticipants {
                 }
             }
         }
-        for &gone in self.placed.keys().filter(|key| !next.contains_key(key)) {
-            self.out.absent(gone);
+        let gone: Vec<u64> = self.placed.keys().filter(|key| !next.contains_key(key)).copied().collect();
+        for &key in &gone {
+            self.out.absent(key);
         }
         for (&key, &(war, side)) in &next {
             let began = !was_dark && self.placed.get(&key) != Some(&(war, side));
             self.out.present(key, war, side, began);
         }
-        self.placed = next;
+        for key in gone {
+            self.placed.remove(&key);
+        }
+        for (key, placed) in next {
+            if self.placed.get(&key) != Some(&placed) {
+                self.placed.insert(key, placed);
+            }
+        }
     }
 
     fn gap(&mut self, hour: i32, reason: &str) {
@@ -241,11 +262,33 @@ impl Stream for WarParticipants {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.placed.settle();
+        self.watch.settle();
         self.out.take(out)
     }
 
     fn seed(&mut self, out: &mut Vec<u8>) {
         self.out.seed(out);
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        self.out.export(handover::HISTORY, out) && self.placed.export(PLACED_PART, out, put_placed) && self.watch.export(PARTICIPANTS_WATCH_PART, out)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        let mut parts = vec![handover::HISTORY, PLACED_PART];
+        parts.extend(Watch::parts(PARTICIPANTS_WATCH_PART));
+        handover::claimed(records, &parts)?;
+        self.out.import(handover::HISTORY, records)?;
+        self.placed.import(PLACED_PART, records, placed_of)?;
+        self.watch.import(PARTICIPANTS_WATCH_PART, records)
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let history = self.out.changed(handover::HISTORY, out);
+        let placed = self.placed.changed(PLACED_PART, out, put_placed);
+        let watch = self.watch.changed(PARTICIPANTS_WATCH_PART, out);
+        history && placed && watch
     }
 }
 
