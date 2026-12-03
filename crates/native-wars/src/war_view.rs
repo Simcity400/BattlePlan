@@ -4,7 +4,7 @@ use dataset::fold::{self, HOLDER_TABLES, Holders, Hour, In, Input};
 use dataset::handover::{self, Kept, Scalars, StateKey};
 use game_model::war_overview::{self, Blob, Pair, Relation, Score, World, pair};
 use replay_data::rows::TableId;
-use widget_core::model::{CodecError, Reader, Writer};
+use widget_core::model::{CodecError, Reader as WireReader, Writer};
 
 use crate::casualty_totals::{number_of, one_record};
 
@@ -260,7 +260,7 @@ fn put_open(war: &Open, w: &mut Writer) {
     w.list(&war.relations, |w, &relation| relation.put(w));
 }
 
-fn open_of(r: &mut Reader<'_>) -> Result<Open, CodecError> {
+fn open_of(r: &mut WireReader<'_>) -> Result<Open, CodecError> {
     Ok(Open { index: r.usize()?, id: WarId::take(r)?, relations: r.list(|r| <RelationKey as StateKey>::take(r))? })
 }
 
@@ -276,7 +276,7 @@ impl StateKey for WarId {
         self.number.put(w);
     }
 
-    fn take(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+    fn take(r: &mut WireReader<'_>) -> Result<Self, CodecError> {
         Ok(WarId { first_hour: <i32 as StateKey>::take(r)?, number: <u32 as StateKey>::take(r)? })
     }
 }
