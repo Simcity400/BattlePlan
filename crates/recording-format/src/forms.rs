@@ -1,4 +1,8 @@
 use crate::bits::{Bytes, Out};
+use crate::cell::ColumnKind;
+use crate::close::Class;
+use crate::directory::{Refresh, TableSpec};
+use crate::ids::TableId;
 use crate::refused::Refused;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -99,4 +103,15 @@ impl FormDecl {
         let carry_table = bytes.u8()? != 0;
         Ok(FormDecl { name, kind, carry, seed, carry_table })
     }
+}
+
+pub fn spans_spec(table: TableId, values: &[(ColumnKind, Class)]) -> TableSpec {
+    let mut fields = vec![(ColumnKind::Number, Class::Rare), (ColumnKind::Number, Class::Rare)];
+    fields.extend_from_slice(values);
+    TableSpec::state(table, Refresh::Hourly, false, &fields)
+}
+
+pub fn totals_spec(table: TableId, cells: &[Class]) -> TableSpec {
+    let fields: Vec<(ColumnKind, Class)> = cells.iter().flat_map(|&class| [(ColumnKind::Number, class), (ColumnKind::Bytes, Class::Rare)]).collect();
+    TableSpec::state(table, Refresh::Hourly, false, &fields)
 }

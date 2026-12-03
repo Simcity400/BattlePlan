@@ -11,7 +11,7 @@ use crate::directory::{
 };
 use crate::envelope::{Extent, SectionKind, footer, root_digest, section};
 use crate::epoch::{ChangeRun, encode_epoch, encode_snapshot};
-use crate::forms::FormDecl;
+use crate::forms::{FormDecl, SPAN_BEGAN, SPAN_FROM, SPAN_VALUES};
 use crate::header::header;
 use crate::ids::{Field, FormId, Hour, Key, Ordinal, RunId, TableId, year_of};
 use crate::keys::encode_keys;
@@ -321,6 +321,38 @@ impl StateTable {
             for (field, cell) in cells.iter().enumerate() {
                 self.set(ordinal, field as u16, *cell);
             }
+        }
+        for ordinal in 0..self.keys.len() as Ordinal {
+            if self.is_alive(ordinal) && self.seen.get(ordinal as usize) != Some(&stamp) {
+                self.died(ordinal);
+            }
+        }
+    }
+
+    pub fn spans<'c>(&mut self, hour: Hour, open: impl IntoIterator<Item = (Key, &'c [Cell<'c>], bool)>) {
+        self.stamp = self.stamp.wrapping_add(1).max(1);
+        let stamp = self.stamp;
+        for (key, values, began) in open {
+            let held = self.ordinal(key).filter(|&ordinal| self.is_alive(ordinal));
+            let same = held.is_some_and(|ordinal| {
+                values.iter().enumerate().all(|(at, value)| self.current(ordinal, SPAN_VALUES + at as u16) == Some(*value))
+            });
+            let ordinal = match held {
+                Some(ordinal) if same && !began => ordinal,
+                _ => {
+                    let ordinal = self.born(key);
+                    self.set(ordinal, SPAN_FROM, Cell::number(i64::from(hour)));
+                    self.set(ordinal, SPAN_BEGAN, Cell::number(i64::from(began)));
+                    for (at, value) in values.iter().enumerate() {
+                        self.set(ordinal, SPAN_VALUES + at as u16, *value);
+                    }
+                    ordinal
+                }
+            };
+            if self.seen.len() <= ordinal as usize {
+                self.seen.resize(ordinal as usize + 1, 0);
+            }
+            self.seen[ordinal as usize] = stamp;
         }
         for ordinal in 0..self.keys.len() as Ordinal {
             if self.is_alive(ordinal) && self.seen.get(ordinal as usize) != Some(&stamp) {
