@@ -288,6 +288,11 @@ fn events(seed: u64, tables: &[TableId], kinds: &[Vec<Kind>], hours: u32, plain:
     events
 }
 
+const DAILY_EPOCHS: recording_format::CloseRules = {
+    let daily = recording_format::CloseRule { ceiling: 24, ..recording_format::CloseRule::START };
+    recording_format::CloseRules { hourly: daily, daily, rare: daily }
+};
+
 pub fn campaign(seed: u64, tables: &[TableId], hours: u32) -> Campaign {
     written(seed, tables, hours, false, false)
 }
@@ -366,7 +371,7 @@ fn written(seed: u64, tables: &[TableId], hours: u32, plain: bool, truncating: b
         }
     });
     let texts: Vec<String> = (0..hours).map(|hour| format!("text {hour}")).collect();
-    let mut writer = FileWriter::create(Vec::new()).expect("a file in memory");
+    let mut writer = FileWriter::create(Vec::new()).expect("a file in memory").with_rules(DAILY_EPOCHS);
     let run = RunId(0);
     let (declared, none) = {
         let started = writer.begin_run(run, RunStart { first: 0, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: None }).expect("a run begins");
@@ -517,7 +522,7 @@ pub struct Runs {
 pub fn two_runs(seed: u64, tables: &[TableId], hours: u32, second: Hour) -> Runs {
     let kinds: Vec<Vec<Kind>> = TableId::ALL.iter().map(|table| replay_recording::column_kind::columns(table.schema()).expect("the schema's kinds")).collect();
     let texts: Vec<String> = (0..hours).map(|hour| format!("text {hour}")).collect();
-    let mut writer = FileWriter::create(Vec::new()).expect("a file in memory");
+    let mut writer = FileWriter::create(Vec::new()).expect("a file in memory").with_rules(DAILY_EPOCHS);
     write_run(&mut writer, RunId(0), RunStart { first: 0, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: None }, tables, &events(seed, tables, &kinds, hours, false, false), &texts);
     let join = recording_format::Join { parent: RunId(0), hour: second, evidence: recording_format::Evidence::Only, carried: false };
     write_run(&mut writer, RunId(1), RunStart { first: second, reason: StartReason::Load, join: Some(join), candidates: Vec::new(), branch: None }, tables, &events(seed + 1, tables, &kinds, hours, false, false), &texts);
