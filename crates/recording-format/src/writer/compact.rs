@@ -5,12 +5,12 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
 
 use super::{ColumnWriter, FileWriter, LOG_BLOCK_ROWS, Pending, Piece};
-use crate::bits::{Out, check};
+use crate::bits::check;
 use crate::cell::{Cell, ColumnKind};
 use crate::close::{CloseRule, CloseRules};
 use crate::codec::Codec;
-use crate::directory::{AmendEntry, EpochEntry, LogBlockEntry, Revision, Root, RunDir, Shape, SummaryEntry};
-use crate::envelope::{Extent, FOOTER_BYTES, FOOTER_MAGIC, SectionKind, open_section, read_footer, section};
+use crate::directory::{AmendEntry, EpochEntry, LogBlockEntry, Revision, Root, RunDir, Shape};
+use crate::envelope::{Extent, FOOTER_BYTES, FOOTER_MAGIC, SectionKind, open_section, read_footer};
 use crate::epoch::{ChangeRun, EpochSink, decode_parts_into, encode_epoch, head_snapshot};
 use crate::file::RecordingFile;
 use crate::header::HEADER_BYTES;
@@ -19,7 +19,6 @@ use crate::keys::encode_keys;
 use crate::log::{AmendWriter, LogBlockWriter, LogRows};
 use crate::read_at::{ReadAt, Sink};
 use crate::refused::Refused;
-use crate::summary::{LEVELS, SummaryBlock};
 
 const PIECES_A_THREAD: usize = 8;
 
@@ -183,7 +182,6 @@ enum Work {
     Copy(Extent),
     Merge { entry: EpochEntry, kind: ColumnKind },
     Raw(Vec<u8>),
-    Summary { level: u8, columns: Vec<u32>, entries: Vec<SummaryEntry> },
 }
 
 struct Job {
@@ -241,22 +239,6 @@ fn merged(input: &RecordingFile, entry: &EpochEntry, kind: ColumnKind) -> Result
     Ok((merge, raw, read))
 }
 
-fn summary(input: &RecordingFile, level: u8, columns: &[u32], entries: &[SummaryEntry]) -> Result<Vec<u8>, Refused> {
-    let mut out = Out::new();
-    let buckets = entries.iter().map(|entry| entry.buckets as usize).sum();
-    SummaryBlock::encode_head(&mut out, level, columns, buckets);
-    for entry in entries {
-        let block = input.summary(entry)?;
-        if block.columns != columns {
-            return Err(Refused::damaged("a summary block", format!("of hour {} holds other columns than its table summarises", entry.first)));
-        }
-        for bucket in &block.buckets {
-            SummaryBlock::encode_bucket(&mut out, bucket);
-        }
-    }
-    Ok(section(SectionKind::Summary, &out.bytes))
-}
-
 fn prepare(input: &RecordingFile, codec: Codec, work: Work) -> io::Result<Stored> {
     match work {
         Work::Copy(extent) => {
@@ -269,7 +251,6 @@ fn prepare(input: &RecordingFile, codec: Codec, work: Work) -> io::Result<Stored
             compressed(codec, raw, read)
         }
         Work::Raw(raw) => compressed(codec, raw, 0),
-        Work::Summary { level, columns, entries } => compressed(codec, summary(input, level, &columns, &entries)?, 0),
     }
 }
 
@@ -719,14 +700,6 @@ impl<S: Sink> Run<'_, '_, '_, S> {
             }
             match held.spec.shape {
                 Shape::State => {
-                    let columns = held.spec.summarised();
-                    for level in 0..LEVELS {
-                        let entries: Vec<SummaryEntry> = held.summaries.iter().filter(|entry| entry.level == level).copied().collect();
-                        let (Some(first), Some(last)) = (entries.first(), entries.last()) else { continue };
-                        let buckets = entries.iter().map(|entry| entry.buckets).sum();
-                        let pending = Pending::Summary { table: index, level, first: first.first, last: last.last, buckets, raw: Vec::new() };
-                        writing.push(Job { work: Work::Summary { level, columns: columns.clone(), entries }, pending })?;
-                    }
                     let keys = input.keys(held)?;
                     if !keys.is_empty() {
                         let pending = Pending::Keys { table: index, first: 0, count: keys.len() as u32, raw: Vec::new() };

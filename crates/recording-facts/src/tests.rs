@@ -23,7 +23,7 @@ const DAILY_EPOCHS: CloseRules = {
 
 fn settings() -> Settings {
     let held = [Table::TagHolders.index(), Table::TagNames.index()];
-    let tables = recording_writer::recorded_tables(CaptureMode::Full, &[]).into_iter().filter(|table| held.contains(&table.store)).collect();
+    let tables = recording_writer::recorded_tables(CaptureMode::Full).into_iter().filter(|table| held.contains(&table.store)).collect();
     Settings { codec: recording_format::codec::CHOSEN, rules: DAILY_EPOCHS, cadence: Cadence::RECORDING, tables }
 }
 

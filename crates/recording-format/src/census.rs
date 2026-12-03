@@ -21,7 +21,6 @@ pub enum Part {
     Lexicon,
     Snapshots,
     Changes,
-    Summaries,
     LogRows,
     LogAmendments,
     Superseded,
@@ -42,7 +41,6 @@ impl Part {
             Part::Lexicon => "lexicon",
             Part::Snapshots => "epoch starts (a snapshot and its first changes)",
             Part::Changes => "changes after an epoch's start",
-            Part::Summaries => "chart summaries",
             Part::LogRows => "log rows",
             Part::LogAmendments => "log amendments",
             Part::Superseded => "earlier revisions' roots, directories and named sections the last revision no longer names",
@@ -139,9 +137,6 @@ impl RecordingFile {
                 let place = Place { table: Some(table.spec.table), ..place.clone() };
                 for block in &table.key_blocks {
                     tally.add(&place, Part::Keys, &block.extent);
-                }
-                for entry in &table.summaries {
-                    tally.add(&place, Part::Summaries, &entry.extent);
                 }
                 for block in &table.log_blocks {
                     tally.add(&place, Part::LogRows, &block.extent);

@@ -529,14 +529,6 @@ impl<'r> Ctx<'r> {
         self.held.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    pub fn summary(&self, run: RunId, table: TableId, entry: &crate::source::SummaryEntry) -> Result<Arc<crate::source::SummaryBlock>, Refusal> {
-        if let Some(block) = self.inner.cached_summary(run, table, entry) {
-            return Ok(block);
-        }
-        self.admit()?;
-        self.inner.summary(run, table, entry).map_err(|error| unreadable(&error).into())
-    }
-
     pub fn keys(&self, run: RunId, table: TableId) -> Result<Arc<KeyMap>, Refusal> {
         if let Some(keys) = self.inner.cached_keys(run, table) {
             return Ok(keys);

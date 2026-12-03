@@ -141,7 +141,7 @@ fn every_cell_the_collector_handed_over_reads_back_through_the_reader_as_handed_
         codec: recording_format::codec::CHOSEN,
         rules: CloseRules { hourly: rule, daily: rule, rare: rule },
         cadence: Cadence { hours: 9, bytes: u64::MAX },
-        tables: recorded_tables(CaptureMode::Full, &[]),
+        tables: recorded_tables(CaptureMode::Full),
     };
     let mut writer = HourWriter::create(Vec::new(), settings, Box::new(NoForms)).expect("a new recording");
     writer.begin_run(RunId(0), 1, RunStart { first: FIRST, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: Some(1), loaded: None }, None).expect("the run begins");
