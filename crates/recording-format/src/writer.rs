@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::io;
 
 use crate::bits::check;
-use crate::cell::{Birth, Cell, ColumnKind, OwnedCell, State, Value, reason_of, reason_slot};
+use crate::cell::{Birth, Cell, ColumnKind, OPTIONAL_NONE, OwnedCell, State, Value, reason_of, reason_slot};
 use crate::close::{CloseRule, CloseRules};
 use crate::codec::{CHOSEN, Codec};
 use crate::directory::{
@@ -69,6 +69,7 @@ struct ColumnWriter {
     pending: Vec<(Ordinal, OwnedCell)>,
     open: Option<OpenEpoch>,
     pyramid: Option<Pyramid>,
+    optional: bool,
 }
 
 enum Piece {
@@ -78,7 +79,7 @@ enum Piece {
 
 impl ColumnWriter {
     fn new(kind: ColumnKind, rule: CloseRule) -> ColumnWriter {
-        ColumnWriter { kind, rule, numbers: Vec::new(), states: Vec::new(), bytes: Vec::new(), values: 0, pending: Vec::new(), open: None, pyramid: None }
+        ColumnWriter { kind, rule, numbers: Vec::new(), states: Vec::new(), bytes: Vec::new(), values: 0, pending: Vec::new(), open: None, pyramid: None, optional: false }
     }
 
     fn current(&self, ordinal: Ordinal) -> Cell<'_> {
@@ -137,6 +138,7 @@ impl ColumnWriter {
         match state {
             State::Absent => (State::Absent, 0),
             _ if blind => (State::Unrecorded, 0),
+            State::Value if self.optional && self.numbers[ordinal] == OPTIONAL_NONE => (State::Missing, 0),
             State::Value => (State::Value, self.numbers[ordinal]),
             other => (other, 0),
         }
@@ -281,7 +283,11 @@ pub struct StateTable {
 
 impl StateTable {
     fn new(index: u32, spec: TableSpec, rules: &CloseRules) -> StateTable {
-        let columns = spec.columns.iter().map(|column| ColumnWriter::new(column.kind, rules.of(column.class))).collect();
+        let columns = spec
+            .columns
+            .iter()
+            .map(|column| ColumnWriter { optional: column.optional, ..ColumnWriter::new(column.kind, rules.of(column.class)) })
+            .collect();
         let read = spec.column(Field::Read);
         StateTable {
             index,
