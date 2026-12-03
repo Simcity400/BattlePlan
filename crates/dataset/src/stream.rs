@@ -305,6 +305,11 @@ pub trait Stream: Send {
         let _ = records;
         Err("this stream keeps no state it can hand over".to_owned())
     }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let _ = out;
+        false
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
