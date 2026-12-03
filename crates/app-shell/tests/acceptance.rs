@@ -231,6 +231,99 @@ fn closing_a_recording_releases_its_reader() {
     assert_eq!(end["app"]["playback"]["hour"], Value::Null);
 }
 
+fn native_recording(run: &Run, name: &str) -> String {
+    let path = run.dir.join(format!("{name}.battleplan"));
+    dashboard_base::test_fixtures::bakeable_native_recording(&path, dashboard_core::test_fixtures::CAMPAIGN, 48);
+    path.to_string_lossy().into_owned()
+}
+
+fn shown_values(snapshot: &Value) -> Vec<(String, String, Vec<(String, String)>)> {
+    let views: Vec<(String, String)> = snapshot["app"]["page"]["widgets"].as_array().unwrap().iter().map(|w| (w["kind"].as_str().unwrap_or("").to_owned(), w["view"].as_str().unwrap_or("").to_owned())).collect();
+    snapshot["dashboard"]["widgets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(views)
+        .map(|(widget, (kind, view))| {
+            let body = widget["body"].as_str().unwrap_or("").to_owned();
+            let values = widget["semantics"].as_array().unwrap().iter().filter_map(|node| Some((node["name"].as_str()?.to_owned(), node["value"].as_str()?.to_owned()))).collect();
+            (format!("{kind}/{view}"), body, values)
+        })
+        .collect()
+}
+
+fn by_tag(values: &[(String, String)]) -> Vec<(String, String)> {
+    let tagged = |text: &str| text.replace("Zedland", "ZZA").replace("Bexmark", "ZZB");
+    let mut values: Vec<(String, String)> = values.iter().map(|(name, value)| (tagged(name), tagged(value))).collect();
+    values.sort();
+    values
+}
+
+fn refusal(snapshot: &Value, at: usize) -> Option<String> {
+    snapshot["dashboard"]["widgets"][at]["semantics"].as_array()?.iter().filter_map(|node| node["name"].as_str()).find(|name| name.starts_with("Couldn’t load")).map(str::to_owned)
+}
+
+#[test]
+fn a_new_format_recording_opens_on_one_reader_shows_what_it_holds_and_releases_it_on_close() {
+    let run = Run::new("native-open");
+    fixture::install(&run);
+    let old = run.recording("old");
+    run.baked(&old);
+    let native = native_recording(&run, "native");
+    run.play(script([opened(&old), vec![json!({ "snapshot": run.path("old.json") })]]), &[]);
+    let today = run.snapshot("old.json");
+    let (first, last) = extent(&today);
+    let far = last - 3;
+    let scrubbed = |name: &str| vec![app(json!({ "Playback": { "Seek": far } })), frames(1), json!("settle"), frames(1), json!("settle"), frames(1), json!({ "snapshot": run.path(name) })];
+    run.play(script([opened(&old), scrubbed("old-far.json")]), &[]);
+    let steps = script([
+        opened(&native),
+        vec![json!({ "snapshot": run.path("native.json") })],
+        scrubbed("native-far.json"),
+        vec![app(json!({ "Go": "Map" })), frames(2), json!("settle"), frames(1), json!({ "snapshot": run.path("native-map.json") }), app(json!({ "Go": "Analytics" })), frames(1)],
+        vec![app(json!({ "Campaign": [0, "Close"] })), frames(2), json!("settle"), frames(1), json!({ "snapshot": run.path("closed.json") })],
+        opened(&old),
+        vec![json!({ "snapshot": run.path("beside.json") })],
+    ]);
+    run.play(steps, &[]);
+    let opened_native = run.snapshot("native.json");
+    assert_eq!(opened_native["app"]["campaigns"][0]["state"], "open", "{:#}", opened_native["app"]["campaigns"]);
+    assert_eq!(extent(&opened_native), (first, last), "the new format names the same hours as the old one of the same campaign");
+    assert_eq!(opened_native["resources"]["readers"], 1);
+    assert_eq!(opened_native["resources"]["recordingReaders"], 1, "one reader is open for the recording, shared by every surface");
+    assert!(opened_native["bakes"].as_array().unwrap().iter().all(|bake| bake["bake"]["state"] == "refused" && bake["bake"]["why"] == app_shell::native::NO_BAKE), "a recording of this format is never baked, and says why: {:#}", opened_native["bakes"]);
+    let native_far = run.snapshot("native-far.json");
+    assert_eq!(native_far["app"]["playback"]["hour"], far);
+    for (shot, reference) in [(&opened_native, &today), (&native_far, &run.snapshot("old-far.json"))] {
+        let (ours, theirs) = (shown_values(shot), shown_values(reference));
+        assert_eq!(ours.len(), theirs.len());
+        let mut agreed = Vec::new();
+        for (at, ((view, body, values), (_, today_body, today_values))) in ours.iter().zip(&theirs).enumerate() {
+            match body.as_str() {
+                "loading" | "waiting" | "held" => panic!("{view} is still pending after the app settled: {body}"),
+                _ if body == today_body => {
+                    assert_eq!(by_tag(values), by_tag(today_values), "{view} shows the values the recording holds, as the old format of the same campaign does, with each country shown by its tag");
+                    if body == "picture" {
+                        agreed.push(view.clone());
+                    }
+                }
+                _ => assert!(refusal(shot, at).is_some_and(|why| why.contains(" is not read live ")), "{view} is refused by name where today's path draws it ({today_body}): {body} {:?}", refusal(shot, at)),
+            }
+        }
+        assert!(agreed.iter().any(|view| view.ends_with("/table")), "a table widget shows the recording's values: {ours:#?}");
+        assert!(agreed.iter().any(|view| view.ends_with("/race")), "a chart widget shows the recording's values: {ours:#?}");
+    }
+    let race = |shot: &Value| shown_values(shot).into_iter().find(|(view, ..)| view == "factories/race").map(|(_, _, values)| values);
+    assert_ne!(race(&opened_native), race(&native_far), "the hour scrubbed to shows that hour's values, not the first hour's");
+    let map = run.snapshot("native-map.json");
+    assert!(map.to_string().contains(app_shell::native::NO_MAP), "the map is refused by name on this format: {:#}", map["app"]["notices"]);
+    let closed = run.snapshot("closed.json");
+    assert_eq!(closed["resources"]["readers"], 0);
+    assert_eq!(closed["resources"]["recordingReaders"], 0, "closing the recording leaves no reader alive");
+    let beside = run.snapshot("beside.json");
+    assert_eq!(beside["resources"]["recordingReaders"], 0, "an old-format recording opens no reader of the new format");
+    assert_eq!(shown_values(&beside), shown_values(&today), "an old-format recording opened after it shows what it shows today");
+}
 #[test]
 fn a_second_open_while_one_is_opening_makes_the_first_reply_stale_and_drops_its_reader() {
     let run = Run::new("stale");

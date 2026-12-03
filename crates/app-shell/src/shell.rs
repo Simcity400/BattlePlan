@@ -1364,11 +1364,12 @@ impl Shell {
         let folders = self.app.folders();
         let set = crate::art::Set { recording: reader.path(), game: folders.game.clone(), user: folders.user };
         if let Some(set) = self.art.show(Some(set)) {
-            let (token, choices, cache, guard, revision, source) = (self.art.token(), reader.choices.clone(), self.folders.content_cache.clone(), self.guard(), reader.revision(), reader.source());
+            let (token, choices, cache, guard, revision, source, native) = (self.art.token(), reader.choices.clone(), self.folders.content_cache.clone(), self.guard(), reader.revision(), reader.source(), reader.native().is_some());
             self.pool.run(move || {
                 let started = platform::meter::thread_cpu_ns();
                 let result = match (&set.game, &set.user, guard.check(&cache).err().or_else(|| crate::revision::follow(&set.recording, &revision).err())) {
                     (_, _, Some(why)) => Err(why),
+                    (Some(_), Some(_), None) if native => Err(crate::native::NO_ART.to_owned()),
                     (Some(game), Some(user), None) => match source {
                         Some(source) => crate::art::read_from(source, game, user, &cache),
                         None => crate::art::read(&set.recording, &choices, game, user, &cache),
@@ -1798,6 +1799,7 @@ impl Shell {
                     let path = reader.path();
                     let choices = reader.choices.clone();
                     let replay = reader.replay().map(|(replay, _)| replay);
+                    let native = reader.native().is_some();
                     let cache_dir = self.folders.content_cache.clone();
                     let guard = self.guard();
                     let job_id = job.job_id;
@@ -1807,7 +1809,7 @@ impl Shell {
                     let cached_recording = job.cached_recording;
                     self.pool.run(
                         move || {
-                            let outcome = guard.check(&cache_dir).and_then(|()| {
+                            let outcome = guard.check(&cache_dir).and_then(|()| if native { Err(crate::native::NO_AIRCRAFT.to_owned()) } else {
                                 crate::details::aircraft::load_catalogue(
                                     &path,
                                     &scope.revision,
@@ -2038,7 +2040,8 @@ impl Shell {
         if let Some(asks) = self.dashboard.asks(&clock) {
             dashboard_base::stamps::first("first ask sent");
             let (branch, content, generation, wanted) = (branch.id, self.folders.content_cache.clone(), asks.generation, asks.wanted);
-            let (live, stored): (Vec<(Instance, dashboard_engine::Request)>, Vec<(Instance, dashboard_engine::Request)>) = asks.asks.into_iter().partition(|(instance, request)| dashboard_engine::live::serves(catalogue::dataset, catalogue::recorded_series, instance, request));
+            let native = reader.native().is_some();
+            let (live, stored): (Vec<(Instance, dashboard_engine::Request)>, Vec<(Instance, dashboard_engine::Request)>) = asks.asks.into_iter().partition(|(instance, request)| native || dashboard_engine::live::serves(catalogue::dataset, catalogue::recorded_series, instance, request));
             let failed = |ask: u64, asks: Vec<dashboard_engine::Request>| move |why: String| Done::Delivered { generation, ask, deliveries: asks.into_iter().map(|request| Delivery { request, found: dashboard_engine::Found::Failed(why.clone()) }).collect() };
             let unread = |asks: &[(Instance, dashboard_engine::Request)], why: &str| asks.iter().map(|(_, request)| Delivery { request: request.clone(), found: dashboard_engine::Found::Failed(why.to_owned()) }).collect::<Vec<_>>();
             let live_ask = (!live.is_empty()).then(|| {
@@ -2082,8 +2085,8 @@ impl Shell {
                 let instances: Vec<Instance> = sources.iter().map(|(_, instance)| instance.clone()).collect();
                 let measured = crate::progress::measuring();
                 let (progress, baked) = match reader.store(branch) {
-                    Ok(Some(store)) => (io::progress(Some(&store), &instances, extent), true),
-                    _ => (io::progress(None, &instances, extent), false),
+                    Ok(Some(store)) => (io::progress(Some(&store), &instances, extent, reader.format()), true),
+                    _ => (io::progress(None, &instances, extent, reader.format()), false),
                 };
                 let progress = instances.into_iter().zip(progress).collect();
                 Done::Progressed { generation, role, revision, recording, branch, progress, baked, ended: false, measured }
@@ -3838,8 +3841,9 @@ impl Shell {
             AppEffect::Header(_, HeaderEffect::Dropped { .. }) => {}
             AppEffect::Map(surface, MapEffect::Create { token, generation, camera, showing, kept }) => {
                 let folders = self.map_folders();
-                let source = self.readers.values().find(|reader| reader.holds(&showing.recording, &showing.revision, &showing.joins)).and_then(|reader| reader.replay());
-                let made = self.map.create(surface, (token, generation), (camera, &kept), &showing, source, &self.gpu.map, self.gpu.format, &folders);
+                let holder = self.readers.values().find(|reader| reader.holds(&showing.recording, &showing.revision, &showing.joins));
+                let source = holder.and_then(|reader| reader.replay());
+                let made = if holder.is_some_and(|reader| reader.native().is_some()) { Err(crate::native::NO_MAP.to_owned()) } else { self.map.create(surface, (token, generation), (camera, &kept), &showing, source, &self.gpu.map, self.gpu.format, &folders) };
                 queue.push_back(AppEvent::Map(surface, match made {
                     Ok(()) => MapEvent::Created { token },
                     Err(why) => MapEvent::NotCreated { token, why },
@@ -4247,9 +4251,9 @@ impl Shell {
                     Ok(Some(store)) => {
                         store.lock().unwrap_or_else(PoisonError::into_inner).bake_ended();
                         let measured = crate::progress::measuring();
-                        (io::progress(Some(&store), &instances, extent), true, measured)
+                        (io::progress(Some(&store), &instances, extent, reader.format()), true, measured)
                     }
-                    _ => (io::progress(None, &instances, extent), false, crate::progress::measuring()),
+                    _ => (io::progress(None, &instances, extent, reader.format()), false, crate::progress::measuring()),
                 };
                 Done::Progressed { generation, role, revision, recording, branch, progress: instances.into_iter().zip(progress).collect(), baked, ended: true, measured }
             }, move |why| panicked("bake ended", why, Done::Progressed { generation, role, revision: failed_revision, recording: failed, branch, progress: Vec::new(), baked: true, ended: true, measured: 0 }));
@@ -4266,6 +4270,9 @@ impl Shell {
                     guard.check(&data)?;
                     guard.check(&content)?;
                     crate::revision::follow(&order.path, &order.chain.revision)?;
+                    if crate::native::is_native(&order.path) {
+                        return Err(crate::native::NO_BAKE.to_owned());
+                    }
                     let joins = crate::bake::joins(&order.chain.joins)?;
                     crate::bake::start(token, &crate::bake::order(&baker, &order.path, order.chain.branch, order.from, &data, &content, &joins, &order.wants), exits)
                 };

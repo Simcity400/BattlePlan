@@ -39,7 +39,12 @@ playback-clock.workspace = true
 pollster.workspace = true
 blake3.workspace = true
 png.workspace = true
-replay.workspace = true
+recording.workspace = true
+recording-facts.workspace = true
+recording-format.workspace = true
+replay = { workspace = true, features = ["recorded"] }
+replay-data.workspace = true
+replay-recording.workspace = true
 replay-files.workspace = true
 rfd.workspace = true
 replay-settings.workspace = true
@@ -113,7 +118,7 @@ dashboard-wars = { workspace = true, features = ["export-types", "test-support"]
 engagement-fold = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
 recorder-derive = { workspace = true, features = ["test-support"] }
-replay = { workspace = true, features = ["default", "recording", "test-support"] }
+replay = { workspace = true, features = ["default", "recorded", "recording", "test-support"] }
 replay-capture-spool = { workspace = true, features = ["journal", "test-support"] }
 replay-files = { workspace = true, features = ["recording"] }
 replay-identity = { workspace = true, features = ["test-support"] }
@@ -143,7 +148,7 @@ dashboard-wars = { workspace = true, features = ["export-types", "test-support"]
 engagement-fold = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
 recorder-derive = { workspace = true, features = ["test-support"] }
-replay = { workspace = true, features = ["default", "recording", "test-support"] }
+replay = { workspace = true, features = ["default", "recorded", "recording", "test-support"] }
 replay-capture-spool = { workspace = true, features = ["journal", "test-support"] }
 replay-files = { workspace = true, features = ["recording"] }
 replay-identity = { workspace = true, features = ["test-support"] }

@@ -859,6 +859,23 @@ fn a_session_facts_file_whose_identity_passes_a_mebibyte_reads_alike_from_memory
 }
 
 #[test]
+fn a_recording_written_with_its_session_facts_opens_on_the_reader_and_hands_the_pack_back() {
+    let folder = Folder::new("facts-on-the-reader");
+    let mut records = vec![session(), branch(1, 100)];
+    records.extend(hours(1, 100..=130, 19));
+    records.push(detach(130));
+    fixtures::write_journal(&folder.journal(), 0, CAMPAIGN, &[records], true).unwrap();
+    let pack = b"\x05\xffa session's facts, not a fact table".to_vec();
+    let mut host = Deciding { facts: Some(pack.clone()), ..Deciding::everything(true) };
+    let (_, _, progress) = folder.write(0, &mut host);
+    assert_eq!(progress, Progress::Finished);
+    assert_eq!(opened(&folder.recording()).fact(SESSION_FACTS).unwrap().map(|(format, _)| format), Some(SESSION_FACTS_FORMAT));
+    let recorded = crate::campaign::recorded::Recorded::open_path(&folder.recording()).expect("the reader opens a recording holding its session's facts");
+    assert_eq!(recorded.facts(), Some(&pack[..]), "the reader hands the pack back as it was written");
+    assert_ne!(SESSION_FACTS_FORMAT, recording_format::FACT_TABLE, "a session's facts pack is not read as a fact table");
+}
+
+#[test]
 fn a_capture_of_refused_loads_alone_leaves_no_recording() {
     let folder = Folder::new("refused");
     let mut records = vec![session(), branch(1, 100)];
