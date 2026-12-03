@@ -36,6 +36,13 @@ impl<'a> Source<'a> {
         }
     }
 
+    pub(crate) fn resumed(self) -> bool {
+        match self {
+            Source::Reader(_) => false,
+            Source::Store(input, _) => input.resumed,
+        }
+    }
+
     pub(crate) fn inserted(self) -> &'a [u32] {
         match self {
             Source::Reader(reader) => &reader.changes().inserted,
@@ -135,6 +142,7 @@ pub struct StoreInput {
     columns: Vec<usize>,
     keyed: bool,
     anew: bool,
+    resumed: bool,
     inserted: Vec<u32>,
     deleted: Vec<(u32, u128)>,
     written: Vec<Vec<u32>>,
@@ -153,16 +161,18 @@ impl StoreInput {
 
     fn clear(&mut self) {
         self.anew = false;
+        self.resumed = false;
         self.inserted.clear();
         self.deleted.clear();
         self.written.iter_mut().for_each(Vec::clear);
         self.witnessed.clear();
     }
 
-    fn state_hour(&mut self, store: &Store, whole: bool) {
+    fn state_hour(&mut self, store: &Store, whole: bool, resumed: bool) {
         let Some(hour) = store.log().tables.get(self.index) else { return };
         let Some(state) = store.table_state(self.index) else { return };
-        self.anew = whole || hour.whole;
+        self.anew = whole || resumed || hour.whole;
+        self.resumed = resumed && !whole && !hour.whole;
         self.inserted.extend(hour.inserted.iter().copied().filter(|&slot| state.live().get(slot)));
         self.inserted.sort_unstable();
         self.inserted.dedup();
@@ -248,6 +258,7 @@ impl StoreInputs {
                     columns,
                     keyed: *keyed,
                     anew: false,
+                    resumed: false,
                     inserted: Vec::new(),
                     deleted: Vec::new(),
                     witnessed: Vec::new(),
@@ -268,7 +279,7 @@ impl StoreInputs {
             if input.log.is_some() {
                 input.log_hour(store, whole)?;
             } else {
-                input.state_hour(store, whole);
+                input.state_hour(store, whole, false);
             }
         }
         Ok(())
@@ -286,7 +297,7 @@ impl StoreInputs {
             if input.log.is_some() {
                 input.log_hour(store, false)?;
             } else {
-                input.state_hour(store, true);
+                input.state_hour(store, false, true);
             }
         }
         Ok(())

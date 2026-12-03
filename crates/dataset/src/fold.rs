@@ -168,7 +168,7 @@ impl<'a> Hour<'a> {
             Tables::Readers(readers) => Source::Reader(&readers[shared]),
             Tables::Store(inputs, store) => Source::Store(&inputs[shared], store),
         };
-        In { src, whole: self.fresh || src.anew(), moved: self.before[shared] != Some(src.status()), fields: self.fields.map(|fields| fields[at].as_slice()) }
+        In { src, whole: self.fresh || src.anew(), moved: self.before[shared] != Some(src.status()), resumed: src.resumed(), fields: self.fields.map(|fields| fields[at].as_slice()) }
     }
 }
 
@@ -177,6 +177,7 @@ pub struct In<'a> {
     src: Source<'a>,
     pub whole: bool,
     pub moved: bool,
+    pub resumed: bool,
     fields: Option<&'a [usize]>,
 }
 
