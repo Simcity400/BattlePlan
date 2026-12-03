@@ -10258,6 +10258,7 @@ dependencies = [
  "replay-data",
  "replay-derive",
  "replay-files",
+ "replay-frame",
  "replay-identity",
  "replay-journal",
  "replay-settings",
