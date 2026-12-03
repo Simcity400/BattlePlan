@@ -724,7 +724,7 @@ fn a_date_in_the_tree_column_keeps_room_beside_its_chevron_and_is_never_cut() {
     t.row("e2").at(date, at - 24).label(kind, "Decision selected").flags(countries, vec![Who::named("ITA")]).who(event, Who::named("Decision"));
     let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(410.0, 400.0));
-    for (key, day) in [("e1", whole.clone()), ("e1/0", whole.clone()), ("e2", widget_core::date::format_day(at - 24))] {
+    for (key, day) in [("e1", whole.clone()), ("e1/0", whole), ("e2", widget_core::date::format_day(at - 24))] {
         let row = d.layout.placed(&RowKey::from(key)).unwrap();
         let drawn: Vec<String> = marks_of(row, 1).into_iter().filter_map(|m| if let Mark::Text { text, .. } = m { Some(glyphs(text)) } else { None }).collect();
         assert_eq!(drawn, [day], "row {key} draws its whole date beside the tree's chevron lanes");
