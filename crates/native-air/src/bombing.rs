@@ -364,6 +364,11 @@ impl Bombing {
         })
     }
 
+    fn prune(&mut self) {
+        let shown: HashSet<&str> = self.shown.shown().table.rows().iter().map(|row| row.key.as_str()).collect();
+        self.keyed.retain(|row| shown.contains(row));
+    }
+
     fn settle_kept(&mut self) {
         self.damage.settle();
         self.tokens.settle();
@@ -696,8 +701,6 @@ impl Fold for Bombing {
         for slot in dirty {
             self.emit_slot(slot, held, &states);
         }
-        let shown: HashSet<&str> = self.shown.shown().table.rows().iter().map(|row| row.key.as_str()).collect();
-        self.keyed.retain(|row| shown.contains(row));
     }
 
     fn gap(&mut self, why: &str) {
@@ -706,15 +709,19 @@ impl Fold for Bombing {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        let taken = self.shown.take(out);
+        self.prune();
         self.settle_kept();
-        self.shown.take(out)
+        taken
     }
 
 
     fn settle(&mut self) -> bool {
 
+        let settled = self.shown.settle();
+        self.prune();
         self.settle_kept();
-        self.shown.settle()
+        settled
 
     }
 

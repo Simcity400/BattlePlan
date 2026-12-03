@@ -256,7 +256,6 @@ impl Repairs {
             };
             tree::emit(&mut self.shown, slot, country, whole, &tree, &mut ids, Some(&mut self.keyed));
         }
-        tree::kept_to_shown(&mut self.keyed, &self.shown);
         let unplaced = u32::try_from(unplaced.len()).unwrap_or(u32::MAX);
         let refused = (unplaced > 0).then(|| reason(&holders.holding().unresolved().unwrap_or_else(|| UNPLACED.to_owned())));
         self.shown.populate(Population { unplaced, refused, ..Population::default() });
@@ -295,14 +294,18 @@ impl Fold for Repairs {
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
         self.held.settle();
+        let taken = self.shown.take(out);
+        tree::kept_to_shown(&mut self.keyed, &self.shown);
         self.keyed.settle();
-        self.shown.take(out)
+        taken
     }
 
     fn settle(&mut self) -> bool {
         self.held.settle();
+        let settled = self.shown.settle();
+        tree::kept_to_shown(&mut self.keyed, &self.shown);
         self.keyed.settle();
-        self.shown.settle()
+        settled
     }
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {

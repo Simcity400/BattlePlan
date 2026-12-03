@@ -1244,7 +1244,6 @@ impl Fold for Losses {
                 self.build(at, &ctx, slot);
             }
         }
-        tree::kept_to_shown(&mut self.keyed, &self.shown);
         self.populate(holders);
     }
 
@@ -1254,13 +1253,17 @@ impl Fold for Losses {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        let taken = self.shown.take(out);
+        tree::kept_to_shown(&mut self.keyed, &self.shown);
         self.keyed.settle();
-        self.shown.take(out)
+        taken
     }
 
     fn settle(&mut self) -> bool {
+        let settled = self.shown.settle();
+        tree::kept_to_shown(&mut self.keyed, &self.shown);
         self.keyed.settle();
-        self.shown.settle()
+        settled
     }
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
