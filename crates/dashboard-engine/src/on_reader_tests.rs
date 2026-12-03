@@ -419,10 +419,16 @@ fn same_chart(old: &WindowAnswer, new: &WindowAnswer) -> Option<String> {
         return Some("the window enters its open bucket otherwise".to_owned());
     }
     if !today.closed.iter().map(|held| &**held).eq(read.closed.iter().map(|held| &**held)) {
-        return Some("the closed buckets differ".to_owned());
+        let at = today.closed.iter().zip(&read.closed).position(|(was, now)| was != now);
+        let differs = at.and_then(|at| today.closed[at].iter().find(|(key, was)| read.closed[at].get(key) != Some(*was)).map(|(key, was)| (at, *key, Some(was.clone()), read.closed[at].get(key).cloned())).or_else(|| read.closed[at].iter().find(|(key, _)| !today.closed[at].contains_key(key)).map(|(key, now)| (at, *key, None, Some(now.clone())))));
+        return Some(format!("the closed buckets differ ({} today, {} through the reader); first {differs:?}", today.closed.len(), read.closed.len()));
     }
     let gains = |answer: &WindowAnswer| answer.slice.window.gains(None, answer.slice.through, <[(i32, Gain)]>::to_vec);
-    (gains(old) != gains(new)).then(|| "the open bucket's hours differ".to_owned())
+    let (today, read) = (gains(old), gains(new));
+    (today != read).then(|| match today.iter().zip(&read).find(|(was, now)| was != now) {
+        Some((was, now)) => format!("the open bucket's hours differ: today {was:?}, through the reader {now:?}"),
+        None => format!("the open bucket holds {} hours today, {} through the reader", today.len(), read.len()),
+    })
 }
 
 fn same_baked(answer: &WindowAnswer, baked: &dataset::chart_read::Read, shape: (i32, i32, u32)) -> Option<String> {
@@ -436,7 +442,7 @@ fn same_baked(answer: &WindowAnswer, baked: &dataset::chart_read::Read, shape: (
     if answer.coverage.len() != read.closed.len() || answer.coverage.iter().any(|covered| covered.hours != covered.recorded + covered.unrecorded + covered.gap) {
         return Some(format!("a closed bucket does not say what each of its hours was: {:?}", answer.coverage));
     }
-    if let Some(at) = read.closed.iter().zip(&baked.closed).position(|(got, want)| **got != **want) {
+    if let Some(at) = read.closed.iter().zip(&baked.closed).position(|(got, want)| **got != crate::windows::shown((**want).clone())) {
         return Some(format!("bucket {} differs: {:?} against today's {:?}", baked.first + at as i64, read.closed[at], baked.closed[at]));
     }
     if read.entered != baked.entered {
@@ -767,7 +773,7 @@ fn a_late_answer_never_reaches_a_widget_as_a_reading() {
 }
 
 #[test]
-fn a_year_wide_chart_window_walks_no_hour_beyond_its_open_bucket() {
+fn a_year_wide_chart_window_folds_no_hour() {
     const HOURS: usize = 8_784;
     let air = &native_world::air_force::AIR_FORCE;
     let instance = air.instance(air.defaults());
@@ -786,10 +792,10 @@ fn a_year_wide_chart_window_walks_no_hour_beyond_its_open_bucket() {
     let read = ask_window(&live, &instance, &scope, hour).expect("a year-wide window reads through the reader");
     let after = on.counts();
     let edge = i32::try_from(bucket_start(bucket_of(hour, shift), shift)).expect("an hour").max(span.first());
-    let open = u64::try_from(i64::from(hour) - i64::from(edge) + 1 + i64::from(edge > span.first())).expect("a count");
+    assert!(hour > edge, "the window holds an open bucket of {} hours", hour - edge + 1);
     let fed = after.hours_fed - before.hours_fed;
-    assert_eq!(fed, open, "the stream is fed the open bucket's hours and the hour before it, and no hour of a closed bucket");
-    assert!(fed * 64 <= u64::try_from(window).expect("a count"), "today's bake folds every one of the window's {window} hours; through the reader the window folds {fed}");
+    assert_eq!(fed, 0, "today's bake folds every one of the window's {window} hours; through the reader the window, its open bucket included, is built from change points and folds none");
+    assert_eq!(after.batches - before.batches, 4, "the closed buckets and the open bucket are two batches each, whatever the window's width");
     let today = ask_window(&dual.old_live(), &instance, &scope, hour).expect("today's window of the same campaign");
     assert_eq!(same_chart(&today, &read), None, "the year-wide window through the reader is today's");
 }
