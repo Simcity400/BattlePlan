@@ -4,7 +4,7 @@ mod open;
 pub mod oracles;
 mod pictures;
 
-pub use open::{Content, Inputs, Sourced, cli_inputs, live, open, open_with, sourced, sourced_with};
+pub use open::{Content, Inputs, Sourced, cli_inputs, commands, open, open_with, sourced, sourced_with};
 pub use pictures::{Pictures, verify_pictures};
 
 pub fn registered() -> Vec<dataset::Registration> {

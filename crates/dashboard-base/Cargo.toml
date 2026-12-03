@@ -25,6 +25,9 @@ content-reader-politics.workspace = true
 content-reader-script.workspace = true
 replay-capture-spool = { workspace = true, optional = true }
 replay.workspace = true
+replay-looks.workspace = true
+scene-marks.workspace = true
+scene-style.workspace = true
 replay-lanes.workspace = true
 replay-recording.workspace = true
 recorder-derive = { workspace = true, optional = true }
