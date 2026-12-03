@@ -150,6 +150,13 @@ impl Reader {
         self.replay.clone()
     }
 
+    pub fn logs(&self, branch: u64) -> Result<crate::details::battle::Logs, String> {
+        match &self.native {
+            Some(native) => native.live(branch).map(crate::details::battle::Logs::Live),
+            None => self.store(branch).map_err(|why| why.to_string())?.map(crate::details::battle::Logs::Store).ok_or_else(|| crate::details::battle::NOT_BAKED.to_owned()),
+        }
+    }
+
     pub fn map_source(&self) -> Result<Option<(viewer::embed::on_reader::Held, String)>, String> {
         match &self.native {
             Some(native) => native.on_reader().map(|on| Some((viewer::embed::on_reader::Held::Reader(on), self.revision()))),
