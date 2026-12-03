@@ -832,10 +832,28 @@ pub fn series(campaign: &Campaign, registration: Registration, instance: &Instan
 }
 
 pub fn chart(campaign: &Campaign, registration: Registration, instance: &Instance, first: i32, last: i32, shift: u32) -> dataset::chart_read::Read {
+    charts(campaign, registration, instance).read(first, last, shift)
+}
+
+pub struct Charts {
+    _root: Dir,
+    cache: Cache,
+    chunks: Vec<Span>,
+    instance: Instance,
+}
+
+pub fn charts(campaign: &Campaign, registration: Registration, instance: &Instance) -> Charts {
     assert_eq!(registration.streams(), Some(Kind::Series), "{instance}: chart reads a stored series, but this dataset has {:?}", registration.streams());
-    let (_root, cache, chunks) = baked(campaign, registration, instance);
-    let mut source = Stored::open(&cache, instance, &chunks).unwrap();
-    dataset::chart_read::read(&mut source, None, first, last, shift).unwrap_or_else(|why| panic!("{instance}: the stored window {first}..={last} at shift {shift} does not read: {why}"))
+    let (root, cache, chunks) = baked(campaign, registration, instance);
+    Charts { _root: root, cache, chunks, instance: instance.clone() }
+}
+
+impl Charts {
+    pub fn read(&self, first: i32, last: i32, shift: u32) -> dataset::chart_read::Read {
+        let instance = &self.instance;
+        let mut source = Stored::open(&self.cache, instance, &self.chunks).unwrap();
+        dataset::chart_read::read(&mut source, None, first, last, shift).unwrap_or_else(|why| panic!("{instance}: the stored window {first}..={last} at shift {shift} does not read: {why}"))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
