@@ -423,7 +423,12 @@ fn widget_columns(content: &crate::dashboard::Content, placement: app_state::lay
 
 pub fn reads(shell: &Shell) -> Value {
     if on_map(shell) {
-        return json!({ "map": "not counted: the map decodes whole frames and which tables it reads depends on its layers; naming them needs a per-scenario log in the viewer crates" });
+        let decoded = dashboard_base::map_tables::selected_tables();
+        return json!({
+            "decodedTables": decoded.len(),
+            "decodedColumns": decoded.iter().map(|table| table.field_count()).sum::<usize>(),
+            "perLayer": "not counted: which of the decoded tables and columns each layer uses needs a per-layer log in the viewer crates",
+        });
     }
     let Some(content) = shell.dashboard.shown() else { return Value::Null };
     let holders: std::collections::BTreeSet<Column> = dataset::fold::HOLDER_TABLES.iter().flat_map(|input| input.columns.iter().map(|column| (format!("{:?}", input.table), *column))).collect();
