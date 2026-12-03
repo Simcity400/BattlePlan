@@ -51,7 +51,7 @@ const NOT_RECORDED_TOOLTIP: &str =
     "Not recorded: this stat is not recorded in the current recording format and is never guessed.";
 const PREVIEW_3D_TOOLTIP: &str = "3D model preview is not rendered in BattlePlan.";
 
-const REQUIRED_TABLES: &[TableId] = &[
+pub(super) const REQUIRED_TABLES: &[TableId] = &[
     TableId::VariantDefinitions,
     TableId::VariantModules,
     TableId::VariantUpgrades,

@@ -1094,3 +1094,47 @@ fn a_resident_batch_allocates_nothing_copies_nothing_and_takes_three_locks() {
         }
     }
 }
+
+#[test]
+fn each_asker_keeps_its_own_interest_and_withdraws_it_when_it_closes() {
+    use std::collections::HashSet;
+    let (_, memory) = world();
+    let reader = open_reader(memory, Limits::ASSIGNED, wall());
+    let line = branch(&reader, 1);
+    let map = ColumnId { table: TableId::Recorded(1), field: Field::Alive };
+    let window = ColumnId { table: TableId::Recorded(2), field: Field::Value(0) };
+    let wanted = |column: ColumnId| [crate::Interest { column, keys: Keys::All }];
+    reader.interest(&line, &wanted(map));
+    let asker = reader.asker();
+    asker.interest(&line, &wanted(window));
+    assert_eq!(reader.inner.lanes().interest(), HashSet::from([map, window]), "a window's interest sits beside the map's");
+    reader.interest(&line, &[]);
+    assert_eq!(reader.inner.lanes().interest(), HashSet::from([window]), "the map declaring again does not replace the window's interest");
+    let other = reader.asker();
+    other.interest(&line, &wanted(map));
+    asker.interest(&line, &[]);
+    assert_eq!(reader.inner.lanes().interest(), HashSet::from([map]), "each asker replaces only its own interest");
+    asker.interest(&line, &wanted(window));
+    drop(asker);
+    assert_eq!(reader.inner.lanes().interest(), HashSet::from([map]), "closing a window withdraws its interest");
+    drop(other);
+    assert!(reader.inner.lanes().interest().is_empty());
+}
+
+#[test]
+fn a_run_begun_by_a_load_says_so_and_a_run_begun_otherwise_does_not() {
+    use recording_format::{FileWriter, RunStart, StartReason};
+    let mut writer = FileWriter::create(Vec::new()).expect("a file in memory");
+    for (run, first, reason) in [(RunId(0), 0, StartReason::Start), (RunId(1), 10, StartReason::Load)] {
+        {
+            let _started = writer.begin_run(run, RunStart { first, reason, join: None, candidates: Vec::new() }).expect("a run begins");
+        }
+        for hour in first..first + 5 {
+            writer.end_hour(run, hour).expect("an hour ends");
+        }
+        writer.finish_run(run).expect("the run finishes");
+    }
+    let reader = Reader::open(Arc::new(writer.into_sink()), Limits::ASSIGNED).expect("the reader opens the file");
+    let loaded: Vec<(RunId, bool)> = reader.branches().runs.iter().map(|run| (run.id, run.loaded)).collect();
+    assert_eq!(loaded, vec![(RunId(0), false), (RunId(1), true)]);
+}

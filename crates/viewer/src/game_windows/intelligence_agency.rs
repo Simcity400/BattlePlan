@@ -47,7 +47,7 @@ const UNBOUND_TARGET_FLAG: &str = "No flag atlas binding is available for this t
 const NOT_RECORDED_VALUE: &str = "n/a";
 const FULL_PREPARATION: i32 = 100_000;
 
-const REQUIRED_TABLES: &[TableId] = &[
+pub(super) const REQUIRED_TABLES: &[TableId] = &[
     TableId::IntelligenceAgencies,
     TableId::AgencyUpgradeLevels,
     TableId::Operations,
