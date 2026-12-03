@@ -23,6 +23,7 @@ pub mod resources;
 pub mod rows;
 mod state;
 mod store;
+pub mod source;
 pub mod stream;
 pub mod stream_out;
 pub mod stream_replay;

@@ -5,11 +5,13 @@ use replay_columnar::manifest::Status;
 use replay_columnar::state::Kind;
 use replay_data::codec::invalid_static;
 use replay_data::rows::{Field, List, NativeValue, Opaque, TableId};
+use replay_columnar::store::Store;
 use replay_recording::cells::{TableReader, list_column};
 use scene_style::ColourRole;
 use widget_core::model::{Cell, Paint, RowKey};
 use widget_core::{Reason, Text, TextValue};
 
+use crate::source::{Source, StoreInput};
 use crate::{Descriptor, Identities, Instance, State};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,10 +88,16 @@ pub trait Fold: Send {
 }
 
 #[derive(Clone, Copy)]
+enum Tables<'a> {
+    Readers(&'a [TableReader]),
+    Store(&'a [StoreInput], &'a Store),
+}
+
+#[derive(Clone, Copy)]
 pub struct Hour<'a> {
     pub hour: i32,
     pub fresh: bool,
-    readers: &'a [TableReader],
+    tables: Tables<'a>,
     map: &'a [usize],
     before: &'a [Option<Status>],
     holders: Option<&'a Holders>,
@@ -98,7 +106,11 @@ pub struct Hour<'a> {
 
 impl<'a> Hour<'a> {
     pub fn new(hour: i32, fresh: bool, readers: &'a [TableReader], map: &'a [usize], before: &'a [Option<Status>]) -> Self {
-        Self { hour, fresh, readers, map, before, holders: None, fields: None }
+        Self { hour, fresh, tables: Tables::Readers(readers), map, before, holders: None, fields: None }
+    }
+
+    pub fn stored(hour: i32, fresh: bool, inputs: &'a [StoreInput], store: &'a Store, map: &'a [usize], before: &'a [Option<Status>]) -> Self {
+        Self { hour, fresh, tables: Tables::Store(inputs, store), map, before, holders: None, fields: None }
     }
 
     pub fn projecting(self, fields: &'a [Vec<usize>]) -> Self {
@@ -115,14 +127,17 @@ impl<'a> Hour<'a> {
 
     pub fn input(&self, at: usize) -> In<'a> {
         let shared = self.map[at];
-        let reader = &self.readers[shared];
-        In { reader, whole: self.fresh || reader.changes().anew, moved: self.before[shared] != Some(reader.status()), fields: self.fields.map(|fields| fields[at].as_slice()) }
+        let src = match self.tables {
+            Tables::Readers(readers) => Source::Reader(&readers[shared]),
+            Tables::Store(inputs, store) => Source::Store(&inputs[shared], store),
+        };
+        In { src, whole: self.fresh || src.anew(), moved: self.before[shared] != Some(src.status()), fields: self.fields.map(|fields| fields[at].as_slice()) }
     }
 }
 
 #[derive(Clone, Copy)]
 pub struct In<'a> {
-    reader: &'a TableReader,
+    src: Source<'a>,
     pub whole: bool,
     pub moved: bool,
     fields: Option<&'a [usize]>,
@@ -131,28 +146,28 @@ pub struct In<'a> {
 impl<'a> In<'a> {
     fn written(&self) -> impl Iterator<Item = &'a Vec<u32>> + use<'a> {
         let fields = self.fields;
-        self.reader.changes().written.iter().zip(self.reader.columns()).filter(move |(_, field)| fields.is_none_or(|fields| fields.binary_search(field).is_ok())).map(|(slots, _)| slots)
+        let (written, columns) = self.src.written();
+        written.iter().zip(columns).filter(move |(_, field)| fields.is_none_or(|fields| fields.binary_search(field).is_ok())).map(|(slots, _)| slots)
     }
 
     pub fn quiet(&self) -> bool {
-        let changes = self.reader.changes();
-        !self.whole && changes.inserted.is_empty() && changes.deleted.is_empty() && self.written().all(Vec::is_empty)
+        !self.whole && self.src.inserted().is_empty() && self.src.deleted().is_empty() && self.written().all(Vec::is_empty)
     }
 
     pub fn complete(&self) -> bool {
-        self.reader.status() == Status::Complete
+        self.src.status() == Status::Complete
     }
 
     pub fn witnessed(&self, slot: u32) -> bool {
-        match self.reader.status() {
-            Status::Complete => self.reader.view().key(slot).is_some(),
-            Status::Truncated { .. } => self.reader.read_rows().is_some_and(|rows| rows.binary_search(&slot).is_ok()),
+        match self.src.status() {
+            Status::Complete => self.src.view().key(slot).is_some(),
+            Status::Truncated { .. } => self.src.read_rows().is_some_and(|rows| rows.binary_search(&slot).is_ok()),
             Status::NotRecorded | Status::Unavailable { .. } => false,
         }
     }
 
     pub fn rewitnessed(&self) -> bool {
-        !self.reader.changes().witnessed.is_empty()
+        !self.src.witnessed().is_empty()
     }
 
     pub fn refusal(&self, table: TableId) -> String {
@@ -161,11 +176,11 @@ impl<'a> In<'a> {
             let mut chars = words.chars();
             chars.next().map(|first| first.to_uppercase().chain(chars).collect::<String>()).unwrap_or_default()
         };
-        match self.reader.status() {
+        match self.src.status() {
             Status::Complete => String::new(),
             Status::Truncated { missing } => format!("{title} read only in part at this hour ({missing} rows not read)"),
             Status::NotRecorded => format!("{title} not recorded at this hour"),
-            Status::Unavailable { .. } => match self.reader.reason().filter(|r| !r.is_empty()) {
+            Status::Unavailable { .. } => match self.src.reason().filter(|r| !r.is_empty()) {
                 Some(reason) => format!("{title} not available at this hour: {reason}"),
                 None => format!("{title} not available at this hour"),
             },
@@ -173,80 +188,79 @@ impl<'a> In<'a> {
     }
 
     pub fn rows(&self) -> Vec<(u32, u128)> {
-        let view = self.reader.view();
+        let view = self.src.view();
         view.rows().filter_map(|slot| Some((slot, view.key(slot)?))).collect()
     }
 
     pub fn touched(&self) -> Vec<(u32, u128)> {
-        let changes = self.reader.changes();
-        let view = self.reader.view();
-        let mut slots: Vec<u32> = changes.inserted.iter().chain(self.written().flatten()).copied().collect();
+        let view = self.src.view();
+        let mut slots: Vec<u32> = self.src.inserted().iter().chain(self.written().flatten()).copied().collect();
         slots.sort_unstable();
         slots.dedup();
         slots.into_iter().filter_map(|slot| Some((slot, view.key(slot)?))).collect()
     }
 
     pub fn deleted(&self) -> &'a [(u32, u128)] {
-        &self.reader.changes().deleted
+        self.src.deleted()
     }
 
     pub fn find(&self, key: u128) -> Option<u32> {
-        self.reader.slot(key)
+        self.src.slot(key)
     }
 
     fn declared(&self, column: usize) {
         let declared = match self.fields {
             Some(fields) => fields.binary_search(&column).is_ok(),
-            None => self.reader.columns().contains(&column),
+            None => self.src.columns().contains(&column),
         };
-        let table = self.reader.table();
+        let table = self.src.table();
         assert!(declared, "a fold reads column {} of {table:?}, which its dataset does not declare (fold::Input)", table.field_name(column).unwrap_or("past the table's fields"));
     }
 
     pub fn number(&self, column: usize, slot: u32) -> Option<i64> {
         self.declared(column);
-        self.reader.view().number(column, slot)
+        self.src.view().number(column, slot)
     }
 
     pub fn recorded(&self, column: usize, slot: u32) -> bool {
         self.declared(column);
-        let view = self.reader.view();
+        let view = self.src.view();
         view.key(slot).is_some() && view.recorded(column, slot)
     }
 
     pub fn text(&self, column: usize, slot: u32) -> Option<&'a [u8]> {
         self.declared(column);
-        let view = self.reader.view();
+        let view = self.src.view();
         view.text(column, slot).and_then(|id| view.string(id))
     }
 
     fn kind(&self, column: usize, wanted: impl Fn(Kind) -> bool, what: &str) {
         self.declared(column);
-        let table = self.reader.table();
-        let kind = self.reader.kinds()[column];
+        let table = self.src.table();
+        let kind = self.src.kinds()[column];
         assert!(wanted(kind), "a fold reads column {} of {table:?} as {what}, but it is {kind:?}", table.field_name(column).unwrap_or("past the table's fields"));
     }
 
     pub fn list(&self, column: usize, slot: u32) -> Option<&'a [u8]> {
         self.kind(column, list_column, "a list");
-        self.reader.view().list(column, slot)
+        self.src.view().list(column, slot)
     }
 
     pub fn opaque<T: NativeValue>(&self, column: usize, slot: u32) -> Option<std::io::Result<T>> {
         self.kind(column, |kind| kind == Kind::Opaque, "an opaque value");
-        let bytes = self.reader.view().list(column, slot)?;
-        Some(T::from_field(Field::Opaque(Opaque::Encoded(bytes, self.reader.format()))))
+        let bytes = self.src.view().list(column, slot)?;
+        Some(T::from_field(Field::Opaque(Opaque::Encoded(bytes, self.src.format()))))
     }
 
     pub fn u32s(&self, column: usize, slot: u32) -> Option<std::io::Result<Vec<u32>>> {
         self.kind(column, |kind| kind == Kind::U32List, "a list of u32");
-        let bytes = self.reader.view().list(column, slot)?;
+        let bytes = self.src.view().list(column, slot)?;
         Some(if bytes.len() % 4 == 0 { List::<u32>::Encoded(bytes).to_vec() } else { Err(invalid_static("a list of u32 ends inside an item")) })
     }
 
     pub fn u64s(&self, column: usize, slot: u32) -> Option<std::io::Result<Vec<u64>>> {
         self.kind(column, |kind| kind == Kind::U64List, "a list of u64");
-        let bytes = self.reader.view().list(column, slot)?;
+        let bytes = self.src.view().list(column, slot)?;
         Some(if bytes.len() % 8 == 0 { List::<u64>::Encoded(bytes).to_vec() } else { Err(invalid_static("a list of u64 ends inside an item")) })
     }
 }
