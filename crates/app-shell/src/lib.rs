@@ -7,6 +7,7 @@ pub mod brand;
 pub mod catalogue;
 pub mod chrome;
 pub mod components;
+pub mod console;
 pub mod dashboard;
 pub mod detect;
 pub mod details;
@@ -15,6 +16,7 @@ pub mod header;
 pub mod headless;
 pub mod icons;
 pub mod input;
+pub mod instance;
 pub mod io;
 pub mod lane;
 pub mod linux_update;
@@ -26,6 +28,8 @@ pub mod pool;
 pub mod popovers;
 pub mod progress;
 pub mod publish;
+#[cfg(windows)]
+pub mod recorder_launch;
 #[cfg(target_os = "linux")]
 pub mod reveal;
 pub mod revision;
