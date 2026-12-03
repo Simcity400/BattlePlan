@@ -17,9 +17,11 @@ use crate::casualty_totals::{self, NOT_SUMMED, PARTIAL, UNKNOWN_NOT_RECORDED};
 #[derive(Clone, Copy)]
 pub struct Variant {
     pub ids: u32,
+    pub twins: u32,
 }
 
-pub const ORDINARY: Variant = Variant { ids: 7000 };
+pub const ORDINARY: Variant = Variant { ids: 7000, twins: 0 };
+pub const TWINS: u32 = 7;
 pub const COUNT: u32 = 8;
 pub const HOURS: u32 = 120;
 pub const CUTS: [i32; 2] = [33, 70];
@@ -39,6 +41,14 @@ pub fn id(variant: Variant, slot: u32, h: u32) -> u32 {
 
 fn old_three(variant: Variant) -> u32 {
     variant.ids + 3
+}
+
+pub fn twin(variant: Variant, at: u32) -> u32 {
+    variant.ids + 200 + at
+}
+
+pub fn twin_factor(at: u32) -> i64 {
+    i64::from(at) + 2
 }
 
 pub fn taken(slot: u32, h: u32) -> i64 {
@@ -67,6 +77,10 @@ pub fn totals(variant: Variant, h: u32) -> Vec<CasualtyTotalRow> {
     if h >= 60 {
         rows.push(CasualtyTotalRow { slot: 3, id: old_three(variant), dealt: Recorded::Value(1), taken: Recorded::Value(1), unknown: Recorded::Value(1), partial: 0 });
     }
+    for at in 0..variant.twins {
+        let value = Recorded::Value(twin_factor(at) * 1000);
+        rows.push(CasualtyTotalRow { slot: 3, id: twin(variant, at), dealt: value, taken: value, unknown: Recorded::Value(0), partial: 0 });
+    }
     rows
 }
 
@@ -84,13 +98,20 @@ pub fn lifetimes(variant: Variant, h: u32) -> Vec<CasualtyLifetimeRow> {
     if h >= 70 {
         rows.push(life(at(1), at(3), 70, 5 * (n - 70), 6 * (n - 70)));
     }
+    for j in 0..variant.twins {
+        rows.push(life(at(j % 2), (3, twin(variant, j)), 0, n, twin_factor(j) * n));
+    }
     rows
 }
 
 pub fn country_rows(variant: Variant, h: u32) -> (Vec<TagHolderRow>, Vec<TagNameRow>, Vec<CountryLinkRow>) {
-    let holders = (0..COUNT).map(|slot| holder(&tag(slot), slot, slot, id(variant, slot, h))).collect();
+    let mut holders: Vec<TagHolderRow> = (0..COUNT).map(|slot| holder(&tag(slot), slot, slot, id(variant, slot, h))).collect();
     let tags = (0..COUNT).map(|number| TagNameRow { number, tag: tag(number).into_bytes() }).collect();
-    let links = (0..COUNT).map(|slot| CountryLinkRow { id: id(variant, slot, h), canonical_slot: slot }).collect();
+    let mut links: Vec<CountryLinkRow> = (0..COUNT).map(|slot| CountryLinkRow { id: id(variant, slot, h), canonical_slot: slot }).collect();
+    for at in 0..variant.twins {
+        holders.push(holder(&tag(3), 3, 3, twin(variant, at)));
+        links.push(CountryLinkRow { id: twin(variant, at), canonical_slot: 3 });
+    }
     (holders, tags, links)
 }
 
@@ -202,7 +223,7 @@ fn casualty_totals_show_each_countrys_current_and_departed_identities_hour_by_ho
 #[test]
 fn casualty_totals_are_keyed_by_slot_a_function_of_the_recording_and_pinned() {
     let registration = Registration::Chain(&casualty_totals::DATASET);
-    assert_eq!(stored(registration, Variant { ids: 9000 }), stored(registration, ORDINARY), "totals are named through their slots and deterministic ordinals, so other ids on the same slots store the same bytes");
+    assert_eq!(stored(registration, Variant { ids: 9000, ..ORDINARY }), stored(registration, ORDINARY), "totals are named through their slots and deterministic ordinals, so other ids on the same slots store the same bytes");
     let ordinary = campaign(ORDINARY);
     bake::carried::check_dataset(&ordinary, registration, &defaults(registration), &CUTS).unwrap();
     bake::shapes::property(&ordinary, registration, &defaults(registration), 16).unwrap();
@@ -241,11 +262,30 @@ fn casualty_pairs_sum_each_direction_and_keep_departed_identities_hour_by_hour()
 #[test]
 fn casualty_pairs_are_a_running_total_a_function_of_the_recording_and_pinned() {
     let registration = Registration::Chain(&casualty_pairs::DATASET);
-    assert_eq!(stored(registration, Variant { ids: 9000 }), stored(registration, ORDINARY), "pairs are keyed by slot and deterministic ordinal, so other ids store the same bytes");
+    assert_eq!(stored(registration, Variant { ids: 9000, ..ORDINARY }), stored(registration, ORDINARY), "pairs are keyed by slot and deterministic ordinal, so other ids store the same bytes");
     let ordinary = campaign(ORDINARY);
     bake::carried::check_dataset(&ordinary, registration, &defaults(registration), &CUTS).unwrap();
     bake::shapes::property(&ordinary, registration, &defaults(registration), 16).unwrap();
     pinned(registration, 1, "23923 bytes c12e12b3ed31de6af9c2550a8229d821aa8488a1ef4c00e764dec104eb786a1e");
+}
+
+#[test]
+fn identities_sharing_a_tag_and_a_slot_from_a_whole_hour_are_numbered_in_identity_order() {
+    let variant = Variant { twins: TWINS, ..ORDINARY };
+    let totals_registration = Registration::Chain(&casualty_totals::DATASET);
+    let pairs_registration = Registration::Chain(&casualty_pairs::DATASET);
+    let totals = bake::testing::states(&campaign(variant), totals_registration, &defaults(totals_registration));
+    let pairs = bake::testing::states(&campaign(variant), pairs_registration, &defaults(pairs_registration));
+    for h in [1, 20, 40, 55] {
+        let (totals, pairs) = (&totals[&h], &pairs[&h]);
+        let row = |ordinal: u32| format!("{}#3.{ordinal}", tag(3));
+        assert_eq!(cell(totals, &row(0), "taken"), Some(&known(taken(3, u32::try_from(h).unwrap()))), "hour {h}: the slot's lowest identity is its first");
+        for j in 0..TWINS {
+            assert_eq!(cell(totals, &row(j + 1), "taken"), Some(&known(twin_factor(j) * 1000)), "hour {h}: twin {j} is numbered by its identity");
+            assert_eq!(cell(pairs, &format!("3.{}>{}", j + 1, j % 2), "dealt"), Some(&known(i64::from(h))), "hour {h}: twin {j}'s pair is numbered by its identity");
+            assert_eq!(cell(pairs, &format!("{}>3.{}", j % 2, j + 1), "dealt"), Some(&known(twin_factor(j) * i64::from(h))), "hour {h}: twin {j}'s pair is numbered by its identity");
+        }
+    }
 }
 
 fn keys<C>(rows: &widget_core::model::Table<C>) -> Vec<&str> {
