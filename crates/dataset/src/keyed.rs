@@ -215,6 +215,13 @@ impl Keyed {
         changed
     }
 
+    pub fn forget(&mut self, row: &RowKey) {
+        let hash = row_hash(row);
+        if self.keys.get(&hash).is_some_and(|(held, _)| **held == *row.as_str()) {
+            self.keys.remove(&hash);
+        }
+    }
+
     pub fn retain(&mut self, mut keep: impl FnMut(&str) -> bool) {
         self.keys.retain(|_, (row, _)| keep(row));
     }

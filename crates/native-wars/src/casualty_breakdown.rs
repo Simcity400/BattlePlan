@@ -336,7 +336,7 @@ fn enemy_named(identities: &Identities, key: &NameKey) -> Option<[Cell; 3]> {
     }
 }
 
-pub fn named(facts: &Facts, row: &str, key: Option<&NameKey>) -> Option<Named> {
+pub fn named(facts: &Facts, row: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
     let name = match row.split('/').collect::<Vec<&str>>().as_slice() {
         [STATUS_OWNER] => known_text(STATUS_NAME),
         [_, war] => war_name(war),

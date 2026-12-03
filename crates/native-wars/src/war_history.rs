@@ -495,7 +495,7 @@ pub struct WarLabels {
     keyed: Keyed,
 }
 
-pub fn named(_: &Facts, row: &str, key: Option<&NameKey>) -> Option<keyed::Named> {
+pub fn named(_: &Facts, row: &str, key: Option<&NameKey>, _: i32) -> Option<keyed::Named> {
     let (_, country) = row.strip_prefix("c:")?.split_once(':')?;
     let (part, _) = country.rsplit_once('@')?;
     Some(keyed::Named::CountryAt { part: part.to_owned(), hour: key?.hour()? })
