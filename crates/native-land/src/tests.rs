@@ -233,12 +233,12 @@ fn pinned(instance: &Instance, version: u32, digest: &str) {
 
 #[test]
 fn army_leaders_are_a_function_of_the_recording_and_pinned() {
-    pinned(&force("army"), 1, "7919 bytes 85e1020b3468f40bf6c16ba38252d0e781d02190575c3ffb8421942405f5d7f1");
+    pinned(&force("army"), 1, "6467 bytes f7f1d3d0754c780c74f535ecb5de5b555db800fcd4b62bf3efca5d72b2657b59");
 }
 
 #[test]
 fn navy_leaders_are_a_function_of_the_recording_and_pinned() {
-    pinned(&force("navy"), 1, "3342 bytes 4e5d2f052e520d92a10817ca401227d90401fbb1797f40f44939a07e5c14b156");
+    pinned(&force("navy"), 1, "3118 bytes e936afc2f89f008a4ac30b9408aa3111821588fa05caae36b77282ee10615e16");
 }
 
 fn program(view: &View) -> views::PerHour<widget_table::TableModel> {
@@ -479,6 +479,6 @@ fn decorated_divisions_are_a_function_of_the_recording_and_pinned() {
         &instance,
         &[33, 70],
         2,
-        "9866 bytes 83364963aae1cfa2b6f7bbb005e5321846ee33d3a4c7abe2dcc6b790b08c6bfa",
+        "9776 bytes f8513b9f5a6839367053f011ae0767453f9fee8cc37724ea2563deb6cd1ae031",
     );
 }

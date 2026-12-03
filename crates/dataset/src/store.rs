@@ -62,7 +62,7 @@ impl Recording {
     }
 }
 
-pub const BAKE_EPOCH: u32 = 2;
+pub const BAKE_EPOCH: u32 = 3;
 
 const BLOCK: usize = 1 << 20;
 
