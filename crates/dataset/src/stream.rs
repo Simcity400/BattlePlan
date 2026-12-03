@@ -295,6 +295,16 @@ pub trait Stream: Send {
     fn take(&mut self, out: &mut Vec<u8>) -> bool;
 
     fn seed(&mut self, out: &mut Vec<u8>);
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        let _ = out;
+        false
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        let _ = records;
+        Err("this stream keeps no state it can hand over".to_owned())
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
