@@ -58,6 +58,9 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 pub(crate) fn unreadable(error: &io::Error) -> Refused {
+    if error.kind() == io::ErrorKind::InvalidData {
+        return Refused::new("damaged", format!("The recording is damaged: {error}"));
+    }
     Refused::new("unreadable", format!("The recording could not be read: {error}"))
 }
 
@@ -144,6 +147,9 @@ impl Reader {
     }
 
     pub fn text(&self, run: RunId, id: StringId) -> Option<&str> {
+        if id == crate::NONE_REASON {
+            return Some(crate::NONE_TEXT);
+        }
         self.inner.lexicon(run).ok()?.get(id.0)
     }
 }

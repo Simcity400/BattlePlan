@@ -649,6 +649,7 @@ fn a_chart_window_is_assembled_exactly_from_stored_levels_and_the_epochs_at_its_
                     assert_eq!(pair[0].last + 1, pair[1].first, "buckets are contiguous");
                 }
                 for bucket in row {
+                    assert!(bucket.summary.values.is_none_or(|values| [values.first, values.last, values.min, values.max].iter().all(|&value| value != i64::MIN)), "a none value never reaches a bucket as a number");
                     let (summary, gap) = expected_bucket(&world, &line, field, key, bucket.first, bucket.last);
                     assert_eq!((bucket.summary, bucket.gap, bucket.beyond), (summary, gap, 0), "key {key} bucket {}..={}", bucket.first, bucket.last);
                 }
@@ -714,7 +715,6 @@ fn written(cell: &Cell<'static>) -> Option<recording_format::Cell<'_>> {
         Cell::Value(Scalar::Int(value)) => Written::Value(Number::Number(*value)),
         Cell::Value(Scalar::Uint(value)) => Written::Value(Number::Number(*value as i64)),
         Cell::Value(Scalar::Bool(value)) => Written::Value(Number::Number(i64::from(*value))),
-        Cell::Value(Scalar::None) => Written::Value(Number::Number(recording_format::cell::OPTIONAL_NONE)),
         Cell::Value(Scalar::Bytes(bytes)) => Written::Value(Number::Bytes(bytes.as_ref())),
         Cell::Missing(reason) => Written::Missing(*reason),
         Cell::Unrecorded => Written::Unrecorded,
@@ -871,6 +871,114 @@ fn a_file_the_format_wrote_reads_back_through_the_reader_as_written() {
                     .map(|ordinal| truth.keys[ordinal])
                     .collect();
                 assert_eq!(got, want, "hour {hour}: keys owned by {owner}");
+            }
+        }
+    }
+}
+#[test]
+fn an_optional_value_that_is_none_is_missing_and_never_a_number() {
+    use recording_format::{Cell as Written, Value as Number};
+    for (kind, cell) in [
+        (crate::Kind::OptionalI32, Written::Value(Number::Number(recording_format::cell::OPTIONAL_NONE))),
+        (crate::Kind::OptionalU32, Written::Value(Number::Number(recording_format::cell::OPTIONAL_NONE))),
+        (crate::Kind::OptionalI64, Written::Value(Number::Bytes(&[]))),
+    ] {
+        let mut plane = crate::source::Plane::new(kind);
+        crate::file::Convert { kind, alive: false, run_first: 0 }.plane(&mut plane, cell).expect("a none value reads");
+        assert_eq!(plane.cell(0), Cell::Missing(crate::NONE_REASON), "{kind:?}: none is missing");
+    }
+    let mut plane = crate::source::Plane::new(crate::Kind::OptionalI32);
+    crate::file::Convert { kind: crate::Kind::OptionalI32, alive: false, run_first: 0 }.plane(&mut plane, Written::Value(Number::Number(-4))).expect("a value reads");
+    assert_eq!(plane.cell(0), Cell::Value(Scalar::Int(-4)));
+    let (_, memory) = world();
+    let reader = open_reader(memory, Limits::ASSIGNED, wall());
+    assert_eq!(reader.text(RunId(0), crate::NONE_REASON), Some(crate::NONE_TEXT));
+}
+
+#[test]
+fn a_negative_alive_value_refuses_its_table_as_damaged() {
+    use recording_format::epoch::{Changes, Snapshot};
+    let decoded = recording_format::Epoch {
+        kind: recording_format::ColumnKind::Number,
+        first: 0,
+        last: 0,
+        chunks: 0..1,
+        snapshot: Snapshot { numbers: vec![1, -3], states: None },
+        changes: Changes::default(),
+        days: Vec::new(),
+        heap: Vec::new(),
+        spans: Vec::new(),
+    };
+    let error = crate::file::Convert { kind: crate::Kind::I32, alive: true, run_first: 0 }.epoch(&decoded).err().expect("a negative alive value is damage");
+    assert_eq!(crate::reader::unreadable(&error).name, "damaged");
+}
+
+#[test]
+fn hours_before_a_table_was_declared_count_absent_in_a_window() {
+    use recording_format::{Class, ColumnKind, FileWriter, Refresh, RunStart, StartReason, TableSpec};
+    let mut rng = Rng::new(61);
+    let (first, declared, last) = (0, 500, 1_200);
+    let kinds = [crate::Kind::I64];
+    let mut truth = fixture::generate_table(&mut rng, declared, last, &fixture::Shape { kinds: &kinds, keys: 6, owner: None, truncatable: false, plain: false, tiny: false, churn: 40 });
+    truth.standing.clear();
+    let table = STATE;
+    let run = RunId(0);
+    let mut writer = FileWriter::create(Vec::new()).expect("a file in memory");
+    {
+        let started = writer.begin_run(run, RunStart { first, reason: StartReason::Start, join: None, candidates: Vec::new() }).expect("a run begins");
+        for text in ["", "the game had none", "out of reach", "not visible"] {
+            started.lexicon().id(text);
+        }
+    }
+    let mut index = None;
+    for hour in first..=last {
+        if hour == declared {
+            let spec = TableSpec::state(table, Refresh::Hourly, false, &[(ColumnKind::Number, Class::Hourly)]).summarise(&[0]);
+            index = Some(writer.run(run).expect("the run is open").declare(spec));
+        }
+        if let Some(index) = index {
+            let state = writer.run(run).expect("the run is open").state(index).expect("the declared table");
+            for ordinal in 0..truth.keys.len() {
+                let key = truth.keys[ordinal];
+                let at = |field: Field| truth.points[&field][ordinal].iter().find(|(when, _)| *when == hour).map(|(_, cell)| cell.clone());
+                match at(Field::Alive) {
+                    Some(Cell::Absent) => {
+                        if let Some(held) = state.ordinal(key) {
+                            state.died(held);
+                        }
+                        continue;
+                    }
+                    Some(_) => {
+                        state.born(key);
+                    }
+                    None => {}
+                }
+                let Some(held) = state.ordinal(key) else { continue };
+                if state.is_alive(held)
+                    && let Some(cell) = at(Field::Value(0))
+                    && let Some(cell) = written(&cell)
+                {
+                    state.set(held, 0, cell);
+                }
+            }
+        }
+        writer.end_hour(run, hour).expect("an hour ends");
+    }
+    writer.finish_run(run).expect("the run finishes");
+    let reader = Reader::open(Arc::new(writer.into_sink()), Limits::ASSIGNED).expect("the reader opens the file");
+    let line = reader.line(0, &Choices::default()).expect("the session's line");
+    let generation = Generation::new(0);
+    for (low, high, buckets) in [(first, last, 5), (first, last, 37), (first, 400, 3), (450, 560, 11)] {
+        let mut batch = reader.batch(&generation);
+        let slot = batch.window(&line, column(table, Field::Value(0)), Keys::Listed(&truth.keys), low..=high, buckets);
+        let got = batch.run(None).take(slot).expect("a window over hours before the table existed is answered");
+        for (index, &key) in got.keys.iter().enumerate() {
+            let ordinal = truth.ordinal(key).expect("a written key");
+            for bucket in got.of_key(index) {
+                assert_eq!(bucket.summary, observe(&truth, Field::Value(0), ordinal, bucket.first..=bucket.last), "key {key} bucket {}..={}", bucket.first, bucket.last);
+                if bucket.last < declared {
+                    assert_eq!(bucket.summary.absent as Hour, bucket.last - bucket.first + 1, "hours before the table are absent");
+                }
             }
         }
     }

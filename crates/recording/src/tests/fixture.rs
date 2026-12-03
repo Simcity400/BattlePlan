@@ -10,14 +10,14 @@ use recording_format::{Codec, Extent};
 use replay_data::scope::CaptureMode;
 
 use crate::clock::Clock;
-use crate::plane::{ABSENT, MISSING, NONE, Plane, UNRECORDED};
+use crate::plane::{ABSENT, MISSING, Plane, UNRECORDED};
 use crate::source::{
     Amendment, Changes, Chunks, Epoch, EpochEntry, EpochPart, Lexicon, LogRows, Parent, Refresh, RunInfo, Segment, Source, SummaryBlock, SummaryEntry, TableInfo, YEAR, YearPage, state_fields,
 };
 use recording_format::cell::OPTIONAL_NONE;
 use recording_format::{LEVELS, State, bucket_hours};
 use crate::{
-    Carry, Cell, ColumnId, Evidence, Facts, Field, FormId, Generation, Hour, Key, Kind, LogRow, Revision, RunId, Scalar, Standing, StringId, Summary, TableId,
+    Carry, Cell, ColumnId, NONE_REASON, Evidence, Facts, Field, FormId, Generation, Hour, Key, Kind, LogRow, Revision, RunId, Scalar, Standing, StringId, Summary, TableId,
 };
 
 pub struct Rng(u64);
@@ -151,19 +151,16 @@ fn random_scalar(rng: &mut Rng, kind: Kind, tiny: bool) -> Scalar<'static> {
         Kind::U16 => Scalar::Uint(rng.below(65_536)),
         Kind::U32 => Scalar::Uint(rng.below(4)),
         Kind::Bool => Scalar::Bool(rng.below(2) == 1),
-        Kind::OptionalI32 => {
-            if rng.below(4) == 0 {
-                Scalar::None
-            } else {
-                Scalar::Int(rng.below(101) as i64 - 50)
-            }
-        }
+        Kind::OptionalI32 => Scalar::Int(rng.below(101) as i64 - 50),
         Kind::Bytes => Scalar::Bytes(Cow::Owned((0..rng.below(7)).map(|_| rng.below(256) as u8).collect())),
         _ => Scalar::Uint(rng.below(2)),
     }
 }
 
 fn random_cell(rng: &mut Rng, kind: Kind, plain: bool, tiny: bool) -> Cell<'static> {
+    if kind == Kind::OptionalI32 && !tiny && rng.below(4) == 0 {
+        return Cell::Missing(NONE_REASON);
+    }
     if !plain {
         let roll = rng.below(100);
         if roll < 8 {
@@ -273,7 +270,6 @@ fn entry_of(changes: &mut Changes, kind: Kind, hour: Hour, ordinal: u32, cell: &
             Scalar::Int(value) => changes.push_value(hour, ordinal, *value as u64 & width_mask(kind)),
             Scalar::Uint(value) => changes.push_value(hour, ordinal, *value),
             Scalar::Bool(value) => changes.push_value(hour, ordinal, u64::from(*value)),
-            Scalar::None => changes.push_value(hour, ordinal, NONE),
             Scalar::Bytes(bytes) => changes.push_bytes(hour, ordinal, bytes),
         },
         Cell::Missing(reason) => changes.push_state(hour, ordinal, MISSING, reason.0),
@@ -399,7 +395,6 @@ pub fn number_of(scalar: &Scalar<'_>) -> i64 {
         Scalar::Int(value) => *value,
         Scalar::Uint(value) => *value as i64,
         Scalar::Bool(value) => i64::from(*value),
-        Scalar::None => OPTIONAL_NONE,
         Scalar::Bytes(_) => 0,
     }
 }
@@ -420,6 +415,20 @@ pub fn observe(truth: &TableTruth, field: Field, ordinal: usize, hours: RangeInc
     summary
 }
 
+pub fn observe_as_file(truth: &TableTruth, field: Field, ordinal: usize, hours: RangeInclusive<Hour>) -> Summary {
+    let optional = matches!(field, Field::Value(at) if truth.kinds.get(usize::from(at)) == Some(&Kind::OptionalI32));
+    let mut summary = Summary::default();
+    for hour in hours {
+        match truth.cell(field, ordinal, hour) {
+            Cell::Missing(reason) if optional && reason == NONE_REASON && matches!(truth.standing_at(hour), Standing::Complete | Standing::Truncated { .. }) => {
+                summary.add(State::Value, OPTIONAL_NONE, 1);
+            }
+            _ => summary.merge(&observe(truth, field, ordinal, hour..=hour)),
+        }
+    }
+    summary
+}
+
 fn pyramid(truth: &TableTruth, run_first: Hour, run_last: Hour) -> Vec<(u8, SummaryBlock)> {
     let fields = state_fields(truth.truncatable, truth.kinds.len());
     let positions: Vec<u32> = fields.iter().enumerate().filter(|(_, field)| matches!(field, Field::Value(at) if summarised(truth.kinds[usize::from(*at)]))).map(|(at, _)| at as u32).collect();
@@ -432,7 +441,7 @@ fn pyramid(truth: &TableTruth, run_first: Hour, run_last: Hour) -> Vec<(u8, Summ
             let last = first + length - 1;
             let columns = positions
                 .iter()
-                .map(|&position| (0..truth.keys.len()).map(|ordinal| observe(truth, fields[position as usize], ordinal, first..=last)).collect())
+                .map(|&position| (0..truth.keys.len()).map(|ordinal| observe_as_file(truth, fields[position as usize], ordinal, first..=last)).collect())
                 .collect();
             buckets.push(recording_format::Bucket { first, last, columns });
             first += length;
