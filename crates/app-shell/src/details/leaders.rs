@@ -955,16 +955,16 @@ fn assignment_dates(entry: &AssignmentEntry) -> String {
     let start = format_day(entry.start);
     match entry.end {
         None => {
-            if entry.held_before {
-                format!("held before {start}")
+            if entry.after_gap {
+                format!("first seen {start}, after a gap")
             } else {
                 format!("since {start}")
             }
         }
         Some(end) => {
             let finish = format_day(end);
-            let range = if entry.held_before {
-                format!("before {start} – {finish}")
+            let range = if entry.after_gap {
+                format!("after a gap, {start} – {finish}")
             } else {
                 format!("{start} – {finish}")
             };
@@ -1413,8 +1413,7 @@ fn lay(
             y += tile_h + section_gap;
 
             let (svc_value, svc_why, svc_missing) = match &dossier.service_start {
-                ServiceStartRead::Since(hour) => (format!("Serving since {}", format_day(*hour)), None, false),
-                ServiceStartRead::Before(hour) => (format!("Serving before {}", format_day(*hour)), None, false),
+                ServiceStartRead::Since(hour) | ServiceStartRead::Before(hour) => (format!("Serving since {}", format_day(*hour)), None, false),
                 ServiceStartRead::Unknown(why) => (NOT_RECORDED_LABEL.to_owned(), Some(why.as_str()), true),
             };
             let svc_start = y;
