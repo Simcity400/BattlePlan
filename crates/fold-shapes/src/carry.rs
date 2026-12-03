@@ -5,6 +5,7 @@ use crate::table::{Numeric, Table};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Carry {
+    None,
     Local,
     Union,
     Add,
@@ -15,6 +16,7 @@ pub enum Carry {
 impl Carry {
     pub fn name(self) -> &'static str {
         match self {
+            Carry::None => "none (a join shows the run's own value, named)",
             Carry::Local => "local (nothing carries)",
             Carry::Union => "union (earlier rows kept, the run's own rows win)",
             Carry::Add => "add (numbers on the same row add)",
@@ -62,7 +64,7 @@ pub fn table<K: Ord + Clone, C: Numeric, A: Clone>(carry: Carry, prior: &Table<K
     match carry {
         Carry::Union => union(prior, local),
         Carry::Add => add(prior, local),
-        Carry::Local | Carry::Concatenate | Carry::Continue => by_key(local),
+        Carry::None | Carry::Local | Carry::Concatenate | Carry::Continue => by_key(local),
     }
 }
 
@@ -70,4 +72,8 @@ pub fn continued<K: Ord + Clone, P: Clone + PartialEq, D: Clone>(before_join: &O
     let held: BTreeMap<&K, &P> = before_join.open.iter().map(|(key, value, _)| (key, value)).collect();
     let open = at_join.open.iter().map(|(key, value, began)| (key.clone(), value.clone(), *began && held.get(key) != Some(&value))).collect();
     Open { light: at_join.light.clone(), open }
+}
+
+pub fn not_carried(title: &str) -> String {
+    format!("{title} counts from the start of this session, not of the branch: what the branch held before the load is not carried into it")
 }

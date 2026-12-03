@@ -80,3 +80,94 @@ fn a_log_form_keeps_birth_order_and_applies_only_the_amendments_made_by_the_hour
     form.push(13, false, [Entry::Amend { born: 5, id: 9, change: 1 }]);
     assert!(form.breach().is_some(), "an amendment of an occurrence the form never saw born is a stray");
 }
+
+#[derive(Clone, Debug)]
+enum Step {
+    Born(u64, u8),
+    Amend(usize, u8),
+}
+
+fn steps() -> impl Strategy<Value = Vec<(bool, Vec<Step>)>> {
+    let step = prop_oneof![(0u64..4, any::<u8>()).prop_map(|(id, v)| Step::Born(id, v)), (any::<usize>(), any::<u8>()).prop_map(|(at, v)| Step::Amend(at, v))];
+    proptest::collection::vec((any::<bool>(), proptest::collection::vec(step, 0..4)), 1..50)
+}
+
+proptest! {
+    #[test]
+    fn a_log_form_keeps_birth_order_and_every_later_amendment_at_every_hour(first in -20i32..20, hours in steps()) {
+        let mut form: LogForm<Row, u8, bool> = LogForm::new();
+        let mut naive: Vec<(i32, u64, Vec<u8>)> = Vec::new();
+        let mut seen: Vec<(i32, Vec<(i32, u64, Vec<u8>)>, bool)> = Vec::new();
+        for (offset, (lit, list)) in hours.into_iter().enumerate() {
+            let hour = first + offset as i32;
+            let mut entries = Vec::new();
+            for step in list {
+                match step {
+                    Step::Born(id, v) if !naive.iter().any(|(b, i, _)| *b == hour && *i == id) => {
+                        naive.push((hour, id, vec![v]));
+                        entries.push(Entry::Born { id, birth: Row(vec![v]) });
+                    }
+                    Step::Amend(at, v) if !naive.is_empty() => {
+                        let at = at % naive.len();
+                        naive[at].2.push(v);
+                        entries.push(Entry::Amend { born: naive[at].0, id: naive[at].1, change: v });
+                    }
+                    _ => {}
+                }
+            }
+            form.push(hour, lit, entries);
+            seen.push((hour, naive.clone(), lit));
+        }
+        prop_assert!(form.breach().is_none());
+        for (hour, want, lit) in seen {
+            let got = form.at(hour).unwrap();
+            prop_assert_eq!(got.light, lit);
+            prop_assert_eq!(got.occurrences.into_iter().map(|o| (o.born, o.id, o.state.0)).collect::<Vec<_>>(), want);
+        }
+    }
+
+    #[test]
+    fn a_span_open_at_the_last_hour_has_no_end_and_holds_there(first in -20i32..20, hours in proptest::collection::vec(proptest::collection::btree_map(0u8..4, 0u8..2, 0..4), 1..40)) {
+        let written: Vec<(i32, Open<u8, u8, bool>)> = (first..).zip(hours).map(|(hour, open)| (hour, Open { light: true, open: open.into_iter().map(|(k, v)| (k, v, false)).collect() })).collect();
+        let form = SpanForm::write(written.clone());
+        let (last, state) = written.last().unwrap();
+        for (key, value, _) in &state.open {
+            let span = form.holding(key, *last).unwrap();
+            prop_assert_eq!(span.to, None);
+            prop_assert_eq!(&span.value, value);
+        }
+        for (key, span) in form.spans() {
+            if let Some(to) = span.to {
+                prop_assert!(form.holding(key, to).is_none_or(|next| next.from == to));
+            }
+        }
+    }
+
+    #[test]
+    fn a_carried_table_is_the_parent_at_the_join_merged_with_the_runs_own(parent in hour_table(), own in hour_table()) {
+        let union = crate::carry::union(&parent, &own);
+        let added = crate::carry::add(&parent, &own);
+        let keys: std::collections::BTreeSet<u8> = parent.rows.iter().chain(&own.rows).map(|(k, _)| *k).collect();
+        prop_assert_eq!(union.rows.iter().map(|(k, _)| *k).collect::<Vec<_>>(), keys.iter().copied().collect::<Vec<_>>());
+        prop_assert_eq!(union.attrs, own.attrs);
+        for (key, cells) in &union.rows {
+            let want = own.rows.iter().chain(&parent.rows).find(|(k, _)| k == key).unwrap();
+            prop_assert_eq!(cells, &want.1);
+        }
+        for (key, cells) in &added.rows {
+            let mine = own.rows.iter().find(|(k, _)| k == key);
+            let theirs = parent.rows.iter().find(|(k, _)| k == key);
+            match (mine, theirs) {
+                (Some(m), Some(t)) => for (at, cell) in cells.iter().enumerate() {
+                    match (&t.1[at], &m.1[at]) {
+                        (Cell::Number(a, _), Cell::Number(b, mark)) => prop_assert_eq!(cell, &Cell::Number(a + b, *mark)),
+                        (_, other) => prop_assert_eq!(cell, other),
+                    }
+                },
+                (Some(m), None) => prop_assert_eq!(cells, &m.1),
+                (None, Some(t)) => prop_assert_eq!(cells, &t.1),
+                (None, None) => prop_assert!(false),
+            }
+        }
+    }
+}
