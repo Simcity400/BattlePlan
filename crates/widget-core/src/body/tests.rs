@@ -82,7 +82,7 @@ fn every_input_combination_decides_exactly_one_honest_state() {
         }
         let text = body.text(&subject(true));
         assert!(
-            body.shows_picture() || row.body == BodyKind::Loading || text.title.is_some(),
+            body.shows_picture() || matches!(body, Body::Loading { .. }) || text.title.is_some(),
             "nothing shown for {input:?}"
         );
     }
