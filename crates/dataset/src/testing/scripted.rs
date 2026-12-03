@@ -1,6 +1,6 @@
 use replay_data::rows::{
-    CapitulationRow, CountryLinkRow, FactionMemberRow, LocalPlayerRow, MarketContractTermsRow, MarketEquipment, MarketEventRow, MarketPool, TableId, TableRows, WarLendLeaseHistoryRow, WarNameRuleRow,
-    WarOverviewCountryRow, WarOwnedRelationRow, WarParticipationRow, WarRelationGoalRow, WarRelationRow,
+    CapitulationRow, CountryLinkRow, FactionMemberRow, FeedEventRow, LocalPlayerRow, MarketContractTermsRow, MarketEquipment, MarketEventRow, MarketPool, PeaceOutcomeRow, Recorded, RowCodec, TableId,
+    TableRows, WarLendLeaseHistoryRow, WarNameRuleRow, WarOverviewCountryRow, WarOwnedRelationRow, WarParticipationRow, WarRelationGoalRow, WarRelationRow,
 };
 
 use super::{object, twin};
@@ -219,4 +219,73 @@ pub fn rows(table: TableId, seed: u64, hour: i32) -> TableRows {
         TableId::MarketContractTerms => TableRows::MarketContractTerms(terms(&market)),
         _ => TableRows::empty(table),
     }
+}
+
+pub const ADDED: [TableId; 2] = [TableId::PeaceOutcomes, TableId::FeedEvents];
+
+const ADDED_ORDINAL: u32 = 1000;
+const FEED_GENERATION: u64 = 1 << 20;
+const SELECTED: u8 = 11;
+const COMPLETED: u8 = 16;
+const SCRIPT_EVENT: u8 = 8;
+const EVENT_OPTION: u8 = 10;
+
+pub fn added(rows: TableRows, seed: u64, hour: i32) -> TableRows {
+    match rows {
+        TableRows::PeaceOutcomes(mut held) => {
+            held.extend(war_end_transfer(&moment(seed, hour, 0)));
+            held.sort_by_key(RowCodec::key);
+            TableRows::PeaceOutcomes(held)
+        }
+        TableRows::FeedEvents(mut held) => {
+            held.extend(decision_and_event(&moment(seed, hour, 5)));
+            held.sort_by_key(RowCodec::key);
+            TableRows::FeedEvents(held)
+        }
+        rows => rows,
+    }
+}
+
+fn war_end_transfer(at: &Moment) -> Vec<PeaceOutcomeRow> {
+    if at.phase < 14 {
+        return Vec::new();
+    }
+    vec![PeaceOutcomeRow {
+        after_hour: at.origin + 14,
+        ordinal: ADDED_ORDINAL,
+        observation: PeaceOutcomeRow::UNKNOWN,
+        conference: None,
+        before_hour: at.origin + 13,
+        change: PeaceOutcomeRow::TRANSFER,
+        group: ADDED_ORDINAL,
+        state: 1,
+        from_slot: u32::from(ENEMY),
+        from_id: object(ENEMY),
+        to_slot: u32::from(VIEW),
+        to_id: object(VIEW),
+        victory_points: Some(5),
+    }]
+}
+
+fn decision_and_event(at: &Moment) -> Vec<FeedEventRow> {
+    let sequence = |phase: i32| u64::try_from(i64::from(at.origin + phase) + (1 << 32)).unwrap_or_default();
+    let edge = |phase: i32, kind: u8, token: &[u8], opener: Option<i32>| FeedEventRow {
+        generation: FEED_GENERATION,
+        sequence: sequence(phase),
+        hour: at.origin + phase,
+        read_hour: at.origin + phase,
+        kind,
+        actor_id: Recorded::Value(object(VIEW)),
+        actor_slot: Recorded::Value(u32::from(VIEW)),
+        token: Recorded::Value(token.to_vec()),
+        opener: opener.map(sequence),
+        ..FeedEventRow::default()
+    };
+    let edges = [
+        (4, FeedEventRow { instance: Some(1), days: Some(3), ..edge(4, SELECTED, b"generated_decision", None) }),
+        (6, edge(6, SCRIPT_EVENT, b"generated_event", None)),
+        (8, FeedEventRow { option: Some(0), ..edge(8, EVENT_OPTION, b"generated_event", Some(6)) }),
+        (9, FeedEventRow { instance: Some(1), ..edge(9, COMPLETED, b"generated_decision", Some(4)) }),
+    ];
+    edges.into_iter().filter(|(phase, _)| *phase <= at.phase).map(|(_, row)| row).collect()
 }
