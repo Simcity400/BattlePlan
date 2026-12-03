@@ -863,7 +863,7 @@ struct Item<'a> {
 }
 
 fn interchangeable(a: &RunFacts<'_>, b: &RunFacts<'_>) -> bool {
-    a.shape == Shape::Bar && b.shape == Shape::Bar && a.label == b.label && a.paint == b.paint && a.until == Until::Seen && b.since == Since::Seen
+    a.shape == Shape::Bar && b.shape == Shape::Bar && a.label == b.label && a.paint == b.paint && a.until == Until::Seen && b.since != Since::By
 }
 
 fn place_runs(c: &Context<'_, '_>, line: &Line, lane: &LaneFacts<'_>, prior: Option<&Prior<'_>>, before: Option<Placed>, p: &mut Placed) {
@@ -1021,7 +1021,7 @@ fn label_of<'a>(it: &Item<'_>, caches: &'a [RunCache]) -> Option<&'a (ShapedText
 
 fn tabs(c: &Context<'_, '_>, it: &Item<'_>) -> (f32, f32) {
     let tab = c.cx.styles.table.partial_tab_w;
-    let lead = it.facts.first().is_some_and(|f| f.since != Since::Seen);
+    let lead = it.facts.first().is_some_and(|f| f.since == Since::By);
     let trail = !it.open && it.facts.last().is_some_and(|f| f.until == Until::Unseen);
     (if lead { tab } else { 0.0 }, if trail { tab } else { 0.0 })
 }
@@ -1132,7 +1132,7 @@ fn item_marks(c: &Context<'_, '_>, scale: Scale, line: &Line, lane: &LaneFacts<'
     let hours = f64::from(end_now - it.start);
     let tick_hours = f64::from(st.min_run) * scale.grain;
     let half_tick = (tick_hours * f64::from(f32::midpoint(0.0, 1.0))) as f32;
-    let uncertain = first.since != Since::Seen || (!it.open && last.until == Until::Unseen);
+    let uncertain = first.since == Since::By || (!it.open && last.until == Until::Unseen);
     let run = |f: &RunFacts<'_>| Mark::Own(Some(TimelineTarget::Run(lane.key.clone(), f.key.clone())));
     let band = match it.shape {
         Shape::Event => {
@@ -1160,7 +1160,7 @@ fn item_marks(c: &Context<'_, '_>, scale: Scale, line: &Line, lane: &LaneFacts<'
             out.push(run(last));
             out.push(Mark::Rect { rect: Tween::new(Rect::new(x0, y0, xe0, y1), Rect::new(x0, y0, xe1, y1)), radius, ink });
             let tab = (f64::from(cx.styles.table.partial_tab_w) * scale.grain) as f32;
-            if first.since != Since::Seen {
+            if first.since == Since::By {
                 let w = tab.min(xe0 - x0);
                 out.push(Mark::Hatch { rect: Tween::from(Rect::new(x0, y0, x0 + w, y1)), radius: 0.0 });
             }

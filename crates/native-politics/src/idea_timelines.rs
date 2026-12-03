@@ -349,8 +349,7 @@ fn spirit_sub(kind: TextValue, runs: &[Held]) -> TextValue {
     let Some(last) = runs.last() else { return kind };
     match last.end {
         None => match last.since {
-            Since::HeldBefore => known_text(&format!("Held before {}", format_day(last.start))),
-            Since::Seen | Since::By => known_text(&format!("Active since {}", format_day(last.start))),
+            Since::Seen | Since::HeldBefore | Since::By => known_text(&format!("Active since {}", format_day(last.start))),
         },
         Some(end) => match last.until {
             Until::Seen => known_text(&format!("Ended {}", format_day(end.saturating_add(1)))),
