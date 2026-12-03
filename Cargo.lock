@@ -10248,6 +10248,51 @@ dependencies = [
 ]
 
 [[package]]
+name = "recorder-forms"
+version = "0.1.0"
+dependencies = [
+ "bake",
+ "content-reader-equipment-graphics",
+ "content-reader-key-names",
+ "content-reader-localisation",
+ "content-reader-map",
+ "content-reader-mesh",
+ "content-reader-province-area",
+ "content-reader-regions",
+ "content-reader-states",
+ "dataset",
+ "either",
+ "engine-executable",
+ "engine-native-land",
+ "fold-shapes",
+ "native-air",
+ "native-economy",
+ "native-intelligence",
+ "native-land",
+ "native-naval",
+ "native-players",
+ "native-politics",
+ "native-production",
+ "native-research",
+ "native-wars",
+ "native-world",
+ "proptest",
+ "recorder-derive-framework",
+ "recording",
+ "recording-format",
+ "recording-writer",
+ "replay",
+ "replay-capture-spool",
+ "replay-columnar",
+ "replay-data",
+ "replay-derive",
+ "replay-identity",
+ "smallvec",
+ "test-unify",
+ "widget-core",
+]
+
+[[package]]
 name = "recorder-metrics"
 version = "0.1.0"
 dependencies = [

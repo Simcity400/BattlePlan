@@ -33,9 +33,6 @@ pub mod carried;
 pub mod shapes;
 
 #[cfg(any(test, feature = "test-support"))]
-pub mod shapes_cost;
-
-#[cfg(any(test, feature = "test-support"))]
 pub mod test_fold;
 
 pub(crate) const COMMIT_HOURS: i32 = dataset::CHUNK_HOURS / 4;
@@ -51,9 +48,6 @@ mod fold_property;
 
 #[cfg(test)]
 mod shape_tests;
-
-#[cfg(test)]
-mod shapes_cost_tests;
 
 #[cfg(test)]
 mod stream_tests;
