@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use dataset::fold::{self, Dataset, Facts, Fold, Holders, Hour, Input, Seed, Stored};
@@ -542,6 +542,7 @@ impl CasualtyBreakdownFold {
 
     fn rebuild(&mut self, held: &Holders, hour: i32) {
         let mut next: BTreeSet<RowId> = BTreeSet::new();
+        let mut keyed_rows: HashSet<RowKey> = HashSet::new();
         if let Some(why) = self.truncated.as_deref().or(self.totals_refusal.as_deref()) {
             let cells = parts_cells(
                 STATUS_OWNER,
@@ -686,6 +687,7 @@ impl CasualtyBreakdownFold {
                     let cells = parts_cells(&owner_str, Some(&enemy_part), Some(&war_key), enemy_name, enemy_paint, enemy_art, enemy_val, comp, enemy_last_hour);
                     let row_key = parts_key(&owner_str, Some(&enemy_part), Some(&war_key));
                     self.keyed.set(&row_key, name_key);
+                    keyed_rows.insert(row_key.clone());
                     self.shown.set(rid, row_key, cells);
                 }
 
@@ -760,6 +762,7 @@ impl CasualtyBreakdownFold {
             self.shown.remove(gone);
         }
         self.emitted = next;
+        self.keyed.retain(|row| keyed_rows.contains(&RowKey::new(row)));
     }
 }
 

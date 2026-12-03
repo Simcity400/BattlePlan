@@ -3,6 +3,8 @@ use std::sync::Arc;
 
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::handover::{self, Kept};
+use dataset::keyed::{Keyed, NameKey, Named};
+use dataset::Facts;
 use dataset::rows::{Population, reason};
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape, Shown, State};
 use game_model::leader_career::{KIND_ARMY, KIND_NAVY, LeaderRank, components_sum, leader_rank_cmp};
@@ -11,7 +13,7 @@ use views::{Choices, Followed, OptionKind, OptionSpec, Unset};
 use widget_core::model::{Cell, Codec, CodecError, Column, Reader, RowKey, Writer};
 use widget_core::{Fixed, Format, TextValue, Value};
 
-use crate::leaders::{Leader, Standing, person, portrait_cell};
+use crate::leaders::{Leader, Standing, person, portrait_key, portrait_of};
 
 pub const COUNTRY: ColumnSpec = ColumnSpec::new("country", CellKind::Text, "The tag of the country the commander last served").label("Country");
 pub const KIND: ColumnSpec = ColumnSpec::new("kind", CellKind::Value, "1 for an army commander, 2 for a navy commander").label("Force");
@@ -221,6 +223,37 @@ pub struct LeaderChoices {
     refused: bool,
     seen: u64,
     told: handover::Scalars,
+    keyed: Keyed,
+}
+
+const NO_CHARACTER_KEY: u8 = 0;
+const NO_PORTRAIT: u8 = 1;
+const UNKEPT: u8 = 2;
+const UNREAD: u8 = 3;
+
+pub fn commander_name(names: &Names, key: &NameKey) -> Option<TextValue> {
+    match key {
+        NameKey::Code(NO_CHARACTER_KEY) => Some(person(names, None)),
+        NameKey::Bytes(token) => Some(person(names, Some(token))),
+        NameKey::List(unread) => match unread.as_slice() {
+            [NameKey::Code(UNREAD), NameKey::Recorded(why)] => Some(TextValue::NotRecorded(reason(why))),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+pub fn commander_art(key: &NameKey) -> Option<Cell> {
+    match key {
+        NameKey::Code(NO_PORTRAIT) => Some(Cell::Empty),
+        NameKey::List(_) => Some(portrait_of(key, "LD")),
+        _ => None,
+    }
+}
+
+pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>) -> Option<Named> {
+    let [name, art] = key?.list() else { return None };
+    Some(Named::Cells(vec![Cell::Text(commander_name(&facts.names, name)?), commander_art(art)?]))
 }
 
 impl LeaderChoices {
@@ -246,6 +279,7 @@ impl LeaderChoices {
             refused: false,
             seen: u64::MAX,
             told: handover::Scalars::default(),
+            keyed: Keyed::default(),
         }
     }
 
@@ -326,17 +360,27 @@ impl LeaderChoices {
         let standing = leader.shown(leader.kind);
         let serving = if standing == Standing::Shown && placed.is_some() { 1 } else { 2 };
         let characters = at.input(3);
-        let name = if characters.complete() {
-            person(&self.names, characters.find(u128::from(leader.character)).map(|slot| characters.text(self.character, slot).unwrap_or_default()))
+        let row = RowKey::new(handle.to_string());
+        let kept = self.keyed.get(&row).map(|key| key.list().to_vec()).filter(|parts| parts.len() == 2);
+        let kept_part = |at: usize| kept.as_ref().map_or(NameKey::Code(UNKEPT), |parts| parts[at].clone());
+        let (name, name_key) = if characters.complete() {
+            let token = characters.find(u128::from(leader.character)).map(|slot| characters.text(self.character, slot).unwrap_or_default());
+            let key = token.map_or(NameKey::Code(NO_CHARACTER_KEY), |token| NameKey::Bytes(token.into()));
+            (person(&self.names, token), key)
         } else if let Some(prev) = self.remembered.get(&handle) {
-            prev.name.clone()
+            (prev.name.clone(), kept_part(0))
         } else {
-            TextValue::NotRecorded(reason(&format!("The commander's name is not known at this hour: {}", characters.refusal(TableId::Characters))))
+            let why = format!("The commander's name is not known at this hour: {}", characters.refusal(TableId::Characters));
+            (TextValue::NotRecorded(reason(&why)), NameKey::List(vec![NameKey::Code(UNREAD), NameKey::Recorded(Arc::from(why.as_str()))]))
         };
-        let art = match portrait_cell(&at.input(4), self.portraits, leader.character, leader.kind, "LD") {
-            Cell::Art(art) => Cell::Art(art),
-            _ => self.remembered.get(&handle).map_or(Cell::Empty, |prev| prev.art.clone()),
+        let (art, art_key) = match portrait_key(&at.input(4), self.portraits, leader.character, leader.kind) {
+            Some(key) => (portrait_of(&key, "LD"), key),
+            None => match self.remembered.get(&handle) {
+                Some(prev) => (prev.art.clone(), kept_part(1)),
+                None => (Cell::Empty, NameKey::Code(NO_PORTRAIT)),
+            },
         };
+
         let battles = at.input(5);
         let (won, fought) = if battles.complete() {
             let slot = battles.find(u128::from(handle));
@@ -352,8 +396,9 @@ impl LeaderChoices {
         let comp = integer(components_sum(leader.components.map(|v| i32::try_from(v).unwrap_or(0))));
         let next = Remembered { name, art, country, kind: leader.kind, serving, skill, won, fought, components_sum: comp };
         let changed = self.remembered.get(&handle) != Some(&next);
+        self.keyed.set(&row, NameKey::List(vec![name_key, art_key]));
         if changed || force_write {
-            self.shown.set(handle, RowKey::new(handle.to_string()), next.cells());
+            self.shown.set(handle, row, next.cells());
             self.remembered.insert(handle, next);
         }
     }
@@ -444,6 +489,7 @@ impl Fold for LeaderChoices {
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
         self.remembered.settle();
+        self.keyed.settle();
         self.shown.take(out)
     }
 
@@ -451,6 +497,7 @@ impl Fold for LeaderChoices {
     fn settle(&mut self) -> bool {
 
         self.remembered.settle();
+        self.keyed.settle();
         self.shown.settle()
 
     }
@@ -469,11 +516,11 @@ impl Fold for LeaderChoices {
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         out(handover::key(SCALARS, 0), self.scalars().as_slice());
-        self.shown.export(handover::SHOWN, out) && self.remembered.export(REMEMBERED, out, put_remembered)
+        self.shown.export(handover::SHOWN, out) && self.remembered.export(REMEMBERED, out, put_remembered) && self.keyed.export(out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[SCALARS, handover::SHOWN, REMEMBERED])?;
+        handover::claimed(records, &[SCALARS, handover::SHOWN, REMEMBERED, handover::KEYS])?;
         let mut scalars = handover::of(records, SCALARS);
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the commander choices' loose fields are not one record".to_owned());
@@ -481,13 +528,23 @@ impl Fold for LeaderChoices {
         self.refused = handover::read("commander choices' fields", bytes, |r| r.bool())?;
         self.told.import();
         self.shown.import(handover::SHOWN, records)?;
-        self.remembered.import(REMEMBERED, records, remembered_of)
+        self.remembered.import(REMEMBERED, records, remembered_of)?;
+        self.keyed.import(records)
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         let scalars = self.told.changed(handover::key(SCALARS, 0), self.scalars(), out);
         let shown = self.shown.changed(handover::SHOWN, out);
         let remembered = self.remembered.changed(REMEMBERED, out, put_remembered);
-        scalars && shown && remembered
+        let keyed = self.keyed.changed(out);
+        scalars && shown && remembered && keyed
+    }
+
+    fn keys(&self) -> Option<&Keyed> {
+        Some(&self.keyed)
+    }
+
+    fn keys_mut(&mut self) -> Option<&mut Keyed> {
+        Some(&mut self.keyed)
     }
 }

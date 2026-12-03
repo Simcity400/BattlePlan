@@ -136,7 +136,7 @@ pub const NAMINGS: &[Naming] = &[
     ),
     resolved(naming("wars.faction-names", None, FACTION_NAME, &[]), Some(dataset::NAME.key), &[dataset::NAME.key], native_wars::factions::named),
     resolved(naming("wars.faction-rules", None, FACTION_RULE, &[]), Some(dataset::NAME.key), &[dataset::NAME.key], native_wars::faction_rules::named),
-    naming("land.leader-choices", None, LEADER, &[]),
+    resolved(naming("land.leader-choices", None, LEADER, &[]), Some(dataset::NAME.key), &[dataset::NAME.key, dataset::ART.key], native_land::leader_choices::named),
     naming("land.leader-career", None, LEADER, &[]),
     naming("land.division-choices", None, DIVISION, &["template"]),
     naming("land.leader-command-names", None, COMMAND, &[]),
