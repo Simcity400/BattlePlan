@@ -199,19 +199,6 @@ struct OpEpisode {
     last_cells: Vec<Cell>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Completion {
-    key: u128,
-    target: Option<u32>,
-    def_token: Option<u32>,
-    hour: Option<i32>,
-    bonus: Option<i64>,
-    detected: Option<i64>,
-    description_error: Option<i64>,
-    description: Option<Vec<u8>>,
-    op_id: Option<u64>,
-}
-
 impl OpEpisode {
     fn cells(&self) -> Vec<Cell> {
         vec![
@@ -245,7 +232,6 @@ pub struct OperationsLog {
     comps_complete: bool,
     open: Kept<u64, OpEpisode>,
     seen_completions: Kept<u128, ()>,
-    pending: Kept<u128, Completion>,
     next_id: u64,
     told: Scalars,
 }
@@ -253,14 +239,9 @@ pub struct OperationsLog {
 const SCALARS: u8 = handover::OWN;
 const OPEN: u8 = handover::OWN + 1;
 const SEEN: u8 = handover::OWN + 2;
-const PENDING: u8 = handover::OWN + 3;
 
 fn small(r: &mut Reader<'_>) -> Result<i32, CodecError> {
     i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)
-}
-
-fn slot_of(r: &mut Reader<'_>) -> Result<u32, CodecError> {
-    u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)
 }
 
 fn put_episode(ep: &OpEpisode, w: &mut Writer) {
@@ -287,32 +268,6 @@ fn episode_of(r: &mut Reader<'_>) -> Result<OpEpisode, CodecError> {
     Ok(ep)
 }
 
-fn put_completion(c: &Completion, w: &mut Writer) {
-    w.uv(c.key);
-    w.opt(&c.target, |w, &v| w.u64(u64::from(v)));
-    w.opt(&c.def_token, |w, &v| w.u64(u64::from(v)));
-    w.opt(&c.hour, |w, &v| w.i64(i64::from(v)));
-    w.opt(&c.bonus, |w, &v| w.i64(v));
-    w.opt(&c.detected, |w, &v| w.i64(v));
-    w.opt(&c.description_error, |w, &v| w.i64(v));
-    w.opt(&c.description, |w, bytes| w.list(bytes, |w, &b| w.u8(b)));
-    w.opt(&c.op_id, |w, &v| w.u64(v));
-}
-
-fn completion_of(r: &mut Reader<'_>) -> Result<Completion, CodecError> {
-    Ok(Completion {
-        key: r.uv()?,
-        target: r.opt(slot_of)?,
-        def_token: r.opt(slot_of)?,
-        hour: r.opt(small)?,
-        bonus: r.opt(Reader::i64)?,
-        detected: r.opt(Reader::i64)?,
-        description_error: r.opt(Reader::i64)?,
-        description: r.opt(|r| r.list(Reader::u8))?,
-        op_id: r.opt(Reader::u64)?,
-    })
-}
-
 fn put_unit(_: &(), _: &mut Writer) {}
 
 fn unit_of(_: &mut Reader<'_>) -> Result<(), CodecError> {
@@ -336,14 +291,16 @@ impl OperationsLog {
             comps_complete: false,
             open: Kept::new(),
             seen_completions: Kept::new(),
-            pending: Kept::new(),
             next_id: 0,
             told: Scalars::default(),
         }
     }
 
     fn scalars(&self) -> Vec<u8> {
-        handover::bytes(|w| w.u64(self.next_id))
+        handover::bytes(|w| {
+            w.u64(self.next_id);
+            w.bool(self.comps_complete);
+        })
     }
 
     fn reset(&mut self) {
@@ -358,35 +315,7 @@ impl OperationsLog {
         }
         self.open.clear();
         self.seen_completions.clear();
-        self.pending.clear();
         self.next_id = 0;
-    }
-
-    fn completion(&self, comps: &In<'_>, slot: u32, key: u128) -> Completion {
-        let [c_id, c_target, c_def, c_hour, c_bonus, c_detected, c_desc, c_desc_err] = self.comp_cols;
-        Completion {
-            key,
-            target: comps.number(c_target, slot).and_then(|v| u32::try_from(v).ok()),
-            def_token: comps.number(c_def, slot).and_then(|v| u32::try_from(v).ok()),
-            hour: comps.number(c_hour, slot).and_then(|v| i32::try_from(v).ok()),
-            bonus: comps.number(c_bonus, slot),
-            detected: comps.number(c_detected, slot),
-            description_error: comps.number(c_desc_err, slot),
-            description: comps.text(c_desc, slot).map(<[u8]>::to_vec),
-            op_id: comps.number(c_id, slot).and_then(|v| u64::try_from(v).ok()),
-        }
-    }
-
-    fn hold_completions(&mut self, comps: &In<'_>) {
-        let rows = if comps.whole { comps.rows() } else { comps.touched() };
-        for (slot, key) in rows {
-            if !self.seen_completions.contains_key(&key) {
-                let completion = self.completion(comps, slot, key);
-                if self.pending.get(&key) != Some(&completion) {
-                    self.pending.insert(key, completion);
-                }
-            }
-        }
     }
 
     fn keep(&mut self, op_id: u64, ep: OpEpisode) {
@@ -557,13 +486,9 @@ impl Stream for OperationsLog {
         self.lexicon.hour(&tokens);
         self.update_links(&links_in);
         self.update_ops(&ops);
-        for &(_, key) in comps.deleted() {
-            self.pending.remove(&key);
-        }
 
         if !self.ops_complete {
             self.comps_complete = false;
-            self.hold_completions(&comps);
             let why = format!("Operations are not known at this hour: {}", ops.refusal(TableId::Operations));
             self.out.dark(Dark::Blind(Arc::from(why.as_str())));
             let ids: Vec<u64> = self.open.keys().copied().collect();
@@ -584,7 +509,6 @@ impl Stream for OperationsLog {
         let comps_complete = comps.complete();
         if !comps_complete {
             self.comps_complete = false;
-            self.hold_completions(&comps);
             let ids: Vec<u64> = self.open.iter().filter(|(_, ep)| ep.completions_complete).map(|(&op_id, _)| op_id).collect();
             for op_id in ids {
                 if let Some(ep) = self.open.get_mut(&op_id) {
@@ -595,27 +519,24 @@ impl Stream for OperationsLog {
 
         let mut completed_ops: BTreeSet<u64> = BTreeSet::new();
         if comps_complete {
-            let comp_rows = if !self.comps_complete || comps.whole || comps.moved { comps.rows() } else { comps.touched() };
+            let mut comp_rows = if !self.comps_complete || comps.whole || comps.moved { comps.rows() } else { comps.touched() };
             self.comps_complete = true;
-            let mut completions: Vec<Completion> = comp_rows.into_iter().filter(|&(_, key)| !self.seen_completions.contains_key(&key)).map(|(slot, key)| self.completion(&comps, slot, key)).collect();
-            completions.extend(self.pending.iter().map(|(_, completion)| completion.clone()));
-            self.pending.clear();
-            completions.sort_by_key(|completion| completion.key);
-            for completion in completions {
-                let key = completion.key;
+            comp_rows.sort_unstable_by_key(|&(_, key)| key);
+            let [c_id, c_target, c_def, c_hour, c_bonus, c_detected, c_desc, c_desc_err] = self.comp_cols;
+            for (slot, key) in comp_rows {
                 if self.seen_completions.contains_key(&key) {
                     continue;
                 }
                 self.seen_completions.insert(key, ());
                 let owner_raw = Some((key >> 64) as u32);
-                let target_raw = completion.target;
-                let def_token = completion.def_token;
-                let comp_hour = completion.hour.unwrap_or(at.hour);
-                let bonus = flag_byte("bonus", completion.bonus);
-                let detected = flag_byte("detection", completion.detected);
-                let desc = completion_description(completion.description_error, completion.description.as_deref());
+                let target_raw = comps.number(c_target, slot).and_then(|v| u32::try_from(v).ok());
+                let def_token = comps.number(c_def, slot).and_then(|v| u32::try_from(v).ok());
+                let comp_hour = comps.number(c_hour, slot).and_then(|v| i32::try_from(v).ok()).unwrap_or(at.hour);
+                let bonus = flag_byte("bonus", comps.number(c_bonus, slot));
+                let detected = flag_byte("detection", comps.number(c_detected, slot));
+                let desc = completion_description(comps.number(c_desc_err, slot), comps.text(c_desc, slot));
                 let outcome = Cell::Text(format_outcome(desc, bonus, detected));
-                let op_id = completion.op_id;
+                let op_id = comps.number(c_id, slot).and_then(|v| u64::try_from(v).ok());
 
                 if let Some(op_id) = op_id
                     && let Some(mut ep) = self.open.remove(&op_id)
@@ -776,7 +697,6 @@ impl Stream for OperationsLog {
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
         self.open.settle();
         self.seen_completions.settle();
-        self.pending.settle();
         self.out.take(out)
     }
 
@@ -789,21 +709,19 @@ impl Stream for OperationsLog {
         self.out.export(handover::LOG, out)
             && self.open.export(OPEN, out, put_episode)
             && self.seen_completions.export(SEEN, out, put_unit)
-            && self.pending.export(PENDING, out, put_completion)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[SCALARS, handover::LOG, OPEN, SEEN, PENDING])?;
+        handover::claimed(records, &[SCALARS, handover::LOG, OPEN, SEEN])?;
         let mut scalars = handover::of(records, SCALARS);
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the operations log's loose fields are not one record".to_owned());
         };
-        self.next_id = handover::read("operations log's fields", bytes, |r| r.u64())?;
+        (self.next_id, self.comps_complete) = handover::read("operations log's fields", bytes, |r| Ok((r.u64()?, r.bool()?)))?;
         self.told.import();
         self.out.import(handover::LOG, records)?;
         self.open.import(OPEN, records, episode_of)?;
-        self.seen_completions.import(SEEN, records, unit_of)?;
-        self.pending.import(PENDING, records, completion_of)
+        self.seen_completions.import(SEEN, records, unit_of)
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
@@ -811,8 +729,7 @@ impl Stream for OperationsLog {
         let log = self.out.changed(handover::LOG, out);
         let open = self.open.changed(OPEN, out, put_episode);
         let seen = self.seen_completions.changed(SEEN, out, put_unit);
-        let pending = self.pending.changed(PENDING, out, put_completion);
-        scalars && log && open && seen && pending
+        scalars && log && open && seen
     }
 
     fn closed(&mut self, out: &mut dyn FnMut(i32, u64)) {
