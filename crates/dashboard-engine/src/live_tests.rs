@@ -76,7 +76,7 @@ fn a_live_table_read_equals_the_baked_read_at_every_hour() {
     }
     for hour in [1_500, 3, 800, 799, 1_599, 720, 0, 1_440, 30, 31, 1_000] {
         for (instance, baked) in instances.iter().zip(&baked) {
-            let alone = read(&Live::new(Arc::clone(live.recorded()), catalogue::dataset, catalogue::recorded_series), std::slice::from_ref(instance), hour).remove(0);
+            let alone = read(&Live::new(Arc::clone(live.recorded().expect("the old format's path")), catalogue::dataset, catalogue::recorded_series), std::slice::from_ref(instance), hour).remove(0);
             assert!(*alone == baked[&hour], "{instance} at hour {hour}: read alone after a far seek, live differs from the baked read");
         }
     }
