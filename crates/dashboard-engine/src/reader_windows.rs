@@ -110,7 +110,7 @@ impl Buckets for FromReader<'_> {
         let pieces = pieces_of(&standings, series.table);
         let mut asked: Vec<(i32, i32, bool)> = Vec::new();
         for bucket in buckets.clone() {
-            one(series, &pieces, start(bucket), start(bucket + 1) - 1, &mut |_, lo, hi, single| {
+            one(series, &pieces, start(bucket), start(bucket + 1) - 1, &mut |_: u32, lo: i32, hi: i32, single: bool| -> io::Result<Entries> {
                 asked.push((lo, hi, single));
                 Ok(Vec::new())
             })
@@ -140,7 +140,7 @@ impl Buckets for FromReader<'_> {
             if !going() {
                 return Ok(None);
             }
-            let mut next = |_: u32, _: i32, _: i32, _: bool| read.next().ok_or_else(|| io::Error::other("a part of the window was not read"));
+            let mut next = |_: u32, _: i32, _: i32, _: bool| -> io::Result<Entries> { read.next().ok_or_else(|| io::Error::other("a part of the window was not read")) };
             out.push(one(series, &pieces, start(bucket), start(bucket + 1) - 1, &mut next).map_err(|why| unreadable(why.to_string()))?);
         }
         Ok(Some(out))
