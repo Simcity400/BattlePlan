@@ -6,7 +6,7 @@ use dataset::level::{Held, Population};
 use dataset::stream::{Decoder, Kind};
 use dataset::{Facts, Instance, Registration, Seed, State};
 use recording::{AliveAt, Answers, At, Batch, Carried, CarriedAt, Cell, ColumnAt, ColumnId, Field, Keys, Reader, Refusal, RunId, Scalar, Slot, Standing, StringId, TableId};
-use recording_format::FormKind;
+use recording_format::{FormKind, Key};
 use recording_format::forms::{total_number, total_status};
 use replay_columnar::manifest::Status;
 use replay_columnar::state::Kind as Stored;
@@ -15,7 +15,7 @@ use replay_data::rows::{LOGS, TableId as RecordedTable};
 use widget_core::TextValue;
 use widget_core::model::{Cell as Shown, Column, RowKey, Table};
 
-use crate::chain::{ATTR_COLUMNS, ATTR_KEY, ATTR_MISSING, ATTR_POPULATION, ROW, column_of, row_of};
+use crate::chain::{ATTR_COLUMNS, ATTR_KEY, ATTR_MISSING, ATTR_POPULATION, NAME, ROW, column_id, column_of, row_of};
 use crate::decl::{Decl, decl_of, kept};
 use crate::drive::{Driver, Folding};
 use crate::{TABLE, cells, form_name, kind_of};
@@ -481,11 +481,13 @@ impl Formed {
         };
         let population = bytes_of(&attr_row[usize::from(ATTR_POPULATION)]).ok_or_else(|| damaged(name, "no population")).and_then(|bytes| cells::population_of(bytes).map_err(|why| damaged(name, format!("{why:?}"))))?;
         let at_column: HashMap<&str, usize> = columns.iter().enumerate().map(|(at, column)| (&*column.key, at)).collect();
-        let mut rows: BTreeMap<u32, (u64, Vec<Shown>)> = BTreeMap::new();
+        let by_id: HashMap<u32, usize> = columns.iter().enumerate().map(|(at, column)| (column_id(&column.key), at)).collect();
+        let mut rows: BTreeMap<Key, (u64, Option<RowKey>, Vec<Shown>)> = BTreeMap::new();
         for at in 0.. {
             let Some((key, held)) = cells.body.row(at) else { break };
-            let row = rows.entry(row_of(key)).or_insert_with(|| (0, vec![Shown::Empty; columns.len()]));
-            if column_of(key) == ROW {
+            let row = rows.entry(row_of(key)).or_insert_with(|| (0, None, vec![Shown::Empty; columns.len()]));
+            let column = column_of(key);
+            if column == ROW {
                 row.0 = if self.totals {
                     number_of(&held[usize::from(total_number(0))]).ok_or_else(|| damaged(name, "a rank with no number"))? as u64
                 } else {
@@ -494,16 +496,27 @@ impl Formed {
                 };
                 continue;
             }
-            let Some(column) = column_of(key).checked_sub(1).and_then(text).and_then(|key| at_column.get(key)) else { continue };
+            let target = match column {
+                NAME => None,
+                column => match by_id.get(&column) {
+                    Some(&at) => Some(at),
+                    None => continue,
+                },
+            };
             let cell = if self.totals {
                 let status = bytes_of(&held[usize::from(total_status(0))]).ok_or_else(|| damaged(name, "a total with no status"))?;
                 cells::joined(number_of(&held[usize::from(total_number(0))]), status)
             } else {
                 cells::cell(bytes_of(&held[0]).ok_or_else(|| damaged(name, "a cell with no bytes"))?)
             };
-            row.1[*column] = cell.map_err(|why| damaged(name, format!("{why:?}")))?;
+            let cell = cell.map_err(|why| damaged(name, format!("{why:?}")))?;
+            match (target, cell) {
+                (Some(at), cell) => row.2[at] = cell,
+                (None, Shown::Key(text)) => row.1 = Some(text),
+                (None, _) => return Err(damaged(name, "a row's name that is not its key")),
+            }
         }
-        let mut ordered: Vec<(u64, u32, Vec<Shown>)> = rows.into_iter().map(|(id, (rank, cells))| (rank, id, cells)).collect();
+        let mut ordered: Vec<(u64, Option<RowKey>, Vec<Shown>)> = rows.into_values().collect();
         ordered.sort_by_key(|(rank, ..)| *rank);
         let named: Vec<Option<usize>> = COUNTRY_CELLS.iter().map(|key| at_column.get(key).copied().filter(|_| needs_countries(self.decl, self.registration))).collect();
         let lookup = match (named.iter().any(Option::is_some), countries) {
@@ -512,16 +525,16 @@ impl Formed {
             (true, None) => return Err(refused(NAMES_UNRESOLVED, format!("{name}: who held each country at the hour was not read"))),
         };
         let mut table = Table::new(columns);
-        for (_, id, mut held) in ordered {
-            let key = RowKey::new(text(id).ok_or_else(|| damaged(name, "a row with no key text"))?);
+        for (_, key, mut held) in ordered {
+            let key = key.ok_or_else(|| damaged(name, "a row with no key"))?;
             if let Some(lookup) = &lookup {
                 lookup.into_row(&key, &named, &mut held);
             }
             table.push(key, held).map_err(|why| damaged(name, format!("{why:?}")))?;
         }
-        let standing = match cells.note.or(attrs.note) {
-            Some(note) => Standing::NotRecorded(note),
-            None => Standing::Complete,
+        let standing = match (cells.standing, cells.note.or(attrs.note)) {
+            (Standing::Complete, Some(note)) => Standing::NotRecorded(note),
+            (standing, _) => standing,
         };
         Ok((Arc::new(State { table, missing, population }), standing))
     }
