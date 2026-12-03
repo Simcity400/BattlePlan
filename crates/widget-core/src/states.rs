@@ -42,7 +42,10 @@ pub fn opacity(body: &Body, cx: &Ctx<'_>) -> f32 {
 }
 
 pub fn busy_dots(area: Rect, cx: &Ctx<'_>) -> Vec<Rect> {
-    let f = &cx.styles.frame;
+    busy_dots_of(area, &cx.styles.frame)
+}
+
+pub fn busy_dots_of(area: Rect, f: &scene_style::FrameStyle) -> Vec<Rect> {
     let n = f.busy_dot_count.max(1);
     let run = f.busy_dot_size * n as f32 + f.busy_dot_gap * (n - 1) as f32;
     let c = area.centre();

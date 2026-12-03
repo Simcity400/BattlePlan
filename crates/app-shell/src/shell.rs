@@ -1185,6 +1185,7 @@ impl Shell {
             app: &self.app,
             map: map.as_ref(),
             map_refused: self.map.refused.as_deref(),
+            map_loading: self.map.loading(),
             spots: &spots,
             tooltips: &tooltips,
             tooltip_art: &tooltip_art,
