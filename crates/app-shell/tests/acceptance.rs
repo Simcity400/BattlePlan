@@ -4486,13 +4486,15 @@ fn a_fork_s_chosen_history_is_the_one_the_map_and_the_dashboard_show_and_reopeni
     let hour_30 = vec![app(json!({ "Playback": { "Seek": 30 } })), frames(2), json!("settle"), frames(2)];
     let choose = vec![json!({ "press": title }), frames(2), json!({ "press": left_row }), frames(2), json!("settle"), frames(2)];
     let bakes = vec![json!("wait-bakes"), json!("settle"), frames(2), json!("wait-bakes"), json!("settle"), frames(2)];
-    let steps = script([opened(&recording), hour_30.clone(), bakes.clone(), vec![json!({ "snapshot": run.path("main.json") })], choose, hour_30, bakes.clone(), vec![json!({ "snapshot": run.path("chosen.json") }), app(json!({ "Leave": "Close" })), frames(2), json!("settle"), frames(2)]]);
+    let steps = script([opened(&recording), hour_30.clone(), bakes.clone(), vec![json!({ "snapshot": run.path("main.json") })], choose, hour_30, bakes.clone(), vec![json!({ "snapshot": run.path("chosen.json") }), app(json!({ "Go": "Map" })), frames(2), json!({ "snapshot": run.path("chosen-map.json") }), app(json!({ "Go": "Analytics" })), frames(2), app(json!({ "Leave": "Close" })), frames(2), json!("settle"), frames(2)]]);
     let extra: Vec<&str> = Vec::new();
     run.play(steps, &extra);
     let chosen = run.snapshot("chosen.json");
     assert_eq!(shown_branch(&chosen), Some(left_id), "the history chosen in the transport is shown: {:#}", chosen["app"]["shown"]);
     assert_eq!(chosen["app"]["playback"]["branch"].as_u64(), Some(left_id), "the one clock plays it");
-    let given = &chosen["map"]["given"];
+    assert!(chosen["map"]["given"].is_null(), "no map is made while none is on screen: {:#}", chosen["map"]);
+    let chosen_map = run.snapshot("chosen-map.json");
+    let given = &chosen_map["map"]["given"];
     assert_eq!(given["branch"].as_u64(), Some(left_id), "the map is given the same selection: {given:#}");
     assert_eq!(given["pieces"], json!([[1, 0, 47]]), "and the history it holds is the one left behind, hour 30 from the first play: {given:#}");
     {
@@ -4500,11 +4502,12 @@ fn a_fork_s_chosen_history_is_the_one_the_map_and_the_dashboard_show_and_reopeni
         assert_eq!(military_at(&chosen, "Zedland", 30), Some(6), "the dashboard reads the value unique to the left-behind history at hour 30: {:#}", chosen["dashboard"]["widgets"]);
     }
 
-    let again = run.play(script([vec![frames(2), json!("settle"), frames(2), json!("settle"), frames(2)], bakes]), &extra);
+    let again_map = run.play(script([vec![frames(2), json!("settle"), frames(2), json!("settle"), frames(2)], bakes, vec![json!({ "snapshot": run.path("again.json") }), app(json!({ "Go": "Map" })), frames(2)]]), &extra);
+    let again = run.snapshot("again.json");
     assert_eq!(shown_branch(&again), Some(left_id), "reopening the app resumes the history chosen: {:#}", again["app"]["shown"]);
     assert_eq!(again["app"]["playback"]["hour"].as_i64(), Some(30), "at the hour it was left at");
     assert_eq!(again["app"]["playback"]["playing"], false, "paused");
-    assert_eq!(again["map"]["given"]["pieces"], json!([[1, 0, 47]]), "and the map holds that history again");
+    assert_eq!(again_map["map"]["given"]["pieces"], json!([[1, 0, 47]]), "and the map holds that history again");
     {
         assert_eq!(military_at(&again, "Zedland", 30), Some(6), "and the dashboard reads it again");
     }

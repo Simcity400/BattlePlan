@@ -374,55 +374,74 @@ fn a_map_surface_belongs_to_the_shown_recording_and_is_made_again_through_the_ma
 fn the_map_holds_the_cursor_only_while_its_page_shows_a_ready_map_and_the_window_is_up() {
     use crate::input::InputEffect;
     use crate::map::{MapEffect, MapEvent, MapSurface};
+    let made = |effects: &[AppEffect]| effects.iter().find_map(|e| match e { AppEffect::Map(MapSurface::Page, MapEffect::Create { token, .. }) => Some(*token), _ => None });
     let mut app = start();
     let (role, token) = opening(&app.step(AppEvent::Load(path(0))).effects());
     let opened = app.step(AppEvent::Campaign(role, CampaignEvent::Opened { token, recording: recording(&path(0), 2) })).effects();
-    let Some(made) = opened.iter().find_map(|e| match e { AppEffect::Map(MapSurface::Page, MapEffect::Create { token, .. }) => Some(*token), _ => None }) else { panic!("{opened:?}") };
+    let Some(mut map) = made(&opened) else { panic!("{opened:?}") };
     let grab = |app: &mut App| app.step(AppEvent::Input(InputEvent::Grab { surface: Surface::Map(0), on: true }));
     let released = |effects: Vec<AppEffect>| effects.iter().any(|e| matches!(e, AppEffect::Input(InputEffect::Grab(false))));
     app.step(AppEvent::Input(InputEvent::Focus(Surface::Map(0))));
     assert_eq!(grab(&mut app), Outcome::Ignored(Ignored::NotNow), "a map still being made doesn't take the cursor");
-    app.step(AppEvent::Map(MapSurface::Page, MapEvent::Created { token: made }));
-    let leaving = [AppEvent::Go(Location::Analytics), AppEvent::Map(MapSurface::Page, MapEvent::Stopped { token: made, why: "Lost.".into() }), AppEvent::Visible(false)];
-    for (at, event) in leaving.into_iter().enumerate() {
+    app.step(AppEvent::Map(MapSurface::Page, MapEvent::Created { token: map }));
+    for at in 0..3 {
         if at == 1 {
-            app.step(AppEvent::Go(Location::Map));
+            let back = app.step(AppEvent::Go(Location::Map)).effects();
+            map = made(&back).unwrap_or_else(|| panic!("{back:?}"));
+            assert_eq!(grab(&mut app), Outcome::Ignored(Ignored::NotNow), "the map made again on return doesn't take the cursor before it is ready");
+            app.step(AppEvent::Map(MapSurface::Page, MapEvent::Created { token: map }));
         }
+        let event = [AppEvent::Go(Location::Analytics), AppEvent::Map(MapSurface::Page, MapEvent::Stopped { token: map, why: "Lost.".into() }), AppEvent::Visible(false)][at].clone();
         assert_eq!(grab(&mut app).effects(), [AppEffect::Input(InputEffect::Grab(true))]);
         assert_eq!(app.input().grab(), Some(Surface::Map(0)));
         assert!(released(app.step(event.clone()).effects()), "{event:?} releases the cursor");
         assert!(app.input().grab().is_none());
         if at == 1 {
             let retried = app.step(AppEvent::Map(MapSurface::Page, MapEvent::Retry)).effects();
-            let Some(again) = retried.iter().find_map(|e| match e { AppEffect::Map(_, MapEffect::Create { token, .. }) => Some(*token), _ => None }) else { panic!("{retried:?}") };
-            app.step(AppEvent::Map(MapSurface::Page, MapEvent::Created { token: again }));
+            map = made(&retried).unwrap_or_else(|| panic!("{retried:?}"));
+            app.step(AppEvent::Map(MapSurface::Page, MapEvent::Created { token: map }));
         }
     }
 }
+
 #[test]
-fn map_surfaces_follow_what_is_shown_and_one_that_fails_leaves_the_rest_running() {
+fn the_page_map_exists_only_while_a_map_is_on_screen_and_a_map_widget_gets_its_own() {
     use crate::map::{MapEffect, MapEvent, MapSurface};
     let mut app = start();
-    let role = open(&mut app, 0);
-    assert!(matches!(app.map(MapSurface::Page).map(Machine::kind), Some("creating")));
     let created = |effects: &[AppEffect], want: MapSurface| effects.iter().find_map(|e| match e {
         AppEffect::Map(surface, MapEffect::Create { token, .. }) if *surface == want => Some(*token),
         _ => None,
     });
+    let destroyed = |effects: &[AppEffect], want: MapSurface| effects.iter().any(|e| matches!(e, AppEffect::Map(surface, MapEffect::Destroy { .. }) if *surface == want));
+    app.step(AppEvent::Go(Location::Analytics));
+    let role = open(&mut app, 0);
+    assert_eq!(app.map(MapSurface::Page).map(Machine::kind), None, "a campaign shown on an analytics page makes no page map");
+    let to_map = app.step(AppEvent::Go(Location::Map)).effects();
+    let page = created(&to_map, MapSurface::Page).unwrap_or_else(|| panic!("going to the Map page makes its map: {to_map:?}"));
+    app.step(AppEvent::Map(MapSurface::Page, MapEvent::Created { token: page }));
     app.step(AppEvent::Pages(PagesEvent::Edit));
     app.step(AppEvent::Pages(PagesEvent::Picker));
     app.step(AppEvent::Pages(PagesEvent::Add(view("map"))));
     let widget = MapSurface::Widget(app.pages().placements().last().unwrap().id);
     let shown = app.step(AppEvent::Go(Location::Analytics)).effects();
+    assert!(destroyed(&shown, MapSurface::Page), "leaving the Map page releases its map: {shown:?}");
+    assert_eq!(app.map(MapSurface::Page).map(Machine::kind), Some("closed"));
     let token = created(&shown, widget).expect("the map widget asks for its view on the analytics page");
     app.step(AppEvent::Map(widget, MapEvent::NotCreated { token, why: "No adapter.".into() }));
     assert_eq!(app.map(widget).map(Machine::kind), Some("failed"));
-    assert_eq!(app.map(MapSurface::Page).map(Machine::kind), Some("creating"), "the page's own map is untouched");
+    let lent = app.step(AppEvent::MapBorrowed(true)).effects();
+    assert!(created(&lent, MapSurface::Page).is_some(), "a battle window on an analytics page borrows the page map: {lent:?}");
+    assert_eq!(app.map(widget).map(Machine::kind), Some("failed"), "the widget's view is untouched");
+    assert_eq!(app.step(AppEvent::MapBorrowed(true)), Outcome::Ignored(Ignored::Unchanged));
+    assert!(destroyed(&app.step(AppEvent::Go(Location::Settings(crate::app::Section::Diagnostics))).effects(), MapSurface::Page), "a borrow holds the map only while its window is on screen");
+    assert!(created(&app.step(AppEvent::Go(Location::Analytics)).effects(), MapSurface::Page).is_some());
+    assert!(destroyed(&app.step(AppEvent::MapBorrowed(false)).effects(), MapSurface::Page), "the map is released when no window draws from it");
     let popped = app.step(AppEvent::Map(MapSurface::PopOut, MapEvent::Open)).effects();
     assert!(created(&popped, MapSurface::PopOut).is_some());
     assert_eq!(app.step(AppEvent::Map(MapSurface::Page, MapEvent::Close)), Outcome::Ignored(Ignored::NotNow), "the page and widget views follow what is shown");
+    app.step(AppEvent::Go(Location::Map));
     let closed = app.step(AppEvent::Campaign(role, CampaignEvent::Close)).effects();
-    assert!(closed.iter().any(|e| matches!(e, AppEffect::Map(MapSurface::Page, MapEffect::Destroy { .. }))), "{closed:?}");
+    assert!(destroyed(&closed, MapSurface::Page), "{closed:?}");
     assert_eq!(app.map(MapSurface::PopOut).map(Machine::kind), Some("creating"), "a popped-out map stays until the user closes it");
 }
 
@@ -558,7 +577,11 @@ pub fn event(app: &App, choice: u8, pick: u32) -> AppEvent {
     let placement = app.pages().placements().get(pick as usize % 3).map_or(crate::layout::PlacementId(9), |p| p.id);
     match choice % 20 {
         0 | 1 => AppEvent::Load(path(pick % 3)),
-        2 => if pick % 2 == 0 { AppEvent::Show(role) } else { AppEvent::Go([Location::Map, Location::Analytics][pick as usize / 2 % 2]) },
+        2 => match pick % 3 {
+            0 => AppEvent::Show(role),
+            1 => AppEvent::Go([Location::Map, Location::Analytics][pick as usize / 3 % 2]),
+            _ => AppEvent::MapBorrowed(pick / 3 % 2 == 0),
+        },
         3 => AppEvent::Campaign(role, CampaignEvent::Opened { token: awaited(slot_token), recording: recording(&path(pick % 3), pick % 3) }),
         4 => AppEvent::Campaign(role, [CampaignEvent::Close, CampaignEvent::Retry, CampaignEvent::ChooseBranch(u64::from(pick % 2))][pick as usize / 3 % 3].clone()),
         5 => AppEvent::Playback([PlaybackEvent::Play, PlaybackEvent::Seek((pick % 200) as i32), PlaybackEvent::ScrubBegin(40.0)][pick as usize % 3]),
@@ -606,7 +629,8 @@ fn the_app_keeps_playback_on_the_shown_branch_and_its_machines_apart_over_any_se
                     let open = app.map(crate::map::MapSurface::Widget(id)).is_some_and(|map| !map.closed());
                     assert!(!open || (app.location() == Location::Analytics && app.pages().placement(id).is_some()), "a map widget view outlived its widget after {next:?}");
                 }
-                assert_eq!(app.map(crate::map::MapSurface::Page).is_some_and(|map| !map.closed()), app.campaigns().shown().is_some(), "after {next:?}");
+                let on_screen = app.location() == Location::Map || (app.location() == Location::Analytics && app.map_borrowed());
+                assert_eq!(app.map(crate::map::MapSurface::Page).is_some_and(|map| !map.closed()), app.campaigns().shown().is_some() && on_screen, "the page map exists only while it is on screen, after {next:?}");
                 if let Some((recording, branch)) = app.campaigns().shown() {
                     for id in app.pages().placements().iter().map(|p| crate::map::MapSurface::Widget(p.id)).chain([crate::map::MapSurface::Page, crate::map::MapSurface::PopOut]) {
                         let shows = app.map(id).filter(|map| !map.closed()).and_then(|map| map.showing()).map(|showing| (&showing.recording, showing.branch));

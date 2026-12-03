@@ -1020,6 +1020,10 @@ impl Shell {
         let sample = self.app.sample();
         let location = self.app.location();
         self.battles_pass(dt);
+        let borrow = self.battles.borrow_map();
+        if borrow != self.app.map_borrowed() {
+            self.drain([AppEvent::MapBorrowed(borrow)].into());
+        }
         self.hover_reads_pass();
         let lend = if self.details_shown() { self.battles.lend(self.app.details()) } else { None };
         if location == Location::Map || lend.is_some() {
