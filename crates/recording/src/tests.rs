@@ -491,7 +491,9 @@ fn the_cache_stays_under_its_cap() {
         let memory = reader.memory();
         assert!(memory.cache + memory.directory <= memory.cache_cap, "cache {} + directory {} over the cap {}", memory.cache, memory.directory, memory.cache_cap);
         largest_lane = largest_lane.max(memory.materialised);
-        assert!(memory.materialised <= (KEYS as u64) * 64 + 4_096, "only the lane of the last batch is kept at a cap of 0: {}", memory.materialised);
+        let kept = reader.inner.lanes().columns();
+        let support = |held: &ColumnId| held.table == picked.table && (held.field == picked.field || matches!(held.field, Field::Alive | Field::Read));
+        assert!(kept.iter().all(support), "only the lanes of the last batch are kept at a cap of 0, the column asked and its table's alive and read lanes: {kept:?}, asked {picked:?}");
     }
     assert!(largest_lane > 0);
 }
@@ -763,22 +765,17 @@ fn a_file_the_format_wrote_reads_back_through_the_reader_as_written() {
         for ordinal in 0..truth.keys.len() {
             let key = truth.keys[ordinal];
             let at = |field: Field| truth.points[&field][ordinal].iter().find(|(when, _)| *when == hour).map(|(_, cell)| cell.clone());
-            match at(Field::Alive) {
+            let born = match at(Field::Alive) {
                 Some(Cell::Absent) => {
                     if let Some(held) = state.ordinal(key) {
                         state.died(held);
                     }
                     continue;
                 }
-                Some(_) => {
-                    state.born(key);
-                }
-                None => {}
-            }
-            let Some(held) = state.ordinal(key) else { continue };
-            if !state.is_alive(held) {
-                continue;
-            }
+                Some(_) => Some(state.born(key)),
+                None => None,
+            };
+            let Some(held) = born.or_else(|| state.ordinal(key).filter(|&held| state.is_alive(held))) else { continue };
             for field in 0..kinds.len() as u16 {
                 if let Some(cell) = at(Field::Value(field))
                     && let Some(cell) = written(&cell)
