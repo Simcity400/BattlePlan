@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use dataset::definitions::Definitions;
 use dataset::testing::{Campaign, holder, recording, snapshot};
+use replay_journal::synthetic::{Input, Sample};
 use dataset::{Facts, Identities, Identity, Names, Registration, State};
 use game_model::production_detail::{
     FACTORS, PURPOSE_NEW, PURPOSE_REFIT, ProducedMeasure, ProducedUnknown, evaluate_line_breakdown, evaluate_produced, modifier_keys, window_back,
@@ -75,7 +76,7 @@ fn variant(id: u64, display_name: &str, archetype_token: u32) -> VariantDefiniti
 
 fn produced_campaign() -> Campaign {
     let tag_names = vec![TagNameRow { number: 0, tag: b"KQA".to_vec() }, TagNameRow { number: 1, tag: b"KQB".to_vec() }];
-    let links = vec![CountryLinkRow { country: KQA, canonical_slot: 0, ..CountryLinkRow::default() }, CountryLinkRow { country: KQB, canonical_slot: 1, ..CountryLinkRow::default() }];
+    let links = vec![CountryLinkRow { id: KQA, canonical_slot: 0 }, CountryLinkRow { id: KQB, canonical_slot: 1 }];
     let lexical = vec![
         LexicalTokenRow { token: 11, literal: b"zq_carbine_arch".to_vec() },
         LexicalTokenRow { token: 12, literal: b"zq_tank_arch".to_vec() },
@@ -88,8 +89,8 @@ fn produced_campaign() -> Campaign {
         variant(NO_TYPE_VAR, "Keqqa Prototype", 0),
     ];
 
-    let holders_normal = vec![holder(0, 0, KQA, "KQA"), holder(1, 1, KQB, "KQB")];
-    let holders_swapped = vec![holder(0, 1, KQA, "KQA"), holder(1, 0, KQB, "KQB")];
+    let holders_normal = vec![holder("KQA", 0, 0, KQA), holder("KQB", 1, 1, KQB)];
+    let holders_swapped = vec![holder("KQA", 0, 1, KQA), holder("KQB", 1, 0, KQB)];
 
     let base_coverage = vec![
         ProductionCoverageRow { country: ProductionCoverageRow::RUN, source: ProductionCoverageRow::LINES, observation_since: Some(BASE_HOUR), units_unknown_from: None, spending_unknown_from: None, spending_reason: 0 },
@@ -120,30 +121,27 @@ fn produced_campaign() -> Campaign {
         RocketProductionOutputRow { country: KQA, variant: ROCKET, spent_raw: 15_000_000, since_hour: BASE_HOUR, exact: true, ticks: 3, units: 6, units_exact: true, deliveries: 3, ..RocketProductionOutputRow::default() },
     ];
 
-    let mut snaps = Vec::new();
-    for h in BASE_HOUR..=BASE_HOUR + 26 {
+    let recording = recording(1, |synthetic, ordinal| {
+        let h = BASE_HOUR + ordinal as i32;
         let holders = if h >= BASE_HOUR + 25 { &holders_swapped } else { &holders_normal };
         let totals = if h >= BASE_HOUR + 24 { &totals_h24 } else { &totals_h0 };
-        let mut s = snapshot(h)
-            .with(TableId::TagHolders, holders.clone())
-            .with(TableId::TagNames, tag_names.clone())
-            .with(TableId::CountryLinks, links.clone())
-            .with(TableId::LexicalTokens, lexical.clone())
-            .with(TableId::VariantDefinitions, defs.clone())
-            .with(TableId::ProductionCountryTotals, country_totals.clone())
-            .with(TableId::ProductionTotals, totals.clone())
-            .with(TableId::ProductionCoverage, base_coverage.clone());
+        snapshot(synthetic, TableId::TagHolders, holders);
+        snapshot(synthetic, TableId::TagNames, &tag_names);
+        snapshot(synthetic, TableId::CountryLinks, &links);
+        snapshot(synthetic, TableId::LexicalTokens, &lexical);
+        snapshot(synthetic, TableId::VariantDefinitions, &defs);
+        snapshot(synthetic, TableId::ProductionCountryTotals, &country_totals);
+        snapshot(synthetic, TableId::ProductionTotals, totals);
+        snapshot(synthetic, TableId::ProductionCoverage, &base_coverage);
         if h == BASE_HOUR + 26 {
-            s = s.unavailable(TableId::RocketProductionOutput, "rocket output unavailable in test");
+            synthetic.table::<RocketProductionOutputRow>(TableId::RocketProductionOutput, Input::Unavailable { reason: "rocket output unavailable in test", read: false, sample: Sample::FromReadBit }).unwrap();
         } else if h >= BASE_HOUR + 24 {
-            s = s.with(TableId::RocketProductionOutput, rockets_h24.clone());
+            snapshot(synthetic, TableId::RocketProductionOutput, &rockets_h24);
         } else {
-            s = s.with(TableId::RocketProductionOutput, rockets_h0.clone());
+            snapshot(synthetic, TableId::RocketProductionOutput, &rockets_h0);
         }
-        snaps.push(s);
-    }
-
-    Campaign { recording: recording(snaps), spans: vec![Span { run: 0, first: BASE_HOUR, last: BASE_HOUR + 26 }], facts: facts() }
+    });
+    Campaign { recording, stretches: vec![(0, BASE_HOUR, BASE_HOUR + 26)], span: Span::new(BASE_HOUR, BASE_HOUR + 26).unwrap(), facts: facts(), witnessed: BTreeMap::new() }
 }
 
 fn tree(key: u32, children: &[(&str, i64)]) -> ProductionModifierTree {
@@ -188,8 +186,8 @@ fn country_modifiers() -> CountryProductionModifiersRow {
 
 fn breakdown_campaign() -> Campaign {
     let tag_names = vec![TagNameRow { number: 0, tag: b"KQA".to_vec() }, TagNameRow { number: 1, tag: b"KQB".to_vec() }];
-    let holders = vec![holder(0, 0, KQA, "KQA"), holder(1, 1, KQB, "KQB")];
-    let links = vec![CountryLinkRow { country: KQA, canonical_slot: 0, ..CountryLinkRow::default() }, CountryLinkRow { country: KQB, canonical_slot: 1, ..CountryLinkRow::default() }];
+    let holders = vec![holder("KQA", 0, 0, KQA), holder("KQB", 1, 1, KQB)];
+    let links = vec![CountryLinkRow { id: KQA, canonical_slot: 0 }, CountryLinkRow { id: KQB, canonical_slot: 1 }];
     let lexical = vec![LexicalTokenRow { token: 11, literal: b"zq_carbine_arch".to_vec() }, LexicalTokenRow { token: 21, literal: b"zq_foundry_token".to_vec() }];
     let defs = vec![variant(CARBINE, "Keqqa Carbine Mk 1", 11), variant(REFIT_TANK, "Keqqa Cruiser Mk 1", 11)];
     let orgs = vec![IndustrialOrganisationRow { organisation: FOUNDRY, country: KQA, owner: KQA, token: 21, ..IndustrialOrganisationRow::default() }];
@@ -249,40 +247,27 @@ fn breakdown_campaign() -> Campaign {
     ];
     let cmods = vec![country_modifiers()];
 
-    let s0 = snapshot(BASE_HOUR)
-        .with(TableId::TagHolders, holders.clone())
-        .with(TableId::TagNames, tag_names.clone())
-        .with(TableId::CountryLinks, links.clone())
-        .with(TableId::LexicalTokens, lexical.clone())
-        .with(TableId::VariantDefinitions, defs.clone())
-        .with(TableId::IndustrialOrganisations, orgs.clone())
-        .with(TableId::ProductionLines, lines.clone())
-        .with(TableId::ProductionLineModifiers, line_mods.clone())
-        .with(TableId::CountryProductionModifiers, cmods.clone());
-
-    let s1 = snapshot(BASE_HOUR + 1)
-        .with(TableId::TagHolders, holders.clone())
-        .with(TableId::TagNames, tag_names.clone())
-        .with(TableId::CountryLinks, links.clone())
-        .with(TableId::LexicalTokens, lexical.clone())
-        .with(TableId::VariantDefinitions, defs.clone())
-        .with(TableId::IndustrialOrganisations, orgs.clone())
-        .with(TableId::ProductionLines, lines.clone())
-        .unavailable(TableId::ProductionLineModifiers, "line modifiers withheld at h1")
-        .with(TableId::CountryProductionModifiers, cmods);
-
-    let s2 = snapshot(BASE_HOUR + 2)
-        .with(TableId::TagHolders, holders)
-        .with(TableId::TagNames, tag_names)
-        .with(TableId::CountryLinks, links)
-        .with(TableId::LexicalTokens, lexical)
-        .with(TableId::VariantDefinitions, defs)
-        .with(TableId::IndustrialOrganisations, orgs)
-        .with(TableId::ProductionLines, lines)
-        .with(TableId::ProductionLineModifiers, line_mods)
-        .unavailable(TableId::CountryProductionModifiers, "country modifiers withheld at h2");
-
-    Campaign { recording: recording(vec![s0, s1, s2]), spans: vec![Span { run: 0, first: BASE_HOUR, last: BASE_HOUR + 2 }], facts: facts() }
+    let recording = recording(1, |synthetic, ordinal| {
+        let h = BASE_HOUR + ordinal as i32;
+        snapshot(synthetic, TableId::TagHolders, &holders);
+        snapshot(synthetic, TableId::TagNames, &tag_names);
+        snapshot(synthetic, TableId::CountryLinks, &links);
+        snapshot(synthetic, TableId::LexicalTokens, &lexical);
+        snapshot(synthetic, TableId::VariantDefinitions, &defs);
+        snapshot(synthetic, TableId::IndustrialOrganisations, &orgs);
+        snapshot(synthetic, TableId::ProductionLines, &lines);
+        if h == BASE_HOUR + 1 {
+            synthetic.table::<ProductionLineModifiersRow>(TableId::ProductionLineModifiers, Input::Unavailable { reason: "line modifiers withheld at h1", read: false, sample: Sample::FromReadBit }).unwrap();
+        } else {
+            snapshot(synthetic, TableId::ProductionLineModifiers, &line_mods);
+        }
+        if h == BASE_HOUR + 2 {
+            synthetic.table::<CountryProductionModifiersRow>(TableId::CountryProductionModifiers, Input::Unavailable { reason: "country modifiers withheld at h2", read: false, sample: Sample::FromReadBit }).unwrap();
+        } else {
+            snapshot(synthetic, TableId::CountryProductionModifiers, &cmods);
+        }
+    });
+    Campaign { recording, stretches: vec![(0, BASE_HOUR, BASE_HOUR + 2)], span: Span::new(BASE_HOUR, BASE_HOUR + 2).unwrap(), facts: facts(), witnessed: BTreeMap::new() }
 }
 
 fn states(campaign: &Campaign, dataset: &'static dataset::fold::Dataset) -> BTreeMap<i32, State> {

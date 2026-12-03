@@ -48,13 +48,21 @@ const COUNTRY_FIELDS: [&str; 1] = ["units"];
 const COVERAGE_FIELDS: [&str; 4] = ["observation_since", "units_unknown_from", "spending_unknown_from", "spending_reason"];
 const ROCKET_FIELDS: [&str; 3] = ["units", "units_exact", "spent_raw"];
 
-const INPUTS: [Input; 11] = [
+const INPUTS: [Input; 19] = [
     HOLDER_TABLES[0],
     HOLDER_TABLES[1],
     designs::INPUTS[0],
     designs::INPUTS[1],
     designs::INPUTS[2],
     designs::INPUTS[3],
+    designs::INPUTS[4],
+    designs::INPUTS[5],
+    designs::INPUTS[6],
+    designs::INPUTS[7],
+    designs::INPUTS[8],
+    designs::INPUTS[9],
+    designs::INPUTS[10],
+    designs::INPUTS[11],
     DEFINITIONS_INPUT,
     Input { table: TableId::ProductionTotals, columns: &TOTAL_FIELDS, keyed: false },
     Input { table: TableId::ProductionCountryTotals, columns: &COUNTRY_FIELDS, keyed: true },

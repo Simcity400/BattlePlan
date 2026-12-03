@@ -58,13 +58,21 @@ const LINE_MOD_FIELDS: [&str; 10] = [
 const COUNTRY_MOD_FIELDS: [&str; 9] = ["power_raw", "base_start", "base_cap", "gain_raw", "balance_raw", "factory_speed", "trees", "retention", "conversion_raw"];
 const ORG_FIELDS: [&str; 4] = ["owner", "token", "name", "icon"];
 
-const INPUTS: [Input; 10] = [
+const INPUTS: [Input; 18] = [
     HOLDER_TABLES[0],
     HOLDER_TABLES[1],
     designs::INPUTS[0],
     designs::INPUTS[1],
     designs::INPUTS[2],
     designs::INPUTS[3],
+    designs::INPUTS[4],
+    designs::INPUTS[5],
+    designs::INPUTS[6],
+    designs::INPUTS[7],
+    designs::INPUTS[8],
+    designs::INPUTS[9],
+    designs::INPUTS[10],
+    designs::INPUTS[11],
     Input { table: TableId::ProductionLines, columns: &LINE_FIELDS, keyed: false },
     Input { table: TableId::ProductionLineModifiers, columns: &LINE_MOD_FIELDS, keyed: true },
     Input { table: TableId::CountryProductionModifiers, columns: &COUNTRY_MOD_FIELDS, keyed: true },
