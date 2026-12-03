@@ -92,11 +92,7 @@ pub fn sinkings_table(_options: &Options, page: &Page, beside: &Beside<'_>, hour
             .detail(DETAIL, &subject);
     }
 
-    let note = if page.bounded {
-        format!("At least {} sunk: some hours' ship sinkings were not recorded", page.total)
-    } else {
-        format!("{} sunk", page.total)
-    };
+    let note = format!("{} sunk", page.total);
     t.end_note(&note);
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
@@ -194,7 +190,7 @@ mod tests {
         let model = sinkings_table(&options, &page, &beside, 10).unwrap();
         assert_eq!(model.rows().len(), 1);
         assert_eq!(model.spec().gaps.len(), 1);
-        assert!(model.spec().end_note.as_deref().is_some_and(|n| n.starts_with("At least 1 sunk")));
+        assert!(model.spec().end_note.as_deref().is_some_and(|n| n == "1 sunk"));
         let countries_col = model.column("countries").unwrap();
         let flags_text = widget_table::exact_text(&model, 0, countries_col);
         assert!(flags_text.contains("Bexholm") && flags_text.contains("Aldenmark"), "{flags_text}");

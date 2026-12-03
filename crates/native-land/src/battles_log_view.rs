@@ -112,11 +112,7 @@ pub fn battles_log_table(_options: &Options, page: &Page, beside: &Beside<'_>, h
             r.live();
         }
     }
-    let shown = if page.bounded {
-        format!("At least {} land battles: some hours were not recorded", page.total)
-    } else {
-        format!("{} land battles", page.total)
-    };
+    let shown = format!("{} land battles", page.total);
     t.end_note(&shown);
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {

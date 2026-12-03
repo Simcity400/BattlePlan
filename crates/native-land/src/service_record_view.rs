@@ -259,8 +259,6 @@ pub fn service_record_table(options: &Options, page: &Page, beside: &Beside<'_>,
     }
     let shown = if page.total == 0 {
         EMPTY.to_owned()
-    } else if page.bounded {
-        format!("At least {} service record entries: some hours were not recorded", page.total)
     } else {
         format!("{} service record entries", page.total)
     };
