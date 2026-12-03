@@ -3,6 +3,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use recording_format::writer::compact::{self as layout, Compaction, NamedCopy, STOPPED};
 use recording_format::{CloseRules, Codec, Extent, FileSink, FileWriter, ReadAt, RecordingFile, Refused, Revision, Root, Sink};
@@ -168,6 +169,43 @@ fn verify(temporary: &Path, revision: Revision, input: &RecordingFile) -> io::Re
         return Err(differs("its facts, named sections or forms"));
     }
     Ok(())
+}
+
+pub struct Running;
+
+impl Running {
+    pub fn finished(outcome: Outcome) -> Running {
+        let _ = outcome;
+        unimplemented!("a compaction off the recorder's loop")
+    }
+
+    pub fn poll(&mut self) -> Option<&Outcome> {
+        unimplemented!("a compaction off the recorder's loop")
+    }
+
+    pub fn wait(self) -> Outcome {
+        unimplemented!("a compaction off the recorder's loop")
+    }
+
+    pub fn stop(&self) {
+        unimplemented!("a compaction off the recorder's loop")
+    }
+}
+
+pub fn spawn(path: &Path, start: Start, how: &Compacting) -> Running {
+    spawn_with(path, start, how, Arc::default(), copy_file, synced)
+}
+
+pub fn spawn_with<S: Sink + 'static>(
+    path: &Path,
+    start: Start,
+    how: &Compacting,
+    stop: Arc<AtomicBool>,
+    create: impl FnOnce(&Path) -> io::Result<S> + Send + 'static,
+    finish: impl FnOnce(S) -> io::Result<()> + Send + 'static,
+) -> Running {
+    let _ = (path, start, how, stop, create, finish);
+    unimplemented!("a compaction off the recorder's loop")
 }
 
 pub fn copy_file(temporary: &Path) -> io::Result<FileSink> {

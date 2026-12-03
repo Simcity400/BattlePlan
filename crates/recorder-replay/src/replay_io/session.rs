@@ -434,6 +434,7 @@ struct Campaign {
     saving: bool,
     base: Option<Option<Contents>>,
     capture_mode: Option<CaptureMode>,
+    compacting: Option<live::Running>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -638,6 +639,7 @@ pub struct Live {
     campaigns: BTreeMap<String, Box<Campaign>>,
     loads: Vec<Load>,
     facts_packing: Option<Arc<AtomicBool>>,
+    compactor: Option<live::Compactor>,
 }
 
 impl Live {
@@ -745,6 +747,10 @@ impl Live {
             .filter(|campaign| self.unsaved(campaign).is_some())
             .cloned()
             .collect()
+    }
+
+    pub fn wait_compactions(&mut self) -> Vec<(String, Compaction)> {
+        unimplemented!("a compaction off the recorder's loop")
     }
 
     pub fn retry(&mut self) {
