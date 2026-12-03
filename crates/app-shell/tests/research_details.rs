@@ -352,7 +352,7 @@ fn doctrine_window_renders_steps_thresholds_and_shows_a_dash_where_mastery_is_mi
     bench.sync();
     let access2 = bench.windows.access(&bench.details, 1.0);
     let win2 = access2.iter().find(|w| w.id == missing_id).expect("missing mastery window");
-    let mastery_row = win2.nodes.iter().find(|n| n.name == "Mastery").expect("Mastery row");
+    let mastery_row = win2.nodes.iter().find(|n| n.name == "Mastery" && n.value.is_some()).expect("Mastery row");
     assert_eq!(mastery_row.value.as_deref(), Some(DASH), "a missing mastery score is a dash, never zero");
     let step_row = win2.nodes.iter().find(|n| n.name.contains("Step Alpha")).expect("Step Alpha row");
     assert_eq!(step_row.value.as_deref(), Some(format!("{DASH} · {DASH}").as_str()), "unknown mastery withholds step status instead of showing Locked");

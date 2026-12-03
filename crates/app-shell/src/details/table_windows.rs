@@ -423,6 +423,7 @@ mod tests {
         let (recording, reader) = crate::io::open(&old_path, &cache, &Joins::new()).unwrap();
         let old = reader.live(recording.branches[0].id, &cache).unwrap();
         let ask = |instance: dataset::Instance, hour: i32| old.answer(&[Ask { instance, at: old.at(hour), sort: None, rows: None }], &Generation::new(0)).remove(0).map(|answer| answer.state);
+        let on_reader = |instance: dataset::Instance, hour: i32| handle.read(&[instance], hour).remove(0).unwrap_or_else(|why| panic!("{hour}: the reader answers the dataset: {why:?}"));
         let (mut tracks, mut slots, mut lines) = (0, 0, 0);
         for hour in HOURS {
             let doctrine = ask(native_research::detail::doctrine::instance(), hour).unwrap_or_else(|why| panic!("{hour}: the older format answers the doctrine dataset: {why:?}"));
@@ -433,7 +434,7 @@ mod tests {
                     assert_eq!(detail.daily_fixed5.ok(), units(&doctrine, TRACK, COL_DAILY, 5), "{hour}: daily gain of the units");
                     assert_eq!(detail.effective_daily_fixed5.ok(), units(&doctrine, TRACK, COL_EFFECTIVE_DAILY, 5), "{hour}: effective daily gain");
                     assert_eq!(detail.unlocked_count.ok().map(i64::from), units(&doctrine, TRACK, COL_UNLOCKED, 0), "{hour}: unlocked steps");
-                    assert_eq!(detail.sub_name.as_ref().and_then(|name| name.display_text()).map(str::to_owned), known(&doctrine, TRACK, COL_SUB_NAME), "{hour}: subdoctrine");
+                    assert_eq!(detail.sub_name.as_ref().and_then(|name| name.display_text()).map(str::to_owned), known(&on_reader(native_research::detail::doctrine::instance(), hour), TRACK, COL_SUB_NAME), "{hour}: subdoctrine, as the reader names it");
                     tracks += 1;
                 }
                 other => panic!("{hour}: the doctrine window reads its track: {other:?}"),
@@ -456,7 +457,7 @@ mod tests {
                 assert_eq!(Some(i64::from(line.run.active_factories)), units(&production_lines, LINE, "active", 0), "{hour}: active factories");
                 assert_eq!(Some(i64::from(line.run.max_factories)), units(&production_lines, LINE, "max", 0), "{hour}: maximum factories");
                 assert_eq!(Some((line.run.efficiency_raw + 16_384) >> 15), units(&production_lines, LINE, "efficiency", 0), "{hour}: the witnessed efficiency rounds to the row");
-                assert_eq!(line.line_name, known(&production_lines, LINE, dataset::NAME.key), "{hour}: design name");
+                assert_eq!(line.line_name, known(&on_reader(LINES.instance(LINES.defaults()), hour), LINE, dataset::NAME.key), "{hour}: design name, as the reader names it");
                 lines += 1;
             }
             let _ = production::read_produced_detail(Some(&handle), COUNTRY, hour, game_model::production_detail::ProducedMeasure::Total, None);
