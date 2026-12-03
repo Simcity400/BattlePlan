@@ -1908,7 +1908,7 @@ impl Lcg {
     }
 }
 
-fn user_sequence(seed: u64, recordings: &[String], length: usize) -> Vec<Value> {
+fn user_sequence(seed: u64, recordings: &[String], files: &Path, length: usize) -> Vec<Value> {
     let mut random = Lcg(seed);
     let mut steps = vec![frames(1)];
     for _ in 0..length {
@@ -1932,13 +1932,13 @@ fn user_sequence(seed: u64, recordings: &[String], length: usize) -> Vec<Value> 
             11 => vec![json!({ "resize": [900 + random.below(800), 600 + random.below(400)] })],
             12 => vec![json!({ "fail-jobs": 1 + random.below(2) })],
             13 => vec![json!({ "scramble": random.next() })],
-            14 => vec![app(json!({ "Files": { "Start": { "ImportTheme": { "from": format!("{}.missing-theme.json", recordings[0]) } } } }))],
+            14 => vec![app(json!({ "Files": { "Start": { "ImportTheme": { "from": files.join("missing-theme.json") } } } }))],
             15 => {
                 let (x, y) = (200 + random.below(900), 150 + random.below(500));
                 vec![json!({ "down": { "x": x, "y": y } }), frames(1), json!({ "down": { "x": x + 40, "y": y, "button": "secondary" } }), frames(1), json!({ "up": { "x": x + 40, "y": y, "button": "secondary" } }), json!({ "up": { "x": x + 80, "y": y } })]
             }
             16 => if random.below(2) == 0 { vec![json!("device-lost")] } else { vec![json!("hide"), frames(2), json!("unhide")] },
-            17 => vec![json!("hold-pool"), app(json!({ "Files": { "Start": { "ExportTheme": { "theme": { "id": "theme-p", "name": "P", "dark": {}, "light": {} }, "to": format!("{}.export.json", recordings[0]) } } } })), frames(1), app(json!({ "Files": "Cancel" })), json!("release-pool")],
+            17 => vec![json!("hold-pool"), app(json!({ "Files": { "Start": { "ExportTheme": { "theme": { "id": "theme-p", "name": "P", "dark": {}, "light": {} }, "to": files.join("export.json") } } } })), frames(1), app(json!({ "Files": "Cancel" })), json!("release-pool")],
             _ => {
                 let mut settings = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
                 settings["appearance"]["scheme"] = json!("Light");
@@ -1970,8 +1970,9 @@ fn random_user_sequences_end_settled_with_every_document_as_the_app_holds_it() {
     synthetic_of(&b, b"campaign-bravo");
     let recordings = [a.to_string_lossy().into_owned(), b.to_string_lossy().into_owned()];
     for seed in [3_u64, 17, 2024, 77_777, 5, 99, 4_242, 123_456] {
-        let mut steps = user_sequence(seed, &recordings, 40);
+        let mut steps = user_sequence(seed, &recordings, &run.dir, 40);
         steps.push(frames(30));
+        steps.push(json!("settle"));
         steps.push(json!({ "snapshot": run.path("settled.json") }));
         steps.push(frames(30));
         let out = run.attempt(Value::Array(steps), &run.dir.join("end.json"), &["--library", folder.to_str().unwrap()]);
@@ -1982,6 +1983,7 @@ fn random_user_sequences_end_settled_with_every_document_as_the_app_holds_it() {
         let settled = run.snapshot("settled.json");
         assert_eq!(end["app"]["awaiting"], json!([]), "seed {seed}: nothing is awaited: {:#}", end["app"]["awaiting"]);
         assert_eq!(end["resources"]["readers"], 0, "seed {seed}: no reader is alive");
+        assert_eq!(settled["resources"]["inFlight"], 0, "seed {seed}: no job is in flight once settled");
         assert_eq!(end["resources"]["inFlight"], 0, "seed {seed}: no job is in flight");
         assert_eq!(end["files"]["queued"], 0, "seed {seed}: the lane is idle: {:#}", end["files"]);
         for bake in end["bakes"].as_array().unwrap() {

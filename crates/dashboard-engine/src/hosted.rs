@@ -1006,6 +1006,7 @@ where
     }
 
     fn rebuild(&mut self, cx: &Ctx<'_>, fades: Fades) -> bool {
+        let _provisional = self.beside_at.iter().any(Option::is_none).then(unheld::hush);
         let rebuilt = self.panel.rebuild(cx, if self.cut { Fades::NONE } else { fades });
         self.work.rebuilt += u64::from(rebuilt);
         rebuilt

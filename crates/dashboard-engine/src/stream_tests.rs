@@ -709,6 +709,51 @@ fn every_family_is_hosted_through_its_program_beside_the_others_on_one_page() {
     assert_eq!(page.engine().sources(), 4, "the per-hour views share one table source, the timeline and the lanes share one history window, and the labels are one more table source");
 }
 
+#[test]
+fn a_chart_drawn_before_its_names_answer_tells_the_recording_only_what_the_named_chart_tells_it() {
+    let branch = Span::new(60_000, 60_000 + YEAR).unwrap();
+    let root = Root::new("names-later", branch);
+    let dark = (branch.first() + 2_000, branch.first() + 2_100);
+    root.write(&scores(), &series(branch, 6, &[dark]), branch.last(), true);
+    let kit = Kit::new();
+    let rect = Rect::new(0.0, 0.0, 520.0, 300.0);
+    let clock = Clock { position: f64::from(branch.first() + 3_000), speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
+    let heard = |names_after: u32| {
+        let mut both = Both { store: root.store() };
+        let mut page = page(&[(&LABELLED, rect)], branch);
+        let recording = Arc::new(unheld::Unheld::default());
+        let _entered = recording.enter();
+        let mut held = Vec::new();
+        let mut drawn_unnamed = false;
+        for frame in 0..30 {
+            for request in page.requests(&clock) {
+                let instance = page.engine().instance(request.source).clone();
+                if instance.name() == dataset::holders::HOLDERS.name && frame < names_after {
+                    held.push((instance, request));
+                } else {
+                    page.deliver(both.read(&instance, &request));
+                }
+            }
+            if frame == names_after {
+                for (instance, request) in held.drain(..) {
+                    page.deliver(both.read(&instance, &request));
+                }
+            }
+            page.update(&kit.cx(), &clock, 1.0 / 60.0, Fades::NONE, |_, _| {});
+            let named = page.panel_of::<TimeChart>(0).and_then(|p| p.model()).map(|m| m.name(&widget_core::model::RowKey::from("AAA")).and_then(widget_core::TextValue::text).is_some());
+            drawn_unnamed |= named == Some(false);
+        }
+        assert_eq!(page.hosted(0).body(), &Body::Picture, "the chart settles on its picture");
+        (recording.groups(), drawn_unnamed)
+    };
+    let (named_first, unnamed) = heard(0);
+    assert!(!unnamed, "with its names answered at once, the chart is never drawn without them");
+    assert_eq!(named_first.iter().map(|g| (g.reason.as_str(), g.data.len())).collect::<Vec<_>>(), [(GAP, 1)], "the named chart tells the recording of its recorded gap");
+    let (names_later, unnamed) = heard(5);
+    assert!(unnamed, "with its names held back, the chart is drawn before they answer");
+    assert_eq!(names_later, named_first, "what the recording is told is missing does not depend on when the names answered");
+}
+
 static PICK_ROWS: views::Choices = views::Choices {
     dataset: &dataset::countries::COUNTRIES,
     key: "",

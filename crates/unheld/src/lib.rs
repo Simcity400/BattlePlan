@@ -114,6 +114,11 @@ pub fn report(data: &str, reason: &str, cause: Option<Cause>, hour: Option<i32>)
     });
 }
 
+pub fn hush() -> Entered {
+    let previous = CURRENT.with(|current| current.borrow_mut().take());
+    Entered { previous, _thread: PhantomData }
+}
+
 pub struct Entered {
     previous: Option<Arc<Unheld>>,
     _thread: PhantomData<*const ()>,
@@ -144,6 +149,10 @@ mod tests {
             {
                 let _second = second.enter();
                 report("Ships", "not read", None, Some(2));
+            }
+            {
+                let _hushed = hush();
+                report("Tanks", "not read yet", None, Some(6));
             }
             report("Fuel", "the mod is unsupported", Some(Cause::Mod { name: "Overhaul".into() }), Some(7));
             report("Oil", "a different sentence", Some(Cause::Mod { name: "Overhaul".into() }), Some(4));
