@@ -6,7 +6,7 @@ use timeline::Codec as _;
 use widget_core::model::{Cell, Column, RowKey, Table};
 use widget_core::{Fixed, Value};
 
-use crate::handover::{self, HISTORY, LOG, SERIES, SHOWN};
+use crate::handover::{self, HISTORY, Kept, LOG, OWN, SERIES, SHOWN, Scalars};
 use crate::log::{Birth, LogOut};
 use crate::rows::Population;
 use crate::stream::{Dark, Reading};
@@ -182,7 +182,7 @@ fn series_op() -> impl Strategy<Value = SeriesOp> {
     ]
 }
 
-fn stream_hours<T: std::fmt::Debug + Clone>(op: impl Strategy<Value = T> + Clone) -> impl Strategy<Value = (Vec<Vec<T>>, usize)> {
+fn stream_hours<T: std::fmt::Debug + Clone>(op: impl Strategy<Value = T>) -> impl Strategy<Value = (Vec<Vec<T>>, usize)> {
     proptest::collection::vec(proptest::collection::vec(op, 0..5), 1..40).prop_flat_map(|hours| {
         let len = hours.len();
         (Just(hours), 0..len)
@@ -298,8 +298,83 @@ fn log_hour(out: &mut LogOut, hour: i32, ops: &[LogOp]) -> (Vec<u8>, Vec<(i32, u
     (bytes, closed)
 }
 
+#[derive(Clone, Debug)]
+enum MapOp {
+    Insert(u8, i64),
+    Remove(u8),
+    Bump(u8),
+    Ensure(u8, i64),
+    Retain(i64),
+    Clear,
+}
+
+fn map_op() -> impl Strategy<Value = MapOp> {
+    prop_oneof![
+        4 => (0u8..12, -5i64..5).prop_map(|(n, v)| MapOp::Insert(n, v)),
+        2 => (0u8..12).prop_map(MapOp::Remove),
+        2 => (0u8..12).prop_map(MapOp::Bump),
+        2 => (0u8..12, -5i64..5).prop_map(|(n, v)| MapOp::Ensure(n, v)),
+        1 => (-5i64..5).prop_map(MapOp::Retain),
+        1 => Just(MapOp::Clear),
+    ]
+}
+
+fn wide(n: u8) -> u128 {
+    (u128::from(n) << 120) | u128::from(n) * 7
+}
+
+fn put_number(value: &i64, w: &mut widget_core::model::Writer) {
+    w.i64(*value);
+}
+
+fn number_of(r: &mut widget_core::model::Reader<'_>) -> Result<i64, widget_core::model::CodecError> {
+    r.i64()
+}
+
+fn map_hour(map: &mut Kept<u128, i64>, ops: &[MapOp]) {
+    for op in ops {
+        match *op {
+            MapOp::Insert(n, v) => _ = map.insert(wide(n), v),
+            MapOp::Remove(n) => _ = map.remove(&wide(n)),
+            MapOp::Bump(n) => {
+                if let Some(held) = map.get_mut(&wide(n)) {
+                    *held += 1;
+                }
+            }
+            MapOp::Ensure(n, v) => _ = map.get_or_insert_with(wide(n), || v),
+            MapOp::Retain(floor) => map.retain(|_, &value| value >= floor),
+            MapOp::Clear => map.clear(),
+        }
+    }
+    map.settle();
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 64, failure_persistence: None, ..ProptestConfig::default() })]
+
+    #[test]
+    fn a_kept_map_with_wide_keys_handed_over_at_any_hour_continues_as_if_unbroken_and_names_what_each_hour_changed((hours, stop) in stream_hours(map_op())) {
+        let (mut unbroken, mut resumed) = (Kept::<u128, i64>::new(), Kept::<u128, i64>::new());
+        prop_assert!(told(|out| unbroken.changed(OWN, out, put_number)).is_none());
+        let mut before = exported(|out| unbroken.export(OWN, out, put_number)).expect("a settled map hands over its entries");
+        for (at, ops) in hours.iter().enumerate() {
+            let hour = at as i32;
+            map_hour(&mut unbroken, ops);
+            map_hour(&mut resumed, ops);
+            let after = exported(|out| unbroken.export(OWN, out, put_number)).expect("a settled map hands over its entries");
+            prop_assert_eq!(exported(|out| resumed.export(OWN, out, put_number)), Some(after.clone()), "hour {}: the handed-over map's records", hour);
+            let changes = told(|out| unbroken.changed(OWN, out, put_number)).expect("a map asked before can say what changed");
+            follows(&before, &changes, &after, hour)?;
+            before = after;
+            if at == stop {
+                let records = exported(|out| resumed.export(OWN, out, put_number)).expect("a settled map hands over its entries");
+                let mut fresh = Kept::<u128, i64>::new();
+                fresh.import(OWN, &listed(&records), number_of).map_err(TestCaseError::fail)?;
+                prop_assert_eq!(fresh.iter().collect::<Vec<_>>(), resumed.iter().collect::<Vec<_>>());
+                resumed = fresh;
+            }
+        }
+    }
 
     #[test]
     fn a_shown_table_handed_over_at_any_hour_continues_as_if_unbroken_and_names_what_each_hour_changed((hours, stop) in table_hours()) {
@@ -397,6 +472,26 @@ proptest! {
             }
         }
     }
+}
+
+#[test]
+fn a_map_not_settled_since_its_last_change_hands_over_nothing() {
+    let mut map = Kept::<u128, i64>::new();
+    map.insert(wide(3), 1);
+    assert!(exported(|out| map.export(OWN, out, put_number)).is_none(), "an entry without its handle cannot be handed over");
+    map.settle();
+    assert_eq!(exported(|out| map.export(OWN, out, put_number)).map(|records| records.len()), Some(2), "a header and one entry");
+}
+
+#[test]
+fn scalars_name_their_record_only_when_its_bytes_change() {
+    let mut scalars = Scalars::default();
+    let key = handover::key(OWN, 0);
+    assert!(told(|out| scalars.changed(key, vec![1], out)).is_none(), "the first call cannot say what changed before it");
+    assert_eq!(told(|out| scalars.changed(key, vec![1], out)), Some(Vec::new()));
+    assert_eq!(told(|out| scalars.changed(key, vec![2], out)), Some(vec![(key, Some(vec![2]))]));
+    scalars.import();
+    assert!(told(|out| scalars.changed(key, vec![2], out)).is_none(), "after an import the next call starts again");
 }
 
 #[test]
