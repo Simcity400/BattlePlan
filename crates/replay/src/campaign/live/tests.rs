@@ -21,7 +21,13 @@ impl Folder {
     }
 
     fn open(&self, capture: u32) -> LiveWriter {
-        LiveWriter::open_with(&self.recording(), SOURCE, capture, recorder_derive::writers()).unwrap()
+        self.open_cycled(capture, Cycles::new(CODEC).timed(Timing::Inline { after: 0 }))
+    }
+
+    fn open_cycled(&self, capture: u32, cycles: Cycles) -> LiveWriter {
+        let mut writer = LiveWriter::open_with(&self.recording(), SOURCE, capture, recorder_derive::writers()).unwrap();
+        writer.compacting(cycles);
+        writer
     }
 
     fn recording(&self) -> PathBuf {
@@ -50,7 +56,11 @@ impl Folder {
         host: &mut Deciding,
         stop: &dyn Fn() -> bool,
     ) -> (LiveWriter, Journal, Progress) {
-        let mut writer = self.open(capture);
+        self.write_cycled(capture, host, stop, Cycles::new(CODEC).timed(Timing::Inline { after: 0 }))
+    }
+
+    fn write_cycled(&self, capture: u32, host: &mut Deciding, stop: &dyn Fn() -> bool, cycles: Cycles) -> (LiveWriter, Journal, Progress) {
+        let mut writer = self.open_cycled(capture, cycles);
         let mut journal = Journal::open(&self.journal(), capture);
         journal.start(writer.segments()).unwrap();
         let progress = writer.advance(&mut journal, host, stop).unwrap();
@@ -570,6 +580,7 @@ fn a_killed_writer_goes_on_from_its_newest_revision_to_the_unbroken_file() {
                 folder.segments()
             );
             if folder.recording().exists() {
+                reads_whole(&folder.recording());
                 let mut torn = fs::OpenOptions::new().append(true).open(folder.recording()).unwrap();
                 io::Write::write_all(&mut torn, &[0xa5; 4_000]).unwrap();
             }
@@ -597,6 +608,27 @@ fn a_killed_writer_goes_on_from_its_newest_revision_to_the_unbroken_file() {
     drop(writer);
     let resumed = fs::read(folder.recording()).unwrap();
     assert!(resumed == expected, "a writer killed while letting go of the journal resumes to the unbroken file: {}", where_files_differ(&expected, &resumed));
+}
+
+fn reads_whole(path: &Path) {
+    let Ok(file) = RecordingFile::open(Arc::new(File::open(path).unwrap())) else { return };
+    for run in file.runs() {
+        let dir = file.run_dir(run.run).unwrap();
+        file.lexicon(&dir).unwrap();
+        for table in &dir.tables {
+            file.keys(table).unwrap();
+            for column in &table.columns {
+                for entry in epochs(&file, column) {
+                    file.epoch(&entry, entry.chunks()).unwrap();
+                }
+            }
+            for block in &table.log_blocks {
+                file.log_rows(block).unwrap();
+            }
+        }
+    }
+    let census = file.census().unwrap();
+    assert_eq!(census.total(), census.length, "a recording never ended cleanly counts every byte once");
 }
 
 fn epochs_of(file: &RecordingFile, dir: &recording_format::RunDir, table: usize, column: usize) -> Vec<(Hour, Hour, u32, u32)> {
@@ -676,31 +708,32 @@ fn reads_the_same(before: &[u8], after: &[u8]) {
 }
 
 #[test]
-fn a_finished_session_is_compacted_and_reads_as_the_recording_it_replaced_at_every_hour() {
+fn a_session_compacted_while_it_is_written_reads_as_the_same_session_written_without_compaction_at_every_hour() {
     let mut records = vec![session(), branch(1, 100)];
     records.extend(hours(1, 100..=820, 19));
     records.push(branch(2, 2_000));
     records.extend(hours(2, 2_000..=2_100, 23));
     records.push(detach(2_100));
-    let held = Folder::new("compaction-held-back");
+    let held = Folder::new("compaction-never");
     fixtures::write_journal(&held.journal(), 0, CAMPAIGN, &[records.clone()], true).unwrap();
-    let (mut writer, _, progress) = held.write(0, &mut Deciding { holds_back: true, ..Deciding::everything(true) });
+    let (mut writer, _, progress) = held.write_cycled(0, &mut Deciding::everything(true), &|| false, Cycles::off(CODEC));
     assert_eq!(progress, Progress::Finished);
-    assert_eq!(writer.compaction(), Some(&Compaction::Stopped), "a recorder asked to stop leaves its recording as it was written");
+    assert!(writer.compactions().is_empty(), "a writer told never to compact leaves its recording as it was written");
     drop(writer);
-    let compacted = Folder::new("compaction-made");
-    fixtures::write_journal(&compacted.journal(), 0, CAMPAIGN, &[records], true).unwrap();
-    let (mut writer, _, progress) = compacted.write(0, &mut Deciding::everything(true));
-    assert_eq!(progress, Progress::Finished);
-    assert!(matches!(writer.compaction(), Some(Compaction::Compacted { .. })), "a finished session is compacted: {:?}", writer.compaction());
-    assert_eq!(writer.saved(), Some(super::newest(&compacted.recording()).unwrap().revision), "the writer names the compacted revision saved");
-    drop(writer);
-    let (before, after) = (fs::read(held.recording()).unwrap(), fs::read(compacted.recording()).unwrap());
-    assert!(after.len() * 10 < before.len() * 9, "compaction wrote {} bytes for the {} of the daily layout", after.len(), before.len());
-    assert!(!recording_writer::compact::temporary(&compacted.recording()).exists(), "no copy is left beside the recording");
-    reads_the_same(&before, &after);
+    for timing in [Timing::Inline { after: 0 }, Timing::Inline { after: 2 }, Timing::Background] {
+        let compacted = Folder::new("compaction-made");
+        fixtures::write_journal(&compacted.journal(), 0, CAMPAIGN, &[records.clone()], true).unwrap();
+        let (mut writer, _, progress) = compacted.write_cycled(0, &mut Deciding::everything(true), &|| false, Cycles::new(CODEC).timed(timing));
+        assert_eq!(progress, Progress::Finished);
+        let installed = writer.compactions().iter().filter(|outcome| matches!(outcome, Compaction::Installed { settled: true, .. })).count();
+        assert!(installed > 2, "{timing:?}: the session was compacted while it was written ({installed} times)");
+        assert_eq!(writer.saved(), Some(super::newest(&compacted.recording()).unwrap().revision), "{timing:?}: the writer names the newest revision saved");
+        drop(writer);
+        let (before, after) = (fs::read(held.recording()).unwrap(), fs::read(compacted.recording()).unwrap());
+        assert!(after.len() * 10 < before.len() * 9, "{timing:?}: compaction wrote {} bytes for the {} of the daily layout", after.len(), before.len());
+        reads_the_same(&before, &after);
+    }
 }
-
 #[test]
 fn a_recording_the_live_recorder_finished_holds_no_chart_summary_bytes() {
     let folder = Folder::new("census-finished");
@@ -710,7 +743,7 @@ fn a_recording_the_live_recorder_finished_holds_no_chart_summary_bytes() {
     fixtures::write_journal(&folder.journal(), 0, CAMPAIGN, &[records], true).unwrap();
     let (mut writer, _, progress) = folder.write(0, &mut Deciding::everything(true));
     assert_eq!(progress, Progress::Finished);
-    assert!(matches!(writer.compaction(), Some(Compaction::Compacted { .. })), "a finished session is compacted: {:?}", writer.compaction());
+    assert!(writer.compactions().iter().any(|outcome| matches!(outcome, Compaction::Installed { .. })), "a session is compacted while it is written");
     drop(writer);
     let file = opened(&folder.recording());
     let census = file.census().unwrap();

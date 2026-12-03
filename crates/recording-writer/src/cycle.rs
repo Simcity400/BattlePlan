@@ -76,11 +76,19 @@ pub struct Cycles {
     job: Option<Job>,
     spent: Arc<Spent>,
     outcomes: Vec<Outcome>,
+    newest: Option<Revision>,
+    on: bool,
 }
 
 impl Cycles {
     pub fn new(codec: Codec) -> Cycles {
-        Cycles { codec, every: CYCLE_HOURS, budget: TAIL_BUDGET, threads: THREADS, timing: Timing::Background, pace: Arc::new(Open), floor: 0, job: None, spent: Arc::default(), outcomes: Vec::new() }
+        Cycles { codec, every: CYCLE_HOURS, budget: TAIL_BUDGET, threads: THREADS, timing: Timing::Background, pace: Arc::new(Open), floor: 0, job: None, spent: Arc::default(), outcomes: Vec::new(), newest: None, on: true }
+    }
+
+    pub fn off(codec: Codec) -> Cycles {
+        let mut cycles = Cycles::new(codec);
+        cycles.on = false;
+        cycles
     }
 
     pub fn every(mut self, hours: u64) -> Cycles {
@@ -110,6 +118,10 @@ impl Cycles {
         &self.spent
     }
 
+    pub fn newest(&self) -> Option<Revision> {
+        self.newest
+    }
+
     pub fn running(&self) -> bool {
         self.job.is_some()
     }
@@ -119,7 +131,7 @@ impl Cycles {
     }
 
     pub fn at_commit<S: Sink + Send>(&mut self, writer: &mut HourWriter<S>, reader: &Reader<S>) -> io::Result<()> {
-        if !writer.file().at_rest() {
+        if !self.on || !writer.file().at_rest() {
             return Ok(());
         }
         let hours = writer.file().hours();
@@ -218,6 +230,9 @@ impl Cycles {
                 .unwrap_or_else(|_| Err(io::Error::other("a compaction's install ended without an outcome")))
         })?;
         writer.rebased();
+        if let Some((revision, settled)) = installed {
+            self.newest = Some(settled.unwrap_or(revision));
+        }
         self.outcomes.push(match installed {
             None => Outcome::Dropped,
             Some((revision, None)) => Outcome::Installed { revision, length: revision.length, settled: false },
@@ -243,6 +258,7 @@ impl Cycles {
         let settled = thread::scope(|scope| scope.spawn(move || file.settle(CHAINS)).join().unwrap_or_else(|_| Err(io::Error::other("a compaction's move ended without an outcome"))))?;
         writer.rebased();
         if let Some(revision) = settled {
+            self.newest = Some(revision);
             self.outcomes.push(Outcome::Installed { revision, length: revision.length, settled: true });
         }
         Ok(())
@@ -250,7 +266,7 @@ impl Cycles {
 
     pub fn end<S: Sink + Send>(&mut self, writer: &mut HourWriter<S>, reader: &Reader<S>) -> io::Result<()> {
         self.stop();
-        if !writer.file().at_rest() {
+        if !self.on || !writer.file().at_rest() {
             return Ok(());
         }
         self.taken_up(writer)?;
