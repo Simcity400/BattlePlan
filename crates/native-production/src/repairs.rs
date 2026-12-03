@@ -3,10 +3,12 @@ use std::sync::Arc;
 
 use dataset::designs::{self, Designs};
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Hour, Input, Seed, Stored};
+use dataset::handover::{self, Kept};
 use dataset::parts;
 use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
 use replay_data::rows::{DockyardRepairRateRow, TableId};
+use widget_core::model::{CodecError, Reader, Writer};
 use widget_core::{Bound, Fixed, Value};
 
 use crate::spending::{DEFINITIONS, DEFINITIONS_INPUT, FIRST, Kinds, LEXICAL, NOT_RECORDED, design_part};
@@ -75,7 +77,7 @@ pub(crate) fn repair_ic(raw: i128) -> Value {
     Fixed::new(sixths, 6).map_or_else(|_| not_recorded("The sum is too large to show"), |fixed| Value::partial(fixed, reason(ROUNDED), Bound::Partial))
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq)]
 struct Held {
     designs: BTreeMap<u64, i128>,
     unattributed: i128,
@@ -89,8 +91,35 @@ pub struct Repairs {
     kinds: Kinds,
     rate: usize,
     split: usize,
-    held: BTreeMap<u32, Held>,
+    held: Kept<u32, Held>,
     shown: Shown<Id>,
+}
+
+const HELD: u8 = handover::OWN;
+
+fn put_held(held: &Held, w: &mut Writer) {
+    w.usize(held.designs.len());
+    for (&design, &raw) in &held.designs {
+        w.u64(design);
+        w.i128(raw);
+    }
+    w.i128(held.unattributed);
+    w.opt(&held.gap, |w, why| w.str(why));
+    w.bool(held.split_incomplete);
+}
+
+fn held_of(r: &mut Reader<'_>) -> Result<Held, CodecError> {
+    let designs = r.list(|r| Ok((r.u64()?, r.i128()?)))?.into_iter().collect();
+    Ok(Held { designs, unattributed: r.i128()?, gap: r.opt(|r| Ok(r.str()?.to_string()))?, split_incomplete: r.bool()? })
+}
+
+fn gap_all(held: &mut Kept<u32, Held>, why: &str) {
+    let open: Vec<u32> = held.iter().filter(|(_, held)| held.gap.is_none()).map(|(&id, _)| id).collect();
+    for id in open {
+        if let Some(held) = held.get_mut(&id) {
+            held.gap = Some(why.to_owned());
+        }
+    }
 }
 
 impl Repairs {
@@ -101,7 +130,7 @@ impl Repairs {
             kinds: Kinds::new(),
             rate: fold::column(TableId::DockyardRepairRates, "rate"),
             split: fold::column(TableId::DockyardRepairRates, "split_known"),
-            held: BTreeMap::new(),
+            held: Kept::new(),
             shown: Shown::new(tree::columns(&COLUMNS)),
         }
     }
@@ -110,9 +139,7 @@ impl Repairs {
         let rates = at.input(RATES);
         if !rates.complete() {
             let why = rates.refusal(TableId::DockyardRepairRates);
-            for held in self.held.values_mut() {
-                held.gap.get_or_insert_with(|| why.clone());
-            }
+            gap_all(&mut self.held, &why);
             return;
         }
         let mut totals: BTreeMap<u32, (Option<i64>, bool)> = BTreeMap::new();
@@ -129,19 +156,27 @@ impl Repairs {
                 _ => {}
             }
         }
-        for (id, held) in &mut self.held {
-            if !totals.contains_key(id) {
-                held.gap.get_or_insert_with(|| NOT_RECORDED.to_owned());
+        let unrecorded: Vec<u32> = self.held.iter().filter(|(id, held)| held.gap.is_none() && !totals.contains_key(*id)).map(|(&id, _)| id).collect();
+        for id in unrecorded {
+            if let Some(held) = self.held.get_mut(&id) {
+                held.gap = Some(NOT_RECORDED.to_owned());
             }
         }
         for (id, (total, known)) in totals {
-            let held = self.held.entry(id).or_default();
             let Some(total) = total else {
-                held.gap.get_or_insert_with(|| "Spending is unavailable at this time".to_owned());
+                if self.held.get(&id).is_none_or(|held| held.gap.is_none()) {
+                    self.held.get_or_insert_with(id, Held::default).gap = Some("Spending is unavailable at this time".to_owned());
+                }
                 continue;
             };
             let parts = split.remove(&id).unwrap_or_default();
-            if known && parts.iter().all(|(_, rate)| rate.is_some()) {
+            let split_known = known && parts.iter().all(|(_, rate)| rate.is_some());
+            let still = if split_known { parts.iter().all(|(_, rate)| *rate == Some(0)) } else { total == 0 };
+            if still && self.held.contains_key(&id) {
+                continue;
+            }
+            let held = self.held.get_or_insert_with(id, Held::default);
+            if split_known {
                 for (design, rate) in parts {
                     let rate = i128::from(rate.unwrap_or(0));
                     match design {
@@ -178,7 +213,7 @@ impl Repairs {
             let mut designs: BTreeMap<u64, i128> = BTreeMap::new();
             let (mut unattributed, mut gap, mut incomplete) = (0_i128, None, false);
             for id in &held_ids {
-                let held = &self.held[id];
+                let Some(held) = self.held.get(id) else { continue };
                 for (&design, &raw) in &held.designs {
                     *designs.entry(design).or_default() += raw;
                 }
@@ -227,9 +262,7 @@ impl Fold for Repairs {
         }
         if let Some(why) = holders.holding().refused() {
             let why = why.to_owned();
-            for held in self.held.values_mut() {
-                held.gap.get_or_insert_with(|| why.clone());
-            }
+            gap_all(&mut self.held, &why);
             self.shown.clear();
             self.shown.refuse(Some(Arc::from(why.as_str())));
             self.designs.forget();
@@ -249,14 +282,13 @@ impl Fold for Repairs {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.held.settle();
         self.shown.take(out)
     }
 
-
     fn settle(&mut self) -> bool {
-
+        self.held.settle();
         self.shown.settle()
-
     }
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
@@ -269,5 +301,21 @@ impl Fold for Repairs {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        self.shown.export(handover::SHOWN, out) && self.held.export(HELD, out, put_held)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[handover::SHOWN, HELD])?;
+        self.shown.import(handover::SHOWN, records)?;
+        self.held.import(HELD, records, held_of)
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let shown = self.shown.changed(handover::SHOWN, out);
+        let held = self.held.changed(HELD, out, put_held);
+        shown && held
     }
 }
