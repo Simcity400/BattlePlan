@@ -102,6 +102,7 @@ map-snow = { workspace = true }
 playhead = { path = "../playhead" }
 png = { workspace = true }
 pollster = { workspace = true }
+recording.workspace = true
 replay = { workspace = true }
 replay-settings.workspace = true
 replay-capture-spool = { workspace = true, optional = true }

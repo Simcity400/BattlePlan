@@ -8,6 +8,7 @@ use std::{
 pub struct MapBinding {
     pub source: Arc<dashboard_base::Source>,
     natives: Mutex<Option<Arc<Natives>>>,
+    reader: Option<(recording::Reader, recording::Choices)>,
 }
 
 impl MapBinding {
@@ -15,6 +16,15 @@ impl MapBinding {
         Arc::new(Self {
             source: Arc::clone(source),
             natives: Mutex::new(None),
+            reader: None,
+        })
+    }
+
+    pub fn reading(source: &Arc<dashboard_base::Source>, reader: recording::Reader, choices: recording::Choices) -> Arc<Self> {
+        Arc::new(Self {
+            source: Arc::clone(source),
+            natives: Mutex::new(None),
+            reader: Some((reader, choices)),
         })
     }
 
@@ -34,5 +44,12 @@ impl MapBinding {
 
     pub fn columnar(&self) -> io::Result<Arc<crate::map_source::Columnar>> {
         Ok(Arc::new(crate::map_source::Columnar::new(self.natives()?)))
+    }
+
+    pub fn open(&self, replay: Arc<Replay>) -> io::Result<crate::map_source::MapSource> {
+        match &self.reader {
+            Some((reader, choices)) => Ok(crate::map_source::MapSource::reading(reader.clone(), choices.clone())),
+            None => self.columnar()?.open(replay),
+        }
     }
 }

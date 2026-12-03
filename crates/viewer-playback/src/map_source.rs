@@ -36,18 +36,78 @@ impl Columnar {
             dashboard_base::map_tables::selected_tables(),
         )?
         .with_change_facts();
-        Ok(MapSource { cursor, replay })
+        Ok(MapSource { source: Source::Columnar { cursor, replay } })
     }
 }
 
+struct ReaderRows {
+    reader: recording::Reader,
+    choices: recording::Choices,
+    lines: Vec<(BranchId, recording::Line)>,
+    tables: Vec<recording::TableId>,
+    generation: recording::Generation,
+}
+
+impl ReaderRows {
+    fn line(&mut self, branch: BranchId) -> Result<recording::Line, recording::Refused> {
+        if let Some((_, line)) = self.lines.iter().find(|(held, _)| *held == branch) {
+            return Ok(line.clone());
+        }
+        let line = self.reader.line(branch, &self.choices)?;
+        self.lines.push((branch, line.clone()));
+        Ok(line)
+    }
+
+    fn read(&mut self, branch: BranchId, hour: Hour, materialize: bool, cancelled: &dyn Fn() -> bool) -> io::Result<Current> {
+        if cancelled() {
+            return Err(io::Error::from(io::ErrorKind::Interrupted));
+        }
+        let refused = |reason: String| Current::Refused { branch, hour, reason };
+        let line = match self.line(branch) {
+            Ok(line) => line,
+            Err(why) => return Ok(refused(format!("the map's hour cannot be read: {why}"))),
+        };
+        if !materialize {
+            return Ok(Current::Gap { branch, hour, reason: "hour has not been decoded".into() });
+        }
+        let at = recording::At { revision: self.reader.revision(), line: line.id, hour };
+        let mut batch = self.reader.batch(&self.generation);
+        let slot = batch.rows(&at, &self.tables);
+        let answer = batch.run(None).take(slot);
+        if cancelled() {
+            return Err(io::Error::from(io::ErrorKind::Interrupted));
+        }
+        let gap = |reason: String| Current::Gap { branch, hour, reason };
+        Ok(match answer {
+            Ok(rows) => Current::Frame(Arc::new(rows.into_frame())),
+            Err(recording::Refusal::Gap(held)) => gap(held.reason.to_string()),
+            Err(recording::Refusal::Outside { .. } | recording::Refusal::Beyond { .. }) => gap("hour was not recorded".into()),
+            Err(recording::Refusal::Late | recording::Refusal::Cancelled) => return Err(io::Error::from(io::ErrorKind::Interrupted)),
+            Err(recording::Refusal::Refused { name, detail }) => refused(format!("the map's hour cannot be read: {name}: {detail}")),
+        })
+    }
+}
+
+enum Source {
+    Columnar { cursor: Cursor, replay: Arc<Replay> },
+    Reader(ReaderRows),
+}
+
 pub struct MapSource {
-    cursor: Cursor,
-    replay: Arc<Replay>,
+    source: Source,
 }
 
 impl MapSource {
-    pub fn roster_source(&self) -> Arc<Natives> {
-        Arc::clone(self.cursor.natives())
+    pub fn reading(reader: recording::Reader, choices: recording::Choices) -> Self {
+        let tables = dashboard_base::map_tables::selected_tables().iter().map(|&table| recording::TableId::from(table)).collect();
+        Self { source: Source::Reader(ReaderRows { reader, choices, lines: Vec::new(), tables, generation: recording::Generation::new(0) }) }
+    }
+
+    pub fn roster_source(&self) -> Option<Arc<Natives>> {
+        match &self.source {
+            Source::Columnar { cursor, .. } => Some(Arc::clone(cursor.natives())),
+            Source::Reader(_) => None,
+        }
     }
 
     pub fn read(
@@ -57,24 +117,27 @@ impl MapSource {
         materialize: bool,
         cancelled: &dyn Fn() -> bool,
     ) -> io::Result<Current> {
+        let (cursor, replay) = match &mut self.source {
+            Source::Columnar { cursor, replay } => (cursor, replay),
+            Source::Reader(rows) => return rows.read(branch, hour, materialize, cancelled),
+        };
         let priority = viewer_runtime::worker_priority::current_priority();
         let behind = priority.is_some_and(|priority| priority < 0);
-        self.cursor.set_pool(if behind { Some(background()?) } else { None });
+        cursor.set_pool(if behind { Some(background()?) } else { None });
         let gap = |reason: String| Current::Gap {
             branch,
             hour,
             reason,
         };
-        let Some(segment) = self
-            .replay
+        let Some(segment) = replay
             .segment_at(branch, hour)
-            .filter(|segment| self.cursor.natives().find(*segment, hour).is_some())
+            .filter(|segment| cursor.natives().find(*segment, hour).is_some())
         else {
-            return Ok(gap(gap_reason(&self.replay, branch, hour)));
+            return Ok(gap(gap_reason(replay, branch, hour)));
         };
         let read = (|| -> io::Result<Option<DecodedFrame>> {
-            self.cursor.move_to(segment, branch, hour, cancelled)?;
-            materialize.then(|| self.cursor.build()).transpose()
+            cursor.move_to(segment, branch, hour, cancelled)?;
+            materialize.then(|| cursor.build()).transpose()
         })();
         let refused = |reason: String| Current::Refused {
             branch,
@@ -82,7 +145,7 @@ impl MapSource {
             reason,
         };
         match read {
-            Ok(Some(frame)) if campaign_holds(&frame, &self.replay.campaign_id) => {
+            Ok(Some(frame)) if campaign_holds(&frame, &replay.campaign_id) => {
                 Ok(Current::Frame(Arc::new(frame)))
             }
             Ok(Some(_)) => Ok(refused(

@@ -85,7 +85,10 @@ enum Event {
     Set(u128, usize, Made),
 }
 
-fn made(kind: Kind, hour: u32, rng: &mut Rng) -> Made {
+fn made(kind: Kind, hour: u32, plain: bool, rng: &mut Rng) -> Made {
+    if plain {
+        return Made::Number(rng.below(2) as i64);
+    }
     if kind != Kind::Bool {
         match rng.below(20) {
             0 => return Made::Missing,
@@ -178,7 +181,7 @@ pub fn state_tables() -> Vec<TableId> {
     TableId::ALL.into_iter().filter(|table| !LOGS.contains(table) && !table.schema().is_empty()).collect()
 }
 
-fn events(seed: u64, tables: &[TableId], kinds: &[Vec<Kind>], hours: u32) -> Vec<Vec<Vec<Event>>> {
+fn events(seed: u64, tables: &[TableId], kinds: &[Vec<Kind>], hours: u32, plain: bool) -> Vec<Vec<Vec<Event>>> {
     let mut rng = Rng::new(seed);
     let mut events: Vec<Vec<Vec<Event>>> = Vec::with_capacity(hours as usize);
     let mut alive: Vec<Vec<u128>> = vec![Vec::new(); tables.len()];
@@ -215,7 +218,7 @@ fn events(seed: u64, tables: &[TableId], kinds: &[Vec<Kind>], hours: u32) -> Vec
                     fresh.push(key);
                     made_here.push(Event::Born(key));
                     for (column, &kind) in columns.iter().enumerate() {
-                        made_here.push(Event::Set(key, column, made(kind, hour, &mut rng)));
+                        made_here.push(Event::Set(key, column, made(kind, hour, plain, &mut rng)));
                     }
                 }
                 if hour > 0 && alive[at].len() > 1 && rng.chance(8) {
@@ -227,7 +230,7 @@ fn events(seed: u64, tables: &[TableId], kinds: &[Vec<Kind>], hours: u32) -> Vec
                 for &key in alive[at].iter().filter(|key| !fresh.contains(key)) {
                     for (column, &kind) in columns.iter().enumerate() {
                         if rng.chance(15) {
-                            made_here.push(Event::Set(key, column, made(kind, hour, &mut rng)));
+                            made_here.push(Event::Set(key, column, made(kind, hour, plain, &mut rng)));
                         }
                     }
                 }
@@ -240,8 +243,21 @@ fn events(seed: u64, tables: &[TableId], kinds: &[Vec<Kind>], hours: u32) -> Vec
 }
 
 pub fn campaign(seed: u64, tables: &[TableId], hours: u32) -> Campaign {
+    written(seed, tables, hours, false)
+}
+
+pub fn plain_campaign(seed: u64, tables: &[TableId], hours: u32) -> Campaign {
+    written(seed, tables, hours, true)
+}
+
+pub fn plain(table: TableId) -> bool {
+    let kinds = table.schema();
+    !kinds.is_empty() && kinds.iter().all(|&kind| matches!(ColumnKind::of(kind), ColumnKind::Number)) && replay_recording::column_kind::columns(kinds).is_ok_and(|kinds| kinds.iter().all(|kind| matches!(kind, Kind::U8 | Kind::U16 | Kind::U32 | Kind::I32 | Kind::U64 | Kind::I64 | Kind::Bool)))
+}
+
+fn written(seed: u64, tables: &[TableId], hours: u32, plain: bool) -> Campaign {
     let kinds: Vec<Vec<Kind>> = TableId::ALL.iter().map(|table| replay_recording::column_kind::columns(table.schema()).expect("the schema's kinds")).collect();
-    let events = events(seed, tables, &kinds, hours);
+    let events = events(seed, tables, &kinds, hours, plain);
     let indices: Vec<usize> = tables.iter().map(|table| table.index()).collect();
     let mut slots: Vec<BTreeMap<u128, u32>> = vec![BTreeMap::new(); tables.len()];
     let mut standing = vec![Stands::Complete; tables.len()];
