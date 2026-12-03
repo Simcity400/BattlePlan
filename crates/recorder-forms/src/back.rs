@@ -409,11 +409,16 @@ pub struct Formed {
     naming: Option<&'static Naming>,
     hour: i32,
     totals: bool,
+    by_key: bool,
     cells: Slot<CarriedAt>,
     attrs: Slot<CarriedAt>,
 }
 
-pub fn plan_form<'r>(batch: &mut Batch<'r>, reader: &Reader, at: &At, decl: &'static Decl, registration: Registration, instance: &Instance) -> Result<Formed, Refusal> {
+fn unites_across_a_join(reader: &Reader, line: &recording::Line, decl: &Decl, hour: i32) -> bool {
+    decl.carry == recording_format::Carry::Union && place_run(reader, line, hour).is_some_and(|run| line.joins.iter().any(|join| join.child == run))
+}
+
+pub fn plan_form<'r>(batch: &mut Batch<'r>, reader: &Reader, line: &recording::Line, at: &At, decl: &'static Decl, registration: Registration, instance: &Instance) -> Result<Formed, Refusal> {
     if !registration.chain() {
         let kind = registration.streams().map_or("table", |kind| match kind {
             Kind::Series => "series",
@@ -432,6 +437,7 @@ pub fn plan_form<'r>(batch: &mut Batch<'r>, reader: &Reader, at: &At, decl: &'st
         naming: naming_of(registration.name()),
         hour: at.hour,
         totals: kind_of(decl, registration) == FormKind::Totals,
+        by_key: unites_across_a_join(reader, line, decl, at.hour),
         cells: batch.carried(at, form),
         attrs: batch.carried(at, attrs),
     })
@@ -538,7 +544,11 @@ impl Formed {
             }
         }
         let mut ordered: Vec<(u64, Option<RowKey>, Vec<Shown>)> = rows.into_values().collect();
-        ordered.sort_by_key(|(rank, ..)| *rank);
+        if self.by_key {
+            ordered.sort_by(|(_, a, _), (_, b, _)| a.as_ref().map(RowKey::as_str).cmp(&b.as_ref().map(RowKey::as_str)));
+        } else {
+            ordered.sort_by_key(|(rank, ..)| *rank);
+        }
         let named: Vec<Option<usize>> = COUNTRY_CELLS.iter().map(|key| at_column.get(key).copied().filter(|_| copies_countries(self.decl, self.registration))).collect();
         let lookup = match (named.iter().any(Option::is_some) || self.naming.is_some_and(Naming::needs_countries), countries) {
             (false, _) => None,

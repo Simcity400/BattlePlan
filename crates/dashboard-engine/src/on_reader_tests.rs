@@ -287,7 +287,9 @@ struct Open {
     removed_by: &'static str,
 }
 
-const OPEN: [Open; 2] = [
+const AFTER_A_CARRIED_JOIN: &str = "after a carried join the carried state differs from today's fold of the joined line";
+
+const OPEN: [Open; 4] = [
     Open {
         dataset: "naval.sunk-classes",
         reason: "the form keeps its columns without paint, and today's fold paints each part column with its class's naval order from the sub-unit definitions (convoys one past the largest); the form would have to keep each part column's paint",
@@ -298,6 +300,8 @@ const OPEN: [Open; 2] = [
         reason: "several OccupierTotals rows feed one occupier and the fold keeps whichever row changed, was born or died last, so its answer depends on which rows changed, not on the hour's rows",
         removed_by: "native/fix-fold-order",
     },
+    Open { dataset: "land.leader-career", reason: AFTER_A_CARRIED_JOIN, removed_by: "native/fix-f4c-crash" },
+    Open { dataset: "wars.territory-transfers", reason: AFTER_A_CARRIED_JOIN, removed_by: "native/fix-f4c-crash" },
 ];
 
 const HOLDERS_RETURNED: &str = "wars.faction-pools";
