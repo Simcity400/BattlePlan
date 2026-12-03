@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub use viewer_playback::on_reader;
+pub use viewer_playback::{on_reader, reader_frames};
 
 pub const BATTLE_WAITS: &str = "The battle window waits for the campaign’s map to finish loading.";
 
