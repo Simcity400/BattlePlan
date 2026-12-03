@@ -1,5 +1,7 @@
 """Tests for tools/cache_warmer.py and its start from tools/setup_worktree.py: python tools/cache_warmer_test.py"""
 
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -253,11 +255,19 @@ class Warmer(unittest.TestCase):
     def test_setup_queues_the_worktrees_commit_and_starts_the_warmer_without_waiting(self):
         agent = self.work / "agent"
         started = []
-        setup_worktree.warm(agent, lambda command, cwd: started.append(command))
+        setup_worktree.warm(agent, lambda command, cwd: started.append(command), self.environ)
         self.assertEqual([entry.name for entry in self.state.queue.iterdir()], [self.git("rev-parse", "HEAD", cwd=agent)])
         self.assertEqual(len(started), 1)
         self.assertEqual(started[0][1:3], [str(Path(cache_warmer.__file__).resolve()), "run"])
         self.assertEqual(self.calls(), [])
+
+    def test_setup_in_a_shell_that_changes_compile_keys_queues_the_commit_starts_nothing_and_says_why(self):
+        agent = self.work / "agent"
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said):
+            setup_worktree.warm(agent, lambda *_: self.fail("started"), {**self.environ, "CARGO_INCREMENTAL": "0"})
+        self.assertEqual([entry.name for entry in self.state.queue.iterdir()], [self.git("rev-parse", "HEAD", cwd=agent)])
+        self.assertIn("build cache warmer not started: CARGO_INCREMENTAL set in this environment", said.getvalue())
 
     def test_stop_ends_only_the_process_it_recorded(self):
         self.assertEqual(cache_warmer.stop(self.repo), "not running")
