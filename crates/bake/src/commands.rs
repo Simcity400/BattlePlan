@@ -329,7 +329,7 @@ mod window_tests {
         let whole = super::resolve_placements(&held, &stretches, &raws);
         let links: Result<Arc<_>, String> = Ok(Arc::new(held.selecting(&[TableId::CountryLinks]).unwrap()));
         let mut windows = BTreeMap::new();
-        for hour in 0..=10_100 {
+        for hour in 0..=10_100_i32 {
             let from = hour.div_euclid(CHUNK_HOURS) * CHUNK_HOURS;
             let placed = windows.entry(from).or_insert_with(|| super::window_placements(&links, &stretches, &raws, from, from + CHUNK_HOURS - 1));
             for raw in raws {

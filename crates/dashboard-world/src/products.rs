@@ -19,6 +19,3 @@ pub mod holder_tags;
 pub mod region_names;
 pub mod equipment_names;
 
-dashboard_base::reply_warnings!(
-    country_flags::CountryFlagReply,
-);
