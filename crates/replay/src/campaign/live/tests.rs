@@ -320,7 +320,8 @@ fn forms_in_every_run(path: &Path) -> BTreeSet<&'static str> {
         .collect()
 }
 
-fn witnessed(records: &Records) -> Vec<Hour> {    records
+fn witnessed(records: &Records) -> Vec<Hour> {
+    records
         .controls
         .iter()
         .filter_map(|control| match control {
