@@ -58,6 +58,11 @@ pub enum Gain {
 }
 
 impl Read {
+    pub fn assembled(shift: u32, first: i64, closed: Vec<BTreeMap<u64, Bucket>>, entered: BTreeMap<u64, Held>, from: i32, through: i32) -> Read {
+        let edge = Edge { from, through: Some(through), shift, decoder: Decoder::default(), population: Population::default(), keys: None };
+        Read { shift, first, closed, entered, edge, gains: Vec::new(), cost: Cost::default() }
+    }
+
     pub fn hourly(&self) -> Option<BTreeMap<u64, Vec<(i32, Held)>>> {
         if self.shift != 0 {
             return None;
