@@ -699,7 +699,8 @@ impl Losses {
         if !ships.complete() || !(ships.whole || ships.moved || !ships.quiet()) {
             return;
         }
-        let rows = if ships.whole || ships.moved { ships.rows() } else { ships.touched() };
+        let mut rows = if ships.whole || ships.moved { ships.rows() } else { ships.touched() };
+        rows.sort_unstable_by_key(|&(_, key)| key);
         let f = &self.fields;
         for (slot_row, key) in rows {
             let country_slot = ((key >> 104) as u32) & ShipLossRow::FIELD;

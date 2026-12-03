@@ -4,15 +4,19 @@ use std::sync::Arc;
 use dataset::definitions::{self, DefinitionSource, Definitions};
 use dataset::log::Filter;
 use dataset::log_read::{Ask, Page};
+use dataset::fold::{self, Hour};
+use dataset::source::{Listings, StoreInputs};
 use dataset::testing::{Campaign, holder, recording, snapshot};
-use dataset::{Arg, Facts, Identities, Identity, NameSource, Names, Registration, State};
+use dataset::{Arg, Facts, Identities, Identity, NameSource, Names, Registration, State, StreamDataset};
 use native_politics::feed_log_views::{CHOICES_VIEW, DECISIONS_VIEW, choices_table, decisions_table};
 use native_politics::feed_logs::{self, CHOICES, CHOICES_DATASET, DECISIONS, DECISIONS_DATASET, choice, decision};
 use replay_data::event_feed_rows::{
     EventFeedCountry, EventFeedCounts, EventFeedCoverage, EventFeedEvent, EventFeedHistoryRow, EventFeedScript, EventFeedScriptChange, EventFeedSource,
     decisions::{DecisionChange, Operation, TARGETED_TIMED, TIMED},
 };
+use replay_columnar::store::Store;
 use replay_data::rows::{CountryAppearanceRow, FeedEventRow, PoliticalPartyRow, Recorded, TableId, TagNameRow};
+use replay_journal::synthetic::Synthetic;
 use timeline::Span;
 use views::{Beside, OptionValue, Side};
 use widget_core::model::{Cell, Paint, RowKey};
@@ -465,4 +469,104 @@ fn politics_event_choices_holds_the_bakes_property_and_its_pin() {
     bake::carried::check_dataset(&campaign, Registration::Stream(&CHOICES_DATASET), &instance, &[4, 11]).unwrap();
     bake::shapes::property(&campaign, Registration::Stream(&CHOICES_DATASET), &instance, 16).unwrap();
     bake::testing::assert_pin(&campaign, Registration::Stream(&CHOICES_DATASET), &instance, &[4, 11], 1, "2130 bytes 6b3076df9e7625ce4e6d49fa21ce3011fd564056602a241fd4bb6b6000466753");
+}
+
+fn stores(hours: u32, mut write: impl FnMut(&mut Synthetic, u32), seen: &mut dyn FnMut(&Store, i32)) {
+    let writers = recorder_derive_framework::framework::Writers::new(Vec::new());
+    let mut file = replay_journal::fixtures::writer(writers, replay_journal::fixtures::identity(b"feed log take-up", 0), |_| {});
+    file.start_run(1, replay_columnar::envelope::epoch::START, 0).unwrap();
+    let mut synthetic = Synthetic::new(1, 0).unwrap();
+    for ordinal in 0..replay_columnar::envelope::UNIT_ORDINALS {
+        write(&mut synthetic, ordinal);
+        let recorded = ordinal < hours;
+        synthetic.end_encoded(|manifest, sections| file.hour_seen(manifest, sections, &mut |store, hour| if recorded { seen(store, hour) })).unwrap().unwrap();
+    }
+}
+
+fn log_taken_up_after(dataset: &'static StreamDataset, hours: u32, write: fn(&mut Synthetic, u32), stop: Option<usize>) -> Vec<(i32, Vec<u8>)> {
+    let facts = Facts::default();
+    let instance = dataset.descriptor.instance(dataset.descriptor.defaults());
+    let tables: Vec<(TableId, Vec<usize>, bool)> = dataset
+        .inputs
+        .iter()
+        .map(|input| {
+            let mut columns: Vec<usize> = input.columns.iter().map(|name| fold::column(input.table, name)).collect();
+            columns.sort_unstable();
+            (input.table, columns, input.keyed)
+        })
+        .collect();
+    let map: Vec<usize> = (0..tables.len()).collect();
+    let fields: Vec<Vec<usize>> = tables.iter().map(|(_, columns, _)| columns.clone()).collect();
+    let mut log = (dataset.open)(&instance, &facts);
+    let mut inputs: Option<StoreInputs> = None;
+    let mut before = Vec::new();
+    let mut held: Option<(Listings, Vec<_>)> = None;
+    let mut recorded = 0usize;
+    let mut took = Vec::new();
+    stores(hours, write, &mut |store, hour| {
+        let first = recorded == 0;
+        let rebuilt = first || inputs.is_none();
+        let mut resumed = false;
+        if rebuilt {
+            let mut fresh = StoreInputs::new(store, &tables);
+            before = vec![None; tables.len()];
+            if let Some((listings, statuses)) = held.take() {
+                fresh.restore(store, &listings).unwrap();
+                before = statuses;
+                resumed = true;
+            }
+            inputs = Some(fresh);
+        }
+        let held_inputs = inputs.as_mut().expect("inputs for the hour");
+        if resumed {
+            held_inputs.resumed_hour(store).unwrap();
+        } else {
+            held_inputs.hour(store, rebuilt).unwrap();
+        }
+        let at = Hour::stored(hour, first, held_inputs.inputs(), store, &map, &before).projecting(&fields);
+        log.hour(&if resumed { at.resuming() } else { at });
+        held_inputs.statuses(store, &mut before);
+        let mut bytes = Vec::new();
+        log.take(&mut bytes);
+        took.push((hour, bytes));
+        recorded += 1;
+        if stop == Some(recorded) {
+            let mut records = Vec::new();
+            assert!(log.export(&mut |key, bytes| records.push((key, bytes.to_vec()))), "{} hands over its state", dataset.descriptor.name);
+            log = (dataset.open)(&instance, &facts);
+            log.import(&records).unwrap_or_else(|why| panic!("hour {hour}: {why}"));
+            held = Some((held_inputs.listings(), before.clone()));
+            inputs = None;
+        }
+    });
+    took
+}
+
+fn refused_holders(s: &mut Synthetic, ord: u32) {
+    snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }]);
+    if !(3..=4).contains(&ord) {
+        snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, KRR), holder("MNN", 1, 1, MNN)]);
+    }
+    snapshot(s, TableId::CountryAppearance, &[CountryAppearanceRow { country: KRR, ..CountryAppearanceRow::default() }, CountryAppearanceRow { country: MNN, ..CountryAppearanceRow::default() }]);
+    snapshot(s, TableId::PoliticalParties, &[PoliticalPartyRow { country: KRR, id: 0, is_ruling: 1, token: b"zz_solar".to_vec(), ..PoliticalPartyRow::default() }]);
+    snapshot(s, TableId::EventFeedHistory, &[history_pack(i32::try_from(ord).unwrap(), Vec::new())]);
+    let mut events = vec![edge(1, 1, feed_logs::SELECTED, KRR, 0, "synth_dec_bridge"), edge(2, 1, feed_logs::SCRIPT_EVENT, KRR, MNN, "synth_event_flood")];
+    if ord >= 3 {
+        events.push(edge(3, 3, feed_logs::SELECTED, MNN, KRR, "synth_dec_border"));
+        events.push(edge(4, 3, feed_logs::NEWS_EVENT, 0, KRR, "synth_news_comet"));
+    }
+    snapshot(s, TableId::FeedEvents, &events);
+}
+
+#[test]
+fn decisions_and_event_choices_taken_up_after_a_holder_refusal_publish_what_the_unbroken_log_does() {
+    for dataset in [&DECISIONS_DATASET, &CHOICES_DATASET] {
+        let unbroken = log_taken_up_after(dataset, 8, refused_holders, None);
+        for stop in 1..unbroken.len() {
+            let resumed = log_taken_up_after(dataset, 8, refused_holders, Some(stop));
+            for (kept, continued) in unbroken.iter().zip(&resumed) {
+                assert!(kept == continued, "{}, taken up after {stop} recorded hours: the logs differ at hour {}", dataset.descriptor.name, kept.0);
+            }
+        }
+    }
 }

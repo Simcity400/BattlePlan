@@ -680,3 +680,74 @@ fn production_losses_folds_what_each_hour_changed_to_the_table_a_whole_rebuild_g
         }
     }
 }
+
+fn stores(hours: u32, mut write: impl FnMut(&mut replay_journal::synthetic::Synthetic, u32), seen: &mut dyn FnMut(&replay_columnar::store::Store, i32)) {
+    let writers = recorder_derive_framework::framework::Writers::new(Vec::new());
+    let mut file = replay_journal::fixtures::writer(writers, replay_journal::fixtures::identity(b"ship listings", 0), |_| {});
+    file.start_run(1, replay_columnar::envelope::epoch::START, 0).unwrap();
+    let mut synthetic = replay_journal::synthetic::Synthetic::new(1, 0).unwrap();
+    for ordinal in 0..replay_columnar::envelope::UNIT_ORDINALS {
+        write(&mut synthetic, ordinal);
+        let recorded = ordinal < hours;
+        synthetic.end_encoded(|manifest, sections| file.hour_seen(manifest, sections, &mut |store, hour| if recorded { seen(store, hour) })).unwrap().unwrap();
+    }
+}
+
+fn losses_exported_each_hour(hours: u32, write: &dyn Fn(&mut replay_journal::synthetic::Synthetic, u32)) -> Vec<(i32, Vec<(u128, Vec<u8>)>)> {
+    use dataset::fold;
+    use dataset::source::StoreInputs;
+    let facts = Facts::default();
+    let instance = losses::LOSSES.instance(losses::LOSSES.params([("source", "destruction")]).unwrap());
+    let tables: Vec<(TableId, Vec<usize>, bool)> = losses::DATASET
+        .inputs
+        .iter()
+        .map(|input| {
+            let mut columns: Vec<usize> = input.columns.iter().map(|name| fold::column(input.table, name)).collect();
+            columns.sort_unstable();
+            (input.table, columns, input.keyed)
+        })
+        .collect();
+    let map: Vec<usize> = (0..tables.len()).collect();
+    let fields: Vec<Vec<usize>> = tables.iter().map(|(_, columns, _)| columns.clone()).collect();
+    let mut fold = (losses::DATASET.open)(&instance, &facts);
+    let mut inputs: Option<StoreInputs> = None;
+    let mut before = vec![None; tables.len()];
+    let mut took = Vec::new();
+    stores(hours, write, &mut |store, hour| {
+        let first = inputs.is_none();
+        let held = inputs.get_or_insert_with(|| StoreInputs::new(store, &tables));
+        held.hour(store, first).unwrap();
+        let at = Hour::stored(hour, first, held.inputs(), store, &map, &before).projecting(&fields);
+        fold.hour(&at);
+        held.statuses(store, &mut before);
+        fold.take(&mut Vec::new());
+        let mut records = Vec::new();
+        assert!(fold.export(&mut |key, bytes| records.push((key, bytes.to_vec()))), "production.losses hands over its state");
+        took.push((hour, records));
+    });
+    took
+}
+
+fn ships_first_read_together(s: &mut replay_journal::synthetic::Synthetic, h: u32, partly: ShipLossRow) {
+    use replay_journal::synthetic::{Input, Sample};
+    snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KQA".to_vec() }]);
+    snapshot(s, TableId::TagHolders, &[holder("KQA", 0, 0, KQA)]);
+    let low = ShipLossRow { slot: 0, country: KQA, hour: 1, signature: 77, sink_hour: 1, variant: 0, count: 1, check: 55 };
+    let high = ShipLossRow { signature: 88, check: 66, ..low };
+    match h {
+        0 => snapshot(s, TableId::ShipLosses, &Vec::<ShipLossRow>::new()),
+        1 => s.table(TableId::ShipLosses, Input::Snapshot { rows: &[partly], partial: Some(1), read: true, sample: Sample::FromReadBit }).unwrap(),
+        _ => snapshot(s, TableId::ShipLosses, &[low, high]),
+    }
+}
+
+#[test]
+fn production_losses_number_ship_listings_first_read_in_one_hour_by_their_recorded_keys_whichever_storage_holds_first() {
+    let low = ShipLossRow { slot: 0, country: KQA, hour: 1, signature: 77, sink_hour: 1, variant: 0, count: 1, check: 55 };
+    let high = ShipLossRow { signature: 88, check: 66, ..low };
+    let low_first = losses_exported_each_hour(4, &|s, h| ships_first_read_together(s, h, low.clone()));
+    let high_first = losses_exported_each_hour(4, &|s, h| ships_first_read_together(s, h, high.clone()));
+    for ((hour, one), (_, other)) in low_first.iter().zip(&high_first) {
+        assert!(one == other, "hour {hour}: the same two ship listings first read together hand over different records for another storage order");
+    }
+}

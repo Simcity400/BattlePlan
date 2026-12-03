@@ -5,7 +5,7 @@ use dataset::fold::Facts;
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Identities, Identity, Instance, Registration, State};
 use replay_data::rows::{
-    CountryLinkRow, PeaceConferenceSpanRow, PeaceOutcomeRow, PeaceSettlementRow, SettledPeaceAction, SettledPeaceTransfer, TableId, TagNameRow,
+    CountryLinkRow, PeaceConferenceSpanRow, PeaceOutcomeRow, PeaceSettlementRow, SettledPeaceAction, SettledPeaceTransfer, TableId, TagHolderRow, TagNameRow,
 };
 use timeline::Span;
 use views::{OptionValue, Program};
@@ -492,4 +492,135 @@ fn territory_transfers_view_shows_columns_sorting_filters_empty_and_partial_stat
     let fixed_model = program(&options, fixed_first, &dataset::rows::population(fixed_first), &beside, 0).unwrap();
     assert_eq!(fixed_model.spec().empty.as_ref().map(|e| &*e.message), Some(EMPTY_PARTIAL));
     assert_eq!(fixed_model.spec().empty.as_ref().and_then(|e| e.detail.as_deref()), Some(PARTIAL));
+}
+
+type Taken = Vec<(i32, Vec<u8>, Vec<(u128, Vec<u8>)>)>;
+
+fn stores(hours: u32, mut write: impl FnMut(&mut replay_journal::synthetic::Synthetic, u32), seen: &mut dyn FnMut(&replay_columnar::store::Store, i32)) {
+    let writers = recorder_derive_framework::framework::Writers::new(Vec::new());
+    let mut file = replay_journal::fixtures::writer(writers, replay_journal::fixtures::identity(b"territory take-up", 0), |_| {});
+    file.start_run(1, replay_columnar::envelope::epoch::START, 0).unwrap();
+    let mut synthetic = replay_journal::synthetic::Synthetic::new(1, 0).unwrap();
+    for ordinal in 0..replay_columnar::envelope::UNIT_ORDINALS {
+        write(&mut synthetic, ordinal);
+        let recorded = ordinal < hours;
+        synthetic.end_encoded(|manifest, sections| file.hour_seen(manifest, sections, &mut |store, hour| if recorded { seen(store, hour) })).unwrap().unwrap();
+    }
+}
+
+fn transfers_taken_up_after(hours: u32, write: impl Fn(&mut replay_journal::synthetic::Synthetic, u32), stop: Option<usize>) -> Taken {
+    use dataset::fold::{self, Hour};
+    use dataset::source::{Listings, StoreInputs};
+    let facts = facts();
+    let instance = defaults();
+    let dataset = &territory_transfers::DATASET;
+    let tables: Vec<(TableId, Vec<usize>, bool)> = dataset
+        .inputs
+        .iter()
+        .map(|input| {
+            let mut columns: Vec<usize> = input.columns.iter().map(|name| fold::column(input.table, name)).collect();
+            columns.sort_unstable();
+            (input.table, columns, input.keyed)
+        })
+        .collect();
+    let map: Vec<usize> = (0..tables.len()).collect();
+    let fields: Vec<Vec<usize>> = tables.iter().map(|(_, columns, _)| columns.clone()).collect();
+    let mut transfers = (dataset.open)(&instance, &facts);
+    let mut inputs: Option<StoreInputs> = None;
+    let mut before = Vec::new();
+    let mut held: Option<(Listings, Vec<_>)> = None;
+    let mut recorded = 0usize;
+    let mut took = Vec::new();
+    stores(hours, write, &mut |store, hour| {
+        let first = recorded == 0;
+        let rebuilt = first || inputs.is_none();
+        let mut resumed = false;
+        if rebuilt {
+            let mut fresh = StoreInputs::new(store, &tables);
+            before = vec![None; tables.len()];
+            if let Some((listings, statuses)) = held.take() {
+                fresh.restore(store, &listings).unwrap();
+                before = statuses;
+                resumed = true;
+            }
+            inputs = Some(fresh);
+        }
+        let held_inputs = inputs.as_mut().expect("inputs for the hour");
+        if resumed {
+            held_inputs.resumed_hour(store).unwrap();
+        } else {
+            held_inputs.hour(store, rebuilt).unwrap();
+        }
+        let at = Hour::stored(hour, first, held_inputs.inputs(), store, &map, &before).projecting(&fields);
+        transfers.hour(&if resumed { at.resuming() } else { at });
+        held_inputs.statuses(store, &mut before);
+        let mut bytes = Vec::new();
+        transfers.take(&mut bytes);
+        if first || hour.rem_euclid(24) == 23 {
+            transfers.take_day(&mut Vec::new());
+        }
+        let mut records = Vec::new();
+        assert!(transfers.export(&mut |key, bytes| records.push((key, bytes.to_vec()))), "the territory transfers hand over their state");
+        took.push((hour, bytes, records.clone()));
+        recorded += 1;
+        if stop == Some(recorded) {
+            transfers = (dataset.open)(&instance, &facts);
+            transfers.import(&records).unwrap_or_else(|why| panic!("hour {hour}: {why}"));
+            held = Some((held_inputs.listings(), before.clone()));
+            inputs = None;
+        }
+    });
+    took
+}
+
+fn two_holders_of_one_slot_close_together(s: &mut replay_journal::synthetic::Synthetic, h: u32) {
+    let tag_names: Vec<TagNameRow> = TAGS.iter().enumerate().map(|(i, tag)| TagNameRow { number: i as u32 + 1, tag: tag.as_bytes().to_vec() }).collect();
+    snapshot(s, TableId::TagNames, &tag_names);
+    let mut holders = vec![holder("ZQC", 3, 2, id(ORDINARY, 2))];
+    if h < 6 {
+        holders.push(holder("ZQB", 2, 4, id(ORDINARY, 6)));
+        if h >= 2 {
+            holders.push(holder("ZQA", 1, 4, id(ORDINARY, 5)));
+        }
+    }
+    snapshot(s, TableId::TagHolders, &holders);
+    snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: id(ORDINARY, 2), canonical_slot: 2 }]);
+    snapshot(s, TableId::PeaceConferenceSpans, &Vec::<PeaceConferenceSpanRow>::new());
+    snapshot(s, TableId::PeaceOutcomes, &Vec::<PeaceOutcomeRow>::new());
+    snapshot(s, TableId::PeaceSettlements, &Vec::<PeaceSettlementRow>::new());
+}
+
+#[test]
+fn territory_transfers_taken_up_at_any_hour_keep_the_holder_history_of_two_holders_of_one_slot_closed_in_one_hour() {
+    let unbroken = transfers_taken_up_after(9, two_holders_of_one_slot_close_together, None);
+    for stop in 1..unbroken.len() {
+        let resumed = transfers_taken_up_after(9, two_holders_of_one_slot_close_together, Some(stop));
+        for (kept, continued) in unbroken.iter().zip(&resumed) {
+            assert!(kept == continued, "taken up after {stop} recorded hours: the territory transfers differ at hour {}", kept.0);
+        }
+    }
+}
+
+fn one_number_spelled_twice(s: &mut replay_journal::synthetic::Synthetic, h: u32, partly: TagHolderRow) {
+    use replay_journal::synthetic::{Input, Sample};
+    let tag_names: Vec<TagNameRow> = TAGS.iter().enumerate().map(|(i, tag)| TagNameRow { number: i as u32 + 2, tag: tag.as_bytes().to_vec() }).collect();
+    snapshot(s, TableId::TagNames, &tag_names);
+    match h {
+        0 => snapshot(s, TableId::TagHolders, &[holder("ZQC", 3, 2, id(ORDINARY, 2))]),
+        1 => s.table(TableId::TagHolders, Input::Snapshot { rows: &[partly], partial: Some(1), read: true, sample: Sample::FromReadBit }).unwrap(),
+        _ => snapshot(s, TableId::TagHolders, &[holder("AAA", 1, 7, id(ORDINARY, 7)), holder("ZZZ", 1, 3, id(ORDINARY, 3)), holder("ZQC", 3, 2, id(ORDINARY, 2))]),
+    }
+    snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: id(ORDINARY, 2), canonical_slot: 2 }]);
+    snapshot(s, TableId::PeaceConferenceSpans, &Vec::<PeaceConferenceSpanRow>::new());
+    snapshot(s, TableId::PeaceOutcomes, &Vec::<PeaceOutcomeRow>::new());
+    snapshot(s, TableId::PeaceSettlements, &Vec::<PeaceSettlementRow>::new());
+}
+
+#[test]
+fn territory_transfers_spell_a_tag_number_two_holder_rows_spell_differently_alike_whichever_one_storage_held_first() {
+    let first_aaa = transfers_taken_up_after(5, |s, h| one_number_spelled_twice(s, h, holder("AAA", 1, 7, id(ORDINARY, 7))), None);
+    let first_zzz = transfers_taken_up_after(5, |s, h| one_number_spelled_twice(s, h, holder("ZZZ", 1, 3, id(ORDINARY, 3))), None);
+    for (one, other) in first_aaa.iter().zip(&first_zzz) {
+        assert!(one.2 == other.2, "hour {}: the same holders hand over another spelling for which one a partial read stored first", one.0);
+    }
 }

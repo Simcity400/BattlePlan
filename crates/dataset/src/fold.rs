@@ -366,6 +366,7 @@ pub enum Holder<'a> {
 #[derive(Default)]
 pub struct Holding {
     rows: HashMap<u128, Held>,
+    spelled: BTreeMap<u128, Arc<str>>,
     tags: HashMap<u32, Arc<str>>,
     refused: Option<String>,
     slot_tags: BTreeMap<u32, BTreeMap<u32, u32>>,
@@ -401,13 +402,24 @@ impl Holding {
         changed.insert(held.slot);
     }
 
-    fn name(&mut self, number: u32, own: Option<&[u8]>, names: &In<'_>, tag: usize) {
-        if self.tags.contains_key(&number) {
-            return;
+    fn own(&mut self, key: u128, own: Option<&[u8]>) -> bool {
+        match own.filter(|text| !text.is_empty()) {
+            Some(text) => {
+                let text: Arc<str> = Arc::from(String::from_utf8_lossy(text).as_ref());
+                self.spelled.insert(key, Arc::clone(&text)) != Some(text)
+            }
+            None => self.spelled.remove(&key).is_some(),
         }
-        let text = own.filter(|t| !t.is_empty()).or_else(|| names.find(u128::from(number)).and_then(|slot| names.text(tag, slot)));
-        let text: Arc<str> = text.map_or_else(|| Arc::from(format!("tag {number}")), |t| Arc::from(String::from_utf8_lossy(t).as_ref()));
-        self.tags.insert(number, text);
+    }
+
+    fn name(&mut self, number: u32, names: &In<'_>, tag: usize) -> bool {
+        let first = u128::from(number) << 96;
+        let own = self.spelled.range(first..=first | ((1u128 << 96) - 1)).next().map(|(_, text)| Arc::clone(text));
+        let text = own.unwrap_or_else(|| {
+            let text = names.find(u128::from(number)).and_then(|slot| names.text(tag, slot)).filter(|text| !text.is_empty());
+            text.map_or_else(|| Arc::from(format!("tag {number}")), |text| Arc::from(String::from_utf8_lossy(text).as_ref()))
+        });
+        self.tags.insert(number, Arc::clone(&text)).is_none_or(|held| held != text)
     }
 
     pub fn update(&mut self, holders: &In<'_>, names: &In<'_>) -> BTreeSet<u32> {
@@ -422,27 +434,42 @@ impl Holding {
         if holders.whole {
             changed.extend(self.slot_tags.keys().copied());
             let mut fresh = Holding { version: self.version + 1, refused: self.refused.take(), ..Holding::default() };
+            let mut numbers = BTreeSet::new();
             for (slot, key) in holders.rows() {
                 let held = decode(key);
-                fresh.name(held.number, holders.text(tag, slot), names, name);
+                fresh.own(key, holders.text(tag, slot));
+                numbers.insert(held.number);
                 fresh.rows.insert(key, held);
                 fresh.count(held, true, &mut changed);
             }
+            for number in numbers {
+                fresh.name(number, names, name);
+            }
             *self = fresh;
         } else {
+            let mut numbers = BTreeSet::new();
             for &(_, key) in holders.deleted() {
                 if let Some(held) = self.rows.remove(&key) {
+                    self.spelled.remove(&key);
+                    numbers.insert(held.number);
                     self.count(held, false, &mut changed);
                 }
             }
             for (slot, key) in holders.touched() {
+                let held = decode(key);
+                if self.own(key, holders.text(tag, slot)) || !self.rows.contains_key(&key) {
+                    numbers.insert(held.number);
+                }
                 if self.rows.contains_key(&key) {
                     continue;
                 }
-                let held = decode(key);
-                self.name(held.number, holders.text(tag, slot), names, name);
                 self.rows.insert(key, held);
                 self.count(held, true, &mut changed);
+            }
+            for number in numbers {
+                if self.name(number, names, name) {
+                    changed.extend(self.tag_slots.get(&number).into_iter().flat_map(|slots| slots.keys().copied()));
+                }
             }
         }
         changed

@@ -1270,13 +1270,13 @@ impl Fold for ProjectNames {
             self.shown.refuse(None);
             self.refused = false;
         }
-        if tokens.moved || !tokens.quiet() {
+        if tokens.moved || (tokens.whole && !tokens.resumed) || !tokens.touched().is_empty() || !tokens.deleted().is_empty() {
             let existing: Vec<u32> = self.seen.keys().copied().collect();
             for id in existing {
                 self.record(id, &tokens);
             }
         }
-        let source = if at.fresh || projects.whole { projects.rows() } else { projects.touched() };
+        let source = if at.fresh || (projects.whole && !projects.resumed) { projects.rows() } else { projects.touched() };
         for (slot, _) in source {
             if let Some(def_id) = projects.number(self.def_col, slot).and_then(|v| u32::try_from(v).ok()) {
                 self.record(def_id, &tokens);
@@ -1585,5 +1585,106 @@ pub(crate) mod tests {
         assert_eq!(s24.table.cell(p1_done, col(s24, COL_COMPLETED_AT)).value().and_then(Value::measured), Some(Fixed::integer(20)));
 
         assert_eq!(states[&35].missing.as_deref(), Some("Special projects are not known at this hour: Projects not recorded at this hour"));
+    }
+
+    fn stores(hours: u32, mut write: impl FnMut(&mut replay_journal::synthetic::Synthetic, u32), seen: &mut dyn FnMut(&replay_columnar::store::Store, i32)) {
+        let writers = recorder_derive_framework::framework::Writers::new(Vec::new());
+        let mut file = replay_journal::fixtures::writer(writers, replay_journal::fixtures::identity(b"project names take-up", 0), |_| {});
+        file.start_run(1, replay_columnar::envelope::epoch::START, 0).unwrap();
+        let mut synthetic = replay_journal::synthetic::Synthetic::new(1, 0).unwrap();
+        for ordinal in 0..replay_columnar::envelope::UNIT_ORDINALS {
+            write(&mut synthetic, ordinal);
+            let recorded = ordinal < hours;
+            synthetic.end_encoded(|manifest, sections| file.hour_seen(manifest, sections, &mut |store, hour| if recorded { seen(store, hour) })).unwrap().unwrap();
+        }
+    }
+
+    fn project_names_taken_up_after(hours: u32, write: fn(&mut replay_journal::synthetic::Synthetic, u32), stop: Option<usize>) -> Vec<(i32, Vec<u8>)> {
+        use dataset::source::{Listings, StoreInputs};
+        let facts = Facts::default();
+        let instance = PROJECT_NAMES.instance(PROJECT_NAMES.defaults());
+        let tables: Vec<(TableId, Vec<usize>, bool)> = NAMES_DATASET
+            .inputs
+            .iter()
+            .map(|input| {
+                let mut columns: Vec<usize> = input.columns.iter().map(|name| fold::column(input.table, name)).collect();
+                columns.sort_unstable();
+                (input.table, columns, input.keyed)
+            })
+            .collect();
+        let map: Vec<usize> = (0..tables.len()).collect();
+        let fields: Vec<Vec<usize>> = tables.iter().map(|(_, columns, _)| columns.clone()).collect();
+        let mut names = (NAMES_DATASET.open)(&instance, &facts);
+        let mut inputs: Option<StoreInputs> = None;
+        let mut before = Vec::new();
+        let mut held: Option<(Listings, Vec<_>)> = None;
+        let mut recorded = 0usize;
+        let mut took = Vec::new();
+        stores(hours, write, &mut |store, hour| {
+            let first = recorded == 0;
+            let rebuilt = first || inputs.is_none();
+            let mut resumed = false;
+            if rebuilt {
+                let mut fresh = StoreInputs::new(store, &tables);
+                before = vec![None; tables.len()];
+                if let Some((listings, statuses)) = held.take() {
+                    fresh.restore(store, &listings).unwrap();
+                    before = statuses;
+                    resumed = true;
+                }
+                inputs = Some(fresh);
+            }
+            let held_inputs = inputs.as_mut().expect("inputs for the hour");
+            if resumed {
+                held_inputs.resumed_hour(store).unwrap();
+            } else {
+                held_inputs.hour(store, rebuilt).unwrap();
+            }
+            let at = Hour::stored(hour, first, held_inputs.inputs(), store, &map, &before).projecting(&fields);
+            names.hour(&if resumed { at.resuming() } else { at });
+            held_inputs.statuses(store, &mut before);
+            let mut bytes = Vec::new();
+            names.take(&mut bytes);
+            if first || hour.rem_euclid(24) == 23 {
+                names.take_day(&mut Vec::new());
+            }
+            took.push((hour, bytes));
+            recorded += 1;
+            if stop == Some(recorded) {
+                let mut records = Vec::new();
+                assert!(names.export(&mut |key, bytes| records.push((key, bytes.to_vec()))), "the project names hand over their state");
+                names = (NAMES_DATASET.open)(&instance, &facts);
+                names.import(&records).unwrap_or_else(|why| panic!("hour {hour}: {why}"));
+                held = Some((held_inputs.listings(), before.clone()));
+                inputs = None;
+            }
+        });
+        took
+    }
+
+    fn spelled_while_projects_are_refused(s: &mut replay_journal::synthetic::Synthetic, ord: u32) {
+        let mut tokens = vec![LexicalTokenRow { token: 8, literal: b"zz_sp_turbine".to_vec() }];
+        if ord >= 3 {
+            tokens.push(LexicalTokenRow { token: 7, literal: b"zz_sp_prism".to_vec() });
+        }
+        snapshot(s, TableId::LexicalTokens, &tokens);
+        if ord != 3 {
+            let mut projects = vec![ProjectRow { owner: 100, local_id: 2, definition_id: 8, ..Default::default() }];
+            if ord < 2 {
+                projects.push(ProjectRow { owner: 100, local_id: 1, definition_id: 7, ..Default::default() });
+            }
+            snapshot(s, TableId::Projects, &projects);
+        }
+    }
+
+    #[test]
+    fn project_names_taken_up_after_projects_were_refused_keep_a_departed_definitions_spelling_as_the_unbroken_fold_does() {
+        let unbroken = project_names_taken_up_after(8, spelled_while_projects_are_refused, None);
+        for stop in 1..unbroken.len() {
+            let resumed = project_names_taken_up_after(8, spelled_while_projects_are_refused, Some(stop));
+            for (kept, continued) in unbroken.iter().zip(&resumed) {
+                assert!(kept == continued, "taken up after {stop} recorded hours: the project names differ at hour {}", kept.0);
+            }
+        }
     }
 }

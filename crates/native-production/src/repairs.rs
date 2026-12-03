@@ -144,12 +144,14 @@ impl Repairs {
         }
         let mut totals: BTreeMap<u32, (Option<i64>, bool)> = BTreeMap::new();
         let mut split: BTreeMap<u32, Vec<(Option<u64>, Option<i64>)>> = BTreeMap::new();
-        for (slot, key) in rates.rows() {
+        let mut rows = rates.rows();
+        rows.sort_unstable_by_key(|&(_, key)| key);
+        for (slot, key) in rows {
             let id = (key >> 72) as u32;
             let rate = rates.number(self.rate, slot);
             match (key >> 64) as u8 {
                 DockyardRepairRateRow::TOTAL => {
-                    totals.insert(id, (rate, rates.number(self.split, slot) == Some(1)));
+                    totals.entry(id).or_insert_with(|| (rate, rates.number(self.split, slot) == Some(1)));
                 }
                 DockyardRepairRateRow::DESIGN => split.entry(id).or_default().push((Some(key as u64), rate)),
                 DockyardRepairRateRow::UNATTRIBUTED => split.entry(id).or_default().push((None, rate)),

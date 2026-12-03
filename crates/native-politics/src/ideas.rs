@@ -499,6 +499,8 @@ pub struct Book {
     fields: [usize; 4],
     ideas: BTreeMap<u128, String>,
     advisors: BTreeMap<u128, (Option<u32>, String, String)>,
+    seats: HashMap<String, BTreeSet<u128>>,
+    moved: BTreeSet<String>,
     stale: bool,
 }
 
@@ -519,6 +521,8 @@ impl Book {
             ],
             ideas: BTreeMap::new(),
             advisors: BTreeMap::new(),
+            seats: HashMap::new(),
+            moved: BTreeSet::new(),
             stale: true,
         }
     }
@@ -526,7 +530,38 @@ impl Book {
     fn forget(&mut self) {
         self.ideas.clear();
         self.advisors.clear();
+        self.seats.clear();
+        self.moved.clear();
         self.stale = true;
+    }
+
+    fn unseat(&mut self, key: u128, token: &str) {
+        if let Some(keys) = self.seats.get_mut(token) {
+            keys.remove(&key);
+            if keys.is_empty() {
+                self.seats.remove(token);
+            }
+        }
+        self.moved.insert(token.to_owned());
+    }
+
+    fn seat(&mut self, key: u128, token: &str) {
+        self.seats.entry(token.to_owned()).or_default().insert(key);
+        self.moved.insert(token.to_owned());
+    }
+
+    fn first_seat(&self, token: &str) -> Option<&str> {
+        let key = self.seats.get(token)?.first()?;
+        self.advisors.get(key).map(|(_, _, seat)| seat.as_str())
+    }
+
+    fn seated(&self, token: &str) -> impl Iterator<Item = u32> + '_ {
+        self.seats.get(token).into_iter().flatten().map(|key| (key >> 32) as u32)
+    }
+
+    fn holding_ideas(&self, ideas: &BTreeSet<u32>) -> BTreeSet<u32> {
+        let held = self.ideas.iter().map(|(key, token)| (key, token.as_str()));
+        held.chain(self.advisors.iter().map(|(key, (_, token, _))| (key, token.as_str()))).filter(|(_, token)| ideas.contains(&idea_of(token))).map(|(key, _)| (key >> 32) as u32).collect()
     }
 
     fn refusal(ideas: &In<'_>, advisors: &In<'_>) -> Option<String> {
@@ -541,6 +576,7 @@ impl Book {
 
     fn read(&mut self, ideas: &In<'_>, advisors: &In<'_>) -> Changed {
         let mut changed = Changed::default();
+        self.moved.clear();
         let [token, character, idea, seat] = self.fields;
         if self.stale || ideas.whole {
             let next: BTreeMap<u128, String> = ideas.rows().into_iter().filter_map(|(at, key)| Some((key, token_of(ideas, token, at)?))).collect();
@@ -571,23 +607,37 @@ impl Book {
         };
         if self.stale || advisors.whole {
             let next: BTreeMap<u128, (Option<u32>, String, String)> = advisors.rows().into_iter().filter_map(|(at, key)| Some((key, read_advisor(at)?))).collect();
-            changed.all |= next != self.advisors;
-            self.advisors = next;
+            if next != self.advisors {
+                changed.all = true;
+                self.seats.clear();
+                for (&key, (_, token, _)) in &next {
+                    self.seats.entry(token.clone()).or_default().insert(key);
+                }
+                self.advisors = next;
+            }
         } else {
             for &(_, key) in advisors.deleted() {
-                if self.advisors.remove(&key).is_some() {
+                if let Some((_, token, _)) = self.advisors.remove(&key) {
+                    self.unseat(key, &token);
                     changed.countries.insert((key >> 32) as u32);
                 }
             }
             for (at, key) in advisors.touched() {
                 let next = read_advisor(at);
-                let same = match next {
-                    Some(next) => self.advisors.insert(key, next.clone()).is_some_and(|was| was == next),
-                    None => self.advisors.remove(&key).is_none(),
+                let was = match &next {
+                    Some(next) => self.advisors.insert(key, next.clone()),
+                    None => self.advisors.remove(&key),
                 };
-                if !same {
-                    changed.countries.insert((key >> 32) as u32);
+                if was == next {
+                    continue;
                 }
+                if let Some((_, token, _)) = was {
+                    self.unseat(key, &token);
+                }
+                if let Some((_, token, _)) = next {
+                    self.seat(key, &token);
+                }
+                changed.countries.insert((key >> 32) as u32);
             }
         }
         if std::mem::take(&mut self.stale) {
@@ -734,6 +784,14 @@ enum NameRowKey {
     Country { tag: [u8; 16], hash: u32, idea: u32, character: Option<u32> },
 }
 
+impl NameRowKey {
+    fn idea(self) -> u32 {
+        match self {
+            NameRowKey::Canonical(idea) | NameRowKey::Country { idea, .. } => idea,
+        }
+    }
+}
+
 impl handover::StateKey for NameRowKey {
     fn put(self, w: &mut Writer) {
         match self {
@@ -849,7 +907,11 @@ pub struct IdeaTable {
     looks: HashMap<(String, Option<String>), Look>,
     tokens: HashMap<u32, String>,
     shared: BTreeSet<u32>,
+    newly_shared: BTreeSet<u32>,
     overrides: BTreeSet<NameRowKey>,
+    written: BTreeSet<NameRowKey>,
+    tagged: HashMap<u32, String>,
+    by_tag: HashMap<String, BTreeSet<u32>>,
     since: BTreeMap<u32, BTreeMap<String, Holdings>>,
     opening: bool,
     refused: Option<String>,
@@ -894,6 +956,18 @@ fn country_ctx(appearance: &In<'_>, fields: [usize; 3], id: u32, slot: u32, tag:
     CountryCtx { slot, tag: tag.to_owned(), appearance: app }
 }
 
+fn held_tag(holders: &fold::Holders, id: u32) -> Option<(u32, String)> {
+    let holding = holders.holding();
+    let slot = holding.slots_of_id(id).find(|&slot| holding.held(slot))?;
+    let tag = holders.country(slot)?.key.as_str().split('#').next().filter(|tag| !tag.is_empty())?;
+    Some((slot, tag.to_owned()))
+}
+
+fn shared_look() -> Look {
+    let why = || TextValue::NotRecorded(reason(SHARED_KEY));
+    Look { name: why(), kind: why(), category: why(), slot: why(), art: None, category_key: why(), slot_key: why(), description: None }
+}
+
 fn name_cells(name: TextValue, look: &Look) -> Vec<Cell> {
     vec![
         Cell::Text(name),
@@ -923,7 +997,11 @@ impl IdeaTable {
             looks: HashMap::new(),
             tokens: HashMap::new(),
             shared: BTreeSet::new(),
+            newly_shared: BTreeSet::new(),
             overrides: BTreeSet::new(),
+            written: BTreeSet::new(),
+            tagged: HashMap::new(),
+            by_tag: HashMap::new(),
             since: BTreeMap::new(),
             opening: true,
             refused: None,
@@ -947,7 +1025,11 @@ impl IdeaTable {
         self.aux_ready = [false; 3];
         self.tokens.clear();
         self.shared.clear();
+        self.newly_shared.clear();
         self.overrides.clear();
+        self.written.clear();
+        self.tagged.clear();
+        self.by_tag.clear();
         self.since.clear();
         self.opening = true;
         self.refused = None;
@@ -978,33 +1060,43 @@ impl IdeaTable {
 
     fn note(&mut self, token: &str, seat: Option<Seat<'_>>, ctx: Option<&CountryCtx>, aux: &Aux<'_>) {
         let idea = idea_of(token);
-        let seat_tok = seat.map(|s| s.slot);
-        let canonical = self.canonical_look(token, seat_tok);
-        let mut emit_canonical = true;
-        match self.tokens.get(&idea) {
+        let first = match self.tokens.get(&idea) {
+            None => true,
             Some(held) if held != token => {
+                let lower = token < held.as_str();
                 if self.shared.insert(idea) {
+                    self.newly_shared.insert(idea);
                     self.records.dirty.insert(token_key(idea));
                 }
-            }
-            Some(_) if seat.is_none() => {
-                emit_canonical = false;
-            }
-            _ => {
-                if self.tokens.insert(idea, token.to_owned()).as_deref() != Some(token) {
+                if lower {
+                    self.tokens.insert(idea, token.to_owned());
                     self.records.dirty.insert(token_key(idea));
                 }
+                false
             }
+            Some(_) => false,
+        };
+        if first {
+            self.tokens.insert(idea, token.to_owned());
+            self.records.dirty.insert(token_key(idea));
         }
-        if emit_canonical {
-            let cells = name_cells(self.name_of(idea, &canonical), &canonical);
+        let first_seat = seat.and_then(|_| self.book.first_seat(token)).map(str::to_owned);
+        let canonical = self.canonical_look(token, first_seat.as_deref());
+        if self.shared.contains(&idea) {
+            let cells = name_cells(TextValue::NotRecorded(reason(SHARED_KEY)), &shared_look());
+            self.shown_names.set(NameRowKey::Canonical(idea), RowKey::new(format!("#{idea}")), cells);
+        } else if first || seat.is_some() {
+            let cells = name_cells(canonical.name.clone(), &canonical);
             self.shown_names.set(NameRowKey::Canonical(idea), RowKey::new(format!("#{idea}")), cells);
         }
         if let Some(ctx) = ctx {
-            let specific = look_with(&self.names, &self.definitions, token, seat, Some(ctx), Some(aux));
             let char_id = seat.and_then(|s| s.character);
             let (tag, hash) = tag_key(&ctx.tag);
             let key = NameRowKey::Country { tag, hash, idea, character: char_id };
+            if !self.written.insert(key) {
+                return;
+            }
+            let specific = look_with(&self.names, &self.definitions, token, seat, Some(ctx), Some(aux));
             if specific != canonical || self.overrides.contains(&key) {
                 let row_key = match char_id {
                     None => RowKey::new(format!("{}/{idea}", ctx.tag)),
@@ -1013,6 +1105,67 @@ impl IdeaTable {
                 let cells = name_cells(self.name_of(idea, &specific), &specific);
                 self.shown_names.set(key, row_key, cells);
                 self.overrides.insert(key);
+            }
+        }
+    }
+
+    fn retag(&mut self, id: u32, tag: Option<&str>) {
+        let old = match tag {
+            Some(tag) => self.tagged.insert(id, tag.to_owned()),
+            None => self.tagged.remove(&id),
+        };
+        if old.as_deref() == tag {
+            return;
+        }
+        if let Some(old) = old
+            && let Some(ids) = self.by_tag.get_mut(&old)
+        {
+            ids.remove(&id);
+            if ids.is_empty() {
+                self.by_tag.remove(&old);
+            }
+        }
+        if let Some(tag) = tag {
+            self.by_tag.entry(tag.to_owned()).or_default().insert(id);
+        }
+    }
+
+    fn name_country(&mut self, id: u32, holders: &fold::Holders, appearance: &In<'_>, aux: &Aux<'_>) {
+        let ctx = held_tag(holders, id).map(|(slot, tag)| country_ctx(appearance, self.appearance_fields, id, slot, &tag));
+        self.retag(id, ctx.as_ref().map(|ctx| ctx.tag.as_str()));
+        let held: Vec<(String, Option<(Option<u32>, String)>)> = self.book.held(id).into_iter().map(|(t, s)| (t.to_owned(), s.map(|seat| (seat.character, seat.slot.to_owned())))).collect();
+        for (token, seat) in held {
+            let seat_ref = seat.as_ref().map(|(character, slot)| Seat { character: *character, slot: slot.as_str() });
+            self.note(&token, seat_ref, ctx.as_ref(), aux);
+        }
+    }
+
+    fn names_hour(&mut self, holders: &fold::Holders, appearance: &In<'_>, aux: &Aux<'_>, changed: &Changed, all: bool) {
+        let mut countries: BTreeSet<u32> = if all { self.book.countries() } else { changed.countries.clone() };
+        if all {
+            self.tagged.clear();
+            self.by_tag.clear();
+        } else {
+            for token in &self.book.moved {
+                countries.extend(self.book.seated(token));
+            }
+            let tags: BTreeSet<String> = countries.iter().filter_map(|&id| held_tag(holders, id)).map(|(_, tag)| tag).collect();
+            for tag in tags {
+                countries.extend(self.by_tag.get(&tag).into_iter().flatten().copied());
+            }
+        }
+        self.written.clear();
+        for id in countries {
+            self.name_country(id, holders, appearance, aux);
+        }
+        loop {
+            let shared = std::mem::take(&mut self.newly_shared);
+            if shared.is_empty() {
+                break;
+            }
+            self.written.retain(|key| !shared.contains(&key.idea()));
+            for id in self.book.holding_ideas(&shared) {
+                self.name_country(id, holders, appearance, aux);
             }
         }
     }
@@ -1316,25 +1469,7 @@ impl Fold for IdeaTable {
         match self.mode {
             Mode::Names => {
                 let aux = Aux { characters: (&characters, self.character_fields), tokens: (&tokens, self.lexical_field) };
-                let countries: Vec<u32> = if changed.all || holders_changed { self.book.countries().into_iter().collect() } else { changed.countries.iter().copied().collect() };
-                for id in countries {
-                    let slot = holding.slots_of_id(id).find(|&s| holding.held(s));
-                    let ctx = slot.and_then(|s| {
-                        let country = holders.country(s)?;
-                        let tag = country.key.as_str().split('#').next().filter(|t| !t.is_empty())?;
-                        Some(country_ctx(&appearance, self.appearance_fields, id, s, tag))
-                    });
-                    let held: Vec<(String, Option<(Option<u32>, String)>)> = self
-                        .book
-                        .held(id)
-                        .into_iter()
-                        .map(|(t, s)| (t.to_owned(), s.map(|seat| (seat.character, seat.slot.to_owned()))))
-                        .collect();
-                    for (token, seat) in held {
-                        let seat_ref = seat.as_ref().map(|(character, slot)| Seat { character: *character, slot: slot.as_str() });
-                        self.note(&token, seat_ref, ctx.as_ref(), &aux);
-                    }
-                }
+                self.names_hour(holders, &appearance, &aux, &changed, changed.all || holders_changed);
             }
             Mode::Held => {
                 let whole = changed.all || was_refused || holders.renamed() || holders.whole();

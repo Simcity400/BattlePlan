@@ -597,12 +597,14 @@ impl HistoricalJoins {
         }
         if holders.whole || holders.moved || self.last_holder_hour.is_none() {
             let mut present: HashMap<u128, (u32, u32, Arc<str>)> = HashMap::new();
-            for (row_slot, key) in holders.rows() {
+            let rows = holders.rows();
+            let spelled = crate::casualty_totals::own_spellings(holders, self.tag_col, &rows);
+            for (_, key) in rows {
                 let (number, slot, id) = ((key >> 96) as u32, (key >> 32) as u32, key as u32);
                 if number == UNKNOWN || slot == NONE {
                     continue;
                 }
-                if let Some(tag) = self.resolve_tag(number, holders.text(self.tag_col, row_slot), names) {
+                if let Some(tag) = self.resolve_tag(number, spelled.get(&number).copied(), names) {
                     present.insert(key, (slot, id, tag));
                 }
             }
@@ -623,10 +625,14 @@ impl HistoricalJoins {
             self.last_holder_hour = Some(hour);
             return true;
         }
-        for &(_, key) in holders.deleted() {
+        let mut deleted: Vec<u128> = holders.deleted().iter().map(|&(_, key)| key).collect();
+        deleted.sort_unstable();
+        for key in deleted {
             self.close_holder_key(key);
         }
-        for (row_slot, key) in holders.touched() {
+        let touched = holders.touched();
+        let spelled = crate::casualty_totals::own_spellings(holders, self.tag_col, &touched);
+        for (_, key) in touched {
             if self.open_rows.contains_key(&key) {
                 continue;
             }
@@ -634,7 +640,7 @@ impl HistoricalJoins {
             if number == UNKNOWN || slot == NONE {
                 continue;
             }
-            if let Some(tag) = self.resolve_tag(number, holders.text(self.tag_col, row_slot), names) {
+            if let Some(tag) = self.resolve_tag(number, spelled.get(&number).copied(), names) {
                 self.open_holder(key, slot, id, tag, hour);
             }
         }
