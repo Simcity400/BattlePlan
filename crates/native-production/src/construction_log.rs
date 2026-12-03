@@ -4,12 +4,13 @@ use std::sync::Arc;
 use dataset::definitions::Definitions;
 use dataset::fold::{self, HOLDER_TABLES, Holding, Hour, In, Input, Seed};
 use dataset::handover::{self, Kept, Scalars};
+use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::log::{Amendment, Birth, LogOut};
 use dataset::rows::reason;
 use dataset::stream::Dark;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Names, Shape, Stream, StreamDataset};
 use replay_data::rows::{ConstructionProjectRow as P, TableId};
-use widget_core::model::{Cell, Codec, CodecError, Reader, Writer};
+use widget_core::model::{Cell, Codec, CodecError, Reader, RowKey, Writer};
 use widget_core::{Text, TextValue, Value};
 
 pub static LOG: Descriptor = Descriptor {
@@ -127,6 +128,77 @@ fn project_of(r: &mut Reader<'_>) -> Result<Project, CodecError> {
     Ok(Project { born, cells: r.list(Cell::decode)? })
 }
 
+const NONE: u8 = 0;
+const NO_TOKEN: u8 = 1;
+const UNREAD: u8 = 2;
+const NOT_UTF8: u8 = 3;
+const UNSPELLED: u8 = 4;
+
+fn building_cells(names: &Names, definitions: &Definitions, key: &NameKey) -> Option<(Cell, Cell)> {
+    let spelling = match key.list() {
+        [NameKey::Spelling(spelling)] => spelling,
+        [NameKey::Code(NO_TOKEN)] => return Some((missing(NO_BUILDING), Cell::Empty)),
+        [NameKey::Code(UNREAD), NameKey::Recorded(why)] => return Some((missing(why), Cell::Empty)),
+        [NameKey::Code(NOT_UTF8)] => return Some((missing("The building type token is not UTF-8"), Cell::Empty)),
+        [NameKey::Code(UNSPELLED), NameKey::Id(token)] => return Some((missing(&format!("Lexical tokens lack building type token {token}")), Cell::Empty)),
+        _ => return None,
+    };
+    Some(match definitions.building(spelling) {
+        Ok(Some(building)) => {
+            let art = building.special_icon.as_deref().map_or(Cell::Empty, |sprite| Cell::Art(dataset::art::sprite(sprite, &**spelling)));
+            (Cell::Text(names.text(&building.name_key)), art)
+        }
+        Ok(None) => (Cell::Text(names.text(spelling)), Cell::Empty),
+        Err(why) => (missing(&why), Cell::Empty),
+    })
+}
+
+fn state_text(names: &Names, definitions: &Definitions, id: Option<i64>) -> Option<TextValue> {
+    let id = u32::try_from(id?).ok().filter(|&id| id != 0)?;
+    Some(match definitions.state(id) {
+        Ok(Some(state)) => match state.name_key {
+            Ok(key) => names.text(&key),
+            Err(why) => TextValue::NotRecorded(reason(&why)),
+        },
+        Ok(None) => TextValue::NotRecorded(reason(&format!("The recorded content defines no state {id}"))),
+        Err(why) => TextValue::NotRecorded(reason(&why)),
+    })
+}
+
+fn id_key(id: Option<i64>) -> NameKey {
+    id.map_or(NameKey::Code(NONE), |id| NameKey::Id(id as u64))
+}
+
+fn id_of(key: &NameKey) -> Option<Option<i64>> {
+    match key {
+        NameKey::Code(NONE) => Some(None),
+        NameKey::Id(id) => Some(Some(*id as i64)),
+        _ => None,
+    }
+}
+
+fn place_cell(names: &Names, definitions: &Definitions, key: &NameKey) -> Option<Cell> {
+    let [from, to, NameKey::Code(railway)] = key.list() else { return None };
+    let from = state_text(names, definitions, id_of(from)?);
+    let to = state_text(names, definitions, id_of(to)?);
+    Some(match (from, to) {
+        (Some(from), Some(to)) if *railway != 0 && from != to => match (from.text(), to.text()) {
+            (Some(a), Some(b)) => Text::new(format!("{} \u{2013} {}", a.as_str(), b.as_str())).map_or(Cell::Text(from), |t| Cell::Text(TextValue::Known(t))),
+            (None, _) => Cell::Text(from),
+            (_, None) => Cell::Text(to),
+        },
+        (Some(from), _) => Cell::Text(from),
+        (None, Some(to)) => Cell::Text(to),
+        (None, None) => missing(NO_PLACE),
+    })
+}
+
+pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
+    let [building, place] = key?.list() else { return None };
+    let (building, art) = building_cells(&facts.names, &facts.definitions, building)?;
+    Some(Named::Cells(vec![building, art, place_cell(&facts.names, &facts.definitions, place)?]))
+}
+
 pub struct ConstructionLog {
     out: LogOut,
     names: Arc<Names>,
@@ -137,6 +209,7 @@ pub struct ConstructionLog {
     open: Kept<u64, Project>,
     stale: bool,
     told: Scalars,
+    keyed: Keyed,
 }
 
 impl ConstructionLog {
@@ -151,6 +224,7 @@ impl ConstructionLog {
             open: Kept::new(),
             stale: true,
             told: Scalars::default(),
+            keyed: Keyed::default(),
         }
     }
 
@@ -171,52 +245,21 @@ impl ConstructionLog {
         rows.number(self.columns[field], row)
     }
 
-    fn building(&self, lexical: &In<'_>, token: Option<i64>) -> (Cell, Cell) {
-        let Some(token) = token.and_then(|t| u32::try_from(t).ok()) else { return (missing(NO_BUILDING), Cell::Empty) };
+    fn building_key(&self, lexical: &In<'_>, token: Option<i64>) -> NameKey {
+        let Some(token) = token.and_then(|t| u32::try_from(t).ok()) else { return NameKey::Code(NO_TOKEN) };
         if !lexical.complete() {
-            return (missing(&lexical.refusal(TableId::LexicalTokens)), Cell::Empty);
+            return NameKey::List(vec![NameKey::Code(UNREAD), NameKey::Recorded(Arc::from(lexical.refusal(TableId::LexicalTokens).as_str()))]);
         }
-        let spelling = match lexical.find(u128::from(token)).and_then(|slot| lexical.text(self.literal, slot)).filter(|t| !t.is_empty()).map(std::str::from_utf8) {
-            Some(Ok(spelling)) => spelling,
-            Some(Err(_)) => return (missing("The building type token is not UTF-8"), Cell::Empty),
-            None => return (missing(&format!("Lexical tokens lack building type token {token}")), Cell::Empty),
-        };
-        match self.definitions.building(spelling) {
-            Ok(Some(building)) => {
-                let art = building.special_icon.as_deref().map_or(Cell::Empty, |sprite| Cell::Art(dataset::art::sprite(sprite, spelling)));
-                (Cell::Text(self.names.text(&building.name_key)), art)
-            }
-            Ok(None) => (Cell::Text(self.names.text(spelling)), Cell::Empty),
-            Err(why) => (missing(&why), Cell::Empty),
+        match lexical.find(u128::from(token)).and_then(|slot| lexical.text(self.literal, slot)).filter(|t| !t.is_empty()).map(std::str::from_utf8) {
+            Some(Ok(spelling)) => NameKey::Spelling(Arc::from(spelling)),
+            Some(Err(_)) => NameKey::Code(NOT_UTF8),
+            None => NameKey::List(vec![NameKey::Code(UNSPELLED), NameKey::Id(u64::from(token))]),
         }
     }
 
-    fn state(&self, id: Option<i64>) -> Option<TextValue> {
-        let id = u32::try_from(id?).ok().filter(|&id| id != 0)?;
-        Some(match self.definitions.state(id) {
-            Ok(Some(state)) => match state.name_key {
-                Ok(key) => self.names.text(&key),
-                Err(why) => TextValue::NotRecorded(reason(&why)),
-            },
-            Ok(None) => TextValue::NotRecorded(reason(&format!("The recorded content defines no state {id}"))),
-            Err(why) => TextValue::NotRecorded(reason(&why)),
-        })
-    }
-
-    fn place(&self, rows: &In<'_>, row: u32) -> Cell {
-        let from = self.state(self.number(rows, 4, row));
-        let to = self.state(self.number(rows, 5, row));
+    fn place_key(&self, rows: &In<'_>, row: u32) -> NameKey {
         let railway = self.number(rows, 0, row) == Some(i64::from(P::RAILWAY));
-        match (from, to) {
-            (Some(from), Some(to)) if railway && from != to => match (from.text(), to.text()) {
-                (Some(a), Some(b)) => Text::new(format!("{} \u{2013} {}", a.as_str(), b.as_str())).map_or(Cell::Text(from), |t| Cell::Text(TextValue::Known(t))),
-                (None, _) => Cell::Text(from),
-                (_, None) => Cell::Text(to),
-            },
-            (Some(from), _) => Cell::Text(from),
-            (None, Some(to)) => Cell::Text(to),
-            (None, None) => missing(NO_PLACE),
-        }
+        NameKey::List(vec![id_key(self.number(rows, 4, row)), id_key(self.number(rows, 5, row)), NameKey::Code(u8::from(railway))])
     }
 
     fn levels(&self, rows: &In<'_>, row: u32, live: bool) -> Cell {
@@ -265,16 +308,19 @@ impl ConstructionLog {
         }
     }
 
-    fn cells(&self, rows: &In<'_>, lexical: &In<'_>, row: u32, owner: Cell) -> Vec<Cell> {
+    fn cells(&self, rows: &In<'_>, lexical: &In<'_>, row: u32, owner: Cell) -> (Vec<Cell>, NameKey) {
         let live = self.number(rows, 17, row).is_none_or(|e| e == i64::from(P::OPEN));
         let date = self.number(rows, 6, row).or_else(|| self.number(rows, 7, row)).map_or_else(|| missing("The project's start was not recorded"), Cell::Int);
-        let (building, art) = self.building(lexical, self.number(rows, 3, row));
+        let building_key = self.building_key(lexical, self.number(rows, 3, row));
+        let place_key = self.place_key(rows, row);
+        let (building, art) = building_cells(&self.names, &self.definitions, &building_key).unwrap_or((missing(NO_BUILDING), Cell::Empty));
+        let place = place_cell(&self.names, &self.definitions, &place_key).unwrap_or_else(|| missing(NO_PLACE));
         let factories = match (live, self.number(rows, 9, row)) {
             (false, _) => Cell::Value(Value::NotApplicable(reason(OUT_OF_QUEUE))),
             (true, Some(count)) => Cell::Int(count),
             (true, None) => Cell::Value(Value::NotRecorded(reason(NO_FACTORIES))),
         };
-        vec![date, building, art, owner, self.place(rows, row), self.levels(rows, row, live), factories, self.status(rows, row)]
+        (vec![date, building, art, owner, place, self.levels(rows, row, live), factories, self.status(rows, row)], NameKey::List(vec![building_key, place_key]))
     }
 
     fn owner(&self, rows: &In<'_>, row: u32) -> (Cell, Option<u64>) {
@@ -305,7 +351,12 @@ impl ConstructionLog {
 }
 
 impl Stream for ConstructionLog {
+    fn keys_mut(&mut self) -> Option<&mut Keyed> {
+        Some(&mut self.keyed)
+    }
+
     fn hour(&mut self, at: &Hour<'_>) {
+        self.keyed.clear();
         self.out.begin(at.hour);
         if at.fresh {
             self.reset();
@@ -338,17 +389,19 @@ impl Stream for ConstructionLog {
             let id = key as u64;
             match self.open.get(&id) {
                 Some(project) => {
-                    let cells = self.cells(&rows, &lexical, row, project.cells[COUNTRY].clone());
+                    let (cells, named) = self.cells(&rows, &lexical, row, project.cells[COUNTRY].clone());
                     if cells != project.cells {
                         let born = project.born;
+                        self.keyed.set(&RowKey::new(id.to_string()), named);
                         self.out.amend(Amendment { index: Vec::new(), born, id, cells: cells.clone(), children: Vec::new() });
                         self.open.insert(id, Project { born, cells });
                     }
                 }
                 None => {
                     let (owner, slot) = self.owner(&rows, row);
-                    let cells = self.cells(&rows, &lexical, row, owner);
+                    let (cells, named) = self.cells(&rows, &lexical, row, owner);
                     let index = slot.map(|slot| vec![(COUNTRY as u8, slot)]).unwrap_or_default();
+                    self.keyed.set(&RowKey::new(id.to_string()), named);
                     self.out.born(Birth { id, index, cells: cells.clone(), children: Vec::new() });
                     self.open.insert(id, Project { born: at.hour, cells });
                 }
