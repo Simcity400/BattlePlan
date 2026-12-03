@@ -32,10 +32,9 @@ fn scaled(value: &Value) -> Option<i128> {
 
 fn summary(short: usize, unrecorded: usize) -> String {
     match (short, unrecorded) {
-        (s, u) if s > 0 && u > 0 => format!("{s} short \u{00b7} {u} not recorded"),
-        (s, 0) if s > 0 => format!("{s} short"),
-        (0, u) if u > 0 => format!("{u} not recorded"),
-        _ => "No shortages".to_owned(),
+        (s, _) if s > 0 => format!("{s} short"),
+        (_, 0) => "No shortages".to_owned(),
+        _ => widget_core::missing::DASH.to_owned(),
     }
 }
 
