@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use recording_format::cell::OPTIONAL_NONE;
 use recording_format::ids::year_of;
-use recording_format::{Birth, ColumnKind, FACT_TABLE, FormDecl, FormKind, RecordingFile, RunDir, Shape, TableDir};
+use recording_format::{Birth, ColumnKind, FACT_TABLE, FormDecl, FormKind, RecordingFile, RunDir, Shape, StartReason, TableDir};
 
 use crate::facts::{FactPack, Pack};
 use crate::plane::{ABSENT, Changes, MISSING, Plane, UNRECORDED};
@@ -121,6 +121,7 @@ fn run_info(dir: &RunDir, lexicon: &recording_format::Lexicon, forms: &[FormDecl
         first: dir.start.first,
         last: dir.through,
         live: !dir.finished,
+        loaded: dir.start.reason == StartReason::Load,
         segments: vec![Segment { first: dir.start.first, last: dir.through, gap_after: None }],
         parent,
         candidates,

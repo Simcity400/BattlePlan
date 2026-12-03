@@ -510,7 +510,7 @@ pub fn build_with(seed: u64, plans: &[RunPlan], keys: usize, r: usize, ceiling: 
             },
         ];
         tables.sort_by_key(|table| table.table);
-        runs.push(RunInfo { id, first: plan.first, last: plan.last, live: false, segments, parent, candidates, tables });
+        runs.push(RunInfo { id, first: plan.first, last: plan.last, live: false, loaded: false, segments, parent, candidates, tables });
         let mut held = HashMap::new();
         held.insert(setup.state, state);
         held.insert(TableId::Form(TOTALS), totals);
