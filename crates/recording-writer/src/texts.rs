@@ -6,6 +6,8 @@ use replay_columnar::store::{Store, Value};
 
 pub const TEXTS: &str = "recorder.texts";
 
+pub const REASON: u16 = u16::MAX;
+
 pub fn text_key(table: usize, column: u16, ordinal: u32) -> Key {
     ((table as Key) << 96) | (Key::from(column) << 64) | Key::from(ordinal)
 }

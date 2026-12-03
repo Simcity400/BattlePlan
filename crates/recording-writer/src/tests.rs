@@ -14,7 +14,7 @@ use replay_columnar::unit::Discard;
 
 use crate::spec::{Recorded, table_spec};
 use crate::transpose::NOT_READ;
-use crate::{Cadence, HourWriter, NoForms, Settings};
+use crate::{Cadence, HourTimings, HourWriter, NoForms, Settings};
 
 const RUN: RunId = RunId(0);
 const BRANCH: u64 = 7;
@@ -77,6 +77,10 @@ fn put(value: &Value) -> Put<'_> {
     }
 }
 
+fn wide_numbers() -> bool {
+    recording_format::ColumnKind::of(replay_data::rows::Kind::OptionalI64) == recording_format::ColumnKind::Number
+}
+
 fn expected(value: Option<&Value>, strings: &[Vec<u8>]) -> OwnedCell {
     match value {
         None | Some(Value::Unrecord) => OwnedCell::Unrecorded,
@@ -84,6 +88,8 @@ fn expected(value: Option<&Value>, strings: &[Vec<u8>]) -> OwnedCell {
         Some(Value::OptU32(Some(value))) => OwnedCell::Number(i64::from(*value)),
         Some(Value::OptU32(None)) => OwnedCell::Number(OPTIONAL_NONE),
         Some(Value::Text(id)) => OwnedCell::Bytes(strings[*id as usize].clone()),
+        Some(Value::OptI64(Some(value))) if wide_numbers() => OwnedCell::Number(*value),
+        Some(Value::OptI64(None)) if wide_numbers() => OwnedCell::Missing(recording_format::StringId(u32::MAX)),
         Some(Value::OptI64(Some(value))) => OwnedCell::Bytes(value.to_le_bytes().to_vec()),
         Some(Value::OptI64(None)) => OwnedCell::Bytes(Vec::new()),
         Some(Value::U8(value)) => OwnedCell::Number(i64::from(*value)),
@@ -106,6 +112,7 @@ enum Op {
 struct Step {
     strings: Vec<Vec<u8>>,
     ops: Vec<Op>,
+    reads: Vec<(usize, Status, bool)>,
 }
 
 #[derive(Clone, Debug)]
@@ -121,6 +128,7 @@ struct Truth {
     read: Vec<u128>,
     log: Vec<(u128, Hour, Vec<OwnedCell>)>,
     strings: Vec<Vec<u8>>,
+    reads: [bool; 2],
 }
 
 struct History {
@@ -175,6 +183,7 @@ fn history(seed: u64, first: Hour, hours: usize) -> History {
         read: Vec::new(),
         log: Vec::new(),
         strings: Vec::new(),
+        reads: [true; 2],
     };
     let mut steps = Vec::with_capacity(hours);
     let mut truths = Vec::with_capacity(hours);
@@ -183,7 +192,11 @@ fn history(seed: u64, first: Hour, hours: usize) -> History {
         let hour = first + at as Hour;
         let mut step = Step::default();
         if random.chance(30) {
-            let text = format!("name {}", truth.strings.len()).into_bytes();
+            let text = match truth.strings.len() {
+                0 => b"name 0".to_vec(),
+                held if random.chance(35) => truth.strings[random.below(held as u64) as usize].clone(),
+                held => format!("name {held}").into_bytes(),
+            };
             step.strings.push(text.clone());
             truth.strings.push(text);
         }
@@ -235,6 +248,12 @@ fn history(seed: u64, first: Hour, hours: usize) -> History {
                 step.ops.push(Op::Status { table: 0, status, read });
             }
         }
+        let daily = (hour - DAILY_SLOT as Hour).rem_euclid(24) == 0;
+        truth.reads = match at {
+            0 => [true; 2],
+            _ => [!random.chance(10), if daily { !random.chance(20) } else { random.chance(5) }],
+        };
+        step.reads = vec![(0, truth.status[0], truth.reads[0]), (1, Status::Complete, truth.reads[1])];
         if random.chance(30) {
             for _ in 0..=random.below(2) {
                 let cells: Vec<Value> = kinds[LOG]
@@ -266,9 +285,16 @@ fn apply(store: &mut Store, hour: Hour, step: &Step) -> io::Result<()> {
     let appends: Vec<&[u8]> = step.strings.iter().map(Vec::as_slice).collect();
     store.begin_hour(hour, &appends)?;
     for op in &step.ops {
-        if let Op::Status { table, status, .. } = op {
-            store.status(*table, *status, true, Some(hour), *table == 0)?;
+        if let Op::Status { table, status, .. } = op
+            && *table == LOG
+        {
+            store.status(*table, *status, true, Some(hour), false)?;
         }
+    }
+    for &(table, status, read) in &step.reads {
+        let sampled = if read { Some(hour) } else { store.table_state(table).and_then(|held| held.sampled_at()) };
+        store.status(table, status, read, sampled, table == 0)?;
+        assert_eq!(store.read_this_hour(table), Some(read), "the store keeps the hour's read mark");
     }
     for op in &step.ops {
         match op {
@@ -321,10 +347,16 @@ fn hour_of(history: &History, at: usize) -> Hour {
     history.first + at as Hour
 }
 
+fn timings_of(hour: Hour) -> HourTimings {
+    let hour = hour.unsigned_abs();
+    HourTimings { flags: (hour % 7) as u8, callback_ns: u64::from(hour) * 1_000 + 17, pool_bytes: u64::from(hour) * 3, dropped_frames: u64::from(hour % 5) }
+}
+
 fn write_from<S: Sink>(writer: &mut HourWriter<S>, store: &mut Store, history: &History, from: usize) -> io::Result<()> {
     for at in from..history.steps.len() {
         let hour = hour_of(history, at);
         apply(store, hour, &history.steps[at])?;
+        writer.timed(timings_of(hour));
         writer.hour(store, hour)?;
         if writer.due() {
             writer.commit(Some(&*store), b"the caller's own state")?;
@@ -361,8 +393,28 @@ fn check_every_hour(bytes: Vec<u8>, history: &History) {
     let dir = file.run_dir(RUN).expect("the run's directory");
     let lexicon = file.lexicon(&dir).expect("the run's lexicon");
     let kinds = kinds();
+    let census = file.census().expect("the file's census");
+    assert_eq!(census.total(), census.length, "the census counts every byte of the file once");
+    let hidden = |name: &str| {
+        let form = file.root().forms.iter().position(|decl| decl.name == name).expect("a hidden recorder table");
+        dir.tables.iter().position(|held| held.spec.table == TableId::Carry(recording_format::FormId(form as u16))).expect("declared in the run")
+    };
+    let (reads, timings) = (hidden(recording_format::marks::READS), hidden(recording_format::marks::TIMINGS));
     for (at, truth) in history.truth.iter().enumerate() {
         let hour = hour_of(history, at);
+        let marked = log_at(&file, &dir, reads, hour).expect("the read marks");
+        for table in 0..2 {
+            let key = recording_format::marks::reads_key(dir.tables[table].spec.table).expect("a recorded table");
+            let exceptions: Vec<&recording_format::scan::LoggedRow> = marked.iter().filter(|row| row.born == hour && row.key == key).collect();
+            assert!(exceptions.len() <= 1, "one read mark per table per hour");
+            let exception = exceptions.first().map(|row| row.cells[0] == OwnedCell::Number(1));
+            let read = recording_format::marks::read_at(dir.tables[table].spec.refresh, hour, exception);
+            assert_eq!(read, truth.reads[table], "table {table} read at hour {hour}: its rule corrected by its exceptions");
+        }
+        let timed: Vec<recording_format::scan::LoggedRow> = log_at(&file, &dir, timings, hour).expect("the timings").into_iter().filter(|row| row.born == hour).collect();
+        let want = timings_of(hour);
+        let cells: Vec<OwnedCell> = [i64::from(want.flags), want.callback_ns as i64, want.pool_bytes as i64, want.dropped_frames as i64].into_iter().map(OwnedCell::Number).collect();
+        assert_eq!(timed.iter().map(|row| row.cells.clone()).collect::<Vec<_>>(), [cells], "the collector's timings at hour {hour}");
         for table in 0..2 {
             let held = &dir.tables[table];
             let keys = file.keys(held).expect("the table's keys");
@@ -504,7 +556,7 @@ fn same_rows(kinds: &[Held], rebuilt: TableView<'_>, replayed: TableView<'_>, wh
         assert_eq!(rebuilt.key(slot), replayed.key(slot), "{what}: the key at slot {slot}");
         for column in 0..kinds.len() {
             let text = |view: &TableView<'_>| match view.value(column, slot) {
-                StoreValue::Text(id) => Err(view.string(id).map(<[u8]>::to_vec)),
+                StoreValue::Text(id) => Err((id, view.string(id).map(<[u8]>::to_vec))),
                 value => Ok(format!("{value:?}")),
             };
             assert_eq!(text(&rebuilt), text(&replayed), "{what}: slot {slot} column {column}");
@@ -627,4 +679,22 @@ fn a_recording_taken_up_by_a_build_that_summarises_other_columns_is_refused_by_n
     assert!(refused.to_string().starts_with(crate::NOT_CONTINUED), "{refused}");
     let (mut writer, _) = HourWriter::resume(Stopping::holding(unbroken.bytes[..cut].to_vec()), &file, settings, Box::new(NoForms)).expect("the same build takes it up");
     writer.rebuild(&file, &mut fresh_store(), &mut |_| Ok(())).expect("the same build continues it");
+}
+
+fn repeats_a_text(history: &History) -> bool {
+    let Some(last) = history.truth.last() else { return false };
+    let first_of = |id: u32| last.strings.iter().position(|text| *text == last.strings[id as usize]).map(|at| at as u32);
+    history.steps.iter().flat_map(|step| &step.ops).any(|op| match op {
+        Op::Write { value: Value::Text(id), .. } => first_of(*id) != Some(*id),
+        Op::Insert { cells, .. } => cells.iter().flatten().any(|cell| matches!(cell, Value::Text(id) if first_of(*id) != Some(*id))),
+        _ => false,
+    })
+}
+
+#[test]
+fn a_run_whose_strings_repeat_bytes_is_taken_up_with_every_text_s_own_id() {
+    let history = (200..400).map(|seed| history(seed, 10, 60)).find(repeats_a_text).expect("a history whose cells hold a later id of a repeated text");
+    for rule in RULES {
+        crash_everywhere(&history, &settings(Cadence { hours: 4, bytes: u64::MAX }, rule), 1);
+    }
 }
