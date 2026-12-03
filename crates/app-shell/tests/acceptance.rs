@@ -3270,7 +3270,7 @@ const SITES: &[(&str, &str, &str, &[&str])] = &[
     ("chrome.rs", "detail_modal", PLATE, &[]),
     ("map_controls.rs", "segment", CHROME, &[]),
     ("map_controls.rs", "gear", PLATE, &[]),
-    ("update_entry.rs", "draw", CHROME, &["warning_mark", "primary_band"]),
+    ("update_entry.rs", "draw", CHROME, &["warning_mark"]),
     ("update_entry.rs", "draw", PLATE, &["overlay_ink", "quiet_ink", "primary_ink"]),
     ("recording_diagnostics.rs", "rows", PANEL, &[]),
     ("arrange.rs", "tool", CHROME, &[]),
@@ -3699,12 +3699,13 @@ fn a_widget_with_selected_country_tags_excludes_other_countries() {
 }
 
 #[test]
-fn the_playback_frame_rate_offers_only_rates_the_app_applies() {
+fn the_playback_frame_rate_offers_every_rate_the_app_applies_including_uncapped() {
     let run = Run::new("frame-rates");
     let mut saved = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
     saved["appearance"]["frame_rate"] = json!("Uncapped");
     let end = run.play(script([vec![frames(1), app(json!({ "Settings": saved })), app(json!({ "Go": { "Settings": "Appearance" } })), frames(3)]]), &[]);
-    assert!(find(&end, "Uncapped").is_none(), "a rate the app does not pace by is not offered");
+    assert!(find(&end, app_shell::settings_page::UNCAPPED).is_some(), "Uncapped is offered, because the dashboard clock paces by the display's rate (shell::frame_rate)");
+    assert!(include_str!("../src/shell.rs").contains("FrameRate::Uncapped => display"), "and Uncapped is the display's rate, not 60");
     for rate in ["30", "60", "120"] {
         assert!(find(&end, rate).is_some(), "{rate} is offered");
     }
