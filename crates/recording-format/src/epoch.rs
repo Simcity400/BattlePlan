@@ -315,6 +315,7 @@ struct Prior {
     states: Vec<u8>,
     heap: Vec<u8>,
     spans: Vec<(u32, u32)>,
+    dense: Vec<i64>,
 }
 
 impl Prior {
@@ -334,47 +335,48 @@ impl Prior {
         if chunks != keys.div_ceil(CHUNK) {
             return Err(Refused::damaged("an epoch's snapshot", "holds another number of chunks than its keys need"));
         }
-        let mut lengths = Vec::with_capacity(chunks.min(bytes.remaining()));
+        let mut lengths = *bytes;
         for _ in 0..chunks {
-            lengths.push(bytes.count()?);
+            bytes.count()?;
         }
+        self.numbers.clear();
         self.numbers.reserve(keys);
-        let mut states: Vec<u8> = Vec::new();
+        self.states.clear();
         let mut planes = false;
-        for (chunk, &length) in lengths.iter().enumerate() {
+        for chunk in 0..chunks {
+            let length = lengths.count()?;
             let held = CHUNK.min(keys - chunk * CHUNK);
             let mut part = Bytes::new(bytes.raw(length)?);
             let flags = part.u8()?;
             let start = self.numbers.len();
             if flags & (PLANE | ALL_ABSENT) != 0 && !planes {
-                states.resize(start, VALUE);
+                self.states.resize(start, VALUE);
                 planes = true;
             }
             if flags & ALL_ABSENT != 0 {
-                states.resize(start + held, ABSENT);
+                self.states.resize(start + held, ABSENT);
                 self.numbers.resize(start + held, 0);
                 part.finish("a snapshot chunk")?;
                 continue;
             }
             if flags & PLANE != 0 {
-                part.plane(held, &mut states)?;
-                let numbered = states[start..start + held].iter().filter(|&&state| carries(state)).count();
-                let mut dense = Vec::with_capacity(numbered);
-                part.unpack_signed(numbered, &mut dense)?;
-                let mut dense = dense.into_iter();
-                for at in start..start + held {
-                    let number = if carries(states[at]) { dense.next().unwrap_or(0) } else { 0 };
-                    self.numbers.push(number);
+                part.plane(held, &mut self.states)?;
+                let numbered = self.states[start..start + held].iter().filter(|&&state| carries(state)).count();
+                self.dense.clear();
+                part.unpack_signed(numbered, &mut self.dense)?;
+                let mut dense = self.dense.iter();
+                for &state in &self.states[start..start + held] {
+                    self.numbers.push(if carries(state) { dense.next().copied().unwrap_or(0) } else { 0 });
                 }
             } else {
                 if planes {
-                    states.resize(start + held, VALUE);
+                    self.states.resize(start + held, VALUE);
                 }
                 part.unpack_signed(held, &mut self.numbers)?;
             }
             if self.kind == ColumnKind::Bytes {
                 for at in start..start + held {
-                    let state = if planes { states[at] } else { VALUE };
+                    let state = if planes { self.states[at] } else { VALUE };
                     if state == VALUE {
                         let length = usize::try_from(self.numbers[at]).map_err(|_| Refused::damaged("an epoch's snapshot", "holds a negative length"))?;
                         let value = part.raw(length)?;
@@ -384,7 +386,9 @@ impl Prior {
             }
             part.finish("a snapshot chunk")?;
         }
-        self.states = if planes { states } else { vec![VALUE; self.numbers.len()] };
+        if !planes {
+            self.states.resize(self.numbers.len(), VALUE);
+        }
         Ok(())
     }
 }
@@ -505,9 +509,26 @@ pub struct EpochCursor<P> {
     scratch: Scratch,
 }
 
+impl<P> Default for EpochCursor<P> {
+    fn default() -> Self {
+        let prior = Prior { kind: ColumnKind::Number, numbers: Vec::new(), states: Vec::new(), heap: Vec::new(), spans: Vec::new(), dense: Vec::new() };
+        EpochCursor { parts: Vec::new(), heads: Vec::new(), first: 0, keys: 0, snapshot: 0..0, prior, part: 0, run: Run::default(), through: 0, decoded: 0, scratch: Scratch::default() }
+    }
+}
+
 impl<P: AsRef<[u8]>> EpochCursor<P> {
     pub fn open<S: EpochSink + ?Sized>(parts: Vec<P>, sink: &mut S) -> Result<EpochCursor<P>, Refused> {
-        let (head, rest) = parts.split_first().ok_or_else(|| Refused::damaged("an epoch", "names no parts"))?;
+        let mut cursor = EpochCursor { parts, ..EpochCursor::default() };
+        cursor.reopen(sink)?;
+        Ok(cursor)
+    }
+
+    pub fn parts_mut(&mut self) -> &mut Vec<P> {
+        &mut self.parts
+    }
+
+    pub fn reopen<S: EpochSink + ?Sized>(&mut self, sink: &mut S) -> Result<(), Refused> {
+        let (head, rest) = self.parts.split_first().ok_or_else(|| Refused::damaged("an epoch", "names no parts"))?;
         let mut bytes = open_section(SectionKind::Epoch, head.as_ref())?;
         let kind = ColumnKind::from_tag(bytes.u8()?).ok_or_else(|| Refused::damaged("an epoch", "names an unknown column kind"))?;
         let first = bytes.hour()?;
@@ -522,7 +543,8 @@ impl<P: AsRef<[u8]>> EpochCursor<P> {
         let snapshot = bytes.at();
         bytes.raw(snapshot_bytes)?;
         let snapshot = snapshot..bytes.at();
-        let mut heads = Vec::with_capacity(parts.len());
+        let heads = &mut self.heads;
+        heads.clear();
         heads.push(PartHead { start: bytes.at(), after: first, through, count });
         let mut last = through;
         for part in rest {
@@ -538,10 +560,11 @@ impl<P: AsRef<[u8]>> EpochCursor<P> {
             heads.push(PartHead { start: bytes.at(), after, through, count });
             last = through;
         }
-        let prior = Prior { kind, numbers: Vec::new(), states: Vec::new(), heap: Vec::new(), spans: Vec::new() };
-        let mut cursor = EpochCursor { parts, heads, first, keys, snapshot, prior, part: 0, run: Run::default(), through: first, decoded: 0, scratch: Scratch::default() };
-        cursor.restart(sink)?;
-        Ok(cursor)
+        self.prior.kind = kind;
+        self.first = first;
+        self.keys = keys;
+        self.snapshot = snapshot;
+        self.restart(sink)
     }
 
     pub fn kind(&self) -> ColumnKind {

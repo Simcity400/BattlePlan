@@ -525,6 +525,10 @@ impl Cursor for FileCursor {
     fn held(&self) -> usize {
         self.cursor.held() + std::mem::size_of::<Self>()
     }
+
+    fn recycle(self: Box<Self>) -> Box<dyn std::any::Any + Send> {
+        self
+    }
 }
 
 impl Source for File {
@@ -572,14 +576,21 @@ impl Source for File {
         true
     }
 
-    fn cursor(&self, run: RunId, column: ColumnId, entry: &EpochEntry, plane: &mut Plane) -> io::Result<Box<dyn Cursor>> {
+    fn cursor(&self, run: RunId, column: ColumnId, entry: &EpochEntry, plane: &mut Plane, reuse: Option<Box<dyn Cursor>>) -> io::Result<Box<dyn Cursor>> {
         let info = self.info(run, column.table)?;
         let kind = info.kind(column.field).ok_or_else(|| io::Error::other(format!("{:?} has no column {:?}", column.table, column.field)))?;
         let run_first = self.dir(run)?.start.first;
         let convert = Convert { kind, alive: column.field == Field::Alive, run_first };
-        let mut sink = PlaneSink { convert: &convert, plane };
-        let cursor = self.file.cursor(entry, &mut sink).map_err(|error| damaged_epoch(error, &info.title, entry.first))?;
-        Ok(Box::new(FileCursor { cursor, convert, title: Arc::clone(&info.title) }))
+        let mut held = match reuse.map(|held| held.recycle().downcast::<FileCursor>()) {
+            Some(Ok(held)) => held,
+            _ => Box::new(FileCursor { cursor: recording_format::EpochCursor::default(), convert: Convert { kind, alive: false, run_first }, title: Arc::clone(&info.title) }),
+        };
+        held.convert = convert;
+        held.title = Arc::clone(&info.title);
+        let FileCursor { cursor, convert, .. } = &mut *held;
+        let mut sink = PlaneSink { convert, plane };
+        self.file.reopen(entry, cursor, &mut sink).map_err(|error| damaged_epoch(error, &info.title, entry.first))?;
+        Ok(held)
     }
 
     fn keys(&self, run: RunId, table: TableId) -> io::Result<Vec<Key>> {

@@ -149,27 +149,40 @@ impl RecordingFile {
         Ok(build.finish())
     }
 
-    fn parts(&self, entry: &EpochEntry) -> Result<Vec<Vec<u8>>, Refused> {
-        let mut raws = Vec::with_capacity(entry.parts.len());
+    fn parts_into(&self, entry: &EpochEntry, raws: &mut Vec<Vec<u8>>) -> Result<(), Refused> {
+        raws.resize_with(entry.parts.len(), Vec::new);
         let mut after = entry.first;
-        for (at, part) in entry.parts.iter().enumerate() {
+        for (at, (part, raw)) in entry.parts.iter().zip(raws.iter_mut()).enumerate() {
             if part.after != after || part.through < after || (at > 0 && part.changes == 0) {
                 return Err(differs(entry));
             }
-            raws.push(self.section(&part.extent)?);
+            part.extent.read_into(&*self.read, self.revision.length, raw)?;
             after = part.through;
         }
+        Ok(())
+    }
+
+    fn parts(&self, entry: &EpochEntry) -> Result<Vec<Vec<u8>>, Refused> {
+        let mut raws = Vec::with_capacity(entry.parts.len());
+        self.parts_into(entry, &mut raws)?;
         Ok(raws)
     }
 
     pub fn cursor<S: EpochSink + ?Sized>(&self, entry: &EpochEntry, sink: &mut S) -> Result<EpochCursor<Vec<u8>>, Refused> {
-        let cursor = EpochCursor::open(self.parts(entry)?, sink)?;
+        let mut cursor = EpochCursor::default();
+        self.reopen(entry, &mut cursor, sink)?;
+        Ok(cursor)
+    }
+
+    pub fn reopen<S: EpochSink + ?Sized>(&self, entry: &EpochEntry, cursor: &mut EpochCursor<Vec<u8>>, sink: &mut S) -> Result<(), Refused> {
+        self.parts_into(entry, cursor.parts_mut())?;
+        cursor.reopen(sink)?;
         let last_part = entry.parts.last().map_or(entry.first, |part| part.through);
         let fits = cursor.first() == entry.first && cursor.last() == last_part && last_part <= entry.last && cursor.keys() == entry.keys as usize && cursor.changes() == entry.changes as usize;
         if !fits {
             return Err(differs(entry));
         }
-        Ok(cursor)
+        Ok(())
     }
 
     pub fn epoch_into<S: EpochSink + ?Sized>(&self, entry: &EpochEntry, chunks: ChunkRange, sink: &mut S) -> Result<(), Refused> {
