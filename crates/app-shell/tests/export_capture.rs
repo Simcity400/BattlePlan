@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use app_harness::capture::{
-    BudgetLedger, CapturedShot, CompletionHold, EXPORT_MEMORY_BUDGET_BYTES, ExportPhase, FrameKey, GpuResourceKind,
+    BudgetLedger, CapturedShot, CompletionHold, EXPORT_MEMORY_BUDGET_BYTES, ExportPhase, FrameKey, FrameKeyKind, Work, GpuResourceKind,
     PollMode, ReadbackPoll, ReadbackSlot, ReadbackState, RenderTarget, RGBA8_4K_TIGHT_BYTES, STILL_4K_BASE_GPU_BYTES,
     UHD_4K_SIZE,
 };
@@ -275,7 +275,7 @@ fn composed_4k_target_matches_screen_graph_with_zero_differing_pixels_and_record
     });
     let mut slot = ReadbackSlot::for_rgba8(gpu.device(), UHD_4K_SIZE, wake).expect("4K readback slot");
 
-    let frame = FrameKey::new(42, 0, 10, 0.5, 1);
+    let frame = FrameKey::new(Work { job: 42, generation: 1 }, 0, FrameKeyKind::Recorded, Some(10), 0.5);
     let layout = DrawLayout::screen(UHD_4K_SIZE, 2.0).expect("4K layout");
     let (receipt, token) = draw_and_submit_readback(
         gpu.device(),
@@ -371,7 +371,7 @@ fn held_mapping_cancelled_on_4k_target_accepts_zero_frames_and_releases_charge_o
     ledger.gpu.sync_readback_slot("staging", &slot);
     assert_eq!(ledger.gpu.by_kind().get(&GpuResourceKind::ReadbackStaging), Some(&RGBA8_4K_TIGHT_BYTES));
 
-    let frame = FrameKey::new(99, 7, 15, 0.25, 2);
+    let frame = FrameKey::new(Work { job: 99, generation: 2 }, 7, FrameKeyKind::Recorded, Some(15), 0.25);
     let layout = DrawLayout::screen(UHD_4K_SIZE, 1.0).expect("layout");
     let (_, token) = draw_and_submit_readback(
         gpu.device(),
@@ -596,7 +596,7 @@ fn clipped_map_tile_passes_draw_in_z_order_inside_their_clips_before_covering_ma
 
     let canvas = scene_style::Colour { srgb: scene_style::Srgb8 { r: 20, g: 30, b: 40 }, alpha: 1.0 };
     let layout = DrawLayout::screen(size, 1.0).expect("layout");
-    let frame = FrameKey::new(11, 2, 12, 0.0, 1);
+    let frame = FrameKey::new(Work { job: 11, generation: 1 }, 2, FrameKeyKind::Recorded, Some(12), 0.0);
 
     let (receipt, _) = draw_and_submit_readback(
         gpu.device(),
@@ -682,7 +682,7 @@ fn windows_and_map_passes_draw_in_list_order_inside_their_clips_and_detached_win
     let (receipt, _) = draw_and_submit_readback(
         gpu.device(),
         gpu.queue(),
-        &DrawTarget { texture: target.texture(), layout, frame: FrameKey::new(3, 0, 0, 0.0, 1) },
+        &DrawTarget { texture: target.texture(), layout, frame: FrameKey::new(Work { job: 3, generation: 1 }, 0, FrameKeyKind::Recorded, Some(0), 0.0) },
         DrawPasses {
             canvas_clear: Some(canvas),
             renderers: vec![&mut renderer],
@@ -799,7 +799,7 @@ fn two_overlapping_detail_windows_over_a_map_pass_draw_the_same_frame_on_screen_
     draw_and_submit_readback(
         gpu.device(),
         gpu.queue(),
-        &DrawTarget { texture: target.texture(), layout, frame: FrameKey::new(9, 0, 12, 0.0, 1) },
+        &DrawTarget { texture: target.texture(), layout, frame: FrameKey::new(Work { job: 9, generation: 1 }, 0, FrameKeyKind::Recorded, Some(12), 0.0) },
         DrawPasses { canvas_clear: Some(canvas), renderers: vec![&mut renderer], layers: app_shell::details::layers(false, Some((&mut map, central)), order, Some(&mut export_chrome)) },
         &mut slot,
     )

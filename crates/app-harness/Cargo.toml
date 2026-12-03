@@ -29,6 +29,7 @@ dashboard-engine.workspace = true
 dataset.workspace = true
 platform.workspace = true
 timeline.workspace = true
+video-export.workspace = true
 catalogue.workspace = true
 views.workspace = true
 scene-marks.workspace = true
