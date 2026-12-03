@@ -1368,7 +1368,7 @@ proptest! {
     }
 
     #[test]
-    fn every_node_says_what_is_drawn_and_names_missing_reasons(g in arb_gen()) {
+    fn every_node_says_what_is_drawn_and_never_a_missing_reason(g in arb_gen()) {
         let kit = Kit::new();
         let m = model_of(&g);
         let d = draw(&kit, &m, 800.0, 4000.0);
@@ -1376,7 +1376,7 @@ proptest! {
         for p in &d.layout.placed {
             let lane = crate::facts::lane(&m.lanes, p.index);
             if let Some(r) = crate::facts::said(lane.name, "Name").reason {
-                prop_assert!(p.spoken.2.contains(r.as_str()), "{}", p.spoken.2);
+                prop_assert!(!p.spoken.2.contains(r.as_str()), "a reason is never spoken: {}", p.spoken.2);
             }
             if lane.kind != crate::Kind::Heading {
                 prop_assert!(nodes.iter().any(|n| n.role == Role::ListItem && n.name == p.spoken.0));
