@@ -57,6 +57,25 @@ impl CarryWriter {
         self.held = now;
     }
 
+    pub(crate) fn changed(&mut self, tables: &mut FormTables<'_>, changed: Vec<(u128, Option<Vec<u8>>)>) {
+        let table = tables.state(self.table);
+        for (key, record) in changed {
+            match record {
+                Some(record) => {
+                    self.held.insert(key, digest(&record));
+                    let ordinal = table.born(key);
+                    table.set(ordinal, RECORD, FileCell::bytes(&record));
+                }
+                None => {
+                    self.held.remove(&key);
+                    if let Some(ordinal) = table.ordinal(key).filter(|&ordinal| table.is_alive(ordinal)) {
+                        table.died(ordinal);
+                    }
+                }
+            }
+        }
+    }
+
     pub(crate) fn resume(&mut self, records: Option<&[(u128, Vec<u8>)]>) {
         self.held = records.map(|records| records.iter().map(|(key, record)| (*key, digest(record))).collect()).unwrap_or_default();
         self.blind = records.is_none();

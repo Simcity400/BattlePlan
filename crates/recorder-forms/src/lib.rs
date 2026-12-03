@@ -329,7 +329,10 @@ impl Forms for RecordedForms {
             if let Some(carry) = &mut dataset.carry
                 && !matches!(dataset.fold, Folding::Off)
             {
-                carry.hour(tables, dataset.fold.records());
+                match dataset.fold.changed().filter(|_| !hour.first && !self.resumed) {
+                    Some(changed) => carry.changed(tables, changed),
+                    None => carry.hour(tables, dataset.fold.records()),
+                }
             }
         }
         self.resumed = false;
