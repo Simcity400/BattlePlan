@@ -305,7 +305,11 @@ fn blank_log(name: &str, state: &LogState) -> LogState {
 }
 
 fn check(recorded: &Recorded) -> Result<usize, TestCaseError> {
-    let file = RecordingFile::open(Arc::new(recorded.bytes.clone())).expect("the recording opens");
+    let file = match RecordingFile::open(Arc::new(recorded.bytes.clone())) {
+        Ok(file) => file,
+        Err(recording_format::Refused::NoRevision) if recorded.stretches.is_empty() => return Ok(0),
+        Err(why) => panic!("the recording opens: {why}"),
+    };
     let forms = RecordedForms::new(Arc::new(Definitions::default()));
     let mut checked = 0;
     for dataset in &forms.datasets {
@@ -317,6 +321,18 @@ fn check(recorded: &Recorded) -> Result<usize, TestCaseError> {
             let dir = file.run_dir(stretch.run).expect("the run directory reads");
             let lexicon = file.lexicon(&dir).expect("the lexicon reads");
             let branch = recorded.carried == Some(true) && crate::carried(dataset.decl, dataset.registration);
+            if crate::carried(dataset.decl, dataset.registration) {
+                let form = file.root().forms.iter().position(|decl| decl.name == name).expect("the form is declared");
+                let table = dir.tables.iter().position(|held| held.spec.table == TableId::Carry(FormId(form as u16))).expect("a carried dataset keeps its carry table");
+                let joined = recorded.carried.is_some() && stretch.run != recorded.stretches[0].run;
+                let standing = dir.tables[table].standings.at(stretch.first);
+                let complete = standing == Some(Standing::Complete);
+                if joined {
+                    prop_assert_eq!(complete, branch, "{} at run {}: its carry table stands {:?} at the run's first hour", name, stretch.run.0, standing);
+                } else {
+                    prop_assert!(complete || matches!(standing, Some(Standing::Withheld(_))), "{} at run {}: its carry table stands {:?} at the first hour of a run with no join", name, stretch.run.0, standing);
+                }
+            }
             let from = if branch { recorded.stretches[0].first } else { stretch.first };
             let earlier: Vec<(u32, i32, i32)> = recorded.stretches.iter().filter(|held| held.first <= stretch.first && (branch || held.run == stretch.run)).map(|held| (held.campaign, held.first, held.last)).collect();
             let own = bake::shapes::fold(&recorded.campaign, dataset.registration, &dataset.instance, &earlier, from..=stretch.last);
