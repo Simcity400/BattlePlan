@@ -4,7 +4,7 @@ use crate::campaign::fixtures;
 use replay_journal::columnar_journal::Journal;
 use replay_data::{identity::{CaptureMode, SampleBoundary, Verification}, rows::{CampaignRow, ClockRow, TableId, TableRows}};
 use replay_capture_spool::spool::Record as Spooled;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 const CAMPAIGN: &[u8; 36] = b"21b7cc84-3028-4f65-8e0d-adf2f37ca1a6";
 const SESSION: u64 = 7;
