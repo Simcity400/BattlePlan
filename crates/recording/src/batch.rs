@@ -526,6 +526,9 @@ impl<'r> Ctx<'r> {
 
     fn warm(&self, needs: &mut [Need], order: &mut Vec<usize>) {
         order.clear();
+        if self.inner.source.cursors() {
+            return;
+        }
         order.extend(needs.iter().enumerate().filter(|(_, need)| need.epoch.is_none() && matches!(need.entry, Some(Ok(_)))).map(|(at, _)| at));
         if order.is_empty() {
             return;
@@ -557,7 +560,8 @@ impl<'r> Ctx<'r> {
             _ => Err(Refusal::Late),
         }));
         s.order.clear();
-        s.order.extend(needs.iter().enumerate().filter(|(_, need)| matches!(need.epoch, Some(Ok(_)))).map(|(at, _)| at));
+        let cursors = self.inner.source.cursors();
+        s.order.extend(needs.iter().enumerate().filter(|(_, need)| matches!(need.epoch, Some(Ok(_))) || (cursors && need.epoch.is_none() && matches!(need.entry, Some(Ok(_))))).map(|(at, _)| at));
         s.order.sort_unstable_by_key(|&at| (needs[at].run, needs[at].column, needs[at].chunks, needs[at].hour));
         if s.order.is_empty() {
             let mut lanes = self.inner.lanes();
@@ -588,20 +592,30 @@ impl<'r> Ctx<'r> {
             lane.served.clear();
             for &at in &order[range.clone()] {
                 let need = &needs[at];
-                if let Some(Ok(epoch)) = &need.epoch {
-                    let plane = lane.serve(need.kind, epoch, need.hour);
-                    lane.served.push(plane);
-                }
+                let Some(Ok(entry)) = &need.entry else {
+                    lane.served.push(Err(Refusal::Late));
+                    continue;
+                };
+                let epoch = match &need.epoch {
+                    Some(Ok(epoch)) => Some(&**epoch),
+                    _ => None,
+                };
+                let open = |plane: &mut Plane| {
+                    self.admit()?;
+                    self.inner.source.cursor(need.run, need.column, entry, plane).map_err(|error| unreadable(&error).into())
+                };
+                let plane = lane.serve(need.kind, entry.first, epoch, need.hour, open);
+                lane.served.push(plane);
             }
         };
         if s.lanes.len() <= INLINE_LANES {
             s.lanes.iter_mut().for_each(serve);
         } else {
-            s.lanes.par_iter_mut().for_each(serve);
+            s.lanes.par_iter_mut().with_max_len(1).for_each(serve);
         }
         for (_, lane, range) in &mut s.lanes {
             for (&at, plane) in order[range.clone()].iter().zip(lane.served.drain(..)) {
-                s.planes[at] = Ok(plane);
+                s.planes[at] = plane;
             }
             if self.deadline.is_some() {
                 let need = &needs[order[range.start]];
