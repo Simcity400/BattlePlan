@@ -7,7 +7,7 @@ use dataset::State;
 use dataset::log::{Child, Occurrence};
 use dataset::stream::{Dark, Reading};
 use dataset::stream_out::Light;
-use dataset::testing::{Campaign, Covering, EARLY, Plan, plans};
+use dataset::testing::{Begin, Campaign, Content, Covering, EARLY, HourPlan, Op, Plan, RunPlan, plans};
 use proptest::prelude::*;
 use proptest::strategy::ValueTree;
 use proptest::test_runner::TestRunner;
@@ -197,6 +197,14 @@ fn assembled(columns: Vec<Column>, rows: impl IntoIterator<Item = HeldRow>) -> T
         out.push(held.key.expect("every written row names its key"), cells).expect("a rebuilt row fits");
     }
     out
+}
+
+fn withheld_at(file: &RecordingFile, dir: &RunDir, lexicon: &Lexicon, name: &str, hour: Hour) -> Option<Arc<str>> {
+    let attrs = table_of(file, dir, &format!("{name}{TABLE}")).expect("the table's attributes are declared");
+    match dir.tables[attrs].standings.at(hour) {
+        Some(Standing::Withheld(id)) => Some(text(lexicon, id)),
+        _ => None,
+    }
 }
 
 fn chain_at(file: &RecordingFile, dir: &RunDir, lexicon: &Lexicon, name: &str, totals: bool, hour: Hour) -> State {
@@ -484,14 +492,22 @@ fn check(recorded: &Recorded) -> Result<BTreeSet<&'static str>, TestCaseError> {
             if branch && stretch.run != recorded.stretches[0].run && real_at(&own, (stretch.first - from) as usize) {
                 seeded.insert(dataset.decl.name);
             }
+            let mut faults: Option<Vec<Option<String>>> = None;
             for hour in stretch.first..=stretch.last {
                 let at = (hour - from) as usize;
                 match &own {
-                    Hours::Chain(states) => {
-                        let totals = crate::kind_of(dataset.decl, dataset.registration) == recording_format::FormKind::Totals;
-                        let got = chain_at(&file, &dir, &lexicon, name, totals, hour);
-                        prop_assert_eq!(&got, &shown(name, &states[at]), "{} at hour {}", name, hour);
-                    }
+                    Hours::Chain(states) => match withheld_at(&file, &dir, &lexicon, name, hour) {
+                        Some(why) => {
+                            let faults = faults.get_or_insert_with(|| bake::shapes::chain_faults(&recorded.campaign, dataset.registration, &dataset.instance, &earlier, from..=stretch.last));
+                            let fault = faults[at].as_deref();
+                            prop_assert!(fault.is_some_and(|fault| why.ends_with(fault)), "{} at hour {}: the form is withheld ({}) where today's fold faults with {:?}", name, hour, why, fault);
+                        }
+                        None => {
+                            let totals = crate::kind_of(dataset.decl, dataset.registration) == recording_format::FormKind::Totals;
+                            let got = chain_at(&file, &dir, &lexicon, name, totals, hour);
+                            prop_assert_eq!(&got, &shown(name, &states[at]), "{} at hour {}", name, hour);
+                        }
+                    },
                     Hours::Series(lines) => {
                         let table = table_of(&file, &dir, name).expect("the series is declared");
                         let (light, got) = if branch { series_on_line(&reader, &reader_at(&reader, &line, hour), stretch.run, name) } else { series_at(&file, &dir, &lexicon, table, hour) };
@@ -550,6 +566,46 @@ fn a_stop_and_a_load_continue_to_the_same_bytes_in_the_cases_of_seed_55288848362
     TestRunner::new(config)
         .run(&(plans(), any::<u64>(), 1usize..60), |(plan, seed, stop)| stopped_and_loaded(&plan, seed, stop))
         .unwrap_or_else(|why| panic!("{why}"));
+}
+
+fn recorded_hours(count: usize) -> Vec<HourPlan> {
+    (0..count).map(|_| HourPlan::recorded(Vec::new())).collect()
+}
+
+#[test]
+fn a_tag_coming_to_be_held_by_no_slot_names_the_unplaced_losses_as_today_s_fold_names_them() {
+    let mut second = recorded_hours(20);
+    second[16] = HourPlan::recorded(vec![Op::Unresolved { number: 2, on: true }]);
+    let runs = vec![RunPlan { after: 0, tags: [0, 0, 0], tokens: [0, 0], hours: recorded_hours(12) }, RunPlan { after: 2, tags: [1, 2, 1], tokens: [0, 0], hours: second }];
+    let plan = Plan { start: 12, begin: Begin::Held, content: Some(Content { renamed: 0, unknown: Some(234) }), runs };
+    check(&record(&plan, &covering(1_992_684_002_742_551_502), None, None)).unwrap_or_else(|why| panic!("{why}"));
+}
+
+#[test]
+fn the_engagement_history_continues_after_a_stop_to_the_same_bytes_in_the_case_of_coverage_seed_226() {
+    let plan = Plan { start: 14, begin: Begin::Held, content: None, runs: vec![RunPlan { after: 0, tags: [0, 1, 2], tokens: [0, 1], hours: recorded_hours(3) }] };
+    stopped_and_loaded(&plan, 226, 1).unwrap_or_else(|why| panic!("{why}"));
+}
+
+#[test]
+fn a_chain_withheld_for_its_fold_s_fault_reads_as_today_s_fold_faulting() {
+    let plan = Plan { start: 14, begin: Begin::Held, content: None, runs: vec![RunPlan { after: 0, tags: [0, 0, 0], tokens: [2, 2], hours: recorded_hours(1) }] };
+    check(&record(&plan, &covering(9_616_064_520_784_613_472), None, None)).unwrap_or_else(|why| panic!("{why}"));
+}
+
+#[test]
+fn bombing_damage_continues_after_a_stop_to_the_same_bytes_in_the_case_of_coverage_seed_960366955423656003() {
+    let mut hours = recorded_hours(10);
+    hours[7].coverage[6] = dataset::testing::Coverage::Truncated;
+    hours[8].coverage[0] = dataset::testing::Coverage::Unavailable;
+    let plan = Plan { start: 19, begin: Begin::Held, content: None, runs: vec![RunPlan::new(hours)] };
+    stopped_and_loaded(&plan, 960_366_955_423_656_003, 9).unwrap_or_else(|why| panic!("{why}"));
+}
+
+#[test]
+fn faction_rules_name_when_a_programme_began_as_today_s_fold_names_it_in_the_case_of_coverage_seed_8262026864292862574() {
+    let plan = Plan { start: 7, begin: Begin::Held, content: Some(Content { renamed: 0, unknown: Some(32) }), runs: vec![RunPlan::new(recorded_hours(7))] };
+    check(&record(&plan, &covering(8_262_026_864_292_862_574), None, None)).unwrap_or_else(|why| panic!("{why}"));
 }
 
 #[test]

@@ -444,15 +444,11 @@ impl FactionRules {
     }
 
     fn since_for(&self, key: &TrackKey, val: &TrackVal, prev_complete: bool, fresh: bool, hour: i32) -> SinceState {
-        if prev_complete {
-            match self.tracked.get(key) {
-                Some((old, since)) if old == val => *since,
-                _ => SinceState::Known(hour),
-            }
-        } else if fresh {
-            SinceState::BeforeRecording
-        } else {
-            SinceState::UnrecordedStretch
+        match self.tracked.get(key) {
+            Some((old, since)) if old == val => *since,
+            _ if prev_complete => SinceState::Known(hour),
+            _ if fresh => SinceState::BeforeRecording,
+            _ => SinceState::UnrecordedStretch,
         }
     }
 
