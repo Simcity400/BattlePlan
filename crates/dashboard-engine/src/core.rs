@@ -68,6 +68,18 @@ impl Progress {
     pub fn daily(&self) -> f64 {
         share(self.days_baked, self.days)
     }
+
+    pub fn complete(&self) -> bool {
+        self.hours_baked >= self.hours && self.days_baked >= self.days
+    }
+
+    pub fn percents(&self) -> String {
+        format!("{}% hourly, {}% daily", whole_percent(self.hours_baked, self.hours), whole_percent(self.days_baked, self.days))
+    }
+}
+
+fn whole_percent(part: u64, whole: u64) -> u64 {
+    if whole == 0 { 0 } else { u64::try_from(u128::from(part.min(whole)) * 100 / u128::from(whole)).unwrap_or(100) }
 }
 
 fn share(part: u64, whole: u64) -> f64 {

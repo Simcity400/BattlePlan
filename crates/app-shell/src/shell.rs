@@ -3691,8 +3691,7 @@ impl Shell {
         let progress = self.progress.as_ref().map(|(_, _, progress)| *progress);
         let text = match (state, progress) {
             (Some(Child::Refused { why }), _) => Some(why),
-            (Some(Child::Running { .. } | Child::Starting { exited: None, .. }), Some(progress)) => Some(format!("{}: {:.0}% hourly, {:.0}% daily", crate::chrome::PREPARING, progress.hourly() * 100.0, progress.daily() * 100.0)),
-            (Some(Child::Running { .. } | Child::Starting { exited: None, .. }), None) => Some(crate::chrome::PREPARING.to_owned()),
+            (Some(Child::Running { .. } | Child::Starting { exited: None, .. }), progress) => preparing(progress),
             (Some(Child::Ended { exit: app_state::bake::Exit { code: Some(code) }, .. }), _) if code != 0 => Some(format!("The background bake stopped with status {code}; the widgets show what was prepared.")),
             _ => None,
         };
@@ -4724,9 +4723,27 @@ impl Shell {
     }
 }
 
+fn preparing(progress: Option<Progress>) -> Option<String> {
+    match progress {
+        Some(progress) if progress.complete() => None,
+        Some(progress) => Some(format!("{}: {}", crate::chrome::PREPARING, progress.percents())),
+        None => Some(crate::chrome::PREPARING.to_owned()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+
+    #[test]
+    fn the_preparing_notice_reports_unfinished_work_and_goes_when_it_is_done() {
+        let at = |hours_baked, days_baked| dashboard_engine::Progress { hours_baked, hours: 1_000, days_baked, days: 40, revision: 1 };
+        let preparing = crate::chrome::PREPARING;
+        assert_eq!(super::preparing(None).as_deref(), Some(preparing), "before any progress is measured the notice names the work alone");
+        assert_eq!(super::preparing(Some(at(250, 40))), Some(format!("{preparing}: 25% hourly, 100% daily")));
+        assert_eq!(super::preparing(Some(at(999, 40))), Some(format!("{preparing}: 99% hourly, 100% daily")), "unfinished work never reads as 100%");
+        assert_eq!(super::preparing(Some(at(1_000, 40))), None, "finished work has nothing left to report, though the child has not exited yet");
+    }
 
     fn scope(hour: i32, branch: u64) -> super::CountryScope {
         super::CountryScope { role: app_state::session::Role(0), reader: std::sync::Weak::new(), branch, hour }
