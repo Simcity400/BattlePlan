@@ -619,6 +619,7 @@ fn ruled(table: TableId, words: &[&str], rng: &mut Rng) -> Option<Val> {
     Some(match (table, words) {
         (TableId::ResearchAssignments, ["outcome"]) => Val::Int(if rng.chance(80) { 0 } else { 1 + i128::from(rng.below(3)) }),
         (TableId::ResearchAssignments, ["ended", "by", "hour"]) if rng.chance(80) => Val::Absent,
+        (TableId::Projects, ["state.current", "offset"]) => Val::Int(i128::from(rng.pick(&[0x18u16, 0x168, 0xe8, 0x1e8]))),
         _ => return None,
     })
 }
@@ -705,7 +706,8 @@ pub const LATE: [TableId; 4] = [TableId::NavalResults, TableId::NavalResultCount
 pub const BLIND_EARLY: [TableId; 1] = [TableId::Operations];
 pub const EARLY: u32 = 3;
 const WHOLE_ROWS: [TableId; 1] = [TableId::ProducedValues];
-const COUNTRY_ROWS: [TableId; 1] = [TableId::CountryCivilWars];
+const COUNTRY_ROWS: [TableId; 2] = [TableId::CountryCivilWars, TableId::Projects];
+const SLICED: [TableId; 2] = [TableId::Projects, TableId::ProjectHistory];
 const LINK_WORDS: [&str; 4] = ["combat", "result", "battle", "operation"];
 
 fn link(rng: &mut Rng) -> u128 {
@@ -834,6 +836,10 @@ impl Generating {
         }
         if COUNTRY_ROWS.contains(&self.table) {
             return compose(bits, x, 100 + slot, u128::from(rng.below(3)));
+        }
+        if self.table == TableId::SliceReads {
+            let table = rng.pick(&SLICED).index() as u128;
+            return compose(bits, x, table, 100 + slot);
         }
         if self.table == TableId::ResearchAssignments {
             return fit_key(bits, (slot << 80) | ((100 + slot) << 48) | (u128::from(rng.below(3)) << 16));
