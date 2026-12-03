@@ -38,9 +38,11 @@ fn text_of(c: &Cell) -> Option<&str> {
 }
 
 pub fn head<'a, C>(t: &'a Table<C>, i: usize, base: impl Fn(&'a C) -> &'a Cell + Copy) -> Head<'a> {
+    let short = text_of(at(t, i, col::SHORT, base));
     let name = at(t, i, col::NAME, base).text().map_or_else(|| name_of(&TextValue::NotRecorded(widget_core::value::Reason::new(crate::matrix::model::NO_NAME).expect("a fixed reason"))), name_of);
+    let name = widget_core::format::name_or_tag(name, short);
     let group = at(t, i, col::GROUP, base).key().map(|k| (k, text_of(at(t, i, col::GROUP_LABEL, base)).unwrap_or(k.as_str())));
-    Head { key: &t.rows()[i].key, name, art: at(t, i, col::ART, base).art(), short: text_of(at(t, i, col::SHORT, base)), group }
+    Head { key: &t.rows()[i].key, name, art: at(t, i, col::ART, base).art(), short, group }
 }
 
 pub fn column_head(m: &MatrixModel, i: usize) -> Head<'_> {
