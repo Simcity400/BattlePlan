@@ -64,7 +64,7 @@ pub fn spans_at(file: &RecordingFile, dir: &RunDir, table: usize, hour: Hour) ->
     let keys = file.keys(held)?;
     let mut open = Vec::new();
     for (ordinal, cell) in alive.iter().enumerate() {
-        if *cell != OwnedCell::Number(1) {
+        if !matches!(cell, OwnedCell::Number(_)) {
             continue;
         }
         let key = keys.key(ordinal as u32).ok_or_else(|| Refused::damaged("a key block", "lacks an ordinal a column holds"))?;

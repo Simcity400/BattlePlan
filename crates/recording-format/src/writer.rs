@@ -2,15 +2,16 @@ use std::collections::HashMap;
 use std::io;
 
 use crate::bits::check;
-use crate::cell::{Cell, ColumnKind, OwnedCell, State, Value, reason_of, reason_slot};
+use crate::cell::{Birth, Cell, ColumnKind, OwnedCell, State, Value, reason_of, reason_slot};
 use crate::close::{CloseRule, CloseRules};
 use crate::codec::{CHOSEN, Codec};
 use crate::directory::{
-    AmendEntry, Continued, DirectoryPage, EpochEntry, EpochPart, KeyBlockEntry, LogBlockEntry, Revision, Root, RunDir, RunRef, RunStart, Shape, TableDelta,
-    TableDir, TableSpec, YearPage, encode_run_list,
+    AmendEntry, Continued, DirectoryPage, EpochEntry, EpochPart, FactRef, KeyBlockEntry, LogBlockEntry, Revision, Root, RunDir, RunRef, RunStart, Shape,
+    SummaryEntry, TableDelta, TableDir, TableSpec, YearPage, encode_run_list,
 };
 use crate::envelope::{Extent, SectionKind, footer, root_digest, section};
 use crate::epoch::{ChangeRun, encode_epoch, encode_part, encode_snapshot};
+use crate::facts::{FACT_TABLE, FactTable};
 use crate::forms::{FormDecl, SPAN_BEGAN, SPAN_FROM, SPAN_VALUES};
 use crate::header::header;
 use crate::ids::{Field, FormId, Hour, Key, Ordinal, RunId, TableId, year_of};
@@ -19,6 +20,7 @@ use crate::lexicon::LexiconWriter;
 use crate::log::{AmendWriter, LogBlockWriter};
 use crate::read_at::Sink;
 use crate::standing::Standing;
+use crate::summary::{Bucket, LEVELS, Pyramid, SummaryBlock};
 
 pub const LOG_BLOCK_ROWS: usize = 4_096;
 
@@ -66,6 +68,7 @@ struct ColumnWriter {
     values: u64,
     pending: Vec<(Ordinal, OwnedCell)>,
     open: Option<OpenEpoch>,
+    pyramid: Option<Pyramid>,
 }
 
 enum Piece {
@@ -75,7 +78,7 @@ enum Piece {
 
 impl ColumnWriter {
     fn new(kind: ColumnKind, rule: CloseRule) -> ColumnWriter {
-        ColumnWriter { kind, rule, numbers: Vec::new(), states: Vec::new(), bytes: Vec::new(), values: 0, pending: Vec::new(), open: None }
+        ColumnWriter { kind, rule, numbers: Vec::new(), states: Vec::new(), bytes: Vec::new(), values: 0, pending: Vec::new(), open: None, pyramid: None }
     }
 
     fn current(&self, ordinal: Ordinal) -> Cell<'_> {
@@ -129,8 +132,32 @@ impl ColumnWriter {
         }
     }
 
-    fn apply(&mut self, hour: Hour, keys: usize) {
+    fn summarised(&self, ordinal: usize, blind: bool) -> (State, i64) {
+        let state = self.states.get(ordinal).map_or(State::Absent, |&state| State::from_bits(state));
+        match state {
+            State::Absent => (State::Absent, 0),
+            _ if blind => (State::Unrecorded, 0),
+            State::Value => (State::Value, self.numbers[ordinal]),
+            other => (other, 0),
+        }
+    }
+
+    fn fold_all(&mut self, through: Hour, blind: bool) {
+        let Some(mut pyramid) = self.pyramid.take() else { return };
+        for ordinal in 0..self.numbers.len().max(pyramid.keys()) {
+            if pyramid.since(ordinal) <= through {
+                let (state, value) = self.summarised(ordinal, blind);
+                pyramid.fold(ordinal, through, state, value);
+            }
+        }
+        self.pyramid = Some(pyramid);
+    }
+
+    fn apply(&mut self, hour: Hour, keys: usize, blind: bool) {
         self.grow(keys);
+        if let Some(pyramid) = &mut self.pyramid {
+            pyramid.grow(keys);
+        }
         if self.pending.is_empty() {
             return;
         }
@@ -147,6 +174,12 @@ impl ColumnWriter {
             if prior != cell.as_cell() {
                 if let Some(open) = &mut self.open {
                     open.run.push(hour, *ordinal, cell.as_cell(), prior);
+                }
+                if self.pyramid.is_some() {
+                    let (state, value) = self.summarised(*ordinal as usize, blind);
+                    if let Some(pyramid) = &mut self.pyramid {
+                        pyramid.fold(*ordinal as usize, hour - 1, state, value);
+                    }
                 }
                 self.store(*ordinal, cell);
             }
@@ -224,6 +257,7 @@ enum Pending {
     Rows { table: u32, first_row: u64, rows: u32, first: Hour, last: Hour, raw: Vec<u8> },
     Amend { table: u32, first: Hour, last: Hour, low: u64, high: u64, count: u32, raw: Vec<u8> },
     Lexicon { raw: Vec<u8> },
+    Summary { table: u32, level: u8, first: Hour, last: Hour, buckets: u32, raw: Vec<u8> },
 }
 
 #[derive(Debug)]
@@ -240,6 +274,9 @@ pub struct StateTable {
     standings: Vec<(Hour, Standing)>,
     seen: Vec<u32>,
     stamp: u32,
+    births: Vec<Ordinal>,
+    first: Option<Hour>,
+    blind: bool,
 }
 
 impl StateTable {
@@ -259,6 +296,9 @@ impl StateTable {
             standings: Vec::new(),
             seen: Vec::new(),
             stamp: 0,
+            births: Vec::new(),
+            first: None,
+            blind: false,
         }
     }
 
@@ -316,10 +356,10 @@ impl StateTable {
         if self.is_alive(ordinal) {
             return ordinal;
         }
-        for (at, column) in self.columns.iter_mut().enumerate() {
-            let cell = match (at, self.spec.columns[at].field) {
-                (0, _) => Cell::number(1),
-                (_, Field::Read) => Cell::number(0),
+        self.births.push(ordinal);
+        for (at, column) in self.columns.iter_mut().enumerate().skip(1) {
+            let cell = match self.spec.columns[at].field {
+                Field::Read => Cell::number(0),
                 _ => Cell::Unrecorded,
             };
             column.set(ordinal, cell);
@@ -399,16 +439,40 @@ impl StateTable {
         }
     }
 
-    fn end_hour(&mut self, hour: Hour, out: &mut Vec<Pending>) {
+    fn end_hour(&mut self, hour: Hour, run_first: Hour, out: &mut Vec<Pending>) {
+        let first = *self.first.get_or_insert(hour);
+        if first == hour {
+            for at in self.spec.summarised() {
+                self.columns[at as usize].pyramid = Some(Pyramid::new(run_first, hour));
+            }
+        }
         if let Some(standing) = self.next_standing.take()
             && self.standing != Some(standing)
         {
             self.standing = Some(standing);
             self.standings.push((hour, standing));
+            let blind = matches!(standing, Standing::NotRecorded(_) | Standing::Unavailable(_) | Standing::Withheld(_));
+            if blind != self.blind {
+                for column in &mut self.columns {
+                    column.fold_all(hour - 1, self.blind);
+                }
+                self.blind = blind;
+            }
+        }
+        let birth = if hour == first { Birth::BeforeStretch } else { Birth::At(hour) };
+        for ordinal in std::mem::take(&mut self.births) {
+            self.columns[0].set(ordinal, Cell::number(birth.alive_value(run_first)));
         }
         let keys = self.keys.len();
+        let blind = self.blind;
         for column in &mut self.columns {
-            column.apply(hour, keys);
+            column.apply(hour, keys, blind);
+            if column.pyramid.as_ref().is_some_and(|pyramid| pyramid.ends_bucket(hour)) {
+                column.fold_all(hour, blind);
+                if let Some(pyramid) = &mut column.pyramid {
+                    pyramid.close(hour);
+                }
+            }
         }
         let live = self.live();
         for (at, column) in self.columns.iter_mut().enumerate() {
@@ -419,9 +483,38 @@ impl StateTable {
     }
 
     fn close_all(&mut self, last: Hour, out: &mut Vec<Pending>) {
+        let blind = self.blind;
         for (at, column) in self.columns.iter_mut().enumerate() {
             if let Some(piece) = column.close(last) {
                 out.push(Pending::Epoch { table: self.index, column: at as u32, piece });
+            }
+            column.fold_all(last, blind);
+            if let Some(pyramid) = &mut column.pyramid {
+                pyramid.finish(last);
+            }
+        }
+    }
+
+    fn summaries(&mut self, out: &mut Vec<Pending>) {
+        let summarised = self.spec.summarised();
+        if summarised.is_empty() {
+            return;
+        }
+        for level in 0..LEVELS {
+            let mut buckets: Vec<Bucket> = Vec::new();
+            for &at in &summarised {
+                let Some(pyramid) = &mut self.columns[at as usize].pyramid else { continue };
+                for (index, bucket) in pyramid.take(level as usize).into_iter().enumerate() {
+                    match buckets.get_mut(index) {
+                        Some(held) => held.columns.extend(bucket.columns),
+                        None => buckets.push(bucket),
+                    }
+                }
+            }
+            if let (Some(first), Some(last)) = (buckets.first().map(|bucket| bucket.first), buckets.last().map(|bucket| bucket.last)) {
+                let count = buckets.len() as u32;
+                let raw = SummaryBlock { level, columns: summarised.clone(), buckets }.encode();
+                out.push(Pending::Summary { table: self.index, level, first, last, buckets: count, raw });
             }
         }
     }
@@ -435,6 +528,7 @@ impl StateTable {
     }
 
     fn flush(&mut self, out: &mut Vec<Pending>) {
+        self.summaries(out);
         let count = self.keys.len() as u32 - self.flushed;
         if count > 0 {
             let first = self.flushed;
@@ -588,8 +682,8 @@ impl RunWriter {
         self.dir.run
     }
 
-    pub fn start(&self) -> RunStart {
-        self.dir.start
+    pub fn start(&self) -> &RunStart {
+        &self.dir.start
     }
 
     pub fn ended(&self) -> Option<Hour> {
@@ -651,9 +745,10 @@ impl RunWriter {
         } else {
             assert!(hour == self.dir.start.first, "a run's first hour is {}, not {hour}", self.dir.start.first);
         }
+        let first = self.dir.start.first;
         for table in &mut self.tables {
             match table {
-                TableWriter::State(table) => table.end_hour(hour, out),
+                TableWriter::State(table) => table.end_hour(hour, first, out),
                 TableWriter::Log(table) => table.end_hour(hour, out),
             }
         }
@@ -720,6 +815,11 @@ impl RunWriter {
                 self.dir.lexicon.push(extent);
                 self.page.lexicon = Some(extent);
             }
+            Pending::Summary { table, level, first, last, buckets, .. } => {
+                let entry = SummaryEntry { level, first, last, buckets, extent };
+                self.dir.tables[table as usize].summaries.push(entry);
+                self.delta(table).summaries.push(entry);
+            }
         }
     }
 
@@ -759,7 +859,7 @@ pub struct FileWriter<S: Sink> {
     codec: Codec,
     rules: CloseRules,
     revision: u64,
-    facts: Option<Extent>,
+    facts: Vec<FactRef>,
     forms: Vec<FormDecl>,
     named: Vec<(String, Extent)>,
     finished: Vec<RunRef>,
@@ -779,7 +879,7 @@ impl<S: Sink> FileWriter<S> {
             codec: CHOSEN,
             rules: CloseRules::START,
             revision: 0,
-            facts: None,
+            facts: Vec::new(),
             forms: Vec::new(),
             named: Vec::new(),
             finished: Vec::new(),
@@ -807,8 +907,19 @@ impl<S: Sink> FileWriter<S> {
         self.sink
     }
 
-    pub fn facts(&mut self, raw: &[u8]) -> io::Result<()> {
-        self.facts = Some(put(&mut self.sink, self.codec, section(SectionKind::Facts, raw))?);
+    pub fn fact_table(&mut self, name: &str, table: &FactTable) -> io::Result<()> {
+        self.fact(name, FACT_TABLE, &table.encode())
+    }
+
+    pub fn fact(&mut self, name: &str, format: u32, raw: &[u8]) -> io::Result<()> {
+        let extent = put(&mut self.sink, self.codec, section(SectionKind::Facts, raw))?;
+        match self.facts.iter_mut().find(|held| held.name == name) {
+            Some(held) => {
+                held.format = format;
+                held.extent = extent;
+            }
+            None => self.facts.push(FactRef { name: name.to_owned(), format, extent }),
+        }
         Ok(())
     }
 
@@ -857,7 +968,9 @@ impl<S: Sink> FileWriter<S> {
             let raw = match &mut item {
                 Pending::Epoch { piece: Piece::Head { raw, .. }, .. } => Some(std::mem::take(raw)),
                 Pending::Epoch { piece: Piece::Part { raw, .. }, .. } => raw.take(),
-                Pending::Keys { raw, .. } | Pending::Rows { raw, .. } | Pending::Amend { raw, .. } | Pending::Lexicon { raw } => Some(std::mem::take(raw)),
+                Pending::Keys { raw, .. } | Pending::Rows { raw, .. } | Pending::Amend { raw, .. } | Pending::Lexicon { raw } | Pending::Summary { raw, .. } => {
+                    Some(std::mem::take(raw))
+                }
             };
             let extent = match raw {
                 Some(raw) => Some(put(&mut self.sink, self.codec, raw)?),
@@ -939,7 +1052,7 @@ impl<S: Sink> FileWriter<S> {
         }
         let root = Root {
             revision: self.revision + 1,
-            facts: self.facts,
+            facts: self.facts.clone(),
             forms: self.forms.clone(),
             finished: self.finished_list,
             open,
