@@ -811,6 +811,33 @@ fn career_taken_up_after(hours: u32, write: impl Fn(&mut replay_journal::synthet
     took
 }
 
+#[test]
+fn leader_commands_refuse_an_hour_two_formations_share_one_command_lane_whichever_storage_holds_first() {
+    let instance = LEADER_COMMANDS.instance(LEADER_COMMANDS.defaults());
+    let span = |formation: u64, leader: u32| LeaderCommandSpanRow { source: LeaderCommandRow::ORDERS_GROUP, formation, leader: handle(leader), first_hour: 0, kind: COMMAND_ARMY, name: Recorded::Value(None) };
+    let (high, low) = (span(1 << 60, 1), span(0x0E37_79B9_7F4A_7C15, 2));
+    assert_eq!(leader_commands::command_key(high.source, high.kind, high.formation), leader_commands::command_key(low.source, low.kind, low.formation), "the two formations share one lane key");
+    let shown = |first: &LeaderCommandSpanRow| {
+        let recording = recording(1, |s, h| {
+            let spans = match h {
+                0 => vec![first.clone()],
+                1..=3 => vec![high.clone(), low.clone()],
+                _ => vec![low.clone()],
+            };
+            snapshot(s, TableId::LeaderCommandSpans, &spans);
+            snapshot(s, TableId::LeaderTraitGains, &Vec::<LeaderTraitGainRow>::new());
+        });
+        let campaign = Campaign { facts: Facts::default(), recording, stretches: vec![(0, 2, 5)], span: Span::new(2, 5).unwrap(), witnessed: BTreeMap::new() };
+        bake::testing::history(&campaign, Registration::Stream(&leader_commands::DATASET), &instance)
+    };
+    let (high_first, low_first) = (shown(&high), shown(&low));
+    for hour in 2..=5 {
+        assert!(high_first.at(hour) == low_first.at(hour), "hour {hour}: the lanes differ with the order storage holds the two formations: {:?} against {:?}", high_first.at(hour), low_first.at(hour));
+    }
+    assert!(matches!(&high_first.at(3).dark, Some(dataset::stream::Dark::Blind(why)) if why.contains("lane")), "an hour two formations share a lane is refused by name: {:?}", high_first.at(3));
+    assert!(high_first.at(4).dark.is_none() && high_first.at(4).open.len() == 1, "the hour after, the one formation left is shown: {:?}", high_first.at(4));
+}
+
 fn a_gain_recorded_again_earlier(s: &mut replay_journal::synthetic::Synthetic, h: u32) {
     let first = alias(201, 0, GAIN_GAINED, Some(if h >= 3 { 1 } else { 4 }));
     alias_dates(s, h, &[first, alias(202, 0, GAIN_GAINED, Some(2))]);
