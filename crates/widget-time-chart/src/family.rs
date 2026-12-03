@@ -5,7 +5,7 @@ use widget_core::tooltip::{TipRow, Tooltip};
 use widget_core::{Button, Ctx, Family, Hit, Input, Intent, Nav, Out, Previous, TextValue};
 
 use crate::facts::{said_at, said_last};
-use crate::layout::{self, ChartLayout, ChartState, ChartTarget, Drag, Pin, Zoom, formatted};
+use crate::layout::{self, ChartLayout, ChartState, ChartTarget, Drag, Pin, Zoom};
 use crate::marks;
 use crate::model::{Answer, Composition, Form, TimeChartModel, col};
 
@@ -367,7 +367,6 @@ pub fn reduce(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, input
     (s, intents)
 }
 
-pub const HELD: &str = "the chart holds these hours as one summary, and shows the lowest and highest reading in them";
 pub const PART_UNRECORDED: &str = "Not recorded at some of these hours.";
 pub const PART_ABSENT: &str = "Absent at some of these hours.";
 pub const NONE_RECORDED: &str = "Not recorded at any of these hours.";
@@ -376,74 +375,53 @@ pub const PART_PARTIAL: &str = "Some readings in these hours are partial.";
 pub const PLOTTED: &str = "The chart holds only the plotted position of these hours, not their recorded values.";
 pub const PARTLY_ABSENT: &str = "Absent where recorded; not recorded at some of these hours.";
 pub const PARTLY_MISSING: &str = "Listed without a recorded value at some of these hours; not recorded at some of these hours.";
-pub const COMPOSED_DARK: &str = "The column is hatched: the recording is dark for part of these hours.";
-pub const COMPOSED_PARTIAL: &str = "The column is hatched: a contributor's reading in these hours is partial.";
-pub const COMPOSED_MISSING: &str = "The column is hatched: a contributor has no recorded value at some of these hours.";
-pub const COMPOSED_NEGATIVE: &str = "The column is withheld: a contributor is negative, so no share can be drawn.";
-pub const COMPOSED_ZERO: &str = "The column is withheld: the total is zero, so no share can be drawn.";
-pub const COMPOSED_VARIES: &str = "The column is hatched: a contributor's reading varies within these hours, so no one composition held throughout them.";
-pub const COMPOSED_INCOMPLETE: &str = "The column is withheld: a contributor is absent, missing or partial for part of these hours.";
+pub const COMPOSED_DARK: &str = "The recording is dark for part of these hours.";
+pub const COMPOSED_PARTIAL: &str = "A contributor's reading in these hours is partial.";
+pub const COMPOSED_MISSING: &str = "A contributor has no recorded value at some of these hours.";
+pub const COMPOSED_NEGATIVE: &str = "A contributor is negative, so no share can be drawn.";
+pub const COMPOSED_ZERO: &str = "The total is zero, so no share can be drawn.";
+pub const COMPOSED_VARIES: &str = "A contributor's reading varies within these hours, so no one composition held throughout them.";
+pub const COMPOSED_INCOMPLETE: &str = "A contributor is absent, missing or partial for part of these hours.";
 pub const LEFT_WITHIN: &str = "It left the listing at some hour in";
 pub const NONE_MIXED: &str = "Listed without a recorded value at some of these hours and absent at the others.";
 
-fn held_note(held: &[((i32, i32), String)]) -> Option<String> {
-    let first = held.first()?.0;
-    if held.iter().all(|(span, _)| *span == first) {
-        return Some(format!("{}: {HELD}", widget_core::date::format_date_range(first.0, first.1)));
+fn composed(c: Composition) -> Option<&'static str> {
+    match c {
+        Composition::Exact => None,
+        Composition::Dark => Some(COMPOSED_DARK),
+        Composition::Partial => Some(COMPOSED_PARTIAL),
+        Composition::Missing => Some(COMPOSED_MISSING),
+        Composition::Negative => Some(COMPOSED_NEGATIVE),
+        Composition::ZeroTotal => Some(COMPOSED_ZERO),
+        Composition::Varies => Some(COMPOSED_VARIES),
+        Composition::Incomplete => Some(COMPOSED_INCOMPLETE),
     }
-    let mut spans: Vec<(i32, i32)> = held.iter().map(|(span, _)| *span).collect();
-    spans.sort_unstable();
-    spans.dedup();
-    let each: Vec<String> = spans.iter().map(|&(a, z)| format!("{} for {}", widget_core::date::format_date_range(a, z), held.iter().filter(|(s, _)| *s == (a, z)).map(|(_, n)| n.as_str()).collect::<Vec<_>>().join(", "))).collect();
-    Some(format!("{}: {HELD}", each.join("; ")))
 }
 
 pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) -> Option<Tooltip> {
     match target {
         ChartTarget::Hour(h) => {
-            let mut rows = Vec::new();
-            let mut held = Vec::new();
-            for key in model.keys() {
-                let Some(said) = said_at(model, key, *h) else { continue };
-                if let Some(span) = said.span {
-                    held.push((span, said.name.drawn.clone()));
-                }
-                rows.push(said.row().swatch(model.paint(key)).art(model.art(key).cloned()));
-            }
+            let rows: Vec<TipRow> = model.keys().filter_map(|key| Some(said_at(model, key, *h)?.row().swatch(model.paint(key)).art(model.art(key).cloned()))).collect();
             let px = l.hover.as_ref().map_or(l.plot.x1, |x| x.px);
-            let composed = (model.spec().form != Form::Lines).then(|| model.held_column(*h)).flatten().and_then(|c| match c {
-                Composition::Exact => None,
-                Composition::Dark => Some(COMPOSED_DARK),
-                Composition::Partial => Some(COMPOSED_PARTIAL),
-                Composition::Missing => Some(COMPOSED_MISSING),
-                Composition::Negative => Some(COMPOSED_NEGATIVE),
-                Composition::ZeroTotal => Some(COMPOSED_ZERO),
-                Composition::Varies => Some(COMPOSED_VARIES),
-                Composition::Incomplete => Some(COMPOSED_INCOMPLETE),
-            });
-            let note = match (held_note(&held), composed) {
-                (Some(n), Some(c)) => Some(format!("{n} {c}")),
-                (n, c) => n.or_else(|| c.map(str::to_owned)),
-            };
+            if let Some(why) = (model.spec().form != Form::Lines).then(|| model.held_column(*h)).flatten().and_then(composed) {
+                widget_core::missing::met(why, None, Some(*h));
+            }
             let read = rows.first().and_then(|r| r.hour).filter(|&at| rows.iter().all(|r| r.hour == Some(at)));
-            Some(Tooltip::new(model.spec().measure.to_string(), Some(read.unwrap_or(*h)), rows, Rect::new(px, l.plot.y0, px + 1.0, l.plot.y1)).note(note))
+            Some(Tooltip::new(model.spec().measure.to_string(), Some(read.unwrap_or(*h)), rows, Rect::new(px, l.plot.y0, px + 1.0, l.plot.y1)))
         }
         ChartTarget::Legend(k) | ChartTarget::Label(k) => {
             let said = said_last(model, k)?;
-            let mut rows = vec![TipRow::of(said.label, &said.text).swatch(model.paint(k)).at(said.at)];
-            rows.extend(l.labels.iter().find(|e| &e.key == k).and_then(|e| e.unshown.as_deref()).map(crate::facts::unshown_row));
-            let note = said.span.and_then(|span| held_note(&[(span, said.name.drawn.clone())]));
-            Some(Tooltip::new(said.name.drawn, Some(said.at), rows, l.plot).art(model.art(k).cloned()).note(note))
+            let rows = vec![TipRow::of(said.label, &said.text).swatch(model.paint(k)).at(said.at)];
+            Some(Tooltip::new(said.name.drawn, Some(said.at), rows, l.plot).art(model.art(k).cloned()))
         }
         ChartTarget::LegendMore | ChartTarget::Plot => None,
         ChartTarget::Gap(k) => {
             let g = model.gap(k)?;
             let last = g.last.unwrap_or(model.hour()).min(model.hour());
-            let reason = widget_core::value::Reason::new(g.reason.clone()).ok()?;
-            let f = formatted(&widget_core::Value::NotRecorded(reason), model);
-            let rows = vec![TipRow::of(model.spec().measure.to_string(), &f).at(g.first)];
+            widget_core::missing::met(&g.reason, None, Some(g.first));
             let anchor = l.gaps.iter().find(|p| &p.key == k).map_or(l.plot, |p| Rect::new(l.to_px(p.x0), l.plot.y0, l.to_px(p.x1), l.plot.y1));
-            Some(Tooltip::new(widget_core::date::format_date_range(g.first, last), Some(g.first), rows, anchor).note(Some(format!("{}. {}", g.kind.words(), g.reason))))
+            let title = format!("{} \u{b7} {}", widget_core::missing::RECORDING_GAP, widget_core::date::format_date_range(g.first, last));
+            Some(Tooltip::new(title, Some(g.first), Vec::new(), anchor))
         }
         ChartTarget::Marker(k) => {
             let t = &model.markers;
@@ -452,8 +430,7 @@ pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) ->
             let hour = t.column(col::HOUR).and_then(|c| t.get(i, c)).and_then(|cell| cell.int()).and_then(|h| i32::try_from(h).ok());
             let placed = l.markers.iter().find(|m| &m.key == k);
             let anchor = placed.map_or(l.marker_lane, |m| m.hit);
-            let rows = placed.and_then(|m| m.unshown.as_deref()).map(crate::facts::unshown_row).into_iter().collect();
-            Some(Tooltip::new(text(col::TITLE).unwrap_or_default(), hour, rows, anchor).note(text(col::DETAIL)))
+            Some(Tooltip::new(text(col::TITLE).unwrap_or_default(), hour, Vec::new(), anchor).note(text(col::DETAIL)))
         }
     }
 }

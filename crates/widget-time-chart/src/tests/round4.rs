@@ -68,7 +68,7 @@ fn keyboard_navigation_reaches_held_buckets_and_coverage_only_changes() {
 }
 
 #[test]
-fn a_held_ranges_legend_and_series_node_keep_both_dates() {
+fn a_held_ranges_series_node_keeps_both_dates_and_its_legend_tip_has_no_note() {
     let kit = Kit::new();
     let mut b = TimeChartBuilder::lines(H1936, H1936 + 15, "Score", Format::Integer);
     b.legend(true);
@@ -77,22 +77,22 @@ fn a_held_ranges_legend_and_series_node_keep_both_dates() {
     let d = draw(&kit, &m, None, &ChartState::default(), 600.0, 240.0);
     let range = widget_core::date::format_date_range(H1936, H1936 + 15);
     let legend = crate::family::tooltip(&m, &d.layout, &ChartTarget::Legend(RowKey::from("A"))).unwrap();
-    assert!(legend.note.as_deref().is_some_and(|n| n.contains(&range)), "the legend says the range describes {range}: {:?}", legend.note);
+    assert_eq!(legend.note, None, "the legend tip carries no note");
     let node = d.scene.semantics().into_iter().find(|n| n.role == Role::Series).and_then(|n| n.value).map(|v| v.spoken).unwrap_or_default();
     assert!(node.contains(&range), "the series node says so too: {node}");
 }
 
 #[test]
-fn held_share_tooltips_distinguish_variation_from_a_withheld_zero_total() {
+fn held_share_tooltips_carry_no_column_notes_and_both_columns_are_withheld() {
     let kit = Kit::new();
     let mut b = TimeChartBuilder::share(H1936, H1936 + 31, "Factories", Format::Integer);
     b.line("A", who("A", 0)).window(4, H1936, vec![held(0, 1, 0, 1), held(0, 1, 1, 0)], Some(Exact::new(0, vec![(0, 1), (0, 1)])), None);
     b.line("B", who("B", 1)).window(4, H1936, vec![held(0, 0, 0, 0), held(0, 0, 0, 0)], Some(Exact::new(0, vec![(0, 0), (0, 0)])), None);
     let m = b.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &ChartState::default(), 600.0, 240.0);
-    let note = |hour: i32| crate::family::tooltip(&m, &d.layout, &ChartTarget::Hour(hour)).unwrap().note.unwrap_or_default();
-    assert!(note(H1936 + 5).contains("varies"), "a column hatched because a contributor varies says so: {}", note(H1936 + 5));
-    assert!(note(H1936 + 20).contains("total is zero"), "a column withheld for a zero total says so: {}", note(H1936 + 20));
+    let note = |hour: i32| crate::family::tooltip(&m, &d.layout, &ChartTarget::Hour(hour)).unwrap().note;
+    assert_eq!((note(H1936 + 5), note(H1936 + 20)), (None, None), "no column explains itself");
+    assert!(TimeChart::drawn(&m, &d.layout).iter().filter(|x| x.fact == "column").all(|x| x.shown == widget_core::Shown::Withheld), "a varying column and a zero total are both withheld");
 }
 
 #[test]

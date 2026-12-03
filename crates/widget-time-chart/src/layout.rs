@@ -7,13 +7,13 @@ use widget_core::ctx::Ctx;
 use widget_core::model::series::{BLOCK_HOURS, MAX_SHIFT};
 use widget_core::model::{Paint, RowKey};
 use widget_core::paint::{LegendEntry, legend_rows, tick_label};
-use widget_core::{Art, AxisKey, Domain, Previous, Shown, Value, capacity, stamp};
+use widget_core::{Art, AxisKey, Domain, Previous, Shown, capacity, stamp};
 
 use crate::axis::{TimeTick, ValueAxis, time_ticks, value_axis};
 use crate::facts::{bands_at, data_extent, end_piece, glides};
 use crate::family::TimeChart;
 pub use crate::facts::{Piece, Raw, formatted, name_of, split, uneven};
-use crate::facts::{qualified, said_at, said_last};
+use crate::facts::{said_at, said_last};
 use crate::model::{Answer, Form, Interpolation, Role, Span, TimeChartModel, col};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -406,7 +406,7 @@ fn spoken(model: &TimeChartModel, key: &RowKey, name: Option<String>) -> Spoken 
             let spoken = said.span.map_or_else(|| spoken.clone(), |(a, z)| format!("{spoken}, {}", widget_core::date::format_date_range(a, z)));
             Spoken { name, printed, spoken, hour: Some(said.at), shown: Some(said.shown()) }
         }
-        None => Spoken { name, printed: String::new(), spoken: "No readings".into(), hour: None, shown: None },
+        None => Spoken { name, printed: String::new(), spoken: widget_core::missing::DATA_MISSING.into(), hour: None, shown: None },
     }
 }
 
@@ -553,7 +553,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             labels.push(EndLabel { key: k.clone(), colour, art, unshown, full_name, name, value, value_ink, anchor: Tween::new(anchor_now, next_v), width: art_w + name_w + 0.0, shown: spokens[i].shown.unwrap_or(Shown::Missing), name_room: st.end_label_width, reading: p, who: Stamp::fresh(), stamp: Stamp::fresh() });
         }
         for l in &mut labels {
-            l.width += l.value.width + if qualified(l.shown) { cx.styles.bars.partial_tab_gap + cx.styles.table.partial_tab_w } else { 0.0 };
+            l.width += l.value.width;
         }
     }
     let fit = |top: f32| capacity((top - f32::midpoint(st.end_label_height, 0.0), bottom.max(top + 1.0) + st.end_label_overhang), st.end_label_height, st.end_label_gap);
@@ -719,7 +719,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
                         let span_b = ((1u64 << shift) - 1) as f32;
                         if sb < last_bucket_all || lo + span_b <= head {
                             let ep = trace.and_then(|t| end_piece(t, shift, sb, head, true))?;
-                            if ep.sum.has_value() && !ep.sum.breaks_after() && ep.sum.last == h.now.y && ep.sum.is_partial() == qualified(h.shown) && (ep.x < head || window == window_next) {
+                            if ep.sum.has_value() && !ep.sum.breaks_after() && ep.sum.last == h.now.y && (ep.x < head || window == window_next) {
                                 Some(Tail { anchor: ep.x, bucket: sb, y: h.now.y, shown: h.shown })
                             } else {
                                 None
@@ -756,22 +756,17 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
                 return None;
             }
             let z = z.max(a + min_w);
+            widget_core::missing::met(&g.reason, None, Some(g.first));
             let known = prior.as_ref().filter(|p| p.extends).and_then(|p| p.layout.gaps.iter().find(|x| x.key == g.key && x.reason == g.reason)).map(|x| x.words.clone());
-            let words = match known {
-                Some(w) => w,
-                None => {
-                    let reason = widget_core::value::Reason::new(g.reason.clone()).ok()?;
-                    cx.shape(&formatted(&Value::NotRecorded(reason), model).drawn, TypeRole::Micro, None)
-                }
-            };
+            let words = known.unwrap_or_else(|| cx.shape(widget_core::missing::RECORDING_GAP, TypeRole::Micro, None));
             let label = ((z - a) * px_per_hour >= words.width + st.gap_label_gap).then(|| words.clone());
             Some(GapPlace { key: g.key, x0: a, x1: z, reason: g.reason, label, words })
         })
         .collect::<Vec<GapPlace>>();
     let (lo, hi) = (model.hour_of(window.0.max(0.0).floor() as u64), model.hour_of(window.1.max(0.0).ceil() as u64).min(model.hour()));
     let unread = (!keys.is_empty() && gaps.is_empty() && !keys.iter().any(|k| model.shows(k, lo, hi))).then(|| {
-        let reason = widget_core::value::Reason::new(crate::facts::UNREAD).expect("a fixed reason");
-        prior.as_ref().and_then(|p| p.layout.unread.clone()).unwrap_or_else(|| cx.shape(&formatted(&Value::NotRecorded(reason), model).drawn, TypeRole::Micro, None))
+        widget_core::missing::met(crate::facts::UNREAD, None, Some(model.hour()));
+        prior.as_ref().and_then(|p| p.layout.unread.clone()).unwrap_or_else(|| cx.shape(widget_core::missing::DATA_MISSING, TypeRole::Micro, None))
     });
 
     let marker_lane = Rect::new(plot.x0, plot.y1, plot.x1, plot.y1 + lane_h);
@@ -876,7 +871,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         if (all_tailed && line_base) || (history && p.heads && b.visible.1 == visible.1 && same_leads) {
             stamps.head = b.stamps.head;
         }
-        let same_dots = line_base && b.mark_ring == mark_ring && b.lines.len() == lines.len() && b.lines.iter().zip(&lines).all(|(x, y)| x.key == y.key && x.colour == y.colour && x.head.map(|h| qualified(h.shown)) == y.head.map(|h| qualified(h.shown)));
+        let same_dots = line_base && b.mark_ring == mark_ring && b.lines.len() == lines.len() && b.lines.iter().zip(&lines).all(|(x, y)| x.key == y.key && x.colour == y.colour);
         if same_dots {
             stamps.dots = b.stamps.dots;
         }
