@@ -264,9 +264,16 @@ pub struct LogRow {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Moves {
+    Whole(Why),
+    Set(Vec<(Hour, Key, Cell<'static>)>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LogAt {
     pub at: At,
     pub run: RunId,
+    pub standing: Standing,
     pub columns: usize,
     pub rows: Vec<LogRow>,
     pub cells: Vec<Cell<'static>>,

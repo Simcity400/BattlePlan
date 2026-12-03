@@ -85,6 +85,25 @@ enum Event {
     Born(u128),
     Died(u128),
     Set(u128, usize, Made),
+    Logged(u128, Vec<Option<i64>>),
+}
+
+pub fn logged_number(kind: Kind) -> bool {
+    matches!(kind, Kind::U8 | Kind::I8 | Kind::U16 | Kind::I16 | Kind::U32 | Kind::I32 | Kind::U64 | Kind::I64 | Kind::Bool)
+}
+
+fn old_number(kind: Kind, value: i64) -> Cell<'static> {
+    match kind {
+        Kind::Bool => Cell::Bool(value != 0),
+        Kind::U8 => Cell::U8(value as u8),
+        Kind::I8 => Cell::I8(value as i8),
+        Kind::U16 => Cell::U16(value as u16),
+        Kind::I16 => Cell::I16(value as i16),
+        Kind::U32 => Cell::U32(value as u32),
+        Kind::I32 => Cell::I32(value as i32),
+        Kind::U64 => Cell::U64(value as u64),
+        _ => Cell::I64(value),
+    }
 }
 
 fn made(kind: Kind, hour: u32, plain: bool, rng: &mut Rng) -> Made {
@@ -196,6 +215,19 @@ fn events(seed: u64, tables: &[TableId], kinds: &[Vec<Kind>], hours: u32, plain:
         for (at, table) in tables.iter().enumerate() {
             let columns = &kinds[table.index()];
             let mut made_here = Vec::new();
+            if LOGS.contains(table) {
+                if hour == 0 {
+                    made_here.push(Event::Stands(Stands::Complete));
+                }
+                for _ in 0..rng.below(3) {
+                    let key = next[at];
+                    next[at] += 1;
+                    let values = columns.iter().map(|&kind| logged_number(kind).then(|| if kind == Kind::Bool { rng.below(2) as i64 } else { rng.below(100) as i64 })).collect();
+                    made_here.push(Event::Logged(key, values));
+                }
+                this.push(made_here);
+                continue;
+            }
             let standing = match stands[at] {
                 _ if hour == 0 => Stands::Complete,
                 Stands::Complete if rng.chance(3) => {
@@ -323,6 +355,10 @@ fn written(seed: u64, tables: &[TableId], hours: u32, plain: bool, truncating: b
                     store.table(index).unwrap().delete(slot).unwrap();
                 }
                 Event::Set(key, column, value) => write_old(store, index, slots[at][key], *column, columns[*column], value),
+                Event::Logged(key, values) => {
+                    let cells: Vec<Option<Cell<'_>>> = columns.iter().zip(values).map(|(&kind, value)| value.map(|value| old_number(kind, value))).collect();
+                    store.table(index).unwrap().append(*key, &cells).unwrap();
+                }
             }
         }
         if matches!(standing[at], Stands::Truncated(_)) {
@@ -339,6 +375,10 @@ fn written(seed: u64, tables: &[TableId], hours: u32, plain: bool, truncating: b
             .iter()
             .map(|table| {
                 let fields: Vec<(ColumnKind, Class)> = table.schema().iter().map(|&kind| (ColumnKind::of(kind), Class::Hourly)).collect();
+                if LOGS.contains(table) {
+                    let logged: Vec<ColumnKind> = fields.iter().map(|&(kind, _)| kind).collect();
+                    return started.declare(TableSpec::log(recording_format::TableId::from(*table), &logged));
+                }
                 let optional: Vec<u16> = kinds[table.index()].iter().enumerate().filter(|(_, kind)| matches!(kind, Kind::OptionalI32 | Kind::OptionalU32)).map(|(at, _)| at as u16).collect();
                 started.declare(TableSpec::state(recording_format::TableId::from(*table), Refresh::Hourly, truncating, &fields).optional(&optional))
             })
@@ -362,6 +402,17 @@ fn written(seed: u64, tables: &[TableId], hours: u32, plain: bool, truncating: b
                     Event::Stands(Stands::Unavailable(reason)) => Some(held.lexicon().id(&texts[*reason as usize])),
                     _ => None,
                 };
+                if let Some(log) = held.log(declared[at]) {
+                    match event {
+                        Event::Stands(_) => log.standing(WrittenStanding::Complete),
+                        Event::Logged(key, values) => {
+                            let cells: Vec<Written<'_>> = values.iter().map(|value| value.map_or(Written::Unrecorded, |value| Written::Value(Number::Number(value)))).collect();
+                            log.born(*key, &cells);
+                        }
+                        Event::Born(_) | Event::Died(_) | Event::Set(..) | Event::Read(_) => panic!("a log table is only appended"),
+                    }
+                    continue;
+                }
                 let state = held.state(declared[at]).expect("a declared table");
                 match event {
                     Event::Stands(Stands::Complete) => state.standing(WrittenStanding::Complete),
@@ -390,6 +441,7 @@ fn written(seed: u64, tables: &[TableId], hours: u32, plain: bool, truncating: b
                         state.died(live[at].remove(key).expect("a live key"));
                     }
                     Event::Set(key, column, value) => state.set(live[at][key], *column as u16, new_cell(value, &texts, none)),
+                    Event::Logged(..) => panic!("a state table is never appended"),
                 }
             }
         }
@@ -442,6 +494,7 @@ fn write_run<S: recording_format::Sink>(writer: &mut FileWriter<S>, run: RunId, 
                     Event::Died(key) => state.died(live[at].remove(key).expect("a live key")),
                     Event::Set(key, column, value) => state.set(live[at][key], *column as u16, new_cell(value, texts, none)),
                     Event::Stands(Stands::Truncated(_)) | Event::Read(_) => panic!("two runs are written without truncated tables"),
+                    Event::Logged(..) => panic!("two runs are written without log tables"),
                 }
             }
         }
@@ -484,9 +537,14 @@ impl Campaign {
 
     pub fn old_mirror(&self, table: TableId, columns: &[usize], keyed: bool, hour: Hour) -> Mirror {
         let pages: Arc<dyn Pages> = Arc::clone(&self.old) as Arc<dyn Pages>;
-        let mut lane = Lane::new(pages, 0, table.index(), columns, keyed).expect("a lane of the old recording");
+        let mut lane = Lane::new(Arc::clone(&pages), 0, table.index(), columns, keyed).expect("a lane of the old recording");
         lane.seek(hour).expect("the old recording seeks");
-        Mirror::rebuild(&lane, columns)
+        let mut mirror = Mirror::rebuild(&lane, columns);
+        if let Some(log) = lane.log() {
+            let wanted = playhead::lane::log::Wanted { run: lane.run(), table: lane.table(), ordinals: log.live().ones().collect(), columns: columns.to_vec() };
+            mirror.put_listed(&playhead::lane::log::rows(&*pages, &wanted).expect("the old log's listed rows"));
+        }
+        mirror
     }
 
     pub fn old_read(&self, table: TableId, hour: Hour) -> Option<BTreeSet<u128>> {
