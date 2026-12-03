@@ -10,15 +10,24 @@ pub struct Ctx<'a> {
     pub text: &'a dyn TextMeasure,
     pub art: &'a dyn ArtAtlas,
     pub revision: u64,
+    pub withheld: &'a [&'a str],
 }
 
 impl<'a> Ctx<'a> {
     pub fn new(tokens: &'a Tokens, styles: &'a FamilyStyles, text: &'a dyn TextMeasure, revision: u64) -> Self {
-        Self { tokens, styles, text, art: &NoArt, revision }
+        Self { tokens, styles, text, art: &NoArt, revision, withheld: &[] }
     }
 
     pub fn with_art(self, art: &'a dyn ArtAtlas) -> Self {
         Self { art, ..self }
+    }
+
+    pub fn withholding(self, withheld: &'a [&'a str]) -> Self {
+        Self { withheld, ..self }
+    }
+
+    pub fn offers(&self, detail: &str) -> bool {
+        !self.withheld.contains(&detail)
     }
 
     pub fn ink(&self, role: ColourRole) -> Color {

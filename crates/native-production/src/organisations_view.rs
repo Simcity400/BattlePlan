@@ -1,6 +1,6 @@
 use dataset::State;
 use views::common::COUNTRY;
-use views::table::{Shown, TableLook, table};
+use views::table::{Link, Shown, TableLook, linked};
 use views::{Beside, Choose, Family, OptionSpec, Options, Population, Program, Read, View};
 use widget_core::Direction;
 use widget_core::model::Valid;
@@ -11,6 +11,10 @@ use crate::organisations::{COOLDOWN, FUNDS, ORGANISATIONS, POINTS, POLICY, SIZE,
 const OPTIONS: &[OptionSpec] = &[COUNTRY];
 const READS: &[Read] = &[Read { dataset: &ORGANISATIONS, params: &[] }];
 const CHOOSE: &str = "Choose a country to see its organisations.";
+
+pub const DETAIL: &str = "game:industrial-organisation";
+pub const SUBJECT: &str = "mio:";
+pub const LINK: Link = Link { detail: DETAIL, subject: |key| crate::organisations::id_after_slot(key).map(|id| format!("{SUBJECT}{id}")) };
 
 const LOOK: TableLook = TableLook {
     who: "Organisation",
@@ -33,7 +37,7 @@ const LOOK: TableLook = TableLook {
 fn organisations_table(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
     let tag = options.country(COUNTRY.name).ok_or_else(|| CHOOSE.to_owned())?;
     let filtered = filter_country_rows(state, tag)?;
-    table(&LOOK, options, &filtered, &Population::default(), hour)
+    linked(&LOOK, &LINK, options, &filtered, &Population::default(), hour)
 }
 
 pub static DEFAULT: View = View {

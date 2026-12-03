@@ -965,6 +965,13 @@ impl Feed {
         }
     }
 
+    fn late_run(&self) -> u32 {
+        match self {
+            Self::Playhead { .. } => 0,
+            Self::Reader(feed) => feed.late_run(),
+        }
+    }
+
     fn set_blocking(&mut self, blocking: bool) -> bool {
         match self {
             Self::Playhead { consumer, .. } => consumer.set_blocking(blocking),
@@ -2863,6 +2870,7 @@ impl<P: PlaybackProducts> MapSide<P> {
             furthest: drawn.filter(|&at| !self.layers[at].lags_while_playing() || !self.can_lag(self.layers[at].as_ref()))
                 .min_by_key(|&at| (self.shown.get(at).copied().flatten(), whole(at))).map(|at| self.names[at]),
             resets: self.resets_shown,
+            late_frames: self.feed.late_run(),
         })
     }
 
@@ -2934,13 +2942,20 @@ pub struct OnScreen {
     pub lagging_layers_at: Option<Hour>,
     pub furthest: Option<&'static str>,
     pub resets: u64,
+    pub late_frames: u32,
 }
+
+pub const LATE_FRAMES_KEPT: u32 = 3;
 
 pub fn whole_picture_drawn(whole: bool, drawn: Option<Hour>, hours: impl RangeBounds<Hour>) -> bool {
     whole && drawn.is_some_and(|hour| hours.contains(&hour))
 }
 
 impl OnScreen {
+    pub fn loading(&self) -> bool {
+        self.late_frames > LATE_FRAMES_KEPT
+    }
+
     pub fn layers_show_at(&self, hour: Hour, playing: bool) -> bool {
         if playing {
             let first = self.sought.unwrap_or(Hour::MIN);
