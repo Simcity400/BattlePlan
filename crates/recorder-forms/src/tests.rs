@@ -21,7 +21,7 @@ use crate::chain::{ATTR_COLUMNS, ATTR_KEY, ATTR_MISSING, ATTR_POPULATION, NAME, 
 use crate::decl::kept;
 use crate::drive::{Driver, Folding};
 use dataset::{Facts, Instance, Registration};
-use crate::{CHILDREN, RecordedForms, TABLE, Writer, cells, logs, registration, streams};
+use crate::{CHILDREN, COUNTS, RecordedForms, TABLE, Writer, cells, logs, registration, streams};
 
 struct Stretch {
     run: RunId,
@@ -230,7 +230,7 @@ fn chain_at(file: &RecordingFile, dir: &RunDir, lexicon: &Lexicon, name: &str, t
 fn shown(name: &str, state: &State) -> State {
     let decl = crate::decl::decl_of(name.split('?').next().unwrap_or(name)).expect("a declared dataset");
     let descriptor = registration(decl.name).expect("a registered dataset").descriptor();
-    let columns: Vec<Column> = state.table.columns().iter().map(|column| Column { paint: None, ..column.clone() }).collect();
+    let columns: Vec<Column> = state.table.columns().to_vec();
     let dropped: Vec<bool> = columns.iter().map(|column| descriptor.column(&column.key).is_some_and(|spec| !kept(decl, spec))).collect();
     let mut out = Table::new(columns);
     for row in state.table.rows() {
@@ -248,14 +248,13 @@ fn series_at(file: &RecordingFile, dir: &RunDir, lexicon: &Lexicon, table: usize
         if !matches!(living, OwnedCell::Number(_)) {
             continue;
         }
-        let status = bytes_of(&values[total_status(0) as usize][ordinal]);
-        let mut r = widget_core::model::Reader::new(&status[1..]);
-        let number = number_of(&values[total_number(0) as usize][ordinal]);
-        let reading = match status[0] {
-            streams::VALUE => Reading::Value(number.expect("a value")),
-            streams::AT_LEAST => Reading::AtLeast(number.expect("a value"), r.str().expect("a reason")),
-            _ => Reading::Missing(r.str().expect("a reason")),
+        let number = match &values[usize::from(streams::NUMBER)][ordinal] {
+            OwnedCell::Number(value) => streams::Held::Number(*value),
+            OwnedCell::Missing(id) => streams::Held::Missing(*id),
+            _ => streams::Held::Other,
         };
+        let mark = number_of(&values[usize::from(streams::MARK)][ordinal]);
+        let reading = streams::reading_of(number, mark, &|id| lexicon.get(id).map(Arc::from)).expect("a line reads");
         lines.insert(keys.key(ordinal as u32).expect("an assigned ordinal") as u64, reading);
     }
     (light(lexicon, dir.tables[table].standings.at(hour)), lines)
@@ -310,6 +309,49 @@ fn log_at_hour(file: &RecordingFile, dir: &RunDir, lexicon: &Lexicon, name: &str
         })
         .collect();
     LogState { light: dark_of(light(lexicon, dir.tables[table].standings.at(hour))), occurrences }
+}
+
+type Counted = BTreeMap<(u8, u64), i64>;
+
+fn counts_at(file: &RecordingFile, dir: &RunDir, name: &str, hour: Hour) -> Counted {
+    let table = table_of(file, dir, &format!("{name}{COUNTS}")).expect("an indexed log keeps its counts");
+    let (alive, values) = fields(file, dir, table, hour);
+    let keys = file.keys(&dir.tables[table]).expect("keys read");
+    let mut counted = Counted::new();
+    for (ordinal, living) in alive.iter().enumerate() {
+        if !matches!(living, OwnedCell::Number(_)) {
+            continue;
+        }
+        let key: Key = keys.key(ordinal as u32).expect("an assigned ordinal");
+        counted.insert(((key >> 64) as u8, key as u64), number_of(&values[usize::from(logs::COUNT)][ordinal]).expect("a count"));
+    }
+    counted
+}
+
+fn counted(occurrences: &[Occurrence]) -> Counted {
+    let mut counted = Counted::new();
+    for occurrence in occurrences {
+        let mut pairs = occurrence.index.clone();
+        pairs.sort_unstable();
+        pairs.dedup();
+        for pair in pairs {
+            *counted.entry(pair).or_default() += 1;
+        }
+    }
+    counted
+}
+
+fn counts_on_line(file: &RecordingFile, reader: &recording::Reader, at: &recording::At, name: &str) -> Counted {
+    let held = carried(reader, at, reader.form(name).expect("the log is declared"));
+    let recording::Carried::Log { rows } = &held.body else { panic!("{name} is a log") };
+    let mut counted = Counted::new();
+    for (stretch, _) in rows {
+        let dir = file.run_dir(stretch.run).expect("the run directory reads");
+        for (pair, count) in counts_at(file, &dir, name, stretch.last.min(at.hour)) {
+            *counted.entry(pair).or_default() += count;
+        }
+    }
+    counted
 }
 
 fn blank_log(name: &str, state: &LogState) -> LogState {
@@ -445,7 +487,7 @@ fn check(recorded: &Recorded) -> Result<BTreeSet<&'static str>, TestCaseError> {
                     }
                     Hours::Series(lines) => {
                         let table = table_of(&file, &dir, name).expect("the series is declared");
-                        let (light, got) = if branch { series_on_line(&reader, &reader_at(&reader, &line, hour), name) } else { series_at(&file, &dir, &lexicon, table, hour) };
+                        let (light, got) = if branch { series_on_line(&reader, &reader_at(&reader, &line, hour), stretch.run, name) } else { series_at(&file, &dir, &lexicon, table, hour) };
                         let (want_light, want) = &lines[at];
                         prop_assert_eq!(&got, want, "{} at hour {}", name, hour);
                         prop_assert_eq!(dark_of(light), dark_of(want_light.0.clone()), "{} light at hour {}", name, hour);
@@ -457,6 +499,10 @@ fn check(recorded: &Recorded) -> Result<BTreeSet<&'static str>, TestCaseError> {
                     Hours::Log(hours, _) => {
                         let got = if branch { log_on_line(&reader, &reader_at(&reader, &line, hour), &line, name) } else { log_at_hour(&file, &dir, &lexicon, name, hour) };
                         prop_assert_eq!(got, blank_log(name, &hours[at].2), "{} at hour {}", name, hour);
+                        if logs::indexed(dataset.registration.descriptor()) {
+                            let got = if branch { counts_on_line(&file, &reader, &reader_at(&reader, &line, hour), name) } else { counts_at(&file, &dir, name, hour) };
+                            prop_assert_eq!(got, counted(&hours[at].2.occurrences), "{}{} at hour {}", name, COUNTS, hour);
+                        }
                     }
                 }
             }
@@ -570,21 +616,14 @@ fn read_number(cell: &recording::Cell<'static>) -> Option<i64> {
     }
 }
 
-fn series_on_line(reader: &recording::Reader, at: &recording::At, name: &str) -> (Light, BTreeMap<u64, Reading>) {
+fn series_on_line(reader: &recording::Reader, at: &recording::At, run: RunId, name: &str) -> (Light, BTreeMap<u64, Reading>) {
     let form = reader.form(name).expect("the series is declared");
     let got = carried(reader, at, form);
     let recording::Carried::Table { columns, keys, cells } = &got.body else { panic!("{name} is a table of lines") };
     let mut lines = BTreeMap::new();
-    for (at, &key) in keys.iter().enumerate() {
-        let row = &cells[at * columns..(at + 1) * columns];
-        let status = read_bytes(&row[total_status(0) as usize]);
-        let mut r = widget_core::model::Reader::new(&status[1..]);
-        let number = read_number(&row[total_number(0) as usize]);
-        let reading = match status[0] {
-            streams::VALUE => Reading::Value(number.expect("a value")),
-            streams::AT_LEAST => Reading::AtLeast(number.expect("a value"), r.str().expect("a reason")),
-            _ => Reading::Missing(r.str().expect("a reason")),
-        };
+    for (index, &key) in keys.iter().enumerate() {
+        let (number, mark) = streams::held(&cells[index * columns..(index + 1) * columns]);
+        let reading = streams::reading_of(number, mark, &|id| reader.text(run, id).map(Arc::from)).expect("a line reads");
         lines.insert(key as u64, reading);
     }
     (dark_of_standing(&got.standing).map_or(Light::Lit, Light::Dark), lines)
@@ -741,7 +780,17 @@ fn a_seeded_log_amends_an_occurrence_born_before_the_load_on_its_own_line_only_a
     lab.run(2, 101, join(true), &[vec![Entry::Seed, Entry::Sight]]).expect("a second child of the same parent records its hour");
     let own = Birth { id: 8, index: Vec::new(), cells: lab.cells(6), children: Vec::new() };
     lab.run(3, 101, join(false), &[vec![Entry::Seed, Entry::Sight, Entry::Born(own)]]).expect("a child of an uncarried join records its hour");
-    let reader = recording::Reader::open_with(Arc::new(lab.writer.into_sink()), recording::Limits::ASSIGNED, recording::Threads::Inline).expect("the reader opens the recording");
+    let bytes = Arc::new(lab.writer.into_sink());
+    let reader = recording::Reader::open_with(Arc::new(bytes.to_vec()), recording::Limits::ASSIGNED, recording::Threads::Inline).expect("the reader opens the recording");
+    let file = RecordingFile::open(bytes).expect("the recording opens");
+    let counts_of = |run: u32, hour: Hour| {
+        let line = reader.line(u64::from(run), &recording::Choices::default()).expect("the session's line");
+        (counts_at(&file, &file.run_dir(RunId(run)).expect("the run directory reads"), SERVICE_RECORD, hour), counts_on_line(&file, &reader, &reader_at(&reader, &line, hour), SERVICE_RECORD))
+    };
+    assert_eq!(counts_of(0, 100), (Counted::from([((indexed, 3), 1)]), Counted::from([((indexed, 3), 1)])), "the parent counts its own birth");
+    assert_eq!(counts_of(1, 102), (Counted::from([((indexed, 5), 1), ((indexed, 6), 1)]), Counted::from([((indexed, 3), 1), ((indexed, 5), 1), ((indexed, 6), 1)])), "the amending child counts the values it added, and its line adds the parent's");
+    assert_eq!(counts_of(2, 101), (Counted::new(), Counted::from([((indexed, 3), 1)])), "the other child counts nothing of its own");
+    assert_eq!(counts_of(3, 101), (Counted::new(), Counted::new()), "an uncarried join counts nothing of the parent's");
     let parent = Occurrence { born: 100, id: 7, index: vec![(indexed, 3)], cells: blank_cells(1), children: Vec::new(), amended: None };
     let amended = Occurrence { index: vec![(indexed, 3), (indexed, 5)], cells: blank_cells(2), children: vec![Child { hour: 101, cells: blank_cells(4) }], amended: Some(101), ..parent };
     assert_eq!(log_of(&reader, 0, 100).occurrences, vec![parent.clone()], "the parent's own line");

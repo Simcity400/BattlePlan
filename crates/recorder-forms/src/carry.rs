@@ -152,17 +152,11 @@ pub fn parent_lines(file: &RecordingFile, parent: recording_format::RunId, name:
     let held = batch.run(None).take(slot).map_err(|why| format!("the earlier session's {name} does not read at hour {hour}: {why:?}"))?;
     let recording::Carried::Table { columns, keys, cells } = &held.body else { return Err(format!("the earlier session's {name} is not a table of lines")) };
     let mut lines = BTreeMap::new();
+    let text = |id: recording_format::StringId| reader.text(parent, id).map(std::sync::Arc::from);
     for (at, &key) in keys.iter().enumerate() {
         let row = &cells[at * columns..(at + 1) * columns];
-        let number = match row.get(usize::from(recording_format::forms::total_number(0))) {
-            Some(recording::Cell::Value(recording::Scalar::Int(number))) => Some(*number),
-            _ => None,
-        };
-        let status = match row.get(usize::from(recording_format::forms::total_status(0))) {
-            Some(recording::Cell::Value(recording::Scalar::Bytes(bytes))) => bytes.to_vec(),
-            other => return Err(format!("the earlier session's {name} holds a line {key} without its status: {other:?}")),
-        };
-        let reading = crate::streams::reading_of(number, &status).map_err(|why| format!("the earlier session's {name} holds a line {key} that does not read: {why:?}"))?;
+        let (number, mark) = crate::streams::held(row);
+        let reading = crate::streams::reading_of(number, mark, &text).map_err(|why| format!("the earlier session's {name} holds a line {key} that does not read: {why}"))?;
         lines.insert(key as u64, reading);
     }
     let dark = match held.standing {
