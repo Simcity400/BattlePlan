@@ -28,6 +28,8 @@ table a manifest writes by hand, and a platform's tests never build another plat
   distinct feature set.
 
 This tool owns all three: `--fix` removes and regenerates them, so do not edit them by hand.
+`--fix` must rewrite the manifests between rounds, because each round's `cargo metadata` reads
+them; a run that fails or is interrupted puts back every file it wrote, byte for byte.
 CI runs the check when a manifest changes; when it fails, run `--fix`.
 """
 
@@ -37,6 +39,7 @@ import functools
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tomllib
@@ -433,6 +436,74 @@ def keyed(nodes):
     return keys
 
 
+FOLDER = object()
+UNCHANGED = "--fix changed nothing: every file it wrote is back as it was."
+journal = None
+
+
+def keep(path, created=None):
+    """Records `path` as it is before a `--fix` run first writes it: its bytes, None when it is
+    absent, or `created` for a folder the run makes."""
+    if journal is not None and path not in journal:
+        journal[path] = created if created is not None else path.read_bytes() if path.is_file() else None
+
+
+def write(path, text):
+    if not path.parent.exists():
+        for folder in reversed([path.parent, *path.parent.parents]):
+            if not folder.exists():
+                keep(folder, FOLDER)
+                folder.mkdir()
+    keep(path)
+    path.write_text(text, encoding="utf-8", newline="\n")
+
+
+def remove(path):
+    keep(path)
+    path.unlink(missing_ok=True)
+
+
+def rollback():
+    """Puts back every file the run wrote and removes the folders it made, latest first."""
+    for path, kept in reversed(journal.items()):
+        if kept is FOLDER:
+            path.rmdir()
+        elif kept is None:
+            path.unlink(missing_ok=True)
+        else:
+            path.write_bytes(kept)
+
+
+def journalled(run):
+    """Runs `run` and keeps what it wrote only when it returns True. On False, an error or an
+    interrupt (Ctrl+C, SIGTERM, Ctrl+Break), every file is put back byte for byte first."""
+    global journal
+    stops = [s for s in (signal.SIGTERM, getattr(signal, "SIGBREAK", None)) if s is not None]
+    previous = {s: signal.getsignal(s) for s in (signal.SIGINT, *stops)}
+    for s in stops:
+        signal.signal(s, lambda number, _: sys.exit(f"Stopped by signal {number}."))
+    journal, kept, error = {}, False, None
+    try:
+        kept = run()
+    except BaseException as caught:
+        error = caught
+    if not kept:
+        for s in previous:
+            signal.signal(s, signal.SIG_IGN)
+        rollback()
+    journal = None
+    for s, handler in previous.items():
+        signal.signal(s, handler)
+    if error is None:
+        if not kept:
+            print(UNCHANGED)
+        return kept
+    if isinstance(error, SystemExit) and isinstance(error.code, str):
+        raise SystemExit(f"{error.code.rstrip()}\n{UNCHANGED}") from None
+    print(UNCHANGED, file=sys.stderr)
+    raise error
+
+
 def strip_member(path):
     text = path.read_text(encoding="utf-8")
     start = text.find(TABLE_NOTE)
@@ -444,7 +515,7 @@ def strip_member(path):
     while end < len(lines) and not (lines[end].startswith("[") and lines[end] not in generated):
         end += 1
     rest = "\n".join(lines[end:])
-    path.write_text(text[:start].rstrip("\n") + "\n" + ("\n" + rest if rest else ""), encoding="utf-8", newline="\n")
+    write(path, text[:start].rstrip("\n") + "\n" + ("\n" + rest if rest else ""))
 
 
 def write_member(path, tables):
@@ -455,7 +526,7 @@ def write_member(path, tables):
     text = path.read_text(encoding="utf-8").rstrip("\n")
     blocks = [table(cfg) + "\n" + "\n".join(f"{key} = {spec}" for key, spec in sorted(entries.items()))
               for cfg, entries in sorted(tables.items(), key=lambda item: platform_order(item[0]))]
-    path.write_text(f"{text}\n\n{TABLE_NOTE}" + "\n\n".join(blocks) + "\n", encoding="utf-8", newline="\n")
+    write(path, f"{text}\n\n{TABLE_NOTE}" + "\n\n".join(blocks) + "\n")
 
 
 def platform_order(cfg):
@@ -472,7 +543,7 @@ def write_workspace(declarations):
         block = BEGIN + "\n" + "".join(f"{key} = {spec}\n" for key, spec in sorted(declarations.items())) + END + "\n"
         header = text.index("[workspace.dependencies]\n") + len("[workspace.dependencies]\n")
         text = text[:header] + block + text[header:]
-    path.write_text(text, encoding="utf-8", newline="\n")
+    write(path, text)
 
 
 PACKAGE_FIELDS = ("version", "edition", "rust-version", "publish", "license")
@@ -488,9 +559,8 @@ def dependency_lines(nodes):
 
 
 def write_package(folder, lines, source):
-    (folder / "src").mkdir(parents=True, exist_ok=True)
-    (folder / "Cargo.toml").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
-    (folder / "src" / "lib.rs").write_text(source, encoding="utf-8", newline="\n")
+    write(folder / "Cargo.toml", "\n".join(lines) + "\n")
+    write(folder / "src" / "lib.rs", source)
 
 
 def write_unify(platforms):
@@ -517,7 +587,7 @@ def write_unify(platforms):
             manifest += ["", table(cfg, "dependencies"), *entries]
     write_package(UNIFY_DIR, manifest,
                   "//! Dev-only feature union; see tools/check-feature-unification.py. It has no code.\n")
-    (UNIFY_DIR / "build.rs").unlink(missing_ok=True)
+    remove(UNIFY_DIR / "build.rs")
 
 
 def strip():
@@ -605,6 +675,10 @@ def write_all(platforms, members, shared):
 
 
 def fix(oracle=False):
+    return journalled(lambda: regenerate(oracle))
+
+
+def regenerate(oracle):
     strip()
     shared = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["dependencies"]
     platforms = {cfg: Platform() for _, cfg, _ in PLATFORMS}
