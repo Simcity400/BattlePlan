@@ -138,7 +138,6 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
     b.pictures().max_label("Complete").note_label("Estimate");
 
     let mut researching = 0usize;
-    let mut unread = 0usize;
     let mut oldest_read: Option<i32> = None;
     for &(_, _, cells) in &slot_rows {
         if let Some(r) = whole(&cells[c.read_hour]).and_then(|v| i32::try_from(v).ok()) {
@@ -146,14 +145,12 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
         }
         match cells[c.status].text() {
             Some(TextValue::Known(t)) if t.as_str() == STATUS_RESEARCHING => researching += 1,
-            Some(TextValue::NotRecorded(_)) => unread += 1,
             _ => {}
         }
     }
     let total = slot_rows.len();
     let slots_text = format!("{researching} of {total} {}", if total == 1 { "slot" } else { "slots" });
-    let count_text = if unread > 0 { format!("{slots_text} \u{00b7} {unread} not recorded") } else { slots_text };
-    let mut section = b.section("researching", known("Researching")).count(known(&count_text));
+    let mut section = b.section("researching", known("Researching")).count(known(&slots_text));
     let mut caption_parts: Vec<String> = Vec::new();
     if let Some(oldest) = oldest_read
         && hour - oldest >= 24
