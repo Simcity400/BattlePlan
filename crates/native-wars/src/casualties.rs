@@ -142,7 +142,7 @@ fn read_entries(table: &Table, butterfly: bool, include_unknown: bool) -> Result
         let raw_unknown = value_of(table.cell(i, unknown_col), UNKNOWN_NOT_RECORDED);
         let taken = combine_taken(&raw_taken, &raw_unknown, include_unknown);
         let dealt = value_of(table.cell(i, dealt_col), NOT_SUMMED);
-        let rank = if butterfly { sum_for_rank(&taken, &dealt) } else { taken.clone() };
+        let rank = if butterfly { sum_for_rank(&raw_taken, &dealt) } else { raw_taken };
         entries.push(Entry { key: row.key.clone(), tag, base_name, paint, art, last_hour, taken, dealt, rank });
     }
     Ok(entries)
@@ -291,7 +291,9 @@ fn project(butterfly: bool, options: &Options, state: &State, population: &Popul
         b.unranked(why);
     }
     if !butterfly {
-        b.sorted(Direction::Descending);
+        if !include_unknown {
+            b.sorted(Direction::Descending);
+        }
         b.ranked();
     }
     if let Some(key) = &followed_key {
