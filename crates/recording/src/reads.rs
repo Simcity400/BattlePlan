@@ -1,0 +1,176 @@
+use recording_format::marks::scheduled;
+
+use crate::batch::Ctx;
+use crate::source::{Refresh, TableInfo};
+use crate::{At, Hour, Refusal, RunId, SLOTS, Sampled, TableId};
+
+const PERIOD: Hour = SLOTS as Hour;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Marks {
+    pub tables: Vec<(TableId, TableMarks)>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TableMarks {
+    pub read: Vec<Hour>,
+    pub unread: Vec<Hour>,
+}
+
+static NO_MARKS: TableMarks = TableMarks { read: Vec::new(), unread: Vec::new() };
+
+impl Marks {
+    pub fn of_rows(rows: impl IntoIterator<Item = (TableId, Hour, bool)>) -> Result<Marks, String> {
+        let mut rows: Vec<(TableId, Hour, bool)> = rows.into_iter().collect();
+        rows.sort_unstable();
+        let mut tables: Vec<(TableId, TableMarks)> = Vec::new();
+        for pair in rows.windows(2) {
+            if (pair[0].0, pair[0].1) == (pair[1].0, pair[1].1) {
+                return Err(format!("{:?} holds two read marks at hour {}", pair[0].0, pair[0].1));
+            }
+        }
+        for (table, hour, read) in rows {
+            if tables.last().is_none_or(|(held, _)| *held != table) {
+                tables.push((table, TableMarks::default()));
+            }
+            let Some((_, marks)) = tables.last_mut() else { continue };
+            if read {
+                marks.read.push(hour);
+            } else {
+                marks.unread.push(hour);
+            }
+        }
+        Ok(Marks { tables })
+    }
+
+    pub fn of(&self, table: TableId) -> &TableMarks {
+        self.tables.binary_search_by_key(&table, |(held, _)| *held).map_or(&NO_MARKS, |at| &self.tables[at].1)
+    }
+
+    pub fn held(&self) -> usize {
+        self.tables.iter().map(|(_, marks)| (marks.read.capacity() + marks.unread.capacity()) * std::mem::size_of::<Hour>()).sum::<usize>()
+            + self.tables.capacity() * std::mem::size_of::<(TableId, TableMarks)>()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SampledAt {
+    pub at: At,
+    pub table: TableId,
+    pub marked: bool,
+    pub read: bool,
+    pub last: Option<Hour>,
+    pub sampled: Sampled,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Sampling {
+    pub read: bool,
+    pub last: Option<Hour>,
+    pub sampled: Sampled,
+}
+
+fn holds(hours: &[Hour], hour: Hour) -> bool {
+    hours.binary_search(&hour).is_ok()
+}
+
+fn latest(hours: &[Hour], floor: Hour, hour: Hour) -> Option<Hour> {
+    let at = hours.partition_point(|&held| held <= hour);
+    at.checked_sub(1).map(|at| hours[at]).filter(|&held| held >= floor)
+}
+
+fn slot_of(slot: u32) -> Hour {
+    (slot % SLOTS as u32) as Hour
+}
+
+fn on_slot(hour: Hour, slot: Hour) -> Hour {
+    hour - (hour - slot).rem_euclid(PERIOD)
+}
+
+fn scheduled_back(marks: &TableMarks, from: Hour, step: Hour, floor: Hour) -> Option<Hour> {
+    let mut hour = from;
+    while hour >= floor {
+        if !holds(&marks.unread, hour) {
+            return Some(hour);
+        }
+        hour = hour.checked_sub(step)?;
+    }
+    None
+}
+
+fn of_last(last: Option<Hour>) -> Sampled {
+    last.map_or(Sampled::Unread, Sampled::Hour)
+}
+
+fn by_rule(refresh: Refresh, hour: Hour, floor: Hour) -> Sampling {
+    match refresh {
+        Refresh::Hourly | Refresh::Static => Sampling { read: true, last: Some(hour), sampled: Sampled::Hour(hour) },
+        Refresh::Daily { slot } => {
+            let last = on_slot(hour, slot_of(slot)).max(floor);
+            Sampling { read: last == hour, last: Some(last), sampled: Sampled::Hour(last) }
+        }
+        Refresh::Sliced => {
+            let slots = std::array::from_fn(|slot| Some(on_slot(hour, slot as Hour).max(floor)));
+            Sampling { read: true, last: Some(hour), sampled: Sampled::PerOwner { at: hour, slots } }
+        }
+    }
+}
+
+fn by_marks(refresh: Refresh, marks: &TableMarks, hour: Hour, floor: Hour) -> Sampling {
+    let read_at = |at: Hour| {
+        if holds(&marks.read, at) {
+            true
+        } else if holds(&marks.unread, at) {
+            false
+        } else {
+            scheduled(refresh, at)
+        }
+    };
+    let read = read_at(hour);
+    match refresh {
+        Refresh::Hourly => {
+            let last = scheduled_back(marks, hour, 1, floor).max(latest(&marks.read, floor, hour));
+            Sampling { read, last, sampled: of_last(last) }
+        }
+        Refresh::Static => {
+            let last = latest(&marks.read, floor, hour);
+            Sampling { read, last, sampled: of_last(last) }
+        }
+        Refresh::Daily { slot } => {
+            let last = scheduled_back(marks, on_slot(hour, slot_of(slot)), PERIOD, floor).max(latest(&marks.read, floor, hour));
+            Sampling { read, last, sampled: of_last(last) }
+        }
+        Refresh::Sliced => {
+            let last = scheduled_back(marks, hour, 1, floor).max(latest(&marks.read, floor, hour));
+            let whole = (floor <= hour && read_at(floor)).then_some(floor);
+            let slots = std::array::from_fn(|slot| scheduled_back(marks, on_slot(hour, slot as Hour), PERIOD, floor).max(latest(&marks.read, floor, hour)).or(whole));
+            Sampling { read, last, sampled: Sampled::PerOwner { at: hour, slots } }
+        }
+    }
+}
+
+pub(crate) fn sampling(info: &TableInfo, marks: Option<&Marks>, hour: Hour, floor: Hour) -> Sampling {
+    match marks {
+        None => by_rule(info.refresh, hour, floor),
+        Some(marks) => by_marks(info.refresh, marks.of(info.table), hour, floor),
+    }
+}
+
+pub(crate) fn column_sampled(ctx: &Ctx<'_>, run: RunId, info: &TableInfo, hour: Hour, floor: Hour) -> Option<Sampled> {
+    let marks = ctx.inner.marks(run).ok()?;
+    Some(sampling(info, marks, hour, floor).sampled)
+}
+
+pub(crate) fn last_read(ctx: &Ctx<'_>, run: RunId, info: &TableInfo, hour: Hour, floor: Hour) -> Option<Hour> {
+    let marks = ctx.inner.marks(run).ok()?;
+    sampling(info, marks, hour, floor).last
+}
+
+pub(crate) fn answer(ctx: &Ctx<'_>, at: &At, table: TableId) -> Result<SampledAt, Refusal> {
+    let placed = ctx.place(at)?;
+    let run = placed.stretch.run;
+    let (_, info) = ctx.table(run, table)?;
+    let marks = ctx.inner.marks(run).map_err(Refusal::from)?;
+    let found = sampling(info, marks, at.hour, placed.stretch.first);
+    Ok(SampledAt { at: *at, table, marked: marks.is_some(), read: found.read, last: found.last, sampled: found.sampled })
+}

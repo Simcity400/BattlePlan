@@ -5,8 +5,9 @@ use std::sync::Arc;
 use replay_data::scope::CaptureMode;
 
 pub use crate::plane::{ABSENT, Changes, MISSING, Plane, Span, UNRECORDED, VALUE, Width, Words, width};
+pub use crate::reads::{Marks, TableMarks};
 pub use recording_format::{EpochEntry, EpochPart, Refresh, SummaryBlock, SummaryEntry};
-use crate::{Carry, Cell, ColumnId, Evidence, Facts, Field, Hour, Key, Kind, LogRow, Reason, Revision, RunId, Standing, TableId};
+use crate::{Carry, Cell, ColumnId, Evidence, Facts, Field, Hour, Key, Kind, LogRow, Reason, RecordingFile, Refused, Revision, RunId, Standing, TableId};
 
 pub const YEAR: Hour = 8760;
 
@@ -49,6 +50,20 @@ pub trait Source: Send + Sync {
     fn births(&self, run: RunId, table: TableId, hours: RangeInclusive<Hour>) -> io::Result<Range<u64>>;
 
     fn summary(&self, run: RunId, table: TableId, entry: &SummaryEntry) -> io::Result<SummaryBlock>;
+
+    fn appended(&self, run: RunId, table: TableId, hour: Hour) -> io::Result<LogRows> {
+        let rows = self.births(run, table, hour..=hour)?;
+        self.log(run, table, rows)
+    }
+
+    fn marks(&self, run: RunId) -> io::Result<Option<Marks>> {
+        let _ = run;
+        Ok(None)
+    }
+
+    fn file(&self) -> Option<&RecordingFile> {
+        None
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,6 +75,7 @@ pub struct RunInfo {
     pub segments: Vec<Segment>,
     pub parent: Option<Parent>,
     pub candidates: Vec<Parent>,
+    pub spool_branch: Option<u64>,
     pub tables: Vec<TableInfo>,
 }
 
@@ -104,6 +120,7 @@ pub struct TableInfo {
     pub standing: Vec<(Hour, Standing)>,
     pub summaries: Vec<SummaryEntry>,
     pub years: u32,
+    pub refused: Option<Refused>,
 }
 
 impl TableInfo {
@@ -128,18 +145,6 @@ impl TableInfo {
 
     pub fn position(&self, field: Field) -> Option<u32> {
         self.fields.iter().position(|&held| held == field).map(|at| at as u32)
-    }
-
-    pub fn sampled(&self, hour: Hour, floor: Hour) -> Option<crate::Sampled> {
-        let period = replay_data::cadence::STAGGER_PERIOD;
-        match self.refresh {
-            Refresh::Hourly | Refresh::Static => None,
-            Refresh::Daily { slot } => {
-                let slot = (slot % period as u32) as Hour;
-                Some(crate::Sampled::Hour((hour - (hour - slot).rem_euclid(period)).max(floor)))
-            }
-            Refresh::Sliced => Some(crate::Sampled::PerOwner { at: hour, period, floor }),
-        }
     }
 }
 
