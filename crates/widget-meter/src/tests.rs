@@ -998,7 +998,7 @@ fn pending_extent_stays_pending() {
     assert_eq!(f.fill, Value::Pending(reason("Loading hour 12")), "a fill over a pending maximum is pending, with its reason");
     let d = draw(&kit, &m, 640.0, 300.0);
     let said = &placed(&d.layout, "r").row.spoken.spoken;
-    assert!(said.contains("Loading hour 12") && !said.contains("not recorded"), "{said}");
+    assert!(said.contains("Loading") && !said.contains("Loading hour 12") && !said.contains(widget_core::missing::DATA_MISSING), "pending, said without its reason and never as missing: {said}");
     let tip = crate::tooltip(&m, &d.layout, &MeterTarget::Row(RowKey::from("r"))).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == "Fill" && r.value == TipValue::Pending("Loading hour 12".into())), "{:?}", tip.rows);
     assert!(!tip.rows.iter().any(|r| matches!(r.value, TipValue::NotRecorded(_))), "{:?}", tip.rows);
