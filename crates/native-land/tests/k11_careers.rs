@@ -692,3 +692,164 @@ fn leader_career_folds_what_each_hour_changed_to_the_table_a_whole_rebuild_gives
         }
     }
 }
+
+fn alias_dates(s: &mut replay_journal::synthetic::Synthetic, h: u32, dates: &[LeaderTraitDateRow]) {
+    snapshot(s, TableId::TagHolders, &[holder(&tag(0), 0, 0, COUNTRY)]);
+    snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: tag(0).into_bytes() }]);
+    snapshot(s, TableId::UnitLeaders, &[make_leader(1, COUNTRY, KIND_ARMY, 0, 10, 4, i64::from(h) * 1_000_000)]);
+    snapshot(s, TableId::Characters, &[CharacterRow { id: 10, token: b"KZ_char_one".to_vec(), ..Default::default() }]);
+    snapshot(s, TableId::CharacterPortraits, &Vec::<CharacterPortraitRow>::new());
+    snapshot(s, TableId::UnitLeaderTraits, &[UnitLeaderTraitRow { leader_reference: handle(1), ordinal: 0, token: b"ztrait_alpha".to_vec(), ..Default::default() }]);
+    snapshot(s, TableId::LeaderTraitDates, dates);
+    snapshot(s, TableId::UnitLeaderTraitExperience, &Vec::<UnitLeaderTraitExperienceRow>::new());
+    snapshot(s, TableId::LeaderBattleTotals, &[LeaderBattleTotalRow { leader: handle(1), fought: 1, won: 1, lost: 0 }]);
+    snapshot(s, TableId::LexicalTokens, &[LexicalTokenRow { token: 201, literal: b"ztrait_alpha".to_vec() }, LexicalTokenRow { token: 202, literal: b"ztrait_alpha".to_vec() }]);
+}
+
+fn alias(token: u32, first_hour: i32, first_class: u8, gained_hour: Option<i32>) -> LeaderTraitDateRow {
+    LeaderTraitDateRow { leader: handle(1), token, first_hour, first_class, gained_hour, spelling: b"ztrait_alpha".to_vec() }
+}
+
+#[test]
+fn leader_career_dates_a_trait_two_recorded_tokens_spell_alike_from_its_latest_gain_whichever_storage_holds_first() {
+    let instance = LEADER_CAREER.instance(LEADER_CAREER.defaults());
+    let early = alias(201, 0, GAIN_GAINED, Some(3));
+    let late = alias(202, 0, GAIN_GAINED, Some(6));
+    let shown = |first: &LeaderTraitDateRow| {
+        let recording = recording(1, |s, h| {
+            let dates = if h == 0 { vec![first.clone()] } else { vec![early.clone(), late.clone()] };
+            alias_dates(s, h, &dates);
+        });
+        let facts = Facts { names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(CareerDefs))), ..Facts::default() };
+        let campaign = Campaign { facts, recording, stretches: vec![(0, 2, 6)], span: Span::new(2, 6).unwrap(), witnessed: BTreeMap::new() };
+        bake::testing::states(&campaign, Registration::Chain(&leader_career::DATASET), &instance)
+    };
+    let (early_first, late_first) = (shown(&early), shown(&late));
+    let trait_row = format!("{}/t/0", handle(1));
+    assert_eq!(cell_of(&early_first[&2], &trait_row, DATE_HOUR.key).value().and_then(Value::measured), Some(widget_core::Fixed::integer(6)), "the trait is dated by its latest recorded gain");
+    for (hour, state) in &early_first {
+        assert!(state == &late_first[hour], "hour {hour}: the trait date differs with the order storage holds its two recorded tokens");
+    }
+}
+
+type Taken = Vec<(i32, Vec<u8>, Vec<(u128, Vec<u8>)>)>;
+
+fn stores(hours: u32, mut write: impl FnMut(&mut replay_journal::synthetic::Synthetic, u32), seen: &mut dyn FnMut(&replay_columnar::store::Store, i32)) {
+    let writers = recorder_derive_framework::framework::Writers::new(Vec::new());
+    let mut file = replay_journal::fixtures::writer(writers, replay_journal::fixtures::identity(b"leader career take-up", 0), |_| {});
+    file.start_run(1, replay_columnar::envelope::epoch::START, 0).unwrap();
+    let mut synthetic = replay_journal::synthetic::Synthetic::new(1, 0).unwrap();
+    for ordinal in 0..replay_columnar::envelope::UNIT_ORDINALS {
+        write(&mut synthetic, ordinal);
+        let recorded = ordinal < hours;
+        synthetic.end_encoded(|manifest, sections| file.hour_seen(manifest, sections, &mut |store, hour| if recorded { seen(store, hour) })).unwrap().unwrap();
+    }
+}
+
+fn career_taken_up_after(hours: u32, write: impl Fn(&mut replay_journal::synthetic::Synthetic, u32), stop: Option<usize>) -> Taken {
+    use dataset::fold;
+    use dataset::source::{Listings, StoreInputs};
+    let facts = Facts { names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(CareerDefs))), ..Facts::default() };
+    let instance = LEADER_CAREER.instance(LEADER_CAREER.defaults());
+    let dataset = &leader_career::DATASET;
+    let tables: Vec<(TableId, Vec<usize>, bool)> = dataset
+        .inputs
+        .iter()
+        .map(|input| {
+            let mut columns: Vec<usize> = input.columns.iter().map(|name| fold::column(input.table, name)).collect();
+            columns.sort_unstable();
+            (input.table, columns, input.keyed)
+        })
+        .collect();
+    let map: Vec<usize> = (0..tables.len()).collect();
+    let fields: Vec<Vec<usize>> = tables.iter().map(|(_, columns, _)| columns.clone()).collect();
+    let mut career = (dataset.open)(&instance, &facts);
+    let mut inputs: Option<StoreInputs> = None;
+    let mut before = Vec::new();
+    let mut held: Option<(Listings, Vec<_>)> = None;
+    let mut recorded = 0usize;
+    let mut took = Vec::new();
+    stores(hours, write, &mut |store, hour| {
+        let first = recorded == 0;
+        let rebuilt = first || inputs.is_none();
+        let mut resumed = false;
+        if rebuilt {
+            let mut fresh = StoreInputs::new(store, &tables);
+            before = vec![None; tables.len()];
+            if let Some((listings, statuses)) = held.take() {
+                fresh.restore(store, &listings).unwrap();
+                before = statuses;
+                resumed = true;
+            }
+            inputs = Some(fresh);
+        }
+        let held_inputs = inputs.as_mut().expect("inputs for the hour");
+        if resumed {
+            held_inputs.resumed_hour(store).unwrap();
+        } else {
+            held_inputs.hour(store, rebuilt).unwrap();
+        }
+        let at = Hour::stored(hour, first, held_inputs.inputs(), store, &map, &before).projecting(&fields);
+        career.hour(&if resumed { at.resuming() } else { at });
+        held_inputs.statuses(store, &mut before);
+        let mut bytes = Vec::new();
+        career.take(&mut bytes);
+        if first || hour.rem_euclid(24) == 23 {
+            career.take_day(&mut Vec::new());
+        }
+        let mut records = Vec::new();
+        assert!(career.export(&mut |key, bytes| records.push((key, bytes.to_vec()))), "land.leader-career hands over its state");
+        took.push((hour, bytes, records.clone()));
+        recorded += 1;
+        if stop == Some(recorded) {
+            career = (dataset.open)(&instance, &facts);
+            career.import(&records).unwrap_or_else(|why| panic!("hour {hour}: {why}"));
+            held = Some((held_inputs.listings(), before.clone()));
+            inputs = None;
+        }
+    });
+    took
+}
+
+#[test]
+fn leader_commands_refuse_an_hour_two_formations_share_one_command_lane_whichever_storage_holds_first() {
+    let instance = LEADER_COMMANDS.instance(LEADER_COMMANDS.defaults());
+    let span = |formation: u64, leader: u32| LeaderCommandSpanRow { source: LeaderCommandRow::ORDERS_GROUP, formation, leader: handle(leader), first_hour: 0, kind: COMMAND_ARMY, name: Recorded::Value(None) };
+    let (high, low) = (span(1 << 60, 1), span(0x0E37_79B9_7F4A_7C15, 2));
+    assert_eq!(leader_commands::command_key(high.source, high.kind, high.formation), leader_commands::command_key(low.source, low.kind, low.formation), "the two formations share one lane key");
+    let shown = |first: &LeaderCommandSpanRow| {
+        let recording = recording(1, |s, h| {
+            let spans = match h {
+                0 => vec![first.clone()],
+                1..=3 => vec![high.clone(), low.clone()],
+                _ => vec![low.clone()],
+            };
+            snapshot(s, TableId::LeaderCommandSpans, &spans);
+            snapshot(s, TableId::LeaderTraitGains, &Vec::<LeaderTraitGainRow>::new());
+        });
+        let campaign = Campaign { facts: Facts::default(), recording, stretches: vec![(0, 2, 5)], span: Span::new(2, 5).unwrap(), witnessed: BTreeMap::new() };
+        bake::testing::history(&campaign, Registration::Stream(&leader_commands::DATASET), &instance)
+    };
+    let (high_first, low_first) = (shown(&high), shown(&low));
+    for hour in 2..=5 {
+        assert!(high_first.at(hour) == low_first.at(hour), "hour {hour}: the lanes differ with the order storage holds the two formations: {:?} against {:?}", high_first.at(hour), low_first.at(hour));
+    }
+    assert!(matches!(&high_first.at(3).dark, Some(dataset::stream::Dark::Blind(why)) if why.contains("lane")), "an hour two formations share a lane is refused by name: {:?}", high_first.at(3));
+    assert!(high_first.at(4).dark.is_none() && high_first.at(4).open.len() == 1, "the hour after, the one formation left is shown: {:?}", high_first.at(4));
+}
+
+fn a_gain_recorded_again_earlier(s: &mut replay_journal::synthetic::Synthetic, h: u32) {
+    let first = alias(201, 0, GAIN_GAINED, Some(if h >= 3 { 1 } else { 4 }));
+    alias_dates(s, h, &[first, alias(202, 0, GAIN_GAINED, Some(2))]);
+}
+
+#[test]
+fn leader_career_taken_up_at_any_hour_dates_a_trait_two_recorded_tokens_spell_alike_as_the_unbroken_fold_does() {
+    let unbroken = career_taken_up_after(6, a_gain_recorded_again_earlier, None);
+    for stop in 1..unbroken.len() {
+        let resumed = career_taken_up_after(6, a_gain_recorded_again_earlier, Some(stop));
+        for (kept, continued) in unbroken.iter().zip(&resumed) {
+            assert!(kept == continued, "taken up after {stop} recorded hours: the leader career differs at hour {}", kept.0);
+        }
+    }
+}

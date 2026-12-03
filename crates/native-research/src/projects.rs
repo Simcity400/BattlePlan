@@ -451,6 +451,7 @@ pub struct Projects {
     first_state: Kept<(u32, u32), ProjectPhase>,
     history_complete: bool,
     emitted: HashMap<u32, Vec<RowId>>,
+    due: BTreeMap<i32, BTreeSet<u32>>,
     refused: bool,
     seen_holders: u64,
     told: Scalars,
@@ -478,6 +479,7 @@ impl Projects {
             first_state: Kept::new(),
             history_complete: false,
             emitted: HashMap::new(),
+            due: BTreeMap::new(),
             refused: false,
             seen_holders: u64::MAX,
             told: Scalars::default(),
@@ -497,6 +499,7 @@ impl Projects {
         self.completions.clear();
         self.history_complete = false;
         self.emitted.clear();
+        self.due.clear();
         self.seen_holders = u64::MAX;
     }
 
@@ -640,6 +643,13 @@ impl Projects {
             return;
         };
         let owners: Vec<u32> = self.links_by_slot.get(&slot).into_iter().flat_map(|s| s.iter().copied()).collect();
+        for &owner in &owners {
+            for table in [PROJECTS_TABLE, HISTORY_TABLE] {
+                if let Some(read) = self.slice_hour(&tables.slices, table, owner).filter(|&read| read > hour) {
+                    self.due.entry(read).or_default().insert(slot);
+                }
+            }
+        }
         let readable_owners: Vec<u32> = owners
             .into_iter()
             .filter(|&raw| self.slice_hour(&tables.slices, PROJECTS_TABLE, raw).is_some_and(|h| h <= hour))
@@ -914,6 +924,11 @@ impl Fold for Projects {
             dirty.extend(holders.changed().iter().copied());
         }
 
+        let later = self.due.split_off(&at.hour.saturating_add(1));
+        dirty.extend(std::mem::replace(&mut self.due, later).into_values().flatten());
+        if rebuild_all {
+            self.due.clear();
+        }
         let tables = ProjectTables { slices, programs, characters, portraits, tokens };
         if rebuild_all {
             let old: Vec<u32> = self.emitted.keys().copied().collect();
@@ -1600,10 +1615,14 @@ pub(crate) mod tests {
     }
 
     fn project_names_taken_up_after(hours: u32, write: fn(&mut replay_journal::synthetic::Synthetic, u32), stop: Option<usize>) -> Vec<(i32, Vec<u8>)> {
+        taken_up_after(&NAMES_DATASET, hours, write, stop)
+    }
+
+    fn taken_up_after(dataset: &'static Dataset, hours: u32, write: fn(&mut replay_journal::synthetic::Synthetic, u32), stop: Option<usize>) -> Vec<(i32, Vec<u8>)> {
         use dataset::source::{Listings, StoreInputs};
         let facts = Facts::default();
-        let instance = PROJECT_NAMES.instance(PROJECT_NAMES.defaults());
-        let tables: Vec<(TableId, Vec<usize>, bool)> = NAMES_DATASET
+        let instance = dataset.descriptor.instance(dataset.descriptor.defaults());
+        let tables: Vec<(TableId, Vec<usize>, bool)> = dataset
             .inputs
             .iter()
             .map(|input| {
@@ -1614,7 +1633,7 @@ pub(crate) mod tests {
             .collect();
         let map: Vec<usize> = (0..tables.len()).collect();
         let fields: Vec<Vec<usize>> = tables.iter().map(|(_, columns, _)| columns.clone()).collect();
-        let mut names = (NAMES_DATASET.open)(&instance, &facts);
+        let mut names = (dataset.open)(&instance, &facts);
         let mut inputs: Option<StoreInputs> = None;
         let mut before = Vec::new();
         let mut held: Option<(Listings, Vec<_>)> = None;
@@ -1652,8 +1671,8 @@ pub(crate) mod tests {
             recorded += 1;
             if stop == Some(recorded) {
                 let mut records = Vec::new();
-                assert!(names.export(&mut |key, bytes| records.push((key, bytes.to_vec()))), "the project names hand over their state");
-                names = (NAMES_DATASET.open)(&instance, &facts);
+                assert!(names.export(&mut |key, bytes| records.push((key, bytes.to_vec()))), "{} hands over its state", dataset.descriptor.name);
+                names = (dataset.open)(&instance, &facts);
                 names.import(&records).unwrap_or_else(|why| panic!("hour {hour}: {why}"));
                 held = Some((held_inputs.listings(), before.clone()));
                 inputs = None;
@@ -1684,6 +1703,38 @@ pub(crate) mod tests {
             let resumed = project_names_taken_up_after(8, spelled_while_projects_are_refused, Some(stop));
             for (kept, continued) in unbroken.iter().zip(&resumed) {
                 assert!(kept == continued, "taken up after {stop} recorded hours: the project names differ at hour {}", kept.0);
+            }
+        }
+    }
+
+    fn a_slice_stamped_an_hour_ahead(s: &mut replay_journal::synthetic::Synthetic, ord: u32) {
+        let hour = ord as i32;
+        snapshot(s, TableId::TagNames, &[TagNameRow { number: 1, tag: b"KQA".to_vec() }]);
+        snapshot(s, TableId::TagHolders, &[holder("KQA", 1, 0, 100)]);
+        snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: 100, canonical_slot: 0 }]);
+        snapshot(s, TableId::LexicalTokens, &[LexicalTokenRow { token: 50, literal: b"zz_sp_prism".to_vec() }]);
+        let read = if ord >= 2 { 3.max(hour) } else { hour };
+        snapshot(s, TableId::SliceReads, &[SliceReadRow { table: PROJECTS_TABLE, owner: 100, sample_hour: read }, SliceReadRow { table: HISTORY_TABLE, owner: 100, sample_hour: read }]);
+        snapshot(s, TableId::ProjectPrograms, &Vec::<ProjectProgramRow>::new());
+        snapshot(s, TableId::Characters, &Vec::<CharacterRow>::new());
+        snapshot(s, TableId::CharacterPortraits, &Vec::<CharacterPortraitRow>::new());
+        let mut projects = Vec::new();
+        if ord >= 2 {
+            projects.push(ProjectRow { owner: 100, local_id: 1, definition_id: 50, started: 1, state: ProjectState { current_offset: PHASE_ACTIVE, not_completed: 1, prototype_progress: 40, ..Default::default() }, ..Default::default() });
+        }
+        snapshot(s, TableId::Projects, &projects);
+        snapshot(s, TableId::ProjectHistory, &Vec::<ProjectHistoryRow>::new());
+    }
+
+    #[test]
+    fn projects_taken_up_at_any_hour_show_a_project_whose_slice_names_a_later_hour_from_that_hour_as_the_unbroken_fold_does() {
+        let unbroken = taken_up_after(&DATASET, 6, a_slice_stamped_an_hour_ahead, None);
+        let campaign_hours: Vec<i32> = unbroken.iter().map(|(hour, _)| *hour).collect();
+        assert_eq!(campaign_hours, (0..6).collect::<Vec<_>>());
+        for stop in 1..unbroken.len() {
+            let resumed = taken_up_after(&DATASET, 6, a_slice_stamped_an_hour_ahead, Some(stop));
+            for (kept, continued) in unbroken.iter().zip(&resumed) {
+                assert!(kept == continued, "taken up after {stop} recorded hours: the projects differ at hour {}", kept.0);
             }
         }
     }

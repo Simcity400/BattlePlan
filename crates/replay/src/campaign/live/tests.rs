@@ -1027,6 +1027,66 @@ mod definitions {
         assert_leveled(&folder.recording(), 1);
     }
 
+    fn form_cells(path: &Path, name: &str, hour: Hour) -> Vec<String> {
+        let file = open(path);
+        let dir = file.run_dir(RunId(0)).unwrap();
+        let form = file.root().forms.iter().position(|decl| decl.name.split('?').next() == Some(name)).expect("the form is declared");
+        let table = recording_format::TableId::Form(recording_format::FormId(u16::try_from(form).unwrap()));
+        let at = dir.tables.iter().position(|held| held.spec.table == table).expect("the form's cells");
+        let column = dir.tables[at].spec.column(recording_format::Field::Value(0)).expect("its bytes");
+        let cells = recording_format::scan::column_at(&file, &dir, at, column, hour).unwrap().unwrap_or_default();
+        cells
+            .iter()
+            .filter_map(|cell| match cell {
+                recording_format::OwnedCell::Bytes(bytes) => Some(String::from_utf8_lossy(bytes).into_owned()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_forms_of_a_run_whose_facts_are_packed_after_its_first_hour_fold_that_hour_with_them() {
+        use replay_data::rows::UnitLeaderRow;
+        let last = FIRST + 49;
+        let mut records = vec![session(), branch(1, FIRST)];
+        records.extend(hours(1, FIRST..=last, 19));
+        records.push(detach(last));
+        for record in &mut records {
+            if let Spooled::SessionStart(start) = record {
+                start.identity.verification = Verification::Verified { launcher: Default::default(), memory: Default::default() };
+            }
+            if let Spooled::Frame(frame) = record
+                && frame.hour == FIRST
+            {
+                let leader = UnitLeaderRow { id: 1, reference_type: 7, owner: 3000, kind: 1, skill_valid: 1, skill_level: 3, ..Default::default() };
+                frame.tables[TableId::UnitLeaders.index()] = TableUpdate::Snapshot(TableRows::UnitLeaders(vec![leader]));
+            }
+        }
+        let write_all = |folder: &Folder, host: &mut Deciding| {
+            fixtures::write_journal(&folder.journal(), 0, CAMPAIGN, &[records.clone()], true).unwrap();
+            let writers = recorder_derive_framework::framework::Writers::new(vec![Box::new(recorder_derive_world::identity::TagHolders::default())]);
+            assert!(writers.wanted().is_empty(), "the writers read no definition");
+            let mut writer = LiveWriter::open_with(&folder.recording(), SOURCE, 0, writers).unwrap();
+            let mut journal = Journal::open(&folder.journal(), 0);
+            journal.start(writer.segments()).unwrap();
+            let mut waits = 0;
+            while writer.advance(&mut journal, host, &|| false).unwrap() != Progress::Finished {
+                waits += 1;
+                assert!(waits < 100, "the facts landed and the writer still waits");
+            }
+            waits
+        };
+        let (early, late, never) = (Folder::new("forms-packed-from-the-start"), Folder::new("forms-packed-late"), Folder::new("forms-never-packed"));
+        assert_eq!(write_all(&early, &mut offering(true)), 0);
+        assert!(write_all(&late, &mut Deciding { packing: 5, ..offering(true) }) > 0, "the first hour waits while the session's facts are packed, though no derived writer reads a definition");
+        assert_eq!(write_all(&never, &mut offering(false)), 0);
+        let cells = |folder: &Folder| form_cells(&folder.recording(), "land.leader-career", FIRST);
+        let (early, late, never) = (cells(&early), cells(&late), cells(&never));
+        assert!(early.iter().any(|cell| cell.contains("the recording's game facts cannot be read")), "the commander held at the first hour has his skill ceiling answered from the session's own facts: {early:#?}");
+        assert!(never.iter().any(|cell| cell.contains(recording_facts::session::NO_CONTENT)), "with no facts it is refused as the facts not held: {never:#?}");
+        assert_eq!(late, early, "the facts packed after the first hour fold it as facts held from the start do");
+    }
+
     fn facts_file(folder: &Folder, pack: &[u8]) -> PathBuf {
         let Spooled::SessionStart(start) = session() else { unreachable!("the session's start") };
         let path = folder.0.join(crate::campaign::SESSION_FACTS_FILE);

@@ -15,9 +15,7 @@ pub mod windows;
 mod tests;
 
 use std::io;
-use std::sync::Arc;
 
-use dataset::definitions::Definitions;
 use dataset::{Descriptor, Facts, Instance, Kind, Registration, Seed as FoldSeed};
 use recording_format::{Carry, Class, ColumnKind, FormDecl, FormKind, Hour, Join, RecordingFile, Refresh, Seed, Standing, TableId, TableSpec};
 use recording_writer::{FormTables, Forms, HourIn, RunBegin};
@@ -34,7 +32,6 @@ use crate::streams::{HistoryWriter, SeriesWriter};
 pub const SERIES: &str = "#series";
 pub const TABLE: &str = "#table";
 pub const CHILDREN: &str = "#children";
-pub const NO_DEFINITIONS: &str = "The recorder folds its history datasets without the game's content definitions, so a value that needs one is not recorded";
 
 pub fn registration(name: &str) -> Option<Registration> {
     [
@@ -84,10 +81,6 @@ pub fn kind_of(decl: &Decl, registration: Registration) -> FormKind {
     }
 }
 
-pub fn facts(definitions: Arc<Definitions>) -> Facts {
-    Facts { definitions, ..Facts::default() }
-}
-
 pub(crate) enum Writer {
     Chain { chain: ChainWriter, series: Option<SeriesWriter> },
     Series(SeriesWriter),
@@ -132,8 +125,7 @@ fn state_spec(table: TableId, fields: &[(ColumnKind, Class)]) -> TableSpec {
 }
 
 impl RecordedForms {
-    pub fn new(definitions: Arc<Definitions>) -> RecordedForms {
-        let facts = facts(definitions);
+    pub fn new(facts: Facts) -> RecordedForms {
         let mut datasets = Vec::new();
         for decl in DECLS {
             let Some(registration) = registration(decl.name) else { continue };
@@ -155,10 +147,6 @@ impl RecordedForms {
         let registrations: Vec<Registration> = datasets.iter().map(|dataset| dataset.registration).collect();
         let driver = Driver::new(&registrations, &facts);
         RecordedForms { facts, datasets, driver, engaged: engaged::EngagedForm::default(), last: None, resumed: false }
-    }
-
-    pub fn recorder() -> RecordedForms {
-        RecordedForms::new(Arc::new(Definitions::unavailable(NO_DEFINITIONS)))
     }
 
     pub fn keyed_tables(&self) -> Vec<RecordedTable> {
