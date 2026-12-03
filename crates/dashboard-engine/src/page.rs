@@ -20,6 +20,7 @@ use crate::cadence::Clock;
 use crate::core::{Content, Damage, Decision, Delivered, Delivery, Engine, Progress, Reading, Request, SourceId, TimeBind, Wanted};
 use crate::hosted::{At, BuiltProgram, Hosted, Sided, Steps, Widget};
 use crate::store::Read;
+use rayon::iter::{IntoParallelIterator, ParallelIterator};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Input {
@@ -73,6 +74,8 @@ pub struct FrameStats {
     pub refilter_moves: usize,
     pub model_ns: u64,
     pub build_ns: u64,
+    pub admitted: usize,
+    pub behind: usize,
 }
 
 impl FrameStats {
@@ -560,7 +563,21 @@ impl Page {
         (checked, moves)
     }
 
-    pub fn update(&mut self, cx: &Ctx<'_>, clock: &Clock, dt: f32, fades: Fades, mut out: impl FnMut(usize, Patch)) -> FrameStats {
+    pub fn update(&mut self, cx: &Ctx<'_>, clock: &Clock, dt: f32, fades: Fades, out: impl FnMut(usize, Patch)) -> FrameStats {
+        self.update_admitting(cx, clock, dt, fades, |_| true, out)
+    }
+
+    pub fn update_admitting(&mut self, cx: &Ctx<'_>, clock: &Clock, dt: f32, fades: Fades, admit: impl Fn(usize) -> bool, out: impl FnMut(usize, Patch)) -> FrameStats {
+        self.update_with(clock, dt, admit, out, |tasks, due| tasks.into_iter().map(|task| task.run(cx, fades, due)).collect())
+    }
+
+    pub fn update_on(&mut self, cx: &Ctx<'_>, pool: Pool<'_>, clock: &Clock, dt: f32, fades: Fades, admit: impl Fn(usize) -> bool, out: impl FnMut(usize, Patch)) -> FrameStats {
+        let Ctx { tokens, styles, revision, .. } = *cx;
+        let Pool { text, art } = pool;
+        self.update_with(clock, dt, admit, out, |tasks, due| tasks.into_par_iter().map(|task| task.run(&Ctx { tokens, styles, text, art, revision }, fades, due)).collect())
+    }
+
+    fn update_with(&mut self, clock: &Clock, dt: f32, admit: impl Fn(usize) -> bool, mut out: impl FnMut(usize, Patch), build: impl FnOnce(Vec<Task<'_>>, &[(SourceId, Reading)]) -> Vec<Done>) -> FrameStats {
         let mut stats = FrameStats::default();
         let cadence = self.engine.cadence();
         let interval = match cadence {
@@ -574,50 +591,107 @@ impl Page {
         let (refilters, refilter_moves) = self.refilter(&changed);
         stats.refilters = refilters;
         stats.refilter_moves = refilter_moves;
-        for (i, widget) in self.widgets.iter_mut().enumerate().filter(|(_, w)| !self.hidden.contains(&w.placement().key)) {
-            stats.placements_visited += 1;
-            let before = widget.work();
+        let mut refused: Vec<SourceId> = Vec::new();
+        let mut tasks = Vec::with_capacity(self.widgets.len());
+        for (index, widget) in self.widgets.iter_mut().enumerate().filter(|(_, w)| !self.hidden.contains(&w.placement().key)) {
             let source = widget.source();
-            for at in 0..widget.sides().len() {
-                let held = self.sides.binary_search_by_key(&widget.sides()[at], |(held, _)| *held).ok().map(|i| self.sides[i].1.clone());
-                if let Some(side) = held {
-                    widget.beside(at, side);
-                }
-            }
+            let sides = widget.sides().iter().enumerate().filter_map(|(at, side)| self.sides.binary_search_by_key(side, |(held, _)| *held).ok().map(|i| (at, self.sides[i].1.clone()))).collect();
             let decision = self.engine.decide(source, clock.playing);
             let pose = widget_core::Clock { dt, fraction: decision.fraction, interval, playing: clock.playing, reduced: self.reduced, reset: false };
-            let t0 = now();
             let first = due.partition_point(|(s, _)| *s < source);
-            let readings = &due[first..first + due[first..].partition_point(|(s, _)| *s == source)];
-            stats.due_scans += readings.len();
-            for (_, reading) in readings {
-                widget.offer(reading);
+            let readings = first..first + due[first..].partition_point(|(s, _)| *s == source);
+            let admitted = admit(index);
+            if !admitted {
+                refused.push(source);
             }
-            let built = widget.apply(decision);
-            stats.models += usize::from(built);
-            let t1 = now();
-            let rebuilt = widget.rebuild(cx, fades);
-            stats.rebuilt += usize::from(rebuilt);
-            stats.model_ns += t1.saturating_sub(t0);
-            stats.build_ns += now().saturating_sub(t1);
-            let restamped = widget.pose(cx, pose, fades);
-            stats.restamps += usize::from(restamped);
-            let patch = widget.patch();
-            let bytes = patch.bytes();
+            tasks.push(Task { index, widget, sides, decision, readings, pose, admitted });
+        }
+        let done = build(tasks, &due);
+        for done in done {
+            stats.placements_visited += 1;
+            stats.due_scans += done.offered;
+            stats.models += usize::from(done.built);
+            stats.rebuilt += usize::from(done.rebuilt);
+            stats.model_ns += done.model_ns;
+            stats.build_ns += done.build_ns;
+            stats.restamps += usize::from(done.restamped);
+            stats.admitted += usize::from(done.admitted);
+            stats.behind += usize::from(done.behind);
+            let bytes = done.patch.bytes();
             stats.patch_bytes += bytes;
-            let delta = widget.work().delta(before);
+            let delta = done.delta;
             stats.projections += delta.projections;
             stats.stepped += delta.stepped;
             stats.retimes += delta.retimed;
             stats.rows_projected += delta.rows_projected;
             stats.rows_stepped += delta.rows_stepped;
             stats.rows_labeled += delta.rows_labeled;
-            if delta.applied > 0 || rebuilt || restamped || bytes > 0 {
+            if delta.applied > 0 || done.rebuilt || done.restamped || bytes > 0 {
                 stats.placements_touched += 1;
             }
-            out(i, patch);
+            out(done.index, done.patch);
+        }
+        if !refused.is_empty() {
+            refused.sort_unstable();
+            self.due = due.into_iter().filter(|(source, _)| refused.binary_search(source).is_ok()).collect();
         }
         self.engine.presented();
         stats
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Pool<'a> {
+    pub text: &'a (dyn scene_marks::TextMeasure + Sync),
+    pub art: &'a (dyn widget_core::ArtAtlas + Sync),
+}
+
+struct Task<'a> {
+    index: usize,
+    widget: &'a mut Box<dyn Hosted>,
+    sides: Vec<(usize, Sided)>,
+    decision: Decision,
+    readings: std::ops::Range<usize>,
+    pose: widget_core::Clock,
+    admitted: bool,
+}
+
+struct Done {
+    index: usize,
+    patch: Patch,
+    offered: usize,
+    built: bool,
+    rebuilt: bool,
+    restamped: bool,
+    admitted: bool,
+    behind: bool,
+    delta: crate::hosted::Work,
+    model_ns: u64,
+    build_ns: u64,
+}
+
+impl Task<'_> {
+    fn run(self, cx: &Ctx<'_>, fades: Fades, due: &[(SourceId, Reading)]) -> Done {
+        let Task { index, widget, sides, decision, readings, pose, admitted } = self;
+        let before = widget.work();
+        for (at, side) in sides {
+            widget.beside(at, side);
+        }
+        let t0 = now();
+        let offered = if admitted { readings.len() } else { 0 };
+        let (built, behind) = if admitted {
+            for (_, reading) in &due[readings] {
+                widget.offer(reading);
+            }
+            (widget.apply(decision), false)
+        } else {
+            (false, widget.behind(decision.hour))
+        };
+        let t1 = now();
+        let rebuilt = widget.rebuild(cx, fades);
+        let t2 = now();
+        let restamped = widget.pose(cx, pose, fades);
+        let patch = widget.patch();
+        Done { index, patch, offered, built, rebuilt, restamped, admitted, behind, delta: widget.work().delta(before), model_ns: t1.saturating_sub(t0), build_ns: t2.saturating_sub(t1) }
     }
 }

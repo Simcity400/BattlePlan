@@ -215,6 +215,13 @@ impl Fold for Factions {
         self.shown.take(out)
     }
 
+
+    fn settle(&mut self) -> bool {
+
+        self.shown.settle()
+
+    }
+
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
     }
@@ -400,6 +407,13 @@ impl Fold for FactionNames {
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take(out)
+    }
+
+
+    fn settle(&mut self) -> bool {
+
+        self.shown.settle()
+
     }
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {

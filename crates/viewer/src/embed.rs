@@ -163,6 +163,13 @@ pub struct Shown {
     pub stale: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Place {
+    pub x: f32,
+    pub z: f32,
+    pub height: f32,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Camera {
     pub mode: dashboard_core::protocol::CameraMode,
@@ -177,6 +184,7 @@ pub struct Output {
     pub clock_refused: Option<String>,
     pub changes: Vec<Change>,
     pub camera: Camera,
+    pub place: Option<Place>,
     pub captured: bool,
     pub aircraft: Option<dashboard_core::protocol::FlyAircraftStatus>,
     pub focus_missed: Option<String>,
@@ -364,6 +372,7 @@ impl Map {
             clock_refused: held.viewer.clock_refused().map(str::to_owned),
             changes: held.viewer.take_changes(),
             camera: Camera { mode: camera_mode, overlays },
+            place: held.viewer.placed().filter(|placed| placed.pose == viewer_gpu::camera::Pose::Map).map(|placed| Place { x: placed.center[0], z: placed.center[1], height: placed.height }),
             captured,
             aircraft,
             focus_missed: held.viewer.focus_missed(),

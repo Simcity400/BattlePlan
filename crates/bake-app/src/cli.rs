@@ -7,9 +7,9 @@ use dataset::Instance;
 use serde_json::json;
 
 const USAGE: &str = "battleplan-bake RECORDING --cache DIR [--content-cache DIR] [--join SEGMENT:PARENT]... [--branch ID] [--dataset NAME[?k=v&...]]... [--also NAME[?k=v&...]]... [--first NAME[?k=v&...]]... \
-[--from HOUR] [--through HOUR] [--workers N] [--verify] [--verify-pictures SAMPLES] [--verify-only] [--compare OTHER-CACHE] [--seed N] [--list] [--identity]
+[--from HOUR] [--through HOUR] [--workers N] [--not-live] [--verify] [--verify-pictures SAMPLES] [--verify-only] [--compare OTHER-CACHE] [--seed N] [--list] [--identity]
 
---also adds an instance beside every registered default (or beside the --dataset ones); --first bakes an instance the plan holds over every chunk, as a run of its own, before the rest of the plan
+--also adds an instance beside every registered default (or beside the --dataset ones); --not-live leaves out every dataset the app reads live from the recording; --first bakes an instance the plan holds over every chunk, as a run of its own, before the rest of the plan
 
 exit status: 0 done; 1 failed, or a dataset failed and was withheld (the others baked); 3 some timelines were skipped; 4 interrupted; 5 a check (--verify, --compare or --verify-pictures) found a difference, or a unit it was asked to check is missing, short or damaged in either cache, which wins over 3";
 
@@ -36,8 +36,16 @@ fn once(instances: impl IntoIterator<Item = Instance>) -> Vec<Instance> {
 }
 
 pub(crate) fn planned(named: &[Instance], also: &[Instance]) -> Vec<Instance> {
-    let defaults = named.is_empty().then(|| catalogue::datasets().map(|d| d.descriptor().instance(d.descriptor().defaults()))).into_iter().flatten();
+    planned_of(&crate::registered(), named, also)
+}
+
+fn planned_of(registered: &[dataset::Registration], named: &[Instance], also: &[Instance]) -> Vec<Instance> {
+    let defaults = named.is_empty().then(|| registered.iter().map(|d| d.descriptor().instance(d.descriptor().defaults()))).into_iter().flatten();
     once(named.iter().chain(also).cloned().chain(defaults))
+}
+
+pub fn not_live(registered: Vec<dataset::Registration>) -> Vec<dataset::Registration> {
+    registered.into_iter().filter(|registration| !catalogue::read_live(*registration)).collect()
 }
 
 pub(crate) fn runs(plan: &Plan, first: &[Instance]) -> Vec<Plan> {
@@ -151,7 +159,8 @@ fn execute(args: &[String]) -> io::Result<i32> {
     let inputs = crate::cli_inputs(args, &recording, &cache_dir)?;
     let named = |flag: &str| values(args, flag).iter().map(|t| instance(t)).collect::<io::Result<Vec<Instance>>>();
     let ahead = named("--first")?;
-    let instances = planned(&named("--dataset")?, &named("--also")?);
+    let registered = if args.iter().any(|a| a == "--not-live") { not_live(crate::registered()) } else { crate::registered() };
+    let instances = planned_of(&registered, &named("--dataset")?, &named("--also")?);
     platform::meter::lower_priority();
     let opened_at = platform::meter::process_cpu_ns();
     let opened = crate::open_with(&recording, &inputs)?;
@@ -163,7 +172,7 @@ fn execute(args: &[String]) -> io::Result<i32> {
         from: parse(args, "--from")?,
         through: parse(args, "--through")?,
         workers: parse(args, "--workers")?.unwrap_or(1),
-        registered: crate::registered(),
+        registered,
     };
     let mut withheld = false;
     let report = if args.iter().any(|a| a == "--verify-only") {
@@ -171,9 +180,13 @@ fn execute(args: &[String]) -> io::Result<i32> {
     } else {
         let (baked_units, present_units) = (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
         let mut finished = None;
+        let written = bake::Written::default();
         for run in runs(&plan, &ahead) {
             let progress = |p: Progress| {
                 let (name, first, last) = (&run.instances[p.instance], p.chunk.first(), p.chunk.last());
+                if p.done == Done::Baked {
+                    written.wrote(name.to_string(), p.chunk);
+                }
                 match p.done {
                     Done::Baked => eprintln!("{name} {first}..{last} through {:?}", p.through),
                     Done::Skipped(skip) => eprintln!("{name} {first}..{last} skipped: {}", skip.described()),
@@ -186,7 +199,7 @@ fn execute(args: &[String]) -> io::Result<i32> {
                     Done::Skipped(_) | Done::Stopped => 0,
                 };
             };
-            let ran = bake::bake(&opened, &cache, &run, &progress, &STOP);
+            let ran = bake::bake_after(&opened, &cache, &run, &written, &progress, &STOP);
             let going = matches!(ran.ended, Ended::Complete | Ended::Skipped | Ended::Withheld(_));
             finished = Some(ran);
             if !going {

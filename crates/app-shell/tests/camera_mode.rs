@@ -86,6 +86,16 @@ fn ready_map_app() -> (App, Token, u64) {
     (app, map_token, generation)
 }
 
+fn remade(effects: &[AppEffect]) -> Token {
+    effects
+        .iter()
+        .find_map(|effect| match effect {
+            AppEffect::Map(MapSurface::Page, MapEffect::Create { token, .. }) => Some(*token),
+            _ => None,
+        })
+        .expect("returning to the Map page makes its map again")
+}
+
 fn run_chrome(chrome: &mut Chrome, app: &App, detail: Option<&FailureDetail>, events: Vec<egui::Event>) -> Vec<Act> {
     let map = app.map(MapSurface::Page).map(|map| map.state().clone());
     let empty_art = BTreeMap::new();
@@ -411,8 +421,9 @@ fn stale_effects_after_a_page_switch_never_grab_or_clobber_the_map() {
     );
     assert_eq!(app.map(MapSurface::Page).unwrap().camera().mode, CameraMode::Fly);
 
-    app.step(AppEvent::Go(Location::Map));
+    let back = app.step(AppEvent::Go(Location::Map)).effects();
     assert!(app.input().grab().is_none(), "returning to Map does not auto-grab");
+    app.step(AppEvent::Map(MapSurface::Page, MapEvent::Created { token: remade(&back) }));
     let regrab = app.step(AppEvent::Input(InputEvent::Grab { surface: Surface::Map(0), on: true })).effects();
     assert_eq!(regrab, vec![AppEffect::Input(InputEffect::Grab(true))]);
 }
@@ -425,7 +436,8 @@ fn opening_a_dialog_while_flying_releases_grab_and_closing_allows_recapture() {
     app.step(AppEvent::Pages(PagesEvent::Edit));
     let first = app.pages().placements()[0].id;
     app.step(AppEvent::Pages(PagesEvent::Remove(first)));
-    app.step(AppEvent::Go(Location::Map));
+    let back = app.step(AppEvent::Go(Location::Map)).effects();
+    app.step(AppEvent::Map(MapSurface::Page, MapEvent::Created { token: remade(&back) }));
 
     let fly = app.map(MapSurface::Page).unwrap().camera().with_mode(CameraMode::Fly);
     app.step(AppEvent::Map(MapSurface::Page, MapEvent::Camera(fly)));

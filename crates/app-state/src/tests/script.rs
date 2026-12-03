@@ -328,6 +328,7 @@ fn internal_events() -> Vec<AppEvent> {
         AppEvent::Header(Role(0), crate::country::HeaderEvent::Reset),
         AppEvent::Header(Role(0), crate::country::HeaderEvent::Choose { tag: "AAA".into(), slot: 1, branch: 0, hour: 1 }),
         AppEvent::Map(MapSurface::Page, MapEvent::Shows(None)),
+        AppEvent::MapBorrowed(true),
         AppEvent::Notice(NoticeEvent::Raise(crate::notice::Notice::refusal("pages", "x"))),
         AppEvent::Notice(NoticeEvent::Applied("pages".into())),
         AppEvent::Library(LibraryEvent::SetFolder("/x".into())),
@@ -396,7 +397,7 @@ fn machine_of(event: &AppEvent) -> Option<(&'static str, &'static str)> {
         AppEvent::Theme(event) => ("theme editor", event.kind()),
         AppEvent::Input(event) => ("input", event.kind()),
         AppEvent::Details(event) => ("detail windows", event.kind()),
-        AppEvent::Go(_) | AppEvent::Load(_) | AppEvent::Open(_) | AppEvent::Show(_) | AppEvent::ChooseJoin { .. } | AppEvent::Note(_) | AppEvent::ResetWidget(_) | AppEvent::ExportOf(_) | AppEvent::Leave(_) | AppEvent::Settings(_) | AppEvent::FoldersChecked { .. } | AppEvent::Visible(_) | AppEvent::Width(_) | AppEvent::Tick(_) | AppEvent::Missing { .. } | AppEvent::RetryBake { .. } | AppEvent::Damaged { .. } => return None,
+        AppEvent::Go(_) | AppEvent::Load(_) | AppEvent::Open(_) | AppEvent::Show(_) | AppEvent::ChooseJoin { .. } | AppEvent::Note(_) | AppEvent::ResetWidget(_) | AppEvent::ExportOf(_) | AppEvent::Leave(_) | AppEvent::Settings(_) | AppEvent::FoldersChecked { .. } | AppEvent::Visible(_) | AppEvent::MapBorrowed(_) | AppEvent::Width(_) | AppEvent::Tick(_) | AppEvent::Missing { .. } | AppEvent::RetryBake { .. } | AppEvent::Damaged { .. } => return None,
     })
 }
 
@@ -480,7 +481,7 @@ fn a_scripted_session_replayed_from_its_serialised_events_reaches_the_same_snaps
     let snapshot = app.snapshot();
     assert_eq!(snapshot.playback.position, Some(51.248178375505404), "a fractional scrub is held exactly");
     assert_eq!(snapshot.shown.as_ref().map(|shown| (&shown.recording, shown.branch)), Some((&RecordingId(format!("id-{}", second.display())), 2)));
-    assert!(snapshot.maps.iter().any(|map| map.surface == MapSurface::Page && map.state == "creating" && map.recording == snapshot.shown.as_ref().map(|shown| shown.recording.clone())));
+    assert!(!snapshot.maps.iter().any(|map| map.surface == MapSurface::Page), "an analytics page holds no page map: {:?}", snapshot.maps);
     assert!(snapshot.notices.is_empty(), "the scrub, the next playback step, ended the playback refusal: {:?}", snapshot.notices);
     assert!(snapshot.page.widgets.iter().any(|widget| widget.placement == id && widget.frame == "open" && widget.popover == Some(Popover::Time)));
     let text = serde_json::to_string_pretty(&script).unwrap();

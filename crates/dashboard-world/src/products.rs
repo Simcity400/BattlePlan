@@ -4,8 +4,7 @@ pub mod group_members;
 pub mod groups;
 pub mod group_counts;
 pub mod history_at;
-pub mod styles;
-pub mod country_flags;
+pub use dashboard_base::world::{country_flags, styles};
 pub mod land_owners;
 pub mod subjects;
 pub mod autonomy_levels;
@@ -20,6 +19,3 @@ pub mod holder_tags;
 pub mod region_names;
 pub mod equipment_names;
 
-dashboard_base::reply_warnings!(
-    country_flags::CountryFlagReply,
-);
