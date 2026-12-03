@@ -1,0 +1,25 @@
+[package]
+name = "recording-identities"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+content-reader-country-names.workspace = true
+content-reader-localisation.workspace = true
+dataset.workspace = true
+recording.workspace = true
+recording-facts.workspace = true
+replay-data.workspace = true
+replay-looks.workspace = true
+scene-marks.workspace = true
+scene-style.workspace = true
+widget-core.workspace = true
+
+[lints]
+workspace = true

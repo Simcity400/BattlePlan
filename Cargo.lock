@@ -5095,7 +5095,9 @@ dependencies = [
  "proc-macro2",
  "product-codec",
  "recorder-derive",
+ "recording",
  "recording-facts",
+ "recording-identities",
  "replay",
  "replay-capture-spool",
  "replay-columnar",
@@ -5345,6 +5347,7 @@ dependencies = [
  "recording",
  "recording-facts",
  "recording-format",
+ "recording-identities",
  "recording-writer",
  "replay",
  "replay-capture-spool",
@@ -12648,6 +12651,22 @@ dependencies = [
  "replay-identity",
  "test-unify",
  "zstd",
+]
+
+[[package]]
+name = "recording-identities"
+version = "0.1.0"
+dependencies = [
+ "content-reader-country-names",
+ "content-reader-localisation",
+ "dataset",
+ "recording",
+ "recording-facts",
+ "replay-data",
+ "replay-looks",
+ "scene-marks",
+ "scene-style",
+ "widget-core",
 ]
 
 [[package]]
