@@ -160,7 +160,6 @@ impl RecordingFile {
         let fits = epoch.first == entry.first
             && epoch.last == last_part
             && last_part <= entry.last
-            && (!entry.closed || last_part == entry.last)
             && epoch.keys() == entry.keys as usize
             && epoch.changes.len() == entry.changes as usize;
         if !fits {

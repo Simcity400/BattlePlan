@@ -215,7 +215,8 @@ impl Pyramid {
         if held < keys {
             self.since.resize(keys, self.starts[0]);
             for (level, summaries) in self.levels.iter_mut().enumerate() {
-                let before = (self.starts[0] - self.starts[level]).max(0) as u32;
+                let below = if level == 0 { self.starts[0] } else { self.starts[level - 1] };
+                let before = (below - self.starts[level]).max(0) as u32;
                 let mut absent = Summary::default();
                 absent.add(State::Absent, 0, before);
                 summaries.resize(held, Summary::default());
