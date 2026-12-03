@@ -210,6 +210,10 @@ impl Pyramid {
         }
     }
 
+    pub(crate) fn resumed(run_first: Hour, since: Hour, keys: usize, levels: Vec<Vec<Summary>>, starts: Vec<Hour>) -> Pyramid {
+        Pyramid { run_first, since: vec![since; keys], levels, starts, done: vec![Vec::new(); LEVELS as usize] }
+    }
+
     pub(crate) fn grow(&mut self, keys: usize) {
         let held = self.since.len();
         if held < keys {
