@@ -98,7 +98,7 @@ fn framed(answer: Result<recording::HourRows, recording::Refusal>) -> Framed {
         Ok(rows) => Framed::Frame(Box::new(rows.into_frame())),
         Err(recording::Refusal::Gap(gap)) => Framed::Gap(gap.reason.to_string()),
         Err(recording::Refusal::Outside { .. } | recording::Refusal::Beyond { .. }) => Framed::Gap("hour was not recorded".into()),
-        Err(recording::Refusal::Late | recording::Refusal::Cancelled) => Framed::NotReady,
+        Err(recording::Refusal::Late | recording::Refusal::Cancelled | recording::Refusal::Superseded) => Framed::NotReady,
         Err(recording::Refusal::Refused { name, detail }) => Framed::Refused(format!("{name}: {detail}")),
     }
 }

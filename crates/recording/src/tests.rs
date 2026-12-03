@@ -1929,3 +1929,15 @@ fn a_run_keeps_the_hour_it_was_loaded_at_and_a_run_begun_otherwise_names_none() 
     let loaded: Vec<(RunId, Hour, Option<Hour>)> = reader.branches().runs.iter().map(|run| (run.id, run.first, run.loaded)).collect();
     assert_eq!(loaded, vec![(RunId(0), 0, None), (RunId(1), 10, Some(10)), (RunId(2), 20, Some(17))], "the loaded hour is kept even when it was never written");
 }
+#[test]
+fn a_read_of_a_revision_the_recorder_rewrote_is_withheld_by_name_never_called_damage() {
+    let rewritten = recording_format::Refused::Superseded { revision: 3 };
+    let through_io = crate::reader::unreadable(&std::io::Error::from(rewritten.clone()));
+    assert_eq!(through_io.name, crate::SUPERSEDED, "a rewritten revision read through the file is named, not called damaged: {through_io}");
+    let refusal = crate::Refusal::from(through_io);
+    assert_eq!(refusal, crate::Refusal::Superseded);
+    assert!(refusal.is_reading_withheld(), "the read is withheld, so the asker keeps its picture and asks again of the newest revision");
+    assert_eq!(crate::Refusal::from(crate::Refused::new(rewritten.name(), rewritten.to_string())), crate::Refusal::Superseded, "and so it is when the file names it directly");
+    let damaged = crate::reader::unreadable(&std::io::Error::from(recording_format::Refused::Damaged { what: "an extent", detail: "differs from its check".to_owned() }));
+    assert_eq!(damaged.name, "damaged", "real damage is still damage");
+}

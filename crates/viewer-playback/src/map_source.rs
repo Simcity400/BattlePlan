@@ -49,6 +49,7 @@ fn said(refusal: &recording::Refusal) -> String {
         recording::Refusal::Refused { name, detail } => format!("{name}: {detail}"),
         recording::Refusal::Cancelled => "the read was cancelled".to_owned(),
         recording::Refusal::Late => "the read was late".to_owned(),
+        recording::Refusal::Superseded => "the read was asked of a revision the recorder rewrote".to_owned(),
     }
 }
 
@@ -102,7 +103,7 @@ impl ReaderRows {
             Ok(rows) => Current::Frame(Arc::new(rows.into_frame())),
             Err(recording::Refusal::Gap(held)) => gap(held.reason.to_string()),
             Err(recording::Refusal::Outside { .. } | recording::Refusal::Beyond { .. }) => gap("hour was not recorded".into()),
-            Err(recording::Refusal::Late | recording::Refusal::Cancelled) => return Err(io::Error::from(io::ErrorKind::Interrupted)),
+            Err(recording::Refusal::Late | recording::Refusal::Cancelled | recording::Refusal::Superseded) => return Err(io::Error::from(io::ErrorKind::Interrupted)),
             Err(recording::Refusal::Refused { name, detail }) => refused(format!("the map's hour cannot be read: {name}: {detail}")),
         })
     }
@@ -159,6 +160,7 @@ impl SampleSource for ReaderRosters {
         let answer = batch.run(None).take(slot);
         match answer {
             Ok(rows) => only(roster(rows.frame())),
+            Err(recording::Refusal::Superseded) => Err(SUPERSEDED.into()),
             Err(recording::Refusal::Late | recording::Refusal::Cancelled) if superseded() => Err(SUPERSEDED.into()),
             Err(refusal) => only(Err(format!("hour {hour} of branch {branch} cannot be read: {}", said(&refusal)))),
         }
