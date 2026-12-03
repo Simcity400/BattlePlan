@@ -49,7 +49,7 @@ const FIXED5_SCALE: f64 = 100_000.0;
 const NOT_RECORDED_VALUE: &str = super::DASH;
 const NOT_RECORDED_TOOLTIP: &str =
     "Not recorded: this stat is not recorded in the current recording format and is never guessed.";
-const PREVIEW_3D_TOOLTIP: &str = "3D model preview is not rendered in BattlePlan.";
+const PREVIEW_3D_TOOLTIP: &str = "Not shown: the 3D model preview.";
 
 const REQUIRED_TABLES: &[TableId] = &[
     TableId::VariantDefinitions,
