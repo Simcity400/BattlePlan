@@ -110,3 +110,36 @@ fn the_speed_list_is_the_products_and_survives_closing() {
     playback.step(PlaybackEvent::Open { branch: 1, extent: EXTENT, at: 100 });
     assert_eq!(playback.sample().unwrap().hours_per_second, 1440.0);
 }
+
+#[test]
+fn a_custom_speed_is_kept_across_seek_step_scrub_and_reopen() {
+    for refused in [0.2, 1441.0, 0.0, -3.0, f64::NAN, f64::INFINITY] {
+        assert!(Speed::custom(refused).is_err(), "{refused} h/s is outside the speeds that play");
+    }
+    let custom = Speed::custom(2.5).unwrap();
+    assert!(!custom.is_preset() && Speed::custom(24.0).unwrap().is_preset(), "a typed preset value is that preset");
+    assert_eq!(custom.label(), "2.5 h/s");
+    assert_eq!(Speed::custom(7.0 / 3.0).unwrap().label(), "2.33 h/s", "the label rounds to two places as the old app's did");
+    let mut playback = opened();
+    assert!(playback.step(PlaybackEvent::Speed(custom)).applied());
+    playback.step(PlaybackEvent::Play);
+    playback.step(PlaybackEvent::Tick(2.0));
+    assert_eq!(playback.sample().unwrap().position, 125.0, "two seconds at 2.5 h/s move five hours");
+    for event in [
+        PlaybackEvent::Seek(140),
+        PlaybackEvent::Step(Step::DayBack),
+        PlaybackEvent::ScrubBegin(130.0),
+        PlaybackEvent::ScrubMove(150.0),
+        PlaybackEvent::ScrubEnd,
+        PlaybackEvent::Close,
+        PlaybackEvent::Open { branch: 2, extent: EXTENT, at: 110 },
+    ] {
+        playback.step(event);
+        assert_eq!(playback.speed(), custom, "after {event:?} the custom speed is still chosen");
+    }
+    assert_eq!(playback.sample().unwrap().hours_per_second, 2.5);
+    let json = serde_json::to_string(&PlaybackEvent::Speed(custom)).unwrap();
+    assert_eq!(serde_json::from_str::<PlaybackEvent>(&json).unwrap(), PlaybackEvent::Speed(custom), "a custom speed reads back from a script: {json}");
+    assert_eq!(serde_json::to_string(&PlaybackEvent::Speed(Speed::at(3).unwrap())).unwrap(), r#"{"Speed":3}"#, "a preset is still written as its place in the list");
+    assert!(serde_json::from_str::<PlaybackEvent>(r#"{"Speed":{"hours_per_second":2000.0}}"#).is_err(), "a custom speed outside the range is refused when read");
+}

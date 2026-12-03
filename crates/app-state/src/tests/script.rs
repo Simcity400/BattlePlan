@@ -12,7 +12,7 @@ use crate::frame::{FramesEvent, Popover};
 use crate::input::{Button, Field, InputEvent, Key, Mods, PointerId, Surface};
 use crate::layout::{Cell, Change, Countries, Group, LayoutId, OptionValue, PageId, PlacementId, PresetId, Reads, TimeMode};
 use crate::leaving::{Leave, LeavingEvent};
-use crate::library::{Entry, LibraryEvent};
+use crate::library::{EditsEvent, Entry, Finished, Flags, Job as EditJob, LibraryEvent};
 use crate::machine::{Kind, Token};
 use crate::map::{Camera, CameraMode, MapEvent, MapSurface, MapToggles};
 use crate::notice::{About, Dismissal, NoticeEvent};
@@ -133,6 +133,17 @@ fn every_sendable_event() -> Vec<AppEvent> {
             LibraryEvent::NotListed { token: token(5), why: "The folder is gone.".into() },
         ]
         .map(AppEvent::Library),
+    );
+    events.extend(
+        [
+            EditsEvent::Do(EditJob::Rename { recording: RecordingId("r1".into()), path: "/recordings/one.battleplan".into(), name: "Plan Z".into() }),
+            EditsEvent::Do(EditJob::Flag { recording: RecordingId("r1".into()), tag: Some("GER".into()) }),
+            EditsEvent::Done { token: token(6), result: Ok(Finished { warning: None, flags: Some(Flags::from([(RecordingId("r1".into()), "GER".to_owned())])) }) },
+            EditsEvent::Done { token: token(6), result: Err("Access is denied.".into()) },
+            EditsEvent::Retry,
+            EditsEvent::Dismiss,
+        ]
+        .map(AppEvent::Edits),
     );
     let recording_id = RecordingId("r1".into());
     events.extend(
@@ -335,6 +346,7 @@ fn internal_events() -> Vec<AppEvent> {
         AppEvent::Notice(NoticeEvent::Applied("pages".into())),
         AppEvent::Library(LibraryEvent::SetFolder("/x".into())),
         AppEvent::Library(LibraryEvent::Clear),
+        AppEvent::Edits(EditsEvent::Loaded(Flags::new())),
         AppEvent::Files(FilesEvent::StartUnder(Job::ImportTheme { from: "/x".into() }, crate::settings::Choice::Icon(None))),
         AppEvent::SettingsWrite(SaveEvent::Change(Settings::default())),
         AppEvent::Playback(PlaybackEvent::Open { branch: 0, extent, at: 0 }),
@@ -357,11 +369,12 @@ fn internal_events() -> Vec<AppEvent> {
     ]
 }
 
-const INTERNAL: [(&str, &[&str]); 18] = [
+const INTERNAL: [(&str, &[&str]); 19] = [
     ("campaign", &["choose-join", "rejoin"]),
     ("bake child", &["unwanted", "tick"]),
     ("header country", &["at", "reset", "choose"]),
     ("library", &["set-folder", "clear"]),
+    ("library edits", &["loaded"]),
     ("persisted document", &["change"]),
     ("playback", &["open", "close"]),
     ("pages", &["change", "commit-all"]),
@@ -387,6 +400,7 @@ fn machine_of(event: &AppEvent) -> Option<(&'static str, &'static str)> {
         AppEvent::Notice(event) => ("notices", event.kind()),
         AppEvent::Files(event) => ("appearance files", event.kind()),
         AppEvent::Library(event) => ("library", event.kind()),
+        AppEvent::Edits(event) => ("library edits", event.kind()),
         AppEvent::NotesWrite(event) => ("campaign notes", event.kind()),
         AppEvent::LayoutsWrite(event) => ("persisted document", event.kind()),
         AppEvent::SettingsWrite(event) => ("persisted document", event.kind()),

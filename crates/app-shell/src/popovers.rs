@@ -489,13 +489,70 @@ fn speed_popover(ctx: &egui::Context, kit: &Kit, current: Speed, id: Id, anchor:
             });
             ui.add_space(gap);
         }
-        if let Some(selected) = first_selected {
+        let custom_id = id.with("custom");
+        let (mut shown, mut text) = if scope.just_opened {
+            (false, custom_text(current))
+        } else {
+            ui.data(|data| data.get_temp::<(bool, String)>(custom_id)).unwrap_or_else(|| (false, custom_text(current)))
+        };
+        let pressed = speed_preset_button(ui, kit, CUSTOM_SPEED, !current.is_preset(), Vec2::new(cell_w, c.speed_button_height));
+        let focus_field = pressed.clicked();
+        if focus_field {
+            shown = true;
+        }
+        if shown || !current.is_preset() {
+            ui.add_space(gap);
+            if let Some(speed) = custom_speed_form(ui, kit, custom_id.with("field"), &mut text, focus_field) {
+                if speed != current {
+                    acts.push(Act::app(AppEvent::Playback(PlaybackEvent::Speed(speed))));
+                }
+                scope.close();
+            }
+        }
+        ui.data_mut(|data| data.insert_temp(custom_id, (shown, text)));
+        if let Some(selected) = first_selected.or(Some(pressed)) {
             scope.autofocus(&selected);
         }
     });
     if out.closed {
         kit_ui::popover_close(ctx, id, false);
     }
+}
+
+pub const CUSTOM_SPEED: &str = "Custom…";
+pub const CUSTOM_SPEED_FIELD: &str = "Custom speed in game hours per second";
+pub const APPLY: &str = "Apply";
+
+fn custom_text(current: Speed) -> String {
+    current.hours_per_second().to_string()
+}
+
+fn custom_speed(text: &str) -> Option<Speed> {
+    text.trim().parse::<f64>().ok().and_then(|hours| Speed::custom(hours).ok())
+}
+
+fn custom_speed_form(ui: &mut Ui, kit: &Kit, id: Id, text: &mut String, focus: bool) -> Option<Speed> {
+    let c = &kit.c;
+    let valid = custom_speed(text);
+    let mut applied = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = c.popover_gap;
+        let apply_width = c.speed_button_min_width.max(c.button_height);
+        let unit = ui.painter().layout_no_wrap("h/s".to_owned(), kit.font(c.speed_unit_font), kit.ink(c.quiet_ink));
+        let field_width = (ui.available_width() - unit.size().x - apply_width - c.popover_gap - c.popover_gap).max(c.speed_button_min_width);
+        let field = ui.allocate_ui(Vec2::new(field_width, c.field_height), |ui| kit_ui::field(ui, kit, text, CUSTOM_SPEED_FIELD, id)).inner;
+        if focus {
+            field.request_focus();
+        }
+        ui.label(kit.text("h/s", c.speed_unit_font, c.quiet_ink));
+        let apply = ui.add_enabled_ui(valid.is_some(), |ui| kit_ui::button(ui, kit, Kind::Primary, Size::Small, APPLY)).inner;
+        let entered = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+        if apply.clicked() || entered {
+            applied = custom_speed(text);
+        }
+    });
+    ui.label(kit.text(app_state::playback::custom_range(), TypeRole::Label, c.overlay_quiet_ink));
+    applied
 }
 
 fn speed_preset_button(ui: &mut Ui, kit: &Kit, label: &str, selected: bool, size: Vec2) -> egui::Response {
@@ -1492,6 +1549,14 @@ fn named(row: &views::choices::Listed) -> std::borrow::Cow<'_, str> {
     }
 }
 
+fn retried(action: &crate::components::picker::PickerAction, acts: &mut Vec<Act>) -> bool {
+    let retry = matches!(action, crate::components::picker::PickerAction::Retry);
+    if retry {
+        acts.push(Act::RetryCountries);
+    }
+    retry
+}
+
 fn apply_picker_action(action: crate::components::picker::PickerAction, multi: bool, chosen: &[&str], one: fn(Option<String>) -> OptionValue, many: fn(Vec<String>) -> OptionValue) -> OptionValue {
     use crate::components::picker::PickerAction;
     match (action, multi) {
@@ -1508,6 +1573,8 @@ fn apply_picker_action(action: crate::components::picker::PickerAction, multi: b
             }
             many(next)
         }
+        (PickerAction::Retry, false) => one(chosen.first().map(|key| (*key).to_owned())),
+        (PickerAction::Retry, true) => many(chosen.iter().map(|key| (*key).to_owned()).collect()),
     }
 }
 
@@ -1664,11 +1731,12 @@ fn multi_countries(ui: &mut Ui, kit: &Kit, placement: &Placement, entry: &ViewEn
             no_match: &|query| format!("{query} isn’t in this recording at this date."),
             gone: &gone,
             autofocus_search: true,
+            retry: true,
         },
         &entries,
         chooser.flags,
     );
-    if let Some(action) = action {
+    if let Some(action) = action.filter(|action| !retried(action, acts)) {
         let next = apply_picker_action(action, true, &chosen, OptionValue::Country, OptionValue::Countries);
         acts.push(set(Change::Option(option.name.clone(), next)));
     }
@@ -1745,11 +1813,12 @@ fn countries(ui: &mut Ui, kit: &Kit, placement: &Placement, entry: &ViewEntry, c
                         no_match: &|query| format!("{query} isn’t in this recording at this date."),
                         gone: &gone,
                         autofocus_search: index == 0,
+                        retry: error.is_some(),
                     },
                     &entries,
                     chooser.flags,
                 );
-                if let Some(action) = action {
+                if let Some(action) = action.filter(|action| !retried(action, acts)) {
                     let next = apply_picker_action(action, false, &chosen, OptionValue::Country, OptionValue::Countries);
                     acts.push(set(Change::Option(option.name.clone(), next)));
                     scope.close();
@@ -1846,11 +1915,12 @@ fn countries(ui: &mut Ui, kit: &Kit, placement: &Placement, entry: &ViewEntry, c
                         no_match: &|query| format!("{query} isn’t among the choices at this hour."),
                         gone: &gone,
                         autofocus_search: index == 0,
+                        retry: false,
                     },
                     &entries,
                     chooser.flags,
                 );
-                if let Some(action) = action {
+                if let Some(action) = action.filter(|action| !retried(action, acts)) {
                     let next = apply_picker_action(action, multi, &chosen, OptionValue::Row, OptionValue::Rows);
                     acts.push(set(Change::Option(option.name.clone(), next)));
                     if !multi {
@@ -1914,11 +1984,12 @@ fn countries(ui: &mut Ui, kit: &Kit, placement: &Placement, entry: &ViewEntry, c
                     no_match: &|query| format!("{query} isn’t in this recording at this date."),
                     gone: &[],
                     autofocus_search: false,
+                    retry: true,
                 },
                 &entries,
                 chooser.flags,
             );
-            if let Some(action) = action {
+            if let Some(action) = action.filter(|action| !retried(action, acts)) {
                 let next = apply_picker_action(action, false, &chosen, OptionValue::Country, OptionValue::Countries);
                 acts.push(set(Change::Option(follow.name.clone(), next)));
                 expanded = false;
@@ -2226,9 +2297,56 @@ fn time_segmented(ui: &mut Ui, kit: &Kit, current: TimeKind, supported: &[TimeKi
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::arrange::SpotControls;
+
+    pub(crate) fn kit_and_context() -> (crate::style::Styled, egui::Context) {
+        let settings = app_state::settings::Settings::default();
+        let styled = crate::style::styled(&crate::style::theme(&settings, scene_style::Mode::Dark).unwrap(), 1.0).unwrap();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx.set_fonts(crate::style::fonts());
+        ctx.set_global_style(crate::style::egui_style(&styled.tokens, &styled.styles, true));
+        (styled, ctx)
+    }
+
+    fn key(key: egui::Key) -> egui::Event {
+        egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }
+    }
+
+    #[test]
+    fn the_speed_popover_applies_a_custom_speed_only_inside_its_range() {
+        let (styled, ctx) = kit_and_context();
+        let kit = Kit::new(&styled.tokens, &styled.styles, true);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 200.0));
+        let id = Id::new("custom speed under test");
+        let typed = |text: &mut String, events: Vec<egui::Event>, focus: bool| {
+            let mut applied = None;
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                applied = custom_speed_form(ui, &kit, id, text, focus);
+            });
+            out.textures_delta.clear();
+            (applied, out)
+        };
+        let mut text = String::new();
+        let (_, out) = typed(&mut text, Vec::new(), true);
+        let update = out.platform_output.accesskit_update.expect("accesskit update");
+        let labels: Vec<&str> = update.nodes.iter().filter_map(|(_, node)| node.label()).collect();
+        assert!(labels.contains(&CUSTOM_SPEED_FIELD), "the field is named for a screen reader: {labels:?}");
+        assert!(out.shapes.iter().count() > 0);
+        for (wrong, why) in [("3000", "above the range"), ("0.1", "below the range"), ("fast", "not a number"), ("", "empty")] {
+            text.clear();
+            let (applied, _) = typed(&mut text, vec![egui::Event::Text(wrong.to_owned()), key(egui::Key::Enter)], false);
+            assert_eq!(applied, None, "{wrong:?} is {why}, so Enter applies nothing");
+            typed(&mut text, Vec::new(), true);
+        }
+        text.clear();
+        let (applied, _) = typed(&mut text, vec![egui::Event::Text("2.5".to_owned()), key(egui::Key::Enter)], false);
+        assert_eq!(applied, Some(Speed::custom(2.5).unwrap()), "Enter applies a speed inside the range: {text:?}");
+        assert_eq!(custom_text(Speed::custom(2.5).unwrap()), "2.5", "the field opens on the speed in use");
+        assert_eq!(app_state::playback::custom_range(), "Between 0.25 and 1440 game hours per second");
+    }
 
     #[test]
     fn each_widget_popover_anchors_to_its_own_header_control_rect() {
