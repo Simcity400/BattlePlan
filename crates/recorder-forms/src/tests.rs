@@ -496,6 +496,10 @@ fn check(recorded: &Recorded) -> Result<BTreeSet<&'static str>, TestCaseError> {
                         let table = table_of(&file, &dir, name).expect("the history is declared");
                         prop_assert_eq!(history_at(&file, &dir, &lexicon, table, hour), states[at].clone(), "{} at hour {}, stretches (run, campaign run, first, last) {:?}", name, hour, recorded.stretches.iter().map(|held| (held.run.0, held.campaign, held.first, held.last)).collect::<Vec<_>>());
                     }
+                    Hours::Log(hours, _) if dataset.decl.shape == crate::decl::Shape::Counts => {
+                        prop_assert!(table_of(&file, &dir, name).is_none(), "{} writes its counts and no log form", name);
+                        prop_assert_eq!(counts_at(&file, &dir, name, hour), counted(&hours[at].2.occurrences), "{}{} at hour {}", name, COUNTS, hour);
+                    }
                     Hours::Log(hours, _) => {
                         let got = if branch { log_on_line(&reader, &reader_at(&reader, &line, hour), &line, name) } else { log_at_hour(&file, &dir, &lexicon, name, hour) };
                         prop_assert_eq!(got, blank_log(name, &hours[at].2), "{} at hour {}", name, hour);
@@ -1054,7 +1058,7 @@ struct Proof {
     failure: Option<String>,
 }
 
-const LIGHT_ONLY: [&str; 1] = ["diplomacy.peace-log"];
+const LIGHT_ONLY: [&str; 2] = ["diplomacy.peace-log", "land.division-log"];
 
 fn handed_over(plan: &Plan, covering: &Covering, stop: usize) -> Vec<Proof> {
     let facts = Facts::default();

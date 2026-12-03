@@ -844,6 +844,9 @@ impl Generating {
         if self.table == TableId::ResearchAssignments {
             return fit_key(bits, (slot << 80) | ((100 + slot) << 48) | (u128::from(rng.below(3)) << 16));
         }
+        if self.table == TableId::DivisionEvents {
+            return fit_key(bits, (u128::from(rng.below(3)) << 96) | (hour << 64) | self.counter);
+        }
         if self.log {
             let y = if rng.chance(70) { hour } else { slot };
             return compose(bits, x, y, self.counter);
