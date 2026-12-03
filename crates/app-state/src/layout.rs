@@ -202,6 +202,30 @@ pub struct ViewEntry {
     pub map: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct PresetId(pub String);
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PresetEntry {
+    pub id: PresetId,
+    pub view: ViewRef,
+    pub title: String,
+    pub category: String,
+    pub options: BTreeMap<String, OptionValue>,
+}
+
+impl PresetEntry {
+    pub fn matches(&self, placement: &Placement) -> bool {
+        placement.view == self.view && self.options.iter().all(|(name, value)| placement.options.get(name) == Some(value))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum PickerTarget {
+    View(ViewRef),
+    Preset(PresetId),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DefaultPage {
     pub id: PageId,
@@ -212,6 +236,7 @@ pub struct DefaultPage {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Catalogue {
     pub views: Vec<ViewEntry>,
+    pub presets: Vec<PresetEntry>,
     pub pages: Vec<DefaultPage>,
 }
 
@@ -258,6 +283,10 @@ pub fn not_installed(kind: &str) -> String {
     format!("Widget type “{kind}” is not installed. Its saved settings are retained.")
 }
 
+pub fn unknown_preset(id: &PresetId) -> String {
+    format!("Widget preset “{}” is not available.", id.0)
+}
+
 pub fn retired(label: &str) -> String {
     format!("This widget was saved showing {label}, which is no longer offered. Its saved settings are retained.")
 }
@@ -293,6 +322,53 @@ impl OptionKind {
 impl Catalogue {
     pub fn view(&self, view: &ViewRef) -> Option<&ViewEntry> {
         self.views.iter().find(|entry| entry.view == *view)
+    }
+
+    pub fn preset(&self, id: &PresetId) -> Option<&PresetEntry> {
+        self.presets.iter().find(|entry| entry.id == *id)
+    }
+
+    pub fn place_preset(&self, preset: &PresetEntry, id: PlacementId, cell: Option<Cell>) -> Option<Placement> {
+        let entry = self.view(&preset.view)?;
+        for (name, value) in &preset.options {
+            let option = entry.options.iter().find(|option| option.name == *name)?;
+            if !option.kind.holds(value) {
+                return None;
+            }
+        }
+        let mut placement = self.placement(&preset.view, id, cell)?;
+        for (name, value) in &preset.options {
+            placement.options.insert(name.clone(), value.clone());
+        }
+        let title = preset.title.trim();
+        if !title.is_empty() {
+            placement.title = Some(title.to_owned());
+        }
+        Some(placement)
+    }
+
+    pub fn preset_placement(&self, id: &PresetId, placement_id: PlacementId, cell: Option<Cell>) -> Option<Placement> {
+        self.place_preset(self.preset(id)?, placement_id, cell)
+    }
+
+    pub fn matches_view_entry(&self, placement: &Placement, view: &ViewRef) -> bool {
+        if placement.view != *view {
+            return false;
+        }
+        let Some(entry) = self.view(view) else {
+            return false;
+        };
+        let fixed_keys: BTreeSet<&str> = self
+            .presets
+            .iter()
+            .filter(|preset| preset.view == *view)
+            .flat_map(|preset| preset.options.keys().map(String::as_str))
+            .collect();
+        entry
+            .options
+            .iter()
+            .filter(|option| fixed_keys.contains(option.name.as_str()))
+            .all(|option| placement.options.get(&option.name) == Some(&option.kind.default_value()))
     }
 
     pub fn placement(&self, view: &ViewRef, id: PlacementId, cell: Option<Cell>) -> Option<Placement> {
