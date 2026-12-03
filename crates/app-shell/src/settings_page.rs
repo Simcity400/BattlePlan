@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use app_state::app::{App, AppEvent, Location, Section};
 use app_state::document::{Save, SaveEvent};
-use app_state::settings::{ChartMotion, FrameRate, Motion, Scheme, Settings};
+use app_state::settings::{BackdropKind, ChartMotion, FrameRate, Motion, Scheme, Settings};
 use scene_style::{SpaceRole, TypeRole};
 
 use crate::chrome::Act;
@@ -123,11 +123,13 @@ const ENTRIES: &[SettingEntry] = &[
     SettingEntry { id: "appearance.scheme", section: Section::Appearance, title: "Colour scheme", keywords: "dark light system mode color" },
     SettingEntry { id: "appearance.motion", section: Section::Appearance, title: "Motion", keywords: "animation reduced transitions" },
     SettingEntry { id: "appearance.chart_motion", section: Section::Appearance, title: "Chart motion", keywords: "snappy smooth cinematic animation" },
-    SettingEntry { id: "appearance.frame_rate", section: Section::Appearance, title: "Playback frame rate", keywords: "fps 30 60 120" },
+    SettingEntry { id: "appearance.frame_rate", section: Section::Appearance, title: "Playback frame rate", keywords: "fps 30 60 120 uncapped refresh" },
     SettingEntry { id: "appearance.contrast", section: Section::Appearance, title: "Contrast", keywords: "readability text" },
     SettingEntry { id: "appearance.glass", section: Section::Appearance, title: "Glass", keywords: "blur translucency surface panel" },
     SettingEntry { id: "appearance.chrome_glass", section: Section::Appearance, title: "Chrome glass", keywords: "sidebar header translucency" },
     SettingEntry { id: "appearance.radius", section: Section::Appearance, title: "Corner radius", keywords: "rounded corners" },
+    SettingEntry { id: "appearance.backdrop", section: Section::Appearance, title: "Backdrop", keywords: "ambient solid image background wallpaper" },
+    SettingEntry { id: "appearance.reset", section: Section::Appearance, title: "Reset appearance", keywords: "defaults restore" },
     SettingEntry { id: "map.vsync", section: Section::Graphics, title: "Vertical sync", keywords: "vsync tear frame rate display" },
     SettingEntry { id: "map.interface_scale", section: Section::Graphics, title: "Interface scale %", keywords: "zoom ui size dpi" },
     SettingEntry { id: "map.map_scale", section: Section::Graphics, title: "Map interface scale %", keywords: "map zoom ui size" },
@@ -358,6 +360,20 @@ pub const COPY: &str = "Copy";
 pub const HELD_AT: &str = "Held at";
 pub const DRAFT_REFUSED: &str = "These colours can’t be used yet";
 pub const DIAGNOSTICS: &str = "Diagnostics";
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Backdrop {
+    Ambient,
+    Solid,
+    Image,
+}
+
+pub const BACKDROP_HINT: &str = "Behind the sidebar, the top bar and the pages. An image is kept but drawn as Ambient for now.";
+pub const RESET: &str = "Reset";
+pub const RESET_APPEARANCE: &str = "Reset appearance";
+pub const RESET_APPEARANCE_HINT: &str = "Colour scheme, themes chosen, motion, frame rate, backdrop, contrast, glass and corners go back to their defaults. Your custom themes are kept.";
+pub const UNCAPPED: &str = "Uncapped";
+pub const FRAME_RATE_HINT: &str = "How often charts move during playback. Uncapped follows the display’s refresh rate.";
+pub const DIAGNOSTICS_OVERLAY_HINT: &str = "Frame rate, map statistics and the map’s problems over the map. Ctrl+F3 switches it anywhere, even while typing.";
 
 fn section_header(ui: &mut egui::Ui, kit: &Kit, title: &str, description: &str) {
     let c = &kit.c;
@@ -444,7 +460,7 @@ fn settings_row(ui: &mut egui::Ui, kit: &Kit, target_id: &str, first: bool, add:
     }
 }
 
-fn row_label(ui: &mut egui::Ui, kit: &Kit, title: &str, hint: Option<&str>) {
+pub(crate) fn row_label(ui: &mut egui::Ui, kit: &Kit, title: &str, hint: Option<&str>) {
     let c = &kit.c;
     egui::Frame::NONE.show(ui, |ui| {
         ui.set_max_width(c.settings_hint_max_width);
@@ -860,6 +876,7 @@ fn appearance(ui: &mut egui::Ui, kit: &Kit, app: &App, settings: &Settings, draf
         next
     };
     let mut out = Vec::new();
+    let mut pick_image = false;
     block_heading(ui, kit, "Colour and motion", None);
     panel_group(ui, kit, |ui| {
         choice_row(
@@ -886,14 +903,30 @@ fn appearance(ui: &mut egui::Ui, kit: &Kit, app: &App, settings: &Settings, draf
             &[(ChartMotion::Snappy, "Snappy"), (ChartMotion::Smooth, "Smooth"), (ChartMotion::Cinematic, "Cinematic")],
             |motion| out.push(with(&|s| s.appearance.chart_motion = motion)),
         );
-        let rate_shown = if look.frame_rate == FrameRate::Uncapped { FrameRate::Sixty } else { look.frame_rate };
         choice_row(
             ui,
             kit,
-            RowMeta { target_id: "appearance.frame_rate", first: false, label: "Playback frame rate", hint: Some("Target frame cadence during campaign playback.") },
-            rate_shown,
-            &[(FrameRate::Thirty, "30"), (FrameRate::Sixty, "60"), (FrameRate::HundredTwenty, "120")],
+            RowMeta { target_id: "appearance.frame_rate", first: false, label: "Playback frame rate", hint: Some(FRAME_RATE_HINT) },
+            look.frame_rate,
+            &[(FrameRate::Thirty, "30"), (FrameRate::Sixty, "60"), (FrameRate::HundredTwenty, "120"), (FrameRate::Uncapped, UNCAPPED)],
             |rate| out.push(with(&|s| s.appearance.frame_rate = rate)),
+        );
+        let backdrop = match look.backdrop.kind {
+            BackdropKind::Ambient => Backdrop::Ambient,
+            BackdropKind::Solid => Backdrop::Solid,
+            BackdropKind::Image(_) => Backdrop::Image,
+        };
+        choice_row(
+            ui,
+            kit,
+            RowMeta { target_id: "appearance.backdrop", first: false, label: "Backdrop", hint: Some(BACKDROP_HINT) },
+            backdrop,
+            &[(Backdrop::Ambient, "Ambient"), (Backdrop::Solid, "Solid"), (Backdrop::Image, "Image")],
+            |choice| match choice {
+                Backdrop::Ambient => out.push(with(&|s| s.appearance.backdrop.kind = BackdropKind::Ambient)),
+                Backdrop::Solid => out.push(with(&|s| s.appearance.backdrop.kind = BackdropKind::Solid)),
+                Backdrop::Image => pick_image = true,
+            },
         );
     });
     ui.add_space(c.settings_block_gap);
@@ -921,6 +954,23 @@ fn appearance(ui: &mut egui::Ui, kit: &Kit, app: &App, settings: &Settings, draf
             }
         }
     });
+    ui.add_space(c.settings_block_gap);
+    panel_group(ui, kit, |ui| {
+        settings_row(ui, kit, "appearance.reset", true, |ui| {
+            ui.horizontal(|ui| {
+                row_label(ui, kit, RESET_APPEARANCE, Some(RESET_APPEARANCE_HINT));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let at_default = settings.appearance == Settings::default().appearance;
+                    if ui.add_enabled_ui(!at_default, |ui| kit_ui::button(ui, kit, Kind::Secondary, Size::Small, RESET)).inner.clicked() {
+                        out.push(with(&|s| s.appearance = Settings::default().appearance));
+                    }
+                });
+            });
+        });
+    });
+    if pick_image {
+        acts.push(Act::PickImage);
+    }
     for next in out {
         change(acts, next);
     }
@@ -961,7 +1011,7 @@ fn map(ui: &mut egui::Ui, kit: &Kit, settings: &Settings, acts: &mut Vec<Act>) {
             ("map.fog", "Fog of war", Some("Draw fog of war across unobserved territory."), map.fog, (|s: &mut Settings, v: bool| s.map.fog = v) as fn(&mut Settings, bool)),
             ("map.day_night", "Day and night", Some("Show the moving day-and-night terminator."), map.day_night, |s, v| s.map.day_night = v),
             ("map.allied_plans", "Allied plans", Some("Display allied battleplan arrows on the map."), map.allied_plans, |s, v| s.map.allied_plans = v),
-            ("map.diagnostics", "Diagnostics overlay", Some("Show frame timing and map renderer stats."), map.diagnostics, |s, v| s.map.diagnostics = v),
+            ("map.diagnostics", "Diagnostics overlay", Some(DIAGNOSTICS_OVERLAY_HINT), map.diagnostics, |s, v| s.map.diagnostics = v),
             ("map.muted", "Mute map audio", Some("Silence sound effects played by the map view."), map.muted, |s, v| s.map.muted = v),
         ]
         .into_iter()
@@ -1001,25 +1051,16 @@ fn diagnostics_page(ui: &mut egui::Ui, kit: &Kit, app: &App, diagnostics: Option
     section_header(ui, kit, DIAGNOSTICS, "Active recording status and a copyable support report.");
     block_heading(ui, kit, "Recording", None);
     panel_group(ui, kit, |ui| {
-        settings_row(ui, kit, "diagnostics.recording", true, |ui| {
-            if let Some((recording, branch)) = app.campaigns().shown() {
-                let name = app.notes().value().name(recording);
-                let path = recording.path.display().to_string();
-                let range = format!(
-                    "{} – {}",
-                    widget_core::date::format_date_time(branch.extent.first),
-                    widget_core::date::format_date_time(branch.extent.last),
-                );
-                ui.horizontal(|ui| {
-                    row_label(ui, kit, name, Some(&path));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(kit.text(range, TypeRole::Data, c.quiet_ink));
-                    });
-                });
-            } else {
-                row_label(ui, kit, "Open campaign", Some(crate::chrome::NO_CAMPAIGN));
+        match app.campaigns().shown_role().zip(app.campaigns().shown()) {
+            Some((role, (recording, branch))) => {
+                let mut first = true;
+                let row = |ui: &mut egui::Ui, target_id: &str, add: &mut dyn FnMut(&mut egui::Ui)| {
+                    settings_row(ui, kit, target_id, std::mem::take(&mut first), add);
+                };
+                crate::recording_diagnostics::rows(ui, kit, (role, recording, branch.id), row, acts);
             }
-        });
+            None => settings_row(ui, kit, "diagnostics.recording", true, |ui| row_label(ui, kit, "Open campaign", Some(crate::chrome::NO_CAMPAIGN))),
+        }
     });
     ui.add_space(c.settings_block_gap);
     block_heading(ui, kit, "Report", None);
