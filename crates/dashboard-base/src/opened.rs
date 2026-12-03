@@ -62,6 +62,11 @@ pub fn unverified(source: &Source) -> Option<String> {
     (!warnings.is_empty()).then(|| format!("{WITHHELD}: {}", warnings.join("; ")))
 }
 
+fn later<T>(name: &'static str, source: &Arc<Source>, load: &LoadContext, make: impl FnOnce(&Source, &LoadContext) -> T + Send + 'static) -> impl FnOnce() -> T + Send + 'static {
+    let (source, content) = (Arc::clone(source), load.content.clone());
+    move || source.in_scope(|| crate::stamps::span(name, || make(&source, &LoadContext { content })))
+}
+
 pub fn open(source: &Arc<Source>, branch: Option<u64>, load: &LoadContext, commands: impl FnOnce(u64, &[(u32, i32, i32)]) -> dataset::Commands) -> io::Result<Opened> {
     source.in_scope(|| {
         let metadata = source.metadata().map_err(|e| io::Error::other(e.to_string()))?;
@@ -77,11 +82,11 @@ pub fn open(source: &Arc<Source>, branch: Option<u64>, load: &LoadContext, comma
         }
         let withheld = crate::stamps::span("open: content check", || unverified(source));
         let facts = Facts {
-            identities: Arc::new(crate::stamps::span("facts: identities", || crate::world::identities::identities(source, load, branch))),
-            groups: Arc::new(crate::stamps::span("facts: army groups", || crate::army_groups::groups(source, load))),
+            identities: Arc::new(dataset::Identities::later(later("facts: identities", source, load, move |source, load| crate::world::identities::identities(source, load, branch)))),
+            groups: Arc::new(dataset::army::Groups::later(later("facts: army groups", source, load, crate::army_groups::groups))),
             names: Arc::new(match &withheld {
                 Some(why) => dataset::Names::unavailable(why.as_str()),
-                None => crate::stamps::span("facts: names", || crate::content::names(source, load.content.as_ref())),
+                None => dataset::Names::later(later("facts: names", source, load, |source, load| crate::content::names(source, load.content.as_ref()))),
             }),
             definitions: Arc::new(match &withheld {
                 Some(why) => dataset::definitions::Definitions::unavailable(why.as_str()),

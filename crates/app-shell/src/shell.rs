@@ -154,7 +154,7 @@ pub enum Done {
     Listed { token: Token, born: Option<std::time::SystemTime>, result: Result<Vec<Entry>, String> },
     Written { doc: Doc, token: Token, destination: PathBuf, result: Result<Option<String>, String> },
     Filed { destination: PathBuf, event: FilesEvent, warning: Option<String> },
-    Delivered { generation: u64, deliveries: Vec<Delivery> },
+    Delivered { generation: u64, ask: u64, deliveries: Vec<Delivery> },
     Progressed { generation: u64, role: Role, revision: String, recording: RecordingId, branch: u64, progress: Vec<(Instance, Progress)>, baked: bool, ended: bool, measured: u64 },
     Rebaked { token: Token, damage: dashboard_engine::Damage, result: Result<io::Rebuilt, String> },
     BakeStarted { token: Token, child: Result<platform::child::Tied, String> },
@@ -287,6 +287,8 @@ pub struct Shell {
     dispatched: Vec<(app_state::snapshot::Request, Token, Arc<std::sync::atomic::AtomicBool>)>,
     held_pool: Option<Arc<(Mutex<bool>, std::sync::Condvar)>>,
     finish_budget: std::time::Duration,
+    answer_wait: Option<std::time::Duration>,
+    asked_live: u64,
     unconfirmed: BTreeMap<Doc, String>,
     drawn_zoom: f32,
     refusal_offered: Option<RecordingId>,
@@ -544,6 +546,8 @@ impl Shell {
             dispatched: Vec::new(),
             held_pool: None,
             finish_budget: std::time::Duration::from_secs(FINISH_SECONDS),
+            answer_wait: None,
+            asked_live: 0,
             unconfirmed: BTreeMap::new(),
             drawn_zoom: 1.0,
             refusal_offered: None,
@@ -738,6 +742,27 @@ impl Shell {
 
     pub fn finish_within(&mut self, budget: std::time::Duration) {
         self.finish_budget = budget;
+    }
+
+    pub fn answer_within(&mut self, budget: std::time::Duration) {
+        self.answer_wait = Some(budget);
+    }
+
+    fn answered_in_frame(&mut self, ask: u64, budget: std::time::Duration) {
+        let deadline = std::time::Instant::now() + budget;
+        while let Some(done) = self.pool.wait_until(deadline) {
+            match done {
+                Done::Delivered { generation, ask: arrived, deliveries } => {
+                    dashboard_base::stamps::first("first answers applied");
+                    self.dashboard.arrived(generation, deliveries);
+                    if arrived == ask {
+                        break;
+                    }
+                }
+                other => self.held.push(other),
+            }
+        }
+        self.dashboard.offer();
     }
 
     pub fn bind_close_coordinator(&mut self, coordinator: Arc<crate::update_host::CloseCoordinator>) {
@@ -1923,27 +1948,38 @@ impl Shell {
         }
         if let Some(asks) = self.dashboard.asks(&clock) {
             dashboard_base::stamps::first("first ask sent");
-            let (reader, branch, content) = (Arc::clone(&reader), branch.id, self.folders.content_cache.clone());
-            let (generation, asked): (u64, Vec<dashboard_engine::Request>) = (asks.generation, asks.asks.iter().map(|(_, request)| request.clone()).collect());
-            self.pool.run(move || {
-                let (live, stored): (Vec<(Instance, dashboard_engine::Request)>, Vec<(Instance, dashboard_engine::Request)>) = asks.asks.iter().cloned().partition(|(instance, request)| dashboard_engine::live::serves(catalogue::dataset, catalogue::recorded_series, instance, request));
-                let failed = |asks: &[(Instance, dashboard_engine::Request)], why: &str| asks.iter().map(|(_, request)| Delivery { request: request.clone(), found: dashboard_engine::Found::Failed(why.to_owned()) }).collect::<Vec<_>>();
-                let mut deliveries = match live.is_empty() {
-                    true => Vec::new(),
-                    false => match reader.live(branch, &content) {
-                        Ok(held) => dashboard_base::stamps::first_span("first live answer", || io::deliver_live(&held, &live, &asks.wanted)),
-                        Err(why) => failed(&live, &why),
-                    },
-                };
-                if !stored.is_empty() {
-                    deliveries.extend(match reader.store(branch) {
-                        Ok(Some(store)) => dashboard_base::stamps::first_span("first prepared answer", || io::deliver(&store, &stored, &asks.wanted)),
+            let (branch, content, generation, wanted) = (branch.id, self.folders.content_cache.clone(), asks.generation, asks.wanted);
+            let (live, stored): (Vec<(Instance, dashboard_engine::Request)>, Vec<(Instance, dashboard_engine::Request)>) = asks.asks.into_iter().partition(|(instance, request)| dashboard_engine::live::serves(catalogue::dataset, catalogue::recorded_series, instance, request));
+            let failed = |ask: u64, asks: Vec<dashboard_engine::Request>| move |why: String| Done::Delivered { generation, ask, deliveries: asks.into_iter().map(|request| Delivery { request, found: dashboard_engine::Found::Failed(why.clone()) }).collect() };
+            let unread = |asks: &[(Instance, dashboard_engine::Request)], why: &str| asks.iter().map(|(_, request)| Delivery { request: request.clone(), found: dashboard_engine::Found::Failed(why.to_owned()) }).collect::<Vec<_>>();
+            let live_ask = (!live.is_empty()).then(|| {
+                self.asked_live += 1;
+                let (ask, reader, wanted, asked) = (self.asked_live, Arc::clone(&reader), wanted.clone(), live.iter().map(|(_, request)| request.clone()).collect());
+                let failed = failed(ask, asked);
+                self.pool.run(move || {
+                    let deliveries = match reader.live(branch, &content) {
+                        Ok(held) => dashboard_base::stamps::first_span("first live answer", || io::deliver_live(&held, &live, &wanted)),
+                        Err(why) => unread(&live, &why),
+                    };
+                    Done::Delivered { generation, ask, deliveries }
+                }, failed);
+                ask
+            });
+            if !stored.is_empty() {
+                let (reader, asked) = (Arc::clone(&reader), stored.iter().map(|(_, request)| request.clone()).collect());
+                self.pool.run(move || {
+                    let deliveries = match reader.store(branch) {
+                        Ok(Some(store)) => dashboard_base::stamps::first_span("first prepared answer", || io::deliver(&store, &stored, &wanted)),
                         Ok(None) => stored.iter().map(|(_, request)| Delivery { request: request.clone(), found: refused.clone().map_or(dashboard_engine::Found::Nothing, dashboard_engine::Found::Failed) }).collect(),
-                        Err(why) => failed(&stored, &why.to_string()),
-                    });
-                }
-                Done::Delivered { generation: asks.generation, deliveries }
-            }, move |why| Done::Delivered { generation, deliveries: asked.into_iter().map(|request| Delivery { request, found: dashboard_engine::Found::Failed(why.clone()) }).collect() });
+                        Err(why) => unread(&stored, &why.to_string()),
+                    };
+                    Done::Delivered { generation, ask: 0, deliveries }
+                }, failed(0, asked));
+            }
+            if let Some(ask) = live_ask {
+                let budget = self.answer_wait.unwrap_or_else(|| std::time::Duration::from_secs_f64(0.5 / frame_rate(self.app.settings().value())));
+                self.answered_in_frame(ask, budget);
+            }
         }
         let damaged: VecDeque<AppEvent> = self.dashboard.take_damaged().iter().map(|damage| AppEvent::Damaged { role, revision: revision.clone(), branch: branch.id, part: crate::bake::part(damage) }).collect();
         self.drain(damaged);
@@ -3625,7 +3661,7 @@ impl Shell {
                 self.step(event, &mut queue);
                 self.pump();
             }
-            Done::Delivered { generation, deliveries } => {
+            Done::Delivered { generation, deliveries, .. } => {
                 dashboard_base::stamps::first("first answers applied");
                 self.dashboard.arrived(generation, deliveries);
             }
@@ -3646,7 +3682,7 @@ impl Shell {
                     let wants = self.wants();
                     let chain = self.chain_of(role);
                     let covered = chain.as_ref().and_then(|chain| self.app.bakes().of(chain)).is_none_or(|launch| launch.order.wants.covers(&wants));
-                    if incomplete || !covered {
+                    if (incomplete || !covered) && !wants.first.is_empty() {
                         let from = self.app.sample().map(|sample| sample.hour());
                         self.step(AppEvent::Missing { role, revision, branch, from, wants }, &mut queue);
                     }

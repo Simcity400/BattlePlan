@@ -49,6 +49,27 @@ pub fn span<T>(name: &str, work: impl FnOnce() -> T) -> T {
     timed(name, false, work)
 }
 
+#[derive(Clone, Copy)]
+pub struct Began {
+    at: Instant,
+    cpu_ns: u64,
+}
+
+pub fn began() -> Began {
+    Began { at: Instant::now(), cpu_ns: platform::meter::thread_cpu_ns() }
+}
+
+pub fn ended(name: &str, began: Began) {
+    let took = u64::try_from(began.at.elapsed().as_nanos()).unwrap_or(u64::MAX);
+    keep(name, began.at, took, platform::meter::thread_cpu_ns().saturating_sub(began.cpu_ns), false);
+}
+
+pub fn ended_over(name: &str, began: Began, at_least: std::time::Duration) {
+    if began.at.elapsed() >= at_least {
+        ended(name, began);
+    }
+}
+
 pub fn first_span<T>(name: &str, work: impl FnOnce() -> T) -> T {
     timed(name, true, work)
 }

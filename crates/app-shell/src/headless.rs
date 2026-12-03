@@ -192,6 +192,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
             Action::ReplaceOnOpen(from) => shell.replace_on_open(from)?,
             Action::Scratch(folder) => shell.set_scratch(folder),
             Action::FinishBudget(millis) => shell.finish_within(std::time::Duration::from_millis(millis)),
+            Action::AnswerWait(millis) => shell.answer_within(std::time::Duration::from_millis(millis)),
             Action::Say(text) => script::say(&text)?,
             Action::WaitInput => script::wait_input()?,
             Action::FailWrites(writes) => shell.fail_writes(writes),
