@@ -3,6 +3,8 @@ use std::sync::Arc;
 
 use dataset::fold::{self, Dataset, Fold, Hour, Input, Seed, Stored};
 use dataset::handover::{self, Kept};
+use dataset::keyed::{Keyed, NameKey, Named};
+use dataset::Facts;
 use dataset::rows::{Population, reason};
 use dataset::stream::{Dark, Kind, Stream, StreamDataset};
 use dataset::stream_out::HistoryOut;
@@ -313,18 +315,54 @@ fn known_cell(s: &str) -> Cell {
     Cell::Text(TextValue::from_option(Some(s), reason("The recording gives no text")))
 }
 
-fn decode_formation_name(decoded: Option<std::io::Result<Option<Vec<u8>>>>) -> TextValue {
+const FORMATION: u8 = 0;
+const TRAIT: u8 = 1;
+const NO_TEXT: u8 = 0;
+
+fn formation_key(decoded: Option<std::io::Result<Option<Vec<u8>>>>) -> NameKey {
     match decoded {
-        Some(Ok(Some(bytes))) if !bytes.is_empty() => match std::str::from_utf8(&bytes) {
+        Some(Ok(Some(bytes))) => NameKey::Bytes(bytes.into()),
+        Some(Ok(None)) | None => NameKey::Code(NO_TEXT),
+        Some(Err(err)) => NameKey::Recorded(Arc::from(err.to_string().as_str())),
+    }
+}
+
+fn formation_name(key: &NameKey) -> Option<TextValue> {
+    Some(match key {
+        NameKey::Bytes(bytes) if !bytes.is_empty() => match std::str::from_utf8(bytes) {
             Ok(text) => match Text::new(text.trim()) {
                 Ok(t) => TextValue::Known(t),
                 Err(_) => TextValue::NotRecorded(reason(UNNAMED_FORMATION)),
             },
             Err(_) => TextValue::NotRecorded(reason(BAD_FORMATION_NAME)),
         },
-        Some(Ok(_)) | None => TextValue::NotRecorded(reason(UNNAMED_FORMATION)),
-        Some(Err(err)) => TextValue::NotRecorded(reason(&format!("The formation's name could not be decoded: {err}"))),
-    }
+        NameKey::Bytes(_) | NameKey::Code(NO_TEXT) => TextValue::NotRecorded(reason(UNNAMED_FORMATION)),
+        NameKey::Recorded(err) => TextValue::NotRecorded(reason(&format!("The formation's name could not be decoded: {err}"))),
+        _ => return None,
+    })
+}
+
+fn trait_cells(names: &Names, spelling: &NameKey) -> Option<(TextValue, Cell)> {
+    Some(match spelling {
+        NameKey::Bytes(bytes) => match std::str::from_utf8(bytes).ok().filter(|s| !s.is_empty()) {
+            Some(spelling) => (names.text(spelling), Cell::Art(dataset::art::sprite(&format!("GFX_trait_{spelling}"), spelling))),
+            None => (TextValue::NotRecorded(reason(BAD_TRAIT_TOKEN)), Cell::Empty),
+        },
+        NameKey::Code(NO_TEXT) => (TextValue::NotRecorded(reason(BAD_TRAIT_TOKEN)), Cell::Empty),
+        _ => return None,
+    })
+}
+
+pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
+    let cells = match key?.list() {
+        [NameKey::Code(FORMATION), name] => vec![Cell::Text(formation_name(name)?), Cell::Empty],
+        [NameKey::Code(TRAIT), spelling] => {
+            let (name, art) = trait_cells(&facts.names, spelling)?;
+            vec![Cell::Text(name), art]
+        }
+        _ => return None,
+    };
+    Some(Named::Cells(cells))
 }
 
 pub struct LeaderCommandNamesFold {
@@ -336,6 +374,7 @@ pub struct LeaderCommandNamesFold {
     spelling_col: usize,
     refused: bool,
     told: handover::Scalars,
+    keyed: Keyed,
 }
 
 const NAMES_SCALARS: u8 = handover::OWN;
@@ -364,6 +403,7 @@ impl LeaderCommandNamesFold {
             spelling_col: fold::column(TableId::LeaderTraitGains, "spelling"),
             refused: false,
             told: handover::Scalars::default(),
+            keyed: Keyed::default(),
         }
     }
 
@@ -371,7 +411,8 @@ impl LeaderCommandNamesFold {
         handover::bytes(|w| w.bool(self.refused))
     }
 
-    fn set_entry(&mut self, id: (u8, u8, u64), key: String, cells: Vec<Cell>) {
+    fn set_entry(&mut self, id: (u8, u8, u64), key: String, cells: Vec<Cell>, name_key: NameKey) {
+        self.keyed.set(&RowKey::new(key.clone()), name_key);
         if self.remembered.get(&id).is_some_and(|(_, existing)| existing == &cells) {
             return;
         }
@@ -409,7 +450,8 @@ impl Fold for LeaderCommandNamesFold {
                 let source = (raw_key >> 64) as u8;
                 let formation = raw_key as u64;
                 let kind = spans.number(self.kind_col, slot).map_or(COMMAND_ARMY, |v| v as u8);
-                let name = decode_formation_name(spans.opaque::<Option<Vec<u8>>>(self.name_col, slot));
+                let name_key = formation_key(spans.opaque::<Option<Vec<u8>>>(self.name_col, slot));
+                let name = formation_name(&name_key).unwrap_or_else(|| TextValue::NotRecorded(reason(UNNAMED_FORMATION)));
                 let id = (0, source, formation);
                 if matches!(name, TextValue::NotRecorded(_))
                     && self.remembered.get(&id).is_some_and(|(_, cells)| matches!(cells[0], Cell::Text(TextValue::Known(_))))
@@ -417,19 +459,17 @@ impl Fold for LeaderCommandNamesFold {
                     continue;
                 }
                 let cells = vec![Cell::Text(name), known_cell(kind_word(kind)), Cell::Empty];
-                self.set_entry(id, formation_row_key(source, formation), cells);
+                self.set_entry(id, formation_row_key(source, formation), cells, NameKey::List(vec![NameKey::Code(FORMATION), name_key]));
             }
         }
         if gains.complete() && (gains.whole || gains.moved || !gains.quiet()) {
             let rows = if gains.whole || gains.moved { gains.rows() } else { gains.touched() };
             for (slot, raw_key) in rows {
                 let token_id = raw_key as u32;
-                let (tname, art) = match gains.text(self.spelling_col, slot).and_then(|b| std::str::from_utf8(b).ok()).filter(|s| !s.is_empty()) {
-                    Some(spelling) => (self.names.text(spelling), Cell::Art(dataset::art::sprite(&format!("GFX_trait_{spelling}"), spelling))),
-                    None => (TextValue::NotRecorded(reason(BAD_TRAIT_TOKEN)), Cell::Empty),
-                };
+                let spelling = gains.text(self.spelling_col, slot).map_or(NameKey::Code(NO_TEXT), |bytes| NameKey::Bytes(bytes.into()));
+                let (tname, art) = trait_cells(&self.names, &spelling).unwrap_or_else(|| (TextValue::NotRecorded(reason(BAD_TRAIT_TOKEN)), Cell::Empty));
                 let cells = vec![Cell::Text(tname), known_cell("trait"), art];
-                self.set_entry((1, 0, u64::from(token_id)), trait_row_key(token_id), cells);
+                self.set_entry((1, 0, u64::from(token_id)), trait_row_key(token_id), cells, NameKey::List(vec![NameKey::Code(TRAIT), spelling]));
             }
         }
         self.shown.populate(Population::default());
@@ -441,6 +481,7 @@ impl Fold for LeaderCommandNamesFold {
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
         self.remembered.settle();
+        self.keyed.settle();
         self.shown.take(out)
     }
 
@@ -448,6 +489,7 @@ impl Fold for LeaderCommandNamesFold {
     fn settle(&mut self) -> bool {
 
         self.remembered.settle();
+        self.keyed.settle();
         self.shown.settle()
 
     }
@@ -466,11 +508,11 @@ impl Fold for LeaderCommandNamesFold {
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         out(handover::key(NAMES_SCALARS, 0), self.scalars().as_slice());
-        self.shown.export(handover::SHOWN, out) && self.remembered.export(NAMES_REMEMBERED, out, put_named)
+        self.shown.export(handover::SHOWN, out) && self.remembered.export(NAMES_REMEMBERED, out, put_named) && self.keyed.export(out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[NAMES_SCALARS, handover::SHOWN, NAMES_REMEMBERED])?;
+        handover::claimed(records, &[NAMES_SCALARS, handover::SHOWN, NAMES_REMEMBERED, handover::KEYS])?;
         let mut scalars = handover::of(records, NAMES_SCALARS);
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the commander formation names' loose fields are not one record".to_owned());
@@ -478,13 +520,23 @@ impl Fold for LeaderCommandNamesFold {
         self.refused = handover::read("commander formation names' fields", bytes, |r| r.bool())?;
         self.told.import();
         self.shown.import(handover::SHOWN, records)?;
-        self.remembered.import(NAMES_REMEMBERED, records, named_of)
+        self.remembered.import(NAMES_REMEMBERED, records, named_of)?;
+        self.keyed.import(records)
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         let scalars = self.told.changed(handover::key(NAMES_SCALARS, 0), self.scalars(), out);
         let shown = self.shown.changed(handover::SHOWN, out);
         let remembered = self.remembered.changed(NAMES_REMEMBERED, out, put_named);
-        scalars && shown && remembered
+        let keyed = self.keyed.changed(out);
+        scalars && shown && remembered && keyed
+    }
+
+    fn keys(&self) -> Option<&Keyed> {
+        Some(&self.keyed)
+    }
+
+    fn keys_mut(&mut self) -> Option<&mut Keyed> {
+        Some(&mut self.keyed)
     }
 }
