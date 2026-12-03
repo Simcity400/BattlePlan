@@ -454,6 +454,20 @@ impl recording_format::EpochSink for PlaneSink<'_> {
         Ok(())
     }
 
+    fn number_run(&mut self, groups: &[(Hour, usize)], ordinals: &[u32], states: &[u8], values: &[i64]) -> Result<(), recording_format::Refused> {
+        match groups {
+            [(hour, _), ..] if self.convert.bulk(&self.plane.words) => self.numbers(*hour, ordinals, states, values),
+            _ => {
+                let mut at = 0;
+                for &(hour, held) in groups {
+                    self.numbers(hour, &ordinals[at..at + held], &states[at..at + held], &values[at..at + held])?;
+                    at += held;
+                }
+                Ok(())
+            }
+        }
+    }
+
     fn numbers(&mut self, hour: Hour, ordinals: &[u32], states: &[u8], values: &[i64]) -> Result<(), recording_format::Refused> {
         if self.convert.bulk(&self.plane.words) {
             match optional(self.convert.kind) {

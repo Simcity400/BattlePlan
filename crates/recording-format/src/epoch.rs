@@ -8,6 +8,8 @@ use crate::refused::Refused;
 
 pub const CHUNK: usize = 1024;
 
+const BATCH: usize = 4 * CHUNK;
+
 pub type ChunkRange = Range<u32>;
 
 pub fn chunks_of(keys: usize) -> ChunkRange {
@@ -273,6 +275,15 @@ pub trait EpochSink {
 
     fn numbers(&mut self, hour: Hour, ordinals: &[Ordinal], states: &[u8], values: &[i64]) -> Result<(), Refused> {
         ordinals.iter().zip(states).zip(values).try_for_each(|((&ordinal, &state), &value)| self.change(hour, ordinal, number_cell(state, value)))
+    }
+
+    fn number_run(&mut self, groups: &[(Hour, usize)], ordinals: &[Ordinal], states: &[u8], values: &[i64]) -> Result<(), Refused> {
+        let mut at = 0;
+        for &(hour, held) in groups {
+            self.numbers(hour, &ordinals[at..at + held], &states[at..at + held], &values[at..at + held])?;
+            at += held;
+        }
+        Ok(())
     }
 
     fn end(&mut self, last: Hour) -> Result<(), Refused>;
@@ -617,7 +628,7 @@ impl<P: AsRef<[u8]>> EpochCursor<P> {
                     self.through = self.through.max(upto);
                     return Ok(());
                 }
-                self.group(sink)?;
+                self.group(upto, sink)?;
             }
             match self.heads.get(self.part + 1) {
                 Some(&head) if upto > self.heads[self.part].through => {
@@ -645,12 +656,22 @@ impl<P: AsRef<[u8]>> EpochCursor<P> {
         Err(Refused::damaged(what, format!("has {} bytes after its end", length.saturating_sub(self.run.edits))))
     }
 
-    fn group<S: EpochSink + ?Sized>(&mut self, sink: &mut S) -> Result<(), Refused> {
+    fn group<S: EpochSink + ?Sized>(&mut self, upto: Hour, sink: &mut S) -> Result<(), Refused> {
         let bad = |detail: &'static str| Refused::damaged("an epoch's change run", detail);
         let EpochCursor { parts, part, run, prior, scratch, decoded, .. } = self;
         let raw = parts[*part].as_ref();
-        let (hour, held) = run.groups[run.group];
+        let (hour, mut held) = run.groups[run.group];
         let start = run.at;
+        let mut end = run.group + 1;
+        if prior.kind == ColumnKind::Number {
+            while let Some(&(at, more)) = run.groups.get(end) {
+                if at > upto || held >= BATCH {
+                    break;
+                }
+                held += more;
+                end += 1;
+            }
+        }
         let planed = run.planed;
         let plane = &raw[run.plane.clone()];
         let state_at = |at: usize| if planed { (plane[at / 4] >> ((at % 4) * 2)) & 3 } else { VALUE };
@@ -662,12 +683,18 @@ impl<P: AsRef<[u8]>> EpochCursor<P> {
                 let Scratch { keys, ordinals, states, deltas, values } = scratch;
                 keys.clear();
                 unpack_range(key_bytes, key_width, start..start + held, keys, |delta| delta);
-                let mut key = 0u64;
-                for slot in keys.iter_mut() {
-                    key = key.saturating_add(*slot);
-                    *slot = key;
+                let mut top = 0u64;
+                let mut at = 0;
+                for &(_, count) in &run.groups[run.group..end] {
+                    let mut key = 0u64;
+                    for slot in &mut keys[at..at + count] {
+                        key = key.saturating_add(*slot);
+                        *slot = key;
+                    }
+                    top = top.max(key);
+                    at += count;
                 }
-                let top = Ordinal::try_from(key).map_err(|_| bad("names a key out of range"))? as usize;
+                let top = Ordinal::try_from(top).map_err(|_| bad("names a key out of range"))? as usize;
                 if held > 0 && top >= prior.numbers.len() {
                     prior.numbers.resize(top + 1, 0);
                     prior.states.resize(top + 1, ABSENT);
@@ -704,7 +731,7 @@ impl<P: AsRef<[u8]>> EpochCursor<P> {
                         values.push(number);
                     }
                 }
-                sink.numbers(hour, ordinals, states, values)?;
+                sink.number_run(&run.groups[run.group..end], ordinals, states, values)?;
             }
             ColumnKind::Bytes => {
                 let mut edits = Bytes::new(&raw[run.edits..]);
@@ -750,7 +777,7 @@ impl<P: AsRef<[u8]>> EpochCursor<P> {
             }
         }
         run.at += held;
-        run.group += 1;
+        run.group = end;
         *decoded += held as u64;
         self.finish_part()
     }
