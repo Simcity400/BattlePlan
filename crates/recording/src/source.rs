@@ -5,7 +5,7 @@ use std::sync::Arc;
 use replay_data::scope::CaptureMode;
 
 pub use crate::plane::{ABSENT, Changes, MISSING, Plane, Span, UNRECORDED, VALUE, Width, Words, width};
-pub use crate::reads::{Marks, TableMarks};
+pub use crate::reads::{Mark, Marks, TableMarks};
 pub use recording_format::{EpochEntry, EpochPart, Refresh, SummaryBlock, SummaryEntry};
 use crate::{Carry, Cell, ColumnId, Evidence, Facts, Field, Hour, Key, Kind, LogRow, Reason, RecordingFile, Refused, Revision, RunId, Standing, TableId};
 

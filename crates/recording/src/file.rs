@@ -9,10 +9,12 @@ use recording_format::{Birth, ColumnKind, FACT_TABLE, FormDecl, FormKind, Record
 use crate::facts::{FactPack, Pack};
 use crate::plane::{ABSENT, Changes, MISSING, Plane, UNRECORDED};
 use crate::source::{
-    Amendment, Chunks, Epoch, EpochEntry, Lexicon, LogRows, Marks, Parent, RunInfo, Segment, Source, SummaryBlock, SummaryEntry, TableInfo, YearPage, capture_of, kind_of,
+    Amendment, Chunks, Epoch, EpochEntry, Lexicon, LogRows, Mark, Marks, Parent, RunInfo, Segment, Source, SummaryBlock, SummaryEntry, TableInfo, YearPage, capture_of, kind_of,
 };
 use crate::{Carry, Cell, ColumnId, Evidence, Facts, Field, FormId, Hour, Key, Kind, LogRow, NONE_REASON, Refused, Revision, RunId, Standing, TableId};
 use recording_format::marks::{READ, READS};
+
+const WHOLE: i64 = 2;
 
 pub(crate) struct File {
     file: RecordingFile,
@@ -445,8 +447,9 @@ fn marks(file: &RecordingFile, dir: &RunDir) -> io::Result<Option<Marks>> {
         for at in 0..decoded.rows() {
             let table = u16::try_from(decoded.keys[at]).map(TableId::Recorded).map_err(|_| damaged(format!("a read mark names table key {}", decoded.keys[at])))?;
             let read = match decoded.cell(at, usize::from(READ)) {
-                recording_format::Cell::Value(recording_format::Value::Number(0)) => false,
-                recording_format::Cell::Value(recording_format::Value::Number(1)) => true,
+                recording_format::Cell::Value(recording_format::Value::Number(0)) => Mark::Unread,
+                recording_format::Cell::Value(recording_format::Value::Number(1)) => Mark::Read,
+                recording_format::Cell::Value(recording_format::Value::Number(WHOLE)) => Mark::Whole,
                 other => return Err(damaged(format!("a read mark of {table:?} at hour {} holds {other:?}", decoded.born[at]))),
             };
             rows.push((table, decoded.born[at], read));

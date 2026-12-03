@@ -11,17 +11,25 @@ pub struct Marks {
     pub tables: Vec<(TableId, TableMarks)>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Mark {
+    Unread,
+    Read,
+    Whole,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TableMarks {
     pub read: Vec<Hour>,
     pub unread: Vec<Hour>,
+    pub whole: Vec<Hour>,
 }
 
-static NO_MARKS: TableMarks = TableMarks { read: Vec::new(), unread: Vec::new() };
+static NO_MARKS: TableMarks = TableMarks { read: Vec::new(), unread: Vec::new(), whole: Vec::new() };
 
 impl Marks {
-    pub fn of_rows(rows: impl IntoIterator<Item = (TableId, Hour, bool)>) -> Result<Marks, String> {
-        let mut rows: Vec<(TableId, Hour, bool)> = rows.into_iter().collect();
+    pub fn of_rows(rows: impl IntoIterator<Item = (TableId, Hour, Mark)>) -> Result<Marks, String> {
+        let mut rows: Vec<(TableId, Hour, Mark)> = rows.into_iter().collect();
         rows.sort_unstable();
         let mut tables: Vec<(TableId, TableMarks)> = Vec::new();
         for pair in rows.windows(2) {
@@ -29,15 +37,15 @@ impl Marks {
                 return Err(format!("{:?} holds two read marks at hour {}", pair[0].0, pair[0].1));
             }
         }
-        for (table, hour, read) in rows {
+        for (table, hour, mark) in rows {
             if tables.last().is_none_or(|(held, _)| *held != table) {
                 tables.push((table, TableMarks::default()));
             }
             let Some((_, marks)) = tables.last_mut() else { continue };
-            if read {
-                marks.read.push(hour);
-            } else {
-                marks.unread.push(hour);
+            match mark {
+                Mark::Unread => marks.unread.push(hour),
+                Mark::Read => marks.read.push(hour),
+                Mark::Whole => marks.whole.push(hour),
             }
         }
         Ok(Marks { tables })
@@ -48,7 +56,7 @@ impl Marks {
     }
 
     pub fn held(&self) -> usize {
-        self.tables.iter().map(|(_, marks)| (marks.read.capacity() + marks.unread.capacity()) * std::mem::size_of::<Hour>()).sum::<usize>()
+        self.tables.iter().map(|(_, marks)| (marks.read.capacity() + marks.unread.capacity() + marks.whole.capacity()) * std::mem::size_of::<Hour>()).sum::<usize>()
             + self.tables.capacity() * std::mem::size_of::<(TableId, TableMarks)>()
     }
 }
@@ -117,33 +125,28 @@ fn by_rule(refresh: Refresh, hour: Hour, floor: Hour) -> Sampling {
 }
 
 fn by_marks(refresh: Refresh, marks: &TableMarks, hour: Hour, floor: Hour) -> Sampling {
-    let read_at = |at: Hour| {
-        if holds(&marks.read, at) {
-            true
-        } else if holds(&marks.unread, at) {
-            false
-        } else {
-            scheduled(refresh, at)
-        }
+    let read = if holds(&marks.read, hour) || holds(&marks.whole, hour) {
+        true
+    } else if holds(&marks.unread, hour) {
+        false
+    } else {
+        scheduled(refresh, hour)
     };
-    let read = read_at(hour);
+    let off_rule = latest(&marks.read, floor, hour).max(latest(&marks.whole, floor, hour));
     match refresh {
         Refresh::Hourly => {
-            let last = scheduled_back(marks, hour, 1, floor).max(latest(&marks.read, floor, hour));
+            let last = scheduled_back(marks, hour, 1, floor).max(off_rule);
             Sampling { read, last, sampled: of_last(last) }
         }
-        Refresh::Static => {
-            let last = latest(&marks.read, floor, hour);
-            Sampling { read, last, sampled: of_last(last) }
-        }
+        Refresh::Static => Sampling { read, last: off_rule, sampled: of_last(off_rule) },
         Refresh::Daily { slot } => {
-            let last = scheduled_back(marks, on_slot(hour, slot_of(slot)), PERIOD, floor).max(latest(&marks.read, floor, hour));
+            let last = scheduled_back(marks, on_slot(hour, slot_of(slot)), PERIOD, floor).max(off_rule);
             Sampling { read, last, sampled: of_last(last) }
         }
         Refresh::Sliced => {
-            let last = scheduled_back(marks, hour, 1, floor).max(latest(&marks.read, floor, hour));
-            let whole = (floor <= hour && read_at(floor)).then_some(floor);
-            let slots = std::array::from_fn(|slot| scheduled_back(marks, on_slot(hour, slot as Hour), PERIOD, floor).max(latest(&marks.read, floor, hour)).or(whole));
+            let last = scheduled_back(marks, hour, 1, floor).max(off_rule);
+            let whole = latest(&marks.whole, floor, hour);
+            let slots = std::array::from_fn(|slot| scheduled_back(marks, on_slot(hour, slot as Hour), PERIOD, floor).max(whole));
             Sampling { read, last, sampled: Sampled::PerOwner { at: hour, slots } }
         }
     }
