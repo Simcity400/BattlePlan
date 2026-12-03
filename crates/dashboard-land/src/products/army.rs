@@ -27,11 +27,9 @@ use ts_rs::TS;
 mod at_hour;
 mod breakdown;
 mod dataset;
-mod template_roster;
 pub use at_hour::{ArmyAt, ArmyAtParams};
 pub use dataset::{ArmyByCountry, groups};
 pub use breakdown::{ArmyBreakdown, ArmyBreakdownParams, ArmyBreakdownReply};
-pub use template_roster::{TemplateRoster, TemplateRosterParams, TemplateRosterReply};
 
 pub const SERIES: &str = "army-size";
 
