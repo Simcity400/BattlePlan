@@ -358,6 +358,10 @@ pub trait Stream: Send {
     fn closed(&mut self, out: &mut dyn FnMut(i32, u64)) {
         let _ = out;
     }
+
+    fn keys_mut(&mut self) -> Option<&mut crate::keyed::Keyed> {
+        None
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

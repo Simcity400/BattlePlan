@@ -4,6 +4,7 @@ use std::sync::Arc;
 use dataset::definitions::Definitions;
 use dataset::fold::{self, Hour, In, Input, Seed};
 use dataset::handover::{self, Kept};
+use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::log::{Amendment, Birth, LogOut, Occurrence};
 use dataset::rows::reason;
 use dataset::stream::Dark;
@@ -235,6 +236,22 @@ fn ic_cell(value: Option<i64>, lower_bound: bool) -> Cell {
         Some(fixed) => Value::known(fixed),
         None => Value::NotRecorded(reason(IC_MISSING)),
     })
+}
+
+const NO_LOCATION: u8 = 0;
+
+fn location_key(province: Option<u32>, port_strike: bool) -> NameKey {
+    NameKey::List(vec![province.map_or(NameKey::Code(NO_LOCATION), |province| NameKey::Id(u64::from(province))), NameKey::Code(u8::from(port_strike))])
+}
+
+pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
+    let [province, NameKey::Code(port_strike)] = key?.list() else { return None };
+    let province = match province {
+        NameKey::Code(NO_LOCATION) => None,
+        NameKey::Id(province) => Some(u32::try_from(*province).ok()?),
+        _ => return None,
+    };
+    Some(Named::Cells(vec![battle_text(province, *port_strike != 0, &facts.names, &facts.definitions)]))
 }
 
 fn battle_text(province: Option<u32>, port_strike: bool, names: &Names, definitions: &Definitions) -> Cell {
@@ -485,6 +502,7 @@ struct BattlesFold {
     battles: Kept<u64, BattleState>,
     active_live: Kept<(u64, i32), ()>,
     told: handover::Scalars,
+    keyed: Keyed,
 }
 
 impl BattlesFold {
@@ -500,6 +518,7 @@ impl BattlesFold {
             battles: Kept::new(),
             active_live: Kept::new(),
             told: handover::Scalars::default(),
+            keyed: Keyed::default(),
         }
     }
 
@@ -557,6 +576,7 @@ impl BattlesFold {
         let Some(state) = self.battles.get_mut(&id) else { return };
         let is_new = state.last_cells.is_none();
         state.last_cells = Some(cells.clone());
+        self.keyed.set(&RowKey::new(id.to_string()), location_key(state.province, state.port_strike));
         if is_new {
             let index = state.country_index();
             self.out.born(Birth { id, index, cells, children: Vec::new() });
@@ -577,7 +597,12 @@ fn u32_of(table: &In<'_>, col: usize, slot: u32) -> Option<u32> {
 }
 
 impl Stream for BattlesFold {
+    fn keys_mut(&mut self) -> Option<&mut Keyed> {
+        Some(&mut self.keyed)
+    }
+
     fn hour(&mut self, at: &Hour<'_>) {
+        self.keyed.clear();
         self.out.begin(at.hour);
         if at.fresh {
             self.reset();

@@ -1,9 +1,10 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use dataset::definitions::{self, Definitions, Lexicon, NOT_OPENED};
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::handover::{self, Kept, Scalars, StateKey};
+use dataset::keyed::{Keyed, NameKey, Named, Spelled};
 use dataset::rows::reason;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape, Shown, State};
 use replay_data::rows::TableId;
@@ -219,6 +220,74 @@ pub struct FactionRules {
     prev_members: bool,
     refused: bool,
     told: Scalars,
+    keyed: Keyed,
+}
+
+const STATUS: u8 = 0;
+const RULE: u8 = 1;
+const DOCTRINE: u8 = 2;
+const UPGRADE: u8 = 3;
+const PROGRAMME: u8 = 4;
+
+fn spelled_text(spelled: Spelled<'_>, what: &str, named: impl FnOnce(&str) -> TextValue) -> TextValue {
+    match spelled {
+        Spelled::Spelling(spelling) => named(spelling),
+        Spelled::Unspelled(token) => TextValue::NotRecorded(reason(&format!("{what} token {token} has no recorded spelling"))),
+        Spelled::Unread(why) => TextValue::NotRecorded(reason(why)),
+    }
+}
+
+fn kind_text(names: &Names, definitions: &Definitions, kind: u8, spelled: Spelled<'_>) -> TextValue {
+    match kind {
+        RULE => spelled_text(spelled, "Faction rule", |spelling| reject_scripted(names.text(spelling), &format!("Faction rule {spelling}"))),
+        DOCTRINE => spelled_text(spelled, "Shared doctrine", |spelling| {
+            let resolved = match definitions.doctrine_folder(spelling) {
+                Ok(Some(info)) => match info.name_key {
+                    Ok(Some(key)) => names.text(&key),
+                    Ok(None) => names.text(spelling),
+                    Err(why) => FactionRules::partial_spelling(spelling, &why),
+                },
+                Ok(None) => names.text(spelling),
+                Err(why) if why == NOT_OPENED => names.text(spelling),
+                Err(why) => FactionRules::partial_spelling(spelling, &why),
+            };
+            reject_scripted(resolved, &format!("Shared doctrine {spelling}"))
+        }),
+        _ => spelled_text(spelled, "Faction upgrade", |spelling| {
+            let resolved = match definitions.faction_upgrade_name_key(spelling) {
+                Ok(Some(key)) => names.text(&key),
+                Ok(None) => FactionRules::partial_spelling(spelling, &format!("Faction upgrade {spelling} is not in the recording's content")),
+                Err(why) => FactionRules::partial_spelling(spelling, &why),
+            };
+            reject_scripted(resolved, &format!("Faction upgrade {spelling}"))
+        }),
+    }
+}
+
+fn programme_text(names: &Names, definitions: &Definitions, spelled: Spelled<'_>, country_tag: Option<&str>) -> TextValue {
+    spelled_text(spelled, "Shared project", |spelling| {
+        let resolved = match definitions.special_project(spelling, country_tag) {
+            Ok(Some(info)) => names.text(&info.name_key),
+            Ok(None) => FactionRules::partial_spelling(spelling, &format!("Shared project definition {spelling} is absent from recorded content")),
+            Err(why) => FactionRules::partial_spelling(spelling, &why),
+        };
+        reject_scripted(resolved, &format!("Shared project {spelling}"))
+    })
+}
+
+fn not_recorded(why: &str) -> (TextValue, NameKey) {
+    (TextValue::NotRecorded(reason(why)), NameKey::List(vec![NameKey::Code(STATUS), NameKey::Recorded(Arc::from(why))]))
+}
+
+pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
+    let (names, definitions) = (&*facts.names, &*facts.definitions);
+    let text = match key?.list() {
+        [NameKey::Code(STATUS | PROGRAMME), NameKey::Recorded(why)] => TextValue::NotRecorded(reason(why)),
+        [NameKey::Code(kind @ (RULE | DOCTRINE | UPGRADE)), spelled] => kind_text(names, definitions, *kind, spelled.spelled()?),
+        [NameKey::Code(PROGRAMME), spelled, tag] => programme_text(names, definitions, spelled.spelled()?, tag.text()),
+        _ => return None,
+    };
+    Some(Named::Cells(vec![Cell::Text(text)]))
 }
 
 impl FactionRules {
@@ -254,6 +323,7 @@ impl FactionRules {
             prev_members: false,
             refused: false,
             told: Scalars::default(),
+            keyed: Keyed::default(),
         }
     }
 
@@ -286,45 +356,10 @@ impl FactionRules {
         }
     }
 
-    fn plain_name(&self, tokens: &In<'_>, token: u32, what: &str) -> TextValue {
-        match self.lexicon.spelling(tokens, token) {
-            Ok(Some(spelling)) => reject_scripted(self.names.text(spelling), &format!("{what} {spelling}")),
-            Ok(None) => TextValue::NotRecorded(reason(&format!("{what} token {token} has no recorded spelling"))),
-            Err(why) => TextValue::NotRecorded(reason(&why)),
-        }
-    }
-
-    fn doctrine_name(&self, tokens: &In<'_>, token: u32) -> TextValue {
-        let spelling = match self.lexicon.spelling(tokens, token) {
-            Ok(Some(spelling)) => spelling,
-            Ok(None) => return TextValue::NotRecorded(reason(&format!("Shared doctrine token {token} has no recorded spelling"))),
-            Err(why) => return TextValue::NotRecorded(reason(&why)),
-        };
-        let resolved = match self.definitions.doctrine_folder(spelling) {
-            Ok(Some(info)) => match info.name_key {
-                Ok(Some(key)) => self.names.text(&key),
-                Ok(None) => self.names.text(spelling),
-                Err(why) => Self::partial_spelling(spelling, &why),
-            },
-            Ok(None) => self.names.text(spelling),
-            Err(why) if why == NOT_OPENED => self.names.text(spelling),
-            Err(why) => Self::partial_spelling(spelling, &why),
-        };
-        reject_scripted(resolved, &format!("Shared doctrine {spelling}"))
-    }
-
-    fn upgrade_name(&self, tokens: &In<'_>, token: u32) -> TextValue {
-        let spelling = match self.lexicon.spelling(tokens, token) {
-            Ok(Some(spelling)) => spelling,
-            Ok(None) => return TextValue::NotRecorded(reason(&format!("Faction upgrade token {token} has no recorded spelling"))),
-            Err(why) => return TextValue::NotRecorded(reason(&why)),
-        };
-        let resolved = match self.definitions.faction_upgrade_name_key(spelling) {
-            Ok(Some(key)) => self.names.text(&key),
-            Ok(None) => Self::partial_spelling(spelling, &format!("Faction upgrade {spelling} is not in the recording's content")),
-            Err(why) => Self::partial_spelling(spelling, &why),
-        };
-        reject_scripted(resolved, &format!("Faction upgrade {spelling}"))
+    fn spelled_name(&self, tokens: &In<'_>, token: u32, kind: u8) -> (TextValue, NameKey) {
+        let found = self.lexicon.spelling(tokens, token);
+        let spelled = Spelled::of(&found, token);
+        (kind_text(&self.names, &self.definitions, kind, spelled), NameKey::List(vec![NameKey::Code(kind), spelled.key()]))
     }
 
     fn group_text(&self, tokens: &In<'_>, group: u32) -> LabelPart {
@@ -361,50 +396,51 @@ impl FactionRules {
         }
     }
 
-    fn programme_name(&self, reference: u64, pp: &In<'_>, projects: &In<'_>, links: &In<'_>, tokens: &In<'_>, held: &Holders) -> Option<(Option<u32>, TextValue)> {
+    fn programme_name(&self, reference: u64, pp: &In<'_>, projects: &In<'_>, links: &In<'_>, tokens: &In<'_>, held: &Holders) -> Option<(Option<u32>, TextValue, NameKey)> {
+        let unread = |why: &str| (TextValue::NotRecorded(reason(why)), NameKey::List(vec![NameKey::Code(PROGRAMME), NameKey::Recorded(Arc::from(why))]));
         if !pp.complete() {
-            return Some((None, TextValue::NotRecorded(reason(&pp.refusal(TableId::ProjectPrograms)))));
+            let (name, key) = unread(&pp.refusal(TableId::ProjectPrograms));
+            return Some((None, name, key));
         }
         let prog_id = (reference >> 32) as u32;
         let Some(pp_row) = pp.find(u128::from(prog_id)) else {
-            return Some((None, TextValue::NotRecorded(reason("Shared programme is not recorded"))));
+            let (name, key) = unread("Shared programme is not recorded");
+            return Some((None, name, key));
         };
         let active = pp.number(self.fields.pp_active, pp_row).and_then(|v| u32::try_from(v).ok())?;
         let Some(owner) = pp.number(self.fields.pp_owner, pp_row).and_then(|v| u32::try_from(v).ok()) else {
-            return Some((None, TextValue::NotRecorded(reason("Shared programme owner is not recorded"))));
+            let (name, key) = unread("Shared programme owner is not recorded");
+            return Some((None, name, key));
         };
         if !projects.complete() {
-            return Some((None, TextValue::NotRecorded(reason(&projects.refusal(TableId::Projects)))));
+            let (name, key) = unread(&projects.refusal(TableId::Projects));
+            return Some((None, name, key));
         }
         let proj_key = (u128::from(owner) << 32) | u128::from(active);
         let Some(proj_row) = projects.find(proj_key) else {
-            return Some((None, TextValue::NotRecorded(reason("Shared programme's active project is not recorded"))));
+            let (name, key) = unread("Shared programme's active project is not recorded");
+            return Some((None, name, key));
         };
         if projects.number(self.fields.proj_ref, proj_row).map(|v| v as u64) != Some(reference) {
-            return Some((None, TextValue::NotRecorded(reason("Shared programme's active project reference does not match"))));
+            let (name, key) = unread("Shared programme's active project reference does not match");
+            return Some((None, name, key));
         }
         let Some(def_id) = projects.number(self.fields.proj_def, proj_row).and_then(|v| u32::try_from(v).ok()) else {
-            return Some((None, TextValue::NotRecorded(reason("Shared programme's project definition token is not recorded"))));
+            let (name, key) = unread("Shared programme's project definition token is not recorded");
+            return Some((None, name, key));
         };
-        let spelling = match self.lexicon.spelling(tokens, def_id) {
-            Ok(Some(spelling)) => spelling,
-            Ok(None) => return Some((Some(def_id), TextValue::NotRecorded(reason(&format!("Shared project token {def_id} has no recorded spelling"))))),
-            Err(why) => return Some((Some(def_id), TextValue::NotRecorded(reason(&why)))),
-        };
-        let country_tag = if links.complete() && held.holding().refused().is_none() {
+        let found = self.lexicon.spelling(tokens, def_id);
+        let spelled = Spelled::of(&found, def_id);
+        let country_tag = if matches!(spelled, Spelled::Spelling(_)) && links.complete() && held.holding().refused().is_none() {
             link(links, self.fields.canonical, owner)
                 .and_then(|slot| held.country(slot))
                 .and_then(|c| c.cells[3].text().and_then(TextValue::text).map(|t| t.as_str().to_owned()))
         } else {
             None
         };
-        let resolved = match self.definitions.special_project(spelling, country_tag.as_deref()) {
-            Ok(Some(info)) => self.names.text(&info.name_key),
-            Ok(None) => Self::partial_spelling(spelling, &format!("Shared project definition {spelling} is absent from recorded content")),
-            Err(why) => Self::partial_spelling(spelling, &why),
-        };
-        let named = reject_scripted(resolved, &format!("Shared project {spelling}"));
-        Some((Some(def_id), named))
+        let named = programme_text(&self.names, &self.definitions, spelled, country_tag.as_deref());
+        let tag = country_tag.map_or(NameKey::Code(0), |tag| NameKey::Recorded(Arc::from(tag)));
+        Some((Some(def_id), named, NameKey::List(vec![NameKey::Code(PROGRAMME), spelled.key(), tag])))
     }
 
     fn since_for(&self, key: &TrackKey, val: &TrackVal, prev_complete: bool, fresh: bool, hour: i32) -> SinceState {
@@ -481,7 +517,7 @@ impl Fold for FactionRules {
             self.refused = false;
         }
 
-        let mut rows: BTreeMap<KeyId, (RowKey, Vec<Cell>)> = BTreeMap::new();
+        let mut rows: BTreeMap<KeyId, (RowKey, Vec<Cell>, NameKey)> = BTreeMap::new();
         let mut next_tracked: BTreeMap<TrackKey, (TrackVal, SinceState)> = BTreeMap::new();
 
         let rules_ok = rules_in.complete();
@@ -494,15 +530,16 @@ impl Fold for FactionRules {
                 let since = self.since_for(&tk, &tv, self.prev_rules, at.fresh, at.hour);
                 next_tracked.insert(tk, (tv, since));
                 let fk = key(faction);
-                let name = self.plain_name(&tokens_in, token, "Faction rule");
+                let (name, name_key) = self.spelled_name(&tokens_in, token, RULE);
                 rows.insert(
                     (1, faction, ordinal, 0, 0),
-                    (RowKey::new(format!("{fk}/rule#{ordinal}")), vec![text(&fk), text(RULE_SECTION), Cell::Text(name), Cell::Empty, since.cell()]),
+                    (RowKey::new(format!("{fk}/rule#{ordinal}")), vec![text(&fk), text(RULE_SECTION), Cell::Text(name), Cell::Empty, since.cell()], name_key),
                 );
             }
         } else {
             let why = format!("The faction's rules were not read at this hour: {}", rules_in.refusal(TableId::FactionRules));
-            rows.insert(STATUS_RULES_ID, (RowKey::new(RULES_STATUS_KEY), vec![Cell::Empty, text(RULE_SECTION), Cell::Text(TextValue::NotRecorded(reason(&why))), Cell::Empty, Cell::Empty]));
+            let (name, name_key) = not_recorded(&why);
+            rows.insert(STATUS_RULES_ID, (RowKey::new(RULES_STATUS_KEY), vec![Cell::Empty, text(RULE_SECTION), Cell::Text(name), Cell::Empty, Cell::Empty], name_key));
         }
 
         let mut upgrade_refusal: Option<String> = None;
@@ -523,7 +560,7 @@ impl Fold for FactionRules {
             for (row, entry) in prog_in.rows() {
                 let (faction, ordinal) = ((entry >> 32) as u64, entry as u32);
                 let Some(reference) = prog_in.number(self.fields.program_ref, row).map(|v| v as u64) else { continue };
-                let Some((def_id, name)) = self.programme_name(reference, &pp_in, &proj_in, &links_in, &tokens_in, held) else { continue };
+                let Some((def_id, name, name_key)) = self.programme_name(reference, &pp_in, &proj_in, &links_in, &tokens_in, held) else { continue };
                 let tk = TrackKey::Programme(faction, ordinal);
                 let tv = TrackVal::Programme(def_id, reference);
                 let since = self.since_for(&tk, &tv, self.prev_programmes, at.fresh, at.hour);
@@ -531,7 +568,7 @@ impl Fold for FactionRules {
                 let fk = key(faction);
                 rows.insert(
                     (2, faction, ordinal, 0, 0),
-                    (RowKey::new(format!("{fk}/programme#{ordinal}")), vec![text(&fk), text(UPGRADE_SECTION), Cell::Text(name), text("Shared programme"), since.cell()]),
+                    (RowKey::new(format!("{fk}/programme#{ordinal}")), vec![text(&fk), text(UPGRADE_SECTION), Cell::Text(name), text("Shared programme"), since.cell()], name_key),
                 );
             }
         }
@@ -556,11 +593,11 @@ impl Fold for FactionRules {
                 let since = self.since_for(&tk, &tv, self.prev_minimums, at.fresh, at.hour);
                 next_tracked.insert(tk, (tv, since));
                 let fk = key(faction);
-                let name = self.upgrade_name(&tokens_in, token);
+                let (name, name_key) = self.spelled_name(&tokens_in, token, UPGRADE);
                 let sub = Self::subtitle("Faction minimum", None, self.group_text(&tokens_in, group));
                 rows.insert(
                     (3, faction, group, 0, 0),
-                    (RowKey::new(format!("{fk}/minimum#{group}")), vec![text(&fk), text(UPGRADE_SECTION), Cell::Text(name), sub, since.cell()]),
+                    (RowKey::new(format!("{fk}/minimum#{group}")), vec![text(&fk), text(UPGRADE_SECTION), Cell::Text(name), sub, since.cell()], name_key),
                 );
             }
         }
@@ -592,7 +629,7 @@ impl Fold for FactionRules {
                     let tv = TrackVal::Token(token);
                     let since = self.since_for(&tk, &tv, self.prev_members, at.fresh, at.hour);
                     next_tracked.insert(tk, (tv, since));
-                    let name = self.upgrade_name(&tokens_in, token);
+                    let (name, name_key) = self.spelled_name(&tokens_in, token, UPGRADE);
                     let sub = match &member {
                         LabelPart::Known(label) => Self::subtitle(label, None, self.group_text(&tokens_in, group)),
                         LabelPart::Degraded(label, why) => Self::subtitle(label, Some(why), self.group_text(&tokens_in, group)),
@@ -600,7 +637,7 @@ impl Fold for FactionRules {
                     };
                     rows.insert(
                         (4, faction, account, slot, group),
-                        (RowKey::new(format!("{fk}/member#{account}#{slot}#{group}")), vec![text(&fk), text(UPGRADE_SECTION), Cell::Text(name), sub, since.cell()]),
+                        (RowKey::new(format!("{fk}/member#{account}#{slot}#{group}")), vec![text(&fk), text(UPGRADE_SECTION), Cell::Text(name), sub, since.cell()], name_key),
                     );
                 }
             }
@@ -616,16 +653,17 @@ impl Fold for FactionRules {
                 let since = self.since_for(&tk, &tv, self.prev_doctrines, at.fresh, at.hour);
                 next_tracked.insert(tk, (tv, since));
                 let fk = key(faction);
-                let name = self.doctrine_name(&tokens_in, token);
+                let (name, name_key) = self.spelled_name(&tokens_in, token, DOCTRINE);
                 rows.insert(
                     (5, faction, ordinal, 0, 0),
-                    (RowKey::new(format!("{fk}/doctrine#{ordinal}")), vec![text(&fk), text(UPGRADE_SECTION), Cell::Text(name), text("Shared doctrine"), since.cell()]),
+                    (RowKey::new(format!("{fk}/doctrine#{ordinal}")), vec![text(&fk), text(UPGRADE_SECTION), Cell::Text(name), text("Shared doctrine"), since.cell()], name_key),
                 );
             }
         }
 
         if let Some(why) = upgrade_refusal {
-            rows.insert(STATUS_UPGRADES_ID, (RowKey::new(UPGRADES_STATUS_KEY), vec![Cell::Empty, text(UPGRADE_SECTION), Cell::Text(TextValue::NotRecorded(reason(&why))), Cell::Empty, Cell::Empty]));
+            let (name, name_key) = not_recorded(&why);
+            rows.insert(STATUS_UPGRADES_ID, (RowKey::new(UPGRADES_STATUS_KEY), vec![Cell::Empty, text(UPGRADE_SECTION), Cell::Text(name), Cell::Empty, Cell::Empty], name_key));
         }
 
         self.tracked.retain(|key, _| next_tracked.contains_key(key));
@@ -644,7 +682,11 @@ impl Fold for FactionRules {
         for id in gone {
             self.shown.remove(id);
         }
-        for (id, (key, cells)) in rows {
+        let present: HashSet<&str> = rows.values().map(|(key, ..)| key.as_str()).collect();
+        self.keyed.retain(|row| present.contains(row));
+        drop(present);
+        for (id, (key, cells, name_key)) in rows {
+            self.keyed.set(&key, name_key);
             self.shown.set(id, key, cells);
         }
     }
@@ -656,6 +698,7 @@ impl Fold for FactionRules {
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
         self.tracked.settle();
+        self.keyed.settle();
         self.shown.take(out)
     }
 
@@ -663,6 +706,7 @@ impl Fold for FactionRules {
     fn settle(&mut self) -> bool {
 
         self.tracked.settle();
+        self.keyed.settle();
         self.shown.settle()
 
     }
@@ -681,23 +725,33 @@ impl Fold for FactionRules {
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         out(handover::key(FIELDS_PART, 0), self.scalars().as_slice());
-        self.shown.export(handover::SHOWN, out) && self.tracked.export(TRACKED_PART, out, put_tracked)
+        self.shown.export(handover::SHOWN, out) && self.tracked.export(TRACKED_PART, out, put_tracked) && self.keyed.export(out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[handover::SHOWN, FIELDS_PART, TRACKED_PART])?;
+        handover::claimed(records, &[handover::SHOWN, FIELDS_PART, TRACKED_PART, handover::KEYS])?;
         let [rules, doctrines, programmes, minimums, members, refused] =
             one_record(records, FIELDS_PART, "faction rules' fields", |r| Ok([r.bool()?, r.bool()?, r.bool()?, r.bool()?, r.bool()?, r.bool()?]))?;
         (self.prev_rules, self.prev_doctrines, self.prev_programmes, self.prev_minimums, self.prev_members, self.refused) = (rules, doctrines, programmes, minimums, members, refused);
         self.told.import();
         self.shown.import(handover::SHOWN, records)?;
-        self.tracked.import(TRACKED_PART, records, tracked_of)
+        self.tracked.import(TRACKED_PART, records, tracked_of)?;
+        self.keyed.import(records)
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         let scalars = self.told.changed(handover::key(FIELDS_PART, 0), self.scalars(), out);
         let shown = self.shown.changed(handover::SHOWN, out);
         let tracked = self.tracked.changed(TRACKED_PART, out, put_tracked);
-        scalars && shown && tracked
+        let keyed = self.keyed.changed(out);
+        scalars && shown && tracked && keyed
+    }
+
+    fn keys(&self) -> Option<&Keyed> {
+        Some(&self.keyed)
+    }
+
+    fn keys_mut(&mut self) -> Option<&mut Keyed> {
+        Some(&mut self.keyed)
     }
 }

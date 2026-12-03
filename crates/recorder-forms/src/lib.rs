@@ -84,7 +84,7 @@ pub fn kind_of(decl: &Decl, registration: Registration) -> FormKind {
 }
 
 pub(crate) enum Writer {
-    Chain { chain: ChainWriter, series: Option<SeriesWriter> },
+    Chain { chain: Box<ChainWriter>, series: Option<SeriesWriter> },
     Series(SeriesWriter),
     History(HistoryWriter),
     Log(LogWriter),
@@ -173,7 +173,7 @@ impl RecordedForms {
         match (kind_of(decl, registration), index(0)) {
             (_, None) => Writer::Withheld,
             (kind @ (FormKind::Totals | FormKind::Points), Some(cells)) if registration.chain() => {
-                let chain = ChainWriter::new(cells, index(1).unwrap_or(cells), kind == FormKind::Totals, descriptor, decl);
+                let chain = Box::new(ChainWriter::new(cells, index(1).unwrap_or(cells), kind == FormKind::Totals, descriptor, decl));
                 Writer::Chain { chain, series: index(2).map(SeriesWriter::new) }
             }
             (FormKind::Totals | FormKind::Points, Some(table)) => Writer::Series(SeriesWriter::new(table)),
@@ -219,9 +219,9 @@ impl RecordedForms {
                 FormKind::Spans => vec![(tables.declare(recording_format::forms::spans_spec(TableId::Form(form), &[(ColumnKind::Number, Class::Rare); 3])), false)],
                 FormKind::Log => {
                     let fields = logs::fields(descriptor, decl);
-                    let index = tables.declare(TableSpec::log(TableId::Form(form), &logs::kinds(&fields)));
+                    let index = tables.declare(TableSpec::log(TableId::Form(form), &logs::kinds(&fields, logs::keyed(decl))));
                     let children_form = decl_form(tables, format!("{name}{CHILDREN}"), FormKind::Log, carry, seed);
-                    let children = tables.declare(TableSpec::log(TableId::Form(children_form), &logs::child_kinds(&fields)));
+                    let children = tables.declare(TableSpec::log(TableId::Form(children_form), &logs::child_kinds(&logs::child_fields(descriptor, decl))));
                     let mut held = vec![(index, true), (children, true)];
                     if logs::indexed(descriptor) {
                         let counts_form = decl_form(tables, format!("{name}{COUNTS}"), FormKind::Totals, Carry::Local, Seed::Run);
@@ -264,7 +264,7 @@ impl RecordedForms {
                 let form = reader.form(&dataset.name).ok_or_else(|| format!("the earlier session wrote no {}", dataset.name))?;
                 let amended = decl_form(tables, format!("{}{}", dataset.name, recording::AMENDED), FormKind::Log, carry, seed);
                 let fields = logs::fields(dataset.registration.descriptor(), dataset.decl);
-                let table = tables.declare(TableSpec::log(TableId::Form(amended), &logs::amended_kinds(&fields)));
+                let table = tables.declare(TableSpec::log(TableId::Form(amended), &logs::amended_kinds(&fields, logs::keyed(dataset.decl))));
                 dataset.tables.push((table, true));
                 if let Writer::Log(log) = &mut dataset.writer {
                     log.inherit((reader, line), logs::Inherited { parent: join.parent, read, form, table });
@@ -299,7 +299,9 @@ impl RecordedForms {
                             bytes.clear();
                             fold.take_day(bytes);
                         }
-                        chain.hour(tables, fold.shown(), changed, first)?;
+                        let rekeyed = fold.keys_mut().map(dataset::keyed::Keyed::take_changed).unwrap_or_default();
+                        let keys = fold.keys().map(|keyed| chain::Keys { keyed, changed: &rekeyed });
+                        chain.hour(tables, fold.shown(), keys, changed, first)?;
                         if let (Some(series), Some(out)) = (series.as_mut(), fold.series()) {
                             bytes.clear();
                             out.take(bytes);
@@ -324,7 +326,7 @@ impl RecordedForms {
                     Writer::Series(series) => series.hour(tables, hour, bytes, name)?,
                     Writer::History(history) => history.hour(tables, hour, bytes, name)?,
                     Writer::Log(log) => {
-                        log.hour(tables, hour, bytes)?;
+                        log.hour(tables, hour, bytes, stream.keys_mut().map(|keys| &*keys))?;
                         stream.closed(&mut |born: i32, id: u64| log.close(born, id));
                     }
                     Writer::Counts(counts) => {

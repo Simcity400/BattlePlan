@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use dataset::level::{Held, Population};
 use dataset::stream::{Decoder, Kind};
+use dataset::keyed::NameKey;
 use dataset::{Facts, Instance, Registration, Seed, State};
 use recording::{AliveAt, Answers, At, Batch, Carried, CarriedAt, Cell, ColumnAt, ColumnId, Field, Keys, Reader, Refusal, RunId, Scalar, Slot, Standing, StringId, TableId};
 use recording_format::{FormKind, Key};
@@ -463,7 +464,13 @@ pub fn names_resolve(decl: &Decl, registration: Registration) -> Result<(), Refu
 
 pub fn names_refused(decl: &Decl, registration: Registration) -> Vec<&'static str> {
     let Some(naming) = naming_of(registration.name()) else { return Vec::new() };
-    registration.descriptor().columns.iter().map(|column| column.key).filter(|&key| !naming.country_cell(key) && (naming.made.contains(&key) || dropped(decl, registration).any(|dropped| dropped == key))).collect()
+    registration
+        .descriptor()
+        .columns
+        .iter()
+        .map(|column| column.key)
+        .filter(|&key| !naming.country_cell(key) && !naming.resolves(key) && (naming.made.contains(&key) || dropped(decl, registration).any(|dropped| dropped == key)))
+        .collect()
 }
 
 fn copies_countries(decl: &Decl, registration: Registration) -> bool {
@@ -509,11 +516,17 @@ impl Formed {
         let population = bytes_of(&attr_row[usize::from(ATTR_POPULATION)]).ok_or_else(|| damaged(name, "no population")).and_then(|bytes| cells::population_of(bytes).map_err(|why| damaged(name, format!("{why:?}"))))?;
         let at_column: HashMap<&str, usize> = columns.iter().enumerate().map(|(at, column)| (&*column.key, at)).collect();
         let by_id: HashMap<u32, usize> = columns.iter().enumerate().map(|(at, column)| (column_id(&column.key), at)).collect();
-        let mut rows: BTreeMap<Key, (u64, Option<RowKey>, Vec<Shown>)> = BTreeMap::new();
+        let name_key = self.naming.and_then(Naming::key).filter(|_| !self.totals).map(column_id);
+        let mut rows: BTreeMap<Key, (u64, Option<RowKey>, Vec<Shown>, Option<NameKey>)> = BTreeMap::new();
         for at in 0.. {
             let Some((key, held)) = cells.body.row(at) else { break };
-            let row = rows.entry(row_of(key)).or_insert_with(|| (0, None, vec![Shown::Empty; columns.len()]));
+            let row = rows.entry(row_of(key)).or_insert_with(|| (0, None, vec![Shown::Empty; columns.len()], None));
             let column = column_of(key);
+            if Some(column) == name_key {
+                let bytes = bytes_of(&held[0]).ok_or_else(|| damaged(name, "a name key with no bytes"))?;
+                row.3 = Some(NameKey::of(bytes).map_err(|why| damaged(name, format!("a name key that does not read: {why:?}")))?);
+                continue;
+            }
             if column == ROW {
                 row.0 = if self.totals {
                     number_of(&held[usize::from(total_number(0))]).ok_or_else(|| damaged(name, "a rank with no number"))? as u64
@@ -543,9 +556,9 @@ impl Formed {
                 (None, _) => return Err(damaged(name, "a row's name that is not its key")),
             }
         }
-        let mut ordered: Vec<(u64, Option<RowKey>, Vec<Shown>)> = rows.into_values().collect();
+        let mut ordered: Vec<(u64, Option<RowKey>, Vec<Shown>, Option<NameKey>)> = rows.into_values().collect();
         if self.by_key {
-            ordered.sort_by(|(_, a, _), (_, b, _)| a.as_ref().map(RowKey::as_str).cmp(&b.as_ref().map(RowKey::as_str)));
+            ordered.sort_by(|(_, a, ..), (_, b, ..)| a.as_ref().map(RowKey::as_str).cmp(&b.as_ref().map(RowKey::as_str)));
         } else {
             ordered.sort_by_key(|(rank, ..)| *rank);
         }
@@ -559,13 +572,13 @@ impl Formed {
         let filled = self.naming.map(|naming| (naming, NamedColumns::of(naming, self.registration.descriptor(), &keys, |key| self.registration.descriptor().column(key).is_some_and(|spec| !kept(self.decl, spec)))));
         let shared = lookup.as_ref().map(|lookup| lookup as &dyn Shared);
         let mut rows_out: Vec<(RowKey, Vec<Shown>)> = Vec::with_capacity(ordered.len());
-        for (_, key, mut held) in ordered {
+        for (_, key, mut held, name_key) in ordered {
             let key = key.ok_or_else(|| damaged(name, "a row with no key"))?;
             if let Some(lookup) = lookup.as_ref().filter(|_| named.iter().any(Option::is_some)) {
                 lookup.into_row(&key, &named, &mut held);
             }
             if let Some((naming, filled)) = &filled {
-                filled.fill(naming, key.as_str(), &mut held, self.hour, &facts.identities, shared);
+                filled.fill(naming, key.as_str(), name_key.as_ref(), &mut held, self.hour, facts, shared);
             }
             rows_out.push((key, held));
         }

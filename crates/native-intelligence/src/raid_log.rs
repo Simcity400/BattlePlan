@@ -1,16 +1,17 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use dataset::definitions::{Definitions, LEXICON, Lexicon, ProvinceNameQuery};
+use dataset::definitions::{Definitions, LEXICON, Lexicon, PlaceQuery};
 use dataset::fold::{self, Facts, HOLDER_TABLES, Holder, Holding, Hour, In, Input, Seed};
 use dataset::handover::{self, Kept, Scalars};
+use dataset::keyed::{Keyed, NameKey, Named, Spelled};
 use dataset::log::{Amendment, Birth, IndexAdd, LogOut};
 use dataset::rows::reason;
 use dataset::stream::{Dark, Kind, Stream, StreamDataset};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape};
 use game_model::raids::{OUTCOME_CRITICAL_SUCCESS, OUTCOME_SUCCESS, PHASE_ENDED, PHASE_IN_PROGRESS};
 use replay_data::rows::{RaidRow, RaidScope, TableId};
-use widget_core::model::{Cell, Codec, CodecError, Reader, Writer};
+use widget_core::model::{Cell, Codec, CodecError, Reader, RowKey, Writer};
 use widget_core::{Bound, Fixed, Text, TextValue, Value};
 
 pub static RAID_LOG: Descriptor = Descriptor {
@@ -159,6 +160,61 @@ struct RaidEpisode {
     status: Cell,
     indexed: Vec<u64>,
     last_cells: Vec<Cell>,
+    named: NameKey,
+}
+
+const NONE: u8 = 0;
+const PROVINCE_PLACE: u8 = 1;
+const STATE_PLACE: u8 = 2;
+
+fn raid_type_cell(names: &Names, key: &NameKey) -> Option<Cell> {
+    Some(match key {
+        NameKey::Code(NONE) => Cell::Text(TextValue::NotRecorded(reason(TYPE_NOT_RECORDED))),
+        spelled => match spelled.spelled()? {
+            Spelled::Spelling(spelling) => {
+                let key_name = format!("raid_type_{spelling}");
+                match names.text(&key_name) {
+                    TextValue::Known(t) => Cell::Text(TextValue::Known(t)),
+                    TextValue::Pending(why) => Cell::Text(TextValue::Pending(why)),
+                    TextValue::Partial { reason, .. } | TextValue::NotRecorded(reason) | TextValue::NotApplicable(reason) => match Text::new(spelling) {
+                        Ok(text) => Cell::Text(TextValue::Partial { text, reason, bound: Bound::Partial }),
+                        Err(_) => Cell::Text(TextValue::NotRecorded(reason)),
+                    },
+                }
+            }
+            Spelled::Unspelled(token) => Cell::Text(TextValue::NotRecorded(reason(&format!("Lexical tokens lack raid type token {token}")))),
+            Spelled::Unread(why) => Cell::Text(TextValue::NotRecorded(reason(why))),
+        },
+    })
+}
+
+fn optional_bytes(key: &NameKey) -> Option<Option<&[u8]>> {
+    match key {
+        NameKey::Code(NONE) => Some(None),
+        NameKey::Bytes(bytes) => Some(Some(bytes)),
+        _ => None,
+    }
+}
+
+fn state_place(names: &Names, definitions: &Definitions, state_id: u32, custom: Option<&[u8]>, owner: Option<&[u8]>) -> TextValue {
+    if custom.is_some_and(|b| !b.is_empty()) || owner.is_some_and(|b| !b.is_empty()) {
+        return dataset::definitions::state_name(state_id, custom, owner, names, definitions);
+    }
+    dataset::definitions::state_template_name(state_id, names, definitions)
+}
+
+fn raid_place_cell(names: &Names, definitions: &Definitions, key: &NameKey) -> Option<Cell> {
+    Some(match key.list() {
+        [NameKey::Code(NONE)] => Cell::Text(TextValue::NotRecorded(reason(PLACE_NOT_RECORDED))),
+        [NameKey::Code(PROVINCE_PLACE), query] => Cell::Text(PlaceQuery::of_key(query)?.name(names, definitions)),
+        [NameKey::Code(STATE_PLACE), NameKey::Id(state), custom, owner] => Cell::Text(state_place(names, definitions, u32::try_from(*state).ok()?, optional_bytes(custom)?, optional_bytes(owner)?)),
+        _ => return None,
+    })
+}
+
+pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
+    let [raid_type, place] = key?.list() else { return None };
+    Some(Named::Cells(vec![raid_type_cell(&facts.names, raid_type)?, raid_place_cell(&facts.names, &facts.definitions, place)?]))
 }
 
 impl RaidEpisode {
@@ -192,7 +248,7 @@ pub struct RaidLog {
     live_raids: BTreeMap<u128, RawRaid>,
     raids_complete: bool,
     open: Kept<u128, RaidEpisode>,
-    state_names: HashMap<u32, TextValue>,
+    keyed: Keyed,
     next_id: u64,
     told: Scalars,
 }
@@ -215,6 +271,7 @@ fn put_episode(ep: &RaidEpisode, w: &mut Writer) {
     ep.preparation.encode(w);
     ep.status.encode(w);
     w.list(&ep.indexed, |w, &slot| w.u64(slot));
+    ep.named.put(w);
 }
 
 fn small(r: &mut Reader<'_>) -> Result<i32, CodecError> {
@@ -236,7 +293,8 @@ fn episode_of(r: &mut Reader<'_>) -> Result<RaidEpisode, CodecError> {
     let preparation = Cell::decode(r)?;
     let status = Cell::decode(r)?;
     let indexed = r.list(Reader::u64)?;
-    let mut ep = RaidEpisode { born, log_id, raider, phase, ended, went_blind, date, raid_type, victim, place, place_known, preparation, status, indexed, last_cells: Vec::new() };
+    let named = NameKey::take(r)?;
+    let mut ep = RaidEpisode { born, log_id, raider, phase, ended, went_blind, date, raid_type, victim, place, place_known, preparation, status, indexed, last_cells: Vec::new(), named };
     ep.last_cells = ep.cells();
     Ok(ep)
 }
@@ -259,7 +317,7 @@ impl RaidLog {
             live_raids: BTreeMap::new(),
             raids_complete: false,
             open: Kept::new(),
-            state_names: HashMap::new(),
+            keyed: Keyed::default(),
             next_id: 0,
             told: Scalars::default(),
         }
@@ -347,22 +405,13 @@ impl RaidLog {
         }
     }
 
-    fn state_name(&mut self, state_id: u32, states: &In<'_>) -> TextValue {
-        if states.complete()
-            && let Some(slot) = states.find(u128::from(state_id))
-        {
-            let custom = states.text(self.state_cols[2], slot);
-            let owner = states.text(self.state_cols[3], slot);
-            if custom.is_some_and(|b| !b.is_empty()) || owner.is_some_and(|b| !b.is_empty()) {
-                return dataset::definitions::state_name(state_id, custom, owner, &self.names, &self.definitions);
-            }
-        }
-        if let Some(cached) = self.state_names.get(&state_id) {
-            return cached.clone();
-        }
-        let resolved = dataset::definitions::state_template_name(state_id, &self.names, &self.definitions);
-        self.state_names.insert(state_id, resolved.clone());
-        resolved
+    fn state_key(&self, state_id: u32, states: &In<'_>) -> NameKey {
+        let (custom, owner) = match states.complete().then(|| states.find(u128::from(state_id))).flatten() {
+            Some(slot) => (states.text(self.state_cols[2], slot), states.text(self.state_cols[3], slot)),
+            None => (None, None),
+        };
+        let bytes = |bytes: Option<&[u8]>| bytes.map_or(NameKey::Code(NONE), |bytes| NameKey::Bytes(bytes.into()));
+        NameKey::List(vec![NameKey::Code(STATE_PLACE), NameKey::Id(u64::from(state_id)), bytes(custom), bytes(owner)])
     }
 
     #[expect(clippy::too_many_arguments, reason = "raid target resolution reads distinct hourly input tables")]
@@ -376,9 +425,9 @@ impl RaidLog {
         provinces: &In<'_>,
         states: &In<'_>,
         province_names: &In<'_>,
-    ) -> (Cell, (Cell, Option<u64>), (Cell, bool)) {
-        let mut raid_type_cell = Cell::Text(TextValue::NotRecorded(reason(TYPE_NOT_RECORDED)));
-        let mut place_cell = Cell::Text(TextValue::NotRecorded(reason(PLACE_NOT_RECORDED)));
+    ) -> (Cell, (Cell, Option<u64>), (Cell, bool), [NameKey; 2]) {
+        let mut raid_type_key = NameKey::Code(NONE);
+        let mut place_key = NameKey::List(vec![NameKey::Code(NONE)]);
         let mut place_known = false;
         let mut victim_raw: Option<u32> = None;
 
@@ -391,21 +440,8 @@ impl RaidLog {
         {
             let [c_prov, c_state, c_lprov, c_btype, c_bloc, c_bflags, c_bcntry, c_lcntry, c_rtype] = self.target_cols;
             if let Some(token) = targets.number(c_rtype, slot).and_then(|v| u32::try_from(v).ok()).filter(|&t| t != 0) {
-                raid_type_cell = match self.lexicon.spelling(tokens, token) {
-                    Ok(Some(spelling)) => {
-                        let key_name = format!("raid_type_{spelling}");
-                        match self.names.text(&key_name) {
-                            TextValue::Known(t) => Cell::Text(TextValue::Known(t)),
-                            TextValue::Pending(why) => Cell::Text(TextValue::Pending(why)),
-                            TextValue::Partial { reason, .. } | TextValue::NotRecorded(reason) | TextValue::NotApplicable(reason) => match Text::new(spelling) {
-                                Ok(text) => Cell::Text(TextValue::Partial { text, reason, bound: Bound::Partial }),
-                                Err(_) => Cell::Text(TextValue::NotRecorded(reason)),
-                            },
-                        }
-                    }
-                    Ok(None) => Cell::Text(TextValue::NotRecorded(reason(&format!("Lexical tokens lack raid type token {token}")))),
-                    Err(why) => Cell::Text(TextValue::NotRecorded(reason(&why))),
-                };
+                let found = self.lexicon.spelling(tokens, token);
+                raid_type_key = Spelled::of(&found, token).key();
             }
 
             let scope = RaidScope {
@@ -478,22 +514,19 @@ impl RaidLog {
                     (None, None, None)
                 };
                 let provinces_refusal = (!provinces.complete()).then(|| provinces.refusal(TableId::Provinces));
-                place_cell = Cell::Text(dataset::definitions::province_name(
-                    ProvinceNameQuery {
-                        province: p,
-                        rename,
-                        vp_tag,
-                        state: resolved_state,
-                        state_custom,
-                        state_owner,
-                        provinces_refusal: provinces_refusal.as_deref(),
-                    },
-                    &self.names,
-                    &self.definitions,
-                ));
+                let query = PlaceQuery {
+                    province: p,
+                    rename: rename.map(<[u8]>::to_vec),
+                    vp_tag: vp_tag.map(str::to_owned),
+                    state: resolved_state,
+                    state_custom: state_custom.map(<[u8]>::to_vec),
+                    state_owner: state_owner.map(<[u8]>::to_vec),
+                    provinces_refusal,
+                };
+                place_key = NameKey::List(vec![NameKey::Code(PROVINCE_PLACE), query.key()]);
                 place_known = true;
             } else if let Some(st) = resolved_state {
-                place_cell = Cell::Text(self.state_name(st, states));
+                place_key = self.state_key(st, states);
                 place_known = true;
             }
 
@@ -506,7 +539,9 @@ impl RaidLog {
             Some(raw_id) => self.resolve_country(holding, raw_id),
             None => (Cell::Text(TextValue::NotRecorded(reason(TARGET_NOT_RECORDED))), None),
         };
-        (raid_type_cell, victim, (place_cell, place_known))
+        let raid_type_cell = raid_type_cell(&self.names, &raid_type_key).unwrap_or_else(|| Cell::Text(TextValue::NotRecorded(reason(TYPE_NOT_RECORDED))));
+        let place_cell = raid_place_cell(&self.names, &self.definitions, &place_key).unwrap_or_else(|| Cell::Text(TextValue::NotRecorded(reason(PLACE_NOT_RECORDED))));
+        (raid_type_cell, victim, (place_cell, place_known), [raid_type_key, place_key])
     }
 
     fn read_raid(&self, raids: &In<'_>, slot: u32) -> Option<RawRaid> {
@@ -556,17 +591,23 @@ impl RaidLog {
         }
     }
 
-    fn emit_if_changed(out: &mut LogOut, ep: &mut RaidEpisode, index: Vec<IndexAdd>) {
+    fn emit_if_changed(out: &mut LogOut, keyed: &mut Keyed, ep: &mut RaidEpisode, index: Vec<IndexAdd>) {
         let cells = ep.cells();
         if cells != ep.last_cells || !index.is_empty() {
             ep.last_cells.clone_from(&cells);
+            keyed.set(&RowKey::new(ep.log_id.to_string()), ep.named.clone());
             out.amend(Amendment { index, born: ep.born, id: ep.log_id, cells, children: Vec::new() });
         }
     }
 }
 
 impl Stream for RaidLog {
+    fn keys_mut(&mut self) -> Option<&mut Keyed> {
+        Some(&mut self.keyed)
+    }
+
     fn hour(&mut self, at: &Hour<'_>) {
+        self.keyed.clear();
         self.out.begin(at.hour);
         if at.fresh {
             self.reset();
@@ -596,7 +637,7 @@ impl Stream for RaidLog {
                     let mut ep = held.clone();
                     ep.went_blind = true;
                     ep.status = Cell::Text(TextValue::NotRecorded(reason(&why)));
-                    Self::emit_if_changed(&mut self.out, &mut ep, Vec::new());
+                    Self::emit_if_changed(&mut self.out, &mut self.keyed, &mut ep, Vec::new());
                     if self.open.get(&key) != Some(&ep) {
                         self.open.insert(key, ep);
                     }
@@ -616,7 +657,7 @@ impl Stream for RaidLog {
                     old.date = at.hour;
                     old.status = Cell::Text(TextValue::NotRecorded(reason(OUTCOME_NOT_RECORDED)));
                     old.preparation = Cell::Value(Value::NotApplicable(reason(NOT_PREPARING)));
-                    Self::emit_if_changed(&mut self.out, &mut old, Vec::new());
+                    Self::emit_if_changed(&mut self.out, &mut self.keyed, &mut old, Vec::new());
                 }
             }
 
@@ -630,7 +671,7 @@ impl Stream for RaidLog {
             } else {
                 Cell::Value(Value::NotApplicable(reason(NOT_PREPARING)))
             };
-            let (raid_type_cell, (victim_cell, victim_slot), (place_cell, place_known)) = self.resolve_target(key, &raw, holding, &tokens, &targets, &provinces, &states, &province_names);
+            let (raid_type_cell, (victim_cell, victim_slot), (place_cell, place_known), [raid_type_key, place_key]) = self.resolve_target(key, &raw, holding, &tokens, &targets, &provinces, &states, &province_names);
 
             if let Some(held) = self.open.get(&key) {
                 let mut ep = held.clone();
@@ -644,8 +685,15 @@ impl Stream for RaidLog {
                         at.hour
                     };
                 }
+                let [kept_type, kept_place] = match ep.named.list() {
+                    [kept_type, kept_place] => [kept_type.clone(), kept_place.clone()],
+                    _ => [NameKey::Code(NONE), NameKey::List(vec![NameKey::Code(NONE)])],
+                };
+                let mut named_type = kept_type;
+                let mut named_place = kept_place;
                 if !matches!(raid_type_cell, Cell::Text(TextValue::NotRecorded(_))) {
                     ep.raid_type = raid_type_cell;
+                    named_type = raid_type_key;
                 }
                 let mut added_index = Vec::new();
                 if victim_slot.is_some() || (ended && raw.completion_recorded & RaidRow::COMPLETION_COUNTRY_RECORDED != 0) {
@@ -662,10 +710,12 @@ impl Stream for RaidLog {
                 if place_known && !ep.place_known {
                     ep.place = place_cell;
                     ep.place_known = true;
+                    named_place = place_key;
                 }
+                ep.named = NameKey::List(vec![named_type, named_place]);
                 ep.preparation = prep_cell;
                 ep.status = status_cell;
-                Self::emit_if_changed(&mut self.out, &mut ep, added_index);
+                Self::emit_if_changed(&mut self.out, &mut self.keyed, &mut ep, added_index);
                 if self.open.get(&key) != Some(&ep) {
                     self.open.insert(key, ep);
                 }
@@ -700,9 +750,11 @@ impl Stream for RaidLog {
                     status: status_cell,
                     indexed,
                     last_cells: Vec::new(),
+                    named: NameKey::List(vec![raid_type_key, place_key]),
                 };
                 let cells = ep.cells();
                 ep.last_cells.clone_from(&cells);
+                self.keyed.set(&RowKey::new(log_id.to_string()), ep.named.clone());
                 self.out.born(Birth { id: log_id, index, cells, children: Vec::new() });
                 self.open.insert(key, ep);
             }
@@ -719,7 +771,7 @@ impl Stream for RaidLog {
             ep.date = at.hour;
             ep.preparation = Cell::Value(Value::NotApplicable(reason(NOT_PREPARING)));
             ep.status = Cell::Text(TextValue::NotRecorded(reason(if ep.went_blind { BLIND_ENDED } else { OUTCOME_NOT_RECORDED })));
-            Self::emit_if_changed(&mut self.out, &mut ep, Vec::new());
+            Self::emit_if_changed(&mut self.out, &mut self.keyed, &mut ep, Vec::new());
         }
     }
 

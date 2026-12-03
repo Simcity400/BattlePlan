@@ -607,7 +607,11 @@ impl Definitions {
     }
 
     pub fn faction_template(&self, template: &str, lexicon: &mut Lexicon, tokens: &In<'_>) -> Result<Option<String>, String> {
-        self.source()?.faction_template(template, &mut |name| lexicon.token_of(tokens, name))
+        self.faction_template_with(template, &mut |name| lexicon.token_of(tokens, name))
+    }
+
+    pub fn faction_template_with(&self, template: &str, token_of: &mut TokenOf<'_>) -> Result<Option<String>, String> {
+        self.source()?.faction_template(template, token_of)
     }
 
     pub fn faction_goal(&self, goal: &str, lexicon: &mut Lexicon, tokens: &In<'_>) -> Result<Option<Goal>, String> {
@@ -878,7 +882,7 @@ impl Lexicon {
         }
     }
 
-    fn token_of(&mut self, tokens: &In<'_>, name: &[u8]) -> Result<Option<u32>, String> {
+    pub fn token_of(&mut self, tokens: &In<'_>, name: &[u8]) -> Result<Option<u32>, String> {
         let spellings = self.spellings.get_or_insert_with(|| {
             if !tokens.complete() {
                 return Err(refusal(tokens));
@@ -990,6 +994,93 @@ pub struct ProvinceNameQuery<'a> {
     pub state_custom: Option<&'a [u8]>,
     pub state_owner: Option<&'a [u8]>,
     pub provinces_refusal: Option<&'a str>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlaceQuery {
+    pub province: u32,
+    pub rename: Option<Vec<u8>>,
+    pub vp_tag: Option<String>,
+    pub state: Option<u32>,
+    pub state_custom: Option<Vec<u8>>,
+    pub state_owner: Option<Vec<u8>>,
+    pub provinces_refusal: Option<String>,
+}
+
+const KEY_NONE: u8 = 0;
+
+fn bytes_key(bytes: Option<&[u8]>) -> crate::keyed::NameKey {
+    bytes.map_or(crate::keyed::NameKey::Code(KEY_NONE), |bytes| crate::keyed::NameKey::Bytes(bytes.into()))
+}
+
+fn text_key(text: Option<&str>) -> crate::keyed::NameKey {
+    text.map_or(crate::keyed::NameKey::Code(KEY_NONE), |text| crate::keyed::NameKey::Recorded(Arc::from(text)))
+}
+
+fn kept_bytes(key: &crate::keyed::NameKey) -> Option<Option<Vec<u8>>> {
+    match key {
+        crate::keyed::NameKey::Code(KEY_NONE) => Some(None),
+        crate::keyed::NameKey::Bytes(bytes) => Some(Some(bytes.to_vec())),
+        _ => None,
+    }
+}
+
+fn kept_text(key: &crate::keyed::NameKey) -> Option<Option<String>> {
+    match key {
+        crate::keyed::NameKey::Code(KEY_NONE) => Some(None),
+        crate::keyed::NameKey::Recorded(text) => Some(Some(text.to_string())),
+        _ => None,
+    }
+}
+
+impl PlaceQuery {
+    pub fn name(&self, names: &crate::Names, definitions: &Definitions) -> widget_core::TextValue {
+        province_name(
+            ProvinceNameQuery {
+                province: self.province,
+                rename: self.rename.as_deref(),
+                vp_tag: self.vp_tag.as_deref(),
+                state: self.state,
+                state_custom: self.state_custom.as_deref(),
+                state_owner: self.state_owner.as_deref(),
+                provinces_refusal: self.provinces_refusal.as_deref(),
+            },
+            names,
+            definitions,
+        )
+    }
+
+    pub fn key(&self) -> crate::keyed::NameKey {
+        use crate::keyed::NameKey;
+        NameKey::List(vec![
+            NameKey::Id(u64::from(self.province)),
+            bytes_key(self.rename.as_deref()),
+            text_key(self.vp_tag.as_deref()),
+            self.state.map_or(NameKey::Code(KEY_NONE), |state| NameKey::Id(u64::from(state))),
+            bytes_key(self.state_custom.as_deref()),
+            bytes_key(self.state_owner.as_deref()),
+            text_key(self.provinces_refusal.as_deref()),
+        ])
+    }
+
+    pub fn of_key(key: &crate::keyed::NameKey) -> Option<PlaceQuery> {
+        use crate::keyed::NameKey;
+        let [NameKey::Id(province), rename, vp_tag, state, custom, owner, refusal] = key.list() else { return None };
+        let state = match state {
+            NameKey::Code(KEY_NONE) => None,
+            NameKey::Id(state) => Some(u32::try_from(*state).ok()?),
+            _ => return None,
+        };
+        Some(PlaceQuery {
+            province: u32::try_from(*province).ok()?,
+            rename: kept_bytes(rename)?,
+            vp_tag: kept_text(vp_tag)?,
+            state,
+            state_custom: kept_bytes(custom)?,
+            state_owner: kept_bytes(owner)?,
+            provinces_refusal: kept_text(refusal)?,
+        })
+    }
 }
 
 pub fn province_name(query: ProvinceNameQuery<'_>, names: &crate::Names, definitions: &Definitions) -> widget_core::TextValue {

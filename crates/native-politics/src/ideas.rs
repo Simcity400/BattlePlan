@@ -4,6 +4,7 @@ use std::sync::Arc;
 use dataset::definitions::{Definitions, IdeaName, IdeaNameQuery, NOT_OPENED};
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holding, Hour, In, Input, Seed, Stored};
 use dataset::handover;
+use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::rows::{Population, reason};
 use dataset::stream::Dark;
 use dataset::stream_out::HistoryOut;
@@ -314,46 +315,55 @@ fn character_name_from_info(names: &Names, definitions: &Definitions, script_tok
     }
 }
 
-fn look_with(
-    names: &Names,
-    definitions: &Definitions,
-    token: &str,
-    seat: Option<Seat<'_>>,
-    country: Option<&CountryCtx>,
-    aux: Option<&Aux<'_>>,
-) -> Look {
-    let tag = country.map(|c| c.tag.as_str());
-    let description = description_of(names, definitions, token);
-    if let Some(seat) = seat {
-        let (_, category, category_key, _) = resolve_category(names, definitions, seat.slot);
-        let mut resolved_name: Option<TextValue> = None;
-        let mut script_token: Option<String> = None;
-        let mut chars_refusal: Option<String> = None;
-        let mut tokens_refusal: Option<String> = None;
-        if let (Some(cid), Some(aux)) = (seat.character, aux) {
-            let (chars, cfields) = aux.characters;
-            if !chars.complete() {
-                chars_refusal = Some(format!("Advisor name needs Characters ({})", chars.refusal(TableId::Characters)));
-            } else if let Some(row) = chars.find(u128::from(cid)) {
-                if let Ok(Some(saved)) = utf8_nonempty(chars.text(cfields[0], row)) {
-                    resolved_name = Some(match names.get(saved) {
-                        Ok(Some(localised)) => known(&localised),
-                        Ok(None) => known(saved),
-                        Err(why) => partial(saved, &why),
-                    });
-                }
-                if let Some(tid) = chars.number(cfields[1], row).and_then(|v| u32::try_from(v).ok()).filter(|&v| v != 0) {
-                    let (lex, lfield) = aux.tokens;
-                    if !lex.complete() {
-                        tokens_refusal = Some(format!("Advisor name needs LexicalTokens ({})", lex.refusal(TableId::LexicalTokens)));
-                    } else if let Some(lrow) = lex.find(u128::from(tid))
-                        && let Ok(Some(literal)) = utf8_nonempty(lex.text(lfield, lrow))
-                    {
-                        script_token = Some(literal.to_owned());
-                    }
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct AuxRead {
+    saved: Option<String>,
+    literal: Option<String>,
+    chars_refusal: Option<String>,
+    tokens_refusal: Option<String>,
+}
+
+fn aux_read(seat: Option<Seat<'_>>, aux: Option<&Aux<'_>>) -> AuxRead {
+    let mut read = AuxRead::default();
+    if let (Some(cid), Some(aux)) = (seat.and_then(|seat| seat.character), aux) {
+        let (chars, cfields) = aux.characters;
+        if !chars.complete() {
+            read.chars_refusal = Some(format!("Advisor name needs Characters ({})", chars.refusal(TableId::Characters)));
+        } else if let Some(row) = chars.find(u128::from(cid)) {
+            if let Ok(Some(saved)) = utf8_nonempty(chars.text(cfields[0], row)) {
+                read.saved = Some(saved.to_owned());
+            }
+            if let Some(tid) = chars.number(cfields[1], row).and_then(|v| u32::try_from(v).ok()).filter(|&v| v != 0) {
+                let (lex, lfield) = aux.tokens;
+                if !lex.complete() {
+                    read.tokens_refusal = Some(format!("Advisor name needs LexicalTokens ({})", lex.refusal(TableId::LexicalTokens)));
+                } else if let Some(lrow) = lex.find(u128::from(tid))
+                    && let Ok(Some(literal)) = utf8_nonempty(lex.text(lfield, lrow))
+                {
+                    read.literal = Some(literal.to_owned());
                 }
             }
         }
+    }
+    read
+}
+
+fn look_with(names: &Names, definitions: &Definitions, token: &str, seat: Option<Seat<'_>>, country: Option<&CountryCtx>, aux: Option<&Aux<'_>>) -> Look {
+    look_of(names, definitions, token, seat.map(|seat| seat.slot), &aux_read(seat, aux), country)
+}
+
+fn look_of(names: &Names, definitions: &Definitions, token: &str, seat: Option<&str>, read: &AuxRead, country: Option<&CountryCtx>) -> Look {
+    let tag = country.map(|c| c.tag.as_str());
+    let description = description_of(names, definitions, token);
+    if let Some(seat_slot) = seat {
+        let (_, category, category_key, _) = resolve_category(names, definitions, seat_slot);
+        let resolved_name: Option<TextValue> = read.saved.as_deref().map(|saved| match names.get(saved) {
+            Ok(Some(localised)) => known(&localised),
+            Ok(None) => known(saved),
+            Err(why) => partial(saved, &why),
+        });
+        let mut script_token: Option<String> = read.literal.clone();
+        let (chars_refusal, tokens_refusal) = (read.chars_refusal.clone(), read.tokens_refusal.clone());
         if script_token.is_none()
             && let Ok(Some(role)) = definitions.advisor_character(token)
         {
@@ -374,7 +384,7 @@ fn look_with(
         };
         let short = name.text().map(|t| t.as_str()).unwrap_or(token);
         let art = definitions.idea_icon(token, script_token.as_deref(), tag).ok().flatten().map(|asset| asset.art(short));
-        return Look { name, kind: known(ADVISOR), category, slot: names.text(seat.slot), art, category_key, slot_key: known(seat.slot), description };
+        return Look { name, kind: known(ADVISOR), category, slot: names.text(seat_slot), art, category_key, slot_key: known(seat_slot), description };
     }
     match definitions.idea(token) {
         Ok(Some(idea)) => {
@@ -941,6 +951,7 @@ pub struct IdeaTable {
     members: HashMap<u32, Vec<u32>>,
     unplaced: BTreeSet<u32>,
     records: Records,
+    keyed: Keyed,
 }
 
 fn columns(descriptor: &Descriptor) -> Vec<Column> {
@@ -984,6 +995,105 @@ fn held_tag(holders: &fold::Holders, id: u32) -> Option<(u32, String)> {
 fn shared_look() -> Look {
     let why = || TextValue::NotRecorded(reason(SHARED_KEY));
     Look { name: why(), kind: why(), category: why(), slot: why(), art: None, category_key: why(), slot_key: why(), description: None }
+}
+
+const SHARED_ROW: u8 = 0;
+const LOOK_ROW: u8 = 1;
+const NONE: u8 = 0;
+const APPEARANCE_READ: u8 = 0;
+const APPEARANCE_UNREAD: u8 = 1;
+
+fn text_key(text: Option<&str>) -> NameKey {
+    text.map_or(NameKey::Code(NONE), |text| NameKey::Recorded(Arc::from(text)))
+}
+
+fn look_key(token: &str, seat: Option<&str>, read: &AuxRead, country: Option<&CountryCtx>, shared: bool) -> NameKey {
+    let seat = seat.map_or(NameKey::Code(NONE), |slot| {
+        NameKey::List(vec![
+            NameKey::Spelling(Arc::from(slot)),
+            text_key(read.saved.as_deref()),
+            text_key(read.literal.as_deref()),
+            text_key(read.chars_refusal.as_deref()),
+            text_key(read.tokens_refusal.as_deref()),
+        ])
+    });
+    let country = country.map_or(NameKey::Code(NONE), |ctx| {
+        let appearance = match &ctx.appearance {
+            Ok((cosmetic, name_tag, original)) => NameKey::List(vec![
+                NameKey::Code(APPEARANCE_READ),
+                NameKey::Recorded(Arc::from(cosmetic.as_str())),
+                NameKey::Recorded(Arc::from(name_tag.as_str())),
+                NameKey::Recorded(Arc::from(original.as_str())),
+            ]),
+            Err(why) => NameKey::List(vec![NameKey::Code(APPEARANCE_UNREAD), NameKey::Recorded(Arc::from(why.as_str()))]),
+        };
+        NameKey::List(vec![NameKey::Id(u64::from(ctx.slot)), NameKey::Recorded(Arc::from(ctx.tag.as_str())), appearance])
+    });
+    NameKey::List(vec![NameKey::Code(LOOK_ROW), NameKey::Spelling(Arc::from(token)), seat, country, NameKey::Code(u8::from(shared))])
+}
+
+fn kept_text(key: &NameKey) -> Option<Option<String>> {
+    match key {
+        NameKey::Code(NONE) => Some(None),
+        NameKey::Recorded(text) => Some(Some(text.to_string())),
+        _ => None,
+    }
+}
+
+fn keyed_look(names: &Names, definitions: &Definitions, key: &NameKey) -> Option<(TextValue, Look)> {
+    match key.list() {
+        [NameKey::Code(SHARED_ROW)] => Some((TextValue::NotRecorded(reason(SHARED_KEY)), shared_look())),
+        [NameKey::Code(LOOK_ROW), NameKey::Spelling(token), seat, country, NameKey::Code(shared)] => {
+            let (seat, read) = match seat {
+                NameKey::Code(NONE) => (None, AuxRead::default()),
+                NameKey::List(parts) => match parts.as_slice() {
+                    [NameKey::Spelling(slot), saved, literal, chars, tokens] => (
+                        Some(slot.as_ref()),
+                        AuxRead { saved: kept_text(saved)?, literal: kept_text(literal)?, chars_refusal: kept_text(chars)?, tokens_refusal: kept_text(tokens)? },
+                    ),
+                    _ => return None,
+                },
+                _ => return None,
+            };
+            let country = match country {
+                NameKey::Code(NONE) => None,
+                NameKey::List(parts) => match parts.as_slice() {
+                    [NameKey::Id(slot), NameKey::Recorded(tag), appearance] => {
+                        let appearance = match appearance.list() {
+                            [NameKey::Code(APPEARANCE_READ), NameKey::Recorded(cosmetic), NameKey::Recorded(name_tag), NameKey::Recorded(original)] => {
+                                Ok((cosmetic.to_string(), name_tag.to_string(), original.to_string()))
+                            }
+                            [NameKey::Code(APPEARANCE_UNREAD), NameKey::Recorded(why)] => Err(why.to_string()),
+                            _ => return None,
+                        };
+                        Some(CountryCtx { slot: u32::try_from(*slot).ok()?, tag: tag.to_string(), appearance })
+                    }
+                    _ => return None,
+                },
+                _ => return None,
+            };
+            let look = look_of(names, definitions, token, seat, &read, country.as_ref());
+            let name = if *shared != 0 { TextValue::NotRecorded(reason(SHARED_KEY)) } else { look.name.clone() };
+            Some((name, look))
+        }
+        _ => None,
+    }
+}
+
+pub fn names_named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
+    let (name, look) = keyed_look(&facts.names, &facts.definitions, key?)?;
+    Some(Named::Cells(vec![Cell::Text(name), look.art.map_or(Cell::Empty, Cell::Art)]))
+}
+
+pub fn held_named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
+    let (name, look) = keyed_look(&facts.names, &facts.definitions, key?)?;
+    Some(Named::Cells(vec![
+        Cell::Text(name),
+        look.art.map_or(Cell::Empty, Cell::Art),
+        Cell::Text(look.category),
+        Cell::Text(look.slot),
+        look.description.map_or(Cell::Empty, Cell::Text),
+    ]))
 }
 
 fn name_cells(name: TextValue, look: &Look) -> Vec<Cell> {
@@ -1031,6 +1141,7 @@ impl IdeaTable {
             members: HashMap::new(),
             unplaced: BTreeSet::new(),
             records: Records { reset: true, dirty: BTreeSet::new() },
+            keyed: Keyed::default(),
         }
     }
 
@@ -1059,6 +1170,7 @@ impl IdeaTable {
         self.members.clear();
         self.unplaced.clear();
         self.records = Records { reset: true, dirty: BTreeSet::new() };
+        self.keyed.retain(|_| false);
         self.mode = mode;
     }
 
@@ -1102,10 +1214,14 @@ impl IdeaTable {
         let canonical = self.canonical_look(token, first_seat.as_deref());
         if self.shared.contains(&idea) {
             let cells = name_cells(TextValue::NotRecorded(reason(SHARED_KEY)), &shared_look());
-            self.shown_names.set(NameRowKey::Canonical(idea), RowKey::new(format!("#{idea}")), cells);
+            let row = RowKey::new(format!("#{idea}"));
+            self.keyed.set(&row, NameKey::List(vec![NameKey::Code(SHARED_ROW)]));
+            self.shown_names.set(NameRowKey::Canonical(idea), row, cells);
         } else if first || seat.is_some() {
             let cells = name_cells(canonical.name.clone(), &canonical);
-            self.shown_names.set(NameRowKey::Canonical(idea), RowKey::new(format!("#{idea}")), cells);
+            let row = RowKey::new(format!("#{idea}"));
+            self.keyed.set(&row, look_key(token, first_seat.as_deref(), &AuxRead::default(), None, false));
+            self.shown_names.set(NameRowKey::Canonical(idea), row, cells);
         }
         if let Some(ctx) = ctx {
             let char_id = seat.and_then(|s| s.character);
@@ -1114,13 +1230,15 @@ impl IdeaTable {
             if !self.written.insert(key) {
                 return;
             }
-            let specific = look_with(&self.names, &self.definitions, token, seat, Some(ctx), Some(aux));
+            let read = aux_read(seat, Some(aux));
+            let specific = look_of(&self.names, &self.definitions, token, seat.map(|seat| seat.slot), &read, Some(ctx));
             if specific != canonical || self.overrides.contains(&key) {
                 let row_key = match char_id {
                     None => RowKey::new(format!("{}/{idea}", ctx.tag)),
                     Some(cid) => RowKey::new(format!("{}/{idea}@{cid}", ctx.tag)),
                 };
                 let cells = name_cells(self.name_of(idea, &specific), &specific);
+                self.keyed.set(&row_key, look_key(token, seat.map(|seat| seat.slot), &read, Some(ctx), self.shared.contains(&idea)));
                 self.shown_names.set(key, row_key, cells);
                 self.overrides.insert(key);
             }
@@ -1227,7 +1345,9 @@ impl IdeaTable {
                         }
                         let idea = idea_of(&token);
                         let seat_ref = seat.as_ref().map(|(character, slot)| Seat { character: *character, slot: slot.as_str() });
-                        let look = look_with(&self.names, &self.definitions, &token, seat_ref, Some(&ctx), Some(aux));
+                        let read = aux_read(seat_ref, Some(aux));
+                        let look = look_of(&self.names, &self.definitions, &token, seat_ref.map(|seat| seat.slot), &read, Some(&ctx));
+                        let name_key = look_key(&token, seat_ref.map(|seat| seat.slot), &read, Some(&ctx), self.shared.contains(&idea));
                         let opening = self.opening;
                         let records = &mut self.records;
                         let held_since = *self.since.entry(id).or_default().entry(token).or_insert_with(|| {
@@ -1247,7 +1367,9 @@ impl IdeaTable {
                             look.description.map_or(Cell::Empty, Cell::Text),
                         ];
                         next.insert(idea);
-                        self.shown_held.set((slot, idea), RowKey::new(format!("{}/{idea}", country.key.as_str())), cells);
+                        let row = RowKey::new(format!("{}/{idea}", country.key.as_str()));
+                        self.keyed.set(&row, name_key);
+                        self.shown_held.set((slot, idea), row, cells);
                     }
                 }
             }
@@ -1504,6 +1626,7 @@ impl Fold for IdeaTable {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.keyed.settle();
         match self.mode {
             Mode::Names => self.shown_names.take(out),
             Mode::Held => self.shown_held.take(out),
@@ -1554,11 +1677,11 @@ impl Fold for IdeaTable {
                 }
             }
         }
-        true
+        self.keyed.export(out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[handover::SHOWN, handover::OWN, handover::OWN + 1, handover::OWN + 2])?;
+        handover::claimed(records, &[handover::SHOWN, handover::OWN, handover::OWN + 1, handover::OWN + 2, handover::KEYS])?;
         match self.mode {
             Mode::Names => {
                 self.shown_names.import(handover::SHOWN, records)?;
@@ -1573,9 +1696,10 @@ impl Fold for IdeaTable {
                 }
             }
         }
-        for (key, bytes) in records.iter().filter(|(key, _)| handover::part(*key) != handover::SHOWN) {
+        for (key, bytes) in records.iter().filter(|(key, _)| ![handover::SHOWN, handover::KEYS].contains(&handover::part(*key))) {
             self.load(*key, bytes).map_err(unreadable)?;
         }
+        self.keyed.import(records)?;
         self.records = Records::default();
         Ok(())
     }
@@ -1585,6 +1709,7 @@ impl Fold for IdeaTable {
             Mode::Names => self.shown_names.changed(handover::SHOWN, out),
             Mode::Held => self.shown_held.changed(handover::SHOWN, out),
         };
+        let keyed = self.keyed.changed(out);
         if std::mem::take(&mut self.records.reset) {
             self.records.dirty.clear();
             return false;
@@ -1592,7 +1717,15 @@ impl Fold for IdeaTable {
         for key in std::mem::take(&mut self.records.dirty) {
             out(key, self.record(key).as_deref());
         }
-        shown
+        shown && keyed
+    }
+
+    fn keys(&self) -> Option<&Keyed> {
+        Some(&self.keyed)
+    }
+
+    fn keys_mut(&mut self) -> Option<&mut Keyed> {
+        Some(&mut self.keyed)
     }
 }
 

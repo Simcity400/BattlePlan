@@ -4,6 +4,7 @@ use std::sync::Arc;
 use dataset::definitions::{Definitions, LEXICON, Lexicon};
 use dataset::fold::{self, Hour, In, Input, Seed};
 use dataset::handover::{self, Kept};
+use dataset::keyed::{Keyed, NameKey, Named, Spelled};
 use dataset::log::{Birth, LogOut, Occurrence};
 use dataset::rows::reason;
 use dataset::stream::Dark;
@@ -136,6 +137,121 @@ fn partial_text(text: &str, why: &str) -> TextValue {
     }
 }
 
+const NONE: u8 = 0;
+
+fn class_of(names: &Names, definitions: &Definitions, key: &NameKey) -> Option<(TextValue, Cell)> {
+    let [NameKey::Id(token), NameKey::Bytes(recorded_bytes), spelled] = key.list() else { return None };
+    let token = u32::try_from(*token).ok()?;
+    let recorded = clean_text(recorded_bytes);
+    if token == 0 {
+        let label = match recorded {
+            Some(text) => partial_text(&text, SUB_UNIT_FALLBACK),
+            None => TextValue::NotRecorded(reason(CLASS_MISSING)),
+        };
+        return Some((label, Cell::Empty));
+    }
+    Some(match spelled.spelled()? {
+        Spelled::Spelling(spelling) if !spelling.is_empty() => {
+            let art = {
+                let sprite = format!("GFX_unit_{spelling}_icon_medium");
+                match definitions.sprite(&sprite) {
+                    Ok(Some(_)) => Cell::Art(dataset::art::sprite(&sprite, spelling)),
+                    _ => Cell::Empty,
+                }
+            };
+            let label = match names.get(spelling) {
+                Ok(Some(localised)) => known_text(&localised, CLASS_MISSING),
+                Ok(None) => match recorded {
+                    Some(text) => partial_text(&text, SUB_UNIT_FALLBACK),
+                    None => TextValue::NotRecorded(reason("This recording holds no localised name for this ship class.")),
+                },
+                Err(why) => match recorded {
+                    Some(text) => partial_text(&text, &why),
+                    None => TextValue::NotRecorded(reason(&why)),
+                },
+            };
+            (label, art)
+        }
+        Spelled::Spelling(_) | Spelled::Unspelled(_) => {
+            let why = format!("Ship class token {token} is absent from LexicalTokens");
+            let label = match recorded {
+                Some(text) => partial_text(&text, &why),
+                None => TextValue::NotRecorded(reason(&why)),
+            };
+            (label, Cell::Empty)
+        }
+        Spelled::Unread(why) => {
+            let label = match recorded {
+                Some(text) => partial_text(&text, why),
+                None => TextValue::NotRecorded(reason(why)),
+            };
+            (label, Cell::Empty)
+        }
+    })
+}
+
+fn cause_of(names: &Names, definitions: &Definitions, key: &NameKey) -> Option<TextValue> {
+    let [NameKey::Bytes(attribution), NameKey::Code(cause_record), killer, NameKey::Code(damage)] = key.list() else { return None };
+    let attr_text = stored_text(attribution, names);
+    if *cause_record != 0 {
+        return Some(match attr_text {
+            Some(text) => known_text(&text, CAUSE_MISSING),
+            None => TextValue::NotRecorded(reason(CAUSE_MISSING)),
+        });
+    }
+    let killer_class = match killer {
+        NameKey::Code(NONE) => None,
+        class => class_of(names, definitions, class)?.0.text().map(|t| t.as_str().to_owned()),
+    };
+    if *damage != 0 {
+        let text = match (attr_text, killer_class) {
+            (Some(carrier), Some(class)) => format!("Aircraft from {carrier} ({class})"),
+            (Some(carrier), None) => format!("Aircraft from {carrier}"),
+            (None, _) => "Air attack".to_owned(),
+        };
+        return Some(known_text(&text, CAUSE_MISSING));
+    }
+    Some(match attr_text {
+        Some(ship) => {
+            let text = match killer_class {
+                Some(class) => format!("Sunk by {ship} ({class})"),
+                None => format!("Sunk by {ship}"),
+            };
+            known_text(&text, CAUSE_MISSING)
+        }
+        None => TextValue::NotRecorded(reason(CAUSE_MISSING)),
+    })
+}
+
+fn sea_zone_of(names: &Names, definitions: &Definitions, key: &NameKey) -> Option<TextValue> {
+    Some(match key {
+        NameKey::Code(NONE) => TextValue::NotRecorded(reason(SEA_ZONE_MISSING)),
+        NameKey::Id(province) => dataset::definitions::sea_zone_name(u32::try_from(*province).ok()?, names, definitions),
+        _ => return None,
+    })
+}
+
+fn ship_of(names: &Names, key: &NameKey) -> Option<TextValue> {
+    let NameKey::Bytes(ship) = key else { return None };
+    Some(match stored_text(ship, names) {
+        Some(name) => known_text(&name, SHIP_NAME_MISSING),
+        None => TextValue::NotRecorded(reason(SHIP_NAME_MISSING)),
+    })
+}
+
+pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
+    let (names, definitions) = (&*facts.names, &*facts.definitions);
+    let [ship, class, sea, cause] = key?.list() else { return None };
+    let (class, art) = class_of(names, definitions, class)?;
+    Some(Named::Cells(vec![
+        Cell::Text(ship_of(names, ship)?),
+        Cell::Text(class),
+        art,
+        Cell::Text(sea_zone_of(names, definitions, sea)?),
+        Cell::Text(cause_of(names, definitions, cause)?),
+    ]))
+}
+
 struct SinkingsFold {
     out: LogOut,
     names: Arc<Names>,
@@ -147,6 +263,7 @@ struct SinkingsFold {
     col_link_slot: usize,
     lit: bool,
     told: handover::Scalars,
+    keyed: Keyed,
 }
 
 const SCALARS: u8 = handover::OWN;
@@ -176,6 +293,7 @@ impl SinkingsFold {
             col_link_slot: fold::column(TableId::CountryLinks, "canonical_slot"),
             lit: false,
             told: handover::Scalars::default(),
+            keyed: Keyed::default(),
         }
     }
 
@@ -209,109 +327,49 @@ impl SinkingsFold {
         }
     }
 
-    fn resolve_class(&self, tokens: &In<'_>, token: u32, recorded_bytes: &[u8]) -> (TextValue, Cell) {
-        let recorded = clean_text(recorded_bytes);
-        if token == 0 {
-            let label = match recorded {
-                Some(text) => partial_text(&text, SUB_UNIT_FALLBACK),
-                None => TextValue::NotRecorded(reason(CLASS_MISSING)),
-            };
-            return (label, Cell::Empty);
-        }
-        match self.lexicon.spelling(tokens, token) {
-            Ok(Some(spelling)) if !spelling.is_empty() => {
-                let art = {
-                    let sprite = format!("GFX_unit_{spelling}_icon_medium");
-                    match self.definitions.sprite(&sprite) {
-                        Ok(Some(_)) => Cell::Art(dataset::art::sprite(&sprite, spelling)),
-                        _ => Cell::Empty,
-                    }
-                };
-                let label = match self.names.get(spelling) {
-                    Ok(Some(localised)) => known_text(&localised, CLASS_MISSING),
-                    Ok(None) => match recorded {
-                        Some(text) => partial_text(&text, SUB_UNIT_FALLBACK),
-                        None => TextValue::NotRecorded(reason("This recording holds no localised name for this ship class.")),
-                    },
-                    Err(why) => match recorded {
-                        Some(text) => partial_text(&text, &why),
-                        None => TextValue::NotRecorded(reason(&why)),
-                    },
-                };
-                (label, art)
-            }
-            Ok(_) => {
-                let why = format!("Ship class token {token} is absent from LexicalTokens");
-                let label = match recorded {
-                    Some(text) => partial_text(&text, &why),
-                    None => TextValue::NotRecorded(reason(&why)),
-                };
-                (label, Cell::Empty)
-            }
-            Err(why) => {
-                let label = match recorded {
-                    Some(text) => partial_text(&text, &why),
-                    None => TextValue::NotRecorded(reason(&why)),
-                };
-                (label, Cell::Empty)
-            }
-        }
+    fn class_key(&self, tokens: &In<'_>, token: u32, recorded_bytes: &[u8]) -> NameKey {
+        let spelled = if token == 0 {
+            NameKey::Code(NONE)
+        } else {
+            let found = self.lexicon.spelling(tokens, token);
+            Spelled::of(&found, token).key()
+        };
+        NameKey::List(vec![NameKey::Id(u64::from(token)), NameKey::Bytes(recorded_bytes.into()), spelled])
     }
 
-    fn resolve_cause(&self, tokens: &In<'_>, entry: &SunkShipEntry) -> TextValue {
-        let attr_text = stored_text(&entry.attribution_name, &self.names);
-        if entry.cause_record != 0 {
-            return match attr_text {
-                Some(text) => known_text(&text, CAUSE_MISSING),
-                None => TextValue::NotRecorded(reason(CAUSE_MISSING)),
-            };
-        }
-        let killer_class = if entry.attribution_class_present != 0 {
-            let (class_val, _) = self.resolve_class(tokens, entry.attribution_class_token, &entry.attribution_class_name);
-            class_val.text().map(|t| t.as_str().to_owned())
+    fn cause_key(&self, tokens: &In<'_>, entry: &SunkShipEntry) -> NameKey {
+        let killer = if entry.cause_record == 0 && entry.attribution_class_present != 0 {
+            self.class_key(tokens, entry.attribution_class_token, &entry.attribution_class_name)
         } else {
-            None
+            NameKey::Code(NONE)
         };
-        if entry.damage_source_reference != 0 {
-            let text = match (attr_text, killer_class) {
-                (Some(carrier), Some(class)) => format!("Aircraft from {carrier} ({class})"),
-                (Some(carrier), None) => format!("Aircraft from {carrier}"),
-                (None, _) => "Air attack".to_owned(),
-            };
-            return known_text(&text, CAUSE_MISSING);
-        }
-        match attr_text {
-            Some(ship) => {
-                let text = match killer_class {
-                    Some(class) => format!("Sunk by {ship} ({class})"),
-                    None => format!("Sunk by {ship}"),
-                };
-                known_text(&text, CAUSE_MISSING)
-            }
-            None => TextValue::NotRecorded(reason(CAUSE_MISSING)),
-        }
+        NameKey::List(vec![
+            NameKey::Bytes(entry.attribution_name.as_slice().into()),
+            NameKey::Code(u8::from(entry.cause_record != 0)),
+            killer,
+            NameKey::Code(u8::from(entry.damage_source_reference != 0)),
+        ])
     }
 
     fn build_birth(&mut self, links: &In<'_>, tokens: &In<'_>, entry: &SunkShipEntry) -> Birth {
         let id = self.next_id;
         self.next_id += 1;
-        let ship = match stored_text(&entry.ship_name, &self.names) {
-            Some(name) => known_text(&name, SHIP_NAME_MISSING),
-            None => TextValue::NotRecorded(reason(SHIP_NAME_MISSING)),
-        };
-        let (class_text, art) = self.resolve_class(tokens, entry.class_token, &entry.class_name);
+        let (names, definitions) = (Arc::clone(&self.names), Arc::clone(&self.definitions));
+        let ship_key = NameKey::Bytes(entry.ship_name.as_slice().into());
+        let class_key = self.class_key(tokens, entry.class_token, &entry.class_name);
+        let sea_key = if entry.province_present != 0 { NameKey::Id(u64::from(entry.province)) } else { NameKey::Code(NONE) };
+        let cause_key = self.cause_key(tokens, entry);
+        let ship = ship_of(&names, &ship_key).unwrap_or_else(|| TextValue::NotRecorded(reason(SHIP_NAME_MISSING)));
+        let (class_text, art) = class_of(&names, &definitions, &class_key).unwrap_or_else(|| (TextValue::NotRecorded(reason(CLASS_MISSING)), Cell::Empty));
         let (victim_cell, victim_slot) = self.resolve_country(links, entry.victim_country, VICTIM_MISSING);
         let (attacker_cell, attacker_slot) = if entry.attacker_country == 0 && entry.cause_record != 0 {
             (Cell::Empty, None)
         } else {
             self.resolve_country(links, entry.attacker_country, ATTACKER_MISSING)
         };
-        let sea_zone = if entry.province_present != 0 {
-            dataset::definitions::sea_zone_name(entry.province, &self.names, &self.definitions)
-        } else {
-            TextValue::NotRecorded(reason(SEA_ZONE_MISSING))
-        };
-        let cause = self.resolve_cause(tokens, entry);
+        let sea_zone = sea_zone_of(&names, &definitions, &sea_key).unwrap_or_else(|| TextValue::NotRecorded(reason(SEA_ZONE_MISSING)));
+        let cause = cause_of(&names, &definitions, &cause_key).unwrap_or_else(|| TextValue::NotRecorded(reason(CAUSE_MISSING)));
+        self.keyed.set(&RowKey::new(id.to_string()), NameKey::List(vec![ship_key, class_key, sea_key, cause_key]));
 
         let mut indexed_slots = BTreeSet::new();
         if let Some(s) = victim_slot {
@@ -345,7 +403,12 @@ impl SinkingsFold {
 }
 
 impl Stream for SinkingsFold {
+    fn keys_mut(&mut self) -> Option<&mut Keyed> {
+        Some(&mut self.keyed)
+    }
+
     fn hour(&mut self, at: &Hour<'_>) {
+        self.keyed.clear();
         self.out.begin(at.hour);
         if at.fresh {
             self.reset();

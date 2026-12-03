@@ -284,7 +284,7 @@ fn named_cell(cell: &Cell) -> bool {
     }
 }
 
-fn named_differs(registration: Registration, old: &State, new: &State) -> Option<String> {
+fn named_differs(registration: Registration, old: &State, new: &State, resolved: &mut usize) -> Option<String> {
     let Route::Form(decl) = back::route(registration) else { return Some("not a form".to_owned()) };
     let naming = recorder_forms::named::naming_of(registration.name())?;
     if (old.table.columns(), &old.missing, &old.population) != (new.table.columns(), &new.missing, &new.population) {
@@ -298,11 +298,14 @@ fn named_differs(registration: Registration, old: &State, new: &State) -> Option
         if old_row.key != new_row.key {
             return Some(format!("row {} today, {} through the reader", old_row.key.as_str(), new_row.key.as_str()));
         }
-        let row_refused = naming.country.is_some_and(|country| matches!((country.row)(new_row.key.as_str()), recorder_forms::named::Row::Refused));
+        let row = naming.country.map(|country| (country.row)(new_row.key.as_str()));
+        let row_refused = matches!(row, Some(recorder_forms::named::Row::Refused));
+        let row_resolved = matches!(row, Some(recorder_forms::named::Row::Resolved));
         for ((column, was), now) in old.table.columns().iter().zip(&old_row.cells).zip(&new_row.cells) {
             let named = refused.iter().any(|key| *key == &*column.key) || (row_refused && naming.country_cell(&column.key));
             let missing_today = naming.country_cell(&column.key) && matches!(was, Cell::Text(TextValue::NotRecorded(_)));
             let same = if named { named_cell(now) } else { was == now || (missing_today && named_cell(now)) };
+            *resolved += usize::from(!named && was == now && (naming.resolves(&column.key) || (row_resolved && naming.country_cell(&column.key))));
             if !same {
                 return Some(format!("row {} column {}: today {was:?}, through the reader {now:?}", new_row.key.as_str(), column.key));
             }
@@ -460,7 +463,7 @@ fn same_baked(answer: &WindowAnswer, baked: &dataset::chart_read::Read, shape: (
     (gains != today).then(|| "the open bucket's hours differ".to_owned())
 }
 
-fn named_log_cells(registration: Registration, got: &[Cell], want: &[Cell]) -> Option<String> {
+fn named_log_cells(registration: Registration, got: &[Cell], want: &[Cell], resolved: &mut usize) -> Option<String> {
     let columns = &registration.descriptor().columns;
     if got.len() != want.len() || got.len() != columns.len() {
         return Some(format!("{} cells read where today holds {} for {} columns", got.len(), want.len(), columns.len()));
@@ -475,29 +478,29 @@ fn named_log_cells(registration: Registration, got: &[Cell], want: &[Cell]) -> O
             Some(refused) if *now != refused => return Some(format!("column {}: {now:?} where its named refusal is {refused:?}", column.key)),
             Some(_) => {}
             None if now != was => return Some(format!("column {}: today {was:?}, through the reader {now:?}", column.key)),
-            None => {}
+            None => *resolved += usize::from(named.as_ref().is_some_and(|(_, naming)| naming.resolves(column.key))),
         }
     }
     None
 }
 
-fn same_occurrence(registration: Registration, got: &dataset::log::Occurrence, want: &dataset::log::Occurrence) -> Option<String> {
+fn same_occurrence(registration: Registration, got: &dataset::log::Occurrence, want: &dataset::log::Occurrence, resolved: &mut usize) -> Option<String> {
     if (got.born, got.id, &got.index, got.amended) != (want.born, want.id, &want.index, want.amended) {
         return Some(format!("occurrence {} born {}: its id, index or amendment differs", want.id, want.born));
     }
     if got.children.len() != want.children.len() {
         return Some(format!("occurrence {}: {} children where today holds {}", want.id, got.children.len(), want.children.len()));
     }
-    let cells = named_log_cells(registration, &got.cells, &want.cells).map(|what| format!("occurrence {}: {what}", want.id));
+    let cells = named_log_cells(registration, &got.cells, &want.cells, resolved).map(|what| format!("occurrence {}: {what}", want.id));
     cells.or_else(|| {
         got.children.iter().zip(&want.children).find_map(|(now, was)| match now.hour == was.hour {
-            true => named_log_cells(registration, &now.cells, &was.cells).map(|what| format!("occurrence {}, child at hour {}: {what}", want.id, was.hour)),
+            true => named_log_cells(registration, &now.cells, &was.cells, resolved).map(|what| format!("occurrence {}, child at hour {}: {what}", want.id, was.hour)),
             false => Some(format!("occurrence {}: a child at hour {} where today's is at {}", want.id, now.hour, was.hour)),
         })
     })
 }
 
-fn same_page(registration: Registration, answer: &WindowAnswer, want: &LogState) -> Option<String> {
+fn same_page(registration: Registration, answer: &WindowAnswer, want: &LogState, resolved: &mut usize) -> Option<String> {
     let Base::Log(page) = &answer.slice.window.base else { return Some("a log window is not a page".to_owned()) };
     if page.total != want.occurrences.len() as u64 {
         return Some(format!("the page counts {} occurrences where today holds {}", page.total, want.occurrences.len()));
@@ -507,7 +510,7 @@ fn same_page(registration: Registration, answer: &WindowAnswer, want: &LogState)
     if got.iter().map(|(position, _)| position).ne(wanted.iter().map(|(position, _)| position)) {
         return Some("the page's positions differ".to_owned());
     }
-    if let Some(what) = got.iter().zip(&wanted).find_map(|((_, now), (_, was))| same_occurrence(registration, now, was)) {
+    if let Some(what) = got.iter().zip(&wanted).find_map(|((_, now), (_, was))| same_occurrence(registration, now, was, resolved)) {
         return Some(what);
     }
     (page.light != want.light).then(|| format!("the page's light {:?} where today's is {:?}", page.light, want.light))
@@ -528,7 +531,7 @@ fn same_history(answer: &WindowAnswer, want: &HistoryState) -> Option<String> {
     (open != want.open || shown.dark != want.dark).then(|| format!("open {open:?} dark {:?} where today holds open {:?} dark {:?}", shown.dark, want.open, want.dark))
 }
 
-fn windows_differ(dual: &Dual, carried: bool, old_live: &Live, new_live: &Live, listed: &[(Registration, Instance, Today)], compared: &mut BTreeMap<WindowToday, usize>, paged: &mut BTreeMap<String, usize>) -> Vec<(String, i32, String)> {
+fn windows_differ(dual: &Dual, carried: bool, old_live: &Live, new_live: &Live, listed: &[(Registration, Instance, Today)], compared: &mut BTreeMap<WindowToday, usize>, paged: &mut BTreeMap<String, usize>, resolved: &mut BTreeMap<String, usize>) -> Vec<(String, i32, String)> {
     let old = &dual.old.0;
     let mut out = Vec::new();
     let Some(&first_stretch) = old.stretches.first() else { return out };
@@ -578,7 +581,7 @@ fn windows_differ(dual: &Dual, carried: bool, old_live: &Live, new_live: &Live, 
                 for (hour, (_, _, state)) in (first..=last).zip(&states) {
                     *rows += state.occurrences.len().min(PAGE as usize);
                     let found = match ask_window(new_live, instance, &page_scope(), hour) {
-                        Ok(answer) => same_page(registration, &answer, state),
+                        Ok(answer) => same_page(registration, &answer, state, resolved.entry(registration.name().to_owned()).or_default()),
                         Err(refusal) => Some(format!("refused {refusal:?}")),
                     };
                     if let Some(what) = found {
@@ -620,6 +623,7 @@ fn every_listed_dataset_reads_through_the_reader_as_it_reads_today_at_every_hour
     let mut compared: BTreeMap<Today, usize> = BTreeMap::new();
     let mut windows_compared: BTreeMap<WindowToday, usize> = BTreeMap::new();
     let mut paged: BTreeMap<String, usize> = BTreeMap::new();
+    let mut resolved: BTreeMap<String, usize> = BTreeMap::new();
     let mut joined = 0usize;
     let mut returned: Vec<(u64, i32)> = Vec::new();
     for case in 0..6u64 {
@@ -635,7 +639,7 @@ fn every_listed_dataset_reads_through_the_reader_as_it_reads_today_at_every_hour
             let held = diffs.entry(name).or_insert_with(|| (0, format!("case {case} hour {hour}: {what}")));
             held.0 += 1;
         };
-        for (name, hour, what) in windows_differ(&dual, carried, &old_live, &new_live, &listed, &mut windows_compared, &mut paged) {
+        for (name, hour, what) in windows_differ(&dual, carried, &old_live, &new_live, &listed, &mut windows_compared, &mut paged, &mut resolved) {
             note(name, hour, what);
         }
         for hour in hours_both_ways(old.span) {
@@ -677,7 +681,7 @@ fn every_listed_dataset_reads_through_the_reader_as_it_reads_today_at_every_hour
                     },
                     Today::Named => match (baked[at].as_ref().and_then(|states| states.get(&hour)), new) {
                         (None, Err(Refusal::Gap(_))) => None,
-                        (Some(state), Ok(answer)) => named_differs(*registration, state, &answer.state),
+                        (Some(state), Ok(answer)) => named_differs(*registration, state, &answer.state, resolved.entry(registration.name().to_owned()).or_default()),
                         (want, got) => Some(format!("today held a state: {}, through the reader {:?}", want.is_some(), got.as_ref().err())),
                     },
                     Today::Refused => match new {
@@ -718,6 +722,7 @@ fn every_listed_dataset_reads_through_the_reader_as_it_reads_today_at_every_hour
             println!("    {}", line(held));
         }
     }
+    println!("RESOLVED: name cells the reader resolved from a kept key or the row key and compared with today's, by dataset: {resolved:?}");
     println!("{HOLDERS_RETURNED}: at {} hours whose tag holders are recorded after an hour where they were not, the reader names rows today's store leaves not known: {returned:?}", returned.len());
     let report: Vec<String> = diffs.iter().filter(|(name, _)| open_of(name).is_none()).map(line).collect();
     assert!(report.is_empty(), "{} datasets outside OPEN read otherwise through the reader than today:\n{}", report.len(), report.join("\n"));

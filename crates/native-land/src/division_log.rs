@@ -1,8 +1,9 @@
 use std::sync::Arc;
 
-use dataset::definitions::{Definitions, ProvinceNameQuery};
+use dataset::definitions::Definitions;
 use dataset::fold::{self, HOLDER_TABLES, Holder, Holding, Hour, In, Input, Seed};
 use dataset::log::{Birth, LogOut};
+use dataset::keyed::NameKey;
 use dataset::rows::reason;
 use dataset::stream::Dark;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Names, Shape, Stream, StreamDataset, handover};
@@ -138,10 +139,34 @@ pub struct PlaceTables<'a> {
     pub state_owner_col: usize,
 }
 
+pub use dataset::definitions::PlaceQuery;
+
+const NO_QUERY: u8 = 0;
+
+pub fn place_key(query: Option<&PlaceQuery>) -> NameKey {
+    query.map_or(NameKey::Code(NO_QUERY), PlaceQuery::key)
+}
+
+pub fn place_of_key(key: &NameKey) -> Option<Option<PlaceQuery>> {
+    match key {
+        NameKey::Code(NO_QUERY) => Some(None),
+        other => PlaceQuery::of_key(other).map(Some),
+    }
+}
+
+pub fn place_name(query: Option<&PlaceQuery>, names: &Names, definitions: &Definitions) -> TextValue {
+    match query {
+        Some(query) => query.name(names, definitions),
+        None => TextValue::NotRecorded(reason(NO_PLACE)),
+    }
+}
+
 pub fn resolve_place(province: Option<u32>, tables: &PlaceTables<'_>, names: &Names, definitions: &Definitions) -> TextValue {
-    let Some(province) = province.filter(|&p| p != 0) else {
-        return TextValue::NotRecorded(reason(NO_PLACE));
-    };
+    place_name(place_query(province, tables).as_ref(), names, definitions)
+}
+
+pub fn place_query(province: Option<u32>, tables: &PlaceTables<'_>) -> Option<PlaceQuery> {
+    let province = province.filter(|&p| p != 0)?;
     let rename = tables
         .province_names
         .complete()
@@ -187,19 +212,15 @@ pub fn resolve_place(province: Option<u32>, tables: &PlaceTables<'_>, names: &Na
         (None, None, None)
     };
     let provinces_refusal = (!tables.provinces.complete()).then(|| tables.provinces.refusal(TableId::Provinces));
-    dataset::definitions::province_name(
-        ProvinceNameQuery {
-            province,
-            rename,
-            vp_tag,
-            state,
-            state_custom,
-            state_owner,
-            provinces_refusal: provinces_refusal.as_deref(),
-        },
-        names,
-        definitions,
-    )
+    Some(PlaceQuery {
+        province,
+        rename: rename.map(<[u8]>::to_vec),
+        vp_tag: vp_tag.map(str::to_owned),
+        state,
+        state_custom: state_custom.map(<[u8]>::to_vec),
+        state_owner: state_owner.map(<[u8]>::to_vec),
+        provinces_refusal,
+    })
 }
 
 fn division_name(
