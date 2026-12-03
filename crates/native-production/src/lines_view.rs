@@ -1,6 +1,6 @@
 use dataset::State;
 use views::common::COUNTRY;
-use views::table::{Shown, TableLook, table};
+use views::table::{Link, Shown, TableLook, linked};
 use views::{Beside, Choose, Family, OptionSpec, Options, Population, Program, Read, View};
 use widget_core::Direction;
 use widget_core::model::Valid;
@@ -8,6 +8,9 @@ use widget_table::TableModel;
 
 use crate::lines::{ACTIVE, COST, EFFICIENCY, LINES, MAX, MIO, MIO_ART, OUTPUT, PRIORITY, PRODUCED, REQUESTED};
 use crate::organisations::filter_country_rows;
+
+pub const DETAIL: &str = "production:line";
+pub const LINK: Link = Link { detail: DETAIL, subject: |key| Some(key.to_owned()) };
 
 const OPTIONS: &[OptionSpec] = &[COUNTRY];
 const READS: &[Read] = &[Read { dataset: &LINES, params: &[] }];
@@ -37,7 +40,7 @@ const LOOK: TableLook = TableLook {
 fn lines_table(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
     let tag = options.country(COUNTRY.name).ok_or_else(|| CHOOSE.to_owned())?;
     let filtered = filter_country_rows(state, tag)?;
-    table(&LOOK, options, &filtered, &Population::default(), hour)
+    linked(&LOOK, &LINK, options, &filtered, &Population::default(), hour)
 }
 
 pub static DEFAULT: View = View {

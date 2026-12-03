@@ -1,10 +1,7 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use app_state::details::{DetailId, Details, Fit, Window};
-use dashboard_base::products::game_text::GameRun;
-use dashboard_base::research_effects::{DoctrineRewardsRead, TechnologyEffectsRead};
-use dashboard_engine::store::Read as _;
 use game_model::doctrines::{DoctrineTrackDetail, StepStatus, format_mastery_fixed5};
 use game_model::research::{
     EstimateSource, GrantKind, ModifierBreakdown, ResearchGrant, SlotDetail, TextState, format_days_fixed5, format_fixed5,
@@ -16,10 +13,13 @@ use scene_style::{ColourRole, RadiusRole, SpaceRole, StrokeRole, Tokens, TypeRol
 use widget_core::ArtAtlas;
 
 use super::Spec;
+use super::reading::{Handle, Missing};
 use crate::headless::draw::PixelClip;
+use crate::missing::{BUSY, DASH, DATA_MISSING, RECORDING_GAP};
 
 pub const SLOT: &str = native_research::detail::slot::DETAIL;
 pub const DOCTRINE: &str = native_research::detail::doctrine::DETAIL;
+pub const ENDPOINTS: [&str; 2] = [SLOT, DOCTRINE];
 pub const SLOT_SIZE: (f32, f32) = (460.0, 560.0);
 pub const DOCTRINE_SIZE: (f32, f32) = (480.0, 560.0);
 pub const SLOT_SPEC: Spec = Spec { endpoint: SLOT, size: SLOT_SIZE, fit: Fit::Anchored, pauses: false, facts: false };
@@ -28,13 +28,10 @@ pub const DOCTRINE_SPEC: Spec = Spec { endpoint: DOCTRINE, size: DOCTRINE_SIZE, 
 pub const HEADER: f32 = app_state::details::HEADER;
 pub const SLOT_TITLE: &str = "Research slot";
 pub const DOCTRINE_TITLE: &str = "Doctrine mastery";
-pub const LOADING: &str = "Reading from the recording…";
-pub const EFFECTS_LOADING: &str = "Reading effects from the recording’s content…";
-pub const NOT_BAKED: &str = "This detail waits for the campaign’s research tables to be built.";
-pub const NOT_A_TABLE: &str = "Research detail data was not stored as a table.";
 pub const CLOSE: &str = "Close";
-pub const RETRY: &str = "Try again";
 pub const ARTWORK_NOTE: &str = "Artwork from current installation";
+pub const EFFECTS_NOT_READ: &str = "technology effects are not read through the recording’s reader";
+pub const REWARDS_NOT_READ: &str = "doctrine reward descriptions are not read through the recording’s reader";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
@@ -62,8 +59,6 @@ pub enum Hit {
     Title,
     Close,
     Body,
-    Retry,
-    RetryEffects,
 }
 
 pub fn key(hit: Hit) -> Key {
@@ -71,8 +66,6 @@ pub fn key(hit: Hit) -> Key {
         Hit::Title => Key::of("research title"),
         Hit::Close => Key::of("research close"),
         Hit::Body => Key::of("research body"),
-        Hit::Retry => Key::of("research retry"),
-        Hit::RetryEffects => Key::of("research retry effects"),
     }
 }
 
@@ -83,79 +76,33 @@ pub enum Data {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum EffectsData {
-    Technology(TechnologyEffectsRead),
-    Doctrine(DoctrineRewardsRead),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LoadState {
     Wanted,
     Asked,
     Ready(Data),
-    Failed(String),
+    Failed(Missing),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum EffectsState {
-    Idle,
-    Wanted,
-    Asked,
-    Ready(EffectsData),
-    Failed(String),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WantedData {
     pub id: DetailId,
     pub kind: Kind,
     pub subject: String,
     pub hour: i32,
+    pub handle: Arc<Handle>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum EffectsAsk {
-    Technology { country_slot: u32, token: String, database_index: Option<i32> },
-    Doctrine { country_slot: u32, sub_token: String },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WantedEffects {
-    pub id: DetailId,
-    pub hour: i32,
-    pub ask: EffectsAsk,
-}
-
-fn read_chain(
-    store: &Mutex<dashboard_engine::store::Store>,
-    descriptor: &'static dataset::Descriptor,
-    hour: i32,
-) -> Result<Arc<dataset::State>, String> {
-    let instance = descriptor.instance(descriptor.defaults());
-    let request = dashboard_engine::Request { source: 0, hour, generation: 0, serial: 0, window: None };
-    let delivery = store.lock().unwrap_or_else(PoisonError::into_inner).read(&instance, &request);
-    match delivery.found {
-        dashboard_engine::Found::Reading { shows, quality, content: dashboard_engine::Content::Table(state) } => {
-            if quality == timeline::Quality::Beyond || shows != hour {
-                Err(NOT_BAKED.to_owned())
-            } else {
-                Ok(state)
-            }
+pub fn read(handle: &Handle, kind: Kind, subject: &str, hour: i32) -> Result<Data, Missing> {
+    match kind {
+        Kind::Slot => {
+            let query = &native_research::detail::slot::SLOT_DETAILS;
+            let state = handle.read(&[query.instance(query.defaults())], hour).remove(0)?;
+            native_research::detail::slot::read_slot_detail(&state, subject, hour).map(|detail| Data::Slot(Box::new(detail))).map_err(Missing::Refused)
         }
-        dashboard_engine::Found::Reading { .. } => Err(NOT_A_TABLE.to_owned()),
-        dashboard_engine::Found::Nothing | dashboard_engine::Found::Outside => Err(NOT_BAKED.to_owned()),
-        dashboard_engine::Found::Failed(why) | dashboard_engine::Found::Damaged { why, .. } => Err(why),
+        Kind::Doctrine => {
+            let state = handle.read(&[native_research::detail::doctrine::instance()], hour).remove(0)?;
+            native_research::detail::doctrine::track_detail(&state, subject, hour).map(|detail| Data::Doctrine(Box::new(detail))).map_err(Missing::Refused)
+        }
     }
-}
-
-pub fn read_slot(store: &Mutex<dashboard_engine::store::Store>, subject: &str, hour: i32) -> Result<SlotDetail, String> {
-    let state = read_chain(store, &native_research::detail::slot::SLOT_DETAILS, hour)?;
-    native_research::detail::slot::read_slot_detail(&state, subject, hour)
-}
-
-pub fn read_doctrine(store: &Mutex<dashboard_engine::store::Store>, subject: &str, hour: i32) -> Result<DoctrineTrackDetail, String> {
-    let state = read_chain(store, &native_research::detail::doctrine::DOCTRINE_DETAILS, hour)?;
-    native_research::detail::doctrine::read_doctrine_detail(&state, subject, hour)
 }
 
 pub struct Held {
@@ -164,8 +111,8 @@ pub struct Held {
     pub hour: i32,
     pub title: String,
     pub data: LoadState,
-    pub effects: EffectsState,
     pub focus: Option<Hit>,
+    handle: Option<Arc<Handle>>,
     scroll: f32,
     version: u64,
     widget: Option<WidgetId>,
@@ -176,15 +123,15 @@ pub struct Held {
 }
 
 impl Held {
-    fn new(kind: Kind, subject: String, hour: i32, initial_title: String) -> Self {
+    fn new(kind: Kind, subject: String, hour: i32, initial_title: String, handle: Option<Handle>) -> Self {
         Self {
             kind,
             subject,
             hour,
             title: initial_title,
             data: LoadState::Wanted,
-            effects: EffectsState::Idle,
             focus: None,
+            handle: handle.map(Arc::new),
             scroll: 0.0,
             version: 1,
             widget: None,
@@ -195,6 +142,10 @@ impl Held {
         }
     }
 
+    pub fn handle(&self) -> Option<&Arc<Handle>> {
+        self.handle.as_ref()
+    }
+
     pub fn art_handle(&self) -> Option<&str> {
         match &self.data {
             LoadState::Ready(Data::Slot(detail)) => detail.art_handle.as_deref(),
@@ -203,43 +154,10 @@ impl Held {
         }
     }
 
-    fn effects_ask(&self) -> Option<EffectsAsk> {
-        match &self.data {
-            LoadState::Ready(Data::Slot(detail)) if !detail.token.is_empty() => {
-                Some(EffectsAsk::Technology {
-                    country_slot: detail.holder_slot,
-                    token: detail.token.clone(),
-                    database_index: detail.database_index,
-                })
-            }
-            LoadState::Ready(Data::Doctrine(detail)) => detail.sub_token.as_ref().map(|sub_token| EffectsAsk::Doctrine {
-                country_slot: detail.holder_slot,
-                sub_token: sub_token.clone(),
-            }),
-            _ => None,
-        }
-    }
-
-    fn focus_order(&self) -> Vec<Hit> {
-        let mut order = vec![Hit::Close];
-        if matches!(self.data, LoadState::Failed(_)) {
-            order.push(Hit::Retry);
-        }
-        if matches!(self.effects, EffectsState::Failed(_)) {
-            order.push(Hit::RetryEffects);
-        }
-        order
-    }
-
     pub fn focus_next(&mut self, back: bool) -> bool {
-        let order = self.focus_order();
-        let at = self.focus.and_then(|f| order.iter().position(|h| *h == f));
-        self.focus = match (at, back) {
-            (None, false) => order.first().copied(),
-            (None, true) => None,
-            (Some(i), false) => order.get(i + 1).copied(),
-            (Some(0), true) => None,
-            (Some(i), true) => order.get(i - 1).copied(),
+        self.focus = match (self.focus, back) {
+            (None, false) => Some(Hit::Close),
+            _ => None,
         };
         self.version += 1;
         self.focus.is_some()
@@ -285,7 +203,7 @@ impl ResearchWindows {
         self.held.keys().copied().collect()
     }
 
-    pub fn follow(&mut self, details: &Details, renderer: &mut Renderer) -> Vec<WantedData> {
+    pub fn follow(&mut self, details: &Details, renderer: &mut Renderer, handle: &dyn Fn(&Window) -> Option<Handle>) -> Vec<WantedData> {
         let open: Vec<&Window> = details.windows().iter().filter(|window| kind(&window.endpoint).is_some()).collect();
         let gone: Vec<DetailId> = self.held.keys().filter(|id| !open.iter().any(|window| window.id == **id)).copied().collect();
         for id in gone {
@@ -298,95 +216,38 @@ impl ResearchWindows {
         let mut wanted = Vec::new();
         for window in open {
             let Some(kind) = kind(&window.endpoint) else { continue };
-            let held = self
-                .held
-                .entry(window.id)
-                .or_insert_with(|| Held::new(kind, window.subject.clone(), window.hour, window.title.clone()));
-            if held.data == LoadState::Wanted {
-                held.data = LoadState::Asked;
-                held.version += 1;
-                wanted.push(WantedData { id: window.id, kind, subject: window.subject.clone(), hour: window.hour });
+            let held = self.held.entry(window.id).or_insert_with(|| Held::new(kind, window.subject.clone(), window.hour, window.title.clone(), handle(window)));
+            if held.data != LoadState::Wanted {
+                continue;
             }
-        }
-        wanted
-    }
-
-    pub fn follow_effects(&mut self) -> Vec<WantedEffects> {
-        let mut wanted = Vec::new();
-        for (&id, held) in &mut self.held {
-            if held.effects == EffectsState::Wanted {
-                if let Some(ask) = held.effects_ask() {
-                    held.effects = EffectsState::Asked;
-                    held.version += 1;
-                    wanted.push(WantedEffects { id, hour: held.hour, ask });
-                } else {
-                    held.effects = EffectsState::Idle;
+            held.version += 1;
+            match &held.handle {
+                Some(handle) => {
+                    held.data = LoadState::Asked;
+                    wanted.push(WantedData { id: window.id, kind, subject: held.subject.clone(), hour: held.hour, handle: Arc::clone(handle) });
                 }
+                None => held.data = LoadState::Failed(Missing::Refused(super::reading::NO_READER.to_owned())),
             }
         }
         wanted
     }
 
-    pub fn loaded(&mut self, id: DetailId, result: Result<Data, String>) {
+    pub fn loaded(&mut self, id: DetailId, result: Result<Data, Missing>) {
         let Some(held) = self.held.get_mut(&id) else { return };
         match result {
             Ok(data) => {
-                match &data {
-                    Data::Slot(detail) => {
-                        if let Some(name) = detail.name.display_text() {
-                            held.title = name.to_owned();
-                        } else {
-                            held.title = format!("Slot {}", detail.slot_index + 1);
-                        }
-                    }
-                    Data::Doctrine(detail) => {
-                        if let Some(name) = detail.sub_name.as_ref().and_then(TextState::display_text) {
-                            held.title = name.to_owned();
-                        } else if let Some(track) = detail.track_name.display_text() {
-                            held.title = track.to_owned();
-                        }
-                    }
+                let named = match &data {
+                    Data::Slot(detail) => detail.name.display_text().map(str::to_owned),
+                    Data::Doctrine(detail) => detail.sub_name.as_ref().and_then(TextState::display_text).or_else(|| detail.track_name.display_text()).map(str::to_owned),
+                };
+                if let Some(named) = named {
+                    held.title = named;
                 }
                 held.data = LoadState::Ready(data);
-                held.effects = if held.effects_ask().is_some() { EffectsState::Wanted } else { EffectsState::Idle };
             }
-            Err(why) => {
-                held.data = LoadState::Failed(why);
-                held.effects = EffectsState::Idle;
-            }
+            Err(missing) => held.data = LoadState::Failed(missing),
         }
         held.version += 1;
-    }
-
-    pub fn effects_loaded(&mut self, id: DetailId, result: Result<EffectsData, String>) {
-        let Some(held) = self.held.get_mut(&id) else { return };
-        held.effects = match result {
-            Ok(data) => EffectsState::Ready(data),
-            Err(why) => EffectsState::Failed(why),
-        };
-        held.version += 1;
-    }
-
-    pub fn retry(&mut self, id: DetailId, only_effects: bool) {
-        let Some(held) = self.held.get_mut(&id) else { return };
-        if !only_effects && matches!(held.data, LoadState::Failed(_)) {
-            held.data = LoadState::Wanted;
-            held.effects = EffectsState::Idle;
-            held.version += 1;
-        } else if matches!(held.effects, EffectsState::Failed(_)) {
-            held.effects = EffectsState::Wanted;
-            held.version += 1;
-        }
-    }
-
-    pub fn retry_unbaked(&mut self) {
-        for held in self.held.values_mut() {
-            if matches!(&held.data, LoadState::Failed(why) if why == NOT_BAKED) {
-                held.data = LoadState::Wanted;
-                held.effects = EffectsState::Idle;
-                held.version += 1;
-            }
-        }
     }
 
     pub fn wanted_art(&self) -> Vec<Arc<str>> {
@@ -480,7 +341,7 @@ impl ResearchWindows {
         if !laid.nodes.iter().any(|node| node.key == target) {
             return None;
         }
-        [Hit::Close, Hit::Retry, Hit::RetryEffects].into_iter().find(|&hit| self::key(hit) == target)
+        [Hit::Close].into_iter().find(|&hit| self::key(hit) == target)
     }
 
     pub fn scroll_by(&mut self, id: DetailId, delta: f32) {
@@ -610,80 +471,11 @@ fn wrap_lines(raw: &str, style: &TypeStyle, max_w: f32, text: &dyn TextMeasure) 
     out
 }
 
-fn tone_colour(tone: Option<&str>, tokens: &Tokens) -> Color {
-    let role = match tone {
-        Some("G") => ColourRole::TextPositive,
-        Some("R") => ColourRole::TextNegative,
-        Some("Y" | "H" | "O") => ColourRole::TextWarning,
-        Some("B" | "C") => ColourRole::AccentInk,
-        Some("g") => ColourRole::TextSecondary,
-        _ => ColourRole::TextPrimary,
-    };
-    tokens.colour(role).into()
-}
-
-fn format_runs_lines(runs: &[GameRun]) -> Vec<(String, Option<String>)> {
-    let mut lines: Vec<(String, Option<String>)> = Vec::new();
-    let mut cur_text = String::new();
-    let mut cur_tone: Option<String> = None;
-    let flush = |lines: &mut Vec<(String, Option<String>)>, text: &mut String, tone: &mut Option<String>| {
-        let trimmed = text.trim();
-        if !trimmed.is_empty() {
-            lines.push((trimmed.to_owned(), tone.clone()));
-        }
-        text.clear();
-        *tone = None;
-    };
-    for run in runs {
-        match run {
-            GameRun::Text { text, tone } => {
-                let parts: Vec<&str> = text.split('\n').collect();
-                for (idx, part) in parts.iter().enumerate() {
-                    if idx > 0 {
-                        flush(&mut lines, &mut cur_text, &mut cur_tone);
-                    }
-                    if !part.is_empty() {
-                        if cur_tone.is_none() && tone.is_some() {
-                            cur_tone = tone.clone();
-                        }
-                        cur_text.push_str(part);
-                    }
-                }
-            }
-            GameRun::Link { text, tone, .. } => {
-                if cur_tone.is_none() {
-                    cur_tone = tone.clone().or_else(|| Some("Y".to_owned()));
-                }
-                cur_text.push_str(text);
-            }
-            GameRun::Icon { sprite } => {
-                if !cur_text.is_empty() && !cur_text.ends_with(' ') {
-                    cur_text.push(' ');
-                }
-                cur_text.push('[');
-                cur_text.push_str(sprite);
-                cur_text.push(']');
-            }
-            GameRun::Flag { tag } => {
-                if !cur_text.is_empty() && !cur_text.ends_with(' ') {
-                    cur_text.push(' ');
-                }
-                cur_text.push('[');
-                cur_text.push_str(tag);
-                cur_text.push(']');
-            }
-        }
-    }
-    flush(&mut lines, &mut cur_text, &mut cur_tone);
-    lines
-}
-
 struct Composer<'a> {
     b: &'a mut SceneBuilder,
     tokens: &'a Tokens,
     text: &'a dyn TextMeasure,
     art: &'a dyn ArtAtlas,
-    hits: &'a mut Vec<(Rect, Hit)>,
     nodes: &'a mut Vec<crate::access::Node>,
     body: Rect,
     left: f32,
@@ -725,7 +517,7 @@ impl<'a> Composer<'a> {
         self.gap(SpaceRole::Sm);
         self.divider();
         let style = self.tokens.type_scale.get(TypeRole::LabelStrong);
-        let h = style.line;
+        let h = style.line_height;
         let y0 = self.y;
         let y1 = y0 + h;
         let k = self.next_key("res sec");
@@ -753,11 +545,11 @@ impl<'a> Composer<'a> {
         let first_key = self.next_key("res para");
         for line in &lines {
             let y0 = self.y;
-            let y1 = y0 + style.line;
+            let y1 = y0 + style.line_height;
             if !line.is_empty() && self.visible(y0, y1) {
                 let shaped = self.text.shape(line, &style, Some(max_w));
                 let k = self.next_key("res line");
-                self.b.text(k, Point::new(self.left + indent_px, widget_core::ctx::baseline(y0, style.line, &shaped)), &shaped, colour);
+                self.b.text(k, Point::new(self.left + indent_px, widget_core::ctx::baseline(y0, style.line_height, &shaped)), &shaped, colour);
             }
             self.y = y1;
         }
@@ -775,12 +567,16 @@ impl<'a> Composer<'a> {
         }
     }
 
-    fn missing_box(&mut self, why: &str) {
+    fn missing(&mut self) {
+        self.boxed(DATA_MISSING);
+    }
+
+    fn boxed(&mut self, why: &str) {
         let pad = self.tokens.space.get(SpaceRole::Sm);
         let style = self.tokens.type_scale.get(TypeRole::Label);
         let inner_w = (self.width - pad - pad).max(style.size);
         let lines = wrap_lines(why, &style, inner_w, self.text);
-        let box_h = pad + pad + style.line * (lines.len().max(1) as f32);
+        let box_h = pad + pad + style.line_height * (lines.len().max(1) as f32);
         let y0 = self.y;
         let y1 = y0 + box_h;
         let k = self.next_key("res miss box");
@@ -799,8 +595,8 @@ impl<'a> Composer<'a> {
             for line in &lines {
                 let shaped = self.text.shape(line, &style, Some(inner_w));
                 let lk = self.next_key("res miss line");
-                self.b.text(lk, Point::new(self.left + pad, widget_core::ctx::baseline(ly, style.line, &shaped)), &shaped, miss_ink);
-                ly += style.line;
+                self.b.text(lk, Point::new(self.left + pad, widget_core::ctx::baseline(ly, style.line_height, &shaped)), &shaped, miss_ink);
+                ly += style.line_height;
             }
         }
         self.nodes.push(crate::access::Node {
@@ -820,7 +616,7 @@ impl<'a> Composer<'a> {
         let val_style = self.tokens.type_scale.get(TypeRole::Data);
         let note_style = self.tokens.type_scale.get(TypeRole::Label);
         let gap = self.tokens.space.get(SpaceRole::Sm);
-        let row_h = label_style.line.max(val_style.line);
+        let row_h = label_style.line_height.max(val_style.line_height);
         let y0 = self.y;
         let y1 = y0 + row_h;
         let val_shaped = self.text.shape(value, &val_style, None);
@@ -839,11 +635,11 @@ impl<'a> Composer<'a> {
             let mut ny = y1;
             let quiet = self.ink(ColourRole::TextTertiary);
             for line in &lines {
-                let ny1 = ny + note_style.line;
+                let ny1 = ny + note_style.line_height;
                 if self.visible(ny, ny1) {
                     let shaped = self.text.shape(line, &note_style, Some(note_w));
                     let nk = self.next_key("res kv note");
-                    self.b.text(nk, Point::new(self.left + indent_px, widget_core::ctx::baseline(ny, note_style.line, &shaped)), &shaped, quiet);
+                    self.b.text(nk, Point::new(self.left + indent_px, widget_core::ctx::baseline(ny, note_style.line_height, &shaped)), &shaped, quiet);
                 }
                 ny = ny1;
             }
@@ -898,46 +694,6 @@ impl<'a> Composer<'a> {
         self.y = y1 + self.tokens.space.get(SpaceRole::Sm);
     }
 
-    fn button(&mut self, label: &str, hit: Hit, focused: Option<Hit>) {
-        let style = self.tokens.type_scale.get(TypeRole::Ui);
-        let pad_x = self.tokens.space.get(SpaceRole::Lg);
-        let pad_y = self.tokens.space.get(SpaceRole::Sm);
-        let shaped = self.text.shape(label, &style, None);
-        let w = (shaped.width + pad_x + pad_x).min(self.width);
-        let h = style.line + pad_y + pad_y;
-        let y0 = self.y;
-        let y1 = y0 + h;
-        let rect = Rect::new(self.left, y0, self.left + w, y1);
-        let k = key(hit);
-        if self.visible(y0, y1) {
-            let hair = self.tokens.stroke.get(StrokeRole::Hairline).max(1.0);
-            let stroke_w = if focused == Some(hit) { self.tokens.stroke.get(StrokeRole::Focus) } else { hair };
-            let stroke_col = self.ink(if focused == Some(hit) { ColourRole::FocusRing } else { ColourRole::HairlineStrong });
-            let bg = self.next_key("res btn bg");
-            self.b.rect(
-                bg,
-                rect,
-                &RectStyle::fill(self.ink(ColourRole::FillControlHover))
-                    .radius(self.tokens.radius.get(RadiusRole::Control))
-                    .stroke(stroke_w, stroke_col),
-            );
-            self.b.text(k, Point::new(rect.x0 + pad_x, widget_core::ctx::baseline(y0, h, &shaped)), &shaped, self.ink(ColourRole::TextPrimary));
-            if let Some(clipped) = meet(rect, self.body) {
-                self.hits.push((clipped, hit));
-            }
-        }
-        self.nodes.push(crate::access::Node {
-            key: k,
-            parent: None,
-            role: egui::accesskit::Role::Button,
-            actionable: true,
-            name: label.to_owned(),
-            value: None,
-            bounds: rect,
-        });
-        self.y = y1 + self.tokens.space.get(SpaceRole::Sm);
-    }
-
     fn hero(&mut self, art_handle: Option<&str>, short_label: &str, heading: &str, subtitle: &str, meta_lines: &[String]) {
         let tile = self.tokens.space.get(SpaceRole::Xxxl) + self.tokens.space.get(SpaceRole::Lg);
         let gap = self.tokens.space.get(SpaceRole::Md);
@@ -976,11 +732,11 @@ impl<'a> Composer<'a> {
         let title_lines = wrap_lines(heading, &title_style, text_w, self.text);
         let tk_first = self.next_key("res hero title");
         for line in &title_lines {
-            let ty1 = ty + title_style.line;
+            let ty1 = ty + title_style.line_height;
             if self.visible(ty, ty1) {
                 let shaped = self.text.shape(line, &title_style, Some(text_w));
                 let lk = self.next_key("res hero tl");
-                self.b.text(lk, Point::new(text_left, widget_core::ctx::baseline(ty, title_style.line, &shaped)), &shaped, self.ink(ColourRole::TextPrimary));
+                self.b.text(lk, Point::new(text_left, widget_core::ctx::baseline(ty, title_style.line_height, &shaped)), &shaped, self.ink(ColourRole::TextPrimary));
             }
             ty = ty1;
         }
@@ -996,33 +752,33 @@ impl<'a> Composer<'a> {
 
         if !subtitle.is_empty() {
             for line in wrap_lines(subtitle, &sub_style, text_w, self.text) {
-                let ty1 = ty + sub_style.line;
+                let ty1 = ty + sub_style.line_height;
                 if self.visible(ty, ty1) {
                     let shaped = self.text.shape(&line, &sub_style, Some(text_w));
                     let lk = self.next_key("res hero sub");
-                    self.b.text(lk, Point::new(text_left, widget_core::ctx::baseline(ty, sub_style.line, &shaped)), &shaped, self.ink(ColourRole::TextSecondary));
+                    self.b.text(lk, Point::new(text_left, widget_core::ctx::baseline(ty, sub_style.line_height, &shaped)), &shaped, self.ink(ColourRole::TextSecondary));
                 }
                 ty = ty1;
             }
         }
         for meta in meta_lines {
             for line in wrap_lines(meta, &sub_style, text_w, self.text) {
-                let ty1 = ty + sub_style.line;
+                let ty1 = ty + sub_style.line_height;
                 if self.visible(ty, ty1) {
                     let shaped = self.text.shape(&line, &sub_style, Some(text_w));
                     let lk = self.next_key("res hero meta");
-                    self.b.text(lk, Point::new(text_left, widget_core::ctx::baseline(ty, sub_style.line, &shaped)), &shaped, self.ink(ColourRole::TextTertiary));
+                    self.b.text(lk, Point::new(text_left, widget_core::ctx::baseline(ty, sub_style.line_height, &shaped)), &shaped, self.ink(ColourRole::TextTertiary));
                 }
                 ty = ty1;
             }
         }
         if sprite.is_some() {
             let note_style = self.tokens.type_scale.get(TypeRole::Micro);
-            let ty1 = ty + note_style.line;
+            let ty1 = ty + note_style.line_height;
             if self.visible(ty, ty1) {
                 let shaped = self.text.shape(ARTWORK_NOTE, &note_style, Some(text_w));
                 let nk = self.next_key("res hero artnote");
-                self.b.text(nk, Point::new(text_left, widget_core::ctx::baseline(ty, note_style.line, &shaped)), &shaped, self.ink(ColourRole::TextTertiary));
+                self.b.text(nk, Point::new(text_left, widget_core::ctx::baseline(ty, note_style.line_height, &shaped)), &shaped, self.ink(ColourRole::TextTertiary));
             }
             ty = ty1;
         }
@@ -1037,15 +793,14 @@ fn grant_kind_label(kind: GrantKind) -> &'static str {
     }
 }
 
-fn text_state_display(state: &TextState, fallback: &str) -> (String, Option<String>) {
+fn text_state_display(state: &TextState, fallback: &str) -> String {
     match state {
-        TextState::Known(s) => (s.clone(), None),
-        TextState::Partial { text, reason } => (text.clone(), Some(reason.clone())),
-        TextState::NotRecorded(why) => (fallback.to_owned(), Some(why.clone())),
+        TextState::Known(s) | TextState::Partial { text: s, .. } => s.clone(),
+        TextState::NotRecorded(_) => fallback.to_owned(),
     }
 }
 
-fn draw_slot(c: &mut Composer<'_>, detail: &SlotDetail, effects: &EffectsState, focused: Option<Hit>) {
+fn draw_slot(c: &mut Composer<'_>, detail: &SlotDetail) {
     let primary = c.ink(ColourRole::TextPrimary);
     let secondary = c.ink(ColourRole::TextSecondary);
     let tertiary = c.ink(ColourRole::TextTertiary);
@@ -1054,7 +809,7 @@ fn draw_slot(c: &mut Composer<'_>, detail: &SlotDetail, effects: &EffectsState, 
     let missing_ink = c.ink(ColourRole::Missing);
     let indent = c.tokens.space.get(SpaceRole::Xl);
 
-    let (heading, name_note) = text_state_display(&detail.name, &format!("Slot {}", detail.slot_index + 1));
+    let heading = text_state_display(&detail.name, &format!("Slot {}", detail.slot_index + 1));
     let folder_part = detail.folder_name.as_ref().and_then(TextState::display_text);
     let subtitle = match folder_part {
         Some(f) => format!("{} · Slot {} · {f}", detail.holder_tag, detail.slot_index + 1),
@@ -1070,19 +825,13 @@ fn draw_slot(c: &mut Composer<'_>, detail: &SlotDetail, effects: &EffectsState, 
         meta.push(format!("First observed {}", widget_core::date::format_date_time(first_obs)));
     }
     c.hero(detail.art_handle.as_deref(), &heading, &heading, &subtitle, &meta);
-    if let Some(note) = name_note {
-        c.missing_box(&note);
-    }
-    if let Some(why) = &detail.assignment_missing {
-        c.missing_box(why);
-    }
 
     c.section("Progress & estimate");
     let frac = detail.progress_percent_thousandths.map(|pct| (pct as f32) / 100_000.0);
     c.progress_bar(frac, &[]);
     match detail.progress_percent_thousandths {
         Some(pct) => c.kv_row("Progress", &format!("{:.1}%", (pct as f64) / 1000.0), primary, None, 0.0),
-        None => c.kv_row("Progress", "Not recorded", missing_ink, detail.progress_missing.as_deref(), 0.0),
+        None => c.kv_row("Progress", DASH, missing_ink, None, 0.0),
     }
     match detail.days_left_at_hour {
         Some(days) => {
@@ -1093,15 +842,15 @@ fn draw_slot(c: &mut Composer<'_>, detail: &SlotDetail, effects: &EffectsState, 
             });
             c.kv_row("Remaining", &label, primary, source_note, 0.0);
         }
-        None => c.kv_row("Remaining", "Not recorded", missing_ink, detail.estimate_missing.as_deref(), 0.0),
+        None => c.kv_row("Remaining", DASH, missing_ink, None, 0.0),
     }
     match detail.rate_raw {
         Some(rate) => c.kv_row("Daily rate", &format!("{} / day", format_fixed5(rate, 2)), primary, None, 0.0),
-        None => c.kv_row("Daily rate", "Not recorded", missing_ink, detail.estimate_missing.as_deref(), 0.0),
+        None => c.kv_row("Daily rate", DASH, missing_ink, None, 0.0),
     }
     match detail.base_cost_raw {
         Some(cost) => c.kv_row("Base cost", &format!("{} days", format_fixed5(cost, 1)), primary, None, 0.0),
-        None => c.kv_row("Base cost", "Not recorded", missing_ink, detail.progress_missing.as_deref(), 0.0),
+        None => c.kv_row("Base cost", DASH, missing_ink, None, 0.0),
     }
     match detail.saved_credit_raw {
         Some(credit) => {
@@ -1114,13 +863,13 @@ fn draw_slot(c: &mut Composer<'_>, detail: &SlotDetail, effects: &EffectsState, 
             };
             c.kv_row("Saved credit", &format_days_fixed5(credit), primary, detail_note.as_deref(), 0.0);
         }
-        None => c.kv_row("Saved credit", "Not recorded", missing_ink, Some("Saved research credit operands were not recorded."), 0.0),
+        None => c.kv_row("Saved credit", DASH, missing_ink, None, 0.0),
     }
 
     c.section("Speed modifiers");
     match &detail.modifiers {
         Ok(mods) => draw_modifier_breakdown(c, mods, detail.penalty_raw, detail.ahead_days, detail.floored, primary, positive, negative, indent),
-        Err(why) => c.missing_box(why),
+        Err(_) => c.missing(),
     }
 
     c.section("Applied bonuses");
@@ -1143,12 +892,12 @@ fn draw_slot(c: &mut Composer<'_>, detail: &SlotDetail, effects: &EffectsState, 
                 c.kv_row(title, &summary, positive, None, 0.0);
             }
         }
-        Err(why) => c.missing_box(why),
+        Err(_) => c.missing(),
     }
 
     c.section("Country research grants");
-    if let Some(why) = &detail.grants.unavailable {
-        c.missing_box(why);
+    if detail.grants.unavailable.is_some() {
+        c.missing();
     } else if detail.grants.grants.is_empty() {
         c.wrapped("No country research grants recorded at this hour.", TypeRole::Label, secondary, 0.0);
     } else {
@@ -1157,39 +906,8 @@ fn draw_slot(c: &mut Composer<'_>, detail: &SlotDetail, effects: &EffectsState, 
         }
     }
 
-    if !matches!(effects, EffectsState::Idle) {
-        c.section("Technology effects");
-        match effects {
-            EffectsState::Idle => {}
-            EffectsState::Wanted | EffectsState::Asked => {
-                c.wrapped(EFFECTS_LOADING, TypeRole::Label, secondary, 0.0);
-            }
-            EffectsState::Failed(why) => {
-                c.missing_box(why);
-                c.button(RETRY, Hit::RetryEffects, focused);
-            }
-            EffectsState::Ready(EffectsData::Technology(read)) => {
-                if let Some(why) = &read.unavailable {
-                    c.missing_box(why);
-                } else {
-                    let lines = format_runs_lines(&read.runs);
-                    if lines.is_empty() {
-                        c.wrapped("No effects described for this technology.", TypeRole::Label, secondary, 0.0);
-                    } else {
-                        for (line, tone) in lines {
-                            let col = tone_colour(tone.as_deref(), c.tokens);
-                            c.wrapped(&line, TypeRole::Body, col, 0.0);
-                        }
-                    }
-                    for (why, count) in &read.refusals {
-                        let word = if *count == 1 { "clause" } else { "clauses" };
-                        c.missing_box(&format!("{count} {word} not shown: {why}"));
-                    }
-                }
-            }
-            EffectsState::Ready(EffectsData::Doctrine(_)) => {}
-        }
-    }
+    c.section("Technology effects");
+    c.missing();
 }
 
 #[expect(clippy::too_many_arguments, reason = "renders the modifier breakdown with ahead penalty, floor flag and theme colours")]
@@ -1270,18 +988,17 @@ fn draw_grant(c: &mut Composer<'_>, grant: &ResearchGrant, primary: Color, posit
     }
 }
 
-fn draw_doctrine(c: &mut Composer<'_>, detail: &DoctrineTrackDetail, effects: &EffectsState, focused: Option<Hit>) {
+fn draw_doctrine(c: &mut Composer<'_>, detail: &DoctrineTrackDetail) {
     let primary = c.ink(ColourRole::TextPrimary);
     let secondary = c.ink(ColourRole::TextSecondary);
     let positive = c.ink(ColourRole::TextPositive);
     let warning = c.ink(ColourRole::TextWarning);
     let accent = c.ink(ColourRole::AccentInk);
     let missing_ink = c.ink(ColourRole::Missing);
-    let indent = c.tokens.space.get(SpaceRole::Xl);
 
-    let (heading, sub_note) = match &detail.sub_name {
-        Some(state) => text_state_display(state, "Subdoctrine"),
-        None => ("No subdoctrine chosen".to_owned(), None),
+    let heading = match &detail.sub_name {
+        Some(state) => text_state_display(state, DASH),
+        None => DASH.to_owned(),
     };
     let mut ctx_parts = vec![detail.holder_tag.clone()];
     if let Some(f) = detail.folder_name.display_text() {
@@ -1295,9 +1012,6 @@ fn draw_doctrine(c: &mut Composer<'_>, detail: &DoctrineTrackDetail, effects: &E
     }
     let meta = vec![format!("As of {}", widget_core::date::format_date_time(detail.as_of_hour))];
     c.hero(detail.art_handle.as_deref(), &heading, &heading, &ctx_parts.join(" · "), &meta);
-    if let Some(note) = sub_note {
-        c.missing_box(&note);
-    }
 
     c.section("Mastery");
     let ceiling = detail.ceiling_fixed5.as_ref().ok().copied().flatten();
@@ -1317,18 +1031,18 @@ fn draw_doctrine(c: &mut Composer<'_>, detail: &DoctrineTrackDetail, effects: &E
     match (&detail.mastery_fixed5, &detail.ceiling_fixed5) {
         (Ok(m), Ok(Some(ceil))) => c.kv_row("Mastery", &format!("{} / {}", format_mastery_fixed5(*m), format_mastery_fixed5(*ceil)), primary, None, 0.0),
         (Ok(m), Ok(None)) => c.kv_row("Mastery", &format_mastery_fixed5(*m), primary, None, 0.0),
-        (Ok(m), Err(why)) => c.kv_row("Mastery", &format_mastery_fixed5(*m), primary, Some(why), 0.0),
-        (Err(why), _) => c.kv_row("Mastery", "Not recorded", missing_ink, Some(why), 0.0),
+        (Ok(m), Err(_)) => c.kv_row("Mastery", &format_mastery_fixed5(*m), primary, None, 0.0),
+        (Err(_), _) => c.kv_row("Mastery", DASH, missing_ink, None, 0.0),
     }
     match (&detail.unlocked_count, &detail.steps) {
         (Ok(u), Ok(steps)) => c.kv_row("Unlocked steps", &format!("{u} of {}", steps.len()), primary, None, 0.0),
         (Ok(u), Err(_)) => c.kv_row("Unlocked steps", &u.to_string(), primary, None, 0.0),
-        (Err(why), _) => c.kv_row("Unlocked steps", "Not recorded", missing_ink, Some(why), 0.0),
+        (Err(_), _) => c.kv_row("Unlocked steps", DASH, missing_ink, None, 0.0),
     }
     match &detail.remaining_for_next_fixed5 {
         Ok(Some(rem)) => c.kv_row("Next step needs", &format!("{} more mastery", format_mastery_fixed5(*rem)), primary, None, 0.0),
         Ok(None) => c.kv_row("Next step", "All steps unlocked", positive, None, 0.0),
-        Err(why) => c.kv_row("Next step", "Not recorded", missing_ink, Some(why), 0.0),
+        Err(_) => c.kv_row("Next step", DASH, missing_ink, None, 0.0),
     }
     match &detail.effective_daily_fixed5 {
         Ok(eff) => {
@@ -1336,81 +1050,40 @@ fn draw_doctrine(c: &mut Composer<'_>, detail: &DoctrineTrackDetail, effects: &E
             let col = if *eff > 0 { positive } else { primary };
             c.kv_row("Effective daily gain", &format!("{sign}{} / day", format_mastery_fixed5(*eff)), col, None, 0.0);
         }
-        Err(why) => c.kv_row("Effective daily gain", "Not recorded", missing_ink, Some(why), 0.0),
+        Err(_) => c.kv_row("Effective daily gain", DASH, missing_ink, None, 0.0),
     }
     match &detail.daily_fixed5 {
         Ok(daily) => {
             let sign = if *daily > 0 { "+" } else { "" };
             c.kv_row("Units’ daily gain", &format!("{sign}{} / day", format_mastery_fixed5(*daily)), primary, None, 0.0);
         }
-        Err(why) => c.kv_row("Units’ daily gain", "Not recorded", missing_ink, Some(why), 0.0),
+        Err(_) => c.kv_row("Units’ daily gain", DASH, missing_ink, None, 0.0),
     }
     match &detail.bank_fixed5 {
         Ok(bank) => c.kv_row("Banked mastery", &format_mastery_fixed5(*bank), primary, None, 0.0),
-        Err(why) => c.kv_row("Banked mastery", "Not recorded", missing_ink, Some(why), 0.0),
+        Err(_) => c.kv_row("Banked mastery", DASH, missing_ink, None, 0.0),
     }
 
     c.section("Mastery steps");
-    let rewards_read = match effects {
-        EffectsState::Ready(EffectsData::Doctrine(read)) => Some(read),
-        _ => None,
-    };
     match &detail.steps {
-        Err(why) => c.missing_box(why),
-        Ok(steps) if steps.is_empty() => c.wrapped("This subdoctrine has no mastery reward steps.", TypeRole::Label, secondary, 0.0),
+        Err(_) => c.missing(),
         Ok(steps) => {
-            if matches!(effects, EffectsState::Wanted | EffectsState::Asked) {
-                c.wrapped(EFFECTS_LOADING, TypeRole::Label, secondary, 0.0);
-            }
             for step in steps {
-                let (step_name, step_name_note) = text_state_display(&step.name, &step.token);
+                let step_name = text_state_display(&step.name, DASH);
                 let label = format!("Step {} · {step_name}", step.ordinal + 1);
-                let (status_word, status_col, status_why) = match &step.status {
-                    StepStatus::Unlocked => ("Unlocked", positive, None),
-                    StepStatus::Next => ("Next", accent, None),
-                    StepStatus::Locked => ("Locked", secondary, None),
-                    StepStatus::Unknown(why) => ("Unknown", warning, Some(why.as_str())),
+                let (status_word, status_col) = match &step.status {
+                    StepStatus::Unlocked => ("Unlocked", positive),
+                    StepStatus::Next => ("Next", accent),
+                    StepStatus::Locked => ("Locked", secondary),
+                    StepStatus::Unknown(_) => (DASH, warning),
                 };
-                let (threshold_text, threshold_why) = match &step.cumulative_fixed5 {
-                    Ok(at) => (format!("{status_word} · {}", format_mastery_fixed5(*at)), None),
-                    Err(why) => (format!("{status_word} · threshold missing"), Some(why.as_str())),
-                };
-                c.kv_row(&label, &threshold_text, status_col, step_name_note.as_deref(), 0.0);
-                if let Some(why) = status_why {
-                    c.missing_box(why);
-                }
-                if let Some(why) = threshold_why {
-                    c.missing_box(why);
-                }
-                if let Some(read) = rewards_read
-                    && let Some(benefit) = read.rewards.iter().find(|r| r.token == step.token)
-                {
-                    if let Some(desc) = &benefit.description {
-                        c.wrapped(desc, TypeRole::Label, primary, indent);
-                    }
-                    for (why, count) in &benefit.refusals {
-                        let word = if *count == 1 { "clause" } else { "clauses" };
-                        c.missing_box(&format!("{count} {word} not shown: {why}"));
-                    }
-                }
-            }
-            match effects {
-                EffectsState::Failed(why) => {
-                    c.missing_box(why);
-                    c.button(RETRY, Hit::RetryEffects, focused);
-                }
-                EffectsState::Ready(EffectsData::Doctrine(read)) => {
-                    if let Some(why) = &read.unavailable {
-                        c.missing_box(why);
-                    }
-                    for warn in &read.warnings {
-                        c.missing_box(warn);
-                    }
-                }
-                _ => {}
+                let threshold = step.cumulative_fixed5.as_ref().map_or_else(|_| DASH.to_owned(), |at| format_mastery_fixed5(*at));
+                c.kv_row(&label, &format!("{status_word} · {threshold}"), status_col, None, 0.0);
             }
         }
     }
+    c.section("Rewards");
+    c.missing();
 }
 
 fn lay(held: &Held, size: (f32, f32), ppp: f32, tokens: &Tokens, text: &dyn TextMeasure, art: &dyn ArtAtlas) -> (scene_marks::Build, Laid) {
@@ -1494,7 +1167,6 @@ fn lay(held: &Held, size: (f32, f32), ppp: f32, tokens: &Tokens, text: &dyn Text
         tokens,
         text,
         art,
-        hits: &mut hits,
         nodes: &mut nodes,
         body,
         left: pad,
@@ -1505,14 +1177,14 @@ fn lay(held: &Held, size: (f32, f32), ppp: f32, tokens: &Tokens, text: &dyn Text
 
     match &held.data {
         LoadState::Wanted | LoadState::Asked => {
-            composer.wrapped(LOADING, TypeRole::Body, ink(ColourRole::TextSecondary), 0.0);
+            composer.wrapped(BUSY, TypeRole::Body, ink(ColourRole::TextSecondary), 0.0);
         }
-        LoadState::Failed(why) => {
-            composer.missing_box(why);
-            composer.button(RETRY, Hit::Retry, held.focus);
+        LoadState::Failed(Missing::Gap { first, last }) => {
+            composer.wrapped(&format!("{RECORDING_GAP} · {} – {}", widget_core::date::format_date_time(*first), widget_core::date::format_date_time(*last)), TypeRole::Body, ink(ColourRole::Missing), 0.0);
         }
-        LoadState::Ready(Data::Slot(detail)) => draw_slot(&mut composer, detail, &held.effects, held.focus),
-        LoadState::Ready(Data::Doctrine(detail)) => draw_doctrine(&mut composer, detail, &held.effects, held.focus),
+        LoadState::Failed(Missing::Refused(_)) => composer.missing(),
+        LoadState::Ready(Data::Slot(detail)) => draw_slot(&mut composer, detail),
+        LoadState::Ready(Data::Doctrine(detail)) => draw_doctrine(&mut composer, detail),
     }
 
     let content = (composer.y - start_y + pad + pad).max(0.0);

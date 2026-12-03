@@ -62,13 +62,13 @@ const INPUTS: [Input; 11] = [
     Input { table: TableId::RocketProductionOutput, columns: &ROCKET_FIELDS, keyed: true },
 ];
 
-pub static DATASET: Dataset = Dataset {
+pub static QUERY: Dataset = Dataset {
     descriptor: &PRODUCED_MODELS,
     inputs: &INPUTS,
     stored: Stored::Chain,
     seed: Seed::HourBefore,
     series: false,
-    open: |_, facts| fold::lent(ProducedModels::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
+    open: |_, facts| fold::lent(ProducedModels::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, QUERY.inputs),
 };
 
 const UNPLACED: &str = "Some produced models could not be placed on a country because no tag holds their country at this hour";
@@ -178,7 +178,7 @@ pub struct ProducedModels {
 impl ProducedModels {
     fn new(names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
         Self {
-            designs: Designs::new(Arc::clone(&names), FIRST),
+            designs: Designs::new(Arc::clone(&names), Arc::clone(&definitions), FIRST),
             names,
             definitions,
             fields: Fields::new(),
@@ -347,7 +347,7 @@ impl ProducedModels {
             let Some(country) = holders.country(slot) else { continue };
             let c_flags = i64::from(bucket.recorded) | (i64::from(world_rockets) << 1);
             let cov_payload = encode_coverages(lines_cov, bucket.rocket_own, rocket_run_cov);
-            let cov_cell = Text::new(&cov_payload).map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(t)));
+            let cov_cell = Text::new(cov_payload.as_str()).map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(t)));
             let c_key = RowKey::new(format!("C/{}", country.key.as_str()));
             self.shown.set(
                 (0, slot, 0, 0),
@@ -360,7 +360,7 @@ impl ProducedModels {
                 let (type_text, type_recorded) = self.type_text(&definitions, &lexical, arch, variant);
                 let m_flags = i64::from(type_recorded);
                 let encoded = encode_design_rows(&rows);
-                let payload = Text::new(&encoded).map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(t)));
+                let payload = Text::new(encoded.as_str()).map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(t)));
                 let m_key = RowKey::new(format!("M/{}/d:{variant}", country.key.as_str()));
                 self.shown.set((1, slot, 0, variant), m_key, vec![design.name_cell(), Cell::Text(type_text), Cell::Value(Value::known(Fixed::from(m_flags))), payload]);
             }
@@ -370,7 +370,7 @@ impl ProducedModels {
                 let (type_text, type_recorded) = self.type_text(&definitions, &lexical, 0, variant);
                 let m_flags = i64::from(type_recorded) | 2;
                 let encoded = encode_rocket_row(rocket);
-                let payload = Text::new(&encoded).map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(t)));
+                let payload = Text::new(encoded.as_str()).map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(t)));
                 let m_key = RowKey::new(format!("M/{}/r:{variant}", country.key.as_str()));
                 self.shown.set((1, slot, 1, variant), m_key, vec![design.name_cell(), Cell::Text(type_text), Cell::Value(Value::known(Fixed::from(m_flags))), payload]);
             }
