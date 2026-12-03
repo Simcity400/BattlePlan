@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use crate::bits::{Bytes, Out};
+use crate::bits::{Bytes, Out, packed, packed_bytes, plane_bytes};
 use crate::cell::{Cell, ColumnKind, State, Value, reason_of, reason_slot};
 use crate::envelope::{SectionKind, open_section, section};
 use crate::ids::{HOURS_A_DAY, Hour, Ordinal};
@@ -263,6 +263,10 @@ pub trait EpochSink {
 
     fn change(&mut self, hour: Hour, ordinal: Ordinal, cell: Cell<'_>) -> Result<(), Refused>;
 
+    fn numbers(&mut self, hour: Hour, ordinals: &[Ordinal], values: &[i64]) -> Result<(), Refused> {
+        ordinals.iter().zip(values).try_for_each(|(&ordinal, &value)| self.change(hour, ordinal, Cell::Value(Value::Number(value))))
+    }
+
     fn end(&mut self, last: Hour) -> Result<(), Refused>;
 }
 
@@ -390,83 +394,91 @@ impl Prior {
         if held_total != count {
             return Err(bad("holds another number of changes than its entry"));
         }
-        let mut keys = Vec::with_capacity(count);
-        bytes.unpack(count, &mut keys)?;
-        let mut begin = 0usize;
-        for &(_, held) in &runs {
-            let mut key = 0u64;
-            for slot in &mut keys[begin..begin + held] {
-                key = key.saturating_add(*slot);
-                *slot = key;
-            }
-            if key > u64::from(Ordinal::MAX) {
-                return Err(bad("names a key out of range"));
-            }
-            begin += held;
-        }
-        let mut states: Vec<u8> = Vec::new();
+        let key_width = bytes.width()?;
+        let key_bytes = bytes.raw(packed_bytes(count, key_width))?;
         let planed = bytes.u8()? != 0;
-        if planed {
-            bytes.plane(count, &mut states)?;
-        }
-        let numbered = if planed { states.iter().filter(|&&state| carries(state)).count() } else { count };
-        let mut encoded = Vec::with_capacity(numbered);
-        bytes.unpack_signed(numbered, &mut encoded)?;
-        let top = keys.iter().copied().max().unwrap_or(0) as usize;
-        if count > 0 && top >= self.numbers.len() {
-            self.numbers.resize(top + 1, 0);
-            self.states.resize(top + 1, ABSENT);
-        }
+        let plane = if planed { bytes.raw(plane_bytes(count))? } else { &[] };
+        let state_at = |at: usize| if planed { (plane[at / 4] >> ((at % 4) * 2)) & 3 } else { VALUE };
+        let numbered = if planed { (0..count).filter(|&at| carries(state_at(at))).count() } else { count };
+        let base = bytes.zigzag()?;
+        let number_width = bytes.width()?;
+        let number_bytes = bytes.raw(packed_bytes(numbered, number_width))?;
+        let number_at = |at: usize| base.wrapping_add(packed(number_bytes, number_width, at) as i64);
         if !planed && self.kind == ColumnKind::Number {
+            let mut ordinals: Vec<Ordinal> = Vec::new();
+            let mut values: Vec<i64> = Vec::new();
             let mut at = 0usize;
             for &(hour, held) in &runs {
-                for (&key, &raw) in keys[at..at + held].iter().zip(&encoded[at..at + held]) {
-                    let key = key as usize;
-                    let number = if self.states[key] == VALUE { self.numbers[key].wrapping_add(raw) } else { raw };
-                    self.numbers[key] = number;
-                    self.states[key] = VALUE;
-                    sink.change(hour, key as Ordinal, Cell::Value(Value::Number(number)))?;
+                ordinals.clear();
+                values.clear();
+                let mut key = 0u64;
+                for at in at..at + held {
+                    key = key.saturating_add(packed(key_bytes, key_width, at));
+                    let ordinal = Ordinal::try_from(key).map_err(|_| bad("names a key out of range"))? as usize;
+                    if ordinal >= self.numbers.len() {
+                        self.numbers.resize(ordinal + 1, 0);
+                        self.states.resize(ordinal + 1, ABSENT);
+                    }
+                    let raw = number_at(at);
+                    let number = if self.states[ordinal] == VALUE { self.numbers[ordinal].wrapping_add(raw) } else { raw };
+                    self.numbers[ordinal] = number;
+                    self.states[ordinal] = VALUE;
+                    ordinals.push(ordinal as Ordinal);
+                    values.push(number);
                 }
+                sink.numbers(hour, &ordinals, &values)?;
                 at += held;
             }
             return Ok(());
         }
-        let state_at = |at: usize| if planed { states[at] } else { VALUE };
-        let mut encoded = encoded.into_iter();
-        let mut run = runs.iter().flat_map(|&(hour, held)| std::iter::repeat_n(hour, held));
-        for at in 0..count {
-            let key = keys[at] as usize;
-            let hour = run.next().unwrap_or(after);
-            let state = state_at(at);
-            let raw = if carries(state) { encoded.next().unwrap_or(0) } else { 0 };
-            let number = if state != VALUE {
-                raw
-            } else {
-                match self.kind {
-                    ColumnKind::Number if self.states[key] == VALUE => self.numbers[key].wrapping_add(raw),
-                    ColumnKind::Number => raw,
-                    ColumnKind::Bytes => {
-                        let keep_front = bytes.count()?;
-                        let keep_back = bytes.count()?;
-                        let middle = bytes.blob()?;
-                        let (start, length) = if self.states[key] == VALUE { self.spans.get(self.numbers[key] as usize).copied().unwrap_or((0, 0)) } else { (0, 0) };
-                        if keep_front + keep_back > length as usize {
-                            return Err(bad("keeps more of a value than it held"));
-                        }
-                        let begin = self.heap.len();
-                        let start = start as usize;
-                        let end = start + length as usize;
-                        self.heap.extend_from_within(start..start + keep_front);
-                        self.heap.extend_from_slice(middle);
-                        self.heap.extend_from_within(end - keep_back..end);
-                        self.spans.push((begin as u32, (self.heap.len() - begin) as u32));
-                        (self.spans.len() - 1) as i64
-                    }
+        let mut numbers_read = 0usize;
+        let mut at = 0usize;
+        for &(hour, held) in &runs {
+            let mut key = 0u64;
+            for at in at..at + held {
+                key = key.saturating_add(packed(key_bytes, key_width, at));
+                let key = Ordinal::try_from(key).map_err(|_| bad("names a key out of range"))? as usize;
+                if key >= self.numbers.len() {
+                    self.numbers.resize(key + 1, 0);
+                    self.states.resize(key + 1, ABSENT);
                 }
-            };
-            self.numbers[key] = number;
-            self.states[key] = state;
-            sink.change(hour, key as Ordinal, self.cell(key))?;
+                let state = state_at(at);
+                let raw = if carries(state) {
+                    numbers_read += 1;
+                    number_at(numbers_read - 1)
+                } else {
+                    0
+                };
+                let number = if state != VALUE {
+                    raw
+                } else {
+                    match self.kind {
+                        ColumnKind::Number if self.states[key] == VALUE => self.numbers[key].wrapping_add(raw),
+                        ColumnKind::Number => raw,
+                        ColumnKind::Bytes => {
+                            let keep_front = bytes.count()?;
+                            let keep_back = bytes.count()?;
+                            let middle = bytes.blob()?;
+                            let (start, length) = if self.states[key] == VALUE { self.spans.get(self.numbers[key] as usize).copied().unwrap_or((0, 0)) } else { (0, 0) };
+                            if keep_front + keep_back > length as usize {
+                                return Err(bad("keeps more of a value than it held"));
+                            }
+                            let begin = self.heap.len();
+                            let start = start as usize;
+                            let end = start + length as usize;
+                            self.heap.extend_from_within(start..start + keep_front);
+                            self.heap.extend_from_slice(middle);
+                            self.heap.extend_from_within(end - keep_back..end);
+                            self.spans.push((begin as u32, (self.heap.len() - begin) as u32));
+                            (self.spans.len() - 1) as i64
+                        }
+                    }
+                };
+                self.numbers[key] = number;
+                self.states[key] = state;
+                sink.change(hour, key as Ordinal, self.cell(key))?;
+            }
+            at += held;
         }
         Ok(())
     }
@@ -597,6 +609,15 @@ impl EpochSink for EpochBuild {
         changes.keys.push(ordinal);
         changes.numbers.push(number);
         self.changes.push(state);
+        Ok(())
+    }
+
+    fn numbers(&mut self, hour: Hour, ordinals: &[Ordinal], values: &[i64]) -> Result<(), Refused> {
+        let changes = &mut self.epoch.changes;
+        changes.hours.resize(changes.hours.len() + ordinals.len(), hour);
+        changes.keys.extend_from_slice(ordinals);
+        changes.numbers.extend_from_slice(values);
+        self.changes.resize(self.changes.len() + ordinals.len(), VALUE);
         Ok(())
     }
 

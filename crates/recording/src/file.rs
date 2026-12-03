@@ -7,7 +7,7 @@ use recording_format::ids::year_of;
 use recording_format::{Birth, ColumnKind, FACT_TABLE, FormDecl, FormKind, RecordingFile, RunDir, Shape, TableDir};
 
 use crate::facts::{FactPack, Pack};
-use crate::plane::{ABSENT, Changes, MISSING, Plane, UNRECORDED};
+use crate::plane::{ABSENT, Changes, MISSING, Plane, UNRECORDED, Words};
 use crate::source::{
     Amendment, Chunks, Epoch, EpochEntry, Lexicon, LogRows, Parent, RunInfo, Segment, Source, SummaryBlock, SummaryEntry, TableInfo, YearPage, capture_of, kind_of,
 };
@@ -301,6 +301,18 @@ impl recording_format::EpochSink for Sink {
     fn change(&mut self, hour: Hour, ordinal: u32, cell: recording_format::Cell<'_>) -> Result<(), recording_format::Refused> {
         let Some(epoch) = &mut self.epoch else { return Err(format_damage(io::Error::other("a change before its epoch began"))) };
         self.convert.change(&mut epoch.changes, hour, ordinal, cell).map_err(format_damage)
+    }
+
+    fn numbers(&mut self, hour: Hour, ordinals: &[u32], values: &[i64]) -> Result<(), recording_format::Refused> {
+        let Some(epoch) = &mut self.epoch else { return Err(format_damage(io::Error::other("a change before its epoch began"))) };
+        if self.convert.alive || optional(self.convert.kind) || matches!(epoch.changes.words, Words::Var(_)) {
+            for (&ordinal, &value) in ordinals.iter().zip(values) {
+                self.convert.change(&mut epoch.changes, hour, ordinal, recording_format::Cell::Value(recording_format::Value::Number(value))).map_err(format_damage)?;
+            }
+        } else {
+            epoch.changes.push_values(hour, ordinals, values);
+        }
+        Ok(())
     }
 
     fn end(&mut self, last: Hour) -> Result<(), recording_format::Refused> {

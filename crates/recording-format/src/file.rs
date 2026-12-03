@@ -234,6 +234,10 @@ impl<S: EpochSink + ?Sized> EpochSink for Checked<'_, S> {
         self.sink.change(hour, ordinal, cell)
     }
 
+    fn numbers(&mut self, hour: Hour, ordinals: &[Ordinal], values: &[i64]) -> Result<(), Refused> {
+        self.sink.numbers(hour, ordinals, values)
+    }
+
     fn end(&mut self, last: Hour) -> Result<(), Refused> {
         let last_part = self.entry.parts.last().map_or(self.entry.first, |part| part.through);
         if last != last_part {

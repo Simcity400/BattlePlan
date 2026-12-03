@@ -277,12 +277,37 @@ impl<'a> Bytes<'a> {
         Ok(())
     }
 
-    fn width(&mut self) -> Result<u32, Refused> {
+    pub fn width(&mut self) -> Result<u32, Refused> {
         let width = u32::from(self.u8()?);
         if width > 64 {
             return Err(Refused::damaged("a section", "packs values wider than 64 bits"));
         }
         Ok(width)
+    }
+}
+
+pub fn packed(bytes: &[u8], width: u32, at: usize) -> u64 {
+    match width {
+        0 => 0,
+        8 => u64::from(bytes[at]),
+        16 => u64::from(u16::from_le_bytes([bytes[2 * at], bytes[2 * at + 1]])),
+        32 => {
+            let four = &bytes[4 * at..4 * at + 4];
+            u64::from(u32::from_le_bytes([four[0], four[1], four[2], four[3]]))
+        }
+        64 => {
+            let eight = &bytes[8 * at..8 * at + 8];
+            u64::from_le_bytes([eight[0], eight[1], eight[2], eight[3], eight[4], eight[5], eight[6], eight[7]])
+        }
+        _ => {
+            let bit = at * width as usize;
+            let byte = bit / 8;
+            let end = (byte + 16).min(bytes.len());
+            let mut window = [0u8; 16];
+            window[..end - byte].copy_from_slice(&bytes[byte..end]);
+            let wide = u128::from_le_bytes(window) >> (bit % 8);
+            (wide as u64) & (u64::MAX >> (64 - width))
+        }
     }
 }
 
