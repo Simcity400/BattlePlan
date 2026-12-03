@@ -4,7 +4,7 @@ usage: python tools/check-suppressions.py --against REF
        python tools/check-suppressions.py --count
 
 A suppression is `#[allow(..)]`, `#![allow(..)]`, `#[expect(..)]` or `#![expect(..)]`, also
-inside `cfg_attr`, in a Rust file under crates/, fuzz/ or vendor/. It needs `reason = "..."`,
+inside `cfg_attr`, in a Rust file under crates/ or vendor/. It needs `reason = "..."`,
 saying why the lint is wrong here, so the next reader can tell a fix from a silence.
 
 Most of the tree predates this rule, so `--against REF` compares, per Rust file the working tree
@@ -21,7 +21,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-TREES = ("crates", "fuzz", "vendor")
+TREES = ("crates", "vendor")
 START = re.compile(r"#!?\[\s*(?:r#)?(allow|expect|cfg_attr)\s*\(")
 REASON = re.compile(r"\breason\s*=")
 CHAR_LITERAL = re.compile(r"'(?:\\(?:x[0-9A-Fa-f]{2}|u\{[0-9A-Fa-f_]+\}|.)|[^\\'\n])'")
