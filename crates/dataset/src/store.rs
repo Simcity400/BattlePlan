@@ -7,6 +7,7 @@ use replay_columnar::container::{self, Open, ReadAt};
 use timeline::{CacheKey, Span, ViewKey};
 
 use crate::Instance;
+use crate::live::Revision;
 
 pub const CHUNK_HOURS: i32 = 4320;
 
@@ -74,13 +75,13 @@ pub fn committed_identity(held: &(impl ReadAt + ?Sized)) -> io::Result<Vec<u8>> 
     committed_revision(held).map(revision_identity)
 }
 
-pub fn committed_revision(held: &(impl ReadAt + ?Sized)) -> io::Result<container::Revision> {
+pub fn committed_revision(held: &(impl ReadAt + ?Sized)) -> io::Result<Revision> {
     let (root, length) = container::locate(held, Open::Saved)?.ok_or_else(|| io::Error::other("the recording holds no saved revision yet, so it has no key"))?;
     let number = container::read_root(held, &root)?.revision;
-    Ok(container::Revision { number, length, root: root.digest })
+    Ok(Revision { number, length, root: root.digest })
 }
 
-pub fn revision_identity(revision: container::Revision) -> Vec<u8> {
+pub fn revision_identity(revision: Revision) -> Vec<u8> {
     let mut out = Vec::with_capacity(IDENTITY_DOMAIN.len() + 32);
     out.extend_from_slice(IDENTITY_DOMAIN);
     out.extend_from_slice(&revision.number.to_le_bytes());
