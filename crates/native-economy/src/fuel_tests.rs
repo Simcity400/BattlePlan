@@ -337,6 +337,7 @@ fn fuel_stock_dataset_stored_bytes_and_version_pin() {
     let instance = FUEL.instance(FUEL.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[8, 17]).unwrap();
     bake::carried::check_dataset(&campaign, registration, &instance, &[8, 17]).unwrap();
+    bake::shapes::property(&campaign, registration, &instance, 16).unwrap();
     println!("{}: {}", FUEL.name, bake::testing::stored_digest(&campaign, registration, &instance, &[8, 17]));
     bake::testing::assert_pin(&campaign, registration, &instance, &[8, 17], 1, "2752 bytes 18a3ef8d6d858f6eb6b645bfb3152cfd8f71ce3294aaf6ef832ad05b99df515e");
 }

@@ -434,6 +434,7 @@ fn territory_transfers_are_a_function_of_the_recording_carried_and_pinned() {
     let ordinary = campaign(ORDINARY);
     bake::testing::check_dataset(&ordinary, reg, &instance, &CUTS).unwrap();
     bake::carried::check_dataset(&ordinary, reg, &instance, &CUTS).unwrap();
+    bake::shapes::property(&ordinary, reg, &instance, 16).unwrap();
     bake::testing::check_dataset(&bake::testing::fixed_campaign(), reg, &instance, &[50, 120]).unwrap();
     bake::testing::assert_pin(&ordinary, reg, &instance, &CUTS, 1, "9390 bytes 7e779ff4a670c1e99d86f06dbfb4cc8fbc0bbafa7cd124de0f6e57c5de5ef9fa");
 }

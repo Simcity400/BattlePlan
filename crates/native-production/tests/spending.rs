@@ -432,6 +432,7 @@ fn production_spending_stored_bytes_and_version_pins() {
         bake::testing::check_dataset(&campaign, Registration::Chain(dataset), &instance, &[3, 10]).unwrap();
         if dataset.seed == dataset::Seed::RunStart {
             bake::carried::check_dataset(&campaign, Registration::Chain(dataset), &instance, &[3, 10]).unwrap();
+            bake::shapes::property(&campaign, Registration::Chain(dataset), &instance, 16).unwrap();
         }
         bake::testing::assert_pin(&campaign, Registration::Chain(dataset), &instance, &[3, 10], version, digest);
     }

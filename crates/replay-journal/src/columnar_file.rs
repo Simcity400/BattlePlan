@@ -166,6 +166,15 @@ mod hours {
         }
 
         pub fn hour(&mut self, manifest: &[u8], sections: &[u8]) -> io::Result<()> {
+            self.apply(manifest, sections, &mut |_, _| {})
+        }
+
+        #[cfg(any(test, feature = "test-support"))]
+        pub fn hour_seen(&mut self, manifest: &[u8], sections: &[u8], seen: &mut dyn FnMut(&Store, i32)) -> io::Result<()> {
+            self.apply(manifest, sections, seen)
+        }
+
+        fn apply(&mut self, manifest: &[u8], sections: &[u8], seen: &mut dyn FnMut(&Store, i32)) -> io::Result<()> {
             if !self.running {
                 return Err(io::Error::other("An hour needs a run under way"));
             }
@@ -194,6 +203,7 @@ mod hours {
             }
             self.adapter.applied(&mut self.store);
             self.writers.hour(manifest.branch, manifest.hour, self.run.1 == 0, &mut self.store)?;
+            seen(&self.store, manifest.hour);
             self.summaries.hour(&self.store, manifest.hour);
             self.store.end_hour(&mut self.file)?;
             self.adapter.moved(&mut self.store);

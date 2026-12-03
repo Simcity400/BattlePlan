@@ -1632,6 +1632,7 @@ mod tests {
         let instance = BATTLE_LINKS.instance(BATTLE_LINKS.defaults());
         bake::testing::check_dataset(&campaign, reg, &instance, &[3, 6]).unwrap();
         bake::carried::check_dataset(&campaign, reg, &instance, &[3, 6]).unwrap();
+        bake::shapes::property(&campaign, reg, &instance, 16).unwrap();
         bake::testing::check_dataset(&bake::testing::fixed_campaign(), reg, &instance, &[50, 120]).unwrap();
         bake::testing::assert_pin(&campaign, reg, &instance, &[3, 6], 1, "1143 bytes 026d5bddd6685f30e6faaafc56d25f7cacca814418d731e73d2685c27c1956f0");
     }

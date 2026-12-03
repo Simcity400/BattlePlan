@@ -286,20 +286,80 @@ pub struct LogOut {
     marked: Option<Entry>,
     entries: Vec<Entry>,
     settled: bool,
+    hour: i32,
+    closed: Vec<(i32, u64)>,
+    told: Option<Light>,
 }
 
 impl LogOut {
     pub fn new(descriptor: &Descriptor) -> Self {
         let indexed = descriptor.columns.iter().enumerate().filter(|(_, c)| c.indexed).filter_map(|(at, _)| u8::try_from(at).ok()).collect();
-        Self { columns: descriptor.columns.len(), indexed, light: Light::Never, said: None, marked: None, entries: Vec::new(), settled: true }
+        Self { columns: descriptor.columns.len(), indexed, light: Light::Never, said: None, marked: None, entries: Vec::new(), settled: true, hour: 0, closed: Vec::new(), told: None }
     }
 
     pub fn begin(&mut self, hour: i32) {
-        let _ = hour;
         self.settle();
         self.entries.clear();
+        self.closed.clear();
         self.marked = None;
         self.settled = false;
+        self.hour = hour;
+    }
+
+    pub fn close(&mut self, born: i32, id: u64) {
+        self.closed.push((born, id));
+    }
+
+    pub fn born_closed(&mut self, birth: Birth) {
+        let id = birth.id;
+        self.born(birth);
+        self.closed.push((self.hour, id));
+    }
+
+    pub fn closed(&mut self, out: &mut dyn FnMut(i32, u64)) {
+        for (born, id) in self.closed.drain(..) {
+            out(born, id);
+        }
+    }
+
+    fn header(&self) -> Vec<u8> {
+        crate::handover::bytes(|w| crate::handover::light(w, &self.light))
+    }
+
+    pub fn export(&self, part: u8, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        if !self.settled {
+            return false;
+        }
+        out(crate::handover::key(part, 0), self.header().as_slice());
+        true
+    }
+
+    pub fn import(&mut self, part: u8, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        if self.light != Light::Never || !self.settled || self.said.is_some() {
+            return Err("a log is handed over only into a freshly opened fold".to_owned());
+        }
+        let mut found = None;
+        for (low, bytes) in crate::handover::of(records, part) {
+            if low != 0 {
+                return Err(format!("the handed-over log holds a record {low:#x} besides its header"));
+            }
+            if found.replace(crate::handover::read("log header", bytes, crate::handover::light_of)?).is_some() {
+                return Err("the handed-over log holds two headers".to_owned());
+            }
+        }
+        self.light = found.ok_or_else(|| "the handed-over log holds no header".to_owned())?;
+        self.told = None;
+        Ok(())
+    }
+
+    pub fn changed(&mut self, part: u8, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let Some(told) = self.told.replace(self.light.clone()) else {
+            return false;
+        };
+        if told != self.light {
+            out(crate::handover::key(part, 0), Some(self.header().as_slice()));
+        }
+        true
     }
 
     pub fn dark(&mut self, dark: Dark) {

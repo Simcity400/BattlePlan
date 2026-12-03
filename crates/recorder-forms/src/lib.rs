@@ -1,0 +1,445 @@
+pub mod carry;
+pub mod cells;
+pub mod chain;
+pub mod decl;
+mod drive;
+pub mod logs;
+mod save;
+pub mod streams;
+
+#[cfg(test)]
+mod tests;
+
+use std::io;
+use std::sync::Arc;
+
+use dataset::definitions::Definitions;
+use dataset::{Descriptor, Facts, Instance, Kind, Registration, Seed as FoldSeed};
+use recording_format::{Carry, Class, ColumnKind, FormDecl, FormKind, Hour, Refresh, Seed, Standing, TableId, TableSpec};
+use recording_writer::{FormTables, Forms, HourIn, RunBegin};
+use replay_data::rows::TableId as RecordedTable;
+use widget_core::model::{CodecError, Reader as WireReader, Writer as WireWriter};
+
+use crate::carry::CarryWriter;
+use crate::chain::ChainWriter;
+use crate::decl::{DECLS, Decl, Shape};
+use crate::drive::{Driver, Folding};
+use crate::logs::LogWriter;
+use crate::streams::{HistoryWriter, SeriesWriter};
+
+pub const SERIES: &str = "#series";
+pub const TABLE: &str = "#table";
+pub const CHILDREN: &str = "#children";
+
+pub fn registration(name: &str) -> Option<Registration> {
+    [
+        native_air::DATASETS,
+        native_economy::DATASETS,
+        native_intelligence::DATASETS,
+        native_land::DATASETS,
+        native_naval::DATASETS,
+        native_players::DATASETS,
+        native_politics::DATASETS,
+        native_production::DATASETS,
+        native_research::DATASETS,
+        native_wars::DATASETS,
+        native_world::DATASETS,
+    ]
+    .into_iter()
+    .flat_map(|datasets| datasets.iter().copied())
+    .find(|registration| registration.name() == name)
+}
+
+pub fn instances(descriptor: &'static Descriptor) -> Vec<Instance> {
+    let mut chosen: Vec<Vec<(&'static str, &'static str)>> = vec![Vec::new()];
+    for param in descriptor.params {
+        chosen = chosen.into_iter().flat_map(|given| param.choices.iter().map(move |&choice| given.iter().copied().chain([(param.name, choice)]).collect())).collect();
+    }
+    chosen.into_iter().filter_map(|given| descriptor.params(given).ok()).map(|params| descriptor.instance(params)).collect()
+}
+
+pub fn form_name(instance: &Instance) -> String {
+    instance.to_string()
+}
+
+fn seed_of(registration: Registration) -> Seed {
+    match registration.seed() {
+        FoldSeed::BranchStart => Seed::Branch,
+        FoldSeed::RunStart | FoldSeed::HourBefore => Seed::Run,
+    }
+}
+
+pub fn kind_of(decl: &Decl, registration: Registration) -> FormKind {
+    match registration.streams().filter(|_| !registration.chain()) {
+        Some(Kind::Log) => FormKind::Log,
+        Some(Kind::History) => FormKind::Spans,
+        Some(Kind::Series) => FormKind::Totals,
+        None if decl.shape == Shape::Total => FormKind::Totals,
+        None => FormKind::Points,
+    }
+}
+
+pub fn facts(definitions: Arc<Definitions>) -> Facts {
+    Facts { definitions, ..Facts::default() }
+}
+
+pub(crate) enum Writer {
+    Chain { chain: ChainWriter, series: Option<SeriesWriter> },
+    Series(SeriesWriter),
+    History(HistoryWriter),
+    Log(LogWriter),
+    Withheld,
+}
+
+pub(crate) struct Recorded {
+    pub(crate) decl: &'static Decl,
+    pub(crate) registration: Registration,
+    pub(crate) instance: Instance,
+    pub(crate) name: String,
+    pub(crate) fold: Folding,
+    pub(crate) writer: Writer,
+    pub(crate) tables: Vec<(u32, bool)>,
+    pub(crate) withheld: Option<String>,
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) carry: Option<CarryWriter>,
+}
+
+pub struct RecordedForms {
+    facts: Facts,
+    datasets: Vec<Recorded>,
+    driver: Driver,
+    last: Option<Hour>,
+    resumed: bool,
+}
+
+fn decl_form(tables: &mut FormTables<'_>, name: String, kind: FormKind, carry: Carry, seed: Seed) -> recording_format::FormId {
+    let carry_table = carry == Carry::None && seed == Seed::Branch;
+    tables.form(FormDecl { name, kind, carry, seed, carry_table })
+}
+
+pub fn carried(decl: &Decl, registration: Registration) -> bool {
+    decl.not_live.is_none() && decl.carry == Carry::None && seed_of(registration) == Seed::Branch
+}
+
+fn state_spec(table: TableId, fields: &[(ColumnKind, Class)]) -> TableSpec {
+    TableSpec::state(table, Refresh::Hourly, false, fields)
+}
+
+impl RecordedForms {
+    pub fn new(definitions: Arc<Definitions>) -> RecordedForms {
+        let facts = facts(definitions);
+        let mut datasets = Vec::new();
+        for decl in DECLS {
+            let Some(registration) = registration(decl.name) else { continue };
+            for instance in instances(registration.descriptor()) {
+                datasets.push(Recorded {
+                    decl,
+                    registration,
+                    name: form_name(&instance),
+                    instance,
+                    fold: Folding::Off,
+                    writer: Writer::Withheld,
+                    tables: Vec::new(),
+                    withheld: decl.not_live.map(str::to_owned),
+                    bytes: Vec::new(),
+                    carry: None,
+                });
+            }
+        }
+        let registrations: Vec<Registration> = datasets.iter().map(|dataset| dataset.registration).collect();
+        let driver = Driver::new(&registrations, &facts);
+        RecordedForms { facts, datasets, driver, last: None, resumed: false }
+    }
+
+    pub fn keyed_tables(&self) -> Vec<RecordedTable> {
+        self.driver.keyed().collect()
+    }
+
+    pub fn written(&self) -> impl Iterator<Item = &str> + '_ {
+        self.datasets.iter().filter(|dataset| dataset.decl.not_live.is_none()).map(|dataset| dataset.name.as_str())
+    }
+
+    fn writer(dataset: &Recorded) -> Writer {
+        let (decl, registration) = (dataset.decl, dataset.registration);
+        let descriptor = registration.descriptor();
+        let index = |at: usize| dataset.tables.get(at).map(|&(index, _)| index);
+        if decl.not_live.is_some() {
+            return Writer::Withheld;
+        }
+        match (kind_of(decl, registration), index(0)) {
+            (_, None) => Writer::Withheld,
+            (kind @ (FormKind::Totals | FormKind::Points), Some(cells)) if registration.chain() => {
+                let chain = ChainWriter::new(cells, index(1).unwrap_or(cells), kind == FormKind::Totals, descriptor, decl);
+                Writer::Chain { chain, series: index(2).map(SeriesWriter::new) }
+            }
+            (FormKind::Totals | FormKind::Points, Some(table)) => Writer::Series(SeriesWriter::new(table)),
+            (FormKind::Spans, Some(table)) => Writer::History(HistoryWriter::new(table)),
+            (FormKind::Log, Some(table)) => Writer::Log(LogWriter::new(table, index(1).unwrap_or(table), descriptor, decl)),
+        }
+    }
+
+    fn declare(dataset: &mut Recorded, tables: &mut FormTables<'_>) {
+        let (decl, registration, name) = (dataset.decl, dataset.registration, dataset.name.clone());
+        let carry = decl.carry;
+        let seed = seed_of(registration);
+        let kind = kind_of(decl, registration);
+        let descriptor = registration.descriptor();
+        let form = decl_form(tables, name.clone(), kind, carry, seed);
+        dataset.tables = if decl.not_live.is_some() {
+            vec![(tables.declare(state_spec(TableId::Form(form), &[(ColumnKind::Bytes, Class::Rare)])), false)]
+        } else {
+            match kind {
+                FormKind::Totals | FormKind::Points if registration.chain() => {
+                    let cells = if kind == FormKind::Totals {
+                        tables.declare(recording_format::forms::totals_spec(TableId::Form(form), &[Class::Hourly]))
+                    } else {
+                        tables.declare(state_spec(TableId::Form(form), &[(ColumnKind::Bytes, Class::Rare)]))
+                    };
+                    let attrs_form = decl_form(tables, format!("{name}{TABLE}"), FormKind::Points, carry, seed);
+                    let attrs = tables.declare(state_spec(TableId::Form(attrs_form), &[(ColumnKind::Bytes, Class::Rare); 3]));
+                    let mut held = vec![(cells, false), (attrs, false)];
+                    if registration.streams().is_some() {
+                        let series_form = decl_form(tables, format!("{name}{SERIES}"), FormKind::Totals, carry, seed);
+                        held.push((tables.declare(recording_format::forms::totals_spec(TableId::Form(series_form), &[Class::Hourly])), false));
+                    }
+                    held
+                }
+                FormKind::Totals | FormKind::Points => vec![(tables.declare(recording_format::forms::totals_spec(TableId::Form(form), &[Class::Hourly])), false)],
+                FormKind::Spans => vec![(tables.declare(recording_format::forms::spans_spec(TableId::Form(form), &[(ColumnKind::Number, Class::Rare); 3])), false)],
+                FormKind::Log => {
+                    let fields = logs::fields(descriptor, decl);
+                    let index = tables.declare(TableSpec::log(TableId::Form(form), &logs::kinds(&fields)));
+                    let children_form = decl_form(tables, format!("{name}{CHILDREN}"), FormKind::Log, carry, seed);
+                    let children = tables.declare(TableSpec::log(TableId::Form(children_form), &logs::child_kinds(&fields)));
+                    vec![(index, true), (children, true)]
+                }
+            }
+        };
+        dataset.writer = Self::writer(dataset);
+        dataset.carry = carried(decl, registration).then(|| CarryWriter::new(tables.declare(state_spec(TableId::Carry(form), &[(ColumnKind::Bytes, Class::Rare)]))));
+    }
+
+    fn withhold(dataset: &mut Recorded, tables: &mut FormTables<'_>, why: &str) {
+        let reason = tables.lexicon().id(why);
+        for &(index, log) in &dataset.tables {
+            if log {
+                tables.log(index).standing(Standing::Withheld(reason));
+            } else {
+                tables.state(index).standing(Standing::Withheld(reason));
+            }
+        }
+        dataset.fold = Folding::Off;
+        dataset.writer = Writer::Withheld;
+        dataset.withheld = Some(why.to_owned());
+    }
+
+    fn write(dataset: &mut Recorded, tables: &mut FormTables<'_>, hour: Hour, first: bool, seed: bool) -> io::Result<()> {
+        let Recorded { fold, writer, bytes, name, decl, .. } = &mut *dataset;
+        let fault = match (fold, writer) {
+            (Folding::Chain(fold), Writer::Chain { chain, series }) => {
+                let changed = fold.take(chain.buffer());
+                match fold.fault() {
+                    Some(why) => Some(format!("{} stopped at hour {hour}: {why}", decl.name)),
+                    None => {
+                        if first || hour.rem_euclid(24) == 23 {
+                            bytes.clear();
+                            fold.take_day(bytes);
+                        }
+                        chain.hour(tables, fold.shown(), changed, first)?;
+                        if let (Some(series), Some(out)) = (series.as_mut(), fold.series()) {
+                            bytes.clear();
+                            out.take(bytes);
+                            if seed {
+                                bytes.clear();
+                                out.seed(bytes);
+                            }
+                            series.hour(tables, hour, bytes, name)?;
+                        }
+                        None
+                    }
+                }
+            }
+            (Folding::Stream(stream), writer) => {
+                bytes.clear();
+                stream.take(bytes);
+                if seed {
+                    bytes.clear();
+                    stream.seed(bytes);
+                }
+                match writer {
+                    Writer::Series(series) => series.hour(tables, hour, bytes, name)?,
+                    Writer::History(history) => history.hour(tables, hour, bytes, name)?,
+                    Writer::Log(log) => {
+                        log.hour(tables, hour, bytes)?;
+                        stream.closed(&mut |born: i32, id: u64| log.close(born, id));
+                    }
+                    Writer::Chain { .. } | Writer::Withheld => {}
+                }
+                None
+            }
+            _ => None,
+        };
+        if let Some(why) = fault {
+            Self::withhold(dataset, tables, &why);
+        }
+        Ok(())
+    }
+}
+
+impl Forms for RecordedForms {
+    fn begin_run(&mut self, begin: &RunBegin<'_>, tables: &mut FormTables<'_>) -> io::Result<()> {
+        self.driver.begin_run();
+        self.last = None;
+        for dataset in &mut self.datasets {
+            Self::declare(dataset, tables);
+            if let Some(why) = dataset.decl.not_live {
+                Self::withhold(dataset, tables, why);
+                continue;
+            }
+            dataset.withheld = None;
+            dataset.fold = Folding::open(dataset.registration, &dataset.instance, &self.facts);
+            if dataset.carry.is_none() {
+                continue;
+            }
+            let outcome = match (&begin.start.join, begin.committed) {
+                (None, _) => Ok(()),
+                (Some(join), Some(file)) if join.carried => carry::parent_records(file, join, &dataset.name).and_then(|records| {
+                    dataset.fold.import(&records)?;
+                    for hour in carry::gaps(join, begin.start.first) {
+                        dataset.fold.gap(hour);
+                    }
+                    Ok(())
+                }),
+                (Some(_), _) => Err(carry::NOT_CARRIED.to_owned()),
+            };
+            if outcome.is_err() {
+                dataset.fold = Folding::open(dataset.registration, &dataset.instance, &self.facts);
+            }
+            if let Some(carry) = &dataset.carry {
+                carry.seeded(tables, outcome);
+            }
+        }
+        Ok(())
+    }
+
+    fn hour(&mut self, hour: &HourIn<'_>, tables: &mut FormTables<'_>) -> io::Result<()> {
+        {
+            let mut folds: Vec<&mut Folding> = self.datasets.iter_mut().map(|dataset| &mut dataset.fold).collect();
+            self.driver.hour(hour.hour, hour.first, hour.store, &mut folds)?;
+        }
+        for dataset in &mut self.datasets {
+            Self::write(dataset, tables, hour.hour, hour.first, hour.first || self.resumed)?;
+            if let Some(carry) = &mut dataset.carry
+                && !matches!(dataset.fold, Folding::Off)
+            {
+                match dataset.fold.changed().filter(|_| !hour.first && !self.resumed) {
+                    Some(changed) => carry.changed(tables, changed),
+                    None => carry.hour(tables, dataset.fold.records()),
+                }
+            }
+        }
+        self.resumed = false;
+        self.last = Some(hour.hour);
+        Ok(())
+    }
+
+    fn end_run(&mut self, last: Hour, tables: &mut FormTables<'_>) -> io::Result<()> {
+        let _ = (last, tables);
+        self.last = None;
+        Ok(())
+    }
+
+    fn save(&self) -> io::Result<Vec<u8>> {
+        let mut w = WireWriter::default();
+        w.u8(save::VERSION);
+        w.opt(&self.last, |w, &hour| save::hour(w, hour));
+        w.usize(self.datasets.len());
+        for dataset in &self.datasets {
+            w.str(&dataset.name);
+            w.list(&dataset.tables, |w, &(index, log)| {
+                w.u64(u64::from(index));
+                w.u8(u8::from(log));
+            });
+            w.opt(&dataset.carry.as_ref().map(CarryWriter::table), |w, &table| w.u64(u64::from(table)));
+            if let Some(why) = &dataset.withheld {
+                w.u8(0);
+                w.str(why);
+                continue;
+            }
+            w.u8(1);
+            match &dataset.writer {
+                Writer::Chain { chain, series } => {
+                    chain.save(&mut w);
+                    if let Some(series) = series {
+                        series.save(&mut w);
+                    }
+                }
+                Writer::Series(series) => series.save(&mut w),
+                Writer::History(history) => history.save(&mut w),
+                Writer::Log(log) => log.save(&mut w),
+                Writer::Withheld => {}
+            }
+            let records = dataset.fold.records();
+            w.u8(u8::from(records.is_some()));
+            if let Some(records) = records {
+                save::records(&mut w, &records);
+            }
+        }
+        Ok(w.bytes)
+    }
+
+    fn load(&mut self, saved: &[u8]) -> io::Result<()> {
+        if saved.is_empty() {
+            return Ok(());
+        }
+        let mut r = WireReader::new(saved);
+        let version = r.u8().map_err(save::codec)?;
+        if version != save::VERSION {
+            return Err(save::invalid(format!("the derived forms were saved in version {version} of their state, and this build reads version {}", save::VERSION)));
+        }
+        let last = r.opt(save::hour_of).map_err(save::codec)?;
+        for _ in 0..r.usize().map_err(save::codec)? {
+            let name = r.str().map_err(save::codec)?;
+            let dataset = self.datasets.iter_mut().find(|dataset| *dataset.name == *name).ok_or_else(|| save::invalid(format!("the derived forms saved {name}, which this build does not write")))?;
+            dataset.tables = r
+                .list(|r| Ok((u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)?, r.u8()? != 0)))
+                .map_err(save::codec)?;
+            let carry = r.opt(|r| u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)).map_err(save::codec)?;
+            dataset.carry = carry.map(CarryWriter::new);
+            if r.u8().map_err(save::codec)? == 0 {
+                dataset.withheld = Some(r.str().map_err(save::codec)?.to_string());
+                dataset.fold = Folding::Off;
+                dataset.writer = Writer::Withheld;
+                continue;
+            }
+            dataset.withheld = None;
+            dataset.writer = Self::writer(dataset);
+            match &mut dataset.writer {
+                Writer::Chain { chain, series } => {
+                    chain.load(&mut r).map_err(save::codec)?;
+                    if let Some(series) = series {
+                        series.load(&mut r).map_err(save::codec)?;
+                    }
+                }
+                Writer::Series(series) => series.load(&mut r).map_err(save::codec)?,
+                Writer::History(history) => history.load(&mut r).map_err(save::codec)?,
+                Writer::Log(log) => log.load(&mut r).map_err(save::codec)?,
+                Writer::Withheld => {}
+            }
+            if r.u8().map_err(save::codec)? == 0 {
+                return Err(save::invalid(format!("{} cannot be continued after a stop: its fold keeps no state it can hand over", dataset.name)));
+            }
+            let records = save::records_of(&mut r).map_err(save::codec)?;
+            let mut fold = Folding::open(dataset.registration, &dataset.instance, &self.facts);
+            fold.import(&records).map_err(|why| save::invalid(format!("{} cannot be continued after a stop: {why}", dataset.name)))?;
+            dataset.fold = fold;
+            if let Some(carry) = &mut dataset.carry {
+                carry.resume(Some(&records));
+            }
+        }
+        self.last = last;
+        self.driver.resync();
+        self.resumed = true;
+        Ok(())
+    }
+}

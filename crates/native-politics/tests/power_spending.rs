@@ -711,6 +711,7 @@ fn politics_power_spending_political_stored_bytes_and_version_pin() {
     let instance = POWER_SPENDING.instance(params);
     bake::testing::check_dataset(&campaign, Registration::Chain(&DATASET), &instance, &[4, 11]).unwrap();
     bake::carried::check_dataset(&campaign, Registration::Chain(&DATASET), &instance, &[4, 11]).unwrap();
+    bake::shapes::property(&campaign, Registration::Chain(&DATASET), &instance, 16).unwrap();
     bake::testing::assert_pin(
         &campaign,
         Registration::Chain(&DATASET),
@@ -782,6 +783,7 @@ fn politics_power_spending_command_stored_bytes_and_version_pin() {
     let instance = POWER_SPENDING.instance(params);
     bake::testing::check_dataset(&campaign, Registration::Chain(&DATASET), &instance, &[4, 11]).unwrap();
     bake::carried::check_dataset(&campaign, Registration::Chain(&DATASET), &instance, &[4, 11]).unwrap();
+    bake::shapes::property(&campaign, Registration::Chain(&DATASET), &instance, 16).unwrap();
     bake::testing::assert_pin(
         &campaign,
         Registration::Chain(&DATASET),

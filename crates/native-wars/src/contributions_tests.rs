@@ -366,6 +366,7 @@ fn war_contributions_are_keyed_by_war_and_slot_a_function_of_the_recording_and_p
     let ordinary = campaign(ORDINARY);
     bake::testing::check_dataset(&ordinary, registration, &instance, &CUTS).unwrap();
     bake::carried::check_dataset(&ordinary, registration, &instance, &CUTS).unwrap();
+    bake::shapes::property(&ordinary, registration, &instance, 16).unwrap();
     bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
     bake::testing::assert_pin(&ordinary, registration, &instance, &CUTS, 1, "9405 bytes 9bd3ad8b7e77924af8d62b5c90129501185f334eef0cb41750955bf655b32987");
 }
