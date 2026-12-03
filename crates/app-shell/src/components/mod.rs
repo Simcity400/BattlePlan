@@ -1466,7 +1466,7 @@ pub fn mark(ui: &mut Ui, kit: &Kit, mark: Mark, name: &str, enabled: bool) -> Re
     on_hover_tooltip(response, kit, name, false)
 }
 
-fn tip_value(kit: &Kit, value: &TipValue, tone: Tone) -> (RichText, Option<String>) {
+fn tip_value(kit: &Kit, value: &TipValue, tone: Tone) -> RichText {
     let c = &kit.c;
     let toned = match tone {
         Tone::Default => c.overlay_ink,
@@ -1474,16 +1474,9 @@ fn tip_value(kit: &Kit, value: &TipValue, tone: Tone) -> (RichText, Option<Strin
         Tone::Negative => c.negative_ink,
         Tone::Muted => c.overlay_quiet_ink,
     };
-    let figure = |text: String| kit.weighted(text, if tone == Tone::Muted { c.tooltip_font } else { c.tooltip_value_font }, kit.ink(toned));
-    let quiet = |text: &str| kit.weighted(text, c.tooltip_font, kit.ink(c.overlay_quiet_ink));
-    let why = |reason: &str| (!reason.is_empty()).then(|| reason.to_owned());
-    match value {
-        TipValue::Figure(text) | TipValue::Text(text) => (figure(text.clone()), None),
-        TipValue::Partial { figure: f, reason } => (figure(format!("{f} ({})", widget_core::format::PARTIAL_LABEL)), why(reason)),
-        TipValue::AtLeast { figure: f, reason } => (figure(format!("≥ {f}")), why(reason)),
-        TipValue::NotRecorded(reason) => (quiet(widget_core::format::NOT_RECORDED_LABEL), why(reason)),
-        TipValue::NotApplicable(reason) => (quiet(widget_core::format::NOT_APPLICABLE_LABEL), why(reason)),
-        TipValue::Pending(reason) => (quiet(widget_core::format::LOADING_LABEL), why(reason)),
+    match crate::details::layout::value_text(value) {
+        (text, true) => kit.weighted(text, c.tooltip_font, kit.ink(c.overlay_quiet_ink)),
+        (text, false) => kit.weighted(text, if tone == Tone::Muted { c.tooltip_font } else { c.tooltip_value_font }, kit.ink(toned)),
     }
 }
 
@@ -1520,10 +1513,8 @@ fn tip_row(ui: &Ui, kit: &Kit, tip: &Tooltip, row: &widget_core::TipRow) -> Row 
     let quiet = kit.ink(c.overlay_quiet_ink);
     let size = |text: &RichText| egui::WidgetText::from(text.clone()).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::FontSelection::Default).size();
     let label = if row.strong { kit.weighted(&row.label, c.tooltip_value_font, kit.ink(c.overlay_ink)) } else { kit.weighted(&row.label, c.tooltip_font, quiet) };
-    let (figure, why) = tip_value(kit, &row.value, row.tone);
-    let mut value = vec![figure];
+    let mut value = vec![tip_value(kit, &row.value, row.tone)];
     value.extend(tip.row_hour(row).map(|hour| kit.weighted(widget_core::date::format_date_time(hour), TypeRole::Label, quiet)));
-    value.extend(why.map(|why| kit.weighted(why, TypeRole::Label, quiet)));
     let step = c.tooltip_mark_gap;
     let marks = [row.indent.then_some(c.tooltip_swatch_size), row.swatch.map(|_| c.tooltip_swatch_size), row.art.as_ref().map(|_| c.tooltip_row_flag_width)].into_iter().flatten().map(|w| w + step).sum();
     let measured = size(&label);
