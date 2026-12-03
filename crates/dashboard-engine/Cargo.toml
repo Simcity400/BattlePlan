@@ -12,6 +12,9 @@ doctest = false
 [dependencies]
 dataset.workspace = true
 platform.workspace = true
+replay-columnar.workspace = true
+replay-data.workspace = true
+replay-lanes.workspace = true
 replay-recording.workspace = true
 scene-marks.workspace = true
 timeline.workspace = true
@@ -34,7 +37,6 @@ native-diplomacy.workspace = true
 native-world.workspace = true
 proptest.workspace = true
 recorder-derive-framework.workspace = true
-replay-data.workspace = true
 replay-journal = { workspace = true, features = ["test-support"] }
 scene-style.workspace = true
 

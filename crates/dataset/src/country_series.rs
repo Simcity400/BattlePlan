@@ -45,6 +45,15 @@ impl CountrySeries {
         let at = self.inputs.len().checked_sub(1).unwrap_or_else(|| panic!("{} declares no table", self.descriptor.name));
         (at, self.inputs[at].table)
     }
+
+    pub fn source(&self) -> (TableId, usize) {
+        let (_, table) = self.table();
+        (table, fold::column(table, self.value))
+    }
+
+    pub fn unrecorded(&self) -> String {
+        format!("{} at this hour", self.missing)
+    }
 }
 
 pub struct Declared {
@@ -87,7 +96,7 @@ impl Declared {
         });
         Reading::Missing(Arc::from(match said {
             Some(why) => format!("{}: {why}", self.series.missing),
-            None => format!("{} at this hour", self.series.missing),
+            None => self.series.unrecorded(),
         }))
     }
 
