@@ -394,6 +394,14 @@ fn equipment_designs_dataset_and_view_track_obsolete_state_types_and_refusals() 
     let model = project(view, Some("KQA"), h2, BASE_HOUR + 2).unwrap();
     let keys = widget_table::sorted_keys(&model, &TableState::default());
     assert_eq!(keys.iter().map(RowKey::as_str).collect::<Vec<_>>(), [carbine_key.as_str(), cannon_key.as_str()], "Current sorts before Obsolete");
+    for (key, variant) in [(&carbine_key, CARBINE), (&cannon_key, CANNON)] {
+        assert_eq!(linked(&model, key), Some((designs_view::DETAIL.to_owned(), format!("design:{variant}"))), "a design row opens the equipment designer for its variant");
+    }
+}
+
+fn linked(model: &TableModel, key: &str) -> Option<(String, String)> {
+    let row = model.rows().position(&RowKey::from(key))?;
+    model.rows().info(row).detail.as_ref().map(|d| (d.detail.to_string(), d.subject.to_string()))
 }
 
 #[test]
@@ -439,6 +447,9 @@ fn industrial_organisations_dataset_and_view_track_details_policies_cooldowns_an
     let model = project(view, Some("KQA"), h0, BASE_HOUR).unwrap();
     let keys = widget_table::sorted_keys(&model, &TableState::default());
     assert_eq!(keys.iter().map(RowKey::as_str).collect::<Vec<_>>(), [foundry_key.as_str(), guild_key.as_str()], "sorted descending by size");
+    for (key, organisation) in [(&foundry_key, FOUNDRY), (&guild_key, DOCKYARD_GUILD)] {
+        assert_eq!(linked(&model, key), Some((organisations_view::DETAIL.to_owned(), format!("mio:{organisation}"))), "an organisation row opens its organisation's window");
+    }
 }
 
 fn check_and_pin(dataset: &'static dataset::fold::Dataset, version: u32, digest: &str) {
