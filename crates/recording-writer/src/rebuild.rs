@@ -10,7 +10,7 @@ use replay_columnar::store::{Listed, Store};
 use replay_columnar::unit::Discard;
 
 use crate::spec::Recorded;
-use crate::texts::{TEXTS, text_key};
+use crate::texts::{REASON, TEXTS, text_key};
 use crate::transpose::{ROWS, STRINGS, row_key};
 
 fn invalid(what: impl Into<String>) -> io::Error {
@@ -138,12 +138,17 @@ impl Place<'_> {
         self.ids.get(text).copied().ok_or_else(|| invalid("a recorded text the recorder's strings do not hold"))
     }
 
-    fn status(&self, standing: Option<Standing>, lexicon: &recording_format::Lexicon) -> io::Result<Status> {
+    fn status(&self, standing: Option<Standing>, lexicon: &recording_format::Lexicon, reason: Option<u32>) -> io::Result<Status> {
         Ok(match standing {
             None | Some(Standing::NotRecorded(_) | Standing::Withheld(_)) => Status::NotRecorded,
             Some(Standing::Complete) => Status::Complete,
             Some(Standing::Truncated { missing }) => Status::Truncated { missing },
-            Some(Standing::Unavailable(reason)) => Status::Unavailable { reason: self.id(lexicon.get(reason).unwrap_or_default().as_bytes())? },
+            Some(Standing::Unavailable(text)) => Status::Unavailable {
+                reason: match reason {
+                    Some(id) => id,
+                    None => self.id(lexicon.get(text).unwrap_or_default().as_bytes())?,
+                },
+            },
         })
     }
 
@@ -289,7 +294,7 @@ pub fn rebuild_store(
         let table = recorded.store;
         let at = table_at(&dir, recorded.spec.table)?;
         let standing = dir.tables[at].standings.at(through);
-        let status = place.status(standing, &lexicon)?;
+        let status = place.status(standing, &lexicon, now.texts.get(&text_key(table, REASON, 0)).copied())?;
         let kept = kept.get(&table).copied().unwrap_or_default();
         if recorded.spec.shape == Shape::Log {
             store.status(table, status, true, kept.sampled, false)?;

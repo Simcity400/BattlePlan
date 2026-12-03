@@ -8,9 +8,10 @@ use recording_format::{
 use replay_columnar::manifest::Status;
 use replay_columnar::state::Kind as Held;
 use replay_columnar::store::{Last, Store, Strings, TableView, Value};
+use replay_columnar::store::Value as StoreValue;
 
 use crate::spec::Recorded;
-use crate::texts::{Texts, text_key};
+use crate::texts::{REASON, Texts, text_key};
 
 pub const NOT_READ: &str = "the collector did not read this table this hour";
 
@@ -261,6 +262,13 @@ impl Transposer {
             let view = store.view(place.store);
             let kinds = store.kinds(place.store);
             let standing = (whole || held.status_changed).then(|| standing(view.status(), strings, run.lexicon()));
+            if standing.is_some() {
+                let reason = match view.status() {
+                    Status::Unavailable { reason } => StoreValue::Text(reason),
+                    _ => StoreValue::Unrecorded,
+                };
+                texts.push(self.texts.cell(store, text_key(place.store, REASON, 0), reason));
+            }
             let mut scratch = vec![[0u8; 8]; kinds.len()];
             if place.shape == Shape::Log {
                 let table = run.log(place.index).ok_or_else(|| invalid("a log table is held as state"))?;
