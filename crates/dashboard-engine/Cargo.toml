@@ -12,6 +12,7 @@ doctest = false
 [dependencies]
 dataset.workspace = true
 platform.workspace = true
+rayon.workspace = true
 replay-columnar.workspace = true
 replay-data.workspace = true
 replay-lanes.workspace = true
