@@ -996,7 +996,10 @@ fn a_recording_compacted_then_continued_with_daily_commits_and_compacted_again_i
             write_runs(&mut whole, earlier, 0).expect("the earlier runs");
             write_runs(&mut whole, later, split as u32).expect("the later runs");
             let reference = whole.into_sink();
-            let first = compacted(&written_runs(earlier, &committed, true), None, &committed);
+            let daily_layout = written_runs(earlier, &committed, true);
+            let held = RecordingFile::open(Arc::new(daily_layout.clone())).expect("the daily recording opens");
+            assert_eq!(recording_format::writer::compact::compacted_through(&held).expect("its runs"), None, "seed {seed}: no run of the daily layout is compact");
+            let first = compacted(&daily_layout, None, &committed);
             let taken = RecordingFile::open(Arc::new(first.clone())).expect("the compacted recording opens");
             let (mut writer, _) = HourWriter::resume(first.clone(), &taken, committed.clone(), forms_of(true)).expect("the compacted recording is taken up");
             write_runs(&mut writer, later, split as u32).expect("the later runs go on");
@@ -1005,6 +1008,14 @@ fn a_recording_compacted_then_continued_with_daily_commits_and_compacted_again_i
             let again = compacted(&continued, Some(taken.revision()), &committed);
             assert!(again.starts_with(&first), "seed {seed}: the second compaction keeps the first one's bytes");
             assert!(again == reference, "seed {seed} rule {rule:?}: compacted twice, {} bytes against the uncommitted file's {}", again.len(), reference.len());
+            let file = RecordingFile::open(Arc::new(continued.clone())).expect("the continued recording opens");
+            assert_eq!(recording_format::writer::compact::compacted_through(&file).expect("its runs"), Some(taken.revision()), "seed {seed}: the compact runs end where the first compaction ended");
+            let scratch = Scratch::new(&format!("compaction-earliest-{seed}"));
+            let path = scratch.recording(&continued);
+            let how = how(&committed, 2);
+            let outcome = crate::compact::compact_path_from(&path, crate::compact::Start::Earliest(None), &how, &|| false, crate::compact::copy_file, crate::compact::synced);
+            assert!(matches!(outcome, crate::compact::Outcome::Compacted { .. }), "{outcome}");
+            assert!(std::fs::read(&path).expect("the compacted recording") == reference, "seed {seed}: compacting from the earliest run not compact is the uncommitted file");
         }
     }
 }

@@ -9,7 +9,7 @@ use branch_links::{Clocks, Counters, Evidence as Links, Extent, counters, found_
 use recording_format::{CloseRules, Codec, Evidence, FileSink, Join, ReadAt, RecordingFile, RunId, RunStart, StartReason};
 use replay_data::rows::{ClockRow, TableId};
 use recording_writer::{Cadence, Forms, HourTimings, HourWriter, KeptForms, NoForms, Settings as HourSettings, records};
-use recording_writer::compact::{Compacting, THREADS, temporary};
+use recording_writer::compact::{Compacting, Start, THREADS, compact_path_from, copy_file, synced, temporary};
 pub use recording_writer::compact::{Outcome as Compaction, compact_path};
 pub use recording_writer::{NOT_CONTINUED, not_continued};
 use replay_columnar::{
@@ -564,6 +564,21 @@ pub fn cut_back(path: &Path, revision: Revision) -> io::Result<()> {
     let file = super::writer::open_for_writing(&held(), path)?;
     file.set_len(revision.length)?;
     file.sync_all()
+}
+
+fn format_revision(revision: Revision) -> recording_format::Revision {
+    recording_format::Revision { number: revision.number, length: revision.length, root: revision.root }
+}
+
+pub fn compact_ended(path: &Path, stop: &dyn Fn() -> bool) -> Option<Compaction> {
+    if !COMPACTS {
+        return None;
+    }
+    let start = match newest(path) {
+        Ok(newest) => Start::Earliest(newest.saved.filter(|saved| *saved != newest.revision).map(format_revision)),
+        Err(error) => return Some(Compaction::Failed(error.to_string())),
+    };
+    Some(compact_path_from(path, start, &COMPACTING, stop, copy_file, synced))
 }
 
 pub struct Newest {
@@ -1623,7 +1638,7 @@ impl LiveWriter {
         }
         let saved = self.saved.filter(|saved| *saved != last);
         let kept = [self.kept, saved].into_iter().flatten().max_by_key(|revision| revision.length);
-        let kept = kept.map(|revision| recording_format::Revision { number: revision.number, length: revision.length, root: revision.root });
+        let kept = kept.map(format_revision);
         let outcome = compact_path(&self.path, kept, &COMPACTING, &|| host.stopping());
         if let Compaction::Compacted { revision, .. } = outcome
             && self.saved == Some(last)

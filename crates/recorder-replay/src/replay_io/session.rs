@@ -851,7 +851,11 @@ impl Live {
         self.campaigns.remove(campaign);
         let _lock = NamesLock::wait(replay_dir).map_err(|error| failure(replay_dir, error))?;
         note_discard_locked(&campaign_dir, replay_dir, campaign, dropped)?;
-        finish_discard(&campaign_dir, replay_dir, campaign)
+        finish_discard(&campaign_dir, replay_dir, campaign)?;
+        if !campaign_dir.join(WRITING_FILE).exists() {
+            compact_ended(replay_dir, campaign, &|| false)?;
+        }
+        Ok(())
     }
 }
 
@@ -1347,7 +1351,19 @@ pub(super) fn end_campaign(
     for name in [STATE_FILE, WRITING_FILE] {
         let _ = fs::remove_file(campaign_dir.join(name));
     }
+    if !campaign_dir.join(WRITING_FILE).exists() {
+        compact_ended(replay_dir, campaign, &stop)?;
+    }
     Ok(ended)
+}
+
+fn compact_ended(replay_dir: &Path, campaign: &str, stop: &dyn Fn() -> bool) -> Result<()> {
+    if let Some(path) = locate(replay_dir, campaign)?
+        && let Some(outcome) = live::compact_ended(&path, stop)
+    {
+        println!("Campaign {campaign}: {outcome}");
+    }
+    Ok(())
 }
 
 pub(super) fn attach_facts(session_dir: &Path, path: &Path) -> Result<bool> {

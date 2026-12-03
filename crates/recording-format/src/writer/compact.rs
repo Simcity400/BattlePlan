@@ -85,6 +85,22 @@ pub fn base(file: &RecordingFile, kept: Option<Revision>) -> Result<Option<Revis
     }
 }
 
+pub fn compacted_through(file: &RecordingFile) -> Result<Option<Revision>, Refused> {
+    let finished = |run: &crate::RunId| file.root().open.iter().all(|open| open.run != *run);
+    let mut ends: Vec<u64> = file.runs().iter().filter(|run| finished(&run.run)).filter_map(|run| run.directory.map(|extent| extent.end())).collect();
+    ends.sort_unstable();
+    let mut through: Option<Revision> = None;
+    for end in ends {
+        let ended = revision_after(file, end)?;
+        let revision = ended.revision();
+        if !ended.root().open.is_empty() || revision.number != through.map_or(0, |held| held.number) + 1 {
+            break;
+        }
+        through = Some(revision);
+    }
+    Ok(through)
+}
+
 fn revision_after(file: &RecordingFile, from: u64) -> Result<RecordingFile, Refused> {
     const WINDOW: u64 = 1 << 16;
     let length = file.revision().length;
