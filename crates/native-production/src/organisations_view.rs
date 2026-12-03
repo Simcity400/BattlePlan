@@ -1,6 +1,6 @@
 use dataset::State;
 use views::common::COUNTRY;
-use views::table::{Link, Shown, TableLook, linked};
+use views::table::{Link, Shown, Subject, TableLook, linked};
 use views::{Beside, Choose, Family, OptionSpec, Options, Population, Program, Read, View};
 use widget_core::Direction;
 use widget_core::model::Valid;
@@ -14,7 +14,7 @@ const CHOOSE: &str = "Choose a country to see its organisations.";
 
 pub const DETAIL: &str = "game:industrial-organisation";
 pub const SUBJECT: &str = "mio:";
-pub const LINK: Link = Link { detail: DETAIL, subject: |key| crate::organisations::id_after_slot(key).map(|id| format!("{SUBJECT}{id}")) };
+pub const LINK: Link = Link { detail: DETAIL, subject: Subject::Key(|key| crate::organisations::id_after_slot(key).map(|id| format!("{SUBJECT}{id}"))) };
 
 const LOOK: TableLook = TableLook {
     who: "Organisation",
