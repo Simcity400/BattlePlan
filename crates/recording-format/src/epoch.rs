@@ -1,0 +1,543 @@
+use std::ops::Range;
+
+use crate::bits::{Bytes, Out};
+use crate::cell::{Cell, ColumnKind, State, Value, reason_of};
+use crate::envelope::{SectionKind, open_section, section};
+use crate::ids::{HOURS_A_DAY, Hour, Ordinal};
+use crate::refused::Refused;
+
+pub const CHUNK: usize = 1024;
+
+const VALUE: u8 = State::Value as u8;
+const ABSENT: u8 = State::Absent as u8;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Snapshot {
+    pub numbers: Vec<i64>,
+    pub states: Option<Vec<u8>>,
+}
+
+impl Snapshot {
+    pub fn len(&self) -> usize {
+        self.numbers.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.numbers.is_empty()
+    }
+
+    pub fn state(&self, ordinal: usize) -> u8 {
+        match &self.states {
+            None => VALUE,
+            Some(states) => states[ordinal],
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Changes {
+    pub hours: Vec<Hour>,
+    pub keys: Vec<Ordinal>,
+    pub states: Option<Vec<u8>>,
+    pub numbers: Vec<i64>,
+}
+
+impl Changes {
+    pub fn len(&self) -> usize {
+        self.keys.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty()
+    }
+
+    pub fn state(&self, at: usize) -> u8 {
+        match &self.states {
+            None => VALUE,
+            Some(states) => states[at],
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Epoch {
+    pub kind: ColumnKind,
+    pub first: Hour,
+    pub last: Hour,
+    pub snapshot: Snapshot,
+    pub changes: Changes,
+    pub days: Vec<u32>,
+    pub heap: Vec<u8>,
+    pub spans: Vec<(u32, u32)>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Column {
+    pub hour: Hour,
+    pub numbers: Vec<i64>,
+    pub states: Vec<u8>,
+}
+
+impl Column {
+    pub fn len(&self) -> usize {
+        self.numbers.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.numbers.is_empty()
+    }
+
+    pub fn get<'e>(&self, ordinal: Ordinal, epoch: &'e Epoch) -> Cell<'e> {
+        let at = ordinal as usize;
+        match self.states.get(at) {
+            None => Cell::Absent,
+            Some(&state) => epoch.cell(state, self.numbers[at]),
+        }
+    }
+
+    fn put(&mut self, ordinal: Ordinal, state: u8, number: i64) {
+        let at = ordinal as usize;
+        if at >= self.numbers.len() {
+            self.numbers.resize(at + 1, 0);
+            self.states.resize(at + 1, ABSENT);
+        }
+        self.numbers[at] = number;
+        self.states[at] = state;
+    }
+}
+
+impl Epoch {
+    pub fn keys(&self) -> usize {
+        self.snapshot.len()
+    }
+
+    pub fn cell(&self, state: u8, number: i64) -> Cell<'_> {
+        match State::from_bits(state) {
+            State::Value => match self.kind {
+                ColumnKind::Number => Cell::Value(Value::Number(number)),
+                ColumnKind::Bytes => {
+                    let (start, length) = self.spans.get(number as usize).copied().unwrap_or((0, 0));
+                    Cell::Value(Value::Bytes(&self.heap[start as usize..(start + length) as usize]))
+                }
+            },
+            State::Missing => Cell::Missing(reason_of(number)),
+            State::Unrecorded => Cell::Unrecorded,
+            State::Absent => Cell::Absent,
+        }
+    }
+
+    pub fn snapshot_cell(&self, ordinal: Ordinal) -> Cell<'_> {
+        let at = ordinal as usize;
+        if at >= self.snapshot.len() {
+            return Cell::Absent;
+        }
+        self.cell(self.snapshot.state(at), self.snapshot.numbers[at])
+    }
+
+    pub fn change(&self, at: usize) -> (Hour, Ordinal, Cell<'_>) {
+        (self.changes.hours[at], self.changes.keys[at], self.cell(self.changes.state(at), self.changes.numbers[at]))
+    }
+
+    pub fn holds(&self, hour: Hour) -> bool {
+        self.first <= hour && hour <= self.last
+    }
+
+    pub fn through(&self, hour: Hour) -> usize {
+        let count = self.changes.len();
+        if hour <= self.first {
+            return 0;
+        }
+        if hour >= self.last {
+            return count;
+        }
+        let day = ((hour - self.first - 1) / HOURS_A_DAY) as usize;
+        let low = if day == 0 { 0 } else { self.days.get(day - 1).copied().unwrap_or(0) as usize };
+        let high = self.days.get(day).copied().map_or(count, |high| high as usize).min(count);
+        low + self.changes.hours[low..high].partition_point(|&at| at <= hour)
+    }
+
+    pub fn slice(&self, after: Hour, through: Hour) -> Range<usize> {
+        let from = self.through(after);
+        let to = self.through(through).max(from);
+        from..to
+    }
+
+    pub fn column_at(&self, hour: Hour) -> Column {
+        let mut column = Column::default();
+        self.reset(&mut column, hour);
+        column
+    }
+
+    pub fn reset(&self, column: &mut Column, hour: Hour) {
+        column.numbers.clear();
+        column.numbers.extend_from_slice(&self.snapshot.numbers);
+        column.states.clear();
+        match &self.snapshot.states {
+            None => column.states.resize(self.snapshot.len(), VALUE),
+            Some(states) => column.states.extend_from_slice(states),
+        }
+        let range = self.slice(self.first, hour);
+        self.apply(column, range);
+        column.hour = hour.clamp(self.first, self.last);
+    }
+
+    pub fn advance(&self, column: &mut Column, hour: Hour) {
+        if hour < column.hour {
+            self.reset(column, hour);
+            return;
+        }
+        let range = self.slice(column.hour, hour);
+        self.apply(column, range);
+        column.hour = hour.min(self.last);
+    }
+
+    pub fn apply(&self, column: &mut Column, range: Range<usize>) {
+        for at in range {
+            column.put(self.changes.keys[at], self.changes.state(at), self.changes.numbers[at]);
+        }
+    }
+
+    pub fn history(&self, ordinal: Ordinal) -> impl Iterator<Item = (Hour, Cell<'_>)> + '_ {
+        let start = std::iter::once((self.first, self.snapshot_cell(ordinal)));
+        let changes = (0..self.changes.len()).filter(move |&at| self.changes.keys[at] == ordinal).map(move |at| {
+            let (hour, _, cell) = self.change(at);
+            (hour, cell)
+        });
+        start.chain(changes)
+    }
+
+    pub fn decode(raw: &[u8]) -> Result<Epoch, Refused> {
+        let mut bytes = open_section(SectionKind::Epoch, raw)?;
+        let kind = ColumnKind::from_tag(bytes.u8()?).ok_or_else(|| Refused::damaged("an epoch", "names an unknown column kind"))?;
+        let first = bytes.hour()?;
+        let span = bytes.varint_u32()?;
+        let last = Hour::try_from(i64::from(first) + i64::from(span)).map_err(|_| Refused::damaged("an epoch", "ends out of range"))?;
+        let keys = bytes.count()?;
+        let count = bytes.count()?;
+        let snapshot_bytes = bytes.count()?;
+        let mut epoch = Epoch {
+            kind,
+            first,
+            last,
+            snapshot: Snapshot::default(),
+            changes: Changes::default(),
+            days: Vec::new(),
+            heap: Vec::new(),
+            spans: Vec::new(),
+        };
+        let mut snapshot = Bytes::new(bytes.raw(snapshot_bytes)?);
+        epoch.decode_snapshot(&mut snapshot, keys)?;
+        snapshot.finish("an epoch's snapshot")?;
+        epoch.decode_changes(&mut bytes, count)?;
+        bytes.finish("an epoch")?;
+        Ok(epoch)
+    }
+
+    fn decode_snapshot(&mut self, bytes: &mut Bytes<'_>, keys: usize) -> Result<(), Refused> {
+        let chunks = bytes.count()?;
+        if chunks != keys.div_ceil(CHUNK) {
+            return Err(Refused::damaged("an epoch's snapshot", "holds another number of chunks than its keys need"));
+        }
+        let mut lengths = Vec::with_capacity(chunks.min(bytes.remaining()));
+        for _ in 0..chunks {
+            lengths.push(bytes.count()?);
+        }
+        self.snapshot.numbers.reserve(keys);
+        let mut states: Vec<u8> = Vec::new();
+        let mut planes = false;
+        for (chunk, &length) in lengths.iter().enumerate() {
+            let held = CHUNK.min(keys - chunk * CHUNK);
+            let mut part = Bytes::new(bytes.raw(length)?);
+            let flags = part.u8()?;
+            let start = self.snapshot.numbers.len();
+            if flags & 1 != 0 {
+                if !planes {
+                    states.resize(start, VALUE);
+                    planes = true;
+                }
+                part.plane(held, &mut states)?;
+            } else if planes {
+                states.resize(start + held, VALUE);
+            }
+            part.unpack_signed(held, &mut self.snapshot.numbers)?;
+            if self.kind == ColumnKind::Bytes {
+                for at in start..start + held {
+                    let state = if planes { states[at] } else { VALUE };
+                    if state == VALUE {
+                        let length = usize::try_from(self.snapshot.numbers[at]).map_err(|_| Refused::damaged("an epoch's snapshot", "holds a negative length"))?;
+                        let value = part.raw(length)?;
+                        self.snapshot.numbers[at] = self.push_bytes(value);
+                    }
+                }
+            }
+            part.finish("a snapshot chunk")?;
+        }
+        self.snapshot.states = planes.then_some(states);
+        Ok(())
+    }
+
+    fn push_bytes(&mut self, value: &[u8]) -> i64 {
+        let start = self.heap.len() as u32;
+        self.heap.extend_from_slice(value);
+        self.spans.push((start, value.len() as u32));
+        (self.spans.len() - 1) as i64
+    }
+
+    fn decode_changes(&mut self, bytes: &mut Bytes<'_>, count: usize) -> Result<(), Refused> {
+        let bad = |detail: &'static str| Refused::damaged("an epoch's change run", detail);
+        let days = bytes.count()?;
+        let mut total = 0u64;
+        self.days.reserve(days.min(bytes.remaining()));
+        for _ in 0..days {
+            total += bytes.varint()?;
+            if total > count as u64 {
+                return Err(bad("counts beyond its changes"));
+            }
+            self.days.push(total as u32);
+        }
+        let groups = bytes.count()?;
+        self.changes.hours.reserve(count);
+        let mut hour = i64::from(self.first);
+        for _ in 0..groups {
+            hour += bytes.zigzag()?;
+            let held = bytes.count()?;
+            let at = Hour::try_from(hour).map_err(|_| bad("names an hour out of range"))?;
+            if at <= self.first || at > self.last {
+                return Err(bad("holds a change outside its epoch"));
+            }
+            self.changes.hours.extend(std::iter::repeat_n(at, held));
+        }
+        if self.changes.hours.len() != count {
+            return Err(bad("holds another number of changes than its entry"));
+        }
+        let mut deltas = Vec::with_capacity(count);
+        bytes.unpack(count, &mut deltas)?;
+        self.changes.keys.reserve(count);
+        let mut key = 0u64;
+        for at in 0..count {
+            let fresh = at == 0 || self.changes.hours[at] != self.changes.hours[at - 1];
+            key = if fresh { deltas[at] } else { key + deltas[at] };
+            self.changes.keys.push(u32::try_from(key).map_err(|_| bad("names a key out of range"))?);
+        }
+        if bytes.u8()? != 0 {
+            let mut states = Vec::with_capacity(count);
+            bytes.plane(count, &mut states)?;
+            self.changes.states = Some(states);
+        }
+        let mut encoded = Vec::with_capacity(count);
+        bytes.unpack_signed(count, &mut encoded)?;
+        let mut prior_numbers = self.snapshot.numbers.clone();
+        let mut prior_states: Vec<u8> = match &self.snapshot.states {
+            None => vec![VALUE; self.snapshot.len()],
+            Some(states) => states.clone(),
+        };
+        self.changes.numbers.reserve(count);
+        for at in 0..count {
+            let key = self.changes.keys[at] as usize;
+            if key >= prior_numbers.len() {
+                prior_numbers.resize(key + 1, 0);
+                prior_states.resize(key + 1, ABSENT);
+            }
+            let state = self.changes.state(at);
+            let number = if state != VALUE {
+                encoded[at]
+            } else {
+                match self.kind {
+                    ColumnKind::Number if prior_states[key] == VALUE => prior_numbers[key].wrapping_add(encoded[at]),
+                    ColumnKind::Number => encoded[at],
+                    ColumnKind::Bytes => {
+                        let keep_front = bytes.count()?;
+                        let keep_back = bytes.count()?;
+                        let middle = bytes.blob()?;
+                        let (start, length) = if prior_states[key] == VALUE {
+                            self.spans.get(prior_numbers[key] as usize).copied().unwrap_or((0, 0))
+                        } else {
+                            (0, 0)
+                        };
+                        if keep_front + keep_back > length as usize {
+                            return Err(bad("keeps more of a value than it held"));
+                        }
+                        let begin = self.heap.len();
+                        let start = start as usize;
+                        let end = start + length as usize;
+                        self.heap.extend_from_within(start..start + keep_front);
+                        self.heap.extend_from_slice(middle);
+                        self.heap.extend_from_within(end - keep_back..end);
+                        self.spans.push((begin as u32, (self.heap.len() - begin) as u32));
+                        (self.spans.len() - 1) as i64
+                    }
+                }
+            };
+            prior_numbers[key] = number;
+            prior_states[key] = state;
+            self.changes.numbers.push(number);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ChangeRun {
+    first: Hour,
+    groups: Vec<(Hour, u32)>,
+    keys: Vec<Ordinal>,
+    states: Vec<u8>,
+    marked: bool,
+    numbers: Vec<i64>,
+    edits: Out,
+}
+
+impl ChangeRun {
+    pub fn new(first: Hour) -> ChangeRun {
+        ChangeRun { first, groups: Vec::new(), keys: Vec::new(), states: Vec::new(), marked: false, numbers: Vec::new(), edits: Out::new() }
+    }
+
+    pub fn first(&self) -> Hour {
+        self.first
+    }
+
+    pub fn len(&self) -> usize {
+        self.keys.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty()
+    }
+
+    pub fn push(&mut self, hour: Hour, key: Ordinal, cell: Cell<'_>, prior: Cell<'_>) {
+        debug_assert!(hour > self.first, "a change run holds hours after its snapshot");
+        match self.groups.last_mut() {
+            Some((at, held)) if *at == hour => {
+                debug_assert!(self.keys.last().is_some_and(|&last| last < key), "changes within an hour arrive in key order");
+                *held += 1;
+            }
+            _ => {
+                debug_assert!(self.groups.last().is_none_or(|&(at, _)| at < hour), "changes arrive in hour order");
+                self.groups.push((hour, 1));
+            }
+        }
+        self.keys.push(key);
+        let state = cell.state() as u8;
+        self.marked |= state != VALUE;
+        self.states.push(state);
+        let number = match (cell, prior) {
+            (Cell::Value(Value::Number(now)), Cell::Value(Value::Number(before))) => now.wrapping_sub(before),
+            (Cell::Value(Value::Number(now)), _) => now,
+            (Cell::Value(Value::Bytes(now)), prior) => {
+                let before: &[u8] = match prior {
+                    Cell::Value(Value::Bytes(before)) => before,
+                    _ => &[],
+                };
+                let front = now.iter().zip(before).take_while(|(a, b)| a == b).count();
+                let back = now[front..].iter().rev().zip(before[front..].iter().rev()).take_while(|(a, b)| a == b).count();
+                self.edits.varint(front as u64);
+                self.edits.varint(back as u64);
+                self.edits.blob(&now[front..now.len() - back]);
+                0
+            }
+            (Cell::Missing(reason), _) => crate::cell::reason_slot(reason),
+            (Cell::Unrecorded | Cell::Absent, _) => 0,
+        };
+        self.numbers.push(number);
+    }
+
+    pub fn encode(&self, last: Hour, out: &mut Out) {
+        let days = ((last - self.first).max(0) as usize).div_ceil(HOURS_A_DAY as usize);
+        out.varint(days as u64);
+        let mut group = 0usize;
+        let mut seen = 0u64;
+        for day in 0..days {
+            let end = self.first + HOURS_A_DAY * (day as Hour + 1);
+            let mut through = seen;
+            while let Some(&(hour, held)) = self.groups.get(group) {
+                if hour > end {
+                    break;
+                }
+                through += u64::from(held);
+                group += 1;
+            }
+            out.varint(through - seen);
+            seen = through;
+        }
+        out.varint(self.groups.len() as u64);
+        let mut hour = self.first;
+        for &(at, held) in &self.groups {
+            out.zigzag(i64::from(at) - i64::from(hour));
+            out.varint(u64::from(held));
+            hour = at;
+        }
+        let mut deltas = Vec::with_capacity(self.keys.len());
+        let mut at = 0usize;
+        for &(_, held) in &self.groups {
+            let mut previous = None;
+            for &key in &self.keys[at..at + held as usize] {
+                deltas.push(match previous {
+                    None => u64::from(key),
+                    Some(previous) => u64::from(key - previous),
+                });
+                previous = Some(key);
+            }
+            at += held as usize;
+        }
+        out.pack(&deltas);
+        if self.marked {
+            out.u8(1);
+            out.plane(&self.states);
+        } else {
+            out.u8(0);
+        }
+        out.pack_signed(&self.numbers);
+        out.raw(&self.edits.bytes);
+    }
+}
+
+pub fn encode_snapshot(kind: ColumnKind, numbers: &[i64], states: &[u8], values: &[Vec<u8>]) -> Vec<u8> {
+    let keys = numbers.len();
+    let mut out = Out::new();
+    let chunks = keys.div_ceil(CHUNK);
+    out.varint(chunks as u64);
+    let mut parts = Vec::with_capacity(chunks);
+    for chunk in 0..chunks {
+        let range = chunk * CHUNK..(chunk * CHUNK + CHUNK).min(keys);
+        let mut part = Out::new();
+        let plain = states[range.clone()].iter().all(|&state| state == VALUE);
+        part.u8(u8::from(!plain));
+        if !plain {
+            part.plane(&states[range.clone()]);
+        }
+        match kind {
+            ColumnKind::Number => part.pack_signed(&numbers[range.clone()]),
+            ColumnKind::Bytes => {
+                let lengths: Vec<i64> = range
+                    .clone()
+                    .map(|at| if states[at] == VALUE { values[at].len() as i64 } else { numbers[at] })
+                    .collect();
+                part.pack_signed(&lengths);
+                for at in range.clone() {
+                    if states[at] == VALUE {
+                        part.raw(&values[at]);
+                    }
+                }
+            }
+        }
+        out.varint(part.len() as u64);
+        parts.push(part);
+    }
+    for part in parts {
+        out.raw(&part.bytes);
+    }
+    out.bytes
+}
+
+pub fn encode_epoch(kind: ColumnKind, first: Hour, last: Hour, keys: usize, snapshot: &[u8], run: &ChangeRun) -> Vec<u8> {
+    let mut out = Out::new();
+    out.u8(kind.tag());
+    out.zigzag(i64::from(first));
+    out.varint((last - first) as u64);
+    out.varint(keys as u64);
+    out.varint(run.len() as u64);
+    out.varint(snapshot.len() as u64);
+    out.raw(snapshot);
+    run.encode(last, &mut out);
+    section(SectionKind::Epoch, &out.bytes)
+}

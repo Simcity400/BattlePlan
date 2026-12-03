@@ -1,0 +1,70 @@
+use std::fmt;
+use std::io;
+
+pub const OLDER_FORMAT: &str =
+    "This recording was made with an older BattlePlan and cannot be opened; record the campaign again";
+
+pub const NEWER_FORMAT: &str =
+    "This recording was made with a newer BattlePlan than this one; update BattlePlan to open it";
+
+pub const NOT_A_RECORDING: &str = "This file is not a BattlePlan recording";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refused {
+    OlderFormat { format: Option<u32> },
+    NewerFormat { format: u32 },
+    NotARecording,
+    NoRevision,
+    Damaged { what: &'static str, detail: String },
+    Codec { tag: u8 },
+    Io { kind: io::ErrorKind, detail: String },
+}
+
+impl Refused {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Refused::OlderFormat { .. } => "older recording format",
+            Refused::NewerFormat { .. } => "newer recording format",
+            Refused::NotARecording => "not a recording",
+            Refused::NoRevision => "no whole revision",
+            Refused::Damaged { .. } => "damaged recording",
+            Refused::Codec { .. } => "codec not in this build",
+            Refused::Io { .. } => "recording unreadable",
+        }
+    }
+
+    pub(crate) fn damaged(what: &'static str, detail: impl Into<String>) -> Refused {
+        Refused::Damaged { what, detail: detail.into() }
+    }
+}
+
+impl fmt::Display for Refused {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Refused::OlderFormat { .. } => out.write_str(OLDER_FORMAT),
+            Refused::NewerFormat { .. } => out.write_str(NEWER_FORMAT),
+            Refused::NotARecording => out.write_str(NOT_A_RECORDING),
+            Refused::NoRevision => out.write_str("The recording holds no whole revision: it was cut short before its first commit"),
+            Refused::Damaged { what, detail } => write!(out, "The recording is damaged: {what} {detail}"),
+            Refused::Codec { tag } => write!(out, "The recording uses codec {tag}, which this BattlePlan cannot read"),
+            Refused::Io { detail, .. } => write!(out, "The recording could not be read: {detail}"),
+        }
+    }
+}
+
+impl std::error::Error for Refused {}
+
+impl From<io::Error> for Refused {
+    fn from(error: io::Error) -> Self {
+        Refused::Io { kind: error.kind(), detail: error.to_string() }
+    }
+}
+
+impl From<Refused> for io::Error {
+    fn from(refused: Refused) -> Self {
+        match refused {
+            Refused::Io { kind, detail } => io::Error::new(kind, detail),
+            other => io::Error::new(io::ErrorKind::InvalidData, other),
+        }
+    }
+}
