@@ -1,7 +1,7 @@
 use std::marker::PhantomData;
 
 use crate::batch::{Stored, keep_stored};
-use crate::{AliveAt, Births, Buckets, CarriedAt, Changed, ColumnAt, History, HourRows, Key, LogAt, Moves, Refusal, SampledAt, SpansAt, Upcoming};
+use crate::{AliveAt, Births, Buckets, CarriedAt, Changed, ColumnAt, History, HourRows, Key, Lifetimes, LogAt, Moves, Refusal, SampledAt, SpansAt, Upcoming};
 
 #[doc(hidden)]
 pub enum Answer {
@@ -13,6 +13,7 @@ pub enum Answer {
     Next(Vec<(Key, Upcoming)>),
     History(History),
     Born(Births),
+    Lifetimes(Lifetimes),
     Log(LogAt),
     Spans(SpansAt),
     Carried(CarriedAt),
@@ -82,6 +83,7 @@ answered! {
     Next => Vec<(Key, Upcoming)>,
     History => History,
     Born => Births,
+    Lifetimes => Lifetimes,
     Log => LogAt,
     Spans => SpansAt,
     Carried => CarriedAt,
