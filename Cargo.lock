@@ -6995,6 +6995,7 @@ name = "fold-shapes"
 version = "0.1.0"
 dependencies = [
  "proptest",
+ "test-unify",
 ]
 
 [[package]]
