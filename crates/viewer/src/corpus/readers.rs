@@ -292,36 +292,6 @@ pub fn run(
             })
             .map_err(io::Error::other)
     });
-    for product in dashboard::content_check::check(Arc::clone(&resolved), &language) {
-        let reader = format!("dashboard.{}", product.key);
-        log.runs.push(ReaderRun {
-            reader: reader.clone(),
-            milliseconds: product.elapsed.as_millis(),
-            completed: product.error.is_none(),
-            not_run: None,
-            note: Some(product.note),
-        });
-        if let Some(error) = product.error {
-            log.note(&reader, Kind::ReaderError, error);
-        }
-        for finding in product.findings {
-            let mut diagnostic = Diagnostic::about(
-                &reader,
-                finding.kind.into(),
-                &finding.subject,
-                &finding.message,
-            );
-            diagnostic.count = finding.count;
-            diagnostic.examples = finding.examples;
-            if finding.file.is_some() {
-                diagnostic.file = finding.file;
-            }
-            if finding.line.is_some() {
-                diagnostic.line = finding.line;
-            }
-            log.diagnostics.push(diagnostic);
-        }
-    }
     (log.runs, log.diagnostics, log.state_history)
 }
 
