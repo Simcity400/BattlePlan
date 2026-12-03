@@ -125,6 +125,48 @@ impl NameKey {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Spelled<'k> {
+    Spelling(&'k str),
+    Unspelled(u64),
+    Unread(&'k str),
+}
+
+const UNSPELLED: u8 = 0;
+const UNREAD: u8 = 1;
+
+impl<'k> Spelled<'k> {
+    pub fn of(found: &'k Result<Option<&'k str>, String>, token: u32) -> Spelled<'k> {
+        match found {
+            Ok(Some(spelling)) => Spelled::Spelling(spelling),
+            Ok(None) => Spelled::Unspelled(u64::from(token)),
+            Err(why) => Spelled::Unread(why),
+        }
+    }
+
+    pub fn key(&self) -> NameKey {
+        match self {
+            Spelled::Spelling(spelling) => NameKey::Spelling(Arc::from(*spelling)),
+            Spelled::Unspelled(token) => NameKey::List(vec![NameKey::Code(UNSPELLED), NameKey::Id(*token)]),
+            Spelled::Unread(why) => NameKey::List(vec![NameKey::Code(UNREAD), NameKey::Recorded(Arc::from(*why))]),
+        }
+    }
+}
+
+impl NameKey {
+    pub fn spelled(&self) -> Option<Spelled<'_>> {
+        match self {
+            NameKey::Spelling(spelling) => Some(Spelled::Spelling(spelling)),
+            NameKey::List(keys) => match keys.as_slice() {
+                [NameKey::Code(UNSPELLED), NameKey::Id(token)] => Some(Spelled::Unspelled(*token)),
+                [NameKey::Code(UNREAD), NameKey::Recorded(why)] => Some(Spelled::Unread(why)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Named {
     Cells(Vec<widget_core::model::Cell>),
