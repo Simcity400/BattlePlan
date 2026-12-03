@@ -231,7 +231,7 @@ impl LogForm {
         Ok(out)
     }
 
-    fn occurrence(&self, row: &recording::LogRow, cells: &[Cell<'static>], asked: i32) -> Result<(Occurrence, Option<NameKey>), Refusal> {
+    fn occurrence(&self, row: &recording::LogRow, cells: &[Cell<'static>], asked: i32) -> Result<Occurrence, Refusal> {
         let cell = |at: u16| cells.get(usize::from(at)).ok_or_else(|| damaged(self.name, "a row shorter than its form"));
         let id = number(cell(ID)?).ok_or_else(|| damaged(self.name, "an occurrence with no id"))? as u64;
         let index = index_of(bytes(cell(INDEX)?).ok_or_else(|| damaged(self.name, "an occurrence with no index"))?).map_err(|why| damaged(self.name, format!("{why:?}")))?;
@@ -241,7 +241,7 @@ impl LogForm {
         };
         let name_key = self.name_key(cells, FIRST_CELL)?;
         let cells = self.cells(cells, FIRST_CELL, &id.to_string(), asked, name_key.as_ref())?;
-        Ok((Occurrence { born: row.born, id, index, cells, children: Vec::new(), amended }, name_key))
+        Ok(Occurrence { born: row.born, id, index, cells, children: Vec::new(), amended })
     }
 }
 
@@ -291,7 +291,7 @@ pub fn page(reader: &Reader, line: &Line, generation: &Generation, form: &LogFor
     let hi = total.saturating_sub(ask.offset);
     let lo = hi.saturating_sub(u64::from(ask.limit));
     let wanted = pieces(&births, lo, hi);
-    let mut found: Vec<(u64, RunId, u64, Occurrence, Option<NameKey>)> = Vec::new();
+    let mut found: Vec<(u64, RunId, u64, Occurrence)> = Vec::new();
     if !wanted.is_empty() {
         let read: Vec<LogAt> = {
             let mut batch = reader.batch(generation);
@@ -305,21 +305,20 @@ pub fn page(reader: &Reader, line: &Line, generation: &Generation, form: &LogFor
             }
             for (at, row) in held.rows.iter().enumerate() {
                 let (_, cells) = held.row(at).ok_or_else(|| damaged(form.name, "a row with no cells"))?;
-                let (occurrence, name_key) = form.occurrence(row, cells, hour)?;
-                found.push((piece.position + at as u64, held.run, row.row, occurrence, name_key));
+                found.push((piece.position + at as u64, held.run, row.row, form.occurrence(row, cells, hour)?));
             }
         }
         children(reader, line, generation, form, hour, &mut found)?;
     }
-    let from = if lo == 0 { head } else { found.first().map_or(hour, |(_, _, _, occurrence, _)| occurrence.born) };
+    let from = if lo == 0 { head } else { found.first().map_or(hour, |(.., occurrence)| occurrence.born) };
     gaps.retain(|run| run.last >= from);
     let light = gaps.last().filter(|run| run.last == hour).map(|run| run.dark.clone());
-    let rows = found.into_iter().rev().map(|(position, _, _, occurrence, _)| Row { position, occurrence }).collect();
+    let rows = found.into_iter().rev().map(|(position, _, _, occurrence)| Row { position, occurrence }).collect();
     Ok(Page { hour, ask: ask.clone(), total, bounded, rows, gaps, light, cost: Cost::default() })
 }
 
-fn children(reader: &Reader, line: &Line, generation: &Generation, form: &LogForm, hour: i32, found: &mut [(u64, RunId, u64, Occurrence, Option<NameKey>)]) -> Result<(), Refusal> {
-    let Some(oldest) = found.iter().map(|(_, _, _, occurrence, _)| occurrence.born).min() else { return Ok(()) };
+fn children(reader: &Reader, line: &Line, generation: &Generation, form: &LogForm, hour: i32, found: &mut [(u64, RunId, u64, Occurrence)]) -> Result<(), Refusal> {
+    let Some(oldest) = found.iter().map(|(.., occurrence)| occurrence.born).min() else { return Ok(()) };
     let table = TableId::Form(form.children);
     let births = {
         let mut batch = reader.batch(generation);
@@ -336,7 +335,7 @@ fn children(reader: &Reader, line: &Line, generation: &Generation, form: &LogFor
         let mut answers = batch.run(None);
         slots.into_iter().map(|slot| answers.take(slot)).collect::<Result<_, _>>()?
     };
-    let at: HashMap<(RunId, u64), usize> = found.iter().enumerate().map(|(at, (_, run, row, ..))| ((*run, *row), at)).collect();
+    let at: HashMap<(RunId, u64), usize> = found.iter().enumerate().map(|(at, (_, run, row, _))| ((*run, *row), at)).collect();
     for held in &read {
         for index in 0..held.rows.len() {
             let (_, cells) = held.row(index).ok_or_else(|| damaged(form.name, "a child row with no cells"))?;
@@ -345,8 +344,13 @@ fn children(reader: &Reader, line: &Line, generation: &Generation, form: &LogFor
             let child_hour = cells.get(usize::from(CHILD_HOUR)).and_then(number).and_then(|hour| i32::try_from(hour).ok()).ok_or_else(|| damaged(form.name, "a child row with no hour"))?;
             let key = found[owner].3.id.to_string();
             let own = form.name_key(cells, CHILD_FIRST_CELL)?;
-            let name_key = own.as_ref().or(found[owner].4.as_ref());
-            let child = Child { hour: child_hour, cells: form.cells(cells, CHILD_FIRST_CELL, &key, hour, name_key)? };
+            let mut child_cells = form.cells(cells, CHILD_FIRST_CELL, &key, hour, own.as_ref())?;
+            if own.is_none()
+                && let Some((_, columns, _)) = &form.named
+            {
+                columns.unnamed_child(&mut child_cells);
+            }
+            let child = Child { hour: child_hour, cells: child_cells };
             found[owner].3.children.push(child);
         }
     }
