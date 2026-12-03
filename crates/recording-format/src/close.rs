@@ -34,7 +34,22 @@ pub struct CloseRule {
 }
 
 impl CloseRule {
-    pub const START: CloseRule = CloseRule { r: 4, floor: 1, ceiling: HOURS_A_YEAR };
+    pub const START: CloseRule = CloseRule { r: 8, floor: 24, ceiling: HOURS_A_YEAR };
+
+    pub const LEAST_LIVE: u64 = crate::epoch::CHUNK as u64;
+
+    pub const NUMBER_BYTES: u64 = 8;
+
+    pub fn cost_of(cell: crate::cell::Cell<'_>) -> u64 {
+        match cell {
+            crate::cell::Cell::Value(crate::cell::Value::Bytes(bytes)) => (bytes.len() as u64).max(Self::NUMBER_BYTES),
+            _ => Self::NUMBER_BYTES,
+        }
+    }
+
+    pub fn held_for(held: u64) -> u64 {
+        held.max(Self::LEAST_LIVE * Self::NUMBER_BYTES)
+    }
 
     pub fn closes(&self, first: Hour, hour: Hour, changes: u64, live: u64) -> bool {
         let span = hour - first + 1;

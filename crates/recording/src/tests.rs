@@ -838,7 +838,7 @@ fn a_file_the_format_wrote_reads_back_through_the_reader_as_written_in_a_mode() 
     writer.fact_table("identities", &identities).expect("a fact table");
     writer.fact("names", 7, &[4, 5, 6]).expect("a raw fact pack");
     let candidates = vec![Candidate { parent: RunId(5), hour: 0, evidence: Written::Unconfirmed }];
-    let index = {
+    let (index, log_index) = {
         let started = writer.begin_run(run, RunStart { first, reason: StartReason::Start, join: None, candidates, branch: None }).expect("a run begins");
         for text in texts {
             started.lexicon().id(text);
@@ -847,8 +847,9 @@ fn a_file_the_format_wrote_reads_back_through_the_reader_as_written_in_a_mode() 
             .summarise(&[0, 1])
             .owned_by(1)
             .captured(Capture::Map);
-        started.declare(spec)
+        (started.declare(spec), started.declare(TableSpec::log(LOG, &[ColumnKind::Number])))
     };
+    let mut logged: Vec<(Hour, Key, i64)> = Vec::new();
     let mut partial = None;
     for hour in first..=last {
         let held = writer.run(run).expect("the run is open");
@@ -891,6 +892,13 @@ fn a_file_the_format_wrote_reads_back_through_the_reader_as_written_in_a_mode() 
             if let Some(Cell::Value(Scalar::Bool(read))) = at(Field::Read) {
                 state.read(held, read);
             }
+        }
+        let log = writer.run(run).expect("the run is open").log(log_index).expect("the declared log");
+        log.standing(recording_format::Standing::Complete);
+        for born in 0..i64::from(hour % 7) {
+            let (key, value) = (Key::from(logged.len() as u64 * 3), i64::from(hour) * 10 + born);
+            assert_eq!(log.born(key, &[recording_format::Cell::number(value)]), logged.len() as u64, "rows are numbered by birth");
+            logged.push((hour, key, value));
         }
         writer.end_hour(run, hour).expect("an hour ends");
         if hour % 700 == 0 {
@@ -950,7 +958,25 @@ fn a_file_the_format_wrote_reads_back_through_the_reader_as_written_in_a_mode() 
                 assert_eq!(got, want, "hour {hour}: keys owned by {owner}");
             }
         }
+        let since = probe.hour(first, hour);
+        let low = logged.partition_point(|&(born, ..)| born < since) as u64;
+        let high = logged.partition_point(|&(born, ..)| born <= hour) as u64;
+        let mut batch = reader.batch(&generation);
+        let born = batch.born(&line, LOG, since..=hour);
+        let windows = [high.saturating_sub(30)..high + 5, 4_090..4_100, low..low + 3];
+        let slots: Vec<_> = windows.iter().map(|rows| batch.log(&at, LOG, rows.clone())).collect();
+        let mut answers = batch.run(None);
+        let born = answers.take(born).expect("births of the written log");
+        assert_eq!(born.stretches.iter().map(|(_, rows)| rows.clone()).collect::<Vec<_>>(), vec![low..high], "hour {hour}: rows born from hour {since}");
+        for (rows, slot) in windows.into_iter().zip(slots) {
+            let got = answers.take(slot).expect("a window of the written log");
+            let want: Vec<(u64, Key, Hour, Cell<'static>)> =
+                rows.clone().filter_map(|row| logged.get(row as usize).filter(|(born, ..)| *born <= hour).map(|&(born, key, value)| (row, key, born, Cell::Value(Scalar::Int(value))))).collect();
+            let got: Vec<(u64, Key, Hour, Cell<'static>)> = got.rows.iter().zip(&got.cells).map(|(row, cell)| (row.row, row.key, row.born, cell.clone())).collect();
+            assert_eq!(got, want, "hour {hour}: log rows {rows:?}");
+        }
     }
+    assert!(logged.len() > 2 * recording_format::writer::LOG_BLOCK_ROWS, "the log spans more than two blocks");
 }
 #[test]
 fn an_optional_value_that_is_none_is_missing_and_never_a_number() {
@@ -959,6 +985,8 @@ fn an_optional_value_that_is_none_is_missing_and_never_a_number() {
         (crate::Kind::OptionalI32, Written::Value(Number::Number(recording_format::cell::OPTIONAL_NONE))),
         (crate::Kind::OptionalU32, Written::Value(Number::Number(recording_format::cell::OPTIONAL_NONE))),
         (crate::Kind::OptionalI64, Written::Value(Number::Bytes(&[]))),
+        (crate::Kind::OptionalI64, Written::Missing(recording_format::cell::NONE)),
+        (crate::Kind::OptionalU64, Written::Missing(recording_format::cell::NONE)),
     ] {
         let mut plane = crate::source::Plane::new(kind);
         crate::file::Convert { kind, alive: false, run_first: 0 }.plane(&mut plane, cell).expect("a none value reads");
@@ -967,9 +995,53 @@ fn an_optional_value_that_is_none_is_missing_and_never_a_number() {
     let mut plane = crate::source::Plane::new(crate::Kind::OptionalI32);
     crate::file::Convert { kind: crate::Kind::OptionalI32, alive: false, run_first: 0 }.plane(&mut plane, Written::Value(Number::Number(-4))).expect("a value reads");
     assert_eq!(plane.cell(0), Cell::Value(Scalar::Int(-4)));
+    for (kind, cell, want) in [
+        (crate::Kind::OptionalI64, Written::Value(Number::Number(i64::MIN)), Scalar::Int(i64::MIN)),
+        (crate::Kind::OptionalU64, Written::Value(Number::Number(-1)), Scalar::Uint(u64::MAX)),
+        (crate::Kind::OptionalI64, Written::Value(Number::Bytes(&(-9i64).to_le_bytes())), Scalar::Int(-9)),
+    ] {
+        let mut plane = crate::source::Plane::new(kind);
+        crate::file::Convert { kind, alive: false, run_first: 0 }.plane(&mut plane, cell).expect("a 64-bit optional value reads");
+        assert_eq!(plane.cell(0), Cell::Value(want), "{kind:?}: a stored number is a value, whatever its bits");
+    }
     let (_, memory) = world();
     let reader = open_reader(memory, Limits::ASSIGNED, wall());
     assert_eq!(reader.text(RunId(0), crate::NONE_REASON), Some(crate::NONE_TEXT));
+}
+
+#[test]
+fn an_epoch_handed_over_whole_reads_as_its_cells_read_one_by_one() {
+    use recording_format::EpochSink;
+    let written = [(0u8, 5i64), (0, recording_format::cell::OPTIONAL_NONE), (0, -1), (1, 2), (2, 0), (3, 0), (0, 0)];
+    let (states, numbers): (Vec<u8>, Vec<i64>) = written.iter().copied().unzip();
+    let ordinals: Vec<u32> = (0..written.len() as u32).collect();
+    for kind in [crate::Kind::OptionalI32, crate::Kind::OptionalU32, crate::Kind::I32, crate::Kind::U8, crate::Kind::I64, crate::Kind::OptionalU64] {
+        let convert = || crate::file::Convert { kind, alive: false, run_first: 0 };
+        let mut sink = crate::file::Sink { convert: convert(), epoch: None };
+        sink.begin(recording_format::ColumnKind::Number, 0, 1, written.len(), written.len()).expect("an epoch begins");
+        sink.snapshot_numbers(&states, &numbers).expect("a snapshot reads whole");
+        sink.numbers(1, &ordinals, &states, &numbers).expect("a change run reads whole");
+        let epoch = sink.epoch.expect("the epoch");
+        let mut one = crate::source::Plane::new(kind);
+        for &(state, number) in &written {
+            convert().plane(&mut one, recording_format::number_cell(state, number)).expect("a cell reads alone");
+        }
+        assert_eq!(epoch.snapshot, one, "{kind:?}: a snapshot read whole equals one read cell by cell");
+        for at in 0..written.len() {
+            assert_eq!(epoch.changes.cell(kind, at), one.cell(at), "{kind:?}: change {at} read whole equals the cell read alone");
+            assert_eq!(epoch.changes.words.get(at), one.words.get(at), "{kind:?}: change {at} holds the word the cell read alone holds");
+        }
+    }
+    let mut sink = crate::file::Sink { convert: crate::file::Convert { kind: crate::Kind::Bytes, alive: false, run_first: 0 }, epoch: None };
+    sink.begin(recording_format::ColumnKind::Bytes, 0, 1, 5, 0).expect("an epoch begins");
+    sink.snapshot(0, recording_format::Cell::Value(recording_format::Value::Bytes(b"ab"))).expect("a value reads");
+    sink.snapshot_absent(1, 3).expect("absent keys read whole");
+    sink.snapshot(4, recording_format::Cell::Value(recording_format::Value::Bytes(b"c"))).expect("a value reads");
+    let mut one = crate::source::Plane::new(crate::Kind::Bytes);
+    for cell in [recording_format::Cell::Value(recording_format::Value::Bytes(b"ab")), recording_format::Cell::Absent, recording_format::Cell::Absent, recording_format::Cell::Absent, recording_format::Cell::Value(recording_format::Value::Bytes(b"c"))] {
+        crate::file::Convert { kind: crate::Kind::Bytes, alive: false, run_first: 0 }.plane(&mut one, cell).expect("a cell reads alone");
+    }
+    assert_eq!(sink.epoch.expect("the epoch").snapshot, one, "absent keys read whole equal absent keys read one by one");
 }
 
 #[test]

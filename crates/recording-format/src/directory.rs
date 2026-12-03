@@ -138,7 +138,7 @@ impl TableSpec {
     pub fn optional(mut self, fields: &[u16]) -> TableSpec {
         for &field in fields {
             let at = self.column(Field::Value(field)).unwrap_or_else(|| panic!("field {field} is not declared"));
-            assert!(self.columns[at].kind == ColumnKind::Number, "an optional number field is a number field; wider optionals are bytes");
+            assert!(self.columns[at].kind == ColumnKind::Number, "an optional field is a number field");
             self.columns[at].optional = true;
         }
         self
