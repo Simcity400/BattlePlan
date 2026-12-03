@@ -255,23 +255,26 @@ fn named_where_today_did_not(old: &Answer, new: &Answer) -> bool {
     if old.standing != new.standing || old.state.missing != new.state.missing || old.state.population != new.state.population || old_table.columns() != new_table.columns() || old_table.rows().len() != new_table.rows().len() {
         return false;
     }
-    let named: Vec<bool> = old_table.columns().iter().map(|column| *column.key == *dataset::NAME.key || *column.key == *dataset::TAG.key).collect();
-    let mut differing = 0usize;
+    let column = |key: &str| old_table.columns().iter().position(|column| *column.key == *key);
+    let (Some(name), Some(tag)) = (column(dataset::NAME.key), column(dataset::TAG.key)) else { return false };
+    let paint = column(dataset::PAINT.key);
+    let mut named = 0usize;
     for (old_row, new_row) in old_table.rows().iter().zip(new_table.rows()) {
         if old_row.key != new_row.key {
             return false;
         }
-        for ((old_cell, new_cell), &named) in old_row.cells.iter().zip(&new_row.cells).zip(&named) {
-            if old_cell == new_cell {
-                continue;
-            }
-            if !named || !holders_unknown(old_cell) || holders_unknown(new_cell) {
-                return false;
-            }
-            differing += 1;
+        if old_row.cells == new_row.cells {
+            continue;
         }
+        let stale_today = holders_unknown(&old_row.cells[name]) && holders_unknown(&old_row.cells[tag]) && paint.is_none_or(|paint| old_row.cells[paint] == widget_core::model::Cell::Empty);
+        let named_by_reader = !holders_unknown(&new_row.cells[name]) && !holders_unknown(&new_row.cells[tag]);
+        let only_who = old_row.cells.iter().zip(&new_row.cells).enumerate().all(|(at, (old_cell, new_cell))| old_cell == new_cell || at == name || at == tag || Some(at) == paint);
+        if !(stale_today && named_by_reader && only_who) {
+            return false;
+        }
+        named += 1;
     }
-    differing > 0
+    named > 0
 }
 
 #[test]
