@@ -136,9 +136,12 @@ pub enum Scalar<'r> {
     Int(i64),
     Uint(u64),
     Bool(bool),
-    None,
     Bytes(Cow<'r, [u8]>),
 }
+
+pub const NONE_REASON: ReasonId = StringId(u32::MAX);
+
+pub const NONE_TEXT: &str = "the game had none";
 
 impl Scalar<'_> {
     pub fn into_owned(self) -> Scalar<'static> {
@@ -146,7 +149,6 @@ impl Scalar<'_> {
             Scalar::Int(value) => Scalar::Int(value),
             Scalar::Uint(value) => Scalar::Uint(value),
             Scalar::Bool(value) => Scalar::Bool(value),
-            Scalar::None => Scalar::None,
             Scalar::Bytes(bytes) => Scalar::Bytes(Cow::Owned(bytes.into_owned())),
         }
     }
@@ -156,7 +158,7 @@ impl Scalar<'_> {
             Scalar::Int(value) => Some(i128::from(value)),
             Scalar::Uint(value) => Some(i128::from(value)),
             Scalar::Bool(value) => Some(i128::from(value)),
-            Scalar::None | Scalar::Bytes(_) => None,
+            Scalar::Bytes(_) => None,
         }
     }
 }
