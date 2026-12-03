@@ -207,3 +207,8 @@ pub(crate) fn answer(ctx: &Ctx<'_>, at: &At, plan: Plan, planes: &[Result<Arc<Pl
     }
     Ok(CarriedAt { at: *at, form: plan.form, carry: plan.carry, standing: plan.standing, note: plan.note, body: Carried::Table { columns: plan.width, keys, cells } })
 }
+
+pub(crate) fn line_log(ctx: &Ctx<'_>, at: &At, table: TableId, stretch: usize, rows: std::ops::Range<u64>) -> Result<crate::LogAt, Refusal> {
+    let _ = (ctx, at, table, stretch, rows);
+    Err(Refusal::refused("not built", "a line's log page is not read yet"))
+}
