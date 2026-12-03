@@ -164,8 +164,13 @@ pub const NAMINGS: &[Naming] = &[
         &[dataset::NAME.key, dataset::PAINT.key, dataset::ART.key, "folder-name"],
         native_research::history::technologies_named,
     ),
-    naming("research.projects", None, PROJECT, &[]),
-    naming("research.project-names", None, PROJECT, &["specialization"]),
+    resolved(naming("research.projects", None, PROJECT, &[]), Some(dataset::NAME.key), &[dataset::NAME.key, dataset::ART.key, "scientist-art"], native_research::projects::projects_named),
+    resolved(
+        naming("research.project-names", None, PROJECT, &["specialization"]),
+        Some(dataset::NAME.key),
+        &[dataset::NAME.key, dataset::PAINT.key, dataset::ART.key, "specialization"],
+        native_research::projects::project_names_named,
+    ),
     naming(
         "air.aces",
         Some(Country { name: "country", paint: "", art: "flag", row: every_row, refused: "", part: Part::Cell("country-tag"), hour: When::Asked, slots: true }),
