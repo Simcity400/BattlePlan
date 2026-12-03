@@ -97,6 +97,7 @@ pub const STREAMS: &[Decl] = &[
     decl("politics.ideas", Shape::Spans, Carry::Local, &[]),
     decl("research.history", Shape::Spans, Carry::Local, &[]),
     decl("research.project-history", Shape::Spans, Carry::Local, &[]),
+    decl("diplomacy.peace-log", Shape::Log, Carry::Concatenate, &["winner", "loser", "terms"]),
 ];
 
 pub fn decl_of(name: &str) -> Option<&'static Decl> {

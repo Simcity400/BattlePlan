@@ -1049,8 +1049,12 @@ struct Proof {
     kept: Option<bool>,
     reached: bool,
     real: bool,
+    continuing: bool,
+    born_after: bool,
     failure: Option<String>,
 }
+
+const LIGHT_ONLY: [&str; 1] = ["diplomacy.peace-log"];
 
 fn handed_over(plan: &Plan, covering: &Covering, stop: usize) -> Vec<Proof> {
     let facts = Facts::default();
@@ -1058,7 +1062,7 @@ fn handed_over(plan: &Plan, covering: &Covering, stop: usize) -> Vec<Proof> {
     for decl in crate::decl::written().filter(|decl| decl.not_live.is_none()) {
         let registration = registration(decl.name).unwrap_or_else(|| panic!("{} is not registered", decl.name));
         for instance in crate::instances(registration.descriptor()) {
-            proofs.push(Proof { name: decl.name, registration, instance, unbroken: Lane::new(registration, &facts), resumed: Lane::new(registration, &facts), kept: None, reached: false, real: false, failure: None });
+            proofs.push(Proof { name: decl.name, registration, instance, unbroken: Lane::new(registration, &facts), resumed: Lane::new(registration, &facts), kept: None, reached: false, real: false, continuing: false, born_after: false, failure: None });
         }
     }
     let mut open: Option<(Hour, u32)> = None;
@@ -1077,6 +1081,7 @@ fn handed_over(plan: &Plan, covering: &Covering, stop: usize) -> Vec<Proof> {
             }
             let mut step = || -> Result<(), String> {
                 if first {
+                    proof.continuing = false;
                     proof.unbroken.begin(proof.registration, &proof.instance, &facts);
                     proof.resumed.begin(proof.registration, &proof.instance, &facts);
                     let kept = *proof.kept.get_or_insert(proof.unbroken.before.is_some());
@@ -1089,9 +1094,11 @@ fn handed_over(plan: &Plan, covering: &Covering, stop: usize) -> Vec<Proof> {
                 if got != want {
                     return Err(format!("{} differs from the unbroken fold's", differs(&want, &got)));
                 }
+                proof.born_after |= proof.continuing && !got.closed.is_empty();
                 if hours == stop {
                     proof.real = proof.resumed.resume(proof.registration, &proof.instance, &facts)?;
                     proof.reached = true;
+                    proof.continuing = true;
                 }
                 Ok(())
             };
@@ -1108,6 +1115,7 @@ struct Proven {
     ran: usize,
     reached: usize,
     real: usize,
+    born_after: usize,
     failure: Option<String>,
 }
 
@@ -1142,6 +1150,7 @@ fn a_fold_handed_over_at_any_hour_continues_as_if_unbroken_and_names_what_each_h
                 None => {
                     held.reached += usize::from(proof.reached);
                     held.real += usize::from(proof.real);
+                    held.born_after += usize::from(proof.born_after);
                 }
             }
         }
@@ -1158,6 +1167,8 @@ fn a_fold_handed_over_at_any_hour_continues_as_if_unbroken_and_names_what_each_h
             let line = match &held.failure {
                 Some(why) => format!("FAIL {name}: {why}"),
                 None if held.reached < held.ran => format!("FAIL {name}: never reached its stop in {} of {} cases", held.ran - held.reached, held.ran),
+                None if LIGHT_ONLY.contains(name) && held.born_after == 0 => format!("FAIL {name}: its state is its light alone, and in none of {} cases was an occurrence born after the take-up", held.ran),
+                None if LIGHT_ONLY.contains(name) => format!("PASS {name}: its state is its light alone; occurrences born after the take-up in {} of {} cases", held.born_after, held.ran),
                 None if held.real == 0 => format!("FAIL {name}: handed over nothing but header records at every stop of {} cases", held.ran),
                 None => format!("PASS {name}: real state handed over in {} of {} cases", held.real, held.ran),
             };
