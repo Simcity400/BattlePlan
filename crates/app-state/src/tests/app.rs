@@ -122,6 +122,26 @@ fn a_recording_moved_on_disk_is_repointed_from_the_library_listing() {
     assert!(matches!(&effects[..], [AppEffect::Campaign(r, CampaignEffect::Repoint { path, .. })] if *r == role && path.as_path() == std::path::Path::new("moved/campaign-0.battleplan")), "{effects:?}");
 }
 
+#[test]
+fn a_finished_rename_lists_the_library_again_so_an_open_campaign_follows_its_file() {
+    use crate::library::{EditsEffect, EditsEvent, Finished, Job};
+    let mut app = start();
+    let role = open(&mut app, 0);
+    let token = app.library().awaiting()[0];
+    let Some(Campaign::Open { recording, .. }) = app.campaigns().slot(role).map(|slot| slot.state().clone()) else { panic!() };
+    app.step(AppEvent::Library(LibraryEvent::Listed { token, entries: vec![Entry { id: recording.id.clone(), path: path(0), name: recording.name.clone(), unread: None }] }));
+    let rename = Job::Rename { recording: recording.id.clone(), path: path(0), name: "Plan Z".into() };
+    let effects = app.step(AppEvent::Edits(EditsEvent::Do(rename.clone()))).effects();
+    let [AppEffect::Edits(EditsEffect::Run { token, job })] = &effects[..] else { panic!("{effects:?}") };
+    assert_eq!(*job, rename);
+    let effects = app.step(AppEvent::Edits(EditsEvent::Done { token: *token, result: Ok(Finished { warning: None, flags: None }) })).effects();
+    assert!(matches!(&effects[..], [AppEffect::Library(LibraryEffect::List { .. })]), "the renamed file is found by listing the folder again: {effects:?}");
+    let effects = app.step(AppEvent::Edits(EditsEvent::Do(Job::Flag { recording: recording.id, tag: Some("GER".into()) }))).effects();
+    let [AppEffect::Edits(EditsEffect::Run { token, .. })] = &effects[..] else { panic!("{effects:?}") };
+    let effects = app.step(AppEvent::Edits(EditsEvent::Done { token: *token, result: Ok(Finished { warning: None, flags: Some(Default::default()) }) })).effects();
+    assert!(effects.is_empty(), "a flag change lists nothing: {effects:?}");
+}
+
 fn revision_at(app: &mut App, at: &str, revision: &str, last: i32) -> Role {
     let (role, token) = opening(&app.step(AppEvent::Load(PathBuf::from(at))).effects());
     let mut held = recording(&PathBuf::from(at), 2);
