@@ -103,15 +103,30 @@ fn read(recording: &Recording, stretches: &[(u32, i32, i32)]) -> Result<Vec<Tenu
     for (&run, &end) in &ends {
         names.insert(run, tag_names(recording, run, end, &seen[&run])?);
     }
-    let mut pieces: BTreeMap<(u32, Arc<str>), Vec<(i32, i32)>> = BTreeMap::new();
+    let mut pieces: Pieces = BTreeMap::new();
     for (run, held) in lived {
         let named = &names[&run];
         for (key, spans) in held {
             let (number, slot) = ((key >> 96) as u32, (key >> 32) as u32);
-            let tag = named.get(&number).cloned().unwrap_or_else(|| Arc::from(format!("tag {number}")));
+            let tag = named.get(&number).cloned().unwrap_or_else(|| unnamed(number));
             pieces.entry((slot, tag)).or_default().extend(spans);
         }
     }
+    Ok(merged(pieces))
+}
+
+pub type Pieces = BTreeMap<(u32, Arc<str>), Vec<(i32, i32)>>;
+
+pub fn holder(key: u128) -> Option<(u32, u32)> {
+    let (number, slot) = ((key >> 96) as u32, (key >> 32) as u32);
+    (number != TagHolderRow::UNKNOWN && slot != TagHolderRow::NONE).then_some((number, slot))
+}
+
+pub fn unnamed(number: u32) -> Arc<str> {
+    Arc::from(format!("tag {number}"))
+}
+
+pub fn merged(pieces: Pieces) -> Vec<Tenure> {
     let mut out = Vec::new();
     for ((slot, tag), mut spans) in pieces {
         spans.sort_unstable();
@@ -130,7 +145,7 @@ fn read(recording: &Recording, stretches: &[(u32, i32, i32)]) -> Result<Vec<Tenu
             out.push(Tenure { slot, tag, first, last });
         }
     }
-    Ok(out)
+    out
 }
 
 fn holders(recording: &Recording, run: u32, first: i32, last: i32) -> Result<Lived, String> {
@@ -138,7 +153,7 @@ fn holders(recording: &Recording, run: u32, first: i32, last: i32) -> Result<Liv
     let lived = replay_lanes::lanes::presences(recording, run, TableId::TagHolders, (0, u128::MAX), i64::from(first), i64::from(last)).map_err(|e| e.to_string())?;
     let mut out = Vec::with_capacity(lived.len());
     for (key, spans) in lived {
-        if (key >> 96) as u32 == TagHolderRow::UNKNOWN || (key >> 32) as u32 == TagHolderRow::NONE {
+        if holder(key).is_none() {
             continue;
         }
         let mut kept = Vec::with_capacity(spans.len());

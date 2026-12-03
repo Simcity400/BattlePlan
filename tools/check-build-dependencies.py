@@ -28,7 +28,7 @@ OLD_STACK_EXCEPTIONS = {
 }
 RECORDING_EXCEPTIONS = {"dashboard-declare": "a recording crate in all but name: replay-recording writes its summaries"}
 DEPTH = {"app-shell": 34, "viewer": 33, "viewer-foundation": 21, "bake": 17, "views": 17, "dataset": 16, "native-*": 18}
-NATIVE_TEST_CLOSURE = {"native-*": 95, "native-air": 99, "native-players": 138}
+NATIVE_TEST_CLOSURE = {"native-*": 95, "native-air": 99, "native-players": 139}
 VISITORS = {"dashboard-text": 3, "replay-data": 1, "replay-frame": 4, "replay-tools": 1}
 VISITOR = re.compile(r"\bimpl\b[^{;]*\b(?:RowsVisit|RowsPairVisit)\b[^{;]*\bfor\b")
 

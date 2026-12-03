@@ -30,6 +30,7 @@ scene-marks.workspace = true
 scene-style.workspace = true
 replay-lanes.workspace = true
 replay-recording.workspace = true
+recording-facts.workspace = true
 recorder-derive = { workspace = true, optional = true }
 replay-journal = { workspace = true, features = ["test-support"], optional = true }
 replay-columnar.workspace = true

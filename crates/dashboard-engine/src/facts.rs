@@ -1,7 +1,10 @@
-use dataset::Facts;
-use dataset::session::{self, SESSION_FACTS};
-use recording::Reader;
+use std::sync::Arc;
 
-pub fn of(reader: &Reader) -> Facts {
-    session::facts(reader.facts().raw(SESSION_FACTS))
+use dataset::Facts;
+use recording::{Line, Reader};
+use recording_facts::SESSION_FACTS;
+use replay_data::identity::Identity;
+
+pub fn of(reader: &Reader, line: &Line, session: Option<&Identity>, withheld: Option<&str>) -> Facts {
+    Facts { tenures: Arc::new(recording_facts::tenures(reader, line)), ..recording_facts::facts(reader.facts().shared(SESSION_FACTS), session, withheld) }
 }
