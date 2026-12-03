@@ -313,7 +313,7 @@ fn head_tip(model: &TableModel, l: &TableLayout, column: usize) -> Option<Toolti
     let look = model.spec().looks.get(column)?;
     let label = model.columns()[column].label.to_string();
     if let Some(HeadGroup::Parts(parts)) = &look.head {
-        for p in parts {
+        for p in parts.iter() {
             if let Some(r) = &p.missing {
                 widget_core::missing::met_as(&p.label, r.as_str(), r.cause(), Some(model.hour));
             }

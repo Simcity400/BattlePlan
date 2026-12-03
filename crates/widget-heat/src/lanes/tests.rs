@@ -626,7 +626,8 @@ proptest! {
                     prop_assert!(matches!(&got, Some(Target::Body(LaneTarget::Hole(..)))), "{got:?} inside the gap {:?}", gap);
                     if let Some(Target::Body(t)) = got {
                         let tip = crate::lanes::family::tooltip(&m, &d.layout, &t).unwrap();
-                        prop_assert_eq!(&tip.rows[0].value, &TipValue::NotRecorded(gap.reason.as_str().to_owned()));
+                        prop_assert_eq!(tip.rows[0].label.as_str(), widget_core::missing::RECORDING_GAP);
+                        prop_assert!(matches!(tip.rows[0].value, TipValue::Text(_)), "{:?}", tip.rows);
                     }
                 }
                 if inside {

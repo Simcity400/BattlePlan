@@ -12,7 +12,7 @@ use widget_core::{Art, AxisKey, Domain, Previous, Shown, capacity, stamp};
 use crate::axis::{TimeTick, ValueAxis, time_ticks, value_axis};
 use crate::facts::{bands_at, data_extent, end_piece, glides};
 use crate::family::TimeChart;
-pub use crate::facts::{Piece, Raw, formatted, name_of, split, uneven};
+pub use crate::facts::{Piece, Raw, name_of, split, uneven};
 use crate::facts::{said_at, said_last};
 use crate::model::{Answer, Form, Interpolation, Role, Span, TimeChartModel, col};
 

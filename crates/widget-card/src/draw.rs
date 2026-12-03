@@ -105,7 +105,6 @@ pub fn reading<'a>(subject: &'a Arc<str>, marks: &'a [Mark]) -> impl Iterator<It
 struct Pen<'a, 'b> {
     cx: &'a Ctx<'b>,
     marks: Vec<Mark>,
-    band: (f32, f32),
 }
 
 impl Pen<'_, '_> {
@@ -176,7 +175,7 @@ impl Pen<'_, '_> {
 }
 
 pub fn flag(rect: Rect, a: &Art, cx: &Ctx<'_>) -> Vec<Mark> {
-    let mut pen = Pen { cx, marks: Vec::new(), band: (rect.y0, rect.y1) };
+    let mut pen = Pen { cx, marks: Vec::new() };
     let mut names = Vec::new();
     pen.art(rect, a, cx.styles.card.flag_radius, "Flag", Field::Flag, &mut names);
     pen.marks
@@ -184,7 +183,7 @@ pub fn flag(rect: Rect, a: &Art, cx: &Ctx<'_>) -> Vec<Mark> {
 
 pub fn hero(facts: &HeroFacts<'_>, rect: Rect, cx: &Ctx<'_>) -> HeroDrawn {
     let st = &cx.styles.card;
-    let mut pen = Pen { cx, marks: Vec::new(), band: (rect.y0, rect.y1) };
+    let mut pen = Pen { cx, marks: Vec::new() };
     let (x, y) = (rect.x0, rect.y0);
     let w = (rect.width() - st.hero_gap).max(0.0);
     let x1 = x + w;
@@ -229,7 +228,7 @@ pub fn hero(facts: &HeroFacts<'_>, rect: Rect, cx: &Ctx<'_>) -> HeroDrawn {
 
 fn section(s: &SectionFacts<'_>, geo: &Geo, height: f32, cx: &Ctx<'_>) -> DrawnRow {
     let st = &cx.styles.card;
-    let mut pen = Pen { cx, marks: Vec::new(), band: (0.0, height) };
+    let mut pen = Pen { cx, marks: Vec::new() };
     let (x0, x1) = (geo.gutter.0, geo.span.1);
     let cy = f32::midpoint(height, 0.0);
     let (_, mut end) = pen.words((x0, x1 - x0, cy), &text_of(s.title, "Title"), (st.section_font, cx.ink(st.section_ink)), Field::Title, false);
@@ -287,7 +286,7 @@ pub fn wrapped_title_lines(title: &Formatted, font: TypeRole, width: f32, cx: &C
 
 fn item(i: &mut ItemFacts<'_>, later: Option<&widget_meter::Facts<'_>>, (spec, meter_spec): (&CardSpec, &widget_meter::MeterSpec), geo: &Geo, height: f32, cx: &Ctx<'_>) -> DrawnRow {
     let st = &cx.styles.card;
-    let mut pen = Pen { cx, marks: Vec::new(), band: (0.0, height) };
+    let mut pen = Pen { cx, marks: Vec::new() };
     let mut names = Vec::new();
     let mid = f32::midpoint(height, 0.0);
     let centred = |h: f32| (mid - f32::midpoint(h, 0.0)).round();
@@ -387,7 +386,7 @@ fn fit(l: &ListFacts<'_>, room: f32, cx: &Ctx<'_>) -> usize {
 
 fn list(l: &ListFacts<'_>, geo: &Geo, height: f32, cx: &Ctx<'_>) -> DrawnRow {
     let st = &cx.styles.card;
-    let mut pen = Pen { cx, marks: Vec::new(), band: (0.0, height) };
+    let mut pen = Pen { cx, marks: Vec::new() };
     let cy = f32::midpoint(height, 0.0);
     gutter(&mut pen, l.gutter, geo, cy);
     let (x, x1) = geo.span;
@@ -414,7 +413,7 @@ fn list(l: &ListFacts<'_>, geo: &Geo, height: f32, cx: &Ctx<'_>) -> DrawnRow {
 
 fn meter_row(r: &mut MeterRowFacts<'_>, later: Option<&widget_meter::Facts<'_>>, meter_spec: &widget_meter::MeterSpec, geo: &Geo, height: f32, cx: &Ctx<'_>) -> DrawnRow {
     let st = &cx.styles.card;
-    let mut pen = Pen { cx, marks: Vec::new(), band: (0.0, height) };
+    let mut pen = Pen { cx, marks: Vec::new() };
     gutter(&mut pen, r.gutter, geo, f32::midpoint(height, 0.0));
     let (x0, x1) = geo.span;
     let m = &r.meter;

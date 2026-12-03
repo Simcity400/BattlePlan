@@ -499,7 +499,7 @@ fn centre_marks(c: &Ctx2<'_, '_>, hole: Rect, outer_r: f32, narrow: bool, marks:
     }
     shown(marks, &none, "whole", f.look);
     top += fh;
-    for (n, (line, t)) in lines.iter().zip(notes).enumerate() {
+    for (n, t) in notes.into_iter().enumerate() {
         top += gap;
         let h = lh(&t);
         let room = chord(top, top + h);

@@ -203,7 +203,7 @@ fn row(l: &BarsLayout, p: &Placed, bars: &[Option<Key>], cx: &Ctx<'_>, out: &mut
         let mut rest = &p.marks[..];
         while let Some((m, after)) = rest.split_first() {
             let Mark::Own(Some(t)) = m else {
-                on_axis(l, ai, m, rows, &mut next_key, cx, out);
+                on_axis(l, ai, m, rows, &mut next_key, out);
                 rest = after;
                 continue;
             };
@@ -212,7 +212,7 @@ fn row(l: &BarsLayout, p: &Placed, bars: &[Option<Key>], cx: &Ctx<'_>, out: &mut
             if run.iter().any(|m| m.axis() == Some(ai)) {
                 out.owned(t.clone(), Reach::EXACT.span_y(0.0, p.height), |out| {
                     for m in run {
-                        on_axis(l, ai, m, rows, &mut next_key, cx, out);
+                        on_axis(l, ai, m, rows, &mut next_key, out);
                     }
                 });
             }
@@ -221,7 +221,7 @@ fn row(l: &BarsLayout, p: &Placed, bars: &[Option<Key>], cx: &Ctx<'_>, out: &mut
     }
 }
 
-fn on_axis(l: &BarsLayout, ai: usize, m: &Mark, rows: Rect, next_key: &mut impl FnMut(&'static str) -> Key, cx: &Ctx<'_>, out: &mut Out<BarTarget>) {
+fn on_axis(l: &BarsLayout, ai: usize, m: &Mark, rows: Rect, next_key: &mut impl FnMut(&'static str) -> Key, out: &mut Out<BarTarget>) {
     match m {
         Mark::Bar { axis, rect, colour, corners, radius, sign } if *axis == ai => {
             let a = l.axes[ai];

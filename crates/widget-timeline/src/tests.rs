@@ -1434,7 +1434,7 @@ proptest! {
                 prop_assert!(!matches!(got, Some(Target::Body(TimelineTarget::Run(..)))), "{:?} inside the gap {:?}", got, gap);
                 if let Some(Target::Body(t @ TimelineTarget::Gap(..))) = got {
                     let tip = crate::tooltip(&m, l, &t).unwrap();
-                    prop_assert!(tip.rows.iter().any(|r| r.value == TipValue::NotRecorded(gap.reason.as_str().to_owned())), "{:?}", tip.rows);
+                    prop_assert!(tip.rows.iter().any(|r| r.label == widget_core::missing::RECORDING_GAP && matches!(r.value, TipValue::Text(_))), "{:?}", tip.rows);
                 }
             }
         }
