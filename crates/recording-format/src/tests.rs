@@ -106,6 +106,30 @@ fn a_staggered_table_shows_the_refresh_hour_of_its_slot() {
 }
 
 #[test]
+fn a_64_bit_optional_is_written_as_a_number_and_its_none_as_missing() {
+    assert_eq!(ColumnKind::of(replay_data::rows::Kind::OptionalI64), ColumnKind::Number);
+    assert_eq!(ColumnKind::of(replay_data::rows::Kind::OptionalU64), ColumnKind::Number);
+    let mut writer = FileWriter::create(Vec::new()).expect("a new recording");
+    let index = writer.begin_run(RUN, start(0)).expect("the run begins").declare(TableSpec::state(STATE, Refresh::Hourly, false, &[(ColumnKind::Number, Class::Hourly)]));
+    let written: [&[u8]; 4] = [&7i64.to_le_bytes(), &[], &i64::MIN.to_le_bytes(), &(-2i64).to_le_bytes()];
+    for (hour, bytes) in written.iter().enumerate() {
+        let table = writer.run(RUN).expect("the run is open").state(index).expect("a state table");
+        let ordinal = table.born(key_of(0));
+        table.set(ordinal, 0, Cell::Value(crate::cell::Value::Bytes(bytes)));
+        writer.end_hour(RUN, hour as Hour).expect("the hour ends");
+    }
+    writer.finish_run(RUN).expect("the run finishes");
+    let file = RecordingFile::open(Arc::new(writer.into_sink())).expect("the file opens");
+    let dir = file.run_dir(RUN).expect("the run's directory");
+    let column = dir.tables[index as usize].spec.column(Field::Value(0)).expect("the field");
+    let want = [OwnedCell::Number(7), OwnedCell::Missing(crate::cell::NONE), OwnedCell::Number(i64::MIN), OwnedCell::Number(-2)];
+    for (hour, want) in want.iter().enumerate() {
+        let cells = column_at(&file, &dir, index as usize, column, hour as Hour).expect("the column reads").expect("an epoch holds the hour");
+        assert_eq!(&cells[0], want, "hour {hour}");
+    }
+}
+
+#[test]
 fn a_spatial_order_is_a_permutation_that_keeps_each_quadrant_together() {
     let centres: Vec<(f32, f32)> = (0..64).map(|at| ((at % 8) as f32, (at / 8) as f32)).collect();
     let order = crate::spatial::spatial_order(&centres);

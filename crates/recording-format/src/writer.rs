@@ -87,6 +87,7 @@ impl ColumnWriter {
     }
 
     fn set(&mut self, ordinal: Ordinal, cell: Cell<'_>) {
+        let cell = crate::cell::fit(self.kind, cell);
         let fits = match cell {
             Cell::Value(Value::Number(_)) => self.kind == ColumnKind::Number,
             Cell::Value(Value::Bytes(_)) => self.kind == ColumnKind::Bytes,
@@ -589,7 +590,7 @@ impl LogTable {
     pub fn born(&mut self, key: Key, cells: &[Cell<'_>]) -> u64 {
         let row = self.rows;
         self.rows += 1;
-        let cells = (0..self.kinds.len()).map(|field| cells.get(field).map_or(OwnedCell::Unrecorded, Cell::owned)).collect();
+        let cells = (0..self.kinds.len()).map(|field| cells.get(field).map_or(OwnedCell::Unrecorded, |&cell| crate::cell::fit(self.kinds[field], cell).owned())).collect();
         self.births.push((key, cells));
         row
     }
@@ -597,7 +598,7 @@ impl LogTable {
     pub fn amend(&mut self, row: u64, field: u16, cell: Cell<'_>) {
         assert!(row < self.rows, "an amendment of row {row}, which was never born");
         assert!((field as usize) < self.kinds.len(), "an amendment of field {field}, which is not declared");
-        self.amends.push((row, field, cell.owned()));
+        self.amends.push((row, field, crate::cell::fit(self.kinds[field as usize], cell).owned()));
     }
 
     pub fn standing(&mut self, standing: Standing) {
