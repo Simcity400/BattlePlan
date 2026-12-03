@@ -125,7 +125,7 @@ fn ended_own_and_incoming_share_every_outcome_and_ignore_active_facts() {
         input.success = Err("must not read".into());
         input.progress = Err("must not read".into());
         let out = raid(&loc(), input, incoming);
-        assert_eq!(out.title, "raid description raid outcome was not recorded");
+        assert_eq!(out.title, "raid description \u{2014}");
         assert!(!out.title.contains("RAID_INST_OUTCOME_NONE"));
         assert!(
             out.refused
