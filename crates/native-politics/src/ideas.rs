@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use dataset::definitions::{Definitions, IdeaName, IdeaNameQuery, NOT_OPENED};
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holding, Hour, In, Input, Seed, Stored};
-use dataset::handover;
+use dataset::handover::{self, StateKey};
 use dataset::rows::{Population, reason};
 use dataset::stream::Dark;
 use dataset::stream_out::HistoryOut;
@@ -734,6 +734,41 @@ enum NameRowKey {
     Country { tag: [u8; 16], hash: u32, idea: u32, character: Option<u32> },
 }
 
+impl handover::StateKey for NameRowKey {
+    fn put(self, w: &mut Writer) {
+        match self {
+            NameRowKey::Canonical(idea) => {
+                w.u8(0);
+                idea.put(w);
+            }
+            NameRowKey::Country { tag, hash, idea, character } => {
+                w.u8(1);
+                for byte in tag {
+                    w.u8(byte);
+                }
+                (hash, idea).put(w);
+                w.opt(&character, |w, &character| character.put(w));
+            }
+        }
+    }
+
+    fn take(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        Ok(match r.u8()? {
+            0 => NameRowKey::Canonical(u32::take(r)?),
+            1 => {
+                let mut tag = [0u8; 16];
+                for byte in &mut tag {
+                    *byte = r.u8()?;
+                }
+                let (hash, idea) = <(u32, u32)>::take(r)?;
+                let character = r.opt(|r| u32::take(r))?;
+                NameRowKey::Country { tag, hash, idea, character }
+            }
+            tag => return Err(CodecError::BadTag(tag)),
+        })
+    }
+}
+
 fn tag_key(tag: &str) -> ([u8; 16], u32) {
     let mut fixed = [0u8; 16];
     let bytes = tag.as_bytes();
@@ -751,8 +786,14 @@ struct Holdings {
 const HEADER: u128 = (handover::OWN as u128) << 120;
 const SINCE_RECORD: u128 = (handover::OWN as u128 + 1) << 120;
 
+const TOKEN_RECORD: u128 = (handover::OWN as u128 + 2) << 120;
+
 fn since_key(id: u32, idea: u32) -> u128 {
     SINCE_RECORD | u128::from(id) << 32 | u128::from(idea)
+}
+
+fn token_key(idea: u32) -> u128 {
+    TOKEN_RECORD | u128::from(idea)
 }
 
 #[derive(Default)]
@@ -942,13 +983,17 @@ impl IdeaTable {
         let mut emit_canonical = true;
         match self.tokens.get(&idea) {
             Some(held) if held != token => {
-                self.shared.insert(idea);
+                if self.shared.insert(idea) {
+                    self.records.dirty.insert(token_key(idea));
+                }
             }
             Some(_) if seat.is_none() => {
                 emit_canonical = false;
             }
             _ => {
-                self.tokens.insert(idea, token.to_owned());
+                if self.tokens.insert(idea, token.to_owned()).as_deref() != Some(token) {
+                    self.records.dirty.insert(token_key(idea));
+                }
             }
         }
         if emit_canonical {
@@ -1140,6 +1185,23 @@ impl IdeaTable {
         w.bytes
     }
 
+    fn token_bytes(&self, idea: u32) -> Option<Vec<u8>> {
+        let token = self.tokens.get(&idea)?;
+        let mut w = Writer::default();
+        w.str(token);
+        w.bool(self.shared.contains(&idea));
+        Some(w.bytes)
+    }
+
+    fn record(&self, key: u128) -> Option<Vec<u8>> {
+        match key & (0xff << 120) {
+            HEADER => Some(self.header()),
+            SINCE_RECORD => self.since_bytes((key >> 32) as u32, key as u32),
+            TOKEN_RECORD => self.token_bytes(key as u32),
+            _ => None,
+        }
+    }
+
     fn since_bytes(&self, id: u32, idea: u32) -> Option<Vec<u8>> {
         let held: Vec<(&String, &Holdings)> = self.since.get(&id)?.iter().filter(|(token, _)| idea_of(token) == idea).collect();
         if held.is_empty() {
@@ -1163,6 +1225,13 @@ impl IdeaTable {
                     self.refuse(why.to_string());
                 }
                 self.opening = opening;
+            }
+            TOKEN_RECORD => {
+                let idea = key as u32;
+                self.tokens.insert(idea, r.str()?.to_string());
+                if r.bool()? {
+                    self.shared.insert(idea);
+                }
             }
             SINCE_RECORD => {
                 let id = (key >> 32) as u32;
@@ -1310,10 +1379,20 @@ impl Fold for IdeaTable {
     }
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
-        if self.mode == Mode::Names || !self.shown_held.export(handover::SHOWN, out) {
+        let shown = match self.mode {
+            Mode::Names => self.shown_names.export(handover::SHOWN, out),
+            Mode::Held => self.shown_held.export(handover::SHOWN, out),
+        };
+        if !shown {
             return false;
         }
         out(HEADER, &self.header());
+        let ideas: BTreeSet<u32> = self.tokens.keys().copied().collect();
+        for idea in ideas {
+            if let Some(bytes) = self.token_bytes(idea) {
+                out(token_key(idea), &bytes);
+            }
+        }
         for (&id, tokens) in &self.since {
             let ideas: BTreeSet<u32> = tokens.keys().map(|token| idea_of(token)).collect();
             for idea in ideas {
@@ -1326,14 +1405,20 @@ impl Fold for IdeaTable {
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        if self.mode == Mode::Names {
-            return Err("politics.idea-names keeps no state it can hand over".to_owned());
-        }
-        handover::claimed(records, &[handover::SHOWN, handover::OWN, handover::OWN + 1])?;
-        self.shown_held.import(handover::SHOWN, records)?;
-        let ids: Vec<(u32, u32)> = self.shown_held.ids().collect();
-        for (slot, idea) in ids {
-            self.rows.entry(slot).or_default().insert(idea);
+        handover::claimed(records, &[handover::SHOWN, handover::OWN, handover::OWN + 1, handover::OWN + 2])?;
+        match self.mode {
+            Mode::Names => {
+                self.shown_names.import(handover::SHOWN, records)?;
+                let ids: Vec<NameRowKey> = self.shown_names.ids().collect();
+                self.overrides.extend(ids.into_iter().filter(|id| matches!(id, NameRowKey::Country { .. })));
+            }
+            Mode::Held => {
+                self.shown_held.import(handover::SHOWN, records)?;
+                let ids: Vec<(u32, u32)> = self.shown_held.ids().collect();
+                for (slot, idea) in ids {
+                    self.rows.entry(slot).or_default().insert(idea);
+                }
+            }
         }
         for (key, bytes) in records.iter().filter(|(key, _)| handover::part(*key) != handover::SHOWN) {
             self.load(*key, bytes).map_err(unreadable)?;
@@ -1343,18 +1428,16 @@ impl Fold for IdeaTable {
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
-        if self.mode == Mode::Names {
-            self.records.dirty.clear();
-            return false;
-        }
-        let shown = self.shown_held.changed(handover::SHOWN, out);
+        let shown = match self.mode {
+            Mode::Names => self.shown_names.changed(handover::SHOWN, out),
+            Mode::Held => self.shown_held.changed(handover::SHOWN, out),
+        };
         if std::mem::take(&mut self.records.reset) {
             self.records.dirty.clear();
             return false;
         }
         for key in std::mem::take(&mut self.records.dirty) {
-            let bytes = if key == HEADER { Some(self.header()) } else { self.since_bytes((key >> 32) as u32, key as u32) };
-            out(key, bytes.as_deref());
+            out(key, self.record(key).as_deref());
         }
         shown
     }
