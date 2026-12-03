@@ -12,14 +12,9 @@ use crate::model::TableModel;
 
 fn withheld_state(model: &TableModel) -> Option<(Body, StateText)> {
     let spec = model.spec();
-    let body = match (&spec.refused, &spec.empty) {
-        (Some(reason), _) => Body::Refused { refusal: Refusal { subject: spec.title.as_ref().map(ToString::to_string), cause: None, reason: reason.to_string(), detail: reason.to_string() } },
-        (None, Some(e)) if e.unavailable => Body::NotApplicable { reason: e.message.to_string() },
-        _ => return None,
-    };
-    if let Body::Refused { refusal: Refusal { reason, .. } } | Body::NotApplicable { reason } = &body {
-        widget_core::missing::met(reason, None, Some(model.hour));
-    }
+    let reason = spec.refused.as_ref()?;
+    widget_core::missing::met(reason, None, Some(model.hour));
+    let body = Body::Refused { refusal: Refusal { subject: spec.title.as_ref().map(ToString::to_string), cause: None, reason: reason.to_string(), detail: reason.to_string() } };
     Some((body, StateText { title: Some(widget_core::missing::DATA_MISSING.to_owned()), ..StateText::default() }))
 }
 
@@ -89,8 +84,8 @@ pub fn marks(model: &TableModel, l: &TableLayout, _state: &TableState, cx: &Ctx<
     let spec = model.spec();
     if l.nav.is_empty() && l.notice.is_none() {
         let Some((body, text)) = withheld_state(model) else {
-            let empty = spec.empty.as_ref();
-            let said = Nothing { said: empty.map(|e| &*e.message), ranked: !model.is_empty() };
+            let unavailable = spec.empty.as_ref().is_some_and(|e| e.unavailable);
+            let said = Nothing { said: spec.empty.as_ref().filter(|_| !unavailable).map(|e| &*e.message), ranked: !unavailable && !model.is_empty() };
             nothing("table", model.hour, &said, l.body, cx, out);
             return;
         };
@@ -219,7 +214,10 @@ fn chrome(model: &TableModel, l: &TableLayout, head_clips: &[(Rect, Rect)], cx: 
             };
             let mut said: Vec<String> = Vec::new();
             if let Some(crate::model::HeadGroup::Parts(parts)) = &look.head {
-                said.extend(parts.iter().map(|part| part.label.to_string()));
+                said.extend(parts.iter().map(|part| match &part.missing {
+                    Some(_) => format!("{}, {}", part.label, widget_core::missing::DATA_MISSING),
+                    None => part.label.to_string(),
+                }));
             }
             if !sort.is_empty() {
                 said.push(sort.to_owned());

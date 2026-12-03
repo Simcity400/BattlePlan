@@ -175,9 +175,7 @@ fn every_body_state_draws_its_sentence_and_offers_its_actions() {
 
     let missing = [
         Body::NotRecorded { reason: Some("spy table absent".into()), span: None },
-        Body::OutsideRecording { covers: Some(Span { first: 0, last: 1000 }) },
         Body::Refused { refusal: Refusal { subject: Some("convoy routes".into()), cause: None, reason: "Routes are drawn only for vanilla seas.".into(), detail: "sea zone table".into() } },
-        Body::NotApplicable { reason: "Estrel has no navy at this time.".into() },
     ];
     for body in missing {
         let (spoken, targets, hatched) = state(&body);
@@ -185,6 +183,17 @@ fn every_body_state_draws_its_sentence_and_offers_its_actions() {
         assert_eq!(targets, vec![Target::Action(Action::ChangeTime)], "a pinned widget offers only to change time: {body:?}");
         assert!(!hatched, "missing data is never a hatched box: {body:?}");
     }
+
+    let (spoken, targets, hatched) = state(&Body::OutsideRecording { covers: Some(Span { first: 0, last: 1000 }) });
+    assert_eq!(spoken.len(), 2, "{spoken:?}");
+    assert!(spoken[0].starts_with("This time is outside the recording. The recording covers "), "an error the user acts on keeps its plain sentence: {spoken:?}");
+    assert_eq!(spoken[1], "Change time");
+    assert_eq!(targets, vec![Target::Action(Action::ChangeTime)]);
+    assert!(!hatched, "a time outside the recording is never a hatched box");
+
+    let (spoken, targets, hatched) = state(&Body::NotApplicable { reason: "Estrel has no navy at this time.".into() });
+    assert_eq!(spoken, vec![crate::body::NOTHING_SHOWN.to_owned()], "not applicable is the ordinary empty sentence");
+    assert!(targets.is_empty() && !hatched, "an empty state offers nothing and hatches nothing");
 
     let (spoken, _, hatched) = state(&Body::Empty { reason: crate::body::EmptyReason::Nothing { message: None, partial: true } });
     assert_eq!(spoken, vec!["No battles yet.".to_owned()]);
@@ -198,12 +207,14 @@ fn every_body_state_draws_its_sentence_and_offers_its_actions() {
     assert!(spoken.is_empty() && targets.is_empty(), "loading says no word: {spoken:?}");
     let k = kit();
     let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
-    let mut out: Out<()> = Out::new();
-    let loading = Body::Loading { label: crate::body::LoadingLabel::Loading, label_shown: false };
-    states::marks(&loading, &loading.text(&subject()), Rect::new(12.0, 38.0, 588.0, 390.0), &cx, &mut out);
-    let phases: Vec<f32> = out.picture().pulses.iter().map(|p| p.phase).collect();
-    assert_eq!(phases.len(), k.styles.frame.busy_dot_count as usize, "one pulse a dot, the same for every family");
-    assert!(phases.windows(2).all(|w| w[1] > w[0]) && phases.iter().all(|p| (0.0..1.0).contains(p)), "the dots pulse one after another: {phases:?}");
+    for label_shown in [false, true] {
+        let mut out: Out<()> = Out::new();
+        let loading = Body::Loading { label: crate::body::LoadingLabel::Loading, label_shown };
+        states::marks(&loading, &loading.text(&subject()), Rect::new(12.0, 38.0, 588.0, 390.0), &cx, &mut out);
+        let phases: Vec<f32> = out.picture().pulses.iter().map(|p| p.phase).collect();
+        assert_eq!(phases.len(), k.styles.frame.busy_dot_count as usize, "one pulse a dot, the same for every family, however long the wait: {label_shown}");
+        assert!(phases.windows(2).all(|w| w[1] > w[0]) && phases.iter().all(|p| (0.0..1.0).contains(p)), "the dots pulse one after another: {phases:?}");
+    }
 
     for picture in [Body::Picture, Body::Waiting, Body::Held { since: 5 }] {
         let (spoken, targets, _) = state(&picture);

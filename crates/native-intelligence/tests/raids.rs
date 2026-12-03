@@ -132,7 +132,7 @@ fn countries() -> State {
 }
 
 #[test]
-fn raid_tally_lines_draw_a_count_after_a_break_as_at_least_with_its_reason() {
+fn raid_tally_lines_keep_a_count_after_a_break_at_least_with_its_reason_and_say_it_plain() {
     let why: Arc<str> = Arc::from(format!("{SINCE_BREAK}. The first break: No session of this branch was recorded at this hour"));
     let mut out = SeriesOut::new(ABSENT);
     let hours: Vec<(i32, Vec<u8>)> = (0..=20)
@@ -174,7 +174,8 @@ fn raid_tally_lines_draw_a_count_after_a_break_as_at_least_with_its_reason() {
         match model.answer(&korr, 20) {
             Some(Answer::At { value: value @ Value::Partial { bound: Bound::AtLeast, .. }, .. }) => {
                 assert_eq!(value.measured(), Some(Fixed::from(3)));
-                assert_eq!(widget_core::fact::printed(&value, &Format::Integer).spoken, format!("at least 3: {why}"), "shift {shift}: spoken as at least, with the gap as the reason");
+                assert_eq!(widget_core::fact::printed(&value, &Format::Integer).spoken, "3", "shift {shift}: said as its plain number, never at least or its reason");
+                assert_eq!(value.reason().map(|r| r.as_str()), Some(&*why), "shift {shift}: the reading keeps the gap as its reason by type");
             }
             other => panic!("shift {shift}: the count after the gap is at least, never exact and never from nothing: {other:?}"),
         }

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use widget_core::date::{format_date_range, format_day};
+use widget_core::date::{format_day, format_hour_span};
 use widget_core::format::{FormatOptions, format_text};
 use widget_core::model::{Cell, Paint, Row, RowKey, Table};
 use widget_core::tooltip::{TipRow, TipValue};
@@ -150,7 +150,7 @@ pub struct GapFacts<'a> {
 
 impl GapFacts<'_> {
     pub fn range(&self) -> String {
-        format_date_range(self.first, self.last)
+        format_hour_span(self.first, self.last)
     }
 
     pub fn speech(&self) -> String {

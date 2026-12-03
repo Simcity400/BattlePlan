@@ -467,6 +467,7 @@ pub(crate) const GATE: GateDesign = GateDesign {
         Pairing { name: "frame.gripHoverMark", ink: Ink::Role(ColourRole::TextPrimary), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[(ColourRole::FillControlHover, 1.0)])], opacity: 1.0 },
         Pairing { name: "frame.timeMark", ink: Ink::Role(ColourRole::TextSecondary), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[(ColourRole::FillControlHover, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::FillPress, 1.0)])], opacity: 1.0 },
         Pairing { name: "legend.ink", ink: Ink::Role(ColourRole::TextSecondary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
+        Pairing { name: "legend.missingSwatchMark", ink: Ink::Role(ColourRole::Missing), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "missing.wordsInk", ink: Ink::Role(ColourRole::Missing), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "missing.notApplicableInk", ink: Ink::Role(ColourRole::TextTertiary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "table.rankInk", ink: Ink::Role(ColourRole::TextTertiary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowSelected, 1.0)])], opacity: 1.0 },
@@ -1584,6 +1585,7 @@ pub struct LegendStyle {
     pub unit_max_ratio: f32,
     pub font: TypeRole,
     pub ink: ColourRole,
+    pub missing_swatch_mark: ColourRole,
 }
 
 impl LegendStyle {
@@ -1599,6 +1601,7 @@ impl LegendStyle {
             unit_max_ratio: 0.3,
             font: TypeRole::Label,
             ink: ColourRole::TextSecondary,
+            missing_swatch_mark: ColourRole::Missing,
         }
     }
 }
@@ -2434,7 +2437,6 @@ pub struct BreakdownStyle {
     pub mosaic_group_header: f32,
     pub mosaic_group_min_width: f32,
     pub mosaic_group_min_height: f32,
-    pub mosaic_label_min_width: f32,
     pub mosaic_label_min_height: f32,
     pub mosaic_two_line_min_height: f32,
     pub mosaic_share_min_width: f32,
@@ -2588,7 +2590,6 @@ impl BreakdownStyle {
             mosaic_group_header: scale.px(20.0),
             mosaic_group_min_width: scale.px(70.0),
             mosaic_group_min_height: scale.px(60.0),
-            mosaic_label_min_width: scale.px(56.0),
             mosaic_label_min_height: scale.px(22.0),
             mosaic_two_line_min_height: scale.px(40.0),
             mosaic_share_min_width: scale.px(100.0),

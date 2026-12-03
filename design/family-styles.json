@@ -204,7 +204,8 @@
   "wrapMinHeight": 240,
   "unitMaxRatio": 0.3,
   "font": "type-label",
-  "ink": "text-secondary"
+  "ink": "text-secondary",
+  "missingSwatchMark": "missing"
  },
  "missing": {
   "stubWidth": 10,
@@ -794,7 +795,6 @@
   "mosaicGroupHeader": 20,
   "mosaicGroupMinWidth": 70,
   "mosaicGroupMinHeight": 60,
-  "mosaicLabelMinWidth": 56,
   "mosaicLabelMinHeight": 22,
   "mosaicTwoLineMinHeight": 40,
   "mosaicShareMinWidth": 100,

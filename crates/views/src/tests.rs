@@ -745,7 +745,7 @@ fn a_gap_then_a_blindness_with_the_same_text_are_two_bands() {
     let held = crate::series::chart(&look, &crate::series::Lines::default(), &played.slice(100), 100).unwrap();
     let dark: Vec<_> = kinds(&held).into_iter().filter(|g| g.0 >= 64).collect();
     assert_eq!(dark, [(64, Some(79), Darkness::Gap), (80, Some(95), Darkness::Blind)], "closed wholly dark buckets with one text and two kinds stay two bands");
-    assert_eq!(held.gap_at(85).map(|(_, kind, _)| kind), Some(Darkness::Blind), "the model says which kind explains an hour");
+    assert_eq!(held.gap_at(85).map(|(_, _, kind, _)| kind), Some(Darkness::Blind), "the model says which kind explains an hour");
 }
 
 fn is_absent(v: Option<widget_time_chart::Answer>) -> bool {

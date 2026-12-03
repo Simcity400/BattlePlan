@@ -292,7 +292,8 @@
    "wrapMinHeight",
    "unitMaxRatio",
    "font",
-   "ink"
+   "ink",
+   "missingSwatchMark"
   ],
   "missing": [
    "stubWidth",
@@ -742,7 +743,6 @@
    "mosaicGroupHeader",
    "mosaicGroupMinWidth",
    "mosaicGroupMinHeight",
-   "mosaicLabelMinWidth",
    "mosaicLabelMinHeight",
    "mosaicTwoLineMinHeight",
    "mosaicShareMinWidth",

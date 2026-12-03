@@ -284,11 +284,14 @@ fn labels(c: &Ctx2<'_, '_>, key: Key, rect: Rect, name: &str, value: &str, wide_
         marks.push(text_mark(key.child("name"), rect.x0 + pad, rect.y0, h, t, ink));
         return;
     }
-    if rect.width() < st.mosaic_label_min_width || rect.height() < st.mosaic_label_min_height {
+    if rect.height() < st.mosaic_label_min_height {
+        return;
+    }
+    let nt = cx.shape(name, st.mosaic_name_font, Some(room));
+    if nt.truncated && nt.glyphs.len() <= 1 {
         return;
     }
     if rect.height() >= st.mosaic_two_line_min_height {
-        let nt = cx.shape(name, st.mosaic_name_font, Some(room));
         let line = nt.ascent + nt.descent;
         marks.push(text_mark(key.child("name"), rect.x0 + pad, rect.y0 + pad, line, nt, ink));
         let shown = if rect.width() >= st.mosaic_share_min_width { wide_value.unwrap_or(value) } else { value };
@@ -296,7 +299,6 @@ fn labels(c: &Ctx2<'_, '_>, key: Key, rect: Rect, name: &str, value: &str, wide_
         let vl = vt.ascent + vt.descent;
         marks.push(text_mark(key.child("value"), rect.x0 + pad, rect.y0 + pad + line + st.mosaic_line_gap, vl, vt, ink.with_alpha(st.mosaic_value_opacity)));
     } else {
-        let nt = cx.shape(name, st.mosaic_name_font, Some(room));
         let x = rect.centre().x - f32::midpoint(nt.width, 0.0);
         marks.push(text_mark(key.child("name"), x, rect.y0, rect.height(), nt, ink));
     }

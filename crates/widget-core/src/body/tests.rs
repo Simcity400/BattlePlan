@@ -82,7 +82,7 @@ fn every_input_combination_decides_exactly_one_honest_state() {
         }
         let text = body.text(&subject(true));
         assert!(
-            body.shows_picture() || row.body == BodyKind::Loading || text.title.is_some(),
+            body.shows_picture() || matches!(body, Body::Loading { .. }) || text.title.is_some(),
             "nothing shown for {input:?}"
         );
     }
@@ -211,9 +211,11 @@ fn each_state_carries_the_words_the_interface_shows_today() {
         }),
     }
     .text(&pinned);
-    assert_eq!(outside.title.as_deref(), Some("Data missing"));
-    assert_eq!(outside.detail, None, "nothing about time outside the recording");
+    assert_eq!(outside.title.as_deref(), Some(OUTSIDE_MESSAGE));
+    assert_eq!(outside.detail.as_deref(), Some("The recording covers 1 Jan 1936 · 01:00 to 2 Jan 1936 · 01:00."));
     assert_eq!(outside.actions, [Action::ChangeTime]);
+    let unbounded = Body::OutsideRecording { covers: None }.text(&plain);
+    assert_eq!((unbounded.title.as_deref(), unbounded.detail, unbounded.actions), (Some(OUTSIDE_MESSAGE), None, Vec::new()));
 
     let gap = Body::NotRecorded {
         reason: Some("gap 12".into()),
@@ -246,15 +248,17 @@ fn each_state_carries_the_words_the_interface_shows_today() {
         assert_eq!(said.title.as_deref(), Some("Data missing"));
         assert_eq!((said.detail, said.actions), (None, Vec::new()), "{refused:?}");
     }
-    assert_eq!(
+    let recording = std::sync::Arc::new(unheld::Unheld::default());
+    let none = {
+        let _entered = recording.enter();
         Body::NotApplicable {
-            reason: "Estrel has no navy at this time.".into()
+            reason: "Estrel has no navy at this time.".into(),
         }
-        .text(&plain)
-        .title
-        .as_deref(),
-        Some("Data missing")
-    );
+        .text(&pinned)
+    };
+    assert_eq!(none.title.as_deref(), Some(NOTHING_SHOWN), "not applicable is an empty state, never missing data");
+    assert_eq!((none.detail, none.actions), (None, Vec::new()));
+    assert!(recording.groups().is_empty(), "an empty state reports nothing to the collector");
 
     let failed = Body::Failed {
         failure: Failure {

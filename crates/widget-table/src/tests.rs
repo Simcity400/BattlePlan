@@ -2319,7 +2319,7 @@ fn press(p: &mut widget_core::Panel<TableFamily>, cx: &Ctx<'_>, nav: Nav, times:
 }
 
 #[test]
-fn a_group_header_counts_its_own_members_and_speaks_its_qualified_label() {
+fn a_group_header_counts_its_own_members_and_speaks_its_label_plain() {
     let kit = Kit::new();
     let mut t = TableBuilder::log(100, None);
     let n = t.text("n", "Event").id();
@@ -2331,7 +2331,7 @@ fn a_group_header_counts_its_own_members_and_speaks_its_qualified_label() {
     let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 400.0));
     let head = d.layout.placed.iter().find(|p| p.kind == PlacedKind::Group).unwrap();
     assert!(head.name.ends_with(", 2 rows"), "a gap after the header is not a member's end: {}", head.name);
-    assert!(head.name.contains("Fronts unread"), "the spoken label keeps its qualification: {}", head.name);
+    assert_eq!(head.name, "War, 2 rows", "a partial label is said plain, never by its reason");
 
     let mut t = TableBuilder::new(1);
     let who = t.who("c", "Country").id();
