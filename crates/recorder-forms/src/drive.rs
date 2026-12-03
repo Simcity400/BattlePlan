@@ -130,6 +130,10 @@ impl Driver {
         }
     }
 
+    pub(crate) fn tables(&self) -> &[(TableId, Vec<usize>, bool)] {
+        &self.tables
+    }
+
     pub(crate) fn keyed(&self) -> impl Iterator<Item = TableId> + '_ {
         self.tables.iter().filter(|(_, _, keyed)| *keyed).map(|(table, ..)| *table)
     }

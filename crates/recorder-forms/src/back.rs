@@ -1,0 +1,519 @@
+use std::collections::{BTreeMap, HashMap};
+use std::io;
+use std::sync::Arc;
+
+use dataset::level::{Held, Population};
+use dataset::stream::{Decoder, Kind};
+use dataset::{Facts, Instance, Registration, Seed, State};
+use recording::{AliveAt, Answers, At, Batch, Carried, CarriedAt, Cell, ColumnAt, ColumnId, Field, Keys, Reader, Refusal, RunId, Scalar, Slot, Standing, StringId, TableId};
+use recording_format::FormKind;
+use recording_format::forms::{total_number, total_status};
+use replay_columnar::manifest::Status;
+use replay_columnar::state::Kind as Stored;
+use replay_columnar::store::{Store, Value};
+use replay_data::rows::{LOGS, TableId as RecordedTable};
+use widget_core::TextValue;
+use widget_core::model::{Cell as Shown, Column, RowKey, Table};
+
+use crate::chain::{ATTR_COLUMNS, ATTR_KEY, ATTR_MISSING, ATTR_POPULATION, ROW, column_of, row_of};
+use crate::decl::{Decl, decl_of, kept};
+use crate::drive::{Driver, Folding};
+use crate::{TABLE, cells, form_name, kind_of};
+
+pub const NOT_IN_FORMAT: &str = "not in this recording format";
+pub const NOT_ASSEMBLED: &str = "not assembled at an hour";
+pub const NAMES_UNRESOLVED: &str = "names not resolved";
+
+#[derive(Clone, Copy, Debug)]
+pub enum Route {
+    Rows,
+    Form(&'static Decl),
+    Unwritten(&'static str),
+}
+
+pub fn route(registration: Registration) -> Route {
+    match decl_of(registration.name()) {
+        Some(decl) => match decl.not_live {
+            Some(why) => Route::Unwritten(why),
+            None => Route::Form(decl),
+        },
+        None if registration.seed() == Seed::HourBefore => Route::Rows,
+        None => Route::Unwritten("the recorder writes no form for this dataset"),
+    }
+}
+
+pub fn refused(name: &'static str, detail: String) -> Refusal {
+    Refusal::Refused { name, detail: Arc::from(detail) }
+}
+
+pub fn unwritten(registration: Registration, why: &str) -> Refusal {
+    refused(NOT_IN_FORMAT, format!("{} is {NOT_IN_FORMAT}: {why}", registration.name()))
+}
+
+pub fn assembles(registration: Registration) -> Result<(), Refusal> {
+    match registration.inputs().iter().find(|input| LOGS.contains(&input.table)) {
+        Some(input) => Err(refused(NOT_ASSEMBLED, format!("{} reads the log {:?}, whose listed rows are not assembled at an hour", registration.name(), input.table))),
+        None => Ok(()),
+    }
+}
+
+pub enum Assembled {
+    Table { state: Arc<State>, standing: Standing },
+    Readings { held: BTreeMap<u64, Held>, standing: Standing },
+    Fault(String),
+}
+
+struct TableAsk<'r> {
+    alive: Slot<AliveAt<'r>>,
+    columns: Vec<Slot<ColumnAt<'r>>>,
+}
+
+type Took<'r> = Result<(AliveAt<'r>, Vec<ColumnAt<'r>>), String>;
+
+fn ask_tables<'r>(batch: &mut Batch<'r>, at: &At, tables: &[(RecordedTable, Vec<usize>, bool)]) -> Vec<TableAsk<'r>> {
+    tables
+        .iter()
+        .map(|(table, columns, _)| {
+            let id = TableId::from(*table);
+            TableAsk {
+                alive: batch.alive(at, id, Keys::All),
+                columns: columns.iter().map(|&column| batch.column(at, ColumnId { table: id, field: Field::Value(column as u16) }, Keys::All)).collect(),
+            }
+        })
+        .collect()
+}
+
+fn took<'r>(answers: &mut Answers<'r>, asks: Vec<TableAsk<'r>>) -> Result<Vec<Took<'r>>, Refusal> {
+    asks.into_iter()
+        .map(|ask| {
+            let alive = answers.take(ask.alive);
+            let columns: Vec<Result<ColumnAt<'r>, Refusal>> = ask.columns.into_iter().map(|slot| answers.take(slot)).collect();
+            match alive.and_then(|alive| columns.into_iter().collect::<Result<Vec<_>, _>>().map(|columns| (alive, columns))) {
+                Ok(held) => Ok(Ok(held)),
+                Err(Refusal::Refused { name, detail }) => Ok(Err(format!("{name}: {detail}"))),
+                Err(refusal) => Err(refusal),
+            }
+        })
+        .collect()
+}
+
+pub fn columns_of(registrations: &[Registration]) -> Vec<ColumnId> {
+    let mut columns: Vec<ColumnId> = Driver::new(registrations, &Facts::default())
+        .tables()
+        .iter()
+        .flat_map(|(table, fields, _)| {
+            let id = TableId::from(*table);
+            std::iter::once(ColumnId { table: id, field: Field::Alive }).chain(fields.iter().map(move |&field| ColumnId { table: id, field: Field::Value(field as u16) }))
+        })
+        .collect();
+    columns.sort_unstable();
+    columns.dedup();
+    columns
+}
+
+pub struct Rows<'r> {
+    driver: Driver,
+    asked: Vec<(Registration, Instance)>,
+    before: Option<(i32, Vec<TableAsk<'r>>)>,
+    at: (i32, Vec<TableAsk<'r>>),
+}
+
+impl<'r> Rows<'r> {
+    pub fn plan(batch: &mut Batch<'r>, asked: &[(Registration, &Instance)], facts: &Facts, before: Option<&At>, at: &At) -> Rows<'r> {
+        let registrations: Vec<Registration> = asked.iter().map(|(registration, _)| *registration).collect();
+        let driver = Driver::new(&registrations, facts);
+        let before = before.map(|before| (before.hour, ask_tables(batch, before, driver.tables())));
+        let now = (at.hour, ask_tables(batch, at, driver.tables()));
+        Rows { driver, asked: asked.iter().map(|(registration, instance)| (*registration, (*instance).clone())).collect(), before, at: now }
+    }
+
+    pub fn hours(&self) -> u32 {
+        1 + u32::from(self.before.is_some())
+    }
+
+    pub fn assemble(self, answers: &mut Answers<'r>, facts: &Facts) -> Result<Vec<Assembled>, Refusal> {
+        let Rows { mut driver, asked, before, at } = self;
+        let tables = driver.tables().to_vec();
+        let before = match before {
+            Some((hour, asks)) => Some((hour, took(answers, asks)?)),
+            None => None,
+        };
+        let (hour, now) = (at.0, took(answers, at.1)?);
+        let mut store = store().map_err(|error| refused(NOT_ASSEMBLED, error.to_string()))?;
+        let mut folds: Vec<Folding> = asked.iter().map(|(registration, instance)| Folding::open(*registration, instance, facts)).collect();
+        let mut settled: Vec<Settled> = asked.iter().map(|_| Settled::default()).collect();
+        let mut slots: Vec<HashMap<u128, u32>> = vec![HashMap::new(); tables.len()];
+        store.begin_run(before.as_ref().map_or(hour, |(first, _)| *first));
+        let mut fed = |store: &mut Store, step: i32, read: &[Took<'r>], first: bool| -> io::Result<()> {
+            store.begin_hour(step, &[])?;
+            for (((table, columns, _), held), slots) in tables.iter().zip(read).zip(&mut slots) {
+                fill(store, table.index(), columns, held, slots, first)?;
+            }
+            store.settle();
+            let mut refs: Vec<&mut Folding> = folds.iter_mut().collect();
+            driver.hour(step, first, store, &mut refs)?;
+            for (fold, settled) in folds.iter_mut().zip(&mut settled) {
+                settled.hour(fold, step, first)?;
+            }
+            Ok(())
+        };
+        let mut steps = Vec::with_capacity(2);
+        if let Some((step, read)) = &before {
+            steps.push((*step, read.as_slice(), true));
+        }
+        steps.push((hour, now.as_slice(), before.is_none()));
+        for (step, read, first) in steps {
+            fed(&mut store, step, read, first).map_err(|error| refused(NOT_ASSEMBLED, format!("the hour {step} could not be assembled from its rows: {error}")))?;
+        }
+        Ok(folds
+            .into_iter()
+            .zip(settled)
+            .zip(&asked)
+            .map(|((fold, settled), (registration, _))| {
+                let standing = standing_of(registration.inputs().iter().filter_map(|input| tables.iter().position(|(table, ..)| *table == input.table)).map(|at| (tables[at].0, &now[at])));
+                match fold {
+                    Folding::Chain(fold) => match fold.fault() {
+                        Some(why) => Assembled::Fault(why.to_owned()),
+                        None => Assembled::Table { state: fold.state(), standing },
+                    },
+                    Folding::Stream(_) => match settled.fault {
+                        Some(why) => Assembled::Fault(why),
+                        None => Assembled::Readings { held: settled.population.state.into_iter().filter(|(_, held)| *held != Held::Absent).collect(), standing },
+                    },
+                    Folding::Off => Assembled::Fault(format!("{} was not opened", registration.name())),
+                }
+            })
+            .collect())
+    }
+}
+
+#[derive(Default)]
+struct Settled {
+    decoder: Decoder,
+    population: Population,
+    bytes: Vec<u8>,
+    fault: Option<String>,
+}
+
+impl Settled {
+    fn hour(&mut self, fold: &mut Folding, hour: i32, first: bool) -> io::Result<()> {
+        match fold {
+            Folding::Chain(fold) => {
+                fold.settle();
+            }
+            Folding::Stream(stream) => {
+                self.bytes.clear();
+                if first {
+                    stream.seed(&mut self.bytes);
+                } else {
+                    stream.take(&mut self.bytes);
+                }
+                match self.decoder.hour(hour, &self.bytes) {
+                    Ok(records) => {
+                        self.population.hour(hour, &records);
+                    }
+                    Err(error) => self.fault = Some(format!("the stream does not decode at hour {hour}: {error}")),
+                }
+            }
+            Folding::Off => {}
+        }
+        Ok(())
+    }
+}
+
+fn rank(standing: &Standing) -> u8 {
+    match standing {
+        Standing::Complete => 0,
+        Standing::Truncated { .. } => 1,
+        Standing::NotRecorded(_) => 2,
+        Standing::Unavailable(_) => 3,
+        Standing::Withheld(_) => 4,
+    }
+}
+
+fn shown_standing(table: RecordedTable, read: &Took<'_>) -> Standing {
+    match read {
+        Err(reason) => Standing::Unavailable(Arc::from(format!("{table:?}: {reason}"))),
+        Ok((alive, _)) => match &alive.standing {
+            Standing::NotRecorded(_) => Standing::NotRecorded(Arc::from(format!("{table:?} is not recorded at this hour"))),
+            Standing::Unavailable(reason) if reason.is_empty() => Standing::Unavailable(Arc::from(format!("{table:?} is not available at this hour"))),
+            Standing::Unavailable(reason) => Standing::Unavailable(Arc::from(format!("{table:?}: {reason}"))),
+            other => other.clone(),
+        },
+    }
+}
+
+fn standing_of<'a, 'r: 'a>(reads: impl Iterator<Item = (RecordedTable, &'a Took<'r>)>) -> Standing {
+    reads.map(|(table, read)| shown_standing(table, read)).max_by_key(rank).unwrap_or(Standing::Complete)
+}
+
+fn store() -> io::Result<Store> {
+    let kinds: Vec<Vec<Stored>> = recording_writer::spec::store_kinds();
+    let count = kinds.len();
+    let mut store = Store::new(kinds, vec![false; count]);
+    store.declare_logs(&replay_data::rows::logs())?;
+    Ok(store)
+}
+
+fn optional(kind: Stored) -> bool {
+    matches!(kind, Stored::OptionalI32 | Stored::OptionalU32 | Stored::OptionalI64 | Stored::OptionalU64)
+}
+
+fn stored<'c>(store: &mut Store, kind: Stored, cell: &'c Cell<'_>) -> io::Result<Option<Value<'c>>> {
+    Ok(Some(match cell {
+        Cell::Absent => return Ok(None),
+        Cell::Unrecorded => Value::Unrecorded,
+        Cell::Missing(_) if optional(kind) => Value::Missing,
+        Cell::Missing(_) => Value::Unrecorded,
+        Cell::Value(Scalar::Bytes(bytes)) if kind == Stored::Bytes => Value::Text(store.intern(bytes)?),
+        Cell::Value(Scalar::Bytes(bytes)) if matches!(kind, Stored::U32List | Stored::U64List | Stored::Opaque) => Value::List(bytes),
+        Cell::Value(Scalar::Bytes(_)) => return Err(io::Error::new(io::ErrorKind::InvalidData, format!("bytes read for a {kind:?} column"))),
+        Cell::Value(Scalar::Int(value)) => Value::Number(*value as u64),
+        Cell::Value(Scalar::Uint(value)) => Value::Number(*value),
+        Cell::Value(Scalar::Bool(value)) => Value::Number(u64::from(*value)),
+    }))
+}
+
+fn fill(store: &mut Store, index: usize, declared: &[usize], read: &Took<'_>, slots: &mut HashMap<u128, u32>, whole: bool) -> io::Result<()> {
+    let (alive, columns) = match read {
+        Err(reason) => {
+            let reason = store.intern(reason.as_bytes())?;
+            return store.status(index, Status::Unavailable { reason }, true, None, false);
+        }
+        Ok(held) => held,
+    };
+    let status = match &alive.standing {
+        Standing::Complete => Status::Complete,
+        Standing::Truncated { missing } => Status::Truncated { missing: *missing },
+        Standing::NotRecorded(_) => Status::NotRecorded,
+        Standing::Unavailable(reason) | Standing::Withheld(reason) => Status::Unavailable { reason: store.intern(reason.as_bytes())? },
+    };
+    store.status(index, status, true, None, false)?;
+    if !matches!(status, Status::Complete | Status::Truncated { .. }) {
+        return Ok(());
+    }
+    let gone: Vec<(u128, u32)> = slots.iter().filter(|(key, _)| alive.keys.get(**key).is_none()).map(|(&key, &slot)| (key, slot)).collect();
+    for (key, slot) in gone {
+        store.table(index)?.delete(slot)?;
+        slots.remove(&key);
+    }
+    for (key, _) in alive.keys.iter() {
+        if !slots.contains_key(&key) {
+            let slot = store.table(index)?.insert(key)?;
+            slots.insert(key, slot);
+        }
+    }
+    for (&column, answer) in declared.iter().zip(columns) {
+        let kind = store.kinds(index)[column];
+        for (key, cell) in answer.values.iter() {
+            let Some(&slot) = slots.get(&key) else { continue };
+            let Some(value) = stored(store, kind, &cell)? else { continue };
+            if !whole && store.table_state(index).is_some_and(|state| state.value(column, slot) == value) {
+                continue;
+            }
+            store.table(index)?.put_value(slot, column, value)?;
+        }
+    }
+    if matches!(status, Status::Truncated { .. }) {
+        let mut read: Vec<u32> = match columns.first() {
+            Some(first) => slots.iter().filter(|(key, _)| first.values.ordinal(**key).is_some_and(|ordinal| first.values.read(ordinal))).map(|(_, &slot)| slot).collect(),
+            None => slots.values().copied().collect(),
+        };
+        read.sort_unstable();
+        let mut table = store.table(index)?;
+        table.read_rows(&read)?;
+        if !whole {
+            table.read_done();
+        }
+    }
+    Ok(())
+}
+
+pub fn gapped(registration: Registration, instance: &Instance, facts: &Facts, hour: i32) -> Option<Arc<State>> {
+    match Folding::open(registration, instance, facts) {
+        Folding::Chain(mut fold) => {
+            fold.gap_at(hour, crate::drive::GAP);
+            fold.settle();
+            Some(fold.state())
+        }
+        Folding::Stream(_) | Folding::Off => None,
+    }
+}
+
+pub fn gapped_readings(registration: Registration, instance: &Instance, facts: &Facts, hour: i32) -> Option<BTreeMap<u64, Held>> {
+    let mut folding = match Folding::open(registration, instance, facts) {
+        Folding::Stream(mut stream) => {
+            stream.gap(hour, crate::drive::GAP);
+            Folding::Stream(stream)
+        }
+        Folding::Chain(_) | Folding::Off => return None,
+    };
+    let mut settled = Settled::default();
+    settled.hour(&mut folding, hour, true).ok()?;
+    match settled.fault {
+        Some(_) => None,
+        None => Some(settled.population.state.into_iter().filter(|(_, held)| *held != Held::Absent).collect()),
+    }
+}
+
+pub struct Formed {
+    registration: Registration,
+    decl: &'static Decl,
+    totals: bool,
+    cells: Slot<CarriedAt>,
+    attrs: Slot<CarriedAt>,
+}
+
+pub fn plan_form<'r>(batch: &mut Batch<'r>, reader: &Reader, at: &At, decl: &'static Decl, registration: Registration, instance: &Instance) -> Result<Formed, Refusal> {
+    if !registration.chain() {
+        let kind = registration.streams().map_or("table", |kind| match kind {
+            Kind::Series => "series",
+            Kind::History => "history",
+            Kind::Log => "log",
+        });
+        return Err(refused(NOT_ASSEMBLED, format!("{} is a {kind} stream: its form is read as a window, not at an hour", registration.name())));
+    }
+    names_resolve(decl, registration)?;
+    let name = form_name(instance);
+    let form = reader.form(&name).ok_or_else(|| unwritten(registration, &format!("the recording holds no form named {name}")))?;
+    let attrs = reader.form(&format!("{name}{TABLE}")).ok_or_else(|| unwritten(registration, &format!("the recording holds no form named {name}{TABLE}")))?;
+    Ok(Formed { registration, decl, totals: kind_of(decl, registration) == FormKind::Totals, cells: batch.carried(at, form), attrs: batch.carried(at, attrs) })
+}
+
+const COUNTRY_CELLS: [&str; 4] = [dataset::NAME.key, dataset::PAINT.key, dataset::ART.key, dataset::TAG.key];
+
+fn dropped(decl: &Decl, registration: Registration) -> impl Iterator<Item = &'static str> + '_ {
+    registration.descriptor().columns.iter().filter(move |column| !kept(decl, column)).map(|column| column.key)
+}
+
+pub fn names_resolve(decl: &Decl, registration: Registration) -> Result<(), Refusal> {
+    let unresolved: Vec<&str> = dropped(decl, registration).filter(|key| !COUNTRY_CELLS.contains(key)).collect();
+    if unresolved.is_empty() {
+        return Ok(());
+    }
+    Err(refused(NAMES_UNRESOLVED, format!("{}'s columns {} are names the recording's facts give, and the reader does not resolve them yet", registration.name(), unresolved.join(", "))))
+}
+
+pub fn needs_countries(decl: &Decl, registration: Registration) -> bool {
+    dropped(decl, registration).next().is_some()
+}
+
+fn bytes_of<'c>(cell: &'c Cell<'_>) -> Option<&'c [u8]> {
+    match cell {
+        Cell::Value(Scalar::Bytes(bytes)) => Some(bytes),
+        _ => None,
+    }
+}
+
+fn number_of(cell: &Cell<'_>) -> Option<i64> {
+    match *cell {
+        Cell::Value(Scalar::Int(value)) => Some(value),
+        Cell::Value(Scalar::Uint(value)) => i64::try_from(value).ok(),
+        _ => None,
+    }
+}
+
+fn damaged(name: &str, what: impl std::fmt::Display) -> Refusal {
+    refused("damaged", format!("{name}'s form does not read back: {what}"))
+}
+
+impl Formed {
+    pub fn assemble(self, answers: &mut Answers<'_>, reader: &Reader, run: RunId, countries: Option<&State>) -> Result<(Arc<State>, Standing), Refusal> {
+        let name = self.registration.name();
+        let cells = answers.take(self.cells)?;
+        let attrs = answers.take(self.attrs)?;
+        let text = |id: u32| reader.text(run, StringId(id));
+        let Carried::Table { .. } = &attrs.body else { return Err(damaged(name, "its attributes are a log")) };
+        let attr_row = (0..).map_while(|at| attrs.body.row(at)).find(|(key, _)| *key == ATTR_KEY).ok_or_else(|| damaged(name, "no attributes row"))?.1;
+        let columns: Vec<Column> = bytes_of(&attr_row[usize::from(ATTR_COLUMNS)]).ok_or_else(|| damaged(name, "no columns")).and_then(|bytes| cells::columns_of(bytes).map_err(|why| damaged(name, format!("{why:?}"))))?;
+        let missing = match &attr_row[usize::from(ATTR_MISSING)] {
+            Cell::Missing(id) => Some(Arc::from(text(id.0).ok_or_else(|| damaged(name, "a refusal with no text"))?)),
+            _ => None,
+        };
+        let population = bytes_of(&attr_row[usize::from(ATTR_POPULATION)]).ok_or_else(|| damaged(name, "no population")).and_then(|bytes| cells::population_of(bytes).map_err(|why| damaged(name, format!("{why:?}"))))?;
+        let at_column: HashMap<&str, usize> = columns.iter().enumerate().map(|(at, column)| (&*column.key, at)).collect();
+        let mut rows: BTreeMap<u32, (u64, Vec<Shown>)> = BTreeMap::new();
+        for at in 0.. {
+            let Some((key, held)) = cells.body.row(at) else { break };
+            let row = rows.entry(row_of(key)).or_insert_with(|| (0, vec![Shown::Empty; columns.len()]));
+            if column_of(key) == ROW {
+                row.0 = if self.totals {
+                    number_of(&held[usize::from(total_number(0))]).ok_or_else(|| damaged(name, "a rank with no number"))? as u64
+                } else {
+                    let bytes = bytes_of(&held[0]).ok_or_else(|| damaged(name, "a rank with no bytes"))?;
+                    i64::from_le_bytes(bytes.try_into().map_err(|_| damaged(name, "a rank of other than eight bytes"))?) as u64
+                };
+                continue;
+            }
+            let Some(column) = column_of(key).checked_sub(1).and_then(text).and_then(|key| at_column.get(key)) else { continue };
+            let cell = if self.totals {
+                let status = bytes_of(&held[usize::from(total_status(0))]).ok_or_else(|| damaged(name, "a total with no status"))?;
+                cells::joined(number_of(&held[usize::from(total_number(0))]), status)
+            } else {
+                cells::cell(bytes_of(&held[0]).ok_or_else(|| damaged(name, "a cell with no bytes"))?)
+            };
+            row.1[*column] = cell.map_err(|why| damaged(name, format!("{why:?}")))?;
+        }
+        let mut ordered: Vec<(u64, u32, Vec<Shown>)> = rows.into_iter().map(|(id, (rank, cells))| (rank, id, cells)).collect();
+        ordered.sort_by_key(|(rank, ..)| *rank);
+        let named: Vec<Option<usize>> = COUNTRY_CELLS.iter().map(|key| at_column.get(key).copied().filter(|_| needs_countries(self.decl, self.registration))).collect();
+        let lookup = match (named.iter().any(Option::is_some), countries) {
+            (false, _) => None,
+            (true, Some(countries)) => Some(Countries::of(countries)),
+            (true, None) => return Err(refused(NAMES_UNRESOLVED, format!("{name}: who held each country at the hour was not read"))),
+        };
+        let mut table = Table::new(columns);
+        for (_, id, mut held) in ordered {
+            let key = RowKey::new(text(id).ok_or_else(|| damaged(name, "a row with no key text"))?);
+            if let Some(lookup) = &lookup {
+                lookup.into_row(&key, &named, &mut held);
+            }
+            table.push(key, held).map_err(|why| damaged(name, format!("{why:?}")))?;
+        }
+        let standing = match cells.note.or(attrs.note) {
+            Some(note) => Standing::NotRecorded(note),
+            None => Standing::Complete,
+        };
+        Ok((Arc::new(State { table, missing, population }), standing))
+    }
+}
+
+struct Countries<'s> {
+    state: &'s State,
+    rows: HashMap<&'s str, usize>,
+    sources: [Option<usize>; 4],
+}
+
+impl<'s> Countries<'s> {
+    fn of(state: &'s State) -> Countries<'s> {
+        let rows = state.table.rows().iter().enumerate().map(|(at, row)| (row.key.as_str(), at)).collect();
+        let columns = state.table.columns();
+        let sources = COUNTRY_CELLS.map(|spec| columns.iter().position(|column| &*column.key == spec));
+        Countries { state, rows, sources }
+    }
+
+    fn into_row(&self, key: &RowKey, named: &[Option<usize>], held: &mut [Shown]) {
+        let row = self.rows.get(key.as_str()).map(|&at| &self.state.table.rows()[at]);
+        for ((at, source), spec) in named.iter().zip(self.sources).zip(COUNTRY_CELLS) {
+            let Some(at) = *at else { continue };
+            held[at] = match (row, source) {
+                (Some(row), Some(source)) => row.cells[source].clone(),
+                _ if spec == dataset::NAME.key || spec == dataset::TAG.key => {
+                    Shown::Text(TextValue::NotRecorded(dataset::fold::reason(&format!("No country holds {} at this hour, so its name is not known", key.as_str()))))
+                }
+                _ => Shown::Empty,
+            };
+        }
+    }
+}
+
+pub fn countries() -> Registration {
+    Registration::Chain(&dataset::countries::DATASET)
+}
+
+pub fn place_run(reader: &Reader, line: &recording::Line, hour: i32) -> Option<RunId> {
+    match reader.place(line, hour) {
+        recording::Place::Recorded { run, .. } => Some(RunId(run)),
+        _ => None,
+    }
+}
