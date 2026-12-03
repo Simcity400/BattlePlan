@@ -18,7 +18,7 @@ content-reader-defines.workspace = true
 content-reader-gui.workspace = true
 content-reader-layers.workspace = true
 replay.workspace = true
-replay-files.workspace = true
+replay-files = { workspace = true, features = ["recording"] }
 replay-settings.workspace = true
 app-update.workspace = true
 content-reader-country-names.workspace = true

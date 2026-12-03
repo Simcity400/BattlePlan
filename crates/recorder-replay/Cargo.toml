@@ -17,7 +17,7 @@ multiplied = ["replay-journal/multiplied"]
 [dependencies]
 replay = { workspace = true, features = ["recording"] }
 replay-capture-spool.workspace = true
-replay-files.workspace = true
+replay-files = { workspace = true, features = ["recording"] }
 replay-journal = { workspace = true, features = ["recording"] }
 replay-recording.workspace = true
 replay-settings.workspace = true

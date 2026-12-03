@@ -1,7 +1,9 @@
 
+#[cfg(any(test, feature = "recording"))]
 use replay::campaign::{live, recorded::is_older_format};
+#[cfg(any(test, feature = "recording"))]
+use std::collections::BTreeMap;
 use std::{
-    collections::BTreeMap,
     fs::{self, File, OpenOptions},
     io,
     path::{Path, PathBuf},
@@ -22,6 +24,7 @@ fn at(path: &Path, error: io::Error) -> io::Error {
     io::Error::new(error.kind(), format!("{}: {error}", path.display()))
 }
 
+#[cfg(any(test, feature = "recording"))]
 pub fn campaign_of(path: &Path) -> io::Result<Option<Vec<u8>>> {
     match live::newest(path) {
         Err(error) if is_older_format(&error) => Ok(None),
@@ -30,8 +33,10 @@ pub fn campaign_of(path: &Path) -> io::Result<Option<Vec<u8>>> {
     }
 }
 
+#[cfg(any(test, feature = "recording"))]
 pub type Found = BTreeMap<Vec<u8>, Vec<PathBuf>>;
 
+#[cfg(any(test, feature = "recording"))]
 pub fn recordings(folder: &Path) -> io::Result<Found> {
     let mut found = BTreeMap::<_, Vec<_>>::new();
     let entries = match fs::read_dir(folder) {
@@ -75,12 +80,14 @@ pub fn listing(folder: &Path) -> io::Result<Vec<(PathBuf, u64, std::time::System
     Ok(listed)
 }
 
+#[cfg(any(test, feature = "recording"))]
 pub fn recordings_of(folder: &Path, campaign: &[u8]) -> io::Result<Vec<PathBuf>> {
     Ok(recordings(folder)?
         .remove(&campaign.to_ascii_lowercase())
         .unwrap_or_default())
 }
 
+#[cfg(any(test, feature = "recording"))]
 pub fn one_recording(
     folder: &Path,
     campaign: &[u8],
@@ -103,10 +110,12 @@ pub fn one_recording(
     Ok(found.into_iter().next())
 }
 
+#[cfg(any(test, feature = "recording"))]
 pub fn recording_of(folder: &Path, campaign: &[u8]) -> io::Result<Option<PathBuf>> {
     one_recording(folder, campaign, recordings_of(folder, campaign)?)
 }
 
+#[cfg(any(test, feature = "recording"))]
 pub fn uncommitted(path: &Path) -> io::Result<bool> {
     if fs::metadata(path)?.len() == 0 {
         return Ok(true);
@@ -114,6 +123,7 @@ pub fn uncommitted(path: &Path) -> io::Result<bool> {
     Ok(live::holds_no_revision(path))
 }
 
+#[cfg(any(test, feature = "recording"))]
 pub fn unsaved_recordings(folder: &Path) -> io::Result<BTreeMap<Vec<u8>, Result<PathBuf, String>>> {
     let unsaved = replay_settings::publication::unsaved_folder(folder);
     let entries = match fs::read_dir(&unsaved) {
@@ -177,6 +187,7 @@ pub fn unsaved_recordings(folder: &Path) -> io::Result<BTreeMap<Vec<u8>, Result<
         .collect())
 }
 
+#[cfg(any(test, feature = "recording"))]
 pub fn unsaved_recording(folder: &Path, campaign: &[u8]) -> io::Result<Option<PathBuf>> {
     unsaved_recordings(folder)?
         .remove(&campaign.to_ascii_lowercase())
