@@ -446,6 +446,32 @@ fn the_page_map_exists_only_while_a_map_is_on_screen_and_a_map_widget_gets_its_o
 }
 
 #[test]
+fn leaving_the_map_page_and_returning_finds_its_place_map_mode_and_country_as_they_were() {
+    use crate::map::{Kept, MapEffect, MapEvent, MapSurface, ObservedCountry, Place, ViewerChange, ViewerOptions};
+    let made = |effects: &[AppEffect]| effects.iter().find_map(|e| match e { AppEffect::Map(MapSurface::Page, MapEffect::Create { token, kept, .. }) => Some((*token, (**kept).clone())), _ => None });
+    let mut app = start();
+    let (role, token) = opening(&app.step(AppEvent::Load(path(0))).effects());
+    let opened = app.step(AppEvent::Campaign(role, CampaignEvent::Opened { token, recording: recording(&path(0), 2) })).effects();
+    let (map, first) = made(&opened).unwrap_or_else(|| panic!("{opened:?}"));
+    assert_eq!(first, Kept::default(), "a first map starts where the viewer puts it");
+    app.step(AppEvent::Map(MapSurface::Page, MapEvent::Created { token: map }));
+    let generation = app.map(MapSurface::Page).unwrap().generation();
+    let place = Place { x: 1234.5, z: 678.25, height: 310.0 };
+    let options = ViewerOptions { map_mode: Some("terrain".into()), map_mode_slots: vec!["terrain".into()], ..ViewerOptions::default() };
+    for change in [ViewerChange::Place(place), ViewerChange::Options(options.clone()), ViewerChange::Observe(ObservedCountry { slot: 7, tag: "AAA".into(), sequence: 1 })] {
+        assert!(app.step(AppEvent::Map(MapSurface::Page, MapEvent::Changed { token: map, generation, change: change.clone() })).applied(), "{change:?}");
+    }
+    app.step(AppEvent::Go(Location::Analytics));
+    let back = app.step(AppEvent::Go(Location::Map)).effects();
+    let (_, kept) = made(&back).unwrap_or_else(|| panic!("{back:?}"));
+    let chosen = ViewerOptions { country: Some("AAA".into()), country_slot: Some(7), ..options };
+    assert_eq!(kept, Kept { place: Some(place), options: Some(chosen) }, "the map made again is given the place, map mode and country it was left with");
+    let second = open(&mut app, 1);
+    let shown = app.step(AppEvent::Show(second)).effects();
+    assert_eq!(made(&shown).map(|(_, kept)| kept), Some(Kept::default()), "another recording's map starts afresh");
+}
+
+#[test]
 fn an_unreadable_document_is_named_at_start_and_its_file_is_kept_until_the_user_changes_something() {
     use crate::notice::{restored, NoticeEvent, Unreadable, Version};
     let newer = r#"{"version":7,"document":{"whatever":true}}"#;

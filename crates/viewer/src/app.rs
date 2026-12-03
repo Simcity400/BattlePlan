@@ -7056,6 +7056,10 @@ impl Viewer {
         (self.camera_mode, self.free_overlays)
     }
 
+    pub(crate) fn placed(&self) -> Option<Placement> {
+        self.camera.filter(|_| self.camera_manual)
+    }
+
     pub(crate) fn pointer_grabbed(&self) -> bool {
         self.pointer_grabbed
     }
