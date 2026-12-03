@@ -5,6 +5,8 @@ usage: python tools/setup_worktree.py   (T3 Code runs it when it creates a workt
 Runs `npm ci` in the worktree and leaves a marker in `.t3/`: `setup-running` holds this process's
 PID while it runs, then `setup-done`, or `setup-failed` with the tail of the error. While
 `setup-running` names a live process, wait for it; with no marker, setup never ran, so run this.
+Then it queues the worktree's commit for the build cache warmer (tools/cache_warmer.py) and starts
+the warmer detached unless it runs, without waiting for it.
 """
 import os
 import shutil
@@ -12,9 +14,21 @@ import subprocess
 import sys
 from pathlib import Path
 
+import cache_warmer
+
 ROOT = Path(__file__).resolve().parents[1]
 MARKERS = ROOT / ".t3"
 TAIL = 4000
+
+
+def warm(root, spawn=cache_warmer.spawn_detached):
+    """Queues `root`'s commit for the build cache warmer and starts it; a problem is printed, never
+    a setup failure."""
+    try:
+        cache_warmer.enqueue(root, "HEAD")
+        print(cache_warmer.start(root, spawn))
+    except (cache_warmer.Refused, cache_warmer.GitError, OSError) as error:
+        print(f"build cache warmer not started: {error}", file=sys.stderr)
 
 
 def main():
@@ -29,6 +43,7 @@ def main():
     except OSError as error:
         failure = str(error)
     (MARKERS / "setup-running").unlink(missing_ok=True)
+    warm(ROOT)
     if failure is None:
         (MARKERS / "setup-done").write_text("", encoding="utf-8")
         return 0
