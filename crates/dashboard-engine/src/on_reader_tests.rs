@@ -289,7 +289,7 @@ fn a_dataset_asked_at_an_hour_never_visited_costs_one_batch_and_folds_no_hour_it
     let factories = dataset::factories::DATASET.descriptor.instance(dataset::factories::DATASET.descriptor.defaults());
     let (on, live) = dual.on_reader(None);
     let before = on.counts();
-    let answers = live.answer(&[Ask { instance: factories.clone(), at: live.at(last), sort: None, rows: None }], &Generation::new(1));
+    let answers = live.answer(&[Ask { instance: factories, at: live.at(last), sort: None, rows: None }], &Generation::new(1));
     assert!(answers[0].is_ok(), "the last hour of the longest stretch reads: {:?}", answers[0].as_ref().err());
     let after = on.counts();
     assert_eq!(after.batches - before.batches, 1, "one batch answers the hour");
