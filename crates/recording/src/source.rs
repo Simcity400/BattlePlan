@@ -38,7 +38,7 @@ pub trait Source: Send + Sync {
 
     fn year(&self, run: RunId, column: ColumnId, year: u32) -> io::Result<YearPage>;
 
-    fn epoch(&self, run: RunId, column: ColumnId, entry: &EpochEntry, chunks: Chunks) -> io::Result<Epoch>;
+    fn epoch(&self, run: RunId, column: ColumnId, entry: &EpochEntry, chunks: Chunks, through: Hour) -> io::Result<Epoch>;
 
     fn keys(&self, run: RunId, table: TableId) -> io::Result<Vec<Key>>;
 
@@ -172,6 +172,7 @@ pub fn stored(entry: &EpochEntry) -> u64 {
 pub struct Epoch {
     pub first: Hour,
     pub last: Hour,
+    pub through: Hour,
     pub snapshot: Plane,
     pub changes: Changes,
 }
