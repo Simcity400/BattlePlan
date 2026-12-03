@@ -34,7 +34,7 @@ fn shown(composer: &Composer) -> BTreeMap<u32, usize> {
 fn the_weather_layer_reads_its_regions_through_the_reader_at_any_hour_as_it_does_today() {
     let campaign = campaign(81, &[TableId::WeatherRegions], HOURS);
     let tables = HourTables::new(campaign.reader.clone(), campaign.line.clone(), Arc::clone(&campaign.kinds), None);
-    let mut composer = Composer::new(tables, vec![Box::new(Weather::new())], View::default());
+    let mut composer = Composer::new(tables, 0, vec![Box::new(Weather::new())], View::default());
     assert_eq!(composer.tables().interest().len(), 6, "the regions' keys and their five flags, and nothing else");
     let generation = Generation::new(0);
     let mut rng = Rng::new(82);
@@ -57,7 +57,7 @@ fn a_late_hour_leaves_the_weather_layer_not_ready_and_never_shows_its_last_pictu
     let campaign = campaign(83, &[TableId::WeatherRegions], HOURS);
     let clock = Arc::new(Ticking::new(Duration::from_millis(1)));
     let (reader, line) = campaign.clocked(Arc::clone(&clock) as Arc<dyn Clock>);
-    let mut composer = Composer::new(HourTables::new(reader, line, Arc::clone(&campaign.kinds), None), vec![Box::new(Weather::new())], View::default());
+    let mut composer = Composer::new(HourTables::new(reader, line, Arc::clone(&campaign.kinds), None), 0, vec![Box::new(Weather::new())], View::default());
     let generation = Generation::new(0);
     assert_eq!(composer.compose(150, &generation, Some(clock.after(0))), Err(Unread::NotReady));
     assert_eq!(composer.state(0), LayerAt::NotReady);

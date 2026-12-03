@@ -139,3 +139,140 @@ fn an_hour_off_the_line_is_refused_and_never_read() {
         assert_eq!(source.hour(), None);
     }
 }
+
+fn frame_of(campaign: &Campaign, tables: &[TableId], hour: Hour) -> Vec<(TableId, replay_frame::frame::TableView)> {
+    let mut order = Vec::new();
+    tables
+        .iter()
+        .map(|&table| {
+            let kinds = &campaign.kinds[table.index()];
+            let columns: Vec<usize> = (0..kinds.len()).collect();
+            let old = campaign.old_mirror(table, &columns, true, hour);
+            (table, crate::playhead_host::views::view::make(table, &old, (kinds.as_slice(), u64::MAX), false, &mut order).0)
+        })
+        .collect()
+}
+
+#[test]
+fn a_views_store_over_the_reader_publishes_the_frames_today_s_store_makes_from_its_mirrors() {
+    use crate::playhead_host::views::Need;
+    let tables: Vec<TableId> = state_tables().into_iter().filter(|&table| crate::test_support::dual::plain(table)).take(10).collect();
+    assert!(!tables.is_empty());
+    let campaign = crate::test_support::dual::plain_campaign(81, &tables, HOURS);
+    let mut composer = super::Composer::new(HourTables::new(campaign.reader.clone(), campaign.line.clone(), Arc::clone(&campaign.kinds), None), 0, Vec::new(), crate::layers::View::default());
+    let needs: Vec<Need> = tables.iter().map(|&table| Need::every(table)).collect();
+    let reader = composer.views().reader("frames read at the hour", &needs);
+    let generation = Generation::new(0);
+    let mut rng = Rng::new(82);
+    let mut hour = 0;
+    for _ in 0..40 {
+        hour = next_hour(&mut rng, hour);
+        composer.compose(hour, &generation, None).expect("an hour on the line is composed");
+        let frame = reader.frame().expect("the views store published the hour's frame");
+        assert_eq!(frame.hour, hour);
+        for (table, want) in frame_of(&campaign, &tables, hour) {
+            assert_eq!(&*frame.tables[table.index()], &want, "{table:?} at hour {hour}");
+        }
+    }
+}
+
+#[test]
+fn a_stepped_frame_over_the_reader_holds_today_s_tables_at_the_hour() {
+    use crate::playhead_host::views::Stepped;
+    let tables: Vec<TableId> = state_tables().into_iter().filter(|&table| crate::test_support::dual::plain(table)).take(6).collect();
+    let campaign = crate::test_support::dual::plain_campaign(83, &tables, HOURS);
+    let mut stepped = Stepped::reading(HourTables::new(campaign.reader.clone(), campaign.line.clone(), Arc::clone(&campaign.kinds), None), &tables);
+    let mut rng = Rng::new(84);
+    let mut hour = 0;
+    for _ in 0..30 {
+        hour = next_hour(&mut rng, hour);
+        assert_eq!(stepped.take_through(hour, stepped.epoch()), Some(hour));
+        assert!(stepped.frame(0, hour + 1).is_none(), "a frame is never given for an hour not read");
+        let frame = stepped.frame(0, hour).expect("the hour read is a frame");
+        for (table, want) in frame_of(&campaign, &tables, hour) {
+            assert_eq!(&*frame.tables[table.index()], &want, "{table:?} at hour {hour}");
+        }
+    }
+}
+
+#[test]
+fn a_table_not_recorded_or_unavailable_stands_in_with_its_last_rows_and_never_as_a_reading() {
+    let mut rng = Rng::new(85);
+    let tables = some_tables(&mut rng, 30);
+    let campaign = campaign(86, &tables, HOURS);
+    let mut source = HourTables::new(campaign.reader.clone(), campaign.line.clone(), Arc::clone(&campaign.kinds), None);
+    let reads: BTreeMap<usize, Read> = tables.iter().map(|&table| (table.index(), Read { columns: (0..campaign.kinds[table.index()].len()).collect(), watched: Vec::new(), keyed: true, hourly: false })).collect();
+    source.declare(&reads);
+    let generation = Generation::new(0);
+    let mut last: BTreeMap<TableId, (Hour, crate::playhead_host::mirror::Mirror)> = BTreeMap::new();
+    let mut stood = 0;
+    for hour in 0..HOURS as Hour {
+        let mirrors = source.read(hour, &generation, None).expect("every hour of the one session is read");
+        for &table in &tables {
+            let mirror = mirrors.get(table).expect("a declared table");
+            match mirror.status() {
+                Some(replay_columnar::manifest::Status::Complete) => {
+                    assert_eq!(mirror.standing_in(), None);
+                    last.insert(table, (hour, mirror.clone()));
+                }
+                Some(replay_columnar::manifest::Status::NotRecorded | replay_columnar::manifest::Status::Unavailable { .. }) => {
+                    let Some((from, held)) = last.get(&table) else {
+                        assert_eq!(mirror.rows().count(), 0, "{table:?} at hour {hour}: no picture to stand in");
+                        continue;
+                    };
+                    stood += 1;
+                    assert_eq!(mirror.standing_in(), Some(*from), "{table:?} at hour {hour}");
+                    assert!(source.standing_in().contains(&(table, *from)), "{table:?} at hour {hour} is noted standing in");
+                    assert!(!mirror.complete(), "{table:?} at hour {hour}: a stood-in table is never complete");
+                    let keys = |mirror: &crate::playhead_host::mirror::Mirror| mirror.rows().filter_map(|slot| mirror.key(slot)).collect::<std::collections::BTreeSet<_>>();
+                    assert_eq!(keys(mirror), keys(held), "{table:?} at hour {hour}: the rows of hour {from}");
+                    for key in keys(held) {
+                        for column in 0..campaign.kinds[table.index()].len() {
+                            assert_eq!(mirror.list_cell(column, mirror.slot(key).unwrap()), held.list_cell(column, held.slot(key).unwrap()));
+                            assert_eq!(mirror.cell(column, mirror.slot(key).unwrap()), held.cell(column, held.slot(key).unwrap()));
+                        }
+                    }
+                    let mut order = Vec::new();
+                    let (view, _) = crate::playhead_host::views::view::make(table, mirror, (campaign.kinds[table.index()].as_slice(), u64::MAX), mirror.in_gap(), &mut order);
+                    assert!(matches!(view, replay_frame::frame::TableView::NotRecorded { .. } | replay_frame::frame::TableView::Unavailable { .. }), "{table:?} at hour {hour}: a frame shows no stood-in row");
+                }
+                other => panic!("{table:?} at hour {hour}: the campaign wrote no {other:?}"),
+            }
+        }
+    }
+    assert!(stood > 0, "the campaign stood a table in");
+}
+
+#[test]
+fn script_values_read_through_the_reader_answer_as_today_s_lane() {
+    use super::super::script_values::ScriptValues;
+    use replay_frame::frame::{KeyedNumber, KeyedNumbers};
+    use replay_columnar::manifest::Status;
+    let table = TableId::ScriptVariableValues;
+    let campaign = campaign(87, &[table], HOURS);
+    assert!(matches!(campaign.kinds[table.index()].first(), Some(replay_columnar::state::Kind::I64 | replay_columnar::state::Kind::U64)), "value_raw is a number");
+    let values = ScriptValues::reading(HourTables::new(campaign.reader.clone(), campaign.line.clone(), Arc::clone(&campaign.kinds), None));
+    let mut rng = Rng::new(88);
+    let mut hour = 0;
+    for _ in 0..40 {
+        hour = next_hour(&mut rng, hour);
+        let old = campaign.old_mirror(table, &[0], true, hour);
+        let unrecorded = old.rows().any(|slot| old.cell(0, slot) == crate::playhead_host::mirror::Cell::Unrecorded);
+        for slot in old.rows() {
+            let key = old.key(slot).expect("a keyed row");
+            let got = values.read(hour, Some(key));
+            match old.status() {
+                Some(Status::Complete) if !unrecorded => match old.cell(0, slot) {
+                    crate::playhead_host::mirror::Cell::Value(bits) => assert_eq!(got, KeyedNumber::Value(Some(bits as i64)), "key {key} at hour {hour}"),
+                    _ => assert!(matches!(got, KeyedNumber::Unavailable(_)), "key {key} at hour {hour}: {got:?}"),
+                },
+                Some(Status::Complete) => assert!(matches!(got, KeyedNumber::Unavailable(_)), "key {key} at hour {hour}: {got:?}"),
+                Some(Status::NotRecorded) => assert_eq!(got, KeyedNumber::NotRecorded),
+                _ => assert!(matches!(got, KeyedNumber::Unavailable(_)), "key {key} at hour {hour}: {got:?}"),
+            }
+        }
+        if old.status() == Some(Status::Complete) && !unrecorded {
+            assert_eq!(values.read(hour, Some(u128::MAX)), KeyedNumber::Value(None), "a key with no row has no value at hour {hour}");
+        }
+    }
+}

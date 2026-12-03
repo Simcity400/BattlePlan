@@ -77,6 +77,7 @@ impl Mirror {
             #[cfg(any(test, feature = "test-support"))]
             moved: 0,
             listed: None,
+            rows_from: None,
         }
     }
 
@@ -85,6 +86,7 @@ impl Mirror {
     }
 
     fn empty_rows(&mut self) {
+        self.rows_from = None;
         self.live.0.iter_mut().for_each(|word| *word = 0);
         if let Some(index) = self.index.get_mut() {
             index.clear();
@@ -123,16 +125,27 @@ impl Mirror {
         self.status = (status, sampled);
     }
 
+    pub(crate) fn fill_standing_in(&mut self, standing: &Standing, hour: Hour, names: &mut Names) -> Option<Hour> {
+        let from = self.rows_from.filter(|_| !self.gap);
+        if from.is_none() {
+            self.empty_rows();
+        }
+        self.fill_standing(standing, None, names);
+        (self.gap, self.head) = (false, Some(hour));
+        from
+    }
+
     pub(crate) fn fill(&mut self, kinds: &[Kind], alive: &AliveAt<'_>, columns: &[ColumnAt<'_>], hour: Hour, names: &mut Names) {
         let sampled = sampled_hour(columns.first().and_then(|column| column.sampled));
         self.fill_standing(&alive.standing, sampled, names);
-        (self.gap, self.head) = (false, Some(hour));
+        (self.gap, self.head, self.rows_from) = (false, Some(hour), Some(hour));
         let slots = alive.keys.ordinals();
         let words = slots.div_ceil(64);
         self.live.0.clear();
         self.live.0.resize(words, 0);
+        let unread = |ordinal: u32| columns.first().is_some_and(|column| !column.values.read(ordinal));
         for ordinal in 0..slots {
-            if alive.keys.born(ordinal as u32).is_some() {
+            if alive.keys.born(ordinal as u32).is_some() && !unread(ordinal as u32) {
                 self.live.set(ordinal, true);
             }
         }

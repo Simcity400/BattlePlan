@@ -1,4 +1,4 @@
-use super::{Entry, lock, views::{held_fields, prefix, view::{self, HeadFailure}}};
+use super::{Entry, at_hour::HourTables, lock, mirror::Cell, views::{held_fields, prefix, view::{self, HeadFailure}}};
 use playhead::{changes::Changes, lane::Lane, pages::TableWritten};
 use replay_columnar::{manifest::Status, state::Kind, store::{ColumnState, Value}, unit::BLOCK};
 use replay_data::{Hour, rows::{Field, TableId, TableRows}};
@@ -150,19 +150,93 @@ fn order_rows(lane: &Lane, keys: Option<&BTreeSet<u64>>, order: &mut Vec<(u128, 
     order.sort_unstable();
 }
 
-pub(super) struct ScriptValues {
-    pub(super) columns: ExactColumns,
+pub(super) enum ScriptValues {
+    Playhead(ExactColumns),
+    Reader(Mutex<HourTables>),
 }
 
 impl ScriptValues {
     pub(super) fn new(entry: &Arc<Entry>, written: TableWritten) -> Self {
-        Self { columns: ExactColumns::new(entry, TABLE, written) }
+        Self::Playhead(ExactColumns::new(entry, TABLE, written))
+    }
+
+    pub(super) fn reading(mut tables: HourTables) -> Self {
+        let width = tables.kinds().get(TABLE.index()).map_or(0, Vec::len);
+        let read = crate::layers::Read { columns: (0..width).collect(), watched: Vec::new(), keyed: true, hourly: false };
+        tables.declare(&std::collections::BTreeMap::from([(TABLE.index(), read)]));
+        Self::Reader(Mutex::new(tables))
+    }
+
+    pub(super) fn bytes(&self) -> usize {
+        match self {
+            Self::Playhead(columns) => columns.bytes(),
+            Self::Reader(tables) => lock(tables).bytes(),
+        }
+    }
+
+    pub(super) fn release(&self) {
+        if let Self::Playhead(columns) = self {
+            columns.release();
+        }
+    }
+
+    pub(super) fn snapshot(&self, hour: Hour, fields: u64, keys: Option<&BTreeSet<u64>>, order: &mut Vec<(u128, u32)>) -> (SharedView, Option<HeadFailure>) {
+        let tables = match self {
+            Self::Playhead(columns) => return columns.snapshot(hour, fields, keys, order),
+            Self::Reader(tables) => tables,
+        };
+        let mut tables = lock(tables);
+        let kinds = tables.kinds().get(TABLE.index()).cloned().unwrap_or_default();
+        let width = kinds.len();
+        let read = if tables.hour() == Some(hour) { Ok(()) } else { tables.read(hour, &recording::Generation::new(0), None).map(|_| ()) };
+        let (view, failure) = match read.map(|()| tables.mirrors()) {
+            Ok(mirrors) => match mirrors.get(TABLE) {
+                Some(mirror) => {
+                    let (view, made) = view::make_of(TABLE, mirror, (&kinds, fields), mirror.in_gap(), |key| keys.is_none_or(|keys| keys.contains(&prefix(key))), order);
+                    (view, made.failure.map(|kind| HeadFailure { table: TABLE, kind }))
+                }
+                None => (TableView::Unavailable { reason: format!("hour {hour} {TABLE:?} is not declared to the reader") }, None),
+            },
+            Err(unread) => (TableView::Unavailable { reason: format!("hour {hour} {TABLE:?} cannot be read: {unread:?}") }, None),
+        };
+        (held_fields(SharedView::from(view), fields, width), failure)
+    }
+}
+
+fn read_number(tables: &Mutex<HourTables>, hour: Hour, key: Option<u128>) -> KeyedNumber {
+    let mut tables = lock(tables);
+    if tables.hour() != Some(hour)
+        && let Err(unread) = tables.read(hour, &recording::Generation::new(0), None)
+    {
+        return unavailable(hour, &format!("{unread:?}"));
+    }
+    let mirrors = tables.mirrors();
+    let Some(mirror) = mirrors.get(TABLE) else { return unavailable(hour, &"it is not declared to the reader") };
+    match mirror.status() {
+        None | Some(Status::NotRecorded) => KeyedNumber::NotRecorded,
+        Some(Status::Unavailable { .. }) => unavailable(hour, &mirror.reason().unwrap_or_default()),
+        Some(Status::Truncated { missing }) => KeyedNumber::Unavailable(format!("hour {hour} {TABLE:?} is truncated ({missing} missing rows)")),
+        Some(Status::Complete) => {
+            let not_recorded = || unavailable(hour, &"value_raw was not recorded");
+            if !mirror.holds(0) || mirror.rows().any(|slot| mirror.cell(0, slot) == Cell::Unrecorded) {
+                return not_recorded();
+            }
+            let Some(slot) = key.and_then(|key| mirror.slot(key)) else { return KeyedNumber::Value(None) };
+            match mirror.cell(0, slot) {
+                Cell::Value(bits) => KeyedNumber::Value(Some(bits as i64)),
+                Cell::Missing | Cell::Unrecorded => not_recorded(),
+            }
+        }
     }
 }
 
 impl KeyedNumbers for ScriptValues {
     fn read(&self, hour: Hour, key: Option<u128>) -> KeyedNumber {
-        match self.columns.at(hour, &[0], true, |lane| match lane.status().0 {
+        let columns = match self {
+            Self::Playhead(columns) => columns,
+            Self::Reader(tables) => return read_number(tables, hour, key),
+        };
+        match columns.at(hour, &[0], true, |lane| match lane.status().0 {
             Status::NotRecorded => Ok(KeyedNumber::NotRecorded),
             Status::Unavailable { reason } => Err(io::Error::other(reason_at(lane, reason))),
             Status::Truncated { missing } => Ok(KeyedNumber::Unavailable(format!("hour {hour} {TABLE:?} is truncated ({missing} missing rows)"))),

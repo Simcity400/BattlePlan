@@ -1,6 +1,6 @@
 
 use viewer_layer_core::{layers::{Carried, Settling, Dirty, Due, Fed, Gpu, Inputs, Layer, Num, Published, Text, View}, owned::{Shape, Table, Tables}, rebuilt::{Build, Built, Seen, Whole}};
-use viewer_layer_core::playhead_host::{Entry, mirror::{Cell, Mirror, Mirrors}, views::Recording};
+use viewer_layer_core::playhead_host::{mirror::{Cell, Mirror, Mirrors}, views::Recording};
 use engine_executable::executable_tables::Tables as Executable;
 use replay_frame::frame::DecodedFrame;
 use content_reader_country_names::country_names::{CountryNames, NamingAppearance, NamingRows, Operands, naming_operands};
@@ -958,7 +958,7 @@ impl Names {
         }
     }
 
-    pub fn in_window(mut self, entry: Arc<Entry>, recording: Recording) -> io::Result<Self> {
+    pub fn in_window(mut self, entry: impl Into<viewer_layer_core::playhead_host::views::RowsFrom>, recording: Recording) -> io::Result<Self> {
         let build = ModeNames { atlas: Arc::clone(&self.content), mode: Mutex::new(MapMode::default()) };
         let tables: Vec<TableId> = CORE.into_iter().chain(NAMING).collect();
         let modes = Whole::new("mode names", build, whole_drawn, placement_bytes, &tables, false)?.exact();
