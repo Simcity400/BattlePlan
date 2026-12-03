@@ -1936,19 +1936,24 @@ fn a_composed_window_keeps_its_regions_text_and_placeholders_on_the_art_it_draws
     assert_eq!(tight.census().windows, 0);
 }
 
-fn same_standing_and_keys(window: &str, table: TableId, hour: i32, view: &replay_frame::frame::TableView, old: &viewer_layer_core::playhead_host::mirror::Mirror) {
+fn same_standing_and_keys(window: &str, table: TableId, hour: i32, view: &replay_frame::frame::TableView, today: &replay_frame::frame::TableView, old: &viewer_layer_core::playhead_host::mirror::Mirror) -> bool {
     use replay_columnar::manifest::Status;
     use replay_frame::frame::TableView;
     match old.status() {
-        Some(Status::Complete) => {
-            let TableView::Complete(rows) = view else { panic!("{window}: {table:?} at hour {hour} reads {view:?}") };
-            assert_eq!(rows.len(), old.rows().count(), "{window}: {table:?} at hour {hour}: one row per live key");
-            assert!(old.rows().all(|slot| old.key(slot).is_some_and(|key| rows.contains_key(key))), "{window}: {table:?} at hour {hour}: the same keys, absent keys absent");
-        }
+        Some(Status::Complete) => match (today, view) {
+            (TableView::Complete(_), TableView::Complete(rows)) => {
+                assert_eq!(rows.len(), old.rows().count(), "{window}: {table:?} at hour {hour}: one row per live key");
+                assert!(old.rows().all(|slot| old.key(slot).is_some_and(|key| rows.contains_key(key))), "{window}: {table:?} at hour {hour}: the same keys, absent keys absent");
+                return true;
+            }
+            (TableView::Unavailable { .. }, TableView::Unavailable { .. }) => {}
+            _ => panic!("{window}: {table:?} at hour {hour}: today's frame holds {today:?}, the reader's {view:?}"),
+        },
         Some(Status::NotRecorded) => assert!(matches!(view, TableView::NotRecorded { .. }), "{window}: {table:?} at hour {hour} reads {view:?}"),
         Some(Status::Unavailable { .. }) => assert_eq!(view, &TableView::Unavailable { reason: old.reason().unwrap_or_default().to_owned() }, "{window}: {table:?} at hour {hour}"),
         other => panic!("{window}: {table:?} at hour {hour}: the campaign wrote no {other:?}"),
     }
+    false
 }
 
 #[test]
@@ -1966,7 +1971,7 @@ fn each_game_window_reads_its_tables_through_the_reader_as_today_s_frame_at_rand
         ("organisation policy", industrial_organisation::SubView::Policy.required_tables()),
     ];
     let recorded = state_tables();
-    let mut compared = [0usize; 2];
+    let (mut compared, mut with_rows) = ([0usize; 2], 0usize);
     for (seed, (window, wanted)) in windows.into_iter().enumerate() {
         let seed = 300 + seed as u64 * 10;
         let tables: Vec<TableId> = wanted.iter().copied().filter(|table| recorded.contains(table)).collect();
@@ -1988,9 +1993,9 @@ fn each_game_window_reads_its_tables_through_the_reader_as_today_s_frame_at_rand
                     let columns: Vec<usize> = (0..kinds.len()).collect();
                     let old = written.old_mirror(table, &columns, true, hour);
                     let view = &*frame.tables[table.index()];
-                    same_standing_and_keys(window, table, hour, view, &old);
+                    let (today, _) = view::make(table, &old, (kinds.as_slice(), u64::MAX), false, &mut Vec::new());
+                    with_rows += usize::from(same_standing_and_keys(window, table, hour, view, &today, &old));
                     if exact && let TableView::Complete(_) = view {
-                        let (today, _) = view::make(table, &old, (kinds.as_slice(), u64::MAX), false, &mut Vec::new());
                         assert_eq!(view, &today, "{window}: {table:?} at hour {hour}: every cell as today's");
                     }
                     compared[usize::from(exact)] += 1;
@@ -2002,7 +2007,7 @@ fn each_game_window_reads_its_tables_through_the_reader_as_today_s_frame_at_rand
             }
         }
     }
-    assert!(compared[0] > 200 && compared[1] > 20, "real tables compared: {compared:?}");
+    assert!(compared[0] > 200 && compared[1] > 20 && with_rows > 100, "real tables compared: {compared:?}, with rows: {with_rows}");
 }
 
 #[test]
