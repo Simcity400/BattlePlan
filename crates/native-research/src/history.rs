@@ -336,7 +336,7 @@ impl Fold for Technologies {
             self.shown.refuse(None);
             self.refused = false;
         }
-        let source = if at.fresh || assignments.whole { assignments.rows() } else { assignments.touched() };
+        let source = if at.fresh || (assignments.whole && !assignments.resumed) { assignments.rows() } else { assignments.touched() };
         for (slot, _) in source {
             let Some(handle) = assignments.number(self.cols[0], slot).and_then(|v| u32::try_from(v).ok()) else { continue };
             let Some(db_idx) = assignments.number(self.cols[1], slot).and_then(|v| i32::try_from(v).ok()) else { continue };
@@ -405,7 +405,8 @@ pub(crate) mod tests {
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
-    use dataset::testing::{Campaign, holder, recording, snapshot};
+    use dataset::source::{Listings, StoreInputs};
+    use dataset::testing::{Campaign, Covering, HourPlan, Plan, RunPlan, holder, recording, snapshot};
     use dataset::{Facts, Names};
     use replay_data::rows::{ResearchAssignmentRow, ResearchCoverageRow, TableId, TagNameRow};
     use timeline::Span;
@@ -509,5 +510,93 @@ pub(crate) mod tests {
         assert_eq!(s20.table.cell(r22, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Optic Relay"));
         assert_eq!(s20.table.cell(r33, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Coil Lattice"));
         assert!(states[&28].missing.is_some());
+    }
+
+    fn technologies_taken_up_after(plan: &Plan, covering: &Covering, stop: Option<usize>) -> Vec<(i32, Vec<u8>)> {
+        let facts = Facts::default();
+        let instance = TECHNOLOGIES.instance(TECHNOLOGIES.defaults());
+        let tables: Vec<(TableId, Vec<usize>, bool)> = TECHNOLOGIES_DATASET
+            .inputs
+            .iter()
+            .map(|input| {
+                let mut columns: Vec<usize> = input.columns.iter().map(|name| fold::column(input.table, name)).collect();
+                columns.sort_unstable();
+                (input.table, columns, input.keyed)
+            })
+            .collect();
+        let map: Vec<usize> = (0..tables.len()).collect();
+        let fields: Vec<Vec<usize>> = tables.iter().map(|(_, columns, _)| columns.clone()).collect();
+        let mut technologies = (TECHNOLOGIES_DATASET.open)(&instance, &facts);
+        let mut inputs: Option<StoreInputs> = None;
+        let mut before = Vec::new();
+        let mut held: Option<(Listings, Vec<_>)> = None;
+        let mut open: Option<(u32, i32)> = None;
+        let mut recorded = 0usize;
+        let mut took = Vec::new();
+        plan.write_seen_covering(covering, &mut |store, run, hour, seen| {
+            if !seen {
+                open = None;
+                return;
+            }
+            let first = open != Some((run, hour - 1));
+            open = Some((run, hour));
+            if first {
+                technologies = (TECHNOLOGIES_DATASET.open)(&instance, &facts);
+                inputs = None;
+                held = None;
+            }
+            let rebuilt = first || inputs.is_none();
+            let mut resumed = false;
+            if rebuilt {
+                let mut fresh = StoreInputs::new(store, &tables);
+                before = vec![None; tables.len()];
+                if let Some((listings, statuses)) = held.take() {
+                    fresh.restore(store, &listings).unwrap();
+                    before = statuses;
+                    resumed = true;
+                }
+                inputs = Some(fresh);
+            }
+            let held_inputs = inputs.as_mut().expect("inputs for the hour");
+            if resumed {
+                held_inputs.resumed_hour(store).unwrap();
+            } else {
+                held_inputs.hour(store, rebuilt).unwrap();
+            }
+            let at = Hour::stored(hour, first, held_inputs.inputs(), store, &map, &before).projecting(&fields);
+            technologies.hour(&if resumed { at.resuming() } else { at });
+            held_inputs.statuses(store, &mut before);
+            let mut bytes = Vec::new();
+            technologies.take(&mut bytes);
+            if first || hour.rem_euclid(24) == 23 {
+                technologies.take_day(&mut Vec::new());
+            }
+            took.push((hour, bytes));
+            recorded += 1;
+            if stop == Some(recorded) {
+                let mut records = Vec::new();
+                assert!(technologies.export(&mut |key, bytes| records.push((key, bytes.to_vec()))), "the technologies hand over their state");
+                technologies = (TECHNOLOGIES_DATASET.open)(&instance, &facts);
+                technologies.import(&records).unwrap_or_else(|why| panic!("hour {hour}: {why}"));
+                held = Some((held_inputs.listings(), before.clone()));
+                inputs = None;
+            }
+        });
+        took
+    }
+
+    #[test]
+    fn research_technologies_taken_up_at_any_hour_keep_the_spelling_the_unbroken_fold_last_recorded() {
+        let plan = Plan::new(vec![RunPlan::new((0..12).map(|_| HourPlan::recorded(Vec::new())).collect())]);
+        for seed in 0..8 {
+            let covering = Covering::of([TableId::ResearchAssignments], seed);
+            let unbroken = technologies_taken_up_after(&plan, &covering, None);
+            for stop in 1..unbroken.len() {
+                let resumed = technologies_taken_up_after(&plan, &covering, Some(stop));
+                for (kept, continued) in unbroken.iter().zip(&resumed) {
+                    assert!(kept == continued, "seed {seed}, taken up after {stop} recorded hours: the technologies differ at hour {}", kept.0);
+                }
+            }
+        }
     }
 }
