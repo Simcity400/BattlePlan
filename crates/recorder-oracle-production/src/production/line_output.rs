@@ -4,7 +4,7 @@ pub(super) const LINE_OUTPUT_TABLES: [TableId; 2] =
     [TableId::ProductionLineOutput, TableId::ProductionLines];
 
 pub fn compare_line_output(
-    replay: &Replay,
+    replay: &Recording,
     frame: &DecodedFrame,
     report: &mut Report,
 ) -> io::Result<()> {
@@ -52,10 +52,10 @@ pub fn compare_line_output(
     blocks.sort_by_key(|block| block.first_hour);
     let mut census = census::CensusCheck::new(since);
     for block in blocks {
-        replay.visit_blocks(
+        replay.visit(
             &[block],
             &LINE_OUTPUT_TABLES,
-            |_, _, hour_frame| {
+            |_, hour_frame| {
             if hour_frame.hour > frame.hour {
                 return Ok(false);
             }
@@ -72,7 +72,7 @@ pub fn compare_line_output(
     Ok(())
 }
 
-fn observation_start(replay: &Replay, frame: &DecodedFrame) -> io::Result<Option<Hour>> {
+fn observation_start(replay: &Recording, frame: &DecodedFrame) -> io::Result<Option<Hour>> {
     let mut blocks = replay
         .index
         .iter()
@@ -81,10 +81,10 @@ fn observation_start(replay: &Replay, frame: &DecodedFrame) -> io::Result<Option
     blocks.sort_by_key(|block| std::cmp::Reverse(block.first_hour));
     for block in blocks {
         let mut since = None;
-        replay.visit_blocks(
+        replay.visit(
             &[block],
             &LINE_OUTPUT_TABLES,
-            |_, _, hour_frame| {
+            |_, hour_frame| {
             if hour_frame.hour > frame.hour {
                 return Ok(false);
             }

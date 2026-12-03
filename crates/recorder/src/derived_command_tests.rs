@@ -1,4 +1,3 @@
-use replay::campaign::Replay;
 use replay_recording::control::ControlRecord;
 use replay_capture_spool::spool::Record;
 use replay_data::{day_night, day_night::Clock, rows::Recorded, rows::TableId};
@@ -210,13 +209,13 @@ fn derived_command_fails_on_wrong_current_witness_and_incomplete_comparison() {
                 }
             }
         }
-        let replay = Replay::from_records(
+        replay::campaign::fixtures::record(
+            &recording,
             recorder_derive::writers(),
-            crate::test_support::ALLOCATION_CAMPAIGN.to_vec(),
+            crate::test_support::ALLOCATION_CAMPAIGN,
             &[records],
         )
         .unwrap();
-        fs::write(&recording, replay.bytes()).unwrap();
         let outcome = crate::recording::command(args());
         if bad_witness || missing_pass || bad_clock {
             let error = outcome.unwrap_err();

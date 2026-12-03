@@ -1688,5 +1688,6 @@ mod tests {
         let instance = BATTLE_DETAILS.instance(BATTLE_DETAILS.defaults());
         bake::testing::check_dataset(&campaign, reg, &instance, &[2]).unwrap();
         bake::carried::check_dataset(&campaign, reg, &instance, &[2]).unwrap();
+        bake::shapes::property(&campaign, reg, &instance, 16).unwrap();
     }
 }

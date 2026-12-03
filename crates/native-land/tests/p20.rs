@@ -265,6 +265,7 @@ fn land_division_log_stored_bytes_and_version_pin() {
     let instance = DIVISION_LOG.instance(DIVISION_LOG.defaults());
     bake::testing::check_dataset(&ordinary, reg, &instance, &CUTS_DIV).unwrap();
     bake::carried::check_dataset(&ordinary, reg, &instance, &CUTS_DIV).unwrap();
+    bake::shapes::property(&ordinary, reg, &instance, 16).unwrap();
     bake::testing::check_dataset(&bake::testing::fixed_campaign(), reg, &instance, &[50, 120]).unwrap();
     bake::testing::assert_pin(&ordinary, reg, &instance, &CUTS_DIV, 1, "1211 bytes b24045640b36925398c43e90ffd7440484a688f40365ac7fd292e9531acdd8c8");
 }
@@ -510,6 +511,7 @@ fn land_battles_log_stored_bytes_and_version_pin() {
     let instance = BATTLES_LOG.instance(BATTLES_LOG.defaults());
     bake::testing::check_dataset(&ordinary, reg, &instance, &CUTS_BATTLES).unwrap();
     bake::carried::check_dataset(&ordinary, reg, &instance, &CUTS_BATTLES).unwrap();
+    bake::shapes::property(&ordinary, reg, &instance, 16).unwrap();
     bake::testing::check_dataset(&bake::testing::fixed_campaign(), reg, &instance, &[50, 120]).unwrap();
     bake::testing::assert_pin(&ordinary, reg, &instance, &CUTS_BATTLES, 1, "3573 bytes 50874ee11120515353d6da45ba57e7fbe43252d1e28b37e06e4dd2687aae27e1");
 }

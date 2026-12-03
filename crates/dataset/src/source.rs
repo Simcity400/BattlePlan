@@ -1,0 +1,281 @@
+use std::collections::BTreeMap;
+use std::io;
+
+use replay_columnar::manifest::Status;
+use replay_columnar::state::Kind;
+use replay_columnar::store::{Store, TableState, TableView};
+use replay_data::rows::TableId;
+use replay_recording::cells::TableReader;
+
+#[derive(Clone, Copy)]
+pub(crate) enum Source<'a> {
+    Reader(&'a TableReader),
+    Store(&'a StoreInput, &'a Store),
+}
+
+impl<'a> Source<'a> {
+    pub(crate) fn table(self) -> TableId {
+        match self {
+            Source::Reader(reader) => reader.table(),
+            Source::Store(input, _) => input.table,
+        }
+    }
+
+    pub(crate) fn status(self) -> Status {
+        match self {
+            Source::Reader(reader) => reader.status(),
+            Source::Store(input, store) => store.table_state(input.index).map_or(Status::NotRecorded, TableState::status),
+        }
+    }
+
+    pub(crate) fn anew(self) -> bool {
+        match self {
+            Source::Reader(reader) => reader.changes().anew,
+            Source::Store(input, _) => input.anew,
+        }
+    }
+
+    pub(crate) fn inserted(self) -> &'a [u32] {
+        match self {
+            Source::Reader(reader) => &reader.changes().inserted,
+            Source::Store(input, _) => &input.inserted,
+        }
+    }
+
+    pub(crate) fn deleted(self) -> &'a [(u32, u128)] {
+        match self {
+            Source::Reader(reader) => &reader.changes().deleted,
+            Source::Store(input, _) => &input.deleted,
+        }
+    }
+
+    pub(crate) fn written(self) -> (&'a [Vec<u32>], &'a [usize]) {
+        match self {
+            Source::Reader(reader) => (&reader.changes().written, reader.columns()),
+            Source::Store(input, _) => (&input.written, &input.columns),
+        }
+    }
+
+    pub(crate) fn columns(self) -> &'a [usize] {
+        match self {
+            Source::Reader(reader) => reader.columns(),
+            Source::Store(input, _) => &input.columns,
+        }
+    }
+
+    pub(crate) fn witnessed(self) -> &'a [u32] {
+        match self {
+            Source::Reader(reader) => &reader.changes().witnessed,
+            Source::Store(input, _) => &input.witnessed,
+        }
+    }
+
+    pub(crate) fn view(self) -> TableView<'a> {
+        match self {
+            Source::Reader(reader) => reader.view(),
+            Source::Store(input, store) => match &input.log {
+                Some(log) => TableView::new(&log.cells, store.kinds(input.index), store.strings()),
+                None => store.view(input.index),
+            },
+        }
+    }
+
+    pub(crate) fn read_rows(self) -> Option<&'a [u32]> {
+        match self {
+            Source::Reader(reader) => reader.read_rows(),
+            Source::Store(input, store) => match &input.log {
+                Some(log) => matches!(self.status(), Status::Truncated { .. }).then_some(log.view.as_slice()),
+                None => store.table_state(input.index).and_then(TableState::view),
+            },
+        }
+    }
+
+    pub(crate) fn reason(self) -> Option<&'a str> {
+        match self {
+            Source::Reader(reader) => reader.reason(),
+            Source::Store(_, store) => match self.status() {
+                Status::Unavailable { reason } => Some(store.strings().get(reason).and_then(|text| std::str::from_utf8(text).ok()).unwrap_or("A table's reason is not text")),
+                _ => None,
+            },
+        }
+    }
+
+    pub(crate) fn slot(self, key: u128) -> Option<u32> {
+        match self {
+            Source::Reader(reader) => reader.slot(key),
+            Source::Store(..) => self.view().slot(key),
+        }
+    }
+
+    pub(crate) fn kinds(self) -> &'a [Kind] {
+        match self {
+            Source::Reader(reader) => reader.kinds(),
+            Source::Store(input, store) => store.kinds(input.index),
+        }
+    }
+
+    pub(crate) fn format(self) -> u16 {
+        match self {
+            Source::Reader(reader) => reader.format(),
+            Source::Store(..) => replay_data::FORMAT_VERSION,
+        }
+    }
+}
+
+struct LogMirror {
+    cells: TableState,
+    slots: BTreeMap<u64, u32>,
+    view: Vec<u32>,
+}
+
+pub struct StoreInput {
+    table: TableId,
+    index: usize,
+    columns: Vec<usize>,
+    keyed: bool,
+    anew: bool,
+    inserted: Vec<u32>,
+    deleted: Vec<(u32, u128)>,
+    written: Vec<Vec<u32>>,
+    witnessed: Vec<u32>,
+    log: Option<Box<LogMirror>>,
+}
+
+impl StoreInput {
+    pub fn table(&self) -> TableId {
+        self.table
+    }
+
+    pub fn keyed(&self) -> bool {
+        self.keyed
+    }
+
+    fn clear(&mut self) {
+        self.anew = false;
+        self.inserted.clear();
+        self.deleted.clear();
+        self.written.iter_mut().for_each(Vec::clear);
+        self.witnessed.clear();
+    }
+
+    fn state_hour(&mut self, store: &Store, whole: bool) {
+        let Some(hour) = store.log().tables.get(self.index) else { return };
+        let Some(state) = store.table_state(self.index) else { return };
+        self.anew = whole || hour.whole;
+        self.inserted.extend(hour.inserted.iter().copied().filter(|&slot| state.live().get(slot)));
+        self.inserted.sort_unstable();
+        self.inserted.dedup();
+        self.deleted.extend_from_slice(&hour.deleted);
+        for &(slot, column) in &hour.written {
+            if let Ok(at) = self.columns.binary_search(&usize::from(column)) {
+                self.written[at].push(slot);
+            }
+        }
+        for slots in &mut self.written {
+            slots.sort_unstable();
+            slots.dedup();
+        }
+        self.witnessed.extend_from_slice(&hour.witnessed);
+    }
+
+    fn log_hour(&mut self, store: &Store, whole: bool) -> io::Result<()> {
+        let Some(hour) = store.log().tables.get(self.index) else { return Ok(()) };
+        let truncated = store.table_state(self.index).is_some_and(|state| matches!(state.status(), Status::Truncated { .. }));
+        let appended = store.view(self.index);
+        let log = self.log.as_deref_mut().expect("a log table's mirror");
+        if whole {
+            log.cells = TableState::new(store.kinds(self.index));
+            if self.keyed {
+                log.cells.try_index_keys()?;
+            }
+            log.slots.clear();
+            self.anew = true;
+        }
+        let rows = appended.state();
+        for at in 0..hour.appended {
+            let ordinal = hour.appended_from + u64::from(at);
+            if log.slots.contains_key(&ordinal) {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, format!("A log appends row {ordinal}, which it lists already")));
+            }
+            let key = rows.key(at).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, format!("A log's appended row {at} holds no key")))?;
+            let slot = log.cells.put_row_from(key, rows, at, &self.columns)?;
+            log.slots.insert(ordinal, slot);
+            self.inserted.push(slot);
+        }
+        for range in &hour.forgotten {
+            let gone: Vec<(u64, u32)> = log.slots.range(range.clone()).map(|(&ordinal, &slot)| (ordinal, slot)).collect();
+            for (ordinal, slot) in gone {
+                log.slots.remove(&ordinal);
+                let key = log.cells.remove_row(slot)?;
+                match self.inserted.iter().position(|&held| held == slot) {
+                    Some(at) => {
+                        self.inserted.swap_remove(at);
+                    }
+                    None => self.deleted.push((slot, key)),
+                }
+            }
+        }
+        self.inserted.sort_unstable();
+        log.view.clear();
+        if truncated {
+            log.view.extend(log.cells.live().ones());
+        }
+        Ok(())
+    }
+}
+
+pub struct StoreInputs {
+    inputs: Vec<StoreInput>,
+}
+
+impl StoreInputs {
+    pub fn new(store: &Store, tables: &[(TableId, Vec<usize>, bool)]) -> Self {
+        let inputs = tables
+            .iter()
+            .map(|(table, columns, keyed)| {
+                let index = table.index();
+                let mut columns = columns.clone();
+                columns.sort_unstable();
+                columns.dedup();
+                let log = store.logs().get(index).copied().unwrap_or(false).then(|| {
+                    Box::new(LogMirror { cells: TableState::new(store.kinds(index)), slots: BTreeMap::new(), view: Vec::new() })
+                });
+                StoreInput {
+                    table: *table,
+                    index,
+                    written: vec![Vec::new(); columns.len()],
+                    columns,
+                    keyed: *keyed,
+                    anew: false,
+                    inserted: Vec::new(),
+                    deleted: Vec::new(),
+                    witnessed: Vec::new(),
+                    log,
+                }
+            })
+            .collect();
+        Self { inputs }
+    }
+
+    pub fn inputs(&self) -> &[StoreInput] {
+        &self.inputs
+    }
+
+    pub fn hour(&mut self, store: &Store, whole: bool) -> io::Result<()> {
+        for input in &mut self.inputs {
+            input.clear();
+            if input.log.is_some() {
+                input.log_hour(store, whole)?;
+            } else {
+                input.state_hour(store, whole);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn statuses(&self, store: &Store, out: &mut [Option<Status>]) {
+        for (held, input) in out.iter_mut().zip(&self.inputs) {
+            *held = Some(Source::Store(input, store).status());
+        }
+    }
+}

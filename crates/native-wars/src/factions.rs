@@ -3,10 +3,11 @@ use std::sync::Arc;
 
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Hour, In, Input, Seed, Stored};
 use dataset::definitions::{self, Definitions, Lexicon};
+use dataset::handover::{self, Kept};
 use dataset::rows::{Population, reason};
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, Shape, Shown, State, TAG};
 use replay_data::rows::TableId;
-use widget_core::model::{Cell, Column, RowKey, Table};
+use widget_core::model::{Cell, Codec, CodecError, Column, Reader, RowKey, Table, Writer};
 use widget_core::{Bound, Fixed, Format, Text, TextValue, Value};
 
 pub const FACTION: ColumnSpec = ColumnSpec::new("faction", CellKind::Text, "The key of the faction the country belongs to at the hour (faction#id, the recorded faction's id); the faction datasets file each faction's rows under this key");
@@ -330,9 +331,22 @@ pub struct FactionNames {
     shown: Shown<(u64, u32)>,
     definitions: Arc<Definitions>,
     lexicon: Lexicon,
-    runs: BTreeMap<u64, Vec<(i32, TextValue)>>,
+    runs: Kept<u64, Vec<(i32, TextValue)>>,
     name_col: usize,
     template_col: usize,
+}
+
+const RUNS: u8 = handover::OWN;
+
+fn put_runs(runs: &Vec<(i32, TextValue)>, w: &mut Writer) {
+    w.list(runs, |w, (since, name)| {
+        w.i64(i64::from(*since));
+        name.encode(w);
+    });
+}
+
+fn runs_of(r: &mut Reader<'_>) -> Result<Vec<(i32, TextValue)>, CodecError> {
+    r.list(|r| Ok((i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)?, TextValue::decode(r)?)))
 }
 
 impl FactionNames {
@@ -341,7 +355,7 @@ impl FactionNames {
             shown: Shown::new(names_columns()),
             definitions,
             lexicon: Lexicon::default(),
-            runs: BTreeMap::new(),
+            runs: Kept::new(),
             name_col: fold::column(TableId::Factions, "name"),
             template_col: fold::column(TableId::Factions, "template_token"),
         }
@@ -385,10 +399,10 @@ impl Fold for FactionNames {
                 continue;
             }
             let name = self.resolve(&factions, &tokens, faction, row);
-            let history = self.runs.entry(faction).or_default();
-            if history.last().map(|(_, prev)| prev) == Some(&name) {
+            if self.runs.get(&faction).and_then(|history| history.last()).map(|(_, prev)| prev) == Some(&name) {
                 continue;
             }
+            let history = self.runs.get_or_insert_with(faction, Vec::new);
             let ordinal = u32::try_from(history.len()).unwrap_or(u32::MAX);
             history.push((at.hour, name.clone()));
             let fk = key(faction);
@@ -406,12 +420,14 @@ impl Fold for FactionNames {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.runs.settle();
         self.shown.take(out)
     }
 
 
     fn settle(&mut self) -> bool {
 
+        self.runs.settle();
         self.shown.settle()
 
     }
@@ -426,6 +442,22 @@ impl Fold for FactionNames {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        self.shown.export(handover::SHOWN, out) && self.runs.export(RUNS, out, put_runs)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[handover::SHOWN, RUNS])?;
+        self.shown.import(handover::SHOWN, records)?;
+        self.runs.import(RUNS, records, runs_of)
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let shown = self.shown.changed(handover::SHOWN, out);
+        let runs = self.runs.changed(RUNS, out, put_runs);
+        shown && runs
     }
 }
 

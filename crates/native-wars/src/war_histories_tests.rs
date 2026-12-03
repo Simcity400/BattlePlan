@@ -269,6 +269,7 @@ fn the_war_histories_are_keyed_by_slot_a_function_of_the_recording_and_pinned() 
         let ordinary = campaign(ORDINARY);
         bake::testing::check_dataset(&ordinary, registration, &instance, &CUTS).unwrap();
         bake::carried::check_dataset(&ordinary, registration, &instance, &CUTS).unwrap();
+        bake::shapes::property(&ordinary, registration, &instance, 16).unwrap();
         bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
     }
     bake::testing::assert_pin(&campaign(ORDINARY), Registration::Stream(&HISTORY), &history_instance(), &CUTS, 1, "1067 bytes f6adf937a3bf52fb90764657193afec70e1b2212b8cab7688e397618bf3eca1e");

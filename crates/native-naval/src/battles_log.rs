@@ -1008,6 +1008,7 @@ mod tests {
         let instance = BATTLES_LOG.instance(BATTLES_LOG.defaults());
         bake::testing::check_dataset(&campaign, reg, &instance, &[2, 7]).unwrap();
         bake::carried::check_dataset(&campaign, reg, &instance, &[2, 7]).unwrap();
+        bake::shapes::property(&campaign, reg, &instance, 16).unwrap();
         bake::testing::assert_pin(&campaign, reg, &instance, &[2, 7], 1, "2926 bytes 9dfa48caf98c10fc75be6ab55b09ddcf9a65724f3ef963dbf673b9f91194179c");
     }
 }

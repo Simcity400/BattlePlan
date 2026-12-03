@@ -1,13 +1,13 @@
 
 use super::{
     Admissions, Destination, FAILURE_SEGMENT, Finalized, Held, Naming, Refusal, Result,
-    admitted_branch, apply_failure_ranges, block_settings, campaign_failure, failure,
+    admitted_branch, apply_failure_ranges, campaign_failure, failure,
     failure_segment_ranges, failure_session,
     session::{Live, end_campaign, is_restart, reconcile_session, written_campaigns},
     session_admissions, session_witness, with_packing, write_json,
 };
 use replay_recording::records::Records;
-use replay::campaign::{Replay, writer};
+use replay::campaign::recorded::Recorded;
 use replay_settings::{publication, recorder_settings::RecorderSettings};
 use replay_capture_spool::spool::{Recovered, Recovery};
 use replay_data::{
@@ -161,14 +161,10 @@ pub fn finalize_session_ahead(
 }
 
 fn report(path: &Path, hours: u64, started: Instant) {
-    let Ok(replay) = Replay::open_path(path) else {
+    let Ok(replay) = Recorded::open_path(path) else {
         return;
     };
-    let recorded: u64 = replay
-        .index
-        .iter()
-        .map(|block| u64::from((block.last_hour - block.first_hour + 1) as u32))
-        .sum();
+    let recorded = replay.hours();
     println!(
         "Finalization evidence: {hours} hours written at the end; {recorded} recorded hours in the recording."
     );
@@ -226,9 +222,9 @@ fn name_lost_hours(
     if ranges.is_empty() && !(failing && witness.failed_hour.is_some()) {
         return Ok(None);
     }
-    let level = block_settings().level;
     let Some(path) = located else {
         let session = failure_session(session_dir, witness)?;
+        let mode = session.capture_mode;
         let mut segments = [(
             FAILURE_SEGMENT,
             Recovery {
@@ -254,11 +250,10 @@ fn name_lost_hours(
         publication::create_unsaved_folder(replay_dir)
             .map_err(|error| failure(replay_dir, error))?;
         let path = publication::unsaved_path(replay_dir, campaign);
-        writer::create(&path, campaign.as_bytes(), &records, level)
-            .map_err(|error| failure(&path, error))?;
+        replay::campaign::live::create(&path, &records, mode, campaign.as_bytes()).map_err(|error| failure(&path, error))?;
         return Ok(Some(path));
     };
-    let newest = Replay::open_newest(path).map_err(|error| failure(path, error))?;
+    let newest = Recorded::open_newest(path).map_err(|error| failure(path, error))?;
     let held = Held {
         recording: &newest,
         path,
@@ -270,17 +265,13 @@ fn name_lost_hours(
     };
     let records = lost_records(recovery.records, Some(&newest));
     if !records.is_empty() {
-        let addition = writer::Addition {
-            records: Some(&records),
-            ..writer::Addition::default()
-        };
-        writer::revise(path, newest.recording(), &addition, false, level)
-            .map_err(|error| failure(path, error))?;
+        drop(newest);
+        replay::campaign::live::revise(path, Some(&records), None, false).map_err(|error| failure(path, error))?;
     }
     Ok(None)
 }
 
-fn lost_records(found: Vec<Recovered>, held: Option<&Replay>) -> Records {
+fn lost_records(found: Vec<Recovered>, held: Option<&Recorded>) -> Records {
     let mut records = Records::default();
     for record in found {
         match record {

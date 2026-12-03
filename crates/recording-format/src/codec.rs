@@ -1,26 +1,38 @@
 use std::cell::RefCell;
 
+use engine_allocation::zstd::{Decompressor, Holder};
+
 use crate::refused::Refused;
 
+static ZSTD_READ: Holder = Holder::new("zstd: recording read");
+
 thread_local! {
-    static ZSTD: RefCell<Option<zstd::bulk::Decompressor<'static>>> = const { RefCell::new(None) };
+    static ZSTD: RefCell<Option<Decompressor>> = const { RefCell::new(None) };
 }
 
 fn undecompressed(error: impl std::fmt::Display) -> Refused {
     Refused::damaged("a section", format!("does not decompress: {error}"))
 }
 
-fn zstd_into(stored: &[u8], out: &mut Vec<u8>) -> Result<usize, Refused> {
-    let held = ZSTD.try_with(|held| {
+fn zstd_append(context: &mut Decompressor, stored: &[u8], out: &mut Vec<u8>) -> Result<(), Refused> {
+    context.decompress_append(stored, out).map_err(|error| match error.refused(|held| held) {
+        held if held.kind() == std::io::ErrorKind::InvalidData => undecompressed(held),
+        held => Refused::from(held),
+    })?;
+    Ok(())
+}
+
+fn zstd_into(stored: &[u8], out: &mut Vec<u8>) -> Result<(), Refused> {
+    let kept = ZSTD.try_with(|held| {
         let mut held = held.try_borrow_mut().ok()?;
         if held.is_none() {
-            *held = zstd::bulk::Decompressor::new().ok();
+            *held = Decompressor::new(&ZSTD_READ).ok();
         }
-        Some(held.as_mut()?.decompress_to_buffer(stored, out).map_err(undecompressed))
+        Some(zstd_append(held.as_mut()?, stored, out))
     });
-    match held.ok().flatten() {
+    match kept.ok().flatten() {
         Some(done) => done,
-        None => zstd::bulk::Decompressor::new().and_then(|mut once| once.decompress_to_buffer(stored, out)).map_err(undecompressed),
+        None => zstd_append(&mut Decompressor::new(&ZSTD_READ)?, stored, out),
     }
 }
 

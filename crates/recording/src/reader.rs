@@ -3,10 +3,13 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use crate::cache::{Cache, Held, Item, KeyMap};
 use crate::clock::{Clock, Wall};
+use crate::interest::{Asker, DEFAULT};
 use crate::lanes::Lanes;
 use crate::line::{self, Branches, Choices, Resolved};
+use crate::reads::Marks;
 use crate::source::{Chunks, Epoch, EpochEntry, Lexicon, RunInfo, Source, YearPage};
-use crate::{Batch, BranchId, ColumnId, Facts, Frontier, Generation, Hour, Interest, Line, LineId, Place, ReadAt, Refused, Revision, RunId, StringId, TableId};
+use crate::threads::Threads;
+use crate::{Batch, BranchId, ColumnId, Facts, FormId, Frontier, Generation, Hour, Interest, Line, LineId, Place, ReadAt, RecordingFile, Refused, Revision, RunId, StringId, TableId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
@@ -33,6 +36,7 @@ pub struct ReaderMemory {
     pub materialised_cap: u64,
     pub lexicons: u64,
     pub facts: u64,
+    pub marks: u64,
 }
 
 pub(crate) struct Inner {
@@ -45,6 +49,9 @@ pub(crate) struct Inner {
     pub lanes: Mutex<Lanes>,
     pub lexicons: Vec<OnceLock<Lexicon>>,
     pub empty_keys: Arc<KeyMap>,
+    pub threads: Threads,
+    pub inline: usize,
+    pub marks: Vec<OnceLock<Result<Option<Marks>, Refused>>>,
 }
 
 #[derive(Clone)]
@@ -67,8 +74,12 @@ pub(crate) fn unreadable(error: &io::Error) -> Refused {
 
 impl Reader {
     pub fn open(file: Arc<dyn ReadAt + Send + Sync>, limits: Limits) -> Result<Reader, Refused> {
+        Self::open_with(file, limits, Threads::Global)
+    }
+
+    pub fn open_with(file: Arc<dyn ReadAt + Send + Sync>, limits: Limits, threads: Threads) -> Result<Reader, Refused> {
         let source = crate::source::open(file)?;
-        Ok(Self::with(source, limits, Arc::new(Wall)))
+        Ok(Self::with_threads(source, limits, Arc::new(Wall), threads))
     }
 
     #[doc(hidden)]
@@ -77,9 +88,14 @@ impl Reader {
     }
 
     pub(crate) fn with(source: Arc<dyn Source>, limits: Limits, clock: Arc<dyn Clock>) -> Reader {
+        Self::with_threads(source, limits, clock, Threads::Global)
+    }
+
+    pub(crate) fn with_threads(source: Arc<dyn Source>, limits: Limits, clock: Arc<dyn Clock>, threads: Threads) -> Reader {
         let runs = source.runs();
         let branches = Branches::of(runs);
         let lexicons = runs.iter().map(|_| OnceLock::new()).collect();
+        let marks = runs.iter().map(|_| OnceLock::new()).collect();
         let inner = Inner {
             revision: source.revision(),
             limits,
@@ -89,6 +105,9 @@ impl Reader {
             lanes: Mutex::new(Lanes::default()),
             lexicons,
             empty_keys: Arc::new(KeyMap::default()),
+            threads,
+            inline: crate::batch::INLINE_LANES,
+            marks,
             source,
         };
         Reader { inner: Arc::new(inner) }
@@ -129,7 +148,32 @@ impl Reader {
 
     pub fn interest(&self, line: &Line, wanted: &[Interest]) {
         let _ = line;
-        locked(&self.inner.lanes).declare(wanted.iter().map(|interest| interest.column));
+        locked(&self.inner.lanes).declare(DEFAULT, wanted.iter().map(|interest| interest.column));
+    }
+
+    pub fn asker(&self) -> Asker {
+        Asker::new(Arc::downgrade(&self.inner))
+    }
+
+    pub fn form(&self, name: &str) -> Option<FormId> {
+        self.inner.source.runs().iter().flat_map(|run| &run.tables).find_map(|table| match table.table {
+            TableId::Form(form) | TableId::Carry(form) if &*table.title == name => Some(form),
+            TableId::Recorded(_) | TableId::Form(_) | TableId::Carry(_) => None,
+        })
+    }
+
+    pub fn file(&self) -> Option<&RecordingFile> {
+        self.inner.source.file()
+    }
+
+    pub fn named(&self, name: &str) -> Result<Option<Vec<u8>>, Refused> {
+        let file = self.file().ok_or_else(|| Refused::new("no file", "this reader reads no recording file, so it holds no named section"))?;
+        file.named(name).map_err(|error| Refused::new(error.name(), error.to_string()))
+    }
+
+    pub fn census(&self) -> Result<crate::census::Census, Refused> {
+        let file = self.file().ok_or_else(|| Refused::new("no file", "this reader reads no recording file, so it has no bytes to count"))?;
+        file.census().map_err(|error| Refused::new(error.name(), error.to_string()))
     }
 
     pub fn batch<'r>(&'r self, generation: &Generation) -> Batch<'r> {
@@ -146,7 +190,8 @@ impl Reader {
         let cache = cache.held().saturating_sub(directory) + decoders;
         let lexicons = self.inner.lexicons.iter().filter_map(OnceLock::get).map(|lexicon| lexicon.held() as u64).sum();
         let facts = self.inner.source.facts().held() as u64;
-        ReaderMemory { directory, cache, cache_cap, materialised, materialised_cap: self.inner.limits.materialised, lexicons, facts }
+        let marks: u64 = self.inner.marks.iter().filter_map(OnceLock::get).filter_map(|held| held.as_ref().ok().and_then(Option::as_ref)).map(|marks| marks.held() as u64).sum();
+        ReaderMemory { directory, cache, cache_cap, materialised, materialised_cap: self.inner.limits.materialised, lexicons, facts, marks }
     }
 
     pub fn text(&self, run: RunId, id: StringId) -> Option<&str> {
@@ -184,6 +229,13 @@ impl Inner {
         let loaded = self.source.lexicon(run)?;
         let _ = self.lexicons[at].set(loaded);
         self.lexicons[at].get().ok_or_else(|| io::Error::other("a session's lexicon could not be kept"))
+    }
+
+    pub fn marks(&self, run: RunId) -> Result<Option<&Marks>, Refused> {
+        let runs = self.source.runs();
+        let at = runs.binary_search_by_key(&run, |held| held.id).map_err(|_| Refused::new("no such session", format!("session {} is not in this recording", run.0)))?;
+        let held = self.marks[at].get_or_init(|| self.source.marks(run).map_err(|error| unreadable(&error)));
+        held.as_ref().map(Option::as_ref).map_err(Clone::clone)
     }
 
     pub fn cached_page(&self, run: RunId, column: ColumnId, year: u32) -> Option<Arc<YearPage>> {

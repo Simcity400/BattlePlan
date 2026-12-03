@@ -469,6 +469,7 @@ fn decorated_divisions_are_a_function_of_the_recording_and_pinned() {
     let campaign = decorated_campaign(120);
     bake::testing::check_dataset(&campaign, registration, &instance, &[33, 70]).unwrap();
     bake::carried::check_dataset(&campaign, registration, &instance, &[33, 70]).unwrap();
+    bake::shapes::property(&campaign, registration, &instance, 16).unwrap();
     bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
     bake::testing::assert_pin(
         &campaign,

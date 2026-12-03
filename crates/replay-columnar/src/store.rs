@@ -2162,6 +2162,8 @@ pub struct TableHour {
     born_written: Vec<(u32, u16)>,
     pub previous: Vec<(u32, u16, Kept)>,
     pub dropped: Dropped,
+    pub witnessed: Vec<u32>,
+    truncated_before: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -2272,6 +2274,7 @@ pub struct Store {
     unrecorded_given: Vec<(usize, u16, u32)>,
     logs: Vec<bool>,
     appended: Vec<Option<Box<TableState>>>,
+    reads: Vec<Option<bool>>,
 }
 
 impl Store {
@@ -2299,8 +2302,13 @@ impl Store {
             unrecorded_given: Vec::new(),
             logs: vec![false; count],
             appended: (0..count).map(|_| None).collect(),
+            reads: vec![None; count],
             kinds,
         }
+    }
+
+    pub fn read_this_hour(&self, table: usize) -> Option<bool> {
+        self.reads.get(table).copied().flatten()
     }
 
     pub fn declare_logs(&mut self, logs: &[bool]) -> io::Result<()> {
@@ -2362,6 +2370,9 @@ impl Store {
             encoder.status(table, crate::unit::HourStatus { status, read, sampled });
         }
         let keeps = self.keeps.get(table).copied().unwrap_or(false);
+        if let Some(held) = self.reads.get_mut(table) {
+            *held = Some(read);
+        }
         let state = self.tables.get_mut(table).ok_or_else(|| invalid(format!("No table {table}")))?;
         if keeps && sectioned && matches!(status, Status::Truncated { .. })
             && let Some(Last::Held(read)) = state.last
@@ -2373,6 +2384,7 @@ impl Store {
             state.last = Some(Last::Apart(Box::new(apart), read));
         }
         state.sampled = sampled;
+        self.log.tables[table].truncated_before = matches!(state.status, Status::Truncated { .. });
         if !matches!(status, Status::Truncated { .. }) {
             state.view.clear();
         }
@@ -2435,6 +2447,28 @@ impl Store {
         self.strings.intern(text)
     }
 
+    pub fn restore_log(&mut self, table: usize, count: u64, listed: Listed) -> io::Result<()> {
+        let state = self.tables.get_mut(table).ok_or_else(|| invalid(format!("No table {table}")))?;
+        if !state.log {
+            return Err(invalid(format!("Table {table} holds state: it has no log rows to restore")));
+        }
+        state.set_log_rows(count, listed);
+        Ok(())
+    }
+
+    pub fn restore_last(&mut self, table: usize, read: Option<i32>, apart: bool) -> io::Result<()> {
+        let state = self.tables.get_mut(table).ok_or_else(|| invalid(format!("No table {table}")))?;
+        state.last = Some(if apart {
+            let mut kept = state.clone();
+            kept.last = None;
+            kept.index = None;
+            Last::Apart(Box::new(kept), read)
+        } else {
+            Last::Held(read)
+        });
+        Ok(())
+    }
+
     pub fn pin_string(&mut self, id: u32, text: &[u8]) -> io::Result<()> {
         self.strings.pin(id, text)
     }
@@ -2494,6 +2528,7 @@ impl Store {
             return Err(self.strings.full());
         }
         self.clear_log();
+        self.reads.iter_mut().for_each(|read| *read = None);
         let whole = self.run_first == Some(hour);
         if whole || self.whole {
             for held in &mut self.log.tables {
@@ -2533,6 +2568,7 @@ impl Store {
             held.born_written.clear();
             held.previous.clear();
             held.dropped.clear();
+            held.witnessed.clear();
             if held.appended > 0 {
                 held.appended = 0;
                 if let Some(rows) = &mut self.appended[table] {
@@ -2778,6 +2814,31 @@ impl Store {
     }
 }
 
+fn witnessed_between(before: &[u32], after: &[u32], out: &mut Vec<u32>) {
+    let (mut at, mut to) = (0, 0);
+    loop {
+        match (before.get(at), after.get(to)) {
+            (Some(a), Some(b)) if a == b => {
+                at += 1;
+                to += 1;
+            }
+            (Some(&a), Some(&b)) if a < b => {
+                out.push(a);
+                at += 1;
+            }
+            (_, Some(&b)) => {
+                out.push(b);
+                to += 1;
+            }
+            (Some(&a), None) => {
+                out.push(a);
+                at += 1;
+            }
+            (None, None) => break,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Edits<'a> {
     pub hunks: &'a [(u32, u32, u32)],
@@ -2920,10 +2981,18 @@ impl TableChanges<'_> {
 
     pub fn read_rows(&mut self, slots: &[u32]) -> io::Result<()> {
         self.holds_state("read in part")?;
-        let state = self.state();
+        let table = self.table;
+        let Store { tables, log, .. } = &mut *self.store;
+        let state = &mut tables[table];
         if let Some(&slot) = slots.iter().find(|&&slot| !state.live.get(slot)) {
             return Err(invalid(format!("A partly read table reads slot {slot}, which holds no row")));
         }
+        let hour = &mut log.tables[table];
+        hour.witnessed.clear();
+        if hour.truncated_before {
+            hour.witnessed.extend_from_slice(&state.view);
+        }
+        let state = self.state();
         state.view.clear();
         state.view.extend_from_slice(slots);
         if let Some(encoder) = &mut self.store.encoder {
@@ -2941,6 +3010,7 @@ impl TableChanges<'_> {
             let state = &mut self.store.tables[table];
             state.view.clear();
             state.view.extend(state.live.ones());
+            self.store.log.tables[table].witnessed.clear();
             return;
         }
         let inserted = std::mem::take(&mut self.store.log.tables[table].inserted);
@@ -2950,7 +3020,12 @@ impl TableChanges<'_> {
         state.view.extend_from_slice(&inserted);
         state.view.sort_unstable();
         state.view.dedup();
-        self.store.log.tables[table].inserted = inserted;
+        let hour = &mut self.store.log.tables[table];
+        hour.inserted = inserted;
+        if hour.truncated_before {
+            let before = std::mem::take(&mut hour.witnessed);
+            witnessed_between(&before, &state.view, &mut hour.witnessed);
+        }
     }
 
     pub fn slot(&mut self, key: u128) -> Option<u32> {
