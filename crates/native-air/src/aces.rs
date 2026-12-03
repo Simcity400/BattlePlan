@@ -2,11 +2,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use dataset::definitions::Definitions;
-use dataset::designs::{self, Designs};
+use dataset::designs::{self, Design, Designs};
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::handover::{self, Kept, Scalars};
+use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::rows::{Population, reason};
-use dataset::{ART, Arg, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape, Shown, State};
+use dataset::{ART, Arg, Cadence, CellKind, ColumnSpec, Descriptor, Facts, NAME, Names, Shape, Shown, State};
 use replay_data::rows::{AceDeath, AirAcePresentation, TableId};
 use widget_core::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
 use widget_core::{Bound, Fixed, Format, Text, TextValue, Value};
@@ -136,51 +137,191 @@ pub fn full_name(first: &[u8], surname: &[u8], names: &Names) -> TextValue {
     }
 }
 
-fn ace_portrait(tag: Option<&str>, entry: &AceEntry, definitions: &Definitions) -> Cell {
-    let Some(tag) = tag else { return Cell::Empty };
-    let Ok(name) = std::str::from_utf8(&entry.name) else { return Cell::Empty };
-    let Ok(surname) = std::str::from_utf8(&entry.surname) else { return Cell::Empty };
+const NONE: u8 = 0;
+const NO_AIRCRAFT: u8 = 1;
+const AIRCRAFT_REFUSED: u8 = 2;
+const DESIGNED: u8 = 3;
+const NO_KILLER: u8 = 4;
+const DEATH_UNREAD: u8 = 5;
+const KILLED: u8 = 6;
+const OFF_ROSTER: u8 = 7;
+const COUNTRY_REFUSED: u8 = 8;
+const UNNAMED: u8 = 9;
+
+fn optional_text(text: Option<&str>) -> NameKey {
+    text.map_or(NameKey::Code(NONE), |text| NameKey::Recorded(Arc::from(text)))
+}
+
+fn optional_bytes(bytes: Option<&[u8]>) -> NameKey {
+    bytes.map_or(NameKey::Code(NONE), |bytes| NameKey::Bytes(Arc::from(bytes)))
+}
+
+fn bytes_of_key(key: &NameKey) -> Option<Option<&[u8]>> {
+    match key {
+        NameKey::Code(NONE) => Some(None),
+        other => other.bytes_of().map(Some),
+    }
+}
+
+fn name_key(entry: &AceEntry) -> NameKey {
+    NameKey::List(vec![NameKey::Bytes(Arc::from(entry.name.as_slice())), NameKey::Bytes(Arc::from(entry.surname.as_slice()))])
+}
+
+fn name_of_key(names: &Names, key: &NameKey) -> Option<TextValue> {
+    let [name, surname] = key.list() else { return None };
+    Some(full_name(name.bytes_of()?, surname.bytes_of()?, names))
+}
+
+fn portrait_key(tag: Option<&str>, entry: &AceEntry) -> NameKey {
+    let presentation = match &entry.presentation {
+        Ok(Some(pres)) => match &pres.portrait {
+            Some(pool) => NameKey::List(vec![NameKey::Code(pres.gender), NameKey::Hour(pres.pool_index), optional_bytes(pool.cached.as_deref()), optional_bytes(pool.culture.as_deref()), optional_bytes(pool.fallback.as_deref())]),
+            None => NameKey::Code(NONE),
+        },
+        Ok(None) | Err(_) => NameKey::Code(NONE),
+    };
+    NameKey::List(vec![optional_text(tag), NameKey::Bytes(Arc::from(entry.name.as_slice())), NameKey::Bytes(Arc::from(entry.surname.as_slice())), presentation])
+}
+
+fn portrait_of(definitions: &Definitions, key: &NameKey) -> Option<Cell> {
+    let [tag, name, surname, presentation] = key.list() else { return None };
+    let tag = match tag {
+        NameKey::Code(NONE) => return Some(Cell::Empty),
+        other => other.text()?,
+    };
+    let Ok(name) = std::str::from_utf8(name.bytes_of()?) else { return Some(Cell::Empty) };
+    let Ok(surname) = std::str::from_utf8(surname.bytes_of()?) else { return Some(Cell::Empty) };
     let direct = format!("GFX_{tag}_ace_{name}_{surname}");
     match definitions.sprite(&direct) {
-        Ok(Some(_)) => return Cell::Art(dataset::art::sprite(&direct, tag)),
+        Ok(Some(_)) => return Some(Cell::Art(dataset::art::sprite(&direct, tag))),
         Ok(None) => {}
-        Err(_) => return Cell::Empty,
+        Err(_) => return Some(Cell::Empty),
     }
-    let Ok(Some(pres)) = &entry.presentation else { return Cell::Empty };
-    let Some(pool) = &pres.portrait else { return Cell::Empty };
+    let (gender, pool_index, cached, culture, fallback) = match presentation.list() {
+        [NameKey::Code(NONE)] => return Some(Cell::Empty),
+        [NameKey::Code(gender), NameKey::Hour(pool_index), cached, culture, fallback] => (*gender, *pool_index, bytes_of_key(cached)?, bytes_of_key(culture)?, bytes_of_key(fallback)?),
+        _ => return None,
+    };
     let mut culture_pool: Vec<String> = Vec::new();
-    if pool.cached.is_none() {
-        let Some(culture) = pool.culture.as_deref().and_then(|b| std::str::from_utf8(b).ok()) else {
-            return Cell::Empty;
+    if cached.is_none() {
+        let Some(culture) = culture.and_then(|b| std::str::from_utf8(b).ok()) else {
+            return Some(Cell::Empty);
         };
-        let gender = if pres.gender == 0 { "m" } else { "f" };
+        let gender = if gender == 0 { "m" } else { "f" };
         for index in 0..256 {
             let candidate = format!("GFX_{culture}_ace_{gender}_{index}");
             match definitions.sprite(&candidate) {
                 Ok(Some(_)) => culture_pool.push(candidate),
                 Ok(None) => break,
-                Err(_) => return Cell::Empty,
+                Err(_) => return Some(Cell::Empty),
             }
         }
     }
-    if culture_pool.is_empty() {
-        let Some(key) = pool.cached.as_deref().or(pool.fallback.as_deref()).and_then(|b| std::str::from_utf8(b).ok()) else {
-            return Cell::Empty;
+    Some(if culture_pool.is_empty() {
+        let Some(key) = cached.or(fallback).and_then(|b| std::str::from_utf8(b).ok()) else {
+            return Some(Cell::Empty);
         };
-        if matches!(definitions.sprite(key), Ok(Some(_))) {
-            Cell::Art(dataset::art::sprite(key, tag))
-        } else {
-            Cell::Empty
-        }
+        if matches!(definitions.sprite(key), Ok(Some(_))) { Cell::Art(dataset::art::sprite(key, tag)) } else { Cell::Empty }
     } else {
-        let index = pres.pool_index % (culture_pool.len() as i32);
+        let index = pool_index % (culture_pool.len() as i32);
         match usize::try_from(index).ok().and_then(|at| culture_pool.get(at)) {
             Some(key) => Cell::Art(dataset::art::sprite(key, tag)),
             None => Cell::Empty,
         }
+    })
+}
+
+fn joined(designs: &[Design]) -> (TextValue, Cell) {
+    let mut names: Vec<String> = Vec::with_capacity(designs.len());
+    let mut partial_why: Option<String> = None;
+    let mut missing_why: Option<String> = None;
+    let first_art = designs.first().map_or(Cell::Empty, Design::art_cell);
+    for design in designs {
+        match &design.name {
+            TextValue::Known(text) => names.push(text.as_str().to_owned()),
+            TextValue::Partial { text, reason, .. } => {
+                names.push(text.as_str().to_owned());
+                partial_why.get_or_insert_with(|| reason.as_str().to_owned());
+            }
+            TextValue::NotRecorded(reason) | TextValue::NotApplicable(reason) | TextValue::Pending(reason) => {
+                missing_why.get_or_insert_with(|| reason.as_str().to_owned());
+            }
+        }
+    }
+    let text = if names.is_empty() {
+        TextValue::NotRecorded(reason(missing_why.as_deref().unwrap_or("Aircraft not recorded")))
+    } else if let Some(why) = missing_why.or(partial_why) {
+        partial_text(&names.join(" · "), &why)
+    } else {
+        known_text(&names.join(" · "))
+    };
+    (text, first_art)
+}
+
+fn aircraft_cells(key: &NameKey, design: impl FnMut(&NameKey) -> Option<Design>) -> Option<(TextValue, Cell)> {
+    Some(match key.list() {
+        [NameKey::Code(NO_AIRCRAFT)] => (known_text("None"), Cell::Empty),
+        [NameKey::Code(AIRCRAFT_REFUSED), why] => (TextValue::NotRecorded(reason(why.text()?)), Cell::Empty),
+        [NameKey::Code(DESIGNED), NameKey::List(designs)] => joined(&designs.iter().map(design).collect::<Option<Vec<Design>>>()?),
+        _ => return None,
+    })
+}
+
+fn ace_part(name: Option<&TextValue>) -> Result<String, String> {
+    match name.and_then(TextValue::text) {
+        Some(text) => Ok(text.as_str().to_owned()),
+        None => Err("Killer ace is not on the roster at this hour".to_owned()),
     }
 }
 
+fn country_part(country: Result<&Cell, String>) -> Result<String, String> {
+    match country {
+        Ok(Cell::Text(text)) => text.text().map(|t| t.as_str().to_owned()).ok_or_else(|| "Killer country name is not recorded".to_owned()),
+        Ok(_) => Err("Killer country name is not recorded".to_owned()),
+        Err(why) => Err(why),
+    }
+}
+
+fn killer_text(ace_part: Option<Result<String, String>>, country_part: Option<Result<String, String>>) -> Cell {
+    match (ace_part, country_part) {
+        (None, None) => Cell::Empty,
+        (Some(Ok(ace)), Some(Ok(country))) => Cell::Text(known_text(&format!("{ace} ({country})"))),
+        (Some(Ok(ace)), None) => Cell::Text(known_text(&ace)),
+        (None, Some(Ok(country))) => Cell::Text(known_text(&country)),
+        (Some(Ok(ace)), Some(Err(why))) => Cell::Text(partial_text(&ace, &why)),
+        (Some(Err(why)), Some(Ok(country))) => Cell::Text(partial_text(&country, &why)),
+        (Some(Err(why)), _) | (_, Some(Err(why))) => Cell::Text(TextValue::NotRecorded(reason(&why))),
+    }
+}
+
+fn killer_of_key(facts: &Facts, key: &NameKey, asked: i32) -> Option<Cell> {
+    Some(match key.list() {
+        [NameKey::Code(NO_KILLER)] => Cell::Empty,
+        [NameKey::Code(DEATH_UNREAD), why] => Cell::Text(TextValue::NotRecorded(reason(why.text()?))),
+        [NameKey::Code(KILLED), ace, country] => {
+            let ace = match ace {
+                NameKey::Code(NONE) => None,
+                NameKey::Code(OFF_ROSTER) => Some(ace_part(None)),
+                named => Some(ace_part(Some(&name_of_key(&facts.names, named)?))),
+            };
+            let country = match country.list() {
+                [NameKey::Code(NONE)] => None,
+                [NameKey::Code(UNNAMED)] => Some(country_part(Ok(&Cell::Empty))),
+                [NameKey::Code(COUNTRY_REFUSED), why] => Some(country_part(Err(why.text()?.to_owned()))),
+                [NameKey::Recorded(tag)] => Some(country_part(Ok(&facts.identities.at(tag, asked).cells()[0]))),
+                _ => return None,
+            };
+            killer_text(ace, country)
+        }
+        _ => return None,
+    })
+}
+
+pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, asked: i32) -> Option<Named> {
+    let [name, portrait, aircraft, killer] = key?.list() else { return None };
+    let (aircraft, aircraft_art) = aircraft_cells(aircraft, |design| designs::design_of_key(&facts.names, &facts.definitions, design))?;
+    Some(Named::Cells(vec![Cell::Text(name_of_key(&facts.names, name)?), portrait_of(&facts.definitions, portrait)?, Cell::Text(aircraft), aircraft_art, killer_of_key(facts, killer, asked)?]))
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct AceEntry {
     country: u32,
@@ -223,6 +364,7 @@ pub struct Aces {
     equip_stale: bool,
     refused: bool,
     told: Scalars,
+    keyed: Keyed,
 }
 
 const SCALARS: u8 = handover::OWN;
@@ -252,6 +394,7 @@ impl Aces {
             equip_stale: true,
             refused: false,
             told: Scalars::default(),
+            keyed: Keyed::default(),
         }
     }
 
@@ -264,6 +407,7 @@ impl Aces {
         self.first_seen.clear();
         self.wing_equipment.clear();
         self.designs.forget();
+        self.keyed.clear();
         self.shown.clear();
         self.shown.populate(Population::default());
         self.shown.refuse(None);
@@ -405,90 +549,69 @@ impl Aces {
         }
     }
 
-    fn resolve_aircraft(&mut self, at: &Hour<'_>, holders: &Holders, wings: &In<'_>, equip: &In<'_>, wing_id: u64) -> (TextValue, Cell) {
-        if wing_id == 0 {
-            return (known_text("None"), Cell::Empty);
-        }
-        if !equip.complete() {
-            return (TextValue::NotRecorded(reason(&equip.refusal(TableId::WingEquipment))), Cell::Empty);
-        }
-        if !wings.complete() {
-            return (TextValue::NotRecorded(reason(&wings.refusal(TableId::AirWings))), Cell::Empty);
-        }
-        if wings.find(u128::from(wing_id)).is_none() {
-            return (TextValue::NotRecorded(reason(NO_WING_ROW)), Cell::Empty);
-        }
-        let variants: Vec<u64> = match self.wing_equipment.get(&wing_id) {
-            Some(by_ord) if !by_ord.is_empty() => by_ord.values().copied().collect(),
-            _ => return (known_text("None"), Cell::Empty),
-        };
-        let mut names: Vec<String> = Vec::with_capacity(variants.len());
-        let mut partial_why: Option<String> = None;
-        let mut missing_why: Option<String> = None;
-        let mut first_art = Cell::Empty;
-        for (index, variant) in variants.into_iter().enumerate() {
-            let design = self.designs.design(at, holders, variant);
-            if index == 0 {
-                first_art = design.art_cell();
-            }
-            match design.name {
-                TextValue::Known(text) => names.push(text.as_str().to_owned()),
-                TextValue::Partial { text, reason, .. } => {
-                    names.push(text.as_str().to_owned());
-                    partial_why.get_or_insert_with(|| reason.as_str().to_owned());
-                }
-                TextValue::NotRecorded(reason) | TextValue::NotApplicable(reason) | TextValue::Pending(reason) => {
-                    missing_why.get_or_insert_with(|| reason.as_str().to_owned());
-                }
-            }
-        }
-        let text = if names.is_empty() {
-            TextValue::NotRecorded(reason(missing_why.as_deref().unwrap_or("Aircraft not recorded")))
-        } else if let Some(why) = missing_why.or(partial_why) {
-            partial_text(&names.join(" · "), &why)
+    fn resolve_aircraft(&mut self, at: &Hour<'_>, holders: &Holders, wings: &In<'_>, equip: &In<'_>, wing_id: u64) -> ((TextValue, Cell), NameKey) {
+        let refused = |why: &str| NameKey::List(vec![NameKey::Code(AIRCRAFT_REFUSED), NameKey::Recorded(Arc::from(why))]);
+        let early = if wing_id == 0 {
+            Some(NameKey::Code(NO_AIRCRAFT))
+        } else if !equip.complete() {
+            Some(refused(&equip.refusal(TableId::WingEquipment)))
+        } else if !wings.complete() {
+            Some(refused(&wings.refusal(TableId::AirWings)))
+        } else if wings.find(u128::from(wing_id)).is_none() {
+            Some(refused(NO_WING_ROW))
         } else {
-            known_text(&names.join(" · "))
+            match self.wing_equipment.get(&wing_id) {
+                Some(by_ord) if !by_ord.is_empty() => None,
+                _ => Some(NameKey::Code(NO_AIRCRAFT)),
+            }
         };
-        (text, first_art)
+        let (key, designs) = match early {
+            Some(key) => (key, Vec::new()),
+            None => {
+                let variants: Vec<u64> = self.wing_equipment.get(&wing_id).map(|by_ord| by_ord.values().copied().collect()).unwrap_or_default();
+                let (designs, keys): (Vec<Design>, Vec<NameKey>) = variants.into_iter().map(|variant| self.designs.design_keyed(at, holders, variant)).unzip();
+                (NameKey::List(vec![NameKey::Code(DESIGNED), NameKey::List(keys)]), designs)
+            }
+        };
+        let mut held = designs.into_iter();
+        let cells = aircraft_cells(&key, |_| held.next()).expect("an aircraft key the fold just made reads");
+        (cells, key)
     }
 
-    fn resolve_killer(&self, at: &Hour<'_>, holders: &Holders, entry: &AceEntry, names_by_id: &HashMap<u64, TextValue>) -> Cell {
+    fn resolve_killer(&self, at: &Hour<'_>, holders: &Holders, entry: &AceEntry, by_id: &HashMap<u64, (TextValue, NameKey)>) -> (Cell, NameKey) {
         if entry.alive {
-            return Cell::Empty;
+            return (Cell::Empty, NameKey::Code(NO_KILLER));
         }
         let death = match &entry.death {
             Ok(Some(death)) => death,
-            Ok(None) => return Cell::Empty,
-            Err(why) => return Cell::Text(TextValue::NotRecorded(reason(why))),
+            Ok(None) => return (Cell::Empty, NameKey::Code(NO_KILLER)),
+            Err(why) => return (Cell::Text(TextValue::NotRecorded(reason(why))), NameKey::List(vec![NameKey::Code(DEATH_UNREAD), NameKey::Recorded(Arc::from(why.as_str()))])),
         };
-        let ace_part = if death.killer_ace != 0 {
-            match names_by_id.get(&death.killer_ace).and_then(TextValue::text) {
-                Some(text) => Some(Ok(text.as_str().to_owned())),
-                None => Some(Err("Killer ace is not on the roster at this hour".to_owned())),
-            }
+        let (ace_part, ace_key) = if death.killer_ace != 0 {
+            let held = by_id.get(&death.killer_ace);
+            (Some(ace_part(held.map(|(name, _)| name))), held.map_or(NameKey::Code(OFF_ROSTER), |(_, key)| key.clone()))
         } else {
-            None
+            (None, NameKey::Code(NONE))
         };
-        let country_part = if death.killer_country != 0 {
+        let (country_part, country_key) = if death.killer_country != 0 {
             match self.resolve_country(at, holders, death.killer_country) {
-                Ok((Cell::Text(text), _, _)) => text.text().map(|t| Ok(t.as_str().to_owned())).or_else(|| Some(Err("Killer country name is not recorded".to_owned()))),
-                Ok(_) => Some(Err("Killer country name is not recorded".to_owned())),
-                Err(why) => Some(Err(why)),
+                Ok((name, key, _)) => {
+                    let tag = match &key {
+                        Cell::Text(TextValue::Known(text)) if !text.as_str().starts_with('#') => Some(text.as_str().split_once('#').map_or(text.as_str(), |(tag, _)| tag).to_owned()),
+                        _ => None,
+                    };
+                    (Some(country_part(Ok(&name))), NameKey::List(vec![tag.map_or(NameKey::Code(UNNAMED), |tag| NameKey::Recorded(Arc::from(tag)))]))
+                }
+                Err(why) => {
+                    let key = NameKey::List(vec![NameKey::Code(COUNTRY_REFUSED), NameKey::Recorded(Arc::from(why.as_str()))]);
+                    (Some(country_part(Err(why))), key)
+                }
             }
         } else {
-            None
+            (None, NameKey::List(vec![NameKey::Code(NONE)]))
         };
-        match (ace_part, country_part) {
-            (None, None) => Cell::Empty,
-            (Some(Ok(ace)), Some(Ok(country))) => Cell::Text(known_text(&format!("{ace} ({country})"))),
-            (Some(Ok(ace)), None) => Cell::Text(known_text(&ace)),
-            (None, Some(Ok(country))) => Cell::Text(known_text(&country)),
-            (Some(Ok(ace)), Some(Err(why))) => Cell::Text(partial_text(&ace, &why)),
-            (Some(Err(why)), Some(Ok(country))) => Cell::Text(partial_text(&country, &why)),
-            (Some(Err(why)), _) | (_, Some(Err(why))) => Cell::Text(TextValue::NotRecorded(reason(&why))),
-        }
+        (killer_text(ace_part, country_part), NameKey::List(vec![NameKey::Code(KILLED), ace_key, country_key]))
     }
-
     fn refuse(&mut self, why: &str) {
         self.shown.clear();
         self.shown.populate(Population::default());
@@ -542,14 +665,22 @@ impl Fold for Aces {
         let gone: Vec<u64> = self.shown.ids().filter(|id| !live.contains(id)).collect();
         for id in gone {
             self.shown.remove(id);
+            self.keyed.forget(&RowKey::new(format!("ace#{id}")));
         }
 
         let entries: Vec<(u64, AceEntry)> = self.aces.iter().map(|(&id, entry)| (id, entry.clone())).collect();
-        let names_by_id: HashMap<u64, TextValue> = entries.iter().map(|(id, entry)| (*id, full_name(&entry.name, &entry.surname, &self.names))).collect();
+        let names_by_id: HashMap<u64, (TextValue, NameKey)> = entries
+            .iter()
+            .map(|(id, entry)| {
+                let key = name_key(entry);
+                let name = name_of_key(&self.names, &key).expect("a name key the fold just made reads");
+                (*id, (name, key))
+            })
+            .collect();
         let mut unplaced = 0_u32;
 
         for (id, entry) in &entries {
-            let name = names_by_id.get(id).cloned().unwrap_or_else(|| TextValue::NotRecorded(reason("Ace name is not recorded")));
+            let (name, name_key) = names_by_id.get(id).cloned().expect("every ace on the roster is named");
             let callsign = match display_text(&entry.callsign, "Ace callsign") {
                 Ok(Some(text)) => Cell::Text(known_text(&text)),
                 Ok(None) => Cell::Empty,
@@ -566,19 +697,22 @@ impl Fold for Aces {
                 Cell::Text(text) => text.text().map(|t| t.as_str().split_once('#').map_or(t.as_str(), |(tag, _)| tag)),
                 _ => None,
             };
-            let portrait = ace_portrait(tag, entry, &self.definitions);
+            let portrait_key = portrait_key(tag, entry);
+            let portrait = portrait_of(&self.definitions, &portrait_key).expect("a portrait key the fold just made reads");
             let wing = Cell::Text(self.resolve_wing_name(&wings_in, entry.assigned_wing));
-            let (aircraft, aircraft_art) = self.resolve_aircraft(at, held, &wings_in, &equip_in, entry.assigned_wing);
+            let ((aircraft, aircraft_art), aircraft_key) = self.resolve_aircraft(at, held, &wings_in, &equip_in, entry.assigned_wing);
             let since = match self.first_seen.get(id) {
                 Some(&hour) => Cell::Value(Value::known(Fixed::from(i64::from(hour)))),
                 None => Cell::Value(Value::NotRecorded(reason("First sighting not recorded"))),
             };
             let status = Cell::Text(known_text(if entry.alive { "Alive" } else { "Killed" }));
-            let killer = self.resolve_killer(at, held, entry, &names_by_id);
+            let (killer, killer_key) = self.resolve_killer(at, held, entry, &names_by_id);
+            let row = RowKey::new(format!("ace#{id}"));
+            self.keyed.set(&row, NameKey::List(vec![name_key, portrait_key, aircraft_key, killer_key]));
 
             self.shown.set(
                 *id,
-                RowKey::new(format!("ace#{id}")),
+                row,
                 vec![
                     Cell::Text(name),
                     portrait,
@@ -607,15 +741,14 @@ impl Fold for Aces {
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
         self.first_seen.settle();
+        self.keyed.settle();
         self.shown.take(out)
     }
 
-
     fn settle(&mut self) -> bool {
-
         self.first_seen.settle();
+        self.keyed.settle();
         self.shown.settle()
-
     }
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
@@ -632,11 +765,11 @@ impl Fold for Aces {
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         out(handover::key(SCALARS, 0), self.scalars().as_slice());
-        self.shown.export(handover::SHOWN, out) && self.first_seen.export(FIRST_SEEN, out, put_hour)
+        self.shown.export(handover::SHOWN, out) && self.first_seen.export(FIRST_SEEN, out, put_hour) && self.keyed.export(out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[SCALARS, handover::SHOWN, FIRST_SEEN])?;
+        handover::claimed(records, &[SCALARS, handover::SHOWN, FIRST_SEEN, handover::KEYS])?;
         let mut scalars = handover::of(records, SCALARS);
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the aces' loose fields are not one record".to_owned());
@@ -644,13 +777,23 @@ impl Fold for Aces {
         self.refused = handover::read("aces' fields", bytes, |r| r.bool())?;
         self.told.import();
         self.shown.import(handover::SHOWN, records)?;
-        self.first_seen.import(FIRST_SEEN, records, hour_of)
+        self.first_seen.import(FIRST_SEEN, records, hour_of)?;
+        self.keyed.import(records)
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         let scalars = self.told.changed(handover::key(SCALARS, 0), self.scalars(), out);
         let shown = self.shown.changed(handover::SHOWN, out);
         let first_seen = self.first_seen.changed(FIRST_SEEN, out, put_hour);
-        scalars && shown && first_seen
+        let keyed = self.keyed.changed(out);
+        scalars && shown && first_seen && keyed
+    }
+
+    fn keys(&self) -> Option<&Keyed> {
+        Some(&self.keyed)
+    }
+
+    fn keys_mut(&mut self) -> Option<&mut Keyed> {
+        Some(&mut self.keyed)
     }
 }
