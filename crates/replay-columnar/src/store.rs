@@ -1648,6 +1648,20 @@ impl TableState {
         self.delete(slot)
     }
 
+    pub fn restore_row(&mut self, slot: u32, key: u128, cells: &[Value<'_>]) -> io::Result<()> {
+        if cells.len() != self.columns.len() {
+            return Err(invalid(format!("A restored row holds {} cells for {} columns", cells.len(), self.columns.len())));
+        }
+        self.insert_at(slot, key)?;
+        for (column, &value) in cells.iter().enumerate() {
+            match value {
+                Value::Unrecorded => self.unrecord_cell(column, slot)?,
+                value => self.put_cell(column, slot, value)?,
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn delete_rows(&mut self, from: u32, to: u32, mut each: impl FnMut(u32, u128)) -> io::Result<()> {
         if !self.live.all(from, to) {
             return Err(invalid(format!("Delete names a slot of {from}..{to}, which holds no row")));
