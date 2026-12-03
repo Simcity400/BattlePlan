@@ -194,7 +194,8 @@ fn a_new_format_recording_reads_through_the_reader_byte_for_byte_as_the_old_and_
     for printed in ["diplomacy.autonomy-levels", "diplomacy.pact-kinds", "wars.faction-rules", "world.game-score-multipliers"] {
         assert!(compared.iter().any(|name| *name == printed), "{printed} prints rows and is compared equal: {compared:?}");
     }
-    assert!(tally.refused.iter().any(|(name, why)| name == "world.factories" && why.contains(bake_app::data::reader::NOT_GIVEN)), "a dataset whose country names this format does not give yet is refused by name: {:?}", tally.refused);
+    assert!(compared.iter().any(|name| *name == "world.factories"), "a dataset that names countries prints rows and is compared equal once the recording's identities are read: {compared:?}");
+    assert!(tally.refused.iter().any(|(name, why)| name == "politics.idea-categories" && why.contains(bake_app::data::reader::NOT_GIVEN)), "a dataset whose content definitions this format does not give yet is refused by name: {:?}", tally.refused);
 
     for (args, situation) in [
         (vec!["data", "read", CAMPAIGN, "world.factorys", "--hour", "30"], "an unknown dataset"),
