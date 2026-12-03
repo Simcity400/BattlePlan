@@ -1091,10 +1091,14 @@ dependencies = [
  "collector-states",
  "collector-visibility",
  "collector-workers",
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
+ "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-province-area",
  "content-reader-regions",
+ "content-reader-states",
  "dataset",
  "either",
  "engine-executable",
@@ -3366,11 +3370,14 @@ dependencies = [
  "collector-weather",
  "collector-workers",
  "content-reader-country-names",
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
  "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-province-area",
  "content-reader-regions",
+ "content-reader-states",
  "dataset",
  "either",
  "engine-air-history",
@@ -3597,11 +3604,14 @@ dependencies = [
  "collector-visibility",
  "collector-workers",
  "content-reader-country-names",
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
  "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-province-area",
  "content-reader-regions",
+ "content-reader-states",
  "dataset",
  "either",
  "engine-allocation",
@@ -4575,10 +4585,14 @@ version = "0.1.0"
 name = "core-events"
 version = "0.1.0"
 dependencies = [
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
+ "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-province-area",
  "content-reader-regions",
+ "content-reader-states",
  "dataset",
  "either",
  "engine-executable",
@@ -4658,10 +4672,14 @@ dependencies = [
 name = "core-shared-owners"
 version = "0.1.0"
 dependencies = [
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
+ "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-province-area",
  "content-reader-regions",
+ "content-reader-states",
  "core-events",
  "dataset",
  "either",
@@ -5063,16 +5081,19 @@ name = "dashboard-core"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-equipment-graphics",
  "content-reader-gui",
  "content-reader-key-names",
  "content-reader-layers",
  "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-parser",
  "content-reader-province-area",
  "content-reader-regions",
  "content-reader-script",
  "content-reader-settings",
+ "content-reader-states",
  "dashboard-core",
  "dataset",
  "either",
@@ -5286,11 +5307,14 @@ name = "dashboard-follow"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
  "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-province-area",
  "content-reader-regions",
+ "content-reader-states",
  "dashboard-declare",
  "dashboard-query",
  "dataset",
@@ -5693,11 +5717,14 @@ version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
  "content-reader-defines",
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
  "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-province-area",
  "content-reader-regions",
+ "content-reader-states",
  "dashboard-declare",
  "dataset",
  "either",
@@ -8425,10 +8452,14 @@ name = "native-diplomacy"
 version = "0.1.0"
 dependencies = [
  "bake",
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
+ "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-province-area",
  "content-reader-regions",
+ "content-reader-states",
  "dataset",
  "either",
  "engine-executable",
@@ -8462,10 +8493,14 @@ name = "native-economy"
 version = "0.1.0"
 dependencies = [
  "bake",
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
+ "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-province-area",
  "content-reader-regions",
+ "content-reader-states",
  "dataset",
  "either",
  "engine-executable",
@@ -8499,10 +8534,14 @@ name = "native-intelligence"
 version = "0.1.0"
 dependencies = [
  "bake",
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
+ "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-province-area",
  "content-reader-regions",
+ "content-reader-states",
  "dataset",
  "either",
  "engine-executable",
@@ -8536,10 +8575,14 @@ name = "native-land"
 version = "0.1.0"
 dependencies = [
  "bake",
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
+ "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-province-area",
  "content-reader-regions",
+ "content-reader-states",
  "dataset",
  "either",
  "engine-executable",
@@ -8573,10 +8616,14 @@ name = "native-naval"
 version = "0.1.0"
 dependencies = [
  "bake",
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
+ "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-province-area",
  "content-reader-regions",
+ "content-reader-states",
  "dataset",
  "either",
  "engine-executable",
@@ -8661,10 +8708,14 @@ name = "native-politics"
 version = "0.1.0"
 dependencies = [
  "bake",
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
+ "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-province-area",
  "content-reader-regions",
+ "content-reader-states",
  "dataset",
  "either",
  "engine-executable",
@@ -8698,10 +8749,14 @@ name = "native-production"
 version = "0.1.0"
 dependencies = [
  "bake",
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
+ "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-province-area",
  "content-reader-regions",
+ "content-reader-states",
  "dataset",
  "either",
  "engine-executable",
@@ -8735,10 +8790,14 @@ name = "native-research"
 version = "0.1.0"
 dependencies = [
  "bake",
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
+ "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-province-area",
  "content-reader-regions",
+ "content-reader-states",
  "dataset",
  "either",
  "engine-executable",
@@ -8789,10 +8848,14 @@ name = "native-wars"
 version = "0.1.0"
 dependencies = [
  "bake",
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
+ "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-province-area",
  "content-reader-regions",
+ "content-reader-states",
  "dataset",
  "either",
  "engine-executable",
@@ -8826,10 +8889,14 @@ name = "native-world"
 version = "0.1.0"
 dependencies = [
  "bake",
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
+ "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-province-area",
  "content-reader-regions",
+ "content-reader-states",
  "dataset",
  "either",
  "engine-executable",
@@ -9600,11 +9667,14 @@ name = "playhead"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
  "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-province-area",
  "content-reader-regions",
+ "content-reader-states",
  "dataset",
  "either",
  "engine-executable",
@@ -9892,6 +9962,7 @@ version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
  "content-reader-division-names",
+ "content-reader-equipment-graphics",
  "content-reader-gui",
  "content-reader-key-names",
  "content-reader-layers",
@@ -9963,6 +10034,7 @@ dependencies = [
  "content-reader-country-names",
  "content-reader-defines",
  "content-reader-division-names",
+ "content-reader-equipment-graphics",
  "content-reader-gui",
  "content-reader-image",
  "content-reader-layers",
@@ -10239,8 +10311,10 @@ name = "recorder-derived"
 version = "0.1.0"
 dependencies = [
  "content-reader-defines",
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
  "content-reader-layers",
+ "content-reader-localisation",
  "content-reader-map",
  "content-reader-mesh",
  "content-reader-parser",
@@ -10248,6 +10322,7 @@ dependencies = [
  "content-reader-province-area",
  "content-reader-regions",
  "content-reader-script",
+ "content-reader-states",
  "content-reader-weather",
  "dataset",
  "either",
@@ -10271,6 +10346,7 @@ name = "recorder-forms"
 version = "0.1.0"
 dependencies = [
  "bake",
+ "blake3",
  "content-reader-equipment-graphics",
  "content-reader-key-names",
  "content-reader-localisation",
@@ -10316,11 +10392,14 @@ name = "recorder-metrics"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
  "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-province-area",
  "content-reader-regions",
+ "content-reader-states",
  "dataset",
  "either",
  "engine-allocation",
@@ -10373,6 +10452,7 @@ dependencies = [
  "content-reader-country-names",
  "content-reader-defines",
  "content-reader-division-names",
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
  "content-reader-layers",
  "content-reader-localisation",
@@ -10458,9 +10538,11 @@ name = "recorder-oracle-air"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
  "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-parser",
  "content-reader-province-area",
  "content-reader-regions",
@@ -10487,9 +10569,11 @@ name = "recorder-oracle-air-ledger"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
  "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-parser",
  "content-reader-province-area",
  "content-reader-regions",
@@ -10516,8 +10600,11 @@ dependencies = [
 name = "recorder-oracle-air-missions"
 version = "0.1.0"
 dependencies = [
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
+ "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-province-area",
  "content-reader-regions",
  "content-reader-save",
@@ -10542,9 +10629,12 @@ dependencies = [
 name = "recorder-oracle-characters"
 version = "0.1.0"
 dependencies = [
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
  "content-reader-layers",
+ "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-military",
  "content-reader-parser",
  "content-reader-politics",
@@ -10574,8 +10664,11 @@ dependencies = [
 name = "recorder-oracle-combat-details"
 version = "0.1.0"
 dependencies = [
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
+ "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-parser",
  "content-reader-province-area",
  "content-reader-regions",
@@ -10601,8 +10694,11 @@ dependencies = [
 name = "recorder-oracle-combat-log"
 version = "0.1.0"
 dependencies = [
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
+ "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-province-area",
  "content-reader-regions",
  "content-reader-save",
@@ -10631,9 +10727,11 @@ name = "recorder-oracle-construction"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
  "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-parser",
  "content-reader-province-area",
  "content-reader-regions",
@@ -10664,8 +10762,11 @@ name = "recorder-oracle-core"
 version = "0.1.0"
 dependencies = [
  "content-reader-defines",
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
+ "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-province-area",
  "content-reader-regions",
  "content-reader-save",
@@ -10694,8 +10795,11 @@ dependencies = [
 name = "recorder-oracle-counters"
 version = "0.1.0"
 dependencies = [
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
+ "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-parser",
  "content-reader-province-area",
  "content-reader-regions",
@@ -10720,8 +10824,11 @@ dependencies = [
 name = "recorder-oracle-country-rosters"
 version = "0.1.0"
 dependencies = [
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
+ "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-parser",
  "content-reader-politics",
  "content-reader-province-area",
@@ -10747,8 +10854,11 @@ dependencies = [
 name = "recorder-oracle-economy"
 version = "0.1.0"
 dependencies = [
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
+ "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-parser",
  "content-reader-province-area",
  "content-reader-regions",
@@ -10777,9 +10887,11 @@ name = "recorder-oracle-equipment-destruction"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
  "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-province-area",
  "content-reader-regions",
  "content-reader-save",
@@ -10804,8 +10916,11 @@ dependencies = [
 name = "recorder-oracle-event-feed"
 version = "0.1.0"
 dependencies = [
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
+ "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-province-area",
  "content-reader-regions",
  "content-reader-save",
@@ -10829,8 +10944,11 @@ dependencies = [
 name = "recorder-oracle-faction-theatres"
 version = "0.1.0"
 dependencies = [
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
+ "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-province-area",
  "content-reader-regions",
  "content-reader-save",
@@ -10854,8 +10972,11 @@ dependencies = [
 name = "recorder-oracle-factories"
 version = "0.1.0"
 dependencies = [
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
+ "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-province-area",
  "content-reader-regions",
  "content-reader-save",
@@ -10893,9 +11014,11 @@ dependencies = [
  "collector-ship-models",
  "collector-workers",
  "content-reader-country-names",
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
  "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-province-area",
  "content-reader-regions",
  "content-reader-save",
@@ -10922,8 +11045,11 @@ dependencies = [
 name = "recorder-oracle-fuel-demand"
 version = "0.1.0"
 dependencies = [
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
+ "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-parser",
  "content-reader-province-area",
  "content-reader-regions",
@@ -10948,8 +11074,11 @@ dependencies = [
 name = "recorder-oracle-game-score"
 version = "0.1.0"
 dependencies = [
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
+ "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-province-area",
  "content-reader-regions",
  "content-reader-save",
@@ -10973,9 +11102,12 @@ dependencies = [
 name = "recorder-oracle-governance"
 version = "0.1.0"
 dependencies = [
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
  "content-reader-layers",
+ "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-parser",
  "content-reader-politics",
  "content-reader-province-area",
@@ -11006,9 +11138,12 @@ dependencies = [
 name = "recorder-oracle-intel"
 version = "0.1.0"
 dependencies = [
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
  "content-reader-layers",
+ "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-military",
  "content-reader-parser",
  "content-reader-politics",
@@ -11037,8 +11172,11 @@ dependencies = [
 name = "recorder-oracle-land"
 version = "0.1.0"
 dependencies = [
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
+ "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-parser",
  "content-reader-province-area",
  "content-reader-regions",
@@ -11065,8 +11203,11 @@ dependencies = [
 name = "recorder-oracle-map-inputs"
 version = "0.1.0"
 dependencies = [
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
+ "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-parser",
  "content-reader-province-area",
  "content-reader-regions",
@@ -11092,8 +11233,11 @@ dependencies = [
 name = "recorder-oracle-military"
 version = "0.1.0"
 dependencies = [
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
+ "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-parser",
  "content-reader-province-area",
  "content-reader-regions",
@@ -11124,8 +11268,11 @@ dependencies = [
 name = "recorder-oracle-modifier-breakdowns"
 version = "0.1.0"
 dependencies = [
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
+ "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-parser",
  "content-reader-province-area",
  "content-reader-regions",
@@ -11150,8 +11297,11 @@ dependencies = [
 name = "recorder-oracle-modifiers"
 version = "0.1.0"
 dependencies = [
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
+ "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-parser",
  "content-reader-province-area",
  "content-reader-regions",
@@ -11176,8 +11326,11 @@ dependencies = [
 name = "recorder-oracle-naval-history"
 version = "0.1.0"
 dependencies = [
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
+ "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-parser",
  "content-reader-province-area",
  "content-reader-regions",
@@ -11206,8 +11359,11 @@ dependencies = [
 name = "recorder-oracle-naval-missions"
 version = "0.1.0"
 dependencies = [
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
+ "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-province-area",
  "content-reader-regions",
  "content-reader-save",
@@ -11234,9 +11390,11 @@ name = "recorder-oracle-naval-result-sources"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
  "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-province-area",
  "content-reader-regions",
  "content-reader-states",
@@ -11259,8 +11417,11 @@ dependencies = [
 name = "recorder-oracle-pass-inputs"
 version = "0.1.0"
 dependencies = [
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
+ "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-parser",
  "content-reader-province-area",
  "content-reader-regions",
@@ -11290,9 +11451,11 @@ name = "recorder-oracle-peace"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
  "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-parser",
  "content-reader-province-area",
  "content-reader-regions",
@@ -11318,8 +11481,11 @@ dependencies = [
 name = "recorder-oracle-plans"
 version = "0.1.0"
 dependencies = [
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
+ "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-parser",
  "content-reader-province-area",
  "content-reader-regions",
@@ -11345,8 +11511,11 @@ dependencies = [
 name = "recorder-oracle-politics"
 version = "0.1.0"
 dependencies = [
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
+ "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-parser",
  "content-reader-politics",
  "content-reader-province-area",
@@ -11377,9 +11546,11 @@ name = "recorder-oracle-power-ledger"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
  "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-province-area",
  "content-reader-regions",
  "content-reader-save",
@@ -11404,9 +11575,11 @@ name = "recorder-oracle-production"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
  "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-parser",
  "content-reader-province-area",
  "content-reader-regions",
@@ -11438,8 +11611,11 @@ dependencies = [
 name = "recorder-oracle-projects"
 version = "0.1.0"
 dependencies = [
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
+ "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-parser",
  "content-reader-province-area",
  "content-reader-regions",
@@ -11468,8 +11644,11 @@ dependencies = [
 name = "recorder-oracle-railway-guns"
 version = "0.1.0"
 dependencies = [
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
+ "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-parser",
  "content-reader-province-area",
  "content-reader-regions",
@@ -11494,8 +11673,11 @@ dependencies = [
 name = "recorder-oracle-relations"
 version = "0.1.0"
 dependencies = [
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
+ "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-parser",
  "content-reader-province-area",
  "content-reader-regions",
@@ -11521,9 +11703,11 @@ name = "recorder-oracle-rocket-output"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
  "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-province-area",
  "content-reader-regions",
  "content-reader-states",
@@ -11547,8 +11731,11 @@ dependencies = [
 name = "recorder-oracle-saved-event-targets"
 version = "0.1.0"
 dependencies = [
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
+ "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-province-area",
  "content-reader-regions",
  "content-reader-save",
@@ -11573,8 +11760,11 @@ dependencies = [
 name = "recorder-oracle-selected-routes"
 version = "0.1.0"
 dependencies = [
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
+ "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-province-area",
  "content-reader-regions",
  "content-reader-save",
@@ -11598,8 +11788,11 @@ dependencies = [
 name = "recorder-oracle-session"
 version = "0.1.0"
 dependencies = [
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
+ "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-province-area",
  "content-reader-regions",
  "content-reader-save",
@@ -11623,8 +11816,11 @@ dependencies = [
 name = "recorder-oracle-stability"
 version = "0.1.0"
 dependencies = [
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
+ "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-province-area",
  "content-reader-regions",
  "content-reader-save",
@@ -11648,8 +11844,11 @@ dependencies = [
 name = "recorder-oracle-supply-trains"
 version = "0.1.0"
 dependencies = [
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
+ "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-parser",
  "content-reader-province-area",
  "content-reader-regions",
@@ -11674,9 +11873,12 @@ dependencies = [
 name = "recorder-oracle-support"
 version = "0.1.0"
 dependencies = [
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
  "content-reader-layers",
+ "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-parser",
  "content-reader-province-area",
  "content-reader-regions",
@@ -11703,8 +11905,11 @@ dependencies = [
 name = "recorder-oracle-unit-combat-references"
 version = "0.1.0"
 dependencies = [
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
+ "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-province-area",
  "content-reader-regions",
  "content-reader-states",
@@ -11727,8 +11932,11 @@ dependencies = [
 name = "recorder-oracle-visibility"
 version = "0.1.0"
 dependencies = [
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
+ "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-province-area",
  "content-reader-regions",
  "content-reader-save",
@@ -11753,8 +11961,11 @@ dependencies = [
 name = "recorder-oracle-wars"
 version = "0.1.0"
 dependencies = [
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
+ "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-province-area",
  "content-reader-regions",
  "content-reader-save",
@@ -11778,8 +11989,10 @@ dependencies = [
 name = "recorder-oracle-weather"
 version = "0.1.0"
 dependencies = [
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
  "content-reader-layers",
+ "content-reader-localisation",
  "content-reader-map",
  "content-reader-mesh",
  "content-reader-politics",
@@ -11825,11 +12038,14 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "content-reader-country-names",
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
  "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-province-area",
  "content-reader-regions",
+ "content-reader-states",
  "dataset",
  "either",
  "engine-allocation",
@@ -11875,11 +12091,14 @@ name = "recorder-test-support"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
  "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-province-area",
  "content-reader-regions",
+ "content-reader-states",
  "dataset",
  "either",
  "engine-executable",
@@ -11941,12 +12160,15 @@ name = "recording-upgrade"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
  "content-reader-layers",
  "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-province-area",
  "content-reader-regions",
+ "content-reader-states",
  "dataset",
  "either",
  "engine-executable",
@@ -12041,11 +12263,14 @@ dependencies = [
  "blake3",
  "branch-links",
  "content-reader-country-names",
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
  "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-province-area",
  "content-reader-regions",
+ "content-reader-states",
  "dataset",
  "either",
  "engine-allocation",
@@ -12054,6 +12279,7 @@ dependencies = [
  "platform",
  "recorder-derive",
  "recorder-derive-framework",
+ "recorder-forms",
  "recording",
  "recording-format",
  "recording-writer",
@@ -12187,11 +12413,14 @@ name = "replay-files"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
  "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-province-area",
  "content-reader-regions",
+ "content-reader-states",
  "dataset",
  "either",
  "engine-allocation",
@@ -12668,11 +12897,14 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "content-reader-country-names",
+ "content-reader-equipment-graphics",
  "content-reader-key-names",
  "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-province-area",
  "content-reader-regions",
+ "content-reader-states",
  "dataset",
  "either",
  "engine-allocation",
