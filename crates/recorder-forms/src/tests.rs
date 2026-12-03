@@ -18,6 +18,8 @@ use widget_core::model::{Cell, Column, RowKey, Table};
 
 use crate::chain::{ATTR_COLUMNS, ATTR_KEY, ATTR_MISSING, ATTR_POPULATION, ROW, cell_key, column_of, row_of};
 use crate::decl::kept;
+use crate::drive::{Driver, Folding};
+use dataset::{Facts, Instance, Registration};
 use crate::{CHILDREN, RecordedForms, TABLE, cells, logs, registration, streams};
 
 struct Stretch {
@@ -384,4 +386,180 @@ fn the_47_are_declared_once_each_and_every_live_one_is_registered() {
 
 fn fold_shapes_names() -> Vec<&'static str> {
     bake::shapes::SHAPES.iter().map(|(name, ..)| *name).collect()
+}
+
+const HANDED_OVER: &[&str] = &["wars.faction-names"];
+
+type Records = BTreeMap<u128, Vec<u8>>;
+
+fn records_of(fold: &Folding) -> Option<Records> {
+    fold.records().map(|records| records.into_iter().collect())
+}
+
+fn follows(before: &Records, changes: &[(u128, Option<Vec<u8>>)], after: &Records) -> Result<(), String> {
+    let mut applied = before.clone();
+    for (key, bytes) in changes {
+        match bytes {
+            Some(bytes) if before.get(key) == Some(bytes) => return Err(format!("record {key:#x} is named as changed but holds the bytes it held")),
+            Some(bytes) => _ = applied.insert(*key, bytes.clone()),
+            None if !before.contains_key(key) => return Err(format!("record {key:#x} is named as removed but was not held")),
+            None => _ = applied.remove(key),
+        }
+    }
+    if applied == *after { Ok(()) } else { Err("the records the hour changed do not turn the export before it into the export after it".to_owned()) }
+}
+
+#[derive(Debug, Default, PartialEq)]
+struct Took {
+    bytes: Vec<u8>,
+    series: Vec<u8>,
+    shown: Option<State>,
+    fault: Option<String>,
+    closed: Vec<(i32, u64)>,
+}
+
+struct Lane {
+    driver: Driver,
+    fold: Folding,
+    before: Option<Records>,
+}
+
+impl Lane {
+    fn new(registration: Registration, facts: &Facts) -> Lane {
+        Lane { driver: Driver::new(&[registration], facts), fold: Folding::Off, before: None }
+    }
+
+    fn watch(&mut self) {
+        let _ = self.fold.changed();
+        self.before = records_of(&self.fold);
+    }
+
+    fn begin(&mut self, registration: Registration, instance: &Instance, facts: &Facts) {
+        self.driver.begin_run();
+        self.fold = Folding::open(registration, instance, facts);
+        self.watch();
+    }
+
+    fn resume(&mut self, registration: Registration, instance: &Instance, facts: &Facts) -> Result<(), String> {
+        let records = self.fold.records().ok_or_else(|| "the fold hands over no state".to_owned())?;
+        let mut fresh = Folding::open(registration, instance, facts);
+        fresh.import(&records)?;
+        if records_of(&fresh) != Some(records.into_iter().collect()) {
+            return Err("an imported fold hands over other records than it was given".to_owned());
+        }
+        self.fold = fresh;
+        self.driver.resync();
+        self.watch();
+        Ok(())
+    }
+
+    fn hour(&mut self, hour: Hour, first: bool, store: &replay_columnar::store::Store) -> Result<Took, String> {
+        self.driver.hour(hour, first, store, &mut [&mut self.fold]).map_err(|why| why.to_string())?;
+        let mut took = Took::default();
+        match &mut self.fold {
+            Folding::Chain(fold) => {
+                fold.take(&mut took.bytes);
+                if first || hour.rem_euclid(24) == 23 {
+                    fold.take_day(&mut Vec::new());
+                }
+                if let Some(series) = fold.series() {
+                    series.take(&mut took.series);
+                    if first {
+                        took.series.clear();
+                        series.seed(&mut took.series);
+                    }
+                }
+                took.shown = Some(fold.shown().clone());
+                took.fault = fold.fault().map(str::to_owned);
+            }
+            Folding::Stream(stream) => {
+                stream.take(&mut took.bytes);
+                if first {
+                    took.bytes.clear();
+                    stream.seed(&mut took.bytes);
+                }
+                stream.closed(&mut |born: i32, id: u64| took.closed.push((born, id)));
+            }
+            Folding::Off => {}
+        }
+        let changes = self.fold.changed().ok_or_else(|| "the fold cannot say what the hour changed".to_owned())?;
+        let after = records_of(&self.fold).ok_or_else(|| "the fold hands over no state".to_owned())?;
+        let before = self.before.take().ok_or_else(|| "the fold handed over no state before the hour".to_owned())?;
+        follows(&before, &changes, &after)?;
+        self.before = Some(after);
+        Ok(took)
+    }
+}
+
+fn differs(want: &Took, got: &Took) -> &'static str {
+    if want.bytes != got.bytes {
+        "the hour's bytes"
+    } else if want.series != got.series {
+        "the series' bytes"
+    } else if want.shown != got.shown {
+        "the shown table"
+    } else if want.fault != got.fault {
+        "the fault"
+    } else {
+        "the closed occurrences"
+    }
+}
+
+fn handed_over(plan: &Plan, stop: usize) -> Result<usize, String> {
+    let facts = crate::facts(Arc::new(Definitions::default()));
+    let mut lanes = Vec::new();
+    for name in HANDED_OVER {
+        let registration = registration(name).ok_or_else(|| format!("{name} is not registered"))?;
+        for instance in crate::instances(registration.descriptor()) {
+            lanes.push((registration, instance, Lane::new(registration, &facts), Lane::new(registration, &facts)));
+        }
+    }
+    let mut open: Option<(Hour, u32)> = None;
+    let mut failed: Option<String> = None;
+    let mut hours = 0usize;
+    let mut checked = 0usize;
+    plan.write_seen(&mut |store, run, hour, recorded| {
+        if failed.is_some() {
+            return;
+        }
+        if !recorded {
+            open = None;
+            return;
+        }
+        let first = !matches!(open, Some((last, at)) if at == run && last + 1 == hour);
+        open = Some((hour, run));
+        hours += 1;
+        for (registration, instance, unbroken, resumed) in &mut lanes {
+            let mut step = || -> Result<(), String> {
+                if first {
+                    unbroken.begin(*registration, instance, &facts);
+                    resumed.begin(*registration, instance, &facts);
+                }
+                let want = unbroken.hour(hour, first, store).map_err(|why| format!("unbroken: {why}"))?;
+                let got = resumed.hour(hour, first, store).map_err(|why| format!("handed over: {why}"))?;
+                if got != want {
+                    return Err(format!("{} differs from the unbroken fold's", differs(&want, &got)));
+                }
+                if hours == stop {
+                    resumed.resume(*registration, instance, &facts)?;
+                }
+                Ok(())
+            };
+            if let Err(why) = step() {
+                failed = Some(format!("{instance} at hour {hour} (handed over after {stop} recorded hours): {why}"));
+                return;
+            }
+            checked += 1;
+        }
+    });
+    failed.map_or(Ok(checked), Err)
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 16, failure_persistence: None, ..ProptestConfig::default() })]
+
+    #[test]
+    fn a_fold_handed_over_at_any_hour_continues_as_if_unbroken_and_names_what_each_hour_changed(plan in plans(), stop in 1usize..60) {
+        handed_over(&plan, stop).map_err(TestCaseError::fail)?;
+    }
 }
