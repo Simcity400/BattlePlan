@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use replay_data::rows::{ArmyMixRow, ArmyTotalRow, CountryFactoriesRow, Recorded, TableId, TagHolderRow};
+use replay_data::rows::{ArmyMixRow, ArmyTotalRow, CountryFactoriesRow, LexicalTokenRow, Recorded, TableId, TagHolderRow};
 use replay_recording::cells::TableReader;
 use replay_recording::columnar_frames::Recording;
 use widget_core::model::{Cell, Column, RowKey, Table};
@@ -289,6 +289,24 @@ fn why_a_breakdown_is_incomplete_is_kept_per_row_even_with_no_part_column() {
     assert_eq!(cell(state, "AAA#7", "battalions"), &known(12), "the total stays known");
     assert!(matches!(cell(state, "AAA#7", "composition"), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("not recorded")), "{:?}", cell(state, "AAA#7", "composition"));
     assert!(crate::rows::population(state).breakdown.is_some_and(|why| why.as_str().contains("not recorded")), "the view is handed why the breakdown is missing");
+}
+
+#[test]
+fn an_army_part_keeps_its_recorded_ordinal_paint_and_one_outside_the_recorded_order_is_neutral() {
+    let held = recording(1, |synthetic, _| {
+        snapshot(synthetic, TableId::TagHolders, &[holder("AAA", 1, 7, 70)]);
+        snapshot(synthetic, TableId::LexicalTokens, &[LexicalTokenRow { token: 10, literal: b"zq_foot".to_vec() }, LexicalTokenRow { token: 11, literal: b"zq_wheels".to_vec() }]);
+        snapshot(synthetic, TableId::ArmyTotals, &[ArmyTotalRow { slot: 7, owner_battalions: Recorded::Value(12), ..Default::default() }]);
+        snapshot(synthetic, TableId::ArmyMix, &[ArmyMixRow { slot: 7, attribution: 0, token: 10, battalions: 8 }, ArmyMixRow { slot: 7, attribution: 0, token: 11, battalions: 4 }]);
+    });
+    let part = |key: &str, label: &str| crate::army::Part { key: key.to_owned(), label: label.to_owned(), missing: None };
+    let parts = std::collections::BTreeMap::from([("zq_foot".to_owned(), part("zq_g_foot", "Foot")), ("zq_wheels".to_owned(), part("zq_g_wheels", "Wheels"))]);
+    let order = std::collections::BTreeMap::from([("zq_g_foot".to_owned(), 3)]);
+    let facts = Facts { groups: Arc::new(crate::army::Groups::new(parts, order)), ..Facts::default() };
+    let state = &drive(&held, &crate::army::DATASET, &facts, &[], 1)[0];
+    let paint = |key: &str| state.table.columns()[state.table.column(&format!("{}{key}", crate::army::PART)).unwrap_or_else(|| panic!("no part {key}"))].paint;
+    assert_eq!(paint("zq_g_foot"), Some(widget_core::model::Paint::Series(3)), "a part in the recorded order keeps its ordinal");
+    assert_eq!(paint("zq_g_wheels"), Some(crate::army::UNORDERED), "a part missing from the recorded order is neutral, never a colour picked by its place");
 }
 
 #[test]
