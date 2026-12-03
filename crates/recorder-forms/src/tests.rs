@@ -537,6 +537,12 @@ fn a_chain_withheld_for_its_fold_s_fault_reads_as_today_s_fold_faulting() {
 }
 
 #[test]
+fn faction_rules_name_when_a_programme_began_as_today_s_fold_names_it_in_the_case_of_coverage_seed_8262026864292862574() {
+    let plan = Plan { start: 7, begin: Begin::Held, content: Some(Content { renamed: 0, unknown: Some(32) }), runs: vec![RunPlan::new(recorded_hours(7))] };
+    check(&record(&plan, &covering(8_262_026_864_292_862_574), None, None)).unwrap_or_else(|why| panic!("{why}"));
+}
+
+#[test]
 fn a_carried_join_seeds_the_twelve_with_the_branch_and_an_uncarried_one_leaves_their_own_value() {
     let mut seeded: BTreeSet<&'static str> = BTreeSet::new();
     for (case, plan) in cases(plans().prop_filter("a join needs a second run", |plan| plan.runs.len() > 1)) {
