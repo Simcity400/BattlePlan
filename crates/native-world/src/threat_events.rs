@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use dataset::fold::{self, HOLDER_TABLES, Holding, Hour, Input, Seed};
+use dataset::handover::{self, Kept, Scalars};
 use dataset::log::{Amendment, Birth, Filter, LogOut};
 use dataset::log_read::Page;
 use dataset::rows::reason;
@@ -12,7 +13,7 @@ use views::log::LogProgram;
 use views::series::{HOLDERS, Labels};
 use views::{Beside, Family, Options, Program, Read, View};
 use widget_core::date::format_day;
-use widget_core::model::{Cell, Valid};
+use widget_core::model::{Cell, Codec, CodecError, Reader, Valid, Writer};
 use widget_core::{Bound, Fixed, Format, NumberFormat, Percent, Text, TextValue, Value};
 use widget_table::{Figure, TableBuilder, TableModel, Who};
 
@@ -85,8 +86,9 @@ struct Identity {
     place: u32,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 struct OpenEvent {
+    identity: Identity,
     born: i32,
     id: u64,
     created: Cell,
@@ -101,6 +103,49 @@ impl OpenEvent {
     fn cells(&self) -> Vec<Cell> {
         vec![self.created.clone(), self.slot.clone(), self.reason.clone(), self.added.clone(), self.until.clone()]
     }
+}
+
+const FIELDS_PART: u8 = handover::OWN;
+const OPEN_PART: u8 = handover::OWN + 1;
+
+fn number_of(r: &mut Reader<'_>) -> Result<u32, CodecError> {
+    u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)
+}
+
+fn hour_of(r: &mut Reader<'_>) -> Result<i32, CodecError> {
+    i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)
+}
+
+fn put_event(event: &OpenEvent, w: &mut Writer) {
+    let identity = &event.identity;
+    w.u64(u64::from(identity.country));
+    w.u64(u64::from(identity.second_country));
+    w.i64(i64::from(identity.date));
+    w.list(&identity.reason, |w, &byte| w.u8(byte));
+    w.u64(u64::from(identity.place));
+    w.i64(i64::from(event.born));
+    w.u64(event.id);
+    event.created.encode(w);
+    event.slot.encode(w);
+    event.reason.encode(w);
+    w.opt(&event.added_raw, |w, &raw| w.i64(raw));
+    event.added.encode(w);
+    event.until.encode(w);
+}
+
+fn event_of(r: &mut Reader<'_>) -> Result<OpenEvent, CodecError> {
+    let identity = Identity { country: number_of(r)?, second_country: number_of(r)?, date: hour_of(r)?, reason: r.list(|r| r.u8())?, place: number_of(r)? };
+    Ok(OpenEvent {
+        identity,
+        born: hour_of(r)?,
+        id: r.u64()?,
+        created: Cell::decode(r)?,
+        slot: Cell::decode(r)?,
+        reason: Cell::decode(r)?,
+        added_raw: r.opt(|r| r.i64())?,
+        added: Cell::decode(r)?,
+        until: Cell::decode(r)?,
+    })
 }
 
 struct Fields {
@@ -127,9 +172,11 @@ struct ThreatEvents {
     fields: Fields,
     holding: Holding,
     out: LogOut,
-    open: HashMap<Identity, OpenEvent>,
+    open: Kept<u64, OpenEvent>,
+    listed: HashMap<Identity, u64>,
     next_id: u64,
     blind_since: Option<i32>,
+    told: Scalars,
 }
 
 impl ThreatEvents {
@@ -138,15 +185,28 @@ impl ThreatEvents {
             fields: Fields::new(),
             holding: Holding::default(),
             out: LogOut::new(&THREAT_EVENTS),
-            open: HashMap::new(),
+            open: Kept::new(),
+            listed: HashMap::new(),
             next_id: 0,
             blind_since: None,
+            told: Scalars::default(),
         }
+    }
+
+    fn scalars(&self) -> Vec<u8> {
+        handover::bytes(|w| {
+            w.u64(self.next_id);
+            w.opt(&self.blind_since, |w, &since| w.i64(i64::from(since)));
+        })
     }
 
     fn reset(&mut self) {
         self.holding = Holding::default();
+        for (_, event) in self.open.iter() {
+            self.out.close(event.born, event.id);
+        }
         self.open.clear();
+        self.listed.clear();
         self.next_id = 0;
         self.blind_since = None;
     }
@@ -271,8 +331,8 @@ impl Stream for ThreatEvents {
             ordered.push(identity);
         }
         let mut dropped: BTreeMap<u64, OpenEvent> = BTreeMap::new();
-        self.open.retain(|identity, event| {
-            if seen.contains_key(identity) {
+        self.open.retain(|_, event| {
+            if seen.contains_key(&event.identity) {
                 true
             } else {
                 dropped.insert(event.id, event.clone());
@@ -280,16 +340,20 @@ impl Stream for ThreatEvents {
             }
         });
         for (_, mut event) in dropped {
+            self.listed.remove(&event.identity);
             event.until = match self.blind_since {
                 Some(since) => Cell::Text(TextValue::NotRecorded(reason(&format!("Threat sources were not recorded from hour {since} to hour {}, so when this event left the list is not known.", at.hour - 1)))),
                 None => Cell::Int(i64::from(at.hour - 1)),
             };
             self.out.amend(Amendment { index: Vec::new(), born: event.born, id: event.id, cells: event.cells(), children: Vec::new() });
+            self.out.close(event.born, event.id);
         }
         for identity in ordered {
             let Some(&(final_raw, date_opt, has_reason)) = seen.get(&identity) else { continue };
-            if let Some(existing) = self.open.get_mut(&identity) {
-                if existing.added_raw != final_raw {
+            if let Some(&id) = self.listed.get(&identity) {
+                if self.open.get(&id).is_some_and(|existing| existing.added_raw != final_raw)
+                    && let Some(existing) = self.open.get_mut(&id)
+                {
                     existing.added_raw = final_raw;
                     existing.added = amount_cell(final_raw);
                     self.out.amend(Amendment { index: Vec::new(), born: existing.born, id: existing.id, cells: existing.cells(), children: Vec::new() });
@@ -305,9 +369,10 @@ impl Stream for ThreatEvents {
             };
             let reason_cell = Cell::Text(if has_reason { strip_display_codes(&identity.reason) } else { TextValue::NotRecorded(reason(MISSING_REASON)) });
             let added = amount_cell(final_raw);
-            let event = OpenEvent { born: at.hour, id, created, slot, reason: reason_cell, added_raw: final_raw, added, until: Cell::Empty };
+            let event = OpenEvent { identity: identity.clone(), born: at.hour, id, created, slot, reason: reason_cell, added_raw: final_raw, added, until: Cell::Empty };
             self.out.born(Birth { id, index, cells: event.cells(), children: Vec::new() });
-            self.open.insert(identity, event);
+            self.listed.insert(identity, id);
+            self.open.insert(id, event);
         }
         self.blind_since = None;
     }
@@ -319,11 +384,45 @@ impl Stream for ThreatEvents {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.open.settle();
         self.out.take(out)
     }
 
     fn seed(&mut self, out: &mut Vec<u8>) {
         self.out.seed(out);
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        out(handover::key(FIELDS_PART, 0), self.scalars().as_slice());
+        self.out.export(handover::LOG, out) && self.open.export(OPEN_PART, out, put_event)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[handover::LOG, FIELDS_PART, OPEN_PART])?;
+        let mut fields = handover::of(records, FIELDS_PART);
+        let (Some((0, bytes)), None) = (fields.next(), fields.next()) else {
+            return Err("the handed-over threat events' fields are not one record".to_owned());
+        };
+        (self.next_id, self.blind_since) = handover::read("threat events' fields", bytes, |r| Ok((r.u64()?, r.opt(hour_of)?)))?;
+        self.told.import();
+        self.out.import(handover::LOG, records)?;
+        self.open.import(OPEN_PART, records, event_of)?;
+        self.listed = self.open.iter().map(|(&id, event)| (event.identity.clone(), id)).collect();
+        if self.listed.len() != self.open.len() {
+            return Err("the handed-over threat events list one threat source twice".to_owned());
+        }
+        Ok(())
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let scalars = self.told.changed(handover::key(FIELDS_PART, 0), self.scalars(), out);
+        let log = self.out.changed(handover::LOG, out);
+        let open = self.open.changed(OPEN_PART, out, put_event);
+        scalars && log && open
+    }
+
+    fn closed(&mut self, out: &mut dyn FnMut(i32, u64)) {
+        self.out.closed(out);
     }
 }
 
