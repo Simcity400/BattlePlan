@@ -64,14 +64,14 @@ pub enum Assembled {
     Fault(String),
 }
 
-struct TableAsk<'r> {
+pub(crate) struct TableAsk<'r> {
     alive: Slot<AliveAt<'r>>,
     columns: Vec<Slot<ColumnAt<'r>>>,
 }
 
-type Took<'r> = Result<(AliveAt<'r>, Vec<ColumnAt<'r>>), String>;
+pub(crate) type Took<'r> = Result<(AliveAt<'r>, Vec<ColumnAt<'r>>), String>;
 
-fn ask_tables<'r>(batch: &mut Batch<'r>, at: &At, tables: &[(RecordedTable, Vec<usize>, bool)]) -> Vec<TableAsk<'r>> {
+pub(crate) fn ask_tables<'r>(batch: &mut Batch<'r>, at: &At, tables: &[(RecordedTable, Vec<usize>, bool)]) -> Vec<TableAsk<'r>> {
     tables
         .iter()
         .map(|(table, columns, _)| {
@@ -84,7 +84,7 @@ fn ask_tables<'r>(batch: &mut Batch<'r>, at: &At, tables: &[(RecordedTable, Vec<
         .collect()
 }
 
-fn took<'r>(answers: &mut Answers<'r>, asks: Vec<TableAsk<'r>>) -> Result<Vec<Took<'r>>, Refusal> {
+pub(crate) fn took<'r>(answers: &mut Answers<'r>, asks: Vec<TableAsk<'r>>) -> Result<Vec<Took<'r>>, Refusal> {
     asks.into_iter()
         .map(|ask| {
             let alive = answers.take(ask.alive);
@@ -112,22 +112,22 @@ pub fn columns_of(registrations: &[Registration]) -> Vec<ColumnId> {
     columns
 }
 
-struct HourAsk<'r> {
+pub(crate) struct HourAsk<'r> {
     hour: i32,
     tables: Vec<TableAsk<'r>>,
     slots: Option<Slot<ColumnAt<'r>>>,
 }
 
-struct HourRead<'r> {
-    tables: Vec<Took<'r>>,
-    slots: Option<ColumnAt<'r>>,
+pub(crate) struct HourRead<'r> {
+    pub(crate) tables: Vec<Took<'r>>,
+    pub(crate) slots: Option<ColumnAt<'r>>,
 }
 
-fn ask_hour<'r>(batch: &mut Batch<'r>, at: &At, tables: &[(RecordedTable, Vec<usize>, bool)], slots: Option<recording::FormId>) -> HourAsk<'r> {
+pub(crate) fn ask_hour<'r>(batch: &mut Batch<'r>, at: &At, tables: &[(RecordedTable, Vec<usize>, bool)], slots: Option<recording::FormId>) -> HourAsk<'r> {
     HourAsk { hour: at.hour, tables: ask_tables(batch, at, tables), slots: slots.map(|form| batch.column(at, ColumnId { table: TableId::Carry(form), field: Field::Value(0) }, Keys::All)) }
 }
 
-fn took_hour<'r>(answers: &mut Answers<'r>, ask: HourAsk<'r>) -> Result<(i32, HourRead<'r>), Refusal> {
+pub(crate) fn took_hour<'r>(answers: &mut Answers<'r>, ask: HourAsk<'r>) -> Result<(i32, HourRead<'r>), Refusal> {
     let tables = took(answers, ask.tables)?;
     let slots = match ask.slots.map(|slot| answers.take(slot)) {
         None | Some(Err(Refusal::Refused { .. })) => None,
@@ -270,11 +270,11 @@ fn shown_standing(table: RecordedTable, read: &Took<'_>) -> Standing {
     }
 }
 
-fn standing_of<'a, 'r: 'a>(reads: impl Iterator<Item = (RecordedTable, &'a Took<'r>)>) -> Standing {
+pub(crate) fn standing_of<'a, 'r: 'a>(reads: impl Iterator<Item = (RecordedTable, &'a Took<'r>)>) -> Standing {
     reads.map(|(table, read)| shown_standing(table, read)).max_by_key(rank).unwrap_or(Standing::Complete)
 }
 
-fn store() -> io::Result<Store> {
+pub(crate) fn store() -> io::Result<Store> {
     let kinds: Vec<Vec<Stored>> = recording_writer::spec::store_kinds();
     let count = kinds.len();
     let mut store = Store::new(kinds, vec![false; count]);
@@ -306,7 +306,7 @@ fn recorded_slot(recorded: &ColumnAt<'_>, alive: &AliveAt<'_>, table: usize, key
     number_of(&recorded.values.get(recording_writer::transpose::row_key(table, u64::from(ordinal)))).and_then(|slot| u32::try_from(slot).ok())
 }
 
-fn fill(store: &mut Store, index: usize, declared: &[usize], read: &Took<'_>, slots: &mut HashMap<u128, u32>, recorded: Option<&ColumnAt<'_>>, whole: bool) -> io::Result<()> {
+pub(crate) fn fill(store: &mut Store, index: usize, declared: &[usize], read: &Took<'_>, slots: &mut HashMap<u128, u32>, recorded: Option<&ColumnAt<'_>>, whole: bool) -> io::Result<()> {
     let (alive, columns) = match read {
         Err(reason) => {
             let reason = store.intern(reason.as_bytes())?;

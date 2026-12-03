@@ -8,6 +8,7 @@ pub mod logs;
 pub mod named;
 mod save;
 pub mod streams;
+pub mod windows;
 
 #[cfg(test)]
 mod tests;
