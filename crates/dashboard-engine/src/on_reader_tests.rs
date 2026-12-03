@@ -77,29 +77,8 @@ const DAILY_EPOCHS: CloseRules = {
     CloseRules { hourly: daily, daily, rare: daily }
 };
 
-fn summarised() -> Vec<(usize, Vec<u16>)> {
-    use replay_columnar::summary::{Shape, Source};
-    replay_recording::summaries::registry()
-        .expect("the summary registry")
-        .into_iter()
-        .filter_map(|(table, shape)| match shape {
-            Shape::Values(columns) => {
-                let fields: Vec<u16> = columns
-                    .iter()
-                    .filter_map(|column| match column.source {
-                        Source::Cell(at) => u16::try_from(at).ok(),
-                        Source::Computed { .. } => None,
-                    })
-                    .collect();
-                (!fields.is_empty()).then_some((table, fields))
-            }
-            Shape::Lifetimes | Shape::Log(_) => None,
-        })
-        .collect()
-}
-
 fn settings() -> Settings {
-    Settings { codec: recording_format::codec::CHOSEN, rules: DAILY_EPOCHS, cadence: Cadence::RECORDING, tables: recording_writer::recorded_tables(CaptureMode::Full, &summarised()) }
+    Settings { codec: recording_format::codec::CHOSEN, rules: DAILY_EPOCHS, cadence: Cadence::RECORDING, tables: recording_writer::recorded_tables(CaptureMode::Full) }
 }
 
 fn everything(seed: u64) -> Covering {

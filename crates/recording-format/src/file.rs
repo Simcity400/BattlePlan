@@ -2,10 +2,9 @@ use std::sync::Arc;
 
 use crate::cell::{Cell, ColumnKind};
 use crate::directory::{
-    AmendEntry, DirectoryPage, EpochEntry, FactRef, LogBlockEntry, Revision, Root, RunDir, RunRef, SummaryEntry, TableDir, YearPage, decode_run_list,
+    AmendEntry, DirectoryPage, EpochEntry, FactRef, LogBlockEntry, Revision, Root, RunDir, RunRef, TableDir, YearPage, decode_run_list,
 };
 use crate::facts::{FACT_TABLE, FactTable};
-use crate::summary::SummaryBlock;
 use crate::envelope::{Extent, SectionKind, last_footer, open_section};
 use crate::epoch::{ChunkRange, Epoch, EpochBuild, EpochCursor, EpochSink, decode_parts_into};
 use crate::header::{HEADER_BYTES, check};
@@ -83,16 +82,6 @@ impl RecordingFile {
             Some((FACT_TABLE, body)) => FactTable::decode(&body).map(Some),
             Some((format, _)) => Err(Refused::damaged("a fact pack", format!("{name} is of format {format}, not a fact table"))),
         }
-    }
-
-    pub fn summary(&self, entry: &SummaryEntry) -> Result<SummaryBlock, Refused> {
-        let block = SummaryBlock::decode(&self.section(&entry.extent)?)?;
-        let first = block.buckets.first().map(|bucket| bucket.first);
-        let last = block.buckets.last().map(|bucket| bucket.last);
-        if block.level != entry.level || block.buckets.len() != entry.buckets as usize || first != Some(entry.first) || last != Some(entry.last) {
-            return Err(Refused::damaged("a summary block", format!("differs from its directory entry at hour {}", entry.first)));
-        }
-        Ok(block)
     }
 
     pub fn named(&self, name: &str) -> Result<Option<Vec<u8>>, Refused> {

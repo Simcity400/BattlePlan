@@ -836,11 +836,11 @@ fn expected_bucket(world: &World, line: &Line, field: Field, key: Key, first: Ho
 }
 
 #[test]
-fn a_chart_window_is_assembled_exactly_from_stored_levels_and_the_epochs_at_its_edges() {
-    in_every_mode(a_chart_window_is_assembled_exactly_from_stored_levels_and_the_epochs_at_its_edges_in_a_mode);
+fn a_chart_window_is_assembled_exactly_from_the_columns_change_points() {
+    in_every_mode(a_chart_window_is_assembled_exactly_from_the_columns_change_points_in_a_mode);
 }
 
-fn a_chart_window_is_assembled_exactly_from_stored_levels_and_the_epochs_at_its_edges_in_a_mode() {
+fn a_chart_window_is_assembled_exactly_from_the_columns_change_points_in_a_mode() {
     let (world, memory) = world();
     let reader = open_reader(Arc::clone(&memory), Limits::ASSIGNED, wall());
     let line = branch(&reader, 1);
@@ -994,7 +994,6 @@ fn write_state_file(first: Hour, last: Hour, middle: Hour, rules: recording_form
             started.lexicon().id(text);
         }
         let spec = TableSpec::state(table, Refresh::Hourly, true, &[(ColumnKind::Number, Class::Hourly), (ColumnKind::Number, Class::Hourly), (ColumnKind::Bytes, Class::Rare)])
-            .summarise(&[0, 1])
             .owned_by(1)
             .captured(Capture::Map);
         (started.declare(spec), started.declare(TableSpec::log(LOG, &[ColumnKind::Number])))
@@ -1287,7 +1286,7 @@ fn hours_before_a_table_was_declared_count_absent_in_a_window_in_a_mode() {
     let mut index = None;
     for hour in first..=last {
         if hour == declared {
-            let spec = TableSpec::state(table, Refresh::Hourly, false, &[(ColumnKind::Number, Class::Hourly)]).summarise(&[0]);
+            let spec = TableSpec::state(table, Refresh::Hourly, false, &[(ColumnKind::Number, Class::Hourly)]);
             index = Some(writer.run(run).expect("the run is open").declare(spec));
         }
         if let Some(index) = index {

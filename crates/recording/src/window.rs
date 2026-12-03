@@ -1,15 +1,12 @@
 use std::ops::RangeInclusive;
-use std::sync::Arc;
 
-use recording_format::{LEVELS, State, bucket_hours};
+use recording_format::State;
 
 use crate::batch::{Ctx, Scope};
 use crate::plane::{ABSENT, MISSING, Plane, UNRECORDED, VALUE};
 use crate::scan::standing_segments;
-use crate::source::{RunInfo, SummaryBlock, TableInfo};
+use crate::source::{RunInfo, TableInfo};
 use crate::{Bucket, Buckets, ColumnId, Hour, Key, Line, Refusal, Scalar, Summary};
-
-const DAY: Hour = 24;
 
 fn number(plane: &Plane, ordinal: usize) -> i64 {
     match plane.scalar(ordinal) {
@@ -104,25 +101,6 @@ fn fold(ctx: &Ctx<'_>, run: &RunInfo, info: &TableInfo, column: ColumnId, low: H
     Ok(())
 }
 
-fn stored(ctx: &Ctx<'_>, run: &RunInfo, info: &TableInfo, position: u32, hour: Hour, last: Hour) -> Result<Option<(Arc<SummaryBlock>, usize, usize)>, Refusal> {
-    for level in (0..LEVELS).rev() {
-        let length = bucket_hours(level);
-        if (hour - run.first).rem_euclid(length) != 0 {
-            continue;
-        }
-        let at = info.summaries.partition_point(|entry| (entry.level, entry.first) <= (level, hour));
-        let Some(entry) = at.checked_sub(1).map(|at| &info.summaries[at]).filter(|entry| entry.level == level && entry.last >= hour) else { continue };
-        let block = ctx.summary(run.id, info.table, entry)?;
-        let Some(column) = block.columns.iter().position(|&held| held == position) else { continue };
-        let Ok(index) = block.buckets.binary_search_by_key(&hour, |bucket| bucket.first) else { continue };
-        if block.buckets[index].last > last {
-            continue;
-        }
-        return Ok(Some((block, index, column)));
-    }
-    Ok(None)
-}
-
 fn absent(sums: &mut [Summary], hours: Hour) {
     if hours > 0 {
         sums.iter_mut().for_each(|sum| sum.add(State::Absent, 0, hours as u32));
@@ -153,39 +131,7 @@ fn fill(ctx: &Ctx<'_>, run: &RunInfo, info: &TableInfo, column: ColumnId, low: H
     } else {
         low
     };
-    let Some(position) = info.position(column.field) else {
-        return fold(ctx, run, info, column, low, high, wanted, sums);
-    };
-    let mut hour = low;
-    let mut pending: Option<Hour> = None;
-    while hour <= high {
-        match stored(ctx, run, info, position, hour, high)? {
-            Some((block, index, at)) => {
-                if let Some(from) = pending.take() {
-                    fold(ctx, run, info, column, from, hour - 1, wanted, sums)?;
-                }
-                let bucket = &block.buckets[index];
-                let hours = (bucket.last - bucket.first + 1) as u32;
-                let held = &bucket.columns[at];
-                for (slot, ordinal) in wanted.ordinals.iter().enumerate() {
-                    match ordinal.and_then(|ordinal| held.get(ordinal as usize)) {
-                        Some(summary) => sums[slot].merge(summary),
-                        None => sums[slot].add(State::Absent, 0, hours),
-                    }
-                }
-                hour = bucket.last + 1;
-            }
-            None => {
-                pending.get_or_insert(hour);
-                let next = run.first + ((hour - run.first).div_euclid(DAY) + 1) * DAY;
-                hour = next.min(high + 1);
-            }
-        }
-    }
-    if let Some(from) = pending {
-        fold(ctx, run, info, column, from, high, wanted, sums)?;
-    }
-    Ok(())
+    fold(ctx, run, info, column, low, high, wanted, sums)
 }
 
 pub(crate) fn window(ctx: &Ctx<'_>, line: &Line, column: ColumnId, scope: &Scope, hours: RangeInclusive<Hour>, buckets: u32) -> Result<Buckets, Refusal> {

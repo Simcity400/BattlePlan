@@ -6,7 +6,7 @@ use replay_data::scope::CaptureMode;
 
 pub use crate::plane::{ABSENT, Changes, MISSING, Plane, Span, UNRECORDED, VALUE, Width, Words, width};
 pub use crate::reads::{Mark, Marks, TableMarks};
-pub use recording_format::{EpochEntry, EpochPart, Refresh, SummaryBlock, SummaryEntry};
+pub use recording_format::{EpochEntry, EpochPart, Refresh};
 use crate::{Carry, Cell, ColumnId, Evidence, Facts, Field, Hour, Key, Kind, LogRow, Reason, RecordingFile, Refused, Revision, RunId, Standing, TableId};
 
 pub const YEAR: Hour = 8760;
@@ -57,8 +57,6 @@ pub trait Source: Send + Sync {
     fn log(&self, run: RunId, table: TableId, rows: Range<u64>) -> io::Result<LogRows>;
 
     fn births(&self, run: RunId, table: TableId, hours: RangeInclusive<Hour>) -> io::Result<Range<u64>>;
-
-    fn summary(&self, run: RunId, table: TableId, entry: &SummaryEntry) -> io::Result<SummaryBlock>;
 
     fn appended(&self, run: RunId, table: TableId, hour: Hour) -> io::Result<LogRows> {
         let rows = self.births(run, table, hour..=hour)?;
@@ -148,7 +146,6 @@ pub struct TableInfo {
     pub added: Vec<u16>,
     pub refresh: Refresh,
     pub standing: Vec<(Hour, Standing)>,
-    pub summaries: Vec<SummaryEntry>,
     pub years: u32,
     pub refused: Option<Refused>,
 }
@@ -171,10 +168,6 @@ impl TableInfo {
             Field::Alive => Some(Kind::I32),
             Field::Read => self.truncatable.then_some(Kind::Bool),
         }
-    }
-
-    pub fn position(&self, field: Field) -> Option<u32> {
-        self.fields.iter().position(|&held| held == field).map(|at| at as u32)
     }
 }
 
@@ -255,11 +248,6 @@ pub struct Amendment {
     pub row: u64,
     pub column: u16,
     pub cell: Cell<'static>,
-}
-
-pub fn summary_held(block: &SummaryBlock) -> usize {
-    let cells: usize = block.buckets.iter().map(|bucket| bucket.columns.iter().map(|column| column.capacity()).sum::<usize>()).sum();
-    cells * std::mem::size_of::<recording_format::Summary>() + block.buckets.capacity() * std::mem::size_of::<recording_format::Bucket>() + std::mem::size_of::<SummaryBlock>()
 }
 
 pub fn open(file: Arc<dyn crate::ReadAt + Send + Sync>) -> Result<Arc<dyn Source>, crate::Refused> {

@@ -13,10 +13,10 @@ use replay_data::scope::CaptureMode;
 use crate::clock::Clock;
 use crate::plane::{ABSENT, MISSING, Plane, UNRECORDED};
 use crate::source::{
-    Amendment, Changes, Chunks, Epoch, EpochEntry, EpochPart, Lexicon, LogRows, Marks, Parent, Refresh, RunInfo, Segment, Source, SummaryBlock, SummaryEntry, TableInfo, YEAR, YearPage,
+    Amendment, Changes, Chunks, Epoch, EpochEntry, EpochPart, Lexicon, LogRows, Marks, Parent, Refresh, RunInfo, Segment, Source, TableInfo, YEAR, YearPage,
     state_fields,
 };
-use recording_format::{LEVELS, State, bucket_hours};
+use recording_format::State;
 use crate::{
     Carry, Cell, ColumnId, NONE_REASON, Evidence, Facts, Field, FormId, Generation, Hour, Key, Kind, LogRow, Revision, RunId, Scalar, Standing, StringId, Summary, TableId,
 };
@@ -383,7 +383,6 @@ pub struct Memory {
     epochs: HashMap<(RunId, ColumnId), Vec<Epoch>>,
     pages: HashMap<(RunId, ColumnId, u32), YearPage>,
     lexicons: HashMap<RunId, Lexicon>,
-    summaries: HashMap<(RunId, TableId, u8), SummaryBlock>,
     facts: Facts,
     pub decodes: AtomicUsize,
     pub ticks: Option<(Arc<Ticks>, u64)>,
@@ -411,14 +410,9 @@ fn info(table: TableId, title: &str, truth: &TableTruth, owner: Option<u16>, car
         added,
         refresh: Refresh::Hourly,
         standing: truth.standing.clone(),
-        summaries: Vec::new(),
         years,
         refused: None,
     }
-}
-
-pub fn summarised(kind: Kind) -> bool {
-    !matches!(kind, Kind::Bytes | Kind::Opaque | Kind::U32List | Kind::U64List | Kind::OptionalI64 | Kind::OptionalU64)
 }
 
 pub fn number_of(scalar: &Scalar<'_>) -> i64 {
@@ -444,30 +438,6 @@ pub fn observe(truth: &TableTruth, field: Field, ordinal: usize, hours: RangeInc
         }
     }
     summary
-}
-
-fn pyramid(truth: &TableTruth, run_first: Hour, run_last: Hour) -> Vec<(u8, SummaryBlock)> {
-    let fields = state_fields(truth.truncatable, truth.kinds.len());
-    let positions: Vec<u32> = fields.iter().enumerate().filter(|(_, field)| matches!(field, Field::Value(at) if summarised(truth.kinds[usize::from(*at)]))).map(|(at, _)| at as u32).collect();
-    let mut levels = Vec::new();
-    for level in 0..LEVELS {
-        let length = bucket_hours(level);
-        let mut buckets = Vec::new();
-        let mut first = run_first;
-        while first + length - 1 <= run_last {
-            let last = first + length - 1;
-            let columns = positions
-                .iter()
-                .map(|&position| (0..truth.keys.len()).map(|ordinal| observe(truth, fields[position as usize], ordinal, first..=last)).collect())
-                .collect();
-            buckets.push(recording_format::Bucket { first, last, columns });
-            first += length;
-        }
-        if !buckets.is_empty() {
-            levels.push((level, SummaryBlock { level, columns: positions.clone(), buckets }));
-        }
-    }
-    levels
 }
 
 pub struct Setup {
@@ -575,7 +545,6 @@ pub fn build_with(seed: u64, plans: &[RunPlan], keys: usize, r: usize, ceiling: 
                 added: Vec::new(),
                 refresh: Refresh::Hourly,
                 standing: log.standing.clone(),
-                summaries: Vec::new(),
                 years: 0,
                 refused: None,
             },
@@ -602,7 +571,6 @@ pub fn build_with(seed: u64, plans: &[RunPlan], keys: usize, r: usize, ceiling: 
                 added: Vec::new(),
                 refresh: Refresh::Hourly,
                 standing: vec![(plan.first, seeded)],
-                summaries: Vec::new(),
                 years: 0,
                 refused: None,
             });
@@ -622,20 +590,6 @@ pub fn build_with(seed: u64, plans: &[RunPlan], keys: usize, r: usize, ceiling: 
     let mut epochs = HashMap::new();
     let mut pages: HashMap<(RunId, ColumnId, u32), YearPage> = HashMap::new();
     let mut lexicons = HashMap::new();
-    let mut summaries = HashMap::new();
-    for (index, run) in world.runs.iter().enumerate() {
-        for (&table, truth) in &run.tables {
-            for (level, block) in pyramid(truth, run.info.first, run.info.last) {
-                let (Some(first), Some(last)) = (block.buckets.first().map(|bucket| bucket.first), block.buckets.last().map(|bucket| bucket.last)) else { continue };
-                let entry = SummaryEntry { level, first, last, buckets: block.buckets.len() as u32, extent: Extent { offset: 0, stored: 0, raw: 0, codec: Codec::Packed, check: 0 } };
-                if let Some(info) = runs[index].tables.iter_mut().find(|info| info.table == table) {
-                    info.summaries.push(entry);
-                    info.summaries.sort_by_key(|entry| (entry.level, entry.first));
-                }
-                summaries.insert((run.info.id, table, level), block);
-            }
-        }
-    }
     for run in &world.runs {
         for (&table, truth) in &run.tables {
             for (&field, points) in &truth.points {
@@ -674,7 +628,6 @@ pub fn build_with(seed: u64, plans: &[RunPlan], keys: usize, r: usize, ceiling: 
         epochs,
         pages,
         lexicons,
-        summaries,
         facts: Facts::default(),
         decodes: AtomicUsize::new(0),
         ticks: None,
@@ -770,10 +723,6 @@ impl Source for Memory {
         let low = log.rows.partition_point(|row| row.born < *hours.start()) as u64;
         let high = log.rows.partition_point(|row| row.born <= *hours.end()) as u64;
         Ok(low..high)
-    }
-
-    fn summary(&self, run: RunId, table: TableId, entry: &SummaryEntry) -> io::Result<SummaryBlock> {
-        self.summaries.get(&(run, table, entry.level)).cloned().ok_or_else(|| io::Error::other("no such summary block"))
     }
 
     fn marks(&self, run: RunId) -> io::Result<Option<Marks>> {

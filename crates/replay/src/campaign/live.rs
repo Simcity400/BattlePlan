@@ -18,7 +18,6 @@ use replay_columnar::{
     leaf::{Reader, Writer as Bytes},
     manifest::{Manifest, Status},
     store::{Store, journal::Journal as Adapter},
-    summary::{Shape, Source as Summed},
     unit::Discard,
 };
 use std::{
@@ -262,24 +261,6 @@ pub fn read_records(file: &RecordingFile) -> io::Result<(Records, Vec<RunEntry>)
     Ok((held, runs))
 }
 
-fn summarised() -> io::Result<Vec<(usize, Vec<u16>)>> {
-    let mut out = Vec::new();
-    for (table, shape) in replay_recording::summaries::registry()? {
-        let Shape::Values(columns) = shape else { continue };
-        let fields: Vec<u16> = columns
-            .iter()
-            .filter_map(|column| match column.source {
-                Summed::Cell(at) => u16::try_from(at).ok(),
-                Summed::Computed { .. } => None,
-            })
-            .collect();
-        if !fields.is_empty() {
-            out.push((table, fields));
-        }
-    }
-    Ok(out)
-}
-
 fn reading(path: &Path) -> io::Result<File> {
     let mut options = fs::OpenOptions::new();
     options.read(true);
@@ -454,13 +435,13 @@ fn forms(pack: Option<&Arc<Vec<u8>>>, identity: Option<&Identity>) -> Box<dyn Fo
     Box::new(recorder_forms::RecordedForms::new(recording_facts::facts(pack.map(|pack| (SESSION_FACTS_FORMAT, Arc::clone(pack))), identity, withheld.as_deref())))
 }
 
-fn hour_settings(mode: CaptureMode) -> io::Result<HourSettings> {
-    Ok(HourSettings { codec: CODEC, rules: CloseRules::START, cadence: Cadence::RECORDING, tables: recording_writer::recorded_tables(mode, &summarised()?) })
+fn hour_settings(mode: CaptureMode) -> HourSettings {
+    HourSettings { codec: CODEC, rules: CloseRules::START, cadence: Cadence::RECORDING, tables: recording_writer::recorded_tables(mode) }
 }
 
 pub fn create(path: &Path, records: &Records, mode: CaptureMode, campaign: &[u8]) -> io::Result<Revision> {
     let file = super::writer::open_for_writing(held().create_new(true), path)?;
-    let mut writer = HourWriter::create(FileSink::new(file)?, hour_settings(mode)?, Box::new(NoForms))?;
+    let mut writer = HourWriter::create(FileSink::new(file)?, hour_settings(mode), Box::new(NoForms))?;
     records::append(writer.file(), &records_chunk(records, &[])?)?;
     let revision = writer.commit(None, &ResumeState::outside(campaign).encode()?)?;
     writer.into_sink().into_inner().sync_all()?;
@@ -475,7 +456,7 @@ pub fn revise(path: &Path, records: Option<&Records>, facts: Option<&[u8]>, save
     let taken = revision_of(recording.revision());
     let (held_records, _) = read_records(&recording)?;
     let settings = match held_records.sessions.last() {
-        Some(session) => hour_settings(session.capture_mode)?,
+        Some(session) => hour_settings(session.capture_mode),
         None => HourSettings { codec: CODEC, rules: CloseRules::START, cadence: Cadence::RECORDING, tables: Vec::new() },
     };
     let has_facts = recording.fact(SESSION_FACTS)?.is_some();
@@ -867,7 +848,7 @@ impl LiveWriter {
     }
 
     fn settings(&self) -> io::Result<HourSettings> {
-        hour_settings(self.capture_mode().ok_or_else(|| invalid("A recording's tables are declared once its session is known"))?)
+        Ok(hour_settings(self.capture_mode().ok_or_else(|| invalid("A recording's tables are declared once its session is known"))?))
     }
 
     fn position(&self) -> Position {
@@ -925,7 +906,7 @@ impl LiveWriter {
         }
         let under_way = cursor.as_ref().is_some_and(|cursor| !cursor.finished);
         let settings = match self.known.sessions.last() {
-            Some(session) => hour_settings(session.capture_mode)?,
+            Some(session) => hour_settings(session.capture_mode),
             None => HourSettings { codec: CODEC, rules: CloseRules::START, cadence: Cadence::RECORDING, tables: Vec::new() },
         };
         let taken = revision_of(recording.revision());

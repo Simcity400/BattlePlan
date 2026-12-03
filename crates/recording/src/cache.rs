@@ -4,7 +4,7 @@ use std::sync::{Arc, OnceLock, PoisonError, RwLock, RwLockReadGuard, RwLockWrite
 
 use crate::line::Resolved;
 
-use crate::source::{Chunks, Epoch, SummaryBlock, YearPage};
+use crate::source::{Chunks, Epoch, YearPage};
 use crate::{ColumnId, Hour, Key, LineId, RunId, TableId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -12,7 +12,6 @@ pub enum Item {
     Page { run: RunId, column: ColumnId, year: u32 },
     Epoch { run: RunId, column: ColumnId, first: Hour, chunks: Chunks },
     Keys { run: RunId, table: TableId },
-    Summary { run: RunId, table: TableId, level: u8, first: Hour },
 }
 
 #[derive(Clone, Debug)]
@@ -20,7 +19,6 @@ pub enum Held {
     Page(Arc<YearPage>),
     Epoch(Arc<Epoch>),
     Keys(Arc<KeyMap>),
-    Summary(Arc<SummaryBlock>),
 }
 
 #[derive(Debug, Default)]
