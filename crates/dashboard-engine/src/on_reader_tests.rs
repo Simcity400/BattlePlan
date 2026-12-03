@@ -108,8 +108,9 @@ fn dual(plan: &Plan, seed: u64, carried: bool) -> Dual {
             if !continues {
                 let join = runs.checked_sub(1).map(|parent| Join { parent: RunId(parent), hour, evidence: Evidence::Only, carried });
                 let reason = if join.is_some() { StartReason::Load } else { StartReason::Start };
+                let loaded = join.is_some().then_some(hour);
                 let committed = join.is_some().then(|| RecordingFile::open(Arc::new(writer.sink().clone()))).transpose().map_err(|why| io::Error::other(why.to_string()))?;
-                writer.begin_run(RunId(runs), 1, RunStart { first: hour, reason, join, candidates: Vec::new(), branch: Some(1) }, committed.as_ref())?;
+                writer.begin_run(RunId(runs), 1, RunStart { first: hour, reason, join, candidates: Vec::new(), branch: Some(1), loaded }, committed.as_ref())?;
                 runs += 1;
             }
             writer.hour(store, hour)?;
