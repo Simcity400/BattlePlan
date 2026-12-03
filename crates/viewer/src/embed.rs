@@ -9,6 +9,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub use viewer_playback::on_reader;
+
 pub const BATTLE_WAITS: &str = "The battle window waits for the campaign’s map to finish loading.";
 
 pub fn omitted(replay: &replay::campaign::Replay) -> Option<&'static str> {
@@ -73,7 +75,7 @@ pub struct Setup {
     config: Config,
     options: Options,
     error: Option<String>,
-    replay: Option<(Arc<replay::campaign::Replay>, String)>,
+    replay: Option<(viewer_playback::on_reader::Held, String)>,
 }
 
 impl Setup {
@@ -101,7 +103,13 @@ impl Setup {
 
     #[must_use]
     pub fn replay(mut self, replay: Arc<replay::campaign::Replay>, revision: String) -> Self {
-        self.replay = Some((replay, revision));
+        self.replay = Some((viewer_playback::on_reader::Held::Replay(replay), revision));
+        self
+    }
+
+    #[must_use]
+    pub fn reading(mut self, on: Arc<viewer_playback::on_reader::OnReader>, revision: String) -> Self {
+        self.replay = Some((viewer_playback::on_reader::Held::Reader(on), revision));
         self
     }
 
@@ -186,6 +194,7 @@ pub struct Output {
     pub extent: Option<Extent>,
     pub shown: Option<Shown>,
     pub clock_refused: Option<String>,
+    pub layers_refused: Option<String>,
     pub changes: Vec<Change>,
     pub camera: Camera,
     pub place: Option<Place>,
@@ -374,6 +383,7 @@ impl Map {
             extent: held.viewer.extent(),
             shown: held.viewer.shown().map(|(branch, hour, stale)| Shown { branch, hour, stale }),
             clock_refused: held.viewer.clock_refused().map(str::to_owned),
+            layers_refused: held.viewer.layers_refused().map(str::to_owned),
             changes: held.viewer.take_changes(),
             camera: Camera { mode: camera_mode, overlays },
             place: held.viewer.placed().filter(|placed| placed.pose == viewer_gpu::camera::Pose::Map).map(|placed| Place { x: placed.center[0], z: placed.center[1], height: placed.height }),

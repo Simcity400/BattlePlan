@@ -649,7 +649,7 @@ impl Proof<'_> {
                 writeln!(self.compares, "{}", json!({"hour": hour, "why": why, "compare": name, "entries": compared.entries, "differing": compared.differing, "first": compared.first, "notes": compared.notes, "source": source}))?;
             }
         }
-        let every = match document.playback.replay().seek_selected(branch, hour, None)? {
+        let every = match document.playback.older_format()?.seek_selected(branch, hour, None)? {
             replay::campaign::SeekResult::Frame(frame) => frame,
             replay::campaign::SeekResult::Gap { reason, .. } => return Err(io::Error::other(format!("Today's reader finds a gap at {hour}: {reason}"))),
         };

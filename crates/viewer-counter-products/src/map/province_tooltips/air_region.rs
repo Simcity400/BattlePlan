@@ -180,7 +180,7 @@ pub fn roster(decoded: &DecodedFrame) -> Result<Roster, String> {
 const KEPT: usize = 8;
 
 pub struct Sampler {
-    replay: Arc<Replay>,
+    replay: Option<Arc<Replay>>,
     columnar: Option<Arc<Natives>>,
     source: Box<dyn SampleSource>,
     hours: Mutex<BTreeMap<(BranchId, Hour), Sample>>,
@@ -191,7 +191,7 @@ pub struct Sampler {
 }
 
 impl Sampler {
-    pub fn new(replay: Arc<Replay>, source: Box<dyn SampleSource>) -> Self {
+    pub fn new(replay: Option<Arc<Replay>>, source: Box<dyn SampleSource>) -> Self {
         Self::with(replay, None, source)
     }
 
@@ -200,10 +200,10 @@ impl Sampler {
             Some(natives) => Box::new(Columnar { replay: Arc::clone(&replay), natives: Arc::clone(natives), cursor: OnceLock::new() }),
             None => Box::new(Blocks(Arc::clone(&replay))),
         };
-        Self::with(replay, columnar, source)
+        Self::with(Some(replay), columnar, source)
     }
 
-    fn with(replay: Arc<Replay>, columnar: Option<Arc<Natives>>, source: Box<dyn SampleSource>) -> Self {
+    fn with(replay: Option<Arc<Replay>>, columnar: Option<Arc<Natives>>, source: Box<dyn SampleSource>) -> Self {
         Self {
             replay,
             columnar,
@@ -216,8 +216,8 @@ impl Sampler {
         }
     }
 
-    pub fn replay(&self) -> &Arc<Replay> {
-        &self.replay
+    pub fn replay(&self) -> Option<&Arc<Replay>> {
+        self.replay.as_ref()
     }
 
     pub fn columnar(&self) -> Option<&Arc<Natives>> {
@@ -309,7 +309,7 @@ impl RosterSamples for Asking<'_> {
     fn first_hour(&self, branch: BranchId, hour: Hour) -> Option<Hour> {
         match self.0.source.first_hour(branch, hour) {
             Some(first) => first,
-            None => self.0.replay.branches.iter().find(|start| start.id == branch).map(|start| start.first_hour),
+            None => self.0.replay.as_ref()?.branches.iter().find(|start| start.id == branch).map(|start| start.first_hour),
         }
     }
 

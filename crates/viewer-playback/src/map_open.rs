@@ -57,9 +57,11 @@ pub fn for_document_private(document: &crate::document::Document, at: Option<At>
     ForMap::of(document, at).made(true, OrdersPolicy::MayLag)
 }
 
+pub const NO_LIVE_MAP: &str = "The map's layers are not drawn live from this recording format yet";
+
 pub struct ForMap {
     content: Arc<crate::document::Content>,
-    replay: Arc<replay::campaign::Replay>,
+    replay: io::Result<Arc<replay::campaign::Replay>>,
     branch: replay_data::BranchId,
     hour: Hour,
     at: Option<At>,
@@ -70,7 +72,7 @@ impl ForMap {
     pub fn of(document: &crate::document::Document, at: Option<At>) -> Self {
         Self {
             content: Arc::clone(&document.content),
-            replay: document.playback.replay_handle(),
+            replay: document.playback.recording().replay().cloned().ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, NO_LIVE_MAP)),
             branch: at.map_or_else(|| document.playback.branch(), |at| at.branch),
             hour: at.map_or_else(|| document.playback.hour(), |at| at.hour),
             at,
@@ -80,6 +82,7 @@ impl ForMap {
 
     fn made(self, private: bool, policy: OrdersPolicy) -> io::Result<MapSide> {
         let Self { content: document, replay, branch: recording, hour, at, weather } = self;
+        let replay = replay?;
         let units = units::of(&replay, recording)?;
         let engaged = crate::engaged_index::lanes::shared(&replay, &units, recording, &viewer_foundation::perspective::Country::Recorded)?;
         let entry = if private {

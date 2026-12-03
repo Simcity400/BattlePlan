@@ -3842,8 +3842,10 @@ impl Shell {
             AppEffect::Map(surface, MapEffect::Create { token, generation, camera, showing, kept }) => {
                 let folders = self.map_folders();
                 let holder = self.readers.values().find(|reader| reader.holds(&showing.recording, &showing.revision, &showing.joins));
-                let source = holder.and_then(|reader| reader.replay());
-                let made = if holder.is_some_and(|reader| reader.native().is_some()) { Err(crate::native::NO_MAP.to_owned()) } else { self.map.create(surface, (token, generation), (camera, &kept), &showing, source, &self.gpu.map, self.gpu.format, &folders) };
+                let made = match holder.map(|reader| reader.map_source()).transpose() {
+                    Ok(source) => self.map.create(surface, (token, generation), (camera, &kept), &showing, source.flatten(), &self.gpu.map, self.gpu.format, &folders),
+                    Err(why) => Err(why),
+                };
                 queue.push_back(AppEvent::Map(surface, match made {
                     Ok(()) => MapEvent::Created { token },
                     Err(why) => MapEvent::NotCreated { token, why },
