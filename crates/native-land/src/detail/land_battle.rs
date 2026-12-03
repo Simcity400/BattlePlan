@@ -1434,7 +1434,7 @@ mod tests {
 
         let at_3 = course.figures_at(3, false, 16, |h| format!("h{h}"));
         assert_eq!(at_3[0].divisions, Figure::Missing(NOT_AT_THIS_HOUR.to_owned()));
-        assert_eq!(course.result_at(3, false), ResultAt::Missing { label: NOT_AT_THIS_HOUR.to_owned(), reason: game_model::land_battle::GAP_RESULT_REASON.to_owned() });
+        assert_eq!(course.result_at(3, false), ResultAt::Gap { reason: game_model::land_battle::GAP_RESULT_REASON.to_owned() });
 
         let at_4 = course.figures_at(4, false, 16, |h| format!("h{h}"));
         assert_eq!(at_4[0].divisions, Figure::Known { value: 2, so_far: false });
