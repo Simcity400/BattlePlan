@@ -433,11 +433,12 @@ impl Recorded {
         let kinds: Vec<Kind> = table.schema().iter().map(|&kind| recording::source::kind_of(kind)).collect();
         let format = replay_data::FORMAT_VERSION;
         let keys: Vec<u128> = log.rows.iter().map(|row| row.key).collect();
+        let unrecorded = Cell::Unrecorded;
         let rows = rows_of_fields(table, &keys, table.full_mask(), &mut |at, column| {
             if table.column_withheld_at(column, format) {
                 return Ok(replay_frame::rows::Field::NotRecorded);
             }
-            let cell = log.cells.get(at * log.columns + column).unwrap_or(&Cell::Unrecorded);
+            let cell = log.cells.get(at * log.columns + column).unwrap_or(&unrecorded);
             let kind = kinds.get(column).copied().ok_or_else(|| invalid_static("a log row holds a column its table does not"))?;
             let (value, bytes) = held(cell, kind);
             value_field(kind, value, |_| bytes, format).map(|read| check_table_field(table, column, read))
