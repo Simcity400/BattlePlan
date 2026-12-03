@@ -564,6 +564,7 @@ fn production_losses_destruction_stored_bytes_and_version_pin() {
     let inst = losses::LOSSES.instance(losses::LOSSES.params([("source", "destruction")]).unwrap());
     bake::testing::check_dataset(&campaign, reg, &inst, &cuts).unwrap();
     bake::carried::check_dataset(&campaign, reg, &inst, &cuts).unwrap();
+    bake::shapes::property(&campaign, reg, &inst, 16).unwrap();
     bake::testing::assert_pin(&campaign, reg, &inst, &cuts, 1, "15625 bytes 1197619539a82d5b3b89b5aa37dca1851fe154061c51a845df7a8acfce4b9307");
 }
 
@@ -575,5 +576,6 @@ fn production_losses_combat_log_stored_bytes_and_version_pin() {
     let inst = losses::LOSSES.instance(losses::LOSSES.params([("source", "combat-log")]).unwrap());
     bake::testing::check_dataset(&campaign, reg, &inst, &cuts).unwrap();
     bake::carried::check_dataset(&campaign, reg, &inst, &cuts).unwrap();
+    bake::shapes::property(&campaign, reg, &inst, 16).unwrap();
     bake::testing::assert_pin(&campaign, reg, &inst, &cuts, 1, "12055 bytes 7c67b86ab7dc05d2126f57a99917848a8d0ccd038d645e34ca4df34077dbff18");
 }

@@ -669,6 +669,7 @@ dependencies = [
  "either",
  "engine-executable",
  "engine-native-land",
+ "fold-shapes",
  "native-diplomacy",
  "native-world",
  "platform",
@@ -685,6 +686,7 @@ dependencies = [
  "test-unify",
  "timeline",
  "widget-core",
+ "zstd",
 ]
 
 [[package]]

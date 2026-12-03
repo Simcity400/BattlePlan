@@ -128,6 +128,7 @@ fn production_spending_months_holds_the_bakes_property_and_its_pins() {
         let instance = instance(scope);
         bake::testing::check_dataset(&campaign, registration, &instance, &CUTS).unwrap();
         bake::carried::check_dataset(&campaign, registration, &instance, &CUTS).unwrap();
+        bake::shapes::property(&campaign, registration, &instance, 16).unwrap();
         bake::testing::assert_pin(&campaign, registration, &instance, &CUTS, 1, digest);
     }
 }

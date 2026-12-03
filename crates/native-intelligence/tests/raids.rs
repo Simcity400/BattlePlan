@@ -199,6 +199,7 @@ fn raids_are_a_function_of_the_recording_and_pinned() {
         let instance = RAIDS.instance(RAIDS.params([("count", count)]).unwrap());
         bake::testing::check_dataset(&campaign, registration, &instance, &[6, 11, 20]).unwrap();
         bake::carried::check_dataset(&campaign, registration, &instance, &[6, 11, 20]).unwrap();
+        bake::shapes::property(&campaign, registration, &instance, 16).unwrap();
         bake::testing::assert_pin(&campaign, registration, &instance, &[6, 11, 20], 2, digest);
     }
 }
