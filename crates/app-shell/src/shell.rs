@@ -1289,7 +1289,7 @@ impl Shell {
                 }
                 Act::ActivateWidget { placement, key, stamp: _ } => {
                     if let Some(at) = self.dashboard.widgets().iter().position(|widget| widget.placement == placement) {
-                        let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.art);
+                        let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.art).withholding(self.withheld_details());
                         let intents = self.dashboard.activate(at, &cx, key);
                         self.redraw = true;
                         self.intents(Some(at), intents);
@@ -2803,10 +2803,14 @@ impl Shell {
         self.redraw = true;
     }
 
+    fn withheld_details(&self) -> &'static [&'static str] {
+        let native = self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role)).is_some_and(|reader| reader.native().is_some());
+        crate::details::withheld(native)
+    }
+
     fn open_detail(&mut self, placement: Option<app_state::layout::PlacementId>, open: widget_core::family::Open) {
         let (endpoint, subject) = (open.endpoint.0.to_string(), open.subject.0.to_string());
-        let native = self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role)).is_some_and(|reader| reader.native().is_some());
-        let Some(spec) = crate::details::spec(&endpoint).filter(|_| native || crate::details::game::kind(&endpoint).is_none()) else {
+        let Some(spec) = crate::details::spec(&endpoint).filter(|_| !self.withheld_details().contains(&endpoint.as_str())) else {
             self.post(About::NotBuilt(format!("detail:{endpoint}")), crate::details::not_built(&endpoint, &subject), Dismissal::ByUser);
             return;
         };
@@ -3122,7 +3126,7 @@ impl Shell {
             && let Some(at) = self.dashboard.widgets().iter().position(|widget| widget.placement == old)
         {
             let intents = {
-                let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision);
+                let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).withholding(self.withheld_details());
                 self.dashboard.input(at, &cx, dashboard_engine::Input::Focus(false)).intents
             };
             self.intents(Some(at), intents);
@@ -3131,7 +3135,7 @@ impl Shell {
             && let Some(at) = self.dashboard.widgets().iter().position(|widget| widget.placement == next)
         {
             let intents = {
-                let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision);
+                let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).withholding(self.withheld_details());
                 self.dashboard.input(at, &cx, dashboard_engine::Input::Focus(true)).intents
             };
             self.intents(Some(at), intents);
@@ -3232,7 +3236,7 @@ impl Shell {
             Surface::Widget(placement) => self.dashboard.widgets().iter().position(|widget| widget.placement == placement),
             _ => None,
         };
-        let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision);
+        let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).withholding(self.withheld_details());
         let mut intents = Vec::new();
         let mut scroll = None;
         let mut used_wheel = false;
