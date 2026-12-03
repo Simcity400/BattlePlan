@@ -108,7 +108,7 @@ impl Lane {
 pub struct Lanes {
     tick: u64,
     held: HashMap<LaneKey, (Lane, u64)>,
-    interest: HashSet<ColumnId>,
+    interest: HashMap<u64, HashSet<ColumnId>>,
     bytes: u64,
 }
 
@@ -118,9 +118,23 @@ impl Lanes {
         self.tick
     }
 
-    pub fn declare(&mut self, columns: impl IntoIterator<Item = ColumnId>) {
-        self.interest.clear();
-        self.interest.extend(columns);
+    pub fn declare(&mut self, asker: u64, columns: impl IntoIterator<Item = ColumnId>) {
+        let held = self.interest.entry(asker).or_default();
+        held.clear();
+        held.extend(columns);
+    }
+
+    pub fn withdraw(&mut self, asker: u64) {
+        self.interest.remove(&asker);
+    }
+
+    pub fn wanted(&self, column: ColumnId) -> bool {
+        self.interest.values().any(|held| held.contains(&column))
+    }
+
+    #[cfg(test)]
+    pub fn interest(&self) -> HashSet<ColumnId> {
+        self.interest.values().flatten().copied().collect()
     }
 
     pub fn take(&mut self, key: LaneKey) -> Lane {
@@ -175,7 +189,7 @@ impl Lanes {
             .held
             .iter()
             .filter(|(_, (lane, used))| *used != tick && !lane.is_empty())
-            .map(|(&key, (_, used))| (self.interest.contains(&key.1), *used, key))
+            .map(|(&key, (_, used))| (self.wanted(key.1), *used, key))
             .collect();
         order.sort_unstable_by_key(|&(interest, used, _)| (interest, used));
         for (.., key) in order {

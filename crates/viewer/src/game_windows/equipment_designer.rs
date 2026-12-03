@@ -772,6 +772,7 @@ pub fn compute_read_hour(request_hour: i32, samples: &[(TableId, i32)]) -> (i32,
 
 pub struct RenderContext<'a> {
     pub source: &'a Source,
+    pub frames: Option<&'a viewer_playback::reader_frames::Frames>,
     pub content: &'a Arc<ResolvedContent>,
     pub layers: &'a ResolvedLayers,
     pub resolve: &'a ResolveOptions,
@@ -967,6 +968,7 @@ pub fn render(
 ) -> Result<GameWindowRender, GameWindowError> {
     let RenderContext {
         source,
+        frames,
         content,
         layers,
         resolve,
@@ -987,22 +989,25 @@ pub fn render(
         .parse()
         .map_err(|_| GameWindowError::refused(format!("Invalid branch id '{}'.", request.branch_id)))?;
 
-    let frame = match source
-        .replay_ref()
-        .seek_selected(branch_id, request.hour, Some(REQUIRED_TABLES))
-        .map_err(|error| {
-            GameWindowError::failed(format!(
-                "Could not seek recording to hour {}: {error}",
-                request.hour
-            ))
-        })? {
-        SeekResult::Frame(frame) => frame,
-        SeekResult::Gap { reason, .. } => {
-            return Err(GameWindowError::refused(format!(
-                "Hour {} is not recorded on this branch: {reason}",
-                request.hour
-            )));
-        }
+    let frame = match frames {
+        Some(frames) => super::read_through(frames, branch_id, request.hour, REQUIRED_TABLES)?,
+        None => match source
+            .replay_ref()
+            .seek_selected(branch_id, request.hour, Some(REQUIRED_TABLES))
+            .map_err(|error| {
+                GameWindowError::failed(format!(
+                    "Could not seek recording to hour {}: {error}",
+                    request.hour
+                ))
+            })? {
+            SeekResult::Frame(frame) => frame,
+            SeekResult::Gap { reason, .. } => {
+                return Err(GameWindowError::refused(format!(
+                    "Hour {} is not recorded on this branch: {reason}",
+                    request.hour
+                )));
+            }
+        },
     };
 
     let definition = witnessed_single_key::<tables::VariantDefinitions, _>(&frame, variant_id, |row| row.id)

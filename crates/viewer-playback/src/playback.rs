@@ -23,6 +23,7 @@ pub struct AirRosters(RosterHistory);
 enum Kept {
     Today,
     Lanes,
+    Window,
     Reader(crate::map_source::ReaderRosters),
 }
 
@@ -185,7 +186,7 @@ impl Playback {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some((sampler, rosters, _)) = held.as_ref().filter(|(sampler, _, kept)| match (kept, &reading) {
-            (Kept::Lanes, _) => true,
+            (Kept::Lanes | Kept::Window, _) => true,
             (Kept::Reader(kept), Some(now)) => kept.same(now),
             (Kept::Reader(_), None) | (Kept::Today, Some(_)) => false,
             (Kept::Today, None) => sampler.columnar().map(Arc::as_ptr) == source.as_ref().map(Arc::as_ptr),
@@ -199,6 +200,16 @@ impl Playback {
         let rosters = Arc::new(AirRosters(RosterHistory::of(Arc::clone(&sampler))));
         *held = Some((Arc::clone(&sampler), Arc::clone(&rosters), kept));
         (sampler, rosters)
+    }
+
+    pub fn frames(&self) -> Option<crate::reader_frames::Frames> {
+        self.map_binding.as_ref().and_then(|binding| binding.frames())
+    }
+
+    pub fn sample_rosters_through(&self, frames: &crate::reader_frames::Frames) {
+        let sampler = Arc::new(Sampler::new(Arc::clone(&self.replay), Box::new(crate::map_source::ReaderRosters::of(frames))));
+        let rosters = Arc::new(AirRosters(RosterHistory::of(Arc::clone(&sampler))));
+        *self.rosters.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((sampler, rosters, Kept::Window));
     }
 
     pub fn read_rosters_of(&self, entry: &viewer_layer_core::playhead_host::Entry) {

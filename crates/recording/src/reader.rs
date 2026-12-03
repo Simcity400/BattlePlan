@@ -1,4 +1,5 @@
 use std::io;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use crate::cache::{Cache, Held, Item, KeyMap};
@@ -45,6 +46,7 @@ pub(crate) struct Inner {
     pub lanes: Mutex<Lanes>,
     pub lexicons: Vec<OnceLock<Lexicon>>,
     pub empty_keys: Arc<KeyMap>,
+    pub askers: AtomicU64,
 }
 
 #[derive(Clone)]
@@ -94,6 +96,7 @@ impl Reader {
             lanes: Mutex::new(Lanes::default()),
             lexicons,
             empty_keys: Arc::new(KeyMap::default()),
+            askers: AtomicU64::new(1),
             source,
         };
         Reader { inner: Arc::new(inner) }
@@ -138,7 +141,11 @@ impl Reader {
 
     pub fn interest(&self, line: &Line, wanted: &[Interest]) {
         let _ = line;
-        locked(&self.inner.lanes).declare(wanted.iter().map(|interest| interest.column));
+        locked(&self.inner.lanes).declare(0, wanted.iter().map(|interest| interest.column));
+    }
+
+    pub fn asker(&self) -> Asker {
+        Asker { reader: self.clone(), id: self.inner.askers.fetch_add(1, Ordering::Relaxed) }
     }
 
     pub fn batch<'r>(&'r self, generation: &Generation) -> Batch<'r> {
@@ -160,6 +167,28 @@ impl Reader {
             return Some(crate::NONE_TEXT);
         }
         self.inner.lexicon(run).ok()?.get(id.0)
+    }
+}
+
+pub struct Asker {
+    reader: Reader,
+    id: u64,
+}
+
+impl Asker {
+    pub fn reader(&self) -> &Reader {
+        &self.reader
+    }
+
+    pub fn interest(&self, line: &Line, wanted: &[Interest]) {
+        let _ = line;
+        locked(&self.reader.inner.lanes).declare(self.id, wanted.iter().map(|interest| interest.column));
+    }
+}
+
+impl Drop for Asker {
+    fn drop(&mut self) {
+        locked(&self.reader.inner.lanes).withdraw(self.id);
     }
 }
 
