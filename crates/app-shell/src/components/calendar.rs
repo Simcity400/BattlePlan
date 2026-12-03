@@ -50,7 +50,7 @@ impl DateError {
             DateError::NoCalendar => NO_CALENDAR_DATE.to_owned(),
             DateError::InvalidFormat(detail) => detail.clone(),
             DateError::OutsideRecording { date, first, last } => format!("{date} is outside this recording ({first} – {last})."),
-            DateError::InGap { date, gap_from, gap_to } => format!("{date} wasn’t recorded (gap {gap_from} – {gap_to})."),
+            DateError::InGap { date, gap_from, gap_to } => format!("{date} · {} · {gap_from}–{gap_to}", crate::missing::RECORDING_GAP),
             DateError::RangeOrder => app_state::layout::RANGE_ORDER.to_owned(),
         }
     }
@@ -982,11 +982,8 @@ fn calendar_grid(
                 }
 
                 match day_state {
-                    DayState::UnrecordedGap((a, b)) => {
-                        kit_ui::on_hover_tooltip(response, kit, &format!("Not recorded ({} – {})", format_date_time(a), format_date_time(b)), true);
-                    }
-                    DayState::PartialGap((a, b)) => {
-                        kit_ui::on_hover_tooltip(response, kit, &format!("Partially recorded ({} – {} not recorded)", format_date_time(a), format_date_time(b)), true);
+                    DayState::UnrecordedGap((a, b)) | DayState::PartialGap((a, b)) => {
+                        kit_ui::on_hover_tooltip(response, kit, &format!("{} · {}–{}", crate::missing::RECORDING_GAP, format_date_time(a), format_date_time(b)), true);
                     }
                     _ => {}
                 }
