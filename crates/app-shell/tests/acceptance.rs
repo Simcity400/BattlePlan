@@ -2460,6 +2460,7 @@ fn a_press_on_a_control_outside_the_window_fails_by_name() {
     let run = Run::new("press-outside");
     let recording = run.recording("campaign");
     pages_file(&run, &fixture::stacked());
+    prepared(&run, &recording);
     let probe = run.play(script([opened(&recording), vec![frames(2), json!("settle"), frames(2)]]), &[]);
     let below = probe["dashboard"]["widgets"].as_array().unwrap().iter().find(|w| w["shown"][1].as_f64().unwrap() > 800.0 - 20.0).expect("at the default size a widget of the stacked page starts below the window");
     let label = format!("{} “{}”", app_shell::arrange::RESIZE, below["name"].as_str().unwrap());
@@ -4341,6 +4342,7 @@ fn tables_scroll_down_with_the_wheel_take_typeahead_letters_and_copy_on_ctrl_c()
     let mut table = place_view("army-size", "table", 1, Cell { x: 0, y: 0, w: 6, h: 7 });
     table.options.insert("top".into(), OptionValue::Count(Some(20)));
     pages_file(&run, &custom_page(vec![table]));
+    prepared(&run, &recording);
 
     let probe = run.play(script([opened(&recording), vec![frames(2), json!("settle"), frames(2), json!("settle"), frames(2)]]), &[]);
     assert_eq!(widget(&probe, 1)["body"], "picture", "table draws its 20 countries: {:#}", widget(&probe, 1));
