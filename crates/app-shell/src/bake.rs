@@ -335,7 +335,7 @@ mod tests {
     #[test]
     fn the_bake_is_asked_only_for_what_the_live_path_cannot_serve() {
         let baked: Vec<&str> = bake_app::cli::not_live(::catalogue::datasets().collect()).into_iter().map(dataset::Registration::name).collect();
-        let (mut reads, mut live, mut placements) = (0usize, 0usize, Vec::new());
+        let (mut reads, mut live, mut placements, mut prepared) = (0usize, 0usize, Vec::new(), Vec::new());
         for (id, view) in (1u32..).zip(::catalogue::views()) {
             let Ok(options) = crate::catalogue::options(view, &BTreeMap::new()) else { continue };
             let Ok(sources) = view.sources(&options) else { continue };
@@ -348,6 +348,7 @@ mod tests {
                     live += 1;
                 } else {
                     assert!(baked.contains(&instance.name()), "the {} {} view reads {instance} in a way the live path cannot serve, so the bake plans it", view.kind, view.view);
+                    prepared.push(format!("{}/{} ({instance})", view.kind, view.view));
                 }
             }
             placements.push(crate::catalogue::build().placement(&crate::catalogue::view_ref(view), app_state::layout::PlacementId(id), None).expect("a catalogued view places"));
@@ -361,6 +362,7 @@ mod tests {
         }
         assert!(live > 0, "some catalogued reads are served live");
         eprintln!("catalogued reads served live: {live} of {reads}");
+        eprintln!("reads still on the prepared path:\n{}", prepared.join("\n"));
         let order = order(&Baker::worker(std::env::temp_dir().join("battleplan.exe")), &std::env::temp_dir().join("r.battleplan"), 7, None, &std::env::temp_dir(), &std::env::temp_dir(), &BTreeMap::new(), &wants);
         assert!(order.args.iter().any(|arg| arg == "--not-live"), "the bake is told to leave out what the app reads live");
     }
