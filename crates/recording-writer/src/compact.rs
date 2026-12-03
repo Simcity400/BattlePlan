@@ -107,7 +107,14 @@ fn guarded(path: &Path) -> io::Result<fs::File> {
         const SHARE_DELETE: u32 = 4;
         options.share_mode(SHARE_READ | SHARE_DELETE);
     }
-    options.open(path)
+    let file = options.open(path)?;
+    #[cfg(unix)]
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(fs::TryLockError::WouldBlock) => return Err(io::Error::new(io::ErrorKind::ResourceBusy, "another writer has the recording open")),
+        Err(fs::TryLockError::Error(error)) => return Err(error),
+    }
+    Ok(file)
 }
 
 fn held_open(error: &io::Error) -> bool {
