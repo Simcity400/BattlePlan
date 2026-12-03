@@ -130,13 +130,14 @@ fn a_part_the_pack_does_not_hold_is_unavailable_with_its_reason_never_empty() {
     let country = none.identities.at("ZZA", 10);
     assert!(matches!(&country.name, TextValue::Partial { text, reason, .. } if text.as_str() == "ZZA" && reason.as_str() == NO_IDENTITIES), "a country shows its tag with the reason: {:?}", country.name);
     let pack = Arc::new(b"not a pack".to_vec());
-    assert_eq!(names_refusal(&crate::facts(Some((1, Arc::clone(&pack))), None, None)), NO_SESSION);
-    assert!(names_refusal(&crate::facts(Some((2, Arc::clone(&pack))), Some(&session), None)).contains("format 2"));
+    assert_eq!(names_refusal(&crate::facts(Some((crate::SESSION_FACTS_FORMAT, Arc::clone(&pack))), None, None)), NO_SESSION);
+    let unknown = crate::SESSION_FACTS_FORMAT + 1;
+    assert!(names_refusal(&crate::facts(Some((unknown, Arc::clone(&pack))), Some(&session), None)).contains(&format!("format {unknown}")));
     let warning = crate::unverified(&session, [&session]).expect("an unchecked session is warned about");
     assert!(warning.starts_with(crate::WITHHELD), "{warning}");
-    let withheld = crate::facts(Some((1, Arc::clone(&pack))), Some(&session), Some(&warning));
+    let withheld = crate::facts(Some((crate::SESSION_FACTS_FORMAT, Arc::clone(&pack))), Some(&session), Some(&warning));
     assert_eq!(names_refusal(&withheld), warning);
-    let broken = crate::facts(Some((1, pack)), Some(&session), None);
+    let broken = crate::facts(Some((crate::SESSION_FACTS_FORMAT, pack)), Some(&session), None);
     let why = names_refusal(&broken);
     assert!(why.starts_with("Content names are unavailable from the recording's own facts") && why.contains("cannot be read"), "{why}");
     assert_eq!(*broken.groups, dataset::army::Groups::default(), "unreadable content gives no unit groups, as today");
