@@ -177,7 +177,7 @@ fn page(l: &TableLayout, at: usize, down: bool) -> usize {
     }
 }
 
-fn activate(model: &TableModel, l: &TableLayout, s: &mut TableState, target: &TableTarget, intents: &mut Vec<Intent>) {
+fn activate(model: &TableModel, l: &TableLayout, s: &mut TableState, target: &TableTarget, intents: &mut Vec<Intent>, cx: &Ctx<'_>) {
     match target {
         TableTarget::Head(c) => {
             let _ = l;
@@ -193,7 +193,7 @@ fn activate(model: &TableModel, l: &TableLayout, s: &mut TableState, target: &Ta
                 toggle(model, s, k);
                 return;
             }
-            if let Some(d) = &info.detail {
+            if let Some(d) = info.detail.as_ref().filter(|d| cx.offers(&d.detail)) {
                 intents.push(Intent::OpenDetail(widget_core::family::Open::new(d.detail.clone(), d.subject.clone())));
             } else if let Some(h) = info.seek {
                 intents.push(Intent::Seek { hour: h });
@@ -296,7 +296,7 @@ pub fn reduce(model: &TableModel, l: &TableLayout, state: &TableState, input: &I
                     (TableTarget::Row(k), Some(i)) if matches!(input, Input::Key { .. }) => TableTarget::Cell(k.clone(), model.columns()[columns[i].column].key.clone()),
                     _ => target,
                 };
-                activate(model, l, &mut s, &target, &mut intents);
+                activate(model, l, &mut s, &target, &mut intents, cx);
             }
             ListEvent::Menu { target, at } => {
                 let subject = target.as_ref().and_then(TableTarget::row).map(|k| k.0.clone());

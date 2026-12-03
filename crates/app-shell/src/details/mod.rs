@@ -29,6 +29,10 @@ pub fn spec(endpoint: &str) -> Option<&'static Spec> {
     SPECS.iter().find(|spec| spec.endpoint == endpoint).or_else(|| game::spec(endpoint))
 }
 
+pub fn withheld(native: bool) -> &'static [&'static str] {
+    if native { &[] } else { &game::ENDPOINTS }
+}
+
 pub fn panel(b: &mut scene_marks::SceneBuilder, key: scene_marks::Key, rect: scene_marks::Rect, radius: f32, stroke: f32, tokens: &scene_style::Tokens) {
     use scene_marks::{Color, RectStyle};
     use scene_style::ColourRole;
