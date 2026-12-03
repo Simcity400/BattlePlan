@@ -322,13 +322,7 @@ struct Open {
     removed_by: &'static str,
 }
 
-const OPEN: [Open; 1] = [
-    Open {
-        dataset: "naval.sunk-classes",
-        reason: "the form keeps its columns without paint, and today's fold paints each part column with its class's naval order from the sub-unit definitions (convoys one past the largest); the form would have to keep each part column's paint",
-        removed_by: "the package that makes forms keep what names and display need",
-    },
-];
+const OPEN: [Open; 0] = [];
 
 const HOLDERS_RETURNED: &str = "wars.faction-pools";
 
