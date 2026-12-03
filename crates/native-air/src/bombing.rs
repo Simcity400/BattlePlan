@@ -3,11 +3,12 @@ use std::sync::Arc;
 
 use dataset::definitions::Definitions;
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
+use dataset::handover::{self, Kept, Scalars, StateKey};
 use dataset::parts::{self, Row};
 use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, ParamSpec, Shape, Shown, State};
 use replay_data::rows::{BuildingBombingDamageCause, TableId};
-use widget_core::model::{Cell, Column, Paint};
+use widget_core::model::{Cell, CodecError, Column, Paint, Reader, Writer};
 use widget_core::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
 
 pub const DIRECTION: ParamSpec = ParamSpec {
@@ -114,7 +115,41 @@ enum RowId {
     State(u32, u32, u32),
 }
 
-#[derive(Clone, Debug, Default)]
+impl StateKey for RowId {
+    fn put(self, w: &mut Writer) {
+        match self {
+            RowId::Whole(slot) => {
+                w.u8(0);
+                slot.put(w);
+            }
+            RowId::Building(slot, building) => {
+                w.u8(1);
+                (slot, building).put(w);
+            }
+            RowId::State(slot, building, state) => {
+                w.u8(2);
+                (slot, building, state).put(w);
+            }
+        }
+    }
+
+    fn take(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        Ok(match r.u8()? {
+            0 => RowId::Whole(<u32 as StateKey>::take(r)?),
+            1 => {
+                let (slot, building) = <(u32, u32) as StateKey>::take(r)?;
+                RowId::Building(slot, building)
+            }
+            2 => {
+                let (slot, building, state) = <(u32, u32, u32) as StateKey>::take(r)?;
+                RowId::State(slot, building, state)
+            }
+            tag => return Err(CodecError::BadTag(tag)),
+        })
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct CountryDamage {
     by_building: BTreeMap<u32, BTreeMap<u32, i128>>,
 }
@@ -161,16 +196,66 @@ pub struct Bombing {
     state_names: HashMap<u32, TextValue>,
     shown: Shown<RowId>,
     fields: Fields,
-    damage: HashMap<u32, CountryDamage>,
-    tokens: HashMap<u32, String>,
-    emitted: HashMap<u32, Vec<RowId>>,
+    damage: Kept<u32, CountryDamage>,
+    tokens: Kept<u32, String>,
+    emitted: Kept<u32, Vec<RowId>>,
     seen_observed: bool,
     had_gap_before: bool,
     unattributed: bool,
     unsupported_all: bool,
-    unsupported_slots: BTreeSet<u32>,
+    unsupported_slots: Kept<u32, ()>,
     seen_holders: u64,
     refused: bool,
+    told: Scalars,
+}
+
+const SCALARS: u8 = handover::OWN;
+const DAMAGE: u8 = handover::OWN + 1;
+const TOKENS: u8 = handover::OWN + 2;
+const EMITTED: u8 = handover::OWN + 3;
+const UNSUPPORTED: u8 = handover::OWN + 4;
+
+fn put_damage(damage: &CountryDamage, w: &mut Writer) {
+    let buildings: Vec<(u32, &BTreeMap<u32, i128>)> = damage.by_building.iter().map(|(&building, states)| (building, states)).collect();
+    w.list(&buildings, |w, &(building, states)| {
+        building.put(w);
+        let states: Vec<(u32, i128)> = states.iter().map(|(&state, &amount)| (state, amount)).collect();
+        w.list(&states, |w, &(state, amount)| {
+            state.put(w);
+            w.i128(amount);
+        });
+    });
+}
+
+fn damage_of(r: &mut Reader<'_>) -> Result<CountryDamage, CodecError> {
+    let buildings = r.list(|r| {
+        let building = <u32 as StateKey>::take(r)?;
+        let states = r.list(|r| Ok((<u32 as StateKey>::take(r)?, r.i128()?)))?;
+        Ok((building, states.into_iter().collect::<BTreeMap<u32, i128>>()))
+    })?;
+    Ok(CountryDamage { by_building: buildings.into_iter().collect() })
+}
+
+fn put_token(token: &String, w: &mut Writer) {
+    w.str(token);
+}
+
+fn token_of(r: &mut Reader<'_>) -> Result<String, CodecError> {
+    Ok(r.str()?.to_string())
+}
+
+fn put_ids(ids: &Vec<RowId>, w: &mut Writer) {
+    w.list(ids, |w, &id| id.put(w));
+}
+
+fn ids_of(r: &mut Reader<'_>) -> Result<Vec<RowId>, CodecError> {
+    r.list(<RowId as StateKey>::take)
+}
+
+fn put_unit(_: &(), _: &mut Writer) {}
+
+fn unit_of(_: &mut Reader<'_>) -> Result<(), CodecError> {
+    Ok(())
 }
 
 impl Bombing {
@@ -182,17 +267,35 @@ impl Bombing {
             state_names: HashMap::new(),
             shown: Shown::new(state_columns()),
             fields: Fields::new(),
-            damage: HashMap::new(),
-            tokens: HashMap::new(),
-            emitted: HashMap::new(),
+            damage: Kept::new(),
+            tokens: Kept::new(),
+            emitted: Kept::new(),
             seen_observed: false,
             had_gap_before: false,
             unattributed: false,
             unsupported_all: false,
-            unsupported_slots: BTreeSet::new(),
+            unsupported_slots: Kept::new(),
             seen_holders: u64::MAX,
             refused: false,
+            told: Scalars::default(),
         }
+    }
+
+    fn scalars(&self) -> Vec<u8> {
+        handover::bytes(|w| {
+            w.bool(self.seen_observed);
+            w.bool(self.had_gap_before);
+            w.bool(self.unattributed);
+            w.bool(self.unsupported_all);
+            w.bool(self.refused);
+        })
+    }
+
+    fn settle_kept(&mut self) {
+        self.damage.settle();
+        self.tokens.settle();
+        self.emitted.settle();
+        self.unsupported_slots.settle();
     }
 
     fn reset_stretch(&mut self) {
@@ -254,7 +357,7 @@ impl Bombing {
         if self.had_gap_before {
             reasons.push(GAP_BEFORE);
         }
-        if self.unsupported_all || self.unsupported_slots.contains(&slot) {
+        if self.unsupported_all || self.unsupported_slots.contains_key(&slot) {
             reasons.push(UNSUPPORTED_CAUSE);
         }
         if self.unattributed {
@@ -472,7 +575,7 @@ impl Fold for Bombing {
                     self.spell(&lexical, building);
                     match self.resolve_slot(&links, held, raw_country) {
                         Some(slot) => {
-                            self.damage.entry(slot).or_default().add(building, state, i128::from(amount));
+                            self.damage.get_or_insert_with(slot, CountryDamage::default).add(building, state, i128::from(amount));
                             dirty.insert(slot);
                         }
                         None => {
@@ -486,7 +589,8 @@ impl Fold for Bombing {
                 Some(BuildingBombingDamageCause::Unknown) | None => {
                     match self.resolve_slot(&links, held, raw_country) {
                         Some(slot) => {
-                            if self.unsupported_slots.insert(slot) {
+                            if !self.unsupported_slots.contains_key(&slot) {
+                                self.unsupported_slots.insert(slot, ());
                                 dirty.insert(slot);
                             }
                         }
@@ -503,7 +607,7 @@ impl Fold for Bombing {
         }
 
         if lexical.complete() && (lexical.whole || lexical.moved || !lexical.quiet()) {
-            let building_ids: Vec<u32> = self.damage.values().flat_map(|d| d.by_building.keys().copied()).collect();
+            let building_ids: Vec<u32> = self.damage.iter().flat_map(|(_, d)| d.by_building.keys().copied()).collect();
             for building_id in building_ids {
                 if self.spell(&lexical, building_id) {
                     all = true;
@@ -537,12 +641,14 @@ impl Fold for Bombing {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.settle_kept();
         self.shown.take(out)
     }
 
 
     fn settle(&mut self) -> bool {
 
+        self.settle_kept();
         self.shown.settle()
 
     }
@@ -557,5 +663,40 @@ impl Fold for Bombing {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        out(handover::key(SCALARS, 0), self.scalars().as_slice());
+        self.shown.export(handover::SHOWN, out)
+            && self.damage.export(DAMAGE, out, put_damage)
+            && self.tokens.export(TOKENS, out, put_token)
+            && self.emitted.export(EMITTED, out, put_ids)
+            && self.unsupported_slots.export(UNSUPPORTED, out, put_unit)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[SCALARS, handover::SHOWN, DAMAGE, TOKENS, EMITTED, UNSUPPORTED])?;
+        let mut scalars = handover::of(records, SCALARS);
+        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
+            return Err("the bombing damage's loose fields are not one record".to_owned());
+        };
+        let flags = handover::read("bombing damage's fields", bytes, |r| Ok([r.bool()?, r.bool()?, r.bool()?, r.bool()?, r.bool()?]))?;
+        [self.seen_observed, self.had_gap_before, self.unattributed, self.unsupported_all, self.refused] = flags;
+        self.told.import();
+        self.shown.import(handover::SHOWN, records)?;
+        self.damage.import(DAMAGE, records, damage_of)?;
+        self.tokens.import(TOKENS, records, token_of)?;
+        self.emitted.import(EMITTED, records, ids_of)?;
+        self.unsupported_slots.import(UNSUPPORTED, records, unit_of)
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let scalars = self.told.changed(handover::key(SCALARS, 0), self.scalars(), out);
+        let shown = self.shown.changed(handover::SHOWN, out);
+        let damage = self.damage.changed(DAMAGE, out, put_damage);
+        let tokens = self.tokens.changed(TOKENS, out, put_token);
+        let emitted = self.emitted.changed(EMITTED, out, put_ids);
+        let unsupported = self.unsupported_slots.changed(UNSUPPORTED, out, put_unit);
+        scalars && shown && damage && tokens && emitted && unsupported
     }
 }
