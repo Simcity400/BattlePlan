@@ -983,7 +983,7 @@ impl LiveWriter {
                 if !run.started {
                     let started = self.started.as_ref().ok_or_else(|| invalid("A run taken up names no start"))?;
                     let (adapter, writers) = (started.adapter.clone(), started.writers.clone());
-                    self.store.begin_run(run.first_hour);
+                    self.begin_store_run(run.first_hour);
                     self.adapter.load(&adapter)?;
                     self.writers.start_run();
                     self.writers.load(&writers, &mut self.store)?;
@@ -1302,10 +1302,7 @@ impl LiveWriter {
             _ => StartReason::Branch,
         };
         self.file()?;
-        {
-            let _label = label("store");
-            self.store.begin_run(run.first_hour);
-        }
+        self.begin_store_run(run.first_hour);
         self.writers.start_run();
         let started = self.started.as_mut().ok_or_else(|| invalid("A run needs its start"))?;
         started.adapter = self.adapter.save();
@@ -1317,6 +1314,11 @@ impl LiveWriter {
         self.pending_runs.push(entry);
         self.run.as_mut().expect("a run under way").started = true;
         Ok(())
+    }
+
+    fn begin_store_run(&mut self, first_hour: Hour) {
+        let _label = label("store");
+        self.store.begin_run(first_hour);
     }
 
     fn file(&mut self) -> io::Result<&mut HourWriter<FileSink>> {
