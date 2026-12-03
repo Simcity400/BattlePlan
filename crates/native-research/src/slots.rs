@@ -7,7 +7,7 @@ use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, PAINT, Shape, Shown, State};
 use replay_data::rows::{ResearchAssignmentRow, ResearchModifierRow as M, TableId};
 use widget_core::model::{Cell, Column, Paint, RowKey};
-use widget_core::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
+use widget_core::{Fixed, Format, NumberFormat, Text, TextValue, Value};
 
 pub const COL_SLOT: &str = "slot";
 pub const COL_STATUS: &str = "status";
@@ -391,14 +391,6 @@ fn short_of(token: &str, name: &TextValue) -> String {
     source.chars().take(12).collect()
 }
 
-fn partial_text(key: &str, why: &str) -> TextValue {
-    let r = reason(why);
-    match Text::new(key) {
-        Ok(text) => TextValue::Partial { text, reason: r, bound: Bound::Partial },
-        Err(_) => TextValue::NotRecorded(r),
-    }
-}
-
 fn tech_art(definitions: &Definitions, token: &str, name: &TextValue) -> Cell {
     let sprite = format!("GFX_{token}_medium");
     match definitions.sprite(&sprite) {
@@ -447,7 +439,7 @@ pub(crate) fn resolve_technology(
         Ok(Some(details)) => {
             let name = match details.name_key {
                 Ok(key) => names.text(&key),
-                Err(why) => partial_text(token, &why),
+                Err(why) => TextValue::NotRecorded(reason(&why)),
             };
             let art = match details.icon {
                 Ok(Some(sprite)) => Cell::Art(dataset::art::sprite(&sprite, short_of(token, &name))),
@@ -479,9 +471,8 @@ pub(crate) fn resolve_technology(
             TechResolution { name, art, folder_key: Cell::Empty, folder_name: Cell::Empty, folder_ordinal: None }
         }
         Err(why) => {
-            let name = partial_text(token, &why);
             let nr = TextValue::NotRecorded(reason(&why));
-            TechResolution { name, art: Cell::Empty, folder_key: Cell::Text(nr.clone()), folder_name: Cell::Text(nr), folder_ordinal: None }
+            TechResolution { name: nr.clone(), art: Cell::Empty, folder_key: Cell::Text(nr.clone()), folder_name: Cell::Text(nr), folder_ordinal: None }
         }
     }
 }

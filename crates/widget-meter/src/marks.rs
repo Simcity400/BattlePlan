@@ -1,5 +1,7 @@
 use scene_marks::{ClipId, Key, Node, Point, Rect, Role};
+use widget_core::body::{Body, EmptyReason, StateText};
 use widget_core::ctx::Ctx;
+use widget_core::family::Skeleton;
 use widget_core::out::{Moving, Out};
 use widget_core::paint::{band, focus_ring};
 
@@ -7,11 +9,21 @@ use crate::layout::{MeterLayout, MeterState, MeterTarget};
 use crate::model::{Height, MeterModel};
 use crate::row::draw;
 
+const METER_EMPTY: &str = "Nothing to show at this date.";
+
 pub fn list_key() -> Key {
     Key::of(("meter", "list"))
 }
 
 pub fn marks(model: &MeterModel, l: &MeterLayout, _state: &MeterState, cx: &Ctx<'_>, out: &mut Out<MeterTarget>) {
+    if l.visible.is_empty() {
+        out.clock(model.hour);
+        let message = METER_EMPTY.to_owned();
+        let body = Body::Empty { reason: EmptyReason::Nothing { message: Some(message.clone()), partial: false } };
+        let text = StateText { title: Some(message), ..StateText::default() };
+        widget_core::states::marks(&body, &text, Skeleton::Rows, l.body, cx, out);
+        return;
+    }
     let st = &cx.styles.meter;
     let bottom = l.rows_top + l.viewport;
     let clip = out.b.clip(Rect::new(l.body.x0, l.rows_top, l.body.x1, bottom));

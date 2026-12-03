@@ -17,6 +17,7 @@ const LOOK: TableLook = TableLook {
     ranked: false,
     absent: "The recording holds no market listing for this item at this hour.",
     missing: "The dataset holds no market inventory",
+    empty: "No equipment listed on the market at this date.",
 };
 
 fn inventory_table(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {

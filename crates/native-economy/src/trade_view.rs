@@ -164,6 +164,7 @@ fn trade_table(options: &Options, state: &State, population: &Population, beside
             r.country(tag);
         }
     }
+    b.empty("No resource trade at this date.", None);
     b.build().map_err(|e| e.to_string())
 }
 
