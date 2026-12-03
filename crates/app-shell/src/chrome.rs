@@ -1897,23 +1897,21 @@ fn recording_details(ui: &mut egui::Ui, kit: &Kit, notices: &[Notice]) {
 fn notices(ui: &mut egui::Ui, shown: &Shown<'_>, kit: &Kit, acts: &mut Vec<Act>) {
     let app = shown.app;
     let mut lines: Vec<(String, Severity, Option<(&'static str, Act)>)> = Vec::new();
-    if app.campaigns().shown().is_some() {
-        if app.location() == Location::Analytics {
-            let folders = app.folders();
-            let folder_notice = if folders.game.is_none() {
-                Some(GAME_FOLDER_NOTICE)
-            } else if folders.user.is_none() {
-                Some(USER_FOLDER_NOTICE)
-            } else {
-                None
-            };
-            if let Some(text) = folder_notice {
-                lines.push((
-                    text.to_owned(),
-                    Severity::Warning,
-                    Some((OPEN_FOLDER_SETTINGS, Act::app(AppEvent::Go(Location::Settings(app_state::app::Section::Folders))))),
-                ));
-            }
+    if app.campaigns().shown().is_some() && app.location() == Location::Analytics {
+        let folders = app.folders();
+        let folder_notice = if folders.game.is_none() {
+            Some(GAME_FOLDER_NOTICE)
+        } else if folders.user.is_none() {
+            Some(USER_FOLDER_NOTICE)
+        } else {
+            None
+        };
+        if let Some(text) = folder_notice {
+            lines.push((
+                text.to_owned(),
+                Severity::Warning,
+                Some((OPEN_FOLDER_SETTINGS, Act::app(AppEvent::Go(Location::Settings(app_state::app::Section::Folders))))),
+            ));
         }
     }
     let bake_refused = app
