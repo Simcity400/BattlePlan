@@ -839,6 +839,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "branch-links"
+version = "0.1.0"
+dependencies = [
+ "engine-allocation",
+ "replay-data",
+ "replay-frame",
+ "replay-identity",
+ "test-unify",
+]
+
+[[package]]
 name = "bstr"
 version = "1.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -11920,6 +11931,7 @@ name = "replay"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "branch-links",
  "content-reader-country-names",
  "content-reader-key-names",
  "content-reader-localisation",
