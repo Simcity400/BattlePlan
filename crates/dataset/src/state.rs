@@ -494,7 +494,7 @@ impl<K: Ord + Copy> Day<K> {
 }
 
 #[expect(clippy::too_many_arguments, reason = "an hour's take hands over its row changes, its single cells, the refusal, the population, the day's record and the output together")]
-fn advance<K: Ord + Copy + Debug>(base: &mut State, ids: &mut Vec<K>, changes: BTreeMap<K, Image>, singles: &mut Vec<(K, u32, Cell)>, missing: Option<Option<Arc<str>>>, population: Option<Population>, mut day: Option<&mut Day<K>>, fault: &mut Option<String>, w: &mut Writer) -> bool {
+fn advance<K: Ord + Copy + Debug>(base: &mut State, ids: &mut Vec<K>, changes: BTreeMap<K, Image>, singles: &mut Vec<(K, u32, Cell)>, missing: Option<Option<Arc<str>>>, population: Option<Population>, mut day: Option<&mut Day<K>>, fault: &mut Option<String>, w: Option<&mut Writer>) -> bool {
     let rows = base.table.rows();
     let width = base.table.columns().len();
     let mut removed: Vec<usize> = Vec::new();
@@ -608,7 +608,9 @@ fn advance<K: Ord + Copy + Debug>(base: &mut State, ids: &mut Vec<K>, changes: B
     if delta.is_empty() {
         return false;
     }
-    delta.encode(w);
+    if let Some(w) = w {
+        delta.encode(w);
+    }
     if let Some(missing) = missing {
         base.missing = missing;
     }
@@ -746,11 +748,24 @@ impl<K: Ord + Copy + Debug> Shown<K> {
         }
         let mut w = Writer { bytes: std::mem::take(out) };
         let changed = match self.reset.take() {
-            Some(columns) => self.take_reset(columns, &mut w),
-            None => self.take_delta(&mut w),
+            Some(columns) => self.take_reset(columns, Some(&mut w)),
+            None => self.take_delta(Some(&mut w), true),
         };
         *out = w.bytes;
         changed
+    }
+
+    pub fn settle(&mut self) -> bool {
+        if self.fault.is_some() {
+            self.rows.clear();
+            self.cells.clear();
+            self.reset = None;
+            return false;
+        }
+        match self.reset.take() {
+            Some(columns) => self.take_reset(columns, None),
+            None => self.take_delta(None, false),
+        }
     }
 
     pub fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
@@ -864,7 +879,7 @@ impl<K: Ord + Copy + Debug> Shown<K> {
         (State { table, missing: self.day.missing.clone(), population: self.day.population.clone() }, whole)
     }
 
-    fn take_reset(&mut self, columns: Vec<Column>, w: &mut Writer) -> bool {
+    fn take_reset(&mut self, columns: Vec<Column>, w: Option<&mut Writer>) -> bool {
         let width = columns.len();
         let mut table = Table::new(columns);
         let mut ids = Vec::new();
@@ -886,7 +901,7 @@ impl<K: Ord + Copy + Debug> Shown<K> {
         if self.fault.is_some() {
             return false;
         }
-        if self.day.start.is_none() {
+        if w.is_some() && self.day.start.is_none() {
             self.day.cells.sort_unstable_by_key(|&(id, column, _)| (id, column));
             let (start, whole) = self.day_start();
             if !whole {
@@ -902,17 +917,19 @@ impl<K: Ord + Copy + Debug> Shown<K> {
         let next = State { table, missing, population };
         let changed = next != self.state;
         self.state = next;
-        w.u8(RESET);
-        put_full(w, &self.state);
+        if let Some(w) = w {
+            w.u8(RESET);
+            put_full(w, &self.state);
+        }
         changed
     }
 
-    fn take_delta(&mut self, w: &mut Writer) -> bool {
+    fn take_delta(&mut self, w: Option<&mut Writer>, daily: bool) -> bool {
         let changes = std::mem::take(&mut self.rows);
         let mut singles = std::mem::take(&mut self.cells);
         let missing = self.missing.take().filter(|m| *m != self.state.missing);
         let population = self.population.take().filter(|p| *p != self.state.population);
-        let day = self.day.start.is_none().then_some(&mut self.day);
+        let day = (daily && self.day.start.is_none()).then_some(&mut self.day);
         let changed = advance(&mut self.state, &mut self.ids, changes, &mut singles, missing, population, day, &mut self.fault, w);
         self.cells = singles;
         changed

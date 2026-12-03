@@ -962,6 +962,10 @@ impl Battles {
         playing
     }
 
+    pub fn borrow_map(&self) -> bool {
+        self.held.values().any(|held| held.tab != Tab::Details)
+    }
+
     pub fn waiting(&self) -> bool {
         self.held.values().any(|held| held.tab == Tab::Battle && held.view.is_none() && held.note.as_deref() == Some(viewer::embed::BATTLE_WAITS))
     }

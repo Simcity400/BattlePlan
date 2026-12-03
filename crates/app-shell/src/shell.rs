@@ -410,7 +410,7 @@ fn folder_bytes(folder: &Path, unreadable: &mut Vec<String>) -> u64 {
         .sum()
 }
 
-fn frame_rate(settings: &app_state::settings::Settings) -> f64 {
+pub(crate) fn frame_rate(settings: &app_state::settings::Settings) -> f64 {
     match settings.appearance.frame_rate {
         app_state::settings::FrameRate::Thirty => 30.0,
         app_state::settings::FrameRate::Sixty | app_state::settings::FrameRate::Uncapped => 60.0,
@@ -1035,6 +1035,10 @@ impl Shell {
         let sample = self.app.sample();
         let location = self.app.location();
         self.battles_pass(dt);
+        let borrow = self.battles.borrow_map();
+        if borrow != self.app.map_borrowed() {
+            self.drain([AppEvent::MapBorrowed(borrow)].into());
+        }
         self.hover_reads_pass();
         self.games_pass();
         self.leaders_pass();
@@ -1295,12 +1299,15 @@ impl Shell {
         let folders = self.app.folders();
         let set = crate::art::Set { recording: reader.path(), game: folders.game.clone(), user: folders.user };
         if let Some(set) = self.art.show(Some(set)) {
-            let (token, choices, cache, guard, revision) = (self.art.token(), reader.choices.clone(), self.folders.content_cache.clone(), self.guard(), reader.revision());
+            let (token, choices, cache, guard, revision, source) = (self.art.token(), reader.choices.clone(), self.folders.content_cache.clone(), self.guard(), reader.revision(), reader.source());
             self.pool.run(move || {
                 let started = platform::meter::thread_cpu_ns();
                 let result = match (&set.game, &set.user, guard.check(&cache).err().or_else(|| crate::revision::follow(&set.recording, &revision).err())) {
                     (_, _, Some(why)) => Err(why),
-                    (Some(game), Some(user), None) => crate::art::read(&set.recording, &choices, game, user, &cache),
+                    (Some(game), Some(user), None) => match source {
+                        Some(source) => crate::art::read_from(source, game, user, &cache),
+                        None => crate::art::read(&set.recording, &choices, game, user, &cache),
+                    },
                     (_, _, None) => Err(crate::art::NO_GAME_FOLDER.to_owned()),
                 };
                 Done::Art(crate::art::Done::Read { token, result, cpu_ns: platform::meter::thread_cpu_ns().saturating_sub(started) })
@@ -1964,14 +1971,25 @@ impl Shell {
             self.refusal_offered = None;
         }
         if let Some(asks) = self.dashboard.asks(&clock) {
-            let (reader, branch) = (Arc::clone(&reader), branch.id);
+            let (reader, branch, content) = (Arc::clone(&reader), branch.id, self.folders.content_cache.clone());
             let (generation, asked): (u64, Vec<dashboard_engine::Request>) = (asks.generation, asks.asks.iter().map(|(_, request)| request.clone()).collect());
             self.pool.run(move || {
-                let deliveries = match reader.store(branch) {
-                    Ok(Some(store)) => io::deliver(&store, &asks.asks, &asks.wanted),
-                    Ok(None) => asks.asks.iter().map(|(_, request)| Delivery { request: request.clone(), found: refused.clone().map_or(dashboard_engine::Found::Nothing, dashboard_engine::Found::Failed) }).collect(),
-                    Err(why) => asks.asks.iter().map(|(_, request)| Delivery { request: request.clone(), found: dashboard_engine::Found::Failed(why.to_string()) }).collect(),
+                let (live, stored): (Vec<(Instance, dashboard_engine::Request)>, Vec<(Instance, dashboard_engine::Request)>) = asks.asks.iter().cloned().partition(|(instance, request)| dashboard_engine::live::serves(catalogue::dataset, catalogue::recorded_series, instance, request));
+                let failed = |asks: &[(Instance, dashboard_engine::Request)], why: &str| asks.iter().map(|(_, request)| Delivery { request: request.clone(), found: dashboard_engine::Found::Failed(why.to_owned()) }).collect::<Vec<_>>();
+                let mut deliveries = match live.is_empty() {
+                    true => Vec::new(),
+                    false => match reader.live(branch, &content) {
+                        Ok(held) => io::deliver_live(&held, &live, &asks.wanted),
+                        Err(why) => failed(&live, &why),
+                    },
                 };
+                if !stored.is_empty() {
+                    deliveries.extend(match reader.store(branch) {
+                        Ok(Some(store)) => io::deliver(&store, &stored, &asks.wanted),
+                        Ok(None) => stored.iter().map(|(_, request)| Delivery { request: request.clone(), found: refused.clone().map_or(dashboard_engine::Found::Nothing, dashboard_engine::Found::Failed) }).collect(),
+                        Err(why) => failed(&stored, &why.to_string()),
+                    });
+                }
                 Done::Delivered { generation: asks.generation, deliveries }
             }, move |why| Done::Delivered { generation, deliveries: asked.into_iter().map(|request| Delivery { request, found: dashboard_engine::Found::Failed(why.clone()) }).collect() });
         }
@@ -1981,14 +1999,14 @@ impl Shell {
         if !self.progressing && (fresh || self.counts.frames % PROGRESS_FRAMES == 0) {
             self.progressed_for = Some(self.dashboard.generation());
             self.progressing = true;
-            let (sources, generation, branch, recording) = (self.dashboard.sources(), self.dashboard.generation(), branch.id, recording);
+            let (sources, generation, branch, extent, recording) = (self.dashboard.sources(), self.dashboard.generation(), branch.id, branch.extent, recording);
             let (failed, failed_revision) = (recording.clone(), revision.clone());
             self.pool.run(move || {
                 let instances: Vec<Instance> = sources.iter().map(|(_, instance)| instance.clone()).collect();
                 let measured = crate::progress::measuring();
                 let (progress, baked) = match reader.store(branch) {
-                    Ok(Some(store)) => (io::progress(&store, &instances), true),
-                    _ => (instances.iter().map(|_| Progress::default()).collect(), false),
+                    Ok(Some(store)) => (io::progress(Some(&store), &instances, extent), true),
+                    _ => (io::progress(None, &instances, extent), false),
                 };
                 let progress = instances.into_iter().zip(progress).collect();
                 Done::Progressed { generation, role, revision, recording, branch, progress, baked, ended: false, measured }
@@ -3738,10 +3756,10 @@ impl Shell {
                 None => queue.push_back(AppEvent::Header(role, app_state::country::HeaderEvent::Resolved { token, holder: None })),
             },
             AppEffect::Header(_, HeaderEffect::Dropped { .. }) => {}
-            AppEffect::Map(surface, MapEffect::Create { token, generation, camera, showing }) => {
+            AppEffect::Map(surface, MapEffect::Create { token, generation, camera, showing, kept }) => {
                 let folders = self.map_folders();
                 let source = self.readers.values().find(|reader| reader.holds(&showing.recording, &showing.revision, &showing.joins)).and_then(|reader| reader.replay());
-                let made = self.map.create(surface, (token, generation), camera, &showing, source, &self.gpu.map, self.gpu.format, &folders);
+                let made = self.map.create(surface, (token, generation), (camera, &kept), &showing, source, &self.gpu.map, self.gpu.format, &folders);
                 queue.push_back(AppEvent::Map(surface, match made {
                     Ok(()) => MapEvent::Created { token },
                     Err(why) => MapEvent::NotCreated { token, why },
@@ -4123,15 +4141,18 @@ impl Shell {
 
     fn bake_ended(&mut self, chain: &app_state::bake::Chain) {
         let shown = self.app.campaigns().shown_role();
-        let held: Vec<(Role, RecordingId, Arc<Reader>)> = self
+        let held: Vec<(Role, RecordingId, Arc<Reader>, playback_clock::Extent)> = self
             .readers
             .iter()
             .filter_map(|(role, reader)| match self.app.campaigns().slot(*role).map(app_state::session::Slot::state) {
-                Some(Campaign::Open { recording, .. }) if recording.revision == chain.revision => Some((*role, recording.id.clone(), Arc::clone(reader))),
+                Some(Campaign::Open { recording, .. }) if recording.revision == chain.revision => {
+                    let extent = recording.branches.iter().find(|branch| branch.id == chain.branch).map_or(playback_clock::Extent { first: 0, last: 0 }, |branch| branch.extent);
+                    Some((*role, recording.id.clone(), Arc::clone(reader), extent))
+                }
                 _ => None,
             })
             .collect();
-        for (role, recording, reader) in held {
+        for (role, recording, reader, extent) in held {
             let (branch, revision) = (chain.branch, chain.revision.clone());
             let (generation, instances): (u64, Vec<Instance>) = match shown == Some(role) && self.dashboard.shown().is_some_and(|content| content.role == role && content.branch == branch) {
                 true => (self.dashboard.generation(), self.dashboard.sources().into_iter().map(|(_, instance)| instance).collect()),
@@ -4143,9 +4164,9 @@ impl Shell {
                     Ok(Some(store)) => {
                         store.lock().unwrap_or_else(PoisonError::into_inner).bake_ended();
                         let measured = crate::progress::measuring();
-                        (io::progress(&store, &instances), true, measured)
+                        (io::progress(Some(&store), &instances, extent), true, measured)
                     }
-                    _ => (instances.iter().map(|_| Progress::default()).collect(), false, crate::progress::measuring()),
+                    _ => (io::progress(None, &instances, extent), false, crate::progress::measuring()),
                 };
                 Done::Progressed { generation, role, revision, recording, branch, progress: instances.into_iter().zip(progress).collect(), baked, ended: true, measured }
             }, move |why| panicked("bake ended", why, Done::Progressed { generation, role, revision: failed_revision, recording: failed, branch, progress: Vec::new(), baked: true, ended: true, measured: 0 }));
@@ -4198,6 +4219,14 @@ impl Shell {
 
     pub fn frame_cpu_ns(&self) -> u64 {
         self.frame_cpu_ns
+    }
+
+    pub fn pool_cpu_ns(&self) -> u64 {
+        self.pool.cpu_ns()
+    }
+
+    pub fn data_roots(&self) -> &[PathBuf] {
+        &self.folders.roots
     }
 
     pub fn renderer_memory(&self) -> scene_render::MemoryStats {

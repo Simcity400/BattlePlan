@@ -214,7 +214,7 @@ pub static TERRITORY: Descriptor = Descriptor {
     missing: "A count the recording does not hold is not recorded; a country without a row is absent from the hour, never zero; the hour is dark while TerritoryTotals is not complete",
 };
 
-fn series_for(instance: &Instance) -> CountrySeries {
+pub fn series_for(instance: &Instance) -> CountrySeries {
     let meta = info(instance.params.get(MEASURE_PARAM.name).unwrap_or("states"), instance.params.get(RULE_PARAM.name).unwrap_or("controlled"));
     CountrySeries {
         descriptor: &TERRITORY,

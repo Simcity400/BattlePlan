@@ -141,7 +141,7 @@ fn whole(frontier: timeline::Frontier, chunk: Span) -> bool {
     frontier.fine_through == chunk.last() && frontier.coarse_through == Some(chunk.last())
 }
 
-pub(crate) fn plan_units(cache: &Cache, opened: &Opened, plan: &Plan, published: bool) -> (Vec<Planned>, Vec<(Unit, Cost)>) {
+pub(crate) fn plan_units(cache: &Cache, opened: &Opened, plan: &Plan, published: bool, written: &Written) -> (Vec<Planned>, Vec<(Unit, Cost)>) {
     let mut decided = Vec::new();
     let mut folded = Vec::new();
     let mut scans = Vec::new();
@@ -159,6 +159,8 @@ pub(crate) fn plan_units(cache: &Cache, opened: &Opened, plan: &Plan, published:
             folded.push(unit);
         } else if published {
             decided.push(Planned::Decided(unit, Ok(Done::Present)));
+        } else if written.holds(&unit) {
+            decided.push(Planned::Decided(unit, Ok(Done::Baked)));
         } else {
             let (checks, spent) = meter::timed(|| scanned(cache, recording, registration, instance, chunk));
             scans.push((unit.clone(), Cost { verify_ns: spent, ..Cost::default() }));
@@ -600,7 +602,24 @@ pub fn refuse_overwriting(input: &Path, cache: &Cache, manifest: &dataset::Manif
     outputs(cache, manifest, plan).iter().try_for_each(|output| platform::refuse_overwriting(input, output))
 }
 
+#[derive(Debug, Default)]
+pub struct Written(Mutex<std::collections::HashSet<(String, i32, i32)>>);
+
+impl Written {
+    pub fn wrote(&self, label: String, chunk: Span) {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert((label, chunk.first(), chunk.last()));
+    }
+
+    fn holds(&self, unit: &Unit) -> bool {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&(unit.label.clone(), unit.chunk.first(), unit.chunk.last()))
+    }
+}
+
 pub fn bake(opened: &Opened, cache: &Cache, plan: &Plan, progress: &(dyn Fn(Progress) + Sync), stop: &AtomicBool) -> Baked {
+    bake_after(opened, cache, plan, &Written::default(), progress, stop)
+}
+
+pub fn bake_after(opened: &Opened, cache: &Cache, plan: &Plan, written: &Written, progress: &(dyn Fn(Progress) + Sync), stop: &AtomicBool) -> Baked {
     let mut report = Report::new();
     let manifest = dataset::Manifest { recording: opened.recording.clone(), span: opened.span };
     if let Err(error) = refuse_overwriting(&opened.path, cache, &manifest, plan) {
@@ -609,7 +628,7 @@ pub fn bake(opened: &Opened, cache: &Cache, plan: &Plan, progress: &(dyn Fn(Prog
     let publication = Publication::default();
     let withheld = Withheld::default();
     let published = dataset::published(cache, &manifest).unwrap_or(false);
-    let (planned, scans) = plan_units(cache, opened, plan, published);
+    let (planned, scans) = plan_units(cache, opened, plan, published, written);
     for (unit, cost) in scans {
         report.add(&unit, cost);
     }
