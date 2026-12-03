@@ -1,10 +1,11 @@
+use std::collections::HashMap;
 use std::io;
 use std::ops::{Range, RangeInclusive};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use recording_format::cell::OPTIONAL_NONE;
 use recording_format::ids::year_of;
-use recording_format::{Birth, ColumnKind, FACT_TABLE, FormDecl, FormKind, RecordingFile, RunDir, Shape, TableDir};
+use recording_format::{Birth, ColumnKind, FACT_TABLE, FormDecl, FormKind, LogBlockEntry, RecordingFile, RunDir, Shape, TableDir};
 
 use crate::facts::{FactPack, Pack};
 use crate::plane::{ABSENT, Changes, MISSING, Plane, UNRECORDED, Words};
@@ -19,7 +20,10 @@ pub(crate) struct File {
     runs: Vec<RunInfo>,
     dirs: Vec<RunDir>,
     facts: Facts,
+    touched: Mutex<HashMap<(RunId, TableId), Vec<Touched>>>,
 }
+
+type Touched = (u64, Arc<recording_format::LogRows>);
 
 fn refused(error: recording_format::Refused) -> Refused {
     Refused::new(error.name(), error.to_string())
@@ -162,7 +166,7 @@ impl File {
             dirs.push(dir);
         }
         let facts = facts(&file)?;
-        Ok(File { file, revision, runs, dirs, facts })
+        Ok(File { file, revision, runs, dirs, facts, touched: Mutex::new(HashMap::new()) })
     }
 
     fn dir(&self, run: RunId) -> io::Result<&RunDir> {
@@ -180,21 +184,45 @@ impl File {
         self.runs[at].table(table).ok_or_else(|| io::Error::other(format!("session {} holds no table {table:?}", run.0)))
     }
 
-    fn row_bound(&self, table: &TableDir, hour: Hour, through: bool) -> io::Result<u64> {
-        for block in &table.log_blocks {
-            let after = if through { block.first > hour } else { block.first >= hour };
-            if after {
-                return Ok(block.first_row);
-            }
-            let inside = if through { block.last > hour } else { block.last >= hour };
-            if inside {
-                let rows = self.file.log_rows(block)?;
-                let within = if through { rows.born.partition_point(|&born| born <= hour) } else { rows.born.partition_point(|&born| born < hour) };
-                return Ok(rows.first_row + within as u64);
-            }
+    fn blocks(&self, run: RunId, table: TableId, wanted: &[&LogBlockEntry]) -> io::Result<Vec<Arc<recording_format::LogRows>>> {
+        let held = self.touched.lock().unwrap_or_else(PoisonError::into_inner).get(&(run, table)).cloned().unwrap_or_default();
+        let mut now: Vec<Touched> = Vec::with_capacity(wanted.len());
+        for block in wanted {
+            let offset = block.extent.offset;
+            let rows = match held.iter().find(|(at, _)| *at == offset) {
+                Some((_, rows)) => Arc::clone(rows),
+                None => Arc::new(self.file.log_rows(block)?),
+            };
+            now.push((offset, rows));
         }
-        Ok(table.rows())
+        let rows = now.iter().map(|(_, rows)| Arc::clone(rows)).collect();
+        self.touched.lock().unwrap_or_else(PoisonError::into_inner).insert((run, table), now);
+        Ok(rows)
     }
+}
+
+enum Bound {
+    Row(u64),
+    Inside(usize),
+}
+
+fn bound(table: &TableDir, hour: Hour, through: bool) -> Bound {
+    for (at, block) in table.log_blocks.iter().enumerate() {
+        let after = if through { block.first > hour } else { block.first >= hour };
+        if after {
+            return Bound::Row(block.first_row);
+        }
+        let inside = if through { block.last > hour } else { block.last >= hour };
+        if inside {
+            return Bound::Inside(at);
+        }
+    }
+    Bound::Row(table.rows())
+}
+
+fn bound_in(rows: &recording_format::LogRows, hour: Hour, through: bool) -> u64 {
+    let within = if through { rows.born.partition_point(|&born| born <= hour) } else { rows.born.partition_point(|&born| born < hour) };
+    rows.first_row + within as u64
 }
 
 fn damaged(what: impl Into<String>) -> io::Error {
@@ -383,8 +411,8 @@ impl Source for File {
         let kinds = &self.info(run, table)?.kinds;
         let columns = kinds.len();
         let mut out = LogRows { columns, rows: Vec::new(), cells: Vec::new(), amendments: Vec::new() };
-        for block in held.log_blocks.iter().filter(|block| block.first_row < rows.end && block.first_row + u64::from(block.rows) > rows.start) {
-            let decoded = self.file.log_rows(block)?;
+        let wanted: Vec<&LogBlockEntry> = held.log_blocks.iter().filter(|block| block.first_row < rows.end && block.first_row + u64::from(block.rows) > rows.start).collect();
+        for decoded in self.blocks(run, table, &wanted)? {
             for at in 0..decoded.rows() {
                 let row = decoded.first_row + at as u64;
                 if !rows.contains(&row) {
@@ -415,8 +443,20 @@ impl Source for File {
 
     fn births(&self, run: RunId, table: TableId, hours: RangeInclusive<Hour>) -> io::Result<Range<u64>> {
         let (_, held) = self.table(run, table)?;
-        let low = self.row_bound(held, *hours.start(), false)?;
-        let high = self.row_bound(held, *hours.end(), true)?;
+        let bounds = [bound(held, *hours.start(), false), bound(held, *hours.end(), true)];
+        let mut wanted: Vec<&LogBlockEntry> = Vec::new();
+        for bound in &bounds {
+            if let Bound::Inside(at) = *bound
+                && !wanted.iter().any(|block| block.first_row == held.log_blocks[at].first_row)
+            {
+                wanted.push(&held.log_blocks[at]);
+            }
+        }
+        let decoded = self.blocks(run, table, &wanted)?;
+        let [low, high] = [(0, false), (1, true)].map(|(side, through)| match bounds[side] {
+            Bound::Row(row) => row,
+            Bound::Inside(at) => decoded.iter().find(|rows| rows.first_row == held.log_blocks[at].first_row).map_or(held.log_blocks[at].first_row, |rows| bound_in(rows, if through { *hours.end() } else { *hours.start() }, through)),
+        });
         Ok(low..high.max(low))
     }
 
