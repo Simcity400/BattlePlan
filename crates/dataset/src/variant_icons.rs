@@ -295,7 +295,7 @@ fn opaque_text(input: &In<'_>, column: usize, slot: u32) -> Option<Vec<u8>> {
 
 fn by_key(input: &In<'_>) -> Vec<(u32, u128)> {
     let mut rows = input.rows();
-    rows.sort_unstable_by_key(|&(_, key)| key);
+    rows.sort_unstable_by_key(|&(slot, key)| (key, slot));
     rows
 }
 
