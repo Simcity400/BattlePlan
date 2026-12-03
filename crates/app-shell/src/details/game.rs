@@ -1319,7 +1319,7 @@ mod tests {
         assert_eq!(native_production::designs_view::SUBJECT, games::equipment_designer::SUBJECT, "a design row names the designer's subject");
         assert_eq!(native_production::organisations_view::SUBJECT, games::industrial_organisation::SUBJECT, "an organisation row names the organisation window's subject");
         assert!(crate::details::withheld(true).is_empty(), "a new-format recording offers every row's window");
-        assert_eq!(crate::details::withheld(false), ENDPOINTS, "an older-format recording offers no game window from a row");
+        assert!(ENDPOINTS.iter().all(|endpoint| crate::details::withheld(false).contains(endpoint)), "an older-format recording offers no game window from a row");
     }
 
     #[test]

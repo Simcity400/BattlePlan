@@ -1,6 +1,6 @@
 use scene_marks::{Build, Color, Key, Point, Rect, RectStyle, SceneBuilder, TextMeasure};
 use scene_style::{ChromeStyle, ColourRole, SpaceRole, Tokens, TypeRole};
-use widget_core::tooltip::{TipValue, Tooltip};
+use widget_core::tooltip::{TipRow, TipValue, Tooltip};
 
 pub const HEADER: f32 = app_state::details::HEADER;
 pub const CLOSE: &str = "Close";
@@ -39,8 +39,42 @@ pub fn value_text(value: &TipValue) -> (String, bool) {
     }
 }
 
-pub fn content_height(facts: &Tooltip, c: &ChromeStyle) -> f32 {
-    facts.rows.len() as f32 * c.detail_row_height
+fn wrap(text: &dyn TextMeasure, words: &str, style: &scene_style::TypeStyle, width: f32) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    for word in words.split_whitespace() {
+        let candidate = if line.is_empty() { word.to_owned() } else { format!("{line} {word}") };
+        if !line.is_empty() && text.width(&candidate, style) > width {
+            lines.push(std::mem::replace(&mut line, word.to_owned()));
+        } else {
+            line = candidate;
+        }
+    }
+    if !line.is_empty() || lines.is_empty() {
+        lines.push(line);
+    }
+    lines
+}
+
+fn under(row: &TipRow, w: f32, tokens: &Tokens, text: &dyn TextMeasure) -> Vec<String> {
+    let pad = tokens.space.get(SpaceRole::Sm);
+    let left = pad + if row.indent { tokens.space.get(SpaceRole::Lg) } else { 0.0 };
+    let room = (w - left - pad).max(0.0);
+    let (value, _) = value_text(&row.value);
+    let label = tokens.type_scale.get(if row.strong { TypeRole::BodyStrong } else { TypeRole::Body });
+    let figure = tokens.type_scale.get(TypeRole::Figure);
+    if text.width(&row.label, &label) + pad + text.width(&value, &figure) <= room {
+        return Vec::new();
+    }
+    wrap(text, &value, &label, room)
+}
+
+fn row_height(row: &TipRow, w: f32, tokens: &Tokens, c: &ChromeStyle, text: &dyn TextMeasure) -> f32 {
+    (1 + under(row, w, tokens, text).len()) as f32 * c.detail_row_height
+}
+
+pub fn content_height(facts: &Tooltip, w: f32, tokens: &Tokens, c: &ChromeStyle, text: &dyn TextMeasure) -> f32 {
+    facts.rows.iter().map(|row| row_height(row, w, tokens, c, text)).sum()
 }
 
 pub fn dated(facts: &Tooltip) -> Option<String> {
@@ -87,18 +121,30 @@ pub fn lay(title: &str, facts: &Tooltip, size: (f32, f32), scroll: f32, focused:
     let mut y = top - scroll;
     let indent = tokens.space.get(SpaceRole::Lg);
     for (at, row) in facts.rows.iter().enumerate() {
-        let rh = c.detail_row_height;
+        let wrapped = under(row, w, tokens, text);
+        let rh = (1 + wrapped.len()) as f32 * c.detail_row_height;
         let line = Rect::new(0.0, y, w, y + rh);
         let (value, missing) = value_text(&row.value);
         crate::missing::met_value(&row.label, &row.value, row.hour.or(facts.hour));
         if line.y1 > body.y0 && line.y0 < body.y1 {
             let left = pad + if row.indent { indent } else { 0.0 };
-            let shaped_value = text.shape(&value, &value_style, None);
             let value_ink = ink(if missing { ColourRole::TextTertiary } else { ColourRole::TextPrimary });
             let first = c.detail_row_height;
-            b.text(Key::of(("detail value", at)), Point::new(w - pad - shaped_value.width, widget_core::ctx::baseline(y, first, &shaped_value)), &shaped_value, value_ink);
-            let label = text.shape(&row.label, if row.strong { &title_style } else { &label_style }, Some((w - pad - pad - pad - shaped_value.width - left).max(0.0)));
-            b.text(key(Part::Row(at)), Point::new(left, widget_core::ctx::baseline(y, first, &label)), &label, ink(ColourRole::TextPrimary));
+            let strong = if row.strong { &title_style } else { &label_style };
+            if wrapped.is_empty() {
+                let shaped_value = text.shape(&value, &value_style, None);
+                b.text(Key::of(("detail value", at)), Point::new(w - pad - shaped_value.width, widget_core::ctx::baseline(y, first, &shaped_value)), &shaped_value, value_ink);
+                let label = text.shape(&row.label, strong, Some((w - pad - pad - pad - shaped_value.width - left).max(0.0)));
+                b.text(key(Part::Row(at)), Point::new(left, widget_core::ctx::baseline(y, first, &label)), &label, ink(ColourRole::TextPrimary));
+            } else {
+                let label = text.shape(&row.label, strong, Some((w - left - pad).max(0.0)));
+                b.text(key(Part::Row(at)), Point::new(left, widget_core::ctx::baseline(y, first, &label)), &label, ink(ColourRole::TextSecondary));
+                for (n, words) in wrapped.iter().enumerate() {
+                    let top = y + first * (n + 1) as f32;
+                    let shaped = text.shape(words, strong, Some((w - left - pad).max(0.0)));
+                    b.text(Key::of(("detail value", at, n)), Point::new(left, widget_core::ctx::baseline(top, first, &shaped)), &shaped, value_ink);
+                }
+            }
             if focused == Some(Part::Row(at)) {
                 b.rect(Key::of(("detail row focus", at)), line, &RectStyle::fill(Color::hex(0x000000).with_alpha(0.0)).stroke(c.focus_stroke, ink(ColourRole::FocusRing)));
             }
@@ -111,5 +157,5 @@ pub fn lay(title: &str, facts: &Tooltip, size: (f32, f32), scroll: f32, focused:
         y += rh;
     }
     b.set_clip(scene_marks::ClipId::WIDGET);
-    Laid { build: b.finish(), hits, nodes, body, content: content_height(facts, c) }
+    Laid { build: b.finish(), hits, nodes, body, content: content_height(facts, w, tokens, c, text) }
 }
