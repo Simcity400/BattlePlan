@@ -184,6 +184,7 @@ fn unaccounted(total: &Value, flows: &Value) -> Unaccounted {
     }
     match total.difference(flows) {
         Ok(Value::Zero) => Unaccounted::None,
+        Ok(d) if d.measured() == Some(Fixed::ZERO) => Unaccounted::None,
         Ok(d) if d.measured().is_some_and(|x| x < Fixed::ZERO) => Unaccounted::Withheld(fixed(if total.exact().is_some() { FLOWS_EXCEED } else { FLOWS_ABOVE_PART })),
         Ok(d) => Unaccounted::Some(d),
         Err(_) => Unaccounted::Withheld(fixed(TOO_LARGE)),

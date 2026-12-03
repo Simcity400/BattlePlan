@@ -408,13 +408,15 @@ fn every_missing_state_the_reading_can_report_changes_the_scene_and_a_partial_on
         ("partial name", one(known(26), Some(known(26)), partly), "HOL", "name", Shown::Exact, true),
         ("missing name", one(known(26), Some(known(26)), TextValue::NotRecorded(reason("unnamed"))), "HOL", "name", Shown::Missing, true),
     ];
+    let ribbon_twin = draw(&kit, &one(known(26), Some(known(30)), text("Netherlands")), 640.0, 240.0);
     for (what, m, subject, fact, shown, differs) in cases {
         let d = draw(&kit, &m, 640.0, 240.0);
         assert_eq!(shown_as(&d.layout, subject, fact), Some(shown), "{what}");
         if differs {
             assert_ne!(drawing(&d.layout, subject), drawing(&twin.layout, subject), "{what}: the reading says {shown:?}, so the row draws differently from its exact twin");
         } else {
-            assert_eq!(drawing(&d.layout, subject), drawing(&twin.layout, subject), "{what}: a partial figure draws as its exact twin");
+            let plain = if what.ends_with("ribbon") { &ribbon_twin } else { &twin };
+            assert_eq!(drawing(&d.layout, subject), drawing(&plain.layout, subject), "{what}: a partial figure draws as its exact twin");
         }
     }
     let split = |steel: Value| {
@@ -969,7 +971,7 @@ proptest! {
                 if f.outward.is_none() {
                     prop_assert_eq!(&p.sem.printed, &crate::layout::figure_text(f.figure().text()));
                     if let Some(r) = f.figure().value().reason() {
-                        prop_assert!(p.sem.spoken.contains(r.as_str()), "the reason is spoken: {}", p.sem.spoken);
+                        prop_assert!(!p.sem.spoken.contains(r.as_str()), "a reason is never spoken: {}", p.sem.spoken);
                     }
                 }
             }

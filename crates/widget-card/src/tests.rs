@@ -731,7 +731,7 @@ fn arb_text() -> impl Strategy<Value = TextValue> {
     prop_oneof![
         6 => "[A-Za-zÀ-ÿ ]{1,30}".prop_filter_map("words", |s| Text::new(s.trim().to_owned()).ok().map(TextValue::Known)),
         1 => Just(TextValue::NotRecorded(reason("Not recorded at this hour"))),
-        1 => Just(TextValue::Partial { text: Text::new("Partly").unwrap(), reason: reason("cut"), bound: Bound::Partial }),
+        1 => Just(TextValue::Partial { text: Text::new("Partly").unwrap(), reason: reason("cut short by a recording gap"), bound: Bound::Partial }),
     ]
 }
 
@@ -1037,7 +1037,7 @@ proptest! {
             if let crate::RowFacts::Item(item) = crate::compose(&m.rows, &d.layout.cols, i, &meters) {
                 for t in [Some(item.title), item.place, item.figure.map(|f| f.1), item.state.map(|s| s.1)].into_iter().flatten() {
                     if let Some(r) = crate::facts::text_of(t, "x").reason {
-                        prop_assert!(p.spoken.spoken.contains(r.as_str()), "the reason {} is spoken: {}", r, p.spoken.spoken);
+                        prop_assert!(!p.spoken.spoken.contains(r.as_str()), "the reason {} is never spoken: {}", r, p.spoken.spoken);
                     }
                 }
             }
