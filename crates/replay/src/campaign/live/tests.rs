@@ -168,6 +168,7 @@ struct Deciding {
     facts_after: Option<Hour>,
     packing: u32,
     last: Option<Hour>,
+    holds_back: bool,
 }
 
 impl Deciding {
@@ -230,6 +231,10 @@ impl Host for Deciding {
 
     fn skipped(&mut self, asked: &Asked, hours: u64) {
         self.skipped.push((asked.load, hours));
+    }
+
+    fn stopping(&self) -> bool {
+        self.holds_back
     }
 
     fn committed(&mut self, committed: &Committed) {
@@ -592,6 +597,108 @@ fn a_killed_writer_goes_on_from_its_newest_revision_to_the_unbroken_file() {
     drop(writer);
     let resumed = fs::read(folder.recording()).unwrap();
     assert!(resumed == expected, "a writer killed while letting go of the journal resumes to the unbroken file: {}", where_files_differ(&expected, &resumed));
+}
+
+fn epochs_of(file: &RecordingFile, dir: &recording_format::RunDir, table: usize, column: usize) -> Vec<(Hour, Hour, u32, u32)> {
+    let held = &dir.tables[table].columns[column];
+    let mut entries: Vec<recording_format::EpochEntry> = held.years.iter().flatten().flat_map(|extent| file.year_page(extent).unwrap().epochs).collect();
+    entries.extend(held.recent.iter().cloned());
+    entries.iter().map(|entry| (entry.first, entry.last, entry.keys, entry.changes)).collect()
+}
+
+fn column_hours(file: &RecordingFile, dir: &recording_format::RunDir, table: usize, column: usize) -> Vec<Vec<recording_format::OwnedCell>> {
+    let mut out = Vec::new();
+    let mut epoch: Option<recording_format::Epoch> = None;
+    let mut values = recording_format::Column::default();
+    for hour in dir.start.first..=dir.through {
+        if !epoch.as_ref().is_some_and(|held| held.holds(hour)) {
+            let Some(entry) = file.epoch_entry(dir, table, column, hour).unwrap() else {
+                epoch = None;
+                out.push(Vec::new());
+                continue;
+            };
+            let held = file.epoch(&entry, entry.chunks()).unwrap();
+            held.reset(&mut values, hour);
+            epoch = Some(held);
+        }
+        let held = epoch.as_ref().expect("the epoch holding the hour");
+        held.advance(&mut values, hour);
+        out.push((0..values.len() as u32).map(|ordinal| values.get(ordinal, held).owned()).collect());
+    }
+    out
+}
+
+fn reads_the_same(before: &[u8], after: &[u8]) {
+    let open = |bytes: &[u8]| RecordingFile::open(Arc::new(bytes.to_vec())).unwrap();
+    let (old, new) = (open(before), open(after));
+    let runs = |file: &RecordingFile| file.runs().iter().map(|run| (run.run, run.first, run.through)).collect::<Vec<_>>();
+    assert_eq!(runs(&old), runs(&new), "the same runs over the same hours");
+    assert_eq!(old.root().forms, new.root().forms, "the same forms");
+    for fact in old.facts() {
+        assert_eq!(old.fact(&fact.name).unwrap(), new.fact(&fact.name).unwrap(), "fact {}", fact.name);
+    }
+    assert_eq!(old.facts().len(), new.facts().len(), "the same facts");
+    for (name, _) in &old.root().named {
+        if name != records::RECORDS {
+            assert_eq!(old.named(name).unwrap(), new.named(name).unwrap(), "named section {name}");
+        }
+    }
+    assert_eq!(records::read(&old).unwrap(), records::read(&new).unwrap(), "the recorder's records, chunk by chunk");
+    assert_eq!(saved_revision(&new).unwrap(), Some(revision_of(new.revision())), "the compacted revision is the saved one, as the one it replaced was");
+    for run in old.runs() {
+        let (was, now) = (old.run_dir(run.run).unwrap(), new.run_dir(run.run).unwrap());
+        assert_eq!((&was.start, was.through, was.finished), (&now.start, now.through, now.finished), "run {} starts and ends the same", run.run.0);
+        assert_eq!(old.lexicon(&was).unwrap(), new.lexicon(&now).unwrap(), "run {}: the same lexicon", run.run.0);
+        assert_eq!(was.tables.len(), now.tables.len(), "run {}: the same tables", run.run.0);
+        for (table, (held, made)) in was.tables.iter().zip(&now.tables).enumerate() {
+            let what = format!("run {} table {:?}", run.run.0, held.spec.table);
+            assert_eq!(held.spec, made.spec, "{what}: its declaration");
+            assert_eq!(held.standings, made.standings, "{what}: its standing at every hour");
+            assert_eq!(old.keys(held).unwrap().keys(), new.keys(made).unwrap().keys(), "{what}: its keys");
+            match held.spec.shape {
+                recording_format::Shape::State => {
+                    for column in 0..held.columns.len() {
+                        assert_eq!(epochs_of(&old, &was, table, column), epochs_of(&new, &now, table, column), "{what} column {column}: its epochs");
+                        assert!(column_hours(&old, &was, table, column) == column_hours(&new, &now, table, column), "{what} column {column}: its values at every hour");
+                    }
+                }
+                recording_format::Shape::Log => {
+                    for hour in was.start.first..=was.through {
+                        let rows = |file: &RecordingFile, dir: &recording_format::RunDir| {
+                            recording_format::scan::log_at(file, dir, table, hour).unwrap().into_iter().map(|row| (row.row, row.born, row.key, row.cells)).collect::<Vec<_>>()
+                        };
+                        assert!(rows(&old, &was) == rows(&new, &now), "{what}: its rows at hour {hour}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_finished_session_is_compacted_and_reads_as_the_recording_it_replaced_at_every_hour() {
+    let mut records = vec![session(), branch(1, 100)];
+    records.extend(hours(1, 100..=820, 19));
+    records.push(branch(2, 2_000));
+    records.extend(hours(2, 2_000..=2_100, 23));
+    records.push(detach(2_100));
+    let held = Folder::new("compaction-held-back");
+    fixtures::write_journal(&held.journal(), 0, CAMPAIGN, &[records.clone()], true).unwrap();
+    let (mut writer, _, progress) = held.write(0, &mut Deciding { holds_back: true, ..Deciding::everything(true) });
+    assert_eq!(progress, Progress::Finished);
+    assert_eq!(writer.compaction(), Some(&Compaction::Stopped), "a recorder asked to stop leaves its recording as it was written");
+    drop(writer);
+    let compacted = Folder::new("compaction-made");
+    fixtures::write_journal(&compacted.journal(), 0, CAMPAIGN, &[records], true).unwrap();
+    let (mut writer, _, progress) = compacted.write(0, &mut Deciding::everything(true));
+    assert_eq!(progress, Progress::Finished);
+    assert!(matches!(writer.compaction(), Some(Compaction::Compacted { .. })), "a finished session is compacted: {:?}", writer.compaction());
+    assert_eq!(writer.saved(), Some(super::newest(&compacted.recording()).unwrap().revision), "the writer names the compacted revision saved");
+    drop(writer);
+    let (before, after) = (fs::read(held.recording()).unwrap(), fs::read(compacted.recording()).unwrap());
+    assert!(after.len() * 10 < before.len() * 9, "compaction wrote {} bytes for the {} of the daily layout", after.len(), before.len());
+    assert!(!recording_writer::compact::temporary(&compacted.recording()).exists(), "no copy is left beside the recording");
+    reads_the_same(&before, &after);
 }
 
 #[test]
