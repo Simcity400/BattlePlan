@@ -239,7 +239,7 @@ impl RecordedForms {
         dataset.withheld = Some(why.to_owned());
     }
 
-    fn write(dataset: &mut Recorded, tables: &mut FormTables<'_>, hour: Hour, first: bool, seed: bool) -> io::Result<()> {
+    fn write(dataset: &mut Recorded, tables: &mut FormTables<'_>, hour: Hour, first: bool) -> io::Result<()> {
         let Recorded { fold, writer, bytes, name, decl, .. } = &mut *dataset;
         let fault = match (fold, writer) {
             (Folding::Chain(fold), Writer::Chain { chain, series }) => {
@@ -255,7 +255,7 @@ impl RecordedForms {
                         if let (Some(series), Some(out)) = (series.as_mut(), fold.series()) {
                             bytes.clear();
                             out.take(bytes);
-                            if seed {
+                            if first {
                                 bytes.clear();
                                 out.seed(bytes);
                             }
@@ -268,7 +268,7 @@ impl RecordedForms {
             (Folding::Stream(stream), writer) => {
                 bytes.clear();
                 stream.take(bytes);
-                if seed {
+                if first {
                     bytes.clear();
                     stream.seed(bytes);
                 }
@@ -334,7 +334,7 @@ impl Forms for RecordedForms {
             self.driver.hour(hour.hour, hour.first, hour.store, &mut folds)?;
         }
         for dataset in &mut self.datasets {
-            Self::write(dataset, tables, hour.hour, hour.first, hour.first || self.resumed)?;
+            Self::write(dataset, tables, hour.hour, hour.first)?;
             if let Some(carry) = &mut dataset.carry
                 && !matches!(dataset.fold, Folding::Off)
             {
