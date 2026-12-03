@@ -30,9 +30,10 @@ const VALE: u32 = 11;
 struct Variant {
     ids: u32,
     content: bool,
+    staggered: Option<bool>,
 }
 
-const ORDINARY: Variant = Variant { ids: 500, content: true };
+const ORDINARY: Variant = Variant { ids: 500, content: true, staggered: None };
 
 fn tag(slot: u32) -> String {
     format!("Y{slot:02}")
@@ -170,7 +171,15 @@ fn campaign(variant: Variant) -> Campaign {
         snapshot(synthetic, TableId::Politics, &all.iter().map(|&slot| PoliticsRow { country: id(variant, slot), ruling_party: Some(1), ..PoliticsRow::default() }).collect::<Vec<_>>());
         snapshot(synthetic, TableId::PoliticalParties, &all.iter().map(|&slot| PoliticalPartyRow { country: id(variant, slot), id: 1, is_ruling: 1, token: b"zq_red".to_vec(), ..PoliticalPartyRow::default() }).collect::<Vec<_>>());
         snapshot(synthetic, TableId::Autonomy, &[] as &[replay_data::rows::AutonomyRow]);
-        let capitulated = if h >= 40 { vec![CapitulationRow { country: id(variant, 3), capitulated: 1, capitulated_hour: 40, ..CapitulationRow::default() }] } else { Vec::new() };
+        let capitulated = match variant.staggered {
+            None if h >= 40 => vec![CapitulationRow { country: id(variant, 3), capitulated: 1, capitulated_hour: 40, ..CapitulationRow::default() }],
+            None => Vec::new(),
+            Some(reversed) => {
+                let (early, late) = if reversed { (2, 3) } else { (3, 2) };
+                let row = |slot: u32| CapitulationRow { country: id(variant, slot), capitulated: u8::from(h >= 40), capitulated_hour: 40, ..CapitulationRow::default() };
+                [(early, 32), (late, 34)].into_iter().filter(|&(_, from)| h >= from).map(|(slot, _)| row(slot)).collect()
+            }
+        };
         snapshot(synthetic, TableId::Capitulation, &capitulated);
     });
     let last = i32::try_from(LAST).unwrap();
@@ -241,6 +250,16 @@ fn war_labels_name_each_war_from_its_goal_and_countries_and_keep_its_capitulatio
         other => panic!("a war without its content is not named: {other:?}"),
     };
     assert!(why.contains("not opened"), "the missing content is named: {why}");
+}
+
+#[test]
+fn war_labels_number_capitulations_first_seen_in_one_hour_alike_whichever_order_storage_holds_them() {
+    let listed = labels(Variant { staggered: Some(false), ..ORDINARY });
+    let reversed = labels(Variant { staggered: Some(true), ..ORDINARY });
+    assert!(text(cell(&listed[&41], "c:10.0:Y02#2@40", "kind")).is_some() && text(cell(&listed[&41], "c:30.0:Y03#3@40", "kind")).is_some(), "both countries capitulate at hour 40");
+    for (hour, state) in &listed {
+        assert!(Some(state) == reversed.get(hour), "hour {hour}: the same capitulations stored in another order label differently");
+    }
 }
 
 #[test]
