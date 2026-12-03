@@ -445,7 +445,7 @@ fn scripts_readiness_expires_on_view_schema_and_seek_but_keeps_camera_changes() 
     scripts.first_picture_shown(&view);
     live_reply(&mut fixture, &mut scripts);
     assert!(scripts.made_at(hour));
-    fixture.views.entry().playhead().seek(hour);
+    fixture.views.entry().expect("the playhead's views").playhead().seek(hour);
     assert!(!scripts.made_at(hour));
     assert!(scripts.raids(RECORDING.branch, ours).is_none());
 }
@@ -649,7 +649,7 @@ fn the_bounded_campaign_worker_replies_again_when_the_requested_music_changes() 
 
     let mut view = View { sound: false, ..View::default() };
     (view.graphics.counters, view.graphics.raid_icons) = (true, true);
-    let mut inputs = Inputs::new(fixture.views.entry().kinds(), super::NAME);
+    let mut inputs = Inputs::new(fixture.views.entry().expect("the playhead's views").kinds(), super::NAME);
     scripts.inputs(&view, &mut inputs).unwrap();
     assert!(!scripts.made_at(hour));
     assert!(!scripts.lags_while_playing());

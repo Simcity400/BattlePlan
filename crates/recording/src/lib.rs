@@ -36,6 +36,7 @@ pub use answers::Answer;
 pub use answers::{Answered, Answers};
 pub use batch::{Batch, Slot};
 pub use cells::{AliveAt, AliveRef, ColumnAt, ColumnRef};
+pub use clock::{Clock, Wall};
 pub use ids::{Carry, ColumnId, Field, FormId, ReasonId, RunId, SPAN_BEGAN, SPAN_FROM, SPAN_VALUES, StringId, TableId};
 pub use line::{Branch, Branches, Candidate, Choices, Evidence, Run};
 pub use reader::{Limits, Reader, ReaderMemory};

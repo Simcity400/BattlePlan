@@ -1,7 +1,7 @@
 
 use std::time::Instant;
 use super::{Buildings, Declared, FromLayer, Inspected, Install, NOT_SLOTTED, Placement, READ, Seen, Upper};
-use viewer_layer_core::{layers::{Carried, Change, Changed, Settling, Fed as Products, Gpu, Inputs, Layer, Published, Scope, Scoped, Sight, Upstream, View}, playhead_host::{Entry, OrdersPolicy, mirror::{Mirror, Mirrors}, views::Store}};
+use viewer_layer_core::{layers::{Carried, Change, Changed, Settling, Fed as Products, Gpu, Inputs, Layer, Published, Scope, Scoped, Sight, Upstream, View}, playhead_host::{OrdersPolicy, mirror::{Mirror, Mirrors}, views::{Store, Views}}};
 use playhead::Step;
 use replay_columnar::state::Kind;
 use replay_data::{Hour, rows::TableId};
@@ -287,7 +287,7 @@ pub struct BuildingsFed {
     spec: Buildings,
     policy: OrdersPolicy,
     lag_after_first_picture: bool,
-    entry: Option<Arc<Entry>>,
+    views: Option<Views>,
     wake: Option<Arc<dyn Fn() + Send + Sync>>,
     seek: Option<u64>,
     view: Option<View>,
@@ -335,7 +335,7 @@ impl BuildingsFed {
             spec: buildings,
             policy,
             lag_after_first_picture: false,
-            entry: None,
+            views: None,
             wake: None,
             seek: None,
             view: None,
@@ -482,7 +482,7 @@ impl BuildingsFed {
     }
 
     fn current_seek(&self) -> bool {
-        self.entry.as_ref().map(|entry| entry.playhead().epoch()) == self.seek
+        self.views.as_ref().map(Views::source_seek) == self.seek
     }
 
     fn revise(&mut self) {
@@ -657,7 +657,7 @@ impl Layer for BuildingsFed {
 
     fn views(&mut self, store: &Store) -> io::Result<()> {
         if self.tracks_request() {
-            self.entry = Some(Arc::clone(store.handle().entry()));
+            self.views = Some(store.handle());
             self.wake = Some(store.handle().progress_notifier());
         }
         Ok(())
@@ -692,7 +692,7 @@ impl Layer for BuildingsFed {
         self.declared_new = false;
         self.epoch += 1;
         if self.tracks_request() {
-            self.seek = self.entry.as_ref().map(|entry| entry.playhead().epoch());
+            self.seek = self.views.as_ref().map(Views::source_seek);
             self.revise();
         }
         self.owed = 0;
