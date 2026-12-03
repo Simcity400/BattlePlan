@@ -15,6 +15,7 @@ use crate::leaving::{Leave, LeavingEvent};
 use crate::library::{Entry, LibraryEvent};
 use crate::machine::{Kind, Token};
 use crate::map::{Camera, CameraMode, MapEvent, MapSurface, MapToggles};
+use crate::map_settings::{Counters, MapChange, MapChoices, MapScope, Sound, Switch, Texture, VisualMod};
 use crate::notice::{About, Dismissal, NoticeEvent};
 use crate::pages::{PagesEvent, SaveAs, Shift};
 use crate::playback::{PlaybackEvent, Speed, Step};
@@ -58,6 +59,14 @@ fn every_sendable_event() -> Vec<AppEvent> {
         AppEvent::Leave(Leave::Close),
         AppEvent::Leave(Leave::Restart),
         AppEvent::Settings(Settings::default()),
+        AppEvent::MapChoice(MapScope::Global, MapChange::Switch(Switch::Rivers, Some(false))),
+        AppEvent::MapChoice(MapScope::Global, MapChange::Samples(Some(8))),
+        AppEvent::MapChoice(MapScope::Global, MapChange::Texture(Some(Texture::Low))),
+        AppEvent::MapChoice(MapScope::Global, MapChange::Volume(Sound::Music, Some(40))),
+        AppEvent::MapChoice(MapScope::Global, MapChange::Fog(Some(false))),
+        AppEvent::MapChoice(MapScope::Global, MapChange::Inherit),
+        AppEvent::MapChoice(MapScope::Campaign(RecordingId("r1".into())), MapChange::Counters(Some(Counters::Countries(vec!["GER".into()])))),
+        AppEvent::MapChoice(MapScope::Tile(id), MapChange::VisualMods(Some(vec![VisualMod { id: "mod/a.mod".into(), name: "A".into() }]))),
         AppEvent::FoldersChecked { token: token(3), refused: Some("The data folder is inside it.".into()) },
         AppEvent::Visible(true),
         AppEvent::Visible(false),
@@ -142,7 +151,8 @@ fn every_sendable_event() -> Vec<AppEvent> {
             NoteEdit::Faction(recording_id.clone(), "axis".into(), Faction { colour: Some(Rgb(1, 2, 3)), name: Some("Axis".into()) }),
             NoteEdit::Counter(recording_id.clone(), "land".into(), vec!["GER".into()]),
             NoteEdit::Join(recording_id.clone(), "s1".into(), None),
-            NoteEdit::Map(recording_id.clone(), MapToggles { fog: Some(false), day_night: None, allied_plans: Some(true) }),
+            NoteEdit::Map(recording_id.clone(), MapToggles { fog: Some(false), choices: Box::new(MapChoices { switches: BTreeMap::from([(Switch::ShowAlliedPlans, true)]), ..MapChoices::default() }) }),
+            NoteEdit::MapChoice(recording_id.clone(), MapChange::Switch(Switch::DayNight, Some(false))),
             NoteEdit::Aircraft(recording_id, None),
             NoteEdit::Shared("axis".into(), Some(Rgb(9, 9, 9))),
             NoteEdit::ColourSet(ColourSet { id: "c1".into(), name: "Classic".into(), entries: vec![SetEntry { faction: "axis".into(), colour: Rgb(4, 5, 6), name: None }] }),
@@ -230,6 +240,7 @@ fn every_sendable_event() -> Vec<AppEvent> {
         Change::Reads(Reads::Shown),
         Change::Reads(Reads::Role(role)),
         Change::Map(MapToggles::default()),
+        Change::MapChoice(MapChange::Fog(Some(false))),
         Change::Settings(placement),
     ];
     events.extend(changes.map(|change| AppEvent::Frames(FramesEvent::Set(id, change))));
@@ -399,7 +410,7 @@ fn machine_of(event: &AppEvent) -> Option<(&'static str, &'static str)> {
         AppEvent::Theme(event) => ("theme editor", event.kind()),
         AppEvent::Input(event) => ("input", event.kind()),
         AppEvent::Details(event) => ("detail windows", event.kind()),
-        AppEvent::Go(_) | AppEvent::Load(_) | AppEvent::Open(_) | AppEvent::Show(_) | AppEvent::ChooseJoin { .. } | AppEvent::Note(_) | AppEvent::ResetWidget(_) | AppEvent::ExportOf(_) | AppEvent::Leave(_) | AppEvent::Settings(_) | AppEvent::FoldersChecked { .. } | AppEvent::Visible(_) | AppEvent::MapBorrowed(_) | AppEvent::Width(_) | AppEvent::Tick(_) | AppEvent::Missing { .. } | AppEvent::RetryBake { .. } | AppEvent::Damaged { .. } => return None,
+        AppEvent::Go(_) | AppEvent::Load(_) | AppEvent::Open(_) | AppEvent::Show(_) | AppEvent::ChooseJoin { .. } | AppEvent::Note(_) | AppEvent::ResetWidget(_) | AppEvent::ExportOf(_) | AppEvent::Leave(_) | AppEvent::Settings(_) | AppEvent::MapChoice(..) | AppEvent::FoldersChecked { .. } | AppEvent::Visible(_) | AppEvent::MapBorrowed(_) | AppEvent::Width(_) | AppEvent::Tick(_) | AppEvent::Missing { .. } | AppEvent::RetryBake { .. } | AppEvent::Damaged { .. } => return None,
     })
 }
 

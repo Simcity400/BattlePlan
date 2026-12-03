@@ -250,6 +250,7 @@ pub enum Change {
     Zoom(u16),
     Reads(Reads),
     Map(crate::map::MapToggles),
+    MapChoice(crate::map_settings::MapChange),
     Settings(Placement),
 }
 
@@ -539,6 +540,11 @@ impl Catalogue {
             Change::Zoom(zoom) => next.zoom = zoom,
             Change::Reads(reads) => next.reads = reads,
             Change::Map(toggles) => next.map = toggles,
+            Change::MapChoice(change) => {
+                let map = next.map.changed(&change);
+                map.choices.check()?;
+                next.map = map;
+            }
             Change::Settings(settings) => {
                 if settings.view != next.view {
                     next = self.one_change(&next, Change::View(settings.view.clone()))?;

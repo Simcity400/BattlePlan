@@ -408,7 +408,7 @@ impl App {
             pages: page_list,
             maps,
             notices: self.notices().shown().to_vec(),
-            settings: SettingsView { folders: self.settings().value().folders.clone(), session: self.session().clone(), appearance: self.settings().value().appearance.clone(), map: self.settings().value().map },
+            settings: SettingsView { folders: self.settings().value().folders.clone(), session: self.session().clone(), appearance: self.settings().value().appearance.clone(), map: self.settings().value().map.clone() },
             unsaved,
             writes: Writes { settings: write(self.settings()), layouts: write(self.layouts()), notes: write(self.notes()) },
             export,

@@ -567,6 +567,7 @@ pub enum NoteEdit {
     Counter(RecordingId, String, Vec<String>),
     Join(RecordingId, String, Option<String>),
     Map(RecordingId, crate::map::MapToggles),
+    MapChoice(RecordingId, crate::map_settings::MapChange),
     Aircraft(RecordingId, Option<String>),
     #[serde(skip)]
     Branch(RecordingId, Option<u64>),
@@ -594,6 +595,9 @@ impl Document for CampaignNotes {
             if !ids.insert(&set.id) {
                 return Err(Refusal(format!("Two colour sets share the id {}.", set.id)));
             }
+        }
+        for notes in self.campaigns.values() {
+            notes.map.choices.check()?;
         }
         Ok(())
     }
@@ -650,6 +654,7 @@ impl CampaignNotes {
                 }
             }),
             NoteEdit::Map(id, toggles) => next.campaign(id, |notes| notes.map = toggles),
+            NoteEdit::MapChoice(id, change) => next.campaign(id, |notes| notes.map = notes.map.changed(&change)),
             NoteEdit::Aircraft(id, aircraft) => next.campaign(id, |notes| notes.aircraft = aircraft),
             NoteEdit::Branch(id, branch) => next.campaign(id, |notes| notes.branch = branch),
             NoteEdit::Place(id, place) => next.campaign(id, |notes| notes.place = place),
