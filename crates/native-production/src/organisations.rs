@@ -234,6 +234,10 @@ pub(crate) fn lookup_organisation(
     organisation_identity(names, definitions, holders, links, link_col, lexical, literal_col, orgs, cols, slot)
 }
 
+pub(crate) fn id_after_slot(key: &str) -> Option<u64> {
+    key.split_once('/').and_then(|(_, id)| id.parse().ok())
+}
+
 pub(crate) fn filter_country_rows(state: &State, tag: &str) -> Result<State, String> {
     if let Some(why) = &state.missing {
         return Err(why.to_string());
