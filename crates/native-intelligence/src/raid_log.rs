@@ -3,13 +3,14 @@ use std::sync::Arc;
 
 use dataset::definitions::{Definitions, LEXICON, Lexicon, ProvinceNameQuery};
 use dataset::fold::{self, Facts, HOLDER_TABLES, Holder, Holding, Hour, In, Input, Seed};
+use dataset::handover::{self, Kept, Scalars};
 use dataset::log::{Amendment, Birth, IndexAdd, LogOut};
 use dataset::rows::reason;
 use dataset::stream::{Dark, Kind, Stream, StreamDataset};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape};
 use game_model::raids::{OUTCOME_CRITICAL_SUCCESS, OUTCOME_SUCCESS, PHASE_ENDED, PHASE_IN_PROGRESS};
 use replay_data::rows::{RaidRow, RaidScope, TableId};
-use widget_core::model::Cell;
+use widget_core::model::{Cell, Codec, CodecError, Reader, Writer};
 use widget_core::{Bound, Fixed, Text, TextValue, Value};
 
 pub static RAID_LOG: Descriptor = Descriptor {
@@ -190,9 +191,54 @@ pub struct RaidLog {
     links_complete: bool,
     live_raids: BTreeMap<u128, RawRaid>,
     raids_complete: bool,
-    open: HashMap<u128, RaidEpisode>,
+    open: Kept<u128, RaidEpisode>,
     state_names: HashMap<u32, TextValue>,
     next_id: u64,
+    told: Scalars,
+}
+
+const SCALARS: u8 = handover::OWN;
+const OPEN: u8 = handover::OWN + 1;
+
+fn put_episode(ep: &RaidEpisode, w: &mut Writer) {
+    w.i64(i64::from(ep.born));
+    w.u64(ep.log_id);
+    w.u64(u64::from(ep.raider));
+    w.i64(i64::from(ep.phase));
+    w.bool(ep.ended);
+    w.bool(ep.went_blind);
+    w.i64(i64::from(ep.date));
+    ep.raid_type.encode(w);
+    ep.victim.encode(w);
+    ep.place.encode(w);
+    w.bool(ep.place_known);
+    ep.preparation.encode(w);
+    ep.status.encode(w);
+    w.list(&ep.indexed, |w, &slot| w.u64(slot));
+}
+
+fn small(r: &mut Reader<'_>) -> Result<i32, CodecError> {
+    i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)
+}
+
+fn episode_of(r: &mut Reader<'_>) -> Result<RaidEpisode, CodecError> {
+    let born = small(r)?;
+    let log_id = r.u64()?;
+    let raider = u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)?;
+    let phase = small(r)?;
+    let ended = r.bool()?;
+    let went_blind = r.bool()?;
+    let date = small(r)?;
+    let raid_type = Cell::decode(r)?;
+    let victim = Cell::decode(r)?;
+    let place = Cell::decode(r)?;
+    let place_known = r.bool()?;
+    let preparation = Cell::decode(r)?;
+    let status = Cell::decode(r)?;
+    let indexed = r.list(Reader::u64)?;
+    let mut ep = RaidEpisode { born, log_id, raider, phase, ended, went_blind, date, raid_type, victim, place, place_known, preparation, status, indexed, last_cells: Vec::new() };
+    ep.last_cells = ep.cells();
+    Ok(ep)
 }
 
 impl RaidLog {
@@ -212,10 +258,15 @@ impl RaidLog {
             links_complete: false,
             live_raids: BTreeMap::new(),
             raids_complete: false,
-            open: HashMap::new(),
+            open: Kept::new(),
             state_names: HashMap::new(),
             next_id: 0,
+            told: Scalars::default(),
         }
+    }
+
+    fn scalars(&self) -> Vec<u8> {
+        handover::bytes(|w| w.u64(self.next_id))
     }
 
     fn reset(&mut self) {
@@ -224,6 +275,9 @@ impl RaidLog {
         self.links_complete = false;
         self.live_raids.clear();
         self.raids_complete = false;
+        for (_, ep) in self.open.iter() {
+            self.out.close(ep.born, ep.log_id);
+        }
         self.open.clear();
         self.next_id = 0;
     }
@@ -536,12 +590,16 @@ impl Stream for RaidLog {
             let mut keys: Vec<u128> = self.open.keys().copied().collect();
             keys.sort_unstable();
             for key in keys {
-                if let Some(ep) = self.open.get_mut(&key)
-                    && !ep.ended
+                if let Some(held) = self.open.get(&key)
+                    && !held.ended
                 {
+                    let mut ep = held.clone();
                     ep.went_blind = true;
                     ep.status = Cell::Text(TextValue::NotRecorded(reason(&why)));
-                    Self::emit_if_changed(&mut self.out, ep, Vec::new());
+                    Self::emit_if_changed(&mut self.out, &mut ep, Vec::new());
+                    if self.open.get(&key) != Some(&ep) {
+                        self.open.insert(key, ep);
+                    }
                 }
             }
             return;
@@ -552,10 +610,9 @@ impl Stream for RaidLog {
         for key in keys {
             let raw = self.live_raids[&key];
             let restart = self.open.get(&key).is_some_and(|ep| ep.raider != raw.raider || raw.phase < ep.phase);
-            if restart {
-                if let Some(mut old) = self.open.remove(&key)
-                    && !old.ended
-                {
+            if restart && let Some(mut old) = self.open.remove(&key) {
+                self.out.close(old.born, old.log_id);
+                if !old.ended {
                     old.date = at.hour;
                     old.status = Cell::Text(TextValue::NotRecorded(reason(OUTCOME_NOT_RECORDED)));
                     old.preparation = Cell::Value(Value::NotApplicable(reason(NOT_PREPARING)));
@@ -575,7 +632,8 @@ impl Stream for RaidLog {
             };
             let (raid_type_cell, (victim_cell, victim_slot), (place_cell, place_known)) = self.resolve_target(key, &raw, holding, &tokens, &targets, &provinces, &states, &province_names);
 
-            if let Some(ep) = self.open.get_mut(&key) {
+            if let Some(held) = self.open.get(&key) {
+                let mut ep = held.clone();
                 ep.phase = raw.phase;
                 ep.went_blind = false;
                 if ended && !ep.ended {
@@ -607,7 +665,10 @@ impl Stream for RaidLog {
                 }
                 ep.preparation = prep_cell;
                 ep.status = status_cell;
-                Self::emit_if_changed(&mut self.out, ep, added_index);
+                Self::emit_if_changed(&mut self.out, &mut ep, added_index);
+                if self.open.get(&key) != Some(&ep) {
+                    self.open.insert(key, ep);
+                }
             } else {
                 let date = if ended && raw.completion_recorded & RaidRow::END_HOUR_RECORDED != 0 {
                     raw.end_hour.unwrap_or(at.hour)
@@ -651,6 +712,7 @@ impl Stream for RaidLog {
         gone.sort_unstable();
         for key in gone {
             let Some(mut ep) = self.open.remove(&key) else { continue };
+            self.out.close(ep.born, ep.log_id);
             if ep.ended {
                 continue;
             }
@@ -668,10 +730,39 @@ impl Stream for RaidLog {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.open.settle();
         self.out.take(out)
     }
 
     fn seed(&mut self, out: &mut Vec<u8>) {
         self.out.seed(out)
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        out(handover::key(SCALARS, 0), self.scalars().as_slice());
+        self.out.export(handover::LOG, out) && self.open.export(OPEN, out, put_episode)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[SCALARS, handover::LOG, OPEN])?;
+        let mut scalars = handover::of(records, SCALARS);
+        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
+            return Err("the raid log's loose fields are not one record".to_owned());
+        };
+        self.next_id = handover::read("raid log's fields", bytes, |r| r.u64())?;
+        self.told.import();
+        self.out.import(handover::LOG, records)?;
+        self.open.import(OPEN, records, episode_of)
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let scalars = self.told.changed(handover::key(SCALARS, 0), self.scalars(), out);
+        let log = self.out.changed(handover::LOG, out);
+        let open = self.open.changed(OPEN, out, put_episode);
+        scalars && log && open
+    }
+
+    fn closed(&mut self, out: &mut dyn FnMut(i32, u64)) {
+        self.out.closed(out)
     }
 }
