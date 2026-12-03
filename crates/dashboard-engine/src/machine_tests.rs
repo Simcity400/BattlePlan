@@ -123,11 +123,11 @@ impl Drawn {
     }
 
     fn code(self) -> Fixed {
-        Fixed::from((i64::try_from(self.generation).unwrap() * 10_000 + i64::from(self.shows - FIRST)) * 10 + i64::from(self.grade))
+        Fixed::from((i64::try_from(self.generation).unwrap() * 10_000 + i64::from(self.shows - FIRST)) * 10 + i64::from(self.grade) + 1)
     }
 
     fn decode(value: Fixed) -> Option<Drawn> {
-        let units = i64::try_from(value.units()).ok()?;
+        let units = i64::try_from(value.units()).ok()?.checked_sub(1).filter(|units| *units >= 0)?;
         Some(Drawn { generation: u64::try_from(units / 100_000).ok()?, shows: FIRST + i32::try_from(units / 10 % 10_000).ok()?, grade: u8::try_from(units % 10).ok()? })
     }
 }
@@ -1356,7 +1356,9 @@ fn play(case: &Case, ops: &[Op]) -> Result<(), String> {
 }
 
 fn case() -> impl Strategy<Value = Case> {
-    let position = (FIRST - 30..LAST + 30, FIRST - 50..LAST, FIRST - 50..LAST + 1, any::<bool>(), any::<bool>(), any::<bool>());
+    let fine = prop_oneof![1 => Just(FIRST - 1), 1 => Just(FIRST), 6 => FIRST - 50..LAST];
+    let coarse = prop_oneof![1 => Just(FIRST), 7 => FIRST - 50..LAST + 1];
+    let position = (FIRST - 30..LAST + 30, fine, coarse, any::<bool>(), any::<bool>(), any::<bool>());
     let pacing = prop_oneof![Just(Pacing::Sixty), Just(Pacing::Thirty), Just(Pacing::Uneven)];
     let late = ((0..=LATE, 0..=LATE), 1..SPEEDS.len(), pacing, FIRST..FIRST + 60, any::<u64>());
     (position, late).prop_map(|((start, fine, coarse, then, fail, fades), ((a, b), pace, pacing, from, seed))| Case { start, fine, coarse, then, fail, fades, floor: a.min(b).min(2), late: a.max(b), pace, pacing, from, seed })
