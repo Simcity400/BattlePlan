@@ -625,6 +625,30 @@ where
         self.lookahead = None;
     }
 
+    fn keep_drawn(&mut self, decision: &Decision, built: &mut bool) -> (Body, TimeChip, Option<u64>) {
+        match self.kept.as_ref().map(|k| (k.content.clone(), k.shows, k.generation)) {
+            Some((state, shows, _)) if !self.consistent(shows) || !self.ready(&state) => self.hold(decision),
+            Some((state, shows, generation)) => match self.draw(&state, shows, None) {
+                Ok(b) => {
+                    *built = b;
+                    (Body::Held { since: shows }, TimeChip::Held { hour: shows }, Some(generation))
+                }
+                Err(_) => {
+                    self.kept = None;
+                    self.clear();
+                    (Body::Waiting, TimeChip::Reading { hour: decision.at, spinner: true }, None)
+                }
+            },
+            None => {
+                self.clear();
+                match decision.body {
+                    Body::Held { .. } => (Body::Waiting, TimeChip::Reading { hour: decision.at, spinner: true }, None),
+                    _ => (decision.body.clone(), decision.chip, None),
+                }
+            }
+        }
+    }
+
     fn hold(&mut self, decision: &Decision) -> (Body, TimeChip, Option<u64>) {
         match self.pictured.filter(|_| self.panel.model().is_some()) {
             Some(at) => (Body::Held { since: at }, TimeChip::Held { hour: at }, None),
@@ -932,7 +956,7 @@ where
                         (Body::NotRecorded { reason: Some(reason), span: None }, decision.chip, decision.generation)
                     }
                 },
-                (Body::Held { since }, Some(now)) if self.kept.as_ref().is_none_or(|k| !k.content.same(now)) && decision.generation.is_some() => {
+                (Body::Held { since }, Some(now)) if decision.behind && decision.generation.is_some_and(|newer| self.kept.as_ref().is_none_or(|k| newer > k.generation)) => {
                     let (since, generation) = (*since, decision.generation);
                     match self.draw(&now.clone(), since, None) {
                         Ok(b) => {
@@ -940,34 +964,14 @@ where
                             self.kept = generation.map(|generation| Kept { content: now.clone(), shows: since, rank: (since, 2), generation, model: None });
                             (Body::Held { since }, TimeChip::Held { hour: since }, generation)
                         }
-                        Err(_) => (Body::Waiting, TimeChip::Reading { hour: decision.at, spinner: true }, None),
+                        Err(_) => self.keep_drawn(&decision, &mut built),
                     }
                 }
                 (Body::NotRecorded { .. } | Body::OutsideRecording { .. } | Body::Failed { .. }, _) => {
                     self.clear();
                     (decision.body.clone(), decision.chip, decision.generation)
                 }
-                _ => match self.kept.as_ref().map(|k| (k.content.clone(), k.shows, k.generation)) {
-                    Some((state, shows, _)) if !self.consistent(shows) || !self.ready(&state) => self.hold(&decision),
-                    Some((state, shows, generation)) => match self.draw(&state, shows, None) {
-                        Ok(b) => {
-                            built = b;
-                            (Body::Held { since: shows }, TimeChip::Held { hour: shows }, Some(generation))
-                        }
-                        Err(_) => {
-                            self.kept = None;
-                            self.clear();
-                            (Body::Waiting, TimeChip::Reading { hour: decision.at, spinner: true }, None)
-                        }
-                    },
-                    None => {
-                        self.clear();
-                        match decision.body {
-                            Body::Held { .. } => (Body::Waiting, TimeChip::Reading { hour: decision.at, spinner: true }, None),
-                            _ => (decision.body.clone(), decision.chip, None),
-                        }
-                    }
-                },
+                _ => self.keep_drawn(&decision, &mut built),
             }
         };
         if let Some(generation) = generation {

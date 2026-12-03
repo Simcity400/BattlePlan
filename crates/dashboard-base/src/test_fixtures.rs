@@ -409,17 +409,17 @@ pub fn countries_recording(root: &std::path::Path, countries: u32, hours: i32) -
 }
 
 pub fn bakeable_recording(path: &std::path::Path, campaign: &[u8], hours: i32) {
-    bakeable_sessions(path, campaign, &[(0..hours, 0)], &|_, _| {});
+    bakeable_sessions(path, campaign, &[(0..hours, 0)], "", &|_, _| {});
 }
 
 pub fn bakeable_forked_recording(path: &std::path::Path, campaign: &[u8], hours: i32, reload: i32, lift: i64) {
-    bakeable_sessions(path, campaign, &[(0..hours, 0), (reload..hours, lift)], &|_, _| {});
+    bakeable_sessions(path, campaign, &[(0..hours, 0), (reload..hours, lift)], "", &|_, _| {});
 }
 
 pub fn bakeable_faction_recording(path: &std::path::Path, campaign: &[u8], hours: i32, dissolves: i32) {
     use replay_data::rows::{FactionGoalEntryRow, FactionMemberRow, FactionRow, LexicalTokenRow, TableId, TableRows};
     use replay_frame::frame::TableView;
-    bakeable_sessions(path, campaign, &[(0..hours, 0)], &|hour, frame| {
+    bakeable_sessions(path, campaign, &[(0..hours, 0)], "", &|hour, frame| {
         let standing = hour < dissolves;
         let mut factions = vec![FactionRow { id: 1, name: b"Zenith Accord".to_vec(), ..Default::default() }];
         let mut members = vec![FactionMemberRow { country: 701, faction: 1, ordinal: 0 }];
@@ -437,7 +437,50 @@ pub fn bakeable_faction_recording(path: &std::path::Path, campaign: &[u8], hours
     });
 }
 
-fn bakeable_sessions(path: &std::path::Path, campaign: &[u8], sessions: &[(std::ops::Range<i32>, i64)], extra: &dyn Fn(i32, &mut DecodedFrame)) {
+pub struct Army {
+    pub tag: &'static str,
+    pub name: &'static str,
+    pub divisions: u32,
+}
+
+pub fn bakeable_army_recording(path: &std::path::Path, campaign: &[u8], hours: i32, armies: &[Army]) {
+    use replay_data::rows::{CountryFactoriesRow, CountryGameScoreInputRow, DivisionLandInputsRow, DivisionManpowerContributor, DivisionRow, SubjectRow, TableId, TableRows};
+    use replay_frame::frame::TableView;
+    let names: String = armies.iter().map(|army| format!(" {}:0 \"{}\"\n", army.tag, army.name)).collect();
+    let id = |at: usize| 2_001 + u32::try_from(at).unwrap();
+    let countries: Vec<NamedCountry> = armies
+        .iter()
+        .enumerate()
+        .map(|(at, army)| {
+            let shade = (at % 8) as f32 / 8.0;
+            NamedCountry { slot: 20 + u32::try_from(at).unwrap(), id: id(at), tag: army.tag, name_tag: "", colour: [shade, 0.5, 1.0 - shade], group: if at % 2 == 0 { "zeal" } else { "calm" }, military: 3 }
+        })
+        .collect();
+    let mut divisions = Vec::new();
+    for (at, army) in armies.iter().enumerate() {
+        for _ in 0..army.divisions {
+            divisions.push((u64::try_from(divisions.len()).unwrap() + 1, id(at)));
+        }
+    }
+    bakeable_sessions(path, campaign, &[(0..hours, 0)], &names, &|hour, frame| {
+        let named = named_frame(hour, &countries);
+        for table in [TableId::Countries, TableId::CountryLinks, TableId::CountryAppearance, TableId::Politics, TableId::PoliticalParties] {
+            frame.tables[table.index()] = named.tables[table.index()].clone();
+        }
+        let rows = [
+            (TableId::CountryFactories, TableRows::CountryFactories(countries.iter().map(|country| CountryFactoriesRow { country: country.id, military_total_raw: 300_000, civilian_total_raw: 400_000, ..Default::default() }).collect())),
+            (TableId::Divisions, TableRows::Divisions(divisions.iter().map(|&(division, owner)| DivisionRow { id: division, roster_owner: owner, logical_owner: owner, expeditionary_owner: 0, template: 7, hit_points: 100_000, ..Default::default() }).collect())),
+            (TableId::DivisionLandInputs, TableRows::DivisionLandInputs(divisions.iter().map(|&(division, owner)| DivisionLandInputsRow { division, manpower: vec![DivisionManpowerContributor { country: owner, amount: 1000 }], ..Default::default() }).collect())),
+            (TableId::CountryGameScoreInputs, TableRows::CountryGameScoreInputs(countries.iter().map(|country| CountryGameScoreInputRow { country: country.id, army_count: Some(1), navy_count: Some(0), land_count: Some(1), air_state: CountryGameScoreInputRow::AIR_ABSENT, ..Default::default() }).collect())),
+            (TableId::Subjects, TableRows::Subjects(Vec::<SubjectRow>::new())),
+        ];
+        for (table, rows) in rows {
+            frame.tables[table.index()] = TableView::Complete(rows).into();
+        }
+    });
+}
+
+fn bakeable_sessions(path: &std::path::Path, campaign: &[u8], sessions: &[(std::ops::Range<i32>, i64)], names: &str, extra: &dyn Fn(i32, &mut DecodedFrame)) {
     use replay_data::rows::{
         AirBaseRegistrationRow, AirWingGameScoreStatsRow, CampaignRow, CountryFactoriesRow,
         CountryGameScoreInputRow, DivisionLandInputsRow, DivisionManpowerContributor, DivisionRow,
@@ -456,10 +499,11 @@ fn bakeable_sessions(path: &std::path::Path, campaign: &[u8], sessions: &[(std::
     game::enter();
     let root = Cleanup(std::env::temp_dir().join(format!("battleplan-synth-{}", uuid::Uuid::new_v4())));
     std::fs::create_dir_all(&root.0).unwrap();
+    let localisation = format!("\u{feff}l_english:\n ZZA:0 \"Zedland\"\n ZZB:0 \"Bexmark\"\n zz_foot:0 \"Striders\"\n{names}");
     let files = [
         (
             "localisation/english/zz_l_english.yml",
-            "\u{feff}l_english:\n ZZA:0 \"Zedland\"\n ZZB:0 \"Bexmark\"\n zz_foot:0 \"Striders\"\n",
+            localisation.as_str(),
         ),
         (
             "common/units/zz_walkers.txt",
