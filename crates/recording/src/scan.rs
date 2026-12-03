@@ -5,7 +5,7 @@ use std::sync::Arc;
 use crate::batch::{Ctx, Placed, Scope, filter, has_values};
 use crate::plane::{Plane, VALUE};
 use crate::source::{Epoch, RunInfo, TableInfo};
-use crate::{At, Cell, Changed, ColumnId, Field, History, Hour, Key, Line, Moves, Point, Refusal, Upcoming, Why};
+use crate::{At, Cell, Changed, ColumnId, Field, History, Hour, Key, Line, Moves, Point, Refusal, Standing, Upcoming, Why};
 
 fn ordered(from: Hour, to: Hour) -> (Hour, Hour, bool) {
     if to < from { (to, from, true) } else { (from, to, false) }
@@ -345,11 +345,15 @@ fn push(points: &mut Vec<Point>, point: Point) {
 }
 
 pub(crate) fn standing_segments(info: &TableInfo, first: Hour, last: Hour) -> Vec<(Hour, Hour, bool)> {
+    standing_segments_by(info, first, last, has_values)
+}
+
+pub(crate) fn standing_segments_by(info: &TableInfo, first: Hour, last: Hour, keep: fn(&Standing) -> bool) -> Vec<(Hour, Hour, bool)> {
     let mut segments = Vec::new();
     let mut start = first;
-    let mut values = has_values(&info.standing_at(first));
+    let mut values = keep(&info.standing_at(first));
     for &(hour, ref standing) in info.standing.iter().filter(|(hour, _)| *hour > first && *hour <= last) {
-        let now = has_values(standing);
+        let now = keep(standing);
         if now != values {
             segments.push((start, hour - 1, values));
             start = hour;
