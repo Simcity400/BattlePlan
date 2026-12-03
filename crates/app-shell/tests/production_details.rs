@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use app_shell::details::production::{self, Hit, ProducedRead, ProductionDetails, Wanted};
 use app_shell::details::reading::Missing;
-use app_shell::missing::DATA_MISSING;
+use app_shell::missing::{DASH, DATA_MISSING};
 use app_state::Machine;
 use app_state::details::{Area, DetailId, Details, DetailsEvent, Opening, Origin, Shown};
 use app_state::layout::PlacementId;
@@ -280,17 +280,23 @@ fn line_breakdown_window_switches_all_fourteen_factors_and_keeps_witnessed_fallb
     let fb_eff = bench.host.access(&bench.details, 1.0);
     let fb_win = fb_eff.iter().find(|w| w.id == fb_id).unwrap();
     assert!(fb_win.nodes.iter().any(|n| n.name == "Stored factory efficiency" && n.value.as_deref() == Some("50.00000 %")), "efficiency keeps witnessed fallback");
-    assert!(fb_win.nodes.iter().any(|n| n.name.contains("Line modifiers were not recorded")), "refusal warning is shown");
+    assert!(!fb_win.nodes.iter().any(|n| n.name.contains("were not recorded") || n.value.as_deref().is_some_and(|v| v.contains("were not recorded"))), "no sentence explains the refused factors");
 
     assert!(bench.host.press(fb_id, Hit::Factor(2)));
     bench.sync();
     let fb_cap = bench.host.access(&bench.details, 1.0);
     let fb_cap_win = fb_cap.iter().find(|w| w.id == fb_id).unwrap();
     assert!(
-        fb_cap_win.nodes.iter().any(|n| n.name == "Efficiency cap" && n.value.as_deref().is_some_and(|v| v.contains("Not recorded") && v.contains("Line modifiers were not recorded"))),
-        "unwitnessed factor names refusal"
+        fb_cap_win.nodes.iter().any(|n| n.name == "Efficiency cap" && n.value.as_deref() == Some(DASH)),
+        "an unwitnessed factor shows a dash"
     );
 
-    assert!(bench.host.focus_next(id, false), "Tab enters window focus order");
-    assert_eq!(bench.host.focused(id), Some(Hit::Close));
+    assert!(bench.host.focus_next(id, false), "Tab moves on from the pressed chip");
+    assert_eq!(bench.host.focused(id), Some(Hit::Factor(10)));
+    let (fresh, fresh_wants) = bench.open(production::LINE, "KQA#0/9101", 30);
+    let [Wanted::Line { seq: fresh_seq, .. }] = fresh_wants.as_slice() else { panic!("expected a fresh line read") };
+    bench.host.deliver_line(fresh, *fresh_seq, Ok(line_inputs(true)));
+    bench.sync();
+    assert!(bench.host.focus_next(fresh, false), "Tab enters window focus order");
+    assert_eq!(bench.host.focused(fresh), Some(Hit::Close));
 }

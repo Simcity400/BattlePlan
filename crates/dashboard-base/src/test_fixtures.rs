@@ -535,7 +535,9 @@ pub fn bakeable_details_recording(path: &std::path::Path, campaign: &[u8], nativ
         );
         let sampled = hour - hour % 24;
         let read = |table: TableId| SliceReadRow { table: table.index() as u32, owner: 701, sample_hour: sampled };
-        put(TableId::SliceReads, TableRows::SliceReads(vec![read(TableId::ResearchInputs), read(TableId::ResearchModifiers), read(TableId::ResearchAppliedBonuses)]));
+        let mut reads = vec![read(TableId::ResearchInputs), read(TableId::ResearchModifiers), read(TableId::ResearchAppliedBonuses)];
+        reads.sort_by_key(|row| row.table);
+        put(TableId::SliceReads, TableRows::SliceReads(reads));
         put(
             TableId::ResearchInputs,
             TableRows::ResearchInputs(vec![ResearchInputRow {
