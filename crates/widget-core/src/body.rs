@@ -1,19 +1,14 @@
 use std::fmt;
 
-use crate::date::{format_date_time, format_hour_span};
+use crate::date::format_hour_span;
+use crate::missing::{DATA_MISSING, RECORDING_GAP};
 
 pub const WAITING_BADGE_DELAY_MS: u64 = 400;
 pub const LOADING_LABEL_DELAY_MS: u64 = 2000;
 
-pub const OUTSIDE_MESSAGE: &str = "This time is outside the recording.";
-pub const UNRECORDED_MESSAGE: &str = "Not recorded at this time.";
 pub const NOTHING_SHOWN: &str = "Nothing to show at this date.";
 pub const NOTHING_RANKED: &str = "No country is above zero at this date.";
 pub const ABSENT_MESSAGE: &str = "This country does not exist at this date.";
-pub const UNKNOWN_REASON_FALLBACK: &str =
-    "BattlePlan couldn’t tell why. Details has the technical reason.";
-pub const DETAILS_HAS_REASON: &str = "Details has the technical reason.";
-pub const PARTIAL_PERIOD: &str = "Some hours in this period weren’t recorded.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Span {
@@ -667,111 +662,29 @@ impl StateText {
     }
 }
 
-pub fn capitalise_subject(text: &str) -> String {
-    let preserved = ["eAPM", "PP", "IC", "VP", "AI", "DLC"].iter().any(|lead| {
-        text.strip_prefix(lead)
-            .is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
-    });
-    let mut chars = text.chars();
-    match chars.next() {
-        Some(first) if !preserved => first.to_uppercase().chain(chars).collect(),
-        _ => text.to_owned(),
-    }
+fn time_actions(subject: &Subject) -> Vec<Action> {
+    if subject.pinned { vec![Action::ChangeTime] } else { Vec::new() }
 }
 
-pub fn cause_sentence(cause: &Cause, subject: Option<&str>) -> String {
-    let what = subject
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("this data");
-    match cause {
-        Cause::CaptureMode { mode } => match mode.as_deref() {
-            Some(mode) if mode != "map" => {
-                format!(
-                    "This is a {mode} recording, which holds the campaign map and battle windows only."
-                )
-            }
-            _ => "This is a Map recording, which holds the campaign map and battle windows only."
-                .to_owned(),
-        },
-        Cause::OlderFormat => format!("This recording was made before BattlePlan recorded {what}."),
-        Cause::FormatChanged => {
-            format!(
-                "BattlePlan changed how it records {what} after this recording was made, so it isn’t shown."
-            )
-        }
-        Cause::Mod { mod_name, what } => {
-            format!("{mod_name} changes {what} in a way BattlePlan can’t read yet.")
-        }
-        Cause::Dlc { dlc_name } => {
-            format!("This campaign was played without {dlc_name}, which {what} needs.")
-        }
-        Cause::GameBuild { version } => {
-            let mut chars = what.chars();
-            let capital: String = match chars.next() {
-                Some(first) => first.to_uppercase().chain(chars).collect(),
-                None => String::new(),
-            };
-            format!(
-                "{capital} couldn’t be checked against game version {version}, so it was withheld."
-            )
-        }
-        Cause::Damage => format!("Part of this recording is damaged, so {what} is withheld."),
+fn data_missing(subject: &Subject, reason: Option<&str>, cause: Option<&Cause>) -> StateText {
+    if let Some(reason) = reason.map(str::trim).filter(|r| !r.is_empty()) {
+        crate::missing::met_as(&subject.subject, reason, cause, None);
+    }
+    StateText {
+        title: Some(DATA_MISSING.to_owned()),
+        actions: time_actions(subject),
+        ..StateText::default()
     }
 }
 
 fn not_recorded_text(reason: &Option<String>, span: &Option<Span>, subject: &Subject) -> StateText {
-    let technical = reason.as_deref().map(str::trim).filter(|r| !r.is_empty());
-    let detail = match (span, technical) {
-        (Some(span), _) => Some(format!("From {}.", format_hour_span(span.first, span.last))),
-        (None, Some(_)) => Some(DETAILS_HAS_REASON.to_owned()),
-        (None, None) => None,
-    };
-    let mut actions = Vec::new();
-    if subject.pinned {
-        actions.push(Action::ChangeTime);
-    }
-    if let Some(technical) = technical {
-        actions.push(Action::Details {
-            technical: technical.to_owned(),
-        });
-    }
-    StateText {
-        title: Some(UNRECORDED_MESSAGE.to_owned()),
-        detail,
-        actions,
-        alert: false,
-    }
-}
-
-fn refused_text(refusal: &Refusal, subject: &Subject) -> StateText {
-    let own = refusal
-        .subject
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let shown = own.unwrap_or(&subject.subject);
-    let title = match (own, &refusal.cause) {
-        (Some(own), None) => format!("{} can’t be shown.", capitalise_subject(own)),
-        _ if !shown.is_empty() => format!("{} isn’t in this recording.", capitalise_subject(shown)),
-        _ => "Not in this recording.".to_owned(),
-    };
-    let detail = match (&refusal.cause, own) {
-        (Some(cause), _) => cause_sentence(cause, Some(shown)),
-        (None, Some(_)) if !refusal.reason.trim().is_empty() => refusal.reason.clone(),
-        _ => UNKNOWN_REASON_FALLBACK.to_owned(),
-    };
-    let actions = (!refusal.detail.is_empty())
-        .then(|| Action::Details {
-            technical: refusal.detail.clone(),
-        })
-        .into_iter()
-        .collect();
-    StateText {
-        title: Some(title),
-        detail: Some(detail),
-        actions,
-        alert: false,
+    match span {
+        Some(span) => StateText {
+            title: Some(format!("{RECORDING_GAP} \u{b7} {}", format_hour_span(span.first, span.last))),
+            actions: time_actions(subject),
+            ..StateText::default()
+        },
+        None => data_missing(subject, reason.as_deref(), None),
     }
 }
 
@@ -787,10 +700,7 @@ fn failed_text(failure: &Failure, retry: Retry, subject: &Subject) -> StateText 
         format!("Couldn’t load {what}.")
     };
     let technical = Some(failure.detail.as_str()).filter(|d| !d.is_empty());
-    let detail = match failure.reason.as_deref() {
-        Some(reason) if reason != title => Some(reason.to_owned()),
-        _ => technical.map(|_| UNKNOWN_REASON_FALLBACK.to_owned()),
-    };
+    let detail = failure.reason.as_deref().filter(|reason| *reason != title).map(str::to_owned);
     let mut actions = vec![Action::Retry(retry)];
     if let Some(technical) = technical {
         actions.push(Action::Details {
@@ -808,52 +718,23 @@ fn failed_text(failure: &Failure, retry: Retry, subject: &Subject) -> StateText 
 impl Body {
     pub fn text(&self, subject: &Subject) -> StateText {
         match self {
-            Body::Loading { label, label_shown } => StateText {
-                title: label_shown.then(|| match label {
-                    LoadingLabel::Loading => subject
-                        .loading_label
-                        .clone()
-                        .unwrap_or_else(|| format!("Loading {}…", subject.subject)),
-                    LoadingLabel::Reading => format!("Reading {}…", subject.subject),
-                }),
-                ..StateText::default()
-            },
-            Body::Waiting | Body::Picture | Body::Held { .. } => StateText::default(),
-            Body::OutsideRecording { covers } => StateText {
-                title: Some(OUTSIDE_MESSAGE.to_owned()),
-                detail: covers.map(|span| {
-                    format!(
-                        "The recording covers {} to {}.",
-                        format_date_time(span.first),
-                        format_date_time(span.last)
-                    )
-                }),
-                actions: if subject.pinned {
-                    vec![Action::ChangeTime]
-                } else {
-                    Vec::new()
-                },
-                alert: false,
-            },
+            Body::Loading { .. } | Body::Waiting | Body::Picture | Body::Held { .. } => StateText::default(),
+            Body::OutsideRecording { .. } => data_missing(subject, None, None),
             Body::NotRecorded { reason, span } => not_recorded_text(reason, span, subject),
-            Body::NotApplicable { reason } => StateText {
-                title: Some(reason.clone()),
-                ..StateText::default()
-            },
-            Body::Refused { refusal } => refused_text(refusal, subject),
+            Body::NotApplicable { reason } => data_missing(subject, Some(reason.as_str()), None),
+            Body::Refused { refusal } => data_missing(subject, Some(refusal.reason.as_str()), refusal.cause.as_ref()),
             Body::Failed { failure, retry } => failed_text(failure, *retry, subject),
             Body::Empty { reason } => match reason {
                 EmptyReason::Unbound { message } => StateText {
                     title: Some(message.clone()),
                     ..StateText::default()
                 },
-                EmptyReason::Nothing { message, partial } => StateText {
+                EmptyReason::Nothing { message, .. } => StateText {
                     title: Some(
                         message
                             .clone()
                             .unwrap_or_else(|| format!("No {} yet.", subject.things)),
                     ),
-                    detail: partial.then(|| PARTIAL_PERIOD.to_owned()),
                     ..StateText::default()
                 },
                 EmptyReason::NoMembers(scope) => StateText {

@@ -4,7 +4,7 @@ use scene_marks::Rect;
 use widget_core::list::{ListEvent, ListRules};
 use widget_core::model::RowKey;
 use widget_core::tooltip::{TipRow, TipValue, Tooltip};
-use widget_core::{Ctx, Drawn, Family, Input, Intent, Nav, Out, Previous, Rows, Shown, Skeleton, TextValue};
+use widget_core::{Ctx, Drawn, Family, Input, Intent, Nav, Out, Previous, Rows, Shown, TextValue};
 
 use crate::matrix::facts;
 use crate::matrix::layout::{self, MatrixLayout, MatrixState, MatrixTarget};
@@ -56,8 +56,6 @@ impl Family for HeatMatrix {
     type Layout = MatrixLayout;
     type Target = MatrixTarget;
     type Hover = Option<MatrixTarget>;
-
-    const SKELETON: Skeleton = Skeleton::Rows;
 
     fn retime(_: &MatrixModel, _: &MatrixLayout, hour: i32) -> Option<crate::matrix::model::MatrixDelta> {
         Some(crate::matrix::model::MatrixDelta { hour: Some(hour), ..crate::matrix::model::MatrixDelta::default() })

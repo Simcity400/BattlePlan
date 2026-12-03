@@ -17,8 +17,6 @@ pub struct Drawn {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Shown {
     Exact,
-    Partial,
-    AtLeast,
     Missing,
     Withheld,
 }
@@ -27,10 +25,8 @@ impl Shown {
     pub fn of(look: Look) -> Shown {
         match look {
             Look::Figure | Look::Zero => Shown::Exact,
-            Look::Partial => Shown::Partial,
-            Look::AtLeast => Shown::AtLeast,
             Look::NotApplicable => Shown::Withheld,
-            Look::NotRecorded | Look::GameWindowMissing | Look::Pending => Shown::Missing,
+            Look::NotRecorded | Look::Pending => Shown::Missing,
         }
     }
 }
@@ -39,7 +35,7 @@ pub const UNSHARED: &str = "This share cannot be worked out from the recorded fi
 
 fn unprintable(error: impl std::fmt::Display) -> Formatted {
     let reason = Reason::new(format!("This figure cannot be printed: {error}.")).expect("a non-empty reason");
-    Formatted { look: Look::NotApplicable, drawn: NOT_APPLICABLE_LABEL.to_owned(), exact: NOT_APPLICABLE_LABEL.to_owned(), spoken: reason.as_str().to_owned(), reason: Some(reason) }
+    Formatted { look: Look::NotApplicable, drawn: NOT_APPLICABLE_LABEL.to_owned(), exact: NOT_APPLICABLE_LABEL.to_owned(), spoken: NOT_APPLICABLE_LABEL.to_owned(), reason: Some(reason) }
 }
 
 pub fn printed(value: &Value, format: &Format) -> Formatted {
@@ -120,7 +116,7 @@ mod tests {
     fn a_share_holds_a_ratio_given_to_it_with_its_state() {
         let third = Ratio::of(Fixed::integer(1), Fixed::integer(3)).unwrap().unwrap();
         let given = Share::new(Value::partial(third, Reason::new("Some battles unread").unwrap(), Bound::Partial));
-        assert_eq!(given.text().look, Look::Partial);
+        assert_eq!(given.text().look, Look::Figure);
         assert_eq!(given.text().reason.as_ref().map(Reason::as_str), Some("Some battles unread"));
         assert!(given.fraction().is_some_and(|f| (f - 1.0 / 3.0).abs() < 1e-12));
         let worked = Share::of(&Value::known(Fixed::integer(1)), &Value::known(Fixed::integer(3)));

@@ -2,7 +2,7 @@
 use scene_marks::Rect;
 use widget_core::list::{ListEvent, ListRules};
 use widget_core::tooltip::{TipRow, Tooltip};
-use widget_core::{Ctx, Drawn, Family, Input, Intent, Out, Previous, Skeleton, TextValue};
+use widget_core::{Ctx, Drawn, Family, Input, Intent, Out, Previous, TextValue};
 
 use crate::facts::{cell, compose, is_heading, name_of, text_of};
 use crate::layout::{self, MeterLayout, MeterState, MeterTarget};
@@ -17,8 +17,6 @@ impl Family for Meters {
     type Layout = MeterLayout;
     type Target = MeterTarget;
     type Hover = Option<MeterTarget>;
-
-    const SKELETON: Skeleton = Skeleton::Rows;
 
     fn retime(_: &MeterModel, _: &MeterLayout, hour: i32) -> Option<crate::model::MeterDelta> {
         Some(crate::model::MeterDelta { hour: Some(hour), ..crate::model::MeterDelta::default() })

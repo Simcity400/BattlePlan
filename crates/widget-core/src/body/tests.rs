@@ -191,27 +191,11 @@ fn precedence_follows_the_current_interface() {
 fn each_state_carries_the_words_the_interface_shows_today() {
     let plain = subject(false);
     let pinned = subject(true);
-    let loading = Body::Loading {
-        label: LoadingLabel::Loading,
-        label_shown: true,
-    };
-    assert_eq!(
-        loading.text(&plain).title.as_deref(),
-        Some("Loading army losses…")
-    );
-    let reading = Body::Loading {
-        label: LoadingLabel::Reading,
-        label_shown: true,
-    };
-    assert_eq!(
-        reading.text(&plain).title.as_deref(),
-        Some("Reading army losses…")
-    );
-    let hidden = Body::Loading {
-        label: LoadingLabel::Loading,
-        label_shown: false,
-    };
-    assert_eq!(hidden.text(&plain).title, None);
+    for label in [LoadingLabel::Loading, LoadingLabel::Reading] {
+        for label_shown in [false, true] {
+            assert_eq!(Body::Loading { label, label_shown }.text(&plain), StateText::default(), "loading is an animation, never a word");
+        }
+    }
 
     let first = game_base::calendar::engine_hour(game_base::calendar::GameDate {
         year: 1936,
@@ -227,14 +211,8 @@ fn each_state_carries_the_words_the_interface_shows_today() {
         }),
     }
     .text(&pinned);
-    assert_eq!(
-        outside.title.as_deref(),
-        Some("This time is outside the recording.")
-    );
-    assert_eq!(
-        outside.detail.as_deref(),
-        Some("The recording covers 1 Jan 1936 · 01:00 to 2 Jan 1936 · 01:00.")
-    );
+    assert_eq!(outside.title.as_deref(), Some("Data missing"));
+    assert_eq!(outside.detail, None, "nothing about time outside the recording");
     assert_eq!(outside.actions, [Action::ChangeTime]);
 
     let gap = Body::NotRecorded {
@@ -245,110 +223,38 @@ fn each_state_carries_the_words_the_interface_shows_today() {
         }),
     }
     .text(&plain);
-    assert_eq!(gap.title.as_deref(), Some("Not recorded at this time."));
-    assert_eq!(
-        gap.detail.as_deref(),
-        Some("From 1 Jan 1936 · 01:00 to 06:00.")
-    );
-    assert_eq!(
-        gap.actions,
-        [Action::Details {
-            technical: "gap 12".into()
-        }]
-    );
-    assert_eq!(
-        gap.announcement().as_deref(),
-        Some("Not recorded at this time. From 1 Jan 1936 · 01:00 to 06:00.")
-    );
+    assert_eq!(gap.title.as_deref(), Some("Recording gap · 1 Jan 1936 · 01:00 to 06:00"));
+    assert_eq!((gap.detail, gap.actions), (None, Vec::new()), "a gap keeps its dates and nothing else");
     let bare = Body::NotRecorded {
         reason: Some("table absent".into()),
         span: None,
     }
-    .text(&plain);
-    assert_eq!(
-        bare.detail.as_deref(),
-        Some("Details has the technical reason.")
-    );
+    .text(&pinned);
+    assert_eq!(bare.title.as_deref(), Some("Data missing"));
+    assert_eq!((bare.detail, bare.actions), (None, vec![Action::ChangeTime]), "no reason and no Details button");
 
-    let refusal = |subject: Option<&str>, cause: Option<Cause>, reason: &str| Body::Refused {
+    let refusal = |cause: Option<Cause>, reason: &str| Body::Refused {
         refusal: Refusal {
-            subject: subject.map(str::to_owned),
+            subject: Some("convoy routes".into()),
             cause,
             reason: reason.into(),
             detail: "refused: build".into(),
         },
     };
-    let by_cause = refusal(
-        None,
-        Some(Cause::Dlc {
-            dlc_name: "No Step Back".into(),
-        }),
-        "",
-    )
-    .text(&plain);
-    assert_eq!(
-        by_cause.title.as_deref(),
-        Some("Army losses isn’t in this recording.")
-    );
-    assert_eq!(
-        by_cause.detail.as_deref(),
-        Some("This campaign was played without No Step Back, which army losses needs.")
-    );
-    let named = refusal(Some("convoy routes"), None, "Routes were not read.").text(&plain);
-    assert_eq!(
-        named.title.as_deref(),
-        Some("Convoy routes can’t be shown.")
-    );
-    assert_eq!(named.detail.as_deref(), Some("Routes were not read."));
-    let unknown = refusal(None, None, "").text(&plain);
-    assert_eq!(unknown.detail.as_deref(), Some(UNKNOWN_REASON_FALLBACK));
-    let causes = [
-        (
-            Cause::CaptureMode { mode: None },
-            "This is a Map recording, which holds the campaign map and battle windows only.",
-        ),
-        (
-            Cause::CaptureMode {
-                mode: Some("Battle".into()),
-            },
-            "This is a Battle recording, which holds the campaign map and battle windows only.",
-        ),
-        (
-            Cause::OlderFormat,
-            "This recording was made before BattlePlan recorded army losses.",
-        ),
-        (
-            Cause::FormatChanged,
-            "BattlePlan changed how it records army losses after this recording was made, so it isn’t shown.",
-        ),
-        (
-            Cause::Mod {
-                mod_name: "Kaiserreich".into(),
-                what: "states".into(),
-            },
-            "Kaiserreich changes states in a way BattlePlan can’t read yet.",
-        ),
-        (
-            Cause::GameBuild {
-                version: "1.15.3".into(),
-            },
-            "Army losses couldn’t be checked against game version 1.15.3, so it was withheld.",
-        ),
-        (
-            Cause::Damage,
-            "Part of this recording is damaged, so army losses is withheld.",
-        ),
-    ];
-    for (cause, sentence) in causes {
-        assert_eq!(cause_sentence(&cause, Some("army losses")), sentence);
+    for refused in [refusal(Some(Cause::Dlc { dlc_name: "No Step Back".into() }), ""), refusal(None, "Routes were not read."), refusal(None, "")] {
+        let said = refused.text(&plain);
+        assert_eq!(said.title.as_deref(), Some("Data missing"));
+        assert_eq!((said.detail, said.actions), (None, Vec::new()), "{refused:?}");
     }
     assert_eq!(
-        cause_sentence(&Cause::OlderFormat, None),
-        "This recording was made before BattlePlan recorded this data."
+        Body::NotApplicable {
+            reason: "Estrel has no navy at this time.".into()
+        }
+        .text(&plain)
+        .title
+        .as_deref(),
+        Some("Data missing")
     );
-    assert_eq!(capitalise_subject("IC spent"), "IC spent");
-    assert_eq!(capitalise_subject("ICBMs"), "ICBMs");
-    assert_eq!(capitalise_subject("army"), "Army");
 
     let failed = Body::Failed {
         failure: Failure {
@@ -380,7 +286,7 @@ fn each_state_carries_the_words_the_interface_shows_today() {
     }
     .text(&plain);
     assert_eq!(crashed.title.as_deref(), Some("Couldn’t load this widget."));
-    assert_eq!(crashed.detail.as_deref(), Some(UNKNOWN_REASON_FALLBACK));
+    assert_eq!(crashed.detail, None);
 
     let empty = Body::Empty {
         reason: EmptyReason::Nothing {
@@ -390,10 +296,7 @@ fn each_state_carries_the_words_the_interface_shows_today() {
     }
     .text(&plain);
     assert_eq!(empty.title.as_deref(), Some("No battles yet."));
-    assert_eq!(
-        empty.detail.as_deref(),
-        Some("Some hours in this period weren’t recorded.")
-    );
+    assert_eq!(empty.detail, None, "an empty period says nothing about unrecorded hours");
     let members = Body::Empty {
         reason: EmptyReason::NoMembers(NoMembers::Yet),
     }
@@ -419,15 +322,6 @@ fn each_state_carries_the_words_the_interface_shows_today() {
     assert_eq!(
         holder.title.as_deref(),
         Some("GER named more than one country in this campaign. Which one?")
-    );
-    assert_eq!(
-        Body::NotApplicable {
-            reason: "Estrel has no navy at this time.".into()
-        }
-        .text(&plain)
-        .title
-        .as_deref(),
-        Some("Estrel has no navy at this time.")
     );
     for scope in [
         NoMembers::Ever,

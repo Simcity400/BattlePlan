@@ -6,7 +6,7 @@ use widget_core::list::{ListEvent, ListRules, clamp_scroll};
 use widget_core::model::RowKey;
 use widget_core::tooltip::{TipRow, TipValue, Tooltip};
 use widget_core::value::Direction;
-use widget_core::{Ctx, Drawn, Family, Input, Intent, Nav, Out, Previous, Rows, Shown, Skeleton};
+use widget_core::{Ctx, Drawn, Family, Input, Intent, Nav, Out, Previous, Rows, Shown};
 
 use crate::facts::{self, name_of};
 use crate::layout::{self, Mark, TableLayout, TableState, TableTarget};
@@ -22,8 +22,6 @@ impl Family for TableFamily {
     type Layout = TableLayout;
     type Target = TableTarget;
     type Hover = Option<TableTarget>;
-
-    const SKELETON: Skeleton = Skeleton::Rows;
 
     fn retime(model: &TableModel, layout: &TableLayout, hour: i32) -> Option<crate::model::TableModelDelta> {
         let (lo, hi) = (hour.min(model.hour), hour.max(model.hour));

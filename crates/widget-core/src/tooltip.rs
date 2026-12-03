@@ -3,6 +3,7 @@ use scene_marks::Rect;
 use crate::art::Art;
 use crate::format::{Formatted, Look};
 use crate::model::Paint;
+use crate::value::{NO_VALUE, Reason};
 
 pub const EXACT_VALUE: &str = "Exact value";
 pub const PINNED: &str = "Pinned";
@@ -19,11 +20,10 @@ pub enum Tone {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TipValue {
     Figure(String),
-    Partial { figure: String, reason: String },
-    AtLeast { figure: String, reason: String },
-    NotRecorded(String),
-    NotApplicable(String),
-    Pending(String),
+    Partial { figure: String, reason: Reason },
+    NotRecorded(Reason),
+    NotApplicable(Reason),
+    Pending(Reason),
     Text(String),
 }
 
@@ -35,21 +35,20 @@ fn rational(exact: &str) -> bool {
 }
 
 pub fn exact_of(formatted: &Formatted) -> Option<&str> {
-    let figure = matches!(formatted.look, Look::Figure | Look::Zero | Look::Partial | Look::AtLeast);
+    let figure = matches!(formatted.look, Look::Figure | Look::Zero);
     (figure && formatted.exact != formatted.drawn && !rational(&formatted.exact)).then_some(formatted.exact.as_str())
 }
 
 impl TipValue {
     pub fn of(formatted: &Formatted) -> TipValue {
-        let reason = || formatted.reason.as_ref().map(|r| r.as_str().to_owned()).unwrap_or_default();
+        let reason = || formatted.reason.clone().unwrap_or_else(|| Reason::from(NO_VALUE));
         let shown = || formatted.drawn.clone();
-        match formatted.look {
-            Look::Figure | Look::Zero => TipValue::Figure(shown()),
-            Look::Partial => TipValue::Partial { figure: shown(), reason: reason() },
-            Look::AtLeast => TipValue::AtLeast { figure: shown(), reason: reason() },
-            Look::NotRecorded | Look::GameWindowMissing => TipValue::NotRecorded(reason()),
-            Look::NotApplicable => TipValue::NotApplicable(reason()),
-            Look::Pending => TipValue::Pending(reason()),
+        match (formatted.look, &formatted.reason) {
+            (Look::Figure | Look::Zero, None) => TipValue::Figure(shown()),
+            (Look::Figure | Look::Zero, Some(reason)) => TipValue::Partial { figure: shown(), reason: reason.clone() },
+            (Look::NotRecorded, _) => TipValue::NotRecorded(reason()),
+            (Look::NotApplicable, _) => TipValue::NotApplicable(reason()),
+            (Look::Pending, _) => TipValue::Pending(reason()),
         }
     }
 
@@ -58,7 +57,6 @@ impl TipValue {
         match self {
             TipValue::Figure(f) => TipValue::Figure(format!("{f} {unit}")),
             TipValue::Partial { figure, reason } => TipValue::Partial { figure: format!("{figure} {unit}"), reason },
-            TipValue::AtLeast { figure, reason } => TipValue::AtLeast { figure: format!("{figure} {unit}"), reason },
             other => other,
         }
     }

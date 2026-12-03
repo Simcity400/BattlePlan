@@ -3,7 +3,7 @@ use std::sync::Arc;
 use scene_marks::Rect;
 use widget_core::list::{ListEvent, ListRules};
 use widget_core::tooltip::{TipRow, TipValue, Tooltip};
-use widget_core::{Ctx, Drawn, Family, Input, Intent, Look, Out, Previous, Skeleton};
+use widget_core::{Ctx, Drawn, Family, Input, Intent, Look, Out, Previous};
 
 use crate::facts::{Cols, Index, compose_edge, compose_node, ends_named, format_of, others_label, tip, title};
 use crate::layout::{self, FlowLayout, FlowState, FlowTarget, end_name};
@@ -21,8 +21,6 @@ impl Family for Flow {
     type Layout = FlowLayout;
     type Target = FlowTarget;
     type Hover = Option<FlowTarget>;
-
-    const SKELETON: Skeleton = Skeleton::Rows;
 
     fn retime(_: &FlowModel, _: &FlowLayout, hour: i32) -> Option<crate::model::FlowDelta> {
         Some(crate::model::FlowDelta { hour: Some(hour), ..crate::model::FlowDelta::default() })

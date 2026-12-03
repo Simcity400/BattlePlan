@@ -307,6 +307,7 @@ impl<F: Family> Panel<F> {
         }
         self.dirty = false;
         self.fault = None;
+        let _within = crate::missing::within(&self.subject.subject);
         if self.env != Some(env) {
             self.env = Some(env);
             self.out.forget();
@@ -368,7 +369,7 @@ impl<F: Family> Panel<F> {
             }
             _ => {
                 let text = state_body.text(&self.subject);
-                states::marks(state_body, &text, F::SKELETON, body, &body_cx, &mut self.out);
+                states::marks(state_body, &text, body, &body_cx, &mut self.out);
                 if let Some(laid) = self.laid.take() {
                     self.retire(laid.inputs);
                 }
@@ -395,7 +396,7 @@ impl<F: Family> Panel<F> {
             self.out.group(Key::of("frame"), self.frame_stamp, |out| frame::marks(content, fl, hover, lit, cx, out));
             self.out.begin_body(states::opacity(&failed, cx));
             let text = failed.text(&self.subject);
-            states::marks(&failed, &text, F::SKELETON, fl.body, cx, &mut self.out);
+            states::marks(&failed, &text, fl.body, cx, &mut self.out);
             self.scene.reconcile_from(&mut self.out.b, Fades::NONE);
             self.scene.preserve_faults(faults);
             self.fault = Some(failed);
