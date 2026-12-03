@@ -412,9 +412,11 @@ impl Months {
             return;
         }
         let mut totals: BTreeMap<u32, Option<i64>> = BTreeMap::new();
-        for (row, key) in rates.rows() {
+        let mut rows = rates.rows();
+        rows.sort_unstable_by_key(|&(_, key)| key);
+        for (row, key) in rows {
             if (key >> 64) as u8 == DockyardRepairRateRow::TOTAL {
-                totals.insert((key >> 72) as u32, rates.number(self.rate, row));
+                totals.entry((key >> 72) as u32).or_insert_with(|| rates.number(self.rate, row));
             }
         }
         let lost: Vec<u32> = self.repairs.iter().filter(|(id, sum)| !totals.contains_key(*id) && sum.is_ok()).map(|(&id, _)| id).collect();
