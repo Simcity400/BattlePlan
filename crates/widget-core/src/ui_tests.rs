@@ -181,7 +181,7 @@ fn every_body_state_draws_its_sentence_and_offers_its_actions() {
     ];
     for body in missing {
         let (spoken, targets, hatched) = state(&body);
-        assert_eq!(spoken, vec!["Data missing".to_owned()], "{body:?}");
+        assert_eq!(spoken, vec!["Data missing".to_owned(), "Change time".to_owned()], "{body:?}");
         assert_eq!(targets, vec![Target::Action(Action::ChangeTime)], "a pinned widget offers only to change time: {body:?}");
         assert!(!hatched, "missing data is never a hatched box: {body:?}");
     }
@@ -928,6 +928,33 @@ fn a_pulse_that_runs_while_paused_is_declared_once_and_waves_by_the_clock_inside
 }
 
 #[test]
+fn the_loading_dots_pulse_in_turn_and_sit_still_at_full_ink_under_reduced_motion() {
+    use scene_marks::Key;
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let area = Rect::new(12.0, 38.0, 588.0, 390.0);
+    let mut out: Out<u8> = Out::new();
+    out.begin();
+    states::busy(area, &cx, &mut out);
+    let mut scene = Scene::new();
+    scene.reconcile_from(&mut out.b, Fades::NONE);
+    let _ = scene.patch();
+    let n = k.styles.frame.busy_dot_count as usize;
+    let dots = states::busy_dots(area, &cx);
+    assert_eq!(dots.len(), n);
+    assert!(dots.iter().all(|d| d.x0 >= area.x0 && d.x1 <= area.x1 && d.y0 >= area.y0 && d.y1 <= area.y1), "the dots sit inside the body they stand in for: {dots:?}");
+    let key = |i: usize| Key::of(("state", "busy", i));
+    let mut pose = Pose::new();
+    let playing = Clock { dt: 1.0 / 60.0, fraction: 0.0, interval: 1.0, playing: true, reduced: false, reset: false };
+    pose.apply(out.picture(), &playing, &k.tokens, &mut scene);
+    let phases: Vec<f32> = (0..n).map(|i| scene.wave(key(i)).expect("every dot waves").phase).collect();
+    assert!(phases.windows(2).all(|w| w[1] > w[0]), "one after another: {phases:?}");
+    pose.apply(out.picture(), &Clock { reduced: true, ..playing }, &k.tokens, &mut scene);
+    assert!((0..n).all(|i| scene.wave(key(i)).is_none()), "reduced motion holds every dot still");
+    assert!(scene.draw_list().iter().all(|(_, s)| s.wave().is_none() && (s.opacity - 1.0).abs() < 1e-6), "at full ink");
+}
+
+#[test]
 fn a_live_header_while_playing_declares_its_pulse_once_and_a_quiet_frame_patches_nothing() {
     let k = kit();
     let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
@@ -1173,6 +1200,70 @@ fn every_retired_model_comes_back_in_the_order_it_retired() {
     }
     let back: Vec<u8> = std::iter::from_fn(|| p.recycle()).map(|m| m.0).collect();
     assert_eq!(back, vec![1, 2], "a retirement nobody collected is kept, not overwritten");
+}
+
+struct Reported;
+
+impl Family for Reported {
+    type Model = Count;
+    type State = ();
+    type Layout = Vec<crate::format::Formatted>;
+    type Target = u8;
+    type Hover = ();
+
+    fn layout(m: &Count, _: Option<&Count>, _: &(), _: Rect, _: &Ctx<'_>) -> Vec<crate::format::Formatted> {
+        use crate::format::{FormatOptions, format_text};
+        use crate::value::{Bound, Reason, Text, TextValue};
+        let why = |text: &str| Reason::new(format!("{text} {}", m.0)).unwrap();
+        let options = FormatOptions { figure: Some("Name"), compact: false };
+        vec![
+            format_text(&TextValue::NotRecorded(why("no name at hour")), &options),
+            format_text(&TextValue::Partial { text: Text::new("Arvenia").unwrap(), reason: why("name read late at hour"), bound: Bound::Partial }, &options),
+        ]
+    }
+
+    fn marks(_: &Count, _: &Vec<crate::format::Formatted>, _: &(), _: &Ctx<'_>, _: &mut Out<u8>) {}
+
+    fn reduce(_: &Count, _: &Vec<crate::format::Formatted>, _: &(), _: &Input<u8>, _: &Ctx<'_>) -> ((), Vec<Intent>) {
+        ((), Vec::new())
+    }
+
+    fn pointed(_: &Count, _: &(), _: &Vec<crate::format::Formatted>) -> Option<u8> {
+        None
+    }
+
+    fn tooltip(_: &Count, _: &Vec<crate::format::Formatted>, _: &u8, _: Option<Rect>) -> Option<Tooltip> {
+        None
+    }
+
+    fn drawn(_: &Count, l: &Vec<crate::format::Formatted>) -> Vec<Drawn> {
+        l.iter().map(|f| Drawn { subject: "".into(), fact: "name".into(), shown: Shown::of(f.look) }).collect()
+    }
+}
+
+#[test]
+fn a_widget_reports_each_dash_and_plain_partial_it_draws_to_the_recording_once_under_its_subject() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let recording = std::sync::Arc::new(unheld::Unheld::default());
+    let mut p: Panel<Reported> = Panel::new(content(), subject(), (300.0, 200.0));
+    p.set_body(Body::Picture);
+    {
+        let _entered = recording.enter();
+        for v in [1, 1, 2] {
+            p.set_model(Valid::new(Count(v, 0)).unwrap(), None);
+            p.rebuild(&cx, Fades::NONE);
+        }
+    }
+    p.set_model(Valid::new(Count(3, 0)).unwrap(), None);
+    p.rebuild(&cx, Fades::NONE);
+    let drawn: Vec<String> = Reported::layout(&Count(1, 0), None, &(), Rect::new(0.0, 0.0, 0.0, 0.0), &cx).into_iter().map(|f| f.drawn).collect();
+    assert_eq!(drawn, vec![crate::missing::DASH.to_owned(), "Arvenia".to_owned()], "a missing name is a dash and a partial one is plain");
+    let mut met: Vec<(String, Vec<String>)> = recording.groups().into_iter().map(|g| (g.reason, g.data.into_iter().map(|(data, _)| data).collect())).collect();
+    met.sort();
+    let both = || vec!["Name".to_owned(), "naval losses".to_owned()];
+    let expected: Vec<(String, Vec<String>)> = ["name read late at hour 1", "name read late at hour 2", "no name at hour 1", "no name at hour 2"].into_iter().map(|r| (r.to_owned(), both())).collect();
+    assert_eq!(met, expected, "each distinct reason once, under the widget's subject and the figure's label, and nothing after the recording is left");
 }
 
 struct Stilled;
