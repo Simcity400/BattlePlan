@@ -18,6 +18,7 @@ pub const LONGEST_WAIT: f64 = 1.0;
 pub const ZOOM_NOT_DRAWN: &str = "The drawn interface zoom did not reach the setting, so the native click was not sent";
 pub const CLICK_LOST: &str = "A native click did not come back to the window";
 pub const DRAWS_ALWAYS: &str = "A “draw” step is for the headless driver; a window draws and presents every frame it turns";
+pub const POPOUT_HEADLESS: &str = "A “popout-lost” step is for the headless driver; a window’s pop-out is lost by the system";
 pub const MEASURES_HEADLESS: &str = "A measurement step runs only with --headless, where the script paces the frames it times.";
 const DELIVERY_FRAMES: u64 = 120;
 
@@ -186,6 +187,7 @@ impl Driver {
                 Action::Frames { count, dt } => self.wait = f64::from(count) * dt,
                 Action::Settle | Action::WaitBakes | Action::Visible(_) => {}
                 Action::DeviceLost => shell.mark_device_lost("the script reported the device lost"),
+                Action::PopOutLost => return Err(POPOUT_HEADLESS.into()),
                 Action::Shot(path) => {
                     self.shot = Some(path);
                     self.wait = f64::MIN_POSITIVE;
@@ -208,6 +210,14 @@ enum Message {
     Redraw,
     Wake,
     Open(std::path::PathBuf),
+    PopOutMade(app_state::Token, Arc<Winit>),
+    PopOutNotMade(app_state::Token, String),
+    PopOutMoved(app_state::Token, Result<(), String>),
+    PopOutEvents(Vec<egui::Event>),
+    PopOutWindow(Window),
+    PopOutScale(f32),
+    PopOutFocused(bool),
+    PopOutClose,
 }
 
 enum Back {
@@ -215,9 +225,44 @@ enum Back {
     Access(egui_winit::accesskit_winit::Event),
     Resize([u32; 2]),
     Click(egui::Pos2),
-    Grab(bool),
+    Grab(bool, bool),
     Arrived,
     Exit,
+    PopOutMake(app_state::Token),
+    PopOutNext(app_state::Token),
+    PopOutDrop,
+    PopOutPlatform(Box<egui::PlatformOutput>),
+}
+
+struct Popped {
+    token: app_state::Token,
+    window: Arc<Winit>,
+    surface: wgpu::Surface<'static>,
+    state: Window,
+    configured: [u32; 2],
+    scale: f32,
+    focused: bool,
+    events: Vec<egui::Event>,
+    lost: SurfaceState,
+}
+
+pub fn next_monitor(count: usize, at: Option<usize>) -> Option<usize> {
+    (count > 1).then(|| at.map_or(0, |at| (at + 1) % count))
+}
+
+fn placeable(window: &Winit) -> bool {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    !window.window_handle().is_ok_and(|handle| matches!(handle.as_raw(), RawWindowHandle::Wayland(_)))
+}
+
+fn configure_popout(surface: &wgpu::Surface<'_>, gpu: &Gpu, size: [u32; 2]) -> Result<(), String> {
+    let caps = surface.get_capabilities(&gpu.map.adapter);
+    if !caps.formats.contains(&gpu.format) {
+        return Err(crate::popout::NO_FORMAT.into());
+    }
+    let default = surface.get_default_config(&gpu.map.adapter, size[0].max(1), size[1].max(1)).ok_or(crate::popout::NO_FORMAT)?;
+    surface.configure(gpu.device(), &wgpu::SurfaceConfiguration { usage: wgpu::TextureUsages::RENDER_ATTACHMENT | (caps.usages & wgpu::TextureUsages::COPY_SRC), format: gpu.format, present_mode: wgpu::PresentMode::AutoNoVsync, view_formats: vec![], ..default });
+    Ok(())
 }
 
 impl From<egui_winit::accesskit_winit::Event> for Back {
@@ -261,6 +306,8 @@ struct Main {
     frame: Option<std::thread::JoinHandle<()>>,
     close: Arc<crate::update_host::CloseCoordinator>,
     grab: Grab,
+    grab_popout: bool,
+    popout: Option<(Arc<Winit>, egui_winit::State)>,
     arrivals: Option<crate::instance::Arrivals>,
 }
 
@@ -282,22 +329,26 @@ impl Main {
         window.request_user_attention(Some(winit::window::UserAttentionType::Informational));
     }
 
-    fn grab(&mut self, wanted: bool) {
-        let Some(window) = &self.window else { return };
-        self.grab = if wanted {
-            window.set_cursor_visible(false);
-            if window.set_cursor_grab(CursorGrabMode::Confined).is_ok()
-                && window.set_cursor_position(centre(window)).is_ok()
-            {
-                Grab::Warped
-            } else {
-                let _ = window.set_cursor_grab(CursorGrabMode::Locked);
-                Grab::Locked
+    fn grab(&mut self, wanted: bool, popout: bool) {
+        if !wanted {
+            let held = if self.grab_popout { self.popout.as_ref().map(|(window, _)| Arc::clone(window)) } else { self.window.clone() };
+            if let Some(window) = held {
+                let _ = window.set_cursor_grab(CursorGrabMode::None);
+                window.set_cursor_visible(true);
             }
+            self.grab = Grab::Free;
+            self.grab_popout = false;
+            return;
+        }
+        let window = if popout { self.popout.as_ref().map(|(window, _)| Arc::clone(window)) } else { self.window.clone() };
+        let Some(window) = window else { return };
+        self.grab_popout = popout;
+        window.set_cursor_visible(false);
+        self.grab = if window.set_cursor_grab(CursorGrabMode::Confined).is_ok() && window.set_cursor_position(centre(&window)).is_ok() {
+            Grab::Warped
         } else {
-            let _ = window.set_cursor_grab(CursorGrabMode::None);
-            window.set_cursor_visible(true);
-            Grab::Free
+            let _ = window.set_cursor_grab(CursorGrabMode::Locked);
+            Grab::Locked
         };
     }
 }
@@ -360,12 +411,41 @@ impl ApplicationHandler<Back> for Main {
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, back: Back) {
         match back {
+            Back::PopOutMake(token) => self.make_popout(event_loop, token),
+            Back::PopOutNext(token) => self.move_popout(event_loop, token),
+            Back::PopOutDrop => {
+                if self.grab_popout && self.grab != Grab::Free {
+                    self.grab(false, true);
+                }
+                self.popout = None;
+            }
+            Back::PopOutPlatform(mut output) => {
+                if self.grab_popout && self.grab != Grab::Free {
+                    output.cursor_icon = egui::CursorIcon::None;
+                }
+                if let Some((window, state)) = &mut self.popout {
+                    state.handle_platform_output(window, *output);
+                }
+            }
             Back::Platform(mut output) => {
                 if self.grab != Grab::Free {
                     output.cursor_icon = egui::CursorIcon::None;
                 }
                 if let (Some(state), Some(window)) = (&mut self.state, &self.window) {
                     state.handle_platform_output(window, *output);
+                }
+            }
+            Back::Access(event) if self.popout.as_ref().is_some_and(|(window, _)| window.id() == event.window_id) => {
+                use egui_winit::accesskit_winit::WindowEvent as Access;
+                let (Some((_, state)), Some(sender)) = (&mut self.popout, &self.sender) else { return };
+                match event.window_event {
+                    Access::InitialTreeRequested => drop(sender.send(Message::Redraw)),
+                    Access::ActionRequested(request) => {
+                        state.on_accesskit_action_request(request);
+                        let events = std::mem::take(&mut state.egui_input_mut().events);
+                        drop(sender.send(Message::PopOutEvents(events)));
+                    }
+                    Access::AccessibilityDeactivated => {}
                 }
             }
             Back::Access(event) => {
@@ -394,20 +474,32 @@ impl ApplicationHandler<Back> for Main {
                     event_loop.exit();
                 }
             }
-            Back::Grab(on) => {
-                if on != (self.grab != Grab::Free) {
-                    self.grab(on);
+            Back::Grab(on, popout) => {
+                if on != (self.grab != Grab::Free) || (on && popout != self.grab_popout) {
+                    if self.grab != Grab::Free {
+                        self.grab(false, self.grab_popout);
+                    }
+                    if on {
+                        self.grab(true, popout);
+                    }
                 }
             }
             Back::Arrived => self.arrived(),
             Back::Exit => {
-                self.grab(false);
+                self.grab(false, self.grab_popout);
+                self.popout = None;
                 event_loop.exit();
             }
         }
     }
 
-    fn window_event(&mut self, _event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, _event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        if self.popout.as_ref().is_some_and(|(window, _)| window.id() == id) {
+            return self.popout_event(event);
+        }
+        if self.window.as_ref().is_some_and(|window| window.id() != id) {
+            return;
+        }
         let (Some(window), Some(sender)) = (&self.window, &self.sender) else { return };
         let window = Arc::clone(window);
         let sender = sender.clone();
@@ -419,13 +511,13 @@ impl ApplicationHandler<Back> for Main {
             WindowEvent::Occluded(occluded) => send(Message::Window(window_state(&window, *occluded))),
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => send(Message::Scale(*scale_factor as f32)),
             WindowEvent::Focused(on) => {
-                if !*on && self.grab != Grab::Free {
-                    self.grab(false);
+                if !*on && self.grab != Grab::Free && !self.grab_popout {
+                    self.grab(false, false);
                 }
                 send(Message::Focused(*on));
             }
             WindowEvent::ThemeChanged(theme) => send(Message::Theme(*theme == winit::window::Theme::Dark)),
-            WindowEvent::CursorMoved { position, .. } if self.grab == Grab::Warped => {
+            WindowEvent::CursorMoved { position, .. } if self.grab == Grab::Warped && !self.grab_popout => {
                 let middle = centre(&window);
                 if let Some(delta) = warped_delta(*position, middle) {
                     send(Message::Events(vec![egui::Event::MouseMoved(delta)]));
@@ -449,7 +541,88 @@ impl ApplicationHandler<Back> for Main {
             && let DeviceEvent::MouseMotion { delta: (x, y) } = event
             && let Some(sender) = &self.sender
         {
-            let _ = sender.send(Message::Events(vec![egui::Event::MouseMoved(egui::vec2(x as f32, y as f32))]));
+            let moved = vec![egui::Event::MouseMoved(egui::vec2(x as f32, y as f32))];
+            let _ = sender.send(if self.grab_popout { Message::PopOutEvents(moved) } else { Message::Events(moved) });
+        }
+    }
+}
+
+impl Main {
+    fn make_popout(&mut self, event_loop: &ActiveEventLoop, token: app_state::Token) {
+        let Some(sender) = self.sender.clone() else { return };
+        let attributes = Winit::default_attributes().with_visible(false).with_title(crate::map::POPOUT_TITLE).with_decorations(crate::popout::DECORATED);
+        let window = match event_loop.create_window(attributes) {
+            Ok(window) => Arc::new(window),
+            Err(error) => return drop(sender.send(Message::PopOutNotMade(token, error.to_string()))),
+        };
+        let monitors: Vec<_> = event_loop.available_monitors().collect();
+        let at = self.window.as_ref().and_then(|main| main.current_monitor()).and_then(|current| monitors.iter().position(|monitor| *monitor == current));
+        if placeable(&window)
+            && let Some(next) = next_monitor(monitors.len(), at).and_then(|index| monitors.get(index))
+        {
+            window.set_outer_position(next.position());
+        }
+        window.set_maximized(true);
+        let mut state = egui_winit::State::new(egui::Context::default(), egui::ViewportId::from_hash_of("pop-out map"), event_loop, Some(window.scale_factor() as f32), window.theme(), None);
+        state.init_accesskit(event_loop, &window, self.proxy.clone());
+        window.set_visible(true);
+        window.focus_window();
+        self.popout = Some((Arc::clone(&window), state));
+        drop(sender.send(Message::PopOutMade(token, window)));
+    }
+
+    fn move_popout(&mut self, event_loop: &ActiveEventLoop, token: app_state::Token) {
+        let (Some((window, _)), Some(sender)) = (&self.popout, &self.sender) else { return };
+        let moved = if placeable(window) {
+            let monitors: Vec<_> = event_loop.available_monitors().collect();
+            let at = window.current_monitor().and_then(|current| monitors.iter().position(|monitor| *monitor == current));
+            match next_monitor(monitors.len(), at).and_then(|index| monitors.get(index)) {
+                Some(next) => {
+                    window.set_maximized(false);
+                    window.set_outer_position(next.position());
+                    window.set_maximized(true);
+                    Ok(())
+                }
+                None => Err(crate::popout::ONE_MONITOR.to_owned()),
+            }
+        } else {
+            Err(crate::popout::NO_PLACING.to_owned())
+        };
+        drop(sender.send(Message::PopOutMoved(token, moved)));
+    }
+
+    fn popout_event(&mut self, event: WindowEvent) {
+        let (Some((window, _)), Some(sender)) = (&self.popout, &self.sender) else { return };
+        let (window, sender) = (Arc::clone(window), sender.clone());
+        let send = |message| drop(sender.send(message));
+        match &event {
+            WindowEvent::CloseRequested | WindowEvent::Destroyed => return send(Message::PopOutClose),
+            WindowEvent::RedrawRequested => send(Message::Redraw),
+            WindowEvent::Resized(_) => send(Message::PopOutWindow(window_state(&window, false))),
+            WindowEvent::Occluded(occluded) => send(Message::PopOutWindow(window_state(&window, *occluded))),
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => send(Message::PopOutScale(*scale_factor as f32)),
+            WindowEvent::Focused(on) => {
+                if !*on && self.grab != Grab::Free && self.grab_popout {
+                    self.grab(false, true);
+                }
+                send(Message::PopOutFocused(*on));
+            }
+            WindowEvent::CursorMoved { position, .. } if self.grab == Grab::Warped && self.grab_popout => {
+                let middle = centre(&window);
+                if let Some(delta) = warped_delta(*position, middle) {
+                    send(Message::PopOutEvents(vec![egui::Event::MouseMoved(delta)]));
+                    let _ = window.set_cursor_position(middle);
+                }
+                return;
+            }
+            _ => {}
+        }
+        if let Some((_, state)) = &mut self.popout {
+            let _ = state.on_window_event(&window, &event);
+            let events = std::mem::take(&mut state.egui_input_mut().events);
+            if !events.is_empty() {
+                send(Message::PopOutEvents(events));
+            }
         }
     }
 }
@@ -481,13 +654,15 @@ fn frames(window: Arc<Winit>, instance: wgpu::Instance, mut surface: wgpu::Surfa
     let mut lost = SurfaceState::default();
     let (mut events, mut focused, mut last) = (Vec::new(), true, Instant::now());
     let mut app = Vec::new();
+    let mut popped: Option<Popped> = None;
     let mut turns = || -> Result<(), String> {
     loop {
         let zoom = shell.interface_zoom();
         let carried = !events.is_empty();
         let mut redraw = false;
+        let popout_visible = popped.as_ref().is_some_and(|held| held.state.visible());
         if !carried {
-            let waiting = !state.visible() || turned == Turn::Idle;
+            let waiting = (!state.visible() && !popout_visible) || turned == Turn::Idle;
             let longest = shell.next_due().into_iter().chain((driver.wait > 0.0 || !driver.actions.is_empty()).then_some(driver.wait.max(0.0))).fold(LONGEST_WAIT, f64::min);
             let first = inputs.recv_timeout(if waiting { Duration::from_secs_f64(longest) } else { Duration::ZERO });
             let mut take = |message: Message, events: &mut Vec<egui::Event>, app: &mut Vec<AppEvent>, redraw: &mut bool| match message {
@@ -499,6 +674,51 @@ fn frames(window: Arc<Winit>, instance: wgpu::Instance, mut surface: wgpu::Surfa
                 Message::Close => app.push(AppEvent::Leave(Leave::Close)),
                 Message::Redraw | Message::Wake => *redraw = true,
                 Message::Open(path) => app.push(AppEvent::Open(path)),
+                Message::PopOutMade(token, window) => {
+                    let made = instance.create_surface(Arc::clone(&window)).map_err(|error| error.to_string()).and_then(|surface| {
+                        let size = window_state(&window, false);
+                        configure_popout(&surface, shell.gpu(), size.size).map(|()| (surface, size))
+                    });
+                    match made {
+                        Ok((surface, made_state)) => {
+                            let scale = window.scale_factor() as f32;
+                            popped = Some(Popped { token, window, surface, configured: made_state.size, state: made_state, scale, focused: true, events: Vec::new(), lost: SurfaceState::default() });
+                            app.push(AppEvent::PopOut(app_state::map::PopOutEvent::Made { token }));
+                        }
+                        Err(why) => {
+                            let _ = proxy.send_event(Back::PopOutDrop);
+                            app.push(AppEvent::PopOut(app_state::map::PopOutEvent::NotMade { token, why }));
+                        }
+                    }
+                    *redraw = true;
+                }
+                Message::PopOutNotMade(token, why) => app.push(AppEvent::PopOut(app_state::map::PopOutEvent::NotMade { token, why })),
+                Message::PopOutMoved(token, Ok(())) => app.push(AppEvent::PopOut(app_state::map::PopOutEvent::Moved { token })),
+                Message::PopOutMoved(token, Err(why)) => app.push(AppEvent::PopOut(app_state::map::PopOutEvent::NotMoved { token, why })),
+                Message::PopOutClose => app.push(AppEvent::PopOut(app_state::map::PopOutEvent::Close)),
+                Message::PopOutEvents(more) => {
+                    if let Some(held) = popped.as_mut() {
+                        held.events.extend(more);
+                    }
+                    *redraw = true;
+                }
+                Message::PopOutWindow(next) => {
+                    if let Some(held) = popped.as_mut() {
+                        held.state = next;
+                    }
+                    *redraw = true;
+                }
+                Message::PopOutScale(next) => {
+                    if let Some(held) = popped.as_mut() {
+                        held.scale = next;
+                    }
+                    *redraw = true;
+                }
+                Message::PopOutFocused(on) => {
+                    if let Some(held) = popped.as_mut() {
+                        held.focused = on;
+                    }
+                }
             };
             match first {
                 Ok(message) => take(message, &mut events, &mut app, &mut redraw),
@@ -523,7 +743,10 @@ fn frames(window: Arc<Winit>, instance: wgpu::Instance, mut surface: wgpu::Surfa
             configured = state.size;
         }
         let mut action = SurfaceAction::Draw;
-        let (now_turned, output, texture) = shell.turn(input, &state, |gpu| match surface.get_current_texture() {
+        let main_visible = state.visible();
+        let shown = Window { minimised: state.minimised && !popout_visible, occluded: state.occluded && !popout_visible, size: state.size };
+        let (now_turned, output, texture) = shell.turn(input, &shown, |gpu| match surface.get_current_texture() {
+            _ if !main_visible => None,
             wgpu::CurrentSurfaceTexture::Success(texture) => Some(texture),
             wgpu::CurrentSurfaceTexture::Suboptimal(texture) => {
                 action = SurfaceAction::DrawThenReconfigure;
@@ -549,6 +772,16 @@ fn frames(window: Arc<Winit>, instance: wgpu::Instance, mut surface: wgpu::Surfa
                 shell.replace_gpu(gpu)?;
                 surface = instance.create_surface(Arc::clone(&window)).map_err(|error| error.to_string())?;
                 configure(&surface, shell.gpu(), state.size)?;
+                if let Some(held) = popped.as_mut() {
+                    let remade = instance.create_surface(Arc::clone(&held.window)).map_err(|error| error.to_string()).and_then(|remade| configure_popout(&remade, shell.gpu(), held.state.size).map(|()| remade));
+                    match remade {
+                        Ok(remade) => {
+                            held.surface = remade;
+                            held.configured = held.state.size;
+                        }
+                        Err(why) => app.push(AppEvent::PopOut(app_state::map::PopOutEvent::Lost { token: held.token, why })),
+                    }
+                }
             }
             Turn::Drawn | Turn::Hidden | Turn::Idle => match action {
                 SurfaceAction::Draw | SurfaceAction::Skip => {}
@@ -563,8 +796,23 @@ fn frames(window: Arc<Winit>, instance: wgpu::Instance, mut surface: wgpu::Surfa
         if let Some(platform) = output.platform {
             let _ = proxy.send_event(Back::Platform(Box::new(platform)));
         }
+        for ask in shell.take_popout() {
+            match ask {
+                app_state::map::PopOutEffect::Make { token } => drop(proxy.send_event(Back::PopOutMake(token))),
+                app_state::map::PopOutEffect::NextMonitor { token } => drop(proxy.send_event(Back::PopOutNext(token))),
+                app_state::map::PopOutEffect::Drop { token } => {
+                    if popped.as_ref().is_some_and(|held| held.token == token) {
+                        popped = None;
+                    }
+                    let _ = proxy.send_event(Back::PopOutDrop);
+                }
+            }
+        }
+        if let Some(held) = popped.as_mut() {
+            popout_turn(&mut shell, held, &instance, proxy, &mut app)?;
+        }
         if let Some(on) = shell.take_grab() {
-            let _ = proxy.send_event(Back::Grab(on));
+            let _ = proxy.send_event(Back::Grab(on, shell.grab_in_popout()));
         }
         if output.exit {
             return Ok(());
@@ -578,6 +826,54 @@ fn frames(window: Arc<Winit>, instance: wgpu::Instance, mut surface: wgpu::Surfa
     if failures.is_empty() { Ok(()) } else { Err(failures.join("; ")) }
 }
 
+fn popout_turn(shell: &mut Shell, held: &mut Popped, instance: &wgpu::Instance, proxy: &EventLoopProxy<Back>, app: &mut Vec<AppEvent>) -> Result<(), String> {
+    let visible = held.state.visible();
+    if visible && held.configured != held.state.size {
+        if let Err(why) = configure_popout(&held.surface, shell.gpu(), held.state.size) {
+            app.push(AppEvent::PopOut(app_state::map::PopOutEvent::Lost { token: held.token, why }));
+            return Ok(());
+        }
+        held.configured = held.state.size;
+    }
+    let mut action = SurfaceAction::Draw;
+    let texture = if visible {
+        match held.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(texture) => Some(texture),
+            wgpu::CurrentSurfaceTexture::Suboptimal(texture) => {
+                action = SurfaceAction::DrawThenReconfigure;
+                Some(texture)
+            }
+            other => {
+                action = held.lost.after(Acquired::of(&other));
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let frame = crate::popout::PopOutFrame { size: held.state.size, pixels_per_point: held.scale, focused: held.focused, visible, events: std::mem::take(&mut held.events) };
+    let out = shell.popout_turn(frame, texture.as_ref().map(|texture| &texture.texture));
+    if let Some(texture) = texture
+        && out.drawn
+    {
+        held.window.pre_present_notify();
+        shell.gpu().queue().present(texture);
+    }
+    match action {
+        SurfaceAction::Draw | SurfaceAction::Skip => {}
+        SurfaceAction::DrawThenReconfigure | SurfaceAction::Reconfigure => held.configured = [0, 0],
+        SurfaceAction::Recreate => {
+            held.surface = instance.create_surface(Arc::clone(&held.window)).map_err(|error| error.to_string())?;
+            held.configured = [0, 0];
+        }
+        SurfaceAction::End(why) => app.push(AppEvent::PopOut(app_state::map::PopOutEvent::Lost { token: held.token, why: format!("{}: {why}", crate::map::POPOUT_STOPPED) })),
+    }
+    if let Some(platform) = out.platform {
+        let _ = proxy.send_event(Back::PopOutPlatform(Box::new(platform)));
+    }
+    Ok(())
+}
+
 pub fn run(title: String, size: [u32; 2], build: Build, script: Vec<crate::script::Action>, arrivals: Option<crate::instance::Arrivals>) -> Result<(), String> {
     let event_loop = EventLoop::<Back>::with_user_event().build().map_err(|error| error.to_string())?;
     let failed = Arc::new(Mutex::new(None));
@@ -587,7 +883,7 @@ pub fn run(title: String, size: [u32; 2], build: Build, script: Vec<crate::scrip
         arrivals.wake_with(move || drop(proxy.send_event(Back::Arrived)));
         arrivals.refuse_when(move || leaving.committed());
     }
-    let mut main = Main { build: Some(build), script, title, size, window: None, state: None, sender: None, failed: Arc::clone(&failed), proxy: event_loop.create_proxy(), frame: None, close: Arc::clone(&close), grab: Grab::Free, arrivals };
+    let mut main = Main { build: Some(build), script, title, size, window: None, state: None, sender: None, failed: Arc::clone(&failed), proxy: event_loop.create_proxy(), frame: None, close: Arc::clone(&close), grab: Grab::Free, grab_popout: false, popout: None, arrivals };
     let ran = event_loop.run_app(&mut main).map_err(|error| error.to_string());
     if let Some(arrivals) = &main.arrivals {
         arrivals.close();

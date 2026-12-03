@@ -97,7 +97,7 @@ fn remade(effects: &[AppEffect]) -> Token {
 }
 
 fn run_chrome(chrome: &mut Chrome, app: &App, detail: Option<&FailureDetail>, events: Vec<egui::Event>) -> Vec<Act> {
-    let map = app.map(MapSurface::Page).map(|map| map.state().clone());
+    let map = (!app.map().closed()).then(|| app.map().state().clone());
     let empty_art = BTreeMap::new();
     let empty_flags = BTreeMap::new();
     let empty_unavailable = BTreeMap::new();
@@ -265,7 +265,7 @@ fn toolbar_and_f12_order_and_viewer_escape_stay_synchronised_with_generation_gua
     let mut chrome = offscreen_chrome();
     let (mut app, token, g1) = ready_map_app();
     app.step(AppEvent::Note(NoteEdit::Aircraft(RecordingId("alpha".into()), Some("kestrel".into()))));
-    let g1 = app.map(MapSurface::Page).unwrap().generation().max(g1);
+    let g1 = app.map().generation().max(g1);
 
     let _ = run_chrome(&mut chrome, &app, None, Vec::new());
     assert!(chrome.tree().iter().any(|n| n.role == "Group" && n.label.as_deref() == Some(CAMERA)));
@@ -289,7 +289,7 @@ fn toolbar_and_f12_order_and_viewer_escape_stay_synchronised_with_generation_gua
 
     let stale = app.step(AppEvent::Map(MapSurface::Page, MapEvent::Changed { token, generation: g1, change: ViewerChange::Camera { mode: CameraMode::Map, overlays: false } }));
     assert_eq!(stale, Outcome::Ignored(Ignored::Stale), "old generation viewer report cannot overwrite newer toolbar choice");
-    assert_eq!(app.map(MapSurface::Page).unwrap().camera().mode, CameraMode::Fly);
+    assert_eq!(app.map().camera().mode, CameraMode::Fly);
 
     let _ = run_chrome(&mut chrome, &app, None, Vec::new());
     assert!(chrome.tree().iter().any(|n| n.role == "Group" && n.label.as_deref() == Some(CAMERA_OVERLAYS)));
@@ -297,7 +297,7 @@ fn toolbar_and_f12_order_and_viewer_escape_stay_synchronised_with_generation_gua
 
     let f12 = app.step(AppEvent::Map(MapSurface::Page, MapEvent::Changed { token, generation: g2, change: ViewerChange::Camera { mode: CameraMode::Walk, overlays: false } }));
     assert_eq!(f12, Outcome::none(), "F12 from Fly to Walk updates app-state without echoing Configure back");
-    assert_eq!(app.map(MapSurface::Page).unwrap().camera(), &Camera { mode: CameraMode::Walk, overlays: false, aircraft: Some("kestrel".into()) });
+    assert_eq!(app.map().camera(), &Camera { mode: CameraMode::Walk, overlays: false, aircraft: Some("kestrel".into()) });
 
     let _ = run_chrome(&mut chrome, &app, None, Vec::new());
     let click_overlays = click_node(&chrome, OVERLAYS);
@@ -317,7 +317,7 @@ fn toolbar_and_f12_order_and_viewer_escape_stay_synchronised_with_generation_gua
 
     let escaped = app.step(AppEvent::Map(MapSurface::Page, MapEvent::Changed { token, generation: g3, change: ViewerChange::Camera { mode: CameraMode::Map, overlays: true } }));
     assert_eq!(escaped, Outcome::none(), "viewer Escape back to Map syncs cleanly");
-    assert_eq!(app.map(MapSurface::Page).unwrap().camera(), &Camera { mode: CameraMode::Map, overlays: true, aircraft: Some("kestrel".into()) });
+    assert_eq!(app.map().camera(), &Camera { mode: CameraMode::Map, overlays: true, aircraft: Some("kestrel".into()) });
 
     let _ = run_chrome(&mut chrome, &app, None, Vec::new());
     assert!(button_id(&chrome, OVERLAYS).is_none(), "returning to Map hides Overlays");
@@ -329,7 +329,7 @@ fn camera_mode_and_overlays_work_while_paused_and_while_playing_without_disrupti
     let initial = app.sample().expect("open campaign has a sample");
     assert!(!initial.playing);
 
-    let base_camera = app.map(MapSurface::Page).unwrap().camera().clone();
+    let base_camera = app.map().camera().clone();
     assert!(app.step(AppEvent::Map(MapSurface::Page, MapEvent::Camera(base_camera.with_mode(CameraMode::Fly)))).applied());
     let after_paused = app.sample().unwrap();
     assert!(!after_paused.playing && after_paused.position == initial.position);
@@ -339,9 +339,9 @@ fn camera_mode_and_overlays_work_while_paused_and_while_playing_without_disrupti
     let playing_before = app.sample().unwrap();
     assert!(playing_before.playing && playing_before.position > initial.position);
 
-    let fly = app.map(MapSurface::Page).unwrap().camera().clone();
+    let fly = app.map().camera().clone();
     assert!(app.step(AppEvent::Map(MapSurface::Page, MapEvent::Camera(fly.with_overlays(true)))).applied());
-    let generation = app.map(MapSurface::Page).unwrap().generation();
+    let generation = app.map().generation();
     assert!(app.step(AppEvent::Map(MapSurface::Page, MapEvent::Changed { token, generation, change: ViewerChange::Camera { mode: CameraMode::Walk, overlays: true } })).applied());
     app.step(AppEvent::Tick(0.25));
     let playing_after = app.sample().unwrap();
@@ -351,7 +351,7 @@ fn camera_mode_and_overlays_work_while_paused_and_while_playing_without_disrupti
 #[test]
 fn recapture_succeeds_after_escape_after_popover_refusal_and_after_window_focus_loss() {
     let (mut app, _, _) = ready_map_app();
-    let fly = app.map(MapSurface::Page).unwrap().camera().with_mode(CameraMode::Fly);
+    let fly = app.map().camera().with_mode(CameraMode::Fly);
     app.step(AppEvent::Map(MapSurface::Page, MapEvent::Camera(fly)));
     app.step(AppEvent::Input(InputEvent::Focus(Surface::Map(0))));
 
@@ -397,9 +397,9 @@ fn recapture_succeeds_after_escape_after_popover_refusal_and_after_window_focus_
 fn stale_effects_after_a_page_switch_never_grab_or_clobber_the_map() {
     let mut chrome = offscreen_chrome();
     let (mut app, token, _) = ready_map_app();
-    let fly = app.map(MapSurface::Page).unwrap().camera().with_mode(CameraMode::Fly);
+    let fly = app.map().camera().with_mode(CameraMode::Fly);
     app.step(AppEvent::Map(MapSurface::Page, MapEvent::Camera(fly)));
-    let generation = app.map(MapSurface::Page).unwrap().generation();
+    let generation = app.map().generation();
     app.step(AppEvent::Input(InputEvent::Focus(Surface::Map(0))));
     app.step(AppEvent::Input(InputEvent::Grab { surface: Surface::Map(0), on: true }));
     assert_eq!(app.input().grab(), Some(Surface::Map(0)));
@@ -421,7 +421,7 @@ fn stale_effects_after_a_page_switch_never_grab_or_clobber_the_map() {
         Outcome::Ignored(Ignored::Stale),
         "a stale viewer report after switching pages is refused"
     );
-    assert_eq!(app.map(MapSurface::Page).unwrap().camera().mode, CameraMode::Fly);
+    assert_eq!(app.map().camera().mode, CameraMode::Fly);
 
     let back = app.step(AppEvent::Go(Location::Map)).effects();
     assert!(app.input().grab().is_none(), "returning to Map does not auto-grab");
@@ -441,7 +441,7 @@ fn opening_a_dialog_while_flying_releases_grab_and_closing_allows_recapture() {
     let back = app.step(AppEvent::Go(Location::Map)).effects();
     app.step(AppEvent::Map(MapSurface::Page, MapEvent::Created { token: remade(&back) }));
 
-    let fly = app.map(MapSurface::Page).unwrap().camera().with_mode(CameraMode::Fly);
+    let fly = app.map().camera().with_mode(CameraMode::Fly);
     app.step(AppEvent::Map(MapSurface::Page, MapEvent::Camera(fly)));
     app.step(AppEvent::Input(InputEvent::Focus(Surface::Map(0))));
 
