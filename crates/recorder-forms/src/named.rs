@@ -11,6 +11,7 @@ pub enum Row {
     Empty,
     Refused,
     Resolved,
+    Both,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,6 +90,10 @@ fn every_row(_: &str) -> Row {
     Row::Country
 }
 
+fn resolved_and_country(_: &str) -> Row {
+    Row::Both
+}
+
 fn owner_or_pair(key: &str) -> Row {
     if key.contains('>') { Row::Empty } else { Row::Country }
 }
@@ -102,7 +107,7 @@ fn owner_war_or_enemy(key: &str) -> Row {
 }
 
 fn war_or_capitulation(key: &str) -> Row {
-    if key.starts_with("c:") { Row::Resolved } else { Row::Empty }
+    if key.starts_with("c:") || key.starts_with("w:") { Row::Resolved } else { Row::Empty }
 }
 
 const fn country(row: fn(&str) -> Row, refused: &'static str, part: Part, hour: When, slots: bool) -> Option<Country> {
@@ -131,7 +136,7 @@ pub const NAMINGS: &[Naming] = &[
     resolved(
         naming("wars.war-labels", country(war_or_capitulation, CAPITULATED, Part::Key, When::Asked, true), WAR_LABEL, &[]),
         Some(dataset::NAME.key),
-        &[dataset::NAME.key, dataset::PAINT.key, dataset::ART.key],
+        &["label", dataset::NAME.key, dataset::PAINT.key, dataset::ART.key],
         native_wars::war_history::named,
     ),
     resolved(naming("wars.faction-names", None, FACTION_NAME, &[]), Some(dataset::NAME.key), &[dataset::NAME.key], native_wars::factions::named),
@@ -171,13 +176,18 @@ pub const NAMINGS: &[Naming] = &[
         &[dataset::NAME.key, dataset::PAINT.key, dataset::ART.key, "specialization"],
         native_research::projects::project_names_named,
     ),
-    naming(
-        "air.aces",
-        Some(Country { name: "country", paint: "", art: "flag", row: every_row, refused: "", part: Part::Cell("country-tag"), hour: When::Asked, slots: true }),
-        ACE,
-        &[],
+    resolved(
+        naming(
+            "air.aces",
+            Some(Country { name: "country", paint: "", art: "flag", row: resolved_and_country, refused: "", part: Part::Cell("country-tag"), hour: When::Asked, slots: true }),
+            ACE,
+            &[],
+        ),
+        Some(dataset::NAME.key),
+        &[dataset::NAME.key, dataset::ART.key, "aircraft", "aircraft-art", "killer"],
+        native_air::aces::named,
     ),
-    naming("economy.market-ledger", None, MARKET, &[]),
+    resolved(naming("economy.market-ledger", None, MARKET, &[]), Some("equipment"), &["equipment", "equipment-art"], native_economy::ledger::named),
     resolved(naming("intelligence.operations-log", None, OPERATION, &[]), Some("operation"), &["operation", "art", "outcome"], native_intelligence::operations_log::named),
     resolved(naming("intelligence.raid-log", None, RAID, &[]), Some("raid-type"), &["raid-type", "place"], native_intelligence::raid_log::named),
     resolved(naming("land.battles-log", None, LAND_LOG_PLACE, &[]), Some("place"), &["place"], native_land::battles_log::named),
@@ -185,8 +195,8 @@ pub const NAMINGS: &[Naming] = &[
     resolved(naming("naval.battles-log", None, SEA_PLACE, &[]), Some("battle"), &["battle"], native_naval::battles_log::named),
     resolved(naming("naval.battle-details", None, SEA_DETAIL_PLACE, &[]), Some("place"), &["place"], native_naval::detail::naval_battle::named),
     resolved(naming("naval.sinkings-log", None, SINKING, &[]), Some("ship"), &["ship", "class", "art", "sea_zone", "cause"], native_naval::sinkings_log::named),
-    naming("politics.decisions", None, DECISION, &[]),
-    naming("politics.event-choices", None, EVENT, &[]),
+    resolved(naming("politics.decisions", None, DECISION, &[]), Some("decision"), &["decision", "category", "art"], native_politics::feed_logs::decisions_named),
+    resolved(naming("politics.event-choices", None, EVENT, &[]), Some("event"), &["event", "option", "description", "art"], native_politics::feed_logs::choices_named),
     resolved(naming("production.construction-log", None, CONSTRUCTION, &[]), Some("building"), &["building", "building-art", "place"], native_production::construction_log::named),
     resolved(naming("land.service-record", None, SERVICE, &[]), Some("title"), &["art", "title", "place"], native_land::service_record::named),
 ];
@@ -294,7 +304,7 @@ impl Columns {
             cells[*at] = cell.clone();
         }
         let row = naming.country.map(|country| (country.row)(key));
-        let answer = naming.resolver.filter(|_| matches!(row, None | Some(Row::Resolved))).and_then(|resolver| (resolver.resolve)(facts, key, name_key, asked));
+        let answer = naming.resolver.filter(|_| matches!(row, None | Some(Row::Resolved | Row::Both))).and_then(|resolver| (resolver.resolve)(facts, key, name_key, asked));
         let by_country = match answer {
             Some(Named::Cells(found)) => {
                 for (at, cell) in self.resolved.iter().zip(found) {
@@ -302,10 +312,18 @@ impl Columns {
                         cells[*at] = cell;
                     }
                 }
-                return;
+                if row != Some(Row::Both) {
+                    return;
+                }
+                false
             }
             Some(Named::Country) => true,
-            Some(Named::CountryAt { part, hour }) => {
+            Some(Named::CountryAt { part, hour, cells: found }) => {
+                for (at, cell) in self.resolved.iter().zip(found) {
+                    if let Some(at) = at {
+                        cells[*at] = cell;
+                    }
+                }
                 let tag = part.split_once('#').map_or("", |(tag, _)| tag);
                 let named = named(&part, hour, asked, naming.needs_countries(), &facts.identities, shared).unwrap_or_else(|why| unnamed(tag, &why));
                 for (at, cell) in [self.name, self.paint, self.art].into_iter().zip(named) {
@@ -322,7 +340,7 @@ impl Columns {
             Row::Empty => [Cell::Empty, Cell::Empty, Cell::Empty],
             Row::Resolved if by_country => self.country(country, key, cells, asked, &facts.identities, shared),
             Row::Refused | Row::Resolved => [self.row_refused.clone(), Cell::Empty, Cell::Empty],
-            Row::Country => self.country(country, key, cells, asked, &facts.identities, shared),
+            Row::Country | Row::Both => self.country(country, key, cells, asked, &facts.identities, shared),
         };
         for (at, cell) in [self.name, self.paint, self.art].into_iter().zip(named) {
             if let Some(at) = at {
