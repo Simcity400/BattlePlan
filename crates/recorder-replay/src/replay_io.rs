@@ -604,13 +604,6 @@ fn revision_of(value: &Value) -> Option<Revision> {
     })
 }
 
-fn block_settings() -> replay_settings::compression::Settings {
-    RecorderSettings::load()
-        .map(|settings| settings.compression)
-        .unwrap_or_default()
-        .block_settings()
-}
-
 fn recording_stem(replay: &Replay, naming: Naming<'_>, multiplayer: bool) -> Result<String> {
     let _phase = replay_settings::packing::Packing::phase(replay_settings::packing::Phase::Publication);
     let name = crate::recording_name::recording_name(replay, naming.localisation, multiplayer)

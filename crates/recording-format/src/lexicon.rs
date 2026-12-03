@@ -17,6 +17,14 @@ impl LexiconWriter {
         LexiconWriter::default()
     }
 
+    pub(crate) fn resumed(lexicon: &Lexicon) -> LexiconWriter {
+        let mut index = HashMap::with_capacity(lexicon.strings.len());
+        for (at, text) in lexicon.strings.iter().enumerate() {
+            index.entry(text.clone()).or_insert(StringId(at as u32));
+        }
+        LexiconWriter { index, count: lexicon.strings.len() as u32, pending: Vec::new() }
+    }
+
     pub fn id(&mut self, text: &str) -> StringId {
         if let Some(&id) = self.index.get(text) {
             return id;

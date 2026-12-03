@@ -3,7 +3,6 @@ use replay::campaign::{
     Replay,
     live::{Admit, Asked, Host, LiveWriter, Progress},
 };
-use replay_settings::compression::Settings;
 use replay_recording::columnar_frames::{Recording, Segment};
 use replay_journal::columnar_journal::{Journal, Record as Journaled, Source};
 use replay_journal::native_frame::{OneThread, RowFrame};
@@ -68,17 +67,7 @@ fn journaled_controls(folder: &Path, capture: u32) -> Vec<Vec<u8>> {
 fn recorded_capture(folder: &Path, capture: u32) -> Recorded {
     let controls = journaled_controls(folder, capture);
     let path = folder.join(format!("recorded.{capture}.battleplan"));
-    let state = folder.join(format!("recorded.{capture}.state"));
-    let mut writer = LiveWriter::open_with(
-        &path,
-        &state,
-        "session",
-        capture,
-        Settings::LOW,
-        Vec::new(),
-        recorder_derive::writers(),
-    )
-    .unwrap();
+    let mut writer = LiveWriter::open_with(&path, "session", capture, recorder_derive::writers()).unwrap();
     let mut journal = Journal::open(folder, capture);
     journal.start(writer.segments()).unwrap();
     assert_eq!(

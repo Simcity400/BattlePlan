@@ -45,4 +45,4 @@ pub use read_at::{FileSink, ReadAt, Sink};
 pub use refused::Refused;
 pub use standing::{Standing, Standings};
 pub use summary::{Bucket, FANOUT, LEVELS, Summary, SummaryBlock, Values, bucket_hours, bucket_of};
-pub use writer::{FileWriter, LogTable, RunWriter, StateTable};
+pub use writer::{FileWriter, FormRegistry, LogTable, RunWriter, StateTable};
