@@ -549,7 +549,7 @@ fn parent(processor: &mut Processor, branch: BranchId) -> Parentage {
 }
 
 #[cfg(test)]
-fn written_parent(written: &replay::campaign::Replay, branch: BranchId) -> Parentage {
+fn written_parent(written: &replay::campaign::recorded::Recorded, branch: BranchId) -> Parentage {
     let start = written.branches.iter().find(|start| start.id == branch);
     start.unwrap().parent.clone()
 }
