@@ -90,17 +90,21 @@ pub(crate) fn shape(span: Span, scope: &Scope, hour: i32) -> (i32, i32, u32) {
 }
 
 #[derive(Clone, Debug)]
-enum Kind {
+pub(crate) enum Kind {
     Read(u32),
     Dark(Dark),
 }
 
 #[derive(Clone, Debug)]
-struct Piece {
-    first: i32,
-    last: i32,
-    kind: Kind,
+pub(crate) struct Piece {
+    pub first: i32,
+    pub last: i32,
+    pub kind: Kind,
 }
+
+pub(crate) type Entries = Vec<(u64, Sum, Held)>;
+
+pub(crate) type Part<'a> = dyn FnMut(u32, i32, i32, bool) -> io::Result<Entries> + 'a;
 
 fn hours_in(first: i32, last: i32) -> u32 {
     u32::try_from(i64::from(last) - i64::from(first) + 1).unwrap_or(0)
@@ -108,6 +112,73 @@ fn hours_in(first: i32, last: i32) -> u32 {
 
 fn unread(table: TableId) -> Kind {
     Kind::Dark(Dark::Blind(Arc::from(refusal_of(table, Status::NotRecorded, None))))
+}
+
+fn blind(table: TableId, status: Status, reason: Option<&str>) -> Kind {
+    Kind::Dark(Dark::Blind(Arc::from(refusal_of(table, status, reason))))
+}
+
+pub(crate) fn pieces_of(standings: &recording::Standings, table: TableId) -> Vec<Piece> {
+    standings
+        .runs
+        .iter()
+        .map(|run| {
+            let kind = match &run.stood {
+                recording::Stood::Gap(_) => Kind::Dark(Dark::Gap(Arc::from(GAP))),
+                recording::Stood::NotHeld { .. } => unread(table),
+                recording::Stood::Held { run: held, standing } => match standing {
+                    recording::Standing::Complete => Kind::Read(held.0),
+                    recording::Standing::Truncated { missing } => blind(table, Status::Truncated { missing: *missing }, None),
+                    recording::Standing::NotRecorded(_) => unread(table),
+                    recording::Standing::Unavailable(reason) | recording::Standing::Withheld(reason) => blind(table, Status::Unavailable { reason: 0 }, Some(reason)),
+                },
+            };
+            Piece { first: run.first, last: run.last, kind }
+        })
+        .collect()
+}
+
+pub(crate) fn entries_of(buckets: &recording::Buckets, series: &Series, hours: i64, single: bool) -> Entries {
+    let hours = u64::try_from(hours).unwrap_or(0);
+    buckets
+        .keys
+        .iter()
+        .enumerate()
+        .filter_map(|(at, &key)| {
+            let line = key as u64;
+            if series.skip.contains(&line) {
+                return None;
+            }
+            let summary = buckets.of_key(at).first()?.summary;
+            let valued = u64::from(summary.recorded);
+            let lived = valued + u64::from(summary.missing) + u64::from(summary.unrecorded);
+            let held = summary.values.filter(|_| valued > 0).map(|values| (values.first, values.last, values.min, values.max));
+            summed(series, line, held, valued, lived, hours, single)
+        })
+        .collect()
+}
+
+fn summed(series: &Series, line: u64, held: Option<(i64, i64, i64, i64)>, valued: u64, lived: u64, hours: u64, single: bool) -> Option<(u64, Sum, Held)> {
+    if held.is_none() && lived == 0 {
+        return None;
+    }
+    let mut flags = 0u8;
+    if lived > valued {
+        flags |= flag::MISSING;
+    }
+    if hours > lived {
+        flags |= flag::ABSENT;
+    }
+    let sum = match held {
+        Some((first, last, min, max)) => Sum { first, last, min, max, partial_min: 0, partial_max: 0, flags: flags | flag::VALUE | flag::EXACT },
+        None => Sum { flags: flags | flag::BREAK_BEFORE | flag::BREAK_AFTER, ..Sum::EMPTY },
+    };
+    let end = match held {
+        _ if !single => Held::Absent,
+        Some((_, last, ..)) => Held::Value(last),
+        None => Held::Missing(Arc::clone(&series.unrecorded)),
+    };
+    Some((line, sum, end))
 }
 
 fn pieces(line: &Line<'_>, table: TableId, from: i32, through: i32) -> io::Result<Vec<Piece>> {
@@ -179,7 +250,7 @@ fn put(keys: &mut BTreeMap<u64, Acc>, part: usize, entries: Vec<(u64, Sum, Held)
     }
 }
 
-fn entries(chart: &Chart, series: &Series, hours: i64, single: bool) -> Vec<(u64, Sum, Held)> {
+fn entries(chart: &Chart, series: &Series, hours: i64, single: bool) -> Entries {
     let hours = u64::try_from(hours).unwrap_or(0);
     chart
         .keys
@@ -203,26 +274,7 @@ fn entries(chart: &Chart, series: &Series, hours: i64, single: bool) -> Vec<(u64
                     Some((first, _, min, max)) => (first, bin.last, min.min(bin.min), max.max(bin.max)),
                 });
             }
-            if held.is_none() && lived == 0 {
-                return None;
-            }
-            let mut flags = 0u8;
-            if lived > valued {
-                flags |= flag::MISSING;
-            }
-            if hours > lived {
-                flags |= flag::ABSENT;
-            }
-            let sum = match held {
-                Some((first, last, min, max)) => Sum { first, last, min, max, partial_min: 0, partial_max: 0, flags: flags | flag::VALUE | flag::EXACT },
-                None => Sum { flags: flags | flag::BREAK_BEFORE | flag::BREAK_AFTER, ..Sum::EMPTY },
-            };
-            let end = match held {
-                _ if !single => Held::Absent,
-                Some((_, last, ..)) => Held::Value(last),
-                None => Held::Missing(Arc::clone(&series.unrecorded)),
-            };
-            Some((line, sum, end))
+            summed(series, line, held, valued, lived, hours, single)
         })
         .collect()
 }
@@ -249,7 +301,7 @@ fn content(sum: &Sum) -> bool {
     sum.flags & !(flag::ABSENT | flag::BREAK_BEFORE | flag::BREAK_AFTER) != 0
 }
 
-fn one(line: &Line<'_>, series: &Series, pieces: &[Piece], first: i32, last: i32) -> io::Result<(BTreeMap<u64, Bucket>, Coverage)> {
+pub(crate) fn one(series: &Series, pieces: &[Piece], first: i32, last: i32, read: &mut Part<'_>) -> io::Result<(BTreeMap<u64, Bucket>, Coverage)> {
     let mut keys: BTreeMap<u64, Acc> = BTreeMap::new();
     let mut part = 0usize;
     let mut coverage = Coverage { hours: hours_in(first, last), ..Coverage::default() };
@@ -279,18 +331,18 @@ fn one(line: &Line<'_>, series: &Series, pieces: &[Piece], first: i32, last: i32
                 recorded_end = held;
                 let mut from = lo;
                 if lo == first {
-                    put(&mut keys, part, walked(line, series, *run, lo)?);
+                    put(&mut keys, part, read(*run, lo, lo, true)?);
                     part += 1;
                     from = lo + 1;
                 }
                 let tail = hi == last && hi >= from;
                 let to = if tail { hi - 1 } else { hi };
                 if from <= to {
-                    put(&mut keys, part, ranged(line, series, *run, from, to)?);
+                    put(&mut keys, part, read(*run, from, to, false)?);
                     part += 1;
                 }
                 if tail {
-                    put(&mut keys, part, walked(line, series, *run, hi)?);
+                    put(&mut keys, part, read(*run, hi, hi, true)?);
                     part += 1;
                 }
             }
@@ -331,12 +383,13 @@ impl Buckets for FromRecording<'_> {
             return Ok(Some(Vec::new()));
         }
         let pieces = pieces(line, series.table, start(buckets.start), start(buckets.end) - 1).map_err(unreadable)?;
+        let mut read = |run: u32, lo: i32, hi: i32, single: bool| if single { walked(line, series, run, lo) } else { ranged(line, series, run, lo, hi) };
         let mut out = Vec::new();
         for bucket in buckets {
             if !going() {
                 return Ok(None);
             }
-            out.push(one(line, series, &pieces, start(bucket), start(bucket + 1) - 1).map_err(unreadable)?);
+            out.push(one(series, &pieces, start(bucket), start(bucket + 1) - 1, &mut read).map_err(unreadable)?);
         }
         Ok(Some(out))
     }

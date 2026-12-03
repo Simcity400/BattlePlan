@@ -5,7 +5,7 @@ use std::sync::Arc;
 use crate::batch::{Ctx, Placed, Scope, filter, has_values};
 use crate::plane::{Plane, VALUE};
 use crate::source::{Epoch, RunInfo, TableInfo};
-use crate::{At, Cell, Changed, ColumnId, Field, History, Hour, Key, Line, Moves, Point, Refusal, Upcoming, Why};
+use crate::{At, Cell, Changed, ColumnId, Field, History, Hour, Key, Line, Moves, Point, Refusal, StandingRun, Standings, Stood, TableId, Upcoming, Why};
 
 fn ordered(from: Hour, to: Hour) -> (Hour, Hour, bool) {
     if to < from { (to, from, true) } else { (from, to, false) }
@@ -358,6 +358,42 @@ pub(crate) fn standing_segments(info: &TableInfo, first: Hour, last: Hour) -> Ve
     }
     segments.push((start, last, values));
     segments
+}
+
+pub fn standings(ctx: &Ctx<'_>, line: &Line, table: TableId, hours: RangeInclusive<Hour>) -> Result<Standings, Refusal> {
+    let resolved = ctx.line(line)?;
+    let (low, high) = (*hours.start(), *hours.end());
+    let mut runs = Vec::new();
+    for (index, stretch) in resolved.line.stretches.iter().enumerate() {
+        if let Some(gap) = index.checked_sub(1).and_then(|before| resolved.gaps.get(before)) {
+            let (first, last) = (gap.first.max(low), gap.last.min(high));
+            if first <= last {
+                runs.push(StandingRun { first, last, stood: Stood::Gap(gap.clone()) });
+            }
+        }
+        let (first, last) = (stretch.first.max(low), stretch.last.min(high));
+        if first > last {
+            continue;
+        }
+        let run = stretch.run;
+        let Some((_, info)) = ctx.table_if_held(run, table)? else {
+            runs.push(StandingRun { first, last, stood: Stood::NotHeld { run } });
+            continue;
+        };
+        let mut start = first;
+        let mut standing = info.standing_at(first);
+        let from = info.standing.partition_point(|&(hour, _)| hour <= first);
+        for (hour, next) in info.standing[from..].iter().take_while(|(hour, _)| *hour <= last) {
+            if *next == standing {
+                continue;
+            }
+            let held = std::mem::replace(&mut standing, next.clone());
+            runs.push(StandingRun { first: start, last: hour - 1, stood: Stood::Held { run, standing: held } });
+            start = *hour;
+        }
+        runs.push(StandingRun { first: start, last, stood: Stood::Held { run, standing } });
+    }
+    Ok(Standings { table, runs })
 }
 
 pub fn history(ctx: &Ctx<'_>, line: &Line, column: ColumnId, key: Key, hours: RangeInclusive<Hour>) -> Result<History, Refusal> {

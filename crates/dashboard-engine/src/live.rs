@@ -262,8 +262,76 @@ impl Live {
     fn windowed(&self, asks: &[WindowAsk], generation: &Generation) -> Vec<Result<WindowAnswer, Refusal>> {
         match &self.source {
             Source::Old(recorded) => self.windowed_old(recorded, asks, generation),
-            Source::Reader(on) => crate::on_reader::windows(on, asks, generation, self.registered, self.series),
+            Source::Reader(on) => self.windowed_reader(on, asks, generation),
         }
+    }
+
+    pub fn serves(&self, instance: &Instance, request: &Request) -> bool {
+        match &self.source {
+            Source::Old(_) => serves(self.registered, self.series, instance, request),
+            Source::Reader(_) => match &request.window {
+                None => (self.registered)(instance.name()).is_some_and(|registration| crate::on_reader::way(registration).is_ok()),
+                Some(scope) => crate::reader_windows::windowed(self.registered, self.series, instance, scope).is_ok(),
+            },
+        }
+    }
+
+    fn windowed_reader(&self, on: &Arc<OnReader>, asks: &[WindowAsk], generation: &Generation) -> Vec<Result<WindowAnswer, Refusal>> {
+        use crate::reader_windows::{FromReader, Windowed};
+        let started = generation.load();
+        let here = on.at(0);
+        let going = || generation.load() == started;
+        asks.iter()
+            .map(|ask| {
+                if (ask.at.revision, ask.at.line) != (here.revision, here.line) {
+                    return Err(refused(ANOTHER_LINE, format!("{} was asked of another recording or line than the one opened", ask.instance)));
+                }
+                let windowed = crate::reader_windows::windowed(self.registered, self.series, &ask.instance, &ask.scope)?;
+                match on.place(ask.at.hour) {
+                    Place::Outside { first, last } => return Err(Refusal::Outside { first, last }),
+                    Place::Beyond { through } => return Err(Refusal::Beyond { through }),
+                    Place::Recorded { .. } | Place::Gap(_) => {}
+                }
+                if !going() {
+                    return Err(Refusal::Cancelled);
+                }
+                let Some(span) = on.span() else {
+                    return Err(refused(UNREADABLE, format!("{} was asked of a line with no hours", ask.instance)));
+                };
+                let charted = match windowed {
+                    Windowed::Chart(stream, series) => {
+                        let series = Series::of(stream, &series, &ask.instance);
+                        let (_, _, shift) = crate::windows::shape(span, &ask.scope, ask.at.hour);
+                        let mut stock = self.take_stock(&ask.instance, shift);
+                        let mut source = FromReader { on, series: &series, generation, span };
+                        let charted = match crate::windows::chart(&mut source, &ask.instance, &ask.scope, ask.at.hour, &mut stock, &going) {
+                            Ok(Some(charted)) => Ok(charted),
+                            Ok(None) => Err(Refusal::Cancelled),
+                            Err(why) => Err(refused(UNREADABLE, why)),
+                        };
+                        self.put_stock(ask.instance.clone(), shift, stock);
+                        charted
+                    }
+                    Windowed::Log(decl, registration) => crate::reader_windows::log(on, decl, registration, &ask.instance, &ask.scope, ask.at.hour, generation, span),
+                    Windowed::Spans(registration) => crate::reader_windows::history(on, registration, &ask.instance, &ask.scope, ask.at.hour, generation, span),
+                };
+                let charted = match charted {
+                    Err(_) if !going() => return Err(Refusal::Cancelled),
+                    other => other?,
+                };
+                let frontier = on.frontier();
+                Ok(WindowAnswer {
+                    at: ask.at,
+                    generation: started,
+                    frontier: (frontier.live && charted.last >= frontier.through).then_some(frontier.through),
+                    first: charted.first,
+                    last: charted.last,
+                    shift: charted.shift,
+                    coverage: Arc::from(charted.coverage),
+                    slice: charted.slice,
+                })
+            })
+            .collect()
     }
 
     fn windowed_old(&self, recorded: &Arc<dyn Recorded>, asks: &[WindowAsk], generation: &Generation) -> Vec<Result<WindowAnswer, Refusal>> {
