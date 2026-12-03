@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use dashboard_engine::{Content, Found, Live, Read, Request, Store};
+use dashboard_engine::{Content, Found, Read, Request, Store};
 use dataset::log_read::Page;
 use dataset::stream::Dark;
 use dataset::{Descriptor, Instance, Shape, State};
@@ -429,26 +429,24 @@ fn read_on_reader(asked: &Asked, instance: &Instance, out: &mut dyn Write) -> Re
     if let Some(hour) = [asked.from, asked.to].into_iter().find(|hour| !(opened.span.first()..=opened.span.last()).contains(hour)) {
         return Err(outside(hour, opened.branch, opened.span));
     }
-    let mut live = opened.live;
+    let mut reading = opened.reading;
     if instance.descriptor.shape != Shape::Log {
-        table_at(&mut live, instance, asked.from)?;
+        table_at(&mut reading, instance, asked.from)?;
     }
-    emit(&mut live, instance, asked, opened.branch, out)
+    emit(&mut reading, instance, asked, opened.branch, out)
 }
 
 pub trait Reads {
     fn ask(&mut self, instance: &Instance, request: &Request) -> Found;
+
+    fn shown(&self, _instance: &Instance, _state: &State) -> Result<(), Refused> {
+        Ok(())
+    }
 }
 
 impl Reads for Store {
     fn ask(&mut self, instance: &Instance, request: &Request) -> Found {
         self.read(instance, request).found
-    }
-}
-
-impl Reads for Live {
-    fn ask(&mut self, instance: &Instance, request: &Request) -> Found {
-        self.found(instance, request).unwrap_or_else(|| Found::Failed(format!("{instance} was not answered at hour {}", dated(request.hour))))
     }
 }
 
@@ -542,6 +540,7 @@ pub fn table_at(store: &mut dyn Reads, instance: &Instance, hour: i32) -> Result
         Found::Outside | Found::Reading { .. } => Side::Without(Arc::from("world.holders gave no table at this hour.")),
     };
     let named = views::series::label_every_row(&state, &Beside::new(std::slice::from_ref(&HOLDERS_READ), std::slice::from_ref(&side)));
+    store.shown(instance, &named)?;
     Ok(TableReading { shows, quality, state: named })
 }
 
