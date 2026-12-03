@@ -244,7 +244,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
                 let mut paced = |shell: &mut Shell, dt: f64, more: Vec<app_state::app::AppEvent>| {
                     app.extend(more);
                     let turned = turn(shell, &mut target, &window, dt, &mut app, &mut events);
-                    crate::measure::sample_memory(&peak);
+                    crate::measure::sample_memory(&peak, shell);
                     turned
                 };
                 match step {
