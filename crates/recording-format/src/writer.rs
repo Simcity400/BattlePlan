@@ -56,6 +56,7 @@ struct OpenEpoch {
     run: ChangeRun,
     written: Hour,
     committed: u32,
+    applied: u64,
 }
 
 #[derive(Debug)]
@@ -70,6 +71,7 @@ struct ColumnWriter {
     open: Option<OpenEpoch>,
     pyramid: Option<Pyramid>,
     optional: bool,
+    held: u64,
 }
 
 enum Piece {
@@ -79,7 +81,7 @@ enum Piece {
 
 impl ColumnWriter {
     fn new(kind: ColumnKind, rule: CloseRule) -> ColumnWriter {
-        ColumnWriter { kind, rule, numbers: Vec::new(), states: Vec::new(), bytes: Vec::new(), values: 0, pending: Vec::new(), open: None, pyramid: None, optional: false }
+        ColumnWriter { kind, rule, numbers: Vec::new(), states: Vec::new(), bytes: Vec::new(), values: 0, pending: Vec::new(), open: None, pyramid: None, optional: false, held: 0 }
     }
 
     fn current(&self, ordinal: Ordinal) -> Cell<'_> {
@@ -114,6 +116,7 @@ impl ColumnWriter {
         let (state, number) = match cell {
             OwnedCell::Number(value) => (VALUE, *value),
             OwnedCell::Bytes(value) => {
+                self.held = self.held.saturating_sub(self.bytes[at].len() as u64) + value.len() as u64;
                 self.bytes[at].clear();
                 self.bytes[at].extend_from_slice(value);
                 (VALUE, 0)
@@ -123,6 +126,7 @@ impl ColumnWriter {
             OwnedCell::Absent => (ABSENT, 0),
         };
         if state != VALUE && self.kind == ColumnKind::Bytes {
+            self.held = self.held.saturating_sub(self.bytes[at].len() as u64);
             self.bytes[at] = Vec::new();
         }
         self.states[at] = state;
@@ -177,6 +181,7 @@ impl ColumnWriter {
             if prior != cell.as_cell() {
                 if let Some(open) = &mut self.open {
                     open.run.push(hour, *ordinal, cell.as_cell(), prior);
+                    open.applied += CloseRule::cost_of(cell.as_cell());
                 }
                 if self.pyramid.is_some() {
                     let (state, value) = self.summarised(*ordinal as usize, blind);
@@ -202,12 +207,16 @@ impl ColumnWriter {
                 run: ChangeRun::new(hour),
                 written: hour,
                 committed: 0,
+                applied: 0,
             });
             return None;
         }
         let open = self.open.as_ref()?;
-        let changes = u64::from(open.committed) + open.run.len() as u64;
-        let closes = open.first < hour && self.rule.closes(open.first, hour, changes, CloseRule::live_for(self.kind, live));
+        let held = match self.kind {
+            ColumnKind::Number => live.saturating_mul(CloseRule::NUMBER_BYTES),
+            ColumnKind::Bytes => self.held,
+        };
+        let closes = open.first < hour && self.rule.closes(open.first, hour, open.applied, CloseRule::held_for(held));
         if closes { self.close(hour) } else { None }
     }
 
