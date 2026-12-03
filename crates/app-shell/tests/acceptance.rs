@@ -252,9 +252,8 @@ fn shown_values(snapshot: &Value) -> Vec<(String, String, Vec<(String, String)>)
         .collect()
 }
 
-fn by_tag(values: &[(String, String)]) -> Vec<(String, String)> {
-    let tagged = |text: &str| text.replace("Zedland", "ZZA").replace("Bexmark", "ZZB");
-    let mut values: Vec<(String, String)> = values.iter().map(|(name, value)| (tagged(name), tagged(value))).collect();
+fn sorted(values: &[(String, String)]) -> Vec<(String, String)> {
+    let mut values = values.to_vec();
     values.sort();
     values
 }
@@ -302,16 +301,19 @@ fn a_new_format_recording_opens_on_one_reader_shows_what_it_holds_and_releases_i
             match body.as_str() {
                 "loading" | "waiting" | "held" => panic!("{view} is still pending after the app settled: {body}"),
                 _ if body == today_body => {
-                    assert_eq!(by_tag(values), by_tag(today_values), "{view} shows the values the recording holds, as the old format of the same campaign does, with each country shown by its tag");
+                    assert_eq!(sorted(values), sorted(today_values), "{view} shows the values and country names the recording holds, as the old format of the same campaign does");
                     if body == "picture" {
-                        agreed.push(view.clone());
+                        agreed.push((view.clone(), values.clone()));
                     }
                 }
                 _ => assert!(refusal(shot, at).is_some_and(|why| why.contains(" is not read live ")), "{view} is refused by name where today's path draws it ({today_body}): {body} {:?}", refusal(shot, at)),
             }
         }
-        assert!(agreed.iter().any(|view| view.ends_with("/table")), "a table widget shows the recording's values: {ours:#?}");
-        assert!(agreed.iter().any(|view| view.ends_with("/race")), "a chart widget shows the recording's values: {ours:#?}");
+        assert!(agreed.iter().any(|(view, values)| view.ends_with("/table") && values.iter().any(|(name, value)| [name, value].iter().any(|text| text.contains("Zedland")))), "a table widget shows the recording's values with its countries' names: {ours:#?}");
+        assert!(agreed.iter().any(|(view, _)| view.ends_with("/race")), "a chart widget shows the recording's values: {ours:#?}");
+        let countries = |shot: &Value| shot["countries"]["list"].clone();
+        assert!(countries(shot).as_array().is_some_and(|list| list.iter().any(|country| country["name"] == "Zedland")), "the header lists the countries by name: {:#}", shot["countries"]);
+        assert_eq!(countries(shot), countries(reference), "the header and the picker list the same countries, names and flags as the old format");
     }
     let race = |shot: &Value| shown_values(shot).into_iter().find(|(view, ..)| view == "factories/race").map(|(_, _, values)| values);
     assert_ne!(race(&opened_native), race(&native_far), "the hour scrubbed to shows that hour's values, not the first hour's");

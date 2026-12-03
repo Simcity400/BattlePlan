@@ -217,6 +217,69 @@ pub fn read_from(source: Arc<dashboard_base::Source>, game: &Path, user: &Path, 
     Ok(Arc::new(Installed { source, flags, content, catalogue: OnceLock::new(), resources: OnceLock::new(), shield: OnceLock::new() }))
 }
 
+struct FlagsOnly {
+    flags: Result<Flags, String>,
+}
+
+impl FlagsOnly {
+    fn none<T>() -> Result<T, Unavailable> {
+        Err(unavailable(crate::native::NO_ICONS))
+    }
+}
+
+impl Loader for FlagsOnly {
+    fn flag(&self, handle: &str, edge: u32) -> Result<Image, Unavailable> {
+        self.flags.as_ref().map_err(|why| unavailable(why.clone()))?.load(handle, edge)
+    }
+
+    fn equipment(&self, _: EquipmentIcon<'_>, _: u32) -> Result<Image, Unavailable> {
+        Self::none()
+    }
+
+    fn unit(&self, _: &str, _: u32) -> Result<Image, Unavailable> {
+        Self::none()
+    }
+
+    fn sprite(&self, _: &str, _: u32, _: u32) -> Result<Image, Unavailable> {
+        Self::none()
+    }
+
+    fn portrait(&self, _: u32, _: &str, _: u32) -> Result<Image, Unavailable> {
+        Self::none()
+    }
+
+    fn resource(&self, _: &str, _: u32, _: u32) -> Result<Image, Unavailable> {
+        Self::none()
+    }
+
+    fn text_icon(&self, _: &str, _: u32) -> Result<Image, Unavailable> {
+        Self::none()
+    }
+
+    fn template(&self, _: u16, _: Option<&str>, _: u32) -> Result<Image, Unavailable> {
+        Self::none()
+    }
+
+    fn shield(&self, _: &str) -> Result<Image, Unavailable> {
+        Self::none()
+    }
+}
+
+pub fn read_native(recorded: &replay::campaign::recorded::Recorded, game: &Path, user: &Path, cache: &Path) -> Arc<dyn Loader> {
+    let options = content_reader_layers::ResolveOptions { game_dir: game.to_owned(), user_dir: user.to_owned(), cache_dir: cache.to_owned() };
+    let flags = dashboard_base::stamps::span("art: flags", || {
+        let (format, bytes) = recorded.reader().facts().shared(recording_facts::SESSION_FACTS).ok_or_else(|| "Flags cannot be chosen: the recording holds no content facts".to_owned())?;
+        if format != recording_facts::SESSION_FACTS_FORMAT {
+            return Err(format!("Flags cannot be chosen: the recording's content facts are in format {format}, which this build does not read"));
+        }
+        let length = bytes.len() as u64;
+        let pack = content_reader_layers::content::facts::Pack::open(bytes as Arc<dyn content_reader_layers::content::facts::PackSource>, 0, length).map_err(|error| format!("Flags cannot be chosen: the recording's game facts cannot be read: {error}"))?;
+        let content = content_reader_layers::playback(&recorded.identity, Ok(Arc::new(pack)), &options).map_err(|error| format!("Couldn’t read the flags of the installation: {error}"))?;
+        Flags::read(&content).map_err(|error| format!("Couldn’t read the flags of the installation: {error}"))
+    });
+    Arc::new(FlagsOnly { flags })
+}
+
 impl Art {
     pub fn token(&self) -> u64 {
         self.token
@@ -489,6 +552,14 @@ mod tests {
 
         let flag = dispatch(&*loader, &dataset::art::flag(["ZZA_alt", "ZZA"], "ZZA").handle).unwrap();
         assert_eq!((flag.width, flag.height, flag.rgba.as_slice()), (1, 1, &[10, 20, 30, 255][..]));
+
+        let native = dashboard_base::test_fixtures::native_recording_with_facts(&root, &[("interface/zz_art.gfx", gfx), ("common/defines/00_graphics.lua", defines)]);
+        let recorded = replay::campaign::recorded::Recorded::open_path(&native).unwrap();
+        let flags_only = read_native(&recorded, &options.options.game_dir, &options.options.user_dir, &root.join("art-cache"));
+        let native_flag = dispatch(&*flags_only, &dataset::art::flag(["ZZA_alt", "ZZA"], "ZZA").handle).unwrap();
+        assert_eq!((native_flag.name, native_flag.width, native_flag.height, native_flag.rgba), (flag.name.clone(), flag.width, flag.height, flag.rgba.clone()), "a new-format recording's flag chain is drawn from the installation as the old format's is");
+        let refused = dispatch(&*flags_only, &dataset::art::sprite("GFX_zz_sprite", "spr").handle).expect_err("icons other than flags are refused on the new format");
+        assert_eq!(refused.reason, crate::native::NO_ICONS);
 
         let eq_path = dispatch(&*loader, &dataset::art::equipment(EquipmentIcon::Path("gfx/interface/zz_equip.png"), "eq").handle).unwrap();
         assert_eq!((eq_path.width, eq_path.height, eq_path.rgba.as_slice()), (1, 1, &[44, 55, 66, 255][..]));
