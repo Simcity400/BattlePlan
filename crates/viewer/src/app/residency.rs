@@ -43,6 +43,7 @@ pub(super) struct PendingScene<C, S> {
     samples: u32,
     result: mpsc::Receiver<Result<S, String>>,
     keep: Arc<AtomicBool>,
+    stop: content_reader_layers::stop::Stop,
     was_hidden: bool,
 }
 
@@ -58,6 +59,7 @@ impl<C, S> PendingScene<C, S> {
 impl<C, S> Drop for PendingScene<C, S> {
     fn drop(&mut self) {
         self.keep.store(false, Ordering::Release);
+        self.stop.request();
     }
 }
 
@@ -345,6 +347,8 @@ impl Viewer {
             .map_or_else(Default::default, |pool| pool.workers());
         let keep = Arc::new(AtomicBool::new(true));
         let job_keep = Arc::clone(&keep);
+        let stop = content_reader_layers::stop::Stop::default();
+        let job_stop = stop.clone();
         let (sender, result) = mpsc::sync_channel(1);
         let wake = ctx.clone();
         let build = SceneBuild {
@@ -352,6 +356,7 @@ impl Viewer {
             samples: graphics.samples,
             result,
             keep,
+            stop,
             was_hidden: false,
         };
         let spawned = std::thread::Builder::new()
@@ -360,20 +365,27 @@ impl Viewer {
                 if !job_keep.load(Ordering::Acquire) {
                     return;
                 }
-                let _stage = viewer_runtime::load_record::stage("load.scene");
-                let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    load_scene(&device, &queue, &content, graphics, &workers)
-                        .map_err(|error| error.to_string())
-                }))
-                .unwrap_or_else(|_| Err("Native map scene creation panicked".into()));
-                let abandoned = if job_keep.load(Ordering::Acquire) {
-                    sender.send(built).err().map(|error| error.0)
-                } else {
-                    Some(built)
-                };
-                if let Some(abandoned) = abandoned {
-                    retire_graphics(None, Some(&device), abandoned);
+                let turn = super::content_load::LANE.turn();
+                if !job_stop.requested() {
+                    let entered = job_stop.enter();
+                    let _stage = viewer_runtime::load_record::stage("load.scene");
+                    let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        load_scene(&device, &queue, &content, graphics, &workers)
+                            .map_err(|error| error.to_string())
+                    }))
+                    .unwrap_or_else(|_| Err("Native map scene creation panicked".into()));
+                    drop(entered);
+                    let abandoned = if job_keep.load(Ordering::Acquire) {
+                        sender.send(built).err().map(|error| error.0)
+                    } else {
+                        Some(built)
+                    };
+                    if let Some(abandoned) = abandoned {
+                        retire_graphics(None, Some(&device), abandoned);
+                    }
                 }
+                drop(content);
+                drop(turn);
                 wake.request_repaint();
             });
         match spawned {
@@ -417,6 +429,7 @@ mod tests {
                 samples,
                 result,
                 keep: Arc::clone(&keep),
+                stop: content_reader_layers::stop::Stop::default(),
                 was_hidden: false,
             },
             sender,
@@ -503,10 +516,12 @@ mod tests {
         };
 
         let (started, sender, keep) = pending(&content, 4);
+        let stop = started.stop.clone();
         let mut build = Some(started);
         assert_eq!(step(shown(false, true, false), false, &mut build), Action::Idle);
         assert!(build.is_some());
         assert!(!keep.load(Ordering::Acquire));
+        assert!(!stop.requested(), "a hidden build runs on, to be shown again");
         assert_eq!(step(shown(true, false, false), false, &mut build), Action::Idle);
         assert!(build.is_some());
         assert!(keep.load(Ordering::Acquire));
@@ -553,6 +568,7 @@ mod tests {
         let mut retired_scenes = 0usize;
 
         let (started, _sender, keep) = pending(&first, 4);
+        let stop = started.stop.clone();
         let mut build = Some(started);
         assert_eq!(
             reconcile(
@@ -574,6 +590,7 @@ mod tests {
         );
         assert!(build.is_none());
         assert!(!keep.load(Ordering::Acquire));
+        assert!(stop.requested(), "a cancelled build stops at its next step");
         assert_eq!(retired, 1);
 
         let (started, _sender, keep) = pending(&first, 4);

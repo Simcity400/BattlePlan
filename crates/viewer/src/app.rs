@@ -925,6 +925,7 @@ fn load_scene_scoped(
             .scene_textures
             .warm(device, queue, &document.assets)?
     };
+    content_reader_layers::stop::check()?;
     let mut scene = {
         let _stage = stage("scene.passes");
         Scene::with_textures(
@@ -938,6 +939,7 @@ fn load_scene_scoped(
         )?
     };
     let mut apply = |name: &'static str, input: SceneInput<'_>| {
+        content_reader_layers::stop::check()?;
         let _stage = stage(name);
         scene.apply(device, queue, input)
     };
@@ -2898,6 +2900,7 @@ impl Viewer {
                     } else {
                         None
                     };
+                    content_reader_layers::stop::check().map_err(|error| error.to_string())?;
                     let source = {
                         let _stage = viewer_runtime::load_record::stage("load.open_map");
                         harness_map
@@ -2929,6 +2932,7 @@ impl Viewer {
                     let decisions = recording.as_ref().map(|recording| {
                         crate::visual_fallback::lock(&fallbacks).decisions(recording)
                     });
+                    content_reader_layers::stop::check().map_err(|error| error.to_string())?;
                     let mut document = match &source {
                         Some(source) => match content.iter().find(|(key, content)| {
                             key == source.key()

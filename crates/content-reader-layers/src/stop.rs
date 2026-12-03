@@ -21,10 +21,6 @@ impl Stop {
         self.0.load(Ordering::Acquire)
     }
 
-    pub fn flag(&self) -> &AtomicBool {
-        &self.0
-    }
-
     pub fn enter(&self) -> Entered {
         Entered(
             CURRENT.with(|current| current.replace(Some(self.clone()))),
@@ -44,6 +40,14 @@ impl Drop for Entered {
 
 pub fn current() -> Option<Stop> {
     CURRENT.with(|current| current.borrow().clone())
+}
+
+pub fn carry<T>(work: impl FnOnce() -> T) -> impl FnOnce() -> T {
+    let stop = current();
+    move || {
+        let _entered = stop.as_ref().map(Stop::enter);
+        work()
+    }
 }
 
 pub fn requested() -> bool {

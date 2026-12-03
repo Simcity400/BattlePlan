@@ -1640,6 +1640,7 @@ impl Document {
         let document = until_current(
             || {
                 loop {
+                    content_reader_layers::stop::check()?;
                     let mut current = Arc::clone(&resolved.borrow());
                     let valid = {
                         let _validation =
@@ -1668,6 +1669,7 @@ impl Document {
                     let document = match document {
                         Ok(document) => document,
                         Err(error) => {
+                            content_reader_layers::stop::check()?;
                             let _validation =
                                 crate::perf_log::StartupSpan::new("failed_generation_validation");
                             if !current.layers.generation_is_current()
@@ -1849,6 +1851,7 @@ impl Document {
                 },
             }
         }
+        content_reader_layers::stop::check()?;
         let product_loader =
             map_products::loader::Loader::new(&content.layers).with_cache(&options.cache_dir);
         Self::load_product_content(
@@ -1906,10 +1909,12 @@ impl Document {
                     scripted_language,
                 ))
             });
+            content_reader_layers::stop::check()?;
             let map = {
                 let _stage = viewer_runtime::load_record::stage("content.map");
                 product_loader.map()?
             };
+            content_reader_layers::stop::check()?;
             let (terrain, default_map) = {
                 let _stage = viewer_runtime::load_record::stage("content.terrain");
                 product_loader.terrain()?
@@ -1919,6 +1924,7 @@ impl Document {
                     "Terrain content the game logs and reads past: {reason}."
                 ));
             }
+            content_reader_layers::stop::check()?;
             let defines = {
                 let _stage = viewer_runtime::load_record::stage("content.defines");
                 product_loader.defines()?
@@ -2025,6 +2031,7 @@ impl Document {
                 regions,
                 notes: region_notes,
             } = {
+                content_reader_layers::stop::check()?;
                 let _stage = viewer_runtime::load_record::stage("content.regions");
                 content_reader_regions::regions::read(&content.layers)?
             };
@@ -2515,8 +2522,9 @@ impl Document {
                     )
                 })
             };
+            content_reader_layers::stop::check()?;
             let products_stage = viewer_runtime::load_record::stage("products");
-            dag.run();
+            dag.run()?;
             drop(products_stage);
             content.layers.release_parsers(&[
                 "source bytes",
@@ -2687,6 +2695,7 @@ impl Document {
             };
             h_initial_flags.take()?;
             warnings.extend(wave2_warnings);
+            content_reader_layers::stop::check()?;
             let _rest = viewer_runtime::load_record::stage("content.rest");
             raid_assets.trigger_content.terrain = movement.clone();
             let map_modes = {
