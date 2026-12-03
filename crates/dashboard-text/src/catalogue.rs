@@ -2,7 +2,7 @@ use content_reader_politics::faction_templates::FactionTemplateProducts as _;
 
 use crate::scripted_text::EffectDescriberFactory;
 use crate::{artwork::png_url, invalid};
-use content_reader_defines::defines::Defines;
+use content_reader_defines::defines::{Defines, LayerDefines};
 use dashboard_core::{
     findings::{Finding, Kind},
     presentation::Presentation,
@@ -662,58 +662,7 @@ impl replay_spool::Spooled for Catalogue {
     }
 }
 
-#[derive(Default)]
-struct LayerDefines {
-    settled: std::sync::OnceLock<(Result<Defines, Arc<io::Error>>, Diagnostics)>,
-    reading: Mutex<()>,
-}
-
-impl LayerDefines {
-    fn entry(
-        (result, diagnostics): &(Result<Defines, Arc<io::Error>>, Diagnostics),
-    ) -> io::Result<&Defines> {
-        diagnostics.credit();
-        match result {
-            Ok(defines) => Ok(defines),
-            Err(error) => Err(io::Error::new(error.kind(), Arc::clone(error))),
-        }
-    }
-
-    fn read(&self, layers: &ResolvedLayers) -> io::Result<&Defines> {
-        if let Some(entry) = self.settled.get() {
-            return Self::entry(entry);
-        }
-        let _guard = self
-            .reading
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if let Some(entry) = self.settled.get() {
-            return Self::entry(entry);
-        }
-        let (result, diagnostics) =
-            diagnostics::capture(|| content_reader_defines::defines::read(layers));
-        match result {
-            Ok(defines) => {
-                let entry = self.settled.get_or_init(|| (Ok(defines), diagnostics));
-                Self::entry(entry)
-            }
-            Err(error) if content_reader_defines::defines::is_script_error(&error) => {
-                let entry = self
-                    .settled
-                    .get_or_init(|| (Err(Arc::new(error)), diagnostics));
-                Self::entry(entry)
-            }
-            Err(error) => {
-                diagnostics.credit();
-                Err(error)
-            }
-        }
-    }
-}
-
-pub fn defines_for_layers(layers: &ResolvedLayers) -> io::Result<Defines> {
-    layers.derived::<LayerDefines>().read(layers).cloned()
-}
+pub use content_reader_defines::defines::for_layers as defines_for_layers;
 
 pub struct Catalogue {
     pub content: Arc<ResolvedContent>,
@@ -2338,7 +2287,7 @@ pub mod tests {
             assert_eq!(parses(), 0);
             catalogue.read_readers();
             assert_eq!(parses(), 1);
-            assert!(catalogue.defines.settled.get().is_some());
+            assert!(catalogue.defines.is_settled());
             assert_eq!(defines_for_layers(layers).unwrap().int32("Probe", "Value").unwrap(), expected);
             assert_eq!(catalogue.defines().unwrap().int32("Probe", "Value").unwrap(), expected);
             assert_eq!(parses(), 1);

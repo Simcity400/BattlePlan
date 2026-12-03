@@ -1,4 +1,5 @@
 
+use content_reader_layers::content::diagnostics::{self, Diagnostics};
 use content_reader_layers::{ResolvedLayers, script_files::ScriptPath};
 use mlua::{HookTriggers, Lua, LuaOptions, StdLib, Table, Value, VmState};
 use std::{
@@ -97,6 +98,55 @@ struct CachedDefines {
 
 #[derive(Default)]
 struct UnscopedDefines(std::sync::Mutex<Option<CachedDefines>>);
+
+#[derive(Default)]
+pub struct LayerDefines {
+    settled: std::sync::OnceLock<(Result<Defines, Arc<io::Error>>, Diagnostics)>,
+    reading: std::sync::Mutex<()>,
+}
+
+impl LayerDefines {
+    fn entry((result, diagnostics): &(Result<Defines, Arc<io::Error>>, Diagnostics)) -> io::Result<&Defines> {
+        diagnostics.credit();
+        match result {
+            Ok(defines) => Ok(defines),
+            Err(error) => Err(io::Error::new(error.kind(), Arc::clone(error))),
+        }
+    }
+
+    pub fn is_settled(&self) -> bool {
+        self.settled.get().is_some()
+    }
+
+    pub fn read(&self, layers: &ResolvedLayers) -> io::Result<&Defines> {
+        if let Some(entry) = self.settled.get() {
+            return Self::entry(entry);
+        }
+        let _guard = self.reading.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(entry) = self.settled.get() {
+            return Self::entry(entry);
+        }
+        let (result, diagnostics) = diagnostics::capture(|| read(layers));
+        match result {
+            Ok(defines) => {
+                let entry = self.settled.get_or_init(|| (Ok(defines), diagnostics));
+                Self::entry(entry)
+            }
+            Err(error) if is_script_error(&error) => {
+                let entry = self.settled.get_or_init(|| (Err(Arc::new(error)), diagnostics));
+                Self::entry(entry)
+            }
+            Err(error) => {
+                diagnostics.credit();
+                Err(error)
+            }
+        }
+    }
+}
+
+pub fn for_layers(layers: &ResolvedLayers) -> io::Result<Defines> {
+    layers.derived::<LayerDefines>().read(layers).cloned()
+}
 
 pub fn read(layers: &ResolvedLayers) -> io::Result<Defines> {
     if layers.is_generation_scoped() {
