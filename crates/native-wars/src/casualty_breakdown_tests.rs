@@ -17,10 +17,10 @@ use widget_core::model::{Cell, Paint, RowKey};
 use widget_core::{Bound, Fixed, Text, TextValue, Value};
 
 use crate::casualty_breakdown::{self, DEFAULT, WAR_NONE};
-use crate::casualties_tests::{Variant, defaults};
+use crate::casualties_tests::{TWINS, Variant, cell, defaults, known, twin, twin_factor};
 use crate::war_history;
 
-const ORDINARY: Variant = Variant { ids: 8000 };
+const ORDINARY: Variant = Variant { ids: 8000, twins: 0 };
 const COUNT: u32 = 7;
 const HOURS: u32 = 80;
 const CUTS: [i32; 2] = [25, 62];
@@ -139,9 +139,13 @@ fn life(a: (u32, u32), b: (u32, u32), start: i32, taken_a: i64, taken_b: i64) ->
 fn campaign(variant: Variant) -> Campaign {
     let recording = recording(1, |synthetic, h| {
         let live_slots: Vec<u32> = (0..COUNT).filter(|&slot| !(slot == 5 && h >= 35)).collect();
-        let holders: Vec<TagHolderRow> = live_slots.iter().map(|&slot| holder(&tag(slot), slot, slot, id(variant, slot, h))).collect();
+        let mut holders: Vec<TagHolderRow> = live_slots.iter().map(|&slot| holder(&tag(slot), slot, slot, id(variant, slot, h))).collect();
         let tags: Vec<TagNameRow> = (0..COUNT).map(|number| TagNameRow { number, tag: tag(number).into_bytes() }).collect();
-        let links: Vec<CountryLinkRow> = live_slots.iter().map(|&slot| CountryLinkRow { id: id(variant, slot, h), canonical_slot: slot }).collect();
+        let mut links: Vec<CountryLinkRow> = live_slots.iter().map(|&slot| CountryLinkRow { id: id(variant, slot, h), canonical_slot: slot }).collect();
+        for at in 0..variant.twins {
+            holders.push(holder(&tag(3), 3, 3, twin(variant, at)));
+            links.push(CountryLinkRow { id: twin(variant, at), canonical_slot: 3 });
+        }
         let appearance: Vec<CountryAppearanceRow> = live_slots
             .iter()
             .map(|&slot| CountryAppearanceRow { country: id(variant, slot, h), name_tag: tag(slot).into_bytes(), ..Default::default() })
@@ -215,6 +219,9 @@ fn campaign(variant: Variant) -> Campaign {
             }
             if (15..=34).contains(&h) {
                 lives.push(life((4, old_four(variant)), at(5), 15, 7 * n, 9 * n));
+            }
+            for j in 0..variant.twins {
+                lives.push(life(at(j % 2), (3, twin(variant, j)), 0, n, twin_factor(j) * n));
             }
             snapshot(synthetic, TableId::CasualtyLifetimes, &lives);
         }
@@ -366,7 +373,7 @@ fn casualty_breakdown_is_a_function_of_the_recording_carried_and_pinned() {
     let instance = defaults(registration);
     let ordinary = campaign(ORDINARY);
     assert_eq!(
-        bake::testing::stored_digest(&campaign(Variant { ids: 9000 }), registration, &instance, &CUTS),
+        bake::testing::stored_digest(&campaign(Variant { ids: 9000, ..ORDINARY }), registration, &instance, &CUTS),
         bake::testing::stored_digest(&ordinary, registration, &instance, &CUTS),
         "breakdown rows are keyed by slots, ordinals and war ids, so other raw country ids store identical bytes"
     );
@@ -375,6 +382,18 @@ fn casualty_breakdown_is_a_function_of_the_recording_carried_and_pinned() {
     bake::shapes::property(&ordinary, registration, &instance, 16).unwrap();
     bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
     bake::testing::assert_pin(&ordinary, registration, &instance, &CUTS, 1, "18980 bytes eb42359fee7f41cde2621971598e211e0a67f9e00be99532289c597420991f81");
+}
+
+#[test]
+fn identities_sharing_a_tag_and_a_slot_from_a_whole_hour_are_broken_down_in_identity_order() {
+    let states = breakdown_states(Variant { twins: TWINS, ..ORDINARY });
+    for h in [5, 20, 40, 60] {
+        let state = &states[&h];
+        for j in 0..TWINS {
+            let owner = format!("{}#3.{}", tag(3), j + 1);
+            assert_eq!(cell(state, &owner, dataset::parts::VALUE), Some(&known(twin_factor(j) * i64::from(h))), "hour {h}: twin {j} is numbered by its identity");
+        }
+    }
 }
 
 #[test]

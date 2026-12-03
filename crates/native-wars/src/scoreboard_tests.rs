@@ -95,7 +95,7 @@ fn the_scoreboard_is_keyed_by_slot_a_function_of_the_recording_and_pinned() {
     let registration = Registration::Chain(&crate::scoreboard::DATASET);
     let instance = defaults(registration);
     let stored = |variant| bake::testing::stored_digest(&campaign(variant), registration, &instance, &CUTS);
-    assert_eq!(stored(Variant { ids: 9000 }), stored(ORDINARY), "the measures are keyed by slot, so other ids on the same slots store the same bytes");
+    assert_eq!(stored(Variant { ids: 9000, ..ORDINARY }), stored(ORDINARY), "the measures are keyed by slot, so other ids on the same slots store the same bytes");
     let ordinary = campaign(ORDINARY);
     bake::testing::check_dataset(&ordinary, registration, &instance, &CUTS).unwrap();
     bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();

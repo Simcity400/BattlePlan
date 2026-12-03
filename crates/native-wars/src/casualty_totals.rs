@@ -344,22 +344,19 @@ impl IdentityBook {
             for key in gone {
                 self.close_row(key, close_hour, &mut dirty);
             }
-            let mut added: Vec<(u32, Arc<str>, u128, Identity)> = present
+            let added: Vec<(u32, Arc<str>, u32, u128)> = present
                 .into_iter()
                 .filter(|(k, _)| !self.open_rows.contains_key(k))
-                .map(|(k, (id, tag))| (id.0, tag, k, id))
+                .map(|(k, ((slot, id), tag))| (slot, tag, id, k))
                 .collect();
-            added.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-            for (_, tag, key, id) in added {
-                self.open_row(key, id, tag, hour, &mut dirty);
-            }
+            self.open_in_order(added, hour, &mut dirty);
             self.last_complete_hour = Some(hour);
             return dirty;
         }
         for &(_, key) in holders.deleted() {
             self.close_row(key, close_hour, &mut dirty);
         }
-        let mut added: Vec<(u32, Arc<str>, u128, Identity)> = Vec::new();
+        let mut added: Vec<(u32, Arc<str>, u32, u128)> = Vec::new();
         for (row_slot, key) in holders.touched() {
             if self.open_rows.contains_key(&key) {
                 continue;
@@ -369,14 +366,18 @@ impl IdentityBook {
                 continue;
             }
             let tag = self.resolve_tag(number, holders.text(self.tag_col, row_slot), names);
-            added.push((slot, tag, key, (slot, id)));
+            added.push((slot, tag, id, key));
         }
-        added.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-        for (_, tag, key, id) in added {
-            self.open_row(key, id, tag, hour, &mut dirty);
-        }
+        self.open_in_order(added, hour, &mut dirty);
         self.last_complete_hour = Some(hour);
         dirty
+    }
+
+    fn open_in_order(&mut self, mut added: Vec<(u32, Arc<str>, u32, u128)>, hour: i32, dirty: &mut BTreeSet<Identity>) {
+        added.sort_unstable();
+        for (slot, tag, id, key) in added {
+            self.open_row(key, (slot, id), tag, hour, dirty);
+        }
     }
 
     pub fn get(&self, id: Identity) -> Option<&Witnessed> {
