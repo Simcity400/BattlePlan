@@ -35,8 +35,8 @@ Use these words for these things.
 - The collector only reads game memory: never call game functions, and copy what you need before the game moves on.
 - Keep the game out of the repo: no game data, addresses, decompiler names, or copied game code, shaders, scripts or text. Name offsets for what they are. `tools/check-citations.py` fails addresses, offsets and decompiler names.
 - Read game data from the user's own installation at run time, and never write to it.
-- A recording carries every game fact it needs (definitions, localisation, executable tables, map layout), so playback never takes facts from the installed game. Art comes from the current installation, labelled as current; missing art is a named placeholder.
-- An unrecognised game build is a warning, never a refusal. Each build-specific part verifies itself and is withheld by name if it fails.
+- A recording carries every game fact it needs (definitions, localisation, executable tables, map layout), so playback never takes facts from the installed game. Art comes from the current installation; missing art is a named placeholder.
+- An unrecognised game build is a warning, never a refusal. Each build-specific part verifies itself.
 - Mods are first-class: read content through the recorded mod stack, hard-code nothing from vanilla, and refuse anything unsupported by name.
 - Game sites are `engine_sites::Rva` keys (positions in the reference build) resolved only through the located image (`engine_sites::at`, `hook`, `which`), never as base + offset. After adding, moving or removing a key, run `python tools/sites.py generate`; on a new game build, `python tools/sites.py relocate` reports what still locates.
 
@@ -46,7 +46,7 @@ The most common defect here is a change that works on the tested path and is mis
 
 - **Format ends.** A recording-format change touches the collector, the recorder, the replay reader and writer, the query layer, the viewer, the dashboard and the UI together, in one PR. No upgrader: proven older formats play, new data missing, changed tables and damage withheld; others are refused by name.
 - **Entry points.** A stat reachable from one dashboard widget is usually also wanted in the map viewer, other widgets, the tray app and the command-line recorder. Fixing one is not fixing the feature.
-- **Missing data.** Every reading has a "not recorded" state, and every consumer shows it as missing, never as zero, blank or a guess. Only a map visual may stand in, noted in debug output.
+- **Missing data.** Every reading has a "not recorded" state, never as zero, blank or a guess. Only a map visual may stand in, noted in debug output.
 - **Mods and versions.** Check vanilla against a mod stack and different DLC sets. Every new read has a named refusal for the unsupported content it cannot handle.
 
 ## How it works

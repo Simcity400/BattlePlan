@@ -286,7 +286,7 @@ impl Dictionary {
 }
 
 fn facts(source: &Source, query: &Query<'_>, branch_id: &str, context: &LoadContext, cancelled: &AtomicBool) -> io::Result<CountryFactsReply> {
-    let (mut reply, combined) = facts_combined(source, query, branch_id, context, cancelled)?;
+    let (mut reply, combined) = facts_combined(source, query, branch_id, context, Flags::Chosen, cancelled)?;
     for country in &mut reply.countries {
         let mut runs: Vec<[i32; 5]> = Vec::with_capacity(country.runs.len());
         for mut run in country.runs.drain(..) {
@@ -303,16 +303,28 @@ fn facts(source: &Source, query: &Query<'_>, branch_id: &str, context: &LoadCont
     Ok(reply)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Flags {
+    Chosen,
+    Recorded,
+}
+
+const FLAGS_RECORDED: &str = "flags are given by the recorded flag chain; no installed flag was chosen";
+
 pub fn country_facts_with_chains(source: &Source, branch: u64, context: &LoadContext, cancelled: &AtomicBool) -> io::Result<(CountryFactsReply, Vec<flag_choices::Chain>)> {
-    let query = crate::queries::query(source, branch)?;
-    let (reply, combined) = facts_combined(source, &query, &branch.to_string(), context, cancelled)?;
+    let query = crate::stamps::span("identities: branch query", || crate::queries::query(source, branch))?;
+    let (reply, combined) = facts_combined(source, &query, &branch.to_string(), context, Flags::Recorded, cancelled)?;
     Ok((reply, combined.into_iter().map(|(_, chain)| chain).collect()))
 }
 
-fn facts_combined(source: &Source, query: &Query<'_>, branch_id: &str, context: &LoadContext, cancelled: &AtomicBool) -> io::Result<(CountryFactsReply, Vec<(i32, flag_choices::Chain)>)> {
+fn facts_combined(source: &Source, query: &Query<'_>, branch_id: &str, context: &LoadContext, flags_from: Flags, cancelled: &AtomicBool) -> io::Result<(CountryFactsReply, Vec<(i32, flag_choices::Chain)>)> {
     let mut warnings = Vec::new();
-    let localisation = localisation_result(source, context.content.as_ref(), &mut warnings)?;
-    let folders = flag_folders(source, context.content.as_ref())?.map_err(|reason| CountryFlagChoice {
+    let localisation = crate::stamps::span("identities: localisation", || localisation_result(source, context.content.as_ref(), &mut warnings))?;
+    let folders = match flags_from {
+        Flags::Chosen => crate::stamps::span("identities: flag folders", || flag_folders(source, context.content.as_ref()))?,
+        Flags::Recorded => Err(FLAGS_RECORDED.to_owned()),
+    }
+    .map_err(|reason| CountryFlagChoice {
         keys: [None, None, None],
         reasons: [Some(reason.clone()), Some(reason.clone()), Some(reason)],
         searched: Default::default(),
@@ -327,6 +339,7 @@ fn facts_combined(source: &Source, query: &Query<'_>, branch_id: &str, context: 
     let mut unique_index: HashMap<(Arc<str>, Box<[u8]>), usize> = HashMap::new();
     let mut unique_looks: Vec<(Arc<str>, u32, u32)> = Vec::new();
     let mut raw_segments: HashMap<Arc<str>, Vec<(i32, i32, u32, usize)>> = HashMap::new();
+    let looks_began = crate::stamps::began();
     for stretch in &query.timeline.stretches {
         dashboard_text::metadata::check_cancel(cancelled)?;
         if let std::collections::hash_map::Entry::Vacant(slot) = runs_read.entry(stretch.run) {
@@ -363,6 +376,7 @@ fn facts_combined(source: &Source, query: &Query<'_>, branch_id: &str, context: 
             raw_segments.entry(Arc::clone(tag)).or_default().push((first, last, stretch.run, id));
         }
     }
+    crate::stamps::ended("identities: looks", looks_began);
     let chains: Vec<flag_choices::Chain> = unique_looks
         .iter()
         .map(|(tag, run_id, look_number)| flag_chain(tag, &runs_read[run_id].looks[look_number]))
@@ -382,6 +396,7 @@ fn facts_combined(source: &Source, query: &Query<'_>, branch_id: &str, context: 
         Scripted { slot: u32, colour: Option<[u8; 3]>, key: String, text: String, flag: i32 },
     }
     let mut resolved_facts: Vec<FactEntry> = Vec::with_capacity(unique_looks.len());
+    let names_began = crate::stamps::began();
     for (idx, (_tag, run_id, look_number)) in unique_looks.iter().enumerate() {
         dashboard_text::metadata::check_cancel(cancelled)?;
         let look = &runs_read[run_id].looks[look_number];
@@ -430,6 +445,7 @@ fn facts_combined(source: &Source, query: &Query<'_>, branch_id: &str, context: 
             }
         }
     }
+    crate::stamps::ended("identities: names", names_began);
     let mut segments: Vec<(Arc<str>, Vec<(i32, i32, Option<[i32; 4]>)>)> = Vec::with_capacity(raw_segments.len());
     struct ScriptedSpan {
         tag_idx: usize,
@@ -451,8 +467,10 @@ fn facts_combined(source: &Source, query: &Query<'_>, branch_id: &str, context: 
         }
         segments.push((tag, out));
     }
-    if !scripted_by_run.is_empty() {
-        let eval = ScopedText::for_source(source, context.content.as_ref());
+    let scripted_began = crate::stamps::began();
+    let scripted = !scripted_by_run.is_empty();
+    if scripted {
+        let eval = crate::stamps::span("identities: scripted catalogue", || ScopedText::for_source(source, context.content.as_ref()));
         struct ActiveSpan {
             tag_idx: usize,
             last: i32,
@@ -525,6 +543,9 @@ fn facts_combined(source: &Source, query: &Query<'_>, branch_id: &str, context: 
                 }
             }
         }
+    }
+    if scripted {
+        crate::stamps::ended("identities: scripted names", scripted_began);
     }
     known.sort_unstable();
     let mut joined: Vec<[i32; 2]> = Vec::with_capacity(known.len());

@@ -44,6 +44,7 @@ pub enum Step {
     Rename([PathBuf; 2]),
     ReplaceOnOpen(PathBuf),
     FinishBudget(u64),
+    AnswerWait(u64),
     Say(String),
     WaitInput,
     ReleasePool,
@@ -71,6 +72,7 @@ pub enum Step {
     Seeks { name: String, at: Vec<f64>, seconds: f64 },
     Drag { name: String, sweeps: Vec<u32>, seconds: f64 },
     Play { name: String, speeds: Vec<u8>, from: f64, seconds: f64 },
+    Catalogue(PathBuf),
 }
 
 pub fn down(at: egui::Pos2) -> Vec<egui::Event> {
@@ -108,6 +110,7 @@ pub enum Action {
     Rename([PathBuf; 2]),
     ReplaceOnOpen(PathBuf),
     FinishBudget(u64),
+    AnswerWait(u64),
     Say(String),
     WaitInput,
     FailWrites(u32),
@@ -126,6 +129,7 @@ pub enum Measure {
     Seeks { name: String, at: Vec<f64>, seconds: f64 },
     Drag { name: String, sweeps: Vec<u32>, seconds: f64 },
     Play { name: String, speeds: Vec<u8>, from: f64, seconds: f64 },
+    Catalogue(PathBuf),
 }
 
 pub const CONFINED: &str = "A script step only touches files under the data folder or the scratch folder its script names first";
@@ -145,6 +149,7 @@ impl Action {
             Action::UnconfirmWrites(_) => Some("unconfirm-writes"),
             Action::FailJobs(_) => Some("fail-jobs"),
             Action::FinishBudget(_) => Some("finish-budget"),
+            Action::AnswerWait(_) => Some("answer-wait"),
             Action::Scramble(_) => Some("scramble"),
             Action::DeviceLost => Some("device-lost"),
             Action::Timeout(_) => Some("timeout"),
@@ -229,6 +234,7 @@ pub fn action(step: Step) -> Result<Action, String> {
         Step::Rename(paths) => Action::Rename(paths),
         Step::ReplaceOnOpen(from) => Action::ReplaceOnOpen(from),
         Step::FinishBudget(millis) => Action::FinishBudget(millis),
+        Step::AnswerWait(millis) => Action::AnswerWait(millis),
         Step::Say(text) => Action::Say(text),
         Step::WaitInput => Action::WaitInput,
         Step::ReleasePool => Action::HoldPool(false),
@@ -255,6 +261,7 @@ pub fn action(step: Step) -> Result<Action, String> {
         Step::Seeks { name, at, seconds } => Action::Measure(Measure::Seeks { name, at, seconds }),
         Step::Drag { name, sweeps, seconds } => Action::Measure(Measure::Drag { name, sweeps, seconds }),
         Step::Play { name, speeds, from, seconds } => Action::Measure(Measure::Play { name, speeds, from, seconds }),
+        Step::Catalogue(path) => Action::Measure(Measure::Catalogue(path)),
         Step::Wheel { x, y, dx, dy, unit } => {
             let unit = match unit.unwrap_or(WheelUnit::Point) {
                 WheelUnit::Point => egui::MouseWheelUnit::Point,
@@ -305,6 +312,7 @@ mod tests {
             Action::UnconfirmWrites(1),
             Action::FailJobs(1),
             Action::FinishBudget(0),
+            Action::AnswerWait(0),
             Action::Scramble(1),
             Action::DeviceLost,
             Action::Timeout(1),

@@ -2039,9 +2039,9 @@ fn time(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, entry: &ViewEn
             let pin_text = match &bounds {
                 Some(b) if b.contains(hour) => {
                     if b.gap_at(hour).is_some() {
-                        format!("Holding {} (not recorded)", widget_core::date::format_date_time(hour))
+                        format!("Pinned to {} · {}", widget_core::date::format_date_time(hour), crate::missing::RECORDING_GAP)
                     } else {
-                        format!("Holding {}", widget_core::date::format_date_time(hour))
+                        format!("Pinned to {}", widget_core::date::format_date_time(hour))
                     }
                 }
                 _ => dashboard_engine::PINNED_OUTSIDE.to_owned(),
@@ -2141,17 +2141,10 @@ fn time(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, entry: &ViewEn
                 {
                     acts.push(set(Change::Time(TimeMode::Range { from: next_from, to: next_to })));
                 }
-                if from < b.first || to > b.last {
-                    ui.add(egui::Label::new(kit.text("Part of this date range is outside this campaign.", TypeRole::Label, c.negative_ink)).wrap());
-                }
                 let spanned = b.gaps_in_range(from, to);
                 if !spanned.is_empty() {
                     let list: Vec<String> = spanned.iter().map(|&(a, z)| widget_core::date::format_date_range(a, z)).collect();
-                    let label = if list.len() == 1 {
-                        format!("Includes unrecorded gap: {}", list[0])
-                    } else {
-                        format!("Includes {} unrecorded gaps: {}", list.len(), list.join(", "))
-                    };
+                    let label = format!("{} · {}", crate::missing::RECORDING_GAP, list.join(", "));
                     ui.add(egui::Label::new(kit.text(label, TypeRole::Label, c.overlay_quiet_ink)).wrap());
                 }
             }

@@ -26,7 +26,7 @@ pub const BACK: &str = "Back to the campaign";
 pub const SEARCH_SETTINGS: &str = "Search settings";
 pub const NO_SETTINGS_MATCH: &str = "No matching settings.";
 pub const DETECT_FOLDERS: &str = "Detect folders";
-pub const WELCOME: &str = "Welcome to BattlePlan. Choose your game and Paradox user folders so country flags, portraits and map art can be drawn. Recorded campaign facts and names always come from your recordings.";
+pub const WELCOME: &str = "Welcome to BattlePlan. Choose your game and Paradox user folders so country flags, portraits and map art can be drawn.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Folder {
@@ -567,7 +567,7 @@ fn folders(ui: &mut egui::Ui, kit: &Kit, app: &App, drafts: &mut BTreeMap<Folder
         kit_ui::accent_notice(ui, kit, Icon::Sparkle, WELCOME);
         ui.add_space(c.settings_row_pad_x);
     }
-    block_heading(ui, kit, "Game", Some("Used only for country flags, portraits and map art. Recorded campaign facts always come from your recordings."));
+    block_heading(ui, kit, "Game", Some("Used only for country flags, portraits and map art."));
     panel_group(ui, kit, |ui| {
         folder_row(ui, kit, app, Folder::Game, true, drafts, acts);
         folder_row(ui, kit, app, Folder::User, false, drafts, acts);
