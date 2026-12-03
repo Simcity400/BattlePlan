@@ -238,12 +238,12 @@ fn a_live_chart_dragged_over_hours_it_holds_projects_no_row_again_and_new_hours_
         stats.rows_projected
     };
     let keyed = 7;
-    assert!(drag(1_003) > 0, "the first picture reads its window");
-    assert_eq!(drag(1_001), 0, "back over hours the chart holds: no row is projected again");
-    assert_eq!(drag(1_003), 0, "forward over hours the chart holds: no row is projected again");
-    assert_eq!(drag(1_006), 0, "forward into three hours of the open bucket: the chart steps through their changes and projects nothing");
+    assert!(drag(1_005) > 0, "the first picture reads its window");
+    assert_eq!(drag(1_004), 0, "back over hours the chart holds: no row is projected again");
+    assert_eq!(drag(1_005), 0, "forward over hours the chart holds: no row is projected again");
+    assert_eq!(drag(1_007), 0, "forward into two hours of the open bucket, where the lines shown do not change: the chart steps through their changes and projects nothing");
     let entered = drag(1_040);
-    assert!(entered <= (1_040 - 1_006) * keyed, "forward into a new bucket: {entered} rows, at most the hours entered times the lines and the coverage");
+    assert!(entered <= (1_040 - 1_007) * keyed, "forward into a new bucket: {entered} rows, at most the hours entered times the lines and the coverage");
     let entered = drag(990);
     assert!(entered <= (990 - 976 + 2) * keyed, "back into a bucket the chart held only as a summary: {entered} rows, at most its hours to the pointer times the lines and the coverage");
 }
