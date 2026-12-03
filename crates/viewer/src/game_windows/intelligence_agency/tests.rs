@@ -280,7 +280,7 @@ fn an_unavailable_target_flag_keeps_the_running_operation_and_its_named_placehol
     let parts = &plan.sub_windows[0].parts;
     for (name, expected) in [
         ("operatives_required_text", "2"),
-        ("network_strength_text", "\u{2014}"),
+        ("network_strength_text", "-"),
         ("operation_duration_text", "17"),
         ("btn_select_button", "Survey"),
     ] {
