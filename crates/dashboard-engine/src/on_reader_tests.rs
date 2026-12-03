@@ -382,6 +382,8 @@ enum WindowToday {
 
 const PAGE: u32 = 5;
 
+const NEVER_GENERATED: [&str; 2] = ["politics.decisions", "politics.event-choices"];
+
 fn chart_scopes() -> [Scope; 2] {
     [Scope { trailing: None, px: 64, zoom: None, log: None }, Scope { trailing: Some(24), px: 16, zoom: None, log: None }]
 }
@@ -428,15 +430,55 @@ fn same_chart(old: &WindowAnswer, new: &WindowAnswer) -> Option<String> {
     (gains(old) != gains(new)).then(|| "the open bucket's hours differ".to_owned())
 }
 
-fn same_page(answer: &WindowAnswer, want: &LogState) -> Option<String> {
+fn named_log_cells(registration: Registration, got: &[Cell], want: &[Cell]) -> Option<String> {
+    let columns = &registration.descriptor().columns;
+    if got.len() != want.len() || got.len() != columns.len() {
+        return Some(format!("{} cells read where today holds {} for {} columns", got.len(), want.len(), columns.len()));
+    }
+    let named = match (back::route(registration), recorder_forms::named::naming_of(registration.name())) {
+        (Route::Form(decl), Some(naming)) => Some((back::names_refused(decl, registration), naming)),
+        _ => None,
+    };
+    for ((column, now), was) in columns.iter().zip(got).zip(want) {
+        let refusal = named.as_ref().filter(|(refused, _)| refused.contains(&column.key)).map(|(_, naming)| recorder_forms::named::refused_cell(column.kind, naming.rest));
+        match refusal {
+            Some(refused) if *now != refused => return Some(format!("column {}: {now:?} where its named refusal is {refused:?}", column.key)),
+            Some(_) => {}
+            None if now != was => return Some(format!("column {}: today {was:?}, through the reader {now:?}", column.key)),
+            None => {}
+        }
+    }
+    None
+}
+
+fn same_occurrence(registration: Registration, got: &dataset::log::Occurrence, want: &dataset::log::Occurrence) -> Option<String> {
+    if (got.born, got.id, &got.index, got.amended) != (want.born, want.id, &want.index, want.amended) {
+        return Some(format!("occurrence {} born {}: its id, index or amendment differs", want.id, want.born));
+    }
+    if got.children.len() != want.children.len() {
+        return Some(format!("occurrence {}: {} children where today holds {}", want.id, got.children.len(), want.children.len()));
+    }
+    let cells = named_log_cells(registration, &got.cells, &want.cells).map(|what| format!("occurrence {}: {what}", want.id));
+    cells.or_else(|| {
+        got.children.iter().zip(&want.children).find_map(|(now, was)| match now.hour == was.hour {
+            true => named_log_cells(registration, &now.cells, &was.cells).map(|what| format!("occurrence {}, child at hour {}: {what}", want.id, was.hour)),
+            false => Some(format!("occurrence {}: a child at hour {} where today's is at {}", want.id, now.hour, was.hour)),
+        })
+    })
+}
+
+fn same_page(registration: Registration, answer: &WindowAnswer, want: &LogState) -> Option<String> {
     let Base::Log(page) = &answer.slice.window.base else { return Some("a log window is not a page".to_owned()) };
     if page.total != want.occurrences.len() as u64 {
         return Some(format!("the page counts {} occurrences where today holds {}", page.total, want.occurrences.len()));
     }
     let wanted: Vec<(u64, &dataset::log::Occurrence)> = want.occurrences.iter().enumerate().rev().take(PAGE as usize).map(|(at, occurrence)| (at as u64, occurrence)).collect();
     let got: Vec<(u64, &dataset::log::Occurrence)> = page.rows.iter().map(|row| (row.position, &row.occurrence)).collect();
-    if got != wanted {
-        return Some("the page's occurrences differ".to_owned());
+    if got.iter().map(|(position, _)| position).ne(wanted.iter().map(|(position, _)| position)) {
+        return Some("the page's positions differ".to_owned());
+    }
+    if let Some(what) = got.iter().zip(&wanted).find_map(|((_, now), (_, was))| same_occurrence(registration, now, was)) {
+        return Some(what);
     }
     (page.light != want.light).then(|| format!("the page's light {:?} where today's is {:?}", page.light, want.light))
 }
@@ -456,7 +498,7 @@ fn same_history(answer: &WindowAnswer, want: &HistoryState) -> Option<String> {
     (open != want.open || shown.dark != want.dark).then(|| format!("open {open:?} dark {:?} where today holds open {:?} dark {:?}", shown.dark, want.open, want.dark))
 }
 
-fn windows_differ(dual: &Dual, old_live: &Live, new_live: &Live, listed: &[(Registration, Instance, Today)], compared: &mut BTreeMap<WindowToday, usize>) -> Vec<(String, i32, String)> {
+fn windows_differ(dual: &Dual, old_live: &Live, new_live: &Live, listed: &[(Registration, Instance, Today)], compared: &mut BTreeMap<WindowToday, usize>, paged: &mut BTreeMap<String, usize>) -> Vec<(String, i32, String)> {
     let old = &dual.old.0;
     let mut out = Vec::new();
     let Some(&first_stretch) = old.stretches.first() else { return out };
@@ -482,9 +524,11 @@ fn windows_differ(dual: &Dual, old_live: &Live, new_live: &Live, listed: &[(Regi
             }
             WindowToday::Paged => {
                 let Hours::Log(states, _) = bake::shapes::fold(old, registration, instance, &[first_stretch], first..=last) else { continue };
+                let rows = paged.entry(instance.to_string()).or_default();
                 for (hour, (_, _, state)) in (first..=last).zip(&states) {
+                    *rows += state.occurrences.len().min(PAGE as usize);
                     let found = match ask_window(new_live, instance, &page_scope(), hour) {
-                        Ok(answer) => same_page(&answer, state),
+                        Ok(answer) => same_page(registration, &answer, state),
                         Err(refusal) => Some(format!("refused {refusal:?}")),
                     };
                     if let Some(what) = found {
@@ -525,6 +569,7 @@ fn every_listed_dataset_reads_through_the_reader_as_it_reads_today_at_every_hour
     let mut diffs: BTreeMap<String, (usize, String)> = BTreeMap::new();
     let mut compared: BTreeMap<Today, usize> = BTreeMap::new();
     let mut windows_compared: BTreeMap<WindowToday, usize> = BTreeMap::new();
+    let mut paged: BTreeMap<String, usize> = BTreeMap::new();
     let mut joined = 0usize;
     let mut returned: Vec<(u64, i32)> = Vec::new();
     for case in 0..6u64 {
@@ -540,7 +585,7 @@ fn every_listed_dataset_reads_through_the_reader_as_it_reads_today_at_every_hour
             let held = diffs.entry(name).or_insert_with(|| (0, format!("case {case} hour {hour}: {what}")));
             held.0 += 1;
         };
-        for (name, hour, what) in windows_differ(&dual, &old_live, &new_live, &listed, &mut windows_compared) {
+        for (name, hour, what) in windows_differ(&dual, &old_live, &new_live, &listed, &mut windows_compared, &mut paged) {
             note(name, hour, what);
         }
         for hour in hours_both_ways(old.span) {
@@ -603,6 +648,9 @@ fn every_listed_dataset_reads_through_the_reader_as_it_reads_today_at_every_hour
         [WindowToday::Charted, WindowToday::Paged, WindowToday::Spanned, WindowToday::Refused].iter().all(|kind| windows_compared.get(kind).copied().unwrap_or(0) > 0),
         "every kind of window was compared: {windows_compared:?}"
     );
+    let (unborn, born): (Vec<(&String, &usize)>, Vec<(&String, &usize)>) = paged.iter().partition(|(name, _)| NEVER_GENERATED.contains(&name.as_str()));
+    assert!(born.iter().all(|(_, rows)| **rows > 0), "every paged log compared an occurrence: {paged:?}");
+    assert!(unborn.iter().all(|(_, rows)| **rows == 0), "a log the generated campaign was held never to write now writes occurrences, so remove it from NEVER_GENERATED: {unborn:?}");
     let dataset_of = |name: &str| name.split('?').next().unwrap_or_default().to_owned();
     let open_of = |name: &str| OPEN.iter().find(|open| open.dataset == dataset_of(name));
     let line = |(name, (count, first)): (&String, &(usize, String))| format!("{name}: {count} hours differ; first {first}");
