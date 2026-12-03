@@ -254,6 +254,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
                     script::Measure::Seeks { name, at, seconds } => measured.seeks(&mut shell, &mut paced, name, &at, seconds)?,
                     script::Measure::Drag { name, sweeps, seconds } => measured.drag(&mut shell, &mut paced, name, &sweeps, seconds)?,
                     script::Measure::Play { name, speeds, from, seconds } => measured.play(&mut shell, &mut paced, name, &speeds, from, seconds)?,
+                    script::Measure::Catalogue(path) => crate::measure::catalogue(&shell, &path)?,
                 }
             }
         }
