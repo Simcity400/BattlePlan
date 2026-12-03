@@ -156,6 +156,7 @@ pub struct Shown<'a> {
     pub app: &'a App,
     pub map: Option<&'a app_state::map::MapView>,
     pub map_refused: Option<&'a str>,
+    pub map_loading: bool,
     pub grid_height: f32,
     pub semantics: &'a [crate::access::Frame],
     pub spots: &'a [Spot],
@@ -2180,6 +2181,9 @@ fn page(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
             }
             _ => {
                 crate::access::graft(ui, shown.map_access.as_ref(), acts);
+                if shown.map_loading {
+                    kit.busy(ui, ui.max_rect());
+                }
                 if let Some(refused) = shown.map_refused {
                     map_refused_note(ui, kit, refused);
                 }

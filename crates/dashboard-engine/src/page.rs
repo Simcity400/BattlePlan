@@ -618,10 +618,10 @@ impl Page {
     }
 
     pub fn update_on(&mut self, cx: &Ctx<'_>, pool: Pool<'_>, clock: &Clock, dt: f32, fades: Fades, admit: impl Fn(usize) -> bool, out: impl FnMut(usize, Patch)) -> FrameStats {
-        let Ctx { tokens, styles, revision, .. } = *cx;
+        let Ctx { tokens, styles, revision, withheld, .. } = *cx;
         let Pool { text, art } = pool;
         let motion = self.motion(clock);
-        self.update_with(motion, dt, admit, out, |tasks, due| tasks.into_par_iter().map(|task| task.run(&Ctx { tokens, styles, text, art, revision }, fades, due)).collect())
+        self.update_with(motion, dt, admit, out, |tasks, due| tasks.into_par_iter().map(|task| task.run(&Ctx { tokens, styles, text, art, revision, withheld }, fades, due)).collect())
     }
 
     pub fn exact(&mut self, generation: u64, playing: bool, participants: Vec<(u64, Participant)>) {
