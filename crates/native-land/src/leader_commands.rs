@@ -9,7 +9,7 @@ use dataset::stream_out::HistoryOut;
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape, Shown, State};
 use game_model::leader_career::{COMMAND_ARMY, COMMAND_ARMY_GROUP, COMMAND_NAVY, GAIN_GAINED};
 use replay_data::rows::TableId;
-use widget_core::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
+use widget_core::model::{Cell, Codec, CodecError, Column, Reader, RowKey, Writer};
 use widget_core::{Text, TextValue};
 
 pub static LEADER_COMMANDS: Descriptor = Descriptor {
@@ -321,11 +321,26 @@ fn decode_formation_name(decoded: Option<std::io::Result<Option<Vec<u8>>>>) -> T
 pub struct LeaderCommandNamesFold {
     names: Arc<Names>,
     shown: Shown<(u8, u8, u64)>,
-    remembered: BTreeMap<(u8, u8, u64), (String, Vec<Cell>)>,
+    remembered: Kept<(u8, u8, u64), (String, Vec<Cell>)>,
     kind_col: usize,
     name_col: usize,
     spelling_col: usize,
     refused: bool,
+    told: handover::Scalars,
+}
+
+const NAMES_SCALARS: u8 = handover::OWN;
+const NAMES_REMEMBERED: u8 = handover::OWN + 1;
+
+fn put_named(named: &(String, Vec<Cell>), w: &mut Writer) {
+    w.str(&named.0);
+    w.list(&named.1, |w, cell| cell.encode(w));
+}
+
+fn named_of(r: &mut Reader<'_>) -> Result<(String, Vec<Cell>), CodecError> {
+    let key = r.str()?.to_string();
+    let cells = r.list(Cell::decode)?;
+    Ok((key, cells))
 }
 
 impl LeaderCommandNamesFold {
@@ -334,12 +349,17 @@ impl LeaderCommandNamesFold {
         Self {
             names,
             shown: Shown::new(columns),
-            remembered: BTreeMap::new(),
+            remembered: Kept::new(),
             kind_col: fold::column(TableId::LeaderCommandSpans, "kind"),
             name_col: fold::column(TableId::LeaderCommandSpans, "name"),
             spelling_col: fold::column(TableId::LeaderTraitGains, "spelling"),
             refused: false,
+            told: handover::Scalars::default(),
         }
+    }
+
+    fn scalars(&self) -> Vec<u8> {
+        handover::bytes(|w| w.bool(self.refused))
     }
 
     fn set_entry(&mut self, id: (u8, u8, u64), key: String, cells: Vec<Cell>) {
@@ -370,7 +390,7 @@ impl Fold for LeaderCommandNamesFold {
         if self.refused {
             self.shown.refuse(None);
             self.refused = false;
-            for (&id, (key, cells)) in &self.remembered {
+            for (&id, (key, cells)) in self.remembered.iter() {
                 self.shown.set(id, RowKey::new(key.clone()), cells.clone());
             }
         }
@@ -411,12 +431,14 @@ impl Fold for LeaderCommandNamesFold {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.remembered.settle();
         self.shown.take(out)
     }
 
 
     fn settle(&mut self) -> bool {
 
+        self.remembered.settle();
         self.shown.settle()
 
     }
@@ -431,5 +453,29 @@ impl Fold for LeaderCommandNamesFold {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        out(handover::key(NAMES_SCALARS, 0), self.scalars().as_slice());
+        self.shown.export(handover::SHOWN, out) && self.remembered.export(NAMES_REMEMBERED, out, put_named)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[NAMES_SCALARS, handover::SHOWN, NAMES_REMEMBERED])?;
+        let mut scalars = handover::of(records, NAMES_SCALARS);
+        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
+            return Err("the commander formation names' loose fields are not one record".to_owned());
+        };
+        self.refused = handover::read("commander formation names' fields", bytes, |r| r.bool())?;
+        self.told.import();
+        self.shown.import(handover::SHOWN, records)?;
+        self.remembered.import(NAMES_REMEMBERED, records, named_of)
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let scalars = self.told.changed(handover::key(NAMES_SCALARS, 0), self.scalars(), out);
+        let shown = self.shown.changed(handover::SHOWN, out);
+        let remembered = self.remembered.changed(NAMES_REMEMBERED, out, put_named);
+        scalars && shown && remembered
     }
 }
