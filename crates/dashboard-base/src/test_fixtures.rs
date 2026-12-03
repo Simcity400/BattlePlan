@@ -306,9 +306,27 @@ pub fn recording_with_facts_frames(
     (path, options)
 }
 
+pub fn designs_frame(hour: i32, tokens: &[(u32, &str)], designs: &[(u64, u32, &str, &str)]) -> DecodedFrame {
+    use replay_data::rows::{LexicalTokenRow, TableId, TableRows, VariantDefinitionRow};
+    use replay_frame::frame::TableView;
+    let mut frame = source(1, hour, Some(1));
+    let tokens = tokens.iter().map(|&(token, literal)| LexicalTokenRow { token, literal: literal.as_bytes().to_vec() }).collect();
+    let designs = designs
+        .iter()
+        .map(|&(id, equipment_token, model, name)| VariantDefinitionRow { id, equipment_token, explicit_entity: model.as_bytes().to_vec(), display_name: name.as_bytes().to_vec(), ..Default::default() })
+        .collect();
+    frame.tables[TableId::LexicalTokens.index()] = TableView::Complete(TableRows::LexicalTokens(tokens)).into();
+    frame.tables[TableId::VariantDefinitions.index()] = TableView::Complete(TableRows::VariantDefinitions(designs)).into();
+    frame
+}
+
 pub fn native_recording_with_facts(root: &std::path::Path, files: &[(&str, &str)]) -> std::path::PathBuf {
+    native_recording_with_facts_frames(root, files, vec![source(1, 100, Some(1))])
+}
+
+pub fn native_recording_with_facts_frames(root: &std::path::Path, files: &[(&str, &str)], frames: Vec<DecodedFrame>) -> std::path::PathBuf {
     let (options, identity) = game_folder(root, files);
-    let mut input = records(1, vec![source(1, 100, Some(1))]);
+    let mut input = records(1, frames);
     let Record::SessionStart(session) = &mut input[0] else {
         unreachable!("a recording starts with its session")
     };
