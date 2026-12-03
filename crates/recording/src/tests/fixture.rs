@@ -14,7 +14,6 @@ use crate::plane::{ABSENT, MISSING, Plane, UNRECORDED};
 use crate::source::{
     Amendment, Changes, Chunks, Epoch, EpochEntry, EpochPart, Lexicon, LogRows, Parent, Refresh, RunInfo, Segment, Source, SummaryBlock, SummaryEntry, TableInfo, YEAR, YearPage, state_fields,
 };
-use recording_format::cell::OPTIONAL_NONE;
 use recording_format::{LEVELS, State, bucket_hours};
 use crate::{
     Carry, Cell, ColumnId, NONE_REASON, Evidence, Facts, Field, FormId, Generation, Hour, Key, Kind, LogRow, Revision, RunId, Scalar, Standing, StringId, Summary, TableId,
@@ -415,20 +414,6 @@ pub fn observe(truth: &TableTruth, field: Field, ordinal: usize, hours: RangeInc
     summary
 }
 
-pub fn observe_as_file(truth: &TableTruth, field: Field, ordinal: usize, hours: RangeInclusive<Hour>) -> Summary {
-    let optional = matches!(field, Field::Value(at) if truth.kinds.get(usize::from(at)) == Some(&Kind::OptionalI32));
-    let mut summary = Summary::default();
-    for hour in hours {
-        match truth.cell(field, ordinal, hour) {
-            Cell::Missing(reason) if optional && reason == NONE_REASON && matches!(truth.standing_at(hour), Standing::Complete | Standing::Truncated { .. }) => {
-                summary.add(State::Value, OPTIONAL_NONE, 1);
-            }
-            _ => summary.merge(&observe(truth, field, ordinal, hour..=hour)),
-        }
-    }
-    summary
-}
-
 fn pyramid(truth: &TableTruth, run_first: Hour, run_last: Hour) -> Vec<(u8, SummaryBlock)> {
     let fields = state_fields(truth.truncatable, truth.kinds.len());
     let positions: Vec<u32> = fields.iter().enumerate().filter(|(_, field)| matches!(field, Field::Value(at) if summarised(truth.kinds[usize::from(*at)]))).map(|(at, _)| at as u32).collect();
@@ -441,7 +426,7 @@ fn pyramid(truth: &TableTruth, run_first: Hour, run_last: Hour) -> Vec<(u8, Summ
             let last = first + length - 1;
             let columns = positions
                 .iter()
-                .map(|&position| (0..truth.keys.len()).map(|ordinal| observe_as_file(truth, fields[position as usize], ordinal, first..=last)).collect())
+                .map(|&position| (0..truth.keys.len()).map(|ordinal| observe(truth, fields[position as usize], ordinal, first..=last)).collect())
                 .collect();
             buckets.push(recording_format::Bucket { first, last, columns });
             first += length;

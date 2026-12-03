@@ -138,10 +138,6 @@ fn opened(ctx: &Ctx<'_>, run: &RunInfo, info: &TableInfo, column: ColumnId) -> R
     Ok(None)
 }
 
-fn stores_none(kind: Option<crate::Kind>) -> bool {
-    matches!(kind, Some(crate::Kind::OptionalI32 | crate::Kind::OptionalU32 | crate::Kind::OptionalI64 | crate::Kind::OptionalU64))
-}
-
 fn fill(ctx: &Ctx<'_>, run: &RunInfo, info: &TableInfo, column: ColumnId, low: Hour, high: Hour, wanted: &Wanted<'_>, sums: &mut [Summary]) -> Result<(), Refusal> {
     let Some(opened) = opened(ctx, run, info, column)? else {
         absent(sums, high - low + 1);
@@ -157,8 +153,7 @@ fn fill(ctx: &Ctx<'_>, run: &RunInfo, info: &TableInfo, column: ColumnId, low: H
     } else {
         low
     };
-    let position = info.position(column.field).filter(|_| !stores_none(info.kind(column.field)));
-    let Some(position) = position else {
+    let Some(position) = info.position(column.field) else {
         return fold(ctx, run, info, column, low, high, wanted, sums);
     };
     let mut hour = low;

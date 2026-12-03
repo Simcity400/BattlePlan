@@ -938,21 +938,18 @@ fn hours_before_a_table_was_declared_count_absent_in_a_window() {
             for ordinal in 0..truth.keys.len() {
                 let key = truth.keys[ordinal];
                 let at = |field: Field| truth.points[&field][ordinal].iter().find(|(when, _)| *when == hour).map(|(_, cell)| cell.clone());
-                match at(Field::Alive) {
+                let born = match at(Field::Alive) {
                     Some(Cell::Absent) => {
                         if let Some(held) = state.ordinal(key) {
                             state.died(held);
                         }
                         continue;
                     }
-                    Some(_) => {
-                        state.born(key);
-                    }
-                    None => {}
-                }
-                let Some(held) = state.ordinal(key) else { continue };
-                if state.is_alive(held)
-                    && let Some(cell) = at(Field::Value(0))
+                    Some(_) => Some(state.born(key)),
+                    None => None,
+                };
+                let Some(held) = born.or_else(|| state.ordinal(key).filter(|&held| state.is_alive(held))) else { continue };
+                if let Some(cell) = at(Field::Value(0))
                     && let Some(cell) = written(&cell)
                 {
                     state.set(held, 0, cell);
