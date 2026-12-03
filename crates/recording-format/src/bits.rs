@@ -56,14 +56,14 @@ impl Out {
     }
 
     pub fn pack(&mut self, values: &[u64]) {
-        let width = width_of(values.iter().fold(0, |all, &value| all | value));
+        let width = stored_width(width_of(values.iter().fold(0, |all, &value| all | value)));
         self.u8(width as u8);
         self.bits(values.iter().copied(), width);
     }
 
     pub fn pack_signed(&mut self, values: &[i64]) {
         let base = values.iter().copied().min().unwrap_or(0);
-        let width = width_of(values.iter().fold(0, |all, &value| all | value.wrapping_sub(base) as u64));
+        let width = stored_width(width_of(values.iter().fold(0, |all, &value| all | value.wrapping_sub(base) as u64)));
         self.zigzag(base);
         self.u8(width as u8);
         self.bits(values.iter().map(|&value| value.wrapping_sub(base) as u64), width);
@@ -114,6 +114,10 @@ pub fn unzig(value: u64) -> i64 {
 
 pub fn width_of(all: u64) -> u32 {
     64 - all.leading_zeros()
+}
+
+pub fn stored_width(width: u32) -> u32 {
+    if width == 0 { 0 } else { width.next_power_of_two().max(8) }
 }
 
 pub fn packed_bytes(count: usize, width: u32) -> usize {
