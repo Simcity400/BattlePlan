@@ -241,6 +241,14 @@ fn every_sendable_event() -> Vec<AppEvent> {
         Change::Reads(Reads::Shown),
         Change::Reads(Reads::Role(role)),
         Change::Map(MapToggles::default()),
+        Change::Table(crate::table::TableChoices {
+            height: Some(crate::table::RowHeight::Compact),
+            bars: Some(crate::table::Bars::Sorted),
+            rank: Some(true),
+            sort: Some(crate::table::TableSort { column: "count".into(), descending: false }),
+            order: vec!["count".into(), "name".into()],
+            columns: [("name".to_owned(), crate::table::ColumnChoice { shown: Some(false), names: Some(true), width: Some(120) })].into(),
+        }),
         Change::Settings(placement),
     ];
     events.extend(changes.map(|change| AppEvent::Frames(FramesEvent::Set(id, change))));
