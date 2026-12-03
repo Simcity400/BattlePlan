@@ -45,6 +45,7 @@
       "version": "3.13",
       "version_output": "v3.13",
       "binary_name": "makensis.exe",
+      "archive_sha256": "ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8",
       "bin_makensis_sha256": "65343c225ec88393cc4453b0963caf63f763f42f48cb55736d51893ff2e29d4a",
       "wrapper_makensis_sha256": "4ec390d0f96f9728507fbc2f4e91311dd90bfc6c8ddfe2159357b3651ae151c0"
     }
