@@ -1235,8 +1235,7 @@ mod tests {
 
         let in_gap = validate_hour(&bounds, h(1939, 2, 12, 12)).unwrap_err();
         assert!(matches!(in_gap, DateError::InGap { .. }));
-        assert!(in_gap.message().contains("wasn’t recorded"), "{}", in_gap.message());
-        assert!(in_gap.message().contains("10 Feb 1939"), "{}", in_gap.message());
+        assert_eq!(in_gap.message(), format!("12 Feb 1939 · 12:00 · {} · 10 Feb 1939 · 01:00–15 Feb 1939 · 24:00", crate::missing::RECORDING_GAP));
 
         assert_eq!(bounds.day_state(1939, 2, 12), DayState::UnrecordedGap((h(1939, 2, 10, 1), h(1939, 2, 15, 24))));
         assert_eq!(bounds.day_state(1939, 2, 9), DayState::Recorded);
