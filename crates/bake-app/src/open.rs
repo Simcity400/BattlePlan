@@ -28,17 +28,16 @@ pub struct Inputs {
     pub content_cache: PathBuf,
 }
 
-pub fn cli_inputs(args: &[String], recording: &Path, cache: &Path) -> io::Result<Inputs> {
-    let value = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1));
-    if value("--game").is_some() || value("--user").is_some() {
+pub fn cli_inputs(args: &[std::ffi::OsString], recording: &Path, cache: &Path) -> io::Result<Inputs> {
+    if args.iter().any(|a| a == "--game" || a == "--user") {
         eprintln!("battleplan-bake: --game and --user are not needed: the bake reads the game's facts from the recording, and flags are drawn later from the installation");
     }
-    let content_cache = value("--content-cache").map_or_else(|| cache.join("content"), PathBuf::from);
+    let content_cache = crate::cli::path(args, "--content-cache").unwrap_or_else(|| cache.join("content"));
     platform::refuse_overwriting(recording, &content_cache)?;
-    let branch = value("--branch").map(|id| id.parse::<u64>().map_err(|_| io::Error::other("--branch takes a number"))).transpose()?;
+    let branch = crate::cli::value(args, "--branch")?.map(|id| id.parse::<u64>().map_err(|_| io::Error::other("--branch takes a number"))).transpose()?;
     let mut joins = std::collections::BTreeMap::new();
-    for (i, _) in args.iter().enumerate().filter(|(_, a)| *a == "--join") {
-        let pair = args.get(i + 1).and_then(|pair| pair.split_once(':')).ok_or_else(|| io::Error::other("--join takes SEGMENT:PARENT"))?;
+    for pair in crate::cli::values(args, "--join")? {
+        let pair = pair.split_once(':').ok_or_else(|| io::Error::other("--join takes SEGMENT:PARENT"))?;
         let (Ok(segment), Ok(parent)) = (pair.0.parse::<u64>(), pair.1.parse::<u64>()) else { return Err(io::Error::other("--join takes two history ids, SEGMENT:PARENT")) };
         joins.insert(segment, parent);
     }
