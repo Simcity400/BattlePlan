@@ -8,7 +8,7 @@ use replay_data::{
     scope::CaptureMode,
 };
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeSet, HashMap},
     io,
 };
 
@@ -65,7 +65,7 @@ pub use replay_looks::{FlagInputs, Look};
 #[derive(Default)]
 pub struct Looks {
     rebuild: bool,
-    open: HashMap<u32, (u32, u32)>,
+    open: HashMap<(u32, u32), u32>,
     facts: HashMap<Vec<u8>, u32>,
     epochs: u32,
 }
@@ -95,7 +95,7 @@ impl Looks {
         Ok(out)
     }
 
-    fn looks(&mut self, hour: &Hour<'_>) -> io::Result<BTreeMap<u32, Look>> {
+    fn looks(&mut self, hour: &Hour<'_>) -> io::Result<Vec<(u32, Look)>> {
         let frame = replay_frame::frame::stored_frame(
             TABLES.iter().map(|&table| (table, hour.table(table))),
             (hour.branch, hour.hour),
@@ -103,7 +103,7 @@ impl Looks {
             FormatVersion::CURRENT.version(),
         )?;
         let (operands, built) = CountryNames::recorded_operands(&frame);
-        let mut out = BTreeMap::new();
+        let mut out = Vec::new();
         for (number, slot, id) in Self::holders(hour)? {
             let mut chain = Vec::new();
             let mut next = Some(slot);
@@ -124,7 +124,7 @@ impl Looks {
                 Some(party) => row::<PoliticalPartyRow>(hour, TableId::PoliticalParties, key << 32 | u128::from(party), TOKEN)?.map(|row| row.token),
                 None => None,
             };
-            out.insert(number, Look {
+            out.push((number, Look {
                 slot,
                 id,
                 colour: appearance.as_ref().map(|row| row.map_color()),
@@ -135,7 +135,7 @@ impl Looks {
                     ruling,
                     group,
                 },
-            });
+            }));
         }
         Ok(out)
     }
@@ -153,7 +153,7 @@ impl Writer for Looks {
     }
 
     fn version(&self) -> u32 {
-        1
+        2
     }
 
     fn tables(&self) -> &'static [Output] {
@@ -174,10 +174,10 @@ impl Writer for Looks {
             return Ok(());
         }
         let known = WHOLE.iter().all(|&table| hour.complete(table));
-        let looks = if known { self.looks(hour)? } else { BTreeMap::new() };
-        let mut now: HashMap<u32, u32> = HashMap::with_capacity(looks.len() + 1);
+        let looks = if known { self.looks(hour)? } else { Vec::new() };
+        let mut now: BTreeSet<(u32, u32)> = BTreeSet::new();
         if !known {
-            now.insert(TagHolderRow::UNKNOWN, 0);
+            now.insert((TagHolderRow::UNKNOWN, 0));
         }
         for (number, look) in looks {
             let encoded = look.encode();
@@ -191,37 +191,34 @@ impl Writer for Looks {
                     next
                 }
             };
-            now.insert(number, fact);
+            now.insert((number, fact));
         }
         let open = std::mem::take(&mut self.open);
-        for (&number, &(fact, epoch)) in &open {
-            if now.get(&number) != Some(&fact) {
+        for (&(number, fact), &epoch) in &open {
+            if !now.contains(&(number, fact)) {
                 out.delete(TableId::LookSpans, span_key(number, fact, epoch));
             }
         }
-        let mut now: Vec<(u32, u32)> = now.into_iter().collect();
-        now.sort_unstable();
         for (number, fact) in now {
-            match open.get(&number) {
-                Some(&(held, epoch)) if held == fact => {
-                    self.open.insert(number, (fact, epoch));
-                }
-                _ => {
+            let epoch = match open.get(&(number, fact)) {
+                Some(&epoch) => epoch,
+                None => {
                     let epoch = self.epoch()?;
                     out.set(TableId::LookSpans, span_key(number, fact, epoch), vec![Value::U8(0)]);
-                    self.open.insert(number, (fact, epoch));
+                    epoch
                 }
-            }
+            };
+            self.open.insert((number, fact), epoch);
         }
         Ok(())
     }
 
     fn save(&self, blob: &mut Bytes) -> io::Result<()> {
         blob.varint(u64::from(self.epochs))?;
-        let mut open: Vec<(&u32, &(u32, u32))> = self.open.iter().collect();
+        let mut open: Vec<(&(u32, u32), &u32)> = self.open.iter().collect();
         open.sort_unstable();
         blob.varint(open.len() as u64)?;
-        for (&number, &(fact, epoch)) in open {
+        for (&(number, fact), &epoch) in open {
             for value in [number, fact, epoch] {
                 blob.varint(u64::from(value))?;
             }
@@ -246,7 +243,7 @@ impl Writer for Looks {
         }
         for _ in 0..count {
             let (number, fact, epoch) = (reader.varint_u32()?, reader.varint_u32()?, reader.varint_u32()?);
-            self.open.insert(number, (fact, epoch));
+            self.open.insert((number, fact), epoch);
         }
         let count = reader.count()?;
         if count > blob.len() {

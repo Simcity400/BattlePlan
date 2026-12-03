@@ -159,7 +159,7 @@ impl<S: Sink> HourWriter<S> {
     }
 
     pub fn resume(sink: S, file: &RecordingFile, settings: Settings, mut forms: Box<dyn Forms>) -> io::Result<(HourWriter<S>, Vec<u8>)> {
-        let mut writer = FileWriter::resume(sink, file, settings.codec, settings.rules)?;
+        let writer = FileWriter::resume(sink, file, settings.codec, settings.rules)?;
         let raw = file.named(RESUME)?.ok_or_else(|| invalid("the recording's last revision holds no resume entry for the recorder"))?;
         let resume = Resume::decode(&raw)?;
         forms.load(&resume.forms, file)?;
@@ -201,7 +201,7 @@ impl<S: Sink> HourWriter<S> {
         self.open.as_ref().map(|open| open.at)
     }
 
-    pub fn rebuild(&mut self, file: &RecordingFile, store: &mut Store) -> io::Result<()> {
+    pub fn rebuild(&mut self, file: &RecordingFile, store: &mut Store, pins: &mut dyn FnMut(&mut Store) -> io::Result<()>) -> io::Result<()> {
         let open = self.open.as_mut().ok_or_else(|| invalid("no run under way waits for the recorder's tables"))?;
         if open.transposer.is_some() {
             return Err(invalid("the run under way already holds the recorder's tables"));
@@ -212,7 +212,7 @@ impl<S: Sink> HourWriter<S> {
                 return Err(io::Error::new(io::ErrorKind::InvalidData, NotContinued { table: recorded.spec.table }));
             }
         }
-        let apart = rebuild_store(file, open.at.run, store, &self.settings.tables, &open.tables)?;
+        let apart = rebuild_store(file, open.at.run, store, &self.settings.tables, &open.tables, pins)?;
         open.transposer = Some(Transposer::resumed(&mut registry, run_writer, &self.settings.tables, store, apart)?);
         open.marks = Some(Marks::declare(&mut registry, run_writer, &self.settings.tables));
         open.tables = Vec::new();

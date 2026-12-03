@@ -5,47 +5,24 @@ use crate::plane::Plane;
 use crate::source::{Chunks, Epoch};
 use crate::{ColumnId, Hour, Kind, RunId};
 
-#[derive(Clone, Debug)]
-pub struct Lane {
-    pub run: RunId,
-    pub column: ColumnId,
-    pub chunks: Chunks,
-    pub hour: Hour,
-    pub epoch: Option<Hour>,
-    pub cursor: usize,
+pub type LaneKey = (RunId, ColumnId, Chunks);
+
+#[derive(Debug)]
+pub struct Buffer {
     pub plane: Arc<Plane>,
-    pub used: u64,
-    pub direction: i8,
+    epoch: Option<Hour>,
+    cursor: usize,
+    hour: Hour,
+    used: u64,
 }
 
-impl Lane {
-    fn fresh(run: RunId, column: ColumnId, chunks: Chunks, kind: Kind) -> Self {
-        Self { run, column, chunks, hour: Hour::MIN, epoch: None, cursor: 0, plane: Arc::new(Plane::new(kind)), used: 0, direction: 0 }
+impl Buffer {
+    fn fresh(kind: Kind) -> Self {
+        Self { plane: Arc::new(Plane::new(kind)), epoch: None, cursor: 0, hour: Hour::MIN, used: 0 }
     }
 
-    pub fn move_to(&mut self, epoch: &Epoch, hour: Hour) {
-        let target = epoch.changes.through(hour);
-        let forward = self.epoch == Some(epoch.first) && self.hour <= hour && self.cursor <= target;
-        self.direction = match hour.cmp(&self.hour) {
-            std::cmp::Ordering::Greater => 1,
-            std::cmp::Ordering::Less => -1,
-            std::cmp::Ordering::Equal => self.direction,
-        };
-        if forward {
-            if self.cursor < target {
-                Arc::make_mut(&mut self.plane).apply(&epoch.changes, self.cursor..target);
-            }
-        } else {
-            if Arc::get_mut(&mut self.plane).is_none() {
-                self.plane = Arc::new(Plane::new(epoch.snapshot.kind));
-            }
-            let plane = Arc::get_mut(&mut self.plane).expect("a lane's plane is held by the lane alone after a reset");
-            plane.assign(&epoch.snapshot);
-            plane.apply(&epoch.changes, 0..target);
-        }
-        self.epoch = Some(epoch.first);
-        self.cursor = target;
-        self.hour = hour;
+    fn free(&self) -> bool {
+        Arc::strong_count(&self.plane) == 1 && Arc::weak_count(&self.plane) == 0
     }
 
     fn cost(&self, epoch: Hour, hour: Hour) -> u64 {
@@ -57,13 +34,82 @@ impl Lane {
             u64::MAX
         }
     }
+
+    fn move_to(&mut self, epoch: &Epoch, hour: Hour) {
+        let target = epoch.changes.through(hour);
+        let forward = self.epoch == Some(epoch.first) && self.hour <= hour && self.cursor <= target;
+        let plane = Arc::get_mut(&mut self.plane).expect("a buffer is moved only while no answer holds it");
+        if forward {
+            if self.cursor < target {
+                plane.apply(&epoch.changes, self.cursor..target);
+            }
+        } else {
+            plane.assign(&epoch.snapshot);
+            plane.apply(&epoch.changes, 0..target);
+        }
+        self.epoch = Some(epoch.first);
+        self.cursor = target;
+        self.hour = hour;
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Lane {
+    pub served: Vec<Arc<Plane>>,
+    buffers: Vec<Buffer>,
+    moves: u64,
+    bytes: u64,
+    pub direction: i8,
+    last: Option<Hour>,
+}
+
+impl Lane {
+    pub fn is_empty(&self) -> bool {
+        self.buffers.is_empty()
+    }
+
+    pub fn serve(&mut self, kind: Kind, epoch: &Epoch, hour: Hour) -> Arc<Plane> {
+        let moves = self.moves;
+        let best = self
+            .buffers
+            .iter()
+            .enumerate()
+            .filter(|(_, buffer)| buffer.used != moves && buffer.free())
+            .min_by_key(|(_, buffer)| (buffer.cost(epoch.first, hour), buffer.used))
+            .map(|(at, _)| at);
+        let at = match best {
+            Some(at) => at,
+            None => {
+                self.buffers.push(Buffer::fresh(kind));
+                self.buffers.len() - 1
+            }
+        };
+        let buffer = &mut self.buffers[at];
+        buffer.move_to(epoch, hour);
+        buffer.used = moves;
+        self.direction = match self.last.map(|last| hour.cmp(&last)) {
+            Some(std::cmp::Ordering::Greater) => 1,
+            Some(std::cmp::Ordering::Less) => -1,
+            _ => self.direction,
+        };
+        self.last = Some(hour);
+        Arc::clone(&buffer.plane)
+    }
+
+    fn settle(&mut self) -> u64 {
+        let moves = self.moves;
+        self.buffers.retain(|buffer| buffer.used + 1 >= moves);
+        self.bytes = self.buffers.iter().map(|buffer| buffer.plane.held() as u64).sum();
+        self.bytes
+    }
 }
 
 #[derive(Default)]
 pub struct Lanes {
     tick: u64,
-    held: HashMap<(RunId, ColumnId, Chunks), Vec<Lane>>,
+    held: HashMap<LaneKey, (Lane, u64)>,
     interest: HashSet<ColumnId>,
+    bytes: u64,
 }
 
 impl Lanes {
@@ -73,73 +119,71 @@ impl Lanes {
     }
 
     pub fn declare(&mut self, columns: impl IntoIterator<Item = ColumnId>) {
-        self.interest = columns.into_iter().collect();
+        self.interest.clear();
+        self.interest.extend(columns);
     }
 
-    pub fn take(&mut self, run: RunId, column: ColumnId, chunks: Chunks, kind: Kind, epoch: Hour, hour: Hour) -> Lane {
-        let tick = self.tick;
-        let Some(lanes) = self.held.get_mut(&(run, column, chunks)) else {
-            let mut lane = Lane::fresh(run, column, chunks, kind);
-            lane.used = tick;
-            return lane;
+    pub fn take(&mut self, key: LaneKey) -> Lane {
+        let mut lane = match self.held.get_mut(&key) {
+            Some((lane, _)) => {
+                self.bytes = self.bytes.saturating_sub(lane.bytes);
+                std::mem::take(lane)
+            }
+            None => Lane::default(),
         };
-        let best = lanes
-            .iter()
-            .enumerate()
-            .min_by_key(|(_, lane)| (lane.cost(epoch, hour), lane.used))
-            .map(|(at, _)| at);
-        let mut lane = match best {
-            Some(at) => lanes.swap_remove(at),
-            None => Lane::fresh(run, column, chunks, kind),
-        };
-        if lanes.is_empty() {
-            self.held.remove(&(run, column, chunks));
-        }
-        lane.used = tick;
+        lane.moves += 1;
         lane
     }
 
-    pub fn put_back(&mut self, lanes: impl IntoIterator<Item = Lane>) {
-        for lane in lanes {
-            self.held.entry((lane.run, lane.column, lane.chunks)).or_default().push(lane);
+    pub fn put_back(&mut self, key: LaneKey, mut lane: Lane) {
+        let tick = self.tick;
+        let bytes = lane.settle();
+        match self.held.get_mut(&key) {
+            Some((slot, used)) => {
+                if slot.is_empty() {
+                    *slot = lane;
+                } else {
+                    self.bytes = self.bytes.saturating_sub(slot.bytes);
+                    slot.buffers.append(&mut lane.buffers);
+                    slot.settle();
+                }
+                *used = tick;
+                self.bytes += slot.bytes;
+            }
+            None => {
+                self.held.insert(key, (lane, tick));
+                self.bytes += bytes;
+            }
         }
+    }
+
+    pub fn held(&self) -> u64 {
+        self.bytes
     }
 
     #[cfg(test)]
     pub fn columns(&self) -> Vec<ColumnId> {
-        self.held.values().flatten().map(|lane| lane.column).collect()
-    }
-
-    pub fn held(&self) -> u64 {
-        self.held.values().flatten().map(|lane| lane.plane.held() as u64).sum()
+        self.held.iter().filter(|(_, (lane, _))| !lane.is_empty()).map(|(key, _)| key.1).collect()
     }
 
     pub fn trim(&mut self, cap: u64) {
-        let mut total = self.held();
-        if total <= cap {
+        if self.bytes <= cap {
             return;
         }
         let tick = self.tick;
-        let mut order: Vec<(bool, u64, (RunId, ColumnId, Chunks), usize)> = self
+        let mut order: Vec<(bool, u64, LaneKey)> = self
             .held
             .iter()
-            .flat_map(|(&key, lanes)| lanes.iter().map(move |lane| (key, lane)))
-            .filter(|(_, lane)| lane.used != tick)
-            .map(|(key, lane)| (self.interest.contains(&key.1), lane.used, key, lane.plane.held()))
+            .filter(|(_, (lane, used))| *used != tick && !lane.is_empty())
+            .map(|(&key, (_, used))| (self.interest.contains(&key.1), *used, key))
             .collect();
-        order.sort_unstable_by_key(|&(interest, used, ..)| (interest, used));
-        for (_, used, key, bytes) in order {
-            if total <= cap {
+        order.sort_unstable_by_key(|&(interest, used, _)| (interest, used));
+        for (.., key) in order {
+            if self.bytes <= cap {
                 break;
             }
-            if let Some(lanes) = self.held.get_mut(&key)
-                && let Some(at) = lanes.iter().position(|lane| lane.used == used)
-            {
-                lanes.swap_remove(at);
-                total = total.saturating_sub(bytes as u64);
-                if lanes.is_empty() {
-                    self.held.remove(&key);
-                }
+            if let Some((lane, _)) = self.held.remove(&key) {
+                self.bytes = self.bytes.saturating_sub(lane.bytes);
             }
         }
     }

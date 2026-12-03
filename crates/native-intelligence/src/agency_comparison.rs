@@ -25,6 +25,7 @@ const TABLE_LOOK: TableLook = TableLook {
     ranked: false,
     absent: "The recording holds no agency reading for this country at this hour.",
     missing: "The dataset holds no intelligence agency readings",
+    empty: "No intelligence agencies at this date.",
 };
 
 fn agencies_table(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {

@@ -803,3 +803,89 @@ fn wide_matrix_draws_readable_in_cell_figures_and_transparent_diagonal() {
         }
     }
 }
+
+fn glyphs(shaped: &scene_marks::ShapedText) -> String {
+    shaped.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()
+}
+
+#[test]
+fn narrow_matrix_column_headers_use_country_tags_consistently_with_full_tooltip_and_accessible_name() {
+    let kit = Kit::new();
+    let mut b = MatrixBuilder::new(1, Scale::sequential(Format::Integer));
+    b.wide().corner("Spy ↓ · Target →");
+    for (k, n, tag) in [
+        ("AFG", "Afghanistan", Some("AFG")),
+        ("PER", "Iran", Some("PER")),
+        ("GER", "Germany", Some("GER")),
+        ("FRA", "France", Some("FRA")),
+        ("RUS", "Russian Federation", Some("RUS")),
+        ("USA", "United States", Some("USA")),
+        ("ENG", "United Kingdom", Some("ENG")),
+        ("SAU", "Saudi Arabia", Some("SAU")),
+        ("UNK", "Target not known", None),
+    ] {
+        let mut h = Head::named(n);
+        if let Some(t) = tag {
+            h = h.short(t);
+        }
+        b.column(k, h);
+    }
+    b.row("GER", Head::named("Germany").short("GER")).cell("AFG", Entry::value(known(12)));
+    let m = b.build().unwrap();
+    let d = draw::<HeatMatrix>(&kit, &m, None, &MatrixState::default(), body(640.0, 320.0));
+    assert!(d.layout.geo.column_names, "wide matrix shows column header labels");
+    assert!(d.layout.geo.use_col_tags, "overflowing country column switches the whole column header group to tags");
+    let afg = d.layout.columns.iter().find(|c| &*c.key == "AFG").unwrap();
+    let per = d.layout.columns.iter().find(|c| &*c.key == "PER").unwrap();
+    let unk = d.layout.columns.iter().find(|c| &*c.key == "UNK").unwrap();
+    assert_eq!(glyphs(&afg.label.as_ref().unwrap().1), "AFG");
+    assert_eq!(glyphs(&per.label.as_ref().unwrap().1), "PER", "short country name switches with its column header group");
+    let unk_drawn = glyphs(&unk.label.as_ref().unwrap().1);
+    assert!(unk_drawn.ends_with('\u{2026}'), "untagged column keeps ellipsis truncation, got {unk_drawn:?}");
+    let nodes = d.scene.semantics();
+    assert!(nodes.iter().any(|n| n.role == Role::ColumnHeader && n.name == "Afghanistan"));
+    assert!(nodes.iter().any(|n| n.role == Role::ColumnHeader && n.name == "Iran"));
+    let tip = crate::matrix::family::tooltip(&m, &d.layout, &MatrixTarget::Column(Arc::from("AFG"))).expect("column header tooltip");
+    assert_eq!(tip.title, "Afghanistan");
+    assert!(tip.rows.iter().any(|r| r.label == "Tag" && r.value == TipValue::Text("AFG".into())));
+}
+
+#[test]
+fn matrix_row_headers_expand_gutter_first_and_switch_group_to_tags_on_overflow() {
+    let kit = Kit::new();
+    let mut fits_b = MatrixBuilder::new(1, Scale::sequential(Format::Integer));
+    fits_b.wide().column("A", Head::named("Alpha").short("ALP"));
+    fits_b.row("ENG", Head::named("United Kingdom").short("ENG")).cell("A", Entry::value(known(10)));
+    fits_b.row("PER", Head::named("Iran").short("PER")).cell("A", Entry::value(known(5)));
+    let fits_m = fits_b.build().unwrap();
+    let fits_d = draw::<HeatMatrix>(&kit, &fits_m, None, &MatrixState::default(), body(640.0, 260.0));
+    assert!(!fits_d.layout.geo.use_row_tags);
+    assert_eq!(glyphs(&fits_d.layout.placed(&RowKey::from("ENG")).unwrap().name.as_ref().unwrap().1), "United Kingdom");
+
+    let mut over_b = MatrixBuilder::new(1, Scale::sequential(Format::Integer));
+    over_b.wide().column("A", Head::named("Alpha").short("ALP"));
+    let long_country = "Democratic Republic of the Congo and Associated Provinces";
+    over_b.row("COG", Head::named(long_country).short("COG")).cell("A", Entry::value(known(10)));
+    over_b.row("PER", Head::named("Iran").short("PER")).cell("A", Entry::value(known(5)));
+    let over_m = over_b.build().unwrap();
+    let over_d = draw::<HeatMatrix>(&kit, &over_m, None, &MatrixState::default(), body(640.0, 260.0));
+    assert!(over_d.layout.geo.use_row_tags, "overflowing country row switches the whole row axis to tags");
+    assert_eq!(glyphs(&over_d.layout.placed(&RowKey::from("COG")).unwrap().name.as_ref().unwrap().1), "COG");
+    assert_eq!(glyphs(&over_d.layout.placed(&RowKey::from("PER")).unwrap().name.as_ref().unwrap().1), "PER");
+    let nodes = over_d.scene.semantics();
+    assert!(nodes.iter().any(|n| n.role == Role::Row && n.name == long_country));
+}
+
+#[test]
+fn empty_matrix_draws_sentence_instead_of_legend_only() {
+    use widget_core::model::Codec;
+    let kit = Kit::new();
+    let mut b = MatrixBuilder::new(1, Scale::sequential(Format::Integer));
+    b.empty("No active espionage networks at this date.");
+    let m = b.build().unwrap();
+    assert_eq!(MatrixModel::from_bytes(&m.to_bytes()).unwrap().spec.0.empty.as_deref(), Some("No active espionage networks at this date."));
+    let d = draw::<HeatMatrix>(&kit, &m, None, &MatrixState::default(), body(640.0, 240.0));
+    let nodes = d.scene.semantics();
+    assert!(nodes.iter().any(|n| n.role == scene_marks::Role::Status && n.name == "No active espionage networks at this date."), "empty matrix states why: {nodes:?}");
+    assert!(!nodes.iter().any(|n| n.role == scene_marks::Role::Table), "empty matrix omits empty table: {nodes:?}");
+}

@@ -1,9 +1,12 @@
+use std::marker::PhantomData;
+
+use crate::batch::{Stored, keep_stored};
 use crate::{AliveAt, Births, Buckets, CarriedAt, Changed, ColumnAt, History, HourRows, Key, LogAt, Refusal, SpansAt, Upcoming};
 
 #[doc(hidden)]
-pub enum Answer<'r> {
-    Column(ColumnAt<'r>),
-    Alive(AliveAt<'r>),
+pub enum Answer {
+    Column(ColumnAt<'static>),
+    Alive(AliveAt<'static>),
     Rows(Box<HourRows>),
     Changed(Changed),
     Next(Vec<(Key, Upcoming)>),
@@ -21,14 +24,14 @@ mod sealed {
 
 pub trait Answered<'r>: Sized + sealed::Sealed {
     #[doc(hidden)]
-    fn from_answer(answer: Answer<'r>) -> Option<Self>;
+    fn from_answer(answer: Answer) -> Option<Self>;
 }
 
 macro_rules! answered {
     ($($variant:ident => $type:ty),+ $(,)?) => {$(
         impl sealed::Sealed for $type {}
         impl<'r> Answered<'r> for $type {
-            fn from_answer(answer: Answer<'r>) -> Option<Self> {
+            fn from_answer(answer: Answer) -> Option<Self> {
                 match answer {
                     Answer::$variant(held) => Some(held),
                     _ => None,
@@ -41,7 +44,7 @@ macro_rules! answered {
 impl sealed::Sealed for ColumnAt<'_> {}
 
 impl<'r> Answered<'r> for ColumnAt<'r> {
-    fn from_answer(answer: Answer<'r>) -> Option<Self> {
+    fn from_answer(answer: Answer) -> Option<Self> {
         match answer {
             Answer::Column(held) => Some(held),
             _ => None,
@@ -52,7 +55,7 @@ impl<'r> Answered<'r> for ColumnAt<'r> {
 impl sealed::Sealed for HourRows {}
 
 impl<'r> Answered<'r> for HourRows {
-    fn from_answer(answer: Answer<'r>) -> Option<Self> {
+    fn from_answer(answer: Answer) -> Option<Self> {
         match answer {
             Answer::Rows(held) => Some(*held),
             _ => None,
@@ -63,7 +66,7 @@ impl<'r> Answered<'r> for HourRows {
 impl sealed::Sealed for AliveAt<'_> {}
 
 impl<'r> Answered<'r> for AliveAt<'r> {
-    fn from_answer(answer: Answer<'r>) -> Option<Self> {
+    fn from_answer(answer: Answer) -> Option<Self> {
         match answer {
             Answer::Alive(held) => Some(held),
             _ => None,
@@ -83,12 +86,13 @@ answered! {
 }
 
 pub struct Answers<'r> {
-    answers: Vec<Option<Result<Answer<'r>, Refusal>>>,
+    answers: Stored,
+    _reader: PhantomData<&'r ()>,
 }
 
 impl<'r> Answers<'r> {
-    pub(crate) fn new(answers: Vec<Result<Answer<'r>, Refusal>>) -> Self {
-        Self { answers: answers.into_iter().map(Some).collect() }
+    pub(crate) fn new(answers: Stored) -> Self {
+        Self { answers, _reader: PhantomData }
     }
 
     pub fn take<T: Answered<'r>>(&mut self, slot: crate::Slot<T>) -> Result<T, Refusal> {
@@ -105,5 +109,11 @@ impl<'r> Answers<'r> {
 
     pub fn is_empty(&self) -> bool {
         self.answers.is_empty()
+    }
+}
+
+impl Drop for Answers<'_> {
+    fn drop(&mut self) {
+        keep_stored(std::mem::take(&mut self.answers));
     }
 }

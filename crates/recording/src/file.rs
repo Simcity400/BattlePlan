@@ -260,25 +260,57 @@ impl Convert {
         Ok(())
     }
 
-    pub(crate) fn epoch(&self, decoded: &recording_format::Epoch) -> io::Result<Epoch> {
-        let mut snapshot = Plane::new(self.kind);
-        for ordinal in 0..decoded.keys() {
-            self.plane(&mut snapshot, decoded.snapshot_cell(ordinal as u32))?;
-        }
-        let mut changes = Changes::new(self.kind);
-        for at in 0..decoded.changes.len() {
-            let (hour, ordinal, cell) = decoded.change(at);
-            self.change(&mut changes, hour, ordinal, cell)?;
-        }
-        Ok(Epoch { first: decoded.first, last: decoded.last, snapshot, changes })
-    }
-
     fn owned(&self, cell: recording_format::Cell<'_>) -> io::Result<Cell<'static>> {
         let mut plane = Plane::new(self.kind);
         self.plane(&mut plane, cell)?;
         Ok(plane.cell(0).into_owned())
     }
 }
+pub(crate) struct Sink {
+    pub(crate) convert: Convert,
+    pub(crate) epoch: Option<Epoch>,
+}
+
+fn format_damage(error: io::Error) -> recording_format::Refused {
+    recording_format::Refused::Damaged { what: "an epoch", detail: error.to_string() }
+}
+
+impl recording_format::EpochSink for Sink {
+    fn begin(&mut self, _kind: ColumnKind, first: Hour, through: Hour, keys: usize, changes: usize) -> Result<(), recording_format::Refused> {
+        let mut snapshot = Plane::new(self.convert.kind);
+        snapshot.reserve(keys);
+        let mut run = Changes::new(self.convert.kind);
+        run.reserve(changes);
+        self.epoch = Some(Epoch { first, last: through, snapshot, changes: run });
+        Ok(())
+    }
+
+    fn snapshot(&mut self, _ordinal: u32, cell: recording_format::Cell<'_>) -> Result<(), recording_format::Refused> {
+        let Some(epoch) = &mut self.epoch else { return Err(format_damage(io::Error::other("a snapshot before its epoch began"))) };
+        self.convert.plane(&mut epoch.snapshot, cell).map_err(format_damage)
+    }
+
+    fn part(&mut self, _after: Hour, through: Hour, changes: usize) -> Result<(), recording_format::Refused> {
+        if let Some(epoch) = &mut self.epoch {
+            epoch.last = through;
+            epoch.changes.reserve(changes);
+        }
+        Ok(())
+    }
+
+    fn change(&mut self, hour: Hour, ordinal: u32, cell: recording_format::Cell<'_>) -> Result<(), recording_format::Refused> {
+        let Some(epoch) = &mut self.epoch else { return Err(format_damage(io::Error::other("a change before its epoch began"))) };
+        self.convert.change(&mut epoch.changes, hour, ordinal, cell).map_err(format_damage)
+    }
+
+    fn end(&mut self, last: Hour) -> Result<(), recording_format::Refused> {
+        if let Some(epoch) = &mut self.epoch {
+            epoch.last = epoch.last.max(last);
+        }
+        Ok(())
+    }
+}
+
 impl Source for File {
     fn revision(&self) -> Revision {
         self.revision
@@ -310,8 +342,14 @@ impl Source for File {
         let info = self.info(run, column.table)?;
         let kind = info.kind(column.field).ok_or_else(|| io::Error::other(format!("{:?} has no column {:?}", column.table, column.field)))?;
         let run_first = self.dir(run)?.start.first;
-        let decoded = self.file.epoch(entry, chunks.within(entry.chunks()))?;
-        Convert { kind, alive: column.field == Field::Alive, run_first }.epoch(&decoded).map_err(|error| damaged(format!("{} from hour {}: {error}", self.info(run, column.table).map_or_else(|_| format!("{:?}", column.table), |info| info.title.to_string()), entry.first)))
+        let mut sink = Sink { convert: Convert { kind, alive: column.field == Field::Alive, run_first }, epoch: None };
+        match self.file.epoch_into(entry, chunks.within(entry.chunks()), &mut sink) {
+            Ok(()) => sink.epoch.ok_or_else(|| damaged(format!("{} from hour {}: an epoch decoded nothing", info.title, entry.first))),
+            Err(error) => {
+                let error = io::Error::from(error);
+                Err(if error.kind() == io::ErrorKind::InvalidData { damaged(format!("{} from hour {}: {error}", info.title, entry.first)) } else { error })
+            }
+        }
     }
 
     fn keys(&self, run: RunId, table: TableId) -> io::Result<Vec<Key>> {

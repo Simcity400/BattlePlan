@@ -39,6 +39,7 @@ pub struct BreakdownSpec {
     pub count_label: Option<Arc<str>>,
     pub names_in_ring: bool,
     pub unsplit: Option<Arc<str>>,
+    pub empty: Option<Arc<str>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -64,6 +65,7 @@ pub mod col {
     pub const VALUE: &str = "value";
     pub const COUNT: &str = "count";
     pub const NOTE: &str = "note";
+    pub const COUNTRY: &str = "country";
     pub const ALL: &[&str] = &[NAME, ART, PAINT, PARENT, TINT, VALUE, COUNT, NOTE];
 }
 
@@ -170,6 +172,7 @@ fn check_cell(column: &Column, row: &RowKey, cell: &Cell) -> Result<(), BuildErr
         col::VALUE => Some((col::VALUE, matches!(cell, Cell::Empty | Cell::Value(_)))),
         col::COUNT => Some((col::COUNT, matches!(cell, Cell::Empty | Cell::Value(_)))),
         col::NOTE => Some((col::NOTE, matches!(cell, Cell::Empty | Cell::Text(_)))),
+        col::COUNTRY => Some((col::COUNTRY, matches!(cell, Cell::Empty | Cell::Text(_)))),
         _ => None,
     };
     match kind {
@@ -297,6 +300,11 @@ impl RowMut<'_> {
         self.set(col::NOTE, cell)
     }
 
+    pub fn country(self, tag: &str) -> Self {
+        let cell = Text::new(tag).ok().map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(t)));
+        self.set(col::COUNTRY, cell)
+    }
+
     pub fn key(&self) -> Option<RowKey> {
         self.row.map(|r| self.b.table.rows()[r].key.clone())
     }
@@ -310,7 +318,9 @@ impl BreakdownBuilder {
     pub fn new(hour: i32, form: Form, label: &str, format: Format) -> Self {
         let columns = col::ALL
             .iter()
-            .map(|&k| {
+            .copied()
+            .chain(std::iter::once(col::COUNTRY))
+            .map(|k| {
                 let c = Column::new(k, k);
                 if k == col::VALUE || k == col::COUNT { c.format(format.clone()) } else { c }
             })
@@ -330,6 +340,7 @@ impl BreakdownBuilder {
                 count_label: None,
                 names_in_ring: true,
                 unsplit: None,
+                empty: None,
             },
             table: Table::new(columns),
             error,
@@ -389,6 +400,11 @@ impl BreakdownBuilder {
 
     pub fn unsplit(&mut self, why: &str) -> &mut Self {
         self.spec.unsplit = Some(why.into());
+        self
+    }
+
+    pub fn empty(&mut self, sentence: &str) -> &mut Self {
+        self.spec.empty = Some(sentence.into());
         self
     }
 
@@ -457,6 +473,7 @@ impl Codec for BreakdownSpec {
         w.opt(&self.count_label, |w, s| w.str(s));
         w.bool(self.names_in_ring);
         w.opt(&self.unsplit, |w, s| w.str(s));
+        w.opt(&self.empty, |w, s| w.str(s));
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -474,6 +491,7 @@ impl Codec for BreakdownSpec {
             count_label: r.opt(Reader::str)?,
             names_in_ring: r.bool()?,
             unsplit: r.opt(Reader::str)?,
+            empty: r.opt(Reader::str)?,
         })
     }
 }

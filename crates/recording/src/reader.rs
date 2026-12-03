@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
@@ -42,10 +41,10 @@ pub(crate) struct Inner {
     pub limits: Limits,
     pub clock: Arc<dyn Clock>,
     pub branches: Branches,
-    pub cache: Mutex<Cache>,
+    pub cache: Cache,
     pub lanes: Mutex<Lanes>,
-    pub lines: Mutex<HashMap<LineId, Arc<Resolved>>>,
     pub lexicons: Vec<OnceLock<Lexicon>>,
+    pub empty_keys: Arc<KeyMap>,
 }
 
 #[derive(Clone)]
@@ -54,6 +53,8 @@ pub struct Reader {
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    #[cfg(test)]
+    crate::counts::lock();
     mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
@@ -84,10 +85,10 @@ impl Reader {
             limits,
             clock,
             branches,
-            cache: Mutex::new(Cache::new(limits.epoch_cache)),
+            cache: Cache::new(limits.epoch_cache),
             lanes: Mutex::new(Lanes::default()),
-            lines: Mutex::new(HashMap::new()),
             lexicons,
+            empty_keys: Arc::new(KeyMap::default()),
             source,
         };
         Reader { inner: Arc::new(inner) }
@@ -108,7 +109,7 @@ impl Reader {
     pub fn line(&self, branch: BranchId, choices: &Choices) -> Result<Line, Refused> {
         let resolved = line::resolve(self.inner.source.runs(), branch, choices)?;
         let line = resolved.line.clone();
-        locked(&self.inner.lines).insert(line.id, Arc::new(resolved));
+        self.inner.cache.add_line(line.id, Arc::new(resolved));
         Ok(line)
     }
 
@@ -136,10 +137,9 @@ impl Reader {
     }
 
     pub fn memory(&self) -> ReaderMemory {
-        let (directory, cache, cache_cap) = {
-            let cache = locked(&self.inner.cache);
-            (cache.directory(), cache.held() - cache.directory(), cache.cap())
-        };
+        let cache = &self.inner.cache;
+        let (directory, cache_cap) = (cache.directory(), cache.cap());
+        let cache = cache.held().saturating_sub(directory);
         let materialised = locked(&self.inner.lanes).held();
         let lexicons = self.inner.lexicons.iter().filter_map(OnceLock::get).map(|lexicon| lexicon.held() as u64).sum();
         let facts = self.inner.source.facts().held() as u64;
@@ -156,7 +156,7 @@ impl Reader {
 
 impl Inner {
     pub fn resolved(&self, line: LineId) -> Option<Arc<Resolved>> {
-        locked(&self.lines).get(&line).cloned()
+        self.cache.line(line)
     }
 
     pub fn run(&self, id: RunId) -> Option<&RunInfo> {
@@ -164,8 +164,8 @@ impl Inner {
         runs.binary_search_by_key(&id, |run| run.id).ok().map(|at| &runs[at])
     }
 
-    pub fn cache(&self) -> MutexGuard<'_, Cache> {
-        locked(&self.cache)
+    pub fn cache(&self) -> &Cache {
+        &self.cache
     }
 
     pub fn lanes(&self) -> MutexGuard<'_, Lanes> {
@@ -221,7 +221,7 @@ impl Inner {
     pub fn decode_if_room(&self, run: RunId, column: ColumnId, entry: &EpochEntry, chunks: Chunks) -> io::Result<bool> {
         let epoch = self.source.epoch(run, column, entry, chunks)?;
         let bytes = epoch.held() as u64;
-        let mut cache = self.cache();
+        let cache = self.cache();
         if !cache.room(bytes) {
             return Ok(false);
         }

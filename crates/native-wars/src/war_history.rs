@@ -445,8 +445,8 @@ impl WarLabels {
 
     fn state_name(&self, at: &Hour<'_>, state: u32) -> Result<String, String> {
         let states = at.input(STATES_INPUT);
-        let row = states.find(u128::from(state)).ok_or_else(|| format!("Not recorded: state {state} has no row at this hour"))?;
-        let name = dataset::definitions::state_name(state, states.text(self.fields.custom_name, row), states.text(self.fields.owner_name, row), &self.names, &self.definitions);
+        let (custom, owner) = states.find(u128::from(state)).map_or((None, None), |row| (states.text(self.fields.custom_name, row), states.text(self.fields.owner_name, row)));
+        let name = dataset::definitions::state_name(state, custom, owner, &self.names, &self.definitions);
         match name {
             TextValue::Known(text) => Ok(text.as_str().to_owned()),
             TextValue::Partial { reason, .. } | TextValue::NotRecorded(reason) | TextValue::NotApplicable(reason) | TextValue::Pending(reason) => Err(reason.as_str().to_owned()),

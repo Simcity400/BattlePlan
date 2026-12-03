@@ -35,6 +35,23 @@ pub fn column(table: TableId, name: &str) -> usize {
     (0..table.field_count()).find(|&f| table.field_name(f) == Some(name)).unwrap_or_else(|| panic!("{table:?} has no field {name}"))
 }
 
+pub fn refusal_of(table: TableId, status: Status, reason: Option<&str>) -> String {
+    let title = {
+        let words = table.words();
+        let mut chars = words.chars();
+        chars.next().map(|first| first.to_uppercase().chain(chars).collect::<String>()).unwrap_or_default()
+    };
+    match status {
+        Status::Complete => String::new(),
+        Status::Truncated { missing } => format!("{title} read only in part at this hour ({missing} rows not read)"),
+        Status::NotRecorded => format!("{title} not recorded at this hour"),
+        Status::Unavailable { .. } => match reason.filter(|r| !r.is_empty()) {
+            Some(reason) => format!("{title} not available at this hour: {reason}"),
+            None => format!("{title} not available at this hour"),
+        },
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Facts {
     pub identities: Arc<Identities>,
@@ -156,20 +173,7 @@ impl<'a> In<'a> {
     }
 
     pub fn refusal(&self, table: TableId) -> String {
-        let title = {
-            let words = table.words();
-            let mut chars = words.chars();
-            chars.next().map(|first| first.to_uppercase().chain(chars).collect::<String>()).unwrap_or_default()
-        };
-        match self.reader.status() {
-            Status::Complete => String::new(),
-            Status::Truncated { missing } => format!("{title} read only in part at this hour ({missing} rows not read)"),
-            Status::NotRecorded => format!("{title} not recorded at this hour"),
-            Status::Unavailable { .. } => match self.reader.reason().filter(|r| !r.is_empty()) {
-                Some(reason) => format!("{title} not available at this hour: {reason}"),
-                None => format!("{title} not available at this hour"),
-            },
-        }
+        refusal_of(table, self.reader.status(), self.reader.reason())
     }
 
     pub fn rows(&self) -> Vec<(u32, u128)> {

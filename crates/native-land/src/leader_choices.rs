@@ -6,7 +6,7 @@ use dataset::rows::{Population, reason};
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape, Shown, State};
 use game_model::leader_career::{KIND_ARMY, KIND_NAVY, LeaderRank, components_sum, leader_rank_cmp};
 use replay_data::rows::TableId;
-use views::{Choices, OptionKind, OptionSpec, Unset};
+use views::{Choices, Followed, OptionKind, OptionSpec, Unset};
 use widget_core::model::{Cell, Column, RowKey};
 use widget_core::{Fixed, Format, TextValue, Value};
 
@@ -92,7 +92,7 @@ fn whole_i64(cell: &Cell) -> Option<i64> {
     cell.value().and_then(Value::measured).and_then(|f| i64::try_from(f.trunc()).ok())
 }
 
-pub fn top_commander_of(country: &str, state: &State) -> Result<String, String> {
+pub fn top_commander_of(country: &str, state: &State) -> Result<Followed<String>, String> {
     if let Some(why) = &state.missing {
         return Err(why.to_string());
     }
@@ -137,7 +137,7 @@ pub fn top_commander_of(country: &str, state: &State) -> Result<String, String> 
             best = Some((candidate, key));
         }
     }
-    best.map(|(_, key)| key.to_owned()).ok_or_else(|| format!("{country} has no serving army commander at this hour"))
+    Ok(best.map_or_else(|| Followed::Absent(format!("{country} has no serving army commander at this hour.")), |(_, key)| Followed::Row(key.to_owned())))
 }
 
 fn integer(n: i64) -> Value {

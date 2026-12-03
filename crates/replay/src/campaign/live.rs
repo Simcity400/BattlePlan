@@ -1,5 +1,5 @@
 use replay_recording::records::{CaptureStop, Cursor, Records, RecoveryNote};
-use replay_data::{BranchId, Hour, codec::Decoder, format::FormatVersion, identity::{Identity, SessionStart}, scope::CaptureMode};
+use replay_data::{BranchId, Hour, codec::Decoder, format::FormatVersion, identity::{Identity, IdentityCodec, SessionStart}, scope::CaptureMode};
 use replay_frame::branches::{BranchStart, Gap};
 use replay_journal::columnar_journal::{Record, Sections, Source, Witness};
 use replay_recording::{capture::{Capture, Stop}, schema::schema, control::ControlRecord};
@@ -790,7 +790,15 @@ impl LiveWriter {
     fn take_up(&mut self) -> io::Result<()> {
         let file = super::writer::open_for_writing(&held(), &self.path)?;
         let read: Arc<dyn ReadAt + Send + Sync> = Arc::new(reading(&self.path)?);
-        let recording = RecordingFile::open(read)?;
+        let recording = match RecordingFile::open(read) {
+            Ok(recording) => recording,
+            Err(recording_format::Refused::NoRevision) => {
+                drop(file);
+                fs::remove_file(&self.path)?;
+                return Ok(());
+            }
+            Err(refused) => return Err(refused.into()),
+        };
         let length = recording.revision().length;
         file.set_len(length)?;
         let (records, runs) = read_records(&recording)?;
@@ -839,6 +847,7 @@ impl LiveWriter {
             Saved::This => Some(taken),
             Saved::Earlier(revision) => Some(revision),
         };
+        self.saved = saved;
         if source != self.source.as_bytes() || capture != self.capture {
             if under_way {
                 return Err(invalid(format!(
@@ -854,7 +863,6 @@ impl LiveWriter {
             self.segments = 0;
             return Ok(());
         }
-        self.saved = saved;
         self.segments = at.segment;
         self.read = 0;
         if !identity.is_empty() {
@@ -876,11 +884,15 @@ impl LiveWriter {
             }
             let through = open.next - 1;
             let hours = u32::try_from(through - entry.first_hour + 1).map_err(|_| invalid("A run taken up ends before it begins"))?;
-            match writer.rebuild(&recording, &mut self.store) {
+            let (journal, derived) = (&mut self.adapter, &mut self.writers);
+            let mut pins = |store: &mut Store| -> io::Result<()> {
+                journal.load(&adapter)?;
+                journal.pin_refusals(store)?;
+                derived.start_run();
+                derived.load(&writers, store)
+            };
+            match writer.rebuild(&recording, &mut self.store, &mut pins) {
                 Ok(()) => {
-                    self.adapter.load(&adapter)?;
-                    self.writers.start_run();
-                    self.writers.load(&writers, &mut self.store)?;
                     self.writers.prime(&self.store, entry.branch, through);
                     self.run = Some(Run { branch: entry.branch, epoch: entry.epoch, first_hour: entry.first_hour, hours, skipped: false, started: true });
                     self.started = Some(entry);
@@ -1036,13 +1048,16 @@ impl LiveWriter {
                 source.advance();
                 continue;
             }
+            let ends_segment = matches!(record, Record::Next | Record::Finish { .. });
             let taken = self.take(record, host)?;
             match taken {
                 Taken::Waits(asked) => return Ok(Progress::Undecided(asked)),
                 Taken::AwaitsFacts => return Ok(Progress::AwaitsFacts),
                 Taken::Moved => {
                     source.advance();
-                    self.read += 1;
+                    if !ends_segment {
+                        self.read += 1;
+                    }
                 }
                 Taken::Settled => {
                     source.advance();
@@ -1514,6 +1529,9 @@ impl LiveWriter {
         let at = self.position();
         self.finished = finish.is_some();
         self.publish(host, at, false)?;
+        if self.finished {
+            self.file = None;
+        }
         Ok(match finish {
             Some(_) => Taken::Finished,
             None => Taken::Settled,

@@ -1,12 +1,41 @@
 use scene_marks::{ClipId, Color, Key, Node, Point, Rect, RectStyle, Role, SlotId};
 use scene_style::{RadiusRole, TypeRole};
 use widget_core::art::art;
+use widget_core::body::{Body, Refusal, StateText};
 use widget_core::ctx::{Ctx, baseline};
+use widget_core::family::Skeleton;
 use widget_core::out::{Moving, Out};
 use widget_core::paint::{band, focus_ring, hatch};
+use widget_core::states::{Nothing, nothing};
 
 use crate::layout::{CELL, Mark, Placed, PlacedKind, ROW, TableLayout, TableState, TableTarget};
 use crate::model::TableModel;
+
+fn withheld_state(model: &TableModel) -> Option<(Body, StateText)> {
+    let spec = model.spec();
+    if let Some(reason) = &spec.refused {
+        let refusal = Refusal {
+            subject: spec.title.as_ref().map(ToString::to_string),
+            cause: None,
+            reason: reason.to_string(),
+            detail: reason.to_string(),
+        };
+        let title = spec.title.as_ref().map_or_else(|| "Refused".to_owned(), |t| format!("{t} refused"));
+        let text = StateText { title: Some(title), detail: Some(reason.to_string()), ..StateText::default() };
+        return Some((Body::Refused { refusal }, text));
+    }
+    if let Some(e) = &spec.empty
+        && e.unavailable
+    {
+        let text = StateText {
+            title: Some(e.message.to_string()),
+            detail: e.detail.as_ref().map(ToString::to_string),
+            ..StateText::default()
+        };
+        return Some((Body::NotApplicable { reason: e.message.to_string() }, text));
+    }
+    None
+}
 
 fn emit(out: &mut Out<TableTarget>, key: Key, m: &Mark, cx: &Ctx<'_>) {
     match m {
@@ -72,6 +101,19 @@ fn kind_of(m: &Mark) -> &'static str {
 
 pub fn marks(model: &TableModel, l: &TableLayout, _state: &TableState, cx: &Ctx<'_>, out: &mut Out<TableTarget>) {
     let spec = model.spec();
+    if l.nav.is_empty() && l.notice.is_none() {
+        let Some((body, text)) = withheld_state(model) else {
+            let empty = spec.empty.as_ref();
+            let said = Nothing { said: empty.map(|e| &*e.message), detail: empty.and_then(|e| e.detail.as_deref()), ranked: !model.is_empty() };
+            nothing("table", model.hour, &said, (&l.warnings, &spec.warnings), l.body, cx, out);
+            return;
+        };
+        out.clock(model.hour);
+        widget_core::states::warning_marks("table", &l.warnings, &spec.warnings, None, cx, out);
+        let top = l.warnings.last().map_or(l.body.y0, |(r, _)| r.y1);
+        widget_core::states::marks(&body, &text, Skeleton::Rows, Rect::new(l.body.x0, top, l.body.x1, l.body.y1), cx, out);
+        return;
+    }
     let rows_bottom = l.rows_top + l.viewport;
     let table_rect = Rect::new(l.body.x0, l.head.map_or(l.rows_top, |h| h.y0), l.body.x1, rows_bottom);
     let title = spec.title.as_deref().unwrap_or("Table");
@@ -158,7 +200,15 @@ fn chrome(model: &TableModel, l: &TableLayout, head_clips: &[(Rect, Rect)], cx: 
             let clip = head_clips.get(pane).map_or(ClipId::WIDGET, |&(fixed, moving)| out.b.clip(if head.scrolled { moving } else { fixed }));
             out.b.set_clip(clip);
             let key = Key::of(("table", "head", pane, head.column));
-            out.b.text(key, Point::new(head.x, baseline(h.y0, h.height(), &head.text)), &head.text, head.ink);
+            if let Some((ux, ut)) = &head.unit {
+                let top_h = cx.ty(st.head_font).line_height;
+                let sub_h = cx.ty(TypeRole::Label).line_height;
+                let block_y = (h.y0 + f32::midpoint(h.height(), -(top_h + sub_h))).round().max(h.y0);
+                out.b.text(key, Point::new(head.x, baseline(block_y, top_h, &head.text)), &head.text, head.ink);
+                out.b.text(key.child("unit"), Point::new(*ux, baseline(block_y + top_h, sub_h, ut)), ut, cx.ink(st.secondary_ink));
+            } else {
+                out.b.text(key, Point::new(head.x, baseline(h.y0, h.height(), &head.text)), &head.text, head.ink);
+            }
             if let Some(d) = head.sorted {
                 let s = st.chevron_size;
                 let ax = (head.x - f32::midpoint(st.sort_arrow_width, 0.0)).round();
@@ -181,10 +231,9 @@ fn chrome(model: &TableModel, l: &TableLayout, head_clips: &[(Rect, Rect)], cx: 
             }
             out.area(TableTarget::Head(model.columns()[head.column].key.clone()), head.rect);
             let look = model.look(head.column);
-            let label = model.columns()[head.column].label.to_string();
-            let label = match &look.unit {
-                Some(u) => format!("{label} {u}"),
-                None => label,
+            let label = match crate::layout::head_unit(&model.columns()[head.column].label, look.unit.as_deref()) {
+                Some(u) => format!("{} {u}", model.columns()[head.column].label),
+                None => model.columns()[head.column].label.to_string(),
             };
             let sort = match head.sorted {
                 Some(widget_core::value::Direction::Ascending) => "sorted ascending",

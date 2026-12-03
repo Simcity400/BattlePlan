@@ -7,6 +7,8 @@ pub const LOADING_LABEL_DELAY_MS: u64 = 2000;
 
 pub const OUTSIDE_MESSAGE: &str = "This time is outside the recording.";
 pub const UNRECORDED_MESSAGE: &str = "Not recorded at this time.";
+pub const NOTHING_SHOWN: &str = "Nothing to show at this date.";
+pub const NOTHING_RANKED: &str = "No country is above zero at this date.";
 pub const ABSENT_MESSAGE: &str = "This country does not exist at this date.";
 pub const UNKNOWN_REASON_FALLBACK: &str =
     "BattlePlan couldn’t tell why. Details has the technical reason.";

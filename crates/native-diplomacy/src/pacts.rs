@@ -603,7 +603,7 @@ mod tests {
 
         assert_eq!(name_at(&states[&0], NON_AGGRESSION_PACT).text().map(|t| t.as_str()), Some("Non-Aggression Pact"));
         assert_eq!(name_at(&states[&0], GUARANTEE).text().map(|t| t.as_str()), Some("Guarantee"));
-        assert!(matches!(name_at(&states[&0], EMBARGO), TextValue::Partial { text, .. } if text.as_str() == "DIPLOMACY_EMBARGO_TITLE"));
+        assert!(matches!(name_at(&states[&0], EMBARGO), TextValue::NotRecorded(r) if r.as_str().contains("no localised name")));
         assert!(matches!(name_at(&states[&0], 999_001), TextValue::NotRecorded(why) if why.as_str().contains("mod_secret_treaty") && why.as_str().contains("not supported")));
         assert!(matches!(name_at(&states[&0], BOOST_PARTY_POPULARITY), TextValue::NotRecorded(why) if why.as_str().contains("ideology-group")));
         assert!(states[&0].table.position(&RowKey::new(format!("#{LEND_LEASE}"))).is_none());

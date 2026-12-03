@@ -78,7 +78,6 @@ struct ColumnDef {
     key: &'static str,
     toggle: &'static str,
     label: &'static str,
-    unit: &'static str,
     hint: &'static str,
 }
 
@@ -87,63 +86,54 @@ const COLUMNS: [ColumnDef; 9] = [
         key: FACTORIES,
         toggle: SHOW_FACTORIES.name,
         label: "Factories",
-        unit: "factories",
         hint: "Factories available after damage and other commitments.",
     },
     ColumnDef {
         key: MANPOWER.key,
         toggle: SHOW_MANPOWER.name,
         label: "Fielded manpower",
-        unit: "people",
         hint: "Manpower in the field, attributed to each division's owner, as in the Army size widget's default.",
     },
     ColumnDef {
         key: STATES.key,
         toggle: SHOW_STATES.name,
         label: "States",
-        unit: "states",
         hint: "States owned by the country.",
     },
     ColumnDef {
         key: casualty_totals::DEALT.key,
         toggle: SHOW_DEALT.name,
         label: "Casualties dealt",
-        unit: "people",
         hint: "Recorded casualties dealt across land, naval and air. † marks a partial recorded subtotal; missing history may omit positive losses or negative corrections.",
     },
     ColumnDef {
         key: casualty_totals::TAKEN.key,
         toggle: SHOW_TAKEN.name,
         label: "Casualties taken",
-        unit: "people",
         hint: "Recorded casualties taken across land, naval and air with a known attacker, as in the Casualties widget's default. Losses without a recorded attacker are excluded; † marks a partial recorded subtotal.",
     },
     ColumnDef {
         key: PLANES.key,
         toggle: SHOW_PLANES.name,
         label: "Aircraft",
-        unit: "planes",
         hint: "Aircraft on the country's roster.",
     },
     ColumnDef {
         key: SHIPS.key,
         toggle: SHOW_SHIPS.name,
         label: "Ships",
-        unit: "ships",
         hint: "Ships on the country's roster.",
     },
     ColumnDef {
         key: FACTORIES_BUILT,
         toggle: SHOW_FACTORIES_BUILT.name,
         label: "Factories built",
-        unit: "factories",
         hint: "Factories built across military, naval and civilian groups, damaged ones included.",
     },
     ColumnDef {
         key: FACTORIES_TOPBAR,
         toggle: SHOW_FACTORIES_TOPBAR.name,
         label: "Factories in top bar",
-        unit: "factories",
         hint: "Factories counted in the game's top bar: built less damaged and given away.",
     },
 ];
@@ -277,7 +267,7 @@ pub fn board(options: &Options, state: &State, population: &Population, beside: 
     for def in &shown {
         let at = t.column(def.key).ok_or_else(|| MISSING.to_owned())?;
         let spec = &t.columns()[at];
-        let id = b.figure(def.key, def.label, spec.format.clone()).unit(def.unit).hint(def.hint).bars().absent(absent.clone()).id();
+        let id = b.figure(def.key, def.label, spec.format.clone()).hint(def.hint).bars().absent(absent.clone()).id();
         built.push((at, def.key, id));
     }
     let sort_col = match built.iter().find(|(_, k, _)| *k == rank_key).map(|(_, _, id)| *id) {
@@ -325,6 +315,9 @@ pub fn board(options: &Options, state: &State, population: &Population, beside: 
             r = r.value(id, Value::NotRecorded(none.clone()));
         }
         r.country(tag);
+    }
+    if found.rows.is_empty() && found.missing.is_empty() {
+        b.empty("No countries at this date.", None);
     }
     b.build().map_err(|e| e.to_string())
 }
@@ -417,7 +410,7 @@ mod tests {
         assert_eq!(figure(&model, "KAA#0", FACTORIES_TOPBAR), Some(Value::known(Fixed::integer(52))));
         let dealt_col = model.column("dealt").unwrap();
         assert!(model.spec().looks[dealt_col].hint.as_deref().is_some_and(|h| h.contains("Recorded casualties dealt")));
-        assert_eq!(model.spec().looks[built_col].unit.as_deref(), Some("factories"));
+        assert_eq!(model.spec().looks[built_col].unit.as_deref(), None);
 
         let rank_hidden = TABLE
             .options([

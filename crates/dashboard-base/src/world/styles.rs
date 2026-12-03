@@ -1,13 +1,13 @@
 
-use dashboard_base::products::{
+use crate::products::{
     BranchParams, ContentOptions, LoadContext, Product,
     scoped_text::{Scope, ScopedText},
 };
 use dashboard_core::protocol::validate_tag;
-use dashboard_base::{Source, catalogue::plain_text, content};
+use crate::{Source, catalogue::plain_text, content};
 use dashboard_core::invalid;
 use dashboard_text::flag_choices;
-use crate::products::country_flags::{CountryFlagChoice, FlagFolders};
+use crate::world::country_flags::{CountryFlagChoice, FlagFolders};
 use dashboard_query::{Query, read};
 use content_reader_country_names::country_names::{CountryName, CountryNames};
 use content_reader_localisation::localisation::Localisation;
@@ -108,7 +108,7 @@ pub struct CountryFactRuns {
     pub runs: Vec<[i32; 5]>,
 }
 
-dashboard_base::reply_warnings!(CountryStyleReply, CountryFactsReply);
+crate::reply_warnings!(CountryStyleReply, CountryFactsReply);
 
 fn format_problem(unnamed: Option<String>, colour: Option<[u8; 3]>) -> Option<String> {
     match (unnamed, colour) {
@@ -132,7 +132,7 @@ fn resolve_look_name(
     }
 }
 
-pub(crate) fn style_with(
+pub fn style_with(
     tag: &str,
     look: &Look,
     localisation: Option<&Localisation>,
@@ -221,7 +221,35 @@ pub fn run_looks(recording: &Recording, run: u32) -> io::Result<RunLooks> {
             spans.push((number, look, first as i32, last as i32));
         }
     }
-    Ok(RunLooks { spans, unknown, looks, raw_looks, tags })
+    Ok(RunLooks { spans: one_look_a_tag(spans, &looks), unknown, looks, raw_looks, tags })
+}
+
+fn one_look_a_tag(mut spans: Vec<(u32, u32, i32, i32)>, looks: &HashMap<u32, Look>) -> Vec<(u32, u32, i32, i32)> {
+    spans.sort_unstable_by_key(|&(number, _, first, last)| (number, first, last));
+    if spans.windows(2).all(|pair| pair[0].0 != pair[1].0 || pair[0].3 < pair[1].2) {
+        return spans;
+    }
+    let mut out: Vec<(u32, u32, i32, i32)> = Vec::with_capacity(spans.len());
+    for held in spans.chunk_by(|a, b| a.0 == b.0) {
+        let mut edges: Vec<i64> = held.iter().flat_map(|&(_, _, first, last)| [i64::from(first), i64::from(last) + 1]).collect();
+        edges.sort_unstable();
+        edges.dedup();
+        for pair in edges.windows(2) {
+            let Some(&(number, look, ..)) = held
+                .iter()
+                .filter(|&&(_, _, first, last)| i64::from(first) <= pair[0] && pair[0] <= i64::from(last))
+                .min_by_key(|&&(_, look, ..)| looks.get(&look).map_or(u32::MAX, |shown| shown.id))
+            else {
+                continue;
+            };
+            let (first, last) = (pair[0] as i32, (pair[1] - 1) as i32);
+            match out.last_mut() {
+                Some((held_number, held_look, _, held_last)) if *held_number == number && *held_look == look && i64::from(*held_last) + 1 == pair[0] => *held_last = last,
+                _ => out.push((number, look, first, last)),
+            }
+        }
+    }
+    out
 }
 
 fn localisation_result(source: &Source, content: Option<&ContentOptions>, warnings: &mut Vec<String>) -> io::Result<Result<Arc<Localisation>, String>> {
@@ -234,7 +262,7 @@ fn localisation_result(source: &Source, content: Option<&ContentOptions>, warnin
     Ok(localisation)
 }
 
-pub(crate) fn localisation(source: &Source, content: Option<&ContentOptions>, warnings: &mut Vec<String>) -> io::Result<Option<Arc<Localisation>>> {
+pub fn localisation(source: &Source, content: Option<&ContentOptions>, warnings: &mut Vec<String>) -> io::Result<Option<Arc<Localisation>>> {
     Ok(localisation_result(source, content, warnings)?.ok())
 }
 
@@ -304,7 +332,7 @@ fn facts(source: &Source, query: &Query<'_>, branch_id: &str, context: &LoadCont
 }
 
 pub fn country_facts_with_chains(source: &Source, branch: u64, context: &LoadContext, cancelled: &AtomicBool) -> io::Result<(CountryFactsReply, Vec<flag_choices::Chain>)> {
-    let query = dashboard_base::queries::query(source, branch)?;
+    let query = crate::queries::query(source, branch)?;
     let (reply, combined) = facts_combined(source, &query, &branch.to_string(), context, cancelled)?;
     Ok((reply, combined.into_iter().map(|(_, chain)| chain).collect()))
 }
@@ -330,7 +358,7 @@ fn facts_combined(source: &Source, query: &Query<'_>, branch_id: &str, context: 
     for stretch in &query.timeline.stretches {
         dashboard_text::metadata::check_cancel(cancelled)?;
         if let std::collections::hash_map::Entry::Vacant(slot) = runs_read.entry(stretch.run) {
-            slot.insert(crate::products::styles::cached_looks(source, stretch.run)?);
+            slot.insert(crate::world::styles::cached_looks(source, stretch.run)?);
         }
         let run = &runs_read[&stretch.run];
         let mut cursor = stretch.first;
@@ -597,7 +625,7 @@ impl Product for CountryFacts {
     const KEY: &'static str = "country-facts";
     const CONTENT_DEPENDENT: bool = true;
     type Params = BranchParams;
-    const FIELDS: dashboard_base::products::Fields = dashboard_base::fields![branchId];
+    const FIELDS: crate::products::Fields = crate::fields![branchId];
     type Reply = CountryFactsReply;
 
     #[cfg(any(test, feature = "export-types"))]
@@ -611,7 +639,7 @@ impl Product for CountryFacts {
 
     fn load(source: &Source, params: &Self::Params, context: &LoadContext, cancelled: &AtomicBool) -> io::Result<Self::Reply> {
         let branch = params.branch_id.parse::<u64>().map_err(|_| invalid("Invalid country facts branch"))?;
-        let query = dashboard_base::queries::query(source, branch)?;
+        let query = crate::queries::query(source, branch)?;
         facts(source, &query, &params.branch_id, context, cancelled)
     }
 }
@@ -623,7 +651,7 @@ impl Product for CountryStyles {
     const CONTENT_DEPENDENT: bool = true;
     const INTERACTIVE: bool = true;
     type Params = CountryStyleParams;
-    const FIELDS: dashboard_base::products::Fields = dashboard_base::fields![branchId, hour: Read, tags];
+    const FIELDS: crate::products::Fields = crate::fields![branchId, hour: Read, tags];
     type Reply = CountryStyleReply;
 
     #[cfg(any(test, feature = "export-types"))]
@@ -644,10 +672,10 @@ impl Product for CountryStyles {
     fn load(source: &Source, params: &Self::Params, context: &LoadContext, cancelled: &AtomicBool) -> io::Result<Self::Reply> {
         dashboard_text::metadata::check_cancel(cancelled)?;
         let branch = params.branch_id.parse::<u64>().map_err(|_| invalid("Invalid country style branch"))?;
-        let query = dashboard_base::queries::query(source, branch)?;
+        let query = crate::queries::query(source, branch)?;
         if query.timeline.at(params.hour).is_none() {
             let reason = query.timeline.reason(params.hour);
-            return Err(dashboard_base::gap_error(&reason, format!("Country styles unavailable at this hour: {reason}")));
+            return Err(crate::gap_error(&reason, format!("Country styles unavailable at this hour: {reason}")));
         }
         let mut warnings = Vec::new();
         let localisation = localisation_result(source, context.content.as_ref(), &mut warnings)?;
@@ -657,7 +685,7 @@ impl Product for CountryStyles {
             searched: Default::default(),
         });
         let stretch = query.timeline.at(params.hour).copied().ok_or_else(|| invalid("The timeline holds no such hour"))?;
-        let run = crate::products::styles::cached_looks(source, stretch.run)?;
+        let run = crate::world::styles::cached_looks(source, stretch.run)?;
         let unknown_span = run
             .unknown
             .iter()
@@ -1068,7 +1096,7 @@ mod tests {
         let h34 = indexed.resolve("AAA", 34, Some(&loc), |_, _, _| Ok("Day 2 Reich".to_owned()));
         assert_ne!(h10.name, h34.name, "two hours sharing one look evaluate distinct scripted names");
 
-        let (cat, _dir) = dashboard_base::catalogue::tests::folder_catalogue(&[
+        let (cat, _dir) = crate::catalogue::tests::folder_catalogue(&[
             ("common/defines/synthetic.lua", "NDefines={NGame={MAX_SCRIPTED_LOC_RECURSION=7}}"),
             (
                 "localisation/english/date_l_english.yml",
@@ -1087,13 +1115,13 @@ mod tests {
 
 enum RunKey {}
 
-type Runs = dashboard_base::queries::RunCache<RunKey, RunLooks>;
+type Runs = crate::queries::RunCache<RunKey, RunLooks>;
 
-pub(crate) fn forget(source: &dashboard_base::Source) {
+pub fn forget(source: &crate::Source) {
     Runs::forget(source);
     source.state::<CachedFlagFolders>().lock().unwrap_or_else(|error| error.into_inner()).0 = None;
 }
 
-pub fn cached_looks(source: &dashboard_base::Source, run: u32) -> io::Result<std::sync::Arc<RunLooks>> {
+pub fn cached_looks(source: &crate::Source, run: u32) -> io::Result<std::sync::Arc<RunLooks>> {
     Runs::held(&source.state::<Runs>(), run, || run_looks(source.replay_ref().recording(), run))
 }

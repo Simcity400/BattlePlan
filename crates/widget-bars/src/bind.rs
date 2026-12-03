@@ -274,14 +274,14 @@ fn name_of<'a>(table: &'a Table, name: Option<usize>, pick: &'a Pick) -> &'a str
     }
 }
 
-fn order(bind: &Bind, table: &Table, measure: usize, name: Option<usize>, chosen: Chosen) -> (Vec<Pick>, Option<(RowKey, i64)>) {
+fn order(bind: &Bind, table: &Table, measure: usize, beside: &[usize], name: Option<usize>, chosen: Chosen) -> (Vec<Pick>, Option<(RowKey, i64)>) {
     let missing = Value::NotApplicable(Reason::new(NOT_A_VALUE).expect("fixed reason"));
     let cmp = |a: &Pick, b: &Pick| {
         compare_rows((measure_of(table, measure, &missing, a), name_of(table, name, a), key_of(table, a)), (measure_of(table, measure, &missing, b), name_of(table, name, b), key_of(table, b)), bind.direction)
     };
     let Chosen { picks: mut order, followed } = chosen;
     if bind.top.is_some() && bind.only.is_none() && !ranks_zero(bind.direction, order.iter().map(|p| measure_of(table, measure, &missing, p))) {
-        order.retain(|p| followed.as_ref() == Some(key_of(table, p)) || !measure_of(table, measure, &missing, p).is_zero());
+        order.retain(|p| followed.as_ref() == Some(key_of(table, p)) || std::iter::once(measure).chain(beside.iter().copied()).any(|column| !measure_of(table, column, &missing, p).is_zero()));
     }
     let Some(top) = bind.top.map(|t| t as usize).filter(|&t| t > 0 && t < order.len()) else {
         order.sort_by(cmp);
@@ -375,7 +375,7 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
             if unranked.is_none() && open > 0 {
                 unranked = Some(crate::model::incomplete(open, crate::model::LOWER_BOUND));
             }
-            let (picks, beyond) = order(bind, table, v, name, chosen);
+            let (picks, beyond) = order(bind, table, v, need.as_slice(), name, chosen);
             followed_rank = beyond.filter(|_| bind.ranks);
             for pick in picks {
                 match pick {
@@ -423,7 +423,7 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
                 }
                 (None, false) => {}
             }
-            for pick in order(bind, table, w, name, chosen).0 {
+            for pick in order(bind, table, w, &[], name, chosen).0 {
                 let i = match pick {
                     Pick::Row(i) => i,
                     Pick::Missing { key, value } => {
@@ -450,7 +450,7 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
             let format = bind.format.clone().unwrap_or_else(|| table.columns()[l].format.clone());
             let (left, right) = (&table.columns()[l].label, &table.columns()[r].label);
             let mut b = if *stacked { BarsBuilder::stacked_pair(hour, left, right, format) } else { BarsBuilder::butterfly(hour, left, right, format) };
-            for pick in order(bind, table, l, name, chosen).0 {
+            for pick in order(bind, table, l, &[r], name, chosen).0 {
                 match pick {
                     Pick::Row(i) => {
                         let cells = &table.rows()[i].cells;
@@ -472,7 +472,7 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
             let format = bind.format.clone().unwrap_or_else(|| spec.format.clone());
             let pair = (&*table.columns()[inward].label, &*table.columns()[outward].label);
             let mut b = BarsBuilder::net(hour, &label, format, pair, table.columns()[inward].format.clone());
-            for pick in order(bind, table, v, name, chosen).0 {
+            for pick in order(bind, table, v, &[inward, outward], name, chosen).0 {
                 match pick {
                     Pick::Row(i) => {
                         let cells = &table.rows()[i].cells;
@@ -494,7 +494,7 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
             let label = bind.label.clone().unwrap_or_else(|| spec.label.clone());
             let format = bind.format.clone().unwrap_or_else(|| spec.format.clone());
             let mut b = BarsBuilder::opponents(hour, &label, format);
-            for pick in order(bind, table, v, name, chosen).0 {
+            for pick in order(bind, table, v, &[their_value], name, chosen).0 {
                 match pick {
                     Pick::Row(i) => {
                         let row = &table.rows()[i];

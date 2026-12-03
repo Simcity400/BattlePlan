@@ -5,6 +5,7 @@ use widget_core::art::art;
 use widget_core::ctx::Ctx;
 use widget_core::out::{Moving, Out};
 use widget_core::paint::{focus_ring, hatch, legend};
+use widget_core::states::{Nothing, nothing};
 
 use crate::layout::{FlowLayout, FlowState, FlowTarget, Mark};
 use crate::model::FlowModel;
@@ -34,16 +35,17 @@ pub fn draw<T: Hash + Clone>(out: &mut Out<T>, key: Key, marks: &[Mark], cx: &Ct
 }
 
 pub fn marks(model: &FlowModel, l: &FlowLayout, _state: &FlowState, cx: &Ctx<'_>, out: &mut Out<FlowTarget>) {
+    if l.fixed.none.is_some() {
+        let said = Nothing { said: Some(&model.spec.0.none), detail: None, ranked: false };
+        nothing("flow", model.hour, &said, (&[], &[]), l.body, cx, out);
+        return;
+    }
     if let Some((rect, entries, note, stamp)) = &l.fixed.legend {
         let key = Key::of(("flow", "legend"));
         out.group(key, *stamp, |out| legend(out, key.child("entries"), *rect, entries, note.as_deref(), cx));
     }
     if let Some((marks, stamp)) = &l.fixed.headers {
         let key = Key::of(("flow", "headers"));
-        out.group(key, *stamp, |out| draw(out, key.child("marks"), marks, cx));
-    }
-    if let Some((marks, stamp)) = &l.fixed.none {
-        let key = Key::of(("flow", "none"));
         out.group(key, *stamp, |out| draw(out, key.child("marks"), marks, cx));
     }
     let view = Rect::new(l.body.x0, l.content_top, l.body.x1, l.content_top + l.viewport);

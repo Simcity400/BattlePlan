@@ -81,7 +81,7 @@ pub fn missions_table(options: &Options, state: &State, _: &Population, _: &Besi
         let wings_val = t.cell(row, wings_col).value().cloned().unwrap_or_else(|| Value::NotRecorded(absent.clone()));
         r.value(wings_id, wings_val);
     }
-
+    b.empty("No active air missions at this date.", None);
     b.build().map_err(|e| e.to_string())
 }
 

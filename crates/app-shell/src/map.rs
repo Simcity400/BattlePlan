@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use app_state::Token;
-use app_state::map::{AircraftState, AircraftStatus, Camera, CameraMode, MapModeChoice, MapSetting, MapSurface, ObservedCountry, ViewerChange, ViewerOptions};
+use app_state::map::{AircraftState, AircraftStatus, Camera, CameraMode, Kept, MapModeChoice, MapSetting, MapSurface, ObservedCountry, Place, ViewerChange, ViewerOptions};
 use app_state::session::RecordingId;
 use viewer::embed;
 
@@ -27,6 +27,9 @@ struct Held {
     shown: Option<embed::Shown>,
     followed: bool,
     fog: Option<bool>,
+    base: dashboard_core::protocol::MapOptions,
+    moving: Option<Place>,
+    placed: Option<Place>,
     missed: Option<String>,
     access: Option<(egui::accesskit::TreeUpdate, f32)>,
 }
@@ -72,8 +75,12 @@ pub struct Showing {
     pub shown: Option<(u64, i32, bool)>,
 }
 
-fn opened(gpu: &embed::Gpu, format: wgpu::TextureFormat, path: &Path, (replay, revision): (Arc<replay::campaign::Replay>, String), folders: &Folders, wake: &Arc<dyn Fn(Duration) + Send + Sync>) -> Result<embed::Map, String> {
+fn opened(gpu: &embed::Gpu, format: wgpu::TextureFormat, path: &Path, (replay, revision): (Arc<replay::campaign::Replay>, String), place: Option<Place>, folders: &Folders, wake: &Arc<dyn Fn(Duration) + Send + Sync>) -> Result<embed::Map, String> {
     let setup = embed::Setup::open(path).map_err(|error| error.to_string())?.replay(replay, revision);
+    let setup = match place {
+        Some(place) => setup.camera(place.x, place.z, place.height),
+        None => setup,
+    };
     let setup = match (&folders.game, &folders.user) {
         (Some(game), Some(user)) => setup.folders(game, user),
         _ => setup,
@@ -95,7 +102,7 @@ impl MapView {
     }
 
     #[expect(clippy::too_many_arguments, reason = "one map's whole making: what it shows, from what, on which device")]
-    pub fn create(&mut self, surface: MapSurface, (token, generation): (Token, u64), camera: Camera, showing: &app_state::map::Showing, source: Option<(Arc<replay::campaign::Replay>, String)>, gpu: &embed::Gpu, format: wgpu::TextureFormat, folders: &Folders) -> Result<(), String> {
+    pub fn create(&mut self, surface: MapSurface, (token, generation): (Token, u64), (camera, kept): (Camera, &Kept), showing: &app_state::map::Showing, source: Option<(Arc<replay::campaign::Replay>, String)>, gpu: &embed::Gpu, format: wgpu::TextureFormat, folders: &Folders) -> Result<(), String> {
         if surface != MapSurface::Page {
             return Err(NOT_BUILT.into());
         }
@@ -104,14 +111,15 @@ impl MapView {
         let (replay, revision) = source.ok_or(NO_SELECTION)?;
         self.given = Some(Given { showing: showing.clone(), replay: Arc::clone(&replay) });
         let recording = &showing.recording;
-        let mut map = opened(gpu, format, &showing.path, (replay, revision), folders, &self.wake)?;
+        let mut map = opened(gpu, format, &showing.path, (replay, revision), kept.place, folders, &self.wake)?;
         if let Some((tokens, styles)) = &self.style {
             map.restyle(tokens, styles);
         }
         apply(&mut map, &camera);
         map.context().enable_accesskit();
         self.opened += 1;
-        self.page = Some(Held { token, generation, recording: recording.clone(), map: Box::new(map), camera, shown: None, followed: false, fog: None, missed: None, access: None });
+        let base = kept.options.as_ref().map(host_options).unwrap_or_default();
+        self.page = Some(Held { token, generation, recording: recording.clone(), map: Box::new(map), camera, shown: None, followed: false, fog: None, base, moving: kept.place, placed: kept.place, missed: None, access: None });
         Ok(())
     }
 
@@ -131,6 +139,7 @@ impl MapView {
     }
 
     fn drop_page(&mut self) {
+        self.refused = None;
         if self.page.take().is_some() {
             self.destroyed += 1;
         }
@@ -170,7 +179,20 @@ impl MapView {
         }
         let missed = (output.focus_missed != held.missed).then(|| output.focus_missed.clone()).flatten();
         held.missed = output.focus_missed;
+        for change in &output.changes {
+            match change {
+                embed::Change::Options(options) => held.base = dashboard_core::protocol::MapOptions { observed: None, ..options.clone() },
+                embed::Change::Observe(country) => (held.base.country, held.base.country_slot) = (Some(country.tag.clone()), Some(country.slot)),
+                embed::Change::Toggle(_) | embed::Change::Modes(_) => {}
+            }
+        }
         let mut changes: Vec<ViewerChange> = output.changes.into_iter().map(change).chain(output.aircraft.map(aircraft)).collect();
+        let place = output.place.map(|place| Place { x: place.x, z: place.z, height: place.height });
+        if place.is_some() && place == held.moving && place != held.placed {
+            held.placed = place;
+            changes.extend(place.map(ViewerChange::Place));
+        }
+        held.moving = place;
         let actual_mode = state_mode(output.camera.mode);
         if actual_mode != held.camera.mode || output.camera.overlays != held.camera.overlays {
             held.camera.mode = actual_mode;
@@ -217,7 +239,7 @@ impl MapView {
             && held.fog != Some(fog)
         {
             held.fog = Some(fog);
-            held.map.configure(&dashboard_core::protocol::MapOptions { fog, ..Default::default() });
+            held.map.configure(&dashboard_core::protocol::MapOptions { fog, ..held.base.clone() });
         }
     }
 
@@ -264,6 +286,19 @@ fn change(change: embed::Change) -> ViewerChange {
         }),
         embed::Change::Modes(modes) => ViewerChange::Modes(modes.into_iter().map(|mode| MapModeChoice { token: mode.token, label: mode.label, unavailable: mode.unavailable }).collect()),
         embed::Change::Observe(country) => ViewerChange::Observe(ObservedCountry { slot: country.slot, tag: country.tag, sequence: country.sequence }),
+    }
+}
+
+fn host_options(options: &ViewerOptions) -> dashboard_core::protocol::MapOptions {
+    dashboard_core::protocol::MapOptions {
+        country: options.country.clone(),
+        country_slot: options.country_slot,
+        country_pinned: options.country_pinned,
+        fog: options.fog,
+        map_mode: options.map_mode.clone(),
+        map_mode_slots: options.map_mode_slots.clone(),
+        picker_hidden: options.picker_hidden,
+        observed: None,
     }
 }
 
