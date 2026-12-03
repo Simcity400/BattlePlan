@@ -156,23 +156,7 @@ impl Stream for AutonomySeries {
         let holders_changed = self.holding.version() != self.seen;
         self.seen = self.holding.version();
 
-        let relations = at.input(2);
-        if !relations.complete() {
-            self.relations.clear();
-            self.relations_known = false;
-            self.out.dark(Dark::Blind(Arc::from(format!("Subjects are not known at this hour: {}", relations.refusal(TableId::Subjects)))));
-            return;
-        }
-        let columns = self.relation_columns;
-        let read_relation = |rows: &In<'_>, slot: u32| {
-            let start = i32::try_from(rows.number(columns[0], slot)?).ok()?;
-            let end = i32::try_from(rows.number(columns[1], slot)?).ok()?;
-            let cancel = u8::try_from(rows.number(columns[2], slot)?).ok()?;
-            Some(Relation { start, end, cancel })
-        };
-        let mut changed = mirror(&mut self.relations, &relations, !self.relations_known, read_relation);
-        self.relations_known = true;
-
+        let mut changed = false;
         let scores = at.input(3);
         if scores.complete() {
             let columns = self.score_columns;
@@ -187,6 +171,23 @@ impl Stream for AutonomySeries {
                 changed = true;
             }
         }
+
+        let relations = at.input(2);
+        if !relations.complete() {
+            self.relations.clear();
+            self.relations_known = false;
+            self.out.dark(Dark::Blind(Arc::from(format!("Subjects are not known at this hour: {}", relations.refusal(TableId::Subjects)))));
+            return;
+        }
+        let columns = self.relation_columns;
+        let read_relation = |rows: &In<'_>, slot: u32| {
+            let start = i32::try_from(rows.number(columns[0], slot)?).ok()?;
+            let end = i32::try_from(rows.number(columns[1], slot)?).ok()?;
+            let cancel = u8::try_from(rows.number(columns[2], slot)?).ok()?;
+            Some(Relation { start, end, cancel })
+        };
+        changed |= mirror(&mut self.relations, &relations, !self.relations_known, read_relation);
+        self.relations_known = true;
 
         if let Some(why) = self.holding.refused() {
             self.out.dark(Dark::Blind(Arc::from(why)));
