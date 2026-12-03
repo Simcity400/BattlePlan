@@ -539,9 +539,10 @@ pub struct Holders {
 
 impl Holders {
     pub fn update(&mut self, holders: &In<'_>, names: &In<'_>, hour: i32, identities: &Identities) {
+        let note = self.holding.unresolved();
         self.changed = self.holding.update(holders, names);
         self.whole = holders.whole;
-        self.renamed = self.last.is_none_or(|last| identities.changes_in(last, hour));
+        self.renamed = self.holding.unresolved() != note || self.last.is_none_or(|last| identities.changes_in(last, hour));
         self.last = Some(hour);
         if self.renamed || self.whole {
             visit(self.holding.slot_tags.len());
