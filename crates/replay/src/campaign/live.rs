@@ -8,7 +8,7 @@ use recorder_derive_framework::framework::{Definitions, Facts, Writers};
 use branch_links::{Clocks, Counters, Evidence as Links, Extent, counters, found_link};
 use recording_format::{CloseRules, Codec, Evidence, FileSink, Join, ReadAt, RecordingFile, RunId, RunStart, StartReason};
 use replay_data::rows::{ClockRow, TableId};
-use recording_writer::{Cadence, HourTimings, HourWriter, NoForms, Settings as HourSettings, records};
+use recording_writer::{Cadence, Forms, HourTimings, HourWriter, KeptForms, NoForms, Settings as HourSettings, records};
 pub use recording_writer::{NOT_CONTINUED, not_continued};
 use replay_columnar::{
     envelope,
@@ -436,6 +436,10 @@ fn records_chunk(records: &Records, runs: &[RunEntry]) -> io::Result<Vec<u8>> {
     Ok(out.into_bytes())
 }
 
+fn forms() -> Box<dyn Forms> {
+    Box::new(recorder_forms::RecordedForms::recorder())
+}
+
 fn hour_settings(mode: CaptureMode) -> io::Result<HourSettings> {
     Ok(HourSettings { codec: CODEC, rules: CloseRules::START, cadence: Cadence::RECORDING, tables: recording_writer::recorded_tables(mode, &summarised()?) })
 }
@@ -461,7 +465,7 @@ pub fn revise(path: &Path, records: Option<&Records>, facts: Option<&[u8]>, save
         None => HourSettings { codec: CODEC, rules: CloseRules::START, cadence: Cadence::RECORDING, tables: Vec::new() },
     };
     let has_facts = recording.fact(SESSION_FACTS)?.is_some();
-    let (mut writer, caller) = HourWriter::resume(FileSink::new(file)?, &recording, settings, Box::new(NoForms))?;
+    let (mut writer, caller) = HourWriter::resume(FileSink::new(file)?, &recording, settings, Box::new(KeptForms::default()))?;
     drop(recording);
     let mut state = ResumeState::decode(&caller)?;
     state.saved = match (saved, state.saved) {
@@ -850,7 +854,7 @@ impl LiveWriter {
             None => HourSettings { codec: CODEC, rules: CloseRules::START, cadence: Cadence::RECORDING, tables: Vec::new() },
         };
         let taken = revision_of(recording.revision());
-        let (mut writer, caller) = HourWriter::resume(FileSink::new(file)?, &recording, settings, Box::new(NoForms))?;
+        let (mut writer, caller) = HourWriter::resume(FileSink::new(file)?, &recording, settings, forms())?;
         let ResumeState { source, capture, at, saved, identity, campaign: _, records: records_state, run, adapter, writers } = ResumeState::decode(&caller)?;
         let mut refused = None;
         let saved = match saved {
@@ -1432,7 +1436,7 @@ impl LiveWriter {
         let throughs: BTreeMap<RunId, Hour> = file.runs().iter().map(|held| (held.run, held.through)).collect();
         let runs: Vec<(RunEntry, Hour)> = self.run_entries.iter().filter_map(|entry| throughs.get(&entry.run).map(|&through| (entry.clone(), through))).collect();
         if let Some((previous, through)) = runs.iter().rev().find(|(entry, _)| entry.branch == run.branch) {
-            return Ok(Some(Join { parent: previous.run, hour: *through, evidence: Evidence::Process, carried: true }));
+            return Ok(Some(Join { parent: previous.run, hour: *through + 1, evidence: Evidence::Process, carried: true }));
         }
         let mut held: BTreeMap<BranchId, Extent> = self
             .known
@@ -1481,10 +1485,10 @@ impl LiveWriter {
         let Some(parent) = link.parent else { return Ok(None) };
         let Some(extent) = earlier.iter().find(|extent| extent.start.id == parent) else { return Ok(None) };
         let hour = match link.evidence {
-            Links::Process => extent.last,
-            _ => start.loaded_hour.filter(|hour| *hour < run.first_hour).unwrap_or(run.first_hour - 1),
+            Links::Process => extent.last + 1,
+            _ => start.loaded_hour.filter(|hour| *hour < run.first_hour).map_or(run.first_hour, |hour| hour + 1),
         };
-        let held = runs.iter().rev().find(|(entry, through)| entry.branch == parent && entry.first_hour <= hour && hour <= *through);
+        let held = runs.iter().rev().find(|(entry, through)| entry.branch == parent && entry.first_hour < hour && hour - 1 <= *through);
         Ok(held.map(|(entry, _)| Join { parent: entry.run, hour, evidence, carried: true }))
     }
 
@@ -1496,7 +1500,7 @@ impl LiveWriter {
     fn file(&mut self) -> io::Result<&mut HourWriter<FileSink>> {
         if self.file.is_none() {
             let file = super::writer::open_for_writing(held().create_new(true), &self.path)?;
-            let writer = HourWriter::create(FileSink::new(file)?, self.settings()?, Box::new(NoForms))?;
+            let writer = HourWriter::create(FileSink::new(file)?, self.settings()?, forms())?;
             self.file = Some(writer);
         }
         Ok(self.file.as_mut().expect("created"))

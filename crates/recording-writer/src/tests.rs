@@ -752,8 +752,38 @@ fn a_recording_taken_up_by_a_build_that_summarises_other_columns_is_refused_by_n
     let refused = writer.rebuild(&file, &mut fresh_store(), &mut |_| Ok(())).expect_err("a run recorded with other summaries is not continued");
     assert!(crate::not_continued(&refused), "refused by name: {refused}");
     assert!(refused.to_string().starts_with(crate::NOT_CONTINUED), "{refused}");
+    let (mut writer, _) = HourWriter::resume(Stopping::holding(unbroken.bytes[..cut].to_vec()), &file, settings.clone(), Box::new(RefusingForms)).expect("the file writer is taken up though its forms are not");
+    let refused = writer.rebuild(&file, &mut fresh_store(), &mut |_| Ok(())).expect_err("a run whose forms this build cannot take up is not continued");
+    assert!(crate::not_continued(&refused), "refused by name: {refused}");
+    assert!(refused.to_string().starts_with(crate::NOT_CONTINUED) && refused.to_string().contains(REFUSED_FORMS), "{refused}");
     let (mut writer, _) = HourWriter::resume(Stopping::holding(unbroken.bytes[..cut].to_vec()), &file, settings, Box::new(NoForms)).expect("the same build takes it up");
     writer.rebuild(&file, &mut fresh_store(), &mut |_| Ok(())).expect("the same build continues it");
+}
+
+const REFUSED_FORMS: &str = "saved by another build";
+
+struct RefusingForms;
+
+impl crate::Forms for RefusingForms {
+    fn begin_run(&mut self, _begin: &crate::RunBegin<'_>, _tables: &mut crate::FormTables<'_>) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn hour(&mut self, _hour: &crate::HourIn<'_>, _tables: &mut crate::FormTables<'_>) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn end_run(&mut self, _last: Hour, _tables: &mut crate::FormTables<'_>) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn save(&self) -> io::Result<Vec<u8>> {
+        Ok(Vec::new())
+    }
+
+    fn load(&mut self, _saved: &[u8], _committed: &RecordingFile) -> io::Result<()> {
+        Err(io::Error::new(io::ErrorKind::InvalidData, REFUSED_FORMS))
+    }
 }
 
 fn busy_epochs(file: &RecordingFile, field: u16) -> Vec<recording_format::EpochEntry> {

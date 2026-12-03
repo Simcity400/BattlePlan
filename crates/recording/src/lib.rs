@@ -314,6 +314,7 @@ pub struct CarriedAt {
     pub at: At,
     pub form: FormId,
     pub carry: Carry,
+    pub standing: Standing,
     pub note: Option<Reason>,
     pub body: Carried,
 }
