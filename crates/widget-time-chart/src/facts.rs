@@ -5,7 +5,8 @@ use widget_core::fact::printed;
 use widget_core::format::{FormatOptions, format_text};
 use widget_core::model::RowKey;
 use widget_core::model::series::{Summary, flag};
-use widget_core::tooltip::TipRow;
+use widget_core::model::Darkness;
+use widget_core::tooltip::{TipRow, TipValue};
 use widget_core::{Fact, Formatted, Shown, TextValue, Value};
 
 use crate::model::{Answer, Form, Interpolation, TimeChartModel, Trace};
@@ -36,6 +37,7 @@ pub struct Said<'a> {
     pub label: &'a str,
     pub text: Formatted,
     pub measured: Option<widget_core::Fixed>,
+    pub gap: bool,
 }
 
 
@@ -84,10 +86,16 @@ pub fn said_at<'a>(model: &'a TimeChartModel, key: &RowKey, hour: i32) -> Option
             let why = Reason::new(format!("{} {} {}.", reason.as_str(), crate::family::LEFT_WITHIN, widget_core::date::format_date_range(a, z))).unwrap_or(reason);
             (a, None, value(&Value::NotApplicable(why)), None)
         }
-        Answer::Dark { first, kind, reason } => (first, None, value(&Value::NotRecorded(Reason::new(format!("{}. {}", kind.words(), reason.as_str())).unwrap_or(reason))), None),
+        Answer::Dark { first, last, kind: Darkness::Gap, reason } => {
+            widget_core::missing::met_reason(&reason, Some(first));
+            let words = format!("{} \u{b7} {}", widget_core::missing::RECORDING_GAP, widget_core::date::format_hour_span(first, last));
+            let text = Formatted { look: widget_core::format::Look::NotRecorded, drawn: widget_core::missing::DASH.to_owned(), exact: words.clone(), spoken: words, reason: Some(reason) };
+            return Some(Said { name: name_of(model.name(key)), at: first, span: None, label: &spec.measure, text, measured: None, gap: true });
+        }
+        Answer::Dark { first, kind, reason, .. } => (first, None, value(&Value::NotRecorded(Reason::new(format!("{}. {}", kind.words(), reason.as_str())).unwrap_or(reason))), None),
         Answer::Held { first, last, sum, exact, partly } => (first, Some((first, last)), held_text(model, &sum, exact, partly)?, None),
     };
-    Some(Said { name: name_of(model.name(key)), at, span, label: &spec.measure, text, measured })
+    Some(Said { name: name_of(model.name(key)), at, span, label: &spec.measure, text, measured, gap: false })
 }
 
 pub fn said_last<'a>(model: &'a TimeChartModel, key: &RowKey) -> Option<Said<'a>> {
@@ -100,7 +108,8 @@ impl Said<'_> {
     }
 
     pub fn row(&self) -> TipRow {
-        TipRow::of(self.name.drawn.clone(), &self.text).at(self.at)
+        let row = if self.gap { TipRow::new(self.name.drawn.clone(), TipValue::Text(self.text.spoken.clone())) } else { TipRow::of(self.name.drawn.clone(), &self.text) };
+        row.at(self.at)
     }
 
     pub fn spoken(&self) -> String {
