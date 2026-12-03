@@ -457,17 +457,26 @@ impl Flags {
     }
 
     pub fn load(&self, key: &str, size: u32) -> Result<Image, Unavailable> {
+        let (asset, image) = self.find(key, self.sets(size))?;
+        let (width, height) = bounded(image.width, image.height, size.max(1));
+        let image = if (width, height) == (image.width, image.height) { Arc::unwrap_or_clone(image) } else { resize(&image, width, height) };
+        Ok(Image { name: asset, width, height, rgba: image.pixels })
+    }
+
+    pub fn load_in(&self, key: &str, sets: &[FlagSet]) -> Result<Image, Unavailable> {
+        let (asset, image) = self.find(key, sets)?;
+        let image = Arc::unwrap_or_clone(image);
+        Ok(Image { name: asset, width: image.width, height: image.height, rgba: image.pixels })
+    }
+
+    fn find(&self, key: &str, sets: &[FlagSet]) -> Result<(String, Arc<Rgba8Image>), Unavailable> {
         let unavailable = |reason: String| Unavailable { reason };
         let chain = dashboard_text::flag_choices::Chain::from_art_key(key).ok_or_else(|| unavailable(format!("{key:?} names no recorded flag chain")))?;
-        let (found, findings) = find_flag(&self.layers, self.sets(size), &self.cells, &chain.candidates, &mut FlagCache::over(Arc::clone(&self.files))).map_err(|error| unavailable(error.to_string()))?;
+        let (found, findings) = find_flag(&self.layers, sets, &self.cells, &chain.candidates, &mut FlagCache::over(Arc::clone(&self.files))).map_err(|error| unavailable(error.to_string()))?;
         let refused = findings.into_iter().filter(|finding| finding.kind == dashboard_core::findings::Kind::Refused).map(|finding| finding.message).collect::<Vec<_>>().join("; ");
         let why = |fallback: String| if refused.is_empty() { fallback } else { refused.clone() };
         match found {
-            FlagSearch::Found { asset, image, .. } => {
-                let (width, height) = bounded(image.width, image.height, size.max(1));
-                let image = if (width, height) == (image.width, image.height) { (*image).clone() } else { resize(&image, width, height) };
-                Ok(Image { name: asset, width, height, rgba: image.pixels })
-            }
+            FlagSearch::Found { asset, image, .. } => Ok((asset, image)),
             FlagSearch::Refused(decoder) => Err(unavailable(why(decoder))),
             FlagSearch::Unresolvable | FlagSearch::Absent(_) => Err(unavailable(why(UNAVAILABLE.to_owned()))),
         }
@@ -490,5 +499,18 @@ mod tests {
         let missing = flags.load("flag-chain/1/ZZB", 64).expect_err("no file for this chain");
         assert!(!missing.reason.is_empty(), "a flag that cannot be drawn says why");
         assert!(flags.load("ZZA", 64).expect_err("not a chain").reason.contains("no recorded flag chain"));
+    }
+
+    #[test]
+    fn a_flag_loads_in_the_set_it_is_asked_for_at_that_set_s_own_size() {
+        use content_reader_gui::flags::FlagSet;
+        let wide: [u8; 26] = [0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 1, 0, 32, 0x28, 30, 20, 10, 255, 60, 50, 40, 255];
+        let (catalogue, _folders) = crate::catalogue::texture_tests::texture_catalogue(&[], &[("gfx/flags/ZZA.tga", wide.to_vec())]);
+        let flags = Flags::of(catalogue.content.layers.clone(), [[2, 1], [1, 1], [1, 1]]);
+        let image = flags.load_in("flag-chain/1/ZZA", &[FlagSet::Normal]).expect("the normal set has the file");
+        assert_eq!((image.name.as_str(), image.width, image.height), ("gfx/flags/ZZA.tga", 2, 1));
+        assert_eq!(image.rgba, [10, 20, 30, 255, 40, 50, 60, 255]);
+        let small = flags.load_in("flag-chain/1/ZZA", &[FlagSet::Small]).expect_err("the small set has no file");
+        assert!(!small.reason.is_empty(), "a set without the file says why");
     }
 }

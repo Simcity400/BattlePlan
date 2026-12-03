@@ -1,17 +1,22 @@
 pub mod cadence;
 pub mod core;
 pub mod hosted;
+pub mod live;
 pub mod page;
 pub mod store;
+mod windows;
 
 pub use cadence::{Cadence, Clock, STRIDES, cadence, on_grid, stride};
 pub use core::{Content, Damage, Decision, Delivered, Delivery, Engine, Found, Frame, PINNED_OUTSIDE, Progress, Reading, Request, SourceId, TimeBind, Wanted};
-pub use hosted::{At, BuiltProgram, Hosted, Model, Presentation, Projection, Steps, Work, model};
-pub use page::{FrameStats, Handled, Input, Page, PageFrame, Placement, scope};
+pub use hosted::{At, BuiltProgram, Hosted, Model, Presentation, Projection, Shown, Steps, Work, model};
+pub use live::{Answer, Ask, Coverage, Generation, Live, Recorded, Refusal, Standing, WindowAnswer, WindowAsk};
+pub use page::{FrameStats, Handled, Input, Page, PageFrame, Placement, Pool, scope};
 pub use store::{Read, ReadMeters, Store, shift_for, window_at};
 
 #[cfg(test)]
 mod machine_tests;
+#[cfg(test)]
+mod live_tests;
 #[cfg(test)]
 mod log_tests;
 #[cfg(test)]
@@ -24,3 +29,5 @@ mod review_tests;
 mod stream_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod windows_tests;

@@ -65,9 +65,9 @@ fn split_name(tag: &str, value: TextValue) -> (Option<String>, Option<String>) {
 }
 
 impl Countries {
-    pub fn read(sourced: bake_app::Sourced) -> Result<Self, String> {
+    pub fn read(source: &dashboard_base::Source, branch: u64, identities: Arc<dataset::Identities>, idea_presets: Vec<app_state::layout::PresetEntry>) -> Result<Self, String> {
         off_frame();
-        let query = dashboard_base::queries::query(&sourced.source, sourced.opened.branch).map_err(|error| format!("Couldn’t read the recording’s countries: {error}"))?;
+        let query = dashboard_base::queries::query(source, branch).map_err(|error| format!("Couldn’t read the recording’s countries: {error}"))?;
         let mut holders: BTreeMap<u32, Vec<(String, i32, i32)>> = BTreeMap::new();
         for (tag, runs) in &query.holders.tags {
             for run in runs {
@@ -76,13 +76,8 @@ impl Countries {
                 }
             }
         }
-        let idea_presets = crate::presets::idea_category_presets(&sourced.opened.facts.definitions, &sourced.opened.facts.names);
-        let identities = Arc::clone(&sourced.opened.facts.identities);
         drop(query);
-        drop(sourced);
-        let fresh = Arc::new(dataset::Identities::clone(&identities));
-        drop(identities);
-        Ok(Self { holders, identities: fresh, idea_presets })
+        Ok(Self { holders, identities, idea_presets })
     }
 
     pub fn idea_presets(&self) -> &[app_state::layout::PresetEntry] {

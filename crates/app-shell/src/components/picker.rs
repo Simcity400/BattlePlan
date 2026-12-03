@@ -18,6 +18,7 @@ const COUNTRIES_STATUS_KEY: &str = "battleplan picker countries status";
 #[derive(Clone, Copy, Debug)]
 pub enum FlagLook<'a> {
     Loaded(egui::TextureId),
+    Shield(crate::shield_flag::Shield),
     Pending,
     Missing { tag: &'a str, reason: Option<&'a str> },
 }
@@ -169,6 +170,7 @@ pub fn flag_tile(ui: &mut Ui, kit: &Kit, rect: Rect, radius: CornerRadius, look:
             }
             ui.painter().rect_stroke(rect, radius, Stroke::new(c.control_stroke, kit.faded(c.overlay_ink, c.flag_border_opacity)), StrokeKind::Inside);
         }
+        FlagLook::Shield(shield) => crate::shield_flag::paint(ui.painter(), rect, shield),
         FlagLook::Pending => {
             ui.painter().rect_stroke(rect, radius, Stroke::new(c.control_stroke, kit.faded(c.overlay_ink, c.flag_highlight_opacity)), StrokeKind::Inside);
         }
@@ -301,19 +303,26 @@ pub fn header_trigger(ui: &mut Ui, kit: &Kit, trigger: HeaderTrigger<'_>) -> Res
     if !trigger.disabled && response.has_focus() {
         ui.painter().rect_stroke(rect, plate_radius, Stroke::new(c.focus_stroke, kit.ink(c.focus_line)), StrokeKind::Outside);
     }
+    let text_center_y = if full_bar { rect.center().y - c.header_trigger_text_lift } else { rect.center().y };
     let mut x = rect.left() + pad_left;
     if let Some(look) = trigger.flag {
         let flag_rect = Rect::from_min_size(egui::pos2(x, rect.center().y - f32::midpoint(flag_size.y, 0.0)), flag_size);
-        let flag_radius = if full_bar { kit.radius(c.chip_radius) } else { Kit::corner(c.flag_radius) };
-        flag_tile(ui, kit, flag_rect, flag_radius, look, lit);
+        match look {
+            FlagLook::Loaded(texture) if full_bar && !compact => {
+                ui.painter().add(egui::epaint::RectShape::filled(flag_rect, CornerRadius::ZERO, Color32::WHITE).with_texture(texture, Rect::from_min_max(Pos2::ZERO, egui::pos2(1.0, 1.0))));
+            }
+            look => {
+                let flag_radius = if full_bar && !compact { CornerRadius::ZERO } else { Kit::corner(c.flag_radius) };
+                flag_tile(ui, kit, flag_rect, flag_radius, look, lit);
+            }
+        }
         x = flag_rect.right() + gap;
     } else if let Some(icon) = trigger.leading_icon {
         let icon_size = c.menu_icon_size;
-        let icon_rect = Rect::from_center_size(egui::pos2(x + f32::midpoint(icon_size, 0.0), rect.center().y), Vec2::splat(icon_size));
+        let icon_rect = Rect::from_center_size(egui::pos2(x + f32::midpoint(icon_size, 0.0), text_center_y), Vec2::splat(icon_size));
         icons::paint(ui.painter(), icon_rect, icon, quiet_ink);
         x = icon_rect.right() + gap;
     }
-    let text_center_y = if full_bar { rect.center().y - c.header_trigger_text_lift } else { rect.center().y };
     if show_text {
         let right_reserve = pad_right + if show_chevron { gap + chevron_size } else { 0.0 };
         let avail_text = (rect.right() - right_reserve - x).max(c.picker_text_min_width);

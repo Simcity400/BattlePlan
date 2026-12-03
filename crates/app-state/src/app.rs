@@ -91,6 +91,8 @@ pub enum AppEvent {
     Theme(ThemeEvent),
     Input(InputEvent),
     Details(DetailsEvent),
+    #[serde(skip)]
+    MapBorrowed(bool),
     Visible(bool),
     Width(u32),
     Tick(f64),
@@ -118,7 +120,7 @@ impl AppEvent {
     pub fn while_leaving(&self) -> bool {
         use crate::machine::Event;
         match self {
-            AppEvent::Leave(_) | AppEvent::Leaving(_) | AppEvent::Input(_) | AppEvent::Tick(_) | AppEvent::Width(_) | AppEvent::Visible(_) => true,
+            AppEvent::Leave(_) | AppEvent::Leaving(_) | AppEvent::Input(_) | AppEvent::Tick(_) | AppEvent::Width(_) | AppEvent::Visible(_) | AppEvent::MapBorrowed(_) => true,
             AppEvent::Bake(_) | AppEvent::Missing { .. } | AppEvent::Damaged { .. } | AppEvent::FoldersChecked { .. } => true,
             AppEvent::Campaign(_, event) => event.reply().is_some(),
             AppEvent::Header(_, event) => event.reply().is_some(),
@@ -153,7 +155,7 @@ impl AppEvent {
             AppEvent::Leave(_) | AppEvent::Leaving(_) => "leaving",
             AppEvent::Settings(_) | AppEvent::FoldersChecked { .. } | AppEvent::SettingsWrite(_) | AppEvent::Theme(_) => "settings",
             AppEvent::Input(_) => "input",
-            AppEvent::Details(_) => "details",
+            AppEvent::Details(_) | AppEvent::MapBorrowed(_) => "details",
             AppEvent::Visible(_) => "visibility",
             AppEvent::Width(_) => "width",
             AppEvent::Tick(_) => "tick",
@@ -189,6 +191,7 @@ pub struct App {
     width: u32,
     headers: BTreeMap<Role, (Option<RecordingId>, Header)>,
     maps: BTreeMap<MapSurface, Map>,
+    borrowed: bool,
     notices: Notices,
     files: FileJobs,
     built_in_themes: Vec<String>,
@@ -246,6 +249,7 @@ impl App {
             width: crate::layout::BREAKPOINTS[0].0,
             headers: BTreeMap::new(),
             maps: BTreeMap::new(),
+            borrowed: false,
             notices: Notices::new(notices),
             files: FileJobs::default(),
             built_in_themes: start.built_in_themes,
@@ -414,6 +418,10 @@ impl App {
 
     pub fn map(&self, surface: MapSurface) -> Option<&Map> {
         self.maps.get(&surface)
+    }
+
+    pub fn map_borrowed(&self) -> bool {
+        self.borrowed
     }
 
     pub fn maps(&self) -> impl Iterator<Item = (MapSurface, &Map)> {
@@ -963,6 +971,13 @@ impl App {
                 }
                 Outcome::Applied(out)
             }
+            AppEvent::MapBorrowed(borrowed) => {
+                if self.borrowed == borrowed {
+                    return Outcome::Ignored(Ignored::Unchanged);
+                }
+                self.borrowed = borrowed;
+                Outcome::none()
+            }
             AppEvent::Width(width) => {
                 if self.width == width {
                     return Outcome::Ignored(Ignored::Unchanged);
@@ -1307,7 +1322,9 @@ impl App {
     fn follow_maps(&mut self, effects: &mut Vec<AppEffect>) {
         let mut wanted = Vec::new();
         if self.campaigns.shown().is_some() {
-            wanted.push(MapSurface::Page);
+            if self.location == Location::Map || (self.location == Location::Analytics && self.borrowed) {
+                wanted.push(MapSurface::Page);
+            }
             if self.location == Location::Analytics {
                 let catalogue = self.pages.catalogue();
                 wanted.extend(self.pages.placements().iter().filter(|placement| catalogue.view(&placement.view).is_some_and(|entry| entry.map)).map(|placement| MapSurface::Widget(placement.id)));

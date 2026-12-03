@@ -105,27 +105,37 @@ fn scratch(name: &str) -> Scratch {
 }
 
 fn container(blob: &[u8]) -> Vec<u8> {
-    use replay_columnar::container::{ContainerWriter, Tags};
+    use replay_columnar::container::{ContainerWriter, SectionKey, SectionKind, Tags};
     use replay_columnar::envelope::Kind;
     let identity = replay_columnar::envelope::Identity { schema: [1; 32], campaign: b"campaign".to_vec(), content: b"content".to_vec(), capture_mode: 2 };
     let mut writer = ContainerWriter::create(std::io::Cursor::new(Vec::new()), identity, 3, None).unwrap();
-    writer.put(Kind::Stored, Tags::default(), u64::try_from(blob.len()).unwrap(), blob).unwrap();
+    let section = SectionKey::new(SectionKind::FamilyAnswers, 1);
+    writer.section(section, 1).unwrap();
+    let extent = writer.put(Kind::Stored, Tags::default(), u64::try_from(blob.len()).unwrap(), blob).unwrap();
+    writer.append(section, extent).unwrap();
     writer.commit(None, true, |_| Ok(())).unwrap();
     writer.file_mut().get_ref().clone()
 }
 
 #[test]
-fn item_13_a_byte_changed_in_the_middle_of_a_recording_changes_its_key() {
+fn item_13_a_recording_is_keyed_by_its_committed_root_not_by_reading_every_byte() {
     let dir = scratch("identity");
     let blob: Vec<u8> = (0..9u32 << 20).map(|i| (i % 251) as u8).collect();
+    let mut other = blob.clone();
+    other[blob.len() / 2] ^= 0xff;
     let mut bytes = container(&blob);
     std::fs::write(dir.0.join("a.battleplan"), &bytes).unwrap();
-    let middle = bytes.len() / 2;
-    bytes[middle] ^= 0xff;
-    std::fs::write(dir.0.join("b.battleplan"), &bytes).unwrap();
+    std::fs::write(dir.0.join("b.battleplan"), container(&other)).unwrap();
     let a = crate::recording_identity(&dir.0.join("a.battleplan")).unwrap();
     let b = crate::recording_identity(&dir.0.join("b.battleplan")).unwrap();
-    assert_ne!(a, b);
+    assert_ne!(a, b, "a revision committed over other content has another root, so another key");
+    let revision = crate::committed_revision(&bytes[..]).unwrap();
+    assert_eq!(revision.length, u64::try_from(bytes.len()).unwrap());
+    assert_eq!(a, crate::revision_identity(revision), "the key is the committed revision itself");
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 0xff;
+    std::fs::write(dir.0.join("damaged.battleplan"), &bytes).unwrap();
+    assert_eq!(crate::recording_identity(&dir.0.join("damaged.battleplan")).unwrap(), a, "a byte damaged inside a block leaves the committed root as it was: the block is refused as damaged when it is read, never rekeyed");
 }
 
 fn manifest(branch: u64) -> crate::Manifest {

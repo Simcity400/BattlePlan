@@ -9,6 +9,7 @@ use std::{
 };
 
 mod extra_maps;
+pub(crate) mod harness_map;
 mod lean;
 pub(crate) mod pictures;
 pub(crate) mod toggle;

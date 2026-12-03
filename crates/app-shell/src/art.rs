@@ -39,6 +39,7 @@ pub trait Loader: Send + Sync {
     fn text_icon(&self, name: &str, edge: u32) -> Result<Image, Unavailable>;
 
     fn template(&self, custom: u16, unit: Option<&str>, edge: u32) -> Result<Image, Unavailable>;
+    fn shield(&self, handle: &str) -> Result<Image, Unavailable>;
 }
 
 pub fn dispatch(loader: &dyn Loader, handle: &str) -> Result<Image, Unavailable> {
@@ -59,6 +60,7 @@ pub struct Installed {
     flags: Result<Flags, String>,
     catalogue: Result<Arc<Catalogue>, String>,
     resources: OnceLock<Result<ResourceIcons, String>>,
+    shield: OnceLock<Result<dashboard_world::products::country_flags::ShieldStyle, String>>,
 }
 
 fn unavailable(reason: impl Into<String>) -> Unavailable {
@@ -153,6 +155,13 @@ impl Loader for Installed {
         };
         self.unit(unit, edge).map_err(|missing| unavailable(format!("interface/*.gfx declares no sprite {sprite}, so the priority unit is drawn instead, and it is unavailable: {}", missing.reason)))
     }
+
+    fn shield(&self, handle: &str) -> Result<Image, Unavailable> {
+        let catalogue = self.catalogue()?;
+        let flags = self.flags.as_ref().map_err(|why| unavailable(why.clone()))?;
+        let style = self.shield.get_or_init(|| self.source.in_scope(|| crate::shield_flag::style(catalogue))).as_ref().map_err(|why| unavailable(why.clone()))?;
+        self.source.in_scope(|| crate::shield_flag::compose(style, &catalogue.content.layers, flags, handle))
+    }
 }
 
 pub enum Done {
@@ -194,6 +203,10 @@ impl ArtAtlas for Art {
 pub fn read(path: &Path, choices: &BTreeMap<u64, u64>, game: &Path, user: &Path, cache: &Path) -> Result<Arc<dyn Loader>, String> {
     let key = dashboard_base::SourceKey { source_id: "battleplan-art".into(), revision: path.display().to_string() };
     let source = Arc::new(dashboard_base::Source::open_choosing(key, path.to_owned(), choices, &AtomicBool::new(false)).map_err(|error| format!("Couldn’t open the recording for its art: {error}"))?);
+    read_from(source, game, user, cache)
+}
+
+pub fn read_from(source: Arc<dashboard_base::Source>, game: &Path, user: &Path, cache: &Path) -> Result<Arc<dyn Loader>, String> {
     let options = content_reader_layers::ResolveOptions { game_dir: game.to_owned(), user_dir: user.to_owned(), cache_dir: cache.to_owned() };
     let content = dashboard_base::products::ContentOptions { options: options.clone(), allow_unverified: true, presentation: Default::default() };
     let (flags, catalogue) = source.in_scope(|| {
@@ -204,7 +217,7 @@ pub fn read(path: &Path, choices: &BTreeMap<u64, u64>, game: &Path, user: &Path,
     if let (Err(flags_why), Err(art_why)) = (&flags, &catalogue) {
         return Err(format!("{flags_why}; {art_why}"));
     }
-    Ok(Arc::new(Installed { source, flags, catalogue, resources: OnceLock::new() }))
+    Ok(Arc::new(Installed { source, flags, catalogue, resources: OnceLock::new(), shield: OnceLock::new() }))
 }
 
 impl Art {
@@ -214,6 +227,10 @@ impl Art {
 
     pub fn loader(&self) -> Option<Arc<dyn Loader>> {
         self.loader.clone()
+    }
+
+    pub fn without_folders(&self) -> bool {
+        self.set.as_ref().is_some_and(|set| set.game.is_none() || set.user.is_none())
     }
 
     pub fn show(&mut self, set: Option<Set>) -> Option<Set> {
@@ -354,6 +371,10 @@ mod tests {
 
         fn template(&self, custom: u16, unit: Option<&str>, edge: u32) -> Result<Image, Unavailable> {
             ok(format!("template:{custom}:{}:{edge}", unit.unwrap_or("-")), [9, 0, 0, 255])
+        }
+
+        fn shield(&self, handle: &str) -> Result<Image, Unavailable> {
+            ok(format!("shield:{handle}"), [9, 0, 0, 255])
         }
     }
 

@@ -218,6 +218,7 @@ fn land_battle_details_tab_sides_and_local_clock_scrub_work_without_moving_the_c
     let id = bench.open_land(200);
     bench.battles.land_course_loaded(id, Ok(Some(sample_land_course())));
     bench.sync();
+    assert!(bench.battles.borrow_map(), "a battle window on its Battle tab draws from the page map");
 
     let access = bench.battles.access(&bench.details, 1.0);
     let nodes = &access[0].nodes;
@@ -250,6 +251,7 @@ fn land_battle_details_tab_sides_and_local_clock_scrub_work_without_moving_the_c
     assert!(nodes.iter().any(|n| n.name == land_battle::RESULT_LABEL && n.value.as_deref() == Some("Attacker won")));
     assert!(nodes.iter().any(|n| n.name == "Rifle Mk I (2 designs)"), "same-name equipment designs merge cleanly");
     assert!(bench.battles.lend(&bench.details).is_none(), "Details tab never borrows the map");
+    assert!(!bench.battles.borrow_map(), "so with every window on its Details tab the page map can be released");
 }
 
 #[test]

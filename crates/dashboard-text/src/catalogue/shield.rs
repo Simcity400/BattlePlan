@@ -51,6 +51,14 @@ impl MaskedShield {
         self.small
     }
 
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn has_overlay(&self) -> bool {
+        self.overlay.is_some()
+    }
+
     pub fn overlay(&self) -> io::Result<Option<Rgba8Image>> {
         self.overlay
             .clone()
