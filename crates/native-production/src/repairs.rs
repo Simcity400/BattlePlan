@@ -44,13 +44,21 @@ pub static DATASET: Dataset = Dataset {
         designs::INPUTS[1],
         designs::INPUTS[2],
         designs::INPUTS[3],
+        designs::INPUTS[4],
+        designs::INPUTS[5],
+        designs::INPUTS[6],
+        designs::INPUTS[7],
+        designs::INPUTS[8],
+        designs::INPUTS[9],
+        designs::INPUTS[10],
+        designs::INPUTS[11],
         DEFINITIONS_INPUT,
         Input { table: TableId::DockyardRepairRates, columns: &RATE_FIELDS, keyed: false },
     ],
     stored: Stored::Chain,
     seed: Seed::RunStart,
     series: false,
-    open: |_, facts| fold::lent(Repairs::new(Arc::clone(&facts.names)), facts, DATASET.inputs),
+    open: |_, facts| fold::lent(Repairs::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
 };
 
 const PER_IC: i128 = 24 * 100_000;
@@ -86,9 +94,9 @@ pub struct Repairs {
 }
 
 impl Repairs {
-    fn new(names: Arc<Names>) -> Self {
+    fn new(names: Arc<Names>, definitions: Arc<dataset::definitions::Definitions>) -> Self {
         Repairs {
-            designs: Designs::new(Arc::clone(&names), FIRST),
+            designs: Designs::new(Arc::clone(&names), definitions, FIRST),
             names,
             kinds: Kinds::new(),
             rate: fold::column(TableId::DockyardRepairRates, "rate"),

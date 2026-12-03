@@ -5,6 +5,7 @@ use std::sync::Arc;
 use dataset::designs::{self, Design, Designs};
 use dataset::fold::{Fold, HOLDER_TABLES, Holders, Hour, In, Input};
 use dataset::rows::{Population, reason};
+use dataset::definitions::Definitions;
 use dataset::{Descriptor, Names, Shown, State};
 use replay_data::rows::{MarketPool, TableId};
 use widget_core::model::{Cell, Column, RowKey};
@@ -12,7 +13,22 @@ use widget_core::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
 
 pub const FIXED5: u8 = 5;
 
-pub const BASE: [Input; 6] = [HOLDER_TABLES[0], HOLDER_TABLES[1], designs::INPUTS[0], designs::INPUTS[1], designs::INPUTS[2], designs::INPUTS[3]];
+pub const BASE: [Input; 14] = [
+    HOLDER_TABLES[0],
+    HOLDER_TABLES[1],
+    designs::INPUTS[0],
+    designs::INPUTS[1],
+    designs::INPUTS[2],
+    designs::INPUTS[3],
+    designs::INPUTS[4],
+    designs::INPUTS[5],
+    designs::INPUTS[6],
+    designs::INPUTS[7],
+    designs::INPUTS[8],
+    designs::INPUTS[9],
+    designs::INPUTS[10],
+    designs::INPUTS[11],
+];
 
 pub const OWN: usize = BASE.len();
 
@@ -218,11 +234,11 @@ pub struct Market<R: Rows> {
 }
 
 impl<R: Rows> Market<R> {
-    pub fn new(rows: R, names: Arc<Names>) -> Self {
+    pub fn new(rows: R, names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
         Self {
             rows,
             shown: Shown::new(R::columns()),
-            designs: Designs::new(names, DESIGNS),
+            designs: Designs::new(names, definitions, DESIGNS),
             owners: HashMap::new(),
             uses: HashMap::new(),
             extras: HashMap::new(),

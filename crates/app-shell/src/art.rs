@@ -37,6 +37,8 @@ pub trait Loader: Send + Sync {
     fn resource(&self, token: &str, ordinal: u32, edge: u32) -> Result<Image, Unavailable>;
 
     fn text_icon(&self, name: &str, edge: u32) -> Result<Image, Unavailable>;
+
+    fn template(&self, custom: u16, unit: Option<&str>, edge: u32) -> Result<Image, Unavailable>;
 }
 
 pub fn dispatch(loader: &dyn Loader, handle: &str) -> Result<Image, Unavailable> {
@@ -48,6 +50,7 @@ pub fn dispatch(loader: &dyn Loader, handle: &str) -> Result<Image, Unavailable>
         dataset::art::Handle::Portrait { kind, identity } => loader.portrait(kind, identity, ICON_EDGE),
         dataset::art::Handle::Resource { token, ordinal } => loader.resource(token, ordinal, ICON_EDGE),
         dataset::art::Handle::TextIcon(name) => loader.text_icon(name, ICON_EDGE),
+        dataset::art::Handle::Template { custom, unit } => loader.template(custom, unit, ICON_EDGE),
     }
 }
 
@@ -138,6 +141,17 @@ impl Loader for Installed {
     fn text_icon(&self, name: &str, edge: u32) -> Result<Image, Unavailable> {
         let catalogue = self.catalogue()?;
         decode_resolution(self.source.in_scope(|| resolve_text_icon(catalogue, name, edge)))
+    }
+
+    fn template(&self, custom: u16, unit: Option<&str>, edge: u32) -> Result<Image, Unavailable> {
+        let sprite = dataset::art::template_sprite(custom);
+        if self.catalogue()?.sprites.find(&sprite).map_err(unavailable)?.is_some() {
+            return self.sprite(&sprite, 0, edge);
+        }
+        let Some(unit) = unit else {
+            return Err(unavailable(format!("interface/*.gfx declares no sprite {sprite}, and the template names no priority unit to draw instead")));
+        };
+        self.unit(unit, edge).map_err(|missing| unavailable(format!("interface/*.gfx declares no sprite {sprite}, so the priority unit is drawn instead, and it is unavailable: {}", missing.reason)))
     }
 }
 
@@ -337,6 +351,10 @@ mod tests {
         fn text_icon(&self, name: &str, edge: u32) -> Result<Image, Unavailable> {
             ok(format!("text-icon:{name}:{edge}"), [8, 0, 0, 255])
         }
+
+        fn template(&self, custom: u16, unit: Option<&str>, edge: u32) -> Result<Image, Unavailable> {
+            ok(format!("template:{custom}:{}:{edge}", unit.unwrap_or("-")), [9, 0, 0, 255])
+        }
     }
 
     #[test]
@@ -350,8 +368,11 @@ mod tests {
         let eq_path = dataset::art::equipment(EquipmentIcon::Path("gfx/interface/zz_carbine.png"), "carbine");
         assert_eq!(dispatch(&Stub, &eq_path.handle).unwrap().name, format!("eq-path:gfx/interface/zz_carbine.png:{ICON_EDGE}"));
 
-        let eq_pool = dataset::art::equipment(dataset::art::recorded_equipment_icon(1, 1, b"."), "carbine");
-        assert_eq!(dispatch(&Stub, &eq_pool.handle).unwrap_err().reason, dataset::art::EQUIPMENT_POOL_REASON);
+        let eq_unresolved = dataset::art::equipment(EquipmentIcon::Unresolved("no zz carbine picture"), "carbine");
+        assert_eq!(dispatch(&Stub, &eq_unresolved.handle).unwrap_err().reason, "no zz carbine picture");
+
+        let template = dataset::art::template(121, Some("zz_troopers"), "TR");
+        assert_eq!(dispatch(&Stub, &template.handle).unwrap().name, format!("template:121:zz_troopers:{ICON_EDGE}"));
 
         let unit = dataset::art::unit("zz_troopers", "TR");
         assert_eq!(dispatch(&Stub, &unit.handle).unwrap().name, format!("unit:zz_troopers:{ICON_EDGE}"));
@@ -398,6 +419,7 @@ mod tests {
             "  spriteType = { name = \"GFX_zz_portrait\" texturefile = \"gfx/leaders/zz_portrait.png\" }\n",
             "  spriteType = { name = \"GFX_zz_resources\" texturefile = \"gfx/interface/zz_resources.png\" noOfFrames = 2 }\n",
             "  spriteType = { name = \"GFX_zz_quill_icon\" texturefile = \"gfx/interface/zz_sprite.png\" }\n",
+            "  spriteType = { name = \"GFX_div_templ_7_large\" texturefile = \"gfx/interface/zz_equip.png\" }\n",
             "}\n",
         );
         let gui = concat!(
@@ -489,9 +511,16 @@ mod tests {
         let missing_resource = dispatch(&*loader, &dataset::art::resource("zz_absent", 1, "abs").handle).expect_err("undeclared resource becomes a placeholder");
         assert!(missing_resource.reason.contains("zz_absent"), "{}", missing_resource.reason);
 
-        let unresolved_equipment = dispatch(&*loader, &dataset::art::equipment(dataset::art::recorded_equipment_icon(0, 0, b"GFX_zz_equip"), "eq").handle)
-            .expect_err("hour-dependent fallback equipment becomes a named placeholder");
-        assert_eq!(unresolved_equipment.reason, dataset::art::EQUIPMENT_FALLBACK_REASON);
+        check_shader_sprite(&dataset::art::template(7, Some("zz_troopers"), "tr").handle, [44, 55, 66, 255], "GFX_div_templ_7_large");
+        check_shader_sprite(&dataset::art::template(121, Some("zz_troopers"), "tr").handle, [77, 88, 99, 255], "GFX_unit_zz_troopers_icon_medium");
+        let no_template = dispatch(&*loader, &dataset::art::template(121, Some("zz_absent"), "abs").handle).expect_err("an undeclared custom icon over an undeclared unit is a named placeholder");
+        assert!(no_template.reason.contains("GFX_div_templ_121_large") && no_template.reason.contains("GFX_unit_zz_absent_icon_medium"), "{}", no_template.reason);
+        let no_unit = dispatch(&*loader, &dataset::art::template(121, None, "custom").handle).expect_err("an undeclared custom icon without a unit is a named placeholder");
+        assert!(no_unit.reason.contains("GFX_div_templ_121_large") && no_unit.reason.contains("no priority unit"), "{}", no_unit.reason);
+
+        let unresolved_equipment = dispatch(&*loader, &dataset::art::equipment(EquipmentIcon::Unresolved("no zz equipment picture"), "eq").handle)
+            .expect_err("an unresolved equipment icon becomes a named placeholder");
+        assert_eq!(unresolved_equipment.reason, "no zz equipment picture");
 
         let _ = std::fs::remove_dir_all(&root);
     }
