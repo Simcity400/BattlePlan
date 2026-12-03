@@ -9,6 +9,8 @@ use branch_links::{Clocks, Counters, Evidence as Links, Extent, counters, found_
 use recording_format::{CloseRules, Codec, Evidence, FileSink, Join, ReadAt, RecordingFile, RunId, RunStart, StartReason};
 use replay_data::rows::{ClockRow, TableId};
 use recording_writer::{Cadence, Forms, HourTimings, HourWriter, KeptForms, NoForms, Settings as HourSettings, records};
+use recording_writer::compact::{Compacting, THREADS, compact_path, temporary};
+pub use recording_writer::compact::Outcome as Compaction;
 pub use recording_writer::{NOT_CONTINUED, not_continued};
 use replay_columnar::{
     envelope,
@@ -139,6 +141,14 @@ pub trait Host {
         let _ = (asked, hours);
     }
 
+    fn compacted(&mut self, outcome: &Compaction) {
+        let _ = outcome;
+    }
+
+    fn stopping(&self) -> bool {
+        false
+    }
+
     fn committed(&mut self, committed: &Committed) {
         let _ = committed;
     }
@@ -163,6 +173,8 @@ pub enum Progress {
 }
 
 const RESUME_FORMAT: u32 = 3;
+
+pub const COMPACTS: bool = true;
 
 #[derive(Default)]
 struct Branch {
@@ -678,6 +690,8 @@ pub struct LiveWriter {
     spent: Spent,
     saved: Option<Revision>,
     defined: bool,
+    kept: Option<Revision>,
+    compaction: Option<Compaction>,
 }
 
 impl LiveWriter {
@@ -720,6 +734,8 @@ impl LiveWriter {
             spent: Spent::default(),
             saved: None,
             defined: false,
+            kept: None,
+            compaction: None,
         };
         match fs::metadata(path) {
             Ok(_) => writer.take_up()?,
@@ -751,6 +767,14 @@ impl LiveWriter {
 
     pub fn saved(&self) -> Option<Revision> {
         self.saved
+    }
+
+    pub fn keeps(&mut self, revision: Option<Revision>) {
+        self.kept = revision;
+    }
+
+    pub fn compaction(&self) -> Option<&Compaction> {
+        self.compaction.as_ref()
     }
 
     pub fn derive_ns(&self) -> u64 {
@@ -803,6 +827,7 @@ impl LiveWriter {
     }
 
     fn take_up(&mut self) -> io::Result<()> {
+        let _ = fs::remove_file(temporary(&self.path));
         let file = super::writer::open_for_writing(&held(), &self.path)?;
         let read: Arc<dyn ReadAt + Send + Sync> = Arc::new(reading(&self.path)?);
         let recording = match RecordingFile::open(read) {
@@ -1546,9 +1571,10 @@ impl LiveWriter {
         }
         let at = self.position();
         self.finished = finish.is_some();
-        self.publish(host, at, false)?;
+        let revision = self.publish(host, at, false)?;
         if self.finished {
             self.file = None;
+            self.compact(host, revision);
         }
         Ok(match finish {
             Some(_) => Taken::Finished,
@@ -1587,6 +1613,24 @@ impl LiveWriter {
         let committed = Committed { revision, saved: saves, hours: std::mem::take(&mut self.hours), finished: self.finished };
         host.committed(&committed);
         Ok(revision)
+    }
+
+    fn compact(&mut self, host: &mut dyn Host, last: Revision) {
+        if !COMPACTS {
+            return;
+        }
+        let saved = self.saved.filter(|saved| *saved != last);
+        let kept = [self.kept, saved].into_iter().flatten().max_by_key(|revision| revision.length);
+        let kept = kept.map(|revision| recording_format::Revision { number: revision.number, length: revision.length, root: revision.root });
+        let how = Compacting { codec: CODEC, rules: CloseRules::START, threads: THREADS };
+        let outcome = compact_path(&self.path, kept, &how, &|| host.stopping());
+        if let Compaction::Compacted { revision, .. } = outcome
+            && self.saved == Some(last)
+        {
+            self.saved = Some(revision_of(revision));
+        }
+        host.compacted(&outcome);
+        self.compaction = Some(outcome);
     }
 
     fn take_facts(&mut self, host: &mut dyn Host) -> io::Result<()> {

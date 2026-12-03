@@ -148,14 +148,13 @@ fn verify(temporary: &Path, revision: Revision, input: &RecordingFile) -> io::Re
     Ok(())
 }
 
-pub fn compact_path(path: &Path, taken: Option<Revision>, kept: Option<Revision>, how: &Compacting, stop: &dyn Fn() -> bool) -> Outcome {
+pub fn compact_path(path: &Path, kept: Option<Revision>, how: &Compacting, stop: &dyn Fn() -> bool) -> Outcome {
     let create = |temporary: &Path| FileSink::new(fs::OpenOptions::new().read(true).write(true).create_new(true).open(temporary)?);
-    compact_path_with(path, taken, kept, how, stop, create, |sink: FileSink| sink.into_inner().sync_all())
+    compact_path_with(path, kept, how, stop, create, |sink: FileSink| sink.into_inner().sync_all())
 }
 
 pub fn compact_path_with<S: Sink>(
     path: &Path,
-    taken: Option<Revision>,
     kept: Option<Revision>,
     how: &Compacting,
     stop: &dyn Fn() -> bool,
@@ -166,18 +165,16 @@ pub fn compact_path_with<S: Sink>(
     if let Err(error) = removed(&temporary) {
         return Outcome::Failed(format!("an earlier copy {} could not be removed: {error}", temporary.display()));
     }
-    let outcome = attempt(path, &temporary, taken, kept, how, stop, create, finish);
+    let outcome = attempt(path, &temporary, kept, how, stop, create, finish);
     if !matches!(outcome, Outcome::Compacted { .. }) {
         let _ = removed(&temporary);
     }
     outcome
 }
 
-#[expect(clippy::too_many_arguments, reason = "the one place a path's compaction is put together from its parts")]
 fn attempt<S: Sink>(
     path: &Path,
     temporary: &Path,
-    taken: Option<Revision>,
     kept: Option<Revision>,
     how: &Compacting,
     stop: &dyn Fn() -> bool,
@@ -198,7 +195,7 @@ fn attempt<S: Sink>(
         Ok(input) => input,
         Err(refused) => return Outcome::Refused(refused.to_string()),
     };
-    let base = match layout::base(&input, taken, kept) {
+    let base = match layout::base(&input, kept) {
         Ok(base) => base,
         Err(refused) => return Outcome::Refused(refused.to_string()),
     };
