@@ -64,6 +64,7 @@ pub mod col {
     pub const VALUE: &str = "value";
     pub const COUNT: &str = "count";
     pub const NOTE: &str = "note";
+    pub const COUNTRY: &str = "country";
     pub const ALL: &[&str] = &[NAME, ART, PAINT, PARENT, TINT, VALUE, COUNT, NOTE];
 }
 
@@ -170,6 +171,7 @@ fn check_cell(column: &Column, row: &RowKey, cell: &Cell) -> Result<(), BuildErr
         col::VALUE => Some((col::VALUE, matches!(cell, Cell::Empty | Cell::Value(_)))),
         col::COUNT => Some((col::COUNT, matches!(cell, Cell::Empty | Cell::Value(_)))),
         col::NOTE => Some((col::NOTE, matches!(cell, Cell::Empty | Cell::Text(_)))),
+        col::COUNTRY => Some((col::COUNTRY, matches!(cell, Cell::Empty | Cell::Text(_)))),
         _ => None,
     };
     match kind {
@@ -297,6 +299,11 @@ impl RowMut<'_> {
         self.set(col::NOTE, cell)
     }
 
+    pub fn country(self, tag: &str) -> Self {
+        let cell = Text::new(tag).ok().map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(t)));
+        self.set(col::COUNTRY, cell)
+    }
+
     pub fn key(&self) -> Option<RowKey> {
         self.row.map(|r| self.b.table.rows()[r].key.clone())
     }
@@ -310,7 +317,9 @@ impl BreakdownBuilder {
     pub fn new(hour: i32, form: Form, label: &str, format: Format) -> Self {
         let columns = col::ALL
             .iter()
-            .map(|&k| {
+            .copied()
+            .chain(std::iter::once(col::COUNTRY))
+            .map(|k| {
                 let c = Column::new(k, k);
                 if k == col::VALUE || k == col::COUNT { c.format(format.clone()) } else { c }
             })

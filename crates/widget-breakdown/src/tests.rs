@@ -1526,3 +1526,69 @@ fn adding_a_partial_part_realigns_kept_list_values() {
         assert_eq!(widget_core::testing::kept_matches_full(&check, &steps).map(|_| ()), Ok(()), "{form:?}");
     }
 }
+
+#[test]
+fn parts_list_reclaims_value_slack_and_switches_country_group_to_tags_on_overflow() {
+    let kit = Kit::new();
+    let uk = "United Kingdom";
+    let long = "Democratic Republic of the Very Long Federation Name";
+    let mut b = BreakdownBuilder::new(1, Form::Parts, "Controlled", Format::Integer);
+    b.whole(known(240)).unit("states");
+    b.part("ENG#1", who(uk, 0), known(86)).country("ENG");
+    let fitting = b.build().unwrap();
+
+    let d = draw(&kit, &fitting, None, &BreakdownState::default(), Rect::new(0.0, 0.0, 408.0, 260.0));
+    let list = d.layout.list.as_ref().expect("parts list");
+    let (name_w, _bar_w, value_w, _share_w) = list.columns;
+    assert!(value_w < kit.styles.breakdown.parts_value_width, "short integer values should yield slack: {value_w}");
+    assert!(name_w > 110.0, "name column should expand into reclaimed slack: {name_w}");
+    assert!(!list.use_tags, "when every country fits, keep full names");
+    let uk_row = list.rows.iter().find(|r| r.piece == Piece::Row(RowKey::from("ENG#1"))).unwrap();
+    let uk_name: String = uk_row
+        .marks
+        .iter()
+        .find_map(|mk| match mk {
+            Mark::Text { key, text, .. } if *key == uk_row.group.child("name") => {
+                Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect())
+            }
+            _ => None,
+        })
+        .expect("uk name drawn");
+    assert_eq!(uk_name, uk, "United Kingdom should fit unclipped");
+
+    let mut b2 = BreakdownBuilder::new(1, Form::Parts, "Controlled", Format::Integer);
+    b2.whole(known(240)).unit("states");
+    b2.part("ENG#1", who(uk, 0), known(86)).country("ENG");
+    b2.part("DRC#2", who(long, 1), known(35)).country("DRC");
+    b2.part("unheld", who("Extraordinarily Long Untagged Category Name", 2), known(15));
+    let overflow = b2.build().unwrap();
+
+    let d2 = draw(&kit, &overflow, None, &BreakdownState::default(), Rect::new(0.0, 0.0, 408.0, 260.0));
+    let list2 = d2.layout.list.as_ref().expect("parts list");
+    assert!(list2.use_tags, "overflowing country triggers group tag fallback");
+    let drawn_of = |key: &str| -> String {
+        let row = list2.rows.iter().find(|r| r.piece == Piece::Row(RowKey::from(key))).unwrap();
+        row.marks
+            .iter()
+            .find_map(|mk| match mk {
+                Mark::Text { key: mk_key, text, .. } if *mk_key == row.group.child("name") => {
+                    Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect())
+                }
+                _ => None,
+            })
+            .expect("name drawn")
+    };
+    assert_eq!(drawn_of("ENG#1"), "ENG", "group switches all tagged countries to tags");
+    assert_eq!(drawn_of("DRC#2"), "DRC", "overflowing country draws tag, never ellipsis");
+    assert!(drawn_of("unheld").ends_with('\u{2026}'), "untagged part keeps ellipsis fallback");
+
+    let node = d2
+        .scene
+        .semantics()
+        .into_iter()
+        .find(|n| n.role == Role::ListItem && n.name == long)
+        .expect("full country name is accessible name");
+    assert_eq!(node.name, long);
+    let tip = crate::tooltip(&overflow, &d2.layout, &Piece::Row(RowKey::from("DRC#2"))).unwrap();
+    assert_eq!(tip.title, long);
+}
