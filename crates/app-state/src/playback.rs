@@ -4,12 +4,41 @@ use serde::{Deserialize, Serialize};
 use crate::machine::{table, Event, Ignored, Kind, Machine, Nothing, Outcome, Token, Transition};
 
 pub const SPEEDS: [f64; 8] = [0.25, 1.0, 4.0, 24.0, 60.0, 168.0, 720.0, 1440.0];
+pub const SLOWEST: f64 = SPEEDS[0];
+pub const FASTEST: f64 = SPEEDS[SPEEDS.len() - 1];
 pub const DWELL_SECONDS: f64 = 0.15;
 pub const OUTSIDE_BRANCH: &str = "This date is outside the selected history. Choose a date within its recording.";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "u8")]
-pub struct Speed(u8);
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "SpeedForm", into = "SpeedForm")]
+pub struct Speed(f64);
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(untagged)]
+enum SpeedForm {
+    Preset(u8),
+    Custom { hours_per_second: f64 },
+}
+
+impl TryFrom<SpeedForm> for Speed {
+    type Error = String;
+
+    fn try_from(form: SpeedForm) -> Result<Self, String> {
+        match form {
+            SpeedForm::Preset(index) => Speed::try_from(index),
+            SpeedForm::Custom { hours_per_second } => Speed::custom(hours_per_second),
+        }
+    }
+}
+
+impl From<Speed> for SpeedForm {
+    fn from(speed: Speed) -> Self {
+        match SPEEDS.iter().position(|&preset| preset == speed.0) {
+            Some(index) => SpeedForm::Preset(index as u8),
+            None => SpeedForm::Custom { hours_per_second: speed.0 },
+        }
+    }
+}
 
 impl TryFrom<u8> for Speed {
     type Error = String;
@@ -19,35 +48,51 @@ impl TryFrom<u8> for Speed {
     }
 }
 
+pub fn custom_range() -> String {
+    format!("Between {SLOWEST} and {FASTEST} game hours per second")
+}
+
 impl Speed {
-    pub const DEFAULT: Speed = Speed(1);
+    pub const DEFAULT: Speed = Speed(SPEEDS[1]);
 
     pub fn all() -> impl Iterator<Item = Speed> {
-        (0..SPEEDS.len() as u8).map(Speed)
+        SPEEDS.into_iter().map(Speed)
     }
 
     pub fn at(index: usize) -> Option<Speed> {
-        (index < SPEEDS.len()).then_some(Speed(index as u8))
+        SPEEDS.get(index).copied().map(Speed)
+    }
+
+    pub fn custom(hours_per_second: f64) -> Result<Speed, String> {
+        if hours_per_second.is_finite() && (SLOWEST..=FASTEST).contains(&hours_per_second) {
+            Ok(Speed(hours_per_second))
+        } else {
+            Err(format!("Choose a speed between {SLOWEST} and {FASTEST} game hours per second."))
+        }
+    }
+
+    pub fn is_preset(self) -> bool {
+        SPEEDS.contains(&self.0)
     }
 
     pub fn hours_per_second(self) -> f64 {
-        SPEEDS[usize::from(self.0)]
+        self.0
     }
 
     pub fn label(self) -> String {
-        let hours = self.hours_per_second();
+        let hours = self.0;
         let unit = |count: f64, name: &str| format!("{count} {name}{}/s", if count == 1.0 { "" } else { "s" });
         if hours >= 168.0 && hours % 168.0 == 0.0 {
             unit(hours / 168.0, "week")
         } else if hours >= 24.0 && hours % 24.0 == 0.0 {
             unit(hours / 24.0, "day")
         } else {
-            format!("{hours} h/s")
+            format!("{} h/s", (hours * 100.0).round() / 100.0)
         }
     }
 
     fn of(clock: &Clock) -> Speed {
-        Speed::all().find(|speed| speed.hours_per_second() == clock.hours_per_second()).unwrap_or(Speed::DEFAULT)
+        Speed(clock.hours_per_second())
     }
 }
 
