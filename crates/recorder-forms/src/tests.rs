@@ -414,6 +414,7 @@ const HANDED_OVER: &[&str] = &[
     "production.construction-log",
     "production.repairs",
     "production.spending-months",
+    "research.technologies",
     "wars.faction-names",
 ];
 
