@@ -257,7 +257,6 @@ struct Appearance {
 }
 
 struct Context {
-    tag: String,
     faction_tags: Vec<String>,
     continent: Continent,
 }
@@ -453,7 +452,7 @@ fn prepare(tables: &Tables<'_>, columns: &Columns, links: &HashMap<u32, u32>, co
         faction_tags.insert(faction, ordered);
     }
     let mut prepared = Prepared::default();
-    for (country_slot, tag) in tags {
+    for &country_slot in tags.keys() {
         let capital = *capital_by_slot.get(&country_slot).ok_or_else(|| format!("country slot {country_slot} has no Politics row"))?;
         let continent = if capital <= 0 {
             Continent::Known(None)
@@ -483,7 +482,7 @@ fn prepare(tables: &Tables<'_>, columns: &Columns, links: &HashMap<u32, u32>, co
             Continent::Known(None)
         };
         let faction_tags = membership.get(&country_slot).and_then(|faction| faction_tags.get(faction)).cloned().unwrap_or_default();
-        prepared.contexts.insert(country_slot, Context { tag, faction_tags, continent });
+        prepared.contexts.insert(country_slot, Context { faction_tags, continent });
     }
     Ok(prepared)
 }
