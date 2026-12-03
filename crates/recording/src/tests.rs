@@ -1,0 +1,712 @@
+mod fixture;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use fixture::{LOG, Memory, OWNER, Rng, SPANS, STATE, STATE_KINDS, TOTALS, TableTruth, Ticks, World, build, build_with, column, observe, three_runs};
+use replay_frame::frame::{TableView, Tables};
+
+use crate::clock::{Clock, Wall};
+use crate::source::Source;
+use crate::{
+    Born, Carried, Cell, Changed, Choices, ColumnId, CountryId, Field, Generation, Hour, Key, Keys, Limits, Line, Place, Point, Reader, Refusal, RunId, Scalar, Standing,
+    Stretch, TableId, Upcoming, Why,
+};
+
+const KEYS: usize = 24;
+
+fn open_reader(memory: Arc<Memory>, limits: Limits, clock: Arc<dyn Clock>) -> Reader {
+    Reader::with(memory as Arc<dyn Source>, limits, clock)
+}
+
+fn wall() -> Arc<dyn Clock> {
+    Arc::new(Wall)
+}
+
+fn world() -> (Arc<World>, Arc<Memory>) {
+    let built = build(7, &three_runs(), KEYS, 4, 400);
+    (built.world, Arc::new(built.memory))
+}
+
+fn branch(reader: &Reader, tip: u64) -> Line {
+    reader.line(tip, &Choices::default()).expect("a line of the generated recording")
+}
+
+fn stretch_at(line: &Line, hour: Hour) -> Option<(usize, Stretch)> {
+    line.stretches.iter().enumerate().find(|(_, stretch)| stretch.first <= hour && hour <= stretch.last).map(|(at, stretch)| (at, *stretch))
+}
+
+fn values(standing: &Standing) -> bool {
+    matches!(standing, Standing::Complete | Standing::Truncated { .. })
+}
+
+fn expected_cell(truth: &TableTruth, field: Field, key: Key, hour: Hour) -> Cell<'static> {
+    let standing = truth.standing_at(hour);
+    if !values(&standing) {
+        return Cell::Unrecorded;
+    }
+    match truth.ordinal(key) {
+        None => Cell::Absent,
+        Some(ordinal) => {
+            let cell = truth.cell(field, ordinal, hour);
+            if field == Field::Read { cell } else { truth.seen(field, cell, ordinal, hour) }
+        }
+    }
+}
+
+fn expected_refusal(line: &Line, hour: Hour) -> Option<Refusal> {
+    let head = line.stretches.first()?;
+    let tail = line.stretches.last()?;
+    if hour < head.first || hour > tail.last {
+        return Some(Refusal::Outside { first: head.first, last: tail.last });
+    }
+    if stretch_at(line, hour).is_none() {
+        return Some(Refusal::Gap(crate::Gap { first: 0, last: 0, reason: Arc::from("") }));
+    }
+    None
+}
+
+fn same_refusal(got: &Refusal, want: &Refusal) -> bool {
+    match (got, want) {
+        (Refusal::Gap(_), Refusal::Gap(_)) => true,
+        _ => got == want,
+    }
+}
+
+fn check_column(world: &World, line: &Line, reader: &Reader, at: &crate::At, column: ColumnId, keys: &Keys<'_>, got: Result<crate::ColumnAt<'_>, Refusal>) {
+    if let Some(want) = expected_refusal(line, at.hour) {
+        let refusal = got.err().expect("an hour off the line is refused");
+        assert!(same_refusal(&refusal, &want), "hour {}: {refusal:?} where {want:?} was due", at.hour);
+        return;
+    }
+    let got = got.unwrap_or_else(|refusal| panic!("hour {} column {column:?}: refused {refusal:?}", at.hour));
+    let (_, stretch) = stretch_at(line, at.hour).expect("a recorded hour");
+    let truth = world.table(stretch.run, column.table);
+    assert_eq!(got.at, *at);
+    assert_eq!(got.standing, truth.standing_at(at.hour), "hour {} standing", at.hour);
+    for &key in truth.keys.iter().chain(&[3]) {
+        let want = expected_cell(truth, column.field, key, at.hour);
+        assert_eq!(got.values.get(key).into_owned(), want, "hour {} key {key} column {column:?}", at.hour);
+    }
+    if !values(&got.standing) {
+        assert_eq!(got.values.iter().count(), 0);
+        return;
+    }
+    let wanted: Vec<(Key, Cell<'static>)> = (0..truth.keys.len())
+        .filter(|&ordinal| !matches!(truth.cell(column.field, ordinal, at.hour), Cell::Absent))
+        .filter(|&ordinal| match keys {
+            Keys::All => true,
+            Keys::Chunks(chunks) => chunks.contains(&((ordinal as u32) / crate::CHUNK)),
+            Keys::Listed(listed) => listed.contains(&truth.keys[ordinal]),
+            Keys::Owned(country) => truth.cell(Field::Value(OWNER), ordinal, at.hour) == Cell::Value(Scalar::Uint(u64::from(country.0))),
+        })
+        .map(|ordinal| (truth.keys[ordinal], expected_cell(truth, column.field, truth.keys[ordinal], at.hour)))
+        .collect();
+    let listed: Vec<(Key, Cell<'static>)> = got.values.iter().map(|(key, cell)| (key, cell.into_owned())).collect();
+    assert_eq!(listed, wanted, "hour {} iteration of {column:?} with {keys:?}", at.hour);
+    let _ = reader;
+}
+
+fn expected_born(truth: &TableTruth, opened: Hour, ordinal: usize, hour: Hour) -> Option<Born> {
+    match truth.cell(Field::Alive, ordinal, hour) {
+        Cell::Value(Scalar::Int(born)) if born as Hour <= opened => Some(Born::BeforeStretch),
+        Cell::Value(Scalar::Int(born)) => Some(Born::At(born as Hour)),
+        _ => None,
+    }
+}
+
+fn expected_changed(world: &World, memory: &Memory, line: &Line, from: Hour, to: Hour, columns: &[ColumnId]) -> Changed {
+    let (Some((a, _)), Some((b, stretch))) = (stretch_at(line, from), stretch_at(line, to)) else { return Changed::Whole(Why::Gap) };
+    if a != b {
+        return Changed::Whole(Why::Stretch);
+    }
+    let (low, high, backward) = if to < from { (to, from, true) } else { (from, to, false) };
+    let run = stretch.run;
+    let truth = world.table(run, STATE);
+    if truth.standing.iter().any(|(hour, _)| *hour > low && *hour <= high) {
+        return Changed::Whole(Why::Standing);
+    }
+    let has = values(&truth.standing_at(high));
+    if has {
+        for column in columns.iter().copied().chain([column(STATE, Field::Alive)]) {
+            if memory.epoch_first(run, column, low) != memory.epoch_first(run, column, high) {
+                return Changed::Whole(Why::Far);
+            }
+        }
+    }
+    let changed = |field: Field| -> Vec<Key> {
+        let mut keys: Vec<Key> = (0..truth.keys.len())
+            .filter(|&ordinal| truth.points[&field][ordinal].iter().any(|(hour, _)| *hour > low && *hour <= high))
+            .map(|ordinal| truth.keys[ordinal])
+            .collect();
+        keys.sort_unstable();
+        keys
+    };
+    let cells = columns.iter().map(|&column| (column, if has { changed(column.field) } else { Vec::new() })).collect();
+    let (mut born, mut died, mut revived) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+    if has {
+        for ordinal in 0..truth.keys.len() {
+            if !truth.points[&Field::Alive][ordinal].iter().any(|(hour, _)| *hour > low && *hour <= high) {
+                continue;
+            }
+            let key = truth.keys[ordinal];
+            match (truth.alive(ordinal, low), truth.alive(ordinal, high)) {
+                (false, true) => {
+                    if backward { died.insert(key) } else { born.insert(key) };
+                }
+                (true, false) => {
+                    if backward { born.insert(key) } else { died.insert(key) };
+                }
+                (true, true) => {
+                    revived.insert(key);
+                }
+                (false, false) => {}
+            }
+        }
+    }
+    Changed::Keys { born: born.into_iter().collect(), died: died.into_iter().collect(), revived: revived.into_iter().collect(), cells }
+}
+
+fn end_of(line: &Line, index: usize) -> Upcoming {
+    let stretch = line.stretches[index];
+    match line.stretches.get(index + 1) {
+        None => Upcoming::Never,
+        Some(next) if next.first == stretch.last + 1 => Upcoming::StretchEnds { hour: stretch.last },
+        Some(next) => Upcoming::Gap(crate::Gap { first: stretch.last + 1, last: next.first - 1, reason: Arc::from("") }),
+    }
+}
+
+fn expected_next(world: &World, line: &Line, hour: Hour, columns: &[ColumnId], listed: &[Key]) -> Vec<(Key, Upcoming)> {
+    let (index, stretch) = stretch_at(line, hour).expect("a recorded hour");
+    let truth = world.table(stretch.run, STATE);
+    let mut wanted: Vec<usize> = listed.iter().filter_map(|&key| truth.ordinal(key)).filter(|&ordinal| truth.alive(ordinal, hour)).collect();
+    wanted.sort_unstable();
+    wanted.dedup();
+    wanted
+        .into_iter()
+        .map(|ordinal| {
+            let mut best: Option<(Hour, Upcoming)> = None;
+            if let Some((when, _)) = truth.points[&Field::Alive][ordinal].iter().find(|(when, cell)| *when > hour && *when <= stretch.last && matches!(cell, Cell::Absent)) {
+                best = Some((*when, Upcoming::Dies { hour: *when }));
+            }
+            for &column in columns {
+                if let Some((when, cell)) = truth.points[&column.field][ordinal].iter().find(|(when, _)| *when > hour && *when <= stretch.last)
+                    && best.as_ref().is_none_or(|(held, _)| *when < *held)
+                {
+                    best = Some((*when, Upcoming::Set { hour: *when, column, cell: cell.clone() }));
+                }
+            }
+            (truth.keys[ordinal], best.map_or_else(|| end_of(line, index), |(_, upcoming)| upcoming))
+        })
+        .collect()
+}
+
+fn same_upcoming(got: &Upcoming, want: &Upcoming) -> bool {
+    match (got, want) {
+        (Upcoming::Gap(a), Upcoming::Gap(b)) => a.first == b.first && a.last == b.last,
+        _ => got == want,
+    }
+}
+
+fn push_point(points: &mut Vec<Point>, point: Point) {
+    if let (Point::Value { cell, run, .. }, Some(Point::Value { cell: before, run: held, .. })) = (&point, points.last())
+        && cell == before
+        && run == held
+    {
+        return;
+    }
+    points.push(point);
+}
+
+fn expected_history(world: &World, line: &Line, column: ColumnId, key: Key, low: Hour, high: Hour) -> Vec<Point> {
+    let mut points = Vec::new();
+    for (index, stretch) in line.stretches.iter().enumerate() {
+        if index > 0 {
+            let before = line.stretches[index - 1];
+            if stretch.first > before.last + 1 && before.last + 1 <= high && stretch.first - 1 >= low {
+                points.push(Point::Gap(crate::Gap { first: before.last + 1, last: stretch.first - 1, reason: Arc::from("") }));
+            }
+        }
+        let first = stretch.first.max(low);
+        let last = stretch.last.min(high);
+        if first > last {
+            continue;
+        }
+        let truth = world.table(stretch.run, column.table);
+        let Some(ordinal) = truth.ordinal(key) else {
+            push_point(&mut points, Point::Value { hour: first, run: stretch.run, cell: Cell::Absent });
+            continue;
+        };
+        for hour in first..=last {
+            let cell = if values(&truth.standing_at(hour)) { truth.cell(column.field, ordinal, hour) } else { Cell::Unrecorded };
+            push_point(&mut points, Point::Value { hour, run: stretch.run, cell });
+        }
+    }
+    points
+}
+
+fn same_points(got: &[Point], want: &[Point]) -> bool {
+    got.len() == want.len()
+        && got.iter().zip(want).all(|(a, b)| match (a, b) {
+            (Point::Gap(a), Point::Gap(b)) => a.first == b.first && a.last == b.last,
+            _ => a == b,
+        })
+}
+
+#[test]
+fn a_line_follows_the_chosen_parents_and_names_its_gaps() {
+    let (_, memory) = world();
+    let reader = open_reader(memory, Limits::ASSIGNED, wall());
+    let line = branch(&reader, 1);
+    let stretches: Vec<(u32, Hour, Hour)> = line.stretches.iter().map(|stretch| (stretch.run.0, stretch.first, stretch.last)).collect();
+    assert_eq!(stretches, vec![(0, 0, 5_999), (1, 6_000, 8_999), (1, 9_500, 15_999)]);
+    assert_eq!(line.joins.len(), 1);
+    assert!(!line.joins[0].carried);
+    assert_eq!(reader.place(&line, 7_000), Place::Recorded { run: 1, ordinal: 1_000 });
+    match reader.place(&line, 9_200) {
+        Place::Gap(gap) => assert_eq!((gap.first, gap.last, &*gap.reason), (9_000, 9_499, "the recorder was paused")),
+        other => panic!("a paused recorder is a named gap, not {other:?}"),
+    }
+    assert_eq!(reader.place(&line, 16_000), Place::Outside { first: 0, last: 15_999 });
+    let short = branch(&reader, 2);
+    assert!(short.joins[0].carried, "the recorder's own join is carried");
+    assert_ne!(short.id, line.id);
+    let mut choices = Choices::default();
+    choices.parents.insert(RunId(1), None);
+    let alone = reader.line(1, &choices).expect("a session on its own");
+    assert_eq!(alone.stretches.first().map(|stretch| stretch.run), Some(RunId(1)));
+    assert_ne!(alone.id, line.id, "another choice of parent is another line");
+}
+
+#[test]
+fn every_read_equals_the_generated_history_at_random_hours_both_directions_and_random_batches() {
+    let (world, memory) = world();
+    let reader = open_reader(Arc::clone(&memory), Limits::ASSIGNED, wall());
+    let lines = [branch(&reader, 1), branch(&reader, 2)];
+    let generation = Generation::new(0);
+    let mut rng = Rng::new(99);
+    let mut hour: Hour = 100;
+    let mut previous: Hour = hour;
+    let columns: Vec<ColumnId> = (0..STATE_KINDS.len() as u16).map(|at| column(STATE, Field::Value(at))).chain([column(STATE, Field::Alive), column(STATE, Field::Read)]).collect();
+    for round in 0..400 {
+        let line = &lines[if round % 5 == 4 { 1 } else { 0 }];
+        let last = line.stretches.last().map_or(0, |stretch| stretch.last);
+        previous = hour;
+        hour = match rng.below(4) {
+            0 => hour + rng.below(30) as Hour,
+            1 => hour - rng.below(30) as Hour,
+            2 => rng.hour(-20, last + 20),
+            _ => hour + 1,
+        };
+        let at = reader_at(&reader, line, hour);
+        let before = reader_at(&reader, line, hour - 1);
+        let from = reader_at(&reader, line, previous);
+        let mut batch = reader.batch(&generation);
+        let picked: Vec<ColumnId> = (0..1 + rng.below(4)).map(|_| columns[rng.below(columns.len() as u64) as usize]).collect();
+        let scopes: Vec<Keys<'static>> = picked
+            .iter()
+            .map(|_| match rng.below(4) {
+                0 => Keys::All,
+                1 => Keys::Chunks(0..1),
+                2 => Keys::Owned(CountryId(rng.below(4) as u32)),
+                _ => Keys::Listed(&LISTED),
+            })
+            .collect();
+        let slots: Vec<_> = picked.iter().zip(&scopes).map(|(&column, keys)| batch.column(&at, column, keys.clone())).collect();
+        let earlier = batch.column(&before, picked[0], Keys::All);
+        let alive = batch.alive(&at, STATE, Keys::All);
+        let changed = batch.changed(&from, &at, &picked);
+        let next = batch.next(&at, &picked, Keys::Listed(&LISTED));
+        let key = LISTED[rng.below(LISTED.len() as u64) as usize];
+        let low = hour - rng.below(200) as Hour;
+        let history = batch.history(line, picked[0], key, low..=hour);
+        let mut answers = batch.run(None);
+        for ((slot, &column), keys) in slots.into_iter().zip(&picked).zip(&scopes) {
+            check_column(&world, line, &reader, &at, column, keys, answers.take(slot));
+        }
+        check_column(&world, line, &reader, &before, picked[0], &Keys::All, answers.take(earlier));
+        let alive = answers.take(alive);
+        let changed = answers.take(changed);
+        let next = answers.take(next);
+        let history = answers.take(history);
+        if expected_refusal(line, hour).is_some() {
+            assert!(alive.is_err() && next.is_err());
+            continue;
+        }
+        let (_, stretch) = stretch_at(line, hour).expect("a recorded hour");
+        let truth = world.table(stretch.run, STATE);
+        let opened = world.run(stretch.run).info.first;
+        let alive = alive.expect("alive keys at a recorded hour");
+        if values(&truth.standing_at(hour)) {
+            let got: BTreeMap<Key, Born> = alive.keys.iter().collect();
+            let want: BTreeMap<Key, Born> = (0..truth.keys.len()).filter_map(|ordinal| Some((truth.keys[ordinal], expected_born(truth, opened, ordinal, hour)?))).collect();
+            assert_eq!(got, want, "hour {hour}: alive keys and their births");
+        }
+        if expected_refusal(line, previous).is_none() {
+            assert_eq!(changed.expect("a change between recorded hours"), expected_changed(&world, &memory, line, previous, hour, &picked), "from {previous} to {hour}");
+        }
+        if values(&truth.standing_at(hour)) {
+            let got = next.expect("next changes at a recorded hour");
+            let want = expected_next(&world, line, hour, &picked, &LISTED);
+            assert_eq!(got.len(), want.len(), "hour {hour}: keys with a next change");
+            for ((got_key, got), (want_key, want)) in got.iter().zip(&want) {
+                assert_eq!(got_key, want_key);
+                assert!(same_upcoming(got, want), "hour {hour} key {got_key}: {got:?} where {want:?} was due");
+            }
+        }
+        let history = history.expect("one key's history");
+        let want = expected_history(&world, line, picked[0], key, low, hour);
+        assert!(same_points(&history.points, &want), "history of {key} over {low}..={hour}: {:?} where {want:?} was due", history.points);
+    }
+}
+
+const LISTED: [Key; 6] = [1_000, 1_000 + 7_919 * 3, 1_000 + 7_919 * 7, 1_000 + 7_919 * 11, 1_000 + 7_919 * 23, 42];
+
+fn reader_at(reader: &Reader, line: &Line, hour: Hour) -> crate::At {
+    crate::At { revision: reader.revision(), line: line.id, hour }
+}
+
+#[test]
+fn a_column_moved_forward_back_or_far_equals_one_reset_at_that_hour() {
+    let (world, memory) = world();
+    let moving = open_reader(Arc::clone(&memory), Limits::ASSIGNED, wall());
+    let line = branch(&moving, 1);
+    let generation = Generation::new(0);
+    let mut rng = Rng::new(5);
+    let mut hour: Hour = 6_100;
+    for step in 0..300 {
+        hour = match step % 6 {
+            0 | 1 | 2 => hour + rng.below(10) as Hour,
+            3 => hour - rng.below(10) as Hour,
+            4 => rng.hour(0, 15_999),
+            _ => hour - rng.below(2_000) as Hour,
+        };
+        hour = hour.clamp(0, 15_999);
+        if stretch_at(&line, hour).is_none() {
+            continue;
+        }
+        for field in [Field::Value(0), Field::Value(2), Field::Value(3), Field::Alive] {
+            let fresh = open_reader(Arc::clone(&memory), Limits::ASSIGNED, wall());
+            let fresh_line = branch(&fresh, 1);
+            let at = reader_at(&moving, &line, hour);
+            let mut batch = moving.batch(&generation);
+            let moved = batch.column(&at, column(STATE, field), Keys::All);
+            let mut answers = batch.run(None);
+            let moved = answers.take(moved).expect("a moved column");
+            let mut reset_batch = fresh.batch(&generation);
+            let reset = reset_batch.column(&reader_at(&fresh, &fresh_line, hour), column(STATE, field), Keys::All);
+            let mut reset_answers = reset_batch.run(None);
+            let reset = reset_answers.take(reset).expect("a column reset at the hour");
+            assert_eq!(moved.standing, reset.standing);
+            let (_, stretch) = stretch_at(&line, hour).expect("a recorded hour");
+            let truth = world.table(stretch.run, STATE);
+            for &key in &truth.keys {
+                assert_eq!(moved.values.get(key), reset.values.get(key), "step {step} hour {hour} key {key} {field:?}");
+                assert_eq!(moved.values.get(key).into_owned(), expected_cell(truth, field, key, hour));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_cancelled_or_late_answer_is_never_returned_as_a_reading() {
+    let built = build(11, &three_runs(), KEYS, 4, 400);
+    let world = built.world;
+    let ticks = Ticks::new();
+    let mut memory = built.memory;
+    memory.ticks = Some((Arc::clone(&ticks), 1_000));
+    let memory = Arc::new(memory);
+    let reader = open_reader(Arc::clone(&memory), Limits::ASSIGNED, Arc::clone(&ticks) as Arc<dyn Clock>);
+    let line = branch(&reader, 1);
+    let generation = Generation::new(0);
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build().expect("a one-thread pool");
+    let columns: Vec<ColumnId> = (0..STATE_KINDS.len() as u16).map(|at| column(STATE, Field::Value(at))).chain([column(STATE, Field::Alive)]).collect();
+    let hour = 12_345;
+    let (_, stretch) = stretch_at(&line, hour).expect("a recorded hour");
+    let truth = world.table(stretch.run, STATE);
+    let mut exact = vec![false; columns.len()];
+    let mut late = 0;
+    for _ in 0..columns.len() + 2 {
+        let deadline = ticks.after(2_500);
+        let outcome: Vec<Result<bool, Refusal>> = pool.install(|| {
+            let mut batch = reader.batch(&generation);
+            let slots: Vec<_> = columns.iter().map(|&column| batch.column(&reader_at(&reader, &line, hour), column, Keys::All)).collect();
+            let mut answers = batch.run(Some(deadline));
+            slots
+                .into_iter()
+                .zip(&columns)
+                .map(|(slot, column)| answers.take(slot).map(|got| truth.keys.iter().all(|&key| got.values.get(key).into_owned() == expected_cell(truth, column.field, key, hour))))
+                .collect()
+        });
+        for (at, result) in outcome.into_iter().enumerate() {
+            match result {
+                Ok(true) => exact[at] = true,
+                Ok(false) => panic!("an answer of {:?} was published that is not the hour's reading", columns[at]),
+                Err(Refusal::Late) => late += 1,
+                Err(other) => panic!("only Late may stand in for a reading here, not {other:?}"),
+            }
+        }
+        if exact.iter().all(|&done| done) {
+            break;
+        }
+    }
+    assert!(late > 0, "a far seek with a tight deadline answers some columns late");
+    assert!(exact.iter().all(|&done| done), "the late columns fill in on the following frames");
+    let moved = Generation::new(1);
+    let mut batch = reader.batch(&moved);
+    let slot = batch.column(&reader_at(&reader, &line, 2_000), column(STATE, Field::Value(0)), Keys::All);
+    moved.move_to(2);
+    assert_eq!(batch.run(None).take(slot).err(), Some(Refusal::Cancelled), "work asked before the generation moved is cancelled");
+    let built = build(12, &three_runs(), KEYS, 4, 400);
+    let mut memory = built.memory;
+    let during = Generation::new(5);
+    memory.cancel = Some((2, during.clone(), 6));
+    let reader = open_reader(Arc::new(memory), Limits::ASSIGNED, wall());
+    let line = branch(&reader, 1);
+    let mut batch = reader.batch(&during);
+    let slots: Vec<_> = columns.iter().map(|&column| batch.column(&reader_at(&reader, &line, 7_777), column, Keys::All)).collect();
+    let mut answers = batch.run(None);
+    for slot in slots {
+        assert_eq!(answers.take(slot).err(), Some(Refusal::Cancelled), "nothing read while the generation moved is published");
+    }
+}
+
+#[test]
+fn the_cache_stays_under_its_cap() {
+    let (_, memory) = world();
+    let cap = 96 << 10;
+    let reader = open_reader(Arc::clone(&memory), Limits { epoch_cache: cap, materialised: 0 }, wall());
+    let line = branch(&reader, 1);
+    let generation = Generation::new(0);
+    let mut rng = Rng::new(3);
+    let columns: Vec<ColumnId> = (0..STATE_KINDS.len() as u16).map(|at| column(STATE, Field::Value(at))).collect();
+    let mut largest_lane = 0;
+    for _ in 0..200 {
+        let hour = rng.hour(0, 15_999);
+        let mut batch = reader.batch(&generation);
+        let picked = columns[rng.below(columns.len() as u64) as usize];
+        let slot = batch.column(&reader_at(&reader, &line, hour), picked, Keys::All);
+        let mut answers = batch.run(None);
+        let _ = answers.take(slot);
+        let memory = reader.memory();
+        assert!(memory.cache + memory.directory <= memory.cache_cap, "cache {} + directory {} over the cap {}", memory.cache, memory.directory, memory.cache_cap);
+        largest_lane = largest_lane.max(memory.materialised);
+        assert!(memory.materialised <= (KEYS as u64) * 64 + 4_096, "only the lane of the last batch is kept at a cap of 0: {}", memory.materialised);
+    }
+    assert!(largest_lane > 0);
+}
+
+#[test]
+fn logs_births_spans_and_carried_forms_read_as_recorded() {
+    let (world, memory) = world();
+    let reader = open_reader(Arc::clone(&memory), Limits::ASSIGNED, wall());
+    let line = branch(&reader, 1);
+    let short = branch(&reader, 2);
+    let generation = Generation::new(0);
+    let mut rng = Rng::new(17);
+    for _ in 0..60 {
+        let hour = [rng.hour(0, 5_999), rng.hour(6_000, 8_999), rng.hour(9_500, 15_999)][rng.below(3) as usize];
+        let (_, stretch) = stretch_at(&line, hour).expect("a recorded hour");
+        let at = reader_at(&reader, &line, hour);
+        let mut batch = reader.batch(&generation);
+        let log = batch.log(&at, LOG, 0..40);
+        let born = batch.born(&line, LOG, (hour - 500)..=hour);
+        let spans = batch.spans(&at, SPANS, Keys::All);
+        let totals = batch.carried(&at, TOTALS);
+        let short_hour = rng.hour(3_000, 4_999);
+        let short_totals = batch.carried(&reader_at(&reader, &short, short_hour), TOTALS);
+        let mut answers = batch.run(None);
+
+        let log = answers.take(log).expect("a log at a recorded hour");
+        let truth = &world.run(stretch.run).log;
+        let want: Vec<_> = truth.rows.iter().take(40).filter(|row| row.born <= hour).collect();
+        assert_eq!(log.rows.len(), want.len());
+        for (index, row) in want.iter().enumerate() {
+            let mut cells = truth.cells[row.row as usize * 2..row.row as usize * 2 + 2].to_vec();
+            for amendment in truth.amendments.iter().filter(|amendment| amendment.row == row.row && amendment.hour <= hour) {
+                cells[usize::from(amendment.column)] = amendment.cell.clone();
+            }
+            assert_eq!(log.row(index).map(|(held, cells)| (*held, cells.to_vec())), Some((**row, cells)), "log row {} at {hour}", row.row);
+        }
+
+        let born = answers.take(born).expect("births on the line");
+        for (piece, rows) in &born.stretches {
+            let log = &world.run(piece.run).log;
+            let low = piece.first.max(hour - 500);
+            let high = piece.last.min(hour);
+            let want = log.rows.iter().filter(|row| row.born >= low && row.born <= high).map(|row| row.row).collect::<Vec<_>>();
+            assert_eq!(rows.clone().collect::<Vec<_>>(), want);
+        }
+
+        let spans = answers.take(spans).expect("open spans");
+        let form = world.table(stretch.run, TableId::Form(SPANS));
+        if values(&form.standing_at(hour)) {
+            let want: Vec<(Key, Hour, bool)> = (0..form.keys.len())
+                .filter(|&ordinal| form.alive(ordinal, hour))
+                .map(|ordinal| {
+                    let from = match form.cell(Field::Value(0), ordinal, hour) {
+                        Cell::Value(Scalar::Int(from)) => from as Hour,
+                        other => panic!("a span's start is a number, not {other:?}"),
+                    };
+                    let began = form.cell(Field::Value(1), ordinal, hour) == Cell::Value(Scalar::Bool(true)) && from == hour;
+                    (form.keys[ordinal], from, began)
+                })
+                .collect();
+            let mut got: Vec<(Key, Hour, bool)> = spans.spans.iter().map(|span| (span.key, span.from, span.began)).collect();
+            let mut want = want;
+            got.sort_unstable();
+            want.sort_unstable();
+            assert_eq!(got, want, "open spans at {hour}");
+        }
+
+        let totals = answers.take(totals).expect("carried totals");
+        let want = expected_totals(&world, &line, hour);
+        if let Some(want) = want {
+            let Carried::Table { keys, cells, columns } = &totals.body else { panic!("totals are a table") };
+            let got: BTreeMap<Key, Vec<Cell<'static>>> = keys.iter().enumerate().map(|(at, &key)| (key, cells[at * columns..(at + 1) * columns].to_vec())).collect();
+            assert_eq!(got, want, "totals carried across the join at {hour}");
+        }
+        assert!(totals.note.is_none());
+        let short_totals = answers.take(short_totals).expect("totals on a carried join");
+        let form = world.table(RunId(2), TableId::Form(TOTALS));
+        if values(&form.standing_at(short_hour)) {
+            let Carried::Table { keys, .. } = &short_totals.body else { panic!("totals are a table") };
+            let want: BTreeSet<Key> = (0..form.keys.len()).filter(|&ordinal| form.alive(ordinal, short_hour)).map(|ordinal| form.keys[ordinal]).collect();
+            assert_eq!(keys.iter().copied().collect::<BTreeSet<_>>(), want, "a join the recorder carried shows the session's own forms");
+        }
+    }
+}
+
+fn own_totals(world: &World, run: RunId, hour: Hour) -> Option<BTreeMap<Key, Vec<Cell<'static>>>> {
+    let form = world.table(run, TableId::Form(TOTALS));
+    if !values(&form.standing_at(hour)) {
+        return None;
+    }
+    Some((0..form.keys.len()).filter(|&ordinal| form.alive(ordinal, hour)).map(|ordinal| (form.keys[ordinal], vec![form.cell(Field::Value(0), ordinal, hour), form.cell(Field::Value(1), ordinal, hour)])).collect())
+}
+
+fn expected_totals(world: &World, line: &Line, hour: Hour) -> Option<BTreeMap<Key, Vec<Cell<'static>>>> {
+    let (_, stretch) = stretch_at(line, hour)?;
+    let own = own_totals(world, stretch.run, hour)?;
+    if stretch.run == RunId(0) {
+        return Some(own);
+    }
+    let mut prior = own_totals(world, RunId(0), 5_999).unwrap_or_default();
+    for (key, cells) in own {
+        let merged = match prior.get(&key) {
+            Some(before) => match (&before[0], &cells[0]) {
+                (Cell::Value(Scalar::Int(a)), Cell::Value(Scalar::Int(b))) => vec![Cell::Value(Scalar::Int(a + b)), cells[1].clone()],
+                _ => cells,
+            },
+            None => cells,
+        };
+        prior.insert(key, merged);
+    }
+    Some(prior)
+}
+
+#[test]
+fn a_chart_window_counts_every_hour_of_every_bucket_as_recorded() {
+    let (world, memory) = world();
+    let reader = open_reader(Arc::clone(&memory), Limits::ASSIGNED, wall());
+    let line = branch(&reader, 1);
+    let generation = Generation::new(0);
+    let mut rng = Rng::new(23);
+    for _ in 0..12 {
+        let low = rng.hour(-50, 12_000);
+        let high = low + rng.hour(10, 4_000);
+        let buckets = 1 + rng.below(90) as u32;
+        let field = Field::Value(if rng.below(2) == 0 { 0 } else { 1 });
+        let mut batch = reader.batch(&generation);
+        let all = batch.window(&line, column(STATE, field), Keys::All, low..=high, buckets);
+        let listed = batch.window(&line, column(STATE, field), Keys::Listed(&LISTED), low..=high, buckets);
+        let mut answers = batch.run(None);
+        for got in [answers.take(all).expect("a window of every key"), answers.take(listed).expect("a window of listed keys")] {
+            assert_eq!(got.buckets, buckets);
+            for (index, &key) in got.keys.iter().enumerate() {
+                let row = got.of_key(index);
+                assert_eq!(row.len(), buckets as usize);
+                assert!(row[0].first <= low && row[row.len() - 1].last >= high, "the buckets cover the hours asked");
+                for pair in row.windows(2) {
+                    assert_eq!(pair[0].last + 1, pair[1].first, "buckets are contiguous");
+                }
+                for bucket in row {
+                    let mut want = crate::Bucket { first: bucket.first, last: bucket.last, ..crate::Bucket::default() };
+                    for hour in bucket.first..=bucket.last {
+                        match stretch_at(&line, hour) {
+                            None => want.gap += 1,
+                            Some((_, stretch)) => {
+                                let truth = world.table(stretch.run, STATE);
+                                let one = match truth.ordinal(key) {
+                                    Some(ordinal) => observe(truth, field, ordinal, hour..=hour),
+                                    None => crate::Bucket { absent: 1, ..crate::Bucket::default() },
+                                };
+                                want.recorded += one.recorded;
+                                want.missing += one.missing;
+                                want.unrecorded += one.unrecorded;
+                                want.absent += one.absent;
+                                if let Some(value) = one.value {
+                                    want.value = Some(match want.value {
+                                        None => value,
+                                        Some(held) => crate::Summary { min: held.min.min(value.min), max: held.max.max(value.max), sum: held.sum + value.sum, last: value.last },
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    assert_eq!(*bucket, want, "key {key} bucket {}..={}", bucket.first, bucket.last);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn rows_at_an_hour_hold_the_live_keys_and_name_every_standing() {
+    let table = replay_data::rows::TableId::ALL
+        .into_iter()
+        .find(|table| {
+            let schema = table.schema();
+            schema.len() >= 2
+                && schema.iter().all(|&kind| {
+                    matches!(crate::source::kind_of(kind), crate::Kind::U8 | crate::Kind::U16 | crate::Kind::U32 | crate::Kind::I32 | crate::Kind::U64 | crate::Kind::I64 | crate::Kind::Bool)
+                })
+        })
+        .expect("a recorded table of plain numbers");
+    let kinds: Vec<crate::Kind> = table.schema().iter().map(|&kind| crate::source::kind_of(kind)).collect();
+    let id = TableId::from(table);
+    let built = build_with(31, &three_runs(), KEYS, 4, 400, &fixture::Setup { state: id, kinds, owner: None, tiny: true });
+    let world = built.world;
+    let reader = open_reader(Arc::new(built.memory), Limits::ASSIGNED, wall());
+    let line = branch(&reader, 1);
+    let generation = Generation::new(0);
+    let mut rng = Rng::new(41);
+    for _ in 0..80 {
+        let hour = [rng.hour(0, 5_999), rng.hour(6_000, 8_999), rng.hour(9_500, 15_999)][rng.below(3) as usize];
+        let (_, stretch) = stretch_at(&line, hour).expect("a recorded hour");
+        let truth = world.table(stretch.run, id);
+        let mut batch = reader.batch(&generation);
+        let slot = batch.rows(&reader_at(&reader, &line, hour), &[id]);
+        let rows = batch.run(None).take(slot).expect("rows at a recorded hour");
+        assert_eq!(rows.at_hour(), hour);
+        let view = &*rows.frame().tables[table.index()];
+        match truth.standing_at(hour) {
+            Standing::Complete | Standing::Truncated { .. } => {
+                let held = match view {
+                    TableView::Complete(rows) | TableView::Truncated { rows, .. } => rows,
+                    other => panic!("hour {hour}: a recorded table reads as rows, not {other:?}"),
+                };
+                let truncated = matches!(truth.standing_at(hour), Standing::Truncated { .. });
+                let live: Vec<Key> = (0..truth.keys.len())
+                    .filter(|&ordinal| truth.alive(ordinal, hour))
+                    .filter(|&ordinal| !truncated || truth.cell(Field::Read, ordinal, hour) == Cell::Value(Scalar::Bool(true)))
+                    .map(|ordinal| truth.keys[ordinal])
+                    .collect();
+                assert_eq!(held.len(), live.len(), "hour {hour}: one row per live key");
+                assert!(live.iter().all(|&key| held.contains_key(key)));
+            }
+            Standing::NotRecorded(_) => assert!(matches!(view, TableView::NotRecorded { .. }), "hour {hour}: {view:?}"),
+            Standing::Unavailable(reason) | Standing::Withheld(reason) => assert_eq!(view, &TableView::Unavailable { reason: reason.to_string() }),
+        }
+    }
+}

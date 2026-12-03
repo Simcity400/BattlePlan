@@ -270,6 +270,7 @@ pub fn history(ctx: &Ctx<'_>, line: &Line, column: ColumnId, key: Key, hours: Ra
     for (index, stretch) in stretches.iter().enumerate() {
         if index > 0
             && let Some(gap) = resolved.gaps.get(index - 1)
+            && gap.first <= gap.last
             && gap.first <= high
             && gap.last >= low
         {

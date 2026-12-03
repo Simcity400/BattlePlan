@@ -448,6 +448,7 @@ fn plan(ctx: &Ctx<'_>, needs: &mut Needs, ask: &Ask) -> Result<Planned, Refusal>
             let placed = ctx.place(at)?;
             let run = placed.stretch.run;
             let (_, table) = ctx.table(run, column.table)?;
+            ctx.keys(run, column.table)?;
             let standing = table.standing_at(at.hour);
             if !has_values(&standing) {
                 return Ok(Planned::Column { placed, standing, value: None, read: None, owner: None });
@@ -464,6 +465,7 @@ fn plan(ctx: &Ctx<'_>, needs: &mut Needs, ask: &Ask) -> Result<Planned, Refusal>
             let placed = ctx.place(at)?;
             let run = placed.stretch.run;
             let (_, info) = ctx.table(run, *table)?;
+            ctx.keys(run, *table)?;
             let standing = info.standing_at(at.hour);
             if !has_values(&standing) {
                 return Ok(Planned::Alive { placed, standing, alive: None, owner: None });
@@ -481,6 +483,7 @@ fn plan(ctx: &Ctx<'_>, needs: &mut Needs, ask: &Ask) -> Result<Planned, Refusal>
             let placed = ctx.place(at)?;
             let run = placed.stretch.run;
             let (_, table) = ctx.table(run, TableId::Form(*form))?;
+            ctx.keys(run, TableId::Form(*form))?;
             let standing = table.standing_at(at.hour);
             if !has_values(&standing) {
                 return Ok(Planned::Spans { placed, standing, alive: None, from: None, began: None, values: Vec::new(), owner: None });
@@ -500,6 +503,7 @@ fn plan(ctx: &Ctx<'_>, needs: &mut Needs, ask: &Ask) -> Result<Planned, Refusal>
                 return Err(Refusal::refused("columns of several tables", "a next change is asked of one table's columns"));
             }
             let (_, table) = ctx.table(run, first.table)?;
+            ctx.keys(run, first.table)?;
             let standing = table.standing_at(at.hour);
             if !has_values(&standing) {
                 return Ok(Planned::Next { placed, alive: None, owner: None });

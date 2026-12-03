@@ -6,7 +6,7 @@ use crate::cache::{Cache, Held, Item, KeyMap};
 use crate::clock::{Clock, Wall};
 use crate::lanes::Lanes;
 use crate::line::{self, Branches, Choices, Resolved};
-use crate::source::{Epoch, EpochEntry, Lexicon, RunInfo, Source, TableInfo, YearPage};
+use crate::source::{Epoch, EpochEntry, Lexicon, RunInfo, Source, YearPage};
 use crate::{Batch, BranchId, ColumnId, Facts, Frontier, Generation, Hour, Interest, Line, LineId, Place, ReadAt, Refused, Revision, RunId, StringId, TableId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -156,11 +156,6 @@ impl Inner {
         runs.binary_search_by_key(&id, |run| run.id).ok().map(|at| &runs[at])
     }
 
-    pub fn table(&self, run: RunId, table: TableId) -> Option<(&RunInfo, &TableInfo)> {
-        let run = self.run(run)?;
-        Some((run, run.table(table)?))
-    }
-
     pub fn cache(&self) -> MutexGuard<'_, Cache> {
         locked(&self.cache)
     }
@@ -195,31 +190,6 @@ impl Inner {
         let bytes = page.held() as u64;
         self.cache().insert(Item::Page { run, column, year }, Held::Page(Arc::clone(&page)), bytes);
         Ok(page)
-    }
-
-    pub fn entry_at(&self, run: &RunInfo, table: &TableInfo, column: ColumnId, hour: Hour) -> io::Result<Option<EpochEntry>> {
-        if table.years == 0 {
-            return Ok(None);
-        }
-        let mut year = run.year_of(hour).min(table.years - 1);
-        loop {
-            let page = self.page(run.id, column, year)?;
-            let at = page.epochs.partition_point(|entry| entry.first <= hour);
-            if let Some(entry) = at.checked_sub(1).map(|at| page.epochs[at]) {
-                return Ok((entry.last >= hour).then_some(entry));
-            }
-            if year == 0 {
-                return Ok(None);
-            }
-            year -= 1;
-        }
-    }
-
-    pub fn entry_after(&self, run: &RunInfo, table: &TableInfo, column: ColumnId, entry: &EpochEntry) -> io::Result<Option<EpochEntry>> {
-        if entry.last >= run.last {
-            return Ok(None);
-        }
-        self.entry_at(run, table, column, entry.last + 1)
     }
 
     pub fn cached_epoch(&self, run: RunId, column: ColumnId, first: Hour) -> Option<Arc<Epoch>> {
