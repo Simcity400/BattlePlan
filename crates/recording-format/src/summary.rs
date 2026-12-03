@@ -230,7 +230,7 @@ impl Pyramid {
         if through >= from {
             self.levels[0][ordinal].add(state, value, (through - from + 1) as u32);
         }
-        self.since[ordinal] = through + 1;
+        self.since[ordinal] = from.max(through + 1);
     }
 
     pub(crate) fn ends_bucket(&self, hour: Hour) -> bool {
