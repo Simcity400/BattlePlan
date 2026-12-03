@@ -201,7 +201,7 @@ impl File {
             let offset = block.extent.offset;
             let rows = match held.iter().find(|(at, _)| *at == offset) {
                 Some((_, rows)) => Arc::clone(rows),
-                None => Arc::new(self.file.log_rows(block)?),
+                None => Arc::new(self.file.log_rows(block).map_err(|error| in_hours(&self.title(run, table), "the log block", block.first, block.last, error))?),
             };
             now.push((offset, rows));
         }
@@ -237,6 +237,17 @@ fn bound_in(rows: &recording_format::LogRows, hour: Hour, through: bool) -> u64 
 
 fn damaged(what: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, what.into())
+}
+
+fn in_hours(title: &str, part: &str, first: Hour, last: Hour, error: recording_format::Refused) -> io::Error {
+    let error = io::Error::from(error);
+    if error.kind() == io::ErrorKind::InvalidData { damaged(format!("{title}, {part} of hours {first} to {last}: {error}")) } else { error }
+}
+
+impl File {
+    fn title(&self, run: RunId, table: TableId) -> String {
+        self.info(run, table).map_or_else(|_| format!("{table:?}"), |info| info.title.to_string())
+    }
 }
 
 fn optional(kind: Kind) -> bool {
@@ -490,7 +501,7 @@ impl Source for File {
         }
         let column_kinds: Vec<ColumnKind> = held.spec.columns.iter().map(|column| column.kind).collect();
         for entry in held.amendments.iter().filter(|entry| entry.low < rows.end && entry.high >= rows.start) {
-            let decoded = self.file.amendments(entry, &column_kinds)?;
+            let decoded = self.file.amendments(entry, &column_kinds).map_err(|error| in_hours(&self.title(run, table), "the amendments", entry.first, entry.last, error))?;
             for at in 0..decoded.len() {
                 let row = decoded.rows[at];
                 if !rows.contains(&row) {
@@ -548,7 +559,7 @@ fn marks(file: &RecordingFile, dir: &RunDir) -> io::Result<Option<Marks>> {
     let wide = held.spec.columns.len() > usize::from(WHOLE);
     let mut rows = Vec::new();
     for block in &held.log_blocks {
-        let decoded = file.log_rows(block)?;
+        let decoded = file.log_rows(block).map_err(|error| in_hours(READS, "the log block", block.first, block.last, error))?;
         for at in 0..decoded.rows() {
             let table = u16::try_from(decoded.keys[at]).map(TableId::Recorded).map_err(|_| damaged(format!("a read mark names table key {}", decoded.keys[at])))?;
             let flag = |field: u16| match decoded.cell(at, usize::from(field)) {

@@ -1742,3 +1742,113 @@ fn a_carried_join_carries_each_dataset_its_carry_table_says_was_seeded_and_no_ot
         }
     }
 }
+
+#[test]
+fn a_damaged_log_block_costs_its_table_at_the_hours_it_holds_and_every_other_ask_reads() {
+    in_every_mode(a_damaged_log_block_costs_its_table_at_the_hours_it_holds_and_every_other_ask_reads_in_a_mode);
+}
+
+fn a_damaged_log_block_costs_its_table_at_the_hours_it_holds_and_every_other_ask_reads_in_a_mode() {
+    use recording_format::marks::{READS, hidden_log, reads_key, reads_spec};
+    use recording_format::{Cell as Written, Class, ColumnKind, FileWriter, RecordingFile, RunStart, StartReason, TableSpec};
+    let log_table = replay_data::rows::LOGS.into_iter().find(|table| table.schema().iter().all(|&kind| plain(kind))).expect("a log table of plain numbers");
+    let state_table = replay_data::rows::TableId::ALL
+        .into_iter()
+        .find(|table| !replay_data::rows::LOGS.contains(table) && table.schema().len() >= 2 && table.schema().iter().all(|&kind| plain(kind)))
+        .expect("a recorded table of plain numbers");
+    let (log, state) = (TableId::from(log_table), TableId::from(state_table));
+    let (first, last) = (0, 2_000);
+    let run = RunId(0);
+    let mut writer = FileWriter::create(Vec::new()).expect("a file in memory");
+    let form = writer.form(hidden_log(READS));
+    let (log_index, state_index, marks) = {
+        let started = writer.begin_run(run, RunStart { first, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: None }).expect("a run begins");
+        let log_index = started.declare(TableSpec::log(log, &vec![ColumnKind::Number; log_table.schema().len()]));
+        let state_index = started.declare(TableSpec::state(state, Refresh::Hourly, false, &vec![(ColumnKind::Number, Class::Hourly); state_table.schema().len()]));
+        (log_index, state_index, started.declare(reads_spec(form)))
+    };
+    let zeros = vec![Written::number(0); log_table.schema().len()];
+    let mut born: Vec<Hour> = Vec::new();
+    for hour in first..=last {
+        let held = writer.run(run).expect("the run is open");
+        if hour == first {
+            let table = held.state(state_index).expect("the state table");
+            let ordinal = table.born(7);
+            for field in 0..state_table.schema().len() as u16 {
+                table.set(ordinal, field, Written::number(0));
+            }
+        }
+        let rows = held.log(log_index).expect("the log");
+        for _ in 0..hour % 10 {
+            rows.born(50_000 + born.len() as Key, &zeros);
+            born.push(hour);
+        }
+        if hour % 50 == 0 {
+            held.log(marks).expect("the read marks").born(reads_key(state).expect("a recorded table's key"), &[Written::number(0), Written::number(0)]);
+        }
+        writer.end_hour(run, hour).expect("an hour ends");
+        if hour % 300 == 0 {
+            writer.commit().expect("a commit");
+        }
+    }
+    writer.finish_run(run).expect("the run finishes");
+    let mut bytes = writer.into_sink();
+    let (damaged, marks_extent) = {
+        let file = RecordingFile::open(Arc::new(bytes.clone())).expect("the written file");
+        let dir = file.run_dir(run).expect("the run's directory");
+        let blocks = &dir.table(log).expect("the log").log_blocks;
+        assert!(blocks.len() >= 3, "the log spans at least three blocks");
+        let reads = dir.table(TableId::Carry(form)).expect("the read marks").log_blocks[0].extent;
+        ((blocks[1].first, blocks[1].last, blocks[1].extent), reads)
+    };
+    for extent in [damaged.2, marks_extent] {
+        let at = (extent.offset + u64::from(extent.stored) / 2) as usize;
+        bytes[at] ^= 0x5A;
+    }
+    let reader = open_file(bytes).expect("a file with a damaged log block opens");
+    assert!(reader.census().is_ok(), "the census counts bytes, it reads no log block");
+    let line = reader.line(0, &Choices::default()).expect("the session's line");
+    let generation = Generation::new(0);
+    let mut rng = Rng::new(103);
+    let (low, high) = (damaged.0, damaged.1);
+    let hours: Vec<Hour> = (0..150).map(|_| rng.hour(first, last)).chain([low, high, low - 1, high + 1, (low + high) / 2]).collect();
+    let damage = format!("hours {low} to {high}");
+    for hour in hours {
+        let at = reader_at(&reader, &line, hour);
+        let inside = low <= hour && hour <= high;
+        let mut batch = reader.batch(&generation);
+        let rows = batch.rows(&at, &[log, state]);
+        let appended = batch.appended(&at, log);
+        let births = batch.born(&line, log, hour..=hour);
+        let values = batch.column(&at, column(state, Field::Value(0)), Keys::All);
+        let sampled = batch.sampled(&at, state);
+        let mut answers = batch.run(None);
+        let rows = answers.take(rows).expect("rows are answered whatever one table holds");
+        assert!(
+            matches!(&*rows.frame().tables[state_table.index()], TableView::Complete(held) if held.len() == 1 && held.contains_key(7)),
+            "hour {hour}: the state table reads beside a damaged log"
+        );
+        assert_eq!(rows.table_sampled_at(state_table), None, "hour {hour}: damaged read marks leave the sampled hour unknown");
+        let values = answers.take(values).expect("a column beside a damaged log");
+        assert!(matches!(values.values.get(7), Cell::Value(scalar) if scalar.number() == Some(0)), "hour {hour}: the state table's value");
+        assert_eq!(values.sampled, None, "hour {hour}: damaged read marks leave a column's sampled hour unknown");
+        assert!(matches!(answers.take(sampled), Err(Refusal::Refused { name: "damaged", .. })), "hour {hour}: the damaged read marks, refused by name");
+        let log_view = &*rows.frame().tables[log_table.index()];
+        let appended = answers.take(appended);
+        let births = answers.take(births);
+        let (from, to) = (born.partition_point(|&at| at < hour) as u64, born.partition_point(|&at| at <= hour) as u64);
+        if inside {
+            assert!(matches!(log_view, TableView::Unavailable { reason } if reason.starts_with("damaged") && reason.contains(&damage)), "hour {hour}: the log is damaged at the hours of its damaged block, not {log_view:?}");
+            for refused in [appended.err(), births.err()] {
+                assert!(matches!(&refused, Some(Refusal::Refused { name: "damaged", detail }) if detail.contains(&damage)), "hour {hour}: {refused:?}");
+            }
+        } else {
+            let keys: Vec<Key> = (from..to).map(|row| 50_000 + Key::from(row)).collect();
+            assert!(matches!(log_view, TableView::Complete(held) if held.len() == keys.len() && keys.iter().all(|&key| held.contains_key(key))), "hour {hour}: the log's rows away from its damaged block");
+            let appended = appended.expect("the rows appended away from the damaged block");
+            assert_eq!(appended.rows.iter().map(|row| row.key).collect::<Vec<_>>(), keys, "hour {hour}");
+            let births = births.expect("births away from the damaged block");
+            assert_eq!(births.stretches.iter().map(|(_, rows)| rows.clone()).collect::<Vec<_>>(), vec![from..to], "hour {hour}");
+        }
+    }
+}
