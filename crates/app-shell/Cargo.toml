@@ -39,7 +39,12 @@ playback-clock.workspace = true
 pollster.workspace = true
 blake3.workspace = true
 png.workspace = true
-replay.workspace = true
+recording.workspace = true
+recording-facts.workspace = true
+recording-format.workspace = true
+replay = { workspace = true, features = ["recorded"] }
+replay-data.workspace = true
+replay-recording.workspace = true
 replay-files.workspace = true
 rfd.workspace = true
 replay-settings.workspace = true
