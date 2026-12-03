@@ -62,7 +62,6 @@ pub struct ColumnSpec {
     pub field: Field,
     pub kind: ColumnKind,
     pub class: Class,
-    pub optional: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -85,15 +84,14 @@ pub struct TableSpec {
 
 impl TableSpec {
     pub fn state(table: TableId, refresh: Refresh, truncatable: bool, fields: &[(ColumnKind, Class)]) -> TableSpec {
-        let mut columns = vec![ColumnSpec { field: Field::Alive, kind: ColumnKind::Number, class: Class::Rare, optional: false }];
+        let mut columns = vec![ColumnSpec { field: Field::Alive, kind: ColumnKind::Number, class: Class::Rare }];
         if truncatable {
-            columns.push(ColumnSpec { field: Field::Read, kind: ColumnKind::Number, class: Class::Hourly, optional: false });
+            columns.push(ColumnSpec { field: Field::Read, kind: ColumnKind::Number, class: Class::Hourly });
         }
         columns.extend(fields.iter().enumerate().map(|(at, &(kind, class))| ColumnSpec {
             field: Field::Value(u16::try_from(at).unwrap_or(u16::MAX)),
             kind,
             class,
-            optional: false,
         }));
         TableSpec { table, shape: Shape::State, order: Order::Birth, refresh, truncatable, capture: Capture::Full, owner: None, columns }
     }
@@ -102,7 +100,7 @@ impl TableSpec {
         let columns = fields
             .iter()
             .enumerate()
-            .map(|(at, &kind)| ColumnSpec { field: Field::Value(u16::try_from(at).unwrap_or(u16::MAX)), kind, class: Class::Rare, optional: false })
+            .map(|(at, &kind)| ColumnSpec { field: Field::Value(u16::try_from(at).unwrap_or(u16::MAX)), kind, class: Class::Rare })
             .collect();
         TableSpec { table, shape: Shape::Log, order: Order::Birth, refresh: Refresh::Hourly, truncatable: false, capture: Capture::Full, owner: None, columns }
     }
@@ -120,15 +118,6 @@ impl TableSpec {
     pub fn owned_by(mut self, field: u16) -> TableSpec {
         assert!(self.column(Field::Value(field)).is_some_and(|at| self.columns[at].kind == ColumnKind::Number), "an owner field is a declared number field");
         self.owner = Some(field);
-        self
-    }
-
-    pub fn optional(mut self, fields: &[u16]) -> TableSpec {
-        for &field in fields {
-            let at = self.column(Field::Value(field)).unwrap_or_else(|| panic!("field {field} is not declared"));
-            assert!(self.columns[at].kind == ColumnKind::Number, "an optional field is a number field");
-            self.columns[at].optional = true;
-        }
         self
     }
 
@@ -185,7 +174,6 @@ impl TableSpec {
             }
             out.u8(column.kind.tag());
             out.u8(column.class.tag());
-            out.u8(u8::from(column.optional));
         }
     }
 
@@ -232,11 +220,7 @@ impl TableSpec {
             };
             let kind = ColumnKind::from_tag(bytes.u8()?).ok_or_else(|| bad("names an unknown column kind"))?;
             let class = Class::from_tag(bytes.u8()?).ok_or_else(|| bad("names an unknown column class"))?;
-            let flags = bytes.u8()?;
-            if flags > 1 {
-                return Err(bad("names unknown column flags"));
-            }
-            columns.push(ColumnSpec { field, kind, class, optional: flags == 1 });
+            columns.push(ColumnSpec { field, kind, class });
         }
         Ok(TableSpec { table, shape, order, refresh, truncatable, capture, owner, columns })
     }

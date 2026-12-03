@@ -304,7 +304,7 @@ fn write_history(history: &History, codec: Codec, rule: CloseRule, commits: &[bo
     writer.fact("map layout", 9, b"opaque").expect("the facts are written");
     let run = writer.begin_run(RUN, RunStart { candidates: candidates(), loaded: Some(history.first - 3), ..start(history.first) }).expect("the run begins");
     let state = run.declare(
-        TableSpec::state(STATE, Refresh::Hourly, true, &[(ColumnKind::Number, Class::Hourly), (ColumnKind::Bytes, Class::Rare)]).owned_by(0).optional(&[0]),
+        TableSpec::state(STATE, Refresh::Hourly, true, &[(ColumnKind::Number, Class::Hourly), (ColumnKind::Bytes, Class::Rare)]).owned_by(0),
     );
     let staggered =
         run.declare(TableSpec::state(STAGGERED, Refresh::Daily { slot: history.slot }, false, &[(ColumnKind::Number, Class::Daily)]).captured(Capture::Map));
@@ -361,7 +361,6 @@ fn check_history(bytes: Vec<u8>, history: &History, committed: Option<Hour>) -> 
     prop_assert_eq!(&dir.start.candidates, &candidates());
     prop_assert_eq!(dir.start.loaded, Some(history.first - 3), "a run keeps the hour it was loaded at");
     prop_assert_eq!(dir.tables[table].spec.owner, Some(0));
-    prop_assert!(dir.tables[table].spec.columns[number].optional);
     prop_assert_eq!(dir.tables[table_at(&dir, STAGGERED)].spec.capture, Capture::Map);
     prop_assert_eq!(file.fact_table("countries").expect("the facts read"), Some(fact_table()));
     prop_assert_eq!(file.fact("map layout").expect("the facts read"), Some((9, b"opaque".to_vec())));
