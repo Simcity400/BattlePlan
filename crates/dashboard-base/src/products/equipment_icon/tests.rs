@@ -2249,3 +2249,90 @@ fn unverified_technology_parse_withholds_equipment_icon_fallback_and_warns() {
     let withheld = chosen(&content, &hour, &row, "solo_rifle").unwrap_err();
     assert!(withheld.contains("common/technologies/gone.txt"), "{withheld}");
 }
+
+#[test]
+fn a_recorded_facts_query_picks_the_pool_the_game_would_for_ideology_culture_faction_and_continent() {
+    use super::{Icon, IconContent, query_icon};
+    use content_reader_equipment_graphics::equipment_graphics;
+    use dataset::definitions::{
+        Continent, ContinentFact, IconDesigner, IconOwner, IconPlace, RecordedIcon,
+        VariantIconQuery,
+    };
+
+    content_reader_script::test_game::enter();
+    let units = equipment_types(&[br#"
+        equipments = {
+            zq_rifle = { is_archetype = yes type = infantry }
+            zq_rifle_1 = { archetype = zq_rifle }
+        }
+    "#])
+    .unwrap();
+    let pools = equipment_graphics::Content::from_texts(
+        &[br#"
+            default = { zq_rifle_1 = { pool = { icons = { GFX_zq_rifle_plain } } } }
+            zq_north = { zq_rifle_1 = { pool = { icons = { GFX_zq_rifle_north } } } }
+            FACTION_KRR = { zq_rifle_1 = { pool = { ideologies = { zq_red } cultures = { zq_west_gfx } icons = { GFX_zq_rifle_red_west } } } }
+        "#],
+        &equipment_graphics::Names {
+            countries: ["KRR".to_owned(), "MNN".to_owned()].into(),
+            continents: ["zq_north".to_owned()].into(),
+        },
+    )
+    .unwrap();
+    let content = IconContent::from_parts(
+        units,
+        Default::default(),
+        pools,
+        Default::default(),
+        ["GFX_zq_rifle_plain", "GFX_zq_rifle_north", "GFX_zq_rifle_red_west"]
+            .map(str::to_owned)
+            .into(),
+        Default::default(),
+    );
+    let place = |continent: Continent| -> Result<Option<IconPlace>, String> {
+        Ok(Some(IconPlace {
+            tag: "MNN".to_owned(),
+            faction_tags: vec!["KRR".to_owned(), "MNN".to_owned()],
+            capital_continent: continent,
+            continent_fact: Some(ContinentFact::State(7)),
+        }))
+    };
+    let query = |ideology: &str, continent: Continent| VariantIconQuery {
+        equipment: "zq_rifle_1".to_owned(),
+        entry: RecordedIcon::Pool,
+        capital: false,
+        designer: Ok(Some(IconDesigner {
+            place: place(continent.clone()),
+            ideology: Some(ideology.to_owned()),
+            culture: "zq_west_gfx".to_owned(),
+        })),
+        owner: Ok(Some(IconOwner {
+            place: place(continent),
+            tag: Ok("MNN".to_owned()),
+            technology_tag: Ok("MNN".to_owned()),
+            culture_2d: Ok(None),
+        })),
+    };
+    let north = || Continent::Known(Some("zq_north".to_owned()));
+    assert_eq!(
+        query_icon(&content, &query("zq_red", north())),
+        Ok(Some(Icon::Sprite("GFX_zq_rifle_red_west".into()))),
+        "a member of the faction with the pool's ideology and culture draws the faction's picture"
+    );
+    assert_eq!(
+        query_icon(&content, &query("zq_blue", north())),
+        Ok(Some(Icon::Sprite("GFX_zq_rifle_north".into()))),
+        "another ruling ideology falls to the capital's continent before the default"
+    );
+    assert_eq!(
+        query_icon(&content, &query("zq_blue", Continent::Known(None))),
+        Ok(Some(Icon::Sprite("GFX_zq_rifle_plain".into())))
+    );
+    let unknown = query_icon(&content, &query("zq_blue", Continent::OfState(7)));
+    assert!(
+        unknown
+            .as_ref()
+            .is_err_and(|why| why.contains("capital state 7 is absent from content")),
+        "a capital continent neither recorded nor in the content is named, never guessed: {unknown:?}"
+    );
+}

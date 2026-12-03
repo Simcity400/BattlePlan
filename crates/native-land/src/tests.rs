@@ -404,7 +404,7 @@ fn decorated_divisions_rank_the_divisions_holding_medals_with_their_counter_and_
     );
     assert_eq!(known(cell(at, "2", "template")).as_deref(), Some("Quell Vanguard"), "a template without a literal name is named from its key, its owner's own key first");
     assert!(matches!(cell(at, "1", "counter"), Cell::Art(art) if &*art.handle == "unit/1/zinfantry"), "the counter is the priority unit's: {:?}", cell(at, "1", "counter"));
-    assert!(matches!(cell(at, "2", "counter"), Cell::Art(art) if art.handle.contains("GFX_div_templ_4_large")), "a custom icon is the template's own: {:?}", cell(at, "2", "counter"));
+    assert!(matches!(cell(at, "2", "counter"), Cell::Art(art) if art.handle.starts_with("template/1/4/")), "a custom icon is the template's own, its priority unit kept for when the content declares no such picture: {:?}", cell(at, "2", "counter"));
     assert_eq!(known(cell(at, "1", "country")).as_deref(), Some("K00"));
     assert_eq!(known(cell(at, "2", "country")).as_deref(), Some("K02"), "a lent division counts for its expeditionary owner");
     assert_eq!(number(cell(at, "1", "medals")), whole(1));
@@ -460,6 +460,9 @@ fn enemy_killed_rounds_to_whole_men_and_a_counter_needs_a_priority_unit() {
     assert!(matches!(killed(Some((Some(500_000), Some(3)))), Value::NotRecorded(_)));
     assert!(counter(0, b"zinfantry", -1).is_none(), "a template without a priority unit has no counter");
     assert!(counter(3, b"", -1).is_none(), "nor one whose unit is unnamed");
+    assert_eq!(counter(3, b"zinfantry", 121), Some(dataset::art::template(121, Some("zinfantry"), "zinfantry")), "a custom icon keeps the priority unit the game draws when no such picture is declared");
+    assert_eq!(counter(3, b"", 7), Some(dataset::art::template(7, None, "custom")));
+    assert_eq!(counter(3, b"zinfantry", 0x8000), Some(dataset::art::unit("zinfantry", "zinfantry")), "an index the game reads as negative is no custom icon");
 }
 
 #[test]
