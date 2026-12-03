@@ -219,7 +219,7 @@ fn expected(first: Hour, steps: &[Vec<Step>], standings: Vec<Standing>, slot: u3
     History { first, rows, standings, slot, staggered }
 }
 
-fn write_history(history: &History, codec: Codec, rule: CloseRule, every: usize, refreshes: &[Vec<Option<i64>>]) -> (Vec<u8>, Vec<Vec<u8>>) {
+fn write_history(history: &History, codec: Codec, rule: CloseRule, commits: &[bool], refreshes: &[Vec<Option<i64>>]) -> (Vec<u8>, Vec<(Hour, Vec<u8>)>) {
     let mut writer = FileWriter::create(Vec::new()).expect("a new recording").with_codec(codec).with_rules(rules(rule));
     let run = writer.begin_run(RUN, start(history.first)).expect("the run begins");
     let state = run.declare(TableSpec::state(STATE, Refresh::Hourly, true, &[(ColumnKind::Number, Class::Hourly), (ColumnKind::Bytes, Class::Rare)]));
@@ -256,23 +256,21 @@ fn write_history(history: &History, codec: Codec, rule: CloseRule, every: usize,
             }
         }
         writer.end_hour(RUN, hour).expect("the hour ends");
-        if (at + 1) % every == 0 {
+        if commits[at] {
             writer.commit().expect("the revision commits");
-            prefixes.push(writer.sink().clone());
+            prefixes.push((hour, writer.sink().clone()));
         }
     }
     writer.finish_run(RUN).expect("the run finishes");
     (writer.into_sink(), prefixes)
 }
 
-fn check_history(bytes: Vec<u8>, history: &History, finished: bool) -> Result<(), TestCaseError> {
+fn check_history(bytes: Vec<u8>, history: &History, committed: Option<Hour>) -> Result<(), TestCaseError> {
     let file = open(bytes);
     let dir = file.run_dir(RUN).expect("the run directory reads");
     let last = history.first + history.rows.len() as Hour - 1;
-    if finished {
-        prop_assert_eq!(dir.through, last);
-        prop_assert!(dir.finished);
-    }
+    prop_assert_eq!(dir.through, committed.unwrap_or(last), "a run's frontier is its last committed hour");
+    prop_assert_eq!(dir.finished, committed.is_none());
     let table = table_at(&dir, STATE);
     let keys = file.keys(&dir.tables[table]).expect("the keys read");
     let number = column_of(&dir, table, Field::Value(0));
@@ -329,14 +327,14 @@ proptest! {
         refreshes in proptest::collection::vec(proptest::collection::vec(proptest::option::of(-3i64..3), STAGGERED_KEYS), 90),
         codec in codec(),
         rule in rule(),
-        every in 1usize..30,
+        commits in proptest::collection::vec(proptest::bool::weighted(0.3), 90),
     ) {
         let standings = standings[..steps.len()].to_vec();
         let history = expected(first, &steps, standings, slot, &refreshes);
-        let (bytes, prefixes) = write_history(&history, codec, rule, every, &refreshes);
-        check_history(bytes, &history, true)?;
-        for prefix in prefixes.into_iter().rev().take(3) {
-            check_history(prefix, &history, false)?;
+        let (bytes, prefixes) = write_history(&history, codec, rule, &commits, &refreshes);
+        check_history(bytes, &history, None)?;
+        for (hour, prefix) in prefixes {
+            check_history(prefix, &history, Some(hour))?;
         }
     }
 
@@ -344,6 +342,7 @@ proptest! {
     fn every_epoch_closes_by_the_close_rule_and_no_earlier(
         changes in proptest::collection::vec(proptest::collection::vec(any::<bool>(), 6), 1..120),
         rule in rule(),
+        commits in proptest::collection::vec(proptest::bool::weighted(0.3), 120),
     ) {
         const KEYS: u64 = 6;
         let mut writer = FileWriter::create(Vec::new()).expect("a new recording").with_rules(rules(rule));
@@ -357,6 +356,9 @@ proptest! {
                 }
             }
             writer.end_hour(RUN, hour as Hour).expect("the hour ends");
+            if commits[hour] {
+                writer.commit().expect("the revision commits");
+            }
         }
         writer.finish_run(RUN).expect("the run finishes");
         let file = open(writer.into_sink());
@@ -370,12 +372,14 @@ proptest! {
             prop_assert_eq!(pair[1].first, pair[0].last + 1, "epochs cover every hour once");
         }
         let threshold = u64::from(rule.r) * KEYS;
+        prop_assert!(entries.iter().all(|entry| entry.closed), "a finished run closes every epoch");
+        prop_assert_eq!(entries.iter().map(|entry| entry.parts.iter().map(|part| part.changes).sum::<u32>()).collect::<Vec<_>>(), entries.iter().map(|entry| entry.changes).collect::<Vec<_>>());
         for entry in &entries[..entries.len() - 1] {
             let span = entry.last - entry.first + 1;
             prop_assert!(span >= rule.floor.max(1), "closed before the floor: {:?}", entry);
             prop_assert!(u64::from(entry.changes) >= threshold || span >= rule.ceiling, "closed before the rule: {:?}", entry);
             if entry.last - 1 > entry.first {
-                let epoch = file.epoch(entry).expect("the epoch decodes");
+                let epoch = file.epoch(entry, entry.chunks()).expect("the epoch decodes");
                 let before = epoch.through(entry.last - 1) as u64;
                 let earlier = span - 1 >= rule.floor.max(1) && (before >= threshold || span - 1 >= rule.ceiling);
                 prop_assert!(!earlier, "could have closed an hour earlier: {:?}", entry);
@@ -426,7 +430,8 @@ fn a_long_run_reads_back_across_years_from_its_finished_file_and_from_commits_pa
         let file = open(bytes);
         let dir = file.run_dir(RUN).expect("the run directory reads");
         if let Some(through) = through {
-            assert!(dir.through <= through && dir.through >= through - crate::ids::HOURS_A_YEAR, "the frontier {} of a commit at {through}", dir.through);
+            assert_eq!(dir.through, through, "a commit's frontier is its last hour");
+            assert!(dir.tables[0].columns[0].recent.last().is_some_and(|entry| !entry.closed && entry.last == through), "the alive column's epoch is open at the commit");
         } else {
             assert_eq!(dir.through, HOURS - 1);
             assert!(dir.tables[0].columns.iter().all(|column| column.recent.is_empty()), "a finished run keeps every epoch in a year page");
@@ -455,41 +460,63 @@ fn a_long_run_reads_back_across_years_from_its_finished_file_and_from_commits_pa
 }
 
 #[test]
-fn a_file_cut_anywhere_opens_at_its_last_whole_revision() {
+fn a_file_cut_anywhere_opens_at_its_last_whole_revision_with_the_frontier_it_committed() {
+    let hourly = |key: usize, hour: Hour| i64::from(hour / (key as Hour + 1));
+    let rare = |hour: Hour| i64::from(hour / 37);
     let mut writer = FileWriter::create(Vec::new()).expect("a new recording").with_codec(Codec::Zstd);
-    let index = writer.begin_run(RUN, start(0)).expect("the run begins").declare(TableSpec::state(STATE, Refresh::Hourly, false, &[(ColumnKind::Number, Class::Hourly)]));
+    let index = writer
+        .begin_run(RUN, start(0))
+        .expect("the run begins")
+        .declare(TableSpec::state(STATE, Refresh::Hourly, false, &[(ColumnKind::Number, Class::Hourly), (ColumnKind::Number, Class::Rare)]));
     let mut revisions = Vec::new();
     for hour in 0..200 {
         let table = writer.run(RUN).expect("the run is open").state(index).expect("a state table");
         for key in 0..2 {
             let ordinal = table.born(key_of(key));
-            table.set(ordinal, 0, Cell::number(i64::from(hour / (key as Hour + 1))));
+            table.set(ordinal, 0, Cell::number(hourly(key, hour)));
+            table.set(ordinal, 1, Cell::number(rare(hour)));
         }
         writer.end_hour(RUN, hour).expect("the hour ends");
-        if (hour + 1) % 10 == 0 {
-            revisions.push(writer.commit().expect("the revision commits"));
+        if (hour + 1) % 10 == 0 || hour % 7 == 3 {
+            revisions.push((writer.commit().expect("the revision commits"), hour));
         }
     }
     let full = writer.into_sink();
     let mut cuts: Vec<usize> = (HEADER_BYTES..full.len()).step_by(97).collect();
-    for revision in &revisions {
+    for (revision, _) in &revisions {
         let length = revision.length as usize;
         cuts.extend([length - 1, length, (length + 1).min(full.len())]);
     }
     for cut in cuts {
-        let expected = revisions.iter().rev().find(|revision| revision.length as usize <= cut).copied();
+        let expected = revisions.iter().rev().find(|(revision, _)| revision.length as usize <= cut).copied();
         match RecordingFile::open(Arc::new(full[..cut].to_vec())) {
-            Ok(file) => assert_eq!(Some(file.revision()), expected, "cut at {cut}"),
+            Ok(file) => {
+                let (revision, frontier) = expected.unwrap_or_else(|| panic!("a file cut at {cut} opens before its first commit"));
+                assert_eq!(file.revision(), revision, "cut at {cut}");
+                let dir = file.run_dir(RUN).expect("the run directory reads");
+                assert_eq!(dir.through, frontier, "cut at {cut}");
+                let keys = file.keys(&dir.tables[0]).expect("the keys read");
+                for hour in [frontier, (frontier - 5).max(0)] {
+                    let values = column_at(&file, &dir, 0, 1, hour).expect("the column reads").expect("the hour is committed");
+                    let marks = column_at(&file, &dir, 0, 2, hour).expect("the column reads").expect("the hour is committed");
+                    for key in 0..2 {
+                        let ordinal = keys.ordinal(key_of(key)).expect("both keys are born at the first hour") as usize;
+                        assert_eq!(values[ordinal], OwnedCell::Number(hourly(key, hour)), "cut at {cut}, key {key}, hour {hour}");
+                        assert_eq!(marks[ordinal], OwnedCell::Number(rare(hour)), "cut at {cut}, key {key}, hour {hour}");
+                    }
+                }
+                assert_eq!(column_at(&file, &dir, 0, 1, frontier + 1).expect("the column reads"), None, "nothing past the frontier");
+            }
             Err(Refused::NoRevision) => assert_eq!(expected, None, "cut at {cut}"),
             Err(other) => panic!("a file cut at {cut} is refused: {other}"),
         }
     }
     let mut damaged = full;
-    let last = revisions[revisions.len() - 1];
+    let (last, _) = revisions[revisions.len() - 1];
     let root = last.length as usize - crate::envelope::FOOTER_BYTES - 2;
     damaged[root] ^= 0x5a;
     let file = open(damaged);
-    assert_eq!(file.revision(), revisions[revisions.len() - 2], "a damaged last root falls back to the revision before it");
+    assert_eq!(file.revision(), revisions[revisions.len() - 2].0, "a damaged last root falls back to the revision before it");
 }
 
 #[derive(Clone, Debug, PartialEq)]
