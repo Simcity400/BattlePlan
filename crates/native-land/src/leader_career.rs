@@ -471,18 +471,28 @@ impl LeaderCareerFold {
         if !dates.complete() {
             return;
         }
-        let rows: Vec<(u32, u128)> = if dates.whole || dates.moved { dates.rows() } else { dates.touched() };
+        let rows: Vec<(u32, u128)> = if (dates.whole && !dates.resumed) || dates.moved { dates.rows() } else { dates.touched() };
+        let mut read: Vec<((bool, i64, u128), u128, &[u8], i64, i64, Option<i64>)> = Vec::with_capacity(rows.len());
         for (slot, key) in rows {
-            let leader = (key >> 32) as u64;
             let Some(spelling) = dates.text(self.trait_date_fields[3], slot).filter(|b| !b.is_empty()) else {
                 continue;
             };
             let (Some(first_hour), Some(first_class)) = (dates.number(self.trait_date_fields[0], slot), dates.number(self.trait_date_fields[1], slot)) else {
                 continue;
             };
+            let gained = dates.number(self.trait_date_fields[2], slot);
+            let order = match gained.or((first_class == i64::from(GAIN_GAINED)).then_some(first_hour)) {
+                Some(gain) => (true, gain, u128::MAX - key),
+                None => (false, first_hour, key),
+            };
+            read.push((order, key, spelling, first_hour, first_class, gained));
+        }
+        read.sort_unstable_by_key(|row| row.0);
+        for (_, key, spelling, first_hour, first_class, gained) in read {
+            let leader = (key >> 32) as u64;
             let date_key = (leader, spelling.to_vec());
             let mut next = fold_trait_date(self.trait_dates.get(&date_key).copied(), first_hour as i32, first_class as u8);
-            if let Some(gained) = dates.number(self.trait_date_fields[2], slot) {
+            if let Some(gained) = gained {
                 next = fold_trait_date(Some(next), gained as i32, GAIN_GAINED);
             }
             if self.trait_dates.insert(date_key, next) != Some(next) {
