@@ -26,7 +26,7 @@ struct Mode {
 }
 
 thread_local! {
-    static MODE: RefCell<Mode> = RefCell::new(Mode { threads: Threads::Global, inline: crate::batch::INLINE_LANES });
+    static MODE: RefCell<Mode> = const { RefCell::new(Mode { threads: Threads::Global, inline: crate::batch::INLINE_LANES }) };
 }
 
 fn modes() -> Vec<Mode> {
