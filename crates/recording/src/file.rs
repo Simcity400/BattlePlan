@@ -289,7 +289,7 @@ impl Convert {
     }
 
     fn bulk(&self, words: &Words) -> bool {
-        !self.alive && !optional(self.kind) && !matches!(words, Words::Var(_))
+        !self.alive && !matches!(words, Words::Var(_))
     }
 
     fn owned(&self, cell: recording_format::Cell<'_>) -> io::Result<Cell<'static>> {
@@ -310,8 +310,23 @@ const _: () = assert!(
         && ABSENT == recording_format::State::Absent as u8
 );
 
-fn reason_word(number: i64) -> u32 {
-    recording_format::cell::reason_of(number).0
+fn plain_word(number: i64) -> u64 {
+    number as u64
+}
+
+fn optional_word(number: i64) -> u64 {
+    u64::from(number as u32)
+}
+
+fn plain_missing(state: u8, number: i64) -> Option<u32> {
+    (state == MISSING).then(|| recording_format::cell::reason_of(number).0)
+}
+
+fn optional_missing(state: u8, number: i64) -> Option<u32> {
+    match state {
+        VALUE if number == OPTIONAL_NONE => Some(NONE_REASON.0),
+        _ => plain_missing(state, number),
+    }
 }
 
 fn format_damage(error: io::Error) -> recording_format::Refused {
@@ -349,7 +364,10 @@ impl recording_format::EpochSink for Sink {
     fn snapshot_numbers(&mut self, states: &[u8], numbers: &[i64]) -> Result<(), recording_format::Refused> {
         let Some(epoch) = &mut self.epoch else { return Err(format_damage(io::Error::other("a snapshot before its epoch began"))) };
         if self.convert.bulk(&epoch.snapshot.words) {
-            epoch.snapshot.extend_numbers(states, numbers, reason_word);
+            match optional(self.convert.kind) {
+                true => epoch.snapshot.extend_numbers(states, numbers, optional_word, optional_missing),
+                false => epoch.snapshot.extend_numbers(states, numbers, plain_word, plain_missing),
+            }
             return Ok(());
         }
         for (&state, &number) in states.iter().zip(numbers) {
@@ -361,7 +379,10 @@ impl recording_format::EpochSink for Sink {
     fn numbers(&mut self, hour: Hour, ordinals: &[u32], states: &[u8], values: &[i64]) -> Result<(), recording_format::Refused> {
         let Some(epoch) = &mut self.epoch else { return Err(format_damage(io::Error::other("a change before its epoch began"))) };
         if self.convert.bulk(&epoch.changes.words) {
-            epoch.changes.extend_numbers(hour, ordinals, states, values, reason_word);
+            match optional(self.convert.kind) {
+                true => epoch.changes.extend_numbers(hour, ordinals, states, values, optional_word, optional_missing),
+                false => epoch.changes.extend_numbers(hour, ordinals, states, values, plain_word, plain_missing),
+            }
             return Ok(());
         }
         for ((&ordinal, &state), &value) in ordinals.iter().zip(states).zip(values) {

@@ -139,12 +139,12 @@ impl Words {
         }
     }
 
-    pub fn extend(&mut self, values: &[i64]) {
+    pub fn extend(&mut self, values: &[i64], word: impl Fn(i64) -> u64) {
         match self {
-            Words::One(words) => words.extend(values.iter().map(|&value| value as u8)),
-            Words::Two(words) => words.extend(values.iter().map(|&value| value as u16)),
-            Words::Four(words) => words.extend(values.iter().map(|&value| value as u32)),
-            Words::Eight(words) => words.extend(values.iter().map(|&value| value as u64)),
+            Words::One(words) => words.extend(values.iter().map(|&value| word(value) as u8)),
+            Words::Two(words) => words.extend(values.iter().map(|&value| word(value) as u16)),
+            Words::Four(words) => words.extend(values.iter().map(|&value| word(value) as u32)),
+            Words::Eight(words) => words.extend(values.iter().map(|&value| word(value))),
             Words::Var(spans) => spans.resize(spans.len() + values.len(), Span::default()),
         }
     }
@@ -267,14 +267,17 @@ impl Plane {
         self.states.push(VALUE);
     }
 
-    pub fn extend_numbers(&mut self, states: &[u8], numbers: &[i64], reason: impl Fn(i64) -> u32) {
+    pub fn extend_numbers(&mut self, states: &[u8], numbers: &[i64], word: impl Fn(i64) -> u64, missing: impl Fn(u8, i64) -> Option<u32>) {
         let start = self.states.len();
         self.states.extend_from_slice(states);
-        self.words.extend(numbers);
-        for (at, &state) in states.iter().enumerate().filter(|&(_, &state)| state != VALUE) {
-            self.words.set(start + at, 0);
-            if state == MISSING {
-                self.set_reason((start + at) as u32, reason(numbers[at]));
+        self.words.extend(numbers, word);
+        for (at, (&state, &number)) in states.iter().zip(numbers).enumerate() {
+            if let Some(reason) = missing(state, number) {
+                self.states[start + at] = MISSING;
+                self.words.set(start + at, 0);
+                self.set_reason((start + at) as u32, reason);
+            } else if state != VALUE && number != 0 {
+                self.words.set(start + at, 0);
             }
         }
     }
@@ -461,16 +464,19 @@ impl Changes {
         self.words.push(word);
     }
 
-    pub fn extend_numbers(&mut self, hour: Hour, ordinals: &[u32], states: &[u8], values: &[i64], reason: impl Fn(i64) -> u32) {
+    pub fn extend_numbers(&mut self, hour: Hour, ordinals: &[u32], states: &[u8], values: &[i64], word: impl Fn(i64) -> u64, missing: impl Fn(u8, i64) -> Option<u32>) {
         let start = self.hours.len();
         self.hours.resize(start + ordinals.len(), hour);
         self.ordinals.extend_from_slice(ordinals);
         self.states.extend_from_slice(states);
-        self.words.extend(values);
-        for (at, &state) in states.iter().enumerate().filter(|&(_, &state)| state != VALUE) {
-            self.words.set(start + at, 0);
-            if state == MISSING {
-                self.reasons.push(((start + at) as u32, reason(values[at])));
+        self.words.extend(values, word);
+        for (at, (&state, &value)) in states.iter().zip(values).enumerate() {
+            if let Some(reason) = missing(state, value) {
+                self.states[start + at] = MISSING;
+                self.words.set(start + at, 0);
+                self.reasons.push(((start + at) as u32, reason));
+            } else if state != VALUE && value != 0 {
+                self.words.set(start + at, 0);
             }
         }
     }

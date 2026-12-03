@@ -924,6 +924,27 @@ fn an_optional_value_that_is_none_is_missing_and_never_a_number() {
         crate::file::Convert { kind, alive: false, run_first: 0 }.plane(&mut plane, cell).expect("a 64-bit optional value reads");
         assert_eq!(plane.cell(0), Cell::Value(want), "{kind:?}: a stored number is a value, whatever its bits");
     }
+    use recording_format::EpochSink;
+    let written = [(0u8, 5i64), (0, recording_format::cell::OPTIONAL_NONE), (0, -1), (1, 2), (2, 0), (3, 0), (0, 0)];
+    let (states, numbers): (Vec<u8>, Vec<i64>) = written.iter().copied().unzip();
+    let ordinals: Vec<u32> = (0..written.len() as u32).collect();
+    for kind in [crate::Kind::OptionalI32, crate::Kind::OptionalU32, crate::Kind::I32, crate::Kind::U8, crate::Kind::I64, crate::Kind::OptionalU64] {
+        let convert = || crate::file::Convert { kind, alive: false, run_first: 0 };
+        let mut sink = crate::file::Sink { convert: convert(), epoch: None };
+        sink.begin(recording_format::ColumnKind::Number, 0, 1, written.len(), written.len()).expect("an epoch begins");
+        sink.snapshot_numbers(&states, &numbers).expect("a snapshot reads whole");
+        sink.numbers(1, &ordinals, &states, &numbers).expect("a change run reads whole");
+        let epoch = sink.epoch.expect("the epoch");
+        let mut one = crate::source::Plane::new(kind);
+        for &(state, number) in &written {
+            convert().plane(&mut one, recording_format::number_cell(state, number)).expect("a cell reads alone");
+        }
+        assert_eq!(epoch.snapshot, one, "{kind:?}: a snapshot read whole equals one read cell by cell");
+        for at in 0..written.len() {
+            assert_eq!(epoch.changes.cell(kind, at), one.cell(at), "{kind:?}: change {at} read whole equals the cell read alone");
+            assert_eq!(epoch.changes.words.get(at), one.words.get(at), "{kind:?}: change {at} holds the word the cell read alone holds");
+        }
+    }
     let (_, memory) = world();
     let reader = open_reader(memory, Limits::ASSIGNED, wall());
     assert_eq!(reader.text(RunId(0), crate::NONE_REASON), Some(crate::NONE_TEXT));
