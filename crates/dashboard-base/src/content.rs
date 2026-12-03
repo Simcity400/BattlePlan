@@ -51,10 +51,10 @@ fn localisation_in(
     let resolved = resolved()?;
     let language = recorded_language(source.replay_ref());
     localisation::read_shared(&resolved.layers, &language, |layers, language| {
-        let (localisation, diagnostics) = crate::catalogue::kept::kept(
+        let (localisation, diagnostics, _keeping) = crate::catalogue::kept::kept_behind(
             crate::catalogue::kept::place::<Localisation>(source, &options.cache_dir, &[]),
             || content_reader_layers::content::diagnostics::capture(|| {
-                localisation::read_cached(layers, language, &options.cache_dir)
+                localisation::read(layers, language).and_then(Localisation::packed)
             }),
         );
         diagnostics.credit();
