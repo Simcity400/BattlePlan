@@ -126,11 +126,11 @@ class Fixture(unittest.TestCase):
         values.update(changes)
         return argparse.Namespace(**values)
 
-    def packages(self):
-        pr.pack(self.pack_args(), root=self.repo, index=self.index)
+    def packages(self, feed=FEED):
+        pr.pack(self.pack_args(feed=feed), root=self.repo, index=self.index)
         deb = self.root / "deb"
         deb_listing = deb / pr.listing_name(self.index, "linux-deb-amd64", VERSION)
-        return [windows_package(self.root / "windows"), deb, appimage_package(self.root / "appimage", deb_listing)]
+        return [windows_package(self.root / "windows", feed=feed), deb, appimage_package(self.root / "appimage", deb_listing, feed=feed)]
 
     def aggregate(self, folders, out="candidate", **changes):
         values = dict(channel="nightly", version=VERSION, commit=COMMIT, feed=FEED, out=self.root / out, allow_fixtures=False,
