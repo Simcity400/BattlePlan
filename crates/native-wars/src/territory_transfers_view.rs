@@ -153,11 +153,7 @@ pub fn transfers_table(options: &Options, state: &State, population: &Population
 
     if transfers > 0 {
         let word = if transfers == 1 { "transfer" } else { "transfers" };
-        if partial {
-            b.end_note(&format!("At least {transfers} {word}: {PARTIAL}"));
-        } else {
-            b.end_note(&format!("{transfers} {word}"));
-        }
+        b.end_note(&format!("{transfers} {word}"));
     }
 
     if rows.is_empty() {

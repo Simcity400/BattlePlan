@@ -146,11 +146,7 @@ pub fn operations_table(_options: &Options, page: &Page, beside: &Beside<'_>, ho
             .text(outcome, text_of(&cells[OUTCOME]));
     }
     let noun = if page.total == 1 { "operation" } else { "operations" };
-    let shown = if page.bounded {
-        format!("At least {} {noun}: some hours' operations were not recorded", page.total)
-    } else {
-        format!("{} {noun}", page.total)
-    };
+    let shown = format!("{} {noun}", page.total);
     t.end_note(&shown);
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {

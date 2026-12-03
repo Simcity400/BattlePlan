@@ -192,11 +192,7 @@ pub fn battles_table(_options: &Options, page: &Page, beside: &Beside<'_>, hour:
     }
 
     let noun = if page.total == 1 { "battle" } else { "battles" };
-    let note = if page.bounded {
-        format!("At least {} {noun}: some hours' naval battles were not recorded", page.total)
-    } else {
-        format!("{} {noun}", page.total)
-    };
+    let note = format!("{} {noun}", page.total);
     t.end_note(&note);
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {

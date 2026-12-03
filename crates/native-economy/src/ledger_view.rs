@@ -143,7 +143,7 @@ pub fn ledger_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i
                 .status(state, status(&cells[ledger::STATUS]));
         }
     }
-    let shown = if page.bounded { format!("At least {} contracts: some hours' market events were not recorded", page.total) } else { format!("{} contracts", page.total) };
+    let shown = format!("{} contracts", page.total);
     t.end_note(&shown);
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
