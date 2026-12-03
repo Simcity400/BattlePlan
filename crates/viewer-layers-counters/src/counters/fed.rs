@@ -425,6 +425,10 @@ impl Layer for Fed {
         self.spec.moved_at(step, mirrors, into);
     }
 
+    fn moving(&self) -> Option<viewer_layer_core::layers::Moving> {
+        self.spec.moving()
+    }
+
     fn compose_with(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>) -> io::Result<()> {
         if self.jobs.is_none() {
             let (jobs, receive) = mpsc::channel();

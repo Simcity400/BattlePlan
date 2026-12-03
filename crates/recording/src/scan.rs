@@ -5,7 +5,7 @@ use std::sync::Arc;
 use crate::batch::{Ctx, Placed, Scope, filter, has_values};
 use crate::plane::{Plane, VALUE};
 use crate::source::{Epoch, RunInfo, TableInfo};
-use crate::{At, Cell, Changed, ColumnId, Field, History, Hour, Key, Line, Point, Refusal, Upcoming, Why};
+use crate::{At, Cell, Changed, ColumnId, Field, History, Hour, Key, Line, Moves, Point, Refusal, Upcoming, Why};
 
 fn ordered(from: Hour, to: Hour) -> (Hour, Hour, bool) {
     if to < from { (to, from, true) } else { (from, to, false) }
@@ -99,6 +99,74 @@ pub fn changed(ctx: &Ctx<'_>, from: &At, to: &At, columns: &[ColumnId]) -> Resul
         }
     }
     Ok(Changed::Keys { born: born.into_iter().collect(), died: died.into_iter().collect(), revived: revived.into_iter().collect(), cells })
+}
+
+pub fn moves(ctx: &Ctx<'_>, from: &At, to: &At, column: ColumnId) -> Result<Moves, Refusal> {
+    if from.revision != to.revision {
+        return Ok(Moves::Whole(Why::Revision));
+    }
+    if from.line != to.line {
+        return Ok(Moves::Whole(Why::Line));
+    }
+    let placed = match ctx.place(to) {
+        Ok(placed) => placed,
+        Err(Refusal::Gap(_)) => return Ok(Moves::Whole(Why::Gap)),
+        Err(other) => return Err(other),
+    };
+    let before = match ctx.place(from) {
+        Ok(before) => before,
+        Err(Refusal::Gap(_)) => return Ok(Moves::Whole(Why::Gap)),
+        Err(other) => return Err(other),
+    };
+    if before.index != placed.index {
+        return Ok(Moves::Whole(Why::Stretch));
+    }
+    let (low, high, _) = ordered(from.hour, to.hour);
+    let run = placed.stretch.run;
+    let (held, info) = ctx.table(run, column.table)?;
+    if info.standing_changes(low, high) {
+        return Ok(Moves::Whole(Why::Standing));
+    }
+    let mut set = Vec::new();
+    if low == high || !has_values(&info.standing_at(high)) {
+        return Ok(Moves::Set(set));
+    }
+    let kind = info.kind(column.field).ok_or_else(|| Refusal::refused("no such column", format!("{} has no column {:?}", info.title, column.field)))?;
+    let keys = ctx.keys(run, column.table)?;
+    let (mut entry, mut epoch) = ctx.epoch_at(held, info, column, low)?;
+    let mut start = epoch.changes.through(low);
+    let mut ended = Plane::new(kind);
+    loop {
+        for change in start..epoch.changes.len() {
+            let hour = epoch.changes.hours[change];
+            if hour > high {
+                break;
+            }
+            if let Some(key) = keys.key(epoch.changes.ordinals[change] as usize) {
+                set.push((hour, key, epoch.changes.cell(kind, change).into_owned()));
+            }
+        }
+        if epoch.last >= high || entry.last >= held.last {
+            break;
+        }
+        ended.assign(&epoch.snapshot);
+        ended.apply(&epoch.changes, 0..epoch.changes.len());
+        entry = ctx.entry(held, info, column, entry.last + 1)?;
+        epoch = ctx.epoch(run, column, &entry)?;
+        if epoch.first > high {
+            break;
+        }
+        for ordinal in 0..ended.len().max(epoch.snapshot.len()) {
+            let cell = epoch.snapshot.cell(ordinal);
+            if cell != ended.cell(ordinal)
+                && let Some(key) = keys.key(ordinal)
+            {
+                set.push((epoch.first, key, cell.into_owned()));
+            }
+        }
+        start = 0;
+    }
+    Ok(Moves::Set(set))
 }
 
 type Slice = (Arc<Epoch>, std::ops::Range<usize>);

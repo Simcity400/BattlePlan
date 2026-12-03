@@ -4,8 +4,9 @@ use replay_data::{BranchId, Hour, rows::TableId, rows::tables};
 use replay_frame::frame::{DecodedFrame, TableView};
 use std::{
     io,
-    sync::{Arc, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
 };
+use viewer_counter_products::map::province_tooltips::air_region::{SUPERSEDED, SampleSource, Span, roster};
 
 static BACKGROUND: OnceLock<Arc<Pool>> = OnceLock::new();
 
@@ -40,12 +41,31 @@ impl Columnar {
     }
 }
 
+fn said(refusal: &recording::Refusal) -> String {
+    match refusal {
+        recording::Refusal::Gap(gap) => format!("a gap in the recording: {}", gap.reason),
+        recording::Refusal::Outside { first, last } => format!("outside the recorded hours {first} to {last}"),
+        recording::Refusal::Beyond { through } => format!("beyond the last recorded hour {through}"),
+        recording::Refusal::Refused { name, detail } => format!("{name}: {detail}"),
+        recording::Refusal::Cancelled => "the read was cancelled".to_owned(),
+        recording::Refusal::Late => "the read was late".to_owned(),
+    }
+}
+
+fn line_of(reader: &recording::Reader, choices: &recording::Choices, branch: BranchId) -> Result<recording::Line, recording::Refused> {
+    if !reader.branches().branches.iter().any(|held| held.id == branch) {
+        return Err(recording::Refused { name: "no such branch", detail: format!("branch {branch} is not one of this recording's branches").into() });
+    }
+    reader.line(branch, choices)
+}
+
 struct ReaderRows {
     reader: recording::Reader,
     choices: recording::Choices,
     lines: Vec<(BranchId, recording::Line)>,
     tables: Vec<recording::TableId>,
     generation: recording::Generation,
+    rosters: ReaderRosters,
 }
 
 impl ReaderRows {
@@ -53,7 +73,7 @@ impl ReaderRows {
         if let Some((_, line)) = self.lines.iter().find(|(held, _)| *held == branch) {
             return Ok(line.clone());
         }
-        let line = self.reader.line(branch, &self.choices)?;
+        let line = line_of(&self.reader, &self.choices, branch)?;
         self.lines.push((branch, line.clone()));
         Ok(line)
     }
@@ -88,6 +108,64 @@ impl ReaderRows {
     }
 }
 
+struct RosterReading {
+    reader: recording::Reader,
+    choices: recording::Choices,
+    lines: Mutex<Vec<(BranchId, recording::Line)>>,
+    generation: recording::Generation,
+}
+
+#[derive(Clone)]
+pub struct ReaderRosters(Arc<RosterReading>);
+
+impl ReaderRosters {
+    fn new(reader: recording::Reader, choices: recording::Choices) -> Self {
+        Self(Arc::new(RosterReading { reader, choices, lines: Mutex::default(), generation: recording::Generation::new(0) }))
+    }
+
+    pub fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    fn line(&self, branch: BranchId) -> Result<recording::Line, String> {
+        let mut lines = self.0.lines.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((_, line)) = lines.iter().find(|(held, _)| *held == branch) {
+            return Ok(line.clone());
+        }
+        let line = line_of(&self.0.reader, &self.0.choices, branch).map_err(|why| format!("branch {branch} cannot be read: {why}"))?;
+        lines.push((branch, line.clone()));
+        Ok(line)
+    }
+}
+
+impl SampleSource for ReaderRosters {
+    fn span(&self, branch: BranchId, hour: Hour, superseded: &dyn Fn() -> bool) -> Result<Span, String> {
+        if superseded() {
+            return Err(SUPERSEDED.into());
+        }
+        let only = |sample| Ok(Span { first: hour, last: hour, samples: vec![(hour, sample)] });
+        let line = match self.line(branch) {
+            Ok(line) => line,
+            Err(why) => return only(Err(why)),
+        };
+        let reader = &self.0.reader;
+        let at = recording::At { revision: reader.revision(), line: line.id, hour };
+        let mut batch = reader.batch(&self.0.generation);
+        let slot = batch.rows(&at, &[recording::TableId::from(TableId::AirDailyRoster), recording::TableId::from(TableId::CountryLinks)]);
+        let answer = batch.run(None).take(slot);
+        match answer {
+            Ok(rows) => only(roster(rows.frame())),
+            Err(recording::Refusal::Late | recording::Refusal::Cancelled) if superseded() => Err(SUPERSEDED.into()),
+            Err(refusal) => only(Err(format!("hour {hour} of branch {branch} cannot be read: {}", said(&refusal)))),
+        }
+    }
+
+    fn first_hour(&self, _: &Replay, branch: BranchId, hour: Hour) -> Option<Hour> {
+        let line = self.line(branch).ok()?;
+        line.stretches.iter().rev().find(|stretch| stretch.first <= hour).map(|stretch| stretch.first)
+    }
+}
+
 enum Source {
     Columnar { cursor: Cursor, replay: Arc<Replay> },
     Reader(ReaderRows),
@@ -100,13 +178,21 @@ pub struct MapSource {
 impl MapSource {
     pub fn reading(reader: recording::Reader, choices: recording::Choices) -> Self {
         let tables = dashboard_base::map_tables::selected_tables().iter().map(|&table| recording::TableId::from(table)).collect();
-        Self { source: Source::Reader(ReaderRows { reader, choices, lines: Vec::new(), tables, generation: recording::Generation::new(0) }) }
+        let rosters = ReaderRosters::new(reader.clone(), choices.clone());
+        Self { source: Source::Reader(ReaderRows { reader, choices, lines: Vec::new(), tables, generation: recording::Generation::new(0), rosters }) }
     }
 
     pub fn roster_source(&self) -> Option<Arc<Natives>> {
         match &self.source {
             Source::Columnar { cursor, .. } => Some(Arc::clone(cursor.natives())),
             Source::Reader(_) => None,
+        }
+    }
+
+    pub fn roster_reader(&self) -> Option<ReaderRosters> {
+        match &self.source {
+            Source::Columnar { .. } => None,
+            Source::Reader(rows) => Some(rows.rosters.clone()),
         }
     }
 

@@ -253,6 +253,10 @@ pub trait Layer: Send {
         let _ = (step, mirrors, into);
     }
 
+    fn moving(&self) -> Option<Moving> {
+        None
+    }
+
     fn settle(&mut self, mirrors: &Mirrors, settling: Settling) -> io::Result<()>;
 
     fn stage(&mut self) -> io::Result<()> {
@@ -898,6 +902,13 @@ impl<T> Copy for Num<T> {}
 pub struct Text {
     pub table: TableId,
     pub column: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Moving {
+    pub table: TableId,
+    pub province: usize,
+    pub unit: fn(u64) -> viewer_runtime::unit_handle::Unit,
 }
 
 pub fn moved_provinces(
