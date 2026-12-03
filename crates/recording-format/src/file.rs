@@ -7,7 +7,7 @@ use crate::directory::{
 use crate::facts::{FACT_TABLE, FactTable};
 use crate::summary::SummaryBlock;
 use crate::envelope::{Extent, SectionKind, last_footer, open_section};
-use crate::epoch::{ChunkRange, Epoch, EpochBuild, EpochSink, decode_parts_into};
+use crate::epoch::{ChunkRange, Epoch, EpochBuild, EpochCursor, EpochSink, decode_parts_into};
 use crate::header::{HEADER_BYTES, check};
 use crate::ids::{Hour, Ordinal, RunId, year_of};
 use crate::keys::KeyMap;
@@ -149,24 +149,51 @@ impl RecordingFile {
         Ok(build.finish())
     }
 
-    pub fn epoch_into<S: EpochSink + ?Sized>(&self, entry: &EpochEntry, chunks: ChunkRange, sink: &mut S) -> Result<(), Refused> {
-        let differs = || Refused::damaged("an epoch", format!("differs from its directory entry at hour {}", entry.first));
-        let mut raws = Vec::with_capacity(entry.parts.len());
+    fn parts_into(&self, entry: &EpochEntry, raws: &mut Vec<Vec<u8>>) -> Result<(), Refused> {
+        raws.resize_with(entry.parts.len(), Vec::new);
         let mut after = entry.first;
-        for (at, part) in entry.parts.iter().enumerate() {
+        for (at, (part, raw)) in entry.parts.iter().zip(raws.iter_mut()).enumerate() {
             if part.after != after || part.through < after || (at > 0 && part.changes == 0) {
-                return Err(differs());
+                return Err(differs(entry));
             }
-            raws.push(self.section(&part.extent)?);
+            part.extent.read_into(&*self.read, self.revision.length, raw)?;
             after = part.through;
         }
+        Ok(())
+    }
+
+    fn parts(&self, entry: &EpochEntry) -> Result<Vec<Vec<u8>>, Refused> {
+        let mut raws = Vec::with_capacity(entry.parts.len());
+        self.parts_into(entry, &mut raws)?;
+        Ok(raws)
+    }
+
+    pub fn cursor<S: EpochSink + ?Sized>(&self, entry: &EpochEntry, sink: &mut S) -> Result<EpochCursor<Vec<u8>>, Refused> {
+        let mut cursor = EpochCursor::default();
+        self.reopen(entry, &mut cursor, sink)?;
+        Ok(cursor)
+    }
+
+    pub fn reopen<S: EpochSink + ?Sized>(&self, entry: &EpochEntry, cursor: &mut EpochCursor<Vec<u8>>, sink: &mut S) -> Result<(), Refused> {
+        self.parts_into(entry, cursor.parts_mut())?;
+        cursor.reopen(sink)?;
+        let last_part = entry.parts.last().map_or(entry.first, |part| part.through);
+        let fits = cursor.first() == entry.first && cursor.last() == last_part && last_part <= entry.last && cursor.keys() == entry.keys as usize && cursor.changes() == entry.changes as usize;
+        if !fits {
+            return Err(differs(entry));
+        }
+        Ok(())
+    }
+
+    pub fn epoch_into<S: EpochSink + ?Sized>(&self, entry: &EpochEntry, chunks: ChunkRange, sink: &mut S) -> Result<(), Refused> {
+        let raws = self.parts(entry)?;
         let parts: Vec<&[u8]> = raws.iter().map(Vec::as_slice).collect();
         let last_part = entry.parts.last().map_or(entry.first, |part| part.through);
         let mut checked = Checked { sink, entry, first: None, keys: 0, changes: 0 };
         decode_parts_into(&parts, chunks, &mut checked)?;
         let fits = checked.first == Some(entry.first) && last_part <= entry.last && checked.keys == entry.keys as usize && checked.changes == entry.changes as usize;
         if !fits {
-            return Err(differs());
+            return Err(differs(entry));
         }
         checked.sink.end(entry.last)
     }
@@ -202,6 +229,10 @@ impl RecordingFile {
         }
         Ok(amendments)
     }
+}
+
+fn differs(entry: &EpochEntry) -> Refused {
+    Refused::damaged("an epoch", format!("differs from its directory entry at hour {}", entry.first))
 }
 
 struct Checked<'s, S: EpochSink + ?Sized> {
@@ -246,10 +277,14 @@ impl<S: EpochSink + ?Sized> EpochSink for Checked<'_, S> {
         self.sink.numbers(hour, ordinals, states, values)
     }
 
+    fn number_run(&mut self, groups: &[(Hour, usize)], ordinals: &[Ordinal], states: &[u8], values: &[i64]) -> Result<(), Refused> {
+        self.sink.number_run(groups, ordinals, states, values)
+    }
+
     fn end(&mut self, last: Hour) -> Result<(), Refused> {
         let last_part = self.entry.parts.last().map_or(self.entry.first, |part| part.through);
         if last != last_part {
-            return Err(Refused::damaged("an epoch", format!("differs from its directory entry at hour {}", self.entry.first)));
+            return Err(differs(self.entry));
         }
         Ok(())
     }

@@ -41,6 +41,15 @@ pub trait Source: Send + Sync {
 
     fn epoch(&self, run: RunId, column: ColumnId, entry: &EpochEntry, chunks: Chunks) -> io::Result<Epoch>;
 
+    fn cursors(&self) -> bool {
+        false
+    }
+
+    fn cursor(&self, run: RunId, column: ColumnId, entry: &EpochEntry, plane: &mut Plane, reuse: Option<Box<dyn Cursor>>) -> io::Result<Box<dyn Cursor>> {
+        let _ = (run, column, entry, plane, reuse);
+        Err(io::Error::new(io::ErrorKind::Unsupported, "this source decodes whole epochs only"))
+    }
+
     fn keys(&self, run: RunId, table: TableId) -> io::Result<Vec<Key>>;
 
     fn lexicon(&self, run: RunId) -> io::Result<Lexicon>;
@@ -63,6 +72,26 @@ pub trait Source: Send + Sync {
 
     fn file(&self) -> Option<&RecordingFile> {
         None
+    }
+}
+
+pub trait Cursor: Send {
+    fn first(&self) -> Hour;
+
+    fn restart(&mut self, plane: &mut Plane) -> io::Result<()>;
+
+    fn advance(&mut self, plane: &mut Plane, hour: Hour) -> io::Result<()>;
+
+    fn done(&self) -> bool;
+
+    fn held(&self) -> usize;
+
+    fn recycle(self: Box<Self>) -> Box<dyn std::any::Any + Send>;
+}
+
+impl std::fmt::Debug for dyn Cursor {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(out, "Cursor({})", self.first())
     }
 }
 
