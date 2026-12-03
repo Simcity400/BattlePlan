@@ -484,7 +484,7 @@ fn a_file_cut_anywhere_opens_at_its_last_whole_revision() {
             Err(other) => panic!("a file cut at {cut} is refused: {other}"),
         }
     }
-    let mut damaged = full.clone();
+    let mut damaged = full;
     let last = revisions[revisions.len() - 1];
     let root = last.length as usize - crate::envelope::FOOTER_BYTES - 2;
     damaged[root] ^= 0x5a;
