@@ -1711,7 +1711,7 @@ impl Viewer {
 
     fn tick_playhead(&mut self, seconds: f64, last: i32) {
         if let Some(side) = &self.playhead_map {
-            side.entry().follow_rate();
+            side.clock().follow_rate();
         }
         if self.playing
             && let Some(head) = &mut self.playhead
@@ -1831,7 +1831,7 @@ impl Viewer {
         let Some(sample) = self.head_sample() else { return };
         let (Some(hosted), Some(side)) = (self.hosted.as_mut(), self.playhead_map.as_ref()) else { return };
         let sought = hosted.reader != Some(sample.generation);
-        let epoch = side.entry().follow(sample.position, sample.playing, sample.hours_per_second, Instant::now(), sought);
+        let epoch = side.clock().follow(sample.position, sample.playing, sample.hours_per_second, Instant::now(), sought);
         if sought {
             hosted.generations.push((epoch, sample.generation));
             hosted.reader = Some(sample.generation);
@@ -1928,7 +1928,7 @@ impl Viewer {
     fn side_opened(&mut self, side: viewer_playback::side::SideThread) {
         self.playhead_map = Some(side);
         if let Some(hosted) = &mut self.hosted {
-            let epoch = self.playhead_map.as_ref().map(|side| side.entry().playhead().epoch());
+            let epoch = self.playhead_map.as_ref().map(|side| side.clock().epoch());
             hosted.reader = hosted.opening.filter(|_| self.private_playhead);
             hosted.generations = hosted.reader.zip(epoch).map(|(generation, epoch)| (epoch, generation)).into_iter().collect();
             self.give_reader();
@@ -2437,7 +2437,7 @@ impl Viewer {
         let side = self.live_map()?;
         let view = self.layer_view();
         (self.playhead.is_some_and(|head| head.branch == request.branch)
-            && request.epoch == side.entry().playhead().epoch()
+            && request.epoch == side.clock().epoch()
             && request.country == side.products().ours
             && side.same_buildings_request(&request.view, &view)
             && (!side.has_lagging_scripts() || (side.scripts_view_matches(&view)
@@ -4209,7 +4209,7 @@ impl Viewer {
             self.last_step = now;
             if self.hosted.is_some() {
                 if let Some(side) = &self.playhead_map {
-                    side.entry().follow_rate();
+                    side.clock().follow_rate();
                 }
             } else if let Some(head) = self.playhead
                 && let Some((_, last)) = document.playback.range(head.branch)
@@ -4251,7 +4251,9 @@ impl Viewer {
                 }
                 Ok(side) => {
                     self.head_rows.open_clicks(side.views());
-                    document.playback.read_rosters_of(side.entry());
+                    if let Some(entry) = side.playhead_entry() {
+                        document.playback.read_rosters_of(entry);
+                    }
                     let released = document.playback.release_source();
                     self.retire(released);
                     self.presented.reopened = true;

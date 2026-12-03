@@ -55,7 +55,7 @@ impl Clock {
         hour.clamp(self.first, self.last)
     }
 
-    pub(crate) fn position(&self, now: Instant) -> f64 {
+    pub fn position(&self, now: Instant) -> f64 {
         if let Some((_, hour)) = self.held { return f64::from(hour); }
         let position = match self.since {
             Some(since) if self.playing => self.position + now.saturating_duration_since(since).as_secs_f64() * self.speed,

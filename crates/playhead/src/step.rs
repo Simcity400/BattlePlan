@@ -31,6 +31,10 @@ impl Step {
         Self { epoch, first, last, piece: Some(0), tables, hours, ..Self::default() }
     }
 
+    pub fn reset_at(epoch: u64, hour: Hour) -> Self {
+        Self { epoch, first: hour, last: hour, piece: Some(0), reset: true, ..Self::default() }
+    }
+
     pub fn first(&self) -> Hour {
         self.first
     }
