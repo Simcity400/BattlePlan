@@ -5,7 +5,7 @@ use dataset::fold::Facts;
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Identities, Identity, Instance, Registration, State};
 use replay_data::rows::{
-    CountryLinkRow, PeaceConferenceSpanRow, PeaceOutcomeRow, PeaceSettlementRow, SettledPeaceAction, SettledPeaceTransfer, TableId, TagNameRow,
+    CountryLinkRow, PeaceConferenceSpanRow, PeaceOutcomeRow, PeaceSettlementRow, SettledPeaceAction, SettledPeaceTransfer, TableId, TagHolderRow, TagNameRow,
 };
 use timeline::Span;
 use views::{OptionValue, Program};
@@ -508,7 +508,7 @@ fn stores(hours: u32, mut write: impl FnMut(&mut replay_journal::synthetic::Synt
     }
 }
 
-fn transfers_taken_up_after(hours: u32, write: fn(&mut replay_journal::synthetic::Synthetic, u32), stop: Option<usize>) -> Taken {
+fn transfers_taken_up_after(hours: u32, write: impl Fn(&mut replay_journal::synthetic::Synthetic, u32), stop: Option<usize>) -> Taken {
     use dataset::fold::{self, Hour};
     use dataset::source::{Listings, StoreInputs};
     let facts = facts();
@@ -598,5 +598,29 @@ fn territory_transfers_taken_up_at_any_hour_keep_the_holder_history_of_two_holde
         for (kept, continued) in unbroken.iter().zip(&resumed) {
             assert!(kept == continued, "taken up after {stop} recorded hours: the territory transfers differ at hour {}", kept.0);
         }
+    }
+}
+
+fn one_number_spelled_twice(s: &mut replay_journal::synthetic::Synthetic, h: u32, partly: TagHolderRow) {
+    use replay_journal::synthetic::{Input, Sample};
+    let tag_names: Vec<TagNameRow> = TAGS.iter().enumerate().map(|(i, tag)| TagNameRow { number: i as u32 + 2, tag: tag.as_bytes().to_vec() }).collect();
+    snapshot(s, TableId::TagNames, &tag_names);
+    match h {
+        0 => snapshot(s, TableId::TagHolders, &[holder("ZQC", 3, 2, id(ORDINARY, 2))]),
+        1 => s.table(TableId::TagHolders, Input::Snapshot { rows: &[partly], partial: Some(1), read: true, sample: Sample::FromReadBit }).unwrap(),
+        _ => snapshot(s, TableId::TagHolders, &[holder("AAA", 1, 7, id(ORDINARY, 7)), holder("ZZZ", 1, 3, id(ORDINARY, 3)), holder("ZQC", 3, 2, id(ORDINARY, 2))]),
+    }
+    snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: id(ORDINARY, 2), canonical_slot: 2 }]);
+    snapshot(s, TableId::PeaceConferenceSpans, &Vec::<PeaceConferenceSpanRow>::new());
+    snapshot(s, TableId::PeaceOutcomes, &Vec::<PeaceOutcomeRow>::new());
+    snapshot(s, TableId::PeaceSettlements, &Vec::<PeaceSettlementRow>::new());
+}
+
+#[test]
+fn territory_transfers_spell_a_tag_number_two_holder_rows_spell_differently_alike_whichever_one_storage_held_first() {
+    let first_aaa = transfers_taken_up_after(5, |s, h| one_number_spelled_twice(s, h, holder("AAA", 1, 7, id(ORDINARY, 7))), None);
+    let first_zzz = transfers_taken_up_after(5, |s, h| one_number_spelled_twice(s, h, holder("ZZZ", 1, 3, id(ORDINARY, 3))), None);
+    for (one, other) in first_aaa.iter().zip(&first_zzz) {
+        assert!(one.2 == other.2, "hour {}: the same holders hand over another spelling for which one a partial read stored first", one.0);
     }
 }
