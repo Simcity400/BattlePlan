@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use crate::bits::{Bytes, Out, packed, packed_bytes, plane_bytes};
+use crate::bits::{Bytes, Out, packed, packed_bytes, plane_bytes, unpack_range};
 use crate::cell::{Cell, ColumnKind, State, Value, reason_of, reason_slot};
 use crate::envelope::{SectionKind, open_section, section};
 use crate::ids::{HOURS_A_DAY, Hour, Ordinal};
@@ -413,34 +413,53 @@ impl Prior {
         let number_bytes = bytes.raw(packed_bytes(numbered, number_width))?;
         let number_at = |at: usize| base.wrapping_add(packed(number_bytes, number_width, at) as i64);
         if self.kind == ColumnKind::Number {
-            let (mut ordinals, mut states, mut values): (Vec<Ordinal>, Vec<u8>, Vec<i64>) = (Vec::new(), Vec::new(), Vec::new());
+            let (mut keys, mut ordinals, mut states, mut deltas, mut values): (Vec<u64>, Vec<Ordinal>, Vec<u8>, Vec<i64>, Vec<i64>) = Default::default();
             let mut numbers_read = 0usize;
             let mut at = 0usize;
             for &(hour, held) in &runs {
-                ordinals.clear();
-                states.clear();
-                values.clear();
+                keys.clear();
+                unpack_range(key_bytes, key_width, at..at + held, &mut keys, |delta| delta);
                 let mut key = 0u64;
-                for at in at..at + held {
-                    key = key.saturating_add(packed(key_bytes, key_width, at));
-                    let ordinal = Ordinal::try_from(key).map_err(|_| bad("names a key out of range"))? as usize;
-                    if ordinal >= self.numbers.len() {
-                        self.numbers.resize(ordinal + 1, 0);
-                        self.states.resize(ordinal + 1, ABSENT);
+                for slot in &mut keys {
+                    key = key.saturating_add(*slot);
+                    *slot = key;
+                }
+                let top = Ordinal::try_from(key).map_err(|_| bad("names a key out of range"))? as usize;
+                if held > 0 && top >= self.numbers.len() {
+                    self.numbers.resize(top + 1, 0);
+                    self.states.resize(top + 1, ABSENT);
+                }
+                ordinals.clear();
+                ordinals.extend(keys.iter().map(|&key| key as Ordinal));
+                states.clear();
+                if planed {
+                    states.extend((at..at + held).map(state_at));
+                } else {
+                    states.resize(held, VALUE);
+                }
+                let numbered = if planed { states.iter().filter(|&&state| carries(state)).count() } else { held };
+                deltas.clear();
+                unpack_range(number_bytes, number_width, numbers_read..numbers_read + numbered, &mut deltas, |delta| base.wrapping_add(delta as i64));
+                numbers_read += numbered;
+                values.clear();
+                if planed {
+                    let mut delta = deltas.iter();
+                    for (&ordinal, &state) in ordinals.iter().zip(&states) {
+                        let ordinal = ordinal as usize;
+                        let raw = if carries(state) { delta.next().copied().unwrap_or(0) } else { 0 };
+                        let number = if state == VALUE && self.states[ordinal] == VALUE { self.numbers[ordinal].wrapping_add(raw) } else { raw };
+                        self.numbers[ordinal] = number;
+                        self.states[ordinal] = state;
+                        values.push(number);
                     }
-                    let state = state_at(at);
-                    let raw = if carries(state) {
-                        numbers_read += 1;
-                        number_at(numbers_read - 1)
-                    } else {
-                        0
-                    };
-                    let number = if state == VALUE && self.states[ordinal] == VALUE { self.numbers[ordinal].wrapping_add(raw) } else { raw };
-                    self.numbers[ordinal] = number;
-                    self.states[ordinal] = state;
-                    ordinals.push(ordinal as Ordinal);
-                    states.push(state);
-                    values.push(number);
+                } else {
+                    for (&ordinal, &raw) in ordinals.iter().zip(&deltas) {
+                        let ordinal = ordinal as usize;
+                        let number = if self.states[ordinal] == VALUE { self.numbers[ordinal].wrapping_add(raw) } else { raw };
+                        self.numbers[ordinal] = number;
+                        self.states[ordinal] = VALUE;
+                        values.push(number);
+                    }
                 }
                 sink.numbers(hour, &ordinals, &states, &values)?;
                 at += held;
