@@ -531,13 +531,21 @@ fn project_into<P: Projection>(
     let beside = Beside::new(reads, sides);
     let series = placement.view.reads.first().is_some_and(|read| read.dataset.shape == dataset::Shape::Series);
     work.projections += 1;
-    work.rows_projected += content_rows(content, hour);
     if series && !projection.steps() && let Some(state) = content.table() {
+        work.rows_projected += content_rows(content, hour);
         work.rows_labeled += state.table.len() as u64;
         let labeled = Content::Table(views::series::label_state(state, &beside));
         return projection.project(&placement.options, &labeled, &beside, hour);
     }
-    projection.project(&placement.options, content, &beside, hour)
+    let Some(kept) = content.slice().and_then(|slice| slice.window.kept()) else {
+        work.rows_projected += content_rows(content, hour);
+        return projection.project(&placement.options, content, &beside, hour);
+    };
+    let (visits, rows) = kept.tally();
+    let model = projection.project(&placement.options, content, &beside, hour);
+    let (after, read) = kept.tally();
+    work.rows_projected += if after > visits { read.saturating_sub(rows) } else { content_rows(content, hour) };
+    model
 }
 
 impl<P: Projection> Widget<P>

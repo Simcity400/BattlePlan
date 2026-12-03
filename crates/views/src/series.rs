@@ -1,5 +1,6 @@
-use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use dataset::{Descriptor, State};
 use dataset::chart_read::{self, Read};
@@ -12,7 +13,7 @@ use dataset::stream::Dark;
 use widget_time_chart::{Darkness, Form, Role, TimeChartBuilder, TimeChartModel, Who};
 
 use crate::common::{COUNTRIES, COUNTRY, FOLLOW, TOP};
-use crate::window::{Base, Gain, Slice};
+use crate::window::{Base, Gain, Opened, Slice};
 use crate::{Beside, Options};
 
 #[derive(Clone, Debug)]
@@ -891,6 +892,149 @@ fn partly(coverage: Option<&Bucket>) -> bool {
     coverage.is_some_and(|c| c.sum.flags & flag::VALUE != 0 && c.sum.flags & flag::MISSING != 0)
 }
 
+#[derive(Clone, Debug)]
+struct Cover {
+    dark: Option<(Darkness, Arc<str>)>,
+    partly: bool,
+}
+
+type Summed = (Summary, (i64, i64));
+
+#[derive(Debug)]
+struct Cells<T> {
+    base: i64,
+    cells: Vec<Option<T>>,
+}
+
+impl<T> Default for Cells<T> {
+    fn default() -> Self {
+        Cells { base: 0, cells: Vec::new() }
+    }
+}
+
+impl<T: Clone> Cells<T> {
+    fn get(&mut self, at: i64, filled: &mut u64, fill: impl FnOnce() -> T) -> T {
+        if self.cells.is_empty() {
+            self.base = at;
+        } else if at < self.base {
+            let mut grown: Vec<Option<T>> = Vec::with_capacity(self.cells.len());
+            grown.resize_with(usize::try_from(self.base - at).unwrap_or(0), || None);
+            grown.append(&mut self.cells);
+            self.cells = grown;
+            self.base = at;
+        }
+        let index = usize::try_from(at - self.base).unwrap_or(0);
+        if index >= self.cells.len() {
+            self.cells.resize_with(index + 1, || None);
+        }
+        if let Some(cell) = &self.cells[index] {
+            return cell.clone();
+        }
+        *filled += 1;
+        let cell = fill();
+        self.cells[index] = Some(cell.clone());
+        cell
+    }
+}
+
+#[derive(Debug, Default)]
+struct Columns {
+    present: BTreeMap<u64, BTreeSet<i64>>,
+    cover: Cells<Cover>,
+    lines: HashMap<(u64, Scale), Cells<Summed>>,
+}
+
+#[derive(Debug, Default)]
+pub struct Kept {
+    columns: Mutex<Columns>,
+    visits: AtomicU64,
+    projected: AtomicU64,
+}
+
+impl Kept {
+    pub fn saw(&self, bucket: i64, buckets: &BTreeMap<u64, Bucket>) {
+        let mut columns = self.lock();
+        for key in buckets.keys().copied().filter(|key| *key != RECORDED) {
+            columns.present.entry(key).or_default().insert(bucket);
+        }
+    }
+
+    pub fn tally(&self) -> (u64, u64) {
+        (self.visits.load(Ordering::Relaxed), self.projected.load(Ordering::Relaxed))
+    }
+
+    pub(crate) fn count(&self, rows: u64) {
+        self.visits.fetch_add(1, Ordering::Relaxed);
+        self.projected.fetch_add(rows, Ordering::Relaxed);
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Columns> {
+        self.columns.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+struct Closed<'a> {
+    read: &'a Read,
+    scale: Scale,
+    kept: Option<(&'a Kept, MutexGuard<'a, Columns>)>,
+    filled: u64,
+}
+
+impl<'a> Closed<'a> {
+    fn of(read: &'a Read, scale: Scale, kept: Option<&'a Kept>) -> Closed<'a> {
+        Closed { read, scale, kept: kept.map(|kept| (kept, kept.lock())), filled: 0 }
+    }
+
+    fn stored(&self, entered: &[u64]) -> BTreeSet<u64> {
+        let mut stored: BTreeSet<u64> = entered.iter().copied().collect();
+        match &self.kept {
+            Some((_, columns)) => {
+                let (a, b) = (self.read.first, self.read.first + self.read.closed.len() as i64);
+                stored.extend(columns.present.iter().filter(|(_, at)| at.range(a..b).next().is_some()).map(|(key, _)| *key));
+            }
+            None => {
+                for bucket in &self.read.closed {
+                    stored.extend(bucket.keys().copied());
+                }
+                stored.remove(&RECORDED);
+            }
+        }
+        stored
+    }
+
+    fn summed(&mut self, i: usize, key: u64) -> Summed {
+        let (read, scale, at) = (self.read, self.scale, self.read.first + i as i64);
+        let fill = || {
+            let own = read.closed[i].get(&key);
+            (held(own, scale), own.map_or((0, 0), |b| b.sum.extent()))
+        };
+        match &mut self.kept {
+            Some((_, columns)) => columns.lines.entry((key, scale)).or_default().get(at, &mut self.filled, fill),
+            None => fill(),
+        }
+    }
+
+    fn cover(&mut self, i: usize) -> Cover {
+        let (read, at) = (self.read, self.read.first + i as i64);
+        let fill = || {
+            let recorded = read.closed[i].get(&RECORDED);
+            Cover { dark: recorded.filter(|b| dark_only(&b.sum.summary())).map(band_of), partly: partly(recorded) }
+        };
+        match &mut self.kept {
+            Some((_, columns)) => columns.cover.get(at, &mut self.filled, fill),
+            None => fill(),
+        }
+    }
+}
+
+impl Drop for Closed<'_> {
+    fn drop(&mut self) {
+        if let Some((kept, _)) = &self.kept {
+            kept.count(self.filled);
+        }
+    }
+}
+
 fn read_of(slice: &Slice) -> Result<&Read, String> {
     match &slice.window.base {
         Base::Series(read) => Ok(read),
@@ -931,15 +1075,26 @@ fn coverage_changes(bands: &mut Vec<Band>, hour: i32, held: &Held) {
 }
 
 pub fn gaps(read: &Read, first: i32, gains: &[(i32, Gain)]) -> Vec<Band> {
+    let recorded: Vec<(i32, Held)> = gains
+        .iter()
+        .filter_map(|(_, gain)| match gain {
+            Gain::Series(chart_read::Gain::Hour { hour, changes }) => changes.iter().find(|(k, _)| *k == RECORDED).map(|(_, held)| (*hour, held.clone())),
+            Gain::Series(chart_read::Gain::Closed { .. }) | Gain::History { .. } | Gain::Log { .. } => None,
+        })
+        .collect();
+    banded(&mut Closed::of(read, Scale::default(), None), first, &recorded)
+}
+
+fn banded(closed: &mut Closed<'_>, first: i32, recorded: &[(i32, Held)]) -> Vec<Band> {
+    let read = closed.read;
     let mut out: Vec<Band> = Vec::new();
     let span = |i: usize| {
         let at = read.first + i as i64;
         (i32::try_from(bucket_start(at, read.shift)).unwrap_or(i32::MIN).max(first), i32::try_from(bucket_start(at + 1, read.shift) - 1).unwrap_or(i32::MAX))
     };
-    for (i, bucket) in read.closed.iter().enumerate() {
-        let Some(b) = bucket.get(&RECORDED).filter(|b| dark_only(&b.sum.summary())) else { continue };
+    for i in 0..read.closed.len() {
+        let Some((kind, why)) = closed.cover(i).dark else { continue };
         let (first, last) = span(i);
-        let (kind, why) = band_of(b);
         match out.last_mut() {
             Some((_, Some(end), k, r)) if *end + 1 == first && *k == kind && *r == why => *end = last,
             _ => out.push((first, Some(last), kind, why)),
@@ -953,11 +1108,8 @@ pub fn gaps(read: &Read, first: i32, gains: &[(i32, Gain)]) -> Vec<Band> {
             _ => out.push((at, None, kind, why)),
         }
     }
-    for (_, gain) in gains {
-        let Gain::Series(chart_read::Gain::Hour { hour, changes }) = gain else { continue };
-        if let Some((_, held)) = changes.iter().find(|(k, _)| *k == RECORDED) {
-            coverage_changes(&mut out, *hour, held);
-        }
+    for (hour, held) in recorded {
+        coverage_changes(&mut out, *hour, held);
     }
     out
 }
@@ -985,31 +1137,31 @@ fn settled(mut readings: Vec<(i32, Value)>) -> Vec<(i32, Value)> {
     out
 }
 
-struct Window<'a> {
+struct Window<'a, 'c> {
     look: &'a Look,
     scale: Scale,
     read: &'a Read,
-    changed: &'a BTreeMap<u64, Vec<(i32, Value)>>,
+    changed: &'a dyn Fn(u64) -> Vec<(i32, Value)>,
     hourly: Option<&'a BTreeMap<u64, Vec<(i32, Held)>>>,
     stored: &'a BTreeSet<u64>,
     first: i32,
     hour: i32,
+    closed: &'a mut Closed<'c>,
 }
 
-impl Window<'_> {
+impl Window<'_, '_> {
     fn ends(&self, segs: &[(u64, i32, i32)], z: i32) -> bool {
         z < self.hour && !segs.iter().any(|(_, a, _)| *a == z + 1)
     }
 
-    fn line(&self, b: &mut TimeChartBuilder, line_key: &str, who: Who, segs: &[(u64, i32, i32)]) {
-        let (look, scale, read) = (self.look, self.scale, self.read);
+    fn line(&mut self, b: &mut TimeChartBuilder, line_key: &str, who: Who, segs: &[(u64, i32, i32)]) {
+        let (look, scale, read, changed) = (self.look, self.scale, self.read, self.changed);
         let absent = value_scaled(look, scale, &Held::Absent);
-        let changed = |key: u64| self.changed.get(&key).map_or(&[][..], Vec::as_slice);
         let mut readings: Vec<(i32, Value)> = Vec::new();
         if let Some(hourly) = self.hourly.filter(|_| !read.closed.is_empty()) {
             for &(key, a, z) in segs {
                 let mut all: Vec<(i32, Value)> = hourly.get(&key).map(|h| h.iter().map(|(at, held)| (*at, value_scaled(look, scale, held))).collect()).unwrap_or_default();
-                all.extend(changed(key).iter().cloned());
+                all.extend(changed(key));
                 stint(&mut readings, &all, a, z, false);
                 if self.ends(segs, z) {
                     readings.push((z + 1, absent.clone()));
@@ -1018,13 +1170,13 @@ impl Window<'_> {
             b.line(line_key, who).readings(settled(readings));
             return;
         }
-        let (shift, origin, edge) = (read.shift, origin(read), edge(read));
+        let (shift, origin, edge, first) = (read.shift, origin(read), edge(read), self.first);
         let windowed = !read.closed.is_empty() && segs.iter().any(|(key, ..)| self.stored.contains(key));
         for &(key, a, z) in segs {
             let from = a.max(edge);
             if from <= z.min(self.hour) {
                 let mut all: Vec<(i32, Value)> = read.entered.get(&key).map(|held| (edge - 1, value_scaled(look, scale, held))).into_iter().collect();
-                all.extend(changed(key).iter().cloned());
+                all.extend(changed(key));
                 stint(&mut readings, &all, from, z, windowed && a < edge);
             }
             if self.ends(segs, z) && z + 1 >= edge {
@@ -1037,16 +1189,17 @@ impl Window<'_> {
         }
         let span = |i: usize| {
             let at = read.first + i as i64;
-            (i32::try_from(bucket_start(at, shift)).unwrap_or(i32::MIN).max(self.first), i32::try_from(bucket_start(at + 1, shift) - 1).unwrap_or(i32::MAX))
+            (i32::try_from(bucket_start(at, shift)).unwrap_or(i32::MIN).max(first), i32::try_from(bucket_start(at + 1, shift) - 1).unwrap_or(i32::MAX))
         };
         let mut sums: Vec<Summary> = Vec::with_capacity(read.closed.len());
         let mut extremes: Vec<(i64, i64)> = Vec::with_capacity(read.closed.len());
-        for (i, bucket) in read.closed.iter().enumerate() {
+        for i in 0..read.closed.len() {
             let (s, e) = span(i);
             match segs.iter().find(|(_, a, z)| *a <= s && *z >= e) {
                 Some(&(key, ..)) => {
-                    sums.push(held(bucket.get(&key), scale));
-                    extremes.push(bucket.get(&key).map_or((0, 0), |b| b.sum.extent()));
+                    let (sum, extent) = self.closed.summed(i, key);
+                    sums.push(sum);
+                    extremes.push(extent);
                 }
                 None if segs.iter().any(|(_, a, z)| *a <= e && *z >= s) => {
                     sums.push(Summary { flags: flag::MISSING | BREAKS, ..Summary::EMPTY });
@@ -1076,26 +1229,36 @@ pub fn chart_with(look: &Look, axis: Axis, lines: &Lines, slice: &Slice, hour: i
 pub fn chart_scaled(look: &Look, scale: Scale, axis: Axis, lines: &Lines, slice: &Slice, hour: i32) -> Result<Valid<TimeChartModel>, String> {
     lines.check()?;
     let read = read_of(slice)?;
-    let shift = read.shift;
-    let origin = origin(read);
-    let hour = hour.min(slice.through);
-    let edge = edge(read);
-    let first = slice.window.first.max(origin);
-    let (gains, spans) = slice.window.gains(None, hour, |g| (g.to_vec(), gaps(read, first, g)));
-    let mut stored: BTreeSet<u64> = read.entered.keys().copied().collect();
-    for bucket in &read.closed {
-        stored.extend(bucket.keys().copied());
-    }
-    stored.remove(&RECORDED);
-    let mut changed: BTreeMap<u64, Vec<(i32, Value)>> = BTreeMap::new();
-    for (_, gain) in &gains {
-        if let Gain::Series(chart_read::Gain::Hour { hour, changes }) = gain {
-            for (key, held) in changes.iter().filter(|(k, _)| *k != RECORDED) {
-                changed.entry(*key).or_default().push((*hour, value_scaled(look, scale, held)));
-            }
+    let asked = Asked { look, scale, axis, lines, slice, read, hour: hour.min(slice.through) };
+    match slice.window.kept().filter(|_| read.shift != 0) {
+        Some(kept) => slice.window.opened(read, asked.hour, |opened| charted(&asked, opened, Closed::of(read, scale, Some(kept)))),
+        None => {
+            let opened = slice.window.gains(None, asked.hour, |gains| Opened::of(read, gains));
+            charted(&asked, &opened, Closed::of(read, scale, None))
         }
     }
-    let keys: Vec<u64> = stored.iter().chain(changed.keys()).copied().filter(|&key| lines.admits(key)).collect::<BTreeSet<u64>>().into_iter().collect();
+}
+
+struct Asked<'a> {
+    look: &'a Look,
+    scale: Scale,
+    axis: Axis,
+    lines: &'a Lines,
+    slice: &'a Slice,
+    read: &'a Read,
+    hour: i32,
+}
+
+fn charted(asked: &Asked<'_>, opened: &Opened, mut closed: Closed<'_>) -> Result<Valid<TimeChartModel>, String> {
+    let Asked { look, scale, axis, lines, slice, read, hour } = *asked;
+    let shift = read.shift;
+    let origin = origin(read);
+    let edge = edge(read);
+    let first = slice.window.first.max(origin);
+    let spans = banded(&mut closed, first, opened.recorded(hour));
+    let stored = closed.stored(opened.entered());
+    let changed = |key: u64| -> Vec<(i32, Value)> { opened.changes(key, hour).iter().map(|(at, held)| (*at, value_scaled(look, scale, held))).collect() };
+    let keys: Vec<u64> = stored.iter().copied().chain(opened.changed(hour)).filter(|&key| lines.admits(key)).collect::<BTreeSet<u64>>().into_iter().collect();
     let values = if lines.ranks() { slice.window.values_at(hour) } else { None };
     let plan = lines.plan(&keys, first, hour.max(first), values.as_deref());
     let colours = lines.colours(&plan.lines.iter().map(|line| line.rank.0).collect::<Vec<u64>>());
@@ -1134,12 +1297,15 @@ pub fn chart_scaled(look: &Look, scale: Scale, axis: Axis, lines: &Lines, slice:
     for (first, last, kind, why) in &spans {
         b.gap(*first, *last, *kind, why);
     }
-    for (i, _) in read.closed.iter().enumerate().filter(|(_, m)| partly(m.get(&RECORDED))) {
+    for i in 0..read.closed.len() {
+        if !closed.cover(i).partly {
+            continue;
+        }
         let at = read.first + i as i64;
         let (a, z) = (i32::try_from(bucket_start(at, shift)).unwrap_or(i32::MIN).max(first), i32::try_from(bucket_start(at + 1, shift) - 1).unwrap_or(i32::MAX));
         b.partly(a, z);
     }
-    let window = Window { look, scale, read, changed: &changed, hourly: hourly.as_ref(), stored: &stored, first, hour: hour.max(first) };
+    let mut window = Window { look, scale, read, changed: &changed, hourly: hourly.as_ref(), stored: &stored, first, hour: hour.max(first), closed: &mut closed };
     for (line, colour) in plan.lines.iter().zip(colours) {
         let who = lines.who(&line.id, colour);
         let whole = match line.segs.as_slice() {
@@ -1150,7 +1316,7 @@ pub fn chart_scaled(look: &Look, scale: Scale, axis: Axis, lines: &Lines, slice:
             window.line(&mut b, &line.id, who, &line.segs);
             continue;
         };
-        let mut readings = changed.get(&key).cloned().unwrap_or_default();
+        let mut readings = changed(key);
         if let Some(hourly) = hourly.as_ref().filter(|_| !read.closed.is_empty()) {
             let mut before: Vec<(i32, Value)> = hourly.get(&key).map(|h| h.iter().map(|(at, held)| (*at, value_scaled(look, scale, held))).collect()).unwrap_or_default();
             before.append(&mut readings);
@@ -1164,10 +1330,15 @@ pub fn chart_scaled(look: &Look, scale: Scale, axis: Axis, lines: &Lines, slice:
             b.line(&line.id, who).readings(readings);
             continue;
         }
-        let sums: Vec<Summary> = read.closed.iter().map(|m| held(m.get(&key), scale)).collect();
-        let exact = Exact::scaled(scale, read.closed.iter().map(|m| m.get(&key).map_or((0, 0), |b| b.sum.extent())).collect());
+        let mut sums: Vec<Summary> = Vec::with_capacity(read.closed.len());
+        let mut units: Vec<(i64, i64)> = Vec::with_capacity(read.closed.len());
+        for i in 0..read.closed.len() {
+            let (sum, extent) = window.closed.summed(i, key);
+            sums.push(sum);
+            units.push(extent);
+        }
         let enter = read.entered.get(&key).map(|held| (edge - 1, value_scaled(look, scale, held)));
-        b.line(&line.id, who).window(shift, origin, sums, Some(exact), enter).readings(readings);
+        b.line(&line.id, who).window(shift, origin, sums, Some(Exact::scaled(scale, units)), enter).readings(readings);
     }
     b.build().map_err(|e| e.to_string())
 }
