@@ -1,4 +1,4 @@
-use dataset::country_series::{CountrySeries, Key};
+use dataset::country_series::{CountrySeries, Key, Part};
 use dataset::fold::Input;
 use dataset::stream::StreamDataset;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape};
@@ -27,9 +27,8 @@ pub const SERIES: CountrySeries = CountrySeries {
     descriptor: &NAVY,
     inputs: &[Input { table: TableId::NavyTotals, columns: &["roster_ships"], keyed: false }],
     key: Key::Slot,
-    value: "roster_ships",
-    reasons: None,
-    missing: "The ship count was not recorded",
+    parts: &[Part::new("roster_ships", "The ship count was not recorded")],
+    holders_first: false,
     absent: ABSENT,
     skip: &[],
 };

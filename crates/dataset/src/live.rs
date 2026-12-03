@@ -211,7 +211,8 @@ pub fn charted(registration: Registration, series: Option<CountrySeries>) -> Opt
     let (Registration::Stream(dataset), Some(series)) = (registration, series) else { return None };
     let (table, value) = series.source();
     let declared = std::ptr::eq(series.descriptor, dataset.descriptor) && dataset.kind == Kind::Series && dataset.seed == Seed::HourBefore;
-    (declared && series.key == Key::Slot && series.reasons.is_none() && summarized(table, value)).then_some((dataset, series))
+    let plain = matches!(series.parts, [part] if part.reasons.is_none() && part.map.is_none());
+    (declared && series.key == Key::Slot && plain && summarized(table, value)).then_some((dataset, series))
 }
 
 #[derive(Clone, Debug)]

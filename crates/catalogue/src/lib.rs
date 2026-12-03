@@ -39,6 +39,13 @@ pub fn recorded_series(instance: &Instance) -> Option<CountrySeries> {
         name if name == native_world::air_force::AIR_FORCE.name => Some(native_world::air_force::SERIES),
         name if name == native_world::navy::NAVY.name => Some(native_world::navy::SERIES),
         name if name == native_world::territory::TERRITORY.name => Some(native_world::territory::series_for(instance)),
+        name if name == native_world::political_power::POLITICAL_POWER.name => Some(native_world::political_power::SERIES),
+        name if name == native_world::nuclear::NUCLEAR.name => Some(native_world::nuclear::SERIES),
+        name if name == native_world::score::SCORE.name => Some(native_world::score::SERIES),
+        name if name == native_politics::stability::STABILITY.name => Some(native_politics::stability::SERIES),
+        name if name == native_land::experience::EXPERIENCE.name => Some(native_land::experience::SERIES),
+        name if name == native_land::supply::SUPPLY.name => Some(native_land::supply::SERIES),
+        name if name == native_economy::fuel::FUEL.name => Some(native_economy::fuel::SERIES),
         _ => None,
     }
 }
