@@ -638,10 +638,13 @@ pub fn lay_details(
         NavalResultAt::UnderWay => ("Under way at this hour".to_owned(), false),
         NavalResultAt::AttackerWon => ("Attacker won".to_owned(), false),
         NavalResultAt::DefenderWon => ("Defender won".to_owned(), false),
-        NavalResultAt::Missing { label, reason } => {
+        NavalResultAt::Unknown { reason } => {
             crate::missing::met(RESULT_LABEL, &reason, Some(local_hour));
-            let shown = if label == game_model::naval_battle::RESULT_NOT_RECORDED { crate::missing::RESULT_UNKNOWN } else { DASH };
-            (shown.to_owned(), true)
+            (crate::missing::RESULT_UNKNOWN.to_owned(), true)
+        }
+        NavalResultAt::Gap { reason } => {
+            crate::missing::met(RESULT_LABEL, &reason, Some(local_hour));
+            (DASH.to_owned(), true)
         }
     };
     let facts = [(RESULT_LABEL, result_text, result_missing)];

@@ -2894,7 +2894,7 @@ impl Shell {
         let (jump_row, jump_item) = if in_coverage {
             (widget_core::TipRow::new(format!("{JUMP_TO} {date}"), widget_core::TipValue::Text(String::new())), MenuItem::Seek(hour))
         } else {
-            (widget_core::TipRow::new(format!("{JUMP_TO} {date}"), widget_core::TipValue::NotApplicable(OUTSIDE_BRANCH.to_owned())), MenuItem::Disabled)
+            (widget_core::TipRow::new(format!("{JUMP_TO} {date}"), widget_core::TipValue::NotApplicable(OUTSIDE_BRANCH.into())), MenuItem::Disabled)
         };
         let rows = vec![
             jump_row,

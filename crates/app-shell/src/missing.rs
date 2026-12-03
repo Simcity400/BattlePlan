@@ -14,7 +14,7 @@ pub fn met(data: &str, reason: &str, hour: Option<i32>) {
 
 pub fn met_value(data: &str, value: &TipValue, hour: Option<i32>) {
     match value {
-        TipValue::NotRecorded(reason) | TipValue::Partial { reason, .. } | TipValue::AtLeast { reason, .. } => met(data, reason, hour),
+        TipValue::NotRecorded(reason) | TipValue::Partial { reason, .. } => widget_core::missing::met_as(data, reason, reason.cause(), hour),
         TipValue::Figure(_) | TipValue::Text(_) | TipValue::NotApplicable(_) | TipValue::Pending(_) => {}
     }
 }
