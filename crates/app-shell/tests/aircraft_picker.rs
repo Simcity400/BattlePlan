@@ -247,7 +247,7 @@ fn trigger_opens_popover_selects_and_ejects_through_note_edit_and_shows_loading_
     let _ = run_chrome(&mut chrome, &app, &picker, &flags, Vec::new());
     let tree = chrome.tree();
     assert!(tree.iter().any(|n| node_text(n) == Some(FREE_CAMERA)), "shows free camera status");
-    assert!(tree.iter().any(|n| node_text(n).is_some_and(|l| l.contains(ArtSource::CurrentInstallation.label()))), "labels art as current game installation");
+    assert!(!tree.iter().any(|n| node_text(n).is_some_and(|l| l.contains(ArtSource::CurrentInstallation.label()))), "where the art came from goes to the log, not the picker");
     assert!(find_node(&chrome, row_id("zz_kestrel_entity").accesskit_id()).is_some());
     assert!(find_node(&chrome, row_id("zz_broken_entity").accesskit_id()).is_some());
 
