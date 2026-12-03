@@ -338,12 +338,13 @@ fn after_any_seeks_the_mirrors_moved_by_the_reader_s_changes_equal_a_read_at_the
     moved.declare(&reads);
     let (mut hour, mut steps, mut wholes, mut sames) = (0, 0, 0, 0);
     let (mut visited, mut held) = (0u64, 0u64);
+    let mut shown: Option<Hour> = None;
     for round in 0..400 {
         if round % 97 == 96 {
             reads = moved_reads(&campaign.tables, &campaign.kinds, &mut rng);
             moved.declare(&reads);
         }
-        let before = moved.hour();
+        let before = shown;
         hour = seek_from(&mut rng, hour, &hours);
         match moved.advance(hour, &generation, None, &mut ()).expect("an hour on the line is read") {
             super::Moved::Whole => wholes += 1,
@@ -364,6 +365,7 @@ fn after_any_seeks_the_mirrors_moved_by_the_reader_s_changes_equal_a_read_at_the
             }
         }
         assert_eq!(moved.hour(), Some(hour));
+        shown = Some(hour);
         same_as_read_at(&moved, &mut fresh, &reads, &campaign.kinds, hour);
     }
     assert!(steps > 100 && wholes > 10 && sames > 10, "the seeks stepped {steps} times, rebuilt {wholes} times and stayed {sames} times");

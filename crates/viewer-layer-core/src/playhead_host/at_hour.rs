@@ -193,7 +193,7 @@ impl HourTables {
     }
 
     pub fn bytes(&self) -> usize {
-        self.mirrors.iter().map(Mirror::bytes).sum::<usize>() + self.names.bytes()
+        self.mirrors.iter().map(Mirror::bytes).sum::<usize>() + self.names.bytes() + self.marks.bytes()
     }
 
     pub fn declare(&mut self, reads: &BTreeMap<usize, Read>) {
