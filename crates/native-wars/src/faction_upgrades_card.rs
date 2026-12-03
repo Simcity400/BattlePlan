@@ -56,7 +56,14 @@ fn status_reason(state: &State, key: &str, name_col: usize) -> Option<TextValue>
 }
 
 fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<CardModel>, String> {
-    let faction = pick_faction(options, beside)?;
+    let faction = match pick_faction(options, beside)? {
+        views::Followed::Row(faction) => faction,
+        views::Followed::Absent(why) => {
+            let mut b = CardBuilder::new(hour, "Since", Format::Integer);
+            b.empty(&why);
+            return b.build().map_err(|e| e.to_string());
+        }
+    };
     if let Some(why) = &state.missing {
         return Err(why.to_string());
     }
@@ -333,6 +340,8 @@ mod tests {
         assert!(m61.rows.position(&RowKey::from("__rules-unread")).is_some(), "unread rules shows named list row");
         assert!(m61.rows.position(&RowKey::from(format!("{fk}/doctrine#0").as_str())).is_some(), "upgrades still show when rules are unread");
 
-        assert_eq!(build(15, "U02").unwrap_err(), "U02 is in no faction at this hour");
+        let alone = build(15, "U02").unwrap();
+        assert!(alone.rows.is_empty(), "a country in no faction has no upgrades to list");
+        assert_eq!(alone.spec.0.empty.as_deref(), Some("U02 is in no faction at this hour."), "the absence is said as a fact, not as missing data");
     }
 }

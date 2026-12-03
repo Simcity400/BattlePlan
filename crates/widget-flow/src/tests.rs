@@ -660,6 +660,8 @@ fn nothing_to_show_says_so() {
     let m = c.build().unwrap().into_model();
     let d = draw(&kit, &m, 640.0, 240.0);
     assert_eq!(shown_as(&d.layout, "flow", "flows"), Some(Shown::Exact));
+    let nodes = d.scene.semantics();
+    assert!(nodes.iter().any(|n| n.role == scene_marks::Role::Status && n.name == "No trade at this date."), "the shared empty rule says the sentence: {nodes:?}");
     assert!(d.patch.bytes() > 0);
     let _ = b;
 }

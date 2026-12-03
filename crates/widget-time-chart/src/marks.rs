@@ -1,17 +1,14 @@
 use scene_marks::{Area, AreaPaint, BandEdges, BandStyle, ClipId, Color, Key, Node, Point, Reach, Rect, RectStyle, Role, ShapedText, Tween};
 use scene_style::RadiusRole;
 use widget_core::art::art;
-use widget_core::body::{Body, EmptyReason, StateText};
 use widget_core::ctx::{Ctx, baseline};
-use widget_core::family::Skeleton;
+use widget_core::states::{Nothing, nothing};
 use widget_core::model::series::{Summary, flag};
 use widget_core::paint::{LegendEntry, hatch, legend};
 use widget_core::{Drawn, Fade, Out, Projection, Shown, Stack, StackItem, Window};
 
 use crate::layout::{ChartLayout, ChartTarget, EndLabel, LinePlace, Raw, axis_key, chunk_origin, split, uneven};
 use crate::model::{Composition, Form, TimeChartModel, Trace, composition};
-
-const CHART_EMPTY: &str = "Nothing to show at this date.";
 
 fn window(l: &ChartLayout, origin: f32) -> Window {
     Window { px: (l.plot.x0, l.plot.x1), data: Tween::new(l.window, l.window_next), origin }
@@ -230,11 +227,8 @@ fn tlabel_key(hour: i32) -> Key {
 
 pub fn marks(model: &TimeChartModel, l: &ChartLayout, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
     if l.lines.is_empty() && l.gaps.is_empty() {
-        out.clock(model.hour());
-        let message = model.spec().empty.as_deref().unwrap_or(CHART_EMPTY).to_owned();
-        let body = Body::Empty { reason: EmptyReason::Nothing { message: Some(message.clone()), partial: false } };
-        let text = StateText { title: Some(message), ..StateText::default() };
-        widget_core::states::marks(&body, &text, Skeleton::Lines, l.body, cx, out);
+        let said = Nothing { said: model.spec().empty.as_deref(), detail: None, ranked: false };
+        nothing("time-chart", model.hour(), &said, (&[], &[]), l.body, cx, out);
         return;
     }
     let slots = declare_all(l, cx, out);

@@ -1,13 +1,13 @@
 use dataset::rows::reason;
 use dataset::State;
 use views::common::COUNTRY;
-use views::{Beside, Choose, Family, OptionSpec, Options, Population, Program, Read, View};
+use views::{Beside, Choose, Family, Followed, OptionSpec, Options, Population, Program, Read, View};
 use widget_bars::{AxisChoice, BarsBuilder, BarsModel, Readout, Who};
 use widget_core::model::{Cell, Paint, Valid};
 use widget_core::{Format, NumberFormat, Text, TextValue, Value};
 
 use crate::faction_goals_table::FACTION_OPTION;
-use crate::faction_pooled_strength::{NO_COUNTRY, exact_resource_readout, pick_faction, status_refusal};
+use crate::faction_pooled_strength::{NO_COUNTRY, exact_resource_readout, no_pool, pick_faction, status_refusal};
 use crate::faction_pools::{AMOUNT, DOCTRINE_POOL, DOCTRINE_STATUS_KEY, FACTION_POOLS, NO_RESEARCH_ROW, POOL, RESEARCH_POOL, RESEARCH_STATUS_KEY, UNLOCKS_STATUS_KEY, research_key};
 use crate::factions::{FACTION, FACTIONS};
 
@@ -48,7 +48,10 @@ fn who(state: &State, row: usize) -> Who {
 }
 
 fn research(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
-    let faction = pick_faction(options, beside)?;
+    let faction = match pick_faction(options, beside)? {
+        Followed::Row(faction) => faction,
+        Followed::Absent(why) => return no_pool(hour, "Pooled", &why),
+    };
     if let Some(why) = &state.missing {
         return Err(why.to_string());
     }
@@ -106,7 +109,10 @@ fn research(options: &Options, state: &State, _: &Population, beside: &Beside<'_
 }
 
 fn doctrine(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
-    let faction = pick_faction(options, beside)?;
+    let faction = match pick_faction(options, beside)? {
+        Followed::Row(faction) => faction,
+        Followed::Absent(why) => return no_pool(hour, "Pooled", &why),
+    };
     if let Some(why) = &state.missing {
         return Err(why.to_string());
     }

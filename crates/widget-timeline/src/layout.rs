@@ -578,7 +578,7 @@ fn layout_from(model: &TimelineModel, next: Option<&TimelineModel>, state: &Time
             _ => (r, entries, Stamp::fresh()),
         }
     });
-    let empty = lines.is_empty().then(|| Decor::keep(empty_marks(&ctx), empty_b));
+    let empty = lines.is_empty().then(|| Decor::keep(empty_marks(), empty_b));
     TimelineLayout { body, hour: model.hour, origin, window, next_window, next_hour: next.map(|n| n.hour), scale, axis_step, lines, vis, extent, scroll, placed, index, axis, gaps, legend, playhead, chip: chip_rect, empty, geo }
 }
 
@@ -1389,19 +1389,6 @@ fn playhead_marks(c: &Context<'_, '_>, chip: Option<(ShapedText, Rect)>) -> Vec<
     out
 }
 
-fn empty_marks(c: &Context<'_, '_>) -> Vec<Mark> {
-    let cx = c.cx;
-    let st = &cx.styles.timeline;
-    let geo = c.geo;
-    let text = cx.shape(c.model.spec.0.empty.as_str(), st.empty_font, Some((geo.plot.1 - geo.label.0).max(0.0)));
-    let x = (f32::midpoint(geo.label.0, geo.plot.1) - f32::midpoint(0.0, text.width)).round();
-    let row = (geo.rows_top, cx.ty(st.empty_font).line_height);
-    let y = baseline(row.0, row.1, &text);
-    let rect = Rect::new(x, row.0, x + text.width, row.0 + row.1);
-    let name = c.model.spec.0.empty.as_str().to_owned();
-    vec![
-        Mark::Text { origin: Tween::from(Point::new(x, y)), text, ink: cx.ink(st.empty_ink) },
-        Mark::Shown { subject: Arc::from("timeline"), fact: "lanes".to_owned(), shown: Shown::Withheld },
-        Mark::Node { key: Key::of(("timeline", "empty")), role: Role::Label, rect, name, value: None, parent: list_key() },
-    ]
+fn empty_marks() -> Vec<Mark> {
+    vec![Mark::Shown { subject: Arc::from("timeline"), fact: "lanes".to_owned(), shown: Shown::Withheld }]
 }

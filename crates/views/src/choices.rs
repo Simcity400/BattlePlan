@@ -3,7 +3,7 @@ use widget_core::model::Cell;
 use widget_core::{Art, TextValue};
 
 use crate::common::COUNTRY;
-use crate::{Beside, Choices, OptionKind, OptionSpec, Options, Side, Unset};
+use crate::{Beside, Choices, Followed, OptionKind, OptionSpec, Options, Side, Unset};
 
 pub struct Picked<'s> {
     pub key: String,
@@ -97,21 +97,31 @@ fn label_of(choices: &Choices, state: &State, row: usize) -> TextValue {
     }
 }
 
-fn followed(choices: &Choices, options: &Options, state: &State) -> Result<String, String> {
+fn followed(choices: &Choices, options: &Options, state: &State) -> Result<Followed<String>, String> {
     let Unset::Follow(rule) = choices.unset else { return Err(choices.choose.to_owned()) };
     let country = options.country(COUNTRY.name).ok_or_else(|| format!("Choose a country, or {}", choices.choose.to_lowercase()))?;
     rule(country, state)
 }
 
-pub fn one<'s>(options: &Options, beside: &Beside<'s>, option: &OptionSpec) -> Result<Picked<'s>, String> {
+pub fn one_followed<'s>(options: &Options, beside: &Beside<'s>, option: &OptionSpec) -> Result<Followed<Picked<'s>>, String> {
     let choices = spec(option)?;
     let state = rows(option, choices, beside)?;
     let (key, followed) = match options.row(option.name) {
         Some(key) => (key.to_owned(), false),
-        None => (followed(choices, options, state)?, true),
+        None => match followed(choices, options, state)? {
+            Followed::Row(key) => (key, true),
+            Followed::Absent(why) => return Ok(Followed::Absent(why)),
+        },
     };
     let row = find(choices, state, &key).ok_or_else(|| gone(option, &key))?;
-    Ok(Picked { key, state, row, followed })
+    Ok(Followed::Row(Picked { key, state, row, followed }))
+}
+
+pub fn one<'s>(options: &Options, beside: &Beside<'s>, option: &OptionSpec) -> Result<Picked<'s>, String> {
+    match one_followed(options, beside, option)? {
+        Followed::Row(picked) => Ok(picked),
+        Followed::Absent(why) => Err(why),
+    }
 }
 
 pub fn any<'s>(options: &Options, beside: &Beside<'s>, option: &OptionSpec) -> Result<Picks<'s>, String> {
@@ -121,7 +131,10 @@ pub fn any<'s>(options: &Options, beside: &Beside<'s>, option: &OptionSpec) -> R
     let wanted: Vec<String> = match (saved.is_empty(), choices.unset) {
         (false, _) => saved.iter().map(|key| key.to_string()).collect(),
         (true, Unset::Every) => return Ok(Picks { state, every: true, keys: Vec::new(), rows: (0..state.table.len()).collect(), gone: None }),
-        (true, Unset::Follow(_)) => vec![followed(choices, options, state)?],
+        (true, Unset::Follow(_)) => match followed(choices, options, state)? {
+            Followed::Row(key) => vec![key],
+            Followed::Absent(why) => return Err(why),
+        },
         (true, Unset::Choose) => return Err(choices.choose.to_owned()),
     };
     let held: Vec<usize> = (0..state.table.len()).filter(|&row| key_at(choices, state, row).is_some_and(|key| wanted.iter().any(|w| w == key))).collect();

@@ -147,7 +147,7 @@ fn names_fact_comes_only_from_the_recording_and_changes_the_content_digest() {
     assert!(matches!(&missing, TextValue::NotRecorded(reason) if reason.as_str().contains("no localised name")), "{missing:?}");
 
     let scripted = first.facts.names.text("zz_scripted");
-    assert!(matches!(&scripted, TextValue::NotRecorded(reason) if reason.as_str().contains("[Root.GetName]")), "{scripted:?}");
+    assert!(matches!(&scripted, TextValue::Partial { text, reason, .. } if text.as_str() == "\u{2026} Carbine" && reason.as_str().contains("[Root.GetName]")), "{scripted:?}");
 
     assert_ne!(first.recording.content, second.recording.content, "changing a recorded name must change the bake content digest");
 }
