@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use timeline::Span;
 
@@ -37,7 +38,7 @@ pub struct Edge {
 pub struct Read {
     pub shift: u32,
     pub first: i64,
-    pub closed: Vec<BTreeMap<u64, Bucket>>,
+    pub closed: Vec<Arc<BTreeMap<u64, Bucket>>>,
     pub entered: BTreeMap<u64, Held>,
     pub edge: Edge,
     pub gains: Vec<Gain>,
@@ -58,7 +59,7 @@ pub enum Gain {
 }
 
 impl Read {
-    pub fn assembled(shift: u32, first: i64, closed: Vec<BTreeMap<u64, Bucket>>, entered: BTreeMap<u64, Held>, from: i32, through: i32) -> Read {
+    pub fn assembled(shift: u32, first: i64, closed: Vec<Arc<BTreeMap<u64, Bucket>>>, entered: BTreeMap<u64, Held>, from: i32, through: i32) -> Read {
         let edge = Edge { from, through: Some(through), shift, decoder: Decoder::default(), population: Population::default(), keys: None };
         Read { shift, first, closed, entered, edge, gains: Vec::new(), cost: Cost::default() }
     }
@@ -288,7 +289,7 @@ pub fn read(source: &mut dyn Source, keys: Option<&BTreeSet<u64>>, first: i32, l
         }
     };
     let entered: BTreeMap<u64, Held> = population.state.iter().filter(|(k, h)| wanted(keys, **k) && **h != Held::Absent).map(|(k, h)| (*k, h.clone())).collect();
-    let closed = window.finish();
+    let closed = window.finish().into_iter().map(Arc::new).collect();
     let mut edge = Edge { from: edge_from, through: None, shift, decoder, population, keys: keys.cloned() };
     let mut gains = Vec::new();
     edge.extend(source, last, &mut cost, &mut gains)?;

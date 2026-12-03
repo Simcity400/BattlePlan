@@ -123,7 +123,7 @@ impl Entries {
 }
 
 impl Localisation {
-    fn packed(mut self) -> io::Result<Self> {
+    pub fn packed(mut self) -> io::Result<Self> {
         let Entries::Read(entries) = self.entries else {
             return Ok(self);
         };

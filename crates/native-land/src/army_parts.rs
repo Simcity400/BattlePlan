@@ -91,7 +91,7 @@ impl PartMeta {
             .or_else(|| part.key.starts_with("unknown:").then(|| UNRESOLVED_GROUP.to_owned()))
             .or_else(|| part.label.trim().is_empty().then(|| UNRESOLVED_GROUP.to_owned()));
         let label = if missing.is_some() { String::new() } else { part.label.clone() };
-        let ord = groups.order.get(&part.key).copied().unwrap_or(id);
+        let ord = groups.ordinal(&part.key).unwrap_or(id);
         Self { key: part.key.clone(), label, missing, paint: Some((ord % 256) as u8) }
     }
 }

@@ -62,12 +62,17 @@ pub fn unverified(source: &Source) -> Option<String> {
     (!warnings.is_empty()).then(|| format!("{WITHHELD}: {}", warnings.join("; ")))
 }
 
+fn later<T>(name: &'static str, source: &Arc<Source>, load: &LoadContext, make: impl FnOnce(&Source, &LoadContext) -> T + Send + 'static) -> impl FnOnce() -> T + Send + 'static {
+    let (source, content) = (Arc::clone(source), load.content.clone());
+    move || source.in_scope(|| crate::stamps::span(name, || make(&source, &LoadContext { content })))
+}
+
 pub fn open(source: &Arc<Source>, branch: Option<u64>, load: &LoadContext, commands: impl FnOnce(u64, &[(u32, i32, i32)]) -> dataset::Commands) -> io::Result<Opened> {
     source.in_scope(|| {
         let metadata = source.metadata().map_err(|e| io::Error::other(e.to_string()))?;
         let chosen = chosen(&metadata.branches, branch).ok_or_else(|| io::Error::other("the recording holds no such branch"))?;
         let branch: u64 = chosen.id.parse().map_err(io::Error::other)?;
-        let query = crate::queries::query(source, branch)?;
+        let query = crate::stamps::span("open: branch query", || crate::queries::query(source, branch))?;
         let stretches: Vec<(u32, i32, i32)> = query.timeline.stretches.iter().map(|s| (s.run, s.first, s.last)).collect();
         drop(query);
         let first = stretches.first().map_or(chosen.first_hour, |s| s.1.min(chosen.first_hour));
@@ -75,20 +80,20 @@ pub fn open(source: &Arc<Source>, branch: Option<u64>, load: &LoadContext, comma
         if first > last {
             return Err(io::Error::other("the branch holds no recorded hour"));
         }
-        let withheld = unverified(source);
+        let withheld = crate::stamps::span("open: content check", || unverified(source));
         let facts = Facts {
-            identities: Arc::new(crate::world::identities::identities(source, load, branch)),
-            groups: Arc::new(crate::army_groups::groups(source, load)),
+            identities: Arc::new(dataset::Identities::later(later("facts: identities", source, load, move |source, load| crate::world::identities::identities(source, load, branch)))),
+            groups: Arc::new(dataset::army::Groups::later(later("facts: army groups", source, load, crate::army_groups::groups))),
             names: Arc::new(match &withheld {
                 Some(why) => dataset::Names::unavailable(why.as_str()),
-                None => crate::content::names(source, load.content.as_ref()),
+                None => dataset::Names::later(later("facts: names", source, load, |source, load| crate::content::names(source, load.content.as_ref()))),
             }),
             definitions: Arc::new(match &withheld {
                 Some(why) => dataset::definitions::Definitions::unavailable(why.as_str()),
-                None => crate::content::definitions(source, load.content.as_ref()),
+                None => crate::stamps::span("facts: definitions", || crate::content::definitions(source, load.content.as_ref())),
             }),
-            commands: Arc::new(commands(branch, &stretches)),
-            tenures: Arc::new(dataset::tenures::Tenures::read(source.replay_ref().recording(), &stretches)),
+            commands: Arc::new(crate::stamps::span("facts: commands", || commands(branch, &stretches))),
+            tenures: Arc::new(crate::stamps::span("facts: tenures", || dataset::tenures::Tenures::read(source.replay_ref().recording(), &stretches))),
         };
         Ok(Opened { source: Arc::clone(source), branch, stretches, first, last, facts })
     })

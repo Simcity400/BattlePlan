@@ -99,7 +99,7 @@ fn army_groups() -> Arc<Groups> {
     let mut order = BTreeMap::new();
     order.insert("zq_g_foot".to_owned(), 0);
     order.insert("zq_g_wheels".to_owned(), 1);
-    Arc::new(Groups { parts, order })
+    Arc::new(Groups::new(parts, order))
 }
 
 fn army_parts_campaign() -> Campaign {
