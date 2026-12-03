@@ -11,7 +11,7 @@ use widget_core::{Bound, Fixed, Format, Text, TextValue, Value};
 
 pub static PAIRS: Descriptor = Descriptor {
     name: "intelligence.operative-pairs",
-    version: 2,
+    version: 3,
     title: "Operative pairs",
     shape: Shape::Table,
     key: "The spy country's TAG#slot and the target country's TAG#slot (SPY#slot>TARGET#slot), or the spy's TAG#slot and ? (SPY#slot>?) for its working operatives whose target is not known; one row for every such pair holding at least one working operative abroad at the hour",
@@ -30,6 +30,7 @@ pub static PAIRS: Descriptor = Descriptor {
             "The spy's operatives working in the target: on a chosen mission or a named operation, not captured; counter-intelligence at home is not a pair",
         )
         .label("Operatives"),
+        ColumnSpec::new("short", CellKind::Text, "Spy tag → target tag (or ? when the target is not known), the pair's label where the names do not fit"),
     ],
     cadence: Cadence::Hourly,
     content: true,
@@ -118,6 +119,19 @@ fn named(cell: &Cell, tag: &Cell) -> (String, Option<String>) {
     }
 }
 
+fn short(spy: &Cell, target: Option<&Cell>) -> Cell {
+    let tag = |c: &Cell| match c {
+        Cell::Text(TextValue::Known(t)) => Some(t.as_str().to_owned()),
+        _ => None,
+    };
+    let shown = match (tag(spy), target.map(tag)) {
+        (Some(s), Some(Some(t))) => format!("{s} → {t}"),
+        (Some(s), None) => format!("{s} → ?"),
+        _ => return Cell::Empty,
+    };
+    Text::new(shown).map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(t)))
+}
+
 pub fn label(spy: (String, Option<String>), target: Result<(String, Option<String>), &str>) -> TextValue {
     let (spy, spy_why) = spy;
     let (shown, mut reasons) = match target {
@@ -192,14 +206,14 @@ impl Pairs {
             let (s, t) = (who(spy), who(target));
             let id = u64::from(spy) << 32 | u64::from(target);
             let name = label(named(&s.cells[0], &s.cells[3]), Ok(named(&t.cells[0], &t.cells[3])));
-            let cells = vec![Cell::Text(name), s.cells[1].clone(), s.cells[2].clone(), Cell::Value(Value::known(Fixed::from(count)))];
+            let cells = vec![Cell::Text(name), s.cells[1].clone(), s.cells[2].clone(), Cell::Value(Value::known(Fixed::from(count))), short(&s.cells[3], Some(&t.cells[3]))];
             self.shown.set(id, RowKey::new(format!("{}>{}", s.key.as_str(), t.key.as_str())), cells);
             kept.insert(id);
         }
         for (spy, unknown) in unknown {
             let s = who(spy);
             let id = u64::from(spy) << 32 | u64::from(UNKNOWN);
-            let cells = vec![Cell::Text(label(named(&s.cells[0], &s.cells[3]), Err(unknown.why().as_str()))), s.cells[1].clone(), s.cells[2].clone(), Cell::Value(unknown.operatives())];
+            let cells = vec![Cell::Text(label(named(&s.cells[0], &s.cells[3]), Err(unknown.why().as_str()))), s.cells[1].clone(), s.cells[2].clone(), Cell::Value(unknown.operatives()), short(&s.cells[3], None)];
             self.shown.set(id, RowKey::new(format!("{}>?", s.key.as_str())), cells);
             kept.insert(id);
         }
@@ -273,6 +287,13 @@ impl Fold for Pairs {
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take(out)
+    }
+
+
+    fn settle(&mut self) -> bool {
+
+        self.shown.settle()
+
     }
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {

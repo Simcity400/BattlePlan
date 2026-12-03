@@ -51,8 +51,9 @@ fn node_key(piece: &Piece) -> Key {
 }
 
 pub fn marks(model: &BreakdownModel, l: &BreakdownLayout, _state: &BreakdownState, cx: &Ctx<'_>, out: &mut Out<Piece>) {
-    if let Some(said) = model.spec.0.empty.as_deref().filter(|_| model.rows.is_empty()) {
-        let said = widget_core::states::Nothing { said: Some(said), detail: None, ranked: false };
+    let nothing = model.spec.0.empty.is_some() || model.spec.0.whole.measured().is_some_and(|f| f.is_zero());
+    if model.rows.is_empty() && nothing {
+        let said = widget_core::states::Nothing { said: model.spec.0.empty.as_deref(), detail: None, ranked: false };
         widget_core::states::nothing("breakdown", model.hour, &said, (&[], &[]), l.body, cx, out);
         return;
     }

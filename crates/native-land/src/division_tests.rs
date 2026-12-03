@@ -209,7 +209,7 @@ fn templates_are_a_function_of_the_recording_and_pinned() {
     let campaign = templates_campaign();
     bake::testing::check_dataset(&campaign, registration, &instance, &[3, 10]).unwrap();
     bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[3, 10], 1, "8556 bytes 686cb7dfe241bfe0ec6a04668f047160ead7b5b38df38920d194de615df79ed6");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[3, 10], 1, "8169 bytes c733e576932180db9bb116cc4d9f6b6def7b5376bcbb23c8580c4b28c6a69537");
 }
 
 fn design_handle(id: u32) -> u64 {
@@ -496,7 +496,7 @@ fn the_division_equipment_widget_has_two_views_that_show_the_chosen_countrys_tab
 fn division_equipment_is_a_function_of_the_recording_and_pinned() {
     let campaign = equipment_campaign();
     for (dataset, version, digest) in [
-        (&crate::equipment::DATASET, 2, "15076 bytes 613ec80ea40e5a4b3c469c8863a690b6901b54e3061dbfc51b0f4c4a79b93de8"),
+        (&crate::equipment::DATASET, 2, "14948 bytes e26cf61e6eed7d3784be9d82f53a8626a716870ecd09fd91ff7b9f8d0d52481d"),
         (&crate::template_equipment::DATASET, 1, "3783 bytes 3da3b3d50d541642e9edf1a58c4ebae0a39f3134aa74ab54e92131e899c0d04e"),
     ] {
         let registration = Registration::Chain(dataset);

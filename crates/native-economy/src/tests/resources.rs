@@ -125,7 +125,7 @@ fn resource_balance_computes_net_supply_and_demand_for_each_country_and_resource
     assert_eq!(cell(h0, "r:3", "art"), &Cell::Art(art::resource("zq_amber", 2, "zq_amber")));
     assert!(says(cell(h0, "r:4", "name"), "no recorded spelling"));
     assert_eq!(cell(h0, "r:4", "art"), &Cell::Empty);
-    assert!(matches!(cell(h0, "r:5", "name"), Cell::Text(TextValue::Partial { text, .. }) if text.as_str() == "PRODUCTION_MATERIALS_ZQ_QUARTZ"));
+    assert!(matches!(cell(h0, "r:5", "name"), Cell::Text(TextValue::NotRecorded(_))), "a resource the recording does not name is not recorded, never shown by its key");
     assert_eq!(cell(h0, "r:5", "art"), &Cell::Art(art::resource("zq_quartz", 1, "zq_quartz")));
 
     assert_eq!(cell(h0, "0/1", COL_NET), &value(300_000, 5));
@@ -231,5 +231,5 @@ fn economy_resources_stored_bytes_and_version_pin() {
     let registration = Registration::Chain(&DATASET);
     let instance = RESOURCES.instance(RESOURCES.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[8, 17]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[8, 17], 1, "7361 bytes 8153d621b43ed51ab619d909af4f29aa5963e1743ee4ed5c3e6197be9d294a5e");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[8, 17], 1, "6721 bytes c1e0e96d8670c6ec75a342ca57293e28ae38120facfb0ea2be0b41c74c89ef3f");
 }

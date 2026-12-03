@@ -317,7 +317,7 @@ fn operatives_list_each_active_roster_with_name_portrait_skill_mission_target_an
     assert_eq!(cell(h0, "MNN#1/4", "mission"), &known("Lying Low"));
     assert!(says(cell(h0, "MNN#1/4", "target"), "No slot holds"));
     assert_eq!(cell(h0, "MNN#1/4", "state"), &known("Cooling down"));
-    assert!(matches!(cell(h0, "MNN#1/9", "mission"), Cell::Text(TextValue::Partial { text, .. }) if text.as_str() == "OPERATIVE_MISSION_QUIET_INTEL_NETWORK_TITLE"));
+    assert!(matches!(cell(h0, "MNN#1/9", "mission"), Cell::Text(TextValue::NotRecorded(_))), "a mission the recording does not name is not recorded, never shown by its key");
 
     let h5 = &states[&5];
     assert_eq!(h5.missing, None, "characters not recorded do not refuse the hour");
@@ -365,7 +365,7 @@ fn operatives_are_a_function_of_the_recording_and_pinned() {
     let registration = Registration::Chain(&operatives::DATASET);
     let instance = OPERATIVES.instance(OPERATIVES.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[8, 17]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[8, 17], 2, "14257 bytes e5c0e25aca9fb8938b27918a3e21250ea9d8716a5ad0e311c077aad86379e3f6");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[8, 17], 2, "12017 bytes ac81d5eac3f27243fa56336401ecba10bfb050c3f8382c4dffcac274a2a40772");
 }
 
 fn pair_states() -> BTreeMap<i32, State> {
@@ -413,6 +413,8 @@ fn who_spies_on_whom_pairs_are_bars_of_operatives_most_first() {
     let order: Vec<&str> = model.rows.rows().iter().map(|r| r.key.as_str()).collect();
     assert_eq!(order[0], "KRR#0>MNN#1");
     assert_eq!(order.len(), 5);
+    let short = model.rows.column(widget_bars::col::SHORT).unwrap();
+    assert_eq!(model.rows.cell(0, short).text().and_then(TextValue::text).map(|t| t.as_str()), Some("KRR → MNN"), "a pair carries its tags as the label it draws where the names do not fit");
 }
 
 #[test]
@@ -421,7 +423,7 @@ fn operative_pairs_are_a_function_of_the_recording_and_pinned() {
     let registration = Registration::Chain(&operative_pairs::DATASET);
     let instance = PAIRS.instance(PAIRS.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[8, 17]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[8, 17], 2, "11550 bytes f44e21e549b03c50e3e0e043fad7a06d4a95c6d059107f26a79075c2bc39f525");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[8, 17], 3, "11455 bytes aa8efa9b786893512879e7a1e5cf9cc03974d66017e51c7590beeb1d23ed91bb");
 }
 
 #[test]

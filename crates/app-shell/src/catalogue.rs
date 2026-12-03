@@ -388,7 +388,7 @@ pub fn build() -> Catalogue {
         let n = u16::try_from(page.views.len()).unwrap_or(u16::MAX);
         page.views.push((entry.view.clone(), Cell { x: n % columns * SIZE.w, y: n / columns * SIZE.h, w: SIZE.w, h: SIZE.h }));
     }
-    Catalogue { views, pages }
+    Catalogue { views, presets: crate::presets::static_presets(), pages }
 }
 
 fn time_kinds(program: views::Program) -> Vec<TimeKind> {

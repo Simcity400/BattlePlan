@@ -1788,7 +1788,7 @@ fn a_panel_draws_a_native_effect_into_the_frame_as_its_bitmap_lays_over_the_grou
     let lazy = LazyTextures::new();
     let effect = compiled_wgsl_effect(&fixture.layers, b"gfx/FX/buttonstate.shader");
     let batch = plate_batch(Arc::clone(&effect), 24.0, 16.0);
-    for scale in [1.25, 1.5] {
+    for scale in [1.2, 1.4] {
         let mut bitmap_pass = SpritePass::new(gpu.device(), gpu.queue(), &textures, &lazy, OUTPUT_FORMAT).unwrap();
         let (bitmap, pixels) = render_batch_pixels(&gpu, &mut bitmap_pass, &batch, [24, 16], scale).unwrap();
         let composition = Arc::new(Composition {

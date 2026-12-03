@@ -72,6 +72,7 @@ fn a_single_country_view_follows_the_header_when_unset_keeps_a_pin_and_leaves_mu
                 map: false,
             },
         ],
+        presets: Vec::new(),
         pages: Vec::new(),
     };
 

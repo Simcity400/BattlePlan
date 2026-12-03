@@ -605,7 +605,7 @@ fn politics_power_spending_political_accumulates_payments_days_gains_names_holes
     let mio_child = zyy_rows.iter().copied().find(|k| k.starts_with("ZYY#1/organisationUpkeep/")).expect("mio child row");
     assert!(matches!(cell(h2, mio_child, NAME.key), Cell::Text(TextValue::Known(t)) if t.as_str() == "Ironworks Guild"));
     let mod_child = zyy_rows.iter().copied().find(|k| k.starts_with("ZYY#1/decisions/")).expect("mod token child row");
-    assert!(matches!(cell(h2, mod_child, NAME.key), Cell::Text(TextValue::Partial { text, .. }) if text.as_str() == "synth_mod_custom_dec"));
+    assert!(matches!(cell(h2, mod_child, NAME.key), Cell::Text(TextValue::NotRecorded(_))), "a decision the recording does not name is not recorded, never shown by its key");
 
     let h3 = &by_hour[&3];
     assert!(matches!(
@@ -663,11 +663,10 @@ fn political_power_spending_table_view_shows_categories_children_share_last_summ
 
     let empty = program(&with(Some("KRR")), &by_hour[&1], &Population::default(), &Beside::NONE, 1).unwrap();
     assert_eq!(empty.rows().len(), 0);
-    assert_eq!(empty.spec().empty.as_ref().map(|e| e.message.as_ref()), Some("Nothing spent yet"));
+    assert_eq!(empty.spec().empty.as_ref().map(|e| e.message.as_ref()), Some("Nothing spent yet at this date."));
 
-    let unavail = program(&with(Some("ZYY")), &by_hour[&4], &Population::default(), &Beside::NONE, 4).unwrap();
-    assert_eq!(unavail.rows().len(), 0);
-    assert!(unavail.spec().empty.as_ref().is_some_and(|e| e.unavailable));
+    let unread = program(&with(Some("ZYY")), &by_hour[&4], &Population::default(), &Beside::NONE, 4).unwrap_err();
+    assert!(unread.contains("not recorded"), "spending the recording did not read is not recorded, never shown as not applicable: {unread}");
 
     let model = program(&with(Some("KRR")), &by_hour[&2], &Population::default(), &Beside::NONE, 2).unwrap();
     assert_eq!(model.rows().len(), 6, "two categories, each with its kind and the item under it");
@@ -717,7 +716,7 @@ fn politics_power_spending_political_stored_bytes_and_version_pin() {
         &instance,
         &[4, 11],
         3,
-        "20184 bytes 5c56360f35fadcd2e05bcdd7b8ba0394e9ffe70f45bdcb79a3e46cd12e9c60e9",
+        "20100 bytes f7a85dec73bc8a03727afc85f9b9490cb3b0b47ec0a622c2ce0204e93135b141",
     );
 }
 
@@ -874,5 +873,5 @@ fn politics_power_spending_groups_by_the_recorded_definitions_with_category_icon
     let flat = rows_of_owner(&unread[&2], "KRR#0");
     assert!(flat.iter().any(|k| k.starts_with("KRR#0/decisions/") && !k.contains("decision:")), "without the recording's definitions an item stays under its category: {flat:?}");
     let focus = rows_of_owner(&unread[&3], "KRR#0").into_iter().find(|k| k.starts_with("KRR#0/focus/")).expect("focus child row");
-    assert!(matches!(named(&unread[&3], focus), TextValue::Partial { reason, .. } if reason.as_str().contains("not opened")), "and a name its definition would give says why it is not given");
+    assert!(matches!(named(&unread[&3], focus), TextValue::NotRecorded(reason) if reason.as_str().contains("not opened")), "and a name its definition would give says why it is not given");
 }

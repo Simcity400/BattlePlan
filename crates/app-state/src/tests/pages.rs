@@ -1,7 +1,7 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::check::Explore;
-use crate::layout::{self, Catalogue, Cell, Change, Countries, DefaultPage, LayoutId, OptionEntry, OptionKind, OptionValue, PageId, Placement, PlacementId, Size, TimeKind, TimeMode, ViewEntry, ViewRef, COLUMNS};
+use crate::layout::{self, Catalogue, Cell, Change, Countries, DefaultPage, LayoutId, OptionEntry, OptionKind, OptionValue, PageId, Placement, PlacementId, PresetEntry, PresetId, Size, TimeKind, TimeMode, ViewEntry, ViewRef, COLUMNS};
 use crate::machine::{Ignored, Machine, Outcome};
 use crate::pages::{Edit, Pages, PagesEffect, PagesEvent, SaveAs, Shift, FINISH_EDITING, KEEP_A_PAGE};
 
@@ -30,6 +30,13 @@ pub fn catalogue() -> Catalogue {
             entry("chart", Size { w: 2, h: 2 }, Size { w: 4, h: 5 }, Vec::new(), vec![TimeKind::Follow, TimeKind::Campaign, TimeKind::Pin, TimeKind::Range]),
             entry("map", Size { w: 3, h: 6 }, Size { w: 6, h: 10 }, Vec::new(), vec![TimeKind::Follow]),
         ],
+        presets: vec![PresetEntry {
+            id: PresetId("bars:divisions".into()),
+            view: view("bars"),
+            title: "Division race".into(),
+            category: "Army".into(),
+            options: BTreeMap::from([("metric".into(), OptionValue::Choice("divisions".into()))]),
+        }],
         pages: vec![
             DefaultPage { id: PageId("overview".into()), label: "Overview".into(), views: vec![(view("bars"), Cell { x: 0, y: 0, w: 6, h: 8 }), (view("chart"), Cell { x: 6, y: 0, w: 6, h: 8 })] },
             DefaultPage { id: PageId("land".into()), label: "Army".into(), views: vec![(view("table"), Cell { x: 0, y: 0, w: 12, h: 10 })] },
@@ -86,8 +93,9 @@ fn decode(pages: &Pages, choice: u8, pick: u32) -> PagesEvent {
     let layout = layouts.get(pick as usize % (layouts.len() + 1)).map_or(LayoutId(99), |l| l.id);
     let kinds = ["bars", "table", "chart", "missing"];
     let some_view = view(kinds[pick as usize % 4]);
+    let some_preset = PresetId(["bars:divisions", "missing"][pick as usize % 2].into());
     let id = placement_id(pages, pick);
-    match choice % 36 {
+    match choice % 38 {
         0 | 1 => PagesEvent::Show(page),
         2 => PagesEvent::AddPage,
         3 => PagesEvent::BeginRename(page),
@@ -107,6 +115,8 @@ fn decode(pages: &Pages, choice: u8, pick: u32) -> PagesEvent {
         17 => PagesEvent::Query(["", "ba"][pick as usize % 2].into()),
         18 => PagesEvent::Pick(some_view),
         19 | 20 => PagesEvent::Add(some_view),
+        36 => PagesEvent::PickPreset(some_preset),
+        37 => PagesEvent::AddPreset(some_preset),
         21 => PagesEvent::Move(id, (pick % 14) as u16, (pick / 5 % 30) as u16),
         22 => PagesEvent::Resize(id, (pick % 14) as u16, (pick / 3 % 12) as u16),
         23 => PagesEvent::Remove(id),
@@ -448,4 +458,53 @@ fn a_restored_humans_group_cannot_show_all_countries() {
     let placement = &restored.pages[0].layouts[0].placements[0];
     assert_eq!(placement.countries, Countries::Group(layout::Group::Humans), "the saved group loads");
     assert_eq!(catalogue.unavailable(placement), Some(layout::GROUP_UNAVAILABLE.to_owned()), "a group the widget does not apply is named unavailable, never drawn as every country");
+}
+
+#[test]
+fn a_preset_round_trips_through_a_saved_layout_and_keeps_its_title_and_options() {
+    let catalogue = catalogue();
+    let preset = catalogue.preset(&PresetId("bars:divisions".into())).expect("sample preset is registered").clone();
+    let round_tripped_entry: PresetEntry = serde_json::from_value(serde_json::to_value(&preset).unwrap()).unwrap();
+    assert_eq!(round_tripped_entry, preset, "PresetEntry itself round-trips through JSON");
+
+    let mut pages = Pages::new(catalogue.clone(), None);
+    let before = pages.placements().len();
+    pages.step(PagesEvent::Edit);
+    pages.step(PagesEvent::Picker);
+    assert_eq!(pages.step(PagesEvent::PickPreset(PresetId("absent".into()))), Outcome::Refused(crate::machine::Refusal(layout::unknown_preset(&PresetId("absent".into())))));
+    assert_eq!(pages.step(PagesEvent::AddPreset(PresetId("absent".into()))), Outcome::Refused(crate::machine::Refusal(layout::unknown_preset(&PresetId("absent".into())))));
+    assert!(pages.step(PagesEvent::PickPreset(preset.id.clone())).applied());
+    assert!(pages.step(PagesEvent::AddPreset(preset.id.clone())).applied());
+    pages.step(PagesEvent::Back);
+    pages.step(PagesEvent::Done);
+    let effects = pages.step(PagesEvent::Save(SaveAs::Update)).effects();
+    let [PagesEffect::Save(saved)] = &effects[..] else { panic!("saving the preset layout emits Save: {effects:?}") };
+
+    let restored: crate::layout::PagesDocument = serde_json::from_value(serde_json::to_value(saved).unwrap()).unwrap();
+    assert_eq!(restored, *saved);
+    assert!(crate::document::Document::check(&restored).is_ok());
+
+    let placements = &restored.shown().layout().placements;
+    assert_eq!(placements.len(), before + 1);
+    let added = placements.iter().find(|placement| placement.title.as_deref() == Some("Division race")).expect("added preset placement is present");
+    assert_eq!(added.view, view("bars"));
+    assert_eq!(added.options.get("metric"), Some(&OptionValue::Choice("divisions".into())));
+    assert_eq!(added.options.get("top"), Some(&OptionValue::Count(Some(10))), "non-preset options keep the view defaults");
+    assert_eq!(catalogue.unavailable(added), None);
+    assert!(preset.matches(added));
+    assert!(!catalogue.matches_view_entry(added, &view("bars")), "a placement matching a non-default preset does not count as the default view");
+
+    let mut dynamic = Pages::new(catalogue, None);
+    let recorded = PresetEntry {
+        id: PresetId("recording:cat_a".into()),
+        view: view("bars"),
+        title: "Category A".into(),
+        category: "Army".into(),
+        options: BTreeMap::from([("metric".into(), OptionValue::Choice("divisions".into()))]),
+    };
+    dynamic.set_recording_presets(vec![recorded.clone()]);
+    assert!(dynamic.catalogue().preset(&recorded.id).is_some());
+    dynamic.set_recording_presets(Vec::new());
+    assert!(dynamic.catalogue().preset(&recorded.id).is_none(), "a recording preset absent from the next recording is not offered");
+    assert!(dynamic.catalogue().preset(&preset.id).is_some(), "static presets survive recording preset updates");
 }

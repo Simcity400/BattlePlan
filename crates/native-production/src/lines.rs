@@ -60,13 +60,21 @@ const LINE_FIELDS: [&str; 10] = [
 const OUTPUT_FIELDS: [&str; 5] = ["units", "since_hour", "observed_since_creation", "ended", "exact"];
 const ORG_FIELDS: [&str; 4] = ["owner", "token", "name", "icon"];
 
-const INPUTS: [Input; 9] = [
+const INPUTS: [Input; 17] = [
     HOLDER_TABLES[0],
     HOLDER_TABLES[1],
     designs::INPUTS[0],
     designs::INPUTS[1],
     designs::INPUTS[2],
     designs::INPUTS[3],
+    designs::INPUTS[4],
+    designs::INPUTS[5],
+    designs::INPUTS[6],
+    designs::INPUTS[7],
+    designs::INPUTS[8],
+    designs::INPUTS[9],
+    designs::INPUTS[10],
+    designs::INPUTS[11],
     Input { table: TableId::ProductionLines, columns: &LINE_FIELDS, keyed: false },
     Input { table: TableId::ProductionLineOutput, columns: &OUTPUT_FIELDS, keyed: false },
     Input { table: TableId::IndustrialOrganisations, columns: &ORG_FIELDS, keyed: true },
@@ -183,7 +191,7 @@ pub struct ProductionLines {
 impl ProductionLines {
     fn new(names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
         Self {
-            designs: Designs::new(Arc::clone(&names), FIRST),
+            designs: Designs::new(Arc::clone(&names), Arc::clone(&definitions), FIRST),
             names,
             definitions,
             cols: LineColumns::new(),
@@ -359,6 +367,13 @@ impl Fold for ProductionLines {
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take(out)
+    }
+
+
+    fn settle(&mut self) -> bool {
+
+        self.shown.settle()
+
     }
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {

@@ -242,18 +242,18 @@ fn a_run_across_a_recording_gap_is_partial_and_the_gap_is_hatched_across_all_lan
 }
 
 #[test]
-fn a_start_held_before_the_recording_and_an_unseen_end_are_partial_with_their_reasons() {
+fn a_start_at_the_recordings_first_hour_is_its_earliest_date_and_an_unseen_end_is_partial_with_its_reason() {
     let kit = Kit::new();
     let m = gapped(FIRST + 400 * DAY, Since::HeldBefore, Until::Unseen);
     let f = crate::facts::run(&m, m.runs.row(&run_key("slot", "a")).unwrap()).unwrap();
-    assert_eq!((f.start_shown(), f.end_shown()), (Shown::Partial, Shown::Partial));
-    assert!(f.speech("Economy law").contains(crate::facts::HELD_BEFORE), "{}", f.speech("Economy law"));
+    assert_eq!((f.start_shown(), f.end_shown()), (Shown::Exact, Shown::Partial), "the time before the recording is not missing data");
+    assert!(!f.speech("Economy law").contains("recording began"), "{}", f.speech("Economy law"));
     assert!(f.speech("Economy law").contains(crate::facts::ENDED_UNSEEN));
     let d = draw(&kit, &m, 640.0, 200.0);
     let hatches = d.layout.placed(&RowKey::from("slot")).unwrap().runs.iter().filter(|mk| matches!(mk, Mark::Hatch { .. })).count();
-    assert_eq!(hatches, 2, "each uncertain end carries its hatch");
+    assert_eq!(hatches, 1, "only the unseen end carries a hatch; the recording's first hour carries none");
     let tip = crate::tooltip(&m, &d.layout, &TimelineTarget::Run(RowKey::from("slot"), run_key("slot", "a"))).unwrap();
-    assert!(tip.rows.iter().any(|r| r.label == crate::facts::STARTED && matches!(&r.value, TipValue::Partial { reason, .. } if reason == crate::facts::HELD_BEFORE)), "{:?}", tip.rows);
+    assert!(tip.rows.iter().any(|r| r.label == crate::facts::STARTED && !matches!(&r.value, TipValue::Partial { .. } | TipValue::NotRecorded(_))), "{:?}", tip.rows);
 }
 
 #[test]

@@ -49,6 +49,14 @@ pub static DATASET: Dataset = Dataset {
         designs::INPUTS[1],
         designs::INPUTS[2],
         designs::INPUTS[3],
+        designs::INPUTS[4],
+        designs::INPUTS[5],
+        designs::INPUTS[6],
+        designs::INPUTS[7],
+        designs::INPUTS[8],
+        designs::INPUTS[9],
+        designs::INPUTS[10],
+        designs::INPUTS[11],
         Input { table: TableId::AirAces, columns: &ACE_FIELDS, keyed: false },
         Input { table: TableId::AirWings, columns: &["name"], keyed: true },
         Input { table: TableId::WingEquipment, columns: &["variant"], keyed: false },
@@ -218,7 +226,7 @@ pub struct Aces {
 impl Aces {
     pub fn new(names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
         Self {
-            designs: Designs::new(Arc::clone(&names), DESIGNS_AT),
+            designs: Designs::new(Arc::clone(&names), Arc::clone(&definitions), DESIGNS_AT),
             names,
             definitions,
             shown: Shown::new(state_columns()),
@@ -577,6 +585,13 @@ impl Fold for Aces {
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take(out)
+    }
+
+
+    fn settle(&mut self) -> bool {
+
+        self.shown.settle()
+
     }
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {

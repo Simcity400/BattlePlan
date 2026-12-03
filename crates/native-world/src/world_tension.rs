@@ -9,7 +9,7 @@ use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, 
 use replay_data::rows::TableId;
 use views::common::{COUNTRIES, FOLLOW, TOP};
 use views::series::{self, HOLDERS, KEY, LABELS, Labels, Lines, Look, OPTIONS, part_key, split};
-use views::{Beside, Family, Gain, Options, Population, Program, Read, Slice, Stepping, View};
+use views::{Beside, Family, Gain, OptionKind, OptionSpec, Options, Population, Program, Read, Slice, Stepping, View};
 use widget_bars::{BarsBuilder, BarsModel, Who as BarWho};
 use widget_core::model::{Paint, Valid};
 use widget_core::{Direction, Format, NumberFormat, Percent, TextValue, Value};
@@ -17,6 +17,7 @@ use widget_time_chart::{Form, TimeChartModel};
 
 pub const PART_CONTRIBUTION: u32 = 0;
 pub const PART_TOTAL: u32 = 1;
+pub const PART_SHARE: u32 = 2;
 pub const WORLD_SLOT: u64 = 0;
 pub const WORLD_SCALE_FACTOR: i64 = 100;
 pub const FIXED5: u8 = 5;
@@ -26,6 +27,10 @@ pub const CONTRIBUTION_MISSING: &str = "The country's threat contribution was no
 pub const TOTAL_MISSING: &str = "World tension was not recorded at this hour";
 pub const NO_WORLD_ROW: &str = "WorldTension held no row at this hour";
 pub const OVERFLOW: &str = "World tension overflows the stored percentage-point scale";
+pub const SUM_UNKNOWN: &str = "The sum of threat contributions was not recorded at this hour";
+pub const NO_SUM_ROW: &str = "ThreatTotals held no row at this hour";
+pub const NO_SHARE: &str = "Threat contributions sum to zero or less at this hour, so no share is defined";
+pub const SHARE_OVERFLOW: &str = "The country's share of world tension overflows the stored percentage-point scale";
 const NOT_SERIES_STATE: &str = "This race reads a series at the playhead, and its table holds no series keys";
 const NO_COUNTRY_READING: &str = "The recording holds no world tension contribution for this country at this hour.";
 
@@ -39,22 +44,28 @@ pub const TOTAL: ColumnSpec = ColumnSpec::new("total", CellKind::Value, "World t
     .unit("%")
     .decimals(FIXED5);
 
+pub const SHARE: ColumnSpec = ColumnSpec::new("share", CellKind::Value, "The country's share of the world tension the game shows: its signed contribution times world tension over the sum of every contribution (ThreatTotals.sum), in percentage points (hundred-thousandths)")
+    .label("Share of world tension")
+    .unit("%")
+    .decimals(FIXED5);
+
 pub static TENSION: Descriptor = Descriptor {
     name: "world.tension",
-    version: 1,
+    version: 2,
     title: "World tension and country contributions",
     shape: Shape::Series,
-    key: "(slot << 32) | part: part 0 is a country's signed threat contribution keyed by holder slot (the slot of world.holders and world.countries); part 1 on slot 0 is the capped world tension total",
-    columns: &[CONTRIBUTION, TOTAL],
+    key: "(slot << 32) | part: part 0 is a country's signed threat contribution keyed by holder slot (the slot of world.holders and world.countries); part 1 on slot 0 is the capped world tension total; part 2 is the country's share of world tension, keyed like part 0",
+    columns: &[CONTRIBUTION, TOTAL, SHARE],
     cadence: Cadence::Hourly,
     content: false,
     params: &[],
-    missing: "An hour whose ThreatCountryAggregates table is not complete, or that no session recorded, is dark; when WorldTension is not complete or holds no row while ThreatCountryAggregates is complete, part 1 is marked not recorded naming why; a country without a row in ThreatCountryAggregates is absent, never zero",
+    missing: "An hour whose ThreatCountryAggregates table is not complete, or that no session recorded, is dark; when WorldTension is not complete or holds no row while ThreatCountryAggregates is complete, part 1 is marked not recorded naming why; a share is not recorded, naming why, while the country's contribution, world tension or the recorded sum of contributions (ThreatTotals) is not, or while that sum is zero or less and anything is nonzero; a country without a row in ThreatCountryAggregates is absent, never zero",
 };
 
-const INPUTS: [Input; 2] = [
+const INPUTS: [Input; 3] = [
     Input { table: TableId::ThreatCountryAggregates, columns: &["total_raw"], keyed: false },
     Input { table: TableId::WorldTension, columns: &["total_raw"], keyed: false },
+    Input { table: TableId::ThreatTotals, columns: &["sum"], keyed: false },
 ];
 
 pub static DATASET: StreamDataset = StreamDataset {
@@ -69,10 +80,39 @@ fn open(_: &Instance, _: &Facts) -> Box<dyn Stream> {
     Box::new(WorldTensionStream::new())
 }
 
+type Known = Result<i64, Arc<str>>;
+
 struct WorldTensionStream {
     out: SeriesOut,
     agg_total: usize,
     world_total: usize,
+    threat_sum: usize,
+    contributions: BTreeMap<u64, Option<i64>>,
+    total: Known,
+    sum: Known,
+}
+
+pub fn share(contribution: Option<i64>, total: &Known, sum: &Known) -> Reading {
+    let Some(raw) = contribution else { return Reading::Missing(Arc::from(CONTRIBUTION_MISSING)) };
+    let total = match total {
+        Ok(total) => i128::from(*total),
+        Err(why) => return Reading::Missing(Arc::clone(why)),
+    };
+    let sum = match sum {
+        Ok(sum) => i128::from(*sum),
+        Err(why) => return Reading::Missing(Arc::clone(why)),
+    };
+    if sum <= 0 {
+        return if sum == 0 && total == 0 && raw == 0 { Reading::Value(0) } else { Reading::Missing(Arc::from(NO_SHARE)) };
+    }
+    let product = i128::from(raw) * total;
+    let rounded = (2 * product + product.signum() * sum) / (2 * sum);
+    i64::try_from(rounded).map_or_else(|_| Reading::Missing(Arc::from(SHARE_OVERFLOW)), Reading::Value)
+}
+
+fn one_row(table: &In<'_>) -> Option<u32> {
+    let rows = table.rows();
+    rows.iter().find(|&&(_, k)| k == 0).or_else(|| rows.first()).map(|&(row, _)| row)
 }
 
 impl WorldTensionStream {
@@ -81,37 +121,64 @@ impl WorldTensionStream {
             out: SeriesOut::new(ABSENT),
             agg_total: fold::column(TableId::ThreatCountryAggregates, "total_raw"),
             world_total: fold::column(TableId::WorldTension, "total_raw"),
+            threat_sum: fold::column(TableId::ThreatTotals, "sum"),
+            contributions: BTreeMap::new(),
+            total: Err(Arc::from(TOTAL_MISSING)),
+            sum: Err(Arc::from(SUM_UNKNOWN)),
         }
     }
 
     fn set_contribution(&mut self, agg: &In<'_>, row: u32, key: u128) {
         let slot = u64::from(key as u32);
-        let reading = match agg.number(self.agg_total, row) {
+        let value = agg.number(self.agg_total, row);
+        let reading = match value {
             Some(v) => Reading::Value(v),
             None => Reading::Missing(Arc::from(CONTRIBUTION_MISSING)),
         };
         self.out.set(part_key(slot, PART_CONTRIBUTION), reading);
+        self.contributions.insert(slot, value);
+    }
+
+    fn remove(&mut self, slot: u64) {
+        self.out.gone(part_key(slot, PART_CONTRIBUTION));
+        self.out.gone(part_key(slot, PART_SHARE));
+        self.contributions.remove(&slot);
     }
 
     fn set_world(&mut self, world: &In<'_>) {
-        let key = part_key(WORLD_SLOT, PART_TOTAL);
-        if !world.complete() {
-            self.out.set(key, Reading::Missing(Arc::from(world.refusal(TableId::WorldTension))));
-            return;
-        }
-        let rows = world.rows();
-        let found = rows.iter().find(|&&(_, k)| k == 0).or_else(|| rows.first()).copied();
-        let reading = match found {
-            None => Reading::Missing(Arc::from(NO_WORLD_ROW)),
-            Some((row, _)) => match world.number(self.world_total, row) {
-                Some(raw) => match raw.checked_mul(WORLD_SCALE_FACTOR) {
-                    Some(scaled) => Reading::Value(scaled),
-                    None => Reading::Missing(Arc::from(OVERFLOW)),
+        self.total = if !world.complete() {
+            Err(Arc::from(world.refusal(TableId::WorldTension)))
+        } else {
+            match one_row(world) {
+                None => Err(Arc::from(NO_WORLD_ROW)),
+                Some(row) => match world.number(self.world_total, row) {
+                    Some(raw) => raw.checked_mul(WORLD_SCALE_FACTOR).ok_or_else(|| Arc::from(OVERFLOW)),
+                    None => Err(Arc::from(TOTAL_MISSING)),
                 },
-                None => Reading::Missing(Arc::from(TOTAL_MISSING)),
-            },
+            }
         };
-        self.out.set(key, reading);
+        let reading = match &self.total {
+            Ok(scaled) => Reading::Value(*scaled),
+            Err(why) => Reading::Missing(Arc::clone(why)),
+        };
+        self.out.set(part_key(WORLD_SLOT, PART_TOTAL), reading);
+    }
+
+    fn set_sum(&mut self, totals: &In<'_>) {
+        self.sum = if !totals.complete() {
+            Err(Arc::from(totals.refusal(TableId::ThreatTotals)))
+        } else {
+            match one_row(totals) {
+                None => Err(Arc::from(NO_SUM_ROW)),
+                Some(row) => totals.number(self.threat_sum, row).ok_or_else(|| Arc::from(SUM_UNKNOWN)),
+            }
+        };
+    }
+
+    fn set_shares(&mut self) {
+        for (&slot, &contribution) in &self.contributions {
+            self.out.set(part_key(slot, PART_SHARE), share(contribution, &self.total, &self.sum));
+        }
     }
 }
 
@@ -120,37 +187,51 @@ impl Stream for WorldTensionStream {
         self.out.begin(at.hour);
         let agg = at.input(0);
         let world = at.input(1);
+        let totals = at.input(2);
         if !agg.complete() {
             self.out.dark(Dark::Blind(Arc::from(agg.refusal(TableId::ThreatCountryAggregates))));
+            self.contributions.clear();
             return;
         }
         let lit_or_whole = self.out.lit() || agg.whole;
+        let mut changed = lit_or_whole;
         if lit_or_whole {
             let listed = agg.rows();
-            let present: BTreeSet<u64> = listed.iter().map(|&(_, k)| part_key(u64::from(k as u32), PART_CONTRIBUTION)).collect();
-            let gone: Vec<u64> = self.out.keys().filter(|&k| split(k).1 == PART_CONTRIBUTION && !present.contains(&k)).collect();
-            for k in gone {
-                self.out.gone(k);
+            let present: BTreeSet<u64> = listed.iter().map(|&(_, k)| u64::from(k as u32)).collect();
+            let gone: Vec<u64> = self.contributions.keys().copied().filter(|slot| !present.contains(slot)).collect();
+            for slot in gone {
+                self.remove(slot);
             }
             for (row, key) in listed {
                 self.set_contribution(&agg, row, key);
             }
         } else {
             for &(_, key) in agg.deleted() {
-                self.out.gone(part_key(u64::from(key as u32), PART_CONTRIBUTION));
+                self.remove(u64::from(key as u32));
+                changed = true;
             }
             for (row, key) in agg.touched() {
                 self.set_contribution(&agg, row, key);
+                changed = true;
             }
         }
         if lit_or_whole || world.whole || world.moved || !world.quiet() {
             self.set_world(&world);
+            changed = true;
+        }
+        if lit_or_whole || totals.whole || totals.moved || !totals.quiet() {
+            self.set_sum(&totals);
+            changed = true;
+        }
+        if changed {
+            self.set_shares();
         }
     }
 
     fn gap(&mut self, hour: i32, why: &str) {
         self.out.begin(hour);
         self.out.dark(Dark::Gap(Arc::from(why)));
+        self.contributions.clear();
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
@@ -166,7 +247,24 @@ const SIGNED_PERCENT: Format = Format::Number(NumberFormat { decimals: 2, fixed:
 
 pub const LINES_LOOK: Look = Look { measure: "Contribution to world tension", format: SIGNED_PERCENT, decimals: FIXED5, step: true, absent: ABSENT };
 
-pub const STACK_LOOK: Look = Look { measure: "World tension", format: SIGNED_PERCENT, decimals: FIXED5, step: true, absent: ABSENT };
+pub const STACK_LOOK: Look = Look { measure: "Contribution to world tension", format: SIGNED_PERCENT, decimals: FIXED5, step: true, absent: ABSENT };
+
+pub const SHARE_LOOK: Look = Look { measure: "Share of world tension", format: SIGNED_PERCENT, decimals: FIXED5, step: true, absent: ABSENT };
+
+pub const VALUES: OptionSpec = OptionSpec {
+    name: "values",
+    label: "Layers show",
+    kind: OptionKind::Choice { choices: &[("share", "Share of world tension"), ("recorded", "Contributions")], default: "share" },
+};
+
+const STACK_OPTIONS: &[OptionSpec] = &[VALUES, TOP, FOLLOW, COUNTRIES];
+
+fn stacked(options: &Options) -> (&'static Look, u32) {
+    match options.choice(VALUES.name) {
+        "recorded" => (&STACK_LOOK, PART_CONTRIBUTION),
+        _ => (&SHARE_LOOK, PART_SHARE),
+    }
+}
 
 const HISTORY_READS: &[Read] = &[Read { dataset: &TENSION, params: &[] }, HOLDERS];
 const RACE_READS: &[Read] = &[Read { dataset: &TENSION, params: &[] }, LABELS];
@@ -180,7 +278,8 @@ fn lines_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut
 }
 
 fn stack_project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
-    let mut model = series::chart(&STACK_LOOK, &Lines::part(options, beside, PART_CONTRIBUTION), slice, hour)?.into_model();
+    let (look, part) = stacked(options);
+    let mut model = series::chart(look, &Lines::part(options, beside, part), slice, hour)?.into_model();
     model.spec.0.form = Form::Stacked;
     model.spec.0.area = true;
     model.spec.0.legend = true;
@@ -188,7 +287,8 @@ fn stack_project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i3
 }
 
 fn stack_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
-    series::step(&STACK_LOOK, &Lines::part(options, beside, PART_CONTRIBUTION), slice, model, gains, hour)
+    let (look, part) = stacked(options);
+    series::step(look, &Lines::part(options, beside, part), slice, model, gains, hour)
 }
 
 fn data_paint(paint: Option<Paint>) -> Option<Paint> {
@@ -336,7 +436,7 @@ pub static TENSION_STACK: View = View {
     label: "World tension",
     family: Family::TimeChart,
     reads: HISTORY_READS,
-    options: OPTIONS,
+    options: STACK_OPTIONS,
     choose: None,
     program: Program::TimeChart(Stepping { project: stack_project, step: stack_step, trailing: |_| None }),
 };
@@ -349,7 +449,7 @@ mod tests {
     use dataset::level::{Held, RECORDED};
     use dataset::testing::{Campaign, holder, recording, snapshot};
     use dataset::{Registration, State};
-    use replay_data::rows::{TableId, TagNameRow, ThreatCountryAggregateRow, WorldTensionRow};
+    use replay_data::rows::{Recorded, TableId, TagNameRow, ThreatCountryAggregateRow, ThreatTotalRow, WorldTensionRow};
     use timeline::Span;
     use views::{Base, Beside, Family, Gain, OptionValue, Side, Slice, Window};
     use widget_core::model::{Cell, Column, Paint, RowKey, Table};
@@ -382,8 +482,17 @@ mod tests {
                 aggs.push(ThreatCountryAggregateRow { country_slot: 2, total_raw: 0 });
             }
             snapshot(synthetic, TableId::ThreatCountryAggregates, &aggs);
+            if h != 3 {
+                let sum: i64 = aggs.iter().map(|row| row.total_raw).sum();
+                let sum = if h == 4 { Recorded::NotRecorded } else { Recorded::Value(sum) };
+                snapshot(synthetic, TableId::ThreatTotals, &[ThreatTotalRow { sum }]);
+            }
             if h != 5 {
-                let total_raw = if h == 6 { i64::MAX } else { 11_500 + i64::from(h) * 500 };
+                let total_raw = match h {
+                    6 => i64::MAX,
+                    2 => 5_750,
+                    _ => 11_500 + i64::from(h) * 500,
+                };
                 snapshot(synthetic, TableId::WorldTension, &[WorldTensionRow { total_raw, source_count: 2, country_aggregate_count: 2 }]);
             }
         });
@@ -405,6 +514,17 @@ mod tests {
         assert_eq!(series.at(0, part_key(1, PART_CONTRIBUTION)), Held::Value(-350_000));
         assert_eq!(series.at(0, part_key(2, PART_CONTRIBUTION)), Held::Value(0));
         assert_eq!(series.at(0, part_key(WORLD_SLOT, PART_TOTAL)), Held::Value(1_150_000));
+        assert_eq!(series.at(0, part_key(0, PART_SHARE)), Held::Value(1_500_000), "uncapped tension: shares equal contributions");
+
+        assert_eq!(series.at(2, part_key(WORLD_SLOT, PART_TOTAL)), Held::Value(575_000));
+        assert_eq!(series.at(2, part_key(0, PART_SHARE)), Held::Value(736_000), "1.6M of a 1.25M sum, scaled to 575k of world tension");
+        assert_eq!(series.at(2, part_key(1, PART_SHARE)), Held::Value(-161_000));
+        assert_eq!(series.at(2, part_key(2, PART_SHARE)), Held::Value(0));
+        assert!(matches!(series.at(3, part_key(0, PART_SHARE)), Held::Missing(why) if why.contains("Threat totals not recorded")), "{:?}", series.at(3, part_key(0, PART_SHARE)));
+        assert_eq!(series.at(3, part_key(0, PART_CONTRIBUTION)), Held::Value(1_650_000), "a missing sum withholds only the share");
+        assert!(matches!(series.at(4, part_key(1, PART_SHARE)), Held::Missing(why) if why.as_ref() == SUM_UNKNOWN));
+        assert!(matches!(series.at(5, part_key(0, PART_SHARE)), Held::Missing(why) if why.contains("World tension not recorded")));
+        assert_eq!(series.at(8, part_key(0, PART_SHARE)), Held::Value(1_900_000), "shares come back once every input is recorded");
 
         assert_eq!(series.dark(5), None, "missing WorldTension does not blind country contributions");
         assert_eq!(series.at(5, part_key(0, PART_CONTRIBUTION)), Held::Value(1_750_000));
@@ -415,6 +535,7 @@ mod tests {
         assert!(matches!(series.dark(7), Some(Dark::Blind(why)) if why.contains("Threat country aggregates not recorded")), "incomplete ThreatCountryAggregates blinds the hour: {:?}", series.dark(7));
 
         assert_eq!(series.at(11, part_key(2, PART_CONTRIBUTION)), Held::Absent, "deleted country row becomes absent");
+        assert_eq!(series.at(11, part_key(2, PART_SHARE)), Held::Absent, "its share goes with it");
 
         assert!(matches!(series.dark(15), Some(Dark::Gap(_))), "session gap is dark");
     }
@@ -453,6 +574,8 @@ mod tests {
                 out.set(part_key(0, PART_CONTRIBUTION), Reading::Value(1_000_000 + i64::from(h) * 100_000));
                 out.set(part_key(1, PART_CONTRIBUTION), Reading::Value(-250_000));
                 out.set(part_key(WORLD_SLOT, PART_TOTAL), Reading::Value(750_000 + i64::from(h) * 100_000));
+                out.set(part_key(0, PART_SHARE), Reading::Value(1_000_000 + i64::from(h) * 100_000));
+                out.set(part_key(1, PART_SHARE), Reading::Value(-250_000));
                 let mut bytes = Vec::new();
                 if h == 0 {
                     out.take(&mut Vec::new());
@@ -525,15 +648,20 @@ mod tests {
         assert!(lines_m.has_line(&RowKey::from("K01")), "negative contributor is drawn");
         assert_eq!(lines_m.looks.len(), 3, "world total part 1 is not mixed into country lines");
 
-        let mut stacked = stack_project(&options, &slice, &beside, 9).unwrap();
-        assert_eq!(stacked.spec.0.form, Form::Stacked);
-        assert!(stacked.spec.0.area);
-        assert!(stacked.spec.0.legend);
-        assert_eq!(stacked.looks.len(), 3);
-        stack_step(&options, &slice, &beside, &mut stacked, &[(10, gain_at_10)], 10).unwrap();
-        let direct = stack_project(&options, &slice, &beside, 10).unwrap();
-        assert_eq!(stacked.hour(), direct.hour());
-        assert_eq!(stacked.looks.len(), direct.looks.len());
+        let stack_options = TENSION_STACK.options([]).unwrap();
+        assert_eq!(stack_options.choice(VALUES.name), "share", "layers show shares of world tension until contributions are chosen");
+        let recorded = TENSION_STACK.options([("values".to_owned(), OptionValue::Choice(Arc::from("recorded")))]).unwrap();
+        for (options, look) in [(&stack_options, &SHARE_LOOK), (&recorded, &STACK_LOOK)] {
+            let mut stacked = stack_project(options, &slice, &beside, 9).unwrap();
+            assert_eq!(stacked.spec.0.form, Form::Stacked);
+            assert!(stacked.spec.0.area);
+            assert!(stacked.spec.0.legend);
+            assert_eq!(stacked.looks.len(), 3, "{}", look.measure);
+            stack_step(options, &slice, &beside, &mut stacked, &[(10, gain_at_10.clone())], 10).unwrap();
+            let direct = stack_project(options, &slice, &beside, 10).unwrap();
+            assert_eq!(stacked.hour(), direct.hour());
+            assert_eq!(stacked.looks.len(), direct.looks.len());
+        }
     }
 
     #[test]
@@ -580,6 +708,6 @@ mod tests {
         let inst = instance();
         bake::testing::check_dataset(&campaign, reg, &inst, &[5, 11, 18]).unwrap();
         bake::testing::check_dataset(&bake::testing::fixed_campaign(), reg, &inst, &[50, 120]).unwrap();
-        bake::testing::assert_pin(&campaign, reg, &inst, &[5, 11, 18], 1, "3744 bytes 8caf4b0cd7dd2bd87ec5d2b819eaa91d3468d15863ff57cbed25f5b77e2d1acf");
+        bake::testing::assert_pin(&campaign, reg, &inst, &[5, 11, 18], 2, "5261 bytes ce947927696a084fd72459815774ddef9170973a7a1f217958b20d30c2d7aa33");
     }
 }

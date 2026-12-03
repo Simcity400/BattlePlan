@@ -1,4 +1,5 @@
-use dataset::Registration;
+use dataset::country_series::CountrySeries;
+use dataset::{Instance, Registration};
 use views::View;
 
 #[derive(Clone, Copy)]
@@ -31,6 +32,20 @@ pub fn datasets() -> impl Iterator<Item = Registration> {
 
 pub fn dataset(name: &str) -> Option<Registration> {
     datasets().find(|d| d.name() == name)
+}
+
+pub fn recorded_series(instance: &Instance) -> Option<CountrySeries> {
+    match instance.name() {
+        name if name == native_world::air_force::AIR_FORCE.name => Some(native_world::air_force::SERIES),
+        name if name == native_world::navy::NAVY.name => Some(native_world::navy::SERIES),
+        name if name == native_world::territory::TERRITORY.name => Some(native_world::territory::series_for(instance)),
+        _ => None,
+    }
+}
+
+pub fn read_live(registration: Registration) -> bool {
+    let descriptor = registration.descriptor();
+    dataset::live::whole(registration) || dataset::live::charted(registration, recorded_series(&descriptor.instance(descriptor.defaults()))).is_some()
 }
 
 pub fn views() -> impl Iterator<Item = &'static View> {

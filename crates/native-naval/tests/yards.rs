@@ -257,7 +257,7 @@ fn repairs_list_each_ports_priority_and_dockyards_with_the_ships_waiting_and_nam
     assert_eq!(shown(cell(h0, "KRR#0/p7001", "name")), Some("Harrowmouth"), "a renamed port is named by its localised name");
     assert_eq!(shown(cell(h0, "KRR#0/p7002", "name")), Some("Korr Lowharbour"), "a victory point takes its owner's own name first");
     let quay = cell(h0, "MNN#1/p7003", "name");
-    assert!(partial(quay) && shown(quay) == Some("Fenwick Quay"), "a recorded name the localisation does not hold is partial: {quay:?}");
+    assert!(!partial(quay) && shown(quay) == Some("Fenwick Quay"), "a recorded rename the localisation does not hold is the text the game shows: {quay:?}");
     assert_eq!(shown(cell(h0, "MNN#1/p7006", "name")), Some("Upper Fen"), "with no rename and no victory point, the state's name");
     assert_eq!(cell(h0, "MNN#1/p7007", "name"), &Cell::Text(TextValue::Known(Text::new("Harrow Sound").unwrap())), "a stateless port falls back to its strategic region name");
     let unmapped_port = cell(h0, "MNN#1/p7008", "name");
@@ -305,6 +305,6 @@ fn refits_and_repairs_are_a_function_of_the_recording_and_pinned() {
     check_dataset(&campaign, refits_reg, &refits_instance, &[3, 8]).unwrap();
     check_dataset(&campaign, repairs_reg, &repairs_instance, &[3, 8]).unwrap();
     bake::carried::check_dataset(&campaign, repairs_reg, &repairs_instance, &[3, 8]).unwrap();
-    assert_pin(&campaign, refits_reg, &refits_instance, &[3, 8], 1, "7621 bytes be717b77dd4d17a25f03b557e3480503d789efb04fd513ef9405c773f1803a1b");
-    assert_pin(&campaign, repairs_reg, &repairs_instance, &[3, 8], 1, "7803 bytes b47494b7dcb81409af7af2562af33e9b33f7145405a46fa48fdb98eb94fd422d");
+    assert_pin(&campaign, refits_reg, &refits_instance, &[3, 8], 1, "7501 bytes 3dbdb5d23acec90d800cb11b9c22baa1cbb653095926186b0214dd6d8e27905a");
+    assert_pin(&campaign, repairs_reg, &repairs_instance, &[3, 8], 1, "7238 bytes 5813f876465cddced0f4461d89f033b746480c9f39c2ab741774c0aa6906bd13");
 }

@@ -10,7 +10,7 @@ use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, Param
 use replay_data::rows::TableId;
 use views::series::part_key;
 use widget_core::model::{Cell, Column, Paint, RowKey};
-use widget_core::{Text, TextValue};
+use widget_core::{Bound, Text, TextValue};
 
 pub const UNATTRIBUTED_PART: u32 = 0;
 
@@ -30,12 +30,13 @@ const NEGATIVE_COUNT: &str = "A unit group's battalion count is negative at this
 const NOT_RECONCILED: &str = "Part breakdown exceeds the recorded battalion total at this hour";
 const UNATTRIBUTED_LABEL: &str = "Unattributed";
 const UNRESOLVED_GROUP: &str = "The sub-unit group was not resolved from the recording's content";
+const UNNAMED_GROUP: &str = "Unnamed unit group";
 
 pub const KEY_COL: ColumnSpec = ColumnSpec::new("key", CellKind::Text, "The unit group's recorded key").label("Key");
 
 pub static ARMY_PARTS: Descriptor = Descriptor {
     name: "land.army-parts",
-    version: 1,
+    version: 2,
     title: "Army battalions by unit group",
     shape: Shape::Table,
     key: "Table rows are keyed by #<part> (one row per active unit group with its localised name and paint from the recording's content, plus #0 for Unattributed battalions when ArmyTotals exceeds the recorded ArmyMix sum); the series is keyed by (slot << 32) | part where slot is the holder slot and part is the unit group's deterministic hash",
@@ -102,12 +103,19 @@ fn known_cell(text: &str) -> Cell {
     }
 }
 
+fn unnamed(why: &str) -> Cell {
+    match Text::new(UNNAMED_GROUP) {
+        Ok(text) => Cell::Text(TextValue::Partial { text, reason: reason(why), bound: Bound::Partial }),
+        Err(_) => Cell::Text(TextValue::NotRecorded(reason(why))),
+    }
+}
+
 fn name_cell(meta: &PartMeta) -> Cell {
     match &meta.missing {
-        Some(why) => Cell::Text(TextValue::NotRecorded(reason(why))),
+        Some(why) => unnamed(why),
         None => match Text::new(meta.label.as_str()) {
             Ok(text) => Cell::Text(TextValue::Known(text)),
-            Err(_) => Cell::Text(TextValue::NotRecorded(reason(UNRESOLVED_GROUP))),
+            Err(_) => unnamed(UNRESOLVED_GROUP),
         },
     }
 }
@@ -485,6 +493,13 @@ impl Fold for ArmyParts {
         self.shown.take(out)
     }
 
+
+    fn settle(&mut self) -> bool {
+
+        self.shown.settle()
+
+    }
+
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
     }
@@ -508,6 +523,6 @@ mod tests {
         let unknown = groups.part("zz_spec_ops");
         let meta = PartMeta::from_part(&unknown, &groups, 1);
         let cell = name_cell(&meta);
-        assert!(matches!(&cell, Cell::Text(TextValue::NotRecorded(why)) if !why.as_str().contains("zz_spec_ops")), "{cell:?}");
+        assert!(matches!(&cell, Cell::Text(TextValue::Partial { text, reason, .. }) if text.as_str() == "Unnamed unit group" && !reason.as_str().contains("zz_spec_ops")), "a group the recording does not name is one plain entry, never \"Name not recorded\" and never its key: {cell:?}");
     }
 }
