@@ -221,3 +221,16 @@ fn a_load_at_an_hour_before_the_first_sample_keeps_the_parent_only_through_the_l
     assert_eq!(parent(&reader, 1), Some((0, 51, ONLY, true)), "the parent's hours after the save was loaded were abandoned play");
     assert_eq!(line(&reader, 1, &Choices::default()), [(0, 0, 50), (1, 55, 70)]);
 }
+
+fn tips(reader: &Reader, choices: &Choices) -> Vec<u32> {
+    reader.branches().tips(choices).iter().map(|branch| branch.tip.0).collect()
+}
+
+#[test]
+fn a_session_loaded_from_inside_keeps_its_own_line_and_one_gone_on_from_its_end_gives_it_up() {
+    let (_folder, reader) = recorded_new("join-fork-tip", &[opening(0..=60, Count::From(0)), load(2, 29, 30..=40, Count::From(100)), load(3, 29, 30..=45, Count::From(200)), jump(4, 70..=80)]);
+    assert_eq!(parent(&reader, 3), Some((2, 46, PROCESS, true)));
+    assert_eq!(tips(&reader, &Choices::default()), [0, 1, 3]);
+    assert_eq!(line(&reader, 0, &Choices::default()), [(0, 0, 60)]);
+    assert_eq!(line(&reader, 3, &Choices::default()), [(0, 0, 29), (2, 30, 45), (3, 70, 80)]);
+}
