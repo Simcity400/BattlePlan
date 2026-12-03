@@ -369,7 +369,7 @@ fn written(seed: u64, tables: &[TableId], hours: u32, plain: bool, truncating: b
     let mut writer = FileWriter::create(Vec::new()).expect("a file in memory");
     let run = RunId(0);
     let (declared, none) = {
-        let started = writer.begin_run(run, RunStart { first: 0, reason: StartReason::Start, join: None, candidates: Vec::new() }).expect("a run begins");
+        let started = writer.begin_run(run, RunStart { first: 0, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: None }).expect("a run begins");
         let none = started.lexicon().id(NONE_HERE);
         let declared: Vec<u32> = tables
             .iter()
@@ -518,9 +518,9 @@ pub fn two_runs(seed: u64, tables: &[TableId], hours: u32, second: Hour) -> Runs
     let kinds: Vec<Vec<Kind>> = TableId::ALL.iter().map(|table| replay_recording::column_kind::columns(table.schema()).expect("the schema's kinds")).collect();
     let texts: Vec<String> = (0..hours).map(|hour| format!("text {hour}")).collect();
     let mut writer = FileWriter::create(Vec::new()).expect("a file in memory");
-    write_run(&mut writer, RunId(0), RunStart { first: 0, reason: StartReason::Start, join: None, candidates: Vec::new() }, tables, &events(seed, tables, &kinds, hours, false, false), &texts);
+    write_run(&mut writer, RunId(0), RunStart { first: 0, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: None }, tables, &events(seed, tables, &kinds, hours, false, false), &texts);
     let join = recording_format::Join { parent: RunId(0), hour: second, evidence: recording_format::Evidence::Only, carried: false };
-    write_run(&mut writer, RunId(1), RunStart { first: second, reason: StartReason::Load, join: Some(join), candidates: Vec::new() }, tables, &events(seed + 1, tables, &kinds, hours, false, false), &texts);
+    write_run(&mut writer, RunId(1), RunStart { first: second, reason: StartReason::Load, join: Some(join), candidates: Vec::new(), branch: None }, tables, &events(seed + 1, tables, &kinds, hours, false, false), &texts);
     let bytes = Arc::new(writer.into_sink());
     let reader = Reader::open(bytes as Arc<dyn ReadAt + Send + Sync>, Limits::ASSIGNED).expect("the reader opens the two runs");
     let line = reader.line(1, &Choices::default()).expect("the line through the second run");
