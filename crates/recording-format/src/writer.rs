@@ -22,6 +22,7 @@ use crate::read_at::Sink;
 use crate::standing::Standing;
 use crate::summary::{Bucket, LEVELS, Pyramid, SummaryBlock};
 
+pub mod compact;
 mod resume;
 
 pub const LOG_BLOCK_ROWS: usize = 4_096;

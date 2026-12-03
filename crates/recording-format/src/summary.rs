@@ -95,36 +95,44 @@ pub struct SummaryBlock {
 impl SummaryBlock {
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Out::new();
-        out.u8(self.level);
-        out.varint(self.columns.len() as u64);
-        for &column in &self.columns {
-            out.varint(u64::from(column));
-        }
-        out.varint(self.buckets.len() as u64);
+        SummaryBlock::encode_head(&mut out, self.level, &self.columns, self.buckets.len());
         for bucket in &self.buckets {
-            out.zigzag(i64::from(bucket.first));
-            out.varint((bucket.last - bucket.first) as u64);
-            let keys = bucket.columns.first().map_or(0, Vec::len);
-            out.varint(keys as u64);
-            for summaries in &bucket.columns {
-                debug_assert!(summaries.len() == keys, "every column of a bucket covers the same keys");
-                let counters: [fn(&Summary) -> u32; 4] = [|s| s.recorded, |s| s.missing, |s| s.unrecorded, |s| s.absent];
-                for count in counters {
-                    let counts: Vec<u64> = summaries.iter().map(|summary| u64::from(count(summary))).collect();
-                    out.pack(&counts);
-                }
-                let held: Vec<Values> = summaries.iter().filter_map(|summary| summary.values).collect();
-                let readers: [fn(&Values) -> i64; 4] = [|v| v.first, |v| v.last, |v| v.min, |v| v.max];
-                for value in readers {
-                    let numbers: Vec<i64> = held.iter().map(value).collect();
-                    out.pack_signed(&numbers);
-                }
-                for values in &held {
-                    out.varint128(zig128(values.sum));
-                }
-            }
+            SummaryBlock::encode_bucket(&mut out, bucket);
         }
         section(SectionKind::Summary, &out.bytes)
+    }
+
+    pub(crate) fn encode_head(out: &mut Out, level: u8, columns: &[u32], buckets: usize) {
+        out.u8(level);
+        out.varint(columns.len() as u64);
+        for &column in columns {
+            out.varint(u64::from(column));
+        }
+        out.varint(buckets as u64);
+    }
+
+    pub(crate) fn encode_bucket(out: &mut Out, bucket: &Bucket) {
+        out.zigzag(i64::from(bucket.first));
+        out.varint((bucket.last - bucket.first) as u64);
+        let keys = bucket.columns.first().map_or(0, Vec::len);
+        out.varint(keys as u64);
+        for summaries in &bucket.columns {
+            debug_assert!(summaries.len() == keys, "every column of a bucket covers the same keys");
+            let counters: [fn(&Summary) -> u32; 4] = [|s| s.recorded, |s| s.missing, |s| s.unrecorded, |s| s.absent];
+            for count in counters {
+                let counts: Vec<u64> = summaries.iter().map(|summary| u64::from(count(summary))).collect();
+                out.pack(&counts);
+            }
+            let held: Vec<Values> = summaries.iter().filter_map(|summary| summary.values).collect();
+            let readers: [fn(&Values) -> i64; 4] = [|v| v.first, |v| v.last, |v| v.min, |v| v.max];
+            for value in readers {
+                let numbers: Vec<i64> = held.iter().map(value).collect();
+                out.pack_signed(&numbers);
+            }
+            for values in &held {
+                out.varint128(zig128(values.sum));
+            }
+        }
     }
 
     pub fn decode(raw: &[u8]) -> Result<SummaryBlock, Refused> {

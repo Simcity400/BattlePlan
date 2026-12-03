@@ -134,7 +134,7 @@ impl Extent {
         }
     }
 
-    fn read_stored<R: ReadAt + ?Sized>(&self, file: &R, committed: u64, stored: &mut [u8]) -> Result<(), Refused> {
+    pub(crate) fn read_stored<R: ReadAt + ?Sized>(&self, file: &R, committed: u64, stored: &mut [u8]) -> Result<(), Refused> {
         if self.offset < HEADER_BYTES as u64 || self.end() > committed {
             return Err(Refused::damaged("an extent", format!("at {} lies outside the committed file", self.offset)));
         }
