@@ -184,7 +184,9 @@ fn career_campaign_with(hours: u32, moving: bool) -> Campaign {
         if h >= 50 {
             rows.push(four);
         }
-        snapshot(s, TableId::UnitLeaders, &rows);
+        if !(moving && (36..38).contains(&h)) {
+            snapshot(s, TableId::UnitLeaders, &rows);
+        }
 
         let characters = [
             (10, "KZ_char_one"),
@@ -592,6 +594,7 @@ struct HandedOver {
     at: Option<i32>,
     ledger: BTreeMap<u128, Vec<u8>>,
     hour: i32,
+    quiet: bool,
 }
 
 impl Fold for HandedOver {
@@ -601,12 +604,15 @@ impl Fold for HandedOver {
             assert!(self.inner.export(&mut |key, bytes| records.push((key, bytes.to_vec()))), "land.leader-career hands over its state");
             self.inner = (leader_career::DATASET.open)(&self.instance, &self.facts);
             self.inner.import(&records).unwrap_or_else(|why| panic!("hour {}: {why}", at.hour));
+            self.quiet = true;
         }
+        self.quiet |= at.fresh;
         self.hour = at.hour;
         self.inner.hour(at);
     }
 
     fn gap(&mut self, why: &str) {
+        self.quiet = true;
         self.inner.gap(why);
     }
 
@@ -617,7 +623,10 @@ impl Fold for HandedOver {
             exported.insert(key, bytes.to_vec());
         });
         let mut changed = Vec::new();
-        if self.inner.changed(&mut |key, bytes| changed.push((key, bytes.map(<[u8]>::to_vec)))) {
+        let answered = self.inner.changed(&mut |key, bytes| changed.push((key, bytes.map(<[u8]>::to_vec))));
+        assert!(answered || std::mem::take(&mut self.quiet), "hour {}: the fold cannot say what an hour inside a stretch changed", self.hour);
+        self.quiet = false;
+        if answered {
             for (key, bytes) in changed {
                 match bytes {
                     Some(bytes) => self.ledger.insert(key, bytes),
@@ -652,7 +661,7 @@ fn handed_over(at: Option<i32>) -> Registration {
         seed: leader_career::DATASET.seed,
         series: leader_career::DATASET.series,
         open: |instance, facts| {
-            Box::new(HandedOver { instance: instance.clone(), facts: facts.clone(), inner: (leader_career::DATASET.open)(instance, facts), at: HAND_OVER.with(std::cell::Cell::get), ledger: BTreeMap::new(), hour: 0 })
+            Box::new(HandedOver { instance: instance.clone(), facts: facts.clone(), inner: (leader_career::DATASET.open)(instance, facts), at: HAND_OVER.with(std::cell::Cell::get), ledger: BTreeMap::new(), hour: 0, quiet: true })
         },
     }));
     Registration::Chain(dataset)
