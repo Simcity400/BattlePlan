@@ -46,7 +46,7 @@ use viewer_native_gui::native_text::{COLOR, ICON};
 mod tests;
 
 const FIXED5_SCALE: f64 = 100_000.0;
-const NOT_RECORDED_VALUE: &str = "n/a";
+const NOT_RECORDED_VALUE: &str = super::DASH;
 const NOT_RECORDED_TOOLTIP: &str =
     "Not recorded: this stat is not recorded in the current recording format and is never guessed.";
 const PREVIEW_3D_TOOLTIP: &str = "3D model preview is not rendered in BattlePlan.";
@@ -2180,7 +2180,6 @@ fn apply_equipment_icon(
     control_name: &str,
     icon: &ResolvedEquipmentIcon,
     resources: &dyn Resources,
-    tooltips: &mut BTreeMap<String, GameWindowTooltip>,
 ) {
     let Some(control) = find_direct(root, control_name) else {
         return;
@@ -2205,40 +2204,10 @@ fn apply_equipment_icon(
                 }
             }
         }
-        ResolvedEquipmentIcon::Missing { reason }
-        | ResolvedEquipmentIcon::Failed { reason } => {
-            let _ = instance.hide(root, control);
-            if let Some(parent) = control_name
-                .rsplit_once('/')
-                .and_then(|(prefix, _)| find_direct(root, prefix))
-            {
-                tooltips.insert(
-                    parent.path.clone(),
-                    GameWindowTooltip {
-                        title: "Icon missing".to_owned(),
-                        body: Some(reason.clone()),
-                        detail: None,
-                    },
-                );
-            }
-        }
-        ResolvedEquipmentIcon::Refused { reason, construct } => {
-            let _ = instance.hide(root, control);
-            if let Some(parent) = control_name
-                .rsplit_once('/')
-                .and_then(|(prefix, _)| find_direct(root, prefix))
-            {
-                tooltips.insert(
-                    parent.path.clone(),
-                    GameWindowTooltip {
-                        title: format!("Icon refused ({construct})"),
-                        body: Some(reason.clone()),
-                        detail: None,
-                    },
-                );
-            }
-        }
-        ResolvedEquipmentIcon::NoneExpected => {
+        ResolvedEquipmentIcon::Missing { .. }
+        | ResolvedEquipmentIcon::Failed { .. }
+        | ResolvedEquipmentIcon::Refused { .. }
+        | ResolvedEquipmentIcon::NoneExpected => {
             let _ = instance.hide(root, control);
         }
     }
@@ -2403,7 +2372,6 @@ fn configure_main_window(
             "icon_selection_container/btn_equipment_icon",
             equipment_icon,
             resources,
-            tooltips,
         );
 
         if let Some(niche) = find_direct(root, "niche_button") {
@@ -3452,7 +3420,7 @@ fn configure_upgrade_view(
     equipment_icon: &ResolvedEquipmentIcon,
     tooltips: &mut BTreeMap<String, GameWindowTooltip>,
 ) {
-    apply_equipment_icon(instance, sub_root, "archetype", equipment_icon, resources, tooltips);
+    apply_equipment_icon(instance, sub_root, "archetype", equipment_icon, resources);
     match &data.upgrades {
         RecordedUpgrades::Available {
             entries,

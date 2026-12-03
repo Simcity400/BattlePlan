@@ -130,12 +130,12 @@ fn missing_details_sets_na_and_not_recorded_tooltips() {
     let size_el = find_direct(root, "top_left_window/size_icon_window/size").unwrap();
     assert_eq!(
         instance.control(root, size_el).unwrap().text.as_deref(),
-        Some("n/a")
+        Some("\u{2014}")
     );
     let points_el = find_direct(root, "top_left_window/points").unwrap();
     assert_eq!(
         instance.control(root, points_el).unwrap().text.as_deref(),
-        Some("INDUSTRIAL_ORG_DETAIL_TRAIT_POINTS n/a")
+        Some("INDUSTRIAL_ORG_DETAIL_TRAIT_POINTS \u{2014}")
     );
     let policy_text_el =
         find_direct(root, "open_policies_window/click_to_open_policies_text").unwrap();
@@ -145,7 +145,7 @@ fn missing_details_sets_na_and_not_recorded_tooltips() {
             .unwrap()
             .text
             .as_deref(),
-        Some("n/a")
+        Some("\u{2014}")
     );
     let size_icon = find_direct(root, "top_left_window/size_icon_window/size_icon").unwrap();
     let tip = tooltips.get(&size_icon.path).expect("missing details tooltip");

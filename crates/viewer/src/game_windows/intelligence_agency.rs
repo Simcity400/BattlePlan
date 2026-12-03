@@ -44,7 +44,7 @@ const OPERATION_TEMPLATE: &str = "operation_view_entry";
 const OPERATION_TARGET_FLAG: &str = "container_operation_info/btn_target_flag";
 const TARGET_FLAG_LAYOUT_INDEX: i32 = i32::MIN;
 const UNBOUND_TARGET_FLAG: &str = "No flag atlas binding is available for this target country.";
-const NOT_RECORDED_VALUE: &str = "n/a";
+const NOT_RECORDED_VALUE: &str = super::DASH;
 const FULL_PREPARATION: i32 = 100_000;
 
 const REQUIRED_TABLES: &[TableId] = &[

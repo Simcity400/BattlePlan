@@ -1561,9 +1561,10 @@ fn a_placeholder_takes_the_place_and_rectangle_of_the_art_it_stands_for() {
     let tips: Vec<_> = plan.extra_regions.iter().map(|region| (region.path.as_str(), region.rect, region.tooltip.clone())).collect();
     assert_eq!(tips[0], (badge.path.as_str(), drawn, Some(GameWindowTooltip {
         title: "Badge".to_owned(),
-        body: Some("the chosen badge: not recorded".to_owned()),
+        body: None,
         detail: None,
-    })), "its own region names item, asset and reason");
+    })), "its own region names the item, and its reason goes to the notes");
+    assert!(plan.warnings.iter().any(|warning| warning == "Badge: the chosen badge: not recorded"), "{:?}", plan.warnings);
     assert_eq!(layout.regions.iter().filter(|region| region.path == badge.path).count(), 0, "the replaced art's own region and tooltip are gone");
     assert_eq!(
         plan.text.iter().map(|entry| (entry.label.as_str(), entry.value.clone(), entry.missing.clone())).collect::<Vec<_>>(),
@@ -1574,6 +1575,25 @@ fn a_placeholder_takes_the_place_and_rectangle_of_the_art_it_stands_for() {
         ]
     );
     assert!(plan.warnings.iter().any(|warning| warning.contains("absent")), "{:?}", plan.warnings);
+}
+
+#[test]
+fn a_reason_in_a_region_hover_moves_to_the_notes_and_the_hover_keeps_its_values() {
+    let tip = |title: &str, body: Option<&str>, detail: Option<&str>| GameWindowTooltip { title: title.to_owned(), body: body.map(str::to_owned), detail: detail.map(str::to_owned) };
+    let region = |path: &str, tooltip: GameWindowTooltip| GameWindowRegion { path: path.to_owned(), rect: [0.0; 4], clip: None, disabled: false, close: false, passthrough: false, view: None, tooltip: Some(tooltip), alpha_mask: None, scroll: None };
+    let mut regions = vec![
+        region("funds", tip("Funds", Some("Not recorded: funds are unavailable at this hour (gap)."), Some("12 applied traits"))),
+        region("trait", tip("Not recorded", Some("Not decided: whether the trait is visible cannot be evaluated."), None)),
+        region("cost", tip("Cost", Some("40"), None)),
+    ];
+    let mut warnings = Vec::new();
+    withhold_reasons(&mut regions, &mut warnings);
+    let tips: Vec<_> = regions.iter().map(|region| region.tooltip.clone().unwrap()).collect();
+    assert_eq!(tips, [tip("Funds", None, Some("12 applied traits")), tip(DASH, None, None), tip("Cost", Some("40"), None)]);
+    assert_eq!(warnings, [
+        "Funds (funds): Not recorded: funds are unavailable at this hour (gap).",
+        "Not recorded (trait): Not decided: whether the trait is visible cannot be evaluated.",
+    ]);
 }
 
 #[test]
