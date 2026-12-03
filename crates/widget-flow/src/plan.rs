@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use widget_core::model::RowKey;
-use widget_core::value::{Bound, Reason};
+use widget_core::value::Reason;
 use widget_core::{Ctx, Fixed, Value};
 
 use crate::facts::{Cols, Index, Unaccounted, amount_of, compose_node, summed};
@@ -237,7 +237,6 @@ fn scaled(v: Fixed, scale: f64, min: f32) -> f32 {
 
 fn link_extent(v: &Value, scale: f64, s: &Sizes) -> LinkGeo {
     match v {
-        Value::Partial { value, bound: Bound::Partial | Bound::AtLeast, .. } => LinkGeo { band: scaled(*value, scale, s.min), stub: true, ..LinkGeo::default() },
         v => match v.measured() {
             Some(x) => LinkGeo { band: scaled(x, scale, s.min), ..LinkGeo::default() },
             None => LinkGeo { stub: true, ..LinkGeo::default() },
