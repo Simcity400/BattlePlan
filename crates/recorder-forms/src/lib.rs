@@ -30,6 +30,7 @@ use crate::streams::{HistoryWriter, SeriesWriter};
 pub const SERIES: &str = "#series";
 pub const TABLE: &str = "#table";
 pub const CHILDREN: &str = "#children";
+pub const NO_DEFINITIONS: &str = "The recorder folds its history datasets without the game's content definitions, so a value that needs one is not recorded";
 
 pub fn registration(name: &str) -> Option<Registration> {
     [
@@ -151,6 +152,10 @@ impl RecordedForms {
         RecordedForms { facts, datasets, driver, last: None, resumed: false }
     }
 
+    pub fn recorder() -> RecordedForms {
+        RecordedForms::new(Arc::new(Definitions::unavailable(NO_DEFINITIONS)))
+    }
+
     pub fn keyed_tables(&self) -> Vec<RecordedTable> {
         self.driver.keyed().collect()
     }
@@ -255,7 +260,7 @@ impl RecordedForms {
                             }
                             series.hour(tables, hour, bytes, name)?;
                         }
-                        None
+                        chain.fault().map(|why| format!("{} stopped at hour {hour}: {why}", decl.name))
                     }
                 }
             }
@@ -350,6 +355,9 @@ impl Forms for RecordedForms {
     }
 
     fn save(&self) -> io::Result<Vec<u8>> {
+        if self.last.is_none() {
+            return Ok(Vec::new());
+        }
         let mut w = WireWriter::default();
         w.u8(save::VERSION);
         w.opt(&self.last, |w, &hour| save::hour(w, hour));

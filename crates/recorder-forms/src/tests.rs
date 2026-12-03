@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io;
 use std::sync::Arc;
 
@@ -14,11 +14,11 @@ use proptest::strategy::ValueTree;
 use proptest::test_runner::TestRunner;
 use recording_format::forms::{total_number, total_status};
 use recording_format::scan::{column_at, log_at, spans_at};
-use recording_format::{Evidence, Field, FileWriter, FormId, Hour, Join, Key, Lexicon, OwnedCell, RecordingFile, RunDir, RunId, RunStart, Standing, StartReason, StringId, TableId};
+use recording_format::{Carry, Evidence, Field, FileWriter, FormId, Hour, Join, Key, Lexicon, OwnedCell, RecordingFile, RunDir, RunId, RunStart, Standing, StartReason, StringId, TableId};
 use recording_writer::{FormTables, Forms, HourIn, RunBegin};
 use widget_core::model::{Cell, Column, RowKey, Table};
 
-use crate::chain::{ATTR_COLUMNS, ATTR_KEY, ATTR_MISSING, ATTR_POPULATION, ROW, column_of, row_of};
+use crate::chain::{ATTR_COLUMNS, ATTR_KEY, ATTR_MISSING, ATTR_POPULATION, NAME, ROW, column_id, column_of, row_of};
 use crate::decl::kept;
 use crate::drive::{Driver, Folding};
 use dataset::{Facts, Instance, Registration};
@@ -166,8 +166,36 @@ fn total_cell(values: &[Vec<OwnedCell>], ordinal: usize) -> Cell {
     cells::joined(number_of(&values[total_number(0) as usize][ordinal]), status).expect("a totals cell reads")
 }
 
+#[derive(Default)]
+struct HeldRow {
+    rank: u64,
+    key: Option<RowKey>,
+    cells: HashMap<u32, Cell>,
+}
+
+impl HeldRow {
+    fn take(&mut self, column: u32, rank: impl FnOnce() -> u64, cell: impl FnOnce() -> Cell) {
+        match column {
+            ROW => self.rank = rank(),
+            NAME => match cell() {
+                Cell::Key(key) => self.key = Some(key),
+                other => panic!("a row's name is its key, not {other:?}"),
+            },
+            column => _ = self.cells.insert(column, cell()),
+        }
+    }
+}
+
+fn assembled(columns: Vec<Column>, rows: impl IntoIterator<Item = HeldRow>) -> Table {
+    let mut out = Table::new(columns.clone());
+    for held in rows {
+        let cells = columns.iter().map(|column| held.cells.get(&column_id(&column.key)).cloned().unwrap_or(Cell::Empty)).collect();
+        out.push(held.key.expect("every written row names its key"), cells).expect("a rebuilt row fits");
+    }
+    out
+}
+
 fn chain_at(file: &RecordingFile, dir: &RunDir, lexicon: &Lexicon, name: &str, totals: bool, hour: Hour) -> State {
-    let names: HashMap<&str, u32> = (0..lexicon.len() as u32).map(|id| (lexicon.get(StringId(id)).expect("a lexicon string"), id)).collect();
     let attrs = table_of(file, dir, &format!("{name}{TABLE}")).expect("the table's attributes are declared");
     let (_, values) = fields(file, dir, attrs, hour);
     let at = file.keys(&dir.tables[attrs]).expect("keys read").ordinal(ATTR_KEY).expect("the attributes row") as usize;
@@ -180,28 +208,19 @@ fn chain_at(file: &RecordingFile, dir: &RunDir, lexicon: &Lexicon, name: &str, t
     let table = table_of(file, dir, name).expect("the form is declared");
     let (alive, values) = fields(file, dir, table, hour);
     let keys = file.keys(&dir.tables[table]).expect("keys read");
-    let mut rows: BTreeMap<u32, (u64, HashMap<u32, Cell>)> = BTreeMap::new();
+    let mut rows: BTreeMap<Key, HeldRow> = BTreeMap::new();
     for (ordinal, living) in alive.iter().enumerate() {
         if !matches!(living, OwnedCell::Number(_)) {
             continue;
         }
         let key: Key = keys.key(ordinal as u32).expect("an assigned ordinal");
-        let row = rows.entry(row_of(key)).or_default();
-        if column_of(key) == ROW {
-            row.0 = if totals { number_of(&values[total_number(0) as usize][ordinal]).expect("a rank") as u64 } else { i64::from_le_bytes(bytes_of(&values[0][ordinal]).try_into().expect("a rank")) as u64 };
-        } else {
-            let cell = if totals { total_cell(&values, ordinal) } else { cells::cell(bytes_of(&values[0][ordinal])).expect("a cell reads") };
-            row.1.insert(column_of(key), cell);
-        }
+        let rank = || if totals { number_of(&values[total_number(0) as usize][ordinal]).expect("a rank") as u64 } else { i64::from_le_bytes(bytes_of(&values[0][ordinal]).try_into().expect("a rank")) as u64 };
+        let cell = || if totals { total_cell(&values, ordinal) } else { cells::cell(bytes_of(&values[0][ordinal])).expect("a cell reads") };
+        rows.entry(row_of(key)).or_default().take(column_of(key), rank, cell);
     }
-    let mut ordered: Vec<(u64, u32, HashMap<u32, Cell>)> = rows.into_iter().map(|(id, (rank, cells))| (rank, id, cells)).collect();
-    ordered.sort_by_key(|(rank, ..)| *rank);
-    let mut out = Table::new(columns.clone());
-    for (_, id, held) in ordered {
-        let cells = columns.iter().map(|column| names.get(&*column.key).and_then(|id| held.get(&(id + 1))).cloned().unwrap_or(Cell::Empty)).collect();
-        out.push(RowKey::new(text(lexicon, StringId(id))), cells).expect("a rebuilt row fits");
-    }
-    State { table: out, missing, population }
+    let mut ordered: Vec<HeldRow> = rows.into_values().collect();
+    ordered.sort_by_key(|held| held.rank);
+    State { table: assembled(columns, ordered), missing, population }
 }
 
 fn shown(name: &str, state: &State) -> State {
@@ -422,6 +441,137 @@ fn a_carried_join_seeds_the_twelve_with_the_branch_and_an_uncarried_one_leaves_t
     let twelve: BTreeSet<&'static str> = forms.datasets.iter().filter(|dataset| crate::carried(dataset.decl, dataset.registration)).map(|dataset| dataset.decl.name).collect();
     let never: Vec<&&str> = twelve.difference(&seeded).collect();
     assert!(never.is_empty(), "in no generated case did these carried folds hold anything at the first hour of a seeded run, so their seeding was compared on empty state only: {never:?}");
+}
+
+fn opened(recorded: &Recorded) -> recording::Reader {
+    recording::Reader::open_with(Arc::new(recorded.bytes.clone()), recording::Limits::ASSIGNED, recording::Threads::Inline).expect("the reader opens the recording")
+}
+
+fn read_bytes(cell: &recording::Cell<'static>) -> Vec<u8> {
+    match cell {
+        recording::Cell::Value(recording::Scalar::Bytes(bytes)) => bytes.to_vec(),
+        other => panic!("a bytes cell, not {other:?}"),
+    }
+}
+
+fn carried(reader: &recording::Reader, at: &recording::At, form: FormId) -> recording::CarriedAt {
+    let generation = recording::Generation::new(0);
+    let mut batch = reader.batch(&generation);
+    let slot = batch.carried(at, form);
+    batch.run(None).take(slot).unwrap_or_else(|why| panic!("form {} at hour {} is answered: {why:?}", form.0, at.hour))
+}
+
+fn carried_state(reader: &recording::Reader, at: &recording::At, run: RunId, form: FormId, attrs: FormId) -> State {
+    let held = carried(reader, at, attrs);
+    let recording::Carried::Table { columns: width, keys, cells: values } = &held.body else { panic!("a chain table's attributes are a table") };
+    let row = keys.iter().position(|&key| key == ATTR_KEY).expect("the attributes row");
+    let row = &values[row * width..(row + 1) * width];
+    let columns = cells::columns_of(&read_bytes(&row[ATTR_COLUMNS as usize])).expect("columns read");
+    let missing = match &row[ATTR_MISSING as usize] {
+        recording::Cell::Missing(id) => Some(Arc::from(reader.text(run, *id).expect("the refusal's text"))),
+        _ => None,
+    };
+    let population = cells::population_of(&read_bytes(&row[ATTR_POPULATION as usize])).expect("population reads");
+    let body = carried(reader, at, form);
+    let recording::Carried::Table { keys, cells: values, .. } = &body.body else { panic!("a chain form is a table") };
+    let mut rows: BTreeMap<Key, HeldRow> = BTreeMap::new();
+    for (at, &key) in keys.iter().enumerate() {
+        let bytes = read_bytes(&values[at]);
+        let rank = || i64::from_le_bytes(bytes[..].try_into().expect("a rank")) as u64;
+        let cell = || cells::cell(&bytes).expect("a cell reads");
+        rows.entry(row_of(key)).or_default().take(column_of(key), rank, cell);
+    }
+    let mut ordered: Vec<HeldRow> = rows.into_values().collect();
+    ordered.sort_by(|a, b| a.key.as_ref().map(RowKey::as_str).cmp(&b.key.as_ref().map(RowKey::as_str)));
+    State { table: assembled(columns, ordered), missing, population }
+}
+
+fn reader_at(reader: &recording::Reader, line: &recording::Line, hour: Hour) -> recording::At {
+    recording::At { revision: reader.revision(), line: line.id, hour }
+}
+
+#[test]
+fn a_union_form_read_across_a_load_equals_todays_fold_of_the_whole_line_at_every_hour() {
+    let forms = RecordedForms::new(Arc::new(Definitions::default()));
+    let union: Vec<&crate::Recorded> = forms.datasets.iter().filter(|dataset| dataset.decl.not_live.is_none() && dataset.decl.carry == Carry::Union).collect();
+    assert_eq!(union.iter().map(|dataset| dataset.decl.name).collect::<BTreeSet<_>>(), BTreeSet::from(["land.leader-command-names", "wars.war-labels"]));
+    let mut from_earlier = 0usize;
+    for (case, plan) in cases(plans().prop_filter("a join needs a second run", |plan| plan.runs.len() > 1)) {
+        for carried_join in [true, false] {
+            let recorded = record(&plan, &covering(case), None, Some(carried_join));
+            let Some(tip) = recorded.stretches.last().filter(|_| recorded.stretches.len() > 1) else { continue };
+            let reader = opened(&recorded);
+            let line = reader.line(u64::from(tip.run.0), &recording::Choices::default()).expect("the tip's line");
+            for dataset in &union {
+                assert_eq!(crate::kind_of(dataset.decl, dataset.registration), recording_format::FormKind::Points, "{} is written as cell change points", dataset.name);
+                let form = reader.form(&dataset.name).expect("the form is declared");
+                let attrs = reader.form(&format!("{}{TABLE}", dataset.name)).expect("the form's attributes are declared");
+                let mut prior: Option<bake::shapes::Rows> = None;
+                for stretch in &recorded.stretches {
+                    let Hours::Chain(states) = bake::shapes::fold(&recorded.campaign, dataset.registration, &dataset.instance, &[(stretch.campaign, stretch.first, stretch.last)], stretch.first..=stretch.last) else {
+                        panic!("{} folds as a chain", dataset.name)
+                    };
+                    for hour in stretch.first..=stretch.last {
+                        let local = bake::shapes::table_of(&states[(hour - stretch.first) as usize]);
+                        let whole = match &prior {
+                            Some(prior) => fold_shapes::carry::union(prior, &local),
+                            None => fold_shapes::carry::by_key(&local),
+                        };
+                        let own: HashSet<&str> = local.rows.iter().map(|(key, _)| key.as_str()).collect();
+                        if whole.rows.iter().any(|(key, _)| !own.contains(key.as_str())) {
+                            from_earlier += 1;
+                        }
+                        let got = carried_state(&reader, &reader_at(&reader, &line, hour), stretch.run, form, attrs);
+                        assert_eq!(got, shown(&dataset.name, &bake::shapes::state_of(&whole)), "case {case}, carried {carried_join}: {} at hour {hour} of session {}", dataset.name, stretch.run.0);
+                    }
+                    let last = bake::shapes::table_of(states.last().expect("a recorded hour"));
+                    prior = Some(match prior {
+                        Some(prior) => fold_shapes::carry::union(&prior, &last),
+                        None => last,
+                    });
+                }
+            }
+        }
+    }
+    assert!(from_earlier > 0, "in no generated case did a union hold a row only an earlier session had, so reading across the join was compared on a session's own rows only");
+}
+
+#[test]
+fn a_chain_form_whose_fold_refused_an_hour_reads_not_recorded_there_with_its_reason() {
+    let forms = RecordedForms::new(Arc::new(Definitions::default()));
+    let mut refused = 0usize;
+    for (case, plan) in cases(plans()) {
+        let recorded = record(&plan, &covering(case), None, None);
+        if recorded.stretches.is_empty() {
+            continue;
+        }
+        let reader = opened(&recorded);
+        for dataset in forms.datasets.iter().filter(|dataset| dataset.decl.not_live.is_none() && dataset.registration.chain()) {
+            let form = reader.form(&dataset.name).expect("the form is declared");
+            for stretch in &recorded.stretches {
+                let line = reader.line(u64::from(stretch.run.0), &recording::Choices::default()).expect("the session's line");
+                let Hours::Chain(states) = bake::shapes::fold(&recorded.campaign, dataset.registration, &dataset.instance, &[(stretch.campaign, stretch.first, stretch.last)], stretch.first..=stretch.last) else {
+                    panic!("{} folds as a chain", dataset.name)
+                };
+                for hour in stretch.first..=stretch.last {
+                    let state = &states[(hour - stretch.first) as usize];
+                    let want = match &state.missing {
+                        Some(why) if state.table.rows().is_empty() => {
+                            refused += 1;
+                            recording::Standing::NotRecorded(Arc::clone(why))
+                        }
+                        _ => recording::Standing::Complete,
+                    };
+                    let got = carried(&reader, &reader_at(&reader, &line, hour), form);
+                    assert_eq!(got.standing, want, "case {case}: {} at hour {hour} of session {}", dataset.name, stretch.run.0);
+                    if want != recording::Standing::Complete {
+                        assert!(matches!(&got.body, recording::Carried::Table { keys, .. } if keys.is_empty()), "case {case}: {} holds no row at hour {hour}, where its fold refused", dataset.name);
+                    }
+                }
+            }
+        }
+    }
+    assert!(refused > 0, "no generated hour refused a chain fold, so a refused hour's standing was never read");
 }
 
 #[test]
