@@ -91,10 +91,17 @@ pub fn open(path: &Path, content: Option<&Content>, branch: Option<u64>) -> io::
 
 fn sourced_from(path: &Path, source: Arc<Source>, load: LoadContext, branch: Option<u64>) -> io::Result<Sourced> {
     let held = Arc::clone(&source);
-    held.in_scope(|| read(path, source, load, branch))
+    held.in_scope(|| read(path, source, load, branch, true))
 }
 
-fn read(path: &Path, source: Arc<Source>, load: LoadContext, branch: Option<u64>) -> io::Result<Sourced> {
+pub fn live(path: &Path, inputs: &Inputs) -> io::Result<Opened> {
+    let key = SourceKey { source_id: "battleplan-live".into(), revision: dashboard_core::protocol::replay_revision(path)? };
+    let source = Arc::new(Source::open_choosing(key, path.into(), &inputs.joins, &AtomicBool::new(false))?);
+    let held = Arc::clone(&source);
+    held.in_scope(|| read(path, source, recorded(&inputs.content_cache), inputs.branch, false)).map(|sourced| sourced.opened)
+}
+
+fn read(path: &Path, source: Arc<Source>, load: LoadContext, branch: Option<u64>, keyed: bool) -> io::Result<Sourced> {
     let metadata = source.metadata().map_err(|e| io::Error::other(e.to_string()))?;
     let chosen = chosen(&metadata.branches, branch).ok_or_else(|| io::Error::other("the recording holds no such branch"))?;
     let branch: u64 = chosen.id.parse().map_err(io::Error::other)?;
@@ -104,7 +111,7 @@ fn read(path: &Path, source: Arc<Source>, load: LoadContext, branch: Option<u64>
     drop(query);
     let replay = source.replay();
     let tables = source.tables();
-    let identity = bake::snapshot_identity(&replay)?;
+    let identity = if keyed { bake::snapshot_identity(&replay)? } else { Vec::new() };
     let (commands_replay, commands_stretches) = (Arc::clone(&replay), stretches.clone());
     let facts = Facts {
         identities: Arc::new(dashboard_world::datasets::identities(&source, &load, branch)),
@@ -116,7 +123,7 @@ fn read(path: &Path, source: Arc<Source>, load: LoadContext, branch: Option<u64>
         })),
         tenures: Arc::new(dataset::tenures::Tenures::read(replay.recording(), &stretches)),
     };
-    let content = content_key(&load, |options| resolved_key(&source, options, &facts))?;
+    let content = if keyed { content_key(&load, |options| resolved_key(&source, options, &facts))? } else { None };
     let recording = bake::recording(identity, branch, &stretches, content);
     let opened = Opened { path: path.to_path_buf(), replay, tables, branch, span, recording, facts };
     Ok(Sourced { opened, source, load })

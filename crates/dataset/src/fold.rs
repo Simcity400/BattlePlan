@@ -66,6 +66,10 @@ pub trait Fold: Send {
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool;
 
+    fn settle(&mut self) -> bool {
+        self.take(&mut Vec::new())
+    }
+
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool;
 
     fn fault(&self) -> Option<&str>;
@@ -554,6 +558,10 @@ impl<F: Fold> Fold for Lent<F> {
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
         self.fold.take(out)
+    }
+
+    fn settle(&mut self) -> bool {
+        self.fold.settle()
     }
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
