@@ -4,6 +4,7 @@ use std::sync::Arc;
 use dataset::definitions::{Definitions, NOT_OPENED};
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::handover::{self, Kept, Scalars};
+use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Names, Shape, Shown, State};
 use replay_data::rows::TableId;
@@ -118,9 +119,56 @@ pub struct Focuses {
     refused: Option<String>,
     seen: u64,
     told: Scalars,
+    keyed: Keyed,
 }
 
 const SCALARS: u8 = handover::OWN;
+const FOCUS_KEY: u8 = 0;
+const NONE_KEY: u8 = 1;
+const UNREAD_KEY: u8 = 2;
+const NO_TAG: u8 = 0;
+
+fn focus_look(names: &Names, definitions: &Definitions, token: &str, continuous: bool, tag: Option<&str>) -> FocusLook {
+    match definitions.focus_details(token, continuous, tag) {
+        Ok(Some(details)) => {
+            let name = names.text(&details.name_key);
+            let short = name.text().map(|t| t.as_str()).unwrap_or(token);
+            let art = details.icon.ok().flatten().map(|sprite| dataset::art::sprite(&sprite, short));
+            FocusLook { name, duration: details.duration_fixed5, art }
+        }
+        Ok(None) => FocusLook { name: names.text(token), duration: Ok(None), art: None },
+        Err(why) if !continuous && why == NOT_OPENED => {
+            let name = match definitions.focus(token) {
+                Ok(Some(focus)) => names.text(&focus.name_key),
+                Ok(None) | Err(_) => names.text(token),
+            };
+            FocusLook { name, duration: Ok(None), art: None }
+        }
+        Err(why) => FocusLook { name: names.text(token), duration: Err(why), art: None },
+    }
+}
+
+fn focus_key(token: &str, continuous: bool, tag: Option<&str>) -> NameKey {
+    NameKey::List(vec![
+        NameKey::Code(FOCUS_KEY),
+        NameKey::Spelling(Arc::from(token)),
+        NameKey::Code(u8::from(continuous)),
+        tag.map_or(NameKey::Code(NO_TAG), |tag| NameKey::Recorded(Arc::from(tag))),
+    ])
+}
+
+pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
+    let (name, art) = match key?.list() {
+        [NameKey::Code(FOCUS_KEY), NameKey::Spelling(token), NameKey::Code(continuous), tag] => {
+            let look = focus_look(&facts.names, &facts.definitions, token, *continuous != 0, tag.text());
+            (look.name, look.art.map_or(Cell::Empty, Cell::Art))
+        }
+        [NameKey::Code(NONE_KEY)] => (TextValue::NotApplicable(reason(NONE_IN_PROGRESS)), Cell::Empty),
+        [NameKey::Code(UNREAD_KEY)] => (TextValue::NotRecorded(reason(UNREAD)), Cell::Empty),
+        _ => return None,
+    };
+    Some(Named::Cells(vec![Cell::Text(name), art]))
+}
 const DATED: u8 = handover::OWN + 1;
 const TRACK: u8 = handover::OWN + 2;
 
@@ -203,6 +251,7 @@ impl Focuses {
             refused: None,
             seen: u64::MAX,
             told: Scalars::default(),
+            keyed: Keyed::default(),
         }
     }
 
@@ -252,23 +301,7 @@ impl Focuses {
         if let Some(found) = self.looked.get(&key) {
             return found.clone();
         }
-        let found = match self.definitions.focus_details(token, continuous, tag) {
-            Ok(Some(details)) => {
-                let name = self.names.text(&details.name_key);
-                let short = name.text().map(|t| t.as_str()).unwrap_or(token);
-                let art = details.icon.ok().flatten().map(|sprite| dataset::art::sprite(&sprite, short));
-                FocusLook { name, duration: details.duration_fixed5, art }
-            }
-            Ok(None) => FocusLook { name: self.names.text(token), duration: Ok(None), art: None },
-            Err(why) if !continuous && why == NOT_OPENED => {
-                let name = match self.definitions.focus(token) {
-                    Ok(Some(focus)) => self.names.text(&focus.name_key),
-                    Ok(None) | Err(_) => self.names.text(token),
-                };
-                FocusLook { name, duration: Ok(None), art: None }
-            }
-            Err(why) => FocusLook { name: self.names.text(token), duration: Err(why), art: None },
-        };
+        let found = focus_look(&self.names, &self.definitions, token, continuous, tag);
         self.looked.insert(key, found.clone());
         found
     }
@@ -388,17 +421,17 @@ impl Focuses {
             let row = self.rows[&id].clone();
             let (whole, list) = self.dated.get(&id).map_or((false, Vec::new()), |dated| (dated.whole, dated.list.clone()));
             let gain = self.track.get(&id).and_then(|track| track.gain);
-            let (name, role, duration, gain_cell, art) = match (&row.current, &row.continuous) {
+            let (name, role, duration, gain_cell, art, name_key) = match (&row.current, &row.continuous) {
                 (Some(Some(token)), _) => {
                     let look = self.details(token, false, tag);
-                    (look.name, CURRENT, duration_cell(&look.duration), fixed5(gain, NO_GAIN), look.art.map_or(Cell::Empty, Cell::Art))
+                    (look.name, CURRENT, duration_cell(&look.duration), fixed5(gain, NO_GAIN), look.art.map_or(Cell::Empty, Cell::Art), focus_key(token, false, tag))
                 }
                 (Some(None), Some(Some(token))) => {
                     let look = self.details(token, true, tag);
-                    (look.name, CONTINUOUS, Cell::Empty, Cell::Empty, look.art.map_or(Cell::Empty, Cell::Art))
+                    (look.name, CONTINUOUS, Cell::Empty, Cell::Empty, look.art.map_or(Cell::Empty, Cell::Art), focus_key(token, true, tag))
                 }
-                (Some(None), Some(None)) => (TextValue::NotApplicable(reason(NONE_IN_PROGRESS)), CURRENT, Cell::Empty, Cell::Empty, Cell::Empty),
-                _ => (TextValue::NotRecorded(reason(UNREAD)), CURRENT, Cell::Empty, Cell::Empty, Cell::Empty),
+                (Some(None), Some(None)) => (TextValue::NotApplicable(reason(NONE_IN_PROGRESS)), CURRENT, Cell::Empty, Cell::Empty, Cell::Empty, NameKey::Code(NONE_KEY)),
+                _ => (TextValue::NotRecorded(reason(UNREAD)), CURRENT, Cell::Empty, Cell::Empty, Cell::Empty, NameKey::Code(UNREAD_KEY)),
             };
             let cells = vec![
                 Cell::Text(name),
@@ -411,7 +444,9 @@ impl Focuses {
                 gain_cell,
                 art,
             ];
-            self.shown.set((slot, u32::MAX), RowKey::new(format!("{country}/current")), cells);
+            let current = RowKey::new(format!("{country}/current"));
+            self.keyed.set(&current, name_key);
+            self.shown.set((slot, u32::MAX), current, cells);
             next.insert(u32::MAX);
             if whole {
                 for (ordinal, (token, completed)) in list.iter().enumerate() {
@@ -428,7 +463,9 @@ impl Focuses {
                         Cell::Empty,
                         look.art.map_or(Cell::Empty, Cell::Art),
                     ];
-                    self.shown.set((slot, ordinal), RowKey::new(format!("{country}/done/{ordinal}")), cells);
+                    let done = RowKey::new(format!("{country}/done/{ordinal}"));
+                    self.keyed.set(&done, focus_key(token, false, tag));
+                    self.shown.set((slot, ordinal), done, cells);
                     next.insert(ordinal);
                 }
             }
@@ -504,12 +541,14 @@ impl Fold for Focuses {
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
         self.dated.settle();
         self.track.settle();
+        self.keyed.settle();
         self.shown.take(out)
     }
 
     fn settle(&mut self) -> bool {
         self.dated.settle();
         self.track.settle();
+        self.keyed.settle();
         self.shown.settle()
     }
 
@@ -527,11 +566,11 @@ impl Fold for Focuses {
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         out(handover::key(SCALARS, 0), self.scalars().as_slice());
-        self.shown.export(handover::SHOWN, out) && self.dated.export(DATED, out, put_dated) && self.track.export(TRACK, out, put_track)
+        self.shown.export(handover::SHOWN, out) && self.dated.export(DATED, out, put_dated) && self.track.export(TRACK, out, put_track) && self.keyed.export(out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[SCALARS, handover::SHOWN, DATED, TRACK])?;
+        handover::claimed(records, &[SCALARS, handover::SHOWN, DATED, TRACK, handover::KEYS])?;
         let mut scalars = handover::of(records, SCALARS);
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the national focuses' loose fields are not one record".to_owned());
@@ -543,7 +582,8 @@ impl Fold for Focuses {
             self.emitted.entry(slot).or_default().insert(ordinal);
         }
         self.dated.import(DATED, records, dated_of)?;
-        self.track.import(TRACK, records, track_of)
+        self.track.import(TRACK, records, track_of)?;
+        self.keyed.import(records)
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
@@ -551,6 +591,15 @@ impl Fold for Focuses {
         let shown = self.shown.changed(handover::SHOWN, out);
         let dated = self.dated.changed(DATED, out, put_dated);
         let track = self.track.changed(TRACK, out, put_track);
-        scalars && shown && dated && track
+        let keyed = self.keyed.changed(out);
+        scalars && shown && dated && track && keyed
+    }
+
+    fn keys(&self) -> Option<&Keyed> {
+        Some(&self.keyed)
+    }
+
+    fn keys_mut(&mut self) -> Option<&mut Keyed> {
+        Some(&mut self.keyed)
     }
 }
