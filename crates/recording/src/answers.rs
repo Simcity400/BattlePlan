@@ -4,7 +4,7 @@ use crate::{AliveAt, Births, Buckets, CarriedAt, Changed, ColumnAt, History, Hou
 pub enum Answer<'r> {
     Column(ColumnAt<'r>),
     Alive(AliveAt<'r>),
-    Rows(HourRows),
+    Rows(Box<HourRows>),
     Changed(Changed),
     Next(Vec<(Key, Upcoming)>),
     History(History),
@@ -49,6 +49,17 @@ impl<'r> Answered<'r> for ColumnAt<'r> {
     }
 }
 
+impl sealed::Sealed for HourRows {}
+
+impl<'r> Answered<'r> for HourRows {
+    fn from_answer(answer: Answer<'r>) -> Option<Self> {
+        match answer {
+            Answer::Rows(held) => Some(*held),
+            _ => None,
+        }
+    }
+}
+
 impl sealed::Sealed for AliveAt<'_> {}
 
 impl<'r> Answered<'r> for AliveAt<'r> {
@@ -61,7 +72,6 @@ impl<'r> Answered<'r> for AliveAt<'r> {
 }
 
 answered! {
-    Rows => HourRows,
     Changed => Changed,
     Next => Vec<(Key, Upcoming)>,
     History => History,
