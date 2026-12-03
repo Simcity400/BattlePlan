@@ -686,6 +686,7 @@ fn logs_births_spans_and_carried_forms_read_as_recorded_in_a_mode() {
         }
 
         let totals = answers.take(totals).expect("carried totals");
+        assert_eq!(totals.standing, world.table(stretch.run, TableId::Form(TOTALS)).standing_at(hour), "a carried answer stands as its own session's form at {hour}");
         let want = expected_totals(&world, &line, hour);
         if let Some(want) = want {
             let Carried::Table { keys, cells, columns } = &totals.body else { panic!("totals are a table") };
