@@ -432,6 +432,7 @@ struct Campaign {
     capture_mode: Option<CaptureMode>,
     compactor: Option<live::Compactor>,
     compacting: Option<live::Running>,
+    ended: Option<PathBuf>,
 }
 
 fn report(campaign: &str, outcome: &Compaction) {
@@ -551,6 +552,15 @@ impl Campaign {
         }
     }
 
+    fn start_ended(&mut self, compactor: &live::Compactor) {
+        if self.writer.is_none()
+            && self.compacting.is_none()
+            && let Some(path) = self.ended.take()
+        {
+            self.compacting = live::compact_ended(&path, Some(compactor), &|| false);
+        }
+    }
+
     fn reported(&mut self, campaign: &str) {
         if let Some(outcome) = self.compacting.as_mut().and_then(live::Running::poll) {
             report(campaign, outcome);
@@ -577,6 +587,7 @@ impl Campaign {
     ) -> Result<()> {
         let campaign_dir = session_dir.join(campaign);
         self.stop_compaction(campaign);
+        self.ended = None;
         let _lock = NamesLock::wait(replay_dir).map_err(|error| failure(replay_dir, error))?;
         finish_discard(&campaign_dir, replay_dir, campaign)?;
         let located = locate(replay_dir, campaign)?;
@@ -680,7 +691,9 @@ impl Live {
             self.loads = session_loads(session_dir);
         }
         let mut grew = false;
+        let compactor = self.compactor();
         for (name, campaign) in &mut self.campaigns {
+            campaign.start_ended(&compactor);
             campaign.reported(name);
         }
         for name in journal_campaigns(session_dir)? {
@@ -781,7 +794,9 @@ impl Live {
 
     pub fn wait_compactions(&mut self) -> Vec<(String, Compaction)> {
         let mut done = Vec::new();
+        let compactor = self.compactor();
         for (name, campaign) in &mut self.campaigns {
+            campaign.start_ended(&compactor);
             if let Some(running) = campaign.compacting.take() {
                 let outcome = running.wait();
                 report(name, &outcome);
@@ -902,9 +917,7 @@ impl Live {
         if !campaign_dir.join(WRITING_FILE).exists()
             && let Some(path) = locate(replay_dir, campaign)?
         {
-            let compactor = self.compactor();
-            let held = self.campaigns.entry(campaign.to_owned()).or_default();
-            held.compacting = live::compact_ended(&path, Some(&compactor), &|| false);
+            self.campaigns.entry(campaign.to_owned()).or_default().ended = Some(path);
         }
         Ok(())
     }
