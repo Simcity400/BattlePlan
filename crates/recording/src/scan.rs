@@ -240,7 +240,7 @@ fn push(points: &mut Vec<Point>, point: Point) {
     points.push(point);
 }
 
-fn standing_segments(info: &TableInfo, first: Hour, last: Hour) -> Vec<(Hour, Hour, bool)> {
+pub(crate) fn standing_segments(info: &TableInfo, first: Hour, last: Hour) -> Vec<(Hour, Hour, bool)> {
     let mut segments = Vec::new();
     let mut start = first;
     let mut values = has_values(&info.standing_at(first));

@@ -58,6 +58,7 @@ pub(crate) struct Planned {
     table: TableId,
     recorded: replay_frame::rows::TableId,
     standing: Result<Standing, String>,
+    capture: replay_data::scope::CaptureMode,
     alive: Option<usize>,
     columns: Vec<usize>,
     read: Option<usize>,
@@ -71,7 +72,16 @@ pub(crate) fn plan(ctx: &Ctx<'_>, needs: &mut Needs, placed: &Placed, tables: &[
     for &table in tables {
         let recorded = table.recorded().ok_or_else(|| Refusal::refused("not a recorded table", format!("{table:?} has no rows of the game's tables")))?;
         let Ok((_, info)) = ctx.table(run, table) else {
-            planned.push(Planned { table, recorded, standing: Err(format!("{recorded:?} is not in this session of the recording")), alive: None, columns: Vec::new(), read: None, sampled: None });
+            planned.push(Planned {
+                table,
+                recorded,
+                standing: Err(format!("{recorded:?} is not in this session of the recording")),
+                capture: replay_data::scope::CaptureMode::Full,
+                alive: None,
+                columns: Vec::new(),
+                read: None,
+                sampled: None,
+            });
             continue;
         };
         let standing = info.standing_at(hour);
@@ -80,7 +90,7 @@ pub(crate) fn plan(ctx: &Ctx<'_>, needs: &mut Needs, placed: &Placed, tables: &[
             crate::Sampled::PerOwner { at, .. } => at,
         });
         if !has_values(&standing) {
-            planned.push(Planned { table, recorded, standing: Ok(standing), alive: None, columns: Vec::new(), read: None, sampled });
+            planned.push(Planned { table, recorded, standing: Ok(standing), capture: info.capture, alive: None, columns: Vec::new(), read: None, sampled });
             continue;
         }
         let alive = Some(needs.need(run, info, Field::Alive, hour)?);
@@ -89,7 +99,7 @@ pub(crate) fn plan(ctx: &Ctx<'_>, needs: &mut Needs, placed: &Placed, tables: &[
             Standing::Truncated { .. } if info.truncatable => Some(needs.need(run, info, Field::Read, hour)?),
             _ => None,
         };
-        planned.push(Planned { table, recorded, standing: Ok(standing), alive, columns, read, sampled });
+        planned.push(Planned { table, recorded, standing: Ok(standing), capture: info.capture, alive, columns, read, sampled });
     }
     Ok(planned)
 }
@@ -149,13 +159,12 @@ fn view(planned: &Planned, keys: &crate::cache::KeyMap, alive: &Plane, columns: 
 
 pub(crate) fn answer(ctx: &Ctx<'_>, at: &At, placed: &Placed, tables: Vec<Planned>, planes: &[Result<Arc<Plane>, Refusal>]) -> Result<HourRows, Refusal> {
     let run = placed.stretch.run;
-    let mode = ctx.run(run)?.mode;
     let mut views: [SharedView; replay_frame::rows::TABLE_COUNT] = std::array::from_fn(|_| not_selected());
     for planned in tables {
         let made = match &planned.standing {
             Err(reason) => TableView::Unavailable { reason: reason.clone() },
             Ok(Standing::Unavailable(reason) | Standing::Withheld(reason)) => TableView::Unavailable { reason: reason.to_string() },
-            Ok(Standing::NotRecorded(_)) => TableView::NotRecorded { mode },
+            Ok(Standing::NotRecorded(_)) => TableView::NotRecorded { mode: planned.capture },
             Ok(standing) => {
                 let keys = ctx.keys(run, planned.table)?;
                 let alive = plane(planes, planned.alive)?.ok_or(Refusal::Late)?;

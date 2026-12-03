@@ -11,6 +11,8 @@ pub enum Evidence {
     Process,
     Only,
     Counters,
+    Unrecorded,
+    Unconfirmed,
     Chosen,
 }
 

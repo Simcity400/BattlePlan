@@ -4,6 +4,7 @@ mod cache;
 mod carry;
 mod cells;
 mod clock;
+mod facts;
 mod file;
 mod ids;
 mod lanes;
@@ -22,7 +23,8 @@ use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::Arc;
 
-pub use dataset::Facts;
+pub use facts::{FACT_TABLE, Fact, FactPack, FactTable, Facts, Pack};
+pub use recording_format::{Summary, Values};
 pub use dataset::live::{At, Frontier, Gap, Generation, LineId, Place, Reason, Revision, Standing};
 pub use recording_format::ReadAt;
 pub use replay_columnar::state::Kind;
@@ -313,22 +315,10 @@ impl Carried {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub struct Summary {
-    pub min: i64,
-    pub max: i64,
-    pub sum: i128,
-    pub last: i64,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct Bucket {
     pub first: Hour,
     pub last: Hour,
-    pub value: Option<Summary>,
-    pub recorded: u32,
-    pub missing: u32,
-    pub unrecorded: u32,
-    pub absent: u32,
+    pub summary: Summary,
     pub gap: u32,
     pub beyond: u32,
 }

@@ -11,9 +11,13 @@ use replay_data::scope::CaptureMode;
 
 use crate::clock::Clock;
 use crate::plane::{ABSENT, MISSING, NONE, Plane, UNRECORDED};
-use crate::source::{Amendment, Changes, Chunks, Epoch, EpochEntry, Lexicon, LogRows, Parent, Refresh, RunInfo, Segment, Source, SummaryRows, TableInfo, YEAR, YearPage};
+use crate::source::{
+    Amendment, Changes, Chunks, Epoch, EpochEntry, EpochPart, Lexicon, LogRows, Parent, Refresh, RunInfo, Segment, Source, SummaryBlock, SummaryEntry, TableInfo, YEAR, YearPage, state_fields,
+};
+use recording_format::cell::OPTIONAL_NONE;
+use recording_format::{LEVELS, State, bucket_hours};
 use crate::{
-    Bucket, Carry, Cell, ColumnId, Evidence, Facts, Field, FormId, Generation, Hour, Key, Kind, LogRow, Revision, RunId, Scalar, Standing, StringId, Summary, TableId,
+    Carry, Cell, ColumnId, Evidence, Facts, Field, FormId, Generation, Hour, Key, Kind, LogRow, Revision, RunId, Scalar, Standing, StringId, Summary, TableId,
 };
 
 pub struct Rng(u64);
@@ -53,7 +57,6 @@ pub const OWNER: u16 = 4;
 pub const TOTAL_KINDS: [Kind; 2] = [Kind::I64, Kind::U8];
 pub const SPAN_KINDS: [Kind; 3] = [Kind::I32, Kind::Bool, Kind::U16];
 pub const LOG_COLUMNS: usize = 2;
-pub const LEVELS: [u32; 4] = [1, 4, 24, 168];
 
 pub fn column(table: TableId, field: Field) -> ColumnId {
     ColumnId { table, field }
@@ -356,6 +359,7 @@ pub struct Memory {
     epochs: HashMap<(RunId, ColumnId), Vec<Epoch>>,
     pages: HashMap<(RunId, ColumnId, u32), YearPage>,
     lexicons: HashMap<RunId, Lexicon>,
+    summaries: HashMap<(RunId, TableId, u8), SummaryBlock>,
     facts: Facts,
     pub decodes: AtomicUsize,
     pub ticks: Option<(Arc<Ticks>, u64)>,
@@ -367,20 +371,77 @@ pub struct Built {
     pub memory: Memory,
 }
 
-fn info(table: TableId, title: &str, truth: &TableTruth, owner: Option<u16>, carry: Carry, added: Vec<u16>, years: u32) -> TableInfo {
+fn info(table: TableId, title: &str, truth: &TableTruth, owner: Option<u16>, carry: Carry, added: Vec<u16>, years: u32, capture: CaptureMode) -> TableInfo {
     TableInfo {
         table,
         title: Arc::from(title),
         kinds: truth.kinds.clone(),
+        fields: state_fields(truth.truncatable, truth.kinds.len()),
         owner,
         log: false,
         truncatable: truth.truncatable,
+        capture,
         carry,
         added,
         refresh: Refresh::Hourly,
         standing: truth.standing.clone(),
+        summaries: Vec::new(),
         years,
     }
+}
+
+pub fn summarised(kind: Kind) -> bool {
+    !matches!(kind, Kind::Bytes | Kind::Opaque | Kind::U32List | Kind::U64List | Kind::OptionalI64 | Kind::OptionalU64)
+}
+
+pub fn number_of(scalar: &Scalar<'_>) -> i64 {
+    match scalar {
+        Scalar::Int(value) => *value,
+        Scalar::Uint(value) => *value as i64,
+        Scalar::Bool(value) => i64::from(*value),
+        Scalar::None => OPTIONAL_NONE,
+        Scalar::Bytes(_) => 0,
+    }
+}
+
+pub fn observe(truth: &TableTruth, field: Field, ordinal: usize, hours: RangeInclusive<Hour>) -> Summary {
+    let mut summary = Summary::default();
+    for hour in hours {
+        let cell = truth.cell(field, ordinal, hour);
+        let blind = !matches!(truth.standing_at(hour), Standing::Complete | Standing::Truncated { .. });
+        match cell {
+            Cell::Absent => summary.add(State::Absent, 0, 1),
+            _ if blind => summary.add(State::Unrecorded, 0, 1),
+            Cell::Value(scalar) => summary.add(State::Value, number_of(&scalar), 1),
+            Cell::Missing(_) => summary.add(State::Missing, 0, 1),
+            Cell::Unrecorded => summary.add(State::Unrecorded, 0, 1),
+        }
+    }
+    summary
+}
+
+fn pyramid(truth: &TableTruth, run_first: Hour, run_last: Hour) -> Vec<(u8, SummaryBlock)> {
+    let fields = state_fields(truth.truncatable, truth.kinds.len());
+    let positions: Vec<u32> = fields.iter().enumerate().filter(|(_, field)| matches!(field, Field::Value(at) if summarised(truth.kinds[usize::from(*at)]))).map(|(at, _)| at as u32).collect();
+    let mut levels = Vec::new();
+    for level in 0..LEVELS {
+        let length = bucket_hours(level);
+        let mut buckets = Vec::new();
+        let mut first = run_first;
+        while first + length - 1 <= run_last {
+            let last = first + length - 1;
+            let columns = positions
+                .iter()
+                .map(|&position| (0..truth.keys.len()).map(|ordinal| observe(truth, fields[position as usize], ordinal, first..=last)).collect())
+                .collect();
+            buckets.push(recording_format::Bucket { first, last, columns });
+            first += length;
+        }
+        if !buckets.is_empty() {
+            levels.push((level, SummaryBlock { level, columns: positions.clone(), buckets }));
+        }
+    }
+    levels
 }
 
 pub struct Setup {
@@ -388,11 +449,12 @@ pub struct Setup {
     pub kinds: Vec<Kind>,
     pub owner: Option<u16>,
     pub tiny: bool,
+    pub capture: CaptureMode,
 }
 
 impl Setup {
     pub fn standard() -> Self {
-        Self { state: STATE, kinds: STATE_KINDS.to_vec(), owner: Some(OWNER), tiny: false }
+        Self { state: STATE, kinds: STATE_KINDS.to_vec(), owner: Some(OWNER), tiny: false, capture: CaptureMode::Full }
     }
 }
 
@@ -430,27 +492,31 @@ pub fn build_with(seed: u64, plans: &[RunPlan], keys: usize, r: usize, ceiling: 
             ],
         };
         let parent = plan.parent.map(|(run, hour, carried)| Parent { run: RunId(run), hour, evidence: Evidence::Process, carried });
+        let candidates = parent.iter().map(|parent| Parent { carried: false, ..parent.clone() }).collect();
         let years = ((plan.last - plan.first) / YEAR + 1) as u32;
         let mut tables = vec![
-            info(setup.state, "Divisions", &state, setup.owner, Carry::Local, Vec::new(), years),
-            info(TableId::Form(TOTALS), "Losses", &totals, None, Carry::Add, vec![0], years),
-            info(TableId::Form(SPANS), "Commands", &spans, None, Carry::Continue, Vec::new(), years),
+            info(setup.state, "Divisions", &state, setup.owner, Carry::Local, Vec::new(), years, setup.capture),
+            info(TableId::Form(TOTALS), "Losses", &totals, None, Carry::Add, vec![0], years, CaptureMode::Full),
+            info(TableId::Form(SPANS), "Commands", &spans, None, Carry::Continue, Vec::new(), years, CaptureMode::Full),
             TableInfo {
                 table: LOG,
                 title: Arc::from("Battles"),
                 kinds: vec![Kind::I32, Kind::U8],
+                fields: vec![Field::Value(0), Field::Value(1)],
                 owner: None,
                 log: true,
                 truncatable: false,
+                capture: CaptureMode::Full,
                 carry: Carry::Concatenate,
                 added: Vec::new(),
                 refresh: Refresh::Hourly,
                 standing: Vec::new(),
+                summaries: Vec::new(),
                 years: 0,
             },
         ];
         tables.sort_by_key(|table| table.table);
-        runs.push(RunInfo { id, first: plan.first, last: plan.last, live: false, mode: CaptureMode::Full, segments, parent, candidates: Vec::new(), tables });
+        runs.push(RunInfo { id, first: plan.first, last: plan.last, live: false, segments, parent, candidates, tables });
         let mut held = HashMap::new();
         held.insert(setup.state, state);
         held.insert(TableId::Form(TOTALS), totals);
@@ -463,6 +529,20 @@ pub fn build_with(seed: u64, plans: &[RunPlan], keys: usize, r: usize, ceiling: 
     let mut epochs = HashMap::new();
     let mut pages: HashMap<(RunId, ColumnId, u32), YearPage> = HashMap::new();
     let mut lexicons = HashMap::new();
+    let mut summaries = HashMap::new();
+    for (index, run) in world.runs.iter().enumerate() {
+        for (&table, truth) in &run.tables {
+            for (level, block) in pyramid(truth, run.info.first, run.info.last) {
+                let (Some(first), Some(last)) = (block.buckets.first().map(|bucket| bucket.first), block.buckets.last().map(|bucket| bucket.last)) else { continue };
+                let entry = SummaryEntry { level, first, last, buckets: block.buckets.len() as u32, extent: Extent { offset: 0, stored: 0, raw: 0, codec: Codec::Packed, check: 0 } };
+                if let Some(info) = runs[index].tables.iter_mut().find(|info| info.table == table) {
+                    info.summaries.push(entry);
+                    info.summaries.sort_by_key(|entry| (entry.level, entry.first));
+                }
+                summaries.insert((run.info.id, table, level), block);
+            }
+        }
+    }
     for run in &world.runs {
         for (&table, truth) in &run.tables {
             for (&field, points) in &truth.points {
@@ -476,12 +556,14 @@ pub fn build_with(seed: u64, plans: &[RunPlan], keys: usize, r: usize, ceiling: 
                 for (offset, epoch) in cut.iter().enumerate() {
                     let year = run.info.year_of(epoch.first);
                     let stored = (epoch.snapshot.held() + epoch.changes.held()) as u32;
+                    let extent = Extent { offset: offset as u64, stored, raw: stored, codec: Codec::Packed, check: 0 };
                     pages.entry((run.info.id, column, year)).or_default().epochs.push(EpochEntry {
                         first: epoch.first,
                         last: epoch.last,
+                        closed: true,
                         keys: epoch.snapshot.len() as u32,
                         changes: epoch.changes.len() as u32,
-                        extent: Extent { offset: offset as u64, stored, raw: stored, codec: Codec::Packed, check: 0 },
+                        parts: vec![EpochPart { after: epoch.first, through: epoch.last, changes: epoch.changes.len() as u32, extent }],
                     });
                 }
                 epochs.insert((run.info.id, column), cut);
@@ -493,7 +575,7 @@ pub fn build_with(seed: u64, plans: &[RunPlan], keys: usize, r: usize, ceiling: 
         }
         lexicons.insert(run.info.id, lexicon);
     }
-    let memory = Memory { world: Arc::clone(&world), runs, epochs, pages, lexicons, facts: Facts::default(), decodes: AtomicUsize::new(0), ticks: None, cancel: None };
+    let memory = Memory { world: Arc::clone(&world), runs, epochs, pages, lexicons, summaries, facts: Facts::default(), decodes: AtomicUsize::new(0), ticks: None, cancel: None };
     Built { world, memory }
 }
 
@@ -543,7 +625,7 @@ impl Source for Memory {
         {
             generation.move_to(*value);
         }
-        self.epochs.get(&(run, column)).and_then(|list| list.get(entry.extent.offset as usize)).cloned().ok_or_else(|| io::Error::other("no such epoch"))
+        self.epochs.get(&(run, column)).and_then(|list| list.get(entry.parts[0].extent.offset as usize)).cloned().ok_or_else(|| io::Error::other("no such epoch"))
     }
 
     fn keys(&self, run: RunId, table: TableId) -> io::Result<Vec<Key>> {
@@ -575,48 +657,7 @@ impl Source for Memory {
         Ok(low..high)
     }
 
-    fn levels(&self) -> &[u32] {
-        &LEVELS
+    fn summary(&self, run: RunId, table: TableId, entry: &SummaryEntry) -> io::Result<SummaryBlock> {
+        self.summaries.get(&(run, table, entry.level)).cloned().ok_or_else(|| io::Error::other("no such summary block"))
     }
-
-    fn summary(&self, run: RunId, column: ColumnId, width: u32, first: Hour, count: u32) -> io::Result<SummaryRows> {
-        let truth = self.world.table(run, column.table);
-        let ordinals = truth.keys.len() as u32;
-        let mut cells = Vec::with_capacity((ordinals * count) as usize);
-        for ordinal in 0..ordinals as usize {
-            for block in 0..count {
-                let low = first + (block * width) as Hour;
-                cells.push(observe(truth, column.field, ordinal, low..=low + width as Hour - 1));
-            }
-        }
-        Ok(SummaryRows { first, width, count, ordinals, cells })
-    }
-}
-
-pub fn observe(truth: &TableTruth, field: Field, ordinal: usize, hours: RangeInclusive<Hour>) -> Bucket {
-    let mut bucket = Bucket { first: *hours.start(), last: *hours.end(), ..Bucket::default() };
-    for hour in hours {
-        let standing = truth.standing_at(hour);
-        if !matches!(standing, Standing::Complete | Standing::Truncated { .. }) {
-            bucket.unrecorded += 1;
-            continue;
-        }
-        let cell = truth.seen(field, truth.cell(field, ordinal, hour), ordinal, hour);
-        match cell {
-            Cell::Value(scalar) => {
-                bucket.recorded += 1;
-                if let Some(number) = scalar.number() {
-                    let number = number as i64;
-                    bucket.value = Some(match bucket.value {
-                        None => Summary { min: number, max: number, sum: i128::from(number), last: number },
-                        Some(held) => Summary { min: held.min.min(number), max: held.max.max(number), sum: held.sum + i128::from(number), last: number },
-                    });
-                }
-            }
-            Cell::Missing(_) => bucket.missing += 1,
-            Cell::Unrecorded => bucket.unrecorded += 1,
-            Cell::Absent => bucket.absent += 1,
-        }
-    }
-    bucket
 }
