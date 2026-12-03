@@ -36,6 +36,11 @@ const DESIGNS: usize = HOLDER_TABLES.len();
 
 pub const NO_COUNTRY: &str = "The recording names no country here";
 
+pub const DETAIL: &str = "economy:market";
+pub const CONTRACT_SUBJECT: &str = "contract:";
+pub const REQUEST_SUBJECT: &str = "request:";
+pub const INVENTORY_SUBJECT: &str = "inventory:";
+
 pub fn text(value: &str) -> TextValue {
     Text::new(value).map_or_else(|_| TextValue::NotRecorded(reason("The recording holds blank text here")), TextValue::Known)
 }

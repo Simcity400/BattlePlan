@@ -13,7 +13,7 @@ use replay_data::rows::{AirLossTotalRow, Recorded, TableId, TagNameRow};
 use timeline::Span;
 use views::series::{HOLDERS, part_key};
 use views::{Beside, Family, OptionValue, Program, Side, Window};
-use widget_bars::{Bind, Form, Population as BarsPopulation, col as bars_col, project as project_bars, project_population as project_bars_population};
+use widget_bars::{Bind, Form, col as bars_col, project as project_bars};
 use widget_core::model::{Cell, Paint, RowKey};
 use widget_core::{Bound, Fixed, Text, TextValue, Value};
 
@@ -278,24 +278,20 @@ fn bar_keys(model: &widget_bars::BarsModel) -> Vec<&str> {
     model.rows.rows().iter().map(|r| r.key.as_str()).collect()
 }
 
-fn bars_population(state: &State) -> BarsPopulation {
-    let pop = dataset::rows::population(state);
-    BarsPopulation { refused: pop.refused, unplaced: pop.unplaced, breakdown: pop.breakdown }
-}
-
 #[test]
 fn losses_breakdown_view_stacks_own_losses_by_cause_and_keeps_unproved_and_unattributed_honest() {
     let view = &losses_view::BREAKDOWN;
     assert_eq!((view.kind, view.view, view.title, view.label, view.group, view.family), ("air-kills-losses", "breakdown", "Air kills & losses", "Loss causes", "Air", Family::Bars));
     assert_eq!(view.hosted(), Ok(()));
-    let Program::Bars(bind_fn) = view.program else { panic!("expected Program::Bars") };
+    let Program::Stamped(views::Stamped::Bars(breakdown_fn)) = view.program else { panic!("expected a stamped bars program") };
+    let project = |opts: &views::Options, state: &State, hour: i32| breakdown_fn(opts, state, &dataset::rows::population(state), &views::Beside::NONE, hour).unwrap();
 
     let campaign = synthetic_losses_campaign();
     let by_hour = states(&campaign, Registration::Chain(&losses::DATASET), &LOSSES.instance(LOSSES.defaults()));
 
     let opts = view.options([]).unwrap();
     let h0 = &by_hour[&0];
-    let m0 = project_bars_population(&bind_fn(&opts), &h0.table, &bars_population(h0), 0).unwrap();
+    let m0 = project(&opts, h0, 0);
     assert_eq!(m0.spec.0.form, Form::Stacked);
     assert_eq!(m0.spec.0.unit.as_deref(), Some("Aircraft"));
     assert_eq!(m0.spec.0.unranked, None);
@@ -305,22 +301,24 @@ fn losses_breakdown_view_stacks_own_losses_by_cause_and_keeps_unproved_and_unatt
     assert_eq!(bar_cell(&m0, "KRR#0", "part:cause:3"), &Cell::Value(Value::known(Fixed::new(400_000, 5).unwrap())));
 
     let h2 = &by_hour[&2];
-    let m2 = project_bars_population(&bind_fn(&opts), &h2.table, &bars_population(h2), 2).unwrap();
+    let m2 = project(&opts, h2, 2);
     let col9 = m2.rows.column("part:cause:9").expect("unproved cause:9 column");
     assert_eq!(m2.rows.columns()[col9].label.as_ref(), "Cause 9 (unproved)");
     assert_eq!(bar_cell(&m2, "MNN#1", "part:cause:9"), &Cell::Value(Value::known(Fixed::new(150_000, 5).unwrap())));
 
     let h3 = &by_hour[&3];
-    let m3 = project_bars_population(&bind_fn(&opts), &h3.table, &bars_population(h3), 3).unwrap();
+    let m3 = project(&opts, h3, 3);
     assert_eq!(m3.spec.0.unranked.as_deref(), Some(UNATTRIBUTED));
     assert!(matches!(bar_cell(&m3, "KRR#0", bars_col::WHOLE), Cell::Value(Value::Partial { bound: Bound::AtLeast, .. })));
 
     let only_opts = view
         .options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("MNN"), Arc::from("PQQ")]))])
         .unwrap();
-    let m_only = project_bars_population(&bind_fn(&only_opts), &h0.table, &bars_population(h0), 0).unwrap();
+    let m_only = project(&only_opts, h0, 0);
     assert_eq!(bar_keys(&m_only), vec!["MNN#1", "PQQ"]);
     assert!(matches!(bar_cell(&m_only, "PQQ", bars_col::WHOLE), Cell::Value(Value::NotRecorded(_))));
+    assert_eq!(bar_cell(&m_only, "MNN#1", bars_col::ACTION).text().and_then(TextValue::text).map(|t| t.as_str()), Some(losses_view::DETAIL), "a country row with recorded losses opens its loss causes");
+    assert_eq!(bar_cell(&m_only, "PQQ", bars_col::ACTION), &Cell::Empty, "a country without recorded losses opens nothing");
 }
 
 #[test]

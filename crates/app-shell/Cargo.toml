@@ -62,9 +62,12 @@ viewer-audio = { path = "../viewer-audio" }
 viewer-runtime.workspace = true
 catalogue.workspace = true
 native-air.workspace = true
+native-economy.workspace = true
 native-land.workspace = true
 native-naval.workspace = true
+native-politics.workspace = true
 native-production.workspace = true
+native-wars.workspace = true
 game-model.workspace = true
 unheld.workspace = true
 views.workspace = true

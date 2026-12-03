@@ -7,6 +7,7 @@ pub mod land_battle;
 pub mod layout;
 pub mod leaders;
 pub mod naval_battle;
+pub mod reader;
 
 pub use host::{Census, Host};
 pub use layout::Part;
@@ -26,11 +27,13 @@ pub struct Spec {
 pub const SPECS: &[Spec] = &[flow::SPEC, battle::LAND_SPEC, battle::NAVAL_SPEC, battle::SINKING_SPEC, leaders::SPEC];
 
 pub fn spec(endpoint: &str) -> Option<&'static Spec> {
-    SPECS.iter().find(|spec| spec.endpoint == endpoint).or_else(|| game::spec(endpoint))
+    SPECS.iter().chain(&reader::SPECS).find(|spec| spec.endpoint == endpoint).or_else(|| game::spec(endpoint))
 }
 
+const OLDER: [&str; 8] = [game::ENDPOINTS[0], game::ENDPOINTS[1], game::ENDPOINTS[2], reader::ENDPOINTS[0], reader::ENDPOINTS[1], reader::ENDPOINTS[2], reader::ENDPOINTS[3], reader::ENDPOINTS[4]];
+
 pub fn withheld(native: bool) -> &'static [&'static str] {
-    if native { &[] } else { &game::ENDPOINTS }
+    if native { &[] } else { &OLDER }
 }
 
 pub fn panel(b: &mut scene_marks::SceneBuilder, key: scene_marks::Key, rect: scene_marks::Rect, radius: f32, stroke: f32, tokens: &scene_style::Tokens) {

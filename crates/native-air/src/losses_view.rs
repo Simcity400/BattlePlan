@@ -18,6 +18,8 @@ pub const MEASURE: OptionSpec = OptionSpec {
     kind: OptionKind::Choice { choices: &[("taken", "Own losses"), ("dealt", "Enemy losses")], default: "taken" },
 };
 
+pub const DETAIL: &str = "air:loss-causes";
+
 const OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, MEASURE];
 const BREAKDOWN_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES];
 const READS: &[Read] = &[Read { dataset: &LOSSES, params: &[] }, HOLDERS];
@@ -59,16 +61,26 @@ fn pair_spec(options: &Options, stacked: bool) -> PairedSpec {
     }
 }
 
+fn linked(state: &State, model: Valid<BarsModel>) -> Result<Valid<BarsModel>, String> {
+    widget_bars::linked(model, DETAIL, |key| state.table.position(key).is_some()).map_err(|refusal| refusal.to_string())
+}
+
 fn butterfly(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
-    paired_bars::project(&pair_spec(options, false), options, state, population, hour)
+    linked(state, paired_bars::project(&pair_spec(options, false), options, state, population, hour)?)
 }
 
 fn paired(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
-    paired_bars::project(&pair_spec(options, true), options, state, population, hour)
+    linked(state, paired_bars::project(&pair_spec(options, true), options, state, population, hour)?)
 }
 
 fn breakdown_bind(options: &Options) -> Bind {
     Bind { unit: Some(Arc::from("Aircraft")), ..countries(Bind::stacked(TAKEN_COL.key, CAUSE_PREFIX), options) }
+}
+
+fn breakdown(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+    let Population { refused, unplaced, breakdown } = population.clone();
+    let model = widget_bars::project_population(&breakdown_bind(options), &state.table, &widget_bars::Population { refused, unplaced, breakdown }, hour).map_err(|e| e.to_string())?;
+    linked(state, model)
 }
 
 pub static LINES: View = View {
@@ -120,5 +132,5 @@ pub static BREAKDOWN: View = View {
     reads: BAR_READS,
     options: BREAKDOWN_OPTIONS,
     choose: None,
-    program: Program::Bars(breakdown_bind),
+    program: Program::Stamped(views::Stamped::Bars(breakdown)),
 };
