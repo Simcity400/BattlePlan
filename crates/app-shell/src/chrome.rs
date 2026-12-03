@@ -1926,8 +1926,7 @@ pub fn recorded_with_lines(with: &crate::io::RecordedWith) -> Vec<String> {
 
 fn recording_details(ui: &mut egui::Ui, kit: &Kit, notices: &[Notice], reader: Option<&crate::io::Reader>) {
     let groups = detail_groups(notices);
-    let unheld = reader.map(|reader| reader.unheld.groups()).unwrap_or_default();
-    let count = groups.iter().map(|(_, lines)| lines.len()).sum::<usize>() + unheld.len();
+    let count = groups.iter().map(|(_, lines)| lines.len()).sum::<usize>() + reader.map_or(0, |reader| reader.unheld.len());
     let label = format!("{RECORDING_DETAILS} · {count}");
     let heading = |ui: &mut egui::Ui, text: String| {
         ui.label(kit.text(text, TypeRole::BodyStrong, kit.c.row_ink));
@@ -1943,6 +1942,7 @@ fn recording_details(ui: &mut egui::Ui, kit: &Kit, notices: &[Notice], reader: O
                 line(ui, text);
             }
         }
+        let unheld = reader.map(|reader| reader.unheld.groups()).unwrap_or_default();
         if !unheld.is_empty() {
             heading(ui, format!("{} · {}", crate::missing::DATA_MISSING, unheld.len()));
             for group in &unheld {
