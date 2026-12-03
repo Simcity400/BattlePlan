@@ -1,12 +1,11 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use widget_core::art::ART_UNSHOWN;
 use widget_core::format::{FormatOptions, NOT_APPLICABLE_LABEL, format_share_value, format_text};
 use widget_core::model::{Cell, Table};
 use widget_core::tooltip::{TipRow, TipValue};
 use widget_core::value::{Bound, Reason};
-use widget_core::{Art, Fact, Fixed, Format, Formatted, Look, Ratio, Shown, TextValue, Value};
+use widget_core::{Art, Fact, Fixed, Format, Formatted, Ratio, Shown, TextValue, Value};
 
 use crate::model::{Figure, MeterSpec, col};
 
@@ -15,8 +14,6 @@ pub const FLAT_TRACK: &str = "The track's full extent is not above zero, so no f
 pub const NO_TRACK: &str = "The track's full extent is not recorded, so the fill cannot be drawn.";
 pub const BOUND_BELOW: &str = "The reading is only a lower bound, and it lies below this threshold.";
 pub const UNSURE: &str = "The reading is not exact, so whether it passed this threshold is not known.";
-pub const AT_LEAST: &str = "\u{2265}";
-const PICTURE: &str = "Picture";
 const FILL: &str = "Fill";
 const REACHED: &str = "reached";
 const NOT_REACHED: &str = "not reached";
@@ -87,19 +84,14 @@ pub fn is_heading(t: &Table, cols: &Cols, row: usize) -> bool {
 
 pub fn shown_of<T: widget_core::value::Scalar>(v: &Value<T>) -> Shown {
     match v {
-        Value::Known(_) | Value::Zero => Shown::Exact,
-        Value::Partial { bound: Bound::Partial, .. } => Shown::Partial,
-        Value::Partial { bound: Bound::AtLeast, .. } => Shown::AtLeast,
+        Value::Known(_) | Value::Zero | Value::Partial { .. } => Shown::Exact,
         Value::NotRecorded(_) | Value::Pending(_) => Shown::Missing,
         Value::NotApplicable(_) => Shown::Withheld,
     }
 }
 
 pub fn fill_shown(fill: &Value<Ratio>) -> Shown {
-    match shown_of(fill) {
-        Shown::AtLeast if fill.measured().is_some_and(|r| r.numerator() >= r.denominator()) => Shown::Exact,
-        shown => shown,
-    }
+    shown_of(fill)
 }
 
 pub fn fraction(v: &Value<Ratio>) -> Option<f64> {
@@ -132,8 +124,6 @@ pub struct Printed {
     pub drawn: String,
     pub spoken: String,
     pub shown: Shown,
-    pub bound: bool,
-    pub tab: bool,
 }
 
 pub struct Facts<'a> {
@@ -238,31 +228,16 @@ pub fn compose<'a>(t: &'a Table, cols: &Cols, spec: &MeterSpec, i: usize) -> Fac
     }
 }
 
-fn worse(a: Shown, b: Shown) -> Shown {
-    match (a, b) {
-        (Shown::Exact, Shown::Exact) => Shown::Exact,
-        (Shown::AtLeast, Shown::Exact) => Shown::AtLeast,
-        _ => Shown::Partial,
-    }
-}
-
 impl Facts<'_> {
     pub fn printed(&self) -> Printed {
         let v = self.value.text();
         let shown = Shown::of(v.look);
-        let bound = v.look == Look::AtLeast;
-        let partial = v.look == Look::Partial;
         if v.look.is_missing() || self.figure == Figure::Value {
-            return Printed { drawn: v.drawn.clone(), spoken: v.spoken.clone(), shown, bound, tab: partial };
+            return Printed { drawn: v.drawn.clone(), spoken: v.spoken.clone(), shown };
         }
         let m = self.max.text();
-        let max_drawn = match m.look {
-            l if l.is_missing() => NOT_APPLICABLE_LABEL.to_owned(),
-            Look::AtLeast => format!("{AT_LEAST}{}", m.drawn),
-            _ => m.drawn.clone(),
-        };
-        let tab = partial || m.look == Look::Partial || m.look.is_missing();
-        Printed { drawn: format!("{} / {max_drawn}", v.drawn), spoken: format!("{} of {}", v.spoken, m.spoken), shown: worse(shown, Shown::of(m.look)), bound, tab }
+        let max_drawn = if m.look.is_missing() { NOT_APPLICABLE_LABEL.to_owned() } else { m.drawn.clone() };
+        Printed { drawn: format!("{} / {max_drawn}", v.drawn), spoken: format!("{} of {}", v.spoken, m.spoken), shown }
     }
 
     pub fn fill_text(&self) -> Option<Formatted> {
@@ -281,12 +256,12 @@ impl Facts<'_> {
     }
 
     pub fn tick_said(&self, tick: &Tick<'_>) -> String {
-        let state = match &tick.reached {
-            Reached::Yes => REACHED.to_owned(),
-            Reached::No => NOT_REACHED.to_owned(),
-            Reached::Unknown(r) => format!("whether it is reached is not known: {r}"),
-        };
-        format!("{} at {}, {state}", tick.named(), tick.at.text().spoken)
+        let at = format!("{} at {}", tick.named(), tick.at.text().spoken);
+        match &tick.reached {
+            Reached::Yes => format!("{at}, {REACHED}"),
+            Reached::No => format!("{at}, {NOT_REACHED}"),
+            Reached::Unknown(_) => at,
+        }
     }
 
     pub fn speech(&self) -> String {
@@ -296,7 +271,6 @@ impl Facts<'_> {
         said.extend(self.fill_text().map(|f| f.spoken));
         said.extend(self.ticks.iter().map(|t| self.tick_said(t)));
         said.extend(self.note.map(|(label, n)| text_of(n, label).spoken));
-        said.extend(self.unshown.iter().map(|a| format!("{a} {ART_UNSHOWN}")));
         said.retain(|s| !s.is_empty());
         said.join(", ")
     }
@@ -311,7 +285,7 @@ impl Facts<'_> {
             let value = match (&t.reached, row.value.clone()) {
                 (Reached::Yes, TipValue::Figure(e)) => TipValue::Figure(format!("{e}, {REACHED}")),
                 (Reached::No, TipValue::Figure(e)) => TipValue::Figure(format!("{e}, {NOT_REACHED}")),
-                (Reached::Unknown(r), TipValue::Figure(e)) => TipValue::Partial { figure: e, reason: r.as_str().to_owned() },
+                (Reached::Unknown(r), TipValue::Figure(e)) => TipValue::Partial { figure: e, reason: r.clone() },
                 (_, other) => other,
             };
             rows.push(TipRow { value, ..row });
@@ -322,7 +296,6 @@ impl Facts<'_> {
                 _ => TipValue::of(&text_of(n, label)),
             }));
         }
-        rows.extend(self.unshown.iter().map(|a| TipRow::new(PICTURE, TipValue::NotRecorded(format!("{a} {ART_UNSHOWN}")))));
         rows
     }
 }

@@ -1145,7 +1145,7 @@ fn independent_facts_hold_on_the_kept_and_the_rebuilt_panel() {
         Expected { name: "Manpower, clicked and pinned, is still named after the heroes reverse with the pointer resting on Divisions", steps: vec![step(first.clone(), None, Vec::new()), step(first, None, vec![Poke::Move(mp), Poke::Click(mp), Poke::Key(Nav::Pin)]), step(heroes(true), None, Vec::new())], holds: &pinned_mp },
         Expected { name: "a partial earlier reading withholds the change and keeps the figure exact", steps: vec![step(partial_then, None, Vec::new())], holds: &withheld },
         Expected { name: "an unread hero figure prints no digit", steps: vec![step(plain_glance(), Some(unread_now.clone()), Vec::new()), step(unread_now, None, Vec::new())], holds: &no_digit },
-        Expected { name: "an unread meter arriving as the next reading prints no digit and hatches its track", steps: vec![step(dossier(known(190), false), Some(dossier(unread(), false)), Vec::new()), step(dossier(unread(), false), None, Vec::new())], holds: &unread_meter },
+        Expected { name: "an unread meter arriving as the next reading prints no digit and leaves its track empty", steps: vec![step(dossier(known(190), false), Some(dossier(unread(), false)), Vec::new()), step(dossier(unread(), false), None, Vec::new())], holds: &unread_meter },
         Expected { name: "a list whose items were not recorded never says its empty words", steps: vec![step(dossier(known(190), true), None, Vec::new())], holds: &missing_list },
     ];
     assert_eq!(expected_facts_hold(&check, &facts), Ok(()));
@@ -1165,7 +1165,7 @@ fn mark_bounds(mark: &crate::Mark) -> Vec<Rect> {
             .filter_map(|m| match m {
                 widget_meter::row::Mark::Text { origin, text, .. } if !text.glyphs.is_empty() => Some(Rect::new(origin.x, origin.y - text.ascent, origin.x + text.width, origin.y + text.descent)),
                 widget_meter::row::Mark::Track { rect, .. } | widget_meter::row::Mark::Art { rect, .. } => Some(*rect),
-                widget_meter::row::Mark::Fill { rect, .. } | widget_meter::row::Mark::Hatch { rect, .. } => Some(union(rect.from, rect.to)),
+                widget_meter::row::Mark::Fill { rect, .. } => Some(union(rect.from, rect.to)),
                 widget_meter::row::Mark::Line { ends, .. } => {
                     let (a, b) = (ends.from, ends.to);
                     Some(Rect::new(a.0.x.min(a.1.x).min(b.0.x).min(b.1.x), a.0.y.min(a.1.y).min(b.0.y).min(b.1.y), a.0.x.max(a.1.x).max(b.0.x).max(b.1.x), a.0.y.max(a.1.y).max(b.0.y).max(b.1.y)))

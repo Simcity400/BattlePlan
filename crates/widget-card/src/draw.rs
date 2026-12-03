@@ -269,7 +269,7 @@ fn state_mark(pen: &mut Pen<'_, '_>, (x, w, cy): (f32, f32, f32), mark: StateMar
 }
 
 fn columns(name: f32, figure: f32, height: f32) -> Columns {
-    Columns { media: (0.0, 0.0), pair: 0.0, name, figure, note: 0.0, height, sub: false, tab: true }
+    Columns { media: (0.0, 0.0), pair: 0.0, name, figure, note: 0.0, height, sub: false }
 }
 
 pub fn wrapped_title_lines(title: &Formatted, font: TypeRole, width: f32, cx: &Ctx<'_>) -> Option<Vec<ShapedText>> {
