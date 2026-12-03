@@ -2297,7 +2297,7 @@ fn time_segmented(ui: &mut Ui, kit: &Kit, current: TimeKind, supported: &[TimeKi
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::arrange::SpotControls;
 
