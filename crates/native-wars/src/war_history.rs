@@ -4,6 +4,7 @@ use std::sync::Arc;
 use dataset::definitions::{LEXICON, Lexicon, NamingLook};
 use dataset::fold::{self, Dataset, Facts, Fold, Holder, Holders, Hour, Input, Seed, Stored};
 use dataset::handover::{self, Kept, Scalars, StateKey};
+use dataset::keyed::{self, Keyed, NameKey};
 use dataset::rows::{Population, reason};
 use dataset::stream::{Dark, Kind, Stream, StreamDataset};
 use dataset::stream_out::HistoryOut;
@@ -491,6 +492,13 @@ pub struct WarLabels {
     capitulation_rows: Kept<u64, Arc<str>>,
     previous: Option<i32>,
     told: Scalars,
+    keyed: Keyed,
+}
+
+pub fn named(_: &Facts, row: &str, key: Option<&NameKey>) -> Option<keyed::Named> {
+    let (_, country) = row.strip_prefix("c:")?.split_once(':')?;
+    let (part, _) = country.rsplit_once('@')?;
+    Some(keyed::Named::CountryAt { part: part.to_owned(), hour: key?.hour()? })
 }
 
 fn columns() -> Vec<Column> {
@@ -526,6 +534,7 @@ impl WarLabels {
             capitulation_rows: Kept::new(),
             previous: None,
             told: Scalars::default(),
+            keyed: Keyed::default(),
         }
     }
 
@@ -820,7 +829,9 @@ impl WarLabels {
                 cells.extend(country.cells.iter().cloned());
                 cells.push(integer(slot));
                 cells.push(integer(hour));
-                self.shown.set(id, RowKey::from(row.as_str()), cells);
+                let row = RowKey::from(row.as_str());
+                self.keyed.set(&row, NameKey::Hour(at.hour));
+                self.shown.set(id, row, cells);
             }
         }
     }
@@ -933,5 +944,13 @@ impl Fold for WarLabels {
         let seen = self.capitulations.seen.changed(SEEN_PART, out, put_keys);
         let rows = self.capitulation_rows.changed(ROWS_PART, out, |row, w| w.str(row));
         scalars && shown && watch && named && spans && since && seen && rows
+    }
+
+    fn keys(&self) -> Option<&Keyed> {
+        Some(&self.keyed)
+    }
+
+    fn keys_mut(&mut self) -> Option<&mut Keyed> {
+        Some(&mut self.keyed)
     }
 }

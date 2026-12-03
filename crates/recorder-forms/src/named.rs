@@ -59,7 +59,7 @@ pub struct Naming {
 }
 
 const BREAKDOWN_PARTS: &str = "An enemy row is named by the hour the enemy last fought, and this row keeps no such hour";
-const CAPITULATED: &str = "A capitulated country is named by who held its slot at the hour its row was first seen, which the recorder does not keep in this format";
+const CAPITULATED: &str = "A capitulated country is named by who held its slot at the hour its row was first seen, and this row keeps no such hour";
 const WAR_LABEL: &str = "A war's label is made from its name rule and the names of its sides, whose keys the recorder does not keep in this format";
 const FACTION_NAME: &str = "A faction's name is its stored name or its template's, which the recorder does not keep per name run in this format";
 const FACTION_RULE: &str = "A faction rule, doctrine, programme or upgrade is named by its token, which the recorder does not keep per row in this format";
@@ -102,7 +102,7 @@ fn owner_war_or_enemy(key: &str) -> Row {
 }
 
 fn war_or_capitulation(key: &str) -> Row {
-    if key.starts_with("c:") { Row::Refused } else { Row::Empty }
+    if key.starts_with("c:") { Row::Resolved } else { Row::Empty }
 }
 
 const fn country(row: fn(&str) -> Row, refused: &'static str, part: Part, hour: When, slots: bool) -> Option<Country> {
@@ -128,7 +128,12 @@ pub const NAMINGS: &[Naming] = &[
     ),
     naming("wars.territory-transfers", country(every_row, "", Part::Key, When::AtMost("read-hour"), false), "", &[]),
     naming("wars.contributions", country(every_row, "", Part::AfterColon, When::Cell("as-of"), true), "", &[]),
-    naming("wars.war-labels", country(war_or_capitulation, CAPITULATED, Part::Key, When::Asked, true), WAR_LABEL, &[]),
+    resolved(
+        naming("wars.war-labels", country(war_or_capitulation, CAPITULATED, Part::Key, When::Asked, true), WAR_LABEL, &[]),
+        Some(dataset::NAME.key),
+        &[dataset::NAME.key, dataset::PAINT.key, dataset::ART.key],
+        native_wars::war_history::named,
+    ),
     naming("wars.faction-names", None, FACTION_NAME, &[]),
     naming("wars.faction-rules", None, FACTION_RULE, &[]),
     naming("land.leader-choices", None, LEADER, &[]),
@@ -275,6 +280,16 @@ impl Columns {
                 return;
             }
             Some(Named::Country) => true,
+            Some(Named::CountryAt { part, hour }) => {
+                let tag = part.split_once('#').map_or("", |(tag, _)| tag);
+                let named = named(&part, hour, asked, naming.needs_countries(), &facts.identities, shared).unwrap_or_else(|why| unnamed(tag, &why));
+                for (at, cell) in [self.name, self.paint, self.art].into_iter().zip(named) {
+                    if let Some(at) = at {
+                        cells[at] = cell;
+                    }
+                }
+                return;
+            }
             None => false,
         };
         let Some(country) = naming.country else { return };
