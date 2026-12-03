@@ -143,7 +143,12 @@ pub const NAMINGS: &[Naming] = &[
         &[dataset::NAME.key, dataset::ART.key, "rank", "flag"],
         native_land::leader_career::named,
     ),
-    naming("land.division-choices", None, DIVISION, &["template"]),
+    resolved(
+        naming("land.division-choices", None, DIVISION, &["template"]),
+        Some(dataset::NAME.key),
+        &[dataset::NAME.key, dataset::ART.key, "flag", "template", "level-name"],
+        native_land::division_choices::named,
+    ),
     naming("land.leader-command-names", None, COMMAND, &[]),
     naming("politics.focus", None, FOCUS, &[]),
     naming("politics.idea-names", None, IDEA, &[]),

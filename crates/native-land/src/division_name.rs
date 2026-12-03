@@ -1,7 +1,9 @@
 use std::io;
+use std::sync::Arc;
 
 use dataset::Names;
 use dataset::definitions::Definitions;
+use dataset::keyed::NameKey;
 use dataset::rows::reason;
 use game_model::division_career::{experience_level, experience_level_key, normalized_experience};
 use replay_data::rows::NameOperands;
@@ -9,13 +11,41 @@ use widget_core::{Art, Bound, Fixed, Text, TextValue, Value};
 
 pub const SCRIPTED: &str = "This division's name is scripted text, which a table does not evaluate";
 
-pub fn resolve_army_name(
-    division: u64,
-    raw_name: Option<io::Result<Option<Vec<u8>>>>,
-    raw_naming: Option<io::Result<Option<NameOperands>>>,
-    definitions: &Definitions,
-) -> Result<String, String> {
-    match raw_name {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ArmyName {
+    Resolved(Result<String, String>),
+    Group { group: Vec<u8>, order: i32, ordered: bool },
+}
+
+const ARMY_KNOWN: u8 = 0;
+const ARMY_REFUSED: u8 = 1;
+const ARMY_GROUP: u8 = 2;
+
+impl ArmyName {
+    pub fn key(&self) -> NameKey {
+        match self {
+            ArmyName::Resolved(Ok(name)) => NameKey::List(vec![NameKey::Code(ARMY_KNOWN), NameKey::Recorded(Arc::from(name.as_str()))]),
+            ArmyName::Resolved(Err(why)) => NameKey::List(vec![NameKey::Code(ARMY_REFUSED), NameKey::Recorded(Arc::from(why.as_str()))]),
+            ArmyName::Group { group, order, ordered } => {
+                NameKey::List(vec![NameKey::Code(ARMY_GROUP), NameKey::Bytes(group.as_slice().into()), NameKey::Id(u64::from(*order as u32)), NameKey::Code(u8::from(*ordered))])
+            }
+        }
+    }
+
+    pub fn of_key(key: &NameKey) -> Option<ArmyName> {
+        Some(match key.list() {
+            [NameKey::Code(ARMY_KNOWN), NameKey::Recorded(name)] => ArmyName::Resolved(Ok(name.to_string())),
+            [NameKey::Code(ARMY_REFUSED), NameKey::Recorded(why)] => ArmyName::Resolved(Err(why.to_string())),
+            [NameKey::Code(ARMY_GROUP), NameKey::Bytes(group), NameKey::Id(order), NameKey::Code(ordered)] => {
+                ArmyName::Group { group: group.to_vec(), order: u32::try_from(*order).ok()? as i32, ordered: *ordered != 0 }
+            }
+            _ => return None,
+        })
+    }
+}
+
+pub fn army_name_of(division: u64, raw_name: Option<io::Result<Option<Vec<u8>>>>, raw_naming: Option<io::Result<Option<NameOperands>>>) -> ArmyName {
+    ArmyName::Resolved(match raw_name {
         Some(Ok(Some(bytes))) => decode_non_empty(&bytes, "Division cached name"),
         Some(Ok(None)) => Err(format!("Name of division status unavailable for division {division}: guarded read or name arena refusal")),
         Some(Err(err)) => Err(format!("Division name failed to decode: {err}")),
@@ -23,21 +53,39 @@ pub fn resolve_army_name(
             Some(Ok(Some(naming))) => {
                 if !naming.custom.is_empty() && (naming.programmatic == 0 || naming.group.is_empty()) {
                     if naming.programmatic != 0 {
-                        return Err(SCRIPTED.to_owned());
+                        return ArmyName::Resolved(Err(SCRIPTED.to_owned()));
                     }
-                    return decode_non_empty(&naming.custom, "Custom division name");
+                    return ArmyName::Resolved(decode_non_empty(&naming.custom, "Custom division name"));
                 }
                 if naming.kind != 0 {
-                    return Err(format!("name type {} is not an Army naming form", naming.kind));
+                    return ArmyName::Resolved(Err(format!("name type {} is not an Army naming form", naming.kind)));
                 }
-                let resolved = definitions.division_name_group(&naming.group, naming.order, naming.ordered != 0)?;
-                check_non_blank(resolved, "Generated division name")
+                return ArmyName::Group { group: naming.group, order: naming.order, ordered: naming.ordered != 0 };
             }
             Some(Ok(None)) => Err(format!("Naming of division status unavailable for division {division}: guarded read or arena shortage")),
             Some(Err(err)) => Err(format!("Division naming operands failed to decode: {err}")),
             None => Err("Division name and naming operands were not recorded".to_owned()),
         },
+    })
+}
+
+pub fn army_name(definitions: &Definitions, name: ArmyName) -> Result<String, String> {
+    match name {
+        ArmyName::Resolved(resolved) => resolved,
+        ArmyName::Group { group, order, ordered } => {
+            let resolved = definitions.division_name_group(&group, order, ordered)?;
+            check_non_blank(resolved, "Generated division name")
+        }
     }
+}
+
+pub fn resolve_army_name(
+    division: u64,
+    raw_name: Option<io::Result<Option<Vec<u8>>>>,
+    raw_naming: Option<io::Result<Option<NameOperands>>>,
+    definitions: &Definitions,
+) -> Result<String, String> {
+    army_name(definitions, army_name_of(division, raw_name, raw_naming))
 }
 
 pub fn resolve_training_name(
