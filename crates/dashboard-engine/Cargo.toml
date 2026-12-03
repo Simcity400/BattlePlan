@@ -19,6 +19,7 @@ replay-lanes.workspace = true
 replay-recording.workspace = true
 scene-marks.workspace = true
 timeline.workspace = true
+unheld.workspace = true
 views.workspace = true
 widget-bars.workspace = true
 widget-breakdown.workspace = true
