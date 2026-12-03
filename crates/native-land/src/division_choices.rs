@@ -3,12 +3,13 @@ use std::sync::Arc;
 
 use dataset::definitions::Definitions;
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
+use dataset::handover::{self, Kept};
 use dataset::rows::{Population, reason};
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape, Shown, State};
 use game_model::division_career::{HISTORY_AWARDS, HISTORY_SUMMARY, enemy_killed_men, history_division, history_list, history_ordinal, manpower_sum, unidentified_awards};
 use replay_data::rows::{DivisionEventRow, DivisionManpowerContributor, NameOperands, TableId};
 use views::{Choices, OptionKind, OptionSpec, Unset};
-use widget_core::model::{Cell, Column, RowKey};
+use widget_core::model::{Cell, Codec, CodecError, Column, Reader, RowKey, Writer};
 use widget_core::{Fixed, Format, Text, TextValue, Value};
 
 use crate::division_log::event_status;
@@ -164,16 +165,127 @@ impl Remembered {
     }
 }
 
+const SCALARS: u8 = handover::OWN;
+const ACTIVE: u8 = handover::OWN + 1;
+const MEDALS: u8 = handover::OWN + 2;
+const AWARDS: u8 = handover::OWN + 3;
+const REMOVALS: u8 = handover::OWN + 4;
+const REMEMBERED: u8 = handover::OWN + 5;
+
+fn put_active(div: &ActiveDivision, w: &mut Writer) {
+    w.u64(u64::from(div.owner));
+    w.u64(div.template);
+}
+
+fn active_of(r: &mut Reader<'_>) -> Result<ActiveDivision, CodecError> {
+    let owner = u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)?;
+    Ok(ActiveDivision { owner, template: r.u64()? })
+}
+
+fn put_medals(medals: &SummaryMedals, w: &mut Writer) {
+    match medals {
+        SummaryMedals::Held(amount) => {
+            w.u8(0);
+            w.i64(*amount);
+        }
+        SummaryMedals::Refused(why) => {
+            w.u8(1);
+            w.str(why);
+        }
+    }
+}
+
+fn medals_of(r: &mut Reader<'_>) -> Result<SummaryMedals, CodecError> {
+    Ok(match r.u8()? {
+        0 => SummaryMedals::Held(r.i64()?),
+        1 => SummaryMedals::Refused(r.str()?),
+        tag => return Err(CodecError::BadTag(tag)),
+    })
+}
+
+fn put_i32(w: &mut Writer, value: &i32) {
+    w.i64(i64::from(*value));
+}
+
+fn i32_of(r: &mut Reader<'_>) -> Result<i32, CodecError> {
+    i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)
+}
+
+fn put_awards(awards: &BTreeMap<u32, AwardEntry>, w: &mut Writer) {
+    w.usize(awards.len());
+    for (&ordinal, (token, definition)) in awards {
+        w.u64(u64::from(ordinal));
+        w.opt(token, put_i32);
+        w.opt(definition, put_i32);
+    }
+}
+
+fn awards_of(r: &mut Reader<'_>) -> Result<BTreeMap<u32, AwardEntry>, CodecError> {
+    let entries = r.list(|r| {
+        let ordinal = u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)?;
+        let token = r.opt(i32_of)?;
+        let definition = r.opt(i32_of)?;
+        Ok((ordinal, (token, definition)))
+    })?;
+    Ok(entries.into_iter().collect())
+}
+
+fn put_removal(removal: &TextValue, w: &mut Writer) {
+    removal.encode(w);
+}
+
+fn removal_of(r: &mut Reader<'_>) -> Result<TextValue, CodecError> {
+    TextValue::decode(r)
+}
+
+fn put_remembered(row: &Remembered, w: &mut Writer) {
+    row.name.encode(w);
+    row.art.encode(w);
+    row.country.encode(w);
+    row.flag.encode(w);
+    row.template.encode(w);
+    w.i64(row.serving);
+    row.removed.encode(w);
+    row.last_seen.encode(w);
+    row.medals.encode(w);
+    row.experience.encode(w);
+    row.level.encode(w);
+    row.level_name.encode(w);
+    row.casualties.encode(w);
+    row.killed.encode(w);
+    row.awards.encode(w);
+}
+
+fn remembered_of(r: &mut Reader<'_>) -> Result<Remembered, CodecError> {
+    Ok(Remembered {
+        name: TextValue::decode(r)?,
+        art: Cell::decode(r)?,
+        country: TextValue::decode(r)?,
+        flag: Cell::decode(r)?,
+        template: TextValue::decode(r)?,
+        serving: r.i64()?,
+        removed: TextValue::decode(r)?,
+        last_seen: Value::decode(r)?,
+        medals: Value::decode(r)?,
+        experience: Value::decode(r)?,
+        level: Value::decode(r)?,
+        level_name: TextValue::decode(r)?,
+        casualties: Value::decode(r)?,
+        killed: Value::decode(r)?,
+        awards: TextValue::decode(r)?,
+    })
+}
+
 pub struct DivisionChoices {
     names: Arc<Names>,
     definitions: Arc<Definitions>,
     shown: Shown<u64>,
-    active: HashMap<u64, ActiveDivision>,
+    active: Kept<u64, ActiveDivision>,
     by_template: HashMap<u64, BTreeSet<u64>>,
-    medals: HashMap<u64, SummaryMedals>,
-    awards: HashMap<u64, BTreeMap<u32, AwardEntry>>,
-    removals: HashMap<u64, TextValue>,
-    remembered: BTreeMap<u64, Remembered>,
+    medals: Kept<u64, SummaryMedals>,
+    awards: Kept<u64, BTreeMap<u32, AwardEntry>>,
+    removals: Kept<u64, TextValue>,
+    remembered: Kept<u64, Remembered>,
     link: usize,
     division: [usize; 4],
     status: [usize; 4],
@@ -187,6 +299,7 @@ pub struct DivisionChoices {
     refused: bool,
     seen: u64,
     last_lit_hour: Option<i32>,
+    told: handover::Scalars,
 }
 
 impl DivisionChoices {
@@ -203,12 +316,12 @@ impl DivisionChoices {
             names,
             definitions,
             shown: Shown::new(columns),
-            active: HashMap::new(),
+            active: Kept::new(),
             by_template: HashMap::new(),
-            medals: HashMap::new(),
-            awards: HashMap::new(),
-            removals: HashMap::new(),
-            remembered: BTreeMap::new(),
+            medals: Kept::new(),
+            awards: Kept::new(),
+            removals: Kept::new(),
+            remembered: Kept::new(),
             link: fold::column(TableId::CountryLinks, "canonical_slot"),
             division: DIVISION_FIELDS.map(|f| fold::column(TableId::Divisions, f)),
             status: STATUS_FIELDS.map(|f| fold::column(TableId::DivisionStatus, f)),
@@ -222,7 +335,23 @@ impl DivisionChoices {
             refused: false,
             seen: u64::MAX,
             last_lit_hour: None,
+            told: handover::Scalars::default(),
         }
+    }
+
+    fn scalars(&self) -> Vec<u8> {
+        handover::bytes(|w| {
+            w.bool(self.refused);
+            w.opt(&self.last_lit_hour, put_i32);
+        })
+    }
+
+    fn settle_kept(&mut self) {
+        self.active.settle();
+        self.medals.settle();
+        self.awards.settle();
+        self.removals.settle();
+        self.remembered.settle();
     }
 
     fn read_division(&self, table: &In<'_>, slot: u32) -> Option<ActiveDivision> {
@@ -258,13 +387,14 @@ impl DivisionChoices {
     }
 
     fn set_active(&mut self, id: u64, next: Option<ActiveDivision>) -> bool {
-        let old = match next {
-            Some(div) => self.active.insert(id, div),
-            None => self.active.remove(&id),
-        };
+        let old = self.active.get(&id).copied();
         if old == next {
             return false;
         }
+        match next {
+            Some(div) => self.active.insert(id, div),
+            None => self.active.remove(&id),
+        };
         if let Some(prev) = old
             && let Some(set) = self.by_template.get_mut(&prev.template)
         {
@@ -282,21 +412,36 @@ impl DivisionChoices {
 
     fn set_summary(&mut self, id: u64, next: Option<SummaryMedals>) -> bool {
         match next {
-            Some(m) => self.medals.insert(id, m.clone()) != Some(m),
+            Some(m) => {
+                if self.medals.get(&id) == Some(&m) {
+                    return false;
+                }
+                self.medals.insert(id, m);
+                true
+            }
             None => self.medals.remove(&id).is_some(),
         }
     }
 
     fn set_award(&mut self, id: u64, ordinal: u32, next: Option<AwardEntry>) -> bool {
         match next {
-            Some(entry) => self.awards.entry(id).or_default().insert(ordinal, entry) != Some(entry),
+            Some(entry) => {
+                if self.awards.get(&id).and_then(|map| map.get(&ordinal)) == Some(&entry) {
+                    return false;
+                }
+                self.awards.get_or_insert_with(id, BTreeMap::new).insert(ordinal, entry);
+                true
+            }
             None => {
+                if !self.awards.get(&id).is_some_and(|map| map.contains_key(&ordinal)) {
+                    return false;
+                }
                 let Some(map) = self.awards.get_mut(&id) else { return false };
-                let removed = map.remove(&ordinal).is_some();
+                map.remove(&ordinal);
                 if map.is_empty() {
                     self.awards.remove(&id);
                 }
-                removed
+                true
             }
         }
     }
@@ -381,23 +526,28 @@ impl DivisionChoices {
 
     fn update_row(&mut self, id: u64, held: &Holders, at: &Hour<'_>, force_write: bool) {
         let Some(active) = self.active.get(&id).copied() else {
-            if let Some(prev) = self.remembered.get_mut(&id) {
-                let removed = self.removals.get(&id).cloned().unwrap_or_else(|| TextValue::NotRecorded(reason(REMOVED_UNKNOWN)));
-                let last_seen = if prev.serving != 0 {
-                    match self.last_lit_hour {
-                        Some(h) => Value::known(Fixed::integer(i128::from(h))),
-                        None => Value::known(Fixed::integer(i128::from(at.hour))),
-                    }
-                } else {
-                    prev.last_seen.clone()
-                };
-                let changed = prev.serving != 0 || prev.removed != removed || prev.last_seen != last_seen;
+            let Some(prev) = self.remembered.get(&id) else {
+                return;
+            };
+            let removed = self.removals.get(&id).cloned().unwrap_or_else(|| TextValue::NotRecorded(reason(REMOVED_UNKNOWN)));
+            let last_seen = if prev.serving != 0 {
+                match self.last_lit_hour {
+                    Some(h) => Value::known(Fixed::integer(i128::from(h))),
+                    None => Value::known(Fixed::integer(i128::from(at.hour))),
+                }
+            } else {
+                prev.last_seen.clone()
+            };
+            let changed = prev.serving != 0 || prev.removed != removed || prev.last_seen != last_seen;
+            if changed && let Some(prev) = self.remembered.get_mut(&id) {
                 prev.serving = 0;
                 prev.removed = removed;
                 prev.last_seen = last_seen;
-                if changed || force_write {
-                    self.shown.set(id, RowKey::new(id.to_string()), prev.cells());
-                }
+            }
+            if (changed || force_write)
+                && let Some(prev) = self.remembered.get(&id)
+            {
+                self.shown.set(id, RowKey::new(id.to_string()), prev.cells());
             }
             return;
         };
@@ -553,7 +703,7 @@ impl Fold for DivisionChoices {
         let mut dirty: BTreeSet<u64> = BTreeSet::new();
 
         if divisions.complete() {
-            if divisions.whole {
+            if divisions.whole && !divisions.resumed {
                 let old_ids: Vec<u64> = self.active.keys().copied().collect();
                 self.active.clear();
                 self.by_template.clear();
@@ -580,7 +730,7 @@ impl Fold for DivisionChoices {
         }
 
         if history.complete() {
-            if history.whole {
+            if history.whole && !history.resumed {
                 self.medals.clear();
                 self.awards.clear();
                 for (slot, key) in history.rows() {
@@ -591,7 +741,7 @@ impl Fold for DivisionChoices {
                         }
                         HISTORY_AWARDS => {
                             if let Some(a) = self.read_award(&history, slot) {
-                                self.awards.entry(id).or_default().insert(history_ordinal(key), a);
+                                self.awards.get_or_insert_with(id, BTreeMap::new).insert(history_ordinal(key), a);
                             }
                         }
                         _ => {}
@@ -635,7 +785,9 @@ impl Fold for DivisionChoices {
                 }
                 let id = key as u64;
                 let status = event_status(kind, events.number(self.event[0], slot), events.number(self.event[1], slot));
-                self.removals.insert(id, status);
+                if self.removals.get(&id) != Some(&status) {
+                    self.removals.insert(id, status);
+                }
                 dirty.insert(id);
             }
         }
@@ -698,12 +850,14 @@ impl Fold for DivisionChoices {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.settle_kept();
         self.shown.take(out)
     }
 
 
     fn settle(&mut self) -> bool {
 
+        self.settle_kept();
         self.shown.settle()
 
     }
@@ -718,5 +872,49 @@ impl Fold for DivisionChoices {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        out(handover::key(SCALARS, 0), self.scalars().as_slice());
+        self.shown.export(handover::SHOWN, out)
+            && self.active.export(ACTIVE, out, put_active)
+            && self.medals.export(MEDALS, out, put_medals)
+            && self.awards.export(AWARDS, out, put_awards)
+            && self.removals.export(REMOVALS, out, put_removal)
+            && self.remembered.export(REMEMBERED, out, put_remembered)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[SCALARS, handover::SHOWN, ACTIVE, MEDALS, AWARDS, REMOVALS, REMEMBERED])?;
+        let mut scalars = handover::of(records, SCALARS);
+        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
+            return Err("the division choices' loose fields are not one record".to_owned());
+        };
+        let (refused, last_lit_hour) = handover::read("division choices' fields", bytes, |r| Ok((r.bool()?, r.opt(i32_of)?)))?;
+        self.refused = refused;
+        self.last_lit_hour = last_lit_hour;
+        self.told.import();
+        self.shown.import(handover::SHOWN, records)?;
+        self.active.import(ACTIVE, records, active_of)?;
+        self.medals.import(MEDALS, records, medals_of)?;
+        self.awards.import(AWARDS, records, awards_of)?;
+        self.removals.import(REMOVALS, records, removal_of)?;
+        self.remembered.import(REMEMBERED, records, remembered_of)?;
+        self.by_template.clear();
+        for (&id, div) in self.active.iter() {
+            self.by_template.entry(div.template).or_default().insert(id);
+        }
+        Ok(())
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let scalars = self.told.changed(handover::key(SCALARS, 0), self.scalars(), out);
+        let shown = self.shown.changed(handover::SHOWN, out);
+        let active = self.active.changed(ACTIVE, out, put_active);
+        let medals = self.medals.changed(MEDALS, out, put_medals);
+        let awards = self.awards.changed(AWARDS, out, put_awards);
+        let removals = self.removals.changed(REMOVALS, out, put_removal);
+        let remembered = self.remembered.changed(REMEMBERED, out, put_remembered);
+        scalars && shown && active && medals && awards && removals && remembered
     }
 }

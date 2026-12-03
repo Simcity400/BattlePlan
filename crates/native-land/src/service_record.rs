@@ -1,8 +1,9 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use dataset::definitions::Definitions;
 use dataset::fold::{self, HOLDER_TABLES, Holding, Hour, In, Input, Seed};
+use dataset::handover::{self, Kept};
 use dataset::log::{Birth, LogOut};
 use dataset::rows::reason;
 use dataset::stream::Dark;
@@ -13,7 +14,7 @@ use game_model::division_career::{
     single_side_country,
 };
 use replay_data::rows::{DivisionEventRow, SunkShipEntry, TableId, TagHolderRow};
-use widget_core::model::{Cell, RowKey};
+use widget_core::model::{Cell, CodecError, Reader, RowKey, Writer};
 use widget_core::{Text, TextValue, Value};
 
 use crate::division_log::{CREATED_LABEL, PlaceTables, event_status, resolve_place};
@@ -181,9 +182,28 @@ pub struct ServiceRecord {
     names: Arc<Names>,
     definitions: Arc<Definitions>,
     fields: Fields,
-    participated: BTreeSet<(u64, i32, u64)>,
-    emitted_history: BTreeMap<u128, i32>,
+    participated: Kept<(u64, i32, u64), ()>,
+    emitted_history: Kept<u128, i32>,
     was_dark: bool,
+    told: handover::Scalars,
+}
+
+const SCALARS: u8 = handover::OWN;
+const PARTICIPATED: u8 = handover::OWN + 1;
+const EMITTED_HISTORY: u8 = handover::OWN + 2;
+
+fn put_unit(_: &(), _: &mut Writer) {}
+
+fn unit_of(_: &mut Reader<'_>) -> Result<(), CodecError> {
+    Ok(())
+}
+
+fn put_date(date: &i32, w: &mut Writer) {
+    w.i64(i64::from(*date));
+}
+
+fn date_of(r: &mut Reader<'_>) -> Result<i32, CodecError> {
+    i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)
 }
 
 impl ServiceRecord {
@@ -194,10 +214,15 @@ impl ServiceRecord {
             names: Arc::clone(&facts.names),
             definitions: Arc::clone(&facts.definitions),
             fields: Fields::new(),
-            participated: BTreeSet::new(),
-            emitted_history: BTreeMap::new(),
+            participated: Kept::new(),
+            emitted_history: Kept::new(),
             was_dark: true,
+            told: handover::Scalars::default(),
         }
+    }
+
+    fn scalars(&self) -> Vec<u8> {
+        handover::bytes(|w| w.bool(self.was_dark))
     }
 
     fn slot_of_country(&self, raw: u32, links: &In<'_>) -> Option<u32> {
@@ -387,7 +412,7 @@ impl Stream for ServiceRecord {
 
         let mut pending: Vec<((i32, u8, u64, u128), Vec<(u8, u64)>, Vec<Cell>)> = Vec::new();
 
-        let combat_keys: Vec<u128> = if rescan || combats.whole || combats.moved || battles.whole || battles.moved {
+        let combat_keys: Vec<u128> = if rescan || (combats.whole && !combats.resumed) || combats.moved || (battles.whole && !battles.resumed) || battles.moved {
             combats.rows().into_iter().map(|(_, k)| k).collect()
         } else {
             let mut set: BTreeSet<u128> = combats.touched().into_iter().map(|(_, k)| k).collect();
@@ -434,9 +459,10 @@ impl Stream for ServiceRecord {
             for (col, other_slot) in [(self.fields.combat[1], att_other), (self.fields.combat[2], def_other)] {
                 let Some(Ok(participants)) = combats.u64s(col, combat_slot) else { continue };
                 for div_id in participants {
-                    if !self.participated.insert((combat_id, start_hour, div_id)) {
+                    if self.participated.contains_key(&(combat_id, start_hour, div_id)) {
                         continue;
                     }
+                    self.participated.insert((combat_id, start_hour, div_id), ());
                     let owner_slot = self.division_owner_slot(div_id, &divisions, &links);
                     let cells = vec![
                         Cell::Key(RowKey::new(div_id.to_string())),
@@ -456,7 +482,7 @@ impl Stream for ServiceRecord {
             }
         }
 
-        if !rescan && !history.whole && !history.moved && !history.deleted().is_empty() {
+        if !rescan && (!history.whole || history.resumed) && !history.moved && !history.deleted().is_empty() {
             let available_summaries: BTreeSet<u64> = history
                 .rows()
                 .into_iter()
@@ -470,7 +496,7 @@ impl Stream for ServiceRecord {
                 }
             }
         }
-        let history_candidates: Vec<(u32, u128)> = if rescan || history.whole || history.moved { history.rows() } else { history.touched() };
+        let history_candidates: Vec<(u32, u128)> = if rescan || (history.whole && !history.resumed) || history.moved { history.rows() } else { history.touched() };
         for (slot, key) in history_candidates {
             let list = history_list(key);
             if list == HISTORY_SUMMARY {
@@ -622,7 +648,7 @@ impl Stream for ServiceRecord {
 
         pending.sort_by_key(|(sort_key, _, _)| *sort_key);
         for (ordinal, (_, index, cells)) in pending.into_iter().enumerate() {
-            self.out.born(Birth { id: ordinal as u64, index, cells, children: Vec::new() });
+            self.out.born_closed(Birth { id: ordinal as u64, index, cells, children: Vec::new() });
         }
     }
 
@@ -634,10 +660,44 @@ impl Stream for ServiceRecord {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.participated.settle();
+        self.emitted_history.settle();
         self.out.take(out)
     }
 
     fn seed(&mut self, out: &mut Vec<u8>) {
         self.out.seed(out);
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        out(handover::key(SCALARS, 0), self.scalars().as_slice());
+        self.out.export(handover::LOG, out)
+            && self.participated.export(PARTICIPATED, out, put_unit)
+            && self.emitted_history.export(EMITTED_HISTORY, out, put_date)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[SCALARS, handover::LOG, PARTICIPATED, EMITTED_HISTORY])?;
+        let mut scalars = handover::of(records, SCALARS);
+        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
+            return Err("the service record's loose fields are not one record".to_owned());
+        };
+        self.was_dark = handover::read("service record's fields", bytes, |r| r.bool())?;
+        self.told.import();
+        self.out.import(handover::LOG, records)?;
+        self.participated.import(PARTICIPATED, records, unit_of)?;
+        self.emitted_history.import(EMITTED_HISTORY, records, date_of)
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let scalars = self.told.changed(handover::key(SCALARS, 0), self.scalars(), out);
+        let log = self.out.changed(handover::LOG, out);
+        let participated = self.participated.changed(PARTICIPATED, out, put_unit);
+        let emitted_history = self.emitted_history.changed(EMITTED_HISTORY, out, put_date);
+        scalars && log && participated && emitted_history
+    }
+
+    fn closed(&mut self, out: &mut dyn FnMut(i32, u64)) {
+        self.out.closed(out);
     }
 }

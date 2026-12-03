@@ -3,13 +3,14 @@ use std::sync::Arc;
 
 use dataset::definitions::{Definitions, LEXICON, Lexicon};
 use dataset::fold::{self, Hour, In, Input, Seed};
+use dataset::handover::{self, Kept};
 use dataset::log::{Birth, LogOut, Occurrence};
 use dataset::rows::reason;
 use dataset::stream::Dark;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Names, Shape, Stream, StreamDataset};
 use game_model::battle_link::{NO_BATTLE_FOR_SINKING, NavalCombatRef, OCCURRENCE_KEY_MISSING};
 use replay_data::rows::{SunkShipEntry, TableId};
-use widget_core::model::{Cell, RowKey};
+use widget_core::model::{Cell, CodecError, Reader, RowKey, Writer};
 use widget_core::{Bound, Text, TextValue};
 
 pub const COL_DATE: usize = 0;
@@ -140,11 +141,26 @@ struct SinkingsFold {
     names: Arc<Names>,
     definitions: Arc<Definitions>,
     lexicon: Lexicon,
-    seen: HashMap<i32, Vec<(SunkShipEntry, usize)>>,
+    seen: Kept<i32, Vec<(SunkShipEntry, usize)>>,
     next_id: u64,
     col_entries: usize,
     col_link_slot: usize,
     lit: bool,
+    told: handover::Scalars,
+}
+
+const SCALARS: u8 = handover::OWN;
+const SEEN: u8 = handover::OWN + 1;
+
+fn put_copies(copies: &Vec<(SunkShipEntry, usize)>, w: &mut Writer) {
+    w.list(copies, |w, (entry, count)| {
+        crate::sunk_classes::put_sunk(w, entry);
+        w.usize(*count);
+    });
+}
+
+fn copies_of(r: &mut Reader<'_>) -> Result<Vec<(SunkShipEntry, usize)>, CodecError> {
+    r.list(|r| Ok((crate::sunk_classes::sunk_of(r)?, r.usize()?)))
 }
 
 impl SinkingsFold {
@@ -154,12 +170,20 @@ impl SinkingsFold {
             names,
             definitions,
             lexicon: Lexicon::default(),
-            seen: HashMap::new(),
+            seen: Kept::new(),
             next_id: 0,
             col_entries: fold::column(TableId::SunkShips, "entries"),
             col_link_slot: fold::column(TableId::CountryLinks, "canonical_slot"),
             lit: false,
+            told: handover::Scalars::default(),
         }
+    }
+
+    fn scalars(&self) -> Vec<u8> {
+        handover::bytes(|w| {
+            w.u64(self.next_id);
+            w.bool(self.lit);
+        })
     }
 
     fn reset(&mut self) {
@@ -362,15 +386,22 @@ impl Stream for SinkingsFold {
         let mut in_read: HashMap<(i32, usize), usize> = HashMap::new();
         let mut births = Vec::new();
         for entry in entries {
-            let copies = self.seen.entry(entry.sink_hour).or_default();
-            if let Some((idx, (_, count))) = copies.iter_mut().enumerate().find(|(_, (held, _))| *held == entry) {
+            let found = self
+                .seen
+                .get(&entry.sink_hour)
+                .and_then(|copies| copies.iter().enumerate().find(|(_, (held, _))| *held == entry).map(|(idx, (_, count))| (idx, *count)));
+            if let Some((idx, count)) = found {
                 let current = in_read.entry((entry.sink_hour, idx)).or_default();
                 *current += 1;
-                if *current <= *count {
+                if *current <= count {
                     continue;
                 }
-                *count = *current;
+                let current = *current;
+                if let Some(copies) = self.seen.get_mut(&entry.sink_hour) {
+                    copies[idx].1 = current;
+                }
             } else {
+                let copies = self.seen.get_or_insert_with(entry.sink_hour, Vec::new);
                 let idx = copies.len();
                 copies.push((entry.clone(), 1));
                 in_read.insert((entry.sink_hour, idx), 1);
@@ -380,7 +411,7 @@ impl Stream for SinkingsFold {
 
         for entry in births {
             let birth = self.build_birth(&links, &tokens, &entry);
-            self.out.born(birth);
+            self.out.born_closed(birth);
         }
     }
 
@@ -391,11 +422,42 @@ impl Stream for SinkingsFold {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.seen.settle();
         self.out.take(out)
     }
 
     fn seed(&mut self, out: &mut Vec<u8>) {
         self.out.seed(out);
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        out(handover::key(SCALARS, 0), self.scalars().as_slice());
+        self.out.export(handover::LOG, out) && self.seen.export(SEEN, out, put_copies)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[SCALARS, handover::LOG, SEEN])?;
+        let mut scalars = handover::of(records, SCALARS);
+        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
+            return Err("the sinkings log's loose fields are not one record".to_owned());
+        };
+        let (next_id, lit) = handover::read("sinkings log's fields", bytes, |r| Ok((r.u64()?, r.bool()?)))?;
+        self.next_id = next_id;
+        self.lit = lit;
+        self.told.import();
+        self.out.import(handover::LOG, records)?;
+        self.seen.import(SEEN, records, copies_of)
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let scalars = self.told.changed(handover::key(SCALARS, 0), self.scalars(), out);
+        let log = self.out.changed(handover::LOG, out);
+        let seen = self.seen.changed(SEEN, out, put_copies);
+        scalars && log && seen
+    }
+
+    fn closed(&mut self, out: &mut dyn FnMut(i32, u64)) {
+        self.out.closed(out);
     }
 }
 
