@@ -8,7 +8,7 @@ use dataset::definitions::Definitions;
 use dataset::log::{Child, Occurrence};
 use dataset::stream::{Dark, Reading};
 use dataset::stream_out::Light;
-use dataset::testing::{Campaign, Covering, Plan, plans};
+use dataset::testing::{Campaign, Covering, EARLY, Plan, plans};
 use proptest::prelude::*;
 use proptest::strategy::ValueTree;
 use proptest::test_runner::TestRunner;
@@ -503,8 +503,12 @@ impl Lane {
         if records_of(&fresh) != Some(records.into_iter().collect()) {
             return Err("an imported fold hands over other records than it was given".to_owned());
         }
+        let mut saved = widget_core::model::Writer::default();
+        self.driver.save(&mut saved);
+        let mut driver = Driver::new(&[registration], facts);
+        driver.resume(&mut widget_core::model::Reader::new(&saved.bytes)).map_err(|why| format!("the driver's saved inputs do not read: {why}"))?;
+        self.driver = driver;
         self.fold = fresh;
-        self.driver.resync();
         self.watch();
         Ok(real)
     }
@@ -636,7 +640,8 @@ fn a_fold_handed_over_at_any_hour_continues_as_if_unbroken_and_names_what_each_h
         if recorded == 0 {
             continue;
         }
-        let stop = 1 + ((at * recorded as f64) as usize).min(recorded - 1);
+        let share = if case % 2 == 0 { (EARLY as usize - 1).min(recorded) as f64 } else { recorded as f64 };
+        let stop = 1 + ((at * share) as usize).min(recorded - 1);
         let proofs = handed_over(&plan, &covering(case), stop).unwrap_or_else(|why| panic!("case {case}: {why}"));
         for proof in proofs.iter().filter(|proof| proof.kept == Some(true)) {
             let held = proven.entry(proof.name).or_default();
