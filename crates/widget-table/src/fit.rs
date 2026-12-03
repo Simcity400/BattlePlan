@@ -37,6 +37,11 @@ pub struct Fit {
     pub hidden: Vec<usize>,
 }
 
+pub(crate) fn country_tag<'m>(model: &'m TableModel, row: usize, who: &crate::model::Who) -> Option<&'m str> {
+    let tag = model.rows.info(row).country.as_deref()?;
+    who.art.as_ref().is_some_and(|art| &*art.short == tag).then_some(tag)
+}
+
 pub fn rank_width(model: &TableModel, st: &TableStyle) -> (f32, bool) {
     match model.spec().ranks {
         Ranks::Off => (0.0, false),
@@ -327,18 +332,13 @@ pub fn fit(model: &TableModel, width: f32, sorted: Option<usize>, cx: &Ctx<'_>) 
             use_alt_for_group_with(
                 &rows,
                 sample,
-                |&row| {
-                    if model.rows.info(row).country.is_none() {
-                        return 0;
-                    }
-                    match model.rows.cell(row, c) {
-                        TableCell::Who(who) => who.name.text().map_or(0, |t| t.as_str().len()),
-                        _ => 0,
-                    }
+                |&row| match model.rows.cell(row, c) {
+                    TableCell::Who(who) if country_tag(model, row, who).is_some() => who.name.text().map_or(0, |t| t.as_str().len()),
+                    _ => 0,
                 },
                 |&row| {
-                    let _ = model.rows.info(row).country.as_ref()?;
                     let TableCell::Who(who) = model.rows.cell(row, c) else { return None };
+                    let _ = country_tag(model, row, who)?;
                     let text = who.name.text()?;
                     let lead_w = if who.art.is_some() {
                         st.flag_w + st.flag_gap

@@ -2956,8 +2956,9 @@ fn country_who_column_uses_tags_for_whole_column_when_a_country_overflows_and_ke
     let who = t.who("country", "Country").pinned().id();
     let score = t.figure("score", "Score", Format::Integer).keep().id();
     let extra = t.figure("extra", "Extra", Format::Integer).keep().id();
-    t.row("ITA").who(who, Who::named("Italy")).value(score, known(10)).value(extra, known(1)).country("ITA");
-    t.row("DRC").who(who, Who::named(long)).value(score, known(20)).value(extra, known(2)).country("DRC");
+    t.row("ITA").who(who, Who::named("Italy").art(Art::new("flag:ITA", "ITA"))).value(score, known(10)).value(extra, known(1)).country("ITA");
+    t.row("DRC").who(who, Who::named(long).art(Art::new("flag:DRC", "DRC"))).value(score, known(20)).value(extra, known(2)).country("DRC");
+    t.row("gun").who(who, Who::named("Infantry Equipment").art(Art::new("icon:gun", "Infantry Equipment"))).value(score, known(5)).value(extra, known(3)).country("ITA");
     let m = t.build().unwrap().into_model();
 
     let d = draw(&kit, &m, None, &TableState::default(), body(240.0, 200.0));
@@ -2976,6 +2977,7 @@ fn country_who_column_uses_tags_for_whole_column_when_a_country_overflows_and_ke
     };
     assert_eq!(drawn_of("ITA"), "ITA", "group consistency draws tags for every country in the column");
     assert_eq!(drawn_of("DRC"), "DRC", "overflowing country draws tag, never ellipsis");
+    assert!(drawn_of("gun").starts_with("Infan") && drawn_of("gun") != "ITA", "a row that belongs to a country but names something else keeps its own label: {}", drawn_of("gun"));
     let row_node = d.scene.semantics().into_iter().find(|n| n.role == Role::Row && n.name == long).expect("full country name is accessible row name");
     assert_eq!(row_node.name, long);
     let tip = crate::family::tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("DRC"))).unwrap();
