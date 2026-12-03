@@ -233,11 +233,14 @@ fn open_fills_commands_fact_and_measures_cost() {
     assert_eq!(actors[2].country, ActorCountry::Observer);
 
     let (reloaded, reads) = count_reads(|| bake::commands::load(opened.replay_ref(), opened.branch, &opened.recording.segments));
-    assert_eq!(&reloaded, commands.as_ref());
+    assert!(reads.is_empty(), "loading Commands reads no table: country links are read for a window when an hour in it is asked: {:?}", reads.keys().collect::<Vec<_>>());
+    let (placed, reads) = count_reads(|| reloaded.actors(101).into_iter().map(|actor| actor.country).collect::<Vec<_>>());
+    assert_eq!(placed, actors.iter().map(|actor| actor.country).collect::<Vec<_>>());
     let link_reads = reads.get(&TableId::CountryLinks).copied().unwrap_or_default();
     assert_eq!(link_reads.opened, 1);
     assert_eq!(link_reads.columns, 1);
-    assert_eq!(reads.len(), 1, "only CountryLinks is opened while filling Commands");
+    assert_eq!(reads.len(), 1, "only CountryLinks is opened while placing the window's actors");
+    assert_eq!(&reloaded, commands.as_ref());
 
     let rec = opened.replay_ref().recording();
     let (records_stored, records_raw) = rec
