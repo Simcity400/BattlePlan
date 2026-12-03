@@ -74,8 +74,10 @@ fn run(args: Args) -> Result<(), String> {
         let headless = move || {
             let instance = viewer::embed::instance();
             let gpu = Gpu::new(&instance, None, None)?;
+            dashboard_base::stamps::mark("device ready");
             let scale = args.scale.unwrap_or(1.0);
             let shell = Shell::new(gpu, folders, &overrides, size, scale, app_shell::headless::quiet())?;
+            dashboard_base::stamps::mark("shell ready");
             let script = args.script.as_deref().ok_or("--headless needs --script")?;
             let run = app_shell::headless::Run { script, shot: args.shot.as_deref(), snapshot: args.snapshot.as_deref(), size, pixels_per_point: scale };
             app_shell::headless::run(shell, &run, &instance)
@@ -95,6 +97,7 @@ fn run(args: Args) -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
+    dashboard_base::stamps::start();
     let mut raw = std::env::args().skip(1).peekable();
     if raw.peek().is_some_and(|arg| arg == app_shell::bake::WORKER) {
         raw.next();
