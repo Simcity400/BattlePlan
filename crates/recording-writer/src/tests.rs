@@ -21,9 +21,16 @@ const BRANCH: u64 = 7;
 const KEYS: u128 = 12;
 const DAILY_SLOT: u32 = 5;
 const LOG: usize = 2;
+const SLICE_READS: usize = 3;
+const SLICED: usize = 4;
+const OWNERS: u32 = 30;
 
 fn kinds() -> Vec<Vec<Held>> {
-    vec![vec![Held::I32, Held::OptionalU32, Held::Bytes, Held::OptionalI64], vec![Held::U8, Held::Bool], vec![Held::U32, Held::Opaque]]
+    vec![vec![Held::I32, Held::OptionalU32, Held::Bytes, Held::OptionalI64], vec![Held::U8, Held::Bool], vec![Held::U32, Held::Opaque], vec![Held::I32], vec![Held::U8]]
+}
+
+fn slice_key(owner: u32) -> u128 {
+    ((SLICED as u128) << 32) | u128::from(owner)
 }
 
 fn tables() -> Vec<Recorded> {
@@ -33,12 +40,14 @@ fn tables() -> Vec<Recorded> {
         Recorded { store: 0, spec: table_spec(TableId::Recorded(900), &kinds[0], Shape::State, Refresh::Hourly, full, &[0, 1]) },
         Recorded { store: 1, spec: table_spec(TableId::Recorded(901), &kinds[1], Shape::State, Refresh::Daily { slot: DAILY_SLOT }, full, &[]) },
         Recorded { store: LOG, spec: table_spec(TableId::Recorded(902), &kinds[2], Shape::Log, Refresh::Hourly, full, &[]) },
+        Recorded { store: SLICE_READS, spec: table_spec(TableId::from(replay_data::rows::TableId::SliceReads), &kinds[3], Shape::State, Refresh::Hourly, full, &[]) },
+        Recorded { store: SLICED, spec: table_spec(TableId::Recorded(904), &kinds[4], Shape::State, Refresh::Sliced, full, &[]) },
     ]
 }
 
 fn fresh_store() -> Store {
-    let mut store = Store::new(kinds(), vec![true, false, false]);
-    store.declare_logs(&[false, false, true]).expect("the fixture's logs are declared");
+    let mut store = Store::new(kinds(), vec![true, false, false, false, false]);
+    store.declare_logs(&[false, false, true, false, false]).expect("the fixture's logs are declared");
     store
 }
 
@@ -106,6 +115,7 @@ enum Op {
     Delete { table: usize, key: u128 },
     Status { table: usize, status: Status, read: Vec<u128> },
     Append { key: u128, cells: Vec<Value> },
+    Slice { owner: u32 },
 }
 
 #[derive(Clone, Debug, Default)]
@@ -129,6 +139,8 @@ struct Truth {
     log: Vec<(u128, Hour, Vec<OwnedCell>)>,
     strings: Vec<Vec<u8>>,
     reads: [bool; 2],
+    whole: bool,
+    slices: Vec<Option<Hour>>,
 }
 
 struct History {
@@ -184,6 +196,8 @@ fn history(seed: u64, first: Hour, hours: usize) -> History {
         log: Vec::new(),
         strings: Vec::new(),
         reads: [true; 2],
+        whole: true,
+        slices: Vec::new(),
     };
     let mut steps = Vec::with_capacity(hours);
     let mut truths = Vec::with_capacity(hours);
@@ -253,7 +267,16 @@ fn history(seed: u64, first: Hour, hours: usize) -> History {
             0 => [true; 2],
             _ => [!random.chance(10), if daily { !random.chance(20) } else { random.chance(5) }],
         };
-        step.reads = vec![(0, truth.status[0], truth.reads[0]), (1, Status::Complete, truth.reads[1])];
+        step.reads = vec![(0, truth.status[0], truth.reads[0]), (1, Status::Complete, truth.reads[1]), (SLICE_READS, Status::Complete, true), (SLICED, Status::Complete, true)];
+        truth.whole = at == 0 || random.chance(8);
+        truth.slices.resize(OWNERS as usize, None);
+        for owner in 0..OWNERS {
+            let on_slot = owner % 24 == hour.rem_euclid(24) as u32;
+            if truth.whole || on_slot {
+                truth.slices[owner as usize] = Some(hour);
+                step.ops.push(Op::Slice { owner });
+            }
+        }
         if random.chance(30) {
             for _ in 0..=random.below(2) {
                 let cells: Vec<Value> = kinds[LOG]
@@ -333,6 +356,14 @@ fn apply(store: &mut Store, hour: Hour, step: &Step) -> io::Result<()> {
                     changes.read_rows(&slots)?;
                 }
             }
+            Op::Slice { owner } => {
+                let mut changes = store.table(SLICE_READS)?;
+                let slot = match changes.slot(slice_key(*owner)) {
+                    Some(slot) => slot,
+                    None => changes.insert(slice_key(*owner))?,
+                };
+                changes.write(slot, 0, Put::I32(hour))?;
+            }
             Op::Append { key, cells } => {
                 let cells: Vec<Option<Put<'_>>> = cells.iter().map(|cell| Some(put(cell))).collect();
                 store.table(LOG)?.append(*key, &cells)?;
@@ -403,6 +434,22 @@ fn check_every_hour(bytes: Vec<u8>, history: &History) {
     for (at, truth) in history.truth.iter().enumerate() {
         let hour = hour_of(history, at);
         let marked = log_at(&file, &dir, reads, hour).expect("the read marks");
+        let sliced_key = recording_format::marks::reads_key(dir.tables[SLICED].spec.table).expect("a recorded table");
+        let wholes: Vec<&recording_format::scan::LoggedRow> = marked.iter().filter(|row| row.born == hour && row.key == sliced_key).collect();
+        assert!(wholes.len() <= 1, "one read mark per table per hour");
+        let whole = wholes.first().is_some_and(|row| row.cells[recording_format::marks::WHOLE as usize] == OwnedCell::Number(1));
+        assert_eq!(whole, truth.whole, "the sliced table read whole at hour {hour}, in one mark");
+        let slice_keys = file.keys(&dir.tables[SLICE_READS]).expect("the slice reads' keys");
+        let sample = dir.tables[SLICE_READS].spec.column(Field::Value(0)).expect("the sample hour");
+        let sampled = column_at(&file, &dir, SLICE_READS, sample, hour).expect("the slice reads").unwrap_or_default();
+        for owner in 0..OWNERS {
+            let at = slice_keys.ordinal(slice_key(owner)).and_then(|ordinal| match sampled.get(ordinal as usize) {
+                Some(&OwnedCell::Number(at)) => Hour::try_from(at).ok(),
+                _ => None,
+            });
+            let read = recording_format::marks::read_owner(Refresh::Sliced, hour, whole, None, at, owner);
+            assert_eq!(read, truth.whole || truth.slices[owner as usize] == Some(hour), "owner {owner} of the sliced table read at hour {hour}");
+        }
         for table in 0..2 {
             let key = recording_format::marks::reads_key(dir.tables[table].spec.table).expect("a recorded table");
             let exceptions: Vec<&recording_format::scan::LoggedRow> = marked.iter().filter(|row| row.born == hour && row.key == key).collect();
