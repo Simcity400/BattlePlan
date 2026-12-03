@@ -192,3 +192,43 @@ fn faction_names_folded_with_the_recorders_facts_start_todays_name_runs_at_today
     assert_eq!(runs, 6, "faction 5 starts a run each hour its name changes, including the hour its bound token is first spelled: {:?}", today[&5]);
     same_rows_and_kept_columns("wars.faction-names", &today, &recorder);
 }
+
+#[test]
+fn idea_names_folded_with_the_recorders_facts_give_todays_rows_and_kept_columns() {
+    use dataset::testing::holder;
+    use replay_data::rows::{ActiveIdeaRow, CountryAppearanceRow, HiredAdvisorRow, TableId, TagNameRow};
+    let root = dir("idea-names");
+    let facts = both(
+        &root,
+        &[
+            ("common/defines/zz.lua", "NDefines={NGame={MAX_SCRIPTED_LOC_RECURSION=23},NCharacter={OFFICER_CORP_ADVISOR_ENTRIES_IN_MENU={}}}"),
+            ("common/idea_tags/zz.txt", "idea_categories = { zz_council = { slot = zz_seat } zz_cabinet = { character_slot = zz_chair } }"),
+            ("common/ideas/zz.txt", "ideas = { zz_seat = { zz_quill_act = { name = ZZ_QUILL_NAME } zz_ink_act = { } } }"),
+            ("localisation/english/zz_l_english.yml", "\u{feff}l_english:\n ZZ_QUILL_NAME:0 \"Quill Act\"\n zz_ink_act:0 \"Ink Act\"\n KRR_zz_ink_act:0 \"Kestrel Ink Act\"\n zz_seat:0 \"Seat\"\n"),
+        ],
+    );
+    let rec = || {
+        recording(4, |s, hour| {
+            snapshot(s, TableId::TagNames, &[TagNameRow { number: 1, tag: b"KRR".to_vec() }, TagNameRow { number: 2, tag: b"MNN".to_vec() }]);
+            snapshot(s, TableId::TagHolders, &[holder("KRR", 1, 0, 101), holder("MNN", 2, 1, 102)]);
+            snapshot(s, TableId::CountryAppearance, &[CountryAppearanceRow { country: 101, cosmetic_tag: if hour >= 2 { b"KRR_REFORM".to_vec() } else { Vec::new() }, ..Default::default() }, CountryAppearanceRow { country: 102, ..Default::default() }]);
+            let mut ideas = vec![
+                ActiveIdeaRow { country: 101, ordinal: 0, token: b"zz_quill_act".to_vec() },
+                ActiveIdeaRow { country: 101, ordinal: 1, token: b"zz_ink_act".to_vec() },
+                ActiveIdeaRow { country: 101, ordinal: 2, token: b"zz_unknown_idea".to_vec() },
+            ];
+            if hour >= 1 {
+                ideas.push(ActiveIdeaRow { country: 102, ordinal: 0, token: b"zz_ink_act".to_vec() });
+            }
+            snapshot(s, TableId::ActiveIdeas, &ideas);
+            snapshot(s, TableId::HiredAdvisors, &[HiredAdvisorRow { country: 102, ordinal: 0, character: 0, idea: b"zz_unknown_advisor".to_vec(), slot: b"zz_chair".to_vec() }]);
+            snapshot(s, TableId::Characters, &Vec::<replay_data::rows::CharacterRow>::new());
+            snapshot(s, TableId::LexicalTokens, &Vec::<replay_data::rows::LexicalTokenRow>::new());
+        })
+    };
+    let today = kept("politics.idea-names", &facts.today, 4, rec());
+    let recorder = kept("politics.idea-names", &facts.recorder, 4, rec());
+    let rows: Vec<&str> = today[&3].iter().map(|(key, _)| key.as_str()).collect();
+    assert!(rows.iter().any(|key| key.starts_with("KRR/")) && rows.iter().any(|key| key.starts_with("MNN/")), "today both countries holding the unnamed idea have a row: {rows:?}");
+    same_rows_and_kept_columns("politics.idea-names", &today, &recorder);
+}
