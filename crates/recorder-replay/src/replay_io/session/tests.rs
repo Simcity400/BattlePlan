@@ -1,4 +1,5 @@
 use super::*;
+use replay::campaign::recorded::is_not_saved;
 use crate::{
     replay_io::{Destination, finalize_session_ahead},
     test_support::{
@@ -83,12 +84,11 @@ impl Drop for Root {
 }
 
 fn newest_frames(path: &Path) -> Vec<(u64, i32)> {
-    let replay = Replay::open_newest(path).unwrap();
-    replay
+    let recorded = Recorded::open_newest(path).unwrap();
+    recorded
         .index
         .iter()
-        .flat_map(|block| replay.read_block(block).unwrap())
-        .map(|frame| (frame.branch, frame.hour))
+        .flat_map(|span| (span.first_hour..=span.last_hour).map(move |hour| (span.branch, hour)))
         .collect()
 }
 
@@ -114,7 +114,7 @@ fn a_new_campaign_s_hours_wait_unseen_in_one_file_until_a_save_names_it() {
         None
     );
     assert!(is_not_saved(
-        &Replay::open_path(&waiting)
+        &Recorded::open_path(&waiting)
             .err()
             .expect("no saved revision")
     ));
@@ -188,7 +188,7 @@ const LONG: std::ops::RangeInclusive<i32> = 5..=1450;
 fn recording_while_held(
     root: &Root,
     finished: bool,
-    paused: Option<(&Path, usize)>,
+    paused: Option<(&Path, u64)>,
 ) -> (PathBuf, Live) {
     let settings = root.settings();
     let naming = Naming {
@@ -206,14 +206,14 @@ fn recording_while_held(
     let campaign_dir = session.join(campaign());
     let in_newest = std::cell::Cell::new(false);
     let stop = || {
-        let Some((recording, blocks)) = paused else {
+        let Some((recording, hours)) = paused else {
             return false;
         };
         let held = in_newest.get();
         in_newest.set(
             replay_journal::columnar_journal::segments(&campaign_dir).is_ok_and(|held| held.len() == 1),
         );
-        held && Replay::open_path(recording).is_ok_and(|saved| saved.index.len() > blocks)
+        held && Recorded::open_path(recording).is_ok_and(|saved| saved.hours() > hours)
     };
     let mut live = Live::default();
     live.advance(&session, &root.target(), &|_| true, naming, &stop)
@@ -242,8 +242,8 @@ fn assert_discarded(root: &Root, session: &Path, recording: &Path, before: &[u8]
 fn stop_s_discard_after_the_collector_detached_leaves_the_recording_as_it_was() {
     let root = Root::new("session-discard-detached");
     let (recording, seed) = root.saved_first();
-    let blocks = Replay::open_path(&recording).unwrap().index.len();
-    let (session, mut live) = recording_while_held(&root, true, Some((&recording, blocks)));
+    let hours = Recorded::open_path(&recording).unwrap().hours();
+    let (session, mut live) = recording_while_held(&root, true, Some((&recording, hours)));
     assert!(
         recorded_frames(&recording).contains(&(10, 5)),
         "Auto save saved the session's first block"
@@ -545,14 +545,14 @@ fn a_capture_its_collector_never_finished_prints_one_stop_line() {
     let session = root.0.join("sessions").join("1");
     write_capture(&session.join(campaign()), 0, &allocation_records(), false);
     let ended = root.end(&session, Destination::Recording);
-    let replay = Replay::open_newest(&ended.replays[0]).unwrap();
+    let replay = Recorded::open_newest(&ended.replays[0]).unwrap();
     assert_eq!(
         crate::replay_io::stop_lines(&replay),
         ["stop spool=1 capture=0 branch=9 last_hour=Some(4): the collector ended before finishing this file"]
     );
     let finished = Root::new("inspect-no-stop");
     let ended = finished.end(&finished.first_session(), Destination::Recording);
-    let replay = Replay::open_newest(&ended.replays[0]).unwrap();
+    let replay = Recorded::open_newest(&ended.replays[0]).unwrap();
     assert!(crate::replay_io::stop_lines(&replay).is_empty());
 }
 

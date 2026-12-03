@@ -5525,7 +5525,7 @@ mod tests {
     }
 
     use super::*;
-    use replay::campaign::Replay;
+    use replay::campaign::recorded::Recorded as Recording;
     use std::{cell::RefCell, collections::BTreeMap};
 
     #[test]
@@ -5735,7 +5735,7 @@ mod tests {
             published_hours(&finalized.replays[0]),
             [(9, 2), (9, 3), (9, 4)]
         );
-        let recording = Replay::open(fs::read(&finalized.replays[0]).unwrap()).unwrap();
+        let recording = Recording::open_path(&finalized.replays[0]).unwrap();
         assert_eq!(
             recording.recovery_notes,
             [replay_recording::records::RecoveryNote {
@@ -6800,7 +6800,7 @@ mod tests {
         assert_eq!(paths.len(), 1);
         let path = PathBuf::from(paths[0].as_str().unwrap());
         assert_eq!(published_hours(&path), [(9, 2), (9, 3)]);
-        let replay = replay::campaign::Replay::open_path(&path).unwrap();
+        let replay = Recording::open_path(&path).unwrap();
         assert_eq!(
             replay
                 .gaps
@@ -8015,12 +8015,11 @@ mod tests {
     }
 
     fn published_hours(path: &Path) -> Vec<(replay_data::BranchId, replay_data::Hour)> {
-        let replay = Replay::open(fs::read(path).unwrap()).unwrap();
-        replay
+        let recorded = Recording::open_path(path).unwrap();
+        recorded
             .index
             .iter()
-            .flat_map(|block| replay.read_block(block).unwrap())
-            .map(|frame| (frame.branch, frame.hour))
+            .flat_map(|span| (span.first_hour..=span.last_hour).map(move |hour| (span.branch, hour)))
             .collect()
     }
 

@@ -26,6 +26,8 @@ use std::{
     sync::Arc,
 };
 
+pub use recording::{Changed, Field};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Which {
     Saved,
@@ -382,6 +384,33 @@ impl Recorded {
             frame.tables[table.index()] = SharedView::from(view);
         }
         Ok(frame)
+    }
+
+    pub fn changed(&self, span: &Span, hour: Hour, tables: &[TableId]) -> io::Result<Vec<Option<Changed>>> {
+        if hour <= span.first_hour || hour > span.last_hour {
+            return Ok(vec![None; tables.len()]);
+        }
+        let line = self.lines.get(&span.run.0).ok_or_else(|| invalid_static("the span names a run the reader does not hold"))?;
+        let to = At { revision: self.reader.revision(), line: line.id, hour };
+        let from = At { hour: hour - 1, ..to };
+        let mut batch = self.reader.batch(&self.generation);
+        let slots: Vec<_> = tables
+            .iter()
+            .map(|&table| {
+                let id = recording::TableId::from(table);
+                let columns: Vec<recording::ColumnId> = (0..table.schema().len() as u16).map(|column| recording::ColumnId { table: id, field: recording::Field::Value(column) }).collect();
+                (!LOGS.contains(&table) && replay_data::scope::records(self.capture_mode, table)).then(|| batch.changed(&from, &to, &columns))
+            })
+            .collect();
+        let mut answers = batch.run(None);
+        slots
+            .into_iter()
+            .map(|slot| match slot.map(|slot| answers.take(slot)) {
+                None | Some(Err(Refusal::Refused { .. })) => Ok(None),
+                Some(Ok(changed)) => Ok(Some(changed)),
+                Some(Err(refused)) => Err(refusal(refused)),
+            })
+            .collect()
     }
 
     fn log_view(&self, at: &At, table: TableId, births: &Births) -> io::Result<TableView> {
