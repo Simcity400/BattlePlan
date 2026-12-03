@@ -1423,6 +1423,7 @@ fn mode_tab(ui: &mut Ui, kit: &Kit, selected: bool, enabled: bool, label: &str, 
     }
     ui.painter().galley(egui::Align2::CENTER_CENTER.anchor_size(rect.center(), galley.size()).min, galley, ink);
     if let Some(tip) = tooltip {
+        ui.ctx().accesskit_node_builder(response.id, |node| node.set_description(tip));
         kit_ui::on_hover_tooltip(response, kit, tip, false)
     } else {
         response
@@ -2096,6 +2097,9 @@ fn time_segmented(ui: &mut Ui, kit: &Kit, current: TimeKind, supported: &[TimeKi
                 let galley = ui.painter().layout_no_wrap(label.to_owned(), kit.font(role), ink);
                 ui.painter().galley(egui::Align2::CENTER_CENTER.anchor_size(rect.center(), galley.size()).min, galley, ink);
                 let tip = reason.unwrap_or(tooltip);
+                if let Some(why) = reason {
+                    ui.ctx().accesskit_node_builder(response.id, |node| node.set_description(why));
+                }
                 kit_ui::on_hover_tooltip(response.clone(), kit, tip, false);
                 if enabled && (focus_target.is_none() || selected) {
                     focus_target = Some(response.clone());

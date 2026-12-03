@@ -585,14 +585,14 @@ fn placeholder(painter: &egui::Painter, kit: &Kit, rect: egui::Rect, lifted: egu
     outside(painter, lifted, &shapes);
 }
 
-fn corner_mark(painter: &egui::Painter, kit: &Kit, rect: egui::Rect) {
+fn corner_mark(kit: &Kit, rect: egui::Rect) -> egui::Shape {
     let c = &kit.c;
     let edge = rect.max - Vec2::splat(c.resize_mark_inset);
     let bend = c.resize_mark_radius.min(c.resize_mark_size);
     let mut path = vec![edge - Vec2::new(0.0, c.resize_mark_size)];
     egui::epaint::tessellator::path::add_circle_quadrant(&mut path, edge - Vec2::splat(bend), bend, 0.0);
     path.push(edge - Vec2::new(c.resize_mark_size, 0.0));
-    painter.add(egui::Shape::line(path, egui::Stroke::new(c.resize_mark_stroke, kit.faded(c.guide_line, c.resize_mark_opacity))));
+    egui::Shape::line(path, egui::Stroke::new(c.resize_mark_stroke, kit.faded(c.guide_line, c.resize_mark_opacity)))
 }
 
 fn lifted_frame(painter: &egui::Painter, kit: &Kit, rect: egui::Rect) {
@@ -641,24 +641,33 @@ fn edit_spot(ui: &mut Ui, kit: &Kit, app: &App, draft: &[Placement], spots: &[Sp
         _ => ui.data_mut(|data| data.remove::<Glide>(Id::new(GLIDE))),
     }
     let radius = kit.radius(scene_style::RadiusRole::Panel);
+    let mut under = Vec::new();
     for (id, state) in &drawn {
         let raised = lift.is_some_and(|lift| lift.placement == *id);
         if raised {
             continue;
         }
         let line = if state.hot { kit.ink(c.edit_hover_line) } else { kit.faded(c.guide_line, c.edit_line_opacity) };
-        painter.rect_stroke(state.rect, radius, egui::Stroke::new(c.control_stroke, line), egui::StrokeKind::Inside);
+        under.push(egui::Shape::rect_stroke(state.rect, radius, egui::Stroke::new(c.control_stroke, line), egui::StrokeKind::Inside));
         if state.focused {
-            painter.rect_stroke(state.rect, radius, egui::Stroke::new(c.focus_stroke, kit.ink(c.focus_line)), egui::StrokeKind::Outside);
+            under.push(egui::Shape::rect_stroke(state.rect, radius, egui::Stroke::new(c.focus_stroke, kit.ink(c.focus_line)), egui::StrokeKind::Outside));
         }
         if state.hot || state.focused {
-            corner_mark(&painter, kit, state.rect);
+            under.push(corner_mark(kit, state.rect));
+        }
+    }
+    match lifted {
+        Some(lifted) => outside(&painter, lifted, &under),
+        None => {
+            for shape in under {
+                painter.add(shape);
+            }
         }
     }
     if let Some((_, state)) = lift.and_then(|lift| drawn.iter().find(|(id, _)| *id == lift.placement)) {
         lifted_frame(&painter, kit, state.rect);
         if state.resizing {
-            corner_mark(&painter, kit, state.rect);
+            painter.add(corner_mark(kit, state.rect));
         }
     }
 }
