@@ -48,12 +48,9 @@ pub(crate) fn windowed(registered: fn(&str) -> Option<Registration>, series: Ser
     match back::route(registration) {
         Route::Unwritten(why) => Err(refusal(back::unwritten(registration, why))),
         Route::Form(decl) => match (stream, &scope.log) {
-            (Some(Kind::Log), Some(ask)) => {
+            (Some(Kind::Log), Some(_)) => {
                 back::names_resolve(decl, registration).map_err(refusal)?;
-                match ask.filter {
-                    Some(_) => Err(refused(forms::FILTER_NOT_STORED, format!("{instance} is read through a filter, and the recording keeps no count of a log's occurrences by the value filtered on"))),
-                    None => Ok(Windowed::Log(decl, registration)),
-                }
+                Ok(Windowed::Log(decl, registration))
             }
             (Some(Kind::Log), None) => Err(refused(NOT_LIVE, format!("{instance} is a log, read as a page of its occurrences, and the view asked for no page"))),
             (Some(Kind::History), None) => Ok(Windowed::Spans(registration)),
@@ -70,12 +67,9 @@ pub(crate) fn windowed(registered: fn(&str) -> Option<Registration>, series: Ser
                     Some(_) => Err(refused(forms::FILTER_NOT_STORED, format!("{instance} is read through a filter, and the recording keeps no count of a log's occurrences by the value filtered on"))),
                     None => Ok(Windowed::Raw(registration)),
                 },
-                (Some(Kind::Log), Some(decl), Some(ask)) => {
+                (Some(Kind::Log), Some(decl), Some(_)) => {
                     back::names_resolve(decl, registration).map_err(refusal)?;
-                    match ask.filter {
-                        Some(_) => Err(refused(forms::FILTER_NOT_STORED, format!("{instance} is read through a filter, and the recording keeps no count of a log's occurrences by the value filtered on"))),
-                        None => Ok(Windowed::Log(decl, registration)),
-                    }
+                    Ok(Windowed::Log(decl, registration))
                 }
                 (Some(Kind::Log), _, None) => Err(refused(NOT_LIVE, format!("{instance} is a log, read as a page of its occurrences, and the view asked for no page"))),
                 (Some(Kind::History | Kind::Series), Some(_), Some(_)) => Err(refused(NOT_LIVE, format!("{instance} is not a log, and the view asked for a page of one"))),

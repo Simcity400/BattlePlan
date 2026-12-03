@@ -67,6 +67,7 @@ pub struct LogForm {
     name: &'static str,
     pub index: FormId,
     pub children: FormId,
+    pub counts: Option<FormId>,
     fields: Vec<Option<u16>>,
     named: Option<(&'static Naming, Columns, Vec<bool>)>,
     identities: Arc<Identities>,
@@ -84,7 +85,8 @@ pub fn log_form(reader: &Reader, decl: &'static Decl, registration: Registration
         let covered = descriptor.columns.iter().zip(&fields).map(|(column, field)| field.is_none() && naming.covers(column.key)).collect();
         (naming, Columns::of(naming, descriptor, &columns, |key| descriptor.column(key).is_some_and(|column| !crate::decl::kept(decl, column))), covered)
     });
-    Ok(LogForm { name: decl.name, index, children, fields, named, identities: Arc::clone(identities) })
+    let counts = reader.form(&format!("{name}{}", crate::COUNTS));
+    Ok(LogForm { name: decl.name, index, children, counts, fields, named, identities: Arc::clone(identities) })
 }
 
 impl LogForm {
@@ -141,10 +143,81 @@ fn pieces(births: &[(Stretch, Range<u64>)], lo: u64, hi: u64) -> Vec<Piece> {
     out
 }
 
-pub fn page(reader: &Reader, line: &Line, generation: &Generation, form: &LogForm, hour: i32, ask: &Ask) -> Result<Page, Refusal> {
-    if ask.filter.is_some() {
-        return Err(refused(FILTER_NOT_STORED, format!("{} is read through a filter, and the recording keeps no count of a log's occurrences by the value filtered on", form.name)));
+const SCANNED: u64 = 256;
+
+fn counted(reader: &Reader, line: &Line, generation: &Generation, form: &LogForm, births: &[(Stretch, Range<u64>)], standings: &Standings, hour: i32, filter: &dataset::log::Filter) -> Result<u64, Refusal> {
+    let Some(counts) = form.counts else { return Err(refused(FILTER_NOT_STORED, format!("{} keeps no count of its occurrences by the value filtered on", form.name))) };
+    let [value] = filter.values() else { return Err(damaged(form.name, "a count asked for several values")) };
+    let key = [crate::logs::count_key(filter.column, *value)];
+    let mut through: Vec<(RunId, i32)> = Vec::new();
+    for (stretch, _) in births {
+        let lit = standings.runs.iter().filter(|run| run.first <= stretch.last.min(hour) && run.last >= stretch.first && matches!(run.stood, Stood::Held { run: held, .. } if held == stretch.run)).filter(|run| matches!(light(form.name, &run.stood), Ok(None))).map(|run| run.last.min(stretch.last).min(hour)).max();
+        let Some(last) = lit else { continue };
+        match through.iter_mut().find(|(run, _)| *run == stretch.run) {
+            Some((_, held)) => *held = (*held).max(last),
+            None => through.push((stretch.run, last)),
+        }
     }
+    let column = ColumnId { table: TableId::Form(counts), field: Field::Value(crate::logs::COUNT) };
+    let mut batch = reader.batch(generation);
+    let slots: Vec<_> = through.iter().map(|&(_, last)| batch.column(&at_of(reader, line, last), column, Keys::Listed(&key))).collect();
+    let mut answers = batch.run(None);
+    let mut total = 0u64;
+    for slot in slots {
+        let held = answers.take(slot)?;
+        if let Some(count) = number(&held.values.get(key[0])) {
+            total += u64::try_from(count).map_err(|_| damaged(form.name, "a negative count"))?;
+        }
+    }
+    Ok(total)
+}
+
+fn filtered(reader: &Reader, line: &Line, generation: &Generation, form: &LogForm, births: &[(Stretch, Range<u64>)], hour: i32, ask: &Ask, filter: &dataset::log::Filter, known: Option<u64>) -> Result<(u64, Vec<(u64, RunId, u64, Occurrence)>), Refusal> {
+    let index = TableId::Form(form.index);
+    let wanted = ask.offset..ask.offset + u64::from(ask.limit);
+    let mut ranked: Vec<(u64, RunId, u64, Occurrence)> = Vec::new();
+    let mut rank = 0u64;
+    'scan: for (stretch, rows) in births.iter().rev() {
+        let at = line.stretches.iter().position(|held| held == stretch).ok_or_else(|| damaged(form.name, "a stretch its births name is not on the line"))?;
+        let mut end = rows.end;
+        while end > rows.start {
+            if known.is_some_and(|_| rank >= wanted.end) {
+                break 'scan;
+            }
+            let start = end.saturating_sub(SCANNED).max(rows.start);
+            let held = {
+                let mut batch = reader.batch(generation);
+                let slot = batch.line_log(&at_of(reader, line, hour), index, at, start..end);
+                batch.run(None).take(slot)?
+            };
+            if held.rows.len() as u64 != end - start {
+                return Err(damaged(form.name, format!("session {} holds {} of the {} rows its births name", stretch.run.0, held.rows.len(), end - start)));
+            }
+            for at in (0..held.rows.len()).rev() {
+                let (row, cells) = held.row(at).ok_or_else(|| damaged(form.name, "a row with no cells"))?;
+                let index = index_of(cells.get(usize::from(INDEX)).and_then(bytes).ok_or_else(|| damaged(form.name, "an occurrence with no index"))?).map_err(|why| damaged(form.name, format!("{why:?}")))?;
+                if !filter.matches_pairs(&index) {
+                    continue;
+                }
+                if wanted.contains(&rank) {
+                    ranked.push((rank, stretch.run, row.row, form.occurrence(row, cells, hour)?));
+                }
+                rank += 1;
+            }
+            end = start;
+        }
+    }
+    let total = match known {
+        Some(total) if rank > total || (rank < wanted.end && rank != total) => return Err(damaged(form.name, format!("its count of {total} occurrences by the value filtered on disagrees with the {rank} it holds"))),
+        Some(total) => total,
+        None => rank,
+    };
+    let mut found: Vec<(u64, RunId, u64, Occurrence)> = ranked.into_iter().map(|(rank, run, row, occurrence)| (total - 1 - rank, run, row, occurrence)).collect();
+    found.reverse();
+    Ok((total, found))
+}
+
+pub fn page(reader: &Reader, line: &Line, generation: &Generation, form: &LogForm, hour: i32, ask: &Ask) -> Result<Page, Refusal> {
     let index = TableId::Form(form.index);
     let births = {
         let mut batch = reader.batch(generation);
@@ -167,11 +240,22 @@ pub fn page(reader: &Reader, line: &Line, generation: &Generation, form: &LogFor
         }
     }
     let bounded = !gaps.is_empty();
-    let total: u64 = births.iter().map(|(_, rows)| rows.end - rows.start).sum();
+    let (total, mut found) = match &ask.filter {
+        Some(filter) => {
+            let known = match filter.values() {
+                [_] => Some(counted(reader, line, generation, form, &births, &standings, hour, filter)?),
+                _ => None,
+            };
+            filtered(reader, line, generation, form, &births, hour, ask, filter, known)?
+        }
+        None => (births.iter().map(|(_, rows)| rows.end - rows.start).sum(), Vec::new()),
+    };
     let hi = total.saturating_sub(ask.offset);
     let lo = hi.saturating_sub(u64::from(ask.limit));
-    let wanted = pieces(&births, lo, hi);
-    let mut found: Vec<(u64, RunId, u64, Occurrence)> = Vec::new();
+    let wanted = if ask.filter.is_some() { Vec::new() } else { pieces(&births, lo, hi) };
+    if !found.is_empty() {
+        children(reader, line, generation, form, hour, &mut found)?;
+    }
     if !wanted.is_empty() {
         let read: Vec<LogAt> = {
             let mut batch = reader.batch(generation);
