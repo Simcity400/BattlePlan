@@ -24,9 +24,12 @@ const LOG: usize = 2;
 const SLICE_READS: usize = 3;
 const SLICED: usize = 4;
 const OWNERS: u32 = 30;
+const BUSY: usize = 5;
+const BUSY_KEYS: u128 = 64;
+const BIG: u128 = 8;
 
 fn kinds() -> Vec<Vec<Held>> {
-    vec![vec![Held::I32, Held::OptionalU32, Held::Bytes, Held::OptionalI64], vec![Held::U8, Held::Bool], vec![Held::U32, Held::Opaque], vec![Held::I32], vec![Held::U8]]
+    vec![vec![Held::I32, Held::OptionalU32, Held::Bytes, Held::OptionalI64], vec![Held::U8, Held::Bool], vec![Held::U32, Held::Opaque], vec![Held::I32], vec![Held::U8], vec![Held::I32, Held::Opaque]]
 }
 
 fn slice_key(owner: u32) -> u128 {
@@ -42,12 +45,13 @@ fn tables() -> Vec<Recorded> {
         Recorded { store: LOG, spec: table_spec(TableId::Recorded(902), &kinds[2], Shape::Log, Refresh::Hourly, full, &[]) },
         Recorded { store: SLICE_READS, spec: table_spec(TableId::from(replay_data::rows::TableId::SliceReads), &kinds[3], Shape::State, Refresh::Hourly, full, &[]) },
         Recorded { store: SLICED, spec: table_spec(TableId::Recorded(904), &kinds[4], Shape::State, Refresh::Sliced, full, &[]) },
+        Recorded { store: BUSY, spec: table_spec(TableId::Recorded(905), &kinds[5], Shape::State, Refresh::Hourly, full, &[]) },
     ]
 }
 
 fn fresh_store() -> Store {
-    let mut store = Store::new(kinds(), vec![true, false, false, false, false]);
-    store.declare_logs(&[false, false, true, false, false]).expect("the fixture's logs are declared");
+    let mut store = Store::new(kinds(), vec![true, false, false, false, false, false]);
+    store.declare_logs(&[false, false, true, false, false, false]).expect("the fixture's logs are declared");
     store
 }
 
@@ -267,7 +271,7 @@ fn history(seed: u64, first: Hour, hours: usize) -> History {
             0 => [true; 2],
             _ => [!random.chance(10), if daily { !random.chance(20) } else { random.chance(5) }],
         };
-        step.reads = vec![(0, truth.status[0], truth.reads[0]), (1, Status::Complete, truth.reads[1]), (SLICE_READS, Status::Complete, true), (SLICED, Status::Complete, true)];
+        step.reads = vec![(0, truth.status[0], truth.reads[0]), (1, Status::Complete, truth.reads[1]), (SLICE_READS, Status::Complete, true), (SLICED, Status::Complete, true), (BUSY, Status::Complete, true)];
         truth.whole = at == 0 || random.chance(8);
         truth.slices.resize(OWNERS as usize, None);
         for owner in 0..OWNERS {
@@ -298,6 +302,30 @@ fn history(seed: u64, first: Hour, hours: usize) -> History {
         truths.push(truth.clone());
     }
     History { first, steps, truth: truths }
+}
+
+fn busy(mut history: History, seed: u64) -> History {
+    let mut random = Random(seed.wrapping_mul(0xD1B5_4A32_D192_ED03) | 1);
+    let blob = |random: &mut Random| Value::Opaque((0..2_048 + random.below(2_048)).map(|_| random.below(256) as u8).collect());
+    let first = history.first;
+    for (at, step) in history.steps.iter_mut().enumerate() {
+        let hour = first + at as Hour;
+        for number in 0..BUSY_KEYS {
+            let key = ((BUSY as u128) << 64) | number;
+            let count = Value::I32(hour * BUSY_KEYS as i32 + number as i32);
+            if at == 0 {
+                let bytes = if number < BIG { blob(&mut random) } else { Value::Opaque(vec![number as u8]) };
+                step.ops.push(Op::Insert { table: BUSY, key, cells: vec![Some(count), Some(bytes)] });
+            } else {
+                step.ops.push(Op::Write { table: BUSY, key, column: 0, value: count });
+            }
+        }
+        if at > 0 {
+            let key = ((BUSY as u128) << 64) | (at as u128 % BIG);
+            step.ops.push(Op::Write { table: BUSY, key, column: 1, value: blob(&mut random) });
+        }
+    }
+    history
 }
 
 fn missing(what: &str) -> io::Error {
@@ -726,6 +754,40 @@ fn a_recording_taken_up_by_a_build_that_summarises_other_columns_is_refused_by_n
     assert!(refused.to_string().starts_with(crate::NOT_CONTINUED), "{refused}");
     let (mut writer, _) = HourWriter::resume(Stopping::holding(unbroken.bytes[..cut].to_vec()), &file, settings, Box::new(NoForms)).expect("the same build takes it up");
     writer.rebuild(&file, &mut fresh_store(), &mut |_| Ok(())).expect("the same build continues it");
+}
+
+fn busy_epochs(file: &RecordingFile, field: u16) -> Vec<recording_format::EpochEntry> {
+    let dir = file.run_dir(RUN).expect("the run's directory");
+    let held = &dir.tables[BUSY];
+    let column = &held.columns[held.spec.column(Field::Value(field)).expect("a busy column")];
+    let mut entries: Vec<recording_format::EpochEntry> = column.years.iter().flatten().flat_map(|extent| file.year_page(extent).expect("a year page").epochs).collect();
+    entries.extend(column.recent.iter().cloned());
+    entries
+}
+
+#[test]
+fn a_recorder_taken_up_part_way_to_a_close_by_bytes_or_by_the_least_chunk_finishes_the_same_file() {
+    let rule = CloseRule { r: 1, floor: 1, ceiling: recording_format::HOURS_A_YEAR };
+    for seed in 0..2 {
+        let history = busy(history(seed, 20 + seed as Hour, 50), seed);
+        for cadence in [Cadence { hours: 3, bytes: u64::MAX }, Cadence { hours: 24, bytes: 20_000 }] {
+            let settings = settings(cadence, rule);
+            let (sink, result) = record(Vec::new(), &history, &settings);
+            result.expect("an unbroken recording");
+            let unbroken = sink.expect("the recording's bytes");
+            let file = RecordingFile::open(Arc::new(unbroken.clone())).expect("the recording opens");
+            for (field, by) in [(0, "the least chunk"), (1, "the bytes held")] {
+                let closed = busy_epochs(&file, field).iter().filter(|entry| entry.closed && entry.last < hour_of(&history, 49)).count();
+                assert!(closed >= 2, "busy field {field} closes epochs by {by} long before its ceiling");
+                let part_way = revisions(&unbroken).into_iter().any(|end| {
+                    let cut = RecordingFile::open(Arc::new(unbroken[..end as usize].to_vec())).expect("a whole revision");
+                    !cut.root().open.is_empty() && busy_epochs(&cut, field).iter().any(|entry| !entry.closed && entry.changes > 0)
+                });
+                assert!(part_way, "a revision holds busy field {field} part way to a close by {by}");
+            }
+            crash_everywhere(&history, &settings, 1);
+        }
+    }
 }
 
 fn repeats_a_text(history: &History) -> bool {
