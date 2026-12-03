@@ -1283,8 +1283,15 @@ mod tests {
         let mut games = Games::with_kinds(KINDS);
         games.held.insert(id, held);
         let reply = |epoch: u64, why: &str| Reply { id, epoch, hour: 10, scale: 1.0, result: Err(GameWindowError::refused(why)) };
+        let unheld = Arc::new(unheld::Unheld::default());
+        let _entered = unheld.enter();
         assert!(games.composed(reply(0, "Hour 10 is not recorded on this branch")));
-        assert_eq!(games.get(id).unwrap().note(), Some("Hour 10 is not recorded on this branch"), "a refusal is named in the window");
+        assert_eq!(games.get(id).unwrap().note(), Some(crate::missing::DATA_MISSING), "a refused window says its data is missing");
+        assert_eq!(
+            unheld.groups(),
+            [unheld::Group { cause: None, reason: "Hour 10 is not recorded on this branch".into(), data: vec![("Game window".into(), Some(10))] }],
+            "the refusal is named to the recording's details"
+        );
         assert_eq!(games.get(id).unwrap().wanted(1.0), None, "a refused hour is not asked again");
         assert!(!games.composed(reply(0, "again")), "a second reply for the same job is not taken");
         let held = games.get_mut(id).unwrap();
@@ -1293,8 +1300,9 @@ mod tests {
         held.asked = Some((1, 10, 1.0, Arc::new(AtomicBool::new(false))));
         assert!(held.show_view("traits"));
         assert!(games.composed(reply(1, "a reply for the policy tab")));
-        assert_eq!(games.get(id).unwrap().note(), Some("Hour 10 is not recorded on this branch"), "a reply for a replaced tab is rejected");
+        assert_eq!(games.get(id).unwrap().note(), Some(crate::missing::DATA_MISSING), "a reply for a replaced tab is rejected");
         assert_eq!(games.get(id).unwrap().wanted(1.0), Some((2, 10, 1.0)), "and the newest view is asked for");
+        assert_eq!(unheld.len(), 1, "a rejected reply names nothing: {:?}", unheld.groups());
     }
 
     #[test]
