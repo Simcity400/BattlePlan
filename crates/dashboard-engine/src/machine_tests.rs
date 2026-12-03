@@ -439,6 +439,7 @@ struct Run {
     revisions: HashMap<usize, (Progress, u64)>,
     told: HashMap<(usize, i32, u64), Told>,
     delivered: Vec<(usize, Drawn)>,
+    taken: HashMap<usize, u64>,
     best: [Option<(u64, (i32, u8))>; WIDGETS],
     newest: [Option<u64>; WIDGETS],
     reports: Vec<Damage>,
@@ -478,6 +479,7 @@ impl Run {
             revisions: HashMap::new(),
             told: HashMap::new(),
             delivered: Vec::new(),
+        taken: HashMap::new(),
             best: [None; WIDGETS],
             newest: [None; WIDGETS],
             reports: Vec::new(),
@@ -706,12 +708,36 @@ impl Run {
                 self.world.answer(self.world.now, &request)
             }
         };
-        let live = self.live.remove(&tag).filter(|(r, _)| r.generation == self.clock.generation);
+        let (asking, g, source) = (self.live.remove(&tag), self.clock.generation, request.source);
+        let left = asking.as_ref().is_some_and(|(r, _)| r.generation != g);
+        let live = asking.filter(|(r, _)| r.generation == g);
+        let current_before = self.page.engine().is_live(source) && { let shown = self.page.engine().decide(source, self.clock.playing); matches!(shown.body, Body::Picture) && shown.generation == Some(g) };
         let taken = self.page.deliver(Delivery { request: request.clone(), found: found.clone() });
         match (taken, live) {
-            (true, None) => return Err(format!("a reply to {request:?} was taken although the asking it answers was abandoned, superseded, retried, repaired or released")),
+            (true, None) if !left => return Err(format!("a reply to {request:?} was taken although the asking it answers was released, retried, repaired or superseded in its own generation")),
+            (true, None) => {
+                let Found::Reading { shows, quality, content } = &found else {
+                    return Err(format!("a reply to {request:?}, whose asking the scrub has left, was taken although it is no reading: {found:?}"));
+                };
+                if *quality != Quality::Exact || *shows != request.hour || content.missing().is_some() {
+                    return Err(format!("a reply to {request:?}, whose asking the scrub has left, was taken although it is not an exact drawable reading"));
+                }
+                if self.taken.get(&source).is_some_and(|&newest| request.serial <= newest) {
+                    return Err(format!("a reply to {request:?}, whose asking the scrub has left, was taken although a newer answer was already taken"));
+                }
+                if current_before {
+                    return Err(format!("a reply to {request:?}, whose asking the scrub has left, was taken over the current reading"));
+                }
+                let shown = self.page.engine().decide(source, self.clock.playing);
+                if matches!(shown.body, Body::Picture) || matches!(shown.body, Body::Held { since } if since != *shows) {
+                    return Err(format!("a reply to {request:?}, whose asking the scrub has left, is shown as {:?} instead of held at its own hour {shows}", shown.body));
+                }
+                self.taken.insert(source, request.serial);
+                self.delivered.push((source, Drawn { generation: request.generation, shows: *shows, grade: grade(*quality) }));
+            }
             (true, Some((_, issued))) => {
-                let source = request.source;
+                let newest = self.taken.entry(source).or_default();
+                *newest = (*newest).max(request.serial);
                 if let Found::Reading { shows, quality, content } = &found
                     && content.missing().is_none()
                 {
