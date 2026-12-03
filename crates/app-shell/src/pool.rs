@@ -1,5 +1,6 @@
 use std::cell::Cell;
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
@@ -51,6 +52,7 @@ pub struct Pool<D: Send + 'static> {
     received: u64,
     failing: u32,
     doing: Arc<Mutex<Vec<(u64, String)>>>,
+    cpu: Arc<[AtomicU64]>,
 }
 
 pub const BACKGROUND: &str = "a background job";
@@ -61,8 +63,9 @@ impl<D: Send + 'static> Pool<D> {
         let (finished, done) = mpsc::channel();
         let queue = Arc::new(Mutex::new(queue));
         let mut spawned = Vec::with_capacity(threads);
+        let cpu: Arc<[AtomicU64]> = (0..threads.max(1)).map(|_| AtomicU64::new(0)).collect();
         for at in 0..threads.max(1) {
-            let (queue, finished, wake) = (Arc::clone(&queue), finished.clone(), Arc::clone(&wake));
+            let (queue, finished, wake, cpu) = (Arc::clone(&queue), finished.clone(), Arc::clone(&wake), Arc::clone(&cpu));
             spawned.push(std::thread::Builder::new().name(format!("battleplan work {at}")).spawn(move || {
                 loop {
                     let waiting = queue.lock().unwrap_or_else(PoisonError::into_inner).try_recv();
@@ -75,14 +78,16 @@ impl<D: Send + 'static> Pool<D> {
                             task
                         }
                     };
-                    if finished.send(task()).is_err() {
+                    let done = task();
+                    cpu[at].store(platform::meter::thread_cpu_ns(), Ordering::Relaxed);
+                    if finished.send(done).is_err() {
                         return;
                     }
                     wake();
                 }
             })?);
         }
-        Ok(Self { jobs: Some(jobs), done, threads: spawned, sent: 0, received: 0, failing: 0, doing: Arc::default() })
+        Ok(Self { jobs: Some(jobs), done, threads: spawned, sent: 0, received: 0, failing: 0, doing: Arc::default(), cpu })
     }
 
     pub fn run(&mut self, task: impl FnOnce() -> D + Send + 'static, failed: impl FnOnce(String) -> D + Send + 'static) {
@@ -124,6 +129,10 @@ impl<D: Send + 'static> Pool<D> {
 
     pub fn threads(&self) -> usize {
         self.threads.len()
+    }
+
+    pub fn cpu_ns(&self) -> u64 {
+        self.cpu.iter().map(|thread| thread.load(Ordering::Relaxed)).sum()
     }
 
     pub fn in_flight(&self) -> u64 {

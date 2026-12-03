@@ -113,6 +113,8 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
     let drawing = std::cell::Cell::new(true);
     let mut pointer = egui::Pos2::ZERO;
     let mut writers = Vec::new();
+    let mut measured = crate::measure::Session::default();
+    let peak = measured.peak();
     let turn = |shell: &mut Shell, target: &mut Offscreen, window: &Window, dt: f64, app: &mut Vec<_>, events: &mut Vec<egui::Event>| -> Result<(), String> {
         let mut dt = dt;
         loop {
@@ -238,6 +240,21 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
             Action::DeviceLost => shell.mark_device_lost("the script reported the device lost"),
             Action::Shot(path) => write_shot(&shell, &target.shot(shell.gpu())?, &path)?,
             Action::Snapshot(path) => write_snapshot(&shell, &path)?,
+            Action::Measure(step) => {
+                let mut paced = |shell: &mut Shell, dt: f64, more: Vec<app_state::app::AppEvent>| {
+                    app.extend(more);
+                    let turned = turn(shell, &mut target, &window, dt, &mut app, &mut events);
+                    crate::measure::sample_memory(&peak);
+                    turned
+                };
+                match step {
+                    script::Measure::Start { name, beside } => measured.start(&shell, name, beside),
+                    script::Measure::UntilPictured { name, seconds } => measured.until_pictured(&mut shell, &mut paced, name, seconds)?,
+                    script::Measure::Seeks { name, at, seconds } => measured.seeks(&mut shell, &mut paced, name, &at, seconds)?,
+                    script::Measure::Drag { name, sweeps, seconds } => measured.drag(&mut shell, &mut paced, name, &sweeps, seconds)?,
+                    script::Measure::Play { name, speeds, from, seconds } => measured.play(&mut shell, &mut paced, name, &speeds, from, seconds)?,
+                }
+            }
         }
         if shell.exiting() {
             break;
@@ -248,7 +265,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
     }
     Ok(())
     };
-    let played = play();
+    let played = play().and_then(|()| measured.print());
     let finished = shell.end(std::mem::take(&mut app), std::mem::take(&mut events));
     let shot = run.shot.map_or(Ok(()), |path| target.shot(shell.gpu()).and_then(|shot| output_shot(&shell, &shot, path)));
     let snapshot = run.snapshot.map_or(Ok(()), |path| output_snapshot(&shell, path));
