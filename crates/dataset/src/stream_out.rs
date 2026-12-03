@@ -93,6 +93,17 @@ fn header_of(bytes: &[u8]) -> Result<(Light, Encoder), String> {
     handover::read("stream header", bytes, |r| Ok((handover::light_of(r)?, Encoder::take(r)?)))
 }
 
+fn header_told(part: u8, was: Vec<u8>, moved: bool, now: impl FnOnce() -> Vec<u8>, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> Vec<u8> {
+    if !moved {
+        return was;
+    }
+    let now = now();
+    if now != was {
+        out(handover::key(part, HEADER), Some(now.as_slice()));
+    }
+    now
+}
+
 fn reading_bytes(reading: &Reading) -> Vec<u8> {
     handover::bytes(|w| handover::reading(w, reading))
 }
@@ -100,6 +111,7 @@ fn reading_bytes(reading: &Reading) -> Vec<u8> {
 struct SeriesTold {
     light: Light,
     stamp: (u64, u64),
+    header: Vec<u8>,
     lines: BTreeMap<u64, Option<Reading>>,
 }
 
@@ -219,12 +231,13 @@ impl SeriesOut {
 
     pub fn changed(&mut self, part: u8, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         let stamp = self.out.encoder.stamp();
-        let Some(told) = self.told.replace(SeriesTold { light: self.light.clone(), stamp, lines: BTreeMap::new() }) else {
+        let Some(told) = self.told.take() else {
+            self.told = Some(SeriesTold { light: self.light.clone(), stamp, header: header(&self.light, &self.out.encoder), lines: BTreeMap::new() });
             return false;
         };
-        if told.light != self.light || told.stamp != stamp {
-            out(handover::key(part, HEADER), Some(header(&self.light, &self.out.encoder).as_slice()));
-        }
+        let moved = told.light != self.light || told.stamp != stamp;
+        let held = header_told(part, told.header, moved, || header(&self.light, &self.out.encoder), out);
+        self.told = Some(SeriesTold { light: self.light.clone(), stamp, header: held, lines: BTreeMap::new() });
         for (key, was) in told.lines {
             let now = self.held.get(&key);
             if now != was.as_ref() {
@@ -239,6 +252,7 @@ impl SeriesOut {
 struct HistoryTold {
     light: Light,
     stamp: (u64, u64),
+    header: Vec<u8>,
     open: BTreeMap<u64, Option<Presence>>,
 }
 
@@ -371,12 +385,13 @@ impl HistoryOut {
 
     pub fn changed(&mut self, part: u8, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         let stamp = self.out.encoder.stamp();
-        let Some(told) = self.told.replace(HistoryTold { light: self.before.light.clone(), stamp, open: BTreeMap::new() }) else {
+        let Some(told) = self.told.take() else {
+            self.told = Some(HistoryTold { light: self.before.light.clone(), stamp, header: header(&self.before.light, &self.out.encoder), open: BTreeMap::new() });
             return false;
         };
-        if told.light != self.before.light || told.stamp != stamp {
-            out(handover::key(part, HEADER), Some(header(&self.before.light, &self.out.encoder).as_slice()));
-        }
+        let moved = told.light != self.before.light || told.stamp != stamp;
+        let held = header_told(part, told.header, moved, || header(&self.before.light, &self.out.encoder), out);
+        self.told = Some(HistoryTold { light: self.before.light.clone(), stamp, header: held, open: BTreeMap::new() });
         for (key, was) in told.open {
             let now = self.before.open.get(&key);
             if now != was.as_ref() {
