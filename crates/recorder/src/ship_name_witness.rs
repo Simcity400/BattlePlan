@@ -11,7 +11,7 @@ use engine_native_memory::{Memory, capture_text::Owned, read, walk::Outcome};
 use engine_native::{cfleet, cgame_state, cship};
 use content_reader_layers::content::{GatherOptions, gather};
 use recorder_platform::games::{Discovery, choose_game};
-use replay::campaign::{Replay, SeekResult};
+use replay::campaign::{SeekResult, recorded::Recorded as Recording};
 use replay_data::{
     identity::{COVERAGE_POLICY_VERSION, Dlc, Identity, Mod, Verification},
     rows::{Recorded, TableId, TableRows},
@@ -101,7 +101,7 @@ pub fn command(args: Vec<OsString>) -> Result<(), String> {
     if let Some((report, recording)) = &options.compare {
         let report: Report = serde_json::from_slice(&fs::read(report).map_err(|e| e.to_string())?)
             .map_err(|e| format!("ship-name witness report: {e}"))?;
-        let replay = Replay::open_path(recording).map_err(|e| e.to_string())?;
+        let replay = Recording::open_path(recording).map_err(|e| e.to_string())?;
         let compared = compare(&report, &replay, options.hour, options.branch)?;
         println!(
             "{}",
@@ -583,7 +583,7 @@ impl Comparison {
     }
 }
 
-fn compare(report: &Report, replay: &Replay, hour: i32, branch: u64) -> Result<Comparison, String> {
+fn compare(report: &Report, replay: &Recording, hour: i32, branch: u64) -> Result<Comparison, String> {
     let mut result = Comparison {
         witness_ships: report.ships.len(),
         refusals: report_refusals(report),

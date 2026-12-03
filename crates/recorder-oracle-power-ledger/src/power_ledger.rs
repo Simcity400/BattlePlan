@@ -347,7 +347,7 @@ mod tests {
 
     #[test]
     fn shared_holder_unlinked_relink_and_late_revision_settle_once_in_derived_tables() {
-        use replay::campaign::{Replay, SeekResult};
+        use replay::campaign::{SeekResult, recorded::Recorded as Recording};
         use replay_capture_spool::spool::Record;
         use replay_data::identity::{CaptureMode, Identity, Roster, SampleBoundary, SessionStart, Verification};
         use replay_frame::{
@@ -450,7 +450,7 @@ mod tests {
             let frame = DecodedFrame { branch: 1, hour, metrics: Metrics::default(), tables: tables.map(Into::into) };
             records.push(Record::Frame(encoder.encode(frame, false).unwrap()));
         }
-        let (replay, _) = Replay::from_records_derived(recorder_derive::writers(), b"campaign".to_vec(), &[records]).unwrap();
+        let replay = Recording::from_records(recorder_derive::writers(), b"campaign".to_vec(), &[records]).unwrap();
         let at = |hour: i32| match replay.seek(1, hour).unwrap() {
             SeekResult::Frame(frame) => frame,
             other => panic!("expected frame at hour {hour}, got {other:?}"),
@@ -481,8 +481,8 @@ mod tests {
         assert!(f49.complete::<tables::PowerSpendDays>().unwrap().is_empty(), "late revision at hour 49 does not settle again");
     }
 
-    fn derived(last: i32, mut fill: impl FnMut(i32, &mut [replay_frame::frame::TableView; TABLE_COUNT])) -> replay::campaign::Replay {
-        use replay::campaign::Replay;
+    fn derived(last: i32, mut fill: impl FnMut(i32, &mut [replay_frame::frame::TableView; TABLE_COUNT])) -> replay::campaign::recorded::Recorded {
+        use replay::campaign::recorded::Recorded as Recording;
         use replay_capture_spool::spool::Record;
         use replay_data::identity::{CaptureMode, Identity, Roster, SampleBoundary, SessionStart, Verification};
         use replay_frame::{
@@ -530,7 +530,7 @@ mod tests {
             let frame = DecodedFrame { branch: 1, hour, metrics: Metrics::default(), tables: tables.map(Into::into) };
             records.push(Record::Frame(encoder.encode(frame, false).unwrap()));
         }
-        Replay::from_records_derived(recorder_derive::writers(), b"campaign".to_vec(), &[records]).unwrap().0
+        Recording::from_records(recorder_derive::writers(), b"campaign".to_vec(), &[records]).unwrap()
     }
 
     #[test]
@@ -584,7 +584,7 @@ mod tests {
 
     #[test]
     fn summary_logs_match_raw_payments_instant_gains_cap_losses_and_daily_gains() {
-        use replay::campaign::{Replay, SeekResult};
+        use replay::campaign::{SeekResult, recorded::Recorded as Recording};
         use replay_capture_spool::spool::Record;
         use replay_data::identity::{CaptureMode, Identity, Roster, SampleBoundary, SessionStart, Verification};
         use replay_frame::{
@@ -703,7 +703,7 @@ mod tests {
             let frame = DecodedFrame { branch: 1, hour, metrics: Metrics::default(), tables: tables.map(Into::into) };
             records.push(Record::Frame(encoder.encode(frame, false).unwrap()));
         }
-        let (replay, _) = Replay::from_records_derived(recorder_derive::writers(), b"campaign".to_vec(), &[records]).unwrap();
+        let replay = Recording::from_records(recorder_derive::writers(), b"campaign".to_vec(), &[records]).unwrap();
         let at = |hour: i32| match replay.seek(1, hour).unwrap() {
             SeekResult::Frame(frame) => frame,
             other => panic!("expected frame at hour {hour}, got {other:?}"),
