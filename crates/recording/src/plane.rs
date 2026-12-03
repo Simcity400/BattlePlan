@@ -1,0 +1,425 @@
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+use std::ops::Range;
+
+use crate::{Cell, Hour, Kind, Scalar, StringId};
+
+pub const VALUE: u8 = 0;
+pub const MISSING: u8 = 1;
+pub const UNRECORDED: u8 = 2;
+pub const ABSENT: u8 = 3;
+
+const COMPACT_FLOOR: usize = 1 << 16;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Width {
+    One,
+    Two,
+    Four,
+    Eight,
+    Var,
+}
+
+pub const fn width(kind: Kind) -> Width {
+    match kind {
+        Kind::U8 | Kind::I8 | Kind::Bool => Width::One,
+        Kind::U16 | Kind::I16 => Width::Two,
+        Kind::U32 | Kind::I32 => Width::Four,
+        Kind::U64 | Kind::I64 | Kind::OptionalI32 | Kind::OptionalU32 => Width::Eight,
+        Kind::OptionalI64 | Kind::OptionalU64 | Kind::Bytes | Kind::U32List | Kind::U64List | Kind::Opaque => Width::Var,
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Span {
+    pub at: u64,
+    pub len: u32,
+}
+
+impl Span {
+    fn range(self) -> Range<usize> {
+        let at = usize::try_from(self.at).unwrap_or(usize::MAX);
+        at..at.saturating_add(self.len as usize)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Words {
+    One(Vec<u8>),
+    Two(Vec<u16>),
+    Four(Vec<u32>),
+    Eight(Vec<u64>),
+    Var(Vec<Span>),
+}
+
+impl Words {
+    pub fn new(width: Width) -> Self {
+        match width {
+            Width::One => Words::One(Vec::new()),
+            Width::Two => Words::Two(Vec::new()),
+            Width::Four => Words::Four(Vec::new()),
+            Width::Eight => Words::Eight(Vec::new()),
+            Width::Var => Words::Var(Vec::new()),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        match self {
+            Words::One(words) => words.len(),
+            Words::Two(words) => words.len(),
+            Words::Four(words) => words.len(),
+            Words::Eight(words) => words.len(),
+            Words::Var(spans) => spans.len(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn resize(&mut self, len: usize) {
+        match self {
+            Words::One(words) => words.resize(len, 0),
+            Words::Two(words) => words.resize(len, 0),
+            Words::Four(words) => words.resize(len, 0),
+            Words::Eight(words) => words.resize(len, 0),
+            Words::Var(spans) => spans.resize(len, Span::default()),
+        }
+    }
+
+    #[inline]
+    pub fn get(&self, at: usize) -> u64 {
+        match self {
+            Words::One(words) => u64::from(words[at]),
+            Words::Two(words) => u64::from(words[at]),
+            Words::Four(words) => u64::from(words[at]),
+            Words::Eight(words) => words[at],
+            Words::Var(_) => 0,
+        }
+    }
+
+    #[inline]
+    pub fn set(&mut self, at: usize, word: u64) {
+        match self {
+            Words::One(words) => words[at] = word as u8,
+            Words::Two(words) => words[at] = word as u16,
+            Words::Four(words) => words[at] = word as u32,
+            Words::Eight(words) => words[at] = word,
+            Words::Var(_) => {}
+        }
+    }
+
+    pub fn push(&mut self, word: u64) {
+        match self {
+            Words::One(words) => words.push(word as u8),
+            Words::Two(words) => words.push(word as u16),
+            Words::Four(words) => words.push(word as u32),
+            Words::Eight(words) => words.push(word),
+            Words::Var(spans) => spans.push(Span::default()),
+        }
+    }
+
+    pub fn span(&self, at: usize) -> Span {
+        match self {
+            Words::Var(spans) => spans[at],
+            _ => Span::default(),
+        }
+    }
+
+    pub fn push_span(&mut self, span: Span) {
+        if let Words::Var(spans) = self {
+            spans.push(span);
+        }
+    }
+
+    pub fn bytes(&self) -> usize {
+        match self {
+            Words::One(words) => words.capacity(),
+            Words::Two(words) => words.capacity() * 2,
+            Words::Four(words) => words.capacity() * 4,
+            Words::Eight(words) => words.capacity() * 8,
+            Words::Var(spans) => spans.capacity() * std::mem::size_of::<Span>(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Plane {
+    pub kind: Kind,
+    pub words: Words,
+    pub states: Vec<u8>,
+    pub reasons: BTreeMap<u32, u32>,
+    pub heap: Vec<u8>,
+    garbage: usize,
+}
+
+impl Plane {
+    pub fn new(kind: Kind) -> Self {
+        Self { kind, words: Words::new(width(kind)), states: Vec::new(), reasons: BTreeMap::new(), heap: Vec::new(), garbage: 0 }
+    }
+
+    pub fn len(&self) -> usize {
+        self.states.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.states.is_empty()
+    }
+
+    pub fn grow(&mut self, len: usize) {
+        if len > self.states.len() {
+            self.words.resize(len);
+            self.states.resize(len, ABSENT);
+        }
+    }
+
+    pub fn assign(&mut self, from: &Plane) {
+        self.kind = from.kind;
+        self.words.clone_from(&from.words);
+        self.states.clone_from(&from.states);
+        self.reasons.clone_from(&from.reasons);
+        self.heap.clone_from(&from.heap);
+        self.garbage = from.garbage;
+    }
+
+    #[inline]
+    pub fn state(&self, ordinal: usize) -> u8 {
+        self.states.get(ordinal).copied().unwrap_or(ABSENT)
+    }
+
+    #[inline]
+    pub fn word(&self, ordinal: usize) -> u64 {
+        if ordinal < self.words.len() { self.words.get(ordinal) } else { 0 }
+    }
+
+    pub fn bytes_at(&self, ordinal: usize) -> &[u8] {
+        if ordinal >= self.words.len() {
+            return &[];
+        }
+        self.heap.get(self.words.span(ordinal).range()).unwrap_or(&[])
+    }
+
+    pub fn reason(&self, ordinal: usize) -> u32 {
+        u32::try_from(ordinal).ok().and_then(|ordinal| self.reasons.get(&ordinal).copied()).unwrap_or(0)
+    }
+
+    pub fn push_value(&mut self, word: u64) {
+        self.words.push(word);
+        self.states.push(VALUE);
+    }
+
+    pub fn push_bytes(&mut self, bytes: &[u8]) {
+        let span = Span { at: self.heap.len() as u64, len: u32::try_from(bytes.len()).unwrap_or(u32::MAX) };
+        self.heap.extend_from_slice(bytes);
+        self.words.push_span(span);
+        self.states.push(VALUE);
+    }
+
+    pub fn push_state(&mut self, state: u8, reason: u32) {
+        let ordinal = self.states.len();
+        self.words.resize(ordinal + 1);
+        self.states.push(state);
+        if state == MISSING {
+            self.reasons.insert(ordinal as u32, reason);
+        }
+    }
+
+    fn set_bytes(&mut self, ordinal: usize, bytes: &[u8]) {
+        let Words::Var(spans) = &mut self.words else { return };
+        let held = spans[ordinal];
+        let len = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
+        if len <= held.len {
+            let at = held.range().start;
+            self.heap[at..at + bytes.len()].copy_from_slice(bytes);
+            spans[ordinal] = Span { at: held.at, len };
+            self.garbage += (held.len - len) as usize;
+            return;
+        }
+        self.garbage += held.len as usize;
+        spans[ordinal] = Span { at: self.heap.len() as u64, len };
+        self.heap.extend_from_slice(bytes);
+        if self.heap.len() > COMPACT_FLOOR && self.garbage * 2 > self.heap.len() {
+            self.compact();
+        }
+    }
+
+    fn compact(&mut self) {
+        let Words::Var(spans) = &mut self.words else { return };
+        let mut heap = Vec::with_capacity(self.heap.len() - self.garbage);
+        for span in spans.iter_mut() {
+            let bytes = &self.heap[span.range()];
+            let at = heap.len() as u64;
+            heap.extend_from_slice(bytes);
+            *span = Span { at, len: span.len };
+        }
+        self.heap = heap;
+        self.garbage = 0;
+    }
+
+    pub fn apply(&mut self, changes: &Changes, range: Range<usize>) {
+        if range.is_empty() {
+            return;
+        }
+        if let Some(top) = changes.ordinals[range.clone()].iter().copied().max() {
+            self.grow(top as usize + 1);
+        }
+        let states = &changes.states[range.clone()];
+        let ordinals = &changes.ordinals[range.clone()];
+        if let Words::Var(from) = &changes.words {
+            for (at, (&ordinal, &state)) in ordinals.iter().zip(states).enumerate() {
+                let ordinal = ordinal as usize;
+                self.states[ordinal] = state;
+                if state == VALUE {
+                    let bytes = changes.heap.get(from[range.start + at].range()).unwrap_or(&[]);
+                    self.set_bytes(ordinal, bytes);
+                }
+            }
+        } else {
+            match (&mut self.words, &changes.words) {
+                (Words::One(to), Words::One(from)) => fixed(to, &mut self.states, ordinals, states, &from[range.clone()]),
+                (Words::Two(to), Words::Two(from)) => fixed(to, &mut self.states, ordinals, states, &from[range.clone()]),
+                (Words::Four(to), Words::Four(from)) => fixed(to, &mut self.states, ordinals, states, &from[range.clone()]),
+                (Words::Eight(to), Words::Eight(from)) => fixed(to, &mut self.states, ordinals, states, &from[range.clone()]),
+                _ => {}
+            }
+        }
+        if changes.reasons.is_empty() && self.reasons.is_empty() {
+            return;
+        }
+        for (at, (&ordinal, &state)) in ordinals.iter().zip(states).enumerate() {
+            if state == MISSING {
+                self.reasons.insert(ordinal, changes.reason(range.start + at));
+            } else if !self.reasons.is_empty() {
+                self.reasons.remove(&ordinal);
+            }
+        }
+    }
+
+    pub fn cell(&self, ordinal: usize) -> Cell<'_> {
+        match self.state(ordinal) {
+            VALUE => Cell::Value(self.scalar(ordinal)),
+            MISSING => Cell::Missing(StringId(self.reason(ordinal))),
+            UNRECORDED => Cell::Unrecorded,
+            _ => Cell::Absent,
+        }
+    }
+
+    pub fn scalar(&self, ordinal: usize) -> Scalar<'_> {
+        scalar(self.kind, self.word(ordinal), || self.bytes_at(ordinal))
+    }
+
+    pub fn held(&self) -> usize {
+        self.words.bytes() + self.states.capacity() + self.heap.capacity() + self.reasons.len() * 16 + std::mem::size_of::<Self>()
+    }
+}
+
+fn fixed<T: Copy>(to: &mut [T], to_states: &mut [u8], ordinals: &[u32], states: &[u8], from: &[T]) {
+    for ((&ordinal, &state), &word) in ordinals.iter().zip(states).zip(from) {
+        let ordinal = ordinal as usize;
+        to_states[ordinal] = state;
+        if state == VALUE {
+            to[ordinal] = word;
+        }
+    }
+}
+
+pub const NONE: u64 = u64::MAX;
+
+pub fn scalar<'a>(kind: Kind, word: u64, bytes: impl FnOnce() -> &'a [u8]) -> Scalar<'a> {
+    match kind {
+        Kind::I8 => Scalar::Int(i64::from(word as u8 as i8)),
+        Kind::I16 => Scalar::Int(i64::from(word as u16 as i16)),
+        Kind::I32 => Scalar::Int(i64::from(word as u32 as i32)),
+        Kind::I64 => Scalar::Int(word as i64),
+        Kind::U8 | Kind::U16 | Kind::U32 | Kind::U64 => Scalar::Uint(word),
+        Kind::Bool => Scalar::Bool(word != 0),
+        Kind::OptionalI32 if word == NONE => Scalar::None,
+        Kind::OptionalI32 => Scalar::Int(i64::from(word as u32 as i32)),
+        Kind::OptionalU32 if word == NONE => Scalar::None,
+        Kind::OptionalU32 => Scalar::Uint(word & u64::from(u32::MAX)),
+        Kind::OptionalI64 | Kind::OptionalU64 => match <[u8; 8]>::try_from(bytes()) {
+            Ok(bits) if kind == Kind::OptionalI64 => Scalar::Int(i64::from_le_bytes(bits)),
+            Ok(bits) => Scalar::Uint(u64::from_le_bytes(bits)),
+            Err(_) => Scalar::None,
+        },
+        Kind::Bytes | Kind::U32List | Kind::U64List | Kind::Opaque => Scalar::Bytes(Cow::Borrowed(bytes())),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Changes {
+    pub hours: Vec<Hour>,
+    pub ordinals: Vec<u32>,
+    pub states: Vec<u8>,
+    pub words: Words,
+    pub heap: Vec<u8>,
+    pub reasons: Vec<(u32, u32)>,
+}
+
+impl Changes {
+    pub fn new(kind: Kind) -> Self {
+        Self { hours: Vec::new(), ordinals: Vec::new(), states: Vec::new(), words: Words::new(width(kind)), heap: Vec::new(), reasons: Vec::new() }
+    }
+
+    pub fn len(&self) -> usize {
+        self.hours.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.hours.is_empty()
+    }
+
+    #[inline]
+    pub fn through(&self, hour: Hour) -> usize {
+        self.hours.partition_point(|&at| at <= hour)
+    }
+
+    pub fn reason(&self, entry: usize) -> u32 {
+        let entry = entry as u32;
+        self.reasons.binary_search_by_key(&entry, |&(at, _)| at).map_or(0, |at| self.reasons[at].1)
+    }
+
+    pub fn bytes_at(&self, entry: usize) -> &[u8] {
+        self.heap.get(self.words.span(entry).range()).unwrap_or(&[])
+    }
+
+    pub fn push_value(&mut self, hour: Hour, ordinal: u32, word: u64) {
+        self.hours.push(hour);
+        self.ordinals.push(ordinal);
+        self.states.push(VALUE);
+        self.words.push(word);
+    }
+
+    pub fn push_bytes(&mut self, hour: Hour, ordinal: u32, bytes: &[u8]) {
+        let span = Span { at: self.heap.len() as u64, len: u32::try_from(bytes.len()).unwrap_or(u32::MAX) };
+        self.heap.extend_from_slice(bytes);
+        self.hours.push(hour);
+        self.ordinals.push(ordinal);
+        self.states.push(VALUE);
+        self.words.push_span(span);
+    }
+
+    pub fn push_state(&mut self, hour: Hour, ordinal: u32, state: u8, reason: u32) {
+        let entry = self.hours.len() as u32;
+        self.hours.push(hour);
+        self.ordinals.push(ordinal);
+        self.states.push(state);
+        self.words.push(0);
+        if state == MISSING {
+            self.reasons.push((entry, reason));
+        }
+    }
+
+    pub fn cell(&self, kind: Kind, entry: usize) -> Cell<'_> {
+        match self.states[entry] {
+            VALUE => Cell::Value(scalar(kind, self.words.get(entry), || self.bytes_at(entry))),
+            MISSING => Cell::Missing(StringId(self.reason(entry))),
+            UNRECORDED => Cell::Unrecorded,
+            _ => Cell::Absent,
+        }
+    }
+
+    pub fn held(&self) -> usize {
+        self.hours.capacity() * 4 + self.ordinals.capacity() * 4 + self.states.capacity() + self.words.bytes() + self.heap.capacity() + self.reasons.capacity() * 8
+    }
+}
