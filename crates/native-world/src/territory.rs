@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use dataset::country_series::{CountrySeries, Key};
+use dataset::country_series::{CountrySeries, Key, Part};
 use dataset::fold::Input;
 use dataset::stream::StreamDataset;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Instance, ParamSpec, Shape};
@@ -214,15 +214,34 @@ pub static TERRITORY: Descriptor = Descriptor {
     missing: "A count the recording does not hold is not recorded; a country without a row is absent from the hour, never zero; the hour is dark while TerritoryTotals is not complete",
 };
 
+const fn part_of(measure: &str, rule: &str) -> [Part; 1] {
+    let meta = info(measure, rule);
+    [Part::new(meta.field, meta.missing)]
+}
+
+static PARTS: [[Part; 1]; 12] = [
+    part_of("states", "owned"),
+    part_of("states", "occupied"),
+    part_of("provinces", "owned"),
+    part_of("provinces", "occupied"),
+    part_of("provinces", "controlled"),
+    part_of("victoryPoints", "owned"),
+    part_of("victoryPoints", "occupied"),
+    part_of("victoryPoints", "controlled"),
+    part_of("area", "owned"),
+    part_of("area", "occupied"),
+    part_of("area", "controlled"),
+    part_of("states", "controlled"),
+];
+
 pub fn series_for(instance: &Instance) -> CountrySeries {
     let meta = info(instance.params.get(MEASURE_PARAM.name).unwrap_or("states"), instance.params.get(RULE_PARAM.name).unwrap_or("controlled"));
     CountrySeries {
         descriptor: &TERRITORY,
         inputs: INPUTS,
         key: Key::Slot,
-        value: meta.field,
-        reasons: None,
-        missing: meta.missing,
+        parts: PARTS.iter().find(|parts| parts[0].value == meta.field).unwrap_or(&PARTS[11]),
+        holders_first: false,
         absent: ABSENT,
         skip: &[TerritoryTotalRow::WORLD as u64],
     }
@@ -232,9 +251,8 @@ pub const SERIES: CountrySeries = CountrySeries {
     descriptor: &TERRITORY,
     inputs: INPUTS,
     key: Key::Slot,
-    value: "controlled_states",
-    reasons: None,
-    missing: "The count of states controlled was not recorded",
+    parts: &[Part::new("controlled_states", "The count of states controlled was not recorded")],
+    holders_first: false,
     absent: ABSENT,
     skip: &[TerritoryTotalRow::WORLD as u64],
 };

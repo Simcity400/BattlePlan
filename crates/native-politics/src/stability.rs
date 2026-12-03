@@ -1,6 +1,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
+use dataset::country_series::{CountrySeries, Key, Part};
 use dataset::fold::{self, HOLDER_TABLES, Holding, Hour, In, Input, Seed};
 use dataset::stream::{Dark, Kind, Reading, Stream, StreamDataset};
 use dataset::stream_out::SeriesOut;
@@ -12,8 +13,6 @@ pub const STABILITY_PART: u32 = 0;
 pub const WAR_SUPPORT_PART: u32 = 1;
 
 pub const ABSENT: &str = "CountryStability holds no row for this country at this hour";
-const STABILITY_NOT_RECORDED: &str = "Stability was not recorded at this hour";
-const WAR_SUPPORT_NOT_RECORDED: &str = "War support was not recorded at this hour";
 
 pub const STABILITY_COL: ColumnSpec = ColumnSpec::new(
     "stability",
@@ -46,28 +45,31 @@ pub static STABILITY: Descriptor = Descriptor {
     missing: "Stability or war support the recording does not hold is not recorded with its reason; a country without a row is absent from the hour, never zero; the hour is dark while CountryStability is not complete or who holds each tag is not known",
 };
 
-pub static DATASET: StreamDataset = StreamDataset {
+pub const SERIES: CountrySeries = CountrySeries {
     descriptor: &STABILITY,
     inputs: &[
         HOLDER_TABLES[0],
         HOLDER_TABLES[1],
         Input { table: TableId::CountryStability, columns: &["stability", "war_support"], keyed: false },
     ],
+    key: Key::Object,
+    parts: &[Part::new("stability", "Stability was not recorded"), Part::new("war_support", "War support was not recorded")],
+    holders_first: false,
+    absent: ABSENT,
+    skip: &[],
+};
+
+pub static DATASET: StreamDataset = StreamDataset {
+    descriptor: &STABILITY,
+    inputs: SERIES.inputs,
     kind: Kind::Series,
     seed: Seed::HourBefore,
     open: |_, _| Box::new(Stability::new()),
 };
 
 fn read_pair(rows: &In<'_>, stab_col: usize, war_col: usize, row: u32) -> (Reading, Reading) {
-    let stability = match rows.number(stab_col, row) {
-        Some(value) => Reading::Value(value),
-        None => Reading::Missing(Arc::from(STABILITY_NOT_RECORDED)),
-    };
-    let war_support = match rows.number(war_col, row) {
-        Some(value) => Reading::Value(value),
-        None => Reading::Missing(Arc::from(WAR_SUPPORT_NOT_RECORDED)),
-    };
-    (stability, war_support)
+    let [stability, war_support] = SERIES.parts else { unreachable!("stability charts two parts") };
+    (stability.reading(rows.number(stab_col, row), || None), war_support.reading(rows.number(war_col, row), || None))
 }
 
 pub struct Stability {

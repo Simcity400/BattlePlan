@@ -72,7 +72,7 @@ pub(crate) struct Series {
 impl Series {
     pub fn of(stream: &'static StreamDataset, series: &CountrySeries, instance: &Instance) -> Self {
         let (table, column) = series.source();
-        Self { stream, instance: instance.clone(), table, source: u32::try_from(column).unwrap_or(u32::MAX), skip: series.skip, unrecorded: Arc::from(series.unrecorded()) }
+        Self { stream, instance: instance.clone(), table, source: u32::try_from(column).unwrap_or(u32::MAX), skip: series.skip, unrecorded: Arc::from(series.parts[0].unrecorded()) }
     }
 }
 

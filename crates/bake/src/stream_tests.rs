@@ -245,9 +245,8 @@ const SLOTTED: dataset::country_series::CountrySeries = dataset::country_series:
     descriptor: &SLOTTED_DESCRIPTOR,
     inputs: &[dataset::fold::Input { table: TableId::ArmyTotals, columns: &["owner_battalions"], keyed: false }],
     key: dataset::country_series::Key::Slot,
-    value: "owner_battalions",
-    reasons: None,
-    missing: "Battalions were not recorded",
+    parts: &[dataset::country_series::Part::new("owner_battalions", "Battalions were not recorded")],
+    holders_first: false,
     absent: "ArmyTotals holds no row for this slot",
     skip: &[3],
 };

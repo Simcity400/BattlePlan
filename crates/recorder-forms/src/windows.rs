@@ -68,6 +68,7 @@ pub struct LogForm {
     name: &'static str,
     pub index: FormId,
     pub children: FormId,
+    pub counts: Option<FormId>,
     fields: Vec<Option<u16>>,
     child_fields: Vec<Option<u16>>,
     key_at: Option<u16>,
@@ -89,7 +90,8 @@ pub fn log_form(reader: &Reader, decl: &'static Decl, registration: Registration
     });
     let key_at = crate::logs::keyed(decl).then(|| crate::logs::key_field(&fields));
     let child_fields = crate::logs::child_fields(descriptor, decl);
-    Ok(LogForm { name: decl.name, index, children, fields, child_fields, key_at, named, facts: facts.clone() })
+    let counts = reader.form(&format!("{name}{}", crate::COUNTS));
+    Ok(LogForm { name: decl.name, index, children, counts, fields, child_fields, key_at, named, facts: facts.clone() })
 }
 
 impl LogForm {
@@ -153,10 +155,10 @@ struct Piece {
     position: u64,
 }
 
-fn pieces(births: &recording::Births, lo: u64, hi: u64) -> Vec<Piece> {
+fn pieces(births: &[(Stretch, Range<u64>)], lo: u64, hi: u64) -> Vec<Piece> {
     let mut out = Vec::new();
     let mut at = 0u64;
-    for (stretch, rows) in &births.stretches {
+    for (stretch, rows) in births {
         let count = rows.end - rows.start;
         let (from, to) = (lo.max(at), hi.min(at + count));
         if from < to {
@@ -167,18 +169,93 @@ fn pieces(births: &recording::Births, lo: u64, hi: u64) -> Vec<Piece> {
     out
 }
 
-pub fn page(reader: &Reader, line: &Line, generation: &Generation, form: &LogForm, hour: i32, ask: &Ask) -> Result<Page, Refusal> {
-    if ask.filter.is_some() {
-        return Err(refused(FILTER_NOT_STORED, format!("{} is read through a filter, and the recording keeps no count of a log's occurrences by the value filtered on", form.name)));
+const SCANNED: u64 = 256;
+
+fn counted(reader: &Reader, line: &Line, generation: &Generation, form: &LogForm, births: &[(Stretch, Range<u64>)], standings: &Standings, hour: i32, filter: &dataset::log::Filter) -> Result<u64, Refusal> {
+    let Some(counts) = form.counts else { return Err(refused(FILTER_NOT_STORED, format!("{} keeps no count of its occurrences by the value filtered on", form.name))) };
+    let [value] = filter.values() else { return Err(damaged(form.name, "a count asked for several values")) };
+    let key = [crate::logs::count_key(filter.column, *value)];
+    let mut through: Vec<(RunId, i32)> = Vec::new();
+    for (stretch, _) in births {
+        let lit = standings.runs.iter().filter(|run| run.first <= stretch.last.min(hour) && run.last >= stretch.first && matches!(run.stood, Stood::Held { run: held, .. } if held == stretch.run)).filter(|run| matches!(light(form.name, &run.stood), Ok(None))).map(|run| run.last.min(stretch.last).min(hour)).max();
+        let Some(last) = lit else { continue };
+        match through.iter_mut().find(|(run, _)| *run == stretch.run) {
+            Some((_, held)) => *held = (*held).max(last),
+            None => through.push((stretch.run, last)),
+        }
     }
-    let head = line.stretches.first().map_or(hour, |stretch| stretch.first);
+    let column = ColumnId { table: TableId::Form(counts), field: Field::Value(crate::logs::COUNT) };
+    let mut batch = reader.batch(generation);
+    let slots: Vec<_> = through.iter().map(|&(_, last)| batch.column(&at_of(reader, line, last), column, Keys::Listed(&key))).collect();
+    let mut answers = batch.run(None);
+    let mut total = 0u64;
+    for slot in slots {
+        let held = answers.take(slot)?;
+        if let Some(count) = number(&held.values.get(key[0])) {
+            total += u64::try_from(count).map_err(|_| damaged(form.name, "a negative count"))?;
+        }
+    }
+    Ok(total)
+}
+
+fn filtered(reader: &Reader, line: &Line, generation: &Generation, form: &LogForm, births: &[(Stretch, Range<u64>)], hour: i32, ask: &Ask, filter: &dataset::log::Filter, known: Option<u64>) -> Result<(u64, Vec<(u64, RunId, u64, Occurrence)>), Refusal> {
     let index = TableId::Form(form.index);
-    let (standings, births) = {
+    let wanted = ask.offset..ask.offset + u64::from(ask.limit);
+    let mut ranked: Vec<(u64, RunId, u64, Occurrence)> = Vec::new();
+    let mut rank = 0u64;
+    'scan: for (stretch, rows) in births.iter().rev() {
+        let at = line.stretches.iter().position(|held| held == stretch).ok_or_else(|| damaged(form.name, "a stretch its births name is not on the line"))?;
+        let mut end = rows.end;
+        while end > rows.start {
+            if known.is_some_and(|_| rank >= wanted.end) {
+                break 'scan;
+            }
+            let start = end.saturating_sub(SCANNED).max(rows.start);
+            let held = {
+                let mut batch = reader.batch(generation);
+                let slot = batch.line_log(&at_of(reader, line, hour), index, at, start..end);
+                batch.run(None).take(slot)?
+            };
+            if held.rows.len() as u64 != end - start {
+                return Err(damaged(form.name, format!("session {} holds {} of the {} rows its births name", stretch.run.0, held.rows.len(), end - start)));
+            }
+            for at in (0..held.rows.len()).rev() {
+                let (row, cells) = held.row(at).ok_or_else(|| damaged(form.name, "a row with no cells"))?;
+                let index = index_of(cells.get(usize::from(INDEX)).and_then(bytes).ok_or_else(|| damaged(form.name, "an occurrence with no index"))?).map_err(|why| damaged(form.name, format!("{why:?}")))?;
+                if !filter.matches_pairs(&index) {
+                    continue;
+                }
+                if wanted.contains(&rank) {
+                    ranked.push((rank, stretch.run, row.row, form.occurrence(row, cells, hour)?));
+                }
+                rank += 1;
+            }
+            end = start;
+        }
+    }
+    let total = match known {
+        Some(total) if rank > total || (rank < wanted.end && rank != total) => return Err(damaged(form.name, format!("its count of {total} occurrences by the value filtered on disagrees with the {rank} it holds"))),
+        Some(total) => total,
+        None => rank,
+    };
+    let mut found: Vec<(u64, RunId, u64, Occurrence)> = ranked.into_iter().map(|(rank, run, row, occurrence)| (total - 1 - rank, run, row, occurrence)).collect();
+    found.reverse();
+    Ok((total, found))
+}
+
+pub fn page(reader: &Reader, line: &Line, generation: &Generation, form: &LogForm, hour: i32, ask: &Ask) -> Result<Page, Refusal> {
+    let index = TableId::Form(form.index);
+    let births = {
         let mut batch = reader.batch(generation);
-        let standings = batch.standings(line, index, head..=hour);
-        let births = batch.born(line, index, head..=hour);
-        let mut answers = batch.run(None);
-        (answers.take(standings)?, answers.take(births)?)
+        let slot = batch.carried(&at_of(reader, line, hour), form.index);
+        batch.run(None).take(slot)?
+    };
+    let recording::Carried::Log { rows: births } = births.body else { return Err(damaged(form.name, "a log form read back as a table")) };
+    let head = births.first().map_or(hour, |(stretch, _)| stretch.first);
+    let standings = {
+        let mut batch = reader.batch(generation);
+        let slot = batch.standings(line, index, head..=hour);
+        batch.run(None).take(slot)?
     };
     let mut gaps: Vec<Run> = Vec::new();
     for run in &standings.runs {
@@ -189,15 +266,32 @@ pub fn page(reader: &Reader, line: &Line, generation: &Generation, form: &LogFor
         }
     }
     let bounded = !gaps.is_empty();
-    let total: u64 = births.stretches.iter().map(|(_, rows)| rows.end - rows.start).sum();
+    let (total, mut found) = match &ask.filter {
+        Some(filter) => {
+            let known = match filter.values() {
+                [_] => Some(counted(reader, line, generation, form, &births, &standings, hour, filter)?),
+                _ => None,
+            };
+            filtered(reader, line, generation, form, &births, hour, ask, filter, known)?
+        }
+        None => (births.iter().map(|(_, rows)| rows.end - rows.start).sum(), Vec::new()),
+    };
     let hi = total.saturating_sub(ask.offset);
     let lo = hi.saturating_sub(u64::from(ask.limit));
-    let wanted = pieces(&births, lo, hi);
-    let mut found: Vec<(u64, RunId, u64, Occurrence)> = Vec::new();
+    let wanted = if ask.filter.is_some() { Vec::new() } else { pieces(&births, lo, hi) };
+    if !found.is_empty() {
+        children(reader, line, generation, form, hour, &mut found)?;
+    }
     if !wanted.is_empty() {
         let read: Vec<LogAt> = {
             let mut batch = reader.batch(generation);
-            let slots: Vec<_> = wanted.iter().map(|piece| batch.log(&at_of(reader, line, seen_through(line, piece.stretch.run, hour)), index, piece.rows.clone())).collect();
+            let slots: Vec<_> = wanted
+                .iter()
+                .map(|piece| {
+                    let stretch = line.stretches.iter().position(|held| *held == piece.stretch).ok_or_else(|| damaged(form.name, "a stretch its births name is not on the line"))?;
+                    Ok(batch.line_log(&at_of(reader, line, hour), index, stretch, piece.rows.clone()))
+                })
+                .collect::<Result<_, Refusal>>()?;
             let mut answers = batch.run(None);
             slots.into_iter().map(|slot| answers.take(slot)).collect::<Result<_, _>>()?
         };
@@ -207,7 +301,7 @@ pub fn page(reader: &Reader, line: &Line, generation: &Generation, form: &LogFor
             }
             for (at, row) in held.rows.iter().enumerate() {
                 let (_, cells) = held.row(at).ok_or_else(|| damaged(form.name, "a row with no cells"))?;
-                found.push((piece.position + at as u64, held.run, row.row, form.occurrence(row, cells, hour)?));
+                found.push((piece.position + at as u64, piece.stretch.run, row.row, form.occurrence(row, cells, hour)?));
             }
         }
         children(reader, line, generation, form, hour, &mut found)?;
@@ -240,9 +334,13 @@ fn children(reader: &Reader, line: &Line, generation: &Generation, form: &LogFor
     let at: HashMap<(RunId, u64), usize> = found.iter().enumerate().map(|(at, (_, run, row, _))| ((*run, *row), at)).collect();
     for held in &read {
         for index in 0..held.rows.len() {
-            let (_, cells) = held.row(index).ok_or_else(|| damaged(form.name, "a child row with no cells"))?;
+            let (row, cells) = held.row(index).ok_or_else(|| damaged(form.name, "a child row with no cells"))?;
             let parent = cells.get(usize::from(CHILD_PARENT)).and_then(number).ok_or_else(|| damaged(form.name, "a child row with no parent"))?;
-            let Some(&owner) = at.get(&(held.run, parent as u64)) else { continue };
+            let origin = match (row.key >> 64) as u64 {
+                0 => held.run,
+                inherited => RunId(u32::try_from(inherited - 1).map_err(|_| damaged(form.name, "a child row naming no session"))?),
+            };
+            let Some(&owner) = at.get(&(origin, parent as u64)) else { continue };
             let child_hour = cells.get(usize::from(CHILD_HOUR)).and_then(number).and_then(|hour| i32::try_from(hour).ok()).ok_or_else(|| damaged(form.name, "a child row with no hour"))?;
             let key = found[owner].3.id.to_string();
             let child_cells = if form.key_at.is_some() { form.whole_cells(cells, CHILD_FIRST_CELL)? } else { form.cells(cells, CHILD_FIRST_CELL, &key, hour, None)? };
@@ -382,15 +480,48 @@ const SERIES_COLUMNS: [Field; 3] = [Field::Alive, Field::Value(crate::streams::N
 struct Lines {
     run: RunId,
     cells: BTreeMap<u64, [Cell<'static>; 2]>,
+    inherited: Option<Inherited>,
+}
+
+struct Inherited {
+    run: RunId,
+    lines: BTreeMap<u64, [Cell<'static>; 2]>,
+    gone: std::collections::BTreeSet<u64>,
+}
+
+fn decoded(reader: &Reader, name: &str, run: RunId, cells: &[Cell<'static>; 2]) -> Result<Held, Refusal> {
+    let (number, mark) = crate::streams::held(cells);
+    let text = |id: recording::StringId| reader.text(run, id).map(Arc::from);
+    crate::streams::reading_of(number, mark, &text).map(|reading| Held::of(&reading)).map_err(|why| damaged(name, why))
 }
 
 impl Lines {
     fn held(&self, reader: &Reader, name: &str, key: u64) -> Result<Held, Refusal> {
-        let Some(cells) = self.cells.get(&key) else { return Ok(Held::Absent) };
-        let (number, mark) = crate::streams::held(cells);
-        let text = |id: recording::StringId| reader.text(self.run, id).map(Arc::from);
-        crate::streams::reading_of(number, mark, &text).map(|reading| Held::of(&reading)).map_err(|why| damaged(name, why))
+        if let Some(cells) = self.cells.get(&key) {
+            return decoded(reader, name, self.run, cells);
+        }
+        match self.inherited.as_ref().filter(|inherited| !inherited.gone.contains(&key)).and_then(|inherited| inherited.lines.get(&key).map(|cells| (inherited.run, cells))) {
+            Some((run, cells)) => decoded(reader, name, run, cells),
+            None => Ok(Held::Absent),
+        }
     }
+
+    fn keys(&self) -> Vec<u64> {
+        let mut keys: Vec<u64> = self.cells.keys().copied().collect();
+        if let Some(inherited) = &self.inherited {
+            keys.extend(inherited.lines.keys().filter(|key| !inherited.gone.contains(key)));
+        }
+        keys.sort_unstable();
+        keys.dedup();
+        keys
+    }
+}
+
+fn seeded_cut(line: &Line, run: RunId, hour: i32) -> Option<(RunId, i32)> {
+    let at = line.stretches.iter().position(|stretch| stretch.run == run && stretch.first <= hour && hour <= stretch.last)?;
+    let first = (0..=at).rev().take_while(|&index| line.stretches[index].run == run).last()?;
+    let before = line.stretches.get(first.checked_sub(1)?)?;
+    Some((before.run, before.last))
 }
 
 #[derive(Default)]
@@ -438,10 +569,20 @@ pub fn series_timeline(reader: &Reader, line: &Line, generation: &Generation, na
         batch.run(None).take(slot)?
     };
     let lights: Vec<Option<Dark>> = standings.runs.iter().map(|run| light(name, &run.stood)).collect::<Result<_, _>>()?;
+    let gone = reader.form(&format!("{name}{}", recording::GONE)).map(TableId::Form);
+    let held_gone: Vec<bool> = match gone {
+        Some(gone) => {
+            let mut batch = reader.batch(generation);
+            let slot = batch.standings(line, gone, first..=through);
+            let gone_standings = batch.run(None).take(slot)?;
+            standings.runs.iter().map(|run| gone_standings.runs.iter().any(|held| held.first <= run.first && run.first <= held.last && matches!(held.stood, Stood::Held { .. }))).collect()
+        }
+        None => vec![false; standings.runs.len()],
+    };
     let column = |field: Field| ColumnId { table, field };
     let mut batch = reader.batch(generation);
     let mut planned = Vec::with_capacity(standings.runs.len());
-    for (run, dark) in standings.runs.iter().zip(&lights) {
+    for ((run, dark), &seeded) in standings.runs.iter().zip(&lights).zip(&held_gone) {
         if dark.is_some() {
             planned.push(None);
             continue;
@@ -450,12 +591,23 @@ pub fn series_timeline(reader: &Reader, line: &Line, generation: &Generation, na
         let alive = batch.alive(&from, table, Keys::All);
         let values: Vec<_> = SERIES_COLUMNS[1..].iter().map(|&field| batch.column(&from, column(field), Keys::All)).collect();
         let moves: Vec<_> = (run.last > run.first).then(|| SERIES_COLUMNS.iter().map(|&field| batch.moves(&from, &to, column(field))).collect()).unwrap_or_default();
-        planned.push(Some((alive, values, moves)));
+        let held_by = match &run.stood {
+            Stood::Held { run: held_by, .. } => Some(*held_by),
+            _ => None,
+        };
+        let inherited = match (gone, held_by.and_then(|held_by| seeded_cut(line, held_by, run.first))) {
+            (Some(gone), Some((parent, cut))) if seeded => {
+                let gone_moves = (run.last > run.first).then(|| batch.moves(&from, &to, ColumnId { table: gone, field: Field::Alive }));
+                Some((parent, batch.carried(&at_of(reader, line, cut), form), batch.alive(&from, gone, Keys::All), gone_moves))
+            }
+            _ => None,
+        };
+        planned.push(Some((alive, values, moves, inherited)));
     }
     let mut answers = batch.run(None);
     let mut timeline = Timeline::default();
     for ((run, dark), asked) in standings.runs.iter().zip(&lights).zip(planned) {
-        let Some((alive, values, moves)) = asked else {
+        let Some((alive, values, moves, inherited)) = asked else {
             let dark = dark.clone().ok_or_else(|| damaged(name, "a lit run was not asked"))?;
             timeline.whole(run.first, BTreeMap::from([(dataset::level::RECORDED, Held::Dark(dark))]));
             continue;
@@ -463,16 +615,30 @@ pub fn series_timeline(reader: &Reader, line: &Line, generation: &Generation, na
         let Stood::Held { run: held_by, .. } = &run.stood else { return Err(damaged(name, "a lit run is held by no session")) };
         let alive = answers.take(alive)?;
         let values = values.into_iter().map(|slot| answers.take(slot)).collect::<Result<Vec<_>, _>>()?;
-        let mut lines = Lines { run: *held_by, cells: BTreeMap::new() };
+        let mut lines = Lines { run: *held_by, cells: BTreeMap::new(), inherited: None };
         for (key, _) in alive.keys.iter() {
             lines.cells.insert(key as u64, [values[0].values.get(key).into_owned(), values[1].values.get(key).into_owned()]);
         }
+        let mut changes: Vec<(i32, usize, u64, Cell<'static>)> = Vec::new();
+        if let Some((parent, carried, gone_alive, gone_moves)) = inherited {
+            let carried = answers.take(carried)?;
+            let recording::Carried::Table { columns, keys, cells } = &carried.body else { return Err(damaged(name, "the session it was seeded from holds no table of lines")) };
+            let at = |row: usize, field: u16| cells.get(row * columns + usize::from(field)).cloned().unwrap_or(Cell::Absent);
+            let lines_of = keys.iter().enumerate().map(|(row, &key)| (key as u64, [at(row, crate::streams::NUMBER), at(row, crate::streams::MARK)])).collect();
+            let gone_now = answers.take(gone_alive)?.keys.iter().map(|(key, _)| key as u64).collect();
+            lines.inherited = Some(Inherited { run: parent, lines: lines_of, gone: gone_now });
+            if let Some(slot) = gone_moves {
+                match answers.take(slot)? {
+                    Moves::Set(set) => changes.extend(set.into_iter().map(|(hour, key, cell)| (hour, SERIES_COLUMNS.len(), key as u64, cell))),
+                    Moves::Whole(why) => return Err(damaged(name, format!("its dropped lines moved as a whole ({why:?}) inside hours of one standing"))),
+                }
+            }
+        }
         let mut now = BTreeMap::from([(dataset::level::RECORDED, Held::Value(1))]);
-        for &key in lines.cells.keys() {
+        for key in lines.keys() {
             now.insert(key, lines.held(reader, name, key)?);
         }
         timeline.whole(run.first, now);
-        let mut changes: Vec<(i32, usize, u64, Cell<'static>)> = Vec::new();
         for (at, slot) in moves.into_iter().enumerate() {
             match answers.take(slot)? {
                 Moves::Set(set) => changes.extend(set.into_iter().map(|(hour, key, cell)| (hour, at, key as u64, cell))),
@@ -488,6 +654,14 @@ pub fn series_timeline(reader: &Reader, line: &Line, generation: &Generation, na
             while next < changes.len() && changes[next].0 == hour {
                 let (_, at, key, cell) = &changes[next];
                 match (*at, cell) {
+                    (at, cell) if at == SERIES_COLUMNS.len() => {
+                        if let Some(inherited) = lines.inherited.as_mut() {
+                            match cell {
+                                Cell::Absent => inherited.gone.remove(key),
+                                _ => inherited.gone.insert(*key),
+                            };
+                        }
+                    }
                     (0, Cell::Absent) => {
                         lines.cells.remove(key);
                     }
