@@ -14,6 +14,7 @@ test-support = []
 
 [dependencies]
 content-reader-defines.workspace = true
+engagement-fold.workspace = true
 replay-data.workspace = true
 replay-frame.workspace = true
 viewer-foundation.workspace = true
