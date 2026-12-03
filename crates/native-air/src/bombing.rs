@@ -545,8 +545,9 @@ impl Fold for Bombing {
             return;
         }
 
-        let mut all = self.refused || held.renamed() || held.whole();
-        if self.refused {
+        let back = self.refused;
+        let mut all = back || held.renamed() || held.whole();
+        if back {
             self.shown.refuse(None);
             self.refused = false;
         }
@@ -608,7 +609,7 @@ impl Fold for Bombing {
             }
         }
 
-        if lexical.complete() && (lexical.whole || lexical.moved || !lexical.quiet()) {
+        if lexical.complete() && (back || lexical.whole || lexical.moved || !lexical.quiet()) {
             let building_ids: Vec<u32> = self.damage.iter().flat_map(|(_, d)| d.by_building.keys().copied()).collect();
             for building_id in building_ids {
                 if self.spell(&lexical, building_id) {
