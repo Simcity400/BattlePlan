@@ -2146,6 +2146,7 @@ impl Shell {
             }
             held.failed = out.failed;
             held.note = out.note;
+            crate::missing::log_changed("battle window", &held.notes, &out.notes);
             held.notes = out.notes;
             held.hover = out.hover;
             if out.close {

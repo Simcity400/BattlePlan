@@ -1,6 +1,6 @@
 use scene_marks::{Build, Color, Key, Point, Rect, RectStyle, SceneBuilder, TextMeasure};
 use scene_style::{ChromeStyle, ColourRole, SpaceRole, Tokens, TypeRole};
-use widget_core::tooltip::{TipRow, TipValue, Tooltip};
+use widget_core::tooltip::{TipValue, Tooltip};
 
 pub const HEADER: f32 = app_state::details::HEADER;
 pub const CLOSE: &str = "Close";
@@ -30,28 +30,17 @@ pub struct Laid {
     pub content: f32,
 }
 
-fn why(reason: &str) -> Option<&str> {
-    (!reason.is_empty()).then_some(reason)
-}
-
-pub fn value_text(value: &TipValue) -> (String, Option<&str>, bool) {
+pub fn value_text(value: &TipValue) -> (String, bool) {
     match value {
-        TipValue::Figure(text) | TipValue::Text(text) => (text.clone(), None, false),
-        TipValue::Partial { figure, reason } => (format!("{figure} ({})", widget_core::format::PARTIAL_LABEL), why(reason), false),
-        TipValue::AtLeast { figure, reason } => (format!("≥ {figure}"), why(reason), false),
-        TipValue::NotRecorded(reason) => (widget_core::format::NOT_RECORDED_LABEL.to_owned(), why(reason), true),
-        TipValue::NotApplicable(reason) => (widget_core::format::NOT_APPLICABLE_LABEL.to_owned(), why(reason), true),
-        TipValue::Pending(reason) => (widget_core::format::LOADING_LABEL.to_owned(), why(reason), true),
+        TipValue::Figure(text) | TipValue::Text(text) => (text.clone(), false),
+        TipValue::Partial { figure, .. } | TipValue::AtLeast { figure, .. } => (figure.clone(), false),
+        TipValue::NotRecorded(_) | TipValue::NotApplicable(_) => (crate::missing::DASH.to_owned(), true),
+        TipValue::Pending(_) => (crate::missing::BUSY.to_owned(), true),
     }
 }
 
-fn row_height(row: &TipRow, first: f32) -> f32 {
-    let reason = value_text(&row.value).1.is_some();
-    if reason { first + first } else { first }
-}
-
 pub fn content_height(facts: &Tooltip, c: &ChromeStyle) -> f32 {
-    facts.rows.iter().map(|row| row_height(row, c.detail_row_height)).sum()
+    facts.rows.len() as f32 * c.detail_row_height
 }
 
 pub fn dated(facts: &Tooltip) -> Option<String> {
@@ -95,13 +84,12 @@ pub fn lay(title: &str, facts: &Tooltip, size: (f32, f32), scroll: f32, focused:
     b.set_clip(clip);
     let label_style = tokens.type_scale.get(TypeRole::Body);
     let value_style = tokens.type_scale.get(TypeRole::Figure);
-    let quiet_style = tokens.type_scale.get(TypeRole::Label);
     let mut y = top - scroll;
     let indent = tokens.space.get(SpaceRole::Lg);
     for (at, row) in facts.rows.iter().enumerate() {
-        let rh = row_height(row, c.detail_row_height);
+        let rh = c.detail_row_height;
         let line = Rect::new(0.0, y, w, y + rh);
-        let (value, reason, missing) = value_text(&row.value);
+        let (value, missing) = value_text(&row.value);
         if line.y1 > body.y0 && line.y0 < body.y1 {
             let left = pad + if row.indent { indent } else { 0.0 };
             let shaped_value = text.shape(&value, &value_style, None);
@@ -110,10 +98,6 @@ pub fn lay(title: &str, facts: &Tooltip, size: (f32, f32), scroll: f32, focused:
             b.text(Key::of(("detail value", at)), Point::new(w - pad - shaped_value.width, widget_core::ctx::baseline(y, first, &shaped_value)), &shaped_value, value_ink);
             let label = text.shape(&row.label, if row.strong { &title_style } else { &label_style }, Some((w - pad - pad - pad - shaped_value.width - left).max(0.0)));
             b.text(key(Part::Row(at)), Point::new(left, widget_core::ctx::baseline(y, first, &label)), &label, ink(ColourRole::TextPrimary));
-            if let Some(reason) = reason {
-                let shaped = text.shape(reason, &quiet_style, Some((w - left - pad).max(0.0)));
-                b.text(Key::of(("detail reason", at)), Point::new(left, widget_core::ctx::baseline(y + first, first, &shaped)), &shaped, ink(ColourRole::TextSecondary));
-            }
             if focused == Some(Part::Row(at)) {
                 b.rect(Key::of(("detail row focus", at)), line, &RectStyle::fill(Color::hex(0x000000).with_alpha(0.0)).stroke(c.focus_stroke, ink(ColourRole::FocusRing)));
             }
@@ -122,11 +106,7 @@ pub fn lay(title: &str, facts: &Tooltip, size: (f32, f32), scroll: f32, focused:
             }
             hits.push((line, Part::Row(at)));
         }
-        let spoken = match reason {
-            Some(reason) => format!("{value}, {reason}"),
-            None => value,
-        };
-        nodes.push(crate::access::Node { key: key(Part::Row(at)), parent: None, role: egui::accesskit::Role::ListItem, actionable: false, name: row.label.clone(), value: Some(spoken), bounds: line });
+        nodes.push(crate::access::Node { key: key(Part::Row(at)), parent: None, role: egui::accesskit::Role::ListItem, actionable: false, name: row.label.clone(), value: Some(value), bounds: line });
         y += rh;
     }
     b.set_clip(scene_marks::ClipId::WIDGET);

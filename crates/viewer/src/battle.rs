@@ -26,9 +26,8 @@ const SETTLED: f32 = 10.0;
 const STEPS_BEFORE_SEEK: Hour = 32;
 const ANIMATION_FRAME: Duration = Duration::from_millis(50);
 
-pub const PREPARING_ART: &str = "Preparing the battle window’s art…";
-pub const LOADING_ART: &str = "Loading battle window art…";
-pub const READING: &str = "Reading the battle…";
+pub const BUSY: &str = "\u{2026}";
+pub const HOUR_MISSING: &str = "Battle data missing at this hour";
 pub const NOT_COVERED: &str = "The recording does not cover this hour of the battle.";
 pub const AS_A_SIDE: &str = "The battle window opens as one of the battle's countries.";
 pub const ART_FAILED: &str = "The battle window's art could not be prepared.";
@@ -250,14 +249,14 @@ impl View {
             self.art = match receiver.try_recv() {
                 Ok(Ok(icons)) => Self::reader(&self.content, &self.replay, self.battle, &self.device, &self.queue, icons),
                 Ok(Err(why)) => Art::Failed(why),
-                Err(mpsc::TryRecvError::Empty) => return Output { note: Some(PREPARING_ART.into()), ..Output::default() },
+                Err(mpsc::TryRecvError::Empty) => return Output { note: Some(BUSY.into()), ..Output::default() },
                 Err(mpsc::TryRecvError::Disconnected) => Art::Failed(ART_FAILED.into()),
             };
         }
         let reader = match &mut self.art {
             Art::Ready(reader) => reader,
             Art::Failed(why) => return Output { note: Some(why.clone()), failed: true, ..Output::default() },
-            Art::Warming(_) => return Output { note: Some(PREPARING_ART.into()), ..Output::default() },
+            Art::Warming(_) => return Output { note: Some(BUSY.into()), ..Output::default() },
         };
         let time = SETTLED + self.opened.elapsed().as_secs_f32();
         let mut out = Output::default();
@@ -307,7 +306,11 @@ impl View {
             self.picture = None;
         }
         out.presented = reader.presented();
-        out.notes = if out.presented.is_some() && reader.refused.is_none() { reader.notes.clone() } else { Vec::new() };
+        out.notes = match &reader.refused {
+            Some((_, why)) => vec![why.clone()],
+            None if out.presented.is_some() => reader.notes.clone(),
+            None => Vec::new(),
+        };
         out.close = std::mem::take(&mut reader.closes);
         if let (Some(pointer), Some(picture)) = (pointer.as_ref(), self.picture.as_ref()) {
             let [x, y, w, h] = placed(picture);
@@ -546,11 +549,11 @@ impl Reader {
         self.settle_art(wake);
         let (refused, art) = picture_reply(self.refused.as_ref(), || self.window.loading_art().then_some(()));
         let note = if art.is_some() {
-            Some(LOADING_ART.to_owned())
-        } else if let Some((_, why)) = refused {
-            Some(why.clone())
+            Some(BUSY.to_owned())
+        } else if refused.is_some() {
+            Some(HOUR_MISSING.to_owned())
         } else if self.drawn.is_none() {
-            Some(READING.to_owned())
+            Some(BUSY.to_owned())
         } else {
             None
         };
