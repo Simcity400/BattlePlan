@@ -11,6 +11,7 @@ pub enum Row {
     Empty,
     Refused,
     Resolved,
+    Both,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,6 +88,10 @@ const UNPLACED: &str = "This ace's country is not placed, and the reason is not 
 
 fn every_row(_: &str) -> Row {
     Row::Country
+}
+
+fn resolved_and_country(_: &str) -> Row {
+    Row::Both
 }
 
 fn owner_or_pair(key: &str) -> Row {
@@ -171,11 +176,16 @@ pub const NAMINGS: &[Naming] = &[
         &[dataset::NAME.key, dataset::PAINT.key, dataset::ART.key, "specialization"],
         native_research::projects::project_names_named,
     ),
-    naming(
-        "air.aces",
-        Some(Country { name: "country", paint: "", art: "flag", row: every_row, refused: "", part: Part::Cell("country-tag"), hour: When::Asked, slots: true }),
-        ACE,
-        &[],
+    resolved(
+        naming(
+            "air.aces",
+            Some(Country { name: "country", paint: "", art: "flag", row: resolved_and_country, refused: "", part: Part::Cell("country-tag"), hour: When::Asked, slots: true }),
+            ACE,
+            &[],
+        ),
+        Some(dataset::NAME.key),
+        &[dataset::NAME.key, dataset::ART.key, "aircraft", "aircraft-art", "killer"],
+        native_air::aces::named,
     ),
     resolved(naming("economy.market-ledger", None, MARKET, &[]), Some("equipment"), &["equipment", "equipment-art"], native_economy::ledger::named),
     resolved(naming("intelligence.operations-log", None, OPERATION, &[]), Some("operation"), &["operation", "art", "outcome"], native_intelligence::operations_log::named),
@@ -294,7 +304,7 @@ impl Columns {
             cells[*at] = cell.clone();
         }
         let row = naming.country.map(|country| (country.row)(key));
-        let answer = naming.resolver.filter(|_| matches!(row, None | Some(Row::Resolved))).and_then(|resolver| (resolver.resolve)(facts, key, name_key, asked));
+        let answer = naming.resolver.filter(|_| matches!(row, None | Some(Row::Resolved | Row::Both))).and_then(|resolver| (resolver.resolve)(facts, key, name_key, asked));
         let by_country = match answer {
             Some(Named::Cells(found)) => {
                 for (at, cell) in self.resolved.iter().zip(found) {
@@ -302,7 +312,10 @@ impl Columns {
                         cells[*at] = cell;
                     }
                 }
-                return;
+                if row != Some(Row::Both) {
+                    return;
+                }
+                false
             }
             Some(Named::Country) => true,
             Some(Named::CountryAt { part, hour }) => {
@@ -322,7 +335,7 @@ impl Columns {
             Row::Empty => [Cell::Empty, Cell::Empty, Cell::Empty],
             Row::Resolved if by_country => self.country(country, key, cells, asked, &facts.identities, shared),
             Row::Refused | Row::Resolved => [self.row_refused.clone(), Cell::Empty, Cell::Empty],
-            Row::Country => self.country(country, key, cells, asked, &facts.identities, shared),
+            Row::Country | Row::Both => self.country(country, key, cells, asked, &facts.identities, shared),
         };
         for (at, cell) in [self.name, self.paint, self.art].into_iter().zip(named) {
             if let Some(at) = at {
