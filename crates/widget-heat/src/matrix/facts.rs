@@ -2,7 +2,6 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use widget_core::art::ART_UNSHOWN;
 use widget_core::format::{FormatOptions, format_text};
 use widget_core::model::{Cell, RowKey, Table};
 use widget_core::tooltip::{TipRow, TipValue};
@@ -16,7 +15,6 @@ use widget_core::value::{Bound, Reason};
 use widget_core::Fixed;
 
 pub const OWN: &str = "Own";
-const PICTURE: &str = "Picture";
 
 pub fn name_of(t: &TextValue) -> Formatted {
     format_text(t, &FormatOptions { figure: Some("Name"), ..FormatOptions::default() })
@@ -148,9 +146,7 @@ pub fn row<'a>(m: &'a MatrixModel, i: usize) -> RowFacts<'a> {
 
 impl RowFacts<'_> {
     pub fn margin_shown(&self) -> Option<Shown> {
-        let own = Shown::of(self.margin.as_ref()?.text().look);
-        let cap = self.cap.as_ref().map_or(Shown::Exact, |c| Shown::of(c.text().look));
-        Some(if own == Shown::Exact && cap != Shown::Exact { Shown::Partial } else { own })
+        Some(Shown::of(self.margin.as_ref()?.text().look))
     }
 
     pub fn margin_printed(&self) -> Option<String> {
@@ -168,7 +164,6 @@ impl RowFacts<'_> {
             said.push(format!("{} {}{of}", m.label, m.text().spoken));
         }
         said.extend(self.trailing.as_ref().map(|t| t.spoken.clone()));
-        said.extend(self.art.as_ref().map(|a| format!("{a} {ART_UNSHOWN}")));
         said.join(", ")
     }
 
@@ -182,9 +177,6 @@ impl RowFacts<'_> {
         }
         if let Some(t) = &self.trailing {
             rows.push(TipRow::of("", t));
-        }
-        if let Some(a) = &self.art {
-            rows.push(TipRow::new(PICTURE, TipValue::NotRecorded(format!("{a} {ART_UNSHOWN}"))));
         }
         rows
     }
@@ -283,7 +275,7 @@ impl Tally {
             (Range::Data, Ramp::Diverging, Some(m)) => (mid.difference(&m).unwrap_or_else(|_| unknown()), Value::sum([&mid, &m]).unwrap_or_else(|_| unknown())),
             (Range::Data, Ramp::Diverging, None) => (unknown(), unknown()),
         };
-        let seen = Seen { missing: self.missing > 0, partial: self.partial > 0, not_applicable: self.not_applicable > 0 };
+        let seen = Seen { missing: self.missing > 0, partial: self.partial > 0, not_applicable: self.not_applicable > 0, ..Seen::default() };
         Census { span: Span { low, high, midpoint: scale.midpoint, ramp: scale.ramp }, seen, words: self.words.keys().cloned().collect() }
     }
 }

@@ -2,6 +2,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use widget_core::date::format_hour_span;
+use widget_core::missing::{DATA_MISSING, RECORDING_GAP};
 use widget_core::model::{Cell, RowKey};
 use widget_core::tooltip::{TipRow, TipValue};
 use widget_core::value::Reason;
@@ -13,7 +14,6 @@ use crate::scale::Category;
 use crate::span::{Seen, Span};
 
 pub const UNCOVERED: &str = "Not recorded at this hour";
-pub const UNSHARED: &str = "Not recorded for the rest of this run";
 const WHEN: &str = "When";
 
 pub fn unread() -> Value {
@@ -61,12 +61,14 @@ impl TileFacts<'_> {
     pub fn shown(&self) -> Shown {
         match &self.said {
             Said::Figure(f) => Shown::of(f.text().look),
-            Said::Category(..) => Shown::Exact,
-            Said::Parts(parts, sum) => {
-                let whole = sum.exact().is_some_and(|s| s == widget_core::Fixed::integer(1));
-                let any_partial = parts.iter().any(|p| !matches!(p.share.text().look, Look::Figure | Look::Zero));
-                if whole && !any_partial { Shown::Exact } else { Shown::Partial }
-            }
+            Said::Category(..) | Said::Parts(..) => Shown::Exact,
+        }
+    }
+
+    pub fn whole(&self) -> bool {
+        match &self.said {
+            Said::Parts(parts, sum) => sum.exact().is_some_and(|s| s == widget_core::Fixed::integer(1)) && parts.iter().all(|p| matches!(p.share.text().look, Look::Figure | Look::Zero)),
+            Said::Figure(_) | Said::Category(..) => true,
         }
     }
 
@@ -82,13 +84,7 @@ impl TileFacts<'_> {
         match &self.said {
             Said::Figure(f) => f.text().spoken.clone(),
             Said::Category(_, label) => category_label(self, label),
-            Said::Parts(parts, _) => {
-                let mut said: Vec<String> = parts.iter().map(|p| format!("{} {}", p.label, p.share.text().spoken)).collect();
-                if self.shown() != Shown::Exact {
-                    said.push(UNSHARED.to_owned());
-                }
-                said.join(", ")
-            }
+            Said::Parts(parts, _) => parts.iter().map(|p| format!("{} {}", p.label, p.share.text().spoken)).collect::<Vec<_>>().join(", "),
         }
     }
 
@@ -102,22 +98,16 @@ impl TileFacts<'_> {
                     None => row,
                 }]
             }
-            Said::Parts(parts, _) => {
-                let mut rows: Vec<TipRow> = parts
-                    .iter()
-                    .map(|p| {
-                        let row = TipRow::of(p.label, p.share.text());
-                        match p.category.and_then(|c| c.paint) {
-                            Some(paint) => row.swatch(paint),
-                            None => row,
-                        }
-                    })
-                    .collect();
-                if self.shown() != Shown::Exact {
-                    rows.push(TipRow::new("", TipValue::NotRecorded(UNSHARED.to_owned())));
-                }
-                rows
-            }
+            Said::Parts(parts, _) => parts
+                .iter()
+                .map(|p| {
+                    let row = TipRow::of(p.label, p.share.text());
+                    match p.category.and_then(|c| c.paint) {
+                        Some(paint) => row.swatch(paint),
+                        None => row,
+                    }
+                })
+                .collect(),
         }
     }
 }
@@ -274,8 +264,12 @@ pub fn gap_at(m: &LanesModel, hour: i32) -> Option<&Reason> {
     gap_index(m, hour).map(|i| &m.spec.0.gaps[i].reason)
 }
 
-pub fn missing_at(m: &LanesModel, hour: i32) -> &str {
-    gap_at(m, hour).map_or(UNCOVERED, Reason::as_str)
+pub fn missing_at(m: &LanesModel, hour: i32) -> Reason {
+    gap_at(m, hour).cloned().unwrap_or_else(|| Reason::from(UNCOVERED))
+}
+
+pub fn missing_word(m: &LanesModel, hour: i32) -> &'static str {
+    if gap_at(m, hour).is_some() { RECORDING_GAP } else { DATA_MISSING }
 }
 
 pub fn at_hour<'a>(m: &LanesModel, runs: &[&'a Run], hour: i32) -> Option<&'a Run> {
@@ -306,9 +300,8 @@ pub fn census(m: &LanesModel, index: &Index) -> Census {
                 values.push(v);
             }
             Tile::Parts(_) => {
-                let t = tile(m, &run.tile);
-                if t.shown() != Shown::Exact {
-                    seen.partial = true;
+                if !tile(m, &run.tile).whole() {
+                    seen.unaccounted = true;
                 }
             }
             Tile::Category(_) => {}
@@ -319,8 +312,13 @@ pub fn census(m: &LanesModel, index: &Index) -> Census {
             continue;
         }
         let runs: Vec<&Run> = index.runs(m, &lane.key).collect();
-        if !uncovered(m, &runs).is_empty() {
-            seen.missing = true;
+        for (.., why) in uncovered(m, &runs) {
+            match why {
+                Some(_) => seen.gap = true,
+                None => seen.missing = true,
+            }
+        }
+        if seen.missing && seen.gap {
             break;
         }
     }

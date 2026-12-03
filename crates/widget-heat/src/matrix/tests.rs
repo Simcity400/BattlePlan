@@ -53,7 +53,7 @@ fn a_matrix_reads_its_cells_by_key_and_says_each_state() {
     assert_eq!(labels, ["Allies", "Axis"], "column groups are labelled over their span");
     let nodes = d.scene.semantics();
     let cell = nodes.iter().find(|n| n.role == Role::Cell && n.name == "German Reich → France").expect("the cell is a node");
-    assert_eq!(cell.value.as_ref().map(|v| v.spoken.as_str()), Some("Not recorded: Opinions not recorded"));
+    assert_eq!(cell.value.as_ref().map(|v| v.spoken.as_str()), Some("Data missing"));
 }
 
 #[test]
@@ -132,7 +132,7 @@ fn a_diverging_midpoint_sits_exactly_at_the_middle_of_the_ramp() {
 }
 
 #[test]
-fn every_state_a_cell_can_report_draws_a_different_scene_from_the_exact_one() {
+fn every_missing_state_a_cell_can_report_draws_a_different_scene_and_a_partial_one_draws_plain() {
     let kit = Kit::new();
     let one = |v: Entry| {
         let mut b = MatrixBuilder::new(1, Scale::sequential(Format::Integer).fixed(Fixed::ZERO, Fixed::integer(100)));
@@ -147,7 +147,12 @@ fn every_state_a_cell_can_report_draws_a_different_scene_from_the_exact_one() {
     };
     let (exact, s) = scene(&one(Entry::value(known(40))));
     assert_eq!(s, Some(Shown::Exact));
-    for (v, want) in [(partial(40), Shown::Partial), (at_least(40), Shown::AtLeast), (unread(), Shown::Missing), (Value::NotApplicable(reason("Outside the selected group")), Shown::Withheld)] {
+    for v in [partial(40), at_least(40)] {
+        let (other, s) = scene(&one(Entry::value(v.clone())));
+        assert_eq!(s, Some(Shown::Exact), "{v:?}");
+        assert_eq!(other, exact, "{v:?} draws as an exact 40");
+    }
+    for (v, want) in [(unread(), Shown::Missing), (Value::NotApplicable(reason("Outside the selected group")), Shown::Withheld)] {
         let (other, s) = scene(&one(Entry::value(v.clone())));
         assert_eq!(s, Some(want), "{v:?}");
         assert_ne!(other, exact, "{want:?} draws the same scene as an exact 40");
@@ -155,7 +160,7 @@ fn every_state_a_cell_can_report_draws_a_different_scene_from_the_exact_one() {
 }
 
 #[test]
-fn a_missing_cell_is_hatch_alone_and_never_the_lowest_ramp_colour() {
+fn a_missing_cell_is_the_neutral_ground_and_never_the_lowest_ramp_colour() {
     let kit = Kit::new();
     let mut b = MatrixBuilder::new(1, Scale::sequential(Format::Integer));
     b.column("a", Head::named("A")).column("b", Head::named("B"));
@@ -163,8 +168,8 @@ fn a_missing_cell_is_hatch_alone_and_never_the_lowest_ramp_colour() {
     let m = b.build().unwrap();
     let d = draw::<HeatMatrix>(&kit, &m, None, &MatrixState::default(), body(400.0, 200.0));
     let cells = &d.layout.visible[0].cells;
-    assert!(matches!(cells[0].look, CellLook::Ramp { t, hatch: false } if t.from == 0.0), "zero is the first step, a real colour");
-    assert_eq!(cells[1].look, CellLook::Hatch);
+    assert!(matches!(cells[0].look, CellLook::Ramp { t } if t.from == 0.0), "zero is the first step, a real colour");
+    assert_eq!(cells[1].look, CellLook::Missing);
 }
 
 #[test]
@@ -521,7 +526,7 @@ fn kit_of<'a>(kit: &'a Kit, view: &'a dyn Fn(&MatrixLayout) -> String, refused: 
 }
 
 fn summary(l: &MatrixLayout) -> String {
-    let rows: Vec<String> = l.visible.iter().map(|p| format!("{:?} {:?}", (p.index, &p.key, p.y, p.head, &p.art, p.stripe, &p.name, p.name_tab), (p.name_shown, &p.art_unshown, p.divider, &p.cells, &p.trailing, &p.margin, &p.spoken))).collect();
+    let rows: Vec<String> = l.visible.iter().map(|p| format!("{:?} {:?}", (p.index, &p.key, p.y, p.head, &p.art, p.stripe, &p.name), (p.name_shown, &p.art_unshown, p.divider, &p.cells, &p.trailing, &p.margin, &p.spoken))).collect();
     format!("{:?}\n{}\n{:?}\n{:?}\n{:?}", l.geo, rows.join("\n"), l.columns, l.legend, (l.cols, l.rows_window, l.scroll_x, l.scroll_y))
 }
 
@@ -585,7 +590,7 @@ proptest! {
                     prop_assert!(matches!(c.shown, Shown::Missing | Shown::Withheld), "{:?} shown {:?}", c.column, c.shown);
                     prop_assert!(!matches!(c.look, CellLook::Ramp { .. }), "{:?} took a ramp colour", c.column);
                 }
-                prop_assert_eq!(matches!(c.look, CellLook::Ramp { hatch: true, .. } | CellLook::Hatch), matches!(c.shown, Shown::Partial | Shown::AtLeast | Shown::Missing));
+                prop_assert_eq!(c.look == CellLook::Missing, c.shown == Shown::Missing);
             }
         }
     }
@@ -673,7 +678,7 @@ fn independent_matrix_facts_hold_on_kept_and_rebuilt_panels() {
         let l = p.layout().ok_or("no layout")?;
         let r = l.placed(&RowKey::from("GER")).ok_or("no row")?;
         match r.cells.iter().find(|c| &*c.column == "FRA") {
-            Some(c) if c.look == CellLook::Hatch && c.shown == Shown::Missing => Ok(()),
+            Some(c) if c.look == CellLook::Missing && c.shown == Shown::Missing => Ok(()),
             other => Err(format!("{other:?}")),
         }
     };
@@ -686,13 +691,13 @@ fn independent_matrix_facts_hold_on_kept_and_rebuilt_panels() {
     let neutral = |p: &Panel<HeatMatrix>| {
         let l = p.layout().ok_or("no layout")?;
         match l.visible.first().and_then(|r| r.cells.first()).map(|c| c.look) {
-            Some(CellLook::Ramp { t, hatch: false }) if t.from == f32::midpoint(0.0, 1.0) => Ok(()),
+            Some(CellLook::Ramp { t }) if t.from == f32::midpoint(0.0, 1.0) => Ok(()),
             other => Err(format!("{other:?}")),
         }
     };
     let facts = [
         Expected { name: "a pinned cell still names its pair after the columns reverse", steps: vec![step(first.clone(), Vec::new()), step(first.clone(), vec![Poke::Click(target), Poke::Key(widget_core::Nav::Pin)]), step(reversed, Vec::new())], holds: &pinned },
-        Expected { name: "an unread pair is hatch alone, not the lowest colour", steps: vec![step(first, Vec::new())], holds: &unread_not_lowest },
+        Expected { name: "an unread pair is the neutral ground, not the lowest colour", steps: vec![step(first, Vec::new())], holds: &unread_not_lowest },
         Expected { name: "zero on a diverging ramp is its neutral middle", steps: vec![step(midpoint, Vec::new())], holds: &neutral },
     ];
     assert_eq!(expected_facts_hold(&check, &facts), Ok(()));
@@ -740,19 +745,14 @@ fn the_legend_never_drops_what_explains_a_mark() {
         let d = draw::<HeatMatrix>(&kit, &m, None, &MatrixState::default(), body(w, 400.0));
         let placed = &d.layout.legend_marks;
         let swatches: Vec<Sample> = placed.marks.iter().filter_map(|k| if let Mark::Swatch { look, .. } = k { Some(*look) } else { None }).collect();
-        assert!(swatches.len() >= 2 && swatches[0] == Sample::Hatch && swatches[1] == Sample::Partial, "at {w}: the two state swatches come first: {swatches:?}");
+        assert_eq!(swatches.first(), Some(&Sample::Missing), "at {w}: the missing state comes first: {swatches:?}");
         let rows = d.layout.geo.legend.map(|r| (r.height() / st.legend_height).round() as usize);
-        let tops: std::collections::BTreeSet<u32> = placed.marks.iter().filter_map(|k| if let Mark::Swatch { rect, look: Sample::Hatch | Sample::Partial, .. } = k { Some(rect.y0.to_bits()) } else { None }).collect();
-        if w <= 200.0 {
-            assert_eq!(rows, Some(2), "at {w}: the states take a second row rather than leave");
-            assert_eq!(tops.len(), 2);
-            assert!(!placed.ramp, "at {w}: the ramp gives way first");
+        assert_eq!(rows, Some(1), "at {w}: one state keeps one row");
+        if !placed.ramp {
             assert!(HeatMatrix::drawn(&m, &d.layout).iter().all(|x| &*x.subject != "legend"), "a ramp not drawn is not reported");
-        } else {
-            assert_eq!(rows, Some(1));
         }
         if w >= 1200.0 {
-            assert!(placed.ramp && swatches.len() == 3, "wide: states, ramp and the word all fit: {swatches:?}");
+            assert!(placed.ramp && swatches.len() == 2, "wide: the state, ramp and the word all fit: {swatches:?}");
         }
     }
 }

@@ -16,6 +16,8 @@ pub struct Span {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Seen {
     pub missing: bool,
+    pub gap: bool,
+    pub unaccounted: bool,
     pub partial: bool,
     pub not_applicable: bool,
 }
