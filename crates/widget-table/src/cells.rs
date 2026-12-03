@@ -44,6 +44,7 @@ pub struct CellCx<'a, 'b> {
     pub hover: bool,
     pub sorted: bool,
     pub paint: Option<Paint>,
+    pub density: scene_style::Density,
     pub cx: &'a Ctx<'b>,
     pub marks: Vec<Mark>,
     pub areas: Vec<(crate::layout::TableTarget, Rect)>,
@@ -374,7 +375,7 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
         && measured.is_some_and(|m| !m.is_zero())
         && let Some(n) = now
     {
-        let behind = st.behind_bar_height.get(cc.model.spec().density);
+        let behind = st.behind_bar_height.get(cc.density);
         if behind <= cc.height {
             let later = cc.later(n, f.bar.is_some());
             let y = (cc.mid() - f32::midpoint(behind, 0.0)).round();
@@ -443,7 +444,10 @@ fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: 
     let role = if cc.strong && status.is_none() { TypeRole::BodyStrong } else { st.name_font };
     cc.shown(Field::Value, facts::shown(f));
     let tag = country.filter(|_| !f.look.is_missing());
-    let end = if tag.is_some() {
+    let flag_only = tag.is_some() && !cc.col.names && who.is_some_and(|w| w.art.is_some());
+    let end = if flag_only {
+        x
+    } else if tag.is_some() {
         let t = cc.cx.fit_group_label(&f.drawn, tag, cc.col.use_tags, role, (right - x).max(0.0));
         x + cc.text_at(x, t, ink)
     } else {
@@ -453,8 +457,10 @@ fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: 
     if let Some(n) = note {
         let ink = cc.secondary();
         let s = if who.is_some() { format!(" \u{b7} {}", n.text().drawn) } else { format!(" {}", n.text().drawn) };
-        cc.left_text(end, &s, st.note_font, ink, right - end);
-        cc.shown(Field::Note, Shown::Exact);
+        if !flag_only {
+            cc.left_text(end, &s, st.note_font, ink, right - end);
+            cc.shown(Field::Note, Shown::Exact);
+        }
         printed.push_str(&s);
     }
     printed
@@ -487,6 +493,15 @@ fn list(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, l: &Listed<'_>) -> Strin
             x += st.icon_gap;
             drawn.push(i.text().exact.clone());
         }
+    } else if cc.col.names && l.items.len() == 1 {
+        let (i, a) = (&l.items[0], l.arts[0]);
+        let art = a.cloned().unwrap_or_else(|| Art::new("", i.text().drawn.chars().next().map(String::from).unwrap_or_default()));
+        x += cc.art(x, st.flag_w, st.flag_h, &art, Field::Art(0), &facts.art) + st.flag_gap;
+        cc.shown(i.field, i.shown());
+        let ink = cc.primary();
+        let name = i.text().drawn.clone();
+        cc.left_text(x, &name, st.name_font, ink, (right - x).max(0.0));
+        drawn.push(i.text().exact.clone());
     } else {
         let step = st.flag_w + st.flags_gap;
         let n = l.items.len();

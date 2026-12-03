@@ -152,6 +152,7 @@ pub struct Look {
     pub narrow: Narrow,
     pub width: Width,
     pub grow: bool,
+    pub names: bool,
     pub icon: Option<Art>,
     pub missing: Option<Reason>,
     pub partial: Option<Reason>,
@@ -176,6 +177,7 @@ impl Look {
             narrow: Narrow::Keep,
             width: Width::Auto,
             grow: kind.grows(),
+            names: kind == Kind::Who,
             icon: None,
             missing: None,
             partial: None,
@@ -1082,7 +1084,7 @@ impl Codec for Look {
     fn encode(&self, w: &mut Writer) {
         self.kind.encode(w);
         put_u16(w, self.priority);
-        for b in [self.pinned, self.hideable, self.sortable, self.bars, self.hidden, self.grow] {
+        for b in [self.pinned, self.hideable, self.sortable, self.bars, self.hidden, self.grow, self.names] {
             w.bool(b);
         }
         w.list(&self.widest, |w, s| w.str(s));
@@ -1101,7 +1103,7 @@ impl Codec for Look {
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
         let kind = Kind::decode(r)?;
         let priority = u16_of(r)?;
-        let (pinned, hideable, sortable, bars, hidden, grow) = (r.bool()?, r.bool()?, r.bool()?, r.bool()?, r.bool()?, r.bool()?);
+        let (pinned, hideable, sortable, bars, hidden, grow, names) = (r.bool()?, r.bool()?, r.bool()?, r.bool()?, r.bool()?, r.bool()?, r.bool()?);
         let widest = r.list(Reader::str)?.into();
         Ok(Look {
             kind,
@@ -1112,6 +1114,7 @@ impl Codec for Look {
             bars,
             hidden,
             grow,
+            names,
             widest,
             unit: read_opt_str(r)?,
             hint: read_opt_str(r)?,

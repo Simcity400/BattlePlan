@@ -51,5 +51,5 @@ pub use geom::{Color, Point, Rect, Transform, Tween, Wave};
 pub use key::{Key, KeyMap, StableHasher};
 pub use pick::Reach;
 pub use scene::{Fades, Hit, Patch, Presented, ReconcileStats, Run, Scene, WidgetState};
-pub use semantics::{Node, NodeId, Role, SpokenValue};
+pub use semantics::{Grid, Node, NodeId, Role, SpokenValue};
 pub use text::{GlyphId, PlacedGlyph, ShapedText, TextMeasure};

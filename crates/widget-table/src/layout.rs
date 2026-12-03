@@ -12,6 +12,7 @@ use widget_core::value::Direction;
 use widget_core::{Art, ListState, Previous, Rows, Shown, Text};
 
 use crate::cells::{self, CellCx};
+use crate::choices::Choices;
 use crate::facts::Field;
 use crate::family::TableFamily;
 use crate::fit::{self, Col, Fit};
@@ -24,6 +25,7 @@ pub enum TableTarget {
     Cell(RowKey, Arc<str>),
     Toggle(RowKey),
     Head(Arc<str>),
+    Edge(Arc<str>),
     Group { pane: u16, group: Option<Arc<str>> },
     Gap { pane: u16, first: i32 },
 }
@@ -46,7 +48,7 @@ impl TableTarget {
 
     pub fn column(&self) -> Option<&Arc<str>> {
         match self {
-            TableTarget::Cell(_, c) | TableTarget::Head(c) => Some(c),
+            TableTarget::Cell(_, c) | TableTarget::Head(c) | TableTarget::Edge(c) => Some(c),
             _ => None,
         }
     }
@@ -61,6 +63,15 @@ pub struct TableState {
     pub cell: Option<Arc<str>>,
     pub scroll_x: f32,
     pub seen: Option<u64>,
+    pub choices: Arc<Choices>,
+    pub resizing: Option<Resize>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Resize {
+    pub column: Arc<str>,
+    pub from: f32,
+    pub width: f32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -312,7 +323,7 @@ impl TableLayout {
         (p.geo.top(local), p.geo.height(local))
     }
 
-    fn nav_of(&self, line: usize) -> Option<usize> {
+    pub(crate) fn nav_of(&self, line: usize) -> Option<usize> {
         let mut before = 0;
         for p in self.panes.iter().inspect(visit) {
             if let Some(k) = p.local(line).filter(|&k| k < p.geo.count) {
@@ -352,6 +363,7 @@ impl Rows<TableTarget> for TableRows<'_> {
         let l = self.layout;
         let line = match target {
             TableTarget::Head(k) => return l.heads.iter().any(|h| l.head_keys.get(h.column) == Some(k)).then_some(0),
+            TableTarget::Edge(_) => return None,
             TableTarget::Cell(_, c) if !l.fit.cols.iter().any(|col| l.head_keys.get(col.column) == Some(c)) => return None,
             TableTarget::Row(k) | TableTarget::Cell(k, _) | TableTarget::Toggle(k) => self.model.rows.position(k).and_then(|r| l.order.line_of(r))?,
             TableTarget::Group { pane, group } => l.special(&LineId::Group { pane: *pane, group: group.clone() })?,
@@ -379,8 +391,8 @@ impl Rows<TableTarget> for TableRows<'_> {
     }
 }
 
-pub fn row_height(model: &TableModel, st: &TableStyle) -> f32 {
-    let d = model.spec().density;
+pub fn row_height(model: &TableModel, choices: &Choices, st: &TableStyle) -> f32 {
+    let d = choices.density(model);
     if model.spec().media { st.media_row_height.get(d) } else { st.row_height.get(d) }
 }
 
@@ -517,7 +529,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     let st = &cx.styles.table;
     let spec = model.spec();
     let (before, mut old) = match previous {
-        Some(Previous { model: pm, next: pn, state: ps, body: pb, layout }) if same_frame(pm, model) => (Some(Before { model: pm, next: pn, state: ps, body: pb }), Some(layout)),
+        Some(Previous { model: pm, next: pn, state: ps, body: pb, layout }) if same_frame(pm, model) && ps.choices == state.choices => (Some(Before { model: pm, next: pn, state: ps, body: pb }), Some(layout)),
         _ => (None, None),
     };
     let order = match (&before, old.as_mut()) {
@@ -539,11 +551,11 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
                 Some(pick) => pick.iter().filter_map(|&l| order.lines.get(l as usize)).collect(),
                 None => order.lines.iter().collect(),
             };
-            let base = row_height(model, st).max(1.0);
+            let base = row_height(model, &state.choices, st).max(1.0);
             let first = (state.list.scroll.max(0.0) / base).floor() as usize;
             let count = (body.height().max(0.0) / base).ceil() as usize + 1;
             let drawn: Vec<usize> = kept.into_iter().filter(|l| l.is_row()).skip(first).take(count).map(|l| l.row as usize).collect();
-            fit::fit(model, pane_w, sorted, Some(&drawn), cx)
+            fit::fit(model, pane_w, sorted, Some(&drawn), &state.choices, cx)
         }
     };
     let fit_kept = fit_reused || old.as_ref().is_some_and(|o| o.fit == fit);
@@ -573,7 +585,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     let end_note_h = if spec.end_note.is_some() { st.end_note_height } else { 0.0 };
     let rows_top = y;
     let viewport = (body.y1 - rows_top - end_note_h).max(1.0);
-    let base = row_height(model, st);
+    let base = row_height(model, &state.choices, st);
 
     let kept_chrome = match old.as_mut() {
         Some(o) if chrome_kept => {
@@ -729,7 +741,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         sort,
         nav,
         end_note,
-        density: spec.density,
+        density: state.choices.density(model),
         chrome,
         head_keys: model.columns().iter().map(|c| c.key.clone()).collect(),
     }
@@ -1165,6 +1177,7 @@ fn cell_out(g: &Step<'_, '_>, r: &RowCx, line: usize, ci: usize, c: &Col) -> Cel
         hover: r.hovered,
         sorted: g.sorted == Some(c.column),
         paint: r.paint,
+        density: g.state.choices.density(model),
         cx,
         marks: Vec::new(),
         areas: Vec::new(),
