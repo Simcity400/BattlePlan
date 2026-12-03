@@ -27,6 +27,18 @@ FAKE_CARGO = textwrap.dedent("""\
 """)
 
 
+TUI = """\
+store: X:\\cache\\actions
+objects: 53984 (82.2 GiB); action results: 10731 (3.8 MiB)
+
+command                             state         hit   miss  unconsulted  bypass
+mbx clippy -p bake-app --all-targ…  live            0      0            0       0
+mbx test -p app-shell --lib --tes…  live           85      0           17       0
+mbx test -p widget-card --lib -- …  finished        0      1            2       0
+mbx check -p app-shell              abandoned     155      0            0       3
+"""
+
+
 class Clock:
     def __init__(self):
         self.now = 1_800_000_000
@@ -94,18 +106,17 @@ class Warmer(unittest.TestCase):
     def cargo(self, **extra):
         return cache_warmer.Cargo({**self.environ, **extra}, self.lock, poll=0)
 
-    def step(self, **extra):
-        return cache_warmer.step(self.state, self.repo, self.cargo(**extra), self.clock, self.lock)
+    def step(self, busy=lambda: [], **extra):
+        return cache_warmer.step(self.state, self.repo, self.cargo(**extra), busy, self.clock, self.lock)
 
-    def test_a_commit_builds_every_lane_in_its_own_clean_checkout_at_low_priority_app_first(self):
+    def test_by_default_only_the_app_trees_type_check_and_test_targets_build_in_its_own_checkout_at_low_priority(self):
         sha = cache_warmer.enqueue(self.repo, "HEAD")
         self.assertEqual(self.step(), "done")
         calls = self.calls()
-        self.assertEqual([call["args"][0] for call in calls], ["clippy", "build", "clippy", "build", "build"])
-        self.assertEqual(calls[0]["args"][:5], ["clippy", "-p", "app-shell", "-p", "low"])
-        self.assertNotIn("other", calls[0]["args"])
-        self.assertIn("--workspace", calls[2]["args"])
-        self.assertEqual(calls[-1]["args"], ["build", "--release", "-p", "app-shell"])
+        self.assertEqual([call["args"] for call in calls], [
+            ["clippy", "-p", "app-shell", "-p", "low", "--all-targets", "--no-deps", "--keep-going"],
+            ["build", "-p", "app-shell", "-p", "low", "--all-targets", "--keep-going"],
+        ])
         checkout = Path(calls[0]["cwd"]).resolve()
         self.assertEqual(checkout, (self.work / cache_warmer.CHECKOUT).resolve())
         self.assertEqual(self.git("rev-parse", "HEAD", cwd=checkout), sha)
@@ -117,7 +128,53 @@ class Warmer(unittest.TestCase):
         self.assertEqual((record["outcome"], record["commit"]), ("done", sha))
         self.assertEqual({lane["cache"] for lane in record["lanes"]}, {"mbx[cache]: 7 hits, 2 misses"})
         self.assertEqual(list(self.state.queue.iterdir()), [])
-        self.assertIn("mbx[cache]: 7 hits, 2 misses", cache_warmer.status(self.repo))
+        shown = cache_warmer.status(self.repo)
+        self.assertIn("mbx[cache]: 7 hits, 2 misses", shown)
+        self.assertIn(f"workspace (the whole workspace's type-check and targets): off; a line `workspace` in {self.state.lanes} turns it on", shown)
+
+    def test_a_line_in_the_lanes_file_turns_on_an_optional_lane_and_only_missing_lanes_build(self):
+        cache_warmer.enqueue(self.repo, "HEAD")
+        self.assertEqual(self.step(), "done")
+        self.state.lanes.write_text("release\nwrkspace\n", encoding="utf-8")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.assertEqual(self.step(), "done")
+        self.assertEqual([call["args"] for call in self.calls()[2:]], [["build", "--release", "-p", "app-shell"]])
+        self.assertIn("not lanes, ignored: wrkspace", cache_warmer.status(self.repo))
+        self.state.lanes.write_text("release\nworkspace\n", encoding="utf-8")
+        self.assertEqual(self.step(), "done")
+        self.assertEqual([call["args"][:2] for call in self.calls()[3:]], [["clippy", "--workspace"], ["build", "--workspace"]])
+        record = self.state.done(self.git("rev-parse", "HEAD^{tree}"))
+        self.assertEqual([lane["lane"] for lane in record["lanes"]],
+                         ["type-check, app", "test targets, app", "release, app", "type-check, workspace", "targets, workspace"])
+        self.assertEqual(self.step(), "idle")
+
+    def test_it_stands_aside_before_each_lane_while_other_builds_are_live_however_long(self):
+        cache_warmer.enqueue(self.repo, "HEAD")
+        self.state.pid.write_text(f"{os.getpid()} {cache_warmer.identity(os.getpid())} 0", encoding="utf-8")
+        live = ["mbx test -p app-shell --lib"]
+        began = self.clock.now
+        for _ in range(3):
+            self.assertEqual(self.step(lambda: live), "busy")
+        self.assertEqual(self.calls(), [])
+        self.assertIn("standing aside: ", cache_warmer.status(self.repo, lambda: began + 10 * 60))
+        self.assertIn("(10 min). Live at", cache_warmer.status(self.repo, lambda: began + 10 * 60))
+        shown = cache_warmer.status(self.repo, lambda: began + 3 * 3600)
+        self.assertIn("a long wait: the cache has not been quiet for 3.0 h, and it still will not start", shown)
+        self.assertIn("mbx test -p app-shell --lib", shown)
+        answers = iter([[], live])
+        self.assertEqual(self.step(lambda: next(answers)), "busy")
+        self.assertEqual([call["args"][0] for call in self.calls()], ["clippy"])
+        self.assertEqual(self.state.done(self.git("rev-parse", "HEAD^{tree}"))["outcome"], "partial")
+        self.assertEqual(self.step(), "done")
+        self.assertEqual([call["args"][0] for call in self.calls()], ["clippy", "build"])
+        self.assertFalse(self.state.waiting.exists())
+        self.assertNotIn("standing aside", cache_warmer.status(self.repo))
+
+    def test_live_builds_are_the_rows_the_cache_shows_live(self):
+        self.assertEqual(cache_warmer.live_builds(TUI), ["mbx clippy -p bake-app --all-targ…", "mbx test -p app-shell --lib --tes…"])
+        self.assertEqual(cache_warmer.live_builds(TUI.split("mbx clippy")[0]), [])
+        with self.assertRaises(ValueError):
+            cache_warmer.live_builds("error: cache directory not found")
 
     def test_a_commit_whose_tree_was_built_is_skipped(self):
         cache_warmer.enqueue(self.repo, "HEAD")
@@ -132,7 +189,7 @@ class Warmer(unittest.TestCase):
         cache_warmer.enqueue(self.repo, "HEAD")
         self.assertEqual(self.step(FAKE_CARGO_FAIL="clippy"), "failed")
         record = self.state.done(self.git("rev-parse", "HEAD^{tree}"))
-        self.assertEqual([lane["exit"] for lane in record["lanes"]], [1, 0, 1, 0, 0])
+        self.assertEqual([lane["exit"] for lane in record["lanes"]], [1, 0])
         built = len(self.calls())
         self.assertEqual(self.step(), "idle")
         self.assertEqual(len(self.calls()), built)
@@ -144,7 +201,7 @@ class Warmer(unittest.TestCase):
         self.assertEqual(self.step(), "game lock")
         self.assertEqual(self.calls(), [])
         self.lock.rmdir()
-        self.assertEqual(self.step(FAKE_CARGO_HANG=str(self.lock)), "paused")
+        self.assertEqual(self.step(FAKE_CARGO_HANG=str(self.lock)), "game lock")
         self.assertEqual(len(self.calls()), 1)
         self.assertIsNone(self.state.done(self.git("rev-parse", "HEAD^{tree}")))
         self.assertEqual(self.step(), "game lock")
@@ -176,7 +233,7 @@ class Warmer(unittest.TestCase):
         self.addCleanup(held.close)
         self.assertIsNone(cache_warmer.hold_lock(self.state.lock))
         cache_warmer.enqueue(self.repo, "HEAD")
-        cache_warmer.run(self.repo, 0, self.environ, self.clock, lambda _: self.fail("waited"), self.lock)
+        cache_warmer.run(self.repo, 0, self.environ, self.clock, lambda _: self.fail("waited"), self.lock, lambda: [])
         self.assertEqual(self.calls(), [])
         held.close()
         crash = f"import sys; sys.path.insert(0, {str(ROOT / 'tools')!r}); import cache_warmer, os, pathlib; " \
@@ -189,8 +246,8 @@ class Warmer(unittest.TestCase):
             raise Stop
 
         with self.assertRaises(Stop):
-            cache_warmer.run(self.repo, 0, self.environ, self.clock, pause, self.lock)
-        self.assertEqual(len(self.calls()), 5)
+            cache_warmer.run(self.repo, 0, self.environ, self.clock, pause, self.lock, lambda: [])
+        self.assertEqual(len(self.calls()), 2)
         self.assertFalse(self.state.pid.exists())
 
     def test_setup_queues_the_worktrees_commit_and_starts_the_warmer_without_waiting(self):

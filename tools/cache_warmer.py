@@ -5,17 +5,20 @@ usage: python tools/cache_warmer.py status | stop | start | enqueue REF... | run
 Cargo goes through one cache shared by every checkout (ADR 1001, local build cache): a crate
 compiled anywhere restores everywhere, so only a new commit's changed crates are cold, for whoever
 builds them first. The warmer builds them first, once per machine, at the cache scheduler's low
-priority. Agents never wait for it or check it; they run cargo.
+priority, and only while no other build goes through the cache. Agents never wait for it or check
+it; they run cargo.
 
 tools/setup_worktree.py queues each new worktree's commit and runs `start`, which starts the warmer
 detached unless one already runs. The warmer builds every queued commit and the tip of the default
-branch and of each ref in the `watch` file (one per line): the type-check lane and every target of
-the desktop app's tree, then of the workspace, then the desktop app's release build. It builds in a
-clean checkout of its own beside the other worktrees, which nobody edits, records each commit's tree
-so the same content is never built twice, and records a tree with a failed lane as failed, never
-retried. It pauses while the game lock exists and refuses a shell that sets a variable changing
-compile keys. Its state is the folder `cache-warmer` in the git common directory. `status` says what
-it is doing and did; `stop` ends the process it recorded.
+branch and of each ref in the `watch` file (one per line). By default it builds what an agent's first
+commands need: the type-check lane and the test targets of the desktop app's tree. A line
+`workspace` in the `lanes` file adds the whole workspace's type-check and targets, a line `release`
+the desktop app's release build. It builds in a clean checkout of its own beside the other
+worktrees, which nobody edits, records each lane of each commit's tree so the same content is never
+built twice, and never retries a tree with a failed lane. Before each lane it stands aside while
+the game lock exists or any build through the cache is live, and it refuses a shell that sets a
+variable changing compile keys. Its state is the folder `cache-warmer` in the git common directory.
+`status` says what it is doing and did; `stop` ends the process it recorded.
 """
 import argparse
 from collections import Counter
@@ -24,6 +27,7 @@ from datetime import datetime
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -39,6 +43,13 @@ DEFAULT_BRANCH = "origin/main"
 POLL = 60
 KEEP_LOGS = 20
 SHOWN = 10
+LONG_WAIT = 3600
+APP_TREE = "{app tree}"
+OPTIONAL = {
+    "workspace": "the whole workspace's type-check and targets",
+    "release": "the desktop app's release build",
+}
+LIVE_ROW = re.compile(r"^(?P<command>.*?)\s+(?P<state>\S+)\s+\d+\s+\d+\s+\d+\s+\d+\s*$")
 CARGO_ENV = {"MBX_SCHEDULER_PRIORITY": "low", "MBX_LEARNED_INCREMENTAL": "0"}
 KEYED = (
     "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_RUSTFLAGS", "CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR",
@@ -175,6 +186,8 @@ class State:
     lock = property(lambda self: self.root / "lock")
     pid = property(lambda self: self.root / "pid")
     current = property(lambda self: self.root / "current.json")
+    waiting = property(lambda self: self.root / "waiting.json")
+    lanes = property(lambda self: self.root / "lanes")
     queue = property(lambda self: self.root / "queue")
     trees = property(lambda self: self.root / "trees")
     logs = property(lambda self: self.root / "logs")
@@ -224,13 +237,14 @@ def watched(state, repo):
 def pending(state, repo):
     """(commit, tree, queue entry or None) for each commit not yet built: queued ones newest first,
     then the watched branches' tips. Queue entries whose tree is recorded, or that name no commit, go."""
+    lanes = wanted(state)
     entries = sorted(state.queue.iterdir(), key=lambda path: (path.stat().st_mtime, path.name), reverse=True) if state.queue.is_dir() else []
     work = [(entry.name, entry) for entry in entries] + [(ref, None) for ref in watched(state, repo)]
     found, seen = [], set()
     for ref, entry in work:
         sha = resolve(repo, ref)
         tree = resolve(repo, ref, "tree") if sha else None
-        if tree is None or state.done(tree) is not None:
+        if tree is None or complete(state.done(tree), lanes):
             if entry is not None:
                 entry.unlink(missing_ok=True)
             continue
@@ -269,27 +283,82 @@ def prepare_checkout(state, repo, sha):
 @dataclass(frozen=True)
 class Lane:
     name: str
+    group: str | None
     args: tuple
 
 
-def lanes(checkout):
-    """What agents build, read from the checkout's own manifests: the desktop app's tree first (the
-    app and every crate its targets build on), then the whole workspace, then the app's release."""
+LANES = (
+    Lane("type-check, app", None, ("clippy", APP_TREE, "--all-targets", "--no-deps", "--keep-going")),
+    Lane("test targets, app", None, ("build", APP_TREE, "--all-targets", "--keep-going")),
+    Lane("type-check, workspace", "workspace", ("clippy", "--workspace", "--all-targets", "--no-deps", "--keep-going")),
+    Lane("targets, workspace", "workspace", ("build", "--workspace", "--all-targets", "--keep-going")),
+    Lane("release, app", "release", ("build", "--release", "-p", APP)),
+)
+
+
+def switched_on(state):
+    """The optional lane groups the `lanes` file turns on, and the lines it names that are none."""
+    try:
+        lines = [line.split("#", 1)[0].strip() for line in state.lanes.read_text(encoding="utf-8").splitlines()]
+    except OSError:
+        lines = []
+    named = {line for line in lines if line}
+    return named & OPTIONAL.keys(), sorted(named - OPTIONAL.keys())
+
+
+def wanted(state):
+    on, _ = switched_on(state)
+    return [lane for lane in LANES if lane.group is None or lane.group in on]
+
+
+def command(lane, checkout):
+    """A lane's cargo arguments in a checkout. The app tree is read from the checkout's manifests:
+    the desktop app and every crate its targets build on, so the list never needs keeping."""
+    if APP_TREE not in lane.args:
+        return lane.args
     crates = ci.crates_from_manifests(checkout) or {}
-    app = sorted(ci.test_reach(crates, {APP})) if APP in crates else []
-    packages = tuple(arg for name in app for arg in ("-p", name))
-    workspace = (
-        Lane("type-check, workspace", ("clippy", "--workspace", "--all-targets", "--no-deps", "--keep-going")),
-        Lane("targets, workspace", ("build", "--workspace", "--all-targets", "--keep-going")),
-    )
-    if not app:
-        return list(workspace)
-    return [
-        Lane("type-check, app", ("clippy", *packages, "--all-targets", "--no-deps", "--keep-going")),
-        Lane("targets, app", ("build", *packages, "--all-targets", "--keep-going")),
-        *workspace,
-        Lane("release, app", ("build", "--release", "-p", APP)),
-    ]
+    app = sorted(ci.test_reach(crates, {APP})) if APP in crates else [APP]
+    at = lane.args.index(APP_TREE)
+    return (*lane.args[:at], *(arg for name in app for arg in ("-p", name)), *lane.args[at + 1:])
+
+
+def complete(record, lanes):
+    """Whether a tree needs nothing more: a lane of it failed, or every wanted lane is recorded."""
+    if record is None:
+        return False
+    return record["outcome"] == "failed" or {lane.name for lane in lanes} <= {lane["lane"] for lane in record["lanes"]}
+
+
+def live_builds(text):
+    """The commands `mbx tui --once` shows as live: every cargo command going through the cache
+    on this machine now, whether it compiles, links or runs tests."""
+    lines = text.splitlines()
+    header = next((at for at, line in enumerate(lines) if line.split()[:2] == ["command", "state"]), None)
+    if header is None:
+        raise ValueError("no table of builds in the output of mbx tui --once")
+    rows = (LIVE_ROW.match(line) for line in lines[header + 1:])
+    return [row["command"].strip().replace("�", "…") for row in rows if row and row["state"] == "live"]
+
+
+class Activity:
+    """The builds that make the warmer stand aside: what the cache reports live. When it cannot say,
+    that is reported as a reason to wait, never taken as quiet."""
+
+    def __init__(self, environ=os.environ):
+        self.environ = environ
+
+    def __call__(self):
+        program = shutil.which("mbx", path=self.environ.get("PATH"))
+        if program is None:
+            return ["the cache's activity cannot be read: mbx is not on PATH"]
+        try:
+            result = subprocess.run([program, "tui", "--once"], env=dict(self.environ), stdin=subprocess.DEVNULL,
+                                    capture_output=True, timeout=120, encoding="utf-8", errors="replace")
+            if result.returncode:
+                raise ValueError(f"exit {result.returncode}: {result.stderr.strip()[-200:]}")
+            return live_builds(result.stdout)
+        except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+            return [f"the cache's activity cannot be read: {error}"]
 
 
 class Cargo:
@@ -328,47 +397,79 @@ class Cargo:
         return code, next((line.strip() for line in reversed(lines) if line.startswith("mbx[cache]")), None)
 
 
-def build(state, repo, sha, tree, entry, cargo, clock):
-    """Builds every lane of one commit and records its tree; "paused" when the game lock stopped it."""
-    checkout = prepare_checkout(state, repo, sha)
-    record = {"commit": sha, "tree": tree, "started": clock(), "lanes": []}
+def stand_aside(state, sha, lane, live, clock):
+    before = read_json(state.waiting)
+    since = before["since"] if before else clock()
+    write_json(state.waiting, {"commit": sha, "lane": lane.name, "since": since, "checked": clock(), "live": live})
+
+
+def build(state, repo, sha, tree, entry, cargo, busy, clock, lock):
+    """Builds the wanted lanes of one commit that its tree's record lacks, recording each as it ends.
+    Before each lane it returns "game lock" while the game lock exists and "busy" while another
+    build is live; else it returns the tree's outcome."""
+    record = state.done(tree) or {"commit": sha, "tree": tree, "started": clock(), "lanes": [], "outcome": "partial"}
     log = state.logs / f"{tree[:12]}.log"
-    state.say(clock, f"building {sha[:10]}")
-    for lane in lanes(checkout):
+    checkout = None
+    for lane in wanted(state):
+        if lane.name in {done["lane"] for done in record["lanes"]}:
+            continue
+        if lock.exists():
+            return "game lock"
+        live = busy()
+        if live:
+            stand_aside(state, sha, lane, live, clock)
+            return "busy"
+        state.waiting.unlink(missing_ok=True)
+        if checkout is None:
+            checkout = prepare_checkout(state, repo, sha)
+            state.say(clock, f"building {sha[:10]}")
         began = clock()
+        args = command(lane, checkout)
         write_json(state.current, {"commit": sha, "lane": lane.name, "since": began, "started": record["started"]})
-        result = cargo(lane.args, checkout, log)
+        result = cargo(args, checkout, log)
+        state.current.unlink(missing_ok=True)
         if result is None:
-            state.current.unlink(missing_ok=True)
-            state.say(clock, f"paused {sha[:10]} at {lane.name}: the game lock exists")
-            return "paused"
+            state.say(clock, f"stopped {sha[:10]} in {lane.name}: the game lock exists")
+            return "game lock"
         code, cache = result
-        record["lanes"].append({"lane": lane.name, "command": ["cargo", *lane.args], "exit": code, "seconds": round(clock() - began), "cache": cache})
-    failed = [lane["lane"] for lane in record["lanes"] if lane["exit"] != 0]
-    record.update(finished=clock(), outcome="failed" if failed else "done", log=str(log))
+        record["lanes"].append({"lane": lane.name, "command": ["cargo", *args], "exit": code, "seconds": round(clock() - began), "cache": cache})
+        record.update(finished=clock(), log=str(log), outcome="failed" if code else record["outcome"])
+        write_json(state.trees / f"{tree}.json", record)
+    failed = [done["lane"] for done in record["lanes"] if done["exit"] != 0]
+    record["outcome"] = "failed" if failed else "done"
     write_json(state.trees / f"{tree}.json", record)
     if entry is not None:
         entry.unlink(missing_ok=True)
-    state.current.unlink(missing_ok=True)
     for old in sorted(state.logs.glob("*.log"), key=lambda path: path.stat().st_mtime)[:-KEEP_LOGS]:
         old.unlink(missing_ok=True)
-    state.say(clock, f"{'FAILED' if failed else 'built'} {sha[:10]}{': ' + ', '.join(failed) + ' (not retried)' if failed else ''}")
+    if checkout is not None:
+        state.say(clock, f"{'FAILED' if failed else 'built'} {sha[:10]}{': ' + ', '.join(failed) + ' (not retried)' if failed else ''}")
     return record["outcome"]
 
 
-def step(state, repo, cargo, clock=time.time, lock=None):
-    """One unit of work: "game lock", "idle", or the outcome of building the next pending commit."""
-    if (lock or game_lock()).exists():
+def step(state, repo, cargo, busy, clock=time.time, lock=None):
+    """One unit of work: "game lock", "busy", "idle", or the outcome of building the next pending commit."""
+    lock = lock or game_lock()
+    if lock.exists():
         return "game lock"
     work = pending(state, repo)
     if not work:
+        state.waiting.unlink(missing_ok=True)
         return "idle"
-    return build(state, repo, *work[0], cargo, clock)
+    return build(state, repo, *work[0], cargo, busy, clock, lock)
 
 
-def run(repo, poll=POLL, environ=os.environ, clock=time.time, pause=time.sleep, lock=None):
+WAITING = {
+    "idle": "idle: every pending commit is built",
+    "game lock": "waiting: the game lock exists",
+    "busy": "standing aside: other builds are live",
+}
+
+
+def run(repo, poll=POLL, environ=os.environ, clock=time.time, pause=time.sleep, lock=None, busy=None):
     cargo_env(environ)
     lock = lock or game_lock()
+    busy = busy or Activity(environ)
     state = State.of(repo)
     held = hold_lock(state.lock)
     if held is None:
@@ -381,19 +482,20 @@ def run(repo, poll=POLL, environ=os.environ, clock=time.time, pause=time.sleep, 
         said = None
         while True:
             try:
-                did = step(state, repo, Cargo(environ, lock, poll), clock, lock)
+                did = step(state, repo, Cargo(environ, lock, poll), busy, clock, lock)
             except (GitError, RuntimeError, OSError) as error:
                 state.current.unlink(missing_ok=True)
                 did = f"error: {error}"
-            if did not in ("idle", "game lock") and not did.startswith("error"):
+            if did not in WAITING and not did.startswith("error"):
                 said = None
                 continue
             if did != said:
-                state.say(clock, {"idle": "idle: every pending commit is built", "game lock": "waiting: the game lock exists"}.get(did, did))
+                state.say(clock, WAITING.get(did, did))
                 said = did
             pause(poll)
     finally:
         state.current.unlink(missing_ok=True)
+        state.waiting.unlink(missing_ok=True)
         if running(state) == os.getpid():
             state.pid.unlink(missing_ok=True)
         held.close()
@@ -431,6 +533,7 @@ def stop(repo):
     kill_tree(pid)
     state.pid.unlink(missing_ok=True)
     state.current.unlink(missing_ok=True)
+    state.waiting.unlink(missing_ok=True)
     return f"stopped process {pid}"
 
 
@@ -438,13 +541,24 @@ def when(seconds, shape="%d %b %H:%M"):
     return datetime.fromtimestamp(seconds).strftime(shape)
 
 
-def status(repo):
+def status(repo, clock=time.time):
     state = State.of(repo)
     pid = running(state)
     lines = [f"running: process {pid}" if pid else "not running (python tools/cache_warmer.py start)"]
-    current = read_json(state.current)
+    current, waiting = read_json(state.current), read_json(state.waiting)
     if pid and current:
         lines.append(f"building: {current['commit'][:10]}, {current['lane']} since {when(current['since'], '%H:%M')} (commit since {when(current['started'], '%H:%M')})")
+    elif pid and waiting:
+        waited = clock() - waiting["since"]
+        long = f"; a long wait: the cache has not been quiet for {waited / 3600:.1f} h, and it still will not start" if waited >= LONG_WAIT else ""
+        lines.append(f"standing aside: {waiting['commit'][:10]}, {waiting['lane']} has waited since {when(waiting['since'], '%H:%M')} ({round(waited / 60)} min){long}. "
+                     f"Live at {when(waiting['checked'], '%H:%M')}: {'; '.join(waiting['live'][:SHOWN])}")
+    on, unknown = switched_on(state)
+    lines.append(f"lanes: {', '.join(lane.name for lane in wanted(state))}")
+    for group, what in OPTIONAL.items():
+        lines.append(f"  {group} ({what}): {'on' if group in on else 'off'}; a line `{group}` in {state.lanes} turns it on")
+    if unknown:
+        lines.append(f"  not lanes, ignored: {', '.join(unknown)}")
     work = pending(state, repo)
     names = [sha[:10] + (" (queued)" if entry else "") for sha, _, entry in work]
     lines.append(f"waiting: {len(names)} commit(s){': ' + ', '.join(names) if names else ''}")
@@ -452,7 +566,7 @@ def status(repo):
     records = sorted((path for path in state.trees.glob("*.json")), key=lambda path: path.stat().st_mtime, reverse=True)[:SHOWN] if state.trees.is_dir() else []
     lines.append(f"last {len(records)} built:" if records else "nothing built yet")
     for record in filter(None, map(read_json, records)):
-        lines.append(f"  {record['commit'][:10]}  {when(record['started'])}-{when(record['finished'], '%H:%M')}  {record['outcome']}")
+        lines.append(f"  {record['commit'][:10]}  {when(record['started'])}-{when(record.get('finished', record['started']), '%H:%M')}  {record['outcome']}")
         for lane in record["lanes"]:
             lines.append(f"    {lane['lane']}: exit {lane['exit']} in {lane['seconds']} s; {lane['cache'] or 'no mbx[cache] line'}")
     try:
