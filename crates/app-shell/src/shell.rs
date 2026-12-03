@@ -2628,7 +2628,12 @@ impl Shell {
         let branch = self.app.campaigns().shown().map(|(_, branch)| branch.id);
         let native = self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role)).and_then(|reader| reader.native());
         let handle = |_: &app_state::details::Window| native.zip(branch).and_then(|(native, branch)| native.live(branch).ok()).and_then(|live| crate::details::reading::Handle::over(&live));
-        for job in self.tables.follow(self.app.details(), &mut self.renderer, &handle) {
+        let mut retired = Vec::new();
+        let jobs = self.tables.follow(self.app.details(), &mut retired, &handle);
+        for widget in retired {
+            let _ = self.renderer.remove_widget(widget);
+        }
+        for job in jobs {
             let refused = job.refusal();
             self.pool.run(move || Done::TableWindow(job.run()), move |why| Done::TableWindow(refused(why)));
         }

@@ -2,6 +2,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use app_shell::details::production::{self, Hit, ProducedRead, ProductionDetails, Wanted};
+use app_shell::details::reading::Missing;
+use app_shell::missing::DATA_MISSING;
 use app_state::Machine;
 use app_state::details::{Area, DetailId, Details, DetailsEvent, Opening, Origin, Shown};
 use app_state::layout::PlacementId;
@@ -66,7 +68,7 @@ impl Bench {
     fn open(&mut self, endpoint: &str, subject: &str, hour: i32) -> (DetailId, Vec<Wanted>) {
         self.details.step(DetailsEvent::Open(open_spec(endpoint, subject, hour)));
         let id = self.details.top().expect("opened").id;
-        let wants = self.host.follow(&self.details, &mut self.renderer);
+        let wants = self.host.follow(&self.details, &mut Vec::new(), &|_| None);
         (id, wants)
     }
 
@@ -202,23 +204,23 @@ fn produced_detail_window_switches_count_refits_and_periods_and_distinguishes_ze
     assert!(find("Keqqa Tank Mk 2 · Zeqq Tanks").is_none(), "refit output hidden when Refits is Off");
 
     assert!(bench.host.press(id, Hit::ToggleRefits));
-    assert!(bench.host.follow(&bench.details, &mut bench.renderer).is_empty(), "toggling refits reuses cached snapshot");
+    assert!(bench.host.follow(&bench.details, &mut Vec::new(), &|_| None).is_empty(), "toggling refits reuses cached snapshot");
     bench.sync();
     let with_refits = bench.host.access(&bench.details, 1.0);
     assert_eq!(with_refits[0].nodes.iter().find(|n| n.name == "Total").and_then(|n| n.value.as_deref()), Some("1,080 IC"));
     assert_eq!(with_refits[0].nodes.iter().find(|n| n.name == "Keqqa Tank Mk 2 · Zeqq Tanks").and_then(|n| n.value.as_deref()), Some("280 IC"));
 
     assert!(bench.host.press(id, Hit::Count(ProducedCount::Units)));
-    assert!(bench.host.follow(&bench.details, &mut bench.renderer).is_empty(), "switching IC to Units reuses cached snapshot");
+    assert!(bench.host.follow(&bench.details, &mut Vec::new(), &|_| None).is_empty(), "switching IC to Units reuses cached snapshot");
     bench.sync();
     let units = bench.host.access(&bench.details, 1.0);
     assert_eq!(units[0].nodes.iter().find(|n| n.name == "Total").and_then(|n| n.value.as_deref()), Some("174"));
 
     assert!(bench.host.press(id, Hit::Measure(ProducedMeasure::Day)));
-    let day_wants = bench.host.follow(&bench.details, &mut bench.renderer);
+    let day_wants = bench.host.follow(&bench.details, &mut Vec::new(), &|_| None);
     let [Wanted::Produced { seq: day_seq, measure: day_m, .. }] = day_wants.as_slice() else { panic!("period change triggers new read") };
     assert_eq!(*day_m, ProducedMeasure::Day);
-    bench.host.deliver_produced(id, *seq, Err("stale reply must be ignored".into()));
+    bench.host.deliver_produced(id, *seq, Err(Missing::Refused("stale reply must be ignored".into())));
     bench.host.deliver_produced(id, *day_seq, Ok(ProducedRead { now: Some(h24), before: Some(h0), before_hour: Some(0) }));
     bench.sync();
     let day = bench.host.access(&bench.details, 1.0);
@@ -235,13 +237,13 @@ fn produced_detail_window_switches_count_refits_and_periods_and_distinguishes_ze
 
     let (err_id, err_wants) = bench.open(production::PRODUCED, "KQC#2", 24);
     let [Wanted::Produced { seq: eseq, .. }] = err_wants.as_slice() else { panic!("err read") };
-    bench.host.deliver_produced(err_id, *eseq, Err("table temporarily unavailable".into()));
+    bench.host.deliver_produced(err_id, *eseq, Err(Missing::Refused("table temporarily unavailable".into())));
     bench.sync();
     let err_access = bench.host.access(&bench.details, 1.0);
     let err_win = err_access.iter().find(|w| w.id == err_id).unwrap();
-    assert!(err_win.nodes.iter().any(|n| n.name == production::RETRY), "error state exposes Retry button");
-    assert!(bench.host.press(err_id, Hit::Retry));
-    assert_eq!(bench.host.follow(&bench.details, &mut bench.renderer).len(), 1, "Retry queues fresh read");
+    assert_eq!(err_win.nodes.iter().filter(|n| n.name == DATA_MISSING).count(), 1, "a refused read says Data missing once");
+    assert!(!err_win.nodes.iter().any(|n| n.name.contains("temporarily unavailable")), "the refusal's reason is not shown");
+    assert!(bench.host.follow(&bench.details, &mut Vec::new(), &|_| None).is_empty(), "a refused window does not ask again for the same hour");
 }
 
 #[test]
@@ -262,7 +264,7 @@ fn line_breakdown_window_switches_all_fourteen_factors_and_keeps_witnessed_fallb
 
     for idx in 0..FACTORS.len() {
         assert!(bench.host.press(id, Hit::Factor(idx)));
-        assert!(bench.host.follow(&bench.details, &mut bench.renderer).is_empty(), "switching factor reuses cached operands");
+        assert!(bench.host.follow(&bench.details, &mut Vec::new(), &|_| None).is_empty(), "switching factor reuses cached operands");
     }
     assert!(bench.host.press(id, Hit::Factor(9)));
     bench.sync();

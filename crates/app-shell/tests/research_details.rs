@@ -1,15 +1,11 @@
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use app_shell::details::research::{
-    self, DOCTRINE, Data, EffectsAsk, EffectsData, Hit, Kind, ResearchWindows, SLOT, key,
-};
+use app_shell::details::reading::Missing;
+use app_shell::details::research::{self, DOCTRINE, Data, LoadState, ResearchWindows, SLOT};
 use app_state::Machine;
 use app_state::details::{Area, DetailId, Details, DetailsEvent, Fit, Opening, Origin, Shown};
 use app_state::layout::PlacementId;
 use app_state::session::RecordingId;
-use dashboard_base::products::game_text::GameRun;
-use dashboard_base::research_effects::{DoctrineRewardsRead, RewardBenefitRead, TechnologyEffectsRead};
 use game_model::doctrines::{DoctrineStepDetail, DoctrineTrackDetail, MASTERY_SCORE_MISSING, StepStatus};
 use game_model::research::{
     AppliedBonus, EstimateSource, GrantInventory, GrantKind, GrantRestriction, ModifierBreakdown, ModifierComponent, ModifierKind, ModifierSource,
@@ -20,6 +16,8 @@ use scene_render::{Renderer, RendererOptions};
 use scene_style::{Mode, Scale, Theme, Tokens};
 use scene_text::TextSystem;
 use widget_core::NoArt;
+
+use app_shell::missing::{DASH, DATA_MISSING, RECORDING_GAP};
 
 fn shown() -> Shown {
     Shown { recording: RecordingId("syn-research-campaign".into()), revision: "r1".into(), branch: 1 }
@@ -213,8 +211,17 @@ fn older_recording_slot_detail() -> SlotDetail {
     }
 }
 
+fn bag(access: &app_shell::access::Window) -> Vec<String> {
+    access.nodes.iter().flat_map(|n| std::iter::once(n.name.clone()).chain(n.value.clone())).collect()
+}
+
+fn followed(bench: &mut Bench) -> usize {
+    let mut retired = Vec::new();
+    bench.windows.follow(&bench.details, &mut retired, &|_| None).len()
+}
+
 #[test]
-fn research_specs_are_registered_and_slot_window_renders_modifiers_bonuses_grants_effects_and_zero_targets() {
+fn research_specs_are_registered_and_slot_window_renders_modifiers_bonuses_grants_refuses_effects_and_keeps_zero_targets() {
     let slot_spec = app_shell::details::spec(SLOT).expect("research:slot spec");
     assert_eq!((slot_spec.fit, slot_spec.pauses, slot_spec.facts), (Fit::Anchored, false, false));
     let doctrine_spec = app_shell::details::spec(DOCTRINE).expect("research:doctrine spec");
@@ -222,27 +229,12 @@ fn research_specs_are_registered_and_slot_window_renders_modifiers_bonuses_grant
 
     let mut bench = Bench::new(1.0);
     let id = bench.open(SLOT, "KQA#0/s/0", 24);
-    let wanted = bench.windows.follow(&bench.details, &mut bench.renderer);
-    assert_eq!(wanted.len(), 1);
-    assert_eq!((wanted[0].id, wanted[0].kind, wanted[0].subject.as_str(), wanted[0].hour), (id, Kind::Slot, "KQA#0/s/0", 24));
+    assert_eq!(followed(&mut bench), 1, "a window asks once for its first picture");
+    assert_eq!(followed(&mut bench), 0, "and nothing again for the same hour");
+    assert_eq!(bench.windows.get(id).map(|held| held.data.clone()), Some(LoadState::Asked));
 
     bench.windows.loaded(id, Ok(Data::Slot(Box::new(full_slot_detail()))));
     assert_eq!(bench.windows.wanted_art(), vec![Arc::<str>::from("sprite/1/0/GFX_zz_optic_relay_medium")]);
-    let eff_wanted = bench.windows.follow_effects();
-    assert_eq!(eff_wanted.len(), 1);
-    assert_eq!(
-        eff_wanted[0].ask,
-        EffectsAsk::Technology { country_slot: 0, token: "zz_optic_relay".to_owned(), database_index: Some(22) }
-    );
-
-    bench.windows.effects_loaded(
-        id,
-        Ok(EffectsData::Technology(TechnologyEffectsRead {
-            runs: vec![GameRun::Text { text: "Optic range: +15%".to_owned(), tone: Some("G".to_owned()) }],
-            refusals: BTreeMap::from([("Unsupported scripted trigger".to_owned(), 1)]),
-            unavailable: None,
-        })),
-    );
     bench.sync();
     bench.renderer.prepare(bench.gpu.device(), bench.gpu.queue());
 
@@ -252,69 +244,42 @@ fn research_specs_are_registered_and_slot_window_renders_modifiers_bonuses_grant
     let access = bench.windows.access(&bench.details, 1.0);
     assert_eq!(access.len(), 1);
     assert_eq!(access[0].title, "Optic Relay Mk I");
-    let text_bag: Vec<String> = access[0]
-        .nodes
-        .iter()
-        .flat_map(|n| std::iter::once(n.name.clone()).chain(n.value.clone()))
-        .collect();
+    let text_bag = bag(&access[0]);
     assert!(text_bag.iter().any(|s| s.contains("+90%")), "shows total speed bonus: {text_bag:?}");
     assert!(text_bag.iter().any(|s| s.contains("Royal Optic Academy")), "shows modifier source: {text_bag:?}");
     assert!(text_bag.iter().any(|s| s.contains("Prism Breakthrough Bonus")), "shows applied bonus: {text_bag:?}");
     assert!(text_bag.iter().any(|s| s.contains("Optics Research Grant")), "shows country grant: {text_bag:?}");
-    assert!(text_bag.iter().any(|s| s.contains("Optic range: +15%")), "shows technology effects: {text_bag:?}");
-    assert!(text_bag.iter().any(|s| s.contains("Unsupported scripted trigger")), "shows per-clause refusal: {text_bag:?}");
+    let effects = text_bag.iter().position(|s| s == "Technology effects").expect("the effects section is shown");
+    assert_eq!(text_bag.get(effects + 1).map(String::as_str), Some(DATA_MISSING), "technology effects are refused by name and show Data missing: {text_bag:?}");
 }
 
 #[test]
-fn older_recording_with_absent_operands_shows_every_missing_reason_and_never_zero() {
+fn older_recording_with_absent_operands_shows_a_dash_never_zero_and_no_reason() {
     let mut bench = Bench::new(1.0);
     let id = bench.open(SLOT, "KQA#0/s/0", 0);
-    let _ = bench.windows.follow(&bench.details, &mut bench.renderer);
+    let _ = followed(&mut bench);
     bench.windows.loaded(id, Ok(Data::Slot(Box::new(older_recording_slot_detail()))));
-    bench.windows.effects_loaded(
-        id,
-        Ok(EffectsData::Technology(TechnologyEffectsRead {
-            runs: Vec::new(),
-            refusals: BTreeMap::new(),
-            unavailable: Some("Technology definitions were not bundled in this older recording.".to_owned()),
-        })),
-    );
     bench.sync();
 
     let access = bench.windows.access(&bench.details, 1.0);
     let nodes = &access[0].nodes;
-    let remaining = nodes.iter().find(|n| n.name == "Remaining").expect("Remaining row");
-    assert!(
-        remaining.value.as_deref().is_some_and(|v| v.contains("Not recorded") && v.contains("modifiers were not recorded")),
-        "missing remaining days names its reason and never shows zero: {:?}",
-        remaining.value
-    );
-    let rate = nodes.iter().find(|n| n.name == "Daily rate").expect("Daily rate row");
-    assert!(
-        rate.value.as_deref().is_some_and(|v| v.contains("Not recorded") && !v.starts_with('0')),
-        "missing rate never shows zero: {:?}",
-        rate.value
-    );
-    let saved = nodes.iter().find(|n| n.name == "Saved credit").expect("Saved credit row");
-    assert!(
-        saved.value.as_deref().is_some_and(|v| v.contains("Not recorded") && v.contains("Saved research credit")),
-        "missing saved credit names its reason: {:?}",
-        saved.value
-    );
-    let all_names: Vec<&str> = nodes.iter().map(|n| n.name.as_str()).collect();
-    assert!(all_names.iter().any(|n| n.contains("Research assignments were not recorded")), "assignment missing reason shown: {all_names:?}");
-    assert!(all_names.iter().any(|n| n.contains("Research modifiers were not recorded")), "modifiers missing reason shown: {all_names:?}");
-    assert!(all_names.iter().any(|n| n.contains("Applied research bonuses were not recorded")), "applied bonuses missing reason shown: {all_names:?}");
-    assert!(all_names.iter().any(|n| n.contains("Country research grants were not recorded")), "grants missing reason shown: {all_names:?}");
-    assert!(all_names.iter().any(|n| n.contains("Technology definitions were not bundled")), "effects unavailable reason shown: {all_names:?}");
+    for row in ["Remaining", "Daily rate", "Saved credit"] {
+        let node = nodes.iter().find(|n| n.name == row).unwrap_or_else(|| panic!("{row} row"));
+        assert_eq!(node.value.as_deref(), Some(DASH), "a missing {row} is a dash, never zero and never a reason");
+    }
+    let text_bag = bag(&access[0]);
+    assert!(!text_bag.iter().any(|s| s.contains("not recorded") || s.contains("were not") || s.contains("Not recorded")), "no sentence explains a missing value: {text_bag:?}");
+    for section in ["Speed modifiers", "Applied bonuses", "Country research grants"] {
+        let at = text_bag.iter().position(|s| s == section).unwrap_or_else(|| panic!("{section} section"));
+        assert_eq!(text_bag.get(at + 1).map(String::as_str), Some(DATA_MISSING), "{section} with nothing recorded says Data missing once");
+    }
 }
 
 #[test]
-fn doctrine_window_renders_steps_thresholds_rewards_and_withholds_status_when_mastery_missing() {
+fn doctrine_window_renders_steps_thresholds_and_shows_a_dash_where_mastery_is_missing() {
     let mut bench = Bench::new(1.0);
     let id = bench.open(DOCTRINE, "KQA#0/f/0/t/0", 12);
-    let wanted = bench.windows.follow(&bench.details, &mut bench.renderer);
-    assert_eq!(wanted[0].kind, Kind::Doctrine);
+    let _ = followed(&mut bench);
 
     let full = DoctrineTrackDetail {
         holder_tag: "KQA".to_owned(),
@@ -326,7 +291,7 @@ fn doctrine_window_renders_steps_thresholds_rewards_and_withholds_status_when_ma
         folder_name: TextState::Known("Field Manual".to_owned()),
         grand_name: Some(TextState::Known("Spearhead Line".to_owned())),
         track_name: TextState::Known("Vanguard Column".to_owned()),
-        sub_token: Some("zz_sub_flank".to_owned()),
+        sub_token: None,
         sub_name: Some(TextState::Known("Flank Drill".to_owned())),
         art_handle: Some("sprite/1/0/GFX_zz_sub_flank".to_owned()),
         mastery_fixed5: Ok(12_500_000),
@@ -337,51 +302,23 @@ fn doctrine_window_renders_steps_thresholds_rewards_and_withholds_status_when_ma
         ceiling_fixed5: Ok(Some(25_000_000)),
         remaining_for_next_fixed5: Ok(Some(12_500_000)),
         steps: Ok(vec![
-            DoctrineStepDetail {
-                ordinal: 0,
-                token: "step_a".to_owned(),
-                name: TextState::Known("Rapid Advance".to_owned()),
-                delta_fixed5: Ok(10_000_000),
-                cumulative_fixed5: Ok(10_000_000),
-                status: StepStatus::Unlocked,
-            },
-            DoctrineStepDetail {
-                ordinal: 1,
-                token: "step_b".to_owned(),
-                name: TextState::Known("Deep Pursuit".to_owned()),
-                delta_fixed5: Ok(15_000_000),
-                cumulative_fixed5: Ok(25_000_000),
-                status: StepStatus::Next,
-            },
+            DoctrineStepDetail { ordinal: 0, token: String::new(), name: TextState::Known("Rapid Advance".to_owned()), delta_fixed5: Ok(10_000_000), cumulative_fixed5: Ok(10_000_000), status: StepStatus::Unlocked },
+            DoctrineStepDetail { ordinal: 1, token: String::new(), name: TextState::Known("Deep Pursuit".to_owned()), delta_fixed5: Ok(15_000_000), cumulative_fixed5: Ok(25_000_000), status: StepStatus::Next },
         ]),
     };
     bench.windows.loaded(id, Ok(Data::Doctrine(Box::new(full))));
     assert_eq!(bench.windows.wanted_art(), vec![Arc::<str>::from("sprite/1/0/GFX_zz_sub_flank")]);
-    let eff = bench.windows.follow_effects();
-    assert_eq!(eff[0].ask, EffectsAsk::Doctrine { country_slot: 0, sub_token: "zz_sub_flank".to_owned() });
-    bench.windows.effects_loaded(
-        id,
-        Ok(EffectsData::Doctrine(DoctrineRewardsRead {
-            sub_token: "zz_sub_flank".to_owned(),
-            rewards: vec![RewardBenefitRead {
-                token: "step_a".to_owned(),
-                description: Some("Breakthrough speed +10%".to_owned()),
-                refusals: BTreeMap::new(),
-            }],
-            warnings: Vec::new(),
-            unavailable: None,
-        })),
-    );
     bench.sync();
 
     let access = bench.windows.access(&bench.details, 1.0);
     assert_eq!(access[0].title, "Flank Drill");
-    let bag: Vec<String> = access[0].nodes.iter().flat_map(|n| std::iter::once(n.name.clone()).chain(n.value.clone())).collect();
-    assert!(bag.iter().any(|s| s.contains("125 / 250")), "shows mastery over ceiling: {bag:?}");
-    assert!(bag.iter().any(|s| s.contains("Breakthrough speed +10%")), "shows reward benefit: {bag:?}");
+    let shown = bag(&access[0]);
+    assert!(shown.iter().any(|s| s.contains("125 / 250")), "shows mastery over ceiling: {shown:?}");
+    let rewards = shown.iter().position(|s| s == "Rewards").expect("the rewards section is shown");
+    assert_eq!(shown.get(rewards + 1).map(String::as_str), Some(DATA_MISSING), "reward descriptions are refused by name and show Data missing: {shown:?}");
 
     let missing_id = bench.open(DOCTRINE, "KQA#0/f/0/t/1", 12);
-    let _ = bench.windows.follow(&bench.details, &mut bench.renderer);
+    let _ = followed(&mut bench);
     let unknown_mastery = DoctrineTrackDetail {
         holder_tag: "KQA".to_owned(),
         holder_slot: 0,
@@ -392,7 +329,7 @@ fn doctrine_window_renders_steps_thresholds_rewards_and_withholds_status_when_ma
         folder_name: TextState::Known("Field Manual".to_owned()),
         grand_name: Some(TextState::Known("Spearhead Line".to_owned())),
         track_name: TextState::Known("Flank Wing".to_owned()),
-        sub_token: Some("zz_sub_partial".to_owned()),
+        sub_token: None,
         sub_name: Some(TextState::Known("Partial Drill".to_owned())),
         art_handle: None,
         mastery_fixed5: Err("Mastery score was not recorded for this doctrine track".to_owned()),
@@ -404,7 +341,7 @@ fn doctrine_window_renders_steps_thresholds_rewards_and_withholds_status_when_ma
         remaining_for_next_fixed5: Err(MASTERY_SCORE_MISSING.to_owned()),
         steps: Ok(vec![DoctrineStepDetail {
             ordinal: 0,
-            token: "step_a".to_owned(),
+            token: String::new(),
             name: TextState::Known("Step Alpha".to_owned()),
             delta_fixed5: Err("DEFAULT_REWARD_MASTERY define is absent".to_owned()),
             cumulative_fixed5: Err("DEFAULT_REWARD_MASTERY define is absent".to_owned()),
@@ -416,30 +353,28 @@ fn doctrine_window_renders_steps_thresholds_rewards_and_withholds_status_when_ma
     let access2 = bench.windows.access(&bench.details, 1.0);
     let win2 = access2.iter().find(|w| w.id == missing_id).expect("missing mastery window");
     let mastery_row = win2.nodes.iter().find(|n| n.name == "Mastery").expect("Mastery row");
-    assert!(
-        mastery_row.value.as_deref().is_some_and(|v| v.contains("Not recorded") && !v.starts_with('0')),
-        "missing mastery score never shows zero: {:?}",
-        mastery_row.value
-    );
+    assert_eq!(mastery_row.value.as_deref(), Some(DASH), "a missing mastery score is a dash, never zero");
     let step_row = win2.nodes.iter().find(|n| n.name.contains("Step Alpha")).expect("Step Alpha row");
-    assert!(
-        step_row.value.as_deref().is_some_and(|v| v.contains("Unknown") && !v.contains("Locked")),
-        "unknown mastery withholds step status instead of showing Locked: {:?}",
-        step_row.value
-    );
+    assert_eq!(step_row.value.as_deref(), Some(format!("{DASH} · {DASH}").as_str()), "unknown mastery withholds step status instead of showing Locked");
+    assert!(!bag(win2).iter().any(|s| s.contains("not recorded") || s.contains("absent")), "no sentence explains a missing value");
 }
 
 #[test]
-fn failed_read_offers_try_again_button_that_requeues_loading() {
+fn a_refused_read_says_data_missing_once_and_a_gap_names_its_dates() {
     let mut bench = Bench::new(1.0);
-    let id = bench.open(SLOT, "KQA#0/s/0", 24);
-    let _ = bench.windows.follow(&bench.details, &mut bench.renderer);
-    bench.windows.loaded(id, Err("Tables failed to read".to_owned()));
+    let refused = bench.open(SLOT, "KQA#0/s/0", 24);
+    let _ = followed(&mut bench);
+    bench.windows.loaded(refused, Err(Missing::Refused("research.slot-details: the tables failed to read".to_owned())));
+    let gapped = bench.open(DOCTRINE, "KQA#0/f/0/t/0", 30);
+    let _ = followed(&mut bench);
+    bench.windows.loaded(gapped, Err(Missing::Gap { first: 24, last: 47 }));
     bench.sync();
-
-    assert_eq!(bench.windows.hit_of(id, key(Hit::Retry)), Some(Hit::Retry));
-    bench.windows.retry(id, false);
-    let requeued = bench.windows.follow(&bench.details, &mut bench.renderer);
-    assert_eq!(requeued.len(), 1);
-    assert_eq!(requeued[0].id, id);
+    let access = bench.windows.access(&bench.details, 1.0);
+    let shown = |id| bag(access.iter().find(|w| w.id == id).expect("window"));
+    let refused_bag = shown(refused);
+    assert_eq!(refused_bag.iter().filter(|s| *s == DATA_MISSING).count(), 1, "a refused window says Data missing once: {refused_bag:?}");
+    assert!(!refused_bag.iter().any(|s| s.contains("failed to read")), "the refusal's reason is not shown: {refused_bag:?}");
+    let gap_bag = shown(gapped);
+    let gap = format!("{RECORDING_GAP} · {} – {}", widget_core::date::format_date_time(24), widget_core::date::format_date_time(47));
+    assert!(gap_bag.contains(&gap), "a gap is named with its dates and no reason: {gap_bag:?}");
 }
