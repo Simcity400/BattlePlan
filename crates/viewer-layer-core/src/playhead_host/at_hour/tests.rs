@@ -456,3 +456,59 @@ fn a_stepped_frame_moved_by_the_reader_s_changes_holds_today_s_tables_at_the_hou
         }
     }
 }
+#[test]
+fn a_truncated_table_holds_only_the_rows_read_at_the_hour_where_today_s_map_keeps_the_unread_rows() {
+    use crate::playhead_host::mirror::Mirror;
+    use replay_columnar::{manifest::Status, state::Kind};
+    use std::collections::BTreeSet;
+    let mut rng = Rng::new(99);
+    let tables = some_tables(&mut rng, 24);
+    let campaign = crate::test_support::dual::truncating_campaign(100, &tables, HOURS);
+    let mut source = HourTables::new(campaign.reader.clone(), campaign.line.clone(), Arc::clone(&campaign.kinds), None);
+    let reads: BTreeMap<usize, Read> = tables.iter().map(|&table| (table.index(), Read { columns: (0..campaign.kinds[table.index()].len()).collect(), watched: Vec::new(), keyed: true, hourly: false })).collect();
+    source.declare(&reads);
+    let generation = Generation::new(0);
+    let keys = |mirror: &Mirror| mirror.rows().filter_map(|slot| mirror.key(slot)).collect::<BTreeSet<u128>>();
+    let (mut truncated, mut kept_unread) = (0, 0);
+    let mut hours: Vec<Hour> = (0..HOURS as Hour).collect();
+    hours.extend((0..60).map(|_| rng.below(u64::from(HOURS)) as Hour));
+    for hour in hours {
+        let mirrors = Arc::clone(source.read(hour, &generation, None).expect("an hour on the line is read"));
+        for &table in &tables {
+            let columns = &reads[&table.index()].columns;
+            let kinds = &campaign.kinds[table.index()];
+            let old = campaign.old_mirror(table, columns, true, hour);
+            let new = mirrors.get(table).expect("a declared table");
+            let Some(Status::Truncated { missing }) = new.status() else {
+                assert_eq!(new.differs_by_key(&old, kinds), None, "{table:?} at hour {hour}");
+                continue;
+            };
+            truncated += 1;
+            let read = campaign.read.get(&(table, hour)).unwrap_or_else(|| panic!("{table:?} at hour {hour} was written truncated"));
+            assert_eq!(old.status(), Some(Status::Truncated { missing }), "{table:?} at hour {hour}: both formats hold the same standing");
+            assert_eq!(campaign.old_read(table, hour).as_ref(), Some(read), "{table:?} at hour {hour}: today's recording holds the rows read");
+            assert_eq!(&keys(new), read, "{table:?} at hour {hour}: the reader's mirror holds exactly the rows read");
+            let unread: BTreeSet<u128> = keys(&old).difference(read).copied().collect();
+            assert!(keys(&old).is_superset(read), "{table:?} at hour {hour}: today's mirror holds every row read");
+            if !unread.is_empty() {
+                kept_unread += 1;
+            }
+            for &key in read {
+                let (mine, theirs) = (new.slot(key).expect("a row read"), old.slot(key).expect("a row read"));
+                for &column in columns {
+                    let same = match kinds.get(column) {
+                        Some(Kind::U32List | Kind::U64List | Kind::Opaque) => new.list_cell(column, mine) == old.list_cell(column, theirs),
+                        Some(Kind::Bytes) => match (new.cell(column, mine), old.cell(column, theirs)) {
+                            (crate::playhead_host::mirror::Cell::Value(a), crate::playhead_host::mirror::Cell::Value(b)) => new.string(a as u32) == old.string(b as u32),
+                            (a, b) => a == b,
+                        },
+                        _ => new.cell(column, mine) == old.cell(column, theirs),
+                    };
+                    assert!(same, "{table:?} at hour {hour}: key {key} column {column} read at the hour");
+                }
+            }
+        }
+    }
+    assert!(truncated > 20, "the campaign read {truncated} truncated tables");
+    assert!(kept_unread > 0, "today's map keeps a truncated table's unread rows with their last values (the exception the reader corrects); seen {kept_unread} times");
+}
