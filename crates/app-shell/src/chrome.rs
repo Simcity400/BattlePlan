@@ -126,6 +126,7 @@ pub enum Act {
     App(Box<AppEvent>),
     RetryMap,
     RetryBake,
+    RetryCountries,
     PickFolder(crate::settings_page::Folder),
     DetectFolders,
     PickTheme,
@@ -621,12 +622,14 @@ pub fn header_country(ui: &mut egui::Ui, kit: &Kit, header: &HeaderShown, flags:
                     no_match: &|query| format!("{query} isn’t in this recording at this date."),
                     gone: &gone_notes,
                     autofocus_search: true,
+                    retry: true,
                 },
                 &entries,
                 flags,
             );
             if let Some(action) = picked {
                 match action {
+                    PickerAction::Retry => acts.push(Act::RetryCountries),
                     PickerAction::Unset => acts.push(Act::app(AppEvent::Header(header.role, HeaderEvent::Follow))),
                     PickerAction::Choose(tag) => {
                         if let Some(country) = header.list.iter().find(|country| country.tag == tag) {

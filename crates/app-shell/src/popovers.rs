@@ -1549,6 +1549,14 @@ fn named(row: &views::choices::Listed) -> std::borrow::Cow<'_, str> {
     }
 }
 
+fn retried(action: &crate::components::picker::PickerAction, acts: &mut Vec<Act>) -> bool {
+    let retry = matches!(action, crate::components::picker::PickerAction::Retry);
+    if retry {
+        acts.push(Act::RetryCountries);
+    }
+    retry
+}
+
 fn apply_picker_action(action: crate::components::picker::PickerAction, multi: bool, chosen: &[&str], one: fn(Option<String>) -> OptionValue, many: fn(Vec<String>) -> OptionValue) -> OptionValue {
     use crate::components::picker::PickerAction;
     match (action, multi) {
@@ -1565,6 +1573,8 @@ fn apply_picker_action(action: crate::components::picker::PickerAction, multi: b
             }
             many(next)
         }
+        (PickerAction::Retry, false) => one(chosen.first().map(|key| (*key).to_owned())),
+        (PickerAction::Retry, true) => many(chosen.iter().map(|key| (*key).to_owned()).collect()),
     }
 }
 
@@ -1721,11 +1731,12 @@ fn multi_countries(ui: &mut Ui, kit: &Kit, placement: &Placement, entry: &ViewEn
             no_match: &|query| format!("{query} isn’t in this recording at this date."),
             gone: &gone,
             autofocus_search: true,
+            retry: true,
         },
         &entries,
         chooser.flags,
     );
-    if let Some(action) = action {
+    if let Some(action) = action.filter(|action| !retried(action, acts)) {
         let next = apply_picker_action(action, true, &chosen, OptionValue::Country, OptionValue::Countries);
         acts.push(set(Change::Option(option.name.clone(), next)));
     }
@@ -1802,11 +1813,12 @@ fn countries(ui: &mut Ui, kit: &Kit, placement: &Placement, entry: &ViewEntry, c
                         no_match: &|query| format!("{query} isn’t in this recording at this date."),
                         gone: &gone,
                         autofocus_search: index == 0,
+                        retry: error.is_some(),
                     },
                     &entries,
                     chooser.flags,
                 );
-                if let Some(action) = action {
+                if let Some(action) = action.filter(|action| !retried(action, acts)) {
                     let next = apply_picker_action(action, false, &chosen, OptionValue::Country, OptionValue::Countries);
                     acts.push(set(Change::Option(option.name.clone(), next)));
                     scope.close();
@@ -1903,11 +1915,12 @@ fn countries(ui: &mut Ui, kit: &Kit, placement: &Placement, entry: &ViewEntry, c
                         no_match: &|query| format!("{query} isn’t among the choices at this hour."),
                         gone: &gone,
                         autofocus_search: index == 0,
+                        retry: false,
                     },
                     &entries,
                     chooser.flags,
                 );
-                if let Some(action) = action {
+                if let Some(action) = action.filter(|action| !retried(action, acts)) {
                     let next = apply_picker_action(action, multi, &chosen, OptionValue::Row, OptionValue::Rows);
                     acts.push(set(Change::Option(option.name.clone(), next)));
                     if !multi {
@@ -1971,11 +1984,12 @@ fn countries(ui: &mut Ui, kit: &Kit, placement: &Placement, entry: &ViewEntry, c
                     no_match: &|query| format!("{query} isn’t in this recording at this date."),
                     gone: &[],
                     autofocus_search: false,
+                    retry: true,
                 },
                 &entries,
                 chooser.flags,
             );
-            if let Some(action) = action {
+            if let Some(action) = action.filter(|action| !retried(action, acts)) {
                 let next = apply_picker_action(action, false, &chosen, OptionValue::Country, OptionValue::Countries);
                 acts.push(set(Change::Option(follow.name.clone(), next)));
                 expanded = false;
