@@ -320,7 +320,7 @@ impl Stream for ConstructionLog {
         }
         self.out.lit();
         let lexical = at.input(LEXICAL);
-        let whole = rows.whole || self.stale;
+        let whole = (rows.whole && !rows.resumed) || self.stale;
         let mut listed = if whole { rows.rows() } else { rows.touched() };
         listed.sort_unstable_by_key(|&(_, key)| key);
         if whole {
