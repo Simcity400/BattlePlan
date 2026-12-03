@@ -724,6 +724,8 @@ dependencies = [
  "once_cell",
  "platform",
  "recorder-derive",
+ "recorder-forms",
+ "recording-facts",
  "replay",
  "replay-capture-spool",
  "replay-data",

@@ -124,98 +124,12 @@ struct RecordedDefinitions {
     medals: Loaded<content_reader_military::unit_medals::Medals>,
     province_regions: Loaded<std::collections::BTreeMap<u32, Result<u32, String>>>,
     province_states: Loaded<std::collections::BTreeMap<u32, Result<u32, String>>>,
-    technologies: Loaded<TechnologyIndex>,
+    research_folders: Loaded<Vec<dataset::definitions::ResearchFolder>>,
     doctrines: Loaded<content_reader_military::doctrines::Database>,
     province_terrains: Loaded<std::collections::BTreeMap<u32, Result<String, String>>>,
     icons: Loaded<Arc<crate::products::equipment_icon::IconContent>>,
     variant_icons: std::sync::Mutex<std::collections::HashMap<dataset::definitions::VariantIconQuery, Result<Option<dataset::definitions::Picture>, String>>>,
     decoded: recording_facts::definitions::Decoded,
-}
-
-struct TechnologyEntry {
-    database_index: Option<u32>,
-    presentation: Result<content_reader_military::technology::PresentationName, String>,
-    folders: Vec<String>,
-}
-
-struct TechnologyIndex {
-    entries: std::collections::BTreeMap<String, Vec<TechnologyEntry>>,
-    unread: std::collections::BTreeMap<String, String>,
-    stopped: Option<String>,
-    unplaced: Option<String>,
-    folders: Vec<dataset::definitions::ResearchFolder>,
-}
-
-impl TechnologyIndex {
-    fn get(&self, token: &str) -> Option<&Vec<TechnologyEntry>> {
-        self.entries.get(&token.to_ascii_lowercase())
-    }
-
-    fn unread(&self, token: &str) -> Option<&str> {
-        self.unread
-            .get(&token.to_ascii_lowercase())
-            .or(self.stopped.as_ref())
-            .map(String::as_str)
-    }
-
-    fn lookup(&self, token: &str, at: Option<u32>) -> Result<Option<&TechnologyEntry>, String> {
-        let definitions = self.get(token).map_or(&[][..], Vec::as_slice);
-        if let Some(at) = at {
-            if let Some(def) = definitions.iter().find(|def| def.database_index == Some(at)) {
-                return Ok(Some(def));
-            }
-            return match &self.unplaced {
-                Some(why) => Err(format!(
-                    "technology {token}: recorded template {at} is no definition of known place, and {why}, so which definition it is is unknown"
-                )),
-                None if definitions.is_empty() => Ok(None),
-                None => Err(format!(
-                    "technology {token}: recorded template {at} is none of its {} definitions",
-                    definitions.len()
-                )),
-            };
-        }
-        if let Some(why) = self.unread(token) {
-            return Err(format!(
-                "technology {token} may be defined in a file not read whole ({why}), and which definition it is was not recorded"
-            ));
-        }
-        let Some(first) = definitions.first() else {
-            return Ok(None);
-        };
-        if definitions[1..]
-            .iter()
-            .all(|other| other.presentation == first.presentation && other.folders == first.folders)
-        {
-            return Ok(Some(first));
-        }
-        Err(format!(
-            "technology {token} is defined {} times with different names or folders, and which definition it is was not recorded",
-            definitions.len()
-        ))
-    }
-
-    fn resolve_folder(&self, token: &str, folders: &[String]) -> Result<Option<String>, String> {
-        let mut undefined: Option<&str> = None;
-        for key in folders {
-            match self.folders.iter().find(|f| f.key == *key) {
-                Some(def) if def.available == Some(true) => return Ok(Some(def.key.clone())),
-                Some(def) if def.available == Some(false) => {}
-                Some(_) => {
-                    return Err(format!(
-                        "technology {token} is placed in research folder {key} whose availability cannot be decided from content before any available folder"
-                    ));
-                }
-                None => {
-                    undefined.get_or_insert(key.as_str());
-                }
-            }
-        }
-        if let Some(key) = undefined {
-            return Err(format!("research folder {key} is not defined in common/technology_tags"));
-        }
-        Ok(None)
-    }
 }
 
 fn loaded<T>(held: &Loaded<T>, load: impl FnOnce() -> Result<T, String>) -> Result<&T, String> {
@@ -255,7 +169,7 @@ impl RecordedDefinitions {
             medals: Default::default(),
             province_regions: Default::default(),
             province_states: Default::default(),
-            technologies: Default::default(),
+            research_folders: Default::default(),
             doctrines: Default::default(),
             province_terrains: Default::default(),
             icons: Default::default(),
@@ -516,24 +430,16 @@ impl RecordedDefinitions {
         })
     }
 
-    fn technologies(&self) -> Result<&TechnologyIndex, String> {
-        loaded(&self.technologies, || {
-            let layers = self.layers()?;
-            let db = self
-                .source
-                .in_scope(|| content_reader_military::technology::Database::read(layers))
-                .map_err(|error| format!("The recording's technology definitions are unreadable: {error}"))?;
-            let folder_defs = self
-                .source
-                .in_scope(|| content_reader_military::technology::read_folders(layers))
-                .map_err(|error| format!("The recording's research folders are unreadable: {error}"))?;
+    fn research_folders_decided(&self) -> Result<&Vec<dataset::definitions::ResearchFolder>, String> {
+        loaded(&self.research_folders, || {
+            let index = self.decoded.technologies(self)?;
             let world = self
                 .catalogue()
                 .ok()
                 .and_then(|cat| cat.scripted_content().and_then(|c| c.unrecorded_trigger_world()).ok());
-            let folders = folder_defs
+            Ok(index
                 .folders
-                .into_iter()
+                .iter()
                 .map(|folder| {
                     let available = match &folder.available {
                         None => Some(true),
@@ -541,50 +447,9 @@ impl RecordedDefinitions {
                             .as_ref()
                             .and_then(|w| w.evaluate(trigger, crate::triggers::Scopes::empty()).decided().ok()),
                     };
-                    dataset::definitions::ResearchFolder { key: folder.key, available }
+                    dataset::definitions::ResearchFolder { key: folder.key.clone(), available }
                 })
-                .collect();
-            let mut entries: std::collections::BTreeMap<String, Vec<TechnologyEntry>> = std::collections::BTreeMap::new();
-            let mut unknown_place = None;
-            for def in db.definitions {
-                if def.database_index.is_none() && unknown_place.is_none() {
-                    unknown_place = Some(format!(
-                        "technology {} and every later definition have no known place in load order",
-                        def.token
-                    ));
-                }
-                entries
-                    .entry(def.token.to_ascii_lowercase())
-                    .or_default()
-                    .push(TechnologyEntry {
-                        database_index: def.database_index,
-                        presentation: def.presentation,
-                        folders: def.folders,
-                    });
-            }
-            let mut unread: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
-            let mut stopped = None;
-            let mut unplaced = None;
-            for file in db.unread {
-                unplaced.get_or_insert_with(|| format!("{} is not read whole, so no later template has a known place", file.why));
-                match file.tokens {
-                    Some(tokens) => {
-                        for token in tokens {
-                            unread.entry(token).or_insert_with(|| file.why.clone());
-                        }
-                    }
-                    None => {
-                        stopped.get_or_insert(file.why);
-                    }
-                }
-            }
-            Ok(TechnologyIndex {
-                entries,
-                unread,
-                stopped,
-                unplaced: unplaced.or(unknown_place),
-                folders,
-            })
+                .collect())
         })
     }
 
@@ -1177,11 +1042,12 @@ impl dataset::definitions::DefinitionSource for RecordedDefinitions {
     }
 
     fn research_folders(&self) -> Result<Vec<dataset::definitions::ResearchFolder>, String> {
-        Ok(self.technologies()?.folders.clone())
+        self.research_folders_decided().cloned()
     }
 
     fn technology_details(&self, token: &str, database_index: Option<u32>) -> Result<Option<dataset::definitions::TechnologyDetails>, String> {
-        let index = self.technologies()?;
+        let index = self.decoded.technologies(self)?;
+        let folders = self.research_folders_decided()?;
         let Some(entry) = index.lookup(token, database_index)? else {
             return Ok(None);
         };
@@ -1219,9 +1085,10 @@ impl dataset::definitions::DefinitionSource for RecordedDefinitions {
                 children.map(|mut list| if list.len() == 1 { list.remove(0) } else { presentation.template.clone() })
             }
         };
-        let folder = index.resolve_folder(token, &entry.folders);
-        let sprite_name = format!("GFX_{token}_medium");
-        let icon = self.sprites().and_then(|sprites| sprites.find(&sprite_name)).map(|found| found.map(|_| sprite_name));
+        let folder = recording_facts::definitions::resolve_folder(&entry.folders, folders, |key| {
+            format!("technology {token} is placed in research folder {key} whose availability cannot be decided from content before any available folder")
+        });
+        let icon = self.decoded.technology_icon(self, token);
         Ok(Some(dataset::definitions::TechnologyDetails { name_key, folder, icon }))
     }
 
@@ -2354,7 +2221,15 @@ mod tests {
         for (token, tag) in [("zz_sp_prism", Some("KRR")), ("zz_sp_prism", Some("MNN")), ("zz_sp_turbine", Some("KRR")), ("zz_sp_turbine", Some("MNN")), ("zz_sp_bad_spec", None), ("zz_sp_unknown", None)] {
             same!(defs, new, special_project(token, tag));
         }
-        assert_eq!(new.technology_details("zz_optic_relay", None), Err(recording_facts::definitions::NO_TECHNOLOGY_DETAILS.to_owned()), "a definition not yet read from the pack is refused by name");
+        for token in ["zz_optic_relay", "zz_prism_tech", "zz_unknown_tech"] {
+            let (old, pack) = (defs.technology_details(token, None).unwrap(), new.technology_details(token, None).unwrap());
+            assert_eq!(pack.as_ref().map(|t| &t.icon), old.as_ref().map(|t| &t.icon), "{token}: the pack places the technology's icon as today");
+            if let Some(pack) = &pack {
+                assert_eq!(pack.name_key, Err(recording_facts::definitions::NO_TECHNOLOGY_NAMES.to_owned()), "{token}: a technology's name is refused by name");
+            }
+        }
+        assert_eq!(new.technology_details("zz_optic_relay", None).unwrap().unwrap().folder, relay.folder, "a folder with no availability trigger is decided from the pack as today");
+        assert_eq!(new.technology_details("zz_prism_tech", None).unwrap().unwrap().folder, Err(recording_facts::definitions::FOLDER_BY_TRIGGER.to_owned()), "a technology placed first in a folder with a trigger is not recorded, by name");
 
         drop(source);
         let _ = std::fs::remove_dir_all(&root);
