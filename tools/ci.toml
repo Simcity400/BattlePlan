@@ -312,6 +312,15 @@ command = ["{python}", "tools/design_test.py"]
 warm = ["cargo", "test", "-p", "scene-style", "--lib", "--no-run"]
 
 [[job]]
+name = "release-signer"
+group = "rust"
+tier = "check"
+toolchain = "rust"
+inputs = ["tools/release-signer/**"]
+ci-only = true
+command = ["cargo", "test", "--locked", "--manifest-path", "tools/release-signer/Cargo.toml"]
+
+[[job]]
 name = "dashboard-shipped"
 group = "rust"
 tier = "check"

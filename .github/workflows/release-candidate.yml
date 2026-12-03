@@ -44,18 +44,20 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  PYTHONUTF8: '1'
+  CARGO_TERM_COLOR: always
+
 jobs:
-  windows:
-    name: Windows x64 installer
-    runs-on: windows-latest
-    timeout-minutes: 240
-    env:
-      CHANNEL: ${{ inputs.channel || 'nightly' }}
-      PROFILE: ${{ inputs.channel == 'stable' && 'release-lto' || 'release' }}
-      CARGO_TERM_COLOR: always
-    defaults:
-      run:
-        shell: bash
+  version:
+    name: Name the version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      commit: ${{ steps.version.outputs.commit }}
+      profile: ${{ steps.version.outputs.profile }}
+      feed: ${{ steps.version.outputs.feed }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -69,10 +71,48 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v7
+      - name: Name the version, profile and feed
+        id: version
+        env:
+          CHANNEL: ${{ inputs.channel || 'nightly' }}
+          VERSION: ${{ inputs.version }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          if [[ -n "$VERSION" && "$CHANNEL" != stable ]]; then
+            echo "::error::Only a stable candidate takes a version; the others take their commit's."
+            exit 1
+          fi
+          python tools/release.py version --channel "$CHANNEL" --sha HEAD ${VERSION:+--version "$VERSION"} --github-output
+          {
+            echo "commit=$(git rev-parse HEAD)"
+            if [[ "$CHANNEL" == stable ]]; then echo "profile=release-lto"; else echo "profile=release"; fi
+            if [[ "$CHANNEL" == preview ]]; then echo "feed=none"; else echo "feed=https://github.com/$REPOSITORY/releases"; fi
+          } >> "$GITHUB_OUTPUT"
+
+  windows:
+    name: Windows x64 setup
+    needs: version
+    runs-on: windows-latest
+    timeout-minutes: 240
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      PROFILE: ${{ needs.version.outputs.profile }}
+      FEED: ${{ needs.version.outputs.feed }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
         with:
-          node-version: 24
+          ref: ${{ needs.version.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
 
       - name: Install the Rust toolchain
         run: rustup toolchain install
@@ -81,32 +121,23 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           cache-targets: false
-          shared-key: candidate
+          shared-key: candidate-windows
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Name the version
-        id: version
-        env:
-          VERSION: ${{ inputs.version }}
+      - name: Fetch the pinned shader compiler and NSIS
         run: |
-          if [[ -n "$VERSION" && "$CHANNEL" != stable ]]; then
-            echo "::error::Only a stable candidate takes a version; the others take their commit's."
-            exit 1
-          fi
-          python tools/release.py version --channel "$CHANNEL" --sha HEAD ${VERSION:+--version "$VERSION"} --github-output
+          mkdir -p "$RUNNER_TEMP/inputs"
+          url=$(python -c "import json; print(json.load(open('packaging/windows/shipped.json'))['tools']['dxc']['source_url'])")
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/inputs/dxc.zip" "$url"
+          version=$(python -c "import json; print(json.load(open('packaging/windows/shipped.json'))['tools']['nsis']['version'])")
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/inputs/nsis.zip" "https://downloads.sourceforge.net/project/nsis/NSIS%203/$version/nsis-$version.zip"
+          7z x -y "-o$RUNNER_TEMP/inputs" "$RUNNER_TEMP/inputs/nsis.zip" > /dev/null
+          echo "NSIS=$RUNNER_TEMP/inputs/nsis-$version/makensis.exe" >> "$GITHUB_ENV"
 
-      - name: Install UI dependencies
-        run: npm ci
-
-      - name: Build the installer
+      - name: Build and pack the setup
         shell: powershell
-        env:
-          FEED: ${{ (inputs.channel || 'nightly') != 'preview' && format('https://github.com/{0}/releases', github.repository) || '' }}
-          VERSION: ${{ steps.version.outputs.version }}
         run: |
           $ErrorActionPreference = 'Stop'
-          if ($env:FEED) { $env:BATTLEPLAN_RELEASES = $env:FEED }
-          $env:BATTLEPLAN_VERSION = $env:VERSION
           $env:CARGO_TARGET_DIR = Join-Path $env:GITHUB_WORKSPACE 'target'
           $userHome = $env:USERPROFILE
           $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $userHome '.cargo' }
@@ -116,35 +147,179 @@ jobs:
             "$env:GITHUB_WORKSPACE=/battleplan", "$(Join-Path $env:GITHUB_WORKSPACE 'target')=/target")
           $flags = @($maps | ForEach-Object { "--remap-path-prefix=$_" }) + '-Clink-arg=/PDBALTPATH:%_PDB%'
           $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]0x1F
-          npm run build:desktop -- -- --profile $env:PROFILE
-          if ($LASTEXITCODE -ne 0) { throw "The installer build failed (exit $LASTEXITCODE)." }
+          python tools/package_release.py pack --platform windows-x86_64 --version $env:VERSION --profile $env:PROFILE `
+            --feed $env:FEED --out (Join-Path $env:RUNNER_TEMP 'windows') --dxc-archive (Join-Path $env:RUNNER_TEMP 'inputs\dxc.zip') `
+            --build-cargo --makensis $env:NSIS --seven-zip 'C:\Program Files\7-Zip\7z.exe'
+          if ($LASTEXITCODE -ne 0) { throw "The Windows package was not built (exit $LASTEXITCODE)." }
 
-      - name: Collect the candidate
-        id: collect
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
+      - name: Smoke the setup's layout
         run: |
-          shopt -s nullglob
-          built=("target/$PROFILE/bundle/nsis/"*"_${VERSION}_x64-setup.exe")
-          if [[ ${#built[@]} -ne 1 ]]; then
-            echo "::error::Expected one installer for $VERSION, found ${#built[@]}."
-            exit 1
-          fi
-          rm -rf dist && mkdir dist
-          cp "${built[0]}" "dist/battleplan-${VERSION}-x64-setup.exe"
-          python tools/release.py candidate --installer "dist/battleplan-${VERSION}-x64-setup.exe" --channel "$CHANNEL" \
-            --version "$VERSION" --commit "$(git rev-parse HEAD)" --output dist/candidate.json
-          name="candidate-${CHANNEL}-$(git rev-parse HEAD)"
-          if [[ "$CHANNEL" == stable ]]; then name="${name}-${VERSION}"; fi
-          echo "artifact=$name" >> "$GITHUB_OUTPUT"
+          python tools/release_smoke_windows.py --manifest "$RUNNER_TEMP/windows/windows-package-manifest.json" \
+            --installer "$RUNNER_TEMP/windows/battleplan-$VERSION-x64-setup.exe" --out "$RUNNER_TEMP/windows-smoke" \
+            --require-resources --require-gui-subsystem
 
       - name: Check for leaks
         env:
           LEAK_GATE_TERMS: ${{ secrets.LEAK_GATE_TERMS }}
-        run: python tools/leak-gate.py dist ui/dist
+        run: python tools/leak-gate.py "$RUNNER_TEMP/windows"
 
-      - name: Smoke the installed layout
-        run: python tools/release_smoke.py --installer dist/battleplan-*-x64-setup.exe --out "$RUNNER_TEMP/release-smoke" --layout-only
+      - name: Keep the package
+        uses: actions/upload-artifact@v7
+        with:
+          name: package-windows-x86_64-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/windows/package.json
+            ${{ runner.temp }}/windows/windows-package-manifest.json
+            ${{ runner.temp }}/windows/battleplan-*-x64-setup.exe
+          if-no-files-found: error
+          retention-days: 1
+
+  linux:
+    name: Linux packages
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      PROFILE: ${{ needs.version.outputs.profile }}
+      FEED: ${{ needs.version.outputs.feed }}
+      COMMIT: ${{ needs.version.outputs.commit }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.version.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install the build and packing tools
+        run: tools/linux-setup.sh --release
+
+      - name: Install the Rust toolchain
+        run: rustup toolchain install
+
+      - name: Reuse downloaded crates
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-targets: false
+          shared-key: candidate-linux
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Build the replay once for both packages
+        run: |
+          [[ "$FEED" == none ]] || export BATTLEPLAN_RELEASES="$FEED"
+          export BATTLEPLAN_VERSION="$VERSION"
+          maps=("$HOME=/home" "${CARGO_HOME:-$HOME/.cargo}=/cargo" "${RUSTUP_HOME:-$HOME/.rustup}=/rustup"
+                "$GITHUB_WORKSPACE=/battleplan" "$GITHUB_WORKSPACE/target=/target")
+          flags=()
+          for map in "${maps[@]}"; do flags+=("--remap-path-prefix=$map"); done
+          export CARGO_ENCODED_RUSTFLAGS="$(IFS=$'\x1f'; echo "${flags[*]}")"
+          cargo build --locked --profile "$PROFILE" -p app-shell --bin battleplan
+
+      - name: Fetch the pinned shader compiler and AppImage runtime
+        run: |
+          mkdir -p "$RUNNER_TEMP/inputs"
+          url=$(python -c "import sys; sys.path.insert(0, 'tools'); import ci; print(ci.LINUX_SHADER_COMPILER[0])")
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/inputs/dxc.tar.gz" "$url"
+          release=$(python -c "import json; print(json.load(open('packaging/linux/appimage/shipped.json'))['runtime']['release'])")
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/inputs/runtime-x86_64" \
+            "https://github.com/AppImage/type2-runtime/releases/download/$release/runtime-x86_64"
+
+      - name: Pack the Debian package and the AppImage
+        env:
+          MAINTAINER: ${{ vars.BATTLEPLAN_DEB_MAINTAINER }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          if [[ -z "$MAINTAINER" ]]; then
+            echo "::error::The Debian package names its maintainer from the BATTLEPLAN_DEB_MAINTAINER variable (\"NAME <EMAIL>\"), which is not set."
+            exit 1
+          fi
+          date=$(git log -1 --format=%ct HEAD)
+          common=(--version "$VERSION" --profile "$PROFILE" --feed "$FEED" --dxc-archive "$RUNNER_TEMP/inputs/dxc.tar.gz"
+                  --app "target/$PROFILE/battleplan" --commit "$COMMIT" --source-date "$date")
+          python tools/package_release.py pack --platform linux-deb-amd64 "${common[@]}" --out "$RUNNER_TEMP/deb" \
+            --maintainer "$MAINTAINER" --homepage "https://github.com/$REPOSITORY"
+          python tools/package_release.py pack --platform linux-appimage-x86_64 "${common[@]}" --out "$RUNNER_TEMP/appimage" \
+            --runtime "$RUNNER_TEMP/inputs/runtime-x86_64"
+
+      - name: Smoke both packages
+        run: |
+          python tools/release_smoke_deb.py "$RUNNER_TEMP"/deb/*.deb --dpkg --run
+          python tools/release_smoke_appimage.py "$RUNNER_TEMP"/appimage/*.AppImage
+
+      - name: Check for leaks
+        env:
+          LEAK_GATE_TERMS: ${{ secrets.LEAK_GATE_TERMS }}
+        run: python tools/leak-gate.py "$RUNNER_TEMP/deb" "$RUNNER_TEMP/appimage"
+
+      - name: Keep the Debian package
+        uses: actions/upload-artifact@v7
+        with:
+          name: package-linux-deb-amd64-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/deb/package.json
+            ${{ runner.temp }}/deb/*.deb
+            ${{ runner.temp }}/deb/*.deb.inventory.json
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Keep the AppImage
+        uses: actions/upload-artifact@v7
+        with:
+          name: package-linux-appimage-x86_64-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/appimage/package.json
+            ${{ runner.temp }}/appimage/*.AppImage
+            ${{ runner.temp }}/appimage/*.AppImage.inventory.json
+          if-no-files-found: error
+          retention-days: 1
+
+  candidate:
+    name: Candidate
+    needs: [version, windows, linux]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CHANNEL: ${{ inputs.channel || 'nightly' }}
+      VERSION: ${{ needs.version.outputs.version }}
+      COMMIT: ${{ needs.version.outputs.commit }}
+      FEED: ${{ needs.version.outputs.feed }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.version.outputs.commit }}
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Take the three packages
+        uses: actions/download-artifact@v8
+        with:
+          pattern: package-*-${{ github.run_id }}
+          path: ${{ runner.temp }}/packages
+
+      - name: Gather and check the candidate
+        id: collect
+        run: |
+          python tools/package_release.py aggregate --channel "$CHANNEL" --version "$VERSION" --commit "$COMMIT" \
+            --feed "$FEED" --out dist "$RUNNER_TEMP"/packages/*/
+          name="candidate-${CHANNEL}-${COMMIT}"
+          if [[ "$CHANNEL" == stable ]]; then name="${name}-${VERSION}"; fi
+          echo "artifact=$name" >> "$GITHUB_OUTPUT"
+
+      - name: Check the candidate's records for leaks
+        env:
+          LEAK_GATE_TERMS: ${{ secrets.LEAK_GATE_TERMS }}
+        run: python tools/leak-gate.py dist/*.json
 
       - name: Keep the candidate
         uses: actions/upload-artifact@v7

@@ -1,0 +1,16 @@
+[package]
+name = "battleplan-release-signer"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Signs BattlePlan release packages for the updaters with the minisign library"
+
+[workspace]
+
+[dependencies]
+base64 = "=0.22.1"
+minisign = "=0.7.9"
+
+[dev-dependencies]
+minisign-verify = "=0.2.5"
