@@ -1270,13 +1270,13 @@ impl Fold for ProjectNames {
             self.shown.refuse(None);
             self.refused = false;
         }
-        if tokens.moved || !tokens.quiet() {
+        if tokens.moved || (tokens.whole && !tokens.resumed) || !tokens.touched().is_empty() || !tokens.deleted().is_empty() {
             let existing: Vec<u32> = self.seen.keys().copied().collect();
             for id in existing {
                 self.record(id, &tokens);
             }
         }
-        let source = if at.fresh || projects.whole { projects.rows() } else { projects.touched() };
+        let source = if at.fresh || (projects.whole && !projects.resumed) { projects.rows() } else { projects.touched() };
         for (slot, _) in source {
             if let Some(def_id) = projects.number(self.def_col, slot).and_then(|v| u32::try_from(v).ok()) {
                 self.record(def_id, &tokens);
