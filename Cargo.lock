@@ -14867,6 +14867,7 @@ dependencies = [
  "png",
  "pollster 1.0.1",
  "recorder-derive",
+ "recording",
  "replay",
  "replay-capture-spool",
  "replay-columnar",
