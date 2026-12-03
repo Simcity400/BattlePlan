@@ -73,17 +73,26 @@ impl Branches {
                 spool_branch: run.spool_branch,
             })
             .collect();
-        let branches = summaries
-            .iter()
-            .filter(|run| !summaries.iter().any(|other| other.parent.is_some_and(|parent| parent.run == run.id)))
-            .map(|run| Branch { id: BranchId::from(run.id.0), tip: run.id })
-            .collect();
+        let branches = tips(&summaries, &Choices::default());
         Self { runs: summaries, branches }
     }
 
-    pub fn tips(&self, _choices: &Choices) -> Vec<Branch> {
-        self.branches.clone()
+    pub fn tips(&self, choices: &Choices) -> Vec<Branch> {
+        if choices.parents.is_empty() {
+            return self.branches.clone();
+        }
+        tips(&self.runs, choices)
     }
+}
+
+fn tips(runs: &[Run], choices: &Choices) -> Vec<Branch> {
+    let continued: std::collections::HashSet<RunId> = runs
+        .iter()
+        .filter_map(|run| choices.parents.get(&run.id).copied().unwrap_or(run.parent))
+        .filter(|parent| runs.binary_search_by_key(&parent.run, |run| run.id).is_ok_and(|at| parent.hour > runs[at].last))
+        .map(|parent| parent.run)
+        .collect();
+    runs.iter().filter(|run| !continued.contains(&run.id)).map(|run| Branch { id: BranchId::from(run.id.0), tip: run.id }).collect()
 }
 
 #[derive(Clone, Debug)]
