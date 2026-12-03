@@ -34,6 +34,7 @@ test-support = ["content-reader-layers/test-support", "content-reader-script/tes
 # builds them identically.
 [target.'cfg(all(windows))'.dev-dependencies]
 content-reader-key-names = { workspace = true, features = ["test-support"] }
+content-reader-localisation = { workspace = true, features = ["test-support"] }
 content-reader-politics = { workspace = true, features = ["test-support"] }
 engine-allocation = { workspace = true, features = ["test-support", "zstd"] }
 replay-identity = { workspace = true, features = ["test-support"] }
@@ -43,6 +44,7 @@ unify-smallvec = { workspace = true }
 
 [target.'cfg(all(target_os = "linux"))'.dev-dependencies]
 content-reader-key-names = { workspace = true, features = ["test-support"] }
+content-reader-localisation = { workspace = true, features = ["test-support"] }
 content-reader-politics = { workspace = true, features = ["test-support"] }
 engine-allocation = { workspace = true, features = ["test-support", "zstd"] }
 replay-identity = { workspace = true, features = ["test-support"] }
