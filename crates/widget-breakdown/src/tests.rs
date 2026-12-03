@@ -297,6 +297,17 @@ fn the_unaccounted_share_of_a_recorded_whole_is_drawn_as_unaccounted_and_parts_a
     let pa = unaccounted(Form::Parts);
     let d = draw(&kit, &pa, None, &BreakdownState::default(), WIDE);
     assert!(d.layout.list_row(&Piece::Rest).is_some(), "the parts list names what no part accounts for");
+    let cx = kit.cx();
+    let (ground, edge) = (cx.ink(cx.styles.missing.hatch_ground), cx.ink(cx.styles.legend.missing_swatch_mark));
+    for form in [Form::Ring, Form::Parts] {
+        let d = draw(&kit, &unaccounted(form), None, &BreakdownState::default(), WIDE);
+        let marks: Vec<&Mark> = d.layout.picture.iter().chain(d.layout.list.iter().flat_map(|x| x.rows.iter().flat_map(|r| r.marks.iter()))).collect();
+        let outlined: Vec<Rect> = marks.iter().filter_map(|m| if let Mark::Outline { rect, colour, .. } = m { (*colour == edge).then_some(rect.from) } else { None }).collect();
+        assert!(!outlined.is_empty(), "{form:?}: the missing swatches are outlined so they read as swatches");
+        for r in outlined {
+            assert!(marks.iter().any(|m| matches!(m, Mark::Fill { rect, colour, .. } if rect.from == r && *colour == ground)), "{form:?}: the outlined key keeps the very ground of what it keys");
+        }
+    }
 }
 
 #[test]

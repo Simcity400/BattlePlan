@@ -491,7 +491,7 @@ fn part_row(c: &Ctx2<'_, '_>, line: &Line, g: &Columns, (max, next_max): (f64, O
     let Some(i) = line.row else {
         let rest = c.whole.rest.clone().expect("a rest line has a rest");
         let sw = Rect::from_size(g.name_x, (mid - f32::midpoint(st.parts_swatch, 0.0)).round(), st.parts_swatch, st.parts_swatch);
-        marks.push(crate::layout::ground(k("swatch"), Tween::from(sw), st.swatch_radius, cx));
+        crate::layout::missing_swatch(k("swatch"), sw, st.swatch_radius, cx, &mut marks);
         let name = cx.fit_label(facts::REST, st.name_font, (g.name_w - st.parts_swatch - st.parts_swatch_gap).max(0.0));
         marks.push(text_mark(k("name"), sw.x1 + st.parts_swatch_gap, 0.0, h, name, ink.secondary));
         let fill = bar_fill(positive(&rest), max, g.bar_w, st.min_bar);
