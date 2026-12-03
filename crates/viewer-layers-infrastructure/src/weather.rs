@@ -238,3 +238,6 @@ impl Layer for Weather {
         self
     }
 }
+
+#[cfg(test)]
+mod tests;
