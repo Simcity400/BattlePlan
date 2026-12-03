@@ -1,22 +1,19 @@
 use std::collections::{BTreeMap, HashMap};
-use std::io;
 use std::ops::Range;
 use std::sync::Arc;
 
 use dataset::history::{Declared, Presence, delta, seed};
-use dataset::level::{Held, Population};
-use dataset::live::{GAP, Walked};
+use dataset::level::Held;
+use dataset::live::GAP;
 use dataset::log::{Child, Occurrence, Run};
 use dataset::log_read::{Ask, Cost, Page, Row};
-use dataset::stream::{Dark, Decoder, Record};
+use dataset::stream::{Dark, Record};
 use dataset::stream_out::Light;
-use dataset::{Facts, Identities, Instance, Registration};
-use recording::{Answers, At, Batch, Cell, ColumnId, Field, FormId, Generation, Keys, Line, LogAt, Moves, Reader, Refusal, RunId, Scalar, Standing, Standings, Stood, Stretch, TableId};
-use replay_columnar::store::Store;
+use dataset::{Identities, Instance, Registration};
+use recording::{At, Cell, ColumnId, Field, FormId, Generation, Keys, Line, LogAt, Moves, Reader, Refusal, RunId, Scalar, Standing, Standings, Stood, Stretch, TableId};
 
-use crate::back::{HourAsk, HourRead, NOT_ASSEMBLED, ask_hour, fill, names_resolve, refused, standing_of, store, took_hour, unwritten};
+use crate::back::{names_resolve, refused, unwritten};
 use crate::decl::Decl;
-use crate::drive::{Driver, Folding};
 use crate::logs::{AMENDED, CHILD_FIRST_CELL, CHILD_HOUR, CHILD_PARENT, FIRST_CELL, ID, INDEX, fields, index_of};
 use crate::named::{Columns, Naming, naming_of};
 use crate::streams::{ID as SPAN_ID, LANE};
@@ -25,120 +22,12 @@ use crate::{CHILDREN, cells, form_name};
 pub const FILTER_NOT_STORED: &str = "log filter not stored";
 pub const WITHHELD: &str = "withheld";
 
-fn failed(what: String) -> Refusal {
-    refused(NOT_ASSEMBLED, what)
-}
-
 fn damaged(name: &str, what: impl std::fmt::Display) -> Refusal {
     refused("damaged", format!("{name}'s form does not read back: {what}"))
 }
 
 fn at_of(reader: &Reader, line: &Line, hour: i32) -> At {
     At { revision: reader.revision(), line: line.id, hour }
-}
-
-fn kept(state: &BTreeMap<u64, Held>) -> BTreeMap<u64, Held> {
-    state.iter().filter(|(_, held)| **held != Held::Absent).map(|(key, held)| (*key, held.clone())).collect()
-}
-
-pub struct Walk {
-    driver: Driver,
-    rows: Option<FormId>,
-    fold: Folding,
-    inputs: Vec<usize>,
-    store: Option<Store>,
-    slots: Vec<HashMap<u128, u32>>,
-    decoder: Decoder,
-    population: Population,
-    bytes: Vec<u8>,
-    seeded: bool,
-    fresh: bool,
-    walked: Walked,
-}
-
-pub struct HourAsks<'r>(HourAsk<'r>);
-
-impl Walk {
-    pub fn new(registration: Registration, instance: &Instance, facts: &Facts, reader: &Reader) -> Walk {
-        let driver = Driver::new(&[registration], facts);
-        let inputs = registration.inputs().iter().filter_map(|input| driver.tables().iter().position(|(table, ..)| *table == input.table)).collect();
-        Walk {
-            fold: Folding::open(registration, instance, facts),
-            driver,
-            rows: reader.form(recording_writer::transpose::ROWS),
-            inputs,
-            store: None,
-            slots: Vec::new(),
-            decoder: Decoder::default(),
-            population: Population::default(),
-            bytes: Vec::new(),
-            seeded: false,
-            fresh: true,
-            walked: Walked { first: BTreeMap::new(), hours: Vec::new(), state: BTreeMap::new(), standing: Standing::Complete },
-        }
-    }
-
-    pub fn plan<'r>(&self, batch: &mut Batch<'r>, at: &At) -> HourAsks<'r> {
-        HourAsks(ask_hour(batch, at, self.driver.tables(), self.rows))
-    }
-
-    pub fn hour<'r>(&mut self, answers: &mut Answers<'r>, asks: HourAsks<'r>, hour: i32) -> Result<(), Refusal> {
-        let (_, read) = took_hour(answers, asks.0)?;
-        let fresh = std::mem::replace(&mut self.fresh, false);
-        self.feed(&read, hour, fresh).map_err(|error| failed(format!("the hour {hour} could not be assembled from its rows: {error}")))?;
-        let tables = self.driver.tables();
-        self.walked.standing = standing_of(self.inputs.iter().map(|&at| (tables[at].0, &read.tables[at])));
-        self.settle(hour)
-    }
-
-    fn feed(&mut self, read: &HourRead<'_>, hour: i32, fresh: bool) -> io::Result<()> {
-        if fresh {
-            let mut held = store()?;
-            held.begin_run(hour);
-            self.store = Some(held);
-            self.slots = vec![HashMap::new(); self.driver.tables().len()];
-            self.driver.begin_run();
-        }
-        let Some(store) = self.store.as_mut() else { return Err(io::Error::other("no hour was begun")) };
-        store.begin_hour(hour, &[])?;
-        for at in 0..self.driver.tables().len() {
-            let (table, columns, _) = &self.driver.tables()[at];
-            fill(store, table.index(), columns, &read.tables[at], &mut self.slots[at], read.slots.as_ref(), fresh)?;
-        }
-        store.settle();
-        self.driver.hour(hour, fresh, store, &mut [&mut self.fold])
-    }
-
-    pub fn gap(&mut self, hour: i32) -> Result<(), Refusal> {
-        self.fold.gap(hour);
-        self.fresh = true;
-        self.walked.standing = Standing::NotRecorded(Arc::from(GAP));
-        self.settle(hour)
-    }
-
-    fn settle(&mut self, hour: i32) -> Result<(), Refusal> {
-        self.bytes.clear();
-        match &mut self.fold {
-            Folding::Stream(stream) if self.seeded => {
-                stream.take(&mut self.bytes);
-            }
-            Folding::Stream(stream) => stream.seed(&mut self.bytes),
-            Folding::Chain(_) | Folding::Off => return Err(failed("a chart's open bucket is walked from a series stream, and this dataset is none".to_owned())),
-        }
-        let records = self.decoder.hour(hour, &self.bytes).map_err(|error| failed(format!("the stream does not decode at hour {hour}: {error}")))?;
-        let changes = self.population.hour(hour, &records);
-        if !self.seeded {
-            self.walked.first = kept(&self.population.state);
-            self.seeded = true;
-        }
-        self.walked.hours.push((hour, changes));
-        Ok(())
-    }
-
-    pub fn walked(mut self) -> Walked {
-        self.walked.state = kept(&self.population.state);
-        self.walked
-    }
 }
 
 fn light(name: &str, stood: &Stood) -> Result<Option<Dark>, Refusal> {
@@ -455,4 +344,143 @@ pub fn history(reader: &Reader, line: &Line, generation: &Generation, name: &str
         }
     }
     Ok(out)
+}
+
+pub fn series_form(reader: &Reader, registration: Registration, instance: &Instance) -> Result<FormId, Refusal> {
+    span_form(reader, registration, instance)
+}
+
+const SERIES_COLUMNS: [Field; 3] = [Field::Alive, Field::Value(crate::streams::NUMBER), Field::Value(crate::streams::MARK)];
+
+struct Lines {
+    run: RunId,
+    cells: BTreeMap<u64, [Cell<'static>; 2]>,
+}
+
+impl Lines {
+    fn held(&self, reader: &Reader, name: &str, key: u64) -> Result<Held, Refusal> {
+        let Some(cells) = self.cells.get(&key) else { return Ok(Held::Absent) };
+        let (number, mark) = crate::streams::held(cells);
+        let text = |id: recording::StringId| reader.text(self.run, id).map(Arc::from);
+        crate::streams::reading_of(number, mark, &text).map(|reading| Held::of(&reading)).map_err(|why| damaged(name, why))
+    }
+}
+
+#[derive(Default)]
+pub struct Timeline {
+    shown: BTreeMap<u64, Held>,
+    out: Vec<(i32, Vec<(u64, Held)>)>,
+}
+
+impl Timeline {
+    pub fn finish(self) -> Vec<(i32, Vec<(u64, Held)>)> {
+        self.out
+    }
+
+    pub fn put(&mut self, hour: i32, changes: Vec<(u64, Held)>) {
+        let changes: BTreeMap<u64, Held> = changes.into_iter().collect();
+        let mut moved = Vec::with_capacity(changes.len());
+        for (key, held) in changes {
+            let was = self.shown.get(&key).unwrap_or(&Held::Absent);
+            if *was == held {
+                continue;
+            }
+            if held == Held::Absent {
+                self.shown.remove(&key);
+            } else {
+                self.shown.insert(key, held.clone());
+            }
+            moved.push((key, held));
+        }
+        if !moved.is_empty() {
+            self.out.push((hour, moved));
+        }
+    }
+
+    pub fn whole(&mut self, hour: i32, now: BTreeMap<u64, Held>) {
+        let gone: Vec<(u64, Held)> = self.shown.keys().filter(|key| !now.contains_key(key)).map(|&key| (key, Held::Absent)).collect();
+        self.put(hour, gone.into_iter().chain(now).collect());
+    }
+}
+
+pub fn series_timeline(reader: &Reader, line: &Line, generation: &Generation, name: &str, form: FormId, first: i32, through: i32) -> Result<Vec<(i32, Vec<(u64, Held)>)>, Refusal> {
+    let table = TableId::Form(form);
+    let standings: Standings = {
+        let mut batch = reader.batch(generation);
+        let slot = batch.standings(line, table, first..=through);
+        batch.run(None).take(slot)?
+    };
+    let lights: Vec<Option<Dark>> = standings.runs.iter().map(|run| light(name, &run.stood)).collect::<Result<_, _>>()?;
+    let column = |field: Field| ColumnId { table, field };
+    let mut batch = reader.batch(generation);
+    let mut planned = Vec::with_capacity(standings.runs.len());
+    for (run, dark) in standings.runs.iter().zip(&lights) {
+        if dark.is_some() {
+            planned.push(None);
+            continue;
+        }
+        let (from, to) = (at_of(reader, line, run.first), at_of(reader, line, run.last));
+        let alive = batch.alive(&from, table, Keys::All);
+        let values: Vec<_> = SERIES_COLUMNS[1..].iter().map(|&field| batch.column(&from, column(field), Keys::All)).collect();
+        let moves: Vec<_> = (run.last > run.first).then(|| SERIES_COLUMNS.iter().map(|&field| batch.moves(&from, &to, column(field))).collect()).unwrap_or_default();
+        planned.push(Some((alive, values, moves)));
+    }
+    let mut answers = batch.run(None);
+    let mut timeline = Timeline::default();
+    for ((run, dark), asked) in standings.runs.iter().zip(&lights).zip(planned) {
+        let Some((alive, values, moves)) = asked else {
+            let dark = dark.clone().ok_or_else(|| damaged(name, "a lit run was not asked"))?;
+            timeline.whole(run.first, BTreeMap::from([(dataset::level::RECORDED, Held::Dark(dark))]));
+            continue;
+        };
+        let Stood::Held { run: held_by, .. } = &run.stood else { return Err(damaged(name, "a lit run is held by no session")) };
+        let alive = answers.take(alive)?;
+        let values = values.into_iter().map(|slot| answers.take(slot)).collect::<Result<Vec<_>, _>>()?;
+        let mut lines = Lines { run: *held_by, cells: BTreeMap::new() };
+        for (key, _) in alive.keys.iter() {
+            lines.cells.insert(key as u64, [values[0].values.get(key).into_owned(), values[1].values.get(key).into_owned()]);
+        }
+        let mut now = BTreeMap::from([(dataset::level::RECORDED, Held::Value(1))]);
+        for &key in lines.cells.keys() {
+            now.insert(key, lines.held(reader, name, key)?);
+        }
+        timeline.whole(run.first, now);
+        let mut changes: Vec<(i32, usize, u64, Cell<'static>)> = Vec::new();
+        for (at, slot) in moves.into_iter().enumerate() {
+            match answers.take(slot)? {
+                Moves::Set(set) => changes.extend(set.into_iter().map(|(hour, key, cell)| (hour, at, key as u64, cell))),
+                Moves::Whole(why) => return Err(damaged(name, format!("its lines moved as a whole ({why:?}) inside hours of one standing"))),
+            }
+        }
+        changes.sort_by_key(|&(hour, at, ..)| (hour, at));
+        let mut next = 0;
+        let mut touched: Vec<u64> = Vec::new();
+        while next < changes.len() {
+            let hour = changes[next].0;
+            touched.clear();
+            while next < changes.len() && changes[next].0 == hour {
+                let (_, at, key, cell) = &changes[next];
+                match (*at, cell) {
+                    (0, Cell::Absent) => {
+                        lines.cells.remove(key);
+                    }
+                    (0, _) => {
+                        lines.cells.entry(*key).or_insert([Cell::Absent, Cell::Absent]);
+                    }
+                    (at, cell) => {
+                        if let Some(held) = lines.cells.get_mut(key) {
+                            held[at - 1] = cell.clone();
+                        }
+                    }
+                }
+                touched.push(*key);
+                next += 1;
+            }
+            touched.sort_unstable();
+            touched.dedup();
+            let moved = touched.iter().map(|&key| lines.held(reader, name, key).map(|held| (key, held))).collect::<Result<Vec<_>, _>>()?;
+            timeline.put(hour, moved);
+        }
+    }
+    Ok(timeline.finish())
 }

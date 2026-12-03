@@ -508,6 +508,11 @@ impl LevelBuilder {
             return Err(refusal);
         }
         let changes = self.population.hour(hour, &records);
+        self.changes(hour, changes);
+        Ok(())
+    }
+
+    pub fn changes(&mut self, hour: i32, changes: Vec<(u64, Held)>) {
         let at = i64::from(hour);
         if hour == self.chunk.first() {
             for (key, next) in changes {
@@ -525,7 +530,6 @@ impl LevelBuilder {
                 self.close(l, at >> shift);
             }
         }
-        Ok(())
     }
 
     pub fn take(&mut self, level: usize) -> Vec<(i32, Vec<u8>)> {
