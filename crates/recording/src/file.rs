@@ -339,7 +339,7 @@ impl recording_format::EpochSink for Sink {
         snapshot.reserve(keys);
         let mut run = Changes::new(self.convert.kind);
         run.reserve(changes);
-        self.epoch = Some(Epoch { first, last: through, through, snapshot, changes: run });
+        self.epoch = Some(Epoch { first, last: through, snapshot, changes: run });
         Ok(())
     }
 
@@ -426,17 +426,13 @@ impl Source for File {
         Ok(YearPage { epochs })
     }
 
-    fn epoch(&self, run: RunId, column: ColumnId, entry: &EpochEntry, chunks: Chunks, through: Hour) -> io::Result<Epoch> {
+    fn epoch(&self, run: RunId, column: ColumnId, entry: &EpochEntry, chunks: Chunks) -> io::Result<Epoch> {
         let info = self.info(run, column.table)?;
         let kind = info.kind(column.field).ok_or_else(|| io::Error::other(format!("{:?} has no column {:?}", column.table, column.field)))?;
         let run_first = self.dir(run)?.start.first;
         let mut sink = Sink { convert: Convert { kind, alive: column.field == Field::Alive, run_first }, epoch: None };
-        match self.file.epoch_through(entry, chunks.within(entry.chunks()), through, &mut sink) {
-            Ok(()) => {
-                let mut epoch = sink.epoch.ok_or_else(|| damaged(format!("{} from hour {}: an epoch decoded nothing", info.title, entry.first)))?;
-                epoch.through = through.min(epoch.last);
-                Ok(epoch)
-            }
+        match self.file.epoch_into(entry, chunks.within(entry.chunks()), &mut sink) {
+            Ok(()) => sink.epoch.ok_or_else(|| damaged(format!("{} from hour {}: an epoch decoded nothing", info.title, entry.first))),
             Err(error) => {
                 let error = io::Error::from(error);
                 Err(if error.kind() == io::ErrorKind::InvalidData { damaged(format!("{} from hour {}: {error}", info.title, entry.first)) } else { error })
