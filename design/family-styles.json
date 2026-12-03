@@ -492,6 +492,8 @@
   "secondaryOpacity": 0.6,
   "stackFillOpacity": 0.88,
   "stackEdge": 1.25,
+  "reuseDash": 2,
+  "reuseGap": 2,
   "hoverHalo": 3.4,
   "stripHeight": 5,
   "stripLift": 6,
