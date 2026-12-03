@@ -8,7 +8,7 @@ pub const UNRESOLVED: &str = "names not resolved";
 pub enum Row {
     Country,
     Empty,
-    Refused(&'static str),
+    Refused,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,6 +31,7 @@ pub struct Country {
     pub paint: &'static str,
     pub art: &'static str,
     pub row: fn(&str) -> Row,
+    pub refused: &'static str,
     pub part: Part,
     pub hour: When,
     pub slots: bool,
@@ -80,15 +81,15 @@ fn owner_or_pair(key: &str) -> Row {
 }
 
 fn owner_only(key: &str) -> Row {
-    if key.contains('/') || key.starts_with('~') { Row::Refused(BREAKDOWN_PARTS) } else { Row::Country }
+    if key.contains('/') || key.starts_with('~') { Row::Refused } else { Row::Country }
 }
 
 fn war_or_capitulation(key: &str) -> Row {
-    if key.starts_with("c:") { Row::Refused(CAPITULATED) } else { Row::Empty }
+    if key.starts_with("c:") { Row::Refused } else { Row::Empty }
 }
 
-const fn country(row: fn(&str) -> Row, part: Part, hour: When, slots: bool) -> Option<Country> {
-    Some(Country { name: dataset::NAME.key, paint: dataset::PAINT.key, art: dataset::ART.key, row, part, hour, slots })
+const fn country(row: fn(&str) -> Row, refused: &'static str, part: Part, hour: When, slots: bool) -> Option<Country> {
+    Some(Country { name: dataset::NAME.key, paint: dataset::PAINT.key, art: dataset::ART.key, row, refused, part, hour, slots })
 }
 
 const fn naming(dataset: &'static str, country: Option<Country>, rest: &'static str, made: &'static [&'static str]) -> Naming {
@@ -96,12 +97,12 @@ const fn naming(dataset: &'static str, country: Option<Country>, rest: &'static 
 }
 
 pub const NAMINGS: &[Naming] = &[
-    naming("wars.casualty-totals", country(every_row, Part::Key, When::Asked, true), "", &[]),
-    naming("wars.casualty-pairs", country(owner_or_pair, Part::Key, When::Asked, true), "", &[]),
-    naming("wars.casualty-breakdown", country(owner_only, Part::Key, When::Asked, true), BREAKDOWN_PARTS, &[]),
-    naming("wars.territory-transfers", country(every_row, Part::Key, When::AtMost("read-hour"), false), "", &[]),
-    naming("wars.contributions", country(every_row, Part::AfterColon, When::Cell("as-of"), true), "", &[]),
-    naming("wars.war-labels", country(war_or_capitulation, Part::Key, When::Asked, true), WAR_LABEL, &[]),
+    naming("wars.casualty-totals", country(every_row, "", Part::Key, When::Asked, true), "", &[]),
+    naming("wars.casualty-pairs", country(owner_or_pair, "", Part::Key, When::Asked, true), "", &[]),
+    naming("wars.casualty-breakdown", country(owner_only, BREAKDOWN_PARTS, Part::Key, When::Asked, true), BREAKDOWN_PARTS, &[]),
+    naming("wars.territory-transfers", country(every_row, "", Part::Key, When::AtMost("read-hour"), false), "", &[]),
+    naming("wars.contributions", country(every_row, "", Part::AfterColon, When::Cell("as-of"), true), "", &[]),
+    naming("wars.war-labels", country(war_or_capitulation, CAPITULATED, Part::Key, When::Asked, true), WAR_LABEL, &[]),
     naming("wars.faction-names", None, FACTION_NAME, &[]),
     naming("wars.faction-rules", None, FACTION_RULE, &[]),
     naming("land.leader-choices", None, LEADER, &[]),
@@ -116,7 +117,7 @@ pub const NAMINGS: &[Naming] = &[
     naming("research.project-names", None, PROJECT, &["specialization"]),
     naming(
         "air.aces",
-        Some(Country { name: "country", paint: "", art: "flag", row: every_row, part: Part::Cell("country-tag"), hour: When::Asked, slots: true }),
+        Some(Country { name: "country", paint: "", art: "flag", row: every_row, refused: "", part: Part::Cell("country-tag"), hour: When::Asked, slots: true }),
         ACE,
         &[],
     ),
@@ -188,7 +189,8 @@ pub struct Columns {
     art: Option<usize>,
     part: Option<usize>,
     hour: Option<usize>,
-    refused: Vec<(usize, CellKind)>,
+    refused: Vec<(usize, Cell)>,
+    row_refused: Cell,
 }
 
 impl Columns {
@@ -214,19 +216,20 @@ impl Columns {
             .iter()
             .enumerate()
             .filter(|&(_, &key)| !naming.country_cell(key) && (dropped(key) || naming.made.iter().any(|made| *made == key)))
-            .map(|(at, &key)| (at, descriptor.column(key).map_or(CellKind::Text, |spec| spec.kind)))
+            .map(|(at, &key)| (at, refused_cell(descriptor.column(key).map_or(CellKind::Text, |spec| spec.kind), naming.rest)))
             .collect();
-        Columns { name, paint, art, part, hour, refused }
+        let row_refused = refused_cell(CellKind::Text, naming.country.map_or("", |country| country.refused));
+        Columns { name, paint, art, part, hour, refused, row_refused }
     }
 
     pub fn fill(&self, naming: &Naming, key: &str, cells: &mut [Cell], asked: i32, identities: &Identities, shared: Option<&dyn Shared>) {
-        for &(at, kind) in &self.refused {
-            cells[at] = refused_cell(kind, naming.rest);
+        for (at, cell) in &self.refused {
+            cells[*at] = cell.clone();
         }
         let Some(country) = naming.country else { return };
         let named = match (country.row)(key) {
             Row::Empty => [Cell::Empty, Cell::Empty, Cell::Empty],
-            Row::Refused(why) => [refused_cell(CellKind::Text, why), Cell::Empty, Cell::Empty],
+            Row::Refused => [self.row_refused.clone(), Cell::Empty, Cell::Empty],
             Row::Country => self.country(country, key, cells, asked, identities, shared),
         };
         for (at, cell) in [self.name, self.paint, self.art].into_iter().zip(named) {
