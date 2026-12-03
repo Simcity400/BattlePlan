@@ -977,3 +977,74 @@ fn hours_before_a_table_was_declared_count_absent_in_a_window() {
         }
     }
 }
+fn quiet_hours(world: &World, memory: &Memory, wanted: ColumnId, span: Hour) -> Hour {
+    let truth = world.table(RunId(0), STATE);
+    (100..5_000)
+        .find(|&first| {
+            memory.epoch_first(RunId(0), wanted, first).is_some()
+                && memory.epoch_first(RunId(0), wanted, first) == memory.epoch_first(RunId(0), wanted, first + span)
+                && (first..=first + span).all(|hour| truth.standing_at(hour) == Standing::Complete)
+        })
+        .expect("an epoch of a complete stretch long enough to walk")
+}
+
+#[test]
+fn a_held_answer_never_changes_when_its_column_moves_on() {
+    let (world, memory) = world();
+    let reader = open_reader(Arc::clone(&memory), Limits::ASSIGNED, wall());
+    let line = branch(&reader, 1);
+    let generation = Generation::new(0);
+    let wanted = column(STATE, Field::Value(0));
+    let first = quiet_hours(&world, &memory, wanted, 12);
+    let truth = world.table(RunId(0), STATE);
+    let mut held = Vec::new();
+    for hour in first..=first + 12 {
+        let mut batch = reader.batch(&generation);
+        let slot = batch.column(&reader_at(&reader, &line, hour), wanted, Keys::All);
+        let got = batch.run(None).take(slot).expect("a resident column");
+        held.push((hour, got));
+        for (at, answer) in &held {
+            for &key in &truth.keys {
+                assert_eq!(answer.values.get(key).into_owned(), expected_cell(truth, wanted.field, key, *at), "an answer of hour {at} still held at hour {hour}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_resident_batch_allocates_nothing_copies_nothing_and_takes_three_locks() {
+    let (world, memory) = world();
+    let reader = open_reader(Arc::clone(&memory), Limits::ASSIGNED, wall());
+    let line = branch(&reader, 1);
+    let generation = Generation::new(0);
+    let wanted = column(STATE, Field::Value(0));
+    let first = quiet_hours(&world, &memory, wanted, 24);
+    let truth = world.table(RunId(0), STATE);
+    let mut held: Option<crate::ColumnAt<'_>> = None;
+    let frame = |hour: Hour, held: &mut Option<crate::ColumnAt<'_>>| {
+        let mut batch = reader.batch(&generation);
+        let slot = batch.column(&reader_at(&reader, &line, hour), wanted, Keys::All);
+        let mut answers = batch.run(None);
+        *held = Some(answers.take(slot).expect("a resident column"));
+    };
+    for _ in 0..2 {
+        for hour in first..=first + 24 {
+            frame(hour, &mut held);
+        }
+    }
+    frame(first, &mut held);
+    frame(first + 1, &mut held);
+    for hour in first + 2..=first + 24 {
+        let before = crate::counts::now();
+        frame(hour, &mut held);
+        let spent = crate::counts::now() - before;
+        assert_eq!(spent.allocations, 0, "hour {hour}: a resident batch allocates nothing");
+        assert_eq!(spent.copies, 0, "hour {hour}: no plane is copied while the last answer is held");
+        assert_eq!(spent.resets, 0, "hour {hour}: a forward move inside an epoch only applies changes");
+        assert_eq!(spent.locks, 3, "hour {hour}: one shared read of the cache and two short takes of the lanes");
+        let answer = held.as_ref().expect("an answer");
+        for &key in &truth.keys {
+            assert_eq!(answer.values.get(key).into_owned(), expected_cell(truth, wanted.field, key, hour));
+        }
+    }
+}

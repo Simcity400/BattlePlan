@@ -1,22 +1,26 @@
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::marker::PhantomData;
-use std::ops::{Range, RangeInclusive};
+use std::ops::{Deref, Range, RangeInclusive};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use rayon::prelude::*;
 
 use crate::answers::Answer;
-use crate::cache::KeyMap;
+use crate::cache::{Held, Item, KeyMap, View};
 use crate::cells::{AliveRef, ColumnRef, Filter};
+use crate::lanes::{Lane, LaneKey};
 use crate::line::Resolved;
 use crate::plane::{Plane, VALUE};
 use crate::reader::{Inner, unreadable};
 use crate::source::{Chunks, Epoch, EpochEntry, RunInfo, TableInfo, YearPage};
 use crate::{
-    AliveAt, At, Births, Buckets, CarriedAt, Changed, ColumnAt, ColumnId, CountryId, Field, FormId, Generation, History, Hour, HourRows, Key, Keys, Kind, Line, LogAt, OpenSpan,
-    Place, Reader, Refusal, RunId, SPAN_BEGAN, SPAN_FROM, SPAN_VALUES, SpansAt, Standing, Stretch, TableId, Upcoming,
+    AliveAt, At, Births, Buckets, CarriedAt, Changed, ColumnAt, ColumnId, CountryId, Field, FormId, Generation, History, Hour, HourRows, Key, Keys, Kind, Line, LineId, LogAt,
+    OpenSpan, Place, Reader, Refusal, RunId, SPAN_BEGAN, SPAN_FROM, SPAN_VALUES, SpansAt, Standing, Stretch, TableId, Upcoming,
 };
+
+pub const INLINE_LANES: usize = 16;
 
 pub struct Slot<T> {
     index: usize,
@@ -80,22 +84,139 @@ pub(crate) enum Ask {
     Window { line: Line, column: ColumnId, scope: Scope, hours: RangeInclusive<Hour>, buckets: u32 },
 }
 
+impl Ask {
+    fn lines(&self) -> [Option<LineId>; 2] {
+        match self {
+            Ask::Column { at, .. } | Ask::Alive { at, .. } | Ask::Rows { at, .. } | Ask::Next { at, .. } | Ask::Log { at, .. } | Ask::Spans { at, .. } | Ask::Carried { at, .. } => {
+                [Some(at.line), None]
+            }
+            Ask::Changed { from, to, .. } => [Some(from.line), Some(to.line)],
+            Ask::History { line, .. } | Ask::Born { line, .. } | Ask::Window { line, .. } => [Some(line.id), None],
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct EntryRef {
+    page: Arc<YearPage>,
+    at: usize,
+}
+
+impl Deref for EntryRef {
+    type Target = EpochEntry;
+
+    fn deref(&self) -> &EpochEntry {
+        &self.page.epochs[self.at]
+    }
+}
+
+pub(crate) struct Need {
+    pub run: RunId,
+    pub table: TableId,
+    pub column: ColumnId,
+    pub kind: Kind,
+    pub hour: Hour,
+    pub chunks: Chunks,
+    pub entry: Option<Result<EntryRef, Refusal>>,
+    pub epoch: Option<Result<Arc<Epoch>, Refusal>>,
+    pub keys: Option<Arc<KeyMap>>,
+}
+
+#[derive(Default)]
+pub(crate) struct Needs {
+    pub list: Vec<Need>,
+    index: HashMap<(RunId, ColumnId, Hour, Chunks), usize>,
+}
+
+impl Needs {
+    pub fn need(&mut self, run: RunId, table: &TableInfo, field: Field, hour: Hour) -> Result<usize, Refusal> {
+        self.need_chunks(run, table, field, hour, Chunks::ALL)
+    }
+
+    pub fn need_chunks(&mut self, run: RunId, table: &TableInfo, field: Field, hour: Hour, chunks: Chunks) -> Result<usize, Refusal> {
+        let column = ColumnId { table: table.table, field };
+        let kind = table.kind(field).ok_or_else(|| Refusal::refused("no such column", format!("{} has no column {field:?}", table.title)))?;
+        if let Some(&at) = self.index.get(&(run, column, hour, chunks)) {
+            return Ok(at);
+        }
+        self.list.push(Need { run, table: table.table, column, kind, hour, chunks, entry: None, epoch: None, keys: None });
+        let at = self.list.len() - 1;
+        self.index.insert((run, column, hour, chunks), at);
+        Ok(at)
+    }
+
+    fn clear(&mut self) {
+        self.list.clear();
+        self.index.clear();
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Scratch {
+    asks: Vec<Ask>,
+    needs: Needs,
+    planned: Vec<Result<Planned, Refusal>>,
+    planes: Vec<Result<Arc<Plane>, Refusal>>,
+    lines: Vec<(LineId, Arc<Resolved>)>,
+    order: Vec<usize>,
+    lanes: Vec<(LaneKey, Lane, Range<usize>)>,
+    moved: Vec<Moved>,
+}
+
+impl Scratch {
+    fn clear(&mut self) {
+        self.asks.clear();
+        self.needs.clear();
+        self.planned.clear();
+        self.planes.clear();
+        self.lines.clear();
+        self.order.clear();
+        self.lanes.clear();
+        self.moved.clear();
+    }
+}
+
+pub(crate) type Stored = Vec<Option<Result<Answer, Refusal>>>;
+
+thread_local! {
+    static SCRATCH: RefCell<Vec<Scratch>> = const { RefCell::new(Vec::new()) };
+    static ANSWERS: RefCell<Vec<Stored>> = const { RefCell::new(Vec::new()) };
+}
+
+fn scratch() -> Scratch {
+    SCRATCH.try_with(|held| held.borrow_mut().pop()).ok().flatten().unwrap_or_default()
+}
+
+fn keep(mut scratch: Scratch) {
+    scratch.clear();
+    let _ = SCRATCH.try_with(move |held| held.borrow_mut().push(scratch));
+}
+
+fn stored() -> Stored {
+    ANSWERS.try_with(|held| held.borrow_mut().pop()).ok().flatten().unwrap_or_default()
+}
+
+pub(crate) fn keep_stored(mut answers: Stored) {
+    answers.clear();
+    let _ = ANSWERS.try_with(move |held| held.borrow_mut().push(answers));
+}
+
 pub struct Batch<'r> {
     reader: &'r Reader,
     generation: Generation,
     expected: u64,
-    asks: Vec<Ask>,
+    scratch: Scratch,
 }
 
 impl<'r> Batch<'r> {
     pub(crate) fn new(reader: &'r Reader, generation: Generation) -> Self {
         let expected = generation.load();
-        Self { reader, generation, expected, asks: Vec::new() }
+        Self { reader, generation, expected, scratch: scratch() }
     }
 
     fn ask<T>(&mut self, ask: Ask) -> Slot<T> {
-        self.asks.push(ask);
-        Slot::new(self.asks.len() - 1)
+        self.scratch.asks.push(ask);
+        Slot::new(self.scratch.asks.len() - 1)
     }
 
     pub fn column(&mut self, at: &At, column: ColumnId, keys: Keys<'_>) -> Slot<ColumnAt<'r>> {
@@ -142,68 +263,52 @@ impl<'r> Batch<'r> {
         self.ask(Ask::Window { line: line.clone(), column, scope: keys.into(), hours, buckets })
     }
 
-    pub fn run(self, deadline: Option<Instant>) -> crate::Answers<'r> {
+    pub fn run(mut self, deadline: Option<Instant>) -> crate::Answers<'r> {
         let reader: &'r Reader = self.reader;
         let inner: &'r Inner = &reader.inner;
-        let ctx = Ctx { inner, generation: self.generation.clone(), expected: self.expected, deadline, held: Mutex::new(HashMap::new()) };
+        let mut s = std::mem::take(&mut self.scratch);
+        let mut answers = stored();
+        let mut ctx = Ctx { inner, generation: self.generation.clone(), expected: self.expected, deadline, held: Mutex::new(HashMap::new()), lines: std::mem::take(&mut s.lines) };
         if ctx.admit_generation().is_err() {
-            return crate::Answers::new(self.asks.iter().map(|_| Err(Refusal::Cancelled)).collect());
+            answers.extend(s.asks.iter().map(|_| Some(Err(Refusal::Cancelled))));
+            s.lines = ctx.lines;
+            keep(s);
+            return crate::Answers::new(answers);
         }
-        let tick = inner.lanes().begin();
-        let mut needs = Needs::default();
-        let planned: Vec<Result<Planned, Refusal>> = self.asks.iter().map(|ask| plan(&ctx, &mut needs, ask)).collect();
-        ctx.locate(&mut needs.list);
-        ctx.warm(&needs.list);
-        let _ = tick;
-        let (planes, moved) = ctx.materialise(&needs.list);
-        let answers: Vec<Result<Answer<'r>, Refusal>> = self
-            .asks
-            .iter()
-            .zip(planned)
-            .map(|(ask, planned)| planned.and_then(|planned| answer(&ctx, ask, planned, &planes)))
-            .map(|answer| match answer {
+        {
+            let view = inner.cache.read();
+            for ask in &s.asks {
+                for id in ask.lines().into_iter().flatten() {
+                    if !ctx.lines.iter().any(|(held, _)| *held == id)
+                        && let Some(resolved) = view.line(id)
+                    {
+                        ctx.lines.push((id, resolved));
+                    }
+                }
+            }
+            for ask in &s.asks {
+                let planned = plan(&ctx, &mut s.needs, ask);
+                s.planned.push(planned);
+            }
+            for need in &mut s.needs.list {
+                ctx.locate_resident(&view, need);
+            }
+        }
+        ctx.locate_rest(&mut s.needs.list);
+        ctx.warm(&mut s.needs.list, &mut s.order);
+        ctx.materialise(&mut s);
+        for (ask, planned) in s.asks.iter().zip(s.planned.drain(..)) {
+            let answer = planned.and_then(|planned| answer(&ctx, ask, planned, &s.planes, &s.needs.list));
+            let answer = match answer {
                 Ok(_) if ctx.admit_generation().is_err() => Err(Refusal::Cancelled),
                 other => other,
-            })
-            .collect();
-        inner.lanes().trim(inner.limits.materialised);
-        ctx.prefetch(&moved);
-        crate::Answers::new(answers)
-    }
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct Need {
-    pub run: RunId,
-    pub table: TableId,
-    pub column: ColumnId,
-    pub kind: Kind,
-    pub hour: Hour,
-    pub chunks: Chunks,
-    pub entry: Result<EpochEntry, Refusal>,
-}
-
-#[derive(Default)]
-pub(crate) struct Needs {
-    pub list: Vec<Need>,
-    index: HashMap<(RunId, ColumnId, Hour, Chunks), usize>,
-}
-
-impl Needs {
-    pub fn need(&mut self, run: RunId, table: &TableInfo, field: Field, hour: Hour) -> Result<usize, Refusal> {
-        self.need_chunks(run, table, field, hour, Chunks::ALL)
-    }
-
-    pub fn need_chunks(&mut self, run: RunId, table: &TableInfo, field: Field, hour: Hour, chunks: Chunks) -> Result<usize, Refusal> {
-        let column = ColumnId { table: table.table, field };
-        let kind = table.kind(field).ok_or_else(|| Refusal::refused("no such column", format!("{} has no column {field:?}", table.title)))?;
-        if let Some(&at) = self.index.get(&(run, column, hour, chunks)) {
-            return Ok(at);
+            };
+            answers.push(Some(answer));
         }
-        self.list.push(Need { run, table: table.table, column, kind, hour, chunks, entry: Err(Refusal::Late) });
-        let at = self.list.len() - 1;
-        self.index.insert((run, column, hour, chunks), at);
-        Ok(at)
+        ctx.prefetch(&s.moved);
+        s.lines = std::mem::take(&mut ctx.lines);
+        keep(s);
+        crate::Answers::new(answers)
     }
 }
 
@@ -226,7 +331,7 @@ pub(crate) struct Moved {
     pub table: TableId,
     pub column: ColumnId,
     pub chunks: Chunks,
-    pub entry: EpochEntry,
+    pub entry: EntryRef,
     pub direction: i8,
 }
 
@@ -236,10 +341,30 @@ pub(crate) struct Ctx<'r> {
     expected: u64,
     deadline: Option<Instant>,
     held: Mutex<HashMap<(RunId, ColumnId, Hour, Chunks), Result<Arc<Epoch>, Refusal>>>,
+    lines: Vec<(LineId, Arc<Resolved>)>,
 }
 
 pub(crate) fn has_values(standing: &Standing) -> bool {
     matches!(standing, Standing::Complete | Standing::Truncated { .. })
+}
+
+fn located(view: &View<'_>, run: &RunInfo, table: &TableInfo, column: ColumnId, hour: Hour) -> Option<Result<EntryRef, Refusal>> {
+    let none = || Refusal::refused("damaged", format!("no epoch of {} holds hour {hour}", table.title));
+    if table.years == 0 {
+        return Some(Err(none()));
+    }
+    let mut year = run.year_of(hour).min(table.years - 1);
+    loop {
+        let Some(Held::Page(page)) = view.get(&Item::Page { run: run.id, column, year }) else { return None };
+        let at = page.epochs.partition_point(|entry| entry.first <= hour);
+        if let Some(at) = at.checked_sub(1) {
+            return Some(if page.epochs[at].last >= hour { Ok(EntryRef { page, at }) } else { Err(none()) });
+        }
+        if year == 0 {
+            return Some(Err(none()));
+        }
+        year -= 1;
+    }
 }
 
 impl<'r> Ctx<'r> {
@@ -269,15 +394,23 @@ impl<'r> Ctx<'r> {
         Ok((held, info))
     }
 
+    fn resolved(&self, line: LineId) -> Result<Arc<Resolved>, Refusal> {
+        self.lines
+            .iter()
+            .find(|(held, _)| *held == line)
+            .map(|(_, resolved)| Arc::clone(resolved))
+            .ok_or_else(|| Refusal::refused("unknown line", "the line was not resolved by this reader"))
+    }
+
     pub fn line(&self, line: &Line) -> Result<Arc<Resolved>, Refusal> {
-        self.inner.resolved(line.id).ok_or_else(|| Refusal::refused("unknown line", "the line was not resolved by this reader"))
+        self.resolved(line.id)
     }
 
     pub fn place(&self, at: &At) -> Result<Placed, Refusal> {
         if at.revision != self.inner.revision {
             return Err(Refusal::refused("another revision", "the hour was asked of another revision of the recording"));
         }
-        let line = self.inner.resolved(at.line).ok_or_else(|| Refusal::refused("unknown line", "the line was not resolved by this reader"))?;
+        let line = self.resolved(at.line)?;
         match line.place(self.runs(), at.hour) {
             Place::Recorded { .. } => {
                 let (index, stretch) = line.stretch_at(at.hour).ok_or_else(|| Refusal::refused("damaged", "a recorded hour holds no stretch"))?;
@@ -297,7 +430,7 @@ impl<'r> Ctx<'r> {
         self.inner.page(run, column, year).map_err(|error| unreadable(&error).into())
     }
 
-    pub fn entry(&self, run: &RunInfo, table: &TableInfo, column: ColumnId, hour: Hour) -> Result<EpochEntry, Refusal> {
+    pub fn entry(&self, run: &RunInfo, table: &TableInfo, column: ColumnId, hour: Hour) -> Result<EntryRef, Refusal> {
         let none = || Refusal::refused("damaged", format!("no epoch of {} holds hour {hour}", table.title));
         if table.years == 0 {
             return Err(none());
@@ -306,8 +439,8 @@ impl<'r> Ctx<'r> {
         loop {
             let page = self.page(run.id, column, year)?;
             let at = page.epochs.partition_point(|entry| entry.first <= hour);
-            if let Some(entry) = at.checked_sub(1).map(|at| page.epochs[at].clone()) {
-                return if entry.last >= hour { Ok(entry) } else { Err(none()) };
+            if let Some(at) = at.checked_sub(1) {
+                return if page.epochs[at].last >= hour { Ok(EntryRef { page, at }) } else { Err(none()) };
             }
             if year == 0 {
                 return Err(none());
@@ -333,13 +466,15 @@ impl<'r> Ctx<'r> {
         result
     }
 
-    pub fn epoch_at(&self, run: &RunInfo, table: &TableInfo, column: ColumnId, hour: Hour) -> Result<(EpochEntry, Arc<Epoch>), Refusal> {
+    pub fn epoch_at(&self, run: &RunInfo, table: &TableInfo, column: ColumnId, hour: Hour) -> Result<(EntryRef, Arc<Epoch>), Refusal> {
         let entry = self.entry(run, table, column, hour)?;
         let epoch = self.epoch(run.id, column, &entry)?;
         Ok((entry, epoch))
     }
 
     fn held(&self) -> std::sync::MutexGuard<'_, HashMap<(RunId, ColumnId, Hour, Chunks), Result<Arc<Epoch>, Refusal>>> {
+        #[cfg(test)]
+        crate::counts::lock();
         self.held.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
@@ -359,59 +494,131 @@ impl<'r> Ctx<'r> {
         self.inner.keys(run, table).map_err(|error| unreadable(&error).into())
     }
 
-    fn locate(&self, needs: &mut [Need]) {
-        needs.par_iter_mut().for_each(|need| {
-            need.entry = self.table(need.run, need.table).and_then(|(run, table)| self.entry(run, table, need.column, need.hour));
-        });
+    fn locate_resident(&self, view: &View<'_>, need: &mut Need) {
+        let (run, table) = match self.table(need.run, need.table) {
+            Ok(found) => found,
+            Err(refusal) => {
+                need.entry = Some(Err(refusal));
+                return;
+            }
+        };
+        if let Some(Held::Keys(keys)) = view.get(&Item::Keys { run: need.run, table: need.table }) {
+            need.keys = Some(keys);
+        }
+        need.entry = located(view, run, table, need.column, need.hour);
+        if let Some(Ok(entry)) = &need.entry
+            && let Some(Held::Epoch(epoch)) = view.get(&Item::Epoch { run: need.run, column: need.column, first: entry.first, chunks: need.chunks })
+        {
+            need.epoch = Some(Ok(epoch));
+        }
     }
 
-    fn warm(&self, needs: &[Need]) {
-        let mut wanted: Vec<(RunId, ColumnId, Chunks, EpochEntry)> = Vec::new();
-        {
-            let mut seen = std::collections::HashSet::new();
-            for need in needs {
-                let Ok(entry) = &need.entry else { continue };
-                if seen.insert((need.run, need.column, need.chunks, entry.first)) {
-                    wanted.push((need.run, need.column, need.chunks, entry.clone()));
-                }
+    fn locate_rest(&self, needs: &mut [Need]) {
+        for need in needs.iter_mut() {
+            if need.entry.is_none() {
+                need.entry = Some(self.table(need.run, need.table).and_then(|(run, table)| self.entry(run, table, need.column, need.hour)));
+            }
+            if need.keys.is_none() && matches!(need.entry, Some(Ok(_))) {
+                need.keys = self.keys(need.run, need.table).ok();
             }
         }
-        wanted.sort_unstable_by_key(|(.., entry)| crate::source::stored(entry));
-        wanted.par_iter().with_max_len(1).for_each(|(run, column, chunks, entry)| {
-            let _ = self.epoch_chunks(*run, *column, entry, *chunks);
-        });
     }
 
-    fn materialise(&self, needs: &[Need]) -> (Vec<Result<Arc<Plane>, Refusal>>, Vec<Moved>) {
-        let mut planes: Vec<Result<Arc<Plane>, Refusal>> = needs.iter().map(|need| need.entry.clone().map(|_| Arc::new(Plane::new(need.kind)))).collect();
-        let mut jobs = Vec::new();
+    fn warm(&self, needs: &mut [Need], order: &mut Vec<usize>) {
+        order.clear();
+        order.extend(needs.iter().enumerate().filter(|(_, need)| need.epoch.is_none() && matches!(need.entry, Some(Ok(_)))).map(|(at, _)| at));
+        if order.is_empty() {
+            return;
+        }
+        order.sort_unstable_by_key(|&at| needs[at].entry.as_ref().and_then(|entry| entry.as_ref().ok()).map_or(0, |entry| crate::source::stored(entry)));
+        let decode = |need: &Need| match &need.entry {
+            Some(Ok(entry)) => self.epoch_chunks(need.run, need.column, entry, need.chunks),
+            _ => Err(Refusal::Late),
+        };
+        if order.len() <= INLINE_LANES {
+            for &at in order.iter() {
+                let result = decode(&needs[at]);
+                needs[at].epoch = Some(result);
+            }
+            return;
+        }
+        let shared: &[Need] = needs;
+        let results: Vec<(usize, Result<Arc<Epoch>, Refusal>)> = order.par_iter().with_max_len(1).map(|&at| (at, decode(&shared[at]))).collect();
+        for (at, result) in results {
+            needs[at].epoch = Some(result);
+        }
+    }
+
+    fn materialise(&self, s: &mut Scratch) {
+        let needs = &s.needs.list;
+        s.planes.clear();
+        s.planes.extend(needs.iter().map(|need| match (&need.entry, &need.epoch) {
+            (Some(Err(refusal)), _) | (_, Some(Err(refusal))) => Err(refusal.clone()),
+            _ => Err(Refusal::Late),
+        }));
+        s.order.clear();
+        s.order.extend(needs.iter().enumerate().filter(|(_, need)| matches!(need.epoch, Some(Ok(_)))).map(|(at, _)| at));
+        s.order.sort_unstable_by_key(|&at| (needs[at].run, needs[at].column, needs[at].chunks, needs[at].hour));
+        if s.order.is_empty() {
+            return;
+        }
         {
             let mut lanes = self.inner.lanes();
-            for (at, need) in needs.iter().enumerate() {
-                let Ok(entry) = &need.entry else { continue };
-                match self.epoch_chunks(need.run, need.column, entry, need.chunks) {
-                    Ok(epoch) => jobs.push((at, lanes.take(need.run, need.column, need.chunks, need.kind, entry.first, need.hour), epoch, entry.clone(), need.hour)),
-                    Err(refusal) => planes[at] = Err(refusal),
+            lanes.begin();
+            let mut start = 0;
+            while start < s.order.len() {
+                let first = &needs[s.order[start]];
+                let key: LaneKey = (first.run, first.column, first.chunks);
+                let mut end = start + 1;
+                while end < s.order.len() && {
+                    let next = &needs[s.order[end]];
+                    (next.run, next.column, next.chunks) == key
+                } {
+                    end += 1;
+                }
+                s.lanes.push((key, lanes.take(key), start..end));
+                start = end;
+            }
+        }
+        let order = &s.order;
+        let serve = |(_, lane, range): &mut (LaneKey, Lane, Range<usize>)| {
+            lane.served.clear();
+            for &at in &order[range.clone()] {
+                let need = &needs[at];
+                if let Some(Ok(epoch)) = &need.epoch {
+                    let plane = lane.serve(need.kind, epoch, need.hour);
+                    lane.served.push(plane);
+                }
+            }
+        };
+        if s.lanes.len() <= INLINE_LANES {
+            s.lanes.iter_mut().for_each(serve);
+        } else {
+            s.lanes.par_iter_mut().for_each(serve);
+        }
+        for (_, lane, range) in &mut s.lanes {
+            for (&at, plane) in order[range.clone()].iter().zip(lane.served.drain(..)) {
+                s.planes[at] = Ok(plane);
+            }
+            if self.deadline.is_some() {
+                let need = &needs[order[range.start]];
+                if let Some(Ok(entry)) = &need.entry {
+                    s.moved.push(Moved { run: need.run, table: need.table, column: need.column, chunks: need.chunks, entry: entry.clone(), direction: lane.direction });
                 }
             }
         }
-        jobs.par_iter_mut().for_each(|(_, lane, epoch, _, hour)| lane.move_to(epoch, *hour));
-        let mut moved = Vec::with_capacity(jobs.len());
-        let mut lanes = Vec::with_capacity(jobs.len());
-        for (at, lane, _, entry, _) in jobs {
-            planes[at] = Ok(Arc::clone(&lane.plane));
-            moved.push(Moved { run: needs[at].run, table: needs[at].table, column: needs[at].column, chunks: needs[at].chunks, entry, direction: lane.direction });
-            lanes.push(lane);
+        let mut lanes = self.inner.lanes();
+        for (key, lane, _) in s.lanes.drain(..) {
+            lanes.put_back(key, lane);
         }
-        self.inner.lanes().put_back(lanes);
-        (planes, moved)
+        lanes.trim(self.inner.limits.materialised);
     }
 
     fn prefetch(&self, moved: &[Moved]) {
-        if self.deadline.is_none() {
+        if self.deadline.is_none() || moved.is_empty() {
             return;
         }
-        let mut next: Vec<(RunId, ColumnId, Chunks, EpochEntry)> = Vec::new();
+        let mut next: Vec<(RunId, ColumnId, Chunks, EntryRef)> = Vec::new();
         for item in moved {
             if self.admit().is_err() {
                 return;
@@ -440,7 +647,6 @@ impl<'r> Ctx<'r> {
         }
     }
 }
-
 pub(crate) enum Planned {
     Column { placed: Placed, standing: Standing, value: Option<usize>, read: Option<usize>, owner: Option<usize> },
     Alive { placed: Placed, standing: Standing, alive: Option<usize>, owner: Option<usize> },
@@ -467,7 +673,6 @@ fn plan(ctx: &Ctx<'_>, needs: &mut Needs, ask: &Ask) -> Result<Planned, Refusal>
             let placed = ctx.place(at)?;
             let run = placed.stretch.run;
             let (_, table) = ctx.table(run, column.table)?;
-            ctx.keys(run, column.table)?;
             let standing = table.standing_at(at.hour);
             if !has_values(&standing) {
                 return Ok(Planned::Column { placed, standing, value: None, read: None, owner: None });
@@ -488,7 +693,6 @@ fn plan(ctx: &Ctx<'_>, needs: &mut Needs, ask: &Ask) -> Result<Planned, Refusal>
             let placed = ctx.place(at)?;
             let run = placed.stretch.run;
             let (_, info) = ctx.table(run, *table)?;
-            ctx.keys(run, *table)?;
             let standing = info.standing_at(at.hour);
             if !has_values(&standing) {
                 return Ok(Planned::Alive { placed, standing, alive: None, owner: None });
@@ -506,7 +710,6 @@ fn plan(ctx: &Ctx<'_>, needs: &mut Needs, ask: &Ask) -> Result<Planned, Refusal>
             let placed = ctx.place(at)?;
             let run = placed.stretch.run;
             let (_, table) = ctx.table(run, TableId::Form(*form))?;
-            ctx.keys(run, TableId::Form(*form))?;
             let standing = table.standing_at(at.hour);
             if !has_values(&standing) {
                 return Ok(Planned::Spans { placed, standing, alive: None, from: None, began: None, values: Vec::new(), owner: None });
@@ -526,7 +729,6 @@ fn plan(ctx: &Ctx<'_>, needs: &mut Needs, ask: &Ask) -> Result<Planned, Refusal>
                 return Err(Refusal::refused("columns of several tables", "a next change is asked of one table's columns"));
             }
             let (_, table) = ctx.table(run, first.table)?;
-            ctx.keys(run, first.table)?;
             let standing = table.standing_at(at.hour);
             if !has_values(&standing) {
                 return Ok(Planned::Next { placed, alive: None, owner: None });
@@ -567,12 +769,20 @@ pub(crate) fn filter(scope: &Scope, keys: &KeyMap, owner: Option<Arc<Plane>>) ->
     }
 }
 
-fn answer<'r>(ctx: &Ctx<'r>, ask: &Ask, planned: Planned, planes: &[Result<Arc<Plane>, Refusal>]) -> Result<Answer<'r>, Refusal> {
+fn keys_of(ctx: &Ctx<'_>, needs: &[Need], at: Option<usize>, run: RunId, table: TableId) -> Result<Arc<KeyMap>, Refusal> {
+    match at.and_then(|at| needs.get(at)).and_then(|need| need.keys.clone()) {
+        Some(keys) => Ok(keys),
+        None if at.is_none() => Ok(Arc::clone(&ctx.inner.empty_keys)),
+        None => ctx.keys(run, table),
+    }
+}
+
+fn answer(ctx: &Ctx<'_>, ask: &Ask, planned: Planned, planes: &[Result<Arc<Plane>, Refusal>], needs: &[Need]) -> Result<Answer, Refusal> {
     match (ask, planned) {
         (Ask::Column { at, column, scope }, Planned::Column { placed, standing, value, read, owner }) => {
             let run = placed.stretch.run;
             let (_, table) = ctx.table(run, column.table)?;
-            let keys = ctx.keys(run, column.table)?;
+            let keys = keys_of(ctx, needs, value, run, column.table)?;
             let value = plane(planes, value)?;
             let read = plane(planes, read)?;
             let owner = plane(planes, owner)?;
@@ -588,7 +798,7 @@ fn answer<'r>(ctx: &Ctx<'r>, ask: &Ask, planned: Planned, planes: &[Result<Arc<P
         (Ask::Alive { at, table, scope }, Planned::Alive { placed, standing, alive, owner }) => {
             let run = placed.stretch.run;
             let opened = ctx.run(run)?.first;
-            let keys = ctx.keys(run, *table)?;
+            let keys = keys_of(ctx, needs, alive, run, *table)?;
             let alive = plane(planes, alive)?;
             let owner = plane(planes, owner)?;
             let filter = filter(scope, &keys, owner);
@@ -597,7 +807,7 @@ fn answer<'r>(ctx: &Ctx<'r>, ask: &Ask, planned: Planned, planes: &[Result<Arc<P
         (Ask::Rows { at, .. }, Planned::Rows { placed, tables }) => crate::rows::answer(ctx, at, &placed, tables, planes).map(|rows| Answer::Rows(Box::new(rows))),
         (Ask::Spans { at, form, scope }, Planned::Spans { placed, standing, alive, from, began, values, owner }) => {
             let run = placed.stretch.run;
-            let keys = ctx.keys(run, TableId::Form(*form))?;
+            let keys = keys_of(ctx, needs, alive, run, TableId::Form(*form))?;
             let mut spans = Vec::new();
             if let (Some(alive), Some(from), Some(began)) = (plane(planes, alive)?, plane(planes, from)?, plane(planes, began)?) {
                 let values = values.iter().map(|&at| plane(planes, Some(at)).map(|held| held.expect("a planned value column"))).collect::<Result<Vec<_>, _>>()?;

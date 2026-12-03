@@ -4,6 +4,8 @@ mod cache;
 mod carry;
 mod cells;
 mod clock;
+#[cfg(test)]
+mod counts;
 mod facts;
 mod file;
 mod ids;
