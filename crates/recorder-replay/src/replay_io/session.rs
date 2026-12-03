@@ -5,7 +5,7 @@ use super::{
 };
 use crate::recording_name::{self, Contents};
 use replay_recording::records::RecoveryNote;
-use replay::campaign::{Revision, live::{self, Admit, Applied, Asked, Committed, FactsFile, Host, LiveWriter, Progress}, recorded::Recorded};
+use replay::campaign::{Revision, live::{self, Admit, Applied, Asked, Committed, Compaction, FactsFile, Host, LiveWriter, Progress}, recorded::Recorded};
 use replay_journal::columnar_journal::{Journal, Source};
 use replay_settings::{publication, recorder_settings::RecorderSettings};
 use replay_files::recording_files::{self, NamesLock};
@@ -324,6 +324,7 @@ struct SessionHost<'a> {
     committed: &'a mut Vec<Committed>,
     facts_refused: bool,
     facts_packing: bool,
+    stop: &'a dyn Fn() -> bool,
 }
 
 impl Host for SessionHost<'_> {
@@ -395,6 +396,14 @@ impl Host for SessionHost<'_> {
             Some((_, total)) => *total += hours,
             None => self.omitted.push((asked.load, hours)),
         }
+    }
+
+    fn compacted(&mut self, outcome: &Compaction) {
+        println!("Campaign {}: {outcome}", self.campaign);
+    }
+
+    fn stopping(&self) -> bool {
+        (self.stop)()
     }
 
     fn committed(&mut self, committed: &Committed) {
@@ -476,6 +485,7 @@ impl Campaign {
                 committed: &mut self.committed,
                 facts_refused: false,
                 facts_packing,
+                stop,
             };
             let path = writer.path().to_owned();
             let at = |error| failure(&path, error);
@@ -577,24 +587,29 @@ impl Campaign {
             opened => opened,
         };
         let mut writer = opened.map_err(|error| failure(&path, error))?;
-        if writing.is_none() {
-            let before = match &located {
-                Some(path) => Some(
-                    live::newest(path)
-                        .map_err(|error| failure(path, error))?
-                        .revision,
-                ),
-                None => None,
-            };
-            write_writing(
-                &campaign_dir,
-                Writing {
-                    before,
-                    saved: None,
-                    discarding: false,
-                },
-            )?;
-        }
+        let kept = match writing {
+            Some(writing) => latest(writing.before, writing.saved),
+            None => {
+                let before = match &located {
+                    Some(path) => Some(
+                        live::newest(path)
+                            .map_err(|error| failure(path, error))?
+                            .revision,
+                    ),
+                    None => None,
+                };
+                write_writing(
+                    &campaign_dir,
+                    Writing {
+                        before,
+                        saved: None,
+                        discarding: false,
+                    },
+                )?;
+                before
+            }
+        };
+        writer.keeps(kept);
         note_restarts(session_dir, campaign, &mut writer)?;
         let mut journal = Journal::open(&campaign_dir, capture);
         journal

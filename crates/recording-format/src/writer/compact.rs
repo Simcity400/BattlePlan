@@ -61,52 +61,27 @@ pub fn revision_at(file: &RecordingFile, length: u64) -> Result<RecordingFile, R
     RecordingFile::open(Arc::new(Prefix { read: Arc::clone(file.reader()), length: length.min(file.revision().length) }))
 }
 
-fn before(file: &RecordingFile, held: &RecordingFile) -> Result<Option<RecordingFile>, Refused> {
-    match revision_at(file, held.revision().length - 1) {
-        Ok(earlier) => Ok(Some(earlier)),
-        Err(Refused::NoRevision) => Ok(None),
-        Err(refused) => Err(refused),
-    }
-}
-
 fn holding(file: &RecordingFile, revision: Revision, what: &str) -> Result<RecordingFile, Refused> {
     let held = revision_at(file, revision.length)?;
     if held.revision() != revision {
-        return Err(Refused::damaged("a recording compacted", format!("does not hold the revision {what} names")));
+        return Err(Refused::damaged("a recording compacted", format!("does not hold the revision {what}")));
     }
     Ok(held)
 }
 
-pub fn base(file: &RecordingFile, taken: Option<Revision>, kept: Option<Revision>) -> Result<Option<Revision>, Refused> {
-    let mut base = None;
-    if let Some(taken) = taken {
-        let mut held = holding(file, taken, "its recorder took up")?;
-        loop {
-            if held.root().open.is_empty() {
-                base = Some(held.revision());
-                break;
-            }
-            match before(file, &held)? {
-                Some(earlier) => held = earlier,
-                None => break,
-            }
-        }
+pub fn base(file: &RecordingFile, kept: Option<Revision>) -> Result<Option<Revision>, Refused> {
+    let Some(kept) = kept else { return Ok(None) };
+    let held = holding(file, kept, "kept outside it")?;
+    let mut end = None;
+    for open in &held.root().open {
+        let finished = file.root().open.iter().all(|run| run.run != open.run);
+        let directory = file.runs().iter().find(|run| run.run == open.run).and_then(|run| run.directory).filter(|_| finished);
+        let Some(directory) = directory else { return Ok(Some(file.revision())) };
+        end = end.max(Some(directory.end()));
     }
-    let Some(kept) = kept.filter(|kept| base.is_none_or(|base: Revision| kept.length > base.length)) else { return Ok(base) };
-    holding(file, kept, "its resume state keeps")?;
-    let mut held = revision_at(file, file.revision().length)?;
-    let mut idle = held.revision();
-    loop {
-        if held.root().open.is_empty() {
-            idle = held.revision();
-        }
-        if held.revision().length <= kept.length {
-            return Ok(Some(idle));
-        }
-        match before(file, &held)? {
-            Some(earlier) => held = earlier,
-            None => return Ok(Some(idle)),
-        }
+    match end {
+        None => Ok(Some(kept)),
+        Some(end) => Ok(Some(revision_after(file, end)?.revision())),
     }
 }
 

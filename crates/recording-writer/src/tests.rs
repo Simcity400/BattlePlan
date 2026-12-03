@@ -952,9 +952,9 @@ fn how(settings: &Settings, threads: usize) -> crate::compact::Compacting {
     crate::compact::Compacting { codec: settings.codec, rules: settings.rules, threads }
 }
 
-fn compacted(bytes: &[u8], taken: Option<recording_format::Revision>, settings: &Settings) -> Vec<u8> {
+fn compacted(bytes: &[u8], kept: Option<recording_format::Revision>, settings: &Settings) -> Vec<u8> {
     let file = RecordingFile::open(Arc::new(bytes.to_vec())).expect("the recording opens");
-    let base = recording_format::writer::compact::base(&file, taken, None).expect("its kept part");
+    let base = recording_format::writer::compact::base(&file, kept).expect("its kept part");
     let (sink, revision) = crate::compact::compact_into(&file, base, Vec::new(), &how(settings, 3), &|| false).expect("the recording compacts").expect("a tail to compact");
     assert_eq!(revision.length, sink.len() as u64, "the compacted file ends at its last revision");
     sink
@@ -1104,7 +1104,7 @@ fn a_recorder_stopped_after_any_write_or_sync_of_a_compaction_leaves_the_old_fil
         let path = scratch.recording(&bytes);
         let temporary = crate::compact::temporary(&path);
         std::fs::write(&temporary, b"a copy left by a recorder stopped part way").expect("a stale copy");
-        let outcome = crate::compact::compact_path_with(&path, None, None, &how(&settings, 2), &|| false, stopping_after(stop, false), |_| Ok(()));
+        let outcome = crate::compact::compact_path_with(&path, None, &how(&settings, 2), &|| false, stopping_after(stop, false), |_| Ok(()));
         let now = std::fs::read(&path).expect("the recording is still there");
         assert!(!temporary.exists(), "stopped after operation {stop}, compaction leaves no copy behind");
         if let crate::compact::Outcome::Compacted { revision, .. } = outcome {
@@ -1132,17 +1132,17 @@ fn a_compaction_that_cannot_finish_leaves_the_recording_as_it_was_and_says_why()
         assert!(!crate::compact::temporary(path).exists(), "{case}: no copy is left behind");
     };
     let path = scratch.recording(&bytes);
-    let outcome = compact_path_with(&path, None, None, &how(&settings, 1), &|| false, stopping_after(40, true), |_| Ok(()));
+    let outcome = compact_path_with(&path, None, &how(&settings, 1), &|| false, stopping_after(40, true), |_| Ok(()));
     assert!(matches!(outcome, Outcome::DiskFull(_)), "a full disk is named: {outcome}");
     assert!(outcome.to_string().contains("too little free disk"), "{outcome}");
     unchanged(&path, &outcome, "a full disk");
-    let outcome = compact_path(&path, None, None, &how(&settings, 1), &|| true);
+    let outcome = compact_path(&path, None, &how(&settings, 1), &|| true);
     assert_eq!(outcome, Outcome::Stopped, "a recorder asked to stop does not replace the recording");
     assert!(outcome.to_string().contains("asked to stop"), "{outcome}");
     unchanged(&path, &outcome, "a stop");
     let calls = std::sync::atomic::AtomicUsize::new(0);
     let late = || calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 2;
-    let outcome = compact_path(&path, None, None, &how(&settings, 1), &late);
+    let outcome = compact_path(&path, None, &how(&settings, 1), &late);
     assert_eq!(outcome, Outcome::Stopped, "a stop asked part way abandons it");
     unchanged(&path, &outcome, "a stop part way");
     let ends = revisions(&bytes);
@@ -1153,14 +1153,14 @@ fn a_compaction_that_cannot_finish_leaves_the_recording_as_it_was_and_says_why()
         .expect("a revision with a run under way");
     let cut = scratch.0.join("cut.battleplan");
     std::fs::write(&cut, &bytes[..under_way as usize]).expect("the test's cut recording");
-    let outcome = compact_path(&cut, None, None, &how(&settings, 1), &|| false);
+    let outcome = compact_path(&cut, None, &how(&settings, 1), &|| false);
     assert!(matches!(&outcome, Outcome::Refused(why) if why.contains("run under way")), "a run under way is refused by name: {outcome}");
     assert!(std::fs::read(&cut).expect("the cut recording") == bytes[..under_way as usize], "the run under way is left as it was");
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
         let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&path).expect("another program holds the recording");
-        let outcome = compact_path(&path, None, None, &how(&settings, 1), &|| false);
+        let outcome = compact_path(&path, None, &how(&settings, 1), &|| false);
         assert!(matches!(outcome, Outcome::HeldOpen(_)), "a recording held open is named: {outcome}");
         assert!(outcome.to_string().contains("held open"), "{outcome}");
         unchanged(&path, &outcome, "a recording held open");
@@ -1171,15 +1171,38 @@ fn a_compaction_that_cannot_finish_leaves_the_recording_as_it_was_and_says_why()
     #[cfg(windows)]
     std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 7);
     let reader = options.open(&path).expect("the app reads the recording");
-    let outcome = compact_path(&path, None, None, &how(&settings, 0), &|| false);
+    let outcome = compact_path(&path, None, &how(&settings, 0), &|| false);
     assert!(matches!(outcome, Outcome::Compacted { .. }), "a recording the app reads is compacted: {outcome}");
     let mut old = vec![0; bytes.len()];
     recording_format::ReadAt::read_at(&reader, 0, &mut old).expect("the app's handle still reads");
     assert!(old == bytes, "the app's handle reads the recording it opened until it opens the new one");
     let once = std::fs::read(&path).expect("the compacted recording");
     let taken = reads_whole(&once);
-    assert_eq!(compact_path(&path, Some(taken), None, &how(&settings, 1), &|| false), Outcome::Nothing, "a recording compacted up to the revision taken up has nothing left to compact");
-    let again = compact_path(&path, None, None, &how(&settings, 1), &|| false);
+    assert_eq!(compact_path(&path, Some(taken), &how(&settings, 1), &|| false), Outcome::Nothing, "a recording compacted up to the revision taken up has nothing left to compact");
+    let again = compact_path(&path, None, &how(&settings, 1), &|| false);
     assert!(matches!(again, Outcome::Compacted { .. }), "{again}");
     assert!(std::fs::read(&path).expect("the recording compacted twice") == once, "compacting a compacted recording again gives the same bytes");
+}
+
+#[test]
+fn a_revision_kept_outside_the_recording_keeps_its_bytes_and_compaction_starts_after_its_run() {
+    let scratch = Scratch::new("compaction-kept");
+    let runs = campaign(11);
+    let settings = daily(11, RULES[0]);
+    let bytes = written_runs(&runs, &settings, true);
+    let open = |length: u64| RecordingFile::open(Arc::new(bytes[..length as usize].to_vec())).expect("a whole revision");
+    let ends = revisions(&bytes);
+    let mid_run = ends.iter().copied().find(|&end| !open(end).root().open.is_empty()).expect("a revision with a run under way");
+    let kept = open(mid_run).revision();
+    let file = RecordingFile::open(Arc::new(bytes.clone())).expect("the recording opens");
+    let base = recording_format::writer::compact::base(&file, Some(kept)).expect("its kept part").expect("a kept revision");
+    assert!(base.length > kept.length && open(base.length).root().open.is_empty(), "compaction starts at the first revision after the kept one with no run under way");
+    let path = scratch.recording(&bytes);
+    let outcome = crate::compact::compact_path(&path, Some(kept), &how(&settings, 2), &|| false);
+    assert!(matches!(outcome, crate::compact::Outcome::Compacted { .. }), "{outcome}");
+    let now = std::fs::read(&path).expect("the compacted recording");
+    assert!(now.starts_with(&bytes[..base.length as usize]), "every byte through the kept revision's run is kept");
+    assert!(now.len() < bytes.len(), "the runs after it are compacted");
+    assert_eq!(RecordingFile::open(Arc::new(now[..kept.length as usize].to_vec())).expect("the kept revision").revision(), kept, "the kept revision is still held");
+    reads_whole(&now);
 }
