@@ -285,6 +285,11 @@ pub fn ground(key: Key, rect: Tween<Rect>, radius: f32, cx: &Ctx<'_>) -> Mark {
     Mark::Fill { key, rect, colour: cx.ink(cx.styles.missing.hatch_ground), radius, corners: Corners::ROUND }
 }
 
+pub fn missing_swatch(key: Key, rect: Rect, radius: f32, cx: &Ctx<'_>, marks: &mut Vec<Mark>) {
+    marks.push(ground(key, Tween::from(rect), radius, cx));
+    marks.push(Mark::Outline { key: key.child("outline"), rect: Tween::from(rect), colour: cx.ink(cx.styles.legend.missing_swatch_mark), width: cx.hairline(), radius });
+}
+
 pub fn missing_marks(key: Key, slot: Rect, label: &Formatted, right: bool, cx: &Ctx<'_>, marks: &mut Vec<Mark>) {
     let stub = missing_stub(slot, label, right, cx);
     if let Some((x, text, ink)) = stub.words {

@@ -6,7 +6,7 @@ use widget_core::ctx::mix;
 use widget_core::{Shown, Value};
 
 use crate::facts::{self, Split};
-use crate::layout::{BreakdownLayout, Ctx2, Entry, Ink, Mark, Piece, Prior, RingGeo, Slice, Spoken, amount, child_colour, comparison_drawn, composition_note, composition_shown, exact, ground, inner_rect, item_spoken, missing_marks, part_colour, positive, printed, rest_spoken, shown, shown_as, text_mark, tint_of, whole_spoken};
+use crate::layout::{BreakdownLayout, Ctx2, Entry, Ink, Mark, Piece, Prior, RingGeo, Slice, Spoken, amount, child_colour, comparison_drawn, composition_note, composition_shown, exact, inner_rect, item_spoken, missing_marks, part_colour, positive, printed, rest_spoken, shown, shown_as, text_mark, tint_of, whole_spoken};
 use crate::list::{self, Line, label};
 use crate::model::Form;
 
@@ -541,7 +541,7 @@ fn legend_row(c: &Ctx2<'_, '_>, line: &Line, rect: Rect, (left, right): (f32, f3
     let name_w = (value_left - st.legend_name_gap - name_x).max(0.0);
     let Some(i) = line.row else {
         let rest = c.whole.rest.clone().expect("a rest line has a rest");
-        marks.push(ground(k("swatch"), Tween::from(sw), st.swatch_radius, cx));
+        crate::layout::missing_swatch(k("swatch"), sw, st.swatch_radius, cx, &mut marks);
         marks.push(text_mark(k("name"), name_x, 0.0, h, cx.fit_label(facts::REST, st.name_font, name_w), ink.secondary));
         legend_value(c, &rest, value_right, h, k("value"), st.value_font, ink.primary, &mut marks);
         shown_as(&mut marks, &Arc::from(""), "unaccounted", Shown::Missing);
@@ -555,7 +555,7 @@ fn legend_row(c: &Ctx2<'_, '_>, line: &Line, rect: Rect, (left, right): (f32, f3
     let colour = crate::layout::row_colour(&c.model.rows, &c.cols, &c.tree, i, &st.child_tint_ratios, cx);
     let f = it.value.text();
     if f.look.is_missing() {
-        marks.push(ground(k("swatch"), Tween::from(sw), st.swatch_radius, cx));
+        crate::layout::missing_swatch(k("swatch"), sw, st.swatch_radius, cx, &mut marks);
     } else {
         marks.push(Mark::Fill { key: k("swatch"), rect: Tween::from(sw), colour, radius: st.swatch_radius, corners: Corners::ROUND });
     }
