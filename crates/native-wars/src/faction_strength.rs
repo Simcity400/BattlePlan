@@ -4,7 +4,7 @@ use std::sync::Arc;
 use dataset::fold::{self, HOLDER_TABLES, Holding, Hour, In, Input, Seed};
 use dataset::stream::{Dark, Kind, Reading, Stream, StreamDataset};
 use dataset::stream_out::SeriesOut;
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape};
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Instance, ParamSpec, Shape};
 use game_model::factories::{Group, Unknown, available};
 use replay_data::rows::TableId;
 
@@ -13,10 +13,32 @@ use crate::factions::link;
 pub const ABSENT: &str = "The faction has no member at this hour";
 pub const NOT_WHOLE: &str = "A member's factory count does not fit a whole number the game shows";
 pub const OVERFLOW: &str = "The faction's total does not fit a number the chart can show";
+pub const TERRITORY_MISSING: &str = "The faction's territory was not recorded at this hour: a member's territory, or who belongs to the faction, was not recorded";
 
-pub const FACTORIES: ColumnSpec = ColumnSpec::new("factories", CellKind::Value, "The factories available to the faction's members, summed over its members at the hour: each member's built factories less damaged ones and those given away, and for civilian factories less those withheld for consumer goods, contracts, special projects, licences and trade")
+pub const FACTORIES: ColumnSpec = ColumnSpec::new("factories", CellKind::Value, "With measure factories, the factories available to the faction's members, summed over its members at the hour: each member's built factories less damaged ones and those given away, and for civilian factories less those withheld for consumer goods, contracts, special projects, licences and trade; with measure territory, the faction's territory under the chosen territory measure and rule, as FactionTotals sums it over its members")
     .label("Available factories")
     .unit("factories");
+
+pub const MEASURE_PARAM: ParamSpec = ParamSpec {
+    name: "measure",
+    choices: &["factories", "territory"],
+    default: "factories",
+    meaning: "What to sum over the faction's members: available factories or territory",
+};
+
+pub const TERRITORY_MEASURE_PARAM: ParamSpec = ParamSpec {
+    name: "territoryMeasure",
+    choices: &["states", "provinces", "victoryPoints", "area"],
+    default: "states",
+    meaning: "With measure territory, which territorial measure to sum: states, provinces, victory points or map area",
+};
+
+pub const RULE_PARAM: ParamSpec = ParamSpec {
+    name: "rule",
+    choices: &["controlled", "owned"],
+    default: "controlled",
+    meaning: "With measure territory, which territorial rule to count: controlled or owned",
+};
 
 pub static FACTION_STRENGTH: Descriptor = Descriptor {
     name: "wars.faction-strength",
@@ -27,9 +49,37 @@ pub static FACTION_STRENGTH: Descriptor = Descriptor {
     columns: &[FACTORIES],
     cadence: Cadence::Hourly,
     content: false,
-    params: &[],
-    missing: "A faction one of whose members the recording cannot place (no country link or holder) or whose factories are not recorded is not recorded, naming the member; a faction without members is absent; the hour is dark while FactionMembers, CountryLinks or CountryFactories is not complete or who holds each tag is not known",
+    params: &[MEASURE_PARAM, TERRITORY_MEASURE_PARAM, RULE_PARAM],
+    missing: "A faction one of whose members the recording cannot place (no country link or holder) or whose factories are not recorded is not recorded, naming the member; with measure territory, a faction FactionTotals does not give the total for is not recorded, naming why; a faction without members is absent; the hour is dark while FactionMembers, CountryLinks or CountryFactories (with measure territory, FactionTotals) is not complete or who holds each tag is not known",
 };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Measure {
+    pub field: Option<&'static str>,
+    pub label: &'static str,
+    pub unit: &'static str,
+}
+
+pub const fn measure(measure: &str, territory: &str, rule: &str) -> Measure {
+    let owned = matches!(rule.as_bytes(), b"owned");
+    let (field, label, unit) = match (measure.as_bytes(), territory.as_bytes(), owned) {
+        (b"territory", b"provinces", false) => ("controlled_provinces", "Provinces controlled", "provinces"),
+        (b"territory", b"provinces", true) => ("owned_provinces", "Provinces owned", "provinces"),
+        (b"territory", b"victoryPoints", false) => ("controlled_victory_points", "Victory points controlled", "VP"),
+        (b"territory", b"victoryPoints", true) => ("owned_victory_points", "Victory points owned", "VP"),
+        (b"territory", b"area", false) => ("controlled_area", "Map area controlled", "map cells"),
+        (b"territory", b"area", true) => ("owned_area", "Map area owned", "map cells"),
+        (b"territory", _, false) => ("controlled_states", "States controlled", "states"),
+        (b"territory", _, true) => ("owned_states", "States owned", "states"),
+        _ => return Measure { field: None, label: "Available factories", unit: "factories" },
+    };
+    Measure { field: Some(field), label, unit }
+}
+
+const TERRITORY_FIELDS: [&str; 8] = [
+    "controlled_states", "owned_states", "controlled_provinces", "owned_provinces",
+    "controlled_victory_points", "owned_victory_points", "controlled_area", "owned_area",
+];
 
 const FIELDS: [&str; 17] = [
     "military_total_raw", "military_damaged_raw", "military_to_overlord", "military_to_others",
@@ -46,15 +96,17 @@ pub static DATASET: StreamDataset = StreamDataset {
         Input { table: TableId::FactionMembers, columns: &["faction"], keyed: false },
         Input { table: TableId::CountryLinks, columns: &["canonical_slot"], keyed: true },
         Input { table: TableId::CountryFactories, columns: &FIELDS, keyed: true },
+        Input { table: TableId::FactionTotals, columns: &TERRITORY_FIELDS, keyed: false },
     ],
     kind: Kind::Series,
     seed: Seed::HourBefore,
-    open: |_, _| Box::new(FactionStrength::new()),
+    open: |instance, _| Box::new(FactionStrength::of(instance)),
 };
 
 const MEMBERS_AT: usize = 2;
 const LINKS_AT: usize = 3;
 const FACTORIES_AT: usize = 4;
+const TOTALS_AT: usize = 5;
 
 pub fn member_available(figures: [Option<i64>; 17]) -> Result<i64, Unknown> {
     let group = |at: usize| Group { total_raw: figures[at], damaged_raw: figures[at + 1], to_overlord: figures[at + 2], to_others: figures[at + 3] };
@@ -67,6 +119,7 @@ pub struct FactionStrength {
     faction: usize,
     canonical: usize,
     fields: [usize; 17],
+    territory: Option<usize>,
 }
 
 impl Default for FactionStrength {
@@ -83,6 +136,37 @@ impl FactionStrength {
             faction: fold::column(TableId::FactionMembers, "faction"),
             canonical: fold::column(TableId::CountryLinks, "canonical_slot"),
             fields: FIELDS.map(|field| fold::column(TableId::CountryFactories, field)),
+            territory: None,
+        }
+    }
+
+    pub fn of(instance: &Instance) -> Self {
+        let param = |spec: &ParamSpec| instance.params.get(spec.name).unwrap_or(spec.default);
+        let chosen = measure(param(&MEASURE_PARAM), param(&TERRITORY_MEASURE_PARAM), param(&RULE_PARAM));
+        Self { territory: chosen.field.map(|field| fold::column(TableId::FactionTotals, field)), ..Self::new() }
+    }
+
+    fn territory(&mut self, at: &Hour<'_>, column: usize) {
+        let totals = at.input(TOTALS_AT);
+        if !totals.complete() {
+            self.out.dark(Dark::Blind(Arc::from(totals.refusal(TableId::FactionTotals))));
+            return;
+        }
+        let lit = self.out.lit();
+        if !lit && totals.quiet() && !totals.moved {
+            return;
+        }
+        let rows = totals.rows();
+        let present: BTreeSet<u64> = rows.iter().map(|&(_, key)| key as u64).collect();
+        let gone: Vec<u64> = self.out.keys().filter(|key| !present.contains(key)).collect();
+        for key in gone {
+            self.out.gone(key);
+        }
+        for (row, key) in rows {
+            self.out.set(key as u64, match totals.number(column, row) {
+                Some(value) => Reading::Value(value),
+                None => Reading::Missing(Arc::from(TERRITORY_MISSING)),
+            });
         }
     }
 
@@ -115,6 +199,10 @@ impl FactionStrength {
 impl Stream for FactionStrength {
     fn hour(&mut self, at: &Hour<'_>) {
         self.out.begin(at.hour);
+        if let Some(column) = self.territory {
+            self.territory(at, column);
+            return;
+        }
         let holders = (at.input(0), at.input(1));
         self.holding.update(&holders.0, &holders.1);
         let (members, links, factories) = (at.input(MEMBERS_AT), at.input(LINKS_AT), at.input(FACTORIES_AT));
