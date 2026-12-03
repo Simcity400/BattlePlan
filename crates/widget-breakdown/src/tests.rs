@@ -908,8 +908,20 @@ fn slice_angles_glide_between_readings_by_key_and_printed_figures_never_do() {
     b.part("C", who("Cordia", 2), known(2));
     let changed = b.build().unwrap();
     let d = draw(&kit, &a, Some(&changed), &BreakdownState::default(), WIDE);
-    let switched = sector_angles(&d.layout, "A");
-    assert_eq!(switched[0].from, switched[0].to, "a slice whose facts change kind switches at the reading");
+    let plain = sector_angles(&d.layout, "A");
+    assert!((plain[0].to.1 - plain[0].to.0 - std::f32::consts::TAU * 3.0 / 8.0).abs() < 1e-3, "a partial slice is a plain slice, so it glides as an exact one does: {plain:?}");
+
+    let mut b = BreakdownBuilder::ring(11, "Controlled", Format::Integer);
+    b.whole(known(8)).unit("states");
+    b.part("A", who("Arvenia", 0), Value::NotRecorded(Reason::new("Arvenia was not read.").unwrap()));
+    b.part("B", who("Belmar", 1), known(3));
+    b.part("C", who("Cordia", 2), known(3));
+    let changed = b.build().unwrap();
+    let d = draw(&kit, &a, Some(&changed), &BreakdownState::default(), WIDE);
+    for key in ["A", "B", "C"] {
+        let switched = sector_angles(&d.layout, key);
+        assert!(switched.iter().all(|s| s.from == s.to), "a ring whose slices change kind switches at the reading: {key} {switched:?}");
+    }
 }
 
 #[test]
