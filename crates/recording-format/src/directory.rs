@@ -63,6 +63,7 @@ pub struct ColumnSpec {
     pub kind: ColumnKind,
     pub class: Class,
     pub summarised: bool,
+    pub optional: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -85,15 +86,16 @@ pub struct TableSpec {
 
 impl TableSpec {
     pub fn state(table: TableId, refresh: Refresh, truncatable: bool, fields: &[(ColumnKind, Class)]) -> TableSpec {
-        let mut columns = vec![ColumnSpec { field: Field::Alive, kind: ColumnKind::Number, class: Class::Rare, summarised: false }];
+        let mut columns = vec![ColumnSpec { field: Field::Alive, kind: ColumnKind::Number, class: Class::Rare, summarised: false, optional: false }];
         if truncatable {
-            columns.push(ColumnSpec { field: Field::Read, kind: ColumnKind::Number, class: Class::Hourly, summarised: false });
+            columns.push(ColumnSpec { field: Field::Read, kind: ColumnKind::Number, class: Class::Hourly, summarised: false, optional: false });
         }
         columns.extend(fields.iter().enumerate().map(|(at, &(kind, class))| ColumnSpec {
             field: Field::Value(u16::try_from(at).unwrap_or(u16::MAX)),
             kind,
             class,
             summarised: false,
+            optional: false,
         }));
         TableSpec { table, shape: Shape::State, order: Order::Birth, refresh, truncatable, capture: Capture::Full, owner: None, columns }
     }
@@ -102,7 +104,7 @@ impl TableSpec {
         let columns = fields
             .iter()
             .enumerate()
-            .map(|(at, &kind)| ColumnSpec { field: Field::Value(u16::try_from(at).unwrap_or(u16::MAX)), kind, class: Class::Rare, summarised: false })
+            .map(|(at, &kind)| ColumnSpec { field: Field::Value(u16::try_from(at).unwrap_or(u16::MAX)), kind, class: Class::Rare, summarised: false, optional: false })
             .collect();
         TableSpec { table, shape: Shape::Log, order: Order::Birth, refresh: Refresh::Hourly, truncatable: false, capture: Capture::Full, owner: None, columns }
     }
@@ -129,6 +131,15 @@ impl TableSpec {
             let at = self.column(Field::Value(field)).unwrap_or_else(|| panic!("field {field} is not declared"));
             assert!(self.columns[at].kind == ColumnKind::Number, "only a number field keeps chart summaries");
             self.columns[at].summarised = true;
+        }
+        self
+    }
+
+    pub fn optional(mut self, fields: &[u16]) -> TableSpec {
+        for &field in fields {
+            let at = self.column(Field::Value(field)).unwrap_or_else(|| panic!("field {field} is not declared"));
+            assert!(self.columns[at].kind == ColumnKind::Number, "an optional number field is a number field; wider optionals are bytes");
+            self.columns[at].optional = true;
         }
         self
     }
@@ -190,7 +201,7 @@ impl TableSpec {
             }
             out.u8(column.kind.tag());
             out.u8(column.class.tag());
-            out.u8(u8::from(column.summarised));
+            out.u8(u8::from(column.summarised) | (u8::from(column.optional) << 1));
         }
     }
 
@@ -237,8 +248,11 @@ impl TableSpec {
             };
             let kind = ColumnKind::from_tag(bytes.u8()?).ok_or_else(|| bad("names an unknown column kind"))?;
             let class = Class::from_tag(bytes.u8()?).ok_or_else(|| bad("names an unknown column class"))?;
-            let summarised = bytes.u8()? != 0;
-            columns.push(ColumnSpec { field, kind, class, summarised });
+            let flags = bytes.u8()?;
+            if flags > 3 {
+                return Err(bad("names unknown column flags"));
+            }
+            columns.push(ColumnSpec { field, kind, class, summarised: flags & 1 != 0, optional: flags & 2 != 0 });
         }
         Ok(TableSpec { table, shape, order, refresh, truncatable, capture, owner, columns })
     }
