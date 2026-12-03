@@ -1,7 +1,8 @@
 use super::{CampaignHistory, SeekResult, build_history, live, validate_records};
-use recording::{At, Births, Cell, Choices, Generation, Limits, LogAt, Line, Reader, Refusal, RunId, Scalar};
-use recording_format::{ReadAt, RecordingFile};
-use replay_columnar::{container::Revision, state::Kind, store::Value};
+use recording::{At, Choices, Generation, Limits, Line, Reader, Refusal, RunId};
+pub use recording::Threads;
+use recording_format::ReadAt;
+use replay_columnar::container::Revision;
 use replay_data::{
     BranchId, Hour,
     codec::invalid_static,
@@ -12,7 +13,7 @@ use replay_data::{
 };
 use replay_frame::{
     branches::{BranchStart, Gap},
-    frame::{DecodedFrame, Metrics, SharedView, TableView, check_table_field, not_selected, rows_of_fields, value_field},
+    frame::{DecodedFrame, Metrics, SharedView, TableView, not_selected},
 };
 use replay_recording::{
     control::ControlRecord,
@@ -26,7 +27,7 @@ use std::{
     sync::Arc,
 };
 
-pub use recording::{Changed, Field};
+pub use recording::{Changed, Field, release_scratch};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Which {
@@ -139,7 +140,15 @@ impl Recorded {
         Self::open_as(path, Which::Newest)
     }
 
+    pub fn open_newest_with(path: &Path, threads: Threads) -> io::Result<Self> {
+        Self::open_with(path, Which::Newest, threads)
+    }
+
     pub fn open_as(path: &Path, which: Which) -> io::Result<Self> {
+        Self::open_with(path, which, Threads::Global)
+    }
+
+    fn open_with(path: &Path, which: Which, threads: Threads) -> io::Result<Self> {
         let newest = live::newest(path)?;
         let revision = match which {
             Which::Newest => newest.revision,
@@ -147,7 +156,7 @@ impl Recorded {
         };
         let file: Arc<dyn ReadAt + Send + Sync> = Arc::new(File::open(path)?);
         let held: Arc<dyn ReadAt + Send + Sync> = Arc::new(Upto { file, length: revision.length });
-        let mut recorded = Self::read(held, newest.campaign.unwrap_or_default())?;
+        let mut recorded = Self::read(held, newest.campaign.unwrap_or_default(), threads)?;
         if recorded.revision != revision {
             return Err(invalid_static("the recording changed while it was opened"));
         }
@@ -156,16 +165,15 @@ impl Recorded {
     }
 
     pub fn from_bytes(bytes: Vec<u8>, campaign_id: Vec<u8>) -> io::Result<Self> {
-        Self::read(Arc::new(bytes), campaign_id)
+        Self::read(Arc::new(bytes), campaign_id, Threads::Global)
     }
 
-    fn read(held: Arc<dyn ReadAt + Send + Sync>, campaign_id: Vec<u8>) -> io::Result<Self> {
-        let file = RecordingFile::open(Arc::clone(&held))?;
+    fn read(held: Arc<dyn ReadAt + Send + Sync>, campaign_id: Vec<u8>, threads: Threads) -> io::Result<Self> {
+        let reader = Reader::open_with(held, Limits::ASSIGNED, threads).map_err(|refused| io::Error::new(io::ErrorKind::InvalidData, refused))?;
+        let file = reader.file().ok_or_else(|| invalid_static("the reader opened no recording file"))?;
         let revision = revision_of(file.revision());
-        let saved = live::saved_revision(&file)?;
-        let (records, runs) = live::read_records(&file)?;
-        drop(file);
-        let reader = Reader::open(held, Limits::ASSIGNED).map_err(|refused| io::Error::new(io::ErrorKind::InvalidData, refused))?;
+        let saved = live::saved_revision(file)?;
+        let (records, runs) = live::read_records(file)?;
         let replay_recording::records::Records { sessions, branches, mut gaps, mut controls, notes, cursors, stops } = records;
         let first = sessions.first().ok_or_else(|| invalid_static("the recording names no session"))?;
         let identity = first.identity.clone();
@@ -336,23 +344,17 @@ impl Recorded {
     pub fn frame(&self, span: &Span, hour: Hour, tables: &[TableId]) -> io::Result<DecodedFrame> {
         let line = self.lines.get(&span.run.0).ok_or_else(|| invalid_static("the span names a run the reader does not hold"))?;
         let at = At { revision: self.reader.revision(), line: line.id, hour };
-        let mut kept = Vec::new();
-        let mut states = Vec::new();
-        let mut logs = Vec::new();
+        let mut asked = Vec::new();
         let mut absent = Vec::new();
         for &table in tables {
-            if !replay_data::scope::records(self.capture_mode, table) {
-                absent.push(table);
-            } else if LOGS.contains(&table) {
-                logs.push(table);
+            if replay_data::scope::records(self.capture_mode, table) {
+                asked.push(recording::TableId::from(table));
             } else {
-                kept.push(table);
-                states.push(recording::TableId::from(table));
+                absent.push(table);
             }
         }
         let mut batch = self.reader.batch(&self.generation);
-        let rows = (!states.is_empty()).then(|| batch.rows(&at, &states));
-        let born: Vec<_> = logs.iter().map(|&table| batch.born(line, recording::TableId::from(table), hour..=hour)).collect();
+        let rows = (!asked.is_empty()).then(|| batch.rows(&at, &asked));
         let mut answers = batch.run(None);
         let mut frame = match rows {
             Some(slot) => match answers.take(slot) {
@@ -363,25 +365,8 @@ impl Recorded {
             None => DecodedFrame { branch: span.branch, hour, tables: std::array::from_fn(|_| not_selected()), metrics: Metrics::default() },
         };
         frame.branch = span.branch;
-        for table in kept {
-            let view = &frame.tables[table.index()];
-            if matches!(&**view, TableView::Complete(_)) && view.sampled_at().is_none() {
-                let view = std::mem::replace(&mut frame.tables[table.index()], not_selected());
-                frame.tables[table.index()] = view.with_sampled_at(Some(hour));
-            }
-        }
         for table in absent {
             frame.tables[table.index()] = SharedView::from(TableView::NotRecorded { mode: self.capture_mode });
-        }
-        let births: Vec<Result<Births, Refusal>> = born.into_iter().map(|slot| answers.take(slot)).collect();
-        drop(answers);
-        for (table, births) in logs.into_iter().zip(births) {
-            let view = match births {
-                Ok(births) => self.log_view(&at, table, &births)?,
-                Err(Refusal::Refused { detail, .. }) => TableView::Unavailable { reason: detail.to_string() },
-                Err(refused) => return Err(refusal(refused)),
-            };
-            frame.tables[table.index()] = SharedView::from(view);
         }
         Ok(frame)
     }
@@ -413,39 +398,6 @@ impl Recorded {
             .collect()
     }
 
-    fn log_view(&self, at: &At, table: TableId, births: &Births) -> io::Result<TableView> {
-        let rows = births.stretches.iter().fold(None::<std::ops::Range<u64>>, |held, (_, rows)| match held {
-            None => Some(rows.clone()),
-            Some(held) => Some(held.start.min(rows.start)..held.end.max(rows.end)),
-        });
-        let log = match rows.filter(|rows| !rows.is_empty()) {
-            None => LogAt { at: *at, run: RunId(0), columns: table.schema().len(), rows: Vec::new(), cells: Vec::new() },
-            Some(rows) => {
-                let mut batch = self.reader.batch(&self.generation);
-                let slot = batch.log(at, recording::TableId::from(table), rows);
-                match batch.run(None).take(slot) {
-                    Ok(log) => log,
-                    Err(Refusal::Refused { detail, .. }) => return Ok(TableView::Unavailable { reason: detail.to_string() }),
-                    Err(refused) => return Err(refusal(refused)),
-                }
-            }
-        };
-        let kinds: Vec<Kind> = table.schema().iter().map(|&kind| recording::source::kind_of(kind)).collect();
-        let format = replay_data::FORMAT_VERSION;
-        let keys: Vec<u128> = log.rows.iter().map(|row| row.key).collect();
-        let unrecorded = Cell::Unrecorded;
-        let rows = rows_of_fields(table, &keys, table.full_mask(), &mut |at, column| {
-            if table.column_withheld_at(column, format) {
-                return Ok(replay_frame::rows::Field::NotRecorded);
-            }
-            let cell = log.cells.get(at * log.columns + column).unwrap_or(&unrecorded);
-            let kind = kinds.get(column).copied().ok_or_else(|| invalid_static("a log row holds a column its table does not"))?;
-            let (value, bytes) = held(cell, kind);
-            value_field(kind, value, |_| bytes, format).map(|read| check_table_field(table, column, read))
-        })?;
-        Ok(TableView::Complete(rows))
-    }
-
     pub fn into_history(self) -> io::Result<CampaignHistory> {
         if !self.warnings.is_empty() {
             return Err(invalid_static("This recording is damaged, so it can't be added to; start a new file."));
@@ -456,23 +408,5 @@ impl Recorded {
             spans.push((span.branch, span.first_hour, span.last_hour, super::clock_signal(&frame)));
         }
         build_history(self.campaign_id, self.identity, self.sessions, &self.branches, &self.gaps, &self.controls, &spans)
-    }
-}
-
-fn held<'c>(cell: &'c Cell<'static>, kind: Kind) -> (Value<'c>, Option<&'c [u8]>) {
-    match cell {
-        Cell::Value(Scalar::Int(value)) => (Value::Number(*value as u64), None),
-        Cell::Value(Scalar::Uint(value)) => (Value::Number(*value), None),
-        Cell::Value(Scalar::Bool(value)) => (Value::Number(u64::from(*value)), None),
-        Cell::Value(Scalar::Bytes(bytes)) => match kind {
-            Kind::Bytes => (Value::Text(0), Some(bytes.as_ref())),
-            Kind::OptionalI64 | Kind::OptionalU64 => match <[u8; 8]>::try_from(bytes.as_ref()) {
-                Ok(bits) => (Value::Number(u64::from_le_bytes(bits)), None),
-                Err(_) => (Value::Missing, None),
-            },
-            _ => (Value::List(bytes.as_ref()), None),
-        },
-        Cell::Missing(_) => (Value::Missing, None),
-        Cell::Unrecorded | Cell::Absent => (Value::Unrecorded, None),
     }
 }

@@ -149,8 +149,18 @@ impl PreparedCampaigns {
         name: &str,
         session: &SessionStart,
     ) -> io::Result<Prepared> {
+        let prepared = Self::read_inline(path, name, session);
+        replay::campaign::recorded::release_scratch();
+        prepared
+    }
+
+    fn read_inline(
+        path: &Path,
+        name: &str,
+        session: &SessionStart,
+    ) -> io::Result<Prepared> {
         let lease = lease(path)?;
-        let replay = Recorded::open_newest(path)?;
+        let replay = Recorded::open_newest_with(path, replay::campaign::recorded::Threads::Inline)?;
         let completion_sequence = completion_sequence(&replay)?;
         let naval_result_sequence = naval_result_sequence(&replay)?;
         let event_ledger_sequences = event_ledger_sequences(&replay)?;
