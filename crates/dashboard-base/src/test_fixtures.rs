@@ -607,6 +607,52 @@ pub fn bakeable_details_recording(path: &std::path::Path, campaign: &[u8], nativ
     bakeable_sessions_as(path, campaign, &[(0..DETAILS_HOURS, 0)], names, &extra, if native { Written::Native } else { Written::Old }, &[], false);
 }
 
+pub const FUEL_HOURS: i32 = 72;
+
+pub fn bakeable_fuel_recording(path: &std::path::Path, campaign: &[u8], native: bool) {
+    use replay_data::rows::{CountryFuelConsumerRow, CountryFuelRow, FuelAwardDay, FuelAwardDayHour, FuelAwardRecipientRow, TableId, TableRows};
+    use replay_frame::frame::TableView;
+    let names = " FUEL_DAILY_GAIN_BASE:0 \"Base gain $NUM$\"
+ TOPBAR_ARMY:0 \"Land forces\"
+ zz_first_army:0 \"First Army\"
+";
+    let extra = |hour: i32, frame: &mut DecodedFrame| {
+        let day = i64::from(hour / 24);
+        let mut put = |table: TableId, rows: TableRows| {
+            frame.tables[table.index()] = TableView::Complete(rows).into();
+        };
+        let applied = FuelAwardDay {
+            continuity_start_hour: Some(0),
+            last_hour: FuelAwardDayHour::Stamped(hour),
+            gains_raw: [100_000 + day * 1_000, 60_000, 40_000, 0],
+            own_gain_raw: 200_000 + day * 1_000,
+            own_gain_quantity_raw: 65_536 + day * 327,
+            transfers_raw: [8_192, 4_096, 4_096, 16_384],
+            consumed_raw: 98_304,
+            received_raw: [150_000, 50_000, 0],
+            ..Default::default()
+        };
+        put(TableId::CountryFuel, TableRows::CountryFuel(vec![CountryFuelRow { country: 701, current_raw: 32_768 * (50 + day), maximum_raw: 32_768 * 200, award_day: applied.into(), ..Default::default() }]));
+        put(
+            TableId::FuelAwardRecipients,
+            TableRows::FuelAwardRecipients(vec![
+                FuelAwardRecipientRow { country: 701, kind: 0, reference: 5, name_present: true, name: b"zz_first_army".to_vec(), amount_raw: 100_000, ..Default::default() },
+                FuelAwardRecipientRow { country: 701, kind: 0, reference: 6, name_present: true, name: b"zz_raw_army".to_vec(), amount_raw: 50_000, ..Default::default() },
+                FuelAwardRecipientRow { country: 701, kind: 1, reference: 9, name_present: false, amount_raw: 50_000, ..Default::default() },
+            ]),
+        );
+        put(
+            TableId::CountryFuelConsumers,
+            TableRows::CountryFuelConsumers(vec![
+                CountryFuelConsumerRow { country: 701, index: 0, priority: 0, requested_raw: 200_000, received_raw: 150_000 },
+                CountryFuelConsumerRow { country: 701, index: 1, priority: 0, requested_raw: 50_000, received_raw: 50_000 },
+                CountryFuelConsumerRow { country: 701, index: 2, priority: 0, requested_raw: 0, received_raw: 0 },
+            ]),
+        );
+    };
+    bakeable_sessions_as(path, campaign, &[(0..FUEL_HOURS, 0)], names, &extra, if native { Written::Native } else { Written::Old }, &[], false);
+}
+
 pub fn bakeable_forked_recording(path: &std::path::Path, campaign: &[u8], hours: i32, reload: i32, lift: i64) {
     bakeable_sessions(path, campaign, &[(0..hours, 0), (reload..hours, lift)], "", &|_, _| {});
 }
