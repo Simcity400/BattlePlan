@@ -8,6 +8,9 @@ use dashboard_base::flags::{Flags, Image, Unavailable};
 use dashboard_base::products::artwork::{ArtResolution, resolve_equipment_icon, resolve_portrait_entry, resolve_sprite, resolve_text_icon, sprites::unit_icon_key, url_bytes};
 use dashboard_base::products::equipment_icon::Icon;
 use dashboard_base::products::resources::ResourceIcons;
+use dashboard_base::world::country_flags::ShieldStyle;
+use content_reader_layers::content::{ResolvedContent, facts::Pack};
+use replay::campaign::recorded::Recorded;
 use dataset::art::EquipmentIcon;
 use scene_marks::ArtId;
 use widget_core::ArtAtlas;
@@ -55,13 +58,15 @@ pub fn dispatch(loader: &dyn Loader, handle: &str) -> Result<Image, Unavailable>
     }
 }
 
+type Build = Box<dyn Fn() -> std::io::Result<Arc<Catalogue>> + Send + Sync>;
+
 pub struct Installed {
-    source: Arc<dashboard_base::Source>,
+    pack: Option<Arc<Pack>>,
     flags: Result<Flags, String>,
-    content: dashboard_base::products::ContentOptions,
+    build: Build,
     catalogue: OnceLock<Result<Arc<Catalogue>, String>>,
     resources: OnceLock<Result<ResourceIcons, String>>,
-    shield: OnceLock<Result<dashboard_world::products::country_flags::ShieldStyle, String>>,
+    shield: OnceLock<Result<ShieldStyle, String>>,
 }
 
 fn unavailable(reason: impl Into<String>) -> Unavailable {
@@ -100,9 +105,13 @@ fn decode_resolution(resolution: ArtResolution) -> Result<Image, Unavailable> {
 }
 
 impl Installed {
+    fn in_scope<T>(&self, work: impl FnOnce() -> T) -> T {
+        dashboard_base::facts::in_scope(self.pack.as_deref(), work)
+    }
+
     fn catalogue(&self) -> Result<&Arc<Catalogue>, Unavailable> {
         self.catalogue
-            .get_or_init(|| self.source.in_scope(|| dashboard_base::stamps::span("art: catalogue", || dashboard_base::catalogue::recorded_catalogue(&self.source, &self.content))).map_err(|error| format!("Couldn’t read the art of the installation: {error}")))
+            .get_or_init(|| self.in_scope(|| dashboard_base::stamps::span("art: catalogue", || (self.build)())).map_err(|error| format!("Couldn’t read the art of the installation: {error}")))
             .as_ref()
             .map_err(|why| unavailable(why.clone()))
     }
@@ -120,7 +129,7 @@ impl Loader for Installed {
             EquipmentIcon::Unresolved(reason) => return Err(unavailable(reason)),
         };
         let catalogue = self.catalogue()?;
-        decode_resolution(self.source.in_scope(|| resolve_equipment_icon(catalogue, &icon, edge)))
+        decode_resolution(self.in_scope(|| resolve_equipment_icon(catalogue, &icon, edge)))
     }
 
     fn unit(&self, unit: &str, edge: u32) -> Result<Image, Unavailable> {
@@ -129,24 +138,24 @@ impl Loader for Installed {
 
     fn sprite(&self, name: &str, frame: u32, edge: u32) -> Result<Image, Unavailable> {
         let catalogue = self.catalogue()?;
-        decode_resolution(self.source.in_scope(|| resolve_sprite(catalogue, name, frame, edge)))
+        decode_resolution(self.in_scope(|| resolve_sprite(catalogue, name, frame, edge)))
     }
 
     fn portrait(&self, kind: u32, identity: &str, edge: u32) -> Result<Image, Unavailable> {
         let catalogue = self.catalogue()?;
-        decode_resolution(self.source.in_scope(|| resolve_portrait_entry(catalogue, kind, identity, edge)))
+        decode_resolution(self.in_scope(|| resolve_portrait_entry(catalogue, kind, identity, edge)))
     }
 
     fn resource(&self, token: &str, ordinal: u32, edge: u32) -> Result<Image, Unavailable> {
         let catalogue = self.catalogue()?;
-        let icons = self.resources.get_or_init(|| self.source.in_scope(|| ResourceIcons::load(catalogue))).as_ref().map_err(|why| unavailable(why.clone()))?;
-        let resolution = self.source.in_scope(|| icons.resolve(catalogue, token, ordinal, edge)).map_err(unavailable)?;
+        let icons = self.resources.get_or_init(|| self.in_scope(|| ResourceIcons::load(catalogue))).as_ref().map_err(|why| unavailable(why.clone()))?;
+        let resolution = self.in_scope(|| icons.resolve(catalogue, token, ordinal, edge)).map_err(unavailable)?;
         decode_resolution(resolution)
     }
 
     fn text_icon(&self, name: &str, edge: u32) -> Result<Image, Unavailable> {
         let catalogue = self.catalogue()?;
-        decode_resolution(self.source.in_scope(|| resolve_text_icon(catalogue, name, edge)))
+        decode_resolution(self.in_scope(|| resolve_text_icon(catalogue, name, edge)))
     }
 
     fn template(&self, custom: u16, unit: Option<&str>, edge: u32) -> Result<Image, Unavailable> {
@@ -163,8 +172,8 @@ impl Loader for Installed {
     fn shield(&self, handle: &str) -> Result<Image, Unavailable> {
         let catalogue = self.catalogue()?;
         let flags = self.flags.as_ref().map_err(|why| unavailable(why.clone()))?;
-        let style = self.shield.get_or_init(|| self.source.in_scope(|| crate::shield_flag::style(catalogue))).as_ref().map_err(|why| unavailable(why.clone()))?;
-        self.source.in_scope(|| crate::shield_flag::compose(style, &catalogue.content.layers, flags, handle))
+        let style = self.shield.get_or_init(|| self.in_scope(|| crate::shield_flag::style(catalogue))).as_ref().map_err(|why| unavailable(why.clone()))?;
+        self.in_scope(|| crate::shield_flag::compose(style, &catalogue.content.layers, flags, handle))
     }
 }
 
@@ -210,74 +219,52 @@ pub fn read(path: &Path, choices: &BTreeMap<u64, u64>, game: &Path, user: &Path,
     read_from(source, game, user, cache)
 }
 
+pub(crate) fn options(game: &Path, user: &Path, cache: &Path) -> dashboard_base::products::ContentOptions {
+    let options = content_reader_layers::ResolveOptions { game_dir: game.to_owned(), user_dir: user.to_owned(), cache_dir: cache.to_owned() };
+    dashboard_base::products::ContentOptions { options, allow_unverified: true, presentation: Default::default() }
+}
+
+fn installed(pack: Option<Arc<Pack>>, flags: Result<Flags, String>, build: Build) -> Arc<dyn Loader> {
+    Arc::new(Installed { pack, flags, build, catalogue: OnceLock::new(), resources: OnceLock::new(), shield: OnceLock::new() })
+}
+
 pub fn read_from(source: Arc<dashboard_base::Source>, game: &Path, user: &Path, cache: &Path) -> Result<Arc<dyn Loader>, String> {
-    let options = content_reader_layers::ResolveOptions { game_dir: game.to_owned(), user_dir: user.to_owned(), cache_dir: cache.to_owned() };
-    let content = dashboard_base::products::ContentOptions { options: options.clone(), allow_unverified: true, presentation: Default::default() };
-    let flags = source.in_scope(|| dashboard_base::stamps::span("art: flags", || Flags::for_source(&source, &options))).map_err(|error| format!("Couldn’t read the flags of the installation: {error}"));
-    Ok(Arc::new(Installed { source, flags, content, catalogue: OnceLock::new(), resources: OnceLock::new(), shield: OnceLock::new() }))
+    let content = options(game, user, cache);
+    let flags = source.in_scope(|| dashboard_base::stamps::span("art: flags", || Flags::for_source(&source, &content.options))).map_err(|error| format!("Couldn’t read the flags of the installation: {error}"));
+    let pack = source.facts().ok();
+    Ok(installed(pack, flags, Box::new(move || dashboard_base::catalogue::recorded_catalogue(&source, &content))))
 }
 
-struct FlagsOnly {
-    flags: Result<Flags, String>,
+fn session_pack(recorded: &Recorded) -> Result<Arc<Pack>, String> {
+    let (format, bytes) = recorded.reader().facts().shared(recording_facts::SESSION_FACTS).ok_or_else(|| "Art cannot be drawn: the recording holds no content facts".to_owned())?;
+    if format != recording_facts::SESSION_FACTS_FORMAT {
+        return Err(format!("Art cannot be drawn: the recording's content facts are in format {format}, which this build does not read"));
+    }
+    let length = bytes.len() as u64;
+    Pack::open(bytes as Arc<dyn content_reader_layers::content::facts::PackSource>, 0, length).map(Arc::new).map_err(|error| format!("Art cannot be drawn: the recording's game facts cannot be read: {error}"))
 }
 
-impl FlagsOnly {
-    fn none<T>() -> Result<T, Unavailable> {
-        Err(unavailable(crate::native::NO_ICONS))
-    }
+pub fn play(recorded: &Recorded, content: &dashboard_base::products::ContentOptions) -> (Option<Arc<Pack>>, Result<Arc<ResolvedContent>, String>) {
+    let pack = session_pack(recorded);
+    let played = pack.clone().and_then(|pack| content_reader_layers::playback(&recorded.identity, Ok(pack), &content.options).map(Arc::new).map_err(|error| format!("Couldn’t read the art of the installation: {error}")));
+    (pack.ok(), played)
 }
 
-impl Loader for FlagsOnly {
-    fn flag(&self, handle: &str, edge: u32) -> Result<Image, Unavailable> {
-        self.flags.as_ref().map_err(|why| unavailable(why.clone()))?.load(handle, edge)
-    }
-
-    fn equipment(&self, _: EquipmentIcon<'_>, _: u32) -> Result<Image, Unavailable> {
-        Self::none()
-    }
-
-    fn unit(&self, _: &str, _: u32) -> Result<Image, Unavailable> {
-        Self::none()
-    }
-
-    fn sprite(&self, _: &str, _: u32, _: u32) -> Result<Image, Unavailable> {
-        Self::none()
-    }
-
-    fn portrait(&self, _: u32, _: &str, _: u32) -> Result<Image, Unavailable> {
-        Self::none()
-    }
-
-    fn resource(&self, _: &str, _: u32, _: u32) -> Result<Image, Unavailable> {
-        Self::none()
-    }
-
-    fn text_icon(&self, _: &str, _: u32) -> Result<Image, Unavailable> {
-        Self::none()
-    }
-
-    fn template(&self, _: u16, _: Option<&str>, _: u32) -> Result<Image, Unavailable> {
-        Self::none()
-    }
-
-    fn shield(&self, _: &str) -> Result<Image, Unavailable> {
-        Self::none()
-    }
+pub fn catalogue_of(recorded: &Recorded, played: Result<Arc<ResolvedContent>, String>, content: dashboard_base::products::ContentOptions) -> Build {
+    let identity = recorded.identity.clone();
+    let sessions: Vec<replay_data::identity::Identity> = recorded.sessions.iter().map(|session| session.identity.clone()).collect();
+    Box::new(move || {
+        let played = played.clone().map_err(std::io::Error::other)?;
+        dashboard_base::catalogue::installed(played, &identity, &sessions, &content).map(Arc::new)
+    })
 }
 
-pub fn read_native(recorded: &replay::campaign::recorded::Recorded, game: &Path, user: &Path, cache: &Path) -> Arc<dyn Loader> {
-    let options = content_reader_layers::ResolveOptions { game_dir: game.to_owned(), user_dir: user.to_owned(), cache_dir: cache.to_owned() };
-    let flags = dashboard_base::stamps::span("art: flags", || {
-        let (format, bytes) = recorded.reader().facts().shared(recording_facts::SESSION_FACTS).ok_or_else(|| "Flags cannot be chosen: the recording holds no content facts".to_owned())?;
-        if format != recording_facts::SESSION_FACTS_FORMAT {
-            return Err(format!("Flags cannot be chosen: the recording's content facts are in format {format}, which this build does not read"));
-        }
-        let length = bytes.len() as u64;
-        let pack = content_reader_layers::content::facts::Pack::open(bytes as Arc<dyn content_reader_layers::content::facts::PackSource>, 0, length).map_err(|error| format!("Flags cannot be chosen: the recording's game facts cannot be read: {error}"))?;
-        let content = content_reader_layers::playback(&recorded.identity, Ok(Arc::new(pack)), &options).map_err(|error| format!("Couldn’t read the flags of the installation: {error}"))?;
-        Flags::read(&content).map_err(|error| format!("Couldn’t read the flags of the installation: {error}"))
-    });
-    Arc::new(FlagsOnly { flags })
+pub fn read_native(recorded: &Recorded, game: &Path, user: &Path, cache: &Path) -> Arc<dyn Loader> {
+    let content = options(game, user, cache);
+    let (pack, played) = dashboard_base::stamps::span("art: content", || play(recorded, &content));
+    let flags = played.clone().and_then(|played| dashboard_base::facts::in_scope(pack.as_deref(), || dashboard_base::stamps::span("art: flags", || Flags::read(&played))).map_err(|error| format!("Couldn’t read the flags of the installation: {error}")));
+    let build = catalogue_of(recorded, played, content);
+    installed(pack, flags, build)
 }
 
 impl Art {
@@ -519,15 +506,20 @@ mod tests {
             "  COUNTRY_FLAG_SMALL_TEX_WIDTH = 1, COUNTRY_FLAG_SMALL_TEX_HEIGHT = 1, COUNTRY_FLAG_SMALL_TEX_MAX_SIZE = 1,\n",
             "} }\n",
         );
-        let (path, options) = dashboard_base::test_fixtures::recording_with_facts(
-            &root,
-            &[
-                ("interface/zz_art.gfx", gfx),
-                ("interface/zz_resources.gui", gui),
-                ("common/resources/zz_resources.txt", resources),
-                ("common/defines/00_graphics.lua", defines),
-            ],
-        );
+        let replacing = root.join("mods/zz_replacing");
+        std::fs::create_dir_all(replacing.join("gfx/interface")).unwrap();
+        std::fs::write(replacing.join("gfx/interface/zz_replaced.png"), png_1x1([5, 6, 7, 255])).unwrap();
+        let descriptor = format!("name=\"zz_replacing\"\npath=\"{}\"\n", replacing.display().to_string().replace('\\', "/"));
+        let files = [
+            ("interface/zz_art.gfx", gfx),
+            ("interface/zz_resources.gui", gui),
+            ("common/resources/zz_resources.txt", resources),
+            ("common/defines/00_graphics.lua", defines),
+            ("user/mod/zz_replacing.mod", descriptor.as_str()),
+            ("user/dlc_load.json", r#"{"enabled_mods":["mod/zz_replacing.mod"],"disabled_dlcs":[]}"#),
+        ];
+        let (path, options) = dashboard_base::test_fixtures::recording_with_facts(&root, &files);
+        let native = dashboard_base::test_fixtures::native_recording_with_facts(&root, &files);
         let mut strip = Vec::new();
         {
             let mut encoder = png::Encoder::new(&mut strip, 2, 1);
@@ -547,19 +539,46 @@ mod tests {
         std::fs::write(root.join("gfx/interface/zz_unit.png"), png_1x1([77, 88, 99, 255])).unwrap();
         std::fs::write(root.join("gfx/leaders/zz_portrait.png"), png_1x1([111, 122, 133, 255])).unwrap();
         std::fs::write(root.join("gfx/interface/zz_resources.png"), strip).unwrap();
+        std::fs::write(root.join("gfx/interface/zz_replaced.png"), png_1x1([1, 2, 3, 255])).unwrap();
 
         let loader = read(&path, &BTreeMap::new(), &options.options.game_dir, &options.options.user_dir, &root.join("art-cache")).unwrap();
 
         let flag = dispatch(&*loader, &dataset::art::flag(["ZZA_alt", "ZZA"], "ZZA").handle).unwrap();
         assert_eq!((flag.width, flag.height, flag.rgba.as_slice()), (1, 1, &[10, 20, 30, 255][..]));
 
-        let native = dashboard_base::test_fixtures::native_recording_with_facts(&root, &[("interface/zz_art.gfx", gfx), ("common/defines/00_graphics.lua", defines)]);
-        let recorded = replay::campaign::recorded::Recorded::open_path(&native).unwrap();
-        let flags_only = read_native(&recorded, &options.options.game_dir, &options.options.user_dir, &root.join("art-cache"));
-        let native_flag = dispatch(&*flags_only, &dataset::art::flag(["ZZA_alt", "ZZA"], "ZZA").handle).unwrap();
-        assert_eq!((native_flag.name, native_flag.width, native_flag.height, native_flag.rgba), (flag.name.clone(), flag.width, flag.height, flag.rgba), "a new-format recording's flag chain is drawn from the installation as the old format's is");
-        let refused = dispatch(&*flags_only, &dataset::art::sprite("GFX_zz_sprite", "spr").handle).expect_err("icons other than flags are refused on the new format");
-        assert_eq!(refused.reason, crate::native::NO_ICONS);
+        let replaced = dispatch(&*loader, &dataset::art::equipment(EquipmentIcon::Path("gfx/interface/zz_replaced.png"), "eq").handle).unwrap();
+        assert_eq!(replaced.rgba, [5, 6, 7, 255], "the recorded mod stack's icon replaces the base game's");
+
+        let recorded = Recorded::open_path(&native).unwrap();
+        let on_reader = read_native(&recorded, &options.options.game_dir, &options.options.user_dir, &root.join("art-cache"));
+        let kinds = [
+            dataset::art::flag(["ZZA_alt", "ZZA"], "ZZA").handle,
+            dataset::art::equipment(EquipmentIcon::Path("gfx/interface/zz_replaced.png"), "eq").handle,
+            dataset::art::sprite("GFX_zz_sprite", "spr").handle,
+            dataset::art::sprite("GFX_zz_absent", "abs").handle,
+            dataset::art::equipment(EquipmentIcon::Path("gfx/interface/zz_equip.png"), "eq").handle,
+            dataset::art::equipment(EquipmentIcon::Sprite("GFX_zz_equip"), "eq").handle,
+            dataset::art::equipment(EquipmentIcon::Unresolved("no zz equipment picture"), "eq").handle,
+            dataset::art::unit("zz_troopers", "tr").handle,
+            dataset::art::unit("zz_absent", "abs").handle,
+            dataset::art::portrait(1, "gfx/leaders/zz_portrait.png", "p").handle,
+            dataset::art::portrait(0, "GFX_zz_portrait", "p").handle,
+            dataset::art::resource("zz_ore", 1, "ore").handle,
+            dataset::art::resource("zz_absent", 1, "abs").handle,
+            dataset::art::text_icon("zz_quill_icon", "q").handle,
+            dataset::art::text_icon("zz_absent_icon", "abs").handle,
+            dataset::art::template(7, Some("zz_troopers"), "tr").handle,
+            dataset::art::template(121, Some("zz_troopers"), "tr").handle,
+            dataset::art::template(121, Some("zz_absent"), "abs").handle,
+            dataset::art::template(121, None, "custom").handle,
+        ];
+        for handle in &kinds {
+            match (dispatch(&*loader, handle), dispatch(&*on_reader, handle)) {
+                (Ok(old), Ok(new)) => assert_eq!((new.name, new.width, new.height, new.rgba), (old.name, old.width, old.height, old.rgba), "{handle}: a new-format recording draws the art the old format draws"),
+                (Err(old), Err(new)) => assert_eq!(new.reason, old.reason, "{handle}: a new-format recording names the placeholder the old format names"),
+                (old, new) => panic!("{handle}: the old format gives {:?}, the new {:?}", old.map(|image| image.name), new.map(|image| image.name)),
+            }
+        }
 
         let eq_path = dispatch(&*loader, &dataset::art::equipment(EquipmentIcon::Path("gfx/interface/zz_equip.png"), "eq").handle).unwrap();
         assert_eq!((eq_path.width, eq_path.height, eq_path.rgba.as_slice()), (1, 1, &[44, 55, 66, 255][..]));
