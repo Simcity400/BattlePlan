@@ -47,6 +47,13 @@ pub(crate) struct Stock {
     kept: Arc<Kept>,
 }
 
+impl Stock {
+    #[cfg(test)]
+    pub(crate) fn kept_held(&self) -> usize {
+        self.kept.held()
+    }
+}
+
 struct Open {
     bucket: i64,
     first: i32,
@@ -391,6 +398,7 @@ pub(crate) fn chart(source: &mut dyn Buckets, instance: &Instance, scope: &Scope
     let edge = i32::try_from(bucket_start(b, shift)).unwrap_or(i32::MAX).max(span.first());
     let ahead = b.saturating_add((b - a).max(1));
     stock.shut.retain(|bucket, _| (a..ahead).contains(bucket));
+    stock.kept.keep(a..ahead);
     let mut at = a;
     while at < b {
         if stock.shut.contains_key(&at) {
