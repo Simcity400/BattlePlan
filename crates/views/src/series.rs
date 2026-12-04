@@ -453,7 +453,10 @@ enum Keys {
     Part(u32),
     Parts { parts: &'static Parts, names: Labels, tag: Result<Arc<str>, Arc<str>>, lone: bool },
     Each { parts: &'static Parts, names: Labels, countries: Result<Vec<usize>, Arc<str>> },
+    Ranked { drawn: &'static [Drawn], rank: u32 },
 }
+
+pub type Drawn = (u32, Role, &'static str);
 
 #[derive(Clone, Debug, Default)]
 pub struct Lines {
@@ -547,6 +550,10 @@ impl Lines {
         Lines { keys: Keys::Part(part), ..Lines::of(options, beside) }
     }
 
+    pub fn ranked(options: &Options, beside: &Beside<'_>, drawn: &'static [Drawn], rank: u32) -> Lines {
+        Lines { keys: Keys::Ranked { drawn, rank }, ..Lines::of(options, beside) }
+    }
+
     pub fn parts(options: &Options, beside: &Beside<'_>, parts: &'static Parts) -> Lines {
         Lines { chart: crate::chart::Asked::of(options), ..Lines::parts_of(options.country(COUNTRY.name), beside, parts, false) }
     }
@@ -609,12 +616,49 @@ impl Lines {
             Keys::Countries => true,
             Keys::Part(part) => split(key).1 == *part,
             Keys::Parts { parts, .. } | Keys::Each { parts, .. } => parts.role(split(key).1).is_some(),
+            Keys::Ranked { drawn, .. } => drawn.iter().any(|d| d.0 == split(key).1),
+        }
+    }
+
+    fn ranking(&self, key: u64) -> u64 {
+        match &self.keys {
+            Keys::Ranked { rank, .. } => part_key(split(key).0, *rank),
+            _ => key,
+        }
+    }
+
+    fn shows(&self, shown: &Shown, key: u64) -> bool {
+        shown.contains(self.ranking(key))
+    }
+
+    fn drawn_part(&self, part: u32) -> Option<(Role, Option<String>)> {
+        match &self.keys {
+            Keys::Each { parts, names, .. } => Some((parts.role(part).unwrap_or(Role::Primary), Self::part_label(parts, names, part))),
+            Keys::Ranked { drawn, .. } => drawn.iter().find(|d| d.0 == part).map(|d| (d.1, Some(d.2.to_owned()))),
+            _ => None,
+        }
+    }
+
+    fn widen(&self, id: &Arc<str>) -> Vec<Arc<str>> {
+        match &self.keys {
+            Keys::Ranked { drawn, .. } => {
+                let country = each_of(id).map_or(&**id, |(country, _)| country);
+                drawn.iter().map(|d| Arc::from(format!("{country}~part{}", d.0))).collect()
+            }
+            _ => vec![Arc::clone(id)],
+        }
+    }
+
+    fn followed_line(&self, id: &Arc<str>) -> Arc<str> {
+        match &self.keys {
+            Keys::Ranked { rank, .. } => Arc::from(format!("{id}~part{rank}")),
+            _ => Arc::clone(id),
         }
     }
 
     fn key_of(&self, slot: u64) -> u64 {
         match &self.keys {
-            Keys::Part(part) => part_key(slot, *part),
+            Keys::Part(part) | Keys::Ranked { rank: part, .. } => part_key(slot, *part),
             Keys::Countries | Keys::Parts { .. } | Keys::Each { .. } => slot,
         }
     }
@@ -622,14 +666,14 @@ impl Lines {
     fn owner(&self, key: u64) -> u64 {
         match &self.keys {
             Keys::Countries => key,
-            Keys::Part(_) | Keys::Parts { .. } | Keys::Each { .. } => split(key).0,
+            Keys::Part(_) | Keys::Parts { .. } | Keys::Each { .. } | Keys::Ranked { .. } => split(key).0,
         }
     }
 
     fn form(&self) -> (Form, bool) {
         match &self.keys {
             Keys::Parts { parts, .. } | Keys::Each { parts, .. } => (parts.form, parts.area),
-            Keys::Countries | Keys::Part(_) => (Form::Lines, false),
+            Keys::Countries | Keys::Part(_) | Keys::Ranked { .. } => (Form::Lines, false),
         }
     }
 
@@ -653,7 +697,7 @@ impl Lines {
         let mut ranked: Vec<(i64, u64)> = values
             .into_iter()
             .flatten()
-            .filter(|(key, _)| **key != RECORDED && self.admits(**key) && !self.labels.vacant(self.owner(**key)) && !self.labels.shared(self.owner(**key)))
+            .filter(|(key, _)| **key != RECORDED && self.admits(**key) && self.ranking(**key) == **key && !self.labels.vacant(self.owner(**key)) && !self.labels.shared(self.owner(**key)))
             .map(|(&key, &value)| (value, key))
             .collect();
         if !ranked.iter().any(|&(value, _)| value < 0) {
@@ -690,6 +734,17 @@ impl Lines {
                 for (a, z, held) in tenancy.timeline(owner, from, to) {
                     let id = match held {
                         Holding::One(country) => Arc::clone(tenancy.id(country)),
+                        Holding::Many => Arc::from(line_key(key)),
+                        Holding::Nobody => continue,
+                    };
+                    out(id, a, z);
+                }
+            }
+            Keys::Ranked { .. } => {
+                let part = split(key).1;
+                for (a, z, held) in tenancy.timeline(owner, from, to) {
+                    let id = match held {
+                        Holding::One(country) => Arc::from(format!("{}~part{part}", tenancy.id(country))),
                         Holding::Many => Arc::from(line_key(key)),
                         Holding::Nobody => continue,
                     };
@@ -737,7 +792,7 @@ impl Lines {
         if let Ok(key) = id.parse::<u64>() {
             return (self.owner(key), 0, key, Arc::clone(id));
         }
-        if let (Some((country, part)), Keys::Each { .. }) = (each_of(id), &self.keys) {
+        if let (Some((country, part)), Keys::Each { .. } | Keys::Ranked { .. }) = (each_of(id), &self.keys) {
             let seed = self.labels.tenancy().and_then(|t| t.country(country).map(|c| t.seed(c))).unwrap_or(u64::MAX);
             return (seed, 1, u64::from(part), Arc::clone(id));
         }
@@ -752,7 +807,7 @@ impl Lines {
         let mut segs: BTreeMap<Arc<str>, Vec<(u64, i32, i32)>> = BTreeMap::new();
         let Some(tenancy) = self.labels.tenancy() else {
             let shown = self.shown(values);
-            for &key in keys.iter().filter(|&&key| shown.as_ref().is_none_or(|shown| shown.contains(key))) {
+            for &key in keys.iter().filter(|&&key| shown.as_ref().is_none_or(|shown| self.shows(shown, key))) {
                 segs.entry(Arc::from(line_key(key))).or_default().push((key, first, hour));
             }
             let mut lines: Vec<Planned> = segs.into_iter().map(|(id, segs)| Planned { rank: self.rank(&id), id, segs }).collect();
@@ -777,9 +832,9 @@ impl Lines {
         let allowed: Option<BTreeSet<Arc<str>>> = if matches!(self.keys, Keys::Parts { .. } | Keys::Each { .. }) {
             None
         } else if !self.chosen.is_empty() {
-            Some(self.chosen.iter().flat_map(|tag| self.country_ids(tenancy, tag)).chain(followed.iter().cloned()).collect())
+            Some(self.chosen.iter().flat_map(|tag| self.country_ids(tenancy, tag)).chain(followed.iter().cloned()).flat_map(|id| self.widen(&id)).collect())
         } else if self.top.is_some() {
-            Some(self.top_keys(values).iter().flat_map(|key| from_key.get(key).into_iter().flatten().cloned()).chain(followed.iter().cloned()).collect())
+            Some(self.top_keys(values).iter().flat_map(|key| from_key.get(key).into_iter().flatten().cloned()).chain(followed.iter().cloned()).flat_map(|id| self.widen(&id)).collect())
         } else {
             None
         };
@@ -795,7 +850,7 @@ impl Lines {
             .collect();
         lines.sort_by(|a, b| a.rank.cmp(&b.rank));
         let follow = match followed.as_slice() {
-            [one] if lines.iter().any(|l| &l.id == one) => Some(Arc::clone(one)),
+            [one] => Some(self.followed_line(one)).filter(|one| lines.iter().any(|l| &l.id == one)),
             _ => None,
         };
         Plan { lines, follow, unattributed }
@@ -814,14 +869,17 @@ impl Lines {
                 (None, true, None) => TextValue::NotRecorded(reason(NO_HISTORY)),
                 (None, _, _) => {
                     let (name, paint, art) = self.labels.who(self.owner(key));
-                    return (name, paint, art, Role::Primary);
+                    return match self.drawn_part(split(key).1).filter(|_| matches!(self.keys, Keys::Ranked { .. })) {
+                        Some((role, label)) => (joined(name, label.as_deref()), paint, art, role),
+                        None => (name, paint, art, Role::Primary),
+                    };
                 }
             };
             return (name, None, None, Role::Primary);
         }
-        if let (Some((country, part)), Keys::Each { parts, names, .. }) = (each_of(id), &self.keys) {
-            let role = parts.role(part).unwrap_or(Role::Primary);
-            let label = Self::part_label(parts, names, part);
+        if let Some((country, part)) = each_of(id)
+            && let Some((role, label)) = self.drawn_part(part)
+        {
             return match self.labels.tenancy().and_then(|t| t.country(country)) {
                 Some(country) => {
                     let (name, paint, art) = self.labels.country_who(country);
@@ -872,7 +930,7 @@ impl Lines {
 
     fn colours(&self, ranks: &[u64]) -> Vec<(Paint, u8)> {
         match self.keys {
-            Keys::Each { .. } => shared_paints(ranks),
+            Keys::Each { .. } | Keys::Ranked { .. } => shared_paints(ranks),
             _ => strokes(ranks),
         }
     }
@@ -1531,13 +1589,13 @@ pub fn step_scaled(look: &Look, scale: Scale, lines: &Lines, slice: &Slice, mode
             }
         }
     } else if let Some(shown) = &shown {
-        let dropped = model.keys().filter_map(|k| k.as_str().parse::<u64>().ok()).any(|key| !shown.contains(key));
+        let dropped = model.keys().filter_map(|k| k.as_str().parse::<u64>().ok()).any(|key| !lines.shows(shown, key));
         let entered = shown.ranked.iter().any(|&key| !model.has_line(&RowKey::new(line_key(key))));
         if dropped || entered {
             return Err(RESELECTED.to_owned());
         }
     }
-    let chosen: Option<BTreeSet<Arc<str>>> = tenancy.filter(|_| !lines.chosen.is_empty()).map(|t| lines.chosen.iter().chain(lines.follow.iter()).flat_map(|tag| lines.country_ids(t, tag)).collect());
+    let chosen: Option<BTreeSet<Arc<str>>> = tenancy.filter(|_| !lines.chosen.is_empty()).map(|t| lines.chosen.iter().chain(lines.follow.iter()).flat_map(|tag| lines.country_ids(t, tag)).flat_map(|id| lines.widen(&id)).collect());
     let mut fresh: Vec<Arc<str>> = Vec::new();
     let mut met: HashSet<Arc<str>> = HashSet::new();
     let delta = {
@@ -1566,7 +1624,7 @@ pub fn step_scaled(look: &Look, scale: Scale, lines: &Lines, slice: &Slice, mode
                 if !lines.admits(*key) {
                     continue;
                 }
-                if tenancy.is_none() && shown.as_ref().is_some_and(|shown| !shown.contains(*key)) {
+                if tenancy.is_none() && shown.as_ref().is_some_and(|shown| !lines.shows(shown, *key)) {
                     continue;
                 }
                 let Some(id) = lines.line_at(*key, *at) else { continue };
@@ -1575,7 +1633,7 @@ pub fn step_scaled(look: &Look, scale: Scale, lines: &Lines, slice: &Slice, mode
                 }
                 if !model.has_line(&RowKey::new(&*id)) {
                     if tenancy.is_some() {
-                        if ranked_now.as_ref().is_some_and(|ranked| ranked.contains(key)) {
+                        if ranked_now.as_ref().is_some_and(|ranked| ranked.contains(&lines.ranking(*key))) {
                             return Err(RESELECTED.to_owned());
                         }
                         if ranked_now.is_some() || chosen.as_ref().is_some_and(|chosen| !chosen.contains(&id)) {
@@ -1590,7 +1648,7 @@ pub fn step_scaled(look: &Look, scale: Scale, lines: &Lines, slice: &Slice, mode
             }
         }
         let mut looks = TableDelta::default();
-        if !fresh.is_empty() && matches!(lines.keys, Keys::Each { .. }) {
+        if !fresh.is_empty() && matches!(lines.keys, Keys::Each { .. } | Keys::Ranked { .. }) {
             return Err(RESELECTED.to_owned());
         }
         if !fresh.is_empty() {
