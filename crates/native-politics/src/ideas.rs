@@ -427,7 +427,7 @@ fn look_of(names: &Names, definitions: &Definitions, token: &str, seat: Option<&
                     (known(OTHER), category, category_key, TextValue::NotApplicable(reason(NO_SLOT)), TextValue::NotApplicable(reason(NO_SLOT)))
                 }
             } else if !has_type {
-                let slotted = !idea.slot.is_empty() && !matches!(category, TextValue::NotRecorded(_));
+                let slotted = !idea.slot.is_empty() && !matches!(category_key, TextValue::NotRecorded(_));
                 if idea.law {
                     (known(LAW), category, category_key, names.text(&idea.slot), known(&idea.slot))
                 } else if slotted {
@@ -1080,12 +1080,7 @@ fn keyed_look(names: &Names, definitions: &Definitions, key: &NameKey) -> Option
     }
 }
 
-pub fn names_named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
-    let (name, look) = keyed_look(&facts.names, &facts.definitions, key?)?;
-    Some(Named::Cells(vec![Cell::Text(name), look.art.map_or(Cell::Empty, Cell::Art)]))
-}
-
-pub fn held_named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
+pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
     let (name, look) = keyed_look(&facts.names, &facts.definitions, key?)?;
     Some(Named::Cells(vec![
         Cell::Text(name),

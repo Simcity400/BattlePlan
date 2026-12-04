@@ -342,6 +342,7 @@ impl CourseSnapshot {
                 opt_i64(self.ic[0]),
                 opt_i64(self.ic[1]),
             ],
+            named: None,
         }
     }
 }
@@ -358,26 +359,134 @@ impl WhoSnapshot {
         cells[0] = Cell::Key(RowKey::new(CHILD_WHO));
         cells[1] = known_cell(&encode_country_side(&self.countries[0], self.missing[0].as_deref()));
         cells[2] = known_cell(&encode_country_side(&self.countries[1], self.missing[1].as_deref()));
-        Child { hour, cells }
+        Child { hour, cells, named: None }
     }
 }
 
-fn fleets_child(hour: i32, sides: &[NavalFleetSide; 2]) -> Child {
-    let mut cells = vec![Cell::Empty; BATTLE_DETAILS.columns.len()];
-    cells[0] = Cell::Key(RowKey::new(CHILD_FLEETS));
-    cells[1] = known_cell(&encode_fleet_side(&sides[0]));
-    cells[2] = known_cell(&encode_fleet_side(&sides[1]));
-    Child { hour, cells }
+const CHILD_FLEETS_KEY: u8 = 0;
+const CHILD_SHIP_KEY: u8 = 1;
+const NO_SPELLING: u8 = 0;
+const FLEETS_NAMED: &[&str] = &["combat", "result"];
+const SHIP_NAMED: &[&str] = &["result", "start", "end"];
+
+fn localised(raw: &str, names: &Names) -> String {
+    match names.get(raw) {
+        Ok(Some(localised)) => clean_text(localised.as_bytes()).unwrap_or_else(|| raw.to_owned()),
+        _ => raw.to_owned(),
+    }
 }
 
-fn ship_child(hour: i32, sink_hour: i32, name: Option<&str>, class_name: Option<&str>, cause: TextValue) -> Child {
+fn side_key(side: &NavalFleetSide) -> NameKey {
+    NameKey::List(vec![
+        NameKey::List(side.names.iter().map(|name| NameKey::Recorded(Arc::from(name.as_str()))).collect()),
+        side.unknown.as_deref().map_or(NameKey::Code(0), |note| NameKey::Recorded(Arc::from(note))),
+    ])
+}
+
+fn side_of(key: &NameKey, names: &Names) -> Option<NavalFleetSide> {
+    let [NameKey::List(held), unknown] = key.list() else { return None };
+    let names = held.iter().map(|name| name.text().map(|raw| localised(raw, names))).collect::<Option<Vec<_>>>()?;
+    let unknown = match unknown {
+        NameKey::Code(0) => None,
+        NameKey::Recorded(note) => Some(note.to_string()),
+        _ => return None,
+    };
+    Some(NavalFleetSide { names, unknown })
+}
+
+fn class_key(token_spelling: Option<&str>, recorded: &[u8]) -> NameKey {
+    NameKey::List(vec![token_spelling.map_or(NameKey::Code(NO_SPELLING), |spelling| NameKey::Spelling(Arc::from(spelling))), NameKey::Bytes(Arc::from(recorded))])
+}
+
+fn class_label(key: &NameKey, names: &Names) -> Option<Option<String>> {
+    let [spelling, NameKey::Bytes(recorded)] = key.list() else { return None };
+    let recorded = clean_text(recorded);
+    Some(match spelling {
+        NameKey::Code(NO_SPELLING) => recorded,
+        NameKey::Spelling(spelling) => match names.get(spelling) {
+            Ok(Some(localised)) if clean_text(localised.as_bytes()).is_some() => clean_text(localised.as_bytes()),
+            _ => recorded.or_else(|| Some(spelling.to_string())),
+        },
+        _ => return None,
+    })
+}
+
+fn cause_text(key: &NameKey, names: &Names) -> Option<TextValue> {
+    let [NameKey::Id(cause_record), NameKey::Bytes(attribution), killer, NameKey::Id(aircraft)] = key.list() else { return None };
+    let attr_text = stored_text(attribution, names);
+    if *cause_record != 0 {
+        return Some(match attr_text.and_then(|t| Text::new(t).ok()) {
+            Some(t) => TextValue::Known(t),
+            None => TextValue::NotRecorded(reason(sinkings_log::CAUSE_MISSING)),
+        });
+    }
+    let killer_class = match killer {
+        NameKey::Code(NO_SPELLING) => None,
+        class => class_label(class, names)?,
+    };
+    let label = if *aircraft != 0 {
+        match (attr_text, killer_class) {
+            (Some(carrier), Some(class)) => Some(format!("Aircraft from {carrier} ({class})")),
+            (Some(carrier), None) => Some(format!("Aircraft from {carrier}")),
+            (None, _) => Some("Air attack".to_owned()),
+        }
+    } else {
+        attr_text.map(|ship| match killer_class {
+            Some(class) => format!("Sunk by {ship} ({class})"),
+            None => format!("Sunk by {ship}"),
+        })
+    };
+    Some(match label.and_then(|t| Text::new(t).ok()) {
+        Some(t) => TextValue::Known(t),
+        None => TextValue::NotRecorded(reason(sinkings_log::CAUSE_MISSING)),
+    })
+}
+
+pub fn child_columns(key: &NameKey) -> Option<&'static [&'static str]> {
+    match key.list().first()? {
+        NameKey::Code(CHILD_FLEETS_KEY) => Some(FLEETS_NAMED),
+        NameKey::Code(CHILD_SHIP_KEY) => Some(SHIP_NAMED),
+        _ => None,
+    }
+}
+
+pub fn child_named(facts: &Facts, key: &NameKey) -> Option<Vec<Cell>> {
+    child_cells(&facts.names, key)
+}
+
+fn child_cells(names: &Names, key: &NameKey) -> Option<Vec<Cell>> {
+    match key.list() {
+        [NameKey::Code(CHILD_FLEETS_KEY), attackers, defenders] => {
+            Some(vec![known_cell(&encode_fleet_side(&side_of(attackers, names)?)), known_cell(&encode_fleet_side(&side_of(defenders, names)?))])
+        }
+        [NameKey::Code(CHILD_SHIP_KEY), NameKey::Bytes(ship), class, cause] => Some(vec![
+            stored_text(ship, names).as_deref().map_or(Cell::Empty, known_cell),
+            class_label(class, names)?.as_deref().map_or(Cell::Empty, known_cell),
+            Cell::Text(cause_text(cause, names)?),
+        ]),
+        _ => None,
+    }
+}
+
+fn fleets_child(hour: i32, sides: &[NavalFleetSide; 2], names: &Names) -> Child {
+    let named = NameKey::List(vec![NameKey::Code(CHILD_FLEETS_KEY), side_key(&sides[0]), side_key(&sides[1])]);
+    let mut cells = vec![Cell::Empty; BATTLE_DETAILS.columns.len()];
+    cells[0] = Cell::Key(RowKey::new(CHILD_FLEETS));
+    for (at, side) in [(1, &sides[0]), (2, &sides[1])] {
+        let shown = NavalFleetSide { names: side.names.iter().map(|raw| localised(raw, names)).collect(), unknown: side.unknown.clone() };
+        cells[at] = known_cell(&encode_fleet_side(&shown));
+    }
+    Child { hour, cells, named: Some(named) }
+}
+
+fn ship_child(hour: i32, sink_hour: i32, named: NameKey, names: &Names) -> Child {
     let mut cells = vec![Cell::Empty; BATTLE_DETAILS.columns.len()];
     cells[0] = Cell::Key(RowKey::new(CHILD_SHIP));
     cells[1] = Cell::Int(i64::from(sink_hour));
-    cells[2] = name.map_or(Cell::Empty, known_cell);
-    cells[3] = class_name.map_or(Cell::Empty, known_cell);
-    cells[4] = Cell::Text(cause);
-    Child { hour, cells }
+    if let Some([name, class, cause]) = child_cells(names, &named).and_then(|cells| <[Cell; 3]>::try_from(cells).ok()) {
+        [cells[2], cells[3], cells[4]] = [name, class, cause];
+    }
+    Child { hour, cells, named: Some(named) }
 }
 
 #[derive(Clone, PartialEq)]
@@ -607,6 +716,7 @@ fn put_battle(state: &TrackedNaval, w: &mut Writer) {
     w.list(&state.pending_children, |w, child| {
         put_i32(w, &child.hour);
         put_cells(w, &child.cells);
+        w.opt(&child.named, |w, key| key.put(w));
     });
     w.opt(&state.last_cells, |w, cells| put_cells(w, cells));
 }
@@ -641,7 +751,7 @@ fn battle_of(r: &mut Reader<'_>) -> Result<TrackedNaval, CodecError> {
     let last_course = r.opt(course_read)?;
     let last_who = r.opt(|r| sides_read(r).map(|(countries, missing)| WhoSnapshot { countries, missing }))?;
     let last_fleets = r.opt(fleets_read)?;
-    let pending_children = r.list(|r| Ok(Child { hour: i32_read(r)?, cells: cells_read(r)? }))?;
+    let pending_children = r.list(|r| Ok(Child { hour: i32_read(r)?, cells: cells_read(r)?, named: r.opt(NameKey::take)? }))?;
     let last_cells = r.opt(cells_read)?;
     Ok(TrackedNaval {
         key,
@@ -836,7 +946,7 @@ impl NavalBattleDetailsFold {
                     continue;
                 };
                 match fleets.opaque::<Recorded<Option<Vec<u8>>>>(self.fields.fleet_name, fleet_slot) {
-                    Some(Ok(Recorded::Value(Some(bytes)))) => match stored_text(&bytes, &self.names) {
+                    Some(Ok(Recorded::Value(Some(bytes)))) => match clean_text(&bytes) {
                         Some(name) => names.push(name),
                         None => missing += 1,
                     },
@@ -848,53 +958,15 @@ impl NavalBattleDetailsFold {
         })
     }
 
-    fn resolve_class_label(&self, tokens: &In<'_>, token: u32, recorded_bytes: &[u8]) -> Option<String> {
-        let recorded = clean_text(recorded_bytes);
-        if token == 0 {
-            return recorded;
-        }
-        if let Ok(Some(spelling)) = self.lexicon.spelling(tokens, token)
-            && !spelling.is_empty()
-        {
-            if let Ok(Some(localised)) = self.names.get(spelling)
-                && let Some(clean) = clean_text(localised.as_bytes())
-            {
-                return Some(clean);
-            }
-            return recorded.or_else(|| Some(spelling.to_owned()));
-        }
-        recorded
+    fn class_key(&self, tokens: &In<'_>, token: u32, recorded_bytes: &[u8]) -> NameKey {
+        let spelling = if token == 0 { None } else { self.lexicon.spelling(tokens, token).ok().flatten().filter(|spelling| !spelling.is_empty()) };
+        class_key(spelling, recorded_bytes)
     }
 
-    fn resolve_cause(&self, tokens: &In<'_>, entry: &SunkShipEntry) -> TextValue {
-        let attr_text = stored_text(&entry.attribution_name, &self.names);
-        if entry.cause_record != 0 {
-            return match attr_text.and_then(|t| Text::new(t).ok()) {
-                Some(t) => TextValue::Known(t),
-                None => TextValue::NotRecorded(reason(sinkings_log::CAUSE_MISSING)),
-            };
-        }
-        let killer_class = if entry.attribution_class_present != 0 {
-            self.resolve_class_label(tokens, entry.attribution_class_token, &entry.attribution_class_name)
-        } else {
-            None
-        };
-        let label = if entry.damage_source_reference != 0 {
-            match (attr_text, killer_class) {
-                (Some(carrier), Some(class)) => Some(format!("Aircraft from {carrier} ({class})")),
-                (Some(carrier), None) => Some(format!("Aircraft from {carrier}")),
-                (None, _) => Some("Air attack".to_owned()),
-            }
-        } else {
-            attr_text.map(|ship| match killer_class {
-                Some(class) => format!("Sunk by {ship} ({class})"),
-                None => format!("Sunk by {ship}"),
-            })
-        };
-        match label.and_then(|t| Text::new(t).ok()) {
-            Some(t) => TextValue::Known(t),
-            None => TextValue::NotRecorded(reason(sinkings_log::CAUSE_MISSING)),
-        }
+    fn ship_key(&self, tokens: &In<'_>, entry: &SunkShipEntry) -> NameKey {
+        let killer = if entry.attribution_class_present != 0 { self.class_key(tokens, entry.attribution_class_token, &entry.attribution_class_name) } else { NameKey::Code(NO_SPELLING) };
+        let cause = NameKey::List(vec![NameKey::Id(u64::from(entry.cause_record)), NameKey::Bytes(Arc::from(entry.attribution_name.as_slice())), killer, NameKey::Id(u64::from(entry.damage_source_reference != 0))]);
+        NameKey::List(vec![NameKey::Code(CHILD_SHIP_KEY), NameKey::Bytes(Arc::from(entry.ship_name.as_slice())), self.class_key(tokens, entry.class_token, &entry.class_name), cause])
     }
 
     fn publish(&mut self, id: u64) {
@@ -1156,7 +1228,7 @@ impl Stream for NavalBattleDetailsFold {
                     state.last_who = Some(who);
                 }
                 if state.last_fleets.as_ref() != Some(&fleet_sides) {
-                    state.pending_children.push(fleets_child(at.hour, &fleet_sides));
+                    state.pending_children.push(fleets_child(at.hour, &fleet_sides, &self.names));
                     state.last_fleets = Some(fleet_sides);
                 }
                 touched_ids.insert(id);
@@ -1422,9 +1494,7 @@ impl Stream for NavalBattleDetailsFold {
                 if entry.battle == 0 {
                     continue;
                 }
-                let ship_name = stored_text(&entry.ship_name, &self.names);
-                let class_name = self.resolve_class_label(&tokens_in, entry.class_token, &entry.class_name);
-                let cause = self.resolve_cause(&tokens_in, entry);
+                let named = self.ship_key(&tokens_in, entry);
                 let matching: Vec<u64> = self
                     .by_combat
                     .get(&entry.battle)
@@ -1451,13 +1521,7 @@ impl Stream for NavalBattleDetailsFold {
                     }
                     self.emitted_ships.get_or_insert_with(ship, Vec::new).push(entry.ship_name.clone());
                     if let Some(state) = self.battles.get_mut(&id) {
-                        state.pending_children.push(ship_child(
-                            at.hour,
-                            entry.sink_hour,
-                            ship_name.as_deref(),
-                            class_name.as_deref(),
-                            cause.clone(),
-                        ));
+                        state.pending_children.push(ship_child(at.hour, entry.sink_hour, named.clone(), &self.names));
                         touched_ids.insert(id);
                     }
                 }

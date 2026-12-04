@@ -279,15 +279,95 @@ fn not_recorded(why: &str) -> (TextValue, NameKey) {
     (TextValue::NotRecorded(reason(why)), NameKey::List(vec![NameKey::Code(STATUS), NameKey::Recorded(Arc::from(why))]))
 }
 
-pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
+const SUB_NONE: u8 = 0;
+const SUB_PROGRAMME: u8 = 1;
+const SUB_DOCTRINE: u8 = 2;
+const SUB_MINIMUM: u8 = 3;
+const SUB_MEMBER: u8 = 4;
+const MEMBER_TAG: u8 = 0;
+const MEMBER_UNREAD: u8 = 1;
+const GROUP_UNRECORDED: &str = "Upgrade group not recorded";
+const MEMBER_UNRECORDED: &str = "Member name not recorded";
+
+fn sub_key(code: u8, parts: impl IntoIterator<Item = NameKey>) -> NameKey {
+    NameKey::List(std::iter::once(NameKey::Code(code)).chain(parts).collect())
+}
+
+fn group_label(names: &Names, definitions: &Definitions, spelled: Spelled<'_>) -> LabelPart {
+    let spelling = match spelled {
+        Spelled::Spelling(spelling) => spelling,
+        Spelled::Unspelled(group) => return LabelPart::Degraded(GROUP_UNRECORDED.to_owned(), reason(&format!("Faction upgrade group token {group} has no recorded spelling"))),
+        Spelled::Unread(why) => return LabelPart::Degraded(GROUP_UNRECORDED.to_owned(), reason(why)),
+    };
+    let resolved = match definitions.faction_upgrade_group_name_key(spelling) {
+        Ok(Some(key)) => reject_scripted(names.text(&key), &format!("Faction upgrade group {spelling}")),
+        Ok(None) => FactionRules::partial_spelling(spelling, &format!("Faction upgrade group {spelling} is not in the recording's content")),
+        Err(why) => FactionRules::partial_spelling(spelling, &why),
+    };
+    match resolved {
+        TextValue::Known(t) => LabelPart::Known(t.as_str().to_owned()),
+        TextValue::Partial { text, reason, .. } => LabelPart::Degraded(text.as_str().to_owned(), reason),
+        TextValue::Pending(why) => LabelPart::Pending(why),
+        TextValue::NotRecorded(why) | TextValue::NotApplicable(why) => LabelPart::Degraded(GROUP_UNRECORDED.to_owned(), why),
+    }
+}
+
+fn member_key(held: &Holders, slot: u32) -> NameKey {
+    let unread = |why: &str| sub_key(MEMBER_UNREAD, [NameKey::Recorded(Arc::from(why))]);
+    if let Some(why) = held.holding().refused() {
+        return unread(why);
+    }
+    match held.country(slot) {
+        Some(country) => match country.key.as_str().split_once('#') {
+            Some((tag, _)) if !tag.is_empty() => sub_key(MEMBER_TAG, [NameKey::Recorded(Arc::from(tag))]),
+            _ => match &country.cells[0] {
+                Cell::Text(TextValue::NotRecorded(why) | TextValue::NotApplicable(why)) => unread(why.as_str()),
+                _ => unread("No country name recorded"),
+            },
+        },
+        None => unread(&format!("No country holds slot {slot} at this hour")),
+    }
+}
+
+fn member_label(key: &NameKey, name_of: impl FnOnce(&str) -> TextValue) -> Option<LabelPart> {
+    Some(match key.list() {
+        [NameKey::Code(MEMBER_UNREAD), NameKey::Recorded(why)] => LabelPart::Degraded(MEMBER_UNRECORDED.to_owned(), reason(why)),
+        [NameKey::Code(MEMBER_TAG), NameKey::Recorded(tag)] => match name_of(tag) {
+            TextValue::Known(t) => LabelPart::Known(t.as_str().to_owned()),
+            TextValue::Partial { text, reason, .. } => LabelPart::Degraded(text.as_str().to_owned(), reason),
+            TextValue::Pending(why) => LabelPart::Pending(why),
+            TextValue::NotRecorded(why) | TextValue::NotApplicable(why) => LabelPart::Degraded(MEMBER_UNRECORDED.to_owned(), why),
+        },
+        _ => return None,
+    })
+}
+
+fn subtitle_cell(names: &Names, definitions: &Definitions, name_of: impl FnOnce(&str) -> TextValue, key: &NameKey) -> Option<Cell> {
+    Some(match key.list() {
+        [NameKey::Code(SUB_NONE)] => Cell::Empty,
+        [NameKey::Code(SUB_PROGRAMME)] => text("Shared programme"),
+        [NameKey::Code(SUB_DOCTRINE)] => text("Shared doctrine"),
+        [NameKey::Code(SUB_MINIMUM), group] => FactionRules::subtitle("Faction minimum", None, group_label(names, definitions, group.spelled()?)),
+        [NameKey::Code(SUB_MEMBER), member, group] => match member_label(member, name_of)? {
+            LabelPart::Known(label) => FactionRules::subtitle(&label, None, group_label(names, definitions, group.spelled()?)),
+            LabelPart::Degraded(label, why) => FactionRules::subtitle(&label, Some(&why), group_label(names, definitions, group.spelled()?)),
+            LabelPart::Pending(why) => Cell::Text(TextValue::Pending(why)),
+        },
+        _ => return None,
+    })
+}
+
+pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, asked: i32) -> Option<Named> {
     let (names, definitions) = (&*facts.names, &*facts.definitions);
-    let text = match key?.list() {
+    let [name, subtitle] = key?.list() else { return None };
+    let text = match name.list() {
         [NameKey::Code(STATUS | PROGRAMME), NameKey::Recorded(why)] => TextValue::NotRecorded(reason(why)),
         [NameKey::Code(kind @ (RULE | DOCTRINE | UPGRADE)), spelled] => kind_text(names, definitions, *kind, spelled.spelled()?),
         [NameKey::Code(PROGRAMME), spelled, tag] => programme_text(names, definitions, spelled.spelled()?, tag.text()),
         _ => return None,
     };
-    Some(Named::Cells(vec![Cell::Text(text)]))
+    let subtitle = subtitle_cell(names, definitions, |tag| facts.identities.at(tag, asked).name, subtitle)?;
+    Some(Named::Cells(vec![Cell::Text(text), subtitle]))
 }
 
 impl FactionRules {
@@ -362,23 +442,9 @@ impl FactionRules {
         (kind_text(&self.names, &self.definitions, kind, spelled), NameKey::List(vec![NameKey::Code(kind), spelled.key()]))
     }
 
-    fn group_text(&self, tokens: &In<'_>, group: u32) -> LabelPart {
-        let spelling = match self.lexicon.spelling(tokens, group) {
-            Ok(Some(spelling)) => spelling,
-            Ok(None) => return LabelPart::Degraded("Upgrade group not recorded".to_owned(), reason(&format!("Faction upgrade group token {group} has no recorded spelling"))),
-            Err(why) => return LabelPart::Degraded("Upgrade group not recorded".to_owned(), reason(&why)),
-        };
-        let resolved = match self.definitions.faction_upgrade_group_name_key(spelling) {
-            Ok(Some(key)) => reject_scripted(self.names.text(&key), &format!("Faction upgrade group {spelling}")),
-            Ok(None) => Self::partial_spelling(spelling, &format!("Faction upgrade group {spelling} is not in the recording's content")),
-            Err(why) => Self::partial_spelling(spelling, &why),
-        };
-        match resolved {
-            TextValue::Known(t) => LabelPart::Known(t.as_str().to_owned()),
-            TextValue::Partial { text, reason, .. } => LabelPart::Degraded(text.as_str().to_owned(), reason),
-            TextValue::Pending(why) => LabelPart::Pending(why),
-            TextValue::NotRecorded(why) | TextValue::NotApplicable(why) => LabelPart::Degraded("Upgrade group not recorded".to_owned(), why),
-        }
+    fn group_key(&self, tokens: &In<'_>, group: u32) -> NameKey {
+        let found = self.lexicon.spelling(tokens, group);
+        Spelled::of(&found, group).key()
     }
 
     fn subtitle(left: &str, left_why: Option<&Reason>, group: LabelPart) -> Cell {
@@ -452,22 +518,6 @@ impl FactionRules {
         }
     }
 
-    fn member_name(held: &Holders, slot: u32) -> LabelPart {
-        if let Some(why) = held.holding().refused() {
-            return LabelPart::Degraded("Member name not recorded".to_owned(), reason(why));
-        }
-        match held.country(slot) {
-            Some(c) => match c.cells[0].text() {
-                Some(TextValue::Known(t)) => LabelPart::Known(t.as_str().to_owned()),
-                Some(TextValue::Partial { text, reason, .. }) => LabelPart::Degraded(text.as_str().to_owned(), reason.clone()),
-                Some(TextValue::Pending(why)) => LabelPart::Pending(why.clone()),
-                Some(TextValue::NotRecorded(why) | TextValue::NotApplicable(why)) => LabelPart::Degraded("Member name not recorded".to_owned(), why.clone()),
-                None => LabelPart::Degraded("Member name not recorded".to_owned(), reason("No country name recorded")),
-            },
-            None => LabelPart::Degraded("Member name not recorded".to_owned(), reason(&format!("No country holds slot {slot} at this hour"))),
-        }
-    }
-
     fn refuse(&mut self, why: &str) {
         self.shown.clear();
         self.shown.refuse(Some(Arc::from(why)));
@@ -529,13 +579,13 @@ impl Fold for FactionRules {
                 let (name, name_key) = self.spelled_name(&tokens_in, token, RULE);
                 rows.insert(
                     (1, faction, ordinal, 0, 0),
-                    (RowKey::new(format!("{fk}/rule#{ordinal}")), vec![text(&fk), text(RULE_SECTION), Cell::Text(name), Cell::Empty, since.cell()], name_key),
+                    (RowKey::new(format!("{fk}/rule#{ordinal}")), vec![text(&fk), text(RULE_SECTION), Cell::Text(name), Cell::Empty, since.cell()], NameKey::List(vec![name_key, sub_key(SUB_NONE, [])])),
                 );
             }
         } else {
             let why = format!("The faction's rules were not read at this hour: {}", rules_in.refusal(TableId::FactionRules));
             let (name, name_key) = not_recorded(&why);
-            rows.insert(STATUS_RULES_ID, (RowKey::new(RULES_STATUS_KEY), vec![Cell::Empty, text(RULE_SECTION), Cell::Text(name), Cell::Empty, Cell::Empty], name_key));
+            rows.insert(STATUS_RULES_ID, (RowKey::new(RULES_STATUS_KEY), vec![Cell::Empty, text(RULE_SECTION), Cell::Text(name), Cell::Empty, Cell::Empty], NameKey::List(vec![name_key, sub_key(SUB_NONE, [])])));
         }
 
         let mut upgrade_refusal: Option<String> = None;
@@ -564,7 +614,7 @@ impl Fold for FactionRules {
                 let fk = key(faction);
                 rows.insert(
                     (2, faction, ordinal, 0, 0),
-                    (RowKey::new(format!("{fk}/programme#{ordinal}")), vec![text(&fk), text(UPGRADE_SECTION), Cell::Text(name), text("Shared programme"), since.cell()], name_key),
+                    (RowKey::new(format!("{fk}/programme#{ordinal}")), vec![text(&fk), text(UPGRADE_SECTION), Cell::Text(name), text("Shared programme"), since.cell()], NameKey::List(vec![name_key, sub_key(SUB_PROGRAMME, [])])),
                 );
             }
         }
@@ -590,10 +640,11 @@ impl Fold for FactionRules {
                 next_tracked.insert(tk, (tv, since));
                 let fk = key(faction);
                 let (name, name_key) = self.spelled_name(&tokens_in, token, UPGRADE);
-                let sub = Self::subtitle("Faction minimum", None, self.group_text(&tokens_in, group));
+                let subtitle = sub_key(SUB_MINIMUM, [self.group_key(&tokens_in, group)]);
+                let sub = subtitle_cell(&self.names, &self.definitions, |_| TextValue::Pending(reason(MEMBER_UNRECORDED)), &subtitle).unwrap_or(Cell::Empty);
                 rows.insert(
                     (3, faction, group, 0, 0),
-                    (RowKey::new(format!("{fk}/minimum#{group}")), vec![text(&fk), text(UPGRADE_SECTION), Cell::Text(name), sub, since.cell()], name_key),
+                    (RowKey::new(format!("{fk}/minimum#{group}")), vec![text(&fk), text(UPGRADE_SECTION), Cell::Text(name), sub, since.cell()], NameKey::List(vec![name_key, subtitle])),
                 );
             }
         }
@@ -618,7 +669,8 @@ impl Fold for FactionRules {
                     }
                     _ => continue,
                 };
-                let member = Self::member_name(held, slot);
+                let member = member_key(held, slot);
+                let member_name = || held.country(slot).and_then(|country| country.cells[0].text().cloned()).unwrap_or_else(|| TextValue::NotRecorded(reason("No country name recorded")));
                 let fk = key(faction);
                 for (group, token) in groups.into_iter().zip(tokens) {
                     let tk = TrackKey::Member(faction, account, slot, group);
@@ -626,14 +678,11 @@ impl Fold for FactionRules {
                     let since = self.since_for(&tk, &tv, self.prev_members, at.fresh, at.hour);
                     next_tracked.insert(tk, (tv, since));
                     let (name, name_key) = self.spelled_name(&tokens_in, token, UPGRADE);
-                    let sub = match &member {
-                        LabelPart::Known(label) => Self::subtitle(label, None, self.group_text(&tokens_in, group)),
-                        LabelPart::Degraded(label, why) => Self::subtitle(label, Some(why), self.group_text(&tokens_in, group)),
-                        LabelPart::Pending(why) => Cell::Text(TextValue::Pending(why.clone())),
-                    };
+                    let subtitle = sub_key(SUB_MEMBER, [member.clone(), self.group_key(&tokens_in, group)]);
+                    let sub = subtitle_cell(&self.names, &self.definitions, |_| member_name(), &subtitle).unwrap_or(Cell::Empty);
                     rows.insert(
                         (4, faction, account, slot, group),
-                        (RowKey::new(format!("{fk}/member#{account}#{slot}#{group}")), vec![text(&fk), text(UPGRADE_SECTION), Cell::Text(name), sub, since.cell()], name_key),
+                        (RowKey::new(format!("{fk}/member#{account}#{slot}#{group}")), vec![text(&fk), text(UPGRADE_SECTION), Cell::Text(name), sub, since.cell()], NameKey::List(vec![name_key, subtitle])),
                     );
                 }
             }
@@ -652,14 +701,14 @@ impl Fold for FactionRules {
                 let (name, name_key) = self.spelled_name(&tokens_in, token, DOCTRINE);
                 rows.insert(
                     (5, faction, ordinal, 0, 0),
-                    (RowKey::new(format!("{fk}/doctrine#{ordinal}")), vec![text(&fk), text(UPGRADE_SECTION), Cell::Text(name), text("Shared doctrine"), since.cell()], name_key),
+                    (RowKey::new(format!("{fk}/doctrine#{ordinal}")), vec![text(&fk), text(UPGRADE_SECTION), Cell::Text(name), text("Shared doctrine"), since.cell()], NameKey::List(vec![name_key, sub_key(SUB_DOCTRINE, [])])),
                 );
             }
         }
 
         if let Some(why) = upgrade_refusal {
             let (name, name_key) = not_recorded(&why);
-            rows.insert(STATUS_UPGRADES_ID, (RowKey::new(UPGRADES_STATUS_KEY), vec![Cell::Empty, text(UPGRADE_SECTION), Cell::Text(name), Cell::Empty, Cell::Empty], name_key));
+            rows.insert(STATUS_UPGRADES_ID, (RowKey::new(UPGRADES_STATUS_KEY), vec![Cell::Empty, text(UPGRADE_SECTION), Cell::Text(name), Cell::Empty, Cell::Empty], NameKey::List(vec![name_key, sub_key(SUB_NONE, [])])));
         }
 
         self.tracked.retain(|key, _| next_tracked.contains_key(key));

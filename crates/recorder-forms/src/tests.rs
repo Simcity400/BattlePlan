@@ -17,7 +17,7 @@ use recording_format::{Carry, Evidence, Field, FileWriter, FormId, Hour, Join, K
 use recording_writer::{FormTables, Forms, HourIn, RunBegin};
 use widget_core::model::{Cell, Column, RowKey, Table};
 
-use crate::chain::{ATTR_COLUMNS, ATTR_KEY, ATTR_MISSING, ATTR_POPULATION, NAME, ROW, column_id, column_of, row_of};
+use crate::chain::{ATTR_COLUMNS, ATTR_KEY, ATTR_LABELS, ATTR_MISSING, ATTR_POPULATION, NAME, ROW, column_id, column_of, row_of};
 use crate::decl::kept;
 use crate::drive::{Driver, Folding};
 use dataset::{Facts, Instance, Registration};
@@ -52,7 +52,11 @@ fn finish(writer: &mut FileWriter<Vec<u8>>, forms: &mut RecordedForms, run: RunI
 }
 
 fn record(plan: &Plan, covering: &Covering, stop: Option<(usize, bool)>, carried: Option<bool>) -> Recorded {
-    let mut forms = RecordedForms::new(Facts::default());
+    record_with(&Facts::default(), plan, covering, stop, carried)
+}
+
+fn record_with(facts: &Facts, plan: &Plan, covering: &Covering, stop: Option<(usize, bool)>, carried: Option<bool>) -> Recorded {
+    let mut forms = RecordedForms::new(facts.clone());
     let mut writer = FileWriter::create(Vec::new()).expect("a new recording");
     let mut stretches: Vec<Stretch> = Vec::new();
     let mut open: Option<(RunId, Hour, u32)> = None;
@@ -97,7 +101,7 @@ fn record(plan: &Plan, covering: &Covering, stop: Option<(usize, bool)>, carried
                 writer.commit()?;
                 if load {
                     let committed = RecordingFile::open(Arc::new(writer.sink().clone())).map_err(|why| io::Error::other(why.to_string()))?;
-                    let mut resumed = RecordedForms::new(Facts::default());
+                    let mut resumed = RecordedForms::new(facts.clone());
                     resumed.load(&saved, &committed)?;
                     let again = resumed.save()?;
                     if again != saved {
@@ -212,6 +216,7 @@ fn chain_at(file: &RecordingFile, dir: &RunDir, lexicon: &Lexicon, name: &str, t
     let (_, values) = fields(file, dir, attrs, hour);
     let at = file.keys(&dir.tables[attrs]).expect("keys read").ordinal(ATTR_KEY).expect("the attributes row") as usize;
     let columns: Vec<Column> = cells::columns_of(bytes_of(&values[ATTR_COLUMNS as usize][at])).expect("columns read");
+    let columns = crate::named::labelled(registration(name.split('?').next().unwrap_or(name)).expect("a registered dataset").name(), columns, bytes_of(&values[ATTR_LABELS as usize][at]), &Facts::default()).expect("column labels read");
     let missing = match &values[ATTR_MISSING as usize][at] {
         OwnedCell::Missing(id) => Some(text(lexicon, *id)),
         _ => None,
@@ -297,6 +302,12 @@ fn log_cells(descriptor: &dataset::Descriptor, fields: &[Option<u16>], held: &[O
     descriptor.columns.iter().zip(fields).map(|(_, field)| field.map_or(Cell::Empty, |at| cells::cell(bytes_of(&held[at as usize])).expect("a log cell reads"))).collect()
 }
 
+fn child_of(decl: &crate::decl::Decl, descriptor: &dataset::Descriptor, child_fields: &[Option<u16>], hour: i32, held: &[OwnedCell]) -> Child {
+    let at = child_fields.iter().flatten().count();
+    let named = logs::keyed(decl).then(|| bytes_of(&held[at])).filter(|bytes| !bytes.is_empty()).map(|bytes| dataset::keyed::NameKey::of(bytes).expect("a child's name key reads"));
+    Child { hour, cells: log_cells(descriptor, child_fields, held), named }
+}
+
 fn log_at_hour(file: &RecordingFile, dir: &RunDir, lexicon: &Lexicon, name: &str, hour: Hour) -> LogState {
     let decl = crate::decl::written_of(name).expect("a declared dataset");
     let descriptor = registration(name).expect("a registered dataset").descriptor();
@@ -308,7 +319,7 @@ fn log_at_hour(file: &RecordingFile, dir: &RunDir, lexicon: &Lexicon, name: &str
     for row in log_at(file, dir, children, hour).expect("children read") {
         let parent = number_of(&row.cells[logs::CHILD_PARENT as usize]).expect("a parent") as u64;
         let at = number_of(&row.cells[logs::CHILD_HOUR as usize]).expect("an hour") as i32;
-        grown.entry(parent).or_default().push(Child { hour: at, cells: log_cells(descriptor, &child_fields, &row.cells[logs::CHILD_FIRST_CELL as usize..]) });
+        grown.entry(parent).or_default().push(child_of(decl, descriptor, &child_fields, at, &row.cells[logs::CHILD_FIRST_CELL as usize..]));
     }
     let occurrences = log_at(file, dir, table, hour)
         .expect("the log reads")
@@ -379,7 +390,16 @@ fn blank_log(name: &str, state: &LogState) -> LogState {
         .iter()
         .map(|occurrence| Occurrence {
             cells: blank(&occurrence.cells, &fields),
-            children: occurrence.children.iter().map(|child| Child { hour: child.hour, cells: blank(&child.cells, &child_fields) }).collect(),
+            children: occurrence
+                .children
+                .iter()
+                .map(|child| {
+                    let named = child.named.clone().filter(|_| logs::keyed(decl));
+                    let unnamed = named.as_ref().and_then(|key| logs::child_named_at(descriptor, decl, key)).unwrap_or_default();
+                    let cells = blank(&child.cells, &child_fields).into_iter().enumerate().map(|(at, cell)| if unnamed.contains(&at) { Cell::Empty } else { cell }).collect();
+                    Child { hour: child.hour, cells, named }
+                })
+                .collect(),
             ..occurrence.clone()
         })
         .collect();
@@ -553,6 +573,114 @@ proptest! {
     }
 }
 
+struct EveryKeyLocalised;
+
+impl dataset::NameSource for EveryKeyLocalised {
+    fn lookup(&self, key: &str) -> Result<Option<String>, String> {
+        Ok(Some(format!("{key} as localised")))
+    }
+
+    fn format(&self, key: &str, args: &[(&str, dataset::Arg<'_>)]) -> Result<Option<String>, String> {
+        Ok(Some(args.iter().fold(format!("{key} as localised"), |text, (name, arg)| format!("{text} {name}={arg:?}"))))
+    }
+
+    fn digest(&self, hash: &mut blake3::Hasher) {
+        hash.update(b"every key localised");
+    }
+}
+
+fn localised_facts(names: dataset::Names, name: impl Fn(&str) -> widget_core::TextValue) -> Facts {
+    let mut identities = dataset::Identities::default();
+    identities.known(i32::MIN / 4, i32::MAX / 4);
+    for (number, tag) in (0u8..).zip(dataset::testing::TAGS) {
+        identities.push(tag, i32::MIN / 4, dataset::Identity { name: name(tag), paint: widget_core::model::Paint::Series(number), art: None });
+    }
+    let mut groups = dataset::army::Groups::default();
+    for (ordinal, literal) in (0u32..).zip(dataset::testing::LITERALS) {
+        let key = format!("group:{literal}");
+        let label = name(literal).text().map_or_else(String::new, |text| text.as_str().to_owned());
+        groups.parts.insert(literal.to_owned(), dataset::army::Part { key: key.clone(), label, missing: None });
+        groups.order.insert(key, ordinal);
+    }
+    Facts { names: Arc::new(names), identities: Arc::new(identities), groups: Arc::new(groups), ..Facts::default() }
+}
+
+fn localisations() -> [(&'static str, Facts); 3] {
+    let known = |text: String| widget_core::TextValue::Known(widget_core::Text::new(text.as_str()).expect("a made-up name"));
+    let mut one = dataset::Names::default();
+    one.insert("zz_only_entry", "Only Entry");
+    [
+        ("no localisation", localised_facts(dataset::Names::default(), |_| widget_core::TextValue::NotRecorded(widget_core::Reason::new("This recording holds no localisation").expect("a reason")))),
+        ("one entry", localised_facts(one, |key| known(key.to_owned()))),
+        ("every key localised", localised_facts(dataset::Names::with_source(Arc::new(EveryKeyLocalised)), |key| known(format!("{key} as localised")))),
+    ]
+}
+
+fn stored_by_form(bytes: &[u8]) -> BTreeMap<String, blake3::Hash> {
+    let mut stored: BTreeMap<String, blake3::Hasher> = BTreeMap::new();
+    let Ok(file) = RecordingFile::open(Arc::new(bytes.to_vec())) else { return BTreeMap::new() };
+    let section = |extent: &recording_format::Extent| file.section(extent).expect("a section reads");
+    for run in file.runs() {
+        let dir = file.run_dir(run.run).expect("a run directory");
+        stored.entry(format!("the lexicon of run {}", run.run.0)).or_default().update(format!("{:?}", file.lexicon(&dir).expect("a lexicon")).as_bytes());
+        for (at, table) in dir.tables.iter().enumerate() {
+            let title = match table.spec.table {
+                TableId::Form(form) => file.root().forms.get(usize::from(form.0)).map_or_else(|| format!("{form:?}"), |decl| decl.name.clone()),
+                TableId::Carry(form) => format!("{} (carry)", file.root().forms.get(usize::from(form.0)).map_or("?", |decl| decl.name.as_str())),
+                other => format!("{other:?}"),
+            };
+            let hash = stored.entry(title).or_default();
+            hash.update(format!("{:?}{:?}", table.spec, table.standings).as_bytes());
+            for block in &table.key_blocks {
+                hash.update(&section(&block.extent));
+            }
+            for block in &table.log_blocks {
+                hash.update(&section(&block.extent));
+            }
+            for block in &table.amendments {
+                hash.update(&section(&block.extent));
+            }
+            for column in 0..table.columns.len() {
+                for hour in dir.start.first..=dir.through {
+                    hash.update(format!("{:?}", column_at(&file, &dir, at, column, hour).expect("a column reads")).as_bytes());
+                }
+            }
+        }
+    }
+    stored.into_iter().map(|(title, hash)| (title, hash.finalize())).collect()
+}
+
+#[test]
+fn a_recorded_forms_stored_bytes_do_not_depend_on_the_recordings_localisation() {
+    let mut apart: BTreeMap<String, BTreeSet<&'static str>> = BTreeMap::new();
+    let mut named = 0usize;
+    for (case, (plan, seed)) in cases((plans(), any::<u64>())) {
+        let covering = covering(seed);
+        let written = localisations().map(|(which, facts)| (which, record_with(&facts, &plan, &covering, None, None).bytes));
+        let (_, first) = &written[0];
+        let want = stored_by_form(first);
+        for (which, bytes) in &written[1..] {
+            if bytes == first {
+                continue;
+            }
+            named += 1;
+            let got = stored_by_form(bytes);
+            let titles: BTreeSet<&String> = want.keys().chain(got.keys()).collect();
+            let mut found = false;
+            for title in titles {
+                if want.get(title) != got.get(title) {
+                    apart.entry(title.clone()).or_default().insert(which);
+                    found = true;
+                }
+            }
+            if !found {
+                apart.entry(format!("somewhere outside the forms' tables in case {case}")).or_default().insert(which);
+            }
+        }
+    }
+    assert!(apart.is_empty(), "{} of {} recordings written with another localisation stored other bytes, in these forms (and the localisations that moved them, against no localisation): {apart:#?}", named, CASES * 2);
+}
+
 fn stopped_and_loaded(plan: &Plan, seed: u64, stop: usize) -> Result<(), TestCaseError> {
     let unbroken = record(plan, &covering(seed), Some((stop, false)), None);
     let resumed = record(plan, &covering(seed), Some((stop, true)), None);
@@ -674,6 +802,7 @@ fn carried_state(reader: &recording::Reader, at: &recording::At, run: RunId, nam
     let row = keys.iter().position(|&key| key == ATTR_KEY).expect("the attributes row");
     let row = &values[row * width..(row + 1) * width];
     let columns = cells::columns_of(&read_bytes(&row[ATTR_COLUMNS as usize])).expect("columns read");
+    let columns = crate::named::labelled(registration(name.split('?').next().unwrap_or(name)).expect("a registered dataset").name(), columns, &read_bytes(&row[ATTR_LABELS as usize]), &Facts::default()).expect("column labels read");
     let missing = match &row[ATTR_MISSING as usize] {
         recording::Cell::Missing(id) => Some(Arc::from(reader.text(run, *id).expect("the refusal's text"))),
         _ => None,
@@ -777,7 +906,7 @@ fn log_on_line(reader: &recording::Reader, at: &recording::At, line: &recording:
             let held = page_cells(&page, index);
             let parent = number_of(&held[logs::CHILD_PARENT as usize]).expect("a parent") as u64;
             let hour = number_of(&held[logs::CHILD_HOUR as usize]).expect("an hour") as i32;
-            grown.entry((child_owner(run, row.key), parent)).or_default().push(Child { hour, cells: log_cells(descriptor, &child_fields, &held[logs::CHILD_FIRST_CELL as usize..]) });
+            grown.entry((child_owner(run, row.key), parent)).or_default().push(child_of(decl, descriptor, &child_fields, hour, &held[logs::CHILD_FIRST_CELL as usize..]));
         }
     }
     let (held, pages) = line_pages(reader, at, line, form);
@@ -872,8 +1001,8 @@ fn a_seeded_log_amends_an_occurrence_born_before_the_load_on_its_own_line_only_a
     let born = Birth { id: 7, index: vec![(indexed, 3)], cells: lab.cells(1), children: Vec::new() };
     lab.run(0, 100, None, &[vec![Entry::Seed, Entry::Sight, Entry::Born(born)]]).expect("the parent records its occurrence");
     let join = |carried| Some(Join { parent: RunId(0), hour: 101, evidence: Evidence::Only, carried });
-    let amendment = Amendment { born: 100, id: 7, index: vec![IndexAdd { column: indexed, prior: vec![3], added: vec![5] }], cells: lab.cells(2), children: vec![Child { hour: 101, cells: lab.cells(4) }] };
-    let again = Amendment { born: 100, id: 7, index: vec![IndexAdd { column: indexed, prior: vec![3, 5], added: vec![6] }], cells: lab.cells(3), children: vec![Child { hour: 102, cells: lab.cells(5) }] };
+    let amendment = Amendment { born: 100, id: 7, index: vec![IndexAdd { column: indexed, prior: vec![3], added: vec![5] }], cells: lab.cells(2), children: vec![Child { hour: 101, cells: lab.cells(4), named: None }] };
+    let again = Amendment { born: 100, id: 7, index: vec![IndexAdd { column: indexed, prior: vec![3, 5], added: vec![6] }], cells: lab.cells(3), children: vec![Child { hour: 102, cells: lab.cells(5), named: None }] };
     lab.run(1, 101, join(true), &[vec![Entry::Seed, Entry::Sight, Entry::Amend(amendment)], vec![Entry::Amend(again)]]).expect("a seeded log's hours amend an occurrence born before the load, before and after a stop");
     lab.run(2, 101, join(true), &[vec![Entry::Seed, Entry::Sight]]).expect("a second child of the same parent records its hour");
     let own = Birth { id: 8, index: Vec::new(), cells: lab.cells(6), children: Vec::new() };
@@ -890,9 +1019,9 @@ fn a_seeded_log_amends_an_occurrence_born_before_the_load_on_its_own_line_only_a
     assert_eq!(counts_of(2, 101), (Counted::new(), Counted::from([((indexed, 3), 1)])), "the other child counts nothing of its own");
     assert_eq!(counts_of(3, 101), (Counted::new(), Counted::new()), "an uncarried join counts nothing of the parent's");
     let parent = Occurrence { born: 100, id: 7, index: vec![(indexed, 3)], cells: blank_cells(1), children: Vec::new(), amended: None };
-    let amended = Occurrence { index: vec![(indexed, 3), (indexed, 5)], cells: blank_cells(2), children: vec![Child { hour: 101, cells: child_cells(4) }], amended: Some(101), ..parent };
+    let amended = Occurrence { index: vec![(indexed, 3), (indexed, 5)], cells: blank_cells(2), children: vec![Child { hour: 101, cells: child_cells(4), named: None }], amended: Some(101), ..parent };
     assert_eq!(log_of(&reader, 0, 100).occurrences, vec![parent.clone()], "the parent's own line");
-    let later = Occurrence { index: vec![(indexed, 3), (indexed, 5), (indexed, 6)], cells: blank_cells(3), children: vec![Child { hour: 101, cells: child_cells(4) }, Child { hour: 102, cells: child_cells(5) }], amended: Some(102), ..parent };
+    let later = Occurrence { index: vec![(indexed, 3), (indexed, 5), (indexed, 6)], cells: blank_cells(3), children: vec![Child { hour: 101, cells: child_cells(4), named: None }, Child { hour: 102, cells: child_cells(5), named: None }], amended: Some(102), ..parent };
     assert_eq!(log_of(&reader, 1, 101).occurrences, vec![amended], "the amending child's line shows the parent's occurrence as amended");
     assert_eq!(log_of(&reader, 1, 102).occurrences, vec![later], "after a stop and a take-up, the child amends its own amendment row");
     assert_eq!(log_of(&reader, 2, 101).occurrences, vec![parent], "another child of the same parent does not see the first child's amendment");

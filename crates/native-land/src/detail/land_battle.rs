@@ -398,14 +398,14 @@ fn run_child(hour: i32, snap: &RunSnapshot) -> Child {
     cells[4] = int_or_reason(&snap.men[1]);
     cells[5] = slots_cell(&snap.countries[0], snap.countries_unknown[0]);
     cells[6] = slots_cell(&snap.countries[1], snap.countries_unknown[1]);
-    Child { hour, cells }
+    Child { hour, cells, named: None }
 }
 
 fn run_close_child(hour: i32, last_live_hour: i32) -> Child {
     let mut cells = vec![Cell::Empty; COLUMN_COUNT];
     cells[0] = Cell::Key(RowKey::new(CHILD_RUN_CLOSE));
     cells[1] = Cell::Int(i64::from(last_live_hour));
-    Child { hour, cells }
+    Child { hour, cells, named: None }
 }
 
 fn loss_child(hour: i32, terminal: bool, snap: &LossSnapshot) -> Child {
@@ -417,7 +417,7 @@ fn loss_child(hour: i32, terminal: bool, snap: &LossSnapshot) -> Child {
     cells[4] = int_or_reason(&snap.ic_fixed5[1]);
     cells[5] = equipment_cell(&snap.equipment[0]);
     cells[6] = equipment_cell(&snap.equipment[1]);
-    Child { hour, cells }
+    Child { hour, cells, named: None }
 }
 
 struct Fields {
@@ -540,6 +540,8 @@ struct TrackedDetail {
     terminal_emitted: bool,
     last_cells: Option<Vec<Cell>>,
     pending_children: Vec<Child>,
+    named: Option<NameKey>,
+    last_named: Option<NameKey>,
 }
 
 impl TrackedDetail {
@@ -723,6 +725,8 @@ fn put_detail(detail: &TrackedDetail, w: &mut Writer) {
         put_i32(w, &child.hour);
         put_cells(w, &child.cells);
     });
+    w.opt(&detail.named, |w, key| key.put(w));
+    w.opt(&detail.last_named, |w, key| key.put(w));
 }
 
 fn detail_of(r: &mut Reader<'_>) -> Result<TrackedDetail, CodecError> {
@@ -749,7 +753,9 @@ fn detail_of(r: &mut Reader<'_>) -> Result<TrackedDetail, CodecError> {
         last_loss: r.opt(loss_of)?,
         terminal_emitted: r.bool()?,
         last_cells: r.opt(cells_of)?,
-        pending_children: r.list(|r| Ok(Child { hour: i32_of(r)?, cells: cells_of(r)? }))?,
+        pending_children: r.list(|r| Ok(Child { hour: i32_of(r)?, cells: cells_of(r)?, named: None }))?,
+        named: r.opt(NameKey::take)?,
+        last_named: r.opt(NameKey::take)?,
     })
 }
 
@@ -827,13 +833,14 @@ impl LandBattleDetailsFold {
         let tracked = tracked_key(key);
         let Some(state) = self.tracked.get(&tracked) else { return };
         let cells = state.cells();
-        if state.last_cells.as_ref() == Some(&cells) && state.pending_children.is_empty() {
+        if state.last_cells.as_ref() == Some(&cells) && state.last_named == state.named && state.pending_children.is_empty() {
             return;
         }
         let Some(state) = self.tracked.get_mut(&tracked) else { return };
         let children = std::mem::take(&mut state.pending_children);
         let is_new = state.last_cells.is_none();
         state.last_cells = Some(cells.clone());
+        state.last_named.clone_from(&state.named);
         let (born, id) = (state.born, state.id);
         if is_new {
             let index = vec![(COL_COMBAT as u8, key.combat)];
@@ -1009,6 +1016,8 @@ impl Stream for LandBattleDetailsFold {
                     terminal_emitted: false,
                     last_cells: None,
                     pending_children: Vec::new(),
+                    named: None,
+                    last_named: None,
                 }
             });
 
@@ -1019,8 +1028,10 @@ impl Stream for LandBattleDetailsFold {
                 state.province = province;
                 state.place = place;
                 state.terrain = terrain;
+                state.named = Some(named.clone());
                 self.keyed.set(&RowKey::new(state.id.to_string()), named);
             } else if created {
+                state.named = Some(named.clone());
                 self.keyed.set(&RowKey::new(state.id.to_string()), named);
             }
             if peak_a.is_some() {
@@ -1188,6 +1199,8 @@ impl Stream for LandBattleDetailsFold {
                     terminal_emitted: false,
                     last_cells: None,
                     pending_children: Vec::new(),
+                    named: None,
+                    last_named: None,
                 }
             });
 
@@ -1205,6 +1218,7 @@ impl Stream for LandBattleDetailsFold {
             state.attackers = slots_cell(&att_slots, att_unk);
             state.defenders = slots_cell(&def_slots, def_unk);
             if province.is_some() || created {
+                state.named = Some(named.clone());
                 self.keyed.set(&RowKey::new(state.id.to_string()), named);
             }
             if province.is_some() {
