@@ -309,6 +309,10 @@ impl ReaderFeed {
             Err(unread) => return Err(unreadable(head, &unread)),
         };
         Ok(match moved {
+            Moved::Same if held.is_some() || decided != epoch => {
+                let epoch = self.clock.taken(decided, held);
+                Fed::Took { step: Arc::new(Step::made(epoch, head + 1, head, Vec::new(), Vec::new())), epoch, reset: Some(Vec::new()), moved: MovedHours::default(), behind: Vec::new() }
+            }
             Moved::Same => Fed::Nothing,
             Moved::Whole { behind } => {
                 let same = shown == Some(head) && decided == epoch && held.is_none();

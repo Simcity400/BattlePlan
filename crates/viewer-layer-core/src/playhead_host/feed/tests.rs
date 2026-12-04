@@ -278,6 +278,23 @@ fn a_late_table_holds_only_the_layer_that_reads_it_and_the_other_layer_shows_the
 }
 
 #[test]
+fn a_seek_to_the_hour_the_map_already_reads_releases_the_clock_and_the_map_plays_on() {
+    let mut rng = Rng::new(37);
+    let tables = some_plain(&mut rng, 4);
+    let campaign = plain_campaign(38, &tables, HOURS);
+    let mut ours = over_reader(&campaign, campaign.reader.clone(), campaign.line.clone(), &tables);
+    let mut theirs = older(&campaign, &tables);
+    let hour = 40;
+    seek(&mut ours, hour);
+    ours.anchor(hour, false, 0.0, true);
+    ours.frame_still(hour).unwrap();
+    assert!(!ours.answers_waiting(), "the seek's hour was already read, so the clock is released at once");
+    step(&mut ours, hour + 3);
+    seek(&mut theirs, hour + 3);
+    same(&campaign, &ours, &theirs, &tables, hour + 3, "playing on after the seek");
+}
+
+#[test]
 fn a_late_reader_map_keeps_its_picture_for_three_late_frames_and_shows_loading_from_the_fourth() {
     use crate::playhead_host::LATE_FRAMES_KEPT;
     let mut rng = Rng::new(35);
