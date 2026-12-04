@@ -77,19 +77,6 @@ impl Lexicon {
         self.strings.is_empty()
     }
 
-    pub(crate) fn whole_block(&self) -> Option<Vec<u8>> {
-        if self.strings.is_empty() {
-            return None;
-        }
-        let mut out = Out::new();
-        out.varint(0);
-        out.varint(self.strings.len() as u64);
-        for text in &self.strings {
-            out.blob(text.as_bytes());
-        }
-        Some(section(SectionKind::Lexicon, &out.bytes))
-    }
-
     pub fn add_block(&mut self, raw: &[u8]) -> Result<(), Refused> {
         let mut bytes = open_section(SectionKind::Lexicon, raw)?;
         let first = bytes.count()?;

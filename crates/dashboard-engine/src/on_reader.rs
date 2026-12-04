@@ -44,6 +44,7 @@ pub(crate) fn refusal(refusal: recording::Refusal) -> Refusal {
         recording::Refusal::Refused { name, detail } => Refusal::Refused { name, detail },
         recording::Refusal::Cancelled => Refusal::Cancelled,
         recording::Refusal::Late => Refusal::Late,
+        recording::Refusal::Superseded => Refusal::Superseded,
     }
 }
 
