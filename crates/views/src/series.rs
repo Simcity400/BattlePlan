@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -1029,6 +1030,14 @@ impl<T: Clone> Cells<T> {
         self.cells[index] = Some(cell.clone());
         cell
     }
+
+    fn keep(&mut self, buckets: &Range<i64>) {
+        let end = usize::try_from(buckets.end.saturating_sub(self.base)).unwrap_or(0).min(self.cells.len());
+        self.cells.truncate(end);
+        let start = usize::try_from(buckets.start.saturating_sub(self.base)).unwrap_or(0).min(self.cells.len());
+        self.cells.drain(..start);
+        self.base = self.base.saturating_add(i64::try_from(start).unwrap_or(i64::MAX));
+    }
 }
 
 #[derive(Debug, Default)]
@@ -1036,6 +1045,13 @@ struct Columns {
     present: BTreeMap<u64, BTreeSet<i64>>,
     cover: Cells<Cover>,
     lines: HashMap<(u64, Scale), Cells<Summed>>,
+    seen: BTreeSet<i64>,
+}
+
+impl Columns {
+    fn holds(&self, buckets: &Range<i64>) -> bool {
+        usize::try_from(buckets.end - buckets.start).is_ok_and(|wanted| self.seen.range(buckets.clone()).count() == wanted)
+    }
 }
 
 #[derive(Debug, Default)]
@@ -1048,9 +1064,38 @@ pub struct Kept {
 impl Kept {
     pub fn saw(&self, bucket: i64, buckets: &BTreeMap<u64, Bucket>) {
         let mut columns = self.lock();
+        columns.seen.insert(bucket);
         for key in buckets.keys().copied().filter(|key| *key != RECORDED) {
             columns.present.entry(key).or_default().insert(bucket);
         }
+    }
+
+    pub fn keep(&self, buckets: Range<i64>) {
+        let mut columns = self.lock();
+        let inside = |at: &BTreeSet<i64>| at.first().is_none_or(|first| buckets.contains(first)) && at.last().is_none_or(|last| buckets.contains(last));
+        if !inside(&columns.seen) {
+            let mut seen = columns.seen.split_off(&buckets.start);
+            seen.split_off(&buckets.end);
+            columns.seen = seen;
+        }
+        columns.present.retain(|_, at| {
+            if !inside(at) {
+                let mut kept = at.split_off(&buckets.start);
+                kept.split_off(&buckets.end);
+                *at = kept;
+            }
+            !at.is_empty()
+        });
+        columns.cover.keep(&buckets);
+        columns.lines.retain(|_, cells| {
+            cells.keep(&buckets);
+            !cells.cells.is_empty()
+        });
+    }
+
+    pub fn held(&self) -> usize {
+        let columns = self.lock();
+        columns.seen.len() + columns.present.values().map(BTreeSet::len).sum::<usize>() + columns.cover.cells.len() + columns.lines.values().map(|cells| cells.cells.len()).sum::<usize>()
     }
 
     pub fn tally(&self) -> (u64, u64) {
@@ -1081,12 +1126,12 @@ impl<'a> Closed<'a> {
 
     fn stored(&self, entered: &[u64]) -> BTreeSet<u64> {
         let mut stored: BTreeSet<u64> = entered.iter().copied().collect();
+        let window = self.read.first..self.read.first + self.read.closed.len() as i64;
         match &self.kept {
-            Some((_, columns)) => {
-                let (a, b) = (self.read.first, self.read.first + self.read.closed.len() as i64);
-                stored.extend(columns.present.iter().filter(|(_, at)| at.range(a..b).next().is_some()).map(|(key, _)| *key));
+            Some((_, columns)) if columns.holds(&window) => {
+                stored.extend(columns.present.iter().filter(|(_, at)| at.range(window.clone()).next().is_some()).map(|(key, _)| *key));
             }
-            None => {
+            _ => {
                 for bucket in &self.read.closed {
                     stored.extend(bucket.keys().copied());
                 }
