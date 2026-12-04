@@ -2,13 +2,14 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use dataset::definitions::Definitions;
-use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
+use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Holding, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
 use replay_data::rows::{LocalSubunitRequirement, TableId, TemplateSettings, TemplateSubunit};
 use widget_core::model::{Cell, Column, RowKey};
 use widget_core::{Fixed, Format, TextValue, Value};
 
+use crate::division_log::{PlaceTables, resolve_place};
 use crate::division_name;
 use crate::template::{self, share};
 
@@ -28,11 +29,12 @@ pub const WAVES: ColumnSpec = ColumnSpec::new("waves", CellKind::Value, "On an o
 pub const CLOSED: ColumnSpec = ColumnSpec::new("closed", CellKind::Value, "On an order's row, one when the order is recorded as closed, zero when it is not; not applicable on a division's row").label("Closed");
 pub const EXILE: ColumnSpec = ColumnSpec::new("exile", CellKind::Text, "On an order's row, the tag of the government in exile it trains for, as world.countries shows it; empty when it trains for none; not applicable on a division's row").label("Government in exile");
 
-pub const COLUMNS: [ColumnSpec; 14] = [COUNTRY, PARENT, NAME, COUNTER, DIVISIONS, TRAINING, EQUIPMENT, MANPOWER, NEEDED, PRIORITY, ORDINAL, WAVES, CLOSED, EXILE];
+pub const LOCATION: ColumnSpec = ColumnSpec::new("location", CellKind::Text, "On an order's row, the province its divisions deploy to, named from the recording's place tables and definitions as the game names it at the hour; not applicable on a division's row").label("Location");
+pub const COLUMNS: [ColumnSpec; 15] = [COUNTRY, PARENT, NAME, COUNTER, DIVISIONS, TRAINING, EQUIPMENT, MANPOWER, NEEDED, PRIORITY, ORDINAL, WAVES, CLOSED, EXILE, LOCATION];
 
 pub static TRAINING_QUEUE: Descriptor = Descriptor {
     name: "land.training",
-    version: 3,
+    version: 4,
     title: "Training queue",
     shape: Shape::Table,
     key: "o<order handle> for each training order of a country a slot holds, and o<order>/l<line handle> for each division training under it",
@@ -53,8 +55,11 @@ const EQUIPMENT_ROWS: usize = 8;
 const LOCAL_SUBUNITS: usize = 9;
 const VARIANTS: usize = 10;
 const LEXICAL: usize = 11;
+const PROVINCES: usize = 12;
+const PROVINCE_NAMES: usize = 13;
+const STATES: usize = 14;
 
-const ORDER_FIELDS: [&str; 7] = ["country", "template", "ordinal", "priority", "amount", "closed", "exile_country"];
+const ORDER_FIELDS: [&str; 8] = ["country", "template", "ordinal", "priority", "amount", "closed", "exile_country", "location"];
 const LINE_FIELDS: [&str; 8] = ["conveyor", "ordinal", "name_order", "training_raw", "max_training_raw", "custom_name", "custom_flag_a", "custom_flag_b"];
 const ICON_FIELDS: [&str; 7] = ["priority_unit", "priority_unit_name", "custom_icon", "subunits", "country", "model_unreadable", "settings"];
 const EQUIPMENT_FIELDS: [&str; 2] = ["variant_handle", "amount_raw"];
@@ -77,6 +82,9 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::CountryLocalSubunits, columns: &["requirements"], keyed: true },
         Input { table: TableId::VariantDefinitions, columns: &["equipment_token"], keyed: true },
         Input { table: TableId::LexicalTokens, columns: &["literal"], keyed: true },
+        Input { table: TableId::Provinces, columns: &["state"], keyed: true },
+        Input { table: TableId::ProvinceNames, columns: &["name"], keyed: true },
+        Input { table: TableId::States, columns: &["owner", "custom_name", "owner_name"], keyed: true },
     ],
     stored: Stored::Chain,
     seed: Seed::HourBefore,
@@ -126,9 +134,11 @@ pub struct Training {
     templates: HashMap<u64, u64>,
     rows: HashMap<u64, BTreeSet<Id>>,
     unplaced: BTreeSet<u64>,
+    locations: HashMap<u64, u32>,
     look: template::Look,
     link: usize,
-    order: [usize; 7],
+    place: [usize; 5],
+    order: [usize; 8],
     line: [usize; 8],
     amount: usize,
     icon_subunits: usize,
@@ -178,8 +188,16 @@ impl Training {
             templates: HashMap::new(),
             rows: HashMap::new(),
             unplaced: BTreeSet::new(),
+            locations: HashMap::new(),
             look: template::Look::default(),
             link: fold::column(TableId::CountryLinks, "canonical_slot"),
+            place: [
+                fold::column(TableId::Provinces, "state"),
+                fold::column(TableId::ProvinceNames, "name"),
+                fold::column(TableId::States, "owner"),
+                fold::column(TableId::States, "custom_name"),
+                fold::column(TableId::States, "owner_name"),
+            ],
             order: ORDER_FIELDS.map(|f| fold::column(TableId::DeploymentConveyors, f)),
             line: LINE_FIELDS.map(|f| fold::column(TableId::DeploymentLines, f)),
             amount: fold::column(TableId::DeploymentManpower, "amount"),
@@ -490,12 +508,46 @@ impl Training {
         }
     }
 
+    fn location_of(&self, province: Option<u32>, holding: &Holding, at: &Hour<'_>) -> TextValue {
+        let (links, provinces, province_names, states) = (at.input(LINKS), at.input(PROVINCES), at.input(PROVINCE_NAMES), at.input(STATES));
+        let tables = PlaceTables {
+            holding,
+            links: &links,
+            link_col: self.link,
+            provinces: &provinces,
+            province_state_col: self.place[0],
+            province_names: &province_names,
+            province_name_col: self.place[1],
+            states: &states,
+            state_owner_country_col: self.place[2],
+            state_custom_col: self.place[3],
+            state_owner_col: self.place[4],
+        };
+        resolve_place(province, &tables, &self.names, &self.definitions)
+    }
+
+    fn placed(&self, at: &Hour<'_>) -> BTreeSet<u64> {
+        let (provinces, province_names, states) = (at.input(PROVINCES), at.input(PROVINCE_NAMES), at.input(STATES));
+        if [&provinces, &province_names, &states].iter().any(|table| table.whole || table.moved) {
+            return self.locations.keys().copied().collect();
+        }
+        let touched: BTreeSet<u32> = keys(&provinces).chain(keys(&province_names)).map(|key| key as u32).collect();
+        let touched_states: BTreeSet<u32> = keys(&states).map(|key| key as u32).collect();
+        let state_of = |province: u32| provinces.find(u128::from(province)).and_then(|row| provinces.number(self.place[0], row)).and_then(|state| u32::try_from(state).ok());
+        self.locations
+            .iter()
+            .filter(|&(_, &province)| touched.contains(&province) || (!touched_states.is_empty() && state_of(province).is_some_and(|state| touched_states.contains(&state))))
+            .map(|(&order, _)| order)
+            .collect()
+    }
+
     fn order(&mut self, order: u64, held: &Holders, at: &Hour<'_>) {
         let mut rows: BTreeMap<Id, (RowKey, Vec<Cell>)> = BTreeMap::new();
         let (links, orders, lines, manpower, roster, icons) = (at.input(LINKS), at.input(ORDERS), at.input(LINES), at.input(MANPOWER_ROWS), at.input(ROSTER), at.input(ICONS));
         match orders.find(u128::from(order)) {
             None => {
                 self.unplaced.remove(&order);
+                self.locations.remove(&order);
                 self.template_of(order, None);
             }
             Some(found) => {
@@ -557,6 +609,7 @@ impl Training {
                                 Cell::Value(Value::NotApplicable(reason(ON_ORDER))),
                                 Cell::Value(Value::NotApplicable(reason(ON_ORDER))),
                                 Cell::Text(TextValue::NotApplicable(reason(ON_ORDER))),
+                                Cell::Text(TextValue::NotApplicable(reason(ON_ORDER))),
                             ];
                             rows.insert((order, line), (RowKey::new(format!("{key}/l{line}")), cells));
                         }
@@ -578,6 +631,12 @@ impl Training {
                                 .and_then(|slot| held.country(slot))
                                 .map_or_else(|| Cell::Text(TextValue::NotRecorded(reason("The government in exile's country is held by no slot at this hour"))), |exiled| exiled.cells[3].clone()),
                         };
+                        let province = number(7).and_then(|raw| u32::try_from(raw).ok()).filter(|&province| province != 0);
+                        match province {
+                            Some(province) => self.locations.insert(order, province),
+                            None => self.locations.remove(&order),
+                        };
+                        let location = self.location_of(province, held.holding(), at);
                         let cells = vec![
                             tag,
                             Cell::Empty,
@@ -593,6 +652,7 @@ impl Training {
                             Cell::Value(waves),
                             Cell::Value(closed),
                             exile,
+                            Cell::Text(location),
                         ];
                         rows.insert((order, 0), (RowKey::new(key), cells));
                     }
@@ -674,6 +734,7 @@ impl Fold for Training {
             dirty.extend(self.unplaced.iter().copied());
         } else {
             dirty.extend(keys(&orders).map(|key| key as u64));
+            dirty.extend(self.placed(at));
             for template in keys(&at.input(ROSTER)).chain(keys(&at.input(ICONS))) {
                 dirty.extend(self.by_template.get(&(template as u64)).into_iter().flatten().copied());
             }
@@ -693,6 +754,7 @@ impl Fold for Training {
         self.equipment.clear();
         self.by_template.clear();
         self.templates.clear();
+        self.locations.clear();
         self.refuse(why);
     }
 
