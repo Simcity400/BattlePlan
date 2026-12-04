@@ -160,7 +160,7 @@ impl Inputs {
 }
 
 pub enum Drawing {
-    Page { content: Content, rects: BTreeMap<PlacementId, Rect>, scale: f32 },
+    Page { content: Box<Content>, rects: BTreeMap<PlacementId, Rect>, scale: f32 },
     Map,
 }
 
@@ -291,7 +291,7 @@ fn drawn_page(inputs: &Inputs, page: app_state::layout::PageId, native: &crate::
         extent: job.extent,
         revision: 0,
     };
-    Drawing::Page { content, rects, scale }
+    Drawing::Page { content: Box::new(content), rects, scale }
 }
 
 fn time(mode: TimeMode) -> ParticipantTime {
