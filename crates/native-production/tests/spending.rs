@@ -279,6 +279,8 @@ fn dockyard_production_and_factory_purposes_keep_their_own_designs() {
     assert_eq!(value(naval, "KRR#0/naval/t9/v1003"), &ic(700_000), "refits are left out of naval production");
     assert!(matches!(name(naval, "KRR#0/naval/t9"), TextValue::NotRecorded(_)), "an unlocalised type is not recorded, never shown by its key");
     assert!(!keys(naval).iter().any(|k| k.contains("v1001") || k.contains("v1002")));
+    let refitted = &states(&campaign, &spending::DATASET, &[("scope", "dockyards"), ("refits", "with")])[&2];
+    assert_eq!(value(refitted, "KRR#0/naval/t9/v1003"), &ic(900_000), "counting refitted ships adds the refit lines to their design");
 
     let air = &scope(&campaign, "air")[&2];
     assert_eq!(value(air, "KRR#0/new/t8/v1002"), &ic(300_000));
@@ -370,8 +372,10 @@ fn the_four_rings_are_separate_widgets_with_three_levels_in_ic() {
     let titles: Vec<&str> = four.iter().map(|v| v.title).collect();
     assert_eq!(titles, ["Military production spending", "Military factory spending", "Dockyard spending", "Construction spending"]);
     assert!(four.iter().all(|v| v.group == "Economy" && v.label == "Ring"));
-    assert_eq!(rings::MILITARY_PRODUCTION.sources(&options(&rings::MILITARY_PRODUCTION, &[("factories", OptionValue::Choice(Arc::from("dockyards")))])).unwrap()[0].to_string(), "production.spending?scope=dockyards");
-    assert_eq!(rings::MILITARY_FACTORY.sources(&options(&rings::MILITARY_FACTORY, &[])).unwrap()[0].to_string(), "production.spending?scope=air");
+    assert_eq!(rings::MILITARY_PRODUCTION.sources(&options(&rings::MILITARY_PRODUCTION, &[("factories", OptionValue::Choice(Arc::from("dockyards")))])).unwrap()[0].to_string(), "production.spending?refits=without&scope=dockyards");
+    assert_eq!(rings::MILITARY_FACTORY.sources(&options(&rings::MILITARY_FACTORY, &[])).unwrap()[0].to_string(), "production.spending?refits=without&scope=air");
+    let refitted = options(&rings::MILITARY_PRODUCTION, &[("factories", OptionValue::Choice(Arc::from("dockyards"))), ("refits", OptionValue::Toggle(true))]);
+    assert_eq!(rings::MILITARY_PRODUCTION.sources(&refitted).unwrap()[0].to_string(), "production.spending?refits=with&scope=dockyards", "Count refitted ships reads the spending with refits");
 
     let campaign = campaign();
     let military = scope(&campaign, "military");
@@ -383,11 +387,24 @@ fn the_four_rings_are_separate_widgets_with_three_levels_in_ic() {
     assert_eq!(model.spec.0.whole, ic(1_040_000), "the whole is what military factories spent on land and air designs; the recorded rocket site spending is not theirs");
     let design = child_key(&child_key("land", "t7"), "v1001");
     assert_eq!(row_value(&model, &design), &ic(640_000), "a design is the third level, under its type");
+    assert_eq!((model.spec.0.names_in_ring, model.spec.0.format.clone()), (true, widget_core::Format::Number(widget_core::NumberFormat::new(0))), "names in the ring and whole IC by default, as the old app showed");
+    let chosen = project(view, &options(view, &[country("KRR"), ("namesInRing", OptionValue::Toggle(false)), ("icDecimals", OptionValue::Count(Some(3)))]), &military[&2], &Beside::NONE, 2).unwrap();
+    assert_eq!((chosen.spec.0.names_in_ring, chosen.spec.0.format.clone()), (false, widget_core::Format::Number(widget_core::NumberFormat::new(3))));
+    assert_eq!(chosen.spec.0.whole, model.spec.0.whole, "decimals change how IC is printed, never the amount");
+    for (laid, form) in [(&native_production::spending_forms::PRODUCTION_PARTS, Form::Parts), (&native_production::spending_forms::PRODUCTION_MOSAIC, Form::Mosaic)] {
+        assert!(native_production::VIEWS.iter().any(|v| v.id() == laid.id()), "{} is registered", laid.id());
+        let other = project(laid, &options(laid, &[country("KRR")]), &military[&2], &Beside::NONE, 2).unwrap();
+        assert_eq!((other.spec.0.form, &other.spec.0.whole), (form, &model.spec.0.whole), "{}: the same reading laid out as {form:?}", laid.id());
+    }
 
     let construction = states(&campaign, &construction::DATASET, &[]);
     let view = &rings::CONSTRUCTION_SPENDING;
     let model = project(view, &options(view, &[country("KRR")]), &construction[&2], &Beside::NONE, 2).unwrap();
     assert_eq!(row_value(&model, &child_key("repair", "b11")), &ic(50_000));
+    for (laid, form) in [(&native_production::spending_forms::CONSTRUCTION_PARTS, Form::Parts), (&native_production::spending_forms::CONSTRUCTION_MOSAIC, Form::Mosaic)] {
+        let other = project(laid, &options(laid, &[country("KRR")]), &construction[&2], &Beside::NONE, 2).unwrap();
+        assert_eq!((other.spec.0.form, row_value(&other, &child_key("repair", "b11"))), (form, &ic(50_000)), "{}", laid.id());
+    }
 }
 
 #[test]
@@ -416,8 +433,8 @@ fn dockyard_spending_adds_repairs_read_beside_and_says_when_they_are_not_baked()
 fn production_spending_stored_bytes_and_version_pins() {
     let campaign = campaign();
     for (dataset, params, version, digest) in [
-        (&spending::DATASET, vec![("scope", "military")], 3, "9928 bytes 0dae0691c4f7f148c285ef0b1af9056b6243a8640ef6aedbdcf8f641f3433705"),
-        (&spending::DATASET, vec![("scope", "dockyard-purposes")], 3, "7733 bytes 227af63f4f1d7593d0a51ec87f3656f4e28f00b4be6406f2834007c0f8da46a5"),
+        (&spending::DATASET, vec![("scope", "military")], 4, "9928 bytes 0dae0691c4f7f148c285ef0b1af9056b6243a8640ef6aedbdcf8f641f3433705"),
+        (&spending::DATASET, vec![("scope", "dockyard-purposes")], 4, "7733 bytes 227af63f4f1d7593d0a51ec87f3656f4e28f00b4be6406f2834007c0f8da46a5"),
         (&repairs::DATASET, vec![], 1, "7597 bytes f23a1952dec488287854c9580b79dec7595808b5f37c2118a30e363eaf6817db"),
         (&construction::DATASET, vec![], 2, "7994 bytes 6ff93432d5cdf4b2bde24ced282db40420b5266b77c9e777ceb63ef4678f4abe"),
     ] {

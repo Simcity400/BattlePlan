@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use dataset::State;
 use dataset::rows::reason;
 use views::common::{COUNTRIES, FOLLOW};
-use views::matrix::{Chosen, MatrixLook, matrix_of};
+use views::matrix::{Chosen, MatrixLook, Ranking, matrix_of};
 use views::series::{LABELS, Labels};
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Population, Program, Read, View};
 use widget_core::format::{FormatOptions, format_value};
@@ -77,7 +77,7 @@ fn dated(state: &State) -> State {
 
 pub fn project_matrix(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MatrixModel>, String> {
     let chosen = if options.choice(ROLE.name) == "target" { Chosen::Columns } else { Chosen::Rows };
-    matrix_of(&MATRIX_LOOK, chosen, options, &dated(state), beside, hour)
+    matrix_of(&MATRIX_LOOK, chosen, Ranking::Look, options, &dated(state), beside, hour)
 }
 
 fn slot_of(cell: &Cell) -> Option<u32> {

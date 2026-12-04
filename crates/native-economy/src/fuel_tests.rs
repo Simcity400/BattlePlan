@@ -111,6 +111,11 @@ fn fuel_by_branch_bars_set_each_branchs_receipt_against_its_request() {
     assert!(!matches!(of("2", bars_col::TARGET), Cell::Value(Value::Known(_))), "a branch that requested nothing has no target");
     assert_eq!(model.rows.cell(model.rows.position(&RowKey::from("0")).unwrap(), model.rows.column(bars_col::NAME).unwrap()), &known("Zeqq land arm"));
     assert_eq!(model.spec.0.caption.as_ref().and_then(TextValue::text).map(|t| t.as_str()), Some("Korr Republic"));
+    assert_eq!(model.spec.0.axis_format, widget_core::Format::Integer, "whole fuel by default, as the old app showed");
+    let chosen = BARS_VIEW.options([("country".to_owned(), views::OptionValue::Country(Some(Arc::from("KRR")))), ("fuelDecimals".to_owned(), views::OptionValue::Count(Some(3)))]).unwrap();
+    let three = program(&chosen, h0, &h0.population, &beside, 0).unwrap();
+    assert_eq!(three.spec.0.axis_format, widget_core::Format::Number(widget_core::NumberFormat::new(3)), "Fuel decimals sets the places fuel is printed to");
+    assert_eq!(three.rows.cell(three.rows.position(&RowKey::from("0")).unwrap(), three.rows.column(bars_col::VALUE).unwrap()), &value(800_000, 5), "never the amount");
 
     let none = program(&country(&BARS_VIEW, Some("PQQ")), h0, &h0.population, &beside, 0).unwrap();
     assert_eq!(none.rows.len(), 0);

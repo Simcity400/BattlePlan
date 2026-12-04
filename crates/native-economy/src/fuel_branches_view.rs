@@ -2,7 +2,7 @@ use dataset::State;
 use dataset::rows::reason;
 use views::common::COUNTRY;
 use views::series::{self, HOLDERS, LABELS, Lines, Look, Names, PART_OPTIONS, Parts};
-use views::{Beside, Choose, Family, Gain, Options, Population, Program, Read, Slice, Stepping, View};
+use views::{Beside, Choose, Family, Gain, OptionKind, OptionSpec, Options, Population, Program, Read, Slice, Stepping, View};
 use widget_bars::{BarsBuilder, BarsModel, Who};
 use widget_core::model::{Paint, Valid};
 use widget_core::{Format, NumberFormat, TextValue, Value};
@@ -16,6 +16,14 @@ pub const PROMPT: &str = "Choose a country to see its fuel by branch.";
 pub const NONE_REQUESTED: &str = "No fuel requested";
 const NO_NAME: &str = "Branch name not recorded";
 const NOT_A_VALUE: &str = "economy.fuel-consumers holds no figure here";
+pub const FUEL_DECIMALS: OptionSpec = OptionSpec { name: "fuelDecimals", label: "Fuel decimals", kind: OptionKind::Count { min: 0, max: 5, default: Some(0) } };
+
+fn fuel_format(options: &Options) -> Format {
+    match options.count(FUEL_DECIMALS.name).and_then(|d| u8::try_from(d).ok()).unwrap_or(0) {
+        0 => Format::Integer,
+        d => Format::Number(NumberFormat::new(d)),
+    }
+}
 
 fn figure(state: &State, row: usize, column: usize) -> Value {
     state.table.cell(row, column).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(NOT_A_VALUE)))
@@ -29,7 +37,7 @@ fn branch_bars(options: &Options, state: &State, population: &Population, beside
     let t = &state.table;
     let col = |key: &str| t.column(key).ok_or_else(|| format!("economy.fuel-consumers holds no {key} column"));
     let (name, paint, requested, received) = (col(dataset::NAME.key)?, col(dataset::PAINT.key)?, col(REQUESTED)?, col(RECEIVED)?);
-    let mut b = BarsBuilder::race(hour, "Received", Format::Number(NumberFormat::new(2)));
+    let mut b = BarsBuilder::race(hour, "Received", fuel_format(options));
     b.unit("per day");
     if let Some(why) = &population.refused {
         b.warn(why.as_str());
@@ -59,7 +67,7 @@ pub static BARS_VIEW: View = View {
     label: "Bars",
     family: Family::Bars,
     reads: &[Read { dataset: &FUEL_CONSUMERS, params: &[] }, LABELS],
-    options: &[COUNTRY],
+    options: &[COUNTRY, FUEL_DECIMALS],
     choose: Some(Choose { option: COUNTRY.name, prompt: PROMPT }),
     program: Program::Stamped(views::Stamped::Bars(branch_bars)),
 };
