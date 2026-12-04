@@ -235,6 +235,42 @@ fn the_game_score_table_ranks_countries_by_total_and_shows_a_part_not_recorded_w
     let only = view.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("KCC")]))]).unwrap();
     let model = program(&only, &scores_state(), &views::Population::default(), &views::Beside::NONE, 9).unwrap();
     assert_eq!((model.len(), model.rows().key(0).as_str()), (1, "KCC#9"), "chosen countries replace the top rows");
+    let unread = &model.rows().info(0).tips;
+    assert!(matches!(&unread[0].figure, widget_table::TipFigure::Text(TextValue::NotRecorded(_))), "a faction not read is not recorded: {unread:?}");
+    assert!(unread[1..].iter().all(|line| matches!(&line.figure, widget_table::TipFigure::Value(widget_core::Value::NotRecorded(_), _))), "multipliers not read are not recorded, never one: {unread:?}");
+
+    let mut multipliers = dataset::Fold::shown(&crate::score_multipliers::Multipliers::new()).clone();
+    let raw = [100_000, 150_000, 50_000, 125_000, 0, 200_000];
+    multipliers.table.push(RowKey::from("multipliers"), raw.iter().map(|&r| Cell::Value(widget_core::Value::known(Fixed::new(r, 5).unwrap()))).collect()).unwrap();
+    let mut members = Table::new(vec![Column::new(dataset::factions::FACTION.key, ""), Column::new(dataset::factions::FACTION_NAME.key, "")]);
+    let known = |text: &str| Cell::Text(TextValue::from_option(Some(text), Reason::new("not recorded").unwrap()));
+    for (country, faction, name) in [("KAA#3", "faction#7", "Northern Pact"), ("KCC#9", "faction#7", "Northern Pact")] {
+        members.push(RowKey::from(country), vec![known(faction), known(name)]).unwrap();
+    }
+    let sides = [views::Side::Read(Arc::new(multipliers)), views::Side::Read(Arc::new(State::new(members)))];
+    let beside = views::Beside::new(view.beside(), &sides);
+    let model = program(&view.options(Vec::new()).unwrap(), &scores_state(), &views::Population::default(), &beside, 9).unwrap();
+    let tips = &model.rows().info(row_of(&model, "KAA#3")).tips;
+    let labels: Vec<&str> = tips.iter().map(|line| &*line.label).collect();
+    assert_eq!(labels, ["Faction", "Total score multiplier", "Army multiplier", "Navy multiplier", "Air multiplier", "Industry multiplier", "Land multiplier"], "the row tip gives the faction and the recorded multipliers, as the old tooltip did");
+    assert!(tips[0].divider && tips[1].divider && !tips[2].divider);
+    assert_eq!(tips[0].figure, widget_table::TipFigure::Text(TextValue::from_option(Some("Northern Pact"), Reason::new("not recorded").unwrap())), "the faction at the hour");
+    let values: Vec<Option<Fixed>> = tips[1..].iter().map(|line| match &line.figure { widget_table::TipFigure::Value(value, _) => value.measured(), widget_table::TipFigure::Text(_) => None }).collect();
+    assert_eq!(values, raw.map(|r| Some(Fixed::new(r, 5).unwrap())), "each multiplier as recorded, a zero one included");
+    let alone = &model.rows().info(row_of(&model, "KBB#5")).tips[0].figure;
+    assert!(matches!(alone, widget_table::TipFigure::Text(TextValue::Known(text)) if text.as_str() == "No faction"), "a country in no faction: {alone:?}");
+    assert!(model.rows().info(0).group.is_none(), "rows are not grouped until asked");
+
+    let by_faction = view.options([("factions".to_owned(), OptionValue::Toggle(true))]).unwrap();
+    let model = program(&by_faction, &scores_state(), &views::Population::default(), &beside, 9).unwrap();
+    let group = |key: &str| model.rows().info(row_of(&model, key)).group.map(|g| (&*model.spec().groups[usize::from(g)].key, model.spec().groups[usize::from(g)].order));
+    assert_eq!(group("KAA#3"), Some(("faction#7", 7)));
+    assert_eq!(group("KCC#9"), group("KAA#3"), "members of one faction share its group");
+    assert_eq!(group("KBB#5"), Some(("no-faction", i64::MAX)), "countries in no faction come last, as in the old table");
+}
+
+fn row_of(model: &widget_table::TableModel, key: &str) -> usize {
+    model.rows().position(&RowKey::from(key)).unwrap()
 }
 
 struct Hours {
