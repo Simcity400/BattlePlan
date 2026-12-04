@@ -78,10 +78,10 @@ pub static PROJECTS: Descriptor = Descriptor {
 
 pub static PROJECT_HISTORY: Descriptor = Descriptor {
     name: "research.project-history",
-    version: 1,
+    version: 2,
     title: "Special project history",
     shape: Shape::History,
-    key: "Active or paused special project keyed by (owner << 32 | local_id), lane (holder_slot << 32 | local_id), run id definition_id",
+    key: "Active or paused special project keyed by (owner << 32 | local_id), lane (holder_slot << 32 | local_id), run id definition_id; beside it, keyed by (1 << 63 | owner << 32 | local_id) on the same lane, its reading: run id (paused << 8 | progress percent + 128), a new run where the progress or the pause changes, known to start when it changed while recorded",
     columns: &[],
     cadence: Cadence::Hourly,
     content: false,
@@ -210,6 +210,36 @@ pub const fn project_lane_local(lane: u64) -> u32 {
 
 pub const fn project_key_owner(key: u64) -> u32 {
     (key >> 32) as u32
+}
+
+const READING: u64 = 1 << 63;
+const PROGRESS_OFFSET: i32 = 128;
+
+pub const fn is_reading(key: u64) -> bool {
+    key & READING != 0
+}
+
+pub fn reading_key(owner: u32, local: u32) -> Option<u64> {
+    let key = project_stream_key(owner, local);
+    (!is_reading(key)).then_some(READING | key)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Reading {
+    pub progress: i32,
+    pub paused: bool,
+}
+
+impl Reading {
+    pub fn pack(&self) -> i64 {
+        let progress = u8::try_from(self.progress + PROGRESS_OFFSET).unwrap_or(0);
+        (i64::from(self.paused) << 8) | i64::from(progress)
+    }
+
+    pub fn unpack(id: i64) -> Option<Self> {
+        let progress = i32::from(id as u8) - PROGRESS_OFFSET;
+        (-100..=100).contains(&progress).then_some(Self { progress, paused: id & (1 << 8) != 0 })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1130,9 +1160,11 @@ impl ProjectHistoryStream {
             if !self.holding.held(slot) {
                 continue;
             }
-            let key = project_stream_key(row.owner, row.local);
+            let Some(key) = reading_key(row.owner, row.local) else { continue };
             let lane = project_stream_lane(slot, row.local);
-            next.insert(key, (lane, i64::from(row.definition_id)));
+            next.insert(project_stream_key(row.owner, row.local), (lane, i64::from(row.definition_id)));
+            let reading = Reading { progress: progress_value(row.phase, row.not_completed, row.prototype_progress), paused: phase == ProjectPhase::Paused };
+            next.insert(key, (lane, reading.pack()));
         }
         for &gone in self.placed.keys().filter(|k| !next.contains_key(k)) {
             self.out.absent(gone);
@@ -1642,6 +1674,23 @@ pub(crate) mod tests {
             span: Span::new(0, 35).unwrap(),
             witnessed: BTreeMap::new(),
         }
+    }
+
+    #[test]
+    fn project_history_carries_each_projects_progress_and_pause_as_a_run_from_where_they_changed() {
+        let campaign = projects_campaign();
+        let baked = bake::testing::history(&campaign, dataset::Registration::Stream(&HISTORY_DATASET), &PROJECT_HISTORY.instance(PROJECT_HISTORY.defaults()));
+        let readings = |local: u32| baked.runs().iter().filter(|run| Some(run.key) == reading_key(100, local)).copied().collect::<Vec<_>>();
+        let turbine = readings(2);
+        assert_eq!(turbine.len(), 1, "an unchanged reading is one run however often it is read again: {turbine:?}");
+        assert_eq!((turbine[0].start, turbine[0].lane, turbine[0].held_before), (0, project_stream_lane(0, 2), true));
+        assert_eq!(Reading::unpack(turbine[0].id), Some(Reading { progress: 35, paused: true }));
+        let prism = readings(1);
+        let at_ten = prism.iter().find(|run| run.start == 10).expect("a reading from hour 10");
+        assert_eq!((at_ten.end, at_ten.held_before, Reading::unpack(at_ten.id)), (Some(10), false, Some(Reading { progress: 40, paused: false })), "a change of progress starts a new reading, known to start there");
+        assert!(prism.iter().all(|run| run.end.is_some_and(|end| end < 20)), "a completed project has no reading");
+        let main = baked.runs().iter().filter(|run| run.key == project_stream_key(100, 1)).count();
+        assert_eq!(main, 1, "the project's own run is not split by its readings");
     }
 
     #[test]
