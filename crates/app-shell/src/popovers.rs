@@ -2351,7 +2351,7 @@ fn campaign_field(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, scop
         kit_ui::group(ui, kit, OPEN_ANOTHER);
         let query_id = Id::new(("campaign query", id.0));
         let mut query: String = ui.data(|data| data.get_temp(query_id)).unwrap_or_default();
-        if entries.len() > 6 {
+        if entries.len() > c.campaign_search_from_count as usize {
             kit_ui::field(ui, kit, &mut query, FIND_RECORDING, query_id.with("field"));
             ui.data_mut(|data| data.insert_temp(query_id, query.clone()));
         }
