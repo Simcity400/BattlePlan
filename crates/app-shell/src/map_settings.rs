@@ -158,6 +158,16 @@ pub fn own_choices<'a>(scopes: MapScopes<'a>, scope: &MapScope) -> Option<&'a Ma
     }
 }
 
+pub fn flipped(change: &app_state::map::ViewerChange, shown: &ResolvedMapSettings) -> Option<app_state::map_settings::MapChange> {
+    use app_state::map::{MapSetting, ViewerChange};
+    let switch = match change {
+        ViewerChange::Toggle(MapSetting::DayNight) => Switch::DayNight,
+        ViewerChange::Toggle(MapSetting::AlliedPlans) => Switch::ShowAlliedPlans,
+        _ => return None,
+    };
+    Some(app_state::map_settings::MapChange::Switch(switch, self::shown(&shown.graphics, switch).map(|on| !on)))
+}
+
 pub struct GameSettings {
     pub read: Option<std::path::PathBuf>,
     pub game: Game,

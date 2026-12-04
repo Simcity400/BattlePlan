@@ -240,6 +240,7 @@ pub struct Scoped {
     pub write: MapWrite,
     pub parent_label: &'static str,
     pub remembered: Vec<String>,
+    pub on_plate: bool,
 }
 
 impl Scoped {
@@ -261,7 +262,7 @@ impl Scoped {
             _ => Vec::new(),
         };
         let write = app.map_write(&scope);
-        Self { scope, own, parent, write, parent_label, remembered }
+        Self { scope, own, parent, write, parent_label, remembered, on_plate: false }
     }
 
     fn set(&self, change: MapChange) -> Act {
@@ -431,9 +432,39 @@ pub fn volume_row(ui: &mut Ui, kit: &Kit, scoped: &Scoped, sound: Sound, label: 
     });
 }
 
+pub fn panel_failure(ui: &mut Ui, kit: &Kit, text: &str) -> bool {
+    kit_ui::notice(ui, kit, kit_ui::Severity::Error, text, Some(crate::chrome::TRY_AGAIN))
+}
+
+pub fn plate_failure(ui: &mut Ui, kit: &Kit, text: &str) -> bool {
+    let c = &kit.c;
+    let frame = egui::Frame::new().fill(kit.faded(c.error_band, c.notice_opacity)).corner_radius(kit.radius(c.control_radius)).inner_margin(Kit::margin(c.notice_pad_x, c.notice_pad_y));
+    frame
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                crate::icons::draw(ui, kit.tokens.type_scale.get(TypeRole::Body).size, Icon::Alert, kit.ink(c.negative_ink));
+                ui.vertical(|ui| {
+                    let heading = ui.add(egui::Label::new(kit.text(text, TypeRole::Body, c.overlay_ink)).wrap());
+                    ui.ctx().accesskit_node_builder(heading.id, |node| {
+                        node.set_role(egui::accesskit::Role::Alert);
+                        node.set_label(text);
+                    });
+                    kit_ui::button(ui, kit, Kind::Secondary, Size::Small, crate::chrome::TRY_AGAIN).clicked()
+                })
+                .inner
+            })
+            .inner
+        })
+        .inner
+}
+
+pub fn failure(ui: &mut Ui, kit: &Kit, text: &str, on_plate: bool) -> bool {
+    if on_plate { plate_failure(ui, kit, text) } else { panel_failure(ui, kit, text) }
+}
+
 pub fn failure_line(ui: &mut Ui, kit: &Kit, scoped: &Scoped, acts: &mut Vec<Act>) {
     if let Some(text) = failure_text(&scoped.write)
-        && kit_ui::notice(ui, kit, kit_ui::Severity::Error, &text, Some(crate::chrome::TRY_AGAIN))
+        && failure(ui, kit, &text, scoped.on_plate)
     {
         acts.push(Act::app(retry(&scoped.scope)));
     }
@@ -519,7 +550,7 @@ fn popover(ctx: &egui::Context, kit: &Kit, app: &App, inputs: &Inputs<'_>, id: e
             ui.add(egui::Label::new(kit.text(NO_CAMPAIGN, TypeRole::Label, c.quiet_ink)).wrap());
             return;
         };
-        let scoped = Scoped::of(app, inputs, scope);
+        let scoped = Scoped { on_plate: true, ..Scoped::of(app, inputs, scope) };
         egui::ScrollArea::vertical().id_salt("map settings body").max_height(height).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = c.popover_gap;
             fog_row(ui, kit, app, &scoped, acts);
