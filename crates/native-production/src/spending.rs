@@ -9,7 +9,7 @@ use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, ParamSpec, Shape, Shown, State};
 use replay_data::rows::{EquipmentDomain, OutputPurpose, ProductionCoverageRow, ProductionTotalRow, TableId};
 use widget_core::model::Paint;
-use widget_core::{Bound, Fixed, TextValue, Value};
+use widget_core::{Bound, Fixed, Value};
 
 use crate::tree::{self, Id, Part, Tree, Whole, ic, not_recorded};
 
@@ -295,22 +295,20 @@ impl Kinds {
         if token == 0 {
             return Part::named(MID_NO_TYPE, "~type", TYPE_NOT_RECORDED, None);
         }
-        let name = if !lexical.complete() {
-            TextValue::NotRecorded(reason(&lexical.refusal(TableId::LexicalTokens)))
-        } else {
-            match lexical.find(u128::from(token)).and_then(|slot| lexical.text(self.literal, slot)).filter(|t| !t.is_empty()).map(std::str::from_utf8) {
-                Some(Ok(spelling)) => names.text(spelling),
-                Some(Err(_)) => TextValue::NotRecorded(reason("The equipment type token is not UTF-8")),
-                None => TextValue::NotRecorded(reason(&format!("Lexical tokens lack equipment type token {token}"))),
-            }
-        };
-        Part { code: MID_TYPE | u64::from(token), key: format!("t{token}"), name, paint: None, art: None }
+        let (code, key) = (MID_TYPE | u64::from(token), format!("t{token}"));
+        if !lexical.complete() {
+            return Part::missing(code, key, &lexical.refusal(TableId::LexicalTokens));
+        }
+        match lexical.find(u128::from(token)).and_then(|slot| lexical.text(self.literal, slot)).filter(|t| !t.is_empty()).map(std::str::from_utf8) {
+            Some(Ok(spelling)) => Part::looked(code, key, names, spelling),
+            Some(Err(_)) => Part::missing(code, key, "The equipment type token is not UTF-8"),
+            None => Part::missing(code, key, &format!("Lexical tokens lack equipment type token {token}")),
+        }
     }
 }
 
 pub(crate) fn design_part(designs: &mut Designs, at: &Hour<'_>, holders: &Holders, variant: u64) -> Part {
-    let design = designs.design(at, holders, variant);
-    Part { code: variant.saturating_add(1), key: format!("v{variant}"), name: design.name, paint: None, art: Some(design.art) }
+    Part::designed(variant.saturating_add(1), format!("v{variant}"), designs.design_keyed(at, holders, variant))
 }
 
 pub struct Spending {
@@ -464,7 +462,7 @@ impl Spending {
         for (&slot, held) in &by_slot {
             let Some(country) = holders.country(slot) else { continue };
             let (whole, tree) = self.build(at, holders, held);
-            tree::emit(&mut self.shown, slot, country, whole, &tree, &mut ids);
+            tree::emit(&mut self.shown, slot, country, whole, &tree, &mut ids, None);
         }
         let unplaced = u32::try_from(unplaced.len()).unwrap_or(u32::MAX);
         let refused = (unplaced > 0).then(|| reason(&holders.holding().unresolved().unwrap_or_else(|| UNPLACED.to_owned())));

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use dataset::stream::Reading;
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Registration, State};
-use replay_data::rows::{AirForcePartRow, AirForceTotalRow, CountryGameScoreRow, CountryNukeTotalRow, CountryRow, LexicalTokenRow, NavyClassRow, NavyTotalRow, NukeRow, Recorded, TableId, TagHolderRow, TagNameRow, TerritoryTotalRow, VariantDefinitionRow};
+use replay_data::rows::{AirForcePartRow, AirForceTotalRow, AirForceWingKindRow, AirForceWingSignatureRow,CountryGameScoreRow, CountryNukeTotalRow, CountryRow, LexicalTokenRow, NavyClassRow, NavyTotalRow, NukeRow, Recorded, TableId, TagHolderRow, TagNameRow, TerritoryTotalRow, VariantDefinitionRow};
 use timeline::Span;
 use views::{OptionValue, Program, View};
 use widget_core::model::{Cell, Column, Paint, RowKey, Table};
@@ -125,7 +125,18 @@ fn air_force_size_is_a_function_of_the_recording_and_pinned() {
 
 #[test]
 fn navy_size_is_a_function_of_the_recording_and_pinned() {
-    pinned(Registration::Stream(&crate::navy::DATASET), 1, "4623 bytes 9835556cd81cf07944486e64e16cebadebab9b3e105b26837b5be67aa2d5330a");
+    use dataset::country_series::Said;
+    let navy = &crate::navy::NAVY;
+    let chosen = |given: &[(&str, &str)]| crate::navy::series_for(&navy.instance(navy.params(given.iter().copied()).unwrap())).parts[0];
+    assert_eq!(chosen(&[]).value, "roster_ships", "ships counted for the country holding the fleet by default, as the old view did");
+    assert_eq!(chosen(&[("measure", "strength")]).value, "roster_strength_raw");
+    assert_eq!(chosen(&[("ownership", "logical")]).value, "logical_ships");
+    assert_eq!(chosen(&[("measure", "strength"), ("ownership", "logical")]).value, "logical_strength_raw");
+    assert_eq!(chosen(&[]).said(Some(12), || None), Said::Value(1_200_000), "a ship count is held in hundred-thousandths, so it reads whole beside a hull strength");
+    assert_eq!(chosen(&[("measure", "strength")]).said(Some(1_234_567), || None), Said::Value(1_234_567), "a hull strength is held as recorded");
+    let race = crate::navy::RACE.options([("measure".to_owned(), OptionValue::Choice(std::sync::Arc::from("strength")))]).unwrap();
+    assert_eq!(crate::navy::measured(&race).label, "Current hull strength (HP)");
+    pinned(Registration::Stream(&crate::navy::DATASET), 2, "7284 bytes 60efc77994a5341446c886e03b2072d0de8a0d45086051de36331b2b4880856c");
 }
 
 #[test]
@@ -304,8 +315,8 @@ fn labels() -> Arc<State> {
 }
 
 const LINE_VIEWS: &[(&View, Option<&View>, u8)] = &[
-    (&crate::lines::AIR_FORCE_LINES, Some(&crate::air_force::RACE), 0),
-    (&crate::lines::NAVY_LINES, Some(&crate::navy::RACE), 0),
+    (&crate::lines::AIR_FORCE_LINES, None, 0),
+    (&crate::lines::NAVY_LINES, Some(&crate::navy::RACE), crate::navy::DECIMALS),
     (&crate::lines::NUCLEAR_LINES, Some(&crate::nuclear::RACE), 0),
     (&crate::lines::TERRITORY_LINES, Some(&crate::territory::RACE), 0),
     (&crate::lines::POLITICAL_POWER_LINES, None, 5),
@@ -471,7 +482,8 @@ fn share_state(rows: &[(Option<&str>, &str, Option<i64>)]) -> State {
 }
 
 fn shares(state: &State) -> (Option<i128>, Vec<(String, Option<i128>)>) {
-    let model = crate::territory_share::share(state, 9).unwrap();
+    let every = crate::territory_share::SHARE.options([("top".to_owned(), views::OptionValue::Count(None))]).unwrap();
+    let model = crate::territory_share::share_with(&every, state, 9).unwrap();
     let value = model.rows.column(widget_breakdown::col::VALUE).unwrap();
     let parts = model.rows.rows().iter().map(|row| (row.key.as_str().to_owned(), row.cells[value].value().and_then(widget_core::Value::exact).map(Fixed::units))).collect();
     (model.spec.0.whole.exact().map(Fixed::units), parts)
@@ -488,6 +500,13 @@ fn the_territory_share_is_each_countrys_part_of_the_world_with_the_land_no_count
     assert_eq!(shares(&worldless), (None, owned(&[("KAA#1", Some(6))])), "the world not recorded leaves the whole unknown and keeps each recorded country");
     let model = crate::territory_share::share(&all, 9).unwrap();
     assert_eq!((model.spec.0.form, &*model.spec.0.label), (widget_breakdown::Form::Parts, "Controlled"), "the share is drawn in the parts form");
+    assert_eq!(model.spec.0.period.as_ref().and_then(TextValue::text).map(|t| t.as_str()), Some("Share of world states"), "the denominator the old share named");
+    let keys: Vec<&str> = model.rows.rows().iter().map(|row| row.key.as_str()).collect();
+    assert_eq!(keys.last(), Some(&crate::territory_share::REST_OF_WORLD), "by default the top ten and the remainder: {keys:?}");
+    let occupied = crate::territory_share::SHARE.options([("rule".to_owned(), views::OptionValue::Choice(std::sync::Arc::from("occupied")))]).unwrap();
+    let model = crate::territory_share::share_with(&occupied, &all, 9).unwrap();
+    assert_eq!(model.spec.0.period.as_ref().and_then(TextValue::text).map(|t| t.as_str()), Some("Share of all occupied states"));
+
     let view = &crate::territory_share::SHARE;
     assert_eq!((view.kind, view.view, view.title, view.label), ("territory", "share", "Territory", "Share"), "the old app's kind, view, title and label");
     assert_eq!(view.hosted(), Ok(()));
@@ -596,6 +615,7 @@ fn air_mix_campaign(count: u32, hours: u32, variant: Variant, include_parts: boo
         let step = h / 20;
         let mut air = Vec::new();
         let mut parts = Vec::new();
+        let mut wings = Vec::new();
         for slot in 0..count {
             let total = match slot {
                 0 => value(30 + step * 3),
@@ -609,7 +629,21 @@ fn air_mix_campaign(count: u32, hours: u32, variant: Variant, include_parts: boo
                 8 => value(14),
                 _ => value(10 + slot + step),
             };
-            air.push(AirForceTotalRow { slot, roster_planes: total, ..Default::default() });
+            let (roster_wings, effective_planes, effective_wings) = match slot {
+                0 => (value(3), value(99), value(3)),
+                6 => (value(1), value(0), value(0)),
+                _ => (value(0), value(0), value(0)),
+            };
+            air.push(AirForceTotalRow { slot, roster_planes: total, roster_wings, effective_planes, effective_wings });
+            match slot {
+                0 => wings.extend([
+                    AirForceWingKindRow { slot, ownership: 0, signature: 1, wings: 2 },
+                    AirForceWingKindRow { slot, ownership: 0, signature: 2, wings: 1 },
+                    AirForceWingKindRow { slot, ownership: 1, signature: 1, wings: 3 },
+                ]),
+                6 => wings.push(AirForceWingKindRow { slot, ownership: 0, signature: 9, wings: 1 }),
+                _ => {}
+            }
             match slot {
                 0 => {
                     parts.push(AirForcePartRow { slot, ownership: 0, variant: Some(101), planes: value(12 + step) });
@@ -643,6 +677,12 @@ fn air_mix_campaign(count: u32, hours: u32, variant: Variant, include_parts: boo
         snapshot(synthetic, TableId::AirForceTotals, &air);
         if include_parts {
             snapshot(synthetic, TableId::AirForceParts, &parts);
+            snapshot(synthetic, TableId::AirForceWingKinds, &wings);
+            let signatures = [
+                AirForceWingSignatureRow { number: 1, variants: AirForceWingSignatureRow::encode(&[101, 102]) },
+                AirForceWingSignatureRow { number: 2, variants: AirForceWingSignatureRow::encode(&[101, 103]) },
+            ];
+            snapshot(synthetic, TableId::AirForceWingSignatures, &signatures);
         }
     });
     let last = i32::try_from(hours).unwrap() - 1;
@@ -753,6 +793,79 @@ fn air_force_size_mix_projects_shares_from_baked_parts_and_matches_its_widget() 
     assert_eq!(model.rows.rows()[0].key.as_str(), "K06#6");
 }
 
+fn air_force_instance(measure: &str, ownership: &str) -> dataset::Instance {
+    let descriptor = &crate::air_force_parts::AIR_FORCE_PARTS;
+    descriptor.instance(descriptor.params([("measure", measure), ("ownership", ownership)]).unwrap())
+}
+
+#[test]
+fn air_force_parts_count_wings_or_planes_for_the_roster_owner_or_the_country_they_fight_for() {
+    let registration = Registration::Chain(&crate::air_force_parts::DATASET);
+    let mix = air_mix_campaign(12, 120, ORDINARY, true);
+    let fixed = bake::testing::fixed_campaign();
+    for (measure, ownership) in [("wings", "roster"), ("wings", "effective"), ("planes", "effective")] {
+        let instance = air_force_instance(measure, ownership);
+        bake::testing::check_dataset(&mix, registration, &instance, &[33, 70]).unwrap();
+        bake::testing::check_dataset(&fixed, registration, &instance, &[50, 120]).unwrap();
+    }
+    let read = |measure: &str, ownership: &str| bake::testing::states(&mix, registration, &air_force_instance(measure, ownership)).remove(&10).unwrap();
+    let cell = |state: &State, row: &str, column: &str| {
+        let at = state.table.column(column).unwrap_or_else(|| panic!("missing column {column}"));
+        state.table.cell(state.table.position(&RowKey::from(row)).unwrap_or_else(|| panic!("missing row {row}")), at).clone()
+    };
+    let label = |state: &State, column: &str| state.table.columns()[state.table.column(column).unwrap_or_else(|| panic!("missing column {column}"))].label.to_string();
+
+    let wings = read("wings", "roster");
+    assert_eq!(wings.missing, None);
+    assert_eq!(integer(&cell(&wings, "K00#0", "planes")), Some(3), "the roster owner's air wings");
+    assert_eq!(integer(&cell(&wings, "K00#0", "part:zq_skyblade")), Some(2), "a wing whose recorded composition is all of one archetype is a wing of that archetype");
+    assert_eq!(integer(&cell(&wings, "K00#0", "part::mixed/zq_skyblade+zq_cloudram")), Some(1), "a wing of two archetypes is a mixed wing");
+    assert_eq!(label(&wings, "part::mixed/zq_skyblade+zq_cloudram"), "Mixed types: Skyblade / Cloudram");
+    assert_eq!(cell(&wings, "K00#0", "composition"), Cell::Empty);
+    assert_eq!(integer(&cell(&wings, "K06#6", "part::composition/9")), Some(1), "a wing whose composition is not recorded stays its own part");
+    assert_eq!(label(&wings, "part::composition/9"), crate::air_force_parts::UNAVAILABLE);
+
+    let fights_for = read("wings", "effective");
+    assert_eq!(integer(&cell(&fights_for, "K00#0", "planes")), Some(3), "the wings fighting for the country");
+    assert_eq!(integer(&cell(&fights_for, "K00#0", "part:zq_skyblade")), Some(3), "only the wings of the chosen ownership are split");
+
+    let planes = read("planes", "effective");
+    assert_eq!(integer(&cell(&planes, "K00#0", "planes")), Some(99), "the aircraft fighting for the country");
+    assert_eq!(integer(&cell(&planes, "K00#0", "part:zq_cloudram")), Some(99), "the aircraft parts of the chosen ownership");
+    assert_eq!(cell(&planes, "K00#0", "composition"), Cell::Empty);
+}
+
+#[test]
+fn air_force_size_views_pass_the_chosen_count_and_the_race_splits_bars_by_aircraft_type() {
+    let chosen = |view: &'static View, split: bool| {
+        let mut given = vec![("measure".to_owned(), OptionValue::Choice(Arc::from("wings"))), ("ownership".to_owned(), OptionValue::Choice(Arc::from("effective")))];
+        if split {
+            given.push(("split".to_owned(), OptionValue::Toggle(true)));
+        }
+        view.options(given).unwrap()
+    };
+    for view in [&crate::air_force::RACE, &crate::air_force_parts::MIX, &crate::lines::AIR_FORCE_LINES] {
+        assert_eq!(view.hosted(), Ok(()), "{}", view.id());
+        let sources = view.sources(&chosen(view, false)).unwrap();
+        assert_eq!((sources[0].params.get("measure"), sources[0].params.get("ownership")), (Some("wings"), Some("effective")), "{} reads the count it was given", view.id());
+        let defaults = view.sources(&view.options([]).unwrap()).unwrap();
+        assert_eq!((defaults[0].params.get("measure"), defaults[0].params.get("ownership")), (Some("planes"), Some("roster")), "{} counts planes for the roster owner by default", view.id());
+    }
+    let race = &crate::air_force::RACE;
+    let Program::Bars(bind) = race.program else { panic!("air-force-size/race is a bars view") };
+    let registration = Registration::Chain(&crate::air_force_parts::DATASET);
+    let options = chosen(race, true);
+    let at10 = bake::testing::states(&air_mix_campaign(12, 120, ORDINARY, true), registration, &race.sources(&options).unwrap()[0]).remove(&10).unwrap();
+    let model = widget_bars::project_population(&bind(&options), &at10.table, &widget_bars::Population::default(), 10).unwrap();
+    let k00 = model.rows.position(&RowKey::from("K00#0")).unwrap();
+    assert_eq!(integer(model.rows.cell(k00, model.rows.column(widget_bars::col::VALUE).unwrap())), Some(3));
+    let skyblade = model.rows.columns().iter().position(|c| &*c.label == "Skyblade").expect("the split race has a part per aircraft type");
+    assert_eq!(integer(model.rows.cell(k00, skyblade)), Some(3));
+    let unsplit = chosen(race, false);
+    let model = widget_bars::project_population(&bind(&unsplit), &at10.table, &widget_bars::Population::default(), 10).unwrap();
+    assert!(model.rows.columns().iter().all(|c| &*c.label != "Skyblade"), "the race binds only its total unless split");
+}
+
 fn navy_mix_campaign(count: u32, hours: u32, variant: Variant, include_classes: bool) -> Campaign {
     let id = move |slot: u32| variant.ids + slot;
     let recording = recording(hours.div_ceil(720), |synthetic, h| {
@@ -782,12 +895,16 @@ fn navy_mix_campaign(count: u32, hours: u32, variant: Variant, include_classes: 
                 7 => value(5),
                 _ => value(4 + slot + step),
             };
-            navy.push(NavyTotalRow { slot, roster_ships: total, ..Default::default() });
+            let held = |n: i64| Recorded::Value(n);
+            navy.push(match slot {
+                0 => NavyTotalRow { slot, roster_ships: total, roster_strength_raw: held(150_000_000), logical_ships: held(55), logical_strength_raw: held(42_000_000), ..Default::default() },
+                _ => NavyTotalRow { slot, roster_ships: total, ..Default::default() },
+            });
             match slot {
                 0 => {
-                    classes.push(NavyClassRow { slot, ownership: 0, class: 20, ships: i64::from(12 + step), strength_raw: Recorded::NotRecorded });
-                    classes.push(NavyClassRow { slot, ownership: 0, class: 21, ships: i64::from(6 + step), strength_raw: Recorded::NotRecorded });
-                    classes.push(NavyClassRow { slot, ownership: 1, class: 21, ships: 55, strength_raw: Recorded::NotRecorded });
+                    classes.push(NavyClassRow { slot, ownership: 0, class: 20, ships: i64::from(12 + step), strength_raw: held(100_000_000) });
+                    classes.push(NavyClassRow { slot, ownership: 0, class: 21, ships: i64::from(6 + step), strength_raw: held(50_000_000) });
+                    classes.push(NavyClassRow { slot, ownership: 1, class: 21, ships: 55, strength_raw: held(42_000_000) });
                 }
                 1 | 4 => {}
                 2 => {
@@ -861,6 +978,21 @@ fn navy_classes_names_ship_classes_checks_reconciliation_and_is_pinned() {
     assert_eq!(integer(at10.table.cell(k06, col("part::ship/999"))), Some(7));
     let k07 = row("K07#7");
     assert_eq!(integer(at10.table.cell(k07, col("part:class:zq_ironbarge"))), Some(5));
+    let descriptor = registration.descriptor();
+    let other = |given: &[(&str, &str)]| bake::testing::states(&ordinary, registration, &descriptor.instance(descriptor.params(given.iter().copied()).unwrap()));
+    let hull = other(&[("measure", "strength")]);
+    let hull10 = &hull[&10];
+    let hull_col = |key: &str| hull10.table.column(key).unwrap_or_else(|| panic!("missing column {key}"));
+    let hull_k00 = hull10.table.position(&RowKey::from("K00#0")).unwrap();
+    assert_eq!(hull10.table.cell(hull_k00, hull_col("ships")).value().and_then(widget_core::Value::exact), Some(Fixed::new(150_000_000, 5).unwrap()), "the hull strength of the fleets the country holds");
+    assert_eq!(hull10.table.cell(hull_k00, hull_col("part:class:zq_skiff")).value().and_then(widget_core::Value::exact), Some(Fixed::new(100_000_000, 5).unwrap()));
+    assert_eq!(hull10.table.cell(hull10.table.position(&RowKey::from("K01#1")).unwrap(), hull_col("ships")).value().and_then(widget_core::Value::exact), Some(Fixed::new(0, 5).unwrap()), "a country with no ships holds no hull strength");
+    let assigned = other(&[("ownership", "logical")]);
+    let assigned10 = &assigned[&10];
+    let assigned_col = |key: &str| assigned10.table.column(key).unwrap_or_else(|| panic!("missing column {key}"));
+    let assigned_k00 = assigned10.table.position(&RowKey::from("K00#0")).unwrap();
+    assert_eq!(integer(assigned10.table.cell(assigned_k00, assigned_col("ships"))), Some(55), "ships counted for the country the fleet is assigned to");
+    assert_eq!(integer(assigned10.table.cell(assigned_k00, assigned_col("part:class:zq_dreadhull"))), Some(55), "only the assigned country's class rows make its mix");
     let at15 = &states[&15];
     let k02 = at15.table.position(&RowKey::from("K02#2")).unwrap();
     assert!(not_recorded(at15.table.cell(k02, at15.table.column("ships").unwrap())).is_some());
@@ -881,7 +1013,7 @@ fn navy_classes_names_ship_classes_checks_reconciliation_and_is_pinned() {
     assert_eq!(rekeyed, bake::testing::stored_digest(&ordinary, registration, &instance, &[33, 70]), "naval.navy-classes is keyed by holder slot");
     bake::testing::check_dataset(&ordinary, registration, &instance, &[33, 70]).unwrap();
     bake::testing::check_dataset(&fixed, registration, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, registration, &instance, &[33, 70], 2, "16116 bytes da3d80a0065c94c5d022a356180aedd0e31113541a3eccf8bb0e6d516bc06198");
+    bake::testing::assert_pin(&ordinary, registration, &instance, &[33, 70], 3, "16116 bytes da3d80a0065c94c5d022a356180aedd0e31113541a3eccf8bb0e6d516bc06198");
 }
 
 #[test]

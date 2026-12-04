@@ -6,7 +6,11 @@ use replay_journal::synthetic::{Input, Sample, Synthetic};
 use replay_recording::columnar_frames::Recording;
 use timeline::Span;
 
+mod commanded;
+mod filled;
 mod scripted;
+
+pub use commanded::{BRANCH as COMMANDS_BRANCH, Packets};
 
 pub const TAGS: [&str; 5] = ["AAA", "BBB", "CCC", "DDD", "EEE"];
 pub const LITERALS: [&str; 3] = ["infantry", "armour", "artillery"];
@@ -502,6 +506,7 @@ pub const WRITTEN: [TableId; 8] = [TableId::TagHolders, TableId::TagNames, Table
 pub struct Covering {
     pub tables: Vec<TableId>,
     pub seed: u64,
+    pub quiet: bool,
 }
 
 impl Covering {
@@ -511,7 +516,11 @@ impl Covering {
 
     pub fn of(tables: impl IntoIterator<Item = TableId>, seed: u64) -> Self {
         let tables: BTreeSet<TableId> = tables.into_iter().filter(|table| !WRITTEN.contains(table)).collect();
-        Self { tables: tables.into_iter().collect(), seed }
+        Self { tables: tables.into_iter().collect(), seed, quiet: false }
+    }
+
+    pub fn quiet(self) -> Self {
+        Self { quiet: true, ..self }
     }
 }
 
@@ -620,6 +629,8 @@ fn ruled(table: TableId, words: &[&str], rng: &mut Rng) -> Option<Val> {
         (TableId::ResearchAssignments, ["outcome"]) => Val::Int(if rng.chance(80) { 0 } else { 1 + i128::from(rng.below(3)) }),
         (TableId::ResearchAssignments, ["ended", "by", "hour"]) if rng.chance(80) => Val::Absent,
         (TableId::Projects, ["state.current", "offset"]) => Val::Int(i128::from(rng.pick(&[0x18u16, 0x168, 0xe8, 0x1e8]))),
+        (TableId::UnitLeaders, ["visibility", "choice"] | ["template", "visibility"]) if rng.chance(85) => Val::Int(0),
+        (TableId::UnitLeaders, ["kind"]) => Val::Int(1 + i128::from(rng.below(2))),
         _ => return None,
     })
 }
@@ -792,7 +803,7 @@ impl Generating {
         let links = (0..kinds.len().min(64))
             .filter(|&field| linked && (names[field].iter().any(|word| LINK_WORDS.contains(word)) || (table == TableId::OperationCompletions && names[field] == ["id"])))
             .fold(0u64, |mask, field| mask | (1u64 << field));
-        Self { table, names, set, nullable, links, linked, late: LATE.contains(&table), blind: BLIND_EARLY.contains(&table), planned: 0, sunk: Vec::new(), log: is_log(table), rows: BTreeMap::new(), counter: 0, refusal: None, written: None, snapshotted: false, scripted: scripted::SCRIPTED.contains(&table), added: scripted::ADDED.contains(&table), at: (0, 0) }
+        Self { table, names, set, nullable, links, linked, late: LATE.contains(&table), blind: BLIND_EARLY.contains(&table), planned: 0, sunk: Vec::new(), log: is_log(table), rows: BTreeMap::new(), counter: 0, refusal: None, written: None, snapshotted: false, scripted: scripted::SCRIPTED.contains(&table) || filled::SCRIPTED.contains(&table), added: scripted::ADDED.contains(&table) || filled::ADDED.contains(&table), at: (0, 0) }
     }
 
     fn field_value(&self, field: usize, kind: Kind, hour: i32, rng: &mut Rng) -> Val {
@@ -861,7 +872,7 @@ impl Generating {
         compose(bits, x, y, z)
     }
 
-    fn evolve(&mut self, seed: u64, hour: i32) -> bool {
+    fn evolve(&mut self, seed: u64, hour: i32, quiet: bool) -> bool {
         let mut rng = Rng::new(&[seed, self.table.index() as u64, u64::from(hour.unsigned_abs())]);
         let mut changed = false;
         self.refusal = match self.refusal {
@@ -870,7 +881,7 @@ impl Generating {
                 changed = true;
                 None
             }
-            None if rng.chance(2) => {
+            None if !quiet && rng.chance(2) => {
                 changed = true;
                 Some((rng.pick(&[Coverage::Truncated, Coverage::Unavailable, Coverage::NotRecorded]), 1 + rng.below(3) as u8))
             }
@@ -948,6 +959,9 @@ impl Generating {
     }
 
     fn rows(&self) -> TableRows {
+        if filled::SCRIPTED.contains(&self.table) {
+            return filled::rows(self.table, self.at.0, self.at.1);
+        }
         if self.scripted {
             return scripted::rows(self.table, self.at.0, self.at.1);
         }
@@ -961,7 +975,7 @@ impl Generating {
             .or_else(|_| built(self.table, 0, &keys, &values))
             .unwrap_or_else(|_| TableRows::empty(self.table));
         let rows = distinct_slots(rows);
-        if self.added { scripted::added(rows, self.at.0, self.at.1) } else { rows }
+        if self.added { filled::added(scripted::added(rows, self.at.0, self.at.1), self.at.0, self.at.1) } else { rows }
     }
 }
 
@@ -994,12 +1008,13 @@ pub fn is_log(table: TableId) -> bool {
 
 struct Generated {
     seed: u64,
+    quiet: bool,
     tables: Vec<Generating>,
 }
 
 impl Generated {
     fn new(covering: &Covering) -> Self {
-        Self { seed: covering.seed, tables: covering.tables.iter().map(|&table| Generating::new(table)).collect() }
+        Self { seed: covering.seed, quiet: covering.quiet, tables: covering.tables.iter().map(|&table| Generating::new(table)).collect() }
     }
 
     fn begin_run(&mut self) {
@@ -1011,7 +1026,7 @@ impl Generated {
     fn write(&mut self, synthetic: &mut Synthetic, hour: i32, planned: bool) {
         for table in &mut self.tables {
             if planned {
-                let changed = table.evolve(self.seed, hour) || table.added;
+                let changed = table.evolve(self.seed, hour, self.quiet) || table.added;
                 let coverage = table.refusal.map_or(Coverage::Complete, |(coverage, _)| coverage);
                 if changed || table.written.is_none() {
                     table.written = Some((table.rows(), coverage));

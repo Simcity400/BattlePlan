@@ -307,6 +307,7 @@ fn a_wrong_revision_line_or_generation_and_a_failed_next_projection_are_rejected
     assert_eq!(rig.export.answer(main, answered(other_line, GENERATION)), Err(Rejected::Another { asked: main.at, answered: other_line }));
     assert_eq!(rig.export.answer(main, answered(main.at, GENERATION + 1)), Err(Rejected::Generation { asked: GENERATION, answered: GENERATION + 1 }));
     assert_eq!(rig.export.answer(main, Reply::Table(Err(Refusal::Late))), Err(Rejected::Late), "a late reply is not an answer");
+    assert_eq!(rig.export.answer(main, Reply::Table(Err(Refusal::Superseded))), Err(Rejected::Superseded), "a reply from a revision the recorder rewrote is not an answer");
     let stranger = Question { at: At { hour: 11, ..main.at }, ..main.clone() };
     assert_eq!(rig.export.answer(&stranger, reply(&stranger)), Err(Rejected::NotAsked), "a reply to a question this frame never asked is refused");
     assert_eq!(waits(&rig.ready(&ten.key)), [Wait::Answer { hour: 10 }], "every rejected reply leaves the frame waiting");

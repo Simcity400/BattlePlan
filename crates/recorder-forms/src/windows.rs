@@ -72,6 +72,7 @@ pub struct LogForm {
     fields: Vec<Option<u16>>,
     child_fields: Vec<Option<u16>>,
     key_at: Option<u16>,
+    child_key_at: Option<u16>,
     named: Option<(&'static Naming, Columns, Vec<bool>)>,
     facts: Facts,
 }
@@ -90,13 +91,18 @@ pub fn log_form(reader: &Reader, decl: &'static Decl, registration: Registration
     });
     let key_at = crate::logs::keyed(decl).then(|| crate::logs::key_field(&fields));
     let child_fields = crate::logs::child_fields(descriptor, decl);
+    let child_key_at = crate::logs::names_children(decl).then(|| crate::logs::key_field(&child_fields));
     let counts = reader.form(&format!("{name}{}", crate::COUNTS));
-    Ok(LogForm { name: decl.name, index, children, counts, fields, child_fields, key_at, named, facts: facts.clone() })
+    Ok(LogForm { name: decl.name, index, children, counts, fields, child_fields, key_at, child_key_at, named, facts: facts.clone() })
 }
 
 impl LogForm {
     fn name_key(&self, cells: &[Cell<'static>], first: u16) -> Result<Option<NameKey>, Refusal> {
-        let Some(at) = self.key_at else { return Ok(None) };
+        self.key_in(cells, first, self.key_at)
+    }
+
+    fn key_in(&self, cells: &[Cell<'static>], first: u16, at: Option<u16>) -> Result<Option<NameKey>, Refusal> {
+        let Some(at) = at else { return Ok(None) };
         match cells.get(usize::from(first + at)).and_then(bytes) {
             None | Some([]) => Ok(None),
             Some(held) => NameKey::of(held).map(Some).map_err(|why| damaged(self.name, format!("a name key that does not read: {why:?}"))),
@@ -177,7 +183,7 @@ fn counted(reader: &Reader, line: &Line, generation: &Generation, form: &LogForm
     let key = [crate::logs::count_key(filter.column, *value)];
     let mut through: Vec<(RunId, i32)> = Vec::new();
     for (stretch, _) in births {
-        let lit = standings.runs.iter().filter(|run| run.first <= stretch.last.min(hour) && run.last >= stretch.first && matches!(run.stood, Stood::Held { run: held, .. } if held == stretch.run)).filter(|run| matches!(light(form.name, &run.stood), Ok(None))).map(|run| run.last.min(stretch.last).min(hour)).max();
+        let lit = standings.runs.iter().filter(|run| run.first <= stretch.last.min(hour) && run.last >= stretch.first && matches!(run.stood, Stood::Held { run: held, .. } if held == stretch.run)).filter(|run| matches!(light(form.name, &run.stood), Ok(None | Some(Dark::Blind(_))))).map(|run| run.last.min(stretch.last).min(hour)).max();
         let Some(last) = lit else { continue };
         match through.iter_mut().find(|(run, _)| *run == stretch.run) {
             Some((_, held)) => *held = (*held).max(last),
@@ -342,8 +348,16 @@ fn children(reader: &Reader, line: &Line, generation: &Generation, form: &LogFor
             };
             let Some(&owner) = at.get(&(origin, parent as u64)) else { continue };
             let child_hour = cells.get(usize::from(CHILD_HOUR)).and_then(number).and_then(|hour| i32::try_from(hour).ok()).ok_or_else(|| damaged(form.name, "a child row with no hour"))?;
-            let key = found[owner].3.id.to_string();
-            let child_cells = if form.key_at.is_some() { form.whole_cells(cells, CHILD_FIRST_CELL)? } else { form.cells(cells, CHILD_FIRST_CELL, &key, hour, None)? };
+            let occurrence = &found[owner].3;
+            let child_cells = match (form.child_key_at, form.key_at) {
+                (Some(at), _) => {
+                    let name_key = form.key_in(cells, CHILD_FIRST_CELL, Some(at))?;
+                    let row = crate::logs::child_row(occurrence.id, occurrence.children.len());
+                    form.cells(cells, CHILD_FIRST_CELL, row.as_str(), hour, name_key.as_ref())?
+                }
+                (None, Some(_)) => form.whole_cells(cells, CHILD_FIRST_CELL)?,
+                (None, None) => form.cells(cells, CHILD_FIRST_CELL, &occurrence.id.to_string(), hour, None)?,
+            };
             let child = Child { hour: child_hour, cells: child_cells };
             found[owner].3.children.push(child);
         }

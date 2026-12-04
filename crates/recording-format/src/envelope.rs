@@ -195,6 +195,16 @@ pub fn read_footer(bytes: &[u8; FOOTER_BYTES], end: u64) -> Option<Footer> {
 }
 
 pub fn last_footer<R: ReadAt + ?Sized>(file: &R) -> Result<(Footer, Vec<u8>), Refused> {
+    let mut tries = 0;
+    loop {
+        match scan_footers(file) {
+            Err(Refused::Io { kind: std::io::ErrorKind::UnexpectedEof, .. }) if tries < 3 => tries += 1,
+            found => return found,
+        }
+    }
+}
+
+fn scan_footers<R: ReadAt + ?Sized>(file: &R) -> Result<(Footer, Vec<u8>), Refused> {
     const WINDOW: u64 = 1 << 16;
     let length = file.len()?;
     let lowest = (HEADER_BYTES + FOOTER_BYTES) as u64;
@@ -226,7 +236,7 @@ pub fn last_footer<R: ReadAt + ?Sized>(file: &R) -> Result<(Footer, Vec<u8>), Re
     Err(Refused::NoRevision)
 }
 
-fn verified_root<R: ReadAt + ?Sized>(file: &R, footer: &Footer) -> Result<Option<Vec<u8>>, Refused> {
+pub(crate) fn verified_root<R: ReadAt + ?Sized>(file: &R, footer: &Footer) -> Result<Option<Vec<u8>>, Refused> {
     let Ok(stored) = usize::try_from(footer.stored) else { return Ok(None) };
     let mut root = vec![0; stored];
     file.read_at(footer.root, &mut root)?;

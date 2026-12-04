@@ -93,6 +93,70 @@ fn closing_the_shown_recording_stops_playback_and_ends_its_export_configuration(
     assert_eq!(app.step(AppEvent::ExportOf(Target::Map)), Outcome::refuse(NOTHING_TO_EXPORT));
 }
 
+fn followed(app: &mut App, role: Role) -> (crate::session::Recording, Token) {
+    let recording = app.campaigns().shown().map(|(recording, _)| recording.clone()).expect("a shown campaign");
+    let effects = app.step(AppEvent::Campaign(role, CampaignEvent::Superseded { revision: recording.revision.clone(), hour: None })).effects();
+    let [AppEffect::Campaign(asked, CampaignEffect::Follow { token, path, joins })] = &effects[..] else { panic!("a rewritten revision asks for one reopening: {effects:?}") };
+    assert_eq!((*asked, path, joins), (role, &recording.path, &crate::session::Joins::new()), "the same recording, with the same chosen parents");
+    (recording, *token)
+}
+
+#[test]
+fn a_rewritten_recording_reopens_at_its_newest_revision_with_the_same_history_hour_and_playing_clock() {
+    let mut app = start();
+    let role = open(&mut app, 0);
+    app.step(AppEvent::Playback(PlaybackEvent::Seek(130)));
+    app.step(AppEvent::Playback(PlaybackEvent::Play));
+    app.step(AppEvent::Tick(0.5));
+    assert_eq!(app.step(AppEvent::Campaign(role, CampaignEvent::Superseded { revision: "a revision this reader never held".into(), hour: None })), Outcome::Ignored(Ignored::Stale), "only a read of the revision the slot holds starts a reopening");
+    let (held, token) = followed(&mut app, role);
+    let Some(Campaign::Open { following: Some(following), branch, .. }) = app.campaigns().slot(role).map(|slot| slot.state().clone()) else { panic!("the slot keeps its campaign while the newest revision opens") };
+    assert_eq!((following.token, following.hour, branch), (token, Some(130), 1), "the event carries the shown hour, which the app fills in from its one clock");
+    assert_eq!(app.campaigns().slot(role).map(|slot| slot.kind()), Some("following"));
+    assert!(app.campaigns().shown().is_some_and(|(recording, _)| recording.revision == held.revision), "the previous picture stays shown while the newest revision opens");
+    assert_eq!(app.step(AppEvent::Campaign(role, CampaignEvent::Superseded { revision: held.revision.clone(), hour: None })), Outcome::Ignored(Ignored::Unchanged), "a second rewritten read while the reopening is under way starts no other");
+    app.step(AppEvent::Tick(0.5));
+    let before = app.sample().unwrap();
+    assert!(before.playing && before.position > 130.5, "the clock plays on while the newest revision opens: {before:?}");
+    let mut newest = held;
+    newest.revision = "the newest revision".into();
+    newest.branches[1].extent.last = 400;
+    let effects = app.step(AppEvent::Campaign(role, CampaignEvent::Opened { token, recording: newest })).effects();
+    assert!(!effects.iter().any(|effect| matches!(effect, AppEffect::Campaign(_, CampaignEffect::Release { .. }))), "the reader is swapped by the shell, never released into an empty slot: {effects:?}");
+    let after = app.sample().unwrap();
+    assert_eq!((after.branch, after.position, after.playing), (before.branch, before.position, true), "the same history at the same hour, still playing");
+    assert!(after.generation > before.generation, "the dashboard and the map ask again, of the newest revision");
+    assert_eq!(app.playback().extent(), Some(playback_clock::Extent { first: 100, last: 400 }));
+    assert_eq!(app.campaigns().shown().map(|(recording, branch)| (recording.revision.as_str(), branch.id)), Some(("the newest revision", 1)));
+    assert_eq!(app.campaigns().slot(role).map(|slot| slot.kind()), Some("open"));
+}
+
+#[test]
+fn a_reopening_that_cannot_show_the_same_history_ends_in_the_named_failure_and_releases_the_reader() {
+    for newest in [None, Some(0), Some(1)] {
+        let mut app = start();
+        let role = open(&mut app, 0);
+        app.step(AppEvent::Playback(PlaybackEvent::Seek(130)));
+        let (held, token) = followed(&mut app, role);
+        let reply = match newest {
+            None => CampaignEvent::NotOpened { token, why: "The recording isn’t there any more.".into() },
+            Some(kept) => {
+                let mut newest = held.clone();
+                newest.revision = "the newest revision".into();
+                newest.branches.retain(|branch| branch.id == kept);
+                newest.branches[0].main = true;
+                newest.branches[0].extent.last = newest.branches[0].extent.last.min(120);
+                CampaignEvent::Opened { token, recording: newest }
+            }
+        };
+        let effects = app.step(AppEvent::Campaign(role, reply)).effects();
+        assert!(effects.iter().any(|effect| matches!(effect, AppEffect::Campaign(r, CampaignEffect::Release { recording }) if *r == role && *recording == held.id)), "{newest:?}: {effects:?}");
+        let Some(Campaign::Failed { why, path, .. }) = app.campaigns().slot(role).map(|slot| slot.state().clone()) else { panic!("{newest:?}: not failed") };
+        let expected = if newest.is_none() { "The recording isn’t there any more." } else { crate::session::NOT_IN_NEWEST };
+        assert_eq!((why.as_str(), path), (expected, held.path.clone()), "{newest:?}: refused by name, never a guessed history or hour");
+    }
+}
+
 #[test]
 fn choosing_another_history_reopens_the_clock_and_keeps_the_hour_when_it_can() {
     let mut app = start();
@@ -608,6 +672,7 @@ fn closing_with_only_an_export_running_cancels_it_and_exits() {
     let mut app = start();
     open(&mut app, 0);
     app.step(AppEvent::ExportOf(Target::Map));
+    app.step(AppEvent::Export(crate::export::ExportEvent::Destination("/videos/out.mp4".into())));
     let [AppEffect::Export(ExportEffect::Start { token, .. })] = app.step(AppEvent::Export(crate::export::ExportEvent::Start)).effects()[..] else { panic!() };
     let leave = app.step(AppEvent::Leave(Leave::Close)).effects();
     super::bake::place_saved(&mut app, &leave);
@@ -637,7 +702,7 @@ pub fn event(app: &App, choice: u8, pick: u32) -> AppEvent {
         10 => AppEvent::Frames(FramesEvent::Set(placement, [Change::Zoom(150), Change::Reads(Reads::Role(role)), Change::Title(Some("T".into()))][pick as usize / 3 % 3].clone())),
         11 => AppEvent::ResetWidget(placement),
         12 => AppEvent::ExportOf(Target::Map),
-        13 => AppEvent::Export([crate::export::ExportEvent::Start, crate::export::ExportEvent::Cancel, crate::export::ExportEvent::Dismiss][pick as usize % 3].clone()),
+        13 => AppEvent::Export([crate::export::ExportEvent::Start, crate::export::ExportEvent::Cancel, crate::export::ExportEvent::Dismiss, crate::export::ExportEvent::Destination("/videos/out.mp4".into())][pick as usize % 4].clone()),
         14 => AppEvent::Leave(if pick % 2 == 0 { Leave::Close } else { Leave::Restart }),
         15 => AppEvent::Leaving([LeavingEvent::Stay, LeavingEvent::Discard, LeavingEvent::Save][pick as usize % 3].clone()),
         16 => AppEvent::SettingsWrite(SaveEvent::Written(awaited(app.settings().awaiting()))),
@@ -969,6 +1034,7 @@ fn an_export_identifies_its_branch() {
     app.step(AppEvent::Campaign(role, CampaignEvent::ChooseBranch(0)));
     assert_eq!(app.export().kind(), "configuring");
     assert_eq!(app.step(AppEvent::Export(crate::export::ExportEvent::PreviewShown { token })), Outcome::Ignored(Ignored::Stale), "the other branch's preview is stale");
+    app.step(AppEvent::Export(crate::export::ExportEvent::Destination("/videos/out.mp4".into())));
     let [AppEffect::Export(ExportEffect::Start { ref job, .. })] = app.step(AppEvent::Export(crate::export::ExportEvent::Start)).effects()[..] else { panic!() };
     assert_eq!((job.branch, job.config.from, job.config.to), (0, 0, 50), "the job names the shown branch and covers its hours");
 }
@@ -1209,6 +1275,7 @@ fn closing_the_recording_a_running_export_reads_cancels_it() {
     let mut app = start();
     let role = open(&mut app, 0);
     app.step(AppEvent::ExportOf(Target::Map));
+    app.step(AppEvent::Export(crate::export::ExportEvent::Destination("/videos/out.mp4".into())));
     let [AppEffect::Export(ExportEffect::Start { token, .. })] = app.step(AppEvent::Export(crate::export::ExportEvent::Start)).effects()[..] else { panic!() };
     let closed = app.step(AppEvent::Campaign(role, CampaignEvent::Close)).effects();
     assert!(closed.contains(&AppEffect::Export(ExportEffect::Cancel { token })), "{closed:?}");
@@ -1302,6 +1369,7 @@ fn a_video_export_that_fails_while_its_prompt_is_open_waits_for_the_answer() {
     let mut app = start();
     open(&mut app, 0);
     app.step(AppEvent::ExportOf(Target::Map));
+    app.step(AppEvent::Export(crate::export::ExportEvent::Destination("/videos/out.mp4".into())));
     let [AppEffect::Export(ExportEffect::Start { token, .. })] = app.step(AppEvent::Export(crate::export::ExportEvent::Start)).effects()[..] else { panic!() };
     app.step(AppEvent::Leave(Leave::Close));
     let failed = app.step(AppEvent::Export(crate::export::ExportEvent::NotFinished { token, why: "The encoder stopped.".into(), partial: None })).effects();
@@ -1445,10 +1513,11 @@ fn a_flip_of_views_keeps_the_options_the_shown_view_does_not_offer_and_reset_wid
     let score = |name: &str| ViewRef { kind: "score".into(), view: name.into() };
     let choice = |name: &str, choices: &[&str]| OptionEntry { name: name.into(), label: name.into(), kind: OptionKind::Choice { choices: choices.iter().map(|c| (*c).to_owned()).collect(), default: choices[0].into() }, single_country: false };
     let toggle = |name: &str| OptionEntry { name: name.into(), label: name.into(), kind: OptionKind::Toggle { default: false }, single_country: false };
+    let number = |name: &str| OptionEntry { name: name.into(), label: name.into(), kind: OptionKind::Number { min: -1_000, max: 1_000 }, single_country: false };
     let entry = |name: &str, options: Vec<OptionEntry>| ViewEntry { view: score(name), title: "Score".into(), category: "Army".into(), min: Size { w: 2, h: 2 }, size: Size { w: 4, h: 4 }, options, times: vec![TimeKind::Follow], map: false };
     let mut catalogue = catalogue();
     catalogue.views.push(entry("race", vec![toggle("split"), choice("mode", &["free", "total"])]));
-    catalogue.views.push(entry("lines", vec![toggle("log"), choice("mode", &["free", "built"])]));
+    catalogue.views.push(entry("lines", vec![toggle("log"), choice("mode", &["free", "built"]), number("to")]));
     catalogue.pages[0].views.push((score("race"), Cell { x: 0, y: 8, w: 4, h: 4 }));
     let mut settings = Settings::default();
     settings.folders.recordings = Some(PathBuf::from("/recordings"));
@@ -1465,13 +1534,16 @@ fn a_flip_of_views_keeps_the_options_the_shown_view_does_not_offer_and_reset_wid
     set(&mut app, Change::Option("split".into(), OptionValue::Toggle(true)));
     set(&mut app, Change::Option("mode".into(), on("total")));
     set(&mut app, Change::View(score("lines")));
-    assert_eq!(options(&app), held(&[("log", OptionValue::Toggle(false)), ("mode", on("free"))]), "a shared option whose value the new view does not accept takes the new view's default");
+    assert_eq!(options(&app), held(&[("log", OptionValue::Toggle(false)), ("mode", on("free")), ("to", OptionValue::Number(None))]), "a shared option whose value the new view does not accept takes the new view's default");
     set(&mut app, Change::Option("log".into(), OptionValue::Toggle(true)));
     set(&mut app, Change::Option("mode".into(), on("built")));
+    set(&mut app, Change::Option("to".into(), OptionValue::Number(Some(-40))));
     set(&mut app, Change::View(score("race")));
     assert_eq!(options(&app), held(&[("split", OptionValue::Toggle(true)), ("mode", on("total"))]), "the race view's own option comes back, and the shared option takes the value it set aside");
     set(&mut app, Change::View(score("lines")));
-    assert_eq!(options(&app), held(&[("log", OptionValue::Toggle(true)), ("mode", on("built"))]), "the lines view's own option comes back across the race view");
+    assert_eq!(options(&app), held(&[("log", OptionValue::Toggle(true)), ("mode", on("built")), ("to", OptionValue::Number(Some(-40)))]), "the lines view's own options come back across the race view");
+    let lines = app.pages().placements().iter().find(|placement| placement.id == id).unwrap().clone();
+    assert_eq!(catalogue.changed(&lines, Change::Option("to".into(), OptionValue::Number(Some(1_001)))).unwrap_err().0, crate::layout::UNOFFERED, "a number outside the option's range is refused");
     set(&mut app, Change::Option("mode".into(), on("free")));
     set(&mut app, Change::View(score("race")));
     assert_eq!(options(&app)["mode"], on("free"), "a shared value the new view accepts is kept");
@@ -1479,7 +1551,8 @@ fn a_flip_of_views_keeps_the_options_the_shown_view_does_not_offer_and_reset_wid
     let saved: PagesDocument = serde_json::from_str(&serde_json::to_string(app.pages().document()).unwrap()).unwrap();
     assert_eq!(&saved, app.pages().document(), "a saved layout carries the options set aside");
     let restored = saved.shown().layout().placements.iter().find(|placement| placement.id == id).unwrap();
-    assert_eq!(catalogue.changed(restored, Change::View(score("lines"))).unwrap().options["log"], OptionValue::Toggle(true), "a restored layout flips back to the values it set aside");
+    let flipped = catalogue.changed(restored, Change::View(score("lines"))).unwrap();
+    assert_eq!((&flipped.options["log"], &flipped.options["to"]), (&OptionValue::Toggle(true), &OptionValue::Number(Some(-40))), "a restored layout flips back to the values it set aside");
 
     let reset = |app: &mut App| {
         let token = layout_write(&app.step(AppEvent::ResetWidget(id)).effects());
@@ -1494,7 +1567,7 @@ fn a_flip_of_views_keeps_the_options_the_shown_view_does_not_offer_and_reset_wid
     assert_eq!(placed(&app), before, "undoing the reset brings them back");
     reset(&mut app);
     set(&mut app, Change::View(score("lines")));
-    assert_eq!(options(&app), held(&[("log", OptionValue::Toggle(false)), ("mode", on("free"))]), "after a reset a flip shows the new view's defaults");
+    assert_eq!(options(&app), held(&[("log", OptionValue::Toggle(false)), ("mode", on("free")), ("to", OptionValue::Number(None))]), "after a reset a flip shows the new view's defaults");
 }
 
 fn start_with(notes: crate::session::CampaignNotes) -> (App, Vec<AppEffect>) {

@@ -198,6 +198,8 @@ fn land_army_parts_splits_battalions_by_unit_group_with_unattributed_refusal_gap
     assert_eq!(foot_row.cells[0].text().and_then(TextValue::text).map(|t| t.as_str()), Some("Foot troops"));
     let unattr_row = at12.table.row(&RowKey::from("#0")).expect("unattributed label row");
     assert_eq!(unattr_row.cells[0].text().and_then(TextValue::text).map(|t| t.as_str()), Some("Unattributed"));
+    assert_eq!(foot_row.cells[1], Cell::Paint(Paint::Series(0)), "a unit group in the recorded order keeps its ordinal");
+    assert_eq!(unattr_row.cells[1], Cell::Paint(dataset::army::UNORDERED), "battalions no recorded group holds are neutral, never a colour picked by their part id");
 }
 
 #[test]
@@ -233,6 +235,9 @@ fn land_army_parts_drops_stale_token_spelling_changed_during_refusal() {
     let states = bake::testing::states(&campaign, reg, &owner);
     assert_eq!(states[&0].table.rows().len(), 3);
     assert_eq!(states[&2].table.rows().len(), 2);
+    for row in states[&0].table.rows() {
+        assert_eq!(row.cells[1], Cell::Paint(dataset::army::UNORDERED), "{}: with no recorded group order every part is neutral", row.key.as_str());
+    }
 }
 
 #[test]
@@ -242,7 +247,7 @@ fn land_army_parts_owner_stored_bytes_and_version_pin() {
     let owner = ARMY_PARTS.instance(ARMY_PARTS.defaults());
     bake::testing::check_dataset(&ordinary, reg, &owner, &CUTS).unwrap();
     bake::testing::check_dataset(&bake::testing::fixed_campaign(), reg, &owner, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, reg, &owner, &CUTS, 2, "4853 bytes 5c1df7c09ae21b763097e2162b6b060cae4a67bbcc7c298aa0889a7e6d2889f2");
+    bake::testing::assert_pin(&ordinary, reg, &owner, &CUTS, 3, "4953 bytes 239f5662ccaae412a732cfe263f2e6b6c6ee68389721bbcbd7c84a30c7bd4ea9");
 }
 
 #[test]
@@ -251,7 +256,7 @@ fn land_army_parts_host_stored_bytes_and_version_pin() {
     let reg = Registration::Chain(&army_parts::DATASET);
     let host = ARMY_PARTS.instance(ARMY_PARTS.params([("count", "host")]).unwrap());
     bake::testing::check_dataset(&ordinary, reg, &host, &CUTS).unwrap();
-    bake::testing::assert_pin(&ordinary, reg, &host, &CUTS, 2, "3827 bytes b21dcd41d4e3a00bdf2bdcfe696b535071c7c88b22c74b492baebd029da96259");
+    bake::testing::assert_pin(&ordinary, reg, &host, &CUTS, 3, "3837 bytes 1c18d5ab9d02f2092e6d290e27efe5d6ec3a0fff870e10ee17ff1d384c22368f");
 }
 
 #[test]

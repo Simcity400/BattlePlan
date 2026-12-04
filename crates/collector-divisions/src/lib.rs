@@ -10,7 +10,7 @@ pub mod orders_parts;
 pub mod province_unit_changes;
 
 #[cfg(any(test, feature = "test-support"))]
-#[path = "../../engine/tests/native/support/unit_world.rs"]
+#[path = "../../engine-visibility/tests/native/support/unit_world.rs"]
 pub mod unit_fixture;
 
 #[cfg(test)]

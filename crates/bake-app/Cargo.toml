@@ -32,6 +32,7 @@ engine-executable.workspace = true
 engine-heap.workspace = true
 game-model.workspace = true
 platform.workspace = true
+recorder-forms.workspace = true
 recording.workspace = true
 recording-facts.workspace = true
 recording-format.workspace = true
@@ -57,7 +58,6 @@ bake = { workspace = true, features = ["test-support"] }
 dashboard-base = { workspace = true, features = ["test-support"] }
 dataset = { workspace = true, features = ["test-support"] }
 native-world.workspace = true
-recorder-forms.workspace = true
 recording-facts.workspace = true
 replay.workspace = true
 replay-frame.workspace = true

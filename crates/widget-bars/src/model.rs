@@ -115,6 +115,7 @@ pub mod col {
     pub const TARGET: &str = "target";
     pub const READOUT: &str = "readout";
     pub const READOUT_NOTE: &str = "readout.note";
+    pub const STATUS: &str = "status";
     pub const SHORTFALL: &str = "readout.shortfall";
     pub const WHOLE: &str = "whole";
     pub const LEFT: &str = "left";
@@ -302,6 +303,10 @@ impl RowMut<'_> {
 
     pub fn caption(self, caption: TextValue) -> Self {
         self.set(col::CAPTION, Cell::Text(caption), "caption")
+    }
+
+    pub fn status(self, status: TextValue) -> Self {
+        self.set(col::STATUS, Cell::Text(status), "status")
     }
 }
 
@@ -616,6 +621,17 @@ impl BarsBuilder {
     pub fn caption(&mut self, caption: TextValue, right: Option<&str>) -> &mut Self {
         self.spec.caption = Some(caption);
         self.spec.caption_right = right.map(Into::into);
+        self
+    }
+
+    pub fn status(&mut self, label: &str) -> &mut Self {
+        if self.table.len() > 0 || self.table.column(col::STATUS).is_some() {
+            self.fail(BuildError::DuplicateColumn(col::STATUS.into()));
+            return self;
+        }
+        let mut columns = self.table.columns().to_vec();
+        columns.push(Column::new(col::STATUS, label));
+        self.table = Table::new(columns);
         self
     }
 

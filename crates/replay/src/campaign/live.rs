@@ -9,9 +9,7 @@ use branch_links::{Clocks, Counters, Evidence as Links, Extent, counters, found_
 use recording_format::{Candidate, CloseRules, Codec, Evidence, FileSink, Join, ReadAt, RecordingFile, RunId, RunStart, StartReason};
 use replay_data::rows::{ClockRow, TableId};
 use recording_writer::{Cadence, Forms, HourTimings, HourWriter, KeptForms, NoForms, Settings as HourSettings, records};
-use recording_writer::compact::{Compacting, THREADS, compact_path_from};
-pub use recording_writer::compact::{Outcome as Compaction, Running, compact_path, spawn, spawn_with};
-pub use recording_writer::compact::{Start, copy_file, synced, temporary};
+pub use recording_writer::cycle::{Cycles, Outcome as Compaction, Pace, Timing};
 pub use recording_writer::{NOT_CONTINUED, not_continued};
 use replay_columnar::{
     envelope,
@@ -157,12 +155,6 @@ pub enum Progress {
     AwaitsFacts,
     Finished,
 }
-
-pub const COMPACTS: bool = true;
-
-pub type Compactor = Arc<dyn Fn(&Path, Start) -> Running + Send + Sync>;
-
-pub const COMPACTING: Compacting = Compacting { codec: CODEC, rules: CloseRules::START, threads: THREADS };
 
 #[derive(Default)]
 struct Branch {
@@ -322,25 +314,12 @@ pub fn cut_back(path: &Path, revision: Revision) -> io::Result<()> {
     file.sync_all()
 }
 
-fn format_revision(revision: Revision) -> recording_format::Revision {
-    recording_format::Revision { number: revision.number, length: revision.length, root: revision.root }
-}
-
-fn compact_with(compactor: Option<&Compactor>, path: &Path, start: Start, stop: &dyn Fn() -> bool) -> Running {
-    match compactor {
-        Some(compactor) => compactor(path, start),
-        None => Running::finished(compact_path_from(path, start, &COMPACTING, stop, copy_file, synced)),
-    }
-}
-
-pub fn compact_ended(path: &Path, compactor: Option<&Compactor>, stop: &dyn Fn() -> bool) -> Option<Running> {
-    if !COMPACTS {
-        return None;
-    }
-    Some(match newest(path) {
-        Ok(newest) => compact_with(compactor, path, Start::Earliest(newest.saved.filter(|saved| *saved != newest.revision).map(format_revision)), stop),
-        Err(error) => Running::finished(Compaction::Failed(error.to_string())),
-    })
+#[cfg(feature = "test-support")]
+pub fn compacted_through_every_hour(path: &Path) -> io::Result<bool> {
+    let file = open_reading(path)?;
+    let settled = recording_format::writer::cycle::Settled::of(&file)?;
+    let hours: u64 = file.runs().iter().map(|run| (i64::from(run.through) - i64::from(run.first) + 1).max(0) as u64).sum();
+    Ok(settled.moving.is_none() && settled.hours == hours)
 }
 
 pub fn save_recording(path: &Path, campaign: &[u8]) -> io::Result<bool> {
@@ -456,9 +435,7 @@ pub struct LiveWriter {
     defined: bool,
     pack: Option<Arc<Vec<u8>>>,
     kept: Option<Revision>,
-    compactor: Option<Compactor>,
-    compacting: Option<(Running, bool)>,
-    compaction: Option<Compaction>,
+    cycles: Cycles,
 }
 
 impl LiveWriter {
@@ -503,9 +480,7 @@ impl LiveWriter {
             defined: false,
             pack: None,
             kept: None,
-            compactor: None,
-            compacting: None,
-            compaction: None,
+            cycles: Cycles::new(CODEC),
         };
         match fs::metadata(path) {
             Ok(_) => writer.take_up()?,
@@ -543,27 +518,20 @@ impl LiveWriter {
         self.kept = revision;
     }
 
-    pub fn compacts_with(&mut self, compactor: Option<Compactor>) {
-        self.compactor = compactor;
+    pub fn paced(&mut self, pace: Arc<dyn Pace>) {
+        self.cycles.paced(pace);
     }
 
-    pub fn compaction(&mut self) -> Option<&Compaction> {
-        if let Some((running, saved_last)) = &mut self.compacting
-            && let Some(outcome) = running.poll().cloned()
-        {
-            if let Compaction::Compacted { revision, .. } = outcome
-                && *saved_last
-            {
-                self.saved = Some(revision_of(revision));
-            }
-            self.compacting = None;
-            self.compaction = Some(outcome);
-        }
-        self.compaction.as_ref()
+    pub fn compacting(&mut self, cycles: Cycles) {
+        self.cycles = cycles;
     }
 
-    pub fn take_compaction(&mut self) -> Option<Running> {
-        self.compacting.take().map(|(running, _)| running)
+    pub fn compaction_running(&self) -> bool {
+        self.cycles.running()
+    }
+
+    pub fn compactions(&mut self) -> Vec<Compaction> {
+        self.cycles.take_outcomes()
     }
 
     pub fn derive_ns(&self) -> u64 {
@@ -616,7 +584,6 @@ impl LiveWriter {
     }
 
     fn take_up(&mut self) -> io::Result<()> {
-        let _ = fs::remove_file(temporary(&self.path));
         let file = super::writer::open_for_writing(&held(), &self.path)?;
         let read: Arc<dyn ReadAt + Send + Sync> = Arc::new(reading(&self.path)?);
         let recording = match RecordingFile::open(read) {
@@ -669,8 +636,9 @@ impl LiveWriter {
             Some(session) => hour_settings(session.capture_mode),
             None => HourSettings { codec: CODEC, rules: CloseRules::START, cadence: Cadence::RECORDING, tables: Vec::new() },
         };
-        let taken = revision_of(recording.revision());
         let (mut writer, caller) = HourWriter::resume(FileSink::new(file)?, &recording, settings, forms(self.pack.as_ref(), self.known.sessions.last().map(|session| &session.identity)))?;
+        self.cycles.taken_up(&mut writer)?;
+        let taken = self.cycles.newest().map_or_else(|| revision_of(recording.revision()), revision_of);
         let ResumeState { source, capture, at, saved, identity, campaign: _, records: records_state, run, adapter, writers } = ResumeState::decode(&caller)?;
         let mut refused = None;
         let saved = match saved {
@@ -759,6 +727,8 @@ impl LiveWriter {
             records::append(file.file(), &chunk)?;
             file.finish_run(&resume)?;
             self.pending = Records::default();
+        } else {
+            self.cycle(taken, false)?;
         }
         Ok(())
     }
@@ -1369,8 +1339,8 @@ impl LiveWriter {
         self.finished = finish.is_some();
         let revision = self.publish(host, at, false)?;
         if self.finished {
+            self.cycle(revision, true)?;
             self.file = None;
-            self.compact(host, revision);
         }
         Ok(match finish {
             Some(_) => Taken::Finished,
@@ -1404,6 +1374,7 @@ impl LiveWriter {
         if saves {
             self.saved = Some(revision);
         }
+        let revision = self.cycle(revision, false)?;
         self.pending = Records::default();
         self.pending_runs = Vec::new();
         let committed = Committed { revision, saved: saves, hours: std::mem::take(&mut self.hours), finished: self.finished };
@@ -1411,19 +1382,23 @@ impl LiveWriter {
         Ok(revision)
     }
 
-    fn compact(&mut self, host: &mut dyn Host, last: Revision) {
-        if !COMPACTS {
-            return;
-        }
-        let saved = self.saved.filter(|saved| *saved != last);
-        let kept = [self.kept, saved].into_iter().flatten().max_by_key(|revision| revision.length);
-        let kept = kept.map(format_revision);
-        let running = if host.stopping() {
-            Running::finished(Compaction::Stopped)
+    fn cycle(&mut self, revision: Revision, end: bool) -> io::Result<Revision> {
+        let floor = [self.kept, self.saved.filter(|saved| *saved != revision)].into_iter().flatten().map(|held| held.length).max().unwrap_or(0);
+        self.cycles.floor(floor);
+        let path = self.path.clone();
+        let reader = move |_: &FileSink| -> io::Result<Arc<dyn ReadAt + Send + Sync>> { Ok(Arc::new(reading(&path)?)) };
+        let Some(file) = self.file.as_mut() else { return Ok(revision) };
+        let before = self.cycles.newest();
+        if end {
+            self.cycles.end(file, &reader)?;
         } else {
-            compact_with(self.compactor.as_ref(), &self.path, Start::After(kept), &|| host.stopping())
-        };
-        self.compacting = Some((running, self.saved == Some(last)));
+            self.cycles.at_commit(file, &reader)?;
+        }
+        let Some(newest) = self.cycles.newest().filter(|newest| Some(*newest) != before).map(revision_of) else { return Ok(revision) };
+        if self.saved == Some(revision) {
+            self.saved = Some(newest);
+        }
+        Ok(newest)
     }
 
     fn take_facts(&mut self, host: &mut dyn Host) -> io::Result<()> {

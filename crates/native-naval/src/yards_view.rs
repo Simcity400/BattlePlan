@@ -1,7 +1,7 @@
 use views::Population;
 use widget_core::model::{Cell, Table};
-use widget_core::{Fixed, Reason, TextValue, Value};
-use widget_table::{Figure, Who};
+use widget_core::{Fixed, Format, NumberFormat, Reason, TextValue, Value};
+use widget_table::{Figure, TipLine, Who};
 
 pub const ABSENT: &str = "The dataset holds no value here at this hour.";
 
@@ -105,4 +105,22 @@ pub fn bar_figure(v: Value) -> Figure {
             Figure::of(v).bar(bar)
         }
     }
+}
+
+pub const SHIP_KEYS: [&str; 7] = ["name_source", "hull", "maximum", "design", "class", "task_force", "policy"];
+
+fn hull_format() -> Format {
+    Format::Number(NumberFormat::new(2))
+}
+
+pub fn ship_tips(t: &Table, row: usize, c: &[usize]) -> Vec<TipLine> {
+    vec![
+        TipLine::text("Name", text(t, row, c[0])).divider(),
+        TipLine::value("Hull strength", value(t, row, c[1]), hull_format()),
+        TipLine::value("Maximum hull strength", value(t, row, c[2]), hull_format()),
+        TipLine::text("Design", text(t, row, c[3])),
+        TipLine::text("Class", text(t, row, c[4])),
+        TipLine::text("Task force", text(t, row, c[5])),
+        TipLine::text("Repair policy", text(t, row, c[6])),
+    ]
 }

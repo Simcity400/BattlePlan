@@ -472,7 +472,7 @@ impl App {
         };
         items.extend(file.map(|(job, state)| Item::File { job: crate::files::job_name(job), state }));
         items.extend(match self.export.state() {
-            Exporting::Running { .. } => Some(Item::Export { failed: false }),
+            Exporting::Running { .. } | Exporting::Saving { .. } => Some(Item::Export { failed: false }),
             Exporting::Failed { .. } => Some(Item::Export { failed: true }),
             _ => None,
         });
@@ -633,8 +633,12 @@ impl App {
             }
             AppEvent::Show(role) => self.campaigns.show(role).map(|effect| AppEffect::Campaign(role, effect)),
             AppEvent::Campaign(_, CampaignEvent::ChooseJoin { .. } | CampaignEvent::Rejoin(_)) => Outcome::Ignored(Ignored::NotNow),
+            AppEvent::Campaign(role, CampaignEvent::Superseded { revision, .. }) => {
+                let hour = self.sample().filter(|_| self.campaigns.shown_role() == Some(role)).map(|sample| sample.hour());
+                self.campaigns.step(role, CampaignEvent::Superseded { revision, hour }).map(|effect| AppEffect::Campaign(role, effect))
+            }
             AppEvent::Campaign(role, event) => {
-                let opened = matches!(event, CampaignEvent::Opened { .. });
+                let opened = matches!(event, CampaignEvent::Opened { .. }) && !self.campaigns.slot(role).is_some_and(|slot| matches!(slot.state(), Campaign::Open { following: Some(_), .. }));
                 let chosen = match event {
                     CampaignEvent::ChooseBranch(branch) => Some(branch),
                     _ => None,
@@ -1277,6 +1281,15 @@ impl App {
             self.released(role);
         }
         if self.shown() == before {
+            return;
+        }
+        let followed = match (&before, self.campaigns.shown()) {
+            (Some((id, _, held)), Some((recording, branch))) if *id == recording.id && *held == branch.id && self.playback.sample().is_some_and(|sample| sample.branch == branch.id) => Some(PlaybackEvent::Follow { branch: branch.id, extent: branch.extent }),
+            _ => None,
+        };
+        if let Some(follow) = followed
+            && self.playback.step(follow).applied()
+        {
             return;
         }
         let event = match self.campaigns.shown() {

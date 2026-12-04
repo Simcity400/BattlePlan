@@ -29,6 +29,20 @@ fn params_take_defaults_and_refuse_by_name() {
     assert!(matches!(army.params([("country", "X")]), Err(ParamError::Unknown { .. })));
     assert_eq!(army.instance(army.defaults()).to_string(), "land.army?count=owner");
     assert_eq!(catalogue::FACTORIES.instance(catalogue::FACTORIES.defaults()).to_string(), "world.factories");
+    static OPEN: crate::Descriptor = crate::Descriptor {
+        name: "test.open",
+        version: 1,
+        title: "Open",
+        shape: crate::Shape::Table,
+        key: "row key",
+        columns: &[],
+        cadence: crate::Cadence::Hourly,
+        content: false,
+        params: &[crate::ParamSpec { name: "regions", choices: &[], default: "", meaning: "A made-up set of ids" }],
+        missing: "",
+    };
+    assert_eq!(OPEN.defaults().get("regions"), Some(""));
+    assert_eq!(OPEN.params([("regions", "3,12")]).unwrap().get("regions"), Some("3,12"), "a parameter that declares no choices takes any value");
 }
 
 #[test]

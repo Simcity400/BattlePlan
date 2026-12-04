@@ -135,12 +135,6 @@ fn load_with(
         ),
         Keeping::Off => localisation::read_cached(layers, &recorded_language, cache).map(Arc::new),
     }?;
-    let gui_decode = settings
-        .as_ref()
-        .map(|&force_pow2_textures| content_reader_image::native::Decode {
-            force_pow2_textures,
-        })
-        .map_err(|why| format!("settings.txt is unavailable: {why}"));
     let read_sprites = || {
         presented
             .content
@@ -163,7 +157,7 @@ fn load_with(
         }
         _ => read_sprites(),
     };
-    Ok(Catalogue::from_parts(
+    Ok(assembled(
         Arc::clone(&presented.content),
         presented.presentation.clone(),
         localisation,
@@ -171,9 +165,53 @@ fn load_with(
         verification,
         warnings,
         recorded_language,
+        settings,
+    ))
+}
+
+#[expect(clippy::too_many_arguments, reason = "the parts of a catalogue each format reads its own way")]
+fn assembled(
+    content: Arc<ResolvedContent>,
+    presentation: Presentation,
+    localisation: Arc<localisation::Localisation>,
+    sprites: content_reader_gfx::gfx::SpriteSet,
+    verification: Vec<String>,
+    warnings: Vec<String>,
+    recorded_language: String,
+    settings: &Settings,
+) -> Catalogue {
+    let gui_decode = settings
+        .as_ref()
+        .map(|&force_pow2_textures| content_reader_image::native::Decode {
+            force_pow2_textures,
+        })
+        .map_err(|why| format!("settings.txt is unavailable: {why}"));
+    Catalogue::from_parts(
+        content,
+        presentation,
+        localisation,
+        sprites,
+        verification,
+        warnings,
+        recorded_language,
         gui_decode,
         Some(dashboard_effects::effect_describer),
-    ))
+    )
+}
+
+pub fn installed<'a>(
+    content: Arc<ResolvedContent>,
+    recording: &replay_data::identity::Identity,
+    sessions: impl IntoIterator<Item = &'a replay_data::identity::Identity>,
+    options: &ContentOptions,
+) -> io::Result<Catalogue> {
+    let mut verification = Vec::new();
+    content::check_identities(recording, sessions, options.allow_unverified, &mut verification)?;
+    let recorded_language = content::language_of(recording);
+    let cache = &options.options.cache_dir;
+    let localisation = localisation::read_shared(&content.layers, &recorded_language, |layers, language| localisation::read_cached(layers, language, cache))?;
+    let sprites = content.layers.artwork("interface sprites", content_reader_gfx::gfx::read)?;
+    Ok(assembled(content, Presentation::default(), localisation, sprites, verification, Vec::new(), recorded_language, &settings(options)))
 }
 
 pub fn read_scripted_content(

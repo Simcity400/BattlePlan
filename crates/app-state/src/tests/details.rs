@@ -76,7 +76,7 @@ fn detail_windows_keep_one_order_a_reachable_header_and_a_lease_only_while_pausi
                 5 => DetailsEvent::Close(id),
                 6 => DetailsEvent::Escape,
                 7 => DetailsEvent::Viewport([Area::new(0.0, 0.0, 640.0, 360.0), viewport(), Area::new(0.0, 0.0, 0.0, 10.0)][pick as usize % 3]),
-                8 => DetailsEvent::Shown(Some(shown(u64::from(pick % 3)))),
+                8 => DetailsEvent::Shown(Some(Shown { revision: ["r1", "r2"][pick as usize / 3 % 2].into(), ..shown(u64::from(pick % 3)) })),
                 _ => DetailsEvent::Transport,
             }
         },
@@ -156,6 +156,18 @@ fn an_opening_from_another_history_is_stale_and_a_history_change_closes_every_wi
     assert!(details.windows().is_empty());
     let mut none = Details::default();
     assert!(matches!(none.step(DetailsEvent::Open(opening(&shown(1), "A", Fit::Anchored, false, false))), Outcome::Refused(_)));
+}
+
+#[test]
+fn the_newest_revision_of_the_shown_history_keeps_every_window_and_its_lease() {
+    let mut details = ready();
+    let a = opened(&mut details, opening(&shown(1), "A", Fit::Centred, true, true));
+    assert!(details.leased());
+    let newer = Shown { revision: "r2".into(), ..shown(1) };
+    assert_eq!(details.step(DetailsEvent::Shown(Some(newer.clone()))), Outcome::none(), "the recorder rewrote the recording and the app reopened it: the same history, so no window closes");
+    assert_eq!((details.windows().iter().map(|window| window.id).collect::<Vec<_>>(), details.leased()), (vec![a], true));
+    assert_eq!(details.step(DetailsEvent::Open(opening(&shown(1), "B", Fit::Anchored, false, false))), Outcome::Ignored(Ignored::Stale), "an opening asked of the older revision is late");
+    assert!(matches!(details.step(DetailsEvent::Open(opening(&newer, "B", Fit::Anchored, false, false))).effects().last(), Some(DetailsEffect::Focus(_))));
 }
 
 #[test]

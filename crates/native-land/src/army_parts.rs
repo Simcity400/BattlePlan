@@ -36,7 +36,7 @@ pub const KEY_COL: ColumnSpec = ColumnSpec::new("key", CellKind::Text, "The unit
 
 pub static ARMY_PARTS: Descriptor = Descriptor {
     name: "land.army-parts",
-    version: 2,
+    version: 3,
     title: "Army battalions by unit group",
     shape: Shape::Table,
     key: "Table rows are keyed by #<part> (one row per active unit group with its localised name and paint from the recording's content, plus #0 for Unattributed battalions when ArmyTotals exceeds the recorded ArmyMix sum); the series is keyed by (slot << 32) | part where slot is the holder slot and part is the unit group's deterministic hash",
@@ -84,15 +84,14 @@ impl PartMeta {
         Self { key: "__unattributed__".to_owned(), label: UNATTRIBUTED_LABEL.to_owned(), missing: None, paint: None }
     }
 
-    fn from_part(part: &Part, groups: &Groups, id: u32) -> Self {
+    fn from_part(part: &Part, groups: &Groups) -> Self {
         let missing = part
             .missing
             .clone()
             .or_else(|| part.key.starts_with("unknown:").then(|| UNRESOLVED_GROUP.to_owned()))
             .or_else(|| part.label.trim().is_empty().then(|| UNRESOLVED_GROUP.to_owned()));
         let label = if missing.is_some() { String::new() } else { part.label.clone() };
-        let ord = groups.ordinal(&part.key).unwrap_or(id);
-        Self { key: part.key.clone(), label, missing, paint: Some((ord % 256) as u8) }
+        Self { key: part.key.clone(), label, missing, paint: groups.ordinal(&part.key).map(|ord| (ord % 256) as u8) }
     }
 }
 
@@ -210,7 +209,7 @@ impl ArmyParts {
             });
             let part = self.groups.part(&name);
             let id = part_of(&part.key);
-            let meta = PartMeta::from_part(&part, &self.groups, id);
+            let meta = PartMeta::from_part(&part, &self.groups);
             match sums.entry(id) {
                 std::collections::btree_map::Entry::Vacant(slot_entry) => {
                     slot_entry.insert((count, meta));
@@ -289,7 +288,7 @@ impl ArmyParts {
             self.shown.remove(part);
             return;
         };
-        let paint = meta.paint.map_or(Cell::Empty, |slot| Cell::Paint(Paint::Series(slot)));
+        let paint = Cell::Paint(meta.paint.map_or(dataset::army::UNORDERED, Paint::Series));
         let cells = vec![name_cell(meta), paint, Cell::Empty, known_cell(&meta.key)];
         self.shown.set(part, RowKey::new(format!("#{part}")), cells);
     }
@@ -521,7 +520,7 @@ mod tests {
     fn missing_unit_group_name_is_not_recorded_never_raw_key() {
         let groups = Groups::default();
         let unknown = groups.part("zz_spec_ops");
-        let meta = PartMeta::from_part(&unknown, &groups, 1);
+        let meta = PartMeta::from_part(&unknown, &groups);
         let cell = name_cell(&meta);
         assert!(matches!(&cell, Cell::Text(TextValue::Partial { text, reason, .. }) if text.as_str() == "Unnamed unit group" && !reason.as_str().contains("zz_spec_ops")), "a group the recording does not name is one plain entry, never \"Name not recorded\" and never its key: {cell:?}");
     }

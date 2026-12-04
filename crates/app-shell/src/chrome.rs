@@ -179,6 +179,7 @@ pub struct Shown<'a> {
     pub aircraft: Option<crate::details::aircraft::View<'a>>,
     pub prepared: Option<f32>,
     pub recording: Option<&'a crate::io::Reader>,
+    pub export: crate::export::dialog::Shown<'a>,
 }
 
 #[derive(Clone, Debug)]
@@ -296,6 +297,17 @@ impl Chrome {
         };
         chrome.restyle(tokens, styles, reduced);
         chrome
+    }
+
+    pub fn replace_device(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat) {
+        self.renderer = egui_wgpu::Renderer::new(device, format, egui_wgpu::RendererOptions::default());
+        self.painting = None;
+        self.textures.clear();
+        self.brand = None;
+        if self.ctx.cumulative_pass_nr() > 0 {
+            let atlas = self.ctx.fonts(|fonts| fonts.image());
+            self.textures.set.entry(egui::TextureId::default()).or_default().push(egui::epaint::ImageDelta::full(atlas, egui::epaint::TextureAtlas::texture_options()));
+        }
     }
 
     pub fn restyle(&mut self, tokens: &Tokens, styles: &FamilyStyles, reduced: bool) {
@@ -452,6 +464,7 @@ impl Chrome {
             if let Some(detail) = shown.detail {
                 detail_modal(&ctx, &kit, detail, &mut acts);
             }
+            crate::export::dialog::draw(&ctx, &kit, app, &shown.export, &mut acts);
             if let Some(text) = shown.announcement {
                 let status = ui.new_child(egui::UiBuilder::new().id_salt("widget announcement").max_rect(egui::Rect::from_min_size(central.min, egui::Vec2::ZERO)));
                 ctx.accesskit_node_builder(status.unique_id(), |node| {
@@ -1436,6 +1449,9 @@ fn header(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, slider_min_width: f32
     let tools = placed(ui, "header tools", tools_rect, &mut |ui| {
         if analytics {
             crate::arrange::toolbar(ui, kit, app, medium, narrow, acts);
+            if crate::arrange::editing(app).is_none() && !narrow && kit_ui::button(ui, kit, Kind::Secondary, Size::Regular, crate::export::dialog::EXPORT_PAGE).clicked() {
+                acts.push(Act::App(Box::new(AppEvent::ExportOf(app_state::export::Target::Page(app.pages().shown().clone())))));
+            }
         }
         if app.location() == Location::Map
             && let Some(app_state::map::MapView::Ready { camera, .. }) = shown.map
@@ -2426,6 +2442,7 @@ mod tests {
             aircraft: None,
             prepared: None,
             recording: None,
+            export: crate::export::dialog::Shown::default(),
         }
     }
 

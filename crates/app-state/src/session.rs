@@ -111,7 +111,7 @@ pub struct Selection {
 pub enum Campaign {
     Empty,
     Opening { path: PathBuf, joins: Joins, token: Token, branch: Option<u64> },
-    Open { recording: Recording, branch: u64, joins: Joins, moving: Option<Moving>, lost: bool },
+    Open { recording: Recording, branch: u64, joins: Joins, moving: Option<Moving>, lost: bool, following: Option<Following> },
     Failed { path: PathBuf, joins: Joins, why: String },
 }
 
@@ -119,6 +119,12 @@ pub enum Campaign {
 pub struct Moving {
     pub token: Token,
     pub to: Vec<PathBuf>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Following {
+    pub token: Token,
+    pub hour: Option<i32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -142,6 +148,8 @@ pub enum CampaignEvent {
     NotOpened { token: Token, why: String },
     Repointed { token: Token, to: PathBuf },
     NotRepointed { token: Token, why: String },
+    #[serde(skip)]
+    Superseded { revision: String, hour: Option<i32> },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -150,6 +158,7 @@ pub enum CampaignEffect {
     Release { recording: RecordingId },
     Check { token: Token, revision: String, paths: Vec<PathBuf> },
     Repoint { recording: RecordingId, path: PathBuf },
+    Follow { token: Token, path: PathBuf, joins: Joins },
 }
 
 impl Kind for CampaignEvent {
@@ -166,6 +175,7 @@ impl Kind for CampaignEvent {
             CampaignEvent::NotOpened { .. } => "not-opened",
             CampaignEvent::Repointed { .. } => "repointed",
             CampaignEvent::NotRepointed { .. } => "not-repointed",
+            CampaignEvent::Superseded { .. } => "superseded",
         }
     }
 }
@@ -186,6 +196,7 @@ impl Kind for CampaignEffect {
             CampaignEffect::Release { .. } => "release",
             CampaignEffect::Check { .. } => "check",
             CampaignEffect::Repoint { .. } => "repoint",
+            CampaignEffect::Follow { .. } => "follow",
         }
     }
 }
@@ -196,7 +207,8 @@ pub fn inverted(branch: &Branch) -> String {
 
 pub const NO_HOURS: &str = "This recording holds no recorded hours yet.";
 pub const NO_HISTORY: &str = "That history isn’t in this recording. Choose one the recording lists.";
-pub const NO_JOIN: &str = "That play can’t go on from there. Choose one of the plays the recording lists.";
+pub const NOT_IN_NEWEST: &str = "The recorder rewrote this recording, and its newest revision no longer holds the history and hour that were shown.";
+pub const NO_JOIN: &str ="That play can’t go on from there. Choose one of the plays the recording lists.";
 
 impl Default for Slot {
     fn default() -> Self {
@@ -295,6 +307,15 @@ impl Machine for Slot {
         "moving", "choose-branch" => "moving";
         "moving", "choose-join" => "opening" ["release", "open"];
         "moving", "rejoin" => "opening" ["release", "open"];
+        "open", "superseded" => "following" ["follow"];
+        "following", "opened" => "open";
+        "following", "opened" => "failed" ["release"];
+        "following", "not-opened" => "failed" ["release"];
+        "following", "open" => "opening" ["release", "open"];
+        "following", "close" => "empty" ["release"];
+        "following", "choose-branch" => "following";
+        "following", "choose-join" => "opening" ["release", "open"];
+        "following", "rejoin" => "opening" ["release", "open"];
     };
     const RESTING: &'static [&'static str] = &["empty", "open", "failed"];
 
@@ -330,7 +351,7 @@ impl Machine for Slot {
                 let joins = joins.clone();
                 self.state = match (recording.check(), branch) {
                     (Err(why), _) => Campaign::Failed { path: path.clone(), joins, why },
-                    (Ok(()), Some(branch)) => Campaign::Open { recording, branch, joins, moving: None, lost: false },
+                    (Ok(()), Some(branch)) => Campaign::Open { recording, branch, joins, moving: None, lost: false, following: None },
                     (Ok(()), None) => Campaign::Failed { path: path.clone(), joins, why: NO_HOURS.into() },
                 };
                 Outcome::none()
@@ -339,6 +360,39 @@ impl Machine for Slot {
                 self.state = Campaign::Failed { path: path.clone(), joins: joins.clone(), why };
                 Outcome::none()
             }
+            (Campaign::Open { recording: held, branch, joins, following: Some(Following { hour, .. }), .. }, CampaignEvent::Opened { recording, .. }) => {
+                let (branch, hour, joins, path, release) = (*branch, *hour, joins.clone(), held.path.clone(), CampaignEffect::Release { recording: held.id.clone() });
+                let holds = recording.id == held.id && recording.branch(branch).is_some_and(|shown| hour.is_none_or(|hour| (shown.extent.first..=shown.extent.last).contains(&hour)));
+                match recording.check() {
+                    Ok(()) if holds => {
+                        self.state = Campaign::Open { recording, branch, joins, moving: None, lost: false, following: None };
+                        Outcome::none()
+                    }
+                    Ok(()) => {
+                        self.state = Campaign::Failed { path, joins, why: NOT_IN_NEWEST.into() };
+                        Outcome::one(release)
+                    }
+                    Err(why) => {
+                        self.state = Campaign::Failed { path, joins, why };
+                        Outcome::one(release)
+                    }
+                }
+            }
+            (Campaign::Open { recording, joins, following: Some(_), .. }, CampaignEvent::NotOpened { why, .. }) => {
+                let release = CampaignEffect::Release { recording: recording.id.clone() };
+                self.state = Campaign::Failed { path: recording.path.clone(), joins: joins.clone(), why };
+                Outcome::one(release)
+            }
+            (Campaign::Open { recording, moving: None, lost: false, following: None, .. }, CampaignEvent::Superseded { revision, hour }) => {
+                if recording.revision != revision {
+                    return Outcome::Ignored(Ignored::Stale);
+                }
+                let (token, path) = (self.mint.next(), recording.path.clone());
+                let Campaign::Open { joins, following, .. } = &mut self.state else { return Outcome::Ignored(Ignored::NotNow) };
+                *following = Some(Following { token, hour });
+                Outcome::one(CampaignEffect::Follow { token, path, joins: joins.clone() })
+            }
+            (Campaign::Open { following: Some(_), .. }, CampaignEvent::Superseded { .. }) => Outcome::Ignored(Ignored::Unchanged),
             (Campaign::Open { recording, branch, .. }, CampaignEvent::ChooseBranch(chosen)) => {
                 if *branch == chosen {
                     return Outcome::Ignored(Ignored::Unchanged);
@@ -362,7 +416,7 @@ impl Machine for Slot {
                 self.reopen(next)
             }
             (Campaign::Open { .. }, CampaignEvent::Rejoin(joins)) => self.reopen(joins),
-            (Campaign::Open { recording, moving, .. }, CampaignEvent::Moved(paths)) => {
+            (Campaign::Open { recording, moving, following: None, .. }, CampaignEvent::Moved(paths)) => {
                 if paths.is_empty() || moving.as_ref().is_some_and(|moving| moving.to == paths) {
                     return Outcome::Ignored(Ignored::Unchanged);
                 }
@@ -384,7 +438,7 @@ impl Machine for Slot {
                 recording.path = to.clone();
                 Outcome::one(CampaignEffect::Repoint { recording: recording.id.clone(), path: to })
             }
-            (Campaign::Open { .. }, CampaignEvent::NotRepointed { .. }) => {
+            (Campaign::Open { moving: Some(_), .. }, CampaignEvent::NotRepointed { .. }) => {
                 if let Campaign::Open { moving, lost, .. } = &mut self.state {
                     (*moving, *lost) = (None, true);
                 }
@@ -398,6 +452,7 @@ impl Machine for Slot {
         match self.state {
             Campaign::Empty => "empty",
             Campaign::Opening { .. } => "opening",
+            Campaign::Open { following: Some(_), .. } => "following",
             Campaign::Open { moving: None, .. } => "open",
             Campaign::Open { moving: Some(_), .. } => "moving",
             Campaign::Failed { .. } => "failed",
@@ -406,7 +461,7 @@ impl Machine for Slot {
 
     fn awaiting(&self) -> Vec<Token> {
         match &self.state {
-            Campaign::Opening { token, .. } | Campaign::Open { moving: Some(Moving { token, .. }), .. } => vec![*token],
+            Campaign::Opening { token, .. } | Campaign::Open { moving: Some(Moving { token, .. }), .. } | Campaign::Open { following: Some(Following { token, .. }), .. } => vec![*token],
             _ => Vec::new(),
         }
     }

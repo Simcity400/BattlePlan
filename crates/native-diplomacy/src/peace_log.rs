@@ -6,12 +6,13 @@ use dataset::fold::{self, HOLDER_TABLES, Holders, Hour, In, Input, Seed};
 use dataset::log::{Birth, Child, LogOut};
 use dataset::rows::{count, reason};
 use dataset::stream::Dark;
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Names, Shape, Stream, StreamDataset, handover};
+use dataset::keyed::{Keyed, NameKey, Named};
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Identities, Instance, Kind, Names, Shape, Stream, StreamDataset, handover};
 use replay_data::rows::{NativeValue, SettledPeaceAction, SettledPeaceSubject, SettledPeaceTransfer, TableId};
-use widget_core::model::Cell;
+use widget_core::model::{Cell, Codec, RowKey};
 use widget_core::{Text, TextValue, Value};
 
-use crate::places::{STATE_COLUMNS, state_name};
+use crate::places::{STATE_COLUMNS, state_key, state_text};
 
 pub static PEACE_LOG: Descriptor = Descriptor {
     name: "diplomacy.peace-log",
@@ -196,6 +197,67 @@ fn not_recorded(why: &str) -> Cell {
     Cell::Text(TextValue::NotRecorded(reason(why)))
 }
 
+const TAG_KEY: u8 = 0;
+const SHARED_KEY: u8 = 1;
+const WHY_KEY: u8 = 2;
+const EMPTY_KEY: u8 = 3;
+
+fn why_key(why: &str) -> NameKey {
+    NameKey::List(vec![NameKey::Code(WHY_KEY), NameKey::Recorded(Arc::from(why))])
+}
+
+fn terms_key(cell: &Cell) -> NameKey {
+    let text = match cell {
+        Cell::Text(text) => text.clone(),
+        _ => TextValue::NotRecorded(reason(UNREADABLE)),
+    };
+    let mut w = widget_core::model::Writer::default();
+    text.encode(&mut w);
+    NameKey::Bytes(Arc::from(w.bytes))
+}
+
+fn party_key(holders: &Holders, id: Option<u32>, none: &str, hour: i32) -> NameKey {
+    let Some(id) = id else { return why_key(none) };
+    let Some(country) = holders.holding().slots_of_id(id).find_map(|slot| holders.country(slot)) else { return why_key(UNHELD) };
+    match country.key.as_str().split_once('#') {
+        Some((tag, _)) if !tag.is_empty() => NameKey::List(vec![NameKey::Code(TAG_KEY), NameKey::Recorded(Arc::from(tag)), NameKey::Hour(hour)]),
+        _ => match &country.cells[0] {
+            Cell::Text(TextValue::NotRecorded(why)) => NameKey::List(vec![NameKey::Code(SHARED_KEY), NameKey::Recorded(Arc::from(why.as_str()))]),
+            _ => why_key(UNHELD),
+        },
+    }
+}
+
+fn party_cells(identities: &Identities, key: &NameKey) -> Option<[Cell; 2]> {
+    Some(match key.list() {
+        [NameKey::Code(TAG_KEY), NameKey::Recorded(tag), NameKey::Hour(hour)] => {
+            let [name, _, art] = identities.at(tag, *hour).cells();
+            [name, art]
+        }
+        [NameKey::Code(SHARED_KEY | WHY_KEY), NameKey::Recorded(why)] => [not_recorded(why), Cell::Empty],
+        [NameKey::Code(EMPTY_KEY)] => [Cell::Empty, Cell::Empty],
+        _ => return None,
+    })
+}
+
+fn item_cell(facts: &Facts, key: &NameKey) -> Option<Cell> {
+    match party_cells(&facts.identities, key) {
+        Some([name, _]) => Some(name),
+        None => state_text(&facts.definitions, &facts.names, key).map(Cell::Text),
+    }
+}
+
+pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
+    let [first, second, third] = key?.list() else { return None };
+    let [first, first_art] = party_cells(&facts.identities, first)?;
+    let [second, second_art] = party_cells(&facts.identities, second)?;
+    let third = match third {
+        NameKey::Bytes(bytes) => Cell::Text(TextValue::decode(&mut widget_core::model::Reader::new(bytes)).ok()?),
+        item => item_cell(facts, item)?,
+    };
+    Some(Named::Cells(vec![first, first_art, second, second_art, third]))
+}
+
 struct Settlement {
     hour: Option<i64>,
     winners: Vec<u32>,
@@ -209,6 +271,7 @@ pub struct PeaceLog {
     states: [usize; 2],
     names: Arc<Names>,
     definitions: Arc<Definitions>,
+    keyed: Keyed,
 }
 
 impl PeaceLog {
@@ -219,6 +282,7 @@ impl PeaceLog {
             states: STATE_COLUMNS.map(|name| fold::column(TableId::States, name)),
             names: Arc::clone(&facts.names),
             definitions: Arc::clone(&facts.definitions),
+            keyed: Keyed::default(),
         }
     }
 
@@ -272,19 +336,20 @@ impl PeaceLog {
 
     fn item(&self, holders: &Holders, states: &In<'_>, item: Item) -> Cell {
         match item {
-            Item::State(state) => Cell::Text(state_name(states, self.states, &self.definitions, &self.names, state)),
+            Item::State(state) => Cell::Text(state_text(&self.definitions, &self.names, &state_key(states, self.states, state)).unwrap_or_else(|| TextValue::NotRecorded(reason(UNREADABLE)))),
             Item::Country(id) => Self::named(holders, Some(id), UNHELD).0,
             Item::Unnamed(why) => not_recorded(why),
         }
     }
 
-    fn birth(&self, holders: &Holders, states: &In<'_>, key: u128, hour: i32, settlement: Settlement) -> Birth {
+    fn birth(&self, holders: &Holders, states: &In<'_>, key: u128, hour: i32, settlement: Settlement) -> (Birth, Vec<NameKey>) {
         let date = settlement.hour.and_then(|h| i32::try_from(h).ok()).unwrap_or(hour);
         let (winner, winner_art) = Self::named(holders, settlement.winners.first().copied(), NO_WINNER);
         let (loser, loser_art) = Self::named(holders, settlement.losers.first().copied(), NO_LOSER);
+        let parties = [party_key(holders, settlement.winners.first().copied(), NO_WINNER, hour), party_key(holders, settlement.losers.first().copied(), NO_LOSER, hour)];
         let index: BTreeSet<u32> = settlement.winners.iter().chain(&settlement.losers).filter_map(|&id| Self::country(holders, id).map(|(slot, ..)| slot)).collect();
         let sides = i64::try_from(settlement.winners.len() + settlement.losers.len()).ok();
-        let (kind, summary, children) = match &settlement.terms {
+        let (kind, summary, children): (Cell, Cell, Vec<(Child, NameKey)>) = match &settlement.terms {
             Err(why) => (word(NOT_CAPTURED), not_recorded(why), Vec::new()),
             Ok(terms) if terms.is_empty() => (word(WHITE_PEACE), Cell::Text(TextValue::NotApplicable(reason(WHITE_PEACE_TERMS))), Vec::new()),
             Ok(terms) => {
@@ -292,26 +357,45 @@ impl PeaceLog {
                     .iter()
                     .map(|handed| {
                         let (to, to_art) = Self::named(holders, Some(handed.to), UNHELD);
-                        let (from, from_art) = match (handed.term, handed.from) {
-                            (_, Some(id)) => Self::named(holders, Some(id), UNHELD),
-                            (Term::State, None) => (not_recorded(NO_GIVER), Cell::Empty),
-                            _ => (Cell::Empty, Cell::Empty),
+                        let ((from, from_art), from_key) = match (handed.term, handed.from) {
+                            (_, Some(id)) => (Self::named(holders, Some(id), UNHELD), party_key(holders, Some(id), UNHELD, hour)),
+                            (Term::State, None) => ((not_recorded(NO_GIVER), Cell::Empty), why_key(NO_GIVER)),
+                            _ => ((Cell::Empty, Cell::Empty), NameKey::List(vec![NameKey::Code(EMPTY_KEY)])),
                         };
-                        let cells = vec![Cell::Int(i64::from(date)), word(handed.term.word()), to, to_art, from, from_art, self.item(holders, states, handed.item), Cell::Value(Value::NotApplicable(reason(ONE_ROW))), Cell::Empty];
-                        Child { hour: date, cells }
+                        let item_key = match handed.item {
+                            Item::State(state) => state_key(states, self.states, state),
+                            Item::Country(id) => party_key(holders, Some(id), UNHELD, hour),
+                            Item::Unnamed(why) => why_key(why),
+                        };
+                        let item = self.item(holders, states, handed.item);
+                        let named = NameKey::List(vec![party_key(holders, Some(handed.to), UNHELD, hour), from_key, item_key]);
+                        let cells = vec![Cell::Int(i64::from(date)), word(handed.term.word()), to, to_art, from, from_art, item, Cell::Value(Value::NotApplicable(reason(ONE_ROW))), Cell::Empty];
+                        (Child { hour: date, cells }, named)
                     })
                     .collect();
                 (word(PEACE), Cell::Text(summary(terms)), children)
             }
         };
+        let [winner_key, loser_key] = parties;
+        let mut keys = vec![NameKey::List(vec![winner_key, loser_key, terms_key(&summary)])];
+        let (children, child_keys): (Vec<Child>, Vec<NameKey>) = children.into_iter().unzip();
+        keys.extend(child_keys);
         let cells = vec![Cell::Int(i64::from(date)), kind, winner, winner_art, loser, loser_art, summary, count(sides, None, None), Cell::Empty];
-        Birth { id: key as u64, index: index.into_iter().map(|slot| (COUNTRY as u8, u64::from(slot))).collect(), cells, children }
+        (Birth { id: key as u64, index: index.into_iter().map(|slot| (COUNTRY as u8, u64::from(slot))).collect(), cells, children }, keys)
+    }
+
+    fn keep(&mut self, id: u64, keys: Vec<NameKey>) {
+        for (at, key) in keys.into_iter().enumerate() {
+            let row = if at == 0 { RowKey::new(id.to_string()) } else { RowKey::new(format!("{id}/{}", at - 1)) };
+            self.keyed.set(&row, key);
+        }
     }
 }
 
 impl Stream for PeaceLog {
     fn hour(&mut self, at: &Hour<'_>) {
         self.out.begin(at.hour);
+        self.keyed.clear();
         let rows = at.input(SETTLEMENTS);
         if !rows.complete() {
             self.out.dark(Dark::Blind(Arc::from(format!("Peace settlements are not known at this hour: {}", rows.refusal(TableId::PeaceSettlements)))));
@@ -327,13 +411,15 @@ impl Stream for PeaceLog {
         let mut listed = if rows.whole { rows.rows() } else { rows.touched() };
         listed.sort_unstable_by_key(|&(_, key)| key);
         for (slot, key) in listed {
-            let birth = match self.read(&rows, slot) {
+            let (birth, keys) = match self.read(&rows, slot) {
                 Some(settlement) => self.birth(holders, &states, key, at.hour, settlement),
                 None => {
                     let cells = vec![Cell::Int(i64::from(at.hour)), word(NOT_CAPTURED), not_recorded(UNREADABLE), Cell::Empty, not_recorded(UNREADABLE), Cell::Empty, not_recorded(UNREADABLE), Cell::Value(Value::NotRecorded(reason(UNREADABLE))), Cell::Empty];
-                    Birth { id: key as u64, index: Vec::new(), cells, children: Vec::new() }
+                    let named = NameKey::List(vec![why_key(UNREADABLE), why_key(UNREADABLE), terms_key(&cells[TERMS])]);
+                    (Birth { id: key as u64, index: Vec::new(), cells, children: Vec::new() }, vec![named])
                 }
             };
+            self.keep(birth.id, keys);
             self.out.born_closed(birth);
         }
     }
@@ -366,5 +452,9 @@ impl Stream for PeaceLog {
 
     fn closed(&mut self, out: &mut dyn FnMut(i32, u64)) {
         self.out.closed(out);
+    }
+
+    fn keys_mut(&mut self) -> Option<&mut Keyed> {
+        Some(&mut self.keyed)
     }
 }

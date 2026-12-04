@@ -5,6 +5,7 @@ use crate::spool::decode_record;
 use serde::Serialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fmt::Write,
     io,
 };
 
@@ -91,6 +92,30 @@ impl Recording {
     }
 }
 
+pub fn player_id(timeline: &Timeline, actor: u64, history: &[Actor]) -> String {
+    let user = &history[0].user;
+    if user.is_empty() || history.iter().any(|observation| observation.user != *user) {
+        return format!(
+            "lifetime:{}:{}:{}:{actor}",
+            timeline.session, timeline.capture, timeline.world
+        );
+    }
+    let mut id = String::with_capacity(5 + 2 * user.len());
+    id.push_str("user:");
+    for byte in user {
+        write!(id, "{byte:02x}").unwrap();
+    }
+    id
+}
+
+pub fn player_name(observation: &Actor) -> Result<String, String> {
+    match std::str::from_utf8(&observation.name) {
+        Ok(name) if !name.trim().is_empty() => Ok(name.to_owned()),
+        Ok(_) => Err("Player name was not recorded.".into()),
+        Err(_) => Err("Player name is not valid UTF-8.".into()),
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct PlayerSummary {
     pub session: u64,
@@ -133,6 +158,63 @@ pub fn index(
     branch: u64,
 ) -> io::Result<Index> {
     index_with(sessions, controls, branch, || Ok(()))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LinePiece {
+    pub segment: u64,
+    pub first_hour: i32,
+    pub last_hour: i32,
+    pub declared: i32,
+}
+
+pub fn command_hours(pieces: &[LinePiece]) -> Vec<(i32, i32)> {
+    pieces
+        .iter()
+        .enumerate()
+        .map(|(at, piece)| {
+            let last = pieces
+                .get(at + 1)
+                .map_or(piece.last_hour, |next| piece.last_hour.min(next.declared - 1));
+            (piece.declared.min(piece.first_hour), last)
+        })
+        .collect()
+}
+
+pub fn index_line(
+    sessions: &[replay_data::identity::SessionStart],
+    controls: &[ControlRecord],
+    pieces: &[LinePiece],
+    fallback_branch: u64,
+    mut check: impl FnMut() -> io::Result<()>,
+) -> io::Result<Index> {
+    let mut index: Option<Index> = None;
+    for (piece, (first, last)) in pieces.iter().zip(command_hours(pieces)) {
+        let mut held = index_with(sessions, controls, piece.segment, &mut check)?;
+        for timeline in &mut held.timelines {
+            timeline.hours = (first, last);
+            let kept = timeline.bounds(first, last);
+            timeline.actors.retain(|_, history| {
+                history.retain(|observation| kept.is_some_and(|(_, to)| observation.at_qpc <= to));
+                !history.is_empty()
+            });
+        }
+        match &mut index {
+            None => index = Some(held),
+            Some(index) => {
+                index.analysis.recorded |= held.analysis.recorded;
+                index.analysis.lost_observations += held.analysis.lost_observations;
+                index.analysis.unattributed_commands += held.analysis.unattributed_commands;
+                index.analysis.players.extend(held.analysis.players);
+                index.timelines.extend(held.timelines);
+                index.scanned += held.scanned;
+            }
+        }
+    }
+    match index {
+        Some(index) => Ok(index),
+        None => index_with(sessions, controls, fallback_branch, check),
+    }
 }
 
 pub fn index_with(
@@ -188,6 +270,7 @@ pub fn index_with(
             }
         }
     }
+    let scanned = packets.len();
     for ((key, _), packet) in packets {
         check()?;
         let window = windows.entry(key).or_insert_with(|| Window {
@@ -485,5 +568,6 @@ pub fn index_with(
     Ok(Index {
         analysis,
         timelines,
+        scanned,
     })
 }

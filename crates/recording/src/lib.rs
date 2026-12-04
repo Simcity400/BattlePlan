@@ -131,7 +131,10 @@ pub enum Refusal {
     Refused { name: &'static str, detail: Reason },
     Cancelled,
     Late,
+    Superseded,
 }
+
+pub const SUPERSEDED: &str = "revision rewritten";
 
 impl Refusal {
     pub(crate) fn refused(name: &'static str, detail: impl Into<String>) -> Self {
@@ -139,12 +142,15 @@ impl Refusal {
     }
 
     pub fn is_reading_withheld(&self) -> bool {
-        matches!(self, Refusal::Cancelled | Refusal::Late)
+        matches!(self, Refusal::Cancelled | Refusal::Late | Refusal::Superseded)
     }
 }
 
 impl From<Refused> for Refusal {
     fn from(refused: Refused) -> Self {
+        if refused.name == SUPERSEDED {
+            return Self::Superseded;
+        }
         Self::Refused { name: refused.name, detail: refused.detail }
     }
 }

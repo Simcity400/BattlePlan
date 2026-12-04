@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -458,6 +459,7 @@ enum Keys {
 #[derive(Clone, Debug, Default)]
 pub struct Lines {
     pub labels: Labels,
+    chart: crate::chart::Asked,
     top: Option<u32>,
     follow: Option<Arc<str>>,
     chosen: Vec<Arc<str>>,
@@ -518,14 +520,14 @@ fn joined(name: TextValue, part: Option<&str>) -> TextValue {
     }
 }
 
-fn shared_paints(ranks: &[u64]) -> Vec<Paint> {
+fn shared_paints(ranks: &[u64]) -> Vec<(Paint, u8)> {
     let mut distinct: Vec<u64> = Vec::new();
     for rank in ranks {
         if !distinct.contains(rank) {
             distinct.push(*rank);
         }
     }
-    let colours = paints(&distinct);
+    let colours = strokes(&distinct);
     ranks.iter().map(|rank| colours[distinct.iter().position(|d| d == rank).unwrap_or(0)]).collect()
 }
 
@@ -539,7 +541,7 @@ fn part_of(id: &str) -> Option<(u32, Option<&str>)> {
 
 impl Lines {
     pub fn of(options: &Options, beside: &Beside<'_>) -> Lines {
-        Lines { labels: Labels::of(beside), top: options.count(TOP.name), follow: options.country(FOLLOW.name).map(Arc::from), chosen: options.countries(COUNTRIES.name).to_vec(), keys: Keys::Countries }
+        Lines { labels: Labels::of(beside), chart: crate::chart::Asked::of(options), top: options.count(TOP.name), follow: options.country(FOLLOW.name).map(Arc::from), chosen: options.countries(COUNTRIES.name).to_vec(), keys: Keys::Countries }
     }
 
     pub fn part(options: &Options, beside: &Beside<'_>, part: u32) -> Lines {
@@ -547,10 +549,14 @@ impl Lines {
     }
 
     pub fn parts(options: &Options, beside: &Beside<'_>, parts: &'static Parts) -> Lines {
-        Lines::parts_of(options.country(COUNTRY.name), beside, parts, false)
+        Lines { chart: crate::chart::Asked::of(options), ..Lines::parts_of(options.country(COUNTRY.name), beside, parts, false) }
     }
 
     pub fn each(options: &Options, beside: &Beside<'_>, parts: &'static Parts) -> Lines {
+        Lines { chart: crate::chart::Asked::of(options), ..Lines::each_of(options, beside, parts) }
+    }
+
+    fn each_of(options: &Options, beside: &Beside<'_>, parts: &'static Parts) -> Lines {
         let chosen = options.countries(COUNTRIES.name);
         if chosen.len() < 2 {
             return Lines::parts_of(chosen.first().map(|tag| &**tag).or(options.country(COUNTRY.name)), beside, parts, true);
@@ -573,7 +579,7 @@ impl Lines {
             Names::Labels(source) => Labels::from(beside, source),
             Names::Columns(_) => Labels::default(),
         };
-        Lines { labels, top: None, follow: None, chosen: Vec::new(), keys: Keys::Each { parts, names, countries } }
+        Lines { labels, chart: crate::chart::Asked::default(), top: None, follow: None, chosen: Vec::new(), keys: Keys::Each { parts, names, countries } }
     }
 
     fn parts_of(chosen: Option<&str>, beside: &Beside<'_>, parts: &'static Parts, lone: bool) -> Lines {
@@ -589,7 +595,7 @@ impl Lines {
             Names::Labels(source) => Labels::from(beside, source),
             Names::Columns(_) => Labels::default(),
         };
-        Lines { labels, top: None, follow: None, chosen: Vec::new(), keys: Keys::Parts { parts, names, tag, lone } }
+        Lines { labels, chart: crate::chart::Asked::default(), top: None, follow: None, chosen: Vec::new(), keys: Keys::Parts { parts, names, tag, lone } }
     }
 
     fn check(&self) -> Result<(), String> {
@@ -865,16 +871,20 @@ impl Lines {
         }
     }
 
-    fn colours(&self, ranks: &[u64]) -> Vec<Paint> {
+    fn colours(&self, ranks: &[u64]) -> Vec<(Paint, u8)> {
         match self.keys {
             Keys::Each { .. } => shared_paints(ranks),
-            _ => paints(ranks),
+            _ => strokes(ranks),
         }
     }
 
-    fn who(&self, id: &str, fallback: Paint) -> Who {
+    fn who(&self, id: &str, fallback: (Paint, u8)) -> Who {
         let (name, paint, art, role) = self.look(id);
-        let who = Who::new(name, paint.unwrap_or(fallback)).role(role);
+        let who = match paint {
+            Some(paint) => Who::new(name, paint),
+            None => Who::new(name, fallback.0).stroke(fallback.1),
+        }
+        .role(role);
         match art {
             Some(art) => who.art(art),
             None => who,
@@ -917,14 +927,20 @@ pub fn value_scaled(look: &Look, scale: Scale, held: &Held) -> Value {
 const PALETTE: u8 = 20;
 
 pub fn paints(keys: &[u64]) -> Vec<Paint> {
+    strokes(keys).into_iter().map(|(paint, _)| paint).collect()
+}
+
+pub fn strokes(keys: &[u64]) -> Vec<(Paint, u8)> {
     let size = usize::from(PALETTE);
     let mut taken = vec![false; size];
     let mut used = 0;
+    let mut reuse = 0u8;
     keys.iter()
         .map(|&key| {
             if used == size {
                 taken.fill(false);
                 used = 0;
+                reuse = reuse.saturating_add(1);
             }
             let mut slot = usize::try_from(key % u64::from(PALETTE)).unwrap_or(0);
             while taken[slot] {
@@ -932,7 +948,7 @@ pub fn paints(keys: &[u64]) -> Vec<Paint> {
             }
             taken[slot] = true;
             used += 1;
-            Paint::Series(u8::try_from(slot).unwrap_or(0))
+            (Paint::Series(u8::try_from(slot).unwrap_or(0)), reuse)
         })
         .collect()
 }
@@ -1014,6 +1030,14 @@ impl<T: Clone> Cells<T> {
         self.cells[index] = Some(cell.clone());
         cell
     }
+
+    fn keep(&mut self, buckets: &Range<i64>) {
+        let end = usize::try_from(buckets.end.saturating_sub(self.base)).unwrap_or(0).min(self.cells.len());
+        self.cells.truncate(end);
+        let start = usize::try_from(buckets.start.saturating_sub(self.base)).unwrap_or(0).min(self.cells.len());
+        self.cells.drain(..start);
+        self.base = self.base.saturating_add(i64::try_from(start).unwrap_or(i64::MAX));
+    }
 }
 
 #[derive(Debug, Default)]
@@ -1021,6 +1045,13 @@ struct Columns {
     present: BTreeMap<u64, BTreeSet<i64>>,
     cover: Cells<Cover>,
     lines: HashMap<(u64, Scale), Cells<Summed>>,
+    seen: BTreeSet<i64>,
+}
+
+impl Columns {
+    fn holds(&self, buckets: &Range<i64>) -> bool {
+        usize::try_from(buckets.end - buckets.start).is_ok_and(|wanted| self.seen.range(buckets.clone()).count() == wanted)
+    }
 }
 
 #[derive(Debug, Default)]
@@ -1033,9 +1064,38 @@ pub struct Kept {
 impl Kept {
     pub fn saw(&self, bucket: i64, buckets: &BTreeMap<u64, Bucket>) {
         let mut columns = self.lock();
+        columns.seen.insert(bucket);
         for key in buckets.keys().copied().filter(|key| *key != RECORDED) {
             columns.present.entry(key).or_default().insert(bucket);
         }
+    }
+
+    pub fn keep(&self, buckets: Range<i64>) {
+        let mut columns = self.lock();
+        let inside = |at: &BTreeSet<i64>| at.first().is_none_or(|first| buckets.contains(first)) && at.last().is_none_or(|last| buckets.contains(last));
+        if !inside(&columns.seen) {
+            let mut seen = columns.seen.split_off(&buckets.start);
+            seen.split_off(&buckets.end);
+            columns.seen = seen;
+        }
+        columns.present.retain(|_, at| {
+            if !inside(at) {
+                let mut kept = at.split_off(&buckets.start);
+                kept.split_off(&buckets.end);
+                *at = kept;
+            }
+            !at.is_empty()
+        });
+        columns.cover.keep(&buckets);
+        columns.lines.retain(|_, cells| {
+            cells.keep(&buckets);
+            !cells.cells.is_empty()
+        });
+    }
+
+    pub fn held(&self) -> usize {
+        let columns = self.lock();
+        columns.seen.len() + columns.present.values().map(BTreeSet::len).sum::<usize>() + columns.cover.cells.len() + columns.lines.values().map(|cells| cells.cells.len()).sum::<usize>()
     }
 
     pub fn tally(&self) -> (u64, u64) {
@@ -1066,12 +1126,12 @@ impl<'a> Closed<'a> {
 
     fn stored(&self, entered: &[u64]) -> BTreeSet<u64> {
         let mut stored: BTreeSet<u64> = entered.iter().copied().collect();
+        let window = self.read.first..self.read.first + self.read.closed.len() as i64;
         match &self.kept {
-            Some((_, columns)) => {
-                let (a, b) = (self.read.first, self.read.first + self.read.closed.len() as i64);
-                stored.extend(columns.present.iter().filter(|(_, at)| at.range(a..b).next().is_some()).map(|(key, _)| *key));
+            Some((_, columns)) if columns.holds(&window) => {
+                stored.extend(columns.present.iter().filter(|(_, at)| at.range(window.clone()).next().is_some()).map(|(key, _)| *key));
             }
-            None => {
+            _ => {
                 for bucket in &self.read.closed {
                     stored.extend(bucket.keys().copied());
                 }
@@ -1408,6 +1468,7 @@ fn charted(asked: &Asked<'_>, opened: &Opened, mut closed: Closed<'_>) -> Result
     if area {
         b.area();
     }
+    lines.chart.apply(&mut b);
     if first > origin {
         b.first(first);
     }
@@ -1467,8 +1528,8 @@ fn charted(asked: &Asked<'_>, opened: &Opened, mut closed: Closed<'_>) -> Result
         b.line(&line.id, who).window(shift, origin, sums, Some(Exact::scaled(scale, units)), enter).readings(readings);
     }
     if !plan.unattributed.is_empty() {
-        let paint = lines.colours(&plan.lines.iter().map(|line| line.rank.0).chain(std::iter::once(u64::MAX)).collect::<Vec<u64>>()).pop().unwrap_or(Paint::Series(0));
-        window.unattributed(&mut b, Who::new(unattributed_name(), paint), &plan.unattributed);
+        let paint = lines.colours(&plan.lines.iter().map(|line| line.rank.0).chain(std::iter::once(u64::MAX)).collect::<Vec<u64>>()).pop().unwrap_or((Paint::Series(0), 0));
+        window.unattributed(&mut b, Who::new(unattributed_name(), paint.0).stroke(paint.1), &plan.unattributed);
     }
     b.build().map_err(|e| e.to_string())
 }
@@ -1597,17 +1658,24 @@ pub fn step_scaled(look: &Look, scale: Scale, lines: &Lines, slice: &Slice, mode
                 }
             }
             let paint_column = u32::try_from(widget_time_chart::LOOK_COLS.paint).unwrap_or(u32::MAX);
-            let colours = paints(&all.iter().map(|(rank, ..)| rank.0).collect::<Vec<u64>>());
-            for ((_, id, new), colour) in all.iter().zip(colours) {
+            let stroke_column = u32::try_from(widget_time_chart::LOOK_COLS.stroke).unwrap_or(u32::MAX);
+            let colours = strokes(&all.iter().map(|(rank, ..)| rank.0).collect::<Vec<u64>>());
+            for ((_, id, new), (colour, stroke)) in all.iter().zip(colours) {
                 let row = RowKey::new(&**id);
                 if *new {
                     let (name, paint, art, role) = lines.look(id);
                     if role != Role::Primary {
                         return Err(ROLED.to_owned());
                     }
-                    looks.inserted.push(Row { key: row, cells: vec![Cell::Text(name), Cell::Paint(paint.unwrap_or(colour)), art.map_or(Cell::Empty, Cell::Art), Cell::Int(0)] });
-                } else if lines.look(id).1.is_none() && model.paint(&row) != colour {
-                    looks.cells.push((row, paint_column, Cell::Paint(colour)));
+                    let (paint, stroke) = paint.map_or((colour, stroke), |paint| (paint, 0));
+                    looks.inserted.push(Row { key: row, cells: vec![Cell::Text(name), Cell::Paint(paint), art.map_or(Cell::Empty, Cell::Art), Cell::Int(0), Cell::Int(i64::from(stroke))] });
+                } else if lines.look(id).1.is_none() {
+                    if model.paint(&row) != colour {
+                        looks.cells.push((row.clone(), paint_column, Cell::Paint(colour)));
+                    }
+                    if model.stroke(&row) != stroke {
+                        looks.cells.push((row, stroke_column, Cell::Int(i64::from(stroke))));
+                    }
                 }
             }
             s.order(all.iter().map(|(_, id, _)| RowKey::new(&**id)).collect());

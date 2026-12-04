@@ -238,6 +238,9 @@ fn damaged(what: impl Into<String>) -> io::Error {
 }
 
 fn in_hours(title: &str, part: &str, first: Hour, last: Hour, error: recording_format::Refused) -> io::Error {
+    if matches!(error, recording_format::Refused::Superseded { .. }) {
+        return io::Error::from(error);
+    }
     let error = io::Error::from(error);
     if error.kind() == io::ErrorKind::InvalidData { damaged(format!("{title}, {part} of hours {first} to {last}: {error}")) } else { error }
 }

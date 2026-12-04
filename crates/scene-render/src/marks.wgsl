@@ -207,6 +207,7 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut 
             let hw = r.b.x;
             quad = sort_rect(p0, p1) + vec4f(-hw - 1.0, -hw - 1.0, hw + 1.0, hw + 1.0);
             o.g0 = vec4f(p0, p1);
+            o.g1 = vec4f(org.x + s.t.x - r.b.w * s.s.x, r.b.y, r.b.z, 0.0);
             o.g2 = vec4f(hw, 0.0, 0.0, 0.0);
         }
         case 4u: {
@@ -498,7 +499,15 @@ fn fs(i: VOut) -> @location(0) vec4f {
             let pa = i.px - i.g0.xy;
             let ba = i.g0.zw - i.g0.xy;
             let h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0.0, 1.0);
-            let cov = clamp(0.5 - (length(pa - ba * h) - i.g2.x), 0.0, 1.0);
+            var cov = clamp(0.5 - (length(pa - ba * h) - i.g2.x), 0.0, 1.0);
+            let on = i.g1.y;
+            let period = on + i.g1.z;
+            if (on > 0.0 && i.g1.z > 0.0) {
+                let along = select(i.px.y, i.px.x - i.g1.x, abs(ba.x) >= abs(ba.y));
+                let m = along - period * floor(along / period);
+                let edge = select(-min(m - on, period - m), min(m, on - m), m < on);
+                cov = cov * clamp(edge + 0.5, 0.0, 1.0);
+            }
             return premul(i.c0) * cov;
         }
         case 4u: {

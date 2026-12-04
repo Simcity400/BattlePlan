@@ -15,8 +15,6 @@ pub const NO_CAMPAIGN: &str = "The recording names no campaign, so BattlePlan ca
 pub const NOT_BAKED: &str = "This recording format is read directly, not through prepared tables, and what reads prepared tables is not read from it yet";
 pub const NO_BAKE: &str = "The background bake does not read this recording format: its dashboard reads the recording directly";
 pub const NO_HISTORY: &str = "The recording holds no history the map could show";
-pub const NO_AIRCRAFT: &str = "The aircraft catalogue is not read from this recording format yet";
-pub const NO_ICONS: &str = "Icons other than flags are not read from this recording format yet";
 
 pub fn readers_open() -> usize {
     let mut open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
@@ -48,8 +46,10 @@ pub struct Native {
     choices: Choices,
     main: Option<u64>,
     withheld: Option<String>,
+    tables: recording_facts::Scope,
     lives: Mutex<HashMap<u64, Result<(Arc<Live>, dataset::Facts), String>>>,
     map: OnceLock<Result<Arc<viewer::embed::on_reader::OnReader>, String>>,
+    commands: OnceLock<Arc<recording_facts::commands::Records>>,
 }
 
 pub struct Opened {
@@ -177,9 +177,10 @@ impl Native {
         let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
         let main = branches.iter().find(|branch| branch.main).map(|branch| branch.id);
         let recording = Recording { id: campaign, revision: blake3::hash(&identity).to_hex().to_string(), path: path.to_owned(), name, player_slot, branches, notices: notices(&recorded) };
+        let tables = recording_facts::Scope::of(recorded.reader());
         let recorded = Arc::new(recorded);
         OPEN.lock().unwrap_or_else(PoisonError::into_inner).push(Arc::downgrade(&recorded));
-        Ok(Opened { native: Native { recorded, choices, main, withheld, lives: Mutex::default(), map: OnceLock::new() }, recording, identity, choices: chosen_runs })
+        Ok(Opened { native: Native { recorded, choices, main, withheld, tables, lives: Mutex::default(), map: OnceLock::new(), commands: OnceLock::new() }, recording, identity, choices: chosen_runs })
     }
 
     pub fn reader(&self) -> &Reader {
@@ -192,6 +193,14 @@ impl Native {
 
     pub fn choices(&self) -> &Choices {
         &self.choices
+    }
+
+    fn commands(&self) -> Arc<recording_facts::commands::Records> {
+        Arc::clone(self.commands.get_or_init(|| Arc::new(recording_facts::commands::Records { sessions: self.recorded.sessions.clone(), branches: self.recorded.branches.clone(), controls: self.recorded.controls.clone() })))
+    }
+
+    pub fn scoped<T>(&self, work: impl FnOnce() -> T) -> T {
+        self.tables.run(work)
     }
 
     pub fn on_reader(&self) -> Result<Arc<viewer::embed::on_reader::OnReader>, String> {
@@ -207,6 +216,13 @@ impl Native {
         let lives = self.lives.lock().unwrap_or_else(PoisonError::into_inner);
         let kept = lives.values().filter_map(|held| held.as_ref().ok()).filter_map(|(live, _)| live.reader()).map(|on| on.kept_bytes()).sum();
         (self.reader().memory(), kept)
+    }
+
+    pub fn map_reader(&self, branch: u64) -> Result<Arc<viewer::embed::on_reader::OnReader>, String> {
+        if self.main == Some(branch) {
+            return self.on_reader();
+        }
+        viewer::embed::on_reader::OnReader::new(Arc::clone(&self.recorded), self.choices.clone(), branch).map(Arc::new).map_err(|why| format!("The map couldn’t read this recording: {why}"))
     }
 
     pub fn live(&self, branch: u64) -> Result<Arc<Live>, String> {
@@ -230,7 +246,7 @@ impl Native {
     fn make_live(&self, branch: u64) -> Result<(Arc<Live>, dataset::Facts), String> {
         let reader = self.reader().clone();
         let line = reader.line(branch, &self.choices).map_err(|refused| format!("Couldn’t read the recording’s history {branch}: {refused}"))?;
-        let facts = dashboard_base::stamps::span("open: recorded facts", || dashboard_engine::facts::of(&reader, &line, Some(&self.recorded.identity), self.withheld.as_deref()));
+        let facts = dashboard_base::stamps::span("open: recorded facts", || dashboard_engine::facts::of(&reader, &line, Some(&self.recorded.identity), self.withheld.as_deref(), self.commands()));
         let on = Arc::new(OnReader::new(reader, line, facts.clone()));
         Ok((Arc::new(Live::on_reader(on, catalogue::dataset, catalogue::recorded_series)), facts))
     }

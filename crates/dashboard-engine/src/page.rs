@@ -107,6 +107,7 @@ pub enum Rejected {
     Another { asked: At, answered: At },
     Generation { asked: u64, answered: u64 },
     Late,
+    Superseded,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -240,7 +241,7 @@ fn side(decision: &Decision) -> Option<Sided> {
 }
 
 fn now() -> u64 {
-    if platform::meter::calibrated() { platform::meter::precise_thread_ns() } else { platform::meter::thread_cpu_ns() }
+    platform::meter::precise_thread_ns()
 }
 
 impl Page {
@@ -511,6 +512,10 @@ impl Page {
         self.engine.live().map(|source| (source, self.engine.instance(source)))
     }
 
+    pub fn set_extent(&mut self, extent: timeline::Span) {
+        self.engine.set_extent(extent);
+    }
+
     pub fn set_late(&mut self, frames: u64) {
         self.engine.set_late(frames);
     }
@@ -685,6 +690,7 @@ impl Page {
                 found
             }
             Err(Refusal::Late) => return Err(Rejected::Late),
+            Err(Refusal::Superseded) => return Err(Rejected::Superseded),
             Err(Refusal::Cancelled) => {
                 frame.cancelled = true;
                 frame.asked.remove(asked);

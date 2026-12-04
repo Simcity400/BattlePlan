@@ -340,6 +340,27 @@ fn superiority_region_view_defaults_to_per_side_most_contested_with_state_labels
     let vp_enemy = superiority_region::project(&vp_opts("KQB", "contested"), &view_hours[&0], &Population::default(), &beside, 0).unwrap();
     assert_eq!(vp_enemy.rows.cell(0, vp_enemy.rows.column(col::READOUT).unwrap()), &known("Enemy superiority"));
 
+    let mut named = Table::new(vec![Column::new("name", "Region")]);
+    named.push(RowKey::from("30"), vec![known("Far Coast")]).unwrap();
+    let pinned_beside_arr = [Side::Read(Arc::clone(&country_table)), Side::Read(Arc::new(side_hours[&0].clone())), Side::Read(Arc::new(State::new(named)))];
+    let pinned_beside = Beside::new(REGION.beside(), &pinned_beside_arr);
+    let pinned_opts = REGION.options([("regions".to_owned(), OptionValue::Rows(vec![Arc::from("30"), Arc::from("7")]))]).unwrap();
+    let pinned = superiority_region::project(&pinned_opts, &view_hours[&0], &Population::default(), &pinned_beside, 0).unwrap();
+    let pinned_keys: Vec<&str> = pinned.rows.rows().iter().map(|r| r.key.as_str()).collect();
+    assert_eq!(pinned_keys, ["30", "7", "8"], "the chosen regions come first, in the order chosen, beside every active region");
+    assert!(matches!(pinned.rows.cell(0, pinned.rows.column(col::NAME).unwrap()), Cell::Text(text) if text.text().map(|t| t.as_str()) == Some("Far Coast")));
+    assert!(matches!(pinned.rows.cell(0, pinned.rows.column(col::READOUT).unwrap()), Cell::Text(TextValue::NotApplicable(_))), "a chosen region without air activity holds no state");
+    let vp_pinned_opts = REGION
+        .options([
+            ("mode".to_owned(), OptionValue::Choice(Arc::from("viewpoint"))),
+            ("country".to_owned(), OptionValue::Country(Some(Arc::from("KQA")))),
+            ("regions".to_owned(), OptionValue::Rows(vec![Arc::from("12")])),
+        ])
+        .unwrap();
+    let vp_pinned = superiority_region::project(&vp_pinned_opts, &view_hours[&0], &Population::default(), &pinned_beside, 0).unwrap();
+    let vp_pinned_keys: Vec<&str> = vp_pinned.rows.rows().iter().map(|r| r.key.as_str()).collect();
+    assert_eq!(vp_pinned_keys, ["12", "8", "7"], "the viewpoint pins its chosen regions first too");
+
     let vp_no_country = REGION.options([("mode".to_owned(), OptionValue::Choice(Arc::from("viewpoint")))]).unwrap();
     assert_eq!(superiority_region::project(&vp_no_country, &view_hours[&0], &Population::default(), &beside, 0).unwrap_err(), superiority_region::CHOOSE_PROMPT);
     assert!(superiority_region::project(&vp_opts("KZZ", "contested"), &view_hours[&0], &Population::default(), &beside, 0).unwrap_err().contains("KZZ"));

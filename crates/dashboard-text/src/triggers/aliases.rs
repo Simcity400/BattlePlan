@@ -78,6 +78,7 @@ impl Evaluator<'_, '_> {
         let recorded = self.world().recorded();
         match recorded.alias_entry(tag) {
             Some(alias) => self.resolve_alias(tag, alias, scopes),
+            None if recorded.country(tag).is_none() && recorded.roster().is_ok() && self.world().declares_tag(tag)? => Ok(None),
             None => recorded.resolve_tag(tag).map(Some),
         }
     }

@@ -214,6 +214,13 @@ impl Pages {
         }
     }
 
+    pub fn placements_of(&self, page: &PageId) -> Option<&[Placement]> {
+        match self.edit(page) {
+            Edit::Editing { draft, .. } => Some(draft),
+            Edit::Viewing => self.document().page(page).map(|page| page.layout().placements.as_slice()),
+        }
+    }
+
     pub fn placement(&self, id: PlacementId) -> Option<&Placement> {
         self.placements().iter().find(|placement| placement.id == id)
     }

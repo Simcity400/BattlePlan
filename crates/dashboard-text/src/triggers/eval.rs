@@ -123,6 +123,7 @@ pub(super) enum Child<'t> {
 struct LoadNames<'n> {
     recorded: &'n crate::scope::RecordedScopes<'n>,
     templates: &'n dyn Fn() -> Result<&'n BTreeSet<Vec<u8>>, &'n str>,
+    declared: &'n dyn Fn(&str) -> Result<bool, Failure>,
     asked: RefCell<Vec<Failure>>,
 }
 
@@ -137,7 +138,15 @@ impl Names for LoadNames<'_> {
             )));
             return false;
         }
-        self.recorded.is_country(tag)
+        if self.recorded.is_country(tag) {
+            return true;
+        }
+        (self.declared)(tag).unwrap_or_else(|why| {
+            self.asked.borrow_mut().push(why.context(|why| format!(
+                "whether {tag} names a country tag the game holds no country for at this hour is unknown: {why}"
+            )));
+            false
+        })
     }
 
     fn is_character(&self, token: &str) -> bool {
@@ -720,9 +729,11 @@ impl<'e, 'a> Evaluator<'e, 'a> {
     fn dispatched(&self, item: &Item) -> Result<Option<Child<'a>>, Failure> {
         let name = key_text(item);
         let templates = || self.world.character_templates();
+        let declared = |tag: &str| self.world.declares_tag(tag);
         let names = LoadNames {
             recorded: self.world.recorded(),
             templates: &templates,
+            declared: &declared,
             asked: RefCell::default(),
         };
         let scope = |text: &[u8], quoted| match std::str::from_utf8(text) {
