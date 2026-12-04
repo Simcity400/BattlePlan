@@ -45,7 +45,7 @@ impl Handle {
                     Refusal::Outside { first, last } => Missing::Refused(format!("outside the recorded hours {first} to {last}")),
                     Refusal::Beyond { through } => Missing::Refused(format!("hours after {through} are not recorded yet")),
                     Refusal::Refused { name, detail } => Missing::Refused(format!("{name}: {detail}")),
-                    Refusal::Cancelled | Refusal::Late => Missing::Refused("the read was not finished".to_owned()),
+                    Refusal::Cancelled | Refusal::Late | Refusal::Superseded => Missing::Refused("the read was not finished".to_owned()),
                 })
             })
             .collect()

@@ -2304,6 +2304,7 @@ impl Shell {
             let present = countries_list.as_ref().is_none_or(|list| list.is_empty() || entry.is_some());
             (name, art, present)
         };
+        let catalogue = self.app.pages().catalogue();
         let followed = |placement: &app_state::layout::Placement| self.app.followed(self.app.role_for(placement.reads));
         let groups = |placement: &app_state::layout::Placement| (held_groups.get(&self.app.role_for(placement.reads)), self.group_hour(placement.reads, placement.time).unwrap_or_else(|| sample.hour()));
         let (effective_options, presentations, unavailable, waiting) = crate::export::presented(catalogue, &placements, &followed, player_tag.as_deref(), &lookup, &groups, crate::arrange::editing(&self.app).is_some());

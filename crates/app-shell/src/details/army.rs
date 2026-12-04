@@ -157,7 +157,7 @@ fn refused(refusal: Refusal) -> String {
             widget_core::missing::met(&detail, None, None);
             DATA_MISSING.to_owned()
         }
-        Refusal::Outside { .. } | Refusal::Beyond { .. } | Refusal::Cancelled | Refusal::Late => DATA_MISSING.to_owned(),
+        Refusal::Outside { .. } | Refusal::Beyond { .. } | Refusal::Cancelled | Refusal::Late | Refusal::Superseded => DATA_MISSING.to_owned(),
     }
 }
 

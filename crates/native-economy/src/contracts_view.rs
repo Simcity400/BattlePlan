@@ -1,5 +1,5 @@
 use dataset::State;
-use views::table::{Link, Shown, TableLook, linked};
+use views::table::{Link, Shown, Subject, TableLook, linked};
 use views::{Beside, Family, Options, Population, Program, Read, View};
 use widget_core::Direction;
 use widget_core::model::Valid;
@@ -28,7 +28,7 @@ const LOOK: TableLook = TableLook {
     empty: "No active market contracts at this date.",
 };
 
-pub const LINK: Link = Link { detail: crate::market::DETAIL, subject: |key| Some(format!("{}{key}", crate::market::CONTRACT_SUBJECT)) };
+pub const LINK: Link = Link { detail: crate::market::DETAIL, subject: Subject::Key(|key| Some(format!("{}{key}", crate::market::CONTRACT_SUBJECT))) };
 
 fn contracts_table(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
     linked(&LOOK, &LINK, options, state, population, hour)

@@ -463,7 +463,7 @@ pub fn bakeable_native_recording(path: &std::path::Path, campaign: &[u8], hours:
 }
 
 pub fn bakeable_native_loads(path: &std::path::Path, campaign: &[u8], sessions: &[(std::ops::Range<i32>, i64)]) {
-    bakeable_sessions_as(path, campaign, sessions, "", &|_, _| {}, Written::Native, &[], true);
+    bakeable_sessions_as(path, campaign, sessions, "", &|_, _| {}, Written::Native, &[], &[], true);
 }
 
 pub const IDENTITY_HOURS: i32 = 72;
@@ -726,7 +726,7 @@ pub fn bakeable_details_recording(path: &std::path::Path, campaign: &[u8], nativ
             }]),
         );
     };
-    bakeable_sessions_as(path, campaign, &[(0..DETAILS_HOURS, 0)], names, &extra, if native { Written::Native } else { Written::Old }, &[], false);
+    bakeable_sessions_as(path, campaign, &[(0..DETAILS_HOURS, 0)], names, &extra, if native { Written::Native } else { Written::Old }, &[], &[], false);
 }
 
 pub fn bakeable_forked_recording(path: &std::path::Path, campaign: &[u8], hours: i32, reload: i32, lift: i64) {

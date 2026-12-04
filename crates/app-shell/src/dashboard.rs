@@ -335,6 +335,7 @@ impl Dashboard {
         let mut parts: Vec<Lists> = content.compared.iter().map(|_| (Vec::new(), Vec::new(), Vec::new())).collect();
         for placement in &content.placements {
             let Some(rect) = rects.get(&placement.id).copied() else { continue };
+            let map = crate::catalogue::is_map(&placement.view);
             let (title, drawn) = match resolve(content, placement, rect) {
                 (title, Resolved::Engine(resolved)) => {
                     let (built, presentation, time) = *resolved;
@@ -964,6 +965,7 @@ impl Export {
         Some(match &widget.drawn {
             Drawn::Engine(index) => self.page.hosted(*index).body(),
             Drawn::Alone(panel) => panel.body(),
+            Drawn::Part(..) => return None,
         })
     }
 
@@ -1024,7 +1026,7 @@ impl Export {
         let mut failed = None;
         let ids: Vec<(usize, WidgetId)> = self.widgets.iter().filter_map(|widget| match widget.drawn {
             Drawn::Engine(at) => Some((at, widget.id)),
-            Drawn::Alone(_) => None,
+            Drawn::Alone(_) | Drawn::Part(..) => None,
         }).collect();
         self.page.exact_update(cx, dt, interval, reset, |at, patch| {
             if let Some((_, id)) = ids.iter().find(|(index, _)| *index == at)
@@ -1074,11 +1076,14 @@ mod tests {
             effective_options: std::collections::BTreeMap::new(),
             presentations: std::collections::BTreeMap::new(),
             unavailable: std::collections::BTreeMap::new(),
+            waiting: std::collections::BTreeSet::new(),
             recording: app_state::session::RecordingId("one campaign".into()),
             role: app_state::session::Role(0),
             branch,
             extent: playback_clock::Extent { first: 0, last },
             revision: 3,
+            compared: Vec::new(),
+            native: true,
         };
         let dashboard = super::Dashboard { page: Some(dashboard_engine::Page::new(vec![placement], timeline::Span::new(0, 100).unwrap()).unwrap()), content: Some(content(1, 100)), ..super::Dashboard::default() };
         assert!(dashboard.same_base(&content(1, 400)), "the app reopened the recording at its newest revision, which holds more hours of the same history: the page and its pictures stay");
