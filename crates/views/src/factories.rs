@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use dataset::State;
 use dataset::catalogue::FACTORY_GROUPS;
+use dataset::factories::FACTORY_TYPES;
 use widget_bars::{BarsBuilder, BarsModel, Bind, Measure, Parts, Who};
 use widget_core::model::{Cell, Paint};
 use widget_core::value::Direction;
@@ -15,15 +16,39 @@ pub(crate) const MODE: OptionSpec = OptionSpec {
     label: "Count",
     kind: OptionKind::Choice { choices: &[("available", "Available"), ("built", "Built"), ("top-bar", "Top bar")], default: "available" },
 };
+pub(crate) const TYPES: OptionSpec = OptionSpec {
+    name: "types",
+    label: "Factory types",
+    kind: OptionKind::Choice {
+        choices: &[
+            ("all", "All types"),
+            ("military", "Military"),
+            ("naval", "Naval"),
+            ("civilian", "Civilian"),
+            ("military+naval", "Military and naval"),
+            ("military+civilian", "Military and civilian"),
+            ("naval+civilian", "Naval and civilian"),
+        ],
+        default: "all",
+    },
+};
 const SPLIT: OptionSpec = OptionSpec { name: "split", label: "Split bars by type", kind: OptionKind::Toggle { default: false } };
 const READS: &[Read] = &[Read { dataset: &dataset::catalogue::FACTORIES, params: &[] }];
 
+fn chosen(o: &Options) -> &'static [usize] {
+    FACTORY_TYPES.iter().find(|(key, _)| *key == o.choice(TYPES.name)).map_or(&[0, 1, 2], |(_, groups)| groups)
+}
+
+fn total(o: &Options) -> String {
+    format!("{}.{}", o.choice(TYPES.name), o.choice(MODE.name))
+}
+
 fn groups(o: &Options) -> Parts {
-    Parts::Columns(FACTORY_GROUPS.iter().map(|g| Arc::from(format!("{g}.{}", o.choice(MODE.name)))).collect())
+    Parts::Columns(chosen(o).iter().map(|&g| Arc::from(format!("{}.{}", FACTORY_GROUPS[g], o.choice(MODE.name)))).collect())
 }
 
 fn race(o: &Options) -> Bind {
-    let total: Arc<str> = Arc::from(format!("all.{}", o.choice(MODE.name)));
+    let total: Arc<str> = Arc::from(total(o));
     let measure = if o.toggle(SPLIT.name) { Measure::RaceParts { value: total, parts: groups(o) } } else { Measure::Race { value: total } };
     Bind { ranks: true, ..countries(Bind::new(measure), o) }
 }
@@ -36,7 +61,7 @@ pub static RACE: View = View {
     label: "Race",
     family: Family::Bars,
     reads: READS,
-    options: &[MODE, SPLIT, TOP, FOLLOW, COUNTRIES],
+    options: &[MODE, TYPES, SPLIT, TOP, FOLLOW, COUNTRIES],
     choose: None,
     program: Program::Bars(race),
 };
@@ -49,9 +74,9 @@ pub static MIX: View = View {
     label: "Mix",
     family: Family::Bars,
     reads: READS,
-    options: &[MODE, TOP, FOLLOW, COUNTRIES],
+    options: &[MODE, TYPES, TOP, FOLLOW, COUNTRIES],
     choose: None,
-    program: Program::Bars(|o| countries(Bind::shares(&format!("all.{}", o.choice(MODE.name)), groups(o)), o)),
+    program: Program::Bars(|o| countries(Bind::shares(&total(o), groups(o)), o)),
 };
 
 const NO_COUNTRY: &str = "Choose a country to see its factories";

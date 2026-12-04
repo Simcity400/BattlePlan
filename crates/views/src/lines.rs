@@ -4,7 +4,7 @@ use widget_time_chart::TimeChartModel;
 
 use crate::army_size::{COUNT_FOR, MEASURE};
 use crate::common::{COUNTRIES, FOLLOW, TOP};
-use crate::factories::MODE;
+use crate::factories::{MODE, TYPES};
 use crate::series::{self, HOLDERS, Lines, Look};
 use crate::{Beside, Family, Gain, OptionSpec, Options, Param, Program, Read, Slice, Stepping, View};
 
@@ -16,15 +16,16 @@ const ARMY_BATTALIONS: Look = Look { measure: "Battalions", format: Format::Inte
 const ARMY_DIVISIONS: Look = Look { measure: "Divisions", format: Format::Integer, decimals: 0, step: true, absent: dataset::army::ABSENT };
 const ARMY_MANPOWER: Look = Look { measure: "Fielded manpower", format: Format::Integer, decimals: 0, step: true, absent: dataset::army::ABSENT };
 
-const FACTORY_OPTIONS: &[OptionSpec] = &[MODE, TOP, FOLLOW, COUNTRIES];
+const FACTORY_OPTIONS: &[OptionSpec] = &[MODE, TYPES, TOP, FOLLOW, COUNTRIES];
 const ARMY_OPTIONS: &[OptionSpec] = &[MEASURE, COUNT_FOR, TOP, FOLLOW, COUNTRIES];
 
 fn factory_measure(options: &Options) -> (&'static Look, u32) {
-    match options.choice(MODE.name) {
+    let (look, part) = match options.choice(MODE.name) {
         "built" => (&FACTORIES_BUILT, dataset::factories::PART_BUILT),
         "top-bar" => (&FACTORIES_TOP_BAR, dataset::factories::PART_TOP_BAR),
         _ => (&FACTORIES_AVAILABLE, dataset::factories::PART_AVAILABLE),
-    }
+    };
+    (look, dataset::factories::series_part(options.choice(TYPES.name), part).unwrap_or(part))
 }
 
 fn army_measure(options: &Options) -> (Look, u32) {

@@ -16,14 +16,60 @@ pub const PART_BUILT: u32 = 0;
 pub const PART_AVAILABLE: u32 = 1;
 pub const PART_TOP_BAR: u32 = 2;
 
-const SERIES_PARTS: [(u32, usize); 3] = [(PART_BUILT, 12), (PART_AVAILABLE, 13), (PART_TOP_BAR, 14)];
+pub const FACTORY_TYPES: [(&str, &[usize]); 7] = [
+    ("military", &[0]),
+    ("naval", &[1]),
+    ("civilian", &[2]),
+    ("military+naval", &[0, 1]),
+    ("military+civilian", &[0, 2]),
+    ("naval+civilian", &[1, 2]),
+    ("all", &[0, 1, 2]),
+];
+
+const MODES: usize = 3;
+const GROUP_FIGURES: usize = 4;
+const ALL_AT: usize = 12;
+const PAIRS_AT: usize = 15;
+const COUNTS: usize = PAIRS_AT + 3 * MODES;
+
+const fn count_at(types: usize, mode: usize) -> usize {
+    match types {
+        0..=2 => types * GROUP_FIGURES + mode,
+        3..=5 => PAIRS_AT + (types - 3) * MODES + mode,
+        _ => ALL_AT + mode,
+    }
+}
+
+const fn series_part_of(types: usize, mode: usize) -> u32 {
+    if types == FACTORY_TYPES.len() - 1 { mode as u32 } else { (MODES * (types + 1) + mode) as u32 }
+}
+
+pub fn series_part(types: &str, part: u32) -> Option<u32> {
+    let at = FACTORY_TYPES.iter().position(|(key, _)| *key == types)?;
+    let mode = usize::try_from(part).ok().filter(|&mode| mode < MODES)?;
+    Some(series_part_of(at, mode))
+}
+
+const SERIES_PARTS: [(u32, usize); 3 * FACTORY_TYPES.len()] = {
+    let mut out = [(0, 0); 3 * FACTORY_TYPES.len()];
+    let mut types = 0;
+    while types < FACTORY_TYPES.len() {
+        let mut mode = 0;
+        while mode < MODES {
+            out[types * MODES + mode] = (series_part_of(types, mode), count_at(types, mode));
+            mode += 1;
+        }
+        types += 1;
+    }
+    out
+};
 
 const fn part_key(slot: u32, part: u32) -> u64 {
     ((slot as u64) << 32) | part as u64
 }
 
 macro_rules! factory_columns {
-    ($($group:literal: $label:literal),*) => {
+    ($($group:literal: $label:literal),*; $($pair:literal),*) => {
         &[
             NAME,
             PAINT,
@@ -38,17 +84,22 @@ macro_rules! factory_columns {
             ColumnSpec::new("all.built", CellKind::Value, "Factories of every group built").label("Factories").unit("factories"),
             ColumnSpec::new("all.available", CellKind::Value, "Factories of every group available").label("Factories").unit("factories"),
             ColumnSpec::new("all.top-bar", CellKind::Value, "The top bar's count summed over the groups").label("Factories").unit("factories"),
+            $(
+                ColumnSpec::new(concat!($pair, ".built"), CellKind::Value, "Factories of the two groups built").label("Factories").unit("factories"),
+                ColumnSpec::new(concat!($pair, ".available"), CellKind::Value, "Factories of the two groups available").label("Factories").unit("factories"),
+                ColumnSpec::new(concat!($pair, ".top-bar"), CellKind::Value, "The top bar's count summed over the two groups").label("Factories").unit("factories"),
+            )*
         ]
     };
 }
 
 pub static FACTORIES: Descriptor = Descriptor {
     name: "world.factories",
-    version: 9,
+    version: 10,
     title: "Factories by country",
     shape: Shape::Table,
-    key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag that the recording holds factory counts for at the hour; the companion series keys each mode by (slot << 32) | mode (0 built, 1 available, 2 top-bar)",
-    columns: factory_columns!("military": "Military", "naval": "Naval", "civilian": "Civilian"),
+    key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag that the recording holds factory counts for at the hour; the companion series keys each count of each set of factory types by (slot << 32) | part: the counts of every group together are parts 0 (built), 1 (available) and 2 (top-bar); each other set follows in FACTORY_TYPES order, three parts each from part 3",
+    columns: factory_columns!("military": "Military", "naval": "Naval", "civilian": "Civilian"; "military+naval", "military+civilian", "naval+civilian"),
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
@@ -86,7 +137,7 @@ fn missing_reason(missing: Missing) -> &'static str {
 }
 
 pub(crate) type Reading = [Option<i64>; 17];
-pub(crate) type Counts = [Result<i64, Missing>; 15];
+pub(crate) type Counts = [Result<i64, Missing>; COUNTS];
 
 fn sum(values: impl IntoIterator<Item = Result<i64, Missing>>) -> Result<i64, Missing> {
     values.into_iter().try_fold(0i64, |sum, value| sum.checked_add(value?).ok_or(Missing::NotWhole))
@@ -105,14 +156,16 @@ fn group_count(reading: &Reading, group: usize, mode: usize) -> Result<i64, Miss
 }
 
 pub(crate) fn counts(reading: &Reading) -> Counts {
-    let mut out = [Err(Missing::NotRecorded); 15];
+    let mut out = [Err(Missing::NotRecorded); COUNTS];
     for group in 0..3 {
-        for mode in 0..4 {
-            out[group * 4 + mode] = group_count(reading, group, mode);
+        for mode in 0..GROUP_FIGURES {
+            out[group * GROUP_FIGURES + mode] = group_count(reading, group, mode);
         }
     }
-    for mode in 0..3 {
-        out[12 + mode] = sum((0..3).map(|group| group_count(reading, group, mode)));
+    for (types, (_, groups)) in FACTORY_TYPES.iter().enumerate().skip(3) {
+        for mode in 0..MODES {
+            out[count_at(types, mode)] = sum(groups.iter().map(|&group| group_count(reading, group, mode)));
+        }
     }
     out
 }
@@ -143,10 +196,10 @@ pub struct Factories {
 pub const ABSENT: &str = "CountryFactories holds no row for this country at this hour";
 
 const FIGURES: usize = 4;
-const EVERY: u16 = (1 << 15) - 1;
+const EVERY: u32 = (1 << COUNTS) - 1;
 
-fn moved(old: &Counts, new: &Counts) -> u16 {
-    (0..15).filter(|&at| old[at] != new[at]).fold(0, |mask, at| mask | (1 << at))
+fn moved(old: &Counts, new: &Counts) -> u32 {
+    (0..COUNTS).filter(|&at| old[at] != new[at]).fold(0, |mask, at| mask | (1 << at))
 }
 
 fn series_reading(value: Result<i64, Missing>) -> crate::stream::Reading {
@@ -220,7 +273,7 @@ impl Factories {
         (u32::try_from(count).unwrap_or(u32::MAX), holding.unresolved().map(|_| reason(UNPLACED_WHY)))
     }
 
-    fn row(&mut self, slot: u32, whole: bool, holders: &Holders, figures: &HashMap<u32, u16>, reselected: &BTreeSet<u32>) {
+    fn row(&mut self, slot: u32, whole: bool, holders: &Holders, figures: &HashMap<u32, u32>, reselected: &BTreeSet<u32>) {
         let reading = holders.holding().ids_of_slot(slot).find_map(|id| Some((id, self.readings.get(&id)?)));
         let (Some((id, reading)), Some(country)) = (reading, holders.country(slot)) else {
             self.shown.remove(slot);
@@ -262,7 +315,7 @@ impl Fold for Factories {
         let (holders, table) = (at.input(0), at.input(2));
         let rekeyed = held.changed();
         let mut touched: BTreeSet<u32> = BTreeSet::new();
-        let mut figures: HashMap<u32, u16> = HashMap::new();
+        let mut figures: HashMap<u32, u32> = HashMap::new();
         let mut reselected: BTreeSet<u32> = BTreeSet::new();
         let mut counted = holding.version() != self.seen;
         self.seen = holding.version();
