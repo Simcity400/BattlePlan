@@ -297,21 +297,6 @@ impl LookTracker {
         }
         DecisionLook { tag: tag.map(str::to_owned), missing, cosmetic: cosmetic.to_owned(), ruling: ruling.to_owned() }
     }
-
-    #[expect(clippy::too_many_arguments, reason = "Decision name resolution requires the deciding country's tag, appearance and ruling group at the hour")]
-    pub(crate) fn decision_name(
-        &self,
-        definitions: &Definitions,
-        names: &Names,
-        holding: &Holding,
-        appearance: &In<'_>,
-        parties: &In<'_>,
-        slot: Option<u32>,
-        actor_id: Option<u32>,
-        token: &str,
-    ) -> TextValue {
-        self.decision_look(holding, appearance, parties, slot, actor_id).text(definitions, names, token)
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -380,7 +365,7 @@ impl DecisionLook {
     }
 }
 
-fn decision_category(definitions: &Definitions, names: &Names, token: &str) -> Cell {
+pub(crate) fn decision_category(definitions: &Definitions, names: &Names, token: &str) -> Cell {
     Cell::Text(match definitions.decision(token) {
         Ok(Some(decision)) => names.text(&decision.category),
         Ok(None) => TextValue::NotRecorded(reason("The decision is not defined in the recording's content")),
@@ -388,7 +373,19 @@ fn decision_category(definitions: &Definitions, names: &Names, token: &str) -> C
     })
 }
 
-fn decision_cells(definitions: &Definitions, names: &Names, key: &NameKey) -> Option<(TextValue, Cell, Cell)> {
+pub(crate) fn decision_key(token: Option<&str>, look: Option<&DecisionLook>) -> NameKey {
+    match (token, look) {
+        (Some(token), Some(look)) => {
+            let mut key = vec![NameKey::Code(KEY_LOOKED), NameKey::Spelling(Arc::from(token))];
+            key.extend(look.key());
+            NameKey::List(key)
+        }
+        (Some(token), None) => NameKey::List(vec![NameKey::Code(KEY_UNOPENED), NameKey::Spelling(Arc::from(token))]),
+        (None, _) => NameKey::Code(KEY_NO_TOKEN),
+    }
+}
+
+pub(crate) fn decision_cells(definitions: &Definitions, names: &Names, key: &NameKey) -> Option<(TextValue, Cell, Cell)> {
     let (token, name) = match key.list() {
         [NameKey::Code(KEY_NO_TOKEN)] => return Some((TextValue::NotRecorded(reason(NO_TOKEN)), Cell::Text(TextValue::NotRecorded(reason(NO_TOKEN))), Cell::Empty)),
         [NameKey::Code(KEY_UNOPENED), token] => (token.text()?, TextValue::NotRecorded(reason(UNOPENED))),
@@ -426,12 +423,12 @@ fn opened_before_title(title: &Cell) -> Cell {
     }
 }
 
-fn option_key(token: Option<&str>, ordinal: Option<i64>) -> NameKey {
+pub(crate) fn option_key(token: Option<&str>, ordinal: Option<i64>) -> NameKey {
     let ordinal = ordinal.and_then(|ordinal| u64::try_from(ordinal).ok()).map_or(NameKey::Code(KEY_NONE), NameKey::Id);
     NameKey::List(vec![optional_text(token), ordinal])
 }
 
-fn option_cell(definitions: &Definitions, names: &Names, key: &NameKey) -> Option<Cell> {
+pub(crate) fn option_cell(definitions: &Definitions, names: &Names, key: &NameKey) -> Option<Cell> {
     Some(match key.list() {
         [NameKey::Code(KEY_AWAITING)] => Cell::Text(TextValue::NotApplicable(reason(AWAITING))),
         [token, ordinal] => {
@@ -1176,20 +1173,11 @@ impl FeedLog {
             Which::Decisions => {
                 let (actor, slot) = self.slot(edge.actor_slot, edge.actor, NO_COUNTRY);
                 let actor_u32 = slot.and_then(|s| u32::try_from(s).ok());
-                let named = match &edge.token {
-                    Some(token) => {
-                        let token = NameKey::Spelling(Arc::from(token.as_str()));
-                        match (appearance, parties) {
-                            (Some(appearance), Some(parties)) => {
-                                let mut key = vec![NameKey::Code(KEY_LOOKED), token];
-                                key.extend(self.look.decision_look(&self.holding, appearance, parties, actor_u32, edge.actor).key());
-                                NameKey::List(key)
-                            }
-                            _ => NameKey::List(vec![NameKey::Code(KEY_UNOPENED), token]),
-                        }
-                    }
-                    None => NameKey::Code(KEY_NO_TOKEN),
+                let look = match (&edge.token, appearance, parties) {
+                    (Some(_), Some(appearance), Some(parties)) => Some(self.look.decision_look(&self.holding, appearance, parties, actor_u32, edge.actor)),
+                    _ => None,
                 };
+                let named = decision_key(edge.token.as_deref(), look.as_ref());
                 let (resolved, category, art) = decision_cells(&self.definitions, &self.names, &named).expect("a decision key the fold just made reads");
                 let name = Cell::Text(resolved);
                 let target = match edge.country_target {

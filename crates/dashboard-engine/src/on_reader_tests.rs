@@ -180,7 +180,8 @@ impl Dual {
     fn on_reader(&self, clock: Option<Arc<dyn Clock>>) -> (Arc<OnReader>, Live) {
         let (reader, line) = self.reader(clock);
         let commands = recording_facts::commands::on_line(&reader, &line, Arc::clone(&self.records), Arc::new(recording_facts::commands::Scanned::default()));
-        let on = Arc::new(OnReader::new(reader, line, Facts { commands: Arc::new(commands), ..self.old.0.facts.clone() }));
+        let tenures = Arc::new(recording_facts::tenures(&reader, &line));
+        let on = Arc::new(OnReader::new(reader, line, Facts { commands: Arc::new(commands), tenures, ..self.old.0.facts.clone() }));
         let live = Live::on_reader(Arc::clone(&on), catalogue::dataset, catalogue::recorded_series);
         (on, live)
     }
