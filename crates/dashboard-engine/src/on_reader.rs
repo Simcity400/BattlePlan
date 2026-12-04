@@ -284,14 +284,26 @@ impl OnReader {
         let planned = planned.map(|mut plan| {
             let mut seeds = pre.run(deadline);
             work.batches += 1;
-            plan.seed(&mut seeds, &self.facts, &mut work).map(|()| plan)
+            match plan.seed(&mut seeds, &self.facts, &mut work) {
+                Ok(()) => Ok(plan),
+                Err(refusal) => {
+                    self.put_kept(plan.kept());
+                    Err(refusal)
+                }
+            }
         });
         let formed: Vec<(usize, Result<Formed, recording::Refusal>)> = forms.iter().map(|&(position, decl, registration)| (position, back::plan_form(&mut batch, &self.reader, &self.line, &reading, decl, registration, &asks[at[position]].instance))).collect();
         self.counting.batches.fetch_add(1, Ordering::Relaxed);
         self.counting.hours_read.fetch_add(planned.as_ref().map_or(1, |plan| plan.as_ref().map_or(1, |plan| plan.hours().max(1))), Ordering::Relaxed);
         let mut answers = batch.run(deadline);
         let assembled: Option<Result<Vec<Assembled>, recording::Refusal>> = planned.map(|plan| {
-            let followed = plan?.assemble(&mut answers, &self.reader, asked, deadline, &self.facts, &mut work)?;
+            let followed = match plan?.assemble(&mut answers, &self.reader, asked, deadline, &self.facts, &mut work) {
+                Ok(followed) => followed,
+                Err((refusal, kept)) => {
+                    self.put_kept(kept);
+                    return Err(refusal);
+                }
+            };
             let assembled = asked_at.iter().map(|&at| followed[at].assembled()).collect();
             self.put_kept(followed);
             Ok(assembled)
