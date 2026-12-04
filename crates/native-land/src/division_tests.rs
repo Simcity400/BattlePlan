@@ -289,6 +289,7 @@ impl DefinitionSource for LandDefs {
             naval: Ok(false),
             naval_order: None,
             requirements: vec![("zq_rifle_kit".to_owned(), 10_000_000)],
+            role: Err("Not a test fact".to_owned()),
         }))
     }
 

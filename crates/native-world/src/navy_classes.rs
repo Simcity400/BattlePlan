@@ -6,9 +6,9 @@ use dataset::definitions::Definitions;
 use dataset::factories::columns;
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, count, reason};
-use dataset::{ART, COMPOSITION, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, PAINT, Shape, Shown, State, TAG};
+use dataset::{ART, COMPOSITION, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, PAINT, ParamSpec, Shape, Shown, State, TAG};
 use replay_data::rows::TableId;
-use views::{Family, Options, Program, Read, View};
+use views::{Family, OptionKind, OptionSpec, Options, Param, Program, Read, View};
 use widget_bars::{Bind, Parts};
 use widget_core::model::{Cell, Column, Paint};
 use widget_core::{Fixed, Format, NumberFormat, Reason, TextValue, Value};
@@ -17,9 +17,25 @@ use crate::air_force_parts::{Part, localised_label, sort_parts, split};
 
 pub const SHIPS: ColumnSpec = ColumnSpec::new("ships", CellKind::Value, "The chosen navy measure, ships or current hull strength (HP, in hundred-thousandths), counted for the chosen country: the one holding the fleet, or the one the fleet is assigned to").label("Ships").unit("ships");
 
+pub const GROUPING_PARAM: ParamSpec = ParamSpec {
+    name: "grouping",
+    choices: &["class", "type"],
+    default: "class",
+    meaning: "Whether a part is one ship class or one role, the recorded content's unit categories of the class",
+};
+
+pub const GROUPING: OptionSpec = OptionSpec {
+    name: "grouping",
+    label: "Group by",
+    kind: OptionKind::Choice { choices: &[("class", "Ship class"), ("type", "Role")], default: "class" },
+};
+
+const MIX_PARAMS: &[(&str, Param)] = &[crate::navy::PARAMS[0], crate::navy::PARAMS[1], (GROUPING_PARAM.name, Param::Option(GROUPING.name))];
+const MIX_OPTIONS: &[OptionSpec] = &[crate::navy::MEASURE, crate::navy::OWNERSHIP, GROUPING, views::common::TOP, views::common::FOLLOW, views::common::COUNTRIES];
+
 pub static NAVY_CLASSES: Descriptor = Descriptor {
     name: "naval.navy-classes",
-    version: 3,
+    version: 4,
     title: "Navy mix by country",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag that the recording holds navy totals for at the hour",
@@ -30,13 +46,13 @@ pub static NAVY_CLASSES: Descriptor = Descriptor {
         TAG,
         SHIPS,
         COMPOSITION,
-        ColumnSpec::new(PART, CellKind::Value, "The chosen measure for one ship class, labelled from the recording's own localisation; classes without a recorded spelling remain separate; columns are ordered by the recording's sub-unit content order")
+        ColumnSpec::new(PART, CellKind::Value, "The chosen measure for one ship class, or for one role (the classes sharing the recorded content's unit categories, named by each category joined with \" / \"), labelled from the recording's own localisation; classes without a recorded spelling, and classes whose role the content does not give, remain separate; columns are ordered by the recording's sub-unit content order")
             .unit("ships")
             .family(),
     ],
     cadence: Cadence::Hourly,
     content: true,
-    params: &[crate::navy::MEASURE_PARAM, crate::navy::OWNERSHIP_PARAM],
+    params: &[crate::navy::MEASURE_PARAM, crate::navy::OWNERSHIP_PARAM, GROUPING_PARAM],
     missing: "A ship count the recording does not hold is not recorded, never zero; a country whose class breakdown is absent, incomplete or does not reconcile with its total keeps its total and holds why in its composition cell; a class token without a recorded spelling stays separate; the hour is refused, naming why, while NavyTotals is not complete or who holds each tag is not known",
 };
 
@@ -55,7 +71,8 @@ pub static DATASET: Dataset = Dataset {
     open: |instance, facts| {
         let strength = instance.params.get(crate::navy::MEASURE_PARAM.name) == Some("strength");
         let logical = instance.params.get(crate::navy::OWNERSHIP_PARAM.name) == Some("logical");
-        fold::lent(NavyClasses::new(facts, strength, u8::from(logical)), facts, DATASET.inputs)
+        let by_role = instance.params.get(GROUPING_PARAM.name) == Some("type");
+        fold::lent(NavyClasses::new(facts, strength, u8::from(logical), by_role), facts, DATASET.inputs)
     },
 };
 
@@ -66,8 +83,8 @@ pub static MIX: View = View {
     group: "Navy",
     label: "Mix",
     family: Family::Bars,
-    reads: &[Read { dataset: &NAVY_CLASSES, params: crate::navy::PARAMS }],
-    options: crate::navy::OPTIONS,
+    reads: &[Read { dataset: &NAVY_CLASSES, params: MIX_PARAMS }],
+    options: MIX_OPTIONS,
     choose: None,
     program: Program::Bars(mix),
 };
@@ -83,7 +100,20 @@ const NO_STRENGTH: &str = "The hull strength was not recorded at this hour";
 const TOO_LARGE: &str = "The hull strength is too large to show";
 const UNPLACED_WHY: &str = "Some navy totals could not be placed on a country because who holds a tag is not known at this hour";
 pub(crate) const UNAVAILABLE: &str = "Ship class name unavailable";
+pub(crate) const ROLE_JOIN: &str = " / ";
 const FIGURES: usize = 4;
+
+fn role_label(names: &Names, keys: &[String]) -> String {
+    let named: Vec<String> = keys
+        .iter()
+        .map(|key| match names.get(key) {
+            Ok(Some(name)) if !name.is_empty() => name,
+            Ok(_) => key.clone(),
+            Err(_) => UNAVAILABLE.to_owned(),
+        })
+        .collect();
+    named.join(ROLE_JOIN)
+}
 
 fn decode_class_key(key: u128) -> (u32, u8, u32) {
     ((key >> 40) as u32, (key >> 32) as u8, key as u32)
@@ -99,6 +129,7 @@ fn head(strength: bool) -> Vec<Column> {
 
 pub struct NavyClasses {
     strength: bool,
+    by_role: bool,
     side: u8,
     names: Arc<Names>,
     definitions: Arc<Definitions>,
@@ -119,11 +150,11 @@ pub struct NavyClasses {
 }
 
 impl NavyClasses {
-    pub fn new(facts: &Facts, strength: bool, side: u8) -> Self {
-        Self::with_facts(Arc::clone(&facts.names), Arc::clone(&facts.definitions), strength, side)
+    pub fn new(facts: &Facts, strength: bool, side: u8, by_role: bool) -> Self {
+        Self::with_facts(Arc::clone(&facts.names), Arc::clone(&facts.definitions), strength, side, by_role)
     }
 
-    fn with_facts(names: Arc<Names>, definitions: Arc<Definitions>, strength: bool, side: u8) -> Self {
+    fn with_facts(names: Arc<Names>, definitions: Arc<Definitions>, strength: bool, side: u8, by_role: bool) -> Self {
         let total = match (strength, side) {
             (false, 0) => "roster_ships",
             (true, 0) => "roster_strength_raw",
@@ -132,6 +163,7 @@ impl NavyClasses {
         };
         Self {
             strength,
+            by_role,
             side,
             names,
             definitions,
@@ -164,14 +196,13 @@ impl NavyClasses {
             .filter(|spelling| !spelling.starts_with(':'));
         let part = Arc::new(match spelling {
             Some(spelling) => {
-                let order = self
-                    .definitions
-                    .sub_unit(spelling)
-                    .ok()
-                    .flatten()
-                    .filter(|unit| unit.naval == Ok(true))
-                    .and_then(|unit| unit.naval_order);
-                Part { key: format!("class:{spelling}"), label: localised_label(&self.names, spelling, UNAVAILABLE), order }
+                let unit = self.definitions.sub_unit(spelling).ok().flatten().filter(|unit| unit.naval == Ok(true));
+                let order = unit.as_ref().and_then(|unit| unit.naval_order);
+                match (self.by_role, unit.map(|unit| unit.role)) {
+                    (false, _) => Part { key: format!("class:{spelling}"), label: localised_label(&self.names, spelling, UNAVAILABLE), order },
+                    (true, Some(Ok(role))) => Part { key: format!("type:{}", role.mask), label: role_label(&self.names, &role.names), order },
+                    (true, _) => Part { key: format!(":role/{spelling}"), label: UNAVAILABLE.to_owned(), order: None },
+                }
             }
             None => Part { key: format!(":ship/{token}"), label: UNAVAILABLE.to_owned(), order: None },
         });
@@ -189,7 +220,12 @@ impl NavyClasses {
         let mut keys: BTreeMap<String, Arc<Part>> = BTreeMap::new();
         for token in class_tokens {
             let part = self.part(token, tokens);
-            keys.entry(part.key.clone()).or_insert(part);
+            match keys.get(&part.key) {
+                Some(held) if part.order.is_none_or(|order| held.order.is_some_and(|first| first <= order)) => {}
+                _ => {
+                    keys.insert(part.key.clone(), part);
+                }
+            }
         }
         let mut out: Vec<Arc<Part>> = keys.into_values().collect();
         sort_parts(&mut out);
@@ -418,7 +454,7 @@ impl Fold for NavyClasses {
 
     fn gap(&mut self, why: &str) {
         let mut shown = std::mem::replace(&mut self.shown, Shown::new(Vec::new()));
-        *self = NavyClasses::with_facts(Arc::clone(&self.names), Arc::clone(&self.definitions), self.strength, self.side);
+        *self = NavyClasses::with_facts(Arc::clone(&self.names), Arc::clone(&self.definitions), self.strength, self.side, self.by_role);
         shown.clear();
         shown.reset(self.head());
         shown.populate(Population::default());
