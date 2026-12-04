@@ -120,16 +120,20 @@ pub struct Read {
     pub standing: Standing,
 }
 
-pub fn line_of(branch: u64, stretches: &[(u32, i32, i32)]) -> LineId {
+pub fn line_of(branch: u64, tip: u32, stretches: &[(u32, i32, i32)]) -> LineId {
+    let grown = stretches.iter().rev().take_while(|&&(run, ..)| run == tip).count();
+    let (cut, open) = stretches.split_at(stretches.len() - grown);
     let mut hash = blake3::Hasher::new();
     hash.update(&branch.to_le_bytes());
-    let mut held: Option<u32> = None;
-    for &(run, first, _) in stretches {
-        if held != Some(run) {
-            hash.update(&run.to_le_bytes());
-            hash.update(&first.to_le_bytes());
-            held = Some(run);
-        }
+    hash.update(&u64::try_from(cut.len()).unwrap_or(u64::MAX).to_le_bytes());
+    for &(run, first, last) in cut {
+        hash.update(&run.to_le_bytes());
+        hash.update(&first.to_le_bytes());
+        hash.update(&last.to_le_bytes());
+    }
+    if let Some(&(run, first, _)) = open.first() {
+        hash.update(&run.to_le_bytes());
+        hash.update(&first.to_le_bytes());
     }
     let digest = hash.finalize();
     let mut bytes = [0u8; 8];
@@ -155,7 +159,8 @@ pub trait Recorded: Send + Sync {
     }
 
     fn line(&self) -> LineId {
-        line_of(self.branch(), self.stretches())
+        let stretches = self.stretches();
+        line_of(self.branch(), stretches.last().map_or(u32::MAX, |&(run, ..)| run), stretches)
     }
 
     fn at(&self, hour: i32) -> At {
@@ -496,11 +501,13 @@ mod tests {
 
     #[test]
     fn a_line_keeps_its_id_while_the_recording_grows_and_another_join_is_another_line() {
-        let before = line_of(4, &[(0, 0, 19), (1, 20, 30)]);
-        assert_eq!(before, line_of(4, &[(0, 0, 19), (1, 20, 47)]), "an append to the last stretch keeps the line");
-        assert_eq!(before, line_of(4, &[(0, 0, 19), (1, 20, 30), (1, 35, 47)]), "the same run recorded again after a gap keeps the line");
-        assert_ne!(before, line_of(4, &[(0, 0, 9), (2, 10, 47)]), "joined to another run, it is another line");
-        assert_ne!(before, line_of(4, &[(0, 0, 19), (1, 25, 47)]), "the same run joined at another hour is another line");
-        assert_ne!(before, line_of(5, &[(0, 0, 19), (1, 20, 30)]), "another branch is another line");
+        let before = line_of(4, 1, &[(0, 0, 19), (1, 20, 30)]);
+        assert_eq!(before, line_of(4, 1, &[(0, 0, 19), (1, 20, 47)]), "an append to the last stretch keeps the line");
+        assert_eq!(before, line_of(4, 1, &[(0, 0, 19), (1, 20, 30), (1, 35, 47)]), "the same run recorded again after a gap keeps the line");
+        assert_ne!(before, line_of(4, 2, &[(0, 0, 9), (2, 10, 47)]), "joined to another run, it is another line");
+        assert_ne!(before, line_of(4, 1, &[(0, 0, 19), (1, 25, 47)]), "the same run joined at another hour is another line");
+        assert_ne!(before, line_of(5, 1, &[(0, 0, 19), (1, 20, 30)]), "another branch is another line");
+        assert_ne!(before, line_of(4, 1, &[(0, 0, 16), (1, 20, 30)]), "the same runs with the parent cut at another hour are another line");
+        assert_ne!(line_of(4, 1, &[(0, 0, 19)]), line_of(4, 1, &[(0, 0, 16)]), "a tip with no hour yet still names where its parent is cut");
     }
 }
