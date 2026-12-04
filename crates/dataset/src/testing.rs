@@ -6,7 +6,10 @@ use replay_journal::synthetic::{Input, Sample, Synthetic};
 use replay_recording::columnar_frames::Recording;
 use timeline::Span;
 
+mod commanded;
 mod scripted;
+
+pub use commanded::{BRANCH as COMMANDS_BRANCH, Packets};
 
 pub const TAGS: [&str; 5] = ["AAA", "BBB", "CCC", "DDD", "EEE"];
 pub const LITERALS: [&str; 3] = ["infantry", "armour", "artillery"];

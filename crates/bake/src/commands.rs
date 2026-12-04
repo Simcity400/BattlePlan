@@ -154,7 +154,7 @@ fn resolve_placements(recording: &Recording, stretches: &[(u32, i32, i32)], raws
     raws.iter().copied().zip(runs).collect()
 }
 
-pub(crate) fn from_index(recording: &Recording, stretches: &[(u32, i32, i32)], index: &Index) -> Commands {
+pub fn from_index(recording: &Recording, stretches: &[(u32, i32, i32)], index: &Index) -> Commands {
     let span = recording_facts::commands::span_of(stretches);
     if span.is_none() || recording_facts::commands::raws(index).is_empty() {
         return recording_facts::commands::of_index(index, span, Arc::new(|_, _, _| Vec::new()));
