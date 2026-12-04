@@ -129,7 +129,7 @@ group = "linux"
 tier = "check"
 toolchain = "python"
 base = true
-inputs = ["crates/**/*.rs", "fuzz/**/*.rs", "vendor/**/*.rs", "tools/check-suppressions.py"]
+inputs = ["crates/**/*.rs", "vendor/**/*.rs", "tools/check-suppressions.py"]
 command = ["{python}", "tools/check-suppressions.py", "--against", "{base}"]
 
 [[job]]
@@ -138,7 +138,7 @@ group = "linux"
 tier = "check"
 kind = "files"
 toolchain = "python"
-inputs = ["crates/**", "tools/**", "docs/**", "ui/src/**", "fuzz/**", "*.md"]
+inputs = ["crates/**", "tools/**", "docs/**", "ui/src/**", "*.md"]
 shared = ["tools/check-citations.py"]
 command = ["{python}", "tools/check-citations.py", "{files}"]
 whole = ["{python}", "tools/check-citations.py"]
@@ -277,17 +277,6 @@ command = ["{python}", "tools/check-clippy.py", "--against", "{base}", "--", "ca
 ci-only = true
 shards = 1
 warm = ["cargo", "clippy", "--workspace", "--all-targets", "--keep-going", "--no-deps"]
-
-[[job]]
-name = "fuzz-build"
-group = "rust"
-tier = "check"
-toolchain = "rust"
-inputs = ["fuzz/**", "crates/replay-files/**"]
-manifest = "fuzz/Cargo.toml"
-command = ["cargo", "check", "--all-targets", "--manifest-path", "fuzz/Cargo.toml", "--target-dir", "target"]
-ci-only = true
-warm = ["cargo", "check", "--all-targets", "--manifest-path", "fuzz/Cargo.toml", "--target-dir", "target"]
 
 [[job]]
 name = "dashboard-contract"

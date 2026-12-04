@@ -68,7 +68,7 @@ def findings(lines, rust_lints=frozenset()):
 def normal(path):
     """A diagnostic path as a repository path."""
     path = path.replace("\\", "/")
-    for root in ("crates/", "fuzz/", "vendor/"):
+    for root in ("crates/", "vendor/"):
         if path.startswith(root):
             return path
         if f"/{root}" in path:

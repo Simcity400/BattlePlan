@@ -63,7 +63,7 @@ All Rust is in `crates/`; names group by prefix.
 - `engine-*`: pinned game layouts, guarded memory reads and the hourly sampling boundary.
 - `collector-*`: the readers loaded into the game, one crate per domain.
 - `recorder*`: the recorder, the tray app, replay recovery and finalization. `recorder-oracle-*` and `recorder-derived` check recordings offline against text saves and derivations.
-- `core-*`, `replay`, `replay-columnar`, `replay-data`: the collector's journal, the recording container and store, and shared rows and codecs.
+- `replay*`: the collector's journal, the recording container and store, and shared rows and codecs.
 - `content-reader-*`: read the user's own game and mod installation at run time.
 - `viewer-*`, `map-*`, `shader-pipeline`: the map. `dashboard-*`: dashboard products over the contract in `dashboard-core`, which names no product.
 - `app-shell`, `app-update` and `ui/`: the desktop app, the tray app's updater and the React UI. `tools/`: smoke, CI, the release and leak checks, the map's playback harness (`tools/e2e`) and the repo checks.
