@@ -365,6 +365,7 @@ fn internal_events() -> Vec<AppEvent> {
         AppEvent::Details(crate::details::DetailsEvent::Transport),
         AppEvent::Campaign(Role(0), CampaignEvent::ChooseJoin { segment: "s1".into(), parent: None }),
         AppEvent::Campaign(Role(0), CampaignEvent::Rejoin(BTreeMap::new())),
+        AppEvent::Campaign(Role(0), CampaignEvent::Superseded { revision: "rev2".into(), hour: Some(1) }),
         AppEvent::Header(Role(0), crate::country::HeaderEvent::At { branch: 0, hour: 1 }),
         AppEvent::Header(Role(0), crate::country::HeaderEvent::Reset),
         AppEvent::Header(Role(0), crate::country::HeaderEvent::Choose { tag: "AAA".into(), slot: 1, branch: 0, hour: 1 }),
@@ -379,6 +380,7 @@ fn internal_events() -> Vec<AppEvent> {
         AppEvent::SettingsWrite(SaveEvent::Change(Settings::default())),
         AppEvent::Playback(PlaybackEvent::Open { branch: 0, extent, at: 0 }),
         AppEvent::Playback(PlaybackEvent::Close),
+        AppEvent::Playback(PlaybackEvent::Follow { branch: 0, extent }),
         AppEvent::Pages(PagesEvent::Change(PlacementId(1), Change::Zoom(100))),
         AppEvent::Pages(PagesEvent::CommitAll),
         AppEvent::Frames(FramesEvent::Chosen(PlacementId(1), Change::Zoom(100))),
@@ -398,13 +400,13 @@ fn internal_events() -> Vec<AppEvent> {
 }
 
 const INTERNAL: [(&str, &[&str]); 20] = [
-    ("campaign", &["choose-join", "rejoin"]),
+    ("campaign", &["choose-join", "rejoin", "superseded"]),
     ("bake child", &["unwanted", "tick"]),
     ("header country", &["at", "reset", "choose"]),
     ("library", &["set-folder", "clear"]),
     ("library edits", &["loaded"]),
     ("persisted document", &["change"]),
-    ("playback", &["open", "close"]),
+    ("playback", &["open", "close", "follow"]),
     ("pages", &["change", "commit-all"]),
     ("widget frames", &["chosen", "reset", "gone", "shown"]),
     ("export", &["configure", "moved", "closed"]),
