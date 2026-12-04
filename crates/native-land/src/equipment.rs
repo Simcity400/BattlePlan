@@ -8,7 +8,7 @@ use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
 use replay_data::rows::{COMBAT_LOG_VARIANT_TYPE, DivisionEquipmentCountRow, TableId};
 use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Format, TextValue, Value};
+use widget_core::{Fixed, Format, TextValue, Value};
 
 use crate::template::{self, count, items, partial, share};
 
@@ -23,11 +23,15 @@ pub const MISSING: ColumnSpec = ColumnSpec::new("missing", CellKind::Value, "Ite
 pub const FILL: ColumnSpec = ColumnSpec::new("fill", CellKind::Value, "Each division's holding of the type capped at its own need, summed, as a share of the need in percentage points, five decimals").label("Fill").unit("%").decimals(5);
 pub const SHORT: ColumnSpec = ColumnSpec::new("short", CellKind::Value, "Divisions short of the type; partial while some divisions' equipment was not recorded").label("Divisions short").unit("divisions");
 
-pub const COLUMNS: [ColumnSpec; 10] = [COUNTRY, PARENT, NAME, ART, DESIGNS, HELD, NEEDED, MISSING, FILL, SHORT];
+pub const UNKNOWN: ColumnSpec = ColumnSpec::new("unknown", CellKind::Value, "On an equipment type's row, the country's divisions whose equipment was not read at the hour (DivisionEquipmentCounts.unknown); not applicable on a design's row").label("Divisions not recorded").unit("divisions");
+pub const STOCK: ColumnSpec = ColumnSpec::new("stock", CellKind::Value, "On an equipment type's row, items of the type in the country's stockpile, in whole items (DivisionEquipmentByType.stock); not applicable on a design's row").label("Stockpile").unit("items");
+pub const STOCK_HOUR: ColumnSpec = ColumnSpec::new("stock-hour", CellKind::Value, "On an equipment type's row, the hour the stockpile was read (DivisionEquipmentCounts.stock_hour); not applicable on a design's row").label("Stockpile read");
+
+pub const COLUMNS: [ColumnSpec; 13] = [COUNTRY, PARENT, NAME, ART, DESIGNS, HELD, NEEDED, MISSING, FILL, SHORT, UNKNOWN, STOCK, STOCK_HOUR];
 
 pub static DIVISION_EQUIPMENT: Descriptor = Descriptor {
     name: "land.division-equipment",
-    version: 2,
+    version: 3,
     title: "Division equipment by type",
     shape: Shape::Table,
     key: "s<slot>/t<type token> for an equipment type the country's divisions hold or need (s<slot>/unclassified for designs whose type is not resolved), and s<slot>/t<type>/v<design> for each design of it they hold; counted for the owner, expeditionary divisions for the country that sent them",
@@ -44,8 +48,8 @@ const COUNTS: usize = FIRST + designs::INPUTS.len();
 const TYPES: usize = COUNTS + 1;
 const DESIGN_ROWS: usize = COUNTS + 2;
 
-const COUNT_FIELDS: [&str; 2] = ["unknown", "unresolved"];
-const TYPE_FIELDS: [&str; 5] = ["held", "needed", "filled", "missing", "short"];
+const COUNT_FIELDS: [&str; 3] = ["unknown", "unresolved", "stock_hour"];
+const TYPE_FIELDS: [&str; 6] = ["held", "needed", "filled", "missing", "short", "stock"];
 
 pub static DATASET: Dataset = Dataset {
     descriptor: &DIVISION_EQUIPMENT,
@@ -83,6 +87,9 @@ const NO_FILL: &str = "Fill not recorded";
 const NONE_NEEDED: &str = "Nothing of this type is needed, so it has no fill";
 const NO_SHORT: &str = "Divisions short not recorded";
 const NO_DESIGN: &str = "A pool entry names no equipment design";
+const NO_UNKNOWN: &str = "Divisions whose equipment was not read were not counted";
+const NO_STOCK: &str = "The stockpile of the type was not recorded";
+const NO_STOCK_HOUR: &str = "When the stockpile was read was not recorded";
 
 pub fn coverage(unknown: Option<i64>) -> Option<String> {
     match unknown {
@@ -128,8 +135,8 @@ pub struct Equipment {
     rows: HashMap<u32, BTreeSet<Id>>,
     unplaced: BTreeSet<u32>,
     literal: usize,
-    counts: [usize; 2],
-    figures: [usize; 5],
+    counts: [usize; 3],
+    figures: [usize; 6],
     design_held: usize,
     refused: bool,
     seen: u64,
@@ -244,6 +251,8 @@ impl Equipment {
         let unknown = count_row.map_or(Some(0), |row| counts.number(self.counts[0], row));
         let unresolved = count_row.and_then(|row| counts.number(self.counts[1], row)).unwrap_or(0) != 0;
         let why = coverage(unknown).or_else(|| unresolved.then(|| UNRESOLVED.to_owned()));
+        let unread = Cell::Value(count(unknown, NO_UNKNOWN));
+        let stock_hour = Cell::Value(count_row.and_then(|row| counts.number(self.counts[2], row)).map_or_else(|| Value::NotRecorded(reason(NO_STOCK_HOUR)), |hour| Value::known(Fixed::integer(i128::from(hour)))));
         let designs_missing = (!design_rows.complete()).then(|| format!("Designs held were not recorded at this hour: {}", design_rows.refusal(TableId::DivisionEquipmentByDesign)));
         let mut by_type: BTreeMap<Option<u32>, Vec<u128>> = BTreeMap::new();
         if designs_missing.is_none() {
@@ -276,6 +285,9 @@ impl Equipment {
                 Cell::Value(partial(items(number(3), NO_SHORTFALL), why.as_deref())),
                 Cell::Value(partial(fill, why.as_deref())),
                 Cell::Value(partial(short, why.as_deref())),
+                unread.clone(),
+                Cell::Value(items(number(5), NO_STOCK)),
+                stock_hour.clone(),
             ];
             out.insert((slot, type_code(archetype), 0), (RowKey::new(parent.clone()), cells));
             for &design in by_type.get(&archetype).into_iter().flatten() {
@@ -293,7 +305,7 @@ impl Equipment {
                     Some(id) => format!("{parent}/v{id}"),
                     None => format!("{parent}/vnone"),
                 };
-                let cells = vec![tag.clone(), Cell::Text(template::known(&parent)), name, art, Cell::Empty, Cell::Value(items(design_rows.number(self.design_held, found), NOT_HELD)), na(), na(), na(), na()];
+                let cells = vec![tag.clone(), Cell::Text(template::known(&parent)), name, art, Cell::Empty, Cell::Value(items(design_rows.number(self.design_held, found), NOT_HELD)), na(), na(), na(), na(), na(), na(), na()];
                 out.insert((slot, type_code(archetype), variant.map_or(1, |id| u64::from(id) + 2)), (RowKey::new(key), cells));
             }
         }
