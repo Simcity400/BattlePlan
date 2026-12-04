@@ -130,7 +130,8 @@ impl Trace<'_> {
     pub fn range(&self, lo: u64, hi: u64, shift: u32) -> Summary {
         let Some(p) = self.history.prefix().filter(|p| lo < p.end() && lo < hi) else { return self.history.range(lo, hi, shift) };
         let (a, z) = ((lo >> p.shift).max(p.first), (hi.min(p.end()) - 1) >> p.shift);
-        let held = (a..=z).filter_map(|b| p.sums.get(usize::try_from(b - p.first).ok()?)).fold(Summary::EMPTY, |s, b| s.then(*b));
+        let index = |b: u64| usize::try_from(b - p.first).unwrap_or(usize::MAX);
+        let held = if a > z { Summary::EMPTY } else { p.fold(index(a), index(z).saturating_add(1)) };
         if hi > p.end() { held.then(self.history.range(p.end(), hi, shift)) } else { held }
     }
 
