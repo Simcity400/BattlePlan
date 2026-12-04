@@ -890,6 +890,12 @@ fn army_folds_divisions_manpower_and_strength_in_table_and_series_and_factories_
     assert_eq!(fstate.lines.get(&part(crate::factories::PART_BUILT)).map(|(r, _)| r), Some(&crate::stream::Reading::Value(18)));
     assert_eq!(fstate.lines.get(&part(crate::factories::PART_AVAILABLE)).map(|(r, _)| r), Some(&crate::stream::Reading::Value(13)));
     assert_eq!(fstate.lines.get(&part(crate::factories::PART_TOP_BAR)).map(|(r, _)| r), Some(&crate::stream::Reading::Value(16)));
+    for (types, mode, expected) in [("military+civilian", crate::factories::PART_BUILT, 18), ("military+naval", crate::factories::PART_AVAILABLE, 8), ("civilian", crate::factories::PART_AVAILABLE, 5), ("naval+civilian", crate::factories::PART_TOP_BAR, 8), ("all", crate::factories::PART_BUILT, 18)] {
+        let key = part(crate::factories::series_part(types, mode).unwrap());
+        assert_eq!(fstate.lines.get(&key).map(|(r, _)| r), Some(&crate::stream::Reading::Value(expected)), "{types} part {mode}: the series holds each set of types' own count");
+    }
+    let parts: std::collections::BTreeSet<u32> = crate::factories::FACTORY_TYPES.iter().flat_map(|(types, _)| (0..3).map(|mode| crate::factories::series_part(types, mode).unwrap())).collect();
+    assert_eq!(parts.len(), 21, "every set of types and count has its own series part");
 }
 
 mod lists {

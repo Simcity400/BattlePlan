@@ -43,7 +43,7 @@ fn an_option_feeds_the_dataset_key_and_bad_values_are_refused_by_name() {
 
 fn factories() -> State {
     let mut columns = vec![Column::new("name", "name"), Column::new("paint", "paint"), Column::new("art", "art")];
-    for g in ["military", "naval", "civilian", "all"] {
+    for g in ["military", "naval", "civilian", "all", "military+naval", "military+civilian", "naval+civilian"] {
         for m in ["built", "available", "top-bar"] {
             columns.push(Column::new(format!("{g}.{m}"), g));
         }
@@ -55,6 +55,11 @@ fn factories() -> State {
         for g in 1..=4 {
             for m in 1..=3 {
                 cells.push(n(base * g + m));
+            }
+        }
+        for (a, b) in [(1, 2), (1, 3), (2, 3)] {
+            for m in 1..=3 {
+                cells.push(n(base * a + m + base * b + m));
             }
         }
         t.push(RowKey::from(tag), cells).unwrap();
@@ -114,6 +119,25 @@ fn split_bars_by_type_keep_the_factory_count_as_bar_length_and_keep_ranks() {
     let parts = parts_of(&split);
     assert_eq!(parts.len(), 3);
     assert_eq!(cell_of(&split, "BBB", &parts[0]).measured(), Some(Fixed::integer(32)), "each part is sized by its own amount");
+}
+
+#[test]
+fn the_factory_types_filter_counts_and_splits_only_the_chosen_types() {
+    let types = |types: &str, more: Vec<(String, OptionValue)>| [vec![("types".to_owned(), OptionValue::Choice(Arc::from(types)))], more].concat();
+    let race = bound("factories", "race", types("military+civilian", vec![("mode".to_owned(), OptionValue::Choice(Arc::from("built")))]), &factories());
+    assert_eq!(cell_of(&race, "BBB", widget_bars::col::VALUE).measured(), Some(Fixed::integer(31 + 91)), "the bar is military and civilian built, not every type");
+    let keys: Vec<&str> = race.rows.rows().iter().map(|r| r.key.as_str()).collect();
+    assert_eq!(keys, ["BBB", "CCC", "AAA"]);
+    let split = bound("factories", "race", types("naval+civilian", vec![("split".to_owned(), OptionValue::Toggle(true))]), &factories());
+    let parts = parts_of(&split);
+    assert_eq!(parts.len(), 2, "split bars split into the chosen types only");
+    assert_eq!((cell_of(&split, "AAA", &parts[0]).measured(), cell_of(&split, "AAA", &parts[1]).measured()), (Some(Fixed::integer(22)), Some(Fixed::integer(32))));
+    assert_eq!(cell_of(&split, "AAA", widget_bars::col::VALUE).measured(), Some(Fixed::integer(54)));
+    let mix = bound("factories", "mix", types("naval", Vec::new()), &factories());
+    assert_eq!(parts_of(&mix).len(), 1);
+    assert_eq!(cell_of(&mix, "CCC", widget_bars::col::WHOLE).measured(), Some(Fixed::integer(42)), "the mix's whole is the chosen type's count");
+    let every = bound("factories", "mix", Vec::new(), &factories());
+    assert_eq!((parts_of(&every).len(), cell_of(&every, "CCC", widget_bars::col::WHOLE).measured()), (3, Some(Fixed::integer(82))), "all types stay the default");
 }
 
 #[test]
@@ -2214,6 +2238,8 @@ fn army_size_and_factories_views_select_all_measures_modes_and_attribution() {
         out.set(part_key(3, dataset::factories::PART_BUILT), Stored::Value(18));
         out.set(part_key(3, dataset::factories::PART_AVAILABLE), Stored::Value(13));
         out.set(part_key(3, dataset::factories::PART_TOP_BAR), Stored::Value(16));
+        out.set(part_key(3, dataset::factories::series_part("military+civilian", dataset::factories::PART_BUILT).unwrap()), Stored::Value(17));
+        out.set(part_key(3, dataset::factories::series_part("naval", dataset::factories::PART_AVAILABLE).unwrap()), Stored::Value(2));
     });
     let fplayed = Played::open(&mut fac_src, 0, 10, 0);
     for (mode, label, expected) in [("available", "Factories (available)", 13), ("built", "Factories (built)", 18), ("top-bar", "Factories (top bar)", 16)] {
@@ -2223,6 +2249,14 @@ fn army_size_and_factories_views_select_all_measures_modes_and_attribution() {
         match model.answer(&RowKey::from("KAA"), 10) {
             Some(widget_time_chart::Answer::At { value, .. }) => assert_eq!(value.measured(), Some(Fixed::integer(expected))),
             other => panic!("unexpected factory {mode} answer: {other:?}"),
+        }
+    }
+    for (mode, types, expected) in [("built", "military+civilian", 17), ("available", "naval", 2), ("top-bar", "all", 16)] {
+        let opts = fac_lines.options([("mode".to_owned(), OptionValue::Choice(Arc::from(mode))), ("types".to_owned(), OptionValue::Choice(Arc::from(types)))]).unwrap();
+        let model = (fac_step.project)(&opts, &fplayed.slice(10), &beside, 10).unwrap();
+        match model.answer(&RowKey::from("KAA"), 10) {
+            Some(widget_time_chart::Answer::At { value, .. }) => assert_eq!(value.measured(), Some(Fixed::integer(expected)), "{types} {mode}: the line is the chosen types' own count"),
+            other => panic!("unexpected factory {types} {mode} answer: {other:?}"),
         }
     }
 }
