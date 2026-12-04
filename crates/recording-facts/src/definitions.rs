@@ -670,6 +670,10 @@ mod source {
     use super::{NO_IDEA_NAMES, Recorded, refused};
 
     impl DefinitionSource for Recorded {
+        fn recorded_stack(&self) -> Option<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
+            self.content.stack().ok().map(|stack| stack as std::sync::Arc<dyn std::any::Any + Send + Sync>)
+        }
+
         fn idea(&self, token: &str) -> Result<Option<Idea>, String> {
             self.decoded.idea(&*self.content, token)
         }

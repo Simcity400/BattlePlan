@@ -47,6 +47,8 @@ impl Columns {
     }
 }
 
+pub const DETAIL: &str = "research:special-project";
+
 fn subtitle_of(cells: &[Cell], spec_col: Option<usize>, extra: Option<&str>) -> Option<TextValue> {
     let spec = spec_col.and_then(|col| cells[col].text()).and_then(TextValue::text).map(|t| t.as_str());
     match (spec, extra) {
@@ -141,7 +143,7 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
             let title = cells[c.name].text().cloned().unwrap_or_else(|| TextValue::NotRecorded(reason("Project name was not recorded")));
             let paused = matches!(cells[c.state].text(), Some(TextValue::Known(t)) if t.as_str() == STATE_PAUSED);
             let prog = cells[c.progress].value().cloned().unwrap_or_else(|| Value::NotRecorded(reason("Project progress was not recorded")));
-            let mut item = b.item(&format!("running:{key}"), title).meter(prog, hundred.clone()).figure("Scientist", scientist_text(&cells[c.scientist]));
+            let mut item = b.item(&format!("running:{key}"), title).detail(DETAIL).meter(prog, hundred.clone()).figure("Scientist", scientist_text(&cells[c.scientist]));
             if let Cell::Art(art) = &cells[c.art] {
                 item = item.art(art.clone());
             }
@@ -162,7 +164,7 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
             total_items += 1;
             let title = cells[c.name].text().cloned().unwrap_or_else(|| TextValue::NotRecorded(reason("Project name was not recorded")));
             let prog = cells[c.progress].value().cloned().unwrap_or_else(|| Value::NotRecorded(reason("Project progress was not recorded")));
-            let mut item = b.item(&format!("unknown:{key}"), title).meter(prog, hundred.clone()).figure("Scientist", scientist_text(&cells[c.scientist]));
+            let mut item = b.item(&format!("unknown:{key}"), title).detail(DETAIL).meter(prog, hundred.clone()).figure("Scientist", scientist_text(&cells[c.scientist]));
             if let Cell::Art(art) = &cells[c.art] {
                 item = item.art(art.clone());
             }
@@ -179,7 +181,7 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
         for (date, _, key, cells) in dated {
             total_items += 1;
             let title = cells[c.name].text().cloned().unwrap_or_else(|| TextValue::NotRecorded(reason("Project name was not recorded")));
-            let mut item = b.item(&format!("done:{key}"), title).date(date).figure("Scientist", scientist_text(&cells[c.scientist])).state(StateMark::Ended, known("Completed"));
+            let mut item = b.item(&format!("done:{key}"), title).detail(DETAIL).date(date).figure("Scientist", scientist_text(&cells[c.scientist])).state(StateMark::Ended, known("Completed"));
             if let Cell::Art(art) = &cells[c.art] {
                 item = item.art(art.clone());
             }
@@ -196,6 +198,7 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
                 let why = cells[c.completed_at].value().and_then(Value::reason).cloned().unwrap_or_else(|| reason(COMPLETION_DATE_MISSING));
                 let mut item = b
                     .item(&format!("done:{key}"), title)
+                    .detail(DETAIL)
                     .date_not_recorded(why)
                     .figure("Scientist", scientist_text(&cells[c.scientist]))
                     .state(StateMark::Ended, known("Completed"));

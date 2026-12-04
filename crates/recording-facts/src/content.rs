@@ -14,7 +14,7 @@ use replay_data::identity::Identity;
 use crate::definitions::{Holder, Politics};
 
 struct Opened {
-    content: ResolvedContent,
+    content: Arc<ResolvedContent>,
     tables: Option<Tables>,
 }
 
@@ -24,11 +24,12 @@ pub(crate) struct Content {
     opened: OnceLock<Result<Opened, String>>,
     localisation: OnceLock<Result<Arc<Localisation>, String>>,
     politics: OnceLock<Result<(Arc<IdeaCatalogue>, Arc<CharacterCatalogue>), String>>,
+    stack: OnceLock<Result<Arc<crate::RecordedStack>, String>>,
 }
 
 impl Content {
     pub(crate) fn new(pack: Arc<Vec<u8>>, identity: Identity) -> Self {
-        Self { pack, identity, opened: OnceLock::new(), localisation: OnceLock::new(), politics: OnceLock::new() }
+        Self { pack, identity, opened: OnceLock::new(), localisation: OnceLock::new(), politics: OnceLock::new(), stack: OnceLock::new() }
     }
 
     fn opened(&self) -> Result<&Opened, String> {
@@ -42,7 +43,7 @@ impl Content {
                 let tables = pack.tables().ok();
                 let options = ResolveOptions { game_dir: PathBuf::new(), user_dir: PathBuf::new(), cache_dir: PathBuf::new() };
                 let content = playback(&self.identity, Ok(Arc::new(pack)), &options).map_err(|error| format!("The recording's content stack is unreadable: {error}"))?;
-                Ok(Opened { content, tables })
+                Ok(Opened { content: Arc::new(content), tables })
             })
             .as_ref()
             .map_err(Clone::clone)
@@ -65,6 +66,16 @@ impl Content {
             })
             .map_err(|error| format!("The recording's localisation is unreadable: {error}"))
         })
+    }
+
+    pub(crate) fn stack(&self) -> Result<Arc<crate::RecordedStack>, String> {
+        self.stack
+            .get_or_init(|| {
+                let opened = self.opened()?;
+                let localisation = self.localised().clone()?;
+                Ok(Arc::new(crate::RecordedStack::new(Arc::clone(&opened.content), localisation, self.language().to_owned(), opened.tables)))
+            })
+            .clone()
     }
 
     pub(crate) fn names(&self) -> Names {

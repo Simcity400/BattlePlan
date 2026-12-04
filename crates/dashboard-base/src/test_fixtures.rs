@@ -607,6 +607,78 @@ pub fn bakeable_details_recording(path: &std::path::Path, campaign: &[u8], nativ
     bakeable_sessions_as(path, campaign, &[(0..DETAILS_HOURS, 0)], names, &extra, if native { Written::Native } else { Written::Old }, &[], false);
 }
 
+pub const PROJECTS_HOURS: i32 = 48;
+pub const PROJECT_CONTENT: &str = "zz_project={unique_prototype_rewards={zz_reward={narrative={name=zz_reward_name} option={token=zz_first narrative={name=zz_first_name}} option={token=zz_second}}}}";
+
+pub fn bakeable_projects_recording(path: &std::path::Path, campaign: &[u8], native: bool) {
+    use replay_data::rows::{
+        CharacterRoleTraitRow, CharacterRow, LexicalTokenRow, ProjectBreakthroughRow, ProjectHistoryRow, ProjectProgramRow, ProjectRow, ProjectRuntime, ProjectScientistAssignment,
+        ProjectVariable, ProjectVariableStore, Recorded, ScientistDailyRow, ScientistRow, ScientistSkillRow, SliceReadRow, TableId, TableRows,
+    };
+    use replay_frame::frame::TableView;
+    let names = " zz_project:0 \"Zed Prism\"
+ zz_reward_name:0 \"Lens Choice\"
+ zz_first_name:0 \"Wide Lens\"
+ zz_spec_optics:0 \"Optics\"
+ zz_sci_name:0 \"Ada Quill\"
+ zz_optic_relay:0 \"Optic Relay\"
+";
+    let extra = |hour: i32, frame: &mut DecodedFrame| {
+        let day = hour / 24;
+        let mut put = |table: TableId, rows: TableRows| {
+            frame.tables[table.index()] = TableView::Complete(rows).into();
+        };
+        put(
+            TableId::LexicalTokens,
+            TableRows::LexicalTokens(
+                [(30, "zz_project"), (31, "zz_reward"), (32, "zz_first"), (33, "zz_spec_optics"), (34, "zz_trait_keen"), (35, "zz_sci_name")]
+                    .into_iter()
+                    .map(|(token, literal)| LexicalTokenRow { token, literal: literal.as_bytes().to_vec() })
+                    .collect(),
+            ),
+        );
+        let mut project = ProjectRow { owner: 701, local_id: 1, definition_id: 30, program_reference: 5 << 32 | 83, started: 1, completed: 0, ..Default::default() };
+        project.state.current_offset = 0x18;
+        project.state.not_completed = 1;
+        project.state.prototype_progress = 40 + day;
+        project.state.iterations = 1;
+        project.runtime = Recorded::Value(ProjectRuntime {
+            pending_known: true,
+            pending_reward: Some(31),
+            pending_ordinal: Some(0),
+            variables: Some(std::sync::Arc::new(ProjectVariableStore { seed: 77, entries: vec![ProjectVariable { name: b"zz_var".to_vec(), value_raw: 250_000 }] })),
+        });
+        put(TableId::Projects, TableRows::Projects(vec![project]));
+        put(TableId::ProjectHistory, TableRows::ProjectHistory(vec![ProjectHistoryRow { owner: 701, project: 1, ordinal: 0, prototype_reward_handle: 31, option_handle: 32, date: 5, ..Default::default() }]));
+        let scientist = 900u64 << 32 | 73;
+        put(
+            TableId::ProjectPrograms,
+            TableRows::ProjectPrograms(vec![ProjectProgramRow {
+                id: 5,
+                owner: 701,
+                province: 42,
+                active_project: Some(1),
+                scientist,
+                assignments: Recorded::Value(Some(vec![ProjectScientistAssignment { scientist, target: 10, current: 4, timed: 1 }])),
+                facility: Recorded::NotRecorded,
+                ..Default::default()
+            }]),
+        );
+        put(TableId::Scientists, TableRows::Scientists(vec![ScientistRow { character: 900, country: 701, ordinal: 0, trait_count: 1, skill_count: 1, active: Recorded::Value(Some(1)) }]));
+        put(TableId::ScientistSkills, TableRows::ScientistSkills(vec![ScientistSkillRow { character: 900, ordinal: 0, token: 33, level: 2, experience_raw: 1_250_000 }]));
+        put(TableId::ScientistDaily, TableRows::ScientistDaily(vec![ScientistDailyRow { character: 900, country: 701, injury_days: Recorded::Value(Some(3)), ..Default::default() }]));
+        put(TableId::CharacterRoleTraits, TableRows::CharacterRoleTraits(vec![CharacterRoleTraitRow { character: 900, kind: CharacterRoleTraitRow::SCIENTIST, role: 0, tokens: vec![34], definitions: Vec::new() }]));
+        put(TableId::Characters, TableRows::Characters(vec![CharacterRow { id: 900, country: 701, name_token_id: 35, ..Default::default() }]));
+        put(TableId::ProjectBreakthroughs, TableRows::ProjectBreakthroughs(vec![ProjectBreakthroughRow { owner: 701, specialization: 33, points: 25_000 }]));
+        let sampled = hour - hour % 24;
+        let mut reads: Vec<SliceReadRow> = [TableId::Projects, TableId::ProjectHistory].into_iter().map(|table| SliceReadRow { table: table.index() as u32, owner: 701, sample_hour: sampled }).collect();
+        reads.sort_by_key(|row| row.table);
+        put(TableId::SliceReads, TableRows::SliceReads(reads));
+    };
+    let content = [("common/special_projects/projects/zz_projects.txt", PROJECT_CONTENT)];
+    bakeable_sessions_as(path, campaign, &[(0..PROJECTS_HOURS, 0)], names, &extra, if native { Written::Native } else { Written::Old }, &content, false);
+}
+
 pub fn bakeable_forked_recording(path: &std::path::Path, campaign: &[u8], hours: i32, reload: i32, lift: i64) {
     bakeable_sessions(path, campaign, &[(0..hours, 0), (reload..hours, lift)], "", &|_, _| {});
 }
