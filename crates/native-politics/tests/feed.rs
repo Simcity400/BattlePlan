@@ -630,7 +630,7 @@ fn politics_feed_handles_guarantee_dating_when_tags_change_or_tenures_are_unavai
 
     let without_tenures = Campaign {
         recording: make_rec(),
-        stretches,
+        stretches: stretches.clone(),
         span: Span::new(0, 5).unwrap(),
         facts: Facts { identities: Arc::new(identities()), names: Arc::new(names()), ..Facts::default() },
         witnessed: BTreeMap::new(),
@@ -638,8 +638,28 @@ fn politics_feed_handles_guarantee_dating_when_tags_change_or_tenures_are_unavai
     let mut baked_no_tenures = bake::testing::log(&without_tenures, Registration::Stream(&DATASET), &instance);
     let page_no = baked_no_tenures.page(4, all());
     let g_no = row(&page_no, "Guaranteed");
-    assert_eq!(g_no.cells[column::DATE], Cell::Int(4), "unavailable tenures falls back to read hour");
-    assert!(why(&detail(g_no, "Recorded start")[column::EVENT]).is_some_and(|w| w.contains("holder history")));
+    assert_eq!(g_no.cells, g.cells, "a start inside the fold's own hours is dated from the holders the fold saw, whether or not the branch's holder history was read");
+    assert_eq!(detail(g_no, "Recorded start"), detail(g, "Recorded start"));
+
+    let later = vec![(0, 2, 5)];
+    let before_its_hours = |tenures: Tenures| Campaign {
+        recording: make_rec(),
+        stretches: later.clone(),
+        span: Span::new(2, 5).unwrap(),
+        facts: Facts { identities: Arc::new(identities()), names: Arc::new(names()), tenures: Arc::new(tenures), ..Facts::default() },
+        witnessed: BTreeMap::new(),
+    };
+    let rec = make_rec();
+    let mut earlier = bake::testing::log(&before_its_hours(Tenures::read(&rec, &stretches)), Registration::Stream(&DATASET), &instance);
+    let page_earlier = earlier.page(4, all());
+    let g_earlier = row(&page_earlier, "Guaranteed");
+    assert_eq!(g_earlier.cells[column::DATE], Cell::Int(4), "a start before the fold's own hours whose tags changed falls back to the read hour through the branch's holder history");
+    assert_eq!(why(&detail(g_earlier, "Recorded start")[column::EVENT]).as_deref(), Some(feed::GUARANTEE_TAGS_DIFFERED));
+    let mut unread = bake::testing::log(&before_its_hours(Tenures::default()), Registration::Stream(&DATASET), &instance);
+    let page_unread = unread.page(4, all());
+    let g_unread = row(&page_unread, "Guaranteed");
+    assert_eq!(g_unread.cells[column::DATE], Cell::Int(4), "a start before the fold's own hours with no holder history falls back to the read hour");
+    assert!(why(&detail(g_unread, "Recorded start")[column::EVENT]).is_some_and(|w| w.contains("holder history")));
 }
 
 #[test]
