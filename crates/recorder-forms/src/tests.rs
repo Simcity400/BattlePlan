@@ -52,7 +52,11 @@ fn finish(writer: &mut FileWriter<Vec<u8>>, forms: &mut RecordedForms, run: RunI
 }
 
 fn record(plan: &Plan, covering: &Covering, stop: Option<(usize, bool)>, carried: Option<bool>) -> Recorded {
-    let mut forms = RecordedForms::new(Facts::default());
+    record_with(&Facts::default(), plan, covering, stop, carried)
+}
+
+fn record_with(facts: &Facts, plan: &Plan, covering: &Covering, stop: Option<(usize, bool)>, carried: Option<bool>) -> Recorded {
+    let mut forms = RecordedForms::new(facts.clone());
     let mut writer = FileWriter::create(Vec::new()).expect("a new recording");
     let mut stretches: Vec<Stretch> = Vec::new();
     let mut open: Option<(RunId, Hour, u32)> = None;
@@ -97,7 +101,7 @@ fn record(plan: &Plan, covering: &Covering, stop: Option<(usize, bool)>, carried
                 writer.commit()?;
                 if load {
                     let committed = RecordingFile::open(Arc::new(writer.sink().clone())).map_err(|why| io::Error::other(why.to_string()))?;
-                    let mut resumed = RecordedForms::new(Facts::default());
+                    let mut resumed = RecordedForms::new(facts.clone());
                     resumed.load(&saved, &committed)?;
                     let again = resumed.save()?;
                     if again != saved {
@@ -551,6 +555,114 @@ proptest! {
     fn a_stop_and_a_load_at_any_hour_continue_to_the_same_bytes(plan in plans(), seed in any::<u64>(), stop in 1usize..60) {
         stopped_and_loaded(&plan, seed, stop)?;
     }
+}
+
+struct EveryKeyLocalised;
+
+impl dataset::NameSource for EveryKeyLocalised {
+    fn lookup(&self, key: &str) -> Result<Option<String>, String> {
+        Ok(Some(format!("{key} as localised")))
+    }
+
+    fn format(&self, key: &str, args: &[(&str, dataset::Arg<'_>)]) -> Result<Option<String>, String> {
+        Ok(Some(args.iter().fold(format!("{key} as localised"), |text, (name, arg)| format!("{text} {name}={arg:?}"))))
+    }
+
+    fn digest(&self, hash: &mut blake3::Hasher) {
+        hash.update(b"every key localised");
+    }
+}
+
+fn localised_facts(names: dataset::Names, name: impl Fn(&str) -> widget_core::TextValue) -> Facts {
+    let mut identities = dataset::Identities::default();
+    identities.known(i32::MIN / 4, i32::MAX / 4);
+    for (number, tag) in (0u8..).zip(dataset::testing::TAGS) {
+        identities.push(tag, i32::MIN / 4, dataset::Identity { name: name(tag), paint: widget_core::model::Paint::Series(number), art: None });
+    }
+    let mut groups = dataset::army::Groups::default();
+    for (ordinal, literal) in (0u32..).zip(dataset::testing::LITERALS) {
+        let key = format!("group:{literal}");
+        let label = name(literal).text().map_or_else(String::new, |text| text.as_str().to_owned());
+        groups.parts.insert(literal.to_owned(), dataset::army::Part { key: key.clone(), label, missing: None });
+        groups.order.insert(key, ordinal);
+    }
+    Facts { names: Arc::new(names), identities: Arc::new(identities), groups: Arc::new(groups), ..Facts::default() }
+}
+
+fn localisations() -> [(&'static str, Facts); 3] {
+    let known = |text: String| widget_core::TextValue::Known(widget_core::Text::new(text.as_str()).expect("a made-up name"));
+    let mut one = dataset::Names::default();
+    one.insert("zz_only_entry", "Only Entry");
+    [
+        ("no localisation", localised_facts(dataset::Names::default(), |_| widget_core::TextValue::NotRecorded(widget_core::Reason::new("This recording holds no localisation").expect("a reason")))),
+        ("one entry", localised_facts(one, |key| known(key.to_owned()))),
+        ("every key localised", localised_facts(dataset::Names::with_source(Arc::new(EveryKeyLocalised)), |key| known(format!("{key} as localised")))),
+    ]
+}
+
+fn stored_by_form(bytes: &[u8]) -> BTreeMap<String, blake3::Hash> {
+    let mut stored: BTreeMap<String, blake3::Hasher> = BTreeMap::new();
+    let Ok(file) = RecordingFile::open(Arc::new(bytes.to_vec())) else { return BTreeMap::new() };
+    let section = |extent: &recording_format::Extent| file.section(extent).expect("a section reads");
+    for run in file.runs() {
+        let dir = file.run_dir(run.run).expect("a run directory");
+        stored.entry(format!("the lexicon of run {}", run.run.0)).or_default().update(format!("{:?}", file.lexicon(&dir).expect("a lexicon")).as_bytes());
+        for (at, table) in dir.tables.iter().enumerate() {
+            let title = match table.spec.table {
+                TableId::Form(form) => file.root().forms.get(usize::from(form.0)).map_or_else(|| format!("{form:?}"), |decl| decl.name.clone()),
+                TableId::Carry(form) => format!("{} (carry)", file.root().forms.get(usize::from(form.0)).map_or("?", |decl| decl.name.as_str())),
+                other => format!("{other:?}"),
+            };
+            let hash = stored.entry(title).or_default();
+            hash.update(format!("{:?}{:?}", table.spec, table.standings).as_bytes());
+            for block in &table.key_blocks {
+                hash.update(&section(&block.extent));
+            }
+            for block in &table.log_blocks {
+                hash.update(&section(&block.extent));
+            }
+            for block in &table.amendments {
+                hash.update(&section(&block.extent));
+            }
+            for column in 0..table.columns.len() {
+                for hour in dir.start.first..=dir.through {
+                    hash.update(format!("{:?}", column_at(&file, &dir, at, column, hour).expect("a column reads")).as_bytes());
+                }
+            }
+        }
+    }
+    stored.into_iter().map(|(title, hash)| (title, hash.finalize())).collect()
+}
+
+#[test]
+fn a_recorded_forms_stored_bytes_do_not_depend_on_the_recordings_localisation() {
+    let mut apart: BTreeMap<String, BTreeSet<&'static str>> = BTreeMap::new();
+    let mut named = 0usize;
+    for (case, (plan, seed)) in cases((plans(), any::<u64>())) {
+        let covering = covering(seed);
+        let written = localisations().map(|(which, facts)| (which, record_with(&facts, &plan, &covering, None, None).bytes));
+        let (_, first) = &written[0];
+        let want = stored_by_form(first);
+        for (which, bytes) in &written[1..] {
+            if bytes == first {
+                continue;
+            }
+            named += 1;
+            let got = stored_by_form(bytes);
+            let titles: BTreeSet<&String> = want.keys().chain(got.keys()).collect();
+            let mut found = false;
+            for title in titles {
+                if want.get(title) != got.get(title) {
+                    apart.entry(title.clone()).or_default().insert(which);
+                    found = true;
+                }
+            }
+            if !found {
+                apart.entry(format!("somewhere outside the forms' tables in case {case}")).or_default().insert(which);
+            }
+        }
+    }
+    assert!(apart.is_empty(), "{} of {} recordings written with another localisation stored other bytes, in these forms (and the localisations that moved them, against no localisation): {apart:#?}", named, CASES * 2);
 }
 
 fn stopped_and_loaded(plan: &Plan, seed: u64, stop: usize) -> Result<(), TestCaseError> {
