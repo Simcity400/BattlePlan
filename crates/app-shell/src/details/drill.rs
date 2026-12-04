@@ -436,7 +436,12 @@ mod tests {
                 assert_eq!(value_of(&facts, CONVERSION_LABEL), format!("{} ({})", units(conversion, g * q), tenths(conversion, burned)));
                 assert_eq!(value_of(&facts, "Land forces"), format!("{} ({})", units(150_000, g), tenths(150_000 * q, burned)));
                 assert_eq!(value_of(&facts, "TOPBAR_AIR"), format!("{} ({})", units(50_000, g), tenths(50_000 * q, burned)));
-                assert!(day_read >= 23, "a day is kept once its 24 hours lie inside the recording (hour {hour}, read {day_read})");
+                assert_eq!(value_of(&facts, "FUEL_DAILY_GAIN_FROM_OIL"), format!("{} ({})", units(40_000, g), tenths(40_000, gained)));
+                assert_eq!(value_of(&facts, "FUEL_DAILY_GAIN_FROM_OTHER"), format!("{} ({})", units(0, g), tenths(0, gained)));
+                assert_eq!(value_of(&facts, "FUEL_DAILY_GAIN_FROM_LEND_LEASE"), units(8_192, q), "lend-lease received stands apart from the own gain");
+                assert_eq!(value_of(&facts, "FUEL_DAILY_REQUIRED_FROM_OTHER"), format!("{} ({})", units(4_096, q), tenths(4_096 * g, burned)));
+                assert_eq!(value_of(&facts, "TOPBAR_NAVY"), format!("{} ({})", units(0, g), tenths(0, burned)));
+                assert!(day_read >= 23,"a day is kept once its 24 hours lie inside the recording (hour {hour}, read {day_read})");
                 kept += 1;
             }
 
