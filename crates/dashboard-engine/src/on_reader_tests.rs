@@ -327,6 +327,24 @@ fn handed(found: Option<&Found>) -> String {
     }
 }
 
+fn valued_cell(column: &str, cell: &Cell) -> bool {
+    match cell {
+        Cell::Value(value) => !matches!(value, widget_core::Value::NotRecorded(_)),
+        Cell::Int(_) => true,
+        Cell::Text(TextValue::Known(_) | TextValue::Partial { .. }) => column != dataset::NAME.key && column != dataset::TAG.key,
+        _ => false,
+    }
+}
+
+fn fill(filled: &mut BTreeMap<String, [usize; 3]>, name: &str, state: Option<&State>) {
+    let held = filled.entry(name.to_owned()).or_default();
+    held[0] += 1;
+    let Some(state) = state else { return };
+    let table = &state.table;
+    held[1] += usize::from(!table.rows().is_empty());
+    held[2] += usize::from(table.rows().iter().any(|row| table.columns().iter().zip(&row.cells).any(|(column, cell)| valued_cell(&column.key, cell))));
+}
+
 fn hours_both_ways(span: Span) -> Vec<i32> {
     (span.first()..=span.last()).rev().chain(span.first()..=span.last()).collect()
 }
@@ -393,6 +411,19 @@ enum WindowToday {
 const PAGE: u32 = 5;
 
 const NEVER_GENERATED: [&str; 0] = [];
+
+struct Unfilled {
+    dataset: &'static str,
+    reason: &'static str,
+}
+
+const CONTENT_ONLY: &str = "a list read only from the recording's content definitions, which the generated campaign does not record";
+
+const NEVER_FILLED: [Unfilled; 3] = [
+    Unfilled { dataset: "politics.idea-categories", reason: CONTENT_ONLY },
+    Unfilled { dataset: "research.folders", reason: CONTENT_ONLY },
+    Unfilled { dataset: "research.doctrine-folders", reason: CONTENT_ONLY },
+];
 
 const NEVER_CHARTED: [&str; 3] = ["intelligence.raids?count=succeeded", "production.spending-months?scope=air", "production.spending-months?scope=land"];
 
@@ -589,7 +620,7 @@ fn same_history(answer: &WindowAnswer, want: &HistoryState) -> Option<String> {
     (open != want.open || shown.dark != want.dark).then(|| format!("open {open:?} dark {:?} where today holds open {:?} dark {:?}", shown.dark, want.open, want.dark))
 }
 
-fn windows_differ(dual: &Dual, carried: bool, old_live: &Live, new_live: &Live, listed: &[(Registration, Instance, Today)], compared: &mut BTreeMap<WindowToday, usize>, paged: &mut BTreeMap<String, usize>, resolved: &mut BTreeMap<String, usize>, held: &mut BTreeMap<String, Held>, sifted: &mut [usize; 2]) -> Vec<(String, i32, String)> {
+fn windows_differ(dual: &Dual, carried: bool, old_live: &Live, new_live: &Live, listed: &[(Registration, Instance, Today)], compared: &mut BTreeMap<WindowToday, usize>, paged: &mut BTreeMap<String, usize>, resolved: &mut BTreeMap<String, usize>, held: &mut BTreeMap<String, Held>, sifted: &mut [usize; 2], shown: &mut BTreeMap<String, Held>) -> Vec<(String, i32, String)> {
     let old = &dual.old.0;
     let mut out = Vec::new();
     let Some(&first_stretch) = old.stretches.first() else { return out };
@@ -603,7 +634,10 @@ fn windows_differ(dual: &Dual, carried: bool, old_live: &Live, new_live: &Live, 
                 for scope in chart_scopes() {
                     for hour in hours_both_ways(old.span) {
                         let found = match (ask_window(old_live, instance, &scope, hour), ask_window(new_live, instance, &scope, hour)) {
-                            (Ok(today), Ok(read)) => same_chart(&today, &read),
+                            (Ok(today), Ok(read)) => {
+                                shown.entry(instance.to_string()).or_default().add(&today);
+                                same_chart(&today, &read)
+                            }
                             (Err(today), Err(read)) if today == read || matches!((&today, &read), (Refusal::Gap(_), Refusal::Gap(_))) => None,
                             (today, read) => Some(format!("today {:?}, through the reader {:?}", today.err(), read.err())),
                         };
@@ -653,6 +687,7 @@ fn windows_differ(dual: &Dual, carried: bool, old_live: &Live, new_live: &Live, 
                     }
                     for (hour, (_, _, state)) in (from..=last).zip(&states).filter(|(hour, _)| *hour >= first) {
                         *rows += state.occurrences.len().min(PAGE as usize);
+                        shown.entry(instance.to_string()).or_default().values += state.occurrences.iter().rev().take(PAGE as usize).filter(|occurrence| !occurrence.children.is_empty()).count();
                         let found = match ask_window(new_live, instance, &page_scope(), hour) {
                             Ok(answer) => same_page(registration, &answer, state, resolved.entry(registration.name().to_owned()).or_default()),
                             Err(refusal) => Some(format!("refused {refusal:?}")),
@@ -677,6 +712,7 @@ fn windows_differ(dual: &Dual, carried: bool, old_live: &Live, new_live: &Live, 
             WindowToday::Spanned => {
                 let Hours::History(states) = bake::shapes::fold(old, registration, instance, &[first_stretch], first..=last) else { continue };
                 for (hour, state) in (first..=last).zip(&states) {
+                    shown.entry(instance.to_string()).or_default().values += usize::from(!state.open.is_empty());
                     let found = match ask_window(new_live, instance, &chart_scopes()[0], hour) {
                         Ok(answer) => same_history(&answer, state),
                         Err(refusal) => Some(format!("refused {refusal:?}")),
@@ -715,6 +751,8 @@ fn every_listed_dataset_reads_through_the_reader_as_it_reads_today_at_every_hour
     let mut returned: Vec<(u64, i32)> = Vec::new();
     let mut walked_rows: BTreeMap<String, usize> = BTreeMap::new();
     let mut gap_hours = 0usize;
+    let mut filled: BTreeMap<String, [usize; 3]> = BTreeMap::new();
+    let mut shown: BTreeMap<String, Held> = BTreeMap::new();
     for case in 0..6u64 {
         let plan = strategy.new_tree(&mut runner).expect("a generated plan").current();
         let carried = case % 2 == 0;
@@ -728,7 +766,7 @@ fn every_listed_dataset_reads_through_the_reader_as_it_reads_today_at_every_hour
             let held = diffs.entry(name).or_insert_with(|| (0, format!("case {case} hour {hour}: {what}")));
             held.0 += 1;
         };
-        for (name, hour, what) in windows_differ(&dual, carried, &old_live, &new_live, &listed, &mut windows_compared, &mut paged, &mut resolved, &mut held, &mut sifted) {
+        for (name, hour, what) in windows_differ(&dual, carried, &old_live, &new_live, &listed, &mut windows_compared, &mut paged, &mut resolved, &mut held, &mut sifted, &mut shown) {
             note(name, hour, what);
         }
         for hour in hours_both_ways(old.span) {
@@ -748,6 +786,7 @@ fn every_listed_dataset_reads_through_the_reader_as_it_reads_today_at_every_hour
                 let found = match how {
                     Today::Folded => {
                         let old_answer = old_answers.next().expect("an answer for every folded ask");
+                        fill(&mut filled, &name, old_answer.as_ref().ok().map(|answer| &*answer.state));
                         match (differs(&old_answer, new, true), &old_answer, new) {
                             (Some(_), Ok(today), Ok(read))
                                 if registration.name() == HOLDERS_RETURNED
@@ -762,12 +801,12 @@ fn every_listed_dataset_reads_through_the_reader_as_it_reads_today_at_every_hour
                             (found, ..) => found,
                         }
                     }
-                    Today::Walked => match (walked(old, *registration, instance, hour), new) {
+                    Today::Walked => match (walked(old, *registration, instance, hour).inspect(|state| fill(&mut filled, &name, Some(&**state))), new) {
                         (_, Err(Refusal::Gap(got))) if same_gap(got) => None,
                         (Some(state), Ok(answer)) if *state == *answer.state => None,
                         (want, got) => Some(format!("walked today {:?}, through the reader {:?}", want.is_some(), got.as_ref().err())),
                     },
-                    Today::Baked => match (baked[at].as_ref().and_then(|states| states.get(&hour)), new) {
+                    Today::Baked => match (baked[at].as_ref().and_then(|states| states.get(&hour)).inspect(|state| fill(&mut filled, &name, Some(*state))), new) {
                         (None, Err(Refusal::Gap(got))) if same_gap(got) => None,
                         (Some(state), Ok(answer)) if *state == *answer.state => {
                             if matches!(back::route(*registration), Route::Walked) {
@@ -778,7 +817,7 @@ fn every_listed_dataset_reads_through_the_reader_as_it_reads_today_at_every_hour
                         (Some(_), Ok(_)) => Some("the form read back differs from today's fold".to_owned()),
                         (want, got) => Some(format!("today held a state: {}, through the reader {:?}", want.is_some(), got.as_ref().err())),
                     },
-                    Today::Named => match (baked[at].as_ref().and_then(|states| states.get(&hour)), new) {
+                    Today::Named => match (baked[at].as_ref().and_then(|states| states.get(&hour)).inspect(|state| fill(&mut filled, &name, Some(*state))), new) {
                         (None, Err(Refusal::Gap(got))) if same_gap(got) => None,
                         (Some(state), Ok(answer)) => named_differs(*registration, state, &answer.state, resolved.entry(registration.name().to_owned()).or_default()),
                         (want, got) => Some(format!("today held a state: {}, through the reader {:?}", want.is_some(), got.as_ref().err())),
@@ -811,6 +850,16 @@ fn every_listed_dataset_reads_through_the_reader_as_it_reads_today_at_every_hour
         *by_today.entry(*how).or_default() += 1;
     }
     println!("DATASETS at an hour, by how they are compared: {by_today:?}; walked datasets compared at hours holding rows: {walked_rows:?}");
+    let empty: Vec<&String> = listed.iter().filter(|(_, _, how)| *how != Today::Refused).map(|(_, instance, _)| instance.to_string()).filter_map(|name| filled.get_key_value(&name).filter(|(_, held)| held[1] == 0).map(|(name, _)| name)).collect();
+    let valueless: Vec<&String> = filled.iter().filter(|(_, held)| held[1] > 0 && held[2] == 0).map(|(name, _)| name).collect();
+    println!("FILLED: {} datasets compared at an hour; compared only as empty against empty {}: {empty:?}; holding rows but never a recorded value {}: {valueless:?}", filled.len(), empty.len(), valueless.len());
+    for unfilled in &NEVER_FILLED {
+        println!("- {} holds no row in the generated campaign: {}", unfilled.dataset, unfilled.reason);
+    }
+    let unexpected: Vec<&&String> = empty.iter().filter(|name| !NEVER_FILLED.iter().any(|unfilled| unfilled.dataset == name.as_str())).collect();
+    assert!(unexpected.is_empty(), "these datasets were compared only as empty against empty: give the generated campaign rows they fold into a row (dataset::testing), or name why it cannot in NEVER_FILLED: {unexpected:?}");
+    let now_filled: Vec<&str> = NEVER_FILLED.iter().map(|unfilled| unfilled.dataset).filter(|name| filled.get(*name).is_some_and(|held| held[1] > 0)).collect();
+    assert!(now_filled.is_empty(), "these NEVER_FILLED datasets now hold rows in the generated campaign, so their entries must be removed: {now_filled:?}");
     assert!(["players.apm", "players.clock"].iter().all(|name| walked_rows.get(*name).copied().unwrap_or(0) > 0), "the walked datasets were compared at hours holding rows: {walked_rows:?}");
     assert!(gap_hours > 0, "no generated case held an hour inside a recording gap, so no gap was compared");
     assert!([Today::Folded, Today::Baked, Today::Named].iter().all(|how| compared.get(how).copied().unwrap_or(0) > 0), "every shape was compared: {compared:?}");
@@ -825,6 +874,10 @@ fn every_listed_dataset_reads_through_the_reader_as_it_reads_today_at_every_hour
     for (kind, names) in &by_kind {
         println!("WINDOWS {kind:?}: {} {names:?}", names.len());
     }
+    for (name, held) in &shown {
+        println!("SHOWN {name}: charted buckets, spanned hours or paged occurrences with children holding a value {}, missing with a reason {}, dark with a reason {}", held.values, held.missing, held.dark);
+    }
+    println!("PAGED: occurrences compared per log {paged:?}");
     for (name, held) in &held {
         println!("BAKED {name}: closed buckets compared holding a value {}, missing with a reason {}, dark with a reason {}", held.values, held.missing, held.dark);
     }
