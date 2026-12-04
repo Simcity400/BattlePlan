@@ -255,7 +255,9 @@ fn intelligence_agencies_covers_created_upgrades_defense_withheld_names_refusals
     let h0 = &states[&0];
     assert_eq!(h0.missing, None);
     assert_eq!(h0.population.unplaced, 1, "only created unplaced agency 777 is counted");
-    assert!(h0.table.position(&RowKey::from("MNN#1")).is_none(), "uncreated agency has no row");
+    assert_eq!(cell(h0, "MNN#1", "status"), &Cell::Text(TextValue::Known(Text::new("Not created").unwrap())), "an agency not created has a row that says so");
+    assert_eq!(cell(h0, "MNN#1", "maximum"), &Cell::Value(Value::known(Fixed::from(1i64))), "with its recorded figures");
+    assert_eq!(cell(h0, "KRR#0", "status"), &Cell::Empty, "a created agency says nothing");
 
     assert_eq!(&*h0.table.columns()[h0.table.column("defense").unwrap()].label, "Spy Shield");
     assert_eq!(cell(h0, "KRR#0", "agency"), &Cell::Text(TextValue::Known(Text::new("Silver Bureau").unwrap())));
@@ -321,6 +323,7 @@ fn agency_comparison_view_shows_columns_options_and_withheld_defense() {
         Column::new("active", "Active operatives").format(Format::Integer),
         Column::new("maximum", "Maximum operatives").format(Format::Integer),
         Column::new("defense-level", "Counter-intelligence level").format(Format::Amount),
+        Column::new("status", "Agency"),
     ]);
     table
         .push(
@@ -336,6 +339,7 @@ fn agency_comparison_view_shows_columns_options_and_withheld_defense() {
                 Cell::Value(Value::known(Fixed::from(3i64))),
                 Cell::Value(Value::known(Fixed::from(5i64))),
                 Cell::Value(Value::known(Fixed::new(30_000, 5).unwrap())),
+                Cell::Empty,
             ],
         )
         .unwrap();
@@ -353,6 +357,7 @@ fn agency_comparison_view_shows_columns_options_and_withheld_defense() {
                 Cell::Value(Value::known(Fixed::from(2i64))),
                 Cell::Value(Value::known(Fixed::from(4i64))),
                 Cell::Value(Value::NotRecorded(Reason::new("Counter-intelligence level was not recorded at this hour").unwrap())),
+                Cell::Empty,
             ],
         )
         .unwrap();
@@ -370,6 +375,25 @@ fn agency_comparison_view_shows_columns_options_and_withheld_defense() {
                 Cell::Value(Value::Zero),
                 Cell::Value(Value::known(Fixed::from(2i64))),
                 Cell::Value(Value::known(Fixed::new(25_000, 5).unwrap())),
+                Cell::Empty,
+            ],
+        )
+        .unwrap();
+    table
+        .push(
+            RowKey::from("MNN#1"),
+            vec![
+                text("Menn Directorate"),
+                Cell::Paint(Paint::Series(3)),
+                Cell::Empty,
+                text("MNN"),
+                text("Agency"),
+                Cell::Value(Value::Zero),
+                text("0.1"),
+                Cell::Value(Value::Zero),
+                Cell::Value(Value::known(Fixed::from(1i64))),
+                Cell::Value(Value::known(Fixed::new(10_000, 5).unwrap())),
+                text("Not created"),
             ],
         )
         .unwrap();
@@ -377,9 +401,12 @@ fn agency_comparison_view_shows_columns_options_and_withheld_defense() {
     let options = view.options(Vec::new()).unwrap();
     let model = program(&options, &state, &Population::default(), &Beside::NONE, 10).unwrap();
     let keys: Vec<&str> = model.columns().iter().map(|c| &*c.key).collect();
-    assert_eq!(keys[1..], ["country", "agency", "upgrades", "sort:defense-level", "defense", "active", "maximum"]);
+    assert_eq!(keys[1..], ["country", "agency", "upgrades", "sort:defense-level", "defense", "active"], "active and maximum operatives share one column");
     let def_col = model.column("defense").unwrap();
-    let max_col = model.column("maximum").unwrap();
+    let ops_col = model.column("active").unwrap();
+    assert_eq!(&*model.columns()[ops_col].label, "Operatives");
+    assert!(model.rows().position(&RowKey::from("MNN#1")).is_none(), "agencies not created are left out by default");
+    assert!(!view.options(Vec::new()).unwrap().toggle("uncreated"));
     assert_eq!(&*model.columns()[def_col].label, "Spy Shield");
     assert_eq!(model.spec().sort, Some((u16::try_from(def_col).unwrap(), Direction::Descending)));
     assert_eq!(model.spec().top, None, "the comparison opens on every agency, as the old one did");
@@ -393,7 +420,21 @@ fn agency_comparison_view_shows_columns_options_and_withheld_defense() {
     assert!(matches!(model.rows().cell(row_k, def_col), widget_table::TableCell::Text(TextValue::Known(t), _) if t.as_str() == "0.3"));
     let order: Vec<String> = widget_table::sorted_keys(&model, &widget_table::TableState::default()).iter().map(|k| k.as_str().to_owned()).collect();
     assert_eq!(order, ["KRR#0", "ZYY#4", "VXX#3"], "counter-intelligence sorts by the recorded level, not its text, and an unrecorded level sorts last");
-    assert_eq!(model.rows().cell(row_k, max_col).value().and_then(Value::measured), Some(Fixed::integer(5)));
+    assert!(
+        matches!(model.rows().cell(row_k, ops_col), widget_table::TableCell::Figure(f) if f.value.measured() == Some(Fixed::integer(3)) && f.of.as_ref().and_then(Value::measured) == Some(Fixed::integer(5))),
+        "active out of maximum: {:?}",
+        model.rows().cell(row_k, ops_col)
+    );
+    let by_maximum = view.options([("rank".to_owned(), OptionValue::Choice(Arc::from("maximum")))]).unwrap();
+    let by_max = program(&by_maximum, &state, &Population::default(), &Beside::NONE, 10).unwrap();
+    let order: Vec<String> = widget_table::sorted_keys(&by_max, &widget_table::TableState::default()).iter().map(|k| k.as_str().to_owned()).collect();
+    assert_eq!(order, ["KRR#0", "VXX#3", "ZYY#4"], "ranked by maximum operatives, drawn in the paired column");
+    let with_uncreated = view.options([("uncreated".to_owned(), OptionValue::Toggle(true))]).unwrap();
+    let all = program(&with_uncreated, &state, &Population::default(), &Beside::NONE, 10).unwrap();
+    let row_m = all.rows().position(&RowKey::from("MNN#1")).expect("an agency not created is shown when asked");
+    let tips: Vec<String> = all.rows().info(row_m).tips.iter().map(|tip| format!("{}: {:?}", tip.label, tip.figure)).collect();
+    assert!(tips.len() == 1 && tips[0].starts_with("Agency: ") && tips[0].contains("Not created"), "its hover says it is not created: {tips:?}");
+    assert!(all.rows().info(all.rows().position(&RowKey::from("KRR#0")).unwrap()).tips.is_empty(), "a created agency's hover adds nothing");
     let row_v = model.rows().position(&RowKey::from("VXX#3")).unwrap();
     assert!(matches!(model.rows().cell(row_v, def_col), widget_table::TableCell::Text(TextValue::NotRecorded(why), _) if why == &defense_why));
 
@@ -421,7 +462,7 @@ fn intelligence_agencies_stored_bytes_and_version_pin() {
         registration,
         &instance,
         &[8, 17],
-        3,
-        "7194 bytes 906cf454a748796047c70a1e1c9bda697501ba2f3ae055e8b7d5dbb05a11bcb2",
+        4,
+        "8662 bytes cb7e58ae6b4a0968bd9e5bd64ea0e110c4aa105dbf9d46b38666e76cbbbf8967",
     );
 }

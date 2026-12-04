@@ -10,10 +10,10 @@ use widget_core::{Fixed, Format, Reason, Text, TextValue, Value};
 
 pub static AGENCIES: Descriptor = Descriptor {
     name: "intelligence.agencies",
-    version: 3,
+    version: 4,
     title: "Intelligence agencies",
     shape: Shape::Table,
-    key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag with a created intelligence agency at the hour",
+    key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag with an intelligence agency row at the hour, created or not, a created one before one not created",
     columns: &[
         NAME,
         PAINT,
@@ -22,7 +22,7 @@ pub static AGENCIES: Descriptor = Descriptor {
         ColumnSpec::new(
             "agency",
             CellKind::Text,
-            "The created agency's recorded name at the hour; not recorded when the stored name has non-text or unsupported control bytes or is blank",
+            "The created agency's recorded name at the hour; for one not created, the recording's AGENCY_NAME, as the game names an agency before it is created; not recorded when the stored name has non-text or unsupported control bytes or is blank",
         )
         .label("Agency"),
         ColumnSpec::new(
@@ -41,6 +41,7 @@ pub static AGENCIES: Descriptor = Descriptor {
         ColumnSpec::new("maximum", CellKind::Value, "Maximum operatives the agency screen shows, as recorded").label("Maximum operatives"),
         ColumnSpec::new("defense-level", CellKind::Value, "The recorded counter-intelligence level as a number, the one the defense text formats; not recorded when the level was not recorded")
             .label("Counter-intelligence level"),
+        ColumnSpec::new("status", CellKind::Text, "Not created for a country that has not created its agency at the hour; empty for a created agency").label("Agency"),
     ],
     cadence: Cadence::Hourly,
     content: true,
@@ -79,6 +80,8 @@ const DEFENSE_NOT_RECORDED: &str = "Counter-intelligence level was not recorded 
 const DEFENSE_BLANK: &str = "AGENCY_DEFENSE_LEVEL rendered an empty value";
 const ACTIVE_NOT_RECORDED: &str = "Active operative count was not recorded at this hour";
 const MAXIMUM_NOT_RECORDED: &str = "Maximum operative count was not recorded at this hour";
+const DEFAULT_NAME_KEY: &str = "AGENCY_NAME";
+const NOT_CREATED: &str = "Not created";
 const FIGURES: usize = 4;
 
 fn defense_level_cell(raw: Option<i64>) -> Cell {
@@ -314,21 +317,28 @@ impl Agencies {
     }
 
     fn row(&mut self, slot: u32, whole: bool, holders: &Holders) {
-        let found = holders
-            .holding()
+        let holding = holders.holding();
+        let found = holding
             .ids_of_slot(slot)
-            .find_map(|id| self.agencies.get(&id).filter(|r| r.created).map(|r| (id, r)));
+            .find_map(|id| self.agencies.get(&id).filter(|r| r.created).map(|r| (id, r)))
+            .or_else(|| holding.ids_of_slot(slot).find_map(|id| self.agencies.get(&id).map(|r| (id, r))));
         let (Some((id, agency)), Some(country)) = (found, holders.country(slot)) else {
             self.shown.remove(slot);
             return;
         };
+        let (name, status) = if agency.created {
+            (agency.name.clone(), Cell::Empty)
+        } else {
+            (self.names.text(DEFAULT_NAME_KEY), Cell::Text(TextValue::Known(Text::new(NOT_CREATED).expect("fixed word"))))
+        };
         let values = [
-            Cell::Text(agency.name.clone()),
+            Cell::Text(name),
             self.upgrades_cell(id),
             self.defense_cell(agency.defense_raw),
             int_cell(agency.active, ACTIVE_NOT_RECORDED),
             int_cell(agency.maximum, MAXIMUM_NOT_RECORDED),
             defense_level_cell(agency.defense_raw),
+            status,
         ];
         if whole || !self.shown.has(slot) {
             let mut cells = Vec::with_capacity(FIGURES + values.len());
@@ -439,7 +449,7 @@ impl Fold for Agencies {
         }
         if all {
             touched.extend(self.shown.ids());
-            touched.extend(self.agencies.iter().filter(|(_, r)| r.created).flat_map(|(&id, _)| holding.slots_of_id(id)));
+            touched.extend(self.agencies.keys().flat_map(|&id| holding.slots_of_id(id)));
         }
         touched.extend(rekeyed);
         for slot in touched {
