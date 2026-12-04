@@ -90,7 +90,17 @@ pub fn kind(endpoint: &str) -> Option<&'static str> {
     ENDPOINTS.into_iter().chain(super::drill::ENDPOINTS).find(|known| *known == endpoint)
 }
 
+pub fn hosted(endpoint: &str) -> bool {
+    kind(endpoint).is_some() || super::projects::kind(endpoint).is_some() || endpoint == super::factory_parts::DETAIL
+}
+
 pub fn title(endpoint: &str) -> Option<&'static str> {
+    if super::projects::kind(endpoint).is_some() {
+        return super::projects::title(endpoint);
+    }
+    if endpoint == super::factory_parts::DETAIL {
+        return Some(super::factory_parts::TITLE);
+    }
     Some(match kind(endpoint)? {
         MARKET => "Market details",
         AIR => "Aircraft loss causes",
@@ -543,6 +553,7 @@ struct Held {
     hour: i32,
     ticket: u64,
     handle: Option<Arc<Handle>>,
+    links: Vec<(usize, super::projects::Link)>,
 }
 
 #[derive(Default)]
@@ -553,7 +564,7 @@ pub struct Readers {
 
 impl Readers {
     pub fn follow(&mut self, details: &Details) -> Vec<Job> {
-        let open: Vec<&app_state::details::Window> = details.windows().iter().filter(|window| kind(&window.endpoint).is_some()).collect();
+        let open: Vec<&app_state::details::Window> = details.windows().iter().filter(|window| hosted(&window.endpoint)).collect();
         self.held.retain(|id, _| open.iter().any(|window| window.id == *id));
         let mut jobs = Vec::new();
         for window in open {
@@ -562,18 +573,23 @@ impl Readers {
             }
             self.next += 1;
             let handle = self.held.get(&window.id).and_then(|held| held.handle.clone());
-            self.held.insert(window.id, Held { hour: window.hour, ticket: self.next, handle: handle.clone() });
+            self.held.insert(window.id, Held { hour: window.hour, ticket: self.next, handle: handle.clone(), links: Vec::new() });
             jobs.push(Job { id: window.id, ticket: self.next, endpoint: window.endpoint.clone(), subject: window.subject.clone(), hour: window.hour, handle });
         }
         jobs
     }
 
-    pub fn loaded(&mut self, id: DetailId, ticket: u64, handle: Option<Arc<Handle>>) -> bool {
+    pub fn loaded(&mut self, id: DetailId, ticket: u64, handle: Option<Arc<Handle>>, links: Vec<(usize, super::projects::Link)>) -> bool {
         let Some(held) = self.held.get_mut(&id).filter(|held| held.ticket == ticket) else { return false };
         if held.handle.is_none() {
             held.handle = handle;
         }
+        held.links = links;
         true
+    }
+
+    pub fn link(&self, id: DetailId, row: usize) -> Option<&super::projects::Link> {
+        self.held.get(&id)?.links.iter().find(|(at, _)| *at == row).map(|(_, link)| link)
     }
 
     pub fn holds(&self, id: DetailId) -> bool {
@@ -581,18 +597,28 @@ impl Readers {
     }
 }
 
-pub fn run(job: &Job, branch: impl FnOnce() -> Result<Arc<Live>, String>) -> (Option<Arc<Handle>>, Tooltip) {
+pub type Ran = (Option<Arc<Handle>>, Tooltip, Vec<(usize, super::projects::Link)>);
+
+pub fn run(job: &Job, branch: impl FnOnce() -> Result<Arc<Live>, String>) -> Ran {
     let title = title(&job.endpoint).unwrap_or("");
     let handle = match job.handle.clone() {
         Some(handle) => Ok(handle),
         None => branch().and_then(|live| Handle::over(&live).map(Arc::new).ok_or_else(|| NO_READER.to_owned())),
     };
     match handle {
+        Ok(handle) if job.endpoint == super::factory_parts::DETAIL => {
+            let facts = super::factory_parts::read(&handle, &job.subject, job.hour);
+            (Some(handle), facts, Vec::new())
+        }
+        Ok(handle) if super::projects::kind(&job.endpoint).is_some() => {
+            let (facts, links) = super::projects::read(&handle, &job.endpoint, &job.subject, job.hour);
+            (Some(handle), facts, links)
+        }
         Ok(handle) => {
             let facts = read(&*handle, &job.endpoint, &job.subject, job.hour);
-            (Some(handle), facts)
+            (Some(handle), facts, Vec::new())
         }
-        Err(why_not) => (None, missing(title, job.hour, &why_not)),
+        Err(why_not) => (None, missing(title, job.hour, &why_not), Vec::new()),
     }
 }
 
@@ -683,12 +709,13 @@ mod tests {
         assert_eq!(jobs.len(), SUBJECTS.len(), "each open window asks for its first picture");
         let mut kept = Vec::new();
         for job in &jobs {
-            let (handle, facts) = run(job, || Ok(Arc::clone(&dashboard)));
+            let (handle, facts, links) = run(job, || Ok(Arc::clone(&dashboard)));
             let handle = handle.expect("the window holds a handle on the reader");
             assert!(!std::ptr::eq(handle.live(), Arc::as_ptr(&dashboard)), "{}: the window's handle is its own, not the dashboard's", job.endpoint);
             assert!(facts.rows.iter().all(|row| !matches!(row.value, TipValue::Pending(_))), "{}: the first picture is read, never left waiting", job.endpoint);
             missing_shows_a_dash(&facts);
-            assert!(readers.loaded(job.id, job.ticket, Some(Arc::clone(&handle))));
+            assert!(links.is_empty(), "{}: a row window offers no window inside it", job.endpoint);
+            assert!(readers.loaded(job.id, job.ticket, Some(Arc::clone(&handle)), links));
             kept.push((job.endpoint.clone(), handle.counts()));
         }
         assert!(reader.interest_held().len() > before.len(), "the windows' tables are the reader's interest while they are open");

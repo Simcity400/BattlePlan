@@ -507,6 +507,10 @@ pub trait DefinitionSource: Send + Sync {
         Err(NOT_OPENED.to_owned())
     }
 
+    fn recorded_stack(&self) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
+        None
+    }
+
     fn doctrine_folders(&self) -> Result<Vec<String>, String> {
         Err(NOT_OPENED.to_owned())
     }
@@ -804,6 +808,10 @@ impl Definitions {
 
     pub fn technology_details(&self, token: &str, database_index: Option<u32>) -> Result<Option<TechnologyDetails>, String> {
         self.source()?.technology_details(token, database_index)
+    }
+
+    pub fn recorded_stack(&self) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
+        self.source().ok()?.recorded_stack()
     }
 
     pub fn doctrine_folders(&self) -> Result<Vec<String>, String> {
