@@ -26,6 +26,7 @@ use crate::dashboard::{Content, Dashboard};
 use dataset::Instance;
 use crate::input::Routed;
 use crate::io::{self, Documents, Reader};
+use crate::passes::Pass;
 use crate::pool::{InFrame, Pool};
 
 pub const EXPORT_NOT_BUILT: &str = "Video export isn’t built in the native app yet.";
@@ -273,7 +274,7 @@ pub struct Shell {
     visible: bool,
     typing: Option<app_state::input::Field>,
     pub(crate) last_lost: Option<String>,
-    pub(crate) frame_cpu_ns: u64,
+    passes: crate::passes::Passes,
     pub(crate) meter: BTreeMap<String, (u64, u64, u64)>,
     time: f64,
     deadline: f64,
@@ -539,7 +540,7 @@ impl Shell {
             visible: true,
             typing: None,
             last_lost: None,
-            frame_cpu_ns: 0,
+            passes: crate::passes::Passes::default(),
             meter: BTreeMap::new(),
             time: 0.0,
             deadline: f64::INFINITY,
@@ -769,7 +770,8 @@ impl Shell {
     }
 
     fn answered_in_frame(&mut self, ask: u64, budget: std::time::Duration) {
-        let deadline = std::time::Instant::now() + budget;
+        let began = std::time::Instant::now();
+        let deadline = began + budget;
         while let Some(done) = self.pool.wait_until(deadline) {
             match done {
                 Done::Delivered { generation, ask: arrived, deliveries } => {
@@ -782,6 +784,7 @@ impl Shell {
                 other => self.held.push(other),
             }
         }
+        self.passes.waited(began.elapsed());
         self.dashboard.offer();
     }
 
@@ -1034,7 +1037,7 @@ impl Shell {
     }
 
     fn frame(&mut self, input: FrameInput, target: Option<&wgpu::Texture>) -> FrameOutput {
-        let cpu = cpu_now();
+        self.passes.begin();
         let _in = InFrame::enter();
         let _unheld = self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role)).map(|reader| reader.unheld.enter());
         self.counts.frames += 1;
@@ -1065,7 +1068,9 @@ impl Shell {
             self.drain([AppEvent::Library(LibraryEvent::Refresh)].into());
         }
         self.drain([AppEvent::Tick(input.dt)].into());
+        self.passes.end(Pass::Intake);
         let out = self.chrome_pass(dt, input.focused);
+        self.passes.end(Pass::Chrome);
         self.follow_resources();
         let sample = self.app.sample();
         let location = self.app.location();
@@ -1078,6 +1083,7 @@ impl Shell {
         self.games_pass();
         self.leaders_pass();
         let lend = if self.details_shown() { self.battles.lend(self.app.details()) } else { None };
+        self.passes.end(Pass::Panes);
         if location == Location::Map || lend.is_some() {
             self.map_pass(sample, input.focused, lend.as_ref());
         } else {
@@ -1087,6 +1093,7 @@ impl Shell {
                 self.map_settle(sample);
             }
         }
+        self.passes.end(Pass::Map);
         let analytics = location == Location::Analytics && sample.is_some();
         if analytics && let Some(sample) = sample {
             self.dashboard_pass(&sample, dt);
@@ -1108,6 +1115,7 @@ impl Shell {
             if let Some(next) = self.timed_since.values().flat_map(|since| delays.map(|delay| since + delay)).filter(|at| *at > now).reduce(f64::min) {
                 self.due_for("widget timer", next - now);
             }
+            self.passes.end(Pass::Dashboard);
         }
         if self.app.bakes().running() {
             self.due_for("bake running", PROGRESS_SECONDS);
@@ -1123,15 +1131,17 @@ impl Shell {
             self.due_for("undo countdown", if to_next > 0.0 { to_next } else { left.min(1.0) });
         }
         self.details_pass(location);
+        self.passes.end(Pass::Details);
         if let Some(target) = target {
             self.draw(target, location == Location::Map, analytics);
         }
         self.restyle(input.pixels_per_point);
-        self.frame_cpu_ns = cpu_now().saturating_sub(cpu);
+        self.passes.end(Pass::Draw);
+        let frame_cpu_ns = self.passes.frame_ns();
         dashboard_base::stamps::first("first frame drawn");
         let mode = format!("{}/{}", if location == Location::Map { "map" } else { "dashboard" }, if sample.is_some_and(|sample| sample.playing) { "playing" } else { "paused" });
         let entry = self.meter.entry(mode).or_default();
-        *entry = (entry.0 + 1, entry.1 + self.frame_cpu_ns, entry.2.max(self.frame_cpu_ns));
+        *entry = (entry.0 + 1, entry.1 + frame_cpu_ns, entry.2.max(frame_cpu_ns));
         let mut out = out;
         if location == Location::Map && out.cursor_icon == egui::CursorIcon::Default {
             out.cursor_icon = self.map_cursor;
@@ -2115,7 +2125,10 @@ impl Shell {
         let reduced = self.app.settings().value().appearance.motion == app_state::settings::Motion::Reduced;
         let fades = if dt > 0.0 && !reduced { app_harness::family_page::fades(&self.tokens, interval) } else { scene_marks::Fades::NONE };
         let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.art);
-        if let Err(why) = self.dashboard.update(&cx, &clock, dt as f32, fades, reduced, &mut self.renderer) {
+        self.passes.end(Pass::Dashboard);
+        let updated = self.dashboard.update(&cx, &clock, dt as f32, fades, reduced, &mut self.renderer);
+        self.passes.end(Pass::Update);
+        if let Err(why) = updated {
             self.post(About::Fact(DASHBOARD.into()), why, Dismissal::ByUser);
         }
     }
@@ -4325,7 +4338,11 @@ impl Shell {
     }
 
     pub fn frame_cpu_ns(&self) -> u64 {
-        self.frame_cpu_ns
+        self.passes.frame_ns()
+    }
+
+    pub fn passes(&self) -> &crate::passes::Passes {
+        &self.passes
     }
 
     pub fn pool_cpu_ns(&self) -> u64 {
@@ -4343,10 +4360,6 @@ impl Shell {
     pub fn widget_count(&self) -> usize {
         self.dashboard.widgets().len()
     }
-}
-
-pub fn cpu_now() -> u64 {
-    if platform::meter::calibrated() { platform::meter::precise_thread_ns() } else { platform::meter::thread_cpu_ns() }
 }
 
 type CountriesRead = BTreeMap<Role, (CountryScope, Arc<[crate::header::Country]>)>;

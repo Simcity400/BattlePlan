@@ -240,7 +240,7 @@ fn side(decision: &Decision) -> Option<Sided> {
 }
 
 fn now() -> u64 {
-    if platform::meter::calibrated() { platform::meter::precise_thread_ns() } else { platform::meter::thread_cpu_ns() }
+    platform::meter::precise_thread_ns()
 }
 
 impl Page {

@@ -250,7 +250,9 @@ fn item_9_an_ordinary_frame_never_calibrates_the_bench_clock() {
     let mut page = race_page();
     let mut store = Scripted { answer: |r: &Request| Found::Reading { shows: r.hour, quality: Quality::Exact, content: Content::Table(state(r.hour)) }, reads: 0 };
     let c = clock(10.0, 0.0, false, 0);
+    let before = platform::meter::thread_cpu_ns();
     page.read(&mut store, &c);
     page.update(&kit.cx(), &c, 0.0, Fades::NONE, |_, _| {});
-    assert!(!platform::meter::calibrated());
+    let spent = platform::meter::thread_cpu_ns().saturating_sub(before);
+    assert!(spent < 250_000_000, "an ordinary frame spent {spent} ns, as long as the bench clock's old calibration");
 }

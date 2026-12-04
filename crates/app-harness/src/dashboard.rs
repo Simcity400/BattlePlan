@@ -367,6 +367,8 @@ mod tests {
     use scene_style::Mode;
     use scene_text::TextSystem;
 
+    const CALIBRATION_NS: u64 = 250_000_000;
+
     #[test]
     fn an_interactive_frame_never_calibrates_the_bench_clock() {
         let dir = std::env::temp_dir().join(format!("demo-frame-{}", std::process::id()));
@@ -384,8 +386,8 @@ mod tests {
         let mut demo = Demo::open(&recording, &dir.join("cache"), (800, 600), 1.0, Mode::Dark, None).unwrap();
         let text = TextSystem::new();
         let clock = Clock { position: 100.0, speed: 24.0, frame_rate: 60.0, playing: true, generation: 1 };
-        demo.timed_step(&clock, 1.0 / 60.0, &text, |_, _| {});
-        assert!(!platform::meter::calibrated(), "the first window frame waited for the bench clock");
+        let (cpu, _, _) = demo.timed_step(&clock, 1.0 / 60.0, &text, |_, _| {});
+        assert!(cpu < CALIBRATION_NS, "the first window frame spent {cpu} ns, as long as the bench clock's old calibration");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
