@@ -2499,3 +2499,28 @@ fn a_pair_too_long_for_its_row_draws_its_short_label_never_an_ellipsis_and_is_no
     assert_eq!(l.visible[0].spoken.name, "Australia → Papua New Guinea", "the full pair stays the accessible name");
     assert!(m.rows.column(crate::col::COUNTRY).is_none_or(|c| m.rows.cell(0, c).text().is_none()), "a short label is not a country to show");
 }
+
+#[test]
+fn a_bar_carries_further_hover_facts_from_its_row_and_lays_them_out_after_its_figures() {
+    let kit = Kit::new();
+    let text = |s: &str| TextValue::Known(widget_core::Text::new(s).unwrap());
+    let mut b = BarsBuilder::race(1, "Operatives", Format::Integer);
+    b.row("GER>ENG", who("Germany", 1), known(2)).fact("Operatives", text("Hans, Greta")).fact_value("Strength", known(1500), Format::Integer);
+    b.row("ITA>FRA", who("Italy", 2), known(1)).fact_value("Strength", Value::NotRecorded(reason("unread")), Format::Integer);
+    b.row("SOV>POL", who("Soviet Union", 3), known(1));
+    let m = b.build().unwrap().into_model();
+    let facts: Vec<(String, String)> = m.rows.columns().iter().filter(|c| c.key.starts_with(crate::col::FACT)).map(|c| (c.key.to_string(), c.label.to_string())).collect();
+    assert_eq!(facts, [("fact:0", "Operatives"), ("fact:1", "Strength")].map(|(k, l)| (k.to_owned(), l.to_owned())), "one column per label, in first-seen order");
+    let l = layout_of(&kit, &m, None, 600.0, 200.0);
+    let tip = crate::tooltip(&m, &l, &BarTarget::Row(RowKey::from("GER>ENG"))).unwrap();
+    let at = |label: &str| tip.rows.iter().position(|r| r.label == label);
+    assert!(tip.rows.iter().any(|r| r.label == "Operatives" && r.value == TipValue::Text("Hans, Greta".into())), "{:?}", tip.rows);
+    assert!(tip.rows.iter().any(|r| r.label == "Strength" && r.value == TipValue::Figure("1,500".into())), "{:?}", tip.rows);
+    assert!(at("Strength") > tip.rows.iter().position(|r| matches!(r.value, TipValue::Figure(ref f) if f == "2")), "the facts follow the bar's own figures: {:?}", tip.rows);
+    let tip = crate::tooltip(&m, &l, &BarTarget::Row(RowKey::from("ITA>FRA"))).unwrap();
+    assert!(tip.rows.iter().any(|r| r.label == "Strength" && matches!(r.value, TipValue::NotRecorded(_))), "an unread fact is a dash: {:?}", tip.rows);
+    assert!(!tip.rows.iter().any(|r| r.label == "Operatives" && matches!(r.value, TipValue::Text(_))), "a fact the row does not give is left out: {:?}", tip.rows);
+    let tip = crate::tooltip(&m, &l, &BarTarget::Row(RowKey::from("SOV>POL"))).unwrap();
+    assert!(!tip.rows.iter().any(|r| r.label == "Strength"), "{:?}", tip.rows);
+    assert_eq!(BarsModel::from_bytes(&m.to_bytes()).unwrap(), m, "the facts round-trip through bytes");
+}
