@@ -62,6 +62,7 @@ pub struct Facts {
     pub definitions: Arc<crate::definitions::Definitions>,
     pub commands: Arc<crate::commands::Commands>,
     pub tenures: Arc<crate::tenures::Tenures>,
+    pub resolved: Arc<crate::keyed::Resolved>,
 }
 
 pub struct Dataset {

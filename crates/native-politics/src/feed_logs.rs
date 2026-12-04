@@ -328,6 +328,15 @@ const KEY_UNOPENED: u8 = 2;
 const KEY_LOOKED: u8 = 3;
 const KEY_AWAITING: u8 = 4;
 const KEY_CHOICE: u8 = 5;
+const CHILD_OPTION: &[&str] = &["option"];
+
+pub fn child_columns(_: &NameKey) -> Option<&'static [&'static str]> {
+    Some(CHILD_OPTION)
+}
+
+pub fn child_named(facts: &Facts, key: &NameKey) -> Option<Vec<Cell>> {
+    Some(vec![option_cell(&facts.definitions, &facts.names, key)?])
+}
 const UNOPENED: &str = "Decision naming tables were not opened";
 
 fn optional_text(text: Option<&str>) -> NameKey {
@@ -930,6 +939,7 @@ fn put_occurrence(occurrence: &Occurrence, w: &mut Writer) {
     w.list(&occurrence.children, |w, child| {
         w.i64(i64::from(child.hour));
         put_cells(&child.cells, w);
+        w.opt(&child.named, |w, key| key.put(w));
     });
     w.opt(&occurrence.token, |w, token| w.str(token));
     w.opt(&occurrence.card_status, |w, status| put_status(status, w));
@@ -961,7 +971,7 @@ fn put_occurrence(occurrence: &Occurrence, w: &mut Writer) {
 fn occurrence_of(r: &mut Reader<'_>) -> Result<Occurrence, CodecError> {
     let born = i32_of(r)?;
     let cells = r.list(Cell::decode)?;
-    let children = r.list(|r| Ok(Child { hour: i32_of(r)?, cells: r.list(Cell::decode)? }))?;
+    let children = r.list(|r| Ok(Child { hour: i32_of(r)?, cells: r.list(Cell::decode)?, named: r.opt(NameKey::take)? }))?;
     let token = r.opt(text_of)?;
     let card_status = r.opt(status_of)?;
     let latest_end = r.opt(end_of)?;
@@ -1383,12 +1393,14 @@ impl FeedLog {
                         cost_cell(edge_cost.command()),
                         Cell::Empty,
                     ],
+                    named: None,
                 });
             }
             Which::Choices => {
                 let token = edge.token.as_deref().or(occurrence.token.as_deref());
-                let child_option = if edge.kind == EVENT_OPTION {
+                let (child_option, child_key) = if edge.kind == EVENT_OPTION {
                     let key = option_key(token, edge.option);
+                    let child_key = key.clone();
                     let chosen = option_cell(&self.definitions, &self.names, &key).expect("an option key the fold just made reads");
                     if let NameKey::List(named) = &mut occurrence.named
                         && let Some(option) = named.last_mut()
@@ -1398,9 +1410,9 @@ impl FeedLog {
                     occurrence.cells[choice::OPTION] = chosen.clone();
                     occurrence.cells[choice::RESOLVED] = int(i64::from(edge.hour));
                     occurrence.card_status = Some(CardStatus::Completed);
-                    chosen
+                    (chosen, Some(child_key))
                 } else {
-                    absent(NOT_AN_OCCURRENCE)
+                    (absent(NOT_AN_OCCURRENCE), None)
                 };
                 let blank = || absent(NOT_AN_OCCURRENCE);
                 occurrence.children.push(Child {
@@ -1417,6 +1429,7 @@ impl FeedLog {
                         blank(),
                         Cell::Empty,
                     ],
+                    named: child_key,
                 });
             }
         }

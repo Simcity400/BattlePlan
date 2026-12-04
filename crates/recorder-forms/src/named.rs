@@ -50,12 +50,22 @@ pub struct Resolver {
     pub resolve: Resolve,
 }
 
+pub type ChildColumns = fn(&NameKey) -> Option<&'static [&'static str]>;
+pub type ResolveChild = fn(&Facts, &NameKey) -> Option<Vec<Cell>>;
+
+#[derive(Clone, Copy, Debug)]
+pub struct ChildNaming {
+    pub columns: ChildColumns,
+    pub resolve: ResolveChild,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Naming {
     pub dataset: &'static str,
     pub country: Option<Country>,
     pub rest: &'static str,
     pub resolver: Option<Resolver>,
+    pub child: Option<ChildNaming>,
 }
 
 const BREAKDOWN_PARTS: &str = "An enemy row is named by the hour the enemy last fought, and this row keeps no such hour";
@@ -114,11 +124,15 @@ const fn country(row: fn(&str) -> Row, refused: &'static str, part: Part, hour: 
 }
 
 const fn naming(dataset: &'static str, country: Option<Country>, rest: &'static str) -> Naming {
-    Naming { dataset, country, rest, resolver: None }
+    Naming { dataset, country, rest, resolver: None, child: None }
 }
 
 const fn resolved(naming: Naming, key: Option<&'static str>, columns: &'static [&'static str], resolve: Resolve) -> Naming {
     Naming { resolver: Some(Resolver { key, columns, resolve }), ..naming }
+}
+
+const fn with_children(naming: Naming, columns: ChildColumns, resolve: ResolveChild) -> Naming {
+    Naming { child: Some(ChildNaming { columns, resolve }), ..naming }
 }
 
 pub const NAMINGS: &[Naming] = &[
@@ -195,16 +209,28 @@ pub const NAMINGS: &[Naming] = &[
         &[dataset::NAME.key, dataset::ART.key, "aircraft", "aircraft-art", "killer"],
         native_air::aces::named,
     ),
-    resolved(naming("economy.market-ledger", None, MARKET), Some("equipment"), &["equipment", "equipment-art"], native_economy::ledger::named),
+    with_children(
+        resolved(naming("economy.market-ledger", None, MARKET), Some("equipment"), &["equipment", "equipment-art"], native_economy::ledger::named),
+        native_economy::ledger::child_columns,
+        native_economy::ledger::child_named,
+    ),
     resolved(naming("intelligence.operations-log", None, OPERATION), Some("operation"), &["operation", "art", "outcome"], native_intelligence::operations_log::named),
     resolved(naming("intelligence.raid-log", None, RAID), Some("raid-type"), &["raid-type", "place"], native_intelligence::raid_log::named),
     resolved(naming("land.battles-log", None, LAND_LOG_PLACE), Some("place"), &["place"], native_land::battles_log::named),
     resolved(naming("land.battle-details", None, LAND_PLACE), Some("place"), &["place", "terrain"], native_land::detail::land_battle::named),
     resolved(naming("naval.battles-log", None, SEA_PLACE), Some("battle"), &["battle"], native_naval::battles_log::named),
-    resolved(naming("naval.battle-details", None, SEA_DETAIL_PLACE), Some("place"), &["place"], native_naval::detail::naval_battle::named),
+    with_children(
+        resolved(naming("naval.battle-details", None, SEA_DETAIL_PLACE), Some("place"), &["place"], native_naval::detail::naval_battle::named),
+        native_naval::detail::naval_battle::child_columns,
+        native_naval::detail::naval_battle::child_named,
+    ),
     resolved(naming("naval.sinkings-log", None, SINKING), Some("ship"), &["ship", "class", "art", "sea_zone", "cause"], native_naval::sinkings_log::named),
     resolved(naming("politics.decisions", None, DECISION), Some("decision"), &["decision", "category", "art"], native_politics::feed_logs::decisions_named),
-    resolved(naming("politics.event-choices", None, EVENT), Some("event"), &["event", "option", "description", "art"], native_politics::feed_logs::choices_named),
+    with_children(
+        resolved(naming("politics.event-choices", None, EVENT), Some("event"), &["event", "option", "description", "art"], native_politics::feed_logs::choices_named),
+        native_politics::feed_logs::child_columns,
+        native_politics::feed_logs::child_named,
+    ),
     resolved(naming("production.construction-log", None, CONSTRUCTION), Some("building"), &["building", "building-art", "place"], native_production::construction_log::named),
     resolved(naming("land.service-record", None, SERVICE), Some("title"), &["art", "title", "place"], native_land::service_record::named),
 ];

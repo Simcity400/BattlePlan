@@ -281,7 +281,7 @@ impl dataset::Stream for Diary {
             let seen = Cell::Value(Value::partial(Fixed::from(at.hour - first), dataset::rows::reason("Counted from the first hour the diary saw the slot in this stretch"), Bound::AtLeast));
             let cells = vec![military, seen];
             match self.born.get(&id) {
-                Some(&born) => self.out.amend(dataset::log::Amendment { index: Vec::new(), born, id, cells: cells.clone(), children: vec![dataset::log::Child { hour: at.hour, cells }] }),
+                Some(&born) => self.out.amend(dataset::log::Amendment { index: Vec::new(), born, id, cells: cells.clone(), children: vec![dataset::log::Child { hour: at.hour, cells, named: None }] }),
                 None => {
                     self.born.insert(id, at.hour);
                     self.out.born(dataset::log::Birth { id, index: Vec::new(), cells, children: Vec::new() });

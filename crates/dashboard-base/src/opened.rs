@@ -93,6 +93,7 @@ pub fn open(source: &Arc<Source>, branch: Option<u64>, load: &LoadContext, comma
             }),
             commands: Arc::new(crate::stamps::span("facts: commands", || commands(branch, &stretches))),
             tenures: Arc::new(crate::stamps::span("facts: tenures", || dataset::tenures::Tenures::read(source.replay_ref().recording(), &stretches))),
+            resolved: Arc::default(),
         };
         Ok(Opened { source: Arc::clone(source), branch, stretches, first, last, facts })
     })
