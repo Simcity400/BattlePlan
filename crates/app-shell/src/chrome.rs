@@ -65,6 +65,7 @@ pub const OPEN_FOLDER_SETTINGS: &str = "Open folder settings";
 pub const SETUP_NOTE: &str = "Choose your game folders to see flags and art";
 pub const CLEAR_SEARCH: &str = "Clear search";
 pub const SHOW_MORE: &str = "Show more";
+pub const OPEN_RECORDING: &str = "Open a recording…";
 
 pub fn no_match(query: &str) -> String {
     format!("No recordings match “{query}”.")
@@ -129,6 +130,7 @@ pub enum Act {
     RetryBake,
     RetryCountries,
     PickFolder(crate::settings_page::Folder),
+    PickRecording,
     DetectFolders,
     PickTheme,
     PickImage,
@@ -1154,7 +1156,9 @@ fn sidebar(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, search: &mut String,
         }
     }
     ui.add_space(c.sidebar_pad);
-    nav_group(ui, kit, CAMPAIGNS, None, None);
+    if nav_group(ui, kit, CAMPAIGNS, None, Some(OPEN_RECORDING)).added {
+        acts.push(Act::PickRecording);
+    }
     crate::library_controls::edit_line(ui, kit, app, acts);
     let (entered, field) = search_row(ui, kit, search);
     let shelf_id = egui::Id::new("library shelf");
@@ -2374,7 +2378,9 @@ fn page(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
         Campaign::Failed { why, .. } => Some(why.as_str()),
         _ => None,
     });
-    let no_library_action = matches!(app.library().state(), Listing::NoFolder).then_some((Some(crate::icons::Icon::Folder), CHOOSE_LIBRARY));
+    let no_folder = matches!(app.library().state(), Listing::NoFolder);
+    let no_library_action = Some(if no_folder { (Some(crate::icons::Icon::Folder), CHOOSE_LIBRARY) } else { (Some(crate::icons::Icon::File), OPEN_RECORDING) });
+    let no_campaign_act = if no_folder { Act::PickFolder(crate::settings_page::Folder::Recordings) } else { Act::PickRecording };
     if let (Some(why), Location::Map | Location::Analytics) = (failed, app.location()) {
         if kit_ui::empty_state(
             ui,
@@ -2442,7 +2448,7 @@ fn page(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
                     egui::Id::new("empty map no campaign"),
                     kit_ui::EmptyState { icon: crate::icons::Icon::Map, title: NO_CAMPAIGN, detail: NO_CAMPAIGN_DETAIL, action: no_library_action, error: false, dashed: false },
                 ) {
-                    acts.push(Act::PickFolder(crate::settings_page::Folder::Recordings));
+                    acts.push(no_campaign_act);
                 }
             }
             _ => {
@@ -2470,7 +2476,7 @@ fn page(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
                 egui::Id::new("empty analytics no campaign"),
                 kit_ui::EmptyState { icon: crate::icons::Icon::Grid, title: NO_CAMPAIGN, detail: NO_CAMPAIGN_DETAIL, action: no_library_action, error: false, dashed: false },
             ) {
-                acts.push(Act::PickFolder(crate::settings_page::Folder::Recordings));
+                acts.push(no_campaign_act);
             }
         }
         Location::Analytics => {}
@@ -2744,6 +2750,30 @@ mod tests {
         let (_, acts) = frame(&mut search, vec![egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }]);
         assert!(acts.contains(&Act::app(AppEvent::Open(std::path::PathBuf::from("/recordings/alpha.battleplan")))), "Enter opens the sole unopened match: {acts:?}");
         assert!(search.is_empty(), "and empties the search");
+    }
+
+    #[test]
+    fn the_campaigns_heading_opens_a_recording_file() {
+        let (styled, ctx) = crate::popovers::tests::kit_and_context();
+        let kit = Kit::new(&styled.tokens, &styled.styles, true);
+        let app = listed_app(&[], &["alpha"]);
+        let (empty, unavailable, refused) = (BTreeMap::new(), BTreeMap::new(), crate::settings_page::DraftRefused::default());
+        let (game, mods) = (crate::map_settings::GameSettings::default(), crate::map_mods::Mods::default());
+        let shown = empty_shown(&app, &empty, &unavailable, &refused, crate::map_gear::Inputs { game: &game, countries: &[], mods: &mods });
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(260.0, 900.0));
+        let frame = |events: Vec<egui::Event>| {
+            let (mut search, mut acts) = (String::new(), Vec::new());
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| sidebar(ui, &kit, &shown, &mut search, &mut acts));
+            out.textures_delta.clear();
+            let open = out.platform_output.accesskit_update.and_then(|update| update.nodes.iter().find(|(_, node)| node.label() == Some(OPEN_RECORDING)).and_then(|(_, node)| node.bounds()));
+            (open.map(|at| egui::pos2(((at.x0 + at.x1) / 2.0) as f32, ((at.y0 + at.y1) / 2.0) as f32)), acts)
+        };
+        frame(Vec::new());
+        let at = frame(Vec::new()).0.expect("the Campaigns heading offers Open a recording…");
+        let click = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        frame(vec![egui::Event::PointerMoved(at), click(true)]);
+        let (_, acts) = frame(vec![click(false)]);
+        assert_eq!(acts, [Act::PickRecording], "it asks for a recording file");
     }
 
     #[test]

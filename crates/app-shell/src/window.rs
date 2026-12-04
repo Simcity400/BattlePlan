@@ -517,6 +517,7 @@ impl ApplicationHandler<Back> for Main {
                 send(Message::Focused(*on));
             }
             WindowEvent::ThemeChanged(theme) => send(Message::Theme(*theme == winit::window::Theme::Dark)),
+            WindowEvent::DroppedFile(path) => return send(Message::Open(path.clone())),
             WindowEvent::CursorMoved { position, .. } if self.grab == Grab::Warped && !self.grab_popout => {
                 let middle = centre(&window);
                 if let Some(delta) = warped_delta(*position, middle) {
