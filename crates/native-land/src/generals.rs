@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use dataset::State;
 use views::common::COUNTRIES;
-use views::{Beside, Family, Options, Param, Population, Program, Read, View};
+use views::{Beside, Family, OptionKind, OptionSpec, Options, Param, Population, Program, Read, View};
 use widget_core::date::format_date_time;
 use widget_core::model::{Cell, Table, Valid};
 use widget_core::{Art, Direction, Format, Reason, Text, TextValue, Value};
@@ -11,6 +11,12 @@ use widget_table::{Icon, Kind, TableBuilder, TableModel, TipLine, Who};
 use crate::leaders::{LEADERS, PARENT, SKILL_PARENT, TRAIT_DATE, TRAIT_GAIN};
 
 pub const DETAIL: &str = crate::detail::leaders::DETAIL;
+
+pub const LEADERS_OPTION: OptionSpec = OptionSpec {
+    name: "leaders",
+    label: "Leaders",
+    kind: OptionKind::Choice { choices: &[("army", "Generals"), ("navy", "Admirals")], default: "army" },
+};
 
 const ABSENT: &str = "The dataset holds no value here for this commander at this hour.";
 const MISSING: &str = "The dataset holds no commanders";
@@ -201,21 +207,8 @@ pub static LAND: View = View {
     group: "Army",
     label: "Table",
     family: Family::Table,
-    reads: &[Read { dataset: &LEADERS, params: &[("force", Param::Fixed("army"))] }],
-    options: &[COUNTRIES],
-    choose: None,
-    program: Program::Stamped(views::Stamped::Table(generals)),
-};
-
-pub static NAVY: View = View {
-    kind: "admirals",
-    view: "default",
-    title: "Admirals",
-    group: "Navy",
-    label: "Table",
-    family: Family::Table,
-    reads: &[Read { dataset: &LEADERS, params: &[("force", Param::Fixed("navy"))] }],
-    options: &[COUNTRIES],
+    reads: &[Read { dataset: &LEADERS, params: &[("force", Param::Option(LEADERS_OPTION.name))] }],
+    options: &[LEADERS_OPTION, COUNTRIES],
     choose: None,
     program: Program::Stamped(views::Stamped::Table(generals)),
 };
