@@ -664,7 +664,7 @@ impl Stream for BattlesLog {
 
             match self.tracked.get(&tracked) {
                 Some(held) => {
-                    if !held.ended && held.cells != cells {
+                    if !held.ended && (held.cells != cells || held.named.as_ref() != Some(&named)) {
                         let (born, id) = (held.born, held.id);
                         if let Some(held) = self.tracked.get_mut(&tracked) {
                             held.cells = cells.clone();
@@ -777,7 +777,7 @@ impl Stream for BattlesLog {
             match self.tracked.get(&tracked) {
                 Some(held) => {
                     let (born, id, was_ended) = (held.born, held.id, held.ended);
-                    let differs = held.cells != cells;
+                    let differs = held.cells != cells || held.named.as_ref() != Some(&named);
                     if (!was_ended || differs)
                         && let Some(held) = self.tracked.get_mut(&tracked)
                     {

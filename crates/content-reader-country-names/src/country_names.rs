@@ -449,8 +449,12 @@ impl<'a> CountryNames<'a> {
         };
         let exists = |key: &str| self.localisation.get(key).is_some();
         let Some(key) = input.name_key(suffix, exists) else {
-            let reason = format!("no localisation key names {}{suffix}", input.tag);
-            return self.built(identity, Err(reason), walk);
+            let result = if self.localisation.is_empty() {
+                Err(format!("no localisation key names {}{suffix}", input.tag))
+            } else {
+                Ok(CountryName::Plain(format!("{}{suffix}", input.tag)))
+            };
+            return self.built(identity, result, walk);
         };
         match input.overlord {
             None => {
@@ -1168,6 +1172,17 @@ mod tests {
             names.name_with(2, "_DEF").as_deref(),
             Ok("India of the United Kingdom")
         );
+    }
+
+    #[test]
+    fn a_country_whose_keys_have_no_entry_is_named_by_its_last_key_and_a_recording_without_localisation_names_none() {
+        let held = localisation(&[("ZZB", "Bravia")]);
+        let named = names(&held, vec![(1, Operands { cosmetic: "ZZA_NEW".into(), group_suffix: "_neutrality".into(), ..input("ZZA") }), (2, input("ZZB"))]);
+        assert_eq!(named.name(1).as_deref(), Ok("ZZA"), "the game shows the last key it looked up, the tag itself");
+        assert_eq!(named.name_with(1, "_DEF").as_deref(), Ok("ZZA_DEF"));
+        assert_eq!(named.name(2).as_deref(), Ok("Bravia"));
+        let none = Localisation::default();
+        assert!(names(&none, vec![(1, input("ZZA"))]).name(1).unwrap_err().contains("no localisation key names ZZA"), "no localisation held names no country, never its tag");
     }
 
     #[test]

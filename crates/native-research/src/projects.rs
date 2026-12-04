@@ -458,6 +458,32 @@ const PROJECT_ROW: u8 = 0;
 const COUNTRY_ROW: u8 = 1;
 const NO_TAG: u8 = 0;
 const NO_PORTRAIT: u8 = 0;
+const NO_SCIENTIST_KEY: u8 = 0;
+const SCIENTIST_UNREAD: u8 = 1;
+const SCIENTIST_SAVED: u8 = 2;
+const SCIENTIST_SCRIPT: u8 = 3;
+
+fn scientist_name(names: &Names, definitions: &Definitions, key: &NameKey) -> Option<TextValue> {
+    Some(match key.list() {
+        [NameKey::Code(NO_SCIENTIST_KEY)] => TextValue::NotApplicable(reason(NO_SCIENTIST)),
+        [NameKey::Code(SCIENTIST_UNREAD), NameKey::Recorded(why)] => TextValue::NotRecorded(reason(why)),
+        [NameKey::Code(SCIENTIST_SAVED), NameKey::Recorded(saved)] => match names.get(saved) {
+            Ok(Some(localised)) => known_text(&localised),
+            Ok(None) => known_text(saved),
+            Err(why) => partial_text(saved, &why),
+        },
+        [NameKey::Code(SCIENTIST_SCRIPT), NameKey::Spelling(script_token)] => match definitions.character_info(script_token) {
+            Ok(Some(info)) => match info.name_key {
+                Ok(Some(key)) => names.text(&key),
+                Ok(None) => names.text(script_token),
+                Err(why) => TextValue::NotRecorded(reason(&why)),
+            },
+            Ok(None) => names.text(script_token),
+            Err(why) => TextValue::NotRecorded(reason(&why)),
+        },
+        _ => return None,
+    })
+}
 
 fn scientist_art(key: &NameKey) -> Option<Cell> {
     match key.list() {
@@ -469,10 +495,10 @@ fn scientist_art(key: &NameKey) -> Option<Cell> {
 
 pub fn projects_named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
     let cells = match key?.list() {
-        [NameKey::Code(COUNTRY_ROW)] => vec![Cell::Empty, Cell::Empty, Cell::Empty],
-        [NameKey::Code(PROJECT_ROW), spelled, tag, portrait] => {
-            let (name, art, _) = project_cells(&facts.names, &facts.definitions, tag.text(), spelled.spelled()?);
-            vec![Cell::Text(name), art, scientist_art(portrait)?]
+        [NameKey::Code(COUNTRY_ROW)] => vec![Cell::Empty; 5],
+        [NameKey::Code(PROJECT_ROW), spelled, tag, portrait, scientist] => {
+            let (name, art, spec) = project_cells(&facts.names, &facts.definitions, tag.text(), spelled.spelled()?);
+            vec![Cell::Text(name), art, Cell::Text(scientist_name(&facts.names, &facts.definitions, scientist)?), scientist_art(portrait)?, spec]
         }
         _ => return None,
     };
@@ -614,62 +640,49 @@ impl Projects {
         }
     }
 
-    fn scientist_cells(&self, program_ref: u64, programs: &In<'_>, characters: &In<'_>, portraits: &In<'_>, tokens: &In<'_>) -> (Cell, Cell, NameKey) {
+    fn scientist_cells(&self, program_ref: u64, programs: &In<'_>, characters: &In<'_>, portraits: &In<'_>, tokens: &In<'_>) -> (NameKey, Cell, NameKey) {
         let none = || NameKey::Code(NO_PORTRAIT);
+        let unread = |why: &str| NameKey::List(vec![NameKey::Code(SCIENTIST_UNREAD), NameKey::Recorded(Arc::from(why))]);
         if program_ref == 0 {
-            return (Cell::Text(TextValue::NotApplicable(reason(NO_SCIENTIST))), Cell::Empty, none());
+            return (NameKey::Code(NO_SCIENTIST_KEY), Cell::Empty, none());
         }
         if program_ref as u32 != PROGRAM_REFERENCE {
-            return (Cell::Text(TextValue::NotRecorded(reason(UNKNOWN_PROGRAM_REF))), Cell::Empty, none());
+            return (unread(UNKNOWN_PROGRAM_REF), Cell::Empty, none());
         }
         if !programs.complete() {
-            return (Cell::Text(TextValue::NotRecorded(reason(&programs.refusal(TableId::ProjectPrograms)))), Cell::Empty, none());
+            return (unread(&programs.refusal(TableId::ProjectPrograms)), Cell::Empty, none());
         }
         let prog_id = (program_ref >> 32) as u32;
         let Some(p_slot) = programs.find(u128::from(prog_id)) else {
-            return (Cell::Text(TextValue::NotRecorded(reason(&format!("Program {prog_id} was not recorded at this hour")))), Cell::Empty, none());
+            return (unread(&format!("Program {prog_id} was not recorded at this hour")), Cell::Empty, none());
         };
         let scientist = programs.number(self.program_col, p_slot).map(|v| v as u64).unwrap_or(0);
         if scientist == 0 {
-            return (Cell::Text(TextValue::NotApplicable(reason(NO_SCIENTIST))), Cell::Empty, none());
+            return (NameKey::Code(NO_SCIENTIST_KEY), Cell::Empty, none());
         }
         if scientist as u32 != CHARACTER_REFERENCE {
-            return (Cell::Text(TextValue::NotRecorded(reason(UNKNOWN_SCIENTIST_REF))), Cell::Empty, none());
+            return (unread(UNKNOWN_SCIENTIST_REF), Cell::Empty, none());
         }
         let char_id = (scientist >> 32) as u32;
-        let name_cell = if !characters.complete() {
-            Cell::Text(TextValue::NotRecorded(reason(&characters.refusal(TableId::Characters))))
+        let name_key = if !characters.complete() {
+            unread(&characters.refusal(TableId::Characters))
         } else if let Some(c_slot) = characters.find(u128::from(char_id)) {
             match characters.text(self.character_cols[0], c_slot) {
                 Some(bytes) if !bytes.is_empty() => match std::str::from_utf8(bytes) {
-                    Ok(saved) => Cell::Text(match self.names.get(saved) {
-                        Ok(Some(localised)) => known_text(&localised),
-                        Ok(None) => known_text(saved),
-                        Err(why) => partial_text(saved, &why),
-                    }),
-                    Err(_) => Cell::Text(TextValue::NotRecorded(reason("The scientist's recorded name key is not text"))),
+                    Ok(saved) => NameKey::List(vec![NameKey::Code(SCIENTIST_SAVED), NameKey::Recorded(Arc::from(saved))]),
+                    Err(_) => unread("The scientist's recorded name key is not text"),
                 },
                 _ => match characters.number(self.character_cols[1], c_slot).and_then(|v| u32::try_from(v).ok()).filter(|&tid| tid != 0) {
                     Some(tid) => match self.lexicon.spelling(tokens, tid) {
-                        Ok(Some(script_token)) => match self.definitions.character_info(script_token) {
-                            Ok(Some(info)) => Cell::Text(match info.name_key {
-                                Ok(Some(key)) => self.names.text(&key),
-                                Ok(None) => self.names.text(script_token),
-                                Err(why) => TextValue::NotRecorded(reason(&why)),
-                            }),
-                            Ok(None) => Cell::Text(self.names.text(script_token)),
-                            Err(why) => Cell::Text(TextValue::NotRecorded(reason(&why))),
-                        },
-                        Ok(None) => Cell::Text(TextValue::NotRecorded(reason(&format!(
-                            "Scientist script token {tid} is not recorded in LexicalTokens"
-                        )))),
-                        Err(why) => Cell::Text(TextValue::NotRecorded(reason(&why))),
+                        Ok(Some(script_token)) => NameKey::List(vec![NameKey::Code(SCIENTIST_SCRIPT), NameKey::Spelling(Arc::from(script_token))]),
+                        Ok(None) => unread(&format!("Scientist script token {tid} is not recorded in LexicalTokens")),
+                        Err(why) => unread(&why),
                     },
-                    None => Cell::Text(TextValue::NotRecorded(reason("The scientist's character has no recorded name or script token"))),
+                    None => unread("The scientist's character has no recorded name or script token"),
                 },
             }
         } else {
-            Cell::Text(TextValue::NotRecorded(reason(&format!("Character {char_id} was not recorded"))))
+            unread(&format!("Character {char_id} was not recorded"))
         };
         let art_key = if portraits.complete()
             && let Some(pr_slot) = portraits.find(u128::from(char_id))
@@ -684,7 +697,7 @@ impl Projects {
             none()
         };
         let art_cell = scientist_art(&art_key).unwrap_or(Cell::Empty);
-        (name_cell, art_cell, art_key)
+        (name_key, art_cell, art_key)
     }
 
     fn completion_cell(&self, owner: u32, local: u32, slices: &In<'_>, hour: i32) -> Cell {
@@ -753,9 +766,10 @@ impl Projects {
                 let found = self.lexicon.spelling(&tables.tokens, row.definition_id);
                 let spelled = Spelled::of(&found, row.definition_id);
                 let (name, art, spec) = project_cells(&self.names, &self.definitions, tag, spelled);
-                let (scientist_cell, scientist_art, portrait_key) = self.scientist_cells(row.program_ref, &tables.programs, &tables.characters, &tables.portraits, &tables.tokens);
+                let (scientist_key, scientist_art, portrait_key) = self.scientist_cells(row.program_ref, &tables.programs, &tables.characters, &tables.portraits, &tables.tokens);
+                let scientist_cell = Cell::Text(scientist_name(&self.names, &self.definitions, &scientist_key).unwrap_or_else(|| TextValue::NotRecorded(reason(UNKNOWN_SCIENTIST_REF))));
                 let tag_key = tag.map_or(NameKey::Code(NO_TAG), |tag| NameKey::Recorded(Arc::from(tag)));
-                let name_key = NameKey::List(vec![NameKey::Code(PROJECT_ROW), spelled.key(), tag_key, portrait_key]);
+                let name_key = NameKey::List(vec![NameKey::Code(PROJECT_ROW), spelled.key(), tag_key, portrait_key, scientist_key]);
                 let completed_cell = if phase == ProjectPhase::Completed {
                     self.completion_cell(owner, local, &tables.slices, hour)
                 } else {

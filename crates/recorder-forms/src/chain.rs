@@ -1,12 +1,13 @@
 use std::collections::HashSet;
 use std::io;
+use std::sync::Arc;
 
 use dataset::keyed::{Keyed, NameKey};
 use dataset::{Changed, Descriptor, State};
 use recording_format::forms::{total_number, total_status};
 use recording_format::{Cell as FileCell, Key, Standing, StateTable};
 use recording_writer::FormTables;
-use widget_core::model::{Cell, RowKey};
+use widget_core::model::{Cell, Column, RowKey};
 
 use crate::cells;
 use crate::decl::{Decl, kept};
@@ -16,6 +17,7 @@ pub const NAME: u32 = 1;
 pub const ATTR_COLUMNS: u16 = 0;
 pub const ATTR_MISSING: u16 = 1;
 pub const ATTR_POPULATION: u16 = 2;
+pub const ATTR_LABELS: u16 = 3;
 pub const ATTR_KEY: Key = 0;
 
 const COLUMN_BITS: u32 = 32;
@@ -147,6 +149,8 @@ pub(crate) struct ChainWriter {
     out: Vec<u8>,
 }
 
+pub(crate) type Labels<'f> = dyn Fn() -> Vec<(Arc<str>, NameKey)> + 'f;
+
 pub(crate) struct Keys<'k> {
     pub(crate) keyed: &'k Keyed,
     pub(crate) changed: &'k [RowKey],
@@ -204,12 +208,15 @@ impl ChainWriter {
         ids
     }
 
-    fn write_attrs(&self, tables: &mut FormTables<'_>, state: &State, columns: bool, missing: bool, population: bool) {
+    fn write_attrs(&self, tables: &mut FormTables<'_>, state: &State, columns: Option<&Labels<'_>>, missing: bool, population: bool) {
         let reason = state.missing.as_ref().map(|why| tables.lexicon().id(why));
         let table = tables.state(self.attrs);
         let ordinal = table.born(ATTR_KEY);
-        if columns {
-            table.set(ordinal, ATTR_COLUMNS, FileCell::bytes(&cells::columns(state.table.columns())));
+        if let Some(labels) = columns {
+            let labels = labels();
+            let stored: Vec<Column> = state.table.columns().iter().map(|column| if labels.iter().any(|(key, _)| *key == column.key) { Column { label: Arc::from(""), ..column.clone() } } else { column.clone() }).collect();
+            table.set(ordinal, ATTR_COLUMNS, FileCell::bytes(&cells::columns(&stored)));
+            table.set(ordinal, ATTR_LABELS, FileCell::bytes(&crate::named::labels_bytes(&labels)));
         }
         if missing {
             match reason {
@@ -230,16 +237,16 @@ impl ChainWriter {
         tables.state(self.cells).standing(standing);
     }
 
-    pub(crate) fn hour(&mut self, tables: &mut FormTables<'_>, state: &State, keys: Option<Keys<'_>>, changed: bool, first: bool) -> io::Result<()> {
+    pub(crate) fn hour(&mut self, tables: &mut FormTables<'_>, state: &State, keys: Option<Keys<'_>>, labels: &Labels<'_>, changed: bool, first: bool) -> io::Result<()> {
         if first {
-            self.whole(tables, state, keys.as_ref())?;
+            self.whole(tables, state, keys.as_ref(), labels)?;
         } else if changed {
             let width = state.table.columns().len();
             let delta = dataset::changed(&self.out, width).map_err(|why| invalid(format!("{}: the hour's delta does not read: {why:?}", self.decl.name)))?;
             if delta.reset {
-                self.whole(tables, state, keys.as_ref())?;
+                self.whole(tables, state, keys.as_ref(), labels)?;
             } else {
-                self.write_attrs(tables, state, false, delta.missing, delta.population);
+                self.write_attrs(tables, state, None, delta.missing, delta.population);
                 self.apply(tables, state, &delta, keys.as_ref())?;
             }
         } else {
@@ -318,10 +325,10 @@ impl ChainWriter {
         Ok(())
     }
 
-    pub(crate) fn whole(&mut self, tables: &mut FormTables<'_>, state: &State, keys: Option<&Keys<'_>>) -> io::Result<()> {
+    pub(crate) fn whole(&mut self, tables: &mut FormTables<'_>, state: &State, keys: Option<&Keys<'_>>, labels: &Labels<'_>) -> io::Result<()> {
         let columns = self.column_ids(state);
         let shown = state.table.rows();
-        self.write_attrs(tables, state, true, true, true);
+        self.write_attrs(tables, state, Some(labels), true, true);
         let mut hour = Hour { table: tables.state(self.cells), totals: self.totals, written: HashSet::new(), doomed: Vec::new() };
         for row in &self.rows {
             hour.kill_row(row, &self.columns, self.key);

@@ -13,7 +13,7 @@ const fn percent(key: &'static str, label: &'static str, meaning: &'static str) 
     ColumnSpec::new(key, CellKind::Value, meaning).label(label).unit("%").decimals(5)
 }
 
-pub const NAME: ColumnSpec = ColumnSpec::new("name", CellKind::Text, "The state's name: the custom name the game stored for it, else the name its owner gave it, else the localised template name from the recording's state definitions; otherwise shown by its recorded id, marked as partial with why");
+pub const NAME: ColumnSpec = ColumnSpec::new("name", CellKind::Text, "The state's name: the custom name the game stored for it, else the name its owner gave it, else the localised template name from the recording's state definitions, or that name's key where the recording's localisation has no entry for it; otherwise State and its recorded id, partial, with why");
 pub const OWNER: ColumnSpec = ColumnSpec::new("owner", CellKind::Text, "The name of the country that owns the state at the hour, from the recording's own content and identities").label("Owner");
 pub const OWNER_ART: ColumnSpec = ColumnSpec::new("owner-art", CellKind::Art, "The owner's recorded flag chain at the hour");
 pub const RESISTANCE: ColumnSpec = percent("resistance", "Resistance", "The state's resistance in percent; the recording holds hundred-thousandths of a percent");

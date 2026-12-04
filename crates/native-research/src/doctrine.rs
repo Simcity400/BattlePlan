@@ -41,7 +41,7 @@ pub static DOCTRINE: Descriptor = Descriptor {
     columns: &[
         ColumnSpec::new(COL_FOLDER_ORDINAL, CellKind::Value, "The zero-based ordinal of the doctrine folder").label("Folder ordinal"),
         ColumnSpec::new(COL_FOLDER_ID, CellKind::Text, "The lexical token spelling of the doctrine folder").label("Folder key"),
-        ColumnSpec::new(COL_FOLDER_NAME, CellKind::Text, "The doctrine folder's name from the recording's definitions and names, or partial with the token when unlocalised").label("Folder"),
+        ColumnSpec::new(COL_FOLDER_NAME, CellKind::Text, "The doctrine folder's name from the recording's definitions and names, or its name key where the localisation has no entry for it").label("Folder"),
         ColumnSpec::new(COL_GRAND_NAME, CellKind::Text, "The chosen grand doctrine's name from the recording's definitions and names; empty when no grand doctrine is chosen").label("Grand doctrine"),
         ColumnSpec::new(COL_TRACK_ORDINAL, CellKind::Value, "The zero-based ordinal of the doctrine track; empty on a folder-only row").label("Track ordinal"),
         ColumnSpec::new(COL_SUB_NAME, CellKind::Text, "The chosen subdoctrine's name on a track row, or the reward's name on a reward row; empty when no subdoctrine is chosen").label("Subdoctrine"),
@@ -1024,7 +1024,7 @@ pub(crate) mod tests {
         assert_eq!(s0.table.cell(t1, col(COL_TRACK_NAME)).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Flank Wing"));
 
         let t2 = s0.table.position(&RowKey::from("KQA#0/f/0/t/2")).expect("unlocalised mod subdoctrine");
-        assert!(matches!(s0.table.cell(t2, col(COL_SUB_NAME)), Cell::Text(TextValue::NotRecorded(r)) if r.as_str().contains("no localised name")));
+        assert!(matches!(s0.table.cell(t2, col(COL_SUB_NAME)), Cell::Text(TextValue::Known(t)) if t.as_str() == "zz_mod_sub"), "a subdoctrine the localisation has no entry for is its key, as the game shows it");
         assert!(matches!(s0.table.cell(t2, col(COL_MAX)), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("absent")));
 
         assert!(s0.table.position(&RowKey::from("KQA#0/f/1")).is_some(), "folder with no tracks gets a folder-only row");

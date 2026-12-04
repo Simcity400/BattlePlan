@@ -317,6 +317,7 @@ struct BattleState {
     status: Status,
     result_id: Option<u64>,
     last_cells: Option<Vec<Cell>>,
+    last_named: Option<NameKey>,
 }
 
 impl BattleState {
@@ -438,6 +439,7 @@ fn put_battle(state: &BattleState, w: &mut Writer) {
     });
     w.opt(&state.result_id, |w, id| w.u64(*id));
     w.opt(&state.last_cells, |w, cells| w.list(cells, |w, cell| cell.encode(w)));
+    w.opt(&state.last_named, |w, key| key.put(w));
 }
 
 fn battle_of(r: &mut Reader<'_>) -> Result<BattleState, CodecError> {
@@ -471,6 +473,7 @@ fn battle_of(r: &mut Reader<'_>) -> Result<BattleState, CodecError> {
     };
     let result_id = r.opt(|r| r.u64())?;
     let last_cells = r.opt(|r| r.list(Cell::decode))?;
+    let last_named = r.opt(NameKey::take)?;
     Ok(BattleState {
         key,
         born,
@@ -488,6 +491,7 @@ fn battle_of(r: &mut Reader<'_>) -> Result<BattleState, CodecError> {
         status,
         result_id,
         last_cells,
+        last_named,
     })
 }
 
@@ -570,13 +574,15 @@ impl BattlesFold {
     fn publish_battle(&mut self, id: u64) {
         let Some(state) = self.battles.get(&id) else { return };
         let cells = state.cells(&self.names, &self.definitions);
-        if state.last_cells.as_ref() == Some(&cells) {
+        let named = location_key(state.province, state.port_strike);
+        if state.last_cells.as_ref() == Some(&cells) && state.last_named.as_ref() == Some(&named) {
             return;
         }
         let Some(state) = self.battles.get_mut(&id) else { return };
         let is_new = state.last_cells.is_none();
         state.last_cells = Some(cells.clone());
-        self.keyed.set(&RowKey::new(id.to_string()), location_key(state.province, state.port_strike));
+        state.last_named = Some(named.clone());
+        self.keyed.set(&RowKey::new(id.to_string()), named);
         if is_new {
             let index = state.country_index();
             self.out.born(Birth { id, index, cells, children: Vec::new() });
@@ -676,6 +682,7 @@ impl Stream for BattlesFold {
                             status: Status::Ongoing,
                             result_id: None,
                             last_cells: None,
+                            last_named: None,
                         },
                     );
                     id
@@ -883,6 +890,7 @@ impl Stream for BattlesFold {
                         status,
                         result_id: Some(result_id),
                         last_cells: None,
+                        last_named: None,
                     },
                 );
                 id

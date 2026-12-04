@@ -1,7 +1,7 @@
-use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{Arc, Mutex, PoisonError};
 
-use widget_core::model::{CodecError, Reader, RowKey, Writer};
+use widget_core::model::{Cell, CodecError, Reader, RowKey, Writer};
 
 use crate::handover::{self, Kept};
 
@@ -246,5 +246,22 @@ impl Keyed {
 
     pub fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         self.keys.changed(handover::KEYS, out, put_keyed)
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Resolved {
+    held: Mutex<HashMap<(&'static str, Vec<u8>), Option<Arc<[Cell]>>>>,
+}
+
+impl Resolved {
+    pub fn cells(&self, dataset: &'static str, key: &NameKey, resolve: impl FnOnce() -> Option<Vec<Cell>>) -> Option<Arc<[Cell]>> {
+        let at = (dataset, key.bytes());
+        if let Some(held) = self.held.lock().unwrap_or_else(PoisonError::into_inner).get(&at) {
+            return held.clone();
+        }
+        let made: Option<Arc<[Cell]>> = resolve().map(Arc::from);
+        self.held.lock().unwrap_or_else(PoisonError::into_inner).insert(at, made.clone());
+        made
     }
 }
