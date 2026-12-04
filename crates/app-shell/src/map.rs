@@ -170,7 +170,7 @@ impl MapView {
     }
 
     pub fn export(&mut self, view: embed::View, frame: &video_export::schedule::frame_plan::PlannedFrame, placement: video_export::schedule::frame_plan::PlacementKey) -> video_export::Readiness<embed::Shot> {
-        let (Some(held), Some(given)) = (self.page.as_mut(), self.given.as_ref()) else {
+        let (Some(held), Some(given)) = (self.held.as_mut(), self.given.as_ref()) else {
             return video_export::Readiness::Failed(vec![video_export::readiness::Failed { placement: Some(placement), name: NO_MAP_OPEN.to_owned() }]);
         };
         held.map.export(view, frame, placement, given.showing.branch)

@@ -3842,6 +3842,7 @@ impl Shell {
             overwrite: crate::publish::Overwrite::Confirmed,
             profile: video_export::schedule::frame_plan::ValidationProfile::Gui,
             folders: self.app.folders(),
+            map: self.map_settings_of(MapSurface::Page),
         };
         crate::export::Inputs::of(job, &chosen)
     }

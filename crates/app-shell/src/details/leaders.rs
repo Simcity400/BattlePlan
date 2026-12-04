@@ -236,7 +236,7 @@ fn refused(refusal: Refusal) -> Result<Arc<str>, TableRead> {
         Refusal::Outside { .. } => Err(TableRead::Outside),
         Refusal::Beyond { through } => Err(TableRead::Failed(format!("Hours after {through} are not recorded yet"))),
         Refusal::Refused { detail, .. } => Err(TableRead::Failed(detail.to_string())),
-        Refusal::Cancelled | Refusal::Late => Err(TableRead::Failed(NOT_ANSWERED.to_owned())),
+        Refusal::Cancelled | Refusal::Late | Refusal::Superseded => Err(TableRead::Failed(NOT_ANSWERED.to_owned())),
     }
 }
 
