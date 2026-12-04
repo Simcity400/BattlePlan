@@ -24,6 +24,7 @@ const UNREASONED: &str = "The recording gives no reason.";
 const NO_HOLDERS: &str = "This timeline reads no holder history (world.holders), so it cannot filter by country.";
 const NO_FACTIONS: &str = "This timeline reads faction names (wars.faction-names), and it was not read";
 const UNNAMED_FACTION: &str = "wars.faction-names holds no name for this faction up to this hour";
+pub const NOT_MEMBER: &str = "Not a member";
 
 fn reason(text: &str) -> Reason {
     dataset::rows::reason(if text.trim().is_empty() { UNREASONED } else { text })
@@ -328,7 +329,7 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
 
         for member in entry.members {
             let lane_key = format!("{fac_key}:{}", member.key);
-            let mut lane = b.lane(&lane_key, member.name).within(&fac_key);
+            let mut lane = b.lane(&lane_key, member.name).within(&fac_key).blank(TextValue::Known(Text::new(NOT_MEMBER).expect("a fixed state")));
             if let Some(paint) = member.paint {
                 lane = lane.swatch(paint);
             }
@@ -563,6 +564,8 @@ mod tests {
         assert!(model.lanes.position(&RowKey::from(format!("{cobalt_key}:c:V05").as_str())).is_some(), "slot 1 after hour 55 belongs to V05, not merged into V01");
         let leader_run = model.runs.row(&run_key(&format!("{cobalt_key}:c:V00"), "0@1")).unwrap();
         assert_eq!(leader_run.cells[R::Label.at()].text().and_then(TextValue::text).map(|t| t.as_str()), Some("Leader"));
+        let member = model.lanes.position(&RowKey::from(format!("{cobalt_key}:c:V01").as_str())).unwrap();
+        assert_eq!(model.lanes.cell(member, L::Blank.at()).text().and_then(TextValue::text).map(|t| t.as_str()), Some(NOT_MEMBER), "a member lane's hours outside its membership answer Not a member");
 
         let active_only = DEFAULT.options(vec![("ended".into(), OptionValue::Toggle(false))]).unwrap();
         let active = project(&active_only, &Slice { window: Arc::clone(&window), through: 70 }, &beside, 70).unwrap();
