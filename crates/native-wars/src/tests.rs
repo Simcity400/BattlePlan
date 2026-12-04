@@ -473,6 +473,34 @@ fn the_occupation_trend_names_its_lines_from_the_labels_and_shows_the_most_resis
     let keys: Vec<String> = model.keys().map(|k| k.as_str().to_owned()).collect();
     assert_eq!(keys, ["KAA", "KBB"], "compliance draws the two occupiers with the most compliance; the one whose compliance is not recorded is not among them");
     assert_eq!(measured(&model, "KBB", 10), Some(Fixed::new(8_000_000, 5).unwrap()));
+    use widget_time_chart::Role;
+    let both = |rank: &str| view.options([("top".to_owned(), OptionValue::Count(Some(2))), ("measure".to_owned(), OptionValue::Choice(Arc::from("both"))), ("rank".to_owned(), OptionValue::Choice(Arc::from(rank)))]).unwrap();
+    let looks = |model: &widget_time_chart::TimeChartModel| model.keys().map(|k| (k.as_str().to_owned(), model.name(k).and_then(TextValue::text).map(|t| t.as_str().to_owned()), model.role(k))).collect::<Vec<_>>();
+    let line = |id: &str, name: &str, role: Role| (id.to_owned(), Some(name.to_owned()), role);
+    let paired = (stepping.project)(&both("resistance"), &slice, &views::Beside::new(view.beside(), &sides), 10).unwrap();
+    assert_eq!(
+        looks(&paired),
+        [line("KAA~part0", "Kandor", Role::Primary), line("KAA~part1", "Kandor · Average compliance", Role::Comparison), line("KCC~part0", "Covet", Role::Primary), line("KCC~part1", "Covet · Average compliance", Role::Comparison)],
+        "both measures draw each of the two most resisted occupiers twice: resistance, by which they are ranked, and compliance as its comparison"
+    );
+    assert_eq!(paired.paint(&RowKey::new("KAA~part0")), paired.paint(&RowKey::new("KAA~part1")), "a country's two lines share its colour");
+    assert_eq!(measured(&paired, "KAA~part1", 10), Some(Fixed::new(500_000, 5).unwrap()));
+    assert!(matches!(paired.answer(&RowKey::new("KCC~part1"), 10), Some(widget_time_chart::Answer::Listed { value: widget_core::Value::NotRecorded(_), .. })), "a compliance not recorded stays missing on its comparison line, never zero");
+    assert_eq!(states(&paired, "KAA~part0", 10), [("States".to_owned(), widget_core::Value::known(Fixed::from(3)))], "the number of states is given once, under the ranked line");
+    assert!(states(&paired, "KAA~part1", 10).is_empty());
+    let by_compliance = (stepping.project)(&both("compliance"), &slice, &views::Beside::new(view.beside(), &sides), 10).unwrap();
+    assert_eq!(
+        looks(&by_compliance),
+        [line("KAA~part0", "Kandor · Average resistance", Role::Comparison), line("KAA~part1", "Kandor", Role::Primary), line("KBB~part0", "Brell · Average resistance", Role::Comparison), line("KBB~part1", "Brell", Role::Primary)],
+        "ranking both by compliance draws the two occupiers with the most compliance, compliance as the ranked line"
+    );
+    let mut source = three_occupiers(12);
+    let mut played = played(&mut source, 7);
+    let beside = views::Beside::new(view.beside(), &sides);
+    let mut stepped = (stepping.project)(&both("resistance"), &played.slice(7), &beside, 7).unwrap();
+    let gains = played.extend(&mut source, 12);
+    (stepping.step)(&both("resistance"), &played.slice(12), &beside, &mut stepped, &gains, 12).unwrap();
+    assert_eq!(*stepped, *(stepping.project)(&both("resistance"), &played.slice(12), &beside, 12).unwrap(), "stepping both measures equals projecting them");
 }
 
 fn line(part: u32) -> String {

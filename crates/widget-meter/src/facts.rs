@@ -49,12 +49,14 @@ pub struct Cols {
     pub max: Option<usize>,
     pub note: Option<usize>,
     pub ticks: Vec<(usize, usize)>,
+    pub facts: Vec<usize>,
 }
 
 impl Cols {
     pub fn of(t: &Table) -> Self {
         let c = |k: &str| t.column(k);
         let ticks = (0..).map_while(|k| Some((c(&col::tick(k))?, c(&col::tick_label(k))?))).collect();
+        let facts = (0..).map_while(|k| c(&col::fact(k))).collect();
         Cols {
             name: c(col::NAME),
             art: c(col::ART),
@@ -69,6 +71,7 @@ impl Cols {
             max: c(col::MAX),
             note: c(col::NOTE),
             ticks,
+            facts,
         }
     }
 }
@@ -131,6 +134,7 @@ pub struct Facts<'a> {
     pub pair: Option<&'a TextValue>,
     pub sub: Option<&'a TextValue>,
     pub note: Option<(&'a str, &'a TextValue)>,
+    pub facts: Vec<(&'a str, &'a TextValue)>,
     pub value: Fact<'a>,
     pub max: Fact<'a>,
     pub fill: Value<Ratio>,
@@ -212,11 +216,13 @@ pub fn compose<'a>(t: &'a Table, cols: &Cols, spec: &MeterSpec, i: usize) -> Fac
         })
         .collect();
     let note = cols.note.and_then(|c| t.cell(i, c).text().map(|n| (&*t.columns()[c].label, n)));
+    let facts = cols.facts.iter().filter_map(|&c| t.cell(i, c).text().map(|n| (&*t.columns()[c].label, n))).collect();
     Facts {
         name: text_at(t, i, cols.name),
         pair: text_at(t, i, cols.pair),
         sub: text_at(t, i, cols.sub),
         note,
+        facts,
         value,
         max,
         fill,
@@ -271,6 +277,7 @@ impl Facts<'_> {
         said.extend(self.fill_text().map(|f| f.spoken));
         said.extend(self.ticks.iter().map(|t| self.tick_said(t)));
         said.extend(self.note.map(|(label, n)| text_of(n, label).spoken));
+        said.extend(self.facts.iter().map(|(label, n)| text_of(n, label).spoken));
         said.retain(|s| !s.is_empty());
         said.join(", ")
     }
@@ -290,7 +297,7 @@ impl Facts<'_> {
             };
             rows.push(TipRow { value, ..row });
         }
-        if let Some((label, n)) = self.note {
+        for (label, n) in self.note.into_iter().chain(self.facts.iter().copied()) {
             rows.push(TipRow::new(label, match n.text() {
                 Some(text) if matches!(n, TextValue::Known(_)) => TipValue::Text(text.as_str().to_owned()),
                 _ => TipValue::of(&text_of(n, label)),
