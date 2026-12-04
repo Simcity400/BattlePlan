@@ -220,6 +220,9 @@ fn experience_view_shows_chosen_countrys_three_branch_lines_and_steps() {
     assert_eq!(model.name(&RowKey::new("part0")).and_then(TextValue::text).map(|t| t.as_str()), Some("Army"));
     assert_eq!(model.name(&RowKey::new("part1")).and_then(TextValue::text).map(|t| t.as_str()), Some("Navy"));
     assert_eq!(model.name(&RowKey::new("part2")).and_then(TextValue::text).map(|t| t.as_str()), Some("Air"));
+    for (line, sprite, label) in [("part0", "GFX_army_experience", "Army"), ("part1", "GFX_navy_experience", "Navy"), ("part2", "GFX_air_experience", "Air")] {
+        assert_eq!(model.art(&RowKey::new(line)), Some(&dataset::art::sprite(sprite, label)), "each branch line carries its experience icon");
+    }
     assert_eq!(
         match model.answer(&RowKey::new("part0"), 10) {
             Some(Answer::At { value, .. }) => value.measured(),

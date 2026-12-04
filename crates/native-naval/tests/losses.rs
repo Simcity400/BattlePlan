@@ -285,6 +285,7 @@ impl DefinitionSource for SubUnitDefs {
             naval: Ok(true),
             naval_order: Some(naval_order),
             requirements: Vec::new(),
+            role: Err("Not a test fact".to_owned()),
         }))
     }
 

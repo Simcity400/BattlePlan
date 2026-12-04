@@ -2,14 +2,21 @@ use std::collections::HashMap;
 
 use dataset::State;
 use views::common::COUNTRIES;
-use views::{Beside, Family, Options, Param, Population, Program, Read, View};
+use views::{Beside, Family, OptionKind, OptionSpec, Options, Param, Population, Program, Read, View};
+use widget_core::date::format_date_time;
 use widget_core::model::{Cell, Table, Valid};
 use widget_core::{Art, Direction, Format, Reason, Text, TextValue, Value};
 use widget_table::{Icon, Kind, TableBuilder, TableModel, TipLine, Who};
 
-use crate::leaders::{LEADERS, PARENT, SKILL_PARENT};
+use crate::leaders::{LEADERS, PARENT, SKILL_PARENT, TRAIT_DATE, TRAIT_GAIN};
 
 pub const DETAIL: &str = crate::detail::leaders::DETAIL;
+
+pub const LEADERS_OPTION: OptionSpec = OptionSpec {
+    name: "leaders",
+    label: "Leaders",
+    kind: OptionKind::Choice { choices: &[("army", "Generals"), ("navy", "Admirals")], default: "army" },
+};
 
 const ABSENT: &str = "The dataset holds no value here for this commander at this hour.";
 const MISSING: &str = "The dataset holds no commanders";
@@ -18,6 +25,9 @@ const UNRESOLVED_WHY: &str = "The recorded battles won and lost exceed the battl
 const FOUGHT_LABEL: &str = "Battles fought";
 const UNRESOLVED_LABEL: &str = "Unresolved";
 const TRAITS_LABEL: &str = "Traits";
+pub const HELD_BEFORE: &str = "Held before";
+pub const GAINED: &str = "Gained";
+pub const UNDATED: &str = "Date not recorded";
 
 fn unresolved(fought: &Value, won: &Value, lost: &Value) -> Value {
     let (Some(f), Some(w), Some(l)) = (fought.measured(), won.measured(), lost.measured()) else {
@@ -58,9 +68,22 @@ fn tag_of(text: &TextValue) -> Option<&str> {
     text.text().map(|t| t.as_str().split_once('#').map_or(t.as_str(), |(tag, _)| tag))
 }
 
-fn icons(t: &Table, columns: &[usize; 3]) -> (HashMap<String, Vec<Icon>>, HashMap<String, Art>) {
-    let [parent, name, art] = *columns;
+fn trait_date(t: &Table, row: usize, date: usize, gain: usize) -> TextValue {
+    let whole = |column: usize| t.cell(row, column).value().and_then(Value::measured).and_then(|f| i32::try_from(f.trunc()).ok());
+    let text = match (whole(date), whole(gain)) {
+        (Some(hour), Some(0)) => format!("{HELD_BEFORE} {}", format_date_time(hour)),
+        (Some(hour), Some(_)) => format!("{GAINED} {}", format_date_time(hour)),
+        _ => UNDATED.to_owned(),
+    };
+    Text::new(text).map_or_else(|_| TextValue::NotRecorded(reason(UNDATED)), TextValue::Known)
+}
+
+type Held = (HashMap<String, Vec<Icon>>, HashMap<String, Vec<TipLine>>, HashMap<String, Art>);
+
+fn icons(t: &Table, columns: &[usize; 5]) -> Held {
+    let [parent, name, art, date, gain] = *columns;
     let mut traits: HashMap<String, Vec<Icon>> = HashMap::new();
+    let mut dated: HashMap<String, Vec<TipLine>> = HashMap::new();
     let mut skill_sprites: HashMap<String, Art> = HashMap::new();
     for row in 0..t.len() {
         let Cell::Text(TextValue::Known(of)) = t.cell(row, parent) else { continue };
@@ -76,9 +99,12 @@ fn icons(t: &Table, columns: &[usize; 3]) -> (HashMap<String, Vec<Icon>>, HashMa
             _ => None,
         };
         let name = named.unwrap_or_else(|| Text::new(NO_TRAITS_NAMED).expect("fixed text"));
+        let lines = dated.entry(of.as_str().to_owned()).or_default();
+        let line = TipLine::text(name.as_str(), trait_date(t, row, date, gain)).indent();
+        lines.push(if lines.is_empty() { line.divider() } else { line });
         traits.entry(of.as_str().to_owned()).or_default().push(Icon { art: art.clone(), name, count: None });
     }
-    (traits, skill_sprites)
+    (traits, dated, skill_sprites)
 }
 
 pub fn commanders(options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, String> {
@@ -89,7 +115,8 @@ pub fn commanders(options: &Options, state: &State, population: &Population, hou
     let figures = ["skill", "attack", "defense", "third", "fourth"].map(at);
     let [won, lost, fought] = ["won", "lost", "fought"].map(at);
     let (won, lost, fought) = (won?, lost?, fought?);
-    let (mut held, skill_sprites) = icons(t, &[parent, name, art]);
+    let (date, gain) = (at(TRAIT_DATE.key)?, at(TRAIT_GAIN.key)?);
+    let (mut held, mut dated, skill_sprites) = icons(t, &[parent, name, art, date, gain]);
     let absent = reason(ABSENT);
     let mut b = TableBuilder::new(hour);
     b.media_rows();
@@ -141,16 +168,14 @@ pub fn commanders(options: &Options, state: &State, population: &Population, hou
         for &(c, id) in &skills {
             r = r.value(id, value(t, row, c));
         }
-        let tip = match t.cell(row, traits) {
+        let tips = match t.cell(row, traits) {
             Cell::Text(TextValue::NotRecorded(why)) => {
                 r = r.icons_missing(strip, why.clone());
-                Some(TextValue::NotRecorded(why.clone()))
+                vec![TipLine::text(TRAITS_LABEL, TextValue::NotRecorded(why.clone())).divider()]
             }
             _ => {
-                let icons = held.remove(key).unwrap_or_default();
-                let names = icons.iter().map(|icon| icon.name.as_str()).collect::<Vec<_>>().join(", ");
-                r = r.icons(strip, icons);
-                Text::new(names).ok().map(TextValue::Known)
+                r = r.icons(strip, held.remove(key).unwrap_or_default());
+                dated.remove(key).unwrap_or_default()
             }
         };
         let (w, l, f) = (value(t, row, won), value(t, row, lost), value(t, row, fought));
@@ -161,7 +186,7 @@ pub fn commanders(options: &Options, state: &State, population: &Population, hou
             .win_rate(rate, w, l)
             .value(fought_col, f)
             .value(unresolved_col, open)
-            .tips(tip.map(|tip| TipLine::text(TRAITS_LABEL, tip).divider()).into_iter().collect())
+            .tips(tips)
             .detail(DETAIL, key);
         if let Some(owner) = owner {
             r.country(&owner);
@@ -182,21 +207,8 @@ pub static LAND: View = View {
     group: "Army",
     label: "Table",
     family: Family::Table,
-    reads: &[Read { dataset: &LEADERS, params: &[("force", Param::Fixed("army"))] }],
-    options: &[COUNTRIES],
-    choose: None,
-    program: Program::Stamped(views::Stamped::Table(generals)),
-};
-
-pub static NAVY: View = View {
-    kind: "admirals",
-    view: "default",
-    title: "Admirals",
-    group: "Navy",
-    label: "Table",
-    family: Family::Table,
-    reads: &[Read { dataset: &LEADERS, params: &[("force", Param::Fixed("navy"))] }],
-    options: &[COUNTRIES],
+    reads: &[Read { dataset: &LEADERS, params: &[("force", Param::Option(LEADERS_OPTION.name))] }],
+    options: &[LEADERS_OPTION, COUNTRIES],
     choose: None,
     program: Program::Stamped(views::Stamped::Table(generals)),
 };
