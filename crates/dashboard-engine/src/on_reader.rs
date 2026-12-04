@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use dataset::stream::Kind;
 use dataset::{Facts, Instance, Registration, Seed, State};
-use recorder_forms::back::{self, Asked, Assembled, Followed, Formed, Route, RowSlots, Rows, Work};
+use recorder_forms::back::{self, Asked, Assembled, Followed, Formed, Route, Rows, Work};
 use recording::{ColumnId, Interest, Keys, Line, Reader, RunId};
 
 use crate::live::{ANOTHER_LINE, Answer, Ask, At, Frontier, Generation, NOT_LIVE, Place, Refusal, UNREADABLE};
@@ -41,7 +41,6 @@ pub struct OnReader {
     declared: Mutex<Vec<ColumnId>>,
     counting: Counting,
     kept: Mutex<Kept>,
-    row_slots: RowSlots,
 }
 
 fn refused(name: &'static str, detail: String) -> Refusal {
@@ -87,22 +86,17 @@ type Answered = (Result<Answer, Refusal>, Option<Arc<State>>);
 impl OnReader {
     pub fn new(reader: Reader, line: Line, facts: Facts) -> Self {
         let asker = reader.asker();
-        Self { reader, line, facts, asker, declared: Mutex::new(Vec::new()), counting: Counting::default(), kept: Mutex::new(Kept::default()), row_slots: RowSlots::default() }
-    }
-
-    pub fn row_slots(&self) -> &RowSlots {
-        &self.row_slots
+        Self { reader, line, facts, asker, declared: Mutex::new(Vec::new()), counting: Counting::default(), kept: Mutex::new(Kept::default()) }
     }
 
     pub fn kept_bytes(&self) -> usize {
-        self.kept.lock().unwrap_or_else(PoisonError::into_inner).followed.iter().map(|(_, _, bytes)| *bytes).sum::<usize>() + self.row_slots.bytes()
+        self.kept.lock().unwrap_or_else(PoisonError::into_inner).followed.iter().map(|(_, _, bytes)| *bytes).sum::<usize>()
     }
 
     fn take_kept(&self, asked: &[(Registration, &Instance)]) -> Vec<Option<Followed>> {
         let revision = self.reader.revision();
         let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
         kept.followed.retain(|(followed, ..)| followed.revision() == revision);
-        self.row_slots.keep(revision);
         asked.iter().map(|(_, instance)| kept.followed.iter().position(|(followed, ..)| followed.instance() == *instance).map(|at| kept.followed.swap_remove(at).0)).collect()
     }
 
@@ -281,7 +275,7 @@ impl OnReader {
         let planned = (!distinct.is_empty()).then(|| {
             let kept = self.take_kept(&distinct);
             let asked_rows = distinct.iter().zip(kept).map(|((registration, instance), kept)| Asked { registration: *registration, instance: (*instance).clone(), kept }).collect();
-            Rows::plan(&mut batch, &self.reader, asked_rows, &self.facts, run, before.as_ref(), &reading)
+            Rows::plan(&mut batch, asked_rows, &self.facts, run, before.as_ref(), &reading)
         });
         let formed: Vec<(usize, Result<Formed, recording::Refusal>)> = forms.iter().map(|&(position, decl, registration)| (position, back::plan_form(&mut batch, &self.reader, &self.line, &reading, decl, registration, &asks[at[position]].instance))).collect();
         self.counting.batches.fetch_add(1, Ordering::Relaxed);
@@ -289,7 +283,7 @@ impl OnReader {
         let mut answers = batch.run(deadline);
         let mut work = Work::default();
         let assembled: Option<Result<Vec<Assembled>, recording::Refusal>> = planned.map(|plan| {
-            let followed = plan.assemble(&mut answers, &self.reader, asked, deadline, &self.facts, &self.row_slots, &mut work)?;
+            let followed = plan.assemble(&mut answers, &self.facts, &mut work)?;
             let assembled = asked_at.iter().map(|&at| followed[at].assembled()).collect();
             self.put_kept(followed);
             Ok(assembled)

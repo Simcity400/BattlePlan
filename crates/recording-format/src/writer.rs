@@ -253,6 +253,7 @@ pub struct StateTable {
     flushed: u32,
     columns: Vec<ColumnWriter>,
     read: Option<usize>,
+    slot: Option<usize>,
     standing: Option<Standing>,
     next_standing: Option<Standing>,
     standings: Vec<(Hour, Standing)>,
@@ -268,6 +269,7 @@ impl StateTable {
     fn new(index: u32, spec: TableSpec, rules: &CloseRules) -> StateTable {
         let columns = spec.columns.iter().map(|column| ColumnWriter::new(column.kind, rules.of(column.class))).collect();
         let read = spec.column(Field::Read);
+        let slot = spec.column(Field::Slot);
         StateTable {
             index,
             spec,
@@ -276,6 +278,7 @@ impl StateTable {
             flushed: 0,
             columns,
             read,
+            slot,
             standing: None,
             next_standing: None,
             standings: Vec::new(),
@@ -388,6 +391,11 @@ impl StateTable {
     pub fn read(&mut self, ordinal: Ordinal, read: bool) {
         let column = self.read.unwrap_or_else(|| panic!("{:?} is not declared truncatable", self.spec.table));
         self.columns[column].set(ordinal, Cell::number(i64::from(read)));
+    }
+
+    pub fn slot(&mut self, ordinal: Ordinal, slot: u32) {
+        let column = self.slot.unwrap_or_else(|| panic!("{:?} is not declared with a row slot", self.spec.table));
+        self.columns[column].set(ordinal, Cell::number(i64::from(slot)));
     }
 
     pub fn standing(&mut self, standing: Standing) {

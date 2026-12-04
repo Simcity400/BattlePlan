@@ -105,6 +105,12 @@ impl TableSpec {
         TableSpec { table, shape: Shape::Log, order: Order::Birth, refresh: Refresh::Hourly, truncatable: false, capture: Capture::Full, owner: None, columns }
     }
 
+    pub fn slotted(mut self) -> TableSpec {
+        let at = self.columns.iter().position(|column| matches!(column.field, Field::Value(_))).unwrap_or(self.columns.len());
+        self.columns.insert(at, ColumnSpec { field: Field::Slot, kind: ColumnKind::Number, class: Class::Rare });
+        self
+    }
+
     pub fn spatial(mut self) -> TableSpec {
         self.order = Order::Spatial;
         self
@@ -167,6 +173,7 @@ impl TableSpec {
             match column.field {
                 Field::Alive => out.u8(0),
                 Field::Read => out.u8(1),
+                Field::Slot => out.u8(3),
                 Field::Value(at) => {
                     out.u8(2);
                     out.varint(u64::from(at));
@@ -216,6 +223,7 @@ impl TableSpec {
                 0 => Field::Alive,
                 1 => Field::Read,
                 2 => Field::Value(u16::try_from(bytes.varint()?).map_err(|_| bad("names a field out of range"))?),
+                3 => Field::Slot,
                 _ => return Err(bad("names an unknown field")),
             };
             let kind = ColumnKind::from_tag(bytes.u8()?).ok_or_else(|| bad("names an unknown column kind"))?;
