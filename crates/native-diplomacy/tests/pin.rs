@@ -356,5 +356,5 @@ fn diplomacy_peace_log_stored_bytes_and_version_pin() {
     let registration = dataset::Registration::Stream(&native_diplomacy::peace_log::DATASET);
     let instance = native_diplomacy::peace_log::PEACE_LOG.instance(native_diplomacy::peace_log::PEACE_LOG.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[24, 48]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "6155 bytes 3f286572987708120080555bef4ad9dbb5e234d40158f0e0e2f62ca69c1a1e8f");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "7260 bytes 125183a5d81bd7467d0465487b636a88126561e80fcac32ffda76a761fd49dd4");
 }

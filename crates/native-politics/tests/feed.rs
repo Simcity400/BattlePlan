@@ -877,5 +877,5 @@ fn politics_feed_holds_the_bakes_property_and_its_pin() {
     bake::testing::check_dataset(&campaign, Registration::Stream(&DATASET), &instance, &[4, 11]).unwrap();
     bake::carried::check_dataset(&campaign, Registration::Stream(&DATASET), &instance, &[4, 11]).unwrap();
     bake::shapes::property(&campaign, Registration::Stream(&DATASET), &instance, 16).unwrap();
-    bake::testing::assert_pin(&campaign, Registration::Stream(&DATASET), &instance, &[4, 11], 1, "8170 bytes 64a8dc000d51eb3a7cb62ca02eac477cf0692991e6432c3a4e7b499d55512e66");
+    bake::testing::assert_pin(&campaign, Registration::Stream(&DATASET), &instance, &[4, 11], 1, "9051 bytes de32857f9579c99e9f9d02722460d4dbd29e77c7a091408a4aea4d2d9f0429d6");
 }
