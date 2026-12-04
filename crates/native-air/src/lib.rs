@@ -17,6 +17,7 @@ pub mod statistics;
 pub mod statistics_view;
 pub mod superiority_sides;
 pub mod superiority_timeline;
+pub mod theatres;
 pub mod aircraft_catalogue;
 
 pub static DATASETS: &[dataset::Registration] = &[
@@ -27,6 +28,8 @@ pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Chain(&choices::CAUSES_DATASET),
     dataset::Registration::Chain(&choices::STRATEGIC_DATASET),
     dataset::Registration::Chain(&region_wings::DATASET),
+    dataset::Registration::Chain(&theatres::THEATRES_DATASET),
+    dataset::Registration::Chain(&theatres::REGIONS_DATASET),
     dataset::Registration::Chain(&bombing::DATASET),
     dataset::Registration::Chain(&bombing_totals::DATASET),
     dataset::Registration::Chain(&superiority::DATASET),
