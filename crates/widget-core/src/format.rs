@@ -100,6 +100,7 @@ pub enum Format {
     Amount,
     Width,
     ClockSeconds,
+    Date,
     Number(NumberFormat),
 }
 
@@ -604,6 +605,7 @@ pub fn format_shown(value: Fixed, format: &Format) -> Result<String, FormatError
         Format::Decimal1 | Format::Width => plain(&decimal, 1),
         Format::Progress => progress_points(&decimal),
         Format::ClockSeconds => clock(value),
+        Format::Date => day_of(value)?,
         Format::Share => format_share(value)?,
         Format::RecordedPercent => format_recorded_percent(value, false),
         Format::Percent2 => render(
@@ -647,6 +649,11 @@ pub fn format_shown(value: Fixed, format: &Format) -> Result<String, FormatError
     })
 }
 
+fn day_of(hour: Fixed) -> Result<String, FormatError> {
+    let hour = i32::try_from(hour.trunc()).map_err(|_| FormatError::Overflow)?;
+    Ok(crate::date::format_day(hour))
+}
+
 fn percent_cut(decimal: &Decimal, decimals: usize, percent: bool) -> String {
     render(
         decimal.cut(decimals),
@@ -664,6 +671,7 @@ pub fn format_exact(value: Fixed, format: &Format) -> Result<String, FormatError
     let decimal = Decimal::of(value);
     Ok(match format {
         Format::ClockSeconds => exact_clock(value),
+        Format::Date => day_of(value)?,
         Format::Share => {
             if value.is_negative() || value > Fixed::integer(1) {
                 return Err(FormatError::ShareOutOfRange);
@@ -899,6 +907,7 @@ pub fn widest_sample(format: &Format) -> String {
         Format::Amount => "999.99".to_owned(),
         Format::Width => "99.9".to_owned(),
         Format::ClockSeconds => "99:59:59".to_owned(),
+        Format::Date => crate::date::WIDEST_DAY.to_owned(),
         Format::Decimal1 => "999.9".to_owned(),
         Format::Percent2 => "100.00%".to_owned(),
         Format::Integer => "9,999,999".to_owned(),

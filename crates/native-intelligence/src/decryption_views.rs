@@ -126,6 +126,7 @@ struct Row {
     key: String,
     bucket: Bucket,
     owner: Who,
+    owner_slot: u32,
     target: Who,
     status: TextValue,
     progress: Value,
@@ -194,15 +195,11 @@ pub fn project_ciphers(options: &Options, state: &State, _population: &Populatio
             let at = seen(broken_col);
             (at.measured().and_then(|h| i32::try_from(h.trunc()).ok()), day_of(&at))
         });
-        let status = match &broke {
-            Some((_, TextValue::Known(day))) => Text::new(format!("{STATUS_BROKEN} {}", day.as_str())).map_or(status, TextValue::Known),
-            _ => status,
-        };
-        rows.push(Row { key: row.key.as_str().to_owned(), bucket, owner, target, status, progress, note, pct, owner_sort, target_sort, started, broke });
+        rows.push(Row { key: row.key.as_str().to_owned(), bucket, owner, owner_slot: from_slot, target, status, progress, note, pct, owner_sort, target_sort, started, broke });
     }
 
     let mut b = MeterBuilder::new(hour, "Decryption", Format::WholePercent);
-    b.max_label("Broken").note_label("Progress");
+    b.max_label("Broken").note_label("Progress").chip_label(BROKEN);
 
     let sections = [
         (Bucket::Decrypting, "decrypting", "Decrypting"),
@@ -229,11 +226,27 @@ pub fn project_ciphers(options: &Options, state: &State, _population: &Populatio
         let count_text = format!("{}", group.len());
         b.section(key, TextValue::Known(Text::new(title).expect("fixed section title")))
             .count(TextValue::Known(Text::new(count_text.as_str()).expect("non-empty count")));
-        for row in group {
-            let mut meter = b.pair(&row.key, row.owner.clone(), row.target.clone(), row.progress.clone(), max.clone()).sub(row.status.clone()).fact(STARTED, row.started.clone());
-            if let Some((_, day)) = &row.broke {
-                meter = meter.fact(BROKEN, day.clone());
+        if kind == Bucket::Broken {
+            let mut owners: Vec<u32> = Vec::new();
+            for row in &group {
+                if !owners.contains(&row.owner_slot) {
+                    owners.push(row.owner_slot);
+                }
             }
+            for owner in owners {
+                let line = format!("owner:{owner}");
+                for row in group.iter().filter(|r| r.owner_slot == owner) {
+                    let said = row.broke.as_ref().map_or_else(|| TextValue::NotRecorded(reason(NO_SLOT)), |(_, day)| day.clone());
+                    let chip = b.chip(&line, &row.key, row.owner.clone(), row.target.clone(), said).fact(STARTED, row.started.clone());
+                    if let Some(note) = &row.note {
+                        chip.note(note.clone());
+                    }
+                }
+            }
+            continue;
+        }
+        for row in group {
+            let meter = b.pair(&row.key, row.owner.clone(), row.target.clone(), row.progress.clone(), max.clone()).sub(row.status.clone()).fact(STARTED, row.started.clone());
             if let Some(note) = &row.note {
                 meter.note(note.clone());
             }

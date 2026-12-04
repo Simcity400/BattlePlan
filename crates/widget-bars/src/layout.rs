@@ -1,13 +1,13 @@
 use std::sync::Arc;
 
 use scene_marks::motion::{Decimal, nice_ceiling, ticks};
-use scene_marks::{Color, Corners, Key, Point, Rect, ShapedText, Stamp, Tween};
+use scene_marks::{Color, Corners, Hatch, Key, Point, Rect, ShapedText, Stamp, Tween};
 use scene_style::{BarsStyle, ColourRole, Density, Mode, SpaceRole, TypeRole};
 use widget_core::ctx::{Ctx, baseline, mix, readable_on};
 use widget_core::fit::{Priority, Slot, allocate, longest_indices, use_alt_for_group_with};
 use widget_core::format::{FormatOptions, format_text};
 use widget_core::model::{Cell, Paint, RowKey, Table};
-use widget_core::paint::{LegendEntry, legend_height, missing_stub, tick_label};
+use widget_core::paint::{LegendEntry, Pattern, legend_height, missing_stub, tick_label};
 use widget_core::value::Reason;
 use widget_core::{Art, Format, Formatted, ListState, Look, Previous, Rows, TextValue, Value};
 
@@ -175,6 +175,7 @@ pub enum Mark {
     Band { rect: Rect, role: ColourRole },
     Focus { rect: Rect },
     Bar { axis: usize, rect: Tween<Rect>, colour: Color, corners: Corners, radius: f32, sign: Sign },
+    Hatched { axis: usize, rect: Tween<Rect>, hatch: Hatch },
     Outline { axis: usize, rect: Tween<Rect>, colour: Color, width: f32, radius: f32, corners: Corners },
     Tick { axis: usize, x: Tween<f32>, y0: f32, y1: f32, width: f32, colour: Color },
     Text { axis: Option<usize>, origin: Tween<Point>, text: ShapedText, ink: Color },
@@ -298,7 +299,7 @@ impl PartialEq for Placed {
 impl Mark {
     pub fn axis(&self) -> Option<usize> {
         match self {
-            Mark::Bar { axis, .. } | Mark::Outline { axis, .. } | Mark::Tick { axis, .. } | Mark::Text { axis: Some(axis), .. } => Some(*axis),
+            Mark::Bar { axis, .. } | Mark::Hatched { axis, .. } | Mark::Outline { axis, .. } | Mark::Tick { axis, .. } | Mark::Text { axis: Some(axis), .. } => Some(*axis),
             _ => None,
         }
     }
@@ -615,7 +616,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
             .iter()
             .map(|&c| {
                 let column = &t.columns()[c];
-                LegendEntry { label: column.label.to_string(), colour: column.paint.map_or(cx.ink(st.missing_mark), |p| p.resolve(cx.tokens)), hatched: false, dash: None }
+                LegendEntry { label: column.label.to_string(), colour: column.paint.map_or(cx.ink(st.missing_mark), |p| p.resolve(cx.tokens)), hatched: false, dash: None, pattern: if spec.hatched.contains(&column.key) { Pattern::Hatched } else { Pattern::Solid } }
             })
             .collect()
     } else {
@@ -1346,7 +1347,11 @@ fn place(
                         let last = k + 1 == count && !rest;
                         let colour = s.paint.map_or(colour, |p| p.resolve(cx.tokens));
                         let rect = s.rect(by, bar_h, if last { 0.0 } else { gap });
-                        r.marks.push(Mark::Bar { axis: 0, rect, colour, corners: if last { Corners::ROUND_RIGHT } else { Corners::SQUARE }, radius, sign: Sign::Any });
+                        let corners = if last { Corners::ROUND_RIGHT } else { Corners::SQUARE };
+                        match s.index.filter(|&k| spec.hatched.contains(parts[k].key)) {
+                            Some(_) => r.marks.push(Mark::Hatched { axis: 0, rect, hatch: widget_core::paint::hatch_in(cx, colour, radius) }),
+                            None => r.marks.push(Mark::Bar { axis: 0, rect, colour, corners, radius, sign: Sign::Any }),
+                        }
                         if let Some(p) = s.index.map(|k| &parts[k]) {
                             r.shows(Field::Part(p.key.clone()), p.count.text().look);
                         }
@@ -1476,7 +1481,10 @@ fn place(
                         continue;
                     };
                     r.marks.push(Mark::Own(Some(BarTarget::Part(key.clone(), p.key.clone()))));
-                    r.marks.push(Mark::Bar { axis: 0, rect, colour: pc, corners, radius, sign: Sign::Any });
+                    match spec.hatched.contains(p.key) {
+                        true => r.marks.push(Mark::Hatched { axis: 0, rect, hatch: widget_core::paint::hatch_in(cx, pc, radius) }),
+                        false => r.marks.push(Mark::Bar { axis: 0, rect, colour: pc, corners, radius, sign: Sign::Any }),
+                    }
                     let (x0, x1) = (s.from.0 as f32, s.from.1 as f32);
                     if let Some(share) = &p.share {
                         let px = a.px(x1) - a.px(x0);
@@ -1829,7 +1837,7 @@ fn rect_finite(r: &Rect) -> bool {
 pub(crate) fn drawable(marks: &[Mark], labels: &[Rect], areas: &[(BarTarget, Rect)]) -> bool {
     let tween = |t: &Tween<Rect>| rect_finite(&t.from) && rect_finite(&t.to);
     let mark = |m: &Mark| match m {
-        Mark::Bar { rect, .. } | Mark::Outline { rect, .. } => tween(rect),
+        Mark::Bar { rect, .. } | Mark::Hatched { rect, .. } | Mark::Outline { rect, .. } => tween(rect),
         Mark::Tick { x, y0, y1, .. } => [x.from, x.to, *y0, *y1].iter().all(|v| v.is_finite()),
         Mark::Text { origin, .. } => [origin.from, origin.to].iter().all(|p| p.x.is_finite() && p.y.is_finite()),
         Mark::Band { rect, .. } | Mark::Focus { rect } | Mark::Art { rect, .. } | Mark::Rule { rect, .. } => rect_finite(rect),
