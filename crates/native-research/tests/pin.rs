@@ -337,7 +337,7 @@ fn research_history_stored_bytes_and_version_pin() {
     let registration = dataset::Registration::Stream(&native_research::history::DATASET);
     let instance = native_research::history::HISTORY.instance(native_research::history::HISTORY.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[24, 48]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "769 bytes 7b3c2783ec7a4a2ed743d502c58915098fe36a55ad329b5774c0d6cf8e8fcf47");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 2, "1753 bytes 06e2846aea6f0e01afcaf6a1c6b5753b8e78593d2e8ab218dbba91d7615e983c");
 }
 
 #[test]

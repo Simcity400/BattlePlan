@@ -19,10 +19,10 @@ pub const COL_TOKEN: &str = "token";
 
 pub static HISTORY: Descriptor = Descriptor {
     name: "research.history",
-    version: 1,
+    version: 2,
     title: "Research history",
     shape: Shape::History,
-    key: "Active research assignment keyed by (holder_slot << 32 | slot_index) with identical lane and run id (first_observed_hour << 32 | tech_id)",
+    key: "Active research assignment keyed by (holder_slot << 32 | slot_index) with identical lane and run id (first_observed_hour << 32 | tech_id); an ended assignment's row while ResearchAssignments holds it, keyed by (1 << 63 | holder_slot << 32 | row lane << 16 | slot_index) with the run's id and its outcome and start and end exactness packed in the lane; a ResearchCoverage row keyed by (1 << 62 | holder_slot << 32 | member) with the lane (holder_slot << 32 | member), run id since, and a known start when a slot opened while its holder was covered",
     columns: &[],
     cadence: Cadence::Hourly,
     content: false,
@@ -50,13 +50,14 @@ pub static TECHNOLOGIES: Descriptor = Descriptor {
     missing: "The hour is refused while ResearchAssignments is not complete; technologies whose localisation key is absent from the recording's names are marked partial with the key",
 };
 
-const HISTORY_ASSIGNMENT_FIELDS: [&str; 6] = [
+const HISTORY_ASSIGNMENT_FIELDS: [&str; 7] = [
     "technology_handle",
     "database_index",
     "first_observed_hour",
     "started_after_hour",
     "ended_by_hour",
     "outcome",
+    "last_observed_hour",
 ];
 const COVERAGE_FIELDS: [&str; 1] = ["since"];
 const TECH_ASSIGNMENT_FIELDS: [&str; 3] = ["technology_handle", "database_index", "token"];
@@ -117,6 +118,85 @@ pub fn technologies_columns() -> Vec<Column> {
     TECHNOLOGIES.columns.iter().map(|c| Column::new(c.key, c.label)).collect()
 }
 
+const ENDED: u64 = 1 << 63;
+const COVERED: u64 = 1 << 62;
+const SLOT_ROOM: u32 = 1 << 30;
+pub const HOLDER_MEMBER: u32 = u32::MAX;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Spot {
+    Run { lane: u64 },
+    Ended { lane: u64 },
+    Covered { holder_slot: u32, member: u32 },
+}
+
+pub const fn spot(key: u64) -> Spot {
+    if key & ENDED != 0 {
+        let low = key & !ENDED;
+        Spot::Ended { lane: research_lane((low >> 32) as u32, (low as u16) as u32) }
+    } else if key & COVERED != 0 {
+        let low = key & !COVERED;
+        Spot::Covered { holder_slot: (low >> 32) as u32, member: low as u32 }
+    } else {
+        Spot::Run { lane: key }
+    }
+}
+
+pub const fn spot_holder_slot(key: u64) -> u32 {
+    match spot(key) {
+        Spot::Run { lane } | Spot::Ended { lane } => lane_holder_slot(lane),
+        Spot::Covered { holder_slot, .. } => holder_slot,
+    }
+}
+
+pub fn ended_key(holder_slot: u32, row_lane: u16, slot_index: u32) -> Option<u64> {
+    let index = u16::try_from(slot_index).ok()?;
+    (holder_slot < SLOT_ROOM).then(|| ENDED | (u64::from(holder_slot) << 32) | (u64::from(row_lane) << 16) | u64::from(index))
+}
+
+pub fn covered_key(holder_slot: u32, member: u32) -> Option<u64> {
+    (holder_slot < SLOT_ROOM).then(|| COVERED | research_lane(holder_slot, member))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Completed,
+    Switched,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ending {
+    pub outcome: Outcome,
+    pub start_exact: bool,
+    pub end_exact: bool,
+}
+
+impl Ending {
+    pub const fn pack(self) -> u64 {
+        let outcome = match self.outcome {
+            Outcome::Completed => ResearchAssignmentRow::COMPLETED,
+            Outcome::Switched => ResearchAssignmentRow::SWITCHED,
+            Outcome::Unknown => ResearchAssignmentRow::UNKNOWN,
+        };
+        (outcome as u64) | ((self.start_exact as u64) << 2) | ((self.end_exact as u64) << 3)
+    }
+
+    pub const fn unpack(lane: u64) -> Option<Self> {
+        let outcome = match (lane & 3) as u8 {
+            ResearchAssignmentRow::COMPLETED => Outcome::Completed,
+            ResearchAssignmentRow::SWITCHED => Outcome::Switched,
+            ResearchAssignmentRow::UNKNOWN => Outcome::Unknown,
+            _ => return None,
+        };
+        Some(Self { outcome, start_exact: lane & 4 != 0, end_exact: lane & 8 != 0 })
+    }
+}
+
+const fn day(hour: i32) -> i32 {
+    hour.div_euclid(24)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ActiveEntry {
     lane: u64,
@@ -125,10 +205,25 @@ struct ActiveEntry {
     started_after: Option<i32>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct EndedEntry {
+    key: u64,
+    id: i64,
+    ending: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Entry {
+    Active(ActiveEntry),
+    Ended(EndedEntry),
+}
+
 pub struct ResearchHistory {
     out: HistoryOut,
-    cols: [usize; 6],
-    active: BTreeMap<u128, ActiveEntry>,
+    cols: [usize; 7],
+    since_col: usize,
+    entries: BTreeMap<u128, Entry>,
+    coverage: BTreeMap<u128, i32>,
     placed: BTreeSet<u64>,
 }
 
@@ -137,58 +232,109 @@ impl Default for ResearchHistory {
         Self {
             out: HistoryOut::new(),
             cols: HISTORY_ASSIGNMENT_FIELDS.map(|f| fold::column(TableId::ResearchAssignments, f)),
-            active: BTreeMap::new(),
+            since_col: fold::column(TableId::ResearchCoverage, COVERAGE_FIELDS[0]),
+            entries: BTreeMap::new(),
+            coverage: BTreeMap::new(),
             placed: BTreeSet::new(),
         }
     }
 }
 
+const fn coverage_row(holder_slot: u32, holder_id: u32, member: u32) -> u128 {
+    ((holder_slot as u128) << 64) | ((holder_id as u128) << 32) | (member as u128)
+}
+
 impl ResearchHistory {
-    fn read_row(&self, table: &In<'_>, slot: u32, key: u128) -> Option<ActiveEntry> {
-        let lane_num = key as u16;
-        if lane_num != 0 {
-            return None;
-        }
+    fn read_row(&self, table: &In<'_>, slot: u32, key: u128) -> Option<Entry> {
+        let row_lane = key as u16;
         let outcome = table.number(self.cols[5], slot)? as u8;
-        let ended = table.number(self.cols[4], slot);
-        if outcome != ResearchAssignmentRow::ACTIVE || ended.is_some() {
-            return None;
-        }
+        let ended = table.number(self.cols[4], slot).and_then(|v| i32::try_from(v).ok());
         let handle = table.number(self.cols[0], slot).and_then(|v| u32::try_from(v).ok())?;
         let db_idx = table.number(self.cols[1], slot).and_then(|v| i32::try_from(v).ok())?;
         let first_observed = table.number(self.cols[2], slot).and_then(|v| i32::try_from(v).ok())?;
         let started_after = table.number(self.cols[3], slot).and_then(|v| i32::try_from(v).ok());
         let holder_slot = (key >> 80) as u32;
         let slot_index = (key >> 16) as u32;
-        Some(ActiveEntry { lane: research_lane(holder_slot, slot_index), tech: tech_id(db_idx, handle), first_observed, started_after })
+        let tech = tech_id(db_idx, handle);
+        if outcome == ResearchAssignmentRow::ACTIVE && ended.is_none() {
+            return (row_lane == 0 && holder_slot < SLOT_ROOM).then_some(Entry::Active(ActiveEntry { lane: research_lane(holder_slot, slot_index), tech, first_observed, started_after }));
+        }
+        let outcome = match outcome {
+            ResearchAssignmentRow::COMPLETED => Outcome::Completed,
+            ResearchAssignmentRow::SWITCHED => Outcome::Switched,
+            _ => Outcome::Unknown,
+        };
+        let last_observed = table.number(self.cols[6], slot).and_then(|v| i32::try_from(v).ok());
+        let start_exact = started_after.is_some_and(|after| day(after.saturating_add(1)) == day(first_observed));
+        let end_exact = outcome != Outcome::Unknown && matches!((ended, last_observed), (Some(end), Some(last)) if day(last.saturating_add(1)) == day(end));
+        let ending = Ending { outcome, start_exact, end_exact }.pack();
+        let key = ended_key(holder_slot, row_lane, slot_index)?;
+        Some(Entry::Ended(EndedEntry { key, id: pack_run_id(first_observed, tech), ending }))
     }
 
     fn dark(&mut self, dark: Dark) {
-        self.active.clear();
+        self.entries.clear();
+        self.coverage.clear();
         self.placed.clear();
         self.out.dark(dark);
     }
 
     fn place(&mut self, hour: i32) {
-        let mut next: BTreeMap<u64, ActiveEntry> = BTreeMap::new();
-        for entry in self.active.values() {
-            next.entry(entry.lane)
+        let mut runs: BTreeMap<u64, ActiveEntry> = BTreeMap::new();
+        let mut ended: BTreeMap<u64, (u64, i64)> = BTreeMap::new();
+        for entry in self.entries.values() {
+            match *entry {
+                Entry::Active(entry) => {
+                    runs.entry(entry.lane)
+                        .and_modify(|held| {
+                            if entry.first_observed > held.first_observed {
+                                *held = entry;
+                            }
+                        })
+                        .or_insert(entry);
+                }
+                Entry::Ended(entry) => {
+                    ended.entry(entry.key)
+                        .and_modify(|held| {
+                            if entry.id > held.1 {
+                                *held = (entry.ending, entry.id);
+                            }
+                        })
+                        .or_insert((entry.ending, entry.id));
+                }
+            }
+        }
+        let mut covered: BTreeMap<u64, (u64, i32, bool)> = BTreeMap::new();
+        for (&row, &since) in &self.coverage {
+            let (holder_slot, holder_id, member) = ((row >> 64) as u32, (row >> 32) as u32, row as u32);
+            let Some(key) = covered_key(holder_slot, member) else { continue };
+            let held_since = self.coverage.get(&coverage_row(holder_slot, holder_id, HOLDER_MEMBER)).copied();
+            let began = member != HOLDER_MEMBER && since == hour && held_since.is_some_and(|held| held < since);
+            covered
+                .entry(key)
                 .and_modify(|held| {
-                    if entry.first_observed > held.first_observed {
-                        *held = *entry;
+                    if since > held.1 {
+                        *held = (research_lane(holder_slot, member), since, began);
                     }
                 })
-                .or_insert(*entry);
+                .or_insert((research_lane(holder_slot, member), since, began));
         }
-        for &gone in self.placed.iter().filter(|k| !next.contains_key(k)) {
+        let next: BTreeSet<u64> = runs.keys().chain(ended.keys()).chain(covered.keys()).copied().collect();
+        for &gone in self.placed.iter().filter(|k| !next.contains(k)) {
             self.out.absent(gone);
         }
-        for (&lane, entry) in &next {
+        for (&lane, entry) in &runs {
             let id = pack_run_id(entry.first_observed, entry.tech);
             let began = entry.started_after.is_some() && entry.first_observed == hour;
             self.out.present(lane, lane, id, began);
         }
-        self.placed = next.into_keys().collect();
+        for (&key, &(ending, id)) in &ended {
+            self.out.present(key, ending, id, false);
+        }
+        for (&key, &(lane, since, began)) in &covered {
+            self.out.present(key, lane, i64::from(since), began);
+        }
+        self.placed = next;
     }
 }
 
@@ -207,7 +353,8 @@ impl Stream for ResearchHistory {
         }
         let was_dark = self.out.lit();
         let listing = was_dark || assignments.whole;
-        if !listing && assignments.quiet() {
+        let covering = was_dark || coverage.whole;
+        if !listing && !covering && assignments.quiet() && coverage.quiet() {
             return;
         }
         let mut changed = false;
@@ -218,18 +365,36 @@ impl Stream for ResearchHistory {
                     next.insert(key, entry);
                 }
             }
-            if next != self.active {
-                self.active = next;
+            if next != self.entries {
+                self.entries = next;
                 changed = true;
             }
         } else {
             for &(_, key) in assignments.deleted() {
-                changed |= self.active.remove(&key).is_some();
+                changed |= self.entries.remove(&key).is_some();
             }
             for (slot, key) in assignments.touched() {
                 match self.read_row(&assignments, slot, key) {
-                    Some(entry) => changed |= self.active.insert(key, entry) != Some(entry),
-                    None => changed |= self.active.remove(&key).is_some(),
+                    Some(entry) => changed |= self.entries.insert(key, entry) != Some(entry),
+                    None => changed |= self.entries.remove(&key).is_some(),
+                }
+            }
+        }
+        let since = |slot: u32| coverage.number(self.since_col, slot).and_then(|v| i32::try_from(v).ok());
+        if covering {
+            let next: BTreeMap<u128, i32> = coverage.rows().into_iter().filter_map(|(slot, key)| Some((key, since(slot)?))).collect();
+            if next != self.coverage {
+                self.coverage = next;
+                changed = true;
+            }
+        } else {
+            for &(_, key) in coverage.deleted() {
+                changed |= self.coverage.remove(&key).is_some();
+            }
+            for (slot, key) in coverage.touched() {
+                match since(slot) {
+                    Some(at) => changed |= self.coverage.insert(key, at) != Some(at),
+                    None => changed |= self.coverage.remove(&key).is_some(),
                 }
             }
         }
@@ -458,6 +623,17 @@ pub(crate) mod tests {
 
     use super::*;
 
+    fn open_slots(h: u32) -> Vec<ResearchCoverageRow> {
+        let mut rows = vec![ResearchCoverageRow { holder_slot: 7, holder_id: 100, member: 0, since: 0 }];
+        if h >= 6 {
+            rows.push(ResearchCoverageRow { holder_slot: 7, holder_id: 100, member: 1, since: 6 });
+        }
+        if h >= 15 {
+            rows.push(ResearchCoverageRow { holder_slot: 3, holder_id: 100, member: 1, since: 15 });
+        }
+        rows
+    }
+
     pub(crate) fn history_campaign() -> Campaign {
         let mut names = Names::default();
         names.insert("zz_optic_relay", "Optic Relay");
@@ -484,7 +660,10 @@ pub(crate) mod tests {
                     ResearchCoverageRow { holder_slot: 7, holder_id: 100, member: ResearchCoverageRow::HOLDER, since: 0 },
                     ResearchCoverageRow { holder_slot: 3, holder_id: 200, member: ResearchCoverageRow::HOLDER, since: 0 },
                     ResearchCoverageRow { holder_slot: 3, holder_id: 100, member: ResearchCoverageRow::HOLDER, since: 15 },
-                ],
+                ]
+                .into_iter()
+                .chain(open_slots(h))
+                .collect::<Vec<_>>(),
             );
             let mut rows = Vec::new();
             if (2..=12).contains(&h) {
@@ -499,6 +678,24 @@ pub(crate) mod tests {
                     first_observed_hour: 2,
                     started_after_hour: Some(1),
                     outcome: ResearchAssignmentRow::ACTIVE,
+                    ..Default::default()
+                });
+            }
+            if (13..=20).contains(&h) {
+                rows.push(ResearchAssignmentRow {
+                    holder_slot: 7,
+                    holder_id: 100,
+                    index: 0,
+                    lane: 0,
+                    technology_handle: 22,
+                    database_index: 22,
+                    token: b"zz_optic_relay".to_vec(),
+                    first_observed_hour: 2,
+                    started_after_hour: Some(1),
+                    last_observed_hour: Some(12),
+                    ended_by_hour: Some(13),
+                    outcome: ResearchAssignmentRow::COMPLETED,
+                    outcome_observed_hour: Some(13),
                     ..Default::default()
                 });
             }
@@ -555,6 +752,37 @@ pub(crate) mod tests {
         assert_eq!(s20.table.cell(r22, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Optic Relay"));
         assert_eq!(s20.table.cell(r33, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Coil Lattice"));
         assert!(states[&28].missing.is_some());
+    }
+
+    #[test]
+    fn research_history_carries_each_ended_assignments_outcome_and_when_each_slot_was_open() {
+        let campaign = history_campaign();
+        let baked = bake::testing::history(&campaign, dataset::Registration::Stream(&DATASET), &HISTORY.instance(HISTORY.defaults()));
+        let runs = baked.runs();
+        let of = |want: fn(Spot) -> bool| runs.iter().filter(|run| want(spot(run.key))).copied().collect::<Vec<_>>();
+        let assignment = of(|s| matches!(s, Spot::Run { .. }));
+        let relay = assignment.iter().find(|run| run.id == pack_run_id(2, 22)).expect("the relay's assignment");
+        assert_eq!((relay.start, relay.end, relay.held_before), (2, Some(12), false));
+
+        let ended = of(|s| matches!(s, Spot::Ended { .. }));
+        assert_eq!(ended.len(), 1, "one assignment ended while it was recorded: {ended:?}");
+        assert_eq!(ended[0].id, relay.id, "the ending names the run it ends");
+        assert_eq!(spot(ended[0].key), Spot::Ended { lane: research_lane(7, 0) });
+        assert_eq!(ended[0].start, 13);
+        assert_eq!(Ending::unpack(ended[0].lane), Some(Ending { outcome: Outcome::Completed, start_exact: true, end_exact: true }));
+
+        let covered = of(|s| matches!(s, Spot::Covered { .. }));
+        let slot = |holder_slot: u32, member: u32| covered.iter().filter(move |run| spot(run.key) == Spot::Covered { holder_slot, member }).copied().collect::<Vec<_>>();
+        let first = slot(7, 0);
+        assert_eq!(first.len(), 2, "slot 1 is open from the start, and again once the gap at hour 28 ends: {first:?}");
+        assert_eq!((first[0].start, first[0].end, first[0].held_before), (0, Some(27), true), "a slot open when coverage began has no known opening");
+        let second = slot(7, 1);
+        assert_eq!((second[0].start, second[0].lane, second[0].held_before), (6, research_lane(7, 1), false), "a slot that opened while its holder was covered opened then");
+        let moved = slot(3, 1);
+        assert_eq!((moved[0].start, moved[0].held_before), (15, true), "a slot covered from its holder's first coverage did not open then");
+        let holder = slot(3, HOLDER_MEMBER);
+        assert_eq!(holder.iter().map(|run| (run.start, run.end)).collect::<Vec<_>>(), [(0, Some(27)), (29, None)], "the holder's own coverage is carried, and a gap ends it");
+        assert!(baked.at(28).dark.is_some());
     }
 
     fn technologies_taken_up_after(plan: &Plan, covering: &Covering, stop: Option<usize>) -> Vec<(i32, Vec<u8>)> {
