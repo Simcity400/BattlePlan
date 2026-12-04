@@ -51,6 +51,10 @@ impl Handle {
             .collect()
     }
 
+    pub fn live(&self) -> &Live {
+        &self.live
+    }
+
     pub fn counts(&self) -> Counts {
         self.on.counts()
     }

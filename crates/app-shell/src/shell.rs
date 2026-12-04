@@ -186,7 +186,7 @@ pub enum Done {
     GameComposed(crate::details::game::Reply),
     LeaderDossier { id: app_state::details::DetailId, ticket: app_state::details::Ticket, result: app_state::details::Read<native_land::detail::leaders::CommanderDossier> },
     TableWindow(crate::details::table_windows::Delivered),
-    ReaderWindow { id: app_state::details::DetailId, ticket: u64, live: Option<Arc<dashboard_engine::Live>>, facts: widget_core::tooltip::Tooltip },
+    ReaderWindow { id: app_state::details::DetailId, ticket: u64, handle: Option<Arc<crate::details::reading::Handle>>, facts: widget_core::tooltip::Tooltip },
     Panicked { job: &'static str, why: String, then: Box<Done> },
 }
 
@@ -2823,10 +2823,10 @@ impl Shell {
             let title = crate::details::reader::title(&job.endpoint).unwrap_or_default();
             self.pool.run(
                 move || {
-                    let (live, facts) = crate::details::reader::run(&job, || reader.native().ok_or_else(|| crate::details::reader::NO_READER.to_owned())?.live(branch));
-                    Done::ReaderWindow { id, ticket, live, facts }
+                    let (handle, facts) = crate::details::reader::run(&job, || reader.native().ok_or_else(|| crate::details::reader::NO_READER.to_owned())?.live(branch));
+                    Done::ReaderWindow { id, ticket, handle, facts }
                 },
-                move |why| Done::ReaderWindow { id, ticket, live: None, facts: crate::details::reader::missing(title, hour, &why) },
+                move |why| Done::ReaderWindow { id, ticket, handle: None, facts: crate::details::reader::missing(title, hour, &why) },
             );
         }
     }
@@ -4393,8 +4393,8 @@ impl Shell {
                 self.tables.delivered(delivered);
                 self.redraw = true;
             }
-            Done::ReaderWindow { id, ticket, live, facts } => {
-                if self.reader_windows.loaded(id, ticket, live) {
+            Done::ReaderWindow { id, ticket, handle, facts } => {
+                if self.reader_windows.loaded(id, ticket, handle) {
                     self.details.replace(id, Arc::new(facts));
                     self.redraw = true;
                 }

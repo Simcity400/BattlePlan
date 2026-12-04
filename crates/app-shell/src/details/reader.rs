@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use app_state::details::{DetailId, Details, Fit};
-use dashboard_engine::{Ask, Generation, Live, OnReader, Refusal, WindowAsk};
+use dashboard_engine::{Ask, Generation, Live, Refusal, WindowAsk};
 use dataset::log_read::{Page, Row as LogRow};
 use dataset::{Descriptor, State};
 use native_politics::feed_logs::{CHOICES, DECISIONS, choice, decision};
@@ -14,6 +14,7 @@ use widget_core::tooltip::{TipRow, TipValue, Tooltip};
 use widget_core::{Reason, TextValue, Value};
 
 use super::Spec;
+use super::reading::Handle;
 
 pub const MARKET: &str = native_economy::market::DETAIL;
 pub const AIR: &str = native_air::losses_view::DETAIL;
@@ -117,12 +118,6 @@ fn indented(row: TipRow) -> TipRow {
     TipRow { indent: true, ..row }
 }
 
-pub fn own(live: &Live) -> Option<Arc<Live>> {
-    let on = live.reader()?;
-    let held = OnReader::new(on.reader().clone(), on.line().clone(), on.facts().clone());
-    Some(Arc::new(Live::on_reader(Arc::new(held), catalogue::dataset, catalogue::recorded_series)))
-}
-
 fn refusal_text(refusal: &Refusal) -> String {
     match refusal {
         Refusal::Gap(gap) => format!("{}: {}", crate::missing::RECORDING_GAP, gap.reason),
@@ -154,6 +149,16 @@ impl Source for Live {
             views::window::Base::Log(page) => Ok(*page),
             _ => Err(NOT_IN_LOG.to_owned()),
         }
+    }
+}
+
+impl Source for Handle {
+    fn tables(&self, descriptors: &[&'static Descriptor], hour: i32) -> Vec<Result<Arc<State>, String>> {
+        self.live().tables(descriptors, hour)
+    }
+
+    fn page(&self, descriptor: &'static Descriptor, hour: i32, offset: u64) -> Result<Page, String> {
+        self.live().page(descriptor, hour, offset)
     }
 }
 
@@ -486,13 +491,13 @@ pub struct Job {
     pub endpoint: String,
     pub subject: String,
     pub hour: i32,
-    pub live: Option<Arc<Live>>,
+    pub handle: Option<Arc<Handle>>,
 }
 
 struct Held {
     hour: i32,
     ticket: u64,
-    live: Option<Arc<Live>>,
+    handle: Option<Arc<Handle>>,
 }
 
 #[derive(Default)]
@@ -511,17 +516,17 @@ impl Readers {
                 continue;
             }
             self.next += 1;
-            let live = self.held.get(&window.id).and_then(|held| held.live.clone());
-            self.held.insert(window.id, Held { hour: window.hour, ticket: self.next, live: live.clone() });
-            jobs.push(Job { id: window.id, ticket: self.next, endpoint: window.endpoint.clone(), subject: window.subject.clone(), hour: window.hour, live });
+            let handle = self.held.get(&window.id).and_then(|held| held.handle.clone());
+            self.held.insert(window.id, Held { hour: window.hour, ticket: self.next, handle: handle.clone() });
+            jobs.push(Job { id: window.id, ticket: self.next, endpoint: window.endpoint.clone(), subject: window.subject.clone(), hour: window.hour, handle });
         }
         jobs
     }
 
-    pub fn loaded(&mut self, id: DetailId, ticket: u64, live: Option<Arc<Live>>) -> bool {
+    pub fn loaded(&mut self, id: DetailId, ticket: u64, handle: Option<Arc<Handle>>) -> bool {
         let Some(held) = self.held.get_mut(&id).filter(|held| held.ticket == ticket) else { return false };
-        if held.live.is_none() {
-            held.live = live;
+        if held.handle.is_none() {
+            held.handle = handle;
         }
         true
     }
@@ -531,16 +536,16 @@ impl Readers {
     }
 }
 
-pub fn run(job: &Job, branch: impl FnOnce() -> Result<Arc<Live>, String>) -> (Option<Arc<Live>>, Tooltip) {
+pub fn run(job: &Job, branch: impl FnOnce() -> Result<Arc<Live>, String>) -> (Option<Arc<Handle>>, Tooltip) {
     let title = title(&job.endpoint).unwrap_or("");
-    let live = match job.live.clone() {
-        Some(live) => Ok(live),
-        None => branch().and_then(|live| own(&live).ok_or_else(|| NO_READER.to_owned())),
+    let handle = match job.handle.clone() {
+        Some(handle) => Ok(handle),
+        None => branch().and_then(|live| Handle::over(&live).map(Arc::new).ok_or_else(|| NO_READER.to_owned())),
     };
-    match live {
-        Ok(live) => {
-            let facts = read(&*live, &job.endpoint, &job.subject, job.hour);
-            (Some(live), facts)
+    match handle {
+        Ok(handle) => {
+            let facts = read(&*handle, &job.endpoint, &job.subject, job.hour);
+            (Some(handle), facts)
         }
         Err(why_not) => (None, missing(title, job.hour, &why_not)),
     }
@@ -624,19 +629,19 @@ mod tests {
         assert_eq!(jobs.len(), SUBJECTS.len(), "each open window asks for its first picture");
         let mut kept = Vec::new();
         for job in &jobs {
-            let (live, facts) = run(job, || Ok(Arc::clone(&dashboard)));
-            let live = live.expect("the window holds a handle on the reader");
-            assert!(!Arc::ptr_eq(&live, &dashboard), "{}: the window's handle is its own, not the dashboard's", job.endpoint);
+            let (handle, facts) = run(job, || Ok(Arc::clone(&dashboard)));
+            let handle = handle.expect("the window holds a handle on the reader");
+            assert!(!std::ptr::eq(handle.live(), Arc::as_ptr(&dashboard)), "{}: the window's handle is its own, not the dashboard's", job.endpoint);
             assert!(facts.rows.iter().all(|row| !matches!(row.value, TipValue::Pending(_))), "{}: the first picture is read, never left waiting", job.endpoint);
             missing_shows_a_dash(&facts);
-            assert!(readers.loaded(job.id, job.ticket, Some(Arc::clone(&live))));
-            kept.push((job.endpoint.clone(), live.reader().unwrap().counts()));
+            assert!(readers.loaded(job.id, job.ticket, Some(Arc::clone(&handle))));
+            kept.push((job.endpoint.clone(), handle.counts()));
         }
         assert!(reader.interest_held().len() > before.len(), "the windows' tables are the reader's interest while they are open");
         assert!(readers.follow(&details).is_empty(), "the same hour again asks nothing");
         for (job, (endpoint, counts)) in jobs.iter().zip(&kept) {
-            let held = readers.held.get(&job.id).and_then(|held| held.live.clone()).unwrap();
-            assert_eq!(held.reader().unwrap().counts(), *counts, "{endpoint}: nothing more was read for the same hour");
+            let held = readers.held.get(&job.id).and_then(|held| held.handle.clone()).unwrap();
+            assert_eq!(held.counts(), *counts, "{endpoint}: nothing more was read for the same hour");
         }
         drop(jobs);
         for id in details.windows().iter().map(|window| window.id).collect::<Vec<_>>() {
@@ -660,17 +665,17 @@ mod tests {
         let (old_recording, old_reader) = crate::io::open(&old_path, &folder.0.join("cache"), &app_state::session::Joins::new()).unwrap();
         let old = old_reader.live(old_recording.branches[0].id, &folder.0.join("content")).unwrap();
         let opened = crate::native::Native::open(&new_path, crate::native::campaign(&new_path).unwrap(), &app_state::session::Joins::new()).unwrap();
-        let window = own(&opened.native.live(opened.recording.branches[0].id).unwrap()).unwrap();
+        let window = Handle::over(&opened.native.live(opened.recording.branches[0].id).unwrap()).unwrap();
         let (mut compared, mut held) = (0, 0);
         for hour in [0, 11, 23, 36, 47] {
             let mut subjects: Vec<(&str, String)> = SUBJECTS.iter().map(|(endpoint, subject)| (*endpoint, (*subject).to_owned())).collect();
             for (descriptor, endpoint, prefix) in [(&CONTRACTS, MARKET, "contract:"), (&REQUESTS, MARKET, "request:"), (&INVENTORY, MARKET, "inventory:"), (&LOSSES, AIR, ""), (&OCCUPATION_RESERVE, RESERVE, "")] {
-                if let Ok(state) = one(&*window, descriptor, hour) {
+                if let Ok(state) = one(&window, descriptor, hour) {
                     subjects.extend(state.table.rows().iter().map(|row| (endpoint, format!("{prefix}{}", row.key.as_str()))));
                 }
             }
             for (endpoint, subject) in subjects {
-                let shown = read(&*window, endpoint, &subject, hour);
+                let shown = read(&window, endpoint, &subject, hour);
                 missing_shows_a_dash(&shown);
                 if matches!(endpoint, EVENT | DECISION) {
                     continue;
