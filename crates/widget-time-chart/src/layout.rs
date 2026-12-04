@@ -466,6 +466,7 @@ pub fn relayout(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &C
 
 struct Prior<'p> {
     model: &'p TimeChartModel,
+    state: &'p ChartState,
     layout: ChartLayout,
     extends: bool,
     still: bool,
@@ -481,7 +482,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             (Some(a), Some(b)) => b.steps_from(a).1,
             _ => false,
         };
-        Prior { model: p.model, extends: extends && p.model.spec == model.spec && p.model.looks == model.looks && model.coverage_extends(p.model), still, heads: still && next_same, layout: p.layout }
+        Prior { model: p.model, state: p.state, extends: extends && p.model.spec == model.spec && p.model.looks == model.looks && model.coverage_extends(p.model), still, heads: still && next_same, layout: p.layout }
     });
     let mut prior = prior;
     let st: &TimeChartStyle = &cx.styles.time_chart;
@@ -597,10 +598,20 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         let h = rows(&entries).min(most) as f32 * st.legend_height;
         (targets, entries, h, next, hidden)
     };
-    let (mut legend_keys, mut entries, mut legend_h, mut legend_next, mut legend_hidden) = if spec.legend { legend_for(&keys) } else { (Vec::new(), Vec::new(), 0.0, None, None) };
-    if labels.len() > fit(body.y0 + legend_h + st.plot_pad_top) && !spec.legend {
-        (legend_keys, entries, legend_h, legend_next, legend_hidden) = legend_for(&keys);
-    }
+    let shows_legend = spec.legend || labels.len() > fit(body.y0 + st.plot_pad_top);
+    let legend_inputs = |s: &ChartState| (s.focus.clone(), s.line.clone(), s.legend_from.clone());
+    let carried = prior
+        .as_mut()
+        .filter(|p| shows_legend && p.extends && p.layout.body == body && legend_inputs(p.state) == legend_inputs(state))
+        .and_then(|p| Some((p.layout.legend.take()?, p.layout.legend_next.clone(), p.layout.legend_hidden)));
+    let (legend_keys, entries, legend_h, legend_next, legend_hidden, mut carried) = match carried {
+        Some(((rect, entries, hits), next, hidden)) => (Vec::new(), entries, rect.height(), next, hidden, Some(hits)),
+        None if shows_legend => {
+            let (k, e, h, n, hidden) = legend_for(&keys);
+            (k, e, h, n, hidden, None)
+        }
+        None => (Vec::new(), Vec::new(), 0.0, None, None, None),
+    };
     let top = body.y0 + legend_h + st.plot_pad_top;
     let room = fit(top);
     if labels.len() > room {
@@ -818,6 +829,10 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let mut legend_kept = false;
     let legend = (!entries.is_empty()).then(|| {
         let rect = Rect::new(body.x0, body.y0, body.x1, body.y0 + legend_h);
+        if let Some(hits) = carried.take() {
+            legend_kept = true;
+            return (rect, entries, hits);
+        }
         match prior.as_mut().filter(|p| p.extends).and_then(|p| p.layout.legend.take()).filter(|(r, e, h)| *r == rect && *e == entries && h.iter().map(|x| &x.0).eq(legend_keys.iter())) {
             Some(kept) => {
                 legend_kept = true;
@@ -861,9 +876,14 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         }
         let history = line_base && b.shift == shift && b.chunk == chunk && b.grain == grain && b.step == step && b.stack_key == stack_key && styles;
         let chunked_quiet = spec.form == Form::Lines && same_gaps && b.lines.len() == lines.len() && b.lines.iter().zip(&lines).all(|(o, n)| n.sparse || (!o.sparse && o.points == n.points && o.tail == n.tail && n.tail.is_some()));
+        let cap = |l: &LinePlace| l.tail.map(|t| t.bucket);
+        let capped_alike = |c: u64| {
+            let hi = (c + 1) * chunk - 1;
+            b.lines.iter().zip(&lines).all(|(o, n)| o.sparse == n.sparse && (cap(o) == cap(n) || (cap(o).is_none_or(|v| v > hi) && cap(n).is_none_or(|v| v > hi))))
+        };
         for c in visible.0..=visible.1 {
             let sealed = ((c + 1) * chunk) << shift < model.covered();
-            let kept = b.stamps.chunks.iter().find(|x| x.0 == c).filter(|x| history && (x.1 || p.still || chunked_quiet)).map(|x| x.2);
+            let kept = b.stamps.chunks.iter().find(|x| x.0 == c).filter(|x| history && (x.1 || p.still || chunked_quiet) && capped_alike(c)).map(|x| x.2);
             stamps.chunks.push((c, sealed, kept.unwrap_or_else(fresh), 0));
         }
         let all_tailed = b.lines.iter().all(|l| l.tail.is_some() || l.head.is_none()) && lines.iter().all(|l| l.tail.is_some() || l.head.is_none());
@@ -942,7 +962,16 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         pointer: state.pointer_x.filter(|_| state.pinned.is_none() && state.hover.is_some()),
         stamps,
     };
-    let seams: Vec<u64> = layout.stamps.chunks.iter().map(|x| crate::marks::seam(model, &layout, x.0)).collect();
+    let seams_hold = prior.as_ref().filter(|p| p.extends && p.layout.shift == shift && p.layout.chunk == chunk && p.layout.form == spec.form && p.layout.step == step && p.layout.stack_key == layout.stack_key);
+    let seams: Vec<u64> = layout
+        .stamps
+        .chunks
+        .iter()
+        .map(|x| {
+            let held = seams_hold.filter(|p| ((x.0 + 1) * chunk + 1) << shift <= p.layout.covered).and_then(|p| p.layout.stamps.chunks.iter().find(|y| y.0 == x.0)).map(|y| y.3);
+            held.unwrap_or_else(|| crate::marks::seam(model, &layout, x.0))
+        })
+        .collect();
     for (x, seam) in layout.stamps.chunks.iter_mut().zip(seams) {
         x.3 = seam;
         let before = prior.as_ref().and_then(|p| p.layout.stamps.chunks.iter().find(|y| y.0 == x.0));

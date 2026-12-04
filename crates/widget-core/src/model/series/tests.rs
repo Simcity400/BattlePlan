@@ -604,6 +604,27 @@ proptest! {
     }
 }
 
+#[test]
+fn a_held_window_s_range_folds_summaries_in_proportion_to_the_log_of_its_length() {
+    let mut folds = Vec::new();
+    for buckets in [1_024u64, 65_536] {
+        let shift = 3;
+        let reading = |b: u64| Reading::Value { units: i128::from(b % 97) - 40, scale: 0, bound: (b % 13 == 0).then_some(Bound::Partial), reason: 0 };
+        let sums: Vec<Summary> = (0..buckets).map(|b| if b % 29 == 0 { Summary::held(None) } else { Summary::held(Some(&reading(b))) }).collect();
+        let held = History::windowed(shift, 0, sums.clone(), None, None, buckets << shift);
+        let _ = held.range(0, buckets << shift, shift);
+        for (lo, hi) in [(1, buckets - 1), (buckets / 3, buckets / 3 + 5), (7, buckets / 2)] {
+            history::THENS.with(|n| n.set(0));
+            let got = held.range(lo << shift, hi << shift, shift);
+            folds.push(history::THENS.with(std::cell::Cell::get));
+            let lo = usize::try_from(lo).unwrap();
+            let hi = usize::try_from(hi).unwrap();
+            assert_eq!(got, sums[lo..hi].iter().fold(Summary::EMPTY, |s, b| s.then(*b)), "the range from bucket {lo} to {hi} of {buckets}");
+        }
+    }
+    assert!(folds.iter().all(|&n| n <= 40), "a range over a held window folds at most two summaries a level: {folds:?}");
+}
+
 fn windowed_series(full: &Series, shift: u32, edge: u64) -> Series {
     let mut out = Series::new(full.origin(), full.hour()).unwrap();
     out.reasons = full.reasons().to_vec();

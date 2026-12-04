@@ -79,6 +79,11 @@ pub mod flag {
     pub const CONTENT: u8 = VALUE | PARTIAL | MISSING | ABSENT | EXACT | COARSE;
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static THENS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct Summary {
     pub first: f32,
@@ -164,6 +169,8 @@ impl Summary {
     }
 
     pub fn then(self, b: Summary) -> Summary {
+        #[cfg(test)]
+        THENS.with(|n| n.set(n.get() + 1));
         if self.is_empty() {
             return b;
         }
@@ -520,15 +527,66 @@ impl Exact {
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 pub struct Prefix {
     pub shift: u32,
     pub first: u64,
     pub sums: Box<[Summary]>,
     pub exact: Option<Exact>,
+    folds: std::sync::OnceLock<Vec<Box<[Summary]>>>,
+}
+
+impl PartialEq for Prefix {
+    fn eq(&self, other: &Self) -> bool {
+        self.shift == other.shift && self.first == other.first && self.sums == other.sums && self.exact == other.exact
+    }
 }
 
 impl Prefix {
+    pub fn new(shift: u32, first: u64, sums: Box<[Summary]>, exact: Option<Exact>) -> Prefix {
+        Prefix { shift, first, sums, exact, folds: std::sync::OnceLock::new() }
+    }
+
+    fn levels(&self) -> &[Box<[Summary]>] {
+        self.folds.get_or_init(|| {
+            let mut levels: Vec<Box<[Summary]>> = Vec::new();
+            let mut below: &[Summary] = &self.sums;
+            while below.len() > 1 {
+                let up: Box<[Summary]> = below.chunks(2).map(|pair| pair.iter().fold(Summary::EMPTY, |s, b| s.then(*b))).collect();
+                levels.push(up);
+                below = levels.last().map_or(&[], |l| l);
+            }
+            levels
+        })
+    }
+
+    pub fn fold(&self, from: usize, to: usize) -> Summary {
+        let to = to.min(self.sums.len());
+        if from >= to {
+            return Summary::EMPTY;
+        }
+        let levels = self.levels();
+        let (mut lo, mut hi) = (from, to);
+        let (mut left, mut right) = (Summary::EMPTY, Summary::EMPTY);
+        let mut level: &[Summary] = &self.sums;
+        let mut up = 0;
+        while lo < hi {
+            if lo & 1 == 1 {
+                left = left.then(level[lo]);
+                lo += 1;
+            }
+            if hi & 1 == 1 {
+                hi -= 1;
+                right = level[hi].then(right);
+            }
+            lo >>= 1;
+            hi >>= 1;
+            level = levels.get(up).map_or(&[], |l| l);
+            up += 1;
+        }
+        left.then(right)
+    }
+
     pub fn extent(&self, i: usize) -> Option<(crate::fixed::Fixed, crate::fixed::Fixed)> {
         let e = self.exact.as_ref()?;
         let (lo, hi) = *e.units.get(i)?;
@@ -558,7 +616,7 @@ impl Prefix {
         let head = if lo < whole_lo << self.shift { coarse } else { Summary::EMPTY };
         let tail = if hi > whole_hi << self.shift { coarse } else { Summary::EMPTY };
         let (i0, i1) = (usize::try_from(whole_lo - self.first).unwrap_or(0), usize::try_from(whole_hi - self.first).unwrap_or(0));
-        self.sums[i0..i1].iter().fold(head, |s, b| s.then(*b)).then(tail)
+        head.then(self.fold(i0, i1)).then(tail)
     }
 
     fn memory(&self) -> usize {
@@ -611,7 +669,7 @@ impl History {
         h.open = Open::new(u32::try_from(blocks).unwrap_or(u32::MAX), None);
         h.open.extend(u32::try_from(edge & u64::from(BLOCK_HOURS - 1)).unwrap_or(0));
         h.open.enter = enter.filter(|p| u64::from(p.at) < edge);
-        h.prefix = Some(Arc::new(Prefix { shift, first, sums: sums.into_boxed_slice(), exact }));
+        h.prefix = Some(Arc::new(Prefix::new(shift, first, sums.into_boxed_slice(), exact)));
         h
     }
 
