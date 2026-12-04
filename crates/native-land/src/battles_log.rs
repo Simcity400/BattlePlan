@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
-use dataset::definitions::Definitions;
+use dataset::definitions::{Definitions, Hasher, state_name};
 use dataset::fold::{self, HOLDER_TABLES, Holding, Hour, In, Input, Seed};
 use dataset::handover::{self, Kept};
 use dataset::keyed::{Keyed, NameKey, Named};
@@ -14,7 +14,7 @@ use replay_data::rows::{LandEquipmentLoss, TableId, TagHolderRow};
 use widget_core::model::{Cell, Codec, CodecError, Reader, RowKey, Writer};
 use widget_core::{Bound, Fixed, Text, TextValue, Value};
 
-use crate::division_log::{PlaceTables, place_key, place_name, place_of_key, place_query};
+use crate::division_log::{PlaceQuery, PlaceTables, place_key, place_name, place_of_key, place_query};
 use crate::template;
 
 pub const DATE: usize = 0;
@@ -30,6 +30,8 @@ pub const DEFENDER_DIVISIONS: usize = 9;
 pub const RESULT: usize = 10;
 pub const COUNTRY: usize = 11;
 pub const BATTLE_KEY: usize = 12;
+pub const NUMBER: usize = 13;
+pub const PROVINCE: usize = 14;
 
 pub fn battle_key(occurrence: &Occurrence) -> Option<LandBattleKey> {
     occurrence.cells.get(BATTLE_KEY)?.key().and_then(|key| LandBattleKey::parse(key.as_str()))
@@ -46,10 +48,13 @@ const RESULT_NOT_RECORDED: &str = "Battle result not recorded";
 const ENDED_WITHOUT_RESULT: &str = "Battle ended without a recorded result";
 const SIDES_NOT_RECORDED: &str = "Participants on this side were not recorded";
 const SIDES_PARTIAL: &str = "Some participants on this side were not recorded";
+const NOT_NUMBERED: &str = "The battle's place had no name when it was read, so the battle is not numbered";
+const STATE_NOT_RECORDED: &str = "Province state not recorded";
+const NO_PLACE: &str = "Battle province not recorded";
 
 pub static BATTLES_LOG: Descriptor = Descriptor {
     name: "land.battles-log",
-    version: 1,
+    version: 2,
     title: "Land battles",
     shape: Shape::Log,
     key: "One occurrence per land battle (combat, start_hour), born when first observed in LandBattles or LandBattleEnds and amended as casualties, sides, divisions and the outcome arrive",
@@ -67,11 +72,13 @@ pub static BATTLES_LOG: Descriptor = Descriptor {
         ColumnSpec::new("result", CellKind::Text, "Ongoing, Attacker won, Defender won, or not recorded with its reason").label("Result"),
         ColumnSpec::new("country", CellKind::Value, "Every participating country's holder slot known at birth: the column a view filters on").indexed(),
         ColumnSpec::new("battle-key", CellKind::Text, "Canonical land battle key identifying the recorded combat incarnation (land:<combat>:<start> or land:<combat>:<start>:<written> for result-only ends)"),
+        ColumnSpec::new("number", CellKind::Value, "How many battles on this line of history had been named at this battle's place when it was named, this one included (1 for the first); a place is the same when its name reads the same; fixed once named").label("Number"),
+        ColumnSpec::new("province", CellKind::Text, "The name of the state holding the battle's province, from recorded place tables and definitions; fixed once the battle is numbered").label("Province"),
     ],
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "An hour where TagHolders, LandBattles or LandBattleEnds is not complete, or that no session recorded, is dark and placed as a gap; live casualties and IC lost are lower bounds until LandBattleEnds records terminal losses; a battle open when a session ends keeps its last reading beside the placed gap",
+    missing: "An hour where TagHolders, LandBattles or LandBattleEnds is not complete, or that no session recorded, is dark and placed as a gap; live casualties and IC lost are lower bounds until LandBattleEnds records terminal losses; a battle open when a session ends keeps its last reading beside the placed gap and is taken up again when the next session on the line records it; a battle is numbered at the first hour its place has a name, and its place, province and number do not change after",
 };
 
 const END_FIELDS: [&str; 17] = [
@@ -119,7 +126,7 @@ pub static DATASET: StreamDataset = StreamDataset {
     descriptor: &BATTLES_LOG,
     inputs: &INPUTS,
     kind: Kind::Log,
-    seed: Seed::RunStart,
+    seed: Seed::BranchStart,
     open,
 };
 
@@ -315,6 +322,15 @@ struct Tracked {
     id: u64,
     cells: Vec<Cell>,
     ended: bool,
+    named: Option<NameKey>,
+}
+
+struct Naming {
+    place: Cell,
+    province: Cell,
+    number: Cell,
+    key: NameKey,
+    fixed: bool,
 }
 
 type TrackedKey = (u64, i32, u8, i32);
@@ -331,6 +347,7 @@ const TRACKED: u8 = handover::OWN + 1;
 const LIVE_KEYS: u8 = handover::OWN + 2;
 const SEEN_ENDS: u8 = handover::OWN + 3;
 const ACTIVE_RESULT_ONLY: u8 = handover::OWN + 4;
+const COUNTS: u8 = handover::OWN + 5;
 
 fn put_tracked(held: &Tracked, w: &mut Writer) {
     w.i64(i64::from(held.born));
@@ -338,6 +355,10 @@ fn put_tracked(held: &Tracked, w: &mut Writer) {
     w.bool(held.ended);
     if !held.ended {
         w.list(&held.cells, |w, cell| cell.encode(w));
+        w.bool(held.named.is_some());
+        if let Some(key) = &held.named {
+            key.put(w);
+        }
     }
 }
 
@@ -346,7 +367,41 @@ fn tracked_of(r: &mut Reader<'_>) -> Result<Tracked, CodecError> {
     let id = r.u64()?;
     let ended = r.bool()?;
     let cells = if ended { Vec::new() } else { r.list(Cell::decode)? };
-    Ok(Tracked { born, id, cells, ended })
+    let named = if !ended && r.bool()? { Some(NameKey::take(r)?) } else { None };
+    Ok(Tracked { born, id, cells, ended, named })
+}
+
+fn put_count((place, count): &(Arc<str>, u32), w: &mut Writer) {
+    w.str(place);
+    w.u64(u64::from(*count));
+}
+
+fn count_of(r: &mut Reader<'_>) -> Result<(Arc<str>, u32), CodecError> {
+    let place = r.str()?;
+    let count = u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)?;
+    Ok((place, count))
+}
+
+fn place_hash(place: &str) -> u128 {
+    let mut hash = Hasher::new();
+    hash.update(place.as_bytes());
+    u128::from_le_bytes(hash.finalize().as_bytes()[..16].try_into().expect("sixteen bytes"))
+}
+
+fn number_cell(number: u32) -> Cell {
+    Cell::Value(Value::known(Fixed::integer(i128::from(number))))
+}
+
+pub fn province_name(query: Option<&PlaceQuery>, names: &Names, definitions: &Definitions) -> TextValue {
+    let Some(query) = query else { return TextValue::NotRecorded(reason(NO_PLACE)) };
+    let state = match query.state {
+        Some(state) => Some(state),
+        None => definitions.province_state(query.province).ok().flatten(),
+    };
+    match state.filter(|&state| state != 0) {
+        Some(state) => state_name(state, query.state_custom.as_deref(), query.state_owner.as_deref(), names, definitions),
+        None => TextValue::NotRecorded(reason(STATE_NOT_RECORDED)),
+    }
 }
 
 fn put_unit(_: &(), _: &mut Writer) {}
@@ -366,13 +421,17 @@ pub struct BattlesLog {
     live_keys: Kept<(u64, i32), ()>,
     seen_ends: Kept<(u64, i32), ()>,
     active_result_only: Kept<(u64, i32), ()>,
+    counts: Kept<u128, (Arc<str>, u32)>,
     told: handover::Scalars,
     keyed: Keyed,
 }
 
 pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
     let query = place_of_key(key?)?;
-    Some(Named::Cells(vec![Cell::Text(place_name(query.as_ref(), &facts.names, &facts.definitions))]))
+    Some(Named::Cells(vec![
+        Cell::Text(place_name(query.as_ref(), &facts.names, &facts.definitions)),
+        Cell::Text(province_name(query.as_ref(), &facts.names, &facts.definitions)),
+    ]))
 }
 
 impl BattlesLog {
@@ -388,6 +447,7 @@ impl BattlesLog {
             live_keys: Kept::new(),
             seen_ends: Kept::new(),
             active_result_only: Kept::new(),
+            counts: Kept::new(),
             told: handover::Scalars::default(),
             keyed: Keyed::default(),
         }
@@ -402,15 +462,44 @@ impl BattlesLog {
         self.live_keys.settle();
         self.seen_ends.settle();
         self.active_result_only.settle();
+        self.counts.settle();
     }
 
-    fn reset(&mut self) {
-        self.holding = Holding::default();
-        self.next_id = 0;
-        self.tracked.clear();
-        self.live_keys.clear();
-        self.seen_ends.clear();
-        self.active_result_only.clear();
+    fn next_number(&mut self, place: &str) -> u32 {
+        let mut slot = place_hash(place);
+        loop {
+            match self.counts.get(&slot) {
+                Some((held, count)) if **held == *place => {
+                    let (held, number) = (Arc::clone(held), count.saturating_add(1));
+                    self.counts.insert(slot, (held, number));
+                    return number;
+                }
+                Some(_) => slot = slot.wrapping_add(1),
+                None => {
+                    self.counts.insert(slot, (Arc::from(place), 1));
+                    return 1;
+                }
+            }
+        }
+    }
+
+    fn naming(&mut self, tracked: &TrackedKey, query: Option<&PlaceQuery>) -> Naming {
+        if let Some(held) = self.tracked.get(tracked)
+            && let Some(key) = &held.named
+            && let (Some(place), Some(province), Some(number)) = (held.cells.get(PLACE), held.cells.get(PROVINCE), held.cells.get(NUMBER))
+        {
+            return Naming { place: place.clone(), province: province.clone(), number: number.clone(), key: key.clone(), fixed: true };
+        }
+        let place = place_name(query, &self.names, &self.definitions);
+        let province = Cell::Text(province_name(query, &self.names, &self.definitions));
+        let key = place_key(query);
+        match &place {
+            TextValue::Known(name) => {
+                let number = number_cell(self.next_number(name.as_str()));
+                Naming { place: Cell::Text(place), province, number, key, fixed: true }
+            }
+            _ => Naming { place: Cell::Text(place), province, number: Cell::Value(Value::NotRecorded(reason(NOT_NUMBERED))), key, fixed: false },
+        }
     }
 
     fn country_index(attackers: &[u32], defenders: &[u32]) -> Vec<(u8, u64)> {
@@ -431,7 +520,7 @@ impl Stream for BattlesLog {
         self.keyed.clear();
         self.out.begin(at.hour);
         if at.fresh {
-            self.reset();
+            self.holding = Holding::default();
         }
         let _ = self.holding.update(&at.input(0), &at.input(1));
         let links = at.input(2);
@@ -511,8 +600,6 @@ impl Stream for BattlesLog {
                 state_owner_col: self.fields.state_owner,
             };
             let query = place_query(province, &place_tables);
-            let place = place_name(query.as_ref(), &self.names, &self.definitions);
-            let named = place_key(query.as_ref());
             let div_a = combat_row
                 .and_then(|r| distinct_u64(combats.u64s(self.fields.combat_attackers, r)))
                 .or_else(|| battles.number(self.fields.battle_peak_a, row).and_then(|v| u32::try_from(v).ok()));
@@ -554,9 +641,11 @@ impl Stream for BattlesLog {
             };
 
             let battle_key = LandBattleKey { combat, start_hour: start, result_only_hour: None };
+            let tracked = tracked_key(battle_key);
+            let naming = self.naming(&tracked, query.as_ref());
             let cells = vec![
                 Cell::Int(i64::from(start)),
-                Cell::Text(place),
+                naming.place,
                 slots_cell(&att_slots, att_unk),
                 slots_cell(&def_slots, def_unk),
                 casualties_cell(mp_a, true),
@@ -568,15 +657,18 @@ impl Stream for BattlesLog {
                 Cell::Text(template::known(ONGOING)),
                 Cell::Empty,
                 Cell::Key(RowKey::new(battle_key.encode())),
+                naming.number,
+                naming.province,
             ];
+            let (named, fixed) = (naming.key, naming.fixed);
 
-            let tracked = tracked_key(battle_key);
             match self.tracked.get(&tracked) {
                 Some(held) => {
                     if !held.ended && held.cells != cells {
                         let (born, id) = (held.born, held.id);
                         if let Some(held) = self.tracked.get_mut(&tracked) {
                             held.cells = cells.clone();
+                            held.named = fixed.then(|| named.clone());
                         }
                         self.keyed.set(&RowKey::new(id.to_string()), named);
                         self.out.amend(Amendment { index: Vec::new(), born, id, cells, children: Vec::new() });
@@ -586,9 +678,9 @@ impl Stream for BattlesLog {
                     let id = self.next_id;
                     self.next_id += 1;
                     let index = Self::country_index(&att_slots, &def_slots);
-                    self.keyed.set(&RowKey::new(id.to_string()), named);
+                    self.keyed.set(&RowKey::new(id.to_string()), named.clone());
                     self.out.born(Birth { id, index, cells: cells.clone(), children: Vec::new() });
-                    self.tracked.insert(tracked, Tracked { born: at.hour, id, cells, ended: false });
+                    self.tracked.insert(tracked, Tracked { born: at.hour, id, cells, ended: false, named: fixed.then_some(named) });
                 }
             }
         }
@@ -612,8 +704,6 @@ impl Stream for BattlesLog {
                 state_owner_col: self.fields.state_owner,
             };
             let query = place_query(province, &place_tables);
-            let place = place_name(query.as_ref(), &self.names, &self.definitions);
-            let named = place_key(query.as_ref());
             let resulted = ends.number(self.fields.end_result_read, row) == Some(1) || result_only;
             let winners = ends.number(self.fields.end_winners, row);
             let result_text = match (resulted, winners) {
@@ -663,9 +753,11 @@ impl Stream for BattlesLog {
                 start_hour: start,
                 result_only_hour: result_only.then_some(at.hour),
             };
+            let tracked = tracked_key(battle_key);
+            let naming = self.naming(&tracked, query.as_ref());
             let cells = vec![
                 Cell::Int(i64::from(start)),
-                Cell::Text(place),
+                naming.place,
                 slots_cell(&att_slots, att_unk),
                 slots_cell(&def_slots, def_unk),
                 casualties_cell(cas_a, cas_a_so_far),
@@ -677,9 +769,11 @@ impl Stream for BattlesLog {
                 Cell::Text(result_text),
                 Cell::Empty,
                 Cell::Key(RowKey::new(battle_key.encode())),
+                naming.number,
+                naming.province,
             ];
+            let (named, fixed) = (naming.key, naming.fixed);
 
-            let tracked = tracked_key(battle_key);
             match self.tracked.get(&tracked) {
                 Some(held) => {
                     let (born, id, was_ended) = (held.born, held.id, held.ended);
@@ -690,6 +784,7 @@ impl Stream for BattlesLog {
                         held.ended = true;
                         if differs {
                             held.cells = cells.clone();
+                            held.named = fixed.then(|| named.clone());
                         }
                     }
                     if differs {
@@ -704,9 +799,9 @@ impl Stream for BattlesLog {
                     let id = self.next_id;
                     self.next_id += 1;
                     let index = Self::country_index(&att_slots, &def_slots);
-                    self.keyed.set(&RowKey::new(id.to_string()), named);
+                    self.keyed.set(&RowKey::new(id.to_string()), named.clone());
                     self.out.born_closed(Birth { id, index, cells: cells.clone(), children: Vec::new() });
-                    self.tracked.insert(tracked, Tracked { born: at.hour, id, cells, ended: true });
+                    self.tracked.insert(tracked, Tracked { born: at.hour, id, cells, ended: true, named: fixed.then_some(named) });
                 }
             }
         }
@@ -740,7 +835,7 @@ impl Stream for BattlesLog {
 
     fn gap(&mut self, hour: i32, why: &str) {
         self.out.begin(hour);
-        self.reset();
+        self.holding = Holding::default();
         self.out.dark(Dark::Gap(Arc::from(why)));
     }
 
@@ -760,10 +855,11 @@ impl Stream for BattlesLog {
             && self.live_keys.export(LIVE_KEYS, out, put_unit)
             && self.seen_ends.export(SEEN_ENDS, out, put_unit)
             && self.active_result_only.export(ACTIVE_RESULT_ONLY, out, put_unit)
+            && self.counts.export(COUNTS, out, put_count)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[SCALARS, handover::LOG, TRACKED, LIVE_KEYS, SEEN_ENDS, ACTIVE_RESULT_ONLY])?;
+        handover::claimed(records, &[SCALARS, handover::LOG, TRACKED, LIVE_KEYS, SEEN_ENDS, ACTIVE_RESULT_ONLY, COUNTS])?;
         let mut scalars = handover::of(records, SCALARS);
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the land battles log's loose fields are not one record".to_owned());
@@ -774,7 +870,8 @@ impl Stream for BattlesLog {
         self.tracked.import(TRACKED, records, tracked_of)?;
         self.live_keys.import(LIVE_KEYS, records, unit_of)?;
         self.seen_ends.import(SEEN_ENDS, records, unit_of)?;
-        self.active_result_only.import(ACTIVE_RESULT_ONLY, records, unit_of)
+        self.active_result_only.import(ACTIVE_RESULT_ONLY, records, unit_of)?;
+        self.counts.import(COUNTS, records, count_of)
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
@@ -784,7 +881,8 @@ impl Stream for BattlesLog {
         let live_keys = self.live_keys.changed(LIVE_KEYS, out, put_unit);
         let seen_ends = self.seen_ends.changed(SEEN_ENDS, out, put_unit);
         let active_result_only = self.active_result_only.changed(ACTIVE_RESULT_ONLY, out, put_unit);
-        scalars && log && tracked && live_keys && seen_ends && active_result_only
+        let counts = self.counts.changed(COUNTS, out, put_count);
+        scalars && log && tracked && live_keys && seen_ends && active_result_only && counts
     }
 
     fn closed(&mut self, out: &mut dyn FnMut(i32, u64)) {

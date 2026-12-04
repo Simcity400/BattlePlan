@@ -190,7 +190,7 @@ fn hour_of(gain: &dataset::chart_read::Gain) -> i32 {
 }
 
 #[test]
-fn losses_lines_view_switches_between_own_and_enemy_losses_and_steps() {
+fn losses_lines_view_draws_both_losses_per_country_ranks_by_one_and_steps() {
     let campaign = synthetic_losses_campaign();
     let holders = states(&campaign, Registration::Chain(&dataset::holders::DATASET), &dataset::holders::HOLDERS.instance(dataset::holders::HOLDERS.defaults()));
     let mut out = SeriesOut::new(ABSENT);
@@ -227,10 +227,23 @@ fn losses_lines_view_switches_between_own_and_enemy_losses_and_steps() {
     let Program::TimeChart(stepping) = losses_view::LINES.program else { panic!("expected time chart") };
     let taken_opts = losses_view::LINES.options([]).unwrap();
     let taken_model = (stepping.project)(&taken_opts, &slice, &beside, 1).unwrap();
-    assert_eq!(taken_model.spec.0.measure.as_ref(), "Own losses");
+    assert_eq!(taken_model.spec.0.measure.as_ref(), "Air kills & losses");
+    assert_eq!(losses_view::RANK_BY.label, "Rank by");
     let taken_keys: Vec<String> = taken_model.keys().map(|k| k.as_str().to_owned()).collect();
-    assert_eq!(taken_keys, vec!["KRR".to_owned(), "MNN".to_owned()], "a line is a country through its slots");
-    match taken_model.answer(&RowKey::from("KRR"), 1) {
+    assert_eq!(taken_keys, ["KRR~part0", "KRR~part1", "MNN~part0", "MNN~part1"], "a country through its slots draws its own losses and enemy losses together");
+    let named = |model: &widget_time_chart::TimeChartModel, key: &str| (model.name(&RowKey::from(key)).and_then(TextValue::text).map(|t| t.as_str().to_owned()), model.role(&RowKey::from(key)), model.paint(&RowKey::from(key)));
+    assert_eq!(named(&taken_model, "KRR~part1"), (Some("Korrland · Enemy losses".to_owned()), widget_time_chart::Role::Primary, Paint::Series(0)));
+    assert_eq!(named(&taken_model, "KRR~part0"), (Some("Korrland · Own losses".to_owned()), widget_time_chart::Role::Comparison, Paint::Series(0)), "own losses are the country's secondary line in its own colour");
+    let at = |key: &str| match taken_model.answer(&RowKey::from(key), 1) {
+        Some(widget_time_chart::Answer::At { value, .. }) => value.measured(),
+        other => panic!("{key}: {other:?}"),
+    };
+    assert_eq!(
+        [at("KRR~part0"), at("KRR~part1"), at("MNN~part0"), at("MNN~part1")],
+        [Some(Fixed::new(800_000, 5).unwrap()), Some(Fixed::new(200_000, 5).unwrap()), Some(Fixed::new(100_000, 5).unwrap()), Some(Fixed::new(500_000, 5).unwrap())],
+        "the hour's hover lists every line, so it gives both losses of each country at the date"
+    );
+    match taken_model.answer(&RowKey::from("KRR~part0"), 1) {
         Some(widget_time_chart::Answer::At { value: value @ Value::Partial { bound: Bound::AtLeast, .. }, .. }) => {
             assert_eq!(value.measured(), Some(Fixed::new(800_000, 5).unwrap()));
             let spoken = widget_core::fact::printed(&value, &taken_model.spec.0.format).spoken;
@@ -244,9 +257,14 @@ fn losses_lines_view_switches_between_own_and_enemy_losses_and_steps() {
         .options([("measure".to_owned(), OptionValue::Choice(Arc::from("dealt")))])
         .unwrap();
     let dealt_model = (stepping.project)(&dealt_opts, &slice, &beside, 1).unwrap();
-    assert_eq!(dealt_model.spec.0.measure.as_ref(), "Enemy losses");
     let dealt_keys: Vec<String> = dealt_model.keys().map(|k| k.as_str().to_owned()).collect();
-    assert_eq!(dealt_keys, vec!["KRR".to_owned(), "MNN".to_owned()]);
+    assert_eq!(dealt_keys, taken_keys, "rank by changes only the ranking, never which lines a country draws");
+    let top = |rank: &str| {
+        let opts = losses_view::LINES.options([("measure".to_owned(), OptionValue::Choice(Arc::from(rank))), ("top".to_owned(), OptionValue::Count(Some(1)))]).unwrap();
+        (stepping.project)(&opts, &slice, &beside, 1).unwrap().keys().map(|k| k.as_str().to_owned()).collect::<Vec<String>>()
+    };
+    assert_eq!(top("taken"), ["KRR~part0", "KRR~part1"], "ranked by own losses, Korrland (8) leads Mennish (1), and both its lines are drawn");
+    assert_eq!(top("dealt"), ["MNN~part0", "MNN~part1"], "ranked by enemy losses, Mennish (5) leads Korrland (2)");
 
     let mut stepped = (stepping.project)(&taken_opts, &slice, &beside, 1).unwrap();
     let appended = edge.append(&mut source, 2);

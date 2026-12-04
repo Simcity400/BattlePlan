@@ -6,7 +6,7 @@ use widget_core::Direction;
 use widget_core::model::Valid;
 use widget_table::TableModel;
 
-use crate::designs::{DESIGNS, EQUIPMENT, STATE};
+use crate::designs::{CURRENT, DESIGNS, EQUIPMENT, STATE};
 use crate::organisations::filter_country_rows;
 
 const OPTIONS: &[OptionSpec] = &[COUNTRY];
@@ -20,7 +20,7 @@ pub const LINK: Link = Link { detail: DETAIL, subject: Subject::Key(|key| crate:
 const LOOK: TableLook = TableLook {
     who: "Design",
     countries: false,
-    shown: &[Shown::Text(EQUIPMENT.key), Shown::Text(STATE.key)],
+    shown: &[Shown::Text(EQUIPMENT.key), Shown::Status { key: STATE.key, running: CURRENT }],
     sort: Some((STATE.key, Direction::Ascending)),
     ranked: false,
     absent: "The recording holds no reading for this design at this hour.",

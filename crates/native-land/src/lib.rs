@@ -59,7 +59,6 @@ pub static DATASETS: &[dataset::Registration] = &[
 
 pub static VIEWS: &[&views::View] = &[
     &generals::LAND,
-    &generals::NAVY,
     &decorated_view::TABLE,
     &template_view::TABLE,
     &equipment_view::EQUIPMENT,

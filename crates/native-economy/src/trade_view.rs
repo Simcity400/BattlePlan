@@ -4,8 +4,9 @@ use dataset::State;
 use dataset::rows::reason;
 use game_model::resources::DECIMALS;
 use views::common::COUNTRY;
-use views::flow::{FlowLook, flow};
-use views::matrix::{MatrixLook, Rank, matrix};
+use views::common::COUNTRIES;
+use views::flow::{Chosen, FlowLook, SHOWN, between, chosen_flow};
+use views::matrix::{self, MatrixLook, Ranking, matrix_of};
 use views::pairs;
 use views::series::{LABELS, Labels, OPTIONS};
 use views::{Beside, Choose, Family, Options, Population, Program, Read, Side, View};
@@ -21,9 +22,8 @@ pub const NO_COUNTRY: &str = "Choose a country to see its trade by partner and r
 
 const OUT_OF_RANGE: &str = "The recorded trade balance is out of range";
 const UNHELD: &str = "No country holds this tag at this hour.";
-const NO_FACTORIES: &str = "This view reads no factory totals (world.factories) to rank top countries.";
 const FLOW_READS: &[Read] = &[Read { dataset: &TRADE, params: &[] }, LABELS];
-const MATRIX_READS: &[Read] = &[Read { dataset: &TRADE, params: &[] }, LABELS, Read { dataset: &dataset::factories::FACTORIES, params: &[] }];
+const MATRIX_READS: &[Read] = &[Read { dataset: &TRADE, params: &[] }, LABELS];
 const TABLE_OPTIONS: &[views::OptionSpec] = &[COUNTRY];
 
 const FLOW_LOOK: FlowLook = FlowLook {
@@ -47,7 +47,8 @@ const MATRIX_LOOK: MatrixLook = MatrixLook {
     scale: trade_scale,
     unread: TRADE_UNREAD,
     unheld: UNHELD,
-    rank: Some(Rank { by: &dataset::factories::FACTORIES, column: "all.built", none: NO_FACTORIES }),
+    rank: None,
+    facts: &[],
 };
 
 pub(crate) fn chosen_slot(options: &Options, beside: &Beside<'_>, prompt: &str) -> Result<(u64, TextValue), String> {
@@ -93,8 +94,10 @@ fn partner_who(labels: &Labels, slot: u64) -> Who {
     }
 }
 
-fn trade_flow(_: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<FlowModel>, String> {
-    flow(&FLOW_LOOK, state, beside, hour)
+const BETWEEN: views::OptionSpec = between(&[("touching", "Their trade with anyone"), ("between", "Only trade between them")]);
+
+fn trade_flow(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<FlowModel>, String> {
+    chosen_flow(&FLOW_LOOK, &Chosen::of(options), state, beside, hour)
 }
 
 fn trade_table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
@@ -176,13 +179,13 @@ pub static FLOW_VIEW: View = View {
     label: "Flow",
     family: Family::Flow,
     reads: FLOW_READS,
-    options: &[],
+    options: &[SHOWN, COUNTRIES, BETWEEN],
     choose: None,
     program: Program::Stamped(views::Stamped::Flow(trade_flow)),
 };
 
 fn trade_matrix(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MatrixModel>, String> {
-    matrix(&MATRIX_LOOK, options, state, beside, hour)
+    matrix_of(&MATRIX_LOOK, matrix::Chosen::Both, Ranking::Traffic, options, state, beside, hour)
 }
 
 pub static TABLE_VIEW: View = View {

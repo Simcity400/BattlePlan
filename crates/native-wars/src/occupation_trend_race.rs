@@ -11,7 +11,7 @@ use widget_core::model::{Cell, Column, RowKey, Table, Valid};
 use widget_core::{Format, NumberFormat, Percent, Value};
 
 use crate::occupation_trend::MEASURE;
-use crate::occupiers::{ABSENT, COMPLIANCE, COMPLIED, OCCUPIERS, RESISTANCE, RESISTED};
+use crate::occupiers::{ABSENT, COMPLIANCE, COMPLIED, HELD, OCCUPIERS, RESISTANCE, RESISTED, STATES};
 
 const READS: &[Read] = &[Read { dataset: &OCCUPIERS, params: &[] }, LABELS];
 
@@ -19,6 +19,7 @@ pub const RANK: OptionSpec = OptionSpec { name: "rank", label: "Rank both measur
 pub const DIGITS: OptionSpec = OptionSpec { name: "digits", label: "Decimals in chart labels", kind: OptionKind::Count { min: 0, max: 5, default: Some(2) } };
 const OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, MEASURE, RANK, DIGITS];
 const OTHER: &str = "other";
+const HELD_STATES: &str = "held";
 
 pub fn format(options: &Options) -> Format {
     match options.count(DIGITS.name).and_then(|digits| u8::try_from(digits).ok()) {
@@ -55,10 +56,10 @@ fn race(options: &Options, state: &State, population: &Population, _: &Beside<'_
     let mut columns = table.columns().to_vec();
     columns[value].label = Arc::from(label(first));
     columns.extend(second.map(|part| Column::new(OTHER, label(part))));
-    let others: HashMap<&str, &Cell> = match second {
-        Some(part) => (0..table.len()).filter(|&at| part_of(at) == Some(i64::from(part))).map(|at| (base(&table.rows()[at].key), &table.rows()[at].cells[value])).collect(),
-        None => HashMap::new(),
-    };
+    columns.push(Column::new(HELD_STATES, STATES.label).format(Format::Integer));
+    let of_part = |part: u32| -> HashMap<&str, &Cell> { (0..table.len()).filter(|&at| part_of(at) == Some(i64::from(part))).map(|at| (base(&table.rows()[at].key), &table.rows()[at].cells[value])).collect() };
+    let others: HashMap<&str, &Cell> = second.map_or_else(HashMap::new, of_part);
+    let held = of_part(HELD);
     let mut filtered = Table::new(columns);
     for (at, row) in table.rows().iter().enumerate() {
         if part_of(at) != Some(i64::from(first)) {
@@ -68,6 +69,7 @@ fn race(options: &Options, state: &State, population: &Population, _: &Beside<'_
         if second.is_some() {
             cells.push(others.get(base(&row.key)).map_or_else(|| Cell::Value(Value::NotRecorded(reason(ABSENT))), |&cell| cell.clone()));
         }
+        cells.push(held.get(base(&row.key)).map_or(Cell::Empty, |&cell| cell.clone()));
         let _ = filtered.push(RowKey::from(base(&row.key)), cells);
     }
     let measure = if second.is_some() { Bind::stacked_pair(RESISTANCE.key, OTHER) } else { Bind::race(RESISTANCE.key) };
@@ -75,6 +77,7 @@ fn race(options: &Options, state: &State, population: &Population, _: &Beside<'_
         ranks: true,
         format: Some(format(options)),
         label: Some(Arc::from(label(first))),
+        facts: vec![Arc::from(HELD_STATES)],
         ..views::common::countries(measure, options)
     };
     let pop = widget_bars::Population {
@@ -136,6 +139,8 @@ mod tests {
             (part_key(1, COMPLIED), Held::Value(2_000_000)),
             (part_key(2, RESISTED), Held::Missing(Arc::from(UNRECORDED))),
             (part_key(2, COMPLIED), Held::Value(1_000_000)),
+            (part_key(1, HELD), Held::Value(4)),
+            (part_key(2, HELD), Held::Missing(Arc::from(crate::occupiers::STATES_UNRECORDED))),
         ]);
         let sides = [Side::Read(countries_state())];
         let beside = Beside::new(RACE.beside(), &sides);
@@ -153,6 +158,10 @@ mod tests {
         assert!(matches!(model.rows.cell(2, val_col), Cell::Value(Value::NotRecorded(why)) if why.as_str() == UNRECORDED));
         assert_eq!(model.spec.0.axis_format, Format::Percent2);
         assert!(model.spec.0.ranks);
+        let states = model.rows.columns().iter().position(|c| c.key.starts_with(col::FACT) && &*c.label == "States").expect("the number of states is a hover fact");
+        assert_eq!(model.rows.cell(0, states).value(), Some(&Value::known(Fixed::from(4))), "a bar's hover gives the number of states behind its average");
+        assert!(matches!(model.rows.cell(2, states), Cell::Value(Value::NotRecorded(_))), "a count not recorded is a dash");
+        assert_eq!(model.rows.cell(1, states), &Cell::Empty, "a count the hour does not hold is no line");
 
         let chosen = RACE.options(vec![("countries".into(), OptionValue::Countries(vec![Arc::from("Q00")]))]).unwrap();
         let one = project(&chosen, &labeled, &pop, &beside, 10).unwrap();

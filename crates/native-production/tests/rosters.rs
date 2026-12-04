@@ -363,6 +363,13 @@ fn production_lines_dataset_and_view_compute_rates_outputs_mios_refusals_and_rek
     let pos_a = model.rows().position(&RowKey::new(row_a.as_str())).unwrap();
     let detail_a = model.rows().info(pos_a).detail.as_ref().expect("production line row opens line breakdown detail");
     assert_eq!((detail_a.detail.as_ref(), detail_a.subject.as_ref()), (lines_view::DETAIL, row_a.as_str()));
+    let factories = model.columns().iter().position(|c| &*c.key == lines::ACTIVE.key).unwrap();
+    assert_eq!(model.look(factories).kind, widget_table::Kind::OutOf, "factories read as assigned of the assignable maximum");
+    assert!(model.columns().iter().all(|c| ![lines::MAX.key, lines::REQUESTED.key].contains(&&*c.key)), "the maximum and requested factories are not columns of their own");
+    let at = model.rows().position(&RowKey::new(row_a)).unwrap();
+    let widget_table::TableCell::Figure(figure) = model.rows().cell(at, factories) else { panic!("factories is a figure") };
+    assert_eq!((&figure.value, &figure.of), (&Value::known(Fixed::from(12)), &Some(Value::known(Fixed::from(20)))));
+    assert_eq!(figure.tips.iter().map(|tip| (&*tip.label, &tip.figure)).collect::<Vec<_>>(), [("Requested", &widget_table::TipFigure::Value(Value::known(Fixed::from(15)), widget_core::Format::Integer))], "requested factories are a hover fact");
 }
 
 #[test]
@@ -394,6 +401,12 @@ fn equipment_designs_dataset_and_view_track_obsolete_state_types_and_refusals() 
     let model = project(view, Some("KQA"), h2, BASE_HOUR + 2).unwrap();
     let keys = widget_table::sorted_keys(&model, &TableState::default());
     assert_eq!(keys.iter().map(RowKey::as_str).collect::<Vec<_>>(), [carbine_key.as_str(), cannon_key.as_str()], "Current sorts before Obsolete");
+    let state = model.columns().iter().position(|c| &*c.key == designs::STATE.key).unwrap();
+    assert_eq!(model.look(state).kind, widget_table::Kind::Status, "a design's state is a status dot");
+    for (key, word, tone) in [(&carbine_key, "Current", widget_table::Tone::Positive), (&cannon_key, "Obsolete", widget_table::Tone::Muted)] {
+        let widget_table::TableCell::Status(status) = model.rows().cell(model.rows().position(&RowKey::from(key.as_str())).unwrap(), state) else { panic!("state is a status cell") };
+        assert_eq!((status.word.text().map(Text::as_str), status.mark, status.tone), (Some(word), widget_table::StatusMark::Dot, tone), "the dot speaks its state");
+    }
     for (key, variant) in [(&carbine_key, CARBINE), (&cannon_key, CANNON)] {
         assert_eq!(linked(&model, key), Some((designs_view::DETAIL.to_owned(), format!("design:{variant}"))), "a design row opens the equipment designer for its variant");
     }

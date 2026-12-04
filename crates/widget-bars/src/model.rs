@@ -47,6 +47,7 @@ pub struct BarsSpec {
     pub unsplit: Option<Arc<str>>,
     pub empty: Option<Arc<str>>,
     pub warnings: Arc<[Arc<str>]>,
+    pub info: Option<Arc<str>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -129,6 +130,11 @@ pub mod col {
     pub const OUT: &str = "out";
     pub const CAPTION: &str = "caption";
     pub const PART: &str = "part:";
+    pub const FACT: &str = "fact:";
+
+    pub fn fact(k: usize) -> String {
+        format!("{FACT}{k}")
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -225,6 +231,13 @@ impl fmt::Display for BuildError {
 
 impl std::error::Error for BuildError {}
 
+struct PendingFact {
+    row: usize,
+    label: Arc<str>,
+    cell: Cell,
+    format: Option<Format>,
+}
+
 pub struct BarsBuilder {
     hour: i32,
     spec: BarsSpec,
@@ -232,6 +245,7 @@ pub struct BarsBuilder {
     error: Option<BuildError>,
     sort: Option<Direction>,
     split: bool,
+    facts: Vec<PendingFact>,
 }
 
 pub const NO_PARTS: &str = "The breakdown is not recorded: no parts are declared for it.";
@@ -318,6 +332,20 @@ impl RowMut<'_> {
 
     pub fn status(self, status: TextValue) -> Self {
         self.set(col::STATUS, Cell::Text(status), "status")
+    }
+
+    pub fn fact(self, label: &str, text: TextValue) -> Self {
+        if let Some(row) = self.row {
+            self.b.add_fact(row, label, Cell::Text(text), None);
+        }
+        self
+    }
+
+    pub fn fact_value(self, label: &str, value: Value, format: Format) -> Self {
+        if let Some(row) = self.row {
+            self.b.add_fact(row, label, Cell::Value(value), Some(format));
+        }
+        self
     }
 }
 
@@ -444,12 +472,61 @@ impl BarsBuilder {
                 unsplit: None,
                 empty: None,
                 warnings: Arc::from([]),
+                info: None,
             },
             table: Table::new(columns),
             error: None,
             sort: None,
             split: false,
+            facts: Vec::new(),
         }
+    }
+
+    fn add_fact(&mut self, row: usize, label: &str, cell: Cell, format: Option<Format>) {
+        self.facts.push(PendingFact { row, label: Arc::from(label), cell, format });
+    }
+
+    pub(crate) fn fact_of(&mut self, key: &RowKey, label: &Arc<str>, cell: Cell, format: &Format) {
+        if let Some(row) = self.table.position(key) {
+            let format = matches!(cell, Cell::Value(_)).then(|| format.clone());
+            self.facts.push(PendingFact { row, label: label.clone(), cell, format });
+        }
+    }
+
+    fn place_facts(&mut self) {
+        let facts = std::mem::take(&mut self.facts);
+        if facts.is_empty() {
+            return;
+        }
+        let mut labels: Vec<(Arc<str>, Option<Format>)> = Vec::new();
+        for f in &facts {
+            match labels.iter_mut().find(|(l, _)| *l == f.label) {
+                Some((_, format)) => {
+                    if format.is_none() {
+                        format.clone_from(&f.format);
+                    }
+                }
+                None => labels.push((f.label.clone(), f.format.clone())),
+            }
+        }
+        let mut columns = self.table.columns().to_vec();
+        let first = columns.len();
+        columns.extend(labels.iter().enumerate().map(|(k, (label, format))| Column::new(col::fact(k), label.clone()).format(format.clone().unwrap_or(Format::Integer))));
+        let mut table = Table::new(columns);
+        for r in self.table.rows() {
+            let mut cells = r.cells.clone();
+            cells.resize(first + labels.len(), Cell::Empty);
+            if table.push(r.key.clone(), cells).is_err() {
+                self.fail(BuildError::DuplicateKey(r.key.clone()));
+                return;
+            }
+        }
+        for f in facts {
+            if let Some(k) = labels.iter().position(|(l, _)| *l == f.label) {
+                table.set(f.row, first + k, f.cell);
+            }
+        }
+        self.table = table;
     }
 
     fn with_parts(mut self, parts: &[PartSpec], format: &Format, at: usize) -> Self {
@@ -629,6 +706,11 @@ impl BarsBuilder {
         self
     }
 
+    pub fn info(&mut self, line: &str) -> &mut Self {
+        self.spec.info = Some(line.into());
+        self
+    }
+
     pub fn caption(&mut self, caption: TextValue, right: Option<&str>) -> &mut Self {
         self.spec.caption = Some(caption);
         self.spec.caption_right = right.map(Into::into);
@@ -643,6 +725,15 @@ impl BarsBuilder {
         let mut columns = self.table.columns().to_vec();
         columns.push(Column::new(col::STATUS, label));
         self.table = Table::new(columns);
+        self
+    }
+
+    pub fn noted(&mut self) -> &mut Self {
+        if self.table.column(col::READOUT).is_some() && self.table.column(col::READOUT_NOTE).is_none() {
+            let mut columns = self.table.columns().to_vec();
+            columns.push(Column::new(col::READOUT_NOTE, col::READOUT_NOTE));
+            self.table = Table::new(columns);
+        }
         self
     }
 
@@ -710,6 +801,7 @@ impl BarsBuilder {
     }
 
     pub(crate) fn finish(mut self) -> Result<BarsModel, BuildError> {
+        self.place_facts();
         if let Some(e) = self.error {
             return Err(e);
         }
@@ -802,6 +894,7 @@ impl Codec for BarsSpec {
         w.opt(&self.unsplit, |w, s| w.str(s));
         w.opt(&self.empty, |w, s| w.str(s));
         w.list(&self.warnings, |w, s| w.str(s));
+        w.opt(&self.info, |w, s| w.str(s));
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -824,7 +917,8 @@ impl Codec for BarsSpec {
         let unsplit = r.opt(Reader::str)?;
         let empty = r.opt(Reader::str)?;
         let warnings = r.list(Reader::str)?.into();
-        Ok(BarsSpec { form, axis, scale_max, axis_format, unit, caption, caption_right, left_header, right_header, readout_header, ranks, top, followed, unranked, unsplit, empty, warnings })
+        let info = r.opt(Reader::str)?;
+        Ok(BarsSpec { form, axis, scale_max, axis_format, unit, caption, caption_right, left_header, right_header, readout_header, ranks, top, followed, unranked, unsplit, empty, warnings, info })
     }
 }
 

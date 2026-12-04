@@ -66,6 +66,16 @@ fn replay_gains(replay: &mut HistoryReplay, gains: &[(i32, Gain)], after: Option
     }
 }
 
+pub const TAG: &str = "Tag";
+const NO_TAG: &str = "No one country held this side's slot when it joined, so it has no tag here.";
+
+fn side_tag(countries: &Labels, slot: u64, hour: i32) -> TextValue {
+    match countries.tenancy().map(|t| (t, t.at(slot, hour))) {
+        Some((t, Holding::One(country))) => Text::new(t.id(country).as_ref()).map_or_else(|_| TextValue::NotRecorded(reason(NO_TAG)), TextValue::Known),
+        _ => TextValue::NotRecorded(reason(NO_TAG)),
+    }
+}
+
 fn war_title(lead_name: TextValue) -> TextValue {
     match lead_name {
         TextValue::Known(text) => match Text::new(format!("Civil war in {}", text.as_str())) {
@@ -254,6 +264,7 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
             };
             run = run
                 .label(side_name)
+                .fact(TAG, side_tag(&countries, u64::from(side.slot), side.first))
                 .since(if side.held_before { Since::HeldBefore } else { Since::Seen })
                 .until(if side.unseen { Until::Unseen } else { Until::Seen });
             if let Some(paint) = side_paint {
@@ -381,6 +392,10 @@ mod tests {
         assert!(model.runs.row(&run_key("cw:1:1", "war")).is_some());
         let missing_side = model.lanes.position(&RowKey::from("cw:4:4:s:9")).expect("side 9 lane");
         assert!(matches!(model.lanes.cell(missing_side, L::Name.at()), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("No country held slot 9")));
+        let tag = |m: &TimelineModel, lane: &str, id: &str| m.runs.row(&run_key(lane, id)).map(|r| r.cells[widget_timeline::RUNS.len()].clone());
+        assert_eq!(model.runs.columns().get(widget_timeline::RUNS.len()).map(|c| &*c.label), Some(TAG), "a side's tag is a hover fact of its run");
+        assert_eq!(tag(&model, "cw:1:1:s:1", "s:1"), Some(known("KQA")));
+        assert!(matches!(tag(&model, "cw:4:4:s:9", "s:9"), Some(Cell::Text(TextValue::NotRecorded(_)))), "a side no one country held has no tag, never a guessed one");
 
         let mut moved = (*Arc::new(dataset::testing::holders_of(&countries, 0))).clone();
         let mut table = Table::new(moved.table.columns().to_vec());
@@ -402,6 +417,7 @@ mod tests {
         assert_eq!(earlier.lanes.cell(at, L::Name.at()).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Civil war in Ortavia"), "a war begun while KQZ held slot 1 is named for KQZ, not for KQA who took the slot later");
         let side = earlier.lanes.position(&RowKey::from("cw:1:1:s:1")).expect("side 1");
         assert_eq!(earlier.lanes.cell(side, L::Name.at()).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Ortavia"));
+        assert_eq!(tag(&earlier, "cw:1:1:s:1", "s:1"), Some(known("KQZ")), "the tag is the one the side held when it joined");
 
         let ongoing_only = DEFAULT.options(vec![("ended".into(), OptionValue::Toggle(false))]).unwrap();
         let filtered = project(&ongoing_only, &Slice { window: Arc::clone(&window), through: 6 }, &beside, 6).unwrap();

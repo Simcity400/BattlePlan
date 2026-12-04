@@ -10,6 +10,7 @@ use widget_bars::{BarsBuilder, BarsModel, PartSpec, Readout, Who};
 use widget_core::model::{Cell, Paint, Valid};
 use widget_core::{Fixed, Text, TextValue, Value};
 
+use crate::sea_regions::{PICKED_SEA_REGIONS, SEA_REGIONS, picked, pin_first, sea_region_label};
 use crate::mines::{COL_NAME, COL_REGION, COL_TOTAL, MINES, NEGATIVE_MINES, OVERFLOW_MINES, PART_PREFIX, mines_format, partial_region_name};
 
 pub const ORDER: OptionSpec = OptionSpec {
@@ -21,13 +22,14 @@ pub const ORDER: OptionSpec = OptionSpec {
     },
 };
 
-pub const READS: &[Read] = &[Read { dataset: &MINES, params: &[] }, LABELS];
-pub const OPTIONS: &[OptionSpec] = &[ORDER, COUNTRIES];
+pub const READS: &[Read] = &[Read { dataset: &MINES, params: &[] }, LABELS, Read { dataset: &SEA_REGIONS, params: &[] }];
+pub const OPTIONS: &[OptionSpec] = &[ORDER, COUNTRIES, PICKED_SEA_REGIONS];
 const NO_COUNTRIES_READ: &str = "This view reads no country names (world.countries), so mine owners cannot be named.";
 const UNRANKED_WHY: &str = "One or more sea regions have unrecorded mine totals at this hour.";
 const TOTAL_MISSING: &str = "Mine total was not recorded for this sea region";
 const PART_MISSING: &str = "Owner mine count was not recorded for this sea region";
 const REGION_NAME_ABSENT: &str = "The naval.mines table holds no region name cell for this row";
+const PICKED_NAME_ABSENT: &str = "The recording's sea regions do not name this region at this hour";
 
 fn u32_cell(cell: &Cell) -> Option<u32> {
     cell.value()?.measured().and_then(|f| (f.scale() == 0).then(|| u32::try_from(f.trunc()).ok()).flatten())
@@ -213,6 +215,12 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
         });
     }
 
+    let zero_parts: Vec<(Arc<str>, Value)> = part_cols.iter().map(|(_, _, key)| (Arc::clone(key), Value::Zero)).collect();
+    pin_first(&mut entries, &picked(options), None, |entry| entry.region, |region| {
+        let name = sea_region_label(beside, region).unwrap_or_else(|| partial_region_name(region, PICKED_NAME_ABSENT));
+        MineEntry { region, sort_name: String::new(), name, sort_total: Some(Fixed::ZERO), whole: Value::Zero, parts: zero_parts.clone(), readout: mines_readout(&Value::Zero) }
+    });
+
     let mut b = BarsBuilder::shares(hour, "Mines", mines_format(), &part_specs);
     b.unit("mines");
     if unranked && !by_name {
@@ -347,6 +355,20 @@ mod tests {
         assert!(only_kqa.spec.0.unranked.is_none());
         let readout_col = only_kqa.rows.column(col::READOUT).unwrap();
         assert_eq!(only_kqa.rows.cell(0, readout_col), &Cell::Text(TextValue::Known(Text::new("6 mines").unwrap())));
+
+        let mut seas = Table::new(vec![Column::new("name", "Sea region")]);
+        seas.push(RowKey::from("15"), vec![Cell::Text(TextValue::Known(Text::new("Quiet Reach").unwrap()))]).unwrap();
+        let sides = [Side::Read(Arc::new(countries_state())), Side::Read(Arc::new(State::new(seas)))];
+        let beside = Beside::new(MINEFIELDS.beside(), &sides);
+        let picked_opts = MINEFIELDS.options([("regions".to_owned(), OptionValue::Rows(vec![Arc::from("15"), Arc::from("10")]))]).unwrap();
+        let picked = project(&picked_opts, &state, &Population::default(), &beside, 10).unwrap();
+        let keys: Vec<&str> = picked.rows.rows().iter().map(|r| r.key.as_str()).collect();
+        assert_eq!(keys, ["15", "10", "12"], "chosen regions first in their order, an idle one kept, then the other mined regions");
+        let name_col = picked.rows.column(col::NAME).unwrap();
+        let whole_col = picked.rows.column(col::WHOLE).unwrap();
+        assert_eq!(picked.rows.cell(0, name_col), &Cell::Text(TextValue::Known(Text::new("Quiet Reach").unwrap())));
+        assert_eq!(picked.rows.cell(0, whole_col), &Cell::Value(Value::Zero), "an idle chosen region holds a known zero");
+        assert_eq!(picked.rows.cell(0, picked.rows.column(col::READOUT).unwrap()), &Cell::Text(TextValue::Known(Text::new("0 mines").unwrap())));
 
         let empty_beside = Beside::NONE;
         assert!(project(&options, &state, &Population::default(), &empty_beside, 10).is_err());

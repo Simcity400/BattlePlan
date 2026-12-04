@@ -256,6 +256,16 @@ fn licences_count_each_licensing_pair_and_flow_from_licensor_to_licensee() {
     assert_eq!(edge("l:0", "r:2"), Value::known(Fixed::from(1_i64)));
     let node = model.nodes.position(&RowKey::from("l:0")).unwrap();
     assert_eq!(model.nodes.cell(node, model.nodes.column(flow_col::NAME).unwrap()).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Korr Republic"));
+    let edges_with = |pairs: Vec<(String, OptionValue)>| {
+        let chosen = program(&LICENCES_VIEW.options(pairs).unwrap(), h0, &h0.population, &beside, 0).unwrap();
+        chosen.edges.rows().iter().map(|r| r.key.as_str().to_owned()).collect::<Vec<_>>()
+    };
+    let countries = |tags: &[&str]| ("countries".to_owned(), OptionValue::Countries(tags.iter().map(|t| Arc::from(*t)).collect()));
+    let between = ("between".to_owned(), OptionValue::Choice(Arc::from("between")));
+    assert_eq!(edges_with(vec![countries(&["MNN"])]), [widget_flow::edge_key("l:0", "r:1").as_str().to_owned()], "a chosen country shows its licences with anyone");
+    assert_eq!(edges_with(vec![countries(&["KRR", "PQQ"]), between.clone()]), [widget_flow::edge_key("l:0", "r:2").as_str().to_owned()], "only licences between the chosen countries");
+    assert!(edges_with(vec![countries(&["MNN"]), between]).is_empty(), "one chosen country has no licences between chosen countries");
+    assert_eq!(edges_with(vec![("top".to_owned(), OptionValue::Count(Some(1)))]).len(), 2, "Countries shown folds the rest into others but reads every licence");
     let refused = at(&states, LICENCES_GONE);
     assert!(program(&options, refused, &refused.population, &beside, hour(LICENCES_GONE)).is_err());
     assert_eq!((LICENCES_VIEW.kind, LICENCES_VIEW.view, LICENCES_VIEW.title, LICENCES_VIEW.label), ("production-licences", "default", "Production licences", "Flow"));
