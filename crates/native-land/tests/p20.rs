@@ -580,6 +580,21 @@ fn land_battles_view_projects_pair_columns_live_marker_flags_gaps_and_empty() {
     assert_eq!(model.rows().key(3).as_str(), "22-0");
     assert!(!model.rows().info(0).live);
     assert!(model.rows().info(3).live);
+    let side_tips: Vec<(&str, Option<&str>, bool)> = model
+        .rows()
+        .info(0)
+        .tips
+        .iter()
+        .map(|t| match &t.figure {
+            TipFigure::Text(text) => (&*t.label, text.text().map(|n| n.as_str()), t.divider),
+            TipFigure::Value(..) => (&*t.label, None, t.divider),
+        })
+        .collect();
+    assert_eq!(
+        side_tips,
+        [(battles_log_view::ATTACKERS, Some("Korr Republic"), true), (battles_log_view::DEFENDERS, Some("Menn Directorate"), false)],
+        "the hover names each side's countries as they were at the battle"
+    );
     for (at, row) in page.rows.iter().rev().enumerate() {
         let key = battles_log::battle_key(&row.occurrence).expect("every tracked battle carries its key");
         let detail = model.rows().info(at).detail.clone().expect("a battle row opens the battle window");
