@@ -1,13 +1,10 @@
 use std::collections::BTreeMap;
-use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 use scene_style::Density;
 use widget_core::value::Direction;
 
 use crate::model::{BarsMode, Kind, Ranks, TableCell, TableModel};
-
-pub const WIDTHS: RangeInclusive<u16> = 40..=1000;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct ColumnChoice {
@@ -63,7 +60,7 @@ impl Choices {
     }
 
     pub fn width(&self, key: &str) -> Option<f32> {
-        self.column(key).width.filter(|w| WIDTHS.contains(w)).map(f32::from)
+        self.column(key).width.map(f32::from)
     }
 
     pub fn widths_set(&self) -> bool {

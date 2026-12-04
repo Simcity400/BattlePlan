@@ -9,7 +9,6 @@ use widget_core::value::Direction;
 use widget_core::{Button, Ctx, Drawn, Family, Hit, Input, Intent, Nav, Out, Previous, Rows, Shown};
 
 use crate::facts::{self, name_of};
-use crate::choices::WIDTHS;
 use crate::layout::{self, Mark, Resize, TableLayout, TableState, TableTarget};
 use crate::marks;
 use crate::model::{Kind, TableCell, TableModel};
@@ -205,7 +204,7 @@ fn activate(model: &TableModel, l: &TableLayout, s: &mut TableState, target: &Ta
     }
 }
 
-fn resize(model: &TableModel, l: &TableLayout, s: &mut TableState, input: &Input<TableTarget>) -> bool {
+fn resize(model: &TableModel, l: &TableLayout, s: &mut TableState, input: &Input<TableTarget>, cx: &Ctx<'_>) -> bool {
     match (input, &s.resizing) {
         (Input::Press { at, over: Some(Hit { target: TableTarget::Edge(key), .. }), button: Button::Primary }, _) => {
             let Some(c) = l.fit.cols.iter().find(|c| model.columns()[c.column].key == *key) else { return false };
@@ -213,8 +212,9 @@ fn resize(model: &TableModel, l: &TableLayout, s: &mut TableState, input: &Input
             true
         }
         (Input::Move { at, .. }, Some(r)) => {
-            let wanted = (r.width + at.x - r.from).round().clamp(f32::from(*WIDTHS.start()), f32::from(*WIDTHS.end()));
-            let width = u16::try_from(wanted as i64).unwrap_or(*WIDTHS.end());
+            let st = &cx.styles.table;
+            let wanted = (r.width + at.x - r.from).clamp(st.column_min_width, st.column_max_width) / cx.tokens.scale.factor();
+            let width = u16::try_from(wanted.round() as i64).unwrap_or(u16::MAX);
             let column = r.column.clone();
             if s.choices.column(&column).width != Some(width) {
                 s.choices = Arc::new(s.choices.with_column(&column, |c| c.width = Some(width)));
@@ -231,7 +231,7 @@ fn resize(model: &TableModel, l: &TableLayout, s: &mut TableState, input: &Input
 
 pub fn reduce(model: &TableModel, l: &TableLayout, state: &TableState, input: &Input<TableTarget>, cx: &Ctx<'_>) -> (TableState, Vec<Intent>) {
     let mut s = settled(model, l, state);
-    if resize(model, l, &mut s, input) {
+    if resize(model, l, &mut s, input, cx) {
         return (s, Vec::new());
     }
     let rows = l.rows(model);

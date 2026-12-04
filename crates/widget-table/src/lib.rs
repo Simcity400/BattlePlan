@@ -37,7 +37,7 @@ pub use valid::Invalid;
 
 pub use build::{BuildError, Col, ColumnMut, GroupId, PaneId, RowMut, TableBuilder, kind};
 pub use cells::{date_of, formatted, name_of, text_of};
-pub use choices::{Arranged, Choices, ColumnChoice, Menu, Saved, WIDTHS as COLUMN_WIDTHS, country_column};
+pub use choices::{Arranged, Choices, ColumnChoice, Menu, Saved, country_column};
 pub use facts::{CellFacts, Field, compose};
 pub use family::{TableFamily, exact_text, sort_after_click, sorted_keys, tooltip};
 pub use fit::{Col as FitCol, Fit};
