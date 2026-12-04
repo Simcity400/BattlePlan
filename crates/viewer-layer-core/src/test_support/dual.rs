@@ -25,6 +25,12 @@ impl Ticking {
         Self { origin: recording::Wall.now(), step, calls: AtomicU32::new(0) }
     }
 
+    pub fn past_every_deadline(step: Duration) -> Self {
+        let clock = Self::new(step);
+        clock.calls.store(1, Ordering::Relaxed);
+        clock
+    }
+
     pub fn after(&self, steps: u32) -> Instant {
         self.origin + self.step * steps
     }
@@ -514,6 +520,46 @@ pub struct Runs {
     pub kinds: Arc<Vec<Vec<Kind>>>,
     pub tables: Vec<TableId>,
     pub hours: Vec<Hour>,
+}
+
+pub fn sized(table: TableId, keys: u32, hours: u32, changes: u32) -> (Reader, Line, Arc<Vec<Vec<Kind>>>) {
+    let kinds: Vec<Vec<Kind>> = TableId::ALL.iter().map(|table| replay_recording::column_kind::columns(table.schema()).expect("the schema's kinds")).collect();
+    let mut writer = FileWriter::create(Vec::new()).expect("a file in memory");
+    let run = RunId(0);
+    let declared = {
+        let started = writer.begin_run(run, RunStart { first: 0, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: None, loaded: None }).expect("a run begins");
+        let fields: Vec<(ColumnKind, Class)> = table.schema().iter().map(|&kind| (ColumnKind::of(kind), Class::Hourly)).collect();
+        started.declare(TableSpec::state(recording_format::TableId::from(table), Refresh::Hourly, false, &fields))
+    };
+    let width = u16::try_from(table.schema().len()).expect("a table's width");
+    let (mut ordinals, mut held) = (Vec::with_capacity(keys as usize), vec![0i64; keys as usize]);
+    for hour in 0..hours {
+        let state = writer.run(run).expect("the run is open").state(declared).expect("the declared table");
+        if hour == 0 {
+            state.standing(WrittenStanding::Complete);
+            for key in 0..keys {
+                let ordinal = state.born(u128::from(key) + 1);
+                for column in 0..width {
+                    state.set(ordinal, column, Written::Value(Number::Number(0)));
+                }
+                ordinals.push(ordinal);
+            }
+        } else {
+            for at in 0..changes {
+                let index = ((hour * changes + at) % keys) as usize;
+                held[index] = 1 - held[index];
+                state.set(ordinals[index], 0, Written::Value(Number::Number(held[index])));
+            }
+        }
+        writer.end_hour(run, hour as Hour).expect("an hour ends");
+        if hour % 50 == 49 {
+            writer.commit().expect("a commit");
+        }
+    }
+    writer.finish_run(run).expect("the run finishes");
+    let reader = Reader::open(Arc::new(writer.into_sink()) as Arc<dyn ReadAt + Send + Sync>, Limits::ASSIGNED).expect("the reader opens the campaign");
+    let line = reader.line(0, &Choices::default()).expect("the campaign's one line");
+    (reader, line, Arc::new(kinds))
 }
 
 pub fn two_runs(seed: u64, tables: &[TableId], hours: u32, second: Hour) -> Runs {

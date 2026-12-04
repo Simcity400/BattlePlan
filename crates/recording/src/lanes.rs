@@ -13,6 +13,7 @@ pub type LaneKey = (RunId, ColumnId, Chunks);
 pub struct Buffer {
     pub plane: Arc<Plane>,
     epoch: Option<Hour>,
+    held: Option<Arc<Epoch>>,
     cursor: usize,
     decoder: Option<Box<dyn Cursor>>,
     decoding: bool,
@@ -27,7 +28,7 @@ fn refusal(error: std::io::Error) -> Refusal {
 
 impl Buffer {
     fn fresh(kind: Kind) -> Self {
-        Self { plane: Arc::new(Plane::new(kind)), epoch: None, cursor: 0, decoder: None, decoding: false, finished: false, hour: Hour::MIN, used: 0 }
+        Self { plane: Arc::new(Plane::new(kind)), epoch: None, held: None, cursor: 0, decoder: None, decoding: false, finished: false, hour: Hour::MIN, used: 0 }
     }
 
     fn decoder_bytes(&self) -> u64 {
@@ -48,7 +49,7 @@ impl Buffer {
         }
     }
 
-    fn move_to(&mut self, first: Hour, epoch: Option<&Epoch>, hour: Hour, open: impl FnOnce(&mut Plane, Option<Box<dyn Cursor>>) -> Result<Box<dyn Cursor>, Refusal>) -> Result<(), Refusal> {
+    fn move_to(&mut self, first: Hour, epoch: Option<&Arc<Epoch>>, hour: Hour, work: &mut PlaneWork, open: impl FnOnce(&mut Plane, Option<Box<dyn Cursor>>) -> Result<Box<dyn Cursor>, Refusal>) -> Result<(), Refusal> {
         let plane = Arc::get_mut(&mut self.plane).expect("a buffer is moved only while no answer holds it");
         let forward = self.epoch == Some(first) && self.hour <= hour;
         let moved = if forward && self.decoding && self.finished {
@@ -59,18 +60,23 @@ impl Buffer {
             let target = epoch.changes.through(hour);
             if forward && !self.decoding && self.cursor <= target {
                 if self.cursor < target {
+                    work.applied += (target - self.cursor) as u64;
                     plane.apply(&epoch.changes, self.cursor..target);
                 }
             } else {
+                work.rebuilt += 1;
+                work.applied += target as u64;
                 plane.assign(&epoch.snapshot);
                 plane.apply(&epoch.changes, 0..target);
             }
+            self.held = Some(Arc::clone(epoch));
             self.decoding = false;
             self.finished = false;
             self.cursor = target;
             Ok(())
         } else {
             self.finished = false;
+            self.held = None;
             let opened = match self.decoder.take() {
                 Some(mut held) if held.first() == first => held.restart(plane).map(|()| held).map_err(refusal),
                 reuse => open(plane, reuse),
@@ -92,6 +98,7 @@ impl Buffer {
             }
             Err(refusal) => {
                 self.epoch = None;
+                self.held = None;
                 self.decoder = None;
                 self.decoding = false;
                 self.finished = false;
@@ -99,6 +106,12 @@ impl Buffer {
             }
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PlaneWork {
+    pub rebuilt: u64,
+    pub applied: u64,
 }
 
 #[derive(Debug, Default)]
@@ -110,6 +123,7 @@ pub struct Lane {
     decoders: u64,
     pub direction: i8,
     last: Option<Hour>,
+    work: PlaneWork,
 }
 
 impl Lane {
@@ -117,7 +131,7 @@ impl Lane {
         self.buffers.is_empty()
     }
 
-    pub fn serve(&mut self, kind: Kind, first: Hour, epoch: Option<&Epoch>, hour: Hour, open: impl FnOnce(&mut Plane, Option<Box<dyn Cursor>>) -> Result<Box<dyn Cursor>, Refusal>) -> Result<Arc<Plane>, Refusal> {
+    pub fn serve(&mut self, kind: Kind, first: Hour, epoch: Option<&Arc<Epoch>>, hour: Hour, open: impl FnOnce(&mut Plane, Option<Box<dyn Cursor>>) -> Result<Box<dyn Cursor>, Refusal>) -> Result<Arc<Plane>, Refusal> {
         let moves = self.moves;
         let best = self
             .buffers
@@ -135,7 +149,7 @@ impl Lane {
         };
         let buffer = &mut self.buffers[at];
         buffer.used = moves;
-        let moved = buffer.move_to(first, epoch, hour, open);
+        let moved = buffer.move_to(first, epoch, hour, &mut self.work, open);
         self.direction = match self.last.map(|last| hour.cmp(&last)) {
             Some(std::cmp::Ordering::Greater) => 1,
             Some(std::cmp::Ordering::Less) => -1,
@@ -167,6 +181,7 @@ pub struct Lanes {
     interest: Interests,
     bytes: u64,
     decoders: u64,
+    work: PlaneWork,
 }
 
 impl Lanes {
@@ -202,6 +217,8 @@ impl Lanes {
 
     pub fn put_back(&mut self, key: LaneKey, mut lane: Lane) {
         let tick = self.tick;
+        let work = std::mem::take(&mut lane.work);
+        (self.work.rebuilt, self.work.applied) = (self.work.rebuilt + work.rebuilt, self.work.applied + work.applied);
         lane.settle();
         match self.held.get_mut(&key) {
             Some((slot, used)) => {
@@ -229,6 +246,15 @@ impl Lanes {
         self.bytes
     }
 
+    pub fn work(&self) -> PlaneWork {
+        self.work
+    }
+
+    pub fn epoch(&self, key: LaneKey, first: Hour) -> Option<Arc<Epoch>> {
+        let (lane, _) = self.held.get(&key)?;
+        lane.buffers.iter().filter(|buffer| buffer.epoch == Some(first)).find_map(|buffer| buffer.held.clone())
+    }
+
     pub fn decoders(&self) -> u64 {
         self.decoders
     }
@@ -252,7 +278,7 @@ impl Lanes {
                 if self.bytes <= cap {
                     break;
                 }
-                if self.held.get(&key).is_some_and(|(_, used)| *used == tick) {
+                if self.interest.contains(&key.1) || self.held.get(&key).is_some_and(|(_, used)| *used == tick) {
                     continue;
                 }
                 if let Some((lane, _)) = self.held.remove(&key) {

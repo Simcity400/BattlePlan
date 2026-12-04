@@ -208,7 +208,7 @@ pub struct ReaderFeed {
 pub enum Fed {
     Nothing,
     Late,
-    Took { step: Arc<Step>, epoch: u64, reset: Option<Vec<usize>>, moved: MovedHours },
+    Took { step: Arc<Step>, epoch: u64, reset: Option<Vec<usize>>, moved: MovedHours, behind: Vec<usize> },
 }
 
 impl ReaderFeed {
@@ -265,7 +265,7 @@ impl ReaderFeed {
 
     pub fn read(&mut self, head: Hour, applied: (Option<Hour>, u64), mirrors: &mut Arc<Mirrors>, notes: &mut dyn Notes, moving: Option<Moving<'_>>) -> Result<Fed, String> {
         let fed = self.fed(head, applied, mirrors, notes, moving)?;
-        if matches!(fed, Fed::Late) {
+        if matches!(&fed, Fed::Late) || matches!(&fed, Fed::Took { behind, .. } if !behind.is_empty()) {
             self.late += 1;
             self.late_run = self.late_run.saturating_add(1);
         } else {
@@ -275,9 +275,9 @@ impl ReaderFeed {
     }
 
     fn fed(&mut self, head: Hour, applied: (Option<Hour>, u64), mirrors: &mut Arc<Mirrors>, notes: &mut dyn Notes, moving: Option<Moving<'_>>) -> Result<Fed, String> {
-        let deadline = (!self.blocking && !self.strict).then(|| Instant::now() + viewer_runtime::simulation_rate::interval());
-        let (decided, held) = self.clock.state(Instant::now());
         let (shown, epoch) = applied;
+        let deadline = (!self.blocking && !self.strict && shown.is_some()).then(|| Instant::now() + viewer_runtime::simulation_rate::interval());
+        let (decided, held) = self.clock.state(Instant::now());
         let head = match held {
             Some(sought) if sought > head => return Ok(Fed::Nothing),
             Some(sought) => sought,
@@ -286,7 +286,7 @@ impl ReaderFeed {
         if held.is_none() && decided == epoch && shown == Some(head) && self.tables.hour() == Some(head) {
             return Ok(Fed::Nothing);
         }
-        if held.is_some() || decided != epoch {
+        if (held.is_some() || decided != epoch) && self.tables.read_hour() != Some(head) {
             self.tables.forget();
         }
         if let Some(engaged) = self.engaged.as_ref().filter(|_| self.engaged_at != Some(head)) {
@@ -310,12 +310,12 @@ impl ReaderFeed {
         };
         Ok(match moved {
             Moved::Same => Fed::Nothing,
-            Moved::Whole => {
+            Moved::Whole { behind } => {
                 let same = shown == Some(head) && decided == epoch && held.is_none();
-                let epoch = if same { epoch } else { self.clock.taken(decided, held) };
-                Fed::Took { step: Arc::new(Step::reset_at(epoch, head)), epoch, reset: None, moved: MovedHours::default() }
+                let epoch = if same || !behind.is_empty() { epoch } else { self.clock.taken(decided, held) };
+                Fed::Took { step: Arc::new(Step::reset_at(epoch, head)), epoch, reset: None, moved: MovedHours::default(), behind: behind.into_iter().collect() }
             }
-            Moved::Step { step, reset, .. } => {
+            Moved::Step { step, reset, behind, .. } => {
                 let moved = match (moving, shown) {
                     (Some((layers, reads, ready)), Some(from)) => match super::at_hour::moves_between(layers, reads, ready, &self.tables, from, head, &self.generation, deadline) {
                         Ok(moved) => moved,
@@ -324,7 +324,7 @@ impl ReaderFeed {
                     },
                     _ => MovedHours::default(),
                 };
-                Fed::Took { step, epoch, reset: Some(reset.into_iter().collect()), moved }
+                Fed::Took { step, epoch, reset: Some(reset.into_iter().collect()), moved, behind: behind.into_iter().collect() }
             }
         })
     }

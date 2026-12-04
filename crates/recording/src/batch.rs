@@ -636,7 +636,7 @@ impl<'r> Ctx<'r> {
                     continue;
                 };
                 let epoch = match &need.epoch {
-                    Some(Ok(epoch)) => Some(&**epoch),
+                    Some(Ok(epoch)) => Some(epoch),
                     _ => None,
                 };
                 let open = |plane: &mut Plane, reuse| {

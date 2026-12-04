@@ -1640,7 +1640,7 @@ impl ReaderStepped {
         self.epoch = epoch;
         let moved = self.tables.advance(hour, &recording::Generation::new(0), None, &mut SteppedNotes { kept: &mut self.kept });
         self.hour = match moved {
-            Ok(super::at_hour::Moved::Whole) => {
+            Ok(super::at_hour::Moved::Whole { .. }) => {
                 anew(&mut self.kept, |_| true);
                 Some(hour)
             }

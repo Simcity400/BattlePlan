@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use crate::cache::{Cache, Held, Item, KeyMap};
 use crate::clock::{Clock, Wall};
 use crate::interest::{Asker, DEFAULT};
-use crate::lanes::Lanes;
+use crate::lanes::{Lanes, PlaneWork};
 use crate::line::{self, Branches, Choices, Resolved};
 use crate::reads::Marks;
 use crate::source::{Chunks, Epoch, EpochEntry, Lexicon, RunInfo, Source, YearPage};
@@ -167,6 +167,10 @@ impl Reader {
         locked(&self.inner.lanes).declare(DEFAULT, wanted.iter().map(|interest| interest.column));
     }
 
+    pub fn plane_work(&self) -> PlaneWork {
+        locked(&self.inner.lanes).work()
+    }
+
     pub fn interest_held(&self) -> Vec<ColumnId> {
         locked(&self.inner.lanes).interest()
     }
@@ -278,7 +282,7 @@ impl Inner {
     pub fn cached_epoch(&self, run: RunId, column: ColumnId, first: Hour, chunks: Chunks) -> Option<Arc<Epoch>> {
         match self.cache().get(&Item::Epoch { run, column, first, chunks }) {
             Some(Held::Epoch(epoch)) => Some(epoch),
-            _ => None,
+            _ => self.lanes().epoch((run, column, chunks), first),
         }
     }
 

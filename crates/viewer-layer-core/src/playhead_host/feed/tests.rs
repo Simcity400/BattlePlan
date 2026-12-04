@@ -193,17 +193,17 @@ fn a_late_read_never_reaches_the_reader_map_as_current() {
     let mut rng = Rng::new(33);
     let tables = some_plain(&mut rng, 10);
     let campaign = plain_campaign(34, &tables, HOURS);
-    let ticking = Arc::new(Ticking::new(Duration::from_secs(3600)));
+    let ticking = Arc::new(Ticking::past_every_deadline(Duration::from_secs(3600)));
     let (reader, line) = campaign.clocked(Arc::clone(&ticking) as Arc<dyn Clock>);
     let mut ours = over_reader(&campaign, reader, line, &tables);
     let mut theirs = older(&campaign, &tables);
     let first = 5;
     ours.anchor(first, false, 0.0, true);
     ours.frame_still(first).unwrap();
-    assert_eq!(ours.applied(), None, "a late first read applies nothing");
-    assert!(!ours.on_screen().unwrap().layers_show_at(first, false), "nothing is shown as the first hour");
-    assert!(ours.reader_feed().unwrap().late() > 0, "the first read was late");
+    assert_eq!(ours.applied(), Some(first), "the first hour has no picture to keep: it is read past every deadline and taken when it arrives");
+    assert_eq!(ours.reader_feed().unwrap().late(), 0, "the first read is never dropped as late");
     ours.catch_up(first).unwrap();
+    assert!(ours.on_screen().unwrap().layers_show_at(first, false), "the first hour is shown");
     seek(&mut theirs, first);
     same(&campaign, &ours, &theirs, &tables, first, "read in time");
     let shown = digest(&ours);
@@ -224,13 +224,66 @@ fn a_late_read_never_reaches_the_reader_map_as_current() {
     assert!(ours.on_screen().unwrap().layers_show_at(far, false));
 }
 
+fn digest_of(side: &MapSide, at: usize) -> (Held, Vec<String>) {
+    let (_, layers) = side.parts().expect("the side's layers are home");
+    let digest = layers[at].any().downcast_ref::<Digest>().unwrap();
+    (digest.held.clone(), digest.standing.clone())
+}
+
+fn whole_reads(campaign: &Campaign, table: TableId) -> BTreeMap<usize, crate::layers::Read> {
+    let columns = (0..campaign.kinds[table.index()].len()).collect();
+    BTreeMap::from([(table.index(), crate::layers::Read { columns, keyed: true, ..crate::layers::Read::default() })])
+}
+
+#[test]
+fn a_late_table_holds_only_the_layer_that_reads_it_and_the_other_layer_shows_the_asked_hour() {
+    let mut rng = Rng::new(35);
+    let tables = some_plain(&mut rng, 2);
+    let (a, b) = (tables[0], tables[1]);
+    let campaign = plain_campaign(36, &tables, HOURS);
+    let ticking = Arc::new(Ticking::new(Duration::from_secs(3600)));
+    let (reader, line) = campaign.clocked(Arc::clone(&ticking) as Arc<dyn Clock>);
+    let (first, last) = (line.stretches.first().unwrap().first, line.stretches.last().unwrap().last);
+    let clock = Arc::new(ReaderClock::new(first, last, first));
+    let source = HourTables::new(reader.clone(), line.clone(), Arc::clone(&campaign.kinds), None);
+    let layers: Vec<Box<dyn Layer>> = vec![Box::new(Digest::new(&[a])), Box::new(Digest::new(&[b]))];
+    let mut ours = MapSide::on_reader(clock, source, 0, None, layers, View::default(), OrdersPolicy::Bounded).unwrap();
+    let (near, far) = (5, 200);
+    ours.anchor(near, false, 0.0, true);
+    ours.catch_up(near).unwrap();
+    let kept = digest_of(&ours, 1);
+    let mut warm = HourTables::new(reader, line, Arc::clone(&campaign.kinds), None);
+    warm.declare(&whole_reads(&campaign, a));
+    assert!(warm.read(far, &recording::Generation::new(0), None).is_ok(), "a read with no deadline is never late");
+    let _ = ticking.now();
+    ours.anchor(far, false, 0.0, false);
+    ours.frame_still(far).unwrap();
+    assert_eq!(ours.applied(), Some(near), "the map as a whole still stands at the hour every part read");
+    assert_eq!(ours.reader_feed().unwrap().tables().behind(), std::collections::BTreeSet::from([b.index()]), "only the late table is behind");
+    let mut theirs = older(&campaign, &[a]);
+    seek(&mut theirs, far);
+    assert_eq!(digest_of(&ours, 0), digest(&theirs), "the layer whose table answered shows the far hour");
+    assert_eq!(digest_of(&ours, 1), kept, "the layer whose table is late keeps the picture of the hour it read");
+    let on = ours.on_screen().unwrap();
+    assert_eq!(on.drawn, Some(near), "the map's picture is labelled with the hour of its oldest part");
+    assert!(!on.layers_show_at(far, false), "the map is not shown as the far hour while a part is late");
+    assert_eq!(on.late_frames, 1, "a frame with a late part counts as a late frame");
+    ours.catch_up(far).unwrap();
+    let mut theirs = older(&campaign, &[b]);
+    seek(&mut theirs, far);
+    assert_eq!(digest_of(&ours, 1), digest(&theirs), "once its table answers the held layer shows the far hour");
+    let on = ours.on_screen().unwrap();
+    assert!(on.layers_show_at(far, false), "every part shows the far hour");
+    assert_eq!(on.late_frames, 0);
+}
+
 #[test]
 fn a_late_reader_map_keeps_its_picture_for_three_late_frames_and_shows_loading_from_the_fourth() {
     use crate::playhead_host::LATE_FRAMES_KEPT;
     let mut rng = Rng::new(35);
     let tables = some_plain(&mut rng, 10);
     let campaign = plain_campaign(36, &tables, HOURS);
-    let (reader, line) = campaign.clocked(Arc::new(Ticking::new(Duration::from_secs(3600))) as Arc<dyn Clock>);
+    let (reader, line) = campaign.clocked(Arc::new(Ticking::past_every_deadline(Duration::from_secs(3600))) as Arc<dyn Clock>);
     let mut ours = over_reader(&campaign, reader, line, &tables);
     let first = 5;
     ours.anchor(first, false, 0.0, true);
