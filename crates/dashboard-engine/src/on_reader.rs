@@ -261,6 +261,7 @@ impl OnReader {
         self.declare(&registrations);
         let run = back::place_run(&self.reader, &self.line, hour).unwrap_or(RunId(0));
         let mut batch = self.reader.batch(asked);
+        batch.follow(recording::Follow::Capped);
         let mut distinct: Vec<(Registration, &Instance)> = Vec::with_capacity(rows.len());
         let mut asked_at: Vec<usize> = Vec::with_capacity(rows.len());
         for &(registration, instance) in &rows {

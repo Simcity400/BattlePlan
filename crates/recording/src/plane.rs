@@ -206,36 +206,6 @@ impl Clone for Plane {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Delta {
-    pub ordinals: Vec<u32>,
-    pub compared: usize,
-}
-
-fn differs(before: &Plane, after: &Plane, ordinal: usize) -> bool {
-    let state = after.state(ordinal);
-    if before.state(ordinal) != state {
-        return true;
-    }
-    match state {
-        VALUE if matches!(after.words, Words::Var(_)) => before.bytes_at(ordinal) != after.bytes_at(ordinal),
-        VALUE => before.word(ordinal) != after.word(ordinal),
-        MISSING => before.reason(ordinal) != after.reason(ordinal),
-        _ => false,
-    }
-}
-
-pub(crate) fn delta(before: &Plane, after: &Plane, from: Hour, to: Hour) -> Delta {
-    let len = before.len().max(after.len());
-    let (mut ordinals, compared): (Vec<u32>, usize) = match after.touched_since(from).or_else(|| before.touched_since(to)).filter(|touched| touched.len() < len) {
-        Some(touched) => (touched.iter().copied().filter(|&ordinal| differs(before, after, ordinal as usize)).collect(), touched.len()),
-        None => ((0..len).filter(|&ordinal| differs(before, after, ordinal)).map(|ordinal| ordinal as u32).collect(), len),
-    };
-    ordinals.sort_unstable();
-    ordinals.dedup();
-    Delta { ordinals, compared }
-}
-
 impl Plane {
     pub fn new(kind: Kind) -> Self {
         Self { kind, words: Words::new(width(kind)), states: Vec::new(), reasons: Vec::new(), heap: Vec::new(), garbage: 0, touched: Touched::default() }
@@ -248,6 +218,10 @@ impl Plane {
 
     pub(crate) fn touched_since(&self, hour: Hour) -> Option<&[u32]> {
         self.touched.since.filter(|&(from, to)| from <= hour && hour <= to).map(|_| self.touched.ordinals.as_slice())
+    }
+
+    pub(crate) fn touched(&self) -> usize {
+        self.touched.ordinals.len()
     }
 
     pub fn len(&self) -> usize {

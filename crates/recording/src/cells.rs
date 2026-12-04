@@ -3,7 +3,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use crate::cache::KeyMap;
-use crate::plane::{ABSENT, Delta, Plane, VALUE, delta};
+use crate::plane::{ABSENT, Plane, VALUE};
 use crate::{At, Born, Cell, Hour, Key, Kind, RunId, Sampled, Standing};
 
 #[derive(Clone, Debug)]
@@ -22,6 +22,13 @@ impl Filter {
             Filter::All => Box::new(0..len),
             Filter::Owned { plane, country } => Box::new((0..len).filter(move |&at| plane.state(at as usize) == VALUE && plane.word(at as usize) == *country)),
         }
+    }
+}
+
+fn touched_since<'p>(plane: &'p Plane, filter: &Filter, hour: Hour) -> Option<&'p [u32]> {
+    match filter {
+        Filter::All => plane.touched_since(hour),
+        Filter::Chunks(_) | Filter::Owned { .. } | Filter::Listed(_) => None,
     }
 }
 
@@ -89,8 +96,8 @@ impl<'r> ColumnRef<'r> {
         plane.cell(at)
     }
 
-    pub fn delta(&self, before: &ColumnRef<'_>, from: Hour, to: Hour) -> Option<Delta> {
-        Some(delta(before.plane.as_deref()?, self.plane.as_deref()?, from, to))
+    pub fn touched_since(&self, hour: Hour) -> Option<&[u32]> {
+        touched_since(self.plane.as_deref()?, &self.filter, hour)
     }
 
     pub fn iter(&self) -> Iter<'_, 'r> {
@@ -192,8 +199,8 @@ impl<'r> AliveRef<'r> {
         Some(if hour <= self.opened { Born::BeforeStretch } else { Born::At(hour) })
     }
 
-    pub fn delta(&self, before: &AliveRef<'_>, from: Hour, to: Hour) -> Option<Delta> {
-        Some(delta(before.plane.as_deref()?, self.plane.as_deref()?, from, to))
+    pub fn touched_since(&self, hour: Hour) -> Option<&[u32]> {
+        touched_since(self.plane.as_deref()?, &self.filter, hour)
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (Key, Born)> + '_ {

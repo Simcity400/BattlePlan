@@ -230,7 +230,7 @@ fn standing_at(registration: Registration, tables: &[(RecordedTable, Vec<usize>,
 enum Move {
     Status,
     Place,
-    Delta { died: Vec<u32>, born: Vec<u32>, reborn: Vec<u32>, cells: Vec<Vec<u32>> },
+    Delta { touched: Option<Vec<u32>>, cells: Vec<Option<Vec<u32>>>, seed: bool },
 }
 
 pub struct Followed {
@@ -247,6 +247,7 @@ pub struct Followed {
     slots: Vec<Vec<u32>>,
     held: Vec<Option<i32>>,
     seen: Vec<bool>,
+    rows: Vec<Option<bool>>,
     steppable: bool,
     standing: Standing,
 }
@@ -334,6 +335,7 @@ impl Followed {
             slots: vec![Vec::new(); tables.len()],
             held: vec![None; tables.len()],
             seen: vec![false; tables.len()],
+            rows: vec![None; tables.len()],
             steppable: true,
             standing: Standing::Complete,
         };
@@ -355,15 +357,15 @@ impl Followed {
             followed.feed(step, whole, work)?;
         }
         followed.standing = standing_at(registration, &tables, reads_at(reads, hour).unwrap_or(&[]));
+        followed.rows = reads_at(reads, hour).unwrap_or(&[]).iter().map(has_rows).collect();
         work.built += 1;
         Ok(followed)
     }
 
-    #[expect(clippy::too_many_arguments, reason = "the step's two hours and their reads, the rows the store holds and has held per table, and whether it seeds the hour before")]
-    fn analyse(&self, (from, to): (i32, i32), src: &[Took<'_>], dst: &[Took<'_>], held: &[Option<i32>], seen: &[bool], seed: bool, work: &mut Work) -> Option<Vec<Move>> {
+    fn analyse(from: i32, had: &[Option<bool>], dst: &[Took<'_>], held: &[Option<i32>], seen: &[bool], seed: bool, work: &mut Work) -> Option<Vec<Move>> {
         let mut moves = Vec::with_capacity(dst.len());
-        for (((after, before), held), &seen) in dst.iter().zip(src).zip(held).zip(seen) {
-            let (had, has) = (has_rows(before)?, has_rows(after)?);
+        for (((after, had), held), &seen) in dst.iter().zip(had).zip(held).zip(seen) {
+            let (had, has) = ((*had)?, has_rows(after)?);
             if seen && !(had && has) {
                 return None;
             }
@@ -381,26 +383,18 @@ impl Followed {
             match *held {
                 None => moves.push(Move::Place),
                 Some(hour) if hour == from => {
-                    let Ok(Read::Table(rowed_before)) = before else { return None };
-                    let Rowed { alive: alive_before, columns: columns_before, .. } = &**rowed_before;
-                    let keys = alive.keys.delta(&alive_before.keys, from, to)?;
-                    work.compared += keys.compared as u64;
-                    let (mut died, mut born, mut reborn) = (Vec::new(), Vec::new(), Vec::new());
-                    for &ordinal in &keys.ordinals {
-                        match (alive_before.keys.born(ordinal).is_some(), alive.keys.born(ordinal).is_some()) {
-                            (true, false) => died.push(ordinal),
-                            (false, true) => born.push(ordinal),
-                            (true, true) if seed => reborn.push(ordinal),
-                            _ => {}
-                        }
-                    }
-                    let mut cells = Vec::with_capacity(columns.len());
-                    for (now, then) in columns.iter().zip(columns_before) {
-                        let changed = now.values.delta(&then.values, from, to)?;
-                        work.compared += changed.compared as u64;
-                        cells.push(changed.ordinals);
-                    }
-                    moves.push(Move::Delta { died, born, reborn, cells });
+                    let mut listed = |touched: Option<&[u32]>| {
+                        touched.map(|touched| {
+                            let mut ordinals = touched.to_vec();
+                            ordinals.sort_unstable();
+                            ordinals.dedup();
+                            work.compared += ordinals.len() as u64;
+                            ordinals
+                        })
+                    };
+                    let touched = listed(alive.keys.touched_since(from));
+                    let cells = columns.iter().map(|column| listed(column.values.touched_since(from))).collect();
+                    moves.push(Move::Delta { touched, cells, seed });
                 }
                 Some(_) => return None,
             }
@@ -411,9 +405,9 @@ impl Followed {
     fn placeable(moves: &[Move], dst: &[Took<'_>]) -> bool {
         moves.iter().zip(dst).all(|(step, read)| match (step, read) {
             (Move::Status, _) => true,
-            (Move::Delta { born, reborn, .. }, Ok(Read::Table(rowed))) => born.iter().chain(reborn).all(|&ordinal| rowed.slot(ordinal).is_some()),
-            (Move::Delta { born, reborn, .. }, _) => born.is_empty() && reborn.is_empty(),
-            (Move::Place, Ok(Read::Table(rowed))) => (0..rowed.alive.keys.ordinals() as u32).filter(|&ordinal| rowed.alive.keys.born(ordinal).is_some()).all(|ordinal| rowed.slot(ordinal).is_some()),
+            (Move::Delta { touched: Some(touched), .. }, Ok(Read::Table(rowed))) => touched.iter().filter(|&&ordinal| rowed.alive.keys.born(ordinal).is_some()).all(|&ordinal| rowed.slot(ordinal).is_some()),
+            (Move::Delta { touched: None, .. } | Move::Place, Ok(Read::Table(rowed))) => (0..rowed.alive.keys.ordinals() as u32).filter(|&ordinal| rowed.alive.keys.born(ordinal).is_some()).all(|ordinal| rowed.slot(ordinal).is_some()),
+            (Move::Delta { touched, .. }, _) => touched.as_ref().is_some_and(Vec::is_empty),
             (Move::Place, _) => false,
         })
     }
@@ -433,12 +427,29 @@ impl Followed {
                     self.held[at] = Some(hour);
                     self.seen[at] = true;
                 }
-                Move::Delta { died, born, reborn, cells } => {
+                Move::Delta { touched, cells, seed } => {
                     let status = status_of(&mut self.store, read)?;
                     self.store.status(index, status, true, None, false)?;
                     let Ok(Read::Table(rowed)) = read else { return Err(io::Error::new(io::ErrorKind::InvalidData, "a stepped table read no rows")) };
                     let Rowed { alive, columns, .. } = &**rowed;
                     let slots = &mut self.slots[at];
+                    let whole = |len: usize, work: &mut Work| -> Vec<u32> {
+                        work.compared += len as u64;
+                        (0..len as u32).collect()
+                    };
+                    let touched = match touched {
+                        Some(touched) => std::borrow::Cow::Borrowed(touched),
+                        None => std::borrow::Cow::Owned(whole(alive.keys.ordinals().max(slots.len()), work)),
+                    };
+                    let (mut died, mut born, mut reborn) = (Vec::new(), Vec::new(), Vec::new());
+                    for &ordinal in touched.iter() {
+                        match (slot_at(slots, ordinal).is_some(), alive.keys.born(ordinal).is_some()) {
+                            (true, false) => died.push(ordinal),
+                            (false, true) => born.push(ordinal),
+                            (true, true) if *seed => reborn.push(ordinal),
+                            _ => {}
+                        }
+                    }
                     let moved: Vec<u32> = reborn.iter().copied().filter(|&ordinal| slot_at(slots, ordinal) != rowed.slot(ordinal)).collect();
                     for &ordinal in died.iter().chain(&moved) {
                         if let Some(slot) = slot_at(slots, ordinal) {
@@ -461,12 +472,16 @@ impl Followed {
                     placed.sort_unstable();
                     for ((&column, answer), changed) in declared.iter().zip(columns).zip(cells) {
                         let kind = self.store.kinds(index)[column];
+                        let changed = match changed {
+                            Some(changed) => std::borrow::Cow::Borrowed(changed),
+                            None => std::borrow::Cow::Owned(whole(answer.values.ordinals().min(slots.len()), work)),
+                        };
                         for &ordinal in &born {
                             if let Some(slot) = slot_at(slots, ordinal) {
                                 put(&mut self.store, index, column, kind, slot, &answer.values.at(ordinal), Write::Always, work)?;
                             }
                         }
-                        for &ordinal in changed {
+                        for &ordinal in changed.iter() {
                             if let Some(slot) = slot_at(slots, ordinal).filter(|slot| placed.binary_search(slot).is_err()) {
                                 put(&mut self.store, index, column, kind, slot, &answer.values.at(ordinal), Write::IfChanged, work)?;
                             }
@@ -477,6 +492,7 @@ impl Followed {
                 }
             }
         }
+        self.rows = dst.iter().map(has_rows).collect();
         self.feed(hour, false, work)
     }
 }
@@ -542,7 +558,7 @@ impl<'r> Rows<'r> {
                 };
                 let mut hours: Vec<i32> = match way {
                     Way::Reuse => Vec::new(),
-                    Way::Step { from } => [Some(from), before, Some(hour)].into_iter().flatten().collect(),
+                    Way::Step { .. } => [before, Some(hour)].into_iter().flatten().collect(),
                     Way::Fresh => [before, Some(hour)].into_iter().flatten().collect(),
                 };
                 hours.sort_unstable();
@@ -612,11 +628,14 @@ impl<'r> Rows<'r> {
 fn chain(kept: &Followed, from: i32, before: Option<i32>, hour: i32, reads: &Reads<'_>, work: &mut Work) -> Option<Chain> {
     let mut held = kept.held.clone();
     let mut seen = kept.seen.clone();
+    let mut had = kept.rows.clone();
     let mut chain: Chain = Vec::new();
     let mut source = from;
     for (target, seed) in [(before, true), (Some(hour), false)] {
         let Some(target) = target.filter(|&target| target != source) else { continue };
-        let moves = kept.analyse((source, target), reads_at(reads, source)?, reads_at(reads, target)?, &held, &seen, seed, work)?;
+        let dst = reads_at(reads, target)?;
+        let moves = Followed::analyse(source, &had, dst, &held, &seen, seed, work)?;
+        had = dst.iter().map(has_rows).collect();
         for ((held, seen), step) in held.iter_mut().zip(&mut seen).zip(&moves) {
             if !matches!(step, Move::Status) {
                 *held = Some(target);

@@ -1006,19 +1006,27 @@ fn spent(after: recorder_forms::back::Work, before: recorder_forms::back::Work) 
     }
 }
 
+fn lane_spent(after: recording::LaneWork, before: recording::LaneWork) -> recording::LaneWork {
+    recording::LaneWork { moves: after.moves - before.moves, rebuilt: after.rebuilt - before.rebuilt, copied: after.copied - before.copied, applied: after.applied - before.applied }
+}
+
 #[test]
 fn following_an_hour_places_and_writes_only_what_it_changed_and_answers_as_a_fresh_read_at_every_hour() {
     const SIZES: [u32; 2] = [16, 128];
     let mut followed: Vec<Vec<(Leg, recorder_forms::back::Work)>> = Vec::new();
+    let mut lanes: Vec<Vec<(Leg, recording::LaneWork, u64)>> = Vec::new();
     let mut fresh_cells: Vec<u64> = Vec::new();
     for countries in SIZES {
         let campaign = followed_campaign(countries);
         let (on, live) = campaign.on_reader();
         let mut legs = Vec::new();
+        let mut moved = Vec::new();
         for (hour, leg) in followed_route(campaign.first) {
             let before = on.counts().work;
+            let lane_before = on.reader().lane_work();
             let kept = live.answer(&followed_asks(&live, hour), &Generation::new(1));
             let work = spent(on.counts().work, before);
+            moved.push((leg, lane_spent(on.reader().lane_work(), lane_before), work.compared));
             let (fresh_on, fresh_live) = campaign.on_reader();
             let fresh = fresh_live.answer(&followed_asks(&fresh_live, hour), &Generation::new(1));
             for (kept, fresh) in kept.iter().zip(&fresh) {
@@ -1039,23 +1047,40 @@ fn following_an_hour_places_and_writes_only_what_it_changed_and_answers_as_a_fre
             fresh_cells.last().copied().unwrap_or(0),
             on.kept_bytes()
         );
-        for leg in [Leg::Drag, Leg::Back, Leg::Gap, Leg::Branch, Leg::Far] {
+        for leg in [Leg::Follow, Leg::Drag, Leg::Back, Leg::Gap, Leg::Branch, Leg::Far] {
             let held: Vec<&recorder_forms::back::Work> = legs.iter().filter(|(at, _)| *at == leg).map(|(_, work)| work).collect();
+            let read: Vec<&recording::LaneWork> = moved.iter().filter(|(at, ..)| *at == leg).map(|(_, work, _)| work).collect();
             println!(
-                "  {leg:?}: {} asks, {} stepped, {} built, keys placed {}, cells written {}, ordinals compared {}",
+                "  {leg:?}: {} asks, {} stepped, {} built, keys placed {}, cells written {}, ordinals compared {}; lane moves {}, planes rebuilt {}, ordinals copied {}, changes applied {}",
                 held.len(),
                 held.iter().map(|work| work.stepped).sum::<u64>(),
                 held.iter().map(|work| work.built).sum::<u64>(),
                 held.iter().map(|work| work.keys_placed).sum::<u64>(),
                 held.iter().map(|work| work.cells_written).sum::<u64>(),
-                held.iter().map(|work| work.compared).sum::<u64>()
+                held.iter().map(|work| work.compared).sum::<u64>(),
+                read.iter().map(|work| work.moves).sum::<u64>(),
+                read.iter().map(|work| work.rebuilt).sum::<u64>(),
+                read.iter().map(|work| work.copied).sum::<u64>(),
+                read.iter().map(|work| work.applied).sum::<u64>()
             );
         }
         assert!(follows.iter().all(|work| work.built == 0 && work.stepped == 2), "{countries} countries: every followed hour steps both datasets and rebuilds neither");
         assert!(legs.iter().any(|(leg, work)| *leg == Leg::Back && work.stepped > 0), "{countries} countries: a drag back steps the kept datasets");
         assert!(legs.iter().any(|(leg, work)| *leg == Leg::Branch && work.built > 0), "{countries} countries: the first hour after a load is built fresh");
         followed.push(legs);
+        lanes.push(moved);
     }
+    let following = |moved: &[(Leg, recording::LaneWork, u64)]| -> Vec<(recording::LaneWork, u64)> { moved.iter().filter(|(leg, ..)| *leg == Leg::Follow).skip(1).map(|&(_, work, compared)| (work, compared)).collect() };
+    let (small, large) = (following(&lanes[0]), following(&lanes[1]));
+    let crossing = large.iter().filter(|(work, _)| work.rebuilt > 0).count();
+    println!("FOLLOWED HOURS crossing an epoch's first hour: {crossing} of {}", large.len());
+    for (at, ((small, small_compared), (large, large_compared))) in small.iter().zip(&large).enumerate() {
+        assert_eq!((small.moves, small.rebuilt, small.applied), (large.moves, large.rebuilt, large.applied), "followed hour {at}: the reader moves, rebuilds and applies the same at {} and at {} countries", SIZES[0], SIZES[1]);
+        if large.rebuilt == 0 {
+            assert_eq!((small.copied, small_compared), (0, large_compared), "followed hour {at}: within an epoch the reader copies no plane and the step compares only the ordinals the lane moves touched, the same at {} and at {} countries", SIZES[0], SIZES[1]);
+        }
+    }
+    assert!(crossing * 4 <= large.len(), "only the followed hours that cross an epoch's first hour rebuild a plane: {crossing} of {}", large.len());
     let per_hour = |legs: &[(Leg, recorder_forms::back::Work)]| -> Vec<(u64, u64)> { legs.iter().filter(|(leg, _)| matches!(leg, Leg::Follow | Leg::Drag | Leg::Back)).skip(1).map(|(_, work)| (work.keys_placed, work.cells_written)).collect() };
     assert_eq!(per_hour(&followed[0]), per_hour(&followed[1]), "following, dragging and stepping back place and write the same keys and cells at {} and at {} countries: the work is what each hour changed, not the live keys", SIZES[0], SIZES[1]);
     assert!(per_hour(&followed[1]).iter().all(|&(placed, written)| placed <= 8 && written <= 80), "no followed hour places more than the rows born or gone nor writes more than their cells and the changed counts: {:?}", per_hour(&followed[1]));

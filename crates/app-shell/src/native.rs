@@ -203,6 +203,12 @@ impl Native {
             .clone()
     }
 
+    pub fn memory(&self) -> (recording::ReaderMemory, usize) {
+        let lives = self.lives.lock().unwrap_or_else(PoisonError::into_inner);
+        let kept = lives.values().filter_map(|held| held.as_ref().ok()).filter_map(|(live, _)| live.reader()).map(|on| on.kept_bytes()).sum();
+        (self.reader().memory(), kept)
+    }
+
     pub fn live(&self, branch: u64) -> Result<Arc<Live>, String> {
         self.held(branch).map(|(live, _)| live)
     }
