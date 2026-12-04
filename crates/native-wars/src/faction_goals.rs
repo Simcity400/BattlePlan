@@ -20,15 +20,15 @@ pub const DESCRIPTION: ColumnSpec = ColumnSpec::new("description", CellKind::Tex
 
 pub static FACTION_GOALS: Descriptor = Descriptor {
     name: "wars.faction-goals",
-    version: 2,
+    version: 3,
     title: "Faction goals",
     shape: Shape::Table,
-    key: "faction#id/held#n for the faction's n-th held goal, faction#id/completed#n and faction#id/cancelled#n for the n-th goal of its completed and cancelled lists; one set of rows for every faction the recording holds goals for at the hour",
+    key: "faction#id/held#n for the faction's n-th held goal, faction#id/completed#n and faction#id/cancelled#n for the n-th goal of its completed and cancelled lists, and faction#id/manifest for the goal the faction holds as its manifest (not applicable where it holds none); one set of rows for every faction the recording holds goals or a goal status for at the hour",
     columns: &[FACTION, GOAL, PROGRESS, STATE, ART, TERM, DESCRIPTION],
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "A goal whose token the recording does not spell is not named, with why; a goal state this app does not know is not recorded, naming it; the hour is refused, naming why, while FactionGoalEntries is not complete",
+    missing: "A goal whose token the recording does not spell is not named, with why; a goal state this app does not know is not recorded, naming it; the hour is refused, naming why, while FactionGoalEntries is not complete; while FactionGoalStatus is not complete, or a faction's manifest is not recorded, its manifest row is not recorded, naming why",
 };
 
 pub static DATASET: Dataset = Dataset {
@@ -36,6 +36,7 @@ pub static DATASET: Dataset = Dataset {
     inputs: &[
         Input { table: TableId::FactionGoalEntries, columns: &["token", "status", "progress_raw"], keyed: false },
         definitions::LEXICON,
+        Input { table: TableId::FactionGoalStatus, columns: &["manifest"], keyed: false },
     ],
     stored: Stored::Chain,
     seed: Seed::HourBefore,
@@ -51,6 +52,9 @@ const NO_TOKEN: &str = "The recording names no definition for this goal";
 const NO_SPELLING: &str = "The goal's token has no recorded spelling";
 const NO_NAME: &str = "The goal's definition in the recording's content gives it no name";
 const UNSCALED: &str = "The recorded progress does not fit a number the table can show";
+pub const NO_MANIFEST: &str = "The faction holds no manifest";
+const MANIFEST_UNRECORDED: &str = "The faction's manifest was not recorded at this hour";
+const MANIFEST: u128 = 3;
 
 pub fn state(kind: u8, status: Option<i64>) -> Result<&'static str, String> {
     match (kind, status) {
@@ -100,6 +104,7 @@ pub struct FactionGoals {
     token: usize,
     status: usize,
     progress: usize,
+    manifest: usize,
     refused: bool,
 }
 
@@ -114,6 +119,7 @@ impl FactionGoals {
             token: fold::column(goals, "token"),
             status: fold::column(goals, "status"),
             progress: fold::column(goals, "progress_raw"),
+            manifest: fold::column(TableId::FactionGoalStatus, "manifest"),
             refused: false,
         }
     }
@@ -174,7 +180,7 @@ impl FactionGoals {
 
 impl Fold for FactionGoals {
     fn hour(&mut self, at: &Hour<'_>) {
-        let (goals, tokens) = (at.input(0), at.input(1));
+        let (goals, tokens, status) = (at.input(0), at.input(1), at.input(2));
         self.lexicon.hour(&tokens);
         if !tokens.quiet() || tokens.moved {
             self.named.clear();
@@ -185,7 +191,7 @@ impl Fold for FactionGoals {
             }
             return;
         }
-        if goals.quiet() && !goals.moved && tokens.quiet() && !tokens.moved && !self.refused {
+        if goals.quiet() && !goals.moved && tokens.quiet() && !tokens.moved && status.quiet() && !status.moved && !self.refused {
             return;
         }
         if self.refused {
@@ -212,6 +218,31 @@ impl Fold for FactionGoals {
                 goal.description,
             ];
             rows.insert(entry, (RowKey::new(format!("{faction_key}/{list}#{ordinal}")), cells));
+        }
+        let manifests: Vec<(u64, Result<Option<i64>, String>)> = if status.complete() {
+            status.rows().into_iter().map(|(row, faction)| (faction as u64, match status.number(self.manifest, row) {
+                Some(token) => Ok(Some(token)),
+                None if status.recorded(self.manifest, row) => Ok(None),
+                None => Err(MANIFEST_UNRECORDED.to_owned()),
+            })).collect()
+        } else {
+            let why = format!("Faction goal statuses are not known at this hour: {}", status.refusal(TableId::FactionGoalStatus));
+            let mut factions: Vec<u64> = rows.keys().map(|entry| (entry >> 40) as u64).collect();
+            factions.dedup();
+            factions.into_iter().map(|faction| (faction, Err(why.clone()))).collect()
+        };
+        for (faction, manifest) in manifests {
+            let faction_key = key(faction);
+            let (name, art, term, description) = match manifest {
+                Ok(Some(token)) => {
+                    let goal = self.details(&tokens, Some(token));
+                    (goal.name, goal.art, goal.term, goal.description)
+                }
+                Ok(None) => (TextValue::NotApplicable(reason(NO_MANIFEST)), Cell::Empty, Cell::Empty, Cell::Empty),
+                Err(why) => (TextValue::NotRecorded(reason(&why)), Cell::Empty, Cell::Empty, Cell::Empty),
+            };
+            let cells = vec![text(&faction_key), Cell::Text(name), Cell::Empty, Cell::Empty, art, term, description];
+            rows.insert(u128::from(faction) << 40 | MANIFEST << 32, (RowKey::new(format!("{faction_key}/manifest")), cells));
         }
         let gone: Vec<u128> = self.shown.ids().filter(|id| !rows.contains_key(id)).collect();
         for id in gone {

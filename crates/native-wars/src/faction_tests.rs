@@ -4,7 +4,7 @@ use std::sync::Arc;
 use dataset::fold::{Dataset, Facts};
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Instance, Names, Registration, State};
-use replay_data::rows::{CountryFactoriesRow, CountryLinkRow, FactionGoalEntryRow, FactionManpowerRow, FactionMemberRow, FactionResourceRow, FactionRow, FactionTotalRow, FactionUnlockRow, LexicalTokenRow, Recorded, ResourceDefinitionRow, TableId, TagNameRow};
+use replay_data::rows::{CountryFactoriesRow, CountryLinkRow, FactionGoalEntryRow, FactionGoalStatusRow, FactionManpowerRow, FactionMemberRow, FactionResourceRow, FactionRow, FactionTotalRow, FactionUnlockRow, LexicalTokenRow, Recorded, ResourceDefinitionRow, TableId, TagNameRow};
 use timeline::Span;
 use views::{OptionValue, Program, Side, View};
 use widget_core::model::{Cell, RowKey};
@@ -234,6 +234,7 @@ pub fn campaign(variant: Variant) -> Campaign {
             snapshot(synthetic, TableId::FactionManpower, &manpower(variant, h));
             snapshot(synthetic, TableId::FactionResources, &resources(h));
             snapshot(synthetic, TableId::FactionGoalEntries, &goals(h));
+            snapshot(synthetic, TableId::FactionGoalStatus, &[FactionGoalStatusRow { faction: EMBER, manifest: Some(21) }, FactionGoalStatusRow { faction: GREY, manifest: None }]);
             snapshot(synthetic, TableId::FactionTotals, &faction_totals(h));
         }
     });

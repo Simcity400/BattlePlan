@@ -17,7 +17,6 @@ pub const FACTION: &str = native_wars::faction_timeline::DETAIL;
 pub const CONTRIBUTOR: &str = native_wars::contribution_measure::DETAIL;
 pub const LOSSES: &str = native_land::losses_months_view::DETAIL;
 
-pub const MANIFEST: &str = "faction: the manifest is held in the recorded faction and read by no dataset";
 pub const LOGO: &str = "faction: the faction's logo is read by no dataset";
 pub const BY_HOUR: &str = "contributor: contribution by hour is read by no dataset; wars.contributions answers one hour at a time";
 pub const ARMIES: &str = "army losses: each army's and army group's losses are held in the recorded combat log and read by no dataset";
@@ -35,6 +34,7 @@ pub const COMPLETED: &str = "Completed goals";
 pub const MANIFEST_LABEL: &str = "Manifest";
 pub const RESOURCES: &str = "Pooled resources";
 pub const NONE_POOLED: &str = "None";
+pub const NO_MANIFEST: &str = "None";
 pub const LOGO_LABEL: &str = "Logo";
 pub const WAR: &str = "War";
 pub const SIDE: &str = "Side";
@@ -51,6 +51,7 @@ pub const ARMIES_LABEL: &str = "Each army and army group";
 pub const EQUIPMENT_LABEL: &str = "Equipment lost";
 
 const NO_RUNS: &str = "no membership of this faction is recorded up to this hour";
+const NO_MANIFEST_ROW: &str = "no manifest of this faction is recorded at this hour";
 const BEFORE: &str = "it began before the recorded hours";
 const UNSEEN: &str = "it ended inside a recording gap";
 const NO_MEMBER: &str = "the country is not on either side of this war at this hour";
@@ -213,7 +214,14 @@ pub fn faction(source: &dyn Source, subject: &str, hour: i32) -> Result<Tooltip,
         }
         Err(why_not) => rows.push(TipRow::new(GOALS, TipValue::NotRecorded(why(why_not)))),
     }
-    rows.push(refused(MANIFEST_LABEL, MANIFEST));
+    rows.push(match &goals {
+        Ok(state) => match state.table.position(&RowKey::new(format!("{subject}/manifest"))).and_then(|row| cell_of(&state.table, row, dataset::NAME.key).map(|cell| (row, cell))) {
+            Some((_, Cell::Text(widget_core::TextValue::NotApplicable(_)))) => TipRow::new(MANIFEST_LABEL, TipValue::Text(NO_MANIFEST.to_owned())),
+            Some((row, cell)) => TipRow::new(MANIFEST_LABEL, shown(cell, &Format::Integer, None)).art(cell_of(&state.table, row, dataset::ART.key).and_then(Cell::art).cloned()),
+            None => TipRow::new(MANIFEST_LABEL, TipValue::NotRecorded(why(NO_MANIFEST_ROW))),
+        },
+        Err(why_not) => TipRow::new(MANIFEST_LABEL, TipValue::NotRecorded(why(why_not))),
+    });
 
     match &pools {
         Ok(state) => {
