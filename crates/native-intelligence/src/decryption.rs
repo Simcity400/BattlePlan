@@ -16,6 +16,8 @@ pub const COL_STATUS: &str = "status";
 pub const COL_AMOUNT: &str = "amount";
 pub const COL_THRESHOLD: &str = "threshold";
 pub const COL_BONUS_DAYS: &str = "bonus-days";
+pub const COL_STARTED: &str = "started";
+pub const COL_BROKEN_AT: &str = "broken-at";
 
 pub const STATUS_BROKEN: &str = "Broken";
 pub const STATUS_DECRYPTING: &str = "Decrypting";
@@ -23,6 +25,9 @@ pub const STATUS_PAUSED: &str = "Paused";
 
 pub const NO_ATTEMPT: &str = "No decryption attempt at this hour";
 pub const NO_BONUS: &str = "No decryption bonus active";
+pub const NO_CURRENT_ATTEMPT: &str = "No attempt on this cipher is under way";
+pub const NOT_BROKEN: &str = "The current attempt has not broken this cipher";
+pub const SEEN_LATE: &str = "The recording first saw this at this hour, after an hour it did not read or an attempt it did not see begin, so it happened no later than this";
 const UNPLACED_WHY: &str = "Some ciphers could not be placed on a country because no slot holds their decryptor or target at this hour";
 const NO_STRENGTH: &str = "Raid intel inputs holds no cryptology strength for the target";
 const NO_TARGET_ROW: &str = "The target's raid intel inputs row is not recorded at this hour";
@@ -34,7 +39,7 @@ const FIXED5_SCALE: u8 = 5;
 
 pub static DECRYPTION: Descriptor = Descriptor {
     name: "intelligence.decryption",
-    version: 1,
+    version: 2,
     title: "Decryption ciphers",
     shape: Shape::Table,
     key: "A participating country's canonical slot (from) for its coverage row, or from>to for a directed cipher with active decryption, progress, or an active decryption bonus between distinct held slots",
@@ -46,6 +51,8 @@ pub static DECRYPTION: Descriptor = Descriptor {
         ColumnSpec::new(COL_AMOUNT, CellKind::Value, "Recorded raw decryption amount in fixed5 points; empty on an owner coverage row").label("Amount").decimals(FIXED5_SCALE),
         ColumnSpec::new(COL_THRESHOLD, CellKind::Value, "Cipher strength threshold computed from CRYPTO_BASE_CRYPTO_LEVEL, CRYPTO_CRYPTO_LEVEL_PER_CRYPTO_UPGRADE and the target's recorded cryptology strength; not recorded naming why when defines or raid intel inputs are absent").label("Threshold").decimals(FIXED5_SCALE),
         ColumnSpec::new(COL_BONUS_DAYS, CellKind::Value, "Remaining decryption bonus days when the bonus is active; not applicable otherwise").label("Bonus days"),
+        ColumnSpec::new(COL_STARTED, CellKind::Value, "The hour the attempt current at this hour began: the first hour the pair was seen working (decrypting, a growing amount, or an active bonus) after it was idle; partial, an upper bound, when the attempt was already under way at the first hour of the run or after an hour the recording did not read, or no earlier attempt was seen ending; not applicable when no attempt is under way; empty on an owner coverage row").label("Started"),
+        ColumnSpec::new(COL_BROKEN_AT, CellKind::Value, "The hour the current attempt broke the cipher: the first hour it was seen broken; partial, an upper bound, when whether it was broken the hour before was not known; not applicable while it is not broken; empty on an owner coverage row").label("Broken"),
     ],
     cadence: Cadence::Hourly,
     content: true,
@@ -67,7 +74,7 @@ pub static DATASET: Dataset = Dataset {
     descriptor: &DECRYPTION,
     inputs: &INPUTS,
     stored: Stored::Chain,
-    seed: Seed::HourBefore,
+    seed: Seed::RunStart,
     series: false,
     open: |_, facts| fold::lent(DecryptionFold::new(facts), facts, DATASET.inputs),
 };
@@ -125,6 +132,8 @@ pub fn table_columns() -> Vec<Column> {
         Column::new(COL_AMOUNT, "Amount").format(Format::Number(NumberFormat::new(FIXED5_SCALE))),
         Column::new(COL_THRESHOLD, "Threshold").format(Format::Number(NumberFormat::new(FIXED5_SCALE))),
         Column::new(COL_BONUS_DAYS, "Bonus days").format(Format::Integer),
+        Column::new(COL_STARTED, "Started").format(Format::Integer),
+        Column::new(COL_BROKEN_AT, "Broken").format(Format::Integer),
     ]
 }
 
@@ -161,6 +170,80 @@ impl RawCipher {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Seen {
+    hour: i32,
+    upper_bound: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CipherState {
+    amount: i64,
+    decrypting: bool,
+    bonus_active: bool,
+    broken: Option<bool>,
+}
+
+impl CipherState {
+    const IDLE: CipherState = CipherState { amount: 0, decrypting: false, bonus_active: false, broken: None };
+
+    fn works(&self) -> bool {
+        self.decrypting || self.amount > 0
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Attempt {
+    started: Option<Seen>,
+    broke: Option<Seen>,
+    previous: Option<CipherState>,
+    idle_known: bool,
+}
+
+impl Attempt {
+    fn unread(&mut self) {
+        self.previous = None;
+        self.idle_known = false;
+    }
+
+    fn step(&mut self, hour: i32, now: CipherState) {
+        match self.previous {
+            None => {
+                self.idle_known = false;
+                self.started = (now.works() || now.bonus_active).then_some(Seen { hour, upper_bound: true });
+                self.broke = (now.broken == Some(true) && self.started.is_some()).then_some(Seen { hour, upper_bound: true });
+            }
+            Some(before) => {
+                let ended = (before.bonus_active && !now.bonus_active) || (before.amount > 0 && now.amount <= 0 && !now.decrypting && !now.bonus_active);
+                if ended {
+                    self.idle_known = true;
+                    self.started = None;
+                    self.broke = None;
+                }
+                if self.started.is_none() && (now.decrypting || now.bonus_active || (now.amount > 0 && now.amount > before.amount)) {
+                    self.started = Some(Seen { hour, upper_bound: !self.idle_known });
+                }
+                if self.started.is_some() && self.broke.is_none() && now.broken == Some(true) {
+                    self.broke = Some(Seen { hour, upper_bound: before.broken.is_none() });
+                }
+            }
+        }
+        self.previous = Some(now);
+    }
+
+    fn forgettable(&self) -> bool {
+        self.started.is_none() && self.broke.is_none() && !self.idle_known
+    }
+}
+
+fn seen_cell(seen: Option<Seen>, none: &str) -> Cell {
+    Cell::Value(match seen {
+        Some(Seen { hour, upper_bound: false }) => Value::known(Fixed::integer(i128::from(hour))),
+        Some(Seen { hour, upper_bound: true }) => Value::partial(Fixed::integer(i128::from(hour)), reason(SEEN_LATE), Bound::Partial),
+        None => Value::NotApplicable(reason(none)),
+    })
+}
+
 pub struct DecryptionFold {
     shown: Shown<u64>,
     defines: Result<CipherDefines, String>,
@@ -177,6 +260,8 @@ pub struct DecryptionFold {
     keys: BTreeSet<u64>,
     refused: Option<String>,
     seen_holding: u64,
+    attempts: BTreeMap<(u32, u32), Attempt>,
+    read_before: bool,
 }
 
 impl DecryptionFold {
@@ -197,6 +282,8 @@ impl DecryptionFold {
             keys: BTreeSet::new(),
             refused: None,
             seen_holding: u64::MAX,
+            attempts: BTreeMap::new(),
+            read_before: false,
         }
     }
 
@@ -349,8 +436,40 @@ impl DecryptionFold {
         }
     }
 
+    fn step_attempts(&mut self, hour: i32) -> bool {
+        if !self.ciphers_complete {
+            for attempt in self.attempts.values_mut() {
+                attempt.unread();
+            }
+            self.read_before = false;
+            return false;
+        }
+        let pairs: BTreeSet<(u32, u32)> = self.ciphers.keys().chain(self.attempts.keys()).copied().collect();
+        let mut changed = false;
+        for pair in pairs {
+            let raw = self.ciphers.get(&pair).copied();
+            let required = self.target_threshold(pair.1).ok();
+            let now = raw.map_or(CipherState { broken: fully_decrypted(0, 0, required), ..CipherState::IDLE }, |raw| CipherState {
+                amount: raw.amount_raw,
+                decrypting: raw.decrypting != 0,
+                bonus_active: raw.bonus_active != 0,
+                broken: fully_decrypted(raw.amount_raw, raw.bonus_active, required),
+            });
+            let read_before = self.read_before;
+            let attempt = self.attempts.entry(pair).or_insert_with(|| Attempt { previous: read_before.then_some(CipherState { broken: fully_decrypted(0, 0, required), ..CipherState::IDLE }), ..Attempt::default() });
+            let before = (attempt.started, attempt.broke);
+            attempt.step(hour, now);
+            changed |= before != (attempt.started, attempt.broke);
+            if raw.is_none() && attempt.forgettable() {
+                self.attempts.remove(&pair);
+            }
+        }
+        self.read_before = true;
+        changed
+    }
+
     fn rebuild(&mut self, holding: &Holding) {
-        let mut resolved: BTreeMap<(u32, u32), (u32, RawCipher)> = BTreeMap::new();
+        let mut resolved: BTreeMap<(u32, u32), ((u32, u32), RawCipher)> = BTreeMap::new();
         let mut participants: BTreeSet<u32> = BTreeSet::new();
         let mut unplaced = 0u32;
 
@@ -362,7 +481,7 @@ impl DecryptionFold {
             if from == to {
                 continue;
             }
-            resolved.insert((from, to), (target_raw, raw));
+            resolved.insert((from, to), ((owner_raw, target_raw), raw));
             participants.insert(from);
             participants.insert(to);
         }
@@ -374,13 +493,14 @@ impl DecryptionFold {
             self.shown.set(
                 id,
                 RowKey::new(slot.to_string()),
-                vec![count(Some(i64::from(slot)), None, None), Cell::Empty, no_attempt.clone(), Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty],
+                vec![count(Some(i64::from(slot)), None, None), Cell::Empty, no_attempt.clone(), Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty],
             );
             kept.insert(id);
         }
 
-        for ((from, to), (target_raw, raw)) in resolved {
+        for ((from, to), ((owner_raw, target_raw), raw)) in resolved {
             let id = pair_key(from, to);
+            let attempt = self.attempts.get(&(owner_raw, target_raw)).copied().unwrap_or_default();
             let req = self.target_threshold(target_raw);
             let broken = fully_decrypted(raw.amount_raw, raw.bonus_active, req.as_ref().ok().copied());
             let (progress, status, threshold_cell) = match req {
@@ -425,6 +545,8 @@ impl DecryptionFold {
                 Cell::Value(fixed5(raw.amount_raw)),
                 threshold_cell,
                 bonus_days,
+                seen_cell(attempt.started, NO_CURRENT_ATTEMPT),
+                seen_cell(attempt.broke, NOT_BROKEN),
             ];
             self.shown.set(id, RowKey::new(format!("{from}>{to}")), cells);
             kept.insert(id);
@@ -440,6 +562,10 @@ impl DecryptionFold {
 
 impl Fold for DecryptionFold {
     fn hour(&mut self, at: &Hour<'_>) {
+        if at.fresh {
+            self.attempts.clear();
+            self.read_before = false;
+        }
         let holding = at.holders().holding();
         let links_in = at.input(2);
         let crypto = at.input(3);
@@ -450,6 +576,7 @@ impl Fold for DecryptionFold {
         changed |= self.update_links(&links_in);
         changed |= self.update_ciphers(&crypto);
         changed |= self.update_strengths(&strengths);
+        changed |= self.step_attempts(at.hour);
 
         if let Some(why) = holding.refused() {
             self.refuse(why.to_owned());
@@ -477,6 +604,8 @@ impl Fold for DecryptionFold {
         self.strengths.clear();
         self.strengths_complete = false;
         self.strengths_refusal = None;
+        self.attempts.clear();
+        self.read_before = false;
         self.keys.clear();
         self.seen_holding = u64::MAX;
         self.shown.clear();

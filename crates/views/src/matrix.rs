@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use dataset::rows::reason;
 use dataset::{Descriptor, State};
-use widget_core::model::{Paint, RowKey, Valid};
+use widget_core::model::{Cell, Paint, RowKey, Valid};
 use widget_core::{TextValue, Value};
 use widget_heat::{Entry, Head, MatrixBuilder, MatrixModel, Scale};
 
@@ -214,7 +214,11 @@ pub fn matrix_of(look: &MatrixLook, chosen: Chosen, options: &Options, state: &S
                         row = row.cell(&to.key, Entry::value(pairs::value(state, pair, at, look.unread)));
                         for &c in &facts {
                             let spec = &state.table.columns()[c];
-                            row = row.fact_value(&to.key, &spec.label, pairs::value(state, pair, c, look.unread), spec.format.clone());
+                            row = match state.table.cell(pair, c) {
+                                Cell::Empty => row,
+                                Cell::Text(text) => row.fact(&to.key, &spec.label, text.clone()),
+                                _ => row.fact_value(&to.key, &spec.label, pairs::value(state, pair, c, look.unread), spec.format.clone()),
+                            };
                         }
                     }
                 }
