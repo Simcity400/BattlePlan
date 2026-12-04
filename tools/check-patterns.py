@@ -221,13 +221,16 @@ def cfg_value(predicate, test_features=("test-support",)):
 
 
 def item_end(code, at, *, skip_generics=False):
-    """The end of the item starting at `at`, after its attributes: its `;` or closing brace."""
+    """The end of the item starting at `at`, after its attributes: its `;` or closing brace. A
+    field, an argument or a field of a literal ends where the block or list around it closes."""
     depth, angles = 0, 0
     index = at
     while index < len(code):
         char = code[index]
         if char in "([":
             depth += 1
+        elif not depth and char in ")]}":
+            return index
         elif char in ")]":
             depth -= 1
         elif skip_generics and not depth and char == "<":
