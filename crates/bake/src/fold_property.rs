@@ -376,8 +376,8 @@ fn world_factories_stored_bytes_and_version_pin() {
     let registration = Registration::Chain(&dataset::factories::DATASET);
     let instance = dataset::factories::FACTORIES.instance(dataset::factories::FACTORIES.defaults());
     check_dataset(&planned, registration, &instance, &[50, 120]).unwrap();
-    assert_pin(&planned, registration, &instance, &[50, 120], 9, "35217 bytes 6d7e88b03df2aa7e2a7264bd91069e90a3f8fd206781e2444cfade42c16c3bcf");
-    assert_pin(&wide, registration, &instance, &[45], 9, "45294 bytes 86a25cec7781a9f642521737b582c52c2a6181bacbb44453a794c560f822c5fe");
+    assert_pin(&planned, registration, &instance, &[50, 120], 11, "71576 bytes f1fe73f75db718b436097cb68e3d2fb1f5c89269129b659f9793d5927d3be2d5");
+    assert_pin(&wide, registration, &instance, &[45], 11, "152091 bytes 5e175367d18fbae26b8b3f556ae81887473ed6a57851ecf74ac7b894933f23f4");
 }
 
 #[test]
