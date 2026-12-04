@@ -722,6 +722,9 @@ impl TreePass {
             wgpu::BufferUsages::VERTEX,
             bytemuck::cast_slice(&field.instances),
         )?);
+        let mut geometry = geometry;
+        geometry.vertices = Vec::new();
+        geometry.indices = Vec::new();
         self.geometry = geometry;
         self.buckets = field.buckets.clone();
         self.admitted = RefCell::default();

@@ -88,7 +88,7 @@ pub struct SceneContent {
     pub products: map_products::ProductContent,
     pub map: Arc<content_reader_map::map::MapData>,
     pub map_defines: viewer_gpu::camera::MapDefines,
-    pub assets: viewer_world::scene_content::MapAssets,
+    pub assets: Arc<viewer_world::scene_content::MapAssets>,
     pub border_meshes: Arc<viewer_borders::borders::BorderMeshes>,
     pub counters: Arc<viewer_counters::counters::CounterContent>,
     pub radar_centers: viewer_aircraft::radar_symbols::Centers,

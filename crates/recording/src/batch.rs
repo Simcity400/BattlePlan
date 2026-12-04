@@ -71,8 +71,8 @@ impl From<Keys<'_>> for Scope {
 }
 
 pub(crate) enum Ask {
-    Column { at: At, column: ColumnId, scope: Scope },
-    Alive { at: At, table: TableId, scope: Scope },
+    Column { at: At, column: ColumnId, scope: Scope, events: bool },
+    Alive { at: At, table: TableId, scope: Scope, events: bool },
     Rows { at: At, tables: Vec<TableId> },
     Changed { from: At, to: At, columns: Vec<ColumnId> },
     Moves { from: At, to: At, column: ColumnId },
@@ -131,6 +131,7 @@ pub(crate) struct Need {
     pub kind: Kind,
     pub hour: Hour,
     pub chunks: Chunks,
+    pub events: bool,
     pub entry: Option<Result<EntryRef, Refusal>>,
     pub epoch: Option<Result<Arc<Epoch>, Refusal>>,
     pub keys: Option<Arc<KeyMap>>,
@@ -148,12 +149,17 @@ impl Needs {
     }
 
     pub fn need_chunks(&mut self, run: RunId, table: &TableInfo, field: Field, hour: Hour, chunks: Chunks) -> Result<usize, Refusal> {
+        self.need_events(run, table, field, hour, chunks, false)
+    }
+
+    pub fn need_events(&mut self, run: RunId, table: &TableInfo, field: Field, hour: Hour, chunks: Chunks, events: bool) -> Result<usize, Refusal> {
         let column = ColumnId { table: table.table, field };
         let kind = table.kind(field).ok_or_else(|| Refusal::refused("no such column", format!("{} has no column {field:?}", table.title)))?;
         if let Some(&at) = self.index.get(&(run, column, hour, chunks)) {
+            self.list[at].events |= events;
             return Ok(at);
         }
-        self.list.push(Need { run, table: table.table, column, kind, hour, chunks, entry: None, epoch: None, keys: None });
+        self.list.push(Need { run, table: table.table, column, kind, hour, chunks, events, entry: None, epoch: None, keys: None });
         let at = self.list.len() - 1;
         self.index.insert((run, column, hour, chunks), at);
         Ok(at)
@@ -239,11 +245,19 @@ impl<'r> Batch<'r> {
     }
 
     pub fn column(&mut self, at: &At, column: ColumnId, keys: Keys<'_>) -> Slot<ColumnAt<'r>> {
-        self.ask(Ask::Column { at: *at, column, scope: keys.into() })
+        self.ask(Ask::Column { at: *at, column, scope: keys.into(), events: false })
+    }
+
+    pub fn column_events(&mut self, at: &At, column: ColumnId, keys: Keys<'_>) -> Slot<ColumnAt<'r>> {
+        self.ask(Ask::Column { at: *at, column, scope: keys.into(), events: true })
     }
 
     pub fn alive(&mut self, at: &At, table: TableId, keys: Keys<'_>) -> Slot<AliveAt<'r>> {
-        self.ask(Ask::Alive { at: *at, table, scope: keys.into() })
+        self.ask(Ask::Alive { at: *at, table, scope: keys.into(), events: false })
+    }
+
+    pub fn alive_events(&mut self, at: &At, table: TableId, keys: Keys<'_>) -> Slot<AliveAt<'r>> {
+        self.ask(Ask::Alive { at: *at, table, scope: keys.into(), events: true })
     }
 
     pub fn rows(&mut self, at: &At, tables: &[TableId]) -> Slot<HourRows> {
@@ -642,14 +656,14 @@ impl<'r> Ctx<'r> {
                     continue;
                 };
                 let epoch = match &need.epoch {
-                    Some(Ok(epoch)) => Some(&**epoch),
+                    Some(Ok(epoch)) => Some(epoch),
                     _ => None,
                 };
                 let open = |plane: &mut Plane, reuse| {
                     self.admit()?;
                     self.inner.source.cursor(need.run, need.column, entry, plane, reuse).map_err(|error| unreadable(&error).into())
                 };
-                let plane = lane.serve(need.kind, entry.first, epoch, need.hour, open);
+                let plane = lane.serve(need.kind, entry.first, entry.last, epoch, need.hour, need.events, open);
                 lane.served.push(plane);
             }
         };
@@ -737,7 +751,7 @@ fn owner_need(needs: &mut Needs, run: RunId, table: &TableInfo, scope: &Scope, h
 
 fn plan(ctx: &Ctx<'_>, needs: &mut Needs, ask: &Ask) -> Result<Planned, Refusal> {
     match ask {
-        Ask::Column { at, column, scope } => {
+        Ask::Column { at, column, scope, events } => {
             let placed = ctx.place(at)?;
             let run = placed.stretch.run;
             let (_, table) = ctx.table(run, column.table)?;
@@ -749,7 +763,7 @@ fn plan(ctx: &Ctx<'_>, needs: &mut Needs, ask: &Ask) -> Result<Planned, Refusal>
                 Scope::Chunks(range) => Chunks::of(range),
                 Scope::All | Scope::Owned(_) | Scope::Listed(_) => Chunks::ALL,
             };
-            let value = Some(needs.need_chunks(run, table, column.field, at.hour, chunks)?);
+            let value = Some(needs.need_events(run, table, column.field, at.hour, chunks, *events)?);
             let read = match standing {
                 Standing::Truncated { .. } if table.truncatable && column.field != Field::Read => Some(needs.need_chunks(run, table, Field::Read, at.hour, chunks)?),
                 _ => None,
@@ -757,7 +771,7 @@ fn plan(ctx: &Ctx<'_>, needs: &mut Needs, ask: &Ask) -> Result<Planned, Refusal>
             let owner = owner_need(needs, run, table, scope, at.hour)?;
             Ok(Planned::Column { placed, standing, value, read, owner })
         }
-        Ask::Alive { at, table, scope } => {
+        Ask::Alive { at, table, scope, events } => {
             let placed = ctx.place(at)?;
             let run = placed.stretch.run;
             let (_, info) = ctx.table(run, *table)?;
@@ -765,7 +779,7 @@ fn plan(ctx: &Ctx<'_>, needs: &mut Needs, ask: &Ask) -> Result<Planned, Refusal>
             if !has_values(&standing) {
                 return Ok(Planned::Alive { placed, standing, alive: None, owner: None });
             }
-            let alive = Some(needs.need(run, info, Field::Alive, at.hour)?);
+            let alive = Some(needs.need_events(run, info, Field::Alive, at.hour, Chunks::ALL, *events)?);
             let owner = owner_need(needs, run, info, scope, at.hour)?;
             Ok(Planned::Alive { placed, standing, alive, owner })
         }
@@ -848,7 +862,7 @@ fn keys_of(ctx: &Ctx<'_>, needs: &[Need], at: Option<usize>, run: RunId, table: 
 
 fn answer(ctx: &Ctx<'_>, ask: &Ask, planned: Planned, planes: &[Result<Arc<Plane>, Refusal>], needs: &[Need]) -> Result<Answer, Refusal> {
     match (ask, planned) {
-        (Ask::Column { at, column, scope }, Planned::Column { placed, standing, value, read, owner }) => {
+        (Ask::Column { at, column, scope, .. }, Planned::Column { placed, standing, value, read, owner }) => {
             let run = placed.stretch.run;
             let (_, table) = ctx.table(run, column.table)?;
             let keys = keys_of(ctx, needs, value, run, column.table)?;
@@ -865,7 +879,7 @@ fn answer(ctx: &Ctx<'_>, ask: &Ask, planned: Planned, planes: &[Result<Arc<Plane
             let sampled = crate::reads::column_sampled(ctx, run, table, at.hour, placed.stretch.first);
             Ok(Answer::Column(ColumnAt { at: *at, standing, sampled, frontier: placed.frontier(), values }))
         }
-        (Ask::Alive { at, table, scope }, Planned::Alive { placed, standing, alive, owner }) => {
+        (Ask::Alive { at, table, scope, .. }, Planned::Alive { placed, standing, alive, owner }) => {
             let run = placed.stretch.run;
             let opened = ctx.run(run)?.first;
             let keys = keys_of(ctx, needs, alive, run, *table)?;

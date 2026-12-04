@@ -684,6 +684,7 @@ struct Reading {
     pace: Pace,
     due_at: Option<Instant>,
     ready: bool,
+    lagging: bool,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -1027,7 +1028,14 @@ impl Store {
             }
         }
         for &table in lock(&self.shared.wide).iter() {
-            *wanted.entry(table).or_default() |= u64::MAX;
+            match self.shared.origin {
+                Origin::Playhead(_) => *wanted.entry(table).or_default() |= u64::MAX,
+                Origin::Reader(_) => {
+                    if let Some(mask) = wanted.get_mut(&table) {
+                        *mask = u64::MAX;
+                    }
+                }
+            }
         }
         let exact = lock(&self.shared.exact_columns);
         wanted
@@ -1067,6 +1075,65 @@ impl Store {
         }
     }
 
+    pub(super) fn reader_count(&self) -> usize {
+        lock(&self.shared.readers).len()
+    }
+
+    pub(super) fn mark_lagging_since(&self, start: usize) {
+        let mut readers = lock(&self.shared.readers);
+        for reading in readers.iter_mut().skip(start) {
+            reading.lagging = true;
+        }
+    }
+
+    pub(super) fn tables_by_urgency(&self, now: Instant, epoch: u64, whole: bool) -> (BTreeSet<usize>, BTreeSet<usize>) {
+        let (mut essential, mut deferred) = (BTreeSet::new(), BTreeSet::new());
+        let readers = lock(&self.shared.readers);
+        for reading in readers.iter() {
+            if !reading.open || (!whole && !reading.due(now, epoch)) {
+                continue;
+            }
+            let target = if matches!(reading.pace, Pace::Step) && !reading.lagging { &mut essential } else { &mut deferred };
+            for &(table, _) in &reading.tables {
+                if table != SCRIPT_VALUES.index() && matches!(self.shared.written.get(table), Some(playhead::pages::TableWritten::Written)) {
+                    target.insert(table);
+                }
+            }
+            for keyed in &reading.keyed {
+                if keyed.table != SCRIPT_VALUES.index() && matches!(self.shared.written.get(keyed.table), Some(playhead::pages::TableWritten::Written)) {
+                    target.insert(keyed.table);
+                }
+            }
+        }
+        drop(readers);
+        for asked in lock(&self.shared.asked).iter() {
+            match asked {
+                Asked::Open { needs, pace, .. } => {
+                    let target = if matches!(pace, Pace::Step) { &mut essential } else { &mut deferred };
+                    for need in needs {
+                        let table = need.table.index();
+                        if table != SCRIPT_VALUES.index() && matches!(self.shared.written.get(table), Some(playhead::pages::TableWritten::Written)) {
+                            target.insert(table);
+                        }
+                    }
+                }
+                Asked::Declare { needs, .. } => {
+                    for need in needs {
+                        let table = need.table.index();
+                        if table != SCRIPT_VALUES.index() && matches!(self.shared.written.get(table), Some(playhead::pages::TableWritten::Written)) {
+                            deferred.insert(table);
+                        }
+                    }
+                }
+                Asked::Close { .. } => {}
+            }
+        }
+        for table in &essential {
+            deferred.remove(table);
+        }
+        (essential, deferred)
+    }
+
     pub fn post(&mut self, mirrors: &Arc<Mirrors>, hour: Hour, branch: BranchId, epoch: u64, whole: bool) {
         self.settled();
         {
@@ -1086,8 +1153,22 @@ impl Store {
         for reading in readers.iter_mut() {
             (reading.posted, reading.published_at, reading.costed) = (None, None, false);
         }
-        let mut places: Vec<usize> =
-            (0..readers.len()).filter(|&at| readers[at].open && (!readers[at].tables.is_empty() || readers[at].declared.is_empty()) && (whole || readers[at].due(now, epoch))).collect();
+        let check_head = matches!(self.shared.origin, Origin::Reader(_));
+        let table_ready = |table: usize| -> bool {
+            !check_head
+                || table == SCRIPT_VALUES.index()
+                || !matches!(self.shared.written.get(table), Some(playhead::pages::TableWritten::Written))
+                || mirrors.get(TableId::ALL[table]).is_some_and(|mirror| mirror.head() == Some(hour))
+        };
+        let mut places: Vec<usize> = (0..readers.len())
+            .filter(|&at| {
+                readers[at].open
+                    && (!readers[at].tables.is_empty() || readers[at].declared.is_empty())
+                    && (whole || readers[at].due(now, epoch))
+                    && readers[at].tables.iter().all(|&(table, _)| table_ready(table))
+                    && readers[at].keyed.iter().all(|keyed| table_ready(keyed.table))
+            })
+            .collect();
         places.sort_by_key(|&at| (std::cmp::Reverse(readers[at].cost_ns), at));
         let mut wanted: Vec<(usize, usize, u64, u64)> = Vec::new();
         for (order, &place) in places.iter().enumerate() {
@@ -1404,6 +1485,7 @@ fn register(shared: &Shared, id: u64, name: &'static str, told: bool, pace: Pace
         pace,
         due_at: None,
         ready: true,
+        lagging: false,
     });
 }
 
@@ -1623,6 +1705,7 @@ impl ReaderStepped {
             })
             .collect();
         tables.declare(&reads);
+        tables.declare_interest();
         let mut kept: Vec<Option<Kept>> = (0..TABLE_COUNT).map(|_| None).collect();
         for &table in reads.keys() {
             let mut set = Kept::new(tables.kinds()[table].clone());
@@ -1640,7 +1723,7 @@ impl ReaderStepped {
         self.epoch = epoch;
         let moved = self.tables.advance(hour, &recording::Generation::new(0), None, &mut SteppedNotes { kept: &mut self.kept });
         self.hour = match moved {
-            Ok(super::at_hour::Moved::Whole) => {
+            Ok(super::at_hour::Moved::Whole { .. }) => {
                 anew(&mut self.kept, |_| true);
                 Some(hour)
             }

@@ -1,18 +1,19 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use playhead::{Clock, Step};
 use recording::Generation;
 use replay_data::{BranchId, Hour};
 use viewer_unit_reads::counter_move::MovedHours;
 
+use super::ahead::LookAhead;
 use super::at_hour::{HourTables, Moved, Unread};
 use super::engaged_form::EngagedForm;
 use super::mirror::{Mirrors, Notes};
 use super::{Anchors, Clocks, MapClock, lock, step_rate};
-use crate::layers::Layer;
+use crate::layers::{Layer, Read};
 
 pub struct ReaderClock {
     clock: Mutex<Clock>,
@@ -33,6 +34,12 @@ impl ReaderClock {
 
     pub fn range(&self) -> (Hour, Hour) {
         (self.first, self.last)
+    }
+
+    pub fn stride(&self) -> Hour {
+        let speed = lock(&self.pace).0;
+        let rate = viewer_runtime::display_refresh::fastest();
+        super::ahead::stride(speed, rate)
     }
 
     pub fn anchored(&self) -> bool {
@@ -126,6 +133,9 @@ impl Clocks for ReaderClock {
     }
 
     fn anchor(&self, position: f64, playing: bool, speed: f64, at: Instant, sought: bool) {
+        if speed > 0.0 {
+            lock(&self.pace).0 = speed;
+        }
         let mut clock = lock(&self.clock);
         if sought {
             let epoch = self.epoch.fetch_add(1, Ordering::AcqRel) + 1;
@@ -190,7 +200,30 @@ impl MapClock for ReaderClock {
     }
 }
 
-pub type Moving<'a> = (&'a [Box<dyn Layer>], &'a [Result<std::collections::BTreeSet<usize>, String>], &'a [bool]);
+pub type Moving<'a> = (&'a [Box<dyn Layer>], &'a [Result<BTreeSet<usize>, String>], &'a [bool]);
+
+pub struct Scope<'a> {
+    pub essential: &'a BTreeSet<usize>,
+    pub deferred: &'a BTreeSet<usize>,
+}
+
+const DEFERRED_COOLDOWN: u8 = 16;
+const DEFERRED_MARGIN: Duration = Duration::from_millis(2);
+
+fn moving_columns(moving: Option<Moving<'_>>) -> Vec<crate::layers::Moving> {
+    let Some((layers, reads, ready)) = moving else { return Vec::new() };
+    let mut out = Vec::new();
+    for (at, layer) in layers.iter().enumerate() {
+        if reads[at].is_ok()
+            && ready[at]
+            && let Some(held) = layer.moving()
+            && !out.iter().any(|kept: &crate::layers::Moving| (kept.table, kept.province) == (held.table, held.province))
+        {
+            out.push(held);
+        }
+    }
+    out
+}
 
 pub struct ReaderFeed {
     clock: Arc<ReaderClock>,
@@ -199,21 +232,94 @@ pub struct ReaderFeed {
     generation: Generation,
     engaged: Option<EngagedForm>,
     engaged_at: Option<Hour>,
+    declared: BTreeMap<usize, Read>,
+    ahead: Option<LookAhead>,
+    jump_target: Option<Hour>,
+    deferred_cooldown: u8,
     blocking: bool,
     strict: bool,
     late: u64,
     late_run: u32,
+    #[cfg(test)]
+    sync_reads: u64,
+    #[cfg(test)]
+    ahead_hits: u64,
 }
 
 pub enum Fed {
     Nothing,
     Late,
-    Took { step: Arc<Step>, epoch: u64, reset: Option<Vec<usize>>, moved: MovedHours },
+    Took { steps: Vec<Arc<Step>>, epoch: u64, reset: Option<Vec<usize>>, moved: MovedHours, behind: Vec<usize>, essential_behind: bool, sought: bool },
 }
 
 impl ReaderFeed {
     pub fn new(clock: Arc<ReaderClock>, tables: HourTables, branch: BranchId, engaged: Option<EngagedForm>) -> Self {
-        Self { clock, tables, branch, generation: Generation::new(0), engaged, engaged_at: None, blocking: false, strict: false, late: 0, late_run: 0 }
+        Self {
+            clock,
+            tables,
+            branch,
+            generation: Generation::new(0),
+            engaged,
+            engaged_at: None,
+            declared: BTreeMap::new(),
+            ahead: None,
+            jump_target: None,
+            deferred_cooldown: 0,
+            blocking: false,
+            strict: false,
+            late: 0,
+            late_run: 0,
+            #[cfg(test)]
+            sync_reads: 0,
+            #[cfg(test)]
+            ahead_hits: 0,
+        }
+    }
+
+    pub fn enable_ahead(&mut self) {
+        if self.ahead.is_none() {
+            let last = self.clock.range().1;
+            self.ahead = Some(LookAhead::spawn(self.tables.reading(), last));
+        }
+    }
+
+    #[cfg(test)]
+    pub fn enable_manual_ahead(&mut self) {
+        let last = self.clock.range().1;
+        self.ahead = Some(LookAhead::manual(self.tables.reading(), last));
+    }
+
+    #[cfg(test)]
+    pub fn pump_ahead(&mut self) -> bool {
+        self.ahead.as_mut().is_some_and(LookAhead::pump)
+    }
+
+    #[cfg(test)]
+    pub fn ahead_produced(&self) -> u64 {
+        self.ahead.as_ref().map_or(0, LookAhead::produced)
+    }
+
+    #[cfg(test)]
+    pub fn ahead_hits(&self) -> u64 {
+        self.ahead_hits
+    }
+
+    #[cfg(test)]
+    pub fn sync_reads(&self) -> u64 {
+        self.sync_reads
+    }
+
+    pub fn composing_superseded(&self, composing_hour: Option<Hour>, epoch: u64) -> bool {
+        let now = Instant::now();
+        let (decided, held) = self.clock.state(now);
+        if decided == epoch {
+            return false;
+        }
+        match (held, composing_hour) {
+            (Some(sought), Some(at)) => sought != at,
+            (None, Some(at)) => Clocks::head(&*self.clock, now) != at,
+            _ => false,
+        }
     }
 
     pub fn clock(&self) -> &Arc<ReaderClock> {
@@ -256,16 +362,20 @@ impl ReaderFeed {
         super::at_hour::moves_between(layers, reads, ready, &self.tables, from, to, &self.generation, None).map_err(|unread| unreadable(to, &unread))
     }
 
-    pub fn declare(&mut self, mirrors: &mut Arc<Mirrors>, declared: &BTreeMap<usize, crate::layers::Read>) {
+    pub fn declare(&mut self, mirrors: &mut Arc<Mirrors>, declared: &BTreeMap<usize, Read>) {
+        if let Some(ahead) = &self.ahead {
+            ahead.pause();
+        }
+        self.declared = declared.clone();
         self.tables.lend(mirrors);
         self.tables.declare(declared);
         self.tables.declare_interest();
         self.tables.lend(mirrors);
     }
 
-    pub fn read(&mut self, head: Hour, applied: (Option<Hour>, u64), mirrors: &mut Arc<Mirrors>, notes: &mut dyn Notes, moving: Option<Moving<'_>>) -> Result<Fed, String> {
-        let fed = self.fed(head, applied, mirrors, notes, moving)?;
-        if matches!(fed, Fed::Late) {
+    pub fn read(&mut self, head: Hour, applied: (Option<Hour>, u64), mirrors: &mut Arc<Mirrors>, notes: &mut dyn Notes, moving: Option<Moving<'_>>, scope: Option<Scope<'_>>) -> Result<Fed, String> {
+        let fed = self.fed(head, applied, mirrors, notes, moving, scope)?;
+        if matches!(&fed, Fed::Late) || matches!(&fed, Fed::Took { essential_behind: true, .. }) {
             self.late += 1;
             self.late_run = self.late_run.saturating_add(1);
         } else {
@@ -274,20 +384,106 @@ impl ReaderFeed {
         Ok(fed)
     }
 
-    fn fed(&mut self, head: Hour, applied: (Option<Hour>, u64), mirrors: &mut Arc<Mirrors>, notes: &mut dyn Notes, moving: Option<Moving<'_>>) -> Result<Fed, String> {
-        let deadline = (!self.blocking && !self.strict).then(|| Instant::now() + viewer_runtime::simulation_rate::interval());
-        let (decided, held) = self.clock.state(Instant::now());
+    fn essential_declared(&self, essential: &BTreeSet<usize>) -> BTreeMap<usize, Read> {
+        self.declared.iter().filter(|&(table, _)| essential.contains(table)).map(|(&table, read)| (table, read.clone())).collect()
+    }
+
+    fn has_deferred_budget(&self, scope: &Scope<'_>, deadline: Option<Instant>) -> bool {
+        !scope.deferred.is_empty() && self.deferred_cooldown == 0 && deadline.is_none_or(|until| Instant::now() + DEFERRED_MARGIN < until)
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "deferred catch-up updates the same frame step lists under the caller's deadline")]
+    fn catch_up_deferred(
+        &mut self,
+        head: Hour,
+        deadline: Option<Instant>,
+        mirrors: &mut Arc<Mirrors>,
+        notes: &mut dyn Notes,
+        scope: &Scope<'_>,
+        steps: &mut Vec<Arc<Step>>,
+        reset: &mut BTreeSet<usize>,
+        behind: &mut BTreeSet<usize>,
+    ) {
+        if !self.has_deferred_budget(scope, deadline) {
+            if self.deferred_cooldown > 0 {
+                self.deferred_cooldown -= 1;
+            }
+            return;
+        }
+        self.tables.lend(mirrors);
+        let extra = self.tables.advance_with(head, &self.generation, deadline, notes, Some(scope.deferred), &[], false);
+        self.tables.lend(mirrors);
+        match extra {
+            Ok(Moved::Step { step, reset: extra_reset, behind: next_behind, .. }) => {
+                steps.push(step);
+                reset.extend(extra_reset);
+                *behind = next_behind;
+                if scope.deferred.iter().any(|table| behind.contains(table)) {
+                    self.deferred_cooldown = DEFERRED_COOLDOWN;
+                }
+            }
+            Ok(Moved::Same) => *behind = self.tables.behind(),
+            Ok(Moved::Whole { behind: next_behind }) => {
+                *behind = next_behind;
+                self.deferred_cooldown = DEFERRED_COOLDOWN;
+            }
+            Err(_) => self.deferred_cooldown = DEFERRED_COOLDOWN,
+        }
+    }
+
+    fn fed(&mut self, head: Hour, applied: (Option<Hour>, u64), mirrors: &mut Arc<Mirrors>, notes: &mut dyn Notes, moving: Option<Moving<'_>>, scope: Option<Scope<'_>>) -> Result<Fed, String> {
         let (shown, epoch) = applied;
-        let head = match held {
+        let deadline = (!self.blocking && !self.strict && shown.is_some()).then(|| Instant::now() + viewer_runtime::simulation_rate::interval());
+        let (decided, held) = self.clock.state(Instant::now());
+        let mut head = match held {
             Some(sought) if sought > head => return Ok(Fed::Nothing),
             Some(sought) => sought,
             None => head,
         };
-        if held.is_none() && decided == epoch && shown == Some(head) && self.tables.hour() == Some(head) {
-            return Ok(Fed::Nothing);
+        let sought = held.is_some() || decided != epoch;
+        let scope = scope.filter(|_| !sought && !self.blocking && !self.strict && shown.is_some());
+        if sought {
+            self.jump_target = Some(head);
+            if let Some(ahead) = &self.ahead {
+                ahead.pause();
+            }
+        } else {
+            self.jump_target = None;
+            if scope.is_some() && self.ahead.is_some() {
+                let (first, last) = self.clock.range();
+                let stride = self.clock.stride();
+                if stride > 1 && head < last {
+                    let slot = super::ahead::on_grid(head, stride).max(first);
+                    if shown.is_none_or(|prev| slot >= prev) {
+                        head = slot;
+                    }
+                }
+            }
         }
-        if held.is_some() || decided != epoch {
-            self.tables.forget();
+        let moving_list = moving_columns(moving);
+        if !sought && shown == Some(head) {
+            if self.tables.hour() == Some(head) {
+                if let (Some(scope), Some(ahead)) = (scope.as_ref(), self.ahead.as_ref()) {
+                    let essential_decl = self.essential_declared(scope.essential);
+                    ahead.follow(self.tables.reader().revision(), self.tables.line().id, head, self.clock.stride(), &essential_decl, &moving_list);
+                }
+                return Ok(Fed::Nothing);
+            }
+            if let Some(scope) = scope.as_ref() {
+                let behind_now = self.tables.behind();
+                let essential_ready = self.tables.read_hour() == Some(head) && !scope.essential.iter().any(|table| behind_now.contains(table));
+                let deferred_pending = scope.deferred.iter().any(|table| behind_now.contains(table));
+                if essential_ready && (!deferred_pending || !self.has_deferred_budget(scope, deadline)) {
+                    if self.deferred_cooldown > 0 {
+                        self.deferred_cooldown -= 1;
+                    }
+                    if let Some(ahead) = self.ahead.as_ref() {
+                        let essential_decl = self.essential_declared(scope.essential);
+                        ahead.follow(self.tables.reader().revision(), self.tables.line().id, head, self.clock.stride(), &essential_decl, &moving_list);
+                    }
+                    return Ok(Fed::Nothing);
+                }
+            }
         }
         if let Some(engaged) = self.engaged.as_ref().filter(|_| self.engaged_at != Some(head)) {
             match engaged.fill(self.tables.reader(), self.tables.line(), self.branch, head, &self.generation, deadline) {
@@ -298,9 +494,60 @@ impl ReaderFeed {
                 Err(unread) => return Err(unreadable(head, &unread)),
             }
         }
+        if let (Some(scope), Some(from), Some(ahead)) = (scope.as_ref(), shown.filter(|&from| from < head), self.ahead.as_ref()) {
+            let essential_decl = self.essential_declared(scope.essential);
+            let stride = self.clock.stride();
+            let (rev, line_id) = (self.tables.reader().revision(), self.tables.line().id);
+            if let Some(prepared) = ahead.take(rev, line_id, from, head, stride, &essential_decl, &moving_list, deadline) {
+                let mut steps = Vec::with_capacity(prepared.len() + 1);
+                let mut reset = BTreeSet::new();
+                let mut moved = MovedHours::default();
+                let mut missing_moved = false;
+                self.tables.lend(mirrors);
+                for item in prepared {
+                    self.tables.apply_prepared(item.to, &item.step, item.resets, notes, &item.tables);
+                    reset.extend(item.reset_indices);
+                    match item.moved {
+                        Some(part) => moved.extend(&part),
+                        None => missing_moved = true,
+                    }
+                    steps.push(item.step);
+                }
+                let mut behind = self.tables.behind();
+                self.tables.lend(mirrors);
+                if missing_moved
+                    && let Some((layers, reads, ready)) = moving
+                    && let Ok(fallback) = super::at_hour::moves_between(layers, reads, ready, &self.tables, from, head, &self.generation, deadline)
+                {
+                    moved = fallback;
+                }
+                #[cfg(test)]
+                {
+                    self.ahead_hits += 1;
+                }
+                if let Some(ahead) = self.ahead.as_ref() {
+                    ahead.follow(rev, line_id, head, stride, &essential_decl, &moving_list);
+                }
+                self.catch_up_deferred(head, deadline, mirrors, notes, scope, &mut steps, &mut reset, &mut behind);
+                return Ok(Fed::Took {
+                    steps,
+                    epoch,
+                    reset: Some(reset.into_iter().collect()),
+                    moved,
+                    behind: behind.into_iter().collect(),
+                    essential_behind: false,
+                    sought: false,
+                });
+            }
+        }
+        let only = scope.as_ref().map(|scope| scope.essential);
         self.tables.lend(mirrors);
-        let moved = self.tables.advance(head, &self.generation, deadline, notes);
+        let moved = self.tables.advance_with(head, &self.generation, deadline, notes, only, &moving_list, sought);
         self.tables.lend(mirrors);
+        #[cfg(test)]
+        {
+            self.sync_reads += 1;
+        }
         let moved = match moved {
             Ok(moved) => moved,
             Err(Unread::NotReady) => {
@@ -309,22 +556,97 @@ impl ReaderFeed {
             Err(unread) => return Err(unreadable(head, &unread)),
         };
         Ok(match moved {
-            Moved::Same => Fed::Nothing,
-            Moved::Whole => {
-                let same = shown == Some(head) && decided == epoch && held.is_none();
-                let epoch = if same { epoch } else { self.clock.taken(decided, held) };
-                Fed::Took { step: Arc::new(Step::reset_at(epoch, head)), epoch, reset: None, moved: MovedHours::default() }
+            Moved::Same if sought => {
+                let behind = self.tables.behind();
+                let essential_behind = !behind.is_empty();
+                let next_epoch = if essential_behind { epoch } else { self.clock.taken(decided, held) };
+                Fed::Took {
+                    steps: vec![Arc::new(Step::made(next_epoch, head + 1, head, Vec::new(), Vec::new()))],
+                    epoch: next_epoch,
+                    reset: Some(Vec::new()),
+                    moved: MovedHours::default(),
+                    behind: behind.into_iter().collect(),
+                    essential_behind,
+                    sought: !essential_behind,
+                }
             }
-            Moved::Step { step, reset, .. } => {
-                let moved = match (moving, shown) {
-                    (Some((layers, reads, ready)), Some(from)) => match super::at_hour::moves_between(layers, reads, ready, &self.tables, from, head, &self.generation, deadline) {
-                        Ok(moved) => moved,
-                        Err(unread) if self.strict => return Err(unreadable(head, &unread)),
-                        Err(_) => MovedHours::default(),
-                    },
-                    _ => MovedHours::default(),
+            Moved::Same => {
+                if let Some(scope) = scope.as_ref() {
+                    if let Some(ahead) = self.ahead.as_ref() {
+                        let essential_decl = self.essential_declared(scope.essential);
+                        ahead.follow(self.tables.reader().revision(), self.tables.line().id, head, self.clock.stride(), &essential_decl, &moving_list);
+                    }
+                    let mut steps = Vec::new();
+                    let mut reset = BTreeSet::new();
+                    let mut behind = self.tables.behind();
+                    self.catch_up_deferred(head, deadline, mirrors, notes, scope, &mut steps, &mut reset, &mut behind);
+                    if !steps.is_empty() {
+                        return Ok(Fed::Took {
+                            steps,
+                            epoch,
+                            reset: Some(reset.into_iter().collect()),
+                            moved: MovedHours::default(),
+                            behind: behind.into_iter().collect(),
+                            essential_behind: false,
+                            sought: false,
+                        });
+                    }
+                }
+                Fed::Nothing
+            }
+            Moved::Whole { behind } => {
+                let essential_behind = scope.as_ref().map_or(!behind.is_empty(), |scope| behind.iter().any(|table| scope.essential.contains(table)));
+                let same = shown == Some(head) && !sought;
+                let next_epoch = if same || essential_behind { epoch } else { self.clock.taken(decided, held) };
+                if let (Some(scope), Some(ahead)) = (scope.as_ref().filter(|_| !essential_behind), self.ahead.as_ref()) {
+                    let essential_decl = self.essential_declared(scope.essential);
+                    ahead.follow(self.tables.reader().revision(), self.tables.line().id, head, self.clock.stride(), &essential_decl, &moving_list);
+                }
+                Fed::Took {
+                    steps: vec![Arc::new(Step::reset_at(next_epoch, head))],
+                    epoch: next_epoch,
+                    reset: None,
+                    moved: MovedHours::default(),
+                    behind: behind.into_iter().collect(),
+                    essential_behind,
+                    sought: sought && !essential_behind,
+                }
+            }
+            Moved::Step { step, mut reset, mut behind, moved: derived, .. } => {
+                let essential_behind = scope.as_ref().map_or(!behind.is_empty(), |scope| behind.iter().any(|table| scope.essential.contains(table)));
+                let moved = if sought {
+                    MovedHours::default()
+                } else {
+                    match derived {
+                        Some(moved) => moved,
+                        None => match (moving, shown) {
+                            (Some((layers, reads, ready)), Some(from)) => match super::at_hour::moves_between(layers, reads, ready, &self.tables, from, head, &self.generation, deadline) {
+                                Ok(moved) => moved,
+                                Err(unread) if self.strict => return Err(unreadable(head, &unread)),
+                                Err(_) => MovedHours::default(),
+                            },
+                            _ => MovedHours::default(),
+                        },
+                    }
                 };
-                Fed::Took { step, epoch, reset: Some(reset.into_iter().collect()), moved }
+                let mut steps = vec![step];
+                if let Some(scope) = scope.as_ref().filter(|_| !essential_behind) {
+                    if let Some(ahead) = self.ahead.as_ref() {
+                        let essential_decl = self.essential_declared(scope.essential);
+                        ahead.follow(self.tables.reader().revision(), self.tables.line().id, head, self.clock.stride(), &essential_decl, &moving_list);
+                    }
+                    self.catch_up_deferred(head, deadline, mirrors, notes, scope, &mut steps, &mut reset, &mut behind);
+                }
+                let next_epoch = if sought && !essential_behind { self.clock.taken(decided, held) } else { epoch };
+                Fed::Took {
+                    steps,
+                    epoch: next_epoch,
+                    reset: Some(reset.into_iter().collect()),
+                    moved,
+                    behind: behind.into_iter().collect(),
+                    essential_behind,
+                    sought: sought && !essential_behind,
+                }
             }
         })
     }

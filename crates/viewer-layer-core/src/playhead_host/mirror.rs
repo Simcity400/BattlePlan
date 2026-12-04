@@ -15,7 +15,7 @@ use std::{collections::HashMap, io, sync::{Arc, OnceLock}};
 
 mod at_hour;
 
-pub use at_hour::{Keyed, Marks, Names, Visited};
+pub use at_hour::{Marks, Names, Touched, Visited};
 
 const ABSENT: u16 = u16::MAX;
 pub const UNREAD_REASON: &str = "its recorded reason was not read";
@@ -170,6 +170,15 @@ impl Cells {
         }
     }
 
+    fn mask(&self) -> u64 {
+        match self {
+            Self::W1(_) => u64::from(u8::MAX),
+            Self::W2(_) => u64::from(u16::MAX),
+            Self::W4(_) => u64::from(u32::MAX),
+            Self::W8(_) | Self::Lists(_) => u64::MAX,
+        }
+    }
+
     fn len(&self) -> usize {
         match self {
             Self::W1(cells) => cells.len(),
@@ -263,6 +272,19 @@ struct Column {
 }
 
 impl Column {
+    fn holds(&self, slot: usize, value: &Value<'_>) -> bool {
+        if slot >= self.cells.len() {
+            return false;
+        }
+        match (self.standing(slot), value) {
+            (Some(Cell::Missing), Value::Missing) | (Some(Cell::Unrecorded), Value::Unrecorded) => true,
+            (Some(_), _) | (None, Value::Missing | Value::Unrecorded) => false,
+            (None, Value::List(bytes)) => matches!(&self.cells, Cells::Lists(cells) if cells[slot][..] == bytes[..]),
+            (None, Value::Number(bits)) => self.cells.raw(slot) == bits & self.cells.mask(),
+            (None, Value::Text(id)) => self.cells.raw(slot) == u64::from(*id),
+        }
+    }
+
     #[inline]
     fn set(&mut self, slot: usize, value: Value<'_>) {
         let (missing, unrecorded) = match value {

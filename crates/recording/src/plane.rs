@@ -9,6 +9,7 @@ pub const UNRECORDED: u8 = 2;
 pub const ABSENT: u8 = 3;
 
 const COMPACT_FLOOR: usize = 1 << 16;
+const TOUCHED_KEEP: usize = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Width {
@@ -179,6 +180,12 @@ struct Touched {
     ordinals: Vec<u32>,
 }
 
+#[derive(Clone, Debug)]
+struct Events {
+    since: Option<(Hour, Hour)>,
+    changes: Changes,
+}
+
 #[derive(Debug)]
 pub struct Plane {
     pub kind: Kind,
@@ -188,6 +195,7 @@ pub struct Plane {
     pub heap: Vec<u8>,
     garbage: usize,
     touched: Touched,
+    events: Option<Box<Events>>,
 }
 
 impl PartialEq for Plane {
@@ -202,7 +210,7 @@ impl Clone for Plane {
     fn clone(&self) -> Self {
         #[cfg(test)]
         crate::counts::copy();
-        Self { kind: self.kind, words: self.words.clone(), states: self.states.clone(), reasons: self.reasons.clone(), heap: self.heap.clone(), garbage: self.garbage, touched: self.touched.clone() }
+        Self { kind: self.kind, words: self.words.clone(), states: self.states.clone(), reasons: self.reasons.clone(), heap: self.heap.clone(), garbage: self.garbage, touched: self.touched.clone(), events: self.events.clone() }
     }
 }
 
@@ -238,16 +246,68 @@ pub(crate) fn delta(before: &Plane, after: &Plane, from: Hour, to: Hour) -> Delt
 
 impl Plane {
     pub fn new(kind: Kind) -> Self {
-        Self { kind, words: Words::new(width(kind)), states: Vec::new(), reasons: Vec::new(), heap: Vec::new(), garbage: 0, touched: Touched::default() }
+        Self { kind, words: Words::new(width(kind)), states: Vec::new(), reasons: Vec::new(), heap: Vec::new(), garbage: 0, touched: Touched::default(), events: None }
     }
 
     pub(crate) fn track(&mut self, since: Option<(Hour, Hour)>) {
         self.touched.since = since;
         self.touched.ordinals.clear();
+        if self.touched.ordinals.capacity() > TOUCHED_KEEP {
+            self.touched.ordinals = Vec::new();
+        }
+    }
+
+    pub(crate) fn touched_empty(&self) -> bool {
+        self.touched.ordinals.is_empty()
     }
 
     pub(crate) fn touched_since(&self, hour: Hour) -> Option<&[u32]> {
         self.touched.since.filter(|&(from, to)| from <= hour && hour <= to).map(|_| self.touched.ordinals.as_slice())
+    }
+
+    pub(crate) fn track_events(&mut self, since: Option<(Hour, Hour)>) {
+        if let Some(since) = since {
+            let held = self.events.get_or_insert_with(|| Box::new(Events { since: None, changes: Changes::new(self.kind) }));
+            held.since = Some(since);
+            held.changes.clear();
+        } else if let Some(held) = self.events.as_mut() {
+            held.since = None;
+            held.changes.clear();
+        }
+    }
+
+    pub(crate) fn recording_events(&self) -> bool {
+        self.events.as_ref().is_some_and(|held| held.since.is_some())
+    }
+
+    pub(crate) fn record_word(&mut self, hour: Hour, ordinal: u32, word: u64) {
+        if let Some(held) = self.events.as_mut().filter(|held| held.since.is_some()) {
+            held.changes.push_value(hour, ordinal, word);
+        }
+    }
+
+    pub(crate) fn record_bytes(&mut self, hour: Hour, ordinal: u32, bytes: &[u8]) {
+        if let Some(held) = self.events.as_mut().filter(|held| held.since.is_some()) {
+            held.changes.push_bytes(hour, ordinal, bytes);
+        }
+    }
+
+    pub(crate) fn record_state(&mut self, hour: Hour, ordinal: u32, state: u8, reason: u32) {
+        if let Some(held) = self.events.as_mut().filter(|held| held.since.is_some()) {
+            held.changes.push_state(hour, ordinal, state, reason);
+        }
+    }
+
+    pub(crate) fn record_numbers(&mut self, hour: Hour, ordinals: &[u32], states: &[u8], values: &[i64], word: impl Fn(i64) -> u64, missing: impl Fn(u8, i64) -> Option<u32>) {
+        if let Some(held) = self.events.as_mut().filter(|held| held.since.is_some()) {
+            held.changes.extend_numbers(hour, ordinals, states, values, word, missing);
+        }
+    }
+
+    pub(crate) fn events_since(&self, hour: Hour) -> Option<(&Changes, usize)> {
+        let held = self.events.as_ref()?;
+        let (from, to) = held.since?;
+        (from <= hour && hour <= to).then(|| (&held.changes, held.changes.through(hour)))
     }
 
     pub fn len(&self) -> usize {
@@ -272,6 +332,7 @@ impl Plane {
 
     pub fn clear(&mut self) {
         self.track(None);
+        self.track_events(None);
         self.words.resize(0);
         self.states.clear();
         self.reasons.clear();
@@ -327,6 +388,11 @@ impl Plane {
         #[cfg(test)]
         crate::counts::reset();
         self.track(None);
+        if self.kind != from.kind {
+            self.events = None;
+        } else {
+            self.track_events(None);
+        }
         self.kind = from.kind;
         self.words.assign(&from.words);
         self.states.clone_from(&from.states);
@@ -445,6 +511,9 @@ impl Plane {
         if self.touched.since.is_some() {
             self.touched.ordinals.extend_from_slice(ordinals);
         }
+        if let Some(held) = self.events.as_mut().filter(|held| held.since.is_some()) {
+            held.changes.extend_range(changes, range.clone());
+        }
         if let Words::Var(from) = &changes.words {
             for (at, (&ordinal, &state)) in ordinals.iter().zip(states).enumerate() {
                 let ordinal = ordinal as usize;
@@ -489,7 +558,8 @@ impl Plane {
     }
 
     pub fn held(&self) -> usize {
-        self.words.bytes() + self.states.capacity() + self.heap.capacity() + self.reasons.capacity() * 8 + self.touched.ordinals.capacity() * 4 + std::mem::size_of::<Self>()
+        let events = self.events.as_ref().map_or(0, |held| std::mem::size_of::<Events>() + held.changes.held());
+        self.words.bytes() + self.states.capacity() + self.heap.capacity() + self.reasons.capacity() * 8 + self.touched.ordinals.capacity() * 4 + events + std::mem::size_of::<Self>()
     }
 }
 
@@ -658,6 +728,73 @@ impl Changes {
             MISSING => Cell::Missing(StringId(self.reason(entry))),
             UNRECORDED => Cell::Unrecorded,
             _ => Cell::Absent,
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.hours.clear();
+        self.ordinals.clear();
+        self.states.clear();
+        self.reasons.clear();
+        self.heap.clear();
+        self.words.resize(0);
+        if self.hours.capacity() > TOUCHED_KEEP {
+            self.hours = Vec::new();
+            self.ordinals = Vec::new();
+            self.states = Vec::new();
+            self.reasons = Vec::new();
+            self.words = match self.words {
+                Words::One(_) => Words::One(Vec::new()),
+                Words::Two(_) => Words::Two(Vec::new()),
+                Words::Four(_) => Words::Four(Vec::new()),
+                Words::Eight(_) => Words::Eight(Vec::new()),
+                Words::Var(_) => Words::Var(Vec::new()),
+            };
+        }
+        if self.heap.capacity() > COMPACT_FLOOR {
+            self.heap = Vec::new();
+        }
+    }
+
+    pub fn extend_range(&mut self, from: &Changes, range: Range<usize>) {
+        if range.is_empty() {
+            return;
+        }
+        let base = self.hours.len();
+        let states = &from.states[range.clone()];
+        self.hours.extend_from_slice(&from.hours[range.clone()]);
+        self.ordinals.extend_from_slice(&from.ordinals[range.clone()]);
+        self.states.extend_from_slice(states);
+        match (&mut self.words, &from.words) {
+            (Words::One(to), Words::One(src)) => to.extend_from_slice(&src[range.clone()]),
+            (Words::Two(to), Words::Two(src)) => to.extend_from_slice(&src[range.clone()]),
+            (Words::Four(to), Words::Four(src)) => to.extend_from_slice(&src[range.clone()]),
+            (Words::Eight(to), Words::Eight(src)) => to.extend_from_slice(&src[range.clone()]),
+            (Words::Var(to), Words::Var(src)) => {
+                to.reserve(range.len());
+                for (&state, &span) in states.iter().zip(&src[range.clone()]) {
+                    if state == VALUE {
+                        let bytes = from.heap.get(span.range()).unwrap_or(&[]);
+                        let at = self.heap.len() as u64;
+                        self.heap.extend_from_slice(bytes);
+                        to.push(Span { at, len: u32::try_from(bytes.len()).unwrap_or(u32::MAX) });
+                    } else {
+                        to.push(Span::default());
+                    }
+                }
+            }
+            _ => {}
+        }
+        if !from.reasons.is_empty() {
+            let start = range.start as u32;
+            let end = range.end as u32;
+            let first = from.reasons.partition_point(|&(at, _)| at < start);
+            for &(at, reason) in &from.reasons[first..] {
+                if at >= end {
+                    break;
+                }
+                self.reasons.push((base as u32 + (at - start), reason));
+            }
         }
     }
 

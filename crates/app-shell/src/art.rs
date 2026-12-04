@@ -247,7 +247,7 @@ fn session_pack(recorded: &Recorded) -> Result<Arc<Pack>, String> {
 
 pub fn play(recorded: &Recorded, content: &dashboard_base::products::ContentOptions) -> (Option<Arc<Pack>>, Result<Arc<ResolvedContent>, String>) {
     let pack = session_pack(recorded);
-    let played = pack.clone().and_then(|pack| content_reader_layers::playback(&recorded.identity, Ok(pack), &content.options).map(Arc::new).map_err(|error| format!("Couldn’t read the art of the installation: {error}")));
+    let played = pack.clone().and_then(|pack| content_reader_layers::playback_shared(&recorded.identity, Ok(pack), &content.options).map_err(|error| format!("Couldn’t read the art of the installation: {error}")));
     (pack.ok(), played)
 }
 

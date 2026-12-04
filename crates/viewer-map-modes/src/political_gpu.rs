@@ -135,8 +135,8 @@ pub fn check_device(device: &wgpu::Device) -> io::Result<()> {
     Ok(())
 }
 
-#[derive(Default)]
-pub struct Cache(Mutex<Vec<(wgpu::Device, Weak<Static>)>>);
+#[derive(Clone, Default)]
+pub struct Cache(Arc<Mutex<Vec<(wgpu::Device, Weak<Static>)>>>);
 
 pub struct Inputs<'a> {
     pub map: ProvinceMap<'a>,

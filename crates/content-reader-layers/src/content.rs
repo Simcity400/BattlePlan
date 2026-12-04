@@ -3009,11 +3009,13 @@ impl ResolvedLayers {
     fn finish(&mut self) -> io::Result<()> {
         for layer in &self.layers {
             self.generation.inventory(&layer.inventory_witnesses);
-            match &layer.source {
-                LayerSource::Folder(root) => self.generation.watch_root(root, true),
-                LayerSource::Archive(path) => {
-                    if let Some(parent) = path.parent() {
-                        self.generation.watch_root(parent, true);
+            if layer.art_unmounted.is_none() {
+                match &layer.source {
+                    LayerSource::Folder(root) => self.generation.watch_root(root, true),
+                    LayerSource::Archive(path) => {
+                        if let Some(parent) = path.parent() {
+                            self.generation.watch_root(parent, true);
+                        }
                     }
                 }
             }
@@ -5509,8 +5511,12 @@ pub fn playback(
     identity.validate()?;
     let coverage = CoveragePolicy::recorded(identity.coverage_policy)?;
     let graph = generation::current().expect("playback generation in scope");
-    graph.watch_root(&options.game_dir, true);
-    graph.watch_root(&options.user_dir, false);
+    if !options.game_dir.as_os_str().is_empty() {
+        graph.watch_root(&options.game_dir, true);
+    }
+    if !options.user_dir.as_os_str().is_empty() {
+        graph.watch_root(&options.user_dir, false);
+    }
     let game_dir = graph.witnesses.root(&options.game_dir);
     let user_dir = graph.witnesses.root(&options.user_dir);
     if let Some(root) = game_dir.as_deref().and_then(visual::workshop_root) {
@@ -5627,6 +5633,115 @@ pub fn playback(
         changed: Vec::new(),
         notes,
     })
+}
+
+pub fn playback_shared(
+    identity: &Identity,
+    facts: Result<Arc<facts::Pack>, String>,
+    options: &ResolveOptions,
+) -> io::Result<Arc<ResolvedContent>> {
+    use std::collections::HashMap;
+    use std::sync::{Condvar, Mutex, OnceLock, Weak};
+    enum Entry {
+        Building(Arc<(Mutex<bool>, Condvar)>),
+        Ready(Weak<ResolvedContent>),
+    }
+    struct Guard<'a> {
+        cache: &'a Mutex<HashMap<[u8; 32], Entry>>,
+        key: [u8; 32],
+        wait: Arc<(Mutex<bool>, Condvar)>,
+        armed: bool,
+    }
+    impl Drop for Guard<'_> {
+        fn drop(&mut self) {
+            if self.armed {
+                let mut map = self.cache.lock().unwrap_or_else(|error| error.into_inner());
+                if matches!(map.get(&self.key), Some(Entry::Building(held)) if Arc::ptr_eq(held, &self.wait)) {
+                    map.remove(&self.key);
+                }
+            }
+            let (done, signal) = &*self.wait;
+            *done.lock().unwrap_or_else(|error| error.into_inner()) = true;
+            signal.notify_all();
+        }
+    }
+    static SHARED: OnceLock<Mutex<HashMap<[u8; 32], Entry>>> = OnceLock::new();
+    let key = {
+        let mut hasher = Sha256::new();
+        let identity_text = format!("{identity:?}");
+        hasher.update((identity_text.len() as u64).to_le_bytes());
+        hasher.update(identity_text.as_bytes());
+        match &facts {
+            Ok(pack) => {
+                hasher.update([1]);
+                hasher.update(pack.fingerprint());
+            }
+            Err(reason) => {
+                hasher.update([0]);
+                hasher.update((reason.len() as u64).to_le_bytes());
+                hasher.update(reason.as_bytes());
+            }
+        }
+        for path in [&options.game_dir, &options.user_dir, &options.cache_dir] {
+            let bytes = path.as_os_str().as_encoded_bytes();
+            hasher.update((bytes.len() as u64).to_le_bytes());
+            hasher.update(bytes);
+        }
+        let digest: [u8; 32] = hasher.finalize().into();
+        digest
+    };
+    let cache = SHARED.get_or_init(Mutex::default);
+    let wait = loop {
+        let existing = {
+            let mut map = cache.lock().unwrap_or_else(|error| error.into_inner());
+            map.retain(|_, entry| match entry {
+                Entry::Building(_) => true,
+                Entry::Ready(weak) => weak.strong_count() > 0,
+            });
+            match map.get(&key) {
+                Some(Entry::Ready(weak)) => match weak.upgrade() {
+                    Some(shared) => Ok(shared),
+                    None => {
+                        let wait = Arc::new((Mutex::new(false), Condvar::new()));
+                        map.insert(key, Entry::Building(Arc::clone(&wait)));
+                        break wait;
+                    }
+                },
+                Some(Entry::Building(wait)) => Err(Arc::clone(wait)),
+                None => {
+                    let wait = Arc::new((Mutex::new(false), Condvar::new()));
+                    map.insert(key, Entry::Building(Arc::clone(&wait)));
+                    break wait;
+                }
+            }
+        };
+        match existing {
+            Ok(shared) => {
+                if shared.layers.generation_is_current() && shared.layers.validate_generation().is_ok() {
+                    return Ok(shared);
+                }
+                let mut map = cache.lock().unwrap_or_else(|error| error.into_inner());
+                if matches!(map.get(&key), Some(Entry::Ready(weak)) if weak.upgrade().is_some_and(|held| Arc::ptr_eq(&held, &shared))) {
+                    map.remove(&key);
+                }
+            }
+            Err(wait) => {
+                let (done, signal) = &*wait;
+                let mut finished = done.lock().unwrap_or_else(|error| error.into_inner());
+                while !*finished {
+                    finished = signal.wait(finished).unwrap_or_else(|error| error.into_inner());
+                }
+            }
+        }
+    };
+    let mut guard = Guard { cache, key, wait, armed: true };
+    let built = Arc::new(playback(identity, facts, options)?);
+    {
+        let mut map = cache.lock().unwrap_or_else(|error| error.into_inner());
+        map.insert(key, Entry::Ready(Arc::downgrade(&built)));
+        guard.armed = false;
+    }
+    Ok(built)
 }
 
 fn layer_display_name(layer: &facts::PackLayer, identity: &Identity) -> String {

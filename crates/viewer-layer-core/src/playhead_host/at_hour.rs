@@ -4,20 +4,28 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use playhead::Step;
-use recording::{AliveAt, At, Changed, ColumnAt, ColumnId, Field, Generation, Interest, Keys, Line, LogAt, Moves, Reader, Refusal, Slot, Standing};
+use playhead::changes::Changes;
+use recording::{AliveAt, At, ColumnAt, ColumnId, Field, Generation, Interest, Keys, Line, LogAt, Moves, Reader, Refusal, Slot, Standing};
 use replay_columnar::state::Kind;
 use replay_data::{BranchId, Hour, rows::{LOGS, TableId}, scope::CaptureMode};
 use viewer_unit_reads::counter_move::MovedHours;
 
-use super::mirror::{Keyed, Marks, Mirror, Mirrors, Names, Notes, Visited};
+use super::mirror::{Marks, Mirror, Mirrors, Names, Notes, Touched, Visited};
 use super::views::Store;
 use super::{Declaring, awake_mask, declare, hand_naval, merged};
 use crate::layers::{Layer, Moving, Published, Read, Settling, Upstream, View};
 
 pub enum Moved {
-    Whole,
+    Whole { behind: BTreeSet<usize> },
     Same,
-    Step { step: Arc<Step>, reset: BTreeSet<usize>, visited: Visited },
+    Step { step: Arc<Step>, reset: BTreeSet<usize>, visited: Visited, behind: BTreeSet<usize>, moved: Option<MovedHours> },
+}
+
+const MAX_WALK_HOURS: Hour = 48;
+
+fn same_stretch(line: &Line, a: Hour, b: Hour) -> bool {
+    let at = |hour| line.stretches.iter().position(|stretch| stretch.first <= hour && hour <= stretch.last);
+    matches!((at(a), at(b)), (Some(x), Some(y)) if x == y)
 }
 
 fn steps_through(standing: &Standing) -> bool {
@@ -44,16 +52,19 @@ struct Declared {
     read: Read,
     steps: bool,
     log: bool,
+    at: Option<At>,
+    log_state: Option<(recording::RunId, u64, Standing)>,
 }
 
 enum Asked<'r> {
     State(Slot<AliveAt<'r>>),
-    Log(Result<Slot<LogAt>, Refusal>),
+    Log(Slot<recording::Births>, Slot<recording::Standings>),
 }
 
 enum Answered<'r> {
     State(Result<AliveAt<'r>, Refusal>),
     Log(Result<LogAt, Refusal>),
+    LogUnchanged,
 }
 
 impl Answered<'_> {
@@ -61,11 +72,12 @@ impl Answered<'_> {
         match self {
             Answered::State(answer) => answer.as_ref().err(),
             Answered::Log(answer) => answer.as_ref().err(),
+            Answered::LogUnchanged => None,
         }
     }
 }
 
-fn lived_through(changes: &[(Hour, bool)], hour: Hour) -> bool {
+pub(super) fn lived_through(changes: &[(Hour, bool)], hour: Hour) -> bool {
     if changes.iter().any(|&(at, _)| at == hour) {
         return false;
     }
@@ -73,19 +85,6 @@ fn lived_through(changes: &[(Hour, bool)], hour: Hour) -> bool {
         Some(&(_, alive)) => alive,
         None => changes.first().is_some_and(|&(_, alive)| !alive),
     }
-}
-
-fn log_ends(reader: &Reader, line: &Line, declared: &[Declared], hour: Hour, generation: &Generation, deadline: Option<Instant>) -> Vec<Result<u64, Refusal>> {
-    if !declared.iter().any(|table| table.log) {
-        return Vec::new();
-    }
-    let mut batch = reader.batch(generation);
-    let asked: Vec<_> = declared.iter().filter(|table| table.log).map(|table| batch.born(line, recorded(table.table), hour..=hour)).collect();
-    let mut answers = batch.run(deadline);
-    asked
-        .into_iter()
-        .map(|slot| answers.take(slot).map(|births| births.stretches.iter().find(|(stretch, _)| stretch.first <= hour && hour <= stretch.last).map_or(0, |(_, rows)| rows.end)))
-        .collect()
 }
 
 #[derive(Clone)]
@@ -120,6 +119,7 @@ impl Reading {
 
 pub struct HourTables {
     reader: Reader,
+    asker: recording::Asker,
     line: Line,
     kinds: Arc<Vec<Vec<Kind>>>,
     capture: Option<CaptureMode>,
@@ -127,13 +127,13 @@ pub struct HourTables {
     interest: Vec<Interest>,
     names: Names,
     mirrors: Arc<Mirrors>,
-    hour: Option<Hour>,
     shown: Option<At>,
     standing_in: Vec<(TableId, Hour)>,
     seek: u64,
     marks: Marks,
-    asked: Vec<ColumnId>,
     visited: Visited,
+    #[cfg(test)]
+    log_reads: u64,
 }
 
 fn recorded(table: TableId) -> recording::TableId {
@@ -164,9 +164,129 @@ fn named(refusal: &Refusal) -> String {
     }
 }
 
+struct Answer<'r> {
+    table: Answered<'r>,
+    columns: Vec<Result<ColumnAt<'r>, Refusal>>,
+}
+
+struct Walk {
+    hours: Vec<Changes>,
+    alive: Option<Vec<u32>>,
+    columns: Vec<Option<Vec<u32>>>,
+    late: bool,
+    broken: bool,
+}
+
+impl Walk {
+    fn touched(&self) -> Touched<'_> {
+        if self.broken {
+            return Touched { alive: None, columns: self.columns.iter().map(|_| None).collect() };
+        }
+        Touched { alive: self.alive.as_deref(), columns: self.columns.iter().map(Option::as_deref).collect() }
+    }
+
+    fn add(&mut self, touched: &Touched<'_>) {
+        fn union(into: &mut Option<Vec<u32>>, touched: Option<&[u32]>) {
+            match (into.as_mut(), touched) {
+                (Some(held), Some(more)) => held.extend_from_slice(more),
+                (_, None) => *into = None,
+                (None, Some(_)) => {}
+            }
+        }
+        union(&mut self.alive, touched.alive);
+        for (into, &touched) in self.columns.iter_mut().zip(&touched.columns) {
+            union(into, touched);
+        }
+    }
+}
+
+fn has_row_changes(changes: &Changes) -> bool {
+    !changes.inserted().is_empty() || !changes.deleted().is_empty() || changes.columns().iter().any(|written| !written.is_empty())
+}
+
+struct Walking<'a, 'r> {
+    reader: &'r Reader,
+    at: &'a At,
+    generation: &'a Generation,
+    deadline: Option<Instant>,
+}
+
+impl<'r> Walking<'_, 'r> {
+    #[expect(clippy::too_many_arguments, reason = "the declared tables, where each stands, which are walked, their kinds and mirrors, the shared text and mark tables and the two outputs are one walk")]
+    fn walk(&self, declared: &[Declared], froms: &[Option<At>], walked: &[bool], kinds: &[Vec<Kind>], mirrors: &Mirrors, names: &mut Names, marks: &mut Marks, answered: &mut [Option<Answer<'r>>], walks: &mut [Option<Walk>]) {
+        let mut scratch: Vec<Option<Mirror>> = declared.iter().zip(walked).map(|(table, &walked)| walked.then(|| mirrors.get(table.table).cloned()).flatten()).collect();
+        let mut first = self.at.hour;
+        for (index, table) in declared.iter().enumerate() {
+            let Some(from) = froms[index].filter(|_| walked[index]) else { continue };
+            first = first.min(from.hour + 1);
+            walks[index] = Some(Walk { hours: Vec::new(), alive: Some(Vec::new()), columns: table.read.columns.iter().map(|_| Some(Vec::new())).collect(), late: false, broken: scratch[index].is_none() });
+        }
+        for hour in first..=self.at.hour {
+            let at = At { hour, ..*self.at };
+            let mut batch = self.reader.batch(self.generation);
+            let mut asked = Vec::new();
+            for (index, table) in declared.iter().enumerate() {
+                let walking = walks[index].as_ref().is_some_and(|walk| !walk.late) && froms[index].is_some_and(|from| from.hour < hour);
+                if walking {
+                    let alive = batch.alive(&at, recorded(table.table), Keys::All);
+                    let columns: Vec<_> = table.read.columns.iter().map(|&column| batch.column(&at, column_of(table.table, value(column)), Keys::All)).collect();
+                    asked.push((index, alive, columns));
+                }
+            }
+            if asked.is_empty() {
+                continue;
+            }
+            let mut answers = batch.run(self.deadline);
+            for (index, alive, columns) in asked {
+                let alive = answers.take(alive);
+                let columns: Vec<Result<ColumnAt<'r>, Refusal>> = columns.into_iter().map(|slot| answers.take(slot)).collect();
+                let Some(walk) = walks[index].as_mut() else { continue };
+                let refusals: Vec<&Refusal> = alive.as_ref().err().into_iter().chain(columns.iter().filter_map(|column| column.as_ref().err())).collect();
+                if refusals.iter().any(|refusal| matches!(refusal, Refusal::Late | Refusal::Cancelled | Refusal::Superseded)) {
+                    walk.late = true;
+                    continue;
+                }
+                let table_kinds = kinds.get(declared[index].table.index()).map_or(&[][..], Vec::as_slice);
+                match (&alive, scratch[index].as_mut()) {
+                    (Ok(read), Some(mirror)) if refusals.is_empty() && !walk.broken && steps_through(&read.standing) && mirror.stands_as(&read.standing, names) => {
+                        let held: Vec<ColumnAt<'r>> = columns.iter().filter_map(|column| column.as_ref().ok().cloned()).collect();
+                        let touched = Touched::of(read, &held, hour - 1);
+                        walk.add(&touched);
+                        match mirror.step(table_kinds, read, &held, &touched, hour - 1, hour, names, marks) {
+                            Ok((changes, _)) if !has_row_changes(&changes) => {
+                                mirror.apply(&changes);
+                            }
+                            Ok((changes, _)) => {
+                                mirror.apply(&changes);
+                                walk.hours.push(changes);
+                            }
+                            Err(_) => walk.broken = true,
+                        }
+                    }
+                    _ => walk.broken = true,
+                }
+                if hour == self.at.hour {
+                    answered[index] = Some(Answer { table: Answered::State(alive), columns });
+                }
+            }
+        }
+        for (index, walk) in walks.iter_mut().enumerate() {
+            if let Some(walk) = walk.as_mut()
+                && walk.broken
+            {
+                walk.hours.clear();
+                if answered[index].is_none() {
+                    walk.late = true;
+                }
+            }
+        }
+    }
+}
+
 impl HourTables {
     pub fn new(reader: Reader, line: Line, kinds: Arc<Vec<Vec<Kind>>>, capture: Option<CaptureMode>) -> Self {
         Self {
+            asker: reader.kept_asker(),
             reader,
             line,
             kinds,
@@ -175,14 +295,19 @@ impl HourTables {
             interest: Vec::new(),
             names: Names::default(),
             mirrors: Arc::default(),
-            hour: None,
             shown: None,
             standing_in: Vec::new(),
             seek: 0,
             marks: Marks::default(),
-            asked: Vec::new(),
             visited: Visited::default(),
+            #[cfg(test)]
+            log_reads: 0,
         }
+    }
+
+    #[cfg(test)]
+    pub fn log_reads(&self) -> u64 {
+        self.log_reads
     }
 
     pub fn seek(&self) -> u64 {
@@ -195,6 +320,19 @@ impl HourTables {
 
     pub fn forget(&mut self) {
         self.shown = None;
+        for table in &mut self.declared {
+            table.at = None;
+            table.log_state = None;
+        }
+    }
+
+    pub fn read_hour(&self) -> Option<Hour> {
+        self.shown.filter(|shown| shown.line == self.line.id && shown.revision == self.reader.revision()).map(|shown| shown.hour)
+    }
+
+    pub fn behind(&self) -> BTreeSet<usize> {
+        let shown = self.shown;
+        self.declared.iter().filter(|table| shown.is_none() || table.at != shown).map(|table| table.table.index()).collect()
     }
 
     pub fn reading(&self) -> Reading {
@@ -210,7 +348,7 @@ impl HourTables {
     }
 
     pub fn declare_interest(&self) {
-        self.reader.interest(&self.line, &self.interest);
+        self.asker.declare(&self.line, &self.interest);
     }
 
     pub fn reader(&self) -> &Reader {
@@ -230,7 +368,8 @@ impl HourTables {
     }
 
     pub fn hour(&self) -> Option<Hour> {
-        self.hour
+        let shown = self.shown.filter(|shown| shown.line == self.line.id && shown.revision == self.reader.revision())?;
+        self.declared.iter().all(|table| table.at == Some(shown)).then_some(shown.hour)
     }
 
     pub fn mirrors(&self) -> &Arc<Mirrors> {
@@ -248,6 +387,8 @@ impl HourTables {
     pub fn declare(&mut self, reads: &BTreeMap<usize, Read>) {
         let kept: BTreeSet<usize> = reads.keys().copied().collect();
         let stepping: BTreeSet<usize> = self.declared.iter().filter(|declared| declared.steps).map(|declared| declared.table.index()).collect();
+        let stood: BTreeMap<usize, (At, Option<(recording::RunId, u64, Standing)>)> =
+            self.declared.iter().filter_map(|declared| Some((declared.table.index(), (declared.at?, declared.log_state.clone())))).collect();
         let mirrors = Arc::make_mut(&mut self.mirrors);
         for gone in self.declared.iter().map(|declared| declared.table.index()).filter(|table| !kept.contains(table)) {
             drop(mirrors.remove(gone));
@@ -260,158 +401,436 @@ impl HourTables {
             let fits = mirrors.get(table).is_some_and(|mirror| mirror.held_columns().eq(read.columns.iter().copied().filter(|&column| column < kinds.len())) && mirror.keyed() == read.keyed);
             if !fits {
                 drop(mirrors.insert(Box::new(Mirror::at_hour(table, kinds, &read.columns, &read.watched, read.keyed, self.capture))));
-                self.hour = None;
             }
             let log = LOGS.contains(&table);
             if !log {
                 self.interest.push(Interest { column: column_of(table, Field::Alive), keys: Keys::All });
                 self.interest.extend(read.columns.iter().map(|&column| Interest { column: column_of(table, value(column)), keys: Keys::All }));
             }
-            self.declared.push(Declared { table, read: read.clone(), steps: !log && fits && stepping.contains(&index), log });
+            let (at, log_state) = match stood.get(&index).filter(|_| fits) {
+                Some((at, log_state)) => (Some(*at), log_state.clone()),
+                None => (None, None),
+            };
+            self.declared.push(Declared { table, read: read.clone(), steps: !log && fits && stepping.contains(&index), log, at, log_state });
         }
     }
 
     pub fn advance(&mut self, hour: Hour, generation: &Generation, deadline: Option<Instant>, notes: &mut dyn Notes) -> Result<Moved, Unread> {
-        let revision = self.reader.revision();
-        let from = self.shown.filter(|from| from.hour <= hour && from.line == self.line.id && from.revision == revision);
-        if from.is_some_and(|from| from.hour == hour) && self.hour == Some(hour) {
+        self.advance_with(hour, generation, deadline, notes, None, &[], false)
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "target hour, generation, deadline, view notes, optional table subset, moving columns and seek flag are one advance")]
+    pub fn advance_with(&mut self, hour: Hour, generation: &Generation, deadline: Option<Instant>, notes: &mut dyn Notes, only: Option<&BTreeSet<usize>>, moving: &[Moving], sought: bool) -> Result<Moved, Unread> {
+        if only.is_none() && self.hour() == Some(hour) {
             return Ok(Moved::Same);
         }
-        self.answer(hour, generation, deadline, from.filter(|from| from.hour < hour), notes)
+        self.answer(hour, generation, deadline, false, notes, only, moving, sought)
     }
 
     pub fn read(&mut self, hour: Hour, generation: &Generation, deadline: Option<Instant>) -> Result<&Arc<Mirrors>, Unread> {
-        self.answer(hour, generation, deadline, None, &mut ())?;
-        Ok(&self.mirrors)
+        self.forget();
+        match self.answer(hour, generation, deadline, true, &mut (), None, &[], true)? {
+            Moved::Whole { behind } | Moved::Step { behind, .. } if !behind.is_empty() => Err(Unread::NotReady),
+            _ => Ok(&self.mirrors),
+        }
     }
 
-    fn answer(&mut self, hour: Hour, generation: &Generation, deadline: Option<Instant>, from: Option<At>, notes: &mut dyn Notes) -> Result<Moved, Unread> {
-        let Self { reader, line, kinds, declared, names, mirrors, hour: held, shown, standing_in, seek, marks, asked, visited, .. } = self;
-        let at = At { revision: reader.revision(), line: line.id, hour };
-        let mut ends = log_ends(reader, line, declared, hour, generation, deadline).into_iter();
-        let mut batch = reader.batch(generation);
-        let kept: Vec<Asked<'_>> = declared
-            .iter()
-            .map(|table| {
-                if table.log {
-                    Asked::Log(ends.next().unwrap_or(Ok(0)).map(|end| batch.log(&at, recorded(table.table), 0..end)))
-                } else {
-                    Asked::State(batch.alive(&at, recorded(table.table), Keys::All))
-                }
-            })
-            .collect();
-        let columns_asked: Vec<_> = declared
-            .iter()
-            .filter(|table| !table.log)
-            .flat_map(|table| table.read.columns.iter().map(move |&column| (table.table, column)))
-            .map(|(table, column)| batch.column(&at, column_of(table, value(column)), Keys::All))
-            .collect();
-        let mut changed_asked: Vec<Option<Slot<Changed>>> = Vec::with_capacity(declared.len());
-        for table in declared.iter() {
-            changed_asked.push(match from.filter(|_| table.steps && !table.log) {
-                Some(from) => {
-                    asked.clear();
-                    asked.extend(table.read.columns.iter().map(|&column| column_of(table.table, value(column))));
-                    if asked.is_empty() {
-                        asked.push(column_of(table.table, Field::Alive));
-                    }
-                    Some(batch.changed(&from, &at, asked.as_slice()))
-                }
-                None => None,
-            });
+    pub fn apply_prepared(&mut self, hour: Hour, step: &Arc<Step>, resets: Vec<Box<Mirror>>, notes: &mut dyn Notes, tables: &BTreeSet<usize>) {
+        let at = At { revision: self.reader.revision(), line: self.line.id, hour };
+        let filling = Arc::make_mut(&mut self.mirrors);
+        for mirror in resets {
+            let _ = filling.insert(mirror);
         }
-        let mut answers = batch.run(deadline);
-        let answered_tables: Vec<Answered<'_>> = kept
-            .into_iter()
-            .map(|asked| match asked {
-                Asked::State(slot) => Answered::State(answers.take(slot)),
-                Asked::Log(slot) => Answered::Log(slot.and_then(|slot| answers.take(slot))),
-            })
-            .collect();
-        let columns: Vec<Result<ColumnAt<'_>, Refusal>> = columns_asked.into_iter().map(|slot| answers.take(slot)).collect();
-        let changed: Vec<Option<Result<Changed, Refusal>>> = changed_asked.into_iter().map(|slot| slot.map(|slot| answers.take(slot))).collect();
-        let refusals = answered_tables
-            .iter()
-            .filter_map(Answered::refusal)
-            .chain(columns.iter().filter_map(|answer| answer.as_ref().err()))
-            .chain(changed.iter().filter_map(|answer| answer.as_ref().and_then(|answer| answer.as_ref().err())));
-        let mut gap = false;
-        for refusal in refusals {
-            let unread = match refusal {
-                Refusal::Late | Refusal::Cancelled | Refusal::Superseded => Unread::NotReady,
-                Refusal::Outside { first, last } => Unread::Outside { first: *first, last: *last },
-                Refusal::Beyond { through } => Unread::Beyond { through: *through },
-                Refusal::Gap(_) => {
-                    gap = true;
-                    continue;
-                }
-                Refusal::Refused { .. } => continue,
-            };
-            *held = None;
-            if unread != Unread::NotReady {
-                *shown = None;
+        filling.apply_noted(step, notes);
+        for declared in &mut self.declared {
+            if !tables.contains(&declared.table.index()) {
+                continue;
             }
-            return Err(unread);
+            declared.at = Some(at);
+            if let Some(mirror) = filling.get_mut(declared.table) {
+                mirror.set_head(hour);
+                mirror.reached(hour);
+                declared.steps = !declared.log && mirror.steps_from();
+            }
         }
-        let whole = from.is_none() || gap;
-        let mut answered: Vec<ColumnAt<'_>> = Vec::new();
-        let mut columns = columns.into_iter();
+        self.standing_in.retain(|(table, _)| !tables.contains(&table.index()));
+        for &index in tables {
+            if let Some(&table) = TableId::ALL.get(index)
+                && let Some(mirror) = filling.get(table)
+                && !mirror.complete()
+                && let Some(from) = mirror.standing_in()
+            {
+                self.standing_in.push((table, from));
+            }
+        }
+        self.shown = Some(at);
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "target hour, generation, deadline, whole flag, view notes, optional table subset, moving columns and seek flag are one answer")]
+    fn answer(&mut self, hour: Hour, generation: &Generation, deadline: Option<Instant>, whole_only: bool, notes: &mut dyn Notes, only: Option<&BTreeSet<usize>>, moving: &[Moving], sought: bool) -> Result<Moved, Unread> {
+        let Self { reader, line, kinds, declared, names, mirrors, shown, standing_in, seek, marks, visited, .. } = self;
+        #[cfg(test)]
+        let log_reads = &mut self.log_reads;
+        let at = At { revision: reader.revision(), line: line.id, hour };
+        let from_any: Vec<Option<At>> = declared
+            .iter()
+            .map(|table| table.at.filter(|from| from.line == at.line && from.revision == at.revision && same_stretch(line, from.hour, hour)))
+            .collect();
+        let froms: Vec<Option<At>> = from_any.iter().map(|from| from.filter(|from| from.hour <= hour)).collect();
+        let wanted: Vec<bool> = declared
+            .iter()
+            .zip(&from_any)
+            .map(|(table, from)| only.is_none_or(|mask| mask.contains(&table.table.index())) && from.is_none_or(|from| from.hour != hour))
+            .collect();
+        if !wanted.contains(&true) {
+            *shown = Some(at);
+            return Ok(Moved::Same);
+        }
+        let want_hourly_events: Vec<bool> = declared
+            .iter()
+            .zip(&froms)
+            .zip(&wanted)
+            .map(|((table, from), &wanted)| {
+                wanted && !table.log && table.read.hourly && table.steps && from.is_some_and(|from| hour - from.hour > 1 && !(sought && hour - from.hour > MAX_WALK_HOURS))
+            })
+            .collect();
+        let want_move_table = |table: TableId, from: Option<At>, is_wanted: bool| -> bool {
+            !sought && is_wanted && from.is_some_and(|from| hour > from.hour) && moving.iter().any(|held| held.table == table)
+        };
+        let mut batch = reader.batch(generation);
+        let kept: Vec<Option<Asked<'_>>> = declared
+            .iter()
+            .enumerate()
+            .map(|(index, table)| {
+                wanted[index].then(|| {
+                    if table.log {
+                        Asked::Log(batch.born(line, recorded(table.table), hour..=hour), batch.standings(line, recorded(table.table), hour..=hour))
+                    } else if want_hourly_events[index] || want_move_table(table.table, froms[index], wanted[index]) {
+                        Asked::State(batch.alive_events(&at, recorded(table.table), Keys::All))
+                    } else {
+                        Asked::State(batch.alive(&at, recorded(table.table), Keys::All))
+                    }
+                })
+            })
+            .collect();
+        let columns_asked: Vec<Vec<_>> = declared
+            .iter()
+            .enumerate()
+            .map(|(index, table)| {
+                if !wanted[index] || table.log {
+                    return Vec::new();
+                }
+                let move_table = want_move_table(table.table, froms[index], wanted[index]);
+                table
+                    .read
+                    .columns
+                    .iter()
+                    .map(|&column| {
+                        let events = want_hourly_events[index] || (move_table && moving.iter().any(|held| held.table == table.table && held.province == column));
+                        if events {
+                            batch.column_events(&at, column_of(table.table, value(column)), Keys::All)
+                        } else {
+                            batch.column(&at, column_of(table.table, value(column)), Keys::All)
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
+        let mut answers = batch.run(deadline);
+        let mut answered: Vec<Option<Answer<'_>>> = Vec::with_capacity(declared.len());
+        let mut pending_logs: Vec<(usize, u64)> = Vec::new();
+        for (index, (asked, columns)) in kept.into_iter().zip(columns_asked).enumerate() {
+            let entry = match asked {
+                None => None,
+                Some(Asked::State(slot)) => Some(Answer {
+                    table: Answered::State(answers.take(slot)),
+                    columns: columns.into_iter().map(|slot| answers.take(slot)).collect(),
+                }),
+                Some(Asked::Log(born_slot, standing_slot)) => match (answers.take(born_slot), answers.take(standing_slot)) {
+                    (Err(refusal), _) | (_, Err(refusal)) => Some(Answer { table: Answered::Log(Err(refusal)), columns: Vec::new() }),
+                    (Ok(births), Ok(standings)) => {
+                        let stretch_info = births.stretches.iter().find(|(stretch, _)| stretch.first <= hour && hour <= stretch.last);
+                        let end = stretch_info.map_or(0, |(_, rows)| rows.end);
+                        let stood = standings.runs.iter().find(|run| run.first <= hour && hour <= run.last).map(|run| &run.stood);
+                        let unchanged_empty = !whole_only
+                            && from_any[index].is_some()
+                            && end == 0
+                            && matches!(stood, Some(recording::Stood::Held { run, standing }) if declared[index].log_state.as_ref() == Some(&(*run, 0, standing.clone())));
+                        if unchanged_empty {
+                            Some(Answer { table: Answered::LogUnchanged, columns: Vec::new() })
+                        } else {
+                            pending_logs.push((index, end));
+                            None
+                        }
+                    }
+                },
+            };
+            answered.push(entry);
+        }
+        drop(answers);
+        if !pending_logs.is_empty() {
+            let mut log_batch = reader.batch(generation);
+            let slots: Vec<_> = pending_logs.iter().map(|&(index, end)| (index, log_batch.log(&at, recorded(declared[index].table), 0..end))).collect();
+            #[cfg(test)]
+            {
+                *log_reads += slots.len() as u64;
+            }
+            let mut log_answers = log_batch.run(deadline);
+            for (index, slot) in slots {
+                answered[index] = Some(Answer { table: Answered::Log(log_answers.take(slot)), columns: Vec::new() });
+            }
+        }
+        let mut event_hours: Vec<Option<Vec<Changes>>> = (0..declared.len()).map(|_| None).collect();
+        let mut fallback_walk = vec![false; declared.len()];
+        for index in 0..declared.len() {
+            if !want_hourly_events[index] {
+                continue;
+            }
+            let Some(from) = froms[index] else { continue };
+            let Some(Answer { table: Answered::State(Ok(alive)), columns }) = answered[index].as_ref() else { continue };
+            if columns.iter().any(Result::is_err) || !steps_through(&alive.standing) {
+                continue;
+            }
+            let Some(mirror) = mirrors.get(declared[index].table) else { continue };
+            if !mirror.steps_from() || !mirror.stands_as(&alive.standing, names) {
+                continue;
+            }
+            let held: Vec<ColumnAt<'_>> = columns.iter().filter_map(|column| column.as_ref().ok().cloned()).collect();
+            let table_kinds = kinds.get(declared[index].table.index()).map_or(&[][..], Vec::as_slice);
+            match mirror.step_from_events(table_kinds, alive, &held, from.hour, names) {
+                Ok(Some(built)) => event_hours[index] = Some(built),
+                Ok(None) if hour - from.hour <= MAX_WALK_HOURS => fallback_walk[index] = true,
+                Ok(None) | Err(_) => {}
+            }
+        }
+        let mut walks: Vec<Option<Walk>> = declared.iter().map(|_| None).collect();
+        if fallback_walk.contains(&true) {
+            let walking = Walking { reader, at: &at, generation, deadline };
+            walking.walk(declared, &froms, &fallback_walk, kinds, mirrors, names, marks, &mut answered, &mut walks);
+        }
+        let mut gap = false;
+        let mut late: Vec<bool> = walks.iter().map(|walk| walk.as_ref().is_some_and(|walk| walk.late)).collect();
+        for (index, answer) in answered.iter().enumerate() {
+            let Some(answer) = answer else { continue };
+            let refusals = answer.table.refusal().into_iter().chain(answer.columns.iter().filter_map(|column| column.as_ref().err()));
+            for refusal in refusals {
+                match refusal {
+                    Refusal::Late | Refusal::Cancelled | Refusal::Superseded => late[index] = true,
+                    Refusal::Outside { first, last } => {
+                        let (first, last) = (*first, *last);
+                        *shown = None;
+                        declared.iter_mut().for_each(|table| {
+                            table.at = None;
+                            table.log_state = None;
+                        });
+                        return Err(Unread::Outside { first, last });
+                    }
+                    Refusal::Beyond { through } => {
+                        let through = *through;
+                        *shown = None;
+                        declared.iter_mut().for_each(|table| {
+                            table.at = None;
+                            table.log_state = None;
+                        });
+                        return Err(Unread::Beyond { through });
+                    }
+                    Refusal::Gap(_) => gap = true,
+                    Refusal::Refused { .. } => {}
+                }
+            }
+        }
+        let taken: Vec<bool> = answered.iter().zip(&late).map(|(answer, &late)| answer.is_some() && !late).collect();
+        if (whole_only && late.contains(&true)) || (wanted.iter().any(|&wanted| wanted) && !taken.contains(&true)) {
+            return Err(Unread::NotReady);
+        }
+        let mut derived_moved = if moving.is_empty() || sought || gap {
+            Some(MovedHours::default())
+        } else {
+            let mut built = MovedHours::default();
+            let mut complete = true;
+            for held in moving {
+                let Some(index) = declared.iter().position(|table| table.table == held.table) else {
+                    complete = false;
+                    break;
+                };
+                if !taken[index] {
+                    complete = false;
+                    break;
+                }
+                let Some(from) = froms[index].filter(|from| from.hour < hour) else {
+                    continue;
+                };
+                let Some(col_pos) = declared[index].read.columns.iter().position(|&col| col == held.province) else {
+                    complete = false;
+                    break;
+                };
+                let Some(Answer { table: Answered::State(Ok(alive)), columns }) = answered[index].as_ref() else {
+                    complete = false;
+                    break;
+                };
+                let Some(Ok(prov)) = columns.get(col_pos) else {
+                    complete = false;
+                    break;
+                };
+                let Some(mirror) = mirrors.get(held.table) else {
+                    complete = false;
+                    break;
+                };
+                if !mirror.steps_from() || !mirror.stands_as(&alive.standing, names) || !mirror.moved_from_events(alive, held.province, prov, from.hour, held.unit, &mut built) {
+                    complete = false;
+                    break;
+                }
+            }
+            complete.then_some(built)
+        };
+        let all_fresh = from_any.iter().zip(&taken).all(|(from, &taken)| !taken || from.is_none());
+        let whole = gap || (all_fresh && (shown.is_none() || only.is_none()));
+        if whole {
+            derived_moved = None;
+        }
         let filling = Arc::make_mut(mirrors);
         if whole {
             *seek += 1;
             filling.set_epoch(*seek);
         }
-        standing_in.clear();
+        if only.is_some() {
+            let taken_tables: BTreeSet<TableId> = declared.iter().zip(&taken).filter(|&(_, &t)| t).map(|(d, _)| d.table).collect();
+            standing_in.retain(|(table, _)| !taken_tables.contains(table));
+        } else {
+            standing_in.clear();
+        }
         let mut reset = BTreeSet::new();
         let (mut tables, mut hours) = (Vec::new(), Vec::new());
         let mut seen = Visited::default();
-        let one_hour = from.is_some_and(|from| hour - from.hour == 1);
-        for ((table, answer), changed) in declared.iter_mut().zip(answered_tables).zip(changed) {
-            answered.clear();
+        let mut first = hour;
+        for (index, (((((table, answer), from), any_from), &taken), walk)) in declared.iter_mut().zip(answered).zip(&froms).zip(&from_any).zip(&taken).zip(walks).enumerate() {
+            let Some(Answer { table: answer, columns }) = answer.filter(|_| taken) else { continue };
+            table.at = Some(at);
+            let from = from.filter(|_| !gap);
+            let any_from = any_from.filter(|_| !gap);
+            if let Some(from) = from {
+                first = first.min(from.hour + 1);
+            }
             let mut refused = None;
-            if !table.log {
-                for answer in columns.by_ref().take(table.read.columns.len()) {
-                    match answer {
-                        Ok(column) => answered.push(column),
-                        Err(refusal) => refused = refused.or_else(|| Some(named(&refusal))),
-                    }
+            let mut held_columns: Vec<ColumnAt<'_>> = Vec::with_capacity(columns.len());
+            for column in columns {
+                match column {
+                    Ok(column) => held_columns.push(column),
+                    Err(refusal) => refused = refused.or_else(|| Some(named(&refusal))),
                 }
             }
             let Some(mirror) = filling.get_mut(table.table) else { continue };
             let table_kinds = kinds.get(table.table.index()).map_or(&[][..], Vec::as_slice);
             let alive = match answer {
                 Answered::State(alive) => alive,
+                Answered::LogUnchanged => {
+                    mirror.set_head(hour);
+                    mirror.reached(hour);
+                    if !mirror.complete()
+                        && let Some(from_hour) = mirror.standing_in()
+                    {
+                        standing_in.push((table.table, from_hour));
+                    }
+                    continue;
+                }
                 Answered::Log(log) => {
                     if !whole {
                         reset.insert(table.table.index());
                     }
+                    table.log_state = None;
                     let why = |refusal: String| format!("{:?} cannot be read: {refusal}", table.table);
                     match log {
                         _ if gap => mirror.fill_gap(hour),
                         Err(refusal) => mirror.fill_refused(&why(named(&refusal)), hour, names),
                         Ok(log) if matches!(log.standing, Standing::NotRecorded(_) | Standing::Unavailable(_)) => {
-                            if let Some(from) = mirror.fill_standing_in(&log.standing, hour, names) {
-                                standing_in.push((table.table, from));
+                            if log.rows.is_empty() {
+                                table.log_state = Some((log.run, 0, log.standing.clone()));
+                            }
+                            if let Some(from_hour) = mirror.fill_standing_in(&log.standing, hour, names) {
+                                standing_in.push((table.table, from_hour));
                             }
                         }
-                        Ok(log) => mirror.fill_log(table_kinds, &log, hour, names),
+                        Ok(log) => {
+                            if log.rows.is_empty() {
+                                table.log_state = Some((log.run, 0, log.standing.clone()));
+                            }
+                            mirror.fill_log(table_kinds, &log, hour, names);
+                        }
                     }
                     continue;
                 }
             };
+            let backward = any_from.is_some_and(|prev| prev.hour > hour);
+            if backward
+                && !whole
+                && refused.is_none()
+                && table.steps
+                && let Ok(alive) = &alive
+                && let Some(prev) = any_from
+                && mirror.unchanged_since(alive, &held_columns, prev.hour, names)
+            {
+                mirror.set_head(hour);
+                mirror.reached(hour);
+                if !mirror.complete()
+                    && let Some(from_hour) = mirror.standing_in()
+                {
+                    standing_in.push((table.table, from_hour));
+                }
+                continue;
+            }
+            let built_events = event_hours[index].take();
+            let one_hour = from.is_some_and(|from| hour - from.hour == 1);
+            let hourly_ready = one_hour || !table.read.hourly || built_events.is_some() || walk.as_ref().is_some_and(|walk| !walk.broken);
+            if let Some(from) = from
+                && !whole
+                && refused.is_none()
+                && table.steps
+                && hourly_ready
+                && mirror.steps_from()
+                && let Ok(alive) = &alive
+                && steps_through(&alive.standing)
+                && mirror.stands_as(&alive.standing, names)
+            {
+                if mirror.unchanged_since(alive, &held_columns, from.hour, names) {
+                    mirror.set_head(hour);
+                    mirror.reached(hour);
+                    if !mirror.complete()
+                        && let Some(from_hour) = mirror.standing_in()
+                    {
+                        standing_in.push((table.table, from_hour));
+                    }
+                    continue;
+                }
+                let touched = match &walk {
+                    Some(walk) => walk.touched(),
+                    None => Touched::of(alive, &held_columns, from.hour),
+                };
+                if let Ok((made, counted)) = mirror.step(table_kinds, alive, &held_columns, &touched, from.hour, hour, names, marks) {
+                    (seen.rows, seen.cells, seen.held) = (seen.rows + counted.rows, seen.cells + counted.cells, seen.held + counted.held);
+                    match (built_events, walk) {
+                        (Some(built), _) => hours.extend(built),
+                        (None, Some(walk)) => hours.extend(walk.hours),
+                        (None, None) if table.read.hourly && has_row_changes(&made) => hours.push(made.clone()),
+                        (None, None) => {}
+                    }
+                    tables.push(made);
+                    continue;
+                }
+            }
             if !whole
                 && refused.is_none()
-                && (one_hour || !table.read.hourly)
-                && mirror.steps_from()
-                && let (Ok(alive), Some(Ok(Changed::Keys { born, died, revived, cells }))) = (&alive, &changed)
-                && steps_through(&alive.standing)
-                && let Ok((made, counted)) = mirror.changes(table_kinds, alive, &answered, &Keyed { born, died, revived, cells }, hour, names, marks)
+                && table.steps
+                && let Ok(alive) = &alive
+                && let Some(prev) = any_from
+                && mirror.unchanged_since(alive, &held_columns, prev.hour, names)
             {
-                (seen.rows, seen.cells, seen.held) = (seen.rows + counted.rows, seen.cells + counted.cells, seen.held + counted.held);
-                if table.read.hourly {
-                    hours.push(made.clone());
+                mirror.set_head(hour);
+                mirror.reached(hour);
+                if !mirror.complete()
+                    && let Some(from_hour) = mirror.standing_in()
+                {
+                    standing_in.push((table.table, from_hour));
                 }
-                tables.push(made);
                 continue;
             }
             if !whole {
@@ -425,41 +844,41 @@ impl HourTables {
                 Ok(_) if refused.is_some() => mirror.fill_refused(&why(refused.take().unwrap_or_default()), hour, names),
                 Ok(alive) if matches!(alive.standing, Standing::NotRecorded(_) | Standing::Unavailable(_)) => {
                     table.steps = true;
-                    if let Some(from) = mirror.fill_standing_in(&alive.standing, hour, names) {
-                        standing_in.push((table.table, from));
+                    if let Some(from_hour) = mirror.fill_standing_in(&alive.standing, hour, names) {
+                        standing_in.push((table.table, from_hour));
                     }
                 }
                 Ok(alive) => {
                     table.steps = true;
-                    mirror.fill(table_kinds, &alive, &answered, hour, names);
+                    mirror.fill(table_kinds, &alive, &held_columns, hour, names);
                 }
             }
         }
-        let moved = match from.filter(|_| !whole) {
-            None => Moved::Whole,
-            Some(from) => {
-                let step = Arc::new(Step::made(*seek, from.hour + 1, hour, tables, hours));
-                filling.apply_noted(&step, notes);
-                for changes in step.tables() {
-                    let Some(mirror) = filling.get_mut(TableId::ALL[changes.table()]) else { continue };
-                    mirror.reached(hour);
-                    if !mirror.complete()
-                        && let Some(from) = mirror.standing_in()
-                    {
-                        standing_in.push((mirror.table(), from));
-                    }
+        let behind: BTreeSet<usize> = declared.iter().filter(|table| table.at != Some(at)).map(|table| table.table.index()).collect();
+        let moved = if whole {
+            Moved::Whole { behind }
+        } else {
+            let step = Arc::new(Step::made(*seek, first, hour, tables, hours));
+            filling.apply_noted(&step, notes);
+            for changes in step.tables() {
+                let Some(mirror) = filling.get_mut(TableId::ALL[changes.table()]) else { continue };
+                mirror.reached(hour);
+                if !mirror.complete()
+                    && let Some(from_hour) = mirror.standing_in()
+                {
+                    standing_in.push((mirror.table(), from_hour));
                 }
-                viewer_runtime::view_record::add("map changes", "rows_visited", seen.rows + seen.cells);
-                viewer_runtime::view_record::add("map changes", "rows_held", seen.held);
-                viewer_runtime::view_record::add("map changes", "tables_rebuilt", reset.len() as u64);
-                Moved::Step { step, reset, visited: seen }
             }
+            viewer_runtime::view_record::add("map changes", "rows_visited", seen.rows + seen.cells);
+            viewer_runtime::view_record::add("map changes", "rows_held", seen.held);
+            viewer_runtime::view_record::add("map changes", "tables_rebuilt", reset.len() as u64);
+            Moved::Step { step, reset, visited: seen, behind, moved: derived_moved }
         };
         if !standing_in.is_empty() {
             viewer_runtime::view_record::add("map tables", "tables_standing_in", standing_in.len() as u64);
         }
         *visited = seen;
-        (*held, *shown) = (Some(hour), Some(at));
+        *shown = Some(at);
         Ok(moved)
     }
 }
@@ -632,6 +1051,12 @@ impl Composer {
                 return Err(unread);
             }
         };
+        if let Moved::Whole { behind } | Moved::Step { behind, .. } = &moved
+            && !behind.is_empty()
+        {
+            *pending = Some(hour);
+            return Err(Unread::NotReady);
+        }
         if let Some(engaged) = engaged.as_ref()
             && let Err(unread) = engaged.fill(tables.reader(), tables.line(), *branch, hour, generation, deadline)
         {
@@ -640,7 +1065,7 @@ impl Composer {
         }
         *composed += 1;
         let step = match moved {
-            Moved::Whole => {
+            Moved::Whole { .. } => {
                 views.read_anew();
                 None
             }

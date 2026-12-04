@@ -128,6 +128,7 @@ fn on_reader(document: &Arc<Content>, on: &crate::on_reader::OnReader, weather: 
     let (first, last) = on.range(branch).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("branch {branch} holds no recorded hour")))?;
     let clock = Arc::new(ReaderClock::new(first, last, at.map_or(hour, |at| at.hour)));
     let mut side = MapSide::on_reader(Arc::clone(&clock), tables, branch, engaged, layers, View::default(), policy)?;
+    side.enable_ahead();
     side.set_sight(Arc::clone(document));
     side.set_overlay(Box::new(Overlay::new(Arc::clone(document))));
     let (position, playing, speed) = at.map_or((f64::from(hour), false, 0.0), |at| (f64::from(at.hour) + at.fraction, at.playing, at.speed));
