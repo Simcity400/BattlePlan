@@ -3765,3 +3765,19 @@ fn incremental_vision_keeps_carried_values_across_decoder_certificate_epochs() {
     }
 }
 
+
+#[test]
+fn the_map_trigger_world_decides_a_tag_key_from_the_recorded_mod_stacks_country_tags() {
+    let stack = fixture("map_trigger_country_tags");
+    let content = content(&stack);
+    let frame = frame(2);
+    let hour = ProductHour::new(&content, &frame, 0.0);
+    let decided = |script: &str| {
+        let items = content_reader_parser::parser::parse(script.as_bytes()).unwrap().items;
+        engine_executable::executable_tables::scope(Some(content_reader_script::test_game::tables()), || {
+            hour.trigger_world().evaluate(&items, dashboard_text::triggers::Scopes::empty()).decided()
+        })
+    };
+    assert_eq!(decided("ZZX = { always = no }"), Ok(true));
+    assert_eq!(decided("ZZD = { exists = yes }"), Ok(false));
+}
