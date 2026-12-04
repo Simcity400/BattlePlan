@@ -32,6 +32,7 @@ fn playback_keeps_its_sample_inside_the_branch_and_never_sticks() {
                 8 => PlaybackEvent::ScrubBegin(f64::from(hour) + 0.5),
                 9 => PlaybackEvent::ScrubMove(f64::from(pick % 200) * 0.5),
                 10 => PlaybackEvent::ScrubEnd,
+                13 => PlaybackEvent::Follow { branch: u64::from(pick % 3), extent: EXTENT },
                 _ => PlaybackEvent::Tick([0.016, 0.1, 0.05, -1.0, f64::NAN, 2.0][pick as usize % 6]),
             }
         },

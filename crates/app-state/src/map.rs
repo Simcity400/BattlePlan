@@ -85,7 +85,11 @@ pub struct Showing {
 
 impl Showing {
     fn same_history(&self, other: &Showing) -> bool {
-        (&self.recording, &self.revision, &self.joins) == (&other.recording, &other.revision, &other.joins)
+        self.same_campaign(other) && self.revision == other.revision
+    }
+
+    fn same_campaign(&self, other: &Showing) -> bool {
+        (&self.recording, &self.joins) == (&other.recording, &other.joins)
     }
 }
 
@@ -319,7 +323,7 @@ impl Map {
         let camera = self.camera().clone();
         let live: Vec<MapEffect> = self.awaiting().into_iter().map(|token| MapEffect::Destroy { token }).collect();
         let same = self.showing().zip(next.as_ref()).is_some_and(|(held, next)| held.same_history(next));
-        if !same {
+        if !self.showing().zip(next.as_ref()).is_some_and(|(held, next)| held.same_campaign(next)) {
             self.kept = Kept::default();
         }
         match (&mut self.state, next) {
