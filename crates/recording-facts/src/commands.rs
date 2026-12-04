@@ -4,7 +4,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use dataset::commands::{ActorTimeline, Commands, Counts, HourCounts, Observation, Placement, Placements, Span, TimelineInput};
 use recording::{Answers, Cell, ColumnId, Field, Generation, Line, Point, Reader, Scalar, Standing, Stood, TableId};
-use replay_capture_spool::commands::{self as spool, CountSeries, Index, LinePiece};
+pub use replay_capture_spool::commands::LinePiece;
+use replay_capture_spool::commands::{self as spool, CountSeries, Index};
 use replay_data::identity::SessionStart;
 use replay_data::rows::TableId as RecordedTable;
 use replay_frame::branches::BranchStart;
@@ -121,17 +122,27 @@ pub fn span_of(stretches: &[(u32, i32, i32)]) -> Option<(i32, i32)> {
     stretches.iter().filter(|&&(_, first, last)| first <= last).fold(None, |held: Option<(i32, i32)>, &(_, first, last)| Some(held.map_or((first, last), |(a, b)| (a.min(first), b.max(last)))))
 }
 
-pub fn pieces(line: &Line, spool_branch: impl Fn(recording::RunId) -> Option<u64>, branches: &[BranchStart]) -> Vec<LinePiece> {
-    let mut pieces: Vec<LinePiece> = Vec::new();
+pub fn pieces(line: &Line, runs: &[recording::Run], branches: &[BranchStart]) -> Vec<LinePiece> {
+    let spool_branch = |run: recording::RunId| runs.get(run.0 as usize).and_then(|held| held.spool_branch);
+    let extent = |segment: u64| {
+        runs.iter().filter(|run| run.spool_branch == Some(segment) && run.first <= run.last).fold(None, |held: Option<(i32, i32)>, run| Some(held.map_or((run.first, run.last), |(first, last)| (first.min(run.first), last.max(run.last)))))
+    };
+    let mut segments: Vec<u64> = Vec::new();
     for stretch in line.stretches.iter() {
-        let Some(segment) = spool_branch(stretch.run) else { continue };
-        match pieces.last_mut() {
-            Some(piece) if piece.segment == segment => piece.last_hour = stretch.last,
-            _ => {
-                let start = branches.iter().find(|start| start.id == segment).map_or(stretch.first, |start| start.first_hour);
-                pieces.push(LinePiece { segment, first_hour: stretch.first, last_hour: stretch.last, declared: start.min(stretch.first) });
-            }
+        if let Some(segment) = spool_branch(stretch.run)
+            && segments.last() != Some(&segment)
+        {
+            segments.push(segment);
         }
+    }
+    let mut pieces: Vec<LinePiece> = Vec::with_capacity(segments.len());
+    for &segment in &segments {
+        let Some((first, last)) = extent(segment) else { continue };
+        let start = branches.iter().find(|start| start.id == segment).map_or(first, |start| start.first_hour);
+        if let Some(before) = pieces.last_mut() {
+            before.last_hour = before.last_hour.min(first - 1);
+        }
+        pieces.push(LinePiece { segment, first_hour: first, last_hour: last, declared: start.min(first) });
     }
     pieces
 }
@@ -151,9 +162,8 @@ pub fn on_line(reader: &Reader, line: &Line, records: Arc<Records>, scanned: Arc
     let line = line.clone();
     Commands::lazy(move || {
         let runs = &reader.branches().runs;
-        let spool_branch = |run: recording::RunId| runs.get(run.0 as usize).and_then(|held| held.spool_branch);
-        let pieces = pieces(&line, spool_branch, &records.branches);
-        let fallback = line.stretches.last().and_then(|stretch| spool_branch(stretch.run)).unwrap_or_default();
+        let pieces = pieces(&line, runs, &records.branches);
+        let fallback = line.stretches.last().and_then(|stretch| runs.get(stretch.run.0 as usize)).and_then(|run| run.spool_branch).unwrap_or_default();
         match index(&records, &pieces, fallback, &scanned) {
             Ok(index) => {
                 let stretches = stretches_of(&line);

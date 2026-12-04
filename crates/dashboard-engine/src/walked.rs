@@ -179,3 +179,7 @@ impl Walks {
         Ok(out)
     }
 }
+
+#[cfg(test)]
+#[path = "walked_tests.rs"]
+mod tests;
