@@ -646,6 +646,13 @@ fn the_training_queue_lists_each_order_with_the_divisions_training_under_it() {
     assert_eq!(value(cell(h1, "o9001/l1", "equipment")), &fixed(5_000_000), "100 rifles held out of 200 needed is 50%");
     assert_eq!(value(cell(h1, "o9001/l2", "equipment")), &fixed(10_000_000), "surplus rifles cap at template need (100%)");
     assert!(why(cell(h1, "o9002/l3", "equipment")).contains("composition was not recorded"), "missing template icons refuse equipment fill by name");
+    let kit = "o9001/l1/ezq_rifle_kit";
+    assert_eq!(text(cell(h1, kit, "parent")).as_deref(), Some("o9001/l1"), "each equipment type the template needs is a row under its division");
+    assert_eq!(text(cell(h1, kit, "name")).as_deref(), Some("Zeqq rifle kit"));
+    assert_eq!((value(cell(h1, kit, "held")), value(cell(h1, kit, "need"))), (&fixed(10_000_000), &fixed(20_000_000)), "100 rifles held of the 200 the template needs");
+    assert_eq!(value(cell(h1, "o9001/l2/ezq_rifle_kit", "held")), &fixed(25_000_000), "held as recorded, past the need");
+    assert!(matches!(value(cell(h1, "o9001/l1", "held")), Value::NotApplicable(_)));
+    assert!(row(h1, "o9002/l3/ezq_rifle_kit").is_none(), "a template whose composition was not recorded lists no needs");
     assert!(matches!(cell(h1, "o9001/l1", "priority"), Cell::Text(TextValue::NotApplicable(_))));
     assert_eq!(value(cell(h1, "o9001/l1", "manpower")), &whole(500), "a division's available entries are added");
     assert_eq!(value(cell(h1, "o9001/l1", "needed")), &whole(500));
@@ -656,6 +663,8 @@ fn the_training_queue_lists_each_order_with_the_divisions_training_under_it() {
     assert_eq!(value(cell(h3, "o9001", "divisions")), &whole(1));
     assert_eq!(value(cell(h3, "o9001", "manpower")), &whole(1_000));
     let h4 = &by_hour[&(NO_MANPOWER as i32)];
+    assert!(why(cell(h4, "o9001/l2/ezq_rifle_kit", "held")).contains("not read whole"), "held equipment not recorded is missing beside the recorded need");
+    assert_eq!(value(cell(h4, "o9001/l2/ezq_rifle_kit", "need")), &fixed(20_000_000));
     assert!(why(cell(h4, "o9001/l2", "manpower")).contains("not read whole"), "manpower not recorded is missing, never zero");
     assert!(why(cell(h4, "o9001", "manpower")).contains("manpower was not read whole"));
     assert!(why(cell(h4, "o9001/l2", "equipment")).contains("not read whole"), "equipment not recorded is missing, never zero");
@@ -682,7 +691,9 @@ fn the_training_queue_table_shows_each_order_with_its_divisions_beneath() {
     assert!(matches!(&endless[1].1, widget_table::TipFigure::Text(TextValue::Known(t)) if t.as_str() == "Continuous"), "a repeating order trains continuously: {:?}", endless[1].1);
     assert_eq!(tips(2).len(), 4, "an open order for no exile names neither");
     assert!(matches!(&tips(2)[2], (label, widget_table::TipFigure::Text(TextValue::Known(t))) if label == "Location" && t.as_str() == "Vorn Crossing"));
-    assert!(tips(3).is_empty(), "a division's row carries no order details");
+    let division = tips(3);
+    assert_eq!(division.len(), 1, "a division's row carries no order details, only its equipment needs");
+    assert!(matches!(&division[0], (label, widget_table::TipFigure::Text(TextValue::Known(t))) if label == "Zeqq rifle kit" && t.as_str() == "100 / 200"), "held out of needed, by type: {division:?}");
     let rows: Vec<&str> = (0..model.len()).map(|row| model.rows().key(row).as_str()).collect();
     assert_eq!(rows, ["o9002", "o9002/l3", "o9001", "o9001/l1", "o9001/l2"], "orders in queue order, each with its divisions beneath");
     assert!(model.rows().info(0).open, "the first order is open");
@@ -706,5 +717,5 @@ fn the_training_queue_is_a_function_of_the_recording_and_pinned() {
     bake::carried::check_dataset(&campaign, registration, &instance, &[3, 10]).unwrap();
     bake::shapes::property(&campaign, registration, &instance, 16).unwrap();
     bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[3, 10], 4, "8585 bytes 1765dfefb2e38b48b2aa61f5ef87a183972b405c015561f7f6f688062642c1d1");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[3, 10], 5, "10220 bytes 9b6342203d3989ae5b7225940992166b94893cc2c2ae802f74af459787d4dd2c");
 }

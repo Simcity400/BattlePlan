@@ -7,7 +7,7 @@ use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
 use replay_data::rows::{LocalSubunitRequirement, TableId, TemplateSettings, TemplateSubunit};
 use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Fixed, Format, TextValue, Value};
+use widget_core::{Bound, Fixed, Format, Text, TextValue, Value};
 
 use crate::division_log::{PlaceTables, resolve_place};
 use crate::division_name;
@@ -30,14 +30,16 @@ pub const CLOSED: ColumnSpec = ColumnSpec::new("closed", CellKind::Value, "On an
 pub const EXILE: ColumnSpec = ColumnSpec::new("exile", CellKind::Text, "On an order's row, the tag of the government in exile it trains for, as world.countries shows it; empty when it trains for none; not applicable on a division's row").label("Government in exile");
 
 pub const LOCATION: ColumnSpec = ColumnSpec::new("location", CellKind::Text, "On an order's row, the province its divisions deploy to, named from the recording's place tables and definitions as the game names it at the hour; not applicable on a division's row").label("Location");
-pub const COLUMNS: [ColumnSpec; 15] = [COUNTRY, PARENT, NAME, COUNTER, DIVISIONS, TRAINING, EQUIPMENT, MANPOWER, NEEDED, PRIORITY, ORDINAL, WAVES, CLOSED, EXILE, LOCATION];
+pub const HELD: ColumnSpec = ColumnSpec::new("held", CellKind::Value, "On an equipment type's row under a division, the items of the type the division holds, five decimals; not recorded with the reason while the held equipment cannot be compared with the need; not applicable on an order's or a division's row").label("Held").unit("items").decimals(5);
+pub const NEED: ColumnSpec = ColumnSpec::new("need", CellKind::Value, "On an equipment type's row under a division, the items of the type its template needs, five decimals; not applicable on an order's or a division's row").label("Need").unit("items").decimals(5);
+pub const COLUMNS: [ColumnSpec; 17] = [COUNTRY, PARENT, NAME, COUNTER, DIVISIONS, TRAINING, EQUIPMENT, MANPOWER, NEEDED, PRIORITY, ORDINAL, WAVES, CLOSED, EXILE, LOCATION, HELD, NEED];
 
 pub static TRAINING_QUEUE: Descriptor = Descriptor {
     name: "land.training",
-    version: 4,
+    version: 5,
     title: "Training queue",
     shape: Shape::Table,
-    key: "o<order handle> for each training order of a country a slot holds, and o<order>/l<line handle> for each division training under it",
+    key: "o<order handle> for each training order of a country a slot holds, o<order>/l<line handle> for each division training under it, and o<order>/l<line>/e<equipment type> for each equipment type the division's template needs, in the type's order",
     columns: &COLUMNS,
     cadence: Cadence::Hourly,
     content: true,
@@ -99,8 +101,11 @@ const NO_EQUIPMENT_NEED: &str = "This template needs no equipment";
 const UNRESOLVED_DESIGN: &str = "A held design's equipment type is unresolved";
 const ON_DIVISION: &str = "Shown on each division";
 const ON_ORDER: &str = "Shown on the order";
+const ON_EQUIPMENT: &str = "Shown on each equipment type of a division";
 
-type Id = (u64, u64);
+type Id = (u64, u64, u32);
+
+type Amounts = BTreeMap<String, i128>;
 
 pub fn division_name(
     custom: &[u8],
@@ -442,41 +447,46 @@ impl Training {
         Ok(need)
     }
 
-    fn equipment_of(&self, at: &Hour<'_>, need: &Result<BTreeMap<String, i128>, String>, line: u64) -> Value {
+    fn held_of(&self, at: &Hour<'_>, line: u64) -> Result<Amounts, String> {
+        let (equip, variants, lexical) = (at.input(EQUIPMENT_ROWS), at.input(VARIANTS), at.input(LEXICAL));
+        if !equip.complete() {
+            return Err(format!("Held equipment was not read whole: {}", equip.refusal(TableId::DeploymentEquipment)));
+        }
+        let mut held = Amounts::new();
+        if let Some(entries) = self.equipment.get(&line) {
+            if !variants.complete() {
+                return Err(format!("Equipment designs were not read whole: {}", variants.refusal(TableId::VariantDefinitions)));
+            }
+            if !lexical.complete() {
+                return Err(format!("Equipment tokens were not read whole: {}", lexical.refusal(TableId::LexicalTokens)));
+            }
+            for &(variant, amount_raw) in entries.values() {
+                let token = variants.find(u128::from(variant)).and_then(|row| variants.number(self.variant_equipment, row)).and_then(|v| u32::try_from(v).ok()).ok_or(UNRESOLVED_DESIGN)?;
+                let spelling = template::literal(&lexical, self.literal, token).map_err(|_| UNRESOLVED_DESIGN)?;
+                let archetype = self.definitions.equipment_archetype(&spelling)?.ok_or(UNRESOLVED_DESIGN)?;
+                *held.entry(archetype).or_insert(0) += i128::from(amount_raw);
+            }
+        }
+        Ok(held)
+    }
+
+    fn equipment_name(&self, archetype: &str) -> TextValue {
+        match self.names.get(archetype) {
+            Ok(Some(name)) => Text::new(name).map_or_else(|_| template::known(archetype), TextValue::Known),
+            Ok(None) => template::known(archetype),
+            Err(why) => TextValue::Partial { text: Text::new(archetype).unwrap_or_else(|_| Text::new("?").expect("fixed text")), reason: reason(&why), bound: Bound::Partial },
+        }
+    }
+
+    fn equipment_of(need: &Result<Amounts, String>, held: &Result<Amounts, String>) -> Value {
         let need = match need {
             Ok(need) => need,
             Err(why) => return Value::NotRecorded(reason(why)),
         };
-        let (equip, variants, lexical) = (at.input(EQUIPMENT_ROWS), at.input(VARIANTS), at.input(LEXICAL));
-        if !equip.complete() {
-            return Value::NotRecorded(reason(&format!("Held equipment was not read whole: {}", equip.refusal(TableId::DeploymentEquipment))));
-        }
-        let mut held: BTreeMap<String, i128> = BTreeMap::new();
-        if let Some(entries) = self.equipment.get(&line) {
-            if !variants.complete() {
-                return Value::NotRecorded(reason(&format!("Equipment designs were not read whole: {}", variants.refusal(TableId::VariantDefinitions))));
-            }
-            if !lexical.complete() {
-                return Value::NotRecorded(reason(&format!("Equipment tokens were not read whole: {}", lexical.refusal(TableId::LexicalTokens))));
-            }
-            for &(variant, amount_raw) in entries.values() {
-                let Some(row) = variants.find(u128::from(variant)) else {
-                    return Value::NotRecorded(reason(UNRESOLVED_DESIGN));
-                };
-                let Some(token) = variants.number(self.variant_equipment, row).and_then(|v| u32::try_from(v).ok()) else {
-                    return Value::NotRecorded(reason(UNRESOLVED_DESIGN));
-                };
-                let Ok(spelling) = template::literal(&lexical, self.literal, token) else {
-                    return Value::NotRecorded(reason(UNRESOLVED_DESIGN));
-                };
-                let archetype = match self.definitions.equipment_archetype(&spelling) {
-                    Ok(Some(archetype)) => archetype,
-                    Ok(None) => return Value::NotRecorded(reason(UNRESOLVED_DESIGN)),
-                    Err(why) => return Value::NotRecorded(reason(&why)),
-                };
-                *held.entry(archetype).or_insert(0) += i128::from(amount_raw);
-            }
-        }
+        let held = match held {
+            Ok(held) => held,
+            Err(why) => return Value::NotRecorded(reason(why)),
+        };
         let mut needed_total = 0i128;
         let mut filled_total = 0i128;
         for (archetype, &amount) in need {
@@ -590,7 +600,9 @@ impl Training {
                             };
                             let name = division_name(custom, programmatic, group_ref, name_order, historical, ordinal, &self.definitions);
                             let training = share(lines.number(self.line[3], row), lines.number(self.line[4], row).filter(|&max| max > 0), NO_MAXIMUM);
-                            let equipment = self.equipment_of(at, template_need.as_ref().expect("computed for members"), line);
+                            let needs = template_need.as_ref().expect("computed for members");
+                            let held_now = self.held_of(at, line);
+                            let equipment = Self::equipment_of(needs, &held_now);
                             let (have, need) = self.manpower_of(&manpower, line);
                             totals.0.push(have.measured().map(|v| v.trunc() as i64));
                             totals.1.push(need.measured().map(|v| v.trunc() as i64));
@@ -610,8 +622,42 @@ impl Training {
                                 Cell::Value(Value::NotApplicable(reason(ON_ORDER))),
                                 Cell::Text(TextValue::NotApplicable(reason(ON_ORDER))),
                                 Cell::Text(TextValue::NotApplicable(reason(ON_ORDER))),
+                                Cell::Value(Value::NotApplicable(reason(ON_EQUIPMENT))),
+                                Cell::Value(Value::NotApplicable(reason(ON_EQUIPMENT))),
                             ];
-                            rows.insert((order, line), (RowKey::new(format!("{key}/l{line}")), cells));
+                            let division = format!("{key}/l{line}");
+                            if let Ok(needs) = needs {
+                                for (at, (archetype, &amount)) in needs.iter().filter(|(_, amount)| **amount > 0).enumerate() {
+                                    let held = match &held_now {
+                                        Ok(held) => Fixed::new(held.get(archetype).copied().unwrap_or(0), 5).map_or_else(|_| Value::NotRecorded(reason("Held equipment is out of range")), Value::known),
+                                        Err(why) => Value::NotRecorded(reason(why)),
+                                    };
+                                    let need = Fixed::new(amount, 5).map_or_else(|_| Value::NotRecorded(reason("Equipment need is out of range")), Value::known);
+                                    let on_division = || Cell::Value(Value::NotApplicable(reason(ON_DIVISION)));
+                                    let cells = vec![
+                                        tag.clone(),
+                                        Cell::Text(template::known(&division)),
+                                        Cell::Text(self.equipment_name(archetype)),
+                                        Cell::Empty,
+                                        on_division(),
+                                        on_division(),
+                                        on_division(),
+                                        on_division(),
+                                        on_division(),
+                                        Cell::Text(TextValue::NotApplicable(reason(ON_DIVISION))),
+                                        Cell::Value(Value::known(Fixed::integer(at as i128))),
+                                        on_division(),
+                                        on_division(),
+                                        Cell::Text(TextValue::NotApplicable(reason(ON_DIVISION))),
+                                        Cell::Text(TextValue::NotApplicable(reason(ON_DIVISION))),
+                                        Cell::Value(held),
+                                        Cell::Value(need),
+                                    ];
+                                    let id = u32::try_from(at + 1).unwrap_or(u32::MAX);
+                                    rows.insert((order, line, id), (RowKey::new(format!("{division}/e{archetype}")), cells));
+                                }
+                            }
+                            rows.insert((order, line, 0), (RowKey::new(division), cells));
                         }
                         let total = |values: &[Option<i64>]| match sum(values.iter().copied()) {
                             Some(total) => Value::known(Fixed::integer(i128::from(total))),
@@ -653,8 +699,10 @@ impl Training {
                             Cell::Value(closed),
                             exile,
                             Cell::Text(location),
+                            Cell::Value(Value::NotApplicable(reason(ON_EQUIPMENT))),
+                            Cell::Value(Value::NotApplicable(reason(ON_EQUIPMENT))),
                         ];
-                        rows.insert((order, 0), (RowKey::new(key), cells));
+                        rows.insert((order, 0, 0), (RowKey::new(key), cells));
                     }
                 }
             }
