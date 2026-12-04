@@ -2427,7 +2427,7 @@ mod tests {
         assert_eq!(widths, [reset as u16], "a double-click puts the sidebar back to its default width: {twice:?}");
     }
 
-    fn empty_shown<'a>(app: &'a App, empty: &'a BTreeMap<Arc<str>, egui::TextureId>, unavailable: &'a BTreeMap<ViewRef, String>, refused: &'a crate::settings_page::DraftRefused) -> Shown<'a> {
+    fn empty_shown<'a>(app: &'a App, empty: &'a BTreeMap<Arc<str>, egui::TextureId>, unavailable: &'a BTreeMap<ViewRef, String>, refused: &'a crate::settings_page::DraftRefused, map_inputs: crate::map_gear::Inputs<'a>) -> Shown<'a> {
         Shown {
             app,
             map: None,
@@ -2454,6 +2454,7 @@ mod tests {
             aircraft: None,
             prepared: None,
             recording: None,
+            map_inputs,
         }
     }
 
@@ -2464,7 +2465,8 @@ mod tests {
         let app = test_app(232);
         assert!(app.folders().game.is_none(), "the test starts with no game folder");
         let (empty, unavailable, refused) = (BTreeMap::new(), BTreeMap::new(), crate::settings_page::DraftRefused::default());
-        let shown = empty_shown(&app, &empty, &unavailable, &refused);
+        let (game, mods) = (crate::map_settings::GameSettings::default(), crate::map_mods::Mods::default());
+        let shown = empty_shown(&app, &empty, &unavailable, &refused, crate::map_gear::Inputs { game: &game, countries: &[], mods: &mods });
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(232.0, 700.0));
         let frame = |events: Vec<egui::Event>| {
             let (mut search, mut acts) = (String::new(), Vec::new());
@@ -2489,7 +2491,8 @@ mod tests {
         let kit = Kit::new(&styled.tokens, &styled.styles, true);
         let app = test_app(232);
         let (empty, unavailable, refused) = (BTreeMap::new(), BTreeMap::new(), crate::settings_page::DraftRefused::default());
-        let shown = empty_shown(&app, &empty, &unavailable, &refused);
+        let (game, mods) = (crate::map_settings::GameSettings::default(), crate::map_mods::Mods::default());
+        let shown = empty_shown(&app, &empty, &unavailable, &refused, crate::map_gear::Inputs { game: &game, countries: &[], mods: &mods });
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0));
         let frame = |time: f64, at: egui::Pos2| {
             let mut search = String::new();
