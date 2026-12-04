@@ -304,7 +304,7 @@ fn log_cells(descriptor: &dataset::Descriptor, fields: &[Option<u16>], held: &[O
 
 fn child_of(decl: &crate::decl::Decl, descriptor: &dataset::Descriptor, child_fields: &[Option<u16>], hour: i32, held: &[OwnedCell]) -> Child {
     let at = child_fields.iter().flatten().count();
-    let named = logs::keyed(decl).then(|| bytes_of(&held[at])).filter(|bytes| !bytes.is_empty()).map(|bytes| dataset::keyed::NameKey::of(bytes).expect("a child's name key reads"));
+    let named = logs::names_children(decl).then(|| bytes_of(&held[at])).filter(|bytes| !bytes.is_empty()).map(|bytes| dataset::keyed::NameKey::of(bytes).expect("a child's name key reads"));
     Child { hour, cells: log_cells(descriptor, child_fields, held), named }
 }
 
@@ -394,7 +394,7 @@ fn blank_log(name: &str, state: &LogState) -> LogState {
                 .children
                 .iter()
                 .map(|child| {
-                    let named = child.named.clone().filter(|_| logs::keyed(decl));
+                    let named = child.named.clone().filter(|_| logs::names_children(decl));
                     let unnamed = named.as_ref().and_then(|key| logs::child_named_at(descriptor, decl, key)).unwrap_or_default();
                     let cells = blank(&child.cells, &child_fields).into_iter().enumerate().map(|(at, cell)| if unnamed.contains(&at) { Cell::Empty } else { cell }).collect();
                     Child { hour: child.hour, cells, named }
