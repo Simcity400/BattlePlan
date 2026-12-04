@@ -93,6 +93,70 @@ fn closing_the_shown_recording_stops_playback_and_ends_its_export_configuration(
     assert_eq!(app.step(AppEvent::ExportOf(Target::Map)), Outcome::refuse(NOTHING_TO_EXPORT));
 }
 
+fn followed(app: &mut App, role: Role) -> (crate::session::Recording, Token) {
+    let recording = app.campaigns().shown().map(|(recording, _)| recording.clone()).expect("a shown campaign");
+    let effects = app.step(AppEvent::Campaign(role, CampaignEvent::Superseded { revision: recording.revision.clone(), hour: None })).effects();
+    let [AppEffect::Campaign(asked, CampaignEffect::Follow { token, path, joins })] = &effects[..] else { panic!("a rewritten revision asks for one reopening: {effects:?}") };
+    assert_eq!((*asked, path, joins), (role, &recording.path, &crate::session::Joins::new()), "the same recording, with the same chosen parents");
+    (recording, *token)
+}
+
+#[test]
+fn a_rewritten_recording_reopens_at_its_newest_revision_with_the_same_history_hour_and_playing_clock() {
+    let mut app = start();
+    let role = open(&mut app, 0);
+    app.step(AppEvent::Playback(PlaybackEvent::Seek(130)));
+    app.step(AppEvent::Playback(PlaybackEvent::Play));
+    app.step(AppEvent::Tick(0.5));
+    assert_eq!(app.step(AppEvent::Campaign(role, CampaignEvent::Superseded { revision: "a revision this reader never held".into(), hour: None })), Outcome::Ignored(Ignored::Stale), "only a read of the revision the slot holds starts a reopening");
+    let (held, token) = followed(&mut app, role);
+    let Some(Campaign::Open { following: Some(following), branch, .. }) = app.campaigns().slot(role).map(|slot| slot.state().clone()) else { panic!("the slot keeps its campaign while the newest revision opens") };
+    assert_eq!((following.token, following.hour, branch), (token, Some(130), 1), "the event carries the shown hour, which the app fills in from its one clock");
+    assert_eq!(app.campaigns().slot(role).map(|slot| slot.kind()), Some("following"));
+    assert!(app.campaigns().shown().is_some_and(|(recording, _)| recording.revision == held.revision), "the previous picture stays shown while the newest revision opens");
+    assert_eq!(app.step(AppEvent::Campaign(role, CampaignEvent::Superseded { revision: held.revision.clone(), hour: None })), Outcome::Ignored(Ignored::Unchanged), "a second rewritten read while the reopening is under way starts no other");
+    app.step(AppEvent::Tick(0.5));
+    let before = app.sample().unwrap();
+    assert!(before.playing && before.position > 130.5, "the clock plays on while the newest revision opens: {before:?}");
+    let mut newest = held;
+    newest.revision = "the newest revision".into();
+    newest.branches[1].extent.last = 400;
+    let effects = app.step(AppEvent::Campaign(role, CampaignEvent::Opened { token, recording: newest })).effects();
+    assert!(!effects.iter().any(|effect| matches!(effect, AppEffect::Campaign(_, CampaignEffect::Release { .. }))), "the reader is swapped by the shell, never released into an empty slot: {effects:?}");
+    let after = app.sample().unwrap();
+    assert_eq!((after.branch, after.position, after.playing), (before.branch, before.position, true), "the same history at the same hour, still playing");
+    assert!(after.generation > before.generation, "the dashboard and the map ask again, of the newest revision");
+    assert_eq!(app.playback().extent(), Some(playback_clock::Extent { first: 100, last: 400 }));
+    assert_eq!(app.campaigns().shown().map(|(recording, branch)| (recording.revision.as_str(), branch.id)), Some(("the newest revision", 1)));
+    assert_eq!(app.campaigns().slot(role).map(|slot| slot.kind()), Some("open"));
+}
+
+#[test]
+fn a_reopening_that_cannot_show_the_same_history_ends_in_the_named_failure_and_releases_the_reader() {
+    for newest in [None, Some(0), Some(1)] {
+        let mut app = start();
+        let role = open(&mut app, 0);
+        app.step(AppEvent::Playback(PlaybackEvent::Seek(130)));
+        let (held, token) = followed(&mut app, role);
+        let reply = match newest {
+            None => CampaignEvent::NotOpened { token, why: "The recording isn’t there any more.".into() },
+            Some(kept) => {
+                let mut newest = held.clone();
+                newest.revision = "the newest revision".into();
+                newest.branches.retain(|branch| branch.id == kept);
+                newest.branches[0].main = true;
+                newest.branches[0].extent.last = newest.branches[0].extent.last.min(120);
+                CampaignEvent::Opened { token, recording: newest }
+            }
+        };
+        let effects = app.step(AppEvent::Campaign(role, reply)).effects();
+        assert!(effects.iter().any(|effect| matches!(effect, AppEffect::Campaign(r, CampaignEffect::Release { recording }) if *r == role && *recording == held.id)), "{newest:?}: {effects:?}");
+        let Some(Campaign::Failed { why, path, .. }) = app.campaigns().slot(role).map(|slot| slot.state().clone()) else { panic!("{newest:?}: not failed") };
+        let expected = if newest.is_none() { "The recording isn’t there any more." } else { crate::session::NOT_IN_NEWEST };
+        assert_eq!((why.as_str(), path), (expected, held.path.clone()), "{newest:?}: refused by name, never a guessed history or hour");
+    }
+}
+
 #[test]
 fn choosing_another_history_reopens_the_clock_and_keeps_the_hour_when_it_can() {
     let mut app = start();
