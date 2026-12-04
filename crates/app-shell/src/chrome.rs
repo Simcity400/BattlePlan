@@ -2150,6 +2150,7 @@ pub fn detail_groups(notices: &[Notice]) -> Vec<(&'static str, Vec<String>)> {
             Notice::MapOnly { omits } => (MAP_AND_BATTLES_ONLY, omits.clone()),
             Notice::Mods { detail } => (MODS, detail.clone()),
             Notice::ArtMissing { detail } => (ART, detail.clone()),
+            Notice::EventLoss { .. } => continue,
         };
         match groups.iter_mut().find(|(held, _)| *held == title) {
             Some((_, lines)) if lines.contains(&line) => {}
