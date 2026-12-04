@@ -50,6 +50,7 @@ pub fn tables() -> [(&'static str, &'static [Transition], &'static [&'static str
         of::<input::Input>("input"),
         of::<details::Details>("detail windows"),
         of::<map::Map>("map view"),
+        of::<map::PopOut>("pop-out window"),
         of::<notice::Notices>("notices"),
         of::<document::Persisted<session::CampaignNotes>>("campaign notes"),
     ]

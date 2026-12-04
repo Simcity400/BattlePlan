@@ -30,6 +30,7 @@ pub enum Step {
     Hide,
     Unhide,
     DeviceLost,
+    PopoutLost,
     Click { x: f32, y: f32, button: Option<Press> },
     Key { name: String, ctrl: Option<bool>, shift: Option<bool> },
     Text(String),
@@ -103,6 +104,7 @@ pub enum Action {
     WaitBakes,
     Visible(bool),
     DeviceLost,
+    PopOutLost,
     HoldFiles(bool),
     HoldPool(bool),
     Scratch(PathBuf),
@@ -166,6 +168,7 @@ impl Action {
             | Action::Settle
             | Action::WaitBakes
             | Action::Visible(_)
+            | Action::PopOutLost
             | Action::OsClick(_)
             | Action::Say(_)
             | Action::WaitInput
@@ -209,6 +212,7 @@ pub fn action(step: Step) -> Result<Action, String> {
         Step::Hide => Action::Visible(false),
         Step::Unhide => Action::Visible(true),
         Step::DeviceLost => Action::DeviceLost,
+        Step::PopoutLost => Action::PopOutLost,
         Step::Click { x, y, button } => {
             let button = match button.unwrap_or(Press::Primary) {
                 Press::Primary => egui::PointerButton::Primary,
