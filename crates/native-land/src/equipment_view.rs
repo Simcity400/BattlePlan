@@ -2,9 +2,10 @@ use dataset::State;
 use dataset::rows::reason;
 use views::common::COUNTRY;
 use views::{Beside, Choose, Family, Options, Population, Program, Read, View};
-use widget_core::model::{Cell, Valid};
+use widget_core::date::format_day;
+use widget_core::model::{Cell, Table, Valid};
 use widget_core::{Direction, Fixed, Format, TextValue, Value};
-use widget_table::{Figure, TableBuilder, TableModel, Who};
+use widget_table::{Figure, TableBuilder, TableModel, TipLine, Who};
 
 use crate::chosen;
 use crate::equipment::DIVISION_EQUIPMENT;
@@ -13,6 +14,8 @@ use crate::template_equipment::TEMPLATE_EQUIPMENT;
 const CHOOSE: &str = "Choose a country to see its division equipment.";
 const MISSING: &str = "The dataset holds no division equipment";
 const NONE: &str = "No divisions at this date";
+const UNREAD: &str = "Divisions not recorded";
+const STOCKPILE: &str = "In stockpile";
 
 pub fn negated(value: Value) -> Value {
     match value {
@@ -39,10 +42,31 @@ fn columns<'t>(state: &'t State, keys: &[&str]) -> Result<Vec<usize>, String> {
     keys.iter().map(|key| state.table.column(key).ok_or_else(|| MISSING.to_owned())).collect()
 }
 
+fn unread(unknown: Value) -> Option<TipLine> {
+    (!matches!(unknown, Value::Zero)).then(|| TipLine::value(UNREAD, unknown, Format::Integer).divider())
+}
+
+fn type_tips(t: &Table, row: usize, c: &[usize], rows: &[usize]) -> Vec<TipLine> {
+    let mut tips: Vec<TipLine> = unread(chosen::value(t, row, c[10])).into_iter().collect();
+    let key = t.rows()[row].key.as_str();
+    let designs = rows.iter().copied().filter(|&design| chosen::text(t, design, c[1]).text().is_some_and(|parent| parent.as_str() == key));
+    for (at, design) in designs.enumerate() {
+        let label = chosen::text(t, design, c[2]).text().map_or_else(|| widget_core::missing::DASH.to_owned(), |name| name.as_str().to_owned());
+        let line = TipLine::value(label, chosen::value(t, design, c[5]), Format::Integer).indent();
+        tips.push(if at == 0 { line.divider() } else { line });
+    }
+    let stock = chosen::value(t, row, c[11]);
+    if stock.measured().is_some() {
+        let label = chosen::number(t, row, c[12]).and_then(|hour| i32::try_from(hour).ok()).map_or_else(|| STOCKPILE.to_owned(), |hour| format!("{STOCKPILE} ({})", format_day(hour)));
+        tips.push(TipLine::value(label, stock, Format::Integer).divider());
+    }
+    tips
+}
+
 pub fn by_equipment(options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, String> {
     let tag = chosen::tag(options, CHOOSE)?;
     let t = &state.table;
-    let c = columns(state, &["country", "parent", "name", "art", "designs", "held", "needed", "missing", "fill", "short"])?;
+    let c = columns(state, &["country", "parent", "name", "art", "designs", "held", "needed", "missing", "fill", "short", "unknown", "stock", "stock-hour"])?;
     let rows = chosen::rows(t, c[0], tag)?;
     let mut b = TableBuilder::new(hour);
     let who = b.who("type", "Equipment").pinned().id();
@@ -59,7 +83,7 @@ pub fn by_equipment(options: &Options, state: &State, population: &Population, h
         b.empty(NONE, None);
     }
     let mut warned = false;
-    for row in rows {
+    for &row in &rows {
         let mut name = Who::new(chosen::text(t, row, c[2]));
         if let Cell::Art(art) = t.cell(row, c[3]) {
             name = name.art(art.clone());
@@ -77,8 +101,9 @@ pub fn by_equipment(options: &Options, state: &State, population: &Population, h
         }
         let filled = chosen::value(t, row, c[8]);
         let mut r = b.row(t.rows()[row].key.as_str()).who(who, name).value(held, chosen::value(t, row, c[5])).value(needed, chosen::value(t, row, c[6])).figure(missing, gap).figure(fill, Figure::of(filled.clone()).bar(fraction(&filled))).value(short, chosen::value(t, row, c[9]));
-        if let Some(parent) = chosen::text(t, row, c[1]).text() {
-            r = r.parent(parent.as_str());
+        match chosen::text(t, row, c[1]).text() {
+            Some(parent) => r = r.parent(parent.as_str()),
+            None => r = r.tips(type_tips(t, row, &c, &rows)),
         }
         r.country(tag);
     }
@@ -88,7 +113,7 @@ pub fn by_equipment(options: &Options, state: &State, population: &Population, h
 pub fn by_template(options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, String> {
     let tag = chosen::tag(options, CHOOSE)?;
     let t = &state.table;
-    let c = columns(state, &["country", "name", "counter", "divisions", "manpower", "strength", "fill", "short"])?;
+    let c = columns(state, &["country", "name", "counter", "divisions", "manpower", "strength", "fill", "short", "unknown"])?;
     let rows = chosen::rows(t, c[0], tag)?;
     let mut b = TableBuilder::new(hour);
     let who = b.who("template", "Template").pinned().id();
@@ -107,7 +132,7 @@ pub fn by_template(options: &Options, state: &State, population: &Population, ho
         if let Cell::Art(art) = t.cell(row, c[2]) {
             name = name.art(art.clone());
         }
-        let mut r = b.row(t.rows()[row].key.as_str()).who(who, name).value(divisions, chosen::value(t, row, c[3]));
+        let mut r = b.row(t.rows()[row].key.as_str()).who(who, name).value(divisions, chosen::value(t, row, c[3])).tips(unread(chosen::value(t, row, c[8])).into_iter().collect());
         for (at, &col) in shares.iter().enumerate() {
             let share = chosen::value(t, row, c[4 + at]);
             r = r.figure(col, Figure::of(share.clone()).bar(fraction(&share)));

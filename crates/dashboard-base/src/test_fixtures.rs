@@ -591,7 +591,7 @@ fn bakeable_sessions_as(path: &std::path::Path, campaign: &[u8], sessions: &[(st
     game::enter();
     let root = Cleanup(std::env::temp_dir().join(format!("battleplan-synth-{}", uuid::Uuid::new_v4())));
     std::fs::create_dir_all(&root.0).unwrap();
-    let localisation = format!("\u{feff}l_english:\n ZZA:0 \"Zedland\"\n ZZB:0 \"Bexmark\"\n zz_foot:0 \"Striders\"\n{names}");
+    let localisation = format!("\u{feff}l_english:\n ZZA:0 \"Zedland\"\n ZZB:0 \"Bexmark\"\n zz_foot:0 \"Striders\"\n zz_arms_works:0 \"Arms Works\"\n zz_slipway:0 \"Slipway\"\n zz_mill:0 \"Mill\"\n{names}");
     let files = [
         (
             "localisation/english/zz_l_english.yml",
@@ -600,6 +600,10 @@ fn bakeable_sessions_as(path: &std::path::Path, campaign: &[u8], sessions: &[(st
         (
             "common/units/zz_walkers.txt",
             "sub_units = {\n\tzz_walkers = {\n\t\tgroup = zz_foot\n\t}\n}\n",
+        ),
+        (
+            "common/buildings/zz_factories.txt",
+            "buildings = {\n\tzz_arms_works = { military_production = 1 }\n\tzz_slipway = { naval_production = 1 }\n\tzz_mill = { general_production = 1 }\n}\n",
         ),
     ];
     let files: Vec<(&str, &str)> = files.iter().chain(more).copied().collect();

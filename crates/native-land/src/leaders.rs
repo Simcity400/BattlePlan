@@ -35,12 +35,13 @@ pub const THIRD: ColumnSpec = figure("third", "Planning", "The third skill: plan
 pub const FOURTH: ColumnSpec = figure("fourth", "Logistics", "The fourth skill: logistics for an army commander, coordination for a navy commander");
 pub const WON: ColumnSpec = figure("won", "Battles won", "Battles the commander won among those the recorder saw it fight in this run of the recording, counted from the run's first hour").unit("battles");
 pub const LOST: ColumnSpec = figure("lost", "Battles lost", "Battles the commander lost among those the recorder saw it fight in this run of the recording, counted from the run's first hour").unit("battles");
+pub const FOUGHT: ColumnSpec = figure("fought", "Battles fought", "Battles the recorder saw the commander fight in this run of the recording, counted from the run's first hour, whether or not their result is known").unit("battles");
 
-pub const COLUMNS: [ColumnSpec; 14] = [PARENT, NAME, ART, RANK, COUNTRY, FLAG, TRAITS, SKILL, ATTACK, DEFENSE, THIRD, FOURTH, WON, LOST];
+pub const COLUMNS: [ColumnSpec; 15] = [PARENT, NAME, ART, RANK, COUNTRY, FLAG, TRAITS, SKILL, ATTACK, DEFENSE, THIRD, FOURTH, WON, LOST, FOUGHT];
 
 pub static LEADERS: Descriptor = Descriptor {
     name: "land.leaders",
-    version: 1,
+    version: 2,
     title: "Commanders by country",
     shape: Shape::Table,
     key: "A commander's row is keyed by its recorded leader reference; each trait it holds is a row keyed by that reference and the trait's place in its list, with the commander's key as its parent. One commander row for every army (or navy) leader of a country the recording names, that is not a captured army leader and whose visibility needs no scripted condition",
@@ -52,7 +53,7 @@ pub static LEADERS: Descriptor = Descriptor {
 };
 
 const LEADER_FIELDS: [&str; 13] = ["owner", "kind", "category", "captured", "character_id", "skill_valid", "skill_level", "components[0]", "components[1]", "components[2]", "components[3]", "visibility_choice", "template_visibility"];
-const BATTLE_FIELDS: [&str; 2] = ["won", "lost"];
+const BATTLE_FIELDS: [&str; 3] = ["won", "lost", "fought"];
 
 pub static DATASET: Dataset = Dataset {
     descriptor: &LEADERS,
@@ -220,7 +221,7 @@ pub struct Leaders {
     fields: [usize; 13],
     character: usize,
     token: usize,
-    battles: [usize; 2],
+    battles: [usize; 3],
     portraits: usize,
     refused: bool,
     seen: u64,
@@ -359,12 +360,12 @@ impl Leaders {
         };
         let traits = at.input(4);
         let battles = at.input(5);
-        let counts: [Value; 2] = if battles.complete() {
+        let counts: [Value; 3] = if battles.complete() {
             let slot = battles.find(u128::from(handle));
             std::array::from_fn(|at| integer(slot.and_then(|slot| battles.number(self.battles[at], slot)).unwrap_or(0)))
         } else {
             let why = reason(&format!("Battle counts are not known at this hour: {}", battles.refusal(TableId::LeaderBattleTotals)));
-            [Value::NotRecorded(why.clone()), Value::NotRecorded(why)]
+            [Value::NotRecorded(why.clone()), Value::NotRecorded(why.clone()), Value::NotRecorded(why)]
         };
         let portrait = portrait_cell(&at.input(6), self.portraits, leader.character, leader.kind, "LD");
         let [_, _, flag, tag] = country.cells.clone();
