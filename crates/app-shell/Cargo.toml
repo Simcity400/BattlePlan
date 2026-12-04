@@ -64,6 +64,7 @@ catalogue.workspace = true
 native-air.workspace = true
 native-land.workspace = true
 native-naval.workspace = true
+native-research.workspace = true
 native-production.workspace = true
 game-model.workspace = true
 unheld.workspace = true

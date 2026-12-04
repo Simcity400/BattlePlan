@@ -417,16 +417,20 @@ fn equipment_produced_series_lines_and_race_match_recorded_totals_and_follow_hol
     let model = (stepping.project)(&opts, &sl, &beside, 5).unwrap();
     assert!(model.keys().any(|k| k.as_str() == "KQA"), "KQA is one continuous country line across the slot swap");
 
-    let Program::Bars(bind_fn) = race.program else { panic!("expected bars") };
+    let Program::Stamped(views::Stamped::Bars(race_fn)) = race.program else { panic!("expected stamped bars") };
     let held: BTreeMap<u64, Held> = [(RECORDED, Held::Value(1)), (0, Held::Value(1_000_000)), (1, Held::Value(600_000))].into();
     let race_sides = [Side::Read(countries_table())];
-    let state = series::label_state(&series::state(&produced::PRODUCED, &held), &Beside::new(race.beside(), &race_sides));
+    let race_beside = Beside::new(race.beside(), &race_sides);
+    let state = series::label_state(&series::state(&produced::PRODUCED, &held), &race_beside);
     let race_opts = race.options([("top".to_owned(), OptionValue::Count(Some(2)))]).unwrap();
-    let bars = widget_bars::project_population(&bind_fn(&race_opts), &state.table, &widget_bars::Population::default(), BASE_HOUR).unwrap();
+    let bars = race_fn(&race_opts, &state, &views::Population::default(), &race_beside, BASE_HOUR).unwrap();
     let keys: Vec<&str> = bars.rows.rows().iter().map(|r| r.key.as_str()).collect();
     assert_eq!(keys, ["KQA#0", "KQB#1"]);
     let val_col = bars.rows.column(widget_bars::col::VALUE).unwrap();
     assert_eq!(bars.rows.cell(0, val_col).value().and_then(Value::measured), Some(Fixed::new(1_000_000, 5).unwrap()));
+    let action_col = bars.rows.column(widget_bars::col::ACTION).unwrap();
+    assert_eq!(bars.rows.cell(0, action_col), &Cell::Text(TextValue::Known(Text::new(produced_view::DETAIL).unwrap())));
+    assert_eq!(bars.rows.cell(1, action_col), &Cell::Text(TextValue::Known(Text::new(produced_view::DETAIL).unwrap())));
 }
 
 #[test]

@@ -329,6 +329,7 @@ dependencies = [
  "native-land",
  "native-naval",
  "native-production",
+ "native-research",
  "notify",
  "platform",
  "playback-clock",

@@ -181,7 +181,7 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
                 };
                 let progress = cells[c.progress].value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(PROGRESS_NOT_RECORDED)));
                 let days = cells[c.days_left].value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(DAYS_LEFT_NOT_RECORDED)));
-                b.meter(key, who, progress, hundred.clone()).sub(sub).note(days_note(&days));
+                b.meter(key, who, progress, hundred.clone()).sub(sub).note(days_note(&days)).detail(crate::detail::slot::DETAIL);
             }
             Some(TextValue::Known(t)) if t.as_str() == STATUS_IDLE => {
                 let who = Who::new(known(STATUS_IDLE));
@@ -269,6 +269,7 @@ mod tests {
         let name_col = m0.rows.column(col::NAME).unwrap();
         let sub_col = m0.rows.column(col::SUB).unwrap();
         let note_col = m0.rows.column(col::NOTE).unwrap();
+        let action_col = m0.rows.column(col::ACTION).unwrap();
         let caption_col = m0.rows.column(col::CAPTION).unwrap();
         let count_col = m0.rows.column(col::COUNT).unwrap();
         assert_eq!(m0.rows.cell(0, count_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("1 of 2 slots"));
@@ -276,8 +277,10 @@ mod tests {
         assert_eq!(m0.rows.cell(1, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Optic Relay Mk I"));
         assert_eq!(m0.rows.cell(1, sub_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Slot 1 \u{00b7} Optics"));
         assert_eq!(m0.rows.cell(1, note_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("2 days left"));
+        assert_eq!(m0.rows.cell(1, action_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some(crate::detail::slot::DETAIL));
         assert_eq!(m0.rows.cell(2, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Idle"));
         assert_eq!(m0.rows.cell(2, note_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("12.5 days saved"));
+        assert_eq!(m0.rows.cell(2, action_col), &Cell::Empty);
 
         let filtered = project_with(Some("KQA"), vec!["zz_optics_folder"], start).unwrap();
         let f_keys: Vec<&str> = filtered.rows.rows().iter().map(|r| r.key.as_str()).collect();
