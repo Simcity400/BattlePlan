@@ -23,7 +23,7 @@ impl Folder {
     }
 
     fn open(&self, capture: u32) -> LiveWriter {
-        self.open_cycled(capture, Cycles::new(CODEC).timed(Timing::Inline { after: 0 }))
+        self.open_cycled(capture, Cycles::new(CODEC).timed(Timing::Inline))
     }
 
     fn open_cycled(&self, capture: u32, cycles: Cycles) -> LiveWriter {
@@ -58,7 +58,7 @@ impl Folder {
         host: &mut Deciding,
         stop: &dyn Fn() -> bool,
     ) -> (LiveWriter, Journal, Progress) {
-        self.write_cycled(capture, host, stop, Cycles::new(CODEC).timed(Timing::Inline { after: 0 }))
+        self.write_cycled(capture, host, stop, Cycles::new(CODEC).timed(Timing::Inline))
     }
 
     fn write_cycled(&self, capture: u32, host: &mut Deciding, stop: &dyn Fn() -> bool, cycles: Cycles) -> (LiveWriter, Journal, Progress) {
@@ -722,7 +722,7 @@ fn a_session_compacted_while_it_is_written_reads_as_the_same_session_written_wit
     assert_eq!(progress, Progress::Finished);
     assert!(writer.compactions().is_empty(), "a writer told never to compact leaves its recording as it was written");
     drop(writer);
-    for timing in [Timing::Inline { after: 0 }, Timing::Inline { after: 2 }, Timing::Background] {
+    for timing in [Timing::Inline, Timing::Background] {
         let compacted = Folder::new("compaction-made");
         fixtures::write_journal(&compacted.journal(), 0, CAMPAIGN, &[records.clone()], true).unwrap();
         let (mut writer, _, progress) = compacted.write_cycled(0, &mut Deciding::everything(true), &|| false, Cycles::new(CODEC).timed(timing));
@@ -1115,6 +1115,34 @@ mod definitions {
         writers
     }
 
+    struct HeldUntilNeeded {
+        held: std::sync::Mutex<()>,
+        woken: std::sync::Condvar,
+    }
+
+    impl Pace for HeldUntilNeeded {
+        fn wait(&self, urgent: &std::sync::atomic::AtomicBool) -> bool {
+            let mut held = self.held.lock().unwrap();
+            while !urgent.load(std::sync::atomic::Ordering::Acquire) {
+                held = self.woken.wait(held).unwrap();
+            }
+            true
+        }
+
+        fn wake(&self) {
+            let _held = self.held.lock().unwrap();
+            self.woken.notify_all();
+        }
+    }
+
+    fn opened_writer(folder: &Folder, held: bool) -> LiveWriter {
+        let mut writer = LiveWriter::open_with(&folder.recording(), SOURCE, 0, leveled(recorder_derive::writers())).unwrap();
+        if held {
+            writer.paced(Arc::new(HeldUntilNeeded { held: std::sync::Mutex::new(()), woken: std::sync::Condvar::new() }));
+        }
+        writer
+    }
+
     fn offering(facts: bool) -> Deciding {
         Deciding { facts: facts.then(|| PACK.to_vec()), ..Deciding::everything(true) }
     }
@@ -1138,8 +1166,8 @@ mod definitions {
         }
     }
 
-    fn write(folder: &Folder, host: &mut Deciding, stop: &dyn Fn() -> bool) -> Progress {
-        let mut writer = LiveWriter::open_with(&folder.recording(), SOURCE, 0, leveled(recorder_derive::writers())).unwrap();
+    fn write(folder: &Folder, host: &mut Deciding, stop: &dyn Fn() -> bool, held: bool) -> Progress {
+        let mut writer = opened_writer(folder, held);
         let mut journal = Journal::open(&folder.journal(), 0);
         journal.start(writer.segments()).unwrap();
         writer.advance(&mut journal, host, stop).unwrap()
@@ -1156,7 +1184,7 @@ mod definitions {
         for target in [&whole, &folder] {
             fixtures::write_journal(&target.journal(), 0, CAMPAIGN, &[records.clone()], true).unwrap();
         }
-        assert_eq!(write(&whole, &mut offering(true), &|| false), Progress::Finished);
+        assert_eq!(write(&whole, &mut offering(true), &|| false, true), Progress::Finished);
         let expected = fs::read(whole.recording()).unwrap();
         assert_leveled(&whole.recording(), 3);
 
@@ -1165,10 +1193,10 @@ mod definitions {
             taken.set(taken.get() + 1);
             taken.get() >= 1_000
         };
-        assert_eq!(write(&folder, &mut offering(true), &stop), Progress::Paused);
+        assert_eq!(write(&folder, &mut offering(true), &stop, false), Progress::Paused);
         let killed = recorded(&newest(&folder.recording()));
         assert!(killed > 0 && killed < (last - FIRST + 1) as u64, "killed part way: {killed} hours committed");
-        assert_eq!(write(&folder, &mut offering(false), &|| false), Progress::Finished);
+        assert_eq!(write(&folder, &mut offering(false), &|| false, false), Progress::Finished);
         let resumed = fs::read(folder.recording()).unwrap();
         let differs = resumed.iter().zip(&expected).position(|(a, b)| a != b);
         assert!(resumed == expected, "the resumed file is the unbroken one: {} bytes against {}, first differing at {differs:?}", resumed.len(), expected.len());
@@ -1184,8 +1212,8 @@ mod definitions {
         for target in [&whole, &folder] {
             fixtures::write_journal(&target.journal(), 0, CAMPAIGN, &[records.clone()], true).unwrap();
         }
-        let write_all = |folder: &Folder, host: &mut Deciding| {
-            let mut writer = LiveWriter::open_with(&folder.recording(), SOURCE, 0, leveled(recorder_derive::writers())).unwrap();
+        let write_all = |folder: &Folder, host: &mut Deciding, held: bool| {
+            let mut writer = opened_writer(folder, held);
             let mut journal = Journal::open(&folder.journal(), 0);
             journal.start(writer.segments()).unwrap();
             let mut waits = 0;
@@ -1195,9 +1223,9 @@ mod definitions {
             }
             waits
         };
-        assert_eq!(write_all(&whole, &mut offering(true)), 0);
+        assert_eq!(write_all(&whole, &mut offering(true), true), 0);
         let expected = fs::read(whole.recording()).unwrap();
-        let waits = write_all(&folder, &mut Deciding { packing: 5, ..offering(true) });
+        let waits = write_all(&folder, &mut Deciding { packing: 5, ..offering(true) }, false);
         assert!(waits > 0, "the first hour waits while the session's facts are packed");
         let written = fs::read(folder.recording()).unwrap();
         let differs = written.iter().zip(&expected).position(|(a, b)| a != b);
@@ -1290,16 +1318,16 @@ mod definitions {
                 fixtures::write_journal(&target.journal(), 0, CAMPAIGN, &[records.clone()], true).unwrap();
             }
             let by_file = |folder: &Folder, pack: &[u8]| Deciding { facts_file: Some(facts_file(folder, pack)), facts_after: arrives, ..Deciding::everything(true) };
-            assert_eq!(write(&whole, &mut by_file(&whole, PACK), &|| false), Progress::Finished);
+            assert_eq!(write(&whole, &mut by_file(&whole, PACK), &|| false, true), Progress::Finished);
             let expected = fs::read(whole.recording()).unwrap();
 
             taken.set(0);
-            assert_eq!(write(&folder, &mut by_file(&folder, PACK), &stop), Progress::Paused);
+            assert_eq!(write(&folder, &mut by_file(&folder, PACK), &stop, false), Progress::Paused);
             let killed = recorded(&newest(&folder.recording()));
             assert!(killed > 0 && killed < (last - FIRST + 1) as u64, "stopped part way: {killed} hours committed");
             assert_eq!(open(&folder.recording()).fact(SESSION_FACTS).unwrap().is_none(), arrives.is_some());
             let repacked = if arrives.is_some() { PACK } else { b"9".as_slice() };
-            assert_eq!(write(&folder, &mut by_file(&folder, repacked), &|| false), Progress::Finished);
+            assert_eq!(write(&folder, &mut by_file(&folder, repacked), &|| false, false), Progress::Finished);
             let resumed = fs::read(folder.recording()).unwrap();
             let differs = resumed.iter().zip(&expected).position(|(a, b)| a != b);
             assert!(resumed == expected, "facts arriving {arrives:?}: the taken-over file is the unbroken one: {} bytes against {}, first differing at {differs:?}", resumed.len(), expected.len());
