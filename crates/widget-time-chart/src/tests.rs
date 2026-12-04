@@ -1380,7 +1380,7 @@ fn summary(l: &ChartLayout) -> String {
     static ONE: std::sync::OnceLock<scene_marks::Stamp> = std::sync::OnceLock::new();
     let one = *ONE.get_or_init(scene_marks::Stamp::fresh);
     let mut l = l.clone();
-    l.stamps = crate::layout::Stamps { chunks: l.stamps.chunks.iter().map(|c| (c.0, c.1, one, c.3)).collect(), head: one, dots: one, ticks: one, time: one, tlabels: one, markers: one, legend: one, hover: one, unread: one, playhead: one };
+    l.stamps = crate::layout::Stamps { chunks: l.stamps.chunks.iter().map(|c| (c.0, c.1, one, c.3)).collect(), head: one, dots: one, ticks: one, time: one, tlabels: one, markers: one, legend: one, hover: one, unread: one, note: one, playhead: one };
     for line in &mut l.lines {
         line.stamp = one;
     }
@@ -2283,6 +2283,7 @@ fn a_legend_never_takes_the_plot_and_its_overflow_can_be_reached() {
 
 
 mod interaction;
+mod options;
 mod said;
 mod reading;
 mod round4;

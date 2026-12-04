@@ -89,7 +89,7 @@ fn declare_all(l: &ChartLayout, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) -> Slo
         .y_ticks
         .iter()
         .map(|(d, _)| {
-            let v = d.to_f64() as f32;
+            let v = l.scale.y(d.to_f64() as f32);
             out.project(Projection { key: tick_key(d), x: None, y: Some((axis_key(), ys)), point: None, fade: Some(Fade { at: Point::new(0.0, v), band: plot, px: st.tick_fade, top: true, sides: false }), opacity: 1.0 });
             tick_key(d)
         })
@@ -258,6 +258,9 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, cx: &Ctx<'_>, out: &mut Ou
     if let Some(words) = &l.unread {
         out.group(Key::of(("tc", "g", "unread")), stamps.unread, |out| unread(l, words, cx, out));
     }
+    if let Some(words) = &l.log_refused {
+        out.group(Key::of(("tc", "g", "log-refused")), stamps.note, |out| refused(l, words, cx, out));
+    }
     let mut scratch = Scratch::default();
     let last_bucket = l.covered.saturating_sub(1) >> l.shift;
     let has_chunked = l.form != Form::Lines || l.lines.iter().any(|line| !line.sparse);
@@ -351,7 +354,7 @@ fn ticks(l: &ChartLayout, slots: &Slots, cx: &Ctx<'_>, out: &mut Out<ChartTarget
     let plot = l.plot;
     for ((d, label), slot) in l.y_ticks.iter().zip(&slots.ticks) {
         out.b.select_slot(*slot);
-        let v = d.to_f64() as f32;
+        let v = l.scale.y(d.to_f64() as f32);
         let key = tick_key(d);
         let zero = d.units == 0 && l.axis.lo < 0.0;
         let ink = cx.ink(if zero { st.baseline } else { st.grid });
@@ -384,6 +387,14 @@ fn unread(l: &ChartLayout, words: &ShapedText, cx: &Ctx<'_>, out: &mut Out<Chart
     out.b.rect(k, plot, &RectStyle::fill(cx.ink(cx.styles.missing.hatch_ground)));
     if plot.width() >= words.width + st.gap_label_gap {
         out.b.text(k.child("words"), Point::new(plot.x0 + st.gap_label_gap, (plot.y0 + st.gap_label_gap + words.ascent).round()), words, cx.ink(st.missing_ink));
+    }
+}
+
+fn refused(l: &ChartLayout, words: &ShapedText, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
+    let st = &cx.styles.time_chart;
+    let plot = l.plot;
+    if plot.width() >= words.width + st.gap_label_gap {
+        out.b.text(Key::of(("tc", "log-refused")), Point::new(plot.x0 + st.gap_label_gap, (plot.y0 + st.gap_label_gap + words.ascent).round()), words, cx.ink(st.tick_ink));
     }
 }
 
@@ -610,7 +621,7 @@ fn line_pieces(model: &TimeChartModel, h: Trace<'_>, l: &ChartLayout, chunk: u64
 
 #[expect(clippy::too_many_arguments, reason = "a chunk line is drawn from the layout, its line, its chunk, the origin its records are relative to and the step's scratch buffers")]
 fn line_chunk(model: &TimeChartModel, l: &ChartLayout, line: &LinePlace, chunk: u64, o: f32, scratch: &mut Scratch, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
-    let Some(trace) = model.trace(&line.key) else { return };
+    let Some(trace) = model.trace(&line.key).map(|t| t.scaled(l.scale)) else { return };
     let Some((mut prev, onward)) = line_pieces(model, trace, l, chunk, o, line.tail.map(|t| t.bucket), scratch) else { return };
     let step = l.step;
     let area = line.area.then(|| line.colour.with_alpha(cx.styles.time_chart.focus_area_top_opacity * f32::from(line.colour.a()) / f32::from(u8::MAX)));
@@ -702,7 +713,7 @@ fn flush(out: &mut Out<ChartTarget>, run: &mut Option<(Point, f32, Color)>, line
 
 fn sparse_line(model: &TimeChartModel, l: &ChartLayout, line: &LinePlace, slot: Key, tail_slot: Option<Key>, out: &mut Out<ChartTarget>) {
     use widget_core::model::series::Reading;
-    let Some(trace) = model.trace(&line.key) else { return };
+    let Some(trace) = model.trace(&line.key).map(|t| t.scaled(l.scale)) else { return };
     let covered = l.covered;
     if covered == 0 {
         return;
@@ -846,7 +857,7 @@ fn sparse_line(model: &TimeChartModel, l: &ChartLayout, line: &LinePlace, slot: 
             drawer.break_run(out);
             return;
         };
-        let Some(v) = reading.and_then(Reading::drawn) else {
+        let Some(v) = reading.and_then(Reading::drawn).map(|v| trace.scale.y(v)) else {
             drawer.break_run(out);
             return;
         };

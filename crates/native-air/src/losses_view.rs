@@ -19,6 +19,7 @@ pub const MEASURE: OptionSpec = OptionSpec {
 };
 
 const OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, MEASURE];
+const LINES_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, MEASURE, views::chart::follow(true), views::chart::days(21), views::chart::END_LABELS, views::chart::FROM, views::chart::TO, views::chart::LOG];
 const BREAKDOWN_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES];
 const READS: &[Read] = &[Read { dataset: &LOSSES, params: &[] }, HOLDERS];
 const BAR_READS: &[Read] = &[Read { dataset: &LOSSES, params: &[] }];
@@ -79,9 +80,9 @@ pub static LINES: View = View {
     label: "Lines",
     family: Family::TimeChart,
     reads: READS,
-    options: OPTIONS,
+    options: LINES_OPTIONS,
     choose: None,
-    program: Program::TimeChart(Stepping { project, step, trailing: |_| None }),
+    program: Program::TimeChart(Stepping { project, step, trailing: views::chart::trailing }),
 };
 
 pub static BUTTERFLY: View = View {

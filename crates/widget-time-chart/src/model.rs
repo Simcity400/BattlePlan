@@ -54,6 +54,7 @@ pub struct ChartSpec {
     pub span: Span,
     pub axis: AxisRule,
     pub end_labels: bool,
+    pub log: bool,
     pub legend: bool,
     pub area: bool,
     pub followed: Option<RowKey>,
@@ -111,18 +112,61 @@ pub struct TimeChartModel {
     pub gaps: Log,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Scale {
+    #[default]
+    Linear,
+    Log,
+}
+
+impl Scale {
+    pub fn y(self, v: f32) -> f32 {
+        match self {
+            Scale::Linear => v,
+            Scale::Log => v.max(f32::MIN_POSITIVE).log10(),
+        }
+    }
+
+    pub fn value(self, y: f64) -> f64 {
+        match self {
+            Scale::Linear => y,
+            Scale::Log => 10f64.powf(y),
+        }
+    }
+
+    pub fn summary(self, s: Summary) -> Summary {
+        if self == Scale::Linear || !s.has_value() {
+            return s;
+        }
+        let y = |v| self.y(v);
+        Summary { first: y(s.first), last: y(s.last), min: y(s.min), max: y(s.max), partial_min: y(s.partial_min), partial_max: y(s.partial_max), flags: s.flags }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Trace<'a> {
     history: &'a History,
+    pub scale: Scale,
 }
 
 impl Trace<'_> {
+    #[must_use]
+    pub fn scaled(self, scale: Scale) -> Self {
+        Trace { scale, ..self }
+    }
+
     pub fn bucket(&self, shift: u32, b: u64) -> Summary {
-        self.history.bucket(shift, b)
+        self.scale.summary(self.history.bucket(shift, b))
     }
 
     pub fn buckets(&self, shift: u32, first: u64, count: usize, out: &mut Vec<Summary>) {
+        let from = out.len();
         self.history.buckets(shift, first, count, out);
+        if self.scale != Scale::Linear {
+            for s in &mut out[from..] {
+                *s = self.scale.summary(*s);
+            }
+        }
     }
 
     pub fn floor(&self, b: u64, shift: u32) -> u32 {
@@ -130,10 +174,10 @@ impl Trace<'_> {
     }
 
     pub fn range(&self, lo: u64, hi: u64, shift: u32) -> Summary {
-        let Some(p) = self.history.prefix().filter(|p| lo < p.end() && lo < hi) else { return self.history.range(lo, hi, shift) };
+        let Some(p) = self.history.prefix().filter(|p| lo < p.end() && lo < hi) else { return self.scale.summary(self.history.range(lo, hi, shift)) };
         let (a, z) = ((lo >> p.shift).max(p.first), (hi.min(p.end()) - 1) >> p.shift);
         let held = (a..=z).filter_map(|b| p.sums.get(usize::try_from(b - p.first).ok()?)).fold(Summary::EMPTY, |s, b| s.then(*b));
-        if hi > p.end() { held.then(self.history.range(p.end(), hi, shift)) } else { held }
+        self.scale.summary(if hi > p.end() { held.then(self.history.range(p.end(), hi, shift)) } else { held })
     }
 
     pub(crate) fn prefix_end(&self) -> u64 {
@@ -278,7 +322,7 @@ impl TimeChartModel {
     }
 
     pub fn trace(&self, key: &RowKey) -> Option<Trace<'_>> {
-        self.series.line(key).map(|l| Trace { history: &l.history })
+        self.series.line(key).map(|l| Trace { history: &l.history, scale: Scale::Linear })
     }
 
     #[cfg(test)]
@@ -1113,6 +1157,7 @@ impl TimeChartBuilder {
                 span: Span::All,
                 axis: AxisRule::default(),
                 end_labels: form == Form::Lines,
+                log: false,
                 legend: form != Form::Lines,
                 area: false,
                 followed: None,
@@ -1190,6 +1235,11 @@ impl TimeChartBuilder {
 
     pub fn end_labels(&mut self, on: bool) -> &mut Self {
         self.spec.end_labels = on;
+        self
+    }
+
+    pub fn log(&mut self, on: bool) -> &mut Self {
+        self.spec.log = on;
         self
     }
 
@@ -1418,6 +1468,7 @@ impl Codec for ChartSpec {
             w.opt(f, |w, f| f.encode(w));
         }
         w.bool(self.end_labels);
+        w.bool(self.log);
         w.bool(self.legend);
         w.bool(self.area);
         w.opt(&self.followed, |w, k| k.encode(w));
@@ -1441,6 +1492,7 @@ impl Codec for ChartSpec {
         };
         let axis = AxisRule { min: r.opt(Fixed::decode)?, max: r.opt(Fixed::decode)?, full: r.opt(Fixed::decode)? };
         let end_labels = r.bool()?;
+        let log = r.bool()?;
         let legend = r.bool()?;
         let area = r.bool()?;
         let followed = r.opt(RowKey::decode)?;
@@ -1448,7 +1500,7 @@ impl Codec for ChartSpec {
         let hour = |r: &mut Reader<'_>| i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber);
         let partly = r.list(|r| Ok((hour(r)?, hour(r)?)))?;
         let empty = r.opt(Reader::str)?;
-        Ok(ChartSpec { form, interpolation, measure, format, unit, span, axis, end_labels, legend, area, followed, first, partly, empty })
+        Ok(ChartSpec { form, interpolation, measure, format, unit, span, axis, end_labels, log, legend, area, followed, first, partly, empty })
     }
 }
 
