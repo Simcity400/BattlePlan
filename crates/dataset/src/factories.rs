@@ -137,8 +137,8 @@ fn group_label(buildings: &[FactoryBuilding], counts: fn(&FactoryBuilding) -> bo
     let named: Vec<String> = buildings
         .iter()
         .filter(|building| counts(building))
-        .map(|building| match names.get(&building.name_key) {
-            Ok(Some(name)) if !name.trim().is_empty() => name,
+        .map(|building| match names.text(&building.name_key) {
+            widget_core::TextValue::Known(name) => name.as_str().to_owned(),
             _ => DASH.to_owned(),
         })
         .collect();

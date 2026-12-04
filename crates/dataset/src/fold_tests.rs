@@ -139,7 +139,7 @@ impl crate::definitions::DefinitionSource for RenamedBuildings {
 }
 
 #[test]
-fn factory_groups_are_labelled_by_the_recorded_buildings_and_a_label_not_recorded_is_a_dash() {
+fn factory_groups_are_labelled_by_the_recorded_buildings_a_building_with_no_entry_by_its_key_and_a_label_not_recorded_is_a_dash() {
     let held = recording(1, |synthetic, _| {
         snapshot(synthetic, TableId::TagHolders, &[holder("AAA", 1, 7, 70)]);
         snapshot(synthetic, TableId::CountryFactories, &[factories(70, 4)]);
@@ -153,8 +153,10 @@ fn factory_groups_are_labelled_by_the_recorded_buildings_and_a_label_not_recorde
     for mode in ["built", "available", "top-bar", "damaged"] {
         assert_eq!(label(&renamed[0], &format!("military.{mode}")), "Foundry \u{b7} Works", "every building the recorded content counts in the group names it");
         assert_eq!(label(&renamed[0], &format!("naval.{mode}")), widget_core::missing::DASH, "no recorded building counts as naval, so its label is not recorded");
-        assert_eq!(label(&renamed[0], &format!("civilian.{mode}")), format!("Works \u{b7} {}", widget_core::missing::DASH), "a building the recording does not name is a dash, never its key");
+        assert_eq!(label(&renamed[0], &format!("civilian.{mode}")), "Works \u{b7} zz_unnamed_mill", "a building the recording's localisation has no entry for shows its key, as the game does");
     }
+    let unnamed = drive(&held, &crate::factories::DATASET, &Facts { names: Arc::new(crate::Names::default()), ..facts.clone() }, &[], 1);
+    assert_eq!(label(&unnamed[0], "civilian.built"), format!("{} \u{b7} {}", widget_core::missing::DASH, widget_core::missing::DASH), "with no localisation recorded a building's name is not recorded, never its key");
     assert_eq!(cell(&renamed[0], "AAA#7", "military.built"), &known(4), "the group keys and their counts stay");
     let unopened = drive(&held, &crate::factories::DATASET, &Facts::default(), &[], 1);
     for group in crate::factories::FACTORY_GROUPS {
