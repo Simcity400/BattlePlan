@@ -8,7 +8,7 @@ use dataset::stream_out::{HistoryOut, SeriesOut};
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Facts, Registration, State};
 use native_politics::stability::{ABSENT, DATASET, STABILITY, STABILITY_PART, WAR_SUPPORT_PART};
-use native_politics::{feed, focus, ideas, stability_markers, stability_view};
+use native_politics::{focus, ideas, stability_markers, stability_view};
 use replay_data::rows::{CountryStabilityRow, Recorded, TableId, TagHolderRow, TagNameRow};
 use timeline::Span;
 use views::{Beside, OptionValue, Program, Read, Side, Slice, View, Window, WindowSide};
@@ -185,58 +185,26 @@ fn focuses() -> Arc<State> {
     Arc::new(State::new(t))
 }
 
-fn occurrence(id: u64, date: i32, kind: &str, event: Option<&str>, actor: i64, target: Option<i64>) -> dataset::log_read::Row {
-    let cells = vec![
-        Cell::Int(i64::from(date)),
-        text(kind),
-        text(feed::WARS_PEACE),
-        event.map_or(Cell::Empty, text),
-        Cell::Int(actor),
-        target.map_or(Cell::Empty, Cell::Int),
-        Cell::Empty,
-        Cell::Empty,
-        Cell::Empty,
-    ];
-    let index = std::iter::once(actor).chain(target).map(|slot| (feed::column::COUNTRY as u8, u64::try_from(slot).unwrap())).collect();
-    dataset::log_read::Row { position: id, occurrence: dataset::log::Occurrence::of(date, dataset::log::Birth { id, index, cells, children: Vec::new() }) }
+fn faction_names() -> Arc<State> {
+    let columns = &dataset::factions::FACTION_NAMES.columns;
+    let mut t = Table::new(columns.iter().map(|c| Column::new(c.key, c.label)).collect());
+    let key = format!("faction#{FACTION}");
+    t.push(RowKey::new(key.clone()), vec![text("Axis of Korr"), text(&key), Cell::Empty]).unwrap();
+    t.push(RowKey::new(format!("{key}/at/0")), vec![text("Korr Pact"), text(&key), number(7)]).unwrap();
+    t.push(RowKey::new(format!("{key}/at/1")), vec![text("Axis of Korr"), text(&key), number(9)]).unwrap();
+    Arc::new(State::new(t))
 }
 
-fn feed_page(read: i32) -> dataset::log_read::Page {
-    let rows = vec![
-        occurrence(1, 4, feed::WAR_STARTED, None, 0, Some(1)),
-        occurrence(2, 6, feed::CAPITULATED, None, 1, None),
-        occurrence(3, 7, feed::FACTION_JOINED, Some("Axis of Korr"), 0, None),
-        occurrence(4, 8, feed::FACTION_JOINED, Some("Axis of Korr"), 1, None),
-        occurrence(5, 9, feed::CAPITULATED, None, 0, None),
-        occurrence(6, 9, feed::FACTION_LEFT, Some("Axis of Korr"), 0, None),
-        occurrence(7, 9, "Decision selected", Some("Build a Dam"), 0, None),
-    ];
-    dataset::log_read::Page {
-        hour: read,
-        ask: dataset::log_read::Ask { offset: 0, limit: u32::MAX, filter: None },
-        total: rows.len() as u64,
-        bounded: false,
-        rows,
-        gaps: vec![dataset::log::Run { first: 1, last: 1, dark: dataset::stream::Dark::Blind(Arc::from("Feed events are not known at this hour")) }],
-        light: None,
-        cost: dataset::log_read::Cost::default(),
-    }
-}
-
-const MARKER_TABLES: [Read; 3] = [views::series::HOLDERS, stability_markers::READS[3], stability_markers::READS[4]];
-const MARKER_WINDOWS: [Read; 3] = [stability_markers::READS[0], stability_markers::READS[1], stability_markers::READS[2]];
+const MARKER_TABLES: [Read; 4] = [views::series::HOLDERS, stability_markers::READS[2], stability_markers::READS[3], stability_markers::READS[4]];
+const MARKER_WINDOWS: [Read; 2] = [stability_markers::READS[0], stability_markers::READS[1]];
 
 fn marker_sides() -> Vec<Side> {
-    vec![Side::Read(Arc::new(dataset::testing::holders_of(&country_labels(), 0))), Side::Read(idea_names()), Side::Read(focuses())]
+    vec![Side::Read(Arc::new(dataset::testing::holders_of(&country_labels(), 0))), Side::Read(idea_names()), Side::Read(focuses()), Side::Read(faction_names())]
 }
 
 fn marker_windows(read: i32, through: i32) -> Vec<WindowSide> {
     let history = |gains: Vec<(i32, views::Gain)>| WindowSide::Read(Slice { window: Window::new(views::Base::History { from: 0 }, 0, read, gains.into_iter().filter(|(at, _)| *at <= through).collect()), through });
-    vec![
-        WindowSide::Read(Slice { window: Window::new(views::Base::Log(Box::new(feed_page(read))), 0, read, Vec::new()), through }),
-        history(runs(idea_runs)),
-        history(runs(faction_runs)),
-    ]
+    vec![history(runs(idea_runs)), history(runs(faction_runs))]
 }
 
 fn marked(model: &widget_time_chart::TimeChartModel) -> Vec<(i32, String, Option<String>)> {
@@ -427,36 +395,35 @@ fn stability_view_shows_chosen_countrys_stability_and_war_support_in_percent_and
         [
             known(2, "Focus: Army Reform", stability_markers::FOCUS_COMPLETED),
             known(3, "Law: War Economy", stability_markers::LAW_ADOPTED),
-            known(4, "War with Menn Directorate began", stability_markers::WAR_STARTED),
             known(5, "Advisor: Kestrel Vance", stability_markers::ADVISOR_APPOINTED),
-            known(7, "Founded Axis of Korr", stability_markers::FACTION_FOUNDED),
-            known(9, "Capitulated", stability_markers::CAPITULATION),
-            known(9, "Left Axis of Korr", stability_markers::FACTION_LEFT),
+            known(7, "Founded Korr Pact", stability_markers::FACTION_FOUNDED),
+            known(9, "Left Korr Pact", stability_markers::FACTION_LEFT),
         ],
-        "the chosen country's own focus, law, advisor, war, faction and capitulation, each at its dated hour: a law held from the first hour, a national spirit, an undated focus, a decision and the other country's events are not marked"
+        "the chosen country's own focus, law, advisor and faction founding and leaving, each at its dated hour and named as the faction was named then: a law held from the first hour, a national spirit, an undated focus and the other country's events are not marked"
     );
-    assert_eq!(with_markers.marker_gap_spans().iter().map(|g| (g.first, g.last)).collect::<Vec<_>>(), [(1, Some(1))], "the hour the feed was not read is a gap in the markers");
+    assert!(with_markers.marker_gap_spans().is_empty(), "every marker source is read at every hour");
     assert_eq!(*(stepping.project)(&chosen, &slice_full, &beside, 10).unwrap(), *model, "a recording that offers no marker reads draws the chart as before");
 
     let other = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("MNN"))))]).unwrap();
     assert_eq!(
         marked(&(stepping.project)(&other, &slice_full, &marked_beside, 10).unwrap()),
         [
-            known(4, "War with Korr Republic began", stability_markers::WAR_STARTED),
-            known(6, "Capitulated", stability_markers::CAPITULATION),
             known(6, "Law: War Economy", stability_markers::LAW_ADOPTED),
-            known(8, "Joined Axis of Korr", stability_markers::FACTION_JOINED),
+            known(8, "Joined Korr Pact", stability_markers::FACTION_JOINED),
         ],
         "a member that joins, then leads, an existing faction joined it, and its leadership is not a founding"
     );
     assert!(marked(&(stepping.project)(&compared, &slice_full, &marked_beside, 10).unwrap()).is_empty(), "two countries compared carry no markers");
-    assert_eq!(stability_markers::REFUSED, [stability_markers::RULING_PARTY, stability_markers::ENEMY_CAPITULATION]);
+    assert_eq!(stability_markers::REFUSED, [stability_markers::RULING_PARTY, stability_markers::ENEMY_CAPITULATION, stability_markers::WARS]);
 
-    let unread = [Side::Read(Arc::new(dataset::testing::holders_of(&country_labels(), 0))), Side::Without(Arc::from("Ideas are not known at this hour")), Side::Without(Arc::from("Focus is not known at this hour"))];
-    let unread_windows = [WindowSide::Without(Arc::from("Feed events are not known at this hour")), windows[1].clone(), windows[2].clone()];
-    let blind = (stepping.project)(&chosen, &slice_full, &Beside::with_windows(&MARKER_TABLES, &unread, &MARKER_WINDOWS, &unread_windows), 10).unwrap();
-    assert!(marked(&blind).is_empty(), "an idea whose names are not read cannot be told a law or an advisor: {:?}", marked(&blind));
-    assert_eq!(blind.marker_gap_spans().iter().map(|g| (g.first, g.last)).collect::<Vec<_>>(), [(0, None)], "an unread feed or focus list leaves the whole lane a gap");
+    let unread = [Side::Read(Arc::new(dataset::testing::holders_of(&country_labels(), 0))), Side::Without(Arc::from("Ideas are not known at this hour")), Side::Without(Arc::from("Focus is not known at this hour")), Side::Without(Arc::from("Factions are not known at this hour"))];
+    let blind = (stepping.project)(&chosen, &slice_full, &Beside::with_windows(&MARKER_TABLES, &unread, &MARKER_WINDOWS, &windows), 10).unwrap();
+    assert_eq!(
+        marked(&blind),
+        [(7, String::new(), Some(stability_markers::FACTION_FOUNDED.to_owned())), (9, String::new(), Some(stability_markers::FACTION_LEFT.to_owned()))],
+        "an idea whose names are not read cannot be told a law or an advisor, and a faction whose names are not read is not named"
+    );
+    assert_eq!(blind.marker_gap_spans().iter().map(|g| (g.first, g.last)).collect::<Vec<_>>(), [(0, None)], "an unread name or focus list leaves the whole lane a gap");
 
     let mut read_nine = dataset::chart_read::read(&mut source, None, 0, 9, 0).unwrap();
     let nine_gains: Vec<(i32, views::Gain)> = std::mem::take(&mut read_nine.gains)

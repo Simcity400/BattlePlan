@@ -5,7 +5,6 @@ use widget_core::Format;
 use widget_core::model::Valid;
 use widget_time_chart::{Role, TimeChartModel};
 
-use crate::feed::FEED_LOG;
 use crate::stability::{ABSENT, STABILITY, STABILITY_COL, STABILITY_PART, WAR_SUPPORT_PART};
 use crate::stability_markers;
 
@@ -31,9 +30,8 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
 }
 
 fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
-    let chosen = stability_markers::quiet(options, slice, beside, model, hour)?;
-    let lines = Lines::each(options, beside, &PARTS);
-    series::step_with_log_markers(&LOOK, &lines, slice, beside, &FEED_LOG, chosen.is_some(), model, gains, hour, |at, birth| stability_markers::step_feed(chosen.as_ref(), at, birth))
+    stability_markers::quiet(options, slice, beside, model, hour)?;
+    series::step(&LOOK, &Lines::each(options, beside, &PARTS), slice, model, gains, hour)
 }
 
 pub static DEFAULT: View = View {

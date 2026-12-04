@@ -4,33 +4,32 @@ use std::sync::Arc;
 use dataset::Descriptor;
 use dataset::stream::Record;
 use dataset::stream_replay::Run;
-use views::series::{self, Labels, LogWindow, MarkerEntry, MarkerSet};
+use views::series::{self, Labels, MarkerEntry, MarkerSet};
 use views::{Beside, Gain, Options, Side, Slice, WindowSide};
 use widget_core::model::{Cell, Darkness, Paint, RowKey};
+use dataset::factions::{FACTION_HISTORY, FACTION_NAMES};
 use widget_core::{ColourRole, Text, TextValue};
 
-use crate::feed::{self, FEED_LOG};
 use crate::focus::{self, FOCUS};
 use crate::idea_timelines::{self, Names};
 use crate::ideas::{self, IDEAS, NAMES};
 
 pub const READS: [views::Read; 5] = [
-    views::Read { dataset: &FEED_LOG, params: &[] },
     views::Read { dataset: &IDEAS, params: &[] },
-    views::Read { dataset: &dataset::factions::FACTION_HISTORY, params: &[] },
+    views::Read { dataset: &FACTION_HISTORY, params: &[] },
     views::Read { dataset: &NAMES, params: &[] },
     views::Read { dataset: &FOCUS, params: &[] },
+    views::Read { dataset: &FACTION_NAMES, params: &[] },
 ];
 
 pub const RULING_PARTY: &str = crate::ruling_party_view::GOVERNMENT_CHANGE;
 pub const ENEMY_CAPITULATION: &str = "Enemy capitulation markers: which countries were at war with the country is held only for the recording client's own wars (wars.participants), so no dataset gives every war's sides";
-pub const REFUSED: [&str; 2] = [RULING_PARTY, ENEMY_CAPITULATION];
+pub const WARS: &str = "War started and capitulation markers: the event feed (politics.feed), which reads every war relation and capitulation, is not in this recording format, and wars.participants and wars.war-labels hold only the recording client's own wars";
+pub const REFUSED: [&str; 3] = [RULING_PARTY, ENEMY_CAPITULATION, WARS];
 
 pub const LAW_ADOPTED: &str = "Law adopted";
 pub const ADVISOR_APPOINTED: &str = "Advisor appointed";
 pub const FOCUS_COMPLETED: &str = "Focus completed";
-pub const WAR_STARTED: &str = "War started";
-pub const CAPITULATION: &str = "Capitulation";
 pub const FACTION_FOUNDED: &str = "Faction founded";
 pub const FACTION_JOINED: &str = "Joined faction";
 pub const FACTION_LEFT: &str = "Left faction";
@@ -39,14 +38,14 @@ const RESTEPPED: &str = "A stability marker's source changed for the chosen coun
 const UNREASONED: &str = "The recording gives no reason.";
 const LEADER: i64 = 1;
 
-pub struct Chosen {
+struct Chosen {
     tag: Arc<str>,
     stints: Vec<(u64, i32, i32)>,
     labels: Labels,
 }
 
 impl Chosen {
-    pub fn of(options: &Options, beside: &Beside<'_>, first: i32, hour: i32) -> Option<Chosen> {
+    fn of(options: &Options, beside: &Beside<'_>, first: i32, hour: i32) -> Option<Chosen> {
         let tag = series::single_country_tag(options)?;
         let labels = Labels::of(beside);
         let tenancy = labels.tenancy()?;
@@ -63,44 +62,48 @@ impl Chosen {
         self.stints.iter().map(|&(slot, ..)| slot).collect()
     }
 
-    fn feed_marker(&self, id: u64, cells: &[Cell], factions: Option<&[Run]>) -> Option<MarkerEntry> {
-        let date = cells.get(feed::column::DATE).and_then(series::int_cell).and_then(|v| i32::try_from(v).ok())?;
-        let kind = cells.get(feed::column::KIND).and_then(Cell::text).and_then(TextValue::text)?;
-        let slot_of = |at: usize| cells.get(at).and_then(Cell::int).and_then(|v| u64::try_from(v).ok());
-        let actor = slot_of(feed::column::ACTOR).filter(|&slot| self.holds(slot, date));
-        let target = slot_of(feed::column::TARGET).filter(|&slot| self.holds(slot, date));
-        let (title, detail, paint) = match kind.as_str() {
-            feed::WAR_STARTED => {
-                let other = match (actor, target) {
-                    (Some(_), _) => feed::column::TARGET,
-                    (None, Some(_)) => feed::column::ACTOR,
-                    (None, None) => return None,
-                };
-                let named = slot_of(other).map(|slot| self.labels.who_at(slot, date).0).and_then(|name| name.text().cloned());
-                let title = match named {
-                    Some(name) => known(&format!("War with {} began", name.as_str())),
-                    None => known("War began"),
-                };
-                (title, WAR_STARTED, ColourRole::Negative)
+    fn faction_markers(&self, runs: &[Run], beside: &Beside<'_>, first: i32, hour: i32, out: &mut Vec<MarkerEntry>, gaps: &mut Vec<Band>) {
+        let names = match beside.of(&FACTION_NAMES) {
+            None => None,
+            Some(Side::Without(why)) => {
+                gaps.push(whole(first, why));
+                None
             }
-            feed::CAPITULATED => {
-                actor?;
-                (known(feed::CAPITULATED), CAPITULATION, ColourRole::Negative)
-            }
-            feed::FACTION_JOINED | feed::FACTION_LEFT => {
-                let slot = actor?;
-                let faction = cells.get(feed::column::EVENT).and_then(Cell::text).cloned().unwrap_or_else(|| TextValue::NotRecorded(reason(UNREASONED)));
-                if kind.as_str() == feed::FACTION_LEFT {
-                    (titled("Left ", &faction), FACTION_LEFT, ColourRole::Warning)
-                } else if factions.is_some_and(|runs| founded(runs, slot, date)) {
-                    (titled("Founded ", &faction), FACTION_FOUNDED, ColourRole::Positive)
-                } else {
-                    (titled("Joined ", &faction), FACTION_JOINED, ColourRole::Positive)
+            Some(Side::Read(state)) => match &state.missing {
+                Some(why) => {
+                    gaps.push(whole(first, why));
+                    None
                 }
-            }
-            _ => return None,
+                None => Some(state),
+            },
         };
-        Some(MarkerEntry { key: format!("feed:{id}"), hour: date, title, detail: Some(known(detail)), art: None, paint: Some(Paint::Role(paint)) })
+        let named = |lane: u64, at: i32| -> TextValue {
+            let Some(state) = names else { return TextValue::NotRecorded(reason(UNREASONED)) };
+            let table = &state.table;
+            let faction = format!("faction#{lane}");
+            let (Some(name), since) = (table.column(dataset::NAME.key), table.column(dataset::factions::SINCE.key)) else { return TextValue::NotRecorded(reason(UNREASONED)) };
+            let prefix = format!("{faction}/at/");
+            let dated = (0..table.len())
+                .filter(|&row| table.rows()[row].key.as_str().starts_with(&prefix))
+                .filter_map(|row| Some((since.and_then(|c| series::int_cell(table.cell(row, c)))?, row)))
+                .filter(|&(from, _)| from <= i64::from(at))
+                .max();
+            let row = dated.map(|(_, row)| row).or_else(|| table.position(&RowKey::new(faction)));
+            row.and_then(|row| table.cell(row, name).text().cloned()).unwrap_or_else(|| TextValue::NotRecorded(reason(UNREASONED)))
+        };
+        let follows = |run: &Run| runs.iter().any(|other| other.key == run.key && other.lane == run.lane && other.end.is_some_and(|end| end.saturating_add(1) == run.start) && !other.unseen);
+        let followed = |run: &Run, end: i32| runs.iter().any(|other| other.key == run.key && other.lane == run.lane && other.start == end.saturating_add(1));
+        for run in runs.iter().filter(|run| self.holds(run.key, run.start.max(first))) {
+            if !run.held_before && run.start >= first && run.start <= hour && !follows(run) {
+                let founded = run.id == LEADER && runs.iter().filter(|other| other.lane == run.lane).all(|other| other.start >= run.start && !other.held_before);
+                let (prefix, detail) = if founded { ("Founded ", FACTION_FOUNDED) } else { ("Joined ", FACTION_JOINED) };
+                out.push(MarkerEntry { key: format!("faction:{}@{}#{}", run.key, run.start, run.lane), hour: run.start, title: titled(prefix, &named(run.lane, run.start)), detail: Some(known(detail)), art: None, paint: Some(Paint::Role(ColourRole::Positive)) });
+            }
+            if let Some(end) = run.end.filter(|&end| !run.unseen && end.saturating_add(1) <= hour && end >= first && !followed(run, end)) {
+                let at = end.saturating_add(1);
+                out.push(MarkerEntry { key: format!("faction-left:{}@{}#{}", run.key, at, run.lane), hour: at, title: titled("Left ", &named(run.lane, end)), detail: Some(known(FACTION_LEFT)), art: None, paint: Some(Paint::Role(ColourRole::Warning)) });
+            }
+        }
     }
 
     fn idea_markers(&self, runs: &[Run], names: &Names<'_>, first: i32, hour: i32, out: &mut Vec<MarkerEntry>) {
@@ -208,11 +211,6 @@ fn titled(prefix: &str, name: &TextValue) -> TextValue {
     }
 }
 
-fn founded(runs: &[Run], slot: u64, date: i32) -> bool {
-    let Some(own) = runs.iter().find(|run| run.key == slot && run.start == date && !run.held_before && run.id == LEADER) else { return false };
-    runs.iter().filter(|run| run.lane == own.lane).all(|run| run.start >= date && !run.held_before)
-}
-
 fn runs_of(beside: &Beside<'_>, descriptor: &Descriptor, first: i32, hour: i32, gaps: Option<&mut Vec<Band>>) -> Option<Vec<Run>> {
     match beside.window(descriptor) {
         None => None,
@@ -248,14 +246,8 @@ pub fn markers(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     }
     let mut out = Vec::new();
     let mut gaps: Vec<Band> = Vec::new();
-    let factions = runs_of(beside, &dataset::factions::FACTION_HISTORY, first, hour, None);
-    match series::log_window(beside, &FEED_LOG, hour) {
-        LogWindow::None => {}
-        LogWindow::Without(why) => gaps.push(whole(first, &why)),
-        LogWindow::Page(page) => {
-            out.extend(page.rows.iter().filter_map(|row| chosen.feed_marker(row.occurrence.id, &row.occurrence.cells, factions.as_deref())));
-            gaps.extend(series::log_marker_gaps(&page));
-        }
+    if let Some(runs) = runs_of(beside, &FACTION_HISTORY, first, hour, Some(&mut gaps)) {
+        chosen.faction_markers(&runs, beside, first, hour, &mut out, &mut gaps);
     }
     if let Some(runs) = runs_of(beside, &IDEAS, first, hour, Some(&mut gaps)) {
         let unnamed = match beside.of(&NAMES) {
@@ -272,20 +264,15 @@ pub fn markers(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     MarkerSet { markers: out, gaps }
 }
 
-pub fn quiet(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &widget_time_chart::TimeChartModel, hour: i32) -> Result<Option<Chosen>, String> {
+pub fn quiet(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &widget_time_chart::TimeChartModel, hour: i32) -> Result<(), String> {
     let first = slice.window.first;
     let base = model.hour();
-    let Some(chosen) = Chosen::of(options, beside, first, hour) else { return Ok(None) };
-    let runs_quiet = chosen.quiet_runs(beside, &IDEAS, idea_slot, base, hour) && chosen.quiet_runs(beside, &dataset::factions::FACTION_HISTORY, faction_slot, base, hour);
+    let Some(chosen) = Chosen::of(options, beside, first, hour) else { return Ok(()) };
+    let runs_quiet = chosen.quiet_runs(beside, &IDEAS, idea_slot, base, hour) && chosen.quiet_runs(beside, &FACTION_HISTORY, faction_slot, base, hour);
     let held: BTreeSet<String> = model.markers.rows().map(|row| row.key.as_str()).filter(|key| key.starts_with("focus:")).map(str::to_owned).collect();
     let (now, focus_gaps) = chosen.focus_keys(beside, first, hour);
     if !runs_quiet || now != held || focus_gaps > 0 {
         return Err(RESTEPPED.to_owned());
     }
-    Ok(Some(chosen))
-}
-
-pub fn step_feed(chosen: Option<&Chosen>, at: i32, birth: &dataset::log::Birth) -> Option<MarkerEntry> {
-    let _ = at;
-    chosen?.feed_marker(birth.id, &birth.cells, None)
+    Ok(())
 }
