@@ -6,6 +6,7 @@ static TEST_ALLOCATOR: engine_heap::Heap = engine_heap::Heap;
 pub mod army_groups;
 pub mod stamps;
 pub mod catalogue;
+pub mod entity_stats;
 pub mod datasets;
 pub mod latest;
 pub mod content;

@@ -4,6 +4,7 @@ use std::sync::Arc;
 use app_state::details::{DetailId, Details, Fit};
 use dashboard_engine::{Ask, Generation, Live, Refusal, WindowAsk};
 use dataset::log_read::{Page, Row as LogRow};
+use dataset::stream_replay::{HistoryReplay, Run};
 use dataset::{Descriptor, State};
 use native_politics::feed_logs::{CHOICES, DECISIONS, choice, decision};
 use views::series::{LABELS, Labels};
@@ -13,22 +14,22 @@ use widget_core::model::{Cell, RowKey, Table};
 use widget_core::tooltip::{TipRow, TipValue, Tooltip};
 use widget_core::{Reason, TextValue, Value};
 
-use super::Spec;
 use super::reading::Handle;
+use super::{Spec, war_windows};
 
 pub const MARKET: &str = native_economy::market::DETAIL;
 pub const AIR: &str = native_air::losses_view::DETAIL;
 pub const RESERVE: &str = native_wars::occupation_reserve_views::DETAIL;
 pub const EVENT: &str = native_politics::feed_log_views::EVENT_DETAIL;
 pub const DECISION: &str = native_politics::feed_log_views::DECISION_DETAIL;
-pub const ENDPOINTS: [&str; 5] = [MARKET, AIR, RESERVE, EVENT, DECISION];
+pub const ENDPOINTS: [&str; 8] = [MARKET, AIR, RESERVE, EVENT, DECISION, war_windows::FACTION, war_windows::CONTRIBUTOR, war_windows::LOSSES];
 
 const SIZE: (f32, f32) = (400.0, 480.0);
-const NOWHERE: scene_marks::Rect = scene_marks::Rect::new(0.0, 0.0, 0.0, 0.0);
+pub(super) const NOWHERE: scene_marks::Rect = scene_marks::Rect::new(0.0, 0.0, 0.0, 0.0);
 const fn spec(endpoint: &'static str) -> Spec {
     Spec { endpoint, size: SIZE, fit: Fit::Anchored, pauses: false, facts: false }
 }
-pub const SPECS: [Spec; 5] = [spec(MARKET), spec(AIR), spec(RESERVE), spec(EVENT), spec(DECISION)];
+pub const SPECS: [Spec; 8] = [spec(MARKET), spec(AIR), spec(RESERVE), spec(EVENT), spec(DECISION), spec(war_windows::FACTION), spec(war_windows::CONTRIBUTOR), spec(war_windows::LOSSES)];
 
 pub const TERMS_BEYOND_FIRST: &str = "market: every quoted design beyond the first is held in the recorded terms and read by no dataset";
 pub const FACTORY_ASSIGNMENT: &str = "market: the factory assignment is held in the recorded terms and read by no dataset";
@@ -49,6 +50,7 @@ pub const NOT_IN_LOG: &str = "the occurrence is not in the log at this hour";
 pub const NO_ROW: &str = "the row is not in the dataset at this hour";
 pub const BAD_SUBJECT: &str = "the window's subject does not name a row";
 pub const NO_READER: &str = "the recording is not open on a reader";
+pub const NOT_HISTORY: &str = "the dataset did not answer a history window";
 
 pub const OTHER_DESIGNS: &str = "Other designs";
 pub const FACTORY: &str = "Factory assignment";
@@ -85,16 +87,30 @@ pub const MISSION_LABEL: &str = "Mission state";
 pub const PLACE_LABEL: &str = "Place";
 
 pub fn kind(endpoint: &str) -> Option<&'static str> {
-    ENDPOINTS.into_iter().find(|known| *known == endpoint)
+    ENDPOINTS.into_iter().chain(super::drill::ENDPOINTS).find(|known| *known == endpoint)
+}
+
+pub fn hosted(endpoint: &str) -> bool {
+    kind(endpoint).is_some() || super::projects::kind(endpoint).is_some() || endpoint == super::factory_parts::DETAIL
 }
 
 pub fn title(endpoint: &str) -> Option<&'static str> {
+    if super::projects::kind(endpoint).is_some() {
+        return super::projects::title(endpoint);
+    }
+    if endpoint == super::factory_parts::DETAIL {
+        return Some(super::factory_parts::TITLE);
+    }
     Some(match kind(endpoint)? {
         MARKET => "Market details",
         AIR => "Aircraft loss causes",
         RESERVE => "Occupation reserve",
         EVENT => "Event",
-        _ => "Decision",
+        war_windows::FACTION => "Faction",
+        war_windows::CONTRIBUTOR => "War contribution",
+        war_windows::LOSSES => "Army losses by month",
+        DECISION => "Decision",
+        other => return super::drill::title(other),
     })
 }
 
@@ -102,19 +118,19 @@ pub fn busy(title: &str, hour: i32) -> Tooltip {
     Tooltip::new(title, Some(hour), vec![TipRow::new("", TipValue::Pending(why("reading")))], NOWHERE)
 }
 
-fn why(text: &str) -> Reason {
+pub(super) fn why(text: &str) -> Reason {
     dataset::rows::reason(text)
 }
 
-fn refused(label: &str, name: &str) -> TipRow {
+pub(super) fn refused(label: &str, name: &str) -> TipRow {
     TipRow::new(label, TipValue::NotApplicable(why(name)))
 }
 
-fn heading(label: &str) -> TipRow {
+pub(super) fn heading(label: &str) -> TipRow {
     TipRow::new(label, TipValue::Text(String::new())).strong()
 }
 
-fn indented(row: TipRow) -> TipRow {
+pub(super) fn indented(row: TipRow) -> TipRow {
     TipRow { indent: true, ..row }
 }
 
@@ -132,6 +148,8 @@ fn refusal_text(refusal: &Refusal) -> String {
 pub trait Source {
     fn tables(&self, descriptors: &[&'static Descriptor], hour: i32) -> Vec<Result<Arc<State>, String>>;
     fn page(&self, descriptor: &'static Descriptor, hour: i32, offset: u64) -> Result<Page, String>;
+    fn spans(&self, descriptor: &'static Descriptor, hour: i32) -> Result<Vec<Run>, String>;
+    fn through(&self) -> Option<i32>;
 }
 
 impl Source for Live {
@@ -150,6 +168,31 @@ impl Source for Live {
             _ => Err(NOT_IN_LOG.to_owned()),
         }
     }
+
+    fn spans(&self, descriptor: &'static Descriptor, hour: i32) -> Result<Vec<Run>, String> {
+        let scope = views::Scope { trailing: None, px: 0, zoom: None, log: None };
+        let ask = WindowAsk { instance: descriptor.instance(descriptor.defaults()), at: self.at(hour), scope };
+        let answer = self.windows(&[ask], &Generation::new(0)).into_iter().next().ok_or_else(|| NOT_HISTORY.to_owned())?.map_err(|refusal| refusal_text(&refusal))?;
+        let window = &answer.slice.window;
+        if !matches!(window.base, views::window::Base::History { .. }) {
+            return Err(NOT_HISTORY.to_owned());
+        }
+        let mut replay = HistoryReplay::default();
+        window.gains(None, hour, |gains| {
+            for (_, gain) in gains {
+                if let views::Gain::History { hour: at, records } = gain
+                    && *at <= hour
+                {
+                    let _ = replay.hour(*at, records);
+                }
+            }
+        });
+        Ok(replay.shown(window.first).runs)
+    }
+
+    fn through(&self) -> Option<i32> {
+        Some(self.frontier().through)
+    }
 }
 
 impl Source for Handle {
@@ -159,6 +202,14 @@ impl Source for Handle {
 
     fn page(&self, descriptor: &'static Descriptor, hour: i32, offset: u64) -> Result<Page, String> {
         self.live().page(descriptor, hour, offset)
+    }
+
+    fn spans(&self, descriptor: &'static Descriptor, hour: i32) -> Result<Vec<Run>, String> {
+        self.live().spans(descriptor, hour)
+    }
+
+    fn through(&self) -> Option<i32> {
+        self.live().through()
     }
 }
 
@@ -170,7 +221,11 @@ pub fn read(source: &dyn Source, endpoint: &str, subject: &str, hour: i32) -> To
         Some(RESERVE) => reserve(source, subject, hour),
         Some(EVENT) => event(source, subject, hour),
         Some(DECISION) => decision_window(source, subject, hour),
-        _ => Err(BAD_SUBJECT.to_owned()),
+        Some(war_windows::FACTION) => war_windows::faction(source, subject, hour),
+        Some(war_windows::CONTRIBUTOR) => war_windows::contributor(source, subject, hour),
+        Some(war_windows::LOSSES) => war_windows::losses_month(source, subject, hour),
+        Some(other) => super::drill::read(source, other, subject, hour),
+        None => Err(BAD_SUBJECT.to_owned()),
     };
     made.unwrap_or_else(|why_not| missing(title, hour, &why_not))
 }
@@ -189,7 +244,7 @@ fn label_of(descriptor: &Descriptor, key: &str) -> &'static str {
 
 const OPTIONS_SHOWN: FormatOptions<'static> = FormatOptions { figure: None, compact: false };
 
-fn shown(cell: &Cell, format: &widget_core::Format, unit: Option<&str>) -> TipValue {
+pub(super) fn shown(cell: &Cell, format: &widget_core::Format, unit: Option<&str>) -> TipValue {
     match cell {
         Cell::Value(value) => format_value(value, format, &OPTIONS_SHOWN).map_or_else(|_| TipValue::NotRecorded(why(NO_ROW)), |formatted| TipValue::of(&formatted).unit(unit)),
         Cell::Text(text) => TipValue::of(&format_text(text, &OPTIONS_SHOWN)),
@@ -198,7 +253,7 @@ fn shown(cell: &Cell, format: &widget_core::Format, unit: Option<&str>) -> TipVa
     }
 }
 
-fn text_of(cell: &Cell) -> Option<String> {
+pub(super) fn text_of(cell: &Cell) -> Option<String> {
     match cell {
         Cell::Text(TextValue::Known(text) | TextValue::Partial { text, .. }) => Some(text.as_str().to_owned()),
         _ => None,
@@ -333,7 +388,7 @@ fn air(source: &dyn Source, subject: &str, hour: i32) -> Result<Tooltip, String>
     Ok(Tooltip::new(format!("{} aircraft loss causes", name.as_deref().unwrap_or(subject)), Some(hour), rows, NOWHERE))
 }
 
-fn labels_of(state: Result<Arc<State>, String>) -> Labels {
+pub(super) fn labels_of(state: Result<Arc<State>, String>) -> Labels {
     let side = match state {
         Ok(state) => Side::Read(state),
         Err(why_not) => Side::Without(Arc::from(why_not)),
@@ -388,7 +443,7 @@ fn reserve(source: &dyn Source, subject: &str, hour: i32) -> Result<Tooltip, Str
     Ok(Tooltip::new(format!("{holder_name} occupation reserve"), Some(hour), rows, NOWHERE))
 }
 
-fn text_of_tip(value: &TipValue) -> String {
+pub(super) fn text_of_tip(value: &TipValue) -> String {
     match value {
         TipValue::Figure(text) | TipValue::Text(text) => text.clone(),
         TipValue::Partial { figure, .. } => figure.clone(),
@@ -498,6 +553,7 @@ struct Held {
     hour: i32,
     ticket: u64,
     handle: Option<Arc<Handle>>,
+    links: Vec<(usize, super::projects::Link)>,
 }
 
 #[derive(Default)]
@@ -508,7 +564,7 @@ pub struct Readers {
 
 impl Readers {
     pub fn follow(&mut self, details: &Details) -> Vec<Job> {
-        let open: Vec<&app_state::details::Window> = details.windows().iter().filter(|window| kind(&window.endpoint).is_some()).collect();
+        let open: Vec<&app_state::details::Window> = details.windows().iter().filter(|window| hosted(&window.endpoint)).collect();
         self.held.retain(|id, _| open.iter().any(|window| window.id == *id));
         let mut jobs = Vec::new();
         for window in open {
@@ -517,18 +573,23 @@ impl Readers {
             }
             self.next += 1;
             let handle = self.held.get(&window.id).and_then(|held| held.handle.clone());
-            self.held.insert(window.id, Held { hour: window.hour, ticket: self.next, handle: handle.clone() });
+            self.held.insert(window.id, Held { hour: window.hour, ticket: self.next, handle: handle.clone(), links: Vec::new() });
             jobs.push(Job { id: window.id, ticket: self.next, endpoint: window.endpoint.clone(), subject: window.subject.clone(), hour: window.hour, handle });
         }
         jobs
     }
 
-    pub fn loaded(&mut self, id: DetailId, ticket: u64, handle: Option<Arc<Handle>>) -> bool {
+    pub fn loaded(&mut self, id: DetailId, ticket: u64, handle: Option<Arc<Handle>>, links: Vec<(usize, super::projects::Link)>) -> bool {
         let Some(held) = self.held.get_mut(&id).filter(|held| held.ticket == ticket) else { return false };
         if held.handle.is_none() {
             held.handle = handle;
         }
+        held.links = links;
         true
+    }
+
+    pub fn link(&self, id: DetailId, row: usize) -> Option<&super::projects::Link> {
+        self.held.get(&id)?.links.iter().find(|(at, _)| *at == row).map(|(_, link)| link)
     }
 
     pub fn holds(&self, id: DetailId) -> bool {
@@ -536,18 +597,28 @@ impl Readers {
     }
 }
 
-pub fn run(job: &Job, branch: impl FnOnce() -> Result<Arc<Live>, String>) -> (Option<Arc<Handle>>, Tooltip) {
+pub type Ran = (Option<Arc<Handle>>, Tooltip, Vec<(usize, super::projects::Link)>);
+
+pub fn run(job: &Job, branch: impl FnOnce() -> Result<Arc<Live>, String>) -> Ran {
     let title = title(&job.endpoint).unwrap_or("");
     let handle = match job.handle.clone() {
         Some(handle) => Ok(handle),
         None => branch().and_then(|live| Handle::over(&live).map(Arc::new).ok_or_else(|| NO_READER.to_owned())),
     };
     match handle {
+        Ok(handle) if job.endpoint == super::factory_parts::DETAIL => {
+            let facts = super::factory_parts::read(&handle, &job.subject, job.hour);
+            (Some(handle), facts, Vec::new())
+        }
+        Ok(handle) if super::projects::kind(&job.endpoint).is_some() => {
+            let (facts, links) = super::projects::read(&handle, &job.endpoint, &job.subject, job.hour);
+            (Some(handle), facts, links)
+        }
         Ok(handle) => {
             let facts = read(&*handle, &job.endpoint, &job.subject, job.hour);
-            (Some(handle), facts)
+            (Some(handle), facts, Vec::new())
         }
-        Err(why_not) => (None, missing(title, job.hour, &why_not)),
+        Err(why_not) => (None, missing(title, job.hour, &why_not), Vec::new()),
     }
 }
 
@@ -575,7 +646,16 @@ mod tests {
         folder
     }
 
-    const SUBJECTS: [(&str, &str); 5] = [(MARKET, "contract:1"), (AIR, "ZZA#7"), (RESERVE, "ZZA#7"), (EVENT, "0-0@0"), (DECISION, "0-0@0")];
+    const SUBJECTS: [(&str, &str); 8] = [
+        (MARKET, "contract:1"),
+        (AIR, "ZZA#7"),
+        (RESERVE, "ZZA#7"),
+        (EVENT, "0-0@0"),
+        (DECISION, "0-0@0"),
+        (war_windows::FACTION, "faction#1"),
+        (war_windows::CONTRIBUTOR, "1.0:ZZA#7"),
+        (war_windows::LOSSES, "ZZA"),
+    ];
 
     fn opening(endpoint: &str, subject: &str, shown: &Shown, hour: i32) -> Opening {
         Opening {
@@ -629,12 +709,13 @@ mod tests {
         assert_eq!(jobs.len(), SUBJECTS.len(), "each open window asks for its first picture");
         let mut kept = Vec::new();
         for job in &jobs {
-            let (handle, facts) = run(job, || Ok(Arc::clone(&dashboard)));
+            let (handle, facts, links) = run(job, || Ok(Arc::clone(&dashboard)));
             let handle = handle.expect("the window holds a handle on the reader");
             assert!(!std::ptr::eq(handle.live(), Arc::as_ptr(&dashboard)), "{}: the window's handle is its own, not the dashboard's", job.endpoint);
             assert!(facts.rows.iter().all(|row| !matches!(row.value, TipValue::Pending(_))), "{}: the first picture is read, never left waiting", job.endpoint);
             missing_shows_a_dash(&facts);
-            assert!(readers.loaded(job.id, job.ticket, Some(Arc::clone(&handle))));
+            assert!(links.is_empty(), "{}: a row window offers no window inside it", job.endpoint);
+            assert!(readers.loaded(job.id, job.ticket, Some(Arc::clone(&handle)), links));
             kept.push((job.endpoint.clone(), handle.counts()));
         }
         assert!(reader.interest_held().len() > before.len(), "the windows' tables are the reader's interest while they are open");
@@ -666,7 +747,13 @@ mod tests {
         let old = old_reader.live(old_recording.branches[0].id, &folder.0.join("content")).unwrap();
         let opened = crate::native::Native::open(&new_path, crate::native::campaign(&new_path).unwrap(), &app_state::session::Joins::new()).unwrap();
         let window = Handle::over(&opened.native.live(opened.recording.branches[0].id).unwrap()).unwrap();
+        const LOG_PAGE: &str = "an event or decision window reads one occurrence of a log page, which this comparison of datasets at an hour does not cover";
+        const GENERATOR: &str = "the generated dual-written campaign writes no Factions or war tables yet (native/generator-rows adds them), so one format refuses at every hour the dataset the other answers empty";
+        const NOT_COMPARED: [(&str, &str); 2] = [(EVENT, LOG_PAGE), (DECISION, LOG_PAGE)];
+        const ONE_FORMAT: [(&str, &str); 2] = [("wars.faction-names", GENERATOR), ("wars.war-labels", GENERATOR)];
         let (mut compared, mut held) = (0, 0);
+        let mut differ: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+        let mut windows: std::collections::BTreeMap<&str, usize> = SUBJECTS.iter().map(|(endpoint, _)| (*endpoint, 0)).collect();
         for hour in [0, 11, 23, 36, 47] {
             let mut subjects: Vec<(&str, String)> = SUBJECTS.iter().map(|(endpoint, subject)| (*endpoint, (*subject).to_owned())).collect();
             for (descriptor, endpoint, prefix) in [(&CONTRACTS, MARKET, "contract:"), (&REQUESTS, MARKET, "request:"), (&INVENTORY, MARKET, "inventory:"), (&LOSSES, AIR, ""), (&OCCUPATION_RESERVE, RESERVE, "")] {
@@ -674,25 +761,53 @@ mod tests {
                     subjects.extend(state.table.rows().iter().map(|row| (endpoint, format!("{prefix}{}", row.key.as_str()))));
                 }
             }
+            if let Ok(state) = one(&window, &native_wars::factions::FACTION_NAMES, hour) {
+                subjects.extend(state.table.rows().iter().filter(|row| !row.key.as_str().contains('/')).map(|row| (war_windows::FACTION, row.key.as_str().to_owned())));
+            }
+            if let Ok(state) = one(&window, &native_wars::contributions::CONTRIBUTIONS, hour) {
+                subjects.extend(state.table.rows().iter().map(|row| (war_windows::CONTRIBUTOR, row.key.as_str().to_owned())));
+            }
+            if let Ok(state) = one(&window, &dataset::countries::COUNTRIES, hour) {
+                subjects.extend(state.table.rows().iter().filter_map(|row| row.key.as_str().split_once('#')).map(|(tag, _)| (war_windows::LOSSES, tag.to_owned())));
+            }
             for (endpoint, subject) in subjects {
                 let shown = read(&window, endpoint, &subject, hour);
                 missing_shows_a_dash(&shown);
-                if matches!(endpoint, EVENT | DECISION) {
+                if NOT_COMPARED.iter().any(|(named, _)| *named == endpoint) {
+                    continue;
+                }
+                let read_by: &[&'static Descriptor] = match endpoint {
+                    war_windows::FACTION => &[&native_wars::factions::FACTION_NAMES, &native_wars::faction_goals::FACTION_GOALS, &native_wars::faction_pools::FACTION_POOLS],
+                    war_windows::CONTRIBUTOR => &[&native_wars::contributions::CONTRIBUTIONS, &native_wars::war_history::WAR_LABELS],
+                    war_windows::LOSSES => &[&native_land::losses_months::LOSSES_MONTHS, &dataset::countries::COUNTRIES],
+                    _ => &[],
+                };
+                let apart: Vec<&str> = read_by.iter().filter(|descriptor| one(&window, descriptor, hour).is_ok() != one(&*old, descriptor, hour).is_ok()).map(|descriptor| descriptor.name).collect();
+                if !apart.is_empty() {
+                    let unlisted: Vec<&&str> = apart.iter().filter(|name| !ONE_FORMAT.iter().any(|(listed, _)| listed == *name)).collect();
+                    assert!(unlisted.is_empty(), "{endpoint} {subject} at hour {hour} is not compared because {unlisted:?} answer on one format only, and no listed reason names them");
+                    for name in apart {
+                        *differ.entry(name.to_owned()).or_default() += 1;
+                    }
                     continue;
                 }
                 let other = read(&*old, endpoint, &subject, hour);
                 assert_eq!((&shown.title, values(&shown)), (&other.title, values(&other)), "{endpoint} {subject} at hour {hour}: the window shows what its dataset holds on either format");
                 compared += 1;
+                *windows.entry(endpoint).or_default() += 1;
                 held += usize::from(shown.rows.first().is_some_and(|row| row.label != crate::missing::DATA_MISSING));
             }
         }
-        assert!(compared >= 15, "every at-hour window was compared at every hour ({compared})");
-        println!("READER WINDOWS COMPARED: {compared}, showing a row: {held}");
+        assert!(compared >= 30, "every at-hour window was compared at every hour ({compared})");
+        assert_eq!(differ.keys().map(String::as_str).collect::<Vec<&str>>(), ONE_FORMAT.map(|(name, _)| name), "each listed dataset still answers on one format only; when the campaign writes it in both, its entry leaves ONE_FORMAT and its windows are compared");
+        let across = windows.values().filter(|&&count| count > 0).count();
+        println!("READER WINDOWS COMPARED: {compared}, showing a row: {held}; windows compared across formats {across} of {}: {windows:?}; not compared by name: {NOT_COMPARED:?}; one format only by name: {differ:?} ({GENERATOR})", windows.len());
     }
 
     struct Fake {
         tables: Vec<(&'static str, Arc<State>)>,
         page: Option<Page>,
+        runs: Vec<(&'static str, Vec<Run>)>,
     }
 
     impl Source for Fake {
@@ -702,6 +817,14 @@ mod tests {
 
         fn page(&self, _: &'static Descriptor, _: i32, _: u64) -> Result<Page, String> {
             self.page.clone().ok_or_else(|| NOT_IN_LOG.to_owned())
+        }
+
+        fn spans(&self, descriptor: &'static Descriptor, _: i32) -> Result<Vec<Run>, String> {
+            self.runs.iter().find(|(name, _)| *name == descriptor.name).map(|(_, runs)| runs.clone()).ok_or_else(|| NOT_HISTORY.to_owned())
+        }
+
+        fn through(&self) -> Option<i32> {
+            None
         }
     }
 
@@ -733,7 +856,7 @@ mod tests {
         let dash = crate::missing::DASH.to_owned();
         let not_recorded = || Cell::Value(Value::NotRecorded(why("not recorded here")));
         let contract = state(&CONTRACTS, vec![("5", vec![text("Zedland"), Cell::Empty, Cell::Empty, text("ZZA"), text("Bexmark"), Cell::Empty, text("Rifle"), Cell::Empty, not_recorded(), known(2), known(3), known(40), known(1)])]);
-        let facts = read(&Fake { tables: vec![(CONTRACTS.name, contract)], page: None }, MARKET, "contract:5", 20);
+        let facts = read(&Fake { tables: vec![(CONTRACTS.name, contract)], page: None, runs: Vec::new() }, MARKET, "contract:5", 20);
         assert_eq!(facts.title, "Zedland → Bexmark");
         let shown = values(&facts);
         assert_eq!(shown[..3], [("Seller".to_owned(), "Zedland".to_owned()), ("Buyer".to_owned(), "Bexmark".to_owned()), ("Equipment".to_owned(), "Rifle".to_owned())]);
@@ -743,13 +866,13 @@ mod tests {
 
         let listing = |item: &str, amount: i64| vec![text("Zedland"), Cell::Empty, Cell::Empty, text("ZZA"), text(item), Cell::Empty, known(amount), text("Normal")];
         let inventory = state(&INVENTORY, vec![("701:4", listing("Rifle", 10)), ("701:6", listing("Truck", 5)), ("801:4", listing("Rifle", 7))]);
-        let facts = read(&Fake { tables: vec![(INVENTORY.name, inventory)], page: None }, MARKET, "inventory:701:6", 20);
+        let facts = read(&Fake { tables: vec![(INVENTORY.name, inventory)], page: None, runs: Vec::new() }, MARKET, "inventory:701:6", 20);
         let designs: Vec<(&str, bool)> = facts.rows.iter().filter(|row| row.indent && row.label != PRICE_LEVEL).map(|row| (row.label.as_str(), row.strong)).collect();
         assert_eq!(designs, [("Rifle", false), ("Truck", true)], "every design the seller lists, the clicked one marked, and no other seller's");
 
         let mut air = Table::new(vec![Column::new(dataset::NAME.key, "Name"), Column::new("taken", "Own losses"), Column::new("cause:1", "Shot down"), Column::new("cause:3", "Cause 3 (unproved)")]);
         air.push(RowKey::new("ZZA#7"), vec![text("Zedland"), known(7), known(3), known(4)]).unwrap();
-        let facts = read(&Fake { tables: vec![(native_air::losses::LOSSES.name, Arc::new(State::new(air)))], page: None }, AIR, "ZZA#7", 20);
+        let facts = read(&Fake { tables: vec![(native_air::losses::LOSSES.name, Arc::new(State::new(air)))], page: None, runs: Vec::new() }, AIR, "ZZA#7", 20);
         let causes: Vec<&str> = facts.rows.iter().filter(|row| row.indent).map(|row| row.label.as_str()).collect();
         assert_eq!(causes, ["Cause 3 (unproved)", "Shot down"], "causes most first");
 
@@ -757,14 +880,14 @@ mod tests {
         for (key, value) in [(2_i64, 1300), (3, -200), ((1 << 32) | 4, 500)] {
             reserve.push(RowKey::new(key.to_string()), vec![Cell::Int(key), known(value)]).unwrap();
         }
-        let facts = read(&Fake { tables: vec![(native_wars::occupation_reserve::OCCUPATION_RESERVE.name, Arc::new(State::new(reserve)))], page: None }, RESERVE, "ZZA#0", 20);
+        let facts = read(&Fake { tables: vec![(native_wars::occupation_reserve::OCCUPATION_RESERVE.name, Arc::new(State::new(reserve)))], page: None, runs: Vec::new() }, RESERVE, "ZZA#0", 20);
         let shown = values(&facts);
         assert_eq!(shown[0], (RESERVE_HELD.to_owned(), "1,100".to_owned()), "the holder's total is the sum of its sources");
         assert!(shown.iter().any(|(label, _)| label == NEGATIVE), "a negative amount is listed apart");
         assert_eq!(facts.rows.iter().filter(|row| row.indent).count(), 2, "only this holder's sources");
 
         let awaiting = page(vec![known(5), text("Spring Floods"), text("Country event"), Cell::Int(7), Cell::Value(Value::NotApplicable(why("awaiting"))), Cell::Value(Value::NotApplicable(why("awaiting"))), Cell::Int(7), Cell::Value(Value::NotApplicable(why("none"))), text("Waters rise."), Cell::Empty], Vec::new());
-        let facts = read(&Fake { tables: Vec::new(), page: Some(awaiting) }, EVENT, "3-9@0", 20);
+        let facts = read(&Fake { tables: Vec::new(), page: Some(awaiting), runs: Vec::new() }, EVENT, "3-9@0", 20);
         assert_eq!(facts.title, "Spring Floods");
         let shown = values(&facts);
         assert!(shown.contains(&(CHOICE.to_owned(), native_politics::feed_logs::AWAITING.to_owned())) && shown.contains(&(CHOSEN.to_owned(), dash.clone())));
@@ -774,11 +897,110 @@ mod tests {
             vec![Cell::Int(3), text("Build Bridge"), text("Infrastructure"), Cell::Int(7), Cell::Value(Value::NotApplicable(why("none"))), text(native_politics::feed_logs::ACTIVE), known(30), Cell::Int(3), Cell::Int(7), known(50), Cell::Value(Value::NotApplicable(why("none"))), Cell::Empty],
             vec![Child { hour: 3, cells: vec![Cell::Int(3), text("Taken"), Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty] }],
         );
-        let facts = read(&Fake { tables: Vec::new(), page: Some(decided) }, DECISION, "3-9@0", 20);
+        let facts = read(&Fake { tables: Vec::new(), page: Some(decided), runs: Vec::new() }, DECISION, "3-9@0", 20);
         let shown = values(&facts);
         assert_eq!(facts.title, "Build Bridge");
         assert!(shown.contains(&(TIME_LEFT.to_owned(), "30 days".to_owned())), "time left at the window's hour by the view's own rule: {shown:?}");
         assert!(shown.contains(&(PLACE_LABEL.to_owned(), dash)) && shown.iter().any(|(label, value)| label == HISTORY && value.is_empty()));
-        assert_eq!(read(&Fake { tables: Vec::new(), page: Some(page(Vec::new(), Vec::new())) }, DECISION, "4-1@0", 20).rows[0].label, crate::missing::DATA_MISSING, "another occurrence is not shown as this one");
+        assert_eq!(read(&Fake { tables: Vec::new(), page: Some(page(Vec::new(), Vec::new())), runs: Vec::new() }, DECISION, "4-1@0", 20).rows[0].label, crate::missing::DATA_MISSING, "another occurrence is not shown as this one");
+
+        let dash = crate::missing::DASH.to_owned();
+        use native_wars::contributions::CONTRIBUTIONS;
+        use native_wars::faction_goals::FACTION_GOALS;
+        use native_wars::faction_history::FACTION_HISTORY;
+        use native_wars::faction_pools::FACTION_POOLS;
+        use native_wars::factions::FACTION_NAMES;
+        use native_wars::war_history::{PARTICIPANTS, WAR_LABELS};
+        let run = |key: u64, lane: u64, id: i64, start: i32, end: Option<i32>, held_before: bool| Run { key, lane, start, id, held_before, end, unseen: false };
+        let country = |name: &str, tag: &str| vec![text(name), Cell::Empty, Cell::Empty, text(tag)];
+        let countries = state(&dataset::countries::COUNTRIES, vec![("ZZA#1", country("Zedland", "ZZA")), ("ZZB#2", country("Bexmark", "ZZB"))]);
+        let row_of = |facts: &Tooltip, label: &str| values(facts).into_iter().find(|(shown, _)| shown == label).map(|(_, value)| value);
+        let named_refusal = |facts: &Tooltip, label: &str, name: &str| facts.rows.iter().any(|row| row.label == label && matches!(&row.value, TipValue::NotApplicable(said) if said.as_str() == name));
+
+        let names = state(&FACTION_NAMES, vec![("faction#7", vec![text("Iron Pact"), text("faction#7"), Cell::Empty]), ("faction#7/at/0", vec![text("Old Pact"), text("faction#7"), known(3)]), ("faction#7/at/1", vec![text("Iron Pact"), text("faction#7"), known(9)])]);
+        let goal = |faction: &str, name: &str, state_text: &str, term: &str| vec![text(faction), text(name), known(40), text(state_text), Cell::Empty, text(term), Cell::Empty];
+        let goals = state(&FACTION_GOALS, vec![("faction#7/held#0", goal("faction#7", "Hold the Line", "In progress", "Short term")), ("faction#7/completed#0", goal("faction#7", "Founding", "Completed", "Long term")), ("faction#8/held#0", goal("faction#8", "Elsewhere", "In progress", "Short term")), ("faction#7/manifest", vec![text("faction#7"), text("Unity Charter"), Cell::Empty, Cell::Empty, Cell::Empty, text("Long term"), Cell::Empty]), ("faction#8/manifest", vec![text("faction#8"), Cell::Text(TextValue::NotApplicable(why(native_wars::faction_goals::NO_MANIFEST))), Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty])]);
+        let pools = state(&FACTION_POOLS, vec![("faction#7/resource#0", vec![text("faction#7"), text("resources"), text("Steel"), Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, known(12)])]);
+        let fake = Fake {
+            tables: vec![(FACTION_NAMES.name, names), (FACTION_GOALS.name, goals), (FACTION_POOLS.name, pools), (dataset::countries::COUNTRIES.name, Arc::clone(&countries))],
+            page: None,
+            runs: vec![(FACTION_HISTORY.name, vec![run(1, 7, 1, 0, None, true), run(2, 7, 0, 5, Some(9), false), run(2, 8, 1, 2, None, false)])],
+        };
+        let facts = read(&fake, war_windows::FACTION, "faction#7", 20);
+        missing_shows_a_dash(&facts);
+        assert_eq!(facts.title, "Iron Pact", "the faction's latest name");
+        assert_eq!(row_of(&facts, war_windows::STATUS).as_deref(), Some(war_windows::ACTIVE));
+        assert_eq!(row_of(&facts, war_windows::FOUNDED), Some(dash.clone()), "a faction held from before the recorded hours has no founding date");
+        assert_eq!(row_of(&facts, war_windows::LEADER).as_deref(), Some("Zedland"), "the member with the leader's run, named at the hour");
+        let members: Vec<(String, String)> = facts.rows.iter().skip_while(|row| row.label != war_windows::MEMBERS).skip(1).take_while(|row| row.indent).map(|row| (row.label.clone(), crate::details::layout::value_text(&row.value).0)).collect();
+        assert_eq!(
+            members,
+            [("Zedland".to_owned(), format!("Since {dash}")), ("Bexmark".to_owned(), format!("{} – {}", widget_core::date::format_date_time(5), widget_core::date::format_date_time(9)))],
+            "every member of this faction and no other, with the hours it joined and left"
+        );
+        assert_eq!(row_of(&facts, "Old Pact"), Some(widget_core::date::format_date_time(3)), "each name the faction held, from the hour it was first seen");
+        assert!(row_of(&facts, "Hold the Line").is_some_and(|value| value != dash) && row_of(&facts, "Elsewhere").is_none(), "this faction's held goals only");
+        assert!(facts.rows.iter().any(|row| row.label == "Short term" && row.strong), "held goals are grouped by term");
+        assert_eq!(row_of(&facts, war_windows::COMPLETED).as_deref(), Some("1"));
+        assert!(row_of(&facts, "Steel").is_some_and(|value| value != dash), "the faction's pooled resources");
+        assert_eq!(row_of(&facts, war_windows::MANIFEST_LABEL).as_deref(), Some("Unity Charter"), "the goal the faction holds as its manifest, and not a held goal");
+        assert!(row_of(&facts, "Unity Charter").is_none(), "the manifest is not listed again among the held goals");
+        assert_eq!(row_of(&read(&fake, war_windows::FACTION, "faction#8", 20), war_windows::MANIFEST_LABEL).as_deref(), Some(war_windows::NO_MANIFEST), "a faction that holds no manifest says so");
+        assert!(named_refusal(&facts, war_windows::LOGO_LABEL, war_windows::LOGO));
+        let unread = read(&Fake { tables: vec![(dataset::countries::COUNTRIES.name, Arc::clone(&countries))], page: None, runs: Vec::new() }, war_windows::FACTION, "faction#7", 20);
+        missing_shows_a_dash(&unread);
+        assert_eq!((unread.title.as_str(), row_of(&unread, war_windows::STATUS)), (dash.as_str(), Some(dash.clone())), "a faction whose tables were not read is the dash, never a guess");
+
+        let measures = |equipment: i64| {
+            let mut cells: Vec<Cell> = (0..12).map(|_| known(0)).collect();
+            cells[native_wars::contributions::EQUIPMENT_DAMAGE] = known(equipment);
+            cells
+        };
+        let member = |name: &str, tag: &str, side: i64, attacks: i64, slot: i64, equipment: i64| {
+            let mut cells = vec![text(name), Cell::Empty, Cell::Empty, text(tag), text("10.0"), known(side), known(attacks), known(2), known(1), known(20), Cell::Value(Value::Zero), known(slot)];
+            cells.extend(measures(equipment));
+            cells
+        };
+        let contributions = state(&CONTRIBUTIONS, vec![("10.0:ZZA#1", member("Zedland", "ZZA", 0, 1, 1, 3)), ("10.0:ZZB#2", member("Bexmark", "ZZB", 1, 0, 2, 1))]);
+        let empty = || Cell::Empty;
+        let labels = state(
+            &WAR_LABELS,
+            vec![
+                ("w:10.0", vec![text("war"), text("10.0"), text("Zedland against Bexmark"), known(1), known(1), known(1), known(2), empty(), empty(), empty(), empty(), empty(), empty()]),
+                ("c:10.0:ZZB#2@15", vec![text("capitulation"), text("10.0"), empty(), empty(), empty(), empty(), empty(), text("Bexmark"), empty(), empty(), text("ZZB"), known(2), known(15)]),
+            ],
+        );
+        let war = native_wars::war_history::lane(native_wars::war_view::WarId { first_hour: 10, number: 0 });
+        let fake = Fake { tables: vec![(CONTRIBUTIONS.name, contributions), (WAR_LABELS.name, labels)], page: None, runs: vec![(PARTICIPANTS.name, vec![run(1, war, 0, 10, None, false), run(2, war, 1, 10, Some(15), false)])] };
+        let facts = read(&fake, war_windows::CONTRIBUTOR, "10.0:ZZA#1", 20);
+        missing_shows_a_dash(&facts);
+        assert_eq!(facts.title, "Zedland");
+        assert_eq!(row_of(&facts, war_windows::WAR).as_deref(), Some("Zedland against Bexmark"));
+        assert_eq!(row_of(&facts, war_windows::SIDE).as_deref(), Some("Attackers"), "the side as the measure view titles it");
+        assert_eq!(row_of(&facts, war_windows::STATUS).as_deref(), Some(war_windows::ONGOING));
+        assert!(row_of(&facts, "Equipment destroyed").is_some_and(|value| value.contains("75")), "three of the war's four equipment points: {:?}", values(&facts));
+        assert!(facts.rows.iter().any(|row| row.label == "Equipment destroyed" && row.exact.is_some()), "the recorded score is kept beside the share");
+        assert_eq!(row_of(&facts, war_windows::JOINED), Some(widget_core::date::format_date_time(10)));
+        assert!(row_of(&facts, war_windows::LEFT).is_none() && row_of(&facts, war_windows::CAPITULATED).is_none());
+        assert!(named_refusal(&facts, war_windows::BY_HOUR_LABEL, war_windows::BY_HOUR));
+        let fallen = read(&fake, war_windows::CONTRIBUTOR, "10.0:ZZB#2", 20);
+        assert_eq!(row_of(&fallen, war_windows::SIDE).as_deref(), Some("Defenders"));
+        assert_eq!((row_of(&fallen, war_windows::LEFT), row_of(&fallen, war_windows::CAPITULATED)), (Some(widget_core::date::format_date_time(15)), Some(widget_core::date::format_date_time(15))));
+        assert_eq!(read(&fake, war_windows::CONTRIBUTOR, "10.0:ZZC#3", 20).rows[0].label, crate::missing::DATA_MISSING, "a member the table does not hold is not shown as another");
+
+        let mut losses = Table::new(vec![Column::new(views::series::KEY, "Key"), Column::new("manpower", "Manpower")]);
+        let navy_unread = Cell::Value(Value::NotRecorded(why("navy losses were not recorded")));
+        for (slot, part, cell) in [(1, 0, known(120)), (1, 1, known(30)), (1, 2, navy_unread), (2, 0, known(999))] {
+            let key = views::series::part_key(slot, part);
+            losses.push(RowKey::new(key.to_string()), vec![Cell::Int(key.cast_signed()), cell]).unwrap();
+        }
+        let fake = Fake { tables: vec![(native_land::losses_months::LOSSES_MONTHS.name, Arc::new(State::new(losses))), (dataset::countries::COUNTRIES.name, countries)], page: None, runs: Vec::new() };
+        let facts = read(&fake, war_windows::LOSSES, "ZZA/ZZA#7", 20);
+        missing_shows_a_dash(&facts);
+        assert!(facts.title.starts_with("Zedland: army losses"), "{}", facts.title);
+        assert!(row_of(&facts, "Ground").is_some_and(|value| value.contains("120")) && row_of(&facts, "Air").is_some_and(|value| value.contains("30")), "this country's month only: {:?}", values(&facts));
+        assert_eq!((row_of(&facts, "Navy"), row_of(&facts, war_windows::TOTAL)), (Some(dash.clone()), Some(dash)), "a source not recorded leaves the total unknown, never a partial sum");
+        assert_eq!(facts.hour, Some(native_land::losses_months::month_last_hour(20)), "a month read at its last hour");
+        assert!(named_refusal(&facts, war_windows::ARMIES_LABEL, war_windows::ARMIES) && named_refusal(&facts, war_windows::EQUIPMENT_LABEL, war_windows::EQUIPMENT));
     }
 }

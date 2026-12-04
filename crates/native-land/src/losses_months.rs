@@ -84,6 +84,14 @@ pub fn month_bucket(hour: i32) -> i32 {
     (year * 12 + i64::from(month)) as i32
 }
 
+pub fn month_last_hour(hour: i32) -> i32 {
+    let month = month_bucket(hour);
+    let (year, index) = (month.div_euclid(12), month.rem_euclid(12));
+    let through: i64 = MONTH_LENGTHS.iter().take(usize::try_from(index).unwrap_or(0) + 1).map(|&days| i64::from(days)).sum();
+    let days = i64::from(year) * i64::from(DAYS_PER_YEAR) + through;
+    i32::try_from(i64::from(HOUR_EPOCH) + days * i64::from(HOURS_PER_DAY) - 1).unwrap_or(i32::MAX)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ManpowerRow {
     date: Option<i32>,

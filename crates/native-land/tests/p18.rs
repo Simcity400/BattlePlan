@@ -519,6 +519,11 @@ fn month_bucket_matches_calendar_month_boundaries() {
     assert_eq!(month_bucket(jan_last), 1938 * 12);
     assert_eq!(month_bucket(feb_first), 1938 * 12 + 1);
     assert_eq!(month_bucket(LOSSES_JAN_END) + 1, month_bucket(LOSSES_FEB_START));
+    for hour in [feb_first - 1, feb_first - 30 * 24, jan_last - 24 * 30] {
+        assert_eq!(losses_months::month_last_hour(hour), feb_first - 1, "every hour of January ends its month at the hour before February's first");
+    }
+    assert_eq!(month_bucket(losses_months::month_last_hour(feb_first)), month_bucket(feb_first));
+    assert_eq!(month_bucket(losses_months::month_last_hour(feb_first) + 1), month_bucket(feb_first) + 1);
 }
 
 #[test]

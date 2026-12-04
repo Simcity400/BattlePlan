@@ -320,6 +320,19 @@ fn a_click_on_a_run_seeks_to_its_start_and_does_not_change_state() {
     intents.extend(p.release(&cx, at, widget_core::Button::Primary));
     assert!(intents.contains(&Intent::Seek { hour: FIRST + 100 * DAY }), "{intents:?}");
     assert_eq!(p.state().flipped, before);
+
+    let mut linked = wars(FIRST + 400 * DAY);
+    let lane = linked.lanes.position(&RowKey::from("winter")).unwrap();
+    let text = |words: &str| Cell::Text(widget_core::TextValue::Known(widget_core::Text::new(words).unwrap()));
+    linked.lanes.set(lane, crate::model::L::Detail.at(), text("wars:faction"));
+    linked.lanes.set(lane, crate::model::L::Subject.at(), text("faction#7"));
+    assert_eq!(crate::detail_of(&linked.lanes.rows()[lane]), Some(("wars:faction", "faction#7")));
+    p.set_model(v(linked), None);
+    p.rebuild(&cx, Fades::NONE);
+    let _ = p.pointer_move(&cx, at);
+    let mut intents = p.press(&cx, at, widget_core::Button::Primary);
+    intents.extend(p.release(&cx, at, widget_core::Button::Primary));
+    assert_eq!(intents, vec![Intent::OpenDetail(widget_core::family::Open::new("wars:faction", "faction#7"))], "a run of a linked lane opens the lane's detail, not a seek");
 }
 
 #[test]

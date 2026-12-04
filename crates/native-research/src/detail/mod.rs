@@ -1,4 +1,5 @@
 pub mod doctrine;
+pub mod project;
 pub mod slot;
 
 pub static QUERIES: &[dataset::Registration] = &[dataset::Registration::Chain(&slot::QUERY)];

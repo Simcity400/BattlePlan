@@ -27,6 +27,8 @@ pub const MANPOWER_STACK: OptionSpec = OptionSpec {
     kind: OptionKind::Choice { choices: &[("source", "By source (Ground, Air, Navy)"), ("army-group", "By army group (current)")], default: "source" },
 };
 
+pub const DETAIL: &str = "army:losses-month";
+
 pub const TIME_AXIS: OptionSpec = OptionSpec {
     name: "time",
     label: "Time axis",
@@ -194,7 +196,11 @@ const BY_GROUP: MonthTable<'static> = MonthTable { fixed: None, ..MANPOWER };
 
 fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
     let spec = if options.choice(MANPOWER_STACK.name) == "army-group" { &BY_GROUP } else { &MANPOWER };
-    month_bars(spec, options, slice, beside, hour)
+    let chart = month_bars(spec, options, slice, beside, hour)?;
+    match options.country(COUNTRY.name) {
+        Some(tag) => widget_time_chart::linked(chart, DETAIL, Some(tag)).map_err(|refusal| refusal.to_string()),
+        None => Ok(chart),
+    }
 }
 
 fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, _: &[(i32, Gain)], hour: i32) -> Result<(), String> {

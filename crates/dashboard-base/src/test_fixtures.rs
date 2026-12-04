@@ -747,6 +747,484 @@ pub fn bakeable_details_recording(path: &std::path::Path, campaign: &[u8], nativ
     bakeable_sessions_as(path, campaign, &[(0..DETAILS_HOURS, 0)], names, &extra, if native { Written::Native } else { Written::Old }, &[], &[], false);
 }
 
+pub const FUEL_HOURS: i32 = 72;
+pub const FUEL_DIVISION_RATES: [i64; 2] = [100_000, -10_000];
+pub const FUEL_TASK_FORCE_RATE: i64 = 50_000;
+pub const FUEL_READ_TABLES: [replay_data::rows::TableId; 4] = [
+    replay_data::rows::TableId::CountryFuel,
+    replay_data::rows::TableId::CountryFuelConsumers,
+    replay_data::rows::TableId::FuelAwardRecipients,
+    replay_data::rows::TableId::FuelDemandParts,
+];
+
+pub fn fuel_read_at(hour: i32) -> i32 {
+    (0..=hour).rev().find(|&at| at == 0 || replay_data::cadence::is_refresh(FUEL_READ_TABLES[0], at)).unwrap_or(0)
+}
+
+pub fn bakeable_fuel_recording(path: &std::path::Path, campaign: &[u8], native: bool) {
+    use replay_data::rows::{
+        CountryFuelConsumerRow, CountryFuelRow, FuelAwardDay, FuelAwardDayHour, FuelAwardRecipientRow, FuelDemandHour, FuelDemandPart, FuelDemandPartRow, FuelDemandRead, FuelDemandUnit, Recorded, TableId, TableRows,
+    };
+    use replay_frame::frame::TableView;
+    let names = " FUEL_DAILY_GAIN_BASE:0 \"Base gain $NUM$\"
+ TOPBAR_ARMY:0 \"Land forces\"
+ zz_first_army:0 \"First Army\"
+";
+    let extra = |hour: i32, frame: &mut DecodedFrame| {
+        let read = fuel_read_at(hour);
+        if read == hour {
+            for table in FUEL_READ_TABLES {
+                frame.metrics.table_ns[table.index()] = 1;
+            }
+        }
+        let day = i64::from(read / 24);
+        let mut put = |table: TableId, rows: TableRows| {
+            frame.tables[table.index()] = TableView::Complete(rows).into();
+        };
+        let unit = |reference: u64, rate: i64| FuelDemandUnit { reference, rate_raw: Some(rate), ..Default::default() };
+        let divisions = FUEL_DIVISION_RATES.iter().zip(0_u32..).map(|(&rate, position)| FuelDemandPartRow { country: 701, kind: 0, ident: 20 + u64::from(position), occurrence: 0, position, part: FuelDemandPart::Division(unit(20 + u64::from(position), rate)) });
+        let task_force = FuelDemandPartRow { country: 701, kind: 3, ident: 30, occurrence: 0, position: 0, part: FuelDemandPart::TaskForce(unit(30, FUEL_TASK_FORCE_RATE)) };
+        put(TableId::FuelDemandParts, TableRows::FuelDemandParts(divisions.chain([task_force]).collect()));
+        let demand = Recorded::Value(FuelDemandRead { hour: FuelDemandHour::Stamped(read), ..Default::default() });
+        let applied = FuelAwardDay {
+            continuity_start_hour: Some(0),
+            last_hour: FuelAwardDayHour::Stamped(read),
+            gains_raw: [100_000 + day * 1_000, 60_000, 40_000, 0],
+            own_gain_raw: 200_000 + day * 1_000,
+            own_gain_quantity_raw: 65_536 + day * 327,
+            transfers_raw: [8_192, 4_096, 4_096, 16_384],
+            consumed_raw: 98_304,
+            received_raw: [150_000, 50_000, 0],
+            ..Default::default()
+        };
+        put(TableId::CountryFuel, TableRows::CountryFuel(vec![CountryFuelRow { country: 701, current_raw: 32_768 * (50 + day), maximum_raw: 32_768 * 200, award_day: applied.into(), demand, ..Default::default() }]));
+        put(
+            TableId::FuelAwardRecipients,
+            TableRows::FuelAwardRecipients(vec![
+                FuelAwardRecipientRow { country: 701, kind: 0, reference: 5, name_present: true, name: b"zz_first_army".to_vec(), amount_raw: 100_000, ..Default::default() },
+                FuelAwardRecipientRow { country: 701, kind: 0, reference: 6, name_present: true, name: b"zz_raw_army".to_vec(), amount_raw: 50_000, ..Default::default() },
+                FuelAwardRecipientRow { country: 701, kind: 1, reference: 9, name_present: false, amount_raw: 50_000, ..Default::default() },
+            ]),
+        );
+        put(
+            TableId::CountryFuelConsumers,
+            TableRows::CountryFuelConsumers(vec![
+                CountryFuelConsumerRow { country: 701, index: 0, priority: 0, requested_raw: 200_000, received_raw: 150_000 },
+                CountryFuelConsumerRow { country: 701, index: 1, priority: 0, requested_raw: 50_000, received_raw: 50_000 },
+                CountryFuelConsumerRow { country: 701, index: 2, priority: 0, requested_raw: 0, received_raw: 0 },
+            ]),
+        );
+    };
+    bakeable_sessions_as(path, campaign, &[(0..FUEL_HOURS, 0)], names, &extra, if native { Written::Native } else { Written::Old }, &[], &[], false);
+}
+
+pub const STABILITY_HOURS: i32 = 48;
+pub const STABILITY_SLICE: i32 = 6;
+pub const STABILITY_COUNTRIES: [(u32, i32); 2] = [(701, 0), (801, 3)];
+pub const STABILITY_NAMES: &str = " zz_spirit_calm:0 \"Calm Minds\"
+ zz_adv_saved:0 \"Ada Vane\"
+ zz_ideology_calm:0 \"Calm Way\"
+";
+
+pub fn stability_read_at(offset: i32, hour: i32) -> i32 {
+    (0..=hour).rev().find(|&at| at == 0 || at % STABILITY_SLICE == offset).unwrap_or(0)
+}
+
+pub fn stability_inputs(country: u32, read: i32) -> (replay_data::rows::CountryStabilityInputRow, Vec<replay_data::rows::CountryStabilityLineRow>) {
+    use replay_data::rows::{CountryStabilityInputRow, CountryStabilityLineRow as L};
+    let step = i64::from(read / STABILITY_SLICE);
+    let line = |at: u32, key: u32, kind: u8, identity: &[u8], identity_id: u32, value: i64, text: &[u8]| L { country, line: at, key, kind, identity: identity.to_vec(), identity_id, secondary: 0, value, text: text.to_vec() };
+    let (base, max, lines, remainder, war_line) = match country {
+        701 => (
+            30_000 + step * 500,
+            100_000,
+            vec![
+                line(0, 0, L::IDEA, b"zz_spirit_calm", 0, 10_000 + step * 100, b""),
+                line(1, 0, L::IDEA, b"zz_law_drill", 0, -4_500, b""),
+                line(2, 0, L::ADVISOR, b"zz_adv_token", 7, 4_000, b""),
+                line(3, 0, L::UNPAIRED, b"", 0, 3_000, b"Mystery bonus"),
+                line(4, 0, L::COUNTRY_LEADER, b"", 8, 1_500, b""),
+                line(5, 0, L::IDEOLOGY, b"zz_ideology_calm", 0, 500, b""),
+                line(6, 5, L::STATIC, b"zz_static_mod", 0, 2_000, b""),
+            ],
+            1_000,
+            2_000,
+        ),
+        _ => (40_000, 50_000, vec![line(0, 0, L::UNPAIRED, b"", 0, 20_000, b"Calm streets")], 0, 0),
+    };
+    let factor = lines.iter().filter(|line| line.key == 0).map(|line| line.value).sum::<i64>() + remainder;
+    let row = CountryStabilityInputRow {
+        country,
+        stability_raw: base,
+        war_support_raw: 20_000,
+        max_stability: max,
+        max_war_support: 100_000,
+        stability_factor: Some(factor),
+        party_popularity_stability_factor: Some(0),
+        war_stability_factor: Some(0),
+        offensive_war_stability_factor: Some(0),
+        defensive_war_stability_factor: Some(0),
+        war_support_factor: Some(war_line),
+        stability_weekly: Some(0),
+        war_support_weekly: Some(0),
+        keys: (0..10).collect(),
+        ..Default::default()
+    };
+    (row, lines)
+}
+
+pub fn bakeable_stability_recording(path: &std::path::Path, campaign: &[u8]) {
+    use replay_data::rows::{CharacterRow, LexicalTokenRow, SliceReadRow, TableId, TableRows};
+    use replay_frame::frame::TableView;
+    let extra = |hour: i32, frame: &mut DecodedFrame| {
+        let mut inputs = Vec::new();
+        let mut lines = Vec::new();
+        let mut reads = Vec::new();
+        for (country, offset) in STABILITY_COUNTRIES {
+            let read = stability_read_at(offset, hour);
+            if read == hour {
+                for table in [TableId::CountryStabilityInputs, TableId::CountryStabilityLines] {
+                    frame.metrics.table_ns[table.index()] = 1;
+                }
+            }
+            let (row, held) = stability_inputs(country, read);
+            inputs.push(row);
+            lines.extend(held);
+            for table in [TableId::CountryStabilityInputs, TableId::CountryStabilityLines] {
+                reads.push(SliceReadRow { table: table.index() as u32, owner: country, sample_hour: read });
+            }
+        }
+        reads.sort_by_key(|row| (row.table, row.owner));
+        let mut put = |table: TableId, rows: TableRows| {
+            frame.tables[table.index()] = TableView::Complete(rows).into();
+        };
+        put(TableId::CountryStabilityInputs, TableRows::CountryStabilityInputs(inputs));
+        put(TableId::CountryStabilityLines, TableRows::CountryStabilityLines(lines));
+        put(TableId::SliceReads, TableRows::SliceReads(reads));
+        put(
+            TableId::Characters,
+            TableRows::Characters(vec![
+                CharacterRow { id: 7, country: 701, name_token_id: 30, token: b"zz_adv_saved".to_vec(), ..Default::default() },
+                CharacterRow { id: 8, country: 701, name_token_id: 31, ..Default::default() },
+            ]),
+        );
+        put(
+            TableId::LexicalTokens,
+            TableRows::LexicalTokens(vec![
+                LexicalTokenRow { token: 10, literal: b"zz_walkers".to_vec() },
+                LexicalTokenRow { token: 30, literal: b"zz_adv_script".to_vec() },
+                LexicalTokenRow { token: 31, literal: b"zz_leader_script".to_vec() },
+            ]),
+        );
+    };
+    bakeable_sessions_as(path, campaign, &[(0..STABILITY_HOURS, 0)], STABILITY_NAMES, &extra, Written::Native, &[], &[], false);
+}
+
+pub const NAVY_HOURS: i32 = 48;
+pub const NAVY_HOURLY: [replay_data::rows::TableId; 17] = {
+    use replay_data::rows::TableId as T;
+    [
+        T::NavalRepairCountries,
+        T::Fleets,
+        T::NavalRepairFleets,
+        T::TaskForces,
+        T::TaskForceCounterInputs,
+        T::Ships,
+        T::ShipModels,
+        T::NavalRepairTaskForces,
+        T::NavalRepairChildren,
+        T::NavalTaskForceComposition,
+        T::NavalBases,
+        T::NavalRepairBases,
+        T::NavalRepairQueue,
+        T::NavalRefitShips,
+        T::NavalRefitProgress,
+        T::ProvinceNames,
+        T::Provinces,
+    ]
+};
+pub const NAVY_NAMES: &str = " NAVY_REPAIR_POLICY_1:0 \"Repair at threshold\"
+ NAVY_DOCKYARD_REPAIR_POLICY_1:0 \"Normal priority\"
+ zz_comp_screen:0 \"Screening Line\"
+ zz_port_zed:0 \"Port Zed\"
+ zz_destroyer:0 \"Destroyer Line\"
+";
+pub const NAVY_UNITS: (&str, &str) = ("common/units/zz_xships.txt", "sub_units = {\n\tzz_destroyer = {\n\t\tgroup = zz_foot\n\t}\n}\n");
+pub const NAVY_DESTROYER_INDEX: i32 = 2;
+pub const NAVY_COMPOSITION_TOKEN: u32 = 40;
+pub const NAVY_TASK_FORCES: [u64; 3] = [(1 << 32) | 21, (2 << 32) | 22, (3 << 32) | 23];
+pub const NAVY_FLEETS: [u64; 2] = [(1 << 32) | 11, (2 << 32) | 12];
+pub const NAVY_SHIPS: [u64; 4] = [(1 << 32) | 31, (2 << 32) | 32, (3 << 32) | 33, (4 << 32) | 34];
+pub const NAVY_LINE: u64 = (7 << 32) | 9101;
+pub const NAVY_PORTS: [u32; 2] = [5001, 6001];
+pub const NAVY_VARIANTS: [u64; 2] = [5101, 5102];
+
+pub fn navy_read_at(table: replay_data::rows::TableId, hour: i32) -> i32 {
+    (0..=hour).rev().find(|&at| at == 0 || replay_data::cadence::is_refresh(table, at)).unwrap_or(0)
+}
+
+pub struct NavyInputs {
+    pub budgets: Vec<replay_data::rows::NavalRepairCountryRow>,
+    pub fleets: Vec<replay_data::rows::FleetRow>,
+    pub fleet_settings: Vec<replay_data::rows::NavalRepairFleetRow>,
+    pub task_forces: Vec<replay_data::rows::TaskForceRow>,
+    pub task_names: Vec<replay_data::rows::TaskForceCounterInputRow>,
+    pub ships: Vec<replay_data::rows::ShipRow>,
+    pub models: Vec<replay_data::rows::ShipModelRow>,
+    pub settings: Vec<replay_data::rows::NavalRepairTaskForceRow>,
+    pub children: Vec<replay_data::rows::NavalRepairChildRow>,
+    pub composition: Vec<replay_data::rows::NavalTaskForceCompositionRow>,
+    pub bases: Vec<replay_data::rows::NavalBaseRow>,
+    pub repairs: Vec<replay_data::rows::NavalRepairBaseRow>,
+    pub queue: Vec<replay_data::rows::NavalRepairQueueRow>,
+    pub refit_ships: Vec<replay_data::rows::NavalRefitShipRow>,
+    pub refit_progress: Vec<replay_data::rows::NavalRefitProgressRow>,
+    pub lines: Vec<replay_data::rows::ProductionLineRow>,
+    pub variants: Vec<replay_data::rows::VariantDefinitionRow>,
+    pub province_names: Vec<replay_data::rows::ProvinceNameRow>,
+}
+
+pub fn navy_inputs(hour: i32) -> NavyInputs {
+    use replay_data::rows::{
+        FleetRow, NavalBaseRow, NavalRefitProgressRow, NavalRefitShipRow, NavalRepairBaseRow, NavalRepairChildRow, NavalRepairCountryRow, NavalRepairFleetRow, NavalRepairQueueRow, NavalRepairTaskForceRow, NavalTaskForceCompositionRow,
+        ProductionLineRow, ProvinceNameRow, Recorded, ShipCounterInputs, ShipModelRow, ShipRow, TableId, TaskForceCounterInputRow, TaskForceRow, VariantDefinitionRow,
+    };
+    let [t1, t2, t3] = NAVY_TASK_FORCES;
+    let [f1, f2] = NAVY_FLEETS;
+    let [s1, s2, s3, s4] = NAVY_SHIPS;
+    let [zed, bex] = NAVY_PORTS;
+    let named = |name: &[u8]| Recorded::Value(Some(name.to_vec()));
+    let line_read = navy_read_at(TableId::ProductionLines, hour);
+    let unselected = game_model::naval_management::UNSELECTED_COMPOSITION;
+    let chosen = if hour >= 24 { NAVY_COMPOSITION_TOKEN } else { unselected };
+    let ship = |id: u64, task_force: u64, strength: i64, name: Recorded<Option<Vec<u8>>>| ShipRow { id, task_force, strength, name, ..Default::default() };
+    let model = |ship: u64, maximum: i64| ShipModelRow { ship, variant: NAVY_VARIANTS[0], counter: Some(ShipCounterInputs { maximum_strength: maximum, ..Default::default() }), ..Default::default() };
+    let variant = |id: u64, name: &[u8]| VariantDefinitionRow { id, display_name: name.to_vec(), ..Default::default() };
+    NavyInputs {
+        budgets: vec![NavalRepairCountryRow { country: 701, max_factories_for_repair: 4, max_allowed_dockyards_to_repair: 10, num_used_dockyards: 2 + hour / 12 }],
+        fleets: vec![
+            FleetRow { id: f1, owner: 701, home_base: zed, name: named(b"Home Fleet"), ..Default::default() },
+            FleetRow { id: f2, owner: 801, home_base: bex, name: named(b"zz_fleet_raw"), ..Default::default() },
+        ],
+        fleet_settings: vec![NavalRepairFleetRow { fleet: f1, automated_homebase: u8::from(hour / 6 % 2 == 1) }],
+        task_forces: vec![
+            TaskForceRow { id: t1, fleet: f1, roster_owner: 701, ..Default::default() },
+            TaskForceRow { id: t2, fleet: f1, roster_owner: 701, ..Default::default() },
+            TaskForceRow { id: t3, fleet: f2, roster_owner: 801, ..Default::default() },
+        ],
+        task_names: vec![
+            TaskForceCounterInputRow { task_force: t1, name: named(b"First Squadron"), ..Default::default() },
+            TaskForceCounterInputRow { task_force: t2, name: named(b"Detached Group"), ..Default::default() },
+            TaskForceCounterInputRow { task_force: t3, name: Recorded::Value(None), ..Default::default() },
+        ],
+        ships: vec![
+            ship(s1, t1, 8_000_000, named(b"Zed Dauntless")),
+            ship(s2, if hour >= 30 { t2 } else { t1 }, 6_000_000, named(b"Zed Swift")),
+            ship(s3, t2, 3_750_000 + i64::from(hour) * 1_000, named(b"Zed Mender")),
+            ship(s4, t3, 9_000_000, named(b"Bex Sentry")),
+        ],
+        models: vec![model(s1, 9_000_000), model(s2, 9_000_000), model(s3, 5_000_000), model(s4, 9_500_000)],
+        settings: vec![
+            NavalRepairTaskForceRow { task_force: t1, repair_mode: 1, repair_split: 1, repair_target: zed, auto_reinforcement: u8::from(hour >= 24), refit_variant: NAVY_VARIANTS[0], refit_after_repair: 0, composition_token: chosen, merge_after_repair: 0 },
+            NavalRepairTaskForceRow { task_force: t2, repair_mode: 2, repair_split: 0, repair_target: 0, auto_reinforcement: 0, refit_variant: 0, refit_after_repair: NAVY_VARIANTS[1], composition_token: unselected, merge_after_repair: t1 },
+        ],
+        children: vec![NavalRepairChildRow { task_force: t1, ordinal: 0, child: t2 }],
+        composition: vec![
+            NavalTaskForceCompositionRow { task_force: t1, kind: 0, ordinal: 0, sub_unit: NAVY_DESTROYER_INDEX, role: 1, definition: 0, amount: 4 },
+            NavalTaskForceCompositionRow { task_force: t1, kind: 1, ordinal: 0, sub_unit: game_model::naval_management::ANY_CLASS, role: 0, definition: 2, amount: 2 + hour / 24 },
+        ],
+        bases: vec![NavalBaseRow { province: zed, country: 701, ..Default::default() }, NavalBaseRow { province: bex, country: 801, ..Default::default() }],
+        repairs: vec![NavalRepairBaseRow { province: zed, priority: 1, allocated_dockyards: 3 }],
+        queue: vec![NavalRepairQueueRow { province: zed, ordinal: 0, ship: s3 }],
+        refit_ships: vec![NavalRefitShipRow { ship: s1, line: NAVY_LINE }],
+        refit_progress: vec![NavalRefitProgressRow { line: NAVY_LINE, progress_raw: 1_000_000 + i64::from(hour) * 10_000 }],
+        lines: vec![ProductionLineRow { handle: NAVY_LINE, country: 701, variant: NAVY_VARIANTS[1], active_factories: 2 + line_read / 24, cost_raw: 9_000_000, ..Default::default() }],
+        variants: vec![variant(NAVY_VARIANTS[0], b"Zed Class"), variant(NAVY_VARIANTS[1], b"Zed Refit")],
+        province_names: vec![ProvinceNameRow { province: zed, name: b"zz_port_zed".to_vec() }, ProvinceNameRow { province: bex, name: b"Bex Harbour".to_vec() }],
+    }
+}
+
+pub fn bakeable_navy_recording(path: &std::path::Path, campaign: &[u8]) {
+    use replay_data::rows::{LexicalTokenRow, ProvinceRow, TableId, TableRows};
+    use replay_frame::frame::TableView;
+    let extra = |hour: i32, frame: &mut DecodedFrame| {
+        for table in NAVY_HOURLY {
+            frame.metrics.table_ns[table.index()] = 1;
+        }
+        for table in [TableId::ProductionLines, TableId::VariantDefinitions, TableId::LexicalTokens] {
+            if navy_read_at(table, hour) == hour {
+                frame.metrics.table_ns[table.index()] = 1;
+            }
+        }
+        let read = navy_inputs(hour);
+        let lines = navy_inputs(navy_read_at(TableId::ProductionLines, hour)).lines;
+        let variants = navy_inputs(navy_read_at(TableId::VariantDefinitions, hour)).variants;
+        let mut put = |table: TableId, rows: TableRows| {
+            frame.tables[table.index()] = TableView::Complete(rows).into();
+        };
+        put(TableId::NavalRepairCountries, TableRows::NavalRepairCountries(read.budgets));
+        put(TableId::Fleets, TableRows::Fleets(read.fleets));
+        put(TableId::NavalRepairFleets, TableRows::NavalRepairFleets(read.fleet_settings));
+        put(TableId::TaskForces, TableRows::TaskForces(read.task_forces));
+        put(TableId::TaskForceCounterInputs, TableRows::TaskForceCounterInputs(read.task_names));
+        put(TableId::Ships, TableRows::Ships(read.ships));
+        put(TableId::ShipModels, TableRows::ShipModels(read.models));
+        put(TableId::NavalRepairTaskForces, TableRows::NavalRepairTaskForces(read.settings));
+        put(TableId::NavalRepairChildren, TableRows::NavalRepairChildren(read.children));
+        put(TableId::NavalTaskForceComposition, TableRows::NavalTaskForceComposition(read.composition));
+        put(TableId::NavalBases, TableRows::NavalBases(read.bases));
+        put(TableId::NavalRepairBases, TableRows::NavalRepairBases(read.repairs));
+        put(TableId::NavalRepairQueue, TableRows::NavalRepairQueue(read.queue));
+        put(TableId::NavalRefitShips, TableRows::NavalRefitShips(read.refit_ships));
+        put(TableId::NavalRefitProgress, TableRows::NavalRefitProgress(read.refit_progress));
+        put(TableId::ProductionLines, TableRows::ProductionLines(lines));
+        put(TableId::VariantDefinitions, TableRows::VariantDefinitions(variants));
+        put(TableId::ProvinceNames, TableRows::ProvinceNames(read.province_names));
+        put(TableId::Provinces, TableRows::Provinces(NAVY_PORTS.iter().map(|&id| ProvinceRow { id, ..Default::default() }).collect()));
+        put(
+            TableId::LexicalTokens,
+            TableRows::LexicalTokens(vec![LexicalTokenRow { token: 10, literal: b"zz_walkers".to_vec() }, LexicalTokenRow { token: NAVY_COMPOSITION_TOKEN, literal: b"zz_comp_screen".to_vec() }]),
+        );
+    };
+    bakeable_sessions_as(path, campaign, &[(0..NAVY_HOURS, 0)], NAVY_NAMES, &extra, Written::Native, &[NAVY_UNITS], &[], false);
+}
+
+pub const PROJECTS_HOURS: i32 = 48;
+pub const PROJECT_CONTENT: &str = "zz_project={unique_prototype_rewards={zz_reward={narrative={name=zz_reward_name} option={token=zz_first narrative={name=zz_first_name} iteration_output={country_effects={add_political_power=1}}} option={token=zz_second}}}}";
+pub const SCIENTIST_FILE: &str = "common/characters/zz_scientists.txt";
+pub const SCIENTIST_CONTENT: &str = "characters={\n\tzz_ada={\n\t\tscientist={\n\t\t\tvisible={ always=no }\n\t\t}\n\t}\n}\n";
+pub const PROJECT_CHOICE_READ: i32 = 5;
+pub const PROJECT_FACILITY: [(u32, u32, u32, i64); 8] = [
+    (replay_data::rows::facility_operand::BUILDING, 0, 0, 90_000),
+    (replay_data::rows::facility_operand::SUPPLY, 0, 0, 150_000),
+    (replay_data::rows::facility_operand::RESOURCES, 0, 0, 100_000),
+    (replay_data::rows::facility_operand::SKILL, 0, 0, 120_000),
+    (replay_data::rows::facility_operand::COUNTRY, 0, 3, 110_000),
+    (replay_data::rows::facility_operand::STATE, 0, 0, 100_000),
+    (replay_data::rows::facility_operand::TRAIT, 34, 0, 105_000),
+    (replay_data::rows::facility_operand::TECHNOLOGY, 0, 0, 50_000),
+];
+
+pub fn bakeable_projects_recording(path: &std::path::Path, campaign: &[u8], native: bool) {
+    use replay_data::rows::{
+        CharacterRoleTraitRow, CharacterRow, CountryFactoriesRow, LexicalTokenRow, ModifierDefinitionRow, ProjectBreakthroughRow, ProjectFacilityOperand, ProjectHistoryRow, ProjectProgramRow, ProjectRow,
+        ProjectRuntime, ProjectScientistAssignment, ProjectVariable, ProjectVariableStore, Recorded, ScientistDailyRow, ScientistRow, ScientistSkillRow, ScientistTemplateOrigin, SliceReadRow, TableId,
+        TableRows, facility_operand,
+    };
+    use replay_frame::frame::TableView;
+    let names = " zz_project:0 \"Zed Prism\"
+ zz_reward_name:0 \"Lens Choice\"
+ zz_first_name:0 \"Wide Lens\"
+ zz_spec_optics:0 \"Optics\"
+ zz_sci_name:0 \"Ada Quill\"
+ zz_optic_relay:0 \"Optic Relay\"
+ zz_mod_push:0 \"Research Push\"
+ POLITICS_ADD_POLITICAL_POWER:0 \"$VAL|1$\"
+ SPECIAL_PROJECT_REWARDS_HEADER_TEXT:0 \"Outputs\"
+";
+    let template_line = content_reader_key_names::characters::parse_scientist_visibility_templates(SCIENTIST_CONTENT.as_bytes()).ok().and_then(|templates| templates.first().map(|template| template.line)).unwrap_or_default();
+    let extra = |hour: i32, frame: &mut DecodedFrame| {
+        let day = hour / 24;
+        let mut put = |table: TableId, rows: TableRows| {
+            frame.tables[table.index()] = TableView::Complete(rows).into();
+        };
+        put(
+            TableId::LexicalTokens,
+            TableRows::LexicalTokens(
+                [(30, "zz_project"), (31, "zz_reward"), (32, "zz_first"), (33, "zz_spec_optics"), (34, "zz_trait_keen"), (35, "zz_sci_name")]
+                    .into_iter()
+                    .map(|(token, literal)| LexicalTokenRow { token, literal: literal.as_bytes().to_vec() })
+                    .collect(),
+            ),
+        );
+        let mut project = ProjectRow { owner: 701, local_id: 1, definition_id: 30, program_reference: 5 << 32 | 83, started: 1, completed: 0, ..Default::default() };
+        project.state.current_offset = 0x18;
+        project.state.not_completed = 1;
+        project.state.prototype_progress = 40 + day;
+        project.state.iterations = 1;
+        project.runtime = Recorded::Value(ProjectRuntime {
+            pending_known: true,
+            pending_reward: Some(31),
+            pending_ordinal: Some(0),
+            variables: Some(std::sync::Arc::new(ProjectVariableStore {
+                seed: 77,
+                entries: vec![ProjectVariable { name: b"zz_var".to_vec(), value_raw: 250_000 }],
+            })),
+        });
+        put(TableId::Projects, TableRows::Projects(vec![project]));
+        let choice = |ordinal: u32, reward: u32, option: u32, date: i32| ProjectHistoryRow { owner: 701, project: 1, ordinal, prototype_reward_handle: reward, option_handle: option, date, ..Default::default() };
+        let marker = game_model::special_projects::COMPLETION_MARKER;
+        put(TableId::ProjectHistory, TableRows::ProjectHistory(vec![choice(0, 31, 32, 2), choice(1, marker, marker, 3), choice(2, 31, 32, PROJECT_CHOICE_READ)]));
+        put(TableId::ModifierDefinitions, TableRows::ModifierDefinitions(vec![ModifierDefinitionRow { index: 3, name_key: b"zz_mod_push".to_vec(), ..Default::default() }]));
+        let scientist = 900u64 << 32 | 73;
+        let facility = PROJECT_FACILITY
+            .iter()
+            .map(|&(kind, token, key, raw)| ProjectFacilityOperand { kind, token, key, raw, scientist: if matches!(kind, facility_operand::SKILL | facility_operand::TRAIT) { scientist } else { 0 }, ..Default::default() })
+            .collect();
+        put(
+            TableId::ProjectPrograms,
+            TableRows::ProjectPrograms(vec![ProjectProgramRow {
+                id: 5,
+                owner: 701,
+                province: 42,
+                active_project: Some(1),
+                scientist,
+                assignments: Recorded::Value(Some(vec![ProjectScientistAssignment { scientist, target: 10, current: 4, timed: 1 }])),
+                facility: Recorded::Value(Some(facility)),
+                ..Default::default()
+            }]),
+        );
+        put(TableId::Scientists, TableRows::Scientists(vec![ScientistRow { character: 900, country: 701, ordinal: 0, trait_count: 1, skill_count: 1, active: Recorded::Value(Some(1)) }]));
+        put(TableId::ScientistSkills, TableRows::ScientistSkills(vec![ScientistSkillRow { character: 900, ordinal: 0, token: 33, level: 2, experience_raw: 1_250_000 }]));
+        put(
+            TableId::ScientistDaily,
+            TableRows::ScientistDaily(vec![ScientistDailyRow {
+                character: 900,
+                country: 701,
+                injury_days: Recorded::Value(Some(3)),
+                template_visibility: Recorded::Value(Some(1)),
+                template_origin: Recorded::Value(Some(ScientistTemplateOrigin { file: SCIENTIST_FILE.as_bytes().to_vec(), line: template_line })),
+            }]),
+        );
+        put(TableId::CharacterRoleTraits, TableRows::CharacterRoleTraits(vec![CharacterRoleTraitRow { character: 900, kind: CharacterRoleTraitRow::SCIENTIST, role: 0, tokens: vec![34], definitions: Vec::new() }]));
+        put(TableId::Characters, TableRows::Characters(vec![CharacterRow { id: 900, country: 701, name_token_id: 35, ..Default::default() }]));
+        put(TableId::ProjectBreakthroughs, TableRows::ProjectBreakthroughs(vec![ProjectBreakthroughRow { owner: 701, specialization: 33, points: 25_000 }]));
+        put(
+            TableId::CountryFactories,
+            TableRows::CountryFactories(vec![CountryFactoriesRow {
+                country: 701,
+                military_total_raw: 1_200_000,
+                military_controlled_raw: 1_000_000,
+                military_owned_raw: 1_100_000,
+                military_damaged_raw: 200_000,
+                military_unavailable: 1,
+                military_from_subjects: 3,
+                military_to_others: 1,
+                naval_total_raw: 400_000,
+                naval_controlled_raw: 400_000,
+                naval_owned_raw: 400_000,
+                civilian_total_raw: 2_000_000,
+                civilian_controlled_raw: 1_900_000,
+                civilian_owned_raw: 2_000_000,
+                civilian_damaged_raw: 100_000,
+                civilian_unavailable: 10,
+                civilian_trade_exports: 2,
+                consumer_goods: 5,
+                contract_payments: 1,
+                special_projects: 2,
+                trade_imports: 1,
+                ..Default::default()
+            }]),
+        );
+        let sampled = if (PROJECT_CHOICE_READ..24).contains(&hour) { PROJECT_CHOICE_READ } else { hour - hour % 24 };
+        let mut reads: Vec<SliceReadRow> = [TableId::Projects, TableId::ProjectHistory].into_iter().map(|table| SliceReadRow { table: table.index() as u32, owner: 701, sample_hour: sampled }).collect();
+        reads.sort_by_key(|row| row.table);
+        put(TableId::SliceReads, TableRows::SliceReads(reads));
+    };
+    let content = [("common/special_projects/projects/zz_projects.txt", PROJECT_CONTENT), (SCIENTIST_FILE, SCIENTIST_CONTENT), ("common/defines/zz_defines.lua", "NDefines={NGame={MAX_SCRIPTED_LOC_RECURSION=23}}")];
+    bakeable_sessions_as(path, campaign, &[(0..PROJECTS_HOURS, 0)], names, &extra, if native { Written::Native } else { Written::Old }, &content, &[], false);
+}
+
 pub fn bakeable_forked_recording(path: &std::path::Path, campaign: &[u8], hours: i32, reload: i32, lift: i64) {
     bakeable_sessions(path, campaign, &[(0..hours, 0), (reload..hours, lift)], "", &|_, _| {});
 }

@@ -22,6 +22,8 @@ pub mod col {
     pub const PAIR_FLAG: &str = "pair.flag";
     pub const OUTCOME: &str = "outcome";
     pub const BLANK: &str = "blank";
+    pub const DETAIL: &str = "detail";
+    pub const SUBJECT: &str = "subject";
 
     pub const LANE: &str = "lane";
     pub const START: &str = "start";
@@ -43,7 +45,7 @@ pub mod col {
     }
 }
 
-pub const LANES: &[&str] = &[col::NAME, col::SUB, col::KIND, col::PARENT, col::OPENS, col::FLAG, col::ICON, col::SWATCH, col::PAIR, col::PAIR_FLAG, col::OUTCOME, col::BLANK];
+pub const LANES: &[&str] = &[col::NAME, col::SUB, col::KIND, col::PARENT, col::OPENS, col::FLAG, col::ICON, col::SWATCH, col::PAIR, col::PAIR_FLAG, col::OUTCOME, col::BLANK, col::DETAIL, col::SUBJECT];
 pub const RUNS: &[&str] = &[col::LANE, col::START, col::END, col::LABEL, col::PAINT, col::SHAPE, col::SINCE, col::UNTIL, col::ICON];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -60,6 +62,8 @@ pub enum L {
     PairFlag,
     Outcome,
     Blank,
+    Detail,
+    Subject,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -353,6 +357,12 @@ pub fn kind_of(row: &Row) -> Option<Kind> {
     row.cells.get(L::Kind.at()).and_then(|c| pick(KINDS, c))
 }
 
+pub fn detail_of(row: &Row) -> Option<(&str, &str)> {
+    let endpoint = row.cells.get(L::Detail.at()).and_then(Cell::text).and_then(TextValue::text)?.as_str();
+    let subject = row.cells.get(L::Subject.at()).and_then(Cell::text).and_then(TextValue::text).map_or(row.key.as_str(), Text::as_str);
+    Some((endpoint, subject))
+}
+
 pub fn opens_of(row: &Row) -> Option<Opens> {
     row.cells.get(L::Opens.at()).and_then(|c| pick(OPENINGS, c))
 }
@@ -367,7 +377,7 @@ fn check_lane(lanes: &Table, i: usize) -> Result<(), BuildError> {
     if !matches!(c(L::Name), Cell::Text(_)) {
         return Err(wrong(col::NAME));
     }
-    for (l, name) in [(L::Sub, col::SUB), (L::Pair, col::PAIR), (L::Outcome, col::OUTCOME), (L::Blank, col::BLANK)] {
+    for (l, name) in [(L::Sub, col::SUB), (L::Pair, col::PAIR), (L::Outcome, col::OUTCOME), (L::Blank, col::BLANK), (L::Detail, col::DETAIL), (L::Subject, col::SUBJECT)] {
         if !text_or_empty(c(l)) {
             return Err(wrong(name));
         }
@@ -773,6 +783,11 @@ impl LaneMut<'_> {
     pub fn opens(self, open: bool) -> Self {
         let o = if open { Opens::Open } else { Opens::Closed };
         self.set(L::Opens, Cell::Int(tag(OPENINGS, &o)))
+    }
+
+    pub fn detail(self, endpoint: &str, subject: &str) -> Self {
+        let text = |words: &str| Text::new(words).map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(t)));
+        self.set(L::Detail, text(endpoint)).set(L::Subject, text(subject))
     }
 }
 

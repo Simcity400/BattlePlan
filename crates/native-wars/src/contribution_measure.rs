@@ -13,7 +13,9 @@ use crate::contributions::{
 };
 pub use crate::war_choice::{NO_SHARE, NO_WAR, UNATTRIBUTED};
 use crate::contribution_sides::raw_value;
-use crate::war_choice::{MemberRow, UNREAD, WAR_OPTION, as_of_text, data_paint, partial_reason, select_war, share_value};
+use crate::war_choice::{MemberRow, SelectedWar, UNREAD, WAR_OPTION, as_of_text, data_paint, partial_reason, select_war, share_value};
+
+pub const DETAIL: &str = "wars:contributor";
 
 pub const MEASURES: [(&str, &str); 10] = [
     ("equipment-damage", "Equipment destroyed"),
@@ -28,7 +30,7 @@ pub const MEASURES: [(&str, &str); 10] = [
     ("participation", "War participation"),
 ];
 
-const MEASURE_INDEX: [usize; 10] = [
+pub const MEASURE_INDEX: [usize; 10] = [
     EQUIPMENT_DAMAGE,
     OCCUPATION,
     AIR_DAMAGE,
@@ -67,6 +69,29 @@ fn side_summary(label: &str, permyriad: Option<u32>, raw_zero: bool, partial: bo
     if partial { format!("{label} {shown} partial") } else { format!("{label} {shown}") }
 }
 
+pub fn shares(war: &SelectedWar, col: usize) -> ([war_overview::MeasureSide<usize>; 2], String) {
+    let participation = col == PARTICIPATION;
+    let missing_err = war.sides.iter().flat_map(|side| &side.members).find_map(|member| member.values[col].as_ref().err().cloned());
+    let complete = missing_err.is_none();
+    let mag = |side: usize| war_overview::magnitude(war.sides[side].members.iter().filter_map(|m| m.values[col].as_ref().ok().copied()));
+    let total = war_overview::war_total(complete, participation, mag(0), mag(1));
+    let missing = missing_err.unwrap_or_else(|| NO_SHARE.to_owned());
+    let computed = [0, 1].map(|side| {
+        let scored: Vec<(usize, i64, i64)> = war.sides[side]
+            .members
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, m)| {
+                let value = *m.values[col].as_ref().ok()?;
+                let unknown = if col == CASUALTIES { m.values[UNKNOWN_CASUALTIES].as_ref().ok().copied().unwrap_or(0) } else { 0 };
+                Some((idx, value, unknown))
+            })
+            .collect();
+        war_overview::measure_side(scored, participation, total)
+    });
+    (computed, missing)
+}
+
 pub fn measure(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
     let chosen = options.choice(MEASURE.name);
     let pos = MEASURES.iter().position(|&(key, _)| key == chosen).unwrap_or(0);
@@ -81,26 +106,7 @@ pub fn measure(options: &Options, state: &State, _: &Population, beside: &Beside
     };
     let col = MEASURE_INDEX[pos];
     let participation = col == PARTICIPATION;
-
-    let missing_err = war.sides.iter().flat_map(|side| &side.members).find_map(|member| member.values[col].as_ref().err().cloned());
-    let complete = missing_err.is_none();
-    let mag = |side: usize| war_overview::magnitude(war.sides[side].members.iter().filter_map(|m| m.values[col].as_ref().ok().copied()));
-    let total = war_overview::war_total(complete, participation, mag(0), mag(1));
-    let missing = missing_err.unwrap_or_else(|| NO_SHARE.to_owned());
-
-    let computed = [0, 1].map(|side| {
-        let scored: Vec<(usize, i64, i64)> = war.sides[side]
-            .members
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, m)| {
-                let value = *m.values[col].as_ref().ok()?;
-                let unknown = if col == CASUALTIES { m.values[UNKNOWN_CASUALTIES].as_ref().ok().copied().unwrap_or(0) } else { 0 };
-                Some((idx, value, unknown))
-            })
-            .collect();
-        war_overview::measure_side(scored, participation, total)
-    });
+    let (computed, missing) = shares(&war, col);
 
     let build_half = |side: usize| -> Vec<(String, Who, Value, Value)> {
         let mut out = Vec::with_capacity(war.sides[side].members.len());
@@ -171,7 +177,7 @@ pub fn measure(options: &Options, state: &State, _: &Population, beside: &Beside
         let left_item = left.get(i).map(|(_, who, val, _)| (who.clone(), val.clone()));
         let right_item = right.get(i).map(|(key, who, val, _)| (key.as_str(), who.clone(), val.clone()));
         let row_key = left.get(i).map_or_else(|| format!("right-only:{i}"), |(key, ..)| key.clone());
-        let mut row = b.pair_row(&row_key, left_item, right_item);
+        let mut row = b.pair_row(&row_key, left_item, right_item).detail(DETAIL);
         for (half, title) in [(left.get(i), war.side_titles[0]), (right.get(i), war.side_titles[1])] {
             if let Some((.., raw)) = half {
                 row = row.fact_value(title, raw.clone(), raw_format.clone());

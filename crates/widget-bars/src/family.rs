@@ -45,7 +45,11 @@ impl Family for Bars {
                     let row = target.row();
                     let Some(i) = model.rows.position(row) else { continue };
                     if let Some(detail) = cell(&model.rows, i, layout.cols.action).text().and_then(TextValue::text).filter(|detail| cx.offers(detail.as_str())) {
-                        intents.push(Intent::OpenDetail(widget_core::family::Open::new(detail.as_str(), row.0.clone())));
+                        let subject = match &target {
+                            BarTarget::Opponent(_, Some(facing)) => facing.0.clone(),
+                            _ => row.0.clone(),
+                        };
+                        intents.push(Intent::OpenDetail(widget_core::family::Open::new(detail.as_str(), subject)));
                     } else if let Some(tag) = cell(&model.rows, i, layout.cols.country).text().and_then(TextValue::text) {
                         intents.push(Intent::ShowCountry { tag: Arc::from(tag.as_str()) });
                     }
