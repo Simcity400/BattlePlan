@@ -636,14 +636,14 @@ impl Page {
     pub fn update_admitting(&mut self, cx: &Ctx<'_>, clock: &Clock, dt: f32, fades: Fades, admit: impl Fn(usize) -> bool, out: impl FnMut(usize, Patch)) -> FrameStats {
         let motion = self.motion(clock);
         let budget = self.budget;
-        self.update_with(motion, dt, admit, out, |tasks, due| budgeted(tasks, budget, |task| task.run(cx, fades, due), |task| task.defer(cx)))
+        self.update_with(motion, dt, admit, out, |tasks, due, began| budgeted(tasks, budget, began, |task| task.run(cx, fades, due), |task| task.defer(cx)))
     }
 
     pub fn update_on(&mut self, cx: &Ctx<'_>, pool: Pool<'_>, clock: &Clock, dt: f32, fades: Fades, admit: impl Fn(usize) -> bool, out: impl FnMut(usize, Patch)) -> FrameStats {
         let Ctx { tokens, styles, revision, withheld, .. } = *cx;
         let Pool { text, art } = pool;
         let motion = self.motion(clock);
-        self.update_with(motion, dt, admit, out, |tasks, due| {
+        self.update_with(motion, dt, admit, out, |tasks, due, _| {
             tasks
                 .into_par_iter()
                 .map(|task| {
@@ -736,7 +736,7 @@ impl Page {
 
     pub fn exact_update(&mut self, cx: &Ctx<'_>, dt: f32, interval: f32, reset: bool, out: impl FnMut(usize, Patch)) -> FrameStats {
         let playing = self.exactly.as_ref().is_some_and(|frame| frame.playing);
-        self.update_with(Motion { playing, interval, reset }, dt, |_| true, out, |tasks, due| tasks.into_iter().map(|task| task.run(cx, Fades::NONE, due)).collect())
+        self.update_with(Motion { playing, interval, reset }, dt, |_| true, out, |tasks, due, _| tasks.into_iter().map(|task| task.run(cx, Fades::NONE, due)).collect())
     }
 
     pub fn exact_state(&self) -> ExactState {
@@ -793,7 +793,8 @@ impl Page {
         Motion { playing: clock.playing, interval, reset: false }
     }
 
-    fn update_with(&mut self, motion: Motion, dt: f32, admit: impl Fn(usize) -> bool, mut out: impl FnMut(usize, Patch), build: impl FnOnce(Vec<Task<'_>>, &[(SourceId, Reading)]) -> Vec<Done>) -> FrameStats {
+    fn update_with(&mut self, motion: Motion, dt: f32, admit: impl Fn(usize) -> bool, mut out: impl FnMut(usize, Patch), build: impl FnOnce(Vec<Task<'_>>, &[(SourceId, Reading)], u64) -> Vec<Done>) -> FrameStats {
+        let began = now();
         let mut stats = FrameStats::default();
         let Motion { playing, interval, reset } = motion;
         let mut due = std::mem::take(&mut self.due);
@@ -823,7 +824,7 @@ impl Page {
             let estimate = self.costs.iter().find(|(held, _)| *held == key).map_or(0, |(_, cost)| *cost);
             tasks.push(Task { index, key, widget, decision, readings, pose, admitted: admit(index), heavy, since, frame, estimate });
         }
-        let done = build(tasks, &due);
+        let done = build(tasks, &due, began);
         let mut deferred: Vec<SourceId> = Vec::new();
         for done in done {
             match (done.heavy, done.deferred || done.waiting) {
@@ -840,7 +841,7 @@ impl Page {
             }
             if done.heavy && !done.deferred {
                 match self.costs.iter_mut().find(|(key, _)| *key == done.key) {
-                    Some((_, cost)) => *cost = done.cost,
+                    Some((_, cost)) => *cost = done.cost.max(*cost / 4 * 3),
                     None => self.costs.push((done.key, done.cost)),
                 }
             }
@@ -965,15 +966,14 @@ impl Task<'_> {
     }
 }
 
-fn budgeted<'a>(tasks: Vec<Task<'a>>, budget: u64, mut run: impl FnMut(Task<'a>) -> Done, mut defer: impl FnMut(Task<'a>) -> Done) -> Vec<Done> {
+fn budgeted<'a>(tasks: Vec<Task<'a>>, budget: u64, began: u64, mut run: impl FnMut(Task<'a>) -> Done, mut defer: impl FnMut(Task<'a>) -> Done) -> Vec<Done> {
     let (light, mut heavy): (Vec<Task<'a>>, Vec<Task<'a>>) = tasks.into_iter().partition(|task| !task.heavy);
     heavy.sort_by_key(|task| (task.since, task.index));
     let mut out: Vec<Done> = light.into_iter().map(|task| if task.admitted { run(task) } else { defer(task) }).collect();
-    let start = now();
     let mut ran = 0usize;
     let mut full = false;
     for task in heavy {
-        full |= ran > 0 && now().saturating_sub(start).saturating_add(task.estimate) > budget;
+        full |= ran > 0 && now().saturating_sub(began).saturating_add(task.estimate) > budget;
         if !task.admitted || full {
             out.push(defer(task));
         } else {
