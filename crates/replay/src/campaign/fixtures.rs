@@ -296,13 +296,12 @@ impl super::live::Host for Given {
 }
 
 pub fn record_compacted_while_open(path: &Path, writers: Writers, campaign_id: &[u8], segments: &[Vec<Record>], facts: Option<Vec<u8>>, opened_after: usize, opened: &mut dyn FnMut()) -> io::Result<Vec<super::live::Compaction>> {
-    use super::live::{CODEC, Cycles, LiveWriter, Progress, Timing};
+    use super::live::{CODEC, Cycles, Kept, LiveWriter, Progress, Timing};
     let journal = path.with_extension("journal");
     let _ = std::fs::remove_dir_all(&journal);
     write_journal(&journal, 0, campaign_id, segments, true)?;
     let mut host = Given(facts);
-    let mut writer = LiveWriter::open_with(path, "fixture", 0, writers)?;
-    writer.compacting(Cycles::new(CODEC).timed(Timing::Inline));
+    let mut writer = LiveWriter::open_compacting(path, "fixture", 0, writers, Cycles::new(CODEC).timed(Timing::Inline), Kept::Through(None))?;
     let mut source = replay_journal::columnar_journal::Journal::open(&journal, 0);
     source.start(writer.segments())?;
     let taken = std::cell::Cell::new(0_usize);
