@@ -293,11 +293,11 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
         }
 
         for run in proj_runs {
-            let (run_name, run_paint) = match live.get(&local) {
-                Some(info) => (info.name.clone(), Some(paint)),
+            let (run_name, run_paint, run_art) = match live.get(&local) {
+                Some(info) => (info.name.clone(), Some(paint), info.art.clone()),
                 None => {
-                    let (n, p, _) = fallback_names.who(run.def_id);
-                    (n, data_paint(p).or(Some(paint)))
+                    let (n, p, a) = fallback_names.who(run.def_id);
+                    (n, data_paint(p).or(Some(paint)), a)
                 }
             };
             let fig = run.end.is_none().then_some(live_pct.as_deref()).flatten();
@@ -312,6 +312,9 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
                 .label(label)
                 .since(if run.held_before { Since::HeldBefore } else { Since::Seen })
                 .until(if run.unseen { Until::Unseen } else { Until::Seen });
+            if let Some(a) = run_art {
+                entry = entry.icon(a);
+            }
             if let Some(p) = run_paint {
                 entry.paint(p);
             }
@@ -465,7 +468,7 @@ mod tests {
 
         let mut names_table = Table::new(names_columns());
         names_table
-            .push(RowKey::from("#50"), vec![known_cell("Prism Beam"), Cell::Paint(Paint::Series(0)), Cell::Empty, known_cell("Optics Lab")])
+            .push(RowKey::from("#50"), vec![known_cell("Prism Beam"), Cell::Paint(Paint::Series(0)), Cell::Art(Art::new("GFX_prism_beam", "Prism Beam")), known_cell("Optics Lab")])
             .unwrap();
         names_table
             .push(RowKey::from("#51"), vec![known_cell("Flux Turbine"), Cell::Paint(Paint::Series(1)), Cell::Empty, known_cell("Propulsion Works")])
@@ -491,6 +494,8 @@ mod tests {
             .map(|i| model.runs.get(i, R::Label.at()).unwrap().text().and_then(TextValue::text).unwrap().as_str().to_owned())
             .collect();
         assert_eq!(labels, ["Prism Beam", "Qarn Flux Turbine (65%)"]);
+        let icons: Vec<&Cell> = (0..model.runs.len()).map(|i| model.runs.get(i, R::Icon.at()).unwrap()).collect();
+        assert_eq!(icons, [&Cell::Art(Art::new("GFX_prism_beam", "Prism Beam")), &Cell::Empty], "each run carries its project's art on its bar; a project with no recorded art carries none");
 
         let mut stepped = project(&opts, &Slice { window: Arc::clone(&window), through: 12 }, &beside, 12).unwrap();
         step(&opts, &Slice { window: Arc::clone(&window), through: 20 }, &beside, &mut stepped, &gains, 20).unwrap();
