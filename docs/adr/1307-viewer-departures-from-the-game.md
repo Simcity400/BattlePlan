@@ -8,7 +8,7 @@ The map aims to look like the game. Some differences are chosen on purpose: a re
 
 ## Decision
 
-Each entry below is a deliberate difference. Change one only with a maintainer's agreement, and update its entry in the same change. A difference already decided in its own ADR, such as zoomed-out border and river simplification ([1302](1302-frame-workers-and-line-detail.md)), needn't be repeated here.
+Each entry below is a deliberate difference. Change one only with a maintainer's agreement, and update its entry in the same change. A difference already decided in its own ADR, such as zoomed-out border and river simplification ([1302](1301-border-and-line-geometry.md#limit-frame-workers-and-line-detail-to-what-a-frame-needs)), needn't be repeated here.
 
 | Difference | What the game does | Why we differ | Revisit if |
 |---|---|---|---|
@@ -19,7 +19,7 @@ Each entry below is a deliberate difference. Change one only with a maintainer's
 | When a nuke and a critical shore bombardment hit one province in the same hour, the bombardment's explosion is shown, because it starts after the hour's nuclear impacts ([strike_effects.rs](../../crates/viewer-models/src/strike_effects.rs), #1569) | Shows whichever came last; one effect per province matches the game | The order within an hour isn't recorded, and this case is rare | Event order within an hour is recorded, or the nuke should take priority |
 | Winter grading visits regions in map order ([winter.rs](../../crates/map-snow/src/winter.rs), [post.rs](../../crates/viewer-scene-base/src/post.rs), #1572) | Uses its own database order | No visible difference has been found. Matching needs game research | A map shows a grading difference |
 | A train at a closed route end stays for the summed authored length of its cars ([trains.rs](../../crates/viewer-rail/src/trains.rs), #1568) | Uses the length measured from the train's mesh | Only the end of the train's lifetime differs, and clipping often hides it. A train kept active across a departure tick can hold the next one back under the fleet cap | A visible early or late disappearance, or a missing departure, is reported |
-| When an hour's province visibility can't be rebuilt, the fog overlay is cleared and land stacks are shown in full; naval stacks keep their recorded detection while unit sight is available. Only the diagnostics' data limitations note it ([1111-map-texture-contracts.md](1111-map-texture-contracts.md)). A Map-mode recording, which never records fog, instead shows every stack and keeps its capture-mode notice | Not applicable | A clear map reads better than a broken-looking one, and the user doesn't need a message for a single hour. The capture-mode notice describes a recording mode the user chose | Users mistake this for real visibility |
+| When an hour's province visibility can't be rebuilt, the fog overlay is cleared and land stacks are shown in full; naval stacks keep their recorded detection while unit sight is available. Only the diagnostics' data limitations note it ([1111-map-texture-contracts.md](1108-gpu-render-and-display-contracts.md#preserve-native-texture-precision-and-fog-grid-geometry)). A Map-mode recording, which never records fog, instead shows every stack and keeps its capture-mode notice | Not applicable | A clear map reads better than a broken-looking one, and the user doesn't need a message for a single hour. The capture-mode notice describes a recording mode the user chose | Users mistake this for real visibility |
 
 ## Alternatives rejected
 

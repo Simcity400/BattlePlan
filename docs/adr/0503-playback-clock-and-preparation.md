@@ -1,0 +1,25 @@
+# 0503. Playback clock and background preparation
+
+The dashboard's page-local playback clock, and the preparation of pages and widget bodies outside foreground playback.
+
+## Run dashboard playback from frame time and defer preparation to spare capacity
+
+One page-local wall clock publishes positions for painting and anchors for external work. While playing, the engine advances the clock before the data and paint phases. Fall back to anchor-based reads, and let native maps advance independently between anchors. An explicit seek, including one at the same hour, must still be identifiable after coalescing. Reaching an end publishes an anchor, stepping forward retains presentation history, and stepping back discards it. Bank the elapsed fraction before pausing or changing speed. Move the clock's anchor before invoking callbacks so a subscriber that pauses cannot bank those milliseconds again.
+
+Give moving values that require React a transition path so input remains responsive. Each update carries the value observed by its own subscription generation, and a previous subscription's update cannot become the new subscription's initial value. A view driven by recorded changes can render at the latest change hour. Restrict held pending data to its client and request owner through anchor and identity changes.
+
+Warm offscreen rows and other pages through one prepare lane per base client. Send at most one background request while the visible page has no work. A visible request sharing a queued preparation request promotes it immediately. Caches key on the base client so a prepared read can supply the first visible render. Cancel or disown preparation work when a page leaves. When playback starts, remove the prepared copy during the play commit so it cannot commit a render as an active playing page. A prepared copy does not acquire the visible page's native follows.
+
+The playback fixtures cover regressions where dropping a frame skipped unrequested windows, an advancing block remounted flags, a cold seek read a whole campaign, and a paged log repeatedly requested failed or short-lead pages. They also cover offscreen logs whose counts were already loaded, cleanup that could restart log requests, and country membership changes that need new selection even when a followed panel's body is unchanged. Fast playback should draw updated values into existing rows, with work bounded by the reached windows and lookahead. A failed log page reports its error until retried, even if its count was readable.
+
+[Playback controller](../../ui/src/dashboard/playback.ts) · [Preparation lane](../../ui/src/dashboard/prepare.ts) · [Preparation regression cases](../../ui/src/dashboard/prepareLane.dom.test.ts)
+
+## Prepare dashboard pages without joining foreground playback
+
+Load the restored page's widget code first, even when the map is shown, then warm other renderers while idle. The foreground mounts visible bodies before its layout is first drawn and moves newly visible widgets ahead of queued work. Background mounting is prioritized by viewport distance and then reading order, with at least one mount per frame and enough time left for layout and paint at 120 Hz. Layout-only edits preserve widget body inputs, and clock frames go to visible bodies only. Header portals have their targets on the first body render without requiring a separate frame render.
+
+When foreground work settles while paused, the preparation lane lays out hidden copies at the measured viewport size, starting with the shown page's below-fold bodies and then later pages. Copies use the lane's client, skip native maps and do not register for foreground playback. Completion waits for all mounts and requests and two settled frames, allowing the last reply to commit and schedule effects. Hold the resulting products for that page until re-prepared or removed. Playing or seeking discards the copy, letting foreground requests take the pending work. Discarding it on the starting commit keeps hidden widgets out of the playback pass.
+
+The acceptance probe compares the signature of the widget settings it should draw with the signature its body last committed and painted. The signature includes relevant faction presentation. Matching signatures and a settled body witness the applied setting. Widget errors stay inside their boundary and Retry remounts the failing widget. The catalogue's groups share the sidebar page colours. It stays open while adding widgets and confirms each add. It offers the real widget at its native size and the recording's end, where late-emerging data can be present. The preview can scroll and show hover details, and blocks clicks from opening controls over the catalogue. Its option hooks assume the registry order is fixed after registration.
+
+[Dashboard grid](../../ui/src/dashboard/DashboardGrid.tsx) · [Preparation lane](../../ui/src/dashboard/PreparedPages.tsx) · [Catalogue](../../ui/src/dashboard/WidgetPicker.tsx) · [Widget preview](../../ui/src/dashboard/WidgetPreview.tsx)

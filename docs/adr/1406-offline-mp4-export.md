@@ -1,0 +1,57 @@
+# 1406. Offline MP4 video export
+
+Offline, deterministic MP4 export of map and dashboard videos through one shared video sink, and how dashboard widgets move between recorded hours during export.
+
+## Offline deterministic MP4 video export
+
+BattlePlan exports smooth, constant-frame-rate MP4 videos offline rather than screen-capturing live playback, so slow GPUs, high speeds, and background work never drop frames or show half-loaded assets.
+
+### Encoding and safe file publication
+
+1. **Shared `VideoSink` (`crates/video-export`).** Both map and dashboard exports feed opaque sRGB RGBA8 frames (and optional 44,100 Hz stereo PCM) into one `VideoSink` abstraction. Dimensions must be even (required by H.264 `yuv420p`) and are validated against GPU and encoder limits with named refusals rather than arbitrary caps.
+2. **Windows Media Foundation + system FFmpeg.** On Windows, `MfSink` delay-loads `mfplat.dll` and `mfreadwrite.dll` via `LoadLibraryW` + `GetProcAddress` so Windows N editions launch cleanly and return a named refusal when the Media Feature Pack is absent. It converts RGBA8 to BT.709 limited-range NV12, negotiates `MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS` with automatic software MFT fallback, and sets `MF_MPEG4SINK_MOOV_BEFORE_MDAT` for fast-start playback. `FfmpegSink` locates `ffmpeg` from Settings or `PATH`, pipes raw video on stdin while writing optional stereo PCM to a sibling temporary file, remuxes audio with `-c:v copy -c:a aac -movflags +faststart` (avoiding dual-pipe deadlocks), drains stderr on a dedicated thread, and binds the child to a Windows Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. No runtime binary downloads are performed.
+3. **Staged publication and close guard.** Long exports never hold a `replay_settings::exit::EXIT` receipt during rendering. Frames are encoded to a sibling staged path with an explicit MP4 container; closing BattlePlan while an export runs prompts via `Leaving` ("Keep exporting" vs. "Cancel export and close"). On completion, finalization acquires an `EXIT` receipt only for atomic staged replacement (`Receipt::replace_staged`), preserving any prior file on cancel or error. On render-side failure after frames have been written, the sink is finalized first; only when a valid playable MP4 prefix exists does the UI offer "Save partial through [date]" via `Receipt::publish_distinct` to a non-clobbering filename.
+
+### Deterministic timeline, map rendering, and offline audio
+
+4. **Shared frame schedule.** Every export builds a deterministic `FrameSchedule` from `dashboard_query::timeline::resolve` (actual recorded stretches, load joins, and unheld gaps). Linear mode draws an explicit dated gap card over unheld hours; opt-in gap skipping inserts a fixed-duration dated cut card (counted in output duration, visible even when the corner date stamp is off). High-speed linear frames scan the full traversed interval so short gaps and loads always reset visual continuity. Multi-track comparison pages advance on one clock and skip an interval only when every advancing visible track lacks coverage.
+5. **Private isolation.** Offline map exports allocate a private playhead (`playhead_host::open_private`) and private source lease so they never move or disturb the live map playhead. Camera placement (`Camera::placement()`), map options, and proportional `ui_scale` are frozen at export start; static crops project through that placement without post-scaling blur. Unverified-content banners are preserved even when interactive diagnostics and popups are hidden. Quiet unchanged hours resubmit the previous RGBA buffer at constant frame rate.
+6. **Offline audio.** Map exports with audio enabled drive `viewer_audio::OfflineMixer` (a private `Engine` with synchronous WAV/OGG decoding and a 1,024-frame callback accumulator) to emit exact cumulative 44,100 Hz stereo PCM per video frame without opening an OS audio device. Audio defaults ON near real-time speeds and OFF on fast timelapses, and remains user-toggleable.
+
+[Video export crate](../../crates/video-export/src/lib.rs) · [Staged exit publication](../../crates/replay-settings/src/exit.rs) · [Offline audio mixer](../../crates/viewer-audio/src/offline.rs)
+
+## Widget Export Motion (Ease-After-Change)
+
+### Status
+
+Accepted
+
+### Context
+
+Offline video export steps dashboard widgets and whole pages at a constant frame rate (30 or 60 fps) across recorded campaign hours. Live dashboard widgets project strictly from a bounded view at the current hour `H` (`docs/adr/1402-dashboard-family-architecture.md`) and never read future hours (`H + 1`).
+
+During live playback, only row rank positions glide (`bars` and `table`), and `glideDurationForSpeed` disables gliding above 168 hours/second. For video exports, viewers expect smooth bar and meter motion between recorded hours without inventing unrecorded values or breaking the bounded-view contract.
+
+### Decision
+
+1. **Ease-after-change (`prev -> H`) on a single opt-in `LaneBinding.motion` mechanism.**
+   - Live playback leaves `binding.motion` unset, preserving live defaults and playback cost unchanged.
+   - Offline export provides `binding.motion = { easeValues: true, glideDurationMs, nowMs, speed }` driven by the export frame's deterministic virtual clock (`frameIndex * 1000 / fps`).
+   - `glideDurationForSpeed` honors `overrideMs` when supplied so export is not constrained by the live 168 h/s cutoff.
+
+2. **Animated geometry vs. honest recorded figures.**
+   - **Bars (`bars`)** ease drawn bar widths/lengths and row rank positions from the previously rendered hour (`before`) to the current hour `H` using cubic ease-out.
+   - **Meters (`meters`)** ease drawn track and threshold fill fractions from `before` to `H`.
+   - **Tables (`table`)** glide rank-reordered rows using the supplied `glideDurationMs`.
+   - **Numeric labels and readouts always show the exact recorded value at `H`.** At high speeds, the drawn bar or meter trails its printed label by up to `glideDurationMs`.
+   - **The remaining families (`time-chart`, `timeline`, `matrix`, `cards`, `flow`, `tree`, `deck`) step on recorded hours** without geometric interpolation.
+
+3. **Strict snap boundaries.**
+   - Any transition to or from a missing value (`notRecorded` or `notApplicable`), any newly appearing row, and any continuity discontinuity (seek, load boundary, unrecorded gap card, or skip-cut card) snaps immediately to `H` without easing.
+   - Zero future reads are introduced; `BoundedReadView` and `check-future-reads.mjs` remain unchanged.
+
+### Consequences
+
+- Widget and page exports remain 100% faithful to recorded campaign hours and preserve the bounded-view invariant.
+- Bars and meters move smoothly across sub-hour frames at 30 and 60 fps while keeping numeric figures exact.
+- Live playback incurs zero extra work because `binding.motion` is absent outside export presentation mode.
