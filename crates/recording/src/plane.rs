@@ -175,7 +175,7 @@ impl Words {
 
 #[derive(Clone, Debug, Default)]
 struct Touched {
-    since: Option<Hour>,
+    since: Option<(Hour, Hour)>,
     ordinals: Vec<u32>,
 }
 
@@ -225,8 +225,8 @@ fn differs(before: &Plane, after: &Plane, ordinal: usize) -> bool {
     }
 }
 
-pub(crate) fn delta(before: &Plane, after: &Plane, since: Hour) -> Delta {
-    let (mut ordinals, compared): (Vec<u32>, usize) = match after.touched_since(since) {
+pub(crate) fn delta(before: &Plane, after: &Plane, from: Hour, to: Hour) -> Delta {
+    let (mut ordinals, compared): (Vec<u32>, usize) = match after.touched_since(from).or_else(|| before.touched_since(to)) {
         Some(touched) => (touched.iter().copied().filter(|&ordinal| differs(before, after, ordinal as usize)).collect(), touched.len()),
         None => {
             let len = before.len().max(after.len());
@@ -243,13 +243,13 @@ impl Plane {
         Self { kind, words: Words::new(width(kind)), states: Vec::new(), reasons: Vec::new(), heap: Vec::new(), garbage: 0, touched: Touched::default() }
     }
 
-    pub(crate) fn track(&mut self, since: Option<Hour>) {
+    pub(crate) fn track(&mut self, since: Option<(Hour, Hour)>) {
         self.touched.since = since;
         self.touched.ordinals.clear();
     }
 
     pub(crate) fn touched_since(&self, hour: Hour) -> Option<&[u32]> {
-        self.touched.since.filter(|&from| from <= hour).map(|_| self.touched.ordinals.as_slice())
+        self.touched.since.filter(|&(from, to)| from <= hour && hour <= to).map(|_| self.touched.ordinals.as_slice())
     }
 
     pub fn len(&self) -> usize {

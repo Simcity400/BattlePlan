@@ -51,7 +51,7 @@ impl Buffer {
     fn move_to(&mut self, first: Hour, epoch: Option<&Epoch>, hour: Hour, open: impl FnOnce(&mut Plane, Option<Box<dyn Cursor>>) -> Result<Box<dyn Cursor>, Refusal>) -> Result<(), Refusal> {
         let plane = Arc::get_mut(&mut self.plane).expect("a buffer is moved only while no answer holds it");
         let forward = self.epoch == Some(first) && self.hour <= hour;
-        let from = Some(self.hour);
+        let from = Some((self.hour, hour));
         let moved = if forward && self.decoding && self.finished {
             plane.track(from);
             Ok(())
@@ -67,6 +67,7 @@ impl Buffer {
                 }
             } else {
                 plane.assign(&epoch.snapshot);
+                plane.track(Some((first, hour)));
                 plane.apply(&epoch.changes, 0..target);
             }
             self.decoding = false;
@@ -82,6 +83,7 @@ impl Buffer {
             };
             opened.and_then(|held| {
                 self.decoding = true;
+                plane.track(Some((first, hour)));
                 self.decoder.insert(held).advance(plane, hour).map_err(refusal)
             })
         };

@@ -190,8 +190,7 @@ impl RowSlots {
             return Arc::clone(held);
         }
         let mut index: Vec<u32> = Vec::new();
-        for at in 0..rows.values.ordinals() as u32 {
-            let Some(row) = rows.values.key(at) else { continue };
+        for (at, row) in (0u32..).map_while(|at| rows.values.key(at).map(|row| (at, row))) {
             if (row >> 64) as usize != table {
                 continue;
             }
@@ -270,7 +269,7 @@ fn standing_at(registration: Registration, tables: &[(RecordedTable, Vec<usize>,
 enum Move {
     Status,
     Place,
-    Delta { died: Vec<u32>, born: Vec<u32>, cells: Vec<Vec<u32>> },
+    Delta { died: Vec<u32>, born: Vec<u32>, reborn: Vec<u32>, cells: Vec<Vec<u32>> },
 }
 
 impl Move {
@@ -278,7 +277,7 @@ impl Move {
         match self {
             Move::Status => false,
             Move::Place => true,
-            Move::Delta { born, .. } => !born.is_empty(),
+            Move::Delta { born, reborn, .. } => !born.is_empty() || !reborn.is_empty(),
         }
     }
 }
@@ -296,8 +295,21 @@ pub struct Followed {
     store: Store,
     slots: Vec<Vec<u32>>,
     held: Vec<Option<i32>>,
+    seen: Vec<bool>,
     steppable: bool,
     standing: Standing,
+}
+
+fn has_rows(read: &Took<'_>) -> Option<bool> {
+    match read {
+        Err(_) => Some(false),
+        Ok(Read::Log(_)) => None,
+        Ok(Read::Table(alive, _)) => match alive.standing {
+            Standing::Complete => Some(true),
+            Standing::Truncated { .. } => None,
+            _ => Some(false),
+        },
+    }
 }
 
 impl Followed {
@@ -370,6 +382,7 @@ impl Followed {
             store,
             slots: vec![Vec::new(); tables.len()],
             held: vec![None; tables.len()],
+            seen: vec![false; tables.len()],
             steppable: true,
             standing: Standing::Complete,
         };
@@ -385,6 +398,7 @@ impl Followed {
                 let filled = fill(&mut followed.store, table.index(), declared, took, &mut followed.slots[at], placing.get(at).and_then(Option::as_ref), whole, work)?;
                 if filled.rows {
                     followed.held[at] = Some(step);
+                    followed.seen[at] = true;
                 }
                 followed.steppable &= filled.exact;
             }
@@ -395,17 +409,17 @@ impl Followed {
         Ok(followed)
     }
 
-    fn analyse(&self, from: i32, src: &[Took<'_>], dst: &[Took<'_>], held: &[Option<i32>], seed: bool, work: &mut Work) -> Option<Vec<Move>> {
+    #[expect(clippy::too_many_arguments, reason = "the step's two hours and their reads, the rows the store holds and has held per table, and whether it seeds the hour before")]
+    fn analyse(&self, (from, to): (i32, i32), src: &[Took<'_>], dst: &[Took<'_>], held: &[Option<i32>], seen: &[bool], seed: bool, work: &mut Work) -> Option<Vec<Move>> {
         let mut moves = Vec::with_capacity(dst.len());
-        for ((after, before), held) in dst.iter().zip(src).zip(held) {
+        for (((after, before), held), &seen) in dst.iter().zip(src).zip(held).zip(seen) {
+            let (had, has) = (has_rows(before)?, has_rows(after)?);
+            if seen && !(had && has) {
+                return None;
+            }
             let rows = match after {
-                Err(_) => None,
-                Ok(Read::Log(_)) => return None,
-                Ok(Read::Table(alive, columns)) => match alive.standing {
-                    Standing::Complete => Some((alive, columns)),
-                    Standing::Truncated { .. } => return None,
-                    _ => None,
-                },
+                Ok(Read::Table(alive, columns)) if has => Some((alive, columns)),
+                _ => None,
             };
             let Some((alive, columns)) = rows else {
                 if seed && held.is_some() {
@@ -418,24 +432,24 @@ impl Followed {
                 None => moves.push(Move::Place),
                 Some(hour) if hour == from => {
                     let Ok(Read::Table(alive_before, columns_before)) = before else { return None };
-                    let keys = alive.keys.delta(&alive_before.keys, from)?;
+                    let keys = alive.keys.delta(&alive_before.keys, from, to)?;
                     work.compared += keys.compared as u64;
-                    let (mut died, mut born) = (Vec::new(), Vec::new());
+                    let (mut died, mut born, mut reborn) = (Vec::new(), Vec::new(), Vec::new());
                     for &ordinal in &keys.ordinals {
-                        if alive_before.keys.born(ordinal).is_some() {
-                            died.push(ordinal);
-                        }
-                        if alive.keys.born(ordinal).is_some() {
-                            born.push(ordinal);
+                        match (alive_before.keys.born(ordinal).is_some(), alive.keys.born(ordinal).is_some()) {
+                            (true, false) => died.push(ordinal),
+                            (false, true) => born.push(ordinal),
+                            (true, true) if seed => reborn.push(ordinal),
+                            _ => {}
                         }
                     }
                     let mut cells = Vec::with_capacity(columns.len());
                     for (now, then) in columns.iter().zip(columns_before) {
-                        let changed = now.values.delta(&then.values, from)?;
+                        let changed = now.values.delta(&then.values, from, to)?;
                         work.compared += changed.compared as u64;
                         cells.push(changed.ordinals);
                     }
-                    moves.push(Move::Delta { died, born, cells });
+                    moves.push(Move::Delta { died, born, reborn, cells });
                 }
                 Some(_) => return None,
             }
@@ -446,7 +460,7 @@ impl Followed {
     fn placeable(moves: &[Move], dst: &[Took<'_>], placing: &[Option<Placing<'_, '_>>]) -> bool {
         moves.iter().zip(dst).zip(placing).all(|((step, read), placing)| match (step, read) {
             (Move::Status, _) => true,
-            (Move::Delta { born, .. }, _) => born.is_empty() || placing.as_ref().is_some_and(|placing| born.iter().all(|&ordinal| placing.slot(ordinal).is_some())),
+            (Move::Delta { born, reborn, .. }, _) => (born.is_empty() && reborn.is_empty()) || placing.as_ref().is_some_and(|placing| born.iter().chain(reborn).all(|&ordinal| placing.slot(ordinal).is_some())),
             (Move::Place, Ok(Read::Table(alive, _))) => placing.as_ref().is_some_and(|placing| (0..alive.keys.ordinals() as u32).filter(|&ordinal| alive.keys.born(ordinal).is_some()).all(|ordinal| placing.slot(ordinal).is_some())),
             (Move::Place, _) => false,
         })
@@ -466,21 +480,24 @@ impl Followed {
                     let placing = placing.get(at).and_then(Option::as_ref);
                     fill(&mut self.store, index, declared, read, &mut self.slots[at], placing, false, work)?;
                     self.held[at] = Some(hour);
+                    self.seen[at] = true;
                 }
-                Move::Delta { died, born, cells } => {
+                Move::Delta { died, born, reborn, cells } => {
                     let status = status_of(&mut self.store, read)?;
                     self.store.status(index, status, true, None, false)?;
                     let (Ok(Read::Table(alive, columns)), Some(placing)) = (read, placing.get(at)) else { return Err(io::Error::new(io::ErrorKind::InvalidData, "a stepped table read no rows")) };
                     let slots = &mut self.slots[at];
-                    for &ordinal in died {
+                    let moved: Vec<u32> = reborn.iter().copied().filter(|&ordinal| slot_at(slots, ordinal) != placing.as_ref().and_then(|placing| placing.slot(ordinal))).collect();
+                    for &ordinal in died.iter().chain(&moved) {
                         if let Some(slot) = slot_at(slots, ordinal) {
                             self.store.table(index)?.delete(slot)?;
                             set_slot(slots, ordinal, UNPLACED);
                             work.keys_placed += 1;
                         }
                     }
+                    let born: Vec<u32> = born.iter().chain(&moved).copied().collect();
                     let mut placed: Vec<u32> = Vec::with_capacity(born.len());
-                    for &ordinal in born {
+                    for &ordinal in &born {
                         let (Some(key), Some(slot)) = (alive.keys.key(ordinal), placing.as_ref().and_then(|placing| placing.slot(ordinal))) else {
                             return Err(io::Error::new(io::ErrorKind::InvalidData, "a row born while following has no recorded slot"));
                         };
@@ -492,7 +509,7 @@ impl Followed {
                     placed.sort_unstable();
                     for ((&column, answer), changed) in declared.iter().zip(columns).zip(cells) {
                         let kind = self.store.kinds(index)[column];
-                        for &ordinal in born {
+                        for &ordinal in &born {
                             if let Some(slot) = slot_at(slots, ordinal) {
                                 put(&mut self.store, index, column, kind, slot, &answer.values.at(ordinal), Write::Always, work)?;
                             }
@@ -504,6 +521,7 @@ impl Followed {
                         }
                     }
                     self.held[at] = Some(hour);
+                    self.seen[at] = true;
                 }
             }
         }
@@ -697,14 +715,16 @@ impl<'r> Rows<'r> {
 
 fn chain(kept: &Followed, from: i32, before: Option<i32>, hour: i32, reads: &Reads<'_>, work: &mut Work) -> Option<Chain> {
     let mut held = kept.held.clone();
+    let mut seen = kept.seen.clone();
     let mut chain: Chain = Vec::new();
     let mut source = from;
     for (target, seed) in [(before, true), (Some(hour), false)] {
         let Some(target) = target.filter(|&target| target != source) else { continue };
-        let moves = kept.analyse(source, reads_at(reads, source)?, reads_at(reads, target)?, &held, seed, work)?;
-        for (held, step) in held.iter_mut().zip(&moves) {
+        let moves = kept.analyse((source, target), reads_at(reads, source)?, reads_at(reads, target)?, &held, &seen, seed, work)?;
+        for ((held, seen), step) in held.iter_mut().zip(&mut seen).zip(&moves) {
             if !matches!(step, Move::Status) {
                 *held = Some(target);
+                *seen = true;
             }
         }
         chain.push((target, moves));
