@@ -1,12 +1,13 @@
 use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::sync::Arc;
+use std::time::Instant;
 
 use dataset::level::{Held, Population};
 use dataset::stream::{Decoder, Kind};
 use dataset::keyed::NameKey;
 use dataset::{Facts, Instance, Registration, Seed, State};
-use recording::{AliveAt, Answers, At, Batch, Carried, CarriedAt, Cell, ColumnAt, ColumnId, Field, Keys, LogAt, Reader, Refusal, Revision, RunId, Scalar, Slot, Standing, StringId, TableId};
+use recording::{AliveAt, Answers, At, Batch, Carried, CarriedAt, Cell, ColumnAt, ColumnId, Field, Generation, Keys, LogAt, Reader, Refusal, Revision, RunId, Scalar, Slot, Standing, StringId, TableId};
 use recording_format::{FormKind, Key};
 use recording_format::forms::{total_number, total_status};
 use replay_columnar::manifest::Status;
@@ -314,13 +315,11 @@ impl Followed {
         Ok(())
     }
 
-    #[expect(clippy::too_many_arguments, reason = "a fresh build's dataset, its stamp and the hours it reads")]
-    fn build(registration: Registration, instance: Instance, facts: &Facts, (revision, run): (Revision, RunId), before: Option<i32>, hour: i32, reads: &Reads<'_>, work: &mut Work) -> io::Result<Followed> {
+    fn build(registration: Registration, instance: Instance, facts: &Facts, (revision, run): (Revision, RunId), hour: i32, read: &[Took<'_>], work: &mut Work) -> io::Result<Followed> {
         let driver = Driver::new(&[registration], facts);
-        let tables = driver.tables().to_vec();
-        let first = before.unwrap_or(hour);
+        let tables = driver.tables().len();
         let mut store = store()?;
-        store.begin_run(first);
+        store.begin_run(hour);
         let mut followed = Followed {
             fold: Folding::open(registration, &instance, facts),
             settled: Settled { log: registration.streams() == Some(Kind::Log), ..Settled::default() },
@@ -328,38 +327,47 @@ impl Followed {
             instance,
             revision,
             run,
-            built: first,
+            built: hour,
             hour,
             driver,
             store,
-            slots: vec![Vec::new(); tables.len()],
-            held: vec![None; tables.len()],
-            seen: vec![false; tables.len()],
-            rows: vec![None; tables.len()],
+            slots: vec![Vec::new(); tables],
+            held: vec![None; tables],
+            seen: vec![false; tables],
+            rows: vec![None; tables],
             steppable: true,
             standing: Standing::Complete,
         };
-        let steps: Vec<(i32, bool)> = match before {
-            Some(before) => vec![(before, true), (hour, false)],
-            None => vec![(hour, true)],
-        };
-        for (step, whole) in steps {
-            let read = reads_at(reads, step).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, format!("the hour {step} was not read")))?;
-            followed.store.begin_hour(step, &[])?;
-            for (at, ((table, declared, _), took)) in tables.iter().zip(read).enumerate() {
-                let filled = fill(&mut followed.store, table.index(), declared, took, &mut followed.slots[at], whole, work)?;
-                if filled.rows {
-                    followed.held[at] = Some(step);
-                    followed.seen[at] = true;
-                }
-                followed.steppable &= filled.exact;
-            }
-            followed.feed(step, whole, work)?;
-        }
-        followed.standing = standing_at(registration, &tables, reads_at(reads, hour).unwrap_or(&[]));
-        followed.rows = reads_at(reads, hour).unwrap_or(&[]).iter().map(has_rows).collect();
+        followed.fill_hour(hour, read, true, work)?;
         work.built += 1;
         Ok(followed)
+    }
+
+    fn fill_hour(&mut self, hour: i32, read: &[Took<'_>], whole: bool, work: &mut Work) -> io::Result<()> {
+        let tables = self.driver.tables().to_vec();
+        self.store.begin_hour(hour, &[])?;
+        for (at, ((table, declared, _), took)) in tables.iter().zip(read).enumerate() {
+            let filled = fill(&mut self.store, table.index(), declared, took, &mut self.slots[at], whole, work)?;
+            if filled.rows {
+                self.held[at] = Some(hour);
+                self.seen[at] = true;
+            }
+            self.steppable &= filled.exact;
+        }
+        self.feed(hour, whole, work)?;
+        self.hour = hour;
+        self.standing = standing_at(self.registration, &tables, read);
+        self.rows = read.iter().map(has_rows).collect();
+        Ok(())
+    }
+
+    fn step_to(&mut self, hour: i32, read: &[Took<'_>], seed: bool, work: &mut Work) -> io::Result<bool> {
+        let Some(moves) = Followed::analyse(self.hour, &self.rows, read, &self.held, &self.seen, seed, work).filter(|moves| Followed::placeable(moves, read)) else { return Ok(false) };
+        self.step(hour, &moves, read, work)?;
+        self.hour = hour;
+        self.standing = standing_at(self.registration, self.driver.tables(), read);
+        work.stepped += 1;
+        Ok(true)
     }
 
     fn analyse(from: i32, had: &[Option<bool>], dst: &[Took<'_>], held: &[Option<i32>], seen: &[bool], seed: bool, work: &mut Work) -> Option<Vec<Move>> {
@@ -383,8 +391,8 @@ impl Followed {
             match *held {
                 None => moves.push(Move::Place),
                 Some(hour) if hour == from => {
-                    let mut listed = |touched: Option<&[u32]>| {
-                        touched.map(|touched| {
+                    let mut listed = |touched: Option<&[u32]>, len: usize| {
+                        touched.filter(|touched| touched.len() < len).map(|touched| {
                             let mut ordinals = touched.to_vec();
                             ordinals.sort_unstable();
                             ordinals.dedup();
@@ -392,8 +400,8 @@ impl Followed {
                             ordinals
                         })
                     };
-                    let touched = listed(alive.keys.touched_since(from));
-                    let cells = columns.iter().map(|column| listed(column.values.touched_since(from))).collect();
+                    let touched = listed(alive.keys.touched_since(from), alive.keys.ordinals());
+                    let cells = columns.iter().map(|column| listed(column.values.touched_since(from), column.values.ordinals())).collect();
                     moves.push(Move::Delta { touched, cells, seed });
                 }
                 Some(_) => return None,
@@ -514,31 +522,27 @@ struct Plan<'r> {
     instance: Instance,
     kept: Option<Followed>,
     way: Way,
-    tables: Vec<(RecordedTable, Vec<usize>, bool)>,
-    hours: Vec<(i32, Vec<TableAsk<'r>>)>,
+    before: Option<(i32, Vec<TableAsk<'r>>)>,
+    at: Option<Vec<TableAsk<'r>>>,
 }
 
 pub struct Rows<'r> {
     plans: Vec<Plan<'r>>,
     revision: Revision,
+    line: recording::LineId,
     run: RunId,
     before: Option<i32>,
     hour: i32,
 }
 
-type Reads<'r> = Vec<(i32, Vec<Took<'r>>)>;
-
-fn reads_at<'a, 'r>(reads: &'a Reads<'r>, hour: i32) -> Option<&'a [Took<'r>]> {
-    reads.iter().find(|(at, _)| *at == hour).map(|(_, held)| held.as_slice())
-}
-
-type Chain = Vec<(i32, Vec<Move>)>;
-
 impl<'r> Rows<'r> {
-    pub fn plan(batch: &mut Batch<'r>, asked: Vec<Asked>, facts: &Facts, run: RunId, before: Option<&At>, at: &At) -> Rows<'r> {
+    pub fn plan(pre: &mut Batch<'r>, batch: &mut Batch<'r>, asked: Vec<Asked>, facts: &Facts, run: RunId, before: Option<&At>, at: &At) -> Rows<'r> {
+        Rows::planned(Some(pre), batch, asked, facts, run, before, at)
+    }
+
+    fn planned(mut pre: Option<&mut Batch<'r>>, batch: &mut Batch<'r>, asked: Vec<Asked>, facts: &Facts, run: RunId, before: Option<&At>, at: &At) -> Rows<'r> {
         let hour = at.hour;
-        let before = before.map(|before| before.hour);
-        let at_hour = |hour: i32| At { hour, ..*at };
+        let before = before.map(|before| before.hour).filter(|_| pre.is_some());
         let plans = asked
             .into_iter()
             .map(|Asked { registration, instance, kept }| {
@@ -556,96 +560,106 @@ impl<'r> Rows<'r> {
                     Some(kept) => kept.driver.tables().to_vec(),
                     None => Driver::new(&[registration], facts).tables().to_vec(),
                 };
-                let mut hours: Vec<i32> = match way {
-                    Way::Reuse => Vec::new(),
-                    Way::Step { .. } => [before, Some(hour)].into_iter().flatten().collect(),
-                    Way::Fresh => [before, Some(hour)].into_iter().flatten().collect(),
+                let seeds = match way {
+                    Way::Reuse => None,
+                    Way::Step { from } => before.filter(|&before| before != from),
+                    Way::Fresh => before,
                 };
-                hours.sort_unstable();
-                hours.dedup();
-                let hours = hours.iter().map(|&read| (read, ask_tables(batch, &at_hour(read), &tables))).collect();
-                Plan { registration, instance, kept, way, tables, hours }
+                let before = match (seeds, pre.as_deref_mut()) {
+                    (Some(seed), Some(pre)) => Some((seed, ask_tables(pre, &At { hour: seed, ..*at }, &tables))),
+                    _ => None,
+                };
+                let at = (!matches!(way, Way::Reuse)).then(|| ask_tables(batch, at, &tables));
+                Plan { registration, instance, kept, way, before, at }
             })
             .collect();
-        Rows { plans, revision: at.revision, run, before, hour }
+        Rows { plans, revision: at.revision, line: at.line, run, before, hour }
     }
 
     pub fn hours(&self) -> u64 {
-        let mut hours: Vec<i32> = self.plans.iter().flat_map(|plan| plan.hours.iter().map(|(hour, _)| *hour)).collect();
+        let mut hours: Vec<i32> = self.plans.iter().flat_map(|plan| plan.before.iter().map(|(hour, _)| *hour).chain(plan.at.as_ref().map(|_| self.hour))).collect();
         hours.sort_unstable();
         hours.dedup();
         hours.len() as u64
     }
 
-    pub fn fresh(batch: &mut Batch<'r>, asked: &[(Registration, &Instance)], facts: &Facts, run: RunId, before: Option<&At>, at: &At) -> Rows<'r> {
+    pub fn fresh(batch: &mut Batch<'r>, asked: &[(Registration, &Instance)], facts: &Facts, run: RunId, at: &At) -> Rows<'r> {
         let asked = asked.iter().map(|(registration, instance)| Asked { registration: *registration, instance: (*instance).clone(), kept: None }).collect();
-        Rows::plan(batch, asked, facts, run, before, at)
+        Rows::planned(None, batch, asked, facts, run, None, at)
     }
 
-    pub fn assemble(self, answers: &mut Answers<'r>, facts: &Facts, work: &mut Work) -> Result<Vec<Followed>, Refusal> {
-        let Rows { plans, revision, run, before, hour } = self;
-        let mut out: Vec<Followed> = Vec::with_capacity(plans.len());
-        for mut plan in plans {
-            let mut reads: Reads<'r> = Vec::with_capacity(plan.hours.len());
-            for (at, asks) in std::mem::take(&mut plan.hours) {
-                reads.push((at, took(answers, asks)?));
+    pub fn seed(&mut self, answers: &mut Answers<'r>, facts: &Facts, work: &mut Work) -> Result<(), Refusal> {
+        let (revision, run) = (self.revision, self.run);
+        for plan in &mut self.plans {
+            let Some((before, asks)) = plan.before.take() else { continue };
+            let read = took(answers, asks)?;
+            let stepped = match plan.kept.as_mut() {
+                Some(kept) => kept.step_to(before, &read, true, work).map_err(|error| refused(NOT_ASSEMBLED, format!("the hour {before} could not be stepped to: {error}")))?,
+                None => false,
+            };
+            if !stepped {
+                plan.kept = Some(Followed::build(plan.registration, plan.instance.clone(), facts, (revision, run), before, &read, work).map_err(|error| refused(NOT_ASSEMBLED, format!("the hour {before} could not be assembled from its rows: {error}")))?);
+                plan.way = Way::Fresh;
             }
-            let Plan { registration, instance, kept, way, tables, .. } = plan;
-            let stepped = match (way, kept) {
+        }
+        Ok(())
+    }
+
+    pub fn assemble(self, answers: &mut Answers<'r>, reader: &'r Reader, generation: &Generation, deadline: Option<Instant>, facts: &Facts, work: &mut Work) -> Result<Vec<Followed>, Refusal> {
+        let Rows { plans, revision, line, run, before, hour } = self;
+        let mut out: Vec<Followed> = Vec::with_capacity(plans.len());
+        for plan in plans {
+            let Plan { registration, instance, kept, way, at, .. } = plan;
+            let read = match at {
+                Some(asks) => took(answers, asks)?,
+                None => Vec::new(),
+            };
+            let assembled = |error: io::Error| refused(NOT_ASSEMBLED, format!("the hour {hour} could not be assembled from its rows: {error}"));
+            let followed = match (way, kept) {
                 (Way::Reuse, Some(kept)) => {
                     work.reused += 1;
-                    out.push(kept);
-                    continue;
+                    kept
                 }
-                (Way::Step { from }, Some(mut kept)) => chain(&kept, from, before, hour, &reads, work)
-                    .filter(|chain| chain.iter().all(|(target, moves)| reads_at(&reads, *target).is_some_and(|dst| Followed::placeable(moves, dst))))
-                    .and_then(|chain| {
-                        let stepped = chain.iter().try_for_each(|(target, moves)| kept.step(*target, moves, reads_at(&reads, *target).unwrap_or(&[]), work));
-                        stepped.is_ok().then(|| {
-                            kept.hour = hour;
-                            kept.standing = standing_at(registration, &tables, reads_at(&reads, hour).unwrap_or(&[]));
-                            work.stepped += 1;
-                            kept
-                        })
-                    }),
-                _ => None,
-            };
-            let followed = match stepped {
-                Some(kept) => kept,
-                None => Followed::build(registration, instance, facts, (revision, run), before, hour, &reads, work).map_err(|error| refused(NOT_ASSEMBLED, format!("the hour {hour} could not be assembled from its rows: {error}")))?,
+                (Way::Step { .. }, Some(mut kept)) => match kept.step_to(hour, &read, false, work).map_err(assembled)? {
+                    true => kept,
+                    false => {
+                        let at = |hour: i32| At { revision, line, hour };
+                        Rows::rebuilt(reader, generation, deadline, (registration, instance), facts, (run, before.map(at), at(hour)), work)?
+                    }
+                },
+                (Way::Fresh, Some(mut kept)) => {
+                    kept.fill_hour(hour, &read, false, work).map_err(assembled)?;
+                    kept
+                }
+                _ => Followed::build(registration, instance, facts, (revision, run), hour, &read, work).map_err(assembled)?,
             };
             out.push(followed);
         }
         Ok(out)
     }
 
-    pub fn logged(self, answers: &mut Answers<'r>, facts: &Facts) -> Result<Vec<Result<Vec<dataset::log::Entry>, String>>, Refusal> {
-        let mut work = Work::default();
-        Ok(self.assemble(answers, facts, &mut work)?.into_iter().map(Followed::logged).collect())
-    }
-}
-
-fn chain(kept: &Followed, from: i32, before: Option<i32>, hour: i32, reads: &Reads<'_>, work: &mut Work) -> Option<Chain> {
-    let mut held = kept.held.clone();
-    let mut seen = kept.seen.clone();
-    let mut had = kept.rows.clone();
-    let mut chain: Chain = Vec::new();
-    let mut source = from;
-    for (target, seed) in [(before, true), (Some(hour), false)] {
-        let Some(target) = target.filter(|&target| target != source) else { continue };
-        let dst = reads_at(reads, target)?;
-        let moves = Followed::analyse(source, &had, dst, &held, &seen, seed, work)?;
-        had = dst.iter().map(has_rows).collect();
-        for ((held, seen), step) in held.iter_mut().zip(&mut seen).zip(&moves) {
-            if !matches!(step, Move::Status) {
-                *held = Some(target);
-                *seen = true;
+    fn rebuilt(reader: &'r Reader, generation: &Generation, deadline: Option<Instant>, (registration, instance): (Registration, Instance), facts: &Facts, (run, before, hour): (RunId, Option<At>, At), work: &mut Work) -> Result<Followed, Refusal> {
+        let tables = Driver::new(&[registration], facts).tables().to_vec();
+        let mut batch = reader.batch(generation);
+        let asks: Vec<(i32, Vec<TableAsk<'r>>)> = before.into_iter().chain([hour]).map(|at| (at.hour, ask_tables(&mut batch, &at, &tables))).collect();
+        let mut answers = batch.run(deadline);
+        work.batches += 1;
+        let mut followed: Option<Followed> = None;
+        for (at, asks) in asks {
+            let read = took(&mut answers, asks)?;
+            let assembled = |error: io::Error| refused(NOT_ASSEMBLED, format!("the hour {at} could not be assembled from its rows: {error}"));
+            match followed.as_mut() {
+                None => followed = Some(Followed::build(registration, instance.clone(), facts, (hour.revision, run), at, &read, work).map_err(assembled)?),
+                Some(held) => held.fill_hour(at, &read, false, work).map_err(assembled)?,
             }
         }
-        chain.push((target, moves));
-        source = target;
+        followed.ok_or_else(|| refused(NOT_ASSEMBLED, format!("the hour {} was not read", hour.hour)))
     }
-    Some(chain)
+
+    pub fn logged(self, answers: &mut Answers<'r>, reader: &'r Reader, generation: &Generation, facts: &Facts) -> Result<Vec<Result<Vec<dataset::log::Entry>, String>>, Refusal> {
+        let mut work = Work::default();
+        Ok(self.assemble(answers, reader, generation, None, facts, &mut work)?.into_iter().map(Followed::logged).collect())
+    }
 }
 
 #[derive(Default)]
