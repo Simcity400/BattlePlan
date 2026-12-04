@@ -6,14 +6,16 @@ use dataset::stream_replay::{HistoryEvent, HistoryReplay, Run};
 use views::common::COUNTRY;
 use views::series::{HOLDERS, Labels};
 use views::{Base, Beside, Choose, Family, Gain, OptionSpec, Options, Program, Read, Side, Slice, Stepping, View};
+use widget_core::date::format_day;
 use widget_core::format::{FormatOptions, format_value};
 use widget_core::model::{Darkness, Paint, Valid};
 use widget_core::value::Reason;
-use widget_core::{Format, Text, TextValue, Value};
+use widget_core::{Fixed, Format, Text, TextValue, Value};
 use widget_timeline::{Gap, Since, TimelineBuilder, TimelineDelta, TimelineModel, Until};
 
 use crate::active_research_view::FOLDERS_OPTION;
-use crate::history::{Ending, HISTORY, HOLDER_MEMBER, Outcome, Spot, TECHNOLOGIES, lane_holder_slot, lane_slot_index, run_tech_id, spot, spot_holder_slot};
+use crate::history::{Ending, HISTORY, HOLDER_MEMBER, Outcome, SlotReading, Spot, TECHNOLOGIES, lane_holder_slot, lane_slot_index, run_tech_id, spot, spot_holder_slot};
+use crate::pieces::pieces;
 use crate::slots::{COL_FOLDER_KEY, COL_PROGRESS, COL_SLOT, COL_STATUS, FOLDERS, SLOTS, STATUS_RESEARCHING};
 
 pub const CHOOSE: &str = "Choose a country to see its research.";
@@ -216,6 +218,26 @@ pub const OUTCOME_NOT_RECORDED: &str = "Outcome not recorded";
 pub const IDLE: &str = "Idle";
 pub const OPENED: &str = "Opened";
 pub const NOT_YET_OPENED: &str = "Not yet opened";
+pub const PROGRESS: &str = "Progress";
+pub const READ: &str = "Read";
+pub const SAVED: &str = "Saved progress";
+const PROGRESS_UNREAD: &str = "Research progress was not recorded";
+
+fn saved_days(raw: i64) -> String {
+    let rounded = (i128::from(raw).abs() * 10 + 50_000) / 100_000;
+    let sign = if raw < 0 && rounded != 0 { "-" } else { "" };
+    match rounded % 10 {
+        0 => format!("{sign}{} days saved", rounded / 10),
+        tenth => format!("{sign}{}.{tenth} days saved", rounded / 10),
+    }
+}
+
+fn progress_text(thousandths: i64) -> TextValue {
+    match Fixed::from_i64(thousandths, 3).ok().and_then(|pct| format_value(&Value::known(pct), &Format::Progress, &FormatOptions::default()).ok()) {
+        Some(formatted) => known(&formatted.drawn),
+        None => TextValue::NotRecorded(reason(PROGRESS_UNREAD)),
+    }
+}
 pub const CLOSED: &str = "Closed";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -338,6 +360,7 @@ struct Slot {
     runs: Vec<ClippedRun>,
     every: Vec<(i32, i32)>,
     open: Vec<ClippedRun>,
+    reads: Vec<(i32, i32, (SlotReading, Option<i32>))>,
 }
 
 pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimelineModel>, String> {
@@ -391,6 +414,12 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
             }
             Spot::Covered { member: HOLDER_MEMBER, .. } => holder.extend(clip_run_to_stints(&run, &stints, hour).into_iter().map(|r| (r.start, r.end.unwrap_or(hour)))),
             Spot::Covered { member, .. } => slots.entry(member).or_default().open.extend(clip_run_to_stints(&run, &stints, hour)),
+            Spot::Read { lane } => {
+                let Some(reading) = SlotReading::unpack(run.lane) else { continue };
+                let read = (!run.held_before).then_some(run.start);
+                let reads = clip_run_to_stints(&Run { lane, ..run }, &stints, hour).into_iter().map(|r| (r.start, r.end.unwrap_or(hour), (reading, read)));
+                slots.entry(lane_slot_index(lane)).or_default().reads.extend(reads);
+            }
         }
     }
     holder.sort_unstable();
@@ -448,7 +477,9 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     }
 
     for (slot_index, slot) in slots {
-        let Slot { runs: mut slot_runs, mut every, open } = slot;
+        let Slot { runs: mut slot_runs, mut every, open, reads } = slot;
+        let progress: Vec<(i32, i32, (SlotReading, Option<i32>))> = reads.iter().copied().filter(|(_, _, (r, _))| !matches!(r, SlotReading::Saved(_))).collect();
+        let saved: Vec<(i32, i32, (SlotReading, Option<i32>))> = reads.iter().copied().filter(|(_, _, (r, _))| matches!(r, SlotReading::Saved(_))).collect();
         every.sort_unstable();
         let lane_key = format!("slot:{slot_index}");
         let lane = b.lane(&lane_key, known(&format!("Slot {}", slot_index + 1)));
@@ -461,27 +492,37 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
             let status = journal.status(run.id);
             let figure = (status == IN_PROGRESS && run.end.is_none()).then(|| live_progress.get(&slot_index).map(String::as_str)).flatten();
             let label = with_figure(name, figure);
-            let id = format!("{}@{}#{}", run.key, run.start, run.id);
-            let mut entry = if run.end.is_some_and(|e| e.max(run.start) == run.start) {
-                b.event(&lane_key, &id, run.start)
-            } else {
-                b.run(&lane_key, &id, run.start, run.end.map(|e| e.max(run.start)))
-            };
-            entry = entry
-                .label(label)
-                .since(if run.held_before { Since::HeldBefore } else { Since::Seen })
-                .until(if run.unseen { Until::Unseen } else { Until::Seen })
-                .fact(STATUS, known(status));
-            if let Some(n) = journal.took(run.id) {
-                entry = entry.fact(TOOK, known(&days(n)));
-            }
-            if let Some((_, from)) = (status == COMPLETED).then(|| journal.origin(run.id)).flatten() {
-                entry = entry.fact(STARTED_IN, known(&format!("Slot {}", from + 1)));
-            }
-            if matches!(status, COMPLETED | IN_PROGRESS)
-                && let Some(paint) = data_paint(paint)
-            {
-                entry.paint(paint);
+            let single = run.end.is_some_and(|e| e.max(run.start) == run.start);
+            let split = if status == IN_PROGRESS && !single { progress.as_slice() } else { &[] };
+            for piece in pieces(run.start, run.end.map(|e| e.max(run.start)), split, hour) {
+                let id = format!("{}@{}#{}", run.key, piece.start, run.id);
+                let mut entry = if single { b.event(&lane_key, &id, run.start) } else { b.run(&lane_key, &id, piece.start, piece.end) };
+                entry = entry
+                    .label(label.clone())
+                    .since(if piece.first && run.held_before { Since::HeldBefore } else { Since::Seen })
+                    .until(if piece.last && run.unseen { Until::Unseen } else { Until::Seen })
+                    .fact(STATUS, known(status));
+                if let Some((reading, read)) = piece.reading {
+                    let shown = match reading {
+                        SlotReading::Progress(thousandths) => progress_text(thousandths),
+                        SlotReading::Saved(_) | SlotReading::ProgressNotRecorded => TextValue::NotRecorded(reason(PROGRESS_UNREAD)),
+                    };
+                    entry = entry.fact(PROGRESS, shown);
+                    if let Some(read) = read {
+                        entry = entry.fact(READ, known(&format_day(read)));
+                    }
+                }
+                if let Some(n) = journal.took(run.id) {
+                    entry = entry.fact(TOOK, known(&days(n)));
+                }
+                if let Some((_, from)) = (status == COMPLETED).then(|| journal.origin(run.id)).flatten() {
+                    entry = entry.fact(STARTED_IN, known(&format!("Slot {}", from + 1)));
+                }
+                if matches!(status, COMPLETED | IN_PROGRESS)
+                    && let Some(paint) = data_paint(paint)
+                {
+                    entry.paint(paint);
+                }
             }
         }
         for stretch in &open {
@@ -491,12 +532,21 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
             }
             for (a, z) in without((stretch.start, reach), &every) {
                 let ongoing = stretch.end.is_none() && z == reach;
-                let _ = b
-                    .run(&lane_key, &format!("idle@{a}"), a, (!ongoing).then_some(z))
-                    .label(known(IDLE))
-                    .since(if a == stretch.start && stretch.held_before { Since::HeldBefore } else { Since::Seen })
-                    .until(if z == reach && stretch.unseen { Until::Unseen } else { Until::Seen })
-                    .fact(STATUS, known(IDLE));
+                for piece in pieces(a, (!ongoing).then_some(z), &saved, hour) {
+                    let mut entry = b
+                        .run(&lane_key, &format!("idle@{}", piece.start), piece.start, piece.end)
+                        .label(known(IDLE))
+                        .since(if piece.first && a == stretch.start && stretch.held_before { Since::HeldBefore } else { Since::Seen })
+                        .until(if piece.last && z == reach && stretch.unseen { Until::Unseen } else { Until::Seen })
+                        .fact(STATUS, known(IDLE));
+                    if let Some((SlotReading::Saved(raw), read)) = piece.reading {
+                        entry = entry.fact(SAVED, known(&saved_days(raw)));
+                        if let Some(read) = read {
+                            entry = entry.fact(READ, known(&format_day(read)));
+                        }
+                    }
+                    let _ = entry;
+                }
             }
         }
     }
@@ -565,7 +615,7 @@ mod tests {
     use widget_timeline::R;
 
     use super::*;
-    use crate::history::{covered_key, ended_key, pack_run_id, research_lane, technologies_columns};
+    use crate::history::{covered_key, ended_key, pack_run_id, read_key, research_lane, technologies_columns};
     use crate::slots::{STATUS_RESEARCHING, folders_columns, table_columns};
 
     fn holders_state(entries: &[(u32, &str, &str, i32, Option<i32>)]) -> State {
@@ -610,6 +660,9 @@ mod tests {
             (covered(3, 0), research_lane(3, 0), 15, 15, 20, false),
             (covered(3, 1), research_lane(3, 1), 15, 15, 20, false),
             (covered(3, 2), research_lane(3, 2), 15, 15, 20, false),
+            (read_key(3, 1).unwrap(), SlotReading::Progress(30_000).pack(), 0, 15, 17, true),
+            (read_key(3, 1).unwrap(), SlotReading::Progress(42_500).pack(), 0, 18, 20, true),
+            (read_key(7, 1).unwrap(), SlotReading::Saved(250_000).pack(), 0, 5, 14, true),
         ];
         let gains: Vec<(i32, Gain)> = (0..=20)
             .map(|hour| {
@@ -722,11 +775,17 @@ mod tests {
         let tech_runs = |m: &TimelineModel| -> Vec<usize> { (0..m.runs.len()).filter(|&i| !matches!(text(m, i, R::Label.at()).as_deref(), Some(IDLE | OPENED))).collect() };
         let runs = tech_runs(&model);
         let labels: Vec<String> = runs.iter().map(|&i| text(&model, i, R::Label.at()).unwrap()).collect();
-        assert_eq!(labels.len(), 4, "{labels:?}");
+        assert_eq!(labels.len(), 5, "{labels:?}");
         assert_eq!(labels[0], "Optic Relay");
         assert!(labels[2].starts_with("Coil Lattice (") && labels[2].ends_with("%)"), "active run carries live progress figure: {}", labels[2]);
-        let (relay, switched_piece, coil, guide) = (runs[0], runs[1], runs[2], runs[3]);
-        assert_eq!((labels[1].as_str(), labels[3].as_str()), ("Wave Guide", "Wave Guide"));
+        let (relay, switched_piece, coil, guide, coil_later) = (runs[0], runs[1], runs[2], runs[3], runs[4]);
+        assert_eq!((labels[1].as_str(), labels[3].as_str(), labels[4].as_str()), ("Wave Guide", "Wave Guide", labels[2].as_str()));
+        let span = |i: usize| (model.runs.get(i, R::Start.at()).and_then(Cell::int), model.runs.get(i, R::End.at()).and_then(Cell::int));
+        assert_eq!((span(coil), span(coil_later)), ((Some(16), Some(17)), (Some(18), None)), "a run in progress is split where its recorded progress changes");
+        assert!(fact(&model, coil, PROGRESS).is_some_and(|p| p.starts_with("30") && p.ends_with('%')), "{:?}", fact(&model, coil, PROGRESS));
+        assert_eq!(fact(&model, coil, READ), Some(format_day(15)), "a reading shows the date it was read, before the run it describes");
+        assert_eq!(labels[4], format!("Coil Lattice ({})", fact(&model, coil_later, PROGRESS).unwrap()), "the latest reading is the progress the label shows");
+        assert_eq!(fact(&model, relay, PROGRESS), None, "a completed run gives no progress");
         assert_eq!(fact(&model, relay, STATUS).as_deref(), Some(COMPLETED));
         assert_eq!(fact(&model, relay, TOOK).as_deref(), Some("0 days"), "an exact start and an exact completion give the days it took");
         assert_eq!(model.runs.get(relay, R::Paint.at()), Some(&Cell::Paint(Paint::Series(0))));
@@ -752,6 +811,8 @@ mod tests {
         assert_eq!(spans_of("slot:0", IDLE), [(Some(0), Some(1)), (Some(11), Some(14)), (Some(17), None)], "a slot is idle where it is open and holds no assignment");
         assert_eq!(spans_of("slot:1", IDLE), [(Some(6), Some(14)), (Some(15), Some(15))]);
         assert!(on("slot:1").into_iter().filter(|&i| text(&model, i, R::Label.at()).as_deref() == Some(IDLE)).all(|i| fact(&model, i, STATUS).as_deref() == Some(IDLE)));
+        let idle_saved: Vec<(Option<String>, Option<String>)> = on("slot:1").into_iter().filter(|&i| text(&model, i, R::Label.at()).as_deref() == Some(IDLE)).map(|i| (fact(&model, i, SAVED), fact(&model, i, READ))).collect();
+        assert_eq!(idle_saved, [(Some("2.5 days saved".to_owned()), Some(format_day(5))), (None, None)], "an idle stretch gives the saved days read at or before it, with the read's date");
         let blank = |lane: &str| model.lanes.position(&RowKey::from(lane)).and_then(|i| model.lanes.rows()[i].cells[widget_timeline::L::Blank.at()].text().and_then(TextValue::text).map(|t| t.as_str().to_owned()));
         assert_eq!(blank("slot:1").as_deref(), Some(NOT_YET_OPENED), "before it opened, the slot was not yet open");
         assert_eq!(blank("slot:0"), None, "a slot open throughout has no blank stretch to name");
