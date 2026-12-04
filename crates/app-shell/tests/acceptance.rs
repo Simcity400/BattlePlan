@@ -3268,11 +3268,11 @@ const APPEARANCE_CONTROLS: [(&str, fn(&mut app_state::settings::Settings), &str,
 const VALUE_ROLES: [&str; 7] = ["Slider", "CheckBox", "ComboBox", "TextInput", "MultilineTextInput", "RadioButton", "Switch"];
 
 fn appearance_controls(tree: &[Value]) -> Vec<String> {
-    use app_shell::settings_page::{EDIT_THEME, EXPORT_THEME, IMPORT_THEME, NEW_THEME, RESET, STORE_IMAGE};
+    use app_shell::settings_page::{EDIT_THEME, EXPORT_THEME, IMPORT_THEME, NEW_THEME, RESET, RESET_PAGES, STORE_IMAGE};
     let role = |at: usize| tree.get(at).and_then(|node| node["role"].as_str()).unwrap_or("");
     let depth = |at: usize| tree.get(at).and_then(|node| node["depth"].as_u64()).unwrap_or(0);
     let name = |at: usize| tree[at]["label"].as_str().or(tree[at]["value"].as_str()).unwrap_or("").to_owned();
-    let action = |label: &str| [NEW_THEME, IMPORT_THEME, STORE_IMAGE, RESET].contains(&label) || [EDIT_THEME, EXPORT_THEME].iter().any(|verb| label.starts_with(&format!("{verb} “")));
+    let action = |label: &str| [NEW_THEME, IMPORT_THEME, STORE_IMAGE, RESET, RESET_PAGES].contains(&label) || [EDIT_THEME, EXPORT_THEME].iter().any(|verb| label.starts_with(&format!("{verb} “")));
     let themes = tree.iter().position(|node| node["value"].as_str() == Some("Themes")).expect("the Appearance page holds its themes");
     let page = (0..themes).rev().find(|&at| depth(at) < depth(themes)).expect("the page's frame holds its themes heading");
     let mut offered = Vec::new();
@@ -3431,6 +3431,7 @@ const SITES: &[(&str, &str, &str, &[&str])] = &[
     ("settings_page.rs", "map", PANEL, &[]),
     ("settings_page.rs", "themes", PANEL, &[]),
     ("settings_page.rs", "appearance", PANEL, &[]),
+    ("settings_page.rs", "reset_pages", PANEL, &[]),
     ("settings_page.rs", "theme_editor", PAGE_PLATE, &[]),
     ("settings_page.rs", "updates", PANEL, &[]),
     ("settings_page.rs", "diagnostics_page", PANEL, &[]),
