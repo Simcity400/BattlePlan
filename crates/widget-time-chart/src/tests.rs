@@ -1837,6 +1837,7 @@ pub(crate) fn refused_deltas() -> Vec<(&'static str, &'static str, &'static str,
     let open = b.build().unwrap().into_model();
     let mut inside = TimeChartDelta::default();
     inside.series.hour = Some(H1936 + 101);
+    inside.facts.hour = inside.series.hour;
     inside.series.appended = vec![(RowKey::from("A"), vec![(H1936 + 101, reading_of(5))])];
 
     let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "V", Format::Integer);
@@ -1856,6 +1857,7 @@ pub(crate) fn refused_deltas() -> Vec<(&'static str, &'static str, &'static str,
     let shares = b.build().unwrap().into_model();
     let mut two = TimeChartDelta::default();
     two.series.hour = Some(H1936 + 101);
+    two.facts.hour = two.series.hour;
     two.series.appended = vec![(RowKey::from("A"), vec![(H1936 + 101, reading_of(2))])];
     vec![
         ("a reading inside an open gap", "A", "inside a recording gap", open, inside),
