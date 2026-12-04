@@ -27,13 +27,14 @@ pub const COL_REWARD_COUNT: &str = "reward-count";
 pub const COL_NEXT_REWARD: &str = "next-reward";
 pub const COL_REWARD_ORDINAL: &str = "reward-ordinal";
 pub const COL_ORDINAL: &str = "ordinal";
+pub const COL_COMPLETED: &str = "completed";
 
 pub const UNPLACED_WHY: &str = "Some doctrine folders belong to a slot no country holds at this hour";
 pub const TOKEN_NOT_RECORDED: &str = "The doctrine token is not recorded in LexicalTokens";
 
 pub static DOCTRINE: Descriptor = Descriptor {
     name: "research.doctrine",
-    version: 1,
+    version: 2,
     title: "Doctrine mastery",
     shape: Shape::Table,
     key: "TAG#slot/f/{folder}/t/{track} for each track, TAG#slot/f/{folder}/t/{track}/r/{reward} for each reward step, or TAG#slot/f/{folder} for a folder with no tracks",
@@ -55,6 +56,7 @@ pub static DOCTRINE: Descriptor = Descriptor {
         ColumnSpec::new(COL_REWARD_COUNT, CellKind::Value, "Total number of mastery reward steps in this subdoctrine; not recorded when rewards are unavailable").label("Steps"),
         ColumnSpec::new(COL_NEXT_REWARD, CellKind::Text, "The name of the next mastery reward to unlock; empty when all steps are unlocked or no subdoctrine is chosen").label("Next reward"),
         ColumnSpec::new(COL_REWARD_ORDINAL, CellKind::Value, "The zero-based reward step ordinal on a reward child row; empty on track and folder rows").label("Reward ordinal"),
+        ColumnSpec::new(COL_COMPLETED, CellKind::Text, "The names of the folder's recorded completed subdoctrines, in recorded order, on its folder and track rows; empty when none is completed").label("Completed subdoctrines"),
     ],
     cadence: Cadence::Hourly,
     content: true,
@@ -79,7 +81,7 @@ pub static DOCTRINE_FOLDERS: Descriptor = Descriptor {
     missing: "Refused, naming why, when the recording's content definitions are unavailable or fail to read doctrine folders",
 };
 
-const FOLDER_FIELDS: [&str; 2] = ["folder", "grand_doctrine"];
+const FOLDER_FIELDS: [&str; 3] = ["folder", "grand_doctrine", "completed_subdoctrines"];
 const TRACK_FIELDS: [&str; 6] = ["sub_doctrine", "rewards", "mastery", "mastery_bank", "daily_mastery", "effective_daily_mastery"];
 
 pub static DATASET: Dataset = Dataset {
@@ -129,12 +131,13 @@ pub fn doctrine_folders_columns() -> Vec<Column> {
         .collect()
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct FolderRow {
     slot: u32,
     ordinal: u32,
     folder_token: u32,
     grand_token: Option<u32>,
+    completed: Result<Vec<u32>, String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -205,7 +208,7 @@ pub struct Doctrine {
     definitions: Arc<Definitions>,
     shown: Shown<RowId>,
     lexicon: Lexicon,
-    folder_cols: [usize; 2],
+    folder_cols: [usize; 3],
     track_cols: [usize; 6],
     folders: BTreeMap<(u32, u32), FolderRow>,
     tracks: BTreeMap<(u32, u32, u32), TrackRow>,
@@ -247,7 +250,11 @@ impl Doctrine {
         let ordinal = key as u32;
         let folder_token = table.number(self.folder_cols[0], slot).and_then(|v| u32::try_from(v).ok())?;
         let grand_token = table.number(self.folder_cols[1], slot).and_then(|v| u32::try_from(v).ok());
-        Some(FolderRow { slot: c_slot, ordinal, folder_token, grand_token })
+        let completed = match table.u32s(self.folder_cols[2], slot) {
+            None => Ok(Vec::new()),
+            Some(read) => read.map_err(|why| format!("The folder's completed subdoctrines could not be read: {why}")),
+        };
+        Some(FolderRow { slot: c_slot, ordinal, folder_token, grand_token, completed })
     }
 
     fn read_track(&self, table: &In<'_>, slot: u32, key: u128) -> TrackRow {
@@ -311,9 +318,44 @@ impl Doctrine {
         }
     }
 
+    fn sub_name(&self, spelling: &str) -> TextValue {
+        match self.definitions.doctrine_sub(spelling) {
+            Ok(Some(info)) => resolve_name_key(&self.names, spelling, info.choice.name_key),
+            Ok(None) => self.names.text(spelling),
+            Err(why) if why == NOT_OPENED => self.names.text(spelling),
+            Err(why) => TextValue::NotRecorded(reason(&why)),
+        }
+    }
+
+    fn completed_names(&self, completed: &Result<Vec<u32>, String>, tokens: &In<'_>) -> Cell {
+        let tokens_of = match completed {
+            Ok(list) if list.is_empty() => return Cell::Empty,
+            Ok(list) => list,
+            Err(why) => return Cell::Text(TextValue::NotRecorded(reason(why))),
+        };
+        let mut said = Vec::with_capacity(tokens_of.len());
+        let mut why: Option<String> = None;
+        for &token in tokens_of {
+            match spell_token(&self.lexicon, tokens, token) {
+                Ok(spelling) => {
+                    let name = self.sub_name(spelling);
+                    said.push(name.text().map_or_else(|| spelling.to_owned(), |t| t.as_str().to_owned()));
+                }
+                Err(not) => {
+                    why.get_or_insert(not);
+                }
+            }
+        }
+        match (said.is_empty(), why) {
+            (_, None) => Cell::Text(known_text(&said.join(", "))),
+            (true, Some(not)) => Cell::Text(TextValue::NotRecorded(reason(&not))),
+            (false, Some(not)) => Cell::Text(partial_text(&said.join(", "), &not)),
+        }
+    }
+
     fn rebuild_country(&mut self, slot: u32, holders: &Holders, tokens: &In<'_>) {
         self.remove_country(slot);
-        let folders: Vec<FolderRow> = self.folders.range((slot, 0)..=(slot, u32::MAX)).map(|(_, &f)| f).collect();
+        let folders: Vec<FolderRow> = self.folders.range((slot, 0)..=(slot, u32::MAX)).map(|(_, f)| f.clone()).collect();
         if folders.is_empty() {
             self.unplaced_slots.remove(&slot);
             return;
@@ -346,6 +388,7 @@ impl Doctrine {
                 None => (None, Cell::Empty, Cell::Empty),
             };
             let folder_ord = Cell::Value(Value::known(Fixed::integer(i128::from(folder.ordinal))));
+            let completed_cell = self.completed_names(&folder.completed, tokens);
             let tracks: Vec<TrackRow> = self.tracks.range((slot, folder.ordinal, 0)..=(slot, folder.ordinal, u32::MAX)).map(|(_, &t)| t).collect();
             if tracks.is_empty() {
                 let id = RowId::Folder(slot, folder.ordinal);
@@ -372,6 +415,7 @@ impl Doctrine {
                         Cell::Empty,
                         Cell::Empty,
                         Cell::Empty,
+                        completed_cell.clone(),
                     ],
                 );
                 keys.push(id);
@@ -489,6 +533,7 @@ impl Doctrine {
                         count_cell,
                         next_cell,
                         Cell::Empty,
+                        completed_cell.clone(),
                     ],
                 );
                 keys.push(id);
@@ -516,6 +561,7 @@ impl Doctrine {
                             Cell::Empty,
                             Cell::Empty,
                             Cell::Value(Value::known(Fixed::integer(i128::from(r_ord)))),
+                            Cell::Empty,
                         ],
                     );
                     keys.push(r_id);
@@ -883,7 +929,7 @@ pub(crate) mod tests {
                 s,
                 TableId::DoctrineFolders,
                 &[
-                    DoctrineFolderRow { slot: 0, ordinal: 0, folder: 10, grand_doctrine: Some(11), completed_subdoctrines: Vec::new() },
+                    DoctrineFolderRow { slot: 0, ordinal: 0, folder: 10, grand_doctrine: Some(11), completed_subdoctrines: vec![12, 14] },
                     DoctrineFolderRow { slot: 0, ordinal: 1, folder: 13, grand_doctrine: None, completed_subdoctrines: Vec::new() },
                     DoctrineFolderRow { slot: 9, ordinal: 0, folder: 10, grand_doctrine: None, completed_subdoctrines: Vec::new() },
                 ],
@@ -964,6 +1010,15 @@ pub(crate) mod tests {
         let r2 = s0.table.position(&RowKey::from("KQA#0/f/0/t/0/r/2")).expect("reward 2 row");
         assert_eq!(s0.table.cell(r2, col(COL_SUB_NAME)).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Deep Pursuit"));
         assert_eq!(s0.table.cell(r2, col(COL_MASTERY)).value().and_then(Value::measured), Fixed::from_i64(35_000_000, 5).ok());
+
+        assert_eq!(
+            s0.table.cell(t0, col(COL_COMPLETED)).text().and_then(TextValue::text).map(|t| t.as_str()),
+            Some("Flank Drill, zz_mod_sub"),
+            "completed subdoctrines are named in recorded order, an unlocalised one by its key"
+        );
+        assert!(matches!(s0.table.cell(r2, col(COL_COMPLETED)), Cell::Empty), "a reward row carries no folder facts");
+        let air = s0.table.position(&RowKey::from("KQA#0/f/1")).expect("air folder row");
+        assert!(matches!(s0.table.cell(air, col(COL_COMPLETED)), Cell::Empty), "no completed subdoctrines: empty");
 
         let t1 = s0.table.position(&RowKey::from("KQA#0/f/0/t/1")).expect("unchosen track 1");
         assert_eq!(s0.table.cell(t1, col(COL_TRACK_NAME)).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Flank Wing"));
