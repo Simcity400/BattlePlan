@@ -1986,74 +1986,92 @@ impl Shell {
         }
         let countries_list = self.countries_shown().map(|((_, list), _)| Arc::clone(list));
         let player_tag = player_slot.and_then(|slot| countries_list.as_ref().and_then(|list| list.iter().find(|country| country.slot == slot).map(|country| country.tag.clone())));
-        let catalogue = self.app.pages().catalogue();
-        let placements = self.app.pages().placements().to_vec();
-        let mut effective_options = BTreeMap::new();
-        let mut presentations = BTreeMap::new();
-        let lookup = |tag: &str| {
-            let entry = countries_list.as_ref().and_then(|list| list.iter().find(|country| country.tag == tag));
-            let name = entry.and_then(crate::header::Country::display_name).unwrap_or(tag).to_owned();
-            let art = entry.and_then(|country| country.art.as_ref()).map(|handle| widget_core::Art { handle: Arc::clone(handle), short: Arc::from(tag) });
-            let present = countries_list.as_ref().is_none_or(|list| list.is_empty() || entry.is_some());
-            (name, art, present)
-        };
-        for placement in &placements {
-            let header_role = self.app.role_for(placement.reads);
-            let effective = catalogue.effective_options(placement, self.app.followed(header_role), player_tag.as_deref());
-            effective_options.insert(placement.id, effective);
-            let display_title = placement
-                .title
-                .as_deref()
-                .or_else(|| crate::catalogue::find(&placement.view).map(|view| view.title))
-                .unwrap_or(&placement.view.kind);
-            let country = match self.app.resolve_country(placement, player_tag.as_deref()).map(|resolved| resolved.bound) {
-                Some(app_state::layout::BoundCountry::Following(tag)) => {
-                    let (name, art, present) = lookup(&tag);
-                    let label = if present { name } else { format!("{name} · Not at this date") };
-                    Some(widget_core::CountryChip { label, art: if present { art } else { None } })
-                }
-                Some(app_state::layout::BoundCountry::Pinned(tag)) => {
-                    let (name, art, present) = lookup(&tag);
-                    let label = if present { format!("{name} · Pinned") } else { format!("{name} · Not at this date") };
-                    Some(widget_core::CountryChip { label, art: if present { art } else { None } })
-                }
-                Some(app_state::layout::BoundCountry::Gone(tag)) => {
-                    let (name, _, _) = lookup(&tag);
-                    Some(widget_core::CountryChip { label: format!("{name} · Not at this date"), art: None })
-                }
-                Some(app_state::layout::BoundCountry::Unset) => Some(widget_core::CountryChip { label: widget_core::body::Action::ChooseCountry.label().to_owned(), art: None }),
-                None => multi_country_chip(catalogue, placement, &lookup),
-            };
-            let time_static = catalogue.view(&placement.view).is_some_and(|entry| entry.times.len() <= 1);
-            presentations.insert(
-                placement.id,
-                dashboard_engine::Presentation {
-                    title: placement.title.clone(),
-                    icon: Some(crate::catalogue::icon(&placement.view).art()),
-                    country,
-                    views: crate::catalogue::switch(&placement.view, display_title),
-                    zoom: placement.zoom,
-                    editing: crate::arrange::editing(&self.app).is_some(),
-                    time_static,
-                },
-            );
-        }
-        let unavailable = placements.iter().filter_map(|placement| catalogue.unavailable(placement).map(|why| (placement.id, why))).collect();
-        let content = Content {
-            page: self.app.pages().shown().clone(),
-            placements,
-            effective_options,
-            presentations,
-            unavailable,
-            recording: recording.clone(),
+        let shown = crate::dashboard::Shown {
+            placements: self.app.pages().placements(),
+            page: self.app.pages().shown(),
+            recording: &recording,
             role,
             branch: branch.id,
             extent: branch.extent,
             revision: self.revision,
+            player: player_tag.as_deref(),
+            countries: countries_list.as_ref(),
+            editing: crate::arrange::editing(&self.app).is_some(),
         };
-        if let Err(why) = self.dashboard.show(content, &rects, area, arrangement.height * ppp, &mut self.renderer) {
-            self.post(About::Fact(DASHBOARD.into()), why, Dismissal::ByUser);
-            return;
+        let followed = |placement: &app_state::layout::Placement| self.app.followed(self.app.role_for(placement.reads));
+        if self.dashboard.holds(&shown, followed) {
+            self.dashboard.show_held(&rects, area, arrangement.height * ppp, &mut self.renderer);
+        } else {
+            let catalogue = self.app.pages().catalogue();
+            let placements = self.app.pages().placements().to_vec();
+            let mut effective_options = BTreeMap::new();
+            let mut presentations = BTreeMap::new();
+            let lookup = |tag: &str| {
+                let entry = countries_list.as_ref().and_then(|list| list.iter().find(|country| country.tag == tag));
+                let name = entry.and_then(crate::header::Country::display_name).unwrap_or(tag).to_owned();
+                let art = entry.and_then(|country| country.art.as_ref()).map(|handle| widget_core::Art { handle: Arc::clone(handle), short: Arc::from(tag) });
+                let present = countries_list.as_ref().is_none_or(|list| list.is_empty() || entry.is_some());
+                (name, art, present)
+            };
+            for placement in &placements {
+                let header_role = self.app.role_for(placement.reads);
+                let effective = catalogue.effective_options(placement, self.app.followed(header_role), player_tag.as_deref());
+                effective_options.insert(placement.id, effective);
+                let display_title = placement
+                    .title
+                    .as_deref()
+                    .or_else(|| crate::catalogue::find(&placement.view).map(|view| view.title))
+                    .unwrap_or(&placement.view.kind);
+                let country = match self.app.resolve_country(placement, player_tag.as_deref()).map(|resolved| resolved.bound) {
+                    Some(app_state::layout::BoundCountry::Following(tag)) => {
+                        let (name, art, present) = lookup(&tag);
+                        let label = if present { name } else { format!("{name} · Not at this date") };
+                        Some(widget_core::CountryChip { label, art: if present { art } else { None } })
+                    }
+                    Some(app_state::layout::BoundCountry::Pinned(tag)) => {
+                        let (name, art, present) = lookup(&tag);
+                        let label = if present { format!("{name} · Pinned") } else { format!("{name} · Not at this date") };
+                        Some(widget_core::CountryChip { label, art: if present { art } else { None } })
+                    }
+                    Some(app_state::layout::BoundCountry::Gone(tag)) => {
+                        let (name, _, _) = lookup(&tag);
+                        Some(widget_core::CountryChip { label: format!("{name} · Not at this date"), art: None })
+                    }
+                    Some(app_state::layout::BoundCountry::Unset) => Some(widget_core::CountryChip { label: widget_core::body::Action::ChooseCountry.label().to_owned(), art: None }),
+                    None => multi_country_chip(catalogue, placement, &lookup),
+                };
+                let time_static = catalogue.view(&placement.view).is_some_and(|entry| entry.times.len() <= 1);
+                presentations.insert(
+                    placement.id,
+                    dashboard_engine::Presentation {
+                        title: placement.title.clone(),
+                        icon: Some(crate::catalogue::icon(&placement.view).art()),
+                        country,
+                        views: crate::catalogue::switch(&placement.view, display_title),
+                        zoom: placement.zoom,
+                        editing: crate::arrange::editing(&self.app).is_some(),
+                        time_static,
+                    },
+                );
+            }
+            let unavailable = placements.iter().filter_map(|placement| catalogue.unavailable(placement).map(|why| (placement.id, why))).collect();
+            let content = Content {
+                page: self.app.pages().shown().clone(),
+                placements,
+                effective_options,
+                presentations,
+                unavailable,
+                recording: recording.clone(),
+                role,
+                branch: branch.id,
+                extent: branch.extent,
+                revision: self.revision,
+            };
+            if let Err(why) = self.dashboard.show(content, &rects, area, arrangement.height * ppp, &mut self.renderer) {
+                self.post(About::Fact(DASHBOARD.into()), why, Dismissal::ByUser);
+                return;
+            }
+            self.dashboard.remember(&shown, followed);
         }
         let clock = self.dashboard.clock(sample, frame_rate(self.app.settings().value()));
         let refused = match self.app.campaigns().shown_role().and_then(|role| self.bake_of(role)).map(|launch| &launch.child) {
@@ -2126,7 +2144,8 @@ impl Shell {
         let fades = if dt > 0.0 && !reduced { app_harness::family_page::fades(&self.tokens, interval) } else { scene_marks::Fades::NONE };
         let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.art);
         self.passes.end(Pass::Dashboard);
-        let updated = self.dashboard.update(&cx, &clock, dt as f32, fades, reduced, &mut self.renderer);
+        let budget = crate::dashboard::update_budget(frame_rate(self.app.settings().value()), self.passes.frame_ns());
+        let updated = self.dashboard.update(&cx, &clock, dt as f32, fades, reduced, budget, &mut self.renderer);
         self.passes.end(Pass::Update);
         if let Err(why) = updated {
             self.post(About::Fact(DASHBOARD.into()), why, Dismissal::ByUser);

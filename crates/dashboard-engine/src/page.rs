@@ -142,6 +142,7 @@ pub struct Page {
     budget: u64,
     frames: u64,
     pending: Vec<(u64, u64)>,
+    costs: Vec<(u64, u64)>,
     spawn: Option<Spawn>,
 }
 
@@ -255,7 +256,7 @@ impl Page {
     pub fn new(placements: Vec<Placement>, extent: timeline::Span) -> Result<Self, ViewError> {
         let mut engine = Engine::new();
         engine.set_extent(extent);
-        let mut page = Self { exactly: None, engine, widgets: Vec::new(), times: Vec::new(), due: Vec::new(), hidden: Vec::new(), reduced: false, sides: Vec::new(), refilter_all: true, budget: u64::MAX, frames: 0, pending: Vec::new(), spawn: None };
+        let mut page = Self { exactly: None, engine, widgets: Vec::new(), times: Vec::new(), due: Vec::new(), hidden: Vec::new(), reduced: false, sides: Vec::new(), refilter_all: true, budget: u64::MAX, frames: 0, pending: Vec::new(), costs: Vec::new(), spawn: None };
         page.arrange(placements)?;
         Ok(page)
     }
@@ -819,7 +820,8 @@ impl Page {
             let key = widget.placement().key;
             let heavy = due[readings.clone()].iter().any(|(_, reading)| widget.takes(reading)) || !widget.settled(&decision);
             let since = if heavy { self.pending.iter().find(|(held, _)| *held == key).map_or(frame, |(_, since)| *since) } else { frame };
-            tasks.push(Task { index, key, widget, decision, readings, pose, admitted: admit(index), heavy, since, frame });
+            let estimate = self.costs.iter().find(|(held, _)| *held == key).map_or(0, |(_, cost)| *cost);
+            tasks.push(Task { index, key, widget, decision, readings, pose, admitted: admit(index), heavy, since, frame, estimate });
         }
         let done = build(tasks, &due);
         let mut deferred: Vec<SourceId> = Vec::new();
@@ -835,6 +837,12 @@ impl Page {
                 }
                 (true, false) => self.pending.retain(|(key, _)| *key != done.key),
                 (false, _) => {}
+            }
+            if done.heavy && !done.deferred {
+                match self.costs.iter_mut().find(|(key, _)| *key == done.key) {
+                    Some((_, cost)) => *cost = done.cost,
+                    None => self.costs.push((done.key, done.cost)),
+                }
             }
             stats.deferred += usize::from(done.deferred);
             stats.late += usize::from(done.late);
@@ -869,6 +877,7 @@ impl Page {
         }
         let shown: Vec<u64> = self.widgets.iter().map(|w| w.placement().key).filter(|key| !self.hidden.contains(key)).collect();
         self.pending.retain(|(key, _)| shown.contains(key));
+        self.costs.retain(|(key, _)| shown.contains(key));
         self.engine.presented();
         stats
     }
@@ -898,6 +907,7 @@ struct Task<'a> {
     heavy: bool,
     since: u64,
     frame: u64,
+    estimate: u64,
 }
 
 struct Done {
@@ -909,6 +919,7 @@ struct Done {
     deferred: bool,
     waiting: bool,
     late: bool,
+    cost: u64,
     patch: Patch,
     offered: usize,
     built: bool,
@@ -937,7 +948,7 @@ impl Task<'_> {
         let t2 = now();
         let restamped = widget.pose(cx, pose, fades);
         let patch = widget.patch();
-        Done { index, key, source, since, heavy, deferred: false, waiting, late, patch, offered, built, rebuilt, restamped, delta: widget.work().delta(before), model_ns: t1.saturating_sub(t0), build_ns: t2.saturating_sub(t1) }
+        Done { index, key, source, since, heavy, deferred: false, waiting, late, cost: 0, patch, offered, built, rebuilt, restamped, delta: widget.work().delta(before), model_ns: t1.saturating_sub(t0), build_ns: t2.saturating_sub(t1) }
     }
 
     fn defer(self, cx: &Ctx<'_>) -> Done {
@@ -950,7 +961,7 @@ impl Task<'_> {
             widget.pose(cx, widget_core::Clock { fraction: 0.0, ..pose }, Fades::NONE);
         }
         let patch = widget.patch();
-        Done { index, key, source, since, heavy, deferred: true, waiting: false, late, patch, offered: 0, built: false, rebuilt, restamped: false, delta: widget.work().delta(before), model_ns: 0, build_ns: 0 }
+        Done { index, key, source, since, heavy, deferred: true, waiting: false, late, cost: 0, patch, offered: 0, built: false, rebuilt, restamped: false, delta: widget.work().delta(before), model_ns: 0, build_ns: 0 }
     }
 }
 
@@ -960,12 +971,17 @@ fn budgeted<'a>(tasks: Vec<Task<'a>>, budget: u64, mut run: impl FnMut(Task<'a>)
     let mut out: Vec<Done> = light.into_iter().map(|task| if task.admitted { run(task) } else { defer(task) }).collect();
     let start = now();
     let mut ran = 0usize;
+    let mut full = false;
     for task in heavy {
-        if !task.admitted || ran > 0 && now().saturating_sub(start) >= budget {
+        full |= ran > 0 && now().saturating_sub(start).saturating_add(task.estimate) > budget;
+        if !task.admitted || full {
             out.push(defer(task));
         } else {
             ran += 1;
-            out.push(run(task));
+            let began = now();
+            let mut done = run(task);
+            done.cost = now().saturating_sub(began);
+            out.push(done);
         }
     }
     out

@@ -19,13 +19,15 @@ pub type Model<P> = Valid<<<P as Projection>::Family as Family>::Model>;
 
 pub type Spawn = Arc<dyn Fn(Box<dyn FnOnce() + Send>) + Send + Sync>;
 
-pub type Detached<M> = Arc<dyn Fn(&Options, &Content, &Beside<'_>, i32) -> Result<M, String> + Send + Sync>;
+pub type Carried = Box<dyn Any + Send>;
+
+pub type Detached<M> = Arc<dyn Fn(&Options, &Content, &Beside<'_>, i32) -> Result<(M, Option<Carried>), String> + Send + Sync>;
 
 pub(crate) const PENDING: &str = "A projection for this picture is being made off the frame thread";
 
 const JOBS: usize = 2;
 
-type Landed<M> = Arc<Mutex<Option<(Result<M, String>, Work)>>>;
+type Landed<M> = Arc<Mutex<Option<(Result<(M, Option<Carried>), String>, Work)>>>;
 
 struct Job<M> {
     content: Content,
@@ -102,6 +104,10 @@ pub trait Projection: 'static {
     fn detached(&self) -> Option<Detached<Model<Self>>> {
         None
     }
+
+    fn absorb(&mut self, carried: Carried) {
+        let _ = carried;
+    }
 }
 
 fn gain_rows(gains: &[(i32, Gain)]) -> u64 {
@@ -175,7 +181,7 @@ impl<F: Family<Model: Clone> + 'static> Projection for At<F> {
         let program = self.0;
         Some(Arc::new(move |options, content, beside, hour| {
             let state = table(content)?;
-            program(options, state, &dataset::rows::population(state), beside, hour)
+            program(options, state, &dataset::rows::population(state), beside, hour).map(|model| (model, None))
         }))
     }
 }
@@ -202,7 +208,7 @@ impl<F: Family<Model: Clone + Stamp> + 'static> Projection for Stamped<F> {
         let program = self.0;
         Some(Arc::new(move |options, content, beside, hour| {
             let state = table(content)?;
-            views::stamp::project(program, options, state, &dataset::rows::population(state), beside, hour)
+            views::stamp::project(program, options, state, &dataset::rows::population(state), beside, hour).map(|model| (model, None))
         }))
     }
 }
@@ -248,7 +254,7 @@ impl<F: Family<Model: Clone> + 'static> Projection for Steps<F> {
         let project = self.stepping.project;
         Some(Arc::new(move |options, content, beside, hour| {
             let slice = content.slice().ok_or_else(|| NOT_A_WINDOW.to_owned())?;
-            project(options, slice, beside, hour)
+            project(options, slice, beside, hour).map(|model| (model, None))
         }))
     }
 }
@@ -269,11 +275,15 @@ impl Logs {
     }
 
     fn table(&self, options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Model<Self>, String> {
-        if self.stamped {
-            views::log::stamped(self.program.project, options, page, beside, hour)
-        } else {
-            (self.program.project)(options, page, beside, hour)
-        }
+        log_table(&self.program, self.stamped, options, page, beside, hour)
+    }
+}
+
+fn log_table(program: &views::log::LogProgram, stamped: bool, options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Model<Logs>, String> {
+    if stamped {
+        views::log::stamped(program.project, options, page, beside, hour)
+    } else {
+        (program.project)(options, page, beside, hour)
     }
 }
 
@@ -345,6 +355,23 @@ impl Projection for Logs {
     fn ready(&self, options: &Options, content: &Content, answered: &Beside<'_>) -> bool {
         content.slice().is_none_or(|slice| views::log::ready(&self.program, options, slice, answered))
     }
+
+    fn detached(&self) -> Option<Detached<Model<Self>>> {
+        let (program, stamped) = (self.program, self.stamped);
+        Some(Arc::new(move |options, content, beside, hour| {
+            let slice = content.slice().ok_or_else(|| NOT_A_WINDOW.to_owned())?;
+            let options = views::log::options_for(&program, options, beside)?;
+            let page = views::log::page(slice, hour)?;
+            let model = log_table(&program, stamped, &options, &page, beside, hour)?;
+            Ok((model, Some(Box::new((Arc::clone(&slice.window), page)) as Carried)))
+        }))
+    }
+
+    fn absorb(&mut self, carried: Carried) {
+        if let Ok(page) = carried.downcast::<(Arc<views::Window>, Page)>() {
+            self.page = Some(*page);
+        }
+    }
 }
 
 pub(crate) fn offset_for(seen: u64) -> u32 {
@@ -407,7 +434,7 @@ impl Projection for BuiltProgram {
         let built = self.clone();
         Some(Arc::new(move |options, content, beside, hour| {
             let state = table(content)?;
-            projected(&built, options, state, &dataset::rows::population(state), beside, hour)
+            projected(&built, options, state, &dataset::rows::population(state), beside, hour).map(|model| (model, None))
         }))
     }
 }
@@ -734,7 +761,12 @@ where
                 Some((model, work)) => {
                     self.jobs.remove(at);
                     self.work = self.work.plus(work);
-                    model
+                    model.map(|(model, carried)| {
+                        if let Some(carried) = carried {
+                            self.projection.absorb(carried);
+                        }
+                        model
+                    })
                 }
                 None => Err(PENDING.to_owned()),
             };
