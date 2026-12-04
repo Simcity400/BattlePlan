@@ -1,6 +1,7 @@
 pub mod aircraft;
 pub mod army;
 pub mod battle;
+pub mod drill;
 pub mod flow;
 pub mod game;
 pub mod host;
@@ -8,6 +9,7 @@ pub mod land_battle;
 pub mod layout;
 pub mod leaders;
 pub mod naval_battle;
+pub mod navy;
 pub mod production;
 pub mod reader;
 pub mod reading;
@@ -33,10 +35,10 @@ pub struct Spec {
 pub const SPECS: &[Spec] = &[flow::SPEC, battle::LAND_SPEC, battle::NAVAL_SPEC, battle::SINKING_SPEC, leaders::SPEC, research::SLOT_SPEC, research::DOCTRINE_SPEC, production::PRODUCED_SPEC, production::LINE_SPEC, army::SIZE_SPEC];
 
 pub fn spec(endpoint: &str) -> Option<&'static Spec> {
-    SPECS.iter().chain(&reader::SPECS).find(|spec| spec.endpoint == endpoint).or_else(|| game::spec(endpoint))
+    SPECS.iter().chain(&reader::SPECS).chain(&drill::SPECS).find(|spec| spec.endpoint == endpoint).or_else(|| game::spec(endpoint))
 }
 
-pub const NATIVE_ONLY: [&str; 15] = [
+pub const NATIVE_ONLY: [&str; 19] = [
     game::ENDPOINTS[0],
     game::ENDPOINTS[1],
     game::ENDPOINTS[2],
@@ -52,6 +54,10 @@ pub const NATIVE_ONLY: [&str; 15] = [
     reader::ENDPOINTS[5],
     reader::ENDPOINTS[6],
     reader::ENDPOINTS[7],
+    drill::ENDPOINTS[0],
+    drill::ENDPOINTS[1],
+    drill::ENDPOINTS[2],
+    drill::ENDPOINTS[3],
 ];
 
 pub fn withheld(native: bool) -> &'static [&'static str] {

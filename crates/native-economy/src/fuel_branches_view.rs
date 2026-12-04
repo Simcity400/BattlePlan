@@ -13,6 +13,7 @@ use crate::fuel_consumers::{FUEL_CONSUMERS, RECEIVED, REQUESTED, consumer_key};
 use crate::trade_view::chosen_slot;
 
 pub const PROMPT: &str = "Choose a country to see its fuel by branch.";
+pub const DETAIL: &str = "economy:fuel-branch";
 pub const NONE_REQUESTED: &str = "No fuel requested";
 const NO_NAME: &str = "Branch name not recorded";
 const NOT_A_VALUE: &str = "economy.fuel-consumers holds no figure here";
@@ -41,14 +42,14 @@ fn branch_bars(options: &Options, state: &State, population: &Population, beside
         let named = t.cell(at, name).text().cloned().unwrap_or_else(|| TextValue::NotRecorded(reason(NO_NAME)));
         let who = Who::new(named, t.cell(at, paint).paint().unwrap_or(Paint::Series(u8::try_from(index % 256).unwrap_or(0))));
         let need = figure(state, consumer, requested);
-        let bar = b.row(&index.to_string(), who, figure(state, consumer, received));
+        let bar = b.row(consumer_key(slot, index).as_str(), who, figure(state, consumer, received));
         if need.measured().is_none_or(|need| !need.is_zero()) {
             bar.target(need);
         }
         shown += 1;
     }
     b.caption(country, (shown == 0).then_some(NONE_REQUESTED));
-    b.build().map_err(|e| e.to_string())
+    widget_bars::linked(b.build().map_err(|e| e.to_string())?, DETAIL, |_| true).map_err(|e| e.to_string())
 }
 
 pub static BARS_VIEW: View = View {
@@ -71,7 +72,7 @@ fn look() -> Look {
 const PARTS: Parts = Parts::lines(Names::Labels(&FUEL_CONSUMERS));
 
 fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
-    series::chart(&look(), &Lines::parts(options, beside, &PARTS), slice, hour)
+    widget_time_chart::linked(series::chart(&look(), &Lines::parts(options, beside, &PARTS), slice, hour)?, DETAIL, options.country(COUNTRY.name)).map_err(|e| e.to_string())
 }
 
 fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {

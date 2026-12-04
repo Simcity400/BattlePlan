@@ -77,7 +77,8 @@ pub struct ChartSpec {
     pub empty: Option<Arc<str>>,
     pub bands: Vec<RangeBand>,
     pub thresholds: Vec<Threshold>,
-    pub detail: Option<(Arc<str>, Arc<str>)>,
+    pub detail: Option<Arc<str>>,
+    pub subject: Option<Arc<str>>,
 }
 
 pub mod col {
@@ -218,6 +219,13 @@ fn steady(v: &Summary) -> bool {
         return !v.is_missing() && !v.is_partial();
     }
     v.whole() && !v.is_partial() && v.first == v.last && v.min == v.max && v.first == v.min
+}
+
+pub fn linked(model: widget_core::model::Valid<TimeChartModel>, detail: &str, subject: Option<&str>) -> Result<widget_core::model::Valid<TimeChartModel>, widget_core::model::Refusal> {
+    let mut model = model.into_model();
+    model.spec.0.detail = Some(Arc::from(detail));
+    model.spec.0.subject = subject.map(Arc::from);
+    widget_core::model::Valid::new(model)
 }
 
 pub fn composition(col: &[Summary], share: bool, known: bool, held: bool) -> Option<Composition> {
@@ -1181,6 +1189,7 @@ impl TimeChartBuilder {
                 bands: Vec::new(),
                 thresholds: Vec::new(),
                 detail: None,
+                subject: None,
             },
             origin,
             hour,
@@ -1599,10 +1608,8 @@ impl Codec for ChartSpec {
         w.opt(&self.empty, |w, s| w.str(s));
         w.list(&self.bands, |w, b| b.encode(w));
         w.list(&self.thresholds, |w, t| t.encode(w));
-        w.opt(&self.detail, |w, (endpoint, subject)| {
-            w.str(endpoint);
-            w.str(subject);
-        });
+        w.opt(&self.detail, |w, s| w.str(s));
+        w.opt(&self.subject, |w, s| w.str(s));
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -1626,8 +1633,9 @@ impl Codec for ChartSpec {
         let empty = r.opt(Reader::str)?;
         let bands = r.list(RangeBand::decode)?;
         let thresholds = r.list(Threshold::decode)?;
-        let detail = r.opt(|r| Ok((r.str()?, r.str()?)))?;
-        Ok(ChartSpec { form, interpolation, measure, format, unit, span, axis, end_labels, legend, area, followed, first, partly, empty, bands, thresholds, detail })
+        let detail = r.opt(Reader::str)?;
+        let subject = r.opt(Reader::str)?;
+        Ok(ChartSpec { form, interpolation, measure, format, unit, span, axis, end_labels, legend, area, followed, first, partly, empty, bands, thresholds, detail, subject })
     }
 }
 
@@ -1673,12 +1681,6 @@ impl Codec for TimeChartDelta {
             marker_gaps: LogDelta::decode(r)?,
         })
     }
-}
-
-pub fn linked(model: widget_core::model::Valid<TimeChartModel>, detail: &str, subject: &str) -> Result<widget_core::model::Valid<TimeChartModel>, widget_core::model::Refusal> {
-    let mut model = model.into_model();
-    model.spec.0.detail = Some((Arc::from(detail), Arc::from(subject)));
-    widget_core::model::Valid::new(model)
 }
 
 impl TimeChartModel {

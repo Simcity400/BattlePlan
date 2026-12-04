@@ -8,6 +8,7 @@ use widget_time_chart::{Role, TimeChartModel};
 use crate::fuel::{ABSENT, CAPACITY_PART, FUEL, FUEL_PART, FUEL_SCALE};
 
 pub const PROMPT: &str = "Choose a country to see its fuel.";
+pub const DETAIL: &str = "economy:fuel";
 
 pub const CAPACITY: OptionSpec = OptionSpec { name: "capacity", label: "Capacity", kind: OptionKind::Toggle { default: true } };
 pub const AREA: OptionSpec = OptionSpec { name: "area", label: "Area fill", kind: OptionKind::Toggle { default: true } };
@@ -37,7 +38,10 @@ fn parts(options: &Options) -> &'static Parts {
 }
 
 fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
-    series::chart_scaled(&look(options), FUEL_SCALE, Axis::FromZero, &Lines::each(options, beside, parts(options)), slice, hour)
+    let model = series::chart_scaled(&look(options), FUEL_SCALE, Axis::FromZero, &Lines::each(options, beside, parts(options)), slice, hour)?;
+    let chosen = options.countries(COUNTRIES.name);
+    let one = if chosen.len() < 2 { chosen.first().map(|tag| &**tag).or(options.country(COUNTRY.name)) } else { None };
+    widget_time_chart::linked(model, DETAIL, one).map_err(|e| e.to_string())
 }
 
 fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {

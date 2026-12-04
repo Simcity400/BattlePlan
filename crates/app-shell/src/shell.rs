@@ -3501,9 +3501,9 @@ impl Shell {
         let shown = app_state::details::Shown { recording: recording.id.clone(), revision: recording.revision.clone(), branch: branch.id };
         let sample = self.app.sample();
         let source_time = placement.and_then(|p| self.app.pages().placement(p)).map(|p| p.time);
-        let hour = facts
-            .as_ref()
-            .and_then(|facts| facts.hour)
+        let hour = open
+            .hour
+            .or_else(|| facts.as_ref().and_then(|facts| facts.hour))
             .or_else(|| match source_time {
                 Some(app_state::layout::TimeMode::Pin(pinned)) => Some(pinned),
                 Some(app_state::layout::TimeMode::Campaign) => Some(branch.extent.last),
@@ -3623,6 +3623,13 @@ impl Shell {
                         MenuItem::Disabled => {}
                         MenuItem::Settings(placement) => self.act(AppEvent::Frames(app_state::frame::FramesEvent::Open(placement, app_state::frame::Popover::Settings))),
                     }
+                } else if let Some((open, from)) = self.app.details().windows().iter().find(|window| window.id == id).and_then(|window| Some((crate::details::drill::pick(&window.endpoint, self.details.facts(id)?, at)?, window.from))) {
+                    self.act(AppEvent::Details(DetailsEvent::Close(id)));
+                    let placement = match from {
+                        app_state::details::Origin::Widget { placement, .. } => Some(placement),
+                        _ => None,
+                    };
+                    self.open_detail(placement, open);
                 } else {
                     self.details.focus(id, Some(part));
                     self.act(AppEvent::Details(DetailsEvent::Raise(id)));

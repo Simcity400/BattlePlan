@@ -70,6 +70,7 @@ native-politics.workspace = true
 native-production.workspace = true
 native-research.workspace = true
 native-wars.workspace = true
+native-world.workspace = true
 game-model.workspace = true
 unheld.workspace = true
 views.workspace = true
