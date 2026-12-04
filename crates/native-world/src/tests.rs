@@ -467,6 +467,10 @@ fn nuclear_arsenal_race_projects_from_baked_series_and_countries_labels() {
     let val_col = m10.rows.column(widget_bars::col::VALUE).unwrap();
     let k06 = m10.rows.position(&RowKey::from("K06#6")).expect("slot 6 present with its tag#slot key");
     assert_eq!(m10.rows.cell(k06, val_col).value(), Some(&widget_core::Value::known(Fixed::integer(2))));
+    let type_parts: Vec<String> = types[&10].table.columns().iter().filter(|c| c.key.starts_with(dataset::catalogue::PART)).map(|c| c.label.to_string()).collect();
+    let unsplit_facts: Vec<String> = m10.rows.columns().iter().filter(|c| c.key.starts_with(widget_bars::col::FACT)).map(|c| c.label.to_string()).collect();
+    assert!(!type_parts.is_empty());
+    assert_eq!(unsplit_facts, type_parts, "with the weapon types not shown, a bar's hover still lists each type");
     assert!(m10.rows.position(&RowKey::from("K07#7")).is_none(), "slot 7 has no row at hour 10");
     assert!(m10.rows.rows().iter().all(|r| !r.key.as_str().ends_with(&format!("#{STRAY}"))), "stray id is withheld");
 
@@ -500,7 +504,8 @@ fn nuclear_arsenal_race_projects_from_baked_series_and_countries_labels() {
     let early_flash = early.rows.columns().iter().position(|c| &*c.label == "Flash core").unwrap();
     assert!(not_recorded(early.rows.cell(k04, early_flash)).is_some(), "its types are not recorded, never zero");
     let whole = project(10).1.unwrap();
-    assert!(whole.rows.columns().iter().all(|c| &*c.label != "Flash core"), "with the split off the bars are whole stockpiles");
+    assert!(whole.rows.columns().iter().filter(|c| !c.key.starts_with(widget_bars::col::FACT)).all(|c| &*c.label != "Flash core"), "with the split off the bars are whole stockpiles");
+    assert!(whole.rows.columns().iter().any(|c| c.key.starts_with(widget_bars::col::FACT) && &*c.label == "Flash core"), "and each type's count is in the hover");
 }
 
 fn part_of(state: &State, part: Option<&str>) -> Option<(String, Cell, Cell)> {

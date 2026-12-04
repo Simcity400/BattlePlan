@@ -65,12 +65,16 @@ fn with_types(totals: &Table, types: &State) -> Table {
 
 fn race(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
     let types = match beside.of(&NUCLEAR_TYPES) {
-        Some(Side::Read(types)) if options.toggle(SHOW_TYPES.name) => Some(Arc::clone(types)),
+        Some(Side::Read(types)) => Some(Arc::clone(types)),
         _ => None,
     };
-    let base = if types.is_some() { Bind::race_with_parts(NUKES.key, Parts::Prefix(Arc::from(PART))) } else { Bind::race(NUKES.key) };
-    let bind = Bind { ranks: true, ..views::common::countries(base, options) };
+    let split = types.is_some() && options.toggle(SHOW_TYPES.name);
+    let base = if split { Bind::race_with_parts(NUKES.key, Parts::Prefix(Arc::from(PART))) } else { Bind::race(NUKES.key) };
+    let mut bind = Bind { ranks: true, ..views::common::countries(base, options) };
     let table = types.map_or_else(|| state.table.clone(), |types| with_types(&state.table, &types));
+    if !split {
+        bind.facts = table.columns().iter().filter(|c| c.key.starts_with(PART)).map(|c| Arc::clone(&c.key)).collect();
+    }
     let Population { refused, unplaced, breakdown } = population.clone();
     widget_bars::project_population(&bind, &table, &widget_bars::Population { refused, unplaced, breakdown }, hour).map_err(|e| e.to_string())
 }
