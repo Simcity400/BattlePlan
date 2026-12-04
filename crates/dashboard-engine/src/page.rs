@@ -249,7 +249,7 @@ fn side(decision: &Decision) -> Option<Sided> {
     }
 }
 
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     platform::meter::precise_thread_ns()
 }
 
@@ -655,8 +655,9 @@ impl Page {
         self.update_with(motion, dt, admit, out, |tasks, due, _| {
             tasks
                 .into_par_iter()
-                .map(|task| {
+                .map(|mut task| {
                     let cx = Ctx { tokens, styles, text, art, revision, withheld };
+                    task.widget.set_room(u64::MAX);
                     if task.admitted { task.run(&cx, fades, due) } else { task.defer(&cx) }
                 })
                 .collect()
@@ -745,7 +746,15 @@ impl Page {
 
     pub fn exact_update(&mut self, cx: &Ctx<'_>, dt: f32, interval: f32, reset: bool, out: impl FnMut(usize, Patch)) -> FrameStats {
         let playing = self.exactly.as_ref().is_some_and(|frame| frame.playing);
-        self.update_with(Motion { playing, interval, reset }, dt, |_| true, out, |tasks, due, _| tasks.into_iter().map(|task| task.run(cx, Fades::NONE, due)).collect())
+        self.update_with(Motion { playing, interval, reset }, dt, |_| true, out, |tasks, due, _| {
+            tasks
+                .into_iter()
+                .map(|mut task| {
+                    task.widget.set_room(u64::MAX);
+                    task.run(cx, Fades::NONE, due)
+                })
+                .collect()
+        })
     }
 
     pub fn exact_state(&self) -> ExactState {
@@ -978,14 +987,31 @@ impl Task<'_> {
 fn budgeted<'a>(tasks: Vec<Task<'a>>, budget: u64, began: u64, mut run: impl FnMut(Task<'a>) -> Done, mut defer: impl FnMut(Task<'a>) -> Done) -> Vec<Done> {
     let (light, mut heavy): (Vec<Task<'a>>, Vec<Task<'a>>) = tasks.into_iter().partition(|task| !task.heavy);
     heavy.sort_by_key(|task| (task.since, task.index));
-    let mut out: Vec<Done> = light.into_iter().map(|task| if task.admitted { run(task) } else { defer(task) }).collect();
+    let room = |task: &mut Task<'a>| task.widget.set_room(budget.saturating_sub(now().saturating_sub(began)));
+    let mut out: Vec<Done> = light
+        .into_iter()
+        .map(|mut task| {
+            if task.admitted {
+                room(&mut task);
+                run(task)
+            } else {
+                defer(task)
+            }
+        })
+        .collect();
     let mut ran = 0usize;
     let mut full = false;
-    for task in heavy {
+    for mut task in heavy {
+        if task.admitted && task.widget.in_flight() {
+            room(&mut task);
+            out.push(run(task));
+            continue;
+        }
         full |= ran > 0 && now().saturating_sub(began).saturating_add(task.estimate) > budget;
         if !task.admitted || full {
             out.push(defer(task));
         } else {
+            room(&mut task);
             ran += 1;
             let began = now();
             let mut done = run(task);
