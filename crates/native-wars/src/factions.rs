@@ -10,7 +10,7 @@ use dataset::rows::{Population, reason};
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, Shape, Shown, State, TAG};
 use replay_data::rows::TableId;
 use widget_core::model::{Cell, Codec, CodecError, Column, Reader, RowKey, Table, Writer};
-use widget_core::{Bound, Fixed, Format, Text, TextValue, Value};
+use widget_core::{Fixed, Format, Text, TextValue, Value};
 
 pub const FACTION: ColumnSpec = ColumnSpec::new("faction", CellKind::Text, "The key of the faction the country belongs to at the hour (faction#id, the recorded faction's id); the faction datasets file each faction's rows under this key");
 pub const FACTION_NAME: ColumnSpec = ColumnSpec::new("faction-name", CellKind::Text, "The faction's name: the name the game stored for it, or else the name its template in the recording's content gives; a faction neither names is shown by its recorded id, marked as not named, with why").label("Faction");
@@ -50,28 +50,13 @@ const LINKS_AT: usize = 3;
 const FACTIONS_AT: usize = 4;
 const LEXICON_AT: usize = 5;
 const NO_ROW: &str = "Factions holds no row for this faction at this hour, so it is shown by its id";
-const NOT_TEXT: &str = "The faction's recorded name is not text";
-const NO_NAME: &str = "The game stored no name and no template for this faction";
-const EMPTY_TEMPLATE: &str = "The faction's template in the recording's content gives it no name";
 
 pub fn key(faction: u64) -> String {
     format!("faction#{faction}")
 }
 
 pub fn faction_name(faction: u64, stored: Option<&[u8]>, template: Option<Result<Option<String>, String>>) -> TextValue {
-    let shown = |why: &str| match Text::new(format!("Faction {faction}")) {
-        Ok(text) => TextValue::Partial { text, reason: reason(why), bound: Bound::Partial },
-        Err(_) => TextValue::NotRecorded(reason(why)),
-    };
-    if let Some(name) = stored.filter(|name| !name.is_empty()) {
-        return std::str::from_utf8(name).ok().and_then(|name| Text::new(name).ok()).map_or_else(|| shown(NOT_TEXT), TextValue::Known);
-    }
-    match template {
-        None => shown(NO_ROW),
-        Some(Ok(None)) => shown(NO_NAME),
-        Some(Ok(Some(name))) => Text::new(name).map_or_else(|_| shown(EMPTY_TEMPLATE), TextValue::Known),
-        Some(Err(why)) => shown(&why),
-    }
+    dataset::faction_names::name(faction, stored, template)
 }
 
 pub fn text(key: &str) -> Cell {
@@ -367,87 +352,15 @@ impl FactionNames {
 
     fn resolve(&mut self, factions: &In<'_>, tokens: &In<'_>, faction: u64, row: u32) -> (TextValue, NameKey) {
         let stored = factions.text(self.name_col, row);
-        let mut key = vec![NameKey::Bytes(stored.unwrap_or_default().into())];
-        let template = match factions.number(self.template_col, row).and_then(|token| u32::try_from(token).ok()) {
-            None => {
-                key.push(NameKey::Code(NO_TEMPLATE));
-                Ok(None)
-            }
-            Some(token) => match self.lexicon.spelling(tokens, token) {
-                Ok(Some(spelling)) => {
-                    key.extend([NameKey::Code(TEMPLATE), NameKey::Spelling(Arc::from(spelling))]);
-                    let (definitions, lexicon) = (&self.definitions, &mut self.lexicon);
-                    template_name(definitions, spelling, &mut |name: &[u8]| {
-                        let found = lexicon.token_of(tokens, name);
-                        key.push(NameKey::Bytes(name.into()));
-                        key.push(match &found {
-                            Ok(Some(token)) => NameKey::Id(u64::from(*token)),
-                            Ok(None) => NameKey::Code(NO_TOKEN),
-                            Err(why) => NameKey::Recorded(Arc::from(why.as_str())),
-                        });
-                        found
-                    })
-                }
-                Ok(None) => {
-                    key.extend([NameKey::Code(UNSPELLED), NameKey::Id(u64::from(token))]);
-                    Err(unspelled(token))
-                }
-                Err(why) => {
-                    key.extend([NameKey::Code(UNREAD), NameKey::Recorded(Arc::from(why.as_str()))]);
-                    Err(why)
-                }
-            },
-        };
-        (faction_name(faction, stored, Some(template)), NameKey::List(key))
-    }
-}
-
-const NO_TEMPLATE: u8 = 0;
-const TEMPLATE: u8 = 1;
-const UNSPELLED: u8 = 2;
-const UNREAD: u8 = 3;
-const NO_TOKEN: u8 = 4;
-
-fn unspelled(token: u32) -> String {
-    format!("Faction template token {token} has no recorded spelling, so it is shown by its id")
-}
-
-fn template_name(definitions: &Definitions, spelling: &str, token_of: &mut dataset::definitions::TokenOf<'_>) -> Result<Option<String>, String> {
-    match definitions.faction_template_with(spelling, token_of) {
-        Ok(Some(name)) => Ok(Some(name)),
-        Ok(None) => Err(format!("Faction template {spelling} is not in the recording's content, so it is shown by its id")),
-        Err(why) => Err(why),
-    }
-}
-
-fn replayed<'k>(lookups: &'k [NameKey]) -> impl FnMut(&[u8]) -> Result<Option<u32>, String> + 'k {
-    let mut at = 0;
-    move |name: &[u8]| {
-        let found = match lookups.get(at..at + 2) {
-            Some([NameKey::Bytes(asked), answer]) if **asked == *name => answer,
-            _ => return Err(format!("The faction template asked for {} where the recording kept another lookup", String::from_utf8_lossy(name))),
-        };
-        at += 2;
-        match found {
-            NameKey::Id(token) => u32::try_from(*token).map(Some).map_err(|_| "A kept lexical token is out of range".to_owned()),
-            NameKey::Recorded(why) => Err(why.to_string()),
-            _ => Ok(None),
-        }
+        let template = factions.number(self.template_col, row).and_then(|token| u32::try_from(token).ok());
+        let (found, key) = dataset::faction_names::keyed(&self.definitions, &mut self.lexicon, tokens, stored, template);
+        (faction_name(faction, stored, Some(found)), key)
     }
 }
 
 pub fn named(facts: &Facts, row: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
     let faction: u64 = row.strip_prefix("faction#")?.split('/').next()?.parse().ok()?;
-    let key = key?.list();
-    let stored = key.first()?.bytes_of()?;
-    let template = match &key[1..] {
-        [NameKey::Code(NO_TEMPLATE)] => Ok(None),
-        [NameKey::Code(TEMPLATE), NameKey::Spelling(spelling), lookups @ ..] => template_name(&facts.definitions, spelling, &mut replayed(lookups)),
-        [NameKey::Code(UNSPELLED), NameKey::Id(token)] => Err(unspelled(u32::try_from(*token).ok()?)),
-        [NameKey::Code(UNREAD), NameKey::Recorded(why)] => Err(why.to_string()),
-        _ => return None,
-    };
-    Some(Named::Cells(vec![Cell::Text(faction_name(faction, Some(stored), Some(template)))]))
+    Some(Named::Cells(vec![Cell::Text(dataset::faction_names::of_key(&facts.definitions, faction, key?)?)]))
 }
 
 impl Fold for FactionNames {

@@ -23,17 +23,12 @@ const fn decl(name: &'static str, shape: Shape, carry: Carry, display: &'static 
     Decl { name, shape, carry, display, not_live: None, walked: false }
 }
 
-const fn not_live(name: &'static str, shape: Shape, carry: Carry, why: &'static str) -> Decl {
-    Decl { name, shape, carry, display: &[], not_live: Some(why), walked: false }
-}
-
 const fn walked(name: &'static str, shape: Shape, carry: Carry, why: &'static str) -> Decl {
     Decl { name, shape, carry, display: &[], not_live: Some(why), walked: true }
 }
 
 pub const NOT_LIVE_APM: &str = "Player actions are read from the recording's command packets when asked: the recorder keeps each packet as it arrives, often after the hour it describes was written, so it writes no form of them";
 pub const NOT_LIVE_CLOCK: &str = "The campaign clock is read from the recording's command packets when asked: the recorder keeps each packet as it arrives, often after the hour it describes was written, so it writes no form of it";
-pub const NOT_LIVE_FEED: &str = "The event feed is not written as the game runs: it names countries through who held each tag over the whole branch, indexed once when it is opened, including hours before this session and hours the recorder has not reached";
 
 pub const DECLS: &[Decl] = &[
     decl("wars.casualty-totals", Shape::Points, Carry::None, &[]),
@@ -77,7 +72,7 @@ pub const DECLS: &[Decl] = &[
     decl("naval.battle-links", Shape::Log, Carry::Concatenate, &[]),
     decl("naval.battle-details", Shape::Log, Carry::Concatenate, &["place"]),
     decl("naval.sinkings-log", Shape::Log, Carry::Concatenate, &["ship", "class", "sea_zone", "cause"]),
-    not_live("politics.feed", Shape::Log, Carry::Concatenate, NOT_LIVE_FEED),
+    decl("politics.feed", Shape::Log, Carry::Concatenate, &["date", "event"]),
     decl("politics.decisions", Shape::Log, Carry::Concatenate, &["decision", "category"]),
     decl("politics.event-choices", Shape::Log, Carry::Concatenate, &["event", "option", "description"]),
     decl("production.construction-log", Shape::Log, Carry::Concatenate, &["building", "place"]),
