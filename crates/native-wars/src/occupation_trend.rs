@@ -6,7 +6,9 @@ use widget_core::model::Valid;
 use widget_time_chart::{Role, TimeChartModel};
 
 use crate::occupation_trend_race::{DIGITS, RANK, format};
-use crate::occupiers::{ABSENT, COMPLIANCE, COMPLIED, OCCUPIERS, RESISTANCE, RESISTED};
+use crate::occupiers::{ABSENT, COMPLIANCE, COMPLIED, HELD, OCCUPIERS, RESISTANCE, RESISTED, STATES};
+
+pub const FACTS: &[series::Fact] = &[series::Fact { part: HELD, label: STATES.label, format: Format::Integer, decimals: 0 }];
 
 pub const LOOK: Look = Look { measure: "Average resistance", format: Format::Percent2, decimals: RESISTANCE.decimals, step: true, absent: ABSENT };
 pub const MIX_LOOK: Look = Look { measure: "Average resistance and compliance", ..LOOK };
@@ -21,11 +23,11 @@ fn line_look(options: &Options) -> Look {
 }
 
 fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
-    series::chart(&line_look(options), &Lines::part(options, beside, line_part(options)), slice, hour)
+    series::chart(&line_look(options), &Lines::part(options, beside, line_part(options)).with_facts(FACTS), slice, hour)
 }
 
 fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
-    series::step(&line_look(options), &Lines::part(options, beside, line_part(options)), slice, model, gains, hour)
+    series::step(&line_look(options), &Lines::part(options, beside, line_part(options)).with_facts(FACTS), slice, model, gains, hour)
 }
 
 pub static LINES: View = View {
@@ -63,11 +65,11 @@ fn mix_look(options: &Options) -> Look {
 }
 
 fn mix(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
-    series::chart(&mix_look(options), &Lines::parts(options, beside, parts(options)), slice, hour)
+    series::chart(&mix_look(options), &Lines::parts(options, beside, parts(options)).with_facts(FACTS), slice, hour)
 }
 
 fn mix_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
-    series::step(&mix_look(options), &Lines::parts(options, beside, parts(options)), slice, model, gains, hour)
+    series::step(&mix_look(options), &Lines::parts(options, beside, parts(options)).with_facts(FACTS), slice, model, gains, hour)
 }
 
 pub static MIX: View = View {

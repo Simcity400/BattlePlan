@@ -25,6 +25,14 @@ pub struct Look {
     pub absent: &'static str,
 }
 
+#[derive(Clone, Debug)]
+pub struct Fact {
+    pub part: u32,
+    pub label: &'static str,
+    pub format: Format,
+    pub decimals: u8,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Axis {
     #[default]
@@ -463,6 +471,7 @@ pub struct Lines {
     follow: Option<Arc<str>>,
     chosen: Vec<Arc<str>>,
     keys: Keys,
+    facts: &'static [Fact],
 }
 
 const UNCHOSEN: &str = "This chart shows the parts of one country, and no country is chosen.";
@@ -540,7 +549,21 @@ fn part_of(id: &str) -> Option<(u32, Option<&str>)> {
 
 impl Lines {
     pub fn of(options: &Options, beside: &Beside<'_>) -> Lines {
-        Lines { labels: Labels::of(beside), chart: crate::chart::Asked::of(options), top: options.count(TOP.name), follow: options.country(FOLLOW.name).map(Arc::from), chosen: options.countries(COUNTRIES.name).to_vec(), keys: Keys::Countries }
+        Lines { labels: Labels::of(beside), chart: crate::chart::Asked::of(options), top: options.count(TOP.name), follow: options.country(FOLLOW.name).map(Arc::from), chosen: options.countries(COUNTRIES.name).to_vec(), keys: Keys::Countries, facts: &[] }
+    }
+
+    pub fn with_facts(self, facts: &'static [Fact]) -> Lines {
+        Lines { facts, ..self }
+    }
+
+    fn fact_of(&self, key: u64) -> Option<(&'static Fact, u64, bool)> {
+        let (slot, part) = split(key);
+        let fact = self.facts.iter().find(|f| f.part == part)?;
+        match &self.keys {
+            Keys::Part(drawn) if *drawn != part => Some((fact, part_key(slot, *drawn), false)),
+            Keys::Parts { parts, .. } if parts.role(part).is_none() => parts.drawn.first().map(|(drawn, _)| (fact, part_key(slot, *drawn), true)),
+            _ => None,
+        }
     }
 
     pub fn part(options: &Options, beside: &Beside<'_>, part: u32) -> Lines {
@@ -578,7 +601,7 @@ impl Lines {
             Names::Labels(source) => Labels::from(beside, source),
             Names::Columns(_) => Labels::default(),
         };
-        Lines { labels, chart: crate::chart::Asked::default(), top: None, follow: None, chosen: Vec::new(), keys: Keys::Each { parts, names, countries } }
+        Lines { labels, chart: crate::chart::Asked::default(), top: None, follow: None, chosen: Vec::new(), keys: Keys::Each { parts, names, countries }, facts: &[] }
     }
 
     fn parts_of(chosen: Option<&str>, beside: &Beside<'_>, parts: &'static Parts, lone: bool) -> Lines {
@@ -594,7 +617,7 @@ impl Lines {
             Names::Labels(source) => Labels::from(beside, source),
             Names::Columns(_) => Labels::default(),
         };
-        Lines { labels, chart: crate::chart::Asked::default(), top: None, follow: None, chosen: Vec::new(), keys: Keys::Parts { parts, names, tag, lone } }
+        Lines { labels, chart: crate::chart::Asked::default(), top: None, follow: None, chosen: Vec::new(), keys: Keys::Parts { parts, names, tag, lone }, facts: &[] }
     }
 
     fn check(&self) -> Result<(), String> {
@@ -1482,6 +1505,42 @@ fn charted(asked: &Asked<'_>, opened: &Opened, mut closed: Closed<'_>) -> Result
         let enter = read.entered.get(&key).map(|held| (edge - 1, value_scaled(look, scale, held)));
         b.line(&line.id, who).window(shift, origin, sums, Some(Exact::scaled(scale, units)), enter).readings(readings);
     }
+    if !lines.facts.is_empty() {
+        let fact_readings = |segs: &[(u64, i32, i32)], f: &Fact| -> Vec<(i32, Value)> {
+            let scale = Scale::Decimal(f.decimals);
+            let mut out: Vec<(i32, Value)> = Vec::new();
+            for &(key, a, z) in segs {
+                let fk = part_key(split(key).0, f.part);
+                let mut all: Vec<(i32, Value)> = match hourly.as_ref().filter(|_| !read.closed.is_empty()) {
+                    Some(h) => h.get(&fk).map(|h| h.iter().map(|(at, held)| (*at, value_scaled(look, scale, held))).collect()).unwrap_or_default(),
+                    None => read.entered.get(&fk).map(|held| ((edge - 1).max(origin), value_scaled(look, scale, held))).into_iter().collect(),
+                };
+                all.extend(opened.changes(fk, hour).iter().map(|(at, held)| (*at, value_scaled(look, scale, held))));
+                stint(&mut out, &all, a.max(first), z, false);
+                if z < hour {
+                    out.push((z + 1, value_scaled(look, scale, &Held::Absent)));
+                }
+            }
+            settled(out)
+        };
+        let mut hovered = false;
+        for line in &plan.lines {
+            let Some(&(key, ..)) = line.segs.first() else { continue };
+            for f in lines.facts {
+                let Some((_, _, hover)) = lines.fact_of(part_key(split(key).0, f.part)) else { continue };
+                if hover && hovered {
+                    continue;
+                }
+                let readings = fact_readings(&line.segs, f);
+                if hover {
+                    b.fact(f.label, f.format.clone(), readings);
+                } else {
+                    b.line_fact(&line.id, f.label, f.format.clone(), readings);
+                }
+            }
+            hovered = true;
+        }
+    }
     if !plan.unattributed.is_empty() {
         let paint = lines.colours(&plan.lines.iter().map(|line| line.rank.0).chain(std::iter::once(u64::MAX)).collect::<Vec<u64>>()).pop().unwrap_or((Paint::Series(0), 0));
         window.unattributed(&mut b, Who::new(unattributed_name(), paint.0).stroke(paint.1), &plan.unattributed);
@@ -1560,6 +1619,12 @@ pub fn step_scaled(look: &Look, scale: Scale, lines: &Lines, slice: &Slice, mode
                         if let Some((first, None, kind, why)) = now.filter(|n| n.0 == *at) {
                             s.gap_begins(first, kind, &why);
                         }
+                    }
+                    continue;
+                }
+                if let Some((f, drawn, hover)) = lines.fact_of(*key) {
+                    if let Some(id) = lines.line_at(drawn, *at).filter(|id| model.has_line(&RowKey::new(&**id))) {
+                        s.fact_as(if hover { "" } else { &*id }, f.label, f.format.clone(), *at, &value_scaled(look, Scale::Decimal(f.decimals), held));
                     }
                     continue;
                 }
