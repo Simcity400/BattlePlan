@@ -57,6 +57,35 @@ fn side_flags(labels: &Labels, cell: &Cell, hour: i32) -> Vec<Who> {
         .collect()
 }
 
+pub const BATTLE_OF: &str = "Battle of";
+
+pub fn ordinal(number: u64) -> String {
+    let suffix = match (number % 100, number % 10) {
+        (11..=13, _) => "th",
+        (_, 1) => "st",
+        (_, 2) => "nd",
+        (_, 3) => "rd",
+        _ => "th",
+    };
+    format!("{number}{suffix}")
+}
+
+pub fn battle_title(place: &TextValue, number: &Cell) -> TextValue {
+    let Some(name) = place.text() else { return place.clone() };
+    let Some(number) = number.value().and_then(Value::measured).and_then(|n| u64::try_from(n.trunc()).ok()).filter(|&n| n > 0) else {
+        return place.clone();
+    };
+    let title = match number {
+        1 => format!("{BATTLE_OF} {}", name.as_str()),
+        n => format!("{} {BATTLE_OF} {}", ordinal(n), name.as_str()),
+    };
+    match (Text::new(title), place) {
+        (Ok(text), TextValue::Partial { reason, bound, .. }) => TextValue::Partial { text, reason: reason.clone(), bound: *bound },
+        (Ok(text), _) => TextValue::Known(text),
+        (Err(_), _) => place.clone(),
+    }
+}
+
 pub const ATTACKERS: &str = "Attackers";
 pub const DEFENDERS: &str = "Defenders";
 const NO_NAME: &str = "Country not recorded";
@@ -104,6 +133,7 @@ pub fn battles_log_table(_options: &Options, page: &Page, beside: &Beside<'_>, h
     let mut t = TableBuilder::log(hour, None);
     let date = t.date("date", "Date").id();
     let battle = t.who("battle", "Battle").id();
+    let province = t.text("province", "Province").id();
     let sides = t.flags("sides", "Sides").id();
     let casualties = t.pair("casualties", "Casualties", Format::Integer, ("Attacker", "Defender")).id();
     let ic = t.pair("ic", "IC lost", Format::Decimal1, ("Attacker", "Defender")).id();
@@ -124,12 +154,13 @@ pub fn battles_log_table(_options: &Options, page: &Page, beside: &Beside<'_>, h
         let mut flags = side_flags(&labels, &cells[battles_log::ATTACKERS], o.born);
         flags.extend(side_flags(&labels, &cells[battles_log::DEFENDERS], o.born));
         let (st, live) = status(&cells[battles_log::RESULT]);
-        let item = Who::new(text(&cells[battles_log::PLACE])).art(dataset::art::sprite("GFX_landbattle_strip", "Battle"));
+        let item = Who::new(battle_title(&text(&cells[battles_log::PLACE]), &cells[battles_log::NUMBER])).art(dataset::art::sprite("GFX_landbattle_strip", "Battle"));
         let r = t
             .row(&key)
             .hour(when)
             .at(date, when)
             .who(battle, item)
+            .text(province, text(&cells[battles_log::PROVINCE]))
             .flags(sides, flags)
             .pair(casualties, value(&cells[battles_log::ATTACKER_CASUALTIES]), value(&cells[battles_log::DEFENDER_CASUALTIES]), Vec::new())
             .pair(ic, value(&cells[battles_log::ATTACKER_IC]), value(&cells[battles_log::DEFENDER_IC]), Vec::new())
