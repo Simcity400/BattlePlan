@@ -1644,3 +1644,53 @@ fn a_projection_made_off_the_frame_thread_keeps_the_picture_until_it_lands_and_s
     let quiet = page.update(&kit.cx(), &moved, 1.0 / 60.0, Fades::NONE, |_, _| {});
     assert_eq!(work(&quiet), (0, 0, 0, 0, 0), "then nothing");
 }
+
+struct FirstMeasured {
+    inner: MonoMeasure,
+    seen: std::sync::Mutex<std::collections::HashMap<(String, u32, u32), std::thread::ThreadId>>,
+}
+
+impl scene_marks::TextMeasure for FirstMeasured {
+    fn shape(&self, text: &str, style: &scene_style::TypeStyle, max_width: Option<f32>) -> scene_marks::ShapedText {
+        let key = (text.to_owned(), style.size.to_bits(), max_width.map_or(u32::MAX, f32::to_bits));
+        self.seen.lock().unwrap().entry(key).or_insert_with(|| std::thread::current().id());
+        self.inner.shape(text, style, max_width)
+    }
+}
+
+fn first_install(measured: bool) -> Vec<String> {
+    type Queue = Arc<std::sync::Mutex<Vec<Box<dyn FnOnce() + Send>>>>;
+    let kit = Kit::new();
+    let text = Arc::new(FirstMeasured { inner: kit.text, seen: std::sync::Mutex::default() });
+    let queue: Queue = Arc::default();
+    let held = Arc::clone(&queue);
+    let mut page = counted_page(3, 0);
+    page.set_spawn(Some(Arc::new(move |job| held.lock().unwrap().push(job))));
+    if measured {
+        let (tokens, styles, shared) = (kit.tokens.clone(), kit.styles, Arc::clone(&text));
+        page.set_measure(Some(Arc::new(move |f: &mut dyn FnMut(&Ctx<'_>)| f(&Ctx::new(&tokens, &styles, &*shared, 0)))));
+    }
+    let cx = Ctx::new(&kit.tokens, &kit.styles, &*text, 0);
+    let first = clock(700.0, 0.0, false, 0);
+    answer_all(&mut page, &first);
+    page.update(&cx, &first, 0.0, Fades::NONE, |_, _| {});
+    let jobs: Vec<_> = std::mem::take(&mut *queue.lock().unwrap());
+    assert_eq!(jobs.len(), 3, "one projection a widget");
+    std::thread::spawn(move || jobs.into_iter().for_each(|job| job())).join().unwrap();
+    let frame = std::thread::current().id();
+    let before: std::collections::HashSet<(String, u32, u32)> = text.seen.lock().unwrap().iter().filter(|(_, at)| **at == frame).map(|(k, _)| k.clone()).collect();
+    page.update(&cx, &first, 1.0 / 60.0, Fades::NONE, |_, _| {});
+    assert!((0..3).all(|at| page.hosted(at).shown() == Some(crate::Shown::Hour(700))), "the landed projections are installed in the next frame");
+    let mut new: Vec<String> = text.seen.lock().unwrap().iter().filter(|(k, at)| **at == frame && !before.contains(*k)).map(|(k, _)| k.0.clone()).collect();
+    new.sort();
+    new
+}
+
+#[test]
+fn a_table_s_first_build_after_its_projection_lands_measures_no_text_on_the_frame_thread() {
+    let unmeasured = first_install(false);
+    let measured = first_install(true);
+    let frame = ["Army size", "Live"];
+    assert!(unmeasured.iter().any(|t| !frame.contains(&t.as_str())), "without a measuring context the body's text is measured on the frame thread: {unmeasured:?}");
+    assert!(measured.iter().all(|t| frame.contains(&t.as_str())), "the projection's job measured every text the body lays out and draws, so the frame thread measures only the frame's own title and time: {measured:?}");
+}

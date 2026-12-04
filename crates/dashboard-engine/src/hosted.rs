@@ -21,6 +21,8 @@ pub type Spawn = Arc<dyn Fn(Box<dyn FnOnce() + Send>) + Send + Sync>;
 
 pub type Carried = Box<dyn Any + Send>;
 
+pub type Measure = Arc<dyn Fn(&mut dyn FnMut(&Ctx<'_>)) + Send + Sync>;
+
 pub type Detached<M> = Arc<dyn Fn(&Options, &Content, &Beside<'_>, i32) -> Result<(M, Option<Carried>), String> + Send + Sync>;
 
 pub(crate) const PENDING: &str = "A projection for this picture is being made off the frame thread";
@@ -481,6 +483,8 @@ pub trait Hosted: Send {
 
     fn set_spawn(&mut self, spawn: Option<Spawn>);
 
+    fn set_measure(&mut self, measure: Option<Measure>);
+
     fn waiting(&self) -> bool;
 
     fn takes(&self, reading: &Reading) -> bool;
@@ -636,6 +640,7 @@ pub(crate) struct Widget<P: Projection> {
     next_failed: Option<String>,
     presentation: Presentation,
     spawn: Option<Spawn>,
+    measure: Option<Measure>,
     jobs: Vec<Job<Model<P>>>,
     pending: bool,
     waited: bool,
@@ -706,6 +711,7 @@ impl<P: Projection> Widget<P>
 where
     Self: Send,
     Model<P>: Send,
+    <P::Family as Family>::State: Send,
 {
     pub(crate) fn boxed(projection: P, placement: Placement, source: SourceId) -> Box<dyn Hosted> {
         let size = (placement.rect.width(), placement.rect.height());
@@ -744,6 +750,7 @@ where
             next_failed: None,
             presentation,
             spawn: None,
+            measure: None,
             jobs: Vec::new(),
             pending: false,
             waited: false,
@@ -775,11 +782,15 @@ where
         let cancel = Arc::new(AtomicBool::new(false));
         let (view, options, reads, steps) = (self.placement.view, self.placement.options.clone(), self.reads.clone(), self.projection.steps());
         let (job_content, job_sides, job_landed, job_cancel) = (content.clone(), sides.clone(), Arc::clone(&landed), Arc::clone(&cancel));
+        let measure = self.measure.clone().map(|m| (m, self.panel.measuring()));
         spawn(Box::new(move || {
             if job_cancel.load(Ordering::Relaxed) {
                 return;
             }
             let done = project_with(view, &options, &reads, steps, &job_content, hour, &job_sides, |options, content, beside, hour| detached(options, content, beside, hour));
+            if let (Some((m, panel)), (Ok((model, _)), _)) = (&measure, &done) {
+                m(&mut |cx| panel.measure(model, cx));
+            }
             *job_landed.lock().unwrap_or_else(PoisonError::into_inner) = Some(done);
         }));
         self.jobs.push(Job { content: content.clone(), hour, sides, landed, cancel });
@@ -1080,6 +1091,7 @@ impl<P: Projection> Hosted for Widget<P>
 where
     Self: Send,
     Model<P>: Send,
+    <P::Family as Family>::State: Send,
 {
     fn placement(&self) -> &Placement {
         &self.placement
@@ -1165,6 +1177,10 @@ where
             self.drop_jobs();
         }
         self.spawn = spawn;
+    }
+
+    fn set_measure(&mut self, measure: Option<Measure>) {
+        self.measure = measure;
     }
 
     fn waiting(&self) -> bool {

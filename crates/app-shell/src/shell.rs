@@ -509,6 +509,7 @@ impl Shell {
         map.restyle(&styled.logical, &styled.logical_styles);
         let wake_pool = Arc::clone(&wake);
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1)).max(1);
+        let measuring: Arc<dyn scene_marks::TextMeasure + Send + Sync> = Arc::clone(&text);
         let mut shell = Self {
             app,
             text,
@@ -522,7 +523,7 @@ impl Shell {
             renderer,
             chrome,
             map,
-            dashboard: Dashboard::detached(dashboard_engine::projector(crate::dashboard::PROJECTION_THREADS, Arc::clone(&wake)).map_err(|error| error.to_string())?),
+            dashboard: Dashboard::detached(dashboard_engine::projector(crate::dashboard::PROJECTION_THREADS, Arc::clone(&wake)).map_err(|error| error.to_string())?, measuring),
             pool: Pool::new(threads, wake_pool).map_err(|error| error.to_string())?,
             held: Vec::new(),
             readers: BTreeMap::new(),
