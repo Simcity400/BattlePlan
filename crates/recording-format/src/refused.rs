@@ -18,6 +18,7 @@ pub enum Refused {
     Damaged { what: &'static str, detail: String },
     Codec { tag: u8 },
     Io { kind: io::ErrorKind, detail: String },
+    Superseded { revision: u64 },
 }
 
 impl Refused {
@@ -30,6 +31,7 @@ impl Refused {
             Refused::Damaged { .. } => "damaged recording",
             Refused::Codec { .. } => "codec not in this build",
             Refused::Io { .. } => "recording unreadable",
+            Refused::Superseded { .. } => "revision rewritten",
         }
     }
 
@@ -48,6 +50,7 @@ impl fmt::Display for Refused {
             Refused::Damaged { what, detail } => write!(out, "The recording is damaged: {what} {detail}"),
             Refused::Codec { tag } => write!(out, "The recording uses codec {tag}, which this BattlePlan cannot read"),
             Refused::Io { detail, .. } => write!(out, "The recording could not be read: {detail}"),
+            Refused::Superseded { revision } => write!(out, "The recorder rewrote the recording after its revision {revision} was opened; open its newest revision"),
         }
     }
 }

@@ -60,6 +60,7 @@ pub enum Refusal {
     Refused { name: &'static str, detail: Reason },
     Cancelled,
     Late,
+    Superseded,
 }
 
 pub const NOT_LIVE: &str = "not read live";
@@ -466,6 +467,18 @@ fn refusal_found(refusal: Refusal) -> Option<Found> {
         Refusal::Outside { .. } => Some(Found::Outside),
         Refusal::Beyond { through } => Some(Found::Failed(format!("Hours after {through} are not recorded yet"))),
         Refusal::Refused { detail, .. } => Some(Found::Failed(detail.to_string())),
-        Refusal::Cancelled | Refusal::Late => None,
+        Refusal::Cancelled | Refusal::Late | Refusal::Superseded => None,
+    }
+}
+
+#[cfg(test)]
+mod superseded_tests {
+    use super::{Refusal, refusal_found};
+
+    #[test]
+    fn a_read_of_a_rewritten_revision_shows_no_error_and_waits_for_the_newest() {
+        assert!(refusal_found(Refusal::Superseded).is_none(), "the dashboard keeps its picture and asks again: no error sentence");
+        assert!(refusal_found(Refusal::Late).is_none(), "as it does for a late answer");
+        assert_eq!(crate::on_reader::refusal(recording::Refusal::Superseded), Refusal::Superseded, "the reader's refusal reaches the dashboard by name");
     }
 }

@@ -127,7 +127,7 @@ impl FromForm<'_> {
     fn timeline(&self, from: i32, through: i32) -> Result<Option<Vec<(i32, Vec<(u64, Held)>)>>, String> {
         match forms::series_timeline(self.on.reader(), self.on.line(), self.generation, &self.name, self.form, from, through) {
             Ok(timeline) => Ok(Some(timeline)),
-            Err(recording::Refusal::Cancelled | recording::Refusal::Late) => Ok(None),
+            Err(recording::Refusal::Cancelled | recording::Refusal::Late | recording::Refusal::Superseded) => Ok(None),
             Err(other) => Err(format!("{} could not be read: {}", self.name, told(&other))),
         }
     }
@@ -343,7 +343,7 @@ impl FromReader<'_> {
         let (on, cells) = (self.on, &self.cells);
         let unreadable = |why: &recording::Refusal| format!("{} could not be read: {}", cells.instance, told(why));
         let refused = |why: recording::Refusal| match why {
-            recording::Refusal::Cancelled | recording::Refusal::Late => Ok(None),
+            recording::Refusal::Cancelled | recording::Refusal::Late | recording::Refusal::Superseded => Ok(None),
             other => Err(unreadable(&other)),
         };
         let (reader, line) = (on.reader(), on.line());
@@ -584,6 +584,7 @@ fn taken<T>(name: &str, answer: Result<T, recording::Refusal>) -> Result<T, Refu
     answer.map_err(|why| match why {
         recording::Refusal::Cancelled => Refusal::Cancelled,
         recording::Refusal::Late => Refusal::Late,
+        recording::Refusal::Superseded => Refusal::Superseded,
         other => unread(name, &other),
     })
 }

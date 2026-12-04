@@ -391,6 +391,41 @@ fn predicted_names(
     names
 }
 
+struct IdlePace {
+    idle: Option<Arc<Event>>,
+    stop: Arc<AtomicBool>,
+    promoted: Arc<AtomicBool>,
+}
+
+impl replay::campaign::live::Pace for IdlePace {
+    fn background(&self) {
+        if let Err(error) = job_priority::worker(true) {
+            eprintln!("Compaction while recording keeps normal priority: {error}");
+        }
+    }
+
+    fn wait(&self, urgent: &AtomicBool) -> bool {
+        const QUIET: Duration = Duration::from_millis(1_000);
+        const POLL: Duration = Duration::from_millis(11);
+        let Some(idle) = &self.idle else { return true };
+        let mut since: Option<std::time::Instant> = None;
+        loop {
+            if urgent.load(Ordering::Acquire) || self.stop.load(Ordering::Acquire) || self.promoted.load(Ordering::Acquire) {
+                return true;
+            }
+            if idle.handle.signaled().unwrap_or(true) {
+                if since.get_or_insert_with(std::time::Instant::now).elapsed() >= QUIET {
+                    return true;
+                }
+                std::thread::sleep(POLL);
+            } else {
+                since = None;
+                let _ = idle.handle.wait(50);
+            }
+        }
+    }
+}
+
 impl FinalizingAhead {
     fn start(
         session: &Path,
@@ -416,6 +451,7 @@ impl FinalizingAhead {
                 eprintln!("Continuous packing could not start; journal retained: {error}");
             })
             .ok();
+        let pace = Arc::new(IdlePace { idle: idle.clone(), stop: Arc::clone(&stop), promoted: Arc::clone(&promoted) });
         if let (Some(packing), Some(idle)) = (&packing, idle) {
             let gate_stop = Arc::clone(&stop);
             let gate_promoted = Arc::clone(&promoted);
@@ -476,6 +512,7 @@ impl FinalizingAhead {
                 let stopped = || stopping.load(Ordering::Acquire);
                 let mut live = replay_io::Live::default();
                 live.wait_for_facts(facts_packing);
+                live.paced(pace);
                 let mut writing = Duration::ZERO;
                 let mut failed = false;
                 let mut fail = |error: String| {
