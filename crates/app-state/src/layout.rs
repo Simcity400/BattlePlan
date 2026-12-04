@@ -155,6 +155,8 @@ pub struct Layout {
     pub id: LayoutId,
     pub name: String,
     pub placements: Vec<Placement>,
+    #[serde(default, skip_serializing_if = "crate::compare::Alignment::is_calendar")]
+    pub alignment: crate::compare::Alignment,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -559,7 +561,7 @@ impl Catalogue {
 }
 
 fn blank(id: PageId, label: String) -> Page {
-    Page { id, label, layouts: vec![Layout { id: LayoutId(1), name: DEFAULT_LAYOUT.into(), placements: Vec::new() }], current: LayoutId(1) }
+    Page { id, label, layouts: vec![Layout { id: LayoutId(1), name: DEFAULT_LAYOUT.into(), placements: Vec::new(), alignment: crate::compare::Alignment::Calendar }], current: LayoutId(1) }
 }
 
 impl Page {

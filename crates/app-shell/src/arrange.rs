@@ -41,7 +41,6 @@ pub const REMOVE: &str = "Remove widget";
 pub const ADD_BELOW: &str = "Add below";
 pub const TITLE: &str = "Title";
 pub const ZOOM: &str = "Zoom %";
-pub const READS: &str = "Campaign read";
 pub const NOT_AVAILABLE: &str = "Not available";
 pub const MOVE_OR_RESIZE: &str = "Move or resize";
 pub const MOVE: &str = "Move";

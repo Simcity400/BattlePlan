@@ -466,6 +466,10 @@ impl Page {
         self.engine.live().map(|source| (source, self.engine.instance(source)))
     }
 
+    pub fn set_outside(&mut self, outside: bool) {
+        self.engine.set_outside(outside);
+    }
+
     pub fn set_late(&mut self, frames: u64) {
         self.engine.set_late(frames);
     }
