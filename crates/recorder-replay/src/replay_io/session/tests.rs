@@ -690,7 +690,11 @@ const RECORDS_A_STEP: u32 = 40;
 fn capture_under_way(root: &Root, live: &mut Live, name: &str) -> (PathBuf, PathBuf) {
     let settings = root.settings();
     let session = root.0.join("sessions").join("1");
-    write_capture(&session.join(name), 0, &load_segment_records(10, WEEKS, RELOAD), false);
+    if name == SECOND {
+        write_second_capture(&session, WEEKS, false);
+    } else {
+        write_capture(&session.join(name), 0, &load_segment_records(10, WEEKS, RELOAD), false);
+    }
     for _ in 0..WEEKS.count() {
         let taken = std::cell::Cell::new(0);
         let stop = || {
