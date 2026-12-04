@@ -311,6 +311,7 @@ impl EnvironmentInputs {
             dlcs: &self.dlcs,
             triggers: self.triggers.as_ref().map_err(String::as_str),
             tag_aliases: &self.aliases,
+            country_tags: Err("the content's country tags are not read for this text"),
             buildings: self.buildings.as_ref().map_err(String::as_str),
             resource_bonuses: self.bonuses.as_ref().copied().map_err(String::as_str),
             leader_roles: self.roles.as_ref().map_err(String::as_str),
@@ -352,7 +353,7 @@ impl EnvironmentInputs {
         environment: &'a Environment,
         frame: replay_frame::frame::HourFrame<'a>,
     ) -> World<'a> {
-        World::read_in(frame, self.facts(environment))
+        World::read_in(frame, ContentFacts { country_tags: crate::triggers::PreparedContent::country_tags(content), ..self.facts(environment) })
             .with_geography(self.geography(content, environment))
             .with_prepared_special_projects(content)
             .with_name_indexes(&content.name_indexes)

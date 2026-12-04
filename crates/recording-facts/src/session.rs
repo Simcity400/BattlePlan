@@ -8,7 +8,7 @@ use content_reader_localisation::localisation::Localisation;
 use recording::{Line, Reader};
 use replay_data::identity::Identity;
 
-use crate::content::Content;
+use crate::content::{Content, Scripting};
 use crate::definitions::{Holder, Recorded};
 
 pub const SESSION_FACTS: &str = "session facts";
@@ -60,6 +60,13 @@ impl Localised {
     pub fn get(&self) -> Result<&Localisation, String> {
         match &self.0 {
             Ok(content) => content.localisation(),
+            Err(why) => Err(why.to_string()),
+        }
+    }
+
+    pub fn scripting(&self) -> Result<Scripting<'_>, String> {
+        match &self.0 {
+            Ok(content) => content.scripting(),
             Err(why) => Err(why.to_string()),
         }
     }
