@@ -103,13 +103,16 @@ fn fuel_by_branch_bars_set_each_branchs_receipt_against_its_request() {
 
     let model = program(&country(&BARS_VIEW, Some("KRR")), h0, &h0.population, &beside, 0).unwrap();
     let keys: Vec<&str> = model.rows.rows().iter().map(|r| r.key.as_str()).collect();
-    assert_eq!(keys, ["0", "1", "2", "4"], "KRR's branches in consumer order");
-    let of = |key: &str, col: &str| model.rows.cell(model.rows.position(&RowKey::from(key)).unwrap(), model.rows.column(col).unwrap()).clone();
+    let slot = keys[0].split_once('/').map(|(slot, _)| slot.to_owned()).expect("a bar is keyed by its consumer row, slot/index");
+    assert_eq!(keys, ["0", "1", "2", "4"].map(|index| format!("{slot}/{index}")), "KRR's branches in consumer order, each keyed by KRR's consumer row");
+    let link = model.rows.column(widget_bars::col::ACTION).unwrap();
+    assert!(model.rows.rows().iter().all(|row| row.cells[link].text().and_then(TextValue::text).map(|t| t.as_str()) == Some(crate::fuel_branches_view::DETAIL)), "every branch bar opens the branch fuel window");
+    let of = |key: &str, col: &str| model.rows.cell(model.rows.position(&RowKey::from(format!("{slot}/{key}").as_str())).unwrap(), model.rows.column(col).unwrap()).clone();
     assert_eq!(of("0", bars_col::VALUE), value(800_000, 5));
     assert_eq!(of("0", bars_col::TARGET), value(1_000_000, 5), "the request is the bar's target");
     assert_eq!(of("2", bars_col::VALUE), Cell::Value(Value::known(Fixed::ZERO)));
     assert!(!matches!(of("2", bars_col::TARGET), Cell::Value(Value::Known(_))), "a branch that requested nothing has no target");
-    assert_eq!(model.rows.cell(model.rows.position(&RowKey::from("0")).unwrap(), model.rows.column(bars_col::NAME).unwrap()), &known("Zeqq land arm"));
+    assert_eq!(of("0", bars_col::NAME), known("Zeqq land arm"));
     assert_eq!(model.spec.0.caption.as_ref().and_then(TextValue::text).map(|t| t.as_str()), Some("Korr Republic"));
 
     let none = program(&country(&BARS_VIEW, Some("PQQ")), h0, &h0.population, &beside, 0).unwrap();
@@ -142,6 +145,7 @@ fn fuel_by_branch_over_time_draws_one_countrys_received_share_per_branch() {
     let model = (stepping.project)(&country(&TIME_VIEW, Some("KRR")), &read, &beside, 8).unwrap();
     let keys: Vec<String> = model.keys().map(|k| k.as_str().to_owned()).collect();
     assert_eq!(keys, ["part0", "part1", "part2"], "KRR's branches, none of MNN's");
+    assert_eq!((model.spec().detail.as_deref(), model.spec().subject.as_deref()), (Some(crate::fuel_branches_view::DETAIL), Some("KRR")), "a point opens the branch fuel window of the chosen country");
     assert_eq!(line_name(&model, "part0").as_deref(), Some("Zeqq land arm"));
     assert_eq!(line_name(&model, "part1").as_deref(), Some("Zeqq sky arm"));
     assert_eq!(line_value(&model, "part0", 8), Value::known(Fixed::new(1_000_000, 4).unwrap()), "a hundred percent, to four places");

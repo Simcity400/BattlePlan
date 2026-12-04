@@ -3211,9 +3211,9 @@ impl Shell {
         let shown = app_state::details::Shown { recording: recording.id.clone(), revision: recording.revision.clone(), branch: branch.id };
         let sample = self.app.sample();
         let source_time = placement.and_then(|p| self.app.pages().placement(p)).map(|p| p.time);
-        let hour = facts
-            .as_ref()
-            .and_then(|facts| facts.hour)
+        let hour = open
+            .hour
+            .or_else(|| facts.as_ref().and_then(|facts| facts.hour))
             .or_else(|| match source_time {
                 Some(app_state::layout::TimeMode::Pin(pinned)) => Some(pinned),
                 Some(app_state::layout::TimeMode::Campaign) => Some(branch.extent.last),

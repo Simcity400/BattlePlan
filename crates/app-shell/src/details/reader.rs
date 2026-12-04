@@ -85,7 +85,7 @@ pub const MISSION_LABEL: &str = "Mission state";
 pub const PLACE_LABEL: &str = "Place";
 
 pub fn kind(endpoint: &str) -> Option<&'static str> {
-    ENDPOINTS.into_iter().find(|known| *known == endpoint)
+    ENDPOINTS.into_iter().chain(super::drill::ENDPOINTS).find(|known| *known == endpoint)
 }
 
 pub fn title(endpoint: &str) -> Option<&'static str> {
@@ -94,7 +94,8 @@ pub fn title(endpoint: &str) -> Option<&'static str> {
         AIR => "Aircraft loss causes",
         RESERVE => "Occupation reserve",
         EVENT => "Event",
-        _ => "Decision",
+        DECISION => "Decision",
+        other => return super::drill::title(other),
     })
 }
 
@@ -170,7 +171,8 @@ pub fn read(source: &dyn Source, endpoint: &str, subject: &str, hour: i32) -> To
         Some(RESERVE) => reserve(source, subject, hour),
         Some(EVENT) => event(source, subject, hour),
         Some(DECISION) => decision_window(source, subject, hour),
-        _ => Err(BAD_SUBJECT.to_owned()),
+        Some(other) => super::drill::read(source, other, subject, hour),
+        None => Err(BAD_SUBJECT.to_owned()),
     };
     made.unwrap_or_else(|why_not| missing(title, hour, &why_not))
 }
