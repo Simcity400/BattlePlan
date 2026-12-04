@@ -125,7 +125,7 @@ fn refusal_text(refusal: &Refusal) -> String {
         Refusal::Beyond { through } => format!("after the recorded hours through {through}"),
         Refusal::Refused { detail, .. } => detail.to_string(),
         Refusal::Cancelled => "cancelled".to_owned(),
-        Refusal::Late => "late".to_owned(),
+        Refusal::Late | Refusal::Superseded => "late".to_owned(),
     }
 }
 

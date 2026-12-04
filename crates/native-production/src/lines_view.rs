@@ -1,6 +1,6 @@
 use dataset::State;
 use views::common::COUNTRY;
-use views::table::{Link, Shown, TableLook, linked};
+use views::table::{Link, Shown, Subject, TableLook, linked};
 use views::{Beside, Choose, Family, OptionSpec, Options, Population, Program, Read, View};
 use widget_core::Direction;
 use widget_core::model::Valid;
@@ -10,7 +10,7 @@ use crate::lines::{ACTIVE, COST, EFFICIENCY, LINES, MAX, MIO, MIO_ART, OUTPUT, P
 use crate::organisations::filter_country_rows;
 
 pub const DETAIL: &str = "production:line";
-pub const LINK: Link = Link { detail: DETAIL, subject: |key| Some(key.to_owned()) };
+pub const LINK: Link = Link { detail: DETAIL, subject: Subject::Key(|key| Some(key.to_owned())) };
 
 const OPTIONS: &[OptionSpec] = &[COUNTRY];
 const READS: &[Read] = &[Read { dataset: &LINES, params: &[] }];
