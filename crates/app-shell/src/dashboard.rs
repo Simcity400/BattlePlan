@@ -743,6 +743,14 @@ impl Dashboard {
         (!faults.is_empty()).then(|| faults.to_string())
     }
 
+    pub fn semantics_epoch(&self, at: usize) -> Option<u64> {
+        let widget = self.widgets.get(at)?;
+        match &widget.drawn {
+            Drawn::Alone(panel) => Some(panel.scene().pick_epoch()),
+            _ => self.hosted(at).map(|hosted| hosted.scene().pick_epoch()),
+        }
+    }
+
     pub fn semantics(&self, at: usize) -> Vec<scene_marks::Node> {
         let Some(widget) = self.widgets.get(at) else { return Vec::new() };
         match &widget.drawn {

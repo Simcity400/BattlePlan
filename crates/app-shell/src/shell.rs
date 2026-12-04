@@ -311,6 +311,7 @@ pub struct Shell {
     window_ppp: f32,
     renderer: Renderer,
     pub(crate) chrome: Chrome,
+    seen: crate::seen::Seen,
     pub(crate) map: crate::map::MapView,
     pub(crate) dashboard: Dashboard,
     pool: Pool<Done>,
@@ -618,6 +619,7 @@ impl Shell {
             styles,
             renderer,
             chrome,
+            seen: crate::seen::Seen::default(),
             map,
             dashboard: Dashboard::default(),
             pool: Pool::new(threads, wake_pool).map_err(|error| error.to_string())?,
@@ -1326,8 +1328,7 @@ impl Shell {
         let diagnostics = on_diagnostics.then(|| self.diagnostics());
         let arrangement = self.shown_arrangement();
         let grid_height = arrangement.height;
-        let semantics = self.semantics();
-        let spots = self.spots();
+        self.seen.follow(&self.dashboard, &self.app, self.pixels_per_point, self.styles.frame.header_height);
         let tooltips = self.tooltips();
         let tooltip_art = self.tooltip_art(&tooltips);
         let row_choices = self.row_choices();
@@ -1352,7 +1353,7 @@ impl Shell {
         let shown = crate::chrome::Shown {
             export: crate::export::dialog::Shown { preview: export_preview, counts: export_counts, encoder: export_encoder.as_deref() },
             grid_height,
-            semantics: &semantics,
+            semantics: self.seen.frames(),
             app: &self.app,
             map: map.as_ref(),
             map_refused: self.map.refused.as_deref(),
@@ -1361,7 +1362,7 @@ impl Shell {
                 Some(MapSurface::Widget(id)) => self.dashboard.map_body(id).map(|body| self.points(body)),
                 _ => None,
             },
-            spots: &spots,
+            spots: self.seen.spots(),
             tooltips: &tooltips,
             tooltip_art: &tooltip_art,
             country_flags: &country_flags,
@@ -1864,65 +1865,6 @@ impl Shell {
         egui::Rect::from_min_max(egui::pos2(rect.x0 / ppp, rect.y0 / ppp), egui::pos2(rect.x1 / ppp, rect.y1 / ppp))
     }
 
-    fn spots(&self) -> Vec<crate::arrange::Spot> {
-        let ppp = self.pixels_per_point;
-        let header_h = self.styles.frame.header_height;
-        self.dashboard
-            .widgets()
-            .iter()
-            .enumerate()
-            .map(|(at, widget)| {
-                let shown = self.dashboard.shown_rect(widget);
-                let rect = self.points(shown);
-                let mut controls = crate::arrange::SpotControls::default();
-                let menu_name = format!("Configure {}", widget.title);
-                let grip_name = format!("Move {}", widget.title);
-                let country_name = format!("{}: choose countries", widget.title);
-                let time_prefix = format!("{}: time, ", widget.title);
-                let view_prefix = format!("{} view: ", widget.title);
-                for node in self.dashboard.semantics(at) {
-                    if node.bounds.is_empty() {
-                        continue;
-                    }
-                    let mapped = egui::Rect::from_min_max(
-                        egui::pos2(rect.min.x + node.bounds.x0 / ppp, rect.min.y + node.bounds.y0 / ppp),
-                        egui::pos2(rect.min.x + node.bounds.x1 / ppp, rect.min.y + node.bounds.y1 / ppp),
-                    );
-                    match node.role {
-                        scene_marks::Role::Button => {
-                            if node.name == menu_name {
-                                controls.menu = Some(mapped);
-                            } else if node.name == grip_name {
-                                controls.grip = Some(mapped);
-                            } else if node.name == country_name {
-                                controls.country = Some(mapped);
-                                controls.country_label = node.value.as_ref().map(|v| v.spoken.clone());
-                            } else if let Some(rest) = node.name.strip_prefix(&time_prefix) {
-                                controls.time = Some(mapped);
-                                controls.time_label = Some(rest.to_owned());
-                            } else if let Some(rest) = node.name.strip_prefix(&view_prefix) {
-                                controls.view_menu = Some(mapped);
-                                controls.view_label = Some(rest.to_owned());
-                            }
-                        }
-                        scene_marks::Role::Label => {
-                            if let Some(rest) = node.name.strip_prefix(&time_prefix) {
-                                controls.time = Some(mapped);
-                                controls.time_label = Some(rest.to_owned());
-                            }
-                        }
-                        scene_marks::Role::Image if node.name == widget.title && node.bounds.y1 <= header_h => {
-                            controls.icon = Some(mapped);
-                        }
-                        _ => {}
-                    }
-                }
-                let table = matches!(self.app.frames(), app_state::frame::Frames::Open { placement, popover: app_state::frame::Popover::Settings, .. } if *placement == widget.placement).then(|| self.dashboard.table_menu(at)).flatten();
-                crate::arrange::Spot { placement: widget.placement, title: widget.name.clone(), rect, controls, table }
-            })
-            .collect()
-    }
-
     fn tooltips(&self) -> Vec<(widget_core::Tooltip, egui::Rect)> {
         self.dashboard
             .tooltips()
@@ -1945,32 +1887,6 @@ impl Shell {
         let previewed = self.lift.as_ref().and_then(|lift| self.app.pages().arranged_with(lift.placement, lift.cell));
         previewed.map_or_else(|| self.app.arrangement(), |placements| app_state::layout::arranged(&placements, width, self.grid))
     }
-
-    fn semantics(&self) -> Vec<crate::access::Frame> {
-        let mut frames: Vec<crate::access::Frame> = self
-            .dashboard
-            .widgets()
-            .iter()
-            .enumerate()
-            .map(|(at, widget)| {
-                let view = self.app.pages().placement(widget.placement).and_then(|placed| crate::catalogue::find(&placed.view));
-                let (nodes, spoken) = crate::access::widget(&self.dashboard.semantics(at), view.map(|view| view.family), view.map_or(widget.title.as_str(), |view| view.title));
-                let rect = self.dashboard.shown_rect(widget);
-                let ppp = self.pixels_per_point;
-                crate::access::Frame {
-                    placement: widget.placement.0,
-                    stamp: self.dashboard.generation(),
-                    title: widget.title.clone(),
-                    rect: egui::Rect::from_min_max(egui::pos2(rect.x0 / ppp, rect.y0 / ppp), egui::pos2(rect.x1 / ppp, rect.y1 / ppp)),
-                    nodes,
-                    spoken,
-                }
-            })
-            .collect();
-        crate::access::reading_order(&mut frames);
-        frames
-    }
-
 
     fn map_folders(&self) -> crate::map::Folders {
         let folders = self.app.folders();
@@ -5305,7 +5221,13 @@ type CountriesRead = BTreeMap<Role, (CountryScope, Arc<[crate::header::Country]>
 
 fn answered(read: &mut CountriesRead, scope: CountryScope, list: Option<Arc<[crate::header::Country]>>) {
     match list {
-        Some(list) => drop(read.insert(scope.role, (scope, list))),
+        Some(list) => {
+            let list = match read.get(&scope.role) {
+                Some((_, held)) if **held == *list => Arc::clone(held),
+                _ => list,
+            };
+            drop(read.insert(scope.role, (scope, list)));
+        }
         None => drop(read.remove(&scope.role)),
     }
 }

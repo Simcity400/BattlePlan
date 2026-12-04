@@ -8,8 +8,7 @@ pub const DASHBOARD: &str = "Dashboard";
 pub const MAP: &str = "Map";
 pub const STALE: &str = "That item belonged to a page that has changed since, so it wasn’t activated. Try again.";
 
-const PUBLISHED: &str = "access published";
-
+#[derive(Clone, Debug, PartialEq)]
 pub struct Node {
     pub key: scene_marks::Key,
     pub parent: Option<usize>,
@@ -23,10 +22,17 @@ pub struct Node {
 pub struct Frame {
     pub placement: u32,
     pub stamp: u64,
+    pub revision: u64,
     pub title: String,
     pub rect: egui::Rect,
     pub nodes: Vec<Node>,
     pub spoken: Vec<Spoken>,
+}
+
+impl Frame {
+    pub fn same(&self, other: &Frame) -> bool {
+        self.placement == other.placement && self.title == other.title && self.rect == other.rect && self.nodes == other.nodes && self.spoken == other.spoken
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -178,19 +184,6 @@ fn labelled(ui: &egui::Ui, role: Role, label: &str, value: Option<&str>, bounds:
     });
 }
 
-fn described(ui: &egui::Ui, spoken: Option<&Spoken>) {
-    let Some(spoken) = spoken.filter(|spoken| spoken.description.is_some() || spoken.position.is_some()) else { return };
-    ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
-        if let Some(description) = &spoken.description {
-            node.set_description(description.as_str());
-        }
-        if let Some((position, size)) = spoken.position {
-            node.set_position_in_set(position);
-            node.set_size_of_set(size);
-        }
-    });
-}
-
 fn rect(bounds: egui::Rect) -> egui::accesskit::Rect {
     egui::accesskit::Rect { x0: f64::from(bounds.min.x), y0: f64::from(bounds.min.y), x1: f64::from(bounds.max.x), y1: f64::from(bounds.max.y) }
 }
@@ -208,59 +201,200 @@ fn requested(ui: &egui::Ui, id: egui::Id, action: Action) -> bool {
     ui.input(|input| input.has_accesskit_action_request(id, action))
 }
 
-pub fn join(ui: &mut egui::Ui, frames: &[Frame], ppp: f32, editing: bool, acts: &mut Vec<crate::chrome::Act>) {
+const AREA: &str = "dashboard area";
+
+pub fn join(ui: &mut egui::Ui, editing: bool) {
     let area = ui.max_rect();
-    let seen: HashMap<egui::Id, u64> = ui.ctx().data(|data| data.get_temp(egui::Id::new(PUBLISHED))).unwrap_or_default();
-    let mut published = HashMap::with_capacity(seen.len());
-    let mut region = ui.new_child(egui::UiBuilder::new().id(region()).max_rect(area));
+    let region = ui.new_child(egui::UiBuilder::new().id(region()).max_rect(area));
     labelled(&region, Role::Region, DASHBOARD, None, area, false);
-    if editing {
-        ui.ctx().data_mut(|data| data.insert_temp(egui::Id::new(PUBLISHED), published));
-        return;
+    if !editing {
+        ui.ctx().data_mut(|data| data.insert_temp(egui::Id::new(AREA), area));
     }
-    for frame in frames {
-        let rect = frame.rect.intersect(area);
-        let placement = PlacementId(frame.placement);
-        let mut held = region.new_child(egui::UiBuilder::new().id(egui::Id::new((DASHBOARD, frame.placement))).max_rect(rect).accessibility_parent(region.unique_id()));
-        labelled(&held, Role::Group, &frame.title, None, rect, false);
-        let mut ids: Vec<Option<egui::Id>> = Vec::with_capacity(frame.nodes.len());
-        let mut repeats: HashMap<scene_marks::Key, u32> = HashMap::new();
-        for (at, node) in frame.nodes.iter().enumerate() {
-            let Some(child_rect) = node_rect(frame.rect, rect, node.bounds, ppp) else {
-                ids.push(None);
-                continue;
-            };
-            let mut up = node.parent.filter(|parent| *parent < at);
-            let parent = loop {
-                match up {
-                    Some(parent) => match ids[parent] {
-                        Some(id) => break id,
-                        None => up = frame.nodes[parent].parent.filter(|above| *above < parent),
-                    },
-                    None => break held.unique_id(),
+}
+
+pub fn joined(ctx: &egui::Context) -> Option<egui::Rect> {
+    ctx.data_mut(|data| {
+        let area = data.get_temp::<egui::Rect>(egui::Id::new(AREA));
+        data.remove::<egui::Rect>(egui::Id::new(AREA));
+        area
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Sent {
+    revision: u64,
+    rect: egui::Rect,
+    area: egui::Rect,
+    ppp: f32,
+}
+
+#[derive(Default)]
+pub struct Published {
+    sent: HashMap<u32, (Sent, Vec<egui::Id>)>,
+    groups: Vec<NodeId>,
+    seen: HashMap<egui::Id, u32>,
+    stamps: HashMap<u32, u64>,
+}
+
+#[derive(Default)]
+pub struct Patch {
+    pub nodes: Vec<(NodeId, egui::accesskit::Node)>,
+    pub groups: Option<Vec<NodeId>>,
+}
+
+fn visible(frame: &Frame, rect: egui::Rect, ppp: f32) -> Vec<(usize, egui::Id, Option<usize>, egui::Rect)> {
+    let mut out = Vec::with_capacity(frame.nodes.len());
+    let mut ids: Vec<Option<usize>> = Vec::with_capacity(frame.nodes.len());
+    let mut repeats: HashMap<scene_marks::Key, u32> = HashMap::new();
+    for (at, node) in frame.nodes.iter().enumerate() {
+        let Some(child_rect) = node_rect(frame.rect, rect, node.bounds, ppp) else {
+            ids.push(None);
+            continue;
+        };
+        let mut up = node.parent.filter(|parent| *parent < at);
+        let parent = loop {
+            match up {
+                Some(parent) => match ids[parent] {
+                    Some(index) => break Some(index),
+                    None => up = frame.nodes[parent].parent.filter(|above| *above < parent),
+                },
+                None => break None,
+            }
+        };
+        let repeat = repeats.entry(node.key).or_default();
+        let id = egui::Id::new((DASHBOARD, frame.placement, node.key, *repeat));
+        *repeat += 1;
+        ids.push(Some(out.len()));
+        out.push((at, id, parent, child_rect));
+    }
+    out
+}
+
+fn built(frame: &Frame, area: egui::Rect, ppp: f32) -> (Vec<(NodeId, egui::accesskit::Node)>, Vec<egui::Id>) {
+    let shown = visible(frame, area, ppp);
+    let mut group = egui::accesskit::Node::new(Role::Group);
+    group.set_bounds(rect(area));
+    if !frame.title.is_empty() {
+        group.set_label(frame.title.as_str());
+    }
+    let mut nodes: Vec<egui::accesskit::Node> = Vec::with_capacity(shown.len());
+    let mut under: Vec<NodeId> = Vec::new();
+    for (at, id, parent, child_rect) in &shown {
+        let node = &frame.nodes[*at];
+        let mut built = egui::accesskit::Node::new(node.role);
+        built.set_bounds(rect(*child_rect));
+        if !node.name.is_empty() {
+            built.set_label(node.name.as_str());
+        }
+        if let Some(value) = &node.value {
+            built.set_value(value.as_str());
+        }
+        if node.actionable {
+            built.add_action(Action::Click);
+            built.add_action(Action::Focus);
+        }
+        if let Some(spoken) = frame.spoken.get(*at).filter(|spoken| spoken.description.is_some() || spoken.position.is_some()) {
+            if let Some(description) = &spoken.description {
+                built.set_description(description.as_str());
+            }
+            if let Some((position, size)) = spoken.position {
+                built.set_position_in_set(position);
+                built.set_size_of_set(size);
+            }
+        }
+        match parent {
+            Some(index) => nodes[*index].push_child(id.accesskit_id()),
+            None => under.push(id.accesskit_id()),
+        }
+        nodes.push(built);
+    }
+    group.set_children(under);
+    let group_id = egui::Id::new((DASHBOARD, frame.placement));
+    let mut out = Vec::with_capacity(nodes.len() + 1);
+    out.push((group_id.accesskit_id(), group));
+    out.extend(shown.iter().zip(nodes).map(|((_, id, _, _), node)| (id.accesskit_id(), node)));
+    (out, shown.into_iter().map(|(_, id, _, _)| id).collect())
+}
+
+impl Published {
+    pub fn clear(&mut self) {
+        *self = Published::default();
+    }
+
+    pub fn acts(&self, frames: &[Frame], area: egui::Rect, ppp: f32, events: &[egui::Event], acts: &mut Vec<crate::chrome::Act>) {
+        let requests: Vec<&ActionRequest> = events
+            .iter()
+            .filter_map(|event| match event {
+                egui::Event::AccessKitActionRequest(request) => Some(request),
+                _ => None,
+            })
+            .collect();
+        if requests.is_empty() {
+            return;
+        }
+        let asked = |id: egui::Id, action: Action| requests.iter().any(|request| request.action == action && request.target_node == id.accesskit_id());
+        for frame in frames {
+            let placement = PlacementId(frame.placement);
+            for (at, id, _, _) in visible(frame, frame.rect.intersect(area), ppp) {
+                let node = &frame.nodes[at];
+                if !node.actionable {
+                    continue;
                 }
-            };
-            let repeat = repeats.entry(node.key).or_default();
-            let id = egui::Id::new((DASHBOARD, frame.placement, node.key, *repeat));
-            *repeat += 1;
-            let child = held.new_child(egui::UiBuilder::new().id(id).max_rect(child_rect).accessibility_parent(parent));
-            let actionable = node.actionable;
-            labelled(&child, node.role, &node.name, node.value.as_deref(), child_rect, actionable);
-            described(&child, frame.spoken.get(at));
-            published.insert(id, frame.stamp);
-            if actionable && requested(ui, id, Action::Click) {
-                acts.push(match seen.get(&id) {
-                    Some(stamp) if *stamp == frame.stamp => crate::chrome::Act::ActivateWidget { placement, key: node.key, stamp: *stamp },
-                    _ => crate::chrome::Act::StaleActivation,
-                });
+                if asked(id, Action::Click) {
+                    let seen = self.seen.get(&id) == Some(&frame.placement) && self.stamps.get(&frame.placement) == Some(&frame.stamp);
+                    acts.push(if seen { crate::chrome::Act::ActivateWidget { placement, key: node.key, stamp: frame.stamp } } else { crate::chrome::Act::StaleActivation });
+                }
+                if asked(id, Action::Focus) {
+                    acts.push(crate::chrome::Act::FocusWidget { placement });
+                }
             }
-            if actionable && requested(ui, id, Action::Focus) {
-                acts.push(crate::chrome::Act::FocusWidget { placement });
-            }
-            ids.push(Some(id));
         }
     }
-    ui.ctx().data_mut(|data| data.insert_temp(egui::Id::new(PUBLISHED), published));
+
+    pub fn publish(&mut self, frames: &[Frame], area: egui::Rect, ppp: f32) -> Patch {
+        let mut patch = Patch::default();
+        let mut groups = Vec::with_capacity(frames.len());
+        let mut live = HashSet::with_capacity(frames.len());
+        for frame in frames {
+            let shown = frame.rect.intersect(area);
+            groups.push(egui::Id::new((DASHBOARD, frame.placement)).accesskit_id());
+            live.insert(frame.placement);
+            self.stamps.insert(frame.placement, frame.stamp);
+            let fresh = Sent { revision: frame.revision, rect: shown, area, ppp };
+            if self.sent.get(&frame.placement).is_some_and(|(sent, _)| *sent == fresh) {
+                continue;
+            }
+            if let Some((_, ids)) = self.sent.remove(&frame.placement) {
+                for id in ids {
+                    self.seen.remove(&id);
+                }
+            }
+            let (nodes, ids) = built(frame, shown, ppp);
+            for id in &ids {
+                self.seen.insert(*id, frame.placement);
+            }
+            patch.nodes.extend(nodes);
+            self.sent.insert(frame.placement, (fresh, ids));
+        }
+        let gone: Vec<u32> = self.sent.keys().copied().filter(|placement| !live.contains(placement)).collect();
+        for placement in gone {
+            if let Some((_, ids)) = self.sent.remove(&placement) {
+                for id in ids {
+                    self.seen.remove(&id);
+                }
+            }
+            self.stamps.remove(&placement);
+        }
+        if groups != self.groups {
+            self.groups.clone_from(&groups);
+            patch.groups = Some(groups);
+        }
+        patch
+    }
+
+    pub fn groups(&self) -> &[NodeId] {
+        &self.groups
+    }
 }
 
 pub fn region() -> egui::Id {

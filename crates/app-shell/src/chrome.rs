@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use app_state::app::{App, AppEvent, Location};
@@ -263,10 +263,15 @@ pub struct Chrome {
     drafts: BTreeMap<crate::settings_page::Folder, String>,
     scroll_by: f32,
     kit: Kit,
-    tree: BTreeMap<egui::accesskit::NodeId, (A11y, Vec<egui::accesskit::NodeId>)>,
-    root: Option<egui::accesskit::NodeId>,
-    focus: Option<egui::accesskit::NodeId>,
-    painting: Option<(Vec<egui::ClippedPrimitive>, egui_wgpu::ScreenDescriptor)>,
+    mirror: crate::kept::Mirror,
+    published: crate::access::Published,
+    area: Option<egui::Rect>,
+    kept: Option<crate::kept::Kept>,
+    seen: crate::kept::Seen,
+    work: crate::kept::Work,
+    primitives: Vec<egui::ClippedPrimitive>,
+    screen: Option<egui_wgpu::ScreenDescriptor>,
+    fresh: bool,
     textures: egui::TexturesDelta,
     brand: Option<egui::TextureHandle>,
     pub causes: Vec<String>,
@@ -298,10 +303,15 @@ impl Chrome {
             drafts: Default::default(),
             scroll_by: 0.0,
             kit: Kit::new(tokens, styles, reduced),
-            tree: Default::default(),
-            root: None,
-            focus: None,
-            painting: None,
+            mirror: Default::default(),
+            published: Default::default(),
+            area: None,
+            kept: None,
+            seen: Default::default(),
+            work: Default::default(),
+            primitives: Vec::new(),
+            screen: None,
+            fresh: false,
             textures: Default::default(),
             brand: None,
             causes: Vec::new(),
@@ -311,6 +321,7 @@ impl Chrome {
     }
 
     pub fn restyle(&mut self, tokens: &Tokens, styles: &FamilyStyles, reduced: bool) {
+        self.kept = None;
         let style = crate::style::egui_style(tokens, styles, reduced);
         for theme in [egui::Theme::Dark, egui::Theme::Light] {
             self.ctx.set_style_of(theme, style.clone());
@@ -320,6 +331,7 @@ impl Chrome {
     }
 
     pub fn refont(&mut self, families: &scene_text::Families) {
+        self.kept = None;
         let catalogue = families.iter().any(Option::is_some).then(scene_text::Catalogue::system);
         self.ctx.set_fonts(crate::style::fonts_for(families, catalogue.as_deref()));
     }
@@ -353,14 +365,64 @@ impl Chrome {
     }
 
     pub fn tree(&self) -> Vec<A11y> {
-        let mut out = Vec::new();
-        let mut stack: Vec<(egui::accesskit::NodeId, usize)> = self.root.into_iter().map(|root| (root, 0)).collect();
-        while let Some((id, depth)) = stack.pop() {
-            let Some((node, children)) = self.tree.get(&id) else { continue };
-            out.push(A11y { depth, focused: self.focus == Some(id), ..node.clone() });
-            stack.extend(children.iter().rev().map(|child| (*child, depth + 1)));
+        self.mirror.tree()
+    }
+
+    pub fn work(&self) -> crate::kept::Work {
+        self.work
+    }
+
+    pub fn painted(&self) -> &[egui::ClippedPrimitive] {
+        self.kept.as_ref().map_or(&self.primitives, |kept| &kept.primitives)
+    }
+
+    fn keep(&mut self, shown: &Shown<'_>, frame: crate::kept::Frame, ppp: f32) -> Option<Out> {
+        let Self { ctx, kept, seen, work, published, mirror, time, fresh, .. } = self;
+        let held = kept.as_mut()?;
+        if !held.quiet || held.due.is_some_and(|due| due <= *time) || !held.inputs.same(shown, frame) {
+            return None;
         }
-        out
+        let now = crate::kept::Now::of(shown.app.sample());
+        let mut redrawn = Vec::new();
+        for (at, piece) in held.pieces.iter().enumerate() {
+            let drawn = piece.piece.draw(ctx, now);
+            work.shaped += u32::try_from(drawn.texts.len()).unwrap_or(u32::MAX);
+            if drawn.shapes != piece.shapes || drawn.node != piece.node {
+                if !seen.knows(crate::kept::glyphs(frame.pixels_per_point * frame.zoom, &drawn.texts)) {
+                    return None;
+                }
+                redrawn.push((at, drawn));
+            }
+        }
+        let mut nodes = Vec::new();
+        for (at, drawn) in redrawn {
+            let clip = held.pieces[at].clip;
+            work.tessellated += u32::try_from(drawn.shapes.len()).unwrap_or(u32::MAX);
+            let clipped = drawn.shapes.iter().cloned().map(|shape| egui::epaint::ClippedShape { clip_rect: clip, shape }).collect();
+            let primitives = ctx.tessellate(clipped, frame.pixels_per_point);
+            if let Some((id, patch)) = &drawn.node
+                && let Some(node) = held.patched(*id, patch)
+            {
+                nodes.push(node);
+            }
+            held.splice(at, primitives, drawn.shapes, drawn.node);
+        }
+        if let Some(area) = held.area {
+            let patch = published.publish(shown.semantics, area, ppp);
+            nodes.extend(patch.nodes);
+            if let (Some(groups), Some(region)) = (patch.groups, held.region.as_mut()) {
+                region.set_children(groups);
+                nodes.push((crate::access::region().accesskit_id(), region.clone()));
+            }
+        }
+        work.nodes = u32::try_from(nodes.len()).unwrap_or(u32::MAX);
+        let accesskit_update = (!nodes.is_empty()).then(|| egui::accesskit::TreeUpdate { nodes, tree: None, tree_id: egui::accesskit::TreeId::ROOT, focus: held.focus });
+        if let Some(update) = &accesskit_update {
+            mirror.apply(update);
+        }
+        *fresh = true;
+        let platform = egui::PlatformOutput { cursor_icon: held.cursor, accesskit_update, ..Default::default() };
+        Some(Out { acts: Vec::new(), scroll: 0.0, repaint: held.due.map(|due| (due - *time).max(0.0)), central: held.central, typing: held.typing, platform })
     }
 
     #[expect(clippy::too_many_arguments, reason = "one frame's whole input to the chrome, each part from a different owner")]
@@ -368,6 +430,20 @@ impl Chrome {
         self.time += dt;
         if self.ctx.zoom_factor() != zoom {
             self.ctx.set_zoom_factor(zoom);
+        }
+        self.work = crate::kept::Work::default();
+        let frame = crate::kept::Frame { size, pixels_per_point, zoom, focused };
+        let keepable = crate::kept::Inputs::keepable(shown) && self.brand.is_some() && !self.focus_search && self.scroll_by == 0.0;
+        if events.is_empty()
+            && keepable
+            && let Some(out) = self.keep(shown, frame, pixels_per_point * zoom)
+        {
+            return out;
+        }
+        self.kept = None;
+        let mut access_acts = Vec::new();
+        if let Some(area) = self.area {
+            self.published.acts(shown.semantics, area, pixels_per_point * zoom, &events, &mut access_acts);
         }
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size[0] as f32, size[1] as f32) / (pixels_per_point * zoom));
         let mut raw = egui::RawInput {
@@ -383,7 +459,7 @@ impl Chrome {
         viewport.native_pixels_per_point = Some(pixels_per_point);
         viewport.inner_rect = Some(screen);
         viewport.focused = Some(focused);
-        let mut acts = Vec::new();
+        let mut acts = access_acts;
         let mut central = screen;
         if std::mem::take(&mut self.focus_search) {
             self.ctx.memory_mut(|memory| memory.request_focus(search_id()));
@@ -434,7 +510,7 @@ impl Chrome {
                         let (rect, offset) = grid(ui, shown.grid_height, scroll_by);
                         central = rect;
                         scroll = offset;
-                        crate::access::join(ui, shown.semantics, pixels_per_point * zoom, editing, &mut acts);
+                        crate::access::join(ui, editing);
                         if let Some(tile) = shown.map_tile {
                             kit.busy(ui, tile);
                         }
@@ -487,34 +563,94 @@ impl Chrome {
             Some(id) if egui::text_edit::TextEditState::load(&self.ctx, id).is_some() => Some(app_state::input::Field::Other(u32::try_from(id.value() % u64::from(u32::MAX)).unwrap_or_default())),
             _ => None,
         };
-        if let Some(update) = &output.platform_output.accesskit_update {
-            if let Some(tree) = &update.tree {
-                self.root = Some(tree.root);
-                let live: std::collections::BTreeSet<_> = update.nodes.iter().map(|(id, _)| *id).collect();
-                self.tree.retain(|id, _| live.contains(id));
+        let mut output = output;
+        self.area = crate::access::joined(&self.ctx);
+        let patch = match self.area {
+            Some(area) => self.published.publish(shown.semantics, area, pixels_per_point * zoom),
+            None => {
+                self.published.clear();
+                crate::access::Patch::default()
             }
-            self.focus = Some(update.focus);
-            for (id, node) in &update.nodes {
-                let bounds = node.bounds().map(|b| egui::Rect::from_min_max(egui::pos2(b.x0 as f32, b.y0 as f32), egui::pos2(b.x1 as f32, b.y1 as f32)));
-                let actions: Vec<String> = [
-                    egui::accesskit::Action::Click,
-                    egui::accesskit::Action::Focus,
-                    egui::accesskit::Action::SetValue,
-                    egui::accesskit::Action::Increment,
-                    egui::accesskit::Action::Decrement,
-                ]
-                .into_iter()
-                .filter(|action| node.supports_action(*action))
-                .map(|action| format!("{action:?}"))
-                .collect();
-                let shown = A11y { id: *id, depth: 0, role: format!("{:?}", node.role()), label: node.label().map(str::to_owned), value: node.value().map(str::to_owned), bounds, focused: false, actions };
-                self.tree.insert(*id, (shown, node.children().to_vec()));
+        };
+        let mut region = None;
+        let mut nodes = HashMap::new();
+        let mut focus = egui::accesskit::NodeId(0);
+        if let Some(update) = output.platform_output.accesskit_update.as_mut() {
+            let region_id = crate::access::region().accesskit_id();
+            if self.area.is_some()
+                && let Some((_, node)) = update.nodes.iter_mut().find(|(id, _)| *id == region_id)
+            {
+                node.set_children(self.published.groups().to_vec());
+                region = Some(node.clone());
+            }
+            update.nodes.extend(patch.nodes);
+            self.mirror.apply(update);
+            self.work.nodes = u32::try_from(update.nodes.len()).unwrap_or(u32::MAX);
+            focus = update.focus;
+        }
+        let atlas_rebuilt = output.textures_delta.set.iter().any(|(id, deltas)| *id == egui::TextureId::default() && deltas.iter().any(|delta| delta.pos.is_none()));
+        if atlas_rebuilt {
+            self.seen.forget();
+        }
+        let shapes = std::mem::take(&mut output.shapes);
+        self.work.passes = u32::try_from(output.platform_output.num_completed_passes).unwrap_or(u32::MAX);
+        self.work.shaped = u32::try_from(self.ctx.fonts(|fonts| fonts.num_galleys_in_cache())).unwrap_or(u32::MAX);
+        self.work.tessellated = u32::try_from(shapes.len()).unwrap_or(u32::MAX);
+        let ppp = output.pixels_per_point;
+        let repaint = output.viewport_output.get(&egui::ViewportId::ROOT).map(|root| root.repaint_delay).filter(|delay| *delay < std::time::Duration::MAX).map(|delay| delay.as_secs_f64());
+        let kept_pieces = match crate::kept::split(&self.ctx, shapes) {
+            Ok(split) => {
+                let mut primitives = Vec::new();
+                let mut pieces = Vec::new();
+                let now = crate::kept::Now::of(shown.app.sample());
+                let mut statics = split.statics.into_iter();
+                for (piece, clip, drawn_shapes) in split.pieces {
+                    primitives.extend(self.ctx.tessellate(statics.next().unwrap_or_default(), ppp));
+                    let start = primitives.len();
+                    primitives.extend(self.ctx.tessellate(drawn_shapes.iter().cloned().map(|shape| egui::epaint::ClippedShape { clip_rect: clip, shape }).collect(), ppp));
+                    let drawn = piece.draw(&self.ctx, now);
+                    self.seen.learn(crate::kept::glyphs(pixels_per_point * zoom, &drawn.texts));
+                    if let Some((id, _)) = &drawn.node
+                        && let Some(node) = output.platform_output.accesskit_update.as_ref().and_then(|update| update.nodes.iter().find(|(at, _)| *at == id.accesskit_id()))
+                    {
+                        nodes.insert(*id, node.1.clone());
+                    }
+                    pieces.push(crate::kept::KeptPiece { piece, clip, shapes: drawn_shapes, range: start..primitives.len(), node: drawn.node });
+                }
+                for rest in statics {
+                    primitives.extend(self.ctx.tessellate(rest, ppp));
+                }
+                Some((primitives, pieces))
+            }
+            Err(all) => {
+                self.primitives = self.ctx.tessellate(all, ppp);
+                None
+            }
+        };
+        self.textures.append(output.textures_delta);
+        self.screen = Some(egui_wgpu::ScreenDescriptor { size_in_pixels: size, pixels_per_point: ppp });
+        self.fresh = true;
+        if let Some((primitives, pieces)) = kept_pieces {
+            if keepable {
+                self.primitives.clear();
+                self.kept = Some(crate::kept::Kept {
+                    inputs: crate::kept::Inputs::of(shown, frame),
+                    primitives,
+                    pieces,
+                    nodes,
+                    region,
+                    area: self.area,
+                    focus,
+                    cursor: output.platform_output.cursor_icon,
+                    typing,
+                    central,
+                    due: repaint.map(|delay| self.time + delay),
+                    quiet: acts.is_empty(),
+                });
+            } else {
+                self.primitives = primitives;
             }
         }
-        let primitives = self.ctx.tessellate(output.shapes, output.pixels_per_point);
-        self.textures.append(output.textures_delta);
-        self.painting = Some((primitives, egui_wgpu::ScreenDescriptor { size_in_pixels: size, pixels_per_point: output.pixels_per_point }));
-        let repaint = output.viewport_output.get(&egui::ViewportId::ROOT).map(|root| root.repaint_delay).filter(|delay| *delay < std::time::Duration::MAX).map(|delay| delay.as_secs_f64());
         self.causes = self.ctx.repaint_causes().iter().map(|cause| cause.to_string()).collect();
         Out { acts, scroll, central, typing, repaint, platform: output.platform_output }
     }
@@ -556,9 +692,11 @@ impl Chrome {
                 }
             });
         });
-        let primitives = self.ctx.tessellate(output.shapes, output.pixels_per_point);
+        self.kept = None;
+        self.primitives = self.ctx.tessellate(output.shapes, output.pixels_per_point);
         self.textures.append(output.textures_delta);
-        self.painting = Some((primitives, egui_wgpu::ScreenDescriptor { size_in_pixels: size, pixels_per_point: output.pixels_per_point }));
+        self.screen = Some(egui_wgpu::ScreenDescriptor { size_in_pixels: size, pixels_per_point: output.pixels_per_point });
+        self.fresh = true;
         let repaint = output.viewport_output.get(&egui::ViewportId::ROOT).map(|root| root.repaint_delay).filter(|delay| *delay < std::time::Duration::MAX).map(|delay| delay.as_secs_f64());
         Out { acts, scroll: 0.0, central: screen, typing: None, repaint, platform: output.platform_output }
     }
@@ -569,12 +707,16 @@ impl Chrome {
                 self.renderer.update_texture(device, queue, id, &delta);
             }
         }
-        let Some((primitives, screen)) = &self.painting else { return Vec::new() };
+        let Some(screen) = self.screen.as_ref().filter(|_| self.fresh) else { return Vec::new() };
+        let primitives = self.kept.as_ref().map_or(&self.primitives, |kept| &kept.primitives);
         self.renderer.update_buffers(device, queue, encoder, primitives, screen)
     }
 
     pub fn render(&mut self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView) {
-        if let Some((primitives, screen)) = self.painting.take() {
+        if std::mem::take(&mut self.fresh)
+            && let Some(screen) = &self.screen
+        {
+            let primitives = self.kept.as_ref().map_or(&self.primitives, |kept| &kept.primitives);
             let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("chrome"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -588,7 +730,7 @@ impl Chrome {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            self.renderer.render(&mut pass.forget_lifetime(), &primitives, &screen);
+            self.renderer.render(&mut pass.forget_lifetime(), primitives, screen);
         }
         for id in self.textures.free.drain() {
             self.renderer.free_texture(&id);
@@ -1453,10 +1595,16 @@ pub fn show_campaign(name: &str) -> String {
 }
 
 pub fn entry_labels(entries: &[app_state::library::Entry], root: Option<&std::path::Path>) -> Vec<String> {
+    let lowered: Vec<String> = entries.iter().map(|entry| entry.name.to_lowercase()).collect();
+    let mut names: HashMap<&str, usize> = HashMap::with_capacity(entries.len());
+    for name in &lowered {
+        *names.entry(name.as_str()).or_default() += 1;
+    }
     entries
         .iter()
-        .map(|entry| {
-            let twins = entries.iter().filter(|other| other.name.to_lowercase() == entry.name.to_lowercase()).count();
+        .zip(&lowered)
+        .map(|(entry, lowered)| {
+            let twins = names.get(lowered.as_str()).copied().unwrap_or_default();
             if twins <= 1 {
                 return entry.name.clone();
             }
@@ -1876,18 +2024,7 @@ fn timeline(ui: &mut egui::Ui, kit: &Kit, state: &TimelineState<'_>, acts: &mut 
         let frac = f64::from(((x - travel_left) / travel).clamp(0.0, 1.0));
         (f64::from(first) + frac * span).clamp(f64::from(first), f64::from(last))
     };
-    let valuetext = match state.sample {
-        None => crate::components::calendar::NO_CAMPAIGN.to_owned(),
-        Some(sample) => {
-            let hour = sample.hour();
-            let gap = state.marks.iter().find(|(from, to, _, gap)| *gap && (*from..=*to).contains(&hour));
-            let date = widget_core::date::format_date_time(hour);
-            match gap {
-                Some((_, _, text, _)) => format!("{date} · {text}"),
-                None => date,
-            }
-        }
-    };
+    let valuetext = crate::kept::slider_text(state.sample.map(|sample| sample.hour()), state.marks);
     response.widget_info(|| egui::WidgetInfo::slider(enabled, position, TIMELINE));
     ui.ctx().accesskit_node_builder(response.id, |node| {
         node.set_role(egui::accesskit::Role::Slider);
@@ -1954,11 +2091,10 @@ fn timeline(ui: &mut egui::Ui, kit: &Kit, state: &TimelineState<'_>, acts: &mut 
     let track = egui::Rect::from_min_max(egui::pos2(rect.left(), center_y - track_half), egui::pos2(rect.right(), center_y + track_half));
     let round = kit.radius(c.round_radius);
     ui.painter().rect_filled(track, round, kit.faded(c.timeline_track_band, c.timeline_track_opacity));
-    let knob_x = x_of(position);
-    if enabled && knob_x > track.left() {
-        let fill = egui::Rect::from_min_max(track.min, egui::pos2(knob_x, track.bottom()));
-        ui.painter().rect_filled(fill, round, kit.ink(c.primary_band));
-    }
+    let travel_of = crate::kept::Travel { left: travel_left, length: travel, first, last };
+    let now = crate::kept::Now::of(state.sample);
+    let fill = crate::kept::FillPiece { node: response.id, travel: travel_of.clone(), enabled, track, round, ink: kit.ink(c.primary_band), marks: state.marks.into() };
+    crate::kept::piece(ui, crate::kept::Piece::Fill(fill), now);
     if enabled
         && let Some(frac) = state.prepared.filter(|&frac| frac > 0.0 && frac < 1.0)
     {
@@ -2018,13 +2154,6 @@ fn timeline(ui: &mut egui::Ui, kit: &Kit, state: &TimelineState<'_>, acts: &mut 
         let t = ui.ctx().animate_bool_with_time(response.id.with("knob scale"), active, duration);
         let scale = c.timeline_knob_rest_scale_ratio + (c.timeline_knob_active_scale_ratio - c.timeline_knob_rest_scale_ratio) * t;
         let diameter = c.timeline_knob_size * scale;
-        let knob_r = f32::midpoint(diameter, 0.0);
-        let center = egui::pos2(knob_x, center_y);
-        let knob_rect = egui::Rect::from_center_size(center, egui::Vec2::splat(diameter));
-        let painter = ui.painter();
-        if response.has_focus() {
-            painter.circle_filled(center, knob_r + c.timeline_focus_ring, kit.faded(c.focus_line, c.edit_line_opacity));
-        }
         let shadow_rgb = kit.tokens.elevation.overlay[0].colour.srgb;
         let shadow_color = egui::Color32::from_rgba_unmultiplied(
             shadow_rgb.r,
@@ -2043,8 +2172,9 @@ fn timeline(ui: &mut egui::Ui, kit: &Kit, state: &TimelineState<'_>, acts: &mut 
             spread: 0,
             color: shadow_color,
         };
-        painter.add(shadow.as_shape(knob_rect, round));
-        painter.circle_filled(center, knob_r, kit.ink(c.primary_ink));
+        let ring = response.has_focus().then(|| (c.timeline_focus_ring, kit.faded(c.focus_line, c.edit_line_opacity)));
+        let knob = crate::kept::KnobPiece { travel: travel_of, center_y, diameter, round, ink: kit.ink(c.primary_ink), ring, shadow };
+        crate::kept::piece(ui, crate::kept::Piece::Knob(knob), now);
     }
     let hover_pos = if response.dragged() {
         interact_pos

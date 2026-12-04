@@ -80,6 +80,31 @@ fn f8_the_map_the_dashboard_and_a_pop_out_follow_one_clock() {
 }
 
 #[test]
+fn the_change_count_moves_with_every_applied_or_refused_event_and_not_with_a_tick_that_only_moved_the_playhead() {
+    let mut app = start();
+    open(&mut app, 0);
+    let opened = app.changes();
+    app.step(AppEvent::Tick(1.0));
+    assert_eq!(app.changes(), opened, "a paused tick changes nothing");
+    app.step(AppEvent::Playback(PlaybackEvent::Play));
+    let playing = app.changes();
+    assert!(playing > opened, "pressing play is a change");
+    let before = app.sample().unwrap().position;
+    app.step(AppEvent::Tick(1.0));
+    assert!(app.sample().unwrap().position > before, "the playhead moved");
+    assert_eq!(app.changes(), playing, "a tick that only moved the playhead is not a change: what shows the playhead is drawn from the sample");
+    app.step(AppEvent::Go(Location::Analytics));
+    let shown = app.changes();
+    assert!(shown > playing, "going to another page is a change");
+    assert_eq!(app.step(AppEvent::Go(Location::Analytics)), Outcome::Ignored(Ignored::Unchanged));
+    assert_eq!(app.changes(), shown, "an ignored event changes nothing");
+    app.step(AppEvent::Width(700));
+    let narrow = app.changes();
+    assert_eq!(app.step(AppEvent::Pages(PagesEvent::Edit)), Outcome::refuse(crate::layout::WIDEN_TO_EDIT));
+    assert!(app.changes() > narrow, "a refusal raises its notice, a change");
+}
+
+#[test]
 fn closing_the_shown_recording_stops_playback_and_ends_its_export_configuration() {
     let mut app = start();
     let role = open(&mut app, 0);
