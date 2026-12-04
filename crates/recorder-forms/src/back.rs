@@ -30,11 +30,13 @@ pub const NAMES_UNRESOLVED: &str = "names not resolved";
 pub enum Route {
     Rows,
     Form(&'static Decl),
+    Walked,
     Unwritten(&'static str),
 }
 
 pub fn route(registration: Registration) -> Route {
     match decl_of(registration.name()) {
+        Some(decl) if decl.walked && registration.chain() && registration.inputs().is_empty() => Route::Walked,
         Some(decl) => match decl.not_live {
             Some(why) => Route::Unwritten(why),
             None => Route::Form(decl),
@@ -508,33 +510,6 @@ fn append(store: &mut Store, index: usize, declared: &[usize], log: &LogAt) -> i
     Ok(())
 }
 
-pub fn gapped(registration: Registration, instance: &Instance, facts: &Facts, hour: i32) -> Option<Arc<State>> {
-    match Folding::open(registration, instance, facts) {
-        Folding::Chain(mut fold) => {
-            fold.gap_at(hour, crate::drive::GAP);
-            fold.settle();
-            Some(fold.state())
-        }
-        Folding::Stream(_) | Folding::Off => None,
-    }
-}
-
-pub fn gapped_readings(registration: Registration, instance: &Instance, facts: &Facts, hour: i32) -> Option<BTreeMap<u64, Held>> {
-    let mut folding = match Folding::open(registration, instance, facts) {
-        Folding::Stream(mut stream) => {
-            stream.gap(hour, crate::drive::GAP);
-            Folding::Stream(stream)
-        }
-        Folding::Chain(_) | Folding::Off => return None,
-    };
-    let mut settled = Settled::default();
-    settled.hour(&mut folding, hour, true).ok()?;
-    match settled.fault {
-        Some(_) => None,
-        None => Some(settled.population.state.into_iter().filter(|(_, held)| *held != Held::Absent).collect()),
-    }
-}
-
 pub struct Formed {
     registration: Registration,
     decl: &'static Decl,
@@ -647,14 +622,15 @@ impl Formed {
         let population = bytes_of(&attr_row[usize::from(ATTR_POPULATION)]).ok_or_else(|| damaged(name, "no population")).and_then(|bytes| cells::population_of(bytes).map_err(|why| damaged(name, format!("{why:?}"))))?;
         let at_column: HashMap<&str, usize> = columns.iter().enumerate().map(|(at, column)| (&*column.key, at)).collect();
         let by_id: HashMap<u32, usize> = columns.iter().enumerate().map(|(at, column)| (column_id(&column.key), at)).collect();
-        let name_key = self.naming.and_then(Naming::key).filter(|_| !self.totals).map(column_id);
+        let name_key = self.naming.and_then(Naming::key).map(column_id);
+        let key_field = usize::from(if self.totals { total_status(0) } else { 0 });
         let mut rows: BTreeMap<Key, (u64, Option<RowKey>, Vec<Shown>, Option<NameKey>)> = BTreeMap::new();
         for at in 0.. {
             let Some((key, held)) = cells.body.row(at) else { break };
             let row = rows.entry(row_of(key)).or_insert_with(|| (0, None, vec![Shown::Empty; columns.len()], None));
             let column = column_of(key);
             if Some(column) == name_key {
-                let bytes = bytes_of(&held[0]).ok_or_else(|| damaged(name, "a name key with no bytes"))?;
+                let bytes = bytes_of(&held[key_field]).ok_or_else(|| damaged(name, "a name key with no bytes"))?;
                 row.3 = Some(NameKey::of(bytes).map_err(|why| damaged(name, format!("a name key that does not read: {why:?}")))?);
                 continue;
             }

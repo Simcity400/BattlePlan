@@ -19,10 +19,11 @@ engine-executable.workspace = true
 fold-shapes = { workspace = true, optional = true }
 platform.workspace = true
 proptest = { workspace = true, optional = true }
-replay.workspace = true
+recording-facts.workspace = true
 replay-columnar.workspace = true
 replay-data.workspace = true
 replay-recording.workspace = true
+replay.workspace = true
 timeline.workspace = true
 widget-core.workspace = true
 zstd = { version = "0.13", optional = true }

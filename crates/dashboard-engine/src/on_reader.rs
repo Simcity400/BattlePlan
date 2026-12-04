@@ -30,6 +30,7 @@ pub struct OnReader {
     asker: recording::Asker,
     declared: Mutex<Vec<ColumnId>>,
     counting: Counting,
+    walks: crate::walked::Walks,
 }
 
 fn refused(name: &'static str, detail: String) -> Refusal {
@@ -51,12 +52,17 @@ pub(crate) fn refusal(refusal: recording::Refusal) -> Refusal {
 pub(crate) enum Way {
     Rows,
     Form(&'static recorder_forms::decl::Decl),
+    Walked(&'static dataset::Dataset),
 }
 
 pub(crate) fn way(registration: Registration) -> Result<Way, Refusal> {
     match back::route(registration) {
         Route::Unwritten(why) => Err(refusal(back::unwritten(registration, why))),
         Route::Form(decl) => Ok(Way::Form(decl)),
+        Route::Walked => match registration {
+            Registration::Chain(dataset) => Ok(Way::Walked(dataset)),
+            Registration::Stream(_) => Err(refused(NOT_LIVE, format!("{} is not read live at an hour", registration.name()))),
+        },
         Route::Rows => {
             let served = match registration {
                 Registration::Chain(dataset) => dataset.seed == Seed::HourBefore,
@@ -76,7 +82,7 @@ type Answered = (Result<Answer, Refusal>, Option<Arc<State>>);
 impl OnReader {
     pub fn new(reader: Reader, line: Line, facts: Facts) -> Self {
         let asker = reader.asker();
-        Self { reader, line, facts, asker, declared: Mutex::new(Vec::new()), counting: Counting::default() }
+        Self { reader, line, facts, asker, declared: Mutex::new(Vec::new()), counting: Counting::default(), walks: crate::walked::Walks::default() }
     }
 
     pub fn reader(&self) -> &Reader {
@@ -89,6 +95,35 @@ impl OnReader {
 
     pub fn facts(&self) -> &Facts {
         &self.facts
+    }
+
+    pub fn walking(&self) -> crate::walked::Walking {
+        self.walks.walking()
+    }
+
+    pub(crate) fn walks(&self) -> &crate::walked::Walks {
+        &self.walks
+    }
+
+    pub(crate) fn stretches(&self) -> Vec<(u32, i32, i32)> {
+        recording_facts::commands::stretches_of(&self.line)
+    }
+
+    pub(crate) fn reached(&self, hour: i32) -> Result<(), Refusal> {
+        let Some(stretch) = self.line.stretches.iter().find(|stretch| stretch.first <= hour && hour <= stretch.last) else { return Ok(()) };
+        if !self.reader.branches().runs.get(stretch.run.0 as usize).is_some_and(|run| run.live) {
+            return Ok(());
+        }
+        let through = self.facts.commands.covered_through().unwrap_or(stretch.first - 1).max(stretch.first - 1);
+        if hour > through { Err(Refusal::Beyond { through }) } else { Ok(()) }
+    }
+
+    fn walked(&self, dataset: &'static dataset::Dataset, instance: &Instance, hour: i32) -> Result<(Arc<State>, crate::live::Standing), Refusal> {
+        let Some(stretch) = self.line.stretches.iter().find(|stretch| stretch.first <= hour && hour <= stretch.last) else {
+            return Err(refused(UNREADABLE, format!("{instance} was asked at hour {hour}, outside every stretch of its line")));
+        };
+        self.reached(hour)?;
+        self.walks.state(dataset, instance, &self.facts, (stretch.first, stretch.last), hour).map(|state| (state, crate::live::Standing::Complete)).map_err(|why| refused(UNREADABLE, why))
     }
 
     pub fn counts(&self) -> Counts {
@@ -162,7 +197,7 @@ impl OnReader {
             match self.place(ask.at.hour) {
                 Place::Outside { first, last } => *slot = Some((Err(Refusal::Outside { first, last }), None)),
                 Place::Beyond { through } => *slot = Some((Err(Refusal::Beyond { through }), None)),
-                Place::Gap(gap) => *slot = Some((Err(Refusal::Gap(gap)), self.gapped(registration, &way, &ask.instance, ask.at.hour))),
+                Place::Gap(gap) => *slot = Some((Err(Refusal::Gap(gap)), None)),
                 Place::Recorded { .. } => {
                     hours.push(ask.at.hour);
                     *held = Some((registration, way));
@@ -185,14 +220,6 @@ impl OnReader {
         out.into_iter().map(|answer| answer.unwrap_or_else(|| (Err(refused(UNREADABLE, "no answer was made".to_owned())), None))).collect()
     }
 
-    fn gapped(&self, registration: Registration, way: &Way, instance: &Instance, hour: i32) -> Option<Arc<State>> {
-        match (way, registration) {
-            (Way::Rows, Registration::Chain(_)) => back::gapped(registration, instance, &self.facts, hour),
-            (Way::Rows, Registration::Stream(_)) => back::gapped_readings(registration, instance, &self.facts, hour).map(|held| views::series::state(instance.descriptor, &held)),
-            (Way::Form(_), _) => None,
-        }
-    }
-
     fn hour(&self, asks: &[Ask], ways: &[Option<(Registration, Way)>], at: &[usize], hour: i32, asked: &Generation, deadline: Option<Instant>) -> Vec<Result<(Arc<State>, crate::live::Standing), Refusal>> {
         let reading = self.at(hour);
         let before = self.before(hour);
@@ -201,6 +228,7 @@ impl OnReader {
         let mut rows: Vec<(Registration, &Instance)> = Vec::new();
         let mut positions: Vec<Option<usize>> = Vec::new();
         let mut forms: Vec<(usize, &'static recorder_forms::decl::Decl, Registration)> = Vec::new();
+        let mut walked: Vec<(usize, &'static dataset::Dataset)> = Vec::new();
         for (position, &index) in at.iter().enumerate() {
             match &ways[index] {
                 Some((registration, Way::Rows)) => {
@@ -208,6 +236,7 @@ impl OnReader {
                     rows.push((*registration, &asks[index].instance));
                 }
                 Some((registration, Way::Form(decl))) => forms.push((position, *decl, *registration)),
+                Some((_, Way::Walked(dataset))) => walked.push((position, *dataset)),
                 None => {}
             }
         }
@@ -254,6 +283,9 @@ impl OnReader {
         let run = back::place_run(&self.reader, &self.line, hour).unwrap_or(RunId(0));
         for (position, formed) in formed {
             out[position] = formed.and_then(|formed| formed.assemble(&mut answers, &self.reader, run, countries_state.as_deref(), &self.facts)).map_err(refusal);
+        }
+        for (position, dataset) in walked {
+            out[position] = self.walked(dataset, &asks[at[position]].instance, hour);
         }
         out
     }

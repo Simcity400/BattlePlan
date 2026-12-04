@@ -313,6 +313,18 @@ impl Live {
                     return Err(refused(UNREADABLE, format!("{} was asked of a line with no hours", ask.instance)));
                 };
                 let charted = match windowed {
+                    Windowed::Walked(dataset) => {
+                        let (_, _, shift) = crate::windows::shape(span, &ask.scope, ask.at.hour);
+                        let mut stock = self.take_stock(&ask.instance, shift);
+                        let mut source = crate::reader_windows::FromWalk { on, dataset, instance: &ask.instance, span };
+                        let charted = match crate::windows::chart(&mut source, &ask.instance, &ask.scope, ask.at.hour, &mut stock, &going) {
+                            Ok(Some(charted)) => Ok(charted),
+                            Ok(None) => Err(Refusal::Cancelled),
+                            Err(why) => Err(refused(UNREADABLE, why)),
+                        };
+                        self.put_stock(ask.instance.clone(), shift, stock);
+                        charted
+                    }
                     Windowed::Chart(series) => {
                         let cells = crate::reader_windows::Cells::of(series, &ask.instance).map_err(|why| refused(UNREADABLE, why))?;
                         let (_, _, shift) = crate::windows::shape(span, &ask.scope, ask.at.hour);
@@ -473,7 +485,7 @@ fn found(answer: Result<Answer, Refusal>, gapped: Option<Arc<State>>, hour: i32)
         Ok(Answer { at, state, .. }) => Some(Found::Reading { shows: at.hour, quality: Quality::Exact, content: Content::Table(state) }),
         Err(Refusal::Gap(gap)) => Some(match gapped {
             Some(state) => Found::Reading { shows: hour, quality: Quality::Exact, content: Content::Table(state) },
-            None => Found::Failed(gap.reason.to_string()),
+            None => Found::Gap(gap),
         }),
         Err(refusal) => refusal_found(refusal),
     }
@@ -482,14 +494,13 @@ fn found(answer: Result<Answer, Refusal>, gapped: Option<Arc<State>>, hour: i32)
 fn windowed_found(answer: Result<WindowAnswer, Refusal>, hour: i32) -> Option<Found> {
     match answer {
         Ok(answer) => Some(Found::Reading { shows: hour, quality: Quality::Exact, content: Content::Window(answer.slice) }),
-        Err(Refusal::Gap(gap)) => Some(Found::Failed(gap.reason.to_string())),
         Err(refusal) => refusal_found(refusal),
     }
 }
 
 pub(crate) fn refusal_found(refusal: Refusal) -> Option<Found> {
     match refusal {
-        Refusal::Gap(gap) => Some(Found::Failed(gap.reason.to_string())),
+        Refusal::Gap(gap) => Some(Found::Gap(gap)),
         Refusal::Outside { .. } => Some(Found::Outside),
         Refusal::Beyond { through } => Some(Found::Failed(format!("Hours after {through} are not recorded yet"))),
         Refusal::Refused { detail, .. } => Some(Found::Failed(detail.to_string())),

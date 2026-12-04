@@ -28,7 +28,6 @@ dashboard-base.workspace = true
 dashboard-core.workspace = true
 dashboard-engine.workspace = true
 dashboard-query.workspace = true
-dashboard-world.workspace = true
 dataset.workspace = true
 egui.workspace = true
 egui-wgpu.workspace = true

@@ -23,16 +23,7 @@ pub struct Piece {
 }
 
 pub fn command_hours(pieces: &[Piece]) -> Vec<(Hour, Hour)> {
-    pieces
-        .iter()
-        .enumerate()
-        .map(|(at, piece)| {
-            let last = pieces
-                .get(at + 1)
-                .map_or(piece.last_hour, |next| piece.last_hour.min(next.declared - 1));
-            (piece.declared.min(piece.first_hour), last)
-        })
-        .collect()
+    replay_capture_spool::commands::command_hours(&super::commands::line_pieces(pieces))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -1,8 +1,9 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use dataset::definitions::{Definitions, IdeaName, IdeaNameQuery};
-use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
+use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
+use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::handover::{self, Kept, Scalars, StateKey};
 use dataset::parts::{self, Row};
 use dataset::rows::{Population, reason};
@@ -279,17 +280,17 @@ impl GainAcc {
 #[derive(Clone, Debug, PartialEq)]
 struct ResolvedItem {
     category_id: String,
-    category_name: TextValue,
+    category_name: Said,
     category_paint: Option<Paint>,
-    kind: Option<(String, TextValue)>,
+    kind: Option<(String, Said)>,
     item_key: Option<(u64, u64)>,
-    item_name: TextValue,
+    item_name: Said,
     note: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 struct ItemSpend {
-    name: TextValue,
+    name: Said,
     acc: SpendAcc,
     last: i32,
     note: Option<String>,
@@ -297,7 +298,7 @@ struct ItemSpend {
 
 #[derive(Clone, Debug, PartialEq)]
 struct KindSpend {
-    name: TextValue,
+    name: Said,
     acc: SpendAcc,
     last: i32,
     items: BTreeMap<(u64, u64), ItemSpend>,
@@ -305,7 +306,7 @@ struct KindSpend {
 
 #[derive(Clone, Debug, PartialEq)]
 struct CategorySpend {
-    name: TextValue,
+    name: Said,
     paint: Option<Paint>,
     acc: SpendAcc,
     last: i32,
@@ -458,7 +459,7 @@ fn put_items(items: &BTreeMap<(u64, u64), ItemSpend>, w: &mut Writer) {
     for (&(a, b), item) in items {
         w.u64(a);
         w.u64(b);
-        item.name.encode(w);
+        put_said(&item.name, w);
         put_acc(&item.acc, w);
         w.i64(i64::from(item.last));
         w.opt(&item.note, |w, note| put_text(note, w));
@@ -466,7 +467,7 @@ fn put_items(items: &BTreeMap<(u64, u64), ItemSpend>, w: &mut Writer) {
 }
 
 fn items_of(r: &mut Reader<'_>) -> Result<BTreeMap<(u64, u64), ItemSpend>, CodecError> {
-    let items = r.list(|r| Ok(((r.u64()?, r.u64()?), ItemSpend { name: TextValue::decode(r)?, acc: acc_of(r)?, last: hour_of(r)?, note: r.opt(text_of)? })))?;
+    let items = r.list(|r| Ok(((r.u64()?, r.u64()?), ItemSpend { name: said_of(r)?, acc: acc_of(r)?, last: hour_of(r)?, note: r.opt(text_of)? })))?;
     Ok(items.into_iter().collect())
 }
 
@@ -478,7 +479,7 @@ fn put_holder(hs: &HolderSpend, w: &mut Writer) {
     w.usize(hs.categories.len());
     for (cat_id, cat) in &hs.categories {
         w.str(cat_id);
-        cat.name.encode(w);
+        put_said(&cat.name, w);
         w.opt(&cat.paint, |w, paint| paint.encode(w));
         put_acc(&cat.acc, w);
         w.i64(i64::from(cat.last));
@@ -486,7 +487,7 @@ fn put_holder(hs: &HolderSpend, w: &mut Writer) {
         w.usize(cat.kinds.len());
         for (kind_id, kind) in &cat.kinds {
             w.str(kind_id);
-            kind.name.encode(w);
+            put_said(&kind.name, w);
             put_acc(&kind.acc, w);
             w.i64(i64::from(kind.last));
             put_items(&kind.items, w);
@@ -504,12 +505,12 @@ fn holder_of(r: &mut Reader<'_>) -> Result<HolderSpend, CodecError> {
     let total = acc_of(r)?;
     let categories = r.list(|r| {
         let cat_id = text_of(r)?;
-        let name = TextValue::decode(r)?;
+        let name = said_of(r)?;
         let paint = r.opt(Paint::decode)?;
         let acc = acc_of(r)?;
         let last = hour_of(r)?;
         let note = r.opt(text_of)?;
-        let kinds = r.list(|r| Ok((text_of(r)?, KindSpend { name: TextValue::decode(r)?, acc: acc_of(r)?, last: hour_of(r)?, items: items_of(r)? })))?;
+        let kinds = r.list(|r| Ok((text_of(r)?, KindSpend { name: said_of(r)?, acc: acc_of(r)?, last: hour_of(r)?, items: items_of(r)? })))?;
         let items = items_of(r)?;
         Ok((cat_id, CategorySpend { name, paint, acc, last, note, kinds: kinds.into_iter().collect(), items }))
     })?;
@@ -518,28 +519,28 @@ fn holder_of(r: &mut Reader<'_>) -> Result<HolderSpend, CodecError> {
 
 fn put_resolved(item: &ResolvedItem, w: &mut Writer) {
     w.str(&item.category_id);
-    item.category_name.encode(w);
+    put_said(&item.category_name, w);
     w.opt(&item.category_paint, |w, paint| paint.encode(w));
     w.opt(&item.kind, |w, (kind_id, kind_name)| {
         w.str(kind_id);
-        kind_name.encode(w);
+        put_said(kind_name, w);
     });
     w.opt(&item.item_key, |w, &(a, b)| {
         w.u64(a);
         w.u64(b);
     });
-    item.item_name.encode(w);
+    put_said(&item.item_name, w);
     w.opt(&item.note, |w, note| put_text(note, w));
 }
 
 fn resolved_of(r: &mut Reader<'_>) -> Result<ResolvedItem, CodecError> {
     Ok(ResolvedItem {
         category_id: text_of(r)?,
-        category_name: TextValue::decode(r)?,
+        category_name: said_of(r)?,
         category_paint: r.opt(Paint::decode)?,
-        kind: r.opt(|r| Ok((text_of(r)?, TextValue::decode(r)?)))?,
+        kind: r.opt(|r| Ok((text_of(r)?, said_of(r)?)))?,
         item_key: r.opt(|r| Ok((r.u64()?, r.u64()?)))?,
-        item_name: TextValue::decode(r)?,
+        item_name: said_of(r)?,
         note: r.opt(text_of)?,
     })
 }
@@ -723,6 +724,137 @@ fn append_target(name: TextValue, target: Option<TextValue>) -> TextValue {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+struct Said {
+    text: TextValue,
+    key: NameKey,
+}
+
+const SAID_KNOWN: u8 = 0;
+const SAID_MISSING: u8 = 1;
+const SAID_LOOKED: u8 = 2;
+const SAID_LOOKED_WITH: u8 = 3;
+const SAID_GOT_OR: u8 = 4;
+const SAID_COUNTRY: u8 = 5;
+const SAID_APPENDED: u8 = 6;
+const CATEGORY_KEY: u8 = 16;
+const NO_PAINT: u8 = 17;
+const NO_TARGET: u8 = 18;
+const NO_COUNTRY_NAME: &str = "Target country has no name at this hour";
+
+fn recorded(text: &str) -> NameKey {
+    NameKey::Recorded(Arc::from(text))
+}
+
+fn spelled(text: &str) -> NameKey {
+    NameKey::Spelling(Arc::from(text))
+}
+
+fn got_or(names: &Names, key: &str, fallback: &str) -> TextValue {
+    names.get(key).ok().flatten().map_or_else(|| known_text(fallback), |text| known_text(&text))
+}
+
+fn country_text(cell: &Cell) -> TextValue {
+    match cell {
+        Cell::Text(text) => text.clone(),
+        _ => TextValue::NotRecorded(reason(NO_COUNTRY_NAME)),
+    }
+}
+
+impl Said {
+    fn known(text: &str) -> Said {
+        Said { text: known_text(text), key: NameKey::List(vec![NameKey::Code(SAID_KNOWN), recorded(text)]) }
+    }
+
+    fn missing(why: &str) -> Said {
+        Said { text: TextValue::NotRecorded(reason(why)), key: NameKey::List(vec![NameKey::Code(SAID_MISSING), recorded(why)]) }
+    }
+
+    fn looked(names: &Names, key: &str) -> Said {
+        Said { text: names.text(key), key: NameKey::List(vec![NameKey::Code(SAID_LOOKED), spelled(key)]) }
+    }
+
+    fn looked_with(names: &Names, key: &str, arg: &str) -> Said {
+        Said { text: names.text_with(key, &[("ARG", Arg::Text(arg))]), key: NameKey::List(vec![NameKey::Code(SAID_LOOKED_WITH), spelled(key), recorded(arg)]) }
+    }
+
+    fn got_or(names: &Names, key: &str, fallback: &str) -> Said {
+        Said { text: got_or(names, key, fallback), key: NameKey::List(vec![NameKey::Code(SAID_GOT_OR), spelled(key), recorded(fallback)]) }
+    }
+
+    fn kept(text: TextValue) -> Said {
+        let mut w = Writer::default();
+        text.encode(&mut w);
+        Said { text, key: NameKey::Bytes(Arc::from(w.bytes)) }
+    }
+
+    fn country(country: &fold::Country, hour: i32) -> Said {
+        match country.key.as_str().split_once('#') {
+            Some((tag, _)) if !tag.is_empty() => Said { text: country_text(&country.cells[0]), key: NameKey::List(vec![NameKey::Code(SAID_COUNTRY), recorded(tag), NameKey::Hour(hour)]) },
+            _ => Said::kept(country_text(&country.cells[0])),
+        }
+    }
+
+    fn appended(self, target: Option<Said>) -> Said {
+        let target_key = target.as_ref().map_or(NameKey::Code(NO_TARGET), |target| target.key.clone());
+        Said { text: append_target(self.text, target.map(|target| target.text)), key: NameKey::List(vec![NameKey::Code(SAID_APPENDED), self.key, target_key]) }
+    }
+}
+
+fn put_said(said: &Said, w: &mut Writer) {
+    said.text.encode(w);
+    said.key.put(w);
+}
+
+fn said_of(r: &mut Reader<'_>) -> Result<Said, CodecError> {
+    Ok(Said { text: TextValue::decode(r)?, key: NameKey::take(r)? })
+}
+
+fn said_text(facts: &Facts, key: &NameKey) -> Option<TextValue> {
+    if let NameKey::Bytes(bytes) = key {
+        return TextValue::decode(&mut Reader::new(bytes)).ok();
+    }
+    Some(match key.list() {
+        [NameKey::Code(SAID_KNOWN), NameKey::Recorded(text)] => known_text(text),
+        [NameKey::Code(SAID_MISSING), NameKey::Recorded(why)] => TextValue::NotRecorded(reason(why)),
+        [NameKey::Code(SAID_LOOKED), NameKey::Spelling(key)] => facts.names.text(key),
+        [NameKey::Code(SAID_LOOKED_WITH), NameKey::Spelling(key), NameKey::Recorded(arg)] => facts.names.text_with(key, &[("ARG", Arg::Text(arg))]),
+        [NameKey::Code(SAID_GOT_OR), NameKey::Spelling(key), NameKey::Recorded(fallback)] => got_or(&facts.names, key, fallback),
+        [NameKey::Code(SAID_COUNTRY), NameKey::Recorded(tag), NameKey::Hour(hour)] => {
+            let [name, ..] = facts.identities.at(tag, *hour).cells();
+            country_text(&name)
+        }
+        [NameKey::Code(SAID_APPENDED), base, target] => {
+            let target = if target.code() == Some(NO_TARGET) { None } else { Some(said_text(facts, target)?) };
+            append_target(said_text(facts, base)?, target)
+        }
+        _ => return None,
+    })
+}
+
+fn category_art(cat_id: &str, name: &TextValue) -> Option<widget_core::Art> {
+    game_model::power_spending::category_icon(cat_id).map(|icon| dataset::art::text_icon(icon, name.text().map_or(cat_id, Text::as_str)))
+}
+
+fn category_key(cat_id: &str, paint: Option<Paint>, name: &Said) -> NameKey {
+    let paint = match paint {
+        Some(Paint::Series(slot)) => NameKey::Id(u64::from(slot)),
+        _ => NameKey::Code(NO_PAINT),
+    };
+    NameKey::List(vec![NameKey::Code(CATEGORY_KEY), recorded(cat_id), paint, name.key.clone()])
+}
+
+pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
+    let key = key?;
+    if let [NameKey::Code(CATEGORY_KEY), NameKey::Recorded(cat_id), paint, name] = key.list() {
+        let name = said_text(facts, name)?;
+        let paint = paint.id().and_then(|slot| u8::try_from(slot).ok()).map_or(Cell::Empty, |slot| Cell::Paint(Paint::Series(slot)));
+        let art = category_art(cat_id, &name).map_or(Cell::Empty, Cell::Art);
+        return Some(Named::Cells(vec![Cell::Text(name), paint, art]));
+    }
+    Some(Named::Cells(vec![Cell::Text(said_text(facts, key)?), Cell::Empty, Cell::Empty]))
+}
+
 pub struct PowerSpending {
     currency: u8,
     names: Arc<Names>,
@@ -737,6 +869,7 @@ pub struct PowerSpending {
     refused: bool,
     population: Option<Population>,
     told: Scalars,
+    keyed: Keyed,
 }
 
 impl PowerSpending {
@@ -755,6 +888,7 @@ impl PowerSpending {
             refused: false,
             population: None,
             told: Scalars::default(),
+            keyed: Keyed::default(),
         }
     }
 
@@ -786,6 +920,7 @@ impl PowerSpending {
         self.shown.populate(Population::default());
         self.refused = false;
         self.population = None;
+        self.keyed.clear();
     }
 
     fn follow_parties(&mut self, parties: &In<'_>) {
@@ -866,6 +1001,12 @@ impl PowerSpending {
         ""
     }
 
+    fn prune(&mut self) {
+        let shown: HashSet<&str> = self.shown.shown().table.rows().iter().map(|row| row.key.as_str()).collect();
+        self.keyed.retain(|row| shown.contains(row));
+        self.keyed.settle();
+    }
+
     fn refuse(&mut self, why: &str) {
         self.shown.clear();
         self.emitted.clear();
@@ -874,6 +1015,7 @@ impl PowerSpending {
         self.shown.refuse(Some(Arc::from(why)));
         self.population = None;
         self.refused = true;
+        self.keyed.clear();
     }
 
     fn lexical(&self, tokens: &In<'_>, token_id: u32) -> Result<Option<String>, String> {
@@ -887,112 +1029,109 @@ impl PowerSpending {
         }
     }
 
-    fn target_name(&self, links: &In<'_>, holders: &Holders, raw_country: u32) -> TextValue {
+    fn target_name(&self, links: &In<'_>, holders: &Holders, raw_country: u32, hour: i32) -> Said {
         if !links.complete() {
-            return TextValue::NotRecorded(reason(&links.refusal(TableId::CountryLinks)));
+            return Said::missing(&links.refusal(TableId::CountryLinks));
         }
         let Some(link_slot) = links.find(u128::from(raw_country)) else {
-            return TextValue::NotRecorded(reason("Target country link was not recorded"));
+            return Said::missing("Target country link was not recorded");
         };
         let Some(canonical_slot) = links.number(self.fields.link, link_slot).map(|v| v as u32) else {
-            return TextValue::NotRecorded(reason("Target country slot was not recorded"));
+            return Said::missing("Target country slot was not recorded");
         };
         match holders.country(canonical_slot) {
-            Some(country) => match &country.cells[0] {
-                Cell::Text(text) => text.clone(),
-                _ => TextValue::NotRecorded(reason("Target country has no name at this hour")),
-            },
-            None => TextValue::NotRecorded(reason("Target country has no holder at this hour")),
+            Some(country) => Said::country(country, hour),
+            None => Said::missing("Target country has no holder at this hour"),
         }
     }
 
-    fn character_name(&self, characters: &In<'_>, tokens: &In<'_>, char_id: u32) -> TextValue {
+    fn character_name(&self, characters: &In<'_>, tokens: &In<'_>, char_id: u32) -> Said {
         if !characters.complete() {
-            return TextValue::NotRecorded(reason(&characters.refusal(TableId::Characters)));
+            return Said::missing(&characters.refusal(TableId::Characters));
         }
         let Some(slot) = characters.find(u128::from(char_id)) else {
-            return TextValue::NotRecorded(reason("Character row was not recorded"));
+            return Said::missing("Character row was not recorded");
         };
         match utf8_nonempty(characters.text(self.fields.character[0], slot)) {
-            Ok(Some(saved)) => return self.names.text(saved),
-            Err(why) => return TextValue::NotRecorded(reason(why)),
+            Ok(Some(saved)) => return Said::looked(&self.names, saved),
+            Err(why) => return Said::missing(why),
             Ok(None) => {}
         }
         if let Some(token_id) = characters.number(self.fields.character[1], slot).and_then(|v| u32::try_from(v).ok()) {
             match self.lexical(tokens, token_id) {
-                Ok(Some(script_token)) => return self.names.text(&script_token),
+                Ok(Some(script_token)) => return Said::looked(&self.names, &script_token),
                 Ok(None) => {}
-                Err(why) => return TextValue::NotRecorded(reason(&why)),
+                Err(why) => return Said::missing(&why),
             }
         }
-        TextValue::NotRecorded(reason("Character name key was not recorded"))
+        Said::missing("Character name key was not recorded")
     }
 
-    fn organisation_name(&self, orgs: &In<'_>, tokens: &In<'_>, reference: u64) -> TextValue {
+    fn organisation_name(&self, orgs: &In<'_>, tokens: &In<'_>, reference: u64) -> Said {
         if !orgs.complete() {
-            return TextValue::NotRecorded(reason(&orgs.refusal(TableId::IndustrialOrganisations)));
+            return Said::missing(&orgs.refusal(TableId::IndustrialOrganisations));
         }
         let Some(slot) = orgs.find(u128::from(reference)) else {
-            return TextValue::NotRecorded(reason("Industrial organisation was not recorded"));
+            return Said::missing("Industrial organisation was not recorded");
         };
         match utf8_nonempty(orgs.text(self.fields.org[1], slot)) {
-            Ok(Some(custom)) => return known_text(custom),
-            Err(why) => return TextValue::NotRecorded(reason(why)),
+            Ok(Some(custom)) => return Said::known(custom),
+            Err(why) => return Said::missing(why),
             Ok(None) => {}
         }
         if let Some(token_id) = orgs.number(self.fields.org[0], slot).map(|v| v as u32) {
             match self.lexical(tokens, token_id) {
-                Ok(Some(literal)) => return self.names.text(&literal),
+                Ok(Some(literal)) => return Said::looked(&self.names, &literal),
                 Ok(None) => {}
-                Err(why) => return TextValue::NotRecorded(reason(&why)),
+                Err(why) => return Said::missing(&why),
             }
         }
-        TextValue::NotRecorded(reason("Industrial organisation name was not recorded"))
+        Said::missing("Industrial organisation name was not recorded")
     }
 
-    fn modifier_name(&self, modifiers: &In<'_>) -> TextValue {
+    fn modifier_name(&self, modifiers: &In<'_>) -> Said {
         if !modifiers.complete() {
-            return TextValue::NotRecorded(reason(&modifiers.refusal(TableId::ModifierDefinitions)));
+            return Said::missing(&modifiers.refusal(TableId::ModifierDefinitions));
         }
         let Some(slot) = modifiers.find(COST_MODIFIER_INDEX) else {
-            return TextValue::NotRecorded(reason("Daily cost modifier definition was not recorded"));
+            return Said::missing("Daily cost modifier definition was not recorded");
         };
         let key = match utf8_nonempty(modifiers.text(self.fields.modifier[0], slot)) {
             Ok(Some(k)) => k,
-            Ok(None) => return TextValue::NotRecorded(reason("Daily cost modifier key was not recorded")),
-            Err(why) => return TextValue::NotRecorded(reason(why)),
+            Ok(None) => return Said::missing("Daily cost modifier key was not recorded"),
+            Err(why) => return Said::missing(why),
         };
         let arg = match utf8_nonempty(modifiers.text(self.fields.modifier[1], slot)) {
             Ok(arg) => arg,
-            Err(why) => return TextValue::NotRecorded(reason(why)),
+            Err(why) => return Said::missing(why),
         };
         match arg {
-            None => self.names.text(key),
-            Some(arg) => self.names.text_with(key, &[("ARG", Arg::Text(arg))]),
+            None => Said::looked(&self.names, key),
+            Some(arg) => Said::looked_with(&self.names, key, arg),
         }
     }
 
-    fn refined_category(&self, cause: Option<PowerCause>, token: Option<&str>) -> Option<(String, TextValue)> {
+    fn refined_category(&self, cause: Option<PowerCause>, token: Option<&str>) -> Option<(String, Said)> {
         if !matches!(cause, Some(PowerCause::Idea | PowerCause::Advisor | PowerCause::AdvisorRemoval)) {
             return None;
         }
         let idea = self.definitions.idea(token?).ok().flatten()?;
         if idea.law {
-            return Some(("laws".to_owned(), known_text("Laws")));
+            return Some(("laws".to_owned(), Said::known("Laws")));
         }
         if cause != Some(PowerCause::Idea) {
             return None;
         }
         let category = self.definitions.idea_category(&idea.slot).ok().flatten()?;
-        Some((format!("{}{category}", game_model::power_spending::IDEA_CATEGORY), self.names.text(&category)))
+        Some((format!("{}{category}", game_model::power_spending::IDEA_CATEGORY), Said::looked(&self.names, &category)))
     }
 
-    fn kind(&self, cause: Option<PowerCause>, category_id: &str, token: Option<&str>, seat: Option<&str>) -> Result<Option<(String, TextValue)>, String> {
+    fn kind(&self, cause: Option<PowerCause>, category_id: &str, token: Option<&str>, seat: Option<&str>) -> Result<Option<(String, Said)>, String> {
         match (cause, category_id) {
             (Some(PowerCause::Decision | PowerCause::TargetedDecision | PowerCause::DecisionTimeout), "decisions") => {
                 let token = token.ok_or("The decision was not recorded")?;
                 let decision = self.definitions.decision(token)?.ok_or_else(|| format!("Decision {token} is not defined in the recording's content, so it is not grouped by its category"))?;
-                Ok(Some((format!("decision:{}", decision.category), self.names.text(&decision.category))))
+                Ok(Some((format!("decision:{}", decision.category), Said::looked(&self.names, &decision.category))))
             }
             (Some(PowerCause::Advisor | PowerCause::AdvisorRemoval), "advisors") => {
                 let seat = match seat {
@@ -1003,27 +1142,28 @@ impl PowerSpending {
                     }
                 };
                 let key = self.definitions.idea_category(&seat)?.unwrap_or(seat);
-                Ok(Some((format!("advisor:{key}"), self.names.text(&key))))
+                Ok(Some((format!("advisor:{key}"), Said::looked(&self.names, &key))))
             }
             _ => Ok(None),
         }
     }
 
-    fn defined_name(&self, at: &Hour<'_>, holder: u32, cause: Option<PowerCause>, token: &str) -> Option<TextValue> {
-        let unnamed = |why: String| TextValue::NotRecorded(reason(&why));
+    fn defined_name(&self, at: &Hour<'_>, holder: u32, cause: Option<PowerCause>, token: &str) -> Option<Said> {
+        let unnamed = |why: String| Said::missing(&why);
+        let looked = |key: &str| Said::looked(&self.names, key);
         let holders = at.holders();
         let appearance = at.input(APPEARANCE);
         let parties = at.input(PARTIES);
         match cause? {
             PowerCause::Focus => Some(match self.definitions.focus(token) {
-                Ok(Some(focus)) => self.names.text(&focus.name_key),
+                Ok(Some(focus)) => looked(&focus.name_key),
                 Ok(None) => unnamed(format!("Focus {token} is not defined in the recording's content")),
                 Err(why) => unnamed(why),
             }),
             PowerCause::Idea => {
                 let Some(tag) = self.country_tag(holders, holder) else {
                     return Some(match self.definitions.idea(token) {
-                        Ok(Some(idea)) if idea.name_key.is_some() => self.names.text(idea.name_key.as_deref().unwrap_or(token)),
+                        Ok(Some(idea)) if idea.name_key.is_some() => looked(idea.name_key.as_deref().unwrap_or(token)),
                         Ok(None) => unnamed(format!("Idea {token} is not defined in the recording's content")),
                         Ok(Some(_)) => unnamed(format!("Idea {token}: country identity is unavailable at action hour")),
                         Err(why) => unnamed(why),
@@ -1031,7 +1171,7 @@ impl PowerSpending {
                 };
                 if !appearance.complete() {
                     return Some(match self.definitions.idea(token) {
-                        Ok(Some(idea)) if idea.name_key.is_some() => self.names.text(idea.name_key.as_deref().unwrap_or(token)),
+                        Ok(Some(idea)) if idea.name_key.is_some() => looked(idea.name_key.as_deref().unwrap_or(token)),
                         Ok(None) => unnamed(format!("Idea {token} is not defined in the recording's content")),
                         Ok(Some(_)) => unnamed(format!("Idea {token}: country appearance is unavailable ({})", appearance.refusal(TableId::CountryAppearance))),
                         Err(why) => unnamed(why),
@@ -1048,8 +1188,8 @@ impl PowerSpending {
                     civil_war: None,
                 };
                 Some(match self.definitions.idea_name(query) {
-                    Ok(Some(IdeaName::Key(key))) => self.names.text(&key),
-                    Ok(Some(IdeaName::Generated(text))) => known_text(&text),
+                    Ok(Some(IdeaName::Key(key))) => looked(&key),
+                    Ok(Some(IdeaName::Generated(text))) => Said::known(&text),
                     Ok(None) => unnamed(format!("Idea {token} is not defined in the recording's content")),
                     Err(why) => unnamed(why),
                 })
@@ -1059,7 +1199,7 @@ impl PowerSpending {
                     return Some(unnamed(format!("Leader trait {token}: country identity is unavailable at action hour")));
                 };
                 Some(match self.definitions.leader_trait_name_key(token, tag) {
-                    Ok(Some(key)) => self.names.text(&key),
+                    Ok(Some(key)) => looked(&key),
                     Ok(None) => unnamed(format!("Leader trait {token} is not defined in the recording's content")),
                     Err(why) => unnamed(why),
                 })
@@ -1077,7 +1217,7 @@ impl PowerSpending {
                 let (cosmetic_tag, _, _) = self.country_appearance(holders, &appearance, holder, tag);
                 let ruling_group = self.ruling_group(holders, holder);
                 Some(match self.definitions.decision_name_key(token, tag, &cosmetic_tag, ruling_group) {
-                    Ok(Some(key)) => self.names.text(&key),
+                    Ok(Some(key)) => looked(&key),
                     Ok(None) => unnamed(format!("Decision {token} is not defined in the recording's content")),
                     Err(why) => unnamed(why),
                 })
@@ -1092,11 +1232,11 @@ impl PowerSpending {
             return (
                 ResolvedItem {
                     category_id: OTHER_CATEGORY.to_owned(),
-                    category_name: known_text("Other spending"),
+                    category_name: Said::known("Other spending"),
                     category_paint: None,
                     kind: None,
                     item_key: None,
-                    item_name: TextValue::NotRecorded(reason(&items.refusal(TableId::PowerItems))),
+                    item_name: Said::missing(&items.refusal(TableId::PowerItems)),
                     note: Some(items.refusal(TableId::PowerItems)),
                 },
                 false,
@@ -1107,11 +1247,11 @@ impl PowerSpending {
             return (
                 ResolvedItem {
                     category_id: OTHER_CATEGORY.to_owned(),
-                    category_name: known_text("Other spending"),
+                    category_name: Said::known("Other spending"),
                     category_paint: None,
                     kind: None,
                     item_key: None,
-                    item_name: TextValue::NotRecorded(reason(ITEM_ABSENT)),
+                    item_name: Said::missing(ITEM_ABSENT),
                     note: Some(ITEM_ABSENT.to_owned()),
                 },
                 false,
@@ -1135,9 +1275,9 @@ impl PowerSpending {
         let (category_id, category_name, category_paint) = match cause {
             Some(PowerCause::DailyGain) if kind == PowerItemRow::COST => match component.and_then(|c| PowerDailyCostKind::try_from(c as u8).ok()) {
                 Some(PowerDailyCostKind::MioResearch | PowerDailyCostKind::MioProduction) => {
-                    ("organisationUpkeep".to_owned(), known_text("Organisation upkeep"), Some(Paint::Series(8)))
+                    ("organisationUpkeep".to_owned(), Said::known("Organisation upkeep"), Some(Paint::Series(8)))
                 }
-                _ => ("dailyCosts".to_owned(), known_text("Daily costs"), Some(Paint::Series(7))),
+                _ => ("dailyCosts".to_owned(), Said::known("Daily costs"), Some(Paint::Series(7))),
             },
             Some(known_cause) => {
                 let (id, fallback, slot_paint) = cause_category(known_cause);
@@ -1146,15 +1286,13 @@ impl PowerSpending {
                     "decisions" => Some("TOPBAR_DECISIONVIEW"),
                     _ => None,
                 };
-                let label = loc_key
-                    .and_then(|k| self.names.get(k).ok().flatten())
-                    .map_or_else(|| known_text(fallback), |text| known_text(&text));
+                let label = loc_key.map_or_else(|| Said::known(fallback), |key| Said::got_or(&self.names, key, fallback));
                 let paint = (slot_paint < SERIES_SLOTS).then_some(Paint::Series(slot_paint));
                 (id.to_owned(), label, paint)
             }
             None => (
                 format!("unknown-cause:{cause_raw}"),
-                TextValue::NotRecorded(reason("This power spending cause is not supported by this app.")),
+                Said::missing("This power spending cause is not supported by this app."),
                 None,
             ),
         };
@@ -1167,7 +1305,7 @@ impl PowerSpending {
                     category_paint,
                     kind: None,
                     item_key: None,
-                    item_name: TextValue::NotRecorded(reason("The cause of this spending was not recorded")),
+                    item_name: Said::missing("The cause of this spending was not recorded"),
                     note: Some("The cause of this spending was not recorded".to_owned()),
                 },
                 true,
@@ -1182,7 +1320,7 @@ impl PowerSpending {
                     category_paint,
                     kind: None,
                     item_key: None,
-                    item_name: known_text("Ability upkeep"),
+                    item_name: Said::known("Ability upkeep"),
                     note: None,
                 },
                 true,
@@ -1218,7 +1356,7 @@ impl PowerSpending {
                 .flatten()
         });
 
-        let target = target_country.map(|raw| self.target_name(&links, holders, raw));
+        let target = target_country.map(|raw| self.target_name(&links, holders, raw, at.hour));
         let token = token_res.as_ref().ok().and_then(Option::as_deref);
         let (category_id, category_name) = self.refined_category(cause, token).unwrap_or((category_id, category_name));
         let seat = utf8_nonempty(items.text(self.fields.item[8], slot)).ok().flatten();
@@ -1228,7 +1366,7 @@ impl PowerSpending {
         };
 
         let item_name = if self.currency == PowerCurrency::Command as u8 && cause == Some(PowerCause::DailyGain) {
-            known_text("Daily deficit")
+            Said::known("Daily deficit")
         } else if object_kind == PowerObjectKind::Organisation
             && let Some(reference) = object_reference
         {
@@ -1252,42 +1390,42 @@ impl PowerSpending {
             match resolved_character {
                 Some(char_id) => self.character_name(&characters, &tokens, char_id),
                 None => match &token_res {
-                    Ok(Some(tok)) => self.names.text(tok),
-                    Ok(None) => TextValue::NotRecorded(reason("No character or item token was recorded for this spending item")),
-                    Err(why) => TextValue::NotRecorded(reason(why)),
+                    Ok(Some(tok)) => Said::looked(&self.names, tok),
+                    Ok(None) => Said::missing("No character or item token was recorded for this spending item"),
+                    Err(why) => Said::missing(why),
                 },
             }
         } else if matches!(cause, Some(PowerCause::WarJustification | PowerCause::JoinWar)) {
-            target.unwrap_or_else(|| TextValue::NotRecorded(reason("Target country was not recorded")))
+            target.unwrap_or_else(|| Said::missing("Target country was not recorded"))
         } else if cause == Some(PowerCause::Diplomacy) {
             let base = if component == Some(PowerDailyCostKind::Relation as u32) {
-                self.names.text("DIPLOMACY_IMPROVERELATION_TITLE")
+                Said::looked(&self.names, "DIPLOMACY_IMPROVERELATION_TITLE")
             } else if let Ok(Some(key)) = utf8_nonempty(item_key_bytes) {
                 if key.is_ascii() {
-                    self.names.text(&key.to_ascii_uppercase())
+                    Said::looked(&self.names, &key.to_ascii_uppercase())
                 } else {
-                    TextValue::NotRecorded(reason("Scripted diplomatic action key is not ASCII"))
+                    Said::missing("Scripted diplomatic action key is not ASCII")
                 }
             } else if charged && item_token == Some(IMPROVE_RELATIONS_TOKEN) {
-                self.names.text("DIPLOMACY_IMPROVERELATION")
+                Said::looked(&self.names, "DIPLOMACY_IMPROVERELATION")
             } else {
-                TextValue::NotRecorded(reason("Diplomatic action token is not identified"))
+                Said::missing("Diplomatic action token is not identified")
             };
-            append_target(base, target)
+            base.appended(target)
         } else if let Some(name) = token.and_then(|tok| self.defined_name(at, holder, cause, tok)) {
             if matches!(cause, Some(PowerCause::Decision | PowerCause::TargetedDecision | PowerCause::DecisionTimeout)) {
-                append_target(name, target)
+                name.appended(target)
             } else {
                 name
             }
         } else {
             let base = match &token_res {
-                Ok(Some(tok)) => self.names.text(tok),
-                Ok(None) => target.clone().unwrap_or_else(|| TextValue::NotRecorded(reason("No item token was recorded for this spending item"))),
-                Err(why) => TextValue::NotRecorded(reason(why)),
+                Ok(Some(tok)) => Said::looked(&self.names, tok),
+                Ok(None) => target.clone().unwrap_or_else(|| Said::missing("No item token was recorded for this spending item")),
+                Err(why) => Said::missing(why),
             };
             if matches!(cause, Some(PowerCause::Decision | PowerCause::TargetedDecision | PowerCause::DecisionTimeout)) {
-                append_target(base, target)
+                base.appended(target)
             } else {
                 base
             }
@@ -1387,12 +1525,12 @@ impl PowerSpending {
         if blocked_reason.is_none() {
             for (cat_id, cat) in &hs.categories {
                 let comp_text = cat.note.as_deref().or_else(|| cat.acc.reason_note()).map(known_text);
-                let art = game_model::power_spending::category_icon(cat_id).map(|icon| dataset::art::text_icon(icon, cat.name.text().map_or(cat_id.as_str(), Text::as_str)));
+                let art = category_art(cat_id, &cat.name.text);
                 let cat_row = Row {
                     owner,
                     parent: None,
                     part: Some(cat_id.as_str()),
-                    name: cat.name.clone(),
+                    name: cat.name.text.clone(),
                     paint: cat.paint,
                     art,
                     value: cat.acc.value(),
@@ -1404,6 +1542,7 @@ impl PowerSpending {
                 cat_cells.push(Cell::Empty);
                 cat_cells.push(Cell::Empty);
                 let row_id = RowId::category(slot, cat_id);
+                self.keyed.set(&cat_key, category_key(cat_id, cat.paint, &cat.name));
                 self.shown.set(row_id, cat_key, cat_cells);
                 next_ids.push(row_id);
 
@@ -1412,7 +1551,7 @@ impl PowerSpending {
                         owner,
                         parent: Some(cat_id.as_str()),
                         part: Some(kind_id.as_str()),
-                        name: kind.name.clone(),
+                        name: kind.name.text.clone(),
                         paint: None,
                         art: None,
                         value: kind.acc.value(),
@@ -1424,6 +1563,7 @@ impl PowerSpending {
                     kind_cells.push(Cell::Empty);
                     kind_cells.push(Cell::Empty);
                     let row_id = RowId::kind(slot, cat_id, kind_id);
+                    self.keyed.set(&kind_key, kind.name.key.clone());
                     self.shown.set(row_id, kind_key, kind_cells);
                     next_ids.push(row_id);
                 }
@@ -1435,7 +1575,7 @@ impl PowerSpending {
                         owner,
                         parent: Some(parent),
                         part: Some(part_str.as_str()),
-                        name: item.name.clone(),
+                        name: item.name.text.clone(),
                         paint: None,
                         art: None,
                         value: item.acc.value(),
@@ -1447,6 +1587,7 @@ impl PowerSpending {
                     item_cells.push(Cell::Empty);
                     item_cells.push(Cell::Empty);
                     let row_id = RowId::item(slot, cat_id, item_key);
+                    self.keyed.set(&row_key, item.name.key.clone());
                     self.shown.set(row_id, row_key, item_cells);
                     next_ids.push(row_id);
                 }
@@ -1722,13 +1863,17 @@ impl Fold for PowerSpending {
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
         self.holders.settle();
         self.ordinal_meta.settle();
-        self.shown.take(out)
+        let taken = self.shown.take(out);
+        self.prune();
+        taken
     }
 
     fn settle(&mut self) -> bool {
         self.holders.settle();
         self.ordinal_meta.settle();
-        self.shown.settle()
+        let settled = self.shown.settle();
+        self.prune();
+        settled
     }
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
@@ -1745,11 +1890,11 @@ impl Fold for PowerSpending {
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         out(handover::key(SCALARS, 0), self.scalars().as_slice());
-        self.shown.export(handover::SHOWN, out) && self.holders.export(HOLDERS, out, put_holder) && self.ordinal_meta.export(ORDINALS, out, put_resolved)
+        self.shown.export(handover::SHOWN, out) && self.holders.export(HOLDERS, out, put_holder) && self.ordinal_meta.export(ORDINALS, out, put_resolved) && self.keyed.export(out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[SCALARS, handover::SHOWN, HOLDERS, ORDINALS])?;
+        handover::claimed(records, &[SCALARS, handover::SHOWN, HOLDERS, ORDINALS, handover::KEYS])?;
         let mut scalars = handover::of(records, SCALARS);
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the power spending's loose fields are not one record".to_owned());
@@ -1761,7 +1906,8 @@ impl Fold for PowerSpending {
             self.emitted.entry(id.0).or_default().push(id);
         }
         self.holders.import(HOLDERS, records, holder_of)?;
-        self.ordinal_meta.import(ORDINALS, records, resolved_of)
+        self.ordinal_meta.import(ORDINALS, records, resolved_of)?;
+        self.keyed.import(records)
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
@@ -1769,6 +1915,15 @@ impl Fold for PowerSpending {
         let shown = self.shown.changed(handover::SHOWN, out);
         let holders = self.holders.changed(HOLDERS, out, put_holder);
         let ordinals = self.ordinal_meta.changed(ORDINALS, out, put_resolved);
-        scalars && shown && holders && ordinals
+        let keyed = self.keyed.changed(out);
+        scalars && shown && holders && ordinals && keyed
+    }
+
+    fn keys(&self) -> Option<&Keyed> {
+        Some(&self.keyed)
+    }
+
+    fn keys_mut(&mut self) -> Option<&mut Keyed> {
+        Some(&mut self.keyed)
     }
 }

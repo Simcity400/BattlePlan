@@ -24,7 +24,8 @@ use widget_core::TextValue;
 use widget_core::model::Cell;
 
 use super::OnReader;
-use crate::live::{Answer, Ask, Generation, Live, Recorded, Recording, Refusal, WindowAnswer, WindowAsk};
+use crate::core::{Found, Request};
+use crate::live::{Answer, Ask, Gap, Generation, Live, Place, Recorded, Recording, Refusal, WindowAnswer, WindowAsk};
 
 struct Old(Campaign);
 
@@ -70,6 +71,17 @@ struct Dual {
     old: Arc<Old>,
     bytes: Arc<Vec<u8>>,
     tip: u64,
+    records: Arc<recording_facts::commands::Records>,
+}
+
+fn commanded(plan: &Plan, campaign: &mut Campaign) -> Arc<recording_facts::commands::Records> {
+    let packets = plan.packets();
+    let records = Arc::new(recording_facts::commands::Records { sessions: packets.sessions, branches: Vec::new(), controls: packets.controls });
+    let (Some(&(_, first, _)), Some(&(_, _, last))) = (campaign.stretches.first(), campaign.stretches.last()) else { return records };
+    let pieces = [recording_facts::commands::LinePiece { segment: dataset::testing::COMMANDS_BRANCH, first_hour: first, last_hour: last, declared: first }];
+    let index = recording_facts::commands::index(&records, &pieces, dataset::testing::COMMANDS_BRANCH, &recording_facts::commands::Scanned::default()).expect("the generated packets index");
+    campaign.facts.commands = Arc::new(bake::commands::from_index(&campaign.recording, &campaign.stretches, &index));
+    records
 }
 
 const DAILY_EPOCHS: CloseRules = {
@@ -100,19 +112,23 @@ fn dual(plan: &Plan, seed: u64, carried: bool) -> Dual {
 }
 
 fn dual_covering(plan: &Plan, covering: &Covering, carried: bool) -> Dual {
-    dual_with(plan, covering, carried, Box::new(RecordedForms::new(Facts::default())))
+    dual_with(plan, covering, carried, Box::new(RecordedForms::new(Facts::default())), false)
 }
 
-fn dual_with(plan: &Plan, covering: &Covering, carried: bool, forms: Box<dyn recording_writer::Forms>) -> Dual {
+fn dual_with(plan: &Plan, covering: &Covering, carried: bool, forms: Box<dyn recording_writer::Forms>, still_written: bool) -> Dual {
     let mut writer = HourWriter::create(Vec::new(), settings(), forms).expect("a recording in memory");
     let mut open: Option<(i32, u32)> = None;
     let mut runs = 0u32;
     let mut failed: Option<io::Error> = None;
-    let campaign = plan.write_seen_derived(covering, &[(replay_data::rows::TableId::SupplyHealth, 2)], &mut |store, run, hour, recorded| {
+    let planned_through = plan.runs.iter().enumerate().fold(plan.first_hour(), |hour, (at, run)| hour + if at > 0 { i32::from(run.after) } else { 0 } + i32::try_from(run.hours.len()).unwrap_or(0)) - 1;
+    let mut campaign = plan.write_seen_derived(covering, &[(replay_data::rows::TableId::SupplyHealth, 2)], &mut |store, run, hour, recorded| {
         if failed.is_some() {
             return;
         }
         let mut step = || -> io::Result<()> {
+            if still_written && hour > planned_through {
+                return Ok(());
+            }
             let continues = matches!(open, Some((last, at)) if at == run && last + 1 == hour);
             if (!recorded || !continues) && open.take().is_some() {
                 writer.finish_run(&[])?;
@@ -129,6 +145,9 @@ fn dual_with(plan: &Plan, covering: &Covering, carried: bool, forms: Box<dyn rec
                 runs += 1;
             }
             writer.hour(store, hour)?;
+            if still_written && hour == planned_through {
+                writer.commit(Some(store), &[])?;
+            }
             open = Some((hour, run));
             Ok(())
         };
@@ -139,10 +158,11 @@ fn dual_with(plan: &Plan, covering: &Covering, carried: bool, forms: Box<dyn rec
     if let Some(error) = failed {
         panic!("the campaign was not written in the new format: {error}");
     }
-    if open.is_some() {
+    if open.is_some() && !still_written {
         writer.finish_run(&[]).expect("the last run finishes");
     }
-    Dual { old: Arc::new(Old(campaign)), bytes: Arc::new(writer.into_sink()), tip: u64::from(runs.saturating_sub(1)) }
+    let records = commanded(plan, &mut campaign);
+    Dual { old: Arc::new(Old(campaign)), bytes: Arc::new(writer.into_sink()), tip: u64::from(runs.saturating_sub(1)), records }
 }
 
 impl Dual {
@@ -159,7 +179,8 @@ impl Dual {
 
     fn on_reader(&self, clock: Option<Arc<dyn Clock>>) -> (Arc<OnReader>, Live) {
         let (reader, line) = self.reader(clock);
-        let on = Arc::new(OnReader::new(reader, line, self.old.0.facts.clone()));
+        let commands = recording_facts::commands::on_line(&reader, &line, Arc::clone(&self.records), Arc::new(recording_facts::commands::Scanned::default()));
+        let on = Arc::new(OnReader::new(reader, line, Facts { commands: Arc::new(commands), ..self.old.0.facts.clone() }));
         let live = Live::on_reader(Arc::clone(&on), catalogue::dataset, catalogue::recorded_series);
         (on, live)
     }
@@ -184,6 +205,7 @@ fn today(registration: Registration) -> Today {
         (Route::Rows, Registration::Stream(stream)) if stream.kind == Kind::Series => Today::Walked,
         (Route::Form(_), _) if registration.chain() && recorder_forms::named::naming_of(registration.name()).is_some() => Today::Named,
         (Route::Form(decl), _) if registration.chain() && back::names_resolve(decl, registration).is_ok() => Today::Baked,
+        (Route::Walked, _) => Today::Baked,
         _ => Today::Refused,
     }
 }
@@ -210,7 +232,7 @@ fn union(prior: &bake::shapes::Rows, local: &bake::shapes::Rows) -> bake::shapes
 fn baked(old: &Campaign, registration: Registration, instance: &Instance, carried_join: bool) -> BTreeMap<i32, State> {
     let decl = match back::route(registration) {
         Route::Form(decl) => Some(decl),
-        Route::Rows | Route::Unwritten(_) => None,
+        Route::Rows | Route::Walked | Route::Unwritten(_) => None,
     };
     let seeded = carried_join && decl.is_some_and(|decl| recorder_forms::carried(decl, registration));
     let unites = decl.is_some_and(|decl| decl.carry == recording_format::Carry::Union);
@@ -291,6 +313,18 @@ fn named_differs(registration: Registration, old: &State, new: &State, resolved:
         }
     }
     None
+}
+
+fn handed(found: Option<&Found>) -> String {
+    match found {
+        Some(Found::Gap(gap)) => format!("the gap {}..={}", gap.first, gap.last),
+        Some(Found::Reading { content, .. }) => format!("a reading missing {:?}", content.missing()),
+        Some(Found::Failed(why)) => format!("a failure: {why}"),
+        Some(Found::Outside) => "outside the recording".to_owned(),
+        Some(Found::Nothing) => "nothing".to_owned(),
+        Some(Found::Damaged { why, .. }) => format!("damage: {why}"),
+        None => "no answer".to_owned(),
+    }
 }
 
 fn hours_both_ways(span: Span) -> Vec<i32> {
@@ -399,7 +433,7 @@ fn window_today(registration: Registration, instance: &Instance) -> WindowToday 
     let scope = if logged(registration) { page_scope() } else { chart_scopes()[0].clone() };
     match crate::reader_windows::windowed(catalogue::dataset, catalogue::recorded_series, instance, &scope) {
         Ok(crate::reader_windows::Windowed::Chart(series)) if dataset::live::charted(registration, Some(series)).is_some() => WindowToday::Charted,
-        Ok(crate::reader_windows::Windowed::Chart(_) | crate::reader_windows::Windowed::Form(_)) => WindowToday::Baked,
+        Ok(crate::reader_windows::Windowed::Chart(_) | crate::reader_windows::Windowed::Form(_) | crate::reader_windows::Windowed::Walked(_)) => WindowToday::Baked,
         Ok(crate::reader_windows::Windowed::Log(decl, held)) if back::names_resolve(decl, held).is_ok() => WindowToday::Paged,
         Ok(crate::reader_windows::Windowed::Raw(_)) => WindowToday::Paged,
         Ok(crate::reader_windows::Windowed::Spans(_)) => WindowToday::Spanned,
@@ -583,7 +617,7 @@ fn windows_differ(dual: &Dual, carried: bool, old_live: &Live, new_live: &Live, 
                 let baked = bake::testing::charts(old, registration, instance);
                 let across = match back::route(registration) {
                     Route::Form(decl) => !recorder_forms::carried(decl, registration) || carried,
-                    Route::Rows | Route::Unwritten(_) => true,
+                    Route::Rows | Route::Walked | Route::Unwritten(_) => true,
                 };
                 let hours = if across { hours_both_ways(old.span) } else { hours_both_ways(Span::new(first, last).expect("a stretch")) };
                 for scope in chart_scopes() {
@@ -605,7 +639,7 @@ fn windows_differ(dual: &Dual, carried: bool, old_live: &Live, new_live: &Live, 
             WindowToday::Paged => {
                 let whole_line = match back::route(registration) {
                     Route::Form(decl) => decl.carry == recording_format::Carry::Concatenate || (carried && recorder_forms::carried(decl, registration)),
-                    Route::Rows | Route::Unwritten(_) => true,
+                    Route::Rows | Route::Walked | Route::Unwritten(_) => true,
                 };
                 let rows = paged.entry(instance.to_string()).or_default();
                 let formed = matches!(back::route(registration), Route::Form(_));
@@ -679,6 +713,8 @@ fn every_listed_dataset_reads_through_the_reader_as_it_reads_today_at_every_hour
     let mut sifted = [0usize; 2];
     let mut joined = 0usize;
     let mut returned: Vec<(u64, i32)> = Vec::new();
+    let mut walked_rows: BTreeMap<String, usize> = BTreeMap::new();
+    let mut gap_hours = 0usize;
     for case in 0..6u64 {
         let plan = strategy.new_tree(&mut runner).expect("a generated plan").current();
         let carried = case % 2 == 0;
@@ -697,6 +733,11 @@ fn every_listed_dataset_reads_through_the_reader_as_it_reads_today_at_every_hour
         }
         for hour in hours_both_ways(old.span) {
             let generation = Generation::new(1);
+            let gap = match dual.old.place(hour) {
+                Place::Gap(gap) => Some(gap),
+                Place::Recorded { .. } | Place::Outside { .. } | Place::Beyond { .. } => None,
+            };
+            let same_gap = |got: &Gap| gap.as_ref().is_some_and(|want| (want.first, want.last) == (got.first, got.last));
             let new = new_live.answer(&asks(&new_live, &listed, hour), &generation);
             let folded: Vec<usize> = (0..listed.len()).filter(|&at| listed[at].2 == Today::Folded).collect();
             let old_asks: Vec<Ask> = folded.iter().map(|&at| Ask { instance: listed[at].1.clone(), at: old_live.at(hour), sort: None, rows: None }).collect();
@@ -722,18 +763,23 @@ fn every_listed_dataset_reads_through_the_reader_as_it_reads_today_at_every_hour
                         }
                     }
                     Today::Walked => match (walked(old, *registration, instance, hour), new) {
-                        (_, Err(Refusal::Gap(_))) if old.stretches.iter().all(|&(_, first, last)| hour < first || last < hour) => None,
+                        (_, Err(Refusal::Gap(got))) if same_gap(got) => None,
                         (Some(state), Ok(answer)) if *state == *answer.state => None,
                         (want, got) => Some(format!("walked today {:?}, through the reader {:?}", want.is_some(), got.as_ref().err())),
                     },
                     Today::Baked => match (baked[at].as_ref().and_then(|states| states.get(&hour)), new) {
-                        (None, Err(Refusal::Gap(_))) => None,
-                        (Some(state), Ok(answer)) if *state == *answer.state => None,
+                        (None, Err(Refusal::Gap(got))) if same_gap(got) => None,
+                        (Some(state), Ok(answer)) if *state == *answer.state => {
+                            if matches!(back::route(*registration), Route::Walked) {
+                                *walked_rows.entry(registration.name().to_owned()).or_default() += usize::from(!state.table.rows().is_empty());
+                            }
+                            None
+                        }
                         (Some(_), Ok(_)) => Some("the form read back differs from today's fold".to_owned()),
                         (want, got) => Some(format!("today held a state: {}, through the reader {:?}", want.is_some(), got.as_ref().err())),
                     },
                     Today::Named => match (baked[at].as_ref().and_then(|states| states.get(&hour)), new) {
-                        (None, Err(Refusal::Gap(_))) => None,
+                        (None, Err(Refusal::Gap(got))) if same_gap(got) => None,
                         (Some(state), Ok(answer)) => named_differs(*registration, state, &answer.state, resolved.entry(registration.name().to_owned()).or_default()),
                         (want, got) => Some(format!("today held a state: {}, through the reader {:?}", want.is_some(), got.as_ref().err())),
                     },
@@ -747,9 +793,26 @@ fn every_listed_dataset_reads_through_the_reader_as_it_reads_today_at_every_hour
                     note(name, hour, what);
                 }
             }
+            if let Some(want) = &gap {
+                gap_hours += 1;
+                for (_, instance, _) in listed.iter().filter(|(_, _, how)| *how != Today::Refused) {
+                    let request = Request { source: 0, hour, generation: 1, serial: 0, window: None };
+                    match new_live.found(instance, &request) {
+                        Some(Found::Gap(got)) if (got.first, got.last) == (want.first, want.last) => {}
+                        other => note(format!("{instance} handed to its widget"), hour, format!("inside the recording gap {}..={} it is handed {}", want.first, want.last, handed(other.as_ref()))),
+                    }
+                }
+            }
         }
     }
     assert!(joined > 0, "no generated case held a load, so no join was compared");
+    let mut by_today: BTreeMap<Today, usize> = BTreeMap::new();
+    for (_, _, how) in &listed {
+        *by_today.entry(*how).or_default() += 1;
+    }
+    println!("DATASETS at an hour, by how they are compared: {by_today:?}; walked datasets compared at hours holding rows: {walked_rows:?}");
+    assert!(["players.apm", "players.clock"].iter().all(|name| walked_rows.get(*name).copied().unwrap_or(0) > 0), "the walked datasets were compared at hours holding rows: {walked_rows:?}");
+    assert!(gap_hours > 0, "no generated case held an hour inside a recording gap, so no gap was compared");
     assert!([Today::Folded, Today::Baked, Today::Named].iter().all(|how| compared.get(how).copied().unwrap_or(0) > 0), "every shape was compared: {compared:?}");
     assert!(
         [WindowToday::Charted, WindowToday::Baked, WindowToday::Paged, WindowToday::Spanned, WindowToday::Refused].iter().all(|kind| windows_compared.get(kind).copied().unwrap_or(0) > 0),
@@ -847,7 +910,7 @@ fn a_year_wide_chart_window_folds_no_hour() {
     let registration = catalogue::dataset(air.name).expect("the air force series is registered");
     let covering = Covering::of(registration.inputs().iter().map(|input| input.table), 11);
     let plan = Plan::new(vec![RunPlan::new((0..HOURS).map(|_| HourPlan::recorded(Vec::new())).collect())]);
-    let dual = dual_with(&plan, &covering, false, Box::new(recording_writer::NoForms));
+    let dual = dual_with(&plan, &covering, false, Box::new(recording_writer::NoForms), false);
     let span = dual.old.0.span;
     let scope = Scope { trailing: None, px: 256, zoom: None, log: None };
     let hour = span.last();
@@ -865,4 +928,25 @@ fn a_year_wide_chart_window_folds_no_hour() {
     assert_eq!(after.batches - before.batches, 4, "the closed buckets and the open bucket are two batches each, whatever the window's width");
     let today = ask_window(&dual.old_live(), &instance, &scope, hour).expect("today's window of the same campaign");
     assert_eq!(same_chart(&today, &read), None, "the year-wide window through the reader is today's");
+}
+#[test]
+fn the_hours_of_a_recording_still_written_past_its_newest_command_packet_read_as_not_reached() {
+    let plan = Plan::new(vec![RunPlan::new(vec![HourPlan::recorded(Vec::new()); 20])]);
+    let first = plan.first_hour();
+    let dual = dual_with(&plan, &Covering::none(), false, Box::new(recording_writer::NoForms), true);
+    let mut records = (*dual.records).clone();
+    let arrived = 10;
+    records.controls.truncate(arrived);
+    let dual = Dual { records: Arc::new(records), ..dual };
+    let (on, live) = dual.on_reader(None);
+    assert!(on.reader().branches().runs.iter().any(|run| run.live), "the last run is still being written");
+    for name in ["players.apm", "players.clock"] {
+        let registration = catalogue::dataset(name).expect("a catalogued dataset");
+        let instance = registration.descriptor().instance(registration.descriptor().defaults());
+        let ask = |hour: i32| live.answer(&[Ask { instance: instance.clone(), at: live.at(hour), sort: None, rows: None }], &Generation::new(1)).remove(0);
+        let through = first + i32::try_from(arrived).unwrap() - 1;
+        assert!(ask(through).is_ok(), "{name}: an hour whose packets are in the file reads: {:?}", ask(through).err());
+        assert_eq!(ask(through + 1).err(), Some(Refusal::Beyond { through }), "{name}: the first hour past the newest packet is not reached");
+        assert_eq!(ask(first + 19).err(), Some(Refusal::Beyond { through }), "{name}: the newest hour, whose packets have not arrived, is not reached");
+    }
 }

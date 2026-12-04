@@ -5,7 +5,7 @@ use std::sync::atomic::AtomicBool;
 
 use app_shell::chrome::{Act, Chrome, Shown};
 use app_shell::details::aircraft::{
-    Action as AircraftAction, AircraftPicker, CANT_BE_FLOWN, FREE_CAMERA, JobResult, LoadedCatalogue, NO_GAME_FOLDERS, Scope, close_id, eject_id, load_catalogue, origin_tab_id, row_id,
+    Action as AircraftAction, AircraftPicker, CANT_BE_FLOWN, FREE_CAMERA, JobResult, LoadedCatalogue, NO_GAME_FOLDERS, Scope, close_id, eject_id, load_catalogue, load_reader_catalogue, origin_tab_id, row_id,
     trigger_id,
 };
 use app_shell::settings_page::DraftRefused;
@@ -478,22 +478,30 @@ fn load_catalogue_builds_off_frame_from_synthetic_recording_without_parsing_mesh
     let pools = "default = { zz_scout_frame = { pool = { models = { zz_kestrel_entity zz_ghost_entity } } } }";
     let localisation = "\u{feff}l_english:\n zz_scout_frame:0 \"Sky Kestrel Mk I\"\n zz_scout_frame_1:0 \"Sky Kestrel Mk I\"\n";
 
-    let (path, content_options) = dashboard_base::test_fixtures::recording_with_facts(
-        &root,
-        &[
-            (
-                "map/default.map",
-                "definitions=definition.csv provinces=provinces.bmp terrain=terrain.bmp rivers=rivers.bmp heightmap=heightmap.bmp tree_definition=trees.bmp continent=continent.txt",
-            ),
-            ("map/continent.txt", "continents={zz_continent}"),
-            ("common/units/equipment/zz_planes.txt", equipments),
-            ("gfx/models/zz_planes.gfx", gfx),
-            ("gfx/models/zz_kestrel.mesh", "NOT-A-VALID-PDXMESH-GEOMETRY-FILE"),
-            ("gfx/entities/zz_planes.asset", assets),
-            ("gfx/interface/equipmentdesigner/graphic_db/00_zz_planes.txt", pools),
-            ("localisation/english/zz_planes_l_english.yml", localisation),
-        ],
-    );
+    let files = [
+        (
+            "map/default.map",
+            "definitions=definition.csv provinces=provinces.bmp terrain=terrain.bmp rivers=rivers.bmp heightmap=heightmap.bmp tree_definition=trees.bmp continent=continent.txt",
+        ),
+        ("map/continent.txt", "continents={zz_continent}"),
+        ("common/units/equipment/zz_planes.txt", equipments),
+        ("gfx/models/zz_planes.gfx", gfx),
+        ("gfx/models/zz_kestrel.mesh", "NOT-A-VALID-PDXMESH-GEOMETRY-FILE"),
+        ("gfx/entities/zz_planes.asset", assets),
+        ("gfx/interface/equipmentdesigner/graphic_db/00_zz_planes.txt", pools),
+        ("localisation/english/zz_planes_l_english.yml", localisation),
+    ];
+    let tokens = [(7, "zz_scout_frame_1")];
+    let frames = || {
+        (94..=118)
+            .map(|hour| match hour {
+                118 => dashboard_base::test_fixtures::designs_frame(hour, &tokens, &[(1, 7, "zz_kestrel_entity", "Kestrel Production"), (2, 7, "zz_phantom_entity", "Phantom")]),
+                _ => dashboard_base::test_fixtures::designs_frame(hour, &tokens, &[(1, 7, "zz_kestrel_entity", "Kestrel Prototype")]),
+            })
+            .collect()
+    };
+    let (path, content_options) = dashboard_base::test_fixtures::recording_with_facts_frames(&root, &files, frames(), false);
+    let native = dashboard_base::test_fixtures::native_recording_with_facts_frames(&root, &files, frames());
 
     let game_dir = content_options.options.game_dir;
     let user_dir = content_options.options.user_dir;
@@ -532,6 +540,23 @@ fn load_catalogue_builds_off_frame_from_synthetic_recording_without_parsing_mesh
     let refusal = ghost.refusal.as_ref().expect("entity with no pdxmesh is refused by name");
     assert_eq!(refusal.kind, RefusalKind::NoGeometry);
     assert!(!refusal.reason.is_empty());
+
+    let designs = recording.designs().to_vec();
+    assert!(designs.iter().any(|design| design.model == "zz_kestrel_entity" && design.variants == ["Kestrel Production", "Kestrel Prototype"]), "every name a recorded design had is kept: {designs:?}");
+    assert!(designs.iter().any(|design| design.model == "zz_phantom_entity"), "a design whose model the installation lacks is still read: {designs:?}");
+    let recorded = replay::campaign::recorded::Recorded::open_path(&native).unwrap();
+    let on_reader = {
+        let cancel = AtomicBool::new(false);
+        load_reader_catalogue(&recorded, &revision, &game_dir, &user_dir, &cache_dir, None, &cancel).expect("a new-format recording's aircraft are read through its reader")
+    };
+    let reader_recording = on_reader.recording.expect("recording index built from the reader");
+    assert_eq!(reader_recording.designs(), designs.as_slice(), "the reader reads the designs the old format holds");
+    let reader_presented = match on_reader.catalogue {
+        app_shell::details::aircraft::BuiltCatalogue::Presented(presented) => presented,
+        _ => panic!("expected PresentedCatalogue"),
+    };
+    assert_eq!(reader_presented.index().entries().collect::<Vec<_>>(), presented.index().entries().collect::<Vec<_>>(), "the picker lists the same aircraft, names and refusals on both formats");
+    assert!(load_reader_catalogue(&recorded, &revision, &game_dir, &user_dir, &cache_dir, None, &AtomicBool::new(true)).is_err(), "a cancelled reader job stops");
 
     let reused = std::thread::spawn(move || {
         let cancel = AtomicBool::new(false);

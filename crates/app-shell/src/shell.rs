@@ -1873,7 +1873,7 @@ impl Shell {
                     let path = reader.path();
                     let choices = reader.choices.clone();
                     let replay = reader.replay().map(|(replay, _)| replay);
-                    let native = reader.native().is_some();
+                    let held = Arc::clone(&reader);
                     let cache_dir = self.folders.content_cache.clone();
                     let guard = self.guard();
                     let job_id = job.job_id;
@@ -1883,18 +1883,9 @@ impl Shell {
                     let cached_recording = job.cached_recording;
                     self.pool.run(
                         move || {
-                            let outcome = guard.check(&cache_dir).and_then(|()| if native { Err(crate::native::NO_AIRCRAFT.to_owned()) } else {
-                                crate::details::aircraft::load_catalogue(
-                                    &path,
-                                    &scope.revision,
-                                    &choices,
-                                    replay,
-                                    &game,
-                                    &user,
-                                    &cache_dir,
-                                    cached_recording,
-                                    &cancel,
-                                )
+                            let outcome = guard.check(&cache_dir).and_then(|()| match held.native() {
+                                Some(native) => crate::details::aircraft::load_reader_catalogue(native.recorded(), &scope.revision, &game, &user, &cache_dir, cached_recording, &cancel),
+                                None => crate::details::aircraft::load_catalogue(&path, &scope.revision, &choices, replay, &game, &user, &cache_dir, cached_recording, &cancel),
                             });
                             Done::Aircraft(crate::details::aircraft::JobResult { job_id, scope, outcome })
                         },
