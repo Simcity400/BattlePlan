@@ -104,7 +104,7 @@ fn log_ticks_fall_on_one_two_and_five_and_thin_to_decades_then_every_other_decad
 }
 
 #[test]
-fn an_axis_bound_moves_the_axis_but_grows_to_hold_every_recorded_value() {
+fn an_axis_bound_sets_the_axis_and_the_drawn_domain_still_holds_every_recorded_value() {
     let kit = Kit::new();
     let m = power(hour(1941, 9, 15));
     let axis = |min: Option<i128>, max: Option<i128>| {
@@ -112,14 +112,16 @@ fn an_axis_bound_moves_the_axis_but_grows_to_hold_every_recorded_value() {
             s.axis.min = min.map(Fixed::integer);
             s.axis.max = max.map(Fixed::integer);
         });
-        draw(&kit, &m, None, &ChartState::default(), 800.0, 300.0).layout.axis
+        let l = draw(&kit, &m, None, &ChartState::default(), 800.0, 300.0).layout;
+        (l.axis.lo, l.axis.hi, l.domain.shown_at_rest())
     };
-    let wide = axis(Some(-100), Some(1_000));
-    assert_eq!((wide.lo, wide.hi), (-100.0, 1_000.0), "bounds around the data are the axis");
-    let narrow = axis(Some(0), Some(100));
-    assert!(narrow.lo <= -10.0 && narrow.hi >= 220.0, "bounds inside the data never hide a reading: {narrow:?}");
-    let floor = axis(Some(-50), None);
-    assert_eq!(floor.lo, -50.0, "a minimum alone sets the bottom: {floor:?}");
+    let (lo, hi, _) = axis(Some(-100), Some(1_000));
+    assert_eq!((lo, hi), (-100.0, 1_000.0), "bounds around the data are the axis");
+    let (lo, hi, (shown_lo, shown_hi)) = axis(Some(0), Some(100));
+    assert_eq!((lo, hi), (0.0, 100.0), "bounds inside the data are still the axis");
+    assert!(shown_lo <= -10.0 && shown_hi >= 220.0, "and the drawn domain never hides a reading: {shown_lo}..{shown_hi}");
+    let (lo, ..) = axis(Some(-50), None);
+    assert_eq!(lo, -50.0, "a minimum alone sets the bottom");
 }
 
 #[test]

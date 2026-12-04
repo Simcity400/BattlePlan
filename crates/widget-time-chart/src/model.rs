@@ -127,13 +127,6 @@ impl Scale {
         }
     }
 
-    pub fn value(self, y: f64) -> f64 {
-        match self {
-            Scale::Linear => y,
-            Scale::Log => 10f64.powf(y),
-        }
-    }
-
     pub fn summary(self, s: Summary) -> Summary {
         if self == Scale::Linear || !s.has_value() {
             return s;
