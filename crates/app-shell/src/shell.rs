@@ -2656,12 +2656,18 @@ impl Shell {
         let Some((_, branch)) = self.app.campaigns().shown() else { return };
         let Some(reader) = self.readers.get(&role).map(Arc::clone) else { return };
         let (id, ticket, subject, hour, branch_id) = (want.id, want.ticket, want.subject, want.hour, branch.id);
+        let live = reader.native().and_then(|native| self.leaders.reading(id, branch_id, || native.window_live(branch_id)));
         self.pool.run(
             move || {
-                let result = match reader.store(branch_id) {
-                    Ok(Some(store)) => crate::details::leaders::read_dossier(&store, &subject, hour),
-                    Ok(None) => app_state::details::Read::Failed(crate::details::leaders::NOT_BAKED.to_owned()),
-                    Err(why) => app_state::details::Read::Failed(why.to_string()),
+                use crate::details::leaders::{Source, read_dossier};
+                let result = match live {
+                    Some(Ok(live)) => read_dossier(Source::Reader(&live), &subject, hour),
+                    Some(Err(why)) => app_state::details::Read::Failed(why),
+                    None => match reader.store(branch_id) {
+                        Ok(Some(store)) => read_dossier(Source::Prepared(&store), &subject, hour),
+                        Ok(None) => app_state::details::Read::Failed(crate::details::leaders::NOT_BAKED.to_owned()),
+                        Err(why) => app_state::details::Read::Failed(why.to_string()),
+                    },
                 };
                 Done::LeaderDossier { id, ticket, result }
             },

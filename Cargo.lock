@@ -326,6 +326,7 @@ dependencies = [
  "libc",
  "mio",
  "native-air",
+ "native-intelligence",
  "native-land",
  "native-naval",
  "native-production",
