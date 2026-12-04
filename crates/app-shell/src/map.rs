@@ -370,3 +370,43 @@ fn apply(map: &mut embed::Map, camera: &Camera) {
     map.camera_mode(protocol_mode(camera.mode), camera.overlays);
     map.fly_aircraft(camera.active_aircraft().map(str::to_owned));
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Folder(PathBuf);
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn the_maps_reader_offers_and_opens_exactly_the_branches_the_apps_list_offers_when_the_user_chose_a_parent() {
+        let folder = Folder(std::env::temp_dir().join(format!("bp-map-chosen-{}", std::process::id())));
+        std::fs::create_dir_all(&folder.0).unwrap();
+        let path = folder.0.join("chosen.battleplan");
+        dashboard_base::test_fixtures::bakeable_native_sessions(&path, dashboard_core::test_fixtures::CAMPAIGN, &[(0..21, 0), (5..16, 1), (40..51, 2)]);
+        let campaign = crate::native::campaign(&path).unwrap();
+        let as_recorded = crate::native::Native::open(&path, campaign.clone(), &app_state::session::Joins::new()).unwrap();
+        let joins = app_state::session::Joins::from([("2".to_owned(), "0".to_owned())]);
+        let opened = crate::native::Native::open(&path, campaign.clone(), &joins).unwrap();
+        let ids = |branches: &[app_state::session::Branch]| branches.iter().map(|branch| branch.id).collect::<std::collections::BTreeSet<_>>();
+        let offered = ids(&opened.recording.branches);
+        assert_ne!(offered, ids(&as_recorded.recording.branches), "the chosen parent changes the histories the app offers");
+        let on = opened.native.on_reader().unwrap();
+        let runs: Vec<u64> = on.reader().branches().runs.iter().map(|run| u64::from(run.id.0)).collect();
+        assert_eq!(runs.iter().copied().filter(|&id| on.holds(id)).collect::<std::collections::BTreeSet<_>>(), offered, "the map holds exactly the app's histories");
+        let showing = app_state::map::Showing { recording: campaign, path, branch: opened.recording.branches[0].id, revision: opened.recording.revision.clone(), joins };
+        let given = Given::of(&showing, &embed::on_reader::Held::Reader(Arc::clone(&on)));
+        for branch in &opened.recording.branches {
+            assert_eq!(on.range(branch.id), Some((branch.extent.first, branch.extent.last)), "history {}: the map covers the hours the app lists", branch.id);
+            let pieces = given.pieces(branch.id);
+            assert_eq!((pieces.first().map(|piece| piece.1), pieces.last().map(|piece| piece.2)), (Some(branch.extent.first), Some(branch.extent.last)), "history {}: the map's pieces span the app's history", branch.id);
+            let main = embed::on_reader::OnReader::new(Arc::clone(on.recorded()), on.choices().clone(), branch.id).unwrap_or_else(|why| panic!("history {}: the map opens on it: {why}", branch.id));
+            assert_eq!(main.main(), branch.id);
+        }
+    }
+}

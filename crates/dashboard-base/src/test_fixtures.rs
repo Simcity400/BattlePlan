@@ -607,6 +607,10 @@ pub fn bakeable_forked_recording(path: &std::path::Path, campaign: &[u8], hours:
     bakeable_sessions(path, campaign, &[(0..hours, 0), (reload..hours, lift)], "", &|_, _| {});
 }
 
+pub fn bakeable_native_sessions(path: &std::path::Path, campaign: &[u8], sessions: &[(std::ops::Range<i32>, i64)]) {
+    bakeable_sessions_as(path, campaign, sessions, "", &|_, _| {}, Written::Native, &[], true);
+}
+
 pub fn bakeable_faction_recording(path: &std::path::Path, campaign: &[u8], hours: i32, dissolves: i32) {
     use replay_data::rows::{FactionGoalEntryRow, FactionMemberRow, FactionRow, LexicalTokenRow, TableId, TableRows};
     use replay_frame::frame::TableView;

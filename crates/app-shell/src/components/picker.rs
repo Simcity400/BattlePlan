@@ -40,6 +40,7 @@ pub struct PickerEntry<'a> {
 pub enum PickerAction {
     Unset,
     Choose(String),
+    Retry,
 }
 
 pub struct PickerConfig<'a> {
@@ -54,6 +55,7 @@ pub struct PickerConfig<'a> {
     pub no_match: &'a dyn Fn(&str) -> String,
     pub gone: &'a [String],
     pub autofocus_search: bool,
+    pub retry: bool,
 }
 
 pub struct ChosenCountry<'a> {
@@ -667,6 +669,9 @@ pub fn picker(ui: &mut Ui, kit: &Kit, scope: &mut PopoverScope, config: PickerCo
     if let Some(why) = config.error {
         ui.add_space(c.popover_compact_pad);
         ui.add(egui::Label::new(kit.text(why, TypeRole::Label, c.negative_ink)).wrap());
+        if config.retry && kit_ui::button(ui, kit, kit_ui::Kind::Secondary, kit_ui::Size::Small, crate::chrome::TRY_AGAIN).clicked() {
+            picked = Some(PickerAction::Retry);
+        }
     }
     if config.loading {
         ui.add_space(c.picker_empty_pad_y);
@@ -847,6 +852,62 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_country_read_offers_try_again_and_reports_it() {
+        let kit = test_kit();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx.set_fonts(crate::style::fonts());
+        ctx.set_global_style(crate::style::egui_style(&kit.tokens, &FamilyStyles::at(Scale::new(1.0).unwrap()), true));
+        let entries = [unset_entry("Follow the player", Icon::Globe, true)];
+        let flags = BTreeMap::new();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+        let why = "Couldn’t read the recording’s countries: the file is busy";
+        let run = |events: Vec<egui::Event>, retry: bool| -> (Option<PickerAction>, Vec<(String, egui::accesskit::Rect)>) {
+            let mut chosen = None;
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                let config = kit_ui::PopoverConfig::new(Id::new("failed picker"), kit_ui::AnchorRect::of(Rect::from_min_size(egui::pos2(16.0, 16.0), Vec2::new(120.0, 32.0))), "Choose country").width(kit.c.header_picker_width);
+                let _ = kit_ui::popover(ui.ctx(), &kit, config, |ui, scope| {
+                    chosen = picker(
+                        ui,
+                        &kit,
+                        scope,
+                        PickerConfig {
+                            id: Id::new("failed picker body"),
+                            search_label: crate::header::FIND_COUNTRY,
+                            search_placeholder: crate::header::SEARCH_COUNTRIES,
+                            max_height: kit.c.picker_list_max_height,
+                            multi: false,
+                            loading: false,
+                            error: Some(why),
+                            empty_message: "No countries at this date.",
+                            no_match: &|q| format!("{q} isn’t in this recording at this date."),
+                            gone: &[],
+                            autofocus_search: false,
+                            retry,
+                        },
+                        &entries,
+                        &flags,
+                    );
+                });
+            });
+            out.textures_delta.clear();
+            let nodes = out.platform_output.accesskit_update.map(|update| update.nodes.iter().filter_map(|(_, node)| Some((node.label().or(node.value())?.to_owned(), node.bounds()?))).collect()).unwrap_or_default();
+            (chosen, nodes)
+        };
+        let (_, quiet) = run(Vec::new(), false);
+        assert!(quiet.iter().any(|(label, _)| label == why), "the failure is said in full: {quiet:?}");
+        assert!(!quiet.iter().any(|(label, _)| label == crate::chrome::TRY_AGAIN), "a picker that cannot retry offers no Try again");
+        run(Vec::new(), true);
+        let (_, shown) = run(Vec::new(), true);
+        let (_, bounds) = shown.iter().find(|(label, _)| label == crate::chrome::TRY_AGAIN).expect("the failed read offers Try again");
+        let at = egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32);
+        let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        run(vec![egui::Event::PointerMoved(at), press(true)], true);
+        let (chosen, _) = run(vec![press(false)], true);
+        assert_eq!(chosen, Some(PickerAction::Retry), "Try again asks for the countries again");
+    }
+
+    #[test]
     fn picker_search_sole_match_and_arrow_down_choose_by_keyboard() {
         let kit = test_kit();
         let ctx = egui::Context::default();
@@ -887,6 +948,7 @@ mod tests {
                             no_match: &|q| format!("{q} isn’t in this recording at this date."),
                             gone: &[],
                             autofocus_search: true,
+                            retry: false,
                         },
                         &entries,
                         &flags,
@@ -1015,6 +1077,7 @@ mod tests {
                             no_match: &|q| format!("{q} isn’t in this recording at this date."),
                             gone: &[],
                             autofocus_search: true,
+                            retry: false,
                         },
                         &entries,
                         &flags,

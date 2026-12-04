@@ -54,6 +54,10 @@ pub fn busy_dots_of(area: Rect, f: &scene_style::FrameStyle) -> Vec<Rect> {
     (0..n).map(|i| Rect::from_size(x0 + (f.busy_dot_size + f.busy_dot_gap) * i as f32, y0, f.busy_dot_size, f.busy_dot_size)).collect()
 }
 
+pub fn busy_dot_radius(dot: Rect) -> f32 {
+    dot.width()
+}
+
 pub fn busy_phase(i: usize, count: usize) -> f32 {
     i as f32 / count.max(1) as f32
 }
@@ -65,7 +69,7 @@ pub fn busy<T: Hash + Clone>(area: Rect, cx: &Ctx<'_>, out: &mut Out<T>) {
     for (i, dot) in dots.iter().enumerate() {
         let key = Key::of(("state", "busy", i));
         out.pulse(Pulse { key, low: f.busy_low_opacity, high: 1.0, period: seconds(f.busy_period_ms), phase: busy_phase(i, dots.len()), only_playing: false });
-        out.b.rect(key.child("dot"), *dot, &RectStyle::fill(ink).radius(dot.width()));
+        out.b.rect(key.child("dot"), *dot, &RectStyle::fill(ink).radius(busy_dot_radius(*dot)));
     }
     out.still();
 }

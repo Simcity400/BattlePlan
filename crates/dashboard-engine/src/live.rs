@@ -399,6 +399,18 @@ impl Live {
             .collect()
     }
 
+    pub fn found(&self, instance: &Instance, request: &Request) -> Option<Found> {
+        let _working = self.work.lock().unwrap_or_else(PoisonError::into_inner);
+        let (at, generation) = (self.at(request.hour), Generation::new(request.generation));
+        match &request.window {
+            Some(scope) => windowed_found(self.windowed(&[WindowAsk { instance: instance.clone(), at, scope: scope.clone() }], &generation).remove(0), request.hour),
+            None => {
+                let (answer, gapped) = self.answered(&[Ask { instance: instance.clone(), at, sort: None, rows: None }], &generation, None).remove(0);
+                found(answer, gapped, request.hour)
+            }
+        }
+    }
+
     pub fn deliver(&self, asks: &[(Instance, Request)], wanted: &Wanted) -> Vec<Delivery> {
         if !asks.iter().any(|(_, request)| wanted.wants(request)) {
             return Vec::new();
