@@ -5,35 +5,42 @@ use dataset::fold::{self, Hour, In, Input, Seed};
 use dataset::handover::{self, Kept, Scalars};
 use dataset::stream::{Dark, Kind, Reading, Stream, StreamDataset};
 use dataset::stream_out::SeriesOut;
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, ParamSpec, Shape};
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape};
 use game_model::raids::{launched, succeeded};
 use replay_data::rows::TableId;
+use views::series::part_key;
 use widget_core::model::{CodecError, Reader, Writer};
 
 pub const ABSENT: &str = "The country has no raid counted in this branch of the recording";
 pub const SINCE_BREAK: &str = "Raids in hours the recording did not read are not counted, so this is the least the country raided";
 
+pub const LAUNCHED: u32 = 0;
+pub const SUCCEEDED: u32 = 1;
+
 pub static RAIDS: Descriptor = Descriptor {
     name: "intelligence.raids",
-    version: 2,
+    version: 3,
     title: "Raid tally by country",
     shape: Shape::Series,
-    key: "The raiding country's slot as the raid records it (the slot of world.countries' TAG#slot rows, which give its name, colour and flag)",
-    columns: &[ColumnSpec::new(
-        "raids",
-        CellKind::Value,
-        "Raids the country launched (or, with count=succeeded, that ended in success or critical success), counted from the start of the recording's branch; after a gap or an hour Raids is not complete the count carries on as a lower bound naming that break, since raids in hours the recording did not see cannot be counted",
-    )
-    .label("Raids")],
+    key: "(raider_slot << 32) | part: the raiding country's slot as the raid records it (the slot of world.countries' TAG#slot rows, which give its name, colour and flag); part 0 counts raids launched, part 1 raids that succeeded",
+    columns: &[
+        ColumnSpec::new(
+            "launched",
+            CellKind::Value,
+            "Raids the country launched, each counted once when it is first seen under way or travelling, from the start of the recording's branch; after a gap or an hour Raids is not complete the count carries on as a lower bound naming that break, since raids in hours the recording did not see cannot be counted",
+        )
+        .label("Launched"),
+        ColumnSpec::new(
+            "succeeded",
+            CellKind::Value,
+            "Raids the country launched that ended in success or critical success (limited success is not success), each counted once when it is first seen so ended, from the start of the recording's branch; carried across a break as a lower bound as launched is",
+        )
+        .label("Succeeded"),
+    ],
     cadence: Cadence::Hourly,
     content: false,
-    params: &[ParamSpec {
-        name: "count",
-        choices: &["launched", "succeeded"],
-        default: "launched",
-        meaning: "launched counts each raid once when it is first seen under way or travelling; succeeded counts each raid once when it is first seen ended in success or critical success (limited success is not success)",
-    }],
-    missing: "The hour is dark while Raids is not complete or the recording has a gap; the counts carry across it and every later count is at least its value, with the break as the reason; a raid seen on both sides of a break is counted once; a country with no counted raid is absent, never zero; a raid whose phase or outcome is not recorded at an hour is not counted at that hour",
+    params: &[],
+    missing: "The hour is dark while Raids is not complete or the recording has a gap; the counts carry across it and every later count is at least its value, with the break as the reason; a raid seen on both sides of a break is counted once; a country with no counted raid of a part is absent in that part, never zero; a raid whose phase or outcome is not recorded at an hour is not counted at that hour",
 };
 
 const RAID_FIELDS: [&str; 4] = ["parent_slot", "phase", "outcome", "travelled"];
@@ -43,21 +50,21 @@ pub static DATASET: StreamDataset = StreamDataset {
     inputs: &[Input { table: TableId::Raids, columns: &RAID_FIELDS, keyed: false }],
     kind: Kind::Series,
     seed: Seed::BranchStart,
-    open: |instance, _| Box::new(Raids::new(instance.params.get("count") == Some("succeeded"))),
+    open: |_, _| Box::new(Raids::new()),
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Episode {
     raider: u32,
     phase: i32,
-    counted: bool,
+    launched: bool,
+    succeeded: bool,
 }
 
 pub struct Raids {
-    succeeded: bool,
     out: SeriesOut,
     episodes: Kept<u128, Episode>,
-    counts: Kept<u32, i64>,
+    counts: Kept<u64, i64>,
     broken: Option<Arc<str>>,
     told: Scalars,
     fields: [usize; 4],
@@ -70,13 +77,15 @@ const COUNTS: u8 = handover::OWN + 2;
 fn put_episode(e: &Episode, w: &mut Writer) {
     w.u64(u64::from(e.raider));
     w.i64(i64::from(e.phase));
-    w.bool(e.counted);
+    w.bool(e.launched);
+    w.bool(e.succeeded);
 }
 
 fn episode_of(r: &mut Reader<'_>) -> Result<Episode, CodecError> {
     let raider = u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)?;
     let phase = i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)?;
-    Ok(Episode { raider, phase, counted: r.bool()? })
+    let launched = r.bool()?;
+    Ok(Episode { raider, phase, launched, succeeded: r.bool()? })
 }
 
 fn put_count(n: &i64, w: &mut Writer) {
@@ -88,8 +97,8 @@ fn count_of(r: &mut Reader<'_>) -> Result<i64, CodecError> {
 }
 
 impl Raids {
-    pub fn new(succeeded: bool) -> Self {
-        Self { succeeded, out: SeriesOut::new(ABSENT), episodes: Kept::new(), counts: Kept::new(), broken: None, told: Scalars::default(), fields: RAID_FIELDS.map(|f| fold::column(TableId::Raids, f)) }
+    pub fn new() -> Self {
+        Self { out: SeriesOut::new(ABSENT), episodes: Kept::new(), counts: Kept::new(), broken: None, told: Scalars::default(), fields: RAID_FIELDS.map(|f| fold::column(TableId::Raids, f)) }
     }
 
     fn scalars(&self) -> Vec<u8> {
@@ -109,29 +118,37 @@ impl Raids {
         }
     }
 
-    fn see(&mut self, rows: &In<'_>, slot: u32, key: u128, changed: &mut BTreeSet<u32>) {
+    fn see(&mut self, rows: &In<'_>, slot: u32, key: u128, changed: &mut BTreeSet<u64>) {
         let [raider, phase, outcome, travelled] = self.fields;
         let (Some(raider), Some(phase), Some(outcome)) = (rows.number(raider, slot), rows.number(phase, slot), rows.number(outcome, slot)) else { return };
         let (raider, phase, outcome) = (raider as u32, phase as i32, outcome as i32);
-        let counts = if self.succeeded { succeeded(phase, outcome) } else { launched(phase, rows.number(travelled, slot)) };
-        let fresh = Episode { raider, phase, counted: false };
+        let fresh = Episode { raider, phase, launched: false, succeeded: false };
         let held = self.episodes.get(&key).copied();
         let mut episode = match held {
             Some(episode) if episode.raider == raider && phase >= episode.phase => episode,
             _ => fresh,
         };
         episode.phase = phase;
-        let count = counts && !episode.counted;
-        if count {
-            episode.counted = true;
-        }
+        let launch = launched(phase, rows.number(travelled, slot)) && !episode.launched;
+        let success = succeeded(phase, outcome) && !episode.succeeded;
+        episode.launched |= launch;
+        episode.succeeded |= success;
         if held != Some(episode) {
             self.episodes.insert(key, episode);
         }
-        if count {
-            *self.counts.get_or_insert_with(raider, || 0) += 1;
-            changed.insert(raider);
+        for (counts, part) in [(launch, LAUNCHED), (success, SUCCEEDED)] {
+            if counts {
+                let at = part_key(u64::from(raider), part);
+                *self.counts.get_or_insert_with(at, || 0) += 1;
+                changed.insert(at);
+            }
         }
+    }
+}
+
+impl Default for Raids {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -145,7 +162,7 @@ impl Stream for Raids {
             self.broke(&why);
             return;
         }
-        let mut changed: BTreeSet<u32> = BTreeSet::new();
+        let mut changed: BTreeSet<u64> = BTreeSet::new();
         if rows.whole || rows.moved {
             let listed = rows.rows();
             let present: BTreeSet<u128> = listed.iter().map(|&(_, key)| key).collect();
@@ -162,10 +179,10 @@ impl Stream for Raids {
             }
         }
         let relist = self.out.lit();
-        let shown: Vec<(u32, i64)> = if relist { self.counts.iter().map(|(&k, &v)| (k, v)).collect() } else { changed.iter().map(|k| (*k, self.counts.get(k).copied().unwrap_or_default())).collect() };
-        for (raider, count) in shown {
+        let shown: Vec<(u64, i64)> = if relist { self.counts.iter().map(|(&k, &v)| (k, v)).collect() } else { changed.iter().map(|k| (*k, self.counts.get(k).copied().unwrap_or_default())).collect() };
+        for (key, count) in shown {
             let reading = self.reading(count);
-            self.out.set(u64::from(raider), reading);
+            self.out.set(key, reading);
         }
     }
 
