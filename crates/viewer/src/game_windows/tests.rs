@@ -1673,7 +1673,7 @@ fn ensure_assets_retries_upload_after_missing_deferred_texture_is_restored() {
     let locked = {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&locked_path, fs::Permissions::from_mode(0o000)).unwrap();
-        locked_path.clone()
+        locked_path
     };
     let partial = Assets {
         textures: std::collections::BTreeSet::from([
