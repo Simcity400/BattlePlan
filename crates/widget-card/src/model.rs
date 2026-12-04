@@ -719,6 +719,7 @@ pub fn signed(format: &Format) -> Format {
             Format::RecordedPercent => points(widget_core::fixed::MAX_SCALE),
             Format::Share => NumberFormat::new(1).percent(Percent::Fraction),
             Format::ClockSeconds => NumberFormat::new(0).unit(SECONDS),
+            Format::Date => NumberFormat::new(0),
         }
         .signed(),
     )

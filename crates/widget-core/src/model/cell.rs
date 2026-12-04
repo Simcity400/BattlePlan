@@ -289,6 +289,8 @@ const FORMATS: &[Format] = &[
     Format::ClockSeconds,
 ];
 
+const DATE_TAG: u8 = FORMATS.len() as u8 + 1;
+
 impl Codec for Format {
     fn encode(&self, w: &mut Writer) {
         match self {
@@ -300,12 +302,16 @@ impl Codec for Format {
                 w.u8(index_of(PERCENTS, &n.percent));
                 w.opt(&n.unit, |w, u| w.str(u));
             }
+            Format::Date => w.u8(DATE_TAG),
             other => w.u8(index_of(FORMATS, other)),
         }
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
         let tag = r.u8()?;
+        if tag == DATE_TAG {
+            return Ok(Format::Date);
+        }
         if usize::from(tag) == FORMATS.len() {
             let decimals = r.u8()?;
             let fixed = r.bool()?;
