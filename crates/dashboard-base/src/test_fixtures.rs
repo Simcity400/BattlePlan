@@ -612,7 +612,7 @@ pub const PROJECT_CONTENT: &str = "zz_project={unique_prototype_rewards={zz_rewa
 
 pub fn bakeable_projects_recording(path: &std::path::Path, campaign: &[u8], native: bool) {
     use replay_data::rows::{
-        CharacterRoleTraitRow, CharacterRow, LexicalTokenRow, ProjectBreakthroughRow, ProjectHistoryRow, ProjectProgramRow, ProjectRow, ProjectRuntime, ProjectScientistAssignment,
+        CharacterRoleTraitRow, CharacterRow, CountryFactoriesRow, LexicalTokenRow, ProjectBreakthroughRow, ProjectHistoryRow, ProjectProgramRow, ProjectRow, ProjectRuntime, ProjectScientistAssignment,
         ProjectVariable, ProjectVariableStore, Recorded, ScientistDailyRow, ScientistRow, ScientistSkillRow, SliceReadRow, TableId, TableRows,
     };
     use replay_frame::frame::TableView;
@@ -670,6 +670,33 @@ pub fn bakeable_projects_recording(path: &std::path::Path, campaign: &[u8], nati
         put(TableId::CharacterRoleTraits, TableRows::CharacterRoleTraits(vec![CharacterRoleTraitRow { character: 900, kind: CharacterRoleTraitRow::SCIENTIST, role: 0, tokens: vec![34], definitions: Vec::new() }]));
         put(TableId::Characters, TableRows::Characters(vec![CharacterRow { id: 900, country: 701, name_token_id: 35, ..Default::default() }]));
         put(TableId::ProjectBreakthroughs, TableRows::ProjectBreakthroughs(vec![ProjectBreakthroughRow { owner: 701, specialization: 33, points: 25_000 }]));
+        put(
+            TableId::CountryFactories,
+            TableRows::CountryFactories(vec![CountryFactoriesRow {
+                country: 701,
+                military_total_raw: 1_200_000,
+                military_controlled_raw: 1_000_000,
+                military_owned_raw: 1_100_000,
+                military_damaged_raw: 200_000,
+                military_unavailable: 1,
+                military_from_subjects: 3,
+                military_to_others: 1,
+                naval_total_raw: 400_000,
+                naval_controlled_raw: 400_000,
+                naval_owned_raw: 400_000,
+                civilian_total_raw: 2_000_000,
+                civilian_controlled_raw: 1_900_000,
+                civilian_owned_raw: 2_000_000,
+                civilian_damaged_raw: 100_000,
+                civilian_unavailable: 10,
+                civilian_trade_exports: 2,
+                consumer_goods: 5,
+                contract_payments: 1,
+                special_projects: 2,
+                trade_imports: 1,
+                ..Default::default()
+            }]),
+        );
         let sampled = hour - hour % 24;
         let mut reads: Vec<SliceReadRow> = [TableId::Projects, TableId::ProjectHistory].into_iter().map(|table| SliceReadRow { table: table.index() as u32, owner: 701, sample_hour: sampled }).collect();
         reads.sort_by_key(|row| row.table);

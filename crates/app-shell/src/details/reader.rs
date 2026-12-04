@@ -89,12 +89,15 @@ pub fn kind(endpoint: &str) -> Option<&'static str> {
 }
 
 pub fn hosted(endpoint: &str) -> bool {
-    kind(endpoint).is_some() || super::projects::kind(endpoint).is_some()
+    kind(endpoint).is_some() || super::projects::kind(endpoint).is_some() || endpoint == super::factory_parts::DETAIL
 }
 
 pub fn title(endpoint: &str) -> Option<&'static str> {
     if super::projects::kind(endpoint).is_some() {
         return super::projects::title(endpoint);
+    }
+    if endpoint == super::factory_parts::DETAIL {
+        return Some(super::factory_parts::TITLE);
     }
     Some(match kind(endpoint)? {
         MARKET => "Market details",
@@ -558,6 +561,10 @@ pub fn run(job: &Job, branch: impl FnOnce() -> Result<Arc<Live>, String>) -> Ran
         None => branch().and_then(|live| Handle::over(&live).map(Arc::new).ok_or_else(|| NO_READER.to_owned())),
     };
     match handle {
+        Ok(handle) if job.endpoint == super::factory_parts::DETAIL => {
+            let facts = super::factory_parts::read(&handle, &job.subject, job.hour);
+            (Some(handle), facts, Vec::new())
+        }
         Ok(handle) if super::projects::kind(&job.endpoint).is_some() => {
             let (facts, links) = super::projects::read(&handle, &job.endpoint, &job.subject, job.hour);
             (Some(handle), facts, links)
