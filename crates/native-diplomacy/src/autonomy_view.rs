@@ -4,7 +4,7 @@ use dataset::State;
 use dataset::rows::reason;
 use views::common::COUNTRIES;
 use views::series::{LABELS, Labels};
-use views::{Beside, Family, OptionSpec, Options, Population, Program, Read, View};
+use views::{Beside, Family, OptionKind, OptionSpec, Options, Population, Program, Read, View};
 use widget_core::format::{FormatOptions, format_value};
 use widget_core::model::{Cell, Valid};
 use widget_core::{Fixed, Format, NumberFormat, Text, TextValue, Value};
@@ -15,7 +15,13 @@ use crate::autonomy::{
 };
 
 pub static READS: &[Read] = &[Read { dataset: &AUTONOMY_LEVELS, params: &[] }, LABELS];
-pub static OPTIONS: &[OptionSpec] = &[COUNTRIES];
+pub const ROLE: OptionSpec = OptionSpec {
+    name: "countriesAre",
+    label: "The countries chosen are",
+    kind: OptionKind::Choice { choices: &[("overlords", "Overlords"), ("subjects", "Subjects")], default: "overlords" },
+};
+
+pub static OPTIONS: &[OptionSpec] = &[COUNTRIES, ROLE];
 
 const SECTION_KEY: &str = "subjects";
 const SECTION_TITLE: &str = "Within each level";
@@ -92,6 +98,7 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
 
     let labels = Labels::of(beside);
     let chosen = options.countries(COUNTRIES.name);
+    let subjects_chosen = options.choice(ROLE.name) == "subjects";
     let filter_slots: BTreeSet<u32> = chosen
         .iter()
         .flat_map(|tag| labels.slots(tag))
@@ -102,12 +109,9 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
     for (row_idx, row) in state.table.rows().iter().enumerate() {
         let subject_slot = slot_of_cell(state.table.cell(row_idx, subject_col));
         let overlord_slot = slot_of_cell(state.table.cell(row_idx, overlord_col));
-        if !chosen.is_empty() {
-            let matches_overlord = overlord_slot.as_ref().is_ok_and(|s| filter_slots.contains(s));
-            let matches_subject = subject_slot.as_ref().is_ok_and(|s| filter_slots.contains(s));
-            if !matches_overlord && !matches_subject {
-                continue;
-            }
+        let role_slot = if subjects_chosen { &subject_slot } else { &overlord_slot };
+        if !chosen.is_empty() && !role_slot.as_ref().is_ok_and(|s| filter_slots.contains(s)) {
+            continue;
         }
         let overlord = who_of(&overlord_slot, &labels);
         let subject = who_of(&subject_slot, &labels);
@@ -267,6 +271,12 @@ mod tests {
         let model = project(&options, &state, &Population::default(), &beside, 100).unwrap();
         let keys: Vec<&str> = model.rows.rows().iter().map(|r| r.key.as_str()).collect();
         assert_eq!(keys, ["subjects", "10>11"]);
+        let subject_kqb = |role: &str| {
+            let options = METERS.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("KQB")])), ("countriesAre".to_owned(), OptionValue::Choice(Arc::from(role)))]).unwrap();
+            project(&options, &state, &Population::default(), &beside, 100).unwrap().rows.rows().iter().map(|r| r.key.as_str().to_owned()).collect::<Vec<_>>()
+        };
+        assert_eq!(subject_kqb("overlords"), ["subjects"], "a chosen country is an overlord unless subjects are chosen");
+        assert_eq!(subject_kqb("subjects"), ["subjects", "10>11"], "chosen as a subject, its own relation shows");
 
         let empty_state = State::new(Table::new(table_columns()));
         let all_options = METERS.options([]).unwrap();
