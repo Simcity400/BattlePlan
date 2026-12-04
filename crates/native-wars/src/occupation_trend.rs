@@ -36,9 +36,9 @@ pub static LINES: View = View {
     label: "Lines",
     family: Family::TimeChart,
     reads: &[Read { dataset: &OCCUPIERS, params: &[] }, HOLDERS],
-    options: &[TOP, FOLLOW, COUNTRIES, MEASURE, RANK, DIGITS],
+    options: &[TOP, FOLLOW, COUNTRIES, MEASURE, RANK, DIGITS, views::chart::follow(true), views::chart::days(21), views::chart::END_LABELS, views::chart::FROM, views::chart::TO, views::chart::LOG],
     choose: None,
-    program: Program::TimeChart(Stepping { project, step, trailing: |_| None }),
+    program: Program::TimeChart(Stepping { project, step, trailing: views::chart::trailing }),
 };
 
 pub const MEASURE: OptionSpec = OptionSpec { name: "measure", label: "Measure", kind: OptionKind::Choice { choices: &[("resistance", "Resistance"), ("compliance", "Compliance"), ("both", "Both")], default: "resistance" } };
@@ -78,7 +78,7 @@ pub static MIX: View = View {
     label: "Mix",
     family: Family::TimeChart,
     reads: &[Read { dataset: &OCCUPIERS, params: &[] }, HOLDERS],
-    options: &[COUNTRY, MEASURE, RANK, DIGITS],
+    options: &[COUNTRY, MEASURE, RANK, DIGITS, views::chart::follow(false), views::chart::days(365), views::chart::END_LABELS, views::chart::FROM, views::chart::TO, views::chart::LOG],
     choose: Some(Choose { option: COUNTRY.name, prompt: "Choose a country to see its occupation trend" }),
-    program: Program::TimeChart(Stepping { project: mix, step: mix_step, trailing: |_| None }),
+    program: Program::TimeChart(Stepping { project: mix, step: mix_step, trailing: views::chart::trailing }),
 };

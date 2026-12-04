@@ -1,5 +1,6 @@
 mod army_size;
 pub mod breakdown;
+pub mod chart;
 pub mod choices;
 pub mod common;
 pub mod flow;

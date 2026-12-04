@@ -865,6 +865,7 @@ pub fn catalogue(shell: &Shell, path: &Path) -> Result<(), String> {
                         views::OptionKind::Choice { .. } => "choice",
                         views::OptionKind::Toggle { .. } => "toggle",
                         views::OptionKind::Count { .. } => "count",
+                        views::OptionKind::Number { .. } => "number",
                         views::OptionKind::Country => "country",
                         views::OptionKind::Countries => "countries",
                         views::OptionKind::Row(_) => "row",

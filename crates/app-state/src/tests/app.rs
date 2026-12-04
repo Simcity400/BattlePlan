@@ -1445,10 +1445,11 @@ fn a_flip_of_views_keeps_the_options_the_shown_view_does_not_offer_and_reset_wid
     let score = |name: &str| ViewRef { kind: "score".into(), view: name.into() };
     let choice = |name: &str, choices: &[&str]| OptionEntry { name: name.into(), label: name.into(), kind: OptionKind::Choice { choices: choices.iter().map(|c| (*c).to_owned()).collect(), default: choices[0].into() }, single_country: false };
     let toggle = |name: &str| OptionEntry { name: name.into(), label: name.into(), kind: OptionKind::Toggle { default: false }, single_country: false };
+    let number = |name: &str| OptionEntry { name: name.into(), label: name.into(), kind: OptionKind::Number { min: -1_000, max: 1_000 }, single_country: false };
     let entry = |name: &str, options: Vec<OptionEntry>| ViewEntry { view: score(name), title: "Score".into(), category: "Army".into(), min: Size { w: 2, h: 2 }, size: Size { w: 4, h: 4 }, options, times: vec![TimeKind::Follow], map: false };
     let mut catalogue = catalogue();
     catalogue.views.push(entry("race", vec![toggle("split"), choice("mode", &["free", "total"])]));
-    catalogue.views.push(entry("lines", vec![toggle("log"), choice("mode", &["free", "built"])]));
+    catalogue.views.push(entry("lines", vec![toggle("log"), choice("mode", &["free", "built"]), number("to")]));
     catalogue.pages[0].views.push((score("race"), Cell { x: 0, y: 8, w: 4, h: 4 }));
     let mut settings = Settings::default();
     settings.folders.recordings = Some(PathBuf::from("/recordings"));
@@ -1465,13 +1466,16 @@ fn a_flip_of_views_keeps_the_options_the_shown_view_does_not_offer_and_reset_wid
     set(&mut app, Change::Option("split".into(), OptionValue::Toggle(true)));
     set(&mut app, Change::Option("mode".into(), on("total")));
     set(&mut app, Change::View(score("lines")));
-    assert_eq!(options(&app), held(&[("log", OptionValue::Toggle(false)), ("mode", on("free"))]), "a shared option whose value the new view does not accept takes the new view's default");
+    assert_eq!(options(&app), held(&[("log", OptionValue::Toggle(false)), ("mode", on("free")), ("to", OptionValue::Number(None))]), "a shared option whose value the new view does not accept takes the new view's default");
     set(&mut app, Change::Option("log".into(), OptionValue::Toggle(true)));
     set(&mut app, Change::Option("mode".into(), on("built")));
+    set(&mut app, Change::Option("to".into(), OptionValue::Number(Some(-40))));
     set(&mut app, Change::View(score("race")));
     assert_eq!(options(&app), held(&[("split", OptionValue::Toggle(true)), ("mode", on("total"))]), "the race view's own option comes back, and the shared option takes the value it set aside");
     set(&mut app, Change::View(score("lines")));
-    assert_eq!(options(&app), held(&[("log", OptionValue::Toggle(true)), ("mode", on("built"))]), "the lines view's own option comes back across the race view");
+    assert_eq!(options(&app), held(&[("log", OptionValue::Toggle(true)), ("mode", on("built")), ("to", OptionValue::Number(Some(-40)))]), "the lines view's own options come back across the race view");
+    let lines = app.pages().placements().iter().find(|placement| placement.id == id).unwrap().clone();
+    assert_eq!(catalogue.changed(&lines, Change::Option("to".into(), OptionValue::Number(Some(1_001)))).unwrap_err().0, crate::layout::UNOFFERED, "a number outside the option's range is refused");
     set(&mut app, Change::Option("mode".into(), on("free")));
     set(&mut app, Change::View(score("race")));
     assert_eq!(options(&app)["mode"], on("free"), "a shared value the new view accepts is kept");
@@ -1479,7 +1483,8 @@ fn a_flip_of_views_keeps_the_options_the_shown_view_does_not_offer_and_reset_wid
     let saved: PagesDocument = serde_json::from_str(&serde_json::to_string(app.pages().document()).unwrap()).unwrap();
     assert_eq!(&saved, app.pages().document(), "a saved layout carries the options set aside");
     let restored = saved.shown().layout().placements.iter().find(|placement| placement.id == id).unwrap();
-    assert_eq!(catalogue.changed(restored, Change::View(score("lines"))).unwrap().options["log"], OptionValue::Toggle(true), "a restored layout flips back to the values it set aside");
+    let flipped = catalogue.changed(restored, Change::View(score("lines"))).unwrap();
+    assert_eq!((&flipped.options["log"], &flipped.options["to"]), (&OptionValue::Toggle(true), &OptionValue::Number(Some(-40))), "a restored layout flips back to the values it set aside");
 
     let reset = |app: &mut App| {
         let token = layout_write(&app.step(AppEvent::ResetWidget(id)).effects());
@@ -1494,7 +1499,7 @@ fn a_flip_of_views_keeps_the_options_the_shown_view_does_not_offer_and_reset_wid
     assert_eq!(placed(&app), before, "undoing the reset brings them back");
     reset(&mut app);
     set(&mut app, Change::View(score("lines")));
-    assert_eq!(options(&app), held(&[("log", OptionValue::Toggle(false)), ("mode", on("free"))]), "after a reset a flip shows the new view's defaults");
+    assert_eq!(options(&app), held(&[("log", OptionValue::Toggle(false)), ("mode", on("free")), ("to", OptionValue::Number(None))]), "after a reset a flip shows the new view's defaults");
 }
 
 fn start_with(notes: crate::session::CampaignNotes) -> (App, Vec<AppEffect>) {

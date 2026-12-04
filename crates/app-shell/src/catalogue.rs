@@ -11,6 +11,7 @@ fn option(spec: &views::OptionSpec) -> OptionEntry {
         views::OptionKind::Choice { choices, default } => OptionKind::Choice { choices: choices.iter().map(|(name, _)| (*name).to_owned()).collect(), default: default.to_owned() },
         views::OptionKind::Toggle { default } => OptionKind::Toggle { default },
         views::OptionKind::Count { min, max, default } => OptionKind::Count { min, max, default },
+        views::OptionKind::Number { min, max } => OptionKind::Number { min, max },
         views::OptionKind::Country => OptionKind::Country,
         views::OptionKind::Countries => OptionKind::Countries,
         views::OptionKind::Row(choices) => OptionKind::Row { unset: unset(choices) },
@@ -434,12 +435,23 @@ pub fn find(view: &ViewRef) -> Option<&'static views::View> {
     catalogue::view(&view.kind, &view.view)
 }
 
+pub fn while_following(given: &std::collections::BTreeMap<String, OptionValue>, time: app_state::layout::TimeMode) -> std::borrow::Cow<'_, std::collections::BTreeMap<String, OptionValue>> {
+    let recent = matches!(given.get(views::chart::PLAYBACK), Some(OptionValue::Choice(mode)) if mode == views::chart::RECENT);
+    if !recent || time == app_state::layout::TimeMode::Follow {
+        return std::borrow::Cow::Borrowed(given);
+    }
+    let mut grown = given.clone();
+    grown.insert(views::chart::PLAYBACK.to_owned(), OptionValue::Choice(views::chart::GROW.to_owned()));
+    std::borrow::Cow::Owned(grown)
+}
+
 pub fn options(view: &'static views::View, given: &std::collections::BTreeMap<String, OptionValue>) -> Result<views::Options, String> {
     let given = given.iter().map(|(name, value)| {
         let value = match value {
             OptionValue::Choice(choice) => views::OptionValue::Choice(Arc::from(choice.as_str())),
             OptionValue::Toggle(on) => views::OptionValue::Toggle(*on),
             OptionValue::Count(count) => views::OptionValue::Count(*count),
+            OptionValue::Number(number) => views::OptionValue::Number(*number),
             OptionValue::Country(country) => views::OptionValue::Country(country.as_deref().map(Arc::from)),
             OptionValue::Countries(countries) => views::OptionValue::Countries(countries.iter().map(|tag| Arc::from(tag.as_str())).collect()),
             OptionValue::Row(key) => views::OptionValue::Row(key.as_deref().map(Arc::from)),
@@ -453,6 +465,37 @@ pub fn options(view: &'static views::View, given: &std::collections::BTreeMap<St
 #[cfg(test)]
 mod tests {
     use super::{CATEGORIES, VIEW_ORDER, category, place};
+
+    #[test]
+    fn a_recent_window_applies_only_while_the_widget_follows_playback_and_every_view_offering_it_names_its_length() {
+        use app_state::layout::{OptionKind, OptionValue, TimeMode};
+        let recent: std::collections::BTreeMap<String, OptionValue> = [(views::chart::PLAYBACK.to_owned(), OptionValue::Choice(views::chart::RECENT.to_owned()))].into();
+        assert_eq!(*super::while_following(&recent, TimeMode::Follow), recent, "following playback keeps the recent window");
+        for time in [TimeMode::Campaign, TimeMode::Pin(40), TimeMode::Range { from: 10, to: 40 }] {
+            assert_eq!(super::while_following(&recent, time)[views::chart::PLAYBACK], OptionValue::Choice(views::chart::GROW.to_owned()), "{time:?} shows every hour, as the old app did");
+        }
+        let built = super::build();
+        let mut offered = 0;
+        for entry in &built.views {
+            let named = |name: &str| entry.options.iter().find(|option| option.name == name);
+            let names: std::collections::BTreeSet<&str> = entry.options.iter().map(|option| option.name.as_str()).collect();
+            assert_eq!(names.len(), entry.options.len(), "{:?} names each of its options once", entry.view);
+            if let Some(follow) = named(views::chart::PLAYBACK) {
+                offered += 1;
+                assert!(matches!(&follow.kind, OptionKind::Choice { choices, .. } if choices.len() == 2), "{:?}", entry.view);
+                assert!(matches!(named("days").map(|days| &days.kind), Some(OptionKind::Count { min: 7, max: 3650, default: Some(_) })), "{:?} names its window length", entry.view);
+                let view = super::find(&entry.view).unwrap();
+                let options = super::options(view, &std::collections::BTreeMap::new()).unwrap();
+                assert_eq!(view.program.trailing(&options).flatten().is_some(), options.choice(views::chart::PLAYBACK) == views::chart::RECENT, "{:?} reads its recent window from its own options", entry.view);
+            }
+            for bound in [views::chart::FROM.name, views::chart::TO.name] {
+                if let Some(option) = named(bound) {
+                    assert!(matches!(option.kind, OptionKind::Number { .. }), "{:?} {bound}", entry.view);
+                }
+            }
+        }
+        assert!(offered >= 10, "the time charts offer the follow mode: {offered}");
+    }
 
     #[test]
     fn every_group_has_its_own_default_page_in_the_old_apps_category_order() {
