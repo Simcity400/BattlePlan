@@ -12,6 +12,7 @@ use widget_core::TextValue;
 use crate::organisations::{known_text, spell_token, stirred};
 
 pub const EQUIPMENT: ColumnSpec = ColumnSpec::new("equipment", CellKind::Text, "The design's underlying equipment type name from LexicalTokens and recorded localisation").label("Equipment");
+pub const CURRENT: &str = "Current";
 pub const STATE: ColumnSpec = ColumnSpec::new("state", CellKind::Text, "Whether the design is Current or Obsolete at this hour (VariantDefinitions.obsolete)").label("State");
 
 const COLUMNS: [ColumnSpec; 4] = [NAME, ART, EQUIPMENT, STATE];
@@ -136,7 +137,7 @@ impl EquipmentDesigns {
                 }
             };
             let obsolete = extra.find(key).and_then(|s| extra.number(self.obsolete_col, s)).is_some_and(|v| v != 0);
-            let state = known_text(if obsolete { "Obsolete" } else { "Current" });
+            let state = known_text(if obsolete { "Obsolete" } else { CURRENT });
             let row_key = RowKey::new(format!("{}/{variant}", country.key.as_str()));
             let cells = vec![design.name_cell(), design.art_cell(), Cell::Text(equipment), Cell::Text(state)];
             by_key.insert((country_slot, variant), (row_key, cells));

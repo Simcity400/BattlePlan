@@ -18,7 +18,8 @@ use timeline::Span;
 use views::{Beside, OptionValue, Program, Side, View};
 use widget_core::model::{Cell, Column, Paint, RowKey, Table};
 use widget_core::{Bound, Fixed, Reason, Text, TextValue, Value};
-use widget_table::{FlagList, TableCell};
+use widget_core::date::format_date_time;
+use widget_table::{FlagList, TableCell, TipFigure};
 
 const CUTS_DIV: [i32; 2] = [8, 17];
 const CUTS_BATTLES: [i32; 2] = [7, 16];
@@ -159,7 +160,9 @@ fn division_log_campaign() -> Campaign {
                     template_key: Recorded::Value(b"ZED_TPL".to_vec()),
                     template_country: Recorded::Value(100),
                     killer_slot: Some(1),
+                    killer_division: Some(0x8000_0003_0000_0043),
                     matched_deaths: Some(1),
+                    after: Some(4),
                     ..DivisionEventRow::default()
                 });
             }
@@ -244,6 +247,9 @@ fn land_division_log_records_events_with_names_places_killers_filtering_blind_an
     assert_eq!(second.cells[division_log::PLACE].text().and_then(TextValue::text).map(|t| t.as_str()), Some("Darnel Reach"));
     assert_eq!(second.cells[division_log::EVENT].text().and_then(TextValue::text).map(|t| t.as_str()), Some("Destroyed"));
     assert_eq!(second.cells[division_log::KILLER], Cell::Int(1));
+    assert_eq!(second.cells[division_log::AFTER], Cell::Int(4), "the hour after which the inexact loss happened");
+    assert_eq!(second.cells[division_log::KILLER_DIVISION].text().and_then(TextValue::text).map(|t| t.as_str()), Some("9223372049739677763"), "the credited killer division's recorded id");
+    assert_eq!(oldest_cells_after_and_killer(&all.rows[3].occurrence.cells), (Cell::Empty, Cell::Empty));
 
     let oldest = &all.rows[3].occurrence;
     assert_eq!(oldest.born, 2);
@@ -256,6 +262,17 @@ fn land_division_log_records_events_with_names_places_killers_filtering_blind_an
     let filtered = baked.page(30, Ask { offset: 0, limit: 20, filter: Some(Filter::one(division_log::COUNTRY as u8, 1)) });
     let hours: Vec<i32> = filtered.rows.iter().map(|r| r.occurrence.born).collect();
     assert_eq!(hours, [8, 5]);
+
+    let mut born = |filter: Filter| -> Vec<i32> { baked.page(30, Ask { offset: 0, limit: 20, filter: Some(filter) }).rows.iter().map(|r| r.occurrence.born).collect() };
+    assert_eq!(born(Filter::one(division_log::KIND as u8, division_log::CREATED)), [12, 2]);
+    assert_eq!(born(Filter::one(division_log::KIND as u8, division_log::REMOVED)), [8, 5]);
+    assert_eq!(born(Filter::one(division_log::COUNTRY_KIND as u8, division_log::country_kind(1, division_log::REMOVED))), [8, 5], "a country's removals include those it is credited with");
+    assert_eq!(born(Filter::one(division_log::COUNTRY_KIND as u8, division_log::country_kind(1, division_log::CREATED))), Vec::<i32>::new());
+    assert_eq!(born(Filter::one(division_log::COUNTRY_KIND as u8, division_log::country_kind(0, division_log::CREATED))), [12, 2]);
+}
+
+fn oldest_cells_after_and_killer(cells: &[Cell]) -> (Cell, Cell) {
+    (cells[division_log::AFTER].clone(), cells[division_log::KILLER_DIVISION].clone())
 }
 
 #[test]
@@ -267,7 +284,7 @@ fn land_division_log_stored_bytes_and_version_pin() {
     bake::carried::check_dataset(&ordinary, reg, &instance, &CUTS_DIV).unwrap();
     bake::shapes::property(&ordinary, reg, &instance, 16).unwrap();
     bake::testing::check_dataset(&bake::testing::fixed_campaign(), reg, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, reg, &instance, &CUTS_DIV, 1, "1211 bytes b24045640b36925398c43e90ffd7440484a688f40365ac7fd292e9531acdd8c8");
+    bake::testing::assert_pin(&ordinary, reg, &instance, &CUTS_DIV, 2, "1345 bytes b723c7e06bceca9b2f595b3f9f4fb71752cbce3561e3a118b0679ffbd4f55203");
 }
 
 #[test]
@@ -278,6 +295,11 @@ fn division_log_view_projects_newest_first_historical_flags_gaps_and_empty() {
 
     let chosen = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("MNN#1"))))]).unwrap();
     assert_eq!((program.filter)(&chosen), Some(Filter::one(division_log::COUNTRY as u8, 1)));
+    let lost = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("MNN#1")))), ("events".to_owned(), OptionValue::Choice(Arc::from("lost")))]).unwrap();
+    assert_eq!((program.filter)(&lost), Some(Filter::one(division_log::COUNTRY_KIND as u8, division_log::country_kind(1, division_log::REMOVED))));
+    let created = view.options([("events".to_owned(), OptionValue::Choice(Arc::from("created")))]).unwrap();
+    assert_eq!((program.filter)(&created), Some(Filter::one(division_log::KIND as u8, division_log::CREATED)));
+    assert_eq!((program.filter)(&view.options(Vec::new()).unwrap()), None, "created and lost is the default, with no filter");
 
     let campaign = division_log_campaign();
     let reg = Registration::Stream(&division_log::DATASET);
@@ -302,6 +324,18 @@ fn division_log_view_projects_newest_first_historical_flags_gaps_and_empty() {
     };
     assert_eq!(flag_name(model.rows().cell(0, country_col)).as_deref(), Some("Korr Republic"));
     assert_eq!(flag_name(model.rows().cell(3, country_col)).as_deref(), Some("Peqq Union"));
+    let tips = |row: usize| -> Vec<(String, TipFigure)> { model.rows().info(row).tips.iter().map(|t| (t.label.to_string(), t.figure.clone())).collect() };
+    let date = |hour: i32| TipFigure::Text(known(&format_date_time(hour)));
+    assert_eq!(tips(0), [(division_log_view::OBSERVED.to_owned(), date(2))]);
+    assert_eq!(
+        tips(1),
+        [
+            (division_log_view::OBSERVED.to_owned(), date(5)),
+            (division_log_view::AFTER.to_owned(), date(4)),
+            (division_log_view::KILLER_DIVISION.to_owned(), TipFigure::Text(known("9223372049739677763"))),
+        ],
+        "the hover dates the observation apart from the event, gives the inexact event's lower bound and names the killer division by its recorded id"
+    );
 
     let empty_page = baked.page(30, Ask { offset: 0, limit: 20, filter: Some(Filter::one(division_log::COUNTRY as u8, 99)) });
     let empty_model = (program.project)(&none, &empty_page, &beside, 30).unwrap();
@@ -346,8 +380,16 @@ fn battles_log_campaign() -> Campaign {
             synthetic,
             TableId::ProvinceNames,
             &[
-                ProvinceNameRow { province: 10, name: b"Vorn Crossing".to_vec() },
+                ProvinceNameRow { province: 10, name: if hour == 3 { b"Vorn Ford".to_vec() } else { b"Vorn Crossing".to_vec() } },
                 ProvinceNameRow { province: 20, name: b"Brel Ridge".to_vec() },
+            ],
+        );
+        snapshot(
+            synthetic,
+            TableId::States,
+            &[
+                StateRow { id: 1, custom_name: b"Vorn Lowlands".to_vec(), ..StateRow::default() },
+                StateRow { id: 2, custom_name: b"Brel Highlands".to_vec(), ..StateRow::default() },
             ],
         );
         let mut stats = VariantStatsRow { variant: 700, ..VariantStatsRow::default() };
@@ -467,8 +509,15 @@ fn land_battles_log_tracks_ongoing_amendments_terminal_ends_result_only_disappea
         Cell::Value(Value::Partial { value, bound: Bound::AtLeast, .. }) if *value == Fixed::from_i64(250_000, 5).unwrap()
     ));
 
+    let place = |o: &dataset::log::Occurrence| o.cells[battles_log::PLACE].text().and_then(TextValue::text).map(|t| t.as_str().to_owned());
+    let province = |o: &dataset::log::Occurrence| o.cells[battles_log::PROVINCE].text().and_then(TextValue::text).map(|t| t.as_str().to_owned());
+    let number = |o: &dataset::log::Occurrence| o.cells[battles_log::NUMBER].clone();
+    assert_eq!((place(b1_live).as_deref(), province(b1_live).as_deref()), (Some("Vorn Crossing"), Some("Vorn Lowlands")));
+    assert_eq!(number(b1_live), Cell::Value(Value::known(Fixed::integer(1))), "the first battle at a place is its first");
+
     let at3 = baked.page(3, Ask { offset: 0, limit: 20, filter: None });
     assert_eq!(at3.total, 1);
+    assert_eq!(place(&at3.rows[0].occurrence).as_deref(), Some("Vorn Crossing"), "a numbered battle keeps the place name it was numbered under");
     assert!(matches!(
         &at3.rows[0].occurrence.cells[battles_log::ATTACKER_CASUALTIES],
         Cell::Value(Value::Partial { value, bound: Bound::AtLeast, .. }) if *value == Fixed::integer(260)
@@ -492,6 +541,18 @@ fn land_battles_log_tracks_ongoing_amendments_terminal_ends_result_only_disappea
     assert!(matches!(&b2.cells[battles_log::RESULT], Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("without a recorded result")));
 
     let b1 = &at26.rows[3].occurrence;
+    let numbered: Vec<(Option<String>, Option<String>, Cell)> = [b1, b2, b3, b4].into_iter().map(|o| (place(o), province(o), number(o))).collect();
+    let n = |n: i128| Cell::Value(Value::known(Fixed::integer(n)));
+    assert_eq!(
+        numbered,
+        [
+            (Some("Vorn Crossing".to_owned()), Some("Vorn Lowlands".to_owned()), n(1)),
+            (Some("Brel Ridge".to_owned()), Some("Brel Highlands".to_owned()), n(1)),
+            (Some("Brel Ridge".to_owned()), Some("Brel Highlands".to_owned()), n(2)),
+            (Some("Vorn Crossing".to_owned()), Some("Vorn Lowlands".to_owned()), n(2)),
+        ],
+        "battles are numbered by place as they begin, across the gap, and a first battle is never renumbered"
+    );
     assert_eq!(b1.cells[battles_log::RESULT].text().and_then(TextValue::text).map(|t| t.as_str()), Some(ATTACKER_WON));
     assert_eq!(b1.cells[battles_log::ATTACKER_CASUALTIES], Cell::Value(Value::known(Fixed::integer(340))));
     assert_eq!(b1.cells[battles_log::DEFENDER_CASUALTIES], Cell::Value(Value::known(Fixed::integer(510))));
@@ -513,7 +574,7 @@ fn land_battles_log_stored_bytes_and_version_pin() {
     bake::carried::check_dataset(&ordinary, reg, &instance, &CUTS_BATTLES).unwrap();
     bake::shapes::property(&ordinary, reg, &instance, 16).unwrap();
     bake::testing::check_dataset(&bake::testing::fixed_campaign(), reg, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, reg, &instance, &CUTS_BATTLES, 1, "3573 bytes 50874ee11120515353d6da45ba57e7fbe43252d1e28b37e06e4dd2687aae27e1");
+    bake::testing::assert_pin(&ordinary, reg, &instance, &CUTS_BATTLES, 2, "3716 bytes 2176e1a327daf7b5e8dbde6e7d0b0fa548003bab585ec73b4f121dd9fdde26df");
 }
 
 #[test]
@@ -541,11 +602,55 @@ fn land_battles_view_projects_pair_columns_live_marker_flags_gaps_and_empty() {
     assert!(model.column("casualties").is_some());
     assert!(model.column("ic").is_some());
     assert!(model.column("divisions").is_some());
+    let (battle_col, province_col) = (model.column("battle").unwrap(), model.column("province").unwrap());
+    let shown: Vec<(Option<String>, Option<String>)> = (0..4)
+        .map(|row| {
+            let battle = match model.rows().cell(row, battle_col) {
+                TableCell::Who(who) => who.name.text().map(|t| t.as_str().to_owned()),
+                _ => None,
+            };
+            let province = match model.rows().cell(row, province_col) {
+                TableCell::Text(text, _) => text.text().map(|t| t.as_str().to_owned()),
+                _ => None,
+            };
+            (battle, province)
+        })
+        .collect();
+    let row = |battle: &str, province: &str| (Some(battle.to_owned()), Some(province.to_owned()));
+    assert_eq!(
+        shown,
+        [
+            row("Battle of Vorn Crossing", "Vorn Lowlands"),
+            row("Battle of Brel Ridge", "Brel Highlands"),
+            row("2nd Battle of Brel Ridge", "Brel Highlands"),
+            row("2nd Battle of Vorn Crossing", "Vorn Lowlands"),
+        ],
+        "each battle is named for its place and numbered as it began, with the province beside it"
+    );
+    assert_eq!(
+        [1, 2, 3, 4, 11, 12, 13, 21, 22, 23, 101, 111].map(battles_log_view::ordinal),
+        ["1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "22nd", "23rd", "101st", "111th"].map(str::to_owned)
+    );
 
     assert_eq!(model.rows().key(0).as_str(), "2-0");
-    assert_eq!(model.rows().key(3).as_str(), "22-0");
+    assert_eq!(model.rows().key(3).as_str(), "22-3", "a battle after the gap keeps counting ids on the same line");
     assert!(!model.rows().info(0).live);
     assert!(model.rows().info(3).live);
+    let side_tips: Vec<(&str, Option<&str>, bool)> = model
+        .rows()
+        .info(0)
+        .tips
+        .iter()
+        .map(|t| match &t.figure {
+            TipFigure::Text(text) => (&*t.label, text.text().map(|n| n.as_str()), t.divider),
+            TipFigure::Value(..) => (&*t.label, None, t.divider),
+        })
+        .collect();
+    assert_eq!(
+        side_tips,
+        [(battles_log_view::ATTACKERS, Some("Korr Republic"), true), (battles_log_view::DEFENDERS, Some("Menn Directorate"), false)],
+        "the hover names each side's countries as they were at the battle"
+    );
     for (at, row) in page.rows.iter().rev().enumerate() {
         let key = battles_log::battle_key(&row.occurrence).expect("every tracked battle carries its key");
         let detail = model.rows().info(at).detail.clone().expect("a battle row opens the battle window");

@@ -21,6 +21,7 @@ pub mod col {
     pub const PAIR: &str = "pair";
     pub const PAIR_FLAG: &str = "pair.flag";
     pub const OUTCOME: &str = "outcome";
+    pub const BLANK: &str = "blank";
 
     pub const LANE: &str = "lane";
     pub const START: &str = "start";
@@ -30,15 +31,20 @@ pub mod col {
     pub const SHAPE: &str = "shape";
     pub const SINCE: &str = "since";
     pub const UNTIL: &str = "until";
+    pub const FACT: &str = "fact:";
 
     pub const FIRST: &str = "first";
     pub const SCOPE: &str = "scope";
     pub const GAPS: &str = "gaps";
     pub const LEGEND: &str = "legend";
+
+    pub fn fact(k: usize) -> String {
+        format!("{FACT}{k}")
+    }
 }
 
-pub const LANES: &[&str] = &[col::NAME, col::SUB, col::KIND, col::PARENT, col::OPENS, col::FLAG, col::ICON, col::SWATCH, col::PAIR, col::PAIR_FLAG, col::OUTCOME];
-pub const RUNS: &[&str] = &[col::LANE, col::START, col::END, col::LABEL, col::PAINT, col::SHAPE, col::SINCE, col::UNTIL];
+pub const LANES: &[&str] = &[col::NAME, col::SUB, col::KIND, col::PARENT, col::OPENS, col::FLAG, col::ICON, col::SWATCH, col::PAIR, col::PAIR_FLAG, col::OUTCOME, col::BLANK];
+pub const RUNS: &[&str] = &[col::LANE, col::START, col::END, col::LABEL, col::PAINT, col::SHAPE, col::SINCE, col::UNTIL, col::ICON];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum L {
@@ -53,6 +59,7 @@ pub enum L {
     Pair,
     PairFlag,
     Outcome,
+    Blank,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -65,6 +72,7 @@ pub enum R {
     Shape,
     Since,
     Until,
+    Icon,
 }
 
 impl L {
@@ -317,8 +325,9 @@ fn columns_are(columns: &[Column], want: &[&str], lanes: bool) -> Result<(), Bui
             _ => return Err(BuildError::Columns { lanes, column: Arc::from(*w) }),
         }
     }
-    match columns.get(want.len()) {
-        Some(extra) => Err(BuildError::Columns { lanes, column: extra.key.clone() }),
+    let extra = columns.get(want.len()..).unwrap_or_default();
+    match extra.iter().enumerate().find(|(k, c)| lanes || *c.key != *col::fact(*k)) {
+        Some((_, c)) => Err(BuildError::Columns { lanes, column: c.key.clone() }),
         None => Ok(()),
     }
 }
@@ -358,7 +367,7 @@ fn check_lane(lanes: &Table, i: usize) -> Result<(), BuildError> {
     if !matches!(c(L::Name), Cell::Text(_)) {
         return Err(wrong(col::NAME));
     }
-    for (l, name) in [(L::Sub, col::SUB), (L::Pair, col::PAIR), (L::Outcome, col::OUTCOME)] {
+    for (l, name) in [(L::Sub, col::SUB), (L::Pair, col::PAIR), (L::Outcome, col::OUTCOME), (L::Blank, col::BLANK)] {
         if !text_or_empty(c(l)) {
             return Err(wrong(name));
         }
@@ -435,6 +444,12 @@ fn check_run(lanes: &Table, hour: i32, first: i32, row: &Row) -> Result<i64, Bui
     };
     if !text_or_empty(c(R::Label)) {
         return Err(wrong(col::LABEL));
+    }
+    if !art_or_empty(c(R::Icon)) {
+        return Err(wrong(col::ICON));
+    }
+    if row.cells.get(RUNS.len()..).unwrap_or_default().iter().any(|cell| !text_or_empty(cell)) {
+        return Err(wrong(col::FACT));
     }
     match data_paint(c(R::Paint)) {
         Ok(true) => {}
@@ -699,6 +714,7 @@ struct PendingRun {
     key: RowKey,
     start: i32,
     cells: Vec<Cell>,
+    facts: Vec<(Arc<str>, TextValue)>,
 }
 
 pub struct TimelineBuilder {
@@ -746,6 +762,10 @@ impl LaneMut<'_> {
         self.set(L::Outcome, Cell::Text(text))
     }
 
+    pub fn blank(self, text: TextValue) -> Self {
+        self.set(L::Blank, Cell::Text(text))
+    }
+
     pub fn within(self, parent: &str) -> Self {
         self.set(L::Parent, Cell::Key(RowKey::from(parent)))
     }
@@ -757,12 +777,21 @@ impl LaneMut<'_> {
 }
 
 pub struct RunMut<'a> {
-    cells: &'a mut Vec<Cell>,
+    run: &'a mut PendingRun,
 }
 
 impl RunMut<'_> {
     fn set(self, r: R, cell: Cell) -> Self {
-        self.cells[r.at()] = cell;
+        self.run.cells[r.at()] = cell;
+        self
+    }
+
+    pub fn icon(self, art: Art) -> Self {
+        self.set(R::Icon, Cell::Art(art))
+    }
+
+    pub fn fact(self, label: &str, text: TextValue) -> Self {
+        self.run.facts.push((Arc::from(label), text));
         self
     }
 
@@ -844,8 +873,8 @@ impl TimelineBuilder {
         cells[R::Shape.at()] = Cell::Int(tag(SHAPES, &shape));
         cells[R::Since.at()] = Cell::Int(tag(SINCES, &Since::Seen));
         cells[R::Until.at()] = Cell::Int(tag(UNTILS, &Until::Seen));
-        self.runs.push(PendingRun { key: run_key(lane, id), start, cells });
-        RunMut { cells: &mut self.runs.last_mut().expect("just pushed").cells }
+        self.runs.push(PendingRun { key: run_key(lane, id), start, cells, facts: Vec::new() });
+        RunMut { run: self.runs.last_mut().expect("just pushed") }
     }
 
     pub fn run(&mut self, lane: &str, id: &str, start: i32, end: Option<i32>) -> RunMut<'_> {
@@ -865,8 +894,22 @@ impl TimelineBuilder {
         }
         let mut pending = self.runs;
         pending.sort_by_key(|r| r.start);
-        let mut runs = Log::new(RUNS.iter().map(|k| Column::new(*k, *k)).collect());
-        for r in pending {
+        let mut labels: Vec<Arc<str>> = Vec::new();
+        for (label, _) in pending.iter().flat_map(|r| &r.facts) {
+            if !labels.contains(label) {
+                labels.push(label.clone());
+            }
+        }
+        let mut columns: Vec<Column> = RUNS.iter().map(|k| Column::new(*k, *k)).collect();
+        columns.extend(labels.iter().enumerate().map(|(k, label)| Column::new(col::fact(k), label.clone())));
+        let mut runs = Log::new(columns);
+        for mut r in pending {
+            r.cells.resize(RUNS.len() + labels.len(), Cell::Empty);
+            for (label, text) in r.facts {
+                if let Some(k) = labels.iter().position(|l| *l == label) {
+                    r.cells[RUNS.len() + k] = Cell::Text(text);
+                }
+            }
             if runs.append(r.key.clone(), r.cells).is_err() {
                 return Err(BuildError::DuplicateRun(r.key).into());
             }

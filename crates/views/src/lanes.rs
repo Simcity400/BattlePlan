@@ -163,7 +163,7 @@ fn scale(look: &LanesLook) -> Scale {
     }
 }
 
-pub fn lanes(look: &LanesLook, beside: &Beside<'_>, slice: &Slice, hour: i32) -> Result<Valid<LanesModel>, String> {
+pub fn lanes(look: &LanesLook, beside: &Beside<'_>, slice: &Slice, hour: i32, only: &[u64]) -> Result<Valid<LanesModel>, String> {
     let read = read_of(slice)?;
     let shift = read.shift;
     let origin = series::origin(read);
@@ -184,6 +184,9 @@ pub fn lanes(look: &LanesLook, beside: &Beside<'_>, slice: &Slice, hour: i32) ->
     let names = Labels::from(beside, look.names);
     if let Some(tenancy) = names.tenancy() {
         return held_lanes(look, &names, tenancy, read, &keys, &gains, &bands, first, hour, slice.through);
+    }
+    if !only.is_empty() {
+        keys.retain(|key| only.contains(key));
     }
     for &key in &keys {
         let lane = lanes.entry(key).or_default();
@@ -211,8 +214,16 @@ pub fn lanes(look: &LanesLook, beside: &Beside<'_>, slice: &Slice, hour: i32) ->
     for (start, last, _, why) in bands.iter().filter(|band| band.0 <= hour) {
         b.gap(*start, last.map_or(hour, |l| l.min(hour)), reason(why));
     }
+    let mut order: Vec<u64> = Vec::with_capacity(lanes.len().max(only.len()));
+    for &key in only {
+        if !order.contains(&key) {
+            order.push(key);
+        }
+    }
+    order.extend(lanes.keys().copied().filter(|key| !only.contains(key)));
     let mut runs: Vec<(i32, u64, Option<i32>, Tile)> = Vec::new();
-    for (&key, lane) in &mut lanes {
+    for key in order {
+        let lane = lanes.entry(key).or_default();
         lane.end(hour);
         let (name, _, art) = names.who(key);
         let head = LaneHead::new(name);
@@ -325,7 +336,7 @@ enum Open {
     Added(usize),
 }
 
-pub fn step_beside(look: &LanesLook, beside: &Beside<'_>, slice: &Slice, model: &mut Valid<LanesModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+pub fn step_beside(look: &LanesLook, beside: &Beside<'_>, slice: &Slice, model: &mut Valid<LanesModel>, gains: &[(i32, Gain)], hour: i32, only: &[u64]) -> Result<(), String> {
     let names = Labels::from(beside, look.names);
     if let Some(tenancy) = names.tenancy() {
         let base = model.hour;
@@ -333,10 +344,10 @@ pub fn step_beside(look: &LanesLook, beside: &Beside<'_>, slice: &Slice, model: 
             return Err(REHELD.to_owned());
         }
     }
-    step(look, slice, model, gains, hour)
+    step(look, slice, model, gains, hour, only)
 }
 
-pub fn step(look: &LanesLook, slice: &Slice, model: &mut Valid<LanesModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+pub fn step(look: &LanesLook, slice: &Slice, model: &mut Valid<LanesModel>, gains: &[(i32, Gain)], hour: i32, only: &[u64]) -> Result<(), String> {
     let base = model.hour;
     let hour = hour.min(slice.through);
     if hour < base {
@@ -370,6 +381,9 @@ pub fn step(look: &LanesLook, slice: &Slice, model: &mut Valid<LanesModel>, gain
         for (key, held) in changes {
             if *key == RECORDED {
                 return Err(RECOVERED.to_owned());
+            }
+            if !only.is_empty() && !only.contains(key) {
+                continue;
             }
             let lane = RowKey::new(lane_key(*key));
             if model.lanes.position(&lane).is_none() {

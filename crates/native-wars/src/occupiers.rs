@@ -13,6 +13,7 @@ pub const UNRECORDED: &str = "The average resistance was not recorded at this ho
 pub const SATURATED: &str = "The average resistance cannot be given: the recorded sum of resistance is saturated";
 pub const COMPLIANCE_UNRECORDED: &str = "The average compliance was not recorded at this hour";
 pub const COMPLIANCE_SATURATED: &str = "The average compliance cannot be given: the recorded sum of compliance is saturated";
+pub const STATES_UNRECORDED: &str = "The number of states behind the averages was not recorded at this hour";
 
 pub const RESISTANCE: ColumnSpec = ColumnSpec::new("resistance", CellKind::Value, "The average resistance over the states the country occupies with active resistance, in percent: the recorded sum of their resistance divided by their number, truncated toward zero as the game does; the recording holds hundred-thousandths of a percent")
     .label("Average resistance")
@@ -24,16 +25,19 @@ pub const COMPLIANCE: ColumnSpec = ColumnSpec::new("compliance", CellKind::Value
     .unit("%")
     .decimals(5);
 
+pub const STATES: ColumnSpec = ColumnSpec::new("states", CellKind::Value, "The number of states the averages are taken over: the states the country occupies with active resistance, as recorded").label("States");
+
 pub const RESISTED: u32 = 0;
 pub const COMPLIED: u32 = 1;
+pub const HELD: u32 = 2;
 
 pub static OCCUPIERS: Descriptor = Descriptor {
     name: "wars.occupiers",
-    version: 2,
+    version: 3,
     title: "Average resistance and compliance by occupier",
     shape: Shape::Series,
-    key: "(slot << 32) | part: the occupier's holder slot (the slot of world.countries' TAG#slot rows, which give its name, colour and flag) and the part, which is the index of its column (0 resistance, 1 compliance)",
-    columns: &[RESISTANCE, COMPLIANCE],
+    key: "(slot << 32) | part: the occupier's holder slot (the slot of world.countries' TAG#slot rows, which give its name, colour and flag) and the part, which is the index of its column (0 resistance, 1 compliance, 2 states)",
+    columns: &[RESISTANCE, COMPLIANCE, STATES],
     cadence: Cadence::Hourly,
     content: false,
     params: &[],
@@ -63,8 +67,16 @@ fn slot(key: u128) -> u64 {
     u64::from((key >> 32) as u32)
 }
 
-fn parts(slot: u64) -> [u64; 2] {
-    [part_key(slot, RESISTED), part_key(slot, COMPLIED)]
+fn parts(slot: u64) -> [u64; 3] {
+    [part_key(slot, RESISTED), part_key(slot, COMPLIED), part_key(slot, HELD)]
+}
+
+fn counted(states: Option<i64>) -> Option<Reading> {
+    match states {
+        Some(n) if n <= 0 => None,
+        Some(n) => Some(Reading::Value(n)),
+        None => Some(Reading::Missing(Arc::from(STATES_UNRECORDED))),
+    }
 }
 
 type Cells = (Option<i64>, Option<i64>, Option<i64>);
@@ -106,8 +118,8 @@ impl Occupiers {
             }
             return;
         };
-        let [resisted, complied] = parts(slot);
-        for (part, read) in [(resisted, reading(sum, states, UNRECORDED, SATURATED)), (complied, reading(compliance, states, COMPLIANCE_UNRECORDED, COMPLIANCE_SATURATED))] {
+        let [resisted, complied, held] = parts(slot);
+        for (part, read) in [(resisted, reading(sum, states, UNRECORDED, SATURATED)), (complied, reading(compliance, states, COMPLIANCE_UNRECORDED, COMPLIANCE_SATURATED)), (held, counted(states))] {
             match read {
                 Some(reading) => self.out.set(part, reading),
                 None => self.out.gone(part),

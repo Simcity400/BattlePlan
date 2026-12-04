@@ -178,7 +178,7 @@ fn fixed5_cell(value: Option<i64>, refusal: Option<&str>, missing: &str) -> Cell
     }
 }
 
-fn resolve_region_name(region: u32, names: &Names, definitions: &Definitions) -> TextValue {
+pub(crate) fn resolve_region_name(region: u32, names: &Names, definitions: &Definitions) -> TextValue {
     match definitions.strategic_region(region) {
         Ok(Some(def)) => match names.text(&def.name_key) {
             TextValue::Known(text) => TextValue::Known(text),

@@ -1,16 +1,18 @@
 use std::sync::Arc;
 
 use dataset::State;
-use views::breakdown::{self, Look};
+use views::breakdown::{self, Look, NAMES_IN_RING};
 use views::common::COUNTRY;
-use views::{Beside, Choose, Family, OptionSpec, Options, Param, Population, Program, Read, View};
+use views::{Beside, Choose, Family, OptionKind, OptionSpec, Options, Param, Population, Program, Read, View};
 use widget_breakdown::{BreakdownModel, Comparison, Form};
 use widget_core::model::Valid;
-use widget_core::{Fixed, Value};
+use widget_core::{Fixed, Format, NumberFormat, Value};
 
 use crate::power_spending::{GAINED, LOST_AT_CAP, POWER_SPENDING};
 
-const OPTIONS: &[OptionSpec] = &[COUNTRY];
+pub const DECIMALS: OptionSpec = OptionSpec { name: "decimals", label: "Decimals", kind: OptionKind::Count { min: 0, max: 5, default: Some(0) } };
+const OPTIONS: &[OptionSpec] = &[COUNTRY, DECIMALS];
+const RING_OPTIONS: &[OptionSpec] = &[COUNTRY, NAMES_IN_RING, DECIMALS];
 const READS: &[Read] = &[Read { dataset: &POWER_SPENDING, params: &[("currency", Param::Fixed("political"))] }];
 const CHOOSE: &str = "Choose a country to see its political power spending.";
 const NONE: &str = "The recording holds no political power spending for";
@@ -51,7 +53,7 @@ fn comparison_note(gained: &Value, lost: Option<&Value>) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" "))
 }
 
-fn political_breakdown(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+fn political_form(form: Form, options: &Options, state: &State, hour: i32) -> Result<Valid<BreakdownModel>, String> {
     let mut parts = breakdown::read(&LOOK, options, state)?;
     let t = &state.table;
     if let Some(row) = parts.whole_row
@@ -61,7 +63,20 @@ fn political_breakdown(options: &Options, state: &State, _: &Population, _: &Bes
         let note = comparison_note(gained, lost);
         parts.comparison = Some(Comparison { label: Arc::from("Gained"), value: gained.clone(), note: note.map(Arc::from) });
     }
-    breakdown::build(&LOOK, Form::Ring, parts, hour)
+    parts.format = Format::Number(NumberFormat::new(options.count(DECIMALS.name).and_then(|d| u8::try_from(d).ok()).unwrap_or(0)));
+    breakdown::build_named(&LOOK, form, form != Form::Ring || options.toggle(NAMES_IN_RING.name), parts, hour)
+}
+
+fn political_ring(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+    political_form(Form::Ring, options, state, hour)
+}
+
+fn political_parts(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+    political_form(Form::Parts, options, state, hour)
+}
+
+fn political_mosaic(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+    political_form(Form::Mosaic, options, state, hour)
 }
 
 pub static DEFAULT: View = View {
@@ -72,7 +87,33 @@ pub static DEFAULT: View = View {
     label: "Ring",
     family: Family::Breakdown,
     reads: READS,
+    options: RING_OPTIONS,
+    choose: Some(Choose { option: COUNTRY.name, prompt: CHOOSE }),
+    program: Program::Stamped(views::Stamped::Breakdown(political_ring)),
+};
+
+pub static PARTS: View = View {
+    kind: "political-power-spending-breakdown",
+    view: "parts",
+    title: "Political power spending breakdown",
+    group: "Politics",
+    label: "Parts",
+    family: Family::Breakdown,
+    reads: READS,
     options: OPTIONS,
     choose: Some(Choose { option: COUNTRY.name, prompt: CHOOSE }),
-    program: Program::Stamped(views::Stamped::Breakdown(political_breakdown)),
+    program: Program::Stamped(views::Stamped::Breakdown(political_parts)),
+};
+
+pub static MOSAIC: View = View {
+    kind: "political-power-spending-breakdown",
+    view: "mosaic",
+    title: "Political power spending breakdown",
+    group: "Politics",
+    label: "Mosaic",
+    family: Family::Breakdown,
+    reads: READS,
+    options: OPTIONS,
+    choose: Some(Choose { option: COUNTRY.name, prompt: CHOOSE }),
+    program: Program::Stamped(views::Stamped::Breakdown(political_mosaic)),
 };

@@ -9,7 +9,7 @@ use widget_core::{Direction, Format, TextValue, Value};
 use widget_table::{Col, TableBuilder, TableModel, Who, kind};
 
 use crate::casualty_totals::{self, CASUALTY_TOTALS};
-use crate::scoreboard::{MANPOWER, PLANES, SCOREBOARD, SHIPS, STATES};
+use crate::scoreboard::{self, COMMAND_POWER, MANPOWER, MEASURES, NUKES, PLANES, POLITICAL_POWER, PRODUCED, SCOREBOARD, SHIPS, STABILITY, STATES, WAR_SUPPORT};
 
 pub const FACTORIES: &str = "factories";
 pub const FACTORIES_BUILT: &str = "factoriesBuilt";
@@ -43,6 +43,12 @@ pub const RANK_BY: OptionSpec = OptionSpec {
             (SHIPS.key, "Ships"),
             (FACTORIES_BUILT, "Factories built"),
             (FACTORIES_TOPBAR, "Factories in top bar"),
+            (PRODUCED.key, "Equipment produced"),
+            (POLITICAL_POWER.key, "Political power"),
+            (COMMAND_POWER.key, "Command power"),
+            (STABILITY.key, "Stability"),
+            (WAR_SUPPORT.key, "War support"),
+            (NUKES.key, "Nukes"),
         ],
         default: FACTORIES,
     },
@@ -57,6 +63,12 @@ const SHOW_PLANES: OptionSpec = OptionSpec { name: "showPlanes", label: "Aircraf
 const SHOW_SHIPS: OptionSpec = OptionSpec { name: "showShips", label: "Ships", kind: OptionKind::Toggle { default: true } };
 const SHOW_FACTORIES_BUILT: OptionSpec = OptionSpec { name: "showFactoriesBuilt", label: "Factories built", kind: OptionKind::Toggle { default: false } };
 const SHOW_FACTORIES_TOPBAR: OptionSpec = OptionSpec { name: "showFactoriesTopbar", label: "Factories in top bar", kind: OptionKind::Toggle { default: false } };
+const SHOW_PRODUCED: OptionSpec = OptionSpec { name: "showEquipmentProduced", label: "Equipment produced", kind: OptionKind::Toggle { default: false } };
+const SHOW_POLITICAL_POWER: OptionSpec = OptionSpec { name: "showPoliticalPower", label: "Political power", kind: OptionKind::Toggle { default: false } };
+const SHOW_COMMAND_POWER: OptionSpec = OptionSpec { name: "showCommandPower", label: "Command power", kind: OptionKind::Toggle { default: false } };
+const SHOW_STABILITY: OptionSpec = OptionSpec { name: "showStability", label: "Stability", kind: OptionKind::Toggle { default: false } };
+const SHOW_WAR_SUPPORT: OptionSpec = OptionSpec { name: "showWarSupport", label: "War support", kind: OptionKind::Toggle { default: false } };
+const SHOW_NUKES: OptionSpec = OptionSpec { name: "showNukes", label: "Nukes", kind: OptionKind::Toggle { default: false } };
 
 const SCOREBOARD_OPTIONS: &[OptionSpec] = &[
     RANK_BY,
@@ -69,6 +81,12 @@ const SCOREBOARD_OPTIONS: &[OptionSpec] = &[
     SHOW_SHIPS,
     SHOW_FACTORIES_BUILT,
     SHOW_FACTORIES_TOPBAR,
+    SHOW_PRODUCED,
+    SHOW_POLITICAL_POWER,
+    SHOW_COMMAND_POWER,
+    SHOW_STABILITY,
+    SHOW_WAR_SUPPORT,
+    SHOW_NUKES,
     TOP,
     FOLLOW,
     COUNTRIES,
@@ -81,7 +99,7 @@ struct ColumnDef {
     hint: &'static str,
 }
 
-const COLUMNS: [ColumnDef; 9] = [
+const COLUMNS: [ColumnDef; 15] = [
     ColumnDef {
         key: FACTORIES,
         toggle: SHOW_FACTORIES.name,
@@ -135,6 +153,42 @@ const COLUMNS: [ColumnDef; 9] = [
         toggle: SHOW_FACTORIES_TOPBAR.name,
         label: "Factories in top bar",
         hint: "Factories counted in the game's top bar: built less damaged and given away.",
+    },
+    ColumnDef {
+        key: PRODUCED.key,
+        toggle: SHOW_PRODUCED.name,
+        label: "Equipment produced",
+        hint: "Equipment units produced since the recording began, refits excluded.",
+    },
+    ColumnDef {
+        key: POLITICAL_POWER.key,
+        toggle: SHOW_POLITICAL_POWER.name,
+        label: "Political power",
+        hint: "The country's political power.",
+    },
+    ColumnDef {
+        key: COMMAND_POWER.key,
+        toggle: SHOW_COMMAND_POWER.name,
+        label: "Command power",
+        hint: "The country's command power.",
+    },
+    ColumnDef {
+        key: STABILITY.key,
+        toggle: SHOW_STABILITY.name,
+        label: "Stability",
+        hint: "The country's stability.",
+    },
+    ColumnDef {
+        key: WAR_SUPPORT.key,
+        toggle: SHOW_WAR_SUPPORT.name,
+        label: "War support",
+        hint: "The country's war support.",
+    },
+    ColumnDef {
+        key: NUKES.key,
+        toggle: SHOW_NUKES.name,
+        label: "Nukes",
+        hint: "Nuclear weapons the country holds.",
     },
 ];
 
@@ -191,20 +245,20 @@ fn join(state: &State, beside: &Beside<'_>) -> Result<State, String> {
     }
     let factories = Joined::of(beside, &dataset::factories::FACTORIES, &[AVAILABLE, BUILT, TOP_BAR]);
     let casualties = Joined::of(beside, &CASUALTY_TOTALS, &[casualty_totals::DEALT.key, casualty_totals::TAKEN.key]);
-    let own = |keys: [&str; 4]| keys.iter().map(|key| state.table.column(key).ok_or_else(|| MISSING.to_owned())).collect::<Result<Vec<usize>, String>>();
-    let identity = own([NAME.key, PAINT.key, ART.key, TAG.key])?;
-    let measures = own([MANPOWER.key, STATES.key, PLANES.key, SHIPS.key])?;
+    let own = |keys: &mut dyn Iterator<Item = &str>| keys.map(|key| state.table.column(key).ok_or_else(|| MISSING.to_owned())).collect::<Result<Vec<usize>, String>>();
+    let identity = own(&mut [NAME, PAINT, ART, TAG].iter().map(|c| c.key))?;
+    let measures = own(&mut MEASURES.iter().map(|c| c.key))?;
     let mut columns: Vec<Column> = [NAME, PAINT, ART, TAG].iter().map(|c| Column::new(c.key, c.label)).collect();
     columns.push(Column::new(FACTORIES, "Factories").format(Format::Integer));
     columns.push(Column::new(FACTORIES_BUILT, "Factories built").format(Format::Integer));
     columns.push(Column::new(FACTORIES_TOPBAR, "Factories in top bar").format(Format::Integer));
-    columns.extend([MANPOWER, STATES, PLANES, SHIPS].iter().map(|c| Column::new(c.key, c.label).format(Format::Integer)));
+    columns.extend(MEASURES.iter().map(|c| Column::new(c.key, c.label).format(scoreboard::format(c))));
     columns.extend([casualty_totals::DEALT, casualty_totals::TAKEN].iter().map(|c| Column::new(c.key, c.label).format(Format::Integer)));
     let mut out = Table::new(columns);
     let mut seen: HashSet<&str> = HashSet::with_capacity(state.table.len());
     for (at, row) in state.table.rows().iter().enumerate() {
         let key = row.key.as_str();
-        let mut cells: Vec<Cell> = Vec::with_capacity(13);
+        let mut cells: Vec<Cell> = Vec::with_capacity(9 + MEASURES.len());
         cells.extend(identity.iter().map(|&column| state.table.cell(at, column).clone()));
         cells.extend(factories.cells(key));
         cells.extend(measures.iter().map(|&column| state.table.cell(at, column).clone()));
@@ -361,7 +415,9 @@ mod tests {
             ("KAA#0", "Kandor", "KAA", 100_000, 12, 300, 10),
             ("KBB#1", "Brelen", "KBB", 250_000, 8, 120, 40),
         ] {
-            board_t.push(RowKey::from(key), vec![text(name), Cell::Paint(Paint::Series(1)), Cell::Empty, text(tag), num(mp), num(st), num(pl), num(sh)]).unwrap();
+            let mut cells = vec![text(name), Cell::Paint(Paint::Series(1)), Cell::Empty, text(tag), num(mp), num(st), num(pl), num(sh)];
+            cells.resize(4 + crate::scoreboard::MEASURES.len(), Cell::Empty);
+            board_t.push(RowKey::from(key), cells).unwrap();
         }
         let mut fac_cols: Vec<Column> = [NAME, PAINT, ART, TAG].iter().map(|c| Column::new(c.key, c.label)).collect();
         fac_cols.extend(["all.available", "all.built", "all.top-bar"].iter().map(|k| Column::new(*k, *k).format(Format::Integer)));

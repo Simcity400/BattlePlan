@@ -361,6 +361,7 @@ pub struct BarsLayout {
     pub ticks: Option<AxisTicks>,
     pub caption: Option<Rect>,
     pub legend: Option<(Rect, Vec<LegendEntry>)>,
+    pub info: Option<(Rect, ShapedText)>,
     pub visible: Vec<Placed>,
     pub chrome: Stamp,
     spare: Vec<Placed>,
@@ -519,6 +520,7 @@ struct Prior<'a> {
     ticks: Option<AxisTicks>,
     caption: Option<Rect>,
     legend: Option<(Rect, Vec<LegendEntry>)>,
+    info: Option<(Rect, ShapedText)>,
     chrome: Stamp,
     row_height: f32,
     bar_height: f32,
@@ -550,7 +552,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
     let frame = |n: Option<&BarsModel>| n.map(|n| (n.spec.clone(), n.rows.columns().to_vec()));
     let (mut tops, mut visible, mut prior) = match previous {
         Some(Previous { model: pm, next: pn, state: ps, body: pb, layout: pl }) => {
-            let BarsLayout { mut tops, visible: mut old, spare: mut fresh, geo, axes, ticks, caption, legend, chrome, row_height, bar_height, cols, rows_top, viewport, shown, name_widths, .. } = pl;
+            let BarsLayout { mut tops, visible: mut old, spare: mut fresh, geo, axes, ticks, caption, legend, info, chrome, row_height, bar_height, cols, rows_top, viewport, shown, name_widths, .. } = pl;
             tops.clear();
             fresh.clear();
             old.reverse();
@@ -563,6 +565,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
                 ticks,
                 caption,
                 legend,
+                info,
                 chrome,
                 row_height,
                 bar_height,
@@ -630,10 +633,11 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
     } && h >= st.axis_min_height
         && w >= st.axis_min_width;
     let axis_h = if want_axis { st.axis_height } else { 0.0 };
+    let info_h = if spec.info.is_some() { st.info_height } else { 0.0 };
     widget_core::states::withhold(&spec.warnings, Some(model.hour));
     let caption_top = body.y0 + st.pad_top;
     let rows_top = caption_top + caption_h;
-    let rows_bottom = (body.y1 - st.pad_bottom - axis_h - legend_h).max(rows_top + 1.0);
+    let rows_bottom = (body.y1 - st.pad_bottom - axis_h - legend_h - info_h).max(rows_top + 1.0);
     let viewport = rows_bottom - rows_top;
 
     let density = |count: usize| {
@@ -775,10 +779,19 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
     });
     let caption = has_caption.then(|| Rect::new(geo.left, caption_top, geo.right, rows_top));
     let legend = (legend_h > 0.0).then(|| (Rect::new(geo.left, rows_bottom + axis_h, geo.right, rows_bottom + axis_h + legend_h), legend_entries));
+    let info_rect = spec.info.as_ref().map(|_| Rect::new(geo.left, rows_bottom + axis_h + legend_h, geo.right, rows_bottom + axis_h + legend_h + info_h));
+    let info_kept = prior.as_mut().and_then(|p| p.info.take()).filter(|(r, _)| Some(*r) == info_rect);
+    let same_info = info_kept.is_some() || info_rect.is_none();
+    let info = match (info_kept, &spec.info, info_rect) {
+        (Some(kept), ..) => Some(kept),
+        (None, Some(line), Some(rect)) => Some((rect, cx.shape(line, st.info_font, Some(rect.width())))),
+        _ => None,
+    };
     let chrome = prior
         .as_ref()
         .filter(|p| {
-            p.caption == caption
+            same_info
+                && p.caption == caption
                 && p.legend == legend
                 && p.geo == geo
                 && p.rows_top == rows_top
@@ -832,6 +845,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
         ticks,
         caption,
         legend,
+        info,
         visible,
         chrome,
         spare,

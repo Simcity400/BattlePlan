@@ -11,10 +11,11 @@ use dataset::stream_out::SeriesOut;
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Facts, Identities, Identity, Names, Registration, State};
 use native_air::superiority::{self, COL_ENEMY, COL_FRIENDLY, COL_NAME, COL_SHARE, NEGATIVE_SCORE, SHARED_SLOT, SUPERIORITY, row_id};
+use native_air::region_wings::{self, REGION_WINGS};
 use native_air::superiority_region::{self, REGION};
 use native_air::superiority_sides::{self, SUPERIORITY_SIDES};
 use native_air::superiority_timeline::{self, TIMELINE};
-use replay_data::rows::{CountryLinkRow, FactionMemberRow, FactionRow, RaidAirScoreRow, TableId, TagHolderRow, TagNameRow, WarRelationRow};
+use replay_data::rows::{AirRegionWingRow, CountryLinkRow, FactionMemberRow, FactionRow, RaidAirScoreRow, TableId, TagHolderRow, TagNameRow, WarRelationRow};
 use timeline::Span;
 use views::{Base, Beside, Gain, OptionValue, Population, Side, Slice, Window};
 use widget_bars::col;
@@ -280,6 +281,15 @@ fn superiority_region_view_defaults_to_per_side_most_contested_with_state_labels
     let side_inst = SUPERIORITY_SIDES.instance(SUPERIORITY_SIDES.defaults());
     let side_hours = states(&side_camp, side_reg, &side_inst);
     check_dataset(&side_camp, side_reg, &side_inst, &[3, 6]).unwrap();
+    let side_series = series(&side_camp, side_reg, &side_inst);
+    let side_key = |region: u32, kind: u8, id: u64| superiority_sides::series_key(region, kind, id).unwrap();
+    assert_eq!(side_series.at(0, side_key(7, superiority_sides::KIND_FACTION, 7)), ReadHeld::Value(850_000), "the series holds each side's own score per region");
+    assert_eq!(side_series.at(0, side_key(7, superiority_sides::KIND_COUNTRY, 6)), ReadHeld::Value(150_000));
+    assert_eq!(side_series.at(0, side_key(8, superiority_sides::KIND_COUNTRY, 6)), ReadHeld::Value(290_000));
+    assert!(matches!(side_series.dark(2), Some(ReadDark::Blind(why)) if why.contains("Tag holders")));
+    assert!(matches!(side_series.dark(6), Some(ReadDark::Gap(_))));
+    assert_eq!(superiority_sides::split_series_key(side_key(8, superiority_sides::KIND_COUNTRY, 6)), (8, superiority_sides::KIND_COUNTRY, 6));
+    assert_eq!(superiority_sides::series_key(8, superiority_sides::KIND_FACTION, 1 << 30), None, "an id wider than the key's room has no key");
 
     assert!(side_hours[&2].missing.as_deref().is_some_and(|why| why.contains("Tag holders")));
     assert!(side_hours[&3].missing.as_deref().is_some_and(|why| why.contains("War relations")));
@@ -366,6 +376,82 @@ fn superiority_region_view_defaults_to_per_side_most_contested_with_state_labels
     assert!(superiority_region::project(&vp_opts("KZZ", "contested"), &view_hours[&0], &Population::default(), &beside, 0).unwrap_err().contains("KZZ"));
     assert!(superiority_region::project(&vp_opts("KQD", "contested"), &view_hours[&0], &Population::default(), &beside, 0).unwrap_err().contains("More than one"));
     assert!(superiority_region::project(&vp_opts("KQA", "contested"), &view_hours[&2], &Population::default(), &beside, 2).unwrap_err().contains("Air superiority is not known"));
+
+    let wing = |region: u32, wings: i64| AirRegionWingRow { region, wings };
+    let wings_rec = recording(3, |s, h| match h {
+        0 => snapshot(s, TableId::AirRegionWings, &[wing(7, 3), wing(8, 1)]),
+        1 => snapshot(s, TableId::AirRegionWings, &[wing(7, 1_200)]),
+        _ => {}
+    });
+    let wings_camp = Campaign { facts: facts(), recording: wings_rec, stretches: vec![(0, 0, 2)], span: Span::new(0, 2).unwrap(), witnessed: BTreeMap::new() };
+    let wings_reg = Registration::Chain(&region_wings::DATASET);
+    let wings_inst = REGION_WINGS.instance(REGION_WINGS.defaults());
+    let wings_hours = states(&wings_camp, wings_reg, &wings_inst);
+    check_dataset(&wings_camp, wings_reg, &wings_inst, &[1]).unwrap();
+    assert!(wings_hours[&1].table.position(&RowKey::from("8")).is_none(), "a region whose wings all left holds no row");
+    assert!(wings_hours[&2].missing.as_deref().is_some_and(|why| why.contains("Air wings by region are not known")));
+    let notes = |hour: i32, opts: &views::Options| {
+        let sides = [Side::Read(Arc::clone(&country_table)), Side::Read(Arc::new(side_hours[&0].clone())), Side::Read(Arc::new(State::new(Table::new(vec![Column::new("name", "Region")])))), Side::Read(Arc::new(wings_hours[&hour].clone()))];
+        let model = superiority_region::project(opts, &view_hours[&0], &Population::default(), &Beside::new(REGION.beside(), &sides), 0).unwrap();
+        let note = model.rows.column(col::READOUT_NOTE).unwrap();
+        model.rows.rows().iter().enumerate().map(|(i, r)| (r.key.as_str().to_owned(), model.rows.cell(i, note).clone())).collect::<Vec<(String, Cell)>>()
+    };
+    let pinned_30 = REGION.options([("regions".to_owned(), OptionValue::Rows(vec![Arc::from("30")]))]).unwrap();
+    assert_eq!(notes(0, &pinned_30), [("30".to_owned(), known("0 air wings")), ("8".to_owned(), known("1 air wing")), ("7".to_owned(), known("3 air wings"))], "each region reads its recorded air wings beside its state; a region without a row holds none");
+    assert_eq!(notes(1, &vp_opts("KQA", "contested"))[1], ("7".to_owned(), known("1,200 air wings")), "the viewpoint reads them too");
+    assert!(notes(2, &default_opts).iter().all(|(_, cell)| matches!(cell, Cell::Text(TextValue::NotRecorded(_)))), "an hour whose wing counts are not known says so in every row, never zero");
+
+    let mut listed: Vec<String> = views::choices::listed(&superiority_sides::SIDE_CHOICES, &side_hours[&0]).into_iter().map(|l| l.key).collect();
+    listed.sort();
+    assert_eq!(listed, ["c:KQC", "f:7"], "the sides compared are chosen from the hour's recorded war sides");
+    let sides_opts = |keys: &[&str]| REGION.options([("sides".to_owned(), OptionValue::Rows(keys.iter().map(|k| Arc::from(*k)).collect()))]).unwrap();
+    let pact = superiority_region::project(&sides_opts(&["f:7"]), &view_hours[&0], &Population::default(), &beside, 0).unwrap();
+    assert!(pact.rows.column("part:c:KQC").is_none(), "a side not compared draws no part");
+    let pact_keys: Vec<&str> = pact.rows.rows().iter().map(|r| r.key.as_str()).collect();
+    assert_eq!(pact_keys, ["7", "8"], "both regions stay listed; shares are of the compared sides only (region 7: North Pact alone)");
+    let pact_readout = pact.rows.column(col::READOUT).unwrap();
+    assert_eq!(pact.rows.cell(0, pact_readout), &known("North Pact: Air superiority"));
+    assert_eq!(pact.rows.cell(0, pact.rows.column(col::WHOLE).unwrap()), &fixed5(850_000), "the whole is the compared sides' total");
+    let lone = superiority_region::project(&sides_opts(&["c:KQC", "f:99"]), &view_hours[&0], &Population::default(), &beside, 0).unwrap();
+    assert!(lone.spec.0.warnings.iter().any(|w| w.contains("f:99")), "a chosen side the hour does not hold is named");
+    assert!(superiority_region::project(&sides_opts(&["f:99"]), &view_hours[&0], &Population::default(), &beside, 0).unwrap_err().contains("f:99"));
+
+    let excluded_col = side_hours[&0].table.column(superiority_sides::COL_EXCLUDED).unwrap();
+    let excluded: Vec<&Cell> = (0..side_hours[&0].table.len()).map(|row| side_hours[&0].table.cell(row, excluded_col)).collect();
+    assert!(excluded.windows(2).all(|pair| pair[0] == pair[1]), "the excluded count is one figure for the hour");
+    let excluded_n = excluded[0].value().and_then(Value::measured).map(|n| n.trunc()).unwrap();
+    assert_eq!(per_side.spec.0.caption_right.as_deref().map(str::to_owned), (excluded_n > 0).then(|| format!("Excluded sides: {excluded_n}")));
+
+    let theatre_regions = |missing: Option<&str>| {
+        let mut table = Table::new(vec![Column::new("theatre", "Air theatre")]);
+        table.push(RowKey::from("1/7"), vec![count(Some(1), None, None)]).unwrap();
+        table.push(RowKey::from("2/8"), vec![count(Some(2), None, None)]).unwrap();
+        let mut state = State::new(table);
+        state.missing = missing.map(Arc::from);
+        Arc::new(state)
+    };
+    let theatre_beside = |missing: Option<&str>| {
+        [
+            Side::Read(Arc::clone(&country_table)),
+            Side::Read(Arc::new(side_hours[&0].clone())),
+            Side::Read(Arc::new(State::new(Table::new(vec![Column::new("name", "Region")])))),
+            Side::Read(Arc::new(wings_hours[&0].clone())),
+            Side::Read(Arc::new(State::new(Table::new(vec![Column::new("name", "Air theatre")])))),
+            Side::Read(theatre_regions(missing)),
+        ]
+    };
+    let in_first = theatre_beside(None);
+    let in_first = Beside::new(REGION.beside(), &in_first);
+    let theatre_opts = |extra: Vec<(String, OptionValue)>| REGION.options([("theatres".to_owned(), OptionValue::Rows(vec![Arc::from("1")]))].into_iter().chain(extra)).unwrap();
+    let only_first = superiority_region::project(&theatre_opts(vec![]), &view_hours[&0], &Population::default(), &in_first, 0).unwrap();
+    assert_eq!(only_first.rows.rows().iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["7"], "only regions of the chosen air theatres");
+    let vp_first = superiority_region::project(&theatre_opts(vec![("mode".to_owned(), OptionValue::Choice(Arc::from("viewpoint"))), ("country".to_owned(), OptionValue::Country(Some(Arc::from("KQA"))))]), &view_hours[&0], &Population::default(), &in_first, 0).unwrap();
+    assert_eq!(vp_first.rows.rows().iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["7"], "the viewpoint filters by theatre too");
+    let pinned_outside = superiority_region::project(&theatre_opts(vec![("regions".to_owned(), OptionValue::Rows(vec![Arc::from("8")]))]), &view_hours[&0], &Population::default(), &in_first, 0).unwrap();
+    assert_eq!(pinned_outside.rows.rows().iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["8", "7"]);
+    assert!(matches!(pinned_outside.rows.cell(0, pinned_outside.rows.column(col::READOUT).unwrap()), Cell::Text(TextValue::NotApplicable(why)) if why.as_str() == superiority_region::OUTSIDE_THEATRES), "a chosen region outside the theatres says so");
+    let unknown = theatre_beside(Some("The regions of the air theatres are not known at this hour"));
+    assert_eq!(superiority_region::project(&theatre_opts(vec![]), &view_hours[&0], &Population::default(), &Beside::new(REGION.beside(), &unknown), 0).unwrap_err(), "The regions of the air theatres are not known at this hour");
 }
 
 struct Hours {
@@ -584,9 +670,132 @@ fn superiority_timeline_follows_a_country_changing_slot_with_gaps_missing_and_st
         "AtLeast reading renders as a partial lower-bound level with its reason: {r8_tile:?}"
     );
 
+    let mut far = Table::new(vec![Column::new("name", "Region")]);
+    far.push(RowKey::from("30"), vec![known("Far Coast")]).unwrap();
+    let pinned_sides = [sides[0].clone(), sides[1].clone(), Side::Read(Arc::new(State::new(far)))];
+    let pinned_beside = Beside::new(TIMELINE.beside(), &pinned_sides);
+    let pinned_opts = TIMELINE
+        .options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KQA")))), ("regions".to_owned(), OptionValue::Rows(vec![Arc::from("30"), Arc::from("8")])), ("top".to_owned(), OptionValue::Count(Some(1)))])
+        .unwrap();
+    let pinned = superiority_timeline::project(&pinned_opts, &played.slice(73), &pinned_beside, 73).unwrap();
+    let pinned_keys: Vec<&str> = pinned.lanes.rows().iter().map(|r| r.key.as_str()).collect();
+    assert_eq!(pinned_keys, ["30", "8", "7"], "the chosen regions come first, in the order chosen, beside the most active regions they leave room for");
+    assert_eq!(pinned.lanes.cell(0, name_col), &known("Far Coast"), "a chosen region without activity is named from the recording's strategic regions");
+    assert!(pinned.runs.rows().filter_map(|r| r.cells.first()).all(|run| run.lane != RowKey::from("30")), "and holds no run: no activity, never zero");
+    let mut pinned_stepped = superiority_timeline::project(&pinned_opts, &played.slice(73), &pinned_beside, 73).unwrap();
+    let late_gains = played.extend(&mut source, 76);
+    superiority_timeline::step(&pinned_opts, &played.slice(76), &pinned_beside, &mut pinned_stepped, &late_gains, 76).unwrap();
+    assert_eq!(*pinned_stepped, *superiority_timeline::project(&pinned_opts, &played.slice(76), &pinned_beside, 76).unwrap(), "a pinned timeline steps like a fresh projection");
+
+    let mut members = Table::new(vec![Column::new("theatre", "Air theatre")]);
+    members.push(RowKey::from("1/8"), vec![count(Some(1), None, None)]).unwrap();
+    let theatre_sides = [sides[0].clone(), sides[1].clone(), Side::Read(Arc::new(State::new(Table::new(vec![Column::new("name", "Region")])))), Side::Read(Arc::new(State::new(Table::new(vec![Column::new("name", "Air theatre")])))), Side::Read(Arc::new(State::new(members)))];
+    let theatre_beside = Beside::new(TIMELINE.beside(), &theatre_sides);
+    let theatre_opts = TIMELINE.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KQA")))), ("theatres".to_owned(), OptionValue::Rows(vec![Arc::from("1")]))]).unwrap();
+    let mut in_theatre = superiority_timeline::project(&theatre_opts, &played.slice(73), &theatre_beside, 73).unwrap();
+    assert_eq!(in_theatre.lanes.rows().iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["8"], "only regions of the chosen air theatres");
+    let theatre_gains = played.extend(&mut source, 77);
+    superiority_timeline::step(&theatre_opts, &played.slice(77), &theatre_beside, &mut in_theatre, &theatre_gains, 77).unwrap();
+    assert_eq!(*in_theatre, *superiority_timeline::project(&theatre_opts, &played.slice(77), &theatre_beside, 77).unwrap(), "a change in a region outside the theatres steps nothing");
+
     let no_country = TIMELINE.options([]).unwrap();
     assert!(superiority_timeline::project(&no_country, &played.slice(68), &beside, 68).unwrap_err().contains("Choose a country"));
     assert!(superiority_timeline::project(&opts, &played.slice(68), &Beside::NONE, 68).unwrap_err().contains("world.holders"));
+}
+
+fn sides_table(entries: &[(u32, &str, &str, u64, Paint)]) -> Arc<State> {
+    let mut table = Table::new(superiority_sides::table_columns());
+    for &(region, key, name, series_side, paint) in entries {
+        table
+            .push(
+                RowKey::new(format!("{region}>{key}")),
+                vec![
+                    count(Some(i64::from(region)), None, None),
+                    known("High Ridge"),
+                    known(key),
+                    known(name),
+                    Cell::Paint(paint),
+                    fixed5(100_000),
+                    Cell::Empty,
+                    count(Some(0), None, None),
+                    count(Some(i64::try_from(series_side).unwrap()), None, None),
+                ],
+            )
+            .unwrap();
+    }
+    Arc::new(State::new(table))
+}
+
+#[test]
+fn superiority_sides_timeline_shares_every_side_per_region_filters_sides_and_theatres_and_steps() {
+    use native_air::superiority_sides::{KIND_COUNTRY, KIND_FACTION, KIND_REASON, series_key};
+    use native_air::superiority_sides_timeline::{self, SIDES_TIMELINE};
+    assert!(SIDES_TIMELINE.hosted().is_ok());
+    let pact = |region: u32| series_key(region, KIND_FACTION, 7).unwrap();
+    let lone = |region: u32| series_key(region, KIND_COUNTRY, 6).unwrap();
+    let mut source = series_hours(0, 80, |h, out| {
+        if (48..=63).contains(&h) {
+            out.dark(Dark::Gap(Arc::from("Recording paused")));
+            return;
+        }
+        out.lit();
+        out.set(pact(7), Reading::Value(if h < 32 { 750_000 } else { 100_000 }));
+        out.set(lone(7), Reading::Value(if h < 32 { 250_000 } else { 200_000 }));
+        out.set(lone(8), Reading::Value(if h < 70 { 300_000 } else { 400_000 }));
+        if h >= 72 {
+            out.set(series_key(9, KIND_REASON, 0).unwrap(), Reading::Missing(Arc::from("One or more sides had unrecorded scores")));
+        }
+    });
+    let pact_side = pact(0) & 0xFFFF_FFFF;
+    let lone_side = lone(0) & 0xFFFF_FFFF;
+    let table = sides_table(&[(7, "f:7", "North Pact", pact_side, Paint::Series(3)), (7, "c:KQC", "Crestvale", lone_side, Paint::Series(2))]);
+    let beside_of = |theatres: Option<Arc<State>>| {
+        let mut sides = vec![Side::Read(holders_table(&[])), Side::Read(Arc::clone(&table)), Side::Read(Arc::new(State::new(Table::new(vec![Column::new("name", "Region")]))))];
+        if let Some(regions) = theatres {
+            sides.push(Side::Read(Arc::new(State::new(Table::new(vec![Column::new("name", "Air theatre")])))));
+            sides.push(Side::Read(regions));
+        }
+        sides
+    };
+    let plain = beside_of(None);
+    let beside = Beside::new(SIDES_TIMELINE.beside(), &plain);
+    let opts = SIDES_TIMELINE.options([]).unwrap();
+
+    let mut played = Played::open(&mut source, 0, 68, 4);
+    let model = superiority_sides_timeline::project(&opts, &played.slice(68), &beside, 68).unwrap();
+    assert_eq!(model.lanes.rows().iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["7", "8"], "no viewpoint asked: every active region");
+    let categories: Vec<(&str, &str)> = model.spec.0.categories.iter().map(|c| (&*c.key, &*c.label)).collect();
+    assert!(categories.contains(&(&*pact_side.to_string(), "North Pact")) && categories.contains(&(&*lone_side.to_string(), "Crestvale")), "each side is named from the recording: {categories:?}");
+    let tile_at = |model: &widget_heat::LanesModel, lane: &str, hour: i32| {
+        model.runs.rows().filter_map(|r| r.cells.first()).find(|run| run.lane == RowKey::from(lane) && run.start <= hour && run.end.is_none_or(|e| e >= hour)).map(|run| run.tile.clone())
+    };
+    let share = |units: i64| Value::known(Fixed::from_i64(units, 4).unwrap());
+    let parts = |list: &[(u64, i64)]| Tile::Parts(list.iter().map(|&(side, units)| (Arc::from(side.to_string()), share(units))).collect::<Vec<_>>().into());
+    assert_eq!(tile_at(&model, "7", 10), Some(parts(&[(pact_side, 7_500), (lone_side, 2_500)])), "every side's share of the region, as the old sides mode hovered");
+    assert_eq!(tile_at(&model, "7", 40), Some(parts(&[(pact_side, 3_333), (lone_side, 6_667)])), "shares add up to the whole, the largest remainder rounding up");
+    assert_eq!(model.spec.0.gaps.len(), 1);
+
+    let mut stepped = model;
+    let gains = played.extend(&mut source, 71);
+    superiority_sides_timeline::step(&opts, &played.slice(71), &beside, &mut stepped, &gains, 71).unwrap();
+    assert_eq!(*stepped, *superiority_sides_timeline::project(&opts, &played.slice(71), &beside, 71).unwrap(), "a step equals a fresh projection");
+    let enter = played.extend(&mut source, 73);
+    assert!(superiority_sides_timeline::step(&opts, &played.slice(73), &beside, &mut stepped, &enter, 73).is_err(), "an entering lane projects again");
+    let fresh = superiority_sides_timeline::project(&opts, &played.slice(73), &beside, 73).unwrap();
+    assert!(matches!(tile_at(&fresh, "9", 73), Some(Tile::Level(Value::NotRecorded(why))) if why.as_str().contains("unrecorded scores")), "a region whose sides are not all known is not recorded, never a guess");
+
+    let only_lone = SIDES_TIMELINE.options([("sides".to_owned(), OptionValue::Rows(vec![Arc::from("c:KQC")]))]).unwrap();
+    let filtered = superiority_sides_timeline::project(&only_lone, &played.slice(68), &beside, 68).unwrap();
+    assert_eq!(tile_at(&filtered, "7", 10), Some(parts(&[(lone_side, 10_000)])), "shares are of the compared sides only");
+    assert!(filtered.spec.0.categories.iter().all(|c| *c.key == *lone_side.to_string()), "a side not compared is not drawn");
+
+    let mut members = Table::new(vec![Column::new("theatre", "Air theatre")]);
+    members.push(RowKey::from("1/8"), vec![count(Some(1), None, None)]).unwrap();
+    let in_theatre = beside_of(Some(Arc::new(State::new(members))));
+    let theatre_beside = Beside::new(SIDES_TIMELINE.beside(), &in_theatre);
+    let theatre_opts = SIDES_TIMELINE.options([("theatres".to_owned(), OptionValue::Rows(vec![Arc::from("1")]))]).unwrap();
+    let theatre = superiority_sides_timeline::project(&theatre_opts, &played.slice(68), &theatre_beside, 68).unwrap();
+    assert_eq!(theatre.lanes.rows().iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["8"], "only regions of the chosen air theatres");
 }
 
 fn pin_campaign(countries: u32, regions: u32, hours: u32) -> Campaign {
@@ -661,5 +870,5 @@ fn air_superiority_sides_stored_bytes_and_version_pin() {
     let sides_reg = Registration::Chain(&superiority_sides::DATASET);
     let sides_inst = SUPERIORITY_SIDES.instance(SUPERIORITY_SIDES.defaults());
     check_dataset(&sides_camp, sides_reg, &sides_inst, &[24, 48]).unwrap();
-    assert_pin(&sides_camp, sides_reg, &sides_inst, &[24, 48], 1, "2412 bytes d8acb0639b8715487b3f8b2b9299efbfec798791d335b6212e68d0fa2f442976");
+    assert_pin(&sides_camp, sides_reg, &sides_inst, &[24, 48], 2, "5283 bytes 9445586ee7b1fac95c505f176027a427d35f5716cb4b6ec9be71a02a8e2f909d");
 }

@@ -291,9 +291,9 @@ fn air_losses_follow_the_country_through_its_slots() {
     let given = options(lines, vec![("countries", OptionValue::Countries(vec![Arc::from("KQA")]))]);
     let mut seen = baked(&campaign, &[(lines, &given)]);
     let page = shown(&mut seen, lines, given, 40);
-    assert_eq!(chart_lines(&page), [("KQA".to_owned(), Some("Zedland".to_owned()))]);
+    assert_eq!(chart_lines(&page), [("KQA~part0".to_owned(), Some("Zedland · Own losses".to_owned())), ("KQA~part1".to_owned(), Some("Zedland · Enemy losses".to_owned()))]);
     let model = page.panel_of::<TimeChart>(0).and_then(|p| p.model()).expect("a chart model");
-    let at = |hour: i32| match model.answer(&RowKey::from("KQA"), hour) {
+    let at = |hour: i32| match model.answer(&RowKey::from("KQA~part0"), hour) {
         Some(Answer::At { value, .. } | Answer::Listed { value, .. }) => value.measured(),
         _ => None,
     };
