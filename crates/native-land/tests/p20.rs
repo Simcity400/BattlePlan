@@ -380,8 +380,16 @@ fn battles_log_campaign() -> Campaign {
             synthetic,
             TableId::ProvinceNames,
             &[
-                ProvinceNameRow { province: 10, name: b"Vorn Crossing".to_vec() },
+                ProvinceNameRow { province: 10, name: if hour == 3 { b"Vorn Ford".to_vec() } else { b"Vorn Crossing".to_vec() } },
                 ProvinceNameRow { province: 20, name: b"Brel Ridge".to_vec() },
+            ],
+        );
+        snapshot(
+            synthetic,
+            TableId::States,
+            &[
+                StateRow { id: 1, custom_name: b"Vorn Lowlands".to_vec(), ..StateRow::default() },
+                StateRow { id: 2, custom_name: b"Brel Highlands".to_vec(), ..StateRow::default() },
             ],
         );
         let mut stats = VariantStatsRow { variant: 700, ..VariantStatsRow::default() };
@@ -501,8 +509,15 @@ fn land_battles_log_tracks_ongoing_amendments_terminal_ends_result_only_disappea
         Cell::Value(Value::Partial { value, bound: Bound::AtLeast, .. }) if *value == Fixed::from_i64(250_000, 5).unwrap()
     ));
 
+    let place = |o: &dataset::log::Occurrence| o.cells[battles_log::PLACE].text().and_then(TextValue::text).map(|t| t.as_str().to_owned());
+    let province = |o: &dataset::log::Occurrence| o.cells[battles_log::PROVINCE].text().and_then(TextValue::text).map(|t| t.as_str().to_owned());
+    let number = |o: &dataset::log::Occurrence| o.cells[battles_log::NUMBER].clone();
+    assert_eq!((place(b1_live).as_deref(), province(b1_live).as_deref()), (Some("Vorn Crossing"), Some("Vorn Lowlands")));
+    assert_eq!(number(b1_live), Cell::Value(Value::known(Fixed::integer(1))), "the first battle at a place is its first");
+
     let at3 = baked.page(3, Ask { offset: 0, limit: 20, filter: None });
     assert_eq!(at3.total, 1);
+    assert_eq!(place(&at3.rows[0].occurrence).as_deref(), Some("Vorn Crossing"), "a numbered battle keeps the place name it was numbered under");
     assert!(matches!(
         &at3.rows[0].occurrence.cells[battles_log::ATTACKER_CASUALTIES],
         Cell::Value(Value::Partial { value, bound: Bound::AtLeast, .. }) if *value == Fixed::integer(260)
@@ -526,6 +541,18 @@ fn land_battles_log_tracks_ongoing_amendments_terminal_ends_result_only_disappea
     assert!(matches!(&b2.cells[battles_log::RESULT], Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("without a recorded result")));
 
     let b1 = &at26.rows[3].occurrence;
+    let numbered: Vec<(Option<String>, Option<String>, Cell)> = [b1, b2, b3, b4].into_iter().map(|o| (place(o), province(o), number(o))).collect();
+    let n = |n: i128| Cell::Value(Value::known(Fixed::integer(n)));
+    assert_eq!(
+        numbered,
+        [
+            (Some("Vorn Crossing".to_owned()), Some("Vorn Lowlands".to_owned()), n(1)),
+            (Some("Brel Ridge".to_owned()), Some("Brel Highlands".to_owned()), n(1)),
+            (Some("Brel Ridge".to_owned()), Some("Brel Highlands".to_owned()), n(2)),
+            (Some("Vorn Crossing".to_owned()), Some("Vorn Lowlands".to_owned()), n(2)),
+        ],
+        "battles are numbered by place as they begin, across the gap, and a first battle is never renumbered"
+    );
     assert_eq!(b1.cells[battles_log::RESULT].text().and_then(TextValue::text).map(|t| t.as_str()), Some(ATTACKER_WON));
     assert_eq!(b1.cells[battles_log::ATTACKER_CASUALTIES], Cell::Value(Value::known(Fixed::integer(340))));
     assert_eq!(b1.cells[battles_log::DEFENDER_CASUALTIES], Cell::Value(Value::known(Fixed::integer(510))));
@@ -547,7 +574,7 @@ fn land_battles_log_stored_bytes_and_version_pin() {
     bake::carried::check_dataset(&ordinary, reg, &instance, &CUTS_BATTLES).unwrap();
     bake::shapes::property(&ordinary, reg, &instance, 16).unwrap();
     bake::testing::check_dataset(&bake::testing::fixed_campaign(), reg, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, reg, &instance, &CUTS_BATTLES, 1, "3573 bytes 50874ee11120515353d6da45ba57e7fbe43252d1e28b37e06e4dd2687aae27e1");
+    bake::testing::assert_pin(&ordinary, reg, &instance, &CUTS_BATTLES, 2, "3716 bytes 2176e1a327daf7b5e8dbde6e7d0b0fa548003bab585ec73b4f121dd9fdde26df");
 }
 
 #[test]
@@ -575,9 +602,38 @@ fn land_battles_view_projects_pair_columns_live_marker_flags_gaps_and_empty() {
     assert!(model.column("casualties").is_some());
     assert!(model.column("ic").is_some());
     assert!(model.column("divisions").is_some());
+    let (battle_col, province_col) = (model.column("battle").unwrap(), model.column("province").unwrap());
+    let shown: Vec<(Option<String>, Option<String>)> = (0..4)
+        .map(|row| {
+            let battle = match model.rows().cell(row, battle_col) {
+                TableCell::Who(who) => who.name.text().map(|t| t.as_str().to_owned()),
+                _ => None,
+            };
+            let province = match model.rows().cell(row, province_col) {
+                TableCell::Text(text, _) => text.text().map(|t| t.as_str().to_owned()),
+                _ => None,
+            };
+            (battle, province)
+        })
+        .collect();
+    let row = |battle: &str, province: &str| (Some(battle.to_owned()), Some(province.to_owned()));
+    assert_eq!(
+        shown,
+        [
+            row("Battle of Vorn Crossing", "Vorn Lowlands"),
+            row("Battle of Brel Ridge", "Brel Highlands"),
+            row("2nd Battle of Brel Ridge", "Brel Highlands"),
+            row("2nd Battle of Vorn Crossing", "Vorn Lowlands"),
+        ],
+        "each battle is named for its place and numbered as it began, with the province beside it"
+    );
+    assert_eq!(
+        [1, 2, 3, 4, 11, 12, 13, 21, 22, 23, 101, 111].map(battles_log_view::ordinal),
+        ["1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "22nd", "23rd", "101st", "111th"].map(str::to_owned)
+    );
 
     assert_eq!(model.rows().key(0).as_str(), "2-0");
-    assert_eq!(model.rows().key(3).as_str(), "22-0");
+    assert_eq!(model.rows().key(3).as_str(), "22-3", "a battle after the gap keeps counting ids on the same line");
     assert!(!model.rows().info(0).live);
     assert!(model.rows().info(3).live);
     let side_tips: Vec<(&str, Option<&str>, bool)> = model
