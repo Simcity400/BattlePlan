@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use recording_format::scan::{column_at, log_at};
-use recording_format::writer::cycle::{Image, Layout, layout};
+use recording_format::writer::cycle::{Image, Pending, Layout, Spent, layout};
 use recording_format::{Codec, Field, HOURS_A_YEAR, Hour, OwnedCell, ReadAt, RecordingFile, Revision, RunId, RunStart, Shape, Sink, StartReason};
 use replay_columnar::manifest::Status;
 use replay_columnar::state::{Cell as Put, Kind as Held};
@@ -97,7 +97,75 @@ fn superseded(bytes: &[u8]) -> u64 {
     opened(bytes).census().expect("its census").by_part().get(&recording_format::census::Part::Superseded).copied().unwrap_or(0)
 }
 
-const TIMINGS: [Timing; 3] = [Timing::Inline { after: 0 }, Timing::Inline { after: 2 }, Timing::Background];
+const TIMINGS: [Timing; 2] = [Timing::Inline, Timing::Background];
+
+struct Stepped {
+    spent: Arc<Spent>,
+    asks: std::sync::Mutex<Asks>,
+    changed: std::sync::Condvar,
+}
+
+#[derive(Default)]
+struct Asks {
+    answered: u64,
+    laid_before: Vec<u64>,
+}
+
+impl Stepped {
+    fn new(spent: &Arc<Spent>) -> Arc<Stepped> {
+        Arc::new(Stepped { spent: Arc::clone(spent), asks: std::sync::Mutex::default(), changed: std::sync::Condvar::new() })
+    }
+
+    fn answer(&self, asks: u64) {
+        let mut steps = self.asks.lock().expect("the gate");
+        let until = steps.answered + asks;
+        while steps.answered < until {
+            if steps.laid_before.len() as u64 > steps.answered {
+                steps.answered += 1;
+                self.changed.notify_all();
+            } else {
+                steps = self.changed.wait(steps).expect("the gate");
+            }
+        }
+    }
+
+    fn asked(&self) -> Vec<u64> {
+        self.asks.lock().expect("the gate").laid_before.clone()
+    }
+}
+
+impl Pace for Stepped {
+    fn wait(&self, urgent: &AtomicBool) -> bool {
+        let mut steps = self.asks.lock().expect("the gate");
+        steps.laid_before.push(self.spent.pieces.load(Ordering::Acquire));
+        let ask = steps.laid_before.len() as u64;
+        self.changed.notify_all();
+        while steps.answered < ask && !urgent.load(Ordering::Acquire) {
+            steps = self.changed.wait(steps).expect("the gate");
+        }
+        true
+    }
+
+    fn wake(&self) {
+        let _steps = self.asks.lock().expect("the gate");
+        self.changed.notify_all();
+    }
+}
+
+fn assert_asked_before_every_piece(gate: &Stepped, what: &str) {
+    let asked = gate.asked();
+    assert!(!asked.is_empty(), "{what}: the background passes asked the game's gate");
+    for (ask, laid) in asked.iter().enumerate() {
+        assert_eq!(*laid, ask as u64, "{what}: the gate's ask {ask} came after {laid} pieces were laid: a piece was laid without the game's answer");
+    }
+}
+
+fn pieces_laid_from(bytes: &[u8], pending: Pending, budget: u64) -> u64 {
+    let spent = Spent::default();
+    let input = opened(&bytes[..pending.length as usize]);
+    layout(&input, pending.from, &Layout { codec: Codec::Packed, budget, threads: 1, chains: CHAINS, pace: &|| true, spent: Some(&spent) }).expect("the image laid out at the snapshot");
+    spent.pieces.load(Ordering::Acquire)
+}
 
 #[test]
 fn what_the_recorder_held_each_hour_reads_back_exactly_from_a_recording_compacted_while_it_was_written() {
@@ -135,7 +203,8 @@ struct Crashing {
     synced: Vec<u8>,
     ops: u64,
     stop: u64,
-    states: Vec<(u64, u64)>,
+    states: Option<Vec<(u64, u64)>>,
+    kept: Option<Vec<(Vec<u8>, Vec<u8>)>>,
 }
 
 fn hash_of(bytes: &[u8]) -> u64 {
@@ -146,18 +215,33 @@ fn hash_of(bytes: &[u8]) -> u64 {
 }
 
 impl Crashing {
-    fn after(stop: u64) -> Crashing {
-        Crashing { bytes: Vec::new(), synced: Vec::new(), ops: 0, stop, states: Vec::new() }
+    fn holding(bytes: Vec<u8>) -> Crashing {
+        Crashing::stopping(bytes, u64::MAX)
     }
 
-    fn holding(bytes: Vec<u8>) -> Crashing {
-        Crashing { synced: bytes.clone(), bytes, ops: 0, stop: u64::MAX, states: Vec::new() }
+    fn stopping(bytes: Vec<u8>, stop: u64) -> Crashing {
+        Crashing { synced: bytes.clone(), bytes, ops: 0, stop, states: None, kept: None }
+    }
+
+    fn unbroken(bytes: Vec<u8>) -> Crashing {
+        Crashing { states: Some(Vec::new()), ..Crashing::holding(bytes) }
+    }
+
+    fn keeping() -> Crashing {
+        Crashing { kept: Some(Vec::new()), ..Crashing::holding(Vec::new()) }
+    }
+
+    fn state_after(&self, op: u64) -> (u64, u64) {
+        self.states.as_ref().expect("the unbroken recorder's states")[op as usize - 1]
     }
 
     fn tick(&mut self) -> io::Result<()> {
         self.ops += 1;
-        if self.stop == u64::MAX {
-            self.states.push((hash_of(&self.bytes), hash_of(&self.synced)));
+        if let Some(states) = &mut self.states {
+            states.push((hash_of(&self.bytes), hash_of(&self.synced)));
+        }
+        if let Some(kept) = &mut self.kept {
+            kept.push((self.bytes.clone(), self.synced.clone()));
         }
         if self.ops >= self.stop { Err(io::Error::other("the recorder stops here")) } else { Ok(()) }
     }
@@ -236,21 +320,30 @@ fn take_up_cycled(survived: Vec<u8>, history: &History, settings: &Settings, mad
 
 fn crash_cycled(history: &History, settings: &Settings, made: &dyn Fn() -> Cycles, every: u64) {
     let mut cycles = made();
-    let (sink, result) = record_cycled(Crashing::after(u64::MAX), history, settings, &mut cycles, &crashing_reader);
+    let (sink, result) = record_cycled(Crashing::unbroken(Vec::new()), history, settings, &mut cycles, &crashing_reader);
     result.expect("an unbroken recording");
     let unbroken = sink.expect("the recording's bytes");
-    assert!(installed(&mut cycles) > 1, "the history is compacted more than once while it is written");
+    let installs = cycles.take_outcomes().iter().filter(|outcome| matches!(outcome, Outcome::Installed { .. })).count();
+    assert!(installs > 1, "the history is compacted more than once while it is written ({installs} installs)");
+    let (again, result) = record_cycled(Crashing::keeping(), history, settings, &mut made(), &crashing_reader);
+    result.expect("the same recording written again");
+    let kept = again.expect("the recording's bytes").kept.expect("every state it held");
+    assert_eq!(kept.len() as u64, unbroken.ops, "written again, the recorder writes and syncs as often");
+    let mut taken: Vec<Option<&[u8]>> = Vec::new();
     let mut stop = 2;
     while stop <= unbroken.ops {
-        let (sink, result) = record_cycled(Crashing::after(stop), history, settings, &mut made(), &crashing_reader);
-        assert!(result.is_err(), "the recorder stops after operation {stop}");
-        let stopped = sink.expect("the sink outlives the stop");
-        let (state, synced) = unbroken.states[stop as usize - 1];
-        assert_eq!(hash_of(&stopped.bytes), state, "what survives operation {stop} is what the unbroken recorder held after it");
-        assert_eq!(hash_of(&stopped.synced), synced, "what survives operation {stop} once unsynced bytes are lost is what the unbroken recorder had synced");
+        let (bytes, synced) = &kept[stop as usize - 1];
+        let (state, synced_state) = unbroken.state_after(stop);
+        assert_eq!(hash_of(bytes), state, "written again, what the recorder holds after operation {stop}, which is what survives a stop there, is what it held the first time");
+        assert_eq!(hash_of(synced), synced_state, "written again, what the recorder had synced after operation {stop}, which survives a stop there once unsynced bytes are lost, is what it had synced the first time");
         for lost in [false, true] {
-            let survived = if lost { stopped.synced.clone() } else { stopped.bytes.clone() };
-            let finished = take_up_cycled(survived, history, settings, made);
+            let survived = if lost { synced } else { bytes };
+            let committed = RecordingFile::open(Arc::new(survived.clone())).ok().map(|file| &survived[..file.revision().length as usize]);
+            if taken.contains(&committed) {
+                continue;
+            }
+            taken.push(committed);
+            let finished = take_up_cycled(survived.clone(), history, settings, made);
             assert!(finished == unbroken.bytes, "stopped after operation {stop} (unsynced lost: {lost}), taken up and finished, the file is the unbroken one");
         }
         stop += every;
@@ -262,9 +355,11 @@ fn a_recorder_stopped_after_any_write_or_sync_of_a_compaction_while_recording_ta
     for seed in 0..2u64 {
         let history = history(seed, 40 + seed as Hour, 70);
         for rule in RULES {
-            let made = move || cycled(Timing::Inline { after: 0 }, 10 + seed, if seed == 1 { 64 } else { u64::MAX });
-            crash_cycled(&history, &settings(Cadence { hours: 5, bytes: u64::MAX }, rule), &made, 1);
-            crash_cycled(&history, &settings(Cadence { hours: 24, bytes: 700 }, rule), &made, 3);
+            for timing in TIMINGS {
+                let made = move || cycled(timing, 10 + seed, if seed == 1 { 64 } else { u64::MAX });
+                crash_cycled(&history, &settings(Cadence { hours: 5, bytes: u64::MAX }, rule), &made, 1);
+                crash_cycled(&history, &settings(Cadence { hours: 24, bytes: 700 }, rule), &made, 3);
+            }
         }
     }
 }
@@ -372,17 +467,6 @@ fn the_hour_loop_writes_and_syncs_the_same_with_compaction_running() {
     }
 }
 
-struct Counted {
-    waits: AtomicU64,
-}
-
-impl Pace for Counted {
-    fn wait(&self, _urgent: &AtomicBool) -> bool {
-        self.waits.fetch_add(1, Ordering::Relaxed);
-        true
-    }
-}
-
 fn tail_raw(bytes: &[u8], from: u64) -> u64 {
     let file = opened(bytes);
     let mut raw = 0;
@@ -418,57 +502,78 @@ fn a_compaction_re_encodes_at_most_its_tail_waits_for_the_game_before_every_piec
     let history = history(21, 30, 600);
     let settings = settings(Cadence { hours: 4, bytes: u64::MAX }, RULES[1]);
     let budget = 160;
-    let pace = Arc::new(Counted { waits: AtomicU64::new(0) });
-    let mut cycles = cycled(Timing::Inline { after: 0 }, 24, budget);
-    cycles.paced(pace.clone());
+    let mut cycles = cycled(Timing::Background, 24, budget);
+    let gate = Stepped::new(cycles.spent());
+    cycles.paced(gate.clone());
     let (mut writer, mut store) = begun(Vec::new(), &history, &settings).expect("a new recording");
-    let mut checked = 0;
+    let (mut checked, mut laid_tail) = (0, None);
     for at in 0..history.steps.len() {
         if !step(&mut writer, &mut store, &history, at).expect("an hour written") {
             continue;
         }
-        let settled = writer.file().settled().expect("the settled record");
-        let tail = tail_raw(writer.sink(), settled.settled);
         let spent = Arc::clone(cycles.spent());
         let before = spent.encoded.load(Ordering::Acquire);
         cycles.at_commit(&mut writer, &vec_reader).expect("a compaction step");
         let encoded = spent.encoded.load(Ordering::Acquire) - before;
-        assert!(encoded <= tail, "hour {at}: a compaction encoded {encoded} bytes, more than the {tail} raw bytes of its tail");
+        match laid_tail.take() {
+            Some(tail) => assert!(encoded <= tail, "hour {at}: a compaction encoded {encoded} bytes, more than the {tail} raw bytes of its tail"),
+            None => assert_eq!(encoded, 0, "hour {at}: a pass the game holds at its gate encodes nothing before its install point"),
+        }
         if installed(&mut cycles) > 0 {
             let now = writer.file().settled().expect("the settled record");
-            let logs = open_logs(writer.sink(), now.settled);
+            let logs = open_logs(writer.sink(), now.settled..now.pieces);
             let pieces = now.pieces - now.settled - logs;
             assert!(pieces <= budget, "hour {at}: the tail's open pieces and blocks hold {pieces} bytes, more than the budget of {budget}");
             checked += 1;
         }
+        if cycles.running() {
+            let pending = writer.file().pending().expect("the pending cycle's record").expect("a pass under way is recorded in the recording");
+            laid_tail = Some(tail_raw(&writer.sink()[..pending.length as usize], pending.from));
+        }
     }
     writer.finish_run(b"the caller's own state").expect("the run finishes");
-    let spent = cycles.spent();
-    let (pieces, paced) = (spent.pieces.load(Ordering::Acquire), spent.paced.load(Ordering::Acquire));
+    cycles.stop();
     assert!(checked > 3, "the budget was checked after {checked} compactions");
-    assert!(pieces > 0 && paced == pieces, "the game's gate was asked before each of {pieces} pieces ({paced})");
-    let _ = pace.waits.load(Ordering::Acquire);
+    assert_asked_before_every_piece(&gate, "held at the gate until its install point");
 }
 
 #[test]
 fn a_compaction_in_the_background_waits_for_the_game_before_every_piece() {
     let history = history(22, 30, 400);
     let settings = settings(Cadence { hours: 4, bytes: u64::MAX }, RULES[0]);
-    let pace = Arc::new(Counted { waits: AtomicU64::new(0) });
-    let mut cycles = cycled(Timing::Background, 24, 160);
-    cycles.paced(pace.clone());
-    let (mut writer, mut store) = begun(Vec::new(), &history, &settings).expect("a new recording");
-    for at in 0..history.steps.len() {
-        if step(&mut writer, &mut store, &history, at).expect("an hour written") {
+    let budget = 160;
+    let mut files = Vec::new();
+    for answered in [true, false] {
+        let what = if answered { "the game answered every ask before the install point" } else { "the game answered no ask, the install point needed it" };
+        let mut cycles = cycled(Timing::Background, 24, budget);
+        let gate = Stepped::new(cycles.spent());
+        cycles.paced(gate.clone());
+        let (mut writer, mut store) = begun(Vec::new(), &history, &settings).expect("a new recording");
+        let mut passes = 0;
+        for at in 0..history.steps.len() {
+            if !step(&mut writer, &mut store, &history, at).expect("an hour written") {
+                continue;
+            }
             cycles.at_commit(&mut writer, &vec_reader).expect("a compaction step");
+            if !cycles.running() {
+                continue;
+            }
+            passes += 1;
+            if answered {
+                let pending = writer.file().pending().expect("the pending cycle's record").expect("a pass under way is recorded in the recording");
+                gate.answer(pieces_laid_from(writer.sink(), pending, budget));
+            }
         }
+        writer.finish_run(b"the caller's own state").expect("the run finishes");
+        cycles.end(&mut writer, &vec_reader).expect("the session's end");
+        assert!(passes > 1, "{what}: {passes} background passes");
+        let outcomes = cycles.take_outcomes();
+        assert!(outcomes.iter().all(|outcome| matches!(outcome, Outcome::Installed { .. })), "{what}: every pass that reached its install point was installed: {outcomes:?}");
+        assert_asked_before_every_piece(&gate, what);
+        files.push(writer.into_sink());
     }
-    writer.finish_run(b"the caller's own state").expect("the run finishes");
-    cycles.end(&mut writer, &vec_reader).expect("the session's end");
-    let background = cycles.spent().paced.load(Ordering::Acquire);
-    assert!(background > 0, "background compactions laid pieces");
-    assert!(pace.waits.load(Ordering::Acquire) > 0, "and asked the game's gate before them");
-    check_every_hour(writer.into_sink(), &history);
+    assert!(files[0] == files[1], "a pass the game let finish before its install point and one it held until the install point leave the same file: {} bytes against {}", files[0].len(), files[1].len());
+    check_every_hour(files.swap_remove(0), &history);
 }
 
 fn live_reader(sink: &SharedFile) -> io::Result<Arc<dyn ReadAt + Send + Sync>> {
@@ -486,7 +591,7 @@ fn long_session(days: usize, budget: u64) -> Long {
     let first = 1_000;
     let mut steps = Steps::new(5, first);
     let settings = settings(super::Cadence::RECORDING, RULES[0]);
-    let mut cycles = cycled(Timing::Inline { after: 0 }, CYCLE_HOURS, budget);
+    let mut cycles = cycled(Timing::Inline, CYCLE_HOURS, budget);
     let mut writer = HourWriter::create(SharedFile(Arc::default()), settings, Box::new(NoForms)).expect("a new recording");
     let mut store = fresh_store();
     store.begin_run(first);
@@ -517,13 +622,13 @@ fn long_session(days: usize, budget: u64) -> Long {
     Long { writer, store, cycles, peaks }
 }
 
-fn open_logs(bytes: &[u8], from: u64) -> u64 {
+fn open_logs(bytes: &[u8], within: std::ops::Range<u64>) -> u64 {
     let file = opened(bytes);
     let mut held = 0;
     for run in file.runs() {
         let dir = file.run_dir(run.run).expect("the run's directory");
         for table in &dir.tables {
-            held += table.log_blocks.iter().filter(|block| block.extent.offset >= from && (block.rows as usize) < recording_format::writer::LOG_BLOCK_ROWS).map(|block| u64::from(block.extent.stored)).sum::<u64>();
+            held += table.log_blocks.iter().filter(|block| within.contains(&block.extent.offset) && (block.rows as usize) < recording_format::writer::LOG_BLOCK_ROWS).map(|block| u64::from(block.extent.stored)).sum::<u64>();
         }
     }
     held
@@ -631,7 +736,7 @@ fn with_the_game_never_idle_the_recording_is_still_compacted_and_its_end_stays_b
     }
     most = most.max(since);
     assert!(count >= 3, "with the game's gate shut, the recording is still compacted ({count} times)");
-    assert!(most <= 2 * every + 24, "with the game's gate shut, a compaction is installed at least every {} hours ({most})", 2 * every + 24);
+    assert!(most <= every + 24, "with the game's gate shut, a compaction is installed at the commit after it falls due, at least every {} hours ({most})", every + 24);
     writer.finish_run(b"the caller's own state").expect("the run finishes");
     cycles.end(&mut writer, &vec_reader).expect("the session's end");
     assert_eq!(superseded(writer.sink()), 0, "the ended recording holds no dead byte");
@@ -687,7 +792,7 @@ fn a_reader_on_an_older_revision_reads_right_or_is_told_superseded_across_a_comp
     let history = history(17, 200, 240);
     let settings = settings(Cadence { hours: 6, bytes: u64::MAX }, RULES[1]);
     let shared = SharedFile(Arc::default());
-    let mut cycles = cycled(Timing::Inline { after: 0 }, 30, 128);
+    let mut cycles = cycled(Timing::Inline, 30, 128);
     let (mut writer, mut store) = begun(shared.clone(), &history, &settings).expect("a new recording");
     let mut readers: Vec<(RecordingFile, usize)> = Vec::new();
     let (mut answered, mut superseded) = (0, 0);
@@ -768,7 +873,7 @@ fn same_reads_every(a: &[u8], b: &[u8], what: &str, stride: usize) {
             .root()
             .named
             .iter()
-            .filter(|(name, _)| name != recording_format::writer::cycle::SETTLED)
+            .filter(|(name, _)| ![recording_format::writer::cycle::SETTLED, recording_format::writer::cycle::PENDING].contains(&name.as_str()))
             .map(|(name, _)| (name.clone(), file.named(name).expect("a named section")))
             .collect();
         held.sort();
@@ -893,7 +998,9 @@ fn a_compaction_laid_out_before_the_loop_writes_year_pages_is_installed_and_its_
     let first = 1_000;
     let settings = wide_settings();
     let (every, budget) = (2 * 24, 64 << 10);
-    let mut cycles = cycled(Timing::Inline { after: 1 }, every, budget);
+    let mut cycles = cycled(Timing::Background, every, budget);
+    let gate = Stepped::new(cycles.spent());
+    cycles.paced(gate.clone());
     let shared = SharedFile(Arc::default());
     let mut writer = HourWriter::create(shared.clone(), settings.clone(), Box::new(NoForms)).expect("a new recording");
     let mut reference = HourWriter::create(Vec::new(), settings, Box::new(NoForms)).expect("the recording written without compaction");
@@ -901,7 +1008,7 @@ fn a_compaction_laid_out_before_the_loop_writes_year_pages_is_installed_and_its_
     store.begin_run(first);
     writer.begin_run(RUN, BRANCH, start(first), None).expect("the run begins");
     reference.begin_run(RUN, BRANCH, start(first), None).expect("the run begins");
-    let (mut snapshot, mut installed_at) = (None::<(u64, u64)>, 0usize);
+    let (mut snapshot, mut laid, mut installed_at) = (None::<(u64, u64)>, None::<(usize, u64, u64)>, 0usize);
     let (mut late, mut dropped, mut installs, mut widest) = (0, 0, 0, 0);
     let (mut encoded_all, mut peaks) = (0u64, Vec::new());
     for at in 0..DAYS_PAST_A_YEAR * 24 {
@@ -929,6 +1036,15 @@ fn a_compaction_laid_out_before_the_loop_writes_year_pages_is_installed_and_its_
         cycles.at_commit(&mut writer, &live_reader).expect("a compaction step");
         let encoded = spent.encoded.load(Ordering::Acquire) - before;
         encoded_all += encoded;
+        let held = spent.held.load(Ordering::Acquire);
+        match laid.take() {
+            Some((laid_at, tail, tail_bytes)) => {
+                assert!(encoded <= tail + tail / 50, "hour {laid_at}: a compaction encoded {encoded} bytes, more than the {tail} raw bytes of its tail and 2%");
+                assert!(held <= tail_bytes, "hour {laid_at}: a compaction held {held} bytes at once, more than the {tail_bytes} bytes of its tail");
+                peaks.push((laid_at, held));
+            }
+            None => assert_eq!(encoded, 0, "hour {at}: a pass the game holds at its gate encodes nothing before its install point"),
+        }
         for outcome in cycles.take_outcomes() {
             match outcome {
                 Outcome::Dropped => dropped += 1,
@@ -941,7 +1057,7 @@ fn a_compaction_laid_out_before_the_loop_writes_year_pages_is_installed_and_its_
                     }
                     let now = writer.file().settled().expect("the settled record");
                     let bytes = shared.0.lock().expect("the file").clone();
-                    let pieces = now.pieces - now.settled - open_logs(&bytes, now.settled);
+                    let pieces = now.pieces - now.settled - open_logs(&bytes, now.settled..now.pieces);
                     assert!(pieces <= budget, "hour {at}: the tail's open pieces and blocks hold {pieces} bytes after an install, more than the budget of {budget}");
                 }
                 Outcome::Failed(why) => panic!("hour {at}: a compaction failed: {why}"),
@@ -950,11 +1066,7 @@ fn a_compaction_laid_out_before_the_loop_writes_year_pages_is_installed_and_its_
         match (cycles.running(), snapshot) {
             (true, None) => {
                 let bytes = shared.0.lock().expect("the file").clone();
-                let tail = tail_raw(&bytes, from);
-                assert!(encoded <= tail + tail / 50, "hour {at}: a compaction encoded {encoded} bytes, more than the {tail} raw bytes of its tail and 2%");
-                let held = spent.held.load(Ordering::Acquire);
-                assert!(held <= length - from, "hour {at}: a compaction held {held} bytes at once, more than the {} bytes of its tail", length - from);
-                peaks.push((at, held));
+                laid = Some((at, tail_raw(&bytes[..length as usize], from), length - from));
                 snapshot = Some((length, from));
             }
             (false, _) => snapshot = None,
@@ -976,6 +1088,7 @@ fn a_compaction_laid_out_before_the_loop_writes_year_pages_is_installed_and_its_
     let bytes = shared.0.lock().expect("the file").clone();
     assert_eq!(superseded(&bytes), 0, "the ended recording holds no dead byte");
     same_reads_every(&bytes, &reference.into_sink(), "compacted while its year pages were written", 5);
+    assert_asked_before_every_piece(&gate, "held at the gate until its install point");
     drop(store);
 }
 
@@ -999,7 +1112,7 @@ fn install_settled<S: Sink + Send>(writer: &mut HourWriter<S>, image: Image) -> 
 fn session_with_late_pages() -> (Vec<u8>, u64, u64, Settings) {
     let first = 1_000;
     let settings = wide_settings();
-    let mut cycles = cycled(Timing::Inline { after: 0 }, CYCLE_HOURS, TAIL_BUDGET);
+    let mut cycles = cycled(Timing::Inline, CYCLE_HOURS, TAIL_BUDGET);
     let shared = SharedFile(Arc::default());
     let mut writer = HourWriter::create(shared.clone(), settings.clone(), Box::new(NoForms)).expect("a new recording");
     let mut store = wide_store();
@@ -1048,16 +1161,16 @@ fn take_up_install(survived: Vec<u8>, settings: &Settings, snapshot: u64, from: 
 fn a_recorder_stopped_after_any_write_of_an_install_that_carries_year_pages_written_since_its_snapshot_takes_up_and_installs_the_same_file() {
     let (bytes, snapshot, from, settings) = session_with_late_pages();
     let before = opened(&bytes).revision().number;
-    let mut writer = resumed(Crashing::holding(bytes.clone()), &settings);
+    let mut writer = resumed(Crashing::unbroken(bytes.clone()), &settings);
     let installed = install_settled(&mut writer, laid(&bytes, snapshot, from)).expect("the install");
     assert!(installed.is_some(), "a compaction is installed over the year pages written since its snapshot");
     let unbroken = writer.into_sink();
     same_reads_every(&bytes, &unbroken.bytes, "installed over year pages written since its snapshot", 3);
     for stop in 1..=unbroken.ops {
-        let mut writer = resumed(Crashing { bytes: bytes.clone(), synced: bytes.clone(), ops: 0, stop, states: Vec::new() }, &settings);
+        let mut writer = resumed(Crashing::stopping(bytes.clone(), stop), &settings);
         assert!(install_settled(&mut writer, laid(&bytes, snapshot, from)).is_err(), "the recorder stops after operation {stop}");
         let stopped = writer.into_sink();
-        let (state, synced) = unbroken.states[stop as usize - 1];
+        let (state, synced) = unbroken.state_after(stop);
         assert_eq!(hash_of(&stopped.bytes), state, "what survives operation {stop} is what the unbroken install held after it");
         assert_eq!(hash_of(&stopped.synced), synced, "what survives operation {stop} once unsynced bytes are lost is what the unbroken install had synced");
         for lost in [false, true] {
