@@ -12419,6 +12419,7 @@ dependencies = [
  "either",
  "engine-executable",
  "engine-native-land",
+ "job-priority",
  "rayon",
  "recorder-derive-framework",
  "recording-format",

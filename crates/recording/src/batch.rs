@@ -397,6 +397,14 @@ pub(crate) fn has_values(standing: &Standing) -> bool {
     matches!(standing, Standing::Complete | Standing::Truncated { .. })
 }
 
+fn holding(epochs: &[EpochEntry], hour: Hour) -> Option<usize> {
+    let closing = epochs.partition_point(|entry| entry.first < hour);
+    match closing.checked_sub(1) {
+        Some(at) if epochs[at].last >= hour => Some(at),
+        _ => epochs.get(closing).filter(|entry| entry.first == hour).map(|_| closing).or_else(|| closing.checked_sub(1)),
+    }
+}
+
 fn located(view: &View<'_>, run: &RunInfo, table: &TableInfo, column: ColumnId, hour: Hour) -> Option<Result<EntryRef, Refusal>> {
     let none = || Refusal::refused("damaged", format!("no epoch of {} holds hour {hour}", table.title));
     if table.years == 0 {
@@ -405,8 +413,7 @@ fn located(view: &View<'_>, run: &RunInfo, table: &TableInfo, column: ColumnId, 
     let mut year = run.year_of(hour).min(table.years - 1);
     loop {
         let Some(Held::Page(page)) = view.get(&Item::Page { run: run.id, column, year }) else { return None };
-        let at = page.epochs.partition_point(|entry| entry.first <= hour);
-        if let Some(at) = at.checked_sub(1) {
+        if let Some(at) = holding(&page.epochs, hour) {
             return Some(if page.epochs[at].last >= hour { Ok(EntryRef { page, at }) } else { Err(none()) });
         }
         if year == 0 {
@@ -496,8 +503,7 @@ impl<'r> Ctx<'r> {
         let mut year = run.year_of(hour).min(table.years - 1);
         loop {
             let page = self.page(run.id, column, year)?;
-            let at = page.epochs.partition_point(|entry| entry.first <= hour);
-            if let Some(at) = at.checked_sub(1) {
+            if let Some(at) = holding(&page.epochs, hour) {
                 return if page.epochs[at].last >= hour { Ok(EntryRef { page, at }) } else { Err(none()) };
             }
             if year == 0 {
@@ -522,6 +528,12 @@ impl<'r> Ctx<'r> {
         };
         self.held().insert(key, result.clone());
         result
+    }
+
+    fn closing(&self, need: &Need, first: Hour) -> Option<Arc<Epoch>> {
+        let (run, table) = self.table(need.run, need.table).ok()?;
+        let entry = self.entry(run, table, need.column, first).ok().filter(|entry| entry.first < first && entry.last == first)?;
+        self.epoch_chunks(need.run, need.column, &entry, need.chunks).ok()
     }
 
     pub fn epoch_at(&self, run: &RunInfo, table: &TableInfo, column: ColumnId, hour: Hour) -> Result<(EntryRef, Arc<Epoch>), Refusal> {
@@ -655,7 +667,8 @@ impl<'r> Ctx<'r> {
                     self.admit()?;
                     self.inner.source.cursor(need.run, need.column, entry, plane, reuse).map_err(|error| unreadable(&error).into())
                 };
-                let plane = lane.serve(need.kind, entry.first, epoch, need.hour, self.follow, &self.inner.work, open);
+                let via = (epoch.is_some() && lane.crossing(entry.first, self.follow)).then(|| self.closing(need, entry.first)).flatten();
+                let plane = lane.serve(need.kind, entry.first, epoch, via.as_deref(), need.hour, self.follow, &self.inner.work, open);
                 lane.served.push(plane);
             }
         };

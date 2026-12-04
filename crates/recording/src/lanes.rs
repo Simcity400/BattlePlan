@@ -41,10 +41,14 @@ impl Buffer {
         Arc::strong_count(&self.plane) == 1 && Arc::weak_count(&self.plane) == 0
     }
 
+    fn meets(&self, epoch: Hour) -> bool {
+        self.epoch.is_some_and(|held| held < epoch) && self.hour == epoch
+    }
+
     fn cost(&self, epoch: Hour, hour: Hour) -> u64 {
         if self.epoch == Some(epoch) && self.hour == hour {
             0
-        } else if self.epoch == Some(epoch) && self.hour < hour {
+        } else if (self.epoch == Some(epoch) || self.meets(epoch)) && self.hour < hour {
             1 + u64::try_from(i64::from(hour) - i64::from(self.hour)).unwrap_or(u64::MAX - 1)
         } else {
             u64::MAX
@@ -52,9 +56,10 @@ impl Buffer {
     }
 
     fn move_to(&mut self, first: Hour, epoch: Option<&Epoch>, hour: Hour, work: &Work, open: impl FnOnce(&mut Plane, Option<Box<dyn Cursor>>) -> Result<Box<dyn Cursor>, Refusal>) -> Result<(), Refusal> {
-        let plane = Arc::get_mut(&mut self.plane).expect("a buffer is moved only while no answer holds it");
+        let meets = epoch.is_some() && self.meets(first) && self.hour <= hour;
         let forward = self.epoch == Some(first) && self.hour <= hour;
-        let rebuilt = !(forward && (self.decoding || epoch.is_some_and(|epoch| self.cursor <= epoch.changes.through(hour))));
+        let rebuilt = !(meets || (forward && (self.decoding || epoch.is_some_and(|epoch| self.cursor <= epoch.changes.through(hour)))));
+        let plane = Arc::get_mut(&mut self.plane).expect("a buffer is moved only while no answer holds it");
         let from = Some((self.hour, hour));
         let moved = if forward && self.decoding && self.finished {
             plane.track(from);
@@ -64,7 +69,10 @@ impl Buffer {
             decoder.advance(plane, hour).map_err(refusal)
         } else if let Some(epoch) = epoch {
             let target = epoch.changes.through(hour);
-            if forward && !self.decoding && self.cursor <= target {
+            if meets {
+                plane.track_on(self.hour, hour);
+                plane.apply(&epoch.changes, 0..target);
+            } else if forward && !self.decoding && self.cursor <= target {
                 plane.track(from);
                 if self.cursor < target {
                     plane.apply(&epoch.changes, self.cursor..target);
@@ -177,8 +185,12 @@ impl Lane {
         self.buffers.is_empty()
     }
 
-    #[expect(clippy::too_many_arguments, reason = "the plane's kind, the epoch and hour it is moved to, which follower asks it, the reader's work counters and the decoder it may open")]
-    pub fn serve(&mut self, kind: Kind, first: Hour, epoch: Option<&Epoch>, hour: Hour, follow: Option<Follow>, work: &Work, open: impl FnOnce(&mut Plane, Option<Box<dyn Cursor>>) -> Result<Box<dyn Cursor>, Refusal>) -> Result<Arc<Plane>, Refusal> {
+    pub fn crossing(&self, first: Hour, follow: Option<Follow>) -> bool {
+        follow.is_some() && self.buffers.iter().any(|buffer| buffer.free() && buffer.followed == follow && buffer.epoch.is_some_and(|held| held < first) && buffer.hour < first)
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "the plane's kind, the epoch and hour it is moved to, the epoch that closes where it opens, which follower asks it, the reader's work counters and the decoder it may open")]
+    pub fn serve(&mut self, kind: Kind, first: Hour, epoch: Option<&Epoch>, via: Option<&Epoch>, hour: Hour, follow: Option<Follow>, work: &Work, open: impl FnOnce(&mut Plane, Option<Box<dyn Cursor>>) -> Result<Box<dyn Cursor>, Refusal>) -> Result<Arc<Plane>, Refusal> {
         let moves = self.moves;
         if let Some(follow) = follow
             && self.followed[follow.at()] != moves
@@ -193,7 +205,7 @@ impl Lane {
             .iter()
             .enumerate()
             .filter(|(_, buffer)| buffer.used != moves && buffer.free() && (buffer.followed.is_none() || buffer.followed == follow))
-            .min_by_key(|(_, buffer)| (buffer.cost(first, hour), buffer.used))
+            .min_by_key(|(_, buffer)| (via.filter(|via| buffer.epoch == Some(via.first) && buffer.hour <= first).map_or_else(|| buffer.cost(first, hour), |_| 1 + u64::try_from(i64::from(hour) - i64::from(buffer.hour)).unwrap_or(u64::MAX - 1)), buffer.used))
             .map(|(at, _)| at);
         let at = match best {
             Some(at) => at,
@@ -205,7 +217,11 @@ impl Lane {
         let buffer = &mut self.buffers[at];
         buffer.used = moves;
         buffer.followed = follow.or(buffer.followed);
-        let moved = buffer.move_to(first, epoch, hour, work, open);
+        let crossed = match via.filter(|via| buffer.epoch == Some(via.first) && buffer.hour < first && via.last == first) {
+            Some(via) => buffer.move_to(via.first, Some(via), first, work, |_, _| Err(Refusal::Late)),
+            None => Ok(()),
+        };
+        let moved = crossed.and_then(|()| buffer.move_to(first, epoch, hour, work, open));
         self.direction = match self.last.map(|last| hour.cmp(&last)) {
             Some(std::cmp::Ordering::Greater) => 1,
             Some(std::cmp::Ordering::Less) => -1,
@@ -400,7 +416,7 @@ mod tests {
     fn read(lanes: &mut Lanes, work: &Work, epoch: &Epoch, table: u16, hours: &[i32], follow: Option<Follow>) {
         lanes.begin();
         let mut lane = lanes.take(key(table));
-        let served: Vec<Arc<Plane>> = hours.iter().map(|&hour| lane.serve(Kind::I64, 0, Some(epoch), hour, follow, work, |_, _| unreachable!("an epoch is held")).expect("served")).collect();
+        let served: Vec<Arc<Plane>> = hours.iter().map(|&hour| lane.serve(Kind::I64, 0, Some(epoch), None, hour, follow, work, |_, _| unreachable!("an epoch is held")).expect("served")).collect();
         drop(served);
         lanes.put_back(key(table), lane);
     }

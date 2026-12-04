@@ -170,27 +170,26 @@ impl ColumnWriter {
         self.pending = pending;
     }
 
+    fn open_at(&mut self, hour: Hour) {
+        let snapshot = encode_snapshot(self.kind, &self.numbers, &self.states, &self.bytes);
+        self.open = Some(OpenEpoch { first: hour, keys: self.numbers.len(), snapshot: Some(snapshot), run: ChangeRun::new(hour), written: hour, committed: 0, applied: 0 });
+    }
+
     fn settle(&mut self, hour: Hour, live: u64) -> Option<Piece> {
-        if self.open.is_none() {
-            let snapshot = encode_snapshot(self.kind, &self.numbers, &self.states, &self.bytes);
-            self.open = Some(OpenEpoch {
-                first: hour,
-                keys: self.numbers.len(),
-                snapshot: Some(snapshot),
-                run: ChangeRun::new(hour),
-                written: hour,
-                committed: 0,
-                applied: 0,
-            });
+        let Some(open) = self.open.as_ref() else {
+            self.open_at(hour);
             return None;
-        }
-        let open = self.open.as_ref()?;
+        };
         let held = match self.kind {
             ColumnKind::Number => live.saturating_mul(CloseRule::NUMBER_BYTES),
             ColumnKind::Bytes => self.held,
         };
-        let closes = open.first < hour && self.rule.closes(open.first, hour, open.applied, CloseRule::held_for(held));
-        if closes { self.close(hour) } else { None }
+        if !(open.first < hour && self.rule.closes(open.first, hour, open.applied, CloseRule::held_for(held))) {
+            return None;
+        }
+        let closed = self.close(hour);
+        self.open_at(hour);
+        closed
     }
 
     fn close(&mut self, last: Hour) -> Option<Piece> {

@@ -320,7 +320,7 @@ impl OnReader {
         let planned = planned.map(|mut plan| {
             let mut seeds = pre.run(deadline);
             work.batches += 1;
-            match guarded(|| plan.seed(&mut seeds, &self.facts, &mut work)) {
+            match guarded(|| plan.seed(&mut seeds, &self.reader, &self.facts, &mut work)) {
                 Ok(Ok(())) => Ok(plan),
                 Ok(Err(refusal)) => {
                     self.put_kept(plan.kept());
@@ -398,7 +398,7 @@ impl OnReader {
         let mut work = Work::default();
         let made = guarded(|| {
             let mut seeds = pre.run(deadline);
-            plan.seed(&mut seeds, &self.facts, &mut work).map_err(refusal)?;
+            plan.seed(&mut seeds, &self.reader, &self.facts, &mut work).map_err(refusal)?;
             let mut answers = batch.run(deadline);
             plan.assemble(&mut answers, &self.reader, asked, deadline, &self.facts, &mut work).map_err(|(refused_here, _)| refusal(refused_here))
         });
