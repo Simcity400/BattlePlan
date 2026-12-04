@@ -12,4 +12,5 @@ pub use facts::{Cols, Facts, Heading, Printed, Reached, Tick, compose, heading, 
 pub use family::{Meters, tooltip};
 pub use layout::{MeterLayout, MeterState, MeterTarget, Placed};
 pub use marks::list_key;
+pub use row::ChipSpot;
 pub use model::{BuildError, Figure, HeadingMut, Height, Media, MeterBuilder, MeterDelta, MeterModel, MeterMut, MeterSpec, Who, col};
