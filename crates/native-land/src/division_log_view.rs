@@ -4,10 +4,11 @@ use dataset::rows::reason;
 use views::common::COUNTRY as CHOSEN;
 use views::log::LogProgram;
 use views::series::{HOLDERS, Labels};
-use views::{Beside, Family, Options, Program, Read, View};
+use views::{Beside, Family, OptionKind, OptionSpec, Options, Program, Read, View};
+use widget_core::date::format_date_time;
 use widget_core::model::{Cell, Valid};
-use widget_core::{TextValue, Value};
-use widget_table::{Status, StatusMark, TableBuilder, TableModel, Tone, Who};
+use widget_core::{Text, TextValue, Value};
+use widget_table::{Status, StatusMark, TableBuilder, TableModel, TipLine, Tone, Who};
 
 use crate::division_log::{self, DIVISION_LOG};
 
@@ -16,8 +17,43 @@ const READS: &[Read] = &[Read { dataset: &DIVISION_LOG, params: &[] }, HOLDERS];
 pub const EMPTY: &str = "No recorded division events match these settings.";
 const MISSING_CELL: &str = "The division log holds no reading here";
 
+pub const EVENTS: OptionSpec = OptionSpec {
+    name: "events",
+    label: "Divisions",
+    kind: OptionKind::Choice { choices: &[("both", "Created and lost"), ("created", "Created"), ("lost", "Lost and transferred")], default: "both" },
+};
+
+pub const OBSERVED: &str = "Observed";
+pub const AFTER: &str = "First seen after";
+pub const KILLER_DIVISION: &str = "Killer division";
+
 fn filter(options: &Options) -> Option<Filter> {
-    views::log::country(&DIVISION_LOG, "country", options, CHOSEN.name)
+    let kind = match options.choice(EVENTS.name) {
+        "created" => Some(division_log::CREATED),
+        "lost" => Some(division_log::REMOVED),
+        _ => None,
+    };
+    let country = views::log::country(&DIVISION_LOG, "country", options, CHOSEN.name);
+    match (country, kind) {
+        (country, None) => country,
+        (None, Some(kind)) => Some(Filter::one(division_log::KIND as u8, kind)),
+        (Some(country), Some(kind)) => Some(Filter::new(division_log::COUNTRY_KIND as u8, country.values().iter().map(|&slot| division_log::country_kind(slot, kind)))),
+    }
+}
+
+fn dated(hour: i64) -> TextValue {
+    i32::try_from(hour).ok().and_then(|at| Text::new(format_date_time(at)).ok()).map_or_else(|| TextValue::NotRecorded(reason(MISSING_CELL)), TextValue::Known)
+}
+
+fn tips(cells: &[Cell], born: i32) -> Vec<TipLine> {
+    let mut lines = vec![TipLine::text(OBSERVED, dated(i64::from(born)))];
+    if let Cell::Int(after) = cells[division_log::AFTER] {
+        lines.push(TipLine::text(AFTER, dated(after)));
+    }
+    if let Cell::Text(id) = &cells[division_log::KILLER_DIVISION] {
+        lines.push(TipLine::text(KILLER_DIVISION, id.clone()));
+    }
+    lines
 }
 
 fn text(cell: &Cell) -> TextValue {
@@ -97,7 +133,8 @@ pub fn division_log_table(_options: &Options, page: &Page, beside: &Beside<'_>, 
             .flags(country, owner_flags)
             .text(place, text(&cells[division_log::PLACE]))
             .status(event, status(&cells[division_log::EVENT]))
-            .flags(killer, killer_flags);
+            .flags(killer, killer_flags)
+            .tips(tips(cells, o.born));
     }
     let shown = format!("{} division events", page.total);
     t.end_note(&shown);
@@ -116,7 +153,7 @@ pub static DEFAULT: View = View {
     label: "Log",
     family: Family::Table,
     reads: READS,
-    options: &[CHOSEN],
+    options: &[CHOSEN, EVENTS],
     choose: None,
     program: Program::Stamped(views::Stamped::Log(LogProgram { project: division_log_table, filter })),
 };
