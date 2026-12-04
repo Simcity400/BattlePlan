@@ -388,6 +388,10 @@ impl Map {
         held.ctx.request_repaint();
     }
 
+    pub fn crop(&mut self, viewport: [u32; 2], crop: crate::video_export::CropRect) {
+        self.held().viewer.video_crop = (!crop.is_full()).then_some((Some(viewport), crop));
+    }
+
     pub fn camera_mode(&mut self, mode: dashboard_core::protocol::CameraMode, overlays: bool) {
         let held = self.held();
         held.viewer.set_camera_mode(mode, overlays, &held.ctx);

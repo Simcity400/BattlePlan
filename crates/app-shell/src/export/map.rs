@@ -7,17 +7,20 @@ use scene_marks::{Fades, Rect, Scene};
 use scene_render::{BackdropSpec, GlassTier, Placement, Renderer, RendererOptions, WidgetId};
 use scene_style::{ColourRole, FamilyStyles, Scale, Tokens};
 use scene_text::TextSystem;
-use video_export::readiness::{Missing, Readiness};
+use video_export::readiness::{Missing, Readiness, Waiting};
 use video_export::schedule::frame_plan::{Absence, PlacementKey, PlannedFrame};
 use video_export::FrameKey;
 use viewer::embed::{self, Shot};
 use widget_core::body::{Body, Span, Subject};
 
+use super::stamp::Stamp;
 use super::{Control, Device, Run, Stage, Stopped, Watch, NOT_NATIVE, OTHER_FRAME, POLL, UNSETTLED};
 use crate::headless::draw::{draw_and_submit_readback, draw_frame, DrawLayout, DrawPasses, DrawTarget, Layer};
 use crate::map::{Folders, Host, MapView};
 
 pub const MAP: PlacementKey = PlacementKey(0);
+pub const MAP_STALLED: &str = "The map stopped making progress before its picture was ready";
+pub const QUIET_TURNS: u32 = 1200;
 
 #[derive(Default)]
 struct Woken {
@@ -31,10 +34,24 @@ impl Woken {
         self.wake.notify_all();
     }
 
-    fn wait(&self) {
+    fn wait(&self) -> bool {
         let woken = self.woken.lock().unwrap_or_else(PoisonError::into_inner);
         let (mut woken, _) = self.wake.wait_timeout_while(woken, POLL, |woken| !*woken).unwrap_or_else(PoisonError::into_inner);
-        *woken = false;
+        std::mem::take(&mut *woken)
+    }
+}
+
+#[derive(Default)]
+struct Quiet {
+    turns: u32,
+    last: Vec<Waiting>,
+}
+
+impl Quiet {
+    fn turn(&mut self, woken: bool, waiting: Vec<Waiting>) -> bool {
+        self.turns = if woken || waiting != self.last { 0 } else { self.turns + 1 };
+        self.last = waiting;
+        self.turns >= QUIET_TURNS
     }
 }
 
@@ -80,7 +97,12 @@ impl Map {
         let showing = app_state::map::Showing { recording: job.recording.clone(), path: run.reader.path(), branch: job.branch, revision: run.reader.revision(), joins: app_state::session::Joins::new() };
         let source = (embed::on_reader::Held::Reader(native.map_reader(job.branch)?), run.reader.revision());
         let token = app_state::machine::Mint::default().next();
-        map.create((token, 1), (Camera::default(), &Kept::default()), &showing, Some(source), &run.device.map, run.device.format, (&Folders { game: inputs.game.clone(), user: inputs.user.clone() }, &inputs.map, Host { muted: true, diagnostics: false }))?;
+        let kept = Kept { place: job.framed.place, options: None };
+        map.create((token, 1), (Camera::default(), &kept), &showing, Some(source), &run.device.map, run.device.format, (&Folders { game: inputs.game.clone(), user: inputs.user.clone() }, &inputs.map, Host { muted: true, diagnostics: false }))?;
+        let crop = job.config.crop;
+        if !crop.is_full() {
+            map.crop(job.source(), viewer::video_export::CropRect { x: crop.x, y: crop.y, width: crop.width, height: crop.height });
+        }
         let [width, height] = run.recipe.size;
         let view = embed::View { area: embed::Area { x: 0, y: 0, width, height }, pixels_per_point: 1.0, focused: false, sample: None };
         let device = run.device;
@@ -96,6 +118,7 @@ impl Map {
     pub(super) fn settle(&mut self, frame: &PlannedFrame, text: &TextSystem, control: &Control, watch: &mut dyn Watch) -> Result<(), Stopped> {
         watch.at(Stage::Read, frame.key.frame_index);
         self.shown = None;
+        let mut quiet = Quiet::default();
         loop {
             control.check()?;
             match self.map.export(self.view, frame, MAP) {
@@ -111,11 +134,13 @@ impl Map {
                 }
                 Readiness::Failed(failed) => return Err(control.stopped(named(&failed))),
                 Readiness::Cancelled => return Err(Stopped::Cancelled),
-                Readiness::Waiting(_) => {
+                Readiness::Waiting(waiting) => {
                     if let Some((_, why)) = self.map.frame(self.view).failed {
                         return Err(control.stopped(why));
                     }
-                    self.woken.wait();
+                    if quiet.turn(self.woken.wait(), waiting) {
+                        return Err(control.stopped(format!("{MAP_STALLED}: {:?}", quiet.last)));
+                    }
                 }
             }
         }
@@ -135,19 +160,48 @@ impl Map {
         self.card.apply(self.widget, &self.scene.patch()).map_err(|error| error.to_string())
     }
 
-    pub(super) fn draw(&mut self, device: &Device, key: FrameKey, slot: Option<&mut ReadbackSlot>) -> Result<(), String> {
+    pub(super) fn draw(&mut self, device: &Device, key: FrameKey, slot: Option<&mut ReadbackSlot>, stamp: Option<&mut Stamp>) -> Result<(), String> {
         let texture = self.target.texture().clone();
         let target = DrawTarget { texture: &texture, layout: self.layout, frame: key };
         let canvas_clear = Some(self.tokens.colour(ColourRole::SurfaceCanvas));
-        let passes = match self.shown {
+        let mut passes = match self.shown {
             Some(Shown::Map) => DrawPasses { canvas_clear, renderers: Vec::new(), layers: vec![Layer::Map { pass: &mut self.map, clip: None }] },
             Some(Shown::Card) => DrawPasses { canvas_clear, renderers: vec![&mut self.card], layers: vec![Layer::Scene { renderer: 0, backdrop: true, only: None, clip: None }] },
             None => return Err(UNSETTLED.to_owned()),
         };
+        if let Some(stamp) = stamp {
+            passes.layers.push(Stamp::layer(passes.renderers.len()));
+            passes.renderers.push(stamp.renderer());
+        }
         match slot {
             Some(slot) => draw_and_submit_readback(&device.device, &device.queue, &target, passes, slot).map(drop),
             None => draw_frame(&device.device, &device.queue, &target, passes).map(drop),
         }
         .map_err(|error| format!("{error:?}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use video_export::readiness::Wait;
+
+    #[test]
+    fn a_map_that_neither_wakes_nor_changes_its_waits_stalls_by_name_after_its_quiet_turns_and_any_progress_restarts_the_count() {
+        let waits = |hour| vec![Waiting { placement: MAP, on: Wait::Picture { hour } }];
+        let mut quiet = Quiet::default();
+        assert!(!quiet.turn(false, waits(10)), "a first wait is a change");
+        for turn in 1..QUIET_TURNS {
+            assert!(!quiet.turn(false, waits(10)), "turn {turn} is still inside the bound");
+        }
+        assert!(quiet.turn(false, waits(10)), "the bound's last quiet turn stalls the map");
+        let mut quiet = Quiet::default();
+        for turn in 0..QUIET_TURNS * 3 {
+            assert!(!quiet.turn(turn % (QUIET_TURNS - 1) == 0, waits(10)), "a wake inside every bound keeps the map going");
+        }
+        let mut quiet = Quiet::default();
+        for turn in 0..QUIET_TURNS * 3 {
+            assert!(!quiet.turn(false, waits(i32::try_from(turn / (QUIET_TURNS - 1)).unwrap())), "a changed wait inside every bound keeps the map going");
+        }
     }
 }

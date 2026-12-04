@@ -176,6 +176,12 @@ impl MapView {
         held.map.export(view, frame, placement, given.showing.branch)
     }
 
+    pub fn crop(&mut self, viewport: [u32; 2], crop: viewer::video_export::CropRect) {
+        if let Some(held) = self.page.as_mut() {
+            held.map.crop(viewport, crop);
+        }
+    }
+
     pub fn configure(&mut self, token: Token, generation: u64, camera: Camera) {
         if let Some(held) = self.held.as_mut().filter(|held| held.token == token) {
             apply(&mut held.map, &camera);

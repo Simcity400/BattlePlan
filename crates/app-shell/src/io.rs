@@ -692,6 +692,11 @@ pub fn pick_file(title: &str, extension: &str) -> Option<PathBuf> {
     rfd::FileDialog::new().set_title(title).add_filter(extension, &[extension]).pick_file()
 }
 
+pub fn pick_program(title: &str) -> Option<PathBuf> {
+    off_frame();
+    rfd::FileDialog::new().set_title(title).pick_file()
+}
+
 pub fn pick_save(title: &str, name: &str) -> Option<PathBuf> {
     off_frame();
     rfd::FileDialog::new().set_title(title).set_file_name(name).add_filter("json", &["json"]).save_file()

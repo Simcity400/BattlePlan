@@ -26,6 +26,10 @@ pub const BACK: &str = "Back to the campaign";
 pub const SEARCH_SETTINGS: &str = "Search settings";
 pub const NO_SETTINGS_MATCH: &str = "No matching settings.";
 pub const DETECT_FOLDERS: &str = "Detect folders";
+pub const EXPORT_ENCODING: &str = "Export encoding";
+pub const ENCODER: &str = "Video encoder";
+pub const FFMPEG_PATH: &str = "FFmpeg program";
+pub const ENCODERS_PROBING: &str = "Checking which encoders this computer has…";
 pub const WELCOME: &str = "Welcome to BattlePlan. Choose your game and Paradox user folders so country flags, portraits and map art can be drawn.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -156,6 +160,8 @@ const ENTRIES: &[SettingEntry] = &[
     SettingEntry { id: "map.fog", section: Section::Graphics, title: "Fog of war", keywords: "shroud visibility" },
     SettingEntry { id: "map.diagnostics", section: Section::Graphics, title: "Technical overlay", keywords: "fps debug stats overlay diagnostics technical ctrl f3 problems" },
     SettingEntry { id: "map.muted", section: Section::Graphics, title: "Mute map audio", keywords: "sound volume quiet" },
+    SettingEntry { id: "export.encoder", section: Section::Graphics, title: ENCODER, keywords: "export video encoding media foundation ffmpeg mp4" },
+    SettingEntry { id: "export.ffmpeg", section: Section::Graphics, title: FFMPEG_PATH, keywords: "export video ffmpeg path executable browse" },
     SettingEntry { id: "updates.channel", section: Section::Updates, title: "Updates", keywords: "version release channel check" },
     SettingEntry { id: "diagnostics.recording", section: Section::Diagnostics, title: "Recording", keywords: "campaign open branch" },
     SettingEntry { id: "diagnostics.report", section: Section::Diagnostics, title: "Diagnostic report", keywords: "copy log support cache" },
@@ -490,7 +496,7 @@ pub(crate) fn row_label(ui: &mut egui::Ui, kit: &Kit, title: &str, hint: Option<
     });
 }
 
-pub fn page(ui: &mut egui::Ui, kit: &Kit, app: &App, section: Section, (diagnostics, draft_refused, inputs, installed): (Option<&str>, &DraftRefused, &crate::map_gear::Inputs<'_>, Option<&[scene_text::InstalledFamily]>), drafts: &mut BTreeMap<Folder, String>, acts: &mut Vec<Act>) {
+pub fn page(ui: &mut egui::Ui, kit: &Kit, app: &App, section: Section, (diagnostics, draft_refused, inputs, installed, encoders): (Option<&str>, &DraftRefused, &crate::map_gear::Inputs<'_>, Option<&[scene_text::InstalledFamily]>, Option<&str>), drafts: &mut BTreeMap<Folder, String>, acts: &mut Vec<Act>) {
     let c = &kit.c;
     let settings = app.settings().value();
     let avail = ui.available_width();
@@ -514,7 +520,10 @@ pub fn page(ui: &mut egui::Ui, kit: &Kit, app: &App, section: Section, (diagnost
             match section {
                 Section::Folders => folders(ui, kit, app, drafts, acts),
                 Section::Appearance => appearance(ui, kit, app, settings, (draft_refused, installed), acts),
-                Section::Graphics => map(ui, kit, app, settings, inputs, acts),
+                Section::Graphics => {
+                    map(ui, kit, app, settings, inputs, acts);
+                    encoding(ui, kit, settings, encoders, acts);
+                }
                 Section::Updates => updates(ui, kit),
                 Section::Diagnostics => diagnostics_page(ui, kit, app, diagnostics, acts),
             }
@@ -1473,6 +1482,81 @@ fn frame_limit_row(ui: &mut egui::Ui, kit: &Kit, settings: &Settings, out: &mut 
         if ui.data(|data| data.get_temp::<bool>(invalid_id)).unwrap_or(false) {
             ui.label(kit.text(FRAME_LIMIT_HINT, TypeRole::Label, c.quiet_ink));
         }
+    });
+}
+
+pub fn encoders_note<M, F>(media_foundation: &Result<M, String>, ffmpeg: &Result<F, String>) -> String {
+    fn said<T>(name: &str, found: &Result<T, String>) -> String {
+        match found {
+            Ok(_) => format!("{name}: available."),
+            Err(why) => format!("{name}: {why}"),
+        }
+    }
+    format!("{} {}", said("Windows Media Foundation", media_foundation), said("FFmpeg", ffmpeg))
+}
+
+fn encoding(ui: &mut egui::Ui, kit: &Kit, settings: &Settings, encoders: Option<&str>, acts: &mut Vec<Act>) {
+    use app_state::settings::ExportBackend;
+    let c = &kit.c;
+    ui.add_space(c.settings_block_gap);
+    block_heading(ui, kit, EXPORT_ENCODING, None);
+    #[derive(Clone, Copy, PartialEq)]
+    enum Encoder {
+        Auto,
+        MediaFoundation,
+        Ffmpeg,
+    }
+    let chosen = match &settings.export_backend {
+        ExportBackend::Auto => Encoder::Auto,
+        ExportBackend::MediaFoundation => Encoder::MediaFoundation,
+        ExportBackend::Ffmpeg(_) => Encoder::Ffmpeg,
+    };
+    let path = match &settings.export_backend {
+        ExportBackend::Ffmpeg(path) => path.clone(),
+        _ => None,
+    };
+    panel_group(ui, kit, |ui| {
+        let options = [(Encoder::Auto, "Automatic"), (Encoder::MediaFoundation, "Windows Media Foundation"), (Encoder::Ffmpeg, "FFmpeg")];
+        choice_row(ui, kit, RowMeta { target_id: "export.encoder", first: true, label: ENCODER, hint: Some("Automatic tries Windows Media Foundation first, then FFmpeg.") }, chosen, &options, |picked| {
+            let backend = match picked {
+                Encoder::Auto => ExportBackend::Auto,
+                Encoder::MediaFoundation => ExportBackend::MediaFoundation,
+                Encoder::Ffmpeg => ExportBackend::Ffmpeg(path.clone()),
+            };
+            if backend != settings.export_backend {
+                let mut next = settings.clone();
+                next.export_backend = backend;
+                change(acts, next);
+            }
+        });
+        if chosen == Encoder::Ffmpeg {
+            settings_row(ui, kit, "export.ffmpeg", false, |ui| {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = c.popover_gap;
+                    row_label(ui, kit, FFMPEG_PATH, Some("Leave empty to use the ffmpeg found on this computer's PATH."));
+                    let saved = path.as_ref().map(|path| path.display().to_string()).unwrap_or_default();
+                    let id = egui::Id::new("export ffmpeg path");
+                    let mut draft = ui.data(|data| data.get_temp::<(String, String)>(id)).filter(|(at, _)| *at == saved).map_or_else(|| saved.clone(), |(_, draft)| draft);
+                    ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), c.field_height.max(c.button_small_height)), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = c.button_gap;
+                        if kit_ui::button(ui, kit, Kind::Secondary, Size::Small, CHOOSE).clicked() {
+                            acts.push(Act::PickEncoder);
+                        }
+                        let response = kit_ui::field(ui, kit, &mut draft, FFMPEG_PATH, id.with("field"));
+                        if response.lost_focus() && draft.trim() != saved {
+                            let typed = draft.trim();
+                            let mut next = settings.clone();
+                            next.export_backend = ExportBackend::Ffmpeg((!typed.is_empty()).then(|| PathBuf::from(typed)));
+                            change(acts, next);
+                        }
+                    });
+                    ui.data_mut(|data| data.insert_temp(id, (saved, draft)));
+                });
+            });
+        }
+        settings_row(ui, kit, "export.available", false, |ui| {
+            ui.add(egui::Label::new(kit.text(encoders.unwrap_or(ENCODERS_PROBING), TypeRole::Label, c.quiet_ink)).wrap());
+        });
     });
 }
 
