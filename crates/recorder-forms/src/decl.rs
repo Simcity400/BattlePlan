@@ -77,6 +77,7 @@ pub const DECLS: &[Decl] = &[
     decl("politics.event-choices", Shape::Log, Carry::Concatenate, &["event", "option", "description", "letter", "token"]),
     decl("production.construction-log", Shape::Log, Carry::Concatenate, &["building", "place"]),
     decl("production.spending-months", Shape::Total, Carry::None, &[]),
+    decl("production.produced", Shape::Total, Carry::Local, &[]),
     decl("world.threat-events", Shape::Log, Carry::Concatenate, &[]),
 ];
 
@@ -86,7 +87,6 @@ pub const STREAMS: &[Decl] = &[
     decl("economy.fuel-branches", Shape::Total, Carry::Local, &[]),
     decl("land.losses-months", Shape::Total, Carry::Local, &[]),
     decl("politics.command-power", Shape::Total, Carry::Local, &[]),
-    decl("production.produced", Shape::Total, Carry::Local, &[]),
     decl("wars.occupiers", Shape::Total, Carry::Local, &[]),
     decl("wars.faction-strength", Shape::Total, Carry::Local, &[]),
     decl("wars.occupation-reserve", Shape::Total, Carry::Local, &[]),

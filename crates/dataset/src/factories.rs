@@ -33,7 +33,17 @@ const MODES: usize = 3;
 const GROUP_FIGURES: usize = 4;
 const ALL_AT: usize = 12;
 const PAIRS_AT: usize = 15;
-const COUNTS: usize = PAIRS_AT + 3 * MODES;
+const INTACT_AT: usize = PAIRS_AT + 3 * MODES;
+const HURT_AT: usize = INTACT_AT + 3;
+const COUNTS: usize = HURT_AT + 2 * 4;
+
+const fn hurt_at(types: usize) -> (usize, usize) {
+    match types {
+        0..=2 => (types * GROUP_FIGURES + 3, INTACT_AT + types),
+        6 => (HURT_AT, HURT_AT + 1),
+        _ => (HURT_AT + 2 * (types - 2), HURT_AT + 2 * (types - 2) + 1),
+    }
+}
 
 const fn count_at(types: usize, mode: usize) -> usize {
     match types {
@@ -92,16 +102,25 @@ macro_rules! factory_columns {
                 ColumnSpec::new(concat!($pair, ".available"), CellKind::Value, "Factories of the two groups available").label("Factories").unit("factories"),
                 ColumnSpec::new(concat!($pair, ".top-bar"), CellKind::Value, "The top bar's count summed over the two groups").label("Factories").unit("factories"),
             )*
+            $(
+                ColumnSpec::new(concat!($group, ".intact"), CellKind::Value, "Factories of the group built and not damaged: built less damaged").label(DASH).unit("factories"),
+            )*
+            ColumnSpec::new("all.damaged", CellKind::Value, "Factories of every group damaged").label("Damaged").unit("factories"),
+            ColumnSpec::new("all.intact", CellKind::Value, "Factories of every group built and not damaged").label("Undamaged").unit("factories"),
+            $(
+                ColumnSpec::new(concat!($pair, ".damaged"), CellKind::Value, "Factories of the two groups damaged").label("Damaged").unit("factories"),
+                ColumnSpec::new(concat!($pair, ".intact"), CellKind::Value, "Factories of the two groups built and not damaged").label("Undamaged").unit("factories"),
+            )*
         ]
     };
 }
 
 pub static FACTORIES: Descriptor = Descriptor {
     name: "world.factories",
-    version: 11,
+    version: 12,
     title: "Factories by country",
     shape: Shape::Table,
-    key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag that the recording holds factory counts for at the hour; the companion series keys each count of each set of factory types by (slot << 32) | part: the counts of every group together are parts 0 (built), 1 (available) and 2 (top-bar); each other set follows in FACTORY_TYPES order, three parts each from part 3",
+    key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag that the recording holds factory counts for at the hour; the companion series keys each count of each set of factory types by (slot << 32) | part: the counts of every group together are parts 0 (built), 1 (available) and 2 (top-bar); each other set follows in FACTORY_TYPES order, three parts each from part 3; every set's damaged and undamaged (built less damaged) counts follow the other columns, the groups' own damaged counts beside their other counts",
     columns: factory_columns!("military", "naval", "civilian"; "military+naval", "military+civilian", "naval+civilian"),
     cadence: Cadence::Hourly,
     content: true,
@@ -169,6 +188,14 @@ pub(crate) fn counts(reading: &Reading) -> Counts {
         for mode in 0..MODES {
             out[count_at(types, mode)] = sum(groups.iter().map(|&group| group_count(reading, group, mode)));
         }
+        out[hurt_at(types).0] = sum(groups.iter().map(|&group| group_count(reading, group, 3)));
+    }
+    for types in 0..FACTORY_TYPES.len() {
+        let (hurt, intact) = hurt_at(types);
+        out[intact] = match (out[count_at(types, 0)], out[hurt]) {
+            (Ok(built), Ok(damaged)) => built.checked_sub(damaged).ok_or(Missing::NotWhole),
+            (Err(missing), _) | (_, Err(missing)) => Err(missing),
+        };
     }
     out
 }
@@ -206,8 +233,11 @@ fn labelled(names: &Names, definitions: &Definitions) -> Vec<Column> {
     };
     let mut columns = columns(&FACTORIES);
     for column in &mut columns {
-        if let Some(at) = FACTORY_GROUPS.iter().position(|group| column.key.strip_prefix(group).is_some_and(|mode| mode.starts_with('.'))) {
-            column.label = Arc::clone(&labels[at]);
+        if let Some((at, mode)) = FACTORY_GROUPS.iter().enumerate().find_map(|(at, group)| column.key.strip_prefix(group).filter(|mode| mode.starts_with('.')).map(|mode| (at, mode))) {
+            column.label = match mode {
+                ".damaged" if *labels[at] != *DASH => Arc::from(format!("Damaged {}", labels[at])),
+                _ => Arc::clone(&labels[at]),
+            };
         }
     }
     columns
@@ -227,9 +257,9 @@ pub struct Factories {
 pub const ABSENT: &str = "CountryFactories holds no row for this country at this hour";
 
 const FIGURES: usize = 4;
-const EVERY: u32 = (1 << COUNTS) - 1;
+const EVERY: u64 = (1 << COUNTS) - 1;
 
-fn moved(old: &Counts, new: &Counts) -> u32 {
+fn moved(old: &Counts, new: &Counts) -> u64 {
     (0..COUNTS).filter(|&at| old[at] != new[at]).fold(0, |mask, at| mask | (1 << at))
 }
 
@@ -305,7 +335,7 @@ impl Factories {
         (u32::try_from(count).unwrap_or(u32::MAX), holding.unresolved().map(|_| reason(UNPLACED_WHY)))
     }
 
-    fn row(&mut self, slot: u32, whole: bool, holders: &Holders, figures: &HashMap<u32, u32>, reselected: &BTreeSet<u32>) {
+    fn row(&mut self, slot: u32, whole: bool, holders: &Holders, figures: &HashMap<u32, u64>, reselected: &BTreeSet<u32>) {
         let reading = holders.holding().ids_of_slot(slot).find_map(|id| Some((id, self.readings.get(&id)?)));
         let (Some((id, reading)), Some(country)) = (reading, holders.country(slot)) else {
             self.shown.remove(slot);
@@ -341,7 +371,7 @@ impl Fold for Factories {
         let (holders, table) = (at.input(0), at.input(2));
         let rekeyed = held.changed();
         let mut touched: BTreeSet<u32> = BTreeSet::new();
-        let mut figures: HashMap<u32, u32> = HashMap::new();
+        let mut figures: HashMap<u32, u64> = HashMap::new();
         let mut reselected: BTreeSet<u32> = BTreeSet::new();
         let mut counted = holding.version() != self.seen;
         self.seen = holding.version();

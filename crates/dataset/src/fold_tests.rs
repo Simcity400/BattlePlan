@@ -417,6 +417,19 @@ fn missing_operands_stay_missing() {
         assert_eq!(counts[at], Err(crate::factories::Missing::NotRecorded), "{figure} is made from the damage, which was not recorded");
     }
     assert_eq!(counts[4], Ok(0), "naval needs nothing that is missing");
+    for (at, figure) in [(24, "military.intact"), (27, "all.damaged"), (28, "all.intact"), (29, "military+naval.damaged"), (30, "military+naval.intact")] {
+        assert_eq!(counts[at], Err(crate::factories::Missing::NotRecorded), "{figure} is made from the damage, which was not recorded");
+    }
+    assert_eq!((counts[25], counts[33], counts[34]), (Ok(0), Ok(0), Ok(0)), "naval and civilian damage stay known");
+    let mut hurt: crate::factories::Reading = [Some(0); 17];
+    hurt[0] = Some(10 * 100_000);
+    hurt[1] = Some(3 * 100_000);
+    hurt[4] = Some(4 * 100_000);
+    hurt[5] = Some(100_000);
+    let counts = crate::factories::counts(&hurt);
+    assert_eq!((counts[3], counts[24], counts[25]), (Ok(3), Ok(7), Ok(3)), "a group's undamaged factories are its built less its damaged");
+    assert_eq!((counts[27], counts[28]), (Ok(4), Ok(10)), "every group's damaged and undamaged together");
+    assert_eq!((counts[29], counts[30], counts[31], counts[32]), (Ok(4), Ok(10), Ok(3), Ok(7)), "each pair's damaged and undamaged");
     let mut given_away: crate::factories::Reading = [Some(0); 17];
     given_away[2] = Some(i64::MIN);
     let counts = crate::factories::counts(&given_away);
