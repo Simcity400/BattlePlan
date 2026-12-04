@@ -1447,7 +1447,6 @@ fn header(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, slider_min_width: f32
             && let Some(app_state::map::MapView::Ready { camera, .. }) = shown.map
         {
             crate::map_controls::camera(ui, kit, camera, acts);
-            crate::map_controls::gear(ui, kit, app, acts);
             if camera.mode == app_state::map::CameraMode::Fly
                 && let Some(aircraft) = &shown.aircraft
             {

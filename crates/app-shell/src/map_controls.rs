@@ -1,6 +1,5 @@
-use app_state::app::{App, AppEvent};
-use app_state::map::{Camera, CameraMode, MapEvent, MapSurface, MapToggles};
-use app_state::session::NoteEdit;
+use app_state::app::AppEvent;
+use app_state::map::{Camera, CameraMode, MapEvent, MapSurface};
 use egui::{Align, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType};
 use scene_style::SpaceRole;
 
@@ -187,44 +186,6 @@ fn segment(ui: &mut Ui, kit: &Kit, icon: Icon, label: &str, selected: bool, tool
     let text_pos = Pos2::new(icon_rect.right() + gap, rect.center().y - f32::midpoint(galley.size().y, 0.0));
     painter.galley(text_pos, galley, ink);
     response.on_hover_text(tooltip)
-}
-
-pub const MAP_SETTINGS: &str = "Map settings";
-pub const FOG: &str = "Fog of war";
-pub const FOG_HINT: &str = "For this campaign. Settings › Map sets it for every campaign.";
-
-pub fn gear_id() -> egui::Id {
-    egui::Id::new("map settings")
-}
-
-pub fn gear(ui: &mut Ui, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
-    let Some((recording, _)) = app.campaigns().shown() else { return };
-    let id = gear_id();
-    let open = crate::components::popover_is_open(ui.ctx(), id);
-    let trigger = segment(ui, kit, Icon::Settings, MAP_SETTINGS, open, MAP_SETTINGS);
-    if trigger.clicked() {
-        crate::components::popover_toggle(ui.ctx(), id, Some(trigger.id));
-    }
-    if !crate::components::popover_is_open(ui.ctx(), id) {
-        return;
-    }
-    let held = app.notes().value().of(&recording.id).map(|notes| notes.map.clone()).unwrap_or_default();
-    let mut fog = app.map_toggles(MapSurface::Page).fog;
-    let config = crate::components::PopoverConfig::new(id, crate::components::AnchorRect::of(trigger.rect), MAP_SETTINGS)
-        .align(crate::components::PopoverAlign::End)
-        .opener(crate::components::popover_opener(ui.ctx(), id));
-    crate::components::popover(ui.ctx(), kit, config, |ui, _| {
-        crate::components::heading(ui, kit, MAP_SETTINGS);
-        ui.horizontal(|ui| {
-            ui.label(kit.text(FOG, kit.c.button_font, kit.c.overlay_ink));
-            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                if crate::components::switch(ui, kit, &mut fog, FOG).changed() {
-                    acts.push(Act::app(AppEvent::Note(NoteEdit::Map(recording.id.clone(), MapToggles { fog: Some(fog), ..held }))));
-                }
-            });
-        });
-        ui.label(kit.text(FOG_HINT, scene_style::TypeRole::Label, kit.c.quiet_ink));
-    });
 }
 
 pub fn camera(ui: &mut Ui, kit: &Kit, camera: &Camera, acts: &mut Vec<Act>) {
