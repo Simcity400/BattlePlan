@@ -101,6 +101,7 @@ pub(crate) type AuthoredStates<'a> = (
     Result<(), &'a str>,
 );
 pub(crate) trait PreparedContent: Send + Sync {
+    fn country_tags(&self) -> Result<&content_reader_key_names::country_tags::TagIndex, &str>;
     fn ideas(&self) -> Result<&content_reader_politics::ideas::IdeaContent, &str>;
     fn mio_traits(&self) -> Result<&content_reader_military::mio_traits::Catalog, &str>;
     fn equipment_groups(&self) -> Result<&content_reader_key_names::equipment::Groups, &str>;
@@ -1706,6 +1707,11 @@ impl<'a> World<'a> {
         self.special_projects =
             PreparedOperand::lazy(content, self.frame, |content, _| content.special_projects());
         self
+    }
+
+    pub(crate) fn declares_tag(&self, tag: &str) -> Result<bool, Failure> {
+        let content = self.prepared_content.ok_or_else(|| -> Failure { "the content's country tags are not read for this text".into() })?;
+        content.country_tags().map(|tags| tags.files.contains_key(tag)).map_err(|why| Failure::from(why.to_owned()))
     }
 
     pub(crate) fn with_prepared_content(mut self, content: &'a dyn PreparedContent) -> Self {

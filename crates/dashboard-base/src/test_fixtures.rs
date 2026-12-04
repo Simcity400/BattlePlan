@@ -454,10 +454,11 @@ pub const IDENTITY_HOURS: i32 = 72;
 pub const IDENTITY_RELOAD: i32 = 30;
 pub const IDENTITY_TAGS: [&str; 9] = ["ZZA", "ZZB", "ZZC", "ZZD", "ZZE", "ZZF", "ZZG", "ZZH", "ZZQ"];
 
-const IDENTITY_MOD: [(&str, &str); 2] = [
+const IDENTITY_MOD: [(&str, &str); 3] = [
+    ("common/country_tags/zz_countries.txt", "ZZA = \"countries/A.txt\"\nZZB = \"countries/B.txt\"\nZZC = \"countries/C.txt\"\nZZD = \"countries/D.txt\"\nZZE = \"countries/E.txt\"\nZZF = \"countries/F.txt\"\nZZG = \"countries/G.txt\"\nZZH = \"countries/H.txt\"\nZZQ = \"countries/Q.txt\"\nZZR = \"countries/R.txt\"\n"),
     (
         "common/scripted_localisation/zz_names.txt",
-        "defined_text = {\n  name = zz_mood\n  text = { trigger = { num_of_controlled_states > 1 } localization_key = ZZ_MOOD_FREE }\n  text = { localization_key = ZZ_MOOD_WAIT }\n}\ndefined_text = {\n  name = zz_war\n  text = { trigger = { has_war = yes } localization_key = ZZ_WAR }\n  text = { localization_key = ZZ_PEACE }\n}\n",
+        "defined_text = {\n  name = zz_mood\n  text = { trigger = { ZZD = { exists = yes } } localization_key = ZZ_MOOD_FREE }\n  text = { localization_key = ZZ_MOOD_WAIT }\n}\ndefined_text = {\n  name = zz_war\n  text = { trigger = { has_war = yes } localization_key = ZZ_WAR }\n  text = { localization_key = ZZ_PEACE }\n}\n",
     ),
     (
         "localisation/english/zz_mod_l_english.yml",
@@ -499,7 +500,7 @@ pub fn bakeable_identities_recording(path: &std::path::Path, campaign: &[u8], na
         for table in [TableId::Countries, TableId::CountryLinks, TableId::CountryAppearance, TableId::Politics, TableId::PoliticalParties] {
             frame.tables[table.index()] = named.tables[table.index()].clone();
         }
-        let counters = countries.iter().map(|country| replay_data::rows::CountryCounterInputRow { country: country.id, owned_state_count: 1, controlled_state_count: if country.tag == "ZZG" && hour >= 50 { 2 } else { 1 }, ..Default::default() }).collect();
+        let counters = countries.iter().map(|country| replay_data::rows::CountryCounterInputRow { country: country.id, owned_state_count: 1, controlled_state_count: 1, ..Default::default() }).collect();
         frame.tables[TableId::CountryCounterInputs.index()] = TableView::Complete(TableRows::CountryCounterInputs(counters)).into();
     };
     let sessions = [(0..IDENTITY_HOURS, 0), (IDENTITY_RELOAD..IDENTITY_HOURS, 1)];
