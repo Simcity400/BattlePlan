@@ -327,7 +327,7 @@ impl Chrome {
 
     pub fn replace_device(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat) {
         self.renderer = egui_wgpu::Renderer::new(device, format, egui_wgpu::RendererOptions::default());
-        self.painting = None;
+        self.kept = None;
         self.textures.clear();
         self.brand = None;
         if self.ctx.cumulative_pass_nr() > 0 {
