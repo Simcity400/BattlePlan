@@ -355,9 +355,7 @@ fn project(handle: &Handle, subject: &str, hour: i32) -> (Tooltip, Vec<(usize, L
         }
     }
     let tables = project_tables();
-    let visibility_read = native_research::detail::project::daily_read(TableId::ScientistDaily, hour);
-    let mut first = handle.rows(&[(hour, tables.as_slice()), (visibility_read, dashboard_text::triggers::RECORDED_TABLES)]).into_iter();
-    let frame = match first.next() {
+    let frame = match handle.rows(&[(hour, tables.as_slice())]).pop() {
         Some(Ok(frame)) => frame,
         Some(Err(missing_read)) => {
             shown.push(TipRow::new(crate::missing::DATA_MISSING, dash(&missing_text(&missing_read))));
@@ -365,7 +363,6 @@ fn project(handle: &Handle, subject: &str, hour: i32) -> (Tooltip, Vec<(usize, L
         }
         None => return (Tooltip::new(name, Some(hour), shown.rows, NOWHERE), shown.links),
     };
-    let world = first.next().unwrap_or_else(|| Err(Missing::Refused(NO_ROW.to_owned()))).map_err(|missing_read| missing_text(&missing_read));
     let hours: Vec<i32> = frame
         .complete::<tables::ProjectHistory>()
         .map(|rows| {
@@ -375,9 +372,15 @@ fn project(handle: &Handle, subject: &str, hour: i32) -> (Tooltip, Vec<(usize, L
             hours
         })
         .unwrap_or_default();
-    let asked: Vec<(i32, &[TableId])> = hours.iter().map(|&at| (at, tables.as_slice())).collect();
-    let choices: BTreeMap<i32, Result<DecodedFrame, String>> =
-        if asked.is_empty() { BTreeMap::new() } else { hours.iter().copied().zip(handle.rows(&asked).into_iter().map(|read| read.map_err(|missing_read| missing_text(&missing_read)))).collect() };
+    let owners = owners_of(&frame, subject.slot);
+    let templated = frame.complete::<tables::ScientistDaily>().is_ok_and(|rows| rows.iter().any(|row| owners.contains(&row.country) && matches!(row.template_visibility, Recorded::Value(Some(1)))));
+    let mut asked: Vec<(i32, &[TableId])> = hours.iter().map(|&at| (at, tables.as_slice())).collect();
+    if templated {
+        asked.push((native_research::detail::project::daily_read(TableId::ScientistDaily, hour), dashboard_text::triggers::RECORDED_TABLES));
+    }
+    let mut second = if asked.is_empty() { Vec::new() } else { handle.rows(&asked) }.into_iter().map(|read| read.map_err(|missing_read| missing_text(&missing_read)));
+    let choices: BTreeMap<i32, Result<DecodedFrame, String>> = hours.iter().copied().zip(second.by_ref()).collect();
+    let world = second.next().unwrap_or_else(|| Err(NO_ROW.to_owned()));
     let facts = handle.facts();
     let names = &*facts.names;
     let text_content = super::game_text::of(facts);
