@@ -183,7 +183,7 @@ fn counted(reader: &Reader, line: &Line, generation: &Generation, form: &LogForm
     let key = [crate::logs::count_key(filter.column, *value)];
     let mut through: Vec<(RunId, i32)> = Vec::new();
     for (stretch, _) in births {
-        let lit = standings.runs.iter().filter(|run| run.first <= stretch.last.min(hour) && run.last >= stretch.first && matches!(run.stood, Stood::Held { run: held, .. } if held == stretch.run)).filter(|run| matches!(light(form.name, &run.stood), Ok(None))).map(|run| run.last.min(stretch.last).min(hour)).max();
+        let lit = standings.runs.iter().filter(|run| run.first <= stretch.last.min(hour) && run.last >= stretch.first && matches!(run.stood, Stood::Held { run: held, .. } if held == stretch.run)).filter(|run| matches!(light(form.name, &run.stood), Ok(None | Some(Dark::Blind(_))))).map(|run| run.last.min(stretch.last).min(hour)).max();
         let Some(last) = lit else { continue };
         match through.iter_mut().find(|(run, _)| *run == stretch.run) {
             Some((_, held)) => *held = (*held).max(last),

@@ -3,6 +3,7 @@ use std::io;
 
 use dataset::Descriptor;
 use dataset::log::{self, Birth, Child, Entry};
+use dataset::stream::Dark;
 use dataset::stream_out::Light;
 use recording::{AMENDED_CELLS, At, Choices, Generation, Line, Reader as LineReader, Refusal};
 use recording_format::{Cell as FileCell, ColumnKind, FormId, Hour, Key, RecordingFile, RunId, TableId};
@@ -431,13 +432,22 @@ impl LogWriter {
             if let Some(standing) = standing(tables, &light) {
                 tables.log(self.table).standing(standing);
                 tables.log(self.children).standing(standing);
-                if let Some(counts) = &self.counts {
-                    tables.state(counts.table).standing(standing);
-                }
+            }
+            if let Some(counts) = self.counts.as_ref().filter(|_| counted(&light) != counted(&self.light))
+                && let Some(standing) = standing(tables, &counted(&light))
+            {
+                tables.state(counts.table).standing(standing);
             }
             self.light = light;
         }
         Ok(())
+    }
+}
+
+fn counted(light: &Light) -> Light {
+    match light {
+        Light::Dark(Dark::Blind(_)) => Light::Lit,
+        other => other.clone(),
     }
 }
 

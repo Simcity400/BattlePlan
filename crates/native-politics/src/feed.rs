@@ -1051,7 +1051,6 @@ pub struct Feed {
     caps_synced: bool,
     subjects_synced: bool,
     next_war_deadline: Option<i32>,
-    seen_holding_for_wars: u64,
     prev_factions: Option<FactionHourState>,
     projects: HashMap<(u32, u32), (u32, u32, u8)>,
     projects_synced: bool,
@@ -1151,7 +1150,6 @@ impl Feed {
             caps_synced: false,
             subjects_synced: false,
             next_war_deadline: None,
-            seen_holding_for_wars: u64::MAX,
             prev_factions: None,
             projects: HashMap::new(),
             projects_synced: false,
@@ -1328,7 +1326,6 @@ impl Feed {
         self.caps_synced = false;
         self.subjects_synced = false;
         self.next_war_deadline = None;
-        self.seen_holding_for_wars = u64::MAX;
         self.prev_factions = None;
         self.projects.clear();
         self.projects_synced = false;
@@ -1786,7 +1783,7 @@ impl Feed {
         amended: &mut Vec<AmendEntry>,
         dark: &mut Vec<String>,
     ) {
-        let mut rows = if events.whole { events.rows() } else { events.touched() };
+        let mut rows = if events.whole && !events.resumed { events.rows() } else { events.touched() };
         rows.sort_unstable_by_key(|&(_, key)| key);
         let complete_code = i64::from(EventFeedCoverage::Complete as u32);
         let mut fresh = Vec::new();
@@ -1844,7 +1841,7 @@ impl Feed {
     }
 
     fn strike_rows(&mut self, strikes: &In<'_>, tokens: &In<'_>, now: i32, born: &mut Vec<BornEntry>) {
-        let mut rows = if strikes.whole { strikes.rows() } else { strikes.touched() };
+        let mut rows = if strikes.whole && !strikes.resumed { strikes.rows() } else { strikes.touched() };
         rows.sort_unstable_by_key(|&(_, key)| key);
         for (at, key) in rows {
             if self.struck.insert(key, ()).is_some() {
@@ -1868,7 +1865,7 @@ impl Feed {
             dark.push(format!("Country links are not known at this hour: {}", links.refusal(TableId::CountryLinks)));
         }
         if wars_ok && links_ok {
-            let scan = if wars.whole || !self.war_starts_synced || wars.moved || links.moved { wars.rows() } else { wars.touched() };
+            let scan = if (wars.whole && !wars.resumed) || !self.war_starts_synced || wars.moved || links.moved { wars.rows() } else { wars.touched() };
             self.war_starts_synced = true;
             let relations = scan.into_iter().filter_map(|(row, key)| {
                 let start = wars.number(self.derived.war_start, row).and_then(|v| i32::try_from(v).ok())?;
@@ -1912,19 +1909,17 @@ impl Feed {
             return;
         }
         let deadline_hit = self.next_war_deadline.is_some_and(|deadline| at_hour >= deadline);
-        let quiet = self.prev_wars.is_some()
-            && wars.quiet()
+        let quiet = self.prev_wars.as_ref().is_some_and(|prev| prev.held_slots.len() == self.holding.slots().count() && self.holding.slots().all(|slot| prev.held_slots.contains(&slot)))
+            && wars.unchanged()
             && !wars.moved
-            && countries.quiet()
+            && countries.unchanged()
             && !countries.moved
-            && links.quiet()
+            && links.unchanged()
             && !links.moved
-            && self.holding.version() == self.seen_holding_for_wars
             && !deadline_hit;
         if quiet {
             return;
         }
-        self.seen_holding_for_wars = self.holding.version();
         let mut link_map = HashMap::new();
         for (row, key) in links.rows() {
             if let Some(slot) = links.number(self.derived.link_slot, row).and_then(|v| u32::try_from(v).ok()) {
@@ -2020,7 +2015,7 @@ impl Feed {
             self.caps_synced = false;
             return;
         }
-        let scan = if caps.whole || !self.caps_synced || caps.moved || links.moved { caps.rows() } else { caps.touched() };
+        let scan = if (caps.whole && !caps.resumed) || !self.caps_synced || caps.moved || links.moved { caps.rows() } else { caps.touched() };
         self.caps_synced = true;
         let readings = scan.into_iter().filter_map(|(row, key)| {
             let flag = caps.number(self.derived.cap_flag, row).and_then(|v| u8::try_from(v).ok())?;
@@ -2128,7 +2123,7 @@ impl Feed {
             dark.push(format!("Subject relations are not known at this hour: {}", subjects_in.refusal(TableId::Subjects)));
             return;
         }
-        let scan = if subjects_in.whole || !self.subjects_synced || subjects_in.moved || links.moved { subjects_in.rows() } else { subjects_in.touched() };
+        let scan = if (subjects_in.whole && !subjects_in.resumed) || !self.subjects_synced || subjects_in.moved || links.moved { subjects_in.rows() } else { subjects_in.touched() };
         self.subjects_synced = true;
         let relations = scan.into_iter().filter_map(|(row, key)| {
             let start = subjects_in.number(self.derived.subject_start, row).and_then(|v| i32::try_from(v).ok())?;
@@ -2253,7 +2248,7 @@ impl Feed {
             dark.push(format!("Project read hours are not known at this hour: {}", slices.refusal(TableId::SliceReads)));
             return;
         }
-        let scan_all = slices.whole || !self.slices_synced || history_recovered;
+        let scan_all = (slices.whole && !slices.resumed) || !self.slices_synced || history_recovered;
         self.slices_synced = true;
         if !history.complete() {
             return;
@@ -2505,7 +2500,6 @@ impl Stream for Feed {
         for told in &mut self.told {
             told.import();
         }
-        self.seen_holding_for_wars = u64::MAX;
         self.rescan = true;
         self.out.import(handover::LOG, records)?;
         self.seen.import(SEEN, records, unit_of)?;

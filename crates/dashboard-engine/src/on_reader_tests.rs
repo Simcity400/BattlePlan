@@ -24,7 +24,7 @@ use widget_core::TextValue;
 use widget_core::model::Cell;
 
 use super::OnReader;
-use crate::core::{Found, Request};
+use crate::core::{Content, Found, Request};
 use crate::live::{Answer, Ask, Gap, Generation, Live, Place, Recorded, Recording, Refusal, WindowAnswer, WindowAsk};
 
 struct Old(Campaign);
@@ -341,6 +341,8 @@ struct Open {
 const OPEN: [Open; 0] = [];
 
 const HOLDERS_RETURNED: &str = "wars.faction-pools";
+
+const FEED: &str = "politics.feed";
 
 const HOLDERS_UNKNOWN: &str = "Who holds each tag is not known at this hour";
 
@@ -716,6 +718,8 @@ fn every_listed_dataset_reads_through_the_reader_as_it_reads_today_at_every_hour
     let mut returned: Vec<(u64, i32)> = Vec::new();
     let mut walked_rows: BTreeMap<String, usize> = BTreeMap::new();
     let mut gap_hours = 0usize;
+    let mut feed_gap_hours = 0usize;
+    let feed = listed.iter().find(|(registration, ..)| registration.name() == FEED).map(|(_, instance, _)| instance.clone()).expect("the event feed is listed");
     for case in 0..6u64 {
         let plan = strategy.new_tree(&mut runner).expect("a generated plan").current();
         let carried = case % 2 == 0;
@@ -803,6 +807,13 @@ fn every_listed_dataset_reads_through_the_reader_as_it_reads_today_at_every_hour
                         other => note(format!("{instance} handed to its widget"), hour, format!("inside the recording gap {}..={} it is handed {}", want.first, want.last, handed(other.as_ref()))),
                     }
                 }
+                feed_gap_hours += 1;
+                let request = Request { source: 0, hour, generation: 1, serial: 0, window: Some(page_scope()) };
+                match new_live.found(&feed, &request) {
+                    Some(Found::Gap(got)) if (got.first, got.last) == (want.first, want.last) => {}
+                    Some(Found::Reading { content: Content::Window(slice), .. }) if matches!(&slice.window.base, Base::Log(page) if matches!(page.light, Some(dataset::stream::Dark::Gap(_)))) => {}
+                    other => note(format!("{feed} page handed to its widget"), hour, format!("inside the recording gap {}..={} it is handed {}", want.first, want.last, handed(other.as_ref()))),
+                }
             }
         }
     }
@@ -814,6 +825,7 @@ fn every_listed_dataset_reads_through_the_reader_as_it_reads_today_at_every_hour
     println!("DATASETS at an hour, by how they are compared: {by_today:?}; walked datasets compared at hours holding rows: {walked_rows:?}");
     assert!(["players.apm", "players.clock"].iter().all(|name| walked_rows.get(*name).copied().unwrap_or(0) > 0), "the walked datasets were compared at hours holding rows: {walked_rows:?}");
     assert!(gap_hours > 0, "no generated case held an hour inside a recording gap, so no gap was compared");
+    println!("{FEED}: its page compared at {feed_gap_hours} hours inside a recording gap");
     assert!([Today::Folded, Today::Baked, Today::Named].iter().all(|how| compared.get(how).copied().unwrap_or(0) > 0), "every shape was compared: {compared:?}");
     assert!(
         [WindowToday::Charted, WindowToday::Baked, WindowToday::Paged, WindowToday::Spanned, WindowToday::Refused].iter().all(|kind| windows_compared.get(kind).copied().unwrap_or(0) > 0),
