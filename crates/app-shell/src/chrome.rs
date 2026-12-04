@@ -133,6 +133,7 @@ pub enum Act {
     PickExport(app_state::settings::Theme),
     CopyDiagnostics,
     CopyText(String),
+    RefreshVisualMods,
     CloseDetail,
     CloseIconMenu,
     ActivateWidget { placement: app_state::layout::PlacementId, key: scene_marks::Key, stamp: u64 },
@@ -178,6 +179,7 @@ pub struct Shown<'a> {
     pub aircraft: Option<crate::details::aircraft::View<'a>>,
     pub prepared: Option<f32>,
     pub recording: Option<&'a crate::io::Reader>,
+    pub map_inputs: crate::map_gear::Inputs<'a>,
 }
 
 #[derive(Clone, Debug)]
@@ -405,7 +407,7 @@ impl Chrome {
             let analytics = app.location() == Location::Analytics && app.campaigns().shown().is_some();
             let empty_analytics = analytics && app.pages().placements().is_empty();
             let response = egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| match app.location() {
-                Location::Settings(section) => crate::settings_page::page(ui, &kit, app, section, (shown.diagnostics, shown.draft_refused), drafts, &mut acts),
+                Location::Settings(section) => crate::settings_page::page(ui, &kit, app, section, (shown.diagnostics, shown.draft_refused, &shown.map_inputs), drafts, &mut acts),
                 Location::Analytics if analytics => {
                     let editing = crate::arrange::editing(app).is_some();
                     if empty_analytics {
@@ -1376,6 +1378,9 @@ fn header(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, slider_min_width: f32
         if analytics {
             crate::arrange::toolbar(ui, kit, app, medium, narrow, acts);
         }
+        if app.location() == Location::Map && app.campaigns().shown().is_some() {
+            crate::map_gear::gear(ui, kit, app, &shown.map_inputs, acts);
+        }
         if app.location() == Location::Map
             && let Some(app_state::map::MapView::Ready { camera, .. }) = shown.map
         {
@@ -1476,8 +1481,30 @@ fn transport(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, medium: bool, narr
         narrow,
     };
     let mut chosen = Vec::new();
-    playback(ui, kit, &state, &mut |ui| history(ui, kit, app, &mut chosen), acts);
+    playback(ui, kit, &state, &mut |ui| {
+        history(ui, kit, app, &mut chosen);
+        mute(ui, kit, app, &mut chosen);
+    }, acts);
     acts.extend(chosen);
+}
+
+pub const MUTE: &str = "Mute map audio";
+pub const UNMUTE: &str = "Unmute map audio";
+pub const MUTE_FAILED: &str = "Couldn’t change map audio";
+
+fn mute(ui: &mut egui::Ui, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
+    let c = &kit.c;
+    let settings = app.settings().value();
+    let muted = settings.map.muted;
+    let label = if muted { UNMUTE } else { MUTE };
+    let failed = app.settings().status() == app_state::document::WriteStatus::Failed && app.settings().disk().map.muted != muted;
+    let tip = if failed { format!("{label} · {MUTE_FAILED}") } else { label.to_owned() };
+    let response = crate::icons::button(ui, kit, if muted { crate::icons::Icon::VolumeOff } else { crate::icons::Icon::Volume }, c.icon_button_size, c.toolbar_icon_size, label, true);
+    if kit_ui::on_hover_tooltip(response, kit, &tip, true).clicked() {
+        let mut next = settings.clone();
+        next.map.muted = !muted;
+        acts.push(Act::app(AppEvent::Settings(next)));
+    }
 }
 
 fn history(ui: &mut egui::Ui, kit: &Kit, app: &App, acts: &mut Vec<Act>) {

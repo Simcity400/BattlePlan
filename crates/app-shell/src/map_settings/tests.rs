@@ -96,3 +96,21 @@ fn a_scope_reset_hands_the_map_its_parent_again() {
     let one = campaign.changed(&MapChange::Switch(Switch::Sky, None));
     assert!(resolve(&game, scopes(&global, Some(&one), None)).graphics.sky);
 }
+
+#[test]
+fn vertical_sync_the_frame_limit_and_the_map_scale_reach_the_window_and_the_map() {
+    use crate::shell::{frame_wait, map_zoom, present_mode};
+    assert_eq!((present_mode(true), present_mode(false)), (wgpu::PresentMode::AutoVsync, wgpu::PresentMode::AutoNoVsync), "vertical sync chooses the swapchain's present mode");
+    assert_eq!(frame_wait(None, 0.0), None, "no limit never holds a map frame");
+    assert_eq!(frame_wait(Some(20), 0.06), None, "a frame is drawn once its interval has passed");
+    let wait = frame_wait(Some(20), 0.01).expect("a frame inside its interval waits");
+    assert!((wait - 0.04).abs() < 1e-9);
+    let mut settings = app_state::settings::Settings::default();
+    settings.map.map_scale = Some(150);
+    assert_eq!(map_zoom(&settings, 1.25), 1.5, "a chosen scale is the map's");
+    settings.map.map_scale = None;
+    assert_eq!(map_zoom(&settings, 1.25), 1.25, "Match game takes the game's own scale on this desktop");
+    assert_eq!(crate::settings_page::frame_limit(" "), Some(None));
+    assert_eq!(crate::settings_page::frame_limit("144"), Some(Some(144)));
+    assert_eq!((crate::settings_page::frame_limit("0"), crate::settings_page::frame_limit("1001"), crate::settings_page::frame_limit("fast")), (None, None, None));
+}
