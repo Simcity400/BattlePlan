@@ -1321,6 +1321,7 @@ mod tests {
         assert_eq!(native_intelligence::agency_comparison::SUBJECT, games::intelligence_agency::SUBJECT, "an agency row names the agency window's subject");
         assert!(crate::details::withheld(true).is_empty(), "a new-format recording offers every row's window");
         assert_eq!(crate::details::withheld(false), ENDPOINTS, "an older-format recording offers no game window from a row");
+        assert!(ENDPOINTS.iter().all(|endpoint| crate::details::withheld_from_rows(false).contains(endpoint)), "an older-format recording offers no game window from a row");
     }
 
     #[test]

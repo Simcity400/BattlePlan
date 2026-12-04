@@ -1,4 +1,4 @@
-use app_shell::access::{self, Frame, MapTree, Node};
+use app_shell::access::{self, Frame, MapTree, Node, Spoken};
 use app_shell::chrome::Act;
 use app_state::layout::PlacementId;
 use egui::accesskit::{Action, ActionRequest, NodeId, Role, Tree, TreeId, TreeUpdate};
@@ -38,7 +38,7 @@ fn row(key: Key, name: &str, y0: f32) -> Node {
 }
 
 fn widget(placement: u32, stamp: u64, nodes: Vec<Node>) -> Frame {
-    Frame { placement, stamp, title: "Forces".to_owned(), rect: egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(400.0, 100.0)), nodes }
+    Frame { placement, stamp, title: "Forces".to_owned(), rect: egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(400.0, 100.0)), spoken: vec![Spoken::default(); nodes.len()], nodes }
 }
 
 #[test]

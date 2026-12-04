@@ -53,6 +53,7 @@ fn every_sendable_event() -> Vec<AppEvent> {
         AppEvent::ChooseJoin { role, segment: "s1".into(), parent: Some("p1".into()) },
         AppEvent::ChooseJoin { role, segment: "s1".into(), parent: None },
         AppEvent::ResetWidget(id),
+        AppEvent::Assign(id, PathBuf::from("other.battleplan")),
         AppEvent::ExportOf(Target::Map),
         AppEvent::ExportOf(Target::Widget(PageId("land".into()), id)),
         AppEvent::ExportOf(Target::Page(PageId("land".into()))),
@@ -445,7 +446,7 @@ fn machine_of(event: &AppEvent) -> Option<(&'static str, &'static str)> {
         AppEvent::Theme(event) => ("theme editor", event.kind()),
         AppEvent::Input(event) => ("input", event.kind()),
         AppEvent::Details(event) => ("detail windows", event.kind()),
-        AppEvent::Go(_) | AppEvent::Load(_) | AppEvent::Open(_) | AppEvent::Show(_) | AppEvent::ChooseJoin { .. } | AppEvent::Note(_) | AppEvent::ResetWidget(_) | AppEvent::ExportOf(_) | AppEvent::Leave(_) | AppEvent::Settings(_) | AppEvent::MapChoice(..) | AppEvent::FoldersChecked { .. } | AppEvent::Visible(_) | AppEvent::MapBorrowed(_) | AppEvent::MapHere(_) | AppEvent::Width(_) | AppEvent::Tick(_) | AppEvent::Missing { .. } | AppEvent::RetryBake { .. } | AppEvent::Damaged { .. } => return None,
+        AppEvent::Go(_) | AppEvent::Load(_) | AppEvent::Open(_) | AppEvent::Show(_) | AppEvent::ChooseJoin { .. } | AppEvent::Note(_) | AppEvent::ResetWidget(_) | AppEvent::Assign(..) | AppEvent::ExportOf(_) | AppEvent::Leave(_) | AppEvent::Settings(_) | AppEvent::MapChoice(..) | AppEvent::FoldersChecked { .. } | AppEvent::Visible(_) | AppEvent::MapBorrowed(_) | AppEvent::MapHere(_) | AppEvent::Width(_) | AppEvent::Tick(_) | AppEvent::Missing { .. } | AppEvent::RetryBake { .. } | AppEvent::Damaged { .. } => return None,
     })
 }
 

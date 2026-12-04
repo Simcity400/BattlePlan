@@ -64,7 +64,7 @@ impl Family for TimeChart {
         }
         let tip = tooltip(model, layout, target)?;
         Some(match (target, posed) {
-            (ChartTarget::Gap(_) | ChartTarget::Marker(_) | ChartTarget::Legend(_) | ChartTarget::Label(_), Some(anchor)) => Tooltip { anchor, ..tip },
+            (ChartTarget::Gap(_) | ChartTarget::MarkerGap(_) | ChartTarget::Marker(_) | ChartTarget::Legend(_) | ChartTarget::Label(_), Some(anchor)) => Tooltip { anchor, ..tip },
             _ => tip,
         })
     }
@@ -168,6 +168,7 @@ fn drawn(l: &ChartLayout, t: &ChartTarget) -> bool {
         ChartTarget::Legend(_) | ChartTarget::LegendMore => legend(t),
         ChartTarget::Label(k) => l.labels.iter().any(|e| &e.key == k),
         ChartTarget::Marker(k) => l.markers.iter().any(|m| &m.key == k),
+        ChartTarget::MarkerGap(k) => l.marker_gaps.iter().any(|g| &g.key == k),
         ChartTarget::Gap(k) => l.gaps.iter().any(|g| &g.key == k),
     }
 }
@@ -287,7 +288,7 @@ pub fn reduce(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, input
                         s.pinned = if s.pinned.as_ref() == Some(&p) { None } else { Some(p) };
                     }
                 }
-                Some(ChartTarget::Hour(_)) | None => {}
+                Some(ChartTarget::Hour(_) | ChartTarget::MarkerGap(_)) | None => {}
             }
         }
         Input::Release { .. } => {}
@@ -423,14 +424,31 @@ pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) ->
             let title = format!("{} \u{b7} {}", widget_core::missing::RECORDING_GAP, widget_core::date::format_date_range(g.first, last));
             Some(Tooltip::new(title, Some(g.first), Vec::new(), anchor))
         }
+        ChartTarget::MarkerGap(k) => {
+            let g = model.marker_gap(k)?;
+            let last = g.last.unwrap_or(model.hour()).min(model.hour());
+            widget_core::missing::met(&g.reason, None, Some(g.first));
+            let anchor = l.marker_gaps.iter().find(|p| &p.key == k).map_or(l.marker_lane, |p| Rect::new(l.to_px(p.x0), l.marker_lane.y0, l.to_px(p.x1), l.marker_lane.y1));
+            let title = format!("{} \u{b7} {}", widget_core::missing::DATA_MISSING, widget_core::date::format_date_range(g.first, last));
+            Some(Tooltip::new(title, Some(g.first), Vec::new(), anchor))
+        }
         ChartTarget::Marker(k) => {
             let t = &model.markers;
             let i = t.position(k)?;
-            let text = |c: &str| t.column(c).and_then(|c| t.get(i, c)).and_then(|cell| cell.text()).and_then(TextValue::text).map(|x| x.as_str().to_owned());
+            let cell_text = |c: &str| t.column(c).and_then(|c| t.get(i, c)).and_then(|cell| cell.text());
             let hour = t.column(col::HOUR).and_then(|c| t.get(i, c)).and_then(|cell| cell.int()).and_then(|h| i32::try_from(h).ok());
             let placed = l.markers.iter().find(|m| &m.key == k);
             let anchor = placed.map_or(l.marker_lane, |m| m.hit);
-            Some(Tooltip::new(text(col::TITLE).unwrap_or_default(), hour, Vec::new(), anchor).note(text(col::DETAIL)))
+            let shown = |c: &str| {
+                cell_text(c).map(|value| match value {
+                    TextValue::Known(text) | TextValue::Partial { text, .. } => text.as_str().to_owned(),
+                    TextValue::NotRecorded(reason) | TextValue::NotApplicable(reason) | TextValue::Pending(reason) => {
+                        widget_core::missing::met_reason(reason, hour);
+                        widget_core::missing::DASH.to_owned()
+                    }
+                })
+            };
+            Some(Tooltip::new(shown(col::TITLE).unwrap_or_default(), hour, Vec::new(), anchor).note(shown(col::DETAIL)))
         }
     }
 }
