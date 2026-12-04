@@ -1,6 +1,6 @@
 # 0306. Combat Log retention and reads
 
-The Combat Log the collector retains, and the dashboard's army, casualty, battle and equipment-loss reads that depend on its coverage.
+The Combat Log the collector retains, and the army, casualty and equipment-loss reads that depend on its coverage.
 
 ## Retain Combat Log state from authenticated acquisition and writer events
 
@@ -27,16 +27,6 @@ The worker can hold authenticated variants by pointer for one parked walk. Clear
 The prune boundary first reads the final retired-group rows from the manager. Resolve each group with the normal registry. An unresolved group belongs to the prune set, and invalid or unreadable registry data refuses the scan. The collector follows only affected countries during the hourly scan. The prune capture may report exact truncation without treating omitted rows as a malformed read. Test coverage exercises guarded read order, unselected group contents, whole-country capacity and memo reuse across different fixtures. The scale benchmark times full reads, hourly slices, window reads and the deleted-group scan for interactive and broad-coverage workloads in synthetic memory.
 
 [Manager reader](../../crates/engine-land-inputs/src/ncombat_log_cmanager.rs) · [Month entry](../../crates/engine-land-inputs/src/ncombat_log_cequipment_loss.rs) · [Group log](../../crates/engine-land-inputs/src/ncombat_log_corders_group_logs.rs) · [Combat retention](../../crates/engine-land-inputs/src/ccombat_history.rs) · [Retained operands](../../crates/engine-land-inputs/src/combat_log_history.rs) · [Mutation stream](../../crates/engine-land-inputs/src/combat_log_events.rs) · [Combatant observer](../../crates/engine-land-inputs/src/cstats_observer.rs)
-
-## Combat log evidence belongs to its recorded hour
-
-The dashboard reads the combat log's retained memberships, monthly counts, template statistics and battles as state at the requested hour. It reads finalized combats and battle modifier insertions through their declared logs. A finalized row with an unrecorded cell cannot supply a complete finalized combat. Each part of the reply carries its own refusal when the relevant input is incomplete.
-
-Battle slots can be reused. Consider only modifier insertions at or after the battle record's own hour, taking the latest insertion for each `(battle, side, ordinal)` and ignoring battles the reply never references. The fixture with two battles in slot 4 exercises this boundary.
-
-Keep the observer operands in stored order. Resolve participant names under the identity and membership rules in effect at the hour. A raw reference the recording cannot resolve is reported by id. An unknown participant or an empty side cannot prove that a side should be filtered out. Gather distinct design handles before reading their labels at the hour, and use the template views to name templates. Format fixed5 quantities exactly as decimals with trailing zeros removed.
-
-Combat log product · Combat log tests
 
 ## Keep army and casualty windows exact across recording gaps
 

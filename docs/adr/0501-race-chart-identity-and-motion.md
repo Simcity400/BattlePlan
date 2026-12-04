@@ -1,26 +1,6 @@
-# 0501. Race chart identity, data and motion
+# 0501. Race chart labels and motion
 
-Race chart ranking, country and faction identity, recorded race data, eased animation and hit testing.
-
-## Resolve ranked and grouped chart data at its supplying observation
-
-Races, country lines and country mixes share layout controls, colours, date actions and exact observations. Live races paint values and ordering at the taken head independently of the last render. Keep line sources and numeric models by identity instead of copying history or making them depend on label wrappers. A new extent object with unchanged hour endpoints retains its chart layers. Tile replies wake line paints without a render, while label reads cause renders only when their dated look samples change. During following, read label hours from the actual drawn head and resolve the last observed country look even if an alias changed since the render. Native actor choices stay independent of per-measure geometry. Country race
-
-Treat a supplying read as the source of its dated actor name, flag, amounts and Jump action. A time-axis action can lack a specific country. Keep picking scoped to recording, branch, selection and numeric model independently of label, metadata and playback changes. A chart that draws no data shows the recording refusal instead of an empty plot. Keep requests active through a product state and publish exact diagnostic text without running effects on every playback tick. A country parts drill uses its country branch with the widget's model and resolves its holder at the date shown. Country race · Country parts drill
-
-Group totals use membership at the supplying hour, or recorded fixed end and ever-member rosters when chosen. Following gets the native roster push, reads member values through the followed query and sums them in the painter. Keep a bounded cache of previously requested member identities across roster changes, and reset it for a new branch or family. Scope retained answers to the same source store. A new member with no answer does not become a zero. Pinned and ranged views request exact moment values instead. The race publishes its shown head through the painter, while lines fetch by actual viewport. Faction member rows draw only the intervals those countries belong to the faction. Faction totals · Sticky membership reads
-
-## Resolve race values and country identity at their recorded hours
-
-The race kit takes ranked totals and independent parts from the recording products. Exclude missing values from ranking and keep recorded zero. A measure can also restrict its top N to nonzero holders while keeping explicitly chosen countries. Tie-break by the product's tag order. Ranked summaries supply members per view bin. Chosen countries read their own tiles, and combined totals are known only when the roster and every member's value are known. A combined view can use membership at each hour, membership at the view end, or membership at any point in the view. Clip lines to the selected timeline and membership before drawing, sizing or hit testing.
-
-Followed races consume pushed head values in the paint loop. The set of previously ranked rows stays available to the render, so reshuffling the top N and returning to a previously shown row do not refetch its parts or country looks. For a paused seek, ask at the picked hour while the first follow answer is pending. Moving views coalesce reads into the newest view after the current one settles while continuing to show the newest landed reply. Windowed force data reads the window after the head in advance. A followed force race paints its pushed totals before those windows arrive, and a tooltip reads the parts at its own hour. Updates to parts and tiles wake the draw loop without a React render.
-
-Keep totals independent of composition. When a split is known, absent part keys contribute zero within that split. When it is unknown, the exact total still owns the width. Mark unattributed remainders with hatching and show missing totals as gaps. An independently known total owns the exact signed residual. Use exact integer operands for percentages and labels. Proportional splits can show components of a measure whose published total has its own multiplier. An overlay such as damaged factories marks an amount inside its parent part and contributes no additional quantity.
-
-A drill opens on the holder that owned its tag at the picked hour. Resolve any saved holder against its recording, branch and origin. Later reuse of a tag cannot replace that holder. Refuse ambiguous aliases. The picked hour remains pinned while an actor is being resolved. Country names, flags and tooltip facts are dated at the appropriate read, separate from the visible pointer hour when a read spans it. Colour choices derive from recorded looks with stable order and palette fallbacks, keeping them steady through rank changes and asynchronous name or flag arrivals. Measure series can share a country while retaining distinct draw identities.
-
-Measure races · Force races · Country parts · Faction totals
+How race charts draw exact labels over eased shapes.
 
 ## Draw exact race labels over eased shapes
 
