@@ -7,7 +7,7 @@ use dataset::level::RECORDED;
 use dataset::stream::Reading;
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Dataset, Facts, Fold, Hour, Identities, Identity, Instance, NAME, Names, Registration, State};
-use native_production::{losses, losses_view, produced, produced_view, stockpile, stockpile_view};
+use native_production::{losses, losses_view, produced, produced_types, produced_view, stockpile, stockpile_view};
 use replay_data::rows::{
     CountryAppearanceRow, CountryLinkRow, EquipmentDestructionCause, EquipmentDomain, EquipmentLossCoverageRow, EquipmentLossTotalRow, LexicalTokenRow, LogisticsEquipmentRow, ProducedValueRow,
     ProductionLineRow, Recorded, ShipLossRow, StockByVariantRow, TableId, TagHolderRow, TagNameRow, VariantDefinitionRow,
@@ -374,21 +374,101 @@ fn countries_table() -> Arc<State> {
     Arc::new(State::new(t))
 }
 
+fn produced_instance(count: &str, refits: &str, measure: &str) -> Instance {
+    produced::PRODUCED.instance(produced::PRODUCED.params([("count", count), ("refits", refits), ("measure", measure)]).unwrap())
+}
+
+const KQC: u32 = 302;
+
+fn window_campaign() -> Campaign {
+    let tags = [TagNameRow { number: 0, tag: b"KQA".to_vec() }, TagNameRow { number: 1, tag: b"KQB".to_vec() }];
+    let lexical = [LexicalTokenRow { token: 41, literal: b"zq_carbine_arch".to_vec() }, LexicalTokenRow { token: 42, literal: b"zq_cannon_arch".to_vec() }];
+    let recording = recording(1, |synthetic, h| {
+        let hour = i32::try_from(h).unwrap();
+        let slot_b = if hour >= 30 { 2 } else { 1 };
+        snapshot(synthetic, TableId::TagNames, &tags);
+        snapshot(synthetic, TableId::TagHolders, &[holder("KQA", 0, 0, KQA), holder("KQB", 1, slot_b, KQC)]);
+        snapshot(synthetic, TableId::LexicalTokens, &lexical);
+        if hour == 10 {
+            return;
+        }
+        let read = hour - hour % 6;
+        let since = if hour >= 40 { 40 } else { 0 };
+        let counted = i64::from(read - since);
+        let ic = |per_hour: i64| Recorded::Value(per_hour * counted);
+        let units = |per_read: i64| Recorded::Value(per_read * counted / 6);
+        let rows = [
+            ProducedValueRow { country: ProducedValueRow::CLOCK, archetype: 0, since: Some(since), as_of: Some(read), ..Default::default() },
+            ProducedValueRow { country: KQA, archetype: ProducedValueRow::WHOLE, units: units(5), units_without_refits: units(3), ic: ic(1_100), ic_without_refits: ic(1_000), ..Default::default() },
+            ProducedValueRow { country: KQA, archetype: 41, units: units(2), units_without_refits: units(2), ic: ic(400), ic_without_refits: ic(400), ..Default::default() },
+            ProducedValueRow { country: KQA, archetype: 42, units: units(3), units_without_refits: units(1), ic: ic(700), ic_without_refits: ic(600), ..Default::default() },
+            ProducedValueRow { country: KQC, archetype: ProducedValueRow::WHOLE, units: units(9), units_without_refits: units(9), ic: ic(2_000), ic_without_refits: ic(2_000), ..Default::default() },
+            ProducedValueRow { country: KQC, archetype: 41, units: units(9), units_without_refits: units(9), ic: ic(2_000), ic_without_refits: ic(2_000), ..Default::default() },
+        ];
+        snapshot(synthetic, TableId::ProducedValues, &rows);
+    });
+    let facts = Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(LossDefs { type_icons: true }))), ..Facts::default() };
+    Campaign { recording, stretches: vec![(0, 0, 50), (0, 55, 80)], span: Span::new(0, 80).unwrap(), facts, witnessed: BTreeMap::new() }
+}
+
+fn amount(units: i64) -> Held {
+    Held::Value(units * produced::UNIT_SCALE)
+}
+
+fn refused(held: &Held, why: &str) -> bool {
+    matches!(held, Held::Missing(said) if &**said == why)
+}
+
 #[test]
 fn equipment_produced_series_lines_and_race_match_recorded_totals_and_follow_holders() {
     let campaign = output_campaign();
     let reg = Registration::Stream(&produced::DATASET);
-    let instance = produced::PRODUCED.instance(produced::PRODUCED.defaults());
-    let read = bake::testing::series(&campaign, reg, &instance);
+    let whole = |slot: u32| produced::key_of(slot, produced::WHOLE);
+    let read = bake::testing::series(&campaign, reg, &produced_instance("ic", "without", "total"));
 
-    assert_eq!(read.at(BASE_HOUR, 0), Held::Value(1_000_000));
-    assert_eq!(read.at(BASE_HOUR, 1), Held::Value(600_000));
-    assert_eq!(read.at(BASE_HOUR, u64::from(STRAY)), Held::Absent, "stray country is withheld");
-    assert!(matches!(read.at(BASE_HOUR + 3, 1), Held::Missing(why) if why.contains("final count")));
+    assert_eq!(read.at(BASE_HOUR, whole(0)), Held::Value(1_000_000));
+    assert_eq!(read.at(BASE_HOUR, produced::key_of(0, 41)), Held::Value(999_999), "each equipment type is its own line");
+    assert_eq!(read.at(BASE_HOUR, whole(1)), Held::Value(600_000));
+    assert_eq!(read.at(BASE_HOUR, whole(STRAY)), Held::Absent, "stray country is withheld");
+    assert!(matches!(read.at(BASE_HOUR + 3, whole(1)), Held::Missing(why) if why.contains("final count")));
     assert!(matches!(read.dark(BASE_HOUR + 5), Some(Dark::Blind(_))));
     assert!(matches!(read.dark(BASE_HOUR + 8), Some(Dark::Gap(_))));
-    assert_eq!(read.at(BASE_HOUR + 12, 1), Held::Value(1_600_000), "KQA re-keys onto slot 1 after swap");
-    assert_eq!(read.at(BASE_HOUR + 12, 0), Held::Value(600_000), "KQB re-keys onto slot 0 after swap");
+    assert_eq!(read.at(BASE_HOUR + 12, whole(1)), Held::Value(1_600_000), "KQA re-keys onto slot 1 after swap");
+    assert_eq!(read.at(BASE_HOUR + 12, whole(0)), Held::Value(600_000), "KQB re-keys onto slot 0 after swap");
+
+    let windows = window_campaign();
+    let day = bake::testing::series(&windows, reg, &produced_instance("ic", "without", "day"));
+    assert!(refused(&day.at(23, whole(0)), produced::INCOMPLETE), "a day before the first read is not held");
+    assert_eq!(day.at(24, whole(0)), Held::Value(24_000), "the day before the read at 24 is the running total at 24 less the total at 0");
+    assert_eq!(day.at(29, whole(0)), Held::Value(24_000), "until the next read the day is the one ending at the latest read");
+    assert!(matches!(day.dark(10), Some(Dark::Blind(_))));
+    assert_eq!(day.at(36, whole(0)), Held::Value(24_000), "a day reaching across an hour the table was missing still ends at a read either side");
+    assert!(refused(&day.at(36, whole(2)), produced::INCOMPLETE), "a slot whose holder changed inside the day is not given the day");
+    assert_eq!(day.at(36, whole(1)), Held::Absent, "the slot left behind is no longer anyone's");
+    assert!(refused(&day.at(42, whole(0)), produced::RESTARTED), "a day that began before counting restarted");
+    assert!(refused(&day.at(48, whole(0)), produced::RESTARTED));
+    assert!(matches!(day.dark(52), Some(Dark::Gap(_))));
+    assert!(refused(&day.at(66, whole(0)), produced::INCOMPLETE), "after a gap a day needs a read a day after the gap");
+    assert_eq!(day.at(24, produced::key_of(0, 42)), Held::Value(14_400), "each type has its own day");
+    let week = bake::testing::series(&windows, reg, &produced_instance("ic", "without", "week"));
+    assert!(refused(&week.at(36, whole(0)), produced::INCOMPLETE), "a week needs a read a week back");
+    let units = bake::testing::series(&windows, reg, &produced_instance("units", "without", "day"));
+    assert_eq!(units.at(24, produced::key_of(0, 41)), amount(8), "units delivered in the day, whole units at five decimals");
+    assert_eq!(units.at(24, produced::key_of(0, 42)), amount(4));
+    let refits = bake::testing::series(&windows, reg, &produced_instance("units", "with", "day"));
+    assert_eq!(refits.at(24, produced::key_of(0, 42)), amount(12), "counting refitted ships reads the units with refits");
+    let total = bake::testing::series(&windows, reg, &produced_instance("units", "without", "total"));
+    assert_eq!(total.at(30, produced::key_of(0, 41)), amount(10), "since recording start is the running total itself");
+
+    let types_reg = Registration::Chain(&produced_types::DATASET);
+    let types = bake::testing::states(&windows, types_reg, &produced_types::TYPES.instance(produced_types::TYPES.defaults()));
+    let listed = &types[&24];
+    let rows: Vec<&str> = listed.table.rows().iter().map(|r| r.key.as_str()).collect();
+    assert_eq!(rows, ["t#41", "t#42"], "every type some country produced, never the whole or the clock");
+    let name_col = listed.table.column(NAME.key).unwrap();
+    assert_eq!(listed.table.cell(0, name_col).text().and_then(TextValue::text).map(Text::as_str), Some("Zeqq Carbines"));
+    let units_col = listed.table.column(produced_types::UNITS.key).unwrap();
+    assert_eq!(listed.table.cell(0, units_col).value().and_then(Value::measured), Some(Fixed::new(i128::from(44 * produced::UNIT_SCALE), 5).unwrap()), "carbines of every country together");
 
     let lines = &produced_view::LINES;
     let race = &produced_view::RACE;
@@ -398,35 +478,71 @@ fn equipment_produced_series_lines_and_race_match_recorded_totals_and_follow_hol
     assert_eq!(race.hosted(), Ok(()));
     assert_eq!(lines.reads[1].dataset.name, "world.holders", "lines reads world.holders across time");
     assert_eq!(race.reads[1].dataset.name, "world.countries", "race reads world.countries at the playhead");
+    let defaults = race.options([]).unwrap();
+    assert_eq!(race.sources(&defaults).unwrap()[0].to_string(), "production.produced?count=units&measure=day&refits=without", "units a day without refits by default, as the old view counted");
+    let ic_week = race.options([("count".to_owned(), OptionValue::Choice(Arc::from("ic"))), ("measure".to_owned(), OptionValue::Choice(Arc::from("week"))), ("refits".to_owned(), OptionValue::Toggle(true))]).unwrap();
+    assert_eq!(race.sources(&ic_week).unwrap()[0].to_string(), "production.produced?count=ic&measure=week&refits=with");
 
+    let types_side = Side::Read(Arc::new(listed.clone()));
     let mut src = series_source(0, 5, |h, out| {
-        if h < 3 {
-            out.set(0, Reading::Value(1_000_000 + i64::from(h) * 100_000));
-            out.set(1, Reading::Value(500_000));
-        } else {
-            out.set(1, Reading::Value(1_000_000 + i64::from(h) * 100_000));
-            out.set(0, Reading::Value(500_000));
-        }
+        let (a, b) = if h < 3 { (0, 1) } else { (1, 0) };
+        out.set(produced::key_of(a, produced::WHOLE), Reading::Value(1_000_000 + i64::from(h) * 100_000));
+        out.set(produced::key_of(a, 41), Reading::Value(400_000));
+        out.set(produced::key_of(a, 42), Reading::Value(200_000));
+        out.set(produced::key_of(b, produced::WHOLE), Reading::Value(500_000));
+        out.set(produced::key_of(b, 41), Reading::Value(500_000));
     });
     let sl = slice(&mut src, 0, 5);
     let holders = Arc::new(holders_table(&[("KQA", 0, 0, Some(2)), ("KQA", 1, 3, None), ("KQB", 1, 0, Some(2)), ("KQB", 0, 3, None)]));
-    let sides = [Side::Read(holders)];
+    let sides = [Side::Read(holders), types_side.clone()];
     let beside = Beside::new(lines.beside(), &sides);
-    let opts = lines.options([]).unwrap();
     let Program::TimeChart(stepping) = lines.program else { panic!("expected time chart") };
-    let model = (stepping.project)(&opts, &sl, &beside, 5).unwrap();
+    let ic = lines.options([("count".to_owned(), OptionValue::Choice(Arc::from("ic")))]).unwrap();
+    let model = (stepping.project)(&ic, &sl, &beside, 5).unwrap();
     assert!(model.keys().any(|k| k.as_str() == "KQA"), "KQA is one continuous country line across the slot swap");
+    assert_eq!(model.spec.0.unit.as_deref(), Some("IC"), "factory IC of every type together by default");
+    let unit_model = (stepping.project)(&lines.options([]).unwrap(), &sl, &beside, 5).unwrap();
+    assert_eq!(unit_model.spec.0.unit.as_deref(), Some("Zeqq Carbines"), "units count the most delivered type until one is chosen, and the chart names it");
+    let both = lines.options([("equipment".to_owned(), OptionValue::Rows(vec![Arc::from("41"), Arc::from("42")]))]).unwrap();
+    assert_eq!((stepping.project)(&both, &sl, &beside, 5).err().as_deref(), Some(produced_view::ONE_TYPE));
 
-    let Program::Bars(bind_fn) = race.program else { panic!("expected bars") };
-    let held: BTreeMap<u64, Held> = [(RECORDED, Held::Value(1)), (0, Held::Value(1_000_000)), (1, Held::Value(600_000))].into();
-    let race_sides = [Side::Read(countries_table())];
-    let state = series::label_state(&series::state(&produced::PRODUCED, &held), &Beside::new(race.beside(), &race_sides));
-    let race_opts = race.options([("top".to_owned(), OptionValue::Count(Some(2)))]).unwrap();
-    let bars = widget_bars::project_population(&bind_fn(&race_opts), &state.table, &widget_bars::Population::default(), BASE_HOUR).unwrap();
-    let keys: Vec<&str> = bars.rows.rows().iter().map(|r| r.key.as_str()).collect();
-    assert_eq!(keys, ["KQA#0", "KQB#1"]);
-    let val_col = bars.rows.column(widget_bars::col::VALUE).unwrap();
-    assert_eq!(bars.rows.cell(0, val_col).value().and_then(Value::measured), Some(Fixed::new(1_000_000, 5).unwrap()));
+    let Program::BarsAt(project_race) = race.program else { panic!("expected bars per hour") };
+    let held: BTreeMap<u64, Held> = [
+        (RECORDED, Held::Value(1)),
+        (produced::key_of(0, produced::WHOLE), Held::Value(1_000_000)),
+        (produced::key_of(0, 41), Held::Value(400_000)),
+        (produced::key_of(0, 42), Held::Value(250_000)),
+        (produced::key_of(1, produced::WHOLE), Held::Value(600_000)),
+        (produced::key_of(1, 41), Held::Value(600_000)),
+    ]
+    .into();
+    let race_sides = [Side::Read(countries_table()), types_side];
+    let race_beside = Beside::new(race.beside(), &race_sides);
+    let state = series::label_state(&series::state(&produced::PRODUCED, &held), &race_beside);
+    let value = |bars: &Valid<widget_bars::BarsModel>, row: usize| bars.rows.cell(row, bars.rows.column(widget_bars::col::VALUE).unwrap()).value().and_then(Value::measured);
+    let keys = |bars: &Valid<widget_bars::BarsModel>| bars.rows.rows().iter().map(|r| r.key.as_str().to_owned()).collect::<Vec<_>>();
+    let top_ic = race.options([("top".to_owned(), OptionValue::Count(Some(2))), ("count".to_owned(), OptionValue::Choice(Arc::from("ic")))]).unwrap();
+    let bars = project_race(&top_ic, &state, &Population::default(), &race_beside, BASE_HOUR).unwrap();
+    assert_eq!(keys(&bars), ["KQA#0", "KQB#1"]);
+    assert_eq!(value(&bars, 0), Some(Fixed::new(1_000_000, 5).unwrap()), "every type together is the country's whole");
+    let chosen = race.options([("count".to_owned(), OptionValue::Choice(Arc::from("ic"))), ("equipment".to_owned(), OptionValue::Rows(vec![Arc::from("41"), Arc::from("42")]))]).unwrap();
+    let bars = project_race(&chosen, &state, &Population::default(), &race_beside, BASE_HOUR).unwrap();
+    assert_eq!(keys(&bars), ["KQA#0", "KQB#1"]);
+    assert_eq!(value(&bars, 0), Some(Fixed::new(650_000, 5).unwrap()), "the chosen types are added together");
+    let units_default = project_race(&race.options([]).unwrap(), &state, &Population::default(), &race_beside, BASE_HOUR).unwrap();
+    assert_eq!(keys(&units_default), ["KQB#1", "KQA#0"], "units rank by the most delivered type alone");
+    assert_eq!(value(&units_default, 0), Some(Fixed::new(600_000, 5).unwrap()));
+}
+
+#[test]
+fn a_month_before_is_the_same_day_or_the_shorter_months_last() {
+    use game_model::calendar::HOUR_EPOCH;
+    let day = |days: i32, hour: i32| HOUR_EPOCH + days * 24 + hour;
+    assert_eq!(produced::month_before(day(365 + 31 + 14, 6)), Some(day(365 + 14, 6)));
+    assert_eq!(produced::month_before(day(365 + 31 + 28 + 30, 0)), Some(day(365 + 31 + 27, 0)));
+    assert_eq!(produced::month_before(day(365 + 3, 1)), Some(day(334 + 3, 1)));
+    assert_eq!(produced::month_before(day(3, 1)), None);
+    assert_eq!(produced::month_before(HOUR_EPOCH - 1), None);
 }
 
 #[test]
@@ -581,9 +697,10 @@ fn production_produced_stored_bytes_and_version_pin() {
     let campaign = output_campaign();
     let cuts = [BASE_HOUR + 3, BASE_HOUR + 12];
     let reg = Registration::Stream(&produced::DATASET);
-    let inst = produced::PRODUCED.instance(produced::PRODUCED.defaults());
+    let inst = produced_instance("ic", "without", "total");
     bake::testing::check_dataset(&campaign, reg, &inst, &cuts).unwrap();
-    bake::testing::assert_pin(&campaign, reg, &inst, &cuts, 1, "2033 bytes e7238fb7c3072b760701f621df0ff420db420a2820d8734a4830686cfe430b5b");
+    bake::testing::assert_pin(&campaign, reg, &inst, &cuts, 2, "2496 bytes 24fc1337bb03d0264f2f1239ed03c00b8de470dfefcf5fc78f79e37348961a3e");
+    bake::testing::check_dataset(&window_campaign(), reg, &produced_instance("units", "with", "day"), &[26, 44, 60]).unwrap();
 }
 
 #[test]
