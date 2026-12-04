@@ -31,13 +31,13 @@ const SELLER: u8 = 0;
 const BUYER: u8 = 1;
 const REQUESTER: u8 = 2;
 
-struct Moment {
-    phase: i32,
-    origin: i32,
-    cycle: i32,
+pub(super) struct Moment {
+    pub(super) phase: i32,
+    pub(super) origin: i32,
+    pub(super) cycle: i32,
 }
 
-fn moment(seed: u64, hour: i32, shift: u64) -> Moment {
+pub(super) fn moment(seed: u64, hour: i32, shift: u64) -> Moment {
     let offset = i32::try_from(seed.wrapping_mul(7).wrapping_add(shift) % CYCLE as u64).unwrap_or(0);
     let shifted = hour + offset;
     let phase = shifted.rem_euclid(CYCLE);
