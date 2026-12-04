@@ -11,6 +11,7 @@ use widget_bars::{BarsBuilder, BarsModel, PartSpec, Readout, Who};
 use widget_core::model::{Cell, Paint, Valid};
 use widget_core::{Fixed, Format, NumberFormat, Text, TextValue, Value};
 
+use crate::choices::{PICKED_REGIONS, STRATEGIC_REGIONS, picked};
 use crate::superiority::{COL_ENEMY, COL_FRIENDLY, COL_NAME, COL_REGION, COL_VIEWER, SCORE_MISSING, SUPERIORITY};
 use crate::superiority_sides::{self, COL_FACTION, COL_SCORE, COL_SIDE, COL_SIDE_NAME, COL_SIDE_PAINT, SIDE_SCORE_UNKNOWN, SUPERIORITY_SIDES};
 
@@ -30,8 +31,42 @@ pub const READS: &[Read] = &[
     Read { dataset: &SUPERIORITY, params: &[] },
     LABELS,
     Read { dataset: &SUPERIORITY_SIDES, params: &[] },
+    Read { dataset: &STRATEGIC_REGIONS, params: &[] },
 ];
-pub const OPTIONS: &[OptionSpec] = &[MODE, ORDER, COUNTRY];
+pub const OPTIONS: &[OptionSpec] = &[MODE, PICKED_REGIONS, ORDER, COUNTRY];
+
+pub(crate) fn region_label(beside: &Beside<'_>, region: u32) -> TextValue {
+    let named = match beside.of(&STRATEGIC_REGIONS) {
+        Some(Side::Read(state)) => state.table.position(&widget_core::model::RowKey::from(region.to_string().as_str())).and_then(|row| match state.table.cell(row, 0) {
+            Cell::Text(text) => Some(text.clone()),
+            _ => None,
+        }),
+        _ => None,
+    };
+    named.unwrap_or_else(|| match Text::new(format!("Region {region}")) {
+        Ok(text) => TextValue::Partial { text, reason: reason("The recording's strategic regions do not name this region at this hour"), bound: widget_core::Bound::Partial },
+        Err(_) => TextValue::NotRecorded(reason("The recording's strategic regions do not name this region at this hour")),
+    })
+}
+
+pub(crate) fn pin_first<T>(entries: &mut Vec<T>, picked: &[u32], region_of: impl Fn(&T) -> u32, quiet: impl Fn(u32) -> T) {
+    if picked.is_empty() {
+        return;
+    }
+    let mut pinned: Vec<T> = Vec::with_capacity(picked.len());
+    for &region in picked {
+        match entries.iter().position(|entry| region_of(entry) == region) {
+            Some(at) => pinned.push(entries.remove(at)),
+            None => pinned.push(quiet(region)),
+        }
+    }
+    pinned.append(entries);
+    *entries = pinned;
+}
+
+fn no_activity() -> TextValue {
+    TextValue::NotApplicable(reason("No air activity"))
+}
 pub const CHOOSE_PROMPT: &str = "Choose a country to see air superiority from its viewpoint";
 pub const NO_COUNTRIES_READ: &str = "This view reads no country names (world.countries), so the chosen country cannot be resolved.";
 pub const NO_SIDES_READ: &str = "This view reads no per-side air superiority dataset (air.superiority-sides).";
@@ -188,6 +223,17 @@ fn project_viewpoint(options: &Options, state: &State, population: &Population, 
             let bn = sort_name(&b.name, b.region);
             an.to_lowercase().cmp(&bn.to_lowercase()).then_with(|| an.cmp(&bn)).then_with(|| a.region.cmp(&b.region))
         }
+    });
+    pin_first(&mut entries, &picked(options), |entry| entry.region, |region| ViewpointEntry {
+        region,
+        name: region_label(beside, region),
+        known: true,
+        lead: f64::INFINITY,
+        total_raw: 0,
+        whole: Value::Zero,
+        friendly: Value::Zero,
+        enemy: Value::Zero,
+        state: no_activity(),
     });
 
     let friendly_paint = viewer.paint.unwrap_or(Paint::Series(0));
@@ -407,6 +453,16 @@ fn project_sides(options: &Options, beside: &Beside<'_>, hour: i32) -> Result<Va
             let bn = sort_name(&b.name, b.region);
             an.to_lowercase().cmp(&bn.to_lowercase()).then_with(|| an.cmp(&bn)).then_with(|| a.region.cmp(&b.region))
         }
+    });
+    pin_first(&mut entries, &picked(options), |entry| entry.region, |region| SideRegion {
+        region,
+        name: region_label(beside, region),
+        known: true,
+        lead: f64::INFINITY,
+        total_raw: 0,
+        whole: Value::Zero,
+        parts: Vec::new(),
+        state: no_activity(),
     });
 
     let mut b = BarsBuilder::shares(hour, "Air superiority score", Format::Number(NumberFormat::new(2)), &part_specs);
