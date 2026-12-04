@@ -1,10 +1,10 @@
 use app_state::layout::Change;
-use egui::Ui;
+use egui::{Ui, WidgetInfo, WidgetType};
 use scene_style::TypeRole;
 use widget_table::{BarsMode, Choices, Density, Menu};
 
 use crate::chrome::Act;
-use crate::components::{self as kit_ui, Kind, Kit, Mark, Size};
+use crate::components::{self as kit_ui, Kind, Kit, Size};
 
 pub const BARS: &str = "Bars behind figures";
 pub const ROW_HEIGHT: &str = "Row height";
@@ -14,6 +14,8 @@ pub const COLUMNS: &str = "Columns";
 pub const RESET_ORDER: &str = "Reset to default order";
 pub const RANK: &str = "Rank";
 pub const NAMES: &str = "Names";
+pub const UP: &str = "Up";
+pub const DOWN: &str = "Down";
 
 pub const BARS_CHOICES: [(BarsMode, &str); 3] = [(BarsMode::All, "Every column"), (BarsMode::Sorted, "Sorted column"), (BarsMode::Off, "Off")];
 pub const ROW_HEIGHTS: [(Density, &str); 3] = [(Density::Compact, "Compact"), (Density::Normal, "Default"), (Density::Comfortable, "Comfortable")];
@@ -93,10 +95,10 @@ pub fn options(ui: &mut Ui, kit: &Kit, menu: &Menu, acts: &mut Vec<Act>, set: &d
             if eye.changed() {
                 acts.push(put(menu.choices().shown_as(&column.key, shown)));
             }
-            if kit_ui::mark(ui, kit, Mark::Down, &move_down(label), at < last).clicked() {
+            if step(ui, kit, DOWN, &move_down(label), at < last).clicked() {
                 acts.push(put(menu.moved(&column.key, 1)));
             }
-            if kit_ui::mark(ui, kit, Mark::Up, &move_up(label), at > 0).clicked() {
+            if step(ui, kit, UP, &move_up(label), at > 0).clicked() {
                 acts.push(put(menu.moved(&column.key, -1)));
             }
             if let Some(names) = column.names {
@@ -108,6 +110,12 @@ pub fn options(ui: &mut Ui, kit: &Kit, menu: &Menu, acts: &mut Vec<Act>, set: &d
             }
         });
     }
+}
+
+fn step(ui: &mut Ui, kit: &Kit, caption: &str, name: &str, enabled: bool) -> egui::Response {
+    let response = ui.add_enabled_ui(enabled, |ui| kit_ui::button(ui, kit, Kind::Secondary, Size::Small, caption)).inner;
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, name));
+    response
 }
 
 fn line(ui: &mut Ui, kit: &Kit, label: &str, controls: impl FnOnce(&mut Ui)) {
