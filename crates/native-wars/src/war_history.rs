@@ -649,7 +649,7 @@ fn walked(names: &dataset::Names, walk: &mut Walk<'_>, made: i32, country: &mut 
     };
     let arguments = NameArguments { first, second, first_country, second_country, state: walk.state.take(), country: goal_country };
     let pairs: Vec<(&str, Arg<'_>)> = arguments.pairs().into_iter().map(|(name, text)| (name, Arg::Text(text))).collect();
-    Some(names.format(&key, &pairs).and_then(|named| named.ok_or_else(|| format!("The recording holds no localised war name for {key}"))))
+    Some(names.format(&key, &pairs).map(|named| named.unwrap_or_else(|| key.clone())))
 }
 
 fn label_of(names: &dataset::Names, definitions: &Definitions, key: &NameKey, country: &mut CountryCell<'_>) -> Option<Result<String, String>> {

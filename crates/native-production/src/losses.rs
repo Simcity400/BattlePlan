@@ -263,18 +263,14 @@ fn default_drain_reason(state: u8) -> &'static str {
 
 fn cause_text(names: &Names, cause: Cause) -> TextValue {
     let partial_gui = |fallback: &str| TextValue::Partial { text: Text::new(fallback).expect("fixed label"), reason: reason(GUI_FALLBACK), bound: Bound::Partial };
-    let local_or = |key: &str, fallback: &str| match names.get(key) {
-        Ok(Some(text)) => known_text(&text),
-        _ => known_text(fallback),
-    };
     match cause {
         Cause::CombatLog(0) => partial_gui("Lost in combat"),
-        Cause::CombatLog(1) => local_or("COMBAT_LOG_EQ_LOST_ATTR_OTHER", "Attrition: other"),
-        Cause::CombatLog(2) => local_or("COMBAT_LOG_EQ_LOST_ATTR_COMBAT", "Attrition: in combat"),
-        Cause::CombatLog(_) => local_or("COMBAT_LOG_EQ_LOST_ATTR_TRAINING", "Attrition: in training"),
+        Cause::CombatLog(1) => names.text("COMBAT_LOG_EQ_LOST_ATTR_OTHER"),
+        Cause::CombatLog(2) => names.text("COMBAT_LOG_EQ_LOST_ATTR_COMBAT"),
+        Cause::CombatLog(_) => names.text("COMBAT_LOG_EQ_LOST_ATTR_TRAINING"),
         Cause::SunkShips => known_text("Sunk ships"),
-        Cause::SunkConvoys => local_or("LEDGER_CHART_DAMAGED_CONVOYS", "Sunk convoys"),
-        Cause::LendLeaseSunk => local_or("LEND_LEASE_DETAILS_EQUIPMENT_SUNK", "Lend-lease sunk in transit"),
+        Cause::SunkConvoys => names.text("LEDGER_CHART_DAMAGED_CONVOYS"),
+        Cause::LendLeaseSunk => names.text("LEND_LEASE_DETAILS_EQUIPMENT_SUNK"),
         Cause::Destruction(_) => match cause.destruction_cause() {
             Some(EquipmentDestructionCause::LandCombat) => partial_gui("Land combat losses"),
             Some(EquipmentDestructionCause::Attrition) => partial_gui("Attrition"),

@@ -176,7 +176,8 @@ fn raid_type_cell(names: &Names, key: &NameKey) -> Option<Cell> {
                 match names.text(&key_name) {
                     TextValue::Known(t) => Cell::Text(TextValue::Known(t)),
                     TextValue::Pending(why) => Cell::Text(TextValue::Pending(why)),
-                    TextValue::Partial { reason, .. } | TextValue::NotRecorded(reason) | TextValue::NotApplicable(reason) => match Text::new(spelling) {
+                    TextValue::NotRecorded(reason) => Cell::Text(TextValue::NotRecorded(reason)),
+                    TextValue::Partial { reason, .. } | TextValue::NotApplicable(reason) => match Text::new(spelling) {
                         Ok(text) => Cell::Text(TextValue::Partial { text, reason, bound: Bound::Partial }),
                         Err(_) => Cell::Text(TextValue::NotRecorded(reason)),
                     },

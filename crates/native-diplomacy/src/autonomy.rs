@@ -33,7 +33,7 @@ pub static AUTONOMY_LEVELS: Descriptor = Descriptor {
     columns: &[
         ColumnSpec::new(COL_SUBJECT_SLOT, CellKind::Value, "The subject's canonical holder slot in world.countries, or not recorded when the subject id resolves to no held slot at this hour").label("Subject slot"),
         ColumnSpec::new(COL_OVERLORD_SLOT, CellKind::Value, "The overlord's canonical holder slot in world.countries, or not recorded when the overlord id resolves to no held slot at this hour").label("Overlord slot"),
-        ColumnSpec::new(COL_TIER, CellKind::Text, "The subject's autonomy tier name from the recording's own localisation, or the recorded tier token with its reason when localisation is missing").label("Tier"),
+        ColumnSpec::new(COL_TIER, CellKind::Text, "The subject's autonomy tier name from the recording's own localisation, or the recorded tier id where the localisation has no entry for it").label("Tier"),
         ColumnSpec::new(COL_TIER_TOKEN, CellKind::Text, "The subject's recorded autonomy tier id as the game spells it").label("Tier id"),
         ColumnSpec::new(COL_SCORE, CellKind::Value, "The subject's recorded autonomy score in game units (Autonomy.score / 100,000)").label("Score").decimals(5),
         ColumnSpec::new(COL_LOWER, CellKind::Value, "The lower score bound of the subject's current autonomy tier in game units (Autonomy.lower_score / 100,000)").label("Lower").decimals(5),
@@ -510,7 +510,7 @@ mod tests {
         assert!(matches!(cell(&states[0], "9001>9004", COL_PROGRESS), Cell::Value(Value::NotRecorded(r)) if r.as_str() == NO_AUTONOMY_ROW));
 
         assert!(matches!(cell(&states[1], "9001>9004", COL_PROGRESS), Cell::Value(Value::NotApplicable(r)) if r.as_str() == game_model::autonomy::NO_AUTONOMY_RANGE));
-        assert!(matches!(cell(&states[1], "9001>9004", COL_TIER), Cell::Text(TextValue::NotRecorded(r)) if r.as_str().contains("no localised name")));
+        assert_eq!(cell(&states[1], "9001>9004", COL_TIER), &Cell::Text(TextValue::Known(widget_core::Text::new("syn_tier_unlisted").unwrap())), "a tier the localisation has no entry for is its id, as the game shows it");
 
         assert!(states[2].table.position(&RowKey::from("9001>9003")).is_none(), "subject expires at end_hour=2 with no Subjects edit");
 

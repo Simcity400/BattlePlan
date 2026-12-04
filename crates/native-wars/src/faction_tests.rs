@@ -361,7 +361,7 @@ fn faction_pools_hold_each_factions_manpower_and_resources_hour_by_hour() {
     assert!(cell(at(10), &pool_row(EMBER, "resource#0"), "amount").is_none(), "an empty first slot is not a resource");
     assert_eq!(figure(cell(at(10), &pool_row(EMBER, "resource#1"), "amount")), Some(Fixed::new(1_250_000, 5).unwrap()), "pooled amounts are hundred-thousandths");
     assert_eq!(text(cell(at(10), &pool_row(EMBER, "resource#1"), "name")), Some(("Ore of Tarn".to_owned(), true)), "the resource's name from the interface key of its token");
-    assert_eq!((text(cell(at(10), &pool_row(EMBER, "resource#2"), "name")), why(cell(at(10), &pool_row(EMBER, "resource#2"), "name")).as_deref()), (None, Some("This recording holds no localised name.")), "a key the recording does not localise is not recorded with its reason, never shown raw");
+    assert_eq!(text(cell(at(10), &pool_row(EMBER, "resource#2"), "name")), Some(("PRODUCTION_MATERIALS_ZZ_RESIN".to_owned(), true)), "a key the recording's localisation has no entry for is shown as the key, as the game shows it");
     assert!(matches!(cell(at(10), &pool_row(EMBER, "resource#2"), "art"), Some(Cell::Art(art)) if &*art.handle == "resource/1/1/zz_resin"), "the resource's icon uses ResourceDefs occurrence ordinal");
     assert_eq!(why(cell(at(10), &pool_row(EMBER, "resource#3"), "name")).as_deref(), Some("This resource slot's token disagrees with its recorded definition"), "a slot whose token disagrees is not named");
     assert_eq!(figure(cell(at(30), &pool_row(EMBER, "resource#2"), "amount")), Some(Fixed::new(30_000, 5).unwrap()), "an amount that moves is followed");

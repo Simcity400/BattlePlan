@@ -118,7 +118,7 @@ impl Construction {
                     Ok(text) => TextValue::Known(text),
                     Err(_) => partial(&format!("The recording holds an empty localised name for {}", building.name_key)),
                 },
-                Ok(None) => partial(&format!("The recording holds no localised name for {}", building.name_key)),
+                Ok(None) => self.names.text(&building.name_key),
                 Err(why) => partial(&why),
             },
             Ok(None) => partial("Building rail_way is absent from recorded content"),

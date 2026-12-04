@@ -30,7 +30,7 @@ pub static FOCUS: Descriptor = Descriptor {
     shape: Shape::Table,
     key: "The holder's TAG#slot, then /current for the focus in progress (or the continuous focus, or none) and /done/<ordinal> for each completed focus in the order the recording lists them; a country with no focus row has no rows",
     columns: &[
-        ColumnSpec::new("name", CellKind::Text, "The focus's name from the recording's own focus definitions and localisation, else its token as a localisation key; partial with the key where the localisation needs scripted text; not applicable on /current while no focus is in progress").label("Focus"),
+        ColumnSpec::new("name", CellKind::Text, "The focus's name from the recording's own focus definitions and localisation, else its token as a localisation key, and the key itself where the localisation has no entry for it, as the game shows it; partial with the key where the localisation needs scripted text; not applicable on /current while no focus is in progress").label("Focus"),
         ColumnSpec::new("role", CellKind::Value, "0 for a completed focus, 1 for the national focus in progress (or none), 2 for a continuous focus").label("Role"),
         ColumnSpec::new("progress", CellKind::Value, "Days of progress on the focus in progress, as recorded; not recorded naming why; empty on a completed or continuous focus").label("Progress").unit("days").decimals(5),
         ColumnSpec::new("paused", CellKind::Value, "1 where the focus in progress is paused, else 0; empty on a completed focus").label("Paused"),

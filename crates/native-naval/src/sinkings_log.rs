@@ -58,7 +58,7 @@ pub static SINKINGS_LOG: Descriptor = Descriptor {
     columns: &[
         ColumnSpec::new("date", CellKind::Value, "The game hour the ship was sunk").label("Date"),
         ColumnSpec::new("ship", CellKind::Text, "The sunk ship's recorded name, localised when it names a localisation key; not recorded when blank or invalid text").label("Ship"),
-        ColumnSpec::new("class", CellKind::Text, "The sunk ship's class from LexicalTokens and recording localisation, falling back as partial to the recorded class name or token spelling").label("Class"),
+        ColumnSpec::new("class", CellKind::Text, "The sunk ship's class from LexicalTokens and recording localisation; where the localisation has no entry for the class token, the recorded class name as partial, else the token as the game spells it; partial with the recorded class name when the localisation is not recorded").label("Class"),
         ColumnSpec::new("art", CellKind::Art, "The ship class icon sprite handle (GFX_unit_<class>_icon_medium) when present in the recording's sprite catalogue").label("Class icon"),
         ColumnSpec::new("victim", CellKind::Value, "The victim country's canonical holder slot at the hour the sinking was witnessed; not recorded with the reason when unlinked").label("Victim"),
         ColumnSpec::new("attacker", CellKind::Value, "The credited killer country's canonical holder slot at the hour the sinking was witnessed; empty on non-country causes, or not recorded when unlinked").label("Killer"),
@@ -163,7 +163,7 @@ fn class_of(names: &Names, definitions: &Definitions, key: &NameKey) -> Option<(
                 Ok(Some(localised)) => known_text(&localised, CLASS_MISSING),
                 Ok(None) => match recorded {
                     Some(text) => partial_text(&text, SUB_UNIT_FALLBACK),
-                    None => TextValue::NotRecorded(reason("This recording holds no localised name for this ship class.")),
+                    None => known_text(spelling, CLASS_MISSING),
                 },
                 Err(why) => match recorded {
                     Some(text) => partial_text(&text, &why),
