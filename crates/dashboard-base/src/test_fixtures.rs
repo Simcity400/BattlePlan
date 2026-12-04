@@ -1204,7 +1204,7 @@ pub fn bakeable_projects_recording(path: &std::path::Path, campaign: &[u8], nati
         put(TableId::SliceReads, TableRows::SliceReads(reads));
     };
     let content = [("common/special_projects/projects/zz_projects.txt", PROJECT_CONTENT), (SCIENTIST_FILE, SCIENTIST_CONTENT), ("common/defines/zz_defines.lua", "NDefines={NGame={MAX_SCRIPTED_LOC_RECURSION=23}}")];
-    bakeable_sessions_as(path, campaign, &[(0..PROJECTS_HOURS, 0)], names, &extra, if native { Written::Native } else { Written::Old }, &content, false);
+    bakeable_sessions_as(path, campaign, &[(0..PROJECTS_HOURS, 0)], names, &extra, if native { Written::Native } else { Written::Old }, &content, &[], false);
 }
 
 pub fn bakeable_forked_recording(path: &std::path::Path, campaign: &[u8], hours: i32, reload: i32, lift: i64) {

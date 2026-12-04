@@ -486,12 +486,12 @@ mod tests {
         assert_eq!(jobs.len(), SUBJECTS.len(), "each open window asks for its first picture");
         let mut kept = Vec::new();
         for job in &jobs {
-            let (handle, facts) = run(job, || Ok(Arc::clone(&dashboard)));
+            let (handle, facts, links) = run(job, || Ok(Arc::clone(&dashboard)));
             let handle = handle.expect("the window holds a handle on the reader");
             assert!(!std::ptr::eq(handle.live(), Arc::as_ptr(&dashboard)), "{}: the window's handle is its own", job.endpoint);
             assert_eq!(handle.counts().batches, 1, "{} {}: one batch of the reader for the first picture", job.endpoint, job.subject);
             assert_ne!(facts.rows[0].label, crate::missing::DATA_MISSING, "{} {}: the window reads its country: {:?}", job.endpoint, job.subject, values(&facts));
-            assert!(readers.loaded(job.id, job.ticket, Some(Arc::clone(&handle))));
+            assert!(readers.loaded(job.id, job.ticket, Some(Arc::clone(&handle)), links));
             kept.push(handle);
         }
         assert!(reader.interest_held().len() > before.len(), "the windows' tables are the reader's interest while they are open");
@@ -617,7 +617,7 @@ mod tests {
         assert_eq!(jobs.len(), 2, "the drill and the chooser each ask for their first picture");
         let mut kept = Vec::new();
         for job in &jobs {
-            let (handle, facts) = run(job, || Ok(Arc::clone(&dashboard)));
+            let (handle, facts, links) = run(job, || Ok(Arc::clone(&dashboard)));
             let handle = handle.expect("the window holds a handle on the reader");
             assert!(!std::ptr::eq(handle.live(), Arc::as_ptr(&dashboard)), "{}: the window's handle is its own", job.subject);
             assert_eq!(handle.counts().batches, 1, "{}: one batch of the reader for the first picture", job.subject);
@@ -629,7 +629,7 @@ mod tests {
             } else {
                 assert!(pick(STABILITY, &facts, 1).is_none(), "a drill's rows open nothing");
             }
-            assert!(readers.loaded(job.id, job.ticket, Some(Arc::clone(&handle))));
+            assert!(readers.loaded(job.id, job.ticket, Some(Arc::clone(&handle)), links));
             kept.push(handle);
         }
         assert!(reader.interest_held().len() > before.len(), "the windows' tables are the reader's interest while they are open");
