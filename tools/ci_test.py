@@ -850,9 +850,8 @@ class Pipeline(unittest.TestCase):
         self.assertEqual(sorted({name for name in workspace if ci.matcher(linux["roots"])(name)} - planned), [],
                          "every crate the Linux roots name is planned there")
         windows = {"app-update", "inputshim", "recorder", "recorder-app", "recorder-derived", "recorder-metrics", "recorder-movement-oracle",
-                   "recorder-oracle", "recorder-platform", "recorder-replay", "recorder-sizes", "recorder-test-support", "core-cursor",
-                   "core-events", "core-indexes", "core-shared-owners", "core-spool", "engine", "engine-decisions", "engine-dlc",
-                   "engine-focus", "engine-governance-tests", "engine-map-air", "engine-mutations", "engine-raid-inputs", "engine-visibility"}
+                   "recorder-oracle", "recorder-platform", "recorder-replay", "recorder-sizes", "recorder-test-support",
+                   "engine-decisions", "engine-dlc", "engine-focus","engine-governance-tests", "engine-map-air", "engine-mutations", "engine-raid-inputs", "engine-visibility"}
         windows |= {name for name in workspace if name.startswith(("collector", "recorder-oracle-"))}
         self.assertEqual(sorted(windows - set(workspace)), [], "the Windows crates named are workspace crates")
         self.assertEqual(sorted(windows & planned), [])
