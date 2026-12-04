@@ -46,6 +46,7 @@ pub enum Family {
 pub enum Param {
     Fixed(&'static str),
     Option(&'static str),
+    Toggle { option: &'static str, on: &'static str, off: &'static str },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -301,6 +302,9 @@ impl View {
                     let value = match param {
                         Param::Fixed(v) => *v,
                         Param::Option(o) => options.choice(o),
+                        Param::Toggle { option, on, off } => {
+                            if options.toggle(option) { on } else { off }
+                        }
                     };
                     (*name, value)
                 });
