@@ -5,7 +5,7 @@ use dataset::fold::{self, HOLDER_TABLES, Holding, Hour, In, Input, Seed};
 use dataset::stream::{Dark, Kind, Reading, Stream, StreamDataset};
 use dataset::stream_out::SeriesOut;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Instance, ParamSpec, Shape, handover};
-use game_model::factories::{Group, Unknown, available};
+use game_model::factories::{Group, Unknown, available, built, top_bar};
 use replay_data::rows::TableId;
 
 use crate::factions::link;
@@ -15,7 +15,7 @@ pub const NOT_WHOLE: &str = "A member's factory count does not fit a whole numbe
 pub const OVERFLOW: &str = "The faction's total does not fit a number the chart can show";
 pub const TERRITORY_MISSING: &str = "The faction's territory was not recorded at this hour: a member's territory, or who belongs to the faction, was not recorded";
 
-pub const FACTORIES: ColumnSpec = ColumnSpec::new("factories", CellKind::Value, "With measure factories, the factories available to the faction's members, summed over its members at the hour: each member's built factories less damaged ones and those given away, and for civilian factories less those withheld for consumer goods, contracts, special projects, licences and trade; with measure territory, the faction's territory under the chosen territory measure and rule, as FactionTotals sums it over its members")
+pub const FACTORIES: ColumnSpec = ColumnSpec::new("factories", CellKind::Value, "With measure factories, the faction's members' factories under the chosen count, summed over its members at the hour: count free gives each member's built factories less damaged ones and those given away, and for civilian factories less those withheld for consumer goods, contracts, special projects, licences and trade; count built gives every built factory, damaged ones included; count topBar gives built factories less damaged ones and those given away, as the game's top bar does; with measure territory, the faction's territory under the chosen territory measure and rule, as FactionTotals sums it over its members")
     .label("Available factories")
     .unit("factories");
 
@@ -24,6 +24,13 @@ pub const MEASURE_PARAM: ParamSpec = ParamSpec {
     choices: &["factories", "territory"],
     default: "factories",
     meaning: "What to sum over the faction's members: available factories or territory",
+};
+
+pub const COUNT_PARAM: ParamSpec = ParamSpec {
+    name: "count",
+    choices: &["free", "built", "topBar"],
+    default: "free",
+    meaning: "With measure factories, which factory count to sum: available (free), built, or the top bar's",
 };
 
 pub const TERRITORY_MEASURE_PARAM: ParamSpec = ParamSpec {
@@ -49,19 +56,32 @@ pub static FACTION_STRENGTH: Descriptor = Descriptor {
     columns: &[FACTORIES],
     cadence: Cadence::Hourly,
     content: false,
-    params: &[MEASURE_PARAM, TERRITORY_MEASURE_PARAM, RULE_PARAM],
+    params: &[MEASURE_PARAM, COUNT_PARAM, TERRITORY_MEASURE_PARAM, RULE_PARAM],
     missing: "A faction one of whose members the recording cannot place (no country link or holder) or whose factories are not recorded is not recorded, naming the member; with measure territory, a faction FactionTotals does not give the total for is not recorded, naming why; a faction without members is absent; the hour is dark while FactionMembers, CountryLinks or CountryFactories (with measure territory, FactionTotals) is not complete or who holds each tag is not known",
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Count {
+    Free,
+    Built,
+    TopBar,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Measure {
     pub field: Option<&'static str>,
+    pub count: Count,
     pub label: &'static str,
     pub unit: &'static str,
 }
 
-pub const fn measure(measure: &str, territory: &str, rule: &str) -> Measure {
+pub const fn measure(measure: &str, count: &str, territory: &str, rule: &str) -> Measure {
     let owned = matches!(rule.as_bytes(), b"owned");
+    let (count, factories) = match count.as_bytes() {
+        b"built" => (Count::Built, "Built factories"),
+        b"topBar" => (Count::TopBar, "Top bar factories"),
+        _ => (Count::Free, "Available factories"),
+    };
     let (field, label, unit) = match (measure.as_bytes(), territory.as_bytes(), owned) {
         (b"territory", b"provinces", false) => ("controlled_provinces", "Provinces controlled", "provinces"),
         (b"territory", b"provinces", true) => ("owned_provinces", "Provinces owned", "provinces"),
@@ -71,9 +91,9 @@ pub const fn measure(measure: &str, territory: &str, rule: &str) -> Measure {
         (b"territory", b"area", true) => ("owned_area", "Map area owned", "map cells"),
         (b"territory", _, false) => ("controlled_states", "States controlled", "states"),
         (b"territory", _, true) => ("owned_states", "States owned", "states"),
-        _ => return Measure { field: None, label: "Available factories", unit: "factories" },
+        _ => return Measure { field: None, count, label: factories, unit: "factories" },
     };
-    Measure { field: Some(field), label, unit }
+    Measure { field: Some(field), count, label, unit }
 }
 
 const TERRITORY_FIELDS: [&str; 8] = [
@@ -108,9 +128,15 @@ const LINKS_AT: usize = 3;
 const FACTORIES_AT: usize = 4;
 const TOTALS_AT: usize = 5;
 
-pub fn member_available(figures: [Option<i64>; 17]) -> Result<i64, Unknown> {
+pub fn member_count(count: Count, figures: [Option<i64>; 17]) -> Result<i64, Unknown> {
     let group = |at: usize| Group { total_raw: figures[at], damaged_raw: figures[at + 1], to_overlord: figures[at + 2], to_others: figures[at + 3] };
-    available([group(0), group(4), group(8)], [figures[12], figures[13], figures[14], figures[15], figures[16]])
+    let groups = [group(0), group(4), group(8)];
+    let summed = |each: fn(Group) -> Result<i64, Unknown>| groups.into_iter().try_fold(0i64, |sum, group| sum.checked_add(each(group)?).ok_or(Unknown::NotWhole));
+    match count {
+        Count::Free => available(groups, [figures[12], figures[13], figures[14], figures[15], figures[16]]),
+        Count::Built => summed(built),
+        Count::TopBar => summed(top_bar),
+    }
 }
 
 pub struct FactionStrength {
@@ -119,6 +145,7 @@ pub struct FactionStrength {
     faction: usize,
     canonical: usize,
     fields: [usize; 17],
+    count: Count,
     territory: Option<usize>,
 }
 
@@ -136,14 +163,15 @@ impl FactionStrength {
             faction: fold::column(TableId::FactionMembers, "faction"),
             canonical: fold::column(TableId::CountryLinks, "canonical_slot"),
             fields: FIELDS.map(|field| fold::column(TableId::CountryFactories, field)),
+            count: Count::Free,
             territory: None,
         }
     }
 
     pub fn of(instance: &Instance) -> Self {
         let param = |spec: &ParamSpec| instance.params.get(spec.name).unwrap_or(spec.default);
-        let chosen = measure(param(&MEASURE_PARAM), param(&TERRITORY_MEASURE_PARAM), param(&RULE_PARAM));
-        Self { territory: chosen.field.map(|field| fold::column(TableId::FactionTotals, field)), ..Self::new() }
+        let chosen = measure(param(&MEASURE_PARAM), param(&COUNT_PARAM), param(&TERRITORY_MEASURE_PARAM), param(&RULE_PARAM));
+        Self { count: chosen.count, territory: chosen.field.map(|field| fold::column(TableId::FactionTotals, field)), ..Self::new() }
     }
 
     fn territory(&mut self, at: &Hour<'_>, column: usize) {
@@ -178,7 +206,7 @@ impl FactionStrength {
             None => return Err(format!("A member (slot {slot}) is not present at this hour")),
         };
         let row = self.holding.ids_of_slot(slot).find_map(|id| factories.find(u128::from(id))).ok_or_else(|| format!("A member's value ({tag}) is not recorded at this hour"))?;
-        member_available(self.fields.map(|field| factories.number(field, row))).map_err(|unknown| match unknown {
+        member_count(self.count, self.fields.map(|field| factories.number(field, row))).map_err(|unknown| match unknown {
             Unknown::NotRecorded => format!("A member's value ({tag}) is not recorded at this hour"),
             Unknown::NotWhole => NOT_WHOLE.to_owned(),
         })
