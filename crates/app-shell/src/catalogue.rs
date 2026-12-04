@@ -133,7 +133,7 @@ const CATEGORIES: &[(&str, &[&str])] = &[
         ],
     ),
     ("Air", &["air-force-size", "air-kills-losses", "air-superiority", "bombing-damage", "bombing-damage-breakdown", "aces", "air-missions", "air-statistics", "weather-by-region"]),
-    ("Navy", &["navy-size", "naval-losses", "naval-battles", "ships-sunk", "naval-supremacy", "admirals", "minefields", "dockyards-and-repairs", "refits"]),
+    ("Navy", &["navy-size", "naval-losses", "naval-battles", "ships-sunk", "naval-supremacy", "minefields", "dockyards-and-repairs", "refits"]),
     ("Occupation", &["territory", "occupied-states", "occupation-trend", "occupation-reserve-manpower"]),
     ("Intelligence", &["agency-comparison", "decryption", "who-spies-on-whom", "operatives-roster", "espionage-log", "raid-tally", "raid-log", "intel-network-coverage"]),
 ];
@@ -288,7 +288,6 @@ const KIND_ICONS: &[(&str, Icon)] = &[
     ("naval-battles", Icon::Anchor),
     ("ships-sunk", Icon::Ship),
     ("naval-supremacy", Icon::Anchor),
-    ("admirals", Icon::Star),
     ("minefields", Icon::Anchor),
     ("dockyards-and-repairs", Icon::Cube),
     ("refits", Icon::Cube),

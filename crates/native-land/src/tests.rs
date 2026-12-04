@@ -260,6 +260,15 @@ fn the_generals_table_shows_commanders_with_their_trait_strip_sorted_by_skill() 
     let army = capture(&campaign, &LEADERS_SPY, &leaders::DATASET, &force("army"));
     let state = &army[&55];
     let view = &crate::generals::LAND;
+    let leaders = view.options.iter().find(|spec| spec.name == "leaders").expect("one view switches between generals and admirals");
+    assert_eq!(
+        (leaders.label, leaders.kind),
+        ("Leaders", views::OptionKind::Choice { choices: &[("army", "Generals"), ("navy", "Admirals")], default: "army" }),
+        "the old Leaders switch, Generals by default"
+    );
+    assert_eq!(view.sources(&view.options(Vec::new()).unwrap()).unwrap(), [force("army")]);
+    let admirals = view.options([("leaders".to_owned(), OptionValue::Choice(Arc::from("navy")))]).unwrap();
+    assert_eq!(view.sources(&admirals).unwrap(), [force("navy")], "Admirals reads the navy's commanders");
     let model = program(view)(&view.options(Vec::new()).unwrap(), state, &state.population, &views::Beside::NONE, 55).unwrap();
     let keys: Vec<&str> = model.columns().iter().map(|c| &*c.key).collect();
     assert_eq!(keys[1..], ["commander", "country", "skill", "attack", "defense", "third", "fourth", "traits", "won", "lost", "win-rate", "fought", "unresolved"]);

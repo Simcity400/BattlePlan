@@ -12,7 +12,7 @@ use game_model::leader_career::{
     LAND_SKILL_ICONS, LEADERS_NOT_RECORDED_BEFORE, NAVY_SKILL_ICONS, TRAIT_LIST_FACTOR, TRAIT_LIST_TRAINING,
 };
 use native_land::career_views::{DOSSIER, TIMELINE};
-use native_land::generals::{LAND, NAVY};
+use native_land::generals::LAND;
 use native_land::leader_career::{
     self, DATE_HOUR, DATE_KIND, LEADER_CAREER, MAX_SKILL, REQUIRED, SERVICE_BEFORE, SERVICE_SINCE, SERVICE_UNKNOWN,
 };
@@ -375,7 +375,8 @@ fn generals_and_admirals_show_portraits_and_skill_sprites_from_recorded_content(
     let navy_states = bake::testing::states(&camp, reg, &navy_inst);
 
     let Program::Stamped(views::Stamped::Table(army_prog)) = LAND.program else { panic!("generals is a table") };
-    let Program::Stamped(views::Stamped::Table(navy_prog)) = NAVY.program else { panic!("admirals is a table") };
+    let Program::Stamped(views::Stamped::Table(navy_prog)) = LAND.program else { panic!("admirals is a table") };
+    let admirals = LAND.options([("leaders".to_owned(), views::OptionValue::Choice("navy".into()))]).unwrap();
 
     let army_model = army_prog(&LAND.options(Vec::new()).unwrap(), &army_states[&20], &army_states[&20].population, &Beside::NONE, 20).unwrap();
     assert!(army_model.spec().media, "generals table uses media row height for portraits");
@@ -392,7 +393,7 @@ fn generals_and_admirals_show_portraits_and_skill_sprites_from_recorded_content(
         assert_eq!(look.icon.as_ref().map(|a| &*a.handle), Some(format!("sprite/1/0/GFX_zz_land_skill_{i}").as_str()));
     }
 
-    let navy_model = navy_prog(&NAVY.options(Vec::new()).unwrap(), &navy_states[&20], &navy_states[&20].population, &Beside::NONE, 20).unwrap();
+    let navy_model = navy_prog(&admirals, &navy_states[&20], &navy_states[&20].population, &Beside::NONE, 20).unwrap();
     let three_row = navy_model.rows().position(&RowKey::from(handle(3).to_string().as_str())).unwrap();
     match navy_model.rows().cell(three_row, navy_model.column("commander").unwrap()) {
         TableCell::Who(who) => assert_eq!(who.art.as_ref().map(|a| &*a.handle), Some("portrait/1/0/GFX_zz_ossa")),

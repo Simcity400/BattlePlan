@@ -14,7 +14,7 @@ use game_model::leader_career::{
 use native_land::detail::leaders::{
     self, DETAIL, INVALID_REFERENCE, NOT_SERVING, PORTRAIT_NOT_RECORDED, ServiceStartRead, TraitDateRead, TrainingRead, TraitsRead, build_dossier,
 };
-use native_land::generals::{self, LAND, NAVY};
+use native_land::generals::{self, LAND};
 use native_land::leader_career::{self, LEADER_CAREER};
 use native_land::leader_choices::{self, LEADER_CHOICES};
 use native_land::leader_commands::{self, LEADER_COMMAND_NAMES, LEADER_COMMANDS};
@@ -342,7 +342,8 @@ fn generals_and_admirals_rows_emit_commander_dossier_detail_and_carry_no_hour() 
     let navy_states = bake::testing::states(&camp, reg, &navy_inst);
 
     let Program::Stamped(views::Stamped::Table(army_prog)) = LAND.program else { panic!("generals is a table") };
-    let Program::Stamped(views::Stamped::Table(navy_prog)) = NAVY.program else { panic!("admirals is a table") };
+    let Program::Stamped(views::Stamped::Table(navy_prog)) = LAND.program else { panic!("admirals is a table") };
+    let admirals = LAND.options([("leaders".to_owned(), views::OptionValue::Choice("navy".into()))]).unwrap();
 
     let army = army_prog(&LAND.options(Vec::new()).unwrap(), &army_states[&20], &army_states[&20].population, &Beside::NONE, 20).unwrap();
     let one = handle(1).to_string();
@@ -354,7 +355,7 @@ fn generals_and_admirals_rows_emit_commander_dossier_detail_and_carry_no_hour() 
     assert_eq!(&*one_detail.detail, DETAIL);
     assert_eq!(&*one_detail.subject, one.as_str());
 
-    let navy = navy_prog(&NAVY.options(Vec::new()).unwrap(), &navy_states[&20], &navy_states[&20].population, &Beside::NONE, 20).unwrap();
+    let navy = navy_prog(&admirals, &navy_states[&20], &navy_states[&20].population, &Beside::NONE, 20).unwrap();
     let three = handle(3).to_string();
     let three_row = navy.rows().position(&RowKey::from(three.as_str())).unwrap();
     let three_info = navy.rows().info(three_row);

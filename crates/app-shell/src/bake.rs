@@ -402,7 +402,9 @@ mod tests {
         let asked = order(&Baker::worker(root.join("battleplan.exe")), &root.join("r.battleplan"), 7, None, &root.join("data"), &root.join("viewer"), &BTreeMap::new(), &wants);
         assert_eq!(after(&asked.args, "--also"), ["land.army?count=host"]);
 
-        let admirals = self::wants(&[], &[placed("admirals", "default", 7, None), placed("generals", "default", 8, None)]);
+        let mut navy = placed("generals", "default", 7, None);
+        navy.options.insert("leaders".into(), app_state::layout::OptionValue::Choice("navy".into()));
+        let admirals = self::wants(&[], &[navy, placed("generals", "default", 8, None)]);
         let leaders = ::catalogue::dataset("land.leaders").expect("leaders are registered").descriptor();
         assert!(crate::io::live(&leaders.instance(leaders.defaults())), "leaders at an hour are read live");
         assert!(admirals.also.is_empty() && admirals.first.is_empty(), "a view whose every read is served live asks nothing of the bake, at any parameter: {admirals:?}");
