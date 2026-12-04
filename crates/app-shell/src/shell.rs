@@ -189,6 +189,9 @@ pub enum Done {
     Exported { token: Token, result: Result<crate::export::Finished, (String, Option<Box<crate::export::Held>>)> },
     ExportPartial { token: Token, result: Result<crate::publish::MediaPublished, String> },
     ExportProbed(Option<String>),
+    EncodersProbed { backend: app_state::settings::ExportBackend, note: String },
+    EncoderPicked(Option<PathBuf>),
+    ExportSummarized { job: Box<Option<app_state::export::Job>>, summary: Option<video_export::schedule::ScheduleSummary> },
     ExportRevealed(Result<(), String>),
 }
 
@@ -323,6 +326,8 @@ pub struct Shell {
     export_encoder: Option<Option<String>>,
     export_jobs: u64,
     export_counts: Option<(u64, f64)>,
+    export_summary: Option<(app_state::export::Job, Option<video_export::schedule::ScheduleSummary>)>,
+    encoders: Option<(app_state::settings::ExportBackend, Option<String>)>,
     dispatched: Vec<(app_state::snapshot::Request, Token, Arc<std::sync::atomic::AtomicBool>)>,
     held_pool: Option<Arc<(Mutex<bool>, std::sync::Condvar)>>,
     finish_budget: std::time::Duration,
@@ -596,6 +601,8 @@ impl Shell {
             export_encoder: None,
             export_jobs: 0,
             export_counts: None,
+            export_summary: None,
+            encoders: None,
             dispatched: Vec::new(),
             held_pool: None,
             finish_budget: std::time::Duration::from_secs(FINISH_SECONDS),
@@ -1190,6 +1197,8 @@ impl Shell {
         let events = std::mem::take(&mut self.routing.chrome);
         let (export_preview, export_counts) = self.export_shown();
         let export_encoder = self.export_encoder.clone().flatten();
+        let export_summary = self.export_summary.as_ref().and_then(|(_, summary)| summary.clone());
+        let encoders = self.encoders_shown();
         let map = self.app.map(MapSurface::Page).map(|map| map.state().clone());
         let mut header = self.header_shown();
         let recording_presets = self
@@ -1227,7 +1236,8 @@ impl Shell {
             Vec::new()
         };
         let shown = crate::chrome::Shown {
-            export: crate::export::dialog::Shown { preview: export_preview, counts: export_counts, encoder: export_encoder.as_deref() },
+            export: crate::export::dialog::Shown { preview: export_preview, counts: export_counts, encoder: export_encoder.as_deref(), summary: export_summary.as_ref() },
+            encoders: encoders.as_deref(),
             grid_height,
             semantics: &semantics,
             app: &self.app,
@@ -1366,6 +1376,7 @@ impl Shell {
                     let start = folder.get(self.app.settings().value()).cloned();
                     self.pool.run(move || Done::Picked { folder, path: crate::io::pick_folder(folder.label(), start.as_deref()) }, move |why| panicked("folder picker", why, Done::Picked { folder, path: None }));
                 }
+                Act::PickEncoder => self.pool.run(move || Done::EncoderPicked(crate::io::pick_program(crate::settings_page::FFMPEG_PATH)), |why| panicked("file picker", why, Done::EncoderPicked(None))),
                 Act::DetectFolders => {
                     let config_dir = self.folders.documents.settings.parent().map(Path::to_path_buf);
                     let explicit_data = self.folders.explicit_data;
@@ -3646,6 +3657,27 @@ impl Shell {
         }
     }
 
+    fn encoders_shown(&mut self) -> Option<String> {
+        if self.app.location() != Location::Settings(app_state::app::Section::Graphics) {
+            self.encoders = None;
+            return None;
+        }
+        let backend = self.app.settings().value().export_backend.clone();
+        if self.encoders.as_ref().is_none_or(|(probed, _)| *probed != backend) {
+            self.encoders = Some((backend.clone(), None));
+            let (_, ffmpeg) = crate::export::backend(self.app.settings().value());
+            let failed = backend.clone();
+            self.pool.run(
+                move || {
+                    let found = video_export::probe_backends(ffmpeg.as_deref());
+                    Done::EncodersProbed { backend, note: crate::settings_page::encoders_note(&found.media_foundation, &found.ffmpeg) }
+                },
+                move |why| Done::EncodersProbed { backend: failed, note: why },
+            );
+        }
+        self.encoders.as_ref().and_then(|(_, note)| note.clone())
+    }
+
     fn export_probe(&mut self) {
         self.export_encoder = Some(None);
         let (choice, ffmpeg) = crate::export::backend(self.app.settings().value());
@@ -3668,16 +3700,30 @@ impl Shell {
 
     fn export_shown(&mut self) -> (Option<(egui::TextureId, [u32; 2])>, Option<(u64, f64)>) {
         let configuring = match self.app.export().state() {
-            app_state::export::Exporting::Configuring { job, preview, .. } => Some((job.config.output, matches!(preview, app_state::export::Preview::Shown))),
+            app_state::export::Exporting::Configuring { job, preview, .. } => Some((job.clone(), matches!(preview, app_state::export::Preview::Shown | app_state::export::Preview::Whole))),
             _ => None,
         };
-        let Some((output, shown)) = configuring else {
+        let Some((job, shown)) = configuring else {
             self.export_shot = None;
             self.export_texture = None;
             self.export_counts = None;
             self.export_encoder = None;
+            self.export_summary = None;
             return (None, None);
         };
+        let output = job.config.output;
+        if output == app_state::export::Output::Video && self.export_summary.as_ref().is_none_or(|(counted, _)| *counted != job) {
+            self.export_summary = Some((job.clone(), None));
+            if let Some(reader) = self.export_reader(&job) {
+                self.pool.run(
+                    move || {
+                        let summary = crate::export::summary(&job, &reader).ok();
+                        Done::ExportSummarized { job: Box::new(Some(job)), summary }
+                    },
+                    |_| Done::ExportSummarized { job: Box::default(), summary: None },
+                );
+            }
+        }
         if output == app_state::export::Output::Video && self.export_encoder.is_none() {
             self.export_probe();
         }
@@ -4369,6 +4415,24 @@ impl Shell {
                 Err(why) => queue.push_back(AppEvent::Export(ExportEvent::NotFinished { token, why, partial: None })),
             },
             Done::ExportProbed(note) => self.export_encoder = Some(note),
+            Done::EncodersProbed { backend, note } => {
+                if self.encoders.as_ref().is_some_and(|(probed, _)| *probed == backend) {
+                    self.encoders = Some((backend, Some(note)));
+                }
+            }
+            Done::EncoderPicked(Some(path)) => {
+                let mut next = self.app.settings().value().clone();
+                next.export_backend = app_state::settings::ExportBackend::Ffmpeg(Some(path));
+                self.step(AppEvent::Settings(next), &mut queue);
+            }
+            Done::EncoderPicked(None) => {}
+            Done::ExportSummarized { job, summary } => {
+                if let (Some(job), Some((counted, held))) = (*job, self.export_summary.as_mut())
+                    && *counted == job
+                {
+                    *held = summary;
+                }
+            }
             Done::ExportRevealed(result) => {
                 if let Err(why) = result {
                     self.post(About::Fact(EXPORT.into()), why, Dismissal::ByUser);

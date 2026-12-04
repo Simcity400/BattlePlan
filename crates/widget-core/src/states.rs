@@ -34,6 +34,19 @@ pub fn nothing<T: Hash + Clone>(family: &'static str, hour: i32, said: &Nothing<
     });
 }
 
+pub fn date_stamp<T: Hash + Clone>(hour: i32, frame: Rect, cx: &Ctx<'_>, out: &mut Out<T>) {
+    let f = &cx.styles.frame;
+    let label = crate::date::format_date_time(hour);
+    let t = cx.shape(&label, TypeRole::BodyStrong, None);
+    let line = cx.ty(TypeRole::BodyStrong).line_height;
+    let inset = cx.space(SpaceRole::Lg);
+    let plate = Rect::new(frame.x1 - inset - t.width - f.plate_pad - f.plate_pad, frame.y1 - inset - line - f.plate_pad - f.plate_pad, frame.x1 - inset, frame.y1 - inset).round();
+    let key = Key::of(("date stamp", hour));
+    out.b.rect(key.child("plate"), plate, &RectStyle::fill(cx.ink(f.state_plate)).radius(cx.radius(RadiusRole::Control)));
+    out.b.text(key.child("date"), Point::new(plate.x0 + f.plate_pad, baseline(plate.y0 + f.plate_pad, line, &t)), &t, cx.ink(f.state_title_ink));
+    out.node(Node::new(key, Role::Status, plate).name(label));
+}
+
 pub fn opacity(body: &Body, cx: &Ctx<'_>) -> f32 {
     match body {
         Body::Held { .. } => cx.styles.frame.held_opacity,

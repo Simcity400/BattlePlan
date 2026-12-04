@@ -251,7 +251,10 @@ fn every_sendable_event() -> Vec<AppEvent> {
         [
             ExportEvent::Edit(ExportConfig { fps: crate::export::Fps::Thirty, quality: crate::export::Quality::Max, framing: crate::export::Framing::Portrait, ..config }),
             ExportEvent::Edit(ExportConfig { quality: crate::export::Quality::Standard, framing: crate::export::Framing::Viewport, ..config }),
+            ExportEvent::Edit(ExportConfig { crop: crate::export::Crop { x: 0.25, y: 0.125, width: 0.5, height: 0.5 }, follow_pinned: true, date_stamp: false, audio: true, ..config }),
+            ExportEvent::Viewport([1600, 900]),
             ExportEvent::Preview,
+            ExportEvent::PreviewWhole,
             ExportEvent::PreviewShown { token: token(7) },
             ExportEvent::PreviewFailed { token: token(7), why: "No encoder.".into() },
             ExportEvent::Start,
