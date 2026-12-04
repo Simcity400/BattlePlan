@@ -42,6 +42,20 @@ fn tip_row(f: &Fact<'_>) -> TipRow {
     TipRow::of(f.label, f.text())
 }
 
+pub fn status_row(label: &str, status: &TextValue) -> TipRow {
+    let f = text_of(status);
+    let printed = f.drawn.clone();
+    TipRow::new(label, tip_text(f, printed))
+}
+
+pub fn fact_rows(t: &Table, i: usize) -> impl Iterator<Item = TipRow> + '_ {
+    t.columns().iter().enumerate().filter(|(_, c)| c.key.starts_with(crate::model::col::FACT)).filter_map(move |(c, column)| match t.cell(i, c) {
+        widget_core::model::Cell::Text(text) => Some(status_row(&column.label, text)),
+        widget_core::model::Cell::Value(v) => Some(TipRow::of(&*column.label, &widget_core::fact::printed(v, &column.format))),
+        _ => None,
+    })
+}
+
 pub fn text_of(t: &TextValue) -> Formatted {
     format_text(t, &FormatOptions::default())
 }

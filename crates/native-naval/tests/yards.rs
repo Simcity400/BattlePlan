@@ -7,14 +7,15 @@ use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Facts, Identities, Identity, Names, Registration, State};
 use native_naval::{refits, refits_view, repairs, repairs_view, ships};
 use replay_data::rows::{
-    CountryAppearanceRow, CountryLinkRow, LexicalTokenRow, NavalBaseRow, NavalRefitProgressRow, NavalRefitShipRow, NavalRepairBaseRow, NavalRepairCountryRow, NavalRepairQueueRow, ProductionLineRow, ProvinceNameRow, ProvinceRow,
-    Recorded, ShipCounterInputs, ShipModelRow, ShipRow, StateRow, TableId, TagNameRow, VariantDefinitionRow,
+    CountryAppearanceRow, CountryLinkRow, LexicalTokenRow, NavalBaseRow, NavalRefitProgressRow, NavalRefitShipRow, NavalRepairBaseRow, NavalRepairCountryRow, NavalRepairQueueRow, NavalRepairTaskForceRow, ProductionLineRow,
+    ProvinceNameRow, ProvinceRow, Recorded, ShipCounterInputs, ShipModelRow, ShipRow, StateRow, TableId, TagNameRow, TaskForceCounterInputRow, VariantDefinitionRow,
 };
 use timeline::Span;
 use views::{OptionValue, Program, View};
 use widget_core::model::{Cell, Paint, RowKey};
 use widget_core::{Fixed, Text, TextValue, Value};
-use widget_table::{TableCell, TableModel};
+use widget_core::format::{FormatOptions, format_text, format_value};
+use widget_table::{TableCell, TableModel, TipFigure};
 
 const KRR: u32 = 100;
 const MNN: u32 = 101;
@@ -22,6 +23,8 @@ const UNLINKED: u32 = 999;
 const SLOOP: u64 = 1001;
 const LANCER: u64 = 1002;
 const GAP: u32 = 7;
+const SQUADRON: u64 = 900;
+const FRIGATE: i32 = 8;
 
 struct YardDefs;
 
@@ -57,6 +60,9 @@ fn facts() -> Facts {
     names.insert("KRR_VICTORY_POINTS_7002", "Korr Lowharbour");
     names.insert("VICTORY_POINTS_7002", "Lowharbour");
     names.insert("ZZ_SEA_HARROW", "Harrow Sound");
+    names.insert("zq_frigate", "Zeqq frigate");
+    names.insert("NAVY_REPAIR_POLICY_1", "Zq mend early");
+    names.insert("NAVY_DOCKYARD_REPAIR_POLICY_2", "Zq yard first");
     Facts {
         identities: Arc::new(identities),
         names: Arc::new(names),
@@ -87,7 +93,7 @@ fn campaign() -> Campaign {
         snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, KRR), holder("MNN", 1, 1, MNN)]);
         snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: KRR, canonical_slot: 0 }, CountryLinkRow { id: MNN, canonical_slot: 1 }]);
         snapshot(s, TableId::CountryAppearance, &[CountryAppearanceRow { country: KRR, ..Default::default() }, CountryAppearanceRow { country: MNN, ..Default::default() }]);
-        snapshot(s, TableId::LexicalTokens, &[LexicalTokenRow { token: 7, literal: b"zq_hull".to_vec() }]);
+        snapshot(s, TableId::LexicalTokens, &[LexicalTokenRow { token: 7, literal: b"zq_hull".to_vec() }, LexicalTokenRow { token: FRIGATE as u32, literal: b"zq_frigate".to_vec() }]);
         snapshot(
             s,
             TableId::VariantDefinitions,
@@ -96,7 +102,10 @@ fn campaign() -> Campaign {
                 VariantDefinitionRow { id: LANCER, equipment_token: 7, creator_link: KRR, display_name: b"Zeqq Lancer".to_vec(), ..Default::default() },
             ],
         );
-        snapshot(s, TableId::Ships, &[ship(11, Some("Zq Harrow"), 50_000 + hour * 10_000), ship(12, None, 30_000), ship(21, Some("Mq Fen"), 10_000)]);
+        let harrow = ShipRow { class_id: FRIGATE, task_force: SQUADRON, ..ship(11, Some("Zq Harrow"), 50_000 + hour * 10_000) };
+        snapshot(s, TableId::Ships, &[harrow, ship(12, None, 30_000), ship(21, Some("Mq Fen"), 10_000)]);
+        snapshot(s, TableId::TaskForceCounterInputs, &[TaskForceCounterInputRow { task_force: SQUADRON, name: Recorded::Value(Some(b"Harrow Squadron".to_vec())), ..Default::default() }]);
+        snapshot(s, TableId::NavalRepairTaskForces, &[NavalRepairTaskForceRow { task_force: SQUADRON, repair_mode: 1, ..Default::default() }]);
         snapshot(s, TableId::ShipModels, &[model(11, SLOOP, Some(200_000)), model(12, SLOOP, Some(60_000))]);
         if h != 4 {
             snapshot(s, TableId::ProductionLines, &[line(501, KRR, LANCER, 3, 400_000), line(502, MNN, SLOOP, 2, 0), line(503, UNLINKED, SLOOP, 1, 10)]);
@@ -191,6 +200,17 @@ fn program(view: &View) -> views::PerHour<TableModel> {
     }
 }
 
+fn tips(model: &TableModel, row: usize) -> Vec<(&str, String)> {
+    model.rows().info(row).tips.iter().map(|line| (&*line.label, tip_text(&line.figure))).collect()
+}
+
+fn tip_text(figure: &TipFigure) -> String {
+    match figure {
+        TipFigure::Value(value, format) => format_value(value, format, &FormatOptions::default()).unwrap().drawn,
+        TipFigure::Text(text) => format_text(text, &FormatOptions::default()).drawn,
+    }
+}
+
 fn keys(model: &TableModel) -> Vec<&str> {
     (0..model.len()).map(|row| model.rows().key(row).as_str()).collect()
 }
@@ -217,6 +237,24 @@ fn refits_list_each_line_with_its_design_progress_and_dockyards_and_the_ships_on
     let unnamed = cell(h0, "KRR#0/l501/s12", "name");
     assert!(partial(unnamed) && shown(unnamed).is_some_and(|name| name.contains("Zeqq Sloop")), "a ship with no recorded name shows its design, partial: {unnamed:?}");
     assert_eq!(cell(h0, "KRR#0/l501/s12", "strength"), &points(5_000));
+    assert_eq!(cell(h0, "KRR#0/l501", "done"), &Cell::Value(Value::known(Fixed::new(100_000, 5).unwrap())));
+    assert_eq!(cell(h0, "KRR#0/l501", "cost"), &Cell::Value(Value::known(Fixed::new(400_000, 5).unwrap())));
+    assert_eq!(cell(h0, "KRR#0/l501", "remaining"), &Cell::Value(Value::known(Fixed::new(300_000, 5).unwrap())), "the remaining cost is the cost less the work done");
+    assert_eq!(cell(h0, "KRR#0/l501", "ships"), &whole(2));
+    assert_eq!(not_recorded(cell(h0, "MNN#1/l502", "cost")), Some(refits::NO_COST));
+    assert_eq!(not_recorded(cell(h0, "MNN#1/l502", "remaining")), Some(refits::NO_COST));
+    assert_eq!(shown(cell(h0, "KRR#0/l501/s11", "name_source")), Some(ships::OWN_NAME));
+    assert_eq!(shown(cell(h0, "KRR#0/l501/s12", "name_source")), Some(ships::DESIGN_NAME));
+    assert_eq!(cell(h0, "KRR#0/l501/s11", "hull"), &Cell::Value(Value::known(Fixed::new(50_000, 5).unwrap())));
+    assert_eq!(cell(h0, "KRR#0/l501/s11", "maximum"), &Cell::Value(Value::known(Fixed::new(200_000, 5).unwrap())));
+    assert!(shown(cell(h0, "KRR#0/l501/s11", "design")).is_some_and(|name| name.contains("Zeqq Sloop")));
+    assert_eq!(shown(cell(h0, "KRR#0/l501/s11", "class")), Some("Zeqq frigate"), "the class is named from the recording's localisation");
+    assert_eq!(shown(cell(h0, "KRR#0/l501/s11", "task_force")), Some("Harrow Squadron"));
+    assert_eq!(shown(cell(h0, "KRR#0/l501/s11", "policy")), Some("Zq mend early"));
+    assert_eq!(not_recorded(cell(h0, "KRR#0/l501/s12", "class")), Some(ships::NO_CLASS));
+    assert_eq!(not_recorded(cell(h0, "KRR#0/l501/s12", "task_force")), Some(ships::NO_TASK_FORCE));
+    assert_eq!(not_recorded(cell(h0, "KRR#0/l501/s12", "policy")), Some(ships::NO_POLICY));
+    assert_eq!(not_recorded(cell(h0, "MNN#1/l502/s21", "maximum")), Some(ships::NO_MAXIMUM));
     assert_eq!(not_recorded(cell(h0, "MNN#1/l502", "progress")), Some(refits::NO_COST));
     assert_eq!(not_recorded(cell(h0, "MNN#1/l502/s21", "strength")), Some(ships::NO_MAXIMUM));
     assert_eq!(h0.population.unplaced, 1);
@@ -232,6 +270,7 @@ fn refits_list_each_line_with_its_design_progress_and_dockyards_and_the_ships_on
     assert!(h5.table.position(&RowKey::from("KRR#0/l501")).is_some());
     assert!(h5.table.position(&RowKey::from("KRR#0/l501/s11")).is_none());
     assert!(h5.population.refused.as_ref().is_some_and(|why| why.as_str().contains("ships on each refit line are not listed")));
+    assert!(not_recorded(cell(h5, "KRR#0/l501", "ships")).is_some(), "with the ships on each line unread, its ship count is not recorded");
     assert!(by_hour[&8].missing.is_none() && by_hour[&8].table.position(&RowKey::from("KRR#0/l501/s12")).is_some());
 
     let view = &refits_view::TABLE;
@@ -244,6 +283,19 @@ fn refits_list_each_line_with_its_design_progress_and_dockyards_and_the_ships_on
     assert_eq!(model.spec().sort, Some((u16::try_from(progress).unwrap(), widget_core::Direction::Descending)));
     assert!(matches!(model.rows().cell(1, progress), TableCell::Figure(f) if matches!(f.value, Value::NotApplicable(_))));
     assert!(model.spec().warnings.iter().any(|w| w.contains(refits::UNPLACED)));
+    assert_eq!(tips(&model, 0), [("Work done", "1 IC".to_owned()), ("Cost", "4 IC".to_owned()), ("Remaining cost", "3 IC".to_owned()), ("Ships", "2".to_owned())]);
+    assert_eq!(
+        tips(&model, 1),
+        [
+            ("Name", ships::OWN_NAME.to_owned()),
+            ("Hull strength", "0.5".to_owned()),
+            ("Maximum hull strength", "2".to_owned()),
+            ("Design", "Zeqq Sloop".to_owned()),
+            ("Class", "Zeqq frigate".to_owned()),
+            ("Task force", "Harrow Squadron".to_owned()),
+            ("Repair policy", "Zq mend early".to_owned()),
+        ]
+    );
 }
 
 #[test]
@@ -268,6 +320,11 @@ fn repairs_list_each_ports_priority_and_dockyards_with_the_ships_waiting_and_nam
     assert_eq!(not_recorded(cell(h0, "KRR#0/p7002", "priority")), Some(repairs::NO_ORDER));
     assert_eq!(cell(h0, "MNN#1/p7006", "dockyards"), &Cell::Value(Value::Zero));
     assert_eq!(cell(h0, "KRR#0/p7001/q0", "strength"), &points(2_500));
+    assert_eq!(shown(cell(h0, "KRR#0/p7001", "policy")), Some("Zq yard first"), "a port's repair policy is named from its priority through the recording's localisation");
+    assert_eq!(not_recorded(cell(h0, "MNN#1/p7003", "policy")), Some(ships::NO_POLICY));
+    assert_eq!(not_recorded(cell(h0, "KRR#0/p7002", "policy")), Some(repairs::NO_ORDER));
+    assert_eq!(shown(cell(h0, "KRR#0/p7001/q0", "task_force")), Some("Harrow Squadron"));
+    assert_eq!(cell(h0, "KRR#0/p7001/q1", "hull"), &Cell::Value(Value::known(Fixed::new(30_000, 5).unwrap())));
     assert_eq!(cell(h0, "KRR#0/p7002/q0", "strength"), &points(2_500));
     assert_eq!(cell(h0, "KRR#0", "dockyards"), &whole(4));
     assert_eq!(cell(h0, "KRR#0", "limit"), &whole(9));
@@ -291,6 +348,9 @@ fn repairs_list_each_ports_priority_and_dockyards_with_the_ships_waiting_and_nam
     assert_eq!(model.spec().title.as_deref(), Some("2 ships waiting · 4 / 9 repair dockyards in use"));
     let priority = model.column("priority").unwrap();
     assert_eq!(model.spec().sort, Some((u16::try_from(priority).unwrap(), widget_core::Direction::Descending)));
+    assert_eq!(tips(&model, 0), [("Repair policy", "Zq yard first".to_owned()), ("Ships waiting", "2".to_owned())]);
+    assert_eq!(tips(&model, 2)[0], ("Name", ships::DESIGN_NAME.to_owned()));
+    assert_eq!(tips(&model, 2)[4], ("Class", "—".to_owned()), "a class the recording does not hold is a dash");
     let fen = project(view, h0, "MNN", 0);
     assert_eq!(keys(&fen), ["MNN#1/p7003", "MNN#1/p7006", "MNN#1/p7007", "MNN#1/p7008"]);
 }
@@ -306,6 +366,6 @@ fn refits_and_repairs_are_a_function_of_the_recording_and_pinned() {
     check_dataset(&campaign, repairs_reg, &repairs_instance, &[3, 8]).unwrap();
     bake::carried::check_dataset(&campaign, repairs_reg, &repairs_instance, &[3, 8]).unwrap();
     bake::shapes::property(&campaign, repairs_reg, &repairs_instance, 16).unwrap();
-    assert_pin(&campaign, refits_reg, &refits_instance, &[3, 8], 1, "7501 bytes 3dbdb5d23acec90d800cb11b9c22baa1cbb653095926186b0214dd6d8e27905a");
-    assert_pin(&campaign, repairs_reg, &repairs_instance, &[3, 8], 1, "7238 bytes 5813f876465cddced0f4461d89f033b746480c9f39c2ab741774c0aa6906bd13");
+    assert_pin(&campaign, refits_reg, &refits_instance, &[3, 8], 2, "11477 bytes efca466ee86425975b7f32941056d2067fdd8b939c07fc86be40bd9b06a3f3a4");
+    assert_pin(&campaign, repairs_reg, &repairs_instance, &[3, 8], 2, "10270 bytes abe4b890a5bb56234fa5e8ed06532f01d74497a81d72550f7995b23d3cb7317b");
 }

@@ -48,6 +48,7 @@ const MATRIX_LOOK: MatrixLook = MatrixLook {
     unread: TRADE_UNREAD,
     unheld: UNHELD,
     rank: Some(Rank { by: &dataset::factories::FACTORIES, column: "all.built", none: NO_FACTORIES }),
+    facts: &[],
 };
 
 pub(crate) fn chosen_slot(options: &Options, beside: &Beside<'_>, prompt: &str) -> Result<(u64, TextValue), String> {

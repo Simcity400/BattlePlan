@@ -56,6 +56,21 @@ impl NameSource for OpNames {
                 });
                 Ok(capturer.map(|s| format!("Held by {s}")))
             }
+            "LEADER_SKILL_WITH_PROGRESS" => {
+                let skill = args.iter().find_map(|(k, v)| match (*k, *v) {
+                    ("SKILL", Arg::Int(n)) => Some(n),
+                    _ => None,
+                });
+                let progress = args.iter().find_map(|(k, v)| match (*k, *v) {
+                    ("PROGRESS", Arg::Fixed5(n)) => Some(n),
+                    _ => None,
+                });
+                Ok(skill.zip(progress).map(|(s, p)| format!("Level {s}, {p} toward the next")))
+            }
+            "LEADER_SKILL_AT_CAP" => Ok(args.iter().find_map(|(k, v)| match (*k, *v) {
+                ("SKILL", Arg::Int(n)) => Some(format!("Level {n}, the highest")),
+                _ => None,
+            })),
             "DURATION_DAYS" => {
                 let num = args.iter().find_map(|(k, v)| match (*k, *v) {
                     ("NUM", Arg::Int(n)) => Some(n),
@@ -114,6 +129,15 @@ impl DefinitionSource for OpDefs {
         })
     }
 
+    fn leader_skill_cost(&self, skill: i32, category: i32) -> Result<Option<i32>, String> {
+        match (skill, category) {
+            (_, c) if c != 3 => Err(format!("Category {c} is not an operative's")),
+            (1..=4, _) => Ok(Some(skill * 100)),
+            (5, _) => Ok(None),
+            _ => Err(format!("Skill {skill} has no recorded level")),
+        }
+    }
+
     fn define_i32(&self, section: &str, name: &str) -> Result<i32, String> {
         match (section, name) {
             ("NOperatives", "OPERATIVE_CAPTURE_DURATION_IN_DAYS") => Ok(47),
@@ -144,6 +168,8 @@ struct Op {
     operation: Recorded<Option<u64>>,
     name: &'static [u8],
     cooldown: Option<u32>,
+    experience: i64,
+    cooldown_end: Option<i32>,
 }
 
 impl Op {
@@ -162,6 +188,9 @@ impl Op {
             operation: self.operation.clone(),
             name: Recorded::Value(self.name.to_vec()),
             cooldown_kind: Recorded::Value(self.cooldown),
+            experience_raw: self.experience,
+            cooldown_start_hour: Recorded::Value(self.cooldown_end.map(|end| end - 72)),
+            cooldown_end_hour: Recorded::Value(self.cooldown_end),
             ..Default::default()
         }
     }
@@ -182,6 +211,8 @@ fn op(id: u64, roster: u32, assignment: u32, name: &'static [u8]) -> Op {
         operation: Recorded::Value(None),
         name,
         cooldown: None,
+        experience: 0,
+        cooldown_end: None,
     }
 }
 
@@ -206,10 +237,10 @@ fn rows_of(ops: impl Iterator<Item = Op>) -> Vec<OperativeMembershipRow> {
 
 fn ops(hour: u32) -> [Op; 11] {
     [
-        Op { skill: Some(if hour >= 6 { 4 } else { 3 }), variant: Some(1), target: Recorded::Value(Some(101)), ..op(1, 100, MISSION, b"Ash Vole") },
+        Op { skill: Some(if hour >= 6 { 4 } else { 3 }), experience: 7_500_000, variant: Some(1), target: Recorded::Value(Some(101)), ..op(1, 100, MISSION, b"Ash Vole") },
         Op { skill: None, capturer: 101, captured_hour: 0, target: Recorded::NotRecorded, ..op(2, 100, 0, b"") },
         Op { skill: Some(2), operation: Recorded::Value(Some(55)), target: Recorded::Value(Some(102)), ..op(3, 100, OPERATION, b"ZZ_OPERATIVE_KEY") },
-        Op { cooldown: Some(2), target: Recorded::Value(Some(999)), ..op(4, 101, 1, b"Fen Dusk") },
+        Op { cooldown: Some(2), cooldown_end: Some(60), target: Recorded::Value(Some(999)), ..op(4, 101, 1, b"Fen Dusk") },
         op(5, 100, 5, b"Gone Wren"),
         Op { variant: Some(1), target: Recorded::Value(Some(101)), ..op(6, 777, MISSION, b"Lost Kite") },
         Op { kind: 1, ..op(7, 100, MISSION, b"Spare Moth") },
@@ -304,6 +335,9 @@ fn operatives_list_each_active_roster_with_name_portrait_skill_mission_target_an
     assert!(says(cell(h0, "KRR#0/2", "traits"), "No character is linked"));
     assert_eq!(cell(h0, "KRR#0/2", "mission"), &known("Held by Menn Directorate (47 days)"));
     assert_eq!(cell(h0, "KRR#0/2", "state"), &known("Captured"));
+    assert_eq!(cell(h0, "KRR#0/2", "captor"), &known("Menn Directorate"), "the country holding a captured operative");
+    assert_eq!(cell(h0, "KRR#0/2", "captured-on"), &known(&widget_core::date::format_day(0)), "the day it was captured");
+    assert_eq!((cell(h0, "KRR#0/1", "captor"), cell(h0, "KRR#0/1", "captured-on")), (&Cell::Empty, &Cell::Empty), "an operative not captured has neither");
 
     assert_eq!(cell(h0, "KRR#0/3", "name"), &known("Quill Marrow"), "a stored key is localised through the recording's names");
     assert_eq!(cell(h0, "KRR#0/3", "art"), &Cell::Empty, "a character of another category links no portrait");
@@ -312,6 +346,19 @@ fn operatives_list_each_active_roster_with_name_portrait_skill_mission_target_an
     assert_eq!(cell(h0, "KRR#0/3", "state"), &known("In operation"));
 
     assert!(matches!(cell(h0, "KRR#0/10", "traits"), Cell::Text(TextValue::NotApplicable(why)) if why.as_str() == "No traits"));
+
+    let progress = |hour: i32, key: &str| cell(&states[&hour], key, "progress").clone();
+    assert_eq!(progress(0, "KRR#0/1"), Cell::Value(Value::known(Fixed::new(25_000, 3).unwrap())), "75 experience of the 300 skill 3 needs is 25 percent toward the next level");
+    assert_eq!(cell(h0, "KRR#0/1", "experience"), &known("Level 3, 25000 toward the next"), "the game's skill line with its progress");
+    assert_eq!(progress(6, "KRR#0/1"), Cell::Value(Value::known(Fixed::new(18_750, 3).unwrap())), "at skill 4 the same experience is measured against 400");
+    assert!(matches!(progress(0, "KRR#0/10"), Cell::Value(Value::NotApplicable(_))), "the highest skill has no next level");
+    assert_eq!(cell(h0, "KRR#0/10", "experience"), &known("Level 5, the highest"));
+    assert!(says(cell(h0, "KRR#0/2", "progress"), "skill was not recorded"), "{:?}", cell(h0, "KRR#0/2", "progress"));
+    assert_eq!(cell(h0, "KRR#0/2", "days-left"), &known("47 days"), "a captivity's remaining days");
+    assert_eq!(cell(&states[&24], "QRR#0/2", "days-left"), &known("46 days"));
+    assert_eq!(cell(h0, "MNN#1/4", "days-left"), &known("3 days"), "a cooldown's remaining days, from its recorded end");
+    assert_eq!(cell(&states[&24], "MNN#1/4", "days-left"), &known("2 days"));
+    assert_eq!(cell(h0, "KRR#0/1", "days-left"), &Cell::Empty, "an operative on a mission has no countdown");
     assert!(says(cell(h0, "MNN#1/11", "mission"), "operation id was not recorded"));
 
     assert_eq!(cell(h0, "MNN#1/4", "mission"), &known("Lying Low"));
@@ -349,13 +396,20 @@ fn operatives_roster_shows_the_chosen_countrys_operatives_sorted_by_skill() {
     let options = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR"))))]).unwrap();
     let model = program(&options, &states[&0], &Population::default(), &Beside::NONE, 0).unwrap();
     let keys: Vec<&str> = model.columns().iter().map(|c| &*c.key).collect();
-    assert_eq!(keys[1..], ["item", "skill", "traits", "mission", "target", "state"]);
     let mut rows: Vec<&str> = (0..model.len()).map(|i| model.rows().key(i).as_str()).collect();
     rows.sort_unstable();
     assert_eq!(rows, ["KRR#0/1", "KRR#0/10", "KRR#0/2", "KRR#0/3"]);
     let skill = model.column("skill").unwrap();
     assert_eq!(model.spec().sort, Some((u16::try_from(skill).unwrap(), Direction::Descending)));
+    let tips = |key: &str| {
+        let row = model.rows().position(&RowKey::from(key)).unwrap();
+        model.rows().info(row).tips.iter().map(|tip| tip.label.to_string()).collect::<Vec<_>>()
+    };
+    assert_eq!(keys[1..], ["item", "skill", "progress", "traits", "mission", "target", "state"], "the progress to the next skill follows the skill");
+    assert_eq!(tips("KRR#0/2"), ["Experience", "Days left", "Captured by", "Captured on"], "a captured operative's hover names its experience (not recorded: its skill was not), countdown, captor and the day, and no target it does not have");
+    assert_eq!(tips("KRR#0/1"), ["Experience", "Target"], "an operative at work names its experience and target in the hover");
     let other = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("MNN"))))]).unwrap();
+
     assert_eq!(program(&other, &states[&0], &Population::default(), &Beside::NONE, 0).unwrap().len(), 4);
 }
 
@@ -365,7 +419,7 @@ fn operatives_are_a_function_of_the_recording_and_pinned() {
     let registration = Registration::Chain(&operatives::DATASET);
     let instance = OPERATIVES.instance(OPERATIVES.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[8, 17]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[8, 17], 2, "12017 bytes ac81d5eac3f27243fa56336401ecba10bfb050c3f8382c4dffcac274a2a40772");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[8, 17], 4, "16302 bytes 71a9209c99510d630326df36d0cb31934799e87d7b6400f8ac6275fe9262559e");
 }
 
 fn pair_states() -> BTreeMap<i32, State> {
@@ -385,6 +439,9 @@ fn operative_pairs_count_working_operatives_abroad_by_spy_and_target() {
     assert_eq!(cell(h0, "KRR#0>MNN#1", "art"), &Cell::Art(dataset::art::flag(["KRR"], "KRR")));
     assert_eq!(cell(h0, "KRR#0>MNN#1", "operatives"), &number(2));
     assert_eq!(cell(h0, "KRR#0>PQQ#2", "operatives"), &number(1));
+    assert_eq!(cell(h0, "KRR#0>MNN#1", "names"), &known("Ash Vole, Pale Lynx"), "a pair names the operatives it counts");
+    assert_eq!(cell(h0, "KRR#0>?", "names"), &known("Dim Crow"), "the unknown-target row names those it counts, not the one whose target was not recorded");
+    assert_eq!(cell(h0, "PQQ#2>?", "names"), &known("Far Heron"));
     assert!(matches!(cell(h0, "MNN#1>?", "name"), Cell::Text(TextValue::Partial { text, reason, .. }) if text.as_str() == "Menn Directorate → Target not known" && reason.as_str().contains("not recorded")));
     assert!(says(cell(h0, "MNN#1>?", "operatives"), "target country of 1 working operative was not recorded"), "an unrecorded target is not counted as none: {:?}", cell(h0, "MNN#1>?", "operatives"));
     assert!(matches!(cell(h0, "KRR#0>?", "name"), Cell::Text(TextValue::Partial { reason, .. }) if reason.as_str().contains("recorded as none") && reason.as_str().contains("not recorded")));
@@ -407,14 +464,21 @@ fn operative_pairs_count_working_operatives_abroad_by_spy_and_target() {
 fn who_spies_on_whom_pairs_are_bars_of_operatives_most_first() {
     let states = pair_states();
     let view = &who_spies_on_whom::PAIRS_VIEW;
-    let Program::Bars(bind) = view.program else { panic!("top pairs are bars") };
+    let Program::Stamped(views::Stamped::Bars(project)) = view.program else { panic!("top pairs are bars") };
     let options = view.options(Vec::new()).unwrap();
-    let model = widget_bars::project_population(&bind(&options), &states[&0].table, &widget_bars::Population::default(), 0).unwrap();
+    let model = project(&options, &states[&0], &Population::default(), &Beside::NONE, 0).unwrap();
     let order: Vec<&str> = model.rows.rows().iter().map(|r| r.key.as_str()).collect();
     assert_eq!(order[0], "KRR#0>MNN#1");
     assert_eq!(order.len(), 5);
     let short = model.rows.column(widget_bars::col::SHORT).unwrap();
     assert_eq!(model.rows.cell(0, short).text().and_then(TextValue::text).map(|t| t.as_str()), Some("KRR → MNN"), "a pair carries its tags as the label it draws where the names do not fit");
+    let names = model.rows.columns().iter().position(|c| c.key.starts_with(widget_bars::col::FACT) && &*c.label == "Names").expect("the pair's names are a hover fact");
+    assert_eq!(model.rows.cell(0, names), &known("Ash Vole, Pale Lynx"), "the bar's hover names the pair's operatives");
+    let mnn = view.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("MNN")]))]).unwrap();
+    let chosen = project(&mnn, &states[&0], &Population::default(), &Beside::NONE, 0).unwrap();
+    let pairs: Vec<&str> = chosen.rows.rows().iter().map(|r| r.key.as_str()).collect();
+    assert!(!pairs.is_empty() && pairs.iter().all(|key| key.split('>').any(|end| end == "MNN#1")), "the chosen country's pairs, as spy or as target: {pairs:?}");
+    assert!(pairs.len() < order.len(), "and no other pair");
 }
 
 #[test]
@@ -423,7 +487,7 @@ fn operative_pairs_are_a_function_of_the_recording_and_pinned() {
     let registration = Registration::Chain(&operative_pairs::DATASET);
     let instance = PAIRS.instance(PAIRS.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[8, 17]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[8, 17], 3, "11455 bytes aa8efa9b786893512879e7a1e5cf9cc03974d66017e51c7590beeb1d23ed91bb");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[8, 17], 4, "12315 bytes 57fb74d037912303a69f49219b8bee17a702151302650227847980cfe4d1f8af");
 }
 
 #[test]

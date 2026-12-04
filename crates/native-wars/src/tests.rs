@@ -8,7 +8,10 @@ use dataset::level::Held;
 use dataset::stream::{Dark, Reading, Stream, StreamDataset};
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Instance, Names, Registration, State};
-use replay_data::rows::{CountryLinkRow, OccupierTotalRow, Recorded, StateResistanceRow, StateRow, TableId, TagHolderRow, TagNameRow};
+use replay_data::rows::{
+    CountryLinkRow, GarrisonStrengthRow, OccupationGroupLaw, OccupationSettingsRow, OccupierTotalRow, Recorded, StateAssignedManpowerRow, StateGarrisonRow, StateOccupationLawRow, StateResistanceRow, StateRow, TableId,
+    TagHolderRow, TagNameRow,
+};
 use timeline::Span;
 use views::{OptionValue, Program, View};
 use widget_core::model::{Cell, Column, Paint, RowKey, Table};
@@ -90,7 +93,47 @@ fn resistance(variant: Variant, state: u32, h: u32) -> StateResistanceRow {
     let active = !(state == 14 || (state == 4 && h >= 50));
     let country = if state == 15 { 0 } else { id(variant, owner_of(state), h) };
     let (level, compliance) = levels(state, h);
-    StateResistanceRow { state, country, level, compliance, active: u8::from(active), ..Default::default() }
+    let (speed, compliance_speed) = speeds(state, h);
+    StateResistanceRow { state, country, level, speed, compliance, compliance_speed, active: u8::from(active), ..Default::default() }
+}
+
+fn speeds(state: u32, h: u32) -> (i64, i64) {
+    (i64::from(state) * 10_000 + i64::from(h), -i64::from(state) * 1_000)
+}
+
+fn group(occupied: u32, law: Option<&str>) -> OccupationGroupLaw {
+    OccupationGroupLaw { occupied, scope_country: None, law: law.map(|law| law.as_bytes().to_vec()) }
+}
+
+fn settings(variant: Variant, h: u32) -> Vec<OccupationSettingsRow> {
+    let row = |slot: u32, group_laws: Recorded<Option<Vec<OccupationGroupLaw>>>| OccupationSettingsRow {
+        country: id(variant, slot, h),
+        group_laws,
+        fallback_law: Recorded::Value(Some(b"law_fallback".to_vec())),
+        ..Default::default()
+    };
+    vec![
+        row(0, Recorded::Value(Some(vec![group(id(variant, 6, h), Some("law_group")), group(id(variant, 7, h), None)]))),
+        row(1, Recorded::Value(Some(Vec::new()))),
+        row(2, Recorded::NotRecorded),
+    ]
+}
+
+fn garrisons(variant: Variant, h: u32) -> (Vec<StateGarrisonRow>, Vec<GarrisonStrengthRow>, Vec<StateAssignedManpowerRow>) {
+    let (mut held, mut strengths) = (Vec::new(), Vec::new());
+    for state in (1..=6).filter(|&state| state != 3) {
+        let controller = id(variant, occupier_of(state, h), h);
+        let required_manpower = i32::try_from(state).unwrap() * 1_000;
+        held.push(StateGarrisonRow { controller, occupied: id(variant, owner_of(state), h), state, required_manpower, garrison_required: i64::from(state) * 100_000, ..Default::default() });
+        let (strength, reason) = if state == 5 { (Recorded::NotRecorded, GarrisonStrengthRow::OPERANDS) } else { (Recorded::Value(i64::from(state) * 10_000), GarrisonStrengthRow::KNOWN) };
+        strengths.push(GarrisonStrengthRow { controller, state, strength, reason });
+    }
+    let assigned = [300, 200]
+        .into_iter()
+        .zip(0..)
+        .map(|(amount, ordinal)| StateAssignedManpowerRow { controller: id(variant, occupier_of(1, h), h), occupied: id(variant, owner_of(1), h), state: 1, ordinal, source_country: 0, amount })
+        .collect();
+    (held, strengths, assigned)
 }
 
 fn levels(state: u32, h: u32) -> (i64, i64) {
@@ -124,6 +167,9 @@ impl DefinitionSource for StateDefs {
 fn state_facts() -> Facts {
     let mut names = Names::default();
     names.insert("ZZ_STATE_5", "Ashford Vale");
+    names.insert("law_group", "Quiet Watch");
+    names.insert("law_fallback", "Open Hand");
+    names.insert("law_override", "Iron Rule");
     Facts {
         names: Arc::new(names),
         definitions: Arc::new(Definitions::with_source(Arc::new(StateDefs))),
@@ -151,6 +197,13 @@ fn campaign(variant: Variant) -> Campaign {
         links.extend((0..COUNT).filter(|_| variant.alias).map(|slot| CountryLinkRow { id: ALIAS + slot, canonical_slot: slot }));
         snapshot(synthetic, TableId::CountryLinks, &links);
         snapshot(synthetic, TableId::States, &(1..=15).filter(|&state| state != 13).map(|state| place(variant, state, h)).collect::<Vec<_>>());
+        let law = StateOccupationLawRow { controller: id(variant, occupier_of(2, h), h), occupied: id(variant, owner_of(2), h), state: 2, name: b"law_override".to_vec() };
+        snapshot(synthetic, TableId::StateOccupationLaws, &[law]);
+        snapshot(synthetic, TableId::OccupationSettings, &settings(variant, h));
+        let (held, strengths, assigned) = garrisons(variant, h);
+        snapshot(synthetic, TableId::StateGarrisons, &held);
+        snapshot(synthetic, TableId::GarrisonStrengths, &strengths);
+        snapshot(synthetic, TableId::StateAssignedManpower, &assigned);
         if !(100..104).contains(&h) {
             snapshot(synthetic, TableId::OccupierTotals, &occupiers);
             snapshot(synthetic, TableId::StateResistance, &(1..=15).map(|state| resistance(variant, state, h)).collect::<Vec<_>>());
@@ -263,6 +316,10 @@ fn occupiers_average_resistance_per_holder_slot_hour_by_hour() {
     assert_eq!(at(16, 0), mean(0, 16));
     assert_eq!((part(91, 4, COMPLIED), part(12, 1, COMPLIED), part(22, 2, COMPLIED), part(30, 3, COMPLIED)), (compliance(4, 91), missing(crate::occupiers::COMPLIANCE_UNRECORDED), Held::Absent, Held::Absent), "each part has its own reading; no states or no row is absent for both");
     assert_eq!(part(61, 5, COMPLIED), compliance(5, 61));
+    let held = crate::occupiers::HELD;
+    assert_eq!((part(7, 0, held), part(7, 4, held)), (Held::Value(3), Held::Value(5)), "the third part is the number of states behind the averages");
+    assert_eq!(part(12, 1, held), missing(crate::occupiers::STATES_UNRECORDED), "a count not recorded is not recorded, never zero");
+    assert_eq!((part(22, 2, held), part(30, 3, held)), (Held::Absent, Held::Absent), "no states or no row is absent, as the averages are");
     let recorded = dataset::level::RECORDED;
     assert!(matches!(hours[&46].get(&recorded), Some(Held::Dark(Dark::Gap(_)))) && at(46, 0) == Held::Absent && part(46, 0, COMPLIED) == Held::Absent, "an hour no session recorded is a gap: {:?}", hours[&46]);
     assert!(matches!(hours[&101].get(&recorded), Some(Held::Dark(Dark::Blind(why))) if why.contains("ccupier totals")), "the hour is blind while OccupierTotals is not recorded, naming it: {:?}", hours[&101]);
@@ -288,7 +345,7 @@ fn occupiers_are_keyed_by_the_holder_slot_a_function_of_the_recording_and_pinned
     let registration = Registration::Stream(&crate::occupiers::DATASET);
     assert_eq!(stored(registration, Variant { ids: 7000, ..ORDINARY }), stored(registration, ORDINARY), "a line is keyed by its holder slot, so other ids on the same slots store the same bytes");
     assert_eq!(stored(registration, Variant { bare: true, ..ORDINARY }), stored(registration, ORDINARY), "an occupier with no occupied state stores what an occupier without a row stores");
-    pinned(registration, 2, "18783 bytes b6767a62cadd8cc9396ee929f7c38f4c0395cebf700456d661eb28c2756ccccf");
+    pinned(registration, 3, "21128 bytes ff20caa9246a3038d566df47ebe386ebe082be75888d089a16869a6c24708b89");
 }
 
 pub(crate) struct Hours {
@@ -328,6 +385,9 @@ fn three_occupiers(last: i32) -> Hours {
             out.set(key(5, RESISTED), Reading::Value(1_000_000));
             out.set(key(5, COMPLIED), Reading::Value(if hour < 8 { 9_000_000 } else { 8_000_000 }));
             out.set(key(9, RESISTED), Reading::Value(2_500_000));
+            out.set(key(3, crate::occupiers::HELD), Reading::Value(3));
+            out.set(key(5, crate::occupiers::HELD), Reading::Value(if hour < 9 { 2 } else { 4 }));
+            out.set(key(9, crate::occupiers::HELD), Reading::Value(1));
             if hour >= 6 {
                 out.set(key(9, COMPLIED), Reading::Missing(Arc::from(crate::occupiers::COMPLIANCE_UNRECORDED)));
             }
@@ -405,6 +465,14 @@ fn the_occupation_trend_names_its_lines_from_the_labels_and_shows_the_most_resis
     let name = model.name(&RowKey::new("KCC")).and_then(TextValue::text).map(|t| t.as_str().to_owned());
     assert_eq!(name.as_deref(), Some("Covet"), "a line is a country, named as itself");
     assert_eq!(measured(&model, "KAA", 10), Some(Fixed::new(4_250_000, 5).unwrap()), "the stored hundred-thousandths are read as percent");
+    let states = |model: &widget_time_chart::TimeChartModel, line: &str, hour: i32| model.fact_at(line, hour).into_iter().map(|(spec, value)| (spec.label.to_string(), value)).collect::<Vec<_>>();
+    assert_eq!(states(&model, "KAA", 10), [("States".to_owned(), widget_core::Value::known(Fixed::from(3)))], "a line's hover gives the number of states behind its average");
+    assert_eq!(states(&model, "KCC", 10), [("States".to_owned(), widget_core::Value::known(Fixed::from(1)))]);
+    let complied = view.options([("top".to_owned(), OptionValue::Count(Some(2))), ("measure".to_owned(), OptionValue::Choice(Arc::from("compliance")))]).unwrap();
+    let model = (stepping.project)(&complied, &slice, &views::Beside::new(view.beside(), &sides), 10).unwrap();
+    let keys: Vec<String> = model.keys().map(|k| k.as_str().to_owned()).collect();
+    assert_eq!(keys, ["KAA", "KBB"], "compliance draws the two occupiers with the most compliance; the one whose compliance is not recorded is not among them");
+    assert_eq!(measured(&model, "KBB", 10), Some(Fixed::new(8_000_000, 5).unwrap()));
 }
 
 fn line(part: u32) -> String {
@@ -443,7 +511,11 @@ fn the_occupation_mix_draws_one_countrys_resistance_and_compliance_named_by_part
     let both = project(&options(Some("KBB"), "both"), 7).unwrap();
     assert_eq!(looks(&both), [(line(RESISTED), Some("Average resistance".to_owned()), Role::Primary), (line(COMPLIED), Some("Average compliance".to_owned()), Role::Comparison)], "both parts of the one slot, compliance as the comparison; no other slot's parts");
     assert_eq!(measured(&both, &line(COMPLIED), 7), Some(Fixed::new(9_000_000, 5).unwrap()));
+    let by_compliance = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KBB")))), ("measure".to_owned(), OptionValue::Choice(Arc::from("both"))), ("rank".to_owned(), OptionValue::Choice(Arc::from("compliance")))]).unwrap();
+    let swapped = project(&by_compliance, 7).unwrap();
+    assert_eq!(looks(&swapped), [(line(RESISTED), Some("Average resistance".to_owned()), Role::Comparison), (line(COMPLIED), Some("Average compliance".to_owned()), Role::Primary)], "ranking both by compliance makes compliance the primary line");
     let complied = project(&options(Some("KBB"), "compliance"), 7).unwrap();
+
     assert_eq!(looks(&complied), [(line(COMPLIED), Some("Average compliance".to_owned()), Role::Primary)]);
     let missing = project(&options(Some("KCC"), "compliance"), 7).unwrap();
     assert!(matches!(missing.answer(&RowKey::new(line(COMPLIED)), 7), Some(widget_time_chart::Answer::Listed { value: widget_core::Value::NotRecorded(_), .. })), "a compliance not recorded stays missing, never zero");
@@ -454,6 +526,8 @@ fn the_occupation_mix_draws_one_countrys_resistance_and_compliance_named_by_part
     (stepping.step)(&chosen, &played.slice(12), &beside, &mut stepped, &gains, 12).unwrap();
     assert_eq!(*stepped, *(stepping.project)(&chosen, &played.slice(12), &beside, 12).unwrap(), "stepping one country's parts equals projecting them");
     assert_eq!(measured(&stepped, &line(COMPLIED), 12), Some(Fixed::new(8_000_000, 5).unwrap()));
+    let states = |hour: i32| stepped.fact_at("", hour).into_iter().map(|(spec, value)| (spec.label.to_string(), value)).collect::<Vec<_>>();
+    assert_eq!((states(7), states(12)), (vec![("States".to_owned(), widget_core::Value::known(Fixed::from(2)))], vec![("States".to_owned(), widget_core::Value::known(Fixed::from(4)))]), "the chosen country's hover gives its number of states at the hovered hour, stepped as projected");
 }
 
 struct Played {
@@ -609,11 +683,41 @@ fn occupied_states_show_each_state_with_active_resistance_hour_by_hour() {
 }
 
 #[test]
+fn occupied_states_carry_the_law_garrison_manpower_speeds_and_occupied_country_of_each_state() {
+    let hours = states_hours(&campaign(ORDINARY));
+    let at = &hours[&7];
+    let law = |state: u32| text(cell(at, &format!("state#{state}"), "law")).map(|t| t.0);
+    let law_why = |state: u32| why(cell(at, &format!("state#{state}"), "law")).unwrap_or_default();
+    assert_eq!(law(12), Some("Quiet Watch".to_owned()), "the law the occupier set for the occupied country, localised from its token");
+    assert_eq!(law(8), Some("Open Hand".to_owned()), "an occupier that set no law for the occupied country uses its fallback law");
+    assert_eq!(law(1), Some("Open Hand".to_owned()));
+    assert_eq!(law(2), Some("Iron Rule".to_owned()), "the state's own law comes before the occupier's law set, even one the recording lost");
+    assert!(law_why(4).contains("admission rules"), "where the occupier's default law would apply, its admission is not judged, never guessed: {}", law_why(4));
+    assert!(law_why(6).contains("not recorded"), "an occupier whose law set was not recorded has no law: {}", law_why(6));
+    assert!(law_why(3).contains("settings are missing"), "an occupier with no settings row has no law: {}", law_why(3));
+    assert!(law_why(7).contains("unresolved"), "a controller with no country link has no law key: {}", law_why(7));
+    let figure_of = |state: u32, column: &str| figure(cell(at, &format!("state#{state}"), column));
+    assert_eq!(figure_of(1, "garrison"), Some(Fixed::new(100_000, 5).unwrap()), "the required garrison in hundred-thousandths");
+    assert_eq!(figure_of(1, "required-manpower"), Some(Fixed::from(1_000_i64)));
+    assert_eq!(figure_of(1, "assigned-manpower"), Some(Fixed::from(500_i64)), "the state's assigned manpower is the sum of its rows");
+    assert_eq!(figure_of(2, "assigned-manpower"), Some(Fixed::from(0_i64)), "a state without assignment rows has none assigned");
+    assert_eq!(figure_of(1, "garrison-strength"), Some(Fixed::new(1_000_000, 5).unwrap()), "strength is a fraction of the whole, shown in percent");
+    assert!(why(cell(at, "state#5", "garrison-strength")).is_some_and(|why| why.contains("operands")), "a strength the derivation could not give is not recorded");
+    assert!(why(cell(at, "state#3", "garrison")).is_some_and(|why| why.contains("no garrison row")), "a state without a garrison row has no garrison, never zero");
+    let (speed, compliance_speed) = speeds(6, 7);
+    assert_eq!(figure_of(6, "resistance-speed"), Some(Fixed::new(i128::from(speed), 5).unwrap()), "the daily change in percentage points");
+    assert_eq!(figure_of(6, "compliance-speed"), Some(Fixed::new(i128::from(compliance_speed), 5).unwrap()));
+    assert_eq!(text(cell(at, "state#1", "occupied")).map(|t| t.0), Some(tag(owner_of(1))), "the occupied country the resistance acts for");
+    let occupier = occupier_of(1, 7);
+    assert_eq!(text(cell(at, "state#1", "occupier-key")).map(|t| t.0), Some(format!("{}#{occupier}", tag(occupier))), "the occupier's key at the hour, for the filter");
+}
+
+#[test]
 fn occupied_states_are_keyed_by_state_a_function_of_the_recording_and_pinned() {
     let registration = Registration::Chain(&crate::occupied_states::DATASET);
     assert_eq!(stored(registration, Variant { ids: 7000, ..ORDINARY }), stored(registration, ORDINARY), "countries are named through their slots, so other ids on the same slots store the same bytes");
     assert_eq!(stored(registration, Variant { alias: true, ..ORDINARY }), stored(registration, ORDINARY), "a controller named through another link of the same slot is the same occupier");
-    pinned(registration, 2, "40107 bytes 8fb5f431f4a70a7dfb54a610b1e408d2eebb9e7e7e5ce9c67071444cfdda4fb8");
+    pinned(registration, 3, "67043 bytes 30a2928092b7ccea9d9fc4f297fb6f749d5c09ae208f0bca20c3610324937315");
 }
 
 #[test]
@@ -623,9 +727,23 @@ fn the_occupied_states_table_sorts_by_resistance_and_shows_owner_and_occupier_wi
     let state = states_hours(&campaign(ORDINARY)).remove(&7).unwrap();
     let model = program(&view.options(Vec::new()).unwrap(), &state, &dataset::rows::population(&state), &views::Beside::NONE, 7).unwrap();
     let columns: Vec<&str> = model.columns().iter().map(|c| &*c.key).collect();
-    assert_eq!(columns[1..], ["item", "owner", "resistance", "compliance", "occupier"], "the state, its owner, resistance, compliance and its occupier");
+    assert_eq!(columns[1..], ["item", "owner", "resistance", "compliance", "law", "occupier", "garrison"], "the state, its owner, resistance, compliance, occupation law, its occupier and garrison");
     let resistance = model.column("resistance").unwrap();
     assert_eq!(model.spec().sort, Some((u16::try_from(resistance).unwrap(), widget_core::Direction::Descending)), "the most resisted state first");
     assert_eq!(model.len(), 12);
     assert!(model.spec().warnings.iter().any(|w| w.contains("1 occupied state is not shown")), "the table says a state is missing: {:?}", model.spec().warnings);
+    let row = model.rows().position(&RowKey::from("state#6")).unwrap();
+    let tips: Vec<&str> = model.rows().info(row).tips.iter().map(|tip| &*tip.label).collect();
+    assert_eq!(tips, ["Resistance speed", "Compliance speed", "Required manpower", "Assigned manpower", "Garrison strength", "Occupied country"], "the old hover's readings, in its order");
+    let filtered = |tag: &str, role: &str| {
+        let given = [("countries".to_owned(), OptionValue::Countries(vec![Arc::from(tag)])), ("role".to_owned(), OptionValue::Choice(Arc::from(role)))];
+        let model = program(&view.options(given).unwrap(), &state, &dataset::rows::population(&state), &views::Beside::NONE, 7).unwrap();
+        let mut keys: Vec<String> = (0..model.len()).map(|row| model.rows().key(row).as_str().to_owned()).collect();
+        keys.sort_unstable();
+        keys
+    };
+    assert_eq!(filtered(&tag(0), "occupier"), ["state#12", "state#4", "state#8"], "by default the chosen countries are matched as the occupier");
+    assert_eq!(filtered(&tag(6), "occupied"), ["state#12", "state#3", "state#6", "state#9"], "or as the occupied country");
+    assert_eq!(view.options(Vec::new()).unwrap().choice("role"), "occupier", "the old default role");
 }
+

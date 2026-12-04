@@ -1,5 +1,5 @@
 use dataset::State;
-use views::common::{COUNTRIES, FOLLOW, TOP};
+use views::common::{COUNTRIES, FOLLOW};
 use views::matrix::{MatrixLook, Rank, matrix};
 use views::series::LABELS;
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Population, Program, Read, View};
@@ -24,6 +24,8 @@ pub const BASIS: OptionSpec = OptionSpec {
     kind: OptionKind::Choice { choices: &[("controlled", "Controlled states"), ("core", "Core states")], default: "controlled" },
 };
 
+pub const TOP: OptionSpec = OptionSpec { name: "top", label: "Countries shown", kind: OptionKind::Count { min: 2, max: 1_500, default: Some(12) } };
+
 const OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, MEASURE, BASIS];
 
 const READS: &[Read] = &[
@@ -42,6 +44,8 @@ fn strength_scale() -> Scale {
 
 const RANK: Option<Rank> = Some(Rank { by: &dataset::factories::FACTORIES, column: "all.built", none: NO_FACTORIES });
 
+const MEASURES: &[&str] = &[COL_COVERED_CONTROLLED, COL_COVERED_CORE, COL_STRENGTH_CONTROLLED, COL_STRENGTH_CORE, COL_STRONGEST];
+
 const COVERED_CONTROLLED: MatrixLook = MatrixLook {
     value: COL_COVERED_CONTROLLED,
     names: &dataset::countries::COUNTRIES,
@@ -51,6 +55,7 @@ const COVERED_CONTROLLED: MatrixLook = MatrixLook {
     unread: NOT_READ,
     unheld: UNHELD,
     rank: RANK,
+    facts: MEASURES,
 };
 
 const COVERED_CORE: MatrixLook = MatrixLook { value: COL_COVERED_CORE, ..COVERED_CONTROLLED };
@@ -64,6 +69,7 @@ const STRENGTH_CONTROLLED: MatrixLook = MatrixLook {
     unread: NOT_READ,
     unheld: UNHELD,
     rank: RANK,
+    facts: MEASURES,
 };
 
 const STRENGTH_CORE: MatrixLook = MatrixLook { value: COL_STRENGTH_CORE, ..STRENGTH_CONTROLLED };

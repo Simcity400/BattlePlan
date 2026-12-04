@@ -1,11 +1,12 @@
 use dataset::State;
 use views::common::COUNTRIES;
 use views::{Beside, Family, OptionSpec, Options, Population, Program, Read, View};
+use widget_core::date::format_day;
 use widget_core::model::{Cell, Table, Valid};
-use widget_core::{Direction, Reason, TextValue, Value};
-use widget_table::{TableBuilder, TableModel, Who};
+use widget_core::{Direction, Reason, Text, TextValue, Value};
+use widget_table::{TableBuilder, TableModel, TipLine, Who};
 
-use crate::aces::{ACES, AIRCRAFT, AIRCRAFT_ART, CALLSIGN, COUNTRY, COUNTRY_TAG, FLAG, KILLER, SINCE, STATUS, WING};
+use crate::aces::{ACES, AIRCRAFT, CALLSIGN, COUNTRY, COUNTRY_TAG, FLAG, KILLER, NO_WING, SINCE, STATUS, WING};
 
 const OPTIONS: &[OptionSpec] = &[COUNTRIES];
 const READS: &[Read] = &[Read { dataset: &ACES, params: &[] }];
@@ -27,6 +28,10 @@ fn withheld(population: &Population) -> Option<String> {
     }
 }
 
+fn known(words: &str) -> TextValue {
+    Text::new(words).map_or_else(|_| TextValue::NotRecorded(reason(ABSENT)), TextValue::Known)
+}
+
 fn text_cell(t: &Table, row: usize, column: usize) -> TextValue {
     match t.cell(row, column) {
         Cell::Text(text) => text.clone(),
@@ -44,7 +49,7 @@ fn tag_of(t: &Table, row: usize, column: usize) -> Option<&str> {
 pub fn aces_table(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
     let t = &state.table;
     let at = |key: &str| t.column(key).ok_or_else(|| MISSING.to_owned());
-    let [name, art, callsign, country, country_tag, flag, wing, aircraft, aircraft_art, since, status, killer] = [
+    let [name, art, callsign, country, country_tag, flag, wing, aircraft, since, status, killer] = [
         dataset::NAME.key,
         dataset::ART.key,
         CALLSIGN.key,
@@ -53,23 +58,19 @@ pub fn aces_table(options: &Options, state: &State, population: &Population, _: 
         FLAG.key,
         WING.key,
         AIRCRAFT.key,
-        AIRCRAFT_ART.key,
         SINCE.key,
         STATUS.key,
         KILLER.key,
     ]
     .map(at);
-    let (name, art, callsign, country, country_tag, flag, wing, aircraft, aircraft_art, since, status, killer) =
-        (name?, art?, callsign?, country?, country_tag?, flag?, wing?, aircraft?, aircraft_art?, since?, status?, killer?);
+    let (name, art, callsign, country, country_tag, flag, wing, aircraft, since, status, killer) =
+        (name?, art?, callsign?, country?, country_tag?, flag?, wing?, aircraft?, since?, status?, killer?);
 
     let mut b = TableBuilder::new(hour);
     let ace_col = b.who("ace", "Ace").pinned().id();
     let country_col = b.flags("country", "Country").id();
-    let wing_col = b.text("wing", "Air wing").id();
-    let aircraft_col = b.who("aircraft", "Aircraft").id();
+    let wing_col = b.who("wing", "Air wing").id();
     let since_col = b.date("since", "Ace since").id();
-    let status_col = b.text("status", "Status").id();
-    let killer_col = b.text("killer", "Killed by").id();
     b.sort(since_col, Direction::Descending);
 
     if let Some(why) = withheld(population) {
@@ -87,35 +88,47 @@ pub fn aces_table(options: &Options, state: &State, population: &Population, _: 
         if let Cell::Art(art) = t.cell(row, art) {
             ace_who = ace_who.art(art.clone());
         }
-        if let Cell::Text(call) = t.cell(row, callsign)
-            && let Some(call) = call.text()
-        {
-            ace_who = ace_who.note(&format!("“{}”", call.as_str()));
+        let nickname = match t.cell(row, callsign) {
+            Cell::Text(call) => call.text().map(|call| format!("“{}”", call.as_str())),
+            _ => None,
+        };
+        if let Some(nickname) = &nickname {
+            ace_who = ace_who.note(nickname);
         }
         let mut flagged = Who::new(text_cell(t, row, country));
         if let Cell::Art(art) = t.cell(row, flag) {
             flagged = flagged.art(art.clone());
         }
-        let mut plane_who = Who::new(text_cell(t, row, aircraft));
-        if let Cell::Art(art) = t.cell(row, aircraft_art) {
-            plane_who = plane_who.art(art.clone());
+        let wing_name = text_cell(t, row, wing);
+        let planes = text_cell(t, row, aircraft);
+        let mut wing_who = Who::new(wing_name.clone());
+        if let (Some(_), Some(line)) = (wing_name.text().filter(|wing| wing.as_str() != NO_WING), planes.text()) {
+            wing_who = wing_who.note(line.as_str());
         }
         let since_val = t.cell(row, since).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(ABSENT)));
-        let killer_val = match t.cell(row, killer) {
-            Cell::Text(text) => text.clone(),
-            Cell::Empty => TextValue::NotApplicable(reason("This ace is alive or has no recorded killer")),
-            _ => TextValue::NotRecorded(reason(ABSENT)),
+
+        let mut tips = Vec::with_capacity(5);
+        if let Some(nickname) = nickname {
+            tips.push(TipLine::text("Nickname", known(&nickname)));
+        }
+        tips.push(TipLine::text("Aircraft", planes));
+        let became = match since_val.measured().and_then(|hour| i32::try_from(hour.trunc()).ok()) {
+            Some(hour) => known(&format_day(hour)),
+            None => TextValue::NotRecorded(reason(ABSENT)),
         };
+        tips.push(TipLine::text("Became an ace", became).divider());
+        tips.push(TipLine::text("Status", text_cell(t, row, status)));
+        if let Cell::Text(killer) = t.cell(row, killer) {
+            tips.push(TipLine::text("Killed by", killer.clone()));
+        }
 
         let r = b
             .row(key)
             .who(ace_col, ace_who)
             .flags(country_col, vec![flagged])
-            .text(wing_col, text_cell(t, row, wing))
-            .who(aircraft_col, plane_who)
+            .who(wing_col, wing_who)
             .date(since_col, since_val)
-            .text(status_col, text_cell(t, row, status))
-            .text(killer_col, killer_val);
+            .tips(tips);
         if let Some(owner) = owner {
             r.country(owner);
         }

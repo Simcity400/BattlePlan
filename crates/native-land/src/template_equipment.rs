@@ -20,11 +20,13 @@ pub const STRENGTH: ColumnSpec = ColumnSpec::new("strength", CellKind::Value, "T
 pub const FILL: ColumnSpec = ColumnSpec::new("fill", CellKind::Value, "Equipment the divisions hold of the types their template needs, each division capped at its own need, as a share of that need in percentage points, five decimals; partial while some divisions' equipment was not recorded").label("Equipment fill").unit("%").decimals(5);
 pub const SHORT: ColumnSpec = ColumnSpec::new("short", CellKind::Value, "Equipment types the divisions are short of; partial while some divisions' equipment was not recorded").label("Types short").unit("types");
 
-pub const COLUMNS: [ColumnSpec; 8] = [COUNTRY, NAME, COUNTER, DIVISIONS, MANPOWER, STRENGTH, FILL, SHORT];
+pub const UNKNOWN: ColumnSpec = ColumnSpec::new("unknown", CellKind::Value, "Divisions of the template whose equipment was not read at the hour (DivisionEquipmentByTemplate.unknown)").label("Divisions not recorded").unit("divisions");
+
+pub const COLUMNS: [ColumnSpec; 9] = [COUNTRY, NAME, COUNTER, DIVISIONS, MANPOWER, STRENGTH, FILL, SHORT, UNKNOWN];
 
 pub static TEMPLATE_EQUIPMENT: Descriptor = Descriptor {
     name: "land.template-equipment",
-    version: 1,
+    version: 2,
     title: "Division equipment by template",
     shape: Shape::Table,
     key: "s<slot>/<template id>: one row for every template of which the recorder counted divisions for a country a slot holds; counted for the owner, expeditionary divisions for the country that sent them",
@@ -40,6 +42,7 @@ const ICONS: usize = 3;
 const COUNTS: usize = 4;
 const BY_TEMPLATE: usize = 5;
 
+const NO_UNKNOWN: &str = "Divisions whose equipment was not read were not counted";
 const ROW_FIELDS: [&str; 10] = ["divisions", "unknown", "types_short", "manpower", "required", "hp", "hp_max", "needed", "held", "need_missing"];
 
 pub static DATASET: Dataset = Dataset {
@@ -146,6 +149,7 @@ impl TemplateEquipment {
             Cell::Value(share(number(5), number(6), NO_STRENGTH)),
             Cell::Value(partial(fill, why.as_deref())),
             Cell::Value(partial(short, why.as_deref())),
+            Cell::Value(count(number(1), NO_UNKNOWN)),
         ];
         self.shown.set(key, RowKey::new(format!("s{slot}/{template}")), cells);
     }

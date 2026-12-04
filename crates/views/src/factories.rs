@@ -4,6 +4,7 @@ use dataset::State;
 use dataset::catalogue::FACTORY_GROUPS;
 use widget_bars::{BarsBuilder, BarsModel, Bind, Measure, Parts, Who};
 use widget_core::model::{Cell, Paint};
+use widget_core::missing::DASH;
 use widget_core::value::Direction;
 use widget_core::{Reason, TextValue, Value};
 
@@ -67,7 +68,7 @@ fn one_country(o: &Options, state: &State, _: &crate::Population, _: &crate::Bes
     for (slot, group) in FACTORY_GROUPS.iter().enumerate() {
         let column = table.column(&format!("{group}.{mode}")).ok_or("The dataset holds no factory group")?;
         let label = &table.columns()[column].label;
-        let name = TextValue::from_option(Some(label), Reason::new("The recording holds no name for this factory group.").expect("fixed reason"));
+        let name = TextValue::from_option(Some(&**label).filter(|label| *label != DASH), Reason::new("The recording holds no name for this factory group.").expect("fixed reason"));
         let value = table.cell(row, column).value().cloned().unwrap_or_else(|| Value::NotRecorded(Reason::new("not recorded").expect("fixed reason")));
         b.row(group, Who::new(name, Paint::Series(u8::try_from(slot).unwrap_or(0))), value);
     }

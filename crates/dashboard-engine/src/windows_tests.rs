@@ -209,15 +209,31 @@ static AIR_FORCE_LINES: views::View = views::View {
     program: views::Program::TimeChart(views::Stepping { project: air_force_lines, step: air_force_step, trailing: |_| None }),
 };
 
-#[test]
-fn a_live_chart_dragged_over_hours_it_holds_projects_no_row_again_and_new_hours_cost_their_rows() {
+const RECENT: &[views::OptionSpec] = &[views::common::TOP, views::common::FOLLOW, views::common::COUNTRIES, views::chart::follow(true), views::chart::days(14), views::chart::END_LABELS, views::chart::FROM, views::chart::TO, views::chart::LOG];
+
+static AIR_FORCE_RECENT: views::View = views::View {
+    kind: "air-force-size",
+    view: "dragged-recent",
+    title: "Air force size",
+    group: "Air",
+    label: "Lines",
+    family: views::Family::TimeChart,
+    reads: &[views::Read { dataset: &native_world::air_force::AIR_FORCE, params: &[] }],
+    options: RECENT,
+    choose: None,
+    program: views::Program::TimeChart(views::Stepping { project: air_force_lines, step: air_force_step, trailing: views::chart::trailing }),
+};
+
+const KEYED: u64 = 7;
+
+fn dragged(view: &'static views::View, hours: &[i32]) -> Vec<u64> {
     let tokens = scene_style::Tokens::resolve(scene_style::Theme::built_in(scene_style::Mode::Dark), scene_style::Scale::ONE);
     let styles = scene_style::FamilyStyles::at(scene_style::Scale::ONE);
     let text = widget_core::testing::MonoMeasure { em: 0.55 };
     let cx = widget_core::Ctx::new(&tokens, &styles, &text, 0);
     let live = Live::new(Arc::new(Held1(air_forces())), catalogue::dataset, catalogue::recorded_series);
-    let options = AIR_FORCE_LINES.options(Vec::new()).unwrap();
-    let placement = crate::page::Placement { key: 0, view: &AIR_FORCE_LINES, options: options.clone(), rect: scene_marks::Rect::new(0.0, 0.0, 160.0, 300.0) };
+    let options = view.options(Vec::new()).unwrap();
+    let placement = crate::page::Placement { key: 0, view, options: options.clone(), rect: scene_marks::Rect::new(0.0, 0.0, 160.0, 300.0) };
     let mut page = crate::page::Page::new(vec![placement], Span::new(0, HOURS - 1).unwrap()).unwrap();
     let mut generation = 0;
     let mut drag = |hour: i32| {
@@ -237,13 +253,27 @@ fn a_live_chart_dragged_over_hours_it_holds_projects_no_row_again_and_new_hours_
         assert_eq!(Ok(shown), made, "at hour {hour}: the dragged chart draws what a chart made fresh at this window draws");
         stats.rows_projected
     };
-    let keyed = 7;
-    assert!(drag(1_005) > 0, "the first picture reads its window");
-    assert_eq!(drag(1_004), 0, "back over hours the chart holds: no row is projected again");
-    assert_eq!(drag(1_005), 0, "forward over hours the chart holds: no row is projected again");
-    assert_eq!(drag(1_007), 0, "forward into two hours of the open bucket, where the lines shown do not change: the chart steps through their changes and projects nothing");
-    let entered = drag(1_040);
-    assert!(entered <= (1_040 - 1_007) * keyed, "forward into a new bucket: {entered} rows, at most the hours entered times the lines and the coverage");
-    let entered = drag(990);
-    assert!(entered <= (990 - 976 + 2) * keyed, "back into a bucket the chart held only as a summary: {entered} rows, at most its hours to the pointer times the lines and the coverage");
+    hours.iter().map(|&hour| drag(hour)).collect()
+}
+
+#[test]
+fn a_live_chart_dragged_over_hours_it_holds_projects_no_row_again_and_new_hours_cost_their_rows() {
+    let rows = dragged(&AIR_FORCE_LINES, &[1_005, 1_004, 1_005, 1_007, 1_040, 990]);
+    assert!(rows[0] > 0, "the first picture reads its window");
+    assert_eq!(rows[1], 0, "back over hours the chart holds: no row is projected again");
+    assert_eq!(rows[2], 0, "forward over hours the chart holds: no row is projected again");
+    assert_eq!(rows[3], 0, "forward into two hours of the open bucket, where the lines shown do not change: the chart steps through their changes and projects nothing");
+    assert!(rows[4] <= (1_040 - 1_007) * KEYED, "forward into a new bucket: {} rows, at most the hours entered times the lines and the coverage", rows[4]);
+    assert!(rows[5] <= (990 - 976 + 2) * KEYED, "back into a bucket the chart held only as a summary: {} rows, at most its hours to the pointer times the lines and the coverage", rows[5]);
+}
+
+#[test]
+fn a_live_chart_in_a_recent_window_dragged_over_hours_costs_only_the_hours_its_window_enters() {
+    let hours = [1_005, 1_004, 1_005, 1_007, 1_040, 990];
+    let rows = dragged(&AIR_FORCE_RECENT, &hours);
+    assert!(rows[0] > 0, "the first picture reads its window");
+    for (at, pair) in hours.windows(2).enumerate() {
+        let moved = u64::from((pair[1] - pair[0]).unsigned_abs());
+        assert!(rows[at + 1] <= (moved + 2) * KEYED, "from hour {} to {}: {} rows, at most the hours the window enters at its two ends times the lines and the coverage", pair[0], pair[1], rows[at + 1]);
+    }
 }

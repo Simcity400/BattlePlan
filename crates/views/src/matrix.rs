@@ -29,6 +29,14 @@ pub struct MatrixLook {
     pub unread: &'static str,
     pub unheld: &'static str,
     pub rank: Option<Rank>,
+    pub facts: &'static [&'static str],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Chosen {
+    Both,
+    Rows,
+    Columns,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -117,7 +125,25 @@ fn unheld(look: &MatrixLook, tag: &str) -> End {
     End { key: format!("unheld:{tag}"), axis: Axis::Unheld(Arc::from(tag)), head, sort: tag.to_owned() }
 }
 
-fn axis(look: &MatrixLook, options: &Options, beside: &Beside<'_>, labels: &Labels, owners: &Pairs) -> Result<Vec<End>, String> {
+fn sorted(mut ends: Vec<End>) -> Vec<End> {
+    ends.sort_by(|a, b| a.sort.cmp(&b.sort).then_with(|| a.key.cmp(&b.key)));
+    ends
+}
+
+fn partners(ends: &[End], read: &Pairs, labels: &Labels, meta: &HashMap<u64, (String, Option<String>)>, across: bool) -> Vec<End> {
+    let picked: BTreeSet<u64> = ends.iter().filter_map(|end| if let Axis::Held(slot) = end.axis { Some(slot) } else { None }).collect();
+    let found: BTreeSet<u64> = read
+        .pairs
+        .keys()
+        .filter_map(|&(from, to)| {
+            let (mine, other) = if across { (from, to) } else { (to, from) };
+            picked.contains(&mine).then_some(other)
+        })
+        .collect();
+    sorted(found.into_iter().map(|slot| held(slot, labels, meta)).collect())
+}
+
+fn axis(look: &MatrixLook, options: &Options, beside: &Beside<'_>, labels: &Labels, owners: &Pairs, meta: &HashMap<u64, (String, Option<String>)>) -> Result<Vec<End>, String> {
     let chosen = options.countries(COUNTRIES.name);
     let mut slots: BTreeSet<u64> = BTreeSet::new();
     let mut tags: BTreeSet<Arc<str>> = BTreeSet::new();
@@ -141,35 +167,55 @@ fn axis(look: &MatrixLook, options: &Options, beside: &Beside<'_>, labels: &Labe
     if let Some(tag) = options.country(FOLLOW.name) {
         add(tag, &mut slots, &mut tags);
     }
-    let meta = meta(look, beside);
-    let mut ends: Vec<End> = slots.into_iter().map(|slot| held(slot, labels, &meta)).chain(tags.iter().map(|tag| unheld(look, tag))).collect();
-    ends.sort_by(|a, b| a.sort.cmp(&b.sort).then_with(|| a.key.cmp(&b.key)));
-    Ok(ends)
+    Ok(sorted(slots.into_iter().map(|slot| held(slot, labels, meta)).chain(tags.iter().map(|tag| unheld(look, tag))).collect()))
 }
 
 pub fn matrix(look: &MatrixLook, options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<MatrixModel>, String> {
+    matrix_of(look, Chosen::Both, options, state, beside, hour)
+}
+
+pub fn matrix_of(look: &MatrixLook, chosen: Chosen, options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<MatrixModel>, String> {
     let read = pairs::read(state, look.value, look.unread)?;
     let at = pairs::column(state, look.value)?;
     let labels = Labels::from(beside, look.names);
-    let ends = axis(look, options, beside, &labels, &read)?;
+    let meta = meta(look, beside);
+    let ends = axis(look, options, beside, &labels, &read, &meta)?;
+    let picked = !options.countries(COUNTRIES.name).is_empty();
+    let (rows, columns) = match (chosen, picked) {
+        (Chosen::Rows, true) => {
+            let across = partners(&ends, &read, &labels, &meta, true);
+            (ends, Some(across))
+        }
+        (Chosen::Columns, true) => {
+            let down = partners(&ends, &read, &labels, &meta, false);
+            (down, Some(ends))
+        }
+        _ => (ends, None),
+    };
+    let columns = columns.as_ref().unwrap_or(&rows);
+    let facts: Vec<usize> = look.facts.iter().filter(|key| **key != look.value).map(|key| pairs::column(state, key)).collect::<Result<_, _>>()?;
     let mut b = MatrixBuilder::new(hour, (look.scale)());
     b.corner(look.corner).own(look.own);
-    for end in &ends {
+    for end in columns {
         b.column(&end.key, end.head.clone());
     }
-    for from in &ends {
+    for from in &rows {
         let mut row = b.row(&from.key, from.head.clone());
         let absent = match &from.axis {
             Axis::Held(slot) => read.owners.get(slot).cloned().unwrap_or_else(|| Value::NotRecorded(reason(look.unread))),
             Axis::Unheld(_) => Value::NotRecorded(reason(look.unheld)),
         };
         row = row.absent(Entry::value(absent));
-        for to in ends.iter().filter(|to| to.key != from.key) {
+        for to in columns.iter().filter(|to| to.key != from.key) {
             match (&from.axis, &to.axis) {
                 (Axis::Held(_), Axis::Unheld(_)) => row = row.cell(&to.key, Entry::value(Value::NotRecorded(reason(look.unheld)))),
                 (Axis::Held(a), Axis::Held(z)) => {
                     if let Some(&pair) = read.pairs.get(&(*a, *z)) {
                         row = row.cell(&to.key, Entry::value(pairs::value(state, pair, at, look.unread)));
+                        for &c in &facts {
+                            let spec = &state.table.columns()[c];
+                            row = row.fact_value(&to.key, &spec.label, pairs::value(state, pair, c, look.unread), spec.format.clone());
+                        }
                     }
                 }
                 (Axis::Unheld(_), _) => {}

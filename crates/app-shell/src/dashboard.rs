@@ -126,7 +126,7 @@ enum Resolved {
 fn resolve(content: &Content, placement: &Placement, rect: Rect) -> (String, Resolved) {
     let effective = content.effective_options.get(&placement.id).unwrap_or(&placement.options);
     let presentation = content.presentations.get(&placement.id).cloned().unwrap_or_default();
-    let built = crate::catalogue::find(&placement.view).map(|view| (view, crate::catalogue::options(view, effective)));
+    let built = crate::catalogue::find(&placement.view).map(|view| (view, crate::catalogue::options(view, &crate::catalogue::while_following(effective, placement.time))));
     let elsewhere = matches!(placement.reads, app_state::layout::Reads::Role(role) if role != content.role);
     let titled = |view: &dashboard_engine::Placement| placement.title.clone().unwrap_or_else(|| view.view.title.to_owned());
     let lone = |title: String, why: String| {
