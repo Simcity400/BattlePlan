@@ -11,7 +11,9 @@ use widget_core::model::{Cell, LogDelta, Row, RowKey, Valid};
 use widget_core::{Bound, Fixed, Format, Reason, Text, TextValue, Value};
 use widget_heat::{LaneHead, LanesBuilder, LanesDelta, LanesModel, Run, Scale, Tile};
 
+use crate::choices::{PICKED_REGIONS, STRATEGIC_REGIONS, picked};
 use crate::superiority::{COL_NAME, COL_REGION, SUPERIORITY, row_id, split_row_id};
+use crate::superiority_region::strategic_name;
 
 pub const TOP_REGIONS: OptionSpec = OptionSpec {
     name: "top",
@@ -19,8 +21,8 @@ pub const TOP_REGIONS: OptionSpec = OptionSpec {
     kind: OptionKind::Count { min: 1, max: 1_500, default: Some(7) },
 };
 
-pub const OPTIONS: &[OptionSpec] = &[COUNTRY, TOP_REGIONS];
-pub const TIMELINE_READS: &[ViewRead] = &[ViewRead { dataset: &SUPERIORITY, params: &[] }, HOLDERS, ViewRead { dataset: &SUPERIORITY, params: &[] }];
+pub const OPTIONS: &[OptionSpec] = &[COUNTRY, PICKED_REGIONS, TOP_REGIONS];
+pub const TIMELINE_READS: &[ViewRead] = &[ViewRead { dataset: &SUPERIORITY, params: &[] }, HOLDERS, ViewRead { dataset: &SUPERIORITY, params: &[] }, ViewRead { dataset: &STRATEGIC_REGIONS, params: &[] }];
 pub const CHOOSE_PROMPT: &str = "Choose a country to see its air superiority over time";
 
 const NO_HOLDERS: &str = "This timeline reads no holder history (world.holders), so the chosen country cannot be followed through its slots.";
@@ -337,7 +339,13 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     }
     lanes.retain(|_, lane| !lane.runs.is_empty());
 
-    let mut ordered: Vec<u32> = lanes.keys().copied().collect();
+    let mut pinned: Vec<u32> = Vec::new();
+    for region in picked(options) {
+        if !pinned.contains(&region) {
+            pinned.push(region);
+        }
+    }
+    let mut ordered: Vec<u32> = lanes.keys().copied().filter(|region| !pinned.contains(region)).collect();
     if let Some(top) = options.count(TOP_REGIONS.name)
         && ordered.len() > top as usize
     {
@@ -351,6 +359,8 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
         });
         ordered.truncate(top as usize);
     }
+    pinned.append(&mut ordered);
+    let ordered = pinned;
 
     let (names, missing_name_why) = region_names(beside);
     let mut b = LanesBuilder::new(hour, (first, slice.through.max(hour)), share_scale());
@@ -361,7 +371,7 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     let mut runs: Vec<(i32, u32, Option<i32>, Tile)> = Vec::new();
     for region in ordered {
         let key = region.to_string();
-        let label = names.get(&region).cloned().unwrap_or_else(|| partial_region_name(region, &missing_name_why));
+        let label = names.get(&region).cloned().or_else(|| strategic_name(beside, region)).unwrap_or_else(|| partial_region_name(region, &missing_name_why));
         b.lane(&key, LaneHead::new(label));
         if let Some(lane) = lanes.get_mut(&region) {
             runs.extend(lane.runs.drain(..).map(|(start, end, tile)| (start, region, end, tile)));

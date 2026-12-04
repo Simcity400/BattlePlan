@@ -11,10 +11,11 @@ use dataset::stream_out::SeriesOut;
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Facts, Identities, Identity, Names, Registration, State};
 use native_air::superiority::{self, COL_ENEMY, COL_FRIENDLY, COL_NAME, COL_SHARE, NEGATIVE_SCORE, SHARED_SLOT, SUPERIORITY, row_id};
+use native_air::region_wings::{self, REGION_WINGS};
 use native_air::superiority_region::{self, REGION};
 use native_air::superiority_sides::{self, SUPERIORITY_SIDES};
 use native_air::superiority_timeline::{self, TIMELINE};
-use replay_data::rows::{CountryLinkRow, FactionMemberRow, FactionRow, RaidAirScoreRow, TableId, TagHolderRow, TagNameRow, WarRelationRow};
+use replay_data::rows::{AirRegionWingRow, CountryLinkRow, FactionMemberRow, FactionRow, RaidAirScoreRow, TableId, TagHolderRow, TagNameRow, WarRelationRow};
 use timeline::Span;
 use views::{Base, Beside, Gain, OptionValue, Population, Side, Slice, Window};
 use widget_bars::col;
@@ -366,6 +367,30 @@ fn superiority_region_view_defaults_to_per_side_most_contested_with_state_labels
     assert!(superiority_region::project(&vp_opts("KZZ", "contested"), &view_hours[&0], &Population::default(), &beside, 0).unwrap_err().contains("KZZ"));
     assert!(superiority_region::project(&vp_opts("KQD", "contested"), &view_hours[&0], &Population::default(), &beside, 0).unwrap_err().contains("More than one"));
     assert!(superiority_region::project(&vp_opts("KQA", "contested"), &view_hours[&2], &Population::default(), &beside, 2).unwrap_err().contains("Air superiority is not known"));
+
+    let wing = |region: u32, wings: i64| AirRegionWingRow { region, wings };
+    let wings_rec = recording(3, |s, h| match h {
+        0 => snapshot(s, TableId::AirRegionWings, &[wing(7, 3), wing(8, 1)]),
+        1 => snapshot(s, TableId::AirRegionWings, &[wing(7, 1_200)]),
+        _ => {}
+    });
+    let wings_camp = Campaign { facts: facts(), recording: wings_rec, stretches: vec![(0, 0, 2)], span: Span::new(0, 2).unwrap(), witnessed: BTreeMap::new() };
+    let wings_reg = Registration::Chain(&region_wings::DATASET);
+    let wings_inst = REGION_WINGS.instance(REGION_WINGS.defaults());
+    let wings_hours = states(&wings_camp, wings_reg, &wings_inst);
+    check_dataset(&wings_camp, wings_reg, &wings_inst, &[1]).unwrap();
+    assert!(wings_hours[&1].table.position(&RowKey::from("8")).is_none(), "a region whose wings all left holds no row");
+    assert!(wings_hours[&2].missing.as_deref().is_some_and(|why| why.contains("Air wings by region are not known")));
+    let notes = |hour: i32, opts: &views::Options| {
+        let sides = [Side::Read(Arc::clone(&country_table)), Side::Read(Arc::new(side_hours[&0].clone())), Side::Read(Arc::new(State::new(Table::new(vec![Column::new("name", "Region")])))), Side::Read(Arc::new(wings_hours[&hour].clone()))];
+        let model = superiority_region::project(opts, &view_hours[&0], &Population::default(), &Beside::new(REGION.beside(), &sides), 0).unwrap();
+        let note = model.rows.column(col::READOUT_NOTE).unwrap();
+        model.rows.rows().iter().enumerate().map(|(i, r)| (r.key.as_str().to_owned(), model.rows.cell(i, note).clone())).collect::<Vec<(String, Cell)>>()
+    };
+    let pinned_30 = REGION.options([("regions".to_owned(), OptionValue::Rows(vec![Arc::from("30")]))]).unwrap();
+    assert_eq!(notes(0, &pinned_30), [("30".to_owned(), known("0 air wings")), ("8".to_owned(), known("1 air wing")), ("7".to_owned(), known("3 air wings"))], "each region reads its recorded air wings beside its state; a region without a row holds none");
+    assert_eq!(notes(1, &vp_opts("KQA", "contested"))[1], ("7".to_owned(), known("1,200 air wings")), "the viewpoint reads them too");
+    assert!(notes(2, &default_opts).iter().all(|(_, cell)| matches!(cell, Cell::Text(TextValue::NotRecorded(_)))), "an hour whose wing counts are not known says so in every row, never zero");
 }
 
 struct Hours {
@@ -583,6 +608,23 @@ fn superiority_timeline_follows_a_country_changing_slot_with_gaps_missing_and_st
         matches!(r8_tile, Some(Tile::Level(Value::Partial { value, reason, bound: Bound::AtLeast })) if *value == Fixed::from_i64(5_000, 2).unwrap() && reason.as_str().contains("Partial air reading")),
         "AtLeast reading renders as a partial lower-bound level with its reason: {r8_tile:?}"
     );
+
+    let mut far = Table::new(vec![Column::new("name", "Region")]);
+    far.push(RowKey::from("30"), vec![known("Far Coast")]).unwrap();
+    let pinned_sides = [sides[0].clone(), sides[1].clone(), Side::Read(Arc::new(State::new(far)))];
+    let pinned_beside = Beside::new(TIMELINE.beside(), &pinned_sides);
+    let pinned_opts = TIMELINE
+        .options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KQA")))), ("regions".to_owned(), OptionValue::Rows(vec![Arc::from("30"), Arc::from("8")])), ("top".to_owned(), OptionValue::Count(Some(1)))])
+        .unwrap();
+    let pinned = superiority_timeline::project(&pinned_opts, &played.slice(73), &pinned_beside, 73).unwrap();
+    let pinned_keys: Vec<&str> = pinned.lanes.rows().iter().map(|r| r.key.as_str()).collect();
+    assert_eq!(pinned_keys, ["30", "8", "7"], "the chosen regions come first, in the order chosen, beside the most active regions they leave room for");
+    assert_eq!(pinned.lanes.cell(0, name_col), &known("Far Coast"), "a chosen region without activity is named from the recording's strategic regions");
+    assert!(pinned.runs.rows().filter_map(|r| r.cells.first()).all(|run| run.lane != RowKey::from("30")), "and holds no run: no activity, never zero");
+    let mut pinned_stepped = superiority_timeline::project(&pinned_opts, &played.slice(73), &pinned_beside, 73).unwrap();
+    let late_gains = played.extend(&mut source, 76);
+    superiority_timeline::step(&pinned_opts, &played.slice(76), &pinned_beside, &mut pinned_stepped, &late_gains, 76).unwrap();
+    assert_eq!(*pinned_stepped, *superiority_timeline::project(&pinned_opts, &played.slice(76), &pinned_beside, 76).unwrap(), "a pinned timeline steps like a fresh projection");
 
     let no_country = TIMELINE.options([]).unwrap();
     assert!(superiority_timeline::project(&no_country, &played.slice(68), &beside, 68).unwrap_err().contains("Choose a country"));
