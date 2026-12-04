@@ -8,6 +8,23 @@ use widget_time_chart::{Form, TimeChartModel};
 use crate::occupation_reserve::{ABSENT, OCCUPATION_RESERVE};
 
 pub const NO_COUNTRY: &str = "Choose a country to see its occupation reserve manpower";
+pub const DETAIL: &str = "occupation:reserve";
+
+pub fn holder_slot(key: &str) -> Option<u64> {
+    key.rsplit_once('#').and_then(|(_, slot)| slot.parse().ok())
+}
+
+fn holders(state: &dataset::State) -> std::collections::BTreeSet<u64> {
+    let table = &state.table;
+    let Some(key) = table.column(series::KEY) else { return std::collections::BTreeSet::new() };
+    table.rows().iter().filter_map(|row| row.cells[key].int()).map(|raw| series::split(raw as u64).0).collect()
+}
+
+fn main_bars(options: &Options, state: &dataset::State, beside: &Beside<'_>, hour: i32) -> Result<Valid<widget_bars::BarsModel>, String> {
+    let model = mix(&MAIN_LOOK, options, state, beside, hour)?;
+    let held = holders(state);
+    widget_bars::linked(model, DETAIL, |key| holder_slot(key.as_str()).is_some_and(|slot| held.contains(&slot))).map_err(|refusal| refusal.to_string())
+}
 
 pub const BREAKDOWN_LOOK: Look = Look { measure: "Reserve manpower", format: Format::Integer, decimals: 0, step: true, absent: ABSENT };
 
@@ -53,7 +70,7 @@ pub static MAIN: View = View {
     reads: &[Read { dataset: &OCCUPATION_RESERVE, params: &[] }, LABELS],
     options: OPTIONS,
     choose: None,
-    program: Program::Stamped(views::Stamped::Bars(|o, s, _, b, h| mix(&MAIN_LOOK, o, s, b, h))),
+    program: Program::Stamped(views::Stamped::Bars(|o, s, _, b, h| main_bars(o, s, b, h))),
 };
 
 #[cfg(test)]
@@ -216,6 +233,10 @@ mod tests {
         let whole_col = m10.rows.column(col::WHOLE).unwrap();
         assert_eq!(m10.rows.cell(0, whole_col).value(), Some(&Value::known(Fixed::from(2300))));
         assert_eq!(m10.rows.cell(1, whole_col).value(), Some(&Value::known(Fixed::from(500))));
+        let action = m10.rows.column(col::ACTION).unwrap();
+        for row in 0..2 {
+            assert_eq!(m10.rows.cell(row, action).text().and_then(widget_core::TextValue::text).map(|t| t.as_str()), Some(DETAIL), "every holder bar opens its reserve");
+        }
 
         let m22 = main_at_hour(22).unwrap();
         let r1 = m22.rows.position(&RowKey::from("R01#1")).unwrap();
