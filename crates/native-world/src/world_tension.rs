@@ -273,7 +273,9 @@ pub const VALUES: OptionSpec = OptionSpec {
     kind: OptionKind::Choice { choices: &[("share", "Share of world tension"), ("recorded", "Contributions")], default: "share" },
 };
 
-const STACK_OPTIONS: &[OptionSpec] = &[VALUES, TOP, FOLLOW, COUNTRIES];
+pub const LAYERS: OptionSpec = OptionSpec { name: TOP.name, label: "Layers", kind: OptionKind::Count { min: 1, max: 1_500, default: Some(5) } };
+
+const STACK_OPTIONS: &[OptionSpec] = &[VALUES, LAYERS, FOLLOW, COUNTRIES];
 
 fn stacked(options: &Options) -> (&'static Look, u32) {
     match options.choice(VALUES.name) {
@@ -666,6 +668,7 @@ mod tests {
 
         let stack_options = TENSION_STACK.options([]).unwrap();
         assert_eq!(stack_options.choice(VALUES.name), "share", "layers show shares of world tension until contributions are chosen");
+        assert_eq!(stack_options.count(TOP.name), Some(5), "five layers until more are chosen");
         let recorded = TENSION_STACK.options([("values".to_owned(), OptionValue::Choice(Arc::from("recorded")))]).unwrap();
         for (options, look) in [(&stack_options, &SHARE_LOOK), (&recorded, &STACK_LOOK)] {
             let mut stacked = stack_project(options, &slice, &beside, 9).unwrap();
