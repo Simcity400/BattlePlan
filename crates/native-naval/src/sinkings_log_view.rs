@@ -8,8 +8,9 @@ use views::log::LogProgram;
 use views::series::{HOLDERS, Labels};
 use views::{Beside, Family, Options, Program, Read, View};
 use widget_core::model::{Cell, Valid};
-use widget_core::TextValue;
-use widget_table::{TableBuilder, TableModel, Who};
+use widget_core::date::format_date_time;
+use widget_core::{Text, TextValue};
+use widget_table::{TableBuilder, TableModel, TipLine, Who};
 
 use crate::sinkings_log::{COL_ART, COL_ATTACKER, COL_CAUSE, COL_CLASS, COL_DATE, COL_SEA_ZONE, COL_SHIP, COL_VICTIM, KEY_COUNTRY, SINKINGS_LOG};
 
@@ -19,6 +20,11 @@ const READS: &[Read] = &[Read { dataset: &SINKINGS_LOG, params: &[] }, HOLDERS];
 
 pub const EMPTY: &str = "No recorded sinkings match these settings.";
 const MISSING_CELL: &str = "The sinkings log holds no text here";
+pub const FIRST_RECORDED: &str = "First recorded";
+
+fn first_recorded(born: i32) -> TextValue {
+    Text::new(format_date_time(born)).map_or_else(|_| TextValue::NotRecorded(reason(MISSING_CELL)), TextValue::Known)
+}
 
 fn filter(options: &Options) -> Option<Filter> {
     views::log::country(&SINKINGS_LOG, KEY_COUNTRY, options, COUNTRY.name)
@@ -89,6 +95,7 @@ pub fn sinkings_table(_options: &Options, page: &Page, beside: &Beside<'_>, hour
             .text(class, text(&cells[COL_CLASS]))
             .text(sea_zone, text(&cells[COL_SEA_ZONE]))
             .text(cause, text(&cells[COL_CAUSE]))
+            .tips(vec![TipLine::text(FIRST_RECORDED, first_recorded(o.born))])
             .detail(DETAIL, &subject);
     }
 
@@ -194,6 +201,8 @@ mod tests {
         let countries_col = model.column("countries").unwrap();
         let flags_text = widget_table::exact_text(&model, 0, countries_col);
         assert!(flags_text.contains("Bexholm") && flags_text.contains("Aldenmark"), "{flags_text}");
+        let tips: Vec<(&str, &widget_table::TipFigure)> = model.rows().info(0).tips.iter().map(|line| (&*line.label, &line.figure)).collect();
+        assert_eq!(tips, [(FIRST_RECORDED, &widget_table::TipFigure::Text(TextValue::Known(Text::new(format_date_time(2)).unwrap())))], "the hover gives the hour the sinking was first recorded");
         let detail = model.rows().info(0).detail.clone().expect("a sinking row opens the sinking window");
         assert_eq!((&*detail.detail, &*detail.subject), (DETAIL, "sinking:2@2.0"));
 
