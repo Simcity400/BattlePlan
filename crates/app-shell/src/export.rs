@@ -30,8 +30,9 @@ use crate::publish::{MediaPublished, MediaStage, Overwrite, Published};
 
 pub mod dialog;
 mod map;
+mod stamp;
 
-pub use map::MAP;
+pub use map::{MAP, MAP_STALLED, QUIET_TURNS};
 
 pub const CANCELLED: &str = "The export was cancelled";
 pub const STUCK: &str = "The export page kept waiting with nothing left to ask";
@@ -41,6 +42,9 @@ pub const NOT_NATIVE: &str = "Export reads only recordings of the current format
 pub const EMPTY: &str = "The export holds no frame";
 pub const OTHER_FRAME: &str = "The readback belongs to another frame";
 pub const UNSETTLED: &str = "The frame was drawn before it was ready";
+pub const NO_MAP_AUDIO: &str = "Map audio is not part of the native export: the map gives no sound for an exported frame, so turn audio off";
+pub const NO_AUDIO_SOURCE: &str = "A page or widget export has no audio source: the native app has no map widget to take sound from, so turn audio off";
+pub const CROP_MAP_ONLY: &str = "Only a map export can be cropped";
 pub const IDLE_TURNS: u32 = 8;
 const POLL: Duration = Duration::from_millis(50);
 const TRACK: TrackId = TrackId(1);
@@ -229,6 +233,9 @@ pub fn freeze(inputs: Inputs, reader: &crate::io::Reader) -> Result<Recipe, Stri
     if let Some(why) = app_state::export::size_refusal(size[0], size[1]) {
         return Err(why.to_owned());
     }
+    if let Some(why) = refused(&inputs.job) {
+        return Err(why.to_owned());
+    }
     let drawing = match &inputs.job.target {
         Target::Page(page) | Target::Widget(page, _) => drawn_page(&inputs, page.clone(), native, size),
         Target::Map => Drawing::Map,
@@ -246,6 +253,14 @@ pub fn freeze(inputs: Inputs, reader: &crate::io::Reader) -> Result<Recipe, Stri
         },
     };
     Ok(Recipe { inputs, drawing, size, media })
+}
+
+pub fn refused(job: &Job) -> Option<&'static str> {
+    let map = matches!(job.target, Target::Map);
+    if job.config.audio && job.config.output == Output::Video {
+        return Some(if map { NO_MAP_AUDIO } else { NO_AUDIO_SOURCE });
+    }
+    (!map && !job.config.crop.is_full()).then_some(CROP_MAP_ONLY)
 }
 
 fn drawn_page(inputs: &Inputs, page: app_state::layout::PageId, native: &crate::native::Native, size: [u32; 2]) -> Drawing {
@@ -319,13 +334,25 @@ pub fn plan(recipe: &Recipe, reader: &crate::io::Reader) -> Result<FramePlan, St
         Target::Page(_) => CoverageScope::Page { fallback_tracks: vec![TRACK] },
     };
     let reduced_motion = recipe.inputs.reduced;
+    let follow_pinned = recipe.inputs.job.config.follow_pinned;
     match &recipe.media {
         Media::Picture { hour, fraction, hours_per_second } => {
-            FramePlan::build_still(StillPlanRequest { hour: *hour, fraction: *fraction, hours_per_second: *hours_per_second, reference_track: TRACK, coverage, tracks, participants, follow_pinned: false, reduced_motion })
+            FramePlan::build_still(StillPlanRequest { hour: *hour, fraction: *fraction, hours_per_second: *hours_per_second, reference_track: TRACK, coverage, tracks, participants, follow_pinned, reduced_motion })
         }
-        Media::Video { schedule, profile, .. } => FramePlan::build_video(VideoPlanRequest { schedule: schedule.clone(), profile: *profile, reference_track: TRACK, coverage, tracks, participants, follow_pinned: false, reduced_motion }),
+        Media::Video { schedule, profile, .. } => FramePlan::build_video(VideoPlanRequest { schedule: schedule.clone(), profile: *profile, reference_track: TRACK, coverage, tracks, participants, follow_pinned, reduced_motion }),
     }
     .map_err(|error| error.to_string())
+}
+
+pub fn summary(job: &Job, reader: &crate::io::Reader) -> Result<video_export::schedule::ScheduleSummary, String> {
+    let native = reader.native().ok_or(NOT_NATIVE)?;
+    let line = native.reader().line(job.branch, native.choices()).map_err(|refused| format!("Couldn’t read the recording’s history {}: {refused}", job.branch))?;
+    let tracks = vec![SourceTrack { id: TRACK, revision: native.reader().revision(), line, label: job.recording.0.clone(), offset: 0 }];
+    let participants = vec![ParticipantBinding { placement: MAP, label: String::new(), tracks: vec![TRACK], visible: true, policy: ViewWindowPolicy::Moment, time: ParticipantTime::Follow }];
+    let config = job.config;
+    let schedule = ScheduleRequest { from_hour: config.from, to_hour: config.to, fps: config.fps.per_second(), hours_per_second: config.hours_per_second, skip_gaps: config.skip_gaps, cut_card_seconds: config.cut_card_seconds };
+    let request = VideoPlanRequest { schedule, profile: ValidationProfile::Gui, reference_track: TRACK, coverage: CoverageScope::SingleWidget { placement: MAP }, tracks, participants, follow_pinned: false, reduced_motion: false };
+    FramePlan::build_video(request).map(|plan| plan.summary().schedule.clone()).map_err(|error| error.to_string())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -459,37 +486,50 @@ pub struct Run<'a> {
     pub work: Work,
 }
 
-enum Painter {
+enum Subject {
     Page(Box<Page>),
     Map(Box<map::Map>),
 }
 
+struct Painter {
+    subject: Subject,
+    stamp: Option<stamp::Stamp>,
+}
+
 impl Painter {
     fn new(run: &Run<'_>) -> Result<Self, String> {
-        match &run.recipe.drawing {
-            Drawing::Page { content, rects, scale } => Page::new(run, content, rects, *scale).map(|page| Painter::Page(Box::new(page))),
-            Drawing::Map => map::Map::new(run).map(|map| Painter::Map(Box::new(map))),
-        }
+        let subject = match &run.recipe.drawing {
+            Drawing::Page { content, rects, scale } => Subject::Page(Box::new(Page::new(run, content, rects, *scale)?)),
+            Drawing::Map => Subject::Map(Box::new(map::Map::new(run)?)),
+        };
+        let stamp = run.recipe.inputs.job.config.date_stamp.then(|| stamp::Stamp::new(run.device, Arc::clone(&run.text), &run.recipe.inputs.theme, run.recipe.size)).transpose()?;
+        Ok(Painter { subject, stamp })
     }
 
     fn settle(&mut self, frame: &PlannedFrame, text: &TextSystem, queue: &wgpu::Queue, control: &Control, watch: &mut dyn Watch) -> Result<(), Stopped> {
-        match self {
-            Painter::Page(page) => page.settle(frame, text, queue, control, watch),
-            Painter::Map(map) => map.settle(frame, text, control, watch),
+        match &mut self.subject {
+            Subject::Page(page) => page.settle(frame, text, queue, control, watch)?,
+            Subject::Map(map) => map.settle(frame, text, control, watch)?,
+        }
+        match (&mut self.stamp, frame.key.axis_hour) {
+            (Some(stamp), Some(hour)) => stamp.settle(hour, text).map_err(Stopped::failed),
+            (Some(_), None) => Err(Stopped::failed(UNSETTLED)),
+            (None, _) => Ok(()),
         }
     }
 
     fn draw(&mut self, device: &Device, key: FrameKey, slot: Option<&mut ReadbackSlot>) -> Result<(), String> {
-        match self {
-            Painter::Page(page) => page.draw(device, key, slot),
-            Painter::Map(map) => map.draw(device, key, slot),
+        let stamp = self.stamp.as_mut();
+        match &mut self.subject {
+            Subject::Page(page) => page.draw(device, key, slot, stamp),
+            Subject::Map(map) => map.draw(device, key, slot, stamp),
         }
     }
 
     fn target(&self) -> &RenderTarget {
-        match self {
-            Painter::Page(page) => &page.target,
-            Painter::Map(map) => &map.target,
+        match &self.subject {
+            Subject::Page(page) => &page.target,
+            Subject::Map(map) => &map.target,
         }
     }
 }
@@ -591,10 +631,14 @@ impl Page {
         }
     }
 
-    fn draw(&mut self, device: &Device, key: FrameKey, slot: Option<&mut ReadbackSlot>) -> Result<(), String> {
+    fn draw(&mut self, device: &Device, key: FrameKey, slot: Option<&mut ReadbackSlot>, stamp: Option<&mut stamp::Stamp>) -> Result<(), String> {
         let texture = self.target.texture().clone();
         let target = DrawTarget { texture: &texture, layout: self.layout, frame: key };
-        let passes = DrawPasses { canvas_clear: Some(self.tokens.colour(ColourRole::SurfaceCanvas)), renderers: vec![&mut self.renderer], layers: vec![Layer::Scene { renderer: 0, backdrop: true, only: None, clip: None }] };
+        let mut passes = DrawPasses { canvas_clear: Some(self.tokens.colour(ColourRole::SurfaceCanvas)), renderers: vec![&mut self.renderer], layers: vec![Layer::Scene { renderer: 0, backdrop: true, only: None, clip: None }] };
+        if let Some(stamp) = stamp {
+            passes.layers.push(stamp::Stamp::layer(passes.renderers.len()));
+            passes.renderers.push(stamp.renderer());
+        }
         match slot {
             Some(slot) => draw_and_submit_readback(&device.device, &device.queue, &target, passes, slot).map(drop),
             None => draw_frame(&device.device, &device.queue, &target, passes).map(drop),
@@ -839,8 +883,10 @@ pub fn job_of(args: &crate::args::Export, recording: &app_state::session::Record
     config.height = args.size[1];
     config.framing = args.framing;
     config.quality = args.quality;
-    config.audio = false;
-    config.date_stamp = false;
+    config.audio = args.audio;
+    config.date_stamp = args.date_stamp;
+    config.follow_pinned = args.follow_pinned;
+    config.crop = args.crop;
     match args.media {
         crate::args::Media::Picture { hour } => {
             config.output = Output::Picture;
@@ -861,7 +907,8 @@ pub fn job_of(args: &crate::args::Export, recording: &app_state::session::Record
     }
     config.check(extent).map_err(|refusal| refusal.0)?;
     let destination = app_state::export::destination_for(&args.out, config.output).map_err(|refusal| refusal.0)?;
-    Ok(Job { recording: recording.id.clone(), branch: branch.id, extent, target: args.target.clone(), config, destination: Some(destination) })
+    let framed = app_state::export::Framed { hour: extent.first, place: args.camera, viewport: args.viewport };
+    Ok(Job { recording: recording.id.clone(), branch: branch.id, extent, target: args.target.clone(), config, destination: Some(destination), framed })
 }
 
 pub fn command(args: &crate::args::Export, setup: &mut dyn Setup, watch: &mut dyn Watch) -> Result<Finished, String> {

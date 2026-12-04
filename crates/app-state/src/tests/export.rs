@@ -11,7 +11,7 @@ use crate::session::RecordingId;
 const EXTENT: Extent = Extent { first: 0, last: 500 };
 
 fn configure(n: u32) -> ExportEvent {
-    ExportEvent::Configure { recording: RecordingId(format!("r{}", n % 2)), branch: 0, extent: EXTENT, target: Target::Map }
+    ExportEvent::Configure { recording: RecordingId(format!("r{}", n % 2)), branch: 0, extent: EXTENT, target: Target::Map, framed: crate::export::Framed::default() }
 }
 
 #[test]
@@ -22,7 +22,7 @@ fn the_export_job_runs_one_job_ignores_old_replies_and_never_sticks() {
         start: Export::default,
         decode: |export, choice, pick| {
             let t = token(&export.awaiting(), pick);
-            match choice % 19 {
+            match choice % 21 {
                 0 => configure(pick),
                 1 => ExportEvent::Edit(ExportConfig { from: (pick % 3) as i32 * 200, width: [1920, 1921][pick as usize / 3 % 2], ..ExportConfig::new(EXTENT) }),
                 2 => ExportEvent::Preview,
@@ -39,6 +39,8 @@ fn the_export_job_runs_one_job_ignores_old_replies_and_never_sticks() {
                 15 => ExportEvent::Picked { token: t, path: [None, Some(PathBuf::from("picked")), Some(PathBuf::from("picked.mp4"))][pick as usize % 3].clone() },
                 16 => ExportEvent::SavePartial,
                 17 => ExportEvent::Reveal,
+                19 => ExportEvent::Viewport([[0, 900], [1600, 900], [1280, 720]][pick as usize % 3]),
+                20 => ExportEvent::PreviewWhole,
                 18 => ExportEvent::Edit(ExportConfig { output: [Output::Video, Output::Picture][pick as usize % 2], ..ExportConfig::new(EXTENT) }),
                 13 if pick % 2 == 0 => ExportEvent::Moved { recording: RecordingId(format!("r{}", pick / 2 % 2)), branch: u64::from(pick / 4 % 2), extent: EXTENT },
                 _ => ExportEvent::Closed(RecordingId(format!("r{}", pick % 2))),
@@ -89,7 +91,7 @@ fn an_edit_makes_the_preview_stale_and_an_invalid_one_is_refused() {
 #[test]
 fn cancelling_the_picker_starts_zero_jobs_and_a_chosen_name_gets_its_extension() {
     let mut export = Export::default();
-    export.step(ExportEvent::Configure { recording: RecordingId("r0".into()), branch: 0, extent: EXTENT, target: Target::Widget(PageId("overview".into()), PlacementId(3)) });
+    export.step(ExportEvent::Configure { recording: RecordingId("r0".into()), branch: 0, extent: EXTENT, target: Target::Widget(PageId("overview".into()), PlacementId(3)), framed: crate::export::Framed::default() });
     let [ExportEffect::Pick { token, ref name, output: Output::Video }] = export.step(ExportEvent::Start).effects()[..] else { panic!("without a destination Start asks for one") };
     assert_eq!(name, "battleplan-overview-3.mp4");
     assert_eq!(export.step(ExportEvent::Start), Outcome::Ignored(Ignored::NotNow), "one picker at a time");

@@ -121,7 +121,7 @@ fn picture(at: f64) -> ExportConfig {
 
 fn job(recording: &Recording, target: Target, config: ExportConfig, destination: &Path) -> Job {
     let branch = app_state::session::default_branch(&recording.branches).unwrap();
-    Job { recording: recording.id.clone(), branch: branch.id, extent: branch.extent, target, config, destination: Some(destination.to_owned()) }
+    Job { recording: recording.id.clone(), branch: branch.id, extent: branch.extent, target, config, destination: Some(destination.to_owned()), framed: app_state::export::Framed::default() }
 }
 
 fn gui(job: &Job, document: &PagesDocument, recording: &Recording, reader: &app_shell::io::Reader) -> Result<Recipe, String> {
