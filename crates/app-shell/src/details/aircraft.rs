@@ -609,12 +609,13 @@ fn recorded_designs(recorded: &Recorded, revision: &str, cancel: &AtomicBool) ->
                 .collect();
             drop(answers);
             let mut note = |row: &[Cell<'static>]| {
-                let Some(model) = cell_bytes(&row[1]).filter(|bytes| !bytes.is_empty()) else { return };
-                let kind = match &row[0] {
+                let [equipment, entity, labels @ ..] = row else { return };
+                let Some(model) = cell_bytes(entity).filter(|bytes| !bytes.is_empty()) else { return };
+                let kind = match equipment {
                     Cell::Value(scalar) => scalar.number().and_then(|number| u32::try_from(number).ok()).and_then(|token| names.get(&Key::from(token))).map_or("", String::as_str),
                     _ => "",
                 };
-                found.note(kind, model, row[2..].iter().filter_map(cell_bytes));
+                found.note(kind, model, labels.iter().filter_map(cell_bytes));
             };
             rows.values().for_each(|row| note(row));
             changes.sort_by_key(|change| change.0);
