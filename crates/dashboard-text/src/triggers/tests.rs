@@ -248,6 +248,7 @@ fn with_world_traits<T>(
             triggers: Ok(&names),
             character_traits: traits,
             tag_aliases: &aliases,
+            country_tags: Err("the test declares no country tags"),
             buildings: Ok(&buildings),
             resource_bonuses: Err("none"),
             leader_roles: roles,

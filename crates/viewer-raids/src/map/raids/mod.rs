@@ -431,6 +431,7 @@ impl RaidAssets {
         let defines = RaidDefines::read(defines)?;
         let trigger_content = map_content::loader::assemble_trigger_content(
             tag_aliases,
+            product.country_tags(),
             leader_roles,
             buildings,
             state_provinces,

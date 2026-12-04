@@ -13,12 +13,10 @@ mod variable_values;
 use variable_values::ScopeValues;
 use content_reader_localisation::localisation::{Argument, Localisation};
 use dashboard_text::{
-    scripted_text::{
-        EventObject, EventScope, EventScopes, Link, ScriptedText, TABLES as SCRIPTED_TABLES,
-        probe_unselected_tables,
-    },
+    scripted_text::{TABLES as SCRIPTED_TABLES, probe_unselected_tables, scoped},
     triggers::inputs::{Inputs, TableRead},
 };
+pub use dashboard_text::scripted_text::scoped::Scope;
 use replay::campaign::{HourCursor, Replay, SeekResult};
 use replay_columnar::{manifest::Status, store::{ColumnState, TableState, Value}};
 use replay_data::rows::TableId;
@@ -34,7 +32,6 @@ use std::{
 
 pub const MAX_CACHED_FRAMES: usize = 4;
 
-const UNRECORDED_RANDOM_SEED: &str = "random seed is not recorded for this text";
 const VARIABLE_READER_BYTES: usize = 32 * 1024 * 1024;
 const VARIABLES: TableId = TableId::ScriptVariableValues;
 const COMPANION_TABLES: [TableId; 3] = [TableId::Characters, TableId::States, TableId::CountryCharacters];
@@ -288,29 +285,6 @@ fn recorded_variable(cells: &TableState, key: Option<u128>) -> Option<Option<i64
 fn complete_values(cells: &TableState) -> bool {
     matches!(cells.column(0), Some(ColumnState::Number { unrecorded, .. })
         if unrecorded.as_ref().is_none_or(|bits| !bits.ones().any(|slot| cells.live().get(slot))))
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Scope {
-    Empty,
-    Country(u32),
-    State(u32),
-}
-
-impl Scope {
-    fn root_and_scopes(self) -> (u32, EventScopes) {
-        let (root_id, object) = match self {
-            Self::Empty => return (0, EventScopes::new(Vec::new())),
-            Self::Country(slot) => (slot, EventObject::Country(slot)),
-            Self::State(state) => (0, EventObject::State(state)),
-        };
-        let mut scope = EventScope::of(object);
-        scope.root = Link::Itself;
-        scope.from = Link::Unknown;
-        scope.prev = Link::Unknown;
-        scope.random_seed_refusal = Some(UNRECORDED_RANDOM_SEED);
-        (root_id, EventScopes::new(vec![scope]))
-    }
 }
 
 #[derive(Default)]
@@ -716,49 +690,31 @@ impl ScopedText<'_> {
         text: &str,
         mut validity: Option<&mut Validity>,
     ) -> io::Result<Result<String, String>> {
-        let Some(open) = text.find('[') else {
-            return Ok(plain_text(text)
-                .map_err(|reason| format!("localisation {key} holds {reason}")));
-        };
-        if !text[open + 1..].contains(']') {
-            return Ok(Ok(String::new()));
+        if let Some(plain) = scoped::unscripted(key, text) {
+            return Ok(plain);
         }
         let catalogue = match self.catalogue.get() {
             Ok(catalogue) => catalogue,
-            Err(why) => return Ok(Err(format!("localisation {key}: {why}"))),
+            Err(why) => return Ok(Err(scoped::not_evaluated(key, why))),
         };
         let content = match catalogue.scripted_content() {
             Ok(content) => content,
-            Err(why) => return Ok(Err(format!("localisation {key}: {why}"))),
+            Err(why) => return Ok(Err(scoped::not_evaluated(key, &why))),
         };
-        let (root, scopes) = scope.root_and_scopes();
         let mut frame = self
             .frames
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .take_or_empty(run, hour, self.variables.is_some());
-        let mut last_result: Result<String, String> =
-            Err("scripted localisation did not resolve".to_owned());
-        for _ in 0..=SCRIPTED_TABLES.len() {
-            let scripted = dashboard_text::triggers::inputs::unrecorded(|| {
-                ScriptedText::new(&frame, &catalogue.localisation, content, root)
-            });
-            let evaluate = || if validity.is_some() {
+        let mut probe = |frame: &DecodedFrame, expand: &mut scoped::Expansion<'_>| {
+            let capturing = validity.is_some();
+            let mut evaluate = || if capturing {
                 let ((needed, result), inputs) =
-                    dashboard_text::triggers::inputs::capture(&frame, || {
-                        let mut result = None;
-                        let needed = probe_unselected_tables(&frame, || {
-                            result = Some(scripted.expand_in(text, &scopes));
-                        });
-                        (needed, result.expect("probe ran expansion"))
-                    });
+                    dashboard_text::triggers::inputs::capture(frame, || scoped::probe(frame, expand));
                 (needed, result, Some(inputs))
             } else {
-                let mut result = None;
-                let needed = probe_unselected_tables(&frame, || {
-                    result = Some(scripted.expand_in(text, &scopes));
-                });
-                (needed, result.expect("probe ran expansion"), None)
+                let (needed, result) = scoped::probe(frame, expand);
+                (needed, result, None)
             };
             let (needed, result, captured) = match &self.variables {
                 Some(variables) => {
@@ -778,42 +734,31 @@ impl ScopedText<'_> {
                 }
                 None => evaluate(),
             };
-            last_result = result;
-            if needed.is_empty() {
-                if let (Some(validity), Some(inputs)) = (validity.as_deref_mut(), captured.as_ref()) {
-                    validity.record(inputs);
-                }
-                break;
+            if needed.is_empty()
+                && let (Some(validity), Some(inputs)) = (validity.as_deref_mut(), captured.as_ref())
+            {
+                validity.record(inputs);
             }
-            let partial = match self.reader.read(run, hour, &needed, self.lexical, self.companions) {
-                Ok(partial) => partial,
-                Err(error) => {
-                    self.frames
-                        .lock()
-                        .unwrap_or_else(|poison| poison.into_inner())
-                        .put(run, hour, frame);
-                    if engine_allocation::is_allocation_error(&error) {
-                        return Err(error);
-                    }
-                    return Ok(Err(format!("localisation {key}: {error}")));
-                }
-            };
-            frame.branch = partial.branch;
-            for table in needed {
-                frame.tables[table.index()] = partial.tables[table.index()].clone();
-                if self.lexical.is_some() && table == TableId::LexicalTokens { frame.metrics.table_ns[table.index()] = partial.metrics.table_ns[table.index()]; }
-            }
-        }
+            (needed, result)
+        };
+        let mut read = |needed: &[TableId], frame: &mut DecodedFrame| {
+            let partial = self.reader.read(run, hour, needed, self.lexical, self.companions)?;
+            scoped::merge(frame, needed, &partial);
+            let lexical = TableId::LexicalTokens.index();
+            if self.lexical.is_some() && needed.contains(&TableId::LexicalTokens) { frame.metrics.table_ns[lexical] = partial.metrics.table_ns[lexical]; }
+            Ok(())
+        };
+        let evaluation = scoped::Evaluation { localisation: &catalogue.localisation, content, scope, key, text };
+        let expanded = scoped::expand(&mut frame, evaluation, &mut probe, &mut read);
         self.frames
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .put(run, hour, frame);
-        let expanded = match last_result {
-            Ok(expanded) => expanded,
-            Err(why) => return Ok(Err(format!("localisation {key} holds {why}"))),
-        };
-        Ok(plain_text(&expanded)
-            .map_err(|reason| format!("localisation {key}: its name holds {reason}")))
+        match expanded {
+            Ok(result) => Ok(result),
+            Err(error) if engine_allocation::is_allocation_error(&error) => Err(error),
+            Err(error) => Ok(Err(format!("localisation {key}: {error}"))),
+        }
     }
 }
 
