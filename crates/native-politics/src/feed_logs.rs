@@ -44,6 +44,8 @@ pub const OPENED_BEFORE: &str = "The occurrence opened before its first recorded
 pub const NOT_AN_OCCURRENCE: &str = "Not applicable to one of the occurrence's events";
 pub const AWAITING: &str = "Awaiting choice";
 pub const NO_OPTION: &str = "The chosen option was not recorded";
+pub const NO_PLACE: &str = "No target state";
+pub const PLACE_NOT_RECORDED: &str = "Target state not recorded";
 
 pub const TAKEN: &str = "Taken";
 pub const ACTIVE: &str = "Active";
@@ -57,7 +59,7 @@ pub const REMOVED_WORD: &str = "Removed";
 pub const REENABLE_COOLDOWN_WORD: &str = "Re-enable cooldown";
 pub const CHOSEN: &str = "Chosen";
 
-const FEED_FIELDS: [&str; 17] = [
+const FEED_FIELDS: [&str; 18] = [
     "hour",
     "read_hour",
     "kind",
@@ -75,6 +77,7 @@ const FEED_FIELDS: [&str; 17] = [
     "political_power",
     "command_power",
     "coverage",
+    "numeric_target",
 ];
 pub(crate) const APPEARANCE_FIELDS: [&str; 1] = ["cosmetic_tag"];
 pub(crate) const PARTY_FIELDS: [&str; 2] = ["is_ruling", "token"];
@@ -102,7 +105,7 @@ const CHOICE_INPUTS: [Input; 3] = [
 
 pub static DECISIONS: Descriptor = Descriptor {
     name: "politics.decisions",
-    version: 1,
+    version: 2,
     title: "Decisions",
     shape: Shape::Log,
     key: "One occurrence for every decision the recording saw taken or activated, born at its first recorded event; its child rows are the decision's dated events, linked by the recording's opener",
@@ -119,6 +122,8 @@ pub static DECISIONS: Descriptor = Descriptor {
         ColumnSpec::new("pp-cost", CellKind::Value, "The political power spent on this decision from its recorded balance deltas, in hundred-thousandths of a point; not applicable when no political power was charged; not recorded or partial naming why").label("PP cost").unit("PP").decimals(5),
         ColumnSpec::new("cp-cost", CellKind::Value, "The command power spent on this decision from its recorded balance deltas, in hundred-thousandths of a point; not applicable when no command power was charged; not recorded or partial naming why").label("CP cost").unit("CP").decimals(5),
         ColumnSpec::new("art", CellKind::Art, "The decision's sprite handle from the recording's decision and sprite definitions; empty when absent or refused").label("Icon"),
+        ColumnSpec::new("place", CellKind::Text, "The localised name of the state the decision targets, from the state target of the event that opened it through the recording's state definitions; not applicable when it targets a country or no state; not recorded when its state target was not recorded").label("Place"),
+        ColumnSpec::new("token", CellKind::Text, "The decision's recorded token; not recorded naming why").label("Token"),
     ],
     cadence: Cadence::Hourly,
     content: true,
@@ -130,7 +135,7 @@ pub static DECISIONS_DATASET: StreamDataset = StreamDataset { descriptor: &DECIS
 
 pub static CHOICES: Descriptor = Descriptor {
     name: "politics.event-choices",
-    version: 1,
+    version: 2,
     title: "Event choices",
     shape: Shape::Log,
     key: "One occurrence for every country or news event the recording saw fire, born at its firing; the option chosen is its child row, linked by the recording's opener",
@@ -145,6 +150,8 @@ pub static CHOICES: Descriptor = Descriptor {
         ColumnSpec::new("sender", CellKind::Value, "The sending country's holder slot when distinct from the receiver; not applicable when none").label("Sender"),
         ColumnSpec::new("description", CellKind::Text, "The event's localised description from the recording's own event definitions; not applicable when none; not recorded or partial naming why").label("Description"),
         ColumnSpec::new("art", CellKind::Art, "The event's picture sprite handle from the recording's event and sprite definitions; empty when absent or refused").label("Icon"),
+        ColumnSpec::new("letter", CellKind::Text, "The chosen option's letter from its recorded ordinal (A for the first option); not applicable while awaiting a choice; not recorded when the ordinal was not recorded").label("Option"),
+        ColumnSpec::new("token", CellKind::Text, "The event's recorded token; not recorded naming why").label("Token"),
     ],
     cadence: Cadence::Hourly,
     content: true,
@@ -167,6 +174,8 @@ pub mod decision {
     pub const PP_COST: usize = 9;
     pub const CP_COST: usize = 10;
     pub const ART: usize = 11;
+    pub const PLACE: usize = 12;
+    pub const TOKEN: usize = 13;
 }
 
 pub mod choice {
@@ -180,6 +189,8 @@ pub mod choice {
     pub const SENDER: usize = 7;
     pub const DESCRIPTION: usize = 8;
     pub const ART: usize = 9;
+    pub const LETTER: usize = 10;
+    pub const TOKEN: usize = 11;
 }
 
 fn open_decisions(_: &Instance, facts: &Facts) -> Box<dyn Stream> {
@@ -313,6 +324,7 @@ const KEY_UNOPENED: u8 = 2;
 const KEY_LOOKED: u8 = 3;
 const KEY_AWAITING: u8 = 4;
 const KEY_CHOICE: u8 = 5;
+const KEY_PLACE_UNRECORDED: u8 = 6;
 const UNOPENED: &str = "Decision naming tables were not opened";
 
 fn optional_text(text: Option<&str>) -> NameKey {
@@ -385,6 +397,34 @@ pub(crate) fn decision_key(token: Option<&str>, look: Option<&DecisionLook>) -> 
     }
 }
 
+fn token_cell(token: Option<&str>) -> Cell {
+    Cell::Text(token.and_then(|token| Text::new(token).ok()).map_or_else(|| TextValue::NotRecorded(reason(NO_TOKEN)), TextValue::Known))
+}
+
+fn place_key(edge: &Edge) -> NameKey {
+    match (edge.country_target, edge.numeric_target) {
+        (Some(_), _) | (None, None) => NameKey::Code(KEY_NONE),
+        (None, Some(state)) => u64::try_from(state).ok().filter(|&state| state > 0).map_or(NameKey::Code(KEY_PLACE_UNRECORDED), NameKey::Id),
+    }
+}
+
+fn place_cell(definitions: &Definitions, names: &Names, key: &NameKey) -> Option<Cell> {
+    Some(Cell::Text(match key {
+        NameKey::Code(KEY_NONE) => TextValue::NotApplicable(reason(NO_PLACE)),
+        NameKey::Code(KEY_PLACE_UNRECORDED) => TextValue::NotRecorded(reason(PLACE_NOT_RECORDED)),
+        NameKey::Id(state) => dataset::definitions::state_template_name(u32::try_from(*state).ok()?, names, definitions),
+        _ => return None,
+    }))
+}
+
+fn decision_key_token(key: &NameKey) -> Option<Option<&str>> {
+    match key.list() {
+        [NameKey::Code(KEY_NO_TOKEN)] => Some(None),
+        [NameKey::Code(KEY_UNOPENED | KEY_LOOKED), token, ..] => token.text().map(Some),
+        _ => None,
+    }
+}
+
 pub(crate) fn decision_cells(definitions: &Definitions, names: &Names, key: &NameKey) -> Option<(TextValue, Cell, Cell)> {
     let (token, name) = match key.list() {
         [NameKey::Code(KEY_NO_TOKEN)] => return Some((TextValue::NotRecorded(reason(NO_TOKEN)), Cell::Text(TextValue::NotRecorded(reason(NO_TOKEN))), Cell::Empty)),
@@ -399,9 +439,14 @@ pub(crate) fn decision_cells(definitions: &Definitions, names: &Names, key: &Nam
     Some((name, decision_category(definitions, names, token), art))
 }
 
+fn decision_named_cells(definitions: &Definitions, names: &Names, key: &NameKey) -> Option<[Cell; 5]> {
+    let [decision, place] = key.list() else { return None };
+    let (name, category, art) = decision_cells(definitions, names, decision)?;
+    Some([Cell::Text(name), category, art, place_cell(definitions, names, place)?, token_cell(decision_key_token(decision)?)])
+}
+
 pub fn decisions_named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
-    let (name, category, art) = decision_cells(&facts.definitions, &facts.names, key?)?;
-    Some(Named::Cells(vec![Cell::Text(name), category, art]))
+    Some(Named::Cells(decision_named_cells(&facts.definitions, &facts.names, key?)?.into()))
 }
 
 fn event_cells(definitions: &Definitions, names: &Names, token: Option<&str>) -> (Cell, Cell, Cell) {
@@ -428,6 +473,25 @@ pub(crate) fn option_key(token: Option<&str>, ordinal: Option<i64>) -> NameKey {
     NameKey::List(vec![optional_text(token), ordinal])
 }
 
+pub fn option_letter(ordinal: u64) -> String {
+    let mut letters = Vec::new();
+    let mut at = ordinal.saturating_add(1);
+    while at > 0 {
+        letters.push(char::from(b'A' + u8::try_from((at - 1) % 26).unwrap_or(0)));
+        at = (at - 1) / 26;
+    }
+    letters.iter().rev().collect()
+}
+
+fn letter_cell(key: &NameKey) -> Option<Cell> {
+    Some(Cell::Text(match key.list() {
+        [NameKey::Code(KEY_AWAITING)] => TextValue::NotApplicable(reason(AWAITING)),
+        [_, NameKey::Code(KEY_NONE)] => TextValue::NotRecorded(reason(NO_OPTION)),
+        [_, NameKey::Id(ordinal)] => text_known(&option_letter(*ordinal)),
+        _ => return None,
+    }))
+}
+
 pub(crate) fn option_cell(definitions: &Definitions, names: &Names, key: &NameKey) -> Option<Cell> {
     Some(match key.list() {
         [NameKey::Code(KEY_AWAITING)] => Cell::Text(TextValue::NotApplicable(reason(AWAITING))),
@@ -447,7 +511,7 @@ pub fn choices_named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> O
     let [NameKey::Code(KEY_CHOICE), event, NameKey::Code(opened), option] = key?.list() else { return None };
     let (title, description, art) = event_cells(&facts.definitions, &facts.names, text_of_key(event)?);
     let title = if *opened == 0 { title } else { opened_before_title(&title) };
-    Some(Named::Cells(vec![title, option_cell(&facts.definitions, &facts.names, option)?, description, art]))
+    Some(Named::Cells(vec![title, option_cell(&facts.definitions, &facts.names, option)?, description, art, letter_cell(option)?, token_cell(text_of_key(event)?)]))
 }
 
 pub(crate) struct HistoryReader {
@@ -719,6 +783,7 @@ struct Edge {
     opener: Option<u64>,
     option: Option<i64>,
     country_target: Option<u32>,
+    numeric_target: Option<i64>,
     instance: Option<u32>,
     lifecycle: Option<i32>,
     political_power: Option<Option<i64>>,
@@ -756,7 +821,7 @@ pub struct FeedLog {
     holding: Holding,
     look: LookTracker,
     history: HistoryReader,
-    fields: [usize; 17],
+    fields: [usize; 18],
     seen: Kept<u128, ()>,
     partial_reads: Kept<i32, ()>,
     open: Kept<(u64, u64), u64>,
@@ -1116,7 +1181,7 @@ impl FeedLog {
     }
 
     fn read(&self, rows: &In<'_>, at: u32, key: u128) -> Option<Edge> {
-        let [hour, read, kind, actor, actor_slot, target, target_slot, token, days, opener, option, country_target, instance, lifecycle, pp, cp, _] = self.fields;
+        let [hour, read, kind, actor, actor_slot, target, target_slot, token, days, opener, option, country_target, instance, lifecycle, pp, cp, _, numeric_target] = self.fields;
         let n = |column: usize| rows.number(column, at);
         let id = |column: usize| n(column).and_then(|raw| u32::try_from(raw).ok()).filter(|&id| id != 0);
         let slot_of = |column: usize| n(column).and_then(|raw| u32::try_from(raw).ok()).filter(|&s| s != TagHolderRow::NONE);
@@ -1134,6 +1199,7 @@ impl FeedLog {
             opener: n(opener).and_then(|raw| u64::try_from(raw).ok()),
             option: n(option),
             country_target: id(country_target),
+            numeric_target: n(numeric_target),
             instance: n(instance).and_then(|raw| u32::try_from(raw).ok()),
             lifecycle: n(lifecycle).and_then(|raw| i32::try_from(raw).ok()),
             political_power: read_optional_i64(rows, pp, at),
@@ -1177,9 +1243,8 @@ impl FeedLog {
                     (Some(_), Some(appearance), Some(parties)) => Some(self.look.decision_look(&self.holding, appearance, parties, actor_u32, edge.actor)),
                     _ => None,
                 };
-                let named = decision_key(edge.token.as_deref(), look.as_ref());
-                let (resolved, category, art) = decision_cells(&self.definitions, &self.names, &named).expect("a decision key the fold just made reads");
-                let name = Cell::Text(resolved);
+                let named = NameKey::List(vec![decision_key(edge.token.as_deref(), look.as_ref()), place_key(edge)]);
+                let [name, category, art, place, token] = decision_named_cells(&self.definitions, &self.names, &named).expect("a decision key the fold just made reads");
                 let target = match edge.country_target {
                     Some(target_id) if Some(target_id) != edge.actor => self.slot(None, Some(target_id), NO_TARGET).0,
                     _ => match (edge.target_slot, edge.target) {
@@ -1202,6 +1267,8 @@ impl FeedLog {
                         absent(decisions::NO_SELECTION_COST),
                         absent(decisions::NO_SELECTION_COST),
                         art,
+                        place,
+                        token,
                     ],
                     slot,
                     named,
@@ -1229,6 +1296,7 @@ impl FeedLog {
                 let (name, description, art) = event_cells(&self.definitions, &self.names, edge.token.as_deref());
                 let awaiting = NameKey::Code(KEY_AWAITING);
                 let option = option_cell(&self.definitions, &self.names, &awaiting).expect("the awaiting key reads");
+                let letter = letter_cell(&awaiting).expect("the awaiting key reads");
                 let kind = words(if edge.kind == NEWS_EVENT { "News event" } else { "Country event" });
                 (
                     vec![
@@ -1242,6 +1310,8 @@ impl FeedLog {
                         sender,
                         description,
                         art,
+                        letter,
+                        token_cell(edge.token.as_deref()),
                     ],
                     slot,
                     NameKey::List(vec![optional_text(edge.token.as_deref()), awaiting]),
@@ -1370,6 +1440,8 @@ impl FeedLog {
                         cost_cell(edge_cost.political()),
                         cost_cell(edge_cost.command()),
                         Cell::Empty,
+                        blank(),
+                        blank(),
                     ],
                 });
             }
@@ -1378,6 +1450,7 @@ impl FeedLog {
                 let child_option = if edge.kind == EVENT_OPTION {
                     let key = option_key(token, edge.option);
                     let chosen = option_cell(&self.definitions, &self.names, &key).expect("an option key the fold just made reads");
+                    occurrence.cells[choice::LETTER] = letter_cell(&key).expect("an option key the fold just made reads");
                     if let NameKey::List(named) = &mut occurrence.named
                         && let Some(option) = named.last_mut()
                     {
@@ -1404,6 +1477,8 @@ impl FeedLog {
                         blank(),
                         blank(),
                         Cell::Empty,
+                        blank(),
+                        blank(),
                     ],
                 });
             }

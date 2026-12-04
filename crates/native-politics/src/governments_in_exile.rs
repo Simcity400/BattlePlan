@@ -3,8 +3,9 @@ use dataset::{ART, NAME, PAINT, State, TAG};
 use views::common::COUNTRIES;
 use views::{Beside, Family, OptionSpec, Options, Population, Program, Read, View};
 use widget_core::model::{Cell, Table, Valid};
-use widget_core::{Direction, Fixed, Format, TextValue, Value};
-use widget_table::{Figure, Kind, TableBuilder, TableModel, Who};
+use widget_core::date::format_day;
+use widget_core::{Direction, Fixed, Format, Text, TextValue, Value};
+use widget_table::{Figure, Kind, TableBuilder, TableModel, TipLine, Who};
 
 use crate::exiles::EXILES;
 
@@ -47,12 +48,18 @@ fn share_of_whole(legitimacy: &Value) -> Option<Value> {
     Fixed::new(percent.units(), percent.scale().checked_add(2)?).ok().map(Value::known)
 }
 
+fn last_read(read: &Value, hour: i32) -> Vec<TipLine> {
+    let Some(at) = read.measured().and_then(|at| i32::try_from(at.trunc()).ok()).filter(|&at| at < hour) else { return Vec::new() };
+    Text::new(format_day(at)).map(|day| vec![TipLine::text("Resources last read", TextValue::Known(day))]).unwrap_or_default()
+}
+
 fn exiles_table(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
     let t = &state.table;
     let column = |key: &str| t.column(key).ok_or_else(|| MISSING.to_owned());
     let (host, host_art, host_tag) = (column("host")?, t.column("host-art"), t.column("host-tag"));
     let (legitimacy, manpower, cap, air, leaders) = (column("legitimacy")?, column("manpower")?, column("manpower-cap")?, column("air-crews")?, column("leaders")?);
     let (name, paint, art, tag) = (t.column(NAME.key), t.column(PAINT.key), t.column(ART.key), t.column(TAG.key));
+    let read_hour = t.column("read-hour");
     let label = |c: usize| t.columns()[c].label.to_string();
     let absent = reason(ABSENT);
     let read = |row: usize, c: usize| t.cell(row, c).value().cloned().unwrap_or_else(|| Value::NotRecorded(absent.clone()));
@@ -86,7 +93,8 @@ fn exiles_table(options: &Options, state: &State, population: &Population, _: &B
             .figure(manpower_col, Figure { of: Some(read(i, cap)), ..Figure::of(read(i, manpower)) })
             .value(air_col, read(i, air))
             .value(leaders_col, read(i, leaders))
-            .country(key.split_once('#').map_or(key, |(tag, _)| tag));
+            .country(key.split_once('#').map_or(key, |(tag, _)| tag))
+            .tips(read_hour.map(|c| last_read(&read(i, c), hour)).unwrap_or_default());
         shown += 1;
     }
     if shown == 0 {

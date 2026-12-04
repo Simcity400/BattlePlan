@@ -10,7 +10,7 @@ use widget_core::{Bound, Fixed, Format, NumberFormat, Percent, Text, TextValue, 
 
 pub static EXILES: Descriptor = Descriptor {
     name: "politics.exiles",
-    version: 2,
+    version: 3,
     title: "Governments in exile",
     shape: Shape::Table,
     key: "The exiled country's tag and recorded slot (TAG#slot); one row for every slot holding a tag with a recorded exile host above zero at the hour",
@@ -35,6 +35,7 @@ pub static EXILES: Descriptor = Descriptor {
         ColumnSpec::new("manpower-cap", CellKind::Value, "Exile manpower cap").label("Manpower cap"),
         ColumnSpec::new("air-crews", CellKind::Value, "Deployed exile air crews").label("Air crews"),
         ColumnSpec::new("leaders", CellKind::Value, "Exile army leaders").label("Army leaders"),
+        ColumnSpec::new("read-hour", CellKind::Value, "The game hour the recording last read this country's exile figures (CountryStabilityInputs is read a share of countries at a time), from the recording's slice reads; not recorded naming why when that hour is not known").label("Resources last read"),
     ],
     cadence: Cadence::Hourly,
     content: true,
@@ -44,6 +45,8 @@ pub static EXILES: Descriptor = Descriptor {
 
 const STABILITY_FIELDS: [&str; 5] = ["exile_host", "exile_legitimacy", "exile_manpower", "exile_manpower_cap", "exile_leaders"];
 const DEPLOYED_FIELDS: [&str; 1] = ["exile_air"];
+const SLICE_FIELDS: [&str; 1] = ["sample_hour"];
+const STABILITY_TABLE: u32 = TableId::CountryStabilityInputs.index() as u32;
 
 pub static DATASET: Dataset = Dataset {
     descriptor: &EXILES,
@@ -52,6 +55,7 @@ pub static DATASET: Dataset = Dataset {
         HOLDER_TABLES[1],
         Input { table: TableId::CountryStabilityInputs, columns: &STABILITY_FIELDS, keyed: false },
         Input { table: TableId::CountryDeployedManpower, columns: &DEPLOYED_FIELDS, keyed: false },
+        Input { table: TableId::SliceReads, columns: &SLICE_FIELDS, keyed: true },
     ],
     stored: Stored::Chain,
     seed: Seed::HourBefore,
@@ -66,6 +70,7 @@ const MANPOWER_NOT_RECORDED: &str = "Exile manpower was not recorded at this hou
 const MANPOWER_CAP_NOT_RECORDED: &str = "Exile manpower cap was not recorded at this hour";
 const AIR_CREWS_NOT_RECORDED: &str = "Exile deployed air crews were not recorded at this hour";
 const LEADERS_NOT_RECORDED: &str = "Exile army leaders were not recorded at this hour";
+const READ_HOUR_NOT_RECORDED: &str = "The hour this country's exile figures were read was not recorded";
 const FIGURES: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -128,6 +133,9 @@ pub struct Exiles {
     stability_fields: [usize; 5],
     deployed_field: usize,
     deployed_refusal: Option<String>,
+    read_hours: HashMap<u32, Option<i32>>,
+    slice_field: usize,
+    slice_refusal: Option<String>,
     refused: bool,
     population: Option<Population>,
     seen: u64,
@@ -148,6 +156,9 @@ impl Exiles {
             stability_fields: STABILITY_FIELDS.map(|f| fold::column(TableId::CountryStabilityInputs, f)),
             deployed_field: fold::column(TableId::CountryDeployedManpower, DEPLOYED_FIELDS[0]),
             deployed_refusal: None,
+            read_hours: HashMap::new(),
+            slice_field: fold::column(TableId::SliceReads, SLICE_FIELDS[0]),
+            slice_refusal: None,
             refused: false,
             population: None,
             seen: u64::MAX,
@@ -207,12 +218,19 @@ impl Exiles {
         int_cell(self.deployed_air.get(&slot).copied().flatten(), AIR_CREWS_NOT_RECORDED)
     }
 
+    fn read_hour_cell(&self, id: u32) -> Cell {
+        if let Some(why) = &self.slice_refusal {
+            return Cell::Value(Value::NotRecorded(reason(why)));
+        }
+        int_cell(self.read_hours.get(&id).copied().flatten(), READ_HOUR_NOT_RECORDED)
+    }
+
     fn row(&mut self, slot: u32, whole: bool, holders: &Holders) {
         let reading = holders
             .holding()
             .ids_of_slot(slot)
-            .find_map(|id| self.stability.get(&id).and_then(|r| Some((r.exiled_host()?, *r))));
-        let (Some((host_id, reading)), Some(country)) = (reading, holders.country(slot)) else {
+            .find_map(|id| self.stability.get(&id).and_then(|r| Some((id, r.exiled_host()?, *r))));
+        let (Some((id, host_id, reading)), Some(country)) = (reading, holders.country(slot)) else {
             self.shown.remove(slot);
             return;
         };
@@ -226,6 +244,7 @@ impl Exiles {
             int_cell(reading.cap, MANPOWER_CAP_NOT_RECORDED),
             self.air_cell(slot),
             int_cell(reading.leaders, LEADERS_NOT_RECORDED),
+            self.read_hour_cell(id),
         ];
         if whole || !self.shown.has(slot) {
             let mut cells = Vec::with_capacity(FIGURES + values.len());
@@ -244,7 +263,7 @@ impl Fold for Exiles {
     fn hour(&mut self, at: &Hour<'_>) {
         let held = at.holders();
         let holding = held.holding();
-        let (holders, stability, deployed) = (at.input(0), at.input(2), at.input(3));
+        let (holders, stability, deployed, slices) = (at.input(0), at.input(2), at.input(3), at.input(4));
         let rekeyed = held.changed();
         let mut touched: BTreeSet<u32> = BTreeSet::new();
         let mut counted = holding.version() != self.seen;
@@ -296,6 +315,34 @@ impl Fold for Exiles {
         }
         if deployed_refusal_changed {
             all = true;
+        }
+        let next_slice_refusal = (!slices.complete()).then(|| slices.refusal(TableId::SliceReads));
+        if next_slice_refusal != self.slice_refusal {
+            self.slice_refusal = next_slice_refusal;
+            all = true;
+        }
+        let hour_of = |row: u32| slices.number(self.slice_field, row).and_then(|v| i32::try_from(v).ok());
+        if slices.whole || slices.moved {
+            self.read_hours = if slices.complete() {
+                slices.rows().into_iter().filter(|&(_, key)| (key >> 32) as u32 == STABILITY_TABLE).map(|(row, key)| (key as u32, hour_of(row))).collect()
+            } else {
+                HashMap::new()
+            };
+            all = true;
+        } else if slices.complete() {
+            for &(_, key) in slices.deleted().iter().filter(|&&(_, key)| (key >> 32) as u32 == STABILITY_TABLE) {
+                let id = key as u32;
+                if self.read_hours.remove(&id).is_some() {
+                    touched.extend(holding.slots_of_id(id));
+                }
+            }
+            for (row, key) in slices.touched().into_iter().filter(|&(_, key)| (key >> 32) as u32 == STABILITY_TABLE) {
+                let id = key as u32;
+                let read = hour_of(row);
+                if self.read_hours.insert(id, read) != Some(read) {
+                    touched.extend(holding.slots_of_id(id));
+                }
+            }
         }
         let why = holding
             .refused()
