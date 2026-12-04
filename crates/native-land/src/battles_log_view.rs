@@ -6,8 +6,8 @@ use views::log::LogProgram;
 use views::series::{HOLDERS, Labels};
 use views::{Beside, Family, Options, Program, Read, View};
 use widget_core::model::{Cell, Valid};
-use widget_core::{Format, TextValue, Value};
-use widget_table::{Status, StatusMark, TableBuilder, TableModel, Tone, Who};
+use widget_core::{Bound, Format, Text, TextValue, Value};
+use widget_table::{Status, StatusMark, TableBuilder, TableModel, TipLine, Tone, Who};
 
 use crate::battles_log::{self, BATTLES_LOG};
 
@@ -57,6 +57,37 @@ fn side_flags(labels: &Labels, cell: &Cell, hour: i32) -> Vec<Who> {
         .collect()
 }
 
+pub const ATTACKERS: &str = "Attackers";
+pub const DEFENDERS: &str = "Defenders";
+const NO_NAME: &str = "Country not recorded";
+
+fn participants(labels: &Labels, cell: &Cell, hour: i32) -> TextValue {
+    let Cell::Text(side) = cell else { return TextValue::NotRecorded(reason(MISSING_CELL)) };
+    let Some(raw) = side.text() else { return side.clone() };
+    let mut names: Vec<String> = Vec::new();
+    let mut why: Option<widget_core::Reason> = match side {
+        TextValue::Partial { reason, .. } => Some(reason.clone()),
+        _ => None,
+    };
+    for slot in raw.as_str().split(',').filter_map(|part| part.parse::<u64>().ok()) {
+        match labels.who_at(slot, hour).0 {
+            TextValue::Known(name) => names.push(name.as_str().to_owned()),
+            TextValue::Partial { text, reason, .. } => {
+                names.push(text.as_str().to_owned());
+                why.get_or_insert(reason);
+            }
+            TextValue::NotRecorded(reason) | TextValue::NotApplicable(reason) | TextValue::Pending(reason) => {
+                why.get_or_insert(reason);
+            }
+        }
+    }
+    match (Text::new(names.join(", ")), why) {
+        (Ok(text), None) => TextValue::Known(text),
+        (Ok(text), Some(reason)) => TextValue::Partial { text, reason, bound: Bound::Partial },
+        (Err(_), why) => TextValue::NotRecorded(why.unwrap_or_else(|| reason(NO_NAME))),
+    }
+}
+
 fn status(cell: &Cell) -> (Status, bool) {
     let word = text(cell);
     let live = word.text().is_some_and(|t| t.as_str() == battles_log::ONGOING);
@@ -103,7 +134,11 @@ pub fn battles_log_table(_options: &Options, page: &Page, beside: &Beside<'_>, h
             .pair(casualties, value(&cells[battles_log::ATTACKER_CASUALTIES]), value(&cells[battles_log::DEFENDER_CASUALTIES]), Vec::new())
             .pair(ic, value(&cells[battles_log::ATTACKER_IC]), value(&cells[battles_log::DEFENDER_IC]), Vec::new())
             .pair(divisions, value(&cells[battles_log::ATTACKER_DIVISIONS]), value(&cells[battles_log::DEFENDER_DIVISIONS]), Vec::new())
-            .status(result, st);
+            .status(result, st)
+            .tips(vec![
+                TipLine::text(ATTACKERS, participants(&labels, &cells[battles_log::ATTACKERS], o.born)).divider(),
+                TipLine::text(DEFENDERS, participants(&labels, &cells[battles_log::DEFENDERS], o.born)),
+            ]);
         let r = match battles_log::battle_key(o) {
             Some(battle) => r.detail(DETAIL, &format!("{}@{}.{}", battle.encode(), o.born, o.id)),
             None => r,
