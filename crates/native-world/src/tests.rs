@@ -4,7 +4,7 @@ use std::sync::Arc;
 use dataset::stream::Reading;
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Registration, State};
-use replay_data::rows::{AirForcePartRow, AirForceTotalRow, CountryGameScoreRow, CountryNukeTotalRow, CountryRow, LexicalTokenRow, NavyClassRow, NavyTotalRow, NukeRow, Recorded, TableId, TagHolderRow, TagNameRow, TerritoryTotalRow, VariantDefinitionRow};
+use replay_data::rows::{AirForcePartRow, AirForceTotalRow, AirForceWingKindRow, AirForceWingSignatureRow,CountryGameScoreRow, CountryNukeTotalRow, CountryRow, LexicalTokenRow, NavyClassRow, NavyTotalRow, NukeRow, Recorded, TableId, TagHolderRow, TagNameRow, TerritoryTotalRow, VariantDefinitionRow};
 use timeline::Span;
 use views::{OptionValue, Program, View};
 use widget_core::model::{Cell, Column, Paint, RowKey, Table};
@@ -304,7 +304,7 @@ fn labels() -> Arc<State> {
 }
 
 const LINE_VIEWS: &[(&View, Option<&View>, u8)] = &[
-    (&crate::lines::AIR_FORCE_LINES, Some(&crate::air_force::RACE), 0),
+    (&crate::lines::AIR_FORCE_LINES, None, 0),
     (&crate::lines::NAVY_LINES, Some(&crate::navy::RACE), 0),
     (&crate::lines::NUCLEAR_LINES, Some(&crate::nuclear::RACE), 0),
     (&crate::lines::TERRITORY_LINES, Some(&crate::territory::RACE), 0),
@@ -596,6 +596,7 @@ fn air_mix_campaign(count: u32, hours: u32, variant: Variant, include_parts: boo
         let step = h / 20;
         let mut air = Vec::new();
         let mut parts = Vec::new();
+        let mut wings = Vec::new();
         for slot in 0..count {
             let total = match slot {
                 0 => value(30 + step * 3),
@@ -609,7 +610,21 @@ fn air_mix_campaign(count: u32, hours: u32, variant: Variant, include_parts: boo
                 8 => value(14),
                 _ => value(10 + slot + step),
             };
-            air.push(AirForceTotalRow { slot, roster_planes: total, ..Default::default() });
+            let (roster_wings, effective_planes, effective_wings) = match slot {
+                0 => (value(3), value(99), value(3)),
+                6 => (value(1), value(0), value(0)),
+                _ => (value(0), value(0), value(0)),
+            };
+            air.push(AirForceTotalRow { slot, roster_planes: total, roster_wings, effective_planes, effective_wings });
+            match slot {
+                0 => wings.extend([
+                    AirForceWingKindRow { slot, ownership: 0, signature: 1, wings: 2 },
+                    AirForceWingKindRow { slot, ownership: 0, signature: 2, wings: 1 },
+                    AirForceWingKindRow { slot, ownership: 1, signature: 1, wings: 3 },
+                ]),
+                6 => wings.push(AirForceWingKindRow { slot, ownership: 0, signature: 9, wings: 1 }),
+                _ => {}
+            }
             match slot {
                 0 => {
                     parts.push(AirForcePartRow { slot, ownership: 0, variant: Some(101), planes: value(12 + step) });
@@ -643,6 +658,12 @@ fn air_mix_campaign(count: u32, hours: u32, variant: Variant, include_parts: boo
         snapshot(synthetic, TableId::AirForceTotals, &air);
         if include_parts {
             snapshot(synthetic, TableId::AirForceParts, &parts);
+            snapshot(synthetic, TableId::AirForceWingKinds, &wings);
+            let signatures = [
+                AirForceWingSignatureRow { number: 1, variants: AirForceWingSignatureRow::encode(&[101, 102]) },
+                AirForceWingSignatureRow { number: 2, variants: AirForceWingSignatureRow::encode(&[101, 103]) },
+            ];
+            snapshot(synthetic, TableId::AirForceWingSignatures, &signatures);
         }
     });
     let last = i32::try_from(hours).unwrap() - 1;
@@ -751,6 +772,79 @@ fn air_force_size_mix_projects_shares_from_baked_parts_and_matches_its_widget() 
     let model = widget_bars::project_population(&bind_fn(&only), &at10.table, &bars_pop, 10).unwrap();
     assert_eq!(model.rows.len(), 1);
     assert_eq!(model.rows.rows()[0].key.as_str(), "K06#6");
+}
+
+fn air_force_instance(measure: &str, ownership: &str) -> dataset::Instance {
+    let descriptor = &crate::air_force_parts::AIR_FORCE_PARTS;
+    descriptor.instance(descriptor.params([("measure", measure), ("ownership", ownership)]).unwrap())
+}
+
+#[test]
+fn air_force_parts_count_wings_or_planes_for_the_roster_owner_or_the_country_they_fight_for() {
+    let registration = Registration::Chain(&crate::air_force_parts::DATASET);
+    let mix = air_mix_campaign(12, 120, ORDINARY, true);
+    let fixed = bake::testing::fixed_campaign();
+    for (measure, ownership) in [("wings", "roster"), ("wings", "effective"), ("planes", "effective")] {
+        let instance = air_force_instance(measure, ownership);
+        bake::testing::check_dataset(&mix, registration, &instance, &[33, 70]).unwrap();
+        bake::testing::check_dataset(&fixed, registration, &instance, &[50, 120]).unwrap();
+    }
+    let read = |measure: &str, ownership: &str| bake::testing::states(&mix, registration, &air_force_instance(measure, ownership)).remove(&10).unwrap();
+    let cell = |state: &State, row: &str, column: &str| {
+        let at = state.table.column(column).unwrap_or_else(|| panic!("missing column {column}"));
+        state.table.cell(state.table.position(&RowKey::from(row)).unwrap_or_else(|| panic!("missing row {row}")), at).clone()
+    };
+    let label = |state: &State, column: &str| state.table.columns()[state.table.column(column).unwrap_or_else(|| panic!("missing column {column}"))].label.to_string();
+
+    let wings = read("wings", "roster");
+    assert_eq!(wings.missing, None);
+    assert_eq!(integer(&cell(&wings, "K00#0", "planes")), Some(3), "the roster owner's air wings");
+    assert_eq!(integer(&cell(&wings, "K00#0", "part:zq_skyblade")), Some(2), "a wing whose recorded composition is all of one archetype is a wing of that archetype");
+    assert_eq!(integer(&cell(&wings, "K00#0", "part::mixed/zq_skyblade+zq_cloudram")), Some(1), "a wing of two archetypes is a mixed wing");
+    assert_eq!(label(&wings, "part::mixed/zq_skyblade+zq_cloudram"), "Mixed types: Skyblade / Cloudram");
+    assert_eq!(cell(&wings, "K00#0", "composition"), Cell::Empty);
+    assert_eq!(integer(&cell(&wings, "K06#6", "part::composition/9")), Some(1), "a wing whose composition is not recorded stays its own part");
+    assert_eq!(label(&wings, "part::composition/9"), crate::air_force_parts::UNAVAILABLE);
+
+    let fights_for = read("wings", "effective");
+    assert_eq!(integer(&cell(&fights_for, "K00#0", "planes")), Some(3), "the wings fighting for the country");
+    assert_eq!(integer(&cell(&fights_for, "K00#0", "part:zq_skyblade")), Some(3), "only the wings of the chosen ownership are split");
+
+    let planes = read("planes", "effective");
+    assert_eq!(integer(&cell(&planes, "K00#0", "planes")), Some(99), "the aircraft fighting for the country");
+    assert_eq!(integer(&cell(&planes, "K00#0", "part:zq_cloudram")), Some(99), "the aircraft parts of the chosen ownership");
+    assert_eq!(cell(&planes, "K00#0", "composition"), Cell::Empty);
+}
+
+#[test]
+fn air_force_size_views_pass_the_chosen_count_and_the_race_splits_bars_by_aircraft_type() {
+    let chosen = |view: &'static View, split: bool| {
+        let mut given = vec![("measure".to_owned(), OptionValue::Choice(Arc::from("wings"))), ("ownership".to_owned(), OptionValue::Choice(Arc::from("effective")))];
+        if split {
+            given.push(("split".to_owned(), OptionValue::Toggle(true)));
+        }
+        view.options(given).unwrap()
+    };
+    for view in [&crate::air_force::RACE, &crate::air_force_parts::MIX, &crate::lines::AIR_FORCE_LINES] {
+        assert_eq!(view.hosted(), Ok(()), "{}", view.id());
+        let sources = view.sources(&chosen(view, false)).unwrap();
+        assert_eq!((sources[0].params.get("measure"), sources[0].params.get("ownership")), (Some("wings"), Some("effective")), "{} reads the count it was given", view.id());
+        let defaults = view.sources(&view.options([]).unwrap()).unwrap();
+        assert_eq!((defaults[0].params.get("measure"), defaults[0].params.get("ownership")), (Some("planes"), Some("roster")), "{} counts planes for the roster owner by default", view.id());
+    }
+    let race = &crate::air_force::RACE;
+    let Program::Bars(bind) = race.program else { panic!("air-force-size/race is a bars view") };
+    let registration = Registration::Chain(&crate::air_force_parts::DATASET);
+    let options = chosen(race, true);
+    let at10 = bake::testing::states(&air_mix_campaign(12, 120, ORDINARY, true), registration, &race.sources(&options).unwrap()[0]).remove(&10).unwrap();
+    let model = widget_bars::project_population(&bind(&options), &at10.table, &widget_bars::Population::default(), 10).unwrap();
+    let k00 = model.rows.position(&RowKey::from("K00#0")).unwrap();
+    assert_eq!(integer(model.rows.cell(k00, model.rows.column(widget_bars::col::VALUE).unwrap())), Some(3));
+    let skyblade = model.rows.columns().iter().position(|c| &*c.label == "Skyblade").expect("the split race has a part per aircraft type");
+    assert_eq!(integer(model.rows.cell(k00, skyblade)), Some(3));
+    let unsplit = chosen(race, false);
+    let model = widget_bars::project_population(&bind(&unsplit), &at10.table, &widget_bars::Population::default(), 10).unwrap();
+    assert!(model.rows.columns().iter().all(|c| &*c.label != "Skyblade"), "the race binds only its total unless split");
 }
 
 fn navy_mix_campaign(count: u32, hours: u32, variant: Variant, include_classes: bool) -> Campaign {

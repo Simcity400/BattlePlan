@@ -217,6 +217,19 @@ fn statistics_view_draws_butterfly_bars_with_localised_headers_ratios_and_refusa
     let b_keys: Vec<&str> = b_model.rows.rows().iter().map(|r| r.key.as_str()).collect();
     assert_eq!(b_keys, ["7", "8"], "for buildings bombed, region 7 (15.5) leads region 8 (6.0)");
 
+    let chosen = DEFAULT
+        .options([
+            ("country".to_owned(), OptionValue::Country(Some(Arc::from("KQA")))),
+            ("regions".to_owned(), OptionValue::Rows(vec![Arc::from("99"), Arc::from("7")])),
+            ("top".to_owned(), OptionValue::Count(Some(1))),
+        ])
+        .unwrap();
+    let c_model = statistics_view::project(&chosen, &by_hour[&0], &Population::default(), &beside, 0).unwrap();
+    let c_keys: Vec<&str> = c_model.rows.rows().iter().map(|r| r.key.as_str()).collect();
+    assert_eq!(c_keys, ["7", "99"], "the chosen regions replace the most active ones, whatever the count, and one without a reading is still drawn");
+    let name = c_model.rows.column(col::NAME).unwrap();
+    assert!(matches!(c_model.rows.cell(1, name), Cell::Text(text) if text.text().map(|t| t.as_str()) == Some("Region 99")));
+
     let no_country = DEFAULT.options([]).unwrap();
     assert_eq!(statistics_view::project(&no_country, &by_hour[&0], &Population::default(), &beside, 0).unwrap_err(), statistics_view::CHOOSE_PROMPT);
     assert!(statistics_view::project(&opts, &by_hour[&2], &Population::default(), &beside, 2).unwrap_err().contains("Air statistics are not known"));

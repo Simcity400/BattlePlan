@@ -5,10 +5,12 @@ use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input
 use dataset::rows::{Population, reason};
 use dataset::stream::{Dark, Reading};
 use dataset::stream_out::SeriesOut;
-use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, Shape, Shown, State, TAG};
+use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, Instance, NAME, PAINT, ParamSpec, Shape, Shown, State, TAG};
 use game_model::air_losses::cause_name;
 use replay_data::rows::{AirLossTotalRow, TableId};
 use views::series::part_key;
+
+use crate::choices::cause_label;
 use widget_core::model::{Cell, Column, Paint};
 use widget_core::{Bound, Fixed, Format, NumberFormat, Value};
 
@@ -43,6 +45,14 @@ pub const CAUSE_COL: ColumnSpec = ColumnSpec::new(
 .decimals(5)
 .family();
 
+pub const REGIONS_PARAM: ParamSpec = ParamSpec {
+    name: "regions",
+    choices: &[],
+    default: "",
+    meaning: "The strategic region ids, joined by commas, whose losses are counted; empty counts every region",
+};
+pub const CAUSES_PARAM: ParamSpec = ParamSpec { name: "causes", choices: &[], default: "", meaning: "The cause ids, joined by commas, whose losses are counted; empty counts every cause" };
+
 pub static LOSSES: Descriptor = Descriptor {
     name: "air.losses",
     version: 2,
@@ -52,8 +62,8 @@ pub static LOSSES: Descriptor = Descriptor {
     columns: &[NAME, PAINT, ART, TAG, TAKEN_COL, DEALT_COL, CAUSE_COL],
     cadence: Cadence::Hourly,
     content: false,
-    params: &[],
-    missing: "The hour is refused (and the series dark) while TagHolders or AirLossTotals is not complete; unattributed losses (slot = u32::MAX) mark every country's affected totals as at-least lower bounds in the table (with Population.refused) and as at-least lower bounds with the same reason in the series; an overflowed or unrecorded total cell is not recorded; countries with no air loss rows are absent, never zero",
+    params: &[REGIONS_PARAM, CAUSES_PARAM],
+    missing: "The hour is refused (and the series dark) while TagHolders or AirLossTotals is not complete, or while a region or cause filter is not a list of ids; unattributed losses (slot = u32::MAX) mark every country's affected totals as at-least lower bounds in the table (with Population.refused) and as at-least lower bounds with the same reason in the series; an overflowed or unrecorded total cell is not recorded; countries with no air loss rows are absent, never zero",
 };
 
 const FIELDS: [&str; 4] = ["dealt_known", "dealt_unknown", "taken_known", "taken_unknown"];
@@ -68,8 +78,41 @@ pub static DATASET: Dataset = Dataset {
     stored: Stored::Chain,
     seed: Seed::HourBefore,
     series: true,
-    open: |_, facts| fold::lent(AirLosses::new(), facts, DATASET.inputs),
+    open: |instance, facts| fold::lent(AirLosses::filtered(Filter::of(instance)), facts, DATASET.inputs),
 };
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Filter {
+    regions: Option<BTreeSet<u32>>,
+    causes: Option<BTreeSet<u32>>,
+    refused: Option<String>,
+}
+
+fn ids(given: &str, what: &str) -> Result<Option<BTreeSet<u32>>, String> {
+    if given.is_empty() {
+        return Ok(None);
+    }
+    given.split(',').map(|id| id.parse::<u32>().map_err(|_| format!("The {what} filter {given:?} is not a list of {what} ids"))).collect::<Result<BTreeSet<u32>, String>>().map(Some)
+}
+
+impl Filter {
+    pub fn of(instance: &Instance) -> Filter {
+        let regions = ids(instance.params.get(REGIONS_PARAM.name).unwrap_or(""), "region");
+        let causes = ids(instance.params.get(CAUSES_PARAM.name).unwrap_or(""), "cause");
+        match (regions, causes) {
+            (Ok(regions), Ok(causes)) => Filter { regions, causes, refused: None },
+            (Err(why), _) | (_, Err(why)) => Filter { refused: Some(why), ..Filter::default() },
+        }
+    }
+
+    fn admits(&self, (_, _, region, cause): (u32, u32, u32, u32)) -> bool {
+        self.regions.as_ref().is_none_or(|regions| regions.contains(&region)) && self.causes.as_ref().is_none_or(|causes| causes.contains(&cause))
+    }
+
+    fn keeps(&self, cause: u32) -> bool {
+        self.causes.as_ref().is_none_or(|causes| causes.contains(&cause))
+    }
+}
 
 pub const ABSENT: &str = "AirLossTotals holds no air losses for this country at this hour";
 pub const UNATTRIBUTED: &str = "Some events since the totals' start have no recorded country; this country's share of them is not known";
@@ -83,11 +126,7 @@ fn format_aircraft() -> Format {
 }
 
 fn cause_column(cause: u32, ordinal: u8) -> Column {
-    let label = match cause_name(cause) {
-        Some(name) => name.to_owned(),
-        None => format!("Cause {cause} (unproved)"),
-    };
-    Column::new(format!("{CAUSE_PREFIX}{cause}"), label).format(format_aircraft()).paint(Paint::Series(ordinal % 10))
+    Column::new(format!("{CAUSE_PREFIX}{cause}"), cause_label(cause)).format(format_aircraft()).paint(Paint::Series(ordinal % 10))
 }
 
 fn build_columns(causes: &[u32]) -> Vec<Column> {
@@ -197,6 +236,7 @@ pub struct AirLosses {
     stale: bool,
     refused: bool,
     series: SeriesOut,
+    filter: Filter,
 }
 
 impl Default for AirLosses {
@@ -207,7 +247,11 @@ impl Default for AirLosses {
 
 impl AirLosses {
     pub fn new() -> Self {
-        let causes = PROVED_CAUSES.to_vec();
+        Self::filtered(Filter::default())
+    }
+
+    pub fn filtered(filter: Filter) -> Self {
+        let causes: Vec<u32> = PROVED_CAUSES.into_iter().filter(|&cause| filter.keeps(cause)).collect();
         Self {
             shown: Shown::new(build_columns(&causes)),
             causes,
@@ -220,6 +264,7 @@ impl AirLosses {
             stale: true,
             refused: false,
             series: SeriesOut::new(ABSENT),
+            filter,
         }
     }
 
@@ -295,6 +340,7 @@ impl AirLosses {
         for &cause in self.extra_causes.keys() {
             causes.push(cause);
         }
+        causes.retain(|&cause| self.filter.keeps(cause));
         causes
     }
 
@@ -382,6 +428,16 @@ impl AirLosses {
 impl Fold for AirLosses {
     fn hour(&mut self, at: &Hour<'_>) {
         self.series.begin(at.hour);
+        if let Some(why) = self.filter.refused.clone() {
+            self.series.dark(Dark::Blind(Arc::from(why.as_str())));
+            if !self.refused {
+                self.shown.clear();
+                self.shown.populate(Population::default());
+                self.shown.refuse(Some(Arc::from(why)));
+                self.refused = true;
+            }
+            return;
+        }
         let held = at.holders();
         let holding = held.holding();
         let holders_in = at.input(0);
@@ -404,6 +460,9 @@ impl Fold for AirLosses {
             self.extra_causes.clear();
             for (row_slot, raw_key) in table.rows() {
                 let key = decode_key(raw_key);
+                if !self.filter.admits(key) {
+                    continue;
+                }
                 let entry = self.read_entry(&table, row_slot);
                 self.insert_raw(key, entry);
             }
@@ -412,12 +471,18 @@ impl Fold for AirLosses {
         } else {
             for &(_, raw_key) in table.deleted() {
                 let key = decode_key(raw_key);
+                if !self.filter.admits(key) {
+                    continue;
+                }
                 if self.remove_raw(key) && key.0 != AirLossTotalRow::NONE {
                     touched.insert(key.0);
                 }
             }
             for (row_slot, raw_key) in table.touched() {
                 let key = decode_key(raw_key);
+                if !self.filter.admits(key) {
+                    continue;
+                }
                 let entry = self.read_entry(&table, row_slot);
                 if self.insert_raw(key, entry) && key.0 != AirLossTotalRow::NONE {
                     touched.insert(key.0);
@@ -491,9 +556,9 @@ impl Fold for AirLosses {
 
     fn gap(&mut self, why: &str) {
         let mut shown = std::mem::replace(&mut self.shown, Shown::new(Vec::new()));
-        *self = AirLosses::new();
+        *self = AirLosses::filtered(self.filter.clone());
         shown.clear();
-        shown.reset(build_columns(&PROVED_CAUSES));
+        shown.reset(build_columns(&self.causes));
         shown.populate(Population::default());
         shown.refuse(Some(Arc::from(why)));
         self.shown = shown;
