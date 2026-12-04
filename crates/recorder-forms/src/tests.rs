@@ -17,7 +17,7 @@ use recording_format::{Carry, Evidence, Field, FileWriter, FormId, Hour, Join, K
 use recording_writer::{FormTables, Forms, HourIn, RunBegin};
 use widget_core::model::{Cell, Column, RowKey, Table};
 
-use crate::chain::{ATTR_COLUMNS, ATTR_KEY, ATTR_MISSING, ATTR_POPULATION, NAME, ROW, column_id, column_of, row_of};
+use crate::chain::{ATTR_COLUMNS, ATTR_KEY, ATTR_LABELS, ATTR_MISSING, ATTR_POPULATION, NAME, ROW, column_id, column_of, row_of};
 use crate::decl::kept;
 use crate::drive::{Driver, Folding};
 use dataset::{Facts, Instance, Registration};
@@ -216,6 +216,7 @@ fn chain_at(file: &RecordingFile, dir: &RunDir, lexicon: &Lexicon, name: &str, t
     let (_, values) = fields(file, dir, attrs, hour);
     let at = file.keys(&dir.tables[attrs]).expect("keys read").ordinal(ATTR_KEY).expect("the attributes row") as usize;
     let columns: Vec<Column> = cells::columns_of(bytes_of(&values[ATTR_COLUMNS as usize][at])).expect("columns read");
+    let columns = crate::named::labelled(registration(name.split('?').next().unwrap_or(name)).expect("a registered dataset").name(), columns, bytes_of(&values[ATTR_LABELS as usize][at]), &Facts::default()).expect("column labels read");
     let missing = match &values[ATTR_MISSING as usize][at] {
         OwnedCell::Missing(id) => Some(text(lexicon, *id)),
         _ => None,
@@ -776,6 +777,7 @@ fn carried_state(reader: &recording::Reader, at: &recording::At, run: RunId, nam
     let row = keys.iter().position(|&key| key == ATTR_KEY).expect("the attributes row");
     let row = &values[row * width..(row + 1) * width];
     let columns = cells::columns_of(&read_bytes(&row[ATTR_COLUMNS as usize])).expect("columns read");
+    let columns = crate::named::labelled(registration(name.split('?').next().unwrap_or(name)).expect("a registered dataset").name(), columns, &read_bytes(&row[ATTR_LABELS as usize]), &Facts::default()).expect("column labels read");
     let missing = match &row[ATTR_MISSING as usize] {
         recording::Cell::Missing(id) => Some(Arc::from(reader.text(run, *id).expect("the refusal's text"))),
         _ => None,

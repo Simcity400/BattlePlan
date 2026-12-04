@@ -5,6 +5,7 @@ use dataset::catalogue::PART;
 use dataset::definitions::Definitions;
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::handover::{self, Kept};
+use dataset::keyed::NameKey;
 use dataset::rows::{Population, reason};
 use dataset::{ART, COMPOSITION, Cadence, CellKind, ColumnSpec, Descriptor, Instance, NAME, Names, PAINT, ParamSpec, Shape, Shown, State, TAG};
 use game_model::naval_losses::{CONVOYS, SHIPS};
@@ -84,10 +85,16 @@ struct ClassPart {
     label: String,
     order: Option<u32>,
     unresolved: bool,
+    named: Option<NameKey>,
 }
 
 fn sort_parts(parts: &mut [Arc<ClassPart>]) {
     parts.sort_by(|a, b| (a.unresolved, a.order.is_none(), a.order, &a.key).cmp(&(b.unresolved, b.order.is_none(), b.order, &b.key)));
+}
+
+pub fn column_label(facts: &Facts, key: &NameKey) -> Option<String> {
+    let [NameKey::Spelling(spelling), NameKey::Spelling(canonical)] = key.list() else { return None };
+    Some(localised_label(&facts.names, spelling, canonical))
 }
 
 fn localised_label(names: &Names, spelling: &str, canonical: &str) -> String {
@@ -307,10 +314,11 @@ fn put_part(part: &ClassPart, w: &mut Writer) {
     w.str(&part.label);
     w.opt(&part.order, put_u32);
     w.bool(part.unresolved);
+    w.opt(&part.named, |w, key| key.put(w));
 }
 
 fn part_of(r: &mut Reader<'_>) -> Result<ClassPart, CodecError> {
-    Ok(ClassPart { key: r.str()?.to_string(), label: r.str()?.to_string(), order: r.opt(u32_of)?, unresolved: r.bool()? })
+    Ok(ClassPart { key: r.str()?.to_string(), label: r.str()?.to_string(), order: r.opt(u32_of)?, unresolved: r.bool()?, named: r.opt(NameKey::take)? })
 }
 
 fn sinking_refused(entry: &SunkShipEntry, hour: i32) -> bool {
@@ -502,9 +510,10 @@ impl SunkClasses {
                     .filter(|unit| unit.naval == Ok(true))
                     .and_then(|unit| unit.naval_order);
                 let label = localised_label(&self.names, spelling, &canonical);
-                ClassPart { key: format!("ship:{canonical}"), label, order, unresolved: false }
+                let named = Some(NameKey::List(vec![NameKey::Spelling(Arc::from(spelling)), NameKey::Spelling(Arc::from(canonical.as_str()))]));
+                ClassPart { key: format!("ship:{canonical}"), label, order, unresolved: false, named }
             }
-            None => ClassPart { key: format!("ship::token/{token}"), label: UNAVAILABLE.to_owned(), order: None, unresolved: true },
+            None => ClassPart { key: format!("ship::token/{token}"), label: UNAVAILABLE.to_owned(), order: None, unresolved: true, named: None },
         });
         self.resolved.insert(token, Arc::clone(&part));
         part
@@ -885,6 +894,10 @@ impl Fold for SunkClasses {
 
     fn fault(&self) -> Option<&str> {
         self.shown.fault()
+    }
+
+    fn labels(&self) -> Vec<(Arc<str>, NameKey)> {
+        self.parts.iter().filter_map(|part| Some((Arc::from(format!("{PART}{}", part.key)), part.named.clone()?))).collect()
     }
 
     fn shown(&self) -> &State {

@@ -1,7 +1,9 @@
+use std::sync::Arc;
+
 use dataset::keyed::{NameKey, Named};
 use dataset::{CellKind, Descriptor, Facts, Identities, Identity};
 use widget_core::TextValue;
-use widget_core::model::Cell;
+use widget_core::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
 
 pub const UNRESOLVED: &str = "names not resolved";
 
@@ -234,6 +236,42 @@ pub const NAMINGS: &[Naming] = &[
     resolved(naming("production.construction-log", None, CONSTRUCTION), Some("building"), &["building", "building-art", "place"], native_production::construction_log::named),
     resolved(naming("land.service-record", None, SERVICE), Some("title"), &["art", "title", "place"], native_land::service_record::named),
 ];
+
+pub type Label = fn(&Facts, &NameKey) -> Option<String>;
+
+pub const LABELS: &[(&str, Label)] = &[("naval.sunk-classes", native_naval::sunk_classes::column_label)];
+
+pub fn label_of(name: &str) -> Option<Label> {
+    LABELS.iter().find(|(dataset, _)| *dataset == name).map(|&(_, label)| label)
+}
+
+pub fn labels_bytes(labels: &[(Arc<str>, NameKey)]) -> Vec<u8> {
+    let mut w = Writer::default();
+    w.list(labels, |w, (column, key)| {
+        w.str(column);
+        key.put(w);
+    });
+    w.bytes
+}
+
+pub fn labels_of(bytes: &[u8]) -> Result<Vec<(Arc<str>, NameKey)>, CodecError> {
+    Reader::new(bytes).list(|r| Ok((r.str()?, NameKey::take(r)?)))
+}
+
+pub fn labelled(dataset: &'static str, mut columns: Vec<Column>, stored: &[u8], facts: &Facts) -> Result<Vec<Column>, String> {
+    let held = labels_of(stored).map_err(|why| format!("column label keys that do not read: {why:?}"))?;
+    if held.is_empty() {
+        return Ok(columns);
+    }
+    let label = label_of(dataset).ok_or_else(|| "column label keys for a dataset whose labels are not named".to_owned())?;
+    for (key, named) in held {
+        let column = columns.iter_mut().find(|column| column.key == key).ok_or_else(|| format!("a label key for column {key}, which the form does not hold"))?;
+        let resolved = facts.resolved.cells(dataset, &named, || label(facts, &named).map(|text| vec![Cell::Key(RowKey::new(text))]));
+        let Some([Cell::Key(text)]) = resolved.as_deref() else { return Err(format!("a label key for column {key} that names nothing")) };
+        column.label = Arc::from(text.as_str());
+    }
+    Ok(columns)
+}
 
 pub fn naming_of(name: &str) -> Option<&'static Naming> {
     NAMINGS.iter().find(|naming| naming.dataset == name)
