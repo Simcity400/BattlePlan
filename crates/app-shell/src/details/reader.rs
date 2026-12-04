@@ -718,8 +718,13 @@ mod tests {
         let old = old_reader.live(old_recording.branches[0].id, &folder.0.join("content")).unwrap();
         let opened = crate::native::Native::open(&new_path, crate::native::campaign(&new_path).unwrap(), &app_state::session::Joins::new()).unwrap();
         let window = Handle::over(&opened.native.live(opened.recording.branches[0].id).unwrap()).unwrap();
+        const LOG_PAGE: &str = "an event or decision window reads one occurrence of a log page, which this comparison of datasets at an hour does not cover";
+        const GENERATOR: &str = "the generated dual-written campaign writes no Factions or war tables yet (native/generator-rows adds them), so one format refuses at every hour the dataset the other answers empty";
+        const NOT_COMPARED: [(&str, &str); 2] = [(EVENT, LOG_PAGE), (DECISION, LOG_PAGE)];
+        const ONE_FORMAT: [(&str, &str); 2] = [("wars.faction-names", GENERATOR), ("wars.war-labels", GENERATOR)];
         let (mut compared, mut held) = (0, 0);
         let mut differ: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+        let mut windows: std::collections::BTreeMap<&str, usize> = SUBJECTS.iter().map(|(endpoint, _)| (*endpoint, 0)).collect();
         for hour in [0, 11, 23, 36, 47] {
             let mut subjects: Vec<(&str, String)> = SUBJECTS.iter().map(|(endpoint, subject)| (*endpoint, (*subject).to_owned())).collect();
             for (descriptor, endpoint, prefix) in [(&CONTRACTS, MARKET, "contract:"), (&REQUESTS, MARKET, "request:"), (&INVENTORY, MARKET, "inventory:"), (&LOSSES, AIR, ""), (&OCCUPATION_RESERVE, RESERVE, "")] {
@@ -739,7 +744,7 @@ mod tests {
             for (endpoint, subject) in subjects {
                 let shown = read(&window, endpoint, &subject, hour);
                 missing_shows_a_dash(&shown);
-                if matches!(endpoint, EVENT | DECISION) {
+                if NOT_COMPARED.iter().any(|(named, _)| *named == endpoint) {
                     continue;
                 }
                 let read_by: &[&'static Descriptor] = match endpoint {
@@ -750,19 +755,24 @@ mod tests {
                 };
                 let apart: Vec<&str> = read_by.iter().filter(|descriptor| one(&window, descriptor, hour).is_ok() != one(&*old, descriptor, hour).is_ok()).map(|descriptor| descriptor.name).collect();
                 if !apart.is_empty() {
+                    let unlisted: Vec<&&str> = apart.iter().filter(|name| !ONE_FORMAT.iter().any(|(listed, _)| listed == *name)).collect();
+                    assert!(unlisted.is_empty(), "{endpoint} {subject} at hour {hour} is not compared because {unlisted:?} answer on one format only, and no listed reason names them");
                     for name in apart {
-                        *differ.entry(format!("{name} at hour {hour}")).or_default() += 1;
+                        *differ.entry(name.to_owned()).or_default() += 1;
                     }
                     continue;
                 }
                 let other = read(&*old, endpoint, &subject, hour);
                 assert_eq!((&shown.title, values(&shown)), (&other.title, values(&other)), "{endpoint} {subject} at hour {hour}: the window shows what its dataset holds on either format");
                 compared += 1;
+                *windows.entry(endpoint).or_default() += 1;
                 held += usize::from(shown.rows.first().is_some_and(|row| row.label != crate::missing::DATA_MISSING));
             }
         }
         assert!(compared >= 30, "every at-hour window was compared at every hour ({compared})");
-        println!("READER WINDOWS COMPARED: {compared}, showing a row: {held}; a dataset read on one format only, not compared: {differ:?}");
+        assert_eq!(differ.keys().map(String::as_str).collect::<Vec<&str>>(), ONE_FORMAT.map(|(name, _)| name), "each listed dataset still answers on one format only; when the campaign writes it in both, its entry leaves ONE_FORMAT and its windows are compared");
+        let across = windows.values().filter(|&&count| count > 0).count();
+        println!("READER WINDOWS COMPARED: {compared}, showing a row: {held}; windows compared across formats {across} of {}: {windows:?}; not compared by name: {NOT_COMPARED:?}; one format only by name: {differ:?} ({GENERATOR})", windows.len());
     }
 
     struct Fake {
@@ -880,7 +890,7 @@ mod tests {
 
         let names = state(&FACTION_NAMES, vec![("faction#7", vec![text("Iron Pact"), text("faction#7"), Cell::Empty]), ("faction#7/at/0", vec![text("Old Pact"), text("faction#7"), known(3)]), ("faction#7/at/1", vec![text("Iron Pact"), text("faction#7"), known(9)])]);
         let goal = |faction: &str, name: &str, state_text: &str, term: &str| vec![text(faction), text(name), known(40), text(state_text), Cell::Empty, text(term), Cell::Empty];
-        let goals = state(&FACTION_GOALS, vec![("faction#7/held#0", goal("faction#7", "Hold the Line", "In progress", "Short term")), ("faction#7/completed#0", goal("faction#7", "Founding", "Completed", "Long term")), ("faction#8/held#0", goal("faction#8", "Elsewhere", "In progress", "Short term"))]);
+        let goals = state(&FACTION_GOALS, vec![("faction#7/held#0", goal("faction#7", "Hold the Line", "In progress", "Short term")), ("faction#7/completed#0", goal("faction#7", "Founding", "Completed", "Long term")), ("faction#8/held#0", goal("faction#8", "Elsewhere", "In progress", "Short term")), ("faction#7/manifest", vec![text("faction#7"), text("Unity Charter"), Cell::Empty, Cell::Empty, Cell::Empty, text("Long term"), Cell::Empty]), ("faction#8/manifest", vec![text("faction#8"), Cell::Text(TextValue::NotApplicable(why(native_wars::faction_goals::NO_MANIFEST))), Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty])]);
         let pools = state(&FACTION_POOLS, vec![("faction#7/resource#0", vec![text("faction#7"), text("resources"), text("Steel"), Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, known(12)])]);
         let fake = Fake {
             tables: vec![(FACTION_NAMES.name, names), (FACTION_GOALS.name, goals), (FACTION_POOLS.name, pools), (dataset::countries::COUNTRIES.name, Arc::clone(&countries))],
@@ -904,7 +914,10 @@ mod tests {
         assert!(facts.rows.iter().any(|row| row.label == "Short term" && row.strong), "held goals are grouped by term");
         assert_eq!(row_of(&facts, war_windows::COMPLETED).as_deref(), Some("1"));
         assert!(row_of(&facts, "Steel").is_some_and(|value| value != dash), "the faction's pooled resources");
-        assert!(named_refusal(&facts, war_windows::MANIFEST_LABEL, war_windows::MANIFEST) && named_refusal(&facts, war_windows::LOGO_LABEL, war_windows::LOGO));
+        assert_eq!(row_of(&facts, war_windows::MANIFEST_LABEL).as_deref(), Some("Unity Charter"), "the goal the faction holds as its manifest, and not a held goal");
+        assert!(row_of(&facts, "Unity Charter").is_none(), "the manifest is not listed again among the held goals");
+        assert_eq!(row_of(&read(&fake, war_windows::FACTION, "faction#8", 20), war_windows::MANIFEST_LABEL).as_deref(), Some(war_windows::NO_MANIFEST), "a faction that holds no manifest says so");
+        assert!(named_refusal(&facts, war_windows::LOGO_LABEL, war_windows::LOGO));
         let unread = read(&Fake { tables: vec![(dataset::countries::COUNTRIES.name, Arc::clone(&countries))], page: None, runs: Vec::new() }, war_windows::FACTION, "faction#7", 20);
         missing_shows_a_dash(&unread);
         assert_eq!((unread.title.as_str(), row_of(&unread, war_windows::STATUS)), (dash.as_str(), Some(dash.clone())), "a faction whose tables were not read is the dash, never a guess");
