@@ -345,6 +345,37 @@ fn empty_page(gpu: &Gpu, t: &Tokens) -> Shot {
 }
 
 #[test]
+fn a_dashed_line_leaves_its_gaps_unpainted_and_its_phase_moves_them() {
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let t = tokens(Mode::Dark);
+    let shoot = |dash: Option<((f32, f32), f32)>| {
+        let mut b = SceneBuilder::new();
+        let ends = (Point::new(20.0, 60.0), Point::new(200.0, 60.0));
+        match dash {
+            Some((pattern, phase)) => b.dashed(Key::of("line"), ends, 4.0, Color::hex(0xd23c3c), pattern, phase),
+            None => b.line(Key::of("line"), ends, 4.0, Color::hex(0xd23c3c)),
+        }
+        let mut off = offscreen(&gpu, &t, GlassTier::Full, &text);
+        let id = off.renderer.add_widget(full()).expect("a widget handle");
+        let mut s = Scene::new();
+        s.reconcile(b.finish(), Fades::NONE);
+        off.renderer.apply(id, &s.patch()).expect("the patch applies");
+        off.shot(&gpu)
+    };
+    let empty = empty_page(&gpu, &t);
+    let at = |shot: &Shot, x: usize| {
+        let i = (60 * shot.width as usize + x) * 4;
+        shot.rgba[i..i + 4].to_vec()
+    };
+    let (solid, dashed, moved) = (shoot(None), shoot(Some(((6.0, 4.0), 0.0))), shoot(Some(((6.0, 4.0), 5.0))));
+    assert!(at(&solid, 22) != at(&empty, 22) && at(&solid, 27) != at(&empty, 27), "a solid line paints every pixel along it");
+    assert!(at(&dashed, 22) != at(&empty, 22), "a dash paints its on length");
+    assert_eq!(at(&dashed, 27), at(&empty, 27), "and leaves its gap unpainted");
+    assert!(at(&moved, 27) != at(&empty, 27) && at(&moved, 22) == at(&empty, 22), "the phase moves the pattern along the line");
+}
+
+#[test]
 fn a_record_whose_clip_is_past_the_widget_clips_draws_nothing() {
     use scene_marks::record::{Record, kind};
     let gpu = gpu();
