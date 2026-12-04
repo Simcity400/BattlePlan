@@ -555,9 +555,9 @@ fn a_killed_writer_goes_on_from_its_newest_revision_to_the_unbroken_file() {
     let expected = fs::read(whole.recording()).unwrap();
     assert_eq!(recorded(&newest(&whole.recording())), 1_440 + 101);
     let live = live_forms();
-    assert_eq!(live.len(), 44);
+    assert_eq!(live.len(), 45);
     let written = forms_in_every_run(&whole.recording());
-    assert_eq!(written, live, "every run holds the forms of the 44 history datasets written live; missing: {:?}", live.difference(&written).collect::<Vec<_>>());
+    assert_eq!(written, live, "every run holds the forms of the 45 history datasets written live; missing: {:?}", live.difference(&written).collect::<Vec<_>>());
 
     let taken = std::cell::Cell::new(0_u32);
     let taken = &taken;
