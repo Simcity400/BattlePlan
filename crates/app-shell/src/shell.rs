@@ -164,6 +164,7 @@ pub enum Done {
     BakeExited { token: Token, exit: app_state::bake::Exit },
     Watching { folder: PathBuf, result: Result<crate::watch::Watcher, String> },
     Picked { folder: crate::settings_page::Folder, path: Option<PathBuf> },
+    PickedRecording(Option<PathBuf>),
     Detected(crate::detect::Detected),
     Chosen { job: Option<app_state::files::Job> },
     Backdrop { name: String, result: Result<(), String> },
@@ -1391,6 +1392,7 @@ impl Shell {
                     let name = format!("{}.json", theme.name);
                     self.pool.run(move || Done::Chosen { job: crate::io::pick_save(crate::settings_page::EXPORT_THEME, &name).map(|to| app_state::files::Job::ExportTheme { theme, to }) }, |why| panicked("file picker", why, Done::Chosen { job: None }));
                 }
+                Act::PickRecording => self.pool.run(|| Done::PickedRecording(crate::io::pick_file(crate::chrome::OPEN_RECORDING, replay_files::recording_files::EXTENSION)), |why| panicked("file picker", why, Done::PickedRecording(None))),
                 Act::PickFolder(folder) => {
                     let start = folder.get(self.app.settings().value()).cloned();
                     self.pool.run(move || Done::Picked { folder, path: crate::io::pick_folder(folder.label(), start.as_deref()) }, move |why| panicked("folder picker", why, Done::Picked { folder, path: None }));
@@ -4298,6 +4300,8 @@ impl Shell {
             }
             Done::Chosen { job: Some(job) } => self.act(AppEvent::Files(FilesEvent::Start(job))),
             Done::Chosen { job: None } => {}
+            Done::PickedRecording(Some(path)) => self.act(AppEvent::Open(path)),
+            Done::PickedRecording(None) => {}
             Done::Backdrop { name, result } => {
                 let about = About::Fact(BACKDROP_IMAGE.into());
                 let shown = self.app.settings().value().appearance.backdrop.kind == app_state::settings::BackdropKind::Image(name);

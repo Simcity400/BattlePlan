@@ -665,6 +665,35 @@ fn the_library_opens_by_click_and_by_enter_and_refreshes_when_search_gains_focus
 }
 
 #[test]
+fn a_recording_opened_from_outside_the_library_opens_where_it_is_and_is_never_copied_or_written() {
+    let run = Run::new("open-in-place");
+    let folder = run.dir.join("library");
+    std::fs::create_dir_all(&folder).unwrap();
+    synthetic_of(&folder.join("alpha.battleplan"), b"campaign-alpha");
+    let outside = run.dir.join("elsewhere").join("outside.battleplan");
+    synthetic_of(&outside, b"campaign-outside");
+    let (bytes, modified) = (std::fs::read(&outside).unwrap(), std::fs::metadata(&outside).unwrap().modified().unwrap());
+    let lib = folder.to_string_lossy().into_owned();
+    let steps = script([vec![app(json!({ "Go": "Map" })), frames(1), json!("settle"), app(json!({ "Open": outside })), frames(1), json!("settle"), frames(2), json!("settle"), frames(2)]]);
+    let end = run.play(steps, &["--library", &lib]);
+    assert_eq!(end["app"]["shown"]["path"].as_str().map(Path::new), Some(outside.as_path()), "the recording opens from where it is: {:#}", end["app"]["shown"]);
+    assert_eq!((std::fs::read(&outside).unwrap(), std::fs::metadata(&outside).unwrap().modified().unwrap()), (bytes, modified), "and is never written");
+    let listed: Vec<String> = std::fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!(listed, ["alpha.battleplan"], "nothing is copied into the library");
+    let mut folders = vec![run.data()];
+    while let Some(at) = folders.pop() {
+        for entry in std::fs::read_dir(&at).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                assert!(!replay_files::recording_files::is_recording(&path), "nothing is imported into the data folder: {}", path.display());
+            }
+        }
+    }
+}
+
+#[test]
 fn start_up_notices_are_drawn_from_their_machine_and_dismissed_through_it() {
     let run = Run::new("notices");
     std::fs::write(config(&run).join("pages.json"), br#"{"version":99,"document":{}}"#).unwrap();
