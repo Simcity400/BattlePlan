@@ -509,7 +509,7 @@ impl Shell {
         map.restyle(&styled.logical, &styled.logical_styles);
         let wake_pool = Arc::clone(&wake);
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1)).max(1);
-        let measuring: Arc<dyn scene_marks::TextMeasure + Send + Sync> = Arc::clone(&text);
+        let measuring: Arc<dyn scene_marks::TextMeasure + Send + Sync> = text.clone();
         let mut shell = Self {
             app,
             text,
