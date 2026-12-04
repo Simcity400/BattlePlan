@@ -93,7 +93,7 @@ fn document() -> PagesDocument {
     alpha.label = "Alpha".to_owned();
     alpha.layouts.truncate(1);
     alpha.current = alpha.layouts[0].id;
-    alpha.layouts[0].placements = vec![placed(&catalogue, "factories", "race", 1, 0), placed(&catalogue, "factories", "lines", 2, 1)];
+    alpha.layouts[0].placements = vec![placed(&catalogue, "factories", "race", 1, 0), placed(&catalogue, "army-size", "race", 2, 1)];
     let mut beta = alpha.clone();
     beta.id = PageId(BETA.to_owned());
     beta.label = "Beta".to_owned();
@@ -317,7 +317,10 @@ fn held_cancel(stage: Stage, frame: u64, config: ExportConfig, name: &str) {
             let run = Run { recipe: &recipe, reader: &reader, device: &gpu_device, text: text(), art: None, published: &shared, worker: Some(worker()), control: &control, work: Work { job: 5, generation: 1 } };
             app_shell::export::run(&run, &mut hold)
         });
-        held_rx.recv().expect("the job reaches the held stage");
+        if held_rx.recv().is_err() {
+            let ended = job.join().unwrap();
+            panic!("{stage:?}: the job ended before its held stage: {:?}", ended.map(|done| done.path).map_err(|stopped| stopped.why()));
+        }
         assert_eq!(std::fs::read(&out).unwrap(), b"existing export bytes", "{stage:?}: while the job is held the existing file is untouched");
         control.cancel();
         release_tx.send(()).unwrap();

@@ -18,7 +18,7 @@ fn configure(n: u32) -> ExportEvent {
 fn the_export_job_runs_one_job_ignores_old_replies_and_never_sticks() {
     Explore::<Export> {
         seed: 0xe4b0_2700,
-        cases: 512,
+        cases: 4096,
         start: Export::default,
         decode: |export, choice, pick| {
             let t = token(&export.awaiting(), pick);
