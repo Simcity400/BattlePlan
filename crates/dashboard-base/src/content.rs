@@ -124,7 +124,6 @@ struct RecordedDefinitions {
     province_regions: Loaded<std::collections::BTreeMap<u32, Result<u32, String>>>,
     province_states: Loaded<std::collections::BTreeMap<u32, Result<u32, String>>>,
     research_folders: Loaded<Vec<dataset::definitions::ResearchFolder>>,
-    doctrines: Loaded<content_reader_military::doctrines::Database>,
     province_terrains: Loaded<std::collections::BTreeMap<u32, Result<String, String>>>,
     icons: Loaded<Arc<crate::products::equipment_icon::IconContent>>,
     variant_icons: std::sync::Mutex<std::collections::HashMap<dataset::definitions::VariantIconQuery, Result<Option<dataset::definitions::Picture>, String>>>,
@@ -168,7 +167,6 @@ impl RecordedDefinitions {
             province_regions: Default::default(),
             province_states: Default::default(),
             research_folders: Default::default(),
-            doctrines: Default::default(),
             province_terrains: Default::default(),
             icons: Default::default(),
             variant_icons: Default::default(),
@@ -440,12 +438,7 @@ impl RecordedDefinitions {
     }
 
     fn doctrines(&self) -> Result<&content_reader_military::doctrines::Database, String> {
-        loaded(&self.doctrines, || {
-            let layers = self.layers()?;
-            self.source
-                .in_scope(|| content_reader_military::doctrines::read(layers))
-                .map_err(|error| format!("The recording's doctrine definitions are unreadable: {error}"))
-        })
+        self.decoded.doctrines(self)
     }
 
     fn faction_upgrades(&self) -> Result<&Arc<content_reader_politics::faction_upgrades::Catalog>, String> {
@@ -453,17 +446,7 @@ impl RecordedDefinitions {
     }
 
     fn doctrine_icon(&self, presentation: Result<Option<&content_reader_military::doctrines::Presentation>, String>, token: &str) -> Result<Option<String>, String> {
-        match presentation {
-            Ok(Some(pres)) if !pres.icon.is_empty() => {
-                let sprite = text_of(&pres.icon, "Doctrine sprite")?;
-                match self.sprites()?.find(&sprite)? {
-                    Some(_) => Ok(Some(sprite)),
-                    None => Err(format!("doctrine {token}: sprite {sprite} is not declared in the recording's content")),
-                }
-            }
-            Ok(_) => Ok(None),
-            Err(why) => Err(why),
-        }
+        self.decoded.doctrine_icon(self, presentation, token)
     }
 }
 
@@ -989,11 +972,7 @@ impl dataset::definitions::DefinitionSource for RecordedDefinitions {
     }
 
     fn idea_categories(&self) -> Result<dataset::definitions::IdeaCategories, String> {
-        let (categories, gap) = self.politics()?.ideas.tags.categories();
-        Ok(dataset::definitions::IdeaCategories {
-            categories: categories.iter().map(recording_facts::definitions::idea_category_of).collect(),
-            gap: gap.map(ToString::to_string),
-        })
+        self.decoded.idea_categories(self)
     }
 
     fn idea_category_info(&self, name: &str) -> Result<Option<dataset::definitions::IdeaCategory>, String> {
@@ -1076,31 +1055,11 @@ impl dataset::definitions::DefinitionSource for RecordedDefinitions {
     }
 
     fn doctrine_folders(&self) -> Result<Vec<String>, String> {
-        let db = self.doctrines()?;
-        let _ = db.folder_presentation(b"")?;
-        let mut out = Vec::with_capacity(db.folder_order.len());
-        for token in &db.folder_order {
-            if let Some(pres) = db.folder_presentations.get(token) {
-                out.push(text_of(&pres.token, "Doctrine folder token")?);
-            }
-        }
-        Ok(out)
+        self.decoded.doctrine_folders(self)
     }
 
     fn doctrine_folder(&self, token: &str) -> Result<Option<dataset::definitions::DoctrineFolderInfo>, String> {
-        let db = self.doctrines()?;
-        let exact = db.folder_exact(token.as_bytes());
-        let presentation = db.folder_presentation(token.as_bytes());
-        if matches!((&exact, &presentation), (Ok(None), Ok(None))) {
-            return Ok(None);
-        }
-        let name_key = match exact {
-            Ok(Some(entry)) if !entry.name.is_empty() => text_of(&entry.name, "Doctrine folder name key").map(Some),
-            Ok(_) => Ok(None),
-            Err(why) => Err(why),
-        };
-        let icon = self.doctrine_icon(presentation, token);
-        Ok(Some(dataset::definitions::DoctrineFolderInfo { name_key, icon }))
+        self.decoded.doctrine_folder(self, token)
     }
 
     fn doctrine_grand(&self, token: &str) -> Result<Option<dataset::definitions::DoctrineChoice>, String> {

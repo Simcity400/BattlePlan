@@ -99,7 +99,7 @@ impl Hour<'_> {
         let key_cell = cell_key(row, column);
         self.written.insert(key_cell);
         let ordinal = self.table.born(key_cell);
-        self.table.set(ordinal, 0, FileCell::bytes(&key.bytes()));
+        self.table.set(ordinal, if self.totals { total_status(0) } else { 0 }, FileCell::bytes(&key.bytes()));
     }
 
     fn rank(&mut self, row: &Row) {
@@ -154,7 +154,7 @@ pub(crate) struct Keys<'k> {
 
 impl ChainWriter {
     pub(crate) fn new(cells: u32, attrs: u32, totals: bool, descriptor: &'static Descriptor, decl: &'static Decl) -> ChainWriter {
-        let key = crate::named::naming_of(decl.name).and_then(crate::named::Naming::key).filter(|_| !totals).map(column_id);
+        let key = crate::named::naming_of(decl.name).and_then(crate::named::Naming::key).map(column_id);
         ChainWriter { cells, attrs, totals, descriptor, decl, columns: Vec::new(), key, rows: Vec::new(), ids: HashSet::new(), fault: None, out: Vec::new() }
     }
 

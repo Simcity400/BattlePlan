@@ -1,8 +1,9 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use dataset::definitions::Definitions;
-use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
+use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
+use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::handover::{self, Kept, Scalars, StateKey};
 use dataset::parts::{self, Row};
 use dataset::rows::{Population, reason};
@@ -108,6 +109,76 @@ fn fixed7(raw: i128, partial: Option<&str>) -> Value {
 
 pub use dataset::definitions::{state_name, state_template_name};
 
+const BUILDING_KEY: u8 = 0;
+const STATE_KEY: u8 = 1;
+const UNSPELLED_KEY: u8 = 2;
+const NONE_KEY: u8 = 3;
+const UNRECORDED_STATE: &str = "The bombed state was not recorded.";
+
+fn building_key(token: Option<&str>, ordinal: usize) -> NameKey {
+    let paint = u64::try_from(ordinal % 10).unwrap_or(0);
+    NameKey::List(vec![NameKey::Code(BUILDING_KEY), token.map_or(NameKey::Code(UNSPELLED_KEY), |token| NameKey::Spelling(Arc::from(token))), NameKey::Id(paint)])
+}
+
+fn building_text(names: &Names, definitions: &Definitions, token: Option<&str>) -> TextValue {
+    let Some(token) = token else { return TextValue::NotRecorded(reason(BUILDING_UNSPELLED)) };
+    match definitions.building(token) {
+        Ok(Some(building)) => names.text(&building.name_key),
+        _ => names.text(token),
+    }
+}
+
+struct StatePlace<'a> {
+    state: u32,
+    custom: Option<&'a [u8]>,
+    owner: Option<&'a [u8]>,
+    unread: Option<&'a str>,
+}
+
+fn bytes_or_none(bytes: Option<&[u8]>) -> NameKey {
+    bytes.map_or(NameKey::Code(NONE_KEY), |bytes| NameKey::Bytes(Arc::from(bytes)))
+}
+
+impl StatePlace<'_> {
+    fn key(&self) -> NameKey {
+        NameKey::List(vec![
+            NameKey::Code(STATE_KEY),
+            NameKey::Id(u64::from(self.state)),
+            bytes_or_none(self.custom),
+            bytes_or_none(self.owner),
+            self.unread.map_or(NameKey::Code(NONE_KEY), |why| NameKey::Recorded(Arc::from(why))),
+        ])
+    }
+
+    fn text(&self, names: &Names, definitions: &Definitions, template: impl FnOnce(u32) -> TextValue) -> TextValue {
+        if self.state == 0 {
+            return TextValue::NotRecorded(reason(UNRECORDED_STATE));
+        }
+        if self.custom.is_some_and(|n| !n.is_empty()) || self.owner.is_some_and(|n| !n.is_empty()) {
+            return state_name(self.state, self.custom, self.owner, names, definitions);
+        }
+        match (template(self.state), self.unread) {
+            (TextValue::Known(name), Some(why)) => partial_text(name.as_str(), &format!("A custom name the state may carry is not known: {why}")),
+            (other, _) => other,
+        }
+    }
+}
+
+pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
+    let (names, definitions) = (&facts.names, &facts.definitions);
+    match key?.list() {
+        [NameKey::Code(BUILDING_KEY), token, NameKey::Id(paint)] => {
+            let paint = Paint::Series(u8::try_from(*paint).ok()?);
+            Some(Named::Cells(vec![Cell::Text(building_text(names, definitions, token.text())), Cell::Paint(paint), Cell::Empty]))
+        }
+        [NameKey::Code(STATE_KEY), NameKey::Id(state), custom, owner, unread] => {
+            let place = StatePlace { state: u32::try_from(*state).ok()?, custom: custom.bytes_of(), owner: owner.bytes_of(), unread: unread.text() };
+            Some(Named::Cells(vec![Cell::Text(place.text(names, definitions, |state| state_template_name(state, names, definitions))), Cell::Empty, Cell::Empty]))
+        }
+        _ => None,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum RowId {
     Whole(u32),
@@ -207,6 +278,7 @@ pub struct Bombing {
     seen_holders: u64,
     refused: bool,
     told: Scalars,
+    keyed: Keyed,
 }
 
 const SCALARS: u8 = handover::OWN;
@@ -278,6 +350,7 @@ impl Bombing {
             seen_holders: u64::MAX,
             refused: false,
             told: Scalars::default(),
+            keyed: Keyed::default(),
         }
     }
 
@@ -291,11 +364,17 @@ impl Bombing {
         })
     }
 
+    fn prune(&mut self) {
+        let shown: HashSet<&str> = self.shown.shown().table.rows().iter().map(|row| row.key.as_str()).collect();
+        self.keyed.retain(|row| shown.contains(row));
+    }
+
     fn settle_kept(&mut self) {
         self.damage.settle();
         self.tokens.settle();
         self.emitted.settle();
         self.unsupported_slots.settle();
+        self.keyed.settle();
     }
 
     fn reset_stretch(&mut self) {
@@ -312,6 +391,7 @@ impl Bombing {
         self.unsupported_slots.clear();
         self.seen_holders = u64::MAX;
         self.refused = false;
+        self.keyed.clear();
     }
 
     fn refuse(&mut self, why: &str) {
@@ -320,6 +400,7 @@ impl Bombing {
         self.shown.populate(Population::default());
         self.shown.refuse(Some(Arc::from(why)));
         self.refused = true;
+        self.keyed.clear();
     }
 
     fn spell(&mut self, lexical: &In<'_>, building: u32) -> bool {
@@ -366,38 +447,20 @@ impl Bombing {
         (!reasons.is_empty()).then(|| reasons.join("; "))
     }
 
-    fn resolve_state_name(&mut self, states: &In<'_>, state: u32) -> TextValue {
-        if state == 0 {
-            return TextValue::NotRecorded(reason("The bombed state was not recorded."));
-        }
-        let (custom, owner, states_why) = if !states.complete() {
-            (None, None, Some(states.refusal(TableId::States)))
-        } else if let Some(row_slot) = states.find(u128::from(state)) {
-            (states.text(self.fields.custom_name, row_slot), states.text(self.fields.owner_name, row_slot), None)
-        } else {
-            (None, None, Some(format!("Not in this recording: state {state} at this hour")))
+    fn resolve_state_name(&mut self, states: &In<'_>, state: u32) -> (TextValue, NameKey) {
+        let read = state != 0 && states.complete();
+        let refusal = (state != 0 && !states.complete()).then(|| states.refusal(TableId::States));
+        let row = read.then(|| states.find(u128::from(state))).flatten();
+        let missing = (read && row.is_none()).then(|| format!("Not in this recording: state {state} at this hour"));
+        let place = StatePlace {
+            state,
+            custom: row.and_then(|slot| states.text(self.fields.custom_name, slot)),
+            owner: row.and_then(|slot| states.text(self.fields.owner_name, slot)),
+            unread: refusal.as_deref().or(missing.as_deref()),
         };
-        if custom.is_some_and(|n| !n.is_empty()) || owner.is_some_and(|n| !n.is_empty()) {
-            return state_name(state, custom, owner, &self.names, &self.definitions);
-        }
-        let resolved = if let Some(cached) = self.state_names.get(&state) {
-            cached.clone()
-        } else {
-            let resolved = state_template_name(state, &self.names, &self.definitions);
-            self.state_names.insert(state, resolved.clone());
-            resolved
-        };
-        match (resolved, states_why) {
-            (TextValue::Known(name), Some(why)) => partial_text(name.as_str(), &format!("A custom name the state may carry is not known: {why}")),
-            (other, _) => other,
-        }
-    }
-
-    fn building_name(&self, token: &str) -> TextValue {
-        match self.definitions.building(token) {
-            Ok(Some(building)) => self.names.text(&building.name_key),
-            _ => self.names.text(token),
-        }
+        let (names, definitions, memo) = (&self.names, &self.definitions, &mut self.state_names);
+        let text = place.text(names, definitions, |state| memo.entry(state).or_insert_with(|| state_template_name(state, names, definitions)).clone());
+        (text, place.key())
     }
 
     fn emit_slot(&mut self, slot: u32, holders: &Holders, states: &In<'_>) {
@@ -466,10 +529,10 @@ impl Bombing {
         next_ids.push(whole_id);
 
         for (ordinal, (building_id, building_sum, state_rows)) in buildings.into_iter().enumerate() {
-            let (part_key, building_name) = match self.tokens.get(&building_id) {
-                Some(token) => (format!("building:{token}"), self.building_name(token)),
-                None => (format!("building:{building_id}"), TextValue::NotRecorded(reason(BUILDING_UNSPELLED))),
-            };
+            let token = self.tokens.get(&building_id).map(String::as_str);
+            let part_key = token.map_or_else(|| format!("building:{building_id}"), |token| format!("building:{token}"));
+            let building_name = building_text(&self.names, &self.definitions, token);
+            let building_named = building_key(token, ordinal);
             let paint = Paint::Series(u8::try_from(ordinal % 10).unwrap_or(0));
             let b_row = Row {
                 owner,
@@ -482,12 +545,13 @@ impl Bombing {
                 composition: None,
             };
             let b_id = RowId::Building(slot, building_id);
+            self.keyed.set(&b_row.key(), building_named);
             self.shown.set(b_id, b_row.key(), b_row.cells());
             next_ids.push(b_id);
 
             for (state_id, state_sum) in state_rows {
                 let s_key = format!("state:{state_id}");
-                let s_name = self.resolve_state_name(states, state_id);
+                let (s_name, s_named) = self.resolve_state_name(states, state_id);
                 let s_row = Row {
                     owner,
                     parent: Some(part_key.as_str()),
@@ -499,6 +563,7 @@ impl Bombing {
                     composition: None,
                 };
                 let s_id = RowId::State(slot, building_id, state_id);
+                self.keyed.set(&s_row.key(), s_named);
                 self.shown.set(s_id, s_row.key(), s_row.cells());
                 next_ids.push(s_id);
             }
@@ -644,15 +709,19 @@ impl Fold for Bombing {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        let taken = self.shown.take(out);
+        self.prune();
         self.settle_kept();
-        self.shown.take(out)
+        taken
     }
 
 
     fn settle(&mut self) -> bool {
 
+        let settled = self.shown.settle();
+        self.prune();
         self.settle_kept();
-        self.shown.settle()
+        settled
 
     }
 
@@ -675,10 +744,11 @@ impl Fold for Bombing {
             && self.tokens.export(TOKENS, out, put_token)
             && self.emitted.export(EMITTED, out, put_ids)
             && self.unsupported_slots.export(UNSUPPORTED, out, put_unit)
+            && self.keyed.export(out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[SCALARS, handover::SHOWN, DAMAGE, TOKENS, EMITTED, UNSUPPORTED])?;
+        handover::claimed(records, &[SCALARS, handover::SHOWN, DAMAGE, TOKENS, EMITTED, UNSUPPORTED, handover::KEYS])?;
         let mut scalars = handover::of(records, SCALARS);
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the bombing damage's loose fields are not one record".to_owned());
@@ -690,7 +760,8 @@ impl Fold for Bombing {
         self.damage.import(DAMAGE, records, damage_of)?;
         self.tokens.import(TOKENS, records, token_of)?;
         self.emitted.import(EMITTED, records, ids_of)?;
-        self.unsupported_slots.import(UNSUPPORTED, records, unit_of)
+        self.unsupported_slots.import(UNSUPPORTED, records, unit_of)?;
+        self.keyed.import(records)
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
@@ -700,6 +771,15 @@ impl Fold for Bombing {
         let tokens = self.tokens.changed(TOKENS, out, put_token);
         let emitted = self.emitted.changed(EMITTED, out, put_ids);
         let unsupported = self.unsupported_slots.changed(UNSUPPORTED, out, put_unit);
-        scalars && shown && damage && tokens && emitted && unsupported
+        let keyed = self.keyed.changed(out);
+        scalars && shown && damage && tokens && emitted && unsupported && keyed
+    }
+
+    fn keys(&self) -> Option<&Keyed> {
+        Some(&self.keyed)
+    }
+
+    fn keys_mut(&mut self) -> Option<&mut Keyed> {
+        Some(&mut self.keyed)
     }
 }
