@@ -226,7 +226,7 @@ fn synthetic_pacts_campaign(countries: u32, hours: u32) -> Campaign {
                 rows.push(RelationTupleRow { owner_country: 4000 + a, target_country: 4000 + b, type_id: NON_AGGRESSION_PACT, ordinal: 0, first_country: 4000 + a, second_country: 4000 + b, start_hour: 0, end_hour: 0, cancel: 0, retired: 0 });
             }
             if a % 3 == 0 && h >= 12 {
-                rows.push(RelationTupleRow { owner_country: 4000 + a, target_country: 4000 + b, type_id: GUARANTEE, ordinal: 0, first_country: 4000 + a, second_country: 4000 + b, start_hour: 12, end_hour: 0, cancel: 0, retired: 0 });
+                rows.push(RelationTupleRow { owner_country: 4000 + a, target_country: 4000 + b, type_id: GUARANTEE, ordinal: 0, first_country: 4000 + a, second_country: 4000 + b, start_hour: 12, end_hour: 600, cancel: 0, retired: 0 });
             }
             if a % 4 == 0 && (h / 24) % 2 == 1 {
                 rows.push(RelationTupleRow { owner_country: 4000 + a, target_country: 4000 + b, type_id: MILITARY_ACCESS, ordinal: 0, first_country: 4000 + a, second_country: 4000 + b, start_hour: ((h / 24) * 24) as i32, end_hour: 0, cancel: 0, retired: 0 });
@@ -252,7 +252,7 @@ fn diplomacy_pacts_stored_bytes_and_version_pin() {
     let registration = dataset::Registration::Stream(&native_diplomacy::pacts::DATASET);
     let instance = native_diplomacy::pacts::PACTS.instance(native_diplomacy::pacts::PACTS.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[24, 48]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "1035 bytes 6b9e0eeeaa3fb73280cbba6c7ebb44ae7660270866c4a5db99a83a92ece86f69");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 2, "1107 bytes c1099790dc8ac6f19a51c16be4f9d9d79f41646bd4b1bb6b3c88a1ac2cac4bfa");
 }
 
 #[test]

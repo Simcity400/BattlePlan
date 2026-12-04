@@ -8,16 +8,23 @@ use widget_bars::{BarsBuilder, BarsModel, Who};
 use widget_core::model::{Cell, Column, Paint, Table, Valid};
 use widget_core::{Direction, Format, Value};
 
-use crate::faction_strength::{FACTORIES, FACTION_STRENGTH, MEASURE_PARAM, Measure, RULE_PARAM, TERRITORY_MEASURE_PARAM, measure};
+use crate::faction_strength::{COUNT_PARAM, FACTORIES, FACTION_STRENGTH, MEASURE_PARAM, Measure, RULE_PARAM, TERRITORY_MEASURE_PARAM, measure};
 use crate::factions::FACTION_NAMES;
 
 const NO_FACTIONS: &str = "This view reads faction names (wars.faction-names), and it was not read";
 const NO_VALUE: &str = "The dataset holds no value for this faction at this hour";
+pub const AREA_NOTE: &str = "Map area exaggerates territory near the poles.";
 
 pub const MEASURE: OptionSpec = OptionSpec {
     name: "measure",
     label: "Measure",
     kind: OptionKind::Choice { choices: &[("factories", "Factories"), ("territory", "Territory")], default: "factories" },
+};
+
+pub const COUNT: OptionSpec = OptionSpec {
+    name: "count",
+    label: "Factory count",
+    kind: OptionKind::Choice { choices: &[("free", "Available"), ("built", "Built"), ("topBar", "Top bar")], default: "free" },
 };
 
 pub const TERRITORY_MEASURE: OptionSpec = OptionSpec {
@@ -35,13 +42,14 @@ pub const RULE: OptionSpec = OptionSpec {
     kind: OptionKind::Choice { choices: &[("controlled", "Controlled"), ("owned", "Owned")], default: "controlled" },
 };
 
-pub const OPTIONS: &[OptionSpec] = &[MEASURE, TERRITORY_MEASURE, RULE];
+pub const OPTIONS: &[OptionSpec] = &[MEASURE, COUNT, TERRITORY_MEASURE, RULE];
 
 pub const READS: &[Read] = &[
     Read {
         dataset: &FACTION_STRENGTH,
         params: &[
             (MEASURE_PARAM.name, Param::Option("measure")),
+            (COUNT_PARAM.name, Param::Option("count")),
             (TERRITORY_MEASURE_PARAM.name, Param::Option("territoryMeasure")),
             (RULE_PARAM.name, Param::Option("rule")),
         ],
@@ -50,7 +58,7 @@ pub const READS: &[Read] = &[
 ];
 
 pub fn chosen(options: &Options) -> Measure {
-    measure(options.choice(MEASURE.name), options.choice(TERRITORY_MEASURE.name), options.choice(RULE.name))
+    measure(options.choice(MEASURE.name), options.choice(COUNT.name), options.choice(TERRITORY_MEASURE.name), options.choice(RULE.name))
 }
 
 fn faction_labels(beside: &Beside<'_>) -> Labels {
@@ -72,6 +80,9 @@ fn race(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
     let shown = chosen(options);
     let mut b = BarsBuilder::race(hour, shown.label, Format::Integer);
     b.unit(shown.unit).sorted(Direction::Descending).ranked();
+    if shown.field.is_some_and(|field| field.ends_with("_area")) {
+        b.info(AREA_NOTE);
+    }
     for row in table.rows() {
         let Some(faction_id) = row.cells[key_col].int().map(|k| k as u64) else { continue };
         let (name, paint, _) = names.who(faction_id);
@@ -163,5 +174,17 @@ mod tests {
         assert!(matches!(m85.rows.cell(grey_row, val_col), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains(&tag(5))));
 
         assert!(at_hour(101).unwrap_err().contains("action members"), "blind hour refuses with the table's reason");
+        assert_eq!(m10.spec.0.info, None, "no note under a factory count");
+
+        let territory = |measure: &str| {
+            let given = [("measure", "territory"), ("territoryMeasure", measure)].map(|(name, value)| (name.to_owned(), views::OptionValue::Choice(Arc::from(value))));
+            let sides = [faction_names_side(10)];
+            let beside = Beside::new(RACE.beside(), &sides);
+            let state = series_state(&FACTION_STRENGTH, &BTreeMap::from([(EMBER, Held::Value(4))]));
+            let labeled = label_state(&state, &beside);
+            project(&RACE.options(given).unwrap(), &labeled, &dataset::rows::population(&labeled), &beside, 10).unwrap().spec.0.info.clone()
+        };
+        assert_eq!(territory("area").as_deref(), Some(AREA_NOTE), "map area carries its note under the bars");
+        assert_eq!(territory("states"), None);
     }
 }

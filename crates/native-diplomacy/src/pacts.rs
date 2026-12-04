@@ -14,10 +14,10 @@ use widget_core::model::{Cell, Column, Paint, RowKey};
 
 pub static PACTS: Descriptor = Descriptor {
     name: "diplomacy.pacts",
-    version: 1,
+    version: 2,
     title: "Diplomatic agreements",
     shape: Shape::History,
-    key: "Normalized agreement key (first_slot << 48 | second_slot << 32 | kind_token) with lane (first_slot << 32 | second_slot) for active agreements between distinct held country slots; offer relations are merged into their access kind with endpoints reversed, mutual non-aggression pacts are canonicalized by slot order, and relations shown in other views are excluded",
+    key: "Normalized agreement key (first_slot << 48 | second_slot << 32 | kind_token) with lane (first_slot << 32 | second_slot) for active agreements between distinct held country slots; offer relations are merged into their access kind with endpoints reversed, mutual non-aggression pacts are canonicalized by slot order, and relations shown in other views are excluded; a run's id holds the agreement's start hour (0 where not written) in its low 32 bits and, where the game dates an end later than the start, that end hour in its high 32 bits, so a changed end date is a new run",
     columns: &[],
     cadence: Cadence::Hourly,
     content: false,
@@ -42,7 +42,7 @@ const PACTS_INPUTS: [Input; 4] = [
     HOLDER_TABLES[0],
     HOLDER_TABLES[1],
     Input { table: TableId::CountryLinks, columns: &["canonical_slot"], keyed: false },
-    Input { table: TableId::RelationTuples, columns: &["first_country", "second_country", "start_hour"], keyed: false },
+    Input { table: TableId::RelationTuples, columns: &["first_country", "second_country", "start_hour", "end_hour"], keyed: false },
 ];
 
 const KINDS_INPUTS: [Input; 2] = [
@@ -61,7 +61,7 @@ pub static KINDS_DATASET: Dataset = Dataset {
     open: |_, facts| Box::new(PactKinds::new(Arc::clone(&facts.names))),
 };
 
-pub const UNREADABLE: &str = "RelationTuples holds an agreement whose endpoints or start date are not recorded at this hour";
+pub const UNREADABLE: &str = "RelationTuples holds an agreement whose endpoints, start or end date are not recorded at this hour";
 pub const SLOT_OVERFLOW: &str = "A country's holder slot exceeds the 16-bit key capacity of diplomacy.pacts";
 
 fn open_pacts(_: &Instance, _: &Facts) -> Box<dyn Stream> {
@@ -88,6 +88,17 @@ pub const fn pact_kind(key: u64) -> u32 {
     (key & (u32::MAX as u64)) as u32
 }
 
+pub const fn pact_id(start: i32, end: i32) -> i64 {
+    let start = if start > 0 { start } else { 0 };
+    let expires = if end > start { end as i64 } else { 0 };
+    (expires << 32) | start as i64
+}
+
+pub const fn pact_expires(id: i64) -> Option<i32> {
+    let expires = (id >> 32) as i32;
+    if expires > 0 { Some(expires) } else { None }
+}
+
 pub fn kinds_columns() -> Vec<Column> {
     PACT_KINDS.columns.iter().map(|c| Column::new(c.key, c.label)).collect()
 }
@@ -112,12 +123,12 @@ fn kind_paint(kind: u32) -> Paint {
 
 pub struct Pacts {
     out: HistoryOut,
-    cols: [usize; 4],
+    cols: [usize; 5],
     holding: Holding,
     seen_holding: u64,
     links: HashMap<u32, u32>,
     links_complete: bool,
-    rows: BTreeMap<u128, (u32, u32, i32)>,
+    rows: BTreeMap<u128, (u32, u32, i32, i32)>,
     placed: BTreeSet<u64>,
 }
 
@@ -130,6 +141,7 @@ impl Default for Pacts {
                 fold::column(TableId::RelationTuples, "first_country"),
                 fold::column(TableId::RelationTuples, "second_country"),
                 fold::column(TableId::RelationTuples, "start_hour"),
+                fold::column(TableId::RelationTuples, "end_hour"),
             ],
             holding: Holding::default(),
             seen_holding: u64::MAX,
@@ -200,8 +212,8 @@ impl Pacts {
     }
 
     fn place(&mut self, hour: i32, was_dark: bool) {
-        let mut next: BTreeMap<u64, (u64, i32)> = BTreeMap::new();
-        for (&raw_key, &(raw_first, raw_second, start_hour)) in &self.rows {
+        let mut next: BTreeMap<u64, (u64, i32, i32)> = BTreeMap::new();
+        for (&raw_key, &(raw_first, raw_second, start_hour, end_hour)) in &self.rows {
             let raw_kind = ((raw_key >> 16) & u128::from(u32::MAX)) as u32;
             let (Some(a), Some(b)) = (self.resolve(raw_first), self.resolve(raw_second)) else {
                 continue;
@@ -216,14 +228,17 @@ impl Pacts {
             let key = pact_key(first, second, kind);
             let lane = pact_lane(first, second);
             next.entry(key)
-                .and_modify(|(_, existing)| *existing = prefer_start(*existing, start_hour))
-                .or_insert((lane, start_hour));
+                .and_modify(|(_, existing, end)| {
+                    *existing = prefer_start(*existing, start_hour);
+                    *end = (*end).max(end_hour);
+                })
+                .or_insert((lane, start_hour, end_hour));
         }
         for &gone in self.placed.iter().filter(|key| !next.contains_key(key)) {
             self.out.absent(gone);
         }
-        for (&key, &(lane, start)) in &next {
-            let id = if start > 0 { i64::from(start) } else { 0 };
+        for (&key, &(lane, start, end)) in &next {
+            let id = pact_id(start, end);
             let began = if start > 0 { start == hour } else { !was_dark && !self.placed.contains(&key) };
             self.out.present(key, lane, id, began);
         }
@@ -259,15 +274,16 @@ impl Stream for Pacts {
             let first = tuples.number(self.cols[1], slot).and_then(|v| u32::try_from(v).ok());
             let second = tuples.number(self.cols[2], slot).and_then(|v| u32::try_from(v).ok());
             let start = tuples.number(self.cols[3], slot).and_then(|v| i32::try_from(v).ok());
-            let (Some(first), Some(second), Some(start)) = (first, second, start) else {
+            let end = tuples.number(self.cols[4], slot).and_then(|v| i32::try_from(v).ok());
+            let (Some(first), Some(second), Some(start), Some(end)) = (first, second, start, end) else {
                 self.dark(Dark::Blind(Arc::from(UNREADABLE)));
                 return;
             };
-            read.push((key, (first, second, start)));
+            read.push((key, (first, second, start, end)));
         }
         let mut rows_changed = false;
         if listing {
-            let next_rows: BTreeMap<u128, (u32, u32, i32)> = read.into_iter().collect();
+            let next_rows: BTreeMap<u128, (u32, u32, i32, i32)> = read.into_iter().collect();
             if next_rows != self.rows {
                 self.rows = next_rows;
                 rows_changed = true;
@@ -530,7 +546,7 @@ mod tests {
                 1 => vec![
                     tuple(101, 102, NON_AGGRESSION_PACT, 101, 102, 0),
                     tuple(101, 103, GUARANTEE, 101, 103, 1),
-                    tuple(103, 101, EMBARGO, 103, 101, 0),
+                    RelationTupleRow { end_hour: 30, ..tuple(103, 101, EMBARGO, 103, 101, 0) },
                 ],
                 2 => vec![
                     tuple(101, 102, NON_AGGRESSION_PACT, 101, 102, 0),
@@ -575,12 +591,24 @@ mod tests {
         let emb = find(pact_key(3, 1, EMBARGO));
         assert_eq!(emb.len(), 1);
         assert_eq!((emb[0].start, emb[0].end, emb[0].held_before, emb[0].unseen), (1, Some(1), false, false));
+        assert_eq!(pact_expires(emb[0].id), Some(30), "the game's end date rides on the run");
+        assert!(guar.iter().chain(&nap).all(|run| pact_expires(run.id).is_none()), "an agreement the game gives no end date has no expiry");
 
         let late = find(pact_key(2, 3, GUARANTEE));
         assert_eq!(late.len(), 1);
         assert_eq!((late[0].start, late[0].end, late[0].held_before), (7, None, false));
 
         bake::testing::check_dataset(&campaign, dataset::Registration::Stream(&DATASET), &instance, &[2, 4]).unwrap();
+    }
+
+    #[test]
+    fn a_pacts_run_id_holds_its_start_and_an_end_later_than_the_start() {
+        assert_eq!((pact_id(12, 0), pact_expires(pact_id(12, 0))), (12, None), "no end date keeps the id the start hour");
+        assert_eq!(pact_expires(pact_id(12, 300)), Some(300));
+        assert_eq!(pact_id(12, 300) & i64::from(u32::MAX), 12, "the start stays in the low half");
+        assert_eq!(pact_expires(pact_id(12, 12)), None, "an end not later than the start is no expiry");
+        assert_eq!(pact_expires(pact_id(-5, 40)), Some(40), "an unwritten start still carries a written end");
+        assert_ne!(pact_id(12, 300), pact_id(12, 400), "a changed end date is a new run");
     }
 
     #[test]
