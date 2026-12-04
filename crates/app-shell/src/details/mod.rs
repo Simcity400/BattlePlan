@@ -8,6 +8,7 @@ pub mod layout;
 pub mod leaders;
 pub mod naval_battle;
 pub mod production;
+pub mod reader;
 pub mod reading;
 pub mod research;
 pub mod table_windows;
@@ -30,10 +31,23 @@ pub struct Spec {
 pub const SPECS: &[Spec] = &[flow::SPEC, battle::LAND_SPEC, battle::NAVAL_SPEC, battle::SINKING_SPEC, leaders::SPEC, research::SLOT_SPEC, research::DOCTRINE_SPEC, production::PRODUCED_SPEC, production::LINE_SPEC];
 
 pub fn spec(endpoint: &str) -> Option<&'static Spec> {
-    SPECS.iter().find(|spec| spec.endpoint == endpoint).or_else(|| game::spec(endpoint))
+    SPECS.iter().chain(&reader::SPECS).find(|spec| spec.endpoint == endpoint).or_else(|| game::spec(endpoint))
 }
 
-pub const NATIVE_ONLY: [&str; 7] = [game::ENDPOINTS[0], game::ENDPOINTS[1], game::ENDPOINTS[2], research::ENDPOINTS[0], research::ENDPOINTS[1], production::ENDPOINTS[0], production::ENDPOINTS[1]];
+pub const NATIVE_ONLY: [&str; 12] = [
+    game::ENDPOINTS[0],
+    game::ENDPOINTS[1],
+    game::ENDPOINTS[2],
+    research::ENDPOINTS[0],
+    research::ENDPOINTS[1],
+    production::ENDPOINTS[0],
+    production::ENDPOINTS[1],
+    reader::ENDPOINTS[0],
+    reader::ENDPOINTS[1],
+    reader::ENDPOINTS[2],
+    reader::ENDPOINTS[3],
+    reader::ENDPOINTS[4],
+];
 
 pub fn withheld(native: bool) -> &'static [&'static str] {
     if native { &[] } else { &game::ENDPOINTS }

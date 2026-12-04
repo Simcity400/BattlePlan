@@ -186,6 +186,7 @@ pub enum Done {
     GameComposed(crate::details::game::Reply),
     LeaderDossier { id: app_state::details::DetailId, ticket: app_state::details::Ticket, result: app_state::details::Read<native_land::detail::leaders::CommanderDossier> },
     TableWindow(crate::details::table_windows::Delivered),
+    ReaderWindow { id: app_state::details::DetailId, ticket: u64, live: Option<Arc<dashboard_engine::Live>>, facts: widget_core::tooltip::Tooltip },
     Panicked { job: &'static str, why: String, then: Box<Done> },
 }
 
@@ -349,6 +350,7 @@ pub struct Shell {
     leaders: crate::details::leaders::Leaders,
     tables: crate::details::table_windows::TableWindows,
     leader_pressed: Option<(app_state::details::DetailId, crate::details::leaders::Hit)>,
+    reader_windows: crate::details::reader::Readers,
     exit: bool,
 }
 
@@ -617,6 +619,7 @@ impl Shell {
             games: crate::details::game::Games::default(),
             leaders: crate::details::leaders::Leaders::default(),
             tables: crate::details::table_windows::TableWindows::default(),
+            reader_windows: crate::details::reader::Readers::default(),
             leader_pressed: None,
             exit: false,
             gpu,
@@ -1090,6 +1093,7 @@ impl Shell {
         self.games_pass();
         self.leaders_pass();
         self.tables_pass();
+        self.reader_windows_pass();
         let lend = if self.details_shown() { self.battles.lend(self.app.details()) } else { None };
         if location == Location::Map || lend.is_some() {
             self.map_pass(sample, input.focused, lend.as_ref());
@@ -2808,6 +2812,25 @@ impl Shell {
         }
     }
 
+    fn reader_windows_pass(&mut self) {
+        let Some(role) = self.app.campaigns().shown_role() else { return };
+        let Some((_, branch)) = self.app.campaigns().shown() else { return };
+        let Some(reader) = self.readers.get(&role).map(Arc::clone) else { return };
+        let branch = branch.id;
+        for job in self.reader_windows.follow(self.app.details()) {
+            let reader = Arc::clone(&reader);
+            let (id, ticket, hour) = (job.id, job.ticket, job.hour);
+            let title = crate::details::reader::title(&job.endpoint).unwrap_or_default();
+            self.pool.run(
+                move || {
+                    let (live, facts) = crate::details::reader::run(&job, || reader.native().ok_or_else(|| crate::details::reader::NO_READER.to_owned())?.live(branch));
+                    Done::ReaderWindow { id, ticket, live, facts }
+                },
+                move |why| Done::ReaderWindow { id, ticket, live: None, facts: crate::details::reader::missing(title, hour, &why) },
+            );
+        }
+    }
+
     fn read_leader(&mut self, want: crate::details::leaders::Wanted) {
         let Some(role) = self.app.campaigns().shown_role() else { return };
         let Some((_, branch)) = self.app.campaigns().shown() else { return };
@@ -3051,7 +3074,7 @@ impl Shell {
             (Some(facts), _, _) => facts.title.clone(),
             (None, Some(title), _) => title.to_owned(),
             (None, None, crate::details::leaders::DETAIL) => crate::details::leaders::TITLE.to_owned(),
-            (None, None, _) => crate::details::game::title(&endpoint).or_else(|| crate::details::table_windows::title(&endpoint)).map_or_else(|| subject.clone(), str::to_owned),
+            (None, None, _) => crate::details::game::title(&endpoint).or_else(|| crate::details::table_windows::title(&endpoint)).or_else(|| crate::details::reader::title(&endpoint)).map_or_else(|| subject.clone(), str::to_owned),
         };
         let opening = app_state::details::Opening { endpoint: endpoint.clone(), subject: subject.clone(), title, from, source, size: spec.size, fit: spec.fit, shown, hour, stamp: self.dashboard.generation(), parent: None, pauses: spec.pauses, playing: false };
         self.act(AppEvent::Details(DetailsEvent::Open(opening)));
@@ -3064,6 +3087,11 @@ impl Shell {
             && let Some(window) = self.app.details().windows().iter().find(|window| window.endpoint == endpoint && window.subject == subject && window.hour == hour)
         {
             self.details.adopt(window.id, facts);
+        }
+        if crate::details::reader::kind(&endpoint).is_some()
+            && let Some(window) = self.app.details().windows().iter().find(|window| window.endpoint == endpoint && window.subject == subject && window.hour == hour)
+        {
+            self.details.adopt(window.id, Arc::new(crate::details::reader::busy(&window.title, hour)));
         }
         self.redraw = true;
     }
@@ -4364,6 +4392,12 @@ impl Shell {
             Done::TableWindow(delivered) => {
                 self.tables.delivered(delivered);
                 self.redraw = true;
+            }
+            Done::ReaderWindow { id, ticket, live, facts } => {
+                if self.reader_windows.loaded(id, ticket, live) {
+                    self.details.replace(id, Arc::new(facts));
+                    self.redraw = true;
+                }
             }
             Done::Moved { role, event } => self.step(AppEvent::Campaign(role, event), &mut queue).map_or((), drop),
             Done::FoldersChecked { token, refused } => self.step(AppEvent::FoldersChecked { token, refused }, &mut queue).map_or((), drop),
