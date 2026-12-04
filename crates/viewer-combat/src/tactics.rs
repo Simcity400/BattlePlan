@@ -3363,7 +3363,12 @@ mod tests {
         content.set_count_names(CountTriggerNames::default());
         let mut recorded = countries(tokens);
         recorded.extend(tables);
-        let mut context = context_in(&detail, &content, &aliases, frame(recorded));
+        let declared = Box::leak(Box::new(content_reader_key_names::country_tags::TagIndex {
+            files: BTreeMap::from([("TST".to_owned(), "countries/TST.txt".to_owned())]),
+            skipped: Vec::new(),
+        }));
+        let facts = ContentFacts { country_tags: Ok(declared), ..facts(&content) };
+        let mut context = context_with(&detail, &content, &aliases, frame(recorded), facts);
         context.first_countries[0] = Some(10);
         context.tokens = tokens.iter().map(|(literal, id)| (*id, *literal)).collect();
         let definition = content.registry[0]
