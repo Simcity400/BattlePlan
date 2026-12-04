@@ -320,8 +320,11 @@ fn doctrine() -> MeterModel {
         .threshold(known(50), Some(text("Breakthrough")))
         .threshold(known(100), Some(text("Blitz")))
         .threshold(known(200), Some(text("Modern Blitzkrieg")))
+        .fact("Units\u{2019} daily gain", text("+1.2 a day"))
+        .fact("Completed subdoctrines", text("Mobile Infantry"))
         .detail("doctrine:armored_spearhead");
-    b.meter("land|1", Who::named("No subdoctrine chosen"), Value::NotApplicable(reason("No subdoctrine is chosen on this track.")), Value::NotApplicable(reason("No subdoctrine is chosen on this track."))).note(text("20 banked"));
+    b.meter("land|1", Who::named("No subdoctrine chosen"), Value::NotApplicable(reason("No subdoctrine is chosen on this track.")), Value::NotApplicable(reason("No subdoctrine is chosen on this track."))).note(text("20 banked"))
+        .fact("Completed subdoctrines", text("Mobile Infantry"));
     b.section("orbital", text("Orbital Warfare"));
     b.meter("orbital|0", Who::named("Drop Assault"), Value::NotRecorded(reason("Doctrine mastery not recorded")), known(100)).threshold(known(100), Some(text("Shock Drop")));
     b.build().unwrap().into_model()
@@ -348,6 +351,14 @@ fn doctrine_mastery_ports_its_thresholds_figures_and_missing_mastery() {
     assert_eq!(tip.title, "Armored Spearhead");
     assert!(tip.rows.iter().any(|r| r.label == "Blitz" && r.value == TipValue::Figure("100, reached".into())), "{:?}", tip.rows);
     assert!(tip.rows.iter().any(|r| r.label == "A day" && r.value == TipValue::Text("+1.5 a day".into())), "{:?}", tip.rows);
+    assert!(tip.rows.iter().any(|r| r.label == "Units\u{2019} daily gain" && r.value == TipValue::Text("+1.2 a day".into())), "{:?}", tip.rows);
+    assert!(tip.rows.iter().any(|r| r.label == "Completed subdoctrines" && r.value == TipValue::Text("Mobile Infantry".into())), "{:?}", tip.rows);
+    assert!(armour.row.spoken.spoken.contains("+1.2 a day"), "{}", armour.row.spoken.spoken);
+    let facts: Vec<_> = m.rows.columns().iter().filter(|c| c.key.starts_with(col::FACT)).map(|c| (c.key.to_string(), c.label.to_string())).collect();
+    let want = [("fact:0", "Units\u{2019} daily gain"), ("fact:1", "Completed subdoctrines")].map(|(k, l)| (k.to_owned(), l.to_owned()));
+    assert_eq!(facts, want, "one column per label, in first-seen order");
+    let orbital = crate::tooltip(&m, &d.layout, &MeterTarget::Row(RowKey::from("orbital|0"))).unwrap();
+    assert!(!orbital.rows.iter().any(|r| r.label == "Completed subdoctrines"), "a meter without the fact shows no row: {:?}", orbital.rows);
 }
 
 #[test]
