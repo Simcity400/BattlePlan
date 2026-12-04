@@ -758,6 +758,17 @@ fn the_legend_never_drops_what_explains_a_mark() {
             assert!(placed.ramp && swatches.len() == 2, "wide: the state, ramp and the word all fit: {swatches:?}");
         }
     }
+    for mode in [scene_style::Mode::Dark, scene_style::Mode::Light] {
+        let kit = Kit::of(mode);
+        let d = draw::<HeatMatrix>(&kit, &m, None, &MatrixState::default(), body(1200.0, 400.0));
+        let fine: Vec<[f32; 4]> = d.scene.draw_list().iter().filter(|(r, _)| r.kind == scene_marks::record::kind::HATCH && r.b[0] == kit.styles.missing.cell_hatch_pitch).map(|(r, _)| r.a).collect();
+        let at = |r: Rect| fine.contains(&[r.x0, r.y0, r.x1, r.y1]);
+        let missing = d.layout.visible.iter().flat_map(|p| &p.cells).find(|c| c.look == CellLook::Missing).expect("the unread cell");
+        assert!(at(missing.rect), "{mode:?}: a missing cell is hatched, so it never reads as a low value");
+        let key = d.layout.legend_marks.marks.iter().find_map(|k| if let Mark::Swatch { rect, look: Sample::Missing, .. } = k { Some(*rect) } else { None }).expect("the missing key");
+        assert!(at(key), "{mode:?}: the missing key shows the same hatch as the cell it keys");
+        assert_eq!(fine.len(), 2, "{mode:?}: only the missing cell and its key are hatched");
+    }
     let cx = kit.cx();
     let ground = cx.ink(cx.styles.missing.hatch_ground);
     let key = widget_core::paint::swatch(ground, 2.0, &cx);

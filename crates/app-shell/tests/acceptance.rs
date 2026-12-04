@@ -1402,13 +1402,16 @@ fn discarding_and_resetting_an_edited_layout_ask_first() {
     let steps = script([
         opened(&recording),
         vec![json!({ "press": EDIT }), frames(2), json!({ "press": format!("{MOVE_OR_RESIZE} “{title}”") }), frames(2), json!({ "key": { "name": "ArrowDown", "shift": true } }), frames(2), json!({ "press": DISCARD }), frames(2), json!({ "snapshot": run.path("asking.json") }), json!({ "press": CONFIRM_DISCARD }), frames(2), json!({ "snapshot": run.path("discarded.json") })],
-        vec![json!({ "press": EDIT }), frames(2), json!({ "press": RESET }), frames(2), json!({ "snapshot": run.path("reset.json") }), json!({ "press": CONFIRM_RESET }), frames(2), json!({ "press": DISCARD }), frames(2)],
+        vec![json!({ "press": EDIT }), frames(2), json!({ "press": format!("{MOVE_OR_RESIZE} “{title}”") }), frames(2), json!({ "key": { "name": "ArrowDown", "shift": true } }), frames(2), json!({ "press": RESET }), frames(2), json!({ "snapshot": run.path("reset.json") }), json!({ "press": CONFIRM_RESET }), frames(2), json!({ "press": DISCARD }), frames(2), json!({ "press": CONFIRM_DISCARD }), frames(2)],
+        vec![json!({ "press": EDIT }), frames(2), json!({ "press": RESET }), frames(2), json!({ "snapshot": run.path("reset-clean.json") }), json!({ "press": DISCARD }), frames(2), json!({ "press": CONFIRM_DISCARD }), frames(2)],
     ]);
     let end = run.play(steps, &[]);
     assert_eq!(run.snapshot("asking.json")["app"]["page"]["state"], "confirming-discard");
     let discarded = run.snapshot("discarded.json");
     assert_eq!(discarded["app"]["page"]["state"], "viewing");
     assert_eq!(discarded["app"]["page"]["widgets"], probe["app"]["page"]["widgets"], "nothing moved");
+    let clean = run.snapshot("reset-clean.json");
+    assert_eq!((&clean["app"]["page"]["state"], &clean["app"]["page"]["unsaved"]), (&json!("editing"), &json!(true)), "with nothing unsaved a reset happens without asking");
     assert_eq!(run.snapshot("reset.json")["app"]["page"]["state"], "confirming-reset");
     assert_ne!(end["app"]["page"]["state"], "editing", "{:#}", end["app"]["page"]["state"]);
 }

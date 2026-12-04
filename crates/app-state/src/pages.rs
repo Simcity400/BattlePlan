@@ -615,9 +615,9 @@ impl Pages {
             (Edit::Editing { panel: Panel::Closed, .. }, PagesEvent::Done) => self.set_edit(Edit::Viewing),
             (Edit::Editing { draft, panel: Panel::Closed | Panel::Naming { .. } }, PagesEvent::Discard) if dirty => self.set_edit(Edit::Editing { draft, panel: Panel::ConfirmDiscard }),
             (Edit::Editing { panel: Panel::Closed, .. }, PagesEvent::Discard) => self.set_edit(Edit::Viewing),
-            (Edit::Editing { draft, panel: Panel::Closed }, PagesEvent::Reset) => self.set_edit(Edit::Editing { draft, panel: Panel::ConfirmReset }),
+            (Edit::Editing { draft, panel: Panel::Closed }, PagesEvent::Reset) if dirty => self.set_edit(Edit::Editing { draft, panel: Panel::ConfirmReset }),
             (Edit::Editing { panel: Panel::ConfirmDiscard, .. }, PagesEvent::Confirm) => self.set_edit(Edit::Viewing),
-            (Edit::Editing { panel: Panel::ConfirmReset, .. }, PagesEvent::Confirm) => {
+            (Edit::Editing { panel: Panel::Closed, .. }, PagesEvent::Reset) | (Edit::Editing { panel: Panel::ConfirmReset, .. }, PagesEvent::Confirm) => {
                 let draft = self.catalogue.defaults(&page);
                 self.new_era(vec![page]);
                 self.set_edit(Edit::Editing { draft, panel: Panel::Closed })
@@ -712,6 +712,7 @@ const PAGES_TABLE: &[Transition] = table! {
     "editing", "picker" => "picking";
     "editing", "remove" => "editing";
     "editing", "reset" => "confirming-reset";
+    "editing", "reset" => "editing";
     "editing", "reset-pages" => "viewing" ["save"];
     "editing", "resize" => "editing";
     "editing", "show" => "editing" ["save"];
@@ -729,7 +730,6 @@ const PAGES_TABLE: &[Transition] = table! {
     "naming", "commit-all" => "viewing" ["save"];
     "confirming-discard", "commit-all" => "viewing" ["save"];
     "confirming-reset", "commit-all" => "viewing" ["save"];
-    "confirming-reset", "commit-all" => "viewing";
     "renaming-page", "commit-all" => "viewing";
     "renaming-page", "commit-all" => "viewing" ["save"];
     "confirming-delete", "commit-all" => "viewing";
