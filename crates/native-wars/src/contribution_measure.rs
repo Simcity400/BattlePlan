@@ -5,12 +5,14 @@ use views::common::COUNTRY;
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Population, Program, View};
 use widget_bars::{BarsBuilder, BarsModel, Who};
 use widget_core::model::Valid;
+use widget_core::format::NumberFormat;
 use widget_core::{Format, Text, TextValue, Value};
 
 use crate::contributions::{
     AIR_DAMAGE, CASUALTIES, CONVOY_DAMAGE, EQUIPMENT_DAMAGE, LEND_LEASE_RECEIVED, LEND_LEASE_SENT, OCCUPATION, PARTICIPATION, SHIP_DAMAGE, STRATEGIC_BOMBING, UNKNOWN_CASUALTIES,
 };
 pub use crate::war_choice::{NO_SHARE, NO_WAR, UNATTRIBUTED};
+use crate::contribution_sides::raw_value;
 use crate::war_choice::{MemberRow, UNREAD, WAR_OPTION, as_of_text, data_paint, partial_reason, select_war, share_value};
 
 pub const MEASURES: [(&str, &str); 10] = [
@@ -100,18 +102,19 @@ pub fn measure(options: &Options, state: &State, _: &Population, beside: &Beside
         war_overview::measure_side(scored, participation, total)
     });
 
-    let build_half = |side: usize| -> Vec<(String, Who, Value)> {
+    let build_half = |side: usize| -> Vec<(String, Who, Value, Value)> {
         let mut out = Vec::with_capacity(war.sides[side].members.len());
         for mm in &computed[side].members {
             let member = &war.sides[side].members[mm.who];
             let permyriad = if participation { mm.share_of_side } else { mm.share_of_war };
             let partial = partial_reason(war.partial_group.as_deref(), mm.partial);
             let value = share_value(permyriad, mm.value, partial.as_deref(), &missing);
-            out.push((member.key.as_str().to_owned(), bars_who(member), value));
+            let raw = member.values[col].as_ref().map_or_else(|why| Value::NotRecorded(reason(why)), |&raw| raw_value(raw, partial.as_deref()));
+            out.push((member.key.as_str().to_owned(), bars_who(member), value, raw));
         }
         for member in war.sides[side].members.iter().filter(|m| m.values[col].is_err()) {
             let why = member.values[col].as_ref().err().map_or(UNREAD, String::as_str);
-            out.push((member.key.as_str().to_owned(), bars_who(member), Value::NotRecorded(reason(why))));
+            out.push((member.key.as_str().to_owned(), bars_who(member), Value::NotRecorded(reason(why)), Value::NotRecorded(reason(why))));
         }
         out
     };
@@ -162,12 +165,18 @@ pub fn measure(options: &Options, state: &State, _: &Population, beside: &Beside
         b.warn(note);
     }
 
+    let raw_format = Format::Number(NumberFormat::new(5));
     let count = left.len().max(right.len());
     for i in 0..count {
-        let left_item = left.get(i).map(|(_, who, val)| (who.clone(), val.clone()));
-        let right_item = right.get(i).map(|(key, who, val)| (key.as_str(), who.clone(), val.clone()));
-        let row_key = left.get(i).map_or_else(|| format!("right-only:{i}"), |(key, _, _)| key.clone());
-        b.pair_row(&row_key, left_item, right_item);
+        let left_item = left.get(i).map(|(_, who, val, _)| (who.clone(), val.clone()));
+        let right_item = right.get(i).map(|(key, who, val, _)| (key.as_str(), who.clone(), val.clone()));
+        let row_key = left.get(i).map_or_else(|| format!("right-only:{i}"), |(key, ..)| key.clone());
+        let mut row = b.pair_row(&row_key, left_item, right_item);
+        for (half, title) in [(left.get(i), war.side_titles[0]), (right.get(i), war.side_titles[1])] {
+            if let Some((.., raw)) = half {
+                row = row.fact_value(title, raw.clone(), raw_format.clone());
+            }
+        }
     }
 
     b.build().map_err(|e| e.to_string())
