@@ -203,6 +203,13 @@ impl Native {
             .clone()
     }
 
+    pub fn map_reader(&self, branch: u64) -> Result<Arc<viewer::embed::on_reader::OnReader>, String> {
+        if self.main == Some(branch) {
+            return self.on_reader();
+        }
+        viewer::embed::on_reader::OnReader::new(Arc::clone(&self.recorded), self.choices.clone(), branch).map(Arc::new).map_err(|why| format!("The map couldn’t read this recording: {why}"))
+    }
+
     pub fn live(&self, branch: u64) -> Result<Arc<Live>, String> {
         self.held(branch).map(|(live, _)| live)
     }

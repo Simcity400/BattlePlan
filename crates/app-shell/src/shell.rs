@@ -3546,6 +3546,7 @@ impl Shell {
             grid: self.grid,
             overwrite: crate::publish::Overwrite::Confirmed,
             profile: video_export::schedule::frame_plan::ValidationProfile::Gui,
+            folders: self.app.folders(),
         };
         crate::export::Inputs::of(job, &chosen)
     }
