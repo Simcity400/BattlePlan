@@ -4,8 +4,9 @@ use std::sync::Arc;
 
 use crate::batch::{Ctx, Placed, Scope, filter, has_values};
 use crate::plane::{Plane, VALUE};
-use crate::source::{Epoch, RunInfo, TableInfo};
-use crate::{At, Cell, Changed, ColumnId, Field, History, Hour, Key, Line, Moves, Point, Refusal, Standing, StandingRun, Standings, Stood, TableId, Upcoming, Why};
+use crate::reader::unreadable;
+use crate::source::{Chunks, Epoch, RunInfo, TableInfo};
+use crate::{At, Cell, CellsAt, Changed, ColumnId, Field, History, Hour, Key, Line, Moves, Point, Refusal, Standing, StandingRun, Standings, Stood, TableId, Upcoming, Why};
 
 fn ordered(from: Hour, to: Hour) -> (Hour, Hour, bool) {
     if to < from { (to, from, true) } else { (from, to, false) }
@@ -99,6 +100,29 @@ pub fn changed(ctx: &Ctx<'_>, from: &At, to: &At, columns: &[ColumnId]) -> Resul
         }
     }
     Ok(Changed::Keys { born: born.into_iter().collect(), died: died.into_iter().collect(), revived: revived.into_iter().collect(), cells })
+}
+
+pub fn cells(ctx: &Ctx<'_>, at: &At, column: ColumnId, ordinals: &[u32]) -> Result<CellsAt, Refusal> {
+    let placed = ctx.place(at)?;
+    let run = placed.stretch.run;
+    let (held, info) = ctx.table(run, column.table)?;
+    let standing = info.standing_at(at.hour);
+    if !has_values(&standing) {
+        return Ok(CellsAt { at: *at, standing, cells: vec![Cell::Unrecorded; ordinals.len()] });
+    }
+    let entry = ctx.entry(held, info, column, at.hour)?;
+    let mut wanted: Vec<u32> = ordinals.to_vec();
+    wanted.sort_unstable();
+    wanted.dedup();
+    let mut found: Vec<(u32, Cell<'static>)> = Vec::with_capacity(wanted.len());
+    for group in wanted.chunk_by(|a, b| a / crate::CHUNK == b / crate::CHUNK) {
+        let chunk = group[0] / crate::CHUNK;
+        ctx.admit()?;
+        let cells = ctx.inner.source.cells(run, column, &entry, Chunks { first: chunk, end: chunk + 1 }, at.hour, group).map_err(|error| Refusal::from(unreadable(&error)))?;
+        found.extend(group.iter().copied().zip(cells));
+    }
+    let cells = ordinals.iter().map(|ordinal| found.binary_search_by_key(ordinal, |(held, _)| *held).map_or(Cell::Absent, |at| found[at].1.clone())).collect();
+    Ok(CellsAt { at: *at, standing, cells })
 }
 
 pub fn moves(ctx: &Ctx<'_>, from: &At, to: &At, column: ColumnId) -> Result<Moves, Refusal> {

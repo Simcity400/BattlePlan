@@ -41,6 +41,14 @@ pub trait Source: Send + Sync {
 
     fn epoch(&self, run: RunId, column: ColumnId, entry: &EpochEntry, chunks: Chunks) -> io::Result<Epoch>;
 
+    fn cells(&self, run: RunId, column: ColumnId, entry: &EpochEntry, chunks: Chunks, hour: Hour, wanted: &[u32]) -> io::Result<Vec<Cell<'static>>> {
+        let epoch = self.epoch(run, column, entry, chunks)?;
+        let mut plane = Plane::new(epoch.snapshot.kind);
+        plane.assign(&epoch.snapshot);
+        plane.apply(&epoch.changes, 0..epoch.changes.through(hour));
+        Ok(wanted.iter().map(|&ordinal| plane.cell(ordinal as usize).into_owned()).collect())
+    }
+
     fn cursors(&self) -> bool {
         false
     }

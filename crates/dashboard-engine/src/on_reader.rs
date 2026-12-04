@@ -267,9 +267,20 @@ impl OnReader {
         self.declare(&registrations);
         let run = back::place_run(&self.reader, &self.line, hour).unwrap_or(RunId(0));
         let mut batch = self.reader.batch(asked);
-        let planned = (!rows.is_empty()).then(|| {
-            let kept = self.take_kept(&rows);
-            let asked_rows = rows.iter().zip(kept).map(|((registration, instance), kept)| Asked { registration: *registration, instance: (*instance).clone(), kept }).collect();
+        let mut distinct: Vec<(Registration, &Instance)> = Vec::with_capacity(rows.len());
+        let mut asked_at: Vec<usize> = Vec::with_capacity(rows.len());
+        for &(registration, instance) in &rows {
+            match distinct.iter().position(|(_, held)| *held == instance) {
+                Some(at) => asked_at.push(at),
+                None => {
+                    asked_at.push(distinct.len());
+                    distinct.push((registration, instance));
+                }
+            }
+        }
+        let planned = (!distinct.is_empty()).then(|| {
+            let kept = self.take_kept(&distinct);
+            let asked_rows = distinct.iter().zip(kept).map(|((registration, instance), kept)| Asked { registration: *registration, instance: (*instance).clone(), kept }).collect();
             Rows::plan(&mut batch, &self.reader, asked_rows, &self.facts, run, before.as_ref(), &reading)
         });
         let formed: Vec<(usize, Result<Formed, recording::Refusal>)> = forms.iter().map(|&(position, decl, registration)| (position, back::plan_form(&mut batch, &self.reader, &self.line, &reading, decl, registration, &asks[at[position]].instance))).collect();
@@ -279,7 +290,7 @@ impl OnReader {
         let mut work = Work::default();
         let assembled: Option<Result<Vec<Assembled>, recording::Refusal>> = planned.map(|plan| {
             let followed = plan.assemble(&mut answers, &self.reader, asked, deadline, &self.facts, &self.row_slots, &mut work)?;
-            let assembled = followed.iter().map(Followed::assembled).collect();
+            let assembled = asked_at.iter().map(|&at| followed[at].assembled()).collect();
             self.put_kept(followed);
             Ok(assembled)
         });
