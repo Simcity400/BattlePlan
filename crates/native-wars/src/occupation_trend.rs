@@ -13,21 +13,29 @@ pub const FACTS: &[series::Fact] = &[series::Fact { part: HELD, label: STATES.la
 pub const LOOK: Look = Look { measure: "Average resistance", format: Format::Percent2, decimals: RESISTANCE.decimals, step: true, absent: ABSENT };
 pub const MIX_LOOK: Look = Look { measure: "Average resistance and compliance", ..LOOK };
 
-fn line_part(options: &Options) -> u32 {
-    crate::occupation_trend_race::measures(options).0
-}
-
 fn line_look(options: &Options) -> Look {
-    let measure = if line_part(options) == COMPLIED { COMPLIANCE.label } else { RESISTANCE.label };
+    let measure = match crate::occupation_trend_race::measures(options) {
+        (_, Some(_)) => MIX_LOOK.measure,
+        (COMPLIED, None) => COMPLIANCE.label,
+        _ => RESISTANCE.label,
+    };
     Look { measure, format: format(options), ..LOOK }
 }
 
+fn lines(options: &Options, beside: &Beside<'_>) -> Lines {
+    match crate::occupation_trend_race::measures(options) {
+        (first, Some(second)) => Lines::paired(options, beside, first, second, &OCCUPIERS),
+        (first, None) => Lines::part(options, beside, first),
+    }
+    .with_facts(FACTS)
+}
+
 fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
-    series::chart(&line_look(options), &Lines::part(options, beside, line_part(options)).with_facts(FACTS), slice, hour)
+    series::chart(&line_look(options), &lines(options, beside), slice, hour)
 }
 
 fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
-    series::step(&line_look(options), &Lines::part(options, beside, line_part(options)).with_facts(FACTS), slice, model, gains, hour)
+    series::step(&line_look(options), &lines(options, beside), slice, model, gains, hour)
 }
 
 pub static LINES: View = View {
