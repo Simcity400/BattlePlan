@@ -1205,9 +1205,16 @@ fn pages(ui: &mut egui::Ui, kit: &Kit, app: &App, rest: Option<f32>, acts: &mut 
     let most = pages_room(ui.available_height(), rest, kit.c.nav_pages_height_ratio, kit.c.nav_row_height);
     egui::ScrollArea::vertical().id_salt("sidebar pages").max_height(most).auto_shrink([false, true]).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
-        for page in &document.pages {
+        let mut rows = Vec::with_capacity(document.pages.len());
+        let mut lifted = None;
+        for (at, page) in document.pages.iter().enumerate() {
             let on = app.location() == Location::Analytics && document.shown == page.id;
             let row = nav_row(ui, kit, crate::catalogue::page_icon(&page.id), &page.label, on);
+            let drag = ui.interact(row.rect, row.id.with("drag"), egui::Sense::drag());
+            if drag.dragged() || drag.drag_stopped() {
+                lifted = Some((at, drag.drag_stopped()));
+            }
+            rows.push(row.rect);
             if on && ctx.data_mut(|data| data.get_temp::<PageId>(menu.with("shown")).as_ref() != Some(&page.id)) {
                 ctx.data_mut(|data| data.insert_temp(menu.with("shown"), page.id.clone()));
                 row.scroll_to_me_animation(None, egui::style::ScrollAnimation::none());
@@ -1248,6 +1255,16 @@ fn pages(ui: &mut egui::Ui, kit: &Kit, app: &App, rest: Option<f32>, acts: &mut 
             if let Some(anchor) = anchor {
                 ctx.data_mut(|data| data.insert_temp(menu.with("page"), (page.id.clone(), anchor)));
                 kit_ui::popover_open(&ctx, menu, Some(row.id));
+            }
+        }
+        if let (Some((from, dropped)), Some(pointer), Some(last)) = (lifted, ctx.pointer_interact_pos(), rows.last()) {
+            let gap = rows.iter().filter(|rect| rect.center().y < pointer.y).count();
+            let to = if gap > from { gap - 1 } else { gap };
+            if dropped && to != from {
+                acts.push(Act::app(AppEvent::Pages(PagesEvent::MovePage(document.pages[from].id.clone(), Shift::To(to)))));
+            } else if to != from {
+                let y = rows.get(gap).map_or(last.bottom(), |rect| rect.top());
+                ui.painter().hline(last.x_range(), y, egui::Stroke::new(kit.c.focus_stroke, kit.ink(kit.c.focus_line)));
             }
         }
     });
@@ -2750,6 +2767,36 @@ mod tests {
         let (_, acts) = frame(&mut search, vec![egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }]);
         assert!(acts.contains(&Act::app(AppEvent::Open(std::path::PathBuf::from("/recordings/alpha.battleplan")))), "Enter opens the sole unopened match: {acts:?}");
         assert!(search.is_empty(), "and empties the search");
+    }
+
+    #[test]
+    fn a_page_row_dragged_below_another_moves_the_page_there() {
+        let (styled, ctx) = crate::popovers::tests::kit_and_context();
+        let kit = Kit::new(&styled.tokens, &styled.styles, true);
+        let app = test_app(232);
+        let labels: Vec<String> = app.pages().document().pages.iter().map(|page| page.label.clone()).collect();
+        assert!(labels.len() >= 3, "the default pages: {labels:?}");
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(232.0, 1200.0));
+        let frame = |events: Vec<egui::Event>| {
+            let mut acts = Vec::new();
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| pages(ui, &kit, &app, None, &mut acts));
+            out.textures_delta.clear();
+            let centre = |label: &str| {
+                out.platform_output.accesskit_update.as_ref().and_then(|update| update.nodes.iter().find(|(_, node)| node.label() == Some(label)).and_then(|(_, node)| node.bounds())).map(|at| egui::pos2(((at.x0 + at.x1) / 2.0) as f32, ((at.y0 + at.y1) / 2.0) as f32))
+            };
+            let (first, third) = (centre(&labels[0]), centre(&labels[2]));
+            (first, third, acts)
+        };
+        frame(Vec::new());
+        let (Some(first), Some(third), _) = frame(Vec::new()) else { panic!("the page rows are drawn") };
+        let below = third + egui::vec2(0.0, 2.0);
+        let press = |at, pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        let mut acts = Vec::new();
+        for events in [vec![egui::Event::PointerMoved(first), press(first, true)], vec![egui::Event::PointerMoved(first + egui::vec2(0.0, 12.0))], vec![egui::Event::PointerMoved(below)], vec![press(below, false)]] {
+            acts.extend(frame(events).2);
+        }
+        let first_page = app.pages().document().pages[0].id.clone();
+        assert_eq!(acts, [Act::app(AppEvent::Pages(PagesEvent::MovePage(first_page, app_state::pages::Shift::To(2))))], "the first page dropped just below the third lands third");
     }
 
     #[test]

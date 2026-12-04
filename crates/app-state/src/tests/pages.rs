@@ -514,3 +514,29 @@ fn a_preset_round_trips_through_a_saved_layout_and_keeps_its_title_and_options()
     assert!(dynamic.catalogue().preset(&recorded.id).is_none(), "a recording preset absent from the next recording is not offered");
     assert!(dynamic.catalogue().preset(&preset.id).is_some(), "static presets survive recording preset updates");
 }
+
+#[test]
+fn a_page_dragged_to_another_place_lands_there_and_the_others_keep_their_order() {
+    let mut pages = pages();
+    for _ in 0..3 {
+        pages.step(PagesEvent::AddPage);
+        pages.step(PagesEvent::Confirm);
+    }
+    let order = |pages: &Pages| pages.document().pages.iter().map(|page| page.id.0.clone()).collect::<Vec<_>>();
+    let before = order(&pages);
+    assert!(before.len() >= 4, "{before:?}");
+    assert!(pages.step(PagesEvent::MovePage(PageId(before[0].clone()), Shift::To(2))).applied());
+    let mut expected = before;
+    let moved = expected.remove(0);
+    expected.insert(2, moved);
+    assert_eq!(order(&pages), expected, "the dragged page lands at the drop place and the others keep their order");
+    let last = PageId(expected.last().unwrap().clone());
+    assert!(pages.step(PagesEvent::MovePage(last, Shift::To(0))).applied());
+    let moved = expected.pop().unwrap();
+    expected.insert(0, moved);
+    assert_eq!(order(&pages), expected, "a page dragged to the top is first");
+    let first = PageId(expected[0].clone());
+    assert!(!pages.step(PagesEvent::MovePage(first.clone(), Shift::To(0))).applied(), "a drop where it already is changes nothing");
+    assert!(!pages.step(PagesEvent::MovePage(first, Shift::To(expected.len()))).applied(), "a drop past the last page is refused");
+    assert_eq!(order(&pages), expected);
+}
