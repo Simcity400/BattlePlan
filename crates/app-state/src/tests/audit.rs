@@ -36,7 +36,7 @@ fn requests(effects: &[AppEffect]) -> Vec<(Request, Token)> {
             AppEffect::Layouts(SaveEffect::Write { token, .. }) => Some((Request::Layouts, *token)),
             AppEffect::Settings(SaveEffect::Write { token, .. }) => Some((Request::Settings, *token)),
             AppEffect::Notes(SaveEffect::Write { token, .. }) => Some((Request::Notes, *token)),
-            AppEffect::Export(ExportEffect::RenderPreview { token, .. } | ExportEffect::Start { token, .. }) => Some((Request::Export, *token)),
+            AppEffect::Export(ExportEffect::RenderPreview { token, .. } | ExportEffect::Pick { token, .. } | ExportEffect::Start { token, .. } | ExportEffect::SavePartial { token, .. }) => Some((Request::Export, *token)),
             AppEffect::Update(UpdateEffect::Check { token } | UpdateEffect::Download { token } | UpdateEffect::Install { token }) => Some((Request::Update, *token)),
             AppEffect::Files(FilesEffect::Import { token, .. } | FilesEffect::Export { token, .. } | FilesEffect::Store { token, .. }) => Some((Request::Files, *token)),
             _ => None,
@@ -481,7 +481,7 @@ fn event(app: &App, choice: u8, pick: u32) -> AppEvent {
                     ExportEvent::Preview,
                     ExportEvent::PreviewShown { token },
                     ExportEvent::PreviewFailed { token, why: "No encoder.".into() },
-                    ExportEvent::Progress { token, progress: Progress { frame: 1, frames: 2, hour: 3 } },
+                    ExportEvent::Progress { token, progress: Progress { frame: 1, frames: 2, hour: 3, ..Progress::default() } },
                     ExportEvent::Finished { token, output: "/videos/a.mp4".into(), warnings: Vec::new() },
                     ExportEvent::NotFinished { token, why: "Stopped.".into(), partial: None },
                 ][pick as usize / 3 % 6]
@@ -657,7 +657,7 @@ fn weighted(app: &App, choice: u8, pick: u32) -> AppEvent {
         },
         _ => {
             let token = token_for(app, |r| *r == Request::Export, pick | 1);
-            [AppEvent::ExportOf(Target::Map), AppEvent::Export(ExportEvent::Start), AppEvent::Export(ExportEvent::NotFinished { token, why: "Stopped.".into(), partial: None })][pick as usize % 3].clone()
+            [AppEvent::ExportOf(Target::Map), AppEvent::Export(ExportEvent::Destination("/videos/out.mp4".into())), AppEvent::Export(ExportEvent::Start), AppEvent::Export(ExportEvent::NotFinished { token, why: "Stopped.".into(), partial: None })][pick as usize % 4].clone()
         }
     }
 }
