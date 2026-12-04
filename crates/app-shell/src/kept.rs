@@ -356,6 +356,16 @@ impl Header {
     }
 }
 
+fn spots_same(kept: &[crate::arrange::Spot], shown: &[crate::arrange::Spot], hover: Option<Pos2>) -> bool {
+    kept.len() == shown.len()
+        && kept.iter().zip(shown).all(|(kept, shown)| {
+            let (a, b) = (&kept.controls, &shown.controls);
+            let rects = [a.grip, a.menu, a.country, a.time, a.view_menu, a.icon] == [b.grip, b.menu, b.country, b.time, b.view_menu, b.icon];
+            let hovered = hover.is_some_and(|at| [b.menu, b.country, b.time, b.view_menu].iter().flatten().any(|rect| rect.contains(at)));
+            kept.placement == shown.placement && kept.title == shown.title && kept.rect == shown.rect && kept.table == shown.table && rects && (!hovered || (a.time_label == b.time_label && a.country_label == b.country_label && a.view_label == b.view_label))
+        })
+}
+
 pub struct Inputs {
     app: u64,
     clock: Clock,
@@ -410,7 +420,7 @@ impl Inputs {
             export: _,
             map_inputs: _,
         } = shown;
-        app.location() == app_state::app::Location::Analytics && tooltips.is_empty() && row_choices.is_none() && cells.is_none() && detail.is_none() && icon_menu.is_none() && map_access.is_none() && details.is_empty()
+        app.location() == app_state::app::Location::Analytics && !matches!(app.frames(), app_state::frame::Frames::Open { .. }) && tooltips.is_empty() && row_choices.is_none() && cells.is_none() && detail.is_none() && icon_menu.is_none() && map_access.is_none() && details.is_empty()
     }
 
     pub fn of(shown: &Shown<'_>, frame: Frame) -> Self {
@@ -436,7 +446,7 @@ impl Inputs {
         }
     }
 
-    pub fn same(&self, shown: &Shown<'_>, frame: Frame) -> bool {
+    pub fn same(&self, shown: &Shown<'_>, frame: Frame, hover: Option<Pos2>) -> bool {
         self.app == shown.app.changes()
             && self.clock == Clock::of(shown.app)
             && self.frame == frame
@@ -445,7 +455,7 @@ impl Inputs {
             && self.map_loading == shown.map_loading
             && self.map_tile == shown.map_tile
             && self.grid_height == shown.grid_height
-            && self.spots == shown.spots
+            && spots_same(&self.spots, shown.spots, shown.pointer.or(hover))
             && self.tooltip_art == *shown.tooltip_art
             && self.country_flags == *shown.country_flags
             && self.unavailable == *shown.unavailable
