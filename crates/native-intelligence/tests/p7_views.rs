@@ -357,7 +357,23 @@ fn decryption_ciphers_and_matrix_project_sections_progress_and_unheld_tags() {
 
     let unheld_opts = matrix_view.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("KRR"), Arc::from("VZZ")]))]).unwrap();
     let umodel = project_matrix(&unheld_opts, &states[&0], &Population::default(), &m_beside, 0).unwrap();
-    assert!(matches!(entry_at(&umodel, "KRR#0", "unheld:VZZ"), Entry::Value(Value::NotRecorded(r)) if r.as_str().contains("No country holds")));
+    assert!(matches!(entry_at(&umodel, "unheld:VZZ", "MNN#1"), Entry::Value(Value::NotRecorded(r)) if r.as_str().contains("No country holds")), "a chosen tag no country holds says so down the side");
+    let unheld_targets = matrix_view
+        .options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("KRR"), Arc::from("VZZ")])), ("role".to_owned(), OptionValue::Choice(Arc::from("target")))])
+        .unwrap();
+    let tmodel = project_matrix(&unheld_targets, &states[&0], &Population::default(), &m_beside, 0).unwrap();
+    assert!(matches!(entry_at(&tmodel, "MNN#1", "unheld:VZZ"), Entry::Value(Value::NotRecorded(r)) if r.as_str().contains("No country holds")), "and across the top as a target");
+
+    let axes = |tag: &str, role: Option<&str>| {
+        let mut given = vec![("countries".to_owned(), OptionValue::Countries(vec![Arc::from(tag)]))];
+        given.extend(role.map(|role| ("role".to_owned(), OptionValue::Choice(Arc::from(role)))));
+        let model = project_matrix(&matrix_view.options(given).unwrap(), &states[&0], &Population::default(), &m_beside, 0).unwrap();
+        let rows = model.rows.rows().iter().map(|r| r.key.as_str().to_owned()).collect::<Vec<_>>();
+        let columns = model.columns.rows().iter().map(|r| r.key.as_str().to_owned()).collect::<Vec<_>>();
+        (rows, columns)
+    };
+    assert_eq!(axes("KRR", None), (vec!["KRR#0".to_owned()], vec!["MNN#1".to_owned(), "PQQ#2".to_owned()]), "by default the chosen country reads, down the side, the ciphers across the top");
+    assert_eq!(axes("KRR", Some("target")), (vec!["MNN#1".to_owned()], vec!["KRR#0".to_owned()]), "as the target, the countries that read its cipher");
 }
 
 #[test]
