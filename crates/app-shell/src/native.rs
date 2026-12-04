@@ -115,7 +115,7 @@ fn branches(reader: &Reader, choices: &Choices) -> Result<Vec<Branch>, String> {
     let mut out = Vec::with_capacity(lines.len());
     for (id, line) in &lines {
         let (first, last) = (line.stretches[0].first, line.stretches[line.stretches.len() - 1].last);
-        let gaps = line.stretches.windows(2).map(|pair| Extent { first: pair[0].last + 1, last: pair[1].first - 1 }).collect();
+        let gaps = line.stretches.windows(2).map(|pair| Extent { first: pair[0].last + 1, last: pair[1].first - 1 }).filter(|gap| gap.first <= gap.last).collect();
         let joins = line
             .joins
             .iter()
@@ -212,6 +212,13 @@ impl Native {
 
     pub fn live(&self, branch: u64) -> Result<Arc<Live>, String> {
         self.held(branch).map(|(live, _)| live)
+    }
+
+    pub fn window_live(&self, branch: u64) -> Result<Arc<Live>, String> {
+        let shared = self.live(branch)?;
+        let on = shared.reader().ok_or(NOT_BAKED)?;
+        let own = Arc::new(OnReader::new(on.reader().clone(), on.line().clone(), on.facts().clone()));
+        Ok(Arc::new(Live::on_reader(own, catalogue::dataset, catalogue::recorded_series)))
     }
 
     pub fn facts(&self, branch: u64) -> Result<dataset::Facts, String> {

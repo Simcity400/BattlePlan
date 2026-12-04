@@ -103,6 +103,8 @@ fn output_shot(shell: &Shell, shot: &app_harness::Shot, path: &Path) -> Result<(
     crate::publish::publish(&shell.published, path, None, &crate::publish::never(), |out| shot.png_into(out)).map(|warning| unconfirmed(path, warning)).map_err(|why| format!("{}: {why}", path.display()))
 }
 
+pub const POPOUT_SIZE: [u32; 2] = [640, 360];
+
 pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result<(), String> {
     shell.enable_trace();
     let text = std::fs::read_to_string(run.script).map_err(|error| format!("{}: {error}", run.script.display()))?;
@@ -114,6 +116,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
     let drawing = std::cell::Cell::new(true);
     let mut pointer = egui::Pos2::ZERO;
     let mut writers = Vec::new();
+    let popout: std::cell::RefCell<Option<(app_state::Token, Offscreen)>> = std::cell::RefCell::new(None);
     let mut measured = crate::measure::Session::default();
     let peak = measured.peak();
     let turn = |shell: &mut Shell, target: &mut Offscreen, window: &Window, dt: f64, app: &mut Vec<_>, events: &mut Vec<egui::Event>| -> Result<(), String> {
@@ -133,6 +136,29 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
                 let gpu = Gpu::new(instance, None, Some(shell.gpu().format))?;
                 shell.replace_gpu(gpu)?;
                 *target = Offscreen::new(shell.gpu(), window.size);
+                if let Some((_, held)) = popout.borrow_mut().as_mut() {
+                    *held = Offscreen::new(shell.gpu(), POPOUT_SIZE);
+                }
+            }
+            for ask in shell.take_popout() {
+                match ask {
+                    app_state::map::PopOutEffect::Make { token } => {
+                        *popout.borrow_mut() = Some((token, Offscreen::new(shell.gpu(), POPOUT_SIZE)));
+                        app.push(app_state::app::AppEvent::PopOut(app_state::map::PopOutEvent::Made { token }));
+                    }
+                    app_state::map::PopOutEffect::NextMonitor { token } => app.push(app_state::app::AppEvent::PopOut(app_state::map::PopOutEvent::NotMoved { token, why: crate::popout::ONE_MONITOR.into() })),
+                    app_state::map::PopOutEffect::Drop { .. } => *popout.borrow_mut() = None,
+                }
+            }
+            if let Some((_, held)) = popout.borrow().as_ref() {
+                let frame = crate::popout::PopOutFrame { size: POPOUT_SIZE, pixels_per_point: run.pixels_per_point, focused: false, visible: drawing.get(), events: Vec::new() };
+                if shell.popout_turn(frame, Some(&held.texture)).drawn {
+                    shell.popout_drawn += 1;
+                }
+            }
+            if !app.is_empty() {
+                dt = 0.0;
+                continue;
             }
             if events.is_empty() {
                 return Ok(());
@@ -240,6 +266,11 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
             }
             Action::Visible(on) => window.minimised = !on,
             Action::DeviceLost => shell.mark_device_lost("the script reported the device lost"),
+            Action::PopOutLost => {
+                if let Some((token, _)) = popout.borrow().as_ref() {
+                    app.push(app_state::app::AppEvent::PopOut(app_state::map::PopOutEvent::Lost { token: *token, why: crate::map::POPOUT_STOPPED.into() }));
+                }
+            }
             Action::Shot(path) => write_shot(&shell, &target.shot(shell.gpu())?, &path)?,
             Action::Snapshot(path) => write_snapshot(&shell, &path)?,
             Action::Measure(step) => {

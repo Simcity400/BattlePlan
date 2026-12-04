@@ -24,13 +24,18 @@ pub mod library_controls;
 pub mod linux_update;
 pub mod map;
 pub mod map_controls;
+pub mod map_gear;
+pub mod map_mods;
+pub mod map_settings;
 pub mod measure;
 pub mod missing;
 pub mod native;
 pub mod pool;
 pub mod popovers;
+pub mod popout;
 pub mod progress;
 pub mod publish;
+pub mod recording_diagnostics;
 #[cfg(windows)]
 pub mod recorder_launch;
 #[cfg(target_os = "linux")]
@@ -43,6 +48,7 @@ pub mod shield_flag;
 pub mod snapshot;
 pub mod style;
 pub mod theme_file;
+pub mod update_entry;
 pub mod update_host;
 pub mod watch;
 pub mod window;

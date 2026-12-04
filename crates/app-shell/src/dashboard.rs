@@ -49,6 +49,7 @@ pub struct Widget {
     pub faults: Option<String>,
     pub patches: u64,
     pub hidden: bool,
+    pub map: bool,
 }
 
 pub struct Asks {
@@ -134,6 +135,12 @@ fn resolve(content: &Content, placement: &Placement, rect: Rect) -> (String, Res
         (title, Resolved::Alone(Box::new(panel)))
     };
     match (built, content.unavailable.get(&placement.id)) {
+        _ if crate::catalogue::is_map(&placement.view) => {
+            let title = placement.title.clone().unwrap_or_else(|| crate::catalogue::MAP_TITLE.to_owned());
+            let mut panel = alone(&title, &presentation, String::new(), rect);
+            panel.set_body(Body::Waiting);
+            (title, Resolved::Alone(Box::new(panel)))
+        }
         (Some((view, _)), _) if elsewhere => lone(placement.title.clone().unwrap_or_else(|| view.title.to_owned()), ASSIGNED.to_owned()),
         (Some((view, _)), Some(why)) => lone(placement.title.clone().unwrap_or_else(|| view.title.to_owned()), why.clone()),
         (Some((view, Ok(options))), None) => {
@@ -231,6 +238,7 @@ impl Dashboard {
         let mut times = Vec::new();
         for placement in &content.placements {
             let Some(rect) = rects.get(&placement.id).copied() else { continue };
+            let map = crate::catalogue::is_map(&placement.view);
             let (title, drawn) = match resolve(content, placement, rect) {
                 (title, Resolved::Engine(resolved)) => {
                     let (built, presentation, time) = *resolved;
@@ -251,7 +259,7 @@ impl Dashboard {
             };
             let label = crate::catalogue::find(&placement.view).map(|view| view.label).filter(|label| !label.is_empty());
             let name = label.map_or_else(|| title.clone(), |label| format!("{title} · {label}"));
-            self.widgets.push(Widget { placement: placement.id, title, name, rect, drawn, id, faults: None, patches: 0, hidden: false });
+            self.widgets.push(Widget { placement: placement.id, title, name, rect, drawn, id, faults: None, patches: 0, hidden: false, map });
         }
         for id in kept.into_values() {
             let _ = renderer.remove_widget(id);
@@ -556,6 +564,28 @@ impl Dashboard {
             Drawn::Engine(index) => self.page.as_ref().map(|page| page.hosted(*index).semantics()).unwrap_or_default(),
             Drawn::Alone(panel) => panel.semantics(),
         }
+    }
+
+    pub fn set_map_body(&mut self, placement: PlacementId, body: Body) {
+        for widget in self.widgets.iter_mut().filter(|widget| widget.map && widget.placement == placement) {
+            if let Drawn::Alone(panel) = &mut widget.drawn
+                && *panel.body() != body
+            {
+                panel.set_body(body.clone());
+            }
+        }
+    }
+
+    pub fn map_tiles(&self) -> Vec<PlacementId> {
+        self.widgets.iter().filter(|widget| widget.map).map(|widget| widget.placement).collect()
+    }
+
+    pub fn map_body(&self, placement: PlacementId) -> Option<Rect> {
+        let widget = self.widgets.iter().find(|widget| widget.map && widget.placement == placement)?;
+        let Drawn::Alone(panel) = &widget.drawn else { return None };
+        let shown = self.scrolled(widget.rect);
+        let body = panel.body_rect()?;
+        Some(Rect::new(shown.x0 + body.x0, shown.y0 + body.y0, shown.x0 + body.x1, shown.y0 + body.y1))
     }
 
     pub fn scrolled(&self, rect: Rect) -> Rect {
