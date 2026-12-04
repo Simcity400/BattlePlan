@@ -6,6 +6,8 @@ fn group_marker_title(lead: &str, count: usize) -> String {
     }
 }
 
+pub const POWER_SPEND_MARKERS: &str = "Power spend markers: each payment is in the recorded log PowerSpendPayments, which no dataset reads as occurrences; politics.power-spending holds totals since the stretch began";
+
 pub fn bop_range_side(min_raw: i64, max_raw: i64) -> i8 {
     if max_raw <= 0 {
         -1

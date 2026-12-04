@@ -80,4 +80,26 @@ pub static TERRITORY_LINES: View = View {
 
 pub const POLITICAL_POWER: Look = Look { measure: "Political power", format: Format::Decimal1, decimals: crate::political_power::POINTS.decimals, step: true, absent: crate::political_power::ABSENT };
 
-lines!(POLITICAL_POWER_LINES, POLITICAL_POWER, political_power, political_power_step, "political-power", "default", "Political power", "Politics", "Lines", crate::political_power::POLITICAL_POWER);
+fn political_power(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+    if series::single_country_tag(options).is_some() {
+        widget_core::missing::met(game_model::chart_markers::POWER_SPEND_MARKERS, None, None);
+    }
+    series::chart(&POLITICAL_POWER, &Lines::of(options, beside), slice, hour)
+}
+
+fn political_power_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+    series::step(&POLITICAL_POWER, &Lines::of(options, beside), slice, model, gains, hour)
+}
+
+pub static POLITICAL_POWER_LINES: View = View {
+    kind: "political-power",
+    view: "default",
+    title: "Political power",
+    group: "Politics",
+    label: "Lines",
+    family: Family::TimeChart,
+    reads: &[Read { dataset: &crate::political_power::POLITICAL_POWER, params: &[] }, HOLDERS],
+    options: OPTIONS,
+    choose: None,
+    program: Program::TimeChart(Stepping { project: political_power, step: political_power_step, trailing: |_| None }),
+};
