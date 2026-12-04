@@ -2406,6 +2406,7 @@ mod tests {
             app,
             map: None,
             map_refused: None,
+            map_loading: false,
             grid_height: 0.0,
             semantics: &[],
             spots: &[],
