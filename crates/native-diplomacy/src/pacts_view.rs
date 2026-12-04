@@ -11,9 +11,10 @@ use widget_core::value::Reason;
 use widget_core::{Text, TextValue};
 use widget_timeline::{Gap, Since, TimelineBuilder, TimelineDelta, TimelineModel, Until};
 
-use crate::pacts::{PACT_KINDS, PACTS, pact_first, pact_kind, pact_second};
+use crate::pacts::{PACT_KINDS, PACTS, pact_expires, pact_first, pact_kind, pact_second};
 
 pub const CHOOSE: &str = "Choose a country to see its diplomatic agreements.";
+pub const EXPIRES: &str = "Expires";
 pub const ENDED: OptionSpec = OptionSpec { name: "ended", label: "Ended agreements", kind: OptionKind::Toggle { default: true } };
 
 pub static KIND_CHOICES: Choices = Choices {
@@ -262,6 +263,9 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
                         b.run(&lane_key, &id, run.start, run.end.map(|e| e.max(run.start)))
                     };
                     entry = entry.label(kind_name.clone()).since(since(&run)).until(until(&run));
+                    if let Some(day) = pact_expires(run.id).and_then(|hour| Text::new(widget_core::date::format_day(hour)).ok()) {
+                        entry = entry.fact(EXPIRES, TextValue::Known(day));
+                    }
                     if let Some(paint) = kind_paint {
                         entry.paint(paint);
                     }
@@ -325,7 +329,7 @@ mod tests {
     use widget_timeline::{Kind, L, kind_of};
 
     use super::*;
-    use crate::pacts::{pact_key, pact_lane};
+    use crate::pacts::{pact_id, pact_key, pact_lane};
 
     #[test]
     fn diplomatic_pacts_timeline_groups_kinds_directions_steps_and_keeps_missing_named() {
@@ -340,7 +344,7 @@ mod tests {
                 out.begin(hour);
                 out.lit();
                 if hour >= 1 {
-                    out.present(pact_key(1, 2, NON_AGGRESSION_PACT), pact_lane(1, 2), 1, hour == 1);
+                    out.present(pact_key(1, 2, NON_AGGRESSION_PACT), pact_lane(1, 2), if hour < 4 { pact_id(1, 100) } else { pact_id(1, 200) }, hour == 1);
                     out.present(pact_key(1, 2, GUARANTEE), pact_lane(1, 2), 1, hour == 1);
                     out.present(pact_key(1, 9, GUARANTEE), pact_lane(1, 9), 1, hour == 1);
                 }
@@ -405,6 +409,21 @@ mod tests {
         assert!(emb_in < emb_out, "embargoes list incoming before outgoing");
 
         assert_eq!(kind_of(&model.lanes.rows()[guar_out]), Some(Kind::Heading));
+
+        let nap_lane = format!("pact:{NON_AGGRESSION_PACT}:mut:2");
+        let start_at = widget_timeline::RUNS.iter().position(|c| *c == widget_timeline::col::START).unwrap();
+        assert_eq!(model.runs.columns().get(widget_timeline::RUNS.len()).map(|c| &*c.label), Some(EXPIRES), "an agreement's end date is a hover fact of its run");
+        let mut expires: Vec<(String, Cell)> = model
+            .runs
+            .rows()
+            .filter(|r| r.key.as_str().starts_with(&nap_lane))
+            .map(|r| (format!("{:?}", r.cells[start_at]), r.cells[widget_timeline::RUNS.len()].clone()))
+            .collect();
+        expires.sort_by(|a, b| a.0.cmp(&b.0));
+        let day = |hour: i32| Cell::Text(TextValue::Known(Text::new(widget_core::date::format_day(hour)).unwrap()));
+        assert_eq!(expires.iter().map(|(_, fact)| fact.clone()).collect::<Vec<_>>(), [day(100), day(200)], "a renewed end date splits the run where it changes, each piece with its own date");
+        let guarantee = model.runs.rows().find(|r| r.key.as_str().starts_with(&format!("pact:{GUARANTEE}:out:2"))).expect("guarantee run");
+        assert!(!matches!(guarantee.cells[widget_timeline::RUNS.len()], Cell::Text(_)), "an agreement without an end date shows no Expires row");
 
         let missing_partner = model.lanes.position(&RowKey::new(format!("pact:{GUARANTEE}:out:9"))).expect("partner 9 lane");
         assert!(matches!(model.lanes.cell(missing_partner, L::Name.at()), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("world.countries holds no country")));
