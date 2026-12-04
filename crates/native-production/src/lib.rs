@@ -20,6 +20,7 @@ pub mod months;
 pub mod months_view;
 pub mod construction_log;
 pub mod construction_log_view;
+pub mod detail;
 
 pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Chain(&spending::DATASET),

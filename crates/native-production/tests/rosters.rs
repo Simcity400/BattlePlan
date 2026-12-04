@@ -360,6 +360,9 @@ fn production_lines_dataset_and_view_compute_rates_outputs_mios_refusals_and_rek
     let model = project(view, Some("KQA"), h0, BASE_HOUR).unwrap();
     let keys = widget_table::sorted_keys(&model, &TableState::default());
     assert_eq!(keys.iter().map(RowKey::as_str).collect::<Vec<_>>(), [row_a.as_str(), row_b.as_str()], "sorted descending by active factories");
+    let pos_a = model.rows().position(&RowKey::new(row_a.as_str())).unwrap();
+    let detail_a = model.rows().info(pos_a).detail.as_ref().expect("production line row opens line breakdown detail");
+    assert_eq!((detail_a.detail.as_ref(), detail_a.subject.as_ref()), (lines_view::DETAIL, row_a.as_str()));
 }
 
 #[test]

@@ -185,6 +185,7 @@ pub enum Done {
     NavalHover { ticket: app_state::details::Ticket, read: app_state::details::Read<game_model::naval_battle::NavalBattleDetail> },
     GameComposed(crate::details::game::Reply),
     LeaderDossier { id: app_state::details::DetailId, ticket: app_state::details::Ticket, result: app_state::details::Read<native_land::detail::leaders::CommanderDossier> },
+    TableWindow(crate::details::table_windows::Delivered),
     Panicked { job: &'static str, why: String, then: Box<Done> },
 }
 
@@ -346,6 +347,7 @@ pub struct Shell {
     battle_pressed: Option<(app_state::details::DetailId, crate::details::battle::Hit)>,
     games: crate::details::game::Games,
     leaders: crate::details::leaders::Leaders,
+    tables: crate::details::table_windows::TableWindows,
     leader_pressed: Option<(app_state::details::DetailId, crate::details::leaders::Hit)>,
     exit: bool,
 }
@@ -614,6 +616,7 @@ impl Shell {
             battle_pressed: None,
             games: crate::details::game::Games::default(),
             leaders: crate::details::leaders::Leaders::default(),
+            tables: crate::details::table_windows::TableWindows::default(),
             leader_pressed: None,
             exit: false,
             gpu,
@@ -970,6 +973,7 @@ impl Shell {
         self.battles.forget();
         self.games.forget();
         self.leaders.forget();
+        self.tables.forget();
         self.lent = None;
         let stopped = self.map.lose_device();
         self.post(About::Fact(DEVICE.into()), format!("The graphics device was lost ({why}); the window was rebuilt."), Dismissal::ByUser);
@@ -987,6 +991,7 @@ impl Shell {
         self.battles.forget();
         self.games.forget();
         self.leaders.forget();
+        self.tables.forget();
         self.gpu = gpu;
         self.dress();
         Ok(())
@@ -1084,6 +1089,7 @@ impl Shell {
         self.hover_reads_pass();
         self.games_pass();
         self.leaders_pass();
+        self.tables_pass();
         let lend = if self.details_shown() { self.battles.lend(self.app.details()) } else { None };
         if location == Location::Map || lend.is_some() {
             self.map_pass(sample, input.focused, lend.as_ref());
@@ -1187,6 +1193,7 @@ impl Shell {
             windows.extend(self.battles.access(self.app.details(), self.pixels_per_point));
             windows.extend(self.games.access(self.app.details(), self.pixels_per_point));
             windows.extend(self.leaders.access(self.app.details(), self.pixels_per_point));
+            windows.extend(self.tables.access(self.app.details(), self.pixels_per_point));
             windows
         } else {
             Vec::new()
@@ -1297,6 +1304,8 @@ impl Shell {
                         self.press_detail(id, part);
                     } else if let Some(hit) = self.games.hit_of(id, key) {
                         self.press_game(id, hit, None);
+                    } else if let Some(effects) = self.tables.activate(id, key) {
+                        self.table_effects(id, effects);
                     }
                 }
                 Act::Aircraft(action) => {
@@ -1404,6 +1413,7 @@ impl Shell {
         }
         let mut wanted_handles = self.dashboard.wanted_art();
         wanted_handles.extend(self.leaders.wanted_art());
+        wanted_handles.extend(self.tables.wanted_art());
         let wanted = self.art.wanted(wanted_handles);
         let queue = self.gpu.queue().clone();
         self.art.register(&mut self.renderer, &queue);
@@ -2237,6 +2247,7 @@ impl Shell {
         let shown = self.details_shown();
         let windows = if shown { self.details.order(self.app.details(), size) } else { Vec::new() };
         let leader_windows = if shown { self.leaders.order(self.app.details(), size) } else { Vec::new() };
+        let table_windows = if shown { self.tables.order(self.app.details(), size) } else { Vec::new() };
         let lent = self.lent.as_ref().map(|(id, _)| *id).filter(|_| shown);
         let central = self.central_pixels();
         let ppp = self.pixels_per_point;
@@ -2276,7 +2287,7 @@ impl Shell {
         for id in order {
             if let Some((_, widget, clip)) = windows.iter().find(|(window, ..)| *window == id) {
                 panes.push(Pane::Rows(*widget, *clip));
-            } else if let Some((_, widget, clip)) = leader_windows.iter().find(|(window, ..)| *window == id) {
+            } else if let Some((_, widget, clip)) = leader_windows.iter().chain(&table_windows).find(|(window, ..)| *window == id) {
                 panes.push(Pane::Rows(*widget, *clip));
             } else if let Some((widget, clip, body)) = frames.remove(&id) {
                 let body = body.and_then(|body| match pass_of.remove(&id) {
@@ -2719,20 +2730,72 @@ impl Shell {
                     self.revision,
                     |window, held| crate::details::leaders::plan_pin(&held.subject, held.following, held.hour, window.from, window_shown, shown, pages),
                 )
-            });
+            })
+            .and_then(|()| self.tables.sync(self.app.details(), view, &mut self.renderer, &self.tokens, &self.styles.chrome, &*self.text, &self.art, self.pixels_per_point, self.revision));
         if let Err(why) = synced {
             self.post(About::Fact(FRAME.into()), format!("A detail window couldn’t be drawn: {why}"), Dismissal::ByUser);
         }
     }
 
     pub fn detail_census(&self) -> crate::details::Census {
-        let (rows, battles, games, leaders) = (self.details.census(), self.battles.census(), self.games.census(), self.leaders.census());
+        let (rows, battles, games, leaders, tables) = (self.details.census(), self.battles.census(), self.games.census(), self.leaders.census(), self.tables.census());
         crate::details::Census {
-            windows: rows.windows + battles.windows + games.windows + leaders.windows,
-            targets: rows.targets + battles.targets + games.targets + leaders.targets,
-            gpu_bytes: rows.gpu_bytes + battles.gpu_bytes + games.gpu_bytes + leaders.gpu_bytes,
-            cpu_bytes: rows.cpu_bytes + battles.cpu_bytes + games.cpu_bytes + leaders.cpu_bytes,
+            windows: rows.windows + battles.windows + games.windows + leaders.windows + tables.windows,
+            targets: rows.targets + battles.targets + games.targets + leaders.targets + tables.targets,
+            gpu_bytes: rows.gpu_bytes + battles.gpu_bytes + games.gpu_bytes + leaders.gpu_bytes + tables.gpu_bytes,
+            cpu_bytes: rows.cpu_bytes + battles.cpu_bytes + games.cpu_bytes + leaders.cpu_bytes + tables.cpu_bytes,
         }
+    }
+
+    fn tables_pass(&mut self) {
+        if !self.details_shown() {
+            return;
+        }
+        let branch = self.app.campaigns().shown().map(|(_, branch)| branch.id);
+        let native = self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role)).and_then(|reader| reader.native());
+        let handle = |_: &app_state::details::Window| native.zip(branch).and_then(|(native, branch)| native.live(branch).ok()).and_then(|live| crate::details::reading::Handle::over(&live));
+        let mut retired = Vec::new();
+        let jobs = self.tables.follow(self.app.details(), &mut retired, &handle);
+        for widget in retired {
+            let _ = self.renderer.remove_widget(widget);
+        }
+        for job in jobs {
+            let refused = job.refusal();
+            self.pool.run(move || Done::TableWindow(job.run()), move |why| Done::TableWindow(refused(why)));
+        }
+    }
+
+    fn table_effects(&mut self, id: app_state::details::DetailId, effects: Vec<crate::details::table_windows::Effect>) {
+        use crate::details::table_windows::Effect;
+        for effect in effects {
+            match effect {
+                Effect::Raise => {
+                    for popup in self.app.details().windows().iter().filter(|window| window.fit == app_state::details::Fit::Popup && window.id != id).map(|window| window.id).collect::<Vec<_>>() {
+                        self.act(AppEvent::Details(DetailsEvent::Close(popup)));
+                    }
+                    self.act(AppEvent::Details(DetailsEvent::Raise(id)));
+                }
+                Effect::Close => self.act(AppEvent::Details(DetailsEvent::Close(id))),
+                Effect::Escape => self.act(AppEvent::Details(DetailsEvent::Escape)),
+                Effect::ToChrome => self.act(AppEvent::Input(InputEvent::Focus(Surface::Chrome))),
+                Effect::Home => self.act(AppEvent::Details(DetailsEvent::Home(id))),
+                Effect::Grab => self.routing.drag = self.routing.pointer.map(|at| (id, at)),
+                Effect::Release => self.routing.drag = None,
+                Effect::Drag { dx, dy } => {
+                    if let Some((dragged, from)) = self.routing.drag.filter(|(dragged, _)| *dragged == id) {
+                        self.routing.drag = Some((dragged, from + egui::vec2(dx, dy)));
+                    }
+                    self.act(AppEvent::Details(DetailsEvent::Drag { id, dx, dy }));
+                }
+            }
+        }
+        self.redraw = true;
+    }
+
+    fn table_input(&mut self, id: app_state::details::DetailId, event: &egui::Event) {
+        let dragging = self.routing.drag.filter(|(dragged, _)| *dragged == id).map(|(_, from)| from);
+        let effects = self.tables.input(self.app.details(), id, event, self.pixels_per_point, self.styles.chrome.detail_row_height, dragging);
+        self.table_effects(id, effects);
     }
 
     fn leaders_pass(&mut self) {
@@ -2931,7 +2994,7 @@ impl Shell {
 
     fn withheld_details(&self) -> &'static [&'static str] {
         let native = self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role)).is_some_and(|reader| reader.native().is_some());
-        crate::details::withheld(native)
+        crate::details::withheld_from_rows(native)
     }
 
     fn open_detail(&mut self, placement: Option<app_state::layout::PlacementId>, open: widget_core::family::Open) {
@@ -2988,7 +3051,7 @@ impl Shell {
             (Some(facts), _, _) => facts.title.clone(),
             (None, Some(title), _) => title.to_owned(),
             (None, None, crate::details::leaders::DETAIL) => crate::details::leaders::TITLE.to_owned(),
-            (None, None, _) => crate::details::game::title(&endpoint).map_or_else(|| subject.clone(), str::to_owned),
+            (None, None, _) => crate::details::game::title(&endpoint).or_else(|| crate::details::table_windows::title(&endpoint)).map_or_else(|| subject.clone(), str::to_owned),
         };
         let opening = app_state::details::Opening { endpoint: endpoint.clone(), subject: subject.clone(), title, from, source, size: spec.size, fit: spec.fit, shown, hour, stamp: self.dashboard.generation(), parent: None, pauses: spec.pauses, playing: false };
         self.act(AppEvent::Details(DetailsEvent::Open(opening)));
@@ -3313,7 +3376,8 @@ impl Shell {
         let battles = self.battles.at(details, px).map(|(index, id, _)| (index, id));
         let games = self.games.at(details, px).map(|(index, id, _)| (index, id));
         let leaders = self.leaders.at(details, px).map(|(index, id, _)| (index, id));
-        rows.into_iter().chain(battles).chain(games).chain(leaders).max_by_key(|(index, _)| *index).map(|(_, id)| id)
+        let tables = self.tables.at(details, px);
+        rows.into_iter().chain(battles).chain(games).chain(leaders).chain(tables).max_by_key(|(index, _)| *index).map(|(_, id)| id)
     }
 
     fn deliver(&mut self, to: Surface, event: egui::Event) {
@@ -3351,6 +3415,7 @@ impl Shell {
             Surface::Detail(id) if self.battles.has(id) => self.battle_input(id, &event),
             Surface::Detail(id) if self.games.has(id) => self.game_input(id, &event),
             Surface::Detail(id) if self.leaders.has(id) => self.leader_input(id, &event),
+            Surface::Detail(id) if self.tables.has(id) => self.table_input(id, &event),
             Surface::Detail(id) => self.detail_input(id, &event),
         }
     }
@@ -4295,6 +4360,10 @@ impl Shell {
                 if self.leaders.loaded(id, ticket, result) {
                     self.redraw = true;
                 }
+            }
+            Done::TableWindow(delivered) => {
+                self.tables.delivered(delivered);
+                self.redraw = true;
             }
             Done::Moved { role, event } => self.step(AppEvent::Campaign(role, event), &mut queue).map_or((), drop),
             Done::FoldersChecked { token, refused } => self.step(AppEvent::FoldersChecked { token, refused }, &mut queue).map_or((), drop),

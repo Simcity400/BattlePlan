@@ -294,7 +294,7 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
                         known(&format!("{unlocked} {step_word} unlocked"))
                     }
                 };
-                let mut meter = b.meter(key, who, mastery, max).sub(sub);
+                let mut meter = b.meter(key, who, mastery, max).sub(sub).detail(crate::detail::doctrine::DETAIL);
                 if let Some(eff) = cells[c.effective].value()
                     && let Some(note) = daily_note(eff)
                 {
@@ -390,6 +390,7 @@ mod tests {
         let sub_col = m.rows.column(col::SUB).unwrap();
         let max_col = m.rows.column(col::MAX).unwrap();
         let note_col = m.rows.column(col::NOTE).unwrap();
+        let action_col = m.rows.column(col::ACTION).unwrap();
         let tick0_col = m.rows.column(&col::tick(0)).unwrap();
         let tick2_col = m.rows.column(&col::tick(2)).unwrap();
         let tick2_label = m.rows.column(&col::tick_label(2)).unwrap();
@@ -405,11 +406,13 @@ mod tests {
         assert_eq!(m.rows.cell(t0, tick2_col).value().and_then(Value::measured), Fixed::from_i64(35_000_000, 5).ok());
         assert_eq!(m.rows.cell(t0, tick2_label).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Deep Pursuit"));
         assert_eq!(m.rows.cell(t0, note_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("+0.55 a day"));
+        assert_eq!(m.rows.cell(t0, action_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some(crate::detail::doctrine::DETAIL));
 
         let t1 = m.rows.position(&RowKey::from("KQA#0/f/0/t/1")).unwrap();
         assert_eq!(m.rows.cell(t1, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("No subdoctrine chosen"));
         assert_eq!(m.rows.cell(t1, sub_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Flank Wing"));
         assert_eq!(m.rows.cell(t1, note_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("34 banked"));
+        assert_eq!(m.rows.cell(t1, action_col), &Cell::Empty);
 
         let t2 = m.rows.position(&RowKey::from("KQA#0/f/0/t/2")).unwrap();
         assert!(matches!(m.rows.cell(t2, max_col), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("absent")));

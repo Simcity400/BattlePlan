@@ -500,6 +500,113 @@ enum Written {
     Native,
 }
 
+pub const DETAILS_HOURS: i32 = 72;
+
+pub fn bakeable_details_recording(path: &std::path::Path, campaign: &[u8], native: bool) {
+    use replay_data::rows::{
+        DoctrineFolderRow, DoctrineTrackRow, LexicalTokenRow, ProductionLineRow, ResearchAppliedBonusRow, ResearchInputRow, ResearchModifierRow as M, SliceReadRow, TableId, TableRows,
+    };
+    use replay_frame::frame::TableView;
+    let names = " zz_land_manual:0 \"Field Manual\"\n zz_grand_spear:0 \"Spearhead Line\"\n zz_sub_flank:0 \"Flank Drill\"\n zz_optic_relay:0 \"Optic Relay\"\n";
+    let extra = |hour: i32, frame: &mut DecodedFrame| {
+        let day = i64::from(hour / 24);
+        let mut put = |table: TableId, rows: TableRows| {
+            frame.tables[table.index()] = TableView::Complete(rows).into();
+        };
+        put(
+            TableId::LexicalTokens,
+            TableRows::LexicalTokens(vec![
+                LexicalTokenRow { token: 10, literal: b"zz_walkers".to_vec() },
+                LexicalTokenRow { token: 20, literal: b"zz_land_manual".to_vec() },
+                LexicalTokenRow { token: 21, literal: b"zz_grand_spear".to_vec() },
+                LexicalTokenRow { token: 22, literal: b"zz_sub_flank".to_vec() },
+            ]),
+        );
+        put(TableId::DoctrineFolders, TableRows::DoctrineFolders(vec![DoctrineFolderRow { slot: 7, ordinal: 0, folder: 20, grand_doctrine: Some(21), completed_subdoctrines: Vec::new() }]));
+        put(
+            TableId::DoctrineTracks,
+            TableRows::DoctrineTracks(vec![DoctrineTrackRow {
+                slot: 7,
+                folder: 0,
+                ordinal: 0,
+                sub_doctrine: Some(22),
+                rewards: i32::try_from(day.min(2)).unwrap_or(0),
+                mastery: 12_500_000 + i64::from(hour) * 1_000,
+                mastery_bank: 100_000,
+                daily_mastery: 45_000,
+                effective_daily_mastery: 55_000,
+            }]),
+        );
+        let sampled = hour - hour % 24;
+        let read = |table: TableId| SliceReadRow { table: table.index() as u32, owner: 701, sample_hour: sampled };
+        let mut reads = vec![read(TableId::ResearchInputs), read(TableId::ResearchModifiers), read(TableId::ResearchAppliedBonuses)];
+        reads.sort_by_key(|row| row.table);
+        put(TableId::SliceReads, TableRows::SliceReads(reads));
+        put(
+            TableId::ResearchInputs,
+            TableRows::ResearchInputs(vec![ResearchInputRow {
+                country: 701,
+                index: 0,
+                technology_handle: 22,
+                database_index: replay_data::rows::Recorded::Value(22),
+                technology_present: 1,
+                token: b"zz_optic_relay".to_vec(),
+                progress_raw: 40_000 + day * 5_000,
+                cost_raw: 100_000,
+                cost_scale_raw: 100_000,
+                research_speed_raw: 120_000,
+                banked_days_raw: 200_000,
+                applied_days_raw: 100_000,
+                speed_bonus_raw: 50_000,
+                bonus_count: 1,
+                ..Default::default()
+            }]),
+        );
+        put(
+            TableId::ResearchAppliedBonuses,
+            TableRows::ResearchAppliedBonuses(vec![ResearchAppliedBonusRow {
+                country: 701,
+                index: 0,
+                ordinal: 0,
+                technology_handle: 22,
+                id: 7,
+                resolved: 1,
+                name: b"zz_bonus_prism".to_vec(),
+                ahead_reduction_raw: 100_000,
+                speed_bonus_raw: 50_000,
+                cost_reduction_raw: Some(25_000),
+            }]),
+        );
+        put(
+            TableId::ResearchModifiers,
+            TableRows::ResearchModifiers(vec![
+                M { country: 701, index: 0, technology_handle: 22, ordinal: 0, kind: M::TECHNOLOGY, raw: 22, ..Default::default() },
+                M { country: 701, index: 0, technology_handle: 22, ordinal: 1, kind: M::YEAR, raw: -4999, ..Default::default() },
+                M { country: 701, index: 0, technology_handle: 22, ordinal: 2, kind: M::CATEGORY_SPEED, raw: 15_000, ..Default::default() },
+                M { country: 701, index: u32::MAX, ordinal: 0, kind: M::COUNTRY_SPEED, raw: 20_000, ..Default::default() },
+                M { country: 701, index: u32::MAX, ordinal: 1, kind: M::AHEAD_FACTOR, raw: 200_000, ..Default::default() },
+                M { country: 701, index: u32::MAX, ordinal: 2, kind: M::MINIMUM_SPEED, raw: 10_000, ..Default::default() },
+            ]),
+        );
+        put(
+            TableId::ProductionLines,
+            TableRows::ProductionLines(vec![ProductionLineRow {
+                handle: 9001,
+                country: 701,
+                variant: 5001,
+                active_factories: 2 + i32::try_from(day).unwrap_or(0),
+                requested_factories: 3,
+                max_factories: 15,
+                cost_raw: 50_000,
+                speed_raw: 1_250_000,
+                efficiency_raw: 16_384 * 100,
+                ..Default::default()
+            }]),
+        );
+    };
+    bakeable_sessions_as(path, campaign, &[(0..DETAILS_HOURS, 0)], names, &extra, if native { Written::Native } else { Written::Old }, &[], false);
+}
+
 pub fn bakeable_forked_recording(path: &std::path::Path, campaign: &[u8], hours: i32, reload: i32, lift: i64) {
     bakeable_sessions(path, campaign, &[(0..hours, 0), (reload..hours, lift)], "", &|_, _| {});
 }
