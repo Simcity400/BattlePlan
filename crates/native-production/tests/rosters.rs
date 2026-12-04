@@ -398,6 +398,12 @@ fn equipment_designs_dataset_and_view_track_obsolete_state_types_and_refusals() 
     let model = project(view, Some("KQA"), h2, BASE_HOUR + 2).unwrap();
     let keys = widget_table::sorted_keys(&model, &TableState::default());
     assert_eq!(keys.iter().map(RowKey::as_str).collect::<Vec<_>>(), [carbine_key.as_str(), cannon_key.as_str()], "Current sorts before Obsolete");
+    let state = model.columns().iter().position(|c| &*c.key == designs::STATE.key).unwrap();
+    assert_eq!(model.look(state).kind, widget_table::Kind::Status, "a design's state is a status dot");
+    for (key, word, tone) in [(&carbine_key, "Current", widget_table::Tone::Positive), (&cannon_key, "Obsolete", widget_table::Tone::Muted)] {
+        let widget_table::TableCell::Status(status) = model.rows().cell(model.rows().position(&RowKey::from(key.as_str())).unwrap(), state) else { panic!("state is a status cell") };
+        assert_eq!((status.word.text().map(Text::as_str), status.mark, status.tone), (Some(word), widget_table::StatusMark::Dot, tone), "the dot speaks its state");
+    }
     for (key, variant) in [(&carbine_key, CARBINE), (&cannon_key, CANNON)] {
         assert_eq!(linked(&model, key), Some((designs_view::DETAIL.to_owned(), format!("design:{variant}"))), "a design row opens the equipment designer for its variant");
     }
