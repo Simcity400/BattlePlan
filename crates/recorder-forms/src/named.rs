@@ -81,8 +81,8 @@ const LAND_LOG_PLACE: &str = "A battle's place is named from its province throug
 const SEA_PLACE: &str = "A naval battle's place is named from its sea zone's province through the recording's strategic regions and localisation; the battles log does not keep that province";
 const SEA_DETAIL_PLACE: &str = "A naval battle's place is named from its kept province and port strike through the recording's strategic regions and localisation, which the reader does not look up yet";
 const SINKING: &str = "A sunk ship's name, class, picture, sea zone and cause come from its recorded name, class token, province and killer, which the recorder does not keep per row in this format";
-const DECISION: &str = "A decision and its category are named by its token with the deciding country's tag, cosmetic tag and ruling group at the hour, which the recorder does not keep per row in this format";
-const EVENT: &str = "An event's title, option, description and picture are named by its event token and option, which the recorder does not keep per row in this format";
+const DECISION: &str = "A decision, its category and its place are named by its token and state target with the deciding country's tag, cosmetic tag and ruling group at the hour, which the recorder does not keep per row in this format";
+const EVENT: &str = "An event's title, option, option letter, description and picture are named by its event token and option, which the recorder does not keep per row in this format";
 const CONSTRUCTION: &str = "A project's building and place are named by its building type token and state ids, which the recorder does not keep per row in this format";
 const SERVICE: &str = "A service record entry's title, picture and place come from its kind, medal token and province or state id, which the recorder does not keep per row in this format";
 const UNPLACED: &str = "This ace's country is not placed, and the reason is not kept in this format";
@@ -205,8 +205,8 @@ pub const NAMINGS: &[Naming] = &[
     resolved(naming("naval.battles-log", None, SEA_PLACE, &[]), Some("battle"), &["battle"], native_naval::battles_log::named),
     resolved(naming("naval.battle-details", None, SEA_DETAIL_PLACE, &[]), Some("place"), &["place"], native_naval::detail::naval_battle::named),
     resolved(naming("naval.sinkings-log", None, SINKING, &[]), Some("ship"), &["ship", "class", "art", "sea_zone", "cause"], native_naval::sinkings_log::named),
-    resolved(naming("politics.decisions", None, DECISION, &[]), Some("decision"), &["decision", "category", "art"], native_politics::feed_logs::decisions_named),
-    resolved(naming("politics.event-choices", None, EVENT, &[]), Some("event"), &["event", "option", "description", "art"], native_politics::feed_logs::choices_named),
+    resolved(naming("politics.decisions", None, DECISION, &[]), Some("decision"), &["decision", "category", "art", "place", "token"], native_politics::feed_logs::decisions_named),
+    resolved(naming("politics.event-choices", None, EVENT, &[]), Some("event"), &["event", "option", "description", "art", "letter", "token"], native_politics::feed_logs::choices_named),
     resolved(naming("production.construction-log", None, CONSTRUCTION, &[]), Some("building"), &["building", "building-art", "place"], native_production::construction_log::named),
     resolved(naming("land.service-record", None, SERVICE, &[]), Some("title"), &["art", "title", "place"], native_land::service_record::named),
     Naming {

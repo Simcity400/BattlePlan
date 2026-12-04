@@ -51,6 +51,7 @@ impl NameSource for Localised {
             "synth_event_flood.b" => Some("Build levees"),
             "synth_news_comet.t" => Some("Comet Sighted"),
             "synth_news_comet.a" => Some("An omen"),
+            "STATE_7" => Some("Riverlands"),
             _ => None,
         };
         Ok(found.map(str::to_owned))
@@ -133,6 +134,10 @@ impl DefinitionSource for Content {
         }
     }
 
+    fn state(&self, id: u32) -> Result<Option<definitions::State>, String> {
+        Ok((id == 7).then(|| definitions::State { name_key: Ok("STATE_7".to_owned()) }))
+    }
+
     fn decision_icon(&self, token: &str) -> Result<Option<String>, String> {
         Ok((token == "synth_dec_bridge").then(|| "GFX_decision_synth_dec_bridge".to_owned()))
     }
@@ -199,10 +204,11 @@ fn feed(hour: u32) -> Vec<FeedEventRow> {
                 days: Some(30),
                 political_power: Recorded::Value(Some(-5_000_000)),
                 command_power: Recorded::Value(Some(-2_500_000)),
+                numeric_target: Some(7),
                 ..edge(1, h, feed_logs::SELECTED, KRR, 0, "synth_dec_bridge")
             },
             edge(2, h, feed_logs::SCRIPT_EVENT, KRR, MNN, "synth_event_flood"),
-            FeedEventRow { days: Some(15), instance: Some(50), lifecycle: Some(0), ..edge(8, h, feed_logs::ACTIVATED, KRR, 0, "synth_dec_mission") },
+            FeedEventRow { days: Some(15), instance: Some(50), lifecycle: Some(0), numeric_target: Some(-1), ..edge(8, h, feed_logs::ACTIVATED, KRR, 0, "synth_dec_mission") },
         ],
         2 => vec![
             FeedEventRow {
@@ -298,6 +304,10 @@ fn politics_decisions_log_each_decision_once_amended_by_its_linked_events() {
     let bridge = find(&early, "Solar Cosmetic Bridge");
     assert_eq!(bridge.cells[decision::ACTOR], Cell::Int(0), "the deciding country by holder slot");
     assert_eq!(why(&bridge.cells[decision::NAME]), None, "exact decision name via cosmetic tag and ruling group override");
+    assert_eq!(words(&bridge.cells[decision::PLACE]).as_deref(), Some("Riverlands"), "the targeted state named through the recording's state definitions");
+    assert_eq!(words(&bridge.cells[decision::TOKEN]).as_deref(), Some("synth_dec_bridge"), "the decision's recorded token");
+    assert!(matches!(&find(&early, "Hold the Crossing").cells[decision::PLACE], Cell::Text(TextValue::NotRecorded(why)) if why.as_str() == feed_logs::PLACE_NOT_RECORDED), "a state target that was not recorded");
+    assert!(matches!(&find(&early, "Menn Border Decree").cells[decision::PLACE], Cell::Text(TextValue::NotApplicable(why)) if why.as_str() == feed_logs::NO_PLACE), "a decision with no state target has no place");
     assert_eq!(words(&bridge.cells[decision::CATEGORY]).as_deref(), Some("Public Works"), "the category from the recording's decision definitions");
     assert_eq!(words(&bridge.cells[decision::STATUS]).as_deref(), Some(feed_logs::ACTIVE), "a decision with a timer is active");
     assert_eq!(bridge.cells[decision::PP_COST], Cell::Value(Value::known(Fixed::new(5_000_000, 5).unwrap())), "50 PP spent");
@@ -342,11 +352,15 @@ fn politics_event_choices_log_each_fired_event_with_its_chosen_option() {
     assert_eq!(words(&flood.cells[choice::DESCRIPTION]).as_deref(), Some("Waters rise across the basin."));
     assert!(matches!(&flood.cells[choice::ART], Cell::Art(art) if art.handle.as_ref() == "sprite/1/0/GFX_synth_flood"));
     assert_eq!(why(&flood.cells[choice::OPTION]).as_deref(), Some(feed_logs::AWAITING));
+    assert!(matches!(&flood.cells[choice::LETTER], Cell::Text(TextValue::NotApplicable(why)) if why.as_str() == feed_logs::AWAITING), "no letter while awaiting");
+    assert_eq!(words(&flood.cells[choice::TOKEN]).as_deref(), Some("synth_event_flood"), "the event's recorded token");
 
     let chosen = baked.page(3, all());
     assert_eq!(words(&chosen.rows[0].occurrence.cells[choice::OPTION]).as_deref(), Some("Build levees"), "the chosen option's localised text from event definitions");
     assert_eq!(why(&chosen.rows[0].occurrence.cells[choice::OPTION]), None);
     assert_eq!(chosen.rows[0].occurrence.cells[choice::RESOLVED], Cell::Int(3));
+    assert_eq!(words(&chosen.rows[0].occurrence.cells[choice::LETTER]).as_deref(), Some("B"), "the second option's letter from its recorded ordinal");
+    assert_eq!((feed_logs::option_letter(0), feed_logs::option_letter(25), feed_logs::option_letter(26), feed_logs::option_letter(27)), ("A".to_owned(), "Z".to_owned(), "AA".to_owned(), "AB".to_owned()));
 
     let news = baked.page(5, all());
     assert_eq!(news.total, 2);
@@ -427,10 +441,27 @@ fn decisions_and_event_choices_views_list_occurrences_with_countries_children_ga
     assert!(countries.contains("Korr Republic"), "the deciding country named through world.countries: {countries}");
     let left = widget_table::exact_text(&model, bridge, model.column("left").unwrap());
     assert!(left.contains("30"), "days left on the timer at the hour: {left}");
-    assert!(widget_table::exact_text(&model, bridge, model.column("pp-cost").unwrap()).contains("50"));
-    assert!(widget_table::exact_text(&model, bridge, model.column("cp-cost").unwrap()).contains("25"));
+    let cost = widget_table::exact_text(&model, bridge, model.column("cost").unwrap());
+    assert!(cost.starts_with("50") && cost.contains(" PP, 25") && cost.ends_with(" CP"), "both recorded costs in one Cost cell: {cost}");
+    assert!(model.column("pp-cost").is_none() && model.column("cp-cost").is_none());
+    assert_eq!(widget_table::exact_text(&model, bridge, model.column("place").unwrap()), "Riverlands");
+    let info = |model: &widget_table::TableModel, row: usize| match model.rows().cell(row, 0) {
+        widget_table::TableCell::Info(info) => (**info).clone(),
+        other => panic!("no row info: {other:?}"),
+    };
+    let tip = |model: &widget_table::TableModel, row: usize, label: &str| {
+        info(model, row).tips.iter().find(|tip| &*tip.label == label).map(|tip| match &tip.figure {
+            widget_table::TipFigure::Text(TextValue::Known(t)) => t.as_str().to_owned(),
+            other => panic!("{label} is known text: {other:?}"),
+        })
+    };
+    assert_eq!(tip(&model, bridge, "Lifecycle").as_deref(), Some("30-day timer \u{b7} 30 days left"), "a running decision's lifecycle line");
+    assert_eq!(tip(&model, bridge, "Content identity").as_deref(), Some("synth_dec_bridge"));
+    assert_eq!(tip(&model, bridge, "Failure observed"), None);
     let mission = model.rows().position(&RowKey::from("1-1")).expect("the failed mission's row");
     assert_eq!(widget_table::exact_text(&model, mission, model.column("status").unwrap()), "Failed");
+    assert_eq!(tip(&model, mission, "Lifecycle").as_deref(), Some("Failed \u{b7} Timed out the same day"), "a timed-out mission's lifecycle line");
+    assert_eq!(tip(&model, mission, "Failure observed"), Some(widget_core::date::format_date_time(2)), "the hour the failure was recorded");
     let aborted = model.rows().position(&RowKey::from("2-3")).expect("the aborted mission's row");
     assert_eq!(widget_table::exact_text(&model, aborted, model.column("status").unwrap()), "Aborted");
 
@@ -445,14 +476,11 @@ fn decisions_and_event_choices_views_list_occurrences_with_countries_children_ga
     let model = table(&CHOICES_VIEW, choices_table, &page, labels(&campaign, 3), None);
     let flood = model.rows().position(&RowKey::from("1-0")).expect("the event's row");
     assert_eq!(widget_table::exact_text(&model, flood, model.column("event").unwrap()), "Spring Floods");
-    assert_eq!(widget_table::exact_text(&model, flood, model.column("choice").unwrap()), "Build levees");
+    assert_eq!(widget_table::exact_text(&model, flood, model.column("choice").unwrap()), "B \u{b7} Build levees", "the chosen option's letter with its text");
     assert_eq!(widget_table::exact_text(&model, flood, model.column("description").unwrap()), "Waters rise across the basin.");
     let choice_countries = widget_table::exact_text(&model, flood, model.column("country").unwrap());
     assert!(choice_countries.contains("Menn Directorate") && choice_countries.contains("Korr Republic"), "both receiver and sender flags shown: {choice_countries}");
-    let info = |model: &widget_table::TableModel, row: usize| match model.rows().cell(row, 0) {
-        widget_table::TableCell::Info(info) => (**info).clone(),
-        other => panic!("no row info: {other:?}"),
-    };
+    assert_eq!(tip(&model, flood, "Content identity").as_deref(), Some("synth_event_flood"), "the event's token in its hover");
     let timing = info(&model, flood).tips.iter().find(|tip| &*tip.label == "Timing").map(|tip| tip.figure.clone());
     assert!(
         matches!(&timing, Some(widget_table::TipFigure::Text(TextValue::Known(t))) if t.as_str().contains("\u{2192} chosen") && t.as_str().ends_with("same day")),
@@ -484,7 +512,7 @@ fn politics_decisions_holds_the_bakes_property_and_its_pin() {
     bake::testing::check_dataset(&campaign, Registration::Stream(&DECISIONS_DATASET), &instance, &[4, 11]).unwrap();
     bake::carried::check_dataset(&campaign, Registration::Stream(&DECISIONS_DATASET), &instance, &[4, 11]).unwrap();
     bake::shapes::property(&campaign, Registration::Stream(&DECISIONS_DATASET), &instance, 16).unwrap();
-    bake::testing::assert_pin(&campaign, Registration::Stream(&DECISIONS_DATASET), &instance, &[4, 11], 1, "4096 bytes 897af26c43582c65dc0aa811acb08974ac346733a5dd8f9a8a7c4005a55a5b90");
+    bake::testing::assert_pin(&campaign, Registration::Stream(&DECISIONS_DATASET), &instance, &[4, 11], 2, "5112 bytes 7b7ace26d599aabd977cfcb7faa238fd3ac3625db5fe4ce5553056231ecbbf17");
 }
 
 #[test]
@@ -494,7 +522,7 @@ fn politics_event_choices_holds_the_bakes_property_and_its_pin() {
     bake::testing::check_dataset(&campaign, Registration::Stream(&CHOICES_DATASET), &instance, &[4, 11]).unwrap();
     bake::carried::check_dataset(&campaign, Registration::Stream(&CHOICES_DATASET), &instance, &[4, 11]).unwrap();
     bake::shapes::property(&campaign, Registration::Stream(&CHOICES_DATASET), &instance, 16).unwrap();
-    bake::testing::assert_pin(&campaign, Registration::Stream(&CHOICES_DATASET), &instance, &[4, 11], 1, "2130 bytes 6b3076df9e7625ce4e6d49fa21ce3011fd564056602a241fd4bb6b6000466753");
+    bake::testing::assert_pin(&campaign, Registration::Stream(&CHOICES_DATASET), &instance, &[4, 11], 2, "2535 bytes b948c4798ffedf2e8095401360d01f6f0eb5642f5120e7496d3c00353ef45fbf");
 }
 
 fn stores(hours: u32, mut write: impl FnMut(&mut Synthetic, u32), seen: &mut dyn FnMut(&Store, i32)) {
