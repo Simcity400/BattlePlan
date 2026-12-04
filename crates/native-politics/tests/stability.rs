@@ -229,6 +229,27 @@ fn stability_view_shows_chosen_countrys_stability_and_war_support_in_percent_and
     let axis = &comparison.spec().axis;
     assert_eq!((axis.min.map(Fixed::approx_f64), axis.max.map(Fixed::approx_f64)), (Some(0.0), Some(100.0)), "a comparison keeps the axis");
 
+    let switched = |stability: bool, war: bool, scale: &str| {
+        let options = view
+            .options([
+                ("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR")))),
+                ("stability".to_owned(), OptionValue::Toggle(stability)),
+                ("warSupport".to_owned(), OptionValue::Toggle(war)),
+                ("scale".to_owned(), OptionValue::Choice(Arc::from(scale))),
+            ])
+            .unwrap();
+        (stepping.project)(&options, &slice_full, &beside, 10).unwrap()
+    };
+    let lines = |model: &widget_time_chart::TimeChartModel| model.keys().map(|k| k.as_str().to_owned()).collect::<Vec<String>>();
+    assert_eq!(lines(&switched(true, false, "fixed")), [line(0, STABILITY_PART)], "War support switched off leaves stability alone");
+    assert_eq!(lines(&switched(false, true, "fixed")), [line(0, WAR_SUPPORT_PART)], "Stability switched off leaves war support alone");
+    let neither = switched(false, false, "fixed");
+    assert!(lines(&neither).is_empty());
+    assert_eq!(neither.spec().empty.as_deref(), Some(stability_view::BOTH_OFF), "with both lines off the chart says so, as the old one did");
+    let zoomed = switched(true, true, "zoom");
+    assert_eq!((zoomed.spec().axis.min, zoomed.spec().axis.max), (None, None), "Zoom fits the axis to the data");
+    assert_eq!(lines(&zoomed), lines(&model), "the scale never changes what is drawn");
+
     let mut read_early = dataset::chart_read::read(&mut source, None, 0, 6, 0).unwrap();
     let early_gains: Vec<(i32, views::Gain)> = std::mem::take(&mut read_early.gains)
         .into_iter()
