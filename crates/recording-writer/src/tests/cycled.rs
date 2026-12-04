@@ -3,11 +3,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use recording_format::scan::{column_at, log_at};
-use recording_format::{Codec, Field, Hour, OwnedCell, ReadAt, RecordingFile, RunId, RunStart, Shape, Sink, StartReason};
+use recording_format::writer::cycle::{Image, Layout, layout};
+use recording_format::{Codec, Field, HOURS_A_YEAR, Hour, OwnedCell, ReadAt, RecordingFile, Revision, RunId, RunStart, Shape, Sink, StartReason};
+use replay_columnar::manifest::Status;
+use replay_columnar::state::{Cell as Put, Kind as Held};
 use replay_columnar::store::Store;
+use replay_columnar::unit::Discard;
 
 use super::{BRANCH, Cadence, History, RULES, RUN, Steps, UNCOMMITTED, apply, campaign, check_every_hour, forms_of, fresh_store, history, hour_of, record, settings, start, timings_of, written_runs};
-use crate::cycle::{CYCLE_HOURS, Cycles, Outcome, Pace, Reader, TAIL_BUDGET, Timing};
+use crate::cycle::{CHAINS, CYCLE_HOURS, Cycles, Outcome, Pace, Reader, TAIL_BUDGET, Timing};
 use crate::{HourWriter, NoForms, Settings};
 
 fn cycled(timing: Timing, every: u64, budget: u64) -> Cycles {
@@ -729,6 +733,10 @@ fn read_through(reader: &RecordingFile, history: &History, through: usize) -> Re
     Ok(())
 }
 fn same_reads(a: &[u8], b: &[u8], what: &str) {
+    same_reads_every(a, b, what, 1);
+}
+
+fn same_reads_every(a: &[u8], b: &[u8], what: &str, stride: usize) {
     let (a, b) = (opened(a), opened(b));
     assert_eq!(a.root().forms, b.root().forms, "{what}: the forms");
     let runs = |file: &RecordingFile| file.runs().iter().map(|run| (run.run, run.first, run.through)).collect::<Vec<_>>();
@@ -741,7 +749,7 @@ fn same_reads(a: &[u8], b: &[u8], what: &str) {
         for (table, (ta, tb)) in da.tables.iter().zip(&db.tables).enumerate() {
             assert_eq!((&ta.spec, &ta.standings), (&tb.spec, &tb.standings), "{what}: run {} table {table}", run.run.0);
             assert_eq!(a.keys(ta).expect("keys").keys(), b.keys(tb).expect("keys").keys(), "{what}: run {} table {table}'s keys", run.run.0);
-            for hour in da.start.first..=da.through {
+            for hour in (da.start.first..=da.through).step_by(stride) {
                 match ta.spec.shape {
                     Shape::State => {
                         for column in 0..ta.columns.len() {
@@ -804,11 +812,258 @@ fn a_campaign_of_several_runs_and_forms_reads_the_same_at_every_hour_compacted_w
                 for budget in [80, u64::MAX] {
                     let mut cycles = Cycles::new(settings.codec).every(5 + seed % 7).budget(budget).timed(timing);
                     let bytes = written_cycled(&runs, &settings, &mut cycles);
-                    assert!(cycles.take_outcomes().iter().any(|outcome| matches!(outcome, Outcome::Installed { .. })), "seed {seed}: the campaign was compacted while written");
+                    let outcomes = cycles.take_outcomes();
+                    assert!(outcomes.iter().any(|outcome| matches!(outcome, Outcome::Installed { .. })), "seed {seed}: the campaign was compacted while written");
+                    let dropped = outcomes.iter().filter(|outcome| **outcome == Outcome::Dropped).count();
+                    assert_eq!(dropped, 0, "seed {seed} {timing:?} budget {budget}: a compaction laid out before a run ended is installed after it");
                     assert_eq!(superseded(&bytes), 0, "seed {seed} {timing:?}: no dead byte after a clean end");
                     same_reads(&bytes, &reference, &format!("seed {seed} rule {rule:?} {timing:?} budget {budget}"));
                 }
             }
+        }
+    }
+}
+
+const WIDE: usize = 48;
+
+const WIDE_KEYS: u64 = 32;
+
+fn changes_by(column: usize, at: usize) -> u64 {
+    let span = (48.0 * (f64::from(HOURS_A_YEAR) / 48.0).powf(column as f64 / (WIDE - 1) as f64)) as u64;
+    at as u64 * recording_format::epoch::CHUNK as u64 / span
+}
+
+fn wide_settings() -> Settings {
+    let rule = recording_format::CloseRule { r: 1, floor: 24, ceiling: HOURS_A_YEAR };
+    let spec = crate::spec::table_spec(recording_format::TableId::Recorded(900), &[Held::I32; WIDE], Shape::State, recording_format::Refresh::Hourly, replay_data::scope::CaptureMode::Full);
+    Settings { codec: Codec::Packed, rules: recording_format::CloseRules { hourly: rule, daily: rule, rare: rule }, cadence: super::Cadence::RECORDING, tables: vec![crate::spec::Recorded { store: 0, spec }] }
+}
+
+fn wide_store() -> Store {
+    let mut store = Store::new(vec![vec![Held::I32; WIDE]], vec![false]);
+    store.declare_logs(&[false]).expect("the wide table is declared");
+    store
+}
+
+fn wide_changes(store: &mut Store, at: usize) -> io::Result<()> {
+    let mut changes = store.table(0)?;
+    for column in 0..WIDE {
+        if at == 0 {
+            for key in 0..WIDE_KEYS {
+                let slot = match changes.slot(u128::from(key)) {
+                    Some(slot) => slot,
+                    None => changes.insert(u128::from(key))?,
+                };
+                changes.write(slot, column, Put::I32(0))?;
+            }
+            continue;
+        }
+        for change in changes_by(column, at - 1)..changes_by(column, at) {
+            let slot = changes.slot(u128::from(change % WIDE_KEYS)).ok_or_else(|| io::Error::other("a wide key"))?;
+            changes.write(slot, column, Put::I32(at as i32))?;
+        }
+    }
+    Ok(())
+}
+
+fn wide_hour(store: &mut Store, hour: Hour, at: usize) -> io::Result<()> {
+    store.begin_hour(hour, &[])?;
+    store.status(0, Status::Complete, true, Some(hour), false)?;
+    wide_changes(store, at)?;
+    store.after(0, false);
+    store.end_hour(&mut Discard)
+}
+fn late_pages(file: &SharedFile, since: u64, from: u64) -> usize {
+    let file = RecordingFile::open(Arc::new(file.clone())).expect("the recording opens");
+    let dir = file.run_dir(RUN).expect("the run's directory");
+    let mut late = 0;
+    for column in dir.tables.iter().flat_map(|table| &table.columns) {
+        for year in column.years.iter().flatten().filter(|year| year.offset >= since) {
+            let page = file.year_page(year).expect("a year page");
+            late += usize::from(page.epochs.iter().flat_map(|entry| &entry.parts).any(|part| part.extent.offset >= from && part.extent.offset < since));
+        }
+    }
+    late
+}
+
+const DAYS_PAST_A_YEAR: usize = 500;
+
+#[test]
+fn a_compaction_laid_out_before_the_loop_writes_year_pages_is_installed_and_its_tail_work_and_memory_stay_bounded() {
+    let first = 1_000;
+    let settings = wide_settings();
+    let (every, budget) = (2 * 24, 64 << 10);
+    let mut cycles = cycled(Timing::Inline { after: 1 }, every, budget);
+    let shared = SharedFile(Arc::default());
+    let mut writer = HourWriter::create(shared.clone(), settings.clone(), Box::new(NoForms)).expect("a new recording");
+    let mut reference = HourWriter::create(Vec::new(), settings, Box::new(NoForms)).expect("the recording written without compaction");
+    let mut store = wide_store();
+    store.begin_run(first);
+    writer.begin_run(RUN, BRANCH, start(first), None).expect("the run begins");
+    reference.begin_run(RUN, BRANCH, start(first), None).expect("the run begins");
+    let (mut snapshot, mut installed_at) = (None::<(u64, u64)>, 0usize);
+    let (mut late, mut dropped, mut installs, mut widest) = (0, 0, 0, 0);
+    let (mut encoded_all, mut peaks) = (0u64, Vec::new());
+    for at in 0..DAYS_PAST_A_YEAR * 24 {
+        let hour = first + at as Hour;
+        wide_hour(&mut store, hour, at).expect("an hour applied");
+        reference.timed(timings_of(hour));
+        reference.hour(&store, hour).expect("an hour written");
+        if reference.due() {
+            reference.commit(Some(&store), b"the caller's own state").expect("a commit");
+        }
+        writer.timed(timings_of(hour));
+        writer.hour(&store, hour).expect("an hour written");
+        if !writer.due() {
+            continue;
+        }
+        writer.commit(Some(&store), b"the caller's own state").expect("a commit");
+        let length = Sink::len(&shared);
+        if let Some((since, from)) = snapshot {
+            late += usize::from(late_pages(&shared, since, from) > 0);
+        }
+        let from = writer.file().settled().expect("the settled record").from(false);
+        let spent = Arc::clone(cycles.spent());
+        let before = spent.encoded.load(Ordering::Acquire);
+        spent.held.store(0, Ordering::Release);
+        cycles.at_commit(&mut writer, &live_reader).expect("a compaction step");
+        let encoded = spent.encoded.load(Ordering::Acquire) - before;
+        encoded_all += encoded;
+        for outcome in cycles.take_outcomes() {
+            match outcome {
+                Outcome::Dropped => dropped += 1,
+                Outcome::Installed { settled, .. } => {
+                    installs += 1;
+                    widest = widest.max(at - installed_at);
+                    installed_at = at;
+                    if !settled {
+                        continue;
+                    }
+                    let now = writer.file().settled().expect("the settled record");
+                    let bytes = shared.0.lock().expect("the file").clone();
+                    let pieces = now.pieces - now.settled - open_logs(&bytes, now.settled);
+                    assert!(pieces <= budget, "hour {at}: the tail's open pieces and blocks hold {pieces} bytes after an install, more than the budget of {budget}");
+                }
+                Outcome::Failed(why) => panic!("hour {at}: a compaction failed: {why}"),
+            }
+        }
+        match (cycles.running(), snapshot) {
+            (true, None) => {
+                let bytes = shared.0.lock().expect("the file").clone();
+                let tail = tail_raw(&bytes, from);
+                assert!(encoded <= tail + tail / 50, "hour {at}: a compaction encoded {encoded} bytes, more than the {tail} raw bytes of its tail and 2%");
+                let held = spent.held.load(Ordering::Acquire);
+                assert!(held <= length - from, "hour {at}: a compaction held {held} bytes at once, more than the {} bytes of its tail", length - from);
+                peaks.push((at, held));
+                snapshot = Some((length, from));
+            }
+            (false, _) => snapshot = None,
+            (true, Some(_)) => {}
+        }
+    }
+    writer.finish_run(b"the caller's own state").expect("the run finishes");
+    cycles.end(&mut writer, &live_reader).expect("the session's end");
+    reference.finish_run(b"the caller's own state").expect("the run finishes");
+    let days = DAYS_PAST_A_YEAR as u64;
+    assert!(late >= 10, "the loop wrote year pages between a compaction's snapshot and its install in {late} windows");
+    assert_eq!(dropped, 0, "no compaction is dropped because the loop wrote year pages after its snapshot ({installs} installed)");
+    assert!(widest <= every as usize + 24, "a compaction is installed at least every {} hours ({widest})", every + 24);
+    let most = |range: std::ops::Range<usize>| peaks.iter().filter(|(at, _)| range.contains(at)).map(|&(_, held)| held).max().expect("compactions in that stretch");
+    let (early, past) = (most(100 * 24..200 * 24), most(365 * 24..DAYS_PAST_A_YEAR * 24));
+    assert!(past <= 2 * early + 16_384, "a compaction past the year held {past} bytes at once against {early} early");
+    let written = reference.sink().len() as u64;
+    assert!(encoded_all <= 3 * written + days * budget / (every / 24), "the compactions encoded {encoded_all} bytes over {days} days against the {written} bytes the loop wrote");
+    let bytes = shared.0.lock().expect("the file").clone();
+    assert_eq!(superseded(&bytes), 0, "the ended recording holds no dead byte");
+    same_reads_every(&bytes, &reference.into_sink(), "compacted while its year pages were written", 5);
+    drop(store);
+}
+
+fn resumed(sink: Crashing, settings: &Settings) -> HourWriter<Crashing> {
+    let file = opened(&sink.bytes);
+    HourWriter::resume(sink, &file, settings.clone(), Box::new(NoForms)).expect("the recording is taken up").0
+}
+
+fn laid(bytes: &[u8], snapshot: u64, from: u64) -> Image {
+    let input = opened(&bytes[..snapshot as usize]);
+    layout(&input, from, &Layout { codec: Codec::Packed, budget: TAIL_BUDGET, threads: 1, chains: CHAINS, pace: &|| true, spent: None }).expect("the image laid out at the snapshot")
+}
+
+fn install_settled<S: Sink + Send>(writer: &mut HourWriter<S>, image: Image) -> io::Result<Option<Revision>> {
+    let Some(revision) = writer.file().install(image)? else { return Ok(None) };
+    let settled = writer.file().settle(CHAINS)?;
+    writer.rebased();
+    Ok(Some(settled.unwrap_or(revision)))
+}
+
+fn session_with_late_pages() -> (Vec<u8>, u64, u64, Settings) {
+    let first = 1_000;
+    let settings = wide_settings();
+    let mut cycles = cycled(Timing::Inline { after: 0 }, CYCLE_HOURS, TAIL_BUDGET);
+    let shared = SharedFile(Arc::default());
+    let mut writer = HourWriter::create(shared.clone(), settings.clone(), Box::new(NoForms)).expect("a new recording");
+    let mut store = wide_store();
+    store.begin_run(first);
+    writer.begin_run(RUN, BRANCH, start(first), None).expect("the run begins");
+    let quiet = HOURS_A_YEAR as usize - 48;
+    let mut previous = None;
+    for at in 0..2 * HOURS_A_YEAR as usize {
+        let hour = first + at as Hour;
+        wide_hour(&mut store, hour, at).expect("an hour applied");
+        writer.timed(timings_of(hour));
+        writer.hour(&store, hour).expect("an hour written");
+        if !writer.due() {
+            continue;
+        }
+        writer.commit(Some(&store), b"the caller's own state").expect("a commit");
+        if at < quiet {
+            cycles.at_commit(&mut writer, &live_reader).expect("a compaction step");
+            continue;
+        }
+        let from = writer.file().settled().expect("the settled record").from(false);
+        if let Some(snapshot) = previous
+            && late_pages(&shared, snapshot, from) > 0
+        {
+            return (shared.0.lock().expect("the file").clone(), snapshot, from, settings);
+        }
+        previous = Some(Sink::len(&shared));
+    }
+    panic!("the session wrote a year page that moves laid epochs");
+}
+
+fn take_up_install(survived: Vec<u8>, settings: &Settings, snapshot: u64, from: u64, before: u64) -> Vec<u8> {
+    let file = opened(&survived);
+    let mut bytes = survived;
+    bytes.truncate(file.revision().length as usize);
+    let mut writer = resumed(Crashing::holding(bytes), settings);
+    Cycles::new(Codec::Packed).taken_up(&mut writer).expect("a move left part way is finished");
+    if file.revision().number == before {
+        let image = laid(&writer.sink().bytes, snapshot, from);
+        assert!(install_settled(&mut writer, image).expect("the install taken up").is_some(), "the install taken up is not dropped");
+    }
+    writer.into_sink().bytes
+}
+
+#[test]
+fn a_recorder_stopped_after_any_write_of_an_install_that_carries_year_pages_written_since_its_snapshot_takes_up_and_installs_the_same_file() {
+    let (bytes, snapshot, from, settings) = session_with_late_pages();
+    let before = opened(&bytes).revision().number;
+    let mut writer = resumed(Crashing::holding(bytes.clone()), &settings);
+    let installed = install_settled(&mut writer, laid(&bytes, snapshot, from)).expect("the install");
+    assert!(installed.is_some(), "a compaction is installed over the year pages written since its snapshot");
+    let unbroken = writer.into_sink();
+    same_reads_every(&bytes, &unbroken.bytes, "installed over year pages written since its snapshot", 3);
+    for stop in 1..=unbroken.ops {
+        let mut writer = resumed(Crashing { bytes: bytes.clone(), synced: bytes.clone(), ops: 0, stop, states: Vec::new() }, &settings);
+        assert!(install_settled(&mut writer, laid(&bytes, snapshot, from)).is_err(), "the recorder stops after operation {stop}");
+        let stopped = writer.into_sink();
+        let (state, synced) = unbroken.states[stop as usize - 1];
+        assert_eq!(hash_of(&stopped.bytes), state, "what survives operation {stop} is what the unbroken install held after it");
+        assert_eq!(hash_of(&stopped.synced), synced, "what survives operation {stop} once unsynced bytes are lost is what the unbroken install had synced");
+        for lost in [false, true] {
+            let survived = if lost { stopped.synced.clone() } else { stopped.bytes.clone() };
+            let finished = take_up_install(survived, &settings, snapshot, from, before);
+            assert!(finished == unbroken.bytes, "stopped after operation {stop} of {} (unsynced lost: {lost}), taken up and installed, the file is the unbroken one", unbroken.ops);
         }
     }
 }

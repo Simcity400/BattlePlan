@@ -706,29 +706,47 @@ fn spliced<T: Clone>(image: &[T], own: &[T], dead: u64, extent: impl Fn(&T) -> E
     Ok(out)
 }
 
-fn splice(own: &mut RunDir, image: &RunDir, from: u64, dead: u64, positions: &[Option<Extent>]) -> io::Result<()> {
+fn relink(entry: &mut EpochEntry, laid: &[EpochEntry], from: u64, dead: u64, positions: &[Option<Extent>]) -> io::Result<bool> {
+    let inside = |part: &EpochPart| part.extent.offset >= from && part.extent.offset < dead;
+    if !entry.parts.iter().any(inside) {
+        return Ok(false);
+    }
+    let laid = laid.binary_search_by_key(&entry.first, |laid| laid.first).map(|at| &laid[at]).map_err(|_| io::Error::other("a cycle lost an epoch it laid out"))?;
+    let mut parts = Vec::with_capacity(laid.parts.len() + entry.parts.len());
+    for part in &laid.parts {
+        parts.push(EpochPart { extent: resolve(part.extent, positions)?, ..*part });
+    }
+    parts.extend(entry.parts.iter().filter(|part| part.extent.offset >= dead).copied());
+    if parts.iter().any(inside) {
+        return Err(io::Error::other("a cycle left an epoch's part in the part it gives up"));
+    }
+    entry.parts = parts;
+    Ok(true)
+}
+
+fn splice<S: Sink>(sink: &mut S, codec: Codec, own: &mut RunDir, image: &RunDir, from: u64, dead: u64, positions: &[Option<Extent>]) -> io::Result<()> {
     for (table, held) in own.tables.iter_mut().zip(&image.tables) {
-        for (column, put) in table.columns.iter_mut().zip(&held.columns) {
+        for (column, laid) in table.columns.iter_mut().zip(&held.columns) {
             for (year, slot) in column.years.iter_mut().enumerate() {
-                if let Some(extent) = slot
-                    && extent.offset >= from
-                    && extent.offset < dead
-                {
-                    *slot = match put.years.get(year).copied().flatten() {
+                let Some(extent) = *slot else { continue };
+                if extent.offset >= dead {
+                    let mut page = YearPage::decode(&extent.read_from(&SinkRead(&*sink), sink.len())?)?;
+                    let mut moved = false;
+                    for entry in &mut page.epochs {
+                        moved |= relink(entry, &laid.recent, from, dead, positions)?;
+                    }
+                    if moved {
+                        *slot = Some(put(sink, codec, page.encode())?);
+                    }
+                } else if extent.offset >= from {
+                    *slot = match laid.years.get(year).copied().flatten() {
                         Some(placed) => Some(resolve(placed, positions)?),
                         None => return Err(io::Error::other("a cycle lost a year page")),
                     };
                 }
             }
             for entry in &mut column.recent {
-                let Some(laid) = put.recent.iter().find(|laid| laid.first == entry.first) else { continue };
-                let later: Vec<EpochPart> = entry.parts.iter().filter(|part| part.extent.offset >= dead).copied().collect();
-                let mut parts = Vec::with_capacity(laid.parts.len() + later.len());
-                for part in &laid.parts {
-                    parts.push(EpochPart { extent: resolve(part.extent, positions)?, ..*part });
-                }
-                parts.extend(later);
-                entry.parts = parts;
+                relink(entry, &laid.recent, from, dead, positions)?;
             }
         }
         table.key_blocks = spliced(&held.key_blocks, &table.key_blocks, dead, |block| block.extent, positions, |block, extent| block.extent = extent)?;
@@ -780,10 +798,8 @@ impl<S: Sink> FileWriter<S> {
         if !self.at_rest() || self.sink.len() < dead || self.revision < image.snapshot.number {
             return Ok(None);
         }
-        if image.open.iter().any(|laid| self.runs.iter().all(|run| run.run() != laid.run)) {
-            return Ok(None);
-        }
-        if self.runs.iter().any(|run| run.dir.tables.iter().any(|table| table.columns.iter().any(|column| column.years.iter().flatten().any(|year| year.offset >= dead)))) {
+        let ended = |laid: &RunDir| self.finished.iter().find(|held| held.run == laid.run).and_then(|held| held.directory).is_some_and(|directory| directory.offset >= dead);
+        if image.open.iter().any(|laid| self.runs.iter().all(|run| run.run() != laid.run) && !ended(laid)) {
             return Ok(None);
         }
         if image.finished.iter().any(|(run, _)| self.finished.iter().all(|held| held.run != *run)) {
@@ -869,8 +885,22 @@ impl<S: Sink> FileWriter<S> {
             }
         }
         for laid in &image.open {
-            let run = self.runs.iter_mut().find(|run| run.run() == laid.run).expect("checked above");
-            splice(&mut run.dir, laid, from, dead, &positions)?;
+            if let Some(run) = self.runs.iter_mut().find(|run| run.run() == laid.run) {
+                splice(&mut self.sink, codec, &mut run.dir, laid, from, dead, &positions)?;
+                continue;
+            }
+            let held = self.finished.iter().position(|held| held.run == laid.run).expect("checked above");
+            let directory = self.finished[held].directory.expect("checked above");
+            let mut dir = RunDir::decode(&directory.read_from(&SinkRead(&self.sink), self.sink.len())?)?;
+            splice(&mut self.sink, codec, &mut dir, laid, from, dead, &positions)?;
+            let mut inside = false;
+            each_extent(&mut dir, |extent| inside |= extent.offset >= from && extent.offset < dead);
+            if inside {
+                return Err(io::Error::other("a cycle left a section in the part it gives up"));
+            }
+            self.finished[held].directory = Some(put(&mut self.sink, codec, dir.encode())?);
+            self.finished[held].page = None;
+            self.finished_dirty = true;
         }
         for (run, extent) in &image.finished {
             let placed = resolve(*extent, &positions)?;
