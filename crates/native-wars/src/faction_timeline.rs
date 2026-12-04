@@ -32,6 +32,7 @@ const NO_HOLDERS: &str = "This timeline reads no holder history (world.holders),
 const NO_FACTIONS: &str = "This timeline reads faction names (wars.faction-names), and it was not read";
 const UNNAMED_FACTION: &str = "wars.faction-names holds no name for this faction up to this hour";
 pub const NOT_MEMBER: &str = "Not a member";
+pub const MEMBERS_FACT: &str = "Members";
 
 fn reason(text: &str) -> Reason {
     dataset::rows::reason(if text.trim().is_empty() { UNREASONED } else { text })
@@ -134,10 +135,49 @@ struct MemberLane {
     runs: Vec<Run>,
 }
 
+fn member_changes<'a>(lanes: impl Iterator<Item = &'a MemberLane>, through: i32) -> BTreeMap<i32, i64> {
+    let mut changes: BTreeMap<i32, i64> = BTreeMap::new();
+    for lane in lanes {
+        let mut spans: Vec<(i32, i32)> = lane.runs.iter().map(|run| (run.start, run.end.unwrap_or(through).max(run.start))).collect();
+        spans.sort_unstable();
+        let mut merged: Vec<(i32, i32)> = Vec::with_capacity(spans.len());
+        for (start, end) in spans {
+            match merged.last_mut() {
+                Some((_, held)) if start <= held.saturating_add(1) => *held = (*held).max(end),
+                _ => merged.push((start, end)),
+            }
+        }
+        for (start, end) in merged {
+            *changes.entry(start).or_default() += 1;
+            *changes.entry(end.saturating_add(1)).or_default() -= 1;
+        }
+    }
+    changes
+}
+
+fn pieces(names: &[(i32, i32, TextValue)], fallback: &TextValue, changes: &BTreeMap<i32, i64>, first: i32, last: i32) -> Vec<(i32, i32, TextValue, i64)> {
+    let name_at = |hour: i32| names.iter().find(|(start, end, _)| *start <= hour && hour <= *end).map_or_else(|| fallback.clone(), |(_, _, name)| name.clone());
+    let count_at = |hour: i32| changes.range(..=hour).map(|(_, change)| change).sum::<i64>();
+    let mut cuts: BTreeSet<i32> = names.iter().map(|(start, _, _)| *start).chain(changes.keys().copied()).filter(|&hour| hour > first && hour <= last).collect();
+    cuts.insert(first);
+    let cuts: Vec<i32> = cuts.into_iter().collect();
+    let mut out: Vec<(i32, i32, TextValue, i64)> = Vec::with_capacity(cuts.len());
+    for (at, &start) in cuts.iter().enumerate() {
+        let end = cuts.get(at + 1).map_or(last, |next| next - 1);
+        let (name, count) = (name_at(start), count_at(start));
+        match out.last_mut() {
+            Some((_, held, held_name, held_count)) if *held_name == name && *held_count == count => *held = end,
+            _ => out.push((start, end, name, count)),
+        }
+    }
+    out
+}
+
 struct FactionEntry {
     id: u64,
     name: TextValue,
     active: usize,
+    changes: BTreeMap<i32, i64>,
     first: i32,
     last: i32,
     ongoing: bool,
@@ -255,6 +295,7 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
         let unseen = !ongoing && group_runs.iter().filter(|r| r.end.unwrap_or(hour).max(r.start) == fac_last).all(|r| r.unseen);
 
         let active = by_member.values().filter(|(_, lane)| lane.ongoing).count();
+        let changes = member_changes(by_member.values().map(|(_, lane)| lane), hour);
         let mut members: Vec<MemberLane> = by_member
             .into_values()
             .map(|(_, lane)| lane)
@@ -273,7 +314,7 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
             TextValue::NotRecorded(_) if fac_missing.is_none() => TextValue::NotRecorded(reason(UNNAMED_FACTION)),
             other => other,
         };
-        factions.push(FactionEntry { id: faction_id, name, active, first: fac_first, last: fac_last, ongoing, held_before, unseen, members });
+        factions.push(FactionEntry { id: faction_id, name, active, changes, first: fac_first, last: fac_last, ongoing, held_before, unseen, members });
     }
 
     match options.choice(ORDER.name) {
@@ -313,38 +354,27 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
             .get(&entry.id)
             .map(|runs| clipped_name_runs(runs, entry.first, span_last))
             .unwrap_or_default();
-        if history.len() > 1 {
-            let last_idx = history.len() - 1;
-            for (idx, (seg_start, seg_end, seg_name)) in history.into_iter().enumerate() {
-                let is_first = idx == 0;
-                let is_last = idx == last_idx;
-                let run_end = if is_last && entry.ongoing { None } else { Some(seg_end.max(seg_start)) };
-                let rid = format!("span@{idx}");
-                let mut fac_run = if run_end == Some(seg_start) {
-                    b.event(&fac_key, &rid, seg_start)
-                } else {
-                    b.run(&fac_key, &rid, seg_start, run_end)
-                };
-                fac_run = fac_run
-                    .label(seg_name)
-                    .paint(fac_paint)
-                    .since(if is_first && entry.held_before { Since::HeldBefore } else { Since::Seen })
-                    .until(if is_last && entry.unseen { Until::Unseen } else { Until::Seen });
-                let _ = fac_run;
-            }
-        } else {
-            let span_label = history.into_iter().next().map_or(fac_name, |(_, _, n)| n);
-            let fac_end = (!entry.ongoing).then_some(entry.last.max(entry.first));
-            let mut fac_run = if fac_end == Some(entry.first) {
-                b.event(&fac_key, "span", entry.first)
+        let shown = pieces(&history, &fac_name, &entry.changes, entry.first, span_last);
+        let last_idx = shown.len().saturating_sub(1);
+        let single = shown.len() == 1;
+        for (idx, (seg_start, seg_end, seg_name, count)) in shown.into_iter().enumerate() {
+            let is_first = idx == 0;
+            let is_last = idx == last_idx;
+            let run_end = if is_last && entry.ongoing { None } else { Some(seg_end.max(seg_start)) };
+            let rid = format!("span@{seg_start}");
+            let mut fac_run = if single && run_end == Some(seg_start) {
+                b.event(&fac_key, &rid, seg_start)
             } else {
-                b.run(&fac_key, "span", entry.first, fac_end)
+                b.run(&fac_key, &rid, seg_start, run_end)
             };
             fac_run = fac_run
-                .label(span_label)
+                .label(seg_name)
                 .paint(fac_paint)
-                .since(if entry.held_before { Since::HeldBefore } else { Since::Seen })
-                .until(if entry.unseen { Until::Unseen } else { Until::Seen });
+                .since(if is_first && entry.held_before { Since::HeldBefore } else { Since::Seen })
+                .until(if is_last && entry.unseen { Until::Unseen } else { Until::Seen });
+            if count > 0 {
+                fac_run = fac_run.fact(MEMBERS_FACT, TextValue::Known(Text::new(count.to_string()).expect("a count")));
+            }
             let _ = fac_run;
         }
 
@@ -584,9 +614,22 @@ mod tests {
             "a dissolved faction keeps its recorded name after its last member leaves"
         );
         let first_name_run = model.runs.row(&run_key(&cobalt_key, "span@0")).expect("first historical faction name run");
-        let second_name_run = model.runs.row(&run_key(&cobalt_key, "span@1")).expect("renamed historical faction name run");
+        let second_name_run = model.runs.row(&run_key(&cobalt_key, "span@38")).expect("renamed historical faction name run");
         assert_eq!(first_name_run.cells[R::Label.at()].text().and_then(TextValue::text).map(|t| t.as_str()), Some("Cobalt Accord"));
         assert_eq!(second_name_run.cells[R::Label.at()].text().and_then(TextValue::text).map(|t| t.as_str()), Some("Cobalt Union"));
+        assert_eq!(model.runs.columns().get(widget_timeline::RUNS.len()).map(|c| &*c.label), Some(MEMBERS_FACT), "the members at the hour are a hover fact of the faction's run");
+        let spans: Vec<(String, Option<String>)> = model
+            .runs
+            .rows()
+            .filter(|r| r.key.as_str().starts_with(run_key(&cobalt_key, "span@").as_str()))
+            .map(|r| (r.key.as_str().rsplit('@').next().unwrap_or_default().to_owned(), r.cells[widget_timeline::RUNS.len()].text().and_then(TextValue::text).map(|t| t.as_str().to_owned())))
+            .collect();
+        let counted = |start: &str, members: Option<&str>| (start.to_owned(), members.map(str::to_owned));
+        assert_eq!(
+            spans,
+            [counted("0", Some("1")), counted("10", Some("2")), counted("30", None), counted("35", Some("2")), counted("38", Some("2")), counted("50", Some("1")), counted("55", Some("2"))],
+            "the faction's run splits where its member count or its name changes, each piece with the members it held; a recording gap holds no count"
+        );
 
         assert!(model.lanes.position(&RowKey::from(format!("{cobalt_key}:c:V01").as_str())).is_some(), "slot 1 before hour 55 belongs to V01");
         assert!(model.lanes.position(&RowKey::from(format!("{cobalt_key}:c:V05").as_str())).is_some(), "slot 1 after hour 55 belongs to V05, not merged into V01");
