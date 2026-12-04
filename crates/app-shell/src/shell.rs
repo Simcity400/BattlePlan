@@ -616,6 +616,7 @@ impl Shell {
         map.restyle(&styled.logical, &styled.logical_styles);
         let wake_pool = Arc::clone(&wake);
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1)).max(1);
+        let measuring: Arc<dyn scene_marks::TextMeasure + Send + Sync> = text.clone();
         let mut shell = Self {
             app,
             text,
@@ -630,7 +631,7 @@ impl Shell {
             chrome,
             seen: crate::seen::Seen::default(),
             map,
-            dashboard: Dashboard::default(),
+            dashboard: Dashboard::detached(dashboard_engine::projector(crate::dashboard::PROJECTION_THREADS, Arc::clone(&wake)).map_err(|error| error.to_string())?, measuring),
             pool: Pool::new(threads, wake_pool).map_err(|error| error.to_string())?,
             held: Vec::new(),
             readers: BTreeMap::new(),
@@ -2266,35 +2267,60 @@ impl Shell {
             self.ask_groups(*wanted);
         }
         let held_groups: BTreeMap<Role, crate::groups::Held> = grouped.iter().filter_map(|wanted| self.groups_of(*wanted).map(|held| (*wanted, held.clone()))).collect();
-        let lookup = |tag: &str| {
-            let entry = countries_list.as_ref().and_then(|list| list.iter().find(|country| country.tag == tag));
-            let name = entry.and_then(crate::header::Country::display_name).unwrap_or(tag).to_owned();
-            let art = entry.and_then(|country| country.art.as_ref()).map(|handle| widget_core::Art { handle: Arc::clone(handle), short: Arc::from(tag) });
-            let present = countries_list.as_ref().is_none_or(|list| list.is_empty() || entry.is_some());
-            (name, art, present)
-        };
-        let catalogue = self.app.pages().catalogue();
-        let followed = |placement: &app_state::layout::Placement| self.app.followed(self.app.role_for(placement.reads));
-        let groups = |placement: &app_state::layout::Placement| (held_groups.get(&self.app.role_for(placement.reads)), self.group_hour(placement.reads, placement.time).unwrap_or_else(|| sample.hour()));
-        let (effective_options, presentations, unavailable, waiting) = crate::export::presented(catalogue, &placements, &followed, player_tag.as_deref(), &lookup, &groups, crate::arrange::editing(&self.app).is_some());
-        let content = Content {
-            page: self.app.pages().shown().clone(),
-            placements,
-            effective_options,
-            presentations,
-            unavailable,
-            waiting,
-            recording: recording.clone(),
+        let group_hours: Vec<Option<i32>> = placements.iter().map(|placement| self.group_hour(placement.reads, placement.time)).collect();
+        let compared = self.compared_tracks(role);
+        let native = reader.native().is_some();
+        let editing = crate::arrange::editing(&self.app).is_some();
+        let shown = crate::dashboard::Shown {
+            placements: &placements,
+            page: self.app.pages().shown(),
+            recording: &recording,
             role,
             branch: branch.id,
             extent: branch.extent,
             revision: self.revision,
-            compared: self.compared_tracks(role),
-            native: reader.native().is_some(),
+            player: player_tag.as_deref(),
+            countries: countries_list.as_ref(),
+            editing,
+            groups: &held_groups,
+            group_hours,
+            compared: compared.clone(),
+            native,
         };
-        if let Err(why) = self.dashboard.show(content, &rects, area, arrangement.height * ppp, &mut self.renderer) {
-            self.post(About::Fact(DASHBOARD.into()), why, Dismissal::ByUser);
-            return;
+        let followed = |placement: &app_state::layout::Placement| self.app.followed(self.app.role_for(placement.reads));
+        if self.dashboard.holds(&shown, followed) {
+            self.dashboard.show_held(&rects, area, arrangement.height * ppp, &mut self.renderer);
+        } else {
+            let lookup = |tag: &str| {
+                let entry = countries_list.as_ref().and_then(|list| list.iter().find(|country| country.tag == tag));
+                let name = entry.and_then(crate::header::Country::display_name).unwrap_or(tag).to_owned();
+                let art = entry.and_then(|country| country.art.as_ref()).map(|handle| widget_core::Art { handle: Arc::clone(handle), short: Arc::from(tag) });
+                let present = countries_list.as_ref().is_none_or(|list| list.is_empty() || entry.is_some());
+                (name, art, present)
+            };
+            let catalogue = self.app.pages().catalogue();
+            let groups = |placement: &app_state::layout::Placement| (held_groups.get(&self.app.role_for(placement.reads)), self.group_hour(placement.reads, placement.time).unwrap_or_else(|| sample.hour()));
+            let (effective_options, presentations, unavailable, waiting) = crate::export::presented(catalogue, &placements, &followed, player_tag.as_deref(), &lookup, &groups, editing);
+            let content = Content {
+                page: self.app.pages().shown().clone(),
+                placements: placements.clone(),
+                effective_options,
+                presentations,
+                unavailable,
+                waiting,
+                recording: recording.clone(),
+                role,
+                branch: branch.id,
+                extent: branch.extent,
+                revision: self.revision,
+                compared,
+                native,
+            };
+            if let Err(why) = self.dashboard.show(content, &rects, area, arrangement.height * ppp, &mut self.renderer) {
+                self.post(About::Fact(DASHBOARD.into()), why, Dismissal::ByUser);
+                return;
+            }
+            self.dashboard.remember(&shown, followed);
         }
         let clock = self.dashboard.clock(sample, frame_rate(self.app.settings().value(), self.display_rate));
         let refused = match self.app.campaigns().shown_role().and_then(|role| self.bake_of(role)).map(|launch| &launch.child) {
@@ -2370,7 +2396,8 @@ impl Shell {
         let fades = if dt > 0.0 && !reduced { app_harness::family_page::fades(&self.tokens, interval) } else { scene_marks::Fades::NONE };
         let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.art);
         self.passes.end(Pass::Dashboard);
-        let updated = self.dashboard.update(&cx, &clock, dt as f32, fades, reduced, &mut self.renderer);
+        let budget = crate::dashboard::update_budget(frame_rate(self.app.settings().value(), self.display_rate), self.passes.frame_ns());
+        let updated = self.dashboard.update(&cx, &clock, dt as f32, fades, reduced, budget, &mut self.renderer);
         self.passes.end(Pass::Update);
         if let Err(why) = updated {
             self.post(About::Fact(DASHBOARD.into()), why, Dismissal::ByUser);

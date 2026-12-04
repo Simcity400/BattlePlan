@@ -40,6 +40,26 @@ fn zoomed_pair(cx: &Ctx<'_>, zoom: f32) -> Option<(scene_style::Tokens, scene_st
     Some((tokens, styles))
 }
 
+pub struct Measure<F: Family> {
+    frame: FrameContent,
+    size: (f32, f32),
+    state: F::State,
+    zoom: f32,
+}
+
+impl<F: Family> Measure<F> {
+    pub fn measure(&self, model: &F::Model, cx: &Ctx<'_>) {
+        let zoomed = zoomed_pair(cx, self.zoom);
+        let body_cx = match &zoomed {
+            Some((tokens, styles)) => Ctx { tokens, styles, ..*cx },
+            None => *cx,
+        };
+        let body = frame::layout(&self.frame, self.size.0, self.size.1, true, cx).body;
+        let layout = F::layout(model, None, &self.state, body, &body_cx);
+        F::marks(model, &layout, &self.state, &body_cx, &mut Out::new());
+    }
+}
+
 struct Laid<F: Family> {
     layout: F::Layout,
     state: F::State,
@@ -104,6 +124,15 @@ pub struct Panel<F: Family> {
     under: Option<Target<F::Target>>,
     picked: u64,
     dirty: bool,
+    rested: Option<Rested>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Rested {
+    fraction: f32,
+    interval: f32,
+    playing: bool,
+    reduced: bool,
 }
 
 impl<F: Family> Panel<F> {
@@ -135,6 +164,7 @@ impl<F: Family> Panel<F> {
             under: None,
             picked: 0,
             dirty: true,
+            rested: None,
         }
     }
 
@@ -273,11 +303,16 @@ impl<F: Family> Panel<F> {
             self.dirty = true;
         }
         self.scene.set_clock(hour);
+        self.rested = None;
         true
     }
 
     pub fn model(&self) -> Option<&Valid<F::Model>> {
         self.model.as_ref()
+    }
+
+    pub fn measuring(&self) -> Measure<F> {
+        Measure { frame: self.frame.clone(), size: self.size, state: self.state.clone(), zoom: self.zoom }
     }
 
     pub fn state(&self) -> &F::State {
@@ -313,6 +348,7 @@ impl<F: Family> Panel<F> {
             return false;
         }
         self.dirty = false;
+        self.rested = None;
         self.fault = None;
         let _within = crate::missing::within(&self.subject.subject);
         if self.env != Some(env) {
@@ -422,28 +458,34 @@ impl<F: Family> Panel<F> {
         true
     }
 
-    pub fn pose(&mut self, cx: &Ctx<'_>, clock: &Clock) {
+    pub fn pose(&mut self, cx: &Ctx<'_>, clock: &Clock) -> bool {
+        let rest = Rested { fraction: clock.fraction, interval: clock.interval, playing: clock.playing, reduced: clock.reduced };
+        if !clock.reset && self.rested == Some(rest) && self.scene.is_settled() {
+            return false;
+        }
         self.scene.advance(clock.dt);
-        self.pose.apply(self.out.picture(), clock, cx.tokens, &mut self.scene);
+        let moved = self.pose.apply(self.out.picture(), clock, cx.tokens, &mut self.scene);
+        self.rested = (!moved && self.scene.is_settled()).then_some(rest);
         let epoch = self.scene.pick_epoch();
         if epoch == self.picked {
-            return;
+            return true;
         }
         self.picked = epoch;
-        let Some(at) = self.pointer else { return };
+        let Some(at) = self.pointer else { return true };
         let over = self.pick(at);
         self.under = over.as_ref().map(|h| h.target.clone());
         self.set_hover(match over.as_ref().map(|h| &h.target) {
             Some(Target::Frame(c)) => Some(*c),
             _ => None,
         });
-        let Some((model, layout)) = self.shown() else { return };
+        let Some((model, layout)) = self.shown() else { return true };
         let before = F::hover(&self.state);
         let hover = F::rest(model, layout, &before, &Rest { at, over: over.and_then(body) });
         if hover != before {
             self.state = F::hovered(&self.state, hover);
             self.dirty = true;
         }
+        true
     }
 
     pub fn patch(&mut self) -> Patch {

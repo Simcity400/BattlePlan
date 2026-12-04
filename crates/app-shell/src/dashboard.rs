@@ -18,6 +18,9 @@ use widget_core::{Body, Ctx, FrameContent, Intent, Panel};
 
 pub const ASSIGNED: &str = "This widget reads another campaign. The native dashboard shows one campaign’s figures at a time, so it waits until that campaign is the shown one.";
 pub const LATE_FRAMES: u64 = 1;
+pub const WEAKER: f64 = 4.0;
+pub const AFTER_UPDATE_NS: u64 = 1_000_000;
+pub const PROJECTION_THREADS: usize = 2;
 pub const NOT_BUILT: &str = "This widget’s family isn’t built in the native app yet. Its saved settings are retained.";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -106,8 +109,75 @@ pub struct Widget {
     id: WidgetId,
     pub faults: Option<String>,
     pub patches: u64,
+    seen: u64,
     pub hidden: bool,
     pub map: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Follows {
+    Player,
+    Country(String, u32),
+    Gone(String),
+}
+
+impl Follows {
+    fn of(followed: &app_state::country::Followed<'_>) -> Self {
+        match followed {
+            app_state::country::Followed::Player => Follows::Player,
+            app_state::country::Followed::Country { tag, slot } => Follows::Country((*tag).to_owned(), *slot),
+            app_state::country::Followed::Gone { tag } => Follows::Gone((*tag).to_owned()),
+        }
+    }
+
+    fn is(&self, followed: &app_state::country::Followed<'_>) -> bool {
+        match (self, followed) {
+            (Follows::Player, app_state::country::Followed::Player) => true,
+            (Follows::Country(held, held_slot), app_state::country::Followed::Country { tag, slot }) => held == tag && held_slot == slot,
+            (Follows::Gone(held), app_state::country::Followed::Gone { tag }) => held == tag,
+            _ => false,
+        }
+    }
+}
+
+fn same_groups(held: &BTreeMap<Role, crate::groups::Held>, now: &BTreeMap<Role, crate::groups::Held>) -> bool {
+    held.len() == now.len()
+        && held.iter().zip(now).all(|((a, x), (b, y))| {
+            a == b
+                && match (x, y) {
+                    (Ok(x), Ok(y)) => Arc::ptr_eq(x, y),
+                    (Err(x), Err(y)) => x == y,
+                    _ => false,
+                }
+        })
+}
+
+struct Inputs {
+    follows: Vec<Follows>,
+    player: Option<String>,
+    countries: Option<Arc<[crate::header::Country]>>,
+    editing: bool,
+    groups: BTreeMap<Role, crate::groups::Held>,
+    group_hours: Vec<Option<i32>>,
+    compared: Vec<Track>,
+    native: bool,
+}
+
+pub struct Shown<'a> {
+    pub placements: &'a [Placement],
+    pub page: &'a PageId,
+    pub recording: &'a RecordingId,
+    pub role: app_state::session::Role,
+    pub branch: u64,
+    pub extent: Extent,
+    pub revision: u64,
+    pub player: Option<&'a str>,
+    pub countries: Option<&'a Arc<[crate::header::Country]>>,
+    pub editing: bool,
+    pub groups: &'a BTreeMap<Role, crate::groups::Held>,
+    pub group_hours: Vec<Option<i32>>,
+    pub compared: Vec<Track>,
+    pub native: bool,
 }
 
 pub struct Asks {
@@ -150,6 +220,10 @@ pub struct Dashboard {
     hovered: Option<usize>,
     damaged: Vec<Damage>,
     kept: Option<(PlacementId, widget_table::Saved)>,
+    spawn: Option<dashboard_engine::Spawn>,
+    text: Option<Arc<dyn scene_marks::TextMeasure + Send + Sync>>,
+    measure: Option<(u64, dashboard_engine::Measure)>,
+    inputs: Option<Inputs>,
 }
 
 fn subject(title: &str) -> Subject {
@@ -229,6 +303,11 @@ fn resolve(content: &Content, placement: &Placement, rect: Rect) -> (String, Res
     }
 }
 
+pub fn update_budget(frame_rate: f64, spent: u64) -> u64 {
+    let frame = (1e9 / frame_rate / WEAKER) as u64;
+    frame.saturating_sub(AFTER_UPDATE_NS).saturating_sub(spent)
+}
+
 pub fn aggregate(progress: &[(Instance, Progress)]) -> Progress {
     let mut counted: Vec<&Instance> = Vec::with_capacity(progress.len());
     let mut sum = Progress::default();
@@ -249,6 +328,25 @@ pub fn clock(sample: &Sample, frame_rate: f64) -> Clock {
 const EPOCH: u64 = 1 << 40;
 
 impl Dashboard {
+    pub fn detached(spawn: dashboard_engine::Spawn, text: Arc<dyn scene_marks::TextMeasure + Send + Sync>) -> Self {
+        Self { spawn: Some(spawn), text: Some(text), ..Self::default() }
+    }
+
+    fn measure(&mut self, cx: &Ctx<'_>) {
+        let Some(text) = self.text.as_ref().filter(|_| self.measure.as_ref().is_none_or(|(revision, _)| *revision != cx.revision)) else { return };
+        let (tokens, styles, text, revision) = (cx.tokens.clone(), *cx.styles, Arc::clone(text), cx.revision);
+        let measure: dashboard_engine::Measure = Arc::new(move |f: &mut dyn FnMut(&Ctx<'_>)| f(&Ctx::new(&tokens, &styles, &*text, revision)));
+        for page in self.page.iter_mut().chain(self.parts.iter_mut().map(|part| &mut part.page)) {
+            page.set_measure(Some(Arc::clone(&measure)));
+        }
+        self.measure = Some((revision, measure));
+    }
+
+    fn engage(&self, page: &mut Page) {
+        page.set_spawn(self.spawn.clone());
+        page.set_measure(self.measure.as_ref().map(|(_, measure)| Arc::clone(measure)));
+    }
+
     pub fn clock(&mut self, sample: &Sample, frame_rate: f64) -> Clock {
         let plain = clock(sample, frame_rate);
         let moved = !sample.playing && self.scrubbed.is_some_and(|(generation, branch, position)| generation == sample.generation && branch == sample.branch && position != sample.position);
@@ -319,6 +417,20 @@ impl Dashboard {
         self.parts.iter().map(|part| (part.track.role, part.page.sources().count())).collect()
     }
 
+    fn presentations_only(&self, content: &Content) -> bool {
+        let Some(held) = self.content.as_ref() else { return false };
+        let alone_unchanged = self.widgets.iter().filter(|widget| matches!(widget.drawn, Drawn::Alone(_))).all(|widget| held.presentations.get(&widget.placement) == content.presentations.get(&widget.placement));
+        alone_unchanged
+            && held.page == content.page
+            && held.placements == content.placements
+            && held.effective_options == content.effective_options
+            && held.unavailable == content.unavailable
+            && held.waiting == content.waiting
+            && held.extent == content.extent
+            && held.compared == content.compared
+            && held.native == content.native
+    }
+
     fn same_base(&self, content: &Content) -> bool {
         self.page.is_some() && self.content.as_ref().is_some_and(|held| held.recording == content.recording && held.role == content.role && held.branch == content.branch && held.extent.first == content.extent.first && held.extent.last <= content.extent.last && held.revision == content.revision)
     }
@@ -364,7 +476,7 @@ impl Dashboard {
             };
             let label = crate::catalogue::find(&placement.view).map(|view| view.label).filter(|label| !label.is_empty());
             let name = label.map_or_else(|| title.clone(), |label| format!("{title} · {label}"));
-            self.widgets.push(Widget { placement: placement.id, title, name, rect, drawn, id, faults: None, patches: 0, hidden: false, map });
+            self.widgets.push(Widget { placement: placement.id, title, name, rect, drawn, id, faults: None, patches: 0, seen: u64::MAX, hidden: false, map });
         }
         for id in kept.into_values() {
             let _ = renderer.remove_widget(id);
@@ -372,10 +484,65 @@ impl Dashboard {
         Ok(((engine, presentations, times), parts))
     }
 
+    pub fn holds<'a>(&self, shown: &Shown<'_>, followed: impl Fn(&Placement) -> app_state::country::Followed<'a>) -> bool {
+        let (Some(content), Some(inputs)) = (self.content.as_ref(), self.inputs.as_ref()) else { return false };
+        let countries = match (inputs.countries.as_ref(), shown.countries) {
+            (Some(held), Some(now)) => Arc::ptr_eq(held, now) || **held == **now,
+            (None, None) => true,
+            _ => false,
+        };
+        content.placements == shown.placements
+            && content.page == *shown.page
+            && content.recording == *shown.recording
+            && (content.role, content.branch, content.extent, content.revision) == (shown.role, shown.branch, shown.extent, shown.revision)
+            && inputs.player.as_deref() == shown.player
+            && inputs.editing == shown.editing
+            && countries
+            && same_groups(&inputs.groups, shown.groups)
+            && inputs.group_hours == shown.group_hours
+            && inputs.compared == shown.compared
+            && inputs.native == shown.native
+            && inputs.follows.len() == shown.placements.len()
+            && inputs.follows.iter().zip(shown.placements).all(|(held, placement)| held.is(&followed(placement)))
+    }
+
+    pub fn remember<'a>(&mut self, shown: &Shown<'_>, followed: impl Fn(&Placement) -> app_state::country::Followed<'a>) {
+        self.inputs = Some(Inputs {
+            follows: shown.placements.iter().map(|placement| Follows::of(&followed(placement))).collect(),
+            player: shown.player.map(str::to_owned),
+            countries: shown.countries.map(Arc::clone),
+            editing: shown.editing,
+            groups: shown.groups.clone(),
+            group_hours: shown.group_hours.clone(),
+            compared: shown.compared.clone(),
+            native: shown.native,
+        });
+    }
+
+    pub fn show_held(&mut self, rects: &BTreeMap<PlacementId, Rect>, area: Rect, height: f32, renderer: &mut Renderer) {
+        self.bottom = height;
+        self.area = area;
+        self.place(rects, renderer);
+        self.reveal();
+    }
+
     pub fn show(&mut self, content: Content, rects: &BTreeMap<PlacementId, Rect>, area: Rect, height: f32, renderer: &mut Renderer) -> Result<(), String> {
         self.bottom = height;
         self.area = area;
         if self.content.as_ref() == Some(&content) {
+            self.place(rects, renderer);
+            self.reveal();
+            return Ok(());
+        }
+        if self.same_base(&content) && self.presentations_only(&content) {
+            for widget in &self.widgets {
+                if let Some(presentation) = content.presentations.get(&widget.placement)
+                    && let Some((page, index)) = page_in(&mut self.page, &mut self.parts, &widget.drawn)
+                {
+                    page.set_presentation(index, presentation.clone());
+                }
+            }
+            self.content = Some(content);
             self.place(rects, renderer);
             self.reveal();
             return Ok(());
@@ -400,6 +567,7 @@ impl Dashboard {
                 let mut page = Page::new(placements, span).map_err(|error| error.to_string())?;
                 page.set_late(LATE_FRAMES);
                 page.offer_beside_windows(content.native);
+                self.engage(&mut page);
                 present(&mut page, presentations, times);
                 self.page = Some(page);
             }
@@ -419,6 +587,7 @@ impl Dashboard {
                     let mut page = Page::new(placements, span).map_err(|error| error.to_string())?;
                     page.set_late(LATE_FRAMES);
                     page.offer_beside_windows(true);
+                    self.engage(&mut page);
                     present(&mut page, presentations, times);
                     self.minted += 1;
                     Part { track: track.clone(), page, generation: PARTS | self.minted, asked: BTreeMap::new() }
@@ -617,7 +786,10 @@ impl Dashboard {
         }
     }
 
-    pub fn update(&mut self, cx: &Ctx<'_>, clock: &Clock, dt: f32, fades: Fades, reduced: bool, renderer: &mut Renderer) -> Result<(), String> {
+    pub fn update(&mut self, cx: &Ctx<'_>, clock: &Clock, dt: f32, fades: Fades, reduced: bool, budget: u64, renderer: &mut Renderer) -> Result<(), String> {
+        let began = platform::meter::precise_thread_ns();
+        let left = || budget.saturating_sub(platform::meter::precise_thread_ns().saturating_sub(began));
+        self.measure(cx);
         let mut failed = None;
         let ids: Vec<(Option<usize>, usize, WidgetId)> = self.widgets.iter().filter_map(|widget| match widget.drawn {
             Drawn::Engine(at) => Some((None, at, widget.id)),
@@ -626,6 +798,9 @@ impl Dashboard {
         }).collect();
         let mut patched: Vec<(Option<usize>, usize)> = Vec::new();
         let mut apply = |part: Option<usize>, at: usize, patch: Patch| {
+            if patch.is_empty() {
+                return;
+            }
             if patch.bytes() > 0 {
                 patched.push((part, at));
             }
@@ -638,10 +813,12 @@ impl Dashboard {
         let mut compared_bytes = 0;
         if let Some(page) = self.page.as_mut() {
             page.set_reduced(reduced);
+            page.set_budget(left());
             self.stats = page.update(cx, clock, dt, fades, |at, patch| apply(None, at, patch));
         }
         for (at, part) in self.parts.iter_mut().enumerate() {
             part.page.set_reduced(reduced);
+            part.page.set_budget(left());
             compared_bytes += part.page.update(cx, &part.track.clock(clock), dt, fades, |index, patch| apply(Some(at), index, patch)).patch_bytes;
         }
         for widget in &mut self.widgets {
@@ -655,19 +832,31 @@ impl Dashboard {
             }
         }
         self.patched = self.stats.patch_bytes + compared_bytes > 0;
-        for widget in &mut self.widgets {
-            if let Drawn::Alone(panel) = &mut widget.drawn {
-                panel.rebuild(cx, Fades::NONE);
-                panel.pose(cx, &widget_core::pose::Clock::still(0.0));
-                let patch = panel.patch();
-                drop(panel.recycle());
-                self.patched |= patch.bytes() > 0;
-                if let Err(error) = renderer.apply(widget.id, &patch) {
-                    failed.get_or_insert(error.to_string());
+        let mut changed: Vec<usize> = Vec::new();
+        for (at, widget) in self.widgets.iter_mut().enumerate() {
+            match &mut widget.drawn {
+                Drawn::Alone(panel) => {
+                    if !panel.needs_rebuild(cx) {
+                        continue;
+                    }
+                    panel.rebuild(cx, Fades::NONE);
+                    panel.pose(cx, &widget_core::pose::Clock::still(0.0));
+                    let patch = panel.patch();
+                    drop(panel.recycle());
+                    self.patched |= patch.bytes() > 0;
+                    changed.push(at);
+                    if let Err(error) = renderer.apply(widget.id, &patch) {
+                        failed.get_or_insert(error.to_string());
+                    }
                 }
+                Drawn::Engine(_) | Drawn::Part(..) if widget.patches != widget.seen => {
+                    widget.seen = widget.patches;
+                    changed.push(at);
+                }
+                Drawn::Engine(_) | Drawn::Part(..) => {}
             }
         }
-        for at in 0..self.widgets.len() {
+        for at in changed {
             if let Some(Body::Failed { failure, .. }) = self.body(at) {
                 let named = format!("{failure:?}");
                 if !self.failed.contains(&named) {
