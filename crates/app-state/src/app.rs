@@ -17,7 +17,7 @@ use crate::layout::{Catalogue, Change, GridMetrics, PagesDocument, PlacementId, 
 use crate::leaving::{Leave, Leaving, LeavingEffect, LeavingEvent, Prompt, Unsaved};
 use crate::library::{Edits, EditsEffect, EditsEvent, Job as EditJob, Library, LibraryEffect, LibraryEvent, Task};
 use crate::machine::{Ignored, Machine, Mint, Outcome, Refusal, Token};
-use crate::map::{Map, MapEffect, MapEvent, MapSetting, MapSurface, MapToggles, Showing, ViewerChange, ViewerOptions};
+use crate::map::{Map, MapEffect, MapEvent, MapSetting, MapSurface, Showing, ViewerChange, ViewerOptions};
 use crate::notice::{restore, Notice, NoticeEvent, Notices, Restored};
 use crate::pages::{Pages, PagesEffect, PagesEvent};
 use crate::playback::{Playback, PlaybackEvent};
