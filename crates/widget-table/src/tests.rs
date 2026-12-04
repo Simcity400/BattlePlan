@@ -1185,7 +1185,7 @@ fn dragging_a_headers_edge_sets_its_columns_width_and_a_figure_column_never_narr
     assert_eq!(after.width - after.lead - after.trail, (fitted + 60.0).round(), "the column is drawn at its set width and does not grow with spare room");
     let (s, _) = TableFamily::reduce(&m, &wide.layout, &s, &Input::Press { at: Point::new(500.0, 10.0), over: hit(500.0), button: Button::Primary }, &cx);
     let (s, _) = TableFamily::reduce(&m, &wide.layout, &s, &Input::Move { at: Point::new(-2000.0, 10.0), over: None }, &cx);
-    assert_eq!(s.choices.column("v0").width, Some(*COLUMN_WIDTHS.start()), "a drag stops at the narrowest width a column may be set to");
+    assert_eq!(s.choices.column("v0").width, Some(kit.styles.table.column_min_width as u16), "a drag stops at the narrowest width a column may be set to");
     let narrow = draw(&kit, &m, None, &s, body(1200.0, 400.0));
     let squeezed = narrow.layout.fit.cols.iter().find(|c| c.column == 2).unwrap();
     assert!(squeezed.width - squeezed.lead - squeezed.trail >= crate::fit::natural(&m, 2, Some(2), &cx), "a figure column is never set narrower than its widest figure");

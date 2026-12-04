@@ -249,7 +249,7 @@ pub fn fit(model: &TableModel, width: f32, sorted: Option<usize>, drawn: Option<
     let tree = candidates.iter().copied().find(|&c| model.look(c).kind != Kind::Mark);
     let lanes = tree_lanes(model, st);
     let names = |c: usize| choices.names(model, c);
-    let set = |c: usize| choices.width(&model.columns()[c].key);
+    let set = |c: usize| choices.width(&model.columns()[c].key).map(|w| cx.tokens.scale.px(w));
     let widths: Vec<(usize, f32)> = candidates
         .iter()
         .map(|&c| {
