@@ -363,7 +363,7 @@ fn internal_events() -> Vec<AppEvent> {
         AppEvent::Pages(PagesEvent::CommitAll),
         AppEvent::Frames(FramesEvent::Chosen(PlacementId(1), Change::Zoom(100))),
         AppEvent::Frames(FramesEvent::Gone(PlacementId(1))),
-        AppEvent::Export(ExportEvent::Configure { recording: RecordingId("r".into()), branch: 0, extent, target: Target::Map }),
+        AppEvent::Export(ExportEvent::Configure { recording: RecordingId("r".into()), branch: 0, extent, target: Target::Map, framed: crate::export::Framed::default() }),
         AppEvent::Export(ExportEvent::Moved { recording: RecordingId("r".into()), branch: 1, extent }),
         AppEvent::Export(ExportEvent::Closed(RecordingId("r".into()))),
         AppEvent::Update(UpdateEvent::Install),

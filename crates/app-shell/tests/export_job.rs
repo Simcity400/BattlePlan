@@ -5,8 +5,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use app_shell::export::{Chosen, Control, Device, Drawing, Finished, Follow, Inputs, Recipe, Run, Setup, Stage, Stopped, Watch};
 use app_shell::publish::{Overwrite, Protection, Published};
-use app_state::export::{ExportConfig, Fps, Job, Output, Target, UHD_LEFT_OUT};
-use app_state::layout::{Catalogue, Cell, PageId, PagesDocument, PlacementId, ViewRef};
+use app_state::export::{Crop, ExportConfig, Fps, Framed, Job, Output, Target, UHD_LEFT_OUT};
+use app_state::layout::{Catalogue, Cell, PageId, PagesDocument, PlacementId, TimeMode, ViewRef};
+use app_state::map::Place;
 use app_state::session::{Recording, Role};
 use app_state::settings::Settings;
 use scene_text::TextSystem;
@@ -263,29 +264,85 @@ fn two_pages_with_the_same_placement_number_resolve_distinctly() {
     assert!(matches!(map.drawing, Drawing::Map) && map.inputs.placements.is_empty(), "the map target draws the map and no page");
 }
 
+fn still(at: f64) -> ExportConfig {
+    ExportConfig { output: Output::Picture, at, width: SIZE[0], height: SIZE[1], ..ExportConfig::new(playback_clock::Extent { first: 0, last: 47 }) }
+}
+
 #[test]
-fn the_gui_job_and_the_command_line_accept_30_equal_frames_for_hours_10_to_39_and_encode_30_samples() {
+fn the_gui_job_and_the_command_line_give_equal_frames_for_every_dialog_control_and_encode_30_samples_for_hours_10_to_39() {
     let _serial = serial();
+    let dir = Scratch::new("equal");
+    let path = dir.recording();
+    let mut document = document();
+    document.pages[0].layouts[0].placements[1].time = TimeMode::Pin(2);
+    let gpu = app_shell::shell::Gpu::new(&viewer::embed::instance(), None, None).expect("offscreen graphics device");
+    let (recording, reader) = admit(&path, &dir.0);
+    let data = dir.0.join("data");
+    saved_profile(&data, &document);
+    let (data_text, path_text) = (data.to_string_lossy().into_owned(), path.to_string_lossy().into_owned());
+    let alpha = || Target::Page(PageId(ALPHA.into()));
+    let shared = published(&path);
+    let gpu_device = device(&gpu);
+    let mut works = 10;
+    let mut both = |config: ExportConfig, flags: &[&str], name: &str| {
+        let gui_out = dir.0.join(format!("{name}-gui.png"));
+        let recipe = gui(&job(&recording, alpha(), config, &gui_out), &document, &recording, &reader).unwrap_or_else(|why| panic!("{name}: {why}"));
+        let mut from_gui = Hashes::default();
+        let control = Control::default();
+        works += 1;
+        let run = Run { recipe: &recipe, reader: &reader, device: &gpu_device, text: text(), art: None, published: &shared, worker: None, control: &control, work: Work { job: works, generation: 1 } };
+        app_shell::export::run(&run, &mut from_gui).unwrap_or_else(|stopped| panic!("{name}: {}", stopped.why()));
+        let out_text = dir.0.join(format!("{name}-cli.png")).to_string_lossy().into_owned();
+        let mut args = vec!["render", "--recording", &path_text, "--target", "page:alpha", "--hour", "20", "--size", "320x180", "--data", &data_text, "--out", &out_text];
+        args.extend_from_slice(flags);
+        let mut lab = Lab { device: Some(device(&gpu)), worker: None, devices: 0, workers: 0 };
+        let mut from_cli = Hashes::default();
+        app_shell::export::command(&command(&args), &mut lab, &mut from_cli).unwrap_or_else(|why| panic!("{name}: {why}"));
+        assert_eq!((from_gui.raw.len(), from_cli.raw.len()), (1, 1), "{name}: one picture each");
+        assert_eq!(from_gui.hashes(), from_cli.hashes(), "{name}: the dialog's choice and the command line's flag give equal frames");
+        from_gui.hashes()
+    };
+    let stamped = both(still(20.0), &[], "stamped");
+    let plain = both(ExportConfig { date_stamp: false, ..still(20.0) }, &["--date-stamp", "off"], "plain");
+    assert_ne!(stamped, plain, "the date stamp is drawn into the frame");
+    let following = both(ExportConfig { follow_pinned: true, ..still(20.0) }, &["--follow-pinned"], "following");
+    assert_ne!(following, stamped, "following time for this export draws the pinned widget at hour 20, not its pinned hour 2");
+
+    let refused_out = dir.0.join("refused.mp4");
+    let refused_text = refused_out.to_string_lossy().into_owned();
+    for (target, named, flag) in [(alpha(), app_shell::export::NO_AUDIO_SOURCE, "page:alpha"), (Target::Map, app_shell::export::NO_MAP_AUDIO, "map")] {
+        let from_gui = gui(&job(&recording, target, ExportConfig { audio: true, ..video(10, 39) }, &refused_out), &document, &recording, &reader).err();
+        assert_eq!(from_gui.as_deref(), Some(named), "{flag}: the dialog's audio is refused by name");
+        let mut lab = Lab { device: None, worker: Some(worker()), devices: 0, workers: 0 };
+        let args = command(&["export-video", "--recording", &path_text, "--target", flag, "--from-hour", "10", "--to-hour", "39", "--audio", "--data", &data_text, "--out", &refused_text]);
+        assert_eq!(app_shell::export::command(&args, &mut lab, &mut Hashes::default()).err().as_deref(), Some(named), "{flag}: the command line's --audio is refused by the same name");
+        assert_eq!((lab.devices, lab.workers), (0, 0), "{flag}: refused before any device or worker");
+    }
+    let crop = Crop { x: 0.25, y: 0.125, width: 0.5, height: 0.5 };
+    let framed = Framed { hour: 0, place: Some(Place { x: 2048.0, z: 1024.0, height: 600.0 }), viewport: Some([1600, 900]) };
+    let map_out = dir.0.join("map.png");
+    let map_text = map_out.to_string_lossy().into_owned();
+    let gui_map = gui(&Job { framed, ..job(&recording, Target::Map, ExportConfig { crop, ..still(20.0) }, &map_out) }, &document, &recording, &reader).unwrap();
+    let args = command(&["render", "--recording", &path_text, "--target", "map", "--hour", "20", "--size", "320x180", "--camera", "2048,1024,600", "--viewport", "1600x900", "--crop", "0.25,0.125,0.5,0.5", "--data", &data_text, "--out", &map_text]);
+    let cli_map = app_shell::export::job_of(&args, &recording).unwrap();
+    assert_eq!((cli_map.config, cli_map.framed), (gui_map.inputs.job.config, framed), "the map's crop, camera and view freeze into the same job from the dialog and the command line");
+    let page_crop = gui(&job(&recording, alpha(), ExportConfig { crop, ..still(20.0) }, &map_out), &document, &recording, &reader).err();
+    assert_eq!(page_crop.as_deref(), Some(app_shell::export::CROP_MAP_ONLY));
+    let args = command(&["render", "--recording", &path_text, "--target", "page:alpha", "--hour", "20", "--crop", "0.25,0.125,0.5,0.5", "--data", &data_text, "--out", &map_text]);
+    let mut lab = Lab { device: None, worker: None, devices: 0, workers: 0 };
+    assert_eq!(app_shell::export::command(&args, &mut lab, &mut Hashes::default()).err().as_deref(), Some(app_shell::export::CROP_MAP_ONLY));
+
     if !encoder() {
         return;
     }
-    let dir = Scratch::new("equal");
-    let path = dir.recording();
-    let document = document();
-    let gpu = app_shell::shell::Gpu::new(&viewer::embed::instance(), None, None).expect("offscreen graphics device");
-    let (recording, reader) = admit(&path, &dir.0);
     let gui_out = dir.0.join("gui.mp4");
     let recipe = gui(&job(&recording, Target::Page(PageId(ALPHA.into())), video(10, 39), &gui_out), &document, &recording, &reader).unwrap();
     let mut from_gui = Hashes::default();
     let control = Control::default();
-    let shared = published(&path);
-    let gpu_device = device(&gpu);
     let run = Run { recipe: &recipe, reader: &reader, device: &gpu_device, text: text(), art: None, published: &shared, worker: Some(worker()), control: &control, work: Work { job: 4, generation: 1 } };
     let gui_done = app_shell::export::run(&run, &mut from_gui).unwrap_or_else(|stopped| panic!("{}", stopped.why()));
-    let data = dir.0.join("data");
-    saved_profile(&data, &document);
     let cli_out = dir.0.join("cli.mp4");
-    let (data_text, path_text, out_text) = (data.to_string_lossy().into_owned(), path.to_string_lossy().into_owned(), cli_out.to_string_lossy().into_owned());
+    let out_text = cli_out.to_string_lossy().into_owned();
     let args = command(&["export-video", "--recording", &path_text, "--target", "page:alpha", "--from-hour", "10", "--to-hour", "39", "--fps", "30", "--speed", "30", "--linear", "--size", "320x180", "--data", &data_text, "--out", &out_text]);
     let mut lab = Lab { device: Some(device(&gpu)), worker: Some(worker()), devices: 0, workers: 0 };
     let mut from_cli = Hashes::default();
