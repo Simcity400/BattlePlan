@@ -424,6 +424,7 @@ fn a_load_resets_the_map_a_chosen_parent_gives_its_line_and_a_gap_or_an_hour_out
     let tips: Vec<u64> = runs.reader.branches().tips(&choices).iter().map(|branch| branch.id).collect();
     assert!(tips.contains(&0) && tips.contains(&1), "the parent left before its end is its own tip: {tips:?}");
     let chosen = runs.reader.line(1, &choices).unwrap();
+    assert_ne!(chosen.id, runs.line.id, "the chosen parent gives another line");
     assert_eq!((chosen.stretches[0].last, chosen.stretches[1].first), (26, 30), "the chosen parent gives its own line: {:?}", chosen.stretches);
     let mut ours = side_on(runs.reader.clone(), chosen, &runs.kinds, vec![Box::new(Digest::new(&tables))]);
     settled(&mut ours, ask(1, 26, None, true), &mut accepted);
