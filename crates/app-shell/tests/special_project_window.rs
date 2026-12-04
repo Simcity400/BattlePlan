@@ -6,6 +6,7 @@ use app_state::Machine;
 use app_state::details::{Area, Details, DetailsEvent, Opening, Origin, Shown};
 use app_state::layout::PlacementId;
 use dashboard_engine::live::{Ask, Generation};
+use replay_data::rows::facility_operand as kind;
 use widget_core::date::format_date_time;
 use widget_core::model::RowKey;
 use widget_core::tooltip::{TipRow, TipValue, Tooltip};
@@ -88,12 +89,12 @@ fn a_special_project_window_reads_once_through_its_own_reader_opens_technology_a
     let (handle, facts, links) = reader::run(&jobs[0], || Ok(Arc::clone(&shared)));
     let handle = handle.expect("a new-format recording gives the window its own handle");
     assert_eq!(handle.counts().batches, 1, "the project's dataset row is one batch of the reader");
-    assert_eq!(handle.row_batches(), 1, "the project's recorded rows are one batch of the reader");
+    assert_eq!(handle.row_batches(), 2, "the project's recorded rows at the hour and at the scientists' daily read are one batch, its iterations' own hours a second");
     assert!(reader.interest_held().len() > before.len(), "the open window holds its interest in the recording's tables");
     assert!(links.is_empty(), "this project's effects name no technology");
     assert!(readers.loaded(jobs[0].id, jobs[0].ticket, Some(Arc::clone(&handle)), links));
     assert!(readers.follow(&details).is_empty(), "the same hour asks the reader nothing again");
-    assert_eq!((handle.counts().batches, handle.row_batches()), (1, 1));
+    assert_eq!((handle.counts().batches, handle.row_batches()), (1, 2));
 
     assert_eq!(facts.title, name, "the title is the dashboard's project name");
     let cell = |column: &str| state.table.cell(row, state.table.column(column).unwrap()).clone();
@@ -112,7 +113,23 @@ fn a_special_project_window_reads_once_through_its_own_reader_opens_technology_a
     let options: Vec<String> = value_of(&facts, projects::OPTION).iter().map(|row| shown_text(&row.value)).collect();
     assert_eq!(options, ["Wide Lens", "zz_second"], "each option is named, an unlocalised one by its raw id");
     assert_eq!(one(&facts, projects::ITERATIONS), "1");
-    assert_eq!(one(&facts, &format_date_time(5)), "Lens Choice · Wide Lens", "the iteration's date, reward and option");
+    let choice = dashboard_base::test_fixtures::PROJECT_CHOICE_READ;
+    assert_eq!(one(&facts, &format_date_time(choice)), "Lens Choice · Wide Lens", "the iteration's date, reward and option");
+    let at = |label: &str| facts.rows.iter().position(|row| row.label == label).unwrap_or_else(|| panic!("the window shows {label}: {:#?}", facts.rows));
+    let (current, earlier, earliest) = (at(&format_date_time(choice)), at(projects::EARLIER), at(&format_date_time(2)));
+    assert!(current < earlier && earlier < earliest, "the current attempt's iterations, then the earlier attempts' under their own heading");
+    assert_eq!(shown_text(&facts.rows[earlier].value), "1", "one iteration came before the project's last completion");
+    assert_eq!(shown_text(&facts.rows[earliest].value), "Lens Choice · Wide Lens");
+    let output = &facts.rows[current + 1..earlier];
+    assert!(
+        output.iter().any(|row| row.label == "Political power +1.0") && output.iter().all(|row| row.label != projects::WITHHELD && row.label != projects::OUTPUT),
+        "the iteration's output is its chosen option's recorded effect, read at the iteration's own hour, where the project's slice read proves the choice: {output:?}"
+    );
+    let refused = &facts.rows[earliest + 1];
+    assert!(
+        refused.label == projects::OUTPUT && matches!(&refused.value, TipValue::NotRecorded(why) if why.as_str() == native_research::detail::project::UNREAD_AT_CHOICE),
+        "an iteration whose project was not read at its hour is refused by name: {refused:?}"
+    );
     assert_eq!(one(&facts, "zz_var"), "2.5", "a project variable is its raw value over 100000");
     assert_eq!(one(&facts, projects::SEED), "77");
     assert_eq!(one(&facts, projects::SCIENTISTS), "1");
@@ -126,9 +143,17 @@ fn a_special_project_window_reads_once_through_its_own_reader_opens_technology_a
     assert_eq!(one(&facts, projects::FACILITY_IN), "42");
     assert_eq!(one(&facts, projects::LEAD), "Ada Quill");
     assert_eq!(one(&facts, projects::DELAYED), "6");
-    for refused in [projects::VISIBLE, projects::SPEED] {
-        assert!(value_of(&facts, refused).iter().all(|row| matches!(row.value, TipValue::NotRecorded(_))), "{refused} is refused by name and drawn as a dash");
-    }
+    assert_eq!(one(&facts, projects::VISIBLE), projects::HIDDEN, "the scientist's retained template names its authored origin in the recorded content, whose visible trigger is false");
+    let factor = |a: i64, b: i64| a * b / 100_000;
+    let operand = |kind: u32| dashboard_base::test_fixtures::PROJECT_FACILITY.iter().find(|operand| operand.0 == kind).map(|operand| operand.3).unwrap();
+    let scientist = factor(100_000, factor(100_000, operand(kind::TRAIT)));
+    let modifiers = factor(scientist, factor(operand(kind::STATE), factor(operand(kind::COUNTRY), 100_000)));
+    let skills = factor(100_000, operand(kind::SKILL));
+    let speed = factor(factor(factor(factor(operand(kind::SUPPLY), skills), modifiers), operand(kind::RESOURCES)), operand(kind::BUILDING));
+    assert_eq!(one(&facts, projects::SPEED), format!("{}×", projects::research_number(speed)), "the facility's speed is the game's product of its recorded operands");
+    assert_eq!(one(&facts, "Country modifier · Research Push"), format!("{}×", projects::research_number(operand(kind::COUNTRY))), "a modifier source is named from the recorded modifier definitions and localisation");
+    assert_eq!(one(&facts, "Scientist trait · zz_trait_keen · Lead: Ada Quill"), format!("{}×", projects::research_number(operand(kind::TRAIT))), "a scientist's source names the trait by its raw id and the lead scientist");
+    assert_eq!(one(&facts, "Technology research bonus"), format!("{} {}", projects::research_number(operand(kind::TECHNOLOGY)), projects::RESEARCH_BONUS));
     assert!(facts.rows.iter().all(|row| !matches!(row.value, TipValue::Pending(_))), "the first picture is read, never left waiting");
     let open_parent = reader.interest_held();
 

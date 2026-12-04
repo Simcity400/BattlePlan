@@ -48,6 +48,7 @@ engine-events.workspace = true
 engine-executable.workspace = true
 engine-production.workspace = true
 engine-research.workspace = true
+game-model.workspace = true
 content-reader-abilities.workspace = true
 content-reader-country-names.workspace = true
 content-reader-equipment-graphics.workspace = true
@@ -86,6 +87,7 @@ engine-native-parts = { workspace = true, features = ["test-support"] }
 content-reader-gui = { workspace = true, features = ["test-support"] }
 content-reader-layers = { workspace = true, features = ["test-support"] }
 content-reader-script = { workspace = true, features = ["test-support"] }
+content-reader-key-names = { workspace = true, features = ["test-support"] }
 replay-capture-spool.workspace = true
 replay-tools.workspace = true
 replay = { workspace = true, features = ["test-support"] }

@@ -608,12 +608,26 @@ pub fn bakeable_details_recording(path: &std::path::Path, campaign: &[u8], nativ
 }
 
 pub const PROJECTS_HOURS: i32 = 48;
-pub const PROJECT_CONTENT: &str = "zz_project={unique_prototype_rewards={zz_reward={narrative={name=zz_reward_name} option={token=zz_first narrative={name=zz_first_name}} option={token=zz_second}}}}";
+pub const PROJECT_CONTENT: &str = "zz_project={unique_prototype_rewards={zz_reward={narrative={name=zz_reward_name} option={token=zz_first narrative={name=zz_first_name} iteration_output={country_effects={add_political_power=1}}} option={token=zz_second}}}}";
+pub const SCIENTIST_FILE: &str = "common/characters/zz_scientists.txt";
+pub const SCIENTIST_CONTENT: &str = "characters={\n\tzz_ada={\n\t\tscientist={\n\t\t\tvisible={ always=no }\n\t\t}\n\t}\n}\n";
+pub const PROJECT_CHOICE_READ: i32 = 5;
+pub const PROJECT_FACILITY: [(u32, u32, u32, i64); 8] = [
+    (replay_data::rows::facility_operand::BUILDING, 0, 0, 90_000),
+    (replay_data::rows::facility_operand::SUPPLY, 0, 0, 150_000),
+    (replay_data::rows::facility_operand::RESOURCES, 0, 0, 100_000),
+    (replay_data::rows::facility_operand::SKILL, 0, 0, 120_000),
+    (replay_data::rows::facility_operand::COUNTRY, 0, 3, 110_000),
+    (replay_data::rows::facility_operand::STATE, 0, 0, 100_000),
+    (replay_data::rows::facility_operand::TRAIT, 34, 0, 105_000),
+    (replay_data::rows::facility_operand::TECHNOLOGY, 0, 0, 50_000),
+];
 
 pub fn bakeable_projects_recording(path: &std::path::Path, campaign: &[u8], native: bool) {
     use replay_data::rows::{
-        CharacterRoleTraitRow, CharacterRow, CountryFactoriesRow, LexicalTokenRow, ProjectBreakthroughRow, ProjectHistoryRow, ProjectProgramRow, ProjectRow, ProjectRuntime, ProjectScientistAssignment,
-        ProjectVariable, ProjectVariableStore, Recorded, ScientistDailyRow, ScientistRow, ScientistSkillRow, SliceReadRow, TableId, TableRows,
+        CharacterRoleTraitRow, CharacterRow, CountryFactoriesRow, LexicalTokenRow, ModifierDefinitionRow, ProjectBreakthroughRow, ProjectFacilityOperand, ProjectHistoryRow, ProjectProgramRow, ProjectRow,
+        ProjectRuntime, ProjectScientistAssignment, ProjectVariable, ProjectVariableStore, Recorded, ScientistDailyRow, ScientistRow, ScientistSkillRow, ScientistTemplateOrigin, SliceReadRow, TableId,
+        TableRows, facility_operand,
     };
     use replay_frame::frame::TableView;
     let names = " zz_project:0 \"Zed Prism\"
@@ -622,7 +636,11 @@ pub fn bakeable_projects_recording(path: &std::path::Path, campaign: &[u8], nati
  zz_spec_optics:0 \"Optics\"
  zz_sci_name:0 \"Ada Quill\"
  zz_optic_relay:0 \"Optic Relay\"
+ zz_mod_push:0 \"Research Push\"
+ POLITICS_ADD_POLITICAL_POWER:0 \"$VAL|1$\"
+ SPECIAL_PROJECT_REWARDS_HEADER_TEXT:0 \"Outputs\"
 ";
+    let template_line = content_reader_key_names::characters::parse_scientist_visibility_templates(SCIENTIST_CONTENT.as_bytes()).ok().and_then(|templates| templates.first().map(|template| template.line)).unwrap_or_default();
     let extra = |hour: i32, frame: &mut DecodedFrame| {
         let day = hour / 24;
         let mut put = |table: TableId, rows: TableRows| {
@@ -646,11 +664,21 @@ pub fn bakeable_projects_recording(path: &std::path::Path, campaign: &[u8], nati
             pending_known: true,
             pending_reward: Some(31),
             pending_ordinal: Some(0),
-            variables: Some(std::sync::Arc::new(ProjectVariableStore { seed: 77, entries: vec![ProjectVariable { name: b"zz_var".to_vec(), value_raw: 250_000 }] })),
+            variables: Some(std::sync::Arc::new(ProjectVariableStore {
+                seed: 77,
+                entries: vec![ProjectVariable { name: b"zz_var".to_vec(), value_raw: 250_000 }],
+            })),
         });
         put(TableId::Projects, TableRows::Projects(vec![project]));
-        put(TableId::ProjectHistory, TableRows::ProjectHistory(vec![ProjectHistoryRow { owner: 701, project: 1, ordinal: 0, prototype_reward_handle: 31, option_handle: 32, date: 5, ..Default::default() }]));
+        let choice = |ordinal: u32, reward: u32, option: u32, date: i32| ProjectHistoryRow { owner: 701, project: 1, ordinal, prototype_reward_handle: reward, option_handle: option, date, ..Default::default() };
+        let marker = game_model::special_projects::COMPLETION_MARKER;
+        put(TableId::ProjectHistory, TableRows::ProjectHistory(vec![choice(0, 31, 32, 2), choice(1, marker, marker, 3), choice(2, 31, 32, PROJECT_CHOICE_READ)]));
+        put(TableId::ModifierDefinitions, TableRows::ModifierDefinitions(vec![ModifierDefinitionRow { index: 3, name_key: b"zz_mod_push".to_vec(), ..Default::default() }]));
         let scientist = 900u64 << 32 | 73;
+        let facility = PROJECT_FACILITY
+            .iter()
+            .map(|&(kind, token, key, raw)| ProjectFacilityOperand { kind, token, key, raw, scientist: if matches!(kind, facility_operand::SKILL | facility_operand::TRAIT) { scientist } else { 0 }, ..Default::default() })
+            .collect();
         put(
             TableId::ProjectPrograms,
             TableRows::ProjectPrograms(vec![ProjectProgramRow {
@@ -660,13 +688,22 @@ pub fn bakeable_projects_recording(path: &std::path::Path, campaign: &[u8], nati
                 active_project: Some(1),
                 scientist,
                 assignments: Recorded::Value(Some(vec![ProjectScientistAssignment { scientist, target: 10, current: 4, timed: 1 }])),
-                facility: Recorded::Value(None),
+                facility: Recorded::Value(Some(facility)),
                 ..Default::default()
             }]),
         );
         put(TableId::Scientists, TableRows::Scientists(vec![ScientistRow { character: 900, country: 701, ordinal: 0, trait_count: 1, skill_count: 1, active: Recorded::Value(Some(1)) }]));
         put(TableId::ScientistSkills, TableRows::ScientistSkills(vec![ScientistSkillRow { character: 900, ordinal: 0, token: 33, level: 2, experience_raw: 1_250_000 }]));
-        put(TableId::ScientistDaily, TableRows::ScientistDaily(vec![ScientistDailyRow { character: 900, country: 701, injury_days: Recorded::Value(Some(3)), ..Default::default() }]));
+        put(
+            TableId::ScientistDaily,
+            TableRows::ScientistDaily(vec![ScientistDailyRow {
+                character: 900,
+                country: 701,
+                injury_days: Recorded::Value(Some(3)),
+                template_visibility: Recorded::Value(Some(1)),
+                template_origin: Recorded::Value(Some(ScientistTemplateOrigin { file: SCIENTIST_FILE.as_bytes().to_vec(), line: template_line })),
+            }]),
+        );
         put(TableId::CharacterRoleTraits, TableRows::CharacterRoleTraits(vec![CharacterRoleTraitRow { character: 900, kind: CharacterRoleTraitRow::SCIENTIST, role: 0, tokens: vec![34], definitions: Vec::new() }]));
         put(TableId::Characters, TableRows::Characters(vec![CharacterRow { id: 900, country: 701, name_token_id: 35, ..Default::default() }]));
         put(TableId::ProjectBreakthroughs, TableRows::ProjectBreakthroughs(vec![ProjectBreakthroughRow { owner: 701, specialization: 33, points: 25_000 }]));
@@ -697,12 +734,12 @@ pub fn bakeable_projects_recording(path: &std::path::Path, campaign: &[u8], nati
                 ..Default::default()
             }]),
         );
-        let sampled = hour - hour % 24;
+        let sampled = if (PROJECT_CHOICE_READ..24).contains(&hour) { PROJECT_CHOICE_READ } else { hour - hour % 24 };
         let mut reads: Vec<SliceReadRow> = [TableId::Projects, TableId::ProjectHistory].into_iter().map(|table| SliceReadRow { table: table.index() as u32, owner: 701, sample_hour: sampled }).collect();
         reads.sort_by_key(|row| row.table);
         put(TableId::SliceReads, TableRows::SliceReads(reads));
     };
-    let content = [("common/special_projects/projects/zz_projects.txt", PROJECT_CONTENT)];
+    let content = [("common/special_projects/projects/zz_projects.txt", PROJECT_CONTENT), (SCIENTIST_FILE, SCIENTIST_CONTENT), ("common/defines/zz_defines.lua", "NDefines={NGame={MAX_SCRIPTED_LOC_RECURSION=23}}")];
     bakeable_sessions_as(path, campaign, &[(0..PROJECTS_HOURS, 0)], names, &extra, if native { Written::Native } else { Written::Old }, &content, false);
 }
 
