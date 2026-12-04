@@ -454,11 +454,11 @@ impl ApplicationHandler<Back> for Main {
     }
 }
 
-fn configure(surface: &wgpu::Surface<'_>, gpu: &Gpu, size: [u32; 2]) -> Result<(), String> {
+fn configure(surface: &wgpu::Surface<'_>, gpu: &Gpu, size: [u32; 2], vsync: bool) -> Result<(), String> {
     let caps = surface.get_capabilities(&gpu.map.adapter);
     let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | (caps.usages & wgpu::TextureUsages::COPY_SRC);
     let default = surface.get_default_config(&gpu.map.adapter, size[0].max(1), size[1].max(1)).ok_or("The graphics adapter cannot draw in this window.")?;
-    surface.configure(gpu.device(), &wgpu::SurfaceConfiguration { usage, format: gpu.format, present_mode: wgpu::PresentMode::AutoVsync, view_formats: vec![], ..default });
+    surface.configure(gpu.device(), &wgpu::SurfaceConfiguration { usage, format: gpu.format, present_mode: crate::shell::present_mode(vsync), view_formats: vec![], ..default });
     Ok(())
 }
 
@@ -476,8 +476,8 @@ fn frames(window: Arc<Winit>, instance: wgpu::Instance, mut surface: wgpu::Surfa
     }
     shell.system_theme(window.theme().is_none_or(|theme| theme == winit::window::Theme::Dark));
     let mut turned = Turn::Drawn;
-    configure(&surface, shell.gpu(), state.size)?;
-    let mut configured = state.size;
+    configure(&surface, shell.gpu(), state.size, shell.vsync())?;
+    let mut configured = (state.size, shell.vsync());
     let mut lost = SurfaceState::default();
     let (mut events, mut focused, mut last) = (Vec::new(), true, Instant::now());
     let mut app = Vec::new();
@@ -518,9 +518,9 @@ fn frames(window: Arc<Winit>, instance: wgpu::Instance, mut surface: wgpu::Surfa
         driver.wait -= dt;
         let end = crate::input::turn_end(&events);
         let input = FrameInput { dt, redraw, pixels_per_point: scale, events: events.drain(..end).collect(), app: std::mem::take(&mut app), focused };
-        if state.visible() && configured != state.size {
-            configure(&surface, shell.gpu(), state.size)?;
-            configured = state.size;
+        if state.visible() && configured != (state.size, shell.vsync()) {
+            configure(&surface, shell.gpu(), state.size, shell.vsync())?;
+            configured = (state.size, shell.vsync());
         }
         let mut action = SurfaceAction::Draw;
         let (now_turned, output, texture) = shell.turn(input, &state, |gpu| match surface.get_current_texture() {
@@ -548,14 +548,14 @@ fn frames(window: Arc<Winit>, instance: wgpu::Instance, mut surface: wgpu::Surfa
                 let gpu = Gpu::new(&instance, None, Some(shell.gpu().format))?;
                 shell.replace_gpu(gpu)?;
                 surface = instance.create_surface(Arc::clone(&window)).map_err(|error| error.to_string())?;
-                configure(&surface, shell.gpu(), state.size)?;
+                configure(&surface, shell.gpu(), state.size, shell.vsync())?;
             }
             Turn::Drawn | Turn::Hidden | Turn::Idle => match action {
                 SurfaceAction::Draw | SurfaceAction::Skip => {}
-                SurfaceAction::DrawThenReconfigure | SurfaceAction::Reconfigure => configure(&surface, shell.gpu(), state.size)?,
+                SurfaceAction::DrawThenReconfigure | SurfaceAction::Reconfigure => configure(&surface, shell.gpu(), state.size, shell.vsync())?,
                 SurfaceAction::Recreate => {
                     surface = instance.create_surface(Arc::clone(&window)).map_err(|error| error.to_string())?;
-                    configure(&surface, shell.gpu(), state.size)?;
+                    configure(&surface, shell.gpu(), state.size, shell.vsync())?;
                 }
                 SurfaceAction::End(why) => return Err(format!("The window can’t be drawn any more: {why}")),
             },

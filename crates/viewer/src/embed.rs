@@ -17,6 +17,12 @@ pub fn omitted(replay: &replay::campaign::Replay) -> Option<&'static str> {
     replay_data::scope::omits(replay.capture_mode)
 }
 
+pub fn game_map_scale(user: &Path) -> (f32, Option<String>) {
+    let display = content_reader_settings::settings::read_display(user).map_err(|error| error.to_string());
+    let monitors = content_reader_settings::settings::desktops().map_err(|error| error.to_string());
+    viewer_gpu::ui_scale::Setting::MatchGame.resolve(display.as_ref().map_err(String::as_str), monitors.as_deref().map_err(String::as_str))
+}
+
 pub fn instance() -> wgpu::Instance {
     shader_pipeline::gpu::instance()
 }
@@ -492,11 +498,11 @@ impl Map {
     pub fn render_within(&mut self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, scissor: Option<Area>) {
         let held = self.held();
         let mut renderer = held.state.renderer.write();
-        if let Some(Painting { mut primitives, screen: Some(screen), .. }) = held.painting.take() {
+        if let Some(Painting { primitives, screen: Some(screen), .. }) = held.painting.as_mut() {
             if let Some(cut) = scissor {
                 let ppp = screen.pixels_per_point;
                 let points = egui::Rect::from_min_max(egui::pos2(cut.x as f32 / ppp, cut.y as f32 / ppp), egui::pos2((cut.x + cut.width) as f32 / ppp, (cut.y + cut.height) as f32 / ppp));
-                within(&mut primitives, points);
+                within(primitives, points);
             }
             let pass = encoder.counted_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("map view"),
@@ -511,7 +517,7 @@ impl Map {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            renderer.render(&mut pass.forget_lifetime(), &primitives, &screen);
+            renderer.render(&mut pass.forget_lifetime(), primitives, screen);
         }
         for id in held.textures.0.free.drain() {
             renderer.free_texture(&id);

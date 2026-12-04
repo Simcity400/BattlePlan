@@ -162,17 +162,21 @@ pub struct GameSettings {
     pub read: Option<std::path::PathBuf>,
     pub game: Game,
     pub why: Option<String>,
+    pub map_scale: f32,
+    pub map_scale_note: Option<String>,
 }
 
 impl Default for GameSettings {
     fn default() -> Self {
-        Self { read: None, game: Game::default(), why: None }
+        Self { read: None, game: Game::default(), why: None, map_scale: 1.0, map_scale_note: None }
     }
 }
 
 impl GameSettings {
-    pub fn take(&mut self, user: std::path::PathBuf, result: Result<Game, String>) {
+    pub fn take(&mut self, user: std::path::PathBuf, result: Result<Game, String>, (map_scale, note): (f32, Option<String>)) {
         self.read = Some(user);
+        self.map_scale = map_scale;
+        self.map_scale_note = note;
         match result {
             Ok(game) => {
                 self.game = game;

@@ -102,6 +102,8 @@ fn run_chrome(chrome: &mut Chrome, app: &App, detail: Option<&FailureDetail>, ev
     let empty_flags = BTreeMap::new();
     let empty_unavailable = BTreeMap::new();
     let draft_refused = DraftRefused::default();
+    let game = app_shell::map_settings::GameSettings::default();
+    let mods = app_shell::map_mods::Mods::default();
     let shown = Shown {
         app,
         map: map.as_ref(),
@@ -128,6 +130,7 @@ fn run_chrome(chrome: &mut Chrome, app: &App, detail: Option<&FailureDetail>, ev
         aircraft: None,
         prepared: None,
         recording: None,
+        map_inputs: app_shell::map_gear::Inputs { game: &game, countries: &[], mods: &mods },
     };
     chrome.run(&shown, events, [1280, 800], 1.0, 1.0, 1.0 / 60.0, true).acts
 }
@@ -475,4 +478,92 @@ fn opening_a_dialog_while_flying_releases_grab_and_closing_allows_recapture() {
 
     let cmd = viewer.capture();
     assert_eq!(viewer.reconcile(&mut app, cmd, false, true), vec![AppEffect::Input(InputEffect::Grab(true))], "closing dialogs lets Fly recapture the cursor");
+}
+
+
+fn node_by_label(chrome: &Chrome, label: &str) -> Option<NodeId> {
+    chrome.tree().into_iter().find(|node| node.label.as_deref() == Some(label) && node.role != "Label").map(|node| node.id)
+}
+
+fn click_label(chrome: &Chrome, label: &str) -> egui::Event {
+    let target_node = node_by_label(chrome, label).unwrap_or_else(|| panic!("missing control {label}"));
+    egui::Event::AccessKitActionRequest(ActionRequest { action: Action::Click, target_tree: TreeId::ROOT, target_node, data: None })
+}
+
+fn map_choices(acts: &[Act]) -> Vec<(app_state::map_settings::MapScope, app_state::map_settings::MapChange)> {
+    acts.iter()
+        .filter_map(|act| match act {
+            Act::App(event) => match &**event {
+                AppEvent::MapChoice(scope, change) => Some((scope.clone(), change.clone())),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_map_gear_opens_this_campaigns_settings_and_its_switches_write_the_campaign_scope() {
+    use app_state::map_settings::{MapChange, MapScope, Switch};
+    let (mut app, _, _) = ready_map_app();
+    app.step(AppEvent::Go(Location::Map));
+    let mut chrome = offscreen_chrome();
+    run_chrome(&mut chrome, &app, None, Vec::new());
+    let opened = click_label(&chrome, app_shell::map_gear::MAP_SETTINGS);
+    run_chrome(&mut chrome, &app, None, vec![opened]);
+    run_chrome(&mut chrome, &app, None, Vec::new());
+    let campaign = MapScope::Campaign(RecordingId("alpha".into()));
+    let fog = click_label(&chrome, app_shell::map_gear::FOG_OF_WAR);
+    let acts = run_chrome(&mut chrome, &app, None, vec![fog]);
+    assert_eq!(map_choices(&acts), vec![(campaign.clone(), MapChange::Fog(Some(false)))], "the gear's fog switch is this campaign's");
+    apply_acts(&mut app, acts);
+    let shadows = click_label(&chrome, "Shadows");
+    let acts = run_chrome(&mut chrome, &app, None, vec![shadows]);
+    assert_eq!(map_choices(&acts), vec![(campaign, MapChange::Switch(Switch::Shadows, Some(false)))]);
+    apply_acts(&mut app, acts);
+    let notes = app.notes().value().of(&RecordingId("alpha".into())).expect("the campaign's notes").map.clone();
+    assert_eq!((notes.fog, notes.choices.switches.get(&Switch::Shadows)), (Some(false), Some(&false)), "the second write kept the first");
+    assert!(app.settings().value().map.choices.switches.is_empty(), "the global scope is untouched");
+}
+
+#[test]
+fn a_map_setting_that_fails_to_save_names_itself_on_the_settings_page_and_try_again_writes_it_again() {
+    use app_state::document::SaveEvent;
+    use app_state::map_settings::{MapChange, MapScope, Switch};
+    let (mut app, _, _) = ready_map_app();
+    app.step(AppEvent::Go(Location::Settings(app_state::app::Section::Graphics)));
+    let mut chrome = offscreen_chrome();
+    run_chrome(&mut chrome, &app, None, Vec::new());
+    let shadows = click_label(&chrome, "Shadows");
+    let acts = run_chrome(&mut chrome, &app, None, vec![shadows]);
+    assert_eq!(map_choices(&acts), vec![(MapScope::Global, MapChange::Switch(Switch::Shadows, Some(false)))]);
+    let token = apply_acts(&mut app, acts)
+        .iter()
+        .find_map(|effect| match effect {
+            AppEffect::Settings(app_state::document::SaveEffect::Write { token, .. }) => Some(*token),
+            _ => None,
+        })
+        .expect("the choice is written");
+    app.step(AppEvent::SettingsWrite(SaveEvent::NotWritten(token, "Access is denied.".into())));
+    run_chrome(&mut chrome, &app, None, Vec::new());
+    assert_eq!(app_shell::map_gear::failure_text(&app.map_write(&MapScope::Global)).as_deref(), Some("Couldn’t save your change to shadows. Access is denied."), "the failure names the setting");
+    let retry = click_node(&chrome, app_shell::chrome::TRY_AGAIN);
+    let acts = run_chrome(&mut chrome, &app, None, vec![retry]);
+    assert!(acts.iter().any(|act| matches!(act, Act::App(event) if **event == AppEvent::SettingsWrite(SaveEvent::Retry))), "Try again writes the settings again");
+}
+
+#[test]
+fn the_playback_strip_mutes_and_unmutes_the_map() {
+    let (mut app, _, _) = ready_map_app();
+    let mut chrome = offscreen_chrome();
+    run_chrome(&mut chrome, &app, None, Vec::new());
+    let mute = click_node(&chrome, app_shell::chrome::MUTE);
+    let acts = run_chrome(&mut chrome, &app, None, vec![mute]);
+    apply_acts(&mut app, acts);
+    assert!(app.settings().value().map.muted, "the map is muted");
+    run_chrome(&mut chrome, &app, None, Vec::new());
+    let unmute = click_node(&chrome, app_shell::chrome::UNMUTE);
+    let acts = run_chrome(&mut chrome, &app, None, vec![unmute]);
+    apply_acts(&mut app, acts);
+    assert!(!app.settings().value().map.muted);
 }
