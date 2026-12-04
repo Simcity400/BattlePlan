@@ -13,12 +13,17 @@ struct Widget {
     title: String,
     name: String,
     scale: (f32, f32),
+    semantics: Vec<scene_marks::Node>,
     controls: SpotControls,
 }
 
 impl Widget {
     fn holds(&self, epoch: Option<u64>, rect: scene_marks::Rect, widget: &crate::dashboard::Widget, scale: (f32, f32)) -> bool {
-        self.epoch == epoch && self.rect == rect && self.title == widget.title && self.name == widget.name && self.scale == scale
+        self.epoch == epoch && self.placed(rect, widget, scale)
+    }
+
+    fn placed(&self, rect: scene_marks::Rect, widget: &crate::dashboard::Widget, scale: (f32, f32)) -> bool {
+        self.rect == rect && self.title == widget.title && self.name == widget.name && self.scale == scale
     }
 }
 
@@ -94,14 +99,18 @@ impl Seen {
             if self.widgets.get(&widget.placement).is_some_and(|held| held.holds(epoch, shown, widget, scale)) {
                 continue;
             }
-            self.rebuilt += 1;
             let semantics = dashboard.semantics(at);
+            if let Some(held) = self.widgets.get_mut(&widget.placement).filter(|held| held.placed(shown, widget, scale) && held.semantics == semantics) {
+                held.epoch = epoch;
+                continue;
+            }
+            self.rebuilt += 1;
             let rect = points(shown, ppp);
             let view = app.pages().placement(widget.placement).and_then(|placed| crate::catalogue::find(&placed.view));
             let (nodes, spoken) = crate::access::widget(&semantics, view.map(|view| view.family), view.map_or(widget.title.as_str(), |view| view.title));
             let mut frame = Frame { placement: widget.placement.0, stamp: generation, revision: 0, title: widget.title.clone(), rect, nodes, spoken };
             let controls = controls(&semantics, rect, &widget.title, ppp, header_height);
-            self.widgets.insert(widget.placement, Widget { epoch, rect: shown, title: widget.title.clone(), name: widget.name.clone(), scale, controls });
+            self.widgets.insert(widget.placement, Widget { epoch, rect: shown, title: widget.title.clone(), name: widget.name.clone(), scale, semantics, controls });
             match self.frames.iter_mut().find(|held| held.placement == frame.placement) {
                 Some(held) if held.same(&frame) => {}
                 Some(held) => {

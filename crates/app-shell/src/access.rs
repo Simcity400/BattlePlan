@@ -231,6 +231,7 @@ struct Sent {
 #[derive(Default)]
 pub struct Published {
     sent: HashMap<u32, (Sent, Vec<egui::Id>)>,
+    nodes: HashMap<u32, HashMap<NodeId, egui::accesskit::Node>>,
     groups: Vec<NodeId>,
     seen: HashMap<egui::Id, u32>,
     stamps: HashMap<u32, u64>,
@@ -373,7 +374,15 @@ impl Published {
             for id in &ids {
                 self.seen.insert(*id, frame.placement);
             }
-            patch.nodes.extend(nodes);
+            let held = self.nodes.entry(frame.placement).or_default();
+            let mut kept = HashMap::with_capacity(nodes.len());
+            for (id, node) in nodes {
+                if held.get(&id) != Some(&node) {
+                    patch.nodes.push((id, node.clone()));
+                }
+                kept.insert(id, node);
+            }
+            *held = kept;
             self.sent.insert(frame.placement, (fresh, ids));
         }
         let gone: Vec<u32> = self.sent.keys().copied().filter(|placement| !live.contains(placement)).collect();
@@ -384,6 +393,7 @@ impl Published {
                 }
             }
             self.stamps.remove(&placement);
+            self.nodes.remove(&placement);
         }
         if groups != self.groups {
             self.groups.clone_from(&groups);
