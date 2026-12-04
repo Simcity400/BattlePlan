@@ -431,7 +431,7 @@ impl Chrome {
             }
             let ctx = ui.ctx().clone();
             if analytics {
-                let chooser = crate::arrange::CountryChooser { list: shown.header.map_or(&[][..], |header| &header.list), flags: shown.country_flags, rows: shown.row_choices };
+                let chooser = crate::arrange::CountryChooser { list: shown.header.map_or(&[][..], |header| &header.list), flags: shown.country_flags, rows: shown.row_choices, shown: shown.header.and_then(|header| header.chosen.as_ref().or(header.player.as_ref())).map(|country| country.tag.as_str()) };
                 crate::arrange::overlays(&ctx, &kit, app, shown.spots, central, shown.cells.as_ref(), shown.unavailable, &chooser, shown.icon_menu, shown.pointer, &mut acts);
                 if crate::arrange::editing(app).is_none() {
                     for (at, (tip, anchor)) in shown.tooltips.iter().enumerate() {
