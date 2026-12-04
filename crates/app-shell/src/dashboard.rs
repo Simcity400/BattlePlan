@@ -182,7 +182,7 @@ impl Dashboard {
     }
 
     fn same_base(&self, content: &Content) -> bool {
-        self.page.is_some() && self.content.as_ref().is_some_and(|held| held.recording == content.recording && held.role == content.role && held.branch == content.branch && held.extent == content.extent && held.revision == content.revision)
+        self.page.is_some() && self.content.as_ref().is_some_and(|held| held.recording == content.recording && held.role == content.role && held.branch == content.branch && held.extent.first == content.extent.first && held.extent.last <= content.extent.last && held.revision == content.revision)
     }
 
     fn build(&mut self, content: &Content, rects: &BTreeMap<PlacementId, Rect>, renderer: &mut Renderer) -> Result<(Vec<dashboard_engine::Placement>, Vec<dashboard_engine::Presentation>, Vec<dashboard_engine::TimeBind>), String> {
@@ -261,6 +261,9 @@ impl Dashboard {
         if self.same_base(&content) {
             let (placements, presentations, times) = self.build(&content, rects, renderer)?;
             if let Some(page) = self.page.as_mut() {
+                if let Some(span) = timeline::Span::new(content.extent.first, content.extent.last) {
+                    page.set_extent(span);
+                }
                 page.arrange(placements).map_err(|error| error.to_string())?;
                 present(page, presentations, times);
             }
@@ -660,6 +663,28 @@ mod tests {
         let two = super::aggregate(&[(score.clone(), baked), (score, baked), (subjects, unbaked)]);
         assert_eq!(one, Progress { hours_baked: 1_000, hours: 2_000, days_baked: 42, days: 84, revision: 0 }, "two datasets, one baked: half");
         assert_eq!(two, one, "a second width of the baked chart is the same instance and counts once");
+    }
+
+    #[test]
+    fn the_newest_revision_of_the_shown_history_keeps_the_page_and_its_pictures() {
+        let view = ::catalogue::view("army-size", "table").expect("the army table is listed");
+        let placement = dashboard_engine::Placement { key: 0, view, options: view.options(Vec::new()).unwrap(), rect: scene_marks::Rect::new(0.0, 0.0, 640.0, 300.0) };
+        let content = |branch: u64, last: i32| super::Content {
+            page: app_state::layout::PageId("land".into()),
+            placements: Vec::new(),
+            effective_options: std::collections::BTreeMap::new(),
+            presentations: std::collections::BTreeMap::new(),
+            unavailable: std::collections::BTreeMap::new(),
+            recording: app_state::session::RecordingId("one campaign".into()),
+            role: app_state::session::Role(0),
+            branch,
+            extent: playback_clock::Extent { first: 0, last },
+            revision: 3,
+        };
+        let dashboard = super::Dashboard { page: Some(dashboard_engine::Page::new(vec![placement], timeline::Span::new(0, 100).unwrap()).unwrap()), content: Some(content(1, 100)), ..super::Dashboard::default() };
+        assert!(dashboard.same_base(&content(1, 400)), "the app reopened the recording at its newest revision, which holds more hours of the same history: the page and its pictures stay");
+        assert!(!dashboard.same_base(&content(1, 50)), "fewer hours are another history");
+        assert!(!dashboard.same_base(&content(2, 400)), "so is another branch");
     }
 
     #[test]
