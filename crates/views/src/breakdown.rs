@@ -7,7 +7,7 @@ use widget_breakdown::{BreakdownBuilder, BreakdownModel, Comparison, Form, Tint,
 use widget_core::model::{Cell, Table, Valid};
 use widget_core::{Format, TextValue, Value};
 
-use crate::Options;
+use crate::{OptionKind, OptionSpec, Options};
 use crate::common::COUNTRY;
 
 #[derive(Clone, Copy, Debug)]
@@ -223,7 +223,12 @@ fn emit_children(b: &mut BreakdownBuilder, parent: &str, tint: Tint, children: V
 }
 
 pub fn build(look: &Look, form: Form, parts: Parts, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+    build_named(look, form, true, parts, hour)
+}
+
+pub fn build_named(look: &Look, form: Form, names_in_ring: bool, parts: Parts, hour: i32) -> Result<Valid<BreakdownModel>, String> {
     let mut b = BreakdownBuilder::new(hour, form, look.label, parts.format);
+    b.names_in_ring(names_in_ring);
     if let Some(unit) = look.unit {
         b.unit(unit);
     }
@@ -258,4 +263,25 @@ pub fn ring(look: &RingLook, options: &Options, state: &State, hour: i32) -> Res
 
 pub fn breakdown(look: &RingLook, form: Form, options: &Options, state: &State, hour: i32) -> Result<Valid<BreakdownModel>, String> {
     project(&Look::country(look.label, look.choose, look.none), form, options, state, hour)
+}
+
+pub const FORM: OptionSpec = OptionSpec {
+    name: "form",
+    label: "Layout",
+    kind: OptionKind::Choice { choices: &[("ring", "Ring"), ("parts", "Parts"), ("mosaic", "Mosaic")], default: "ring" },
+};
+
+pub const NAMES_IN_RING: OptionSpec = OptionSpec { name: "namesInRing", label: "Names in ring", kind: OptionKind::Toggle { default: true } };
+
+pub fn form_of(options: &Options) -> Form {
+    match options.choice(FORM.name) {
+        "parts" => Form::Parts,
+        "mosaic" => Form::Mosaic,
+        _ => Form::Ring,
+    }
+}
+
+pub fn laid_out(look: &RingLook, options: &Options, state: &State, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+    let look = Look::country(look.label, look.choose, look.none);
+    build_named(&look, form_of(options), options.toggle(NAMES_IN_RING.name), read(&look, options, state)?, hour)
 }

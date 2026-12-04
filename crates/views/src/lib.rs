@@ -46,6 +46,14 @@ pub enum Family {
 pub enum Param {
     Fixed(&'static str),
     Option(&'static str),
+    Rows(&'static str),
+}
+
+pub fn rows_param(keys: &[Arc<str>]) -> String {
+    let mut keys: Vec<&str> = keys.iter().map(|key| &**key).collect();
+    keys.sort_unstable_by(|a, b| (a.len(), a).cmp(&(b.len(), b)));
+    keys.dedup();
+    keys.join(",")
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -297,14 +305,19 @@ impl View {
             .chain(self.sides())
             .map(|read| {
                 let descriptor = read.dataset;
-                let given = read.params.iter().map(|(name, param)| {
-                    let value = match param {
-                        Param::Fixed(v) => *v,
-                        Param::Option(o) => options.choice(o),
-                    };
-                    (*name, value)
-                });
-                descriptor.params(given).map(|p| descriptor.instance(p)).map_err(ViewError::Param)
+                let values: Vec<(&str, std::borrow::Cow<'_, str>)> = read
+                    .params
+                    .iter()
+                    .map(|(name, param)| {
+                        let value = match param {
+                            Param::Fixed(v) => std::borrow::Cow::Borrowed(*v),
+                            Param::Option(o) => std::borrow::Cow::Borrowed(options.choice(o)),
+                            Param::Rows(o) => std::borrow::Cow::Owned(rows_param(options.rows(o))),
+                        };
+                        (*name, value)
+                    })
+                    .collect();
+                descriptor.params(values.iter().map(|(name, value)| (*name, &**value))).map(|p| descriptor.instance(p)).map_err(ViewError::Param)
             })
             .collect()
     }

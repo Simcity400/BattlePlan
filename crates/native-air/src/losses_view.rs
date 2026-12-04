@@ -3,12 +3,13 @@ use std::sync::Arc;
 use dataset::State;
 use views::common::{COUNTRIES, FOLLOW, TOP, countries};
 use views::series::{self, HOLDERS, Lines, Look};
-use views::{Beside, Family, Gain, OptionKind, OptionSpec, Options, Population, Program, Read, Slice, Stepping, View};
+use views::{Beside, Family, Gain, OptionKind, OptionSpec, Options, Param, Population, Program, Read, Slice, Stepping, View};
 use widget_bars::{BarsModel, Bind};
 use widget_core::model::Valid;
 use widget_core::{Format, NumberFormat};
 use widget_time_chart::TimeChartModel;
 
+use crate::choices::{CAUSES, LOSS_CAUSES, LOSS_REGIONS, REGIONS};
 use crate::losses::{ABSENT, CAUSE_PREFIX, DEALT_COL, DEALT_PART, LOSSES, TAKEN_COL, TAKEN_PART};
 use crate::paired_bars::{self, PairedSpec};
 
@@ -18,10 +19,13 @@ pub const MEASURE: OptionSpec = OptionSpec {
     kind: OptionKind::Choice { choices: &[("taken", "Own losses"), ("dealt", "Enemy losses")], default: "taken" },
 };
 
-const OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, MEASURE];
-const BREAKDOWN_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES];
-const READS: &[Read] = &[Read { dataset: &LOSSES, params: &[] }, HOLDERS];
-const BAR_READS: &[Read] = &[Read { dataset: &LOSSES, params: &[] }];
+const OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, MEASURE, REGIONS, CAUSES];
+const BREAKDOWN_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, REGIONS, CAUSES];
+const FILTERED: Read = Read { dataset: &LOSSES, params: &[("regions", Param::Rows("regions")), ("causes", Param::Rows("causes"))] };
+const REGION_ROWS: Read = Read { dataset: &LOSS_REGIONS, params: &[] };
+const CAUSE_ROWS: Read = Read { dataset: &LOSS_CAUSES, params: &[] };
+const READS: &[Read] = &[FILTERED, HOLDERS, REGION_ROWS, CAUSE_ROWS];
+const BAR_READS: &[Read] = &[FILTERED, REGION_ROWS, CAUSE_ROWS];
 
 static TAKEN_LOOK: Look = Look { measure: "Own losses", format: Format::Integer, decimals: 5, step: true, absent: ABSENT };
 static DEALT_LOOK: Look = Look { measure: "Enemy losses", format: Format::Integer, decimals: 5, step: true, absent: ABSENT };
@@ -69,6 +73,14 @@ fn paired(options: &Options, state: &State, population: &Population, _: &Beside<
 
 fn breakdown_bind(options: &Options) -> Bind {
     Bind { unit: Some(Arc::from("Aircraft")), ..countries(Bind::stacked(TAKEN_COL.key, CAUSE_PREFIX), options) }
+}
+
+fn breakdown(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+    if let Some(why) = &state.missing {
+        return Err(why.to_string());
+    }
+    let population = widget_bars::Population { refused: population.refused.clone(), unplaced: population.unplaced, breakdown: population.breakdown.clone() };
+    widget_bars::project_population(&breakdown_bind(options), &state.table, &population, hour).map_err(|e| e.to_string())
 }
 
 pub static LINES: View = View {
@@ -120,5 +132,5 @@ pub static BREAKDOWN: View = View {
     reads: BAR_READS,
     options: BREAKDOWN_OPTIONS,
     choose: None,
-    program: Program::Bars(breakdown_bind),
+    program: Program::Stamped(views::Stamped::Bars(breakdown)),
 };
