@@ -24,11 +24,15 @@ pub const NEEDED: ColumnSpec = ColumnSpec::new("needed", CellKind::Value, "Manpo
 pub const PRIORITY: ColumnSpec = ColumnSpec::new("priority", CellKind::Text, "On an order's row, its recorded deployment priority named through the recording's interface definitions and localisation; not applicable on a division's row").label("Priority");
 pub const ORDINAL: ColumnSpec = ColumnSpec::new("ordinal", CellKind::Value, "The order's place in its country's training queue, or the division's place in its order, as the game orders them").label("Order");
 
-pub const COLUMNS: [ColumnSpec; 11] = [COUNTRY, PARENT, NAME, COUNTER, DIVISIONS, TRAINING, EQUIPMENT, MANPOWER, NEEDED, PRIORITY, ORDINAL];
+pub const WAVES: ColumnSpec = ColumnSpec::new("waves", CellKind::Value, "On an order's row, the serial waves it still has to train as recorded, negative when the order repeats without end; not applicable on a division's row").label("Serial waves remaining");
+pub const CLOSED: ColumnSpec = ColumnSpec::new("closed", CellKind::Value, "On an order's row, one when the order is recorded as closed, zero when it is not; not applicable on a division's row").label("Closed");
+pub const EXILE: ColumnSpec = ColumnSpec::new("exile", CellKind::Text, "On an order's row, the tag of the government in exile it trains for, as world.countries shows it; empty when it trains for none; not applicable on a division's row").label("Government in exile");
+
+pub const COLUMNS: [ColumnSpec; 14] = [COUNTRY, PARENT, NAME, COUNTER, DIVISIONS, TRAINING, EQUIPMENT, MANPOWER, NEEDED, PRIORITY, ORDINAL, WAVES, CLOSED, EXILE];
 
 pub static TRAINING_QUEUE: Descriptor = Descriptor {
     name: "land.training",
-    version: 2,
+    version: 3,
     title: "Training queue",
     shape: Shape::Table,
     key: "o<order handle> for each training order of a country a slot holds, and o<order>/l<line handle> for each division training under it",
@@ -50,7 +54,7 @@ const LOCAL_SUBUNITS: usize = 9;
 const VARIANTS: usize = 10;
 const LEXICAL: usize = 11;
 
-const ORDER_FIELDS: [&str; 4] = ["country", "template", "ordinal", "priority"];
+const ORDER_FIELDS: [&str; 7] = ["country", "template", "ordinal", "priority", "amount", "closed", "exile_country"];
 const LINE_FIELDS: [&str; 8] = ["conveyor", "ordinal", "name_order", "training_raw", "max_training_raw", "custom_name", "custom_flag_a", "custom_flag_b"];
 const ICON_FIELDS: [&str; 7] = ["priority_unit", "priority_unit_name", "custom_icon", "subunits", "country", "model_unreadable", "settings"];
 const EQUIPMENT_FIELDS: [&str; 2] = ["variant_handle", "amount_raw"];
@@ -124,7 +128,7 @@ pub struct Training {
     unplaced: BTreeSet<u64>,
     look: template::Look,
     link: usize,
-    order: [usize; 4],
+    order: [usize; 7],
     line: [usize; 8],
     amount: usize,
     icon_subunits: usize,
@@ -550,6 +554,9 @@ impl Training {
                                 Cell::Value(need),
                                 Cell::Text(TextValue::NotApplicable(reason(ON_ORDER))),
                                 Cell::Value(Value::known(Fixed::integer(i128::from(ordinal)))),
+                                Cell::Value(Value::NotApplicable(reason(ON_ORDER))),
+                                Cell::Value(Value::NotApplicable(reason(ON_ORDER))),
+                                Cell::Text(TextValue::NotApplicable(reason(ON_ORDER))),
                             ];
                             rows.insert((order, line), (RowKey::new(format!("{key}/l{line}")), cells));
                         }
@@ -559,6 +566,18 @@ impl Training {
                         };
                         let name = self.look.name(&self.names, template::tag(held, slot), &roster, template);
                         let priority = self.priority_of(number(3));
+                        let waves = number(4).map_or_else(|| Value::NotRecorded(reason("The order's remaining waves were not recorded")), |waves| Value::known(Fixed::integer(i128::from(waves))));
+                        let closed = number(5).map_or_else(|| Value::NotRecorded(reason("Whether the order is closed was not recorded")), |closed| Value::known(Fixed::integer(i128::from(closed != 0))));
+                        let exile = match number(6) {
+                            None => Cell::Empty,
+                            Some(raw) => links
+                                .find(u128::from(raw as u64))
+                                .and_then(|row| links.number(self.link, row))
+                                .and_then(|slot| u32::try_from(slot).ok())
+                                .filter(|&slot| held.holding().held(slot))
+                                .and_then(|slot| held.country(slot))
+                                .map_or_else(|| Cell::Text(TextValue::NotRecorded(reason("The government in exile's country is held by no slot at this hour"))), |exiled| exiled.cells[3].clone()),
+                        };
                         let cells = vec![
                             tag,
                             Cell::Empty,
@@ -571,6 +590,9 @@ impl Training {
                             Cell::Value(total(&totals.1)),
                             Cell::Text(priority),
                             Cell::Value(template::count(number(2), "The order's place in the queue was not recorded")),
+                            Cell::Value(waves),
+                            Cell::Value(closed),
+                            exile,
                         ];
                         rows.insert((order, 0), (RowKey::new(key), cells));
                     }
