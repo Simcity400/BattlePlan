@@ -470,7 +470,20 @@ fn equipment_stockpile_table_and_time_lines_sum_variants_compute_logistics_and_n
     let opts = bars.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KQA"))))]).unwrap();
     let table_model: Valid<TableModel> = f(&opts, h0, &Population::default(), &Beside::NONE, BASE_HOUR).unwrap();
     let rows = widget_table::sorted_keys(&table_model, &TableState::default());
-    assert_eq!(rows[0].as_str(), "KQA#0/t#41", "shortage (-120k) sorts first");
+    assert_eq!(&rows[..2], [RowKey::new("KQA#0/t#42"), RowKey::new("KQA#0/t#41")], "types read in name order, as the old table did");
+    let keys: Vec<&str> = table_model.columns().iter().map(|c| &*c.key).filter(|key| !key.is_empty()).collect();
+    assert_eq!(keys, ["item", "net", "sum"], "Short or over, then Produced − Need = Balance; Stored is a hover fact");
+    let at = |model: &TableModel, key: &str| model.columns().iter().position(|c| &*c.key == key).unwrap();
+    assert_eq!(table_model.look(at(&table_model, "sum")).kind, widget_table::Kind::Stock(widget_table::StockForm::Sum));
+    let carbines = table_model.rows().position(&RowKey::new("KQA#0/t#41")).unwrap();
+    let widget_table::TableCell::Stock(stock) = table_model.rows().cell(carbines, at(&table_model, "net")) else { panic!("Short or over is a stock cell") };
+    assert_eq!((&stock.produced, &stock.need, &stock.balance), (&Value::known(Fixed::new(250_000, 5).unwrap()), &Value::known(Fixed::new(370_000, 5).unwrap()), &Value::known(Fixed::new(-120_000, 5).unwrap())));
+    assert_eq!(stock.share, Fixed::from_ratio(-120_000, 370_000), "short or over is the balance as a share of the need");
+    let stored = &table_model.rows().info(carbines).tips;
+    assert_eq!(stored.iter().map(|tip| (&*tip.label, &tip.figure)).collect::<Vec<_>>(), [("Stored", &widget_table::TipFigure::Value(Value::known(Fixed::new(75_000_000, 5).unwrap()), widget_core::Format::Integer))]);
+    let parts = bars.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KQA")))), ("layout".to_owned(), OptionValue::Choice(Arc::from("parts")))]).unwrap();
+    let laid: Valid<TableModel> = f(&parts, h0, &Population::default(), &Beside::NONE, BASE_HOUR).unwrap();
+    assert_eq!(laid.look(at(&laid, "sum")).kind, widget_table::Kind::Stock(widget_table::StockForm::Balance), "Balance and its parts is the other layout");
 
     let mut src = series_source(0, 3, |h, out| {
         out.set(part_key(0, 41), Reading::Value(75_000_000 + i64::from(h) * 1_000_000));
