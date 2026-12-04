@@ -6,7 +6,7 @@ use dataset::keyed::NameKey;
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, ParamSpec, Shape, Shown, State};
-use game_model::leader_career::{LAND_SKILL_ICONS, NAVY_SKILL_ICONS, portrait_category};
+use game_model::leader_career::{GAIN_GAINED, LAND_SKILL_ICONS, NAVY_SKILL_ICONS, fold_trait_date, portrait_category};
 use replay_data::rows::{CharacterPortrait, PORTRAIT_LARGE, TableId, portrait_entry};
 use widget_core::model::{Cell, Column, RowKey};
 use widget_core::{Art, Fixed, Format, TextValue, Value};
@@ -37,11 +37,14 @@ pub const WON: ColumnSpec = figure("won", "Battles won", "Battles the commander 
 pub const LOST: ColumnSpec = figure("lost", "Battles lost", "Battles the commander lost among those the recorder saw it fight in this run of the recording, counted from the run's first hour").unit("battles");
 pub const FOUGHT: ColumnSpec = figure("fought", "Battles fought", "Battles the recorder saw the commander fight in this run of the recording, counted from the run's first hour, whether or not their result is known").unit("battles");
 
-pub const COLUMNS: [ColumnSpec; 15] = [PARENT, NAME, ART, RANK, COUNTRY, FLAG, TRAITS, SKILL, ATTACK, DEFENSE, THIRD, FOURTH, WON, LOST, FOUGHT];
+pub const TRAIT_DATE: ColumnSpec = figure("trait-date", "Trait date", "On a trait row, the hour the trait was gained, or the first hour it was seen held, from LeaderTraitDates; empty when the recording dates it nowhere");
+pub const TRAIT_GAIN: ColumnSpec = figure("trait-gain", "Trait gained", "On a trait row, how the trait date was read: 0 held before it, 1 gained at it, 2 first observed at it; empty when the recording dates the trait nowhere");
+
+pub const COLUMNS: [ColumnSpec; 17] = [PARENT, NAME, ART, RANK, COUNTRY, FLAG, TRAITS, SKILL, ATTACK, DEFENSE, THIRD, FOURTH, WON, LOST, FOUGHT, TRAIT_DATE, TRAIT_GAIN];
 
 pub static LEADERS: Descriptor = Descriptor {
     name: "land.leaders",
-    version: 2,
+    version: 3,
     title: "Commanders by country",
     shape: Shape::Table,
     key: "A commander's row is keyed by its recorded leader reference; each trait it holds is a row keyed by that reference and the trait's place in its list, with the commander's key as its parent. One commander row for every army (or navy) leader of a country the recording names, that is not a captured army leader and whose visibility needs no scripted condition",
@@ -54,6 +57,7 @@ pub static LEADERS: Descriptor = Descriptor {
 
 const LEADER_FIELDS: [&str; 13] = ["owner", "kind", "category", "captured", "character_id", "skill_valid", "skill_level", "components[0]", "components[1]", "components[2]", "components[3]", "visibility_choice", "template_visibility"];
 const BATTLE_FIELDS: [&str; 3] = ["won", "lost", "fought"];
+const TRAIT_DATE_FIELDS: [&str; 4] = ["first_hour", "first_class", "gained_hour", "spelling"];
 
 pub static DATASET: Dataset = Dataset {
     descriptor: &LEADERS,
@@ -65,6 +69,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::UnitLeaderTraits, columns: &["token"], keyed: false },
         Input { table: TableId::LeaderBattleTotals, columns: &BATTLE_FIELDS, keyed: true },
         Input { table: TableId::CharacterPortraits, columns: &["portraits"], keyed: true },
+        Input { table: TableId::LeaderTraitDates, columns: &TRAIT_DATE_FIELDS, keyed: false },
     ],
     stored: Stored::Chain,
     seed: Seed::HourBefore,
@@ -141,6 +146,15 @@ pub fn person(names: &Names, token: Option<&[u8]>) -> TextValue {
     }
 }
 
+pub fn dated_trait_cells(names: &Names, token: &[u8], parent: &str, date: Option<(i32, u8)>) -> Vec<Cell> {
+    let mut cells = trait_cells(names, token, parent);
+    if let Some((hour, class)) = date {
+        cells[15] = Cell::Value(integer(i64::from(hour)));
+        cells[16] = Cell::Value(integer(i64::from(class)));
+    }
+    cells
+}
+
 pub fn trait_cells(names: &Names, token: &[u8], parent: &str) -> Vec<Cell> {
     let text = |t: &str| Cell::Text(TextValue::from_option(Some(t), reason("The recording gives no key")));
     let (name, art) = match std::str::from_utf8(token) {
@@ -214,6 +228,7 @@ pub struct Leaders {
     leaders: HashMap<u64, Leader>,
     by_character: HashMap<u32, BTreeSet<u64>>,
     traits: BTreeMap<(u64, u32), Vec<u8>>,
+    trait_dates: HashMap<(u64, Vec<u8>), (i32, u8)>,
     listed: HashMap<u64, Vec<u32>>,
     withheld: BTreeMap<u64, Standing>,
     skill_icons: [Option<Art>; 5],
@@ -223,6 +238,7 @@ pub struct Leaders {
     token: usize,
     battles: [usize; 3],
     portraits: usize,
+    trait_date_fields: [usize; 4],
     refused: bool,
     seen: u64,
 }
@@ -253,6 +269,7 @@ impl Leaders {
             leaders: HashMap::new(),
             by_character: HashMap::new(),
             traits: BTreeMap::new(),
+            trait_dates: HashMap::new(),
             listed: HashMap::new(),
             withheld: BTreeMap::new(),
             skill_icons,
@@ -262,6 +279,7 @@ impl Leaders {
             token: fold::column(TableId::UnitLeaderTraits, "token"),
             battles: BATTLE_FIELDS.map(|f| fold::column(TableId::LeaderBattleTotals, f)),
             portraits: fold::column(TableId::CharacterPortraits, "portraits"),
+            trait_date_fields: TRAIT_DATE_FIELDS.map(|f| fold::column(TableId::LeaderTraitDates, f)),
             refused: false,
             seen: u64::MAX,
         }
@@ -278,6 +296,36 @@ impl Leaders {
             skill: (n(5) != 0).then(|| n(6)),
             components: [n(7), n(8), n(9), n(10)],
             scripted: n(11) != 0 || n(12) != 0,
+        }
+    }
+
+    fn absorb_trait_dates(&mut self, dates: &In<'_>, dirty: &mut BTreeSet<u64>) {
+        if !dates.complete() {
+            return;
+        }
+        let rows: Vec<(u32, u128)> = if (dates.whole && !dates.resumed) || dates.moved { dates.rows() } else { dates.touched() };
+        let mut read: Vec<((bool, i64, u128), u128, Vec<u8>, i64, i64, Option<i64>)> = Vec::with_capacity(rows.len());
+        for (slot, key) in rows {
+            let Some(spelling) = dates.text(self.trait_date_fields[3], slot).filter(|b| !b.is_empty()) else { continue };
+            let (Some(first_hour), Some(first_class)) = (dates.number(self.trait_date_fields[0], slot), dates.number(self.trait_date_fields[1], slot)) else { continue };
+            let gained = dates.number(self.trait_date_fields[2], slot);
+            let order = match gained.or((first_class == i64::from(GAIN_GAINED)).then_some(first_hour)) {
+                Some(gain) => (true, gain, u128::MAX - key),
+                None => (false, first_hour, key),
+            };
+            read.push((order, key, spelling.to_vec(), first_hour, first_class, gained));
+        }
+        read.sort_unstable_by_key(|row| row.0);
+        for (_, key, spelling, first_hour, first_class, gained) in read {
+            let leader = (key >> 32) as u64;
+            let date_key = (leader, spelling);
+            let mut next = fold_trait_date(self.trait_dates.get(&date_key).copied(), first_hour as i32, first_class as u8);
+            if let Some(gained) = gained {
+                next = fold_trait_date(Some(next), gained as i32, GAIN_GAINED);
+            }
+            if self.trait_dates.insert(date_key, next) != Some(next) {
+                dirty.insert(leader);
+            }
         }
     }
 
@@ -382,6 +430,7 @@ impl Leaders {
         ];
         cells.extend(leader.components.map(|n| Cell::Value(integer(n))));
         cells.extend(counts.map(Cell::Value));
+        cells.extend([Cell::Empty, Cell::Empty]);
         self.shown.set((1, handle, 0), RowKey::new(key.clone()), cells);
         let held_traits: Vec<(u32, Vec<u8>)> = if traits.complete() { self.traits.range((handle, 0)..=(handle, u32::MAX)).map(|(&(_, ordinal), token)| (ordinal, token.clone())).collect() } else { Vec::new() };
         let ordinals: Vec<u32> = held_traits.iter().map(|(ordinal, _)| *ordinal).collect();
@@ -391,7 +440,8 @@ impl Leaders {
             }
         }
         for (ordinal, token) in held_traits {
-            self.shown.set((1, handle, u64::from(ordinal) + 1), RowKey::new(format!("{key}/{ordinal}")), trait_cells(&self.names, &token, &key));
+            let date = self.trait_dates.get(&(handle, token.clone())).copied();
+            self.shown.set((1, handle, u64::from(ordinal) + 1), RowKey::new(format!("{key}/{ordinal}")), dated_trait_cells(&self.names, &token, &key, date));
         }
         if !ordinals.is_empty() {
             self.listed.insert(handle, ordinals);
@@ -457,6 +507,7 @@ impl Fold for Leaders {
         for (_, key) in battles.touched().into_iter().chain(battles.deleted().iter().copied()) {
             dirty.insert(key as u64);
         }
+        self.absorb_trait_dates(&at.input(7), &mut dirty);
         let why = holding.refused().map(str::to_owned).or_else(|| (!leaders.complete()).then(|| format!("Commanders are not known at this hour: {}", leaders.refusal(TableId::UnitLeaders))));
         if let Some(why) = why {
             if !self.refused || leaders.moved || holders.moved {
@@ -499,6 +550,7 @@ impl Fold for Leaders {
         self.leaders.clear();
         self.by_character.clear();
         self.traits.clear();
+        self.trait_dates.clear();
         self.seen = u64::MAX;
         self.refuse(why);
     }
