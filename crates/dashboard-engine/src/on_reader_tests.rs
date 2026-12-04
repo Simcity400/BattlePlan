@@ -360,7 +360,24 @@ const PAGE: u32 = 5;
 
 const NEVER_GENERATED: [&str; 0] = [];
 
-const NEVER_CHARTED: [&str; 4] = ["intelligence.raids?count=succeeded", "production.spending-months?scope=air", "production.spending-months?scope=dockyards", "production.spending-months?scope=land"];
+const NEVER_CHARTED: [&str; 16] = [
+    "intelligence.raids?count=succeeded",
+    "production.spending-months?scope=air",
+    "production.spending-months?scope=dockyards",
+    "production.spending-months?scope=land",
+    "production.produced?count=ic&measure=day&refits=with",
+    "production.produced?count=ic&measure=day&refits=without",
+    "production.produced?count=ic&measure=month&refits=with",
+    "production.produced?count=ic&measure=month&refits=without",
+    "production.produced?count=ic&measure=week&refits=with",
+    "production.produced?count=ic&measure=week&refits=without",
+    "production.produced?count=units&measure=day&refits=with",
+    "production.produced?count=units&measure=day&refits=without",
+    "production.produced?count=units&measure=month&refits=with",
+    "production.produced?count=units&measure=month&refits=without",
+    "production.produced?count=units&measure=week&refits=with",
+    "production.produced?count=units&measure=week&refits=without",
+];
 
 fn chart_scopes() -> [Scope; 2] {
     [Scope { trailing: None, px: 64, zoom: None, log: None }, Scope { trailing: Some(24), px: 16, zoom: None, log: None }]
