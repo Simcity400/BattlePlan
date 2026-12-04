@@ -20,14 +20,15 @@ use super::reader::Source;
 pub const FUEL: &str = native_economy::fuel_view::DETAIL;
 pub const BRANCH: &str = native_economy::fuel_branches_view::DETAIL;
 pub const STABILITY: &str = native_politics::stability_view::DETAIL;
-pub const ENDPOINTS: [&str; 3] = [FUEL, BRANCH, STABILITY];
+pub const NAVY: &str = native_world::navy::DETAIL;
+pub const ENDPOINTS: [&str; 4] = [FUEL, BRANCH, STABILITY, NAVY];
 
 const SIZE: (f32, f32) = (420.0, 560.0);
 const NOWHERE: scene_marks::Rect = scene_marks::Rect::new(0.0, 0.0, 0.0, 0.0);
 const fn spec(endpoint: &'static str) -> Spec {
     Spec { endpoint, size: SIZE, fit: Fit::Anchored, pauses: false, facts: false }
 }
-pub const SPECS: [Spec; 3] = [spec(FUEL), spec(BRANCH), spec(STABILITY)];
+pub const SPECS: [Spec; 4] = [spec(FUEL), spec(BRANCH), spec(STABILITY), spec(NAVY)];
 
 pub const HISTORY: &str = "fuel: a history over hours is not read on the reader; the window's query is assembled at one hour";
 pub const DEMAND_PARTS: &str = "fuel: each consumer's own demand is held in FuelDemandParts and read by no query yet";
@@ -66,6 +67,7 @@ pub fn title(endpoint: &str) -> Option<&'static str> {
         FUEL => Some("Fuel"),
         BRANCH => Some("Fuel by branch"),
         STABILITY => Some(STABILITY_TITLE),
+        NAVY => Some(super::navy::TITLE),
         _ => None,
     }
 }
@@ -75,6 +77,7 @@ pub fn read(source: &dyn Source, endpoint: &str, subject: &str, hour: i32) -> Re
         FUEL => fuel(source, subject, hour),
         BRANCH => branch(source, subject, hour),
         STABILITY => stability(source, subject, hour),
+        NAVY => super::navy::read(source, subject, hour),
         _ => Err(BAD_SUBJECT.to_owned()),
     }
 }
@@ -89,21 +92,21 @@ pub fn pick(endpoint: &str, facts: &Tooltip, row: usize) -> Option<widget_core::
     }
 }
 
-fn why(text: &str) -> Reason {
+pub(super) fn why(text: &str) -> Reason {
     dataset::rows::reason(text)
 }
 
-fn refused(label: &str, name: &str) -> TipRow {
+pub(super) fn refused(label: &str, name: &str) -> TipRow {
     TipRow::new(label, TipValue::NotApplicable(why(name)))
 }
 
-const SHOWN: FormatOptions<'static> = FormatOptions { figure: None, compact: false };
+pub(super) const SHOWN: FormatOptions<'static> = FormatOptions { figure: None, compact: false };
 
 pub fn amount(value: &Value) -> TipValue {
     format_value(value, &Format::Number(NumberFormat::new(2)), &SHOWN).map_or_else(|_| TipValue::NotRecorded(why(NO_ROW)), |formatted| TipValue::of(&formatted).unit(Some("fuel")))
 }
 
-fn label_text(text: Option<&TextValue>, fallback: &str) -> String {
+pub(super) fn label_text(text: Option<&TextValue>, fallback: &str) -> String {
     match text {
         Some(TextValue::Known(text) | TextValue::Partial { text, .. }) => text.as_str().to_owned(),
         _ => fallback.to_owned(),
@@ -132,7 +135,7 @@ fn with_share(part: &Value, whole: &Value) -> TipValue {
     }
 }
 
-fn labels_of(state: Result<Arc<State>, String>) -> Labels {
+pub(super) fn labels_of(state: Result<Arc<State>, String>) -> Labels {
     let side = match state {
         Ok(state) => Side::Read(state),
         Err(why_not) => Side::Without(Arc::from(why_not)),
@@ -162,15 +165,15 @@ fn index_of(subject: &str) -> Option<u32> {
     last.strip_prefix("part").unwrap_or(last).parse().ok()
 }
 
-fn value_at(table: &Table, row: usize, key: &str) -> Value {
+pub(super) fn value_at(table: &Table, row: usize, key: &str) -> Value {
     table.column(key).and_then(|at| table.rows()[row].cells[at].value().cloned()).unwrap_or_else(|| Value::NotRecorded(why(NO_ROW)))
 }
 
-fn text_at(table: &Table, row: usize, key: &str) -> Option<TextValue> {
+pub(super) fn text_at(table: &Table, row: usize, key: &str) -> Option<TextValue> {
     table.column(key).and_then(|at| table.rows()[row].cells[at].text().cloned())
 }
 
-fn int_at(table: &Table, row: usize, key: &str) -> Option<i64> {
+pub(super) fn int_at(table: &Table, row: usize, key: &str) -> Option<i64> {
     table.column(key).and_then(|at| table.rows()[row].cells[at].value().and_then(known)).and_then(|fixed| i64::try_from(fixed.trunc()).ok())
 }
 
@@ -213,7 +216,7 @@ fn read_two(source: &dyn Source, hour: i32) -> Result<(Arc<State>, Result<Arc<St
     Ok((state, read.next().unwrap_or_else(|| Err(NO_ROW.to_owned()))))
 }
 
-fn country_name(labels: &Labels, slot: u32) -> String {
+pub(super) fn country_name(labels: &Labels, slot: u32) -> String {
     label_text(Some(&labels.who(u64::from(slot)).0), crate::missing::DASH)
 }
 

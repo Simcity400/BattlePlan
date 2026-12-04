@@ -9,6 +9,7 @@ pub mod land_battle;
 pub mod layout;
 pub mod leaders;
 pub mod naval_battle;
+pub mod navy;
 pub mod production;
 pub mod reader;
 pub mod reading;
@@ -36,7 +37,7 @@ pub fn spec(endpoint: &str) -> Option<&'static Spec> {
     SPECS.iter().chain(&reader::SPECS).chain(&drill::SPECS).find(|spec| spec.endpoint == endpoint).or_else(|| game::spec(endpoint))
 }
 
-pub const NATIVE_ONLY: [&str; 15] = [
+pub const NATIVE_ONLY: [&str; 16] = [
     game::ENDPOINTS[0],
     game::ENDPOINTS[1],
     game::ENDPOINTS[2],
@@ -52,6 +53,7 @@ pub const NATIVE_ONLY: [&str; 15] = [
     drill::ENDPOINTS[0],
     drill::ENDPOINTS[1],
     drill::ENDPOINTS[2],
+    drill::ENDPOINTS[3],
 ];
 
 pub fn withheld(native: bool) -> &'static [&'static str] {

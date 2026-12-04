@@ -780,6 +780,175 @@ pub fn bakeable_stability_recording(path: &std::path::Path, campaign: &[u8]) {
     bakeable_sessions_as(path, campaign, &[(0..STABILITY_HOURS, 0)], STABILITY_NAMES, &extra, Written::Native, &[], false);
 }
 
+pub const NAVY_HOURS: i32 = 48;
+pub const NAVY_HOURLY: [replay_data::rows::TableId; 17] = {
+    use replay_data::rows::TableId as T;
+    [
+        T::NavalRepairCountries,
+        T::Fleets,
+        T::NavalRepairFleets,
+        T::TaskForces,
+        T::TaskForceCounterInputs,
+        T::Ships,
+        T::ShipModels,
+        T::NavalRepairTaskForces,
+        T::NavalRepairChildren,
+        T::NavalTaskForceComposition,
+        T::NavalBases,
+        T::NavalRepairBases,
+        T::NavalRepairQueue,
+        T::NavalRefitShips,
+        T::NavalRefitProgress,
+        T::ProvinceNames,
+        T::Provinces,
+    ]
+};
+pub const NAVY_NAMES: &str = " NAVY_REPAIR_POLICY_1:0 \"Repair at threshold\"
+ NAVY_DOCKYARD_REPAIR_POLICY_1:0 \"Normal priority\"
+ zz_comp_screen:0 \"Screening Line\"
+ zz_port_zed:0 \"Port Zed\"
+ zz_destroyer:0 \"Destroyer Line\"
+";
+pub const NAVY_UNITS: (&str, &str) = ("common/units/zz_xships.txt", "sub_units = {\n\tzz_destroyer = {\n\t\tgroup = zz_foot\n\t}\n}\n");
+pub const NAVY_DESTROYER_INDEX: i32 = 2;
+pub const NAVY_COMPOSITION_TOKEN: u32 = 40;
+pub const NAVY_TASK_FORCES: [u64; 3] = [(1 << 32) | 21, (2 << 32) | 22, (3 << 32) | 23];
+pub const NAVY_FLEETS: [u64; 2] = [(1 << 32) | 11, (2 << 32) | 12];
+pub const NAVY_SHIPS: [u64; 4] = [(1 << 32) | 31, (2 << 32) | 32, (3 << 32) | 33, (4 << 32) | 34];
+pub const NAVY_LINE: u64 = (7 << 32) | 9101;
+pub const NAVY_PORTS: [u32; 2] = [5001, 6001];
+pub const NAVY_VARIANTS: [u64; 2] = [5101, 5102];
+
+pub fn navy_read_at(table: replay_data::rows::TableId, hour: i32) -> i32 {
+    (0..=hour).rev().find(|&at| at == 0 || replay_data::cadence::is_refresh(table, at)).unwrap_or(0)
+}
+
+pub struct NavyInputs {
+    pub budgets: Vec<replay_data::rows::NavalRepairCountryRow>,
+    pub fleets: Vec<replay_data::rows::FleetRow>,
+    pub fleet_settings: Vec<replay_data::rows::NavalRepairFleetRow>,
+    pub task_forces: Vec<replay_data::rows::TaskForceRow>,
+    pub task_names: Vec<replay_data::rows::TaskForceCounterInputRow>,
+    pub ships: Vec<replay_data::rows::ShipRow>,
+    pub models: Vec<replay_data::rows::ShipModelRow>,
+    pub settings: Vec<replay_data::rows::NavalRepairTaskForceRow>,
+    pub children: Vec<replay_data::rows::NavalRepairChildRow>,
+    pub composition: Vec<replay_data::rows::NavalTaskForceCompositionRow>,
+    pub bases: Vec<replay_data::rows::NavalBaseRow>,
+    pub repairs: Vec<replay_data::rows::NavalRepairBaseRow>,
+    pub queue: Vec<replay_data::rows::NavalRepairQueueRow>,
+    pub refit_ships: Vec<replay_data::rows::NavalRefitShipRow>,
+    pub refit_progress: Vec<replay_data::rows::NavalRefitProgressRow>,
+    pub lines: Vec<replay_data::rows::ProductionLineRow>,
+    pub variants: Vec<replay_data::rows::VariantDefinitionRow>,
+    pub province_names: Vec<replay_data::rows::ProvinceNameRow>,
+}
+
+pub fn navy_inputs(hour: i32) -> NavyInputs {
+    use replay_data::rows::{
+        FleetRow, NavalBaseRow, NavalRefitProgressRow, NavalRefitShipRow, NavalRepairBaseRow, NavalRepairChildRow, NavalRepairCountryRow, NavalRepairFleetRow, NavalRepairQueueRow, NavalRepairTaskForceRow, NavalTaskForceCompositionRow,
+        ProductionLineRow, ProvinceNameRow, Recorded, ShipCounterInputs, ShipModelRow, ShipRow, TableId, TaskForceCounterInputRow, TaskForceRow, VariantDefinitionRow,
+    };
+    let [t1, t2, t3] = NAVY_TASK_FORCES;
+    let [f1, f2] = NAVY_FLEETS;
+    let [s1, s2, s3, s4] = NAVY_SHIPS;
+    let [zed, bex] = NAVY_PORTS;
+    let named = |name: &[u8]| Recorded::Value(Some(name.to_vec()));
+    let line_read = navy_read_at(TableId::ProductionLines, hour);
+    let unselected = game_model::naval_management::UNSELECTED_COMPOSITION;
+    let chosen = if hour >= 24 { NAVY_COMPOSITION_TOKEN } else { unselected };
+    let ship = |id: u64, task_force: u64, strength: i64, name: Recorded<Option<Vec<u8>>>| ShipRow { id, task_force, strength, name, ..Default::default() };
+    let model = |ship: u64, maximum: i64| ShipModelRow { ship, variant: NAVY_VARIANTS[0], counter: Some(ShipCounterInputs { maximum_strength: maximum, ..Default::default() }), ..Default::default() };
+    let variant = |id: u64, name: &[u8]| VariantDefinitionRow { id, display_name: name.to_vec(), ..Default::default() };
+    NavyInputs {
+        budgets: vec![NavalRepairCountryRow { country: 701, max_factories_for_repair: 4, max_allowed_dockyards_to_repair: 10, num_used_dockyards: 2 + hour / 12 }],
+        fleets: vec![
+            FleetRow { id: f1, owner: 701, home_base: zed, name: named(b"Home Fleet"), ..Default::default() },
+            FleetRow { id: f2, owner: 801, home_base: bex, name: named(b"zz_fleet_raw"), ..Default::default() },
+        ],
+        fleet_settings: vec![NavalRepairFleetRow { fleet: f1, automated_homebase: u8::from(hour / 6 % 2 == 1) }],
+        task_forces: vec![
+            TaskForceRow { id: t1, fleet: f1, roster_owner: 701, ..Default::default() },
+            TaskForceRow { id: t2, fleet: f1, roster_owner: 701, ..Default::default() },
+            TaskForceRow { id: t3, fleet: f2, roster_owner: 801, ..Default::default() },
+        ],
+        task_names: vec![
+            TaskForceCounterInputRow { task_force: t1, name: named(b"First Squadron"), ..Default::default() },
+            TaskForceCounterInputRow { task_force: t2, name: named(b"Detached Group"), ..Default::default() },
+            TaskForceCounterInputRow { task_force: t3, name: Recorded::Value(None), ..Default::default() },
+        ],
+        ships: vec![
+            ship(s1, t1, 8_000_000, named(b"Zed Dauntless")),
+            ship(s2, if hour >= 30 { t2 } else { t1 }, 6_000_000, named(b"Zed Swift")),
+            ship(s3, t2, 3_750_000 + i64::from(hour) * 1_000, named(b"Zed Mender")),
+            ship(s4, t3, 9_000_000, named(b"Bex Sentry")),
+        ],
+        models: vec![model(s1, 9_000_000), model(s2, 9_000_000), model(s3, 5_000_000), model(s4, 9_500_000)],
+        settings: vec![
+            NavalRepairTaskForceRow { task_force: t1, repair_mode: 1, repair_split: 1, repair_target: zed, auto_reinforcement: u8::from(hour >= 24), refit_variant: NAVY_VARIANTS[0], refit_after_repair: 0, composition_token: chosen, merge_after_repair: 0 },
+            NavalRepairTaskForceRow { task_force: t2, repair_mode: 2, repair_split: 0, repair_target: 0, auto_reinforcement: 0, refit_variant: 0, refit_after_repair: NAVY_VARIANTS[1], composition_token: unselected, merge_after_repair: t1 },
+        ],
+        children: vec![NavalRepairChildRow { task_force: t1, ordinal: 0, child: t2 }],
+        composition: vec![
+            NavalTaskForceCompositionRow { task_force: t1, kind: 0, ordinal: 0, sub_unit: NAVY_DESTROYER_INDEX, role: 1, definition: 0, amount: 4 },
+            NavalTaskForceCompositionRow { task_force: t1, kind: 1, ordinal: 0, sub_unit: game_model::naval_management::ANY_CLASS, role: 0, definition: 2, amount: 2 + hour / 24 },
+        ],
+        bases: vec![NavalBaseRow { province: zed, country: 701, ..Default::default() }, NavalBaseRow { province: bex, country: 801, ..Default::default() }],
+        repairs: vec![NavalRepairBaseRow { province: zed, priority: 1, allocated_dockyards: 3 }],
+        queue: vec![NavalRepairQueueRow { province: zed, ordinal: 0, ship: s3 }],
+        refit_ships: vec![NavalRefitShipRow { ship: s1, line: NAVY_LINE }],
+        refit_progress: vec![NavalRefitProgressRow { line: NAVY_LINE, progress_raw: 1_000_000 + i64::from(hour) * 10_000 }],
+        lines: vec![ProductionLineRow { handle: NAVY_LINE, country: 701, variant: NAVY_VARIANTS[1], active_factories: 2 + line_read / 24, cost_raw: 9_000_000, ..Default::default() }],
+        variants: vec![variant(NAVY_VARIANTS[0], b"Zed Class"), variant(NAVY_VARIANTS[1], b"Zed Refit")],
+        province_names: vec![ProvinceNameRow { province: zed, name: b"zz_port_zed".to_vec() }, ProvinceNameRow { province: bex, name: b"Bex Harbour".to_vec() }],
+    }
+}
+
+pub fn bakeable_navy_recording(path: &std::path::Path, campaign: &[u8]) {
+    use replay_data::rows::{LexicalTokenRow, ProvinceRow, TableId, TableRows};
+    use replay_frame::frame::TableView;
+    let extra = |hour: i32, frame: &mut DecodedFrame| {
+        for table in NAVY_HOURLY {
+            frame.metrics.table_ns[table.index()] = 1;
+        }
+        for table in [TableId::ProductionLines, TableId::VariantDefinitions, TableId::LexicalTokens] {
+            if navy_read_at(table, hour) == hour {
+                frame.metrics.table_ns[table.index()] = 1;
+            }
+        }
+        let read = navy_inputs(hour);
+        let lines = navy_inputs(navy_read_at(TableId::ProductionLines, hour)).lines;
+        let variants = navy_inputs(navy_read_at(TableId::VariantDefinitions, hour)).variants;
+        let mut put = |table: TableId, rows: TableRows| {
+            frame.tables[table.index()] = TableView::Complete(rows).into();
+        };
+        put(TableId::NavalRepairCountries, TableRows::NavalRepairCountries(read.budgets));
+        put(TableId::Fleets, TableRows::Fleets(read.fleets));
+        put(TableId::NavalRepairFleets, TableRows::NavalRepairFleets(read.fleet_settings));
+        put(TableId::TaskForces, TableRows::TaskForces(read.task_forces));
+        put(TableId::TaskForceCounterInputs, TableRows::TaskForceCounterInputs(read.task_names));
+        put(TableId::Ships, TableRows::Ships(read.ships));
+        put(TableId::ShipModels, TableRows::ShipModels(read.models));
+        put(TableId::NavalRepairTaskForces, TableRows::NavalRepairTaskForces(read.settings));
+        put(TableId::NavalRepairChildren, TableRows::NavalRepairChildren(read.children));
+        put(TableId::NavalTaskForceComposition, TableRows::NavalTaskForceComposition(read.composition));
+        put(TableId::NavalBases, TableRows::NavalBases(read.bases));
+        put(TableId::NavalRepairBases, TableRows::NavalRepairBases(read.repairs));
+        put(TableId::NavalRepairQueue, TableRows::NavalRepairQueue(read.queue));
+        put(TableId::NavalRefitShips, TableRows::NavalRefitShips(read.refit_ships));
+        put(TableId::NavalRefitProgress, TableRows::NavalRefitProgress(read.refit_progress));
+        put(TableId::ProductionLines, TableRows::ProductionLines(lines));
+        put(TableId::VariantDefinitions, TableRows::VariantDefinitions(variants));
+        put(TableId::ProvinceNames, TableRows::ProvinceNames(read.province_names));
+        put(TableId::Provinces, TableRows::Provinces(NAVY_PORTS.iter().map(|&id| ProvinceRow { id, ..Default::default() }).collect()));
+        put(
+            TableId::LexicalTokens,
+            TableRows::LexicalTokens(vec![LexicalTokenRow { token: 10, literal: b"zz_walkers".to_vec() }, LexicalTokenRow { token: NAVY_COMPOSITION_TOKEN, literal: b"zz_comp_screen".to_vec() }]),
+        );
+    };
+    bakeable_sessions_as(path, campaign, &[(0..NAVY_HOURS, 0)], NAVY_NAMES, &extra, Written::Native, &[NAVY_UNITS], false);
+}
+
 pub fn bakeable_forked_recording(path: &std::path::Path, campaign: &[u8], hours: i32, reload: i32, lift: i64) {
     bakeable_sessions(path, campaign, &[(0..hours, 0), (reload..hours, lift)], "", &|_, _| {});
 }
