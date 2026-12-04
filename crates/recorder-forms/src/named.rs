@@ -200,7 +200,7 @@ pub const NAMINGS: &[Naming] = &[
     resolved(naming("economy.market-ledger", None, MARKET, &[]), Some("equipment"), &["equipment", "equipment-art"], native_economy::ledger::named),
     resolved(naming("intelligence.operations-log", None, OPERATION, &[]), Some("operation"), &["operation", "art", "outcome"], native_intelligence::operations_log::named),
     resolved(naming("intelligence.raid-log", None, RAID, &[]), Some("raid-type"), &["raid-type", "place"], native_intelligence::raid_log::named),
-    resolved(naming("land.battles-log", None, LAND_LOG_PLACE, &[]), Some("place"), &["place"], native_land::battles_log::named),
+    resolved(naming("land.battles-log", None, LAND_LOG_PLACE, &[]), Some("place"), &["place", "province"], native_land::battles_log::named),
     resolved(naming("land.battle-details", None, LAND_PLACE, &[]), Some("place"), &["place", "terrain"], native_land::detail::land_battle::named),
     resolved(naming("naval.battles-log", None, SEA_PLACE, &[]), Some("battle"), &["battle"], native_naval::battles_log::named),
     resolved(naming("naval.battle-details", None, SEA_DETAIL_PLACE, &[]), Some("place"), &["place"], native_naval::detail::naval_battle::named),

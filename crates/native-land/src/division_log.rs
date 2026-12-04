@@ -22,10 +22,21 @@ pub const COUNTRY: usize = 4;
 pub const PLACE: usize = 5;
 pub const EVENT: usize = 6;
 pub const KILLER: usize = 7;
+pub const AFTER: usize = 8;
+pub const KILLER_DIVISION: usize = 9;
+pub const KIND: usize = 10;
+pub const COUNTRY_KIND: usize = 11;
+
+pub const CREATED: u64 = 0;
+pub const REMOVED: u64 = 1;
+
+pub const fn country_kind(slot: u64, kind: u64) -> u64 {
+    slot * 2 + kind
+}
 
 pub static DIVISION_LOG: Descriptor = Descriptor {
     name: "land.division-log",
-    version: 1,
+    version: 2,
     title: "Division log",
     shape: Shape::Log,
     key: "One occurrence for every recorded division creation, loss, transfer or disappearance in DivisionEvents, ordered by hour and event key",
@@ -38,6 +49,10 @@ pub static DIVISION_LOG: Descriptor = Descriptor {
         ColumnSpec::new("place", CellKind::Text, "The province or state name from the recording's place tables and definitions; partial with province id when unnamed").label("Place"),
         ColumnSpec::new("event", CellKind::Text, "What happened to the division (First seen, Destroyed, Overrun, Disbanded, Transferred, etc.)").label("Event"),
         ColumnSpec::new("killer", CellKind::Value, "The attacking country's holder slot when attributed; not applicable on creations or non-combat removals, not recorded when ambiguous").label("Removal"),
+        ColumnSpec::new("after", CellKind::Value, "The hour after which an inexact event happened (DivisionEvents.after); empty when none is recorded").label("First seen after"),
+        ColumnSpec::new("killer_division", CellKind::Text, "The credited killer division's recorded id (DivisionEvents.killer_division) when one is credited; empty otherwise").label("Killer division"),
+        ColumnSpec::new("kind", CellKind::Value, "0 for a creation, 1 for a loss, transfer or disappearance: the column a view filters event kinds on").indexed(),
+        ColumnSpec::new("country_kind", CellKind::Value, "Each involved country's holder slot times two plus the event kind: the column a view filters a country's event kinds on").indexed(),
     ],
     cadence: Cadence::Hourly,
     content: true,
@@ -45,7 +60,7 @@ pub static DIVISION_LOG: Descriptor = Descriptor {
     missing: "An hour where DivisionEvents or TagHolders is not complete, or that no session recorded, is dark and placed as a gap; unresolved division names, unknown removal causes, missing owners, and unlocalised provinces show as not recorded or partial naming why",
 };
 
-const EVENT_FIELDS: [&str; 15] = [
+const EVENT_FIELDS: [&str; 17] = [
     "disposition",
     "cause",
     "slot",
@@ -61,6 +76,8 @@ const EVENT_FIELDS: [&str; 15] = [
     "template_literal",
     "template_key",
     "template_country",
+    "after",
+    "killer_division",
 ];
 
 const INPUTS: [Input; 7] = [
@@ -261,6 +278,8 @@ struct Fields {
     template_literal: usize,
     template_key: usize,
     template_country: usize,
+    after: usize,
+    killer_division: usize,
 }
 
 impl Fields {
@@ -287,6 +306,8 @@ impl Fields {
             template_literal: fold::column(TableId::DivisionEvents, "template_literal"),
             template_key: fold::column(TableId::DivisionEvents, "template_key"),
             template_country: fold::column(TableId::DivisionEvents, "template_country"),
+            after: fold::column(TableId::DivisionEvents, "after"),
+            killer_division: fold::column(TableId::DivisionEvents, "killer_division"),
         }
     }
 }
@@ -412,14 +433,16 @@ impl Stream for DivisionLog {
                 Some(slot) => Cell::Int(i64::from(slot)),
                 None => Cell::Text(TextValue::NotRecorded(reason(NO_OWNER))),
             };
-            let mut index = Vec::new();
-            if let Some(slot) = owner_slot {
+            let class = if kind == DivisionEventRow::CREATED { CREATED } else { REMOVED };
+            let after_cell = events.number(self.fields.after, row).map_or(Cell::Empty, Cell::Int);
+            let killer_division_cell = match events.number(self.fields.killer_division, row).filter(|&id| id != 0) {
+                Some(id) => Cell::Text(template::known(&(id as u64).to_string())),
+                None => Cell::Empty,
+            };
+            let mut index = vec![(KIND as u8, class)];
+            for slot in owner_slot.into_iter().chain(killer_slot.filter(|&killer| owner_slot != Some(killer))) {
                 index.push((COUNTRY as u8, u64::from(slot)));
-            }
-            if let Some(killer) = killer_slot
-                && owner_slot != Some(killer)
-            {
-                index.push((COUNTRY as u8, u64::from(killer)));
+                index.push((COUNTRY_KIND as u8, country_kind(u64::from(slot), class)));
             }
             let cells = vec![
                 Cell::Int(i64::from(date)),
@@ -430,6 +453,10 @@ impl Stream for DivisionLog {
                 Cell::Text(place),
                 Cell::Text(status),
                 killer_cell,
+                after_cell,
+                killer_division_cell,
+                Cell::Empty,
+                Cell::Empty,
             ];
             self.out.born_closed(Birth { id: ordinal as u64, index, cells, children: Vec::new() });
         }

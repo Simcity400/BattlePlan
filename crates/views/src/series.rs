@@ -58,6 +58,7 @@ pub const fn split(key: u64) -> (u64, u32) {
 #[derive(Clone, Copy, Debug)]
 pub enum Names {
     Columns(&'static Descriptor),
+    Arted(&'static Descriptor, &'static [&'static str]),
     Labels(&'static Descriptor),
 }
 
@@ -283,7 +284,7 @@ fn bar_who(labels: &Labels, slot: u64) -> BarWho {
 fn part_specs(look: &MixLook, parts: &[u32], beside: &Beside<'_>) -> Vec<PartSpec> {
     let part_labels = match look.names {
         Names::Labels(source) => Some(Labels::from(beside, source)),
-        Names::Columns(_) => None,
+        Names::Columns(_) | Names::Arted(..) => None,
     };
     let colours = paints(&parts.iter().map(|&p| u64::from(p)).collect::<Vec<u64>>());
     parts
@@ -291,7 +292,7 @@ fn part_specs(look: &MixLook, parts: &[u32], beside: &Beside<'_>) -> Vec<PartSpe
         .zip(colours)
         .map(|(&part, fallback)| {
             let (label, paint): (Arc<str>, Paint) = match look.names {
-                Names::Columns(descriptor) => {
+                Names::Columns(descriptor) | Names::Arted(descriptor, _) => {
                     let label = descriptor.columns.get(usize::try_from(part).unwrap_or(usize::MAX)).map_or_else(|| Arc::from("Not recorded"), |c| Arc::from(if c.label.is_empty() { c.key } else { c.label }));
                     (label, fallback)
                 }
@@ -329,7 +330,7 @@ pub fn mix(look: &MixLook, options: &Options, state: &State, beside: &Beside<'_>
         look.parts.to_vec()
     } else if !seen_parts.is_empty() {
         seen_parts.into_iter().collect()
-    } else if let Names::Columns(descriptor) = look.names {
+    } else if let Names::Columns(descriptor) | Names::Arted(descriptor, _) = look.names {
         (0..u32::try_from(descriptor.columns.len()).unwrap_or(0)).collect()
     } else {
         Vec::new()
@@ -612,7 +613,7 @@ impl Lines {
         };
         let names = match parts.names {
             Names::Labels(source) => Labels::from(beside, source),
-            Names::Columns(_) => Labels::default(),
+            Names::Columns(_) | Names::Arted(..) => Labels::default(),
         };
         Lines { labels, chart: crate::chart::Asked::default(), top: None, follow: None, chosen: Vec::new(), keys: Keys::Each { parts, names, countries }, facts: &[] }
     }
@@ -628,7 +629,7 @@ impl Lines {
         };
         let names = match parts.names {
             Names::Labels(source) => Labels::from(beside, source),
-            Names::Columns(_) => Labels::default(),
+            Names::Columns(_) | Names::Arted(..) => Labels::default(),
         };
         Lines { labels, chart: crate::chart::Asked::default(), top: None, follow: None, chosen: Vec::new(), keys: Keys::Parts { parts, names, tag, lone }, facts: &[] }
     }
@@ -939,12 +940,17 @@ impl Lines {
                     let (name, paint, art) = names.who(u64::from(part));
                     (name, paint, art, role)
                 }
-                Names::Columns(descriptor) => {
-                    let name = match descriptor.columns.get(usize::try_from(part).unwrap_or(usize::MAX)) {
+                Names::Columns(descriptor) | Names::Arted(descriptor, _) => {
+                    let column = descriptor.columns.get(usize::try_from(part).unwrap_or(usize::MAX));
+                    let name = match column {
                         Some(column) => TextValue::from_option(Some(column.label), reason(NO_NAME)),
                         None => TextValue::NotRecorded(reason(&format!("{} names no part {part}.", descriptor.name))),
                     };
-                    (name, None, None, role)
+                    let art = match (parts.names, column) {
+                        (Names::Arted(_, sprites), Some(column)) => sprites.get(usize::try_from(part).unwrap_or(usize::MAX)).map(|sprite| dataset::art::sprite(sprite, column.label)),
+                        _ => None,
+                    };
+                    (name, None, art, role)
                 }
             };
         }
@@ -959,7 +965,7 @@ impl Lines {
 
     fn part_label(parts: &Parts, names: &Labels, part: u32) -> Option<String> {
         match parts.names {
-            Names::Columns(descriptor) => descriptor.columns.get(usize::try_from(part).unwrap_or(usize::MAX)).map(|c| if c.label.is_empty() { c.key.to_owned() } else { c.label.to_owned() }),
+            Names::Columns(descriptor) | Names::Arted(descriptor, _) => descriptor.columns.get(usize::try_from(part).unwrap_or(usize::MAX)).map(|c| if c.label.is_empty() { c.key.to_owned() } else { c.label.to_owned() }),
             Names::Labels(_) => names.who(u64::from(part)).0.text().map(|t| t.as_str().to_owned()),
         }
     }

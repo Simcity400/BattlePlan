@@ -165,6 +165,9 @@ fn templates_list_each_countrys_templates_with_their_fielded_divisions_compositi
     assert_eq!(value(cell(h1, "500", "fielded")), &whole(4));
     assert_eq!(value(cell(&by_hour[&2], "500", "fielded")), &whole(6), "fielded divisions follow the recorded count");
     assert_eq!(value(cell(h1, "501", "fielded")), &Value::Zero, "divisions counted for a host are not the owner's");
+    let hosted = bake::testing::states(&templates_campaign(), Registration::Chain(&crate::templates::DATASET), &host_templates());
+    assert_eq!(value(cell(&hosted[&1], "501", "fielded")), &whole(9), "counted for the host, the divisions it hosts are its own");
+    assert_eq!(value(cell(&hosted[&1], "500", "fielded")), &Value::Zero, "and those counted for their owner are not");
     assert_eq!(value(cell(h1, "502", "fielded")), &Value::Zero);
     assert_eq!(why(cell(&by_hour[&3], "502", "fielded")), crate::templates::UNLINKED_DIVISION, "a division without a country link makes the count unknown, never a lower number");
     assert_eq!(text(cell(h1, "500", "battalions")).as_deref(), Some("Zinf \u{d7}9 \u{b7} Zeng, Zrec \u{d7}2"));
@@ -210,9 +213,16 @@ fn the_template_table_lists_the_chosen_countrys_templates_in_roster_order_with_o
     let labels = |row: usize| model.rows().info(row).tips.iter().map(|t| t.label.to_string()).collect::<Vec<_>>();
     assert_eq!(labels(1), ["Line battalions", "Support companies", "Locked", "Recruits regardless of manpower", "Accepts new equipment", "Accepts foreign equipment", "Manpower"], "a template's hover lists its units and settings");
     assert_eq!(labels(3).last().map(String::as_str), Some("Obsolete since"), "an obsolete template's hover names when it was marked");
+    let host = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR")))), ("countFor".to_owned(), OptionValue::Choice(Arc::from("host")))]).unwrap();
+    assert_eq!(view.sources(&host).unwrap()[0], host_templates(), "expeditionary forces count for the host when the option says so");
+    assert_eq!(view.sources(&chosen(view, "KRR")).unwrap()[0], instance(&crate::templates::TEMPLATES), "and for their owner by default");
     let other = program(view)(&chosen(view, "MNN"), h1, &h1.population, &views::Beside::NONE, 1).unwrap();
     let rows: Vec<&str> = (0..other.len()).map(|row| other.rows().key(row).as_str()).collect();
     assert_eq!(rows, ["status-unknown", "502"], "a template whose settings were not read sits under a row that says so");
+}
+
+fn host_templates() -> Instance {
+    crate::templates::TEMPLATES.instance(crate::templates::TEMPLATES.params([("count", "host")]).unwrap())
 }
 
 #[test]
@@ -221,8 +231,9 @@ fn templates_are_a_function_of_the_recording_and_pinned() {
     let instance = instance(&crate::templates::TEMPLATES);
     let campaign = templates_campaign();
     bake::testing::check_dataset(&campaign, registration, &instance, &[3, 10]).unwrap();
+    bake::testing::check_dataset(&campaign, registration, &host_templates(), &[3, 10]).unwrap();
     bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[3, 10], 2, "11172 bytes 25f3d2d752c08a427f45a521be8fd1d11f453e47c833c1b0aceaeff0f91c949f");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[3, 10], 3, "11172 bytes 25f3d2d752c08a427f45a521be8fd1d11f453e47c833c1b0aceaeff0f91c949f");
 }
 
 fn design_handle(id: u32) -> u64 {
@@ -278,6 +289,7 @@ impl DefinitionSource for LandDefs {
             naval: Ok(false),
             naval_order: None,
             requirements: vec![("zq_rifle_kit".to_owned(), 10_000_000)],
+            role: Err("Not a test fact".to_owned()),
         }))
     }
 
@@ -540,9 +552,12 @@ const NO_LINES: u32 = 5;
 const GRADUATED: u32 = 3;
 
 fn training_campaign() -> Campaign {
-    use replay_data::rows::{DeploymentConveyorRow, DeploymentLineRow, DeploymentManpowerRow};
+    use replay_data::rows::{DeploymentConveyorRow, DeploymentLineRow, DeploymentManpowerRow, ProvinceNameRow, ProvinceRow, StateRow};
     let recording = recording(1, |s, h| {
         holders!(s);
+        snapshot(s, TableId::Provinces, &[ProvinceRow { id: 10, ..ProvinceRow::default() }]);
+        snapshot(s, TableId::ProvinceNames, &[ProvinceNameRow { province: 10, name: if h < 2 { b"Vorn Crossing".to_vec() } else { b"Vorn Gate".to_vec() } }]);
+        snapshot::<StateRow>(s, TableId::States, &[]);
         snapshot(s, TableId::LexicalTokens, &[literal(7, "zq_inf"), literal(20, "zq_rifle_1")]);
         snapshot(
             s,
@@ -556,7 +571,7 @@ fn training_campaign() -> Campaign {
         snapshot(s, TableId::DivisionTemplateIcons, &[icon500]);
         let order = |handle: u64, country: u32, template: u64, ordinal: u32, priority: u32| DeploymentConveyorRow { handle, country, template, ordinal, amount: 1, priority, ..Default::default() };
         let endless = DeploymentConveyorRow { amount: -1, closed: 1, exile_country: Some(MNN), ..order(9002, SECOND_LINK, 501, 0, 0) };
-        snapshot(s, TableId::DeploymentConveyors, &[order(9001, KRR, 500, 1, 2), endless, order(9003, MNN, 501, 0, 1), order(9004, 999, 500, 2, 1)]);
+        snapshot(s, TableId::DeploymentConveyors, &[DeploymentConveyorRow { location: 10, ..order(9001, KRR, 500, 1, 2) }, endless, order(9003, MNN, 501, 0, 1), order(9004, 999, 500, 2, 1)]);
         if h != NO_LINES {
             let line = |handle: u64, conveyor: u64, ordinal: u32, training: i64, max: i64, name: &[u8], scripted: u8| DeploymentLineRow {
                 handle,
@@ -616,6 +631,10 @@ fn the_training_queue_lists_each_order_with_the_divisions_training_under_it() {
     assert!(matches!(cell(h1, "o9001", "exile"), Cell::Empty), "an order for no government in exile names none");
     assert_eq!((value(cell(h1, "o9002", "waves")), value(cell(h1, "o9002", "closed"))), (&whole(-1), &whole(1)), "a repeating order keeps its recorded negative amount");
     assert_eq!(text(cell(h1, "o9002", "exile")).as_deref(), Some("MNN"), "the government in exile is named by its country's tag");
+    assert_eq!(text(cell(h1, "o9001", "location")).as_deref(), Some("Vorn Crossing"), "an order names the province it deploys to as the game names it");
+    assert_eq!(text(cell(&by_hour[&2], "o9001", "location")).as_deref(), Some("Vorn Gate"), "a rename reaches the order with nothing else changed");
+    assert!(matches!(cell(h1, "o9002", "location"), Cell::Text(TextValue::NotRecorded(_))), "an order with no recorded location names none");
+    assert!(matches!(cell(h1, "o9001/l1", "location"), Cell::Text(TextValue::NotApplicable(_))));
     assert_eq!(text(cell(h1, "o9001/l1", "parent")).as_deref(), Some("o9001"));
     assert_eq!(text(cell(h1, "o9001/l1", "name")).as_deref(), Some("1st Zorr Foot"), "a generated division name is resolved from its template's name group");
     assert_eq!(text(cell(h1, "o9001/l2", "name")).as_deref(), Some("Iron Wolves"), "a division's own name is shown");
@@ -628,6 +647,13 @@ fn the_training_queue_lists_each_order_with_the_divisions_training_under_it() {
     assert_eq!(value(cell(h1, "o9001/l1", "equipment")), &fixed(5_000_000), "100 rifles held out of 200 needed is 50%");
     assert_eq!(value(cell(h1, "o9001/l2", "equipment")), &fixed(10_000_000), "surplus rifles cap at template need (100%)");
     assert!(why(cell(h1, "o9002/l3", "equipment")).contains("composition was not recorded"), "missing template icons refuse equipment fill by name");
+    let kit = "o9001/l1/ezq_rifle_kit";
+    assert_eq!(text(cell(h1, kit, "parent")).as_deref(), Some("o9001/l1"), "each equipment type the template needs is a row under its division");
+    assert_eq!(text(cell(h1, kit, "name")).as_deref(), Some("Zeqq rifle kit"));
+    assert_eq!((value(cell(h1, kit, "held")), value(cell(h1, kit, "need"))), (&fixed(10_000_000), &fixed(20_000_000)), "100 rifles held of the 200 the template needs");
+    assert_eq!(value(cell(h1, "o9001/l2/ezq_rifle_kit", "held")), &fixed(25_000_000), "held as recorded, past the need");
+    assert!(matches!(value(cell(h1, "o9001/l1", "held")), Value::NotApplicable(_)));
+    assert!(row(h1, "o9002/l3/ezq_rifle_kit").is_none(), "a template whose composition was not recorded lists no needs");
     assert!(matches!(cell(h1, "o9001/l1", "priority"), Cell::Text(TextValue::NotApplicable(_))));
     assert_eq!(value(cell(h1, "o9001/l1", "manpower")), &whole(500), "a division's available entries are added");
     assert_eq!(value(cell(h1, "o9001/l1", "needed")), &whole(500));
@@ -638,6 +664,8 @@ fn the_training_queue_lists_each_order_with_the_divisions_training_under_it() {
     assert_eq!(value(cell(h3, "o9001", "divisions")), &whole(1));
     assert_eq!(value(cell(h3, "o9001", "manpower")), &whole(1_000));
     let h4 = &by_hour[&(NO_MANPOWER as i32)];
+    assert!(why(cell(h4, "o9001/l2/ezq_rifle_kit", "held")).contains("not read whole"), "held equipment not recorded is missing beside the recorded need");
+    assert_eq!(value(cell(h4, "o9001/l2/ezq_rifle_kit", "need")), &fixed(20_000_000));
     assert!(why(cell(h4, "o9001/l2", "manpower")).contains("not read whole"), "manpower not recorded is missing, never zero");
     assert!(why(cell(h4, "o9001", "manpower")).contains("manpower was not read whole"));
     assert!(why(cell(h4, "o9001/l2", "equipment")).contains("not read whole"), "equipment not recorded is missing, never zero");
@@ -660,10 +688,13 @@ fn the_training_queue_table_shows_each_order_with_its_divisions_beneath() {
     let tips = |row: usize| model.rows().info(row).tips.iter().map(|t| (t.label.to_string(), t.figure.clone())).collect::<Vec<_>>();
     let endless = tips(0);
     let labels: Vec<&str> = endless.iter().map(|(l, _)| l.as_str()).collect();
-    assert_eq!(labels, ["Parallel divisions in training", "Serial waves remaining", "Equipment priority", "Government in exile", "Closed"], "an order's hover reads its divisions, waves, priority, exile and closed state");
+    assert_eq!(labels, ["Parallel divisions in training", "Serial waves remaining", "Location", "Equipment priority", "Government in exile", "Closed"], "an order's hover reads its divisions, waves, location, priority, exile and closed state");
     assert!(matches!(&endless[1].1, widget_table::TipFigure::Text(TextValue::Known(t)) if t.as_str() == "Continuous"), "a repeating order trains continuously: {:?}", endless[1].1);
-    assert_eq!(tips(2).len(), 3, "an open order for no exile names neither");
-    assert!(tips(3).is_empty(), "a division's row carries no order details");
+    assert_eq!(tips(2).len(), 4, "an open order for no exile names neither");
+    assert!(matches!(&tips(2)[2], (label, widget_table::TipFigure::Text(TextValue::Known(t))) if label == "Location" && t.as_str() == "Vorn Crossing"));
+    let division = tips(3);
+    assert_eq!(division.len(), 1, "a division's row carries no order details, only its equipment needs");
+    assert!(matches!(&division[0], (label, widget_table::TipFigure::Text(TextValue::Known(t))) if label == "Zeqq rifle kit" && t.as_str() == "100 / 200"), "held out of needed, by type: {division:?}");
     let rows: Vec<&str> = (0..model.len()).map(|row| model.rows().key(row).as_str()).collect();
     assert_eq!(rows, ["o9002", "o9002/l3", "o9001", "o9001/l1", "o9001/l2"], "orders in queue order, each with its divisions beneath");
     assert!(model.rows().info(0).open, "the first order is open");
@@ -687,5 +718,5 @@ fn the_training_queue_is_a_function_of_the_recording_and_pinned() {
     bake::carried::check_dataset(&campaign, registration, &instance, &[3, 10]).unwrap();
     bake::shapes::property(&campaign, registration, &instance, 16).unwrap();
     bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[3, 10], 3, "8028 bytes 2559080abcc0a3274947f223bee2d975c80dbdab961672d328caafcad68dcc90");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[3, 10], 5, "10220 bytes 9b6342203d3989ae5b7225940992166b94893cc2c2ae802f74af459787d4dd2c");
 }

@@ -11,7 +11,9 @@ const FORMAT: Format = Format::Number(NumberFormat { decimals: 2, fixed: false, 
 
 const LOOK: Look = Look { measure: "Experience", format: FORMAT, decimals: ARMY_COL.decimals, step: false, absent: ABSENT };
 
-const PARTS: Parts = Parts::lines(Names::Columns(&EXPERIENCE));
+pub const BRANCH_ART: &[&str] = &["GFX_army_experience", "GFX_navy_experience", "GFX_air_experience"];
+
+const PARTS: Parts = Parts::lines(Names::Arted(&EXPERIENCE, BRANCH_ART));
 
 fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
     series::chart(&LOOK, &Lines::parts(options, beside, &PARTS), slice, hour)

@@ -14,10 +14,11 @@ use widget_core::model::{Cell, LogDelta, Paint, Row, RowKey, Valid};
 use widget_core::{Format, Reason, TextValue, Value};
 use widget_heat::{Category, LaneHead, LanesBuilder, LanesDelta, LanesModel, Run, Scale, Tile};
 
+use crate::sea_regions::{SEA_REGIONS, picked, sea_region_label};
 use crate::supremacy::{COL_NAME, COL_REGION, SUPREMACY, partial_region_name, series_key, split_series_key};
 use crate::supremacy_shares::{CHOOSE_PROMPT, CONTESTED, ENEMY_CONTROL, FRIENDLY_CONTROL, OPTIONS, TOP_REGIONS};
 
-const TIMELINE_READS: &[ViewRead] = &[ViewRead { dataset: &SUPREMACY, params: &[] }, views::series::HOLDERS, ViewRead { dataset: &SUPREMACY, params: &[] }];
+const TIMELINE_READS: &[ViewRead] = &[ViewRead { dataset: &SUPREMACY, params: &[] }, views::series::HOLDERS, ViewRead { dataset: &SUPREMACY, params: &[] }, ViewRead { dataset: &SEA_REGIONS, params: &[] }];
 const CAT_FRIENDLY: &str = "friendly";
 const CAT_CONTESTED: &str = "contested";
 const CAT_ENEMY: &str = "enemy";
@@ -322,7 +323,8 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     }
     lanes.retain(|_, lane| !lane.runs.is_empty());
 
-    let mut ordered: Vec<u32> = lanes.keys().copied().collect();
+    let picked = picked(options);
+    let mut ordered: Vec<u32> = lanes.keys().copied().filter(|region| !picked.contains(region)).collect();
     if let Some(top) = options.count(TOP_REGIONS.name)
         && ordered.len() > top as usize
     {
@@ -336,6 +338,7 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
         });
         ordered.truncate(top as usize);
     }
+    ordered.splice(0..0, picked.iter().copied());
 
     let (names, missing_name_why) = region_names(beside);
     let friendly_paint = match labels.country_who(country).1 {
@@ -353,7 +356,7 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     let mut runs: Vec<(i32, u32, Option<i32>, Tile)> = Vec::new();
     for region in ordered {
         let key = region.to_string();
-        let label = names.get(&region).cloned().unwrap_or_else(|| partial_region_name(region, &missing_name_why));
+        let label = names.get(&region).cloned().or_else(|| sea_region_label(beside, region)).unwrap_or_else(|| partial_region_name(region, &missing_name_why));
         b.lane(&key, LaneHead::new(label));
         if let Some(lane) = lanes.get_mut(&region) {
             runs.extend(lane.runs.drain(..).map(|(start, end, tile)| (start, region, end, tile)));
@@ -688,6 +691,29 @@ mod tests {
         let fresh_73 = project(&options, &played.slice(73), &beside, 73).unwrap();
         let lane_keys_73: Vec<&str> = fresh_73.lanes.rows().iter().map(|r| r.key.as_str()).collect();
         assert_eq!(lane_keys_73, ["7", "9", "12"]);
+
+        let mut played = Played::open(&mut source, 0, 68, 4);
+        let mut seas = Table::new(vec![Column::new("name", "Sea region")]);
+        seas.push(RowKey::from("20"), vec![known("Abyss Gate")]).unwrap();
+        let sides = [Side::Read(countries_state(&[(4, "KQA", "Zedland"), (5, "KQB", "Bexmark")])), Side::Read(supremacy_names(&[(7, "Outer Reef")])), Side::Read(Arc::new(State::new(seas)))];
+        let beside = Beside::new(TIMELINE.beside(), &sides);
+        let pinned = TIMELINE
+            .options([
+                ("country".to_owned(), OptionValue::Country(Some(Arc::from("KQA")))),
+                ("regions".to_owned(), OptionValue::Rows(vec![Arc::from("20"), Arc::from("9")])),
+                ("top".to_owned(), OptionValue::Count(Some(1))),
+            ])
+            .unwrap();
+        let pinned_68 = project(&pinned, &played.slice(68), &beside, 68).unwrap();
+        let lane_keys: Vec<&str> = pinned_68.lanes.rows().iter().map(|r| r.key.as_str()).collect();
+        assert_eq!(lane_keys, ["20", "9", "7"], "picked lanes first in their order, a quiet one kept, then the most active of the rest up to the count");
+        let name_col = pinned_68.lanes.column("name").unwrap();
+        assert_eq!(pinned_68.lanes.cell(0, name_col), &known("Abyss Gate"));
+        assert!(pinned_68.runs.rows().filter_map(|r| r.cells.first()).all(|r| r.lane != RowKey::from("20")), "a picked region with no readings has no runs");
+        let mut stepped = pinned_68;
+        let step_gains = played.extend(&mut source, 71);
+        step(&pinned, &played.slice(71), &beside, &mut stepped, &step_gains, 71).unwrap();
+        assert_eq!(*stepped, *project(&pinned, &played.slice(71), &beside, 71).unwrap(), "a picked lane steps as a fresh projection draws it");
     }
 
     #[test]
