@@ -1,3 +1,4 @@
+use replay_data::event_feed_rows::{EventPresentation, OfferedOption};
 use replay_data::rows::{
     CapitulationRow, CountryLinkRow, FactionMemberRow, FeedEventRow, LocalPlayerRow, MarketContractTermsRow, MarketEquipment, MarketEventRow, MarketPool, PeaceOutcomeRow, Recorded, RowCodec, TableId,
     TableRows, WarLendLeaseHistoryRow, WarNameRuleRow, WarOverviewCountryRow, WarOwnedRelationRow, WarParticipationRow, WarRelationGoalRow, WarRelationRow,
@@ -225,10 +226,18 @@ pub const ADDED: [TableId; 2] = [TableId::PeaceOutcomes, TableId::FeedEvents];
 
 const ADDED_ORDINAL: u32 = 1000;
 const FEED_GENERATION: u64 = 1 << 20;
-const SELECTED: u8 = 11;
-const COMPLETED: u8 = 16;
 const SCRIPT_EVENT: u8 = 8;
+const NEWS_EVENT: u8 = 9;
 const EVENT_OPTION: u8 = 10;
+const SELECTED: u8 = 11;
+const REMOVED: u8 = 12;
+const CANCELLED: u8 = 13;
+const TIMED_OUT: u8 = 14;
+const ACTIVATED: u8 = 15;
+const COMPLETED: u8 = 16;
+const REENABLED: u8 = 18;
+const TIMEOUT_EFFECT: u8 = 22;
+const DURATION_CHANGED: u8 = 23;
 
 pub fn added(rows: TableRows, seed: u64, hour: i32) -> TableRows {
     match rows {
@@ -281,11 +290,32 @@ fn decision_and_event(at: &Moment) -> Vec<FeedEventRow> {
         opener: opener.map(sequence),
         ..FeedEventRow::default()
     };
+    let aimed = |row: FeedEventRow, slot: u8| FeedEventRow { target_id: Recorded::Value(object(slot)), target_slot: Recorded::Value(u32::from(slot)), ..row };
+    let window = EventPresentation {
+        option_count: 3,
+        token: Recorded::Value(b"generated_event".to_vec()),
+        picture: Recorded::Value(Some(b"GFX_generated_event".to_vec())),
+        options: Recorded::Value(vec![OfferedOption { ordinal: Some(1), label: Some(b"Generated choice".to_vec()) }, OfferedOption { ordinal: None, label: None }]),
+        shown: Some(true),
+        ..EventPresentation::default()
+    };
     let edges = [
+        (3, FeedEventRow { dated: Some(at.origin + 1), ..edge(3, FeedEventRow::CEASED_TO_EXIST, b"", None) }),
         (4, FeedEventRow { instance: Some(1), days: Some(3), ..edge(4, SELECTED, b"generated_decision", None) }),
+        (5, aimed(edge(5, NEWS_EVENT, b"generated_news", None), ALLY)),
         (6, edge(6, SCRIPT_EVENT, b"generated_event", None)),
+        (7, FeedEventRow { days: Some(5), lifecycle: Some(0), ..edge(7, ACTIVATED, b"generated_mission", None) }),
         (8, FeedEventRow { option: Some(0), ..edge(8, EVENT_OPTION, b"generated_event", Some(6)) }),
         (9, FeedEventRow { instance: Some(1), ..edge(9, COMPLETED, b"generated_decision", Some(4)) }),
+        (10, FeedEventRow { days: Some(2), ..edge(10, DURATION_CHANGED, b"generated_mission", Some(7)) }),
+        (11, aimed(FeedEventRow { dated: Some(at.origin - 26), ..edge(11, FeedEventRow::GUARANTEE_GRANTED, b"", None) }, ALLY)),
+        (12, edge(12, TIMEOUT_EFFECT, b"generated_mission", Some(7))),
+        (13, FeedEventRow { lifecycle: Some(3), ..edge(13, TIMED_OUT, b"generated_mission", Some(7)) }),
+        (14, aimed(FeedEventRow { country_target: Some(object(ALLY)), ..edge(14, SELECTED, b"generated_aimed", None) }, ALLY)),
+        (15, edge(15, CANCELLED, b"generated_aimed", Some(14))),
+        (16, edge(16, REENABLED, b"generated_aimed", Some(14))),
+        (17, edge(17, REMOVED, b"generated_aimed", Some(14))),
+        (18, FeedEventRow { presentation: Recorded::Value(Some(window)), ..edge(18, FeedEventRow::WINDOW_PRESENTED, b"", None) }),
     ];
     edges.into_iter().filter(|(phase, _)| *phase <= at.phase).map(|(_, row)| row).collect()
 }

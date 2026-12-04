@@ -8,6 +8,7 @@ pub mod definitions;
 pub mod country_series;
 mod descriptor;
 pub mod designs;
+pub mod faction_names;
 pub mod factories;
 pub mod fold;
 pub mod handover;
