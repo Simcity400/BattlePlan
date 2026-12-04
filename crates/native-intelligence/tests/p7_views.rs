@@ -19,6 +19,7 @@ use replay_data::rows::{
 use timeline::Span;
 use views::{Beside, OptionValue, Population, Program, Side};
 use widget_core::model::{Cell, Column, Paint, RowKey, Table};
+use widget_core::tooltip::TipValue;
 use widget_core::{Bound, Fixed, Format, Text, TextValue, Value};
 use widget_heat::{Entry, MatrixModel};
 use widget_meter::col as mcol;
@@ -135,9 +136,9 @@ fn who_spies_on_whom_matrix_shows_operative_pairs_unknown_targets_and_unheld_tag
         ]);
         snapshot(synthetic, TableId::TagHolders, &[holder("KRR", 0, 0, 100), holder("MNN", 1, 1, 101), holder("PQQ", 2, 2, 102)]);
         let mut rows = vec![
-            OperativeMembershipRow { id: 1, owner_country: 100, roster_country: 100, roster_kind: 0, assignment: 3, action_variant: Some(1), target_country: Recorded::Value(Some(101)), ..Default::default() },
-            OperativeMembershipRow { id: 2, owner_country: 100, roster_country: 100, roster_kind: 0, assignment: 3, action_variant: Some(1), target_country: Recorded::Value(Some(101)), ..Default::default() },
-            OperativeMembershipRow { id: 3, owner_country: 100, roster_country: 100, roster_kind: 0, assignment: 3, action_variant: Some(1), target_country: Recorded::Value(Some(102)), ..Default::default() },
+            OperativeMembershipRow { id: 1, owner_country: 100, roster_country: 100, roster_kind: 0, assignment: 3, action_variant: Some(1), target_country: Recorded::Value(Some(101)), name: Recorded::Value(b"Ash Vole".to_vec()), ..Default::default() },
+            OperativeMembershipRow { id: 2, owner_country: 100, roster_country: 100, roster_kind: 0, assignment: 3, action_variant: Some(1), target_country: Recorded::Value(Some(101)), name: Recorded::Value(b"Pale Lynx".to_vec()), ..Default::default() },
+            OperativeMembershipRow { id: 3, owner_country: 100, roster_country: 100, roster_kind: 0, assignment: 3, action_variant: Some(1), target_country: Recorded::Value(Some(102)), name: Recorded::NotRecorded, ..Default::default() },
             OperativeMembershipRow { id: 4, owner_country: 101, roster_country: 101, roster_kind: 0, assignment: 3, action_variant: Some(2), target_country: Recorded::NotRecorded, ..Default::default() },
         ];
         rows.sort_by_key(|r| (u128::from(r.id) << 40) | (u128::from(r.roster_country) << 8) | u128::from(r.roster_kind));
@@ -182,6 +183,16 @@ fn who_spies_on_whom_matrix_shows_operative_pairs_unknown_targets_and_unheld_tag
     assert!(matches!(entry_at(&model, "PQQ#2", "KRR#0"), Entry::Value(Value::NotApplicable(_))));
     assert!(matches!(entry_at(&model, "MNN#1", "KRR#0"), Entry::Value(Value::NotRecorded(r)) if r.as_str().contains("not recorded")), "a spy with unknown-target operatives is not known to have none elsewhere");
     assert!(matches!(entry_at(&model, "MNN#1", "unknown"), Entry::Value(Value::NotRecorded(r)) if r.as_str().contains("not recorded")), "an operative whose target was not recorded is not counted");
+
+    let tip = |row: &str, column: &str| {
+        let i = model.rows.position(&RowKey::from(row)).unwrap();
+        widget_heat::cell_tips(&model, i, column).into_iter().map(|r| (r.label, r.value)).collect::<Vec<_>>()
+    };
+    assert_eq!(tip("KRR#0", "MNN#1"), [("Names".to_owned(), TipValue::Text("Ash Vole, Pale Lynx".to_owned()))], "a pair's hover names its operatives");
+    assert!(matches!(tip("KRR#0", "PQQ#2").as_slice(), [(label, TipValue::Partial { figure, .. })] if label == "Names" && figure == "\u{2014}"), "a name that is not recorded is a dash: {:?}", tip("KRR#0", "PQQ#2"));
+    assert_eq!(tip("PQQ#2", "KRR#0"), [("No operatives".to_owned(), TipValue::Text(String::new()))], "an empty pair says it has no operatives");
+    assert!(tip("MNN#1", "KRR#0").is_empty(), "a spy whose operatives' targets are not all known says nothing of an empty pair");
+    assert_eq!(tip("KRR#0", "unknown"), [("No operatives with target not recorded".to_owned(), TipValue::Text(String::new()))]);
 
     let top2 = view.options([("top".to_owned(), OptionValue::Count(Some(2)))]).unwrap();
     let top_model = project(&top2, &pair_states[&0], &Population::default(), &beside, 0).unwrap();

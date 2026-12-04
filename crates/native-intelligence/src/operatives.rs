@@ -166,7 +166,7 @@ fn text(value: &str) -> TextValue {
     Text::new(value).map_or_else(|_| TextValue::NotRecorded(reason(NAME_NOT_RECORDED)), TextValue::Known)
 }
 
-fn operative_name(raw: Option<&[u8]>, names: &Names) -> TextValue {
+pub(crate) fn operative_name(raw: Option<&[u8]>, names: &Names) -> TextValue {
     let Some(bytes) = raw else {
         return TextValue::NotRecorded(reason(NAME_NOT_RECORDED));
     };
