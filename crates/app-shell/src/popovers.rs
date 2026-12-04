@@ -1475,6 +1475,10 @@ fn settings(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, entry: &Vi
         acts.push(set(Change::Zoom(zoom.round() as u16)));
     }
     ui.add_space(c.popover_gap);
+    if editing(app).is_none() && kit_ui::button(ui, kit, Kind::Secondary, Size::Small, crate::export::dialog::EXPORT_WIDGET).clicked() {
+        acts.push(Act::app(AppEvent::ExportOf(app_state::export::Target::Widget(app.pages().shown().clone(), id))));
+        scope.close();
+    }
     let add_below_id = Id::new(("add below menu", id.0));
     let add_below_btn = kit_ui::button(ui, kit, Kind::Secondary, Size::Small, ADD_BELOW);
     if add_below_btn.clicked() {

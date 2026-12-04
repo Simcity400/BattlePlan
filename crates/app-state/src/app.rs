@@ -1013,7 +1013,10 @@ impl App {
             }
             AppEvent::ExportOf(target) => {
                 let Some((recording, branch)) = self.campaigns.shown() else { return Outcome::refuse(NOTHING_TO_EXPORT) };
-                let event = ExportEvent::Configure { recording: recording.id.clone(), branch: branch.id, extent: branch.extent, target };
+                let hour = self.sample().map_or(branch.extent.first, |sample| (sample.position.floor() as i32).clamp(branch.extent.first, branch.extent.last));
+                let place = matches!(target, crate::export::Target::Map).then(|| self.maps.get(&MapSurface::Page).and_then(|map| map.kept().place)).flatten();
+                let framed = crate::export::Framed { hour, place, viewport: None };
+                let event = ExportEvent::Configure { recording: recording.id.clone(), branch: branch.id, extent: branch.extent, target, framed };
                 self.export.step(event).map(AppEffect::Export)
             }
             AppEvent::Export(ExportEvent::Configure { .. } | ExportEvent::Moved { .. } | ExportEvent::Closed(_)) => Outcome::Ignored(Ignored::NotNow),

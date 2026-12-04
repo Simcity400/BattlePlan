@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use playback_clock::Extent;
 
 use crate::check::{token, Explore};
-use crate::export::{Export, ExportConfig, ExportEffect, ExportEvent, Exporting, Output, Preview, Progress, Target, BUSY, UHD_LEFT_OUT};
+use crate::export::{Crop, Export, ExportConfig, ExportEffect, ExportEvent, Exporting, Output, Preview, Progress, Target, BAD_CROP, BUSY, UHD_LEFT_OUT};
 use crate::layout::{PageId, PlacementId};
 use crate::machine::{Ignored, Machine, Outcome};
 use crate::session::RecordingId;
@@ -11,20 +11,21 @@ use crate::session::RecordingId;
 const EXTENT: Extent = Extent { first: 0, last: 500 };
 
 fn configure(n: u32) -> ExportEvent {
-    ExportEvent::Configure { recording: RecordingId(format!("r{}", n % 2)), branch: 0, extent: EXTENT, target: Target::Map }
+    ExportEvent::Configure { recording: RecordingId(format!("r{}", n % 2)), branch: 0, extent: EXTENT, target: Target::Map, framed: crate::export::Framed::default() }
 }
 
 #[test]
 fn the_export_job_runs_one_job_ignores_old_replies_and_never_sticks() {
     Explore::<Export> {
         seed: 0xe4b0_2700,
-        cases: 4096,
+        cases: 8192,
         start: Export::default,
         decode: |export, choice, pick| {
             let t = token(&export.awaiting(), pick);
             match choice % 19 {
                 0 => configure(pick),
                 1 => ExportEvent::Edit(ExportConfig { from: (pick % 3) as i32 * 200, width: [1920, 1921][pick as usize / 3 % 2], ..ExportConfig::new(EXTENT) }),
+                2 if pick % 4 == 3 => ExportEvent::PreviewWhole,
                 2 => ExportEvent::Preview,
                 3 => ExportEvent::PreviewShown { token: t },
                 4 => ExportEvent::PreviewFailed { token: t, why: "The map is not ready.".into() },
@@ -35,6 +36,7 @@ fn the_export_job_runs_one_job_ignores_old_replies_and_never_sticks() {
                 10 => ExportEvent::Cancel,
                 11 => ExportEvent::Retry,
                 12 => ExportEvent::Dismiss,
+                14 if pick % 4 == 3 => ExportEvent::Viewport([[0, 900], [1600, 900], [1280, 720]][pick as usize / 4 % 3]),
                 14 => ExportEvent::Destination(PathBuf::from(["out", "out.mp4", "out.png"][pick as usize % 3])),
                 15 => ExportEvent::Picked { token: t, path: [None, Some(PathBuf::from("picked")), Some(PathBuf::from("picked.mp4"))][pick as usize % 3].clone() },
                 16 => ExportEvent::SavePartial,
@@ -72,13 +74,25 @@ fn a_reply_for_an_older_job_is_ignored_and_a_second_job_waits_for_the_first() {
 }
 
 #[test]
-fn an_edit_makes_the_preview_stale_and_an_invalid_one_is_refused() {
+fn an_edit_makes_the_preview_stale_except_a_crop_over_the_whole_frame_and_an_invalid_one_is_refused() {
     let mut export = Export::default();
     export.step(configure(0));
     let [ExportEffect::RenderPreview { token, .. }] = export.step(ExportEvent::Preview).effects()[..] else { panic!() };
     export.step(ExportEvent::PreviewShown { token });
     let odd = ExportConfig { width: 1279, ..ExportConfig::new(EXTENT) };
     assert_eq!(export.step(ExportEvent::Edit(odd)), Outcome::refuse("Width and height must be even numbers of pixels."));
+    let outside = ExportConfig { crop: Crop { x: 0.75, y: 0.0, width: 0.5, height: 0.5 }, ..ExportConfig::new(EXTENT) };
+    assert_eq!(export.step(ExportEvent::Edit(outside)), Outcome::refuse(BAD_CROP));
+    let crop = Crop { x: 0.25, y: 0.25, width: 0.5, height: 0.5 };
+    export.step(ExportEvent::Edit(ExportConfig { crop, ..ExportConfig::new(EXTENT) }));
+    assert!(matches!(export.state(), Exporting::Configuring { preview: Preview::Stale, .. }), "a crop changes the output frame's preview");
+    export.step(ExportEvent::Viewport([3200, 1800]));
+    let [ExportEffect::RenderPreview { token, ref job }] = export.step(ExportEvent::PreviewWhole).effects()[..] else { panic!() };
+    assert_eq!((job.config.crop, [job.config.width, job.config.height]), (Crop::FULL, [1280, 720]), "the whole frame is drawn uncropped, at the view's shape within the preview's bound");
+    export.step(ExportEvent::PreviewShown { token });
+    assert!(matches!(export.state(), Exporting::Configuring { preview: Preview::Whole, .. }));
+    export.step(ExportEvent::Edit(ExportConfig { crop: Crop::fit([3200, 1800], [1080, 1080]), ..ExportConfig::new(EXTENT) }));
+    assert!(matches!(export.state(), Exporting::Configuring { preview: Preview::Whole, .. }), "a crop drawn on the whole frame keeps that frame");
     export.step(ExportEvent::Edit(ExportConfig { fps: crate::export::Fps::Thirty, ..ExportConfig::new(EXTENT) }));
     assert!(matches!(export.state(), Exporting::Configuring { preview: Preview::Stale, .. }));
     assert_eq!(export.step(ExportEvent::Closed(RecordingId("r1".into()))), Outcome::Ignored(Ignored::NotNow));
@@ -89,7 +103,7 @@ fn an_edit_makes_the_preview_stale_and_an_invalid_one_is_refused() {
 #[test]
 fn cancelling_the_picker_starts_zero_jobs_and_a_chosen_name_gets_its_extension() {
     let mut export = Export::default();
-    export.step(ExportEvent::Configure { recording: RecordingId("r0".into()), branch: 0, extent: EXTENT, target: Target::Widget(PageId("overview".into()), PlacementId(3)) });
+    export.step(ExportEvent::Configure { recording: RecordingId("r0".into()), branch: 0, extent: EXTENT, target: Target::Widget(PageId("overview".into()), PlacementId(3)), framed: crate::export::Framed::default() });
     let [ExportEffect::Pick { token, ref name, output: Output::Video }] = export.step(ExportEvent::Start).effects()[..] else { panic!("without a destination Start asks for one") };
     assert_eq!(name, "battleplan-overview-3.mp4");
     assert_eq!(export.step(ExportEvent::Start), Outcome::Ignored(Ignored::NotNow), "one picker at a time");

@@ -92,7 +92,9 @@ pub const EXPORT_USAGE: &str = "battleplan render --recording FILE --target page
 battleplan export-video --recording FILE --target page:PAGE|widget:PAGE/N|map --from-hour A --to-hour B --out FILE.mp4 [OPTIONS]
 
 OPTIONS: --data DIR (the profile whose saved pages and settings are used), --size WxH (up to 2560x1440), --branch N, --join CHILD=PARENT,
-         --overwrite, --framing full|viewport, and for video --fps N (1 to 240), --speed HOURS_PER_SECOND, --linear, --cut-seconds S, --quality standard|high|max";
+         --overwrite, --framing full|viewport, --date-stamp on|off, --follow-pinned, --audio,
+         for the map --camera X,Z,HEIGHT, --viewport WxH (the view the crop is drawn on), --crop X,Y,W,H (fractions of that view),
+         and for video --fps N (1 to 240), --speed HOURS_PER_SECOND, --linear, --cut-seconds S, --quality standard|high|max";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Media {
@@ -113,6 +115,12 @@ pub struct Export {
     pub framing: app_state::export::Framing,
     pub quality: app_state::export::Quality,
     pub media: Media,
+    pub date_stamp: bool,
+    pub follow_pinned: bool,
+    pub audio: bool,
+    pub crop: app_state::export::Crop,
+    pub camera: Option<app_state::map::Place>,
+    pub viewport: Option<[u32; 2]>,
 }
 
 pub fn target(text: &str) -> Result<app_state::export::Target, String> {
@@ -131,6 +139,17 @@ pub fn target(text: &str) -> Result<app_state::export::Target, String> {
     Ok(Target::Widget(PageId(page.to_owned()), PlacementId(placement)))
 }
 
+fn numbers<const N: usize>(flag: &str, text: &str, what: &str) -> Result<[f32; N], String> {
+    let parts: Vec<f32> = text.split(',').map(|part| part.trim().parse::<f32>().ok().filter(|value| value.is_finite())).collect::<Option<_>>().ok_or_else(|| format!("{flag} takes {what}"))?;
+    parts.try_into().map_err(|_| format!("{flag} takes {what}"))
+}
+
+fn crop(text: &str) -> Result<app_state::export::Crop, String> {
+    let [x, y, width, height] = numbers("--crop", text, "X,Y,W,H as fractions of the view")?;
+    let crop = app_state::export::Crop { x, y, width, height };
+    if crop.normalized() == crop { Ok(crop) } else { Err(app_state::export::BAD_CROP.to_owned()) }
+}
+
 fn size(text: &str) -> Result<[u32; 2], String> {
     let (w, h) = text.split_once('x').ok_or("--size takes WxH")?;
     let size = [w.parse().map_err(|_| "--size takes a whole width")?, h.parse().map_err(|_| "--size takes a whole height")?];
@@ -142,6 +161,7 @@ pub fn parse_export(command: &str, args: impl IntoIterator<Item = OsString>) -> 
     let (mut recording, mut target_text, mut out, mut data, mut chosen_size, mut branch) = (None, None, None, None, None, None);
     let (mut hour, mut from, mut to, mut fps, mut speed, mut linear, mut cut, mut overwrite) = (None, None, None, None, None, false, None, false);
     let (mut joins, mut framing, mut quality) = (app_state::session::Joins::new(), app_state::export::Framing::FullPage, app_state::export::Quality::High);
+    let (mut date_stamp, mut follow_pinned, mut audio, mut cropped, mut camera, mut viewport) = (true, false, false, app_state::export::Crop::FULL, None, None);
     let video = command == EXPORT_VIDEO;
     while let Some(arg) = args.next() {
         let flag = arg.to_str().ok_or_else(|| format!("{} is not an option\n{EXPORT_USAGE}", arg.to_string_lossy()))?.to_owned();
@@ -165,6 +185,26 @@ pub fn parse_export(command: &str, args: impl IntoIterator<Item = OsString>) -> 
                     "viewport" => app_state::export::Framing::Viewport,
                     other => return Err(format!("--framing takes full or viewport, not {other}")),
                 }
+            }
+            "--date-stamp" => {
+                date_stamp = match text(&flag, value()?)?.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    other => return Err(format!("--date-stamp takes on or off, not {other}")),
+                }
+            }
+            "--follow-pinned" => follow_pinned = true,
+            "--audio" => audio = true,
+            "--crop" => cropped = crop(&text(&flag, value()?)?)?,
+            "--camera" => {
+                let [x, z, height] = numbers(&flag, &text(&flag, value()?)?, "X,Z,HEIGHT")?;
+                camera = Some(app_state::map::Place { x, z, height });
+            }
+            "--viewport" => {
+                let text = text(&flag, value()?)?;
+                let (w, h) = text.split_once('x').ok_or("--viewport takes WxH")?;
+                let size = [w.parse::<u32>().ok().filter(|w| *w > 0).ok_or("--viewport takes a whole width")?, h.parse::<u32>().ok().filter(|h| *h > 0).ok_or("--viewport takes a whole height")?];
+                viewport = Some(size);
             }
             "--hour" if !video => hour = Some(text(&flag, value()?)?.parse::<f64>().ok().filter(|hour| hour.is_finite()).ok_or("--hour takes an hour such as 120 or 120.5")?),
             "--from-hour" if video => from = Some(text(&flag, value()?)?.parse::<i32>().map_err(|_| "--from-hour takes a whole hour")?),
@@ -204,6 +244,12 @@ pub fn parse_export(command: &str, args: impl IntoIterator<Item = OsString>) -> 
         framing,
         quality,
         media,
+        date_stamp,
+        follow_pinned,
+        audio,
+        crop: cropped,
+        camera,
+        viewport,
     })
 }
 

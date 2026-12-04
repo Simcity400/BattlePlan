@@ -233,6 +233,7 @@ fn build_chrome(gpu: &app_shell::shell::Gpu, size: [u32; 2], pixels_per_point: f
         recording: None,
         export: app_shell::export::dialog::Shown::default(),
         map_inputs: app_shell::map_gear::Inputs { game: &game, countries: &[], mods: &mods },
+        encoders: None,
     };
     let _ = chrome.run(&shown, Vec::new(), size, pixels_per_point, 1.0, 0.0, true);
     chrome

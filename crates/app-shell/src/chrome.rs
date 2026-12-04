@@ -133,6 +133,7 @@ pub enum Act {
     PickImage,
     PickExport(app_state::settings::Theme),
     ListFonts,
+    PickEncoder,
     CopyDiagnostics,
     CopyText(String),
     RefreshVisualMods,
@@ -185,6 +186,7 @@ pub struct Shown<'a> {
     pub recording: Option<&'a crate::io::Reader>,
     pub export: crate::export::dialog::Shown<'a>,
     pub map_inputs: crate::map_gear::Inputs<'a>,
+    pub encoders: Option<&'a str>,
 }
 
 pub struct PopOutShown<'a> {
@@ -435,7 +437,7 @@ impl Chrome {
             let analytics = app.location() == Location::Analytics && app.campaigns().shown().is_some();
             let empty_analytics = analytics && app.pages().placements().is_empty();
             let response = egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| match app.location() {
-                Location::Settings(section) => crate::settings_page::page(ui, &kit, app, section, (shown.diagnostics, shown.draft_refused, &shown.map_inputs, shown.fonts), drafts, &mut acts),
+                Location::Settings(section) => crate::settings_page::page(ui, &kit, app, section, (shown.diagnostics, shown.draft_refused, &shown.map_inputs, shown.fonts, shown.encoders), drafts, &mut acts),
                 Location::Analytics if analytics => {
                     let editing = crate::arrange::editing(app).is_some();
                     if empty_analytics {
@@ -483,7 +485,8 @@ impl Chrome {
             if let Some(detail) = shown.detail {
                 detail_modal(&ctx, &kit, (detail, shown.app.settings().value().typography.word_wrap), &mut acts);
             }
-            crate::export::dialog::draw(&ctx, &kit, app, &shown.export, &mut acts);
+            let view = response.response.rect.size() * pixels_per_point * zoom;
+            crate::export::dialog::draw(&ctx, &kit, app, &shown.export, Some([view.x.round() as u32, view.y.round() as u32]), &mut acts);
             if let Some(text) = shown.announcement {
                 let status = ui.new_child(egui::UiBuilder::new().id_salt("widget announcement").max_rect(egui::Rect::from_min_size(central.min, egui::Vec2::ZERO)));
                 ctx.accesskit_node_builder(status.unique_id(), |node| {
@@ -1528,6 +1531,9 @@ fn header(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, slider_min_width: f32
             && controlled
             && let Some(app_state::map::MapView::Ready { camera, .. }) = shown.map
         {
+            if !narrow && kit_ui::button(ui, kit, Kind::Secondary, Size::Regular, crate::export::dialog::EXPORT_MAP).clicked() {
+                acts.push(Act::App(Box::new(AppEvent::ExportOf(app_state::export::Target::Map))));
+            }
             crate::map_controls::camera(ui, kit, camera, acts);
             if camera.mode == app_state::map::CameraMode::Fly
                 && let Some(aircraft) = &shown.aircraft
@@ -2564,6 +2570,7 @@ mod tests {
             recording: None,
             export: crate::export::dialog::Shown::default(),
             map_inputs,
+            encoders: None,
         }
     }
 

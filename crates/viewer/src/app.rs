@@ -882,7 +882,7 @@ pub struct Viewer {
     capture: Option<Capture>,
     capture_note: Option<String>,
     private_playhead: bool,
-    video_crop: Option<(Option<[u32; 2]>, crate::video_export::CropRect)>,
+    pub(crate) video_crop: Option<(Option<[u32; 2]>, crate::video_export::CropRect)>,
     video_preload: Option<(
         viewer_playback::on_reader::Held,
         String,
