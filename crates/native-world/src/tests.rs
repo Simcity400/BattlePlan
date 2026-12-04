@@ -125,7 +125,18 @@ fn air_force_size_is_a_function_of_the_recording_and_pinned() {
 
 #[test]
 fn navy_size_is_a_function_of_the_recording_and_pinned() {
-    pinned(Registration::Stream(&crate::navy::DATASET), 1, "4623 bytes 9835556cd81cf07944486e64e16cebadebab9b3e105b26837b5be67aa2d5330a");
+    use dataset::country_series::Said;
+    let navy = &crate::navy::NAVY;
+    let chosen = |given: &[(&str, &str)]| crate::navy::series_for(&navy.instance(navy.params(given.iter().copied()).unwrap())).parts[0];
+    assert_eq!(chosen(&[]).value, "roster_ships", "ships counted for the country holding the fleet by default, as the old view did");
+    assert_eq!(chosen(&[("measure", "strength")]).value, "roster_strength_raw");
+    assert_eq!(chosen(&[("ownership", "logical")]).value, "logical_ships");
+    assert_eq!(chosen(&[("measure", "strength"), ("ownership", "logical")]).value, "logical_strength_raw");
+    assert_eq!(chosen(&[]).said(Some(12), || None), Said::Value(1_200_000), "a ship count is held in hundred-thousandths, so it reads whole beside a hull strength");
+    assert_eq!(chosen(&[("measure", "strength")]).said(Some(1_234_567), || None), Said::Value(1_234_567), "a hull strength is held as recorded");
+    let race = crate::navy::RACE.options([("measure".to_owned(), OptionValue::Choice(std::sync::Arc::from("strength")))]).unwrap();
+    assert_eq!(crate::navy::measured(&race).label, "Current hull strength (HP)");
+    pinned(Registration::Stream(&crate::navy::DATASET), 2, "7284 bytes 60efc77994a5341446c886e03b2072d0de8a0d45086051de36331b2b4880856c");
 }
 
 #[test]
@@ -305,7 +316,7 @@ fn labels() -> Arc<State> {
 
 const LINE_VIEWS: &[(&View, Option<&View>, u8)] = &[
     (&crate::lines::AIR_FORCE_LINES, Some(&crate::air_force::RACE), 0),
-    (&crate::lines::NAVY_LINES, Some(&crate::navy::RACE), 0),
+    (&crate::lines::NAVY_LINES, Some(&crate::navy::RACE), crate::navy::DECIMALS),
     (&crate::lines::NUCLEAR_LINES, Some(&crate::nuclear::RACE), 0),
     (&crate::lines::TERRITORY_LINES, Some(&crate::territory::RACE), 0),
     (&crate::lines::POLITICAL_POWER_LINES, None, 5),
@@ -782,12 +793,16 @@ fn navy_mix_campaign(count: u32, hours: u32, variant: Variant, include_classes: 
                 7 => value(5),
                 _ => value(4 + slot + step),
             };
-            navy.push(NavyTotalRow { slot, roster_ships: total, ..Default::default() });
+            let held = |n: i64| Recorded::Value(n);
+            navy.push(match slot {
+                0 => NavyTotalRow { slot, roster_ships: total, roster_strength_raw: held(150_000_000), logical_ships: held(55), logical_strength_raw: held(42_000_000), ..Default::default() },
+                _ => NavyTotalRow { slot, roster_ships: total, ..Default::default() },
+            });
             match slot {
                 0 => {
-                    classes.push(NavyClassRow { slot, ownership: 0, class: 20, ships: i64::from(12 + step), strength_raw: Recorded::NotRecorded });
-                    classes.push(NavyClassRow { slot, ownership: 0, class: 21, ships: i64::from(6 + step), strength_raw: Recorded::NotRecorded });
-                    classes.push(NavyClassRow { slot, ownership: 1, class: 21, ships: 55, strength_raw: Recorded::NotRecorded });
+                    classes.push(NavyClassRow { slot, ownership: 0, class: 20, ships: i64::from(12 + step), strength_raw: held(100_000_000) });
+                    classes.push(NavyClassRow { slot, ownership: 0, class: 21, ships: i64::from(6 + step), strength_raw: held(50_000_000) });
+                    classes.push(NavyClassRow { slot, ownership: 1, class: 21, ships: 55, strength_raw: held(42_000_000) });
                 }
                 1 | 4 => {}
                 2 => {
@@ -861,6 +876,21 @@ fn navy_classes_names_ship_classes_checks_reconciliation_and_is_pinned() {
     assert_eq!(integer(at10.table.cell(k06, col("part::ship/999"))), Some(7));
     let k07 = row("K07#7");
     assert_eq!(integer(at10.table.cell(k07, col("part:class:zq_ironbarge"))), Some(5));
+    let descriptor = registration.descriptor();
+    let other = |given: &[(&str, &str)]| bake::testing::states(&ordinary, registration, &descriptor.instance(descriptor.params(given.iter().copied()).unwrap()));
+    let hull = other(&[("measure", "strength")]);
+    let hull10 = &hull[&10];
+    let hull_col = |key: &str| hull10.table.column(key).unwrap_or_else(|| panic!("missing column {key}"));
+    let hull_k00 = hull10.table.position(&RowKey::from("K00#0")).unwrap();
+    assert_eq!(hull10.table.cell(hull_k00, hull_col("ships")).value().and_then(widget_core::Value::exact), Some(Fixed::new(150_000_000, 5).unwrap()), "the hull strength of the fleets the country holds");
+    assert_eq!(hull10.table.cell(hull_k00, hull_col("part:class:zq_skiff")).value().and_then(widget_core::Value::exact), Some(Fixed::new(100_000_000, 5).unwrap()));
+    assert_eq!(hull10.table.cell(hull10.table.position(&RowKey::from("K01#1")).unwrap(), hull_col("ships")).value().and_then(widget_core::Value::exact), Some(Fixed::new(0, 5).unwrap()), "a country with no ships holds no hull strength");
+    let assigned = other(&[("ownership", "logical")]);
+    let assigned10 = &assigned[&10];
+    let assigned_col = |key: &str| assigned10.table.column(key).unwrap_or_else(|| panic!("missing column {key}"));
+    let assigned_k00 = assigned10.table.position(&RowKey::from("K00#0")).unwrap();
+    assert_eq!(integer(assigned10.table.cell(assigned_k00, assigned_col("ships"))), Some(55), "ships counted for the country the fleet is assigned to");
+    assert_eq!(integer(assigned10.table.cell(assigned_k00, assigned_col("part:class:zq_dreadhull"))), Some(55), "only the assigned country's class rows make its mix");
     let at15 = &states[&15];
     let k02 = at15.table.position(&RowKey::from("K02#2")).unwrap();
     assert!(not_recorded(at15.table.cell(k02, at15.table.column("ships").unwrap())).is_some());
@@ -881,7 +911,7 @@ fn navy_classes_names_ship_classes_checks_reconciliation_and_is_pinned() {
     assert_eq!(rekeyed, bake::testing::stored_digest(&ordinary, registration, &instance, &[33, 70]), "naval.navy-classes is keyed by holder slot");
     bake::testing::check_dataset(&ordinary, registration, &instance, &[33, 70]).unwrap();
     bake::testing::check_dataset(&fixed, registration, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, registration, &instance, &[33, 70], 2, "16116 bytes da3d80a0065c94c5d022a356180aedd0e31113541a3eccf8bb0e6d516bc06198");
+    bake::testing::assert_pin(&ordinary, registration, &instance, &[33, 70], 3, "16116 bytes da3d80a0065c94c5d022a356180aedd0e31113541a3eccf8bb0e6d516bc06198");
 }
 
 #[test]
