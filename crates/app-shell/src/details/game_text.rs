@@ -78,6 +78,10 @@ pub fn technology_tables() -> Vec<TableId> {
     tables
 }
 
+pub fn scoped<T>(text: &Text, run: impl FnOnce() -> T) -> T {
+    engine_executable::executable_tables::scope(text.tables, run)
+}
+
 impl Text {
     fn described(&self, frame: &DecodedFrame, slot: u32, source: &str, describe: impl FnOnce(&Context<'_, '_>) -> Description) -> Described {
         let catalogue = &self.catalogue;
