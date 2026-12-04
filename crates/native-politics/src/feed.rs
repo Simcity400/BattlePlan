@@ -540,12 +540,22 @@ impl Context<'_> {
     }
 }
 
-pub fn named(facts: &Facts, row: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
+pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
     let [date, said] = key?.list() else { return None };
     let context = Context { names: &facts.names, definitions: &facts.definitions, tenures: &facts.tenures };
     let (text, art) = context.words(said)?;
-    let date = if row.contains('/') { date.hour()? } else { context.date(date)? };
-    Some(Named::Cells(vec![Cell::Int(i64::from(date)), Cell::Text(text), art]))
+    Some(Named::Cells(vec![Cell::Int(i64::from(context.date(date)?)), Cell::Text(text), art]))
+}
+
+pub const CHILD_NAMED: &[&str] = &["event"];
+
+pub fn child_columns(_: &NameKey) -> Option<&'static [&'static str]> {
+    Some(CHILD_NAMED)
+}
+
+pub fn child_named(facts: &Facts, key: &NameKey) -> Option<Vec<Cell>> {
+    let context = Context { names: &facts.names, definitions: &facts.definitions, tenures: &facts.tenures };
+    Some(vec![Cell::Text(context.words(key)?.0)])
 }
 
 #[derive(Default)]
@@ -2313,7 +2323,7 @@ impl Feed {
         }
     }
 
-    fn build_cells(&self, occurrence: Occurrence) -> (Vec<Cell>, Vec<Child>, Vec<u64>, Vec<NameKey>) {
+    fn build_cells(&self, occurrence: Occurrence) -> (Vec<Cell>, Vec<Child>, Vec<u64>, NameKey) {
         let context = self.context();
         let blank = || not_applicable(NOT_AN_EFFECT);
         let said = |key: &NameKey| context.words(key).expect("a feed key the fold just made reads");
@@ -2330,13 +2340,12 @@ impl Feed {
             Cell::Empty,
             art,
         ];
-        let mut keys = vec![NameKey::List(vec![occurrence.dated, occurrence.event])];
+        let named = NameKey::List(vec![occurrence.dated, occurrence.event]);
         let children = occurrence
             .details
             .into_iter()
             .map(|detail| {
                 let (text, _) = said(&detail.text);
-                keys.push(NameKey::List(vec![NameKey::Hour(detail.hour), detail.text]));
                 Child {
                     hour: detail.hour,
                     cells: vec![
@@ -2350,25 +2359,23 @@ impl Feed {
                         Cell::Empty,
                         Cell::Empty,
                     ],
+                    named: Some(detail.text),
                 }
             })
             .collect();
         let slots: Vec<u64> = occurrence.involved.into_iter().map(u64::from).collect();
-        (cells, children, slots, keys)
+        (cells, children, slots, named)
     }
 
-    fn keep(&mut self, id: u64, keys: Vec<NameKey>) {
-        for (at, key) in keys.into_iter().enumerate() {
-            let row = if at == 0 { RowKey::new(id.to_string()) } else { RowKey::new(format!("{id}/{}", at - 1)) };
-            self.keyed.set(&row, key);
-        }
+    fn keep(&mut self, id: u64, named: NameKey) {
+        self.keyed.set(&RowKey::new(id.to_string()), named);
     }
 
     fn emit(&mut self, at_hour: i32, entry: BornEntry) {
         let id = self.next;
         self.next += 1;
-        let (cells, children, slots, keys) = self.build_cells(entry.occurrence);
-        self.keep(id, keys);
+        let (cells, children, slots, named) = self.build_cells(entry.occurrence);
+        self.keep(id, named);
         let index = slots.iter().map(|&slot| (column::COUNTRY as u8, slot)).collect();
         let birth = Birth { id, index, cells, children };
         match entry.inferred_peace {
@@ -2381,8 +2388,8 @@ impl Feed {
     }
 
     fn emit_amend(&mut self, entry: AmendEntry) {
-        let (cells, children, slots, keys) = self.build_cells(entry.occurrence);
-        self.keep(entry.id, keys);
+        let (cells, children, slots, named) = self.build_cells(entry.occurrence);
+        self.keep(entry.id, named);
         let index = IndexAdd::of(column::COUNTRY as u8, &entry.prior_index, &slots).into_iter().collect();
         self.out.amend(Amendment { born: entry.born, id: entry.id, index, cells, children });
         self.out.close(entry.born, entry.id);

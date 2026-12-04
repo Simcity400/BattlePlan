@@ -63,7 +63,7 @@ impl dataset::Stream for Diary {
             let id = u64::try_from(key).unwrap_or(u64::MAX);
             let cells = vec![factories.number(column, slot).map_or(Cell::Empty, Cell::Int), Cell::Empty];
             match self.born.get(&id) {
-                Some(&born) => self.out.amend(dataset::log::Amendment { born, id, index: Vec::new(), cells: cells.clone(), children: vec![dataset::log::Child { hour: at.hour, cells }] }),
+                Some(&born) => self.out.amend(dataset::log::Amendment { born, id, index: Vec::new(), cells: cells.clone(), children: vec![dataset::log::Child { hour: at.hour, cells, named: None }] }),
                 None => {
                     self.born.insert(id, at.hour);
                     self.out.born(dataset::log::Birth { id, index: vec![(1, id % 7)], cells, children: Vec::new() });

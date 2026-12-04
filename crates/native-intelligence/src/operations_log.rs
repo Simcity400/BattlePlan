@@ -221,7 +221,8 @@ fn op_cells(names: &Names, definitions: &Definitions, key: &NameKey) -> Option<(
                     TextValue::Known(t) => TextValue::Known(t),
                     TextValue::Partial { text, reason, bound } => TextValue::Partial { text, reason, bound },
                     TextValue::Pending(why) => TextValue::Pending(why),
-                    TextValue::NotRecorded(why) | TextValue::NotApplicable(why) => match Text::new(spelling) {
+                    TextValue::NotRecorded(why) => TextValue::NotRecorded(why),
+                    TextValue::NotApplicable(why) => match Text::new(spelling) {
                         Ok(text) => TextValue::Partial { text, reason: why, bound: Bound::Partial },
                         Err(_) => TextValue::NotRecorded(why),
                     },
@@ -304,12 +305,15 @@ pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Na
     Some(Named::Cells(vec![operation, art, outcome_cell(outcome)?]))
 }
 
-fn renamed(ep: &mut OpEpisode, operation: Option<NameKey>, outcome: Option<NameKey>) {
+fn renamed(ep: &mut OpEpisode, operation: Option<NameKey>, outcome: Option<NameKey>) -> bool {
     let [kept_operation, kept_outcome] = match ep.named.list() {
         [a, b] => [a.clone(), b.clone()],
         _ => [NameKey::Code(NONE), NameKey::List(vec![NameKey::Code(NOT_YET)])],
     };
-    ep.named = NameKey::List(vec![operation.unwrap_or(kept_operation), outcome.unwrap_or(kept_outcome)]);
+    let named = NameKey::List(vec![operation.unwrap_or(kept_operation), outcome.unwrap_or(kept_outcome)]);
+    let changed = named != ep.named;
+    ep.named = named;
+    changed
 }
 
 impl OpEpisode {
@@ -551,9 +555,9 @@ impl OperationsLog {
         }
     }
 
-    fn emit_if_changed(out: &mut LogOut, keyed: &mut Keyed, ep: &mut OpEpisode) {
+    fn emit_if_changed(out: &mut LogOut, keyed: &mut Keyed, ep: &mut OpEpisode, renamed: bool) {
         let cells = ep.cells();
-        if cells != ep.last_cells {
+        if cells != ep.last_cells || renamed {
             ep.last_cells.clone_from(&cells);
             keyed.set(&RowKey::new(ep.log_id.to_string()), ep.named.clone());
             out.amend(Amendment { index: Vec::new(), born: ep.born, id: ep.log_id, cells, children: Vec::new() });
@@ -593,7 +597,7 @@ impl Stream for OperationsLog {
                     ep.went_blind = true;
                     ep.completions_complete = false;
                     ep.status = Cell::Text(TextValue::NotRecorded(reason(&why)));
-                    Self::emit_if_changed(&mut self.out, &mut self.keyed, &mut ep);
+                    Self::emit_if_changed(&mut self.out, &mut self.keyed, &mut ep, false);
                     self.keep(op_id, ep);
                 }
             }
@@ -642,8 +646,8 @@ impl Stream for OperationsLog {
                     ep.status = Cell::Text(known_text(STATUS_COMPLETED));
                     ep.preparation = Cell::Value(Value::NotApplicable(reason(NOT_PREPARING)));
                     ep.outcome = outcome;
-                    renamed(&mut ep, None, Some(outcome_named));
-                    Self::emit_if_changed(&mut self.out, &mut self.keyed, &mut ep);
+                    let changed = renamed(&mut ep, None, Some(outcome_named));
+                    Self::emit_if_changed(&mut self.out, &mut self.keyed, &mut ep, changed);
                     self.out.close(ep.born, ep.log_id);
                     continue;
                 }
@@ -721,13 +725,13 @@ impl Stream for OperationsLog {
                 }
                 ep.operation = op_cell;
                 ep.art = art_cell;
-                renamed(&mut ep, Some(op_named), None);
+                let changed = renamed(&mut ep, Some(op_named), None);
                 ep.status = Cell::Text(status);
                 ep.preparation = preparation;
                 ep.start_hour = start_cell;
                 ep.duration_days = duration_cell;
                 ep.went_blind = false;
-                Self::emit_if_changed(&mut self.out, &mut self.keyed, &mut ep);
+                Self::emit_if_changed(&mut self.out, &mut self.keyed, &mut ep, changed);
                 if raw.terminal {
                     self.open.remove(&op_id);
                     self.out.close(ep.born, ep.log_id);
@@ -774,20 +778,21 @@ impl Stream for OperationsLog {
             self.out.close(ep.born, ep.log_id);
             ep.date = at.hour;
             ep.preparation = Cell::Value(Value::NotApplicable(reason(NOT_PREPARING)));
-            if ep.went_blind {
+            let changed = if ep.went_blind {
                 let why = reason(BLIND_DISAPPEARED);
                 ep.status = Cell::Text(TextValue::NotRecorded(why.clone()));
                 ep.outcome = Cell::Text(TextValue::NotRecorded(why));
-                renamed(&mut ep, None, Some(refused_outcome(BLIND_DISAPPEARED)));
+                renamed(&mut ep, None, Some(refused_outcome(BLIND_DISAPPEARED)))
             } else if ep.completions_complete {
                 ep.status = Cell::Text(known_text(STATUS_ENDED));
+                false
             } else {
                 let why = reason(NO_COMP_OUTCOME);
                 ep.status = Cell::Text(TextValue::NotRecorded(why.clone()));
                 ep.outcome = Cell::Text(TextValue::NotRecorded(why));
-                renamed(&mut ep, None, Some(refused_outcome(NO_COMP_OUTCOME)));
-            }
-            Self::emit_if_changed(&mut self.out, &mut self.keyed, &mut ep);
+                renamed(&mut ep, None, Some(refused_outcome(NO_COMP_OUTCOME)))
+            };
+            Self::emit_if_changed(&mut self.out, &mut self.keyed, &mut ep, changed);
         }
     }
 

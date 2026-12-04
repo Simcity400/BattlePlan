@@ -2509,8 +2509,8 @@ mod tests {
         assert_eq!(recorded_with_lines(&with, 5), ["Game v1", "Format 42", "Mods · Overhaul"]);
         let with = crate::io::RecordedWith { dlc: (0..24).map(|at| format!("dlc{at:03}_pack")).collect(), ..with };
         assert_eq!(recorded_with_lines(&with, 5), ["Game v1", "Format 42", "Mods · Overhaul", "24 DLC"], "DLC folder identifiers are for the log; the panel counts them");
-        let sentence = unheld::Group { cause: None, reason: "This recording holds no localised name.".into(), data: vec![("Name".into(), None), ("Commander".into(), None)] };
-        assert_eq!(unheld_title(&sentence), "This recording holds no localised name · 2 values");
+        let sentence = unheld::Group { cause: None, reason: "This recording holds no localisation.".into(), data: vec![("Name".into(), None), ("Commander".into(), None)] };
+        assert_eq!(unheld_title(&sentence), "This recording holds no localisation · 2 values");
     }
 
     #[test]

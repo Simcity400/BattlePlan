@@ -254,7 +254,7 @@ fn politics_parties_stored_bytes_and_version_pin() {
     let instance = PARTIES.instance(PARTIES.defaults());
     bake::testing::check_dataset(&ordinary, reg, &instance, &CUTS).unwrap();
     bake::testing::check_dataset(&bake::testing::fixed_campaign(), reg, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, reg, &instance, &CUTS, 2, "6109 bytes 27d883b4c002bbb69c5510b058ed20325d8e91d938518e09e74c0d892675c9ac");
+    bake::testing::assert_pin(&ordinary, reg, &instance, &CUTS, 2, "5689 bytes 36111fe3aaeda7d91d73378ff137284706443cf82c08d97417aa7fec84a64cc7");
 }
 
 #[test]

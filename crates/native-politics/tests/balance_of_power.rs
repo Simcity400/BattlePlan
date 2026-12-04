@@ -222,7 +222,7 @@ fn politics_power_balance_stored_bytes_and_version_pin() {
         &instance,
         &CUTS,
         2,
-        "8833 bytes 6baae57f0bbc2ec9ed65aa670e404819c3be4c33e60c2ce579493e2b7e1ac4c9",
+        "8413 bytes 2b15cb0d3c2dfa637b893854d7cd55b839a6ec19bb1e8fdca2635a563c8ffdef",
     );
 }
 

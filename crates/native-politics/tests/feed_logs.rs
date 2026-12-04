@@ -458,7 +458,7 @@ fn politics_decisions_holds_the_bakes_property_and_its_pin() {
     bake::testing::check_dataset(&campaign, Registration::Stream(&DECISIONS_DATASET), &instance, &[4, 11]).unwrap();
     bake::carried::check_dataset(&campaign, Registration::Stream(&DECISIONS_DATASET), &instance, &[4, 11]).unwrap();
     bake::shapes::property(&campaign, Registration::Stream(&DECISIONS_DATASET), &instance, 16).unwrap();
-    bake::testing::assert_pin(&campaign, Registration::Stream(&DECISIONS_DATASET), &instance, &[4, 11], 1, "4096 bytes 897af26c43582c65dc0aa811acb08974ac346733a5dd8f9a8a7c4005a55a5b90");
+    bake::testing::assert_pin(&campaign, Registration::Stream(&DECISIONS_DATASET), &instance, &[4, 11], 1, "4103 bytes 2615aaef91b268bd9e5370a0b852745702d1473b8d008113f934f03b3b5d1e0c");
 }
 
 #[test]
@@ -468,7 +468,7 @@ fn politics_event_choices_holds_the_bakes_property_and_its_pin() {
     bake::testing::check_dataset(&campaign, Registration::Stream(&CHOICES_DATASET), &instance, &[4, 11]).unwrap();
     bake::carried::check_dataset(&campaign, Registration::Stream(&CHOICES_DATASET), &instance, &[4, 11]).unwrap();
     bake::shapes::property(&campaign, Registration::Stream(&CHOICES_DATASET), &instance, 16).unwrap();
-    bake::testing::assert_pin(&campaign, Registration::Stream(&CHOICES_DATASET), &instance, &[4, 11], 1, "2130 bytes 6b3076df9e7625ce4e6d49fa21ce3011fd564056602a241fd4bb6b6000466753");
+    bake::testing::assert_pin(&campaign, Registration::Stream(&CHOICES_DATASET), &instance, &[4, 11], 1, "2156 bytes 0559473ff041d2a433f85a1593aa15431c31f32d11e60f83b9a850a77c135060");
 }
 
 fn stores(hours: u32, mut write: impl FnMut(&mut Synthetic, u32), seen: &mut dyn FnMut(&Store, i32)) {

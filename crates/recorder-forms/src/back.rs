@@ -16,7 +16,7 @@ use replay_data::rows::{LOGS, TableId as RecordedTable};
 use widget_core::TextValue;
 use widget_core::model::{Cell as Shown, Column, RowKey, Table};
 
-use crate::chain::{ATTR_COLUMNS, ATTR_KEY, ATTR_MISSING, ATTR_POPULATION, NAME, ROW, column_id, column_of, row_of};
+use crate::chain::{ATTR_COLUMNS, ATTR_KEY, ATTR_LABELS, ATTR_MISSING, ATTR_POPULATION, NAME, ROW, column_id, column_of, row_of};
 use crate::decl::{Decl, decl_of, kept};
 use crate::drive::{Driver, Folding};
 use crate::named::{Columns as NamedColumns, Naming, Shared, naming_of};
@@ -575,7 +575,7 @@ pub fn names_refused(decl: &Decl, registration: Registration) -> Vec<&'static st
         .columns
         .iter()
         .map(|column| column.key)
-        .filter(|&key| !naming.country_cell(key) && !naming.resolves(key) && (naming.made.contains(&key) || dropped(decl, registration).any(|dropped| dropped == key)))
+        .filter(|&key| !naming.country_cell(key) && !naming.resolves(key) && dropped(decl, registration).any(|dropped| dropped == key))
         .collect()
 }
 
@@ -615,6 +615,7 @@ impl Formed {
         let Carried::Table { .. } = &attrs.body else { return Err(damaged(name, "its attributes are a log")) };
         let attr_row = (0..).map_while(|at| attrs.body.row(at)).find(|(key, _)| *key == ATTR_KEY).ok_or_else(|| damaged(name, "no attributes row"))?.1;
         let columns: Vec<Column> = bytes_of(&attr_row[usize::from(ATTR_COLUMNS)]).ok_or_else(|| damaged(name, "no columns")).and_then(|bytes| cells::columns_of(bytes).map_err(|why| damaged(name, format!("{why:?}"))))?;
+        let columns = crate::named::labelled(name, columns, attr_row.get(usize::from(ATTR_LABELS)).and_then(bytes_of).unwrap_or_default(), facts).map_err(|why| damaged(name, why))?;
         let missing = match &attr_row[usize::from(ATTR_MISSING)] {
             Cell::Missing(id) => Some(Arc::from(text(id.0).ok_or_else(|| damaged(name, "a refusal with no text"))?)),
             _ => None,
