@@ -1,7 +1,7 @@
 use scene_marks::{Color, ShapedText, TextMeasure};
 
 use crate::art::{ArtAtlas, NoArt};
-use scene_style::{ColourRole, FamilyStyles, RadiusRole, SpaceRole, StrokeRole, Tokens, TypeRole, TypeStyle};
+use scene_style::{ColourRole, FamilyStyles, RadiusRole, SpaceRole, StrokeRole, Tokens, TypeFamily, TypeRole, TypeStyle};
 
 #[derive(Clone, Copy)]
 pub struct Ctx<'a> {
@@ -11,11 +11,16 @@ pub struct Ctx<'a> {
     pub art: &'a dyn ArtAtlas,
     pub revision: u64,
     pub withheld: &'a [&'a str],
+    pub family: Option<TypeFamily>,
 }
 
 impl<'a> Ctx<'a> {
     pub fn new(tokens: &'a Tokens, styles: &'a FamilyStyles, text: &'a dyn TextMeasure, revision: u64) -> Self {
-        Self { tokens, styles, text, art: &NoArt, revision, withheld: &[] }
+        Self { tokens, styles, text, art: &NoArt, revision, withheld: &[], family: None }
+    }
+
+    pub fn in_family(self, family: TypeFamily) -> Self {
+        Self { family: Some(family), ..self }
     }
 
     pub fn with_art(self, art: &'a dyn ArtAtlas) -> Self {
@@ -35,7 +40,11 @@ impl<'a> Ctx<'a> {
     }
 
     pub fn ty(&self, role: TypeRole) -> TypeStyle {
-        self.tokens.type_scale.get(role)
+        let style = self.tokens.type_scale.get(role);
+        match self.family {
+            Some(family) => style.in_family(family),
+            None => style,
+        }
     }
 
     pub fn shape(&self, text: &str, role: TypeRole, max_width: Option<f32>) -> ShapedText {

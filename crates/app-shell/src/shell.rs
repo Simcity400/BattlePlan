@@ -164,6 +164,7 @@ pub enum Done {
     BakeExited { token: Token, exit: app_state::bake::Exit },
     Watching { folder: PathBuf, result: Result<crate::watch::Watcher, String> },
     Picked { folder: crate::settings_page::Folder, path: Option<PathBuf> },
+    Fonts(Option<Arc<scene_text::Catalogue>>),
     Detected(crate::detect::Detected),
     Chosen { job: Option<app_state::files::Job> },
     Backdrop { name: String, result: Result<(), String> },
@@ -218,6 +219,12 @@ impl crate::export::Watch for Progressing {
 
 pub const EXPORT: &str = "Video export";
 pub const NOT_OPEN: &str = "The recording to export is no longer open";
+
+enum Installed {
+    Unasked,
+    Listing,
+    Ready(Arc<scene_text::Catalogue>),
+}
 
 fn panicked(job: &'static str, why: String, then: Done) -> Done {
     Done::Panicked { job, why, then: Box::new(then) }
@@ -394,6 +401,7 @@ pub struct Shell {
     trace: bool,
     detail_modal: Option<crate::chrome::FailureDetail>,
     icon_menu: Option<crate::popovers::IconMenu>,
+    installed: Installed,
     announcement: Option<String>,
     lift: Option<crate::arrange::Lift>,
     updates: crate::update_host::UpdateHost,
@@ -583,11 +591,15 @@ impl Shell {
             refused = Some(why);
             crate::style::built_in(settings, look.mode)
         });
-        let styled = crate::style::styled(&theme, ppp)?;
+        let styled = crate::style::styled(&theme, ppp)?.typed(crate::style::typography(settings));
         let reduced = look.reduced;
-        let chrome = Chrome::new(gpu.device(), gpu.format, &styled.logical, &styled.logical_styles, reduced);
+        let mut chrome = Chrome::new(gpu.device(), gpu.format, &styled.logical, &styled.logical_styles, reduced);
         let (tokens, styles, mode) = (styled.tokens, styled.styles, look.mode);
         let text = Arc::new(TextSystem::new());
+        if look.families.iter().any(Option::is_some) {
+            chrome.refont(&look.families);
+            text.choose(look.families.clone());
+        }
         let renderer = Renderer::new(gpu.device(), gpu.format, RendererOptions::default(), Arc::clone(&text)).map_err(|error| error.to_string())?;
         let map_wake = Arc::clone(&wake);
         let mut map = crate::map::MapView::new(Arc::new(move |_: Duration| map_wake()));
@@ -696,6 +708,7 @@ impl Shell {
             trace: false,
             detail_modal: None,
             icon_menu: None,
+            installed: Installed::Unasked,
             announcement: None,
             lift: None,
             updates,
@@ -1146,6 +1159,11 @@ impl Shell {
             }
         };
         let Ok(styled) = crate::style::styled(&theme, self.pixels_per_point) else { return };
+        let styled = styled.typed(crate::style::typography(&settings));
+        if self.look.families != look.families {
+            self.chrome.refont(&look.families);
+            self.text.choose(look.families.clone());
+        }
         self.look = look;
         self.tokens = styled.tokens;
         self.styles = styled.styles;
@@ -1360,6 +1378,10 @@ impl Shell {
             draft_refused: &self.draft_refused,
             detail: self.detail_modal.as_ref(),
             icon_menu: self.icon_menu.as_ref(),
+            fonts: match &self.installed {
+                Installed::Ready(catalogue) => Some(catalogue.families()),
+                Installed::Unasked | Installed::Listing => None,
+            },
             pointer: self.routing.pointer,
             announcement: self.announcement.as_deref(),
             map_access: self.map.access().filter(|_| self.app.map_place() == Some(MapSurface::Page)).map(|(tree, ppp)| crate::access::MapTree { tree, scale: ppp / self.pixels_per_point }),
@@ -1409,6 +1431,12 @@ impl Shell {
                     }
                     self.act(AppEvent::Library(LibraryEvent::Refresh));
                     self.redraw = true;
+                }
+                Act::ListFonts => {
+                    if matches!(self.installed, Installed::Unasked) {
+                        self.installed = Installed::Listing;
+                        self.pool.run(|| Done::Fonts(Some(scene_text::Catalogue::system())), |why| panicked("font list", why, Done::Fonts(None)));
+                    }
                 }
                 Act::CopyDiagnostics => {
                     let text = self.diagnostics();
@@ -1465,6 +1493,7 @@ impl Shell {
                         let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.art).withholding(self.withheld_details());
                         let intents = self.dashboard.activate(at, &cx, key);
                         self.redraw = true;
+                        self.keep_table();
                         self.intents(Some(at), intents);
                     }
                 }
@@ -1888,7 +1917,8 @@ impl Shell {
                         _ => {}
                     }
                 }
-                crate::arrange::Spot { placement: widget.placement, title: widget.name.clone(), rect, controls }
+                let table = matches!(self.app.frames(), app_state::frame::Frames::Open { placement, popover: app_state::frame::Popover::Settings, .. } if *placement == widget.placement).then(|| self.dashboard.table_menu(at)).flatten();
+                crate::arrange::Spot { placement: widget.placement, title: widget.name.clone(), rect, controls, table }
             })
             .collect()
     }
@@ -4036,7 +4066,16 @@ impl Shell {
             self.chrome.scroll_by(-delta.y * per);
         }
         self.redraw = true;
+        self.keep_table();
         self.intents(from, intents);
+    }
+
+    fn keep_table(&mut self) {
+        let Some((placement, saved)) = self.dashboard.take_kept() else { return };
+        let chosen = crate::table_choices::chosen(&saved);
+        if self.app.pages().placement(placement).is_some_and(|held| *held.table != chosen) {
+            self.act(AppEvent::Frames(app_state::frame::FramesEvent::Set(placement, app_state::layout::Change::Table(chosen))));
+        }
     }
 
     fn scroll_key(&mut self, key: egui::Key) {
@@ -4926,6 +4965,10 @@ impl Shell {
                 self.step(AppEvent::Settings(next), &mut queue);
             }
             Done::Picked { path: None, .. } => {}
+            Done::Fonts(catalogue) => {
+                self.installed = catalogue.map_or(Installed::Unasked, Installed::Ready);
+                self.redraw = true;
+            }
             Done::Detected(found) => {
                 let safe = safe_detected(found, &self.folders.roots, self.app.session());
                 if safe.is_empty() {

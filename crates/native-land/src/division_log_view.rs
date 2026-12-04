@@ -65,10 +65,10 @@ pub fn division_log_table(_options: &Options, page: &Page, beside: &Beside<'_>, 
     let mut t = TableBuilder::log(hour, None);
     let date = t.date("date", "Date").id();
     let division = t.who("division", "Division").id();
-    let country = t.flags("country", "Country").id();
+    let country = t.flags("country", "Country").named().id();
     let place = t.text("place", "Place").id();
     let event = t.status("event", "Event").id();
-    let killer = t.flags("killer", "Removal").id();
+    let killer = t.flags("killer", "Removal").named().id();
     t.title(DIVISION_LOG.title);
     for gap in &page.gaps {
         t.gap(gap.first, gap.last, reason(gap.dark.reason()));

@@ -158,6 +158,8 @@ pub struct Placement {
     pub time: TimeMode,
     pub reads: Reads,
     pub map: crate::map::MapToggles,
+    #[serde(default, skip_serializing_if = "crate::table::TableChoices::is_empty")]
+    pub table: Box<crate::table::TableChoices>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -263,6 +265,7 @@ pub enum Change {
     Reads(Reads),
     Map(crate::map::MapToggles),
     MapChoice(crate::map_settings::MapChange),
+    Table(crate::table::TableChoices),
     Settings(Placement),
 }
 
@@ -402,6 +405,7 @@ impl Catalogue {
             },
             reads: Reads::Shown,
             map: crate::map::MapToggles::default(),
+            table: Box::default(),
         })
     }
 
@@ -560,13 +564,18 @@ impl Catalogue {
                 let map = next.map.changed(&change);
                 map.choices.check()?;
                 next.map = map;
+            Change::Table(table) => {
+                if !table.widths_fit() {
+                    return Err(Refusal::new(crate::table::COLUMN_WIDTH));
+                }
+                next.table = Box::new(table);
             }
             Change::Settings(settings) => {
                 if settings.view != next.view {
                     next = self.one_change(&next, Change::View(settings.view.clone()))?;
                 }
                 let options = settings.options.into_iter().map(|(name, value)| Change::Option(name, value));
-                let fields = [Change::Countries(settings.countries), Change::Time(settings.time), Change::Title(settings.title), Change::Zoom(settings.zoom), Change::Reads(settings.reads), Change::Map(settings.map)];
+                let fields = [Change::Countries(settings.countries), Change::Time(settings.time), Change::Title(settings.title), Change::Zoom(settings.zoom), Change::Reads(settings.reads), Change::Map(settings.map), Change::Table(*settings.table)];
                 for change in options.chain(fields) {
                     let changed = self.one_change(&next, change.clone())?;
                     if changed != next {

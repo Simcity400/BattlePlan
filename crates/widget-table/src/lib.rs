@@ -1,5 +1,6 @@
 mod build;
 mod cells;
+mod choices;
 mod codec;
 mod facts;
 mod family;
@@ -31,14 +32,16 @@ pub(crate) mod work {
     }
 }
 
+pub use scene_style::Density;
 pub use valid::Invalid;
 
 pub use build::{BuildError, Col, ColumnMut, GroupId, PaneId, RowMut, TableBuilder, kind};
 pub use cells::{date_of, formatted, name_of, text_of};
+pub use choices::{Arranged, Choices, ColumnChoice, Menu, Saved, country_column};
 pub use facts::{CellFacts, Field, compose};
 pub use family::{TableFamily, exact_text, sort_after_click, sorted_keys, tooltip};
 pub use fit::{Col as FitCol, Fit};
-pub use layout::{CellOut, Geometry, Head, Mark, PaneGeo, Placed, PlacedKind, RowCx, Spoken, TableLayout, TableRows, TableState, TableTarget};
+pub use layout::{CellOut, Geometry, Head, Mark, PaneGeo, Placed, PlacedKind, RowCx, Spoken, Resize, TableLayout, TableRows, TableState, TableTarget};
 pub use model::{
     BarsMode, Detail, Empty, Figure, FlagList, Glyph, Group, HeadGroup, Icon, Icons, Kind, Look, Mark as MarkCell, Narrow, NarrowMode, Order, Paged, Pane, Part, Ranks, RowInfo, Segment, Status,
     StatusMark, Stock, StockForm, Store, StoreDelta, TableCell, TableModel, TableModelDelta, TableSpec, TipFigure, TipLine, TipTone, Tone, Who, Width, WinRate,

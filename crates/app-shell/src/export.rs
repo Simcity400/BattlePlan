@@ -232,6 +232,7 @@ pub fn presented<'f, 'g>(
                 zoom: placement.zoom,
                 editing,
                 time_static,
+                table: Some(crate::table_choices::saved(&placement.table)),
             },
         );
     }

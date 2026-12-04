@@ -31,7 +31,7 @@ fn zoomed_pair(cx: &Ctx<'_>, zoom: f32) -> Option<(scene_style::Tokens, scene_st
     }
     let scale = scene_style::Scale::new(cx.tokens.scale.factor() * zoom).ok()?;
     let theme = scene_style::Theme::built_in(cx.tokens.mode).with_appearance(&cx.tokens.appearance);
-    let mut tokens = scene_style::Tokens::resolve(&theme, scale);
+    let mut tokens = scene_style::Tokens::resolve(&theme, scale).typed(cx.tokens.typography);
     tokens.colour = cx.tokens.colour;
     tokens.series = cx.tokens.series.clone();
     tokens.sequential = cx.tokens.sequential.clone();
@@ -282,6 +282,13 @@ impl<F: Family> Panel<F> {
 
     pub fn state(&self) -> &F::State {
         &self.state
+    }
+
+    pub fn set_state(&mut self, state: F::State) {
+        if state != self.state {
+            self.state = state;
+            self.dirty = true;
+        }
     }
 
     pub fn layout(&self) -> Option<&F::Layout> {

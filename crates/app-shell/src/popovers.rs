@@ -46,7 +46,6 @@ pub fn campaign_label(app: &App, reads: Reads) -> String {
 pub fn campaign_control(label: &str) -> String {
     format!("Widget campaign: {label}")
 }
-pub const ICON_CUSTOM_NOT_BUILT: &str = "Custom widget icons aren’t built in the native app yet.";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct IconMenu {
@@ -1207,7 +1206,12 @@ fn widget_popover(ctx: &egui::Context, kit: &Kit, app: &App, spot: &Spot, placem
         };
         let set = |change: Change| frames(FramesEvent::Set(id, change));
         match popover {
-            Popover::Settings => settings(ui, kit, app, placement, entry, chooser, scope, acts, &set),
+            Popover::Settings => {
+                settings(ui, kit, app, placement, entry, chooser, scope, acts, &set);
+                if let Some(menu) = &spot.table {
+                    crate::table_menu::options(ui, kit, menu, acts, &set);
+                }
+            }
             Popover::View => view_menu(ui, kit, placement, scope, acts, &set),
             Popover::Countries => countries(ui, kit, placement, entry, chooser, scope, acts, &set),
             Popover::Time => time(ui, kit, app, placement, entry, scope, acts, &set),
@@ -1226,20 +1230,19 @@ enum IconAction {
     Remove,
 }
 
-fn icon_context_menu(ctx: &egui::Context, kit: &Kit, app: &App, menu: &IconMenu, acts: &mut Vec<Act>) {
-    let mut entries = vec![
-        (None, MenuItem::new("Change icon").icon(Icon::Image).disabled(true).hint(ICON_CUSTOM_NOT_BUILT)),
-        (None, MenuItem::new("Change icon colour").icon(Icon::Palette).disabled(true).hint(ICON_CUSTOM_NOT_BUILT)),
-        (Some(IconAction::Settings), MenuItem::new("Widget settings").icon(Icon::Settings)),
-    ];
-    let can_remove = editing(app).is_some();
+fn icon_menu_entries(can_remove: bool) -> Vec<(IconAction, MenuItem<'static>)> {
+    let mut entries = vec![(IconAction::Settings, MenuItem::new(crate::shell::WIDGET_SETTINGS).icon(Icon::Settings))];
     if can_remove {
-        entries.push((Some(IconAction::Remove), MenuItem::new(REMOVE).icon(Icon::Trash).danger(true)));
+        entries.push((IconAction::Remove, MenuItem::new(REMOVE).icon(Icon::Trash).danger(true)));
     }
-    let actions: Vec<Option<IconAction>> = entries.iter().map(|(action, _)| *action).collect();
-    let items: Vec<MenuItem<'_>> = entries.into_iter().map(|(_, item)| item).collect();
+    entries
+}
+
+fn icon_context_menu(ctx: &egui::Context, kit: &Kit, app: &App, menu: &IconMenu, acts: &mut Vec<Act>) {
+    let can_remove = editing(app).is_some();
+    let (actions, items): (Vec<IconAction>, Vec<MenuItem<'_>>) = icon_menu_entries(can_remove).into_iter().unzip();
     let out = kit_ui::context_menu(ctx, kit, Id::new(("widget icon menu", menu.placement.0)), AnchorRect::at(menu.anchor), &format!("{} icon", menu.title), &items);
-    if let Some(action) = out.chosen.and_then(|at| actions.get(at).copied().flatten()) {
+    if let Some(action) = out.chosen.and_then(|at| actions.get(at).copied()) {
         match action {
             IconAction::Settings => acts.push(frames(FramesEvent::Open(menu.placement, Popover::Settings))),
             IconAction::Remove if can_remove => acts.push(pages(PagesEvent::Remove(menu.placement))),
@@ -2523,6 +2526,7 @@ pub(crate) mod tests {
                 time_label: None,
                 view_label: None,
             },
+            table: None,
         };
         let styles = scene_style::FamilyStyles::at(scene_style::Scale::ONE);
         let c = &styles.chrome;
@@ -2530,6 +2534,13 @@ pub(crate) mod tests {
         assert_eq!(control_anchor(c, &spot, Popover::Time, 38.0).rect, time);
         assert_eq!(control_anchor(c, &spot, Popover::View, 38.0).rect, view);
         assert_eq!(control_anchor(c, &spot, Popover::Countries, 38.0).rect, country);
+    }
+
+    #[test]
+    fn the_widget_icon_menu_offers_only_what_it_can_do_and_no_disabled_custom_icon_entries() {
+        let labels = |can_remove| super::icon_menu_entries(can_remove).into_iter().map(|(_, item)| (item.label, item.disabled)).collect::<Vec<_>>();
+        assert_eq!(labels(false), [(crate::shell::WIDGET_SETTINGS, false)]);
+        assert_eq!(labels(true), [(crate::shell::WIDGET_SETTINGS, false), (REMOVE, false)], "Remove only while editing the page");
     }
 }
 
