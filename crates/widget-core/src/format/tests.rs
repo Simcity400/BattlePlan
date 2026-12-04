@@ -853,3 +853,41 @@ fn a_dash_and_a_plain_partial_report_their_reason_once_per_data_to_the_entered_r
     assert_eq!(met, vec![("some hours were not read".to_owned(), both()), ("spy table absent".to_owned(), both())]);
     assert_eq!(recording.len(), 2);
 }
+
+#[test]
+fn a_date_figure_prints_an_hour_as_the_app_draws_dates_and_every_older_format_keeps_its_byte() {
+    use crate::model::Codec;
+    let hour = 45_000;
+    let day = crate::date::format_day(hour);
+    assert_eq!(shown(Fixed::integer(i128::from(hour)), &Format::Date), day, "an hour is drawn as a day");
+    let read = state(&Value::known(Fixed::integer(i128::from(hour))), &Format::Date);
+    assert_eq!((read.drawn.as_str(), read.exact.as_str(), read.spoken.as_str()), (day.as_str(), day.as_str(), day.as_str()), "and said and given exactly as the same day");
+    let compact = format_value(&Value::known(Fixed::integer(i128::from(hour))), &Format::Date, &FormatOptions { compact: true, ..FormatOptions::default() }).unwrap();
+    assert_eq!(compact.drawn, day, "a date is never shortened to a count");
+    assert_eq!(state(&Value::NotRecorded(reason("never read")), &Format::Date).drawn, "\u{2014}", "an hour not recorded is a dash");
+    let late = state(&Value::partial(Fixed::integer(i128::from(hour)), reason("read late"), Bound::Partial), &Format::Date);
+    assert_eq!((late.drawn.as_str(), late.reason.as_ref().map(Reason::as_str)), (day.as_str(), Some("read late")));
+    assert_eq!(format_shown(Fixed::integer(i128::from(i64::MAX)), &Format::Date), Err(FormatError::Overflow), "an hour past the calendar is refused, never wrapped");
+    assert_eq!(widest_sample(&Format::Date), crate::date::WIDEST_DAY);
+
+    let older = [
+        Format::Integer,
+        Format::Decimal1,
+        Format::Percent2,
+        Format::Progress,
+        Format::RecordedPercent,
+        Format::Share,
+        Format::WholePercent,
+        Format::Amount,
+        Format::Width,
+        Format::ClockSeconds,
+    ];
+    for (tag, format) in older.iter().enumerate() {
+        assert_eq!(format.to_bytes(), [u8::try_from(tag).unwrap()], "{format:?} keeps its byte");
+    }
+    assert_eq!(Format::Number(number(2)).to_bytes(), [10, 2, 0, 0, 0, 0], "a number keeps its tag and its fields");
+    assert_eq!(Format::Date.to_bytes(), [11], "the date is coded after the number, so no other format moves");
+    for format in older.into_iter().chain([Format::Number(number(3).signed().unit("days")), Format::Date]) {
+        assert_eq!(Format::from_bytes(&format.to_bytes()), Ok(format.clone()), "{format:?} round-trips");
+    }
+}

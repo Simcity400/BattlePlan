@@ -54,6 +54,8 @@ pub fn format_date_time(hour: i32) -> String {
     }
 }
 
+pub const WIDEST_DAY: &str = "30 Sep 1948";
+
 pub fn format_day(hour: i32) -> String {
     match game_date(hour) {
         Some(date) => format_date(date),
