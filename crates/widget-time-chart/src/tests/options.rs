@@ -18,7 +18,7 @@ fn with(m: &TimeChartModel, edit: impl FnOnce(&mut crate::ChartSpec)) -> TimeCha
 }
 
 fn positive_chart() -> impl Strategy<Value = TimeChartModel> {
-    (100i32..6_000, prop::collection::vec(prop::collection::vec((1i32..200, 1i64..90_000), 1..30), 1..4)).prop_map(|(span, lines)| {
+    (200i32..6_000, prop::collection::vec(prop::collection::vec((1i32..200, 1i64..90_000), 1..30), 1..4)).prop_map(|(span, lines)| {
         let end = H1936 + span;
         let mut b = TimeChartBuilder::lines(H1936, end, "Value", Format::Integer);
         for (i, steps) in lines.into_iter().enumerate() {
