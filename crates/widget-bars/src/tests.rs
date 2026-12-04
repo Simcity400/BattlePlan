@@ -415,6 +415,19 @@ fn a_segmented_race_sizes_each_part_against_the_recorded_total_and_greys_the_una
     assert!((bars[0].to.x1 - 40.0).abs() < 0.5, "{:?}", bars[0]);
     let grey = kit.cx().ink(ColourRole::Missing);
     assert!(p.marks.iter().any(|m| matches!(m, Mark::Bar { axis: 0, rect, colour, .. } if *colour == grey && (rect.from.x0 - 40.0).abs() < 0.5 && (rect.from.x1 - 100.0).abs() < 0.5)), "{:?}", p.marks);
+
+    let parts = [PartSpec::new("a", "Alpha", Paint::Series(0)), PartSpec::new("b", "Damaged alpha", Paint::Series(0)).hatched()];
+    let mut b = BarsBuilder::race_with_parts(1, "Total", Format::Integer, &parts);
+    b.scale_max(Fixed::integer(100));
+    b.row("r", who("Region", 1), known(100)).parts([(Arc::from("a"), known(70)), (Arc::from("b"), known(30))]);
+    let m = b.build().unwrap();
+    assert_eq!(&*m.spec.0.hatched, [Arc::from("part:b")], "the hatched part is named in the spec");
+    assert_eq!(BarsModel::from_bytes(&m.to_bytes()).unwrap().spec.0.hatched, m.spec.0.hatched, "and kept through the codec");
+    let l = layout_of(&kit, &m, None, 600.0, 200.0);
+    let p = &l.visible[0];
+    let alpha = Paint::Series(0).resolve(kit.cx().tokens);
+    assert_eq!(bar_rects(p).len(), 1, "the undamaged part is a filled bar: {:?}", p.marks);
+    assert!(p.marks.iter().any(|m| matches!(m, Mark::Hatched { axis: 0, rect, hatch } if hatch.line == alpha && (rect.from.x0 - 70.0).abs() < 0.5 && (rect.from.x1 - 100.0).abs() < 0.5)), "the damaged part is hatched in its own colour: {:?}", p.marks);
 }
 
 #[test]
@@ -1403,7 +1416,7 @@ fn partial(v: i64) -> Value {
 fn finite(m: &Mark) -> bool {
     let rect = |r: &scene_marks::Tween<Rect>| [r.from, r.to].iter().all(|r| [r.x0, r.y0, r.x1, r.y1].iter().all(|v| v.is_finite()));
     match m {
-        Mark::Bar { rect: r, .. } | Mark::Outline { rect: r, .. } => rect(r),
+        Mark::Bar { rect: r, .. } | Mark::Hatched { rect: r, .. } | Mark::Outline { rect: r, .. } => rect(r),
         Mark::Tick { x, .. } => x.from.is_finite() && x.to.is_finite(),
         Mark::Text { origin, .. } => [origin.from, origin.to].iter().all(|p| p.x.is_finite() && p.y.is_finite()),
         Mark::Band { rect: r, .. } | Mark::Focus { rect: r } | Mark::Art { rect: r, .. } | Mark::Rule { rect: r, .. } => [r.x0, r.y0, r.x1, r.y1].iter().all(|v| v.is_finite()),

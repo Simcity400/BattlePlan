@@ -240,6 +240,7 @@ fn on_axis(l: &BarsLayout, ai: usize, m: &Mark, rows: Rect, next_key: &mut impl 
                 out.b.set_clip(c);
             }
         }
+        Mark::Hatched { axis, rect, hatch } if *axis == ai => out.b.hatch(next_key("hatch"), *rect, hatch),
         Mark::Outline { axis, rect, colour, width, radius, corners } if *axis == ai => {
             out.b.rect(next_key("outline"), *rect, &RectStyle::fill(scene_marks::Color::TRANSPARENT).radius(*radius).corners(*corners).stroke(*width, *colour));
         }

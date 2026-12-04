@@ -43,14 +43,41 @@ fn total(o: &Options) -> String {
     format!("{}.{}", o.choice(TYPES.name), o.choice(MODE.name))
 }
 
+const BUILT: &str = "built";
+
 fn groups(o: &Options) -> Parts {
     Parts::Columns(chosen(o).iter().map(|&g| Arc::from(format!("{}.{}", FACTORY_GROUPS[g], o.choice(MODE.name)))).collect())
 }
 
+fn damaged(o: &Options, split: bool) -> Option<(Parts, Vec<Arc<str>>)> {
+    if o.choice(MODE.name) != BUILT {
+        return None;
+    }
+    let sets: Vec<&str> = match split {
+        true => chosen(o).iter().map(|&g| FACTORY_GROUPS[g]).collect(),
+        false => vec![o.choice(TYPES.name)],
+    };
+    let hurt: Vec<Arc<str>> = sets.iter().map(|set| Arc::from(format!("{set}.damaged"))).collect();
+    let parts = sets.iter().zip(&hurt).flat_map(|(set, hurt)| [Arc::from(format!("{set}.intact")), Arc::clone(hurt)]).collect();
+    Some((Parts::Columns(parts), hurt))
+}
+
 fn race(o: &Options) -> Bind {
     let total: Arc<str> = Arc::from(total(o));
-    let measure = if o.toggle(SPLIT.name) { Measure::RaceParts { value: total, parts: groups(o) } } else { Measure::Race { value: total } };
-    Bind { ranks: true, ..countries(Bind::new(measure), o) }
+    let split = o.toggle(SPLIT.name);
+    let (measure, hatched) = match (damaged(o, split), split) {
+        (Some((parts, hatched)), _) => (Measure::RaceParts { value: total, parts }, hatched),
+        (None, true) => (Measure::RaceParts { value: total, parts: groups(o) }, Vec::new()),
+        (None, false) => (Measure::Race { value: total }, Vec::new()),
+    };
+    Bind { ranks: true, hatched, ..countries(Bind::new(measure), o) }
+}
+
+fn mix(o: &Options) -> Bind {
+    match damaged(o, true) {
+        Some((parts, hatched)) => Bind { hatched, ..countries(Bind::shares(&total(o), parts), o) },
+        None => countries(Bind::shares(&total(o), groups(o)), o),
+    }
 }
 
 pub static RACE: View = View {
@@ -76,7 +103,7 @@ pub static MIX: View = View {
     reads: READS,
     options: &[MODE, TYPES, TOP, FOLLOW, COUNTRIES],
     choose: None,
-    program: Program::Bars(|o| countries(Bind::shares(&total(o), groups(o)), o)),
+    program: Program::Bars(mix),
 };
 
 const NO_COUNTRY: &str = "Choose a country to see its factories";

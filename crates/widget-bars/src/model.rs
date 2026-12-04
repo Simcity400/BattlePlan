@@ -47,6 +47,7 @@ pub struct BarsSpec {
     pub unsplit: Option<Arc<str>>,
     pub empty: Option<Arc<str>>,
     pub warnings: Arc<[Arc<str>]>,
+    pub hatched: Arc<[Arc<str>]>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -163,11 +164,16 @@ pub struct PartSpec {
     pub key: Arc<str>,
     pub label: Arc<str>,
     pub paint: Paint,
+    pub hatched: bool,
 }
 
 impl PartSpec {
     pub fn new(key: impl Into<Arc<str>>, label: impl Into<Arc<str>>, paint: Paint) -> Self {
-        Self { key: key.into(), label: label.into(), paint }
+        Self { key: key.into(), label: label.into(), paint, hatched: false }
+    }
+
+    pub fn hatched(self) -> Self {
+        Self { hatched: true, ..self }
     }
 }
 
@@ -428,6 +434,7 @@ impl BarsBuilder {
                 unsplit: None,
                 empty: None,
                 warnings: Arc::from([]),
+                hatched: Arc::from([]),
             },
             table: Table::new(columns),
             error: None,
@@ -448,6 +455,7 @@ impl BarsBuilder {
         let at = at.min(columns.len());
         columns.splice(at..at, Self::part_columns(parts, format));
         self.table = Table::new(columns);
+        self.spec.hatched = parts.iter().filter(|p| p.hatched).map(|p| Arc::from(format!("{}{}", col::PART, p.key))).collect();
         self
     }
 
@@ -775,6 +783,7 @@ impl Codec for BarsSpec {
         w.opt(&self.unsplit, |w, s| w.str(s));
         w.opt(&self.empty, |w, s| w.str(s));
         w.list(&self.warnings, |w, s| w.str(s));
+        w.list(&self.hatched, |w, s| w.str(s));
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -797,7 +806,8 @@ impl Codec for BarsSpec {
         let unsplit = r.opt(Reader::str)?;
         let empty = r.opt(Reader::str)?;
         let warnings = r.list(Reader::str)?.into();
-        Ok(BarsSpec { form, axis, scale_max, axis_format, unit, caption, caption_right, left_header, right_header, readout_header, ranks, top, followed, unranked, unsplit, empty, warnings })
+        let hatched = r.list(Reader::str)?.into();
+        Ok(BarsSpec { form, axis, scale_max, axis_format, unit, caption, caption_right, left_header, right_header, readout_header, ranks, top, followed, unranked, unsplit, empty, warnings, hatched })
     }
 }
 
