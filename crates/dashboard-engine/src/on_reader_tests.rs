@@ -1205,12 +1205,74 @@ static PROBING: LazyLock<Dataset> = LazyLock::new(|| {
         stored: factories.stored,
         seed: factories.seed,
         series: factories.series,
-        open: |instance, facts| {
-            PROBED.set(engine_executable::executable_tables::current().map(|tables| tables.identity().sha256));
-            (dataset::factories::DATASET.open)(instance, facts)
-        },
+        open: |instance, facts| Box::new(Probed((dataset::factories::DATASET.open)(instance, facts))),
     }
 });
+
+struct Probed(Box<dyn dataset::fold::Fold>);
+
+impl dataset::fold::Fold for Probed {
+    fn hour(&mut self, at: &dataset::fold::Hour<'_>) {
+        PROBED.set(engine_executable::executable_tables::current().map(|tables| tables.identity().sha256));
+        self.0.hour(at);
+    }
+
+    fn gap(&mut self, reason: &str) {
+        self.0.gap(reason);
+    }
+
+    fn gap_at(&mut self, hour: i32, reason: &str) {
+        self.0.gap_at(hour, reason);
+    }
+
+    fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.0.take(out)
+    }
+
+    fn settle(&mut self) -> bool {
+        self.0.settle()
+    }
+
+    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
+        self.0.take_day(out)
+    }
+
+    fn fault(&self) -> Option<&str> {
+        self.0.fault()
+    }
+
+    fn series(&mut self) -> Option<&mut dataset::stream_out::SeriesOut> {
+        self.0.series()
+    }
+
+    fn shown(&self) -> &State {
+        self.0.shown()
+    }
+
+    fn state(&self) -> Arc<State> {
+        self.0.state()
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        self.0.export(out)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        self.0.import(records)
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        self.0.changed(out)
+    }
+
+    fn keys(&self) -> Option<&dataset::keyed::Keyed> {
+        self.0.keys()
+    }
+
+    fn keys_mut(&mut self) -> Option<&mut dataset::keyed::Keyed> {
+        self.0.keys_mut()
+    }
+}
 
 fn probing(name: &str) -> Option<Registration> {
     match name == dataset::factories::DATASET.descriptor.name {
@@ -1259,18 +1321,18 @@ fn every_read_of_a_recording_runs_in_the_executable_tables_its_own_facts_hold() 
         .collect();
     std::fs::remove_dir_all(&root).expect("the test game is removed");
     let factories = dataset::factories::DATASET.descriptor.instance(dataset::factories::DATASET.descriptor.defaults());
-    let read = |live: &Live| -> Option<[u8; 32]> {
+    let read = |live: &Live, back: i32| -> Option<[u8; 32]> {
         PROBED.set(None);
-        let hour = live.reader().and_then(|on| on.span()).expect("recorded hours").last();
+        let hour = live.reader().and_then(|on| on.span()).expect("recorded hours").last() - back;
         let answer = live.answer(&[Ask { instance: factories.clone(), at: live.at(hour), sort: None, rows: None }], &Generation::new(1)).remove(0);
         assert!(answer.is_ok(), "factories read: {:?}", answer.err());
         PROBED.get()
     };
-    for (sha256, live) in opened.iter().chain(opened.iter().rev()) {
-        assert_eq!(read(live), Some(*sha256), "a read of the recording runs in the tables its own facts hold");
+    for ((sha256, live), back) in opened.iter().map(|opened| (opened, 0)).chain(opened.iter().rev().map(|opened| (opened, 1))) {
+        assert_eq!(read(live, back), Some(*sha256), "a read of the recording runs in the tables its own facts hold");
     }
     std::thread::scope(|scope| {
-        let reads: Vec<_> = opened.iter().map(|(sha256, live)| (sha256, scope.spawn(|| read(live)))).collect();
+        let reads: Vec<_> = opened.iter().map(|(sha256, live)| (sha256, scope.spawn(|| read(live, 0)))).collect();
         for (sha256, held) in reads {
             assert_eq!(held.join().expect("the read finishes"), Some(*sha256), "two recordings read at once each run in their own tables");
         }
