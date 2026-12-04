@@ -6,7 +6,7 @@ use replay_recording::{capture::{Capture, Stop}, schema::schema, control::Contro
 use replay_capture_spool::spool;
 use recorder_derive_framework::framework::{Definitions, Facts, Writers};
 use branch_links::{Clocks, Counters, Evidence as Links, Extent, counters, found_link};
-use recording_format::{Candidate, CloseRules, Codec, Evidence, FileSink, Join, ReadAt, RecordingFile, RunId, RunStart, StartReason};
+use recording_format::{Candidate, CloseRules, Codec, Evidence, FileSink, Join, ReadAt, RecordingFile, RunId, RunStart, Sink, StartReason};
 use replay_data::rows::{ClockRow, TableId};
 use recording_writer::{Cadence, Forms, HourTimings, HourWriter, KeptForms, NoForms, Settings as HourSettings, records};
 pub use recording_writer::cycle::{Cycles, Outcome as Compaction, Pace, Timing};
@@ -403,12 +403,84 @@ impl Clocks for FileClocks<'_> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kept {
+    Through(Option<Revision>),
+    Newest,
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug)]
+enum Wrote<'a> {
+    Appended(&'a [u8]),
+    Synced,
+    At(u64, &'a [u8]),
+    Cut(u64),
+}
+
+#[cfg(test)]
+type Watch = Arc<std::sync::Mutex<Option<Box<dyn FnMut(Wrote<'_>) + Send>>>>;
+
+struct Disk {
+    file: FileSink,
+    #[cfg(test)]
+    watch: Watch,
+}
+
+#[cfg(test)]
+impl Disk {
+    fn done(&mut self, wrote: Wrote<'_>) -> io::Result<()> {
+        if let Some(watch) = self.watch.lock().map_err(|_| io::Error::other("a watch of the recording's writes was poisoned"))?.as_mut() {
+            watch(wrote);
+        }
+        Ok(())
+    }
+}
+
+impl Sink for Disk {
+    fn len(&self) -> u64 {
+        self.file.len()
+    }
+
+    fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.file.append(bytes)?;
+        #[cfg(test)]
+        self.done(Wrote::Appended(bytes))?;
+        Ok(())
+    }
+
+    fn sync(&mut self) -> io::Result<()> {
+        self.file.sync()?;
+        #[cfg(test)]
+        self.done(Wrote::Synced)?;
+        Ok(())
+    }
+
+    fn read_at(&self, at: u64, out: &mut [u8]) -> io::Result<()> {
+        self.file.read_at(at, out)
+    }
+
+    fn write_at(&mut self, at: u64, bytes: &[u8]) -> io::Result<()> {
+        self.file.write_at(at, bytes)?;
+        #[cfg(test)]
+        self.done(Wrote::At(at, bytes))?;
+        Ok(())
+    }
+
+    fn set_len(&mut self, length: u64) -> io::Result<()> {
+        self.file.set_len(length)?;
+        #[cfg(test)]
+        self.done(Wrote::Cut(length))?;
+        Ok(())
+    }
+}
+
 pub struct LiveWriter {
     path: PathBuf,
     source: String,
     capture: u32,
     known: Known,
-    file: Option<HourWriter<FileSink>>,
+    file: Option<HourWriter<Disk>>,
     begun: Option<(envelope::Identity, SessionStart)>,
     begun_raw: Vec<u8>,
     run: Option<Run>,
@@ -436,10 +508,16 @@ pub struct LiveWriter {
     pack: Option<Arc<Vec<u8>>>,
     kept: Option<Revision>,
     cycles: Cycles,
+    #[cfg(test)]
+    watch: Watch,
 }
 
 impl LiveWriter {
     pub fn open_with(path: &Path, source: &str, capture: u32, writers: Writers) -> io::Result<Self> {
+        Self::open_compacting(path, source, capture, writers, Cycles::new(CODEC), Kept::Through(None))
+    }
+
+    pub fn open_compacting(path: &Path, source: &str, capture: u32, writers: Writers, cycles: Cycles, kept: Kept) -> io::Result<Self> {
         let kinds = schema()?;
         let columns = kinds.iter().map(Vec::len).collect();
         let derived = writers.tables();
@@ -479,11 +557,16 @@ impl LiveWriter {
             saved: None,
             defined: false,
             pack: None,
-            kept: None,
-            cycles: Cycles::new(CODEC),
+            kept: match kept {
+                Kept::Through(revision) => revision,
+                Kept::Newest => None,
+            },
+            cycles,
+            #[cfg(test)]
+            watch: Watch::default(),
         };
         match fs::metadata(path) {
-            Ok(_) => writer.take_up()?,
+            Ok(_) => writer.take_up(kept == Kept::Newest)?,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
@@ -514,16 +597,8 @@ impl LiveWriter {
         self.saved
     }
 
-    pub fn keeps(&mut self, revision: Option<Revision>) {
-        self.kept = revision;
-    }
-
-    pub fn paced(&mut self, pace: Arc<dyn Pace>) {
-        self.cycles.paced(pace);
-    }
-
-    pub fn compacting(&mut self, cycles: Cycles) {
-        self.cycles = cycles;
+    pub fn kept(&self) -> Option<Revision> {
+        self.kept
     }
 
     pub fn compaction_running(&self) -> bool {
@@ -579,11 +654,24 @@ impl LiveWriter {
         Ok(hour_settings(self.capture_mode().ok_or_else(|| invalid("A recording's tables are declared once its session is known"))?))
     }
 
+    #[cfg(test)]
+    fn watched(&self, watch: Option<Box<dyn FnMut(Wrote<'_>) + Send>>) {
+        *self.watch.lock().expect("the watch of the recording's writes") = watch;
+    }
+
+    fn disk(&self, file: File) -> io::Result<Disk> {
+        Ok(Disk {
+            file: FileSink::new(file)?,
+            #[cfg(test)]
+            watch: Arc::clone(&self.watch),
+        })
+    }
+
     fn position(&self) -> Position {
         Position { segment: self.segments, read: self.read }
     }
 
-    fn take_up(&mut self) -> io::Result<()> {
+    fn take_up(&mut self, newest_kept: bool) -> io::Result<()> {
         let file = super::writer::open_for_writing(&held(), &self.path)?;
         let read: Arc<dyn ReadAt + Send + Sync> = Arc::new(reading(&self.path)?);
         let recording = match RecordingFile::open(read) {
@@ -628,26 +716,44 @@ impl LiveWriter {
             }
             self.defined = true;
         }
-        if self.finished {
-            return Ok(());
-        }
         let under_way = cursor.as_ref().is_some_and(|cursor| !cursor.finished);
         let settings = match self.known.sessions.last() {
             Some(session) => hour_settings(session.capture_mode),
             None => HourSettings { codec: CODEC, rules: CloseRules::START, cadence: Cadence::RECORDING, tables: Vec::new() },
         };
-        let (mut writer, caller) = HourWriter::resume(FileSink::new(file)?, &recording, settings, forms(self.pack.as_ref(), self.known.sessions.last().map(|session| &session.identity)))?;
-        self.cycles.taken_up(&mut writer)?;
-        let taken = self.cycles.newest().map_or_else(|| revision_of(recording.revision()), revision_of);
+        let (mut writer, caller) = HourWriter::resume(self.disk(file)?, &recording, settings, forms(self.pack.as_ref(), self.known.sessions.last().map(|session| &session.identity)))?;
         let ResumeState { source, capture, at, saved, identity, campaign: _, records: records_state, run, adapter, writers } = ResumeState::decode(&caller)?;
+        let own = source == self.source.as_bytes() && capture == self.capture;
+        if self.finished && !own {
+            if newest_kept {
+                self.kept = Some(revision_of(recording.revision()));
+            }
+            return Ok(());
+        }
+        self.cycles.taken_up(&mut writer)?;
+        let recording = match self.cycles.newest() {
+            Some(_) => RecordingFile::open(Arc::new(reading(&self.path)?))?,
+            None => recording,
+        };
+        let taken = revision_of(recording.revision());
+        if newest_kept {
+            self.kept = Some(taken);
+        }
         let mut refused = None;
-        let saved = match saved {
+        self.saved = match saved {
             Saved::No => None,
             Saved::This => Some(taken),
             Saved::Earlier(revision) => Some(revision),
         };
-        self.saved = saved;
-        if source != self.source.as_bytes() || capture != self.capture {
+        if self.finished {
+            drop(recording);
+            self.file = Some(writer);
+            let revision = self.cycle(taken, false)?;
+            self.cycle(revision, true)?;
+            self.file = None;
+            return Ok(());
+        }
+        if !own {
             if under_way {
                 return Err(invalid(format!(
                     "{}: its resume state is of capture {capture} of {}, which is under way in it; finish that session first",
@@ -1287,11 +1393,11 @@ impl LiveWriter {
         self.store.begin_run(first_hour);
     }
 
-    fn file(&mut self) -> io::Result<&mut HourWriter<FileSink>> {
+    fn file(&mut self) -> io::Result<&mut HourWriter<Disk>> {
         if self.file.is_none() {
             let forms = forms(self.pack.as_ref(), self.session().ok().map(|session| &session.identity));
             let file = super::writer::open_for_writing(held().create_new(true), &self.path)?;
-            let writer = HourWriter::create(FileSink::new(file)?, self.settings()?, forms)?;
+            let writer = HourWriter::create(self.disk(file)?, self.settings()?, forms)?;
             self.file = Some(writer);
         }
         Ok(self.file.as_mut().expect("created"))
@@ -1386,7 +1492,7 @@ impl LiveWriter {
         let floor = [self.kept, self.saved.filter(|saved| *saved != revision)].into_iter().flatten().map(|held| held.length).max().unwrap_or(0);
         self.cycles.floor(floor);
         let path = self.path.clone();
-        let reader = move |_: &FileSink| -> io::Result<Arc<dyn ReadAt + Send + Sync>> { Ok(Arc::new(reading(&path)?)) };
+        let reader = move |_: &Disk| -> io::Result<Arc<dyn ReadAt + Send + Sync>> { Ok(Arc::new(reading(&path)?)) };
         let Some(file) = self.file.as_mut() else { return Ok(revision) };
         let before = self.cycles.newest();
         if end {

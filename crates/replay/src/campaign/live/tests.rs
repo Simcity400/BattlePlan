@@ -27,9 +27,7 @@ impl Folder {
     }
 
     fn open_cycled(&self, capture: u32, cycles: Cycles) -> LiveWriter {
-        let mut writer = LiveWriter::open_with(&self.recording(), SOURCE, capture, recorder_derive::writers()).unwrap();
-        writer.compacting(cycles);
-        writer
+        LiveWriter::open_compacting(&self.recording(), SOURCE, capture, recorder_derive::writers(), cycles, super::Kept::Through(None)).unwrap()
     }
 
     fn recording(&self) -> PathBuf {
@@ -612,6 +610,170 @@ fn a_killed_writer_goes_on_from_its_newest_revision_to_the_unbroken_file() {
     assert!(resumed == expected, "a writer killed while letting go of the journal resumes to the unbroken file: {}", where_files_differ(&expected, &resumed));
 }
 
+#[derive(Default)]
+struct Writes {
+    began: Vec<u8>,
+    ops: Vec<(u8, u64, Vec<u8>)>,
+}
+
+type States = Arc<std::sync::Mutex<Writes>>;
+
+fn keeping_every_state(writer: &LiveWriter) -> States {
+    let states = States::new(std::sync::Mutex::new(Writes { began: fs::read(writer.path()).unwrap_or_default(), ops: Vec::new() }));
+    let kept = Arc::clone(&states);
+    writer.watched(Some(Box::new(move |wrote: Wrote<'_>| {
+        let op = match wrote {
+            Wrote::Appended(bytes) => (0, 0, bytes.to_vec()),
+            Wrote::Synced => (1, 0, Vec::new()),
+            Wrote::At(at, bytes) => (2, at, bytes.to_vec()),
+            Wrote::Cut(length) => (3, length, Vec::new()),
+        };
+        kept.lock().expect("the writes kept").ops.push(op);
+    })));
+    states
+}
+
+fn committed_prefix(bytes: &[u8]) -> Option<Vec<u8>> {
+    let read: Arc<dyn ReadAt + Send + Sync> = Arc::new(bytes.to_vec());
+    let length = RecordingFile::open(read).ok()?.revision().length as usize;
+    Some(bytes[..length].to_vec())
+}
+
+fn every_state_taken_up_finishes(states: &States, unbroken: &[u8], what: &str, written: &dyn Fn(&Folder), taken_up: &dyn Fn(&Folder) -> LiveWriter, capture: u32) -> usize {
+    let Writes { began, ops } = std::mem::take(&mut *states.lock().unwrap());
+    assert!(!ops.is_empty(), "{what}: the stretch writes");
+    let synced_at_start = committed_prefix(&began).unwrap_or_default();
+    let (mut bytes, mut synced) = (began, synced_at_start);
+    let mut taken: Vec<u64> = Vec::new();
+    let hash = |bytes: &Option<Vec<u8>>| {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        bytes.hash(&mut hasher);
+        hasher.finish()
+    };
+    for (op, (kind, at, written_bytes)) in ops.into_iter().enumerate() {
+        match kind {
+            0 => bytes.extend_from_slice(&written_bytes),
+            1 => synced.clone_from(&bytes),
+            2 => bytes[at as usize..at as usize + written_bytes.len()].copy_from_slice(&written_bytes),
+            _ => bytes.truncate(at as usize),
+        }
+        for (lost, survived) in [(false, &bytes), (true, &synced)] {
+            let committed = committed_prefix(survived);
+            if taken.contains(&hash(&committed)) {
+                continue;
+            }
+            taken.push(hash(&committed));
+            let folder = Folder::new(&format!("{what}-{lost}"));
+            written(&folder);
+            fs::write(folder.recording(), survived).unwrap();
+            let mut writer = taken_up(&folder);
+            let mut journal = Journal::open(&folder.journal(), capture);
+            journal.start(writer.segments()).unwrap();
+            assert_eq!(writer.advance(&mut journal, &mut Deciding::everything(false), &|| false).unwrap(), Progress::Finished, "{what}: stopped after operation {} (unsynced lost: {lost}), the session finishes", op + 1);
+            drop(writer);
+            let finished = fs::read(folder.recording()).unwrap();
+            assert!(finished == unbroken, "{what}: stopped after operation {} (unsynced lost: {lost}), taken up and finished, the file is the unbroken one: {}", op + 1, where_files_differ(unbroken, &finished));
+        }
+    }
+    taken.len()
+}
+
+fn records_before_its_finish(folder: &Folder, capture: u32, open: &dyn Fn(&Folder) -> LiveWriter) -> u32 {
+    let counted = std::cell::Cell::new(0_u32);
+    let mut writer = open(folder);
+    let mut journal = Journal::open(&folder.journal(), capture);
+    journal.start(writer.segments()).unwrap();
+    let progress = writer
+        .advance(&mut journal, &mut Deciding::everything(false), &|| {
+            counted.set(counted.get() + 1);
+            false
+        })
+        .unwrap();
+    assert_eq!(progress, Progress::Finished);
+    counted.get()
+}
+
+const TIMINGS: [Timing; 2] = [Timing::Inline, Timing::Background];
+
+fn compacted_every(timing: Timing) -> Cycles {
+    Cycles::new(CODEC).every(40).timed(timing)
+}
+
+#[test]
+fn a_recorder_stopped_after_any_write_or_sync_of_its_last_commit_or_its_end_takes_up_and_finishes_the_same_file() {
+    let mut records = vec![session(), branch(1, 100)];
+    records.extend(hours(1, 100..=220, 19));
+    records.push(detach(220));
+    let written = |folder: &Folder| fixtures::write_journal(&folder.journal(), 0, CAMPAIGN, &[records.clone()], true).unwrap();
+    for timing in TIMINGS {
+        let open = |folder: &Folder| LiveWriter::open_compacting(&folder.recording(), SOURCE, 0, recorder_derive::writers(), compacted_every(timing), super::Kept::Through(None)).unwrap();
+        let whole = Folder::new(&format!("ending-unbroken-{timing:?}"));
+        written(&whole);
+        let before_finish = records_before_its_finish(&whole, 0, &open);
+        let unbroken = fs::read(whole.recording()).unwrap();
+        assert!(compacted_through_every_hour(&whole.recording()).unwrap(), "{timing:?}: the unbroken session's end compacts through every hour");
+
+        let watched = Folder::new(&format!("ending-watched-{timing:?}"));
+        written(&watched);
+        let mut writer = open(&watched);
+        let mut journal = Journal::open(&watched.journal(), 0);
+        journal.start(writer.segments()).unwrap();
+        let seen = std::cell::Cell::new(0_u32);
+        let paused = writer
+            .advance(&mut journal, &mut Deciding::everything(false), &|| {
+                seen.set(seen.get() + 1);
+                seen.get() >= before_finish
+            })
+            .unwrap();
+        assert_eq!(paused, Progress::Paused, "{timing:?}: the writer stops with only the capture's finish left");
+        let states = keeping_every_state(&writer);
+        assert_eq!(writer.advance(&mut journal, &mut Deciding::everything(false), &|| false).unwrap(), Progress::Finished);
+        drop(writer);
+        assert!(fs::read(watched.recording()).unwrap() == unbroken, "{timing:?}: written again with a pause before its finish, the file is the same");
+        let taken = every_state_taken_up_finishes(&states, &unbroken, &format!("ending-{timing:?}"), &written, &open, 0);
+        assert!(taken > 2, "{timing:?}: the last commit and the end publish more than one revision ({taken} taken up)");
+    }
+}
+
+#[test]
+fn a_recorder_stopped_after_any_write_or_sync_of_a_later_capture_takes_up_at_its_session_s_floor_and_finishes_the_same_file() {
+    let mut first = vec![session(), branch(1, 100)];
+    first.extend(hours(1, 100..=160, 19));
+    first.push(detach(160));
+    let mut later = vec![session(), branch(2, 2_000)];
+    later.extend(hours(2, 2_000..=2_130, 23));
+    later.push(detach(2_130));
+    for timing in TIMINGS {
+        let begun = Folder::new(&format!("floor-begun-{timing:?}"));
+        fixtures::write_journal(&begun.journal(), 0, CAMPAIGN, &[first.clone()], true).unwrap();
+        let (writer, _, progress) = begun.write_cycled(0, &mut Deciding::everything(false), &|| false, compacted_every(timing));
+        assert_eq!(progress, Progress::Finished);
+        drop(writer);
+        let before = fs::read(begun.recording()).unwrap();
+        let floor = super::newest(&begun.recording()).unwrap().revision;
+        let settled = recording_format::writer::cycle::Settled::of(&opened(&begun.recording())).unwrap();
+        assert!(settled.from(false) < floor.length, "{timing:?}: the session's floor stands above the settled part, so it bounds the later capture's compactions");
+
+        let written = |folder: &Folder| fixtures::write_journal(&folder.journal(), 1, CAMPAIGN, &[later.clone()], true).unwrap();
+        let open = |folder: &Folder| LiveWriter::open_compacting(&folder.recording(), SOURCE, 1, recorder_derive::writers(), compacted_every(timing), super::Kept::Through(Some(floor))).unwrap();
+        let whole = Folder::new(&format!("floor-unbroken-{timing:?}"));
+        written(&whole);
+        fs::write(whole.recording(), &before).unwrap();
+        let mut writer = open(&whole);
+        let states = keeping_every_state(&writer);
+        let mut journal = Journal::open(&whole.journal(), 1);
+        journal.start(writer.segments()).unwrap();
+        assert_eq!(writer.advance(&mut journal, &mut Deciding::everything(false), &|| false).unwrap(), Progress::Finished);
+        let installed = writer.compactions().iter().filter(|outcome| matches!(outcome, Compaction::Installed { .. })).count();
+        assert!(installed > 2, "{timing:?}: the later capture is compacted while it is written ({installed} installs)");
+        drop(writer);
+        let unbroken = fs::read(whole.recording()).unwrap();
+        let taken = every_state_taken_up_finishes(&states, &unbroken, &format!("floor-{timing:?}"), &written, &open, 1);
+        assert!(taken > 4, "{timing:?}: the later capture publishes many revisions ({taken} taken up)");
+    }
+}
+
 fn reads_whole(path: &Path) {
     let Ok(file) = RecordingFile::open(Arc::new(File::open(path).unwrap())) else { return };
     for run in file.runs() {
@@ -1136,11 +1298,11 @@ mod definitions {
     }
 
     fn opened_writer(folder: &Folder, held: bool) -> LiveWriter {
-        let mut writer = LiveWriter::open_with(&folder.recording(), SOURCE, 0, leveled(recorder_derive::writers())).unwrap();
+        let mut cycles = Cycles::new(CODEC);
         if held {
-            writer.paced(Arc::new(HeldUntilNeeded { held: std::sync::Mutex::new(()), woken: std::sync::Condvar::new() }));
+            cycles.paced(Arc::new(HeldUntilNeeded { held: std::sync::Mutex::new(()), woken: std::sync::Condvar::new() }));
         }
-        writer
+        LiveWriter::open_compacting(&folder.recording(), SOURCE, 0, leveled(recorder_derive::writers()), cycles, crate::campaign::live::Kept::Through(None)).unwrap()
     }
 
     fn offering(facts: bool) -> Deciding {

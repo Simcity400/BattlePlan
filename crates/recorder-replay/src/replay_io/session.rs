@@ -580,8 +580,18 @@ impl Campaign {
             }
         };
         let source = source_of(session_dir)?;
-        let open = || LiveWriter::open_with(&path, &source, capture, recorder_derive::writers());
         let writing = read_writing(&campaign_dir)?;
+        let kept = match writing {
+            Some(writing) => live::Kept::Through(latest(writing.before, writing.saved)),
+            None => live::Kept::Newest,
+        };
+        let open = || {
+            let mut cycles = live::Cycles::new(live::CODEC);
+            if let Some(pace) = &self.pace {
+                cycles.paced(Arc::clone(pace));
+            }
+            LiveWriter::open_compacting(&path, &source, capture, recorder_derive::writers(), cycles, kept)
+        };
         let opened = match open() {
             Err(error)
                 if error.kind() == std::io::ErrorKind::InvalidData
@@ -599,31 +609,15 @@ impl Campaign {
             opened => opened,
         };
         let mut writer = opened.map_err(|error| failure(&path, error))?;
-        let kept = match writing {
-            Some(writing) => latest(writing.before, writing.saved),
-            None => {
-                let before = match &located {
-                    Some(path) => Some(
-                        live::newest(path)
-                            .map_err(|error| failure(path, error))?
-                            .revision,
-                    ),
-                    None => None,
-                };
-                write_writing(
-                    &campaign_dir,
-                    Writing {
-                        before,
-                        saved: None,
-                        discarding: false,
-                    },
-                )?;
-                before
-            }
-        };
-        writer.keeps(kept);
-        if let Some(pace) = &self.pace {
-            writer.paced(Arc::clone(pace));
+        if writing.is_none() {
+            write_writing(
+                &campaign_dir,
+                Writing {
+                    before: writer.kept(),
+                    saved: None,
+                    discarding: false,
+                },
+            )?;
         }
         note_restarts(session_dir, campaign, &mut writer)?;
         let mut journal = Journal::open(&campaign_dir, capture);

@@ -142,6 +142,24 @@ fn a_value_packed_at_any_width_reads_back_one_at_a_time_and_all_together() {
 }
 
 #[test]
+fn a_column_keeps_no_room_for_the_cells_of_an_hour_it_has_written() {
+    const KEYS: usize = 100_000;
+    let mut writer = FileWriter::create(Vec::new()).expect("a new recording");
+    let index = writer.begin_run(RUN, start(0)).expect("the run begins").declare(TableSpec::state(STATE, Refresh::Hourly, false, &[(ColumnKind::Number, Class::Hourly)]));
+    for hour in 0..48 {
+        let table = writer.run(RUN).expect("the run is open").state(index).expect("a state table");
+        let changed = if hour == 0 { KEYS } else { 10 };
+        for at in 0..changed {
+            let ordinal = table.born(key_of(at));
+            table.set(ordinal, 0, Cell::number(hour * 1_000 + at as i64));
+        }
+        writer.end_hour(RUN, hour as Hour).expect("the hour ends");
+        let room = writer.pending_room();
+        assert!(room < 64, "after hour {hour}, which wrote {changed} cells, the columns keep room for {room} cells they no longer hold");
+    }
+}
+
+#[test]
 fn a_64_bit_optional_is_written_as_a_number_and_its_none_as_missing() {
     assert_eq!(ColumnKind::of(replay_data::rows::Kind::OptionalI64), ColumnKind::Number);
     assert_eq!(ColumnKind::of(replay_data::rows::Kind::OptionalU64), ColumnKind::Number);
