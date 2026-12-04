@@ -363,6 +363,7 @@ impl Timeline {
 pub struct Index {
     pub analysis: Analysis,
     pub timelines: Vec<Timeline>,
+    pub scanned: usize,
 }
 
 #[cfg(test)]

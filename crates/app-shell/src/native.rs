@@ -48,6 +48,7 @@ pub struct Native {
     withheld: Option<String>,
     lives: Mutex<HashMap<u64, Result<(Arc<Live>, dataset::Facts), String>>>,
     map: OnceLock<Result<Arc<viewer::embed::on_reader::OnReader>, String>>,
+    commands: OnceLock<Arc<recording_facts::commands::Records>>,
 }
 
 pub struct Opened {
@@ -177,7 +178,7 @@ impl Native {
         let recording = Recording { id: campaign, revision: blake3::hash(&identity).to_hex().to_string(), path: path.to_owned(), name, player_slot, branches, notices: notices(&recorded) };
         let recorded = Arc::new(recorded);
         OPEN.lock().unwrap_or_else(PoisonError::into_inner).push(Arc::downgrade(&recorded));
-        Ok(Opened { native: Native { recorded, choices, main, withheld, lives: Mutex::default(), map: OnceLock::new() }, recording, identity, choices: chosen_runs })
+        Ok(Opened { native: Native { recorded, choices, main, withheld, lives: Mutex::default(), map: OnceLock::new(), commands: OnceLock::new() }, recording, identity, choices: chosen_runs })
     }
 
     pub fn reader(&self) -> &Reader {
@@ -190,6 +191,10 @@ impl Native {
 
     pub fn choices(&self) -> &Choices {
         &self.choices
+    }
+
+    fn commands(&self) -> Arc<recording_facts::commands::Records> {
+        Arc::clone(self.commands.get_or_init(|| Arc::new(self.recorded.commands())))
     }
 
     pub fn on_reader(&self) -> Result<Arc<viewer::embed::on_reader::OnReader>, String> {
@@ -222,7 +227,7 @@ impl Native {
     fn make_live(&self, branch: u64) -> Result<(Arc<Live>, dataset::Facts), String> {
         let reader = self.reader().clone();
         let line = reader.line(branch, &self.choices).map_err(|refused| format!("Couldn’t read the recording’s history {branch}: {refused}"))?;
-        let facts = dashboard_base::stamps::span("open: recorded facts", || dashboard_engine::facts::of(&reader, &line, Some(&self.recorded.identity), self.withheld.as_deref()));
+        let facts = dashboard_base::stamps::span("open: recorded facts", || dashboard_engine::facts::of(&reader, &line, Some(&self.recorded.identity), self.withheld.as_deref(), self.commands()));
         let on = Arc::new(OnReader::new(reader, line, facts.clone()));
         Ok((Arc::new(Live::on_reader(on, catalogue::dataset, catalogue::recorded_series)), facts))
     }
