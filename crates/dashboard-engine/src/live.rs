@@ -53,6 +53,19 @@ pub struct WindowAnswer {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Question {
+    pub request: Request,
+    pub instance: Instance,
+    pub at: At,
+}
+
+#[derive(Clone, Debug)]
+pub enum Reply {
+    Table(Result<Answer, Refusal>),
+    Window(Result<WindowAnswer, Refusal>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
     Gap(Gap),
     Outside { first: i32, last: i32 },
@@ -411,6 +424,19 @@ impl Live {
         }
     }
 
+    pub fn ask(&self, questions: &[Question], generation: &Generation) -> Vec<Reply> {
+        let _working = self.work.lock().unwrap_or_else(PoisonError::into_inner);
+        let tables: Vec<Ask> = questions.iter().filter(|q| q.request.window.is_none()).map(|q| Ask { instance: q.instance.clone(), at: q.at, sort: None, rows: None }).collect();
+        let mut tables = self.answered(&tables, generation, None).into_iter().map(|(answer, _)| answer);
+        questions
+            .iter()
+            .map(|q| match &q.request.window {
+                None => Reply::Table(tables.next().unwrap_or(Err(Refusal::Cancelled))),
+                Some(scope) => Reply::Window(self.windowed(&[WindowAsk { instance: q.instance.clone(), at: q.at, scope: scope.clone() }], generation).remove(0)),
+            })
+            .collect()
+    }
+
     pub fn deliver(&self, asks: &[(Instance, Request)], wanted: &Wanted) -> Vec<Delivery> {
         if !asks.iter().any(|(_, request)| wanted.wants(request)) {
             return Vec::new();
@@ -460,7 +486,7 @@ fn windowed_found(answer: Result<WindowAnswer, Refusal>, hour: i32) -> Option<Fo
     }
 }
 
-fn refusal_found(refusal: Refusal) -> Option<Found> {
+pub(crate) fn refusal_found(refusal: Refusal) -> Option<Found> {
     match refusal {
         Refusal::Gap(gap) => Some(Found::Failed(gap.reason.to_string())),
         Refusal::Outside { .. } => Some(Found::Outside),

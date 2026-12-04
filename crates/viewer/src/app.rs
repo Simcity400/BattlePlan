@@ -2566,6 +2566,25 @@ impl Viewer {
         self.live_map().and_then(|side| side.on_screen()).is_some_and(|on| on.loading())
     }
 
+    pub(crate) fn export_line(&self, branch: replay_data::BranchId) -> Option<Option<(recording::Revision, Option<recording::LineId>)>> {
+        let document = self.document.as_ref()?;
+        Some(document.playback.recording().reading().map(|on| (on.reader().revision(), on.line(branch).map(|line| line.id))))
+    }
+
+    pub(crate) fn export_side(&self, ask: crate::playhead_host::fixed_turn::ExportAsk) -> Option<crate::playhead_host::fixed_turn::Exported> {
+        Some(self.live_map()?.with_side_mut(|side| side.export(ask)))
+    }
+
+    pub(crate) fn export_painted(&self, branch: replay_data::BranchId, hour: i32, generation: u64, fraction: f64) -> bool {
+        let target = Playhead { branch, hour, fraction };
+        let overlay = self.live_map().is_none_or(|side| !side.products().overlay_coming()) || self.overlay_drawn_fraction == Some(fraction as f32);
+        self.placed == Some(Stamp { branch, hour, generation: Some(generation) })
+            && self.rendered.is_some_and(|rendered| rendered == target)
+            && !self.playing
+            && overlay
+            && self.picture_whole(target, false)
+    }
+
     fn live_map(&self) -> Option<&viewer_playback::side::SideThread> {
         self.playhead_map.as_ref().filter(|side| side.failure().is_none())
     }

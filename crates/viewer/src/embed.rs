@@ -351,12 +351,17 @@ impl Map {
     }
 
     pub fn frame(&mut self, view: View) -> Output {
+        let time = self.held().started.elapsed().as_secs_f64();
+        self.frame_at(view, time)
+    }
+
+    fn frame_at(&mut self, view: View, time: f64) -> Output {
         let held = self.held();
         let rect = view.area.points(view.pixels_per_point);
         let mut raw = egui::RawInput {
             screen_rect: Some(rect),
             max_texture_side: Some(held.state.device.limits().max_texture_dimension_2d as usize),
-            time: Some(held.started.elapsed().as_secs_f64()),
+            time: Some(time),
             focused: view.focused,
             events: std::mem::take(&mut held.events),
             ..Default::default()
@@ -479,6 +484,93 @@ impl Map {
 
     pub fn sound(&mut self, on: bool) {
         self.held().viewer.audio_focus = on;
+    }
+}
+
+pub const NO_MAP_IN_FRAME: &str = "The frame places no map";
+pub const NO_MAP_EXPORT: &str = "The map exports only a recording in the new format";
+pub const ANOTHER_LINE: &str = "The map reads another line or revision than the frame's";
+pub const LINES_DISAGREE: &str = "The frame and the map's line disagree on what the hour holds";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MapShot {
+    pub key: video_export::FrameKey,
+    pub branch: u64,
+    pub hour: i32,
+    pub next: Option<i32>,
+    pub fraction_bits: u64,
+    pub epoch: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Shot {
+    Picture(MapShot),
+    Absent(video_export::readiness::Missing),
+}
+
+fn waits(placement: video_export::schedule::frame_plan::PlacementKey, hour: i32, waits: Vec<crate::playhead_host::fixed_turn::ExportWait>) -> Vec<video_export::readiness::Waiting> {
+    use crate::playhead_host::fixed_turn::ExportWait;
+    use video_export::readiness::{Wait, Waiting};
+    waits
+        .into_iter()
+        .map(|wait| Waiting {
+            placement,
+            on: match wait {
+                ExportWait::Read { hour } => Wait::Answer { hour },
+                ExportWait::Layer { name, hour } => Wait::Layer { name: Arc::from(name), hour },
+                ExportWait::Overlay { hour } => Wait::Overlay { hour },
+                ExportWait::Painted { .. } => Wait::Picture { hour },
+            },
+        })
+        .collect()
+}
+
+impl Map {
+    pub fn export(&mut self, view: View, frame: &video_export::schedule::frame_plan::PlannedFrame, placement: video_export::schedule::frame_plan::PlacementKey, branch: u64) -> video_export::Readiness<Shot> {
+        use crate::playhead_host::fixed_turn::{ExportAsk, Exported};
+        use video_export::Readiness;
+        use video_export::readiness::{Failed, Missing, Wait, Waiting};
+        use video_export::schedule::frame_plan::ParticipantState;
+        let refused = |name: &str| Readiness::Failed(vec![Failed { placement: Some(placement), name: name.to_owned() }]);
+        let Some(participant) = frame.participant(placement) else { return Readiness::Failed(vec![Failed { placement: None, name: NO_MAP_IN_FRAME.to_owned() }]) };
+        let sample = match &participant.state {
+            ParticipantState::Absent(absent) => return Readiness::Ready(Shot::Absent(Missing { placement, hour: absent.source_hour, absence: absent.absence })),
+            ParticipantState::Ready(sample) => sample,
+        };
+        let hour = sample.source_hour;
+        let picture = || Readiness::Waiting(vec![Waiting { placement, on: Wait::Picture { hour } }]);
+        if let Some(failure) = self.failure() {
+            self.held().painting = None;
+            return refused(&failure);
+        }
+        let held = self.held();
+        held.painting = None;
+        match held.viewer.export_line(branch) {
+            None => return picture(),
+            Some(None) => return refused(NO_MAP_EXPORT),
+            Some(Some((revision, line))) if revision != participant.revision || line != Some(participant.line) => return refused(ANOTHER_LINE),
+            Some(Some(_)) => {}
+        }
+        let fraction = sample.pose_fraction;
+        let generation = frame.key.generation;
+        held.viewer.follow_sample(Sample { branch, position: f64::from(hour) + fraction, playing: false, hours_per_second: 0.0, generation });
+        let next = sample.next_pose_hour.filter(|_| fraction > 0.0);
+        let side = held.viewer.export_side(ExportAsk { generation, hour, next, reset: sample.motion.reset_continuity });
+        let stamp = match side {
+            None => return picture(),
+            Some(Exported::Ready(stamp)) => stamp,
+            Some(Exported::Waiting(outstanding)) => return Readiness::Waiting(waits(placement, hour, outstanding)),
+            Some(Exported::Absent(_)) => return refused(LINES_DISAGREE),
+            Some(Exported::Failed(names)) => return Readiness::Failed(names.into_iter().map(|name| Failed { placement: Some(placement), name }).collect()),
+            Some(Exported::Cancelled) => return Readiness::Cancelled,
+        };
+        self.frame_at(View { sample: None, ..view }, frame.virtual_time.elapsed_seconds);
+        let held = self.held();
+        if !held.viewer.export_painted(branch, hour, generation, fraction) {
+            held.painting = None;
+            return picture();
+        }
+        Readiness::Ready(Shot::Picture(MapShot { key: frame.key, branch, hour, next, fraction_bits: fraction.to_bits(), epoch: stamp.epoch }))
     }
 }
 
