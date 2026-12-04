@@ -27,20 +27,26 @@ pub enum Scope {
 pub struct Look {
     pub label: &'static str,
     pub unit: Option<&'static str>,
+    pub period: Option<&'static str>,
     pub scope: Scope,
 }
 
 impl Look {
     pub const fn country(label: &'static str, choose: &'static str, none: &'static str) -> Self {
-        Self { label, unit: None, scope: Scope::Country { choose, none } }
+        Self { label, unit: None, period: None, scope: Scope::Country { choose, none } }
     }
 
     pub const fn world(label: &'static str, missing: &'static str) -> Self {
-        Self { label, unit: None, scope: Scope::Owner { owner: "world", missing } }
+        Self { label, unit: None, period: None, scope: Scope::Owner { owner: "world", missing } }
     }
 
     pub const fn unit(mut self, unit: &'static str) -> Self {
         self.unit = Some(unit);
+        self
+    }
+
+    pub const fn period(mut self, period: &'static str) -> Self {
+        self.period = Some(period);
         self
     }
 }
@@ -232,7 +238,11 @@ pub fn build_named(look: &Look, form: Form, names_in_ring: bool, parts: Parts, h
     if let Some(unit) = look.unit {
         b.unit(unit);
     }
+    if let Some(period) = look.period {
+        b.period(TextValue::from_option(Some(period), reason(period)));
+    }
     b.whole(parts.whole);
+
     if let Some(why) = parts.unsplit.as_deref() {
         b.unsplit(why);
     }

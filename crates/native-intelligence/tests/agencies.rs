@@ -382,7 +382,13 @@ fn agency_comparison_view_shows_columns_options_and_withheld_defense() {
     let max_col = model.column("maximum").unwrap();
     assert_eq!(&*model.columns()[def_col].label, "Spy Shield");
     assert_eq!(model.spec().sort, Some((u16::try_from(def_col).unwrap(), Direction::Descending)));
-    assert_eq!(model.spec().top, Some(10));
+    assert_eq!(model.spec().top, None, "the comparison opens on every agency, as the old one did");
+    let by_active = view.options([("rank".to_owned(), OptionValue::Choice(Arc::from("active"))), ("top".to_owned(), OptionValue::Count(Some(2)))]).unwrap();
+    let ranked = program(&by_active, &state, &Population::default(), &Beside::NONE, 10).unwrap();
+    let active_col = ranked.column("active").unwrap();
+    assert_eq!((ranked.spec().sort, ranked.spec().top), (Some((u16::try_from(active_col).unwrap(), Direction::Descending)), Some(2)), "the top countries by the chosen measure");
+    assert_eq!(view.options(Vec::new()).unwrap().choice("rank"), "defense", "counter-intelligence by default");
+
     let row_k = model.rows().position(&RowKey::from("KRR#0")).unwrap();
     assert!(matches!(model.rows().cell(row_k, def_col), widget_table::TableCell::Text(TextValue::Known(t), _) if t.as_str() == "0.3"));
     let order: Vec<String> = widget_table::sorted_keys(&model, &widget_table::TableState::default()).iter().map(|k| k.as_str().to_owned()).collect();
