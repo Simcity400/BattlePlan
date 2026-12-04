@@ -482,7 +482,8 @@ fn share_state(rows: &[(Option<&str>, &str, Option<i64>)]) -> State {
 }
 
 fn shares(state: &State) -> (Option<i128>, Vec<(String, Option<i128>)>) {
-    let model = crate::territory_share::share(state, 9).unwrap();
+    let every = crate::territory_share::SHARE.options([("top".to_owned(), views::OptionValue::Count(None))]).unwrap();
+    let model = crate::territory_share::share_with(&every, state, 9).unwrap();
     let value = model.rows.column(widget_breakdown::col::VALUE).unwrap();
     let parts = model.rows.rows().iter().map(|row| (row.key.as_str().to_owned(), row.cells[value].value().and_then(widget_core::Value::exact).map(Fixed::units))).collect();
     (model.spec.0.whole.exact().map(Fixed::units), parts)
@@ -499,6 +500,13 @@ fn the_territory_share_is_each_countrys_part_of_the_world_with_the_land_no_count
     assert_eq!(shares(&worldless), (None, owned(&[("KAA#1", Some(6))])), "the world not recorded leaves the whole unknown and keeps each recorded country");
     let model = crate::territory_share::share(&all, 9).unwrap();
     assert_eq!((model.spec.0.form, &*model.spec.0.label), (widget_breakdown::Form::Parts, "Controlled"), "the share is drawn in the parts form");
+    assert_eq!(model.spec.0.period.as_ref().and_then(TextValue::text).map(|t| t.as_str()), Some("Share of world states"), "the denominator the old share named");
+    let keys: Vec<&str> = model.rows.rows().iter().map(|row| row.key.as_str()).collect();
+    assert_eq!(keys.last(), Some(&crate::territory_share::REST_OF_WORLD), "by default the top ten and the remainder: {keys:?}");
+    let occupied = crate::territory_share::SHARE.options([("rule".to_owned(), views::OptionValue::Choice(std::sync::Arc::from("occupied")))]).unwrap();
+    let model = crate::territory_share::share_with(&occupied, &all, 9).unwrap();
+    assert_eq!(model.spec.0.period.as_ref().and_then(TextValue::text).map(|t| t.as_str()), Some("Share of all occupied states"));
+
     let view = &crate::territory_share::SHARE;
     assert_eq!((view.kind, view.view, view.title, view.label), ("territory", "share", "Territory", "Share"), "the old app's kind, view, title and label");
     assert_eq!(view.hosted(), Ok(()));
