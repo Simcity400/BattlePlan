@@ -411,7 +411,7 @@ fn player_commands_on_every_line_read_as_the_older_format_reads_them_at_every_ho
                 let candidate = run.candidates.iter().find(|candidate| branch_of(candidate.run) == parent).unwrap();
                 choices.parents.insert(run.id, Some(Candidate { evidence: recording::Evidence::Chosen, ..*candidate }));
             }
-            let records = Arc::new(recorded.commands());
+            let records = Arc::new(recording_facts::commands::Records { sessions: recorded.sessions.clone(), branches: recorded.branches.clone(), controls: recorded.controls.clone() });
             let placer: Arc<recording_facts::commands::Placer> = Arc::new(|_, _, _| Vec::new());
             let old = commands_old(plays, chosen, &placer);
             for tip in reader.branches().tips(&choices) {
