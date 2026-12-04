@@ -269,6 +269,8 @@
   "textMinWidth": 128,
   "textMaxWidth": 340,
   "slimWidth": 48,
+  "columnMinWidth": 40,
+  "columnMaxWidth": 1000,
   "textWidth": 150,
   "wideWidth": 220,
   "actionWidth": 76,

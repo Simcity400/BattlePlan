@@ -18,6 +18,7 @@ pub mod playback;
 pub mod session;
 pub mod settings;
 pub mod snapshot;
+pub mod table;
 pub mod update;
 
 #[cfg(test)]

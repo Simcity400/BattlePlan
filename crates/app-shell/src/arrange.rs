@@ -102,6 +102,7 @@ pub struct Spot {
     pub title: String,
     pub rect: egui::Rect,
     pub controls: SpotControls,
+    pub table: Option<widget_table::Menu>,
 }
 
 pub fn editing(app: &App) -> Option<(&[Placement], &Panel)> {

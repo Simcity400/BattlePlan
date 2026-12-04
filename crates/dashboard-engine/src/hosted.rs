@@ -344,11 +344,12 @@ pub struct Presentation {
     pub zoom: u16,
     pub editing: bool,
     pub time_static: bool,
+    pub table: Option<widget_table::Saved>,
 }
 
 impl Default for Presentation {
     fn default() -> Self {
-        Self { title: None, icon: None, country: None, views: None, zoom: 100, editing: false, time_static: false }
+        Self { title: None, icon: None, country: None, views: None, zoom: 100, editing: false, time_static: false, table: None }
     }
 }
 
@@ -904,6 +905,13 @@ where
 
     fn set_presentation(&mut self, presentation: Presentation) {
         if self.presentation != presentation {
+            if presentation.table != self.presentation.table
+                && let Some(saved) = &presentation.table
+                && let Some(table) = (&mut self.panel as &mut dyn Any).downcast_mut::<Panel<widget_table::TableFamily>>()
+            {
+                let state = table.state().with_saved(saved);
+                table.set_state(state);
+            }
             self.panel.set_zoom(f32::from(presentation.zoom) / 100.0);
             self.presentation = presentation;
             self.panel.set_frame(frame(self.placement.view, self.decision.as_ref(), self.panel.frame().time, &self.presentation));

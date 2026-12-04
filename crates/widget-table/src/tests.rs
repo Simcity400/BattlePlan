@@ -331,7 +331,7 @@ fn a_narrow_table_hides_the_least_important_columns_first_and_scroll_mode_keeps_
     hidden.sort_unstable();
     assert_eq!(*hidden.last().unwrap(), 7, "the lowest priority hides first");
     let cx = kit.cx();
-    let natural: f32 = (1..m.columns().len()).map(|c| crate::fit::natural(&m, c, Some(2), &cx)).sum::<f32>() + crate::fit::rank_width(&m, &cx.styles.table).0;
+    let natural: f32 = (1..m.columns().len()).map(|c| crate::fit::natural(&m, c, Some(2), &cx)).sum::<f32>() + crate::fit::rank_width(&m, &crate::choices::Choices::default(), &cx.styles.table).0;
     let room = natural + natural;
     let wide = draw(&kit, &m, None, &TableState::default(), body(room, 200.0));
     assert!(wide.layout.fit.hidden.is_empty());
@@ -387,6 +387,12 @@ fn tree_rows_follow_their_parent_open_by_toggle_and_keep_product_order() {
     assert!(inf.value.as_ref().unwrap().spoken.contains("expanded"));
     let child = nodes.iter().find(|n| n.role == Role::Row && n.name.contains("Infantry 1936")).unwrap();
     assert!(child.value.as_ref().unwrap().spoken.contains("level 2"));
+    let table = nodes.iter().find(|n| n.role == Role::Table).unwrap();
+    assert_eq!(table.grid, Some(scene_marks::Grid::Table { rows: 6, columns: 2, tree: true }), "an expandable table is a tree grid that counts every row");
+    assert_eq!(inf.grid, Some(scene_marks::Grid::Row { index: 0, level: Some(1), expanded: Some(true) }), "an open parent says its level and that it is expanded");
+    assert_eq!(child.grid, Some(scene_marks::Grid::Row { index: 1, level: Some(2), expanded: None }), "a leaf child says its level and has no expanded state");
+    let marines = nodes.iter().find(|n| n.role == Role::Row && n.name.contains("Marines")).unwrap();
+    assert_eq!(marines.grid, Some(scene_marks::Grid::Row { index: 5, level: None, expanded: None }), "a row outside the tree is a plain row with its position");
     let mut s = s;
     s.list.focus = Some(TableTarget::Row(RowKey::from("inf/a")));
     let (s, _) = TableFamily::reduce(&m, &d2.layout, &s, &Input::Key { nav: Nav::Left, mods: Mods::default(), time_ms: 0 }, &cx);
@@ -641,6 +647,40 @@ fn fifteen_hundred_rows_place_and_speak_only_the_visible_window() {
     assert_eq!(rows, d.layout.placed.iter().filter(|p| !p.ghost).count());
     assert!(d.layout.placed[0].line > 0);
     assert_eq!(widget_core::Rows::len(&d.layout.rows(&m)), 1500);
+    let nodes = d.scene.semantics();
+    let table = nodes.iter().find(|n| n.role == Role::Table).unwrap();
+    assert_eq!(table.grid, Some(scene_marks::Grid::Table { rows: 1500, columns: 6, tree: false }), "the table counts every row, not only the placed window");
+    for p in d.layout.placed.iter().filter(|p| !p.ghost) {
+        let row = nodes.iter().find(|n| n.role == Role::Row && n.name == p.name).unwrap();
+        assert_eq!(row.grid, Some(scene_marks::Grid::Row { index: p.line as u32, level: None, expanded: None }), "{} says its place among all rows", p.name);
+    }
+}
+
+#[test]
+fn a_paged_logs_rows_count_and_place_the_rows_it_does_not_hold() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::log(200, None);
+    let date = t.date("date", "Date").id();
+    let event = t.text("event", "Event").id();
+    for i in 0..10 {
+        t.row(&format!("e{i}")).at(date, 100 + i).label(event, &format!("e{i}"));
+    }
+    t.paged(100, 200);
+    let m = t.build().unwrap().into_model();
+    let mut state = TableState::default();
+    state.list.scroll = 1_000_000.0;
+    let d = draw(&kit, &m, None, &state, body(800.0, 400.0));
+    let nodes = d.scene.semantics();
+    let table = nodes.iter().find(|n| n.role == Role::Table).unwrap();
+    assert_eq!(table.grid, Some(scene_marks::Grid::Table { rows: 310, columns: 2, tree: false }), "the hundred newer and two hundred older rows the window does not hold are counted");
+    let indexes: Vec<u32> = nodes
+        .iter()
+        .filter_map(|n| match n.grid {
+            Some(scene_marks::Grid::Row { index, .. }) => Some(index),
+            _ => None,
+        })
+        .collect();
+    assert!(!indexes.is_empty() && indexes.iter().all(|i| (100..110).contains(i)), "a held row's place counts the newer rows above it: {indexes:?}");
 }
 
 #[test]
@@ -1042,6 +1082,147 @@ proptest! {
         prop_assert_eq!(sorted_keys(&c, &TableState::default()), sorted_keys(&mb, &TableState::default()));
         prop_assert_eq!(TableModel::from_bytes(&mb.to_bytes()).unwrap(), mb);
     }
+}
+
+fn arb_choices() -> impl Strategy<Value = Choices> {
+    (0usize..6, prop::collection::vec(any::<bool>(), 3), prop::collection::vec(prop::option::of(40u16..=1000), 3), prop::option::of(any::<bool>()), 0usize..4, 0usize..4, prop::option::of(any::<bool>())).prop_map(
+        |(arrangement, hide, widths, names, density, bars, rank)| {
+            let keys = ["c", "a", "b"];
+            let orders = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+            let order: Vec<std::sync::Arc<str>> = orders[arrangement].iter().map(|&k| std::sync::Arc::from(keys[k])).collect();
+            let columns = keys
+                .iter()
+                .enumerate()
+                .map(|(k, key)| (std::sync::Arc::from(*key), ColumnChoice { shown: hide[k].then_some(false), names: if k == 0 { names } else { None }, width: widths[k] }))
+                .collect();
+            Choices {
+                density: [Some(scene_style::Density::Compact), Some(scene_style::Density::Normal), Some(scene_style::Density::Comfortable), None][density],
+                bars: [Some(BarsMode::Off), Some(BarsMode::Sorted), Some(BarsMode::All), None][bars],
+                rank,
+                order: order.into(),
+                columns: std::sync::Arc::new(columns),
+            }
+        },
+    )
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 64, ..ProptestConfig::default() })]
+
+    #[test]
+    fn a_widgets_choices_never_change_a_cells_value_and_never_clip_a_figure(s in arb_spec(30), choices in arb_choices()) {
+        let kit = Kit::new();
+        let m = model_of(&s);
+        let plain = draw(&kit, &m, None, &TableState::default(), body(3000.0, 4000.0));
+        let state = TableState { choices: std::sync::Arc::new(choices.clone()), ..TableState::default() };
+        let chosen = draw(&kit, &m, None, &state, body(3000.0, 4000.0));
+        let shown: Vec<usize> = chosen.layout.fit.cols.iter().map(|c| c.column).collect();
+        prop_assert_eq!(&shown, &choices.visible(&m), "the columns shown are the chosen ones in the chosen order");
+        prop_assert!(!shown.is_empty(), "the first column can never be hidden");
+        for p in chosen.layout.placed.iter().filter(|p| p.kind == PlacedKind::Row) {
+            let q = plain.layout.placed(&p.key).unwrap();
+            for cell in p.cells() {
+                let before = cell_of(q, cell.column);
+                prop_assert_eq!(&cell.printed, &before.printed, "column {} of {:?} printed another value", cell.column, p.key);
+                prop_assert_eq!(&cell.spoken, &before.spoken, "column {} of {:?} spoke another value", cell.column, p.key);
+            }
+            for c in [2usize, 3].into_iter().filter(|c| shown.contains(c)) {
+                for mark in marks_of(p, c) {
+                    if let Mark::Text { text, .. } = mark {
+                        prop_assert!(!text.truncated, "a figure in column {} of {:?} was cut at width {:?}", c, p.key, chosen.layout.fit.cols.iter().find(|x| x.column == c).map(|x| x.width));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn row_height_bars_and_rank_follow_the_widgets_choices() {
+    let kit = Kit::new();
+    let st = &kit.styles.table;
+    let m = big(12, 1, None);
+    let with = |choices: Choices| draw(&kit, &m, None, &TableState { choices: std::sync::Arc::new(choices), ..TableState::default() }, body(900.0, 600.0)).layout;
+    let plain = with(Choices::default());
+    assert_eq!(plain.panes[0].geo.base, st.row_height.get(scene_style::Density::Normal));
+    assert!(plain.fit.rank_w > 0.0 && plain.fit.cols.iter().any(|c| c.bars), "the view's own defaults: ranked, bars on every column");
+    let comfortable = with(Choices { density: Some(scene_style::Density::Comfortable), ..Choices::default() });
+    assert_eq!(comfortable.panes[0].geo.base, st.row_height.get(scene_style::Density::Comfortable));
+    assert_eq!(comfortable.density, scene_style::Density::Comfortable);
+    let quiet = with(Choices { bars: Some(BarsMode::Off), rank: Some(false), ..Choices::default() });
+    assert!(quiet.fit.cols.iter().all(|c| !c.bars), "bars off draws no bar behind any figure");
+    assert_eq!(quiet.fit.rank_w, 0.0, "the rank column is hidden");
+    let sorted = with(Choices { bars: Some(BarsMode::Sorted), ..Choices::default() });
+    let bars: Vec<usize> = sorted.fit.cols.iter().filter(|c| c.bars).map(|c| c.column).collect();
+    assert_eq!(bars, [2], "only the sorted column keeps its bars");
+    let unranked = tree();
+    let ranked = draw(&kit, &unranked, None, &TableState { choices: std::sync::Arc::new(Choices { rank: Some(true), ..Choices::default() }), ..TableState::default() }, body(600.0, 400.0)).layout;
+    assert!(ranked.fit.rank_w > 0.0, "a table the view leaves unranked shows its rank when chosen");
+}
+
+#[test]
+fn dragging_a_headers_edge_sets_its_columns_width_and_a_figure_column_never_narrows_past_its_figures() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let m = big(6, 1, None);
+    let state = TableState::default();
+    let d = draw(&kit, &m, None, &state, body(1200.0, 400.0));
+    let col = d.layout.fit.cols.iter().find(|c| c.column == 2).unwrap().clone();
+    let fitted = col.width - col.lead - col.trail;
+    let edge = TableTarget::Edge(m.columns()[2].key.clone());
+    let head = d.layout.heads.iter().find(|h| h.column == 2).unwrap().rect;
+    let over = d.scene.hit(Point::new(head.x1, f32::midpoint(head.y0, head.y1))).and_then(|k| d.picture.target(k));
+    assert_eq!(over, Some(Target::Body(edge.clone())), "the header's right edge is a drag target");
+    let hit = |at: f32| Some(widget_core::Hit { target: edge.clone(), rect: Rect::default(), local: Point::new(at, 0.0) });
+    let (s, intents) = TableFamily::reduce(&m, &d.layout, &state, &Input::Press { at: Point::new(500.0, 10.0), over: hit(500.0), button: Button::Primary }, &cx);
+    assert!(intents.is_empty() && s.resizing.is_some(), "the press starts a resize");
+    let (s, _) = TableFamily::reduce(&m, &d.layout, &s, &Input::Move { at: Point::new(560.0, 10.0), over: None }, &cx);
+    assert_eq!(s.choices.column("v0").width, Some((fitted + 60.0).round() as u16), "the width follows the pointer");
+    let (s, _) = TableFamily::reduce(&m, &d.layout, &s, &Input::Release { at: Point::new(560.0, 10.0), over: None, button: Button::Primary }, &cx);
+    assert!(s.resizing.is_none());
+    let wide = draw(&kit, &m, None, &s, body(1200.0, 400.0));
+    let after = wide.layout.fit.cols.iter().find(|c| c.column == 2).unwrap();
+    assert_eq!(after.width - after.lead - after.trail, (fitted + 60.0).round(), "the column is drawn at its set width and does not grow with spare room");
+    let (s, _) = TableFamily::reduce(&m, &wide.layout, &s, &Input::Press { at: Point::new(500.0, 10.0), over: hit(500.0), button: Button::Primary }, &cx);
+    let (s, _) = TableFamily::reduce(&m, &wide.layout, &s, &Input::Move { at: Point::new(-2000.0, 10.0), over: None }, &cx);
+    assert_eq!(s.choices.column("v0").width, Some(kit.styles.table.column_min_width as u16), "a drag stops at the narrowest width a column may be set to");
+    let narrow = draw(&kit, &m, None, &s, body(1200.0, 400.0));
+    let squeezed = narrow.layout.fit.cols.iter().find(|c| c.column == 2).unwrap();
+    assert!(squeezed.width - squeezed.lead - squeezed.trail >= crate::fit::natural(&m, 2, Some(2), &cx), "a figure column is never set narrower than its widest figure");
+    assert_eq!(s.choices.fitted(), Choices::default(), "fit all columns forgets every set width");
+}
+
+#[test]
+fn names_beside_a_flag_follow_the_columns_choice_and_the_spoken_name_never_changes() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let who = t.who("country", "Country").pinned().id();
+    let side = t.flags("side", "Side").id();
+    let n = t.figure("n", "Battles", Format::Integer).id();
+    t.row("ITA").who(who, Who::named("Italy").art(Art::new("flag:ITA", "ITA"))).flags(side, vec![Who::named("Germany").art(Art::new("flag:GER", "GER"))]).value(n, known(3)).country("ITA");
+    let m = t.build().unwrap().into_model();
+    let texts_in = |state: &TableState, column: usize| -> Vec<String> {
+        let d = draw(&kit, &m, None, state, body(900.0, 300.0));
+        let p = d.layout.placed(&RowKey::from("ITA")).unwrap();
+        marks_of(p, column).into_iter().filter_map(|mk| if let Mark::Text { text, .. } = mk { Some(glyphs(text)) } else { None }).collect()
+    };
+    let plain = TableState::default();
+    assert_eq!(texts_in(&plain, who.index()), ["Italy"], "a country column names its country by default");
+    assert!(texts_in(&plain, side.index()).is_empty(), "a flag column shows the flag alone by default");
+    let menu = Menu::of(&m, &plain);
+    assert_eq!(menu.columns.iter().map(|c| (c.key.to_string(), c.names)).collect::<Vec<_>>(), [("country".to_owned(), Some(true)), ("side".to_owned(), Some(false)), ("n".to_owned(), None)], "names are offered for the country column and flag columns only");
+    let swapped = TableState { choices: std::sync::Arc::new(Choices::default().named_as(&m.columns()[who.index()].key, false).named_as(&m.columns()[side.index()].key, true)), ..TableState::default() };
+    assert!(texts_in(&swapped, who.index()).is_empty(), "flag only");
+    assert_eq!(texts_in(&swapped, side.index()), ["Germany"], "the flag's country is named beside it");
+    let d = draw(&kit, &m, None, &swapped, body(900.0, 300.0));
+    let p = d.layout.placed(&RowKey::from("ITA")).unwrap();
+    assert_eq!(cell_of(p, who.index()).printed, "Italy", "a flag shown alone still speaks its country");
+    let first = Menu::of(&m, &plain);
+    let moved = first.moved("n", -1);
+    assert_eq!(moved.order.iter().map(|k| k.to_string()).collect::<Vec<_>>(), ["country", "n", "side"]);
+    let back = Menu::of(&m, &TableState { choices: std::sync::Arc::new(moved), ..TableState::default() }).moved("n", 1);
+    assert!(back.order.is_empty(), "moving a column back to the view's order stores no order");
+    assert!(!Menu::of(&m, &TableState { choices: std::sync::Arc::new(back), ..TableState::default() }).order_changed);
 }
 
 fn copy_of(m: &TableModel, l: &TableLayout, state: &TableState, kit: &Kit) -> Vec<Intent> {
@@ -1655,7 +1836,7 @@ fn a_log_does_not_reuse_the_order_of_a_keyed_table_with_an_equal_spec() {
     let make = |log: bool| {
         let mut t = if log { TableBuilder::log(5, None) } else { TableBuilder::new(5) };
         if !log {
-            t.by_date(true).product_order();
+            t.by_date(true).product_order().bars(BarsMode::Off);
         }
         let n = t.text("n", "Event").id();
         t.row("A").label(n, "First");
