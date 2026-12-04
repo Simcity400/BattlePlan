@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use playback_clock::Extent;
 
 use crate::check::{token, Explore};
-use crate::export::{Export, ExportConfig, ExportEffect, ExportEvent, Exporting, Output, Preview, Progress, Target, BUSY, UHD_LEFT_OUT};
+use crate::export::{Crop, Export, ExportConfig, ExportEffect, ExportEvent, Exporting, Output, Preview, Progress, Target, BAD_CROP, BUSY, UHD_LEFT_OUT};
 use crate::layout::{PageId, PlacementId};
 use crate::machine::{Ignored, Machine, Outcome};
 use crate::session::RecordingId;
@@ -74,13 +74,25 @@ fn a_reply_for_an_older_job_is_ignored_and_a_second_job_waits_for_the_first() {
 }
 
 #[test]
-fn an_edit_makes_the_preview_stale_and_an_invalid_one_is_refused() {
+fn an_edit_makes_the_preview_stale_except_a_crop_over_the_whole_frame_and_an_invalid_one_is_refused() {
     let mut export = Export::default();
     export.step(configure(0));
     let [ExportEffect::RenderPreview { token, .. }] = export.step(ExportEvent::Preview).effects()[..] else { panic!() };
     export.step(ExportEvent::PreviewShown { token });
     let odd = ExportConfig { width: 1279, ..ExportConfig::new(EXTENT) };
     assert_eq!(export.step(ExportEvent::Edit(odd)), Outcome::refuse("Width and height must be even numbers of pixels."));
+    let outside = ExportConfig { crop: Crop { x: 0.75, y: 0.0, width: 0.5, height: 0.5 }, ..ExportConfig::new(EXTENT) };
+    assert_eq!(export.step(ExportEvent::Edit(outside)), Outcome::refuse(BAD_CROP));
+    let crop = Crop { x: 0.25, y: 0.25, width: 0.5, height: 0.5 };
+    export.step(ExportEvent::Edit(ExportConfig { crop, ..ExportConfig::new(EXTENT) }));
+    assert!(matches!(export.state(), Exporting::Configuring { preview: Preview::Stale, .. }), "a crop changes the output frame's preview");
+    export.step(ExportEvent::Viewport([3200, 1800]));
+    let [ExportEffect::RenderPreview { token, ref job }] = export.step(ExportEvent::PreviewWhole).effects()[..] else { panic!() };
+    assert_eq!((job.config.crop, [job.config.width, job.config.height]), (Crop::FULL, [1280, 720]), "the whole frame is drawn uncropped, at the view's shape within the preview's bound");
+    export.step(ExportEvent::PreviewShown { token });
+    assert!(matches!(export.state(), Exporting::Configuring { preview: Preview::Whole, .. }));
+    export.step(ExportEvent::Edit(ExportConfig { crop: Crop::fit([3200, 1800], [1080, 1080]), ..ExportConfig::new(EXTENT) }));
+    assert!(matches!(export.state(), Exporting::Configuring { preview: Preview::Whole, .. }), "a crop drawn on the whole frame keeps that frame");
     export.step(ExportEvent::Edit(ExportConfig { fps: crate::export::Fps::Thirty, ..ExportConfig::new(EXTENT) }));
     assert!(matches!(export.state(), Exporting::Configuring { preview: Preview::Stale, .. }));
     assert_eq!(export.step(ExportEvent::Closed(RecordingId("r1".into()))), Outcome::Ignored(Ignored::NotNow));

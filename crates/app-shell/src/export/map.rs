@@ -201,7 +201,7 @@ mod tests {
         }
         let mut quiet = Quiet::default();
         for turn in 0..QUIET_TURNS * 3 {
-            assert!(!quiet.turn(false, waits(turn / (QUIET_TURNS - 1))), "a changed wait inside every bound keeps the map going");
+            assert!(!quiet.turn(false, waits(i32::try_from(turn / (QUIET_TURNS - 1)).unwrap())), "a changed wait inside every bound keeps the map going");
         }
     }
 }
