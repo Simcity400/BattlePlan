@@ -464,7 +464,6 @@ fn configure(surface: &wgpu::Surface<'_>, gpu: &Gpu, size: [u32; 2]) -> Result<(
 
 fn frames(window: Arc<Winit>, instance: wgpu::Instance, mut surface: wgpu::Surface<'static>, inputs: Receiver<Message>, wake: Sender<Message>, (build, script): (Build, Vec<crate::script::Action>), proxy: &EventLoopProxy<Back>, close: Arc<crate::update_host::CloseCoordinator>) -> Result<(), String> {
     let mut driver = Driver { proxy: Some(proxy.clone()), actions: script.into(), window: Some(Arc::clone(&window)), ..Driver::default() };
-    let _ = platform::meter::precise_thread_ns();
     let gpu = Gpu::new(&instance, Some(&surface), None)?;
     let mut state = window_state(&window, false);
     let mut scale = window.scale_factor() as f32;

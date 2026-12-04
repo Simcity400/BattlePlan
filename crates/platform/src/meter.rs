@@ -163,6 +163,7 @@ mod os {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use std::process::Child;
     use std::sync::OnceLock;
+    use std::time::{Duration, Instant};
     use windows_sys::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle, FILETIME, HANDLE, WAIT_OBJECT_0};
     use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX};
     use windows_sys::Win32::System::Threading::{
@@ -260,21 +261,35 @@ mod os {
         if ok == 0 { 0 } else { count }
     }
 
+    const RATE_WINDOW: Duration = Duration::from_millis(1);
+
+    static ANCHOR: OnceLock<(Instant, u64)> = OnceLock::new();
     static RATE: OnceLock<f64> = OnceLock::new();
 
-    pub fn calibrated() -> bool {
-        RATE.get().is_some()
+    fn ticks() -> u64 {
+        // SAFETY: the time-stamp counter is readable from user mode on every x86-64 processor Windows runs on.
+        unsafe { core::arch::x86_64::_rdtsc() }
+    }
+
+    fn mark() -> (Instant, u64) {
+        (Instant::now(), ticks())
+    }
+
+    pub fn anchor() {
+        ANCHOR.get_or_init(mark);
     }
 
     fn ns_per_cycle() -> f64 {
         *RATE.get_or_init(|| {
-            let (t0, c0) = (thread_cpu_ns(), cycles());
-            let mut spin = 0u64;
-            while thread_cpu_ns().saturating_sub(t0) < 250_000_000 {
-                spin = std::hint::black_box(spin.wrapping_add(1));
-            }
-            let (t1, c1) = (thread_cpu_ns(), cycles());
-            (t1 - t0) as f64 / (c1.saturating_sub(c0)).max(1) as f64
+            let (wall, tick) = *ANCHOR.get_or_init(mark);
+            let (now, ticked) = loop {
+                let (now, ticked) = mark();
+                if now.duration_since(wall) >= RATE_WINDOW {
+                    break (now, ticked);
+                }
+                std::hint::spin_loop();
+            };
+            now.duration_since(wall).as_nanos() as f64 / ticked.saturating_sub(tick).max(1) as f64
         })
     }
 
@@ -391,9 +406,7 @@ mod os {
         thread_cpu_ns()
     }
 
-    pub fn calibrated() -> bool {
-        false
-    }
+    pub fn anchor() {}
 
     pub fn memory() -> Memory {
         let Ok(status) = std::fs::read_to_string("/proc/self/status") else { return Memory::default() };
@@ -406,7 +419,7 @@ mod os {
     }
 }
 
-pub use os::{ProcessHandle, calibrated, lower_priority, memory, precise_thread_ns, process_cpu_ns, thread_cpu_ns};
+pub use os::{ProcessHandle, anchor, lower_priority, memory, precise_thread_ns, process_cpu_ns, thread_cpu_ns};
 
 #[cfg(test)]
 mod tests {
@@ -450,6 +463,20 @@ mod tests {
             let _ = self.0.kill();
             let _ = self.0.wait();
         }
+    }
+
+    #[test]
+    fn the_precise_thread_clock_is_fine_from_its_first_read() {
+        let before = thread_cpu_ns();
+        let first = precise_thread_ns();
+        let set_up = thread_cpu_ns().saturating_sub(before);
+        assert!(set_up < 100_000_000, "the first read of the precise thread clock spent {set_up} ns of this thread");
+        let mut next = precise_thread_ns();
+        while next == first {
+            next = precise_thread_ns();
+        }
+        let step = next - first;
+        assert!(step < 1_000_000, "the precise thread clock moved in a step of {step} ns");
     }
 
     #[test]

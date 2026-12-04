@@ -9,6 +9,7 @@ use dashboard_engine::Shown;
 use serde_json::{Map, Value, json};
 use widget_core::Body;
 
+use crate::passes::Pass;
 use crate::shell::Shell;
 
 pub const FRAME: Duration = Duration::from_nanos(16_666_667);
@@ -313,6 +314,50 @@ impl Work {
     }
 }
 
+#[derive(Default)]
+struct Passes {
+    rows: Vec<Value>,
+    columns: Vec<Vec<f64>>,
+    reads: u32,
+}
+
+impl Passes {
+    fn columns() -> Vec<String> {
+        let passes = Pass::ALL.iter().map(|pass| format!("{}CpuMs", pass.name()));
+        std::iter::once("frameCpuMs".to_owned()).chain(passes).chain(std::iter::once("answerWaitWallMs".to_owned())).collect()
+    }
+
+    fn add(&mut self, shell: &Shell) {
+        let passes = shell.passes();
+        let fine = |ns: u64| (ns as f64 / 1e3).round() / 1e3;
+        let cpu = std::iter::once(passes.frame_ns()).chain(Pass::ALL.iter().map(|pass| passes.cpu_ns(*pass))).map(fine);
+        let mut row: Vec<Option<f64>> = cpu.map(Some).collect();
+        row.push(passes.answer_wait().map(|wall| fine(u64::try_from(wall.as_nanos()).unwrap_or(u64::MAX))));
+        self.columns.resize_with(row.len(), Vec::new);
+        for (column, value) in self.columns.iter_mut().zip(&row) {
+            column.extend(*value);
+        }
+        self.reads = self.reads.max(passes.reads());
+        self.rows.push(json!(row));
+    }
+
+    fn report(mut self) -> Value {
+        let spreads: Map<String, Value> = Self::columns().into_iter().zip(self.columns.iter_mut()).map(|(name, column)| (name, spread(column))).collect();
+        json!({ "rowColumns": Self::columns(), "rows": self.rows, "spread": spreads, "clockReadsPerFrame": self.reads })
+    }
+}
+
+pub fn clock_read_ns() -> f64 {
+    const READS: u32 = 10_000;
+    let began = Instant::now();
+    let mut last = 0;
+    for _ in 0..READS {
+        last = std::hint::black_box(platform::meter::precise_thread_ns()).max(last);
+    }
+    std::hint::black_box(last);
+    began.elapsed().as_nanos() as f64 / f64::from(READS)
+}
+
 fn pending(shell: &Shell, census: Option<&Census>) -> Vec<Value> {
     let Some(census) = census else { return Vec::new() };
     let content = shell.dashboard.shown();
@@ -338,6 +383,7 @@ fn share(part: usize, whole: usize) -> Option<f64> {
 
 struct Settled {
     frames: u32,
+    passes: Passes,
     first_frame_ms: Option<f64>,
     same_frame: Option<(usize, usize)>,
     done_ms: Option<f64>,
@@ -349,11 +395,12 @@ struct Settled {
 fn settle(shell: &mut Shell, turn: &mut Turn<'_>, start: &Reading, seconds: f64, target: Option<i32>, first: Vec<AppEvent>) -> Result<Settled, String> {
     let mut pace = Pace::new();
     let mut first = Some(first);
-    let mut out = Settled { frames: 0, first_frame_ms: None, same_frame: None, done_ms: None, failed: None, since: BTreeMap::new(), last: None };
+    let mut out = Settled { frames: 0, passes: Passes::default(), first_frame_ms: None, same_frame: None, done_ms: None, failed: None, since: BTreeMap::new(), last: None };
     loop {
         let dt = pace.wait();
         turn(shell, dt, first.take().unwrap_or_default())?;
         out.frames += 1;
+        out.passes.add(shell);
         let elapsed = round(start.at.elapsed().as_secs_f64() * 1000.0);
         if let Some(why) = failed_open(shell) {
             out.failed = Some(why);
@@ -644,6 +691,7 @@ impl Session {
             "states": census.map(Census::states),
             "widgets": widgets,
             "reads": reads(shell),
+            "passes": settled.passes.report(),
         });
         self.insert(shell, name, &start, entry);
         Ok(())
@@ -657,6 +705,7 @@ impl Session {
         let mut passes = Map::new();
         for pass in ["cold", "warm"] {
             let (mut ms, mut frames, mut same, mut visible, mut stuck) = (Vec::new(), Vec::new(), 0, 0, Vec::new());
+            let mut frames_by_hour = Vec::new();
             for &hour in &hours {
                 let begun = Reading::now(shell);
                 let settled = settle(shell, turn, &begun, seconds, Some(hour), vec![playback(PlaybackEvent::Seek(hour))])?;
@@ -668,6 +717,7 @@ impl Session {
                 }
                 ms.push(settled.done_ms);
                 frames.push(settled.done_ms.map(|_| settled.frames));
+                frames_by_hour.push(settled.passes.report());
                 let (now, shown) = settled.same_frame.unwrap_or((0, 0));
                 same += now;
                 visible += shown;
@@ -676,6 +726,7 @@ impl Session {
             entry["frames"] = json!(frames);
             entry["sameFrameShare"] = json!(share(same, visible));
             entry["timedOutPending"] = json!(stuck);
+            entry["passes"] = json!(frames_by_hour);
             passes.insert(pass.into(), entry);
         }
         let mut entry = Value::Object(passes);
@@ -702,6 +753,7 @@ impl Session {
             let (mut exact, mut widget_frames, mut blank, mut unknown) = (0usize, 0usize, 0usize, 0usize);
             let mut per: BTreeMap<usize, Lag> = BTreeMap::new();
             let mut work = Work::default();
+            let mut passes = Passes::default();
             let mut lags: Vec<Option<usize>> = Vec::new();
             for (index, &hour) in hours.iter().enumerate() {
                 let dt = pace.wait();
@@ -710,6 +762,7 @@ impl Session {
                 presented(shell)?;
                 frame_ms.push(began.elapsed().as_secs_f64() * 1000.0);
                 work.add(shell);
+                passes.add(shell);
                 seen.insert(hour, index);
                 let census = census(shell, |shown| shown == hour);
                 for (at, standing) in &census.widgets {
@@ -762,6 +815,7 @@ impl Session {
                 "lagHours": spread(&mut lag_hours),
                 "presentMs": spread(&mut frame_ms),
                 "work": work.report(),
+                "passes": passes.report(),
                 "widgets": per.iter().map(|(at, lag)| json!({ "widget": widget(shell, *at), "exactShare": share(lag.exact, lag.frames), "maxLagFrames": lag.lag_frames, "maxLagHours": lag.lag_hours })).collect::<Vec<_>>(),
                 "settledAfterMs": after.done_ms,
                 "cpu": end.since(&begun),
@@ -787,6 +841,7 @@ impl Session {
             let (mut over, mut behind_frames, mut behind, mut widget_frames, mut frames) = (0usize, 0usize, 0usize, 0usize, 0usize);
             let mut last = from;
             let mut work = Work::default();
+            let mut passes = Passes::default();
             while begun.at.elapsed().as_secs_f64() < seconds {
                 let dt = pace.wait();
                 let began = Instant::now();
@@ -797,6 +852,7 @@ impl Session {
                 frame_ms.push(wall.as_secs_f64() * 1000.0);
                 frame_cpu_ms.push(shell.frame_cpu_ns() as f64 / 1e6);
                 work.add(shell);
+                passes.add(shell);
                 over += usize::from(wall > FRAME);
                 let Some(sample) = playhead(shell) else { continue };
                 last = sample.hour();
@@ -831,6 +887,7 @@ impl Session {
                 "frameMs": spread(&mut frame_ms),
                 "frameThreadCpuMsPerFrame": spread(&mut frame_cpu_ms),
                 "work": work.report(),
+                "passes": passes.report(),
                 "cpu": cpu,
             }));
         }
@@ -846,6 +903,7 @@ impl Session {
             "measure": VERSION,
             "build": if cfg!(debug_assertions) { "debug" } else { "release" },
             "cores": std::thread::available_parallelism().map(std::num::NonZero::get).ok(),
+            "clockReadNs": round(clock_read_ns()),
             "steps": self.report,
             "timeline": timeline(),
         });

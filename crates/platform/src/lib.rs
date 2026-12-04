@@ -1,6 +1,7 @@
 mod files;
 pub mod child;
 pub mod meter;
+pub mod wait;
 
 pub use files::refuse_overwriting;
 
