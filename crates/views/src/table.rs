@@ -1,7 +1,9 @@
+use std::sync::Arc;
+
 use dataset::State;
 use widget_core::model::{Cell, Table, Valid};
 use widget_core::{Direction, Reason, TextValue, Value};
-use widget_table::{Col, ColumnMut, TableBuilder, TableModel, Who, kind};
+use widget_table::{Col, ColumnMut, TableBuilder, TableModel, TipLine, Who, kind};
 
 use crate::common::{COUNTRIES, FOLLOW, TOP, contenders};
 use crate::{Options, Population};
@@ -92,17 +94,31 @@ fn who(t: &Table, row: usize, name: Option<usize>, paint: Option<usize>, art: Op
 }
 
 pub fn table(look: &TableLook, options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, String> {
-    built(look, None, options, state, population, hour)
+    built(look, None, &[], options, state, population, hour)
 }
 
 pub fn linked(look: &TableLook, link: &Link, options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, String> {
-    built(look, Some(link), options, state, population, hour)
+    built(look, Some(link), &[], options, state, population, hour)
 }
 
-fn built(look: &TableLook, link: Option<&Link>, options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, String> {
+pub fn tipped(look: &TableLook, tips: &[&str], options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, String> {
+    built(look, None, tips, options, state, population, hour)
+}
+
+fn tip(t: &Table, row: usize, column: usize, absent: &Reason) -> Option<TipLine> {
+    let spec = &t.columns()[column];
+    Some(match t.cell(row, column) {
+        Cell::Empty => return None,
+        Cell::Text(text) => TipLine::text(Arc::clone(&spec.label), text.clone()),
+        cell => TipLine::value(Arc::clone(&spec.label), cell.value().cloned().unwrap_or_else(|| Value::NotRecorded(absent.clone())), spec.format.clone()),
+    })
+}
+
+fn built(look: &TableLook, link: Option<&Link>, tips: &[&str], options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, String> {
     let t = &state.table;
     let column = |key: &str| t.column(key).ok_or_else(|| look.missing.to_owned());
     let absent = reason(look.absent);
+    let tipping = tips.iter().map(|key| column(key)).collect::<Result<Vec<usize>, String>>()?;
     let mut b = TableBuilder::new(hour);
     let first = b.who(if look.countries { "country" } else { "item" }, look.who).pinned().id();
     let mut columns: Vec<Column> = Vec::new();
@@ -193,6 +209,9 @@ fn built(look: &TableLook, link: Option<&Link>, options: &Options, state: &State
         }
         if let Some((link, subject)) = link.and_then(|link| Some((link, (link.subject)(key)?))) {
             r = r.detail(link.detail, &subject);
+        }
+        if !tipping.is_empty() {
+            r = r.tips(tipping.iter().filter_map(|&c| tip(t, i, c, &absent)).collect());
         }
         if look.countries {
             r.country(key.split_once('#').map_or(key, |(tag, _)| tag));
