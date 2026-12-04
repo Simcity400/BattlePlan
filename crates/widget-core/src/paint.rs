@@ -26,6 +26,14 @@ pub fn hatch(cx: &Ctx<'_>, radius: f32) -> Hatch {
     }
 }
 
+pub fn hatch_in(cx: &Ctx<'_>, line: Color, radius: f32) -> Hatch {
+    Hatch { pitch: cx.styles.frame.hatch_pitch, width: cx.stroke(StrokeRole::Hatch), radius, line, ground: Color::TRANSPARENT }
+}
+
+pub fn outline_in(cx: &Ctx<'_>, line: Color, radius: f32) -> RectStyle {
+    RectStyle::fill(Color::TRANSPARENT).radius(radius).stroke(cx.hairline(), line)
+}
+
 pub fn band<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, role: ColourRole, cx: &Ctx<'_>) {
     out.b.rect(key, rect, &RectStyle::fill(cx.ink(role)).radius(cx.radius(RadiusRole::Control)));
 }
@@ -67,6 +75,15 @@ pub struct LegendEntry {
     pub colour: Color,
     pub hatched: bool,
     pub dash: Option<(f32, f32)>,
+    pub pattern: Pattern,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Pattern {
+    #[default]
+    Solid,
+    Hatched,
+    Outlined,
 }
 
 pub fn legend_rows(entries: &[LegendEntry], width: f32, note: Option<&str>, cx: &Ctx<'_>) -> Vec<std::ops::Range<usize>> {
@@ -120,6 +137,10 @@ pub fn legend<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, entries: 
             let sw = Rect::from_size(x, (top + f32::midpoint(row_h, -l.swatch)).round(), l.swatch, l.swatch);
             if e.hatched {
                 out.b.hatch(k, sw, &hatch(cx, radius));
+            } else if e.pattern == Pattern::Hatched {
+                out.b.hatch(k, sw, &hatch_in(cx, e.colour, radius));
+            } else if e.pattern == Pattern::Outlined {
+                out.b.rect(k, sw, &outline_in(cx, e.colour, radius));
             } else if let Some(dash) = e.dash {
                 let y = f32::midpoint(sw.y0, sw.y1);
                 out.b.dashed(k, (Point::new(sw.x0, y), Point::new(sw.x1, y)), cx.stroke(StrokeRole::Series), e.colour, dash, 0.0);

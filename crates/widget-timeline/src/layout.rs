@@ -511,11 +511,11 @@ pub fn legend_entries(model: &TimelineModel, cx: &Ctx<'_>) -> Vec<LegendEntry> {
     let spec = &model.spec.0;
     let mut out = Vec::new();
     if !spec.gaps.is_empty() {
-        out.push(LegendEntry { label: widget_core::missing::RECORDING_GAP.to_owned(), colour: Color::TRANSPARENT, hatched: true, dash: None });
+        out.push(LegendEntry { label: widget_core::missing::RECORDING_GAP.to_owned(), colour: Color::TRANSPARENT, hatched: true, dash: None, pattern: widget_core::paint::Pattern::Solid });
     }
     for e in &spec.legend {
         let colour = e.paint.map_or_else(|| cx.ink(cx.styles.timeline.run_fill), |p| p.resolve(cx.tokens));
-        out.push(LegendEntry { label: said(&e.label, facts::LABEL).drawn, colour, hatched: false, dash: None });
+        out.push(LegendEntry { label: said(&e.label, facts::LABEL).drawn, colour, hatched: false, dash: None, pattern: widget_core::paint::Pattern::Solid });
     }
     out
 }

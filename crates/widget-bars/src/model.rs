@@ -48,6 +48,7 @@ pub struct BarsSpec {
     pub empty: Option<Arc<str>>,
     pub warnings: Arc<[Arc<str>]>,
     pub info: Option<Arc<str>>,
+    pub hatched: Arc<[Arc<str>]>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -80,12 +81,21 @@ impl Model for BarsModel {
     }
 
     fn check(&self) -> Result<(), Refusal> {
-        check(self.spec.0.form, &self.rows).map_err(Refusal::from)
+        check(self.spec.0.form, &self.rows).and_then(|()| hatched_parts(&self.spec.0.hatched, self.rows.columns())).map_err(Refusal::from)
     }
 
     fn admits(&self, d: &BarsDelta) -> Result<(), Refusal> {
         let form = d.spec.as_ref().map_or(self.spec.0.form, |s| s.form);
-        admits(form, &self.rows, self.spec.0.form, &d.rows).map_err(Refusal::from)
+        admits(form, &self.rows, self.spec.0.form, &d.rows).map_err(Refusal::from)?;
+        let hatched = d.spec.as_ref().map_or(&self.spec.0.hatched, |s| &s.hatched);
+        hatched_parts(hatched, d.rows.reset.as_ref().unwrap_or(&self.rows).columns()).map_err(Refusal::from)
+    }
+}
+
+fn hatched_parts(hatched: &[Arc<str>], columns: &[Column]) -> Result<(), BuildError> {
+    match hatched.iter().find(|k| !k.starts_with(col::PART) || !columns.iter().any(|c| c.key == **k)) {
+        Some(k) => Err(BuildError::UnknownPart(k.clone())),
+        None => Ok(()),
     }
 }
 
@@ -170,11 +180,16 @@ pub struct PartSpec {
     pub key: Arc<str>,
     pub label: Arc<str>,
     pub paint: Paint,
+    pub hatched: bool,
 }
 
 impl PartSpec {
     pub fn new(key: impl Into<Arc<str>>, label: impl Into<Arc<str>>, paint: Paint) -> Self {
-        Self { key: key.into(), label: label.into(), paint }
+        Self { key: key.into(), label: label.into(), paint, hatched: false }
+    }
+
+    pub fn hatched(self) -> Self {
+        Self { hatched: true, ..self }
     }
 }
 
@@ -462,6 +477,7 @@ impl BarsBuilder {
                 empty: None,
                 warnings: Arc::from([]),
                 info: None,
+                hatched: Arc::from([]),
             },
             table: Table::new(columns),
             error: None,
@@ -530,6 +546,7 @@ impl BarsBuilder {
         let at = at.min(columns.len());
         columns.splice(at..at, Self::part_columns(parts, format));
         self.table = Table::new(columns);
+        self.spec.hatched = parts.iter().filter(|p| p.hatched).map(|p| Arc::from(format!("{}{}", col::PART, p.key))).collect();
         self
     }
 
@@ -884,6 +901,7 @@ impl Codec for BarsSpec {
         w.opt(&self.empty, |w, s| w.str(s));
         w.list(&self.warnings, |w, s| w.str(s));
         w.opt(&self.info, |w, s| w.str(s));
+        w.list(&self.hatched, |w, s| w.str(s));
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -907,7 +925,8 @@ impl Codec for BarsSpec {
         let empty = r.opt(Reader::str)?;
         let warnings = r.list(Reader::str)?.into();
         let info = r.opt(Reader::str)?;
-        Ok(BarsSpec { form, axis, scale_max, axis_format, unit, caption, caption_right, left_header, right_header, readout_header, ranks, top, followed, unranked, unsplit, empty, warnings, info })
+        let hatched = r.list(Reader::str)?.into();
+        Ok(BarsSpec { form, axis, scale_max, axis_format, unit, caption, caption_right, left_header, right_header, readout_header, ranks, top, followed, unranked, unsplit, empty, warnings, info, hatched })
     }
 }
 

@@ -415,6 +415,19 @@ fn a_segmented_race_sizes_each_part_against_the_recorded_total_and_greys_the_una
     assert!((bars[0].to.x1 - 40.0).abs() < 0.5, "{:?}", bars[0]);
     let grey = kit.cx().ink(ColourRole::Missing);
     assert!(p.marks.iter().any(|m| matches!(m, Mark::Bar { axis: 0, rect, colour, .. } if *colour == grey && (rect.from.x0 - 40.0).abs() < 0.5 && (rect.from.x1 - 100.0).abs() < 0.5)), "{:?}", p.marks);
+
+    let parts = [PartSpec::new("a", "Alpha", Paint::Series(0)), PartSpec::new("b", "Damaged alpha", Paint::Series(0)).hatched()];
+    let mut b = BarsBuilder::race_with_parts(1, "Total", Format::Integer, &parts);
+    b.scale_max(Fixed::integer(100));
+    b.row("r", who("Region", 1), known(100)).parts([(Arc::from("a"), known(70)), (Arc::from("b"), known(30))]);
+    let m = b.build().unwrap();
+    assert_eq!(&*m.spec.0.hatched, [Arc::from("part:b")], "the hatched part is named in the spec");
+    assert_eq!(BarsModel::from_bytes(&m.to_bytes()).unwrap().spec.0.hatched, m.spec.0.hatched, "and kept through the codec");
+    let l = layout_of(&kit, &m, None, 600.0, 200.0);
+    let p = &l.visible[0];
+    let alpha = Paint::Series(0).resolve(kit.cx().tokens);
+    assert_eq!(bar_rects(p).len(), 1, "the undamaged part is a filled bar: {:?}", p.marks);
+    assert!(p.marks.iter().any(|m| matches!(m, Mark::Hatched { axis: 0, rect, hatch } if hatch.line == alpha && (rect.from.x0 - 70.0).abs() < 0.5 && (rect.from.x1 - 100.0).abs() < 0.5)), "the damaged part is hatched in its own colour: {:?}", p.marks);
 }
 
 #[test]
@@ -1414,7 +1427,7 @@ fn partial(v: i64) -> Value {
 fn finite(m: &Mark) -> bool {
     let rect = |r: &scene_marks::Tween<Rect>| [r.from, r.to].iter().all(|r| [r.x0, r.y0, r.x1, r.y1].iter().all(|v| v.is_finite()));
     match m {
-        Mark::Bar { rect: r, .. } | Mark::Outline { rect: r, .. } => rect(r),
+        Mark::Bar { rect: r, .. } | Mark::Hatched { rect: r, .. } | Mark::Outline { rect: r, .. } => rect(r),
         Mark::Tick { x, .. } => x.from.is_finite() && x.to.is_finite(),
         Mark::Text { origin, .. } => [origin.from, origin.to].iter().all(|p| p.x.is_finite() && p.y.is_finite()),
         Mark::Band { rect: r, .. } | Mark::Focus { rect: r } | Mark::Art { rect: r, .. } | Mark::Rule { rect: r, .. } => [r.x0, r.y0, r.x1, r.y1].iter().all(|v| v.is_finite()),
@@ -2562,4 +2575,42 @@ fn a_bars_view_gives_one_information_line_laid_out_under_its_bars_spoken_and_exp
     panel.rebuild(&cx, Fades::NONE);
     let r = panel.scene().last_reconcile();
     assert_eq!((r.groups_kept, r.records_built), (r.groups, 0), "an unchanged frame with a line builds nothing: {r:?}");
+}
+
+#[test]
+fn a_hatched_part_is_drawn_hatched_in_its_own_colour_keyed_in_the_legend_named_in_the_hover_and_refused_when_it_names_no_part() {
+    use widget_core::paint::Pattern;
+    let kit = Kit::new();
+    let parts = [PartSpec::new("mil", "Military", Paint::Series(2)), PartSpec::new("mil.damaged", "Damaged Military", Paint::Series(2)).hatched(), PartSpec::new("civ", "Civilian", Paint::Series(4))];
+    let mut b = BarsBuilder::shares(9, "Factories", Format::Integer, &parts);
+    b.share_row("GER", who("German Reich", 0), known(100), [(Arc::from("mil"), known(50)), (Arc::from("mil.damaged"), known(20)), (Arc::from("civ"), known(30))]);
+    let m = b.build().unwrap().into_model();
+    assert_eq!(&*m.spec.0.hatched, [Arc::from("part:mil.damaged")]);
+    assert_eq!(BarsModel::from_bytes(&m.to_bytes()).unwrap(), m, "the hatched part round-trips through bytes");
+    let d = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 680.0, 220.0));
+    let own = Paint::Series(2).resolve(kit.cx().tokens);
+    let p = d.layout.placed(&RowKey::from("GER")).unwrap();
+    let hatched: Vec<_> = p.marks.iter().filter_map(|mk| if let Mark::Hatched { hatch, .. } = mk { Some(hatch) } else { None }).collect();
+    assert_eq!(hatched.len(), 1, "one hatched span: {:?}", p.marks);
+    assert_eq!((hatched[0].line, hatched[0].ground), (own, scene_marks::Color::TRANSPARENT), "in the part's own colour on a clear ground, never the missing-data hatch");
+    assert_eq!(bar_rects(p).len(), 2, "the other parts stay filled: {:?}", p.marks);
+    let legend = &d.layout.legend.as_ref().expect("a shares legend").1;
+    let keyed: Vec<(&str, Pattern, bool)> = legend.iter().map(|e| (e.label.as_str(), e.pattern, e.hatched)).collect();
+    assert_eq!(keyed, [("Military", Pattern::Solid, false), ("Damaged Military", Pattern::Hatched, false), ("Civilian", Pattern::Solid, false)], "the legend keys the hatched part in its own colour");
+    assert_eq!(legend[1].colour, own);
+    let hatches = d.scene.draw_list().into_iter().filter(|(r, _)| r.kind == scene_marks::record::kind::HATCH).count();
+    assert_eq!(hatches, 2, "the drawn picture, which the export renders, holds the bar's hatch and the legend's");
+    assert_eq!(shown_as(&m, &d.layout, "GER", "part:mil.damaged share"), Some(Shown::Exact), "the reading names the hatched part as drawn");
+    let tip = crate::tooltip(&m, &d.layout, &BarTarget::Part(RowKey::from("GER"), Arc::from("part:mil.damaged"))).unwrap();
+    let row = tip.rows.iter().find(|r| r.label == "Damaged Military").unwrap_or_else(|| panic!("the hover names the hatched part: {:?}", tip.rows));
+    assert!(matches!(&row.value, TipValue::Figure(f) if f.starts_with("20 (")) && row.tone == widget_core::tooltip::Tone::Positive, "its count and share, lit as the hovered part: {:?}", tip.rows);
+
+    let mut ghost = m.clone();
+    ghost.spec.0.hatched = Arc::from([Arc::from("part:nuclear")]);
+    let refused = Valid::new(ghost.clone()).expect_err("a hatched key naming no part is refused");
+    assert!(refused.to_string().contains("part:nuclear"), "{refused}");
+    let delta = m.diff(&ghost);
+    assert!(m.admits(&delta).is_err(), "and a delta that hatches a part the model does not hold");
+    let plain = BarsBuilder::shares(9, "Factories", Format::Integer, &parts[..1]).build().unwrap().into_model();
+    assert!(plain.spec.0.hatched.is_empty(), "nothing is hatched unless a part asks");
 }

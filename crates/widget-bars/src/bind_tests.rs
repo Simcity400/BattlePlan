@@ -189,6 +189,23 @@ fn a_mix_splits_the_whole_into_its_recorded_parts_and_withholds_unsplit_rows() {
     let sov = model.rows.position(&RowKey::from("SOV")).unwrap();
     assert_eq!(model.rows.cell(sov, infantry).value().unwrap().kind(), ValueKind::NotRecorded);
     assert_eq!(kind(&model, "ITA", col::WHOLE), ValueKind::NotRecorded);
+    assert!(model.spec.0.hatched.is_empty(), "no part is hatched unless the bind names it");
+
+    let mut t = Table::new(vec![
+        Column::new("name", "name"),
+        Column::new("paint", "paint"),
+        Column::new("art", "art"),
+        Column::new("battalions", "Battalions"),
+        Column::new("part:mil", "Military"),
+        Column::new("part:mil.damaged", "Damaged Military"),
+        Column::new("part:civ", "Civilian"),
+    ]);
+    t.push(RowKey::from("GER"), vec![name("German Reich"), Cell::Paint(Paint::Series(2)), Cell::Empty, known(100), known(50), known(20), known(30)]).unwrap();
+    let bind = Bind { hatched: vec![Arc::from("part:mil.damaged")], ..Bind::shares("battalions", Parts::Prefix(Arc::from("part:"))) };
+    let model = project(&bind, &t, 300).unwrap();
+    let parts: Vec<(&str, Option<Paint>)> = model.rows.columns().iter().filter(|c| c.key.starts_with(col::PART)).map(|c| (&*c.label, c.paint)).collect();
+    assert_eq!(parts, [("Military", Some(Paint::Series(0))), ("Damaged Military", Some(Paint::Series(0))), ("Civilian", Some(Paint::Series(1)))], "a hatched part takes the colour of the part before it and the next part keeps its own");
+    assert_eq!(&*model.spec.0.hatched, [Arc::from("part:part:mil.damaged")], "the bind's hatched column is the model's hatched part");
 }
 
 #[test]
