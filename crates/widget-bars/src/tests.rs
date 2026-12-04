@@ -1371,6 +1371,13 @@ fn a_one_sided_pair_row_focuses_and_explains_the_side_it_has() {
     let tip = crate::tooltip(&m, l, &BarTarget::Opponent(RowKey::from("s"), Some(RowKey::from("P")))).expect("tooltip");
     assert_eq!(tip.title, "Rival");
     assert!(tip.rows.iter().all(|r| !matches!(&r.value, TipValue::Pending(x) if x.contains("name still loading"))), "{:?}", tip.rows);
+
+    let mut b = BarsBuilder::opponents(1, "Casualties", Format::Integer);
+    b.pair_row("r", None, Some(("O", who("Other", 3), known(5)))).detail("detail:war");
+    p.set_model(b.build().unwrap(), None);
+    p.rebuild(&cx, Fades::NONE);
+    nav(&mut p, &cx, widget_core::Nav::Home);
+    assert_eq!(p.key(&cx, widget_core::Nav::Activate, widget_core::Mods::default(), 0), vec![widget_core::Intent::OpenDetail(widget_core::family::Open::new("detail:war", "O"))], "the facing side opens its own member, not the row's");
 }
 
 #[test]
