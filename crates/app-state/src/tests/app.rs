@@ -1063,15 +1063,15 @@ fn a_tables_choices_are_saved_with_its_layout_read_back_and_reset_with_the_widge
         })
         .expect("the choice is written with the layout");
     let read: crate::layout::PagesDocument = serde_json::from_str(&written).unwrap();
-    assert_eq!(read.shown().layout().placements[0].table, chosen, "the table's choices come back from the saved layout");
+    assert_eq!(*read.shown().layout().placements[0].table, chosen, "the table's choices come back from the saved layout");
     app.step(AppEvent::LayoutsWrite(SaveEvent::Written(token)));
     app.step(AppEvent::ResetWidget(id));
     assert!(app.pages().placements()[0].table.is_empty(), "the widget's reset returns its table to the view's defaults");
     app.step(AppEvent::Frames(FramesEvent::Undo));
-    assert_eq!(app.pages().placements()[0].table, chosen, "and its undo brings them back");
+    assert_eq!(*app.pages().placements()[0].table, chosen, "and its undo brings them back");
     let narrow = TableChoices { columns: [("a".to_owned(), ColumnChoice { width: Some(20), ..ColumnChoice::default() })].into(), ..TableChoices::default() };
     assert_eq!(app.step(AppEvent::Frames(FramesEvent::Set(id, Change::Table(narrow)))), Outcome::refuse(COLUMN_WIDTH));
-    assert_eq!(app.pages().placements()[0].table, chosen, "a refused width changes nothing");
+    assert_eq!(*app.pages().placements()[0].table, chosen, "a refused width changes nothing");
 }
 
 #[test]

@@ -284,6 +284,13 @@ impl<F: Family> Panel<F> {
         &self.state
     }
 
+    pub fn set_state(&mut self, state: F::State) {
+        if state != self.state {
+            self.state = state;
+            self.dirty = true;
+        }
+    }
+
     pub fn layout(&self) -> Option<&F::Layout> {
         self.laid.as_ref().map(|l| &l.layout)
     }

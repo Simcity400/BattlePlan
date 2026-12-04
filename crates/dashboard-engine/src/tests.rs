@@ -845,6 +845,12 @@ fn a_widget_is_matched_by_the_key_its_host_gives_so_identical_widgets_keep_their
     page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
     assert_eq!((sort(&page, 0), sort(&page, 1)), (None, None), "the right table keeps its own state, not the removed middle one's");
     assert_eq!(page.hosted(1).placement().key, 3);
+    let saved = widget_table::Saved { choices: std::sync::Arc::new(widget_table::Choices { rank: Some(true), ..widget_table::Choices::default() }), sort: Some((std::sync::Arc::from("part:infantry"), widget_core::Direction::Ascending)) };
+    page.set_presentation(1, crate::Presentation { table: Some(saved.clone()), ..crate::Presentation::default() });
+    assert_eq!(page.panel_of::<TableFamily>(1).unwrap().state().saved(), saved, "a layout's saved sort and choices become the table's own");
+    assert_eq!(page.panel_of::<TableFamily>(0).unwrap().state().saved(), widget_table::Saved::default(), "and no other table's");
+    page.set_presentation(1, crate::Presentation { table: Some(widget_table::Saved::default()), ..crate::Presentation::default() });
+    assert_eq!(page.panel_of::<TableFamily>(1).unwrap().state().saved(), widget_table::Saved::default(), "a reset widget returns its table to the view's defaults");
 }
 
 #[test]
@@ -1241,6 +1247,7 @@ fn presentation_sets_custom_title_country_chip_and_zoom_without_dropping_view_sw
             zoom: 150,
             editing: true,
             time_static: false,
+            table: None,
         },
     );
     page.update(&kit.cx(), &at, 1.0 / 60.0, Fades::NONE, |_, _| {});

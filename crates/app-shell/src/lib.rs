@@ -41,6 +41,8 @@ pub mod shell;
 pub mod shield_flag;
 pub mod snapshot;
 pub mod style;
+pub mod table_choices;
+pub mod table_menu;
 pub mod theme_file;
 pub mod update_host;
 pub mod watch;

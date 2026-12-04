@@ -300,6 +300,14 @@ fn nodes(l: &TableLayout, p: &Placed, index: Option<u32>, base: Key, out: &mut O
                     parts.push(format!("{} {by} by the next reading", if next < p.rank { "up" } else { "down" }));
                 }
             }
+            if p.level > 1 {
+                parts.push(format!("level {}", p.level));
+            }
+            match p.open {
+                Some(true) => parts.push("expanded".to_owned()),
+                Some(false) => parts.push("collapsed".to_owned()),
+                None => {}
+            }
             let printed = if p.rank > 0 && l.fit.rank_w > 0.0 { p.rank.to_string() } else { String::new() };
             node = node.value(printed, parts.join("; "));
         }
