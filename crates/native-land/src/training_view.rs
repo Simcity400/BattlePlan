@@ -16,13 +16,14 @@ const WAVES: &str = "Serial waves remaining";
 const CONTINUOUS: &str = "Continuous";
 const PRIORITY: &str = "Equipment priority";
 const EXILE: &str = "Government in exile";
+pub const LOCATION: &str = "Location";
 const CLOSED: &str = "Closed";
 const YES: &str = "Yes";
 
 pub fn queue(options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, String> {
     let tag = chosen::tag(options, CHOOSE)?;
     let t = &state.table;
-    let c: Vec<usize> = ["country", "parent", "name", "counter", "divisions", "training", "equipment", "manpower", "needed", "priority", "ordinal", "waves", "closed", "exile"].iter().map(|key| t.column(key).ok_or_else(|| MISSING.to_owned())).collect::<Result<_, _>>()?;
+    let c: Vec<usize> = ["country", "parent", "name", "counter", "divisions", "training", "equipment", "manpower", "needed", "priority", "ordinal", "waves", "closed", "exile", "location"].iter().map(|key| t.column(key).ok_or_else(|| MISSING.to_owned())).collect::<Result<_, _>>()?;
     let chosen_rows = chosen::rows(t, c[0], tag)?;
     let parent_of = |row: usize| chosen::text(t, row, c[1]).text().map(|p| p.as_str().to_owned());
     let place = |row: usize| (chosen::number(t, row, c[10]).is_none(), chosen::number(t, row, c[10]), t.rows()[row].key.as_str().to_owned());
@@ -90,6 +91,7 @@ fn order_tips(t: &Table, row: usize, c: &[usize], priority: &TextValue) -> Vec<T
         waves if waves.measured().is_some_and(Fixed::is_negative) => TipLine::text(WAVES, Text::new(CONTINUOUS).map_or_else(|_| TextValue::NotRecorded(chosen::absent()), TextValue::Known)),
         waves => TipLine::value(WAVES, waves, Format::Integer),
     });
+    tips.push(TipLine::text(LOCATION, chosen::text(t, row, c[14])));
     tips.push(TipLine::text(PRIORITY, priority.clone()));
     if let Cell::Text(exile) = t.cell(row, c[13]) {
         tips.push(TipLine::text(EXILE, exile.clone()));

@@ -540,9 +540,12 @@ const NO_LINES: u32 = 5;
 const GRADUATED: u32 = 3;
 
 fn training_campaign() -> Campaign {
-    use replay_data::rows::{DeploymentConveyorRow, DeploymentLineRow, DeploymentManpowerRow};
+    use replay_data::rows::{DeploymentConveyorRow, DeploymentLineRow, DeploymentManpowerRow, ProvinceNameRow, ProvinceRow, StateRow};
     let recording = recording(1, |s, h| {
         holders!(s);
+        snapshot(s, TableId::Provinces, &[ProvinceRow { id: 10, ..ProvinceRow::default() }]);
+        snapshot(s, TableId::ProvinceNames, &[ProvinceNameRow { province: 10, name: if h < 2 { b"Vorn Crossing".to_vec() } else { b"Vorn Gate".to_vec() } }]);
+        snapshot::<StateRow>(s, TableId::States, &[]);
         snapshot(s, TableId::LexicalTokens, &[literal(7, "zq_inf"), literal(20, "zq_rifle_1")]);
         snapshot(
             s,
@@ -556,7 +559,7 @@ fn training_campaign() -> Campaign {
         snapshot(s, TableId::DivisionTemplateIcons, &[icon500]);
         let order = |handle: u64, country: u32, template: u64, ordinal: u32, priority: u32| DeploymentConveyorRow { handle, country, template, ordinal, amount: 1, priority, ..Default::default() };
         let endless = DeploymentConveyorRow { amount: -1, closed: 1, exile_country: Some(MNN), ..order(9002, SECOND_LINK, 501, 0, 0) };
-        snapshot(s, TableId::DeploymentConveyors, &[order(9001, KRR, 500, 1, 2), endless, order(9003, MNN, 501, 0, 1), order(9004, 999, 500, 2, 1)]);
+        snapshot(s, TableId::DeploymentConveyors, &[DeploymentConveyorRow { location: 10, ..order(9001, KRR, 500, 1, 2) }, endless, order(9003, MNN, 501, 0, 1), order(9004, 999, 500, 2, 1)]);
         if h != NO_LINES {
             let line = |handle: u64, conveyor: u64, ordinal: u32, training: i64, max: i64, name: &[u8], scripted: u8| DeploymentLineRow {
                 handle,
@@ -616,6 +619,10 @@ fn the_training_queue_lists_each_order_with_the_divisions_training_under_it() {
     assert!(matches!(cell(h1, "o9001", "exile"), Cell::Empty), "an order for no government in exile names none");
     assert_eq!((value(cell(h1, "o9002", "waves")), value(cell(h1, "o9002", "closed"))), (&whole(-1), &whole(1)), "a repeating order keeps its recorded negative amount");
     assert_eq!(text(cell(h1, "o9002", "exile")).as_deref(), Some("MNN"), "the government in exile is named by its country's tag");
+    assert_eq!(text(cell(h1, "o9001", "location")).as_deref(), Some("Vorn Crossing"), "an order names the province it deploys to as the game names it");
+    assert_eq!(text(cell(&by_hour[&2], "o9001", "location")).as_deref(), Some("Vorn Gate"), "a rename reaches the order with nothing else changed");
+    assert!(matches!(cell(h1, "o9002", "location"), Cell::Text(TextValue::NotRecorded(_))), "an order with no recorded location names none");
+    assert!(matches!(cell(h1, "o9001/l1", "location"), Cell::Text(TextValue::NotApplicable(_))));
     assert_eq!(text(cell(h1, "o9001/l1", "parent")).as_deref(), Some("o9001"));
     assert_eq!(text(cell(h1, "o9001/l1", "name")).as_deref(), Some("1st Zorr Foot"), "a generated division name is resolved from its template's name group");
     assert_eq!(text(cell(h1, "o9001/l2", "name")).as_deref(), Some("Iron Wolves"), "a division's own name is shown");
@@ -660,9 +667,10 @@ fn the_training_queue_table_shows_each_order_with_its_divisions_beneath() {
     let tips = |row: usize| model.rows().info(row).tips.iter().map(|t| (t.label.to_string(), t.figure.clone())).collect::<Vec<_>>();
     let endless = tips(0);
     let labels: Vec<&str> = endless.iter().map(|(l, _)| l.as_str()).collect();
-    assert_eq!(labels, ["Parallel divisions in training", "Serial waves remaining", "Equipment priority", "Government in exile", "Closed"], "an order's hover reads its divisions, waves, priority, exile and closed state");
+    assert_eq!(labels, ["Parallel divisions in training", "Serial waves remaining", "Location", "Equipment priority", "Government in exile", "Closed"], "an order's hover reads its divisions, waves, location, priority, exile and closed state");
     assert!(matches!(&endless[1].1, widget_table::TipFigure::Text(TextValue::Known(t)) if t.as_str() == "Continuous"), "a repeating order trains continuously: {:?}", endless[1].1);
-    assert_eq!(tips(2).len(), 3, "an open order for no exile names neither");
+    assert_eq!(tips(2).len(), 4, "an open order for no exile names neither");
+    assert!(matches!(&tips(2)[2], (label, widget_table::TipFigure::Text(TextValue::Known(t))) if label == "Location" && t.as_str() == "Vorn Crossing"));
     assert!(tips(3).is_empty(), "a division's row carries no order details");
     let rows: Vec<&str> = (0..model.len()).map(|row| model.rows().key(row).as_str()).collect();
     assert_eq!(rows, ["o9002", "o9002/l3", "o9001", "o9001/l1", "o9001/l2"], "orders in queue order, each with its divisions beneath");
@@ -687,5 +695,5 @@ fn the_training_queue_is_a_function_of_the_recording_and_pinned() {
     bake::carried::check_dataset(&campaign, registration, &instance, &[3, 10]).unwrap();
     bake::shapes::property(&campaign, registration, &instance, 16).unwrap();
     bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[3, 10], 3, "8028 bytes 2559080abcc0a3274947f223bee2d975c80dbdab961672d328caafcad68dcc90");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[3, 10], 4, "8585 bytes 1765dfefb2e38b48b2aa61f5ef87a183972b405c015561f7f6f688062642c1d1");
 }
