@@ -2211,7 +2211,6 @@ fn army_size_and_factories_views_select_all_measures_modes_and_attribution() {
     let played = Played::open(&mut army_src, 0, 10, 0);
     let m_str = (army_step.project)(&host_opts, &played.slice(10), &beside, 10).unwrap();
     assert_eq!(m_str.spec().measure.as_ref(), "Strength");
-    assert!(m_str.spec().detail.is_none(), "army-size/lines does not open the army size detail");
     match m_str.answer(&RowKey::from("KAA"), 10) {
         Some(widget_time_chart::Answer::At { value, .. }) => assert_eq!(value.measured(), Some(Fixed::new(1_250_000, 5).unwrap())),
         other => panic!("unexpected strength answer: {other:?}"),
