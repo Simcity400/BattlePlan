@@ -172,9 +172,9 @@ impl Pages {
         &self.catalogue
     }
 
-    pub fn set_recording_presets(&mut self, presets: Vec<PresetEntry>) {
+    pub fn set_recording_presets(&mut self, presets: Vec<PresetEntry>) -> bool {
         if self.catalogue.presets[self.static_presets..] == presets[..] {
-            return;
+            return false;
         }
         self.catalogue.presets.truncate(self.static_presets);
         self.catalogue.presets.extend(presets);
@@ -186,6 +186,7 @@ impl Pages {
                 }
             }
         }
+        true
     }
 
     pub fn shown(&self) -> &PageId {

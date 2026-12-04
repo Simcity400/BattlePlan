@@ -247,6 +247,19 @@ pub struct App {
     assigning: Vec<(Role, PlacementId)>,
     launch: Option<(Role, Launch)>,
     mint: Mint,
+    changes: Changes,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Changes {
+    count: u64,
+    beside_clock: bool,
+}
+
+impl PartialEq for Changes {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 pub const FOLDER_REFUSED: &str = "folder setting";
@@ -311,6 +324,7 @@ impl App {
             assigning: Vec::new(),
             launch: None,
             mint: Mint::default(),
+            changes: Changes::default(),
         };
         let mut effects = Vec::new();
         if let Some(folder) = app.folders().recordings {
@@ -381,7 +395,7 @@ impl App {
     }
 
     pub fn set_recording_presets(&mut self, presets: Vec<crate::layout::PresetEntry>) {
-        self.pages.set_recording_presets(presets);
+        self.changes.count += u64::from(self.pages.set_recording_presets(presets));
     }
 
     pub fn layouts(&self) -> &Persisted<PagesDocument> {
@@ -615,13 +629,23 @@ impl App {
 
     pub fn step(&mut self, event: AppEvent) -> Outcome<AppEffect> {
         let area = event.area();
+        let tick = matches!(event, AppEvent::Tick(_));
+        self.changes.beside_clock = !tick;
         let outcome = if self.leaving != Leaving::Staying && !event.while_leaving() { Outcome::refuse(crate::leaving::LEAVING_NOW) } else { self.apply(event) };
-        if let Outcome::Refused(refusal) = &outcome {
+        let changed = if let Outcome::Refused(refusal) = &outcome {
             self.notices.step(NoticeEvent::Raise(Notice::refusal(area, refusal.0.clone())));
+            true
         } else if outcome.applied() {
-            self.notices.step(NoticeEvent::Applied(area.into()));
-        }
+            self.notices.step(NoticeEvent::Applied(area.into())).applied() || self.changes.beside_clock
+        } else {
+            false
+        };
+        self.changes.count += u64::from(changed);
         outcome
+    }
+
+    pub fn changes(&self) -> u64 {
+        self.changes.count
     }
 
     fn apply(&mut self, event: AppEvent) -> Outcome<AppEffect> {
@@ -1191,6 +1215,7 @@ impl App {
                 (_, released) => Outcome::Applied(released),
             },
             AppEvent::Tick(seconds) => {
+                let update = self.update.kind();
                 let outcomes = [
                     self.playback.step(PlaybackEvent::Tick(seconds)).map(|never| match never {}),
                     self.framed(FramesEvent::Tick(seconds)),
@@ -1204,6 +1229,8 @@ impl App {
                 if !outcomes.iter().any(Outcome::applied) {
                     return Outcome::Ignored(Ignored::Unchanged);
                 }
+                let effected = |outcome: &Outcome<AppEffect>| matches!(outcome, Outcome::Applied(effects) if !effects.is_empty());
+                self.changes.beside_clock = outcomes[1].applied() || outcomes[4].applied() || (outcomes[2].applied() && (self.update.kind() != update || effected(&outcomes[2]))) || effected(&outcomes[3]);
                 Outcome::Applied(outcomes.into_iter().flat_map(Outcome::effects).collect())
             }
         }
