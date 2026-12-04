@@ -15,8 +15,9 @@ pub mod windows;
 mod tests;
 
 use std::io;
+use std::sync::Arc;
 
-use dataset::{Descriptor, Facts, Instance, Kind, Registration, Seed as FoldSeed};
+use dataset::{Descriptor, Facts, Identities, Instance, Kind, Names, Registration, Seed as FoldSeed};
 use recording_format::{Carry, Class, ColumnKind, FormDecl, FormKind, Hour, Join, RecordingFile, Refresh, Seed, Standing, TableId, TableSpec};
 use recording_writer::{FormTables, Forms, HourIn, RunBegin};
 use replay_data::rows::TableId as RecordedTable;
@@ -129,6 +130,7 @@ fn state_spec(table: TableId, fields: &[(ColumnKind, Class)]) -> TableSpec {
 
 impl RecordedForms {
     pub fn new(facts: Facts) -> RecordedForms {
+        let facts = Facts { names: Arc::new(Names::default()), identities: Arc::new(Identities::default()), ..facts };
         let mut datasets = Vec::new();
         for decl in decl::written() {
             let Some(registration) = registration(decl.name) else { continue };
@@ -207,7 +209,7 @@ impl RecordedForms {
                         tables.declare(state_spec(TableId::Form(form), &[(ColumnKind::Bytes, Class::Rare)]))
                     };
                     let attrs_form = decl_form(tables, format!("{name}{TABLE}"), FormKind::Points, carry, seed);
-                    let attrs = tables.declare(state_spec(TableId::Form(attrs_form), &[(ColumnKind::Bytes, Class::Rare); 3]));
+                    let attrs = tables.declare(state_spec(TableId::Form(attrs_form), &[(ColumnKind::Bytes, Class::Rare); 4]));
                     let mut held = vec![(cells, false), (attrs, false)];
                     if registration.streams().is_some() {
                         let series_form = decl_form(tables, format!("{name}{SERIES}"), FormKind::Totals, carry, seed);
@@ -301,7 +303,8 @@ impl RecordedForms {
                         }
                         let rekeyed = fold.keys_mut().map(dataset::keyed::Keyed::take_changed).unwrap_or_default();
                         let keys = fold.keys().map(|keyed| chain::Keys { keyed, changed: &rekeyed });
-                        chain.hour(tables, fold.shown(), keys, changed, first)?;
+                        let labels = || fold.labels();
+                        chain.hour(tables, fold.shown(), keys, &labels, changed, first)?;
                         if let (Some(series), Some(out)) = (series.as_mut(), fold.series()) {
                             bytes.clear();
                             out.take(bytes);

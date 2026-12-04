@@ -46,7 +46,7 @@ pub static DIVISION_LOG: Descriptor = Descriptor {
         ColumnSpec::new("template", CellKind::Text, "The division's template name from the recording's template definitions and localisation").label("Template"),
         ColumnSpec::new("counter", CellKind::Art, "The division template's unit counter or custom icon from the installed game").label("Counter"),
         ColumnSpec::new("country", CellKind::Value, "The division owner's holder slot at the event hour; indexed for country filtering").label("Country").indexed(),
-        ColumnSpec::new("place", CellKind::Text, "The province or state name from the recording's place tables and definitions; partial with province id when unnamed").label("Place"),
+        ColumnSpec::new("place", CellKind::Text, "The province or state name from the recording's place tables and definitions, or the state name's key where the localisation has no entry for it; Province and its id, partial, when the recording names neither").label("Place"),
         ColumnSpec::new("event", CellKind::Text, "What happened to the division (First seen, Destroyed, Overrun, Disbanded, Transferred, etc.)").label("Event"),
         ColumnSpec::new("killer", CellKind::Value, "The attacking country's holder slot when attributed; not applicable on creations or non-combat removals, not recorded when ambiguous").label("Removal"),
         ColumnSpec::new("after", CellKind::Value, "The hour after which an inexact event happened (DivisionEvents.after); empty when none is recorded").label("First seen after"),

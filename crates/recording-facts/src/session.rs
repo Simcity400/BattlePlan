@@ -47,6 +47,7 @@ fn assemble(content: &Result<Arc<Content>, Arc<str>>, identities: Identities) ->
         definitions: Arc::new(definitions),
         commands: Arc::new(Commands::unavailable(NO_COMMANDS)),
         tenures: Arc::new(Tenures::unavailable(NO_TENURES)),
+        resolved: Arc::default(),
     }
 }
 

@@ -247,6 +247,19 @@ fn item_cell(facts: &Facts, key: &NameKey) -> Option<Cell> {
     }
 }
 
+pub const CHILD_NAMED: &[&str] = &["winner", "winner-art", "loser", "loser-art", "terms"];
+
+pub fn child_columns(_: &NameKey) -> Option<&'static [&'static str]> {
+    Some(CHILD_NAMED)
+}
+
+pub fn child_named(facts: &Facts, key: &NameKey) -> Option<Vec<Cell>> {
+    match named(facts, "", Some(key), 0)? {
+        Named::Cells(cells) => Some(cells),
+        _ => None,
+    }
+}
+
 pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
     let [first, second, third] = key?.list() else { return None };
     let [first, first_art] = party_cells(&facts.identities, first)?;
@@ -342,14 +355,14 @@ impl PeaceLog {
         }
     }
 
-    fn birth(&self, holders: &Holders, states: &In<'_>, key: u128, hour: i32, settlement: Settlement) -> (Birth, Vec<NameKey>) {
+    fn birth(&self, holders: &Holders, states: &In<'_>, key: u128, hour: i32, settlement: Settlement) -> (Birth, NameKey) {
         let date = settlement.hour.and_then(|h| i32::try_from(h).ok()).unwrap_or(hour);
         let (winner, winner_art) = Self::named(holders, settlement.winners.first().copied(), NO_WINNER);
         let (loser, loser_art) = Self::named(holders, settlement.losers.first().copied(), NO_LOSER);
         let parties = [party_key(holders, settlement.winners.first().copied(), NO_WINNER, hour), party_key(holders, settlement.losers.first().copied(), NO_LOSER, hour)];
         let index: BTreeSet<u32> = settlement.winners.iter().chain(&settlement.losers).filter_map(|&id| Self::country(holders, id).map(|(slot, ..)| slot)).collect();
         let sides = i64::try_from(settlement.winners.len() + settlement.losers.len()).ok();
-        let (kind, summary, children): (Cell, Cell, Vec<(Child, NameKey)>) = match &settlement.terms {
+        let (kind, summary, children): (Cell, Cell, Vec<Child>) = match &settlement.terms {
             Err(why) => (word(NOT_CAPTURED), not_recorded(why), Vec::new()),
             Ok(terms) if terms.is_empty() => (word(WHITE_PEACE), Cell::Text(TextValue::NotApplicable(reason(WHITE_PEACE_TERMS))), Vec::new()),
             Ok(terms) => {
@@ -370,25 +383,20 @@ impl PeaceLog {
                         let item = self.item(holders, states, handed.item);
                         let named = NameKey::List(vec![party_key(holders, Some(handed.to), UNHELD, hour), from_key, item_key]);
                         let cells = vec![Cell::Int(i64::from(date)), word(handed.term.word()), to, to_art, from, from_art, item, Cell::Value(Value::NotApplicable(reason(ONE_ROW))), Cell::Empty];
-                        (Child { hour: date, cells }, named)
+                        Child { hour: date, cells, named: Some(named) }
                     })
                     .collect();
                 (word(PEACE), Cell::Text(summary(terms)), children)
             }
         };
         let [winner_key, loser_key] = parties;
-        let mut keys = vec![NameKey::List(vec![winner_key, loser_key, terms_key(&summary)])];
-        let (children, child_keys): (Vec<Child>, Vec<NameKey>) = children.into_iter().unzip();
-        keys.extend(child_keys);
+        let named = NameKey::List(vec![winner_key, loser_key, terms_key(&summary)]);
         let cells = vec![Cell::Int(i64::from(date)), kind, winner, winner_art, loser, loser_art, summary, count(sides, None, None), Cell::Empty];
-        (Birth { id: key as u64, index: index.into_iter().map(|slot| (COUNTRY as u8, u64::from(slot))).collect(), cells, children }, keys)
+        (Birth { id: key as u64, index: index.into_iter().map(|slot| (COUNTRY as u8, u64::from(slot))).collect(), cells, children }, named)
     }
 
-    fn keep(&mut self, id: u64, keys: Vec<NameKey>) {
-        for (at, key) in keys.into_iter().enumerate() {
-            let row = if at == 0 { RowKey::new(id.to_string()) } else { RowKey::new(format!("{id}/{}", at - 1)) };
-            self.keyed.set(&row, key);
-        }
+    fn keep(&mut self, id: u64, named: NameKey) {
+        self.keyed.set(&RowKey::new(id.to_string()), named);
     }
 }
 
@@ -411,15 +419,15 @@ impl Stream for PeaceLog {
         let mut listed = if rows.whole { rows.rows() } else { rows.touched() };
         listed.sort_unstable_by_key(|&(_, key)| key);
         for (slot, key) in listed {
-            let (birth, keys) = match self.read(&rows, slot) {
+            let (birth, named) = match self.read(&rows, slot) {
                 Some(settlement) => self.birth(holders, &states, key, at.hour, settlement),
                 None => {
                     let cells = vec![Cell::Int(i64::from(at.hour)), word(NOT_CAPTURED), not_recorded(UNREADABLE), Cell::Empty, not_recorded(UNREADABLE), Cell::Empty, not_recorded(UNREADABLE), Cell::Value(Value::NotRecorded(reason(UNREADABLE))), Cell::Empty];
                     let named = NameKey::List(vec![why_key(UNREADABLE), why_key(UNREADABLE), terms_key(&cells[TERMS])]);
-                    (Birth { id: key as u64, index: Vec::new(), cells, children: Vec::new() }, vec![named])
+                    (Birth { id: key as u64, index: Vec::new(), cells, children: Vec::new() }, named)
                 }
             };
-            self.keep(birth.id, keys);
+            self.keep(birth.id, named);
             self.out.born_closed(birth);
         }
     }

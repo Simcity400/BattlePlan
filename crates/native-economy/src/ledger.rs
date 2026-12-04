@@ -242,9 +242,20 @@ pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Na
     Some(Named::Cells(vec![name, art]))
 }
 
+pub const CHILD_NAMED: &[&str] = &["equipment", "equipment-art"];
+
+pub fn child_columns(_: &NameKey) -> Option<&'static [&'static str]> {
+    Some(CHILD_NAMED)
+}
+
+pub fn child_named(facts: &Facts, key: &NameKey) -> Option<Vec<Cell>> {
+    let design = designs::design_of_key(&facts.names, &facts.definitions, key)?;
+    Some(vec![design.name_cell(), design.art_cell()])
+}
+
 fn child(hour: i32, what: Cell, art: Cell, delivered: Cell, paid: Cell, status: &str) -> Child {
     let blank = || absent(NOT_A_CONTRACT);
-    Child { hour, cells: vec![int(i64::from(hour)), what, art, blank(), blank(), delivered, blank(), paid, words(status), blank(), Cell::Empty] }
+    Child { hour, cells: vec![int(i64::from(hour)), what, art, blank(), blank(), delivered, blank(), paid, words(status), blank(), Cell::Empty], named: None }
 }
 
 struct Fields {
@@ -362,6 +373,7 @@ fn put_contract(c: &Contract, w: &mut Writer) {
     w.list(&c.children, |w, child| {
         w.i64(i64::from(child.hour));
         put_cells(w, &child.cells);
+        w.opt(&child.named, |w, key| key.put(w));
     });
     w.bool(c.touched);
     w.bool(c.born_pending);
@@ -396,7 +408,7 @@ fn contract_of(r: &mut Reader<'_>) -> Result<Contract, CodecError> {
     let unread = r.opt(|r| Ok(r.str()?.to_string()))?;
     let uncovered = r.opt(|r| Ok(r.str()?.to_string()))?;
     let events = r.u64()?;
-    let children = r.list(|r| Ok(Child { hour: small(r)?, cells: r.list(Cell::decode)? }))?;
+    let children = r.list(|r| Ok(Child { hour: small(r)?, cells: r.list(Cell::decode)?, named: r.opt(NameKey::take)? }))?;
     let touched = r.bool()?;
     let born_pending = r.bool()?;
     let countries = r.list(Reader::u64)?;
@@ -694,7 +706,7 @@ impl Ledger {
             return;
         }
         let unavailable = (event.kind == 34).then(|| refusal(event.ordinal));
-        let (name, art) = named.as_ref().map_or_else(|| (Cell::Text(TextValue::NotRecorded(reason(NO_DESIGN))), Cell::Empty), |(name, art, _)| (name.clone(), art.clone()));
+        let (name, art, design) = named.as_ref().map_or_else(|| (Cell::Text(TextValue::NotRecorded(reason(NO_DESIGN))), Cell::Empty, None), |(name, art, key)| (name.clone(), art.clone(), Some(key.clone())));
         if contract.named.is_none() {
             contract.named.clone_from(&named);
         }
@@ -718,7 +730,7 @@ impl Ledger {
             Some(why) => (Value::NotRecorded(reason(why)), UNAVAILABLE),
             None => (event.amount.map_or_else(|| Value::NotRecorded(reason(NO_AMOUNT)), known), DELIVERY),
         };
-        contract.children.push(child(event.hour, name, art, Cell::Value(amount), absent(NOT_A_CONTRACT), status));
+        contract.children.push(Child { named: design, ..child(event.hour, name, art, Cell::Value(amount), absent(NOT_A_CONTRACT), status) });
     }
 
     fn settle(&mut self) {

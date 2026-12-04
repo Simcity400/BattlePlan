@@ -62,6 +62,7 @@ pub struct Facts {
     pub definitions: Arc<crate::definitions::Definitions>,
     pub commands: Arc<crate::commands::Commands>,
     pub tenures: Arc<crate::tenures::Tenures>,
+    pub resolved: Arc<crate::keyed::Resolved>,
 }
 
 pub struct Dataset {
@@ -124,6 +125,10 @@ pub trait Fold: Send {
 
     fn keys_mut(&mut self) -> Option<&mut crate::keyed::Keyed> {
         None
+    }
+
+    fn labels(&self) -> Vec<(Arc<str>, crate::keyed::NameKey)> {
+        Vec::new()
     }
 }
 
@@ -707,6 +712,10 @@ impl<F: Fold> Fold for Lent<F> {
 
     fn keys_mut(&mut self) -> Option<&mut crate::keyed::Keyed> {
         self.fold.keys_mut()
+    }
+
+    fn labels(&self) -> Vec<(Arc<str>, crate::keyed::NameKey)> {
+        self.fold.labels()
     }
 }
 

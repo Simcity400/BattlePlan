@@ -13,6 +13,7 @@ use widget_core::model::{Cell, Codec, CodecError, Column, Reader, RowKey, Table,
 use widget_core::{Fixed, Format, Text, TextValue, Value};
 
 pub use dataset::factions::{FACTION, FACTION_NAME, FACTIONS};
+pub const SINCE: ColumnSpec = ColumnSpec::new("since", CellKind::Value, "On a faction's historical name-run row (faction#id/at/n), the game hour the name was first seen; empty on the faction's latest-name row").label("Since");
 
 pub const SINCE: ColumnSpec = ColumnSpec::new("since", CellKind::Value, "On a faction's historical name-run row (faction#id/at/n), the game hour the name was first seen; empty on the faction's latest-name row").label("Since");
 

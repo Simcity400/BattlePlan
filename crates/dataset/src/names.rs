@@ -41,6 +41,8 @@ enum Backing {
 }
 
 const NOT_MADE: &str = "The recording's names could not be read";
+const NONE_HELD: &str = "This recording holds no localisation";
+const NO_KEY: &str = "The name's key is not recorded";
 
 impl fmt::Debug for Backing {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -135,7 +137,8 @@ impl Names {
                 Ok(text) => TextValue::Known(text),
                 Err(_) => missing("This recording holds a blank localised name."),
             },
-            Ok(None) => missing("This recording holds no localised name."),
+            Ok(None) if self.holds_none() => missing(NONE_HELD),
+            Ok(None) => Text::new(key).map_or_else(|_| missing(NO_KEY), TextValue::Known),
             Err(why) => match self.elided(key, args) {
                 Some(text) => TextValue::Partial { text, reason: Reason::new(why.as_str()).unwrap_or_else(|_| Reason::new("not recorded").expect("fixed reason")), bound: Bound::Partial },
                 None => missing(&why),
@@ -149,6 +152,10 @@ impl Names {
             Ok(_) => key.to_owned(),
             Err(_) => self.elided(key, &[]).map_or_else(|| widget_core::missing::DASH.to_owned(), |text| text.as_str().to_owned()),
         }
+    }
+
+    fn holds_none(&self) -> bool {
+        matches!(&self.held().backing, Backing::Map(entries) if entries.is_empty())
     }
 
     fn elided(&self, key: &str, args: &[(&str, Arg<'_>)]) -> Option<Text> {
@@ -187,13 +194,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn names_returns_known_or_not_recorded_with_reason_and_digests_changes() {
+    fn a_name_is_its_localisation_or_its_key_where_the_localisation_has_no_entry_and_not_recorded_where_none_is_held() {
         let mut names = Names::default();
+        assert!(matches!(names.text("zz_carbine"), TextValue::NotRecorded(_)), "a table holding no localisation knows no name, never the key");
         names.insert("zz_carbine", "Zed Carbine");
         assert_eq!(names.text("zz_carbine"), TextValue::Known(Text::new("Zed Carbine").unwrap()));
 
-        let absent = names.text("zz_missing");
-        assert!(matches!(&absent, TextValue::NotRecorded(reason) if reason.as_str().contains("no localised name") && !reason.as_str().contains("zz_missing")), "{absent:?}");
+        assert_eq!(names.text("zz_missing"), TextValue::Known(Text::new("zz_missing").unwrap()), "a key the localisation has no entry for is shown as the key, as the game shows it");
+        assert_eq!(names.get("zz_missing"), Ok(None), "a lookup still tells an entry from no entry");
 
         let empty_key = names.text("");
         assert!(matches!(empty_key, TextValue::NotRecorded(_)), "{empty_key:?}");
@@ -259,8 +267,7 @@ mod tests {
         assert_eq!(names.text_with("ZZ_HELD_BY", &[("WHO", Arg::Text("Quorl"))]), TextValue::Known(Text::new("Held by Quorl").unwrap()));
         let refused = names.text_with("ZZ_HELD_BY", &[("WHO", Arg::Int(3))]);
         assert!(matches!(&refused, TextValue::NotRecorded(reason) if reason.as_str().contains("takes WHO")), "{refused:?}");
-        let absent = names.text_with("ZZ_ABSENT", &[("WHO", Arg::Text("Quorl"))]);
-        assert!(matches!(&absent, TextValue::NotRecorded(reason) if reason.as_str().contains("no localised name")), "{absent:?}");
+        assert_eq!(names.text_with("ZZ_ABSENT", &[("WHO", Arg::Text("Quorl"))]), TextValue::Known(Text::new("ZZ_ABSENT").unwrap()), "a template the localisation has no entry for is its key, as the game shows it");
         assert!(matches!(names.text_with("", &[("WHO", Arg::Text("Quorl"))]), TextValue::NotRecorded(_)));
 
         let mut finished = Names::default();
