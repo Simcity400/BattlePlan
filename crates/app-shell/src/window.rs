@@ -454,6 +454,10 @@ impl ApplicationHandler<Back> for Main {
     }
 }
 
+fn refresh_rate(window: &Winit) -> Option<f64> {
+    window.current_monitor()?.refresh_rate_millihertz().map(|millihertz| f64::from(millihertz) / 1000.0)
+}
+
 fn configure(surface: &wgpu::Surface<'_>, gpu: &Gpu, size: [u32; 2]) -> Result<(), String> {
     let caps = surface.get_capabilities(&gpu.map.adapter);
     let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | (caps.usages & wgpu::TextureUsages::COPY_SRC);
@@ -475,6 +479,7 @@ fn frames(window: Arc<Winit>, instance: wgpu::Instance, mut surface: wgpu::Surfa
         shell.enable_trace();
     }
     shell.system_theme(window.theme().is_none_or(|theme| theme == winit::window::Theme::Dark));
+    shell.display_rate(refresh_rate(&window));
     let mut turned = Turn::Drawn;
     configure(&surface, shell.gpu(), state.size)?;
     let mut configured = state.size;
@@ -492,8 +497,14 @@ fn frames(window: Arc<Winit>, instance: wgpu::Instance, mut surface: wgpu::Surfa
             let first = inputs.recv_timeout(if waiting { Duration::from_secs_f64(longest) } else { Duration::ZERO });
             let mut take = |message: Message, events: &mut Vec<egui::Event>, app: &mut Vec<AppEvent>, redraw: &mut bool| match message {
                 Message::Events(more) => events.extend(more.into_iter().map(|event| unzoomed(event, zoom))),
-                Message::Window(next) => state = next,
-                Message::Scale(next) => scale = next,
+                Message::Window(next) => {
+                    state = next;
+                    shell.display_rate(refresh_rate(&window));
+                }
+                Message::Scale(next) => {
+                    scale = next;
+                    shell.display_rate(refresh_rate(&window));
+                }
                 Message::Focused(on) => focused = on,
                 Message::Theme(dark) => shell.system_theme(dark),
                 Message::Close => app.push(AppEvent::Leave(Leave::Close)),

@@ -201,8 +201,26 @@ pub fn theme(settings: &Settings, mode: Mode) -> Result<Theme, String> {
     Theme::custom(inputs).map(|theme| theme.with_appearance(&appearance)).map_err(|error| error.to_string())
 }
 
-pub fn reduced(settings: &Settings) -> bool {
-    settings.appearance.motion == Motion::Reduced
+pub fn reduced(settings: &Settings, system_reduced: bool) -> bool {
+    match settings.appearance.motion {
+        Motion::Reduced => true,
+        Motion::Full => false,
+        Motion::System => system_reduced,
+    }
+}
+
+#[cfg(windows)]
+pub fn system_reduced_motion() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW};
+    let mut animate: i32 = 1;
+    // SAFETY: SPI_GETCLIENTAREAANIMATION writes one BOOL through the pointer, which points at a live i32 for the call.
+    let read = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut animate).cast(), 0) };
+    read != 0 && animate == 0
+}
+
+#[cfg(not(windows))]
+pub fn system_reduced_motion() -> bool {
+    false
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -212,11 +230,12 @@ pub struct Look {
     pub themes: Vec<app_state::settings::Theme>,
     pub scale: u32,
     pub interface: u16,
+    pub reduced: bool,
 }
 
 impl Look {
-    pub fn of(settings: &Settings, system_dark: bool, pixels_per_point: f32) -> Self {
-        Self { mode: theme_mode(settings, system_dark), appearance: settings.appearance.clone(), themes: settings.themes.clone(), scale: pixels_per_point.to_bits(), interface: settings.map.interface_scale }
+    pub fn of(settings: &Settings, (system_dark, system_reduced): (bool, bool), pixels_per_point: f32) -> Self {
+        Self { mode: theme_mode(settings, system_dark), appearance: settings.appearance.clone(), themes: settings.themes.clone(), scale: pixels_per_point.to_bits(), interface: settings.map.interface_scale, reduced: reduced(settings, system_reduced) }
     }
 }
 

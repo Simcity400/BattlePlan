@@ -30,6 +30,7 @@ pub mod pool;
 pub mod popovers;
 pub mod progress;
 pub mod publish;
+pub mod recording_diagnostics;
 #[cfg(windows)]
 pub mod recorder_launch;
 #[cfg(target_os = "linux")]
@@ -42,6 +43,7 @@ pub mod shield_flag;
 pub mod snapshot;
 pub mod style;
 pub mod theme_file;
+pub mod update_entry;
 pub mod update_host;
 pub mod watch;
 pub mod window;
