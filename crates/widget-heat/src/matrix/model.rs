@@ -37,11 +37,30 @@ impl Entry {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum TipFact {
+    Text { label: Arc<str>, text: TextValue },
+    Figure { label: Arc<str>, value: Value, format: Format },
+    Said(Arc<str>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TipFactTag {
+    Text,
+    Figure,
+    Said,
+}
+
+const TIP_FACTS: &[TipFactTag] = &[TipFactTag::Text, TipFactTag::Figure, TipFactTag::Said];
+
+pub type CellFacts = Arc<[(Arc<str>, Arc<[TipFact]>)]>;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MCell {
     Base(Cell),
     Entry(Entry),
     Entries(Arc<[(Arc<str>, Entry)]>),
+    Facts(CellFacts),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,9 +68,10 @@ enum MCellTag {
     Base,
     Entry,
     Entries,
+    Facts,
 }
 
-const MCELLS: &[MCellTag] = &[MCellTag::Base, MCellTag::Entry, MCellTag::Entries];
+const MCELLS: &[MCellTag] = &[MCellTag::Base, MCellTag::Entry, MCellTag::Entries, MCellTag::Facts];
 
 impl MCell {
     pub fn base(&self) -> &Cell {
@@ -75,6 +95,13 @@ impl MCell {
             _ => &[],
         }
     }
+
+    pub fn facts(&self) -> &[(Arc<str>, Arc<[TipFact]>)] {
+        match self {
+            MCell::Facts(f) => f,
+            _ => &[],
+        }
+    }
 }
 
 pub mod col {
@@ -89,10 +116,12 @@ pub mod col {
     pub const CAP: &str = "cap";
     pub const ABSENT: &str = "absent";
     pub const CELLS: &str = "cells";
+    pub const FACTS: &str = "facts";
+    pub const VACANT: &str = "vacant";
 }
 
 const HEAD_COLUMNS: &[&str] = &[col::NAME, col::ART, col::PAINT, col::SHORT, col::GROUP, col::GROUP_LABEL];
-const ROW_COLUMNS: &[&str] = &[col::NAME, col::ART, col::PAINT, col::SHORT, col::GROUP, col::GROUP_LABEL, col::TRAILING, col::MARGIN, col::CAP, col::ABSENT, col::CELLS];
+const ROW_COLUMNS: &[&str] = &[col::NAME, col::ART, col::PAINT, col::SHORT, col::GROUP, col::GROUP_LABEL, col::TRAILING, col::MARGIN, col::CAP, col::ABSENT, col::CELLS, col::FACTS, col::VACANT];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Head {
@@ -172,6 +201,7 @@ pub const BLANK_WORD: &str = "a cell's word is blank";
 pub const WRONG_COLUMNS: &str = "the matrix tables do not hold the columns a heat matrix needs";
 pub const WRONG_CELL: &str = "a matrix cell holds the wrong kind of content for its column";
 pub const NO_MARGIN: &str = "a row holds a margin figure but the view declares no margin column";
+pub const BLANK_FACT: &str = "a cell's hover fact has a blank label";
 
 fn refuse(rule: &'static str, row: &RowKey) -> Refusal {
     Refusal::new(rule).row(row.clone())
@@ -242,6 +272,23 @@ fn check_row(spec: &MatrixSpec, columns: &Table<Cell>, row: &Row<MCell>) -> Resu
             return Err(Refusal::new(UNKNOWN_COLUMN).row(key.clone()).column(column.clone()));
         }
         check_entry(spec, e, key, column)?;
+    }
+    let MCell::Facts(facts) = at(col::FACTS) else { return Err(refuse(WRONG_CELL, key)) };
+    if !facts.is_sorted_by(|a, b| a.0 < b.0) {
+        return Err(refuse(UNSORTED, key));
+    }
+    for (column, list) in facts.iter() {
+        if columns.position(&RowKey(column.clone())).is_none() {
+            return Err(Refusal::new(UNKNOWN_COLUMN).row(key.clone()).column(column.clone()));
+        }
+        if list.iter().any(|f| match f {
+            TipFact::Text { label, .. } | TipFact::Figure { label, .. } | TipFact::Said(label) => label.trim().is_empty(),
+        }) {
+            return Err(Refusal::new(BLANK_FACT).row(key.clone()).column(column.clone()));
+        }
+    }
+    if !matches!(at(col::VACANT), MCell::Base(Cell::Empty | Cell::Text(_))) {
+        return Err(refuse(WRONG_CELL, key));
     }
     Ok(())
 }
@@ -322,6 +369,7 @@ pub struct MatrixBuilder {
     columns: Table<Cell>,
     rows: Table<MCell>,
     pending: HashMap<RowKey, Vec<(Arc<str>, Entry)>>,
+    facts: HashMap<RowKey, Vec<(Arc<str>, TipFact)>>,
     error: Option<Refusal>,
 }
 
@@ -364,6 +412,29 @@ impl RowMut<'_> {
     pub fn trailing(self, text: TextValue) -> Self {
         self.set(col::TRAILING, MCell::Base(Cell::Text(text)))
     }
+
+    fn tip(self, column: &str, fact: TipFact) -> Self {
+        if let Some((_, key)) = &self.row {
+            self.b.facts.entry(key.clone()).or_default().push((column.into(), fact));
+        }
+        self
+    }
+
+    pub fn fact(self, column: &str, label: &str, text: TextValue) -> Self {
+        self.tip(column, TipFact::Text { label: label.into(), text })
+    }
+
+    pub fn fact_value(self, column: &str, label: &str, value: Value, format: Format) -> Self {
+        self.tip(column, TipFact::Figure { label: label.into(), value, format })
+    }
+
+    pub fn said(self, column: &str, text: &str) -> Self {
+        self.tip(column, TipFact::Said(text.into()))
+    }
+
+    pub fn vacant(self, text: TextValue) -> Self {
+        self.set(col::VACANT, MCell::Base(Cell::Text(text)))
+    }
 }
 
 pub const NO_ENTRY: &str = "Not recorded for this pair.";
@@ -388,6 +459,7 @@ impl MatrixBuilder {
             columns: Table::new(cols(HEAD_COLUMNS)),
             rows: Table::new(cols(ROW_COLUMNS)),
             pending: HashMap::new(),
+            facts: HashMap::new(),
             error: None,
         }
     }
@@ -438,6 +510,8 @@ impl MatrixBuilder {
         cells.extend([MCell::Base(Cell::Empty), MCell::Base(Cell::Empty), MCell::Base(Cell::Empty)]);
         cells.push(MCell::Entry(Entry::Value(Value::NotRecorded(Reason::new(NO_ENTRY).expect("a fixed reason")))));
         cells.push(MCell::Entries(Arc::from([])));
+        cells.push(MCell::Facts(Arc::from([])));
+        cells.push(MCell::Base(Cell::Empty));
         let k = RowKey::from(key);
         match self.rows.push(k.clone(), cells) {
             Ok(i) => RowMut { b: self, row: Some((i, k)) },
@@ -460,6 +534,20 @@ impl MatrixBuilder {
             }
             if let Some(i) = self.rows.position(&key) {
                 self.rows.set(i, at, MCell::Entries(list.into()));
+            }
+        }
+        let at = row_col(col::FACTS);
+        for (key, mut list) in std::mem::take(&mut self.facts) {
+            list.sort_by(|a, b| a.0.cmp(&b.0));
+            let mut grouped: Vec<(Arc<str>, Vec<TipFact>)> = Vec::new();
+            for (column, fact) in list {
+                match grouped.last_mut() {
+                    Some((c, facts)) if *c == column => facts.push(fact),
+                    _ => grouped.push((column, vec![fact])),
+                }
+            }
+            if let Some(i) = self.rows.position(&key) {
+                self.rows.set(i, at, MCell::Facts(grouped.into_iter().map(|(c, f)| (c, f.into())).collect()));
             }
         }
         Valid::new(MatrixModel { hour: self.hour, spec: Spec(self.spec), columns: self.columns, rows: self.rows })
@@ -493,6 +581,36 @@ impl Codec for Entry {
     }
 }
 
+impl Codec for TipFact {
+    fn encode(&self, w: &mut Writer) {
+        match self {
+            TipFact::Text { label, text } => {
+                w.u8(tag(TIP_FACTS, &TipFactTag::Text));
+                w.str(label);
+                text.encode(w);
+            }
+            TipFact::Figure { label, value, format } => {
+                w.u8(tag(TIP_FACTS, &TipFactTag::Figure));
+                w.str(label);
+                value.encode(w);
+                format.encode(w);
+            }
+            TipFact::Said(text) => {
+                w.u8(tag(TIP_FACTS, &TipFactTag::Said));
+                w.str(text);
+            }
+        }
+    }
+
+    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        Ok(match pick(TIP_FACTS, r.u8()?)? {
+            TipFactTag::Text => TipFact::Text { label: r.str()?, text: TextValue::decode(r)? },
+            TipFactTag::Figure => TipFact::Figure { label: r.str()?, value: Value::decode(r)?, format: Format::decode(r)? },
+            TipFactTag::Said => TipFact::Said(r.str()?),
+        })
+    }
+}
+
 impl Codec for MCell {
     fn encode(&self, w: &mut Writer) {
         match self {
@@ -511,6 +629,13 @@ impl Codec for MCell {
                     e.encode(w);
                 });
             }
+            MCell::Facts(list) => {
+                w.u8(tag(MCELLS, &MCellTag::Facts));
+                w.list(list, |w, (k, facts)| {
+                    w.str(k);
+                    w.list(facts, |w, f| f.encode(w));
+                });
+            }
         }
     }
 
@@ -519,6 +644,7 @@ impl Codec for MCell {
             MCellTag::Base => MCell::Base(Cell::decode(r)?),
             MCellTag::Entry => MCell::Entry(Entry::decode(r)?),
             MCellTag::Entries => MCell::Entries(r.list(|r| Ok((r.str()?, Entry::decode(r)?)))?.into()),
+            MCellTag::Facts => MCell::Facts(r.list(|r| Ok((r.str()?, r.list(TipFact::decode)?.into())))?.into()),
         })
     }
 }

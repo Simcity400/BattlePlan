@@ -30,6 +30,6 @@ pub use lanes::layout::{LaneTarget, LanesLayout, LanesState, PlacedLane, PlacedT
 pub use lanes::model::{Gap, LaneHead, LanesBuilder, LanesDelta, LanesModel, LanesSpec, Run, Tile};
 pub use matrix::family::HeatMatrix;
 pub use matrix::layout::{CellLook, MatrixLayout, MatrixState, MatrixTarget, PlacedCell, PlacedRow};
-pub use matrix::model::{Entry, Head, MatrixBuilder, MatrixDelta, MatrixModel, MatrixSpec};
+pub use matrix::model::{Entry, Head, MatrixBuilder, MatrixDelta, MatrixModel, MatrixSpec, TipFact};
 pub use scale::{Category, Ramp, Range, Scale};
 pub use span::Span;

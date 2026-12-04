@@ -197,6 +197,7 @@ pub fn tooltip(model: &MatrixModel, layout: &MatrixLayout, target: &MatrixTarget
             if let (true, Some(own)) = (cell.own, &model.spec.0.own) {
                 rows.push(TipRow::new(facts::OWN, TipValue::Text(own.to_string())));
             }
+            rows.extend(facts::cell_tips(model, i, c));
             let title = format!("{} → {}", rf.head.name.drawn, facts::column_head(model, ci).name.drawn);
             (title, rows, layout.cell_rect(model, row, c)?)
         }
