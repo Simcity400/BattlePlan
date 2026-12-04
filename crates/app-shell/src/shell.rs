@@ -77,7 +77,8 @@ pub struct Overrides {
     pub game: Option<PathBuf>,
     pub user: Option<PathBuf>,
     pub library: Option<PathBuf>,
-    pub launch: Option<PathBuf>,
+    pub launch: Option<app_state::app::Launch>,
+    pub diagnostics: bool,
     pub set_aside: app_state::settings::Folders,
 }
 
@@ -325,6 +326,7 @@ pub struct Shell {
     map_framed: f64,
     diagnostics_shown: bool,
     diagnostics_visit: u64,
+    run_diagnostics: bool,
     pub(crate) copied: Option<String>,
     draft_refused: crate::settings_page::DraftRefused,
     pub(crate) countries: BTreeMap<Role, (CountryScope, Arc<[crate::header::Country]>)>,
@@ -609,6 +611,7 @@ impl Shell {
             cache: None,
             diagnostics_shown: false,
             diagnostics_visit: 0,
+            run_diagnostics: overrides.diagnostics,
             game_settings: crate::map_settings::GameSettings::default(),
             game_asked: None,
             visual_mods: crate::map_mods::Mods::default(),
@@ -1900,7 +1903,7 @@ impl Shell {
 
     pub(crate) fn map_host(&self) -> crate::map::Host {
         let map = &self.app.settings().value().map;
-        crate::map::Host { muted: map.muted, diagnostics: map.diagnostics }
+        crate::map::Host { muted: map.muted, diagnostics: map.diagnostics || self.run_diagnostics }
     }
 
     fn follow_resources(&mut self) {
