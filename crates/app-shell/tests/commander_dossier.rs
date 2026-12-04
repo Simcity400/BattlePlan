@@ -474,12 +474,12 @@ fn a_dossier_window_on_the_reader_asks_once_for_its_first_picture_rejects_a_stal
     assert!(!bench.leaders.loaded(id, wanted[0].ticket, stale), "a reply for the earlier commander is rejected");
     assert!(bench.leaders.loaded(id, switched[0].ticket, leaders::read_dossier(leaders::Source::Reader(&live), &switched[0].subject, switched[0].hour)));
     bench.sync(None, &pages);
-    let held = native.reader().interest_held();
+    let handle = Arc::downgrade(&on);
 
     drop((live, again, on));
     bench.details.step(DetailsEvent::Close(id));
     assert!(bench.leaders.follow(&bench.details, Some(35), &mut bench.renderer).is_empty());
     assert!(!bench.leaders.has(id));
-    assert!(!held.is_empty(), "while the window is open its tables are the reader's interest");
+    assert!(handle.upgrade().is_none(), "the closed window's own handle on the reader is released");
     assert!(native.reader().interest_held().is_empty(), "a closed dossier leaves no interest on the reader");
 }
