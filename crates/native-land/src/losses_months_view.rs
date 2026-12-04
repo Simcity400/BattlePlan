@@ -16,7 +16,7 @@ pub const DETAIL: &str = "army:losses-month";
 fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
     let chart = series::chart(&LOOK, &Lines::parts(options, beside, &PARTS), slice, hour)?;
     match options.country(COUNTRY.name) {
-        Some(tag) => widget_time_chart::linked(chart, DETAIL, tag).map_err(|refusal| refusal.to_string()),
+        Some(tag) => widget_time_chart::linked(chart, DETAIL, Some(tag)).map_err(|refusal| refusal.to_string()),
         None => Ok(chart),
     }
 }
