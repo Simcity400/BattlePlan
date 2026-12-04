@@ -10,7 +10,7 @@ use native_intelligence::raid_tally;
 use native_intelligence::raids::{self, ABSENT, RAIDS, SINCE_BREAK};
 use replay_data::rows::{RaidRow, TableId};
 use timeline::Span;
-use views::{Beside, Param, Program, Side, Slice, Window};
+use views::{Beside, Program, Side, Slice, Window};
 use widget_core::model::{Cell, Column, Paint, RowKey, Table};
 use widget_core::{Bound, Fixed, Format, Text, TextValue, Value};
 use widget_time_chart::Answer;
@@ -53,13 +53,25 @@ fn campaign() -> Campaign {
     Campaign { facts: Facts::default(), recording, stretches: vec![(0, 0, 13), (0, 16, 29)], span: Span::new(0, 29).unwrap(), witnessed: BTreeMap::new() }
 }
 
-fn read(count: &str) -> bake::testing::SeriesHours {
-    let registration = Registration::Stream(&raids::DATASET);
-    let instance = RAIDS.instance(RAIDS.params([("count", count)]).unwrap());
-    bake::testing::series(&campaign(), registration, &instance)
+struct Part(bake::testing::SeriesHours, u32);
+
+impl Part {
+    fn at(&self, hour: i32, slot: u64) -> Held {
+        self.0.at(hour, views::series::part_key(slot, self.1))
+    }
+
+    fn dark(&self, hour: i32) -> Option<&Dark> {
+        self.0.dark(hour)
+    }
 }
 
-fn at_least(read: &bake::testing::SeriesHours, hour: i32, key: u64) -> Option<i64> {
+fn read(part: u32) -> Part {
+    let registration = Registration::Stream(&raids::DATASET);
+    let instance = RAIDS.instance(RAIDS.defaults());
+    Part(bake::testing::series(&campaign(), registration, &instance), part)
+}
+
+fn at_least(read: &Part, hour: i32, key: u64) -> Option<i64> {
     match read.at(hour, key) {
         Held::AtLeast(count, why) if why.starts_with(SINCE_BREAK) && why.contains("not recorded") => Some(count),
         other => panic!("the count of {key} at hour {hour} is a lower bound naming the first break: {other:?}"),
@@ -68,7 +80,7 @@ fn at_least(read: &bake::testing::SeriesHours, hour: i32, key: u64) -> Option<i6
 
 #[test]
 fn raids_launched_are_counted_once_per_raid_and_carried_across_a_break_as_at_least() {
-    let read = read("launched");
+    let read = read(raids::LAUNCHED);
     assert_eq!(read.at(0, 0), Held::Absent, "a raid still preparing is not launched");
     assert_eq!(read.at(1, 1), Held::Value(1), "a raid travelling is launched");
     assert_eq!(read.at(1, 0), Held::Absent);
@@ -91,7 +103,7 @@ fn raids_launched_are_counted_once_per_raid_and_carried_across_a_break_as_at_lea
 
 #[test]
 fn raids_succeeded_count_success_and_critical_success_only() {
-    let read = read("succeeded");
+    let read = read(raids::SUCCEEDED);
     assert_eq!(read.at(2, 0), Held::Absent);
     assert_eq!(read.at(3, 0), Held::Value(1));
     assert_eq!(read.at(3, 1), Held::Absent, "a limited success is not a success");
@@ -144,6 +156,9 @@ fn raid_tally_lines_keep_a_count_after_a_break_at_least_with_its_reason_and_say_
                     out.lit();
                     let count = if hour < 4 { 1 } else { 2 };
                     out.set(0, if hour < 8 { Reading::Value(count) } else { Reading::AtLeast(count + i64::from(hour >= 15), Arc::clone(&why)) });
+                    if hour >= 2 {
+                        out.set(views::series::part_key(0, raids::SUCCEEDED), if hour < 8 { Reading::Value(1) } else { Reading::AtLeast(1, Arc::clone(&why)) });
+                    }
                 }
             }
             let mut bytes = Vec::new();
@@ -163,7 +178,7 @@ fn raid_tally_lines_keep_a_count_after_a_break_at_least_with_its_reason_and_say_
     let Program::TimeChart(stepping) = view.program else { panic!("the raid tally is a time chart") };
     let sides = [Side::Read(Arc::new(dataset::testing::holders_of(&countries(), 0)))];
     let beside = Beside::new(view.beside(), &sides);
-    let options = view.options(Vec::new()).unwrap();
+    let options = view.options([("count".to_owned(), views::OptionValue::Choice("launched".into()))]).unwrap();
     let korr = RowKey::from("KRR");
     for shift in [0] {
         let mut read = dataset::chart_read::read(&mut source, None, 0, 20, shift).unwrap();
@@ -180,27 +195,40 @@ fn raid_tally_lines_keep_a_count_after_a_break_at_least_with_its_reason_and_say_
             other => panic!("shift {shift}: the count after the gap is at least, never exact and never from nothing: {other:?}"),
         }
     }
+    let mut read = dataset::chart_read::read(&mut source, None, 0, 20, 0).unwrap();
+    let gains: Vec<(i32, views::Gain)> = std::mem::take(&mut read.gains).into_iter().map(|g| (20, views::Gain::Series(g))).collect();
+    let slice = Slice { window: Window::new(views::Base::Series(Box::new(read)), 0, 20, gains), through: 20 };
+    let both = (stepping.project)(&view.options(Vec::new()).unwrap(), &slice, &beside, 20).unwrap();
+    let looks: Vec<(String, Option<String>, widget_time_chart::Role)> = both.keys().map(|k| (k.as_str().to_owned(), both.name(k).and_then(TextValue::text).map(|t| t.as_str().to_owned()), both.role(k))).collect();
+    assert_eq!(
+        looks,
+        [("KRR~part0".to_owned(), Some("Korrland".to_owned()), widget_time_chart::Role::Primary), ("KRR~part1".to_owned(), Some("Korrland · Succeeded".to_owned()), widget_time_chart::Role::Comparison)],
+        "Both draws launches solid and successes as the country's comparison line"
+    );
+    for (line, count) in [("KRR~part0", 3), ("KRR~part1", 1)] {
+        match both.answer(&RowKey::from(line), 20) {
+            Some(Answer::At { value: value @ Value::Partial { bound: Bound::AtLeast, .. }, .. }) => assert_eq!(value.measured(), Some(Fixed::from(count)), "{line}"),
+            other => panic!("{line}: each count keeps its own lower bound after the gap: {other:?}"),
+        }
+    }
+    assert!(matches!(both.answer(&RowKey::from("KRR~part1"), 5), Some(Answer::At { value: Value::Known(_), .. })), "before the break the succeeded count is exact");
 }
 
 #[test]
 fn raid_tally_lines_read_the_chosen_count() {
     let view = &raid_tally::LINES;
     assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("raid-tally", "lines", "Raid tally", "Lines", "Intelligence"));
-    assert_eq!(view.reads[0].params, &[("count", Param::Option("count"))]);
-    let sources = view.sources(&view.options([("count".to_owned(), views::OptionValue::Choice("succeeded".into()))]).unwrap()).unwrap();
-    assert_eq!(sources[0].params.get("count"), Some("succeeded"));
-    assert_eq!(view.sources(&view.options(Vec::new()).unwrap()).unwrap()[0].params.get("count"), Some("launched"));
+    assert!(view.reads[0].params.is_empty(), "one raids instance holds both counts");
+    assert_eq!(view.options(Vec::new()).unwrap().choice("count"), "both", "the old default draws launches and successes together");
 }
 
 #[test]
 fn raids_are_a_function_of_the_recording_and_pinned() {
     let campaign = campaign();
     let registration = Registration::Stream(&raids::DATASET);
-    for (count, digest) in [("launched", "4211 bytes 3b6024ccd22689300c34858875d8455207d4215a532981e2cd234d726d38240a"), ("succeeded", "4029 bytes a2ed39efd80141e572df04c7188d3235747ece8b1c387f38b9537214a19d734b")] {
-        let instance = RAIDS.instance(RAIDS.params([("count", count)]).unwrap());
-        bake::testing::check_dataset(&campaign, registration, &instance, &[6, 11, 20]).unwrap();
-        bake::carried::check_dataset(&campaign, registration, &instance, &[6, 11, 20]).unwrap();
-        bake::shapes::property(&campaign, registration, &instance, 16).unwrap();
-        bake::testing::assert_pin(&campaign, registration, &instance, &[6, 11, 20], 2, digest);
-    }
+    let instance = RAIDS.instance(RAIDS.defaults());
+    bake::testing::check_dataset(&campaign, registration, &instance, &[6, 11, 20]).unwrap();
+    bake::carried::check_dataset(&campaign, registration, &instance, &[6, 11, 20]).unwrap();
+    bake::shapes::property(&campaign, registration, &instance, 16).unwrap();
+    bake::testing::assert_pin(&campaign, registration, &instance, &[6, 11, 20], 3, "4490 bytes 1ce8f018333120eb732ce60d06d9c30f3d1a390f0814f0756dcabd65a6fc8749");
 }

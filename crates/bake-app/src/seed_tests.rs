@@ -123,7 +123,7 @@ fn each_dataset_is_folded_from_its_own_seed_and_a_running_total_folds_its_stretc
         let report = beside(&campaign, cache, from);
         let folded = |name: &str| report.costs.get(name).map_or(0, |cost| cost.hours);
         assert!(folded("world.factories") <= hours + chunks, "{cache}: a dataset that seeds from the hour before folds one hour before each chunk and the chunk, not the stretch from its start: {} hours for a stretch of {hours}", folded("world.factories"));
-        for running in ["politics.power-spending?currency=political", "intelligence.raids?count=launched"] {
+        for running in ["politics.power-spending?currency=political", "intelligence.raids"] {
             assert_eq!(folded(running), hours, "{cache}: {running} folds every hour of its stretch once, chunk after chunk: {:?}", report.costs.keys().collect::<Vec<_>>());
         }
     }
@@ -174,7 +174,7 @@ fn a_running_total_rebaked_around_a_present_chunk_folds_each_hour_once_and_store
     let report = beside(&campaign, "around", Some(span.last()));
     let folded = |name: &str| report.costs.get(name).map_or(0, |cost| cost.hours);
     assert_eq!(folded("world.factories"), 0, "a dataset whose units are whole is not folded");
-    for name in ["politics.power-spending?currency=political", "intelligence.raids?count=launched"] {
+    for name in ["politics.power-spending?currency=political", "intelligence.raids"] {
         assert_eq!(folded(name), hours, "{name}: each hour from the stretch's start to the last missing unit is folded once, carried through the units still whole");
     }
     assert!(stored(&campaign, "around", &running) == stored(&campaign, "whole", &running), "the units baked again around a present one store what the first bake stored");

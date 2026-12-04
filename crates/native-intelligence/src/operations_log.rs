@@ -9,13 +9,14 @@ use dataset::log::{Amendment, Birth, LogOut};
 use dataset::rows::reason;
 use dataset::stream::{Dark, Kind, Stream, StreamDataset};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape};
+use game_model::calendar::HOUR_EPOCH;
 use replay_data::rows::{OperationCompletionRow, TableId};
 use widget_core::model::{Cell, Codec, CodecError, Reader, RowKey, Writer};
 use widget_core::{Bound, Fixed, Text, TextValue, Value};
 
 pub static OPERATIONS_LOG: Descriptor = Descriptor {
     name: "intelligence.operations-log",
-    version: 2,
+    version: 3,
     title: "Espionage operations",
     shape: Shape::Log,
     key: "One occurrence for every espionage operation episode observed in Operations or OperationCompletions within a stretch, amended as its preparation, execution, completion or disappearance is recorded",
@@ -31,6 +32,8 @@ pub static OPERATIONS_LOG: Descriptor = Descriptor {
         ColumnSpec::new("duration-days", CellKind::Value, "Recorded execution duration in game days once running; empty while preparing").label("Duration"),
         ColumnSpec::new("outcome", CellKind::Text, "Completion description and recorded bonus/detected outcome flags when completed; not applicable before completion; not recorded naming why when refused or unrecorded").label("Outcome"),
         ColumnSpec::new("country", CellKind::Value, "Every country party to the operation when it was born, by canonical holder slot: the indexed column a view filters on").indexed(),
+        ColumnSpec::new("phases", CellKind::Value, "The number of execution phases recorded while the operation runs and kept once it completes or ends; empty while preparing or when the operation has no phases").label("Phases"),
+        ColumnSpec::new("phase", CellKind::Value, "The execution phase in progress at the last hour Operations was read, counted from 1: the elapsed whole days of the run times the phase count divided by its duration in days; empty while preparing, on the run's last day, and once completed or ended").label("Phase"),
     ],
     cadence: Cadence::Hourly,
     content: true,
@@ -49,6 +52,8 @@ pub const START_HOUR: usize = 7;
 pub const DURATION_DAYS: usize = 8;
 pub const OUTCOME: usize = 9;
 pub const COUNTRY: usize = 10;
+pub const PHASES: usize = 11;
+pub const PHASE: usize = 12;
 
 pub const STATUS_PREPARING: &str = "Preparing";
 pub const STATUS_RUNNING: &str = "Running";
@@ -186,6 +191,17 @@ struct RawOp {
     terminal: bool,
     start_hour: Option<i32>,
     duration_days: Option<i32>,
+    phase_count: Option<u32>,
+}
+
+pub fn current_phase(hour: i32, start_hour: i32, duration_days: i32, phase_count: u32) -> Option<u32> {
+    let day = |hour: i32| hour.wrapping_sub(HOUR_EPOCH) / 24;
+    let elapsed = day(hour).wrapping_sub(day(start_hour));
+    if elapsed == -1 || elapsed == duration_days {
+        return None;
+    }
+    let phase = elapsed.wrapping_mul(i32::try_from(phase_count).ok()?).checked_div(duration_days)?;
+    u32::try_from(phase).ok().filter(|phase| *phase < phase_count)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -202,6 +218,8 @@ struct OpEpisode {
     start_hour: Cell,
     duration_days: Cell,
     outcome: Cell,
+    phases: Cell,
+    phase: Cell,
     completions_complete: bool,
     went_blind: bool,
     last_cells: Vec<Cell>,
@@ -333,6 +351,8 @@ impl OpEpisode {
             self.duration_days.clone(),
             self.outcome.clone(),
             Cell::Empty,
+            self.phases.clone(),
+            self.phase.clone(),
         ]
     }
 }
@@ -369,7 +389,7 @@ fn put_episode(ep: &OpEpisode, w: &mut Writer) {
     w.i64(i64::from(ep.born));
     w.u64(ep.log_id);
     w.i64(i64::from(ep.date));
-    for cell in [&ep.operation, &ep.art, &ep.owner, &ep.target, &ep.status, &ep.preparation, &ep.start_hour, &ep.duration_days, &ep.outcome] {
+    for cell in [&ep.operation, &ep.art, &ep.owner, &ep.target, &ep.status, &ep.preparation, &ep.start_hour, &ep.duration_days, &ep.outcome, &ep.phases, &ep.phase] {
         cell.encode(w);
     }
     w.bool(ep.completions_complete);
@@ -381,12 +401,12 @@ fn episode_of(r: &mut Reader<'_>) -> Result<OpEpisode, CodecError> {
     let born = small(r)?;
     let log_id = r.u64()?;
     let date = small(r)?;
-    let [operation, art, owner, target, status, preparation, start_hour, duration_days, outcome] =
-        [Cell::decode(r)?, Cell::decode(r)?, Cell::decode(r)?, Cell::decode(r)?, Cell::decode(r)?, Cell::decode(r)?, Cell::decode(r)?, Cell::decode(r)?, Cell::decode(r)?];
+    let [operation, art, owner, target, status, preparation, start_hour, duration_days, outcome, phases, phase] =
+        [Cell::decode(r)?, Cell::decode(r)?, Cell::decode(r)?, Cell::decode(r)?, Cell::decode(r)?, Cell::decode(r)?, Cell::decode(r)?, Cell::decode(r)?, Cell::decode(r)?, Cell::decode(r)?, Cell::decode(r)?];
     let completions_complete = r.bool()?;
     let went_blind = r.bool()?;
     let named = NameKey::take(r)?;
-    let mut ep = OpEpisode { born, log_id, date, operation, art, owner, target, status, preparation, start_hour, duration_days, outcome, completions_complete, went_blind, last_cells: Vec::new(), named };
+    let mut ep = OpEpisode { born, log_id, date, operation, art, owner, target, status, preparation, start_hour, duration_days, outcome, phases, phase, completions_complete, went_blind, last_cells: Vec::new(), named };
     ep.last_cells = ep.cells();
     Ok(ep)
 }
@@ -511,7 +531,7 @@ impl OperationsLog {
     }
 
     fn read_op(&self, ops: &In<'_>, slot: u32) -> Option<RawOp> {
-        let [owner, target, def_token, prep_cur, prep_req, terminal, start_hour, duration_days, _, _] = self.op_cols;
+        let [owner, target, def_token, prep_cur, prep_req, terminal, start_hour, duration_days, phase_count, _] = self.op_cols;
         let owner = ops.number(owner, slot).and_then(|v| u32::try_from(v).ok())?;
         let target = ops.number(target, slot).and_then(|v| u32::try_from(v).ok())?;
         Some(RawOp {
@@ -523,6 +543,7 @@ impl OperationsLog {
             terminal: ops.number(terminal, slot).is_some_and(|v| v != 0),
             start_hour: ops.number(start_hour, slot).and_then(|v| i32::try_from(v).ok()),
             duration_days: ops.number(duration_days, slot).and_then(|v| i32::try_from(v).ok()),
+            phase_count: ops.number(phase_count, slot).and_then(|v| u32::try_from(v).ok()),
         })
     }
 
@@ -649,6 +670,7 @@ impl Stream for OperationsLog {
                     ep.status = Cell::Text(known_text(STATUS_COMPLETED));
                     ep.preparation = Cell::Value(Value::NotApplicable(reason(NOT_PREPARING)));
                     ep.outcome = outcome;
+                    ep.phase = Cell::Empty;
                     renamed(&mut ep, None, Some(outcome_named));
                     Self::emit_if_changed(&mut self.out, &mut self.keyed, &mut ep);
                     self.out.close(ep.born, ep.log_id);
@@ -675,6 +697,8 @@ impl Stream for OperationsLog {
                     Cell::Empty,
                     Cell::Empty,
                     outcome,
+                    Cell::Empty,
+                    Cell::Empty,
                     Cell::Empty,
                 ];
                 self.keyed.set(&RowKey::new(log_id.to_string()), NameKey::List(vec![op_named, outcome_named]));
@@ -718,6 +742,12 @@ impl Stream for OperationsLog {
                 Cell::Empty
             };
             let (op_cell, art_cell, op_named) = self.resolve_operation(raw.def_token, &tokens);
+            let phases = raw.phase_count.filter(|&count| running && count > 0);
+            let phases_cell = phases.map_or(Cell::Empty, |count| Cell::Int(i64::from(count)));
+            let phase_cell = match (phases, raw.start_hour, raw.duration_days) {
+                (Some(count), Some(start), Some(days)) if !raw.terminal => current_phase(at.hour, start, days, count).map_or(Cell::Empty, |phase| Cell::Int(i64::from(phase) + 1)),
+                _ => Cell::Empty,
+            };
 
             if let Some(held) = self.open.get(&op_id) {
                 let mut ep = held.clone();
@@ -733,6 +763,10 @@ impl Stream for OperationsLog {
                 ep.preparation = preparation;
                 ep.start_hour = start_cell;
                 ep.duration_days = duration_cell;
+                if phases.is_some() {
+                    ep.phases = phases_cell;
+                }
+                ep.phase = phase_cell;
                 ep.went_blind = false;
                 Self::emit_if_changed(&mut self.out, &mut self.keyed, &mut ep);
                 if raw.terminal {
@@ -761,6 +795,8 @@ impl Stream for OperationsLog {
                     start_hour: start_cell,
                     duration_days: duration_cell,
                     outcome: Cell::Text(TextValue::NotApplicable(reason(NOT_COMPLETED))),
+                    phases: phases_cell,
+                    phase: phase_cell,
                     completions_complete: comps_complete,
                     went_blind: false,
                     last_cells: Vec::new(),
@@ -781,6 +817,7 @@ impl Stream for OperationsLog {
             self.out.close(ep.born, ep.log_id);
             ep.date = at.hour;
             ep.preparation = Cell::Value(Value::NotApplicable(reason(NOT_PREPARING)));
+            ep.phase = Cell::Empty;
             if ep.went_blind {
                 let why = reason(BLIND_DISAPPEARED);
                 ep.status = Cell::Text(TextValue::NotRecorded(why.clone()));

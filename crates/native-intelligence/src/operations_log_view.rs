@@ -13,7 +13,7 @@ use widget_core::{Text, TextValue, Value};
 use widget_table::{Status, StatusMark, TableBuilder, TableModel, TipLine, Tone, Who};
 
 use crate::operations_log::{
-    ART, DATE, DURATION_DAYS, OPERATIONS_LOG, OPERATION, OUTCOME, OWNER, PREPARATION, START_HOUR, STATUS, STATUS_COMPLETED, STATUS_ENDED, STATUS_PREPARING, STATUS_RUNNING, TARGET,
+    ART, DATE, DURATION_DAYS, OPERATIONS_LOG, OPERATION, OUTCOME, OWNER, PHASE, PHASES, PREPARATION, START_HOUR, STATUS, STATUS_COMPLETED, STATUS_ENDED, STATUS_PREPARING, STATUS_RUNNING, TARGET,
 };
 
 const READS: &[Read] = &[Read { dataset: &OPERATIONS_LOG, params: &[] }, LABELS];
@@ -90,6 +90,16 @@ fn dates(cells: &[Cell], when: i32) -> Vec<TipLine> {
         Some(STATUS_ENDED) => lines.extend(day("Ended", when)),
         _ => {}
     }
+    let count = |at: usize| match cells.get(at) {
+        Some(Cell::Int(n)) => Some(*n),
+        _ => None,
+    };
+    let phases = match (count(PHASE), count(PHASES)) {
+        (Some(phase), Some(of)) => Some(format!("Phase {phase} of {of}")),
+        (None, Some(of)) => Some(format!("{of} phases")),
+        _ => None,
+    };
+    lines.extend(phases.and_then(|said| Text::new(said).ok()).map(|said| TipLine::text(Arc::from("Phases"), TextValue::Known(said))));
     lines
 }
 
