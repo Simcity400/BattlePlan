@@ -131,7 +131,7 @@ impl TemplateEquipment {
         self.unplaced.remove(&key);
         let (roster, icons, counts) = (at.input(ROSTER), at.input(ICONS), at.input(COUNTS));
         let number = |at: usize| by.number(self.figures[at], row);
-        let unresolved = counts.find(super::templates::owner_key(slot)).and_then(|row| counts.number(self.unresolved, row)).unwrap_or(0) != 0;
+        let unresolved = counts.find(super::templates::count_key(slot, replay_data::rows::DivisionEquipmentCountRow::OWNER)).and_then(|row| counts.number(self.unresolved, row)).unwrap_or(0) != 0;
         let why = coverage(number(1)).or_else(|| unresolved.then(|| UNRESOLVED.to_owned()));
         let need_missing = by.text(self.figures[9], row).filter(|bytes| !bytes.is_empty()).map(|bytes| String::from_utf8_lossy(bytes).into_owned());
         let needed = number(7);

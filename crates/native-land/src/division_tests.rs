@@ -165,6 +165,9 @@ fn templates_list_each_countrys_templates_with_their_fielded_divisions_compositi
     assert_eq!(value(cell(h1, "500", "fielded")), &whole(4));
     assert_eq!(value(cell(&by_hour[&2], "500", "fielded")), &whole(6), "fielded divisions follow the recorded count");
     assert_eq!(value(cell(h1, "501", "fielded")), &Value::Zero, "divisions counted for a host are not the owner's");
+    let hosted = bake::testing::states(&templates_campaign(), Registration::Chain(&crate::templates::DATASET), &host_templates());
+    assert_eq!(value(cell(&hosted[&1], "501", "fielded")), &whole(9), "counted for the host, the divisions it hosts are its own");
+    assert_eq!(value(cell(&hosted[&1], "500", "fielded")), &Value::Zero, "and those counted for their owner are not");
     assert_eq!(value(cell(h1, "502", "fielded")), &Value::Zero);
     assert_eq!(why(cell(&by_hour[&3], "502", "fielded")), crate::templates::UNLINKED_DIVISION, "a division without a country link makes the count unknown, never a lower number");
     assert_eq!(text(cell(h1, "500", "battalions")).as_deref(), Some("Zinf \u{d7}9 \u{b7} Zeng, Zrec \u{d7}2"));
@@ -210,9 +213,16 @@ fn the_template_table_lists_the_chosen_countrys_templates_in_roster_order_with_o
     let labels = |row: usize| model.rows().info(row).tips.iter().map(|t| t.label.to_string()).collect::<Vec<_>>();
     assert_eq!(labels(1), ["Line battalions", "Support companies", "Locked", "Recruits regardless of manpower", "Accepts new equipment", "Accepts foreign equipment", "Manpower"], "a template's hover lists its units and settings");
     assert_eq!(labels(3).last().map(String::as_str), Some("Obsolete since"), "an obsolete template's hover names when it was marked");
+    let host = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR")))), ("countFor".to_owned(), OptionValue::Choice(Arc::from("host")))]).unwrap();
+    assert_eq!(view.sources(&host).unwrap()[0], host_templates(), "expeditionary forces count for the host when the option says so");
+    assert_eq!(view.sources(&chosen(view, "KRR")).unwrap()[0], instance(&crate::templates::TEMPLATES), "and for their owner by default");
     let other = program(view)(&chosen(view, "MNN"), h1, &h1.population, &views::Beside::NONE, 1).unwrap();
     let rows: Vec<&str> = (0..other.len()).map(|row| other.rows().key(row).as_str()).collect();
     assert_eq!(rows, ["status-unknown", "502"], "a template whose settings were not read sits under a row that says so");
+}
+
+fn host_templates() -> Instance {
+    crate::templates::TEMPLATES.instance(crate::templates::TEMPLATES.params([("count", "host")]).unwrap())
 }
 
 #[test]
@@ -221,8 +231,9 @@ fn templates_are_a_function_of_the_recording_and_pinned() {
     let instance = instance(&crate::templates::TEMPLATES);
     let campaign = templates_campaign();
     bake::testing::check_dataset(&campaign, registration, &instance, &[3, 10]).unwrap();
+    bake::testing::check_dataset(&campaign, registration, &host_templates(), &[3, 10]).unwrap();
     bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[3, 10], 2, "11172 bytes 25f3d2d752c08a427f45a521be8fd1d11f453e47c833c1b0aceaeff0f91c949f");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[3, 10], 3, "11172 bytes 25f3d2d752c08a427f45a521be8fd1d11f453e47c833c1b0aceaeff0f91c949f");
 }
 
 fn design_handle(id: u32) -> u64 {
