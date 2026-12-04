@@ -2259,6 +2259,50 @@ fn army_size_and_factories_views_select_all_measures_modes_and_attribution() {
 }
 
 #[test]
+fn a_lines_view_hands_its_chart_options_to_the_chart_and_reads_its_recent_window_from_them() {
+    use crate::chart;
+    use crate::series::part_key;
+    let army_lines = find("army-size", "lines").unwrap();
+    let Program::TimeChart(army_step) = army_lines.program else { panic!("army-size/lines is TimeChart") };
+    let mut army_src = series_hours(0, 10, |hour, out| {
+        out.lit();
+        out.set(part_key(3, dataset::army::PART_BATTALIONS), Stored::Value(40 + i64::from(hour)));
+    });
+    let holders = holders_state(&[("KAA", 3, 0, None, "Kandor", 1)]);
+    let reads = [crate::series::HOLDERS];
+    let sides = [crate::Side::Read(holders)];
+    let beside = crate::Beside::new(&reads, &sides);
+    let played = Played::open(&mut army_src, 0, 10, 0);
+    let spec_of = |options: &crate::Options| (army_step.project)(options, &played.slice(10), &beside, 10).unwrap().spec().clone();
+
+    let defaults = army_lines.options(Vec::new()).unwrap();
+    assert_eq!((army_step.trailing)(&defaults), Some(14 * 24), "the old app's army lines followed a recent window of 14 days");
+    let spec = spec_of(&defaults);
+    assert_eq!(spec.span, widget_time_chart::Span::Trailing { hours: 14 * 24 });
+    assert!(spec.end_labels && !spec.log && spec.axis.min.is_none() && spec.axis.max.is_none(), "{spec:?}");
+
+    let set = army_lines
+        .options([
+            (chart::PLAYBACK.to_owned(), OptionValue::Choice(Arc::from(chart::GROW))),
+            (chart::END_LABELS.name.to_owned(), OptionValue::Toggle(false)),
+            (chart::LOG.name.to_owned(), OptionValue::Toggle(true)),
+            (chart::FROM.name.to_owned(), OptionValue::Number(Some(-5))),
+            (chart::TO.name.to_owned(), OptionValue::Number(Some(500))),
+        ])
+        .unwrap();
+    assert_eq!((army_step.trailing)(&set), None, "Grow to now reads the whole history");
+    let spec = spec_of(&set);
+    assert_eq!(spec.span, widget_time_chart::Span::All);
+    assert!(!spec.end_labels && spec.log, "{spec:?}");
+    assert_eq!((spec.axis.min, spec.axis.max), (Some(Fixed::integer(-5)), Some(Fixed::integer(500))));
+
+    let thirty = army_lines.options([("days".to_owned(), OptionValue::Count(Some(30)))]).unwrap();
+    assert_eq!((army_step.trailing)(&thirty), Some(30 * 24));
+    assert!(army_lines.options([(chart::FROM.name.to_owned(), OptionValue::Number(Some(2_000_000_000)))]).is_err(), "a bound outside the old app's range is refused");
+    assert!(army_lines.options([("days".to_owned(), OptionValue::Count(Some(3)))]).is_err(), "a window under seven days is refused");
+}
+
+#[test]
 fn a_binary_scaled_chart_and_state_read_values_above_the_i64_decimal_limit_exactly_at_hourly_and_coarse_zoom() {
     use crate::series::{Axis, HOLDERS, Lines, Look, chart_scaled, state, step_scaled};
     use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape};
