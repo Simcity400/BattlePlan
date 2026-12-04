@@ -114,14 +114,10 @@ pub fn cells(ctx: &Ctx<'_>, at: &At, column: ColumnId, ordinals: &[u32]) -> Resu
     let mut wanted: Vec<u32> = ordinals.to_vec();
     wanted.sort_unstable();
     wanted.dedup();
-    let mut found: Vec<(u32, Cell<'static>)> = Vec::with_capacity(wanted.len());
-    for group in wanted.chunk_by(|a, b| a / crate::CHUNK == b / crate::CHUNK) {
-        let chunk = group[0] / crate::CHUNK;
-        ctx.admit()?;
-        let cells = ctx.inner.source.cells(run, column, &entry, Chunks { first: chunk, end: chunk + 1 }, at.hour, group).map_err(|error| Refusal::from(unreadable(&error)))?;
-        found.extend(group.iter().copied().zip(cells));
-    }
-    let cells = ordinals.iter().map(|ordinal| found.binary_search_by_key(ordinal, |(held, _)| *held).map_or(Cell::Absent, |at| found[at].1.clone())).collect();
+    let (Some(&low), Some(&high)) = (wanted.first(), wanted.last()) else { return Ok(CellsAt { at: *at, standing, cells: Vec::new() }) };
+    ctx.admit()?;
+    let found = ctx.inner.source.cells(run, column, &entry, Chunks { first: low / crate::CHUNK, end: high / crate::CHUNK + 1 }, at.hour, &wanted).map_err(|error| Refusal::from(unreadable(&error)))?;
+    let cells = ordinals.iter().map(|ordinal| wanted.binary_search(ordinal).map_or(Cell::Absent, |at| found[at].clone())).collect();
     Ok(CellsAt { at: *at, standing, cells })
 }
 
