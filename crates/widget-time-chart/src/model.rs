@@ -77,6 +77,7 @@ pub struct ChartSpec {
     pub empty: Option<Arc<str>>,
     pub bands: Vec<RangeBand>,
     pub thresholds: Vec<Threshold>,
+    pub detail: Option<(Arc<str>, Arc<str>)>,
 }
 
 pub mod col {
@@ -1179,6 +1180,7 @@ impl TimeChartBuilder {
                 empty: None,
                 bands: Vec::new(),
                 thresholds: Vec::new(),
+                detail: None,
             },
             origin,
             hour,
@@ -1597,6 +1599,10 @@ impl Codec for ChartSpec {
         w.opt(&self.empty, |w, s| w.str(s));
         w.list(&self.bands, |w, b| b.encode(w));
         w.list(&self.thresholds, |w, t| t.encode(w));
+        w.opt(&self.detail, |w, (endpoint, subject)| {
+            w.str(endpoint);
+            w.str(subject);
+        });
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -1620,7 +1626,8 @@ impl Codec for ChartSpec {
         let empty = r.opt(Reader::str)?;
         let bands = r.list(RangeBand::decode)?;
         let thresholds = r.list(Threshold::decode)?;
-        Ok(ChartSpec { form, interpolation, measure, format, unit, span, axis, end_labels, legend, area, followed, first, partly, empty, bands, thresholds })
+        let detail = r.opt(|r| Ok((r.str()?, r.str()?)))?;
+        Ok(ChartSpec { form, interpolation, measure, format, unit, span, axis, end_labels, legend, area, followed, first, partly, empty, bands, thresholds, detail })
     }
 }
 
@@ -1666,6 +1673,12 @@ impl Codec for TimeChartDelta {
             marker_gaps: LogDelta::decode(r)?,
         })
     }
+}
+
+pub fn linked(model: widget_core::model::Valid<TimeChartModel>, detail: &str, subject: &str) -> Result<widget_core::model::Valid<TimeChartModel>, widget_core::model::Refusal> {
+    let mut model = model.into_model();
+    model.spec.0.detail = Some((Arc::from(detail), Arc::from(subject)));
+    widget_core::model::Valid::new(model)
 }
 
 impl TimeChartModel {

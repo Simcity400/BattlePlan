@@ -13,6 +13,7 @@ pub mod reader;
 pub mod reading;
 pub mod research;
 pub mod table_windows;
+pub mod war_windows;
 
 pub use host::{Census, Host};
 pub use layout::Part;
@@ -35,7 +36,7 @@ pub fn spec(endpoint: &str) -> Option<&'static Spec> {
     SPECS.iter().chain(&reader::SPECS).find(|spec| spec.endpoint == endpoint).or_else(|| game::spec(endpoint))
 }
 
-pub const NATIVE_ONLY: [&str; 12] = [
+pub const NATIVE_ONLY: [&str; 15] = [
     game::ENDPOINTS[0],
     game::ENDPOINTS[1],
     game::ENDPOINTS[2],
@@ -48,6 +49,9 @@ pub const NATIVE_ONLY: [&str; 12] = [
     reader::ENDPOINTS[2],
     reader::ENDPOINTS[3],
     reader::ENDPOINTS[4],
+    reader::ENDPOINTS[5],
+    reader::ENDPOINTS[6],
+    reader::ENDPOINTS[7],
 ];
 
 pub fn withheld(native: bool) -> &'static [&'static str] {

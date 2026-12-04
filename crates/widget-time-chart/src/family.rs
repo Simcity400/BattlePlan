@@ -285,6 +285,9 @@ pub fn reduce(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, input
                 }
                 Some(ChartTarget::Plot | ChartTarget::Gap(_)) => {
                     if let Some(p) = pressed {
+                        if let Some((detail, subject)) = model.spec().detail.as_ref().filter(|(detail, _)| cx.offers(detail)) {
+                            intents.push(Intent::OpenDetail(widget_core::family::Open::new(std::sync::Arc::clone(detail), format!("{subject}@{}", p.hour))));
+                        }
                         s.pinned = if s.pinned.as_ref() == Some(&p) { None } else { Some(p) };
                     }
                 }
