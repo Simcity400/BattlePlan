@@ -1,9 +1,10 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use dataset::definitions::Definitions;
 use dataset::live::{At, Generation};
-use dataset::tenures::{Tenure, Tenures};
+use dataset::tenures::Tenures;
 use recording::{Cell, ColumnId, Field, Hour, Key, Keys, Line, Reader, Scalar, TableId};
 use replay_data::rows::{GroupSpanRow as Span, TableId as Recorded};
 
@@ -68,9 +69,11 @@ pub struct Memberships {
     factions: BTreeMap<u64, Faction>,
     wars: Vec<WarRun>,
     unobserved: Unobserved,
-    holders: Vec<Tenure>,
+    holders: Holders,
     why: Option<Arc<str>>,
 }
+
+type Holders = HashMap<u32, Vec<(Arc<str>, Hour, Hour)>>;
 
 #[derive(Clone, Debug, Default)]
 pub struct RunSpans {
@@ -97,10 +100,10 @@ fn settle(spans: &mut Vec<(Hour, Hour)>) {
     *spans = out;
 }
 
-fn held<'t>(holders: &'t [Tenure], slot: u32, first: Hour, last: Hour) -> impl Iterator<Item = Run> + 't {
-    holders.iter().filter(move |tenure| tenure.slot == slot).filter_map(move |tenure| {
-        let (a, b) = (first.max(tenure.first), last.min(tenure.last));
-        (a <= b).then(|| Run { slot, tag: Arc::clone(&tenure.tag), first: a, last: b })
+fn held(holders: &Holders, slot: u32, first: Hour, last: Hour) -> impl Iterator<Item = Run> + '_ {
+    holders.get(&slot).into_iter().flatten().filter_map(move |(tag, held_first, held_last)| {
+        let (a, b) = (first.max(*held_first), last.min(*held_last));
+        (a <= b).then(|| Run { slot, tag: Arc::clone(tag), first: a, last: b })
     })
 }
 
@@ -126,8 +129,11 @@ impl Memberships {
         if let Some(why) = tenures.why() {
             return Self::unavailable(format!("Country groups are not known: {why}"));
         }
-        let holders = tenures.list().to_vec();
-        let mut out = Memberships { holders: holders.clone(), ..Self::default() };
+        let mut holders: Holders = HashMap::new();
+        for tenure in tenures.list() {
+            holders.entry(tenure.slot).or_default().push((Arc::clone(&tenure.tag), tenure.first, tenure.last));
+        }
+        let mut out = Memberships::default();
         let mut humans = Vec::new();
         let mut members: BTreeMap<u64, Vec<Run>> = BTreeMap::new();
         for (at, run) in runs.iter().enumerate() {
@@ -185,6 +191,7 @@ impl Memberships {
                 }
             }
         }
+        out.holders = holders;
         out.humans = joined(humans);
         for (id, runs) in members {
             out.factions.entry(id).or_default().members = joined(runs);
@@ -219,13 +226,18 @@ impl Memberships {
         at.or(before).or_else(|| faction.names.iter().find(named)).and_then(|named| named.name.clone()).unwrap_or_else(|| UNNAMED_FACTION.to_owned())
     }
 
-    fn runs(&self, of: Of<'_>) -> Option<(Vec<Run>, Vec<(Hour, Hour)>)> {
+    fn runs(&self, of: Of<'_>) -> Option<(Cow<'_, [Run]>, Cow<'_, [(Hour, Hour)]>)> {
         match of {
-            Of::Humans => Some((self.humans.clone(), self.unobserved.humans.clone())),
+            Of::Humans => Some((Cow::Borrowed(&self.humans), Cow::Borrowed(&self.unobserved.humans))),
             Of::Faction(id) => self.factions.get(&id).map(|faction| {
-                let mut unobserved = [self.unobserved.factions.as_slice(), faction.incomplete.as_slice()].concat();
-                settle(&mut unobserved);
-                (faction.members.clone(), unobserved)
+                let unobserved = if faction.incomplete.is_empty() {
+                    Cow::Borrowed(self.unobserved.factions.as_slice())
+                } else {
+                    let mut unobserved = [self.unobserved.factions.as_slice(), faction.incomplete.as_slice()].concat();
+                    settle(&mut unobserved);
+                    Cow::Owned(unobserved)
+                };
+                (Cow::Borrowed(faction.members.as_slice()), unobserved)
             }),
             Of::War(tag) => {
                 let enemies = self
@@ -237,13 +249,13 @@ impl Memberships {
                         (false, false) => None,
                     })
                     .collect();
-                Some((joined(enemies), self.unobserved.wars.clone()))
+                Some((Cow::Owned(joined(enemies)), Cow::Borrowed(self.unobserved.wars.as_slice())))
             }
         }
     }
 
     fn tag_at(&self, slot: u32, hour: Hour) -> Option<&Arc<str>> {
-        self.holders.iter().find(|tenure| tenure.slot == slot && tenure.covers(hour)).map(|tenure| &tenure.tag)
+        self.holders.get(&slot)?.iter().find(|(_, first, last)| *first <= hour && hour <= *last).map(|(tag, _, _)| tag)
     }
 
     pub fn members(&self, of: Of<'_>, counted: Counted, hour: Hour) -> Result<Vec<Arc<str>>, String> {
