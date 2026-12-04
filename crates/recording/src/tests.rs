@@ -1959,3 +1959,34 @@ fn a_forked_parent_keeps_its_own_tip_and_a_continued_one_gives_it_up() {
     choices.parents.insert(RunId(2), Some(crate::Candidate { run: RunId(0), hour: 40, evidence: crate::Evidence::Chosen }));
     assert_eq!(chosen(&choices), [1, 2], "a session another goes on from by choice gives up its tip, and the one it left takes its own back");
 }
+
+#[test]
+fn two_choices_of_a_load_s_parent_cut_at_different_hours_are_two_lines_and_each_reads_its_own_hours() {
+    use recording_format::{Candidate, Evidence, FileWriter, Join, RunStart, StartReason};
+    let mut writer = FileWriter::create(Vec::new()).expect("a file in memory");
+    let offered = [30, 27].map(|hour| Candidate { parent: RunId(0), hour, evidence: Evidence::Unconfirmed }).to_vec();
+    let join = Join { parent: RunId(0), hour: 30, evidence: Evidence::Unconfirmed, carried: false };
+    let runs = [(RunId(0), 0, 50, StartReason::Start, None, Vec::new()), (RunId(1), 30, 60, StartReason::Load, Some(join), offered)];
+    for (run, first, last, reason, join, candidates) in runs {
+        {
+            let _started = writer.begin_run(run, RunStart { first, reason, join, candidates, branch: None, loaded: Some(first).filter(|_| join.is_some()) }).expect("a run begins");
+        }
+        for hour in first..=last {
+            writer.end_hour(run, hour).expect("an hour ends");
+        }
+        writer.finish_run(run).expect("the run finishes");
+    }
+    let reader = Reader::open(Arc::new(writer.into_sink()), Limits::ASSIGNED).expect("the reader opens the file");
+    let at_30 = reader.line(1, &Choices::default()).expect("the line through the written parent");
+    let mut choices = Choices::default();
+    choices.parents.insert(RunId(1), Some(crate::Candidate { run: RunId(0), hour: 27, evidence: crate::Evidence::Chosen }));
+    let at_27 = reader.line(1, &choices).expect("the line through the chosen parent");
+    let stretches = |line: &Line| line.stretches.iter().map(|stretch| (stretch.run.0, stretch.first, stretch.last)).collect::<Vec<_>>();
+    assert_eq!(stretches(&at_30), [(0, 0, 29), (1, 30, 60)]);
+    assert_eq!(stretches(&at_27), [(0, 0, 26), (1, 30, 60)]);
+    assert_eq!(reader.place(&at_30, 28), Place::Recorded { run: 0, ordinal: 28 }, "the line cut at 30 holds hour 28 after the line cut at 27 was resolved");
+    assert!(matches!(reader.place(&at_27, 28), Place::Gap(gap) if (gap.first, gap.last) == (27, 29)), "the line cut at 27 does not hold hour 28");
+    assert_ne!(at_30.id, at_27.id, "the same sessions cut at another hour are another line");
+    assert_eq!(reader.line(1, &Choices::default()).expect("the written parent again").id, at_30.id, "the same choice resolved again is the same line");
+    assert!(matches!(reader.place(&at_27, 28), Place::Gap(gap) if (gap.first, gap.last) == (27, 29)), "resolving the line cut at 30 again leaves the line cut at 27 its own hours");
+}
