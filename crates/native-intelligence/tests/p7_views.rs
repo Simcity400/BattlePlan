@@ -231,26 +231,48 @@ fn raid_tally_race_ranks_countries_by_chosen_count_from_the_raids_series() {
     let view = &raid_tally_race::RACE;
     assert_eq!(view.hosted(), Ok(()));
     assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("raid-tally", "race", "Raid tally", "Race", "Intelligence"));
-    let Program::Bars(bind) = view.program else { panic!("raid-tally/race is Bars") };
+    let Program::Stamped(views::Stamped::Bars(project)) = view.program else { panic!("raid-tally/race is stamped bars") };
+    assert!(view.reads[0].params.is_empty(), "one raids instance holds both counts");
 
-    let launched_inst = RAIDS.instance(RAIDS.params([("count", "launched")]).unwrap());
-    let launched_series = bake::testing::series(&campaign, Registration::Stream(&raids::DATASET), &launched_inst);
+    let instance = RAIDS.instance(RAIDS.defaults());
+    let series = bake::testing::series(&campaign, Registration::Stream(&raids::DATASET), &instance);
     let mut held_h2 = BTreeMap::new();
     for slot in [0u64, 1] {
-        held_h2.insert(slot, launched_series.at(2, slot));
+        for part in [raids::LAUNCHED, raids::SUCCEEDED] {
+            let key = views::series::part_key(slot, part);
+            held_h2.insert(key, series.at(2, key));
+        }
     }
+    assert_eq!(held_h2[&views::series::part_key(1, raids::SUCCEEDED)], bake::testing::Held::Absent, "a limited success is not a success");
     let raw_state = views::series::state(&RAIDS, &held_h2);
     let sides = [Side::Read(Arc::new(countries[&2].clone()))];
     let beside = Beside::new(view.beside(), &sides);
     let labelled = views::series::label_state(&raw_state, &beside);
-    let opts = view.options([]).unwrap();
-    let model = widget_bars::project_population(&bind(&opts), &labelled.table, &widget_bars::Population::default(), 2).unwrap();
-    let order: Vec<&str> = model.rows.rows().iter().map(|r| r.key.as_str()).collect();
-    assert_eq!(order, ["MNN#1", "KRR#0"], "Menn launched 2 raids vs Korr's 1");
+    let pop = dataset::rows::population(&labelled);
+    let keys = |model: &widget_bars::BarsModel| model.rows.rows().iter().map(|r| r.key.as_str().to_owned()).collect::<Vec<_>>();
 
-    let succ_opts = view.options([("count".to_owned(), OptionValue::Choice("succeeded".into()))]).unwrap();
-    let sources = view.sources(&succ_opts).unwrap();
-    assert_eq!(sources[0].params.get("count"), Some("succeeded"));
+    let opts = view.options([]).unwrap();
+    assert_eq!(opts.choice("count"), "both", "the old default shows launches and successes together");
+    let both = project(&opts, &labelled, &pop, &beside, 2).unwrap();
+    assert_eq!(keys(&both), ["MNN#1", "KRR#0"], "Menn launched 2 raids vs Korr's 1: Both ranks by launches");
+    assert_eq!(both.spec.0.form, widget_bars::Form::Race);
+    let value = both.rows.column(widget_bars::col::VALUE).unwrap();
+    let readout = both.rows.column(widget_bars::col::READOUT).unwrap();
+    assert_eq!(both.rows.cell(1, value).value(), Some(&Value::known(Fixed::from(1))));
+    let said = |row: usize| both.rows.cell(row, readout).text().and_then(TextValue::text).map(|t| t.as_str().to_owned());
+    assert_eq!((said(0).as_deref(), said(1).as_deref()), (Some("2 · 0"), Some("1 · 1")), "the readout gives launches and successes together");
+    let part = |row: usize, label: &str| {
+        let at = both.rows.columns().iter().position(|c| c.key.starts_with(widget_bars::col::PART) && &*c.label == label).unwrap_or_else(|| panic!("a {label} part"));
+        both.rows.cell(row, at).value().cloned()
+    };
+    assert_eq!((part(0, "Succeeded"), part(0, "Other launched")), (Some(Value::known(Fixed::ZERO)), Some(Value::known(Fixed::from(2)))), "Menn's launches are all other launched");
+    assert_eq!((part(1, "Succeeded"), part(1, "Other launched")), (Some(Value::known(Fixed::from(1))), Some(Value::known(Fixed::ZERO))), "Korr's one launch succeeded");
+
+    let launched = project(&view.options([("count".to_owned(), OptionValue::Choice("launched".into()))]).unwrap(), &labelled, &pop, &beside, 2).unwrap();
+    assert_eq!(keys(&launched), ["MNN#1", "KRR#0"]);
+    assert!(launched.rows.columns().iter().all(|c| !c.key.starts_with(widget_bars::col::PART)), "one count draws plain bars");
+    let succeeded = project(&view.options([("count".to_owned(), OptionValue::Choice("succeeded".into()))]).unwrap(), &labelled, &pop, &beside, 2).unwrap();
+    assert_eq!(keys(&succeeded), ["KRR#0"], "only a country with a counted success enters the race of successes");
 }
 
 fn decryption_campaign(defs_present: bool) -> Campaign {

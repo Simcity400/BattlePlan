@@ -6,7 +6,7 @@ use widget_core::model::{Cell, Paint, RowKey, Table, Valid};
 use widget_core::value::{Direction, Reason, compare_rows, ranks_zero};
 use widget_core::{Fixed, Format, TextValue, Value};
 
-use crate::model::{AxisChoice, BarsBuilder, BarsModel, BuildError, PartSpec, Who};
+use crate::model::{AxisChoice, BarsBuilder, BarsModel, BuildError, PartSpec, Readout, Who};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Parts {
@@ -45,6 +45,7 @@ pub struct Bind {
     pub detail: Option<Arc<str>>,
     pub facts: Vec<Arc<str>>,
     pub info: Option<Arc<str>>,
+    pub readout: Option<Arc<str>>,
 }
 
 impl Bind {
@@ -67,6 +68,7 @@ impl Bind {
             detail: None,
             facts: Vec::new(),
             info: None,
+            readout: None,
         }
     }
 
@@ -370,6 +372,7 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
                 Measure::Need { need, .. } => Some(column(need)?),
                 _ => None,
             };
+            let readout = bind.readout.as_ref().map(column).transpose()?;
             let missing = unread(table, v, &chosen.picks);
             if unranked.is_none() && missing > 0 {
                 unranked = Some(crate::model::incomplete(missing, "not recorded"));
@@ -391,6 +394,9 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
                         let mut r = b.row(row.key.as_str(), who(table, i, name, paint, art), value_of(&row.cells[v]));
                         if let Some(need) = need {
                             r = r.target(value_of(&row.cells[need]));
+                        }
+                        if let Some(Cell::Text(said)) = readout.map(|at| &row.cells[at]) {
+                            r = r.readout(Readout { primary: said.clone(), note: None, shortfall: None });
                         }
                         if !columns.is_empty() {
                             r.parts(breakdown(table, i, &columns, &declared));

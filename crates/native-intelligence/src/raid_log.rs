@@ -68,7 +68,7 @@ const TYPE_NOT_RECORDED: &str = "The raid's type is not recorded";
 const TARGET_NOT_RECORDED: &str = "The raid's target country is not recorded";
 const PLACE_NOT_RECORDED: &str = "The raid's target place is not recorded";
 const NOT_PREPARING: &str = "Not preparing";
-const OUTCOME_NOT_RECORDED: &str = "Raid outcome was not recorded";
+pub const OUTCOME_NOT_RECORDED: &str = "Raid outcome was not recorded";
 const BLIND_ENDED: &str = "Raid outcome was not recorded while raids were not recorded";
 
 const RAID_FIELDS: [&str; 7] = ["parent_slot", "phase", "outcome", "preparation_hours", "end_hour", "completion_country", "completion_recorded"];

@@ -571,15 +571,20 @@ impl Lines {
         Lines { facts, ..self }
     }
 
-    fn fact_of(&self, key: u64) -> Option<(&'static Fact, u64, bool)> {
+    fn fact_of(&self, key: u64) -> Option<(&'static Fact, Option<u64>, bool)> {
         let (slot, part) = split(key);
         let fact = self.facts.iter().find(|f| f.part == part)?;
         match &self.keys {
-            Keys::Part(drawn) if *drawn != part => Some((fact, part_key(slot, *drawn), false)),
-            Keys::Paired { first, second, .. } if part != *first && part != *second => Some((fact, part_key(slot, *first), false)),
-            Keys::Parts { parts, .. } if parts.role(part).is_none() => parts.drawn.first().map(|(drawn, _)| (fact, part_key(slot, *drawn), true)),
+            Keys::Part(drawn) if *drawn != part => Some((fact, Some(part_key(slot, *drawn)), false)),
+            Keys::Paired { first, second, .. } if part != *first && part != *second => Some((fact, Some(part_key(slot, *first)), false)),
+            Keys::Parts { parts, .. } if parts.drawn.is_empty() => Some((fact, None, true)),
+            Keys::Parts { parts, .. } if parts.role(part).is_none() => parts.drawn.first().map(|(drawn, _)| (fact, Some(part_key(slot, *drawn)), true)),
             _ => None,
         }
+    }
+
+    fn is_fact(&self, part: u32) -> bool {
+        self.facts.iter().any(|f| f.part == part)
     }
 
     pub fn part(options: &Options, beside: &Beside<'_>, part: u32) -> Lines {
@@ -668,7 +673,7 @@ impl Lines {
             Keys::Countries => true,
             Keys::Part(part) => split(key).1 == *part,
             Keys::Paired { first, second, .. } => split(key).1 == *first || split(key).1 == *second,
-            Keys::Parts { parts, .. } | Keys::Each { parts, .. } => parts.role(split(key).1).is_some(),
+            Keys::Parts { parts, .. } | Keys::Each { parts, .. } => parts.role(split(key).1).is_some() && !self.is_fact(split(key).1),
             Keys::Ranked { drawn, .. } => drawn.iter().any(|d| d.0 == split(key).1),
         }
     }
@@ -1804,15 +1809,24 @@ fn charted(asked: &Asked<'_>, opened: &Opened, mut closed: Closed<'_>) -> Result
             }
             settled(out)
         };
+        let mut spanned: Vec<(u64, i32, i32)> = plan.lines.iter().flat_map(|line| line.segs.iter().copied()).collect();
+        spanned.sort_unstable_by_key(|&(_, a, _)| a);
+        spanned.dedup_by(|next, kept| {
+            let joins = next.1 <= kept.2.saturating_add(1);
+            if joins {
+                kept.2 = kept.2.max(next.2);
+            }
+            joins
+        });
         let mut hovered = false;
         for line in &plan.lines {
             let Some(&(key, ..)) = line.segs.first() else { continue };
             for f in lines.facts {
                 let Some((_, drawn, hover)) = lines.fact_of(part_key(split(key).0, f.part)) else { continue };
-                if (hover && hovered) || (!hover && drawn != key) {
+                if (hover && hovered) || (!hover && drawn != Some(key)) {
                     continue;
                 }
-                let readings = fact_readings(&line.segs, f);
+                let readings = fact_readings(if drawn.is_none() { &spanned } else { &line.segs }, f);
                 if hover {
                     b.fact(f.label, f.format.clone(), readings);
                 } else {
@@ -2060,7 +2074,11 @@ fn step_scaled_with(
                     continue;
                 }
                 if let Some((f, drawn, hover)) = lines.fact_of(*key) {
-                    if let Some(id) = lines.line_at(drawn, *at).filter(|id| model.has_line(&RowKey::new(&**id))) {
+                    let anchored = match drawn {
+                        Some(drawn) => lines.line_at(drawn, *at).filter(|id| model.has_line(&RowKey::new(&**id))),
+                        None => model.keys().next().map(|_| Arc::from("")),
+                    };
+                    if let Some(id) = anchored {
                         s.fact_as(if hover { "" } else { &*id }, f.label, f.format.clone(), *at, &value_scaled(look, Scale::Decimal(f.decimals), held));
                     }
                     continue;
