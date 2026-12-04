@@ -458,7 +458,7 @@ fn found(answer: Result<Answer, Refusal>, gapped: Option<Arc<State>>, hour: i32)
         Ok(Answer { at, state, .. }) => Some(Found::Reading { shows: at.hour, quality: Quality::Exact, content: Content::Table(state) }),
         Err(Refusal::Gap(gap)) => Some(match gapped {
             Some(state) => Found::Reading { shows: hour, quality: Quality::Exact, content: Content::Table(state) },
-            None => Found::Failed(gap.reason.to_string()),
+            None => Found::Gap(gap),
         }),
         Err(refusal) => refusal_found(refusal),
     }
@@ -467,14 +467,13 @@ fn found(answer: Result<Answer, Refusal>, gapped: Option<Arc<State>>, hour: i32)
 fn windowed_found(answer: Result<WindowAnswer, Refusal>, hour: i32) -> Option<Found> {
     match answer {
         Ok(answer) => Some(Found::Reading { shows: hour, quality: Quality::Exact, content: Content::Window(answer.slice) }),
-        Err(Refusal::Gap(gap)) => Some(Found::Failed(gap.reason.to_string())),
         Err(refusal) => refusal_found(refusal),
     }
 }
 
 fn refusal_found(refusal: Refusal) -> Option<Found> {
     match refusal {
-        Refusal::Gap(gap) => Some(Found::Failed(gap.reason.to_string())),
+        Refusal::Gap(gap) => Some(Found::Gap(gap)),
         Refusal::Outside { .. } => Some(Found::Outside),
         Refusal::Beyond { through } => Some(Found::Failed(format!("Hours after {through} are not recorded yet"))),
         Refusal::Refused { detail, .. } => Some(Found::Failed(detail.to_string())),

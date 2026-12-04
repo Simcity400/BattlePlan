@@ -204,6 +204,7 @@ fn read_table(store: &Mutex<Store>, descriptor: &'static dataset::Descriptor, ho
         }
         dashboard_engine::Found::Reading { .. } | dashboard_engine::Found::Nothing => TableRead::NotBaked,
         dashboard_engine::Found::Outside => TableRead::Outside,
+        dashboard_engine::Found::Gap(gap) => TableRead::Failed(gap.reason.to_string()),
         dashboard_engine::Found::Failed(why) | dashboard_engine::Found::Damaged { why, .. } => TableRead::Failed(why),
     }
 }
@@ -217,6 +218,7 @@ fn read_history(store: &Mutex<Store>, descriptor: &'static dataset::Descriptor, 
         dashboard_engine::Found::Reading { content: dashboard_engine::Content::Window(slice), .. } => HistoryRead::Ready(slice),
         dashboard_engine::Found::Reading { .. } | dashboard_engine::Found::Nothing => HistoryRead::NotBaked,
         dashboard_engine::Found::Outside => HistoryRead::Outside,
+        dashboard_engine::Found::Gap(gap) => HistoryRead::Failed(gap.reason.to_string()),
         dashboard_engine::Found::Failed(why) | dashboard_engine::Found::Damaged { why, .. } => HistoryRead::Failed(why),
     }
 }

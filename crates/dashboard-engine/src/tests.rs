@@ -177,13 +177,25 @@ fn with_nothing_baked_the_widget_waits_with_progress() {
 }
 
 #[test]
-fn a_reading_the_recording_does_not_hold_shows_as_not_recorded() {
+fn a_reading_the_recording_does_not_hold_shows_as_not_recorded_and_an_hour_in_a_gap_as_the_gap_with_its_dates() {
     let mut engine = Engine::new();
+    engine.set_extent(timeline::Span::new(0, 99).unwrap());
     let source = engine.source(army(), None);
     let request = engine.frame(&clock(10.0, 0.0, false, 0)).requests.remove(0);
     let refused = Arc::new(State::with_missing(Table::default(), "Army totals are not recorded"));
     engine.deliver(Delivery { request, found: Found::Reading { shows: 10, quality: Quality::Exact, content: Content::Table(refused) } });
-    assert!(matches!(engine.decide(source, false).body, Body::NotRecorded { reason: Some(r), .. } if r.contains("not recorded")));
+    assert!(matches!(engine.decide(source, false).body, Body::NotRecorded { reason: Some(r), span: None } if r.contains("not recorded")));
+    let gap = crate::live::Gap { first: 20, last: 29, reason: Arc::from(dataset::live::GAP) };
+    let span = Some(widget_core::body::Span { first: 20, last: 29 });
+    for request in engine.frame(&clock(25.0, 0.0, false, 1)).requests.into_iter().filter(|request| request.source == source) {
+        engine.deliver(Delivery { request, found: Found::Gap(gap.clone()) });
+    }
+    assert!(matches!(engine.decide(source, false).body, Body::NotRecorded { span: s, .. } if s == span), "a followed widget in a gap shows the gap and its dates");
+    let pinned = engine.source_bound(army(), None, crate::TimeBind::Pin(22));
+    for request in engine.frame(&clock(25.0, 0.0, false, 1)).requests.into_iter().filter(|request| request.source == pinned) {
+        engine.deliver(Delivery { request, found: Found::Gap(gap.clone()) });
+    }
+    assert!(matches!(engine.decide(pinned, false).body, Body::NotRecorded { span: s, .. } if s == span), "a pinned widget in a gap shows the gap and its dates");
 }
 
 #[test]
