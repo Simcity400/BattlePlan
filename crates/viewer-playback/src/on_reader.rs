@@ -101,6 +101,10 @@ impl OnReader {
     pub fn content(&self, options: &ResolveOptions) -> io::Result<ResolvedContent> {
         content_reader_layers::playback(&self.recorded.identity, self.facts(), options)
     }
+
+    pub fn content_shared(&self, options: &ResolveOptions) -> io::Result<Arc<ResolvedContent>> {
+        content_reader_layers::playback_shared(&self.recorded.identity, self.facts(), options)
+    }
 }
 
 #[derive(Clone)]

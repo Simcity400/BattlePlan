@@ -1,3 +1,4 @@
+mod ahead;
 pub mod at_hour;
 pub mod combat;
 pub(crate) mod shown_vision;
@@ -1184,6 +1185,12 @@ impl<P: PlaybackProducts> MapSide<P> {
         Self::with_policy_and_readers(entry, layers, view, policy, |_| ()).map(|(side, ())| side)
     }
 
+    pub fn enable_ahead(&mut self) {
+        if let Feed::Reader(reader) = &mut self.feed {
+            reader.enable_ahead();
+        }
+    }
+
     pub fn orders_policy(&self) -> OrdersPolicy {
         self.orders_policy
     }
@@ -1213,7 +1220,11 @@ impl<P: PlaybackProducts> MapSide<P> {
     pub fn on_reader(clock: Arc<feed::ReaderClock>, tables: at_hour::HourTables, branch: replay_data::BranchId, engaged: Option<engaged_form::EngagedForm>, mut layers: Vec<Box<dyn Layer>>, view: View, orders_policy: OrdersPolicy) -> io::Result<Self> {
         let views = views::Store::reading(tables.reading());
         for layer in &mut layers {
+            let before = views.reader_count();
             layer.views(&views)?;
+            if layer.lags_while_playing() {
+                views.mark_lagging_since(before);
+            }
         }
         let kinds: Arc<Vec<Vec<Kind>>> = Arc::new(tables.kinds().to_vec());
         let shared: Arc<dyn MapClock> = Arc::clone(&clock) as Arc<dyn MapClock>;
@@ -1369,6 +1380,14 @@ impl<P: PlaybackProducts> MapSide<P> {
 
     pub fn reader_feed(&self) -> Option<&feed::ReaderFeed> {
         match &self.feed {
+            Feed::Reader(feed) => Some(feed),
+            Feed::Playhead { .. } => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn reader_feed_mut(&mut self) -> Option<&mut feed::ReaderFeed> {
+        match &mut self.feed {
             Feed::Reader(feed) => Some(feed),
             Feed::Playhead { .. } => None,
         }
@@ -1702,7 +1721,11 @@ impl<P: PlaybackProducts> MapSide<P> {
             consumer.advance(head);
         }
         if self.composing {
-            if self.clock.epoch() != self.epoch {
+            let superseded = match &self.feed {
+                Feed::Playhead { .. } => self.clock.epoch() != self.epoch,
+                Feed::Reader(reader) => reader.composing_superseded(self.applied, self.epoch),
+            };
+            if superseded {
                 self.cancel.store(true, Ordering::Release);
             }
             let received = if wait_compose {
@@ -1744,6 +1767,34 @@ impl<P: PlaybackProducts> MapSide<P> {
             steps.extend(self.taken.drain(..));
         }
         let mut fed = feed::Fed::Nothing;
+        let play_scope = if matches!(self.feed, Feed::Reader(_)) && !swapped && !self.composing && self.allow_lag && !self.at_playing_end && self.applied.is_some() {
+            let mut essential_layer = vec![false; self.layers.len()];
+            for at in (0..self.layers.len()).rev() {
+                if self.reads[at].is_ok() && !(self.layers[at].lags_while_playing() && self.can_lag(self.layers[at].as_ref())) {
+                    essential_layer[at] = true;
+                }
+                if essential_layer[at] {
+                    for &upper in &self.upstream[at] {
+                        essential_layer[upper] = true;
+                    }
+                }
+            }
+            let (mut essential, mut deferred) = self.views.tables_by_urgency(Instant::now(), self.epoch, false);
+            for (at, read) in self.reads.iter().enumerate() {
+                let Ok(tables) = read else { continue };
+                if essential_layer[at] {
+                    essential.extend(tables.iter().copied());
+                } else {
+                    deferred.extend(tables.iter().copied());
+                }
+            }
+            for table in &essential {
+                deferred.remove(table);
+            }
+            Some((essential, deferred))
+        } else {
+            None
+        };
         if let Feed::Reader(reader) = &mut self.feed
             && !swapped
             && !self.composing
@@ -1751,7 +1802,8 @@ impl<P: PlaybackProducts> MapSide<P> {
             let (started, cycles) = (Instant::now(), replay_frame::cpu::thread_cycles());
             let mirrors = self.mirrors.as_mut().expect("the mirrors are home while not composing");
             let moving = self.overlay.is_some().then_some((&self.layers[..], &self.reads[..], &self.ready[..]));
-            fed = reader.read(head, (self.applied, self.epoch), mirrors, &mut self.views.noting(&self.layers_awake), moving).map_err(io::Error::other)?;
+            let scope = play_scope.as_ref().map(|(essential, deferred)| feed::Scope { essential, deferred });
+            fed = reader.read(head, (self.applied, self.epoch), mirrors, &mut self.views.noting(&self.layers_awake), moving, scope).map_err(io::Error::other)?;
             frame.take_ns += started.elapsed().as_nanos() as u64;
             frame.take_cycles += replay_frame::cpu::cycles_since(cycles);
             if matches!(fed, feed::Fed::Late) {
@@ -1780,11 +1832,13 @@ impl<P: PlaybackProducts> MapSide<P> {
             applied.push(step);
             (waiting, after_reset) = (waiting || reset, after_reset || reset);
         }
-        if let feed::Fed::Took { step, epoch, reset, moved: glide, behind } = fed {
+        let mut sought_now = false;
+        if let feed::Fed::Took { steps: taken_steps, epoch, reset, moved: glide, behind, essential_behind, sought } = fed {
             moved = glide;
-            after_reset |= step.reset();
-            self.took_read(&step, epoch, reset.as_deref(), &behind, &mut frame, &mut compose);
-            applied.push(step);
+            sought_now = sought;
+            after_reset |= taken_steps.iter().any(|step| step.reset());
+            self.took_read(&taken_steps, epoch, reset.as_deref(), &behind, essential_behind, sought, &mut frame, &mut compose);
+            applied.extend(taken_steps);
         }
         if self.superseded && self.resets_taken == resets_before {
             compose.fill(false);
@@ -1827,9 +1881,12 @@ impl<P: PlaybackProducts> MapSide<P> {
             }
         }
         let composed_here = !after_reset && self.drawn.is_some() && !self.composing && !self.superseded && compose.contains(&true);
-        if composed_here {
+        let skipped_apply = if composed_here {
             self.compose_here(&compose, &mut frame);
-        }
+            std::mem::replace(&mut compose, vec![false; self.layers.len()])
+        } else {
+            vec![false; self.layers.len()]
+        };
         drop(apply_lap);
         watch.lap(&mut frame.stages, 2);
         timeline::applied();
@@ -1858,7 +1915,7 @@ impl<P: PlaybackProducts> MapSide<P> {
                 }
                 let _views = replay_frame::cpu::scope("side.views", Some("other"));
                 let (store, held) = (&mut self.views, self.mirrors.as_ref().expect("the mirrors are home"));
-                store.post(held, hour, self.branch.unwrap_or_default(), self.epoch, false);
+                store.post(held, hour, self.branch.unwrap_or_default(), self.epoch, sought_now);
             }
             let mirrors = self.mirrors.as_deref().expect("the mirrors are home while not composing");
             self.clear.resize(self.layers.len(), false);
@@ -1895,15 +1952,22 @@ impl<P: PlaybackProducts> MapSide<P> {
                 let part = &mut frame.layers[at];
                 let timed = layer.timed();
                 let started = Instant::now();
-                for step in self.unparked[at].drain(..).collect::<Vec<_>>().iter().chain(applied.iter()) {
-                    layer.apply_with(step, mirrors, &upstream);
+                if !skipped_apply[at] {
+                    for step in self.unparked[at].drain(..).collect::<Vec<_>>().iter().chain(applied.iter()) {
+                        layer.apply_with(step, mirrors, &upstream);
+                    }
+                } else {
+                    self.unparked[at].clear();
                 }
                 part.apply_ns += started.elapsed().as_nanos() as u64;
                 if !applied.is_empty() {
                     let now = replay_frame::cpu::thread_cycles();
                     part.apply_cycles += replay_frame::cpu::cycles_between(std::mem::replace(&mut mark, now), now);
                 }
-                let fed = layer.wants_ahead();
+                let fed = !skipped_apply[at] && layer.wants_ahead();
+                if skipped_apply[at] {
+                    self.offered[at] = self.applied;
+                }
                 if fed && self.applied.is_some() {
                     let started = Instant::now();
                     let lent = lent.get_or_insert_with(|| {
@@ -2698,7 +2762,10 @@ impl<P: PlaybackProducts> MapSide<P> {
         }
     }
 
-    fn took_read(&mut self, step: &Arc<Step>, epoch: u64, reset: Option<&[usize]>, behind: &[usize], frame: &mut Frame, compose: &mut [bool]) {
+    #[expect(clippy::too_many_arguments, reason = "the read's steps, epoch, reset and behind sets, urgency and seek flags, frame metrics and compose mask are one read handoff")]
+    fn took_read(&mut self, steps: &[Arc<Step>], epoch: u64, reset: Option<&[usize]>, behind: &[usize], essential_behind: bool, sought: bool, frame: &mut Frame, compose: &mut [bool]) {
+        let Some(last_step) = steps.last() else { return };
+        let any_reset = steps.iter().any(|step| step.reset());
         match reset {
             None => self.views.read_anew(),
             Some(tables) => {
@@ -2706,17 +2773,20 @@ impl<P: PlaybackProducts> MapSide<P> {
                 frame.reset_tables.extend_from_slice(tables);
             }
         }
-        frame.reset_step |= step.reset();
-        frame.steps += 1;
-        if step.first() <= step.last() {
-            frame.first = frame.first.filter(|first| *first <= step.first()).or_else(|| Some(step.first()));
+        frame.reset_step |= any_reset;
+        frame.steps += steps.len() as u32;
+        for step in steps {
+            if step.first() <= step.last() {
+                frame.first = frame.first.filter(|first| *first <= step.first()).or_else(|| Some(step.first()));
+            }
         }
-        if behind.is_empty() {
-            frame.applied = Some(step.last());
-            self.applied = Some(step.last());
+        let backward = self.applied.is_some_and(|prev| last_step.last() < prev);
+        if !essential_behind {
+            frame.applied = Some(last_step.last());
+            self.applied = Some(last_step.last());
         }
         self.epoch = epoch;
-        if step.reset() {
+        if any_reset || sought {
             self.resets_taken += 1;
             self.vision.forget();
         }
@@ -2725,16 +2795,20 @@ impl<P: PlaybackProducts> MapSide<P> {
             held[at] = self.reads[at].as_ref().is_ok_and(|tables| tables.iter().any(|table| behind.contains(table))) || self.upstream[at].iter().any(|&upper| held[upper]);
         }
         for (at, wanted) in compose.iter_mut().enumerate() {
-            let resets = self.reads[at].as_ref().is_ok_and(|tables| step.reset() || reset.is_some_and(|reset| tables.iter().any(|table| reset.contains(table))));
+            let resets = self.reads[at].as_ref().is_ok_and(|tables| {
+                any_reset
+                    || backward
+                    || reset.is_some_and(|reset| tables.iter().any(|table| reset.contains(table)))
+            });
             if held[at] {
                 let parked = self.parked[at].get_or_insert_with(Parked::default);
                 parked.compose |= resets;
                 if !parked.compose {
-                    parked.steps.push(Arc::clone(step));
+                    parked.steps.extend(steps.iter().cloned());
                 }
                 continue;
             }
-            self.layer_hours[at] = Some(step.last());
+            self.layer_hours[at] = Some(last_step.last());
             match self.parked[at].take() {
                 Some(parked) if parked.compose => *wanted = true,
                 Some(parked) => {
@@ -2747,6 +2821,7 @@ impl<P: PlaybackProducts> MapSide<P> {
     }
 
     fn compose_here(&mut self, compose: &[bool], frame: &mut Frame) {
+        self.composed.fetch_add(1, Ordering::AcqRel);
         self.compose_ns.resize(self.layers.len(), 0);
         self.fresh.resize(self.layers.len(), false);
         self.offered.resize(self.layers.len(), None);

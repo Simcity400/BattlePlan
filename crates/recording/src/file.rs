@@ -447,12 +447,21 @@ impl recording_format::EpochSink for PlaneSink<'_> {
         Ok(())
     }
 
-    fn change(&mut self, _hour: Hour, ordinal: u32, cell: recording_format::Cell<'_>) -> Result<(), recording_format::Refused> {
-        let ordinal = ordinal as usize;
+    fn change(&mut self, hour: Hour, ordinal: u32, cell: recording_format::Cell<'_>) -> Result<(), recording_format::Refused> {
+        let at = ordinal as usize;
         match self.convert.read(cell).map_err(format_damage)? {
-            Read::Number(word) => self.plane.put_word(ordinal, word),
-            Read::Bytes(bytes) => self.plane.put_bytes(ordinal, bytes),
-            Read::State(state, reason) => self.plane.put_state(ordinal, state, reason),
+            Read::Number(word) => {
+                self.plane.put_word(at, word);
+                self.plane.record_word(hour, ordinal, word);
+            }
+            Read::Bytes(bytes) => {
+                self.plane.put_bytes(at, bytes);
+                self.plane.record_bytes(hour, ordinal, bytes);
+            }
+            Read::State(state, reason) => {
+                self.plane.put_state(at, state, reason);
+                self.plane.record_state(hour, ordinal, state, reason);
+            }
         }
         Ok(())
     }
@@ -478,7 +487,7 @@ impl recording_format::EpochSink for PlaneSink<'_> {
 
     fn number_run(&mut self, groups: &[(Hour, usize)], ordinals: &[u32], states: &[u8], values: &[i64]) -> Result<(), recording_format::Refused> {
         match groups {
-            [(hour, _), ..] if self.convert.bulk(&self.plane.words) => self.numbers(*hour, ordinals, states, values),
+            [(hour, _), ..] if self.convert.bulk(&self.plane.words) && !self.plane.recording_events() => self.numbers(*hour, ordinals, states, values),
             _ => {
                 let mut at = 0;
                 for &(hour, held) in groups {
@@ -493,8 +502,14 @@ impl recording_format::EpochSink for PlaneSink<'_> {
     fn numbers(&mut self, hour: Hour, ordinals: &[u32], states: &[u8], values: &[i64]) -> Result<(), recording_format::Refused> {
         if self.convert.bulk(&self.plane.words) {
             match optional(self.convert.kind) {
-                true => self.plane.put_numbers(ordinals, states, values, optional_word, optional_missing),
-                false => self.plane.put_numbers(ordinals, states, values, plain_word, plain_missing),
+                true => {
+                    self.plane.put_numbers(ordinals, states, values, optional_word, optional_missing);
+                    self.plane.record_numbers(hour, ordinals, states, values, optional_word, optional_missing);
+                }
+                false => {
+                    self.plane.put_numbers(ordinals, states, values, plain_word, plain_missing);
+                    self.plane.record_numbers(hour, ordinals, states, values, plain_word, plain_missing);
+                }
             }
             return Ok(());
         }

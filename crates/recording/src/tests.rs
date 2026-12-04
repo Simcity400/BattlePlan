@@ -2045,3 +2045,172 @@ fn two_choices_of_a_load_s_parent_cut_at_different_hours_are_two_lines_and_each_
     assert_eq!(reader.line(1, &Choices::default()).expect("the written parent again").id, at_30.id, "the same choice resolved again is the same line");
     assert!(matches!(reader.place(&at_27, 28), Place::Gap(gap) if (gap.first, gap.last) == (27, 29)), "resolving the line cut at 30 again leaves the line cut at 27 its own hours");
 }
+
+#[test]
+fn kept_decoders_survive_zero_cache_and_constant_epochs_move_both_ways_without_rebuild() {
+    use recording_format::{Cell as Written, Class, ColumnKind, FileWriter, RunStart, StartReason, TableSpec};
+    let run = RunId(0);
+    let mut writer = FileWriter::create(Vec::new()).expect("a file in memory");
+    let state = {
+        let started = writer.begin_run(run, RunStart { first: 0, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: None, loaded: None }).expect("a run begins");
+        started.declare(TableSpec::state(
+            STATE,
+            Refresh::Hourly,
+            false,
+            &[(ColumnKind::Number, Class::Hourly), (ColumnKind::Number, Class::Hourly), (ColumnKind::Number, Class::Hourly)],
+        ))
+    };
+    for hour in 0..=60 {
+        let held = writer.run(run).expect("the run is open");
+        let table = held.state(state).expect("the state table");
+        if hour == 0 {
+            let ordinal = table.born(1);
+            table.set(ordinal, 0, Written::number(10));
+            table.set(ordinal, 1, Written::number(99));
+            table.set(ordinal, 2, Written::number(5));
+        } else {
+            let ordinal = table.ordinal(1).expect("born row");
+            table.set(ordinal, 0, Written::number(10 + i64::from(hour)));
+            table.set(ordinal, 2, Written::number(5 + i64::from(hour)));
+        }
+        writer.end_hour(run, hour).expect("an hour ends");
+    }
+    writer.finish_run(run).expect("the run finishes");
+    let reader = Reader::open_with(Arc::new(writer.into_sink()), Limits { epoch_cache: 0, materialised: 0 }, Threads::Inline).expect("reader opens");
+    let line = reader.line(0, &Choices::default()).expect("line");
+    let generation = Generation::new(0);
+    let changing = column(STATE, Field::Value(0));
+    let constant = column(STATE, Field::Value(1));
+    let unkept = column(STATE, Field::Value(2));
+    let kept = reader.kept_asker();
+    kept.declare(&line, &[Interest { column: changing, keys: Keys::All }, Interest { column: constant, keys: Keys::All }]);
+
+    let mut batch = reader.batch(&generation);
+    let s0 = batch.column(&reader_at(&reader, &line, 0), changing, Keys::All);
+    let s1 = batch.column(&reader_at(&reader, &line, 0), constant, Keys::All);
+    let mut answers = batch.run(None);
+    assert_eq!(answers.take(s0).expect("hour 0 changing").values.get(1).into_owned(), Cell::Value(Scalar::Int(10)));
+    assert_eq!(answers.take(s1).expect("hour 0 constant").values.get(1).into_owned(), Cell::Value(Scalar::Int(99)));
+    drop(answers);
+    let after_open = reader.plane_work().rebuilt;
+    assert_eq!(after_open, 2);
+    assert!(reader.memory().kept_epochs > 0, "kept streaming decoder is counted under kept_epochs");
+
+    for hour in (5..=55).step_by(5) {
+        let mut batch = reader.batch(&generation);
+        let slot = batch.column(&reader_at(&reader, &line, hour), changing, Keys::All);
+        let mut answers = batch.run(None);
+        assert_eq!(answers.take(slot).expect("kept changing").values.get(1).into_owned(), Cell::Value(Scalar::Int(10 + i64::from(hour))));
+    }
+    assert_eq!(reader.plane_work().rebuilt, after_open, "kept streaming decoder survives zero epoch_cache without rebuilds");
+
+    let mut prev = 0;
+    for hour in [50, 5, 40, 0, 60, 12] {
+        let mut batch = reader.batch(&generation);
+        let slot = batch.column(&reader_at(&reader, &line, hour), constant, Keys::All);
+        let mut answers = batch.run(None);
+        let got = answers.take(slot).expect("constant");
+        assert_eq!(got.values.touched_since(prev), Some(&[][..]), "constant epoch from {prev} to {hour} reports no touched ordinals");
+        assert_eq!(got.values.get(1).into_owned(), Cell::Value(Scalar::Int(99)));
+        prev = hour;
+    }
+    assert_eq!(reader.plane_work().rebuilt, after_open, "constant epoch moves forward and backward with zero rebuilds");
+
+    let before_unkept = reader.plane_work().rebuilt;
+    for hour in [0, 5] {
+        let mut batch = reader.batch(&generation);
+        let slot = batch.column(&reader_at(&reader, &line, hour), unkept, Keys::All);
+        assert!(batch.run(None).take(slot).is_ok());
+    }
+    assert_eq!(reader.plane_work().rebuilt, before_unkept + 2, "unkept column decoder is still evicted at zero cache");
+}
+
+#[test]
+fn column_and_alive_events_since_yield_exact_per_hour_changes_in_every_mode() {
+    in_every_mode(column_and_alive_events_since_yield_exact_per_hour_changes_in_a_mode);
+}
+
+fn column_and_alive_events_since_yield_exact_per_hour_changes_in_a_mode() {
+    let (_, memory) = world();
+    let reader = open_reader(Arc::clone(&memory), Limits::ASSIGNED, wall());
+    let line = branch(&reader, 1);
+    let generation = Generation::new(0);
+    let cols: Vec<ColumnId> = (0..STATE_KINDS.len() as u16).map(|at| column(STATE, Field::Value(at))).collect();
+    let kept = reader.kept_asker();
+    let mut interest: Vec<Interest> = cols.iter().map(|&column| Interest { column, keys: Keys::All }).collect();
+    interest.push(Interest { column: column(STATE, Field::Alive), keys: Keys::All });
+    kept.declare(&line, &interest);
+
+    let mut prev = 100;
+    let (mut prior_alive, mut prior_cols): (HashMap<u32, Option<Born>>, Vec<HashMap<u32, Cell<'static>>>) = {
+        let mut batch = reader.batch(&generation);
+        let a = batch.alive_events(&reader_at(&reader, &line, prev), STATE, Keys::All);
+        let c: Vec<_> = cols.iter().map(|&col| batch.column_events(&reader_at(&reader, &line, prev), col, Keys::All)).collect();
+        let mut answers = batch.run(None);
+        let alive = answers.take(a).expect("alive");
+        let pa: HashMap<u32, Option<Born>> = (0..alive.keys.ordinals() as u32).map(|ord| (ord, alive.keys.born(ord))).collect();
+        let pc: Vec<HashMap<u32, Cell<'static>>> = c
+            .into_iter()
+            .map(|slot| {
+                let col = answers.take(slot).expect("col");
+                (0..col.values.ordinals() as u32).map(|ord| (ord, col.values.at(ord).into_owned())).collect()
+            })
+            .collect();
+        (pa, pc)
+    };
+    let mut checked = 0usize;
+    for step in [1, 3, 7, 12, 24, 5, 19] {
+        let next = prev + step;
+        let from_at = reader_at(&reader, &line, prev);
+        let to_at = reader_at(&reader, &line, next);
+        let mut batch = reader.batch(&generation);
+        let alive_slot = batch.alive_events(&to_at, STATE, Keys::All);
+        let alive_moves = batch.moves(&from_at, &to_at, column(STATE, Field::Alive));
+        let col_slots: Vec<_> = cols.iter().map(|&col| (batch.column_events(&to_at, col, Keys::All), batch.moves(&from_at, &to_at, col))).collect();
+        let mut answers = batch.run(None);
+        let alive = answers.take(alive_slot).expect("alive");
+        let want_alive = answers.take(alive_moves).expect("alive moves");
+        if let (Some(events), Moves::Set(expected)) = (alive.keys.events_since(prev), want_alive) {
+            let mut got = Vec::new();
+            for (hour, ord, born) in events {
+                let before = prior_alive.get(&ord).copied().flatten();
+                if before == born {
+                    continue;
+                }
+                prior_alive.insert(ord, born);
+                if let Some(key) = alive.keys.key(ord) {
+                    got.push((hour, key, born.is_some()));
+                }
+            }
+            let want: Vec<(Hour, Key, bool)> = expected.into_iter().map(|(hour, key, cell)| (hour, key, matches!(cell, Cell::Value(_)))).collect();
+            assert_eq!(got, want, "alive events {prev}..={next}");
+            checked += 1;
+        } else {
+            prior_alive = (0..alive.keys.ordinals() as u32).map(|ord| (ord, alive.keys.born(ord))).collect();
+        }
+        for (index, (col_slot, move_slot)) in col_slots.into_iter().enumerate() {
+            let col = answers.take(col_slot).expect("column");
+            let want_col = answers.take(move_slot).expect("column moves");
+            if let (Some(events), Moves::Set(expected)) = (col.values.events_since(prev), want_col) {
+                let mut got = Vec::new();
+                for (hour, ord, cell) in events {
+                    let owned = cell.into_owned();
+                    let before = prior_cols[index].get(&ord).cloned().unwrap_or(Cell::Absent);
+                    if before == owned {
+                        continue;
+                    }
+                    prior_cols[index].insert(ord, owned.clone());
+                    if let Some(key) = col.values.key(ord) {
+                        got.push((hour, key, owned));
+                    }
+                }
+                assert_eq!(got, expected, "column {index} events {prev}..={next}");
+                checked += 1;
+            } else {
+                prior_cols[index] = (0..col.values.ordinals() as u32).map(|ord| (ord, col.values.at(ord).into_owned())).collect();
+            }
+        }
+        prev = next;
+    }
+    assert!(checked > 0, "at least one in-epoch forward step checked events_since");
+}

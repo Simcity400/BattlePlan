@@ -504,3 +504,83 @@ fn a_load_resets_the_map_a_chosen_parent_gives_its_line_and_a_gap_or_an_hour_out
     assert_eq!(after.hour, 30);
     assert!(matches!(ours.export(ask(2, 200, None, false)), Exported::Absent(ExportAbsence::Outside { first: 0, .. })), "an hour past the line is outside it");
 }
+
+#[test]
+fn re_anchoring_to_the_same_target_hour_keeps_partial_progress_without_rereading_completed_tables() {
+    let mut rng = Rng::new(71);
+    let tables = some_plain(&mut rng, 2);
+    let (a, b) = (tables[0], tables[1]);
+    let campaign = plain_campaign(72, &tables, HOURS);
+    let ticking = Arc::new(Ticking::new(Duration::from_secs(3600)));
+    let (reader, line) = campaign.clocked(Arc::clone(&ticking) as Arc<dyn Clock>);
+    let mut ours = over_reader(&campaign, reader.clone(), line.clone(), &tables);
+    let (near, far) = (5, 200);
+    ours.anchor(near, false, 0.0, true);
+    ours.catch_up(near).unwrap();
+    let mut warm = HourTables::new(reader, line, Arc::clone(&campaign.kinds), None);
+    warm.declare(&whole_reads(&campaign, a));
+    assert!(warm.read(far, &recording::Generation::new(0), None).is_ok());
+    let _ = ticking.now();
+    ours.anchor(far, false, 0.0, true);
+    ours.frame_still(far).unwrap();
+    assert_eq!(ours.reader_feed().unwrap().tables().behind(), std::collections::BTreeSet::from([b.index()]), "a answered and only b stays behind");
+    ours.anchor(far, false, 0.0, true);
+    ours.anchor(far, false, 0.0, true);
+    ours.frame_still(far).unwrap();
+    assert_eq!(ours.reader_feed().unwrap().tables().behind(), std::collections::BTreeSet::from([b.index()]), "re-anchoring to the same target hour never forgets completed table a");
+    ours.catch_up(far).unwrap();
+    assert_eq!(ours.applied(), Some(far));
+    assert!(!ours.answers_waiting());
+}
+
+#[test]
+fn non_due_pace_ready_views_reader_does_not_hold_applied_or_late_run_while_playing() {
+    use crate::playhead_host::views::{Need, Pace};
+    let mut rng = Rng::new(73);
+    let tables = some_plain(&mut rng, 2);
+    let (essential_table, views_table) = (tables[0], tables[1]);
+    let campaign = plain_campaign(74, &tables, HOURS);
+    let ticking = Arc::new(Ticking::new(Duration::from_secs(3600)));
+    let (reader, line) = campaign.clocked(Arc::clone(&ticking) as Arc<dyn Clock>);
+    let mut ours = over_reader(&campaign, reader.clone(), line.clone(), &[essential_table]);
+    let _ready_reader = ours.views().handle().reader_at("slow scripts", &[Need::every(views_table)], Pace::Ready);
+    ours.anchor(5, false, 0.0, true);
+    ours.catch_up(5).unwrap();
+    let target = 20;
+    let mut warm = HourTables::new(reader, line, Arc::clone(&campaign.kinds), None);
+    warm.declare(&whole_reads(&campaign, essential_table));
+    assert!(warm.read(target, &recording::Generation::new(0), None).is_ok());
+    let _ = ticking.now();
+    ours.anchor(target, true, 1440.0, false);
+    ours.frame(target).unwrap();
+    assert_eq!(ours.applied(), Some(target), "essential layer advances even when Pace::Ready table is late");
+    assert_eq!(ours.on_screen().unwrap().late_frames, 0, "deferred Pace::Ready table does not bump late_frames");
+}
+
+#[test]
+fn manual_look_ahead_serves_playing_grid_steps_without_synchronous_reads() {
+    let mut rng = Rng::new(75);
+    let tables = some_plain(&mut rng, 4);
+    let campaign = plain_campaign(76, &tables, HOURS);
+    let mut theirs = older(&campaign, &tables);
+    let mut ours = over_reader(&campaign, campaign.reader.clone(), campaign.line.clone(), &tables);
+    ours.reader_feed_mut().unwrap().enable_manual_ahead();
+    ours.anchor(23, false, 0.0, true);
+    ours.catch_up(23).unwrap();
+    ours.anchor(47, true, 1440.0, false);
+    ours.frame(47).unwrap();
+    let sync_before = ours.reader_feed().unwrap().sync_reads();
+    let mut pumped = 0;
+    while ours.reader_feed_mut().unwrap().pump_ahead() {
+        pumped += 1;
+    }
+    assert!(pumped >= 3, "manual worker prepared steps ahead: {pumped}");
+    for target in [71, 95, 119] {
+        ours.anchor(target, true, 1440.0, false);
+        ours.frame(target).unwrap();
+        seek(&mut theirs, target);
+        same(&campaign, &ours, &theirs, &tables, target, "served from look-ahead");
+    }
+    assert_eq!(ours.reader_feed().unwrap().sync_reads(), sync_before, "grid steps pulled from look-ahead ran zero synchronous reads");
+    assert_eq!(ours.reader_feed().unwrap().ahead_hits(), 3, "all three grid steps hit look-ahead");
+}

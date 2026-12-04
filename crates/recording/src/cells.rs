@@ -3,7 +3,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use crate::cache::KeyMap;
-use crate::plane::{ABSENT, Plane, VALUE};
+use crate::plane::{ABSENT, Changes, Plane, UNRECORDED, VALUE};
 use crate::{At, Born, Cell, Hour, Key, Kind, RunId, Sampled, Standing};
 
 #[derive(Clone, Debug)]
@@ -101,6 +101,35 @@ impl<'r> ColumnRef<'r> {
             return None;
         }
         touched_since(self.plane.as_deref()?, &self.filter, hour)
+    }
+
+    pub fn events_since(&self, hour: Hour) -> Option<ColumnEvents<'_>> {
+        if self.read.is_some() || !matches!(self.filter, Filter::All) {
+            return None;
+        }
+        let plane = self.plane.as_deref()?;
+        let (changes, next) = plane.events_since(hour)?;
+        Some(ColumnEvents { kind: plane.kind, changes, next })
+    }
+
+    pub fn any_unrecorded(&self, alive: &AliveRef<'_>) -> bool {
+        let Some(alive_plane) = alive.plane.as_deref() else { return false };
+        let Some(plane) = self.plane.as_deref() else {
+            return alive_plane.states.contains(&VALUE);
+        };
+        if self.read.is_some() || !matches!(self.filter, Filter::All) || !matches!(alive.filter, Filter::All) {
+            let end = alive_plane.len() as u32;
+            return alive.filter.ordinals(end).any(|ordinal| alive.born(ordinal).is_some() && matches!(self.at(ordinal), Cell::Unrecorded | Cell::Absent));
+        }
+        let both = alive_plane.len().min(plane.len());
+        if alive_plane.states[..both].iter().zip(&plane.states[..both]).any(|(&live, &state)| live == VALUE && (state == UNRECORDED || state == ABSENT)) {
+            return true;
+        }
+        alive_plane.states[both..].contains(&VALUE)
+    }
+
+    pub fn detach(self) -> ColumnRef<'static> {
+        ColumnRef { plane: self.plane, keys: self.keys, run: self.run, filter: self.filter, read: self.read, _reader: PhantomData }
     }
 
     pub fn iter(&self) -> Iter<'_, 'r> {
@@ -206,6 +235,19 @@ impl<'r> AliveRef<'r> {
         touched_since(self.plane.as_deref()?, &self.filter, hour)
     }
 
+    pub fn events_since(&self, hour: Hour) -> Option<AliveEvents<'_>> {
+        if !matches!(self.filter, Filter::All) {
+            return None;
+        }
+        let plane = self.plane.as_deref()?;
+        let (changes, next) = plane.events_since(hour)?;
+        Some(AliveEvents { changes, opened: self.opened, next })
+    }
+
+    pub fn detach(self) -> AliveRef<'static> {
+        AliveRef { plane: self.plane, keys: self.keys, opened: self.opened, filter: self.filter, _reader: PhantomData }
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = (Key, Born)> + '_ {
         let end = self.plane.as_ref().map_or(0, |plane| plane.len()) as u32;
         self.filter.ordinals(end).filter_map(move |ordinal| Some((self.keys.key(ordinal as usize)?, self.born(ordinal)?)))
@@ -223,3 +265,73 @@ pub struct AliveAt<'r> {
     pub frontier: Option<Hour>,
     pub keys: AliveRef<'r>,
 }
+
+#[derive(Clone, Debug)]
+pub struct ColumnEvents<'a> {
+    kind: Kind,
+    changes: &'a Changes,
+    next: usize,
+}
+
+impl ColumnEvents<'_> {
+    pub fn is_empty(&self) -> bool {
+        self.next >= self.changes.len()
+    }
+}
+
+impl<'a> Iterator for ColumnEvents<'a> {
+    type Item = (Hour, u32, Cell<'a>);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let at = self.next;
+        if at >= self.changes.len() {
+            return None;
+        }
+        self.next += 1;
+        Some((self.changes.hours[at], self.changes.ordinals[at], self.changes.cell(self.kind, at)))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let left = self.changes.len().saturating_sub(self.next);
+        (left, Some(left))
+    }
+}
+
+impl ExactSizeIterator for ColumnEvents<'_> {}
+
+#[derive(Clone, Debug)]
+pub struct AliveEvents<'a> {
+    changes: &'a Changes,
+    opened: Hour,
+    next: usize,
+}
+
+impl AliveEvents<'_> {
+    pub fn is_empty(&self) -> bool {
+        self.next >= self.changes.len()
+    }
+}
+
+impl Iterator for AliveEvents<'_> {
+    type Item = (Hour, u32, Option<Born>);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let at = self.next;
+        if at >= self.changes.len() {
+            return None;
+        }
+        self.next += 1;
+        let born = (self.changes.states[at] == VALUE).then(|| {
+            let hour = self.changes.words.get(at) as u32 as i32;
+            if hour <= self.opened { Born::BeforeStretch } else { Born::At(hour) }
+        });
+        Some((self.changes.hours[at], self.changes.ordinals[at], born))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let left = self.changes.len().saturating_sub(self.next);
+        (left, Some(left))
+    }
+}
+
+impl ExactSizeIterator for AliveEvents<'_> {}

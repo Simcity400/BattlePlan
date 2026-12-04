@@ -209,6 +209,10 @@ impl Mirror {
         !self.gap && self.head.is_some() && matches!(self.status.0, Status::Complete | Status::NotRecorded | Status::Unavailable { .. })
     }
 
+    pub(crate) fn set_head(&mut self, hour: Hour) {
+        self.head = Some(hour);
+    }
+
     pub(crate) fn reached(&mut self, hour: Hour) {
         if !self.gap && self.status.0 == Status::Complete {
             self.rows_from = Some(hour);
@@ -324,6 +328,219 @@ impl Mirror {
         Ok((made, visited))
     }
 
+    pub(crate) fn unchanged_since(&self, alive: &AliveAt<'_>, columns: &[ColumnAt<'_>], since: Hour, names: &mut Names) -> bool {
+        if !self.steps_from() || !self.stands_as(&alive.standing, names) {
+            return false;
+        }
+        if !matches!(alive.standing, Standing::Complete) {
+            return true;
+        }
+        if columns.len() != self.columns.len() {
+            return false;
+        }
+        if sampled_hour(columns.first().and_then(|column| column.sampled)) != self.status.1 {
+            return false;
+        }
+        alive.keys.touched_since(since) == Some(&[][..]) && columns.iter().all(|column| column.values.touched_since(since) == Some(&[][..]))
+    }
+
+    pub(crate) fn step_from_events(&self, kinds: &[Kind], alive: &AliveAt<'_>, columns: &[ColumnAt<'_>], from: Hour, names: &mut Names) -> io::Result<Option<Vec<Changes>>> {
+        if !matches!(alive.standing, Standing::Complete) {
+            return Ok(Some(Vec::new()));
+        }
+        if columns.len() != self.columns.len() {
+            return Err(io::Error::other(format!("{:?} was answered {} columns for the {} it holds", self.table(), columns.len(), self.columns.len())));
+        }
+        let Some(alive_ev) = alive.keys.events_since(from) else { return Ok(None) };
+        let mut col_evs = Vec::with_capacity(columns.len());
+        for column in columns {
+            let Some(ev) = column.values.events_since(from) else { return Ok(None) };
+            col_evs.push(ev);
+        }
+        if alive_ev.is_empty() && col_evs.iter().all(recording::ColumnEvents::is_empty) {
+            return Ok(Some(Vec::new()));
+        }
+        let shapes: Vec<Shape> = self.columns.iter().map(|column| shape(kinds.get(column.index).copied())).collect();
+        let mut alive_ev = alive_ev.peekable();
+        let mut col_evs: Vec<_> = col_evs.into_iter().map(Iterator::peekable).collect();
+        let mut live_state: HashMap<u32, bool, Keys> = HashMap::default();
+        let mut col_state: Vec<HashMap<u32, HeldVal, Keys>> = (0..self.columns.len()).map(|_| HashMap::default()).collect();
+        let mut hours = Vec::new();
+        let mut alive_at: Vec<(u32, Option<Born>)> = Vec::new();
+        let mut born_now: Vec<u32> = Vec::new();
+        let mut cols_at: Vec<Vec<(u32, HeldVal)>> = (0..self.columns.len()).map(|_| Vec::new()).collect();
+        loop {
+            let mut next_hour = alive_ev.peek().map(|&(hour, ..)| hour);
+            for ev in &mut col_evs {
+                if let Some(&(hour, ..)) = ev.peek() {
+                    next_hour = Some(next_hour.map_or(hour, |held| held.min(hour)));
+                }
+            }
+            let Some(hour) = next_hour else { break };
+            let mut made = Changes::made(self.table, hour);
+            alive_at.clear();
+            while let Some(&(ev_hour, ord, born)) = alive_ev.peek() {
+                if ev_hour != hour {
+                    break;
+                }
+                alive_ev.next();
+                alive_at.push((ord, born));
+            }
+            dedup_last(&mut alive_at);
+            born_now.clear();
+            let mut changed = false;
+            for &(ord, born) in &alive_at {
+                let was = *live_state.entry(ord).or_insert_with(|| self.live.get(ord as usize));
+                let key = alive.keys.key(ord);
+                match (was, born, key) {
+                    (false, Some(_), Some(key)) => {
+                        made.born(hour, ord, key);
+                        born_now.push(ord);
+                        live_state.insert(ord, true);
+                        changed = true;
+                    }
+                    (true, None, Some(key)) => {
+                        made.died(hour, ord, key);
+                        live_state.insert(ord, false);
+                        changed = true;
+                    }
+                    (true, Some(Born::At(at)), Some(key)) if at == hour => {
+                        made.died(hour, ord, key);
+                        made.born(hour, ord, key);
+                        born_now.push(ord);
+                        live_state.insert(ord, true);
+                        changed = true;
+                    }
+                    _ => {}
+                }
+            }
+            for (ci, ((column, answer), ev)) in self.columns.iter().zip(columns).zip(&mut col_evs).enumerate() {
+                let shape = shapes[ci];
+                let mask = column.cells.mask();
+                let batch = &mut cols_at[ci];
+                batch.clear();
+                while let Some(&(ev_hour, ..)) = ev.peek() {
+                    if ev_hour != hour {
+                        break;
+                    }
+                    let (_, ord, cell) = ev.next().expect("peeked");
+                    let held = cell_to_held(&cell, shape, mask, names, &self.texts, &mut made);
+                    batch.push((ord, held));
+                }
+                dedup_last(batch);
+                let mut written = Written::made(column.index, kinds.get(column.index).copied().unwrap_or(Kind::U64));
+                let mut prevs: Vec<(u32, Option<HeldVal>, HeldVal)> = Vec::with_capacity(batch.len());
+                for (ord, val) in batch.drain(..) {
+                    let prev = col_state[ci].insert(ord, val.clone());
+                    prevs.push((ord, prev, val));
+                }
+                for &ord in &born_now {
+                    let val = if let Some(held) = col_state[ci].get(&ord) {
+                        held.clone()
+                    } else {
+                        if ev.clone().any(|(_, future_ord, _)| future_ord == ord) {
+                            return Ok(None);
+                        }
+                        let held = cell_to_held(&answer.values.at(ord), shape, mask, names, &self.texts, &mut made);
+                        col_state[ci].insert(ord, held.clone());
+                        held
+                    };
+                    write_held(&mut written, ord, &val)?;
+                }
+                for (ord, prev, val) in prevs {
+                    if born_now.binary_search(&ord).is_ok() {
+                        continue;
+                    }
+                    let is_live = live_state.get(&ord).copied().unwrap_or_else(|| self.live.get(ord as usize));
+                    if !is_live {
+                        continue;
+                    }
+                    let before = prev.unwrap_or_else(|| column_held(column, shape, ord as usize));
+                    if before != val {
+                        write_held(&mut written, ord, &val)?;
+                    }
+                }
+                if !written.is_empty() {
+                    changed = true;
+                }
+                made.written(written);
+            }
+            if changed {
+                hours.push(made);
+            }
+        }
+        Ok(Some(hours))
+    }
+
+    pub(crate) fn moved_from_events(
+        &self,
+        alive: &AliveAt<'_>,
+        province_col: usize,
+        province: &ColumnAt<'_>,
+        from: Hour,
+        unit: impl Fn(u64) -> viewer_runtime::unit_handle::Unit,
+        into: &mut viewer_unit_reads::counter_move::MovedHours,
+    ) -> bool {
+        if !matches!(alive.standing, Standing::Complete) {
+            return false;
+        }
+        let Some(alive_ev) = alive.keys.events_since(from) else { return false };
+        let Some(prov_ev) = province.values.events_since(from) else { return false };
+        if prov_ev.is_empty() {
+            return true;
+        }
+        let Some(column) = self.columns.iter().find(|column| column.index == province_col) else { return false };
+        let mask = column.cells.mask();
+        let mut prior_alive: HashMap<u32, Option<Born>, Keys> = HashMap::default();
+        let mut lived: HashMap<u32, Vec<(Hour, bool)>, Keys> = HashMap::default();
+        for (hour, ord, born) in alive_ev {
+            let changed = match prior_alive.get(&ord) {
+                Some(prev) => *prev != born,
+                None => {
+                    let was = self.live.get(ord as usize);
+                    match (was, born) {
+                        (false, None) => false,
+                        (false, Some(_)) | (true, None) => true,
+                        (true, Some(Born::BeforeStretch)) => false,
+                        (true, Some(Born::At(at))) => at > from,
+                    }
+                }
+            };
+            prior_alive.insert(ord, born);
+            if changed {
+                lived.entry(ord).or_default().push((hour, born.is_some()));
+            }
+        }
+        let mut prior_prov: HashMap<u32, HeldVal, Keys> = HashMap::default();
+        for (hour, ord, cell) in prov_ev {
+            let val = match &cell {
+                Read::Value(Scalar::Bytes(_)) => HeldVal::Unrecorded,
+                Read::Value(scalar) => HeldVal::Number(bits(scalar) & mask),
+                Read::Missing(_) => HeldVal::Missing,
+                Read::Unrecorded | Read::Absent => HeldVal::Unrecorded,
+            };
+            if lived.get(&ord).is_some_and(|changes| !super::super::at_hour::lived_through(changes, hour)) {
+                prior_prov.insert(ord, val);
+                continue;
+            }
+            if !self.live.get(ord as usize) && !prior_prov.contains_key(&ord) && matches!(cell, Read::Value(_)) {
+                return false;
+            }
+            let prev = prior_prov.entry(ord).or_insert_with(|| column_held(column, Shape::Number, ord as usize));
+            if *prev == val {
+                continue;
+            }
+            *prev = val;
+            if let Read::Value(scalar) = cell
+                && let Some(number) = scalar.number()
+                && let Some(key) = province.values.key(ord)
+            {
+                into.note(unit(key as u64), hour, number as u32);
+            }
+        }
+        true
+    }
+
     pub(crate) fn fill(&mut self, kinds: &[Kind], alive: &AliveAt<'_>, columns: &[ColumnAt<'_>], hour: Hour, names: &mut Names) {
         let sampled = sampled_hour(columns.first().and_then(|column| column.sampled));
         self.fill_standing(&alive.standing, sampled, names);
@@ -431,5 +648,78 @@ impl Put<'_> {
             Read::Missing(_) => mark(missing, at, true),
             Read::Unrecorded | Read::Absent => mark(unrecorded, at, true),
         }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum HeldVal {
+    Number(u64),
+    Text(u32),
+    List(Vec<u8>),
+    Missing,
+    Unrecorded,
+}
+
+fn dedup_last<T>(items: &mut Vec<(u32, T)>) {
+    if items.len() <= 1 {
+        return;
+    }
+    let mut indexed: Vec<(u32, usize, T)> = items.drain(..).enumerate().map(|(seq, (ord, val))| (ord, seq, val)).collect();
+    indexed.sort_unstable_by_key(|&(ord, seq, _)| (ord, seq));
+    let mut out: Option<(u32, T)> = None;
+    for (ord, _, val) in indexed {
+        if let Some((held_ord, held_val)) = out.as_mut()
+            && *held_ord == ord
+        {
+            *held_val = val;
+        } else if let Some(prev) = out.replace((ord, val)) {
+            items.push(prev);
+        }
+    }
+    if let Some(last) = out {
+        items.push(last);
+    }
+}
+
+fn column_held(column: &Column, shape: Shape, slot: usize) -> HeldVal {
+    if slot >= column.cells.len() {
+        return HeldVal::Unrecorded;
+    }
+    match column.standing(slot) {
+        Some(super::Cell::Missing) => HeldVal::Missing,
+        Some(_) => HeldVal::Unrecorded,
+        None => match (&column.cells, shape) {
+            (Cells::Lists(cells), _) => HeldVal::List(cells[slot].clone()),
+            (_, Shape::Text) => HeldVal::Text(column.cells.raw(slot) as u32),
+            _ => HeldVal::Number(column.cells.raw(slot)),
+        },
+    }
+}
+
+fn cell_to_held(cell: &Read<'_>, shape: Shape, mask: u64, names: &mut Names, texts: &HashMap<u32, Box<[u8]>, Keys>, made: &mut Changes) -> HeldVal {
+    match (cell, shape) {
+        (Read::Value(Scalar::Bytes(bytes)), Shape::Text) => {
+            let id = names.id(bytes);
+            if !texts.contains_key(&id) {
+                made.name(id, bytes);
+            }
+            HeldVal::Text(id)
+        }
+        (Read::Value(Scalar::Bytes(bytes)), Shape::List) => HeldVal::List(bytes.as_ref().to_vec()),
+        (Read::Value(Scalar::Bytes(_)), Shape::Number) => HeldVal::Unrecorded,
+        (Read::Value(_), Shape::List) => HeldVal::List(Vec::new()),
+        (Read::Value(scalar), _) => HeldVal::Number(bits(scalar) & mask),
+        (Read::Missing(_), _) => HeldVal::Missing,
+        (Read::Unrecorded | Read::Absent, _) => HeldVal::Unrecorded,
+    }
+}
+
+fn write_held(written: &mut Written, ordinal: u32, held: &HeldVal) -> io::Result<()> {
+    match held {
+        HeldVal::Number(bits) => written.put(ordinal, Value::Number(*bits)),
+        HeldVal::Text(id) => written.put(ordinal, Value::Text(*id)),
+        HeldVal::List(bytes) => written.put(ordinal, Value::List(bytes)),
+        HeldVal::Missing => written.put(ordinal, Value::Missing),
+        HeldVal::Unrecorded => written.put(ordinal, Value::Unrecorded),
     }
 }

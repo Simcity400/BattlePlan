@@ -104,6 +104,8 @@ struct Shared {
     orders_policy: OrdersPolicy,
     first_picture_shown: AtomicBool,
     ask: Mutex<Option<Ask>>,
+    done: Mutex<Option<u64>>,
+    done_signal: Condvar,
     signal: Condvar,
     wake: Arc<dyn Fn() + Send + Sync>,
 }
@@ -160,6 +162,8 @@ impl SideThread {
             first_picture_shown: AtomicBool::new(false),
             held: Mutex::new(Turn { side, framed: true, answered: None, ready: None, published: None, reached: None, looks: 0, stop: false, refused: None }),
             ask: Mutex::new(None),
+            done: Mutex::new(None),
+            done_signal: Condvar::new(),
             signal: Condvar::new(),
             wake,
         });
@@ -177,15 +181,22 @@ impl SideThread {
     }
 
     pub fn ask(&self, view: View, at: Head, overlay: Option<overlay::Ask>, combat: Option<viewer_combat::Asking>) {
+        let _ = self.ask_serial(view, at, overlay, combat);
+    }
+
+    pub fn ask_serial(&self, view: View, at: Head, overlay: Option<overlay::Ask>, combat: Option<viewer_combat::Asking>) -> u64 {
         let mut ask = lock(&self.shared.ask);
         let next = Ask { view, at, overlay, combat, serial: 0 };
-        if !matches!(next.at, Head::Stepped(_)) && ask.as_ref().is_some_and(|held| held.same(&next)) {
-            return;
+        if !matches!(next.at, Head::Stepped(_))
+            && let Some(held) = ask.as_ref().filter(|held| held.same(&next))
+        {
+            return held.serial;
         }
         let serial = ask.as_ref().map_or(0, |held| held.serial + 1);
         *ask = Some(Ask { serial, ..next });
         drop(ask);
         self.shared.signal.notify_all();
+        serial
     }
 
     pub fn installed_through(&self) -> Option<Hour> {
@@ -238,6 +249,29 @@ impl SideThread {
 
     pub fn installed(&self) -> impl Iterator<Item = (&'static str, Option<Hour>, viewer_layer_core::layers::Wrote)> {
         self.installs.iter().map(|installs| (installs.name(), installs.shown(), installs.wrote()))
+    }
+
+    pub fn window_for(&mut self, serial: u64, wait: Duration) -> Option<Window<'_>> {
+        if !wait.is_zero() && !lock(&self.shared.done).is_some_and(|done| done >= serial) {
+            if let Ok(mut turn) = self.shared.held.try_lock()
+                && !turn.framed
+            {
+                turn.framed = true;
+                drop(turn);
+                self.shared.signal.notify_all();
+            }
+            let deadline = Instant::now() + wait;
+            let mut done = lock(&self.shared.done);
+            while !done.is_some_and(|seen| seen >= serial) {
+                let Some(left) = deadline.checked_duration_since(Instant::now()) else { break };
+                let (next, timed) = self.shared.done_signal.wait_timeout(done, left).unwrap_or_else(std::sync::PoisonError::into_inner);
+                done = next;
+                if timed.timed_out() {
+                    break;
+                }
+            }
+        }
+        self.window()
     }
 
     pub fn window(&mut self) -> Option<Window<'_>> {
@@ -569,6 +603,7 @@ impl Drop for SideThread {
         }
         lock(&self.shared.held).stop = true;
         self.shared.signal.notify_all();
+        self.shared.done_signal.notify_all();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -745,6 +780,8 @@ fn advance(shared: &Shared) {
                 }
                 turn.answered = Some((ask.serial, head));
                 drop(turn);
+                *lock(&shared.done) = Some(ask.serial);
+                shared.done_signal.notify_all();
                 (shared.wake)();
                 shared.signal.notify_all();
                 turn = lock(&shared.held);
