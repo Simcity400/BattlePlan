@@ -515,7 +515,7 @@ enum Written<'a> {
 
 pub fn bakeable_native_recording_compacted_while_open(path: &std::path::Path, campaign: &[u8], hours: i32, opened_after: usize, opened: &mut dyn FnMut()) -> Vec<replay::campaign::live::Compaction> {
     let mut compactions = Vec::new();
-    bakeable_sessions_as(path, campaign, &[(0..hours, 0)], "", &|_, _| {}, Written::CompactedWhileOpen { opened_after, opened, compactions: &mut compactions }, &[], false);
+    bakeable_sessions_as(path, campaign, &[(0..hours, 0)], "", &|_, _| {}, Written::CompactedWhileOpen { opened_after, opened, compactions: &mut compactions }, &[], &[], false);
     compactions
 }
 

@@ -107,6 +107,7 @@ pub enum Rejected {
     Another { asked: At, answered: At },
     Generation { asked: u64, answered: u64 },
     Late,
+    Superseded,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -689,6 +690,7 @@ impl Page {
                 found
             }
             Err(Refusal::Late) => return Err(Rejected::Late),
+            Err(Refusal::Superseded) => return Err(Rejected::Superseded),
             Err(Refusal::Cancelled) => {
                 frame.cancelled = true;
                 frame.asked.remove(asked);
