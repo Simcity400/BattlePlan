@@ -4,7 +4,7 @@ use std::sync::Arc;
 use dataset::level::{Bucket, Held, RECORDED};
 use dataset::testing::{Campaign, recording, snapshot};
 use dataset::{Facts, Instance, Registration};
-use replay_data::rows::{AirForceTotalRow, Recorded as Cell, TableId};
+use replay_data::rows::{AirForceTotalRow, NavyTotalRow, Recorded as Cell, TableId};
 use timeline::Span;
 use views::{Base, Gain, Scope, Window};
 use widget_core::model::series::flag;
@@ -72,6 +72,40 @@ fn air_force() -> (Registration, Instance) {
     (registration, descriptor.instance(descriptor.defaults()))
 }
 
+const SHIPS_AT_THE_BOUND: i64 = i64::MAX / 100_000;
+
+fn navies() -> Campaign {
+    let recorded = recording(2, |synthetic, ordinal| {
+        let hour = i32::try_from(ordinal).unwrap();
+        if DARK.contains(&hour) {
+            return;
+        }
+        let mut rows = vec![
+            NavyTotalRow { slot: 0, roster_ships: Cell::Value(i64::from((hour * 7) % 50)), ..Default::default() },
+            NavyTotalRow { slot: 1, roster_ships: Cell::Value(i64::from(hour / 24)), ..Default::default() },
+            NavyTotalRow { slot: 3, roster_ships: if hour % 37 < 5 { Cell::NotRecorded } else { Cell::Value(i64::from(hour / 10)) }, ..Default::default() },
+            NavyTotalRow { slot: 4, roster_ships: Cell::Value(SHIPS_AT_THE_BOUND - i64::from(hour % 3)), ..Default::default() },
+        ];
+        if (hour / 100) % 3 != 1 {
+            rows.push(NavyTotalRow { slot: 2, roster_ships: Cell::Value(i64::from(hour % 13)), ..Default::default() });
+        }
+        snapshot(synthetic, TableId::NavyTotals, &rows);
+    });
+    Campaign { facts: Facts::default(), recording: recorded, stretches: vec![(0, 0, 899), (0, 960, HOURS - 1)], span: Span::new(0, HOURS - 1).unwrap(), witnessed: BTreeMap::new() }
+}
+
+fn navy() -> (Registration, Instance) {
+    let registration = Registration::Stream(&native_world::navy::DATASET);
+    let descriptor = registration.descriptor();
+    (registration, descriptor.instance(descriptor.defaults()))
+}
+
+type Charting = (fn() -> Campaign, (Registration, Instance), &'static views::series::Look);
+
+fn charted_series() -> [Charting; 2] {
+    [(air_forces, air_force(), &native_world::lines::AIR_FORCE), (navies, navy(), &native_world::lines::NAVY)]
+}
+
 fn shown(buckets: &BTreeMap<u64, Bucket>) -> BTreeMap<u64, Bucket> {
     buckets.iter().filter(|(_, bucket)| bucket.sum.flags & !(flag::ABSENT | flag::BREAK_BEFORE | flag::BREAK_AFTER) != 0).map(|(key, bucket)| (*key, bucket.clone())).collect()
 }
@@ -82,8 +116,13 @@ fn scope(px: u32, trailing: Option<u32>, zoom: Option<(i32, i32)>) -> Scope {
 
 #[test]
 fn a_chart_window_from_the_pyramid_equals_the_window_from_levels() {
-    let campaign = air_forces();
-    let (registration, instance) = air_force();
+    for (campaign_of, (registration, instance), look) in charted_series() {
+        a_chart_window_equals_the_window_from_levels(campaign_of, registration, &instance, look);
+    }
+}
+
+fn a_chart_window_equals_the_window_from_levels(campaign_of: fn() -> Campaign, registration: Registration, instance: &Instance, look: &views::series::Look) {
+    let campaign = campaign_of();
     let span = campaign.span;
     let live = Live::new(Arc::new(Held1(campaign)), catalogue::dataset, catalogue::recorded_series);
     let asked = [
@@ -104,10 +143,10 @@ fn a_chart_window_from_the_pyramid_equals_the_window_from_levels() {
         (scope(50, Some(300), None), 1_200),
         (scope(40, None, Some((100, 700))), HOURS - 1),
     ];
-    let campaign = air_forces();
+    let campaign = campaign_of();
     for (scope, hour) in asked {
         let (first, last, shift) = crate::windows::shape(span, &scope, hour);
-        let baked = bake::testing::chart(&campaign, registration, &instance, first, last, shift);
+        let baked = bake::testing::chart(&campaign, registration, instance, first, last, shift);
         let ask = WindowAsk { instance: instance.clone(), at: live.at(hour), scope: scope.clone() };
         let answer = match live.windows(&[ask], &Generation::new(2)).remove(0) {
             Ok(answer) => answer,
@@ -129,8 +168,8 @@ fn a_chart_window_from_the_pyramid_equals_the_window_from_levels() {
         assert_eq!(gains, levels, "{scope:?} at hour {hour}: the open bucket's hours");
         let fresh = views::Slice { window: Window::new(Base::Series(Box::new(baked)), first, last, levels), through: last };
         for lines in [views::series::Lines::default(), top(2)] {
-            let moved = views::series::chart(&native_world::lines::AIR_FORCE, &lines, &answer.slice, last).map(|model| (*model).clone());
-            let made = views::series::chart(&native_world::lines::AIR_FORCE, &lines, &fresh, last).map(|model| (*model).clone());
+            let moved = views::series::chart(look, &lines, &answer.slice, last).map(|model| (*model).clone());
+            let made = views::series::chart(look, &lines, &fresh, last).map(|model| (*model).clone());
             assert_eq!(moved, made, "{scope:?} at hour {hour}: a chart moved here through the asks before draws what a chart made fresh at this window draws");
         }
     }
@@ -158,10 +197,15 @@ fn a_window_bucket_says_which_hours_were_recorded_dark_and_between_sessions() {
 
 #[test]
 fn a_series_hour_is_read_live_and_equals_the_baked_hour() {
-    let campaign = air_forces();
-    let (registration, instance) = air_force();
+    for (campaign_of, (registration, instance), _) in charted_series() {
+        a_series_hour_equals_the_baked_hour(campaign_of, registration, instance);
+    }
+}
+
+fn a_series_hour_equals_the_baked_hour(campaign_of: fn() -> Campaign, registration: Registration, instance: Instance) {
+    let campaign = campaign_of();
     let baked = bake::testing::series(&campaign, registration, &instance);
-    let live = Live::new(Arc::new(Held1(air_forces())), catalogue::dataset, catalogue::recorded_series);
+    let live = Live::new(Arc::new(Held1(campaign_of())), catalogue::dataset, catalogue::recorded_series);
     for hour in [0, 1, 36, 37, 300, 400, 403, 406, 699, 700, 899, 960, 1_200, HOURS - 1] {
         let mut expected: BTreeMap<u64, Held> = baked.keys(hour).clone();
         expected.insert(RECORDED, baked.dark(hour).cloned().map_or(Held::Value(1), Held::Dark));
