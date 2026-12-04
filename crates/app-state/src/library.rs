@@ -104,8 +104,8 @@ impl Library {
         &self.unread
     }
 
-    pub fn settled(&self) -> bool {
-        matches!(self.state, Listing::NoFolder | Listing::Listed { .. })
+    pub fn read_once(&self) -> bool {
+        !matches!(&self.state, Listing::Reading { entries, .. } if entries.is_empty())
     }
 
     fn folder(&self) -> Option<&PathBuf> {

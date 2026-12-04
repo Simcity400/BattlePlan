@@ -183,7 +183,13 @@ fn one_query_finds_open_campaigns_and_unopened_recordings_and_enter_takes_the_so
     assert_eq!(find("kaiser", &open, &library, true, FIRST_SHELF).library, [2], "a recording is found by its folder too");
     let runs_found = find("run", &open, &library, true, 0);
     assert_eq!((runs_found.library.len(), runs_found.more, runs_found.sole), (12, false, None), "a search lists every match whatever the shelf, and several matches have no sole one");
-    assert_eq!(find("ital", &open, &library, false, FIRST_SHELF).sole, None, "while the folder is still being read a sole match is not offered");
+    assert_eq!(find("ital", &open, &library, false, FIRST_SHELF).sole, None, "before the folder has been read once a sole match is not offered");
+    let mut reading = Library::default();
+    let [LibraryEffect::List { token, .. }] = &reading.step(LibraryEvent::SetFolder(folder(0))).effects()[..] else { panic!() };
+    assert!(!reading.read_once(), "the first read has listed nothing yet");
+    reading.step(LibraryEvent::Listed { token: *token, entries: entries(2) });
+    reading.step(LibraryEvent::Refresh);
+    assert!(reading.read_once(), "a read again keeps the listed recordings, so their sole match stays offered");
     let none = find("zzz", &open, &library, true, FIRST_SHELF);
     assert!(none.searching && none.open.is_empty() && none.library.is_empty() && none.sole.is_none());
 }
