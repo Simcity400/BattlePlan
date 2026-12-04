@@ -1760,6 +1760,8 @@ impl Shell {
             .iter()
             .enumerate()
             .map(|(at, widget)| {
+                let view = self.app.pages().placement(widget.placement).and_then(|placed| crate::catalogue::find(&placed.view));
+                let (nodes, spoken) = crate::access::widget(&self.dashboard.semantics(at), view.map(|view| view.family), view.map_or(widget.title.as_str(), |view| view.title));
                 let rect = self.dashboard.shown_rect(widget);
                 let ppp = self.pixels_per_point;
                 crate::access::Frame {
@@ -1767,7 +1769,8 @@ impl Shell {
                     stamp: self.dashboard.generation(),
                     title: widget.title.clone(),
                     rect: egui::Rect::from_min_max(egui::pos2(rect.x0 / ppp, rect.y0 / ppp), egui::pos2(rect.x1 / ppp, rect.y1 / ppp)),
-                    nodes: crate::access::nodes(&self.dashboard.semantics(at)),
+                    nodes,
+                    spoken,
                 }
             })
             .collect();
