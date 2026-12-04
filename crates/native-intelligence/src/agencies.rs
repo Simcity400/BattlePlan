@@ -10,7 +10,7 @@ use widget_core::{Fixed, Format, Reason, Text, TextValue, Value};
 
 pub static AGENCIES: Descriptor = Descriptor {
     name: "intelligence.agencies",
-    version: 3,
+    version: 4,
     title: "Intelligence agencies",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag with a created intelligence agency at the hour",
@@ -41,12 +41,15 @@ pub static AGENCIES: Descriptor = Descriptor {
         ColumnSpec::new("maximum", CellKind::Value, "Maximum operatives the agency screen shows, as recorded").label("Maximum operatives"),
         ColumnSpec::new("defense-level", CellKind::Value, "The recorded counter-intelligence level as a number, the one the defense text formats; not recorded when the level was not recorded")
             .label("Counter-intelligence level"),
+        ColumnSpec::new(COUNTRY_ID, CellKind::Value, "The recorded country id of the agency's holder at the hour, the id the agency belongs to").label("Country id"),
     ],
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
     missing: "The hour is refused, naming why, while who holds each tag or IntelligenceAgencies is not complete; AgencyUpgradeLevels incomplete or invalid leaves upgrades not recorded naming why; counter-intelligence is formatted through AGENCY_DEFENSE_LEVEL from Facts.names or withheld naming why when the template or formatting is unavailable; an agency name that is not valid plain text is not recorded naming why",
 };
+
+pub const COUNTRY_ID: &str = "country-id";
 
 const AGENCY_FIELDS: [&str; 5] = ["created", "name", "defense_raw", "active_count", "unknown_f0"];
 const LEVEL_FIELDS: [&str; 2] = ["level", "identity_status"];
@@ -329,6 +332,7 @@ impl Agencies {
             int_cell(agency.active, ACTIVE_NOT_RECORDED),
             int_cell(agency.maximum, MAXIMUM_NOT_RECORDED),
             defense_level_cell(agency.defense_raw),
+            Cell::Value(Value::known(Fixed::integer(i128::from(id)))),
         ];
         if whole || !self.shown.has(slot) {
             let mut cells = Vec::with_capacity(FIGURES + values.len());
