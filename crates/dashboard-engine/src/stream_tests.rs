@@ -919,7 +919,7 @@ fn the_game_score_chart_and_the_subjects_timeline_play_from_stored_streams_with_
     let runs = page.panel_of::<Timeline>(1).unwrap().model().unwrap();
     let (window, _) = page.hosted(1).shows().unwrap();
     let pending = [views::Side::Without(Arc::from(crate::hosted::UNSIDED))];
-    assert_eq!(**runs, *views::history::timeline(&native_diplomacy::subjects_view::LOOK, &views::Beside::new(subjects.beside(), &pending), window.slice().unwrap(), hour).unwrap());
+    assert_eq!(**runs, *native_diplomacy::subjects_view::timeline(&subjects.options(Vec::new()).unwrap(), &views::Beside::new(subjects.beside(), &pending), window.slice().unwrap(), hour).unwrap());
     let gaps: Vec<(i32, Option<i32>)> = runs.spec.0.gaps.iter().map(|g| (g.first, g.last)).collect();
     assert_eq!(gaps, vec![(held.0, Some(held.1)), (crossed.0, Some(crossed.1))], "the timeline's gaps are the recorded darkness, to the hour");
     let unseen = runs.runs.rows().filter(|r| r.cells[widget_timeline::R::Until.at()] == widget_core::model::Cell::Int(widget_timeline::tag(widget_timeline::UNTILS, &widget_timeline::Until::Unseen))).count();
