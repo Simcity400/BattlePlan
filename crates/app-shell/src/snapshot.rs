@@ -73,6 +73,12 @@ pub fn snapshot(shell: &Shell) -> Value {
             })
         })
         .collect();
+    let reader_memory: Vec<Value> = shell
+        .readers
+        .values()
+        .filter_map(|reader| reader.native_memory())
+        .map(|(memory, kept)| json!({ "materialised": memory.materialised, "materialisedCap": memory.materialised_cap, "followedOwn": memory.followed_own, "cache": memory.cache, "cacheCap": memory.cache_cap, "directory": memory.directory, "kept": kept }))
+        .collect();
     let mut out = json!({
         "app": serde_json::to_value(app.snapshot()).unwrap_or(Value::Null),
         "documents": { "settings": serde_json::to_value(app.settings().value()).unwrap_or(Value::Null), "layouts": serde_json::to_value(app.layouts().value()).unwrap_or(Value::Null), "notes": serde_json::to_value(app.notes().value()).unwrap_or(Value::Null) },
@@ -107,6 +113,7 @@ pub fn snapshot(shell: &Shell) -> Value {
             "readersReleased": counts.readers_released,
             "readersDroppedStale": counts.readers_stale,
             "recordingReaders": crate::native::readers_open(),
+            "readerMemory": reader_memory,
             "inFlight": shell.in_flight(),
         },
         "frames": { "drawn": counts.frames, "hidden": counts.hidden_turns, "idle": counts.idle_turns, "lastDrawnBecause": shell.because, "deviceLosses": counts.device_losses, "lastLoss": shell.last_lost, "lastFrameCpuNs": shell.frame_cpu_ns(), "threadCpuNs": crate::shell::cpu_now(), "seconds": shell.seconds() },

@@ -62,6 +62,12 @@ pub struct Reader {
     native: Option<crate::native::Native>,
 }
 
+impl Reader {
+    pub fn native_memory(&self) -> Option<(recording::ReaderMemory, usize)> {
+        self.native.as_ref().map(crate::native::Native::memory)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecordedWith {
     pub game_version: String,

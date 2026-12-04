@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use crate::cache::{Cache, Held, Item, KeyMap};
 use crate::clock::{Clock, Wall};
 use crate::interest::{Asker, DEFAULT};
-use crate::lanes::Lanes;
+use crate::lanes::{LaneWork, Lanes, Work};
 use crate::line::{self, Branches, Choices, Resolved};
 use crate::reads::Marks;
 use crate::source::{Chunks, Epoch, EpochEntry, Lexicon, RunInfo, Source, YearPage};
@@ -34,6 +34,7 @@ pub struct ReaderMemory {
     pub cache_cap: u64,
     pub materialised: u64,
     pub materialised_cap: u64,
+    pub followed_own: u64,
     pub lexicons: u64,
     pub facts: u64,
     pub marks: u64,
@@ -47,6 +48,7 @@ pub(crate) struct Inner {
     pub branches: Branches,
     pub cache: Cache,
     pub lanes: Mutex<Lanes>,
+    pub work: Work,
     pub lexicons: Vec<OnceLock<Lexicon>>,
     pub empty_keys: Arc<KeyMap>,
     pub threads: Threads,
@@ -108,6 +110,7 @@ impl Reader {
             branches,
             cache: Cache::new(limits.epoch_cache),
             lanes: Mutex::new(Lanes::default()),
+            work: Work::default(),
             lexicons,
             empty_keys: Arc::new(KeyMap::default()),
             threads,
@@ -196,15 +199,19 @@ impl Reader {
     pub fn memory(&self) -> ReaderMemory {
         let cache = &self.inner.cache;
         let (directory, cache_cap) = (cache.directory(), cache.cap());
-        let (materialised, decoders) = {
+        let (materialised, followed_own, decoders) = {
             let lanes = locked(&self.inner.lanes);
-            (lanes.held(), lanes.decoders())
+            (lanes.held(), lanes.own(), lanes.decoders())
         };
         let cache = cache.held().saturating_sub(directory) + decoders;
         let lexicons = self.inner.lexicons.iter().filter_map(OnceLock::get).map(|lexicon| lexicon.held() as u64).sum();
         let facts = self.inner.source.facts().held() as u64;
         let marks: u64 = self.inner.marks.iter().filter_map(OnceLock::get).filter_map(|held| held.as_ref().ok().and_then(Option::as_ref)).map(|marks| marks.held() as u64).sum();
-        ReaderMemory { directory, cache, cache_cap, materialised, materialised_cap: self.inner.limits.materialised, lexicons, facts, marks }
+        ReaderMemory { directory, cache, cache_cap, materialised, materialised_cap: self.inner.limits.materialised, followed_own, lexicons, facts, marks }
+    }
+
+    pub fn lane_work(&self) -> LaneWork {
+        self.inner.work.load()
     }
 
     pub fn text(&self, run: RunId, id: StringId) -> Option<&str> {

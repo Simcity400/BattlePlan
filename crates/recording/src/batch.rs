@@ -10,7 +10,7 @@ use rayon::prelude::*;
 use crate::answers::Answer;
 use crate::cache::{Held, Item, KeyMap, View};
 use crate::cells::{AliveRef, ColumnRef, Filter};
-use crate::lanes::{Lane, LaneKey};
+use crate::lanes::{Follow, Lane, LaneKey};
 use crate::line::Resolved;
 use crate::plane::{Plane, VALUE};
 use crate::reader::{Inner, unreadable};
@@ -224,13 +224,18 @@ pub struct Batch<'r> {
     reader: &'r Reader,
     generation: Generation,
     expected: u64,
+    follow: Option<Follow>,
     scratch: Scratch,
 }
 
 impl<'r> Batch<'r> {
     pub(crate) fn new(reader: &'r Reader, generation: Generation) -> Self {
         let expected = generation.load();
-        Self { reader, generation, expected, scratch: scratch() }
+        Self { reader, generation, expected, follow: None, scratch: scratch() }
+    }
+
+    pub fn follow(&mut self, follow: Follow) {
+        self.follow = Some(follow);
     }
 
     fn ask<T>(&mut self, ask: Ask) -> Slot<T> {
@@ -311,7 +316,7 @@ impl<'r> Batch<'r> {
         let inner: &'r Inner = &reader.inner;
         let mut s = std::mem::take(&mut self.scratch);
         let mut answers = stored();
-        let mut ctx = Ctx { inner, generation: self.generation.clone(), expected: self.expected, deadline, held: Mutex::new(HashMap::new()), lines: std::mem::take(&mut s.lines) };
+        let mut ctx = Ctx { inner, generation: self.generation.clone(), expected: self.expected, deadline, follow: self.follow, held: Mutex::new(HashMap::new()), lines: std::mem::take(&mut s.lines) };
         if ctx.admit_generation().is_err() {
             answers.extend(s.asks.iter().map(|_| Some(Err(Refusal::Cancelled))));
             s.lines = ctx.lines;
@@ -383,6 +388,7 @@ pub(crate) struct Ctx<'r> {
     generation: Generation,
     expected: u64,
     deadline: Option<Instant>,
+    follow: Option<Follow>,
     held: Mutex<HashMap<(RunId, ColumnId, Hour, Chunks), Result<Arc<Epoch>, Refusal>>>,
     lines: Vec<(LineId, Arc<Resolved>)>,
 }
@@ -649,7 +655,7 @@ impl<'r> Ctx<'r> {
                     self.admit()?;
                     self.inner.source.cursor(need.run, need.column, entry, plane, reuse).map_err(|error| unreadable(&error).into())
                 };
-                let plane = lane.serve(need.kind, entry.first, epoch, need.hour, open);
+                let plane = lane.serve(need.kind, entry.first, epoch, need.hour, self.follow, &self.inner.work, open);
                 lane.served.push(plane);
             }
         };
