@@ -895,7 +895,7 @@ mod tests {
 
         let decided = page(
             vec![Cell::Int(3), text("Build Bridge"), text("Infrastructure"), Cell::Int(7), Cell::Value(Value::NotApplicable(why("none"))), text(native_politics::feed_logs::ACTIVE), known(30), Cell::Int(3), Cell::Int(7), known(50), Cell::Value(Value::NotApplicable(why("none"))), Cell::Empty],
-            vec![Child { hour: 3, cells: vec![Cell::Int(3), text("Taken"), Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty] }],
+            vec![Child { hour: 3, cells: vec![Cell::Int(3), text("Taken"), Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty], named: None }],
         );
         let facts = read(&Fake { tables: Vec::new(), page: Some(decided), runs: Vec::new() }, DECISION, "3-9@0", 20);
         let shown = values(&facts);
