@@ -525,7 +525,17 @@
   "hoverChipInk": {
    "role": "mark-ring",
    "on": ["hoverChipPlate"]
-  }
+  },
+  "monthBarRatio": 0.62,
+  "monthBarMax": 26,
+  "monthBarMin": 1,
+  "monthPartialOpacity": 0.55,
+  "monthFoldCount": 6,
+  "monthFoldWidth": 46,
+  "monthFoldMin": 28,
+  "monthFoldRatio": 0.25,
+  "monthLabelGap": 8,
+  "monthHoverOpacity": 0.055
  },
  "bars": {
   "padX": 12,
@@ -697,7 +707,9 @@
   "rowRule": "hairline",
   "grid": "grid",
   "netBaseline": "axis",
-  "pairedDivider": "axis"
+  "pairedDivider": "axis",
+  "infoHeight": 20,
+  "infoFont": "type-micro"
  },
  "breakdown": {
   "padX": 6,

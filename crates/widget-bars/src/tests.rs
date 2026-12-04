@@ -2524,3 +2524,42 @@ fn a_bar_carries_further_hover_facts_from_its_row_and_lays_them_out_after_its_fi
     assert!(!tip.rows.iter().any(|r| r.label == "Strength"), "{:?}", tip.rows);
     assert_eq!(BarsModel::from_bytes(&m.to_bytes()).unwrap(), m, "the facts round-trip through bytes");
 }
+
+#[test]
+fn a_bars_view_gives_one_information_line_laid_out_under_its_bars_spoken_and_exported() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    const LINE: &str = "Counted when the game lists a sinking.";
+    let build = |info: bool| {
+        let mut b = BarsBuilder::race(1, "Ships lost", Format::Integer);
+        b.row("GER", who("Germany", 1), known(12));
+        b.row("ENG", who("England", 2), known(7));
+        if info {
+            b.info(LINE);
+        }
+        b.build().unwrap().into_model()
+    };
+    let (m, plain) = (build(true), build(false));
+    assert_eq!(BarsModel::from_bytes(&m.to_bytes()).unwrap(), m, "the line round-trips through bytes");
+    let body = canvas(&kit, 600.0, 240.0);
+    let d = draw(&kit, &m, None, &BarsState::default(), body);
+    let p = draw(&kit, &plain, None, &BarsState::default(), body);
+    assert!(p.layout.info.is_none() && !Bars::drawn(&plain, &p.layout).iter().any(|x| x.fact == "information"), "a view without a line has none");
+    let (rect, text) = d.layout.info.clone().expect("the family lays the line out");
+    assert_eq!(glyph_string(&text), LINE);
+    let bottom = d.layout.rows_top + d.layout.viewport + d.layout.ticks.as_ref().map_or(0.0, |t| t.height);
+    assert!(rect.y0 >= bottom - 0.5 && rect.y1 <= body.y1 && rect.x0 >= body.x0 && rect.x1 <= body.x1, "the line sits under the bars and their axis, inside the body: {rect:?} under {bottom}");
+    assert!(d.layout.viewport < p.layout.viewport, "the bars give the line its room");
+    assert!(d.scene.semantics().iter().any(|n| n.role == Role::Label && n.name == LINE), "the line is spoken with the widget");
+    assert!(Bars::drawn(&m, &d.layout).iter().any(|x| x.fact == "information" && x.shown == Shown::Exact), "the line is exported with the widget's reading");
+    assert!(d.scene.semantics().iter().all(|n| n.role != Role::Alert), "the line is plain, never a notice");
+
+    let mut panel = panel(&kit, (600.0, 260.0));
+    panel.set_model(Valid::new(m.clone()).unwrap(), None);
+    panel.rebuild(&cx, Fades::NONE);
+    let _ = panel.patch();
+    panel.set_model(Valid::new(m).unwrap(), None);
+    panel.rebuild(&cx, Fades::NONE);
+    let r = panel.scene().last_reconcile();
+    assert_eq!((r.groups_kept, r.records_built), (r.groups, 0), "an unchanged frame with a line builds nothing: {r:?}");
+}
