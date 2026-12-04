@@ -274,6 +274,12 @@ impl Dashboard {
         }
     }
 
+    fn presentations_only(&self, content: &Content) -> bool {
+        let Some(held) = self.content.as_ref() else { return false };
+        let alone_unchanged = self.widgets.iter().filter(|widget| matches!(widget.drawn, Drawn::Alone(_))).all(|widget| held.presentations.get(&widget.placement) == content.presentations.get(&widget.placement));
+        alone_unchanged && held.page == content.page && held.placements == content.placements && held.effective_options == content.effective_options && held.unavailable == content.unavailable
+    }
+
     fn same_base(&self, content: &Content) -> bool {
         self.page.is_some() && self.content.as_ref().is_some_and(|held| held.recording == content.recording && held.role == content.role && held.branch == content.branch && held.extent == content.extent && held.revision == content.revision)
     }
@@ -353,6 +359,19 @@ impl Dashboard {
         self.bottom = height;
         self.area = area;
         if self.content.as_ref() == Some(&content) {
+            self.place(rects, renderer);
+            self.reveal();
+            return Ok(());
+        }
+        if self.same_base(&content) && self.presentations_only(&content) {
+            if let Some(page) = self.page.as_mut() {
+                for widget in &self.widgets {
+                    if let (Drawn::Engine(index), Some(presentation)) = (&widget.drawn, content.presentations.get(&widget.placement)) {
+                        page.set_presentation(*index, presentation.clone());
+                    }
+                }
+            }
+            self.content = Some(content);
             self.place(rects, renderer);
             self.reveal();
             return Ok(());
