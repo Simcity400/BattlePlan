@@ -4,10 +4,13 @@ pub mod ffmpeg;
 pub mod mf;
 pub mod mf_worker;
 pub mod mp4_boxes;
+pub mod readiness;
 pub mod schedule;
 pub mod transport;
 
 pub use color::ColorSignal;
+pub use readiness::Readiness;
+pub use schedule::frame_plan::{FrameKey, FrameKeyKind, Work};
 pub use transport::EncoderControl;
 
 use serde::{Deserialize, Serialize};

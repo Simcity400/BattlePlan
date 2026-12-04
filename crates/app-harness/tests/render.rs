@@ -1158,7 +1158,7 @@ fn checked_target_and_layout_validation_refuses_invalid_dimensions_and_computes_
 
 #[test]
 fn one_slot_async_readback_cancels_held_mapping_retains_charge_until_retirement_and_accepts_zero_frames() {
-    use app_harness::capture::{FrameKey, PollMode, ReadbackPoll, ReadbackSlot, ReadbackState, RenderTarget};
+    use app_harness::capture::{FrameKey, FrameKeyKind, Work, PollMode, ReadbackPoll, ReadbackSlot, ReadbackState, RenderTarget};
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::Duration;
 
@@ -1174,7 +1174,7 @@ fn one_slot_async_readback_cancels_held_mapping_retains_charge_until_retirement_
     assert_eq!(slot.charged_bytes(), staging_bytes);
 
     let hold = slot.hold_completions();
-    let frame = FrameKey::new(7, 3, 10, 0.5, 1);
+    let frame = FrameKey::new(Work { job: 7, generation: 1 }, 3, FrameKeyKind::Recorded, Some(10), 0.5);
     let token = slot.submit_texture_readback(&gpu.device, &gpu.queue, target.texture(), frame).expect("submit");
     assert_eq!(slot.state(), ReadbackState::InFlight { token, frame });
 
@@ -1206,7 +1206,7 @@ fn one_slot_async_readback_cancels_held_mapping_retains_charge_until_retirement_
 
     let mut lost_slot = ReadbackSlot::for_rgba8(&gpu.device, target.size(), wake).expect("second slot");
     let lost_hold = lost_slot.hold_completions();
-    let lost_frame = FrameKey::new(7, 4, 11, 0.0, 1);
+    let lost_frame = FrameKey::new(Work { job: 7, generation: 1 }, 4, FrameKeyKind::Recorded, Some(11), 0.0);
     let lost_token = lost_slot.submit_texture_readback(&gpu.device, &gpu.queue, target.texture(), lost_frame).expect("submit");
     assert_eq!(lost_slot.poll_shot(&gpu.device, PollMode::Finite(Duration::from_secs(5))).expect("poll"), ReadbackPoll::Pending { token: lost_token, frame: lost_frame });
     assert_eq!(lost_slot.cancel(), Some(lost_token));
@@ -1221,7 +1221,7 @@ fn one_slot_async_readback_cancels_held_mapping_retains_charge_until_retirement_
 
 #[test]
 fn buffer_readback_slot_reuses_host_allocation_for_planar_nv12_payload() {
-    use app_harness::capture::{FrameKey, Nv12Layout, PollMode, ReadbackLayout, ReadbackPoll, ReadbackSlot};
+    use app_harness::capture::{FrameKey, FrameKeyKind, Work, Nv12Layout, PollMode, ReadbackLayout, ReadbackPoll, ReadbackSlot};
     use std::time::Duration;
 
     let gpu = gpu();
@@ -1240,7 +1240,7 @@ fn buffer_readback_slot_reuses_host_allocation_for_planar_nv12_payload() {
     let mut host = Vec::with_capacity(layout.padded_bytes as usize);
     let initial_cap = host.capacity();
     for index in 0..2u64 {
-        let frame = FrameKey::new(9, index, 10 + index as i32, 0.0, 1);
+        let frame = FrameKey::new(Work { job: 9, generation: 1 }, index, FrameKeyKind::Recorded, Some(10 + index as i32), 0.0);
         let token = slot
             .submit_buffer_readback(&gpu.device, &gpu.queue, &source, 0, ReadbackLayout::Nv12 { layout }, frame)
             .expect("submit nv12");
@@ -1310,7 +1310,7 @@ fn budget_ledger_separates_gpu_categories_tracks_phases_and_enforces_one_gb_admi
         simultaneous_total_bytes: total,
     };
     ledger.record_manual_sample(sample(ExportPhase::Probe, 200_000_000));
-    ledger.record_manual_sample(sample(ExportPhase::Bake, 500_000_000));
+    ledger.record_manual_sample(sample(ExportPhase::Probe, 500_000_000));
     ledger.record_manual_sample(sample(ExportPhase::RenderEncode, 750_000_000));
     ledger.record_manual_sample(sample(ExportPhase::Finalise, 400_000_000));
     let report = ledger.report();
@@ -1322,7 +1322,7 @@ fn budget_ledger_separates_gpu_categories_tracks_phases_and_enforces_one_gb_admi
 
     let tight = AdmissionEstimate {
         phases: vec![
-            PhaseEstimate { phase: ExportPhase::Bake, app_private_bytes: 300_000_000, children_private_bytes: 250_000_000, gpu_bytes: 50_000_000, host_scratch_bytes: 0 },
+            PhaseEstimate { phase: ExportPhase::Probe, app_private_bytes: 300_000_000, children_private_bytes: 250_000_000, gpu_bytes: 50_000_000, host_scratch_bytes: 0 },
             PhaseEstimate { phase: ExportPhase::RenderEncode, app_private_bytes: 400_000_000, children_private_bytes: 200_000_000, gpu_bytes: 380_000_000, host_scratch_bytes: 0 },
         ],
     };

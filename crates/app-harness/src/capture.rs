@@ -12,29 +12,7 @@ pub const NV12_4K_TIGHT_BYTES: u64 = 12_441_600;
 pub const VIDEO_4K_BASE_GPU_BYTES: u64 = 58_060_800;
 pub const STILL_4K_BASE_GPU_BYTES: u64 = 66_355_200;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct FrameKey {
-    pub job_token: u64,
-    pub frame_index: u64,
-    pub hour: i32,
-    pub fraction_bits: u64,
-    pub generation: u64,
-}
-
-impl FrameKey {
-    pub fn new(job_token: u64, frame_index: u64, hour: i32, fraction: f64, generation: u64) -> Self {
-        let normalized = if fraction == 0.0 { 0.0 } else { fraction };
-        Self { job_token, frame_index, hour, fraction_bits: normalized.to_bits(), generation }
-    }
-
-    pub fn screen(frame_index: u64) -> Self {
-        Self::new(0, frame_index, 0, 0.0, 0)
-    }
-
-    pub fn fraction(self) -> f64 {
-        f64::from_bits(self.fraction_bits)
-    }
-}
+pub use video_export::{FrameKey, FrameKeyKind, Work};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct CaptureToken(pub u64);
@@ -830,18 +808,16 @@ pub fn unpack_rgba8(bytes: &[u8], layout: Rgba8Layout, format: wgpu::TextureForm
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ExportPhase {
     Probe,
-    Bake,
     RenderEncode,
     Finalise,
 }
 
 impl ExportPhase {
-    pub const ALL: [Self; 4] = [Self::Probe, Self::Bake, Self::RenderEncode, Self::Finalise];
+    pub const ALL: [Self; 3] = [Self::Probe, Self::RenderEncode, Self::Finalise];
 
     pub const fn label(self) -> &'static str {
         match self {
             Self::Probe => "probe",
-            Self::Bake => "bake",
             Self::RenderEncode => "render/encode",
             Self::Finalise => "finalise",
         }
