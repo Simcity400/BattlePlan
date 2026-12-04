@@ -200,17 +200,19 @@ pub fn base_cost(cost_debug: u8, cost_raw: i64, cost_scale_raw: i64) -> Option<i
     (cost > 0 && cost <= i128::from(i64::MAX)).then_some(cost)
 }
 
-pub fn progress_percent(progress_raw: i64, base_cost: i128) -> Option<Fixed> {
+pub fn progress_thousandths(progress_raw: i64, base_cost: i128) -> Option<i64> {
     if base_cost <= 0 || progress_raw < 0 {
         return None;
     }
-    let scaled = if i128::from(progress_raw) >= base_cost {
-        100_000
-    } else {
-        let ratio = i128::from(progress_raw).checked_mul(100_000)? / base_cost;
-        i64::try_from(ratio.clamp(0, 100_000)).ok()?
-    };
-    Fixed::from_i64(scaled, 3).ok()
+    if i128::from(progress_raw) >= base_cost {
+        return Some(100_000);
+    }
+    let ratio = i128::from(progress_raw).checked_mul(100_000)? / base_cost;
+    i64::try_from(ratio.clamp(0, 100_000)).ok()
+}
+
+pub fn progress_percent(progress_raw: i64, base_cost: i128) -> Option<Fixed> {
+    Fixed::from_i64(progress_thousandths(progress_raw, base_cost)?, 3).ok()
 }
 
 pub fn remaining_days(progress_raw: i64, base_cost: i128, rate: i128) -> Option<u32> {

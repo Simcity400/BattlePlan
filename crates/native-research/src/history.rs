@@ -13,21 +13,21 @@ use replay_data::rows::{ResearchAssignmentRow, TableId};
 use widget_core::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
 use widget_core::{Text, TextValue};
 
-use crate::slots::{COL_FOLDER_KEY, COL_FOLDER_NAME, PaintedTech, folder_ordinals, resolve_technology};
+use crate::slots::{COL_FOLDER_KEY, COL_FOLDER_NAME, PaintedTech, base_cost, folder_ordinals, progress_thousandths, resolve_technology};
 
 pub const COL_TOKEN: &str = "token";
 
 pub static HISTORY: Descriptor = Descriptor {
     name: "research.history",
-    version: 2,
+    version: 3,
     title: "Research history",
     shape: Shape::History,
-    key: "Active research assignment keyed by (holder_slot << 32 | slot_index) with identical lane and run id (first_observed_hour << 32 | tech_id); an ended assignment's row while ResearchAssignments holds it, keyed by (1 << 63 | holder_slot << 32 | row lane << 16 | slot_index) with the run's id and its outcome and start and end exactness packed in the lane; a ResearchCoverage row keyed by (1 << 62 | holder_slot << 32 | member) with the lane (holder_slot << 32 | member), run id since, and a known start when a slot opened while its holder was covered",
+    key: "Active research assignment keyed by (holder_slot << 32 | slot_index) with identical lane and run id (first_observed_hour << 32 | tech_id); an ended assignment's row while ResearchAssignments holds it, keyed by (1 << 63 | holder_slot << 32 | row lane << 16 | slot_index) with the run's id and its outcome and start and end exactness packed in the lane; a ResearchCoverage row keyed by (1 << 62 | holder_slot << 32 | member) with the lane (holder_slot << 32 | member), run id since, and a known start when a slot opened while its holder was covered; a ResearchInputs slot read keyed by (3 << 62 | holder_slot << 32 | slot_index) with its reading packed in the lane (1 << 60 | progress in thousandths of a percent while researching, 2 << 60 | saved days in fixed5 while idle, 3 << 60 when the progress is not recorded), a new run where the reading changes, known to start when it changed while recorded",
     columns: &[],
     cadence: Cadence::Hourly,
     content: false,
     params: &[],
-    missing: "An hour the recording does not cover, or covers with ResearchAssignments or ResearchCoverage not complete, ends every run unseen and is a gap in the history",
+    missing: "An hour the recording does not cover, or covers with ResearchAssignments or ResearchCoverage not complete, ends every run unseen and is a gap in the history; while CountryLinks, SliceReads or ResearchInputs is not complete no slot read is carried",
 };
 
 pub static TECHNOLOGIES: Descriptor = Descriptor {
@@ -60,11 +60,18 @@ const HISTORY_ASSIGNMENT_FIELDS: [&str; 7] = [
     "last_observed_hour",
 ];
 const COVERAGE_FIELDS: [&str; 1] = ["since"];
+const LINK_FIELDS: [&str; 1] = ["canonical_slot"];
+const SLICE_FIELDS: [&str; 1] = ["sample_hour"];
+const INPUT_FIELDS: [&str; 6] = ["technology_present", "progress_raw", "cost_raw", "cost_scale_raw", "cost_debug", "banked_days_raw"];
+const INPUTS_TABLE: u32 = TableId::ResearchInputs.index() as u32;
 const TECH_ASSIGNMENT_FIELDS: [&str; 3] = ["technology_handle", "database_index", "token"];
 
-const HISTORY_INPUTS: [Input; 2] = [
+const HISTORY_INPUTS: [Input; 5] = [
     Input { table: TableId::ResearchAssignments, columns: &HISTORY_ASSIGNMENT_FIELDS, keyed: false },
     Input { table: TableId::ResearchCoverage, columns: &COVERAGE_FIELDS, keyed: false },
+    Input { table: TableId::CountryLinks, columns: &LINK_FIELDS, keyed: false },
+    Input { table: TableId::SliceReads, columns: &SLICE_FIELDS, keyed: true },
+    Input { table: TableId::ResearchInputs, columns: &INPUT_FIELDS, keyed: false },
 ];
 
 const TECH_INPUTS: [Input; 1] = [Input { table: TableId::ResearchAssignments, columns: &TECH_ASSIGNMENT_FIELDS, keyed: false }];
@@ -120,6 +127,7 @@ pub fn technologies_columns() -> Vec<Column> {
 
 const ENDED: u64 = 1 << 63;
 const COVERED: u64 = 1 << 62;
+const READ: u64 = ENDED | COVERED;
 const SLOT_ROOM: u32 = 1 << 30;
 pub const HOLDER_MEMBER: u32 = u32::MAX;
 
@@ -128,10 +136,13 @@ pub enum Spot {
     Run { lane: u64 },
     Ended { lane: u64 },
     Covered { holder_slot: u32, member: u32 },
+    Read { lane: u64 },
 }
 
 pub const fn spot(key: u64) -> Spot {
-    if key & ENDED != 0 {
+    if key & READ == READ {
+        Spot::Read { lane: key & !READ }
+    } else if key & ENDED != 0 {
         let low = key & !ENDED;
         Spot::Ended { lane: research_lane((low >> 32) as u32, (low as u16) as u32) }
     } else if key & COVERED != 0 {
@@ -144,7 +155,7 @@ pub const fn spot(key: u64) -> Spot {
 
 pub const fn spot_holder_slot(key: u64) -> u32 {
     match spot(key) {
-        Spot::Run { lane } | Spot::Ended { lane } => lane_holder_slot(lane),
+        Spot::Run { lane } | Spot::Ended { lane } | Spot::Read { lane } => lane_holder_slot(lane),
         Spot::Covered { holder_slot, .. } => holder_slot,
     }
 }
@@ -156,6 +167,64 @@ pub fn ended_key(holder_slot: u32, row_lane: u16, slot_index: u32) -> Option<u64
 
 pub fn covered_key(holder_slot: u32, member: u32) -> Option<u64> {
     (holder_slot < SLOT_ROOM).then(|| COVERED | research_lane(holder_slot, member))
+}
+
+pub fn read_key(holder_slot: u32, slot_index: u32) -> Option<u64> {
+    (holder_slot < SLOT_ROOM).then(|| READ | research_lane(holder_slot, slot_index))
+}
+
+const VALUE_ROOM: u64 = (1 << 60) - 1;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SlotReading {
+    Progress(i64),
+    Saved(i64),
+    ProgressNotRecorded,
+}
+
+impl SlotReading {
+    pub fn pack(self) -> u64 {
+        let (kind, raw) = match self {
+            SlotReading::Progress(thousandths) => (1, thousandths),
+            SlotReading::Saved(raw) => (2, raw),
+            SlotReading::ProgressNotRecorded => (3, 0),
+        };
+        match u64::try_from(raw).ok().filter(|&raw| raw <= VALUE_ROOM) {
+            Some(raw) => (kind << 60) | raw,
+            None => 3 << 60,
+        }
+    }
+
+    pub fn unpack(lane: u64) -> Option<Self> {
+        let raw = i64::try_from(lane & VALUE_ROOM).ok()?;
+        match lane >> 60 {
+            1 => Some(SlotReading::Progress(raw)),
+            2 => Some(SlotReading::Saved(raw)),
+            3 => Some(SlotReading::ProgressNotRecorded),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SlotInput {
+    present: bool,
+    progress_raw: i64,
+    cost_raw: i64,
+    cost_scale_raw: i64,
+    cost_debug: u8,
+    banked_days_raw: i64,
+}
+
+impl SlotInput {
+    fn reading(&self) -> SlotReading {
+        if self.present {
+            return base_cost(self.cost_debug, self.cost_raw, self.cost_scale_raw)
+                .and_then(|cost| progress_thousandths(self.progress_raw, cost))
+                .map_or(SlotReading::ProgressNotRecorded, SlotReading::Progress);
+        }
+        SlotReading::Saved(self.banked_days_raw)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -222,9 +291,15 @@ pub struct ResearchHistory {
     out: HistoryOut,
     cols: [usize; 7],
     since_col: usize,
+    link_col: usize,
+    slice_col: usize,
+    input_cols: [usize; 6],
     entries: BTreeMap<u128, Entry>,
     coverage: BTreeMap<u128, i32>,
-    placed: BTreeSet<u64>,
+    links: BTreeMap<u32, u32>,
+    inputs: BTreeMap<u128, SlotInput>,
+    readable: bool,
+    placed: BTreeMap<u64, u64>,
 }
 
 impl Default for ResearchHistory {
@@ -233,9 +308,15 @@ impl Default for ResearchHistory {
             out: HistoryOut::new(),
             cols: HISTORY_ASSIGNMENT_FIELDS.map(|f| fold::column(TableId::ResearchAssignments, f)),
             since_col: fold::column(TableId::ResearchCoverage, COVERAGE_FIELDS[0]),
+            link_col: fold::column(TableId::CountryLinks, LINK_FIELDS[0]),
+            slice_col: fold::column(TableId::SliceReads, SLICE_FIELDS[0]),
+            input_cols: INPUT_FIELDS.map(|f| fold::column(TableId::ResearchInputs, f)),
             entries: BTreeMap::new(),
             coverage: BTreeMap::new(),
-            placed: BTreeSet::new(),
+            links: BTreeMap::new(),
+            inputs: BTreeMap::new(),
+            readable: false,
+            placed: BTreeMap::new(),
         }
     }
 }
@@ -275,11 +356,39 @@ impl ResearchHistory {
     fn dark(&mut self, dark: Dark) {
         self.entries.clear();
         self.coverage.clear();
+        self.links.clear();
+        self.inputs.clear();
+        self.readable = false;
         self.placed.clear();
         self.out.dark(dark);
     }
 
-    fn place(&mut self, hour: i32) {
+    fn read_input(&self, table: &In<'_>, slot: u32) -> SlotInput {
+        let num = |i: usize| table.number(self.input_cols[i], slot).unwrap_or(0);
+        SlotInput { present: num(0) != 0, progress_raw: num(1), cost_raw: num(2), cost_scale_raw: num(3), cost_debug: u8::try_from(num(4)).unwrap_or(1), banked_days_raw: num(5) }
+    }
+
+    fn readings(&self, slices: &In<'_>, hour: i32) -> BTreeMap<u64, u64> {
+        let mut next: BTreeMap<u64, (u64, i32)> = BTreeMap::new();
+        if !self.readable {
+            return BTreeMap::new();
+        }
+        for (&key, input) in &self.inputs {
+            let (country, index) = ((key >> 32) as u32, key as u32);
+            let Some(&holder_slot) = self.links.get(&country) else { continue };
+            let Some(key) = read_key(holder_slot, index) else { continue };
+            let read = slices.find((u128::from(INPUTS_TABLE) << 32) | u128::from(country)).and_then(|at| slices.number(self.slice_col, at)).and_then(|v| i32::try_from(v).ok());
+            let Some(read) = read.filter(|&read| read <= hour) else { continue };
+            let lane = input.reading().pack();
+            if next.get(&key).is_some_and(|held| held.1 >= read) {
+                continue;
+            }
+            next.insert(key, (lane, read));
+        }
+        next.into_iter().map(|(key, (lane, _))| (key, lane)).collect()
+    }
+
+    fn place(&mut self, slices: &In<'_>, hour: i32, was_dark: bool) {
         let mut runs: BTreeMap<u64, ActiveEntry> = BTreeMap::new();
         let mut ended: BTreeMap<u64, (u64, i64)> = BTreeMap::new();
         for entry in self.entries.values() {
@@ -319,8 +428,9 @@ impl ResearchHistory {
                 })
                 .or_insert((research_lane(holder_slot, member), since, began));
         }
-        let next: BTreeSet<u64> = runs.keys().chain(ended.keys()).chain(covered.keys()).copied().collect();
-        for &gone in self.placed.iter().filter(|k| !next.contains(k)) {
+        let read = self.readings(slices, hour);
+        let next: BTreeSet<u64> = runs.keys().chain(ended.keys()).chain(covered.keys()).chain(read.keys()).copied().collect();
+        for &gone in self.placed.keys().filter(|k| !next.contains(k)) {
             self.out.absent(gone);
         }
         for (&lane, entry) in &runs {
@@ -334,7 +444,11 @@ impl ResearchHistory {
         for (&key, &(lane, since, began)) in &covered {
             self.out.present(key, lane, i64::from(since), began);
         }
-        self.placed = next;
+        for (&key, &lane) in &read {
+            let began = !was_dark && self.placed.get(&key) != Some(&lane);
+            self.out.present(key, lane, 0, began);
+        }
+        self.placed = next.into_iter().map(|key| (key, read.get(&key).copied().unwrap_or_default())).collect();
     }
 }
 
@@ -351,13 +465,45 @@ impl Stream for ResearchHistory {
             self.dark(Dark::Blind(Arc::from(coverage.refusal(TableId::ResearchCoverage))));
             return;
         }
+        let links = at.input(2);
+        let slices = at.input(3);
+        let inputs = at.input(4);
         let was_dark = self.out.lit();
         let listing = was_dark || assignments.whole;
         let covering = was_dark || coverage.whole;
-        if !listing && !covering && assignments.quiet() && coverage.quiet() {
+        let readable = links.complete() && slices.complete() && inputs.complete();
+        let reading = readable && (was_dark || !self.readable || links.whole || inputs.whole);
+        if !listing && !covering && !reading && readable == self.readable && assignments.quiet() && coverage.quiet() && links.quiet() && slices.quiet() && inputs.quiet() {
             return;
         }
-        let mut changed = false;
+        let mut changed = readable != self.readable;
+        if !readable {
+            self.links.clear();
+            self.inputs.clear();
+        } else if reading {
+            self.links = links.rows().into_iter().filter_map(|(slot, key)| Some((key as u32, u32::try_from(links.number(self.link_col, slot)?).ok()?))).collect();
+            self.inputs = inputs.rows().into_iter().map(|(slot, key)| (key, self.read_input(&inputs, slot))).collect();
+            changed = true;
+        } else {
+            for &(_, key) in links.deleted() {
+                changed |= self.links.remove(&(key as u32)).is_some();
+            }
+            for (slot, key) in links.touched() {
+                match links.number(self.link_col, slot).and_then(|v| u32::try_from(v).ok()) {
+                    Some(canon) => changed |= self.links.insert(key as u32, canon) != Some(canon),
+                    None => changed |= self.links.remove(&(key as u32)).is_some(),
+                }
+            }
+            for &(_, key) in inputs.deleted() {
+                changed |= self.inputs.remove(&key).is_some();
+            }
+            for (slot, key) in inputs.touched() {
+                let input = self.read_input(&inputs, slot);
+                changed |= self.inputs.insert(key, input) != Some(input);
+            }
+            changed |= !slices.quiet();
+        }
+        self.readable = readable;
         if listing {
             let mut next = BTreeMap::new();
             for (slot, key) in assignments.rows() {
@@ -399,7 +545,7 @@ impl Stream for ResearchHistory {
             }
         }
         if was_dark || changed {
-            self.place(at.hour);
+            self.place(&slices, at.hour, was_dark);
         }
     }
 
@@ -423,7 +569,7 @@ impl Stream for ResearchHistory {
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         handover::claimed(records, &[handover::HISTORY])?;
         self.out.import(handover::HISTORY, records)?;
-        self.placed = self.out.open().map(|(key, _)| key).collect();
+        self.placed = self.out.open().map(|(key, presence)| (key, presence.lane)).collect();
         Ok(())
     }
 
@@ -618,7 +764,7 @@ pub(crate) mod tests {
     use dataset::source::{Listings, StoreInputs};
     use dataset::testing::{Campaign, Covering, HourPlan, Plan, RunPlan, holder, recording, snapshot};
     use dataset::{Facts, Names};
-    use replay_data::rows::{ResearchAssignmentRow, ResearchCoverageRow, TableId, TagNameRow};
+    use replay_data::rows::{CountryLinkRow, ResearchAssignmentRow, ResearchCoverageRow, ResearchInputRow, SliceReadRow, TableId, TagNameRow};
     use timeline::Span;
 
     use super::*;
@@ -653,6 +799,27 @@ pub(crate) mod tests {
             if h == 28 {
                 return;
             }
+            let sample = hour - hour % 4;
+            snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: 100, canonical_slot: 7 }]);
+            snapshot(s, TableId::SliceReads, &[SliceReadRow { table: INPUTS_TABLE, owner: 100, sample_hour: sample }]);
+            let researching = (2..=12).contains(&h);
+            snapshot(
+                s,
+                TableId::ResearchInputs,
+                &[
+                    ResearchInputRow {
+                        country: 100,
+                        index: 0,
+                        technology_present: u8::from(researching),
+                        progress_raw: if researching { i64::from(sample) * 1_000 } else { 0 },
+                        cost_raw: 100_000,
+                        cost_scale_raw: 100_000,
+                        banked_days_raw: if h >= 13 { 250_000 } else { 0 },
+                        ..Default::default()
+                    },
+                    ResearchInputRow { country: 100, index: 1, ..Default::default() },
+                ],
+            );
             snapshot(
                 s,
                 TableId::ResearchCoverage,
@@ -783,6 +950,14 @@ pub(crate) mod tests {
         let holder = slot(3, HOLDER_MEMBER);
         assert_eq!(holder.iter().map(|run| (run.start, run.end)).collect::<Vec<_>>(), [(0, Some(27)), (29, None)], "the holder's own coverage is carried, and a gap ends it");
         assert!(baked.at(28).dark.is_some());
+
+        let reads = of(|s| s == Spot::Read { lane: research_lane(7, 0) });
+        let from = |start: i32| reads.iter().find(|run| run.start == start).copied().unwrap_or_else(|| panic!("a reading from hour {start}: {reads:?}"));
+        assert_eq!((from(4).end, SlotReading::unpack(from(4).lane), from(4).held_before), (Some(7), Some(SlotReading::Progress(4_000)), false), "a researching slot's progress is read in thousandths of a percent, a run per reading from where it changed");
+        assert_eq!((from(13).end, SlotReading::unpack(from(13).lane)), (Some(27), Some(SlotReading::Saved(250_000))), "an idle slot's saved days are one run however often they are read again");
+        assert_eq!((SlotReading::unpack(from(0).lane), from(0).held_before), (Some(SlotReading::Saved(0)), true), "a reading already there when the recording began has no known start");
+        let idle = of(|s| s == Spot::Read { lane: research_lane(7, 1) });
+        assert_eq!(idle.iter().map(|run| (run.start, run.end)).collect::<Vec<_>>(), [(0, Some(27)), (29, None)], "an unchanged reading is one run until a gap");
     }
 
     fn technologies_taken_up_after(plan: &Plan, covering: &Covering, stop: Option<usize>) -> Vec<(i32, Vec<u8>)> {
