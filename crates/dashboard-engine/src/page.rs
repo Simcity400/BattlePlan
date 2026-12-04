@@ -511,6 +511,10 @@ impl Page {
         self.engine.live().map(|source| (source, self.engine.instance(source)))
     }
 
+    pub fn set_extent(&mut self, extent: timeline::Span) {
+        self.engine.set_extent(extent);
+    }
+
     pub fn set_late(&mut self, frames: u64) {
         self.engine.set_late(frames);
     }

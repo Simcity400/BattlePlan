@@ -46,14 +46,21 @@ fn opened(slot: &mut Slot, at: &PathBuf) {
 fn a_campaign_slot_keeps_its_invariants_and_never_sticks() {
     Explore::<Slot> {
         seed: 0x5e55_1011,
-        cases: 768,
+        cases: 4096,
         start: Slot::default,
         decode: |slot, choice, pick| {
             let opening = match slot.state() {
                 Campaign::Opening { path, .. } => path.clone(),
                 _ => path(pick),
             };
-            match choice % 12 {
+            match choice % 13 {
+                12 => CampaignEvent::Superseded {
+                    revision: match slot.state() {
+                        Campaign::Open { recording, .. } if pick % 4 != 0 => recording.revision.clone(),
+                        _ => "another revision".into(),
+                    },
+                    hour: [None, Some(20), Some(500)][pick as usize / 4 % 3],
+                },
                 10 => CampaignEvent::Repointed {
                     token: token(&slot.awaiting(), pick),
                     to: match slot.state() {
@@ -78,7 +85,10 @@ fn a_campaign_slot_keeps_its_invariants_and_never_sticks() {
             if let Campaign::Open { recording, branch, .. } = slot.state() {
                 assert!(recording.branch(*branch).is_some(), "an open campaign shows a branch it holds");
             }
-            assert_eq!(slot.awaiting().is_empty(), !matches!(slot.state(), Campaign::Opening { .. } | Campaign::Open { moving: Some(_), .. }));
+            assert_eq!(slot.awaiting().is_empty(), !matches!(slot.state(), Campaign::Opening { .. } | Campaign::Open { moving: Some(_), .. } | Campaign::Open { following: Some(_), .. }));
+            if let Campaign::Open { moving: Some(_), following: Some(_), .. } = slot.state() {
+                panic!("a slot never checks a move and follows a rewrite at once: {slot:?}");
+            }
             if let Some(path) = slot.path() {
                 assert_eq!(slot.holds(path), !matches!(slot.state(), Campaign::Open { lost: true, .. }), "a slot whose file holds another revision no longer claims its path");
             }

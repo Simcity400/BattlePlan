@@ -507,10 +507,16 @@ pub fn bakeable_identities_recording(path: &std::path::Path, campaign: &[u8], na
     bakeable_sessions_as(path, campaign, &sessions, names, &extra, if native { Written::Native } else { Written::Old }, &[("common/defines/zz.lua", "NDefines={NGame={MAX_SCRIPTED_LOC_RECURSION=7}}")], &IDENTITY_MOD, true);
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Written {
+enum Written<'a> {
     Old,
     Native,
+    CompactedWhileOpen { opened_after: usize, opened: &'a mut dyn FnMut(), compactions: &'a mut Vec<replay::campaign::live::Compaction> },
+}
+
+pub fn bakeable_native_recording_compacted_while_open(path: &std::path::Path, campaign: &[u8], hours: i32, opened_after: usize, opened: &mut dyn FnMut()) -> Vec<replay::campaign::live::Compaction> {
+    let mut compactions = Vec::new();
+    bakeable_sessions_as(path, campaign, &[(0..hours, 0)], "", &|_, _| {}, Written::CompactedWhileOpen { opened_after, opened, compactions: &mut compactions }, &[], false);
+    compactions
 }
 
 pub fn bakeable_forked_recording(path: &std::path::Path, campaign: &[u8], hours: i32, reload: i32, lift: i64) {
@@ -815,6 +821,10 @@ fn bakeable_sessions_as(path: &std::path::Path, campaign: &[u8], sessions: &[(st
     match written {
         Written::Old => write_segments_with_facts(path, &options, &identity, campaign, &segments, recorded_tables()),
         Written::Native => write_native_with_facts(path, &options, &identity, campaign, &segments, recorded_tables()),
+        Written::CompactedWhileOpen { opened_after, opened, compactions } => {
+            let pack = facts_pack(&options, &identity, recorded_tables());
+            *compactions = replay::campaign::fixtures::record_compacted_while_open(path, recorder_derive::writers(), campaign, &segments, Some(pack), opened_after, opened).unwrap();
+        }
     }
 }
 
