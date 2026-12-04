@@ -25,6 +25,13 @@ impl Filter {
     }
 }
 
+fn touched_since<'p>(plane: &'p Plane, filter: &Filter, hour: Hour) -> Option<&'p [u32]> {
+    match filter {
+        Filter::All => plane.touched_since(hour),
+        Filter::Chunks(_) | Filter::Owned { .. } | Filter::Listed(_) => None,
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ColumnRef<'r> {
     plane: Option<Arc<Plane>>,
@@ -87,6 +94,13 @@ impl<'r> ColumnRef<'r> {
             return Cell::Unrecorded;
         }
         plane.cell(at)
+    }
+
+    pub fn touched_since(&self, hour: Hour) -> Option<&[u32]> {
+        if self.read.is_some() {
+            return None;
+        }
+        touched_since(self.plane.as_deref()?, &self.filter, hour)
     }
 
     pub fn iter(&self) -> Iter<'_, 'r> {
@@ -186,6 +200,10 @@ impl<'r> AliveRef<'r> {
         }
         let hour = plane.word(at) as u32 as i32;
         Some(if hour <= self.opened { Born::BeforeStretch } else { Born::At(hour) })
+    }
+
+    pub fn touched_since(&self, hour: Hour) -> Option<&[u32]> {
+        touched_since(self.plane.as_deref()?, &self.filter, hour)
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (Key, Born)> + '_ {

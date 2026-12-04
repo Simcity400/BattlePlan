@@ -34,6 +34,8 @@ pub struct ReaderMemory {
     pub cache_cap: u64,
     pub materialised: u64,
     pub materialised_cap: u64,
+    pub kept: u64,
+    pub kept_epochs: u64,
     pub lexicons: u64,
     pub facts: u64,
     pub marks: u64,
@@ -179,6 +181,10 @@ impl Reader {
         Asker::new(Arc::downgrade(&self.inner))
     }
 
+    pub fn kept_asker(&self) -> Asker {
+        Asker::kept(Arc::downgrade(&self.inner))
+    }
+
     pub fn form(&self, name: &str) -> Option<FormId> {
         self.inner.source.runs().iter().flat_map(|run| &run.tables).find_map(|table| match table.table {
             TableId::Form(form) | TableId::Carry(form) if &*table.title == name => Some(form),
@@ -207,15 +213,15 @@ impl Reader {
     pub fn memory(&self) -> ReaderMemory {
         let cache = &self.inner.cache;
         let (directory, cache_cap) = (cache.directory(), cache.cap());
-        let (materialised, decoders) = {
+        let (materialised, decoders, (kept, kept_epochs)) = {
             let lanes = locked(&self.inner.lanes);
-            (lanes.held(), lanes.decoders())
+            (lanes.held(), lanes.decoders(), lanes.kept())
         };
         let cache = cache.held().saturating_sub(directory) + decoders;
         let lexicons = self.inner.lexicons.iter().filter_map(OnceLock::get).map(|lexicon| lexicon.held() as u64).sum();
         let facts = self.inner.source.facts().held() as u64;
         let marks: u64 = self.inner.marks.iter().filter_map(OnceLock::get).filter_map(|held| held.as_ref().ok().and_then(Option::as_ref)).map(|marks| marks.held() as u64).sum();
-        ReaderMemory { directory, cache, cache_cap, materialised, materialised_cap: self.inner.limits.materialised, lexicons, facts, marks }
+        ReaderMemory { directory, cache, cache_cap, materialised, materialised_cap: self.inner.limits.materialised, kept, kept_epochs, lexicons, facts, marks }
     }
 
     pub fn text(&self, run: RunId, id: StringId) -> Option<&str> {

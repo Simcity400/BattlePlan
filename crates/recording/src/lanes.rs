@@ -52,13 +52,17 @@ impl Buffer {
     fn move_to(&mut self, first: Hour, epoch: Option<&Arc<Epoch>>, hour: Hour, work: &mut PlaneWork, open: impl FnOnce(&mut Plane, Option<Box<dyn Cursor>>) -> Result<Box<dyn Cursor>, Refusal>) -> Result<(), Refusal> {
         let plane = Arc::get_mut(&mut self.plane).expect("a buffer is moved only while no answer holds it");
         let forward = self.epoch == Some(first) && self.hour <= hour;
+        let from = Some((self.hour, hour));
         let moved = if forward && self.decoding && self.finished {
+            plane.track(from);
             Ok(())
         } else if let (true, Some(decoder)) = (forward && self.decoding, self.decoder.as_mut()) {
+            plane.track(from);
             decoder.advance(plane, hour).map_err(refusal)
         } else if let Some(epoch) = epoch {
             let target = epoch.changes.through(hour);
             if forward && !self.decoding && self.cursor <= target {
+                plane.track(from);
                 if self.cursor < target {
                     work.applied += (target - self.cursor) as u64;
                     plane.apply(&epoch.changes, self.cursor..target);
@@ -67,6 +71,7 @@ impl Buffer {
                 work.rebuilt += 1;
                 work.applied += target as u64;
                 plane.assign(&epoch.snapshot);
+                plane.track(Some((first, hour)));
                 plane.apply(&epoch.changes, 0..target);
             }
             self.held = Some(Arc::clone(epoch));
@@ -75,14 +80,17 @@ impl Buffer {
             self.cursor = target;
             Ok(())
         } else {
+            plane.track(None);
             self.finished = false;
             self.held = None;
+            work.rebuilt += 1;
             let opened = match self.decoder.take() {
                 Some(mut held) if held.first() == first => held.restart(plane).map(|()| held).map_err(refusal),
                 reuse => open(plane, reuse),
             };
             opened.and_then(|held| {
                 self.decoding = true;
+                plane.track(Some((first, hour)));
                 self.decoder.insert(held).advance(plane, hour).map_err(refusal)
             })
         };
@@ -180,6 +188,7 @@ pub struct Lanes {
     held: HashMap<LaneKey, (Lane, u64)>,
     interest: Interests,
     bytes: u64,
+    kept: u64,
     decoders: u64,
     work: PlaneWork,
 }
@@ -190,12 +199,32 @@ impl Lanes {
         self.tick
     }
 
+    pub fn keep(&mut self, asker: u64) {
+        self.interest.keep(asker);
+        self.recount();
+    }
+
     pub fn declare(&mut self, asker: u64, columns: impl IntoIterator<Item = ColumnId>) {
         self.interest.declare(asker, columns);
+        self.recount();
     }
 
     pub fn withdraw(&mut self, asker: u64) {
         self.interest.withdraw(asker);
+        self.recount();
+    }
+
+    fn recount(&mut self) {
+        let (mut bytes, mut kept) = (0, 0);
+        for (key, (lane, _)) in &self.held {
+            if self.interest.kept(&key.1) { kept += lane.bytes } else { bytes += lane.bytes }
+        }
+        (self.bytes, self.kept) = (bytes, kept);
+    }
+
+    fn count(&mut self, key: &LaneKey, bytes: u64, more: bool) {
+        let held = if self.interest.kept(&key.1) { &mut self.kept } else { &mut self.bytes };
+        *held = if more { *held + bytes } else { held.saturating_sub(bytes) };
     }
 
     pub fn interest(&self) -> Vec<ColumnId> {
@@ -205,9 +234,10 @@ impl Lanes {
     pub fn take(&mut self, key: LaneKey) -> Lane {
         let mut lane = match self.held.get_mut(&key) {
             Some((lane, _)) => {
-                self.bytes = self.bytes.saturating_sub(lane.bytes);
+                let lane = std::mem::take(lane);
+                self.count(&key, lane.bytes, false);
                 self.decoders = self.decoders.saturating_sub(lane.decoders);
-                std::mem::take(lane)
+                lane
             }
             None => Lane::default(),
         };
@@ -220,30 +250,52 @@ impl Lanes {
         let work = std::mem::take(&mut lane.work);
         (self.work.rebuilt, self.work.applied) = (self.work.rebuilt + work.rebuilt, self.work.applied + work.applied);
         lane.settle();
-        match self.held.get_mut(&key) {
+        let kept = self.interest.kept(&key.1);
+        let (now, before) = match self.held.get_mut(&key) {
             Some((slot, used)) => {
-                if slot.is_empty() {
+                let before = if slot.is_empty() {
                     *slot = lane;
+                    (0, 0)
                 } else {
-                    self.bytes = self.bytes.saturating_sub(slot.bytes);
-                    self.decoders = self.decoders.saturating_sub(slot.decoders);
+                    let before = (slot.bytes, slot.decoders);
                     slot.buffers.append(&mut lane.buffers);
                     slot.settle();
-                }
+                    before
+                };
                 *used = tick;
-                self.bytes += slot.bytes;
-                self.decoders += slot.decoders;
+                self.decoders = self.decoders.saturating_sub(before.1) + slot.decoders;
+                (slot.bytes, before.0)
             }
             None => {
-                self.bytes += lane.bytes;
+                let bytes = lane.bytes;
                 self.decoders += lane.decoders;
                 self.held.insert(key, (lane, tick));
+                (bytes, 0)
             }
-        }
+        };
+        let held = if kept { &mut self.kept } else { &mut self.bytes };
+        *held = held.saturating_sub(before) + now;
     }
 
     pub fn held(&self) -> u64 {
         self.bytes
+    }
+
+    pub fn kept(&self) -> (u64, u64) {
+        let mut epochs: Vec<*const Epoch> = Vec::new();
+        let mut epoch_bytes = 0;
+        for (key, (lane, _)) in &self.held {
+            if !self.interest.kept(&key.1) {
+                continue;
+            }
+            for epoch in lane.buffers.iter().filter_map(|buffer| buffer.held.as_ref()) {
+                if !epochs.contains(&Arc::as_ptr(epoch)) {
+                    epochs.push(Arc::as_ptr(epoch));
+                    epoch_bytes += epoch.held() as u64;
+                }
+            }
+        }
+        (self.kept, epoch_bytes)
     }
 
     pub fn work(&self) -> PlaneWork {
@@ -278,7 +330,7 @@ impl Lanes {
                 if self.bytes <= cap {
                     break;
                 }
-                if self.interest.contains(&key.1) || self.held.get(&key).is_some_and(|(_, used)| *used == tick) {
+                if self.interest.kept(&key.1) || self.held.get(&key).is_some_and(|(_, used)| *used == tick) {
                     continue;
                 }
                 if let Some((lane, _)) = self.held.remove(&key) {
