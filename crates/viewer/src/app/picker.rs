@@ -885,6 +885,21 @@ mod tests {
     }
 
     #[test]
+    fn a_hosted_map_shows_its_technical_overlay_when_the_host_says_so() {
+        let mut standalone = viewer();
+        standalone.diagnostics = true;
+        assert!(standalone.diagnostics_shown());
+        let mut hosted = viewer();
+        hosted.dashboard_map = true;
+        hosted.diagnostics = true;
+        assert!(!hosted.diagnostics_shown(), "a hosted map's own Ctrl+F3 does not decide");
+        hosted.host_diagnostics(true);
+        assert!(hosted.diagnostics_shown());
+        hosted.host_diagnostics(false);
+        assert!(!hosted.diagnostics_shown());
+    }
+
+    #[test]
     fn a_loaded_recording_takes_settings_options_below_the_command_line() {
         use content_reader_settings::settings::MapOptions;
         use viewer_counter_kit::CounterColorMode;
