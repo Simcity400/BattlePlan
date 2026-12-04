@@ -63,6 +63,7 @@ pub enum Notice {
     Mods { detail: String },
     ArtMissing { detail: String },
     MapOnly { omits: String },
+    EventLoss { after: i32, hour: i32 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

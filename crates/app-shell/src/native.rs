@@ -163,6 +163,10 @@ fn notices(recorded: &Recorded) -> Vec<Notice> {
     }
     notices.extend(dashboard_base::metadata::identity_build_warnings(&recorded.identity).into_iter().map(|version| Notice::UnrecognisedBuild { version }));
     notices.extend(recording_facts::unverified(&recorded.identity, recorded.sessions.iter().map(|session| &session.identity)).map(|version| Notice::UnrecognisedBuild { version }));
+    notices.extend(recorded.controls.iter().filter_map(|control| match *control {
+        replay_recording::control::ControlRecord::EventLoss { after_hour, hour, .. } => Some(Notice::EventLoss { after: after_hour, hour }),
+        _ => None,
+    }));
     notices
 }
 
