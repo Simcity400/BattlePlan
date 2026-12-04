@@ -153,10 +153,29 @@ fn who_spies_on_whom_matrix_shows_operative_pairs_unknown_targets_and_unheld_tag
     assert_eq!(view.hosted(), Ok(()));
     assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("who-spies-on-whom", "matrix", "Who spies on whom", "Matrix", "Intelligence"));
     let Program::Stamped(views::Stamped::HeatMatrix(project)) = view.program else { panic!("matrix view is HeatMatrix") };
-    let sides = [Side::Read(Arc::new(country_states[&0].clone()))];
+    let mut agencies = Table::new(native_intelligence::agencies::AGENCIES.columns.iter().map(|c| Column::new(c.key, c.label).format(Format::Integer)).collect());
+    let agency = |active: i64, maximum: i64, status: Cell| {
+        let mut cells: Vec<Cell> = native_intelligence::agencies::AGENCIES.columns.iter().map(|_| Cell::Empty).collect();
+        let at = |key: &str| native_intelligence::agencies::AGENCIES.columns.iter().position(|c| c.key == key).unwrap();
+        cells[at("active")] = Cell::Value(Value::known(Fixed::from(active)));
+        cells[at("maximum")] = Cell::Value(Value::known(Fixed::from(maximum)));
+        cells[at("status")] = status;
+        cells
+    };
+    agencies.push(RowKey::from("KRR#0"), agency(3, 5, Cell::Empty)).unwrap();
+    agencies.push(RowKey::from("MNN#1"), agency(0, 1, known_text("Not created"))).unwrap();
+    let sides = [Side::Read(Arc::new(country_states[&0].clone())), Side::Read(Arc::new(State::new(agencies)))];
     let beside = Beside::new(view.beside(), &sides);
     let opts = view.options([]).unwrap();
     let model = project(&opts, &pair_states[&0], &Population::default(), &beside, 0).unwrap();
+    let side = |row: &str, col: &str| {
+        let r = model.rows.position(&RowKey::from(row)).unwrap();
+        model.rows.column(col).and_then(|c| model.rows.get(r, c)).map(|cell| cell.base().clone())
+    };
+    assert_eq!(side("KRR#0", "margin"), Some(Cell::Value(Value::known(Fixed::from(3)))), "a spy's active operatives beside it");
+    assert_eq!(side("KRR#0", "cap"), Some(Cell::Value(Value::known(Fixed::from(5)))), "out of its maximum");
+    assert_eq!(side("MNN#1", "trailing"), Some(known_text("No agency")), "a country that has not created its agency says so");
+    assert!(matches!(side("PQQ#2", "trailing"), Some(c) if c == known_text("No agency")), "as does one with no agency row");
 
     assert_eq!(entry_at(&model, "KRR#0", "MNN#1"), &Entry::Value(Value::known(Fixed::from(2))));
     assert_eq!(entry_at(&model, "KRR#0", "PQQ#2"), &Entry::Value(Value::known(Fixed::from(1))));
