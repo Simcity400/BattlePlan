@@ -16,7 +16,8 @@ pub const NO_ROW: &str = "No row of this resource was recorded for this country 
 
 const NO_NAME: &str = "Resource name not recorded";
 const READS: &[Read] = &[Read { dataset: &RESOURCES, params: &[] }, LABELS];
-const OPTIONS: &[views::OptionSpec] = &[COUNTRY];
+pub const HIDE_UNUSED: views::OptionSpec = views::OptionSpec { name: "hideEmpty", label: "Hide unused resources", kind: views::OptionKind::Toggle { default: false } };
+const OPTIONS: &[views::OptionSpec] = &[COUNTRY, HIDE_UNUSED];
 
 fn scaled(value: &Value) -> Option<i128> {
     match value {
@@ -81,6 +82,9 @@ fn resource_bars(options: &Options, state: &State, population: &Population, besi
                 (missing.clone(), missing.clone(), missing)
             }
         };
+        if options.toggle(HIDE_UNUSED.name) && supply.is_zero() && demand.is_zero() {
+            continue;
+        }
         rows.push((rows.len(), res_id, who, net, supply, demand));
     }
 

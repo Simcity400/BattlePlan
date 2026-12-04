@@ -199,6 +199,10 @@ fn resource_balance_bars_view_shows_signed_net_in_out_sorted_shortages_first() {
 
     let keys: Vec<&str> = model.rows.rows().iter().map(|r| r.key.as_str()).collect();
     assert_eq!(keys, ["4", "2", "1", "3", "5"], "shortages largest first, then surpluses largest first, then balanced, then unrecorded");
+    let hidden = BARS_VIEW.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR")))), ("hideEmpty".to_owned(), OptionValue::Toggle(true))]).unwrap();
+    let used = program(&hidden, h0, &h0.population, &beside, 0).unwrap();
+    let keys: Vec<&str> = used.rows.rows().iter().map(|r| r.key.as_str()).collect();
+    assert_eq!(keys, ["4", "2", "1", "5"], "Hide unused resources leaves out a resource with nothing coming in or going out, and keeps one not recorded");
 
     let cell_of = |key: &str, col: &str| {
         let r = model.rows.position(&RowKey::from(key)).unwrap();
