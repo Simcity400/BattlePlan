@@ -358,11 +358,34 @@ pub fn switch(view: &ViewRef, title: &str) -> Option<widget_core::ViewSwitch> {
     })
 }
 
+pub const MAP_TITLE: &str = "Campaign map";
+
+pub fn map_view() -> ViewRef {
+    ViewRef { kind: "map".to_owned(), view: "default".to_owned() }
+}
+
+pub fn is_map(view: &ViewRef) -> bool {
+    *view == map_view()
+}
+
+fn map_entry() -> ViewEntry {
+    ViewEntry {
+        view: map_view(),
+        title: MAP_TITLE.to_owned(),
+        category: category("map", "Overview").to_owned(),
+        min: Size { w: 3, h: 8 },
+        size: Size { w: 7, h: 11 },
+        options: Vec::new(),
+        times: vec![TimeKind::Follow, TimeKind::Campaign, TimeKind::Pin],
+        map: true,
+    }
+}
+
 pub fn build() -> Catalogue {
     let mut ordered: Vec<&'static views::View> = catalogue::views().collect();
     ordered.sort_by_key(|view| place(view.kind, view.group, view.title, view.label, view.view));
-    let views: Vec<ViewEntry> = ordered
-        .into_iter()
+    let views: Vec<ViewEntry> = std::iter::once(map_entry())
+        .chain(ordered.into_iter()
         .map(|view| ViewEntry {
             view: view_ref(view),
             title: view.title.to_owned(),
@@ -372,11 +395,11 @@ pub fn build() -> Catalogue {
             options: view.options.iter().map(option).collect(),
             times: time_kinds(view.program),
             map: false,
-        })
+        }))
         .collect();
     let columns = app_state::layout::COLUMNS / SIZE.w;
     let mut pages: Vec<DefaultPage> = Vec::new();
-    for entry in &views {
+    for entry in views.iter().filter(|entry| !entry.map) {
         let at = match pages.iter().position(|page| page.label == entry.category) {
             Some(at) => at,
             None => {
@@ -475,7 +498,10 @@ mod tests {
             let cells: std::collections::BTreeSet<(u16, u16)> = page.views.iter().map(|(_, cell)| (cell.x, cell.y)).collect();
             assert_eq!(cells.len(), page.views.len(), "{}: no two views share a cell", page.label);
         }
-        assert_eq!(built.pages.iter().map(|page| page.views.len()).sum::<usize>(), built.views.len(), "every view is placed once");
+        assert_eq!(built.pages.iter().map(|page| page.views.len()).sum::<usize>(), built.views.iter().filter(|entry| !entry.map).count(), "every view is placed once");
+        let maps: Vec<_> = built.views.iter().filter(|entry| entry.map).collect();
+        assert_eq!(maps.iter().map(|entry| (&entry.view, entry.category.as_str())).collect::<Vec<_>>(), [(&super::map_view(), "Overview")], "the campaign map tile is offered once, under Overview");
+        assert!(!built.pages.iter().flat_map(|page| &page.views).any(|(view, _)| super::is_map(view)), "a default page makes no map: the map is loaded only where the user places it");
     }
 
     #[test]

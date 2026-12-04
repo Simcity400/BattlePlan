@@ -11,7 +11,7 @@ use crate::input::Surface;
 use crate::layout::{Cell, PageId, PlacementId, Rect};
 use crate::library::{Entry, Listing};
 use crate::machine::{Machine, Token};
-use crate::map::{CameraMode, MapSurface, MapView};
+use crate::map::{CameraMode, MapSurface, MapView, Window};
 use crate::notice::Notice;
 use crate::session::{Campaign, RecordingId, Role};
 use crate::update::Updating;
@@ -27,7 +27,8 @@ pub struct Snapshot {
     pub header_countries: Vec<HeaderCountry>,
     pub page: Page,
     pub pages: Vec<PageEntry>,
-    pub maps: Vec<MapState>,
+    pub map: Option<MapState>,
+    pub popout: PopOutState,
     pub notices: Vec<Notice>,
     pub settings: SettingsView,
     pub unsaved: Vec<crate::leaving::Item>,
@@ -164,12 +165,19 @@ pub struct PageEntry {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct MapState {
-    pub surface: MapSurface,
+    pub place: Option<MapSurface>,
     pub state: &'static str,
     pub recording: Option<RecordingId>,
     pub branch: Option<u64>,
     pub camera: CameraMode,
     pub why: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct PopOutState {
+    pub state: &'static str,
+    pub why: Option<String>,
+    pub refused: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -224,7 +232,8 @@ pub enum Request {
     Bake,
     Rebuild,
     HeaderCountry { role: Role },
-    Map { surface: MapSurface },
+    Map,
+    PopOut,
     Library,
     Edits,
     Layouts,
@@ -364,21 +373,26 @@ impl App {
             widgets,
         };
         let page_list = document.pages.iter().map(|page| PageEntry { id: page.id.clone(), label: page.label.clone(), unsaved: unsaved_pages.contains(&page.id) }).collect();
-        let maps = self
-            .maps()
-            .filter(|(_, map)| !map.closed())
-            .map(|(surface, map)| MapState {
-                surface,
-                state: map.kind(),
-                recording: map.showing().map(|showing| showing.recording.clone()),
-                branch: map.showing().map(|showing| showing.branch),
-                camera: map.camera().mode,
-                why: match map.state() {
-                    MapView::Failed { why, .. } => Some(why.clone()),
-                    _ => None,
-                },
-            })
-            .collect();
+        let held = self.map();
+        let map = (!held.closed()).then(|| MapState {
+            place: self.map_place(),
+            state: held.kind(),
+            recording: held.showing().map(|showing| showing.recording.clone()),
+            branch: held.showing().map(|showing| showing.branch),
+            camera: held.camera().mode,
+            why: match held.state() {
+                MapView::Failed { why, .. } => Some(why.clone()),
+                _ => None,
+            },
+        });
+        let popout = PopOutState {
+            state: self.popout().kind(),
+            why: match self.popout().state() {
+                Window::Failed { why } => Some(why.clone()),
+                _ => None,
+            },
+            refused: self.popout().refused().map(str::to_owned),
+        };
         let unsaved = self.unsaved().items.into_iter().collect();
         let export = match self.export().state() {
             Exporting::Idle => Export { state: self.export().kind(), recording: None, why: None },
@@ -399,9 +413,8 @@ impl App {
         for (role, header) in self.headers() {
             each(header, Request::HeaderCountry { role }, &mut awaiting);
         }
-        for (surface, map) in self.maps() {
-            each(map, Request::Map { surface }, &mut awaiting);
-        }
+        each(self.map(), Request::Map, &mut awaiting);
+        each(self.popout(), Request::PopOut, &mut awaiting);
         awaiting.extend(self.bakes().awaiting().into_iter().map(|token| Awaited { request: Request::Bake, token }));
         awaiting.extend(self.bakes().rebuilding().into_iter().map(|token| Awaited { request: Request::Rebuild, token }));
         each(self.library(), Request::Library, &mut awaiting);
@@ -423,7 +436,8 @@ impl App {
             header_countries,
             page,
             pages: page_list,
-            maps,
+            map,
+            popout,
             notices: self.notices().shown().to_vec(),
             settings: SettingsView { folders: self.settings().value().folders.clone(), session: self.session().clone(), appearance: self.settings().value().appearance.clone(), map: self.settings().value().map.clone() },
             unsaved,
