@@ -46,6 +46,7 @@ pub struct Native {
     choices: Choices,
     main: Option<u64>,
     withheld: Option<String>,
+    tables: recording_facts::Scope,
     lives: Mutex<HashMap<u64, Result<(Arc<Live>, dataset::Facts), String>>>,
     map: OnceLock<Result<Arc<viewer::embed::on_reader::OnReader>, String>>,
     commands: OnceLock<Arc<recording_facts::commands::Records>>,
@@ -176,9 +177,10 @@ impl Native {
         let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
         let main = branches.iter().find(|branch| branch.main).map(|branch| branch.id);
         let recording = Recording { id: campaign, revision: blake3::hash(&identity).to_hex().to_string(), path: path.to_owned(), name, player_slot, branches, notices: notices(&recorded) };
+        let tables = recording_facts::Scope::of(recorded.reader());
         let recorded = Arc::new(recorded);
         OPEN.lock().unwrap_or_else(PoisonError::into_inner).push(Arc::downgrade(&recorded));
-        Ok(Opened { native: Native { recorded, choices, main, withheld, lives: Mutex::default(), map: OnceLock::new(), commands: OnceLock::new() }, recording, identity, choices: chosen_runs })
+        Ok(Opened { native: Native { recorded, choices, main, withheld, tables, lives: Mutex::default(), map: OnceLock::new(), commands: OnceLock::new() }, recording, identity, choices: chosen_runs })
     }
 
     pub fn reader(&self) -> &Reader {
@@ -195,6 +197,10 @@ impl Native {
 
     fn commands(&self) -> Arc<recording_facts::commands::Records> {
         Arc::clone(self.commands.get_or_init(|| Arc::new(recording_facts::commands::Records { sessions: self.recorded.sessions.clone(), branches: self.recorded.branches.clone(), controls: self.recorded.controls.clone() })))
+    }
+
+    pub fn scoped<T>(&self, work: impl FnOnce() -> T) -> T {
+        self.tables.run(work)
     }
 
     pub fn on_reader(&self) -> Result<Arc<viewer::embed::on_reader::OnReader>, String> {

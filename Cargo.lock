@@ -5187,6 +5187,7 @@ dependencies = [
  "bake",
  "catalogue",
  "content-reader-gui",
+ "content-reader-layers",
  "content-reader-map",
  "content-reader-mesh",
  "content-reader-politics",
