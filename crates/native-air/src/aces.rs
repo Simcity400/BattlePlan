@@ -7,7 +7,7 @@ use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input
 use dataset::handover::{self, Kept, Scalars};
 use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::rows::{Population, reason};
-use dataset::{ART, Arg, Cadence, CellKind, ColumnSpec, Descriptor, Facts, NAME, Names, Shape, Shown, State};
+use dataset::{ART, Arg, Cadence, CellKind, ColumnSpec, Descriptor, Facts, Identities, NAME, Names, Shape, Shown, State};
 use replay_data::rows::{AceDeath, AirAcePresentation, TableId};
 use widget_core::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
 use widget_core::{Bound, Fixed, Format, Text, TextValue, Value};
@@ -21,15 +21,16 @@ pub const AIRCRAFT: ColumnSpec = ColumnSpec::new("aircraft", CellKind::Text, "Th
 pub const AIRCRAFT_ART: ColumnSpec = ColumnSpec::new("aircraft-art", CellKind::Art, "The assigned wing's first aircraft equipment icon handle").label("Aircraft icon");
 pub const SINCE: ColumnSpec = ColumnSpec::new("since", CellKind::Value, "The first game hour in this stretch the ace appeared in AirAces (an upper bound of when it became an ace)").label("Ace since").unit("hour");
 pub const STATUS: ColumnSpec = ColumnSpec::new("status", CellKind::Text, "Alive or Killed from AirAces.alive").label("Status");
-pub const KILLER: ColumnSpec = ColumnSpec::new("killer", CellKind::Text, "The killer ace and/or country when the ace is killed and recorded").label("Killed by");
+pub const KILLED_AT: ColumnSpec = ColumnSpec::new("killed", CellKind::Value, "The first game hour in this stretch the ace was read killed after a read that saw it alive; not recorded when it was first read killed").label("Killed").unit("hour");
+pub const KILLER: ColumnSpec = ColumnSpec::new("killer", CellKind::Text, "The killer ace and/or country when the ace is killed and recorded, the country named as it was at the first hour the ace was read killed").label("Killed by");
 
 pub static ACES: Descriptor = Descriptor {
     name: "air.aces",
-    version: 2,
+    version: 3,
     title: "Aces",
     shape: Shape::Table,
-    key: "One row per recorded ace (ace#<id>) with name, portrait, callsign, country, assigned air wing, aircraft, first hour witnessed in this stretch, status and killer",
-    columns: &[NAME, ART, CALLSIGN, COUNTRY, COUNTRY_TAG, FLAG, WING, AIRCRAFT, AIRCRAFT_ART, SINCE, STATUS, KILLER],
+    key: "One row per recorded ace (ace#<id>) with name, portrait, callsign, country, assigned air wing, aircraft, first hour witnessed in this stretch, status, hour of death and killer",
+    columns: &[NAME, ART, CALLSIGN, COUNTRY, COUNTRY_TAG, FLAG, WING, AIRCRAFT, AIRCRAFT_ART, SINCE, STATUS, KILLED_AT, KILLER],
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
@@ -66,7 +67,7 @@ pub static DATASET: Dataset = Dataset {
     stored: Stored::Chain,
     seed: Seed::RunStart,
     series: false,
-    open: |_, facts| fold::lent(Aces::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
+    open: |_, facts| fold::lent(Aces::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions), Arc::clone(&facts.identities)), facts, DATASET.inputs),
 };
 
 pub const NO_WING: &str = "No wing";
@@ -74,6 +75,7 @@ const NO_COUNTRY_LINK: &str ="Ace owner country has no resolved recorded holder 
 const UNPLACED_WHY: &str = "Some aces could not be placed on a country because their owner country has no resolved holder at this hour";
 const NO_WING_ROW: &str = "Assigned air wing is not recorded at this hour";
 const NO_WING_NAME: &str = "Air wing name is not recorded at this hour";
+const FIRST_READ_KILLED: &str = "The ace was first read already killed, so the hour of its death is not recorded";
 
 fn state_columns() -> Vec<Column> {
     ACES.columns
@@ -310,6 +312,7 @@ fn killer_of_key(facts: &Facts, key: &NameKey, asked: i32) -> Option<Cell> {
                 [NameKey::Code(UNNAMED)] => Some(country_part(Ok(&Cell::Empty))),
                 [NameKey::Code(COUNTRY_REFUSED), why] => Some(country_part(Err(why.text()?.to_owned()))),
                 [NameKey::Recorded(tag)] => Some(country_part(Ok(&facts.identities.at(tag, asked).cells()[0]))),
+                [NameKey::Recorded(tag), NameKey::Hour(at)] => Some(country_part(Ok(&facts.identities.at(tag, *at).cells()[0]))),
                 _ => return None,
             };
             killer_text(ace, country)
@@ -335,6 +338,26 @@ struct AceEntry {
     presentation: Result<Option<AirAcePresentation>, String>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+struct Death {
+    at: i32,
+    dated: bool,
+    country: Option<NameKey>,
+}
+
+fn put_death(death: &Death, w: &mut Writer) {
+    w.i64(i64::from(death.at));
+    w.bool(death.dated);
+    w.opt(&death.country, |w, key| key.put(w));
+}
+
+fn death_of(r: &mut Reader<'_>) -> Result<Death, CodecError> {
+    let at = hour_of(r)?;
+    let dated = r.bool()?;
+    let country = r.opt(NameKey::take)?;
+    Ok(Death { at, dated, country })
+}
+
 struct Fields {
     ace: [usize; 8],
     wing_name: usize,
@@ -354,11 +377,13 @@ impl Fields {
 pub struct Aces {
     names: Arc<Names>,
     definitions: Arc<Definitions>,
+    identities: Arc<Identities>,
     shown: Shown<u64>,
     designs: Designs,
     fields: Fields,
     aces: BTreeMap<u64, AceEntry>,
     first_seen: Kept<u64, i32>,
+    deaths: Kept<u64, Death>,
     wing_equipment: HashMap<u64, BTreeMap<u32, u64>>,
     seen_holders: u64,
     aces_stale: bool,
@@ -370,6 +395,7 @@ pub struct Aces {
 
 const SCALARS: u8 = handover::OWN;
 const FIRST_SEEN: u8 = handover::OWN + 1;
+const DEATHS: u8 = handover::OWN + 2;
 
 fn put_hour(hour: &i32, w: &mut Writer) {
     w.i64(i64::from(*hour));
@@ -380,15 +406,17 @@ fn hour_of(r: &mut Reader<'_>) -> Result<i32, CodecError> {
 }
 
 impl Aces {
-    pub fn new(names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
+    pub fn new(names: Arc<Names>, definitions: Arc<Definitions>, identities: Arc<Identities>) -> Self {
         Self {
             designs: Designs::new(Arc::clone(&names), Arc::clone(&definitions), DESIGNS_AT),
             names,
             definitions,
+            identities,
             shown: Shown::new(state_columns()),
             fields: Fields::new(),
             aces: BTreeMap::new(),
             first_seen: Kept::new(),
+            deaths: Kept::new(),
             wing_equipment: HashMap::new(),
             seen_holders: u64::MAX,
             aces_stale: true,
@@ -406,6 +434,7 @@ impl Aces {
     fn reset_stretch(&mut self) {
         self.aces.clear();
         self.first_seen.clear();
+        self.deaths.clear();
         self.wing_equipment.clear();
         self.designs.forget();
         self.keyed.clear();
@@ -442,6 +471,14 @@ impl Aces {
         }
     }
 
+    fn note_death(&mut self, id: u64, entry: &AceEntry, was: Option<&AceEntry>, hour: i32) {
+        if entry.alive {
+            self.deaths.remove(&id);
+        } else if !self.deaths.contains_key(&id) {
+            self.deaths.insert(id, Death { at: hour, dated: was.is_some_and(|was| was.alive), country: None });
+        }
+    }
+
     fn update_aces(&mut self, input: &In<'_>, hour: i32) -> bool {
         if !input.complete() {
             self.aces_stale = true;
@@ -449,10 +486,12 @@ impl Aces {
         }
         let mut changed = false;
         if input.whole || self.aces_stale {
-            self.aces.clear();
+            let before = std::mem::take(&mut self.aces);
             for (slot, key) in input.rows() {
                 let id = key as u64;
-                self.aces.insert(id, self.read_ace(input, slot));
+                let entry = self.read_ace(input, slot);
+                self.note_death(id, &entry, before.get(&id), hour);
+                self.aces.insert(id, entry);
                 if !self.first_seen.contains_key(&id) {
                     self.first_seen.insert(id, hour);
                 }
@@ -469,7 +508,9 @@ impl Aces {
                 if !self.first_seen.contains_key(&id) {
                     self.first_seen.insert(id, hour);
                 }
-                if self.aces.get(&id) != Some(&next) {
+                let was = self.aces.get(&id).cloned();
+                self.note_death(id, &next, was.as_ref(), hour);
+                if was.as_ref() != Some(&next) {
                     self.aces.insert(id, next);
                     changed = true;
                 }
@@ -579,7 +620,35 @@ impl Aces {
         (cells, key)
     }
 
-    fn resolve_killer(&self, at: &Hour<'_>, holders: &Holders, entry: &AceEntry, by_id: &HashMap<u64, (TextValue, NameKey)>) -> (Cell, NameKey) {
+    fn killer_country(&self, at: &Hour<'_>, holders: &Holders, raw: u32, died: i32) -> (Result<String, String>, NameKey) {
+        match self.resolve_country(at, holders, raw) {
+            Ok((name, key, _)) => {
+                let tag = match &key {
+                    Cell::Text(TextValue::Known(text)) if !text.as_str().starts_with('#') => Some(text.as_str().split_once('#').map_or(text.as_str(), |(tag, _)| tag).to_owned()),
+                    _ => None,
+                };
+                match tag {
+                    Some(tag) => (country_part(Ok(&self.identities.at(&tag, died).cells()[0])), NameKey::List(vec![NameKey::Recorded(Arc::from(tag)), NameKey::Hour(died)])),
+                    None => (country_part(Ok(&name)), NameKey::List(vec![NameKey::Code(UNNAMED)])),
+                }
+            }
+            Err(why) => {
+                let key = NameKey::List(vec![NameKey::Code(COUNTRY_REFUSED), NameKey::Recorded(Arc::from(why.as_str()))]);
+                (country_part(Err(why)), key)
+            }
+        }
+    }
+
+    fn captured_country(&self, key: &NameKey) -> Option<Result<String, String>> {
+        Some(match key.list() {
+            [NameKey::Code(UNNAMED)] => country_part(Ok(&Cell::Empty)),
+            [NameKey::Code(COUNTRY_REFUSED), why] => country_part(Err(why.text()?.to_owned())),
+            [NameKey::Recorded(tag), NameKey::Hour(died)] => country_part(Ok(&self.identities.at(tag, *died).cells()[0])),
+            _ => return None,
+        })
+    }
+
+    fn resolve_killer(&mut self, at: &Hour<'_>, holders: &Holders, id: u64, entry: &AceEntry, by_id: &HashMap<u64, (TextValue, NameKey)>) -> (Cell, NameKey) {
         if entry.alive {
             return (Cell::Empty, NameKey::Code(NO_KILLER));
         }
@@ -595,17 +664,18 @@ impl Aces {
             (None, NameKey::Code(NONE))
         };
         let (country_part, country_key) = if death.killer_country != 0 {
-            match self.resolve_country(at, holders, death.killer_country) {
-                Ok((name, key, _)) => {
-                    let tag = match &key {
-                        Cell::Text(TextValue::Known(text)) if !text.as_str().starts_with('#') => Some(text.as_str().split_once('#').map_or(text.as_str(), |(tag, _)| tag).to_owned()),
-                        _ => None,
-                    };
-                    (Some(country_part(Ok(&name))), NameKey::List(vec![tag.map_or(NameKey::Code(UNNAMED), |tag| NameKey::Recorded(Arc::from(tag)))]))
+            let kept = self.deaths.get(&id).cloned();
+            let captured = kept.as_ref().and_then(|kept| kept.country.as_ref()).and_then(|key| Some((self.captured_country(key)?, key.clone())));
+            match (captured, kept) {
+                (Some((part, key)), _) => (Some(part), key),
+                (None, Some(kept)) => {
+                    let (part, key) = self.killer_country(at, holders, death.killer_country, kept.at);
+                    self.deaths.insert(id, Death { country: Some(key.clone()), ..kept });
+                    (Some(part), key)
                 }
-                Err(why) => {
-                    let key = NameKey::List(vec![NameKey::Code(COUNTRY_REFUSED), NameKey::Recorded(Arc::from(why.as_str()))]);
-                    (Some(country_part(Err(why))), key)
+                (None, None) => {
+                    let (part, key) = self.killer_country(at, holders, death.killer_country, at.hour);
+                    (Some(part), key)
                 }
             }
         } else {
@@ -666,6 +736,7 @@ impl Fold for Aces {
         let gone: Vec<u64> = self.shown.ids().filter(|id| !live.contains(id)).collect();
         for id in gone {
             self.shown.remove(id);
+            self.deaths.remove(&id);
             self.keyed.forget(&RowKey::new(format!("ace#{id}")));
         }
 
@@ -707,7 +778,12 @@ impl Fold for Aces {
                 None => Cell::Value(Value::NotRecorded(reason("First sighting not recorded"))),
             };
             let status = Cell::Text(known_text(if entry.alive { "Alive" } else { "Killed" }));
-            let (killer, killer_key) = self.resolve_killer(at, held, entry, &names_by_id);
+            let killed = match self.deaths.get(id) {
+                _ if entry.alive => Cell::Empty,
+                Some(death) if death.dated => Cell::Value(Value::known(Fixed::from(i64::from(death.at)))),
+                _ => Cell::Value(Value::NotRecorded(reason(FIRST_READ_KILLED))),
+            };
+            let (killer, killer_key) = self.resolve_killer(at, held, *id, entry, &names_by_id);
             let row = RowKey::new(format!("ace#{id}"));
             self.keyed.set(&row, NameKey::List(vec![name_key, portrait_key, aircraft_key, killer_key]));
 
@@ -726,6 +802,7 @@ impl Fold for Aces {
                     aircraft_art,
                     since,
                     status,
+                    killed,
                     killer,
                 ],
             );
@@ -742,12 +819,14 @@ impl Fold for Aces {
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
         self.first_seen.settle();
+        self.deaths.settle();
         self.keyed.settle();
         self.shown.take(out)
     }
 
     fn settle(&mut self) -> bool {
         self.first_seen.settle();
+        self.deaths.settle();
         self.keyed.settle();
         self.shown.settle()
     }
@@ -766,11 +845,11 @@ impl Fold for Aces {
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         out(handover::key(SCALARS, 0), self.scalars().as_slice());
-        self.shown.export(handover::SHOWN, out) && self.first_seen.export(FIRST_SEEN, out, put_hour) && self.keyed.export(out)
+        self.shown.export(handover::SHOWN, out) && self.first_seen.export(FIRST_SEEN, out, put_hour) && self.deaths.export(DEATHS, out, put_death) && self.keyed.export(out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[SCALARS, handover::SHOWN, FIRST_SEEN, handover::KEYS])?;
+        handover::claimed(records, &[SCALARS, handover::SHOWN, FIRST_SEEN, DEATHS, handover::KEYS])?;
         let mut scalars = handover::of(records, SCALARS);
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the aces' loose fields are not one record".to_owned());
@@ -779,6 +858,7 @@ impl Fold for Aces {
         self.told.import();
         self.shown.import(handover::SHOWN, records)?;
         self.first_seen.import(FIRST_SEEN, records, hour_of)?;
+        self.deaths.import(DEATHS, records, death_of)?;
         self.keyed.import(records)
     }
 
@@ -786,8 +866,9 @@ impl Fold for Aces {
         let scalars = self.told.changed(handover::key(SCALARS, 0), self.scalars(), out);
         let shown = self.shown.changed(handover::SHOWN, out);
         let first_seen = self.first_seen.changed(FIRST_SEEN, out, put_hour);
+        let deaths = self.deaths.changed(DEATHS, out, put_death);
         let keyed = self.keyed.changed(out);
-        scalars && shown && first_seen && keyed
+        scalars && shown && first_seen && deaths && keyed
     }
 
     fn keys(&self) -> Option<&Keyed> {

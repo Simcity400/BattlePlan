@@ -141,7 +141,7 @@ const CATEGORIES: &[(&str, &[&str])] = &[
 const VIEW_ORDER: &[(&str, &[&str])] = &[
     ("air-force-size", &["race", "lines", "mix"]),
     ("air-kills-losses", &["butterfly", "paired", "lines", "breakdown"]),
-    ("air-superiority", &["region", "timeline"]),
+    ("air-superiority", &["region", "timeline", "timeline-sides"]),
     ("army-size", &["race", "lines", "mix", "breakdown"]),
     ("autonomy", &["meters", "lines"]),
     ("casualties", &["butterfly", "race"]),
