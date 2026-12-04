@@ -19,6 +19,12 @@ pub struct Rank {
     pub none: &'static str,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ranking {
+    Look,
+    Traffic,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct MatrixLook {
     pub value: &'static str,
@@ -95,6 +101,16 @@ fn ranks(rank: &Rank, beside: &Beside<'_>) -> Result<HashMap<u64, i64>, String> 
     Ok(out)
 }
 
+fn traffic(state: &State, read: &Pairs, at: usize, unread: &str) -> HashMap<u64, f64> {
+    let mut out: HashMap<u64, f64> = HashMap::new();
+    for (&(from, to), &row) in &read.pairs {
+        let amount = pairs::value(state, row, at, unread).measured().map_or(0.0, |v| v.approx_f64().max(0.0));
+        *out.entry(from).or_insert(0.0) += amount;
+        *out.entry(to).or_insert(0.0) += amount;
+    }
+    out
+}
+
 fn held(slot: u64, labels: &Labels, meta: &HashMap<u64, (String, Option<String>)>) -> End {
     let (name, paint, art) = labels.who(slot);
     let (key, short) = meta.get(&slot).cloned().unwrap_or_else(|| (format!("#{slot}"), None));
@@ -117,7 +133,7 @@ fn unheld(look: &MatrixLook, tag: &str) -> End {
     End { key: format!("unheld:{tag}"), axis: Axis::Unheld(Arc::from(tag)), head, sort: tag.to_owned() }
 }
 
-fn axis(look: &MatrixLook, options: &Options, beside: &Beside<'_>, labels: &Labels, owners: &Pairs) -> Result<Vec<End>, String> {
+fn axis(look: &MatrixLook, ranking: Ranking, options: &Options, beside: &Beside<'_>, labels: &Labels, owners: &Pairs, state: &State, at: usize) -> Result<Vec<End>, String> {
     let chosen = options.countries(COUNTRIES.name);
     let mut slots: BTreeSet<u64> = BTreeSet::new();
     let mut tags: BTreeSet<Arc<str>> = BTreeSet::new();
@@ -129,10 +145,19 @@ fn axis(look: &MatrixLook, options: &Options, beside: &Beside<'_>, labels: &Labe
     };
     if chosen.is_empty() {
         let mut candidates: Vec<u64> = owners.owners.keys().copied().collect();
-        if let (Some(limit), Some(rank)) = (options.count(TOP.name), &look.rank) {
-            let totals = ranks(rank, beside)?;
-            candidates.sort_by(|a, b| totals.get(b).copied().unwrap_or(0).cmp(&totals.get(a).copied().unwrap_or(0)).then_with(|| a.cmp(b)));
-            candidates.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+        match (options.count(TOP.name), ranking, &look.rank) {
+            (Some(limit), Ranking::Traffic, _) => {
+                let totals = traffic(state, owners, at, look.unread);
+                let of = |slot: &u64| totals.get(slot).copied().unwrap_or(0.0);
+                candidates.sort_by(|a, b| of(b).total_cmp(&of(a)).then_with(|| a.cmp(b)));
+                candidates.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+            }
+            (Some(limit), Ranking::Look, Some(rank)) => {
+                let totals = ranks(rank, beside)?;
+                candidates.sort_by(|a, b| totals.get(b).copied().unwrap_or(0).cmp(&totals.get(a).copied().unwrap_or(0)).then_with(|| a.cmp(b)));
+                candidates.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+            }
+            _ => {}
         }
         slots.extend(candidates);
     } else {
@@ -148,10 +173,14 @@ fn axis(look: &MatrixLook, options: &Options, beside: &Beside<'_>, labels: &Labe
 }
 
 pub fn matrix(look: &MatrixLook, options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<MatrixModel>, String> {
+    ranked_matrix(look, Ranking::Look, options, state, beside, hour)
+}
+
+pub fn ranked_matrix(look: &MatrixLook, ranking: Ranking, options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<MatrixModel>, String> {
     let read = pairs::read(state, look.value, look.unread)?;
     let at = pairs::column(state, look.value)?;
     let labels = Labels::from(beside, look.names);
-    let ends = axis(look, options, beside, &labels, &read)?;
+    let ends = axis(look, ranking, options, beside, &labels, &read, state, at)?;
     let mut b = MatrixBuilder::new(hour, (look.scale)());
     b.corner(look.corner).own(look.own);
     for end in &ends {
