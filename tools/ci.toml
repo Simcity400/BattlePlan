@@ -74,6 +74,14 @@ inputs = ["AGENTS.md", "tools/agent-context-budget.json", "tools/check-agent-con
 command = ["{python}", "tools/check-agent-context.py", "--against", "{base}"]
 
 [[job]]
+name = "docs"
+group = "linux"
+tier = "check"
+toolchain = "python"
+inputs = ["**"]
+command = ["{python}", "tools/check-docs.py"]
+
+[[job]]
 name = "comments"
 group = "linux"
 tier = "check"
