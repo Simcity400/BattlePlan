@@ -46,6 +46,7 @@ pub struct Bind {
     pub facts: Vec<Arc<str>>,
     pub info: Option<Arc<str>>,
     pub readout: Option<Arc<str>>,
+    pub hatched: Vec<Arc<str>>,
 }
 
 impl Bind {
@@ -69,6 +70,7 @@ impl Bind {
             facts: Vec::new(),
             info: None,
             readout: None,
+            hatched: Vec::new(),
         }
     }
 
@@ -242,13 +244,20 @@ fn breakdown(table: &Table, row: usize, columns: &[usize], declared: &[PartSpec]
     }
 }
 
-fn declared_parts(table: &Table, columns: &[usize]) -> Vec<PartSpec> {
+fn declared_parts(table: &Table, columns: &[usize], hatched: &[Arc<str>]) -> Vec<PartSpec> {
+    let mut slot = 0u8;
+    let mut before: Option<Paint> = None;
     columns
         .iter()
-        .enumerate()
-        .map(|(slot, &c)| {
+        .map(|&c| {
             let col = &table.columns()[c];
-            let paint = col.paint.unwrap_or(Paint::Series(u8::try_from(slot).unwrap_or(u8::MAX)));
+            if hatched.contains(&col.key) {
+                let paint = col.paint.or(before).unwrap_or(Paint::Series(slot));
+                return PartSpec::new(col.key.clone(), col.label.clone(), paint).hatched();
+            }
+            let paint = col.paint.unwrap_or(Paint::Series(slot));
+            slot = slot.saturating_add(1);
+            before = Some(paint);
             PartSpec::new(col.key.clone(), col.label.clone(), paint)
         })
         .collect()
@@ -361,7 +370,7 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
                 Measure::RaceParts { parts, .. } => part_columns(table, parts)?,
                 _ => Vec::new(),
             };
-            let declared = declared_parts(table, &columns);
+            let declared = declared_parts(table, &columns, &bind.hatched);
             let split = matches!(bind.measure, Measure::RaceParts { .. });
             let mut b = if split { BarsBuilder::race_with_parts(hour, &label, format, &declared) } else { BarsBuilder::race(hour, &label, format) };
             b.empty(&format!("No {} at this date.", label.to_lowercase()));
@@ -421,7 +430,7 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
             let label = bind.label.clone().unwrap_or_else(|| spec.label.clone());
             let format = bind.format.clone().unwrap_or_else(|| spec.format.clone());
             let columns = part_columns(table, parts)?;
-            let declared = declared_parts(table, &columns);
+            let declared = declared_parts(table, &columns, &bind.hatched);
             let mut b = if matches!(bind.measure, Measure::Shares { .. }) {
                 BarsBuilder::shares(hour, &label, format, &declared)
             } else {

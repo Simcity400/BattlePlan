@@ -1128,3 +1128,126 @@ fn a_missing_reading_draws_a_dash_in_its_figure_slot() {
     assert!(shown.iter().any(|t| t == "\u{2014}"), "the missing figure is a dash: {shown:?}");
     assert!(!shown.iter().any(|t| t.contains("Not recorded")), "{shown:?}");
 }
+
+fn broken_chips(lines: &[(&str, &str, &[(&str, &str, Option<&str>)])]) -> MeterModel {
+    let flag = |tag: &str, name: &str| Who::named(name).art(Art::new(format!("flag:{tag}"), tag));
+    let mut b = MeterBuilder::new(1, "Decryption", Format::WholePercent);
+    b.compact().chip_label("Broken");
+    b.section("decrypting", text("Decrypting"));
+    b.pair("GER>POL", flag("GER", "German Reich"), flag("POL", "Poland"), known(40), known(100));
+    b.section("broken", text("Cipher broken"));
+    for (tag, name, chips) in lines {
+        for (target, target_name, day) in *chips {
+            let said = day.map_or_else(|| TextValue::NotRecorded(reason("The break was not seen")), text);
+            b.chip(tag, &format!("{tag}>{target}"), flag(tag, name), flag(target, target_name), said).fact("Started", text("1 Jan 1936"));
+        }
+    }
+    b.build().unwrap().into_model()
+}
+
+#[test]
+fn chips_sit_in_a_row_under_their_owner_wrap_at_the_edge_and_each_answers_for_itself() {
+    let kit = Kit::new();
+    let m = broken_chips(&[
+        ("GER", "German Reich", &[("SOV", "Soviet Union", Some("12 Mar 1941")), ("ENG", "United Kingdom", None)]),
+        ("ITA", "Italy", &[("FRA", "France", Some("2 Jun 1940"))]),
+    ]);
+    let plain = one(known(1), known(2));
+    assert!(plain.rows.column(col::CHIP).is_none() && plain.rows.column(col::LINE).is_none(), "a meter without chips keeps its columns and its bytes");
+    assert_eq!(MeterModel::from_bytes(&m.to_bytes()).unwrap(), m, "chips round-trip through bytes");
+
+    let d = draw(&kit, &m, 1200.0, 400.0);
+    let (sov, eng, fra) = (placed(&d.layout, "GER>SOV"), placed(&d.layout, "GER>ENG"), placed(&d.layout, "ITA>FRA"));
+    let (s, e, f) = (sov.chip.unwrap(), eng.chip.unwrap(), fra.chip.unwrap());
+    assert!(s.first && !s.last && !e.first && e.last && f.first && f.last, "{s:?} {e:?} {f:?}");
+    assert_eq!(sov.top, eng.top, "a wide widget keeps the owner's chips in one row");
+    assert!(e.x0 > s.x1, "the second chip follows the first");
+    assert_eq!(s.x0, f.x0, "every line's chips start after the owner's column");
+    assert!(fra.top > sov.top, "the next owner starts a line of its own");
+    assert!(s.x0 > d.layout.owner.1, "the chips sit right of the owner");
+    assert_eq!(shown_as(&m, &d.layout, "GER>SOV", "name"), Some(Shown::Exact), "the first chip draws its owner");
+    assert_eq!(shown_as(&m, &d.layout, "GER>ENG", "name"), None, "the others do not repeat it");
+    assert_eq!(shown_as(&m, &d.layout, "GER>SOV", "pair"), Some(Shown::Exact), "a wide widget names the target");
+    assert_eq!(shown_as(&m, &d.layout, "GER>SOV", "chip"), Some(Shown::Exact));
+    assert_eq!(shown_as(&m, &d.layout, "GER>ENG", "chip"), Some(Shown::Missing), "a break date not recorded is a dash");
+    assert_eq!(eng.row.spoken.printed, "\u{2014}");
+    assert_eq!(sov.row.spoken.name, "German Reich to Soviet Union");
+    assert!(sov.row.spoken.spoken.contains("12 Mar 1941") && sov.row.spoken.spoken.contains("1 Jan 1936"), "{}", sov.row.spoken.spoken);
+    assert!(sov.row.marks.iter().all(|mk| !matches!(mk, crate::row::Mark::Track { .. } | crate::row::Mark::Fill { .. })), "a chip draws no track");
+
+    let at = |p: &crate::Placed, c: crate::ChipSpot| Point::new(f32::midpoint(c.x0, c.x1), d.layout.rows_top + p.top - d.layout.scroll + p.height * 0.5);
+    let hit = |pt: Point| match d.scene.hit(pt).and_then(|k| d.picture.target(k)) {
+        Some(Target::Body(t)) => Some(t),
+        _ => None,
+    };
+    assert_eq!(hit(at(sov, s)), Some(MeterTarget::Row(RowKey::from("GER>SOV"))), "each chip is its own hover target");
+    assert_eq!(hit(at(eng, e)), Some(MeterTarget::Row(RowKey::from("GER>ENG"))));
+    let tip = crate::tooltip(&m, &d.layout, &MeterTarget::Row(RowKey::from("GER>SOV"))).unwrap();
+    assert_eq!(tip.title, "German Reich \u{203a} Soviet Union");
+    let rows: Vec<(String, TipValue)> = tip.rows.iter().map(|r| (r.label.clone(), r.value.clone())).collect();
+    assert_eq!(rows, [("Broken".to_owned(), TipValue::Text("12 Mar 1941".into())), ("Started".to_owned(), TipValue::Text("1 Jan 1936".into()))]);
+    assert!(tip.anchor.x1 - tip.anchor.x0 < d.layout.body.width() * 0.5, "the hover anchors on the chip: {:?}", tip.anchor);
+
+    let mid = draw(&kit, &m, 600.0, 400.0);
+    assert_eq!(shown_as(&m, &mid.layout, "GER>SOV", "pair"), None, "below the names width a chip is its flag and its date");
+    assert_eq!(shown_as(&m, &mid.layout, "GER>SOV", "chip"), Some(Shown::Exact));
+    assert_eq!(placed(&mid.layout, "GER>SOV").row.spoken.name, "German Reich to Soviet Union", "and still says whose cipher it is");
+
+    let many: Vec<(String, String)> = (0..12).map(|k| (format!("T{k:02}"), format!("Target {k}"))).collect();
+    let many: Vec<(&str, &str, Option<&str>)> = many.iter().map(|(t, n)| (t.as_str(), n.as_str(), Some("1 Jan 1940"))).collect();
+    let crowded = broken_chips(&[("GER", "German Reich", &many)]);
+    let narrow = draw(&kit, &crowded, 300.0, 600.0);
+    assert_eq!(shown_as(&crowded, &narrow.layout, "GER>T00", "name"), None, "a narrow widget gives the owner its flag only");
+    assert_eq!(shown_as(&crowded, &narrow.layout, "GER>T00", "chip"), None, "and its chips their flags only");
+    let tops: Vec<f32> = (0..12).map(|k| placed(&narrow.layout, &format!("GER>T{k:02}")).top).collect();
+    assert!(tops.windows(2).all(|w| w[1] >= w[0]) && tops[11] > tops[0], "chips that do not fit wrap to the owner's next row: {tops:?}");
+    let wrapped = (1..12).find(|&k| tops[k] > tops[0]).unwrap();
+    assert_eq!(tops[wrapped], tops[0] + placed(&narrow.layout, "GER>T00").height);
+    assert_eq!(placed(&narrow.layout, &format!("GER>T{wrapped:02}")).chip.unwrap().x0, placed(&narrow.layout, "GER>T00").chip.unwrap().x0);
+
+    let flag = |tag: &str| Who::named(tag).art(Art::new(format!("flag:{tag}"), tag));
+    let mut b = MeterBuilder::new(1, "Decryption", Format::WholePercent);
+    let _ = b.chip("GER", "GER>SOV", flag("GER"), flag("SOV"), text("1 Jan 1940")).threshold(known(1), None);
+    let refused = b.build().unwrap_err();
+    assert_eq!((refused.row.as_ref().map(RowKey::as_str), refused.column.as_deref()), (Some("GER>SOV"), Some("tick:0")), "a chip given a threshold is refused by name: {refused}");
+    let mut b = MeterBuilder::new(1, "Decryption", Format::WholePercent);
+    let _ = b.chip("GER", "GER>SOV", flag("GER"), flag("SOV"), text("1 Jan 1940")).sub(text("Broken"));
+    assert_eq!(b.build().unwrap_err().column.as_deref(), Some(col::SUB), "and a chip given a sub line it would never draw");
+}
+
+#[test]
+fn fifteen_hundred_chips_place_only_the_visible_window_and_an_unchanged_step_builds_nothing() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let model = |changed: Option<&str>| {
+        let mut b = MeterBuilder::new(1, "Decryption", Format::WholePercent);
+        b.chip_label("Broken");
+        for i in 0..1500 {
+            let owner = format!("O{:02}", i / 50);
+            let day = if i == 10 { changed.unwrap_or("1 Jan 1940") } else { "1 Jan 1940" };
+            b.chip(&owner, &format!("c{i}"), Who::named(&owner), Who::named(&format!("Country {i}")), text(day));
+        }
+        b.build().unwrap().into_model()
+    };
+    let m = model(None);
+    let mut state = MeterState::default();
+    state.list.scroll = 1.0e9;
+    let d = draw_with(&kit, &cx, &m, None, &state, Rect::new(0.0, 0.0, 480.0, 400.0));
+    assert!(d.layout.visible.len() < 120, "{}", d.layout.visible.len());
+    assert_eq!(d.layout.visible.last().unwrap().key.as_str(), "c1499");
+    assert_eq!(d.scene.semantics().into_iter().filter(|n| n.role == Role::ListItem).count(), d.layout.visible.len());
+
+    let mut p = panel((480.0, 2000.0));
+    p.set_model(v(model(None)), None);
+    p.rebuild(&cx, Fades::NONE);
+    let _ = p.patch();
+    p.set_model(v(model(None)), None);
+    p.rebuild(&cx, Fades::NONE);
+    assert_eq!(p.patch().bytes(), 0, "an unchanged step patches nothing");
+    assert_eq!(p.scene().last_reconcile().records_built, 0);
+    p.set_model(v(model(Some("2 Feb 1941"))), None);
+    p.rebuild(&cx, Fades::NONE);
+    let bytes = p.patch().bytes();
+    assert!(bytes > 0 && bytes <= 2048, "one changed chip patched {bytes} bytes");
+    assert!(p.scene().last_reconcile().groups_kept >= 40, "the other chips keep their groups: {:?}", p.scene().last_reconcile());
+}

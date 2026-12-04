@@ -102,7 +102,7 @@ fn chrome(model: &BarsModel, l: &BarsLayout, cx: &Ctx<'_>, out: &mut Out<BarTarg
                 let entries: Vec<widget_core::paint::LegendEntry> = [&spec.right_header, &spec.left_header]
                     .into_iter()
                     .flatten()
-                    .map(|label| widget_core::paint::LegendEntry { label: label.to_string(), colour: ink, hatched: false, dash: None })
+                    .map(|label| widget_core::paint::LegendEntry { label: label.to_string(), colour: ink, hatched: false, dash: None, pattern: widget_core::paint::Pattern::Solid })
                     .collect();
                 legend(out, Key::of(("bars", "pair-legend")), Rect::new(l.geo.name_x, c.y0, c.x1, c.y1), &entries, None, cx);
             }
@@ -247,6 +247,7 @@ fn on_axis(l: &BarsLayout, ai: usize, m: &Mark, rows: Rect, next_key: &mut impl 
                 out.b.set_clip(c);
             }
         }
+        Mark::Hatched { axis, rect, hatch } if *axis == ai => out.b.hatch(next_key("hatch"), *rect, hatch),
         Mark::Outline { axis, rect, colour, width, radius, corners } if *axis == ai => {
             out.b.rect(next_key("outline"), *rect, &RectStyle::fill(scene_marks::Color::TRANSPARENT).radius(*radius).corners(*corners).stroke(*width, *colour));
         }

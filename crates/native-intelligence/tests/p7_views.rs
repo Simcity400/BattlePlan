@@ -412,9 +412,12 @@ fn decryption_ciphers_and_matrix_project_sections_progress_and_unheld_tags() {
     let day = widget_core::date::format_day;
     let text_at = |row: &str, column: usize| model.rows.cell(model.rows.position(&RowKey::from(row)).unwrap(), column).text().and_then(TextValue::text).map(|t| t.as_str().to_owned());
     let fact_col = |label: &str| model.rows.columns().iter().position(|c| c.key.starts_with(mcol::FACT) && &*c.label == label).unwrap_or_else(|| panic!("no {label} fact"));
-    assert_eq!(text_at("0>2", model.rows.column(mcol::SUB).unwrap()), Some(format!("{STATUS_BROKEN} {}", day(0))), "a broken cipher says when it broke");
-    assert_eq!((text_at("0>2", fact_col("Started")), text_at("0>2", fact_col("Broken"))), (Some(day(0)), Some(day(0))), "its hover dates the attempt and the break");
-    assert_eq!((text_at("0>1", fact_col("Started")), text_at("0>1", fact_col("Broken"))), (Some(day(0)), None), "a cipher not broken has no break date");
+    let chip_col = model.rows.column(mcol::CHIP).expect("broken ciphers are chips");
+    assert_eq!(text_at("0>2", chip_col), Some(day(0)), "a broken cipher is a chip that says when it broke");
+    assert_eq!(model.rows.cell(5, model.rows.column(mcol::LINE).unwrap()), &Cell::Key(RowKey::from("owner:0")), "grouped under its decryptor");
+    assert_eq!(&*model.rows.columns()[chip_col].label, "Broken");
+    assert_eq!((text_at("0>2", fact_col("Started")), text_at("0>2", chip_col)), (Some(day(0)), Some(day(0))), "its hover dates the attempt and the break");
+    assert_eq!((text_at("0>1", fact_col("Started")), text_at("0>1", chip_col)), (Some(day(0)), None), "a cipher not broken has no break date");
 
     let chosen = |tag: &str, role: Option<&str>| {
         let mut given = vec![("countries".to_owned(), OptionValue::Countries(vec![Arc::from(tag)]))];

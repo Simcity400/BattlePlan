@@ -22,6 +22,8 @@ pub mod col {
     pub const TICK: &str = "tick:";
     pub const LABEL: &str = ":label";
     pub const FACT: &str = "fact:";
+    pub const CHIP: &str = "chip";
+    pub const LINE: &str = "line";
 
     pub fn tick(k: usize) -> String {
         format!("{TICK}{k}")
@@ -89,6 +91,7 @@ pub enum BuildError {
     WrongCell { row: RowKey, column: Arc<str> },
     NoReading(RowKey),
     ReadingOnHeading { row: RowKey, column: Arc<str> },
+    ChipRow { row: RowKey, column: Arc<str> },
 }
 
 impl fmt::Display for BuildError {
@@ -101,6 +104,7 @@ impl fmt::Display for BuildError {
             BuildError::WrongCell { row, column } => write!(f, "row {row:?} holds a cell of the wrong kind in {column:?}"),
             BuildError::NoReading(row) => write!(f, "meter row {row:?} holds no reading; a reading that was not recorded is still a reading"),
             BuildError::ReadingOnHeading { row, column } => write!(f, "heading {row:?} holds a reading in {column:?}; a heading carries no meter"),
+            BuildError::ChipRow { row, column } => write!(f, "chip {row:?} cannot hold {column:?}; a chip is its words on its line, with no reading"),
         }
     }
 }
@@ -112,7 +116,7 @@ impl From<BuildError> for Refusal {
         let said = Refusal::new(e.to_string());
         match e {
             BuildError::DuplicateKey(row) | BuildError::NoReading(row) => said.row(row),
-            BuildError::WrongCell { row, column } | BuildError::ReadingOnHeading { row, column } => said.row(row).column(column),
+            BuildError::WrongCell { row, column } | BuildError::ReadingOnHeading { row, column } | BuildError::ChipRow { row, column } => said.row(row).column(column),
             BuildError::DuplicateColumn(column) | BuildError::UnpairedThreshold(column) => said.column(column),
             BuildError::MissingColumn(column) => said.column(column),
         }
@@ -124,12 +128,14 @@ enum Kind {
     Text,
     Art,
     Value,
+    Key,
 }
 
 fn kind_of(key: &str) -> Kind {
     match key {
         col::ART | col::PAIR_ART => Kind::Art,
         col::VALUE | col::MAX => Kind::Value,
+        col::LINE => Kind::Key,
         k if k.starts_with(col::TICK) && !k.ends_with(col::LABEL) => Kind::Value,
         _ => Kind::Text,
     }
@@ -148,6 +154,11 @@ pub fn check_columns(columns: &[Column]) -> Result<(), BuildError> {
     if let Some(missing) = BASE.iter().chain([&col::NOTE]).find(|k| !seen.contains(**k)) {
         return Err(BuildError::MissingColumn(missing));
     }
+    match (seen.contains(col::CHIP), seen.contains(col::LINE)) {
+        (true, false) => return Err(BuildError::MissingColumn(col::LINE)),
+        (false, true) => return Err(BuildError::MissingColumn(col::CHIP)),
+        _ => {}
+    }
     for c in columns.iter().filter(|c| c.key.starts_with(col::TICK)) {
         let partner = match c.key.strip_suffix(col::LABEL) {
             Some(at) => at.to_owned(),
@@ -162,21 +173,39 @@ pub fn check_columns(columns: &[Column]) -> Result<(), BuildError> {
 }
 
 fn fits(kind: Kind, cell: &Cell) -> bool {
-    matches!((kind, cell), (_, Cell::Empty) | (Kind::Text, Cell::Text(_)) | (Kind::Art, Cell::Art(_)) | (Kind::Value, Cell::Value(_)))
+    matches!((kind, cell), (_, Cell::Empty) | (Kind::Text, Cell::Text(_)) | (Kind::Art, Cell::Art(_)) | (Kind::Value, Cell::Value(_)) | (Kind::Key, Cell::Key(_)))
 }
 
 pub fn check_row(columns: &[Column], row: &Row) -> Result<(), BuildError> {
     let mut heading = false;
     let mut reading = false;
+    let mut chip = false;
+    let mut line = false;
     for (c, cell) in columns.iter().zip(&row.cells) {
         if !fits(kind_of(&c.key), cell) {
             return Err(BuildError::WrongCell { row: row.key.clone(), column: c.key.clone() });
         }
+        let held = !matches!(cell, Cell::Empty);
         match &*c.key {
-            col::SECTION => heading = !matches!(cell, Cell::Empty),
-            col::VALUE => reading = !matches!(cell, Cell::Empty),
+            col::SECTION => heading = held,
+            col::VALUE => reading = held,
+            col::CHIP => chip = held,
+            col::LINE => line = held,
             _ => {}
         }
+    }
+    if chip || line {
+        let wrong = if !line {
+            Some(col::LINE.into())
+        } else if !chip {
+            Some(col::CHIP.into())
+        } else {
+            columns.iter().zip(&row.cells).find(|(c, cell)| (kind_of(&c.key) == Kind::Value || matches!(&*c.key, col::SECTION | col::SUB)) && !matches!(cell, Cell::Empty)).map(|(c, _)| c.key.clone())
+        };
+        return match wrong {
+            Some(column) => Err(BuildError::ChipRow { row: row.key.clone(), column }),
+            None => Ok(()),
+        };
     }
     if heading {
         let carried = columns.iter().zip(&row.cells).find(|(c, cell)| kind_of(&c.key) == Kind::Value && !matches!(cell, Cell::Empty));
@@ -291,6 +320,7 @@ struct Pending {
     detail: Option<Text>,
     ticks: Vec<Threshold>,
     facts: Vec<(Arc<str>, TextValue)>,
+    chip: Option<(RowKey, TextValue)>,
 }
 
 pub struct MeterBuilder {
@@ -299,6 +329,7 @@ pub struct MeterBuilder {
     value: (Arc<str>, Format),
     max_label: Arc<str>,
     note_label: Arc<str>,
+    chip_label: Arc<str>,
     entries: Vec<Entry>,
 }
 
@@ -378,6 +409,7 @@ impl MeterBuilder {
             value: (label.into(), format),
             max_label: Arc::from("Full track"),
             note_label: Arc::from("Note"),
+            chip_label: Arc::from("Detail"),
             entries: Vec::new(),
         }
     }
@@ -412,6 +444,11 @@ impl MeterBuilder {
         self
     }
 
+    pub fn chip_label(&mut self, label: &str) -> &mut Self {
+        self.chip_label = label.into();
+        self
+    }
+
     pub fn section(&mut self, key: &str, title: TextValue) -> HeadingMut<'_> {
         self.entries.push(Entry::Heading { key: RowKey::from(key), title, count: None, caption: None });
         HeadingMut { entry: self.entries.last_mut().expect("just pushed") }
@@ -425,8 +462,16 @@ impl MeterBuilder {
         self.push(key, owner, Some(target), value, max)
     }
 
+    pub fn chip(&mut self, line: &str, key: &str, owner: Who, target: Who, said: TextValue) -> MeterMut<'_> {
+        let m = self.push(key, owner, Some(target), Value::Zero, Value::Zero);
+        if let Entry::Meter(p) = m.entry {
+            p.chip = Some((RowKey::from(line), said));
+        }
+        MeterMut { entry: self.entries.last_mut().expect("just pushed") }
+    }
+
     fn push(&mut self, key: &str, who: Who, pair: Option<Who>, value: Value, max: Value) -> MeterMut<'_> {
-        self.entries.push(Entry::Meter(Box::new(Pending { key: RowKey::from(key), who, pair, value, max, sub: None, note: None, detail: None, ticks: Vec::new(), facts: Vec::new() })));
+        self.entries.push(Entry::Meter(Box::new(Pending { key: RowKey::from(key), who, pair, value, max, sub: None, note: None, detail: None, ticks: Vec::new(), facts: Vec::new(), chip: None })));
         MeterMut { entry: self.entries.last_mut().expect("just pushed") }
     }
 
@@ -454,6 +499,10 @@ impl MeterBuilder {
         for (k, label) in fact_labels.iter().enumerate() {
             columns.push(Column::new(col::fact(k), label.clone()));
         }
+        if self.entries.iter().any(|e| matches!(e, Entry::Meter(m) if m.chip.is_some())) {
+            columns.push(Column::new(col::CHIP, self.chip_label.clone()));
+            columns.push(Column::new(col::LINE, col::LINE));
+        }
         let at = |key: &str| columns.iter().position(|c| &*c.key == key).expect("declared column");
         let (name, art, pair, pair_art, sub, section, count, caption, action, value, max) =
             (at(col::NAME), at(col::ART), at(col::PAIR), at(col::PAIR_ART), at(col::SUB), at(col::SECTION), at(col::COUNT), at(col::CAPTION), at(col::ACTION), at(col::VALUE), at(col::MAX));
@@ -470,7 +519,7 @@ impl MeterBuilder {
                     key
                 }
                 Entry::Meter(boxed) => {
-                    let Pending { key, who, pair: p, value: v, max: m, sub: s, note, detail, ticks, facts } = *boxed;
+                    let Pending { key, who, pair: p, value: v, max: m, sub: s, note, detail, ticks, facts, chip } = *boxed;
                     cells[name] = Cell::Text(who.name);
                     cells[art] = who.art.map_or(Cell::Empty, Cell::Art);
                     if let Some(p) = p {
@@ -480,8 +529,16 @@ impl MeterBuilder {
                     cells[sub] = text(s);
                     cells[NOTE_AT] = text(note);
                     cells[action] = detail.map_or(Cell::Empty, |d| Cell::Text(TextValue::Known(d)));
-                    cells[value] = Cell::Value(v);
-                    cells[max] = Cell::Value(m);
+                    match chip {
+                        Some((line, said)) => {
+                            cells[at(col::CHIP)] = Cell::Text(said);
+                            cells[at(col::LINE)] = Cell::Key(line);
+                        }
+                        None => {
+                            cells[value] = Cell::Value(v);
+                            cells[max] = Cell::Value(m);
+                        }
+                    }
                     for (k, t) in ticks.into_iter().enumerate() {
                         cells[at(&col::tick(k))] = Cell::Value(t.at);
                         cells[at(&col::tick_label(k))] = text(t.label);

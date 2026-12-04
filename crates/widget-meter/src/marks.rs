@@ -32,16 +32,16 @@ pub fn marks(model: &MeterModel, l: &MeterLayout, _state: &MeterState, cx: &Ctx<
         let slot = out.moving(Moving { key: p.ids.slot, x: 0.0, y: p.top, offset, glide: true, axis: None, opacity: 1.0 });
         out.b.set_slot(slot);
         out.group(p.ids.group, p.stamp, |out| {
-            let row = Rect::new(l.body.x0, 0.0, l.body.x1, p.height);
+            let row = p.target(l.body);
             if !p.heading && p.hovered && !p.focused {
-                let fill = if p.height > inset + inset { Rect::new(l.body.x0, inset, l.body.x1, p.height - inset) } else { row };
+                let fill = if p.height > inset + inset { Rect::new(row.x0, inset, row.x1, p.height - inset) } else { row };
                 band(out, p.ids.marks.child("hover"), fill, st.hover_band, cx);
             }
             if p.focused {
                 focus_ring(out, p.ids.marks.child("focus"), row, cx);
             }
             draw(out, p.ids.marks, &p.row, cx);
-            if !p.heading && divide && x1 > x0 {
+            if !p.heading && divide && x1 > x0 && p.chip.is_none_or(|c| c.last) {
                 let y = p.height - f32::midpoint(inset, 0.0);
                 out.b.line(p.ids.marks.child("divider"), (Point::new(x0, y), Point::new(x1, y)), inset, cx.ink(st.row_divider));
             }

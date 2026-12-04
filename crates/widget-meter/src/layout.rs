@@ -3,10 +3,10 @@ use widget_core::model::{Cell, RowKey, Table};
 use widget_core::stamp::{At, row_stamp, unchanged};
 use widget_core::{Ctx, ListState, Previous, Rows, TextValue};
 
-use crate::facts::{Cols, Facts, compose, heading, is_heading};
+use crate::facts::{Cols, Facts, cell, compose, heading, is_heading, line_of};
 use crate::family::Meters;
 use crate::model::MeterModel;
-use crate::row::{Columns, Presence, Row, figure_width, place, place_heading};
+use crate::row::{ChipLook, ChipSpot, Columns, Presence, Row, chip_width, figure_width, place, place_chip, place_heading};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum MeterTarget {
@@ -51,8 +51,18 @@ pub struct Placed {
     pub focused: bool,
     pub hovered: bool,
     pub row: Row,
+    pub chip: Option<ChipSpot>,
     pub ids: Ids,
     pub stamp: Stamp,
+}
+
+impl Placed {
+    pub fn target(&self, body: Rect) -> Rect {
+        match self.chip {
+            Some(c) => Rect::new(c.x0, 0.0, c.x1, self.height),
+            None => Rect::new(body.x0, 0.0, body.x1, self.height),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -65,6 +75,8 @@ pub struct MeterLayout {
     pub viewport: f32,
     pub extent: f32,
     pub scroll: f32,
+    pub chips: Vec<Option<ChipSpot>>,
+    pub owner: (f32, f32),
     pub visible: Vec<Placed>,
 }
 
@@ -72,7 +84,10 @@ impl MeterLayout {
     pub fn row_rect(&self, i: usize) -> Rect {
         let (top, h) = self.tops.get(i).copied().unwrap_or_default();
         let y = self.rows_top + top - self.scroll;
-        Rect::new(self.body.x0, y, self.body.x1, y + h)
+        match self.chips.get(i).copied().flatten() {
+            Some(c) => Rect::new(c.x0, y, c.x1, y + h),
+            None => Rect::new(self.body.x0, y, self.body.x1, y + h),
+        }
     }
 
     pub fn placed(&self, key: &RowKey) -> Option<&Placed> {
@@ -164,13 +179,46 @@ fn layout_from(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState
     let spec = &model.spec.0;
     let width = body.width();
     let base = Columns::fit(presence, 0.0, width, spec, cx);
+    let x0 = (body.x0 + st.pad_x).min(body.x1);
+    let x1 = (body.x1 - st.pad_x).max(x0);
+    let look = ChipLook::at(x1 - x0, cx);
+    let owner = (x0, (x0 + if look.owner { st.chip_owner_width } else { base.media.0 }).min(x1));
+    let chip_from = (owner.1 + st.name_gap).min(x1);
 
     let mut tops = Vec::with_capacity(t.len());
+    let mut chips: Vec<Option<ChipSpot>> = if cols.chip.is_some() { vec![None; t.len()] } else { Vec::new() };
+    let mut line: Option<(usize, f32, f32)> = None;
     let mut y = 0.0;
     for i in 0..t.len() {
-        let h = if is_heading(t, &cols, i) { st.section_height + st.section_after + if i > 0 { st.section_gap } else { 0.0 } } else { base.height };
-        tops.push((y, h));
-        y += h;
+        let Some(key) = line_of(t, &cols, i) else {
+            if let Some((last, ..)) = line.take() {
+                chips[last].as_mut().expect("a placed chip").last = true;
+            }
+            let h = if is_heading(t, &cols, i) { st.section_height + st.section_after + if i > 0 { st.section_gap } else { 0.0 } } else { base.height };
+            tops.push((y, h));
+            y += h;
+            continue;
+        };
+        let said = cols.chip.and_then(|c| t.cell(i, c).text().map(|n| (&*t.columns()[c].label, n)));
+        let w = chip_width(cell(t, i, cols.pair).text(), said, look, &base, cx).min(x1 - chip_from);
+        let same = line.filter(|&(last, ..)| line_of(t, &cols, last) == Some(key));
+        let (first, top, at) = match same {
+            Some((_, top, at)) if at > chip_from && at + w > x1 => (false, top + base.height, chip_from),
+            Some((_, top, at)) => (false, top, at),
+            None => {
+                if let Some((last, ..)) = line {
+                    chips[last].as_mut().expect("a placed chip").last = true;
+                }
+                (true, y, chip_from)
+            }
+        };
+        chips[i] = Some(ChipSpot { x0: at, x1: at + w, first, last: false, look });
+        tops.push((top, base.height));
+        line = Some((i, top, at + w + st.chip_gap));
+        y = top + base.height;
+    }
+    if let Some((last, ..)) = line {
+        chips[last].as_mut().expect("a placed chip").last = true;
     }
     let extent = y;
     let rows_top = body.y0 + st.pad_y;
@@ -181,7 +229,7 @@ fn layout_from(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState
 
     let next_rows = next.map(|n| (n, if n.rows.columns() == t.columns() { cols.clone() } else { Cols::of(&n.rows) }));
     let mut facts: Vec<Option<Facts<'_>>> = (first..last).map(|i| (!is_heading(t, &cols, i)).then(|| compose(t, &cols, spec, i))).collect();
-    let widest = facts.iter().flatten().map(|f| figure_width(f, cx)).fold(0.0f32, f32::max);
+    let widest = facts.iter().flatten().filter(|f| f.chip.is_none()).map(|f| figure_width(f, cx)).fold(0.0f32, f32::max);
     let columns = Columns::fit(presence, widest, width, spec, cx);
 
     let (mut kept, before) = match prior {
@@ -191,8 +239,6 @@ fn layout_from(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState
         }
         _ => (Vec::new(), None),
     };
-    let x0 = (body.x0 + st.pad_x).min(body.x1);
-    let x1 = (body.x1 - st.pad_x).max(x0);
     let span = (x0, x1);
     let mut visible = Vec::with_capacity(last - first);
     for (k, i) in (first..last).enumerate() {
@@ -202,12 +248,13 @@ fn layout_from(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState
         let focused = (state.list.keyboard && state.list.focus.as_ref().is_some_and(|f| f.row() == key))
             || state.list.pinned.as_ref().is_some_and(|p| p.row() == key);
         let hovered = state.list.hover.as_ref().is_some_and(|h| h.row() == key);
+        let chip = chips.get(i).copied().flatten();
         let reused = before.and_then(|(pm, pn, same_next)| {
             let j = kept.iter().position(|p| &p.key == key)?;
             let p = &kept[j];
             let was = at(&pm.rows, p.index, key)?;
             let next_same = same_next && unchanged(next.and_then(|n| at(&n.rows, i, key)), pn.and_then(|n| at(&n.rows, p.index, key)), None);
-            let context = next_same && p.height == height && p.heading == head && p.focused == focused && p.hovered == hovered;
+            let context = next_same && p.height == height && p.heading == head && p.focused == focused && p.hovered == hovered && p.chip == chip;
             (row_stamp((t, i), Some((was, p.stamp)), None, context) == p.stamp).then_some(j)
         });
         if let Some(j) = reused {
@@ -217,14 +264,15 @@ fn layout_from(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState
             visible.push(p);
             continue;
         }
-        let row = match facts[k].as_mut() {
-            Some(f) => {
+        let row = match (facts[k].as_mut(), chip) {
+            (Some(f), Some(spot)) => place_chip(f, spot, owner, &base, spec, cx),
+            (Some(f), None) => {
                 let n = later(next_rows.as_ref(), i, key);
                 place(f, n.as_ref(), span, &columns, spec, cx)
             }
-            None => place_heading(&heading(t, &cols, i), span, height, cx),
+            (None, _) => place_heading(&heading(t, &cols, i), span, height, cx),
         };
-        visible.push(Placed { index: i, key: key.clone(), top, height, heading: head, focused, hovered, row, ids: Ids::of(key), stamp: Stamp::fresh() });
+        visible.push(Placed { index: i, key: key.clone(), top, height, heading: head, focused, hovered, row, chip, ids: Ids::of(key), stamp: Stamp::fresh() });
     }
-    MeterLayout { body, cols, columns, tops, rows_top, viewport, extent, scroll, visible }
+    MeterLayout { body, cols, columns, tops, rows_top, viewport, extent, scroll, chips, owner, visible }
 }
