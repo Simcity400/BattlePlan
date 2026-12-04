@@ -3165,7 +3165,7 @@ fn probe_theme() -> app_state::settings::Theme {
 }
 
 fn tokens_of(settings: &app_state::settings::Settings, mode: scene_style::Mode) -> Option<scene_style::Tokens> {
-    app_shell::style::theme(settings, mode).and_then(|theme| app_shell::style::styled(&theme, 1.0)).ok().map(|styled| styled.tokens)
+    app_shell::style::theme(settings, mode).and_then(|theme| app_shell::style::styled(&theme, 1.0)).ok().map(|styled| styled.typed(app_shell::style::typography(settings)).tokens)
 }
 
 fn chart_motion_drives(tokens: &scene_style::Tokens) -> String {
@@ -3177,7 +3177,7 @@ fn glass_drives(tokens: &scene_style::Tokens, surfaces: &[scene_style::GlassSurf
     surfaces.iter().map(|&surface| [GlassTier::Full, GlassTier::Flat].map(|tier| tokens.glass(tier, surface)).map(|g| format!("{:?} {}", g.tint, g.blur)).join(" ")).collect::<Vec<_>>().join(" | ")
 }
 
-const APPEARANCE_CONTROLS: [(&str, fn(&mut app_state::settings::Settings), &str, Driven); 11] = {
+const APPEARANCE_CONTROLS: [(&str, fn(&mut app_state::settings::Settings), &str, Driven); 16] = {
     use app_state::settings::{BackdropKind, ChartMotion, FrameRate, Motion, Scheme};
     use scene_style::{GlassSurface, Mode};
     [
@@ -3192,6 +3192,11 @@ const APPEARANCE_CONTROLS: [(&str, fn(&mut app_state::settings::Settings), &str,
         ("Glass", |s| s.appearance.glass = 92.0, "the panel and overlay glass tints and blurs", Driven::By(|s| tokens_of(s, Mode::Dark).map(|t| glass_drives(&t, &[GlassSurface::Panel, GlassSurface::Overlay])))),
         ("Chrome glass", |s| s.appearance.chrome_glass = 95.0, "the chrome glass tint and blur", Driven::By(|s| tokens_of(s, Mode::Dark).map(|t| glass_drives(&t, &[GlassSurface::Chrome])))),
         ("Corner radius", |s| s.appearance.radius = 12.0, "the radii", Driven::By(|s| tokens_of(s, Mode::Dark).map(|t| format!("{:?}", t.radius)))),
+        ("Advanced", |s| s.typography.advanced = true, "whether the diagnostics family and size apply (Settings::drawn_families)", Driven::Source(include_str!("../../app-state/src/settings.rs"), "if self.typography.advanced")),
+        ("Interface font size", |s| s.typography.interface_size = 20, "the interface type sizes", Driven::By(|s| tokens_of(s, Mode::Dark).map(|t| format!("{:?}", t.type_scale.body)))),
+        ("Interface font", |s| s.fonts.interface = "Probe Sans".into(), "the family the chrome and the widgets draw the interface in", Driven::By(|s| Some(format!("{:?}", app_shell::style::Look::of(s, (true, false), 1.0).families[0])))),
+        ("Tables font", |s| s.fonts.tables = "Probe Mono".into(), "the family the table widgets draw in", Driven::By(|s| Some(format!("{:?}", app_shell::style::Look::of(s, (true, false), 1.0).families[2])))),
+        ("Word wrapping", |s| s.typography.word_wrap = false, "the technical reports' layout (settings_page::report)", Driven::Source(include_str!("../src/settings_page.rs"), "typography.word_wrap")),
     ]
 };
 
@@ -3338,6 +3343,12 @@ const SITES: &[(&str, &str, &str, &[&str])] = &[
     ("settings_page.rs", "slider_row", PANEL, &[]),
     ("settings_page.rs", "themes", PANEL, &[]),
     ("settings_page.rs", "appearance", PANEL, &[]),
+    ("settings_page.rs", "typography", PANEL, &[]),
+    ("settings_page.rs", "font_row", PANEL, &[]),
+    ("settings_page.rs", "font_menu", PANEL, &[]),
+    ("settings_page.rs", "size_menu", PANEL, &[]),
+    ("settings_page.rs", "font_sample", PANEL, &[]),
+    ("settings_page.rs", "report", PANEL, &[]),
     ("settings_page.rs", "theme_editor", PAGE_PLATE, &[]),
     ("settings_page.rs", "updates", PANEL, &[]),
     ("settings_page.rs", "diagnostics_page", PANEL, &[]),

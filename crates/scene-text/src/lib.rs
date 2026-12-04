@@ -2,9 +2,9 @@ mod atlas;
 mod fonts;
 
 pub use atlas::{AtlasEntry, AtlasStats, AtlasUpload, GlyphAtlas};
-pub use fonts::{BundledFont, FontRole, bundled_fonts, tabular_primary_font};
+pub use fonts::{BundledFont, Catalogue, FontData, FontRole, InstalledFamily, bundled_fonts, tabular_primary_font};
 
-use fonts::Fonts;
+use fonts::{Fonts, Source};
 use harfrust::{BufferFlags, Direction, Feature, ShapeOptions, ShaperInstance, UnicodeBuffer, Variation};
 use icu_normalizer::ComposingNormalizerBorrowed;
 use icu_properties::props::{BidiMirroringGlyph, Script};
@@ -13,12 +13,14 @@ use icu_properties::{CodePointMapData, PropertyNamesShortBorrowed};
 use unicode_bidi::{BidiInfo, Level};
 use unicode_segmentation::UnicodeSegmentation;
 use scene_marks::{GlyphId, PlacedGlyph, ShapedText, TextMeasure};
-use scene_style::TypeStyle;
+use scene_style::{TypeFamily, TypeStyle};
 use skrifa::instance::Size;
 use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::{MetadataProvider, Tag};
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+
+pub type Families = [Option<String>; TypeFamily::COUNT];
 use std::sync::atomic::{AtomicU32, Ordering};
 use vello_cpu::kurbo::{self, Shape};
 
@@ -36,11 +38,12 @@ struct Style {
     weight: f32,
     tabular: bool,
     tracking: f32,
+    family: TypeFamily,
 }
 
 impl Style {
     fn of(t: &TypeStyle) -> Self {
-        Style { size: t.size, weight: f32::from(t.weight), tabular: t.tabular, tracking: t.tracking }
+        Style { size: t.size, weight: f32::from(t.weight), tabular: t.tabular, tracking: t.tracking, family: t.family }
     }
 }
 
@@ -77,6 +80,7 @@ struct CacheKey {
     tracking: u32,
     tabular: bool,
     max_width: u32,
+    first: u32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -150,10 +154,18 @@ impl TextSystem {
         Self::with_fallback(false)
     }
 
+    pub fn over(catalogue: Arc<Catalogue>) -> Self {
+        Self::with_fonts(Fonts::from(Source::Given(catalogue)))
+    }
+
     fn with_fallback(allow_system: bool) -> Self {
+        Self::with_fonts(Fonts::new(allow_system))
+    }
+
+    fn with_fonts(fonts: Fonts) -> Self {
         TextSystem {
             inner: Mutex::new(Inner {
-                fonts: Fonts::new(allow_system),
+                fonts,
                 numerals: HashMap::new(),
                 stats: TextStats::default(),
                 glyphs: HashMap::new(),
@@ -170,6 +182,15 @@ impl TextSystem {
 
     pub fn with_stem_darkening(self, dark_ink: f32, light_ink: f32) -> Self {
         Self { darkening: [dark_ink, light_ink], ..self }
+    }
+
+    pub fn choose(&self, families: Families) -> bool {
+        let mut inner = self.lock();
+        if !inner.fonts.choose(families) {
+            return false;
+        }
+        inner.cache.clear();
+        true
     }
 
     pub fn glyph_count(&self) -> usize {
@@ -244,22 +265,28 @@ impl TextSystem {
         let text = &*ComposingNormalizerBorrowed::new_nfc().normalize(text);
         let mut inner = self.lock();
         inner.stats.calls += 1;
-        if let Some(composed) = inner.compose(text, style, max_width) {
+        let first = inner.fonts.first(style.family, style.weight);
+        if first.is_none()
+            && let Some(composed) = inner.compose(text, style, max_width)
+        {
             inner.stats.composed += 1;
             return composed;
         }
-        inner.cached(text, style, max_width, ShapedText::clone)
+        inner.cached(text, style, max_width, first, ShapedText::clone)
     }
 
     fn width_style(&self, text: &str, style: &Style) -> f32 {
         let text = &*ComposingNormalizerBorrowed::new_nfc().normalize(text);
         let mut inner = self.lock();
         inner.stats.calls += 1;
-        if let Some(w) = inner.numeral_width(text, style) {
+        let first = inner.fonts.first(style.family, style.weight);
+        if first.is_none()
+            && let Some(w) = inner.numeral_width(text, style)
+        {
             inner.stats.composed += 1;
             return w;
         }
-        inner.cached(text, style, None, |s| s.width)
+        inner.cached(text, style, None, first, |s| s.width)
     }
 }
 
@@ -322,7 +349,8 @@ struct Laid {
 }
 
 impl Inner {
-    fn cached<R>(&mut self, text: &str, style: &Style, max_width: Option<f32>, read: impl FnOnce(&ShapedText) -> R) -> R {
+    fn cached<R>(&mut self, text: &str, style: &Style, max_width: Option<f32>, first: Option<u16>, read: impl FnOnce(&ShapedText) -> R) -> R {
+        let first_bits = first.map_or(u32::MAX, u32::from);
         let bits = [style.size.to_bits(), style.weight.to_bits(), style.tracking.to_bits(), max_width.unwrap_or(f32::INFINITY).to_bits()];
         let mut hash = 0xcbf2_9ce4_8422_2325u64 ^ u64::from(style.tabular);
         for &b in text.as_bytes() {
@@ -331,19 +359,23 @@ impl Inner {
         for v in bits {
             hash = (hash ^ u64::from(v)).wrapping_mul(0x0100_0000_01b3);
         }
+        if first.is_some() {
+            hash = (hash ^ u64::from(first_bits)).wrapping_mul(0x0100_0000_01b3);
+        }
         self.tick += 1;
         let tick = self.tick;
         if let Some((key, shaped, used)) = self.cache.get_mut(&hash)
             && key.text == text
             && [key.size, key.weight, key.tracking, key.max_width] == bits
             && key.tabular == style.tabular
+            && key.first == first_bits
         {
             *used = tick;
             self.stats.cached += 1;
             return read(shaped);
         }
         self.stats.shaped += 1;
-        let shaped = self.shape(text, style, max_width);
+        let shaped = self.shape(text, style, max_width, first);
         let out = read(&shaped);
         if self.cache.len() >= SHAPE_CACHE_ENTRIES {
             let mut ages: Vec<u64> = self.cache.values().map(|(_, _, t)| *t).collect();
@@ -351,7 +383,7 @@ impl Inner {
             let cut = ages[ages.len() / 2];
             self.cache.retain(|_, (_, _, t)| *t > cut);
         }
-        let key = CacheKey { text: text.to_owned(), size: bits[0], weight: bits[1], tracking: bits[2], tabular: style.tabular, max_width: bits[3] };
+        let key = CacheKey { text: text.to_owned(), size: bits[0], weight: bits[1], tracking: bits[2], tabular: style.tabular, max_width: bits[3], first: first_bits };
         self.cache.insert(hash, (key, shaped, tick));
         out
     }
@@ -486,7 +518,7 @@ impl Inner {
         let mut s = [0u8; 4];
         let upem = self.fonts.primary().upem;
         let found = if self.fonts.faces[0].covers(c) {
-            self.shape_run(0, c.encode_utf8(&mut s), BufferFlags::empty(), Segment { rtl: false, script: None }, &Style { size: upem, weight, tabular: true, tracking: 0.0 }, &mut probe);
+            self.shape_run(0, c.encode_utf8(&mut s), BufferFlags::empty(), Segment { rtl: false, script: None }, &Style { size: upem, weight, tabular: true, tracking: 0.0, family: TypeFamily::Interface }, &mut probe);
             (probe.glyphs.len() == 1).then(|| (self.keys[&probe.glyphs[0].id.0].glyph, probe.pen / upem))
         } else {
             None
@@ -495,27 +527,27 @@ impl Inner {
         found
     }
 
-    fn shape(&mut self, text: &str, style: &Style, max_width: Option<f32>) -> ShapedText {
+    fn shape(&mut self, text: &str, style: &Style, max_width: Option<f32>, first: Option<u16>) -> ShapedText {
         let levels: Vec<Level> = BidiInfo::new(text, None).paragraphs.iter().map(|p| p.level).collect();
-        let mut laid = self.lay(text, style, &levels);
+        let mut laid = self.lay(text, style, &levels, first);
         let truncated = max_width.is_some_and(|max| laid.pen > max + 0.01);
         if let Some(max) = max_width.filter(|_| truncated) {
-            laid = self.truncate(text, style, max, &levels);
+            laid = self.truncate(text, style, max, &levels, first);
         }
-        let primary = self.fonts.primary();
+        let primary = self.fonts.face(first);
         let ascent = primary.ascent * style.size / primary.upem;
         let descent = primary.descent * style.size / primary.upem;
         ShapedText { glyphs: laid.glyphs, width: laid.pen, ascent, descent, truncated }
     }
 
-    fn truncate(&mut self, text: &str, style: &Style, max: f32, levels: &[Level]) -> Laid {
+    fn truncate(&mut self, text: &str, style: &Style, max: f32, levels: &[Level], first: Option<u16>) -> Laid {
         let mut kept = String::with_capacity(text.len() + 3);
         let ends: Vec<usize> = text.grapheme_indices(true).map(|(i, _)| i).collect();
         for &end in ends.iter().rev() {
             kept.clear();
             kept.push_str(&text[..end]);
             kept.push('\u{2026}');
-            let l = self.lay(&kept, style, levels);
+            let l = self.lay(&kept, style, levels, first);
             if l.pen <= max {
                 return l;
             }
@@ -523,7 +555,7 @@ impl Inner {
         Laid { glyphs: Vec::new(), pen: 0.0 }
     }
 
-    fn face_runs(&mut self, text: &str, offset: usize, rtl: bool, runs: &mut Vec<FaceRun>) {
+    fn face_runs(&mut self, text: &str, (offset, rtl, chosen): (usize, bool, Option<u16>), runs: &mut Vec<FaceRun>) {
         let first = runs.len();
         let scripts = CodePointMapData::<Script>::new();
         let mirrors = CodePointMapData::<BidiMirroringGlyph>::new();
@@ -556,7 +588,7 @@ impl Inner {
                 cluster.extend(g.chars().filter_map(|c| mirrors.get(c).mirroring_glyph));
             }
             let current = runs[first..].last().map(|r| r.face);
-            match (cluster.len() > 1).then(|| self.fonts.face_for_cluster(&cluster, current)).flatten() {
+            match (cluster.len() > 1).then(|| self.fonts.face_for_cluster(&cluster, current, chosen)).flatten() {
                 Some(face) => extend_run(runs, first, FaceRun { face, script, start: a, end: b }),
                 None => {
                     let chars: Vec<char> = g.chars().collect();
@@ -565,8 +597,8 @@ impl Inner {
                     while k < chars.len() {
                         let unit = if chars.get(k + 1).is_some_and(|&c| fonts::variation_selector(c)) { &chars[k..k + 2] } else { &chars[k..k + 1] };
                         let current = runs[first..].last().map(|r| r.face);
-                        let paired = (unit.len() == 2).then(|| self.fonts.face_for_cluster(unit, current)).flatten();
-                        let face = paired.or_else(|| self.fonts.face_for(unit[0], current)).unwrap_or(0);
+                        let paired = (unit.len() == 2).then(|| self.fonts.face_for_cluster(unit, current, chosen)).flatten();
+                        let face = paired.or_else(|| self.fonts.face_for(unit[0], current, chosen)).unwrap_or(0);
                         let len: usize = unit.iter().map(|c| c.len_utf8()).sum();
                         extend_run(runs, first, FaceRun { face, script, start: at, end: at + len });
                         at += len;
@@ -577,7 +609,7 @@ impl Inner {
         }
     }
 
-    fn lay(&mut self, text: &str, style: &Style, levels: &[Level]) -> Laid {
+    fn lay(&mut self, text: &str, style: &Style, levels: &[Level], first: Option<u16>) -> Laid {
         let mut laid = Laid { glyphs: Vec::new(), pen: 0.0 };
         let mut runs: Vec<(FaceRun, bool)> = Vec::new();
         let mut faces: Vec<FaceRun> = Vec::new();
@@ -590,7 +622,7 @@ impl Inner {
                 for r in visual {
                     let rtl = line[r.start].is_rtl();
                     faces.clear();
-                    self.face_runs(&part[r.clone()], start + r.start, rtl, &mut faces);
+                    self.face_runs(&part[r.clone()], (start + r.start, rtl, first), &mut faces);
                     if rtl {
                         faces.reverse();
                     }

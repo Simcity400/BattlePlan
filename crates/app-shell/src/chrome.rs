@@ -132,6 +132,7 @@ pub enum Act {
     PickTheme,
     PickImage,
     PickExport(app_state::settings::Theme),
+    ListFonts,
     CopyDiagnostics,
     CopyText(String),
     CloseDetail,
@@ -172,6 +173,7 @@ pub struct Shown<'a> {
     pub draft_refused: &'a crate::settings_page::DraftRefused,
     pub detail: Option<&'a FailureDetail>,
     pub icon_menu: Option<&'a crate::popovers::IconMenu>,
+    pub fonts: Option<&'a [scene_text::InstalledFamily]>,
     pub pointer: Option<egui::Pos2>,
     pub announcement: Option<&'a str>,
     pub map_access: Option<crate::access::MapTree<'a>>,
@@ -307,6 +309,11 @@ impl Chrome {
         self.kit = Kit::new(tokens, styles, reduced);
     }
 
+    pub fn refont(&mut self, families: &scene_text::Families) {
+        let catalogue = families.iter().any(Option::is_some).then(scene_text::Catalogue::system);
+        self.ctx.set_fonts(crate::style::fonts_for(families, catalogue.as_deref()));
+    }
+
     pub fn kit(&self) -> &Kit {
         &self.kit
     }
@@ -407,7 +414,7 @@ impl Chrome {
             let analytics = app.location() == Location::Analytics && app.campaigns().shown().is_some();
             let empty_analytics = analytics && app.pages().placements().is_empty();
             let response = egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| match app.location() {
-                Location::Settings(section) => crate::settings_page::page(ui, &kit, app, section, (shown.diagnostics, shown.draft_refused), drafts, &mut acts),
+                Location::Settings(section) => crate::settings_page::page(ui, &kit, app, section, (shown.diagnostics, shown.draft_refused, shown.fonts), drafts, &mut acts),
                 Location::Analytics if analytics => {
                     let editing = crate::arrange::editing(app).is_some();
                     if empty_analytics {
@@ -450,7 +457,7 @@ impl Chrome {
                 crate::details::aircraft::popover(&ctx, &kit, camera, aircraft, &mut acts);
             }
             if let Some(detail) = shown.detail {
-                detail_modal(&ctx, &kit, detail, &mut acts);
+                detail_modal(&ctx, &kit, (detail, shown.app.settings().value().typography.word_wrap), &mut acts);
             }
             if let Some(text) = shown.announcement {
                 let status = ui.new_child(egui::UiBuilder::new().id_salt("widget announcement").max_rect(egui::Rect::from_min_size(central.min, egui::Vec2::ZERO)));
@@ -2306,12 +2313,11 @@ fn page(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
     }
 }
 
-fn detail_modal(ctx: &egui::Context, kit: &Kit, detail: &FailureDetail, acts: &mut Vec<Act>) {
+fn detail_modal(ctx: &egui::Context, kit: &Kit, (detail, wrap): (&FailureDetail, bool), acts: &mut Vec<Act>) {
     kit_ui::modal(ctx, kit, "failure details", |ui| {
         kit_ui::heading(ui, kit, &format!("{} · {FAILURE_DETAILS}", detail.title));
-        let mut text = detail.detail.as_str();
         egui::ScrollArea::vertical().id_salt("failure details text").max_height(kit.c.picker_height).show(ui, |ui| {
-            ui.add(egui::TextEdit::multiline(&mut text).font(egui::TextStyle::Monospace).desired_width(f32::INFINITY));
+            crate::settings_page::report(ui, kit, wrap, &detail.detail, egui::Id::new("failure details report"));
         });
         ui.horizontal(|ui| {
             if kit_ui::button(ui, kit, Kind::Primary, Size::Regular, COPY_DETAILS).clicked() {
@@ -2421,6 +2427,7 @@ mod tests {
             draft_refused: refused,
             detail: None,
             icon_menu: None,
+            fonts: None,
             pointer: None,
             announcement: None,
             map_access: None,
