@@ -449,6 +449,32 @@ fn decisions_and_event_choices_views_list_occurrences_with_countries_children_ga
     assert_eq!(widget_table::exact_text(&model, flood, model.column("description").unwrap()), "Waters rise across the basin.");
     let choice_countries = widget_table::exact_text(&model, flood, model.column("country").unwrap());
     assert!(choice_countries.contains("Menn Directorate") && choice_countries.contains("Korr Republic"), "both receiver and sender flags shown: {choice_countries}");
+    let info = |model: &widget_table::TableModel, row: usize| match model.rows().cell(row, 0) {
+        widget_table::TableCell::Info(info) => (**info).clone(),
+        other => panic!("no row info: {other:?}"),
+    };
+    let timing = info(&model, flood).tips.iter().find(|tip| &*tip.label == "Timing").map(|tip| tip.figure.clone());
+    assert!(
+        matches!(&timing, Some(widget_table::TipFigure::Text(TextValue::Known(t))) if t.as_str().contains("\u{2192} chosen") && t.as_str().ends_with("same day")),
+        "a chosen event's hover gives when it fired and when it was chosen: {timing:?}"
+    );
+    assert!(matches!(model.rows().cell(flood, model.column("kind").unwrap()), widget_table::TableCell::Who(_)), "the event's picture sits in its Kind cell");
+    assert!(matches!(model.rows().cell(flood, model.column("event").unwrap()), widget_table::TableCell::Who(who) if who.art.is_none()), "and not beside its title");
+
+    let page = decisions.page(3, all());
+    let sides = [Side::Read(Arc::new(labels(&campaign, 3)))];
+    let beside = Beside::new(DECISIONS_VIEW.beside(), &sides);
+    let plain = DECISIONS_VIEW.options([("art".to_owned(), OptionValue::Toggle(false))]).unwrap();
+    let bare = decisions_table(&plain, &page, &beside, page.hour).unwrap();
+    let kind = bare.column("kind").unwrap();
+    assert!((0..bare.len()).all(|row| matches!(bare.rows().cell(row, kind), widget_table::TableCell::Icons(widget_table::Icons::Listed(icons, _)) if icons.is_empty())), "Game artwork switched off leaves the Kind cells empty");
+    let model = table(&DECISIONS_VIEW, decisions_table, &page, labels(&campaign, 3), None);
+    let left = model.column("left").unwrap();
+    assert_eq!(model.look(left).kind, widget_table::Kind::Track, "a running timer is drawn as a track");
+    match model.rows().cell(bridge, left) {
+        widget_table::TableCell::Figure(f) => assert!(f.bar.as_ref().and_then(Value::measured).is_some_and(|b| b > Fixed::ZERO && b <= Fixed::from(1i64)), "the track fills by the time already run: {:?}", f.bar),
+        other => panic!("days left is a figure: {other:?}"),
+    }
 }
 
 #[test]

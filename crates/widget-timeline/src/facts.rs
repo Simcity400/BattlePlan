@@ -192,6 +192,7 @@ pub struct RunFacts<'a> {
     pub end: Option<i32>,
     pub since: Since,
     pub until: Until,
+    pub icon: Option<&'a Art>,
     pub gaps: Vec<GapFacts<'a>>,
 }
 
@@ -219,6 +220,7 @@ pub fn run<'a>(m: &'a TimelineModel, row: &'a Row) -> Option<RunFacts<'a>> {
             since => since,
         },
         until: c(R::Until).and_then(|x| pick(UNTILS, x)).unwrap_or(Until::Seen),
+        icon: c(R::Icon).and_then(Cell::art),
         gaps: gaps_over(&m.spec.0, m.hour, start, reach).collect(),
     })
 }

@@ -1,25 +1,43 @@
-use views::common::COUNTRY;
-use views::series::{self, EACH_OPTIONS, HOLDERS, Lines, Look, Names, Parts};
-use views::{Beside, Choose, Family, Gain, Options, Program, Read, Slice, Stepping, View};
-use widget_core::Format;
+use views::common::{COUNTRIES, COUNTRY};
+use views::series::{self, HOLDERS, Lines, Look, Names, Parts};
+use views::{Beside, Choose, Family, Gain, OptionKind, OptionSpec, Options, Program, Read, Slice, Stepping, View};
+use widget_core::{Format, NumberFormat};
 use widget_core::model::Valid;
 use widget_time_chart::{Role, TimeChartModel};
 
 use crate::command_power::{ABSENT, CEILING_PART, COMMAND_POWER, POINTS, VALUE_PART};
 
-const LOOK: Look = Look { measure: "Command power", format: Format::Decimal1, decimals: POINTS.decimals, step: true, absent: ABSENT };
+pub const MAXIMUM: OptionSpec = OptionSpec { name: "ceiling", label: "Maximum", kind: OptionKind::Toggle { default: true } };
+pub const AREA: OptionSpec = OptionSpec { name: "area", label: "Area fill", kind: OptionKind::Toggle { default: true } };
+pub const DECIMALS: OptionSpec = OptionSpec { name: "decimals", label: "Decimals", kind: OptionKind::Count { min: 0, max: 5, default: Some(0) } };
+const OPTIONS: &[OptionSpec] = &[COUNTRIES, COUNTRY, MAXIMUM, AREA, DECIMALS];
 
-const PARTS: Parts = Parts {
-    drawn: &[(VALUE_PART, Role::Primary), (CEILING_PART, Role::Ceiling)],
-    ..Parts::lines(Names::Columns(&COMMAND_POWER))
-};
+const BOTH_AREA: Parts = Parts { area: true, drawn: &[(VALUE_PART, Role::Primary), (CEILING_PART, Role::Ceiling)], ..Parts::lines(Names::Columns(&COMMAND_POWER)) };
+const BOTH_LINE: Parts = Parts { area: false, drawn: &[(VALUE_PART, Role::Primary), (CEILING_PART, Role::Ceiling)], ..Parts::lines(Names::Columns(&COMMAND_POWER)) };
+const VALUE_AREA: Parts = Parts { area: true, drawn: &[(VALUE_PART, Role::Primary)], ..Parts::lines(Names::Columns(&COMMAND_POWER)) };
+const VALUE_LINE: Parts = Parts { area: false, drawn: &[(VALUE_PART, Role::Primary)], ..Parts::lines(Names::Columns(&COMMAND_POWER)) };
+
+fn look(options: &Options) -> Look {
+    let decimals = options.count(DECIMALS.name).and_then(|d| u8::try_from(d).ok()).unwrap_or(0);
+    Look { measure: "Command power", format: Format::Number(NumberFormat::new(decimals)), decimals: POINTS.decimals, step: true, absent: ABSENT }
+}
+
+fn parts(options: &Options) -> &'static Parts {
+    let area = options.toggle(AREA.name) && options.countries(COUNTRIES.name).len() < 2;
+    match (options.toggle(MAXIMUM.name), area) {
+        (true, true) => &BOTH_AREA,
+        (true, false) => &BOTH_LINE,
+        (false, true) => &VALUE_AREA,
+        (false, false) => &VALUE_LINE,
+    }
+}
 
 fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
-    series::chart(&LOOK, &Lines::each(options, beside, &PARTS), slice, hour)
+    series::chart(&look(options), &Lines::each(options, beside, parts(options)), slice, hour)
 }
 
 fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
-    series::step(&LOOK, &Lines::each(options, beside, &PARTS), slice, model, gains, hour)
+    series::step(&look(options), &Lines::each(options, beside, parts(options)), slice, model, gains, hour)
 }
 
 pub static DEFAULT: View = View {
@@ -30,7 +48,7 @@ pub static DEFAULT: View = View {
     label: "Lines",
     family: Family::TimeChart,
     reads: &[Read { dataset: &COMMAND_POWER, params: &[] }, HOLDERS],
-    options: EACH_OPTIONS,
+    options: OPTIONS,
     choose: Some(Choose { option: COUNTRY.name, prompt: "Choose a country to see its command power." }),
     program: Program::TimeChart(Stepping { project, step, trailing: |_| None }),
 };

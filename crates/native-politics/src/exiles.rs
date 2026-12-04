@@ -10,7 +10,7 @@ use widget_core::{Bound, Fixed, Format, NumberFormat, Percent, Text, TextValue, 
 
 pub static EXILES: Descriptor = Descriptor {
     name: "politics.exiles",
-    version: 1,
+    version: 2,
     title: "Governments in exile",
     shape: Shape::Table,
     key: "The exiled country's tag and recorded slot (TAG#slot); one row for every slot holding a tag with a recorded exile host above zero at the hour",
@@ -26,6 +26,7 @@ pub static EXILES: Descriptor = Descriptor {
         )
         .label("Host"),
         ColumnSpec::new("host-art", CellKind::Art, "The host country's recorded flag chain at the hour").label("Host flag"),
+        ColumnSpec::new("host-tag", CellKind::Text, "The host country's tag at the hour; empty when the host has no identity").label("Host tag"),
         ColumnSpec::new("legitimacy", CellKind::Value, "Exile legitimacy in percentage points (recorded in hundred-thousandths)")
             .label("Legitimacy")
             .decimals(5)
@@ -108,16 +109,16 @@ fn legitimacy_cell(value: Option<i64>) -> Cell {
     })
 }
 
-fn host_cells(host_id: u32, holders: &Holders) -> (Cell, Cell) {
+fn host_cells(host_id: u32, holders: &Holders) -> (Cell, Cell, Cell) {
     if let Some(country) = holders.holding().slots_of_id(host_id).find_map(|slot| holders.country(slot)) {
-        return (country.cells[0].clone(), country.cells[2].clone());
+        return (country.cells[0].clone(), country.cells[2].clone(), country.cells[3].clone());
     }
     let why = reason(HOST_NO_IDENTITY);
     let text = match Text::new(host_id.to_string()) {
         Ok(text) => TextValue::Partial { text, reason: why, bound: Bound::Partial },
         Err(_) => TextValue::NotRecorded(why),
     };
-    (Cell::Text(text), Cell::Empty)
+    (Cell::Text(text), Cell::Empty, Cell::Empty)
 }
 
 pub struct Exiles {
@@ -215,10 +216,11 @@ impl Exiles {
             self.shown.remove(slot);
             return;
         };
-        let (host_name, host_art) = host_cells(host_id, holders);
+        let (host_name, host_art, host_tag) = host_cells(host_id, holders);
         let values = [
             host_name,
             host_art,
+            host_tag,
             legitimacy_cell(reading.legitimacy),
             int_cell(reading.manpower, MANPOWER_NOT_RECORDED),
             int_cell(reading.cap, MANPOWER_CAP_NOT_RECORDED),

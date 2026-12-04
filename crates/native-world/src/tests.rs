@@ -388,6 +388,20 @@ fn every_country_line_view_and_its_race_name_the_countries_from_the_labels_and_s
         };
         assert_eq!(at, Some(Fixed::new(30, decimals).unwrap()), "{}: the stored number is read at the dataset's scale", view.kind);
     }
+
+    let power = &crate::lines::POLITICAL_POWER_LINES;
+    let Program::TimeChart(stepping) = power.program else { panic!("political power is a line chart") };
+    let beside = views::Beside::new(power.beside(), &sides);
+    let drawn = |options: Vec<(String, OptionValue)>| (stepping.project)(&power.options(options).unwrap(), &slice, &beside, 10).unwrap();
+    let kandor = || ("countries".to_owned(), OptionValue::Countries(vec![Arc::from("KAA")]));
+    let one = drawn(vec![kandor()]);
+    assert!(one.spec().area, "one country's political power is shaded by default");
+    assert_eq!(one.spec().format, widget_core::Format::Number(widget_core::NumberFormat::new(0)), "whole points by default, as the old chart showed");
+    let plain = drawn(vec![kandor(), ("area".to_owned(), OptionValue::Toggle(false)), ("decimals".to_owned(), OptionValue::Count(Some(2)))]);
+    assert!(!plain.spec().area, "Area fill switched off");
+    assert_eq!(plain.spec().format, widget_core::Format::Number(widget_core::NumberFormat::new(2)), "two decimals chosen");
+    let two = drawn(vec![("countries".to_owned(), OptionValue::Countries(vec![Arc::from("KAA"), Arc::from("KBB")]))]);
+    assert!(!two.spec().area, "area fill shades a single country's line only");
 }
 
 #[test]
