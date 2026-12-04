@@ -10,6 +10,7 @@ use crate::facts::{Said, formatted, said_at, said_last};
 use crate::layout::{self, ChartLayout, ChartState, ChartTarget, Drag, Pin, Zoom};
 use crate::marks;
 use crate::model::{Answer, Composition, Form, TimeChartModel, col};
+use crate::months::{self, MonthsPlace};
 
 pub struct TimeChart;
 
@@ -38,6 +39,9 @@ impl Family for TimeChart {
 
     fn pointed(_: &TimeChartModel, state: &ChartState, layout: &ChartLayout) -> Option<ChartTarget> {
         let shown = state.pointed();
+        if layout.months.is_some() {
+            return shown;
+        }
         match (&shown, &layout.hover, layout.pointer) {
             (Some(ChartTarget::Hour(_)), Some(h), Some(px)) if state.pinned.is_none() && state.pointer_x == Some(px) && holds(layout, h.at) => Some(ChartTarget::Hour(h.hour)),
             _ => shown,
@@ -61,6 +65,9 @@ impl Family for TimeChart {
     }
 
     fn tooltip(model: &TimeChartModel, layout: &ChartLayout, target: &ChartTarget, posed: Option<Rect>) -> Option<Tooltip> {
+        if layout.months.is_some() {
+            return tooltip(model, layout, target);
+        }
         if let (ChartTarget::Hour(h), Some(column)) = (target, posed) {
             return hour_tooltip(model, layout, *h, column);
         }
@@ -146,6 +153,7 @@ pub fn under(model: &TimeChartModel, l: &ChartLayout, at: Point2, hit: Option<&H
     }
     let over = hit.map(|h| &h.target);
     let h = match hit {
+        _ if l.months.is_some() => l.hour_at(at.x),
         Some(Hit { target: ChartTarget::Plot | ChartTarget::Gap(_), local, .. }) => {
             let at = (l.x_origin + local.x).round().clamp(0.0, (l.covered.saturating_sub(1)) as f32);
             l.origin.saturating_add(at as i32).max(model.first())
@@ -223,6 +231,12 @@ pub fn settle(model: &TimeChartModel, l: &ChartLayout, state: &ChartState) -> Ch
 fn change(model: &TimeChartModel, line: Option<&RowKey>, hour: i32, forward: bool) -> Option<i32> {
     let found = model.keys().filter(|k| line.is_none_or(|l| *k == l)).filter_map(|k| model.change_hour(k, hour, forward));
     if forward { found.min() } else { found.max() }
+}
+
+fn month_step(m: &MonthsPlace, from: i32, forward: bool) -> Option<i32> {
+    let i = m.index_of(from)?;
+    let j = if forward { i.checked_add(1)? } else { i.checked_sub(1)? };
+    m.slots.get(j).map(|s| m.hour_of(s))
 }
 
 fn first_reading(model: &TimeChartModel, line: Option<&RowKey>) -> Option<i32> {
@@ -316,10 +330,15 @@ pub fn reduce(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, input
             let first = model.first();
             match nav {
                 Nav::Left | Nav::Right => {
-                    if let Some(h) = change(model, line.as_ref(), from, *nav == Nav::Right) {
+                    let next = match &l.months {
+                        Some(m) => month_step(m, from, *nav == Nav::Right),
+                        None => change(model, line.as_ref(), from, *nav == Nav::Right),
+                    };
+                    if let Some(h) = next {
                         s.cursor = Some(h);
                     }
                 }
+                Nav::Home if l.months.is_some() => s.cursor = l.months.as_ref().and_then(|m| Some(m.hour_of(m.slots.first()?))),
                 Nav::Home => s.cursor = first_reading(model, line.as_ref()).or(Some(first)),
                 Nav::End => s.cursor = Some(l.hour),
                 Nav::Up | Nav::Down => {
@@ -428,8 +447,36 @@ fn fact_rows(model: &TimeChartModel, line: &str, hour: i32, indent: bool) -> imp
     model.fact_at(line, hour).into_iter().map(move |(spec, value)| TipRow { indent, ..TipRow::of(&*spec.label, &widget_core::fact::printed(&value, &spec.format)) })
 }
 
+pub const MONTH_TOTAL_UNREAD: &str = "A bar's reading in this month is not recorded.";
+
+fn month_tooltip(model: &TimeChartModel, l: &ChartLayout, m: &MonthsPlace, hour: i32) -> Option<Tooltip> {
+    let s = m.slot_of(hour)?;
+    let (first, last) = (&m.cols[s.cols.0], &m.cols[s.cols.1]);
+    let at = last.hour;
+    let title = if s.folded() { months::span_title(first, last) } else { months::title(last) };
+    let mut rows = Vec::new();
+    let mut total = Some(Fixed::ZERO);
+    for key in model.keys() {
+        let Some(said) = said_at(model, key, at) else { continue };
+        match said.measured {
+            Some(v) => total = total.and_then(|sum| sum.checked_add(v).ok()),
+            None if !matches!(model.answer(key, at), Some(Answer::Absent { .. })) => total = None,
+            None => {}
+        }
+        rows.push(said.row().swatch(model.paint(key)).art(model.art(key).cloned()));
+        rows.extend(fact_rows(model, key.as_str(), at, true));
+    }
+    if model.keys().len() > 1 {
+        let value = total.map_or_else(|| Value::NotRecorded(widget_core::value::Reason::new(MONTH_TOTAL_UNREAD).expect("fixed reason")), Value::known);
+        rows.push(TipRow::of(TOTAL, &formatted(&value, model)).strong());
+    }
+    rows.extend(fact_rows(model, "", at, false));
+    Some(Tooltip::new(title, Some(at), rows, Rect::new(s.x0, l.plot.y0, s.x1, l.plot.y1)))
+}
+
 pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) -> Option<Tooltip> {
     match target {
+        ChartTarget::Hour(h) if l.months.is_some() => month_tooltip(model, l, l.months.as_ref()?, *h),
         ChartTarget::Hour(h) => {
             let said: Vec<(&RowKey, Said<'_>)> = model.keys().filter_map(|key| Some((key, said_at(model, key, *h)?))).collect();
             let shares = (model.spec().form == Form::Share).then(|| shares(&said)).flatten();
