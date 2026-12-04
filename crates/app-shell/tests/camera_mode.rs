@@ -509,7 +509,7 @@ fn the_map_page_pop_out_controls_open_move_retry_restart_and_bring_back_the_one_
     assert_eq!(apply_acts(&mut app, acts), [AppEffect::PopOut(PopOutEffect::NextMonitor { token })]);
     app.step(AppEvent::PopOut(PopOutEvent::NotMoved { token, why: "Only one monitor is connected.".into() }));
     run_chrome(&mut chrome, &app, None, Vec::new());
-    assert!(chrome.tree().iter().any(|node| node.label.as_deref().is_some_and(|label| label.starts_with(NOT_MOVED))), "the refused move is named");
+    assert!(chrome.tree().iter().any(|node| node.label.as_deref().or(node.value.as_deref()).is_some_and(|text| text.starts_with(NOT_MOVED))), "the refused move is named");
     let click = click_node(&chrome, app_shell::chrome::TRY_AGAIN);
     let acts = run_chrome(&mut chrome, &app, None, vec![click]);
     assert_eq!(apply_acts(&mut app, acts), [AppEffect::PopOut(PopOutEffect::NextMonitor { token })], "and retried");

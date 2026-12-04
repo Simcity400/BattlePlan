@@ -418,7 +418,7 @@ fn a_device_lost_while_hidden_is_noticed_before_the_frame_is_skipped_and_the_win
     let lost = run.snapshot("lost.json");
     assert_eq!(lost["frames"]["deviceLosses"], 1, "the loss is handled while the window is hidden");
     assert!(notices(&lost).iter().any(|text| text.contains("graphics device was lost")));
-    assert_ne!(lost["app"]["maps"][0]["state"], "ready", "the map made on the lost device is gone: {:#}", lost["app"]["maps"]);
+    assert_ne!(lost["app"]["map"]["state"], "ready", "the map made on the lost device is gone: {:#}", lost["app"]["map"]);
     assert!(end["frames"]["drawn"].as_u64().unwrap() > lost["frames"]["drawn"].as_u64().unwrap(), "frames are drawn again on the new device");
     assert!(!end["dashboard"]["widgets"].as_array().unwrap().is_empty());
 }
@@ -430,7 +430,7 @@ fn a_map_that_cannot_open_is_a_named_failure_with_a_retry_and_the_dashboard_carr
     let steps = script([vec![app(json!({ "Load": recording })), json!("settle"), app(json!({ "Go": "Map" })), json!({ "until": { "label": app_shell::chrome::TRY_AGAIN, "frames": 6000 } }), json!({ "snapshot": run.path("map.json") }), json!({ "press": app_shell::chrome::TRY_AGAIN }), frames(3), json!({ "snapshot": run.path("retried.json") })], opened(&recording)]);
     let end = run.play(steps, &["--game", &run.path("no-game"), "--user", &run.path("no-user")]);
     let map = run.snapshot("map.json");
-    assert_eq!(map["app"]["maps"][0]["state"], "failed", "{:#}", map["app"]["maps"]);
+    assert_eq!(map["app"]["map"]["state"], "failed", "{:#}", map["app"]["map"]);
     assert!(labels(&map).iter().any(|label| label == app_shell::chrome::TRY_AGAIN));
     assert_eq!(run.snapshot("retried.json")["map"]["opened"], 2, "pressing Try again makes the map again");
     assert!(!end["dashboard"]["widgets"].as_array().unwrap().is_empty());
