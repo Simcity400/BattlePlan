@@ -7,27 +7,14 @@ use dataset::handover::{self, Kept};
 use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::Facts;
 use dataset::rows::{Population, reason};
-use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, Shape, Shown, State, TAG};
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, NAME, Shape, Shown, State};
 use replay_data::rows::TableId;
 use widget_core::model::{Cell, Codec, CodecError, Column, Reader, RowKey, Table, Writer};
 use widget_core::{Bound, Fixed, Format, Text, TextValue, Value};
 
-pub const FACTION: ColumnSpec = ColumnSpec::new("faction", CellKind::Text, "The key of the faction the country belongs to at the hour (faction#id, the recorded faction's id); the faction datasets file each faction's rows under this key");
-pub const FACTION_NAME: ColumnSpec = ColumnSpec::new("faction-name", CellKind::Text, "The faction's name: the name the game stored for it, or else the name its template in the recording's content gives; a faction neither names is shown by its recorded id, marked as not named, with why").label("Faction");
-pub const SINCE: ColumnSpec = ColumnSpec::new("since", CellKind::Value, "On a faction's historical name-run row (faction#id/at/n), the game hour the name was first seen; empty on the faction's latest-name row").label("Since");
+pub use dataset::factions::{FACTION, FACTION_NAME, FACTIONS};
 
-pub static FACTIONS: Descriptor = Descriptor {
-    name: "wars.factions",
-    version: 2,
-    title: "Faction members",
-    shape: Shape::Table,
-    key: "The member country's TAG#slot; one row for every country a faction holds at the hour",
-    columns: &[NAME, PAINT, ART, TAG, FACTION, FACTION_NAME],
-    cadence: Cadence::Hourly,
-    content: true,
-    params: &[],
-    missing: "A member whose country link or holder the recording does not give is not shown and is counted, and the table says so; the hour is refused, naming why, while FactionMembers, CountryLinks or Factions is not complete or who holds each tag is not known",
-};
+pub const SINCE: ColumnSpec = ColumnSpec::new("since", CellKind::Value, "On a faction's historical name-run row (faction#id/at/n), the game hour the name was first seen; empty on the faction's latest-name row").label("Since");
 
 pub static DATASET: Dataset = Dataset {
     descriptor: &FACTIONS,

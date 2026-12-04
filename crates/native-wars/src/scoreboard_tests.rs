@@ -4,7 +4,9 @@ use std::sync::Arc;
 use dataset::fold::Facts;
 use dataset::testing::{Campaign, recording, snapshot};
 use dataset::{Registration, State};
-use replay_data::rows::{AirForceTotalRow, ArmyTotalRow, CountryFactoriesRow, NavyTotalRow, Recorded, TableId, TerritoryTotalRow};
+use replay_data::rows::{
+    AirForceTotalRow, ArmyTotalRow, CountryFactoriesRow, CountryNukeTotalRow, CountryRow, CountryStabilityRow, NavyTotalRow, ProducedValueRow, Recorded, TableId, TerritoryTotalRow,
+};
 use timeline::Span;
 use views::{OptionValue, Program, Side, View};
 use widget_core::model::{Cell, RowKey};
@@ -35,6 +37,22 @@ fn built(slot: u32) -> i64 {
     10 * i64::from(slot + 1)
 }
 
+fn power(slot: u32) -> i64 {
+    1_234_567 * i64::from(slot + 1)
+}
+
+fn stability(slot: u32) -> i64 {
+    40_000 + 1_250 * i64::from(slot)
+}
+
+fn produced(slot: u32, h: u32) -> i64 {
+    500 * i64::from(slot) + i64::from(h)
+}
+
+fn decimal(raw: i64, scale: u8) -> Cell {
+    Cell::Value(Value::known(Fixed::new(i128::from(raw), scale).unwrap()))
+}
+
 fn campaign(variant: Variant) -> Campaign {
     let recording = recording(1, |synthetic, h| {
         let (holders, tags, links) = country_rows(variant, h);
@@ -44,6 +62,24 @@ fn campaign(variant: Variant) -> Campaign {
         let factories: Vec<CountryFactoriesRow> = (0..COUNT).map(|slot| CountryFactoriesRow { country: id(variant, slot, h), military_total_raw: built(slot) * 100_000 + 99_999, ..Default::default() }).collect();
         snapshot(synthetic, TableId::CountryFactories, &factories);
         snapshot(synthetic, TableId::CasualtyTotals, &totals(variant, h));
+        let countries: Vec<CountryRow> = (0..COUNT)
+            .map(|slot| CountryRow { id: id(variant, slot, h), canonical_slot: slot, political_power_raw: (slot != 4).then(|| power(slot)), command_power_raw: 2 * power(slot), ..Default::default() })
+            .collect();
+        snapshot(synthetic, TableId::Countries, &countries);
+        let steady: Vec<CountryStabilityRow> = (0..COUNT - 1)
+            .map(|slot| CountryStabilityRow { country: id(variant, slot, h), stability: Recorded::Value(stability(slot)), war_support: Recorded::Value(stability(slot) + 7), max_command_power: Recorded::NotRecorded })
+            .collect();
+        snapshot(synthetic, TableId::CountryStability, &steady);
+        let nukes: Vec<CountryNukeTotalRow> = (0..COUNT - 1).filter(|&slot| slot != 2).map(|slot| CountryNukeTotalRow { country: id(variant, slot, h), total: Recorded::Value(i64::from(slot)), ready: Recorded::Value(0) }).collect();
+        snapshot(synthetic, TableId::CountryNukeTotals, &nukes);
+        let mut output: Vec<ProducedValueRow> = (0..COUNT - 1)
+            .flat_map(|slot| {
+                let whole = ProducedValueRow { country: id(variant, slot, h), archetype: ProducedValueRow::WHOLE, units_without_refits: if slot == 6 { Recorded::NotRecorded } else { Recorded::Value(produced(slot, h)) }, ..Default::default() };
+                [ProducedValueRow { archetype: 7, units_without_refits: Recorded::Value(1), ..whole.clone() }, whole]
+            })
+            .collect();
+        output.push(ProducedValueRow { country: ProducedValueRow::CLOCK, archetype: 0, units_without_refits: Recorded::Value(99), ..Default::default() });
+        snapshot(synthetic, TableId::ProducedValues, &output);
         if MISSING.contains(&h) {
             return;
         }
@@ -88,6 +124,19 @@ fn the_scoreboard_holds_each_countrys_measures_hour_by_hour() {
     assert!(at(101).missing.as_deref().is_some_and(|why| why.starts_with("No scoreboard measure is known at this hour")), "got {:?}", at(101).missing);
     assert_eq!(cell(at(104), &key(0), "manpower"), Some(&known(manpower(0, 104))), "the hour after a refusal is whole again");
     assert_eq!(cell(at(65), &key(3), "manpower"), Some(&known(manpower(3, 65))), "rows follow the slot through a change of country id");
+    assert_eq!(cell(ten, &key(3), "political-power"), Some(&decimal(power(3), 5)), "political power in points, from hundred-thousandths");
+    assert_eq!(cell(ten, &key(3), "command-power"), Some(&decimal(2 * power(3), 5)));
+    assert_eq!(cell(ten, &key(3), "stability"), Some(&decimal(stability(3), 3)), "stability in percent, from thousandths of a percent");
+    assert_eq!(cell(ten, &key(3), "war-support"), Some(&decimal(stability(3) + 7, 3)));
+    assert_eq!(cell(ten, &key(3), "nukes"), Some(&known(3)));
+    assert_eq!(cell(ten, &key(0), "nukes"), Some(&known(0)), "a recorded zero is zero");
+    assert_eq!(cell(ten, &key(2), "nukes"), Some(&Cell::Empty), "a country with no nuclear row has no figure, never zero");
+    assert_eq!(cell(ten, &key(3), "produced"), Some(&known(produced(3, 10))), "the country's whole total, never one type's");
+    assert_eq!(not_recorded(cell(ten, &key(6), "produced")).as_deref(), Some("The count of equipment produced was not recorded at this hour"));
+    assert_eq!(not_recorded(cell(ten, &key(4), "political-power")).as_deref(), Some("Political power was not recorded at this hour"));
+    assert_eq!(cell(at(65), &key(3), "political-power"), Some(&decimal(power(3), 5)), "a reading keyed by country id follows the slot through a change of id");
+    assert_eq!(cell(at(65), &key(3), "produced"), Some(&known(produced(3, 65))));
+    assert_eq!(ten.table.len(), 7, "the id-keyed tables fill cells and never list a country of their own");
 }
 
 #[test]
@@ -99,7 +148,7 @@ fn the_scoreboard_is_keyed_by_slot_a_function_of_the_recording_and_pinned() {
     let ordinary = campaign(ORDINARY);
     bake::testing::check_dataset(&ordinary, registration, &instance, &CUTS).unwrap();
     bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, registration, &instance, &CUTS, 1, "11901 bytes 0a0b8510a49964aefc1fbe19378df25896df7f8d3d3de34eb69feabbd219ca01");
+    bake::testing::assert_pin(&ordinary, registration, &instance, &CUTS, 2, "18926 bytes ca47f6f48172403f26aaf4846092e8a33576b3a3ac8a42b06494b699be599df6");
 }
 
 fn figure(model: &widget_table::TableModel, row: &str, column: &str) -> Option<Value> {
@@ -137,4 +186,23 @@ fn the_scoreboard_table_joins_factories_and_casualties_and_sorts_by_factories() 
     let without = [Side::Read(Arc::new(states(Registration::Chain(&dataset::factories::DATASET)).remove(&10).unwrap())), Side::Without(Arc::from("Casualties were not read"))];
     let model = program(&options, &board, &population, &views::Beside::new(view.beside(), &without), 10).unwrap();
     assert!(matches!(figure(&model, &key(5), "dealt"), Some(Value::NotRecorded(why)) if why.as_str() == "Casualties were not read"), "a table not read beside is not recorded, with its reason");
+
+    let six = ["showEquipmentProduced", "showPoliticalPower", "showCommandPower", "showStability", "showWarSupport", "showNukes"].map(|name| (name.to_owned(), OptionValue::Toggle(true)));
+    let options = view.options(six.into_iter().chain([("rankBy".to_owned(), OptionValue::Choice(Arc::from("political-power")))])).unwrap();
+    let factories = states(Registration::Chain(&dataset::factories::DATASET)).remove(&10).unwrap();
+    let sides = [Side::Read(Arc::new(factories)), Side::Read(Arc::new(states(Registration::Chain(&crate::casualty_totals::DATASET)).remove(&10).unwrap()))];
+    let model = program(&options, &board, &population, &views::Beside::new(view.beside(), &sides), 10).unwrap();
+    let columns: Vec<&str> = model.columns().iter().map(|c| &*c.key).collect();
+    assert!(columns.ends_with(&["ships", "produced", "political-power", "command-power", "stability", "war-support", "nukes"]), "the old optional columns after the defaults, in the old order: {columns:?}");
+    let ranked = model.column("political-power").unwrap();
+    assert_eq!(model.spec().sort, Some((u16::try_from(ranked).unwrap(), widget_core::Direction::Descending)), "ranked by political power");
+    assert_eq!(model.columns()[ranked].format, widget_core::Format::Decimal1);
+    assert_eq!(model.columns()[model.column("stability").unwrap()].format, widget_core::Format::RecordedPercent);
+    assert_eq!(figure(&model, &key(5), "political-power"), Some(Value::known(Fixed::new(i128::from(power(5)), 5).unwrap())));
+    assert_eq!(figure(&model, &key(5), "war-support"), Some(Value::known(Fixed::new(i128::from(stability(5) + 7), 3).unwrap())));
+    assert_eq!(figure(&model, &key(5), "produced"), Some(Value::known(Fixed::from(produced(5, 10)))));
+    assert_eq!(figure(&model, &key(5), "nukes"), Some(Value::known(Fixed::from(5))));
+    let default = view.options(std::iter::empty()).unwrap();
+    let model = program(&default, &board, &population, &views::Beside::new(view.beside(), &sides), 10).unwrap();
+    assert!(model.column("nukes").is_none(), "the six are off until chosen, as in the old scoreboard");
 }
