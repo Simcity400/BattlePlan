@@ -725,7 +725,7 @@ impl TimeChartModel {
             .filter_map(|(k, spec)| {
                 #[cfg(test)]
                 FACT_READS.with(|c| c.set(c.get() + 1));
-                self.facts.value_at(&fact_key(line, k), hour).map(|(_, v)| (spec, v))
+                self.facts.value_at(&fact_key(line, k), hour).map(|(_, v)| (spec, v)).filter(|(_, v)| !matches!(v, Value::NotApplicable(_)))
             })
             .collect()
     }
@@ -1268,6 +1268,11 @@ impl TimeChartBuilder {
 
     pub fn fact(&mut self, label: &str, format: Format, readings: impl IntoIterator<Item = (i32, Value)>) -> &mut Self {
         self.add_fact("", label, format, readings);
+        self
+    }
+
+    pub fn line_fact(&mut self, line: &str, label: &str, format: Format, readings: impl IntoIterator<Item = (i32, Value)>) -> &mut Self {
+        self.add_fact(line, label, format, readings);
         self
     }
 

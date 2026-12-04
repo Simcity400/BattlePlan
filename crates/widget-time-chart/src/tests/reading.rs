@@ -270,6 +270,7 @@ fn an_hour_hover_gives_each_drawn_points_facts_and_the_hover_only_lines_at_that_
     b.line("A", who("Arvenia", 0)).readings([(H1936, known(10)), (H1936 + 50, known(20))]).fact("States held", Format::Integer, [(H1936, known(3)), (H1936 + 50, known(5))]);
     b.line("B", who("Belmark", 1)).readings([(H1936, known(7))]).fact("States held", Format::Integer, [(H1936, Value::NotRecorded(reason("States unread")))]);
     b.line("C", who("Corvo", 2)).readings([(H1936, known(4))]);
+    b.line_fact("C", "States held", Format::Integer, [(H1936, Value::NotApplicable(reason("Occupies nothing")))]);
     b.fact("Uncapped sum", Format::Integer, [(H1936, known(21)), (H1936 + 50, known(31))]);
     let m = b.build().unwrap().into_model();
     assert_eq!(TimeChartModel::from_bytes(&m.to_bytes()).unwrap(), m, "the facts round-trip through bytes");
@@ -287,7 +288,8 @@ fn an_hour_hover_gives_each_drawn_points_facts_and_the_hover_only_lines_at_that_
     assert_eq!(rows[1], ("States held".to_owned(), TipValue::Figure("5".into()), true), "a point's fact follows it, indented: {rows:?}");
     assert_eq!(rows[2].0, "Belmark");
     assert!(rows[3].0 == "States held" && matches!(rows[3].1, TipValue::NotRecorded(_)) && rows[3].2, "an unread fact is a dash: {rows:?}");
-    assert_eq!(rows[4].0, "Corvo", "a line with no facts has none: {rows:?}");
+    assert_eq!(rows[4].0, "Corvo");
+    assert_eq!(rows.len(), 6, "a fact that does not apply at the hour is no line: {rows:?}");
     assert_eq!(rows.last(), Some(&("Uncapped sum".to_owned(), TipValue::Figure("31".into()), false)), "a hover-only line closes the hover: {rows:?}");
 
     let early = facts_of(&crate::tooltip(&m, &d.layout, &ChartTarget::Hour(H1936 + 10)).unwrap().rows);
