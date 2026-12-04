@@ -522,7 +522,7 @@ impl Shell {
             renderer,
             chrome,
             map,
-            dashboard: Dashboard::default(),
+            dashboard: Dashboard::detached(dashboard_engine::projector(crate::dashboard::PROJECTION_THREADS, Arc::clone(&wake)).map_err(|error| error.to_string())?),
             pool: Pool::new(threads, wake_pool).map_err(|error| error.to_string())?,
             held: Vec::new(),
             readers: BTreeMap::new(),

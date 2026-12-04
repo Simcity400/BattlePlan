@@ -80,7 +80,7 @@ impl TimeChip {
         matches!(self, TimeChip::Static(_))
     }
 
-    fn unwrapped(self) -> Self {
+    pub fn unwrapped(self) -> Self {
         match self {
             TimeChip::Static(StaticTime::Live { playing }) => TimeChip::Live { playing },
             TimeChip::Static(StaticTime::Campaign) => TimeChip::Campaign,
