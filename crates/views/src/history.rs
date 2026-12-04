@@ -266,21 +266,28 @@ fn gap_events(gaps: &mut Vec<Gap>, event: &HistoryEvent) {
     }
 }
 
-pub fn timeline(look: &Look, beside: &Beside<'_>, slice: &Slice, hour: i32) -> Result<Valid<TimelineModel>, String> {
+pub fn runs(slice: &Slice, hour: i32) -> Result<(Vec<Run>, Vec<Gap>, i32), String> {
     from_of(slice)?;
     let first = slice.window.first;
     let hour = hour.min(slice.through).max(first);
     let mut r = HistoryReplay::default();
     let mut gaps: Vec<Gap> = Vec::new();
     slice.window.gains(None, hour, |g| replay(&mut r, g, None, hour, &mut gaps, |_| {}));
-    let runs = r.shown(first).runs;
+    gaps.retain(|g| g.last.is_none_or(|l| l >= first));
+    gaps.iter_mut().for_each(|g| g.first = g.first.max(first));
+    Ok((r.shown(first).runs, gaps, hour))
+}
+
+pub fn timeline(look: &Look, beside: &Beside<'_>, slice: &Slice, hour: i32) -> Result<Valid<TimelineModel>, String> {
+    let (runs, gaps, hour) = runs(slice, hour)?;
+    let first = slice.window.first;
     let lane_labels = Labels::from(beside, look.lanes);
     let run_labels = if look.runs.name == look.lanes.name { lane_labels.clone() } else { Labels::from(beside, look.runs) };
     let lanes = Lanes::of(look, &lane_labels);
     let held = lanes.held.is_some();
     let mut b = TimelineBuilder::new(hour, first);
-    for g in gaps.into_iter().filter(|g| g.last.is_none_or(|l| l >= first)) {
-        b.gap(g.first.max(first), g.last, g.kind, g.reason);
+    for g in gaps {
+        b.gap(g.first, g.last, g.kind, g.reason);
     }
     let keys: Vec<String> = runs.iter().map(|run| lanes.key(run)).collect();
     let ordered: Vec<(String, Option<u64>, bool, usize)> = if held {

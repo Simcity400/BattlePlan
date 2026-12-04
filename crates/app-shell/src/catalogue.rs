@@ -166,6 +166,7 @@ const VIEW_ORDER: &[(&str, &[&str])] = &[
     ("nuclear-arsenal", &["race", "lines", "mix"]),
     ("occupation-reserve-manpower", &["main", "breakdown"]),
     ("occupation-trend", &["race", "lines", "mix"]),
+    ("political-power-spending-breakdown", &["parts", "default", "mosaic"]),
     ("raid-tally", &["race", "lines"]),
     ("resource-balance", &["bars", "time"]),
     ("special-projects", &["live", "history"]),

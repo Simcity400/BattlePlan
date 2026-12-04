@@ -4,8 +4,8 @@ use dataset::{COMPOSITION, State};
 use views::common::COUNTRY;
 use views::{Beside, Choose, Family, OptionSpec, Options, Param, Population, Program, Read, View};
 use widget_core::model::{Cell, Table, Valid};
-use widget_core::{Bound, Direction, Fixed, Format, NumberFormat, Percent, TextValue, Value};
-use widget_table::{Kind, TableBuilder, TableModel, Who};
+use widget_core::{Bound, Direction, Fixed, Format, NumberFormat, Percent, Text, TextValue, Value};
+use widget_table::{Icon, Kind, TableBuilder, TableModel, Who};
 
 use crate::power_spending::{GAINED, LAST, LOST_AT_CAP, POWER_SPENDING};
 
@@ -150,7 +150,7 @@ fn project(spec: TableSpec, options: &Options, state: &State, population: &Popul
         column(LAST.key)?,
     );
     let paint_col = t.column(PAINT.key);
-    let art_col = t.column(ART.key);
+    let art_source = t.column(ART.key);
     let gained_col = t.column(GAINED.key);
     let lost_col = t.column(LOST_AT_CAP.key);
 
@@ -172,6 +172,7 @@ fn project(spec: TableSpec, options: &Options, state: &State, population: &Popul
     let lost_val = whole_idx.and_then(|i| lost_col.and_then(|c| t.cell(i, c).value()));
 
     let mut b = TableBuilder::new(hour);
+    let picture_col = b.icons("art", "Artwork").pinned().unsortable().id();
     let item_col = b.who("item", "Spent on").pinned().id();
     let spent_col = b.figure("spent", "Spent", Format::Number(NumberFormat::new(0))).unit(spec.unit).bars().id();
     let share_col = b.figure_as("share", "Share", Format::Number(NumberFormat::new(1).percent(Percent::Points)), Kind::Share).id();
@@ -192,10 +193,15 @@ fn project(spec: TableSpec, options: &Options, state: &State, population: &Popul
         if let Some(Cell::Paint(paint)) = paint_col.map(|c| t.cell(i, c)) {
             who = who.paint(*paint);
         }
-        if let Some(Cell::Art(art)) = art_col.map(|c| t.cell(i, c)) {
-            who = who.art(art.clone());
-        }
         who
+    };
+    let art_of = |i: usize| -> Vec<Icon> {
+        let Some(Cell::Art(art)) = art_source.map(|c| t.cell(i, c)) else { return Vec::new() };
+        let name = match t.cell(i, name_col) {
+            Cell::Text(text) => text.text().cloned(),
+            _ => None,
+        };
+        name.or_else(|| Text::new(art.short.as_ref()).ok()).map(|name| Icon { art: art.clone(), name, count: None }).into_iter().collect()
     };
     let val_of = |i: usize| t.cell(i, value_col).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason("Spending was not recorded")));
     let last_of = |i: usize| t.cell(i, last_col).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(DATE_NOT_RECORDED)));
@@ -242,7 +248,7 @@ fn project(spec: TableSpec, options: &Options, state: &State, population: &Popul
     for &(i, key) in &tops {
         let spent = val_of(i);
         let share = share_of(&spent, &whole_val);
-        let row = b.row(key).who(item_col, who_of(i)).value(spent_col, spent).value(share_col, share).date(date_col, last_of(i));
+        let row = b.row(key).icons(picture_col, art_of(i)).who(item_col, who_of(i)).value(spent_col, spent).value(share_col, share).date(date_col, last_of(i));
         if let Some(note) = note_of(i) {
             row.tip_note(note);
         }
@@ -254,6 +260,7 @@ fn project(spec: TableSpec, options: &Options, state: &State, population: &Popul
                 let child = b
                     .row(&child_key)
                     .parent(&row_key)
+                    .icons(picture_col, art_of(c))
                     .who(item_col, who_of(c))
                     .value(spent_col, val_of(c))
                     .value(share_col, Value::NotApplicable(reason(CHILD_SHARE)))
