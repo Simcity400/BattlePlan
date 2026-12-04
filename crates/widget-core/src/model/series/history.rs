@@ -11,6 +11,7 @@ pub const FAN_SHIFT: u32 = 1 << 1;
 pub const BLOCK_SHIFT: u32 = u8::BITS + BASE_SHIFT;
 pub const BLOCK_HOURS: u32 = 1 << BLOCK_SHIFT;
 pub const MAX_SHIFT: u32 = u32::BITS - 1;
+const PAIR: usize = 1 << 1;
 const FAN: usize = 1 << FAN_SHIFT;
 const LEVELS: usize = ((BLOCK_SHIFT - BASE_SHIFT) / FAN_SHIFT + 1) as usize;
 
@@ -552,7 +553,7 @@ impl Prefix {
             let mut levels: Vec<Box<[Summary]>> = Vec::new();
             let mut below: &[Summary] = &self.sums;
             while below.len() > 1 {
-                let up: Box<[Summary]> = below.chunks(2).map(|pair| pair.iter().fold(Summary::EMPTY, |s, b| s.then(*b))).collect();
+                let up: Box<[Summary]> = below.chunks(PAIR).map(|pair| pair.iter().fold(Summary::EMPTY, |s, b| s.then(*b))).collect();
                 levels.push(up);
                 below = levels.last().map_or(&[], |l| l);
             }
