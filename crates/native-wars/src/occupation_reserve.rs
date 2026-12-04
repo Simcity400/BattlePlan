@@ -14,21 +14,23 @@ pub const ABSENT: &str = "The country holds no occupation reserve manpower from 
 pub const UNRECORDED_ENTRY: &str = "An occupation reserve manpower entry was not recorded at this hour";
 pub const OVERFLOW: &str = "The occupation reserve manpower total does not fit a number the chart can show";
 pub const UNLINKED_SOURCE: u32 = u32::MAX;
+pub const NEGATIVE: u32 = u32::MAX - 1;
+pub const TOTAL: u32 = u32::MAX - 2;
 
 pub const MANPOWER: ColumnSpec = ColumnSpec::new(
     "manpower",
     CellKind::Value,
-    "Foreign garrison manpower in persons held in reserve by the holder country, keyed by holder slot and source country slot",
+    "Foreign garrison manpower in persons held in reserve by the holder country from one source country: the sum of that source's positive entries",
 )
 .label("Reserve manpower")
 .unit("manpower");
 
 pub static OCCUPATION_RESERVE: Descriptor = Descriptor {
     name: "wars.occupation-reserve",
-    version: 1,
+    version: 2,
     title: "Occupation reserve manpower",
     shape: Shape::Series,
-    key: "(holder_slot << 32) | source_slot: the holder's canonical slot and the source country's canonical slot (world.countries / world.holders give each country's name, colour and flag); source slot u32::MAX carries a missing reading when a source country has no link or an entry is unrecorded",
+    key: "(holder_slot << 32) | source_slot: the holder's canonical slot and the source country's canonical slot (world.countries / world.holders give each country's name, colour and flag); source slot u32::MAX carries a missing reading when a source country has no link or an entry is unrecorded; part u32::MAX - 1 holds the sum of the holder's negative entries, written only when it has one; part u32::MAX - 2 holds the reserve manpower held, the sum of its positive entries, missing when any entry is unrecorded or unlinked",
     columns: &[MANPOWER],
     cadence: Cadence::Hourly,
     content: false,
@@ -96,33 +98,35 @@ impl OccupationReserve {
             let Some(holder_slot) = link(links, self.canonical_col, holder_raw) else {
                 continue;
             };
+            let holder = u64::from(holder_slot);
+            let held = totals.entry(part_key(holder, TOTAL)).or_insert(Reading::Value(0));
             let source_raw = reserve.number(self.source_col, row).and_then(|v| u32::try_from(v).ok());
             let amount = reserve.number(self.amount_col, row);
             let (Some(source_raw), Some(amount)) = (source_raw, amount) else {
-                totals.entry(part_key(u64::from(holder_slot), UNLINKED_SOURCE)).or_insert_with(|| Reading::Missing(Arc::from(UNRECORDED_ENTRY)));
+                *held = Reading::Missing(Arc::from(UNRECORDED_ENTRY));
+                totals.entry(part_key(holder, UNLINKED_SOURCE)).or_insert_with(|| Reading::Missing(Arc::from(UNRECORDED_ENTRY)));
                 continue;
             };
             let Some(source_slot) = link(links, self.canonical_col, source_raw) else {
-                let why = format!("A source country (country {source_raw}) has no link at this hour");
-                totals.entry(part_key(u64::from(holder_slot), UNLINKED_SOURCE)).or_insert_with(|| Reading::Missing(Arc::from(why)));
+                let why: Arc<str> = Arc::from(format!("A source country (country {source_raw}) has no link at this hour"));
+                *held = Reading::Missing(Arc::clone(&why));
+                totals.entry(part_key(holder, UNLINKED_SOURCE)).or_insert_with(|| Reading::Missing(why));
                 continue;
             };
-            let key = part_key(u64::from(holder_slot), source_slot);
-            match totals.get_mut(&key) {
-                None => {
-                    totals.insert(key, Reading::Value(amount));
-                }
-                Some(entry) => {
-                    if let Reading::Value(sum) = entry {
-                        match sum.checked_add(amount) {
-                            Some(next) => *sum = next,
-                            None => *entry = Reading::Missing(Arc::from(OVERFLOW)),
-                        }
-                    }
-                }
+            if amount > 0 {
+                add(held, amount);
+                add(totals.entry(part_key(holder, source_slot)).or_insert(Reading::Value(0)), amount);
+            } else if amount < 0 {
+                add(totals.entry(part_key(holder, NEGATIVE)).or_insert(Reading::Value(0)), amount);
             }
         }
         totals
+    }
+}
+
+fn add(sum: &mut Reading, amount: i64) {
+    if let Reading::Value(held) = sum {
+        *sum = held.checked_add(amount).map_or_else(|| Reading::Missing(Arc::from(OVERFLOW)), Reading::Value);
     }
 }
 
