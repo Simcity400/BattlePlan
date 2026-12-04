@@ -130,13 +130,24 @@ const ENTRIES: &[SettingEntry] = &[
     SettingEntry { id: "appearance.radius", section: Section::Appearance, title: "Corner radius", keywords: "rounded corners" },
     SettingEntry { id: "appearance.backdrop", section: Section::Appearance, title: "Backdrop", keywords: "ambient solid image background wallpaper" },
     SettingEntry { id: "appearance.reset", section: Section::Appearance, title: "Reset appearance", keywords: "defaults restore" },
+    SettingEntry { id: "map.game", section: Section::Graphics, title: "Game settings", keywords: "revert defaults graphics game follow" },
+    SettingEntry { id: "map.anti_aliasing", section: Section::Graphics, title: "Anti-aliasing", keywords: "msaa samples smooth edges" },
+    SettingEntry { id: "map.texture", section: Section::Graphics, title: "Texture quality", keywords: "textures high medium low" },
     SettingEntry { id: "map.vsync", section: Section::Graphics, title: "Vertical sync", keywords: "vsync tear frame rate display" },
+    SettingEntry { id: "map.frame_limit", section: Section::Graphics, title: "Frame rate limit", keywords: "fps cap battery limit maps" },
     SettingEntry { id: "map.interface_scale", section: Section::Graphics, title: "Interface scale %", keywords: "zoom ui size dpi" },
-    SettingEntry { id: "map.map_scale", section: Section::Graphics, title: "Map interface scale %", keywords: "map zoom ui size" },
+    SettingEntry { id: "map.map_scale", section: Section::Graphics, title: "Map interface scale", keywords: "map zoom ui size match game" },
+    SettingEntry { id: "map.quality", section: Section::Graphics, title: "Quality", keywords: "resolution shaders reflections shadows day night cycle" },
+    SettingEntry { id: "map.world", section: Section::Graphics, title: "World", keywords: "water borders rivers trees railways buildings sky weather explosions" },
+    SettingEntry { id: "map.labels", section: Section::Graphics, title: "Labels and tooltips", keywords: "country city names text tooltips" },
+    SettingEntry { id: "map.units", section: Section::Graphics, title: "Units", keywords: "3d units counters icons nato arrows" },
+    SettingEntry { id: "map.counters", section: Section::Graphics, title: "Counters shown for", keywords: "players countries filter" },
+    SettingEntry { id: "map.plans", section: Section::Graphics, title: "Plans", keywords: "battle plans allied fronts" },
+    SettingEntry { id: "map.advanced", section: Section::Graphics, title: "Advanced", keywords: "parts layers aircraft missions" },
+    SettingEntry { id: "map.sound", section: Section::Graphics, title: "Sound", keywords: "volume music ambient voice audio" },
+    SettingEntry { id: "map.visual_mods", section: Section::Graphics, title: "Visual mods", keywords: "mods artwork fonts interface" },
     SettingEntry { id: "map.fog", section: Section::Graphics, title: "Fog of war", keywords: "shroud visibility" },
-    SettingEntry { id: "map.day_night", section: Section::Graphics, title: "Day and night", keywords: "cycle lighting sun" },
-    SettingEntry { id: "map.allied_plans", section: Section::Graphics, title: "Allied plans", keywords: "battleplans arrows" },
-    SettingEntry { id: "map.diagnostics", section: Section::Graphics, title: "Diagnostics overlay", keywords: "fps debug stats overlay technical ctrl f3 problems" },
+    SettingEntry { id: "map.diagnostics", section: Section::Graphics, title: "Technical overlay", keywords: "fps debug stats overlay diagnostics technical ctrl f3 problems" },
     SettingEntry { id: "map.muted", section: Section::Graphics, title: "Mute map audio", keywords: "sound volume quiet" },
     SettingEntry { id: "updates.channel", section: Section::Updates, title: "Updates", keywords: "version release channel check" },
     SettingEntry { id: "diagnostics.recording", section: Section::Diagnostics, title: "Recording", keywords: "campaign open branch" },
@@ -472,7 +483,7 @@ pub(crate) fn row_label(ui: &mut egui::Ui, kit: &Kit, title: &str, hint: Option<
     });
 }
 
-pub fn page(ui: &mut egui::Ui, kit: &Kit, app: &App, section: Section, (diagnostics, draft_refused): (Option<&str>, &DraftRefused), drafts: &mut BTreeMap<Folder, String>, acts: &mut Vec<Act>) {
+pub fn page(ui: &mut egui::Ui, kit: &Kit, app: &App, section: Section, (diagnostics, draft_refused, inputs): (Option<&str>, &DraftRefused, &crate::map_gear::Inputs<'_>), drafts: &mut BTreeMap<Folder, String>, acts: &mut Vec<Act>) {
     let c = &kit.c;
     let settings = app.settings().value();
     let avail = ui.available_width();
@@ -485,7 +496,9 @@ pub fn page(ui: &mut egui::Ui, kit: &Kit, app: &App, section: Section, (diagnost
         egui::Frame::new().inner_margin(Kit::insets(side, side, pad_top, c.settings_pad_bottom)).show(ui, |ui| {
             ui.set_width(inner_w);
             ui.spacing_mut().item_spacing.y = 0.0;
-            if let Save::Failed { why, .. } = app.settings().state() {
+            if let Save::Failed { why, .. } = app.settings().state()
+                && section != Section::Graphics
+            {
                 if kit_ui::notice(ui, kit, Severity::Error, &format!("Couldn’t save your settings: {why}"), Some(crate::chrome::TRY_AGAIN)) {
                     acts.push(Act::app(AppEvent::SettingsWrite(SaveEvent::Retry)));
                 }
@@ -494,7 +507,7 @@ pub fn page(ui: &mut egui::Ui, kit: &Kit, app: &App, section: Section, (diagnost
             match section {
                 Section::Folders => folders(ui, kit, app, drafts, acts),
                 Section::Appearance => appearance(ui, kit, app, settings, draft_refused, acts),
-                Section::Graphics => map(ui, kit, settings, acts),
+                Section::Graphics => map(ui, kit, app, settings, inputs, acts),
                 Section::Updates => updates(ui, kit),
                 Section::Diagnostics => diagnostics_page(ui, kit, app, diagnostics, acts),
             }
@@ -976,23 +989,62 @@ fn appearance(ui: &mut egui::Ui, kit: &Kit, app: &App, settings: &Settings, draf
     }
 }
 
-fn map(ui: &mut egui::Ui, kit: &Kit, settings: &Settings, acts: &mut Vec<Act>) {
+fn map(ui: &mut egui::Ui, kit: &Kit, app: &App, settings: &Settings, inputs: &crate::map_gear::Inputs<'_>, acts: &mut Vec<Act>) {
+    use crate::map_gear as gear;
+    use app_state::map_settings::{MapChange, MapScope};
     let c = &kit.c;
-    section_header(ui, kit, "Map", "Display scaling, map layers and audio.");
+    section_header(ui, kit, "Map", "Graphics, sound and visual mods for every campaign’s maps, and how the app is drawn.");
     let map = &settings.map;
+    let scoped = gear::Scoped::of(app, inputs, MapScope::Global);
     let mut out = Vec::new();
+    block_heading(ui, kit, gear::GAME_SETTINGS, None);
+    panel_group(ui, kit, |ui| {
+        settings_row(ui, kit, "map.game", true, |ui| {
+            let custom = scoped.own.overrides();
+            let hint = format!(
+                "{} Campaigns and map widgets can override each one.",
+                if custom { "Some settings here differ from your game settings." } else { "Every setting follows your game settings until you change it here, except music, which starts off." }
+            );
+            ui.horizontal(|ui| {
+                row_label(ui, kit, gear::GAME_SETTINGS, Some(&hint));
+                if !custom {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(kit.text(gear::FOLLOWING_GAME, TypeRole::Label, c.quiet_ink));
+                    });
+                }
+            });
+            gear::reset_scope(ui, kit, &scoped, &gear::changed_groups(&scoped.own), acts);
+            if let Some(why) = &inputs.game.why {
+                kit_ui::notice(ui, kit, Severity::Warning, &format!("{} {why}", gear::GAME_UNREAD), None);
+            }
+            gear::failure_line(ui, kit, &scoped, acts);
+        });
+    });
+    ui.add_space(c.settings_block_gap);
     block_heading(ui, kit, "Display", None);
     panel_group(ui, kit, |ui| {
+        settings_row(ui, kit, "map.anti_aliasing", true, |ui| gear::samples_row(ui, kit, &scoped, dashboard_core::map_settings::sample_counts().as_deref(), acts));
+        settings_row(ui, kit, "map.texture", false, |ui| gear::texture_row(ui, kit, &scoped, acts));
         let mut vsync = map.vsync;
-        if switch_row(ui, kit, RowMeta { target_id: "map.vsync", first: true, label: "Vertical sync", hint: Some("Synchronise frames with your display refresh rate.") }, &mut vsync) {
+        if switch_row(ui, kit, RowMeta { target_id: "map.vsync", first: false, label: "Vertical sync", hint: Some("Synchronises every map to the display to reduce tearing.") }, &mut vsync) {
             let mut next = settings.clone();
             next.map.vsync = vsync;
             out.push(next);
         }
-        for (target_id, label, hint, value, range, set) in [
-            ("map.interface_scale", "Interface scale %", Some("Scale of the sidebar, header and settings."), map.interface_scale, app_state::settings::INTERFACE_SCALE, (|s: &mut Settings, v: u16| s.map.interface_scale = v) as fn(&mut Settings, u16)),
-            ("map.map_scale", "Map interface scale %", Some("Scale of map labels and on-map controls."), map.map_scale, app_state::settings::MAP_SCALE, |s, v| s.map.map_scale = v),
-        ] {
+        frame_limit_row(ui, kit, settings, &mut out);
+        let mut matched = map.map_scale.is_none();
+        let match_label = format!("Match game ({}%)", app_state::settings::map_percent(inputs.game.map_scale));
+        let match_hint = inputs.game.map_scale_note.as_deref().unwrap_or("Draws counters, map icons, labels and combat windows as large as the game shows them on this desktop, from its own display settings.");
+        if switch_row(ui, kit, RowMeta { target_id: "map.map_scale", first: false, label: &match_label, hint: Some(match_hint) }, &mut matched) {
+            let mut next = settings.clone();
+            next.map.map_scale = (!matched).then(|| app_state::settings::map_percent(inputs.game.map_scale));
+            out.push(next);
+        }
+        let scales = [
+            Some(("map.interface_scale", "Interface scale %", Some("Scale of the sidebar, header and settings."), map.interface_scale, app_state::settings::INTERFACE_SCALE, (|s: &mut Settings, v: u16| s.map.interface_scale = v) as fn(&mut Settings, u16))),
+            map.map_scale.map(|scale| ("map.map_scale", "Map interface scale %", Some("Size of counters, map icons, labels, combat bubbles, the combat window and map tooltips."), scale, app_state::settings::MAP_SCALE, (|s: &mut Settings, v: u16| s.map.map_scale = Some(v)) as fn(&mut Settings, u16))),
+        ];
+        for (target_id, label, hint, value, range, set) in scales.into_iter().flatten() {
             let mut shown = f32::from(value);
             let readout = format!("{value}%");
             let meta = RowMeta { target_id, first: false, label, hint };
@@ -1005,20 +1057,67 @@ fn map(ui: &mut egui::Ui, kit: &Kit, settings: &Settings, acts: &mut Vec<Act>) {
         }
     });
     ui.add_space(c.settings_block_gap);
-    block_heading(ui, kit, "World and audio", None);
+    block_heading(ui, kit, "Quality", None);
     panel_group(ui, kit, |ui| {
-        for (index, (target_id, label, hint, value, set)) in [
-            ("map.fog", "Fog of war", Some("Draw fog of war across unobserved territory."), map.fog, (|s: &mut Settings, v: bool| s.map.fog = v) as fn(&mut Settings, bool)),
-            ("map.day_night", "Day and night", Some("Show the moving day-and-night terminator."), map.day_night, |s, v| s.map.day_night = v),
-            ("map.allied_plans", "Allied plans", Some("Display allied battleplan arrows on the map."), map.allied_plans, |s, v| s.map.allied_plans = v),
-            ("map.diagnostics", "Diagnostics overlay", Some(DIAGNOSTICS_OVERLAY_HINT), map.diagnostics, |s, v| s.map.diagnostics = v),
-            ("map.muted", "Mute map audio", Some("Silence sound effects played by the map view."), map.muted, |s, v| s.map.muted = v),
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        for (index, (switch, label)) in gear::QUALITY.iter().enumerate() {
+            settings_row(ui, kit, "map.quality", index == 0, |ui| gear::switch_row(ui, kit, &scoped, *switch, label, acts));
+        }
+    });
+    for (group, items) in gear::GROUPS {
+        ui.add_space(c.settings_block_gap);
+        block_heading(ui, kit, group, None);
+        let target = match *group {
+            "World" => "map.world",
+            "Labels and tooltips" => "map.labels",
+            "Units" => "map.units",
+            _ => "map.plans",
+        };
+        panel_group(ui, kit, |ui| {
+            for (index, item) in items.iter().enumerate() {
+                settings_row(ui, kit, target, index == 0, |ui| gear::switch_row(ui, kit, &scoped, item.switch, item.label, acts));
+            }
+            if *group == "Units" {
+                settings_row(ui, kit, "map.counters", false, |ui| gear::counters_row(ui, kit, app, &scoped, acts));
+            }
+        });
+    }
+    ui.add_space(c.settings_block_gap);
+    block_heading(ui, kit, gear::ADVANCED, Some(gear::PARTS_NOTE));
+    panel_group(ui, kit, |ui| {
+        for (index, (title, rows)) in gear::parts().enumerate() {
+            settings_row(ui, kit, "map.advanced", index == 0, |ui| {
+                kit_ui::group(ui, kit, title);
+                for (switch, label) in rows {
+                    gear::switch_row(ui, kit, &scoped, *switch, label, acts);
+                }
+            });
+        }
+    });
+    ui.add_space(c.settings_block_gap);
+    block_heading(ui, kit, gear::SOUND, Some(gear::SOUND_NOTE));
+    panel_group(ui, kit, |ui| {
+        for (index, (sound, label)) in gear::SOUNDS.iter().enumerate() {
+            settings_row(ui, kit, "map.sound", index == 0, |ui| gear::volume_row(ui, kit, &scoped, *sound, label, acts));
+        }
+    });
+    ui.add_space(c.settings_block_gap);
+    block_heading(ui, kit, crate::map_mods::VISUAL_MODS, None);
+    panel_group(ui, kit, |ui| {
+        settings_row(ui, kit, "map.visual_mods", true, |ui| crate::map_mods::section(ui, kit, app, inputs, &scoped, acts));
+    });
+    ui.add_space(c.settings_block_gap);
+    block_heading(ui, kit, "Map view", None);
+    panel_group(ui, kit, |ui| {
+        let mut fog = map.fog;
+        if switch_row(ui, kit, RowMeta { target_id: "map.fog", first: true, label: gear::FOG_OF_WAR, hint: Some("Draw fog of war across unobserved territory, unless a campaign’s map says otherwise.") }, &mut fog) {
+            acts.push(Act::app(AppEvent::MapChoice(MapScope::Global, MapChange::Fog(Some(fog)))));
+        }
+        for (target_id, label, hint, value, set) in [
+            ("map.diagnostics", "Technical overlay", Some(DIAGNOSTICS_OVERLAY_HINT), map.diagnostics, (|s: &mut Settings, v: bool| s.map.diagnostics = v) as fn(&mut Settings, bool)),
+            ("map.muted", "Mute map audio", Some("Silence the sound and music the map plays."), map.muted, |s, v| s.map.muted = v),
+        ] {
             let mut on = value;
-            if switch_row(ui, kit, RowMeta { target_id, first: index == 0, label, hint }, &mut on) {
+            if switch_row(ui, kit, RowMeta { target_id, first: false, label, hint }, &mut on) {
                 let mut next = settings.clone();
                 set(&mut next, on);
                 out.push(next);
@@ -1028,6 +1127,55 @@ fn map(ui: &mut egui::Ui, kit: &Kit, settings: &Settings, acts: &mut Vec<Act>) {
     for next in out {
         change(acts, next);
     }
+}
+
+pub const FRAME_LIMIT: &str = "Frame rate limit";
+pub const FRAME_LIMIT_HINT: &str = "Use 1–1000, or leave empty for no limit.";
+
+pub fn frame_limit(text: &str) -> Option<Option<u16>> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Some(None);
+    }
+    let limit: u16 = text.parse().ok()?;
+    app_state::settings::FRAME_LIMIT.contains(&f32::from(limit)).then_some(Some(limit))
+}
+
+fn frame_limit_row(ui: &mut egui::Ui, kit: &Kit, settings: &Settings, out: &mut Vec<Settings>) {
+    let c = &kit.c;
+    let saved = settings.map.frame_limit.map(|limit| limit.to_string()).unwrap_or_default();
+    let id = egui::Id::new("map frame limit");
+    let invalid_id = id.with("invalid");
+    settings_row(ui, kit, "map.frame_limit", false, |ui| {
+        ui.horizontal(|ui| {
+            row_label(ui, kit, FRAME_LIMIT, Some("Holds every map to at most this many evenly spaced frames a second. Empty draws as fast as the display and vertical sync allow."));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(kit.text("frames a second", TypeRole::Label, c.quiet_ink));
+                let focused = ui.memory(|memory| memory.has_focus(id));
+                let mut draft = if focused { ui.data(|data| data.get_temp::<String>(id)).unwrap_or_else(|| saved.clone()) } else { saved.clone() };
+                let response = kit_ui::field(ui, kit, &mut draft, FRAME_LIMIT, id);
+                ui.data_mut(|data| data.insert_temp(id, draft.clone()));
+                if response.lost_focus() {
+                    match frame_limit(&draft) {
+                        Some(limit) => {
+                            ui.data_mut(|data| data.remove::<bool>(invalid_id));
+                            if limit != settings.map.frame_limit {
+                                let mut next = settings.clone();
+                                next.map.frame_limit = limit;
+                                out.push(next);
+                            }
+                        }
+                        None => ui.data_mut(|data| {
+                            data.insert_temp(invalid_id, true);
+                        }),
+                    }
+                }
+            });
+        });
+        if ui.data(|data| data.get_temp::<bool>(invalid_id)).unwrap_or(false) {
+            ui.label(kit.text(FRAME_LIMIT_HINT, TypeRole::Label, c.quiet_ink));
+        }
+    });
 }
 
 fn updates(ui: &mut egui::Ui, kit: &Kit) {

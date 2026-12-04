@@ -552,7 +552,7 @@ const DIAGNOSTICS_KEY: egui::Key = egui::Key::F3;
 
 const CAMERA_MODE_KEY: egui::Key = egui::Key::F12;
 
-fn is_diagnostics_shortcut(event: &egui::Event) -> bool {
+pub(crate) fn is_diagnostics_shortcut(event: &egui::Event) -> bool {
     matches!(
         event,
         egui::Event::Key {

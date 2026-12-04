@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::layout::PlacementId;
 use crate::machine::{table, Event, Ignored, Kind, Machine, Mint, Outcome, Token, Transition};
 use crate::session::RecordingId;
+use crate::map_settings::{MapChange, MapChoices};
 use crate::settings::MapSettings;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -55,23 +56,36 @@ impl Camera {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MapToggles {
     pub fog: Option<bool>,
-    pub day_night: Option<bool>,
-    pub allied_plans: Option<bool>,
+    #[serde(default)]
+    pub choices: Box<MapChoices>,
+}
+
+impl MapToggles {
+    pub fn changed(&self, change: &MapChange) -> MapToggles {
+        match change {
+            MapChange::Fog(fog) => MapToggles { fog: *fog, ..self.clone() },
+            change => MapToggles { choices: Box::new(self.choices.changed(change)), fog: self.fog },
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Shown {
     pub fog: bool,
-    pub day_night: bool,
-    pub allied_plans: bool,
 }
 
 pub fn resolve(global: &MapSettings, campaign: Option<&MapToggles>, widget: Option<&MapToggles>) -> Shown {
-    let pick = |own: fn(&MapToggles) -> Option<bool>, base: bool| widget.and_then(own).or_else(|| campaign.and_then(own)).unwrap_or(base);
-    Shown { fog: pick(|t| t.fog, global.fog), day_night: pick(|t| t.day_night, global.day_night), allied_plans: pick(|t| t.allied_plans, global.allied_plans) }
+    Shown { fog: widget.and_then(|t| t.fog).or_else(|| campaign.and_then(|t| t.fog)).unwrap_or(global.fog) }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MapScopes<'a> {
+    pub global: &'a MapChoices,
+    pub campaign: Option<&'a MapChoices>,
+    pub tile: Option<&'a MapChoices>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
