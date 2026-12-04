@@ -72,5 +72,5 @@ fn an_ask_of_a_walked_dataset_folds_only_the_hours_since_its_nearest_checkpoint_
         let whole = unbroken.state(dataset, &instance, &facts, stretch, far).expect("an unbroken walk");
         assert_eq!(*jumped, *whole, "{name}: a state taken up from a checkpoint is the state of an unbroken walk");
     }
-    assert!(scanned.packets() > 0 && scanned.packets() <= u64::try_from(HOURS).unwrap(), "the line's packets were scanned once: {}", scanned.packets());
+    assert_eq!(scanned.packets(), u64::try_from(HOURS).unwrap(), "the line's packets, one an hour, were scanned once");
 }

@@ -73,6 +73,7 @@ fn hour_batch(run: usize, at: usize, first: bool, hour: i32, from_qpc: u64, to_q
     if !departed && hour.rem_euclid(3) == 1 {
         events.push(Event { qpc: from_qpc + 300, hour, actor: 2, player: 2, kind: 1, command_country: None, origin: Origin::PlayerOrder, sequence: 9, paused: false });
     }
+    events.sort_by_key(|event| event.qpc);
     Batch { kinds: if first { kinds() } else { Vec::new() }, actors, departures, events, spans }
 }
 
@@ -93,9 +94,8 @@ impl Plan {
                     let to_qpc = from_qpc + 2 * FREQUENCY;
                     let batch = hour_batch(run, at, ordinal == 0, current, from_qpc, to_qpc);
                     let lost = u64::from(current.rem_euclid(13) == 0);
-                    if let Ok(packet) = Packet::pack(BRANCH, 1, world, ordinal, from_qpc, to_qpc, lost, &batch) {
-                        out.controls.push(ControlRecord::PlayerCommands { session: session_of(run), packet: Box::new(packet) });
-                    }
+                    let packet = Packet::pack(BRANCH, 1, world, ordinal, from_qpc, to_qpc, lost, &batch).unwrap_or_else(|why| panic!("the generated packet of hour {current} packs: {why}"));
+                    out.controls.push(ControlRecord::PlayerCommands { session: session_of(run), packet: Box::new(packet) });
                     ordinal += 1;
                 }
             }
