@@ -706,6 +706,41 @@ fn the_cache_stays_under_its_cap_in_a_mode() {
 }
 
 #[test]
+fn the_declared_interest_keeps_its_planes_moving_forward_whatever_else_is_read() {
+    in_every_mode(the_declared_interest_keeps_its_planes_moving_forward_whatever_else_is_read_in_a_mode);
+}
+
+fn the_declared_interest_keeps_its_planes_moving_forward_whatever_else_is_read_in_a_mode() {
+    let (_, memory) = world();
+    let reader = open_reader(Arc::clone(&memory), Limits { epoch_cache: Limits::ASSIGNED.epoch_cache, materialised: 0 }, wall());
+    let line = branch(&reader, 1);
+    let generation = Generation::new(0);
+    let wanted: Vec<ColumnId> = (0..2).map(|at| column(STATE, Field::Value(at))).collect();
+    let other = [column(STATE, Field::Value(2))];
+    reader.interest(&line, &wanted.iter().map(|&column| Interest { column, keys: Keys::All }).collect::<Vec<_>>());
+    let read = |hour: Hour, columns: &[ColumnId]| {
+        let mut batch = reader.batch(&generation);
+        let slots: Vec<_> = columns.iter().map(|&asked| batch.column(&reader_at(&reader, &line, hour), asked, Keys::All)).collect();
+        let mut answers = batch.run(None);
+        for slot in slots {
+            assert!(answers.take(slot).is_ok(), "hour {hour} is read");
+        }
+    };
+    let (first, hours) = (1_000, 40);
+    read(first, &wanted);
+    let mut rebuilt = 0;
+    for hour in first + 1..=first + hours {
+        read(hour, &other);
+        let kept = reader.inner.lanes().columns();
+        assert!(wanted.iter().all(|column| kept.contains(column)), "hour {hour}: another read over the budget keeps the declared planes: {kept:?}");
+        let before = reader.plane_work().rebuilt;
+        read(hour, &wanted);
+        rebuilt += reader.plane_work().rebuilt - before;
+    }
+    assert!(rebuilt * 4 < wanted.len() as u64 * hours as u64, "the declared planes move forward by their changes, rebuilt {rebuilt} times in {hours} hours");
+}
+
+#[test]
 fn logs_births_spans_and_carried_forms_read_as_recorded() {
     in_every_mode(logs_births_spans_and_carried_forms_read_as_recorded_in_a_mode);
 }

@@ -7,7 +7,7 @@ use replay_data::{Hour, rows::TableId};
 
 use super::{HourTables, Unread};
 use crate::layers::Read;
-use crate::test_support::dual::{Campaign, Rng, Ticking, campaign, state_tables};
+use crate::test_support::dual::{Campaign, Rng, Ticking, campaign, plain, sized, state_tables};
 
 const HOURS: u32 = 120;
 
@@ -347,12 +347,12 @@ fn after_any_seeks_the_mirrors_moved_by_the_reader_s_changes_equal_a_read_at_the
         let before = shown;
         hour = seek_from(&mut rng, hour, &hours);
         match moved.advance(hour, &generation, None, &mut ()).expect("an hour on the line is read") {
-            super::Moved::Whole => wholes += 1,
+            super::Moved::Whole { .. } => wholes += 1,
             super::Moved::Same => {
                 assert_eq!(before, Some(hour), "only the hour shown is the same hour");
                 sames += 1;
             }
-            super::Moved::Step { step, reset, visited: seen } => {
+            super::Moved::Step { step, reset, visited: seen, .. } => {
                 let from = before.expect("a step moves from the hour shown");
                 assert!(from < hour, "a step only moves forward: {from} to {hour}");
                 assert_eq!((step.first(), step.last()), (from + 1, hour));
@@ -393,7 +393,7 @@ fn across_a_gap_and_a_load_the_mirrors_moved_by_the_reader_s_changes_equal_a_rea
                     assert_eq!(reset.len(), reads.len(), "hour {hour} after {before:?}: across a gap or a load every table is rebuilt");
                     crossed += 1;
                 }
-                super::Moved::Whole if hour == second || !runs.hours.contains(&hour) => crossed += 1,
+                super::Moved::Whole { .. } if hour == second || !runs.hours.contains(&hour) => crossed += 1,
                 _ => {}
             }
             same_as_read_at(&moved, &mut fresh, &reads, &runs.kinds, hour);
@@ -671,4 +671,39 @@ fn a_late_moves_read_gives_no_place_and_never_a_partial_one() {
     if let Some((want, _)) = stepped_by_the_hour(&campaign, province, HOURS as Hour - 13, HOURS as Hour - 1) {
         assert_eq!(moved.divisions, want);
     }
+}
+
+#[test]
+fn stepping_an_hour_does_work_bounded_by_that_hour_s_changes_whatever_the_campaign_s_size() {
+    let table = state_tables().into_iter().find(|&table| plain(table)).expect("a plain table");
+    let (changes, steps) = (8u32, 100);
+    let mut work = Vec::new();
+    for keys in [500, 20_000] {
+        let (reader, line, kinds) = sized(table, keys, 120, changes);
+        let mut tables = HourTables::new(reader.clone(), line, Arc::clone(&kinds), None);
+        let columns = (0..kinds[table.index()].len()).collect();
+        tables.declare(&BTreeMap::from([(table.index(), Read { columns, keyed: true, ..Read::default() })]));
+        tables.declare_interest();
+        let generation = Generation::new(0);
+        assert!(tables.advance(10, &generation, None, &mut ()).is_ok(), "the first hour is read");
+        let before = reader.plane_work();
+        let mut visited = 0;
+        for hour in 11..11 + steps {
+            match tables.advance(hour, &generation, None, &mut ()).expect("an hour on the line is read") {
+                super::Moved::Step { reset, visited: seen, behind, .. } => {
+                    assert!(reset.is_empty() && behind.is_empty(), "{keys} keys, hour {hour}: a step rebuilds nothing and leaves nothing behind");
+                    visited += seen.rows + seen.cells;
+                }
+                _ => panic!("{keys} keys, hour {hour}: one hour forward is a step"),
+            }
+        }
+        let after = reader.plane_work();
+        work.push((keys, visited, after.rebuilt - before.rebuilt, after.applied - before.applied));
+    }
+    let changed = u64::from(changes) * steps as u64;
+    for &(keys, visited, rebuilt, applied) in &work {
+        assert_eq!(rebuilt, 0, "{keys} keys: no plane is rebuilt from a snapshot while stepping");
+        assert!(visited <= changed && applied <= changed, "{keys} keys: {visited} cells visited and {applied} changes applied for {changed} changes");
+    }
+    assert_eq!((work[0].1, work[0].3), (work[1].1, work[1].3), "the same changes cost the same work at 500 and at 20,000 keys: {work:?}");
 }

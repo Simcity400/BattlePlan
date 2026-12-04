@@ -1008,6 +1008,12 @@ impl Feed {
     }
 }
 
+#[derive(Default)]
+struct Parked {
+    steps: Vec<Arc<Step>>,
+    compose: bool,
+}
+
 pub struct MapSide<P: PlaybackProducts = NoProducts> {
     feed: Feed,
     clock: Arc<dyn MapClock>,
@@ -1018,6 +1024,9 @@ pub struct MapSide<P: PlaybackProducts = NoProducts> {
     ready: Vec<bool>,
     upstream: Vec<Vec<usize>>,
     recompose: Vec<bool>,
+    parked: Vec<Option<Parked>>,
+    unparked: Vec<Vec<Arc<Step>>>,
+    layer_hours: Vec<Option<Hour>>,
     names: Vec<&'static str>,
     counter_at: Option<usize>,
     mirrors: Option<Arc<Mirrors>>,
@@ -1251,6 +1260,9 @@ impl<P: PlaybackProducts> MapSide<P> {
             placed,
             ready: vec![false; reads.len()],
             recompose: vec![false; reads.len()],
+            parked: (0..reads.len()).map(|_| None).collect(),
+            unparked: vec![Vec::new(); reads.len()],
+            layer_hours: vec![None; reads.len()],
             upstream,
             reads,
             names,
@@ -1768,10 +1780,10 @@ impl<P: PlaybackProducts> MapSide<P> {
             applied.push(step);
             (waiting, after_reset) = (waiting || reset, after_reset || reset);
         }
-        if let feed::Fed::Took { step, epoch, reset, moved: glide } = fed {
+        if let feed::Fed::Took { step, epoch, reset, moved: glide, behind } = fed {
             moved = glide;
             after_reset |= step.reset();
-            self.took_read(&step, epoch, reset.as_deref(), &mut frame, &mut compose);
+            self.took_read(&step, epoch, reset.as_deref(), &behind, &mut frame, &mut compose);
             applied.push(step);
         }
         if self.superseded && self.resets_taken == resets_before {
@@ -1800,6 +1812,15 @@ impl<P: PlaybackProducts> MapSide<P> {
             }
         }
         home(&mut compose[..], self.mirrors.as_deref());
+        for ((wanted, parked), unparked) in compose.iter_mut().zip(&mut self.parked).zip(&mut self.unparked) {
+            if let Some(parked) = parked.as_mut().filter(|_| *wanted) {
+                parked.compose = true;
+                *wanted = false;
+            }
+            if *wanted {
+                unparked.clear();
+            }
+        }
         for (wanted, again) in compose.iter().zip(&mut self.recompose) {
             if *wanted {
                 *again = false;
@@ -1862,7 +1883,7 @@ impl<P: PlaybackProducts> MapSide<P> {
                         overlay.join(&self.layers[at..], &self.view.perspective, self.branch, settling);
                     }
                 }
-                if !(self.reads[at].is_ok() && self.ready[at]) || compose[at] || self.superseded {
+                if !(self.reads[at].is_ok() && self.ready[at]) || compose[at] || self.superseded || self.parked[at].is_some() {
                     if self.reads[at].is_ok() && (!self.ready[at] || compose[at]) {
                         viewer_runtime::view_record::add("layers", "frames_not_ready", 1);
                     }
@@ -1874,7 +1895,7 @@ impl<P: PlaybackProducts> MapSide<P> {
                 let part = &mut frame.layers[at];
                 let timed = layer.timed();
                 let started = Instant::now();
-                for step in applied.iter() {
+                for step in self.unparked[at].drain(..).collect::<Vec<_>>().iter().chain(applied.iter()) {
                     layer.apply_with(step, mirrors, &upstream);
                 }
                 part.apply_ns += started.elapsed().as_nanos() as u64;
@@ -1997,7 +2018,7 @@ impl<P: PlaybackProducts> MapSide<P> {
             {
                 let _staging = replay_frame::cpu::scope("side.stage", Some("other"));
                 for at in 0..self.layers.len() {
-                    if !(self.reads[at].is_ok() && self.ready[at]) || compose[at] || self.superseded {
+                    if !(self.reads[at].is_ok() && self.ready[at]) || compose[at] || self.superseded || self.parked[at].is_some() {
                         continue;
                     }
                     let started = Instant::now();
@@ -2111,7 +2132,7 @@ impl<P: PlaybackProducts> MapSide<P> {
             let published = layer.published();
             if layer.uploaded() {
                 (self.shown[at], self.fresh[at]) = match published {
-                    Published::Current => (layer.shown_through().or(self.applied), true),
+                    Published::Current => (layer.shown_through().or(self.layer_hours[at]).or(self.applied), true),
                     Published::At(hour) | Published::Cadence(hour) => (Some(hour), true),
                     Published::Nothing => (None, false),
                 };
@@ -2677,7 +2698,7 @@ impl<P: PlaybackProducts> MapSide<P> {
         }
     }
 
-    fn took_read(&mut self, step: &Arc<Step>, epoch: u64, reset: Option<&[usize]>, frame: &mut Frame, compose: &mut [bool]) {
+    fn took_read(&mut self, step: &Arc<Step>, epoch: u64, reset: Option<&[usize]>, behind: &[usize], frame: &mut Frame, compose: &mut [bool]) {
         match reset {
             None => self.views.read_anew(),
             Some(tables) => {
@@ -2690,15 +2711,38 @@ impl<P: PlaybackProducts> MapSide<P> {
         if step.first() <= step.last() {
             frame.first = frame.first.filter(|first| *first <= step.first()).or_else(|| Some(step.first()));
         }
-        frame.applied = Some(step.last());
-        self.applied = Some(step.last());
+        if behind.is_empty() {
+            frame.applied = Some(step.last());
+            self.applied = Some(step.last());
+        }
         self.epoch = epoch;
         if step.reset() {
             self.resets_taken += 1;
             self.vision.forget();
         }
-        for (wanted, reads) in compose.iter_mut().zip(&self.reads) {
-            *wanted |= reads.as_ref().is_ok_and(|tables| step.reset() || reset.is_some_and(|reset| tables.iter().any(|table| reset.contains(table))));
+        let mut held = vec![false; self.layers.len()];
+        for at in 0..self.layers.len() {
+            held[at] = self.reads[at].as_ref().is_ok_and(|tables| tables.iter().any(|table| behind.contains(table))) || self.upstream[at].iter().any(|&upper| held[upper]);
+        }
+        for (at, wanted) in compose.iter_mut().enumerate() {
+            let resets = self.reads[at].as_ref().is_ok_and(|tables| step.reset() || reset.is_some_and(|reset| tables.iter().any(|table| reset.contains(table))));
+            if held[at] {
+                let parked = self.parked[at].get_or_insert_with(Parked::default);
+                parked.compose |= resets;
+                if !parked.compose {
+                    parked.steps.push(Arc::clone(step));
+                }
+                continue;
+            }
+            self.layer_hours[at] = Some(step.last());
+            match self.parked[at].take() {
+                Some(parked) if parked.compose => *wanted = true,
+                Some(parked) => {
+                    self.unparked[at] = parked.steps;
+                    *wanted |= resets;
+                }
+                None => *wanted |= resets,
+            }
         }
     }
 
