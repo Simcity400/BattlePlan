@@ -7,7 +7,7 @@ use dataset::parts::{self, Row, VALUE};
 use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
 use replay_data::rows::{TableId, TerritoryRegionTotalRow, TerritoryTotalRow};
-use views::breakdown::{self, Look, Part};
+use views::breakdown::{self, Look, NAMES_IN_RING, Part};
 use views::common::COUNTRIES;
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Param, Program, Read, View};
 use widget_breakdown::{BreakdownModel, Form};
@@ -616,7 +616,7 @@ pub const FORM: OptionSpec = OptionSpec {
     kind: OptionKind::Choice { choices: &[("parts", "Parts"), ("ring", "Ring"), ("mosaic", "Mosaic")], default: "parts" },
 };
 
-const BREAKDOWN_OPTIONS: &[OptionSpec] = &[FORM, MEASURE, BREAKDOWN_RULE, COUNTRIES];
+const BREAKDOWN_OPTIONS: &[OptionSpec] = &[FORM, NAMES_IN_RING, MEASURE, BREAKDOWN_RULE, COUNTRIES];
 const NO_CHOSEN_TERRITORY: &str = "None of the chosen countries hold territory at this hour.";
 
 fn matches_chosen(part_key: &str, chosen: &[Arc<str>]) -> bool {
@@ -686,7 +686,7 @@ fn project(options: &Options, state: &State, _: &views::Population, _: &Beside<'
             parts.unsplit = None;
         }
     }
-    breakdown::build(&look, form, parts, hour)
+    breakdown::build_named(&look, form, form != Form::Ring || options.toggle(NAMES_IN_RING.name), parts, hour)
 }
 
 pub static DEFAULT: View = View {

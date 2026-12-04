@@ -428,5 +428,17 @@ fn territory_breakdown_supports_all_measures_owned_rule_parts_and_mosaic_forms_a
         assert!(filtered.rows.position(&RowKey::from("KAA#0")).is_some());
         assert!(filtered.rows.position(&RowKey::from("KBB#1")).is_none());
         assert!(filtered.rows.position(&RowKey::from(child_key("KAA#0", "10").as_str())).is_some());
+        assert!(model.spec.0.names_in_ring, "{measure}/{rule}: names stay in the ring by default");
+
+        let unnamed = view
+            .options([
+                ("measure".to_owned(), OptionValue::Choice(Arc::from(measure))),
+                ("rule".to_owned(), OptionValue::Choice(Arc::from(rule))),
+                ("form".to_owned(), OptionValue::Choice(Arc::from(form_key))),
+                ("namesInRing".to_owned(), OptionValue::Toggle(false)),
+            ])
+            .unwrap();
+        let unnamed = program(&unnamed, &states[&0], &Population::default(), &Beside::NONE, 0).unwrap();
+        assert_eq!(unnamed.spec.0.names_in_ring, expected_form != Form::Ring, "{measure}/{rule}: Names in ring takes names out of a ring only");
     }
 }
