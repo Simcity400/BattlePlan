@@ -69,7 +69,8 @@ pub static DATASET: Dataset = Dataset {
     open: |_, facts| fold::lent(Aces::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
 };
 
-const NO_COUNTRY_LINK: &str = "Ace owner country has no resolved recorded holder at this hour";
+pub const NO_WING: &str = "No wing";
+const NO_COUNTRY_LINK: &str ="Ace owner country has no resolved recorded holder at this hour";
 const UNPLACED_WHY: &str = "Some aces could not be placed on a country because their owner country has no resolved holder at this hour";
 const NO_WING_ROW: &str = "Assigned air wing is not recorded at this hour";
 const NO_WING_NAME: &str = "Air wing name is not recorded at this hour";
@@ -530,7 +531,7 @@ impl Aces {
 
     fn resolve_wing_name(&self, wings: &In<'_>, wing_id: u64) -> TextValue {
         if wing_id == 0 {
-            return known_text("No wing");
+            return known_text(NO_WING);
         }
         if !wings.complete() {
             return TextValue::NotRecorded(reason(&wings.refusal(TableId::AirWings)));
