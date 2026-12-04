@@ -271,6 +271,7 @@ fn the_arrangement_previewed_during_a_drag_is_the_one_the_drop_commits() {
 #[test]
 fn page_structure_keeps_one_page_and_one_layout() {
     let mut pages = pages();
+    assert!(pages.at_defaults(), "a fresh profile has the built-in pages");
     pages.step(PagesEvent::DeletePage(PageId("land".into())));
     assert_eq!(pages.kind(), "confirming-delete");
     assert_eq!(pages.step(PagesEvent::Edit), Outcome::Ignored(Ignored::NotNow), "a half-done delete takes only its own answer");
@@ -286,8 +287,10 @@ fn page_structure_keeps_one_page_and_one_layout() {
     assert_eq!(pages.step(PagesEvent::Confirm), Outcome::none(), "an empty name keeps the old one");
     assert_eq!(pages.document().shown().label, "Logistics");
     assert_eq!(pages.step(PagesEvent::MovePage(PageId("page-1".into()), Shift::Down)), Outcome::Ignored(Ignored::NotNow));
+    assert!(!pages.at_defaults(), "a page added or removed is off the defaults, so Reset pages is offered");
     pages.step(PagesEvent::ResetPages);
     assert_eq!(*pages.document(), catalogue().document());
+    assert!(pages.at_defaults());
 }
 
 #[test]

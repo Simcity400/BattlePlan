@@ -130,6 +130,7 @@ const ENTRIES: &[SettingEntry] = &[
     SettingEntry { id: "appearance.radius", section: Section::Appearance, title: "Corner radius", keywords: "rounded corners" },
     SettingEntry { id: "appearance.backdrop", section: Section::Appearance, title: "Backdrop", keywords: "ambient solid image background wallpaper" },
     SettingEntry { id: "appearance.reset", section: Section::Appearance, title: "Reset appearance", keywords: "defaults restore" },
+    SettingEntry { id: "appearance.pages", section: Section::Appearance, title: "Built-in pages and layouts", keywords: "reset analytics pages layouts defaults restore" },
     SettingEntry { id: "map.game", section: Section::Graphics, title: "Game settings", keywords: "revert defaults graphics game follow" },
     SettingEntry { id: "map.anti_aliasing", section: Section::Graphics, title: "Anti-aliasing", keywords: "msaa samples smooth edges" },
     SettingEntry { id: "map.texture", section: Section::Graphics, title: "Texture quality", keywords: "textures high medium low" },
@@ -383,6 +384,14 @@ pub const RESET: &str = "Reset";
 pub const RESET_APPEARANCE: &str = "Reset appearance";
 pub const RESET_APPEARANCE_HINT: &str = "Colour scheme, themes chosen, motion, frame rate, backdrop, contrast, glass and corners go back to their defaults. Your custom themes are kept.";
 pub const UNCAPPED: &str = "Uncapped";
+pub const ANALYTICS_PAGES: &str = "Analytics pages";
+pub const BUILT_IN_PAGES: &str = "Built-in pages and layouts";
+pub const BUILT_IN_PAGES_HINT: &str = "Restores the built-in pages with their names, order and widget layouts, and removes pages you added. Open campaigns stay open.";
+pub const PAGES_AT_DEFAULTS: &str = "Your pages and layouts are the defaults.";
+pub const RESET_PAGES: &str = "Reset pages";
+pub const RESET_PAGES_TITLE: &str = "Reset all analytics pages?";
+pub const RESET_PAGES_DETAIL: &str = "Pages you added and every layout change are removed, and the built-in pages return. This can’t be undone.";
+pub const CANCEL: &str = "Cancel";
 pub const FRAME_RATE_HINT: &str = "How often charts move during playback. Uncapped follows the display’s refresh rate.";
 pub const DIAGNOSTICS_OVERLAY_HINT: &str = "Frame rate, map statistics and the map’s problems over the map. Ctrl+F3 switches it anywhere, even while typing.";
 
@@ -981,11 +990,48 @@ fn appearance(ui: &mut egui::Ui, kit: &Kit, app: &App, settings: &Settings, draf
             });
         });
     });
+    ui.add_space(c.settings_block_gap);
+    reset_pages(ui, kit, app, acts);
     if pick_image {
         acts.push(Act::PickImage);
     }
     for next in out {
         change(acts, next);
+    }
+}
+
+fn reset_pages(ui: &mut egui::Ui, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
+    let confirming_id = egui::Id::new("settings reset pages confirming");
+    let at_defaults = app.pages().at_defaults();
+    let confirming = !at_defaults && ui.data(|data| data.get_temp::<bool>(confirming_id).unwrap_or(false));
+    let mut next = confirming;
+    block_heading(ui, kit, ANALYTICS_PAGES, None);
+    panel_group(ui, kit, |ui| {
+        settings_row(ui, kit, "appearance.pages", true, |ui| {
+            ui.horizontal(|ui| {
+                if confirming {
+                    row_label(ui, kit, RESET_PAGES_TITLE, Some(RESET_PAGES_DETAIL));
+                } else {
+                    row_label(ui, kit, BUILT_IN_PAGES, Some(if at_defaults { PAGES_AT_DEFAULTS } else { BUILT_IN_PAGES_HINT }));
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if confirming {
+                        if kit_ui::button(ui, kit, Kind::Danger, Size::Small, RESET_PAGES).clicked() {
+                            acts.push(Act::app(AppEvent::Pages(app_state::pages::PagesEvent::ResetPages)));
+                            next = false;
+                        }
+                        if kit_ui::button(ui, kit, Kind::Secondary, Size::Small, CANCEL).clicked() {
+                            next = false;
+                        }
+                    } else if ui.add_enabled_ui(!at_defaults, |ui| kit_ui::button(ui, kit, Kind::Secondary, Size::Small, RESET_PAGES)).inner.clicked() {
+                        next = true;
+                    }
+                });
+            });
+        });
+    });
+    if next != confirming {
+        ui.data_mut(|data| data.insert_temp(confirming_id, next));
     }
 }
 
@@ -1287,5 +1333,64 @@ mod tests {
         let updates = matching_settings("release channel");
         assert!(updates.iter().any(|entry| entry.section == Section::Updates));
         assert!(matching_settings("nonexistent-xyz-setting").is_empty());
+        assert!(matching_settings("reset pages").iter().any(|entry| entry.id == "appearance.pages" && entry.section == Section::Appearance));
+    }
+
+    #[test]
+    fn appearance_resets_every_analytics_page_after_asking_and_only_off_the_defaults() {
+        let (styled, ctx) = crate::popovers::tests::kit_and_context();
+        let kit = Kit::new(&styled.tokens, &styled.styles, true);
+        let start = || {
+            App::new(app_state::app::Start {
+                catalogue: crate::catalogue::build(),
+                pages: app_state::notice::Restored::Missing,
+                settings: app_state::notice::Restored::Read(Settings::default()),
+                notes: app_state::notice::Restored::Missing,
+                updates_off: None,
+                content_ready: true,
+                launch: None,
+                session: app_state::settings::Folders::default(),
+                set_aside: app_state::settings::Folders::default(),
+                built_in_themes: vec![app_state::settings::DEFAULT_THEME.to_owned()],
+                paths: app_state::settings::PathSyntax::Unix,
+                grid: app_state::layout::GridMetrics { row: 16.0, gap: 8.0 },
+            })
+            .0
+        };
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 400.0));
+        let frame = |app: &App, events: Vec<egui::Event>| {
+            let mut acts = Vec::new();
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| reset_pages(ui, &kit, app, &mut acts));
+            out.textures_delta.clear();
+            let nodes: Vec<(String, bool, Option<egui::Pos2>)> = out
+                .platform_output
+                .accesskit_update
+                .map(|update| update.nodes.iter().filter_map(|(_, node)| node.label().map(|label| (label.to_owned(), node.is_disabled(), node.bounds().map(|at| egui::pos2(((at.x0 + at.x1) / 2.0) as f32, ((at.y0 + at.y1) / 2.0) as f32))))).collect())
+                .unwrap_or_default();
+            (nodes, acts)
+        };
+        let fresh = start();
+        frame(&fresh, Vec::new());
+        let (nodes, _) = frame(&fresh, Vec::new());
+        assert!(nodes.iter().any(|(label, disabled, _)| label == RESET_PAGES && *disabled), "at the defaults Reset pages is offered but disabled: {nodes:?}");
+        let mut changed = start();
+        assert!(changed.step(AppEvent::Pages(app_state::pages::PagesEvent::AddPage)).applied());
+        let press = |nodes: &[(String, bool, Option<egui::Pos2>)], label: &str| {
+            let at = nodes.iter().find(|(name, disabled, _)| name == label && !disabled).and_then(|(.., at)| *at).unwrap_or_else(|| panic!("{label} is offered: {nodes:?}"));
+            let click = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+            vec![vec![egui::Event::PointerMoved(at), click(true)], vec![click(false)]]
+        };
+        let (nodes, _) = frame(&changed, Vec::new());
+        let mut acts = Vec::new();
+        for events in press(&nodes, RESET_PAGES) {
+            acts.extend(frame(&changed, events).1);
+        }
+        assert!(acts.is_empty(), "the first press only asks: {acts:?}");
+        let (asking, _) = frame(&changed, Vec::new());
+        assert!(asking.iter().any(|(label, ..)| label == CANCEL), "the row asks before it resets: {asking:?}");
+        for events in press(&asking, RESET_PAGES) {
+            acts.extend(frame(&changed, events).1);
+        }
+        assert_eq!(acts, [Act::app(AppEvent::Pages(app_state::pages::PagesEvent::ResetPages))], "confirming resets every page");
     }
 }

@@ -164,6 +164,10 @@ impl Pages {
         &self.doc
     }
 
+    pub fn at_defaults(&self) -> bool {
+        self.edits.is_empty() && self.doc == self.catalogue.document()
+    }
+
     pub fn catalogue(&self) -> &Catalogue {
         &self.catalogue
     }
