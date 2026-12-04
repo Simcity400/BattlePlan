@@ -8,7 +8,7 @@ use widget_core::{Ctx, Drawn, Family, Input, Intent, Nav, Out, Previous};
 use crate::facts::{self, STARTED, said};
 use crate::layout::{self, TimelineLayout, TimelineState, TimelineTarget};
 use crate::marks;
-use crate::model::{TimelineModel, end_of, opens_of, start_of};
+use crate::model::{TimelineModel, detail_of, end_of, opens_of, start_of};
 use crate::window::{self, Zoom};
 
 pub struct Timeline;
@@ -66,8 +66,10 @@ impl Family for Timeline {
         let mut intents = Vec::new();
         for e in events {
             match e {
-                ListEvent::Activate(TimelineTarget::Run(_, run)) => {
-                    if let Some(hour) = model.runs.row(&run).and_then(start_of).and_then(|h| i32::try_from(h).ok()) {
+                ListEvent::Activate(TimelineTarget::Run(lane, run)) => {
+                    if let Some((endpoint, subject)) = model.lanes.row(&lane).and_then(detail_of).filter(|(endpoint, _)| cx.offers(endpoint)) {
+                        intents.push(Intent::OpenDetail(widget_core::family::Open::new(endpoint, subject)));
+                    } else if let Some(hour) = model.runs.row(&run).and_then(start_of).and_then(|h| i32::try_from(h).ok()) {
                         intents.push(Intent::Seek { hour });
                     }
                 }
@@ -76,7 +78,9 @@ impl Family for Timeline {
                     toggle(model, &mut next, &lane);
                 }
                 ListEvent::Activate(TimelineTarget::Lane(lane)) => {
-                    if !toggle(model, &mut next, &lane)
+                    if let Some((endpoint, subject)) = model.lanes.row(&lane).and_then(detail_of).filter(|(endpoint, _)| cx.offers(endpoint)) {
+                        intents.push(Intent::OpenDetail(widget_core::family::Open::new(endpoint, subject)));
+                    } else if !toggle(model, &mut next, &lane)
                         && let Some(hour) = layout.index.runs(&lane).iter().rev().find_map(|k| model.runs.row(k).and_then(start_of)).and_then(|h| i32::try_from(h).ok())
                     {
                         intents.push(Intent::Seek { hour });

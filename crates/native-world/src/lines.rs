@@ -146,6 +146,9 @@ fn political_power_look(options: &Options) -> Look {
 }
 
 fn political_power(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+    if series::single_country_tag(options).is_some() {
+        widget_core::missing::met(game_model::chart_markers::POWER_SPEND_MARKERS, None, None);
+    }
     let mut model = series::chart(&political_power_look(options), &Lines::of(options, beside), slice, hour)?;
     if options.toggle(AREA.name) && options.countries(COUNTRIES.name).len() == 1 {
         let mut spec = model.spec().clone();

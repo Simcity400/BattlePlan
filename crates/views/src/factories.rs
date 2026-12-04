@@ -35,6 +35,7 @@ pub(crate) const TYPES: OptionSpec = OptionSpec {
 };
 const SPLIT: OptionSpec = OptionSpec { name: "split", label: "Split bars by type", kind: OptionKind::Toggle { default: false } };
 const READS: &[Read] = &[Read { dataset: &dataset::catalogue::FACTORIES, params: &[] }];
+pub const DETAIL: &str = "economy:factory-parts";
 
 fn chosen(o: &Options) -> &'static [usize] {
     FACTORY_TYPES.iter().find(|(key, _)| *key == o.choice(TYPES.name)).map_or(&[0, 1, 2], |(_, groups)| groups)
@@ -51,7 +52,7 @@ fn groups(o: &Options) -> Parts {
 fn race(o: &Options) -> Bind {
     let total: Arc<str> = Arc::from(total(o));
     let measure = if o.toggle(SPLIT.name) { Measure::RaceParts { value: total, parts: groups(o) } } else { Measure::Race { value: total } };
-    Bind { ranks: true, ..countries(Bind::new(measure), o) }
+    Bind { ranks: true, detail: Some(Arc::from(DETAIL)), ..countries(Bind::new(measure), o) }
 }
 
 pub static RACE: View = View {
@@ -77,7 +78,7 @@ pub static MIX: View = View {
     reads: READS,
     options: &[MODE, TYPES, TOP, FOLLOW, COUNTRIES],
     choose: None,
-    program: Program::Bars(|o| countries(Bind::shares(&total(o), groups(o)), o)),
+    program: Program::Bars(|o| Bind { detail: Some(Arc::from(DETAIL)), ..countries(Bind::shares(&total(o), groups(o)), o) }),
 };
 
 const NO_COUNTRY: &str = "Choose a country to see its factories";

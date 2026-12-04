@@ -51,7 +51,7 @@ impl Family for Card {
                     let Some(i) = model.rows.position(&key) else { continue };
                     let meters = Meters { model: &model.meters, cols: &layout.meter_cols };
                     let facts = compose(&model.rows, &layout.cols, i, &meters);
-                    if let Some(detail) = detail_of(&facts) {
+                    if let Some(detail) = detail_of(&facts).filter(|detail| cx.offers(detail.as_str())) {
                         intents.push(Intent::OpenDetail(widget_core::family::Open::new(detail.as_str(), key.0.clone())));
                     } else if let RowFacts::Item(item) = &facts
                         && let Some(hour) = item.date.and_then(|d| d.hour())

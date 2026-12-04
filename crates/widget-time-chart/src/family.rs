@@ -92,6 +92,16 @@ fn hovered_at(model: &TimeChartModel, l: &ChartLayout, at: Point2, over: Option<
     (over.map(|h| h.target.clone()), hour, hour.map(|_| at.x), hour.map(|_| at.y))
 }
 
+fn opening(model: &TimeChartModel, s: &ChartState, hour: i32, cx: &Ctx<'_>) -> Option<Intent> {
+    let detail = model.spec().detail.as_deref().filter(|detail| cx.offers(detail))?;
+    let line = s.focus.as_ref().or(s.line.as_ref()).or_else(|| model.keys().next())?;
+    let subject = match model.spec().subject.as_deref() {
+        Some(fixed) => format!("{fixed}/{}", line.as_str()),
+        None => line.as_str().to_owned(),
+    };
+    Some(Intent::OpenDetail(widget_core::family::Open::new(detail, subject).at(hour)))
+}
+
 fn holds(l: &ChartLayout, at: f32) -> bool {
     [l.window, l.window_next].iter().all(|&(a, z)| a <= at && at < z)
 }
@@ -304,7 +314,10 @@ pub fn reduce(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, input
                 }
                 Some(ChartTarget::Plot | ChartTarget::Gap(_)) => {
                     if let Some(p) = pressed {
-                        s.pinned = if s.pinned.as_ref() == Some(&p) { None } else { Some(p) };
+                        match opening(model, &s, p.hour, cx).filter(|_| p.gap.is_none()) {
+                            Some(open) => intents.push(open),
+                            None => s.pinned = if s.pinned.as_ref() == Some(&p) { None } else { Some(p) },
+                        }
                     }
                 }
                 Some(ChartTarget::Hour(_) | ChartTarget::MarkerGap(_)) | None => {}
@@ -354,6 +367,11 @@ pub fn reduce(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, input
                         };
                         s.line = Some(keys[i].clone());
                         s.cursor.get_or_insert(from);
+                    }
+                }
+                Nav::Activate if s.cursor.and_then(|hour| opening(model, &s, hour, cx)).is_some() => {
+                    if let Some(open) = s.cursor.and_then(|hour| opening(model, &s, hour, cx)) {
+                        intents.push(open);
                     }
                 }
                 Nav::Activate | Nav::Pin => {

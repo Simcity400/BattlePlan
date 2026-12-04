@@ -87,6 +87,8 @@ fn a_bars_view_is_its_dataset_bound_by_options_with_no_per_hour_code() {
     assert_eq!(keys, ["BBB", "CCC"]);
     let value = model.rows.column(widget_bars::col::VALUE).unwrap();
     assert_eq!(model.rows.cell(0, value).value().and_then(Value::measured), Some(Fixed::integer(121)));
+    let action = model.rows.column(widget_bars::col::ACTION).unwrap();
+    assert_eq!(model.rows.cell(0, action).text().and_then(TextValue::text).map(|t| t.as_str()), Some(crate::factories::DETAIL), "a country's bar opens its factory parts");
 }
 
 #[test]

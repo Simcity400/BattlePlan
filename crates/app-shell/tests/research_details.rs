@@ -233,7 +233,7 @@ fn research_specs_are_registered_and_slot_window_renders_modifiers_bonuses_grant
     assert_eq!(followed(&mut bench), 0, "and nothing again for the same hour");
     assert_eq!(bench.windows.get(id).map(|held| held.data.clone()), Some(LoadState::Asked));
 
-    bench.windows.loaded(id, Ok(Data::Slot(Box::new(full_slot_detail()))));
+    bench.windows.loaded(id, Ok(Data::Slot(Box::new(full_slot_detail()), Box::new(Err(Missing::Refused("effects".into()))))));
     assert_eq!(bench.windows.wanted_art(), vec![Arc::<str>::from("sprite/1/0/GFX_zz_optic_relay_medium")]);
     bench.sync();
     bench.renderer.prepare(bench.gpu.device(), bench.gpu.queue());
@@ -254,11 +254,77 @@ fn research_specs_are_registered_and_slot_window_renders_modifiers_bonuses_grant
 }
 
 #[test]
+fn a_slot_window_shows_its_technologys_effects_and_each_link_opens_a_window_kept_by_the_slot_window_at_its_hour() {
+    use app_shell::details::projects::{self, ENTITY, Link, TECHNOLOGY};
+    use app_shell::details::table_windows::{Delivered, Effect, TableWindows};
+    use dashboard_base::products::game_text::{EntityKind, GameRun};
+    let hour = 24;
+    let described = app_shell::details::game_text::Described {
+        runs: vec![
+            GameRun::Text { text: "Unlocks equipment:\n".into(), tone: None },
+            GameRun::Link { entity: EntityKind::Equipment, token: "zz_gun".into(), database_index: None, text: "Zed Gun".into(), tone: None },
+            GameRun::Text { text: "\nThen research ".into(), tone: None },
+            GameRun::Link { entity: EntityKind::Technology, token: "zz_lens".into(), database_index: Some(4), text: "Zed Lens".into(), tone: None },
+        ],
+        withheld: [("a clause the recording cannot show".to_owned(), 2)].into_iter().collect(),
+    };
+    let mut effects = projects::Shown::default();
+    projects::effects_rows(&mut effects, &described, 0, hour);
+    let slot = || Data::Slot(Box::new(full_slot_detail()), Box::new(Ok(effects.clone())));
+
+    let mut bench = Bench::new(1.0);
+    let id = bench.open(SLOT, "KQA#0/s/0", hour);
+    let _ = followed(&mut bench);
+    bench.windows.loaded(id, Ok(slot()));
+    bench.sync();
+    let access = bench.windows.access(&bench.details, 1.0);
+    let text_bag = bag(&access[0]);
+    let at = text_bag.iter().position(|s| s == "Technology effects").expect("the effects section is shown");
+    assert_eq!(text_bag.get(at + 1).map(String::as_str), Some("Unlocks equipment:"), "the technology's effects follow their heading: {text_bag:?}");
+    assert!(!text_bag[at..].iter().any(|s| s == DATA_MISSING), "effects read from the recording are shown, not refused: {text_bag:?}");
+    let links: Vec<_> = access[0].nodes.iter().filter(|node| node.role == egui::accesskit::Role::Link).collect();
+    assert_eq!(links.iter().map(|node| (node.name.as_str(), node.value.as_deref(), node.actionable)).collect::<Vec<_>>(), [("Equipment", Some("Zed Gun"), true), ("Technology", Some("Zed Lens"), true)]);
+    assert!(text_bag.iter().any(|s| s == projects::WITHHELD), "withheld clauses are counted: {text_bag:?}");
+    assert_eq!(bench.windows.hit_of(id, links[1].key), Some(research::Hit::Link(1)), "each link row is its own control");
+    let expected = [
+        Link { endpoint: ENTITY, subject: projects::entity_subject(EntityKind::Equipment, "zz_gun"), title: "Zed Gun".into(), hour },
+        Link { endpoint: TECHNOLOGY, subject: projects::technology_subject(0, "zz_lens", Some(4)), title: "Zed Lens".into(), hour },
+    ];
+    assert_eq!([bench.windows.link(id, 0).cloned(), bench.windows.link(id, 1).cloned()], expected.clone().map(Some), "a link opens its window at the slot window's own hour");
+
+    let mut details = Details::default();
+    details.step(DetailsEvent::Shown(Some(shown())));
+    details.step(DetailsEvent::Viewport(Area::new(0.0, 40.0, 1280.0, 760.0)));
+    details.step(DetailsEvent::Open(opening(SLOT, "KQA#0/s/0", hour)));
+    let parent = details.top().expect("opened").id;
+    let mut windows = TableWindows::default();
+    let jobs = windows.follow(&details, &mut Vec::new(), &|_| None);
+    assert_eq!(jobs.len(), 1);
+    windows.delivered(Delivered::Research { id: parent, result: Ok(slot()) });
+    let key = |key: egui::Key, modifiers: egui::Modifiers| egui::Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers };
+    let mut press = |event: egui::Event| windows.input(&details, parent, &event, 1.0, 16.0, None);
+    assert!(press(key(egui::Key::Tab, egui::Modifiers::NONE)).is_empty(), "Tab reaches the close button");
+    assert!(press(key(egui::Key::Tab, egui::Modifiers::NONE)).is_empty(), "then the first link");
+    let opened = press(key(egui::Key::Enter, egui::Modifiers::NONE));
+    assert_eq!(opened, [Effect::Open { from: research::key(research::Hit::Link(0)), link: expected[0].clone() }], "Enter on a link opens its window");
+    let Effect::Open { from, link } = &opened[0] else { unreachable!() };
+    let spec = app_shell::details::spec(link.endpoint).expect("the entity window is registered");
+    details.step(DetailsEvent::Open(app_shell::details::child_opening_from(parent, *from, link, spec, shown(), 2)));
+    let child = details.top().expect("the child opened").id;
+    assert_eq!(details.window(child).map(|window| (window.parent, window.hour, window.endpoint.as_str())), Some((Some(parent), hour, ENTITY)), "the entity window keeps the slot window as its parent, at its hour");
+    details.step(DetailsEvent::Close(child));
+    assert!(details.window(parent).is_some(), "the child closes alone");
+    details.step(DetailsEvent::Open(app_shell::details::child_opening_from(parent, *from, link, spec, shown(), 3)));
+    details.step(DetailsEvent::Close(parent));
+    assert!(details.windows().is_empty(), "closing the slot window closes its child with it");
+}
+
+#[test]
 fn older_recording_with_absent_operands_shows_a_dash_never_zero_and_no_reason() {
     let mut bench = Bench::new(1.0);
     let id = bench.open(SLOT, "KQA#0/s/0", 0);
     let _ = followed(&mut bench);
-    bench.windows.loaded(id, Ok(Data::Slot(Box::new(older_recording_slot_detail()))));
+    bench.windows.loaded(id, Ok(Data::Slot(Box::new(older_recording_slot_detail()), Box::new(Err(Missing::Refused("effects".into()))))));
     bench.sync();
 
     let access = bench.windows.access(&bench.details, 1.0);

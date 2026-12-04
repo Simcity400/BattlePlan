@@ -34,6 +34,9 @@ fn parts(options: &Options) -> &'static Parts {
 }
 
 fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+    if series::single_country_tag(options).is_some() {
+        widget_core::missing::met(game_model::chart_markers::POWER_SPEND_MARKERS, None, None);
+    }
     series::chart(&look(options), &Lines::each(options, beside, parts(options)), slice, hour)
 }
 

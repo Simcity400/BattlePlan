@@ -53,6 +53,35 @@ fn a_click_pins_what_the_hover_showed() {
     assert_eq!(panel.tooltip(), Some(widget_core::Tooltip { pinned: true, ..hovered }), "the pin shows what the hover showed, and says it is pinned");
 }
 
+#[test]
+fn a_linked_chart_opens_its_window_at_the_clicked_hour_and_a_gap_still_pins() {
+    let kit = Kit::new();
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 240, "Fuel", Format::Integer);
+    b.gap(H1936 + 180, Some(H1936 + 180), crate::Darkness::Gap, "Game not running");
+    b.line("A", who("A", 0)).readings((H1936..=H1936 + 240).filter(|&hour| hour != H1936 + 180).map(|hour| (hour, known(i64::from(hour % 7)))));
+    let linked = crate::linked(b.build().unwrap(), "economy:fuel", Some("ZZA")).unwrap();
+    assert_eq!(widget_core::model::Valid::<TimeChartModel>::read(&linked.to_bytes()).unwrap().into_model(), linked.clone().into_model(), "the link and its subject survive the codec");
+    let mut panel = shown_panel(&kit, linked.into_model(), (600.0, 300.0));
+    let l = panel.layout().unwrap().clone();
+    let at = Point::new(l.plot.x0 + l.plot.width() / 4.0, l.plot.centre().y);
+    moved(&kit, &mut panel, at);
+    let hour = panel.tooltip().and_then(|tip| tip.hour).expect("the hover names its hour");
+    let opened: Vec<(String, String, Option<i32>)> = click(&kit, &mut panel, at)
+        .into_iter()
+        .filter_map(|intent| match intent {
+            Intent::OpenDetail(open) => Some((open.endpoint.0.to_string(), open.subject.0.to_string(), open.hour)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(opened, [("economy:fuel".to_owned(), "ZZA/A".to_owned(), Some(hour))], "a plot click opens the linked window for the line at the hour shown");
+    assert!(!panel.tooltip().is_some_and(|tip| tip.pinned), "opening the window pins nothing");
+    let g = &l.gaps[0];
+    let mid = Point::new(l.to_px(f32::midpoint(g.x0, g.x1)), l.plot.centre().y);
+    moved(&kit, &mut panel, mid);
+    assert!(click(&kit, &mut panel, mid).iter().all(|intent| !matches!(intent, Intent::OpenDetail(_))), "a gap opens no window");
+    assert!(panel.tooltip().is_some_and(|tip| tip.pinned), "a click on a gap pins it as before");
+}
+
 fn branch(origin: i32, hour: i32) -> TimeChartModel {
     let mut b = TimeChartBuilder::lines(origin, hour, "V", Format::Integer);
     b.line("A", who("A", 0)).readings((origin..=hour).step_by(6).map(|h| (h, known(i64::from(h % 50)))));

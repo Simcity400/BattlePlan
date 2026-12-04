@@ -7,6 +7,9 @@ use widget_core::model::Valid;
 use widget_time_chart::{Role, TimeChartDelta, TimeChartModel};
 
 use crate::stability::{ABSENT, STABILITY, STABILITY_COL, STABILITY_PART, WAR_SUPPORT_PART};
+use crate::stability_markers;
+
+pub const DETAIL: &str = "politics:stability";
 
 pub const STABILITY_LINE: OptionSpec = OptionSpec { name: "stability", label: "Stability", kind: OptionKind::Toggle { default: true } };
 pub const WAR_SUPPORT_LINE: OptionSpec = OptionSpec { name: "warSupport", label: "War support", kind: OptionKind::Toggle { default: true } };
@@ -40,17 +43,31 @@ fn axis(options: &Options) -> Axis {
     }
 }
 
+const READS: &[Read] = &[
+    Read { dataset: &STABILITY, params: &[] },
+    HOLDERS,
+    stability_markers::READS[0],
+    stability_markers::READS[1],
+    stability_markers::READS[2],
+    stability_markers::READS[3],
+    stability_markers::READS[4],
+];
+
 fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
-    let mut model = series::chart_with(&LOOK, axis(options), &Lines::each(options, beside, parts(options)), slice, hour)?;
+    let markers = stability_markers::markers(options, slice, beside, hour);
+    let mut model = series::chart_with_marked(&LOOK, axis(options), &Lines::each(options, beside, parts(options)), slice, hour, &markers)?;
     if !options.toggle(STABILITY_LINE.name) && !options.toggle(WAR_SUPPORT_LINE.name) {
         let mut spec = model.spec().clone();
         spec.empty = Some(BOTH_OFF.into());
         model.apply(&TimeChartDelta { spec: Some(spec), ..TimeChartDelta::default() }).map_err(|e| e.to_string())?;
     }
-    Ok(model)
+    let chosen = options.countries(COUNTRIES.name);
+    let drawn = if chosen.is_empty() { options.country(COUNTRY.name).map(str::to_owned) } else { Some(chosen.iter().map(|tag| &**tag).collect::<Vec<_>>().join(",")) };
+    widget_time_chart::linked(model, DETAIL, drawn.as_deref()).map_err(|e| e.to_string())
 }
 
 fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+    stability_markers::quiet(options, slice, beside, model, hour)?;
     series::step(&LOOK, &Lines::each(options, beside, parts(options)), slice, model, gains, hour)
 }
 
@@ -61,7 +78,7 @@ pub static DEFAULT: View = View {
     group: "Politics",
     label: "Lines",
     family: Family::TimeChart,
-    reads: &[Read { dataset: &STABILITY, params: &[] }, HOLDERS],
+    reads: READS,
     options: OPTIONS,
     choose: Some(Choose { option: COUNTRY.name, prompt: "Choose a country to see its stability and war support." }),
     program: Program::TimeChart(Stepping { project, step, trailing: chart::trailing }),

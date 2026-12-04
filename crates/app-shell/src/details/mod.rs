@@ -1,18 +1,24 @@
 pub mod aircraft;
 pub mod army;
 pub mod battle;
+pub mod drill;
 pub mod flow;
+pub mod factory_parts;
 pub mod game;
+pub mod game_text;
 pub mod host;
 pub mod land_battle;
 pub mod layout;
 pub mod leaders;
 pub mod naval_battle;
+pub mod navy;
 pub mod production;
+pub mod projects;
 pub mod reader;
 pub mod reading;
 pub mod research;
 pub mod table_windows;
+pub mod war_windows;
 
 pub use host::{Census, Host};
 pub use layout::Part;
@@ -29,13 +35,13 @@ pub struct Spec {
     pub facts: bool,
 }
 
-pub const SPECS: &[Spec] = &[flow::SPEC, battle::LAND_SPEC, battle::NAVAL_SPEC, battle::SINKING_SPEC, leaders::SPEC, research::SLOT_SPEC, research::DOCTRINE_SPEC, production::PRODUCED_SPEC, production::LINE_SPEC, army::SIZE_SPEC];
+pub const SPECS: &[Spec] = &[flow::SPEC, battle::LAND_SPEC, battle::NAVAL_SPEC, battle::SINKING_SPEC, leaders::SPEC, research::SLOT_SPEC, research::DOCTRINE_SPEC, production::PRODUCED_SPEC, production::LINE_SPEC, army::SIZE_SPEC, factory_parts::SPEC];
 
 pub fn spec(endpoint: &str) -> Option<&'static Spec> {
-    SPECS.iter().chain(&reader::SPECS).find(|spec| spec.endpoint == endpoint).or_else(|| game::spec(endpoint))
+    SPECS.iter().chain(&reader::SPECS).chain(&drill::SPECS).chain(&projects::SPECS).find(|spec| spec.endpoint == endpoint).or_else(|| game::spec(endpoint))
 }
 
-pub const NATIVE_ONLY: [&str; 12] = [
+pub const NATIVE_ONLY: [&str; 21] = [
     game::ENDPOINTS[0],
     game::ENDPOINTS[1],
     game::ENDPOINTS[2],
@@ -48,6 +54,15 @@ pub const NATIVE_ONLY: [&str; 12] = [
     reader::ENDPOINTS[2],
     reader::ENDPOINTS[3],
     reader::ENDPOINTS[4],
+    reader::ENDPOINTS[5],
+    reader::ENDPOINTS[6],
+    reader::ENDPOINTS[7],
+    drill::ENDPOINTS[0],
+    drill::ENDPOINTS[1],
+    drill::ENDPOINTS[2],
+    drill::ENDPOINTS[3],
+    projects::PROJECT,
+    factory_parts::DETAIL,
 ];
 
 pub fn withheld(native: bool) -> &'static [&'static str] {
@@ -68,6 +83,28 @@ pub fn panel(b: &mut scene_marks::SceneBuilder, key: scene_marks::Key, rect: sce
 
 pub fn on_page(local: scene_marks::Rect, widget: scene_marks::Rect) -> scene_marks::Rect {
     scene_marks::Rect::new(local.x0 + widget.x0, local.y0 + widget.y0, local.x1 + widget.x0, local.y1 + widget.y0)
+}
+
+pub fn child_opening(parent: app_state::details::DetailId, row: usize, link: &projects::Link, spec: &Spec, shown: app_state::details::Shown, stamp: u64) -> app_state::details::Opening {
+    child_opening_from(parent, layout::key(Part::Row(row)), link, spec, shown, stamp)
+}
+
+pub fn child_opening_from(parent: app_state::details::DetailId, from: scene_marks::Key, link: &projects::Link, spec: &Spec, shown: app_state::details::Shown, stamp: u64) -> app_state::details::Opening {
+    app_state::details::Opening {
+        endpoint: link.endpoint.to_owned(),
+        subject: link.subject.clone(),
+        title: link.title.clone(),
+        from: app_state::details::Origin::Detail { id: parent, key: from.0 },
+        source: None,
+        size: spec.size,
+        fit: spec.fit,
+        shown,
+        hour: link.hour,
+        stamp,
+        parent: Some(parent),
+        pauses: false,
+        playing: false,
+    }
 }
 
 pub fn not_built(endpoint: &str, subject: &str) -> String {

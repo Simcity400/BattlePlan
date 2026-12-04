@@ -510,6 +510,10 @@ impl Decoded {
         Ok(Some(SubUnit { group, order, naval, naval_order, requirements, role }))
     }
 
+    pub fn sub_unit_name(&self, from: &dyn Holder, index: u32) -> Result<Option<String>, String> {
+        self.sub_units(from)?.name(index).transpose().map(|name| name.map(str::to_owned))
+    }
+
     pub fn focus_details(&self, from: &dyn Holder, token: &str, continuous: bool, tag: Option<&str>) -> Result<Option<FocusDetails>, String> {
         let db = if continuous { FocusDatabase::Continuous } else { FocusDatabase::National };
         let focuses = self.focuses_in(from, continuous)?;
@@ -770,6 +774,10 @@ mod source {
     use super::{NO_IDEA_NAMES, Recorded, refused};
 
     impl DefinitionSource for Recorded {
+        fn recorded_stack(&self) -> Option<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
+            self.content.stack().ok().map(|stack| stack as std::sync::Arc<dyn std::any::Any + Send + Sync>)
+        }
+
         fn idea(&self, token: &str) -> Result<Option<Idea>, String> {
             self.decoded.idea(&*self.content, token)
         }
@@ -848,6 +856,10 @@ mod source {
 
         fn sub_unit(&self, token: &str) -> Result<Option<SubUnit>, String> {
             self.decoded.sub_unit(&*self.content, token)
+        }
+
+        fn sub_unit_name(&self, index: u32) -> Result<Option<String>, String> {
+            self.decoded.sub_unit_name(&*self.content, index)
         }
 
         fn equipment_archetype(&self, _token: &str) -> Result<Option<String>, String> {

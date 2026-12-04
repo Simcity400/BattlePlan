@@ -1,5 +1,6 @@
 pub mod contracts;
 pub mod contracts_view;
+pub mod detail;
 pub mod inventory;
 pub mod inventory_view;
 pub mod ledger;

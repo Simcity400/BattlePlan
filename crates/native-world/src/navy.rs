@@ -12,6 +12,7 @@ use views::{Beside, Family, OptionKind, OptionSpec, Options, Param, Population, 
 use widget_bars::{BarsModel, Bind, Parts};
 use widget_core::model::{Cell, Table, Valid};
 
+pub const DETAIL: &str = "naval:management";
 pub const ABSENT: &str = "NavyTotals holds no row for this country at this hour";
 pub const DECIMALS: u8 = 5;
 
@@ -98,7 +99,7 @@ pub fn measured(options: &Options) -> Measured {
 
 fn race_bind(o: &Options) -> Bind {
     let m = measured(o);
-    Bind { ranks: true, label: Some(Arc::from(m.label)), unit: Some(Arc::from(m.unit)), ..views::common::countries(Bind::race_with_parts(SHIPS.key, Parts::Prefix(PART.into())), o) }
+    Bind { ranks: true, detail: Some(Arc::from(DETAIL)), label: Some(Arc::from(m.label)), unit: Some(Arc::from(m.unit)), ..views::common::countries(Bind::race_with_parts(SHIPS.key, Parts::Prefix(PART.into())), o) }
 }
 
 fn with_classes(table: &Table, beside: &Beside<'_>) -> Table {
