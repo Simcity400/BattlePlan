@@ -223,6 +223,7 @@ pub fn found_label(found: &Found) -> String {
         Found::Reading { quality, .. } => format!("{quality:?}").to_lowercase(),
         Found::Nothing => "nothing".to_owned(),
         Found::Outside => "outside".to_owned(),
+        Found::Gap(_) => "gap".to_owned(),
         Found::Failed(_) => "failed".to_owned(),
         Found::Damaged { .. } => "damaged".to_owned(),
     }

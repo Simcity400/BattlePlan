@@ -514,6 +514,7 @@ fn refusal(instance: &Instance, hour: i32, found: Found) -> Refused {
         Found::Reading { .. } => Refused::failed(format!("{instance} gave a reading this command does not know at hour {hour}")),
         Found::Nothing => Refused::failed(format!("{instance} {NOT_BAKED} at hour {}. {BUSY}.", dated(hour))),
         Found::Outside => Refused::asked(format!("Hour {} {OUTSIDE}", dated(hour))),
+        Found::Gap(gap) => Refused::failed(gap.reason.to_string()),
         Found::Failed(why) => Refused::failed(why),
         Found::Damaged { chunk, why, .. } => {
             Refused::failed(format!("A baked part of {instance} (hours {} to {}) is damaged: {why}. Open the campaign in BattlePlan, which rebuilds it, then read again", chunk.first(), chunk.last()))
@@ -528,8 +529,11 @@ pub struct TableReading {
 }
 
 pub fn table_at(store: &mut dyn Reads, instance: &Instance, hour: i32) -> Result<TableReading, Refused> {
-    let found = store.ask(instance, &request(hour, 0, None));
-    let Found::Reading { shows, quality, content: Content::Table(state) } = found else { return Err(refusal(instance, hour, found)) };
+    let (shows, quality, state) = match store.ask(instance, &request(hour, 0, None)) {
+        Found::Reading { shows, quality, content: Content::Table(state) } => (shows, quality, state),
+        Found::Gap(gap) => (hour, Quality::Exact, Arc::new(State::with_missing(widget_core::model::Table::default(), gap.reason))),
+        found => return Err(refusal(instance, hour, found)),
+    };
     if instance.descriptor.shape != Shape::Series {
         return Ok(TableReading { shows, quality, state });
     }
@@ -537,6 +541,7 @@ pub fn table_at(store: &mut dyn Reads, instance: &Instance, hour: i32) -> Result
         Found::Reading { content: Content::Table(held), .. } => Side::Read(held),
         Found::Nothing => Side::Without(Arc::from(format!("world.holders {NOT_BAKED} at this hour, so who held each slot is not known."))),
         Found::Failed(why) | Found::Damaged { why, .. } => Side::Without(Arc::from(why)),
+        Found::Gap(gap) => Side::Without(gap.reason),
         Found::Outside | Found::Reading { .. } => Side::Without(Arc::from("world.holders gave no table at this hour.")),
     };
     let named = views::series::label_every_row(&state, &Beside::new(std::slice::from_ref(&HOLDERS_READ), std::slice::from_ref(&side)));
