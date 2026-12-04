@@ -5,7 +5,7 @@ use dataset::stream_replay::{HistoryEvent, HistoryReplay, Run};
 use game_model::diplomacy::{incoming_first_pact, is_mutual_pact, pact_kind_order};
 use views::common::COUNTRY;
 use views::series::{LABELS, Labels};
-use views::{Base, Beside, Choose, Family, Gain, OptionKind, OptionSpec, Options, Program, Read, Side, Slice, Stepping, View};
+use views::{Base, Beside, Choices, Choose, Family, Gain, OptionKind, OptionSpec, Options, Program, Read, Side, Slice, Stepping, Unset, View};
 use widget_core::model::{Darkness, Paint, Valid};
 use widget_core::value::Reason;
 use widget_core::{Text, TextValue};
@@ -16,7 +16,19 @@ use crate::pacts::{PACT_KINDS, PACTS, pact_first, pact_kind, pact_second};
 pub const CHOOSE: &str = "Choose a country to see its diplomatic agreements.";
 pub const ENDED: OptionSpec = OptionSpec { name: "ended", label: "Ended agreements", kind: OptionKind::Toggle { default: true } };
 
-const OPTIONS: &[OptionSpec] = &[COUNTRY, ENDED];
+pub static KIND_CHOICES: Choices = Choices {
+    dataset: &PACT_KINDS,
+    key: "",
+    label: dataset::NAME.key,
+    art: None,
+    group: None,
+    choose: "Choose kinds",
+    find: "Find an agreement kind",
+    unset: Unset::Every,
+};
+pub const KINDS: OptionSpec = OptionSpec { name: "kinds", label: "Kinds", kind: OptionKind::Rows(&KIND_CHOICES) };
+
+const OPTIONS: &[OptionSpec] = &[COUNTRY, KINDS, ENDED];
 const READS: &[Read] = &[Read { dataset: &PACTS, params: &[] }, LABELS, Read { dataset: &PACT_KINDS, params: &[] }];
 const NOT_HISTORY: &str = "This timeline reads a history window, and its source answered another kind";
 const UNREASONED: &str = "The recording gives no reason.";
@@ -130,6 +142,7 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
     let countries = Labels::of(beside);
     let chosen = resolve_chosen(options, beside, &countries)?;
     let include_ended = options.toggle(ENDED.name);
+    let kinds: Vec<u32> = options.rows(KINDS.name).iter().filter_map(|key| key.strip_prefix('#')?.parse().ok()).collect();
     let first = slice.window.first;
     let hour = hour.min(slice.through).max(first);
 
@@ -146,6 +159,9 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
         let first_slot = pact_first(run.key);
         let second_slot = pact_second(run.key);
         let kind = pact_kind(run.key);
+        if !kinds.is_empty() && !kinds.contains(&kind) {
+            continue;
+        }
         let entry = if is_mutual_pact(kind) {
             if first_slot == chosen {
                 Some((Dir::Mutual, second_slot))
@@ -402,6 +418,14 @@ mod tests {
         ]).unwrap();
         let filtered = project(&active_only, &Slice { window: Arc::clone(&window), through: 6 }, &beside, 6).unwrap();
         assert!(filtered.lanes.position(&RowKey::new(format!("pact:{GUARANTEE}:in:3"))).is_none(), "ended guarantee hidden when ended=false");
+
+        let guarantees = DEFAULT.options(vec![
+            ("country".into(), OptionValue::Country(Some(Arc::from("KQA")))),
+            ("kinds".into(), OptionValue::Rows(vec![Arc::from(format!("#{GUARANTEE}"))])),
+        ]).unwrap();
+        let kinds = project(&guarantees, &Slice { window: Arc::clone(&window), through: 6 }, &beside, 6).unwrap();
+        let groups: Vec<&str> = kinds.lanes.rows().iter().map(|r| r.key.as_str()).filter(|k| k.starts_with("kind:") && k.matches(':').count() == 1).collect();
+        assert_eq!(groups, [format!("kind:{GUARANTEE}")], "only the chosen kinds are drawn");
 
         let mut stepped = project(&opts, &Slice { window: Arc::clone(&window), through: 3 }, &beside, 3).unwrap();
         step(&opts, &Slice { window: Arc::clone(&window), through: 6 }, &beside, &mut stepped, &gains, 6).unwrap();
