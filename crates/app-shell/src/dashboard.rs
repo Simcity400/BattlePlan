@@ -1,8 +1,13 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use app_state::layout::{PageId, Placement, PlacementId};
 use app_state::session::RecordingId;
-use dashboard_engine::{Clock, Damage, Delivery, FrameStats, Input, Page, Progress, Request, SourceId, Wanted};
+use dashboard_engine::live::At;
+use dashboard_engine::{Clock, Damage, Delivery, ExactState, FrameStats, Input, Missing, Outstanding, Page, Participant, Progress, Question, Rejected, Reply, Request, SourceId, Wanted};
+use video_export::readiness::{self, Readiness, Wait};
+use video_export::schedule::frame_plan::{Absence, ParticipantState, PlacementKey, PlannedFrame};
+use video_export::FrameKey;
 use dataset::Instance;
 use playback_clock::{Extent, Sample};
 use scene_marks::{Fades, Patch, Rect};
@@ -113,6 +118,33 @@ fn time_bind(mode: app_state::layout::TimeMode) -> dashboard_engine::TimeBind {
     }
 }
 
+enum Resolved {
+    Engine(Box<(dashboard_engine::Placement, dashboard_engine::Presentation, dashboard_engine::TimeBind)>),
+    Alone(Box<Panel<Bars>>),
+}
+
+fn resolve(content: &Content, placement: &Placement, rect: Rect) -> (String, Resolved) {
+    let effective = content.effective_options.get(&placement.id).unwrap_or(&placement.options);
+    let presentation = content.presentations.get(&placement.id).cloned().unwrap_or_default();
+    let built = crate::catalogue::find(&placement.view).map(|view| (view, crate::catalogue::options(view, effective)));
+    let elsewhere = matches!(placement.reads, app_state::layout::Reads::Role(role) if role != content.role);
+    let titled = |view: &dashboard_engine::Placement| placement.title.clone().unwrap_or_else(|| view.view.title.to_owned());
+    let lone = |title: String, why: String| {
+        let panel = alone(&title, &presentation, why, rect);
+        (title, Resolved::Alone(Box::new(panel)))
+    };
+    match (built, content.unavailable.get(&placement.id)) {
+        (Some((view, _)), _) if elsewhere => lone(placement.title.clone().unwrap_or_else(|| view.title.to_owned()), ASSIGNED.to_owned()),
+        (Some((view, _)), Some(why)) => lone(placement.title.clone().unwrap_or_else(|| view.title.to_owned()), why.clone()),
+        (Some((view, Ok(options))), None) => {
+            let built = dashboard_engine::Placement { key: u64::from(placement.id.0), view, options, rect };
+            (titled(&built), Resolved::Engine(Box::new((built, presentation.clone(), time_bind(placement.time)))))
+        }
+        (Some((view, Err(why))), None) => lone(placement.title.clone().unwrap_or_else(|| view.title.to_owned()), why),
+        (None, _) => lone(placement.title.clone().unwrap_or_else(|| placement.view.kind.clone()), NOT_BUILT.to_owned()),
+    }
+}
+
 pub fn aggregate(progress: &[(Instance, Progress)]) -> Progress {
     let mut counted: Vec<&Instance> = Vec::with_capacity(progress.len());
     let mut sum = Progress::default();
@@ -199,38 +231,15 @@ impl Dashboard {
         let mut times = Vec::new();
         for placement in &content.placements {
             let Some(rect) = rects.get(&placement.id).copied() else { continue };
-            let effective = content.effective_options.get(&placement.id).unwrap_or(&placement.options);
-            let presentation = content.presentations.get(&placement.id).cloned().unwrap_or_default();
-            let built = crate::catalogue::find(&placement.view).map(|view| (view, crate::catalogue::options(view, effective)));
-            let elsewhere = matches!(placement.reads, app_state::layout::Reads::Role(role) if role != content.role);
-            let (title, drawn) = match (built, content.unavailable.get(&placement.id)) {
-                (Some((view, _)), _) if elsewhere => {
-                    let title = placement.title.clone().unwrap_or_else(|| view.title.to_owned());
-                    let panel = alone(&title, &presentation, ASSIGNED.to_owned(), rect);
-                    (title, Drawn::Alone(Box::new(panel)))
-                }
-                (Some((view, _)), Some(why)) => {
-                    let title = placement.title.clone().unwrap_or_else(|| view.title.to_owned());
-                    let panel = alone(&title, &presentation, why.clone(), rect);
-                    (title, Drawn::Alone(Box::new(panel)))
-                }
-                (Some((view, Ok(options))), None) => {
-                    engine.push(dashboard_engine::Placement { key: u64::from(placement.id.0), view, options, rect });
-                    let title = placement.title.clone().unwrap_or_else(|| view.title.to_owned());
+            let (title, drawn) = match resolve(content, placement, rect) {
+                (title, Resolved::Engine(resolved)) => {
+                    let (built, presentation, time) = *resolved;
+                    engine.push(built);
                     presentations.push(presentation);
-                    times.push(time_bind(placement.time));
+                    times.push(time);
                     (title, Drawn::Engine(engine.len() - 1))
                 }
-                (Some((view, Err(why))), None) => {
-                    let title = placement.title.clone().unwrap_or_else(|| view.title.to_owned());
-                    let panel = alone(&title, &presentation, why, rect);
-                    (title, Drawn::Alone(Box::new(panel)))
-                }
-                (None, _) => {
-                    let title = placement.title.clone().unwrap_or_else(|| placement.view.kind.clone());
-                    let panel = alone(&title, &presentation, NOT_BUILT.to_owned(), rect);
-                    (title, Drawn::Alone(Box::new(panel)))
-                }
+                (title, Resolved::Alone(panel)) => (title, Drawn::Alone(panel)),
             };
             let reuse = matches!(drawn, Drawn::Engine(_)).then(|| kept.remove(&placement.id)).flatten();
             let id = match reuse {
@@ -643,6 +652,209 @@ impl Dashboard {
             (Some(Drawn::Engine(index)), Some(page)) => page.retry(*index),
             _ => false,
         }
+    }
+}
+
+pub const NO_FRAME: &str = "No export frame was begun on this page";
+pub const ANOTHER_FRAME: &str = "Readiness was asked for another frame than the one begun on this page";
+
+pub struct Settled {
+    pub key: FrameKey,
+    pub missing: Vec<readiness::Missing>,
+}
+
+struct Exported {
+    key: u64,
+    drawn: Drawn,
+    id: WidgetId,
+}
+
+pub struct Export {
+    page: Page,
+    widgets: Vec<Exported>,
+    key: Option<FrameKey>,
+    motion: (f32, f32, bool),
+    posed: bool,
+    missing: Vec<readiness::Missing>,
+    questions: Vec<Question>,
+}
+
+impl Export {
+    pub fn new(placements: Vec<dashboard_engine::Placement>, times: Vec<dashboard_engine::TimeBind>, presentations: Vec<dashboard_engine::Presentation>, extent: timeline::Span, renderer: &mut Renderer) -> Result<Self, String> {
+        let mut widgets = Vec::with_capacity(placements.len());
+        for (index, placement) in placements.iter().enumerate() {
+            let id = renderer.add_widget(scene_render::Placement { rect: placement.rect, layer: Layer::Page }).map_err(|error| error.to_string())?;
+            widgets.push(Exported { key: placement.key, drawn: Drawn::Engine(index), id });
+        }
+        let mut page = Page::new(placements, extent).map_err(|error| error.to_string())?;
+        present(&mut page, presentations, times);
+        Ok(Self { page, widgets, key: None, motion: (0.0, f32::INFINITY, false), posed: false, missing: Vec::new(), questions: Vec::new() })
+    }
+
+    pub fn of(content: &Content, rects: &BTreeMap<PlacementId, Rect>, renderer: &mut Renderer) -> Result<Self, String> {
+        let span = timeline::Span::new(content.extent.first, content.extent.last).ok_or("The shown history holds no hours.")?;
+        let (mut engine, mut presentations, mut times, mut alone) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for placement in &content.placements {
+            let Some(rect) = rects.get(&placement.id).copied() else { continue };
+            match resolve(content, placement, rect).1 {
+                Resolved::Engine(resolved) => {
+                    let (built, presentation, time) = *resolved;
+                    engine.push(built);
+                    presentations.push(presentation);
+                    times.push(time);
+                }
+                Resolved::Alone(panel) => alone.push((u64::from(placement.id.0), rect, panel)),
+            }
+        }
+        let mut export = Self::new(engine, times, presentations, span, renderer)?;
+        for (key, rect, panel) in alone {
+            let id = renderer.add_widget(scene_render::Placement { rect, layer: Layer::Page }).map_err(|error| error.to_string())?;
+            export.widgets.push(Exported { key, drawn: Drawn::Alone(panel), id });
+        }
+        Ok(export)
+    }
+
+    pub fn begin(&mut self, frame: &PlannedFrame) -> Vec<Question> {
+        self.key = Some(frame.key);
+        self.posed = false;
+        self.missing.clear();
+        self.questions.clear();
+        let mut participants = Vec::new();
+        let (mut playing, mut interval, mut reset) = (false, f32::INFINITY, false);
+        for planned in &frame.participants {
+            let at = |hour: i32| At { revision: planned.revision, line: planned.line, hour };
+            let participant = match &planned.state {
+                ParticipantState::Ready(sample) => {
+                    playing |= sample.motion.playing;
+                    reset |= sample.motion.reset_continuity;
+                    if sample.motion.hours_per_second > 0.0 {
+                        interval = (1.0 / sample.motion.hours_per_second) as f32;
+                    }
+                    Participant::Read { at: at(sample.source_hour), next: sample.next_pose_hour.map(at), fraction: sample.pose_fraction as f32 }
+                }
+                ParticipantState::Absent(absent) => {
+                    self.missing.push(readiness::Missing { placement: planned.placement, hour: absent.source_hour, absence: absent.absence });
+                    let missing = match absent.absence {
+                        Absence::Gap { first, last } => Missing::Gap { first, last },
+                        Absence::Outside { first, last } => Missing::Outside { first, last },
+                    };
+                    Participant::Absent { hour: absent.source_hour, missing }
+                }
+            };
+            participants.push((planned.placement.0, participant));
+        }
+        self.motion = (frame.virtual_time.dt_seconds as f32, interval, reset);
+        self.page.exact(frame.key.generation, playing, participants);
+        self.page.exact_questions()
+    }
+
+    pub fn questions(&mut self) -> Vec<Question> {
+        std::mem::take(&mut self.questions)
+    }
+
+    pub fn answer(&mut self, question: &Question, reply: Reply) -> Result<(), Rejected> {
+        self.page.exact_answer(question, reply)
+    }
+
+    pub fn wanted_art(&self) -> Vec<Arc<str>> {
+        let mut out: Vec<Arc<str>> = Vec::new();
+        for widget in &self.widgets {
+            let Drawn::Engine(index) = widget.drawn else { continue };
+            for handle in self.page.hosted(index).wants() {
+                if !out.contains(handle) {
+                    out.push(Arc::clone(handle));
+                }
+            }
+        }
+        out
+    }
+
+    pub fn body(&self, key: u64) -> Option<&Body> {
+        let widget = self.widgets.iter().find(|widget| widget.key == key)?;
+        Some(match &widget.drawn {
+            Drawn::Engine(index) => self.page.hosted(*index).body(),
+            Drawn::Alone(panel) => panel.body(),
+        })
+    }
+
+    pub fn ready(&mut self, key: &FrameKey, cx: &Ctx<'_>, renderer: &mut Renderer) -> Readiness<Settled> {
+        let failed = |name: &str| Readiness::Failed(vec![readiness::Failed { placement: None, name: name.to_owned() }]);
+        let Some(held) = self.key else { return failed(NO_FRAME) };
+        if held != *key {
+            return failed(ANOTHER_FRAME);
+        }
+        let (dt, interval, reset) = self.motion;
+        if let Err(why) = self.update(cx, 0.0, interval, reset, renderer) {
+            return failed(&why);
+        }
+        self.questions.extend(self.page.exact_questions());
+        match self.page.exact_state() {
+            ExactState::Cancelled => return Readiness::Cancelled,
+            ExactState::Outstanding(outstanding) => {
+                let placement = |key: u64| PlacementKey(key);
+                let named: Vec<readiness::Failed> = outstanding.iter().filter_map(|(key, held)| match held {
+                    Outstanding::Failed(name) => Some(readiness::Failed { placement: Some(placement(*key)), name: name.clone() }),
+                    _ => None,
+                }).collect();
+                if !named.is_empty() {
+                    return Readiness::Failed(named);
+                }
+                return Readiness::Waiting(outstanding.into_iter().filter_map(|(key, held)| {
+                    let on = match held {
+                        Outstanding::Answer(hour) => Wait::Answer { hour },
+                        Outstanding::Side(hour) => Wait::Side { hour },
+                        Outstanding::NextPose(hour) => Wait::NextPose { hour },
+                        Outstanding::Picture(hour) => Wait::Picture { hour },
+                        Outstanding::Failed(_) => return None,
+                    };
+                    Some(readiness::Waiting { placement: placement(key), on })
+                }).collect());
+            }
+            ExactState::Settled => {}
+        }
+        let mut art = Vec::new();
+        for widget in &self.widgets {
+            let Drawn::Engine(index) = widget.drawn else { continue };
+            for handle in self.page.hosted(index).wants().iter().filter(|handle| cx.art.sprite(handle).is_none()) {
+                art.push(readiness::Waiting { placement: PlacementKey(widget.key), on: Wait::Art(Arc::clone(handle)) });
+            }
+        }
+        if !art.is_empty() {
+            return Readiness::Waiting(art);
+        }
+        if !std::mem::replace(&mut self.posed, true)
+            && let Err(why) = self.update(cx, dt, interval, reset, renderer)
+        {
+            return failed(&why);
+        }
+        Readiness::Ready(Settled { key: held, missing: self.missing.clone() })
+    }
+
+    fn update(&mut self, cx: &Ctx<'_>, dt: f32, interval: f32, reset: bool, renderer: &mut Renderer) -> Result<(), String> {
+        let mut failed = None;
+        let ids: Vec<(usize, WidgetId)> = self.widgets.iter().filter_map(|widget| match widget.drawn {
+            Drawn::Engine(at) => Some((at, widget.id)),
+            Drawn::Alone(_) => None,
+        }).collect();
+        self.page.exact_update(cx, dt, interval, reset, |at, patch| {
+            if let Some((_, id)) = ids.iter().find(|(index, _)| *index == at)
+                && let Err(error) = renderer.apply(*id, &patch)
+            {
+                failed.get_or_insert(error.to_string());
+            }
+        });
+        for widget in &mut self.widgets {
+            if let Drawn::Alone(panel) = &mut widget.drawn {
+                panel.rebuild(cx, Fades::NONE);
+                panel.pose(cx, &widget_core::pose::Clock::still(0.0));
+                let patch = panel.patch();
+                drop(panel.recycle());
+                if let Err(error) = renderer.apply(widget.id, &patch) {
+                    failed.get_or_insert(error.to_string());
+                }
+            }
+        }
+        failed.map_or(Ok(()), Err)
     }
 }
 

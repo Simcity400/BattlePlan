@@ -1,24 +1,18 @@
 use crate::AUDIO_SAMPLE_RATE;
 use crate::schedule::{
-    CadenceInfo, CutNotice, FrameKind, FrameSchedule, OwnedFrameCursor, RecordedStretch,
-    ScheduleRequest, ScheduleSummary, ScheduledFrame, UnheldGap, build_schedule,
-    fold_shared_loads, merge_recorded_tracks, merge_unheld_gaps,
+    CadenceInfo, CutNotice, FrameKind, FrameSchedule, Gap, GapKind, OwnedFrameCursor, Piece,
+    ScheduleRequest, ScheduleSummary, ScheduledFrame, Span, build_schedule, cover,
 };
 use playback_clock::{Extent, Sample};
+use recording::{Line, LineId, Revision};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-const DEFAULT_GAP_REASON: &str =
-    "Not recorded: this play happened while the recorder wasn't watching";
-const OUTSIDE_RECORDING_REASON: &str = "The hour is outside the recorded history";
 const GUI_CUT_MIN_SECONDS: f64 = 0.25;
 const GUI_CUT_MAX_SECONDS: f64 = 5.0;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct HistoryId(pub u64);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct TrackId(pub u64);
@@ -26,33 +20,54 @@ pub struct TrackId(pub u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct PlacementKey(pub u64);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct WorkToken(pub u64);
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct Work {
+    pub job: u64,
+    pub generation: u64,
+}
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum FrameKeyKind {
+    #[default]
+    Screen,
     Recorded,
     GapCard,
     SkipCutCard,
     Still,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct FrameKey {
-    pub work: WorkToken,
+    pub job: u64,
+    pub generation: u64,
     pub frame_index: u64,
+    pub kind: FrameKeyKind,
     pub axis_hour: Option<i32>,
     pub fraction_bits: u64,
-    pub kind: FrameKeyKind,
 }
 
 impl FrameKey {
-    pub fn fraction(self) -> f64 {
-        f64::from_bits(self.fraction_bits)
+    pub fn new(work: Work, frame_index: u64, kind: FrameKeyKind, axis_hour: Option<i32>, fraction: f64) -> Self {
+        Self {
+            job: work.job,
+            generation: work.generation,
+            frame_index,
+            kind,
+            axis_hour,
+            fraction_bits: canonical_fraction_bits(fraction),
+        }
     }
 
-    pub fn with_work(self, work: WorkToken) -> Self {
-        Self { work, ..self }
+    pub fn screen(frame_index: u64) -> Self {
+        Self::new(Work::default(), frame_index, FrameKeyKind::Screen, None, 0.0)
+    }
+
+    pub fn work(self) -> Work {
+        Work { job: self.job, generation: self.generation }
+    }
+
+    pub fn fraction(self) -> f64 {
+        f64::from_bits(self.fraction_bits)
     }
 }
 
@@ -126,13 +141,10 @@ pub enum EffectiveTimeMode {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourceTrack {
     pub id: TrackId,
-    pub history: HistoryId,
-    pub branch: u64,
+    pub revision: Revision,
+    pub line: Line,
     pub label: String,
     pub offset: i32,
-    pub extent: Extent,
-    pub stretches: Vec<RecordedStretch>,
-    pub unheld: Vec<UnheldGap>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -227,23 +239,7 @@ pub enum PlanError {
     EmptyParticipantTracks {
         placement: PlacementKey,
     },
-    InvalidExtent {
-        track: TrackId,
-        first: i32,
-        last: i32,
-    },
     InvalidStretch {
-        track: TrackId,
-        first: i32,
-        last: i32,
-    },
-    StretchOutsideExtent {
-        track: TrackId,
-        first: i32,
-        last: i32,
-        extent: Extent,
-    },
-    InvalidGap {
         track: TrackId,
         first: i32,
         last: i32,
@@ -324,19 +320,8 @@ impl fmt::Display for PlanError {
             Self::EmptyParticipantTracks { placement } => {
                 write!(f, "Participant placement {} has no bound tracks", placement.0)
             }
-            Self::InvalidExtent { track, first, last } => {
-                write!(f, "Track {} has inverted extent {first}..={last}", track.0)
-            }
             Self::InvalidStretch { track, first, last } => {
-                write!(f, "Track {} has inverted stretch {first}..={last}", track.0)
-            }
-            Self::StretchOutsideExtent { track, first, last, extent } => write!(
-                f,
-                "Track {} stretch {first}..={last} lies outside extent {}..={}",
-                track.0, extent.first, extent.last
-            ),
-            Self::InvalidGap { track, first, last } => {
-                write!(f, "Track {} has inverted unheld gap {first}..={last}", track.0)
+                write!(f, "Track {} has a stretch {first}..={last} that is inverted or out of order", track.0)
             }
             Self::InvalidWindow { placement, track, first, last } => write!(
                 f,
@@ -409,12 +394,16 @@ pub struct ParticipantSample {
     pub crossed_gap: Option<CutNotice>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Absence {
+    Gap { first: i32, last: i32 },
+    Outside { first: i32, last: i32 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ParticipantAbsence {
     pub source_hour: i32,
-    pub gap_first: i32,
-    pub gap_last: i32,
-    pub reason: String,
+    pub absence: Absence,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -427,8 +416,8 @@ pub enum ParticipantState {
 pub struct PlannedParticipant {
     pub placement: PlacementKey,
     pub track: TrackId,
-    pub history: HistoryId,
-    pub branch: u64,
+    pub revision: Revision,
+    pub line: LineId,
     pub policy: ViewWindowPolicy,
     pub effective_mode: EffectiveTimeMode,
     pub state: ParticipantState,
@@ -468,9 +457,9 @@ impl PlannedFrame {
 
     pub fn same_render_inputs(&self, other: &Self) -> bool {
         self.key.frame_index == other.key.frame_index
+            && self.key.kind == other.key.kind
             && self.key.axis_hour == other.key.axis_hour
             && self.key.fraction_bits == other.key.fraction_bits
-            && self.key.kind == other.key.kind
             && self.scheduled == other.scheduled
             && self.virtual_time == other.virtual_time
             && self.is_still == other.is_still
@@ -497,13 +486,12 @@ pub struct PlanSummary {
 #[derive(Clone, Debug)]
 struct ResolvedTrack {
     id: TrackId,
-    history: HistoryId,
-    branch: u64,
+    revision: Revision,
+    line: LineId,
     label: String,
     offset: i32,
     extent: Extent,
-    stretches: Vec<RecordedStretch>,
-    unheld: Vec<UnheldGap>,
+    stretches: Vec<Piece>,
 }
 
 impl ResolvedTrack {
@@ -522,93 +510,38 @@ impl ResolvedTrack {
     }
 
     fn absence_at(&self, source_hour: i32) -> ParticipantAbsence {
-        if let Some(gap) = self
-            .unheld
-            .iter()
-            .find(|gap| gap.first <= source_hour && source_hour <= gap.last)
-        {
-            return ParticipantAbsence {
-                source_hour,
-                gap_first: gap.first,
-                gap_last: gap.last,
-                reason: gap.reason.clone(),
-            };
-        }
-        if source_hour < self.extent.first || source_hour > self.extent.last {
-            return ParticipantAbsence {
-                source_hour,
-                gap_first: source_hour,
-                gap_last: source_hour,
-                reason: OUTSIDE_RECORDING_REASON.to_owned(),
-            };
-        }
         let next_idx = self.stretches.partition_point(|stretch| stretch.last < source_hour);
-        let gap_first = if next_idx > 0 {
-            self.stretches[next_idx - 1].last.saturating_add(1)
-        } else {
-            self.extent.first
+        let absence = match (next_idx.checked_sub(1).map(|idx| self.stretches[idx]), self.stretches.get(next_idx)) {
+            (Some(before), Some(after)) if after.first > source_hour => Absence::Gap {
+                first: before.last + 1,
+                last: after.first - 1,
+            },
+            _ => Absence::Outside {
+                first: self.extent.first,
+                last: self.extent.last,
+            },
         };
-        let gap_last = self
-            .stretches
-            .get(next_idx)
-            .map_or(self.extent.last, |stretch| stretch.first.saturating_sub(1));
-        ParticipantAbsence {
-            source_hour,
-            gap_first: gap_first.min(source_hour),
-            gap_last: gap_last.max(source_hour),
-            reason: DEFAULT_GAP_REASON.to_owned(),
-        }
+        ParticipantAbsence { source_hour, absence }
     }
 
     fn traversed_gap_notice(&self, prev_hour: i32, next_hour: i32) -> Option<CutNotice> {
         if next_hour <= prev_hour {
             return None;
         }
-        let mut first_gap: Option<&UnheldGap> = None;
-        let mut last_gap: Option<&UnheldGap> = None;
-        let mut omitted = 0u64;
-        for gap in &self.unheld {
-            if gap.first > prev_hour && gap.last < next_hour {
-                if first_gap.is_none() {
-                    first_gap = Some(gap);
-                }
-                last_gap = Some(gap);
-                omitted = omitted.saturating_add((i64::from(gap.last) - i64::from(gap.first) + 1) as u64);
-            }
-        }
-        if let (Some(first), Some(last)) = (first_gap, last_gap) {
-            return Some(CutNotice {
-                from_hour: first.first.saturating_sub(1),
-                to_hour: last.last.saturating_add(1),
-                omitted_hours: omitted.min(u64::from(u32::MAX)) as u32,
-                reason: first.reason.clone(),
-            });
-        }
         let prev_idx = self.stretch_index_at(prev_hour)?;
         let next_idx = self.stretch_index_at(next_hour)?;
-        if next_idx <= prev_idx {
-            return None;
-        }
-        let mut implicit_first: Option<i32> = None;
-        let mut implicit_last: Option<i32> = None;
-        let mut implicit_omitted = 0u64;
-        for pair in self.stretches[prev_idx..=next_idx].windows(2) {
-            let gap_start = i64::from(pair[0].last) + 1;
-            let gap_end = i64::from(pair[1].first) - 1;
-            if gap_start <= gap_end {
-                if implicit_first.is_none() {
-                    implicit_first = Some(gap_start as i32);
-                }
-                implicit_last = Some(gap_end as i32);
-                implicit_omitted = implicit_omitted.saturating_add((gap_end - gap_start + 1) as u64);
-            }
-        }
-        let (first, last) = (implicit_first?, implicit_last?);
+        let holes: Vec<(i64, i64)> = self.stretches.get(prev_idx..=next_idx)?
+            .windows(2)
+            .map(|pair| (i64::from(pair[0].last) + 1, i64::from(pair[1].first) - 1))
+            .filter(|(first, last)| first <= last)
+            .collect();
+        let (first, last) = (holes.first()?.0, holes.last()?.1);
+        let omitted: i64 = holes.iter().map(|(first, last)| last - first + 1).sum();
         Some(CutNotice {
-            from_hour: first.saturating_sub(1),
-            to_hour: last.saturating_add(1),
-            omitted_hours: implicit_omitted.min(u64::from(u32::MAX)) as u32,
-            reason: DEFAULT_GAP_REASON.to_owned(),
+            from_hour: (first - 1) as i32,
+            to_hour: (last + 1) as i32,
+            omitted_hours: omitted.clamp(0, i64::from(u32::MAX)) as u32,
+            kind: GapKind::Recording,
         })
     }
 }
@@ -634,8 +567,8 @@ struct ResolvedSlot {
 pub struct FramePlan {
     summary: PlanSummary,
     schedule: FrameSchedule,
-    axis_stretches: Vec<RecordedStretch>,
-    axis_gaps: Vec<UnheldGap>,
+    axis_stretches: Vec<Span>,
+    axis_gaps: Vec<Gap>,
     tracks: Vec<ResolvedTrack>,
     slots: Vec<ResolvedSlot>,
     reduced_motion: bool,
@@ -732,8 +665,7 @@ impl FramePlan {
         )?;
         let schedule = build_schedule(&axis_stretches, &axis_gaps, &request.schedule).map_err(
             |err| {
-                let msg = err.to_string();
-                if msg.contains("no recorded hours") {
+                if err.to_string().contains("no recorded hours") {
                     PlanError::NoRecordedHours {
                         label: "selected time range".to_owned(),
                     }
@@ -859,11 +791,11 @@ impl FramePlan {
         &self.schedule
     }
 
-    pub fn axis_stretches(&self) -> &[RecordedStretch] {
+    pub fn axis_stretches(&self) -> &[Span] {
         &self.axis_stretches
     }
 
-    pub fn axis_gaps(&self) -> &[UnheldGap] {
+    pub fn axis_gaps(&self) -> &[Gap] {
         &self.axis_gaps
     }
 
@@ -871,14 +803,14 @@ impl FramePlan {
         self.summary.is_still
     }
 
-    pub fn video_cursor(&self, work: WorkToken) -> Result<FramePlanCursor, PlanError> {
+    pub fn video_cursor(&self, work: Work) -> Result<FramePlanCursor, PlanError> {
         if self.is_still() {
             return Err(PlanError::CursorModeMismatch { expected: "video" });
         }
         Ok(FramePlanCursor::new(self.clone(), work, None))
     }
 
-    pub fn still_cursor(&self, work: WorkToken) -> Result<FramePlanCursor, PlanError> {
+    pub fn still_cursor(&self, work: Work) -> Result<FramePlanCursor, PlanError> {
         if !self.is_still() {
             return Err(PlanError::CursorModeMismatch { expected: "still" });
         }
@@ -919,7 +851,7 @@ impl FramePlan {
     pub fn preview_cursor(
         &self,
         target: PreviewTarget,
-        work: WorkToken,
+        work: Work,
     ) -> Result<PreviewPlanCursor, PlanError> {
         let target_index = self.resolve_preview_index(target)?;
         Ok(PreviewPlanCursor {
@@ -941,7 +873,7 @@ struct SlotCursorState {
 #[derive(Clone, Debug)]
 pub struct FramePlanCursor {
     plan: FramePlan,
-    work: WorkToken,
+    work: Work,
     schedule_cursor: OwnedFrameCursor,
     stop_after_index: Option<u64>,
     emitted: u64,
@@ -950,7 +882,7 @@ pub struct FramePlanCursor {
 }
 
 impl FramePlanCursor {
-    fn new(plan: FramePlan, work: WorkToken, stop_after_index: Option<u64>) -> Self {
+    fn new(plan: FramePlan, work: Work, stop_after_index: Option<u64>) -> Self {
         let schedule_cursor = plan.schedule.clone().into_cursor();
         let slot_states = vec![SlotCursorState::default(); plan.slots.len()];
         Self {
@@ -964,7 +896,7 @@ impl FramePlanCursor {
         }
     }
 
-    pub fn work(&self) -> WorkToken {
+    pub fn work(&self) -> Work {
         self.work
     }
 
@@ -1037,36 +969,24 @@ impl FramePlanCursor {
                 } else {
                     FrameKeyKind::Recorded
                 };
-                let key = FrameKey {
-                    work: self.work,
-                    frame_index: scheduled.frame_index,
-                    axis_hour: Some(*hour),
-                    fraction_bits: canonical_fraction_bits(*fraction),
-                    kind,
-                };
+                let key = FrameKey::new(self.work, scheduled.frame_index, kind, Some(*hour), *fraction);
                 let participants = self.build_participants(*hour, *fraction, is_still)?;
                 (key, !is_still, participants)
             }
             FrameKind::GapCard { hour, .. } => {
                 self.mark_following_gap();
-                let key = FrameKey {
-                    work: self.work,
-                    frame_index: scheduled.frame_index,
-                    axis_hour: Some(*hour),
-                    fraction_bits: canonical_fraction_bits(0.0),
-                    kind: FrameKeyKind::GapCard,
-                };
+                let key = FrameKey::new(self.work, scheduled.frame_index, FrameKeyKind::GapCard, Some(*hour), 0.0);
                 (key, false, Vec::new())
             }
-            FrameKind::SkipCutCard(_) => {
+            FrameKind::SkipCutCard(cut) => {
                 self.mark_following_gap();
-                let key = FrameKey {
-                    work: self.work,
-                    frame_index: scheduled.frame_index,
-                    axis_hour: None,
-                    fraction_bits: canonical_fraction_bits(0.0),
-                    kind: FrameKeyKind::SkipCutCard,
-                };
+                let key = FrameKey::new(
+                    self.work,
+                    scheduled.frame_index,
+                    FrameKeyKind::SkipCutCard,
+                    Some(cut.from_hour.saturating_add(1)),
+                    0.0,
+                );
                 (key, false, Vec::new())
             }
         };
@@ -1172,7 +1092,7 @@ impl FramePlanCursor {
                             };
                             let playing = !is_still && position < f64::from(track.extent.last);
                             let sample = Sample {
-                                branch: track.branch,
+                                branch: track.line.0,
                                 position,
                                 playing,
                                 hours_per_second: hps,
@@ -1237,7 +1157,7 @@ impl FramePlanCursor {
                         let clamped_pos =
                             f64::from(source_hour.clamp(track.extent.first, track.extent.last));
                         let sample = Sample {
-                            branch: track.branch,
+                            branch: track.line.0,
                             position: clamped_pos,
                             playing: false,
                             hours_per_second: hps,
@@ -1271,8 +1191,8 @@ impl FramePlanCursor {
             out.push(PlannedParticipant {
                 placement: slot.placement,
                 track: track.id,
-                history: track.history,
-                branch: track.branch,
+                revision: track.revision,
+                line: track.line,
                 policy: slot.policy,
                 effective_mode,
                 state: participant_state,
@@ -1301,7 +1221,7 @@ pub struct PreviewPlanCursor {
 }
 
 impl PreviewPlanCursor {
-    pub fn work(&self) -> WorkToken {
+    pub fn work(&self) -> Work {
         self.inner.work()
     }
 
@@ -1351,51 +1271,37 @@ fn resolve_tracks(
         if map.contains_key(&track.id) {
             return Err(PlanError::DuplicateTrack { track: track.id });
         }
-        if track.extent.first > track.extent.last {
-            return Err(PlanError::InvalidExtent {
-                track: track.id,
-                first: track.extent.first,
-                last: track.extent.last,
-            });
-        }
-        for stretch in &track.stretches {
-            if stretch.first > stretch.last {
+        let mut stretches: Vec<Piece> = Vec::with_capacity(track.line.stretches.len());
+        let mut previous: Option<&recording::Stretch> = None;
+        for stretch in track.line.stretches.iter() {
+            if stretch.first > stretch.last || previous.is_some_and(|before| stretch.first <= before.last) {
                 return Err(PlanError::InvalidStretch {
                     track: track.id,
                     first: stretch.first,
                     last: stretch.last,
                 });
             }
-            if stretch.first < track.extent.first || stretch.last > track.extent.last {
-                return Err(PlanError::StretchOutsideExtent {
-                    track: track.id,
-                    first: stretch.first,
-                    last: stretch.last,
-                    extent: track.extent,
-                });
-            }
+            stretches.push(Piece {
+                first: stretch.first,
+                last: stretch.last,
+                joined: previous.is_some_and(|before| before.run != stretch.run),
+            });
+            previous = Some(stretch);
         }
-        for gap in &track.unheld {
-            if gap.first > gap.last {
-                return Err(PlanError::InvalidGap {
-                    track: track.id,
-                    first: gap.first,
-                    last: gap.last,
-                });
-            }
-        }
-        let folded = fold_shared_loads(&track.stretches);
+        let (Some(head), Some(tail)) = (stretches.first(), stretches.last()) else {
+            return Err(PlanError::NoRecordedHours { label: track.label });
+        };
+        let extent = Extent { first: head.first, last: tail.last };
         let idx = resolved.len();
         map.insert(track.id, idx);
         resolved.push(ResolvedTrack {
             id: track.id,
-            history: track.history,
-            branch: track.branch,
+            revision: track.revision,
+            line: track.line.id,
             label: track.label,
             offset: track.offset,
-            extent: track.extent,
-            stretches: folded,
-            unheld: track.unheld,
+            extent,
+            stretches,
         });
     }
     Ok((resolved, map))
@@ -1490,61 +1396,28 @@ fn build_axis_coverage(
     track_map: &HashMap<TrackId, usize>,
     from_hour: i32,
     to_hour: i32,
-) -> Result<(Vec<RecordedStretch>, Vec<UnheldGap>), PlanError> {
-    let mut translated_stretches = Vec::with_capacity(coverage_ids.len());
-    let mut translated_gaps = Vec::with_capacity(coverage_ids.len());
+) -> Result<(Vec<Span>, Vec<Gap>), PlanError> {
+    let mut lines = Vec::with_capacity(coverage_ids.len());
     for &id in coverage_ids {
         let track = &tracks[track_map[&id]];
-        let mut axis_stretches = Vec::with_capacity(track.stretches.len());
+        let to_axis = |hour: i32| {
+            hour.checked_sub(track.offset).ok_or_else(|| PlanError::OffsetOverflow {
+                label: track.label.clone(),
+                base: hour,
+                offset: track.offset,
+            })
+        };
+        let mut pieces = Vec::with_capacity(track.stretches.len());
         for stretch in &track.stretches {
-            let first = stretch.first.checked_sub(track.offset).ok_or_else(|| {
-                PlanError::OffsetOverflow {
-                    label: track.label.clone(),
-                    base: stretch.first,
-                    offset: track.offset,
-                }
-            })?;
-            let last = stretch.last.checked_sub(track.offset).ok_or_else(|| {
-                PlanError::OffsetOverflow {
-                    label: track.label.clone(),
-                    base: stretch.last,
-                    offset: track.offset,
-                }
-            })?;
-            axis_stretches.push(RecordedStretch {
-                first,
-                last,
-                join: stretch.join,
+            pieces.push(Piece {
+                first: to_axis(stretch.first)?,
+                last: to_axis(stretch.last)?,
+                joined: stretch.joined,
             });
         }
-        let mut axis_gaps = Vec::with_capacity(track.unheld.len());
-        for gap in &track.unheld {
-            let first = gap.first.checked_sub(track.offset).ok_or_else(|| {
-                PlanError::OffsetOverflow {
-                    label: track.label.clone(),
-                    base: gap.first,
-                    offset: track.offset,
-                }
-            })?;
-            let last = gap.last.checked_sub(track.offset).ok_or_else(|| {
-                PlanError::OffsetOverflow {
-                    label: track.label.clone(),
-                    base: gap.last,
-                    offset: track.offset,
-                }
-            })?;
-            axis_gaps.push(UnheldGap {
-                first,
-                last,
-                reason: gap.reason.clone(),
-            });
-        }
-        translated_stretches.push(axis_stretches);
-        translated_gaps.push(axis_gaps);
+        lines.push(pieces);
     }
-    let merged_stretches = merge_recorded_tracks(&translated_stretches);
-    let merged_gaps = merge_unheld_gaps(&merged_stretches, &translated_gaps, from_hour, to_hour);
-    Ok((merged_stretches, merged_gaps))
+    Ok(cover(&lines, from_hour, to_hour))
 }
 
 fn resolve_slots(
@@ -1844,30 +1717,37 @@ fn resolve_range_window(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::schedule::StretchJoin;
+    use recording::{Join, RunId, Stretch};
 
-    fn track(
-        id: u64,
-        history: u64,
-        branch: u64,
-        offset: i32,
-        extent: (i32, i32),
-        stretches: Vec<RecordedStretch>,
-        unheld: Vec<UnheldGap>,
-    ) -> SourceTrack {
+    fn revision() -> Revision {
+        Revision { number: 1, length: 0, root: [0; 16] }
+    }
+
+    fn line(id: u64, stretches: &[(u32, i32, i32)]) -> Line {
+        let stretches: Vec<Stretch> = stretches
+            .iter()
+            .map(|&(run, first, last)| Stretch { run: RunId(run), first, last })
+            .collect();
+        let joins: Vec<Join> = stretches
+            .windows(2)
+            .filter(|pair| pair[0].run != pair[1].run)
+            .map(|pair| Join { hour: pair[1].first, parent: pair[0].run, child: pair[1].run, carried: false })
+            .collect();
+        Line { id: LineId(id), stretches: stretches.into(), joins: joins.into() }
+    }
+
+    fn track(id: u64, offset: i32, stretches: &[(u32, i32, i32)]) -> SourceTrack {
         SourceTrack {
             id: TrackId(id),
-            history: HistoryId(history),
-            branch,
+            revision: revision(),
+            line: line(id, stretches),
             label: format!("Track {id}"),
             offset,
-            extent: Extent {
-                first: extent.0,
-                last: extent.1,
-            },
-            stretches,
-            unheld,
         }
+    }
+
+    fn work(job: u64) -> Work {
+        Work { job, generation: 1 }
     }
 
     fn ready(participant: &PlannedParticipant) -> &ParticipantSample {
@@ -1887,22 +1767,7 @@ mod tests {
     #[test]
     fn inclusive_10_to_15_linear_skip_and_high_speed_counts_and_resets() {
         let base_track = || {
-            track(
-                1,
-                10,
-                1,
-                0,
-                (10, 15),
-                vec![
-                    RecordedStretch { first: 10, last: 12, join: StretchJoin::Start },
-                    RecordedStretch { first: 14, last: 15, join: StretchJoin::Break },
-                ],
-                vec![UnheldGap {
-                    first: 13,
-                    last: 13,
-                    reason: "Recorder paused".into(),
-                }],
-            )
+            track(1, 0, &[(0, 10, 12), (0, 14, 15)])
         };
         let binding = || ParticipantBinding {
             placement: PlacementKey(1),
@@ -1933,7 +1798,7 @@ mod tests {
         .unwrap();
         assert_eq!(linear_plan.summary().schedule.total_frames, 6);
         let linear_frames: Vec<_> = linear_plan
-            .video_cursor(WorkToken(7))
+            .video_cursor(work(7))
             .unwrap()
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
@@ -1943,8 +1808,7 @@ mod tests {
         assert!(matches!(linear_frames[2].scheduled.kind, FrameKind::Recorded { hour: 12, .. }));
         assert!(matches!(
             &linear_frames[3].scheduled.kind,
-            FrameKind::GapCard { hour: 13, gap_first: 13, gap_last: 13, reason, .. }
-            if reason == "Recorder paused"
+            FrameKind::GapCard { hour: 13, gap_first: 13, gap_last: 13, kind: GapKind::Recording, .. }
         ));
         assert!(linear_frames[3].participants.is_empty());
         assert!(!linear_frames[3].audio_active);
@@ -1982,7 +1846,7 @@ mod tests {
         .unwrap();
         assert_eq!(skip_plan.summary().schedule.total_frames, 13);
         let skip_frames: Vec<_> = skip_plan
-            .video_cursor(WorkToken(8))
+            .video_cursor(work(8))
             .unwrap()
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
@@ -2022,7 +1886,7 @@ mod tests {
         })
         .unwrap();
         let fast_frames: Vec<_> = fast_plan
-            .video_cursor(WorkToken(9))
+            .video_cursor(work(9))
             .unwrap()
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
@@ -2056,15 +1920,7 @@ mod tests {
             profile: ValidationProfile::Gui,
             reference_track: TrackId(1),
             coverage: CoverageScope::Page { fallback_tracks: Vec::new() },
-            tracks: vec![track(
-                1,
-                10,
-                1,
-                0,
-                (10, 11),
-                vec![RecordedStretch { first: 10, last: 11, join: StretchJoin::Start }],
-                Vec::new(),
-            )],
+            tracks: vec![track(1, 0, &[(0, 10, 11)])],
             participants: vec![
                 ParticipantBinding {
                     placement: PlacementKey(1),
@@ -2096,7 +1952,7 @@ mod tests {
         })
         .unwrap();
         let frames: Vec<_> = plan
-            .video_cursor(WorkToken(1))
+            .video_cursor(work(1))
             .unwrap()
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
@@ -2146,15 +2002,7 @@ mod tests {
             profile: ValidationProfile::Cli,
             reference_track: TrackId(1),
             coverage: CoverageScope::ExplicitTracks(vec![TrackId(1)]),
-            tracks: vec![track(
-                1,
-                10,
-                1,
-                0,
-                (10, 11),
-                vec![RecordedStretch { first: 10, last: 11, join: StretchJoin::Start }],
-                Vec::new(),
-            )],
+            tracks: vec![track(1, 0, &[(0, 10, 11)])],
             participants: vec![ParticipantBinding {
                 placement: PlacementKey(1),
                 label: "Moment Panel".into(),
@@ -2168,7 +2016,7 @@ mod tests {
         })
         .unwrap();
         let sub_frames: Vec<_> = three_in_hour
-            .video_cursor(WorkToken(2))
+            .video_cursor(work(2))
             .unwrap()
             .take(3)
             .collect::<Result<Vec<_>, _>>()
@@ -2194,27 +2042,8 @@ mod tests {
             reference_track: TrackId(1),
             coverage: CoverageScope::Page { fallback_tracks: Vec::new() },
             tracks: vec![
-                track(
-                    1,
-                    10,
-                    1,
-                    0,
-                    (10, 14),
-                    vec![
-                        RecordedStretch { first: 10, last: 12, join: StretchJoin::Start },
-                        RecordedStretch { first: 12, last: 14, join: StretchJoin::Load },
-                    ],
-                    Vec::new(),
-                ),
-                track(
-                    2,
-                    20,
-                    1,
-                    0,
-                    (10, 14),
-                    vec![RecordedStretch { first: 10, last: 14, join: StretchJoin::Start }],
-                    Vec::new(),
-                ),
+                track(1, 0, &[(0, 10, 11), (1, 12, 14)]),
+                track(2, 0, &[(0, 10, 14)]),
             ],
             participants: vec![
                 ParticipantBinding {
@@ -2241,7 +2070,7 @@ mod tests {
         assert_eq!(plan.summary().schedule.total_frames, 5);
         assert_eq!(plan.summary().schedule.recorded_hours, 5);
         let frames: Vec<_> = plan
-            .video_cursor(WorkToken(10))
+            .video_cursor(work(10))
             .unwrap()
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
@@ -2276,31 +2105,8 @@ mod tests {
                 reference_track: TrackId(1),
                 coverage: CoverageScope::Page { fallback_tracks: Vec::new() },
                 tracks: vec![
-                    track(
-                        1,
-                        10,
-                        1,
-                        0,
-                        (10, 15),
-                        vec![
-                            RecordedStretch { first: 10, last: 12, join: StretchJoin::Start },
-                            RecordedStretch { first: 14, last: 15, join: StretchJoin::Break },
-                        ],
-                        vec![UnheldGap {
-                            first: 13,
-                            last: 13,
-                            reason: "Track Alpha gap".into(),
-                        }],
-                    ),
-                    track(
-                        2,
-                        20,
-                        2,
-                        0,
-                        (10, 15),
-                        vec![RecordedStretch { first: 10, last: 15, join: StretchJoin::Start }],
-                        Vec::new(),
-                    ),
+                    track(1, 0, &[(0, 10, 12), (0, 14, 15)]),
+                    track(2, 0, &[(0, 10, 15)]),
                 ],
                 participants: vec![
                     ParticipantBinding {
@@ -2327,7 +2133,7 @@ mod tests {
         };
 
         let frames: Vec<_> = make_plan(30.0)
-            .video_cursor(WorkToken(11))
+            .video_cursor(work(11))
             .unwrap()
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
@@ -2336,8 +2142,7 @@ mod tests {
 
         let a13 = absent(frames[3].participant(PlacementKey(1)).unwrap());
         assert_eq!(a13.source_hour, 13);
-        assert_eq!((a13.gap_first, a13.gap_last), (13, 13));
-        assert_eq!(a13.reason, "Track Alpha gap");
+        assert_eq!(a13.absence, Absence::Gap { first: 13, last: 13 });
         let b13 = ready(frames[3].participant(PlacementKey(2)).unwrap());
         assert_eq!(b13.generation, 1);
         assert!(!b13.motion.reset_continuity);
@@ -2350,7 +2155,7 @@ mod tests {
         assert!(!b14.motion.reset_continuity);
 
         let fast_frames: Vec<_> = make_plan(150.0)
-            .video_cursor(WorkToken(12))
+            .video_cursor(work(12))
             .unwrap()
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
@@ -2371,46 +2176,8 @@ mod tests {
     #[test]
     fn all_static_page_fallback_union_and_offset_translation_preserve_windows() {
         for offset_b in [0_i32, 100, -50] {
-            let track_a = track(
-                1,
-                10,
-                1,
-                0,
-                (10, 16),
-                vec![
-                    RecordedStretch { first: 10, last: 11, join: StretchJoin::Start },
-                    RecordedStretch { first: 15, last: 16, join: StretchJoin::Break },
-                ],
-                vec![UnheldGap {
-                    first: 12,
-                    last: 14,
-                    reason: "Fallback A gap".into(),
-                }],
-            );
-            let track_b = track(
-                2,
-                20,
-                2,
-                offset_b,
-                (12 + offset_b, 16 + offset_b),
-                vec![
-                    RecordedStretch {
-                        first: 12 + offset_b,
-                        last: 12 + offset_b,
-                        join: StretchJoin::Start,
-                    },
-                    RecordedStretch {
-                        first: 15 + offset_b,
-                        last: 16 + offset_b,
-                        join: StretchJoin::Break,
-                    },
-                ],
-                vec![UnheldGap {
-                    first: 13 + offset_b,
-                    last: 14 + offset_b,
-                    reason: "Fallback B gap".into(),
-                }],
-            );
+            let track_a = track(1, 0, &[(0, 10, 11), (0, 15, 16)]);
+            let track_b = track(2, offset_b, &[(0, 12 + offset_b, 12 + offset_b), (0, 15 + offset_b, 16 + offset_b)]);
             let plan = FramePlan::build_video(VideoPlanRequest {
                 schedule: ScheduleRequest {
                     from_hour: 10,
@@ -2479,7 +2246,7 @@ mod tests {
             .unwrap();
             assert_eq!(plan.summary().schedule.total_frames, 7);
             let frames: Vec<_> = plan
-                .video_cursor(WorkToken(20))
+                .video_cursor(work(20))
                 .unwrap()
                 .collect::<Result<Vec<_>, _>>()
                 .unwrap();
@@ -2520,31 +2287,8 @@ mod tests {
 
     #[test]
     fn follow_pinned_overrides_only_pin_and_single_widget_uses_bound_tracks() {
-        let track_a = track(
-            1,
-            10,
-            1,
-            0,
-            (10, 15),
-            vec![
-                RecordedStretch { first: 10, last: 11, join: StretchJoin::Start },
-                RecordedStretch { first: 14, last: 15, join: StretchJoin::Break },
-            ],
-            vec![UnheldGap {
-                first: 12,
-                last: 13,
-                reason: "Gap A".into(),
-            }],
-        );
-        let track_b = track(
-            2,
-            20,
-            2,
-            10,
-            (20, 25),
-            vec![RecordedStretch { first: 20, last: 25, join: StretchJoin::Start }],
-            Vec::new(),
-        );
+        let track_a = track(1, 0, &[(0, 10, 11), (0, 14, 15)]);
+        let track_b = track(2, 10, &[(0, 20, 25)]);
         let overridden = FramePlan::build_video(VideoPlanRequest {
             schedule: ScheduleRequest {
                 from_hour: 10,
@@ -2592,7 +2336,7 @@ mod tests {
         .unwrap();
         assert_eq!(overridden.summary().coverage_tracks, vec![TrackId(1)]);
         let frames: Vec<_> = overridden
-            .video_cursor(WorkToken(30))
+            .video_cursor(work(30))
             .unwrap()
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
@@ -2647,7 +2391,7 @@ mod tests {
         .unwrap();
         assert_eq!(single_static.summary().coverage_tracks, vec![TrackId(2)]);
         let sframes: Vec<_> = single_static
-            .video_cursor(WorkToken(31))
+            .video_cursor(work(31))
             .unwrap()
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
@@ -2672,15 +2416,7 @@ mod tests {
             profile: ValidationProfile::Gui,
             reference_track: TrackId(1),
             coverage: CoverageScope::Page { fallback_tracks: Vec::new() },
-            tracks: vec![track(
-                1,
-                10,
-                1,
-                0,
-                (10, 12),
-                vec![RecordedStretch { first: 10, last: 12, join: StretchJoin::Start }],
-                Vec::new(),
-            )],
+            tracks: vec![track(1, 0, &[(0, 10, 12)])],
             participants: vec![ParticipantBinding {
                 placement: PlacementKey(1),
                 label: "Ranked Panel".into(),
@@ -2694,14 +2430,14 @@ mod tests {
         })
         .unwrap();
         let sequential: Vec<_> = plan
-            .video_cursor(WorkToken(100))
+            .video_cursor(work(100))
             .unwrap()
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
         assert_eq!(sequential.len(), 5);
 
         let mut preview_by_index = plan
-            .preview_cursor(PreviewTarget::FrameIndex(1), WorkToken(200))
+            .preview_cursor(PreviewTarget::FrameIndex(1), work(200))
             .unwrap();
         assert_eq!(preview_by_index.target_frame_index(), 1);
         assert_eq!(preview_by_index.total_replay_frames(), 2);
@@ -2709,7 +2445,7 @@ mod tests {
         assert_eq!(replay_two.len(), 2);
         assert!(sequential[0].same_render_inputs(&replay_two[0]));
         assert!(sequential[1].same_render_inputs(&replay_two[1]));
-        assert_eq!(replay_two[1].key.work, WorkToken(200));
+        assert_eq!(replay_two[1].key.job, 200);
         assert_ne!(replay_two[1].key, sequential[1].key);
 
         let replay_pos: Vec<_> = plan
@@ -2718,7 +2454,7 @@ mod tests {
                     hour: 10,
                     fraction: 0.5,
                 },
-                WorkToken(201),
+                work(201),
             )
             .unwrap()
             .collect::<Result<Vec<_>, _>>()
@@ -2733,7 +2469,7 @@ mod tests {
                     hour: 11,
                     fraction: 0.5,
                 },
-                WorkToken(202),
+                work(202),
             )
             .unwrap()
             .collect::<Result<Vec<_>, _>>()
@@ -2753,15 +2489,7 @@ mod tests {
                 hours_per_second: 24.0,
                 reference_track: TrackId(1),
                 coverage: CoverageScope::ExplicitTracks(vec![TrackId(1)]),
-                tracks: vec![track(
-                    1,
-                    10,
-                    1,
-                    0,
-                    (10, 12),
-                    vec![RecordedStretch { first: 10, last: 12, join: StretchJoin::Start }],
-                    Vec::new(),
-                )],
+                tracks: vec![track(1, 0, &[(0, 10, 12)])],
                 participants: vec![
                     ParticipantBinding {
                         placement: PlacementKey(1),
@@ -2789,11 +2517,11 @@ mod tests {
         let still_half = build(0.5);
         assert!(still_half.is_still());
         assert_eq!(still_half.summary().total_audio_frames, 0);
-        assert!(still_half.video_cursor(WorkToken(1)).is_err());
-        assert!(still_half.preview_cursor(PreviewTarget::FrameIndex(0), WorkToken(1)).is_err());
+        assert!(still_half.video_cursor(work(1)).is_err());
+        assert!(still_half.preview_cursor(PreviewTarget::FrameIndex(0), work(1)).is_err());
 
         let frames: Vec<_> = still_half
-            .still_cursor(WorkToken(50))
+            .still_cursor(work(50))
             .unwrap()
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
@@ -2819,14 +2547,14 @@ mod tests {
         assert_eq!(hist.next_pose_hour, None);
 
         let key_zero = build(0.0)
-            .still_cursor(WorkToken(50))
+            .still_cursor(work(50))
             .unwrap()
             .next_frame()
             .unwrap()
             .unwrap()
             .key;
         let key_quarter = build(0.25)
-            .still_cursor(WorkToken(50))
+            .still_cursor(work(50))
             .unwrap()
             .next_frame()
             .unwrap()
@@ -2850,15 +2578,7 @@ mod tests {
             profile: ValidationProfile::Cli,
             reference_track: TrackId(1),
             coverage: CoverageScope::ExplicitTracks(vec![TrackId(1)]),
-            tracks: vec![track(
-                1,
-                10,
-                1,
-                0,
-                (10, 15),
-                vec![RecordedStretch { first: 10, last: 15, join: StretchJoin::Start }],
-                Vec::new(),
-            )],
+            tracks: vec![track(1, 0, &[(0, 10, 15)])],
             participants: vec![ParticipantBinding {
                 placement: PlacementKey(1),
                 label: "Panel One".into(),
@@ -2872,7 +2592,7 @@ mod tests {
         })
         .unwrap();
 
-        let mut cursor = plan.video_cursor(WorkToken(60)).unwrap();
+        let mut cursor = plan.video_cursor(work(60)).unwrap();
         let cancel_flag = AtomicBool::new(false);
         assert!(cursor.next_if_active(&cancel_flag).unwrap().is_some());
         cancel_flag.store(true, Ordering::Release);
@@ -2882,7 +2602,7 @@ mod tests {
         assert_eq!(cursor.emitted_frames(), 1);
 
         let mut preview = plan
-            .preview_cursor(PreviewTarget::FrameIndex(4), WorkToken(61))
+            .preview_cursor(PreviewTarget::FrameIndex(4), work(61))
             .unwrap();
         preview.cancel();
         assert!(preview.next_frame().unwrap().is_none());
@@ -2903,15 +2623,7 @@ mod tests {
             profile: ValidationProfile::Cli,
             reference_track: TrackId(1),
             coverage: CoverageScope::Page { fallback_tracks: Vec::new() },
-            tracks: vec![track(
-                1,
-                10,
-                1,
-                0,
-                (10, 12),
-                vec![RecordedStretch { first: 10, last: 12, join: StretchJoin::Start }],
-                Vec::new(),
-            )],
+            tracks: vec![track(1, 0, &[(0, 10, 12)])],
             participants: vec![ParticipantBinding {
                 placement: PlacementKey(1),
                 label: "Panel One".into(),
@@ -3000,7 +2712,7 @@ mod tests {
 
         let valid = FramePlan::build_video(base_req()).unwrap();
         assert!(matches!(
-            valid.preview_cursor(PreviewTarget::FrameIndex(99), WorkToken(1)),
+            valid.preview_cursor(PreviewTarget::FrameIndex(99), work(1)),
             Err(PlanError::PreviewIndexOutOfRange { index: 99, total_frames: 3 })
         ));
 
@@ -3033,19 +2745,7 @@ mod tests {
                 profile: ValidationProfile::Cli,
                 reference_track: TrackId(1),
                 coverage: CoverageScope::ExplicitTracks(vec![TrackId(1)]),
-                tracks: vec![track(
-                    1,
-                    10,
-                    1,
-                    0,
-                    (10, 10 + (fps as i32) - 1),
-                    vec![RecordedStretch {
-                        first: 10,
-                        last: 10 + (fps as i32) - 1,
-                        join: StretchJoin::Start,
-                    }],
-                    Vec::new(),
-                )],
+                tracks: vec![track(1, 0, &[(0, 10, 10 + (fps as i32) - 1)])],
                 participants: vec![ParticipantBinding {
                     placement: PlacementKey(1),
                     label: "Map Surface".into(),
@@ -3061,7 +2761,7 @@ mod tests {
             assert_eq!(plan.summary().schedule.total_frames, u64::from(fps));
             assert_eq!(plan.summary().total_audio_frames, 44_100);
             let frames: Vec<_> = plan
-                .video_cursor(WorkToken(70))
+                .video_cursor(work(70))
                 .unwrap()
                 .collect::<Result<Vec<_>, _>>()
                 .unwrap();
@@ -3069,5 +2769,122 @@ mod tests {
             let total: usize = frames.iter().map(|f| f.scheduled.audio_frames).sum();
             assert_eq!(total, 44_100, "fps={fps}");
         }
+    }
+
+    fn reader_line(child_first: i32, loaded: i32) -> (Revision, Line) {
+        use recording_format::{Evidence, FileWriter, Join as Joined, RunStart, StartReason};
+        let mut writer = FileWriter::create(Vec::new()).expect("a file in memory");
+        let join_hour = if loaded < child_first { loaded + 1 } else { child_first };
+        let join = Joined { parent: RunId(0), hour: join_hour, evidence: Evidence::Process, carried: false };
+        let runs = [
+            (RunId(0), RunStart { first: 10, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: None, loaded: None }),
+            (RunId(1), RunStart { first: child_first, reason: StartReason::Load, join: Some(join), candidates: Vec::new(), branch: None, loaded: Some(loaded) }),
+        ];
+        for (run, start) in runs {
+            let first = start.first;
+            {
+                let _started = writer.begin_run(run, start).expect("a run begins");
+            }
+            for hour in first..=15 {
+                writer.end_hour(run, hour).expect("an hour ends");
+            }
+            writer.finish_run(run).expect("the run finishes");
+        }
+        let reader = recording::Reader::open(std::sync::Arc::new(writer.into_sink()), recording::Limits::ASSIGNED)
+            .expect("the reader opens the file");
+        let line = reader.line(1, &recording::Choices::default()).expect("the child's branch resolves");
+        (reader.revision(), line)
+    }
+
+    fn follow_plan(line: &Line, revision: Revision, skip_gaps: bool, cut_card_seconds: f64) -> Vec<PlannedFrame> {
+        FramePlan::build_video(VideoPlanRequest {
+            schedule: ScheduleRequest {
+                from_hour: 10,
+                to_hour: 15,
+                fps: 30,
+                hours_per_second: 30.0,
+                skip_gaps,
+                cut_card_seconds,
+            },
+            profile: ValidationProfile::Cli,
+            reference_track: TrackId(1),
+            coverage: CoverageScope::Page { fallback_tracks: Vec::new() },
+            tracks: vec![SourceTrack { id: TrackId(1), revision, line: line.clone(), label: "Loaded".into(), offset: 0 }],
+            participants: vec![ParticipantBinding {
+                placement: PlacementKey(1),
+                label: "Panel One".into(),
+                tracks: vec![TrackId(1)],
+                visible: true,
+                policy: ViewWindowPolicy::Moment,
+                time: ParticipantTime::Follow,
+            }],
+            follow_pinned: false,
+            reduced_motion: false,
+        })
+        .unwrap()
+        .video_cursor(work(3))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap()
+    }
+
+    #[test]
+    fn the_parent_keeps_the_loaded_hour_and_the_hours_to_the_child_s_first_sample_are_a_gap() {
+        let (revision, line) = reader_line(14, 12);
+        let held: Vec<(u32, i32, i32)> = line.stretches.iter().map(|s| (s.run.0, s.first, s.last)).collect();
+        assert_eq!(held, vec![(0, 10, 12), (1, 14, 15)]);
+
+        let linear = follow_plan(&line, revision, false, 0.0);
+        assert_eq!(linear.len(), 6);
+        let at_12 = linear[2].participant(PlacementKey(1)).unwrap();
+        assert_eq!((at_12.line, at_12.revision), (line.id, revision));
+        assert_eq!((ready(at_12).source_hour, ready(at_12).stretch_index, ready(at_12).generation), (12, Some(0), 1));
+        assert_eq!(
+            linear[3].scheduled.kind,
+            FrameKind::GapCard { hour: 13, gap_first: 13, gap_last: 13, kind: GapKind::Recording, crossed_gap: None }
+        );
+        assert_eq!(linear[3].key, FrameKey::new(work(3), 3, FrameKeyKind::GapCard, Some(13), 0.0));
+        let at_14 = ready(linear[4].participant(PlacementKey(1)).unwrap());
+        assert_eq!((at_14.source_hour, at_14.stretch_index, at_14.generation), (14, Some(1), 2));
+        assert!(at_14.motion.reset_continuity);
+
+        let skip = follow_plan(&line, revision, true, 0.25);
+        assert_eq!(skip.len(), 13);
+        let cut = CutNotice { from_hour: 12, to_hour: 14, omitted_hours: 1, kind: GapKind::Recording };
+        assert!(skip[3..11].iter().all(|f| f.scheduled.kind == FrameKind::SkipCutCard(cut)));
+        assert_eq!(skip[3].key, FrameKey::new(work(3), 3, FrameKeyKind::SkipCutCard, Some(13), 0.0));
+        let after = ready(skip[11].participant(PlacementKey(1)).unwrap());
+        assert_eq!((after.source_hour, after.generation), (14, 2));
+        assert!(after.motion.reset_continuity);
+    }
+
+    #[test]
+    fn a_child_whose_first_sample_is_the_loaded_hour_owns_that_hour() {
+        let (revision, line) = reader_line(12, 12);
+        let held: Vec<(u32, i32, i32)> = line.stretches.iter().map(|s| (s.run.0, s.first, s.last)).collect();
+        assert_eq!(held, vec![(0, 10, 11), (1, 12, 15)]);
+        let frames = follow_plan(&line, revision, false, 0.0);
+        assert_eq!(frames.len(), 6);
+        assert!(frames.iter().all(|f| matches!(f.scheduled.kind, FrameKind::Recorded { .. })));
+        let at_11 = ready(frames[1].participant(PlacementKey(1)).unwrap());
+        let at_12 = ready(frames[2].participant(PlacementKey(1)).unwrap());
+        assert_eq!((at_11.stretch_index, at_11.generation), (Some(0), 1));
+        assert_eq!((at_12.stretch_index, at_12.generation), (Some(1), 2));
+        assert!(at_12.motion.reset_continuity);
+        assert!(matches!(frames[2].scheduled.kind, FrameKind::Recorded { hour: 12, reset_continuity: true, .. }));
+    }
+
+    #[test]
+    fn two_runs_of_one_plan_are_equal_and_each_frame_has_one_key() {
+        let (revision, line) = reader_line(14, 12);
+        let first = follow_plan(&line, revision, false, 0.0);
+        let second = follow_plan(&line, revision, false, 0.0);
+        assert_eq!(first, second);
+        assert_eq!(first[1].key, FrameKey::new(work(3), 1, FrameKeyKind::Recorded, Some(11), 0.0));
+        let keys: HashSet<FrameKey> = first.iter().map(|f| f.key).collect();
+        assert_eq!(keys.len(), first.len());
+        let later = FrameKey::new(Work { job: 3, generation: 2 }, 1, FrameKeyKind::Recorded, Some(11), 0.0);
+        assert_ne!(first[1].key, later);
+        assert_eq!(later.work(), Work { job: 3, generation: 2 });
     }
 }

@@ -179,6 +179,7 @@ pub struct Art {
     set: Option<Set>,
     loader: Option<Arc<dyn Loader>>,
     reading: bool,
+    unread: Option<String>,
     sprites: HashMap<Arc<str>, (ArtId, bool)>,
     asked: Vec<Arc<str>>,
     next: u32,
@@ -300,6 +301,7 @@ impl Art {
         self.token += 1;
         self.set = set.clone();
         self.loader = None;
+        self.unread = None;
         self.sprites.clear();
         self.asked.clear();
         self.revision += 1;
@@ -315,6 +317,12 @@ impl Art {
         if self.set.as_ref().is_some_and(|set| set.game.is_none() || set.user.is_none()) {
             for handle in fresh {
                 self.placeholder(handle, NO_GAME_FOLDER.to_owned());
+            }
+            return Vec::new();
+        }
+        if let Some(why) = self.unread.clone() {
+            for handle in fresh {
+                self.placeholder(handle, why.clone());
             }
             return Vec::new();
         }
@@ -357,7 +365,10 @@ impl Art {
                         self.revision += 1;
                         None
                     }
-                    Err(why) => Some(why),
+                    Err(why) => {
+                        self.unread = Some(why.clone());
+                        Some(why)
+                    }
                 }
             }
             Done::Loaded { token, handle, result, cpu_ns } if token == self.token => {
