@@ -339,10 +339,10 @@ pub fn contributor(source: &dyn Source, subject: &str, hour: i32) -> Result<Tool
     Ok(Tooltip::new(name, Some(hour), rows, NOWHERE))
 }
 
-pub fn losses_month(source: &dyn Source, subject: &str) -> Result<Tooltip, String> {
+pub fn losses_month(source: &dyn Source, subject: &str, at: i32) -> Result<Tooltip, String> {
     use native_land::losses_months::{LOSSES_MONTHS, month_last_hour};
     use views::series::{KEY, split};
-    let (tag, at) = subject.rsplit_once('@').and_then(|(tag, at)| Some((tag, at.parse::<i32>().ok()?))).ok_or_else(|| BAD_SUBJECT.to_owned())?;
+    let tag = subject.split('/').next().filter(|tag| !tag.is_empty()).ok_or_else(|| BAD_SUBJECT.to_owned())?;
     let last = month_last_hour(at);
     let read_at = source.through().map_or(last, |through| last.min(through)).max(at);
     let mut read = source.tables(&[&LOSSES_MONTHS, &dataset::countries::COUNTRIES], read_at).into_iter();

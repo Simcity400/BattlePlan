@@ -213,7 +213,7 @@ pub fn read(source: &dyn Source, endpoint: &str, subject: &str, hour: i32) -> To
         Some(DECISION) => decision_window(source, subject, hour),
         Some(war_windows::FACTION) => war_windows::faction(source, subject, hour),
         Some(war_windows::CONTRIBUTOR) => war_windows::contributor(source, subject, hour),
-        Some(war_windows::LOSSES) => war_windows::losses_month(source, subject),
+        Some(war_windows::LOSSES) => war_windows::losses_month(source, subject, hour),
         Some(other) => super::drill::read(source, other, subject, hour),
         None => Err(BAD_SUBJECT.to_owned()),
     };
@@ -628,7 +628,7 @@ mod tests {
         (DECISION, "0-0@0"),
         (war_windows::FACTION, "faction#1"),
         (war_windows::CONTRIBUTOR, "1.0:ZZA#7"),
-        (war_windows::LOSSES, "ZZA@12"),
+        (war_windows::LOSSES, "ZZA"),
     ];
 
     fn opening(endpoint: &str, subject: &str, shown: &Shown, hour: i32) -> Opening {
@@ -741,7 +741,7 @@ mod tests {
                 subjects.extend(state.table.rows().iter().map(|row| (war_windows::CONTRIBUTOR, row.key.as_str().to_owned())));
             }
             if let Ok(state) = one(&window, &dataset::countries::COUNTRIES, hour) {
-                subjects.extend(state.table.rows().iter().filter_map(|row| row.key.as_str().split_once('#')).map(|(tag, _)| (war_windows::LOSSES, format!("{tag}@{hour}"))));
+                subjects.extend(state.table.rows().iter().filter_map(|row| row.key.as_str().split_once('#')).map(|(tag, _)| (war_windows::LOSSES, tag.to_owned())));
             }
             for (endpoint, subject) in subjects {
                 let shown = read(&window, endpoint, &subject, hour);
@@ -968,7 +968,7 @@ mod tests {
             losses.push(RowKey::new(key.to_string()), vec![Cell::Int(key.cast_signed()), cell]).unwrap();
         }
         let fake = Fake { tables: vec![(native_land::losses_months::LOSSES_MONTHS.name, Arc::new(State::new(losses))), (dataset::countries::COUNTRIES.name, countries)], page: None, runs: Vec::new() };
-        let facts = read(&fake, war_windows::LOSSES, "ZZA@20", 20);
+        let facts = read(&fake, war_windows::LOSSES, "ZZA/ZZA#7", 20);
         missing_shows_a_dash(&facts);
         assert!(facts.title.starts_with("Zedland: army losses"), "{}", facts.title);
         assert!(row_of(&facts, "Ground").is_some_and(|value| value.contains("120")) && row_of(&facts, "Air").is_some_and(|value| value.contains("30")), "this country's month only: {:?}", values(&facts));

@@ -376,7 +376,7 @@ fn a_reading_change_during_a_plot_press_cannot_pin_a_different_hour() {
     assert_eq!(panel.state().pinned, Some(crate::layout::Pin { hour: pressed, gap: None }), "the click pins the hour it pressed");
     assert!(released.iter().all(|intent| !matches!(intent, Intent::OpenDetail(_))), "a chart with no detail opens none");
 
-    let linked = crate::linked(widget_core::model::Valid::new(chart(2, H1936, H1936 + 24 * 60, 1, Some(14))).unwrap(), "army:losses-month", "ZZA").unwrap();
+    let linked = crate::linked(widget_core::model::Valid::new(chart(2, H1936, H1936 + 24 * 60, 1, Some(14))).unwrap(), "army:losses-month", Some("ZZA")).unwrap();
     assert_eq!(TimeChartModel::from_bytes(&linked.to_bytes()).unwrap().spec().detail, linked.spec().detail, "the chart's link survives its codec");
     let mut panel = chart_panel((720.0, 420.0));
     panel.set_model(linked, None);
@@ -384,15 +384,15 @@ fn a_reading_change_during_a_plot_press_cannot_pin_a_different_hour() {
     let _ = panel.pointer_move(&cx, at);
     let pressed = panel.state().hover.expect("an hour under the pointer");
     let _ = panel.press(&cx, at, widget_core::Button::Primary);
-    let opened: Vec<(String, String)> = panel
+    let opened: Vec<(String, String, Option<i32>)> = panel
         .release(&cx, at, widget_core::Button::Primary)
         .into_iter()
         .filter_map(|intent| match intent {
-            Intent::OpenDetail(open) => Some((open.endpoint.0.to_string(), open.subject.0.to_string())),
+            Intent::OpenDetail(open) => Some((open.endpoint.0.to_string(), open.subject.0.to_string(), open.hour)),
             _ => None,
         })
         .collect();
-    assert_eq!(opened, vec![("army:losses-month".to_owned(), format!("ZZA@{pressed}"))], "a linked chart opens its detail for its subject at the pressed hour");
+    assert_eq!(opened, vec![("army:losses-month".to_owned(), "ZZA/C00".to_owned(), Some(pressed))], "a linked chart opens its detail for its subject at the pressed hour");
 }
 
 #[test]
