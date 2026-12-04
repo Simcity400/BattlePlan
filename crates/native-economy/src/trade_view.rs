@@ -4,7 +4,8 @@ use dataset::State;
 use dataset::rows::reason;
 use game_model::resources::DECIMALS;
 use views::common::COUNTRY;
-use views::flow::{FlowLook, flow};
+use views::common::COUNTRIES;
+use views::flow::{Chosen, FlowLook, SHOWN, between, chosen_flow};
 use views::matrix::{MatrixLook, Rank, matrix};
 use views::pairs;
 use views::series::{LABELS, Labels, OPTIONS};
@@ -93,8 +94,10 @@ fn partner_who(labels: &Labels, slot: u64) -> Who {
     }
 }
 
-fn trade_flow(_: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<FlowModel>, String> {
-    flow(&FLOW_LOOK, state, beside, hour)
+const BETWEEN: views::OptionSpec = between(&[("touching", "Their trade with anyone"), ("between", "Only trade between them")]);
+
+fn trade_flow(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<FlowModel>, String> {
+    chosen_flow(&FLOW_LOOK, &Chosen::of(options), state, beside, hour)
 }
 
 fn trade_table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
@@ -176,7 +179,7 @@ pub static FLOW_VIEW: View = View {
     label: "Flow",
     family: Family::Flow,
     reads: FLOW_READS,
-    options: &[],
+    options: &[SHOWN, COUNTRIES, BETWEEN],
     choose: None,
     program: Program::Stamped(views::Stamped::Flow(trade_flow)),
 };
