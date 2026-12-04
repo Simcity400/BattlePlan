@@ -224,8 +224,7 @@ mod tests {
         WeatherRegionRow { id: region, ..WeatherRegionRow::default() }
     }
 
-    #[test]
-    fn sea_regions_list_every_recorded_region_but_land_named_as_the_game_does_and_refuse_an_incomplete_hour() {
+    fn sea_campaign() -> (Campaign, Arc<Names>, Arc<Definitions>) {
         let rec = recording(1, |s, h| match h {
             0 => snapshot(s, TableId::WeatherRegions, &[weather(3), weather(4), weather(5), weather(6)]),
             1 => snapshot(s, TableId::WeatherRegions, &[weather(3), weather(4), weather(6), weather(9)]),
@@ -236,7 +235,12 @@ mod tests {
         let names = Arc::new(names);
         let definitions = Arc::new(Definitions::with_source(Arc::new(Defs)));
         let facts = Facts { names: Arc::clone(&names), definitions: Arc::clone(&definitions), ..Facts::default() };
-        let campaign = Campaign { facts, recording: rec, stretches: vec![(0, 0, 2)], span: Span::new(0, 2).unwrap(), witnessed: BTreeMap::new() };
+        (Campaign { facts, recording: rec, stretches: vec![(0, 0, 2)], span: Span::new(0, 2).unwrap(), witnessed: BTreeMap::new() }, names, definitions)
+    }
+
+    #[test]
+    fn sea_regions_list_every_recorded_region_but_land_named_as_the_game_does_and_refuse_an_incomplete_hour() {
+        let (campaign, names, definitions) = sea_campaign();
         let states = bake::testing::states(&campaign, Registration::Chain(&DATASET), &SEA_REGIONS.instance(SEA_REGIONS.defaults()));
 
         let keys = |hour: i32| -> Vec<String> { states[&hour].table.rows().iter().map(|r| r.key.as_str().to_owned()).collect() };
@@ -256,6 +260,14 @@ mod tests {
         assert!(matches!(name(1, "9"), Cell::Text(TextValue::Partial { text, .. }) if text.as_str() == "Region 9"));
 
         assert!(states[&2].missing.as_deref().is_some_and(|why| why.starts_with("Sea regions are not known at this hour")));
+    }
+
+    #[test]
+    fn sea_regions_are_a_function_of_the_recording_and_pinned() {
+        let (campaign, ..) = sea_campaign();
+        let instance = SEA_REGIONS.instance(SEA_REGIONS.defaults());
+        bake::testing::check_dataset(&campaign, Registration::Chain(&DATASET), &instance, &[1]).unwrap();
+        bake::testing::assert_pin(&campaign, Registration::Chain(&DATASET), &instance, &[1], 1, "836 bytes 53d87f0ecc0f4e5aa917e2e9fd65d15d8156ac7dd4aad4acf1a09854216c652e");
     }
 
     #[test]
