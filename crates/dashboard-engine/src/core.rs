@@ -848,7 +848,7 @@ impl Engine {
             None | Some(Answer::Retried | Answer::Nothing) => Err(Exact::Waiting(hour)),
             Some(Answer::Failed(why)) => Err(Exact::Failed(why.clone())),
             Some(Answer::Damaged(damage)) => Err(Exact::Failed(damage.named())),
-            Some(Answer::Outside) => Ok(false),
+            Some(Answer::Outside | Answer::Gap(_)) => Ok(false),
             Some(Answer::Reading(r)) if !r.is_exact() || r.generation != generation => Err(Exact::Waiting(hour)),
             Some(Answer::Reading(r)) => Ok(r.picture()),
         };
@@ -1092,10 +1092,12 @@ impl Engine {
             Some(Answer::Failed(why)) => return failed(widget_core::body::Failure { reason: Some(why.clone()), detail: why.clone() }),
             Some(Answer::Damaged(damage)) => return failed(self.failure(damage)),
             Some(Answer::Outside) => return dash(),
+            Some(Answer::Gap(gap)) => return settled(gapped(gap)),
             _ => {}
         }
         match source.verdict_for(hour, generation) {
             Some(Verdict::Outside) => return dash(),
+            Some(Verdict::Gap(gap)) => return settled(gapped(gap)),
             Some(Verdict::NotRecorded(r)) => return settled(Body::NotRecorded { reason: r.content.missing(), span: None }),
             None => {}
         }

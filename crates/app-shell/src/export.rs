@@ -554,7 +554,7 @@ impl Page {
         for handle in handles {
             let result = match &self.loader {
                 Some(loader) => crate::art::dispatch(&**loader, &handle),
-                None => Err(dashboard_base::flags::Unavailable { reason: crate::native::NO_ICONS.to_owned() }),
+                None => Err(dashboard_base::flags::Unavailable { reason: crate::art::NO_GAME_FOLDER.to_owned() }),
             };
             let token = self.art.token();
             self.art.reply(ArtDone::Loaded { token, handle, result, cpu_ns: 0 }, &mut self.renderer, queue);
