@@ -398,14 +398,14 @@ fn run_child(hour: i32, snap: &RunSnapshot) -> Child {
     cells[4] = int_or_reason(&snap.men[1]);
     cells[5] = slots_cell(&snap.countries[0], snap.countries_unknown[0]);
     cells[6] = slots_cell(&snap.countries[1], snap.countries_unknown[1]);
-    Child { hour, cells }
+    Child { hour, cells, named: None }
 }
 
 fn run_close_child(hour: i32, last_live_hour: i32) -> Child {
     let mut cells = vec![Cell::Empty; COLUMN_COUNT];
     cells[0] = Cell::Key(RowKey::new(CHILD_RUN_CLOSE));
     cells[1] = Cell::Int(i64::from(last_live_hour));
-    Child { hour, cells }
+    Child { hour, cells, named: None }
 }
 
 fn loss_child(hour: i32, terminal: bool, snap: &LossSnapshot) -> Child {
@@ -417,7 +417,7 @@ fn loss_child(hour: i32, terminal: bool, snap: &LossSnapshot) -> Child {
     cells[4] = int_or_reason(&snap.ic_fixed5[1]);
     cells[5] = equipment_cell(&snap.equipment[0]);
     cells[6] = equipment_cell(&snap.equipment[1]);
-    Child { hour, cells }
+    Child { hour, cells, named: None }
 }
 
 struct Fields {
@@ -753,7 +753,7 @@ fn detail_of(r: &mut Reader<'_>) -> Result<TrackedDetail, CodecError> {
         last_loss: r.opt(loss_of)?,
         terminal_emitted: r.bool()?,
         last_cells: r.opt(cells_of)?,
-        pending_children: r.list(|r| Ok(Child { hour: i32_of(r)?, cells: cells_of(r)? }))?,
+        pending_children: r.list(|r| Ok(Child { hour: i32_of(r)?, cells: cells_of(r)?, named: None }))?,
         named: r.opt(NameKey::take)?,
         last_named: r.opt(NameKey::take)?,
     })

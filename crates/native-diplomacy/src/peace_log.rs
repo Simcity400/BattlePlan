@@ -298,7 +298,7 @@ impl PeaceLog {
                             _ => (Cell::Empty, Cell::Empty),
                         };
                         let cells = vec![Cell::Int(i64::from(date)), word(handed.term.word()), to, to_art, from, from_art, self.item(holders, states, handed.item), Cell::Value(Value::NotApplicable(reason(ONE_ROW))), Cell::Empty];
-                        Child { hour: date, cells }
+                        Child { hour: date, cells, named: None }
                     })
                     .collect();
                 (word(PEACE), Cell::Text(summary(terms)), children)

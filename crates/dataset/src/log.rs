@@ -6,6 +6,7 @@ use timeline::Span;
 use widget_core::model::{Cell, Codec, CodecError, Reader, Refusal, Writer};
 
 use crate::Descriptor;
+use crate::keyed::NameKey;
 use crate::level::{LEVELS, bucket_of, bucket_start};
 use crate::stream::Dark;
 use crate::stream_out::Light;
@@ -74,6 +75,7 @@ impl Filter {
 pub struct Child {
     pub hour: i32,
     pub cells: Vec<Cell>,
+    pub named: Option<NameKey>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -169,6 +171,7 @@ fn children(w: &mut Writer, children: &[Child]) {
     w.list(children, |w, child| {
         w.i64(i64::from(child.hour));
         cells(w, &child.cells);
+        w.opt(&child.named, |w, key| key.put(w));
     });
 }
 
@@ -181,7 +184,7 @@ fn read_cells(r: &mut Reader<'_>) -> Result<Vec<Cell>, CodecError> {
 }
 
 fn read_children(r: &mut Reader<'_>) -> Result<Vec<Child>, CodecError> {
-    r.list(|r| Ok(Child { hour: hour_of(r)?, cells: read_cells(r)? }))
+    r.list(|r| Ok(Child { hour: hour_of(r)?, cells: read_cells(r)?, named: r.opt(NameKey::take)? }))
 }
 
 pub fn encode(w: &mut Writer, entry: &Entry) {

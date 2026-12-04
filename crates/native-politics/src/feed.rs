@@ -1929,6 +1929,7 @@ impl Feed {
                     Cell::Empty,
                     Cell::Empty,
                 ],
+                named: None,
             })
             .collect();
         let slots: Vec<u64> = occurrence.involved.into_iter().map(u64::from).collect();

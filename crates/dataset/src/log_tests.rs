@@ -147,7 +147,7 @@ fn diary_writer() -> impl FnMut(&mut LogOut, i32) {
                             held.sort_unstable();
                             held.dedup();
                         }
-                        let children = vec![Child { hour: hour - 1, cells: vec![value(*steps), Cell::Empty, value(1)] }];
+                        let children = vec![Child { hour: hour - 1, cells: vec![value(*steps), Cell::Empty, value(1)], named: None }];
                         out.amend(Amendment { born: *born, id: *id, index: added.into_iter().collect(), cells: vec![value(i64::from(*born)), value(-1), value(*steps)], children });
                     }
                 }
@@ -244,7 +244,7 @@ fn an_amendment_that_adds_an_indexed_value_places_the_occurrence_by_birth_from_t
                     id: 1,
                     index: IndexAdd::of(1, &[100], &[200]).into_iter().collect(),
                     cells: vec![value(10), value(200), value(1)],
-                    children: vec![Child { hour: 50, cells: vec![value(50), value(200), value(1)] }],
+                    children: vec![Child { hour: 50, cells: vec![value(50), value(200), value(1)], named: None }],
                 }),
                 _ => {}
             }
