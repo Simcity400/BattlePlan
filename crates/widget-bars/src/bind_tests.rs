@@ -396,6 +396,9 @@ fn bound_bars_carry_the_datasets_fact_columns_into_each_rows_hover() {
     assert_eq!(at("GER", "fact:1"), known(1500));
     assert_eq!(at("SOV", "fact:0"), Cell::Empty, "a row with no fact holds nothing for it");
     assert!(matches!(at("SOV", "fact:1"), Cell::Value(Value::NotRecorded(_))), "an unread fact stays unread");
+    assert_eq!(model.spec.0.info, None, "a bound view without an information line gives none");
+    bind.info = Some(Arc::from("Counted when the game lists a sinking."));
+    assert_eq!(project(&bind, &t, 1).unwrap().spec.0.info.as_deref(), Some("Counted when the game lists a sinking."), "a bound view hands its information line to the family");
     bind.facts = vec![Arc::from("nowhere")];
     assert!(matches!(project(&bind, &t, 1), Err(BindError::Column(c)) if &*c == "nowhere"), "a fact column the table lacks is refused by name");
 }
