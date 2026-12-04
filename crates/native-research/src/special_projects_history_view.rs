@@ -12,9 +12,10 @@ use widget_core::value::Reason;
 use widget_core::{Art, Text, TextValue, Value};
 use widget_timeline::{Gap, Since, TimelineBuilder, TimelineDelta, TimelineModel, Until};
 
+use crate::pieces::pieces;
 use crate::projects::{
     COL_ART, COL_COMPLETED_AT, COL_LOCAL, COL_NAME, COL_OWNER, COL_PROGRESS, COL_SPECIALIZATION, COL_STATE, PROJECT_HISTORY, PROJECT_NAMES, PROJECTS,
-    STATE_COMPLETED, STATE_PAUSED, STATE_RUNNING, project_lane_local, project_lane_slot,
+    Reading, STATE_COMPLETED, STATE_PAUSED, STATE_RUNNING, is_reading, project_lane_local, project_lane_slot,
 };
 
 pub const CHOOSE: &str = "Choose a country to see its special projects.";
@@ -198,9 +199,18 @@ struct ClippedRun {
     end: Option<i32>,
     def_id: u64,
     key: u64,
+    lane: u64,
     held_before: bool,
     unseen: bool,
 }
+
+pub const STATE: &str = "State";
+pub const PROGRESS: &str = "Progress";
+pub const READ: &str = "Read";
+pub const IN_PROGRESS: &str = "In progress";
+pub const NOT_IN_PROGRESS: &str = "Not in progress";
+
+
 
 fn clip_run_to_stints(run: &Run, stints: &[(u32, i32, i32)], hour: i32) -> Vec<ClippedRun> {
     let holder_slot = project_lane_slot(run.lane);
@@ -221,6 +231,7 @@ fn clip_run_to_stints(run: &Run, stints: &[(u32, i32, i32)], hour: i32) -> Vec<C
             end: (!open).then_some(z),
             def_id: (run.id as u32) as u64,
             key: run.key,
+            lane: run.lane,
             held_before: run.held_before || a > run.start,
             unseen: run.unseen && z == run_end,
         });
@@ -245,7 +256,13 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     let mut replay = HistoryReplay::default();
     let mut gaps: Vec<Gap> = Vec::new();
     slice.window.gains(None, hour, |g| replay_gains(&mut replay, g, None, hour, &mut gaps));
-    let runs = replay.shown(first).runs;
+    let (readings, runs): (Vec<Run>, Vec<Run>) = replay.shown(first).runs.into_iter().partition(|run| is_reading(run.key));
+    let mut read_by_lane: BTreeMap<u64, Vec<(i32, i32, (Reading, Option<i32>))>> = BTreeMap::new();
+    for run in readings {
+        if let Some(reading) = Reading::unpack(run.id) {
+            read_by_lane.entry(run.lane).or_default().push((run.start, run.end.unwrap_or(hour), (reading, (!run.held_before).then_some(run.start))));
+        }
+    }
 
     let live = live_projects_for(beside, &tag);
     let fallback_names = Labels::from(beside, &PROJECT_NAMES);
@@ -284,7 +301,7 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
                 (n, a, Some(known("Not in progress")), None)
             }
         };
-        let mut lane = b.lane(&lane_key, lane_name).swatch(paint);
+        let mut lane = b.lane(&lane_key, lane_name).swatch(paint).blank(known(NOT_IN_PROGRESS));
         if let Some(art) = lane_art {
             lane = lane.icon(art);
         }
@@ -302,21 +319,29 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
             };
             let fig = run.end.is_none().then_some(live_pct.as_deref()).flatten();
             let label = with_figure(run_name, fig);
-            let id = format!("{}@{}#{}", run.key, run.start, run.def_id);
-            let mut entry = if run.end.is_some_and(|e| e.max(run.start) == run.start) {
-                b.event(&lane_key, &id, run.start)
-            } else {
-                b.run(&lane_key, &id, run.start, run.end.map(|e| e.max(run.start)))
-            };
-            entry = entry
-                .label(label)
-                .since(if run.held_before { Since::HeldBefore } else { Since::Seen })
-                .until(if run.unseen { Until::Unseen } else { Until::Seen });
-            if let Some(a) = run_art {
-                entry = entry.icon(a);
-            }
-            if let Some(p) = run_paint {
-                entry.paint(p);
+            for piece in pieces(run.start, run.end, read_by_lane.get(&run.lane).map_or(&[], Vec::as_slice), hour) {
+                let id = format!("{}@{}#{}", run.key, piece.start, run.def_id);
+                let mut entry = if piece.end.is_some_and(|e| e.max(piece.start) == piece.start) && run.end.is_some_and(|e| e.max(run.start) == run.start) {
+                    b.event(&lane_key, &id, piece.start)
+                } else {
+                    b.run(&lane_key, &id, piece.start, piece.end.map(|e| e.max(piece.start)))
+                };
+                entry = entry
+                    .label(label.clone())
+                    .since(if piece.first && run.held_before { Since::HeldBefore } else { Since::Seen })
+                    .until(if piece.last && run.unseen { Until::Unseen } else { Until::Seen });
+                if let Some((reading, read)) = piece.reading {
+                    entry = entry.fact(STATE, known(if reading.paused { STATE_PAUSED } else { IN_PROGRESS })).fact(PROGRESS, known(&format!("{}%", reading.progress)));
+                    if let Some(read) = read {
+                        entry = entry.fact(READ, known(&format_day(read)));
+                    }
+                }
+                if let Some(a) = run_art.clone() {
+                    entry = entry.icon(a);
+                }
+                if let Some(p) = run_paint {
+                    entry.paint(p);
+                }
             }
         }
     }
@@ -384,7 +409,7 @@ mod tests {
     use widget_timeline::R;
 
     use super::*;
-    use crate::projects::{names_columns, project_stream_key, project_stream_lane, table_columns};
+    use crate::projects::{names_columns, project_stream_key, project_stream_lane, reading_key, table_columns};
 
     fn holders_state(entries: &[(u32, &str, &str, i32, Option<i32>)]) -> State {
         let mut table = Table::new(dataset::holders::HOLDERS.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
@@ -431,6 +456,13 @@ mod tests {
                 }
                 if hour >= 16 {
                     out.present(project_stream_key(100, 2), project_stream_lane(3, 2), 51, hour == 16);
+                    out.present(reading_key(100, 2).unwrap(), project_stream_lane(3, 2), Reading { progress: 65, paused: true }.pack(), false);
+                }
+                let prism = reading_key(100, 1).unwrap();
+                match hour {
+                    2..=5 => out.present(prism, project_stream_lane(7, 1), Reading { progress: 20, paused: false }.pack(), hour == 2),
+                    6..=10 => out.present(prism, project_stream_lane(7, 1), Reading { progress: 40, paused: false }.pack(), hour == 6),
+                    _ => out.absent(prism),
                 }
                 let mut bytes = Vec::new();
                 if hour == 0 {
@@ -489,13 +521,26 @@ mod tests {
 
         let lane_keys: Vec<&str> = model.lanes.rows().iter().map(|r| r.key.as_str()).collect();
         assert_eq!(lane_keys, ["project:1", "project:2"]);
-        assert_eq!(model.runs.len(), 2, "KQB's earlier run on slot 3 must never be attributed to KQA");
+        let kqb = format!("{}@", project_stream_key(200, 2));
+        assert!(model.runs.rows().all(|row| !row.key.as_str().contains(&kqb)), "KQB's earlier run on slot 3 must never be attributed to KQA");
+        assert_eq!(model.runs.len(), 3, "a run is split where its recorded progress changes");
         let labels: Vec<String> = (0..model.runs.len())
             .map(|i| model.runs.get(i, R::Label.at()).unwrap().text().and_then(TextValue::text).unwrap().as_str().to_owned())
             .collect();
-        assert_eq!(labels, ["Prism Beam", "Qarn Flux Turbine (65%)"]);
+        assert_eq!(labels, ["Prism Beam", "Prism Beam", "Qarn Flux Turbine (65%)"]);
         let icons: Vec<&Cell> = (0..model.runs.len()).map(|i| model.runs.get(i, R::Icon.at()).unwrap()).collect();
-        assert_eq!(icons, [&Cell::Art(Art::new("GFX_prism_beam", "Prism Beam")), &Cell::Empty], "each run carries its project's art on its bar; a project with no recorded art carries none");
+        let prism_art = Cell::Art(Art::new("GFX_prism_beam", "Prism Beam"));
+        assert_eq!(icons, [&prism_art, &prism_art, &Cell::Empty], "each run carries its project's art on its bar; a project with no recorded art carries none");
+        let fact = |i: usize, label: &str| {
+            model.runs.columns().iter().position(|c| &*c.label == label).and_then(|c| model.runs.get(i, c)).and_then(Cell::text).and_then(TextValue::text).map(|t| t.as_str().to_owned())
+        };
+        let span = |i: usize| (model.runs.get(i, R::Start.at()).and_then(Cell::int), model.runs.get(i, R::End.at()).and_then(Cell::int));
+        assert_eq!((span(0), span(1)), ((Some(2), Some(5)), (Some(6), Some(10))));
+        assert_eq!((fact(0, STATE).as_deref(), fact(0, PROGRESS).as_deref(), fact(0, READ)), (Some(IN_PROGRESS), Some("20%"), Some(format_day(2))));
+        assert_eq!((fact(1, PROGRESS).as_deref(), fact(1, READ)), (Some("40%"), Some(format_day(6))));
+        assert_eq!((span(2), fact(2, STATE).as_deref(), fact(2, PROGRESS).as_deref(), fact(2, READ)), ((Some(16), None), Some(STATE_PAUSED), Some("65%"), None), "a reading with no known start gives no read date");
+        let blank = model.lanes.rows()[0].cells[widget_timeline::L::Blank.at()].text().and_then(TextValue::text).map(|t| t.as_str().to_owned());
+        assert_eq!(blank.as_deref(), Some(NOT_IN_PROGRESS), "where no run lies the project is not in progress");
 
         let mut stepped = project(&opts, &Slice { window: Arc::clone(&window), through: 12 }, &beside, 12).unwrap();
         step(&opts, &Slice { window: Arc::clone(&window), through: 20 }, &beside, &mut stepped, &gains, 20).unwrap();

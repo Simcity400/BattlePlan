@@ -2,6 +2,7 @@ pub mod active_research_view;
 pub mod doctrine;
 pub mod doctrine_mastery_view;
 pub mod history;
+mod pieces;
 pub mod projects;
 pub mod research_view;
 pub mod slots;
