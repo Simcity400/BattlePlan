@@ -26,8 +26,9 @@ impl Presence {
     pub fn of(model: &MeterModel) -> Self {
         let t = &model.rows;
         let cols = crate::facts::Cols::of(t);
-        let any = |c: Option<usize>| c.is_some_and(|c| (0..t.len()).any(|i| !matches!(t.cell(i, c), Cell::Empty)));
-        Presence { media: any(cols.art) || any(cols.pair_art), pair: any(cols.pair), sub: any(cols.sub), note: any(cols.note) }
+        let chip = |i: usize| cols.line.is_some_and(|c| !matches!(t.cell(i, c), Cell::Empty));
+        let any = |c: Option<usize>, chips: bool| c.is_some_and(|c| (0..t.len()).any(|i| (chips || !chip(i)) && !matches!(t.cell(i, c), Cell::Empty)));
+        Presence { media: any(cols.art, true) || any(cols.pair_art, true), pair: any(cols.pair, false), sub: any(cols.sub, false), note: any(cols.note, false) }
     }
 }
 
@@ -94,6 +95,7 @@ pub enum Field {
     Title,
     Count,
     Caption,
+    Chip,
 }
 
 impl Field {
@@ -111,6 +113,7 @@ impl Field {
             Field::Title => "title".into(),
             Field::Count => "count".into(),
             Field::Caption => "caption".into(),
+            Field::Chip => "chip".into(),
         }
     }
 }
@@ -304,6 +307,81 @@ pub fn place(facts: &mut Facts<'_>, next: Option<&Facts<'_>>, span: (f32, f32), 
     let speech = facts.speech();
     let spoken = Spoken { name: facts.identity(), printed: printed.drawn, spoken: speech };
     Row { marks: pen.marks, spoken, unshown: unshown_names }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ChipSpot {
+    pub x0: f32,
+    pub x1: f32,
+    pub first: bool,
+    pub last: bool,
+    pub look: ChipLook,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ChipLook {
+    pub owner: bool,
+    pub names: bool,
+    pub said: bool,
+}
+
+impl ChipLook {
+    pub fn at(inner: f32, cx: &Ctx<'_>) -> Self {
+        let st = &cx.styles.meter;
+        ChipLook { owner: inner >= st.chip_owner_min_width, names: inner >= st.chip_names_min_width, said: inner >= st.chip_date_min_width }
+    }
+}
+
+pub fn chip_width(target: Option<&TextValue>, said: Option<(&str, &TextValue)>, look: ChipLook, columns: &Columns, cx: &Ctx<'_>) -> f32 {
+    let st = &cx.styles.meter;
+    let media = columns.media.0;
+    let name = target.filter(|_| look.names).map_or(0.0, |n| st.media_gap + cx.text.width(&name_of(n).drawn, &cx.ty(st.name_font)));
+    let said = said.filter(|_| look.said).map_or(0.0, |(label, s)| st.name_gap + cx.text.width(&text_of(s, label).drawn, &cx.ty(st.sub_font)));
+    (media + name + said).ceil()
+}
+
+pub fn place_chip(facts: &mut Facts<'_>, spot: ChipSpot, owner: (f32, f32), columns: &Columns, spec: &MeterSpec, cx: &Ctx<'_>) -> Row {
+    let st = &cx.styles.meter;
+    let mut pen = Pen { cx, height: columns.height, marks: Vec::new() };
+    let mut unshown_names = Vec::new();
+    let radius = if spec.media == Media::Picture { st.art_radius } else { st.flag_radius };
+    let media_room = if columns.media.0 > 0.0 { columns.media.0 + st.media_gap } else { 0.0 };
+    if spot.first {
+        let (x0, x1) = owner;
+        if columns.media.0 > 0.0
+            && let Some(a) = facts.picture
+        {
+            pen.picture(x0, columns.media, a, radius, &mut unshown_names, Field::Art);
+        }
+        if spot.look.owner
+            && let Some(n) = facts.name
+        {
+            let at = x0 + media_room;
+            let _ = pen.words((at, x1 - at, 0.0), n, "Name", (st.name_font, cx.ink(st.name_ink)), Field::Name);
+        }
+    }
+    let mut x = spot.x0;
+    if columns.media.0 > 0.0 {
+        if let Some(a) = facts.pair_picture {
+            pen.picture(x, columns.media, a, radius, &mut unshown_names, Field::PairArt);
+        }
+        x += columns.media.0;
+    }
+    if spot.look.names
+        && let Some(p) = facts.pair
+    {
+        let at = x + st.media_gap;
+        x = pen.words((at, spot.x1 - at, 0.0), p, "Name", (st.name_font, cx.ink(st.name_ink)), Field::Pair);
+    }
+    if spot.look.said
+        && let Some((label, said)) = facts.chip
+    {
+        let at = x + st.name_gap;
+        let _ = pen.words((at, spot.x1 - at, 0.0), said, label, (st.sub_font, cx.ink(st.sub_ink)), Field::Chip);
+    }
+    facts.unshown = unshown_names.clone();
+    let printed = facts.printed();
+    Row { marks: pen.marks, spoken: Spoken { name: facts.identity(), printed: printed.drawn, spoken: facts.speech() }, unshown: unshown_names }
 }
 
 pub fn place_heading(h: &Heading<'_>, span: (f32, f32), height: f32, cx: &Ctx<'_>) -> Row {

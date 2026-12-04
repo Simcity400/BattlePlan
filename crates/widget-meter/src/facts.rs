@@ -50,6 +50,8 @@ pub struct Cols {
     pub note: Option<usize>,
     pub ticks: Vec<(usize, usize)>,
     pub facts: Vec<usize>,
+    pub chip: Option<usize>,
+    pub line: Option<usize>,
 }
 
 impl Cols {
@@ -72,6 +74,8 @@ impl Cols {
             note: c(col::NOTE),
             ticks,
             facts,
+            chip: c(col::CHIP),
+            line: c(col::LINE),
         }
     }
 }
@@ -83,6 +87,13 @@ pub fn cell<'a>(t: &'a Table, row: usize, column: Option<usize>) -> &'a Cell {
 
 pub fn is_heading(t: &Table, cols: &Cols, row: usize) -> bool {
     !matches!(cell(t, row, cols.section), Cell::Empty)
+}
+
+pub fn line_of<'a>(t: &'a Table, cols: &Cols, row: usize) -> Option<&'a widget_core::model::RowKey> {
+    match cell(t, row, cols.line) {
+        Cell::Key(k) => Some(k),
+        _ => None,
+    }
 }
 
 pub fn shown_of<T: widget_core::value::Scalar>(v: &Value<T>) -> Shown {
@@ -142,6 +153,7 @@ pub struct Facts<'a> {
     pub figure: Figure,
     pub picture: Option<&'a Art>,
     pub pair_picture: Option<&'a Art>,
+    pub chip: Option<(&'a str, &'a TextValue)>,
     pub unshown: Vec<Arc<str>>,
 }
 
@@ -230,12 +242,17 @@ pub fn compose<'a>(t: &'a Table, cols: &Cols, spec: &MeterSpec, i: usize) -> Fac
         figure: spec.figure,
         picture: cell(t, i, cols.art).art(),
         pair_picture: cell(t, i, cols.pair_art).art(),
+        chip: cols.chip.and_then(|c| t.cell(i, c).text().map(|n| (&*t.columns()[c].label, n))),
         unshown: Vec::new(),
     }
 }
 
 impl Facts<'_> {
     pub fn printed(&self) -> Printed {
+        if let Some((label, said)) = self.chip {
+            let f = text_of(said, label);
+            return Printed { drawn: f.drawn, spoken: f.spoken, shown: Shown::of(f.look) };
+        }
         let v = self.value.text();
         let shown = Shown::of(v.look);
         if v.look.is_missing() || self.figure == Figure::Value {
@@ -271,6 +288,13 @@ impl Facts<'_> {
     }
 
     pub fn speech(&self) -> String {
+        if self.chip.is_some() {
+            let mut said = vec![self.identity(), self.printed().spoken];
+            said.extend(self.note.map(|(label, n)| text_of(n, label).spoken));
+            said.extend(self.facts.iter().map(|(label, n)| text_of(n, label).spoken));
+            said.retain(|s| !s.is_empty());
+            return said.join(", ");
+        }
         let mut said = vec![self.identity()];
         said.extend(self.sub.map(|s| text_of(s, "Detail").spoken));
         said.push(self.printed().spoken);
@@ -283,11 +307,14 @@ impl Facts<'_> {
     }
 
     pub fn tip_rows(&self) -> Vec<TipRow> {
-        let mut rows = vec![TipRow::of(self.value.label, self.value.text()), TipRow::of(self.max.label, self.max.text())];
-        if let Some(f) = self.fill_text() {
+        let mut rows = match self.chip {
+            Some((label, said)) => vec![text_row(label, said)],
+            None => vec![TipRow::of(self.value.label, self.value.text()), TipRow::of(self.max.label, self.max.text())],
+        };
+        if let Some(f) = self.fill_text().filter(|_| self.chip.is_none()) {
             rows.push(TipRow::of(FILL, &f));
         }
-        for t in &self.ticks {
+        for t in self.ticks.iter().filter(|_| self.chip.is_none()) {
             let row = TipRow::of(t.named(), t.at.text());
             let value = match (&t.reached, row.value.clone()) {
                 (Reached::Yes, TipValue::Figure(e)) => TipValue::Figure(format!("{e}, {REACHED}")),
@@ -298,13 +325,17 @@ impl Facts<'_> {
             rows.push(TipRow { value, ..row });
         }
         for (label, n) in self.note.into_iter().chain(self.facts.iter().copied()) {
-            rows.push(TipRow::new(label, match n.text() {
-                Some(text) if matches!(n, TextValue::Known(_)) => TipValue::Text(text.as_str().to_owned()),
-                _ => TipValue::of(&text_of(n, label)),
-            }));
+            rows.push(text_row(label, n));
         }
         rows
     }
+}
+
+fn text_row(label: &str, n: &TextValue) -> TipRow {
+    TipRow::new(label, match n.text() {
+        Some(text) if matches!(n, TextValue::Known(_)) => TipValue::Text(text.as_str().to_owned()),
+        _ => TipValue::of(&text_of(n, label)),
+    })
 }
 
 impl Heading<'_> {
