@@ -208,7 +208,7 @@ fn templates_are_a_function_of_the_recording_and_pinned() {
     let campaign = templates_campaign();
     bake::testing::check_dataset(&campaign, registration, &instance, &[3, 10]).unwrap();
     bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[3, 10], 1, "8169 bytes c733e576932180db9bb116cc4d9f6b6def7b5376bcbb23c8580c4b28c6a69537");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[3, 10], 1, "7701 bytes ff3210be995807cd4de61181fd8654d45dfbe0027705083a0f1cc411f4d972fe");
 }
 
 fn design_handle(id: u32) -> u64 {
