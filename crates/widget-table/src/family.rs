@@ -6,13 +6,17 @@ use widget_core::list::{ListEvent, ListRules, clamp_scroll};
 use widget_core::model::RowKey;
 use widget_core::tooltip::{TipRow, TipValue, Tooltip};
 use widget_core::value::Direction;
-use widget_core::{Ctx, Drawn, Family, Input, Intent, Nav, Out, Previous, Rows, Shown};
+use widget_core::{Button, Ctx, Drawn, Family, Hit, Input, Intent, Nav, Out, Previous, Rows, Shown};
 
 use crate::facts::{self, name_of};
-use crate::layout::{self, Mark, TableLayout, TableState, TableTarget};
+use crate::layout::{self, Mark, Resize, TableLayout, TableState, TableTarget};
 use crate::marks;
 use crate::model::{Kind, TableCell, TableModel};
 use crate::order;
+
+fn tables<'a>(cx: &Ctx<'a>) -> Ctx<'a> {
+    cx.in_family(scene_style::TypeFamily::Tables)
+}
 
 pub struct TableFamily;
 
@@ -30,19 +34,19 @@ impl Family for TableFamily {
     }
 
     fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState, body: Rect, cx: &Ctx<'_>) -> TableLayout {
-        layout::layout(model, next, state, body, cx)
+        layout::layout(model, next, state, body, &tables(cx))
     }
 
     fn relayout(model: &TableModel, next: Option<&TableModel>, state: &TableState, body: Rect, cx: &Ctx<'_>, previous: Previous<'_, TableFamily>) -> TableLayout {
-        layout::relayout(model, next, state, body, cx, previous)
+        layout::relayout(model, next, state, body, &tables(cx), previous)
     }
 
     fn marks(model: &TableModel, layout: &TableLayout, state: &TableState, cx: &Ctx<'_>, out: &mut Out<TableTarget>) {
-        marks::marks(model, layout, state, cx, out);
+        marks::marks(model, layout, state, &tables(cx), out);
     }
 
     fn reduce(model: &TableModel, layout: &TableLayout, state: &TableState, input: &Input<TableTarget>, cx: &Ctx<'_>) -> (TableState, Vec<Intent>) {
-        reduce(model, layout, state, input, cx)
+        reduce(model, layout, state, input, &tables(cx))
     }
 
     fn hover(state: &TableState) -> Option<TableTarget> {
@@ -184,7 +188,7 @@ fn activate(model: &TableModel, l: &TableLayout, s: &mut TableState, target: &Ta
             s.sort = sort_after_click(model, order::effective_sort(model.spec(), order::wanted(model, &s.sort)), c);
         }
         TableTarget::Toggle(k) => toggle(model, s, k),
-        TableTarget::Group { .. } | TableTarget::Gap { .. } => {}
+        TableTarget::Group { .. } | TableTarget::Gap { .. } | TableTarget::Edge(_) => {}
         TableTarget::Row(k) | TableTarget::Cell(k, _) => {
             let Some(row) = model.rows.position(k) else { return };
             let info = model.rows.info(row);
@@ -204,8 +208,36 @@ fn activate(model: &TableModel, l: &TableLayout, s: &mut TableState, target: &Ta
     }
 }
 
+fn resize(model: &TableModel, l: &TableLayout, s: &mut TableState, input: &Input<TableTarget>, cx: &Ctx<'_>) -> bool {
+    match (input, &s.resizing) {
+        (Input::Press { at, over: Some(Hit { target: TableTarget::Edge(key), .. }), button: Button::Primary }, _) => {
+            let Some(c) = l.fit.cols.iter().find(|c| model.columns()[c.column].key == *key) else { return false };
+            s.resizing = Some(Resize { column: key.clone(), from: at.x, width: c.width - c.lead - c.trail });
+            true
+        }
+        (Input::Move { at, .. }, Some(r)) => {
+            let st = &cx.styles.table;
+            let wanted = (r.width + at.x - r.from).clamp(st.column_min_width, st.column_max_width) / cx.tokens.scale.factor();
+            let width = u16::try_from(wanted.round() as i64).unwrap_or(u16::MAX);
+            let column = r.column.clone();
+            if s.choices.column(&column).width != Some(width) {
+                s.choices = Arc::new(s.choices.with_column(&column, |c| c.width = Some(width)));
+            }
+            true
+        }
+        (Input::Release { .. }, Some(_)) => {
+            s.resizing = None;
+            true
+        }
+        _ => false,
+    }
+}
+
 pub fn reduce(model: &TableModel, l: &TableLayout, state: &TableState, input: &Input<TableTarget>, cx: &Ctx<'_>) -> (TableState, Vec<Intent>) {
     let mut s = settled(model, l, state);
+    if resize(model, l, &mut s, input, cx) {
+        return (s, Vec::new());
+    }
     let rows = l.rows(model);
     let mut intents = Vec::new();
     let columns = &l.fit.cols;
@@ -277,7 +309,7 @@ pub fn reduce(model: &TableModel, l: &TableLayout, state: &TableState, input: &I
     let before = s.list.focus.clone();
     let (list, events) = s.list.reduce(input, &rows, &ListRules::of(cx));
     s.list = list;
-    if let Some(TableTarget::Head(_)) = s.list.focus {
+    if let Some(TableTarget::Head(_) | TableTarget::Edge(_)) = s.list.focus {
         s.list.focus = before.clone();
     }
     if s.list.focus != before
@@ -321,8 +353,10 @@ fn head_tip(model: &TableModel, l: &TableLayout, column: usize) -> Option<Toolti
 }
 
 pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Option<Tooltip> {
-    if let TableTarget::Head(c) = target {
-        return head_tip(model, l, model.column(c)?);
+    match target {
+        TableTarget::Head(c) => return head_tip(model, l, model.column(c)?),
+        TableTarget::Edge(_) => return None,
+        _ => {}
     }
     let line_anchor = |id: &order::LineId| l.placed.iter().find(|p| &p.id == id).map_or(l.body, |p| Rect::new(l.body.x0, l.rows_top + p.top - l.scroll, l.body.x1, l.rows_top + p.top - l.scroll + p.height));
     if let TableTarget::Gap { pane, first } = target {

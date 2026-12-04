@@ -126,6 +126,7 @@ fn run_chrome(chrome: &mut Chrome, app: &App, detail: Option<&FailureDetail>, ev
         announcement: None,
         map_access: None,
         icon_menu: None,
+        fonts: None,
         pointer: None,
         details: &[],
         aircraft: None,

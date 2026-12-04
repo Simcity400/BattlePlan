@@ -149,6 +149,7 @@ pub struct Dashboard {
     waiting: Vec<(u64, Vec<Delivery>)>,
     hovered: Option<usize>,
     damaged: Vec<Damage>,
+    kept: Option<(PlacementId, widget_table::Saved)>,
 }
 
 fn subject(title: &str) -> Subject {
@@ -691,6 +692,31 @@ impl Dashboard {
         }
     }
 
+    fn table_panel(&self, at: usize) -> Option<&Panel<widget_table::TableFamily>> {
+        self.hosted(at)?.panel().downcast_ref::<Panel<widget_table::TableFamily>>()
+    }
+
+    pub fn table_menu(&self, at: usize) -> Option<widget_table::Menu> {
+        let panel = self.table_panel(at)?;
+        Some(widget_table::Menu::of(panel.model()?, panel.state()))
+    }
+
+    fn table_saved(&self, at: usize) -> Option<(PlacementId, widget_table::Saved)> {
+        let panel = self.table_panel(at)?;
+        panel.state().resizing.is_none().then(|| (self.widgets[at].placement, panel.state().saved()))
+    }
+
+    fn keep(&mut self, at: usize, before: Option<(PlacementId, widget_table::Saved)>) {
+        let after = self.table_saved(at);
+        if after.is_some() && after != before {
+            self.kept = after;
+        }
+    }
+
+    pub fn take_kept(&mut self) -> Option<(PlacementId, widget_table::Saved)> {
+        self.kept.take()
+    }
+
     pub fn chart(&self, at: usize) -> Option<(usize, u64)> {
         let panel = self.hosted(at)?.panel().downcast_ref::<Panel<widget_time_chart::TimeChart>>()?;
         let lines = &panel.layout()?.lines;
@@ -792,6 +818,13 @@ impl Dashboard {
     }
 
     pub fn input(&mut self, at: usize, cx: &Ctx<'_>, input: Input) -> dashboard_engine::Handled {
+        let before = self.table_saved(at);
+        let handled = self.input_to(at, cx, input);
+        self.keep(at, before);
+        handled
+    }
+
+    fn input_to(&mut self, at: usize, cx: &Ctx<'_>, input: Input) -> dashboard_engine::Handled {
         let Some(widget) = self.widgets.get_mut(at) else { return dashboard_engine::Handled { intents: Vec::new(), used: false } };
         match &mut widget.drawn {
             Drawn::Alone(panel) => {
@@ -817,11 +850,14 @@ impl Dashboard {
     }
 
     pub fn activate(&mut self, at: usize, cx: &Ctx<'_>, key: scene_marks::Key) -> Vec<Intent> {
+        let before = self.table_saved(at);
         let Some(widget) = self.widgets.get_mut(at) else { return Vec::new() };
-        match &mut widget.drawn {
+        let intents = match &mut widget.drawn {
             Drawn::Alone(panel) => panel.activate(cx, key),
             drawn => page_in(&mut self.page, &mut self.parts, drawn).map(|(page, index)| page.activate(index, cx, key)).unwrap_or_default(),
-        }
+        };
+        self.keep(at, before);
+        intents
     }
 
     pub fn zoom_of(&self, at: usize) -> f32 {

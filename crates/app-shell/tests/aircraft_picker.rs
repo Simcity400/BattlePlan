@@ -135,6 +135,7 @@ fn run_chrome(
         map_access: None,
         aircraft: Some(picker.view(status, flags)),
         icon_menu: None,
+        fonts: None,
         pointer: None,
         details: &[],
         prepared: None,

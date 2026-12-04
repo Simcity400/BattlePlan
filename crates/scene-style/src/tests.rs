@@ -1364,3 +1364,21 @@ fn custom_dark_canvas_sweep_preserves_legibility_and_refuses_only_genuinely_unre
         assert!(msg.contains(":1"), "{canvas}: refusal names its floor: {msg:?}");
     }
 }
+
+#[test]
+fn typography_scales_each_role_by_its_own_size_and_the_defaults_are_exactly_todays_tokens() {
+    let scale = Scale::new(1.5).unwrap();
+    let plain = Tokens::resolve(Theme::dark(), scale);
+    assert_eq!(plain.clone().typed(Typography::default()), plain, "the default typography is the resolved tokens, bit for bit");
+    assert_eq!(plain.type_scale.title.family, TypeFamily::Display);
+    assert!(TypeRole::ALL.iter().filter(|&&r| r != TypeRole::Title).all(|&r| plain.type_scale.get(r).family == TypeFamily::Interface));
+    let typed = plain.clone().typed(Typography { interface: 20.0 / 16.0, display: 12.0 / 14.0, diagnostics: 8.0 / 12.0, own: [true, false, false, true] });
+    for role in TypeRole::ALL {
+        let (at, was) = (typed.type_scale.get(role), plain.type_scale.get(role));
+        let by = if role == TypeRole::Title { 12.0 / 14.0 } else { 20.0 / 16.0 };
+        assert_eq!((at.size, at.line_height, at.family, at.weight), (was.size * by, was.line_height * by, was.family, was.weight), "{role:?}");
+    }
+    assert_eq!(typed.type_min_size, plain.type_min_size * 20.0 / 16.0);
+    assert_eq!((typed.diagnostics.size, typed.diagnostics.family), (plain.type_scale.data.size * 8.0 / 12.0, TypeFamily::Diagnostics));
+    assert!(typed.typography.owns(TypeFamily::Interface) && !typed.typography.owns(TypeFamily::Display));
+}
