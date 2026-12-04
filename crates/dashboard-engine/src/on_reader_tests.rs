@@ -1144,6 +1144,7 @@ enum Leg {
     Back,
     Gap,
     Branch,
+    Stride,
     Far,
 }
 
@@ -1154,6 +1155,7 @@ fn followed_route(first: i32) -> Vec<(i32, Leg)> {
     route.extend([25, 20].map(|at| (first + at, Leg::Drag)));
     route.extend((58..=62).map(|at| (first + at, Leg::Gap)));
     route.extend((63..=80).map(|at| (first + at, Leg::Branch)));
+    route.extend([104, 128].map(|at| (first + at, Leg::Stride)));
     route.extend((130..=139).map(|at| (first + at, Leg::Far)));
     route.extend((10..=15).map(|at| (first + at, Leg::Far)));
     route
@@ -1394,7 +1396,7 @@ fn following_an_hour_places_and_writes_only_what_it_changed_and_answers_as_a_fre
             fresh_cells.last().copied().unwrap_or(0),
             on.kept_bytes()
         );
-        for leg in [Leg::Follow, Leg::Drag, Leg::Back, Leg::Gap, Leg::Branch, Leg::Far] {
+        for leg in [Leg::Follow, Leg::Drag, Leg::Back, Leg::Gap, Leg::Branch, Leg::Stride, Leg::Far] {
             let held: Vec<&recorder_forms::back::Work> = legs.iter().filter(|(at, _)| *at == leg).map(|(_, work)| work).collect();
             let read: Vec<&recording::LaneWork> = moved.iter().filter(|(at, ..)| *at == leg).map(|(_, work, _)| work).collect();
             println!(
@@ -1412,23 +1414,27 @@ fn following_an_hour_places_and_writes_only_what_it_changed_and_answers_as_a_fre
             );
         }
         assert!(follows.iter().all(|work| work.built == 0 && work.stepped == 2), "{countries} countries: every followed hour steps both datasets and rebuilds neither");
+        assert!(legs.iter().filter(|(leg, _)| *leg == Leg::Stride).all(|(_, work)| work.built == 0 && work.stepped == 2), "{countries} countries: a stride of a day steps both datasets and rebuilds neither");
         assert!(legs.iter().any(|(leg, work)| *leg == Leg::Back && work.stepped > 0), "{countries} countries: a drag back steps the kept datasets");
         assert!(legs.iter().any(|(leg, work)| *leg == Leg::Branch && work.built > 0), "{countries} countries: the first hour after a load is built fresh");
         followed.push(legs);
         lanes.push(moved);
     }
-    let following = |moved: &[(Leg, recording::LaneWork, u64)]| -> Vec<(recording::LaneWork, u64)> { moved.iter().filter(|(leg, ..)| *leg == Leg::Follow).skip(1).map(|&(_, work, compared)| (work, compared)).collect() };
+    let following = |moved: &[(Leg, recording::LaneWork, u64)]| -> Vec<(recording::LaneWork, u64)> { moved.iter().filter(|(leg, ..)| matches!(leg, Leg::Follow | Leg::Stride)).skip(1).map(|&(_, work, compared)| (work, compared)).collect() };
     let (small, large) = (following(&lanes[0]), following(&lanes[1]));
     let crossing = large.iter().filter(|(work, _)| work.rebuilt > 0).count();
-    println!("FOLLOWED HOURS crossing an epoch's first hour: {crossing} of {}", large.len());
+    println!("FOLLOWED STEPS rebuilding a plane: {crossing} of {}", large.len());
+    assert_eq!(crossing, 0, "epochs meet, so no followed hour or stride rebuilds a plane, across an epoch's first hour too");
     for (at, ((small, small_compared), (large, large_compared))) in small.iter().zip(&large).enumerate() {
-        assert_eq!((small.moves, small.rebuilt, small.applied), (large.moves, large.rebuilt, large.applied), "followed hour {at}: the reader moves, rebuilds and applies the same at {} and at {} countries", SIZES[0], SIZES[1]);
-        if large.rebuilt == 0 {
-            assert_eq!((small.copied, small_compared), (0, large_compared), "followed hour {at}: within an epoch the reader copies no plane and the step compares only the ordinals the lane moves touched, the same at {} and at {} countries", SIZES[0], SIZES[1]);
-        }
+        assert_eq!(
+            (small.moves, small.rebuilt, small.copied, small.applied, *small_compared),
+            (large.moves, 0, 0, large.applied, *large_compared),
+            "followed step {at}: the reader moves and applies the same, rebuilds and copies no plane, and the step compares only the ordinals the lane moves touched, at {} and at {} countries, across an epoch's first hour too",
+            SIZES[0],
+            SIZES[1]
+        );
     }
-    assert!(crossing * 4 <= large.len(), "only the followed hours that cross an epoch's first hour rebuild a plane: {crossing} of {}", large.len());
-    let per_hour = |legs: &[(Leg, recorder_forms::back::Work)]| -> Vec<(u64, u64)> { legs.iter().filter(|(leg, _)| matches!(leg, Leg::Follow | Leg::Drag | Leg::Back)).skip(1).map(|(_, work)| (work.keys_placed, work.cells_written)).collect() };
+    let per_hour = |legs: &[(Leg, recorder_forms::back::Work)]| -> Vec<(u64, u64)> { legs.iter().filter(|(leg, _)| matches!(leg, Leg::Follow | Leg::Drag | Leg::Back | Leg::Stride)).skip(1).map(|(_, work)| (work.keys_placed, work.cells_written)).collect() };
     assert_eq!(per_hour(&followed[0]), per_hour(&followed[1]), "following, dragging and stepping back place and write the same keys and cells at {} and at {} countries: the work is what each hour changed, not the live keys", SIZES[0], SIZES[1]);
     assert!(per_hour(&followed[1]).iter().all(|&(placed, written)| placed <= 8 && written <= 80), "no followed hour places more than the rows born or gone nor writes more than their cells and the changed counts: {:?}", per_hour(&followed[1]));
     assert!(fresh_cells[1] >= 4 * fresh_cells[0] && fresh_cells[1] >= u64::from(SIZES[1]), "a fresh read writes every live key's cells, so it grows with the countries: {fresh_cells:?}");

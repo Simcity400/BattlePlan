@@ -197,21 +197,28 @@ fn set_slot(slots: &mut Vec<u32>, ordinal: u32, slot: u32) {
     slots[at] = slot;
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Write {
-    Always,
-    IfChanged,
-}
-
-#[expect(clippy::too_many_arguments, reason = "one cell's table, column and row, its value, and how it is written, each borrowed once")]
-fn put(store: &mut Store, index: usize, column: usize, kind: Stored, slot: u32, cell: &Cell<'_>, write: Write, work: &mut Work) -> io::Result<()> {
+fn put(store: &mut Store, index: usize, column: usize, kind: Stored, slot: u32, cell: &Cell<'_>, work: &mut Work) -> io::Result<()> {
     let Some(value) = stored(store, kind, cell)? else { return Ok(()) };
-    if write == Write::IfChanged && store.table_state(index).is_some_and(|state| state.value(column, slot) == value) {
-        return Ok(());
-    }
     store.table(index)?.put_value(slot, column, value)?;
     work.cells_written += 1;
     Ok(())
+}
+
+fn same(store: &Store, index: usize, column: usize, kind: Stored, slot: u32, cell: &Cell<'_>) -> io::Result<bool> {
+    let Some(state) = store.table_state(index) else { return Ok(false) };
+    let held = state.value(column, slot);
+    Ok(match wanted(kind, cell)? {
+        Wanted::Nothing => true,
+        Wanted::Value(value) => value == held,
+        Wanted::Text(bytes) => matches!(held, Value::Text(id) if store.strings().get(id) == Some(bytes)),
+    })
+}
+
+fn put_changed(store: &mut Store, index: usize, column: usize, kind: Stored, slot: u32, cell: &Cell<'_>, work: &mut Work) -> io::Result<()> {
+    if same(store, index, column, kind, slot, cell)? {
+        return Ok(());
+    }
+    put(store, index, column, kind, slot, cell, work)
 }
 
 fn status_of(store: &mut Store, read: &Took<'_>) -> io::Result<Status> {
@@ -363,6 +370,18 @@ impl Followed {
         Ok(())
     }
 
+    fn seeded(kept: Option<Followed>, (registration, instance): (Registration, Instance), facts: &Facts, (revision, run): (Revision, RunId), before: i32, read: &[Took<'_>], work: &mut Work) -> Result<(Followed, bool), Refusal> {
+        if let Some(mut kept) = kept {
+            match kept.step_to(before, read, true, work) {
+                Ok(true) => return Ok((kept, false)),
+                Ok(false) => {}
+                Err(error) => return Err(refused(NOT_ASSEMBLED, format!("the hour {before} could not be stepped to: {error}"))),
+            }
+        }
+        let built = Followed::build(registration, instance, facts, (revision, run), before, read, work).map_err(|error| refused(NOT_ASSEMBLED, format!("the hour {before} could not be assembled from its rows: {error}")))?;
+        Ok((built, true))
+    }
+
     fn step_to(&mut self, hour: i32, read: &[Took<'_>], seed: bool, work: &mut Work) -> io::Result<bool> {
         let Some(moves) = Followed::analyse(self.hour, &self.rows, read, &self.held, &self.seen, seed, work).filter(|moves| Followed::placeable(moves, read)) else { return Ok(false) };
         self.step(hour, &moves, read, work)?;
@@ -395,11 +414,8 @@ impl Followed {
                 Some(hour) if hour == from => {
                     let mut listed = |touched: Option<&[u32]>, len: usize| {
                         touched.filter(|touched| touched.len() < len).map(|touched| {
-                            let mut ordinals = touched.to_vec();
-                            ordinals.sort_unstable();
-                            ordinals.dedup();
-                            work.compared += ordinals.len() as u64;
-                            ordinals
+                            work.compared += touched.len() as u64;
+                            touched.to_vec()
                         })
                     };
                     let touched = listed(alive.keys.touched_since(from), alive.keys.ordinals());
@@ -488,12 +504,12 @@ impl Followed {
                         };
                         for &ordinal in &born {
                             if let Some(slot) = slot_at(slots, ordinal) {
-                                put(&mut self.store, index, column, kind, slot, &answer.values.at(ordinal), Write::Always, work)?;
+                                put(&mut self.store, index, column, kind, slot, &answer.values.at(ordinal), work)?;
                             }
                         }
                         for &ordinal in changed.iter() {
                             if let Some(slot) = slot_at(slots, ordinal).filter(|slot| placed.binary_search(slot).is_err()) {
-                                put(&mut self.store, index, column, kind, slot, &answer.values.at(ordinal), Write::IfChanged, work)?;
+                                put_changed(&mut self.store, index, column, kind, slot, &answer.values.at(ordinal), work)?;
                             }
                         }
                     }
@@ -511,6 +527,15 @@ enum Way {
     Reuse,
     Step { from: i32 },
     Fresh,
+}
+
+struct Seeding<'r> {
+    at: usize,
+    before: i32,
+    read: Vec<Took<'r>>,
+    kept: Option<Followed>,
+    registration: Registration,
+    instance: Instance,
 }
 
 pub struct Asked {
@@ -590,25 +615,41 @@ impl<'r> Rows<'r> {
         Rows::planned(None, batch, asked, facts, run, None, at)
     }
 
-    pub fn seed(&mut self, answers: &mut Answers<'r>, facts: &Facts, work: &mut Work) -> Result<(), Refusal> {
+    pub fn seed(&mut self, answers: &mut Answers<'r>, reader: &Reader, facts: &Facts, work: &mut Work) -> Result<(), Refusal> {
         let (revision, run) = (self.revision, self.run);
-        for plan in &mut self.plans {
+        let mut reads: Vec<(usize, i32, Vec<Took<'r>>)> = Vec::new();
+        for (at, plan) in self.plans.iter_mut().enumerate() {
             let Some((before, asks)) = plan.before.take() else { continue };
-            let read = took(answers, asks)?;
-            let stepped = match plan.kept.as_mut().map(|kept| kept.step_to(before, &read, true, work)) {
-                Some(Ok(stepped)) => stepped,
-                Some(Err(error)) => {
-                    plan.kept = None;
-                    return Err(refused(NOT_ASSEMBLED, format!("the hour {before} could not be stepped to: {error}")));
+            reads.push((at, before, took(answers, asks)?));
+        }
+        let jobs: Vec<Seeding<'r>> = reads
+            .into_iter()
+            .map(|(at, before, read)| {
+                let plan = &mut self.plans[at];
+                Seeding { at, before, read, kept: plan.kept.take(), registration: plan.registration, instance: plan.instance.clone() }
+            })
+            .collect();
+        let seeded = reader.spread(jobs, |job| {
+            let mut spent = Work::default();
+            let made = Followed::seeded(job.kept, (job.registration, job.instance), facts, (revision, run), job.before, &job.read, &mut spent);
+            (job.at, made, spent)
+        });
+        let mut first: Option<Refusal> = None;
+        for (at, made, spent) in seeded {
+            *work += spent;
+            match made {
+                Ok((followed, fresh)) => {
+                    self.plans[at].kept = Some(followed);
+                    if fresh {
+                        self.plans[at].way = Way::Fresh;
+                    }
                 }
-                None => false,
-            };
-            if !stepped {
-                plan.kept = Some(Followed::build(plan.registration, plan.instance.clone(), facts, (revision, run), before, &read, work).map_err(|error| refused(NOT_ASSEMBLED, format!("the hour {before} could not be assembled from its rows: {error}")))?);
-                plan.way = Way::Fresh;
+                Err(refusal) => {
+                    first.get_or_insert(refusal);
+                }
             }
         }
-        Ok(())
+        first.map_or(Ok(()), Err)
     }
 
     pub fn kept(self) -> Vec<Followed> {
@@ -616,30 +657,44 @@ impl<'r> Rows<'r> {
     }
 
     pub fn assemble(self, answers: &mut Answers<'r>, reader: &'r Reader, generation: &Generation, deadline: Option<Instant>, facts: &Facts, work: &mut Work) -> Result<Vec<Followed>, (Refusal, Vec<Followed>)> {
-        let Rows { plans, revision, line, run, before, hour } = self;
-        let mut out: Vec<Followed> = Vec::with_capacity(plans.len());
-        let mut plans = plans.into_iter();
-        while let Some(plan) = plans.next() {
-            let Plan { registration, instance, kept, way, at, .. } = plan;
-            let read = match at.map(|asks| took(answers, asks)) {
-                Some(Ok(read)) => read,
+        let Rows { mut plans, revision, line, run, before, hour } = self;
+        let mut reads: Vec<Vec<Took<'r>>> = Vec::with_capacity(plans.len());
+        let mut refused_here: Option<Refusal> = None;
+        for plan in &mut plans {
+            match plan.at.take().map(|asks| took(answers, asks)) {
+                Some(Ok(read)) => reads.push(read),
                 Some(Err(refusal)) => {
-                    out.extend(kept);
-                    out.extend(plans.filter_map(|plan| plan.kept));
-                    return Err((refusal, out));
+                    refused_here = Some(refusal);
+                    break;
                 }
-                None => Vec::new(),
-            };
-            let made = Rows::made(reader, generation, deadline, facts, (revision, line, run, before, hour), (registration, instance, kept, way), &read, work);
+                None => reads.push(Vec::new()),
+            }
+        }
+        if let Some(refusal) = refused_here {
+            return Err((refusal, plans.into_iter().filter_map(|plan| plan.kept).collect()));
+        }
+        let jobs: Vec<(Plan<'r>, Vec<Took<'r>>)> = plans.into_iter().zip(reads).collect();
+        let made = reader.spread(jobs, |(plan, read)| {
+            let mut spent = Work::default();
+            let Plan { registration, instance, kept, way, .. } = plan;
+            let made = Rows::made(reader, generation, deadline, facts, (revision, line, run, before, hour), (registration, instance, kept, way), &read, &mut spent);
+            (made, spent)
+        });
+        let mut out: Vec<Followed> = Vec::with_capacity(made.len());
+        let mut first: Option<Refusal> = None;
+        for (made, spent) in made {
+            *work += spent;
             match made {
                 Ok(followed) => out.push(followed),
                 Err(refusal) => {
-                    out.extend(plans.filter_map(|plan| plan.kept));
-                    return Err((refusal, out));
+                    first.get_or_insert(refusal);
                 }
             }
         }
-        Ok(out)
+        match first {
+            Some(refusal) => Err((refusal, out)),
+            None => Ok(out),
+        }
     }
 
     #[expect(clippy::too_many_arguments, reason = "the reader, generation and deadline a step that cannot be taken rebuilds with, the facts, the hours, the dataset and its kept state, the hour's read and the work it counts")]
@@ -779,19 +834,33 @@ fn optional(kind: Stored) -> bool {
     matches!(kind, Stored::OptionalI32 | Stored::OptionalU32 | Stored::OptionalI64 | Stored::OptionalU64)
 }
 
-fn stored<'c>(store: &mut Store, kind: Stored, cell: &'c Cell<'_>) -> io::Result<Option<Value<'c>>> {
-    Ok(Some(match cell {
-        Cell::Absent => return Ok(None),
+enum Wanted<'c> {
+    Nothing,
+    Value(Value<'c>),
+    Text(&'c [u8]),
+}
+
+fn wanted<'c>(kind: Stored, cell: &'c Cell<'_>) -> io::Result<Wanted<'c>> {
+    Ok(Wanted::Value(match cell {
+        Cell::Absent => return Ok(Wanted::Nothing),
         Cell::Unrecorded => Value::Unrecorded,
         Cell::Missing(_) if optional(kind) => Value::Missing,
         Cell::Missing(_) => Value::Unrecorded,
-        Cell::Value(Scalar::Bytes(bytes)) if kind == Stored::Bytes => Value::Text(store.intern(bytes)?),
+        Cell::Value(Scalar::Bytes(bytes)) if kind == Stored::Bytes => return Ok(Wanted::Text(bytes)),
         Cell::Value(Scalar::Bytes(bytes)) if matches!(kind, Stored::U32List | Stored::U64List | Stored::Opaque) => Value::List(bytes),
         Cell::Value(Scalar::Bytes(_)) => return Err(io::Error::new(io::ErrorKind::InvalidData, format!("bytes read for a {kind:?} column"))),
         Cell::Value(Scalar::Int(value)) => Value::Number(*value as u64),
         Cell::Value(Scalar::Uint(value)) => Value::Number(*value),
         Cell::Value(Scalar::Bool(value)) => Value::Number(u64::from(*value)),
     }))
+}
+
+fn stored<'c>(store: &mut Store, kind: Stored, cell: &'c Cell<'_>) -> io::Result<Option<Value<'c>>> {
+    Ok(match wanted(kind, cell)? {
+        Wanted::Nothing => None,
+        Wanted::Value(value) => Some(value),
+        Wanted::Text(bytes) => Some(Value::Text(store.intern(bytes)?)),
+    })
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -850,8 +919,12 @@ pub(crate) fn fill(store: &mut Store, index: usize, declared: &[usize], read: &T
         let kind = store.kinds(index)[column];
         for ordinal in 0..answer.values.ordinals() as u32 {
             let Some(slot) = slot_at(slots, ordinal) else { continue };
-            let write = if whole || born.binary_search(&slot).is_ok() { Write::Always } else { Write::IfChanged };
-            put(store, index, column, kind, slot, &answer.values.at(ordinal), write, work)?;
+            let cell = answer.values.at(ordinal);
+            if whole || born.binary_search(&slot).is_ok() {
+                put(store, index, column, kind, slot, &cell, work)?;
+            } else {
+                put_changed(store, index, column, kind, slot, &cell, work)?;
+            }
         }
     }
     if matches!(status, Status::Truncated { .. }) {

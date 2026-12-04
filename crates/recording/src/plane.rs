@@ -177,6 +177,33 @@ impl Words {
 struct Touched {
     since: Option<(Hour, Hour)>,
     ordinals: Vec<u32>,
+    seen: Vec<u64>,
+}
+
+impl Touched {
+    fn reset(&mut self, since: Option<(Hour, Hour)>) {
+        for &ordinal in &self.ordinals {
+            self.seen[ordinal as usize / 64] &= !(1 << (ordinal % 64));
+        }
+        self.ordinals.clear();
+        self.since = since;
+    }
+
+    fn note(&mut self, ordinals: &[u32]) {
+        if self.since.is_none() {
+            return;
+        }
+        for &ordinal in ordinals {
+            let (word, bit) = (ordinal as usize / 64, 1u64 << (ordinal % 64));
+            if word >= self.seen.len() {
+                self.seen.resize(word + 1, 0);
+            }
+            if self.seen[word] & bit == 0 {
+                self.seen[word] |= bit;
+                self.ordinals.push(ordinal);
+            }
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -212,8 +239,14 @@ impl Plane {
     }
 
     pub(crate) fn track(&mut self, since: Option<(Hour, Hour)>) {
-        self.touched.since = since;
-        self.touched.ordinals.clear();
+        self.touched.reset(since);
+    }
+
+    pub(crate) fn track_on(&mut self, from: Hour, to: Hour) {
+        match self.touched.since {
+            Some((first, last)) if last == from => self.touched.since = Some((first, to)),
+            _ => self.touched.reset(Some((from, to))),
+        }
     }
 
     pub(crate) fn touched_since(&self, hour: Hour) -> Option<&[u32]> {
@@ -254,9 +287,7 @@ impl Plane {
     }
 
     fn put(&mut self, ordinal: usize, state: u8) {
-        if self.touched.since.is_some() {
-            self.touched.ordinals.push(ordinal as u32);
-        }
+        self.touched.note(&[ordinal as u32]);
         self.grow(ordinal + 1);
         if std::mem::replace(&mut self.states[ordinal], state) == MISSING && state != MISSING {
             clear_reason(&mut self.reasons, ordinal as u32);
@@ -284,9 +315,7 @@ impl Plane {
         if let Some(top) = ordinals.iter().copied().max() {
             self.grow(top as usize + 1);
         }
-        if self.touched.since.is_some() {
-            self.touched.ordinals.extend_from_slice(ordinals);
-        }
+        self.touched.note(ordinals);
         let Plane { words, states: to_states, reasons, .. } = self;
         match words {
             Words::One(to) => put_fixed(to, to_states, reasons, ordinals, states, values, |value| word(value) as u8, &missing),
@@ -416,9 +445,7 @@ impl Plane {
         }
         let states = &changes.states[range.clone()];
         let ordinals = &changes.ordinals[range.clone()];
-        if self.touched.since.is_some() {
-            self.touched.ordinals.extend_from_slice(ordinals);
-        }
+        self.touched.note(ordinals);
         if let Words::Var(from) = &changes.words {
             for (at, (&ordinal, &state)) in ordinals.iter().zip(states).enumerate() {
                 let ordinal = ordinal as usize;
@@ -463,7 +490,7 @@ impl Plane {
     }
 
     pub fn held(&self) -> usize {
-        self.words.bytes() + self.states.capacity() + self.heap.capacity() + self.reasons.capacity() * 8 + self.touched.ordinals.capacity() * 4 + std::mem::size_of::<Self>()
+        self.words.bytes() + self.states.capacity() + self.heap.capacity() + self.reasons.capacity() * 8 + self.touched.ordinals.capacity() * 4 + self.touched.seen.capacity() * 8 + std::mem::size_of::<Self>()
     }
 }
 

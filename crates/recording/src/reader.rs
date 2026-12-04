@@ -217,6 +217,15 @@ impl Reader {
         ReaderMemory { directory, cache, cache_cap, materialised, materialised_cap: self.inner.limits.materialised, followed_own, lexicons, facts, marks }
     }
 
+    pub fn spread<T: Send, R: Send>(&self, items: Vec<T>, work: impl Fn(T) -> R + Sync + Send) -> Vec<R> {
+        use rayon::prelude::*;
+        if !self.inner.threads.spread(items.len(), 1) {
+            return items.into_iter().map(work).collect();
+        }
+        let context = job_priority::context();
+        self.inner.threads.run(|| items.into_par_iter().with_max_len(1).map(|item| job_priority::with_context(context, || work(item))).collect())
+    }
+
     pub fn lane_work(&self) -> LaneWork {
         self.inner.work.load()
     }

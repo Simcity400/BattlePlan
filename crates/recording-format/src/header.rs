@@ -2,7 +2,7 @@ use crate::refused::Refused;
 
 pub const MAGIC: &[u8; 8] = b"H4COLUMN";
 
-pub const FORMAT: u32 = 17;
+pub const FORMAT: u32 = 18;
 
 pub const HEADER_BYTES: usize = 12;
 
