@@ -1800,6 +1800,7 @@
   "popoverMinInnerWidth": 60,
   "popoverInitialExtent": 160,
   "popoverInlineViewCount": 3,
+  "campaignSearchFromCount": 6,
   "timePopoverWidth": 296,
   "viewPopoverWidth": 172,
   "subPopoverMaxHeight": 300,
