@@ -1,6 +1,7 @@
-use views::flow::{FlowLook, flow};
+use views::common::COUNTRIES;
+use views::flow::{Chosen, FlowLook, SHOWN, between, chosen_flow};
 use views::series::LABELS;
-use views::{Beside, Family, Options, Population, Program, Read, View};
+use views::{Beside, Family, OptionSpec, Options, Population, Program, Read, View};
 use widget_core::model::Valid;
 use widget_flow::FlowModel;
 
@@ -15,10 +16,12 @@ pub const LOOK: FlowLook = FlowLook {
     unread: NOT_RECORDED,
 };
 
+const BETWEEN: OptionSpec = between(&[("touching", "Their forces with anyone"), ("between", "Only forces between them")]);
+
 pub static READS: &[Read] = &[Read { dataset: &VOLUNTEERS, params: &[] }, LABELS];
 
-fn project(_: &Options, state: &dataset::State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<FlowModel>, String> {
-    flow(&LOOK, state, beside, hour)
+fn project(options: &Options, state: &dataset::State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<FlowModel>, String> {
+    chosen_flow(&LOOK, &Chosen::of(options), state, beside, hour)
 }
 
 pub static DEFAULT: View = View {
@@ -29,7 +32,7 @@ pub static DEFAULT: View = View {
     label: "Flow",
     family: Family::Flow,
     reads: READS,
-    options: &[],
+    options: &[SHOWN, COUNTRIES, BETWEEN],
     choose: None,
     program: Program::Stamped(views::Stamped::Flow(project)),
 };
@@ -41,7 +44,7 @@ mod tests {
     use dataset::{Facts, State};
     use dataset::testing::{holder, snapshot};
     use replay_data::rows::{MilitaryAidRow, Recorded, TableId, TagNameRow};
-    use views::{Beside, Side};
+    use views::{Beside, OptionValue, Side};
     use widget_core::{Fixed, TextValue, Value};
     use widget_flow::{col, edge_key};
 
@@ -56,8 +59,8 @@ mod tests {
         assert_eq!(DEFAULT.beside()[0].dataset.name, "world.countries");
 
         let campaign = make_campaign!(Facts::default(), 3, vec![(0, 0, 2)], |s, h| {
-            snapshot(s, TableId::TagNames, &[TagNameRow { number: 1, tag: b"KQA".to_vec() }, TagNameRow { number: 2, tag: b"KQB".to_vec() }]);
-            snapshot(s, TableId::TagHolders, &[holder("KQA", 1, 1, 501), holder("KQB", 2, 2, 502)]);
+            snapshot(s, TableId::TagNames, &[TagNameRow { number: 1, tag: b"KQA".to_vec() }, TagNameRow { number: 2, tag: b"KQB".to_vec() }, TagNameRow { number: 3, tag: b"KQC".to_vec() }]);
+            snapshot(s, TableId::TagHolders, &[holder("KQA", 1, 1, 501), holder("KQB", 2, 2, 502), holder("KQC", 3, 3, 503)]);
             if h == 0 {
                 snapshot(
                     s,
@@ -66,6 +69,7 @@ mod tests {
                         MilitaryAidRow { sender: 1, host: 2, channel: MilitaryAidRow::VOLUNTEERS, divisions: Recorded::Value(3) },
                         MilitaryAidRow { sender: 1, host: 2, channel: MilitaryAidRow::EXPEDITIONARIES, divisions: Recorded::Value(2) },
                         MilitaryAidRow { sender: 1, host: 9, channel: MilitaryAidRow::VOLUNTEERS, divisions: Recorded::NotRecorded },
+                        MilitaryAidRow { sender: 3, host: 2, channel: MilitaryAidRow::VOLUNTEERS, divisions: Recorded::Value(1) },
                     ],
                 );
             }
@@ -98,6 +102,20 @@ mod tests {
         assert_eq!(edge_val("l:1", "r:2", &col::part(COL_VOLUNTEERS)), Value::known(Fixed::integer(3)));
         assert_eq!(edge_val("l:1", "r:2", &col::part(COL_EXPEDITIONARIES)), Value::known(Fixed::integer(2)));
         assert!(matches!(edge_val("l:1", "r:9", col::AMOUNT), Value::NotRecorded(why) if why.as_str() == NOT_RECORDED));
+
+        let edges_with = |given: Vec<(String, OptionValue)>| {
+            let chosen = project(&DEFAULT.options(given).unwrap(), state, &dataset::rows::population(state), &beside, 0).unwrap();
+            chosen.edges.rows().iter().map(|r| r.key.as_str().to_owned()).collect::<Vec<_>>()
+        };
+        let countries = |tags: &[&str]| ("countries".to_owned(), OptionValue::Countries(tags.iter().map(|t| Arc::from(*t)).collect()));
+        let between = ("between".to_owned(), OptionValue::Choice(Arc::from("between")));
+        let key = |from: &str, to: &str| edge_key(from, to).as_str().to_owned();
+        assert_eq!(edges_with(Vec::new()).len(), 3, "every force until countries are chosen");
+        assert_eq!(edges_with(vec![countries(&["KQB"])]), [key("l:1", "r:2"), key("l:3", "r:2")], "a chosen host shows its forces with anyone");
+        assert_eq!(edges_with(vec![countries(&["KQA", "KQB"]), between.clone()]), [key("l:1", "r:2")], "only forces between the chosen countries");
+        assert!(edges_with(vec![countries(&["KQC"]), between]).is_empty(), "one chosen country has no forces between chosen countries");
+        assert_eq!(edges_with(vec![("top".to_owned(), OptionValue::Count(Some(1)))]).len(), 3, "Countries shown folds the rest into others but reads every force");
+        assert_eq!(DEFAULT.options.iter().map(|o| o.name).collect::<Vec<_>>(), ["top", "countries", "between"]);
 
         let refused = State::with_missing(widget_core::model::Table::default(), "Military aid not recorded");
         assert!(project(&options, &refused, &Population::default(), &beside, 1).is_err_and(|why| why.contains("Military aid not recorded")));
