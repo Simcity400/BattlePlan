@@ -483,6 +483,11 @@ fn coverage_dataset_and_matrix_handle_all_measures_bases_refusals_and_ranking() 
     let m1 = project(&covered_core, h0, &Population::default(), &beside, 0).unwrap();
     assert_eq!(entry_at(&m1, "KRR#0", "MNN#1"), &Entry::Value(Value::known(Fixed::from(2))));
     assert!(matches!(entry_at(&m1, "PQQ#2", "KRR#0"), Entry::Value(Value::NotRecorded(r)) if r.as_str().contains("Negative")));
+    let i = m1.rows.position(&RowKey::from("KRR#0")).unwrap();
+    let tips = widget_heat::cell_tips(&m1, i, "MNN#1");
+    let labels: Vec<&str> = tips.iter().map(|r| r.label.as_str()).collect();
+    assert_eq!(labels, ["Controlled states", "Controlled strength", "Core strength", "Strongest state"], "a cell's hover gives every other measure of the pair");
+    assert_eq!(tips[0].value, TipValue::Figure("4".into()));
 
     let strength = view.options([("measure".to_owned(), OptionValue::Choice("strength".into())), ("basis".to_owned(), OptionValue::Choice("controlled".into()))]).unwrap();
     let m2 = project(&strength, h0, &Population::default(), &beside, 0).unwrap();

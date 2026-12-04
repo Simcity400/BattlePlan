@@ -44,6 +44,8 @@ fn strength_scale() -> Scale {
 
 const RANK: Option<Rank> = Some(Rank { by: &dataset::factories::FACTORIES, column: "all.built", none: NO_FACTORIES });
 
+const MEASURES: &[&str] = &[COL_COVERED_CONTROLLED, COL_COVERED_CORE, COL_STRENGTH_CONTROLLED, COL_STRENGTH_CORE, COL_STRONGEST];
+
 const COVERED_CONTROLLED: MatrixLook = MatrixLook {
     value: COL_COVERED_CONTROLLED,
     names: &dataset::countries::COUNTRIES,
@@ -53,6 +55,7 @@ const COVERED_CONTROLLED: MatrixLook = MatrixLook {
     unread: NOT_READ,
     unheld: UNHELD,
     rank: RANK,
+    facts: MEASURES,
 };
 
 const COVERED_CORE: MatrixLook = MatrixLook { value: COL_COVERED_CORE, ..COVERED_CONTROLLED };
@@ -66,6 +69,7 @@ const STRENGTH_CONTROLLED: MatrixLook = MatrixLook {
     unread: NOT_READ,
     unheld: UNHELD,
     rank: RANK,
+    facts: MEASURES,
 };
 
 const STRENGTH_CORE: MatrixLook = MatrixLook { value: COL_STRENGTH_CORE, ..STRENGTH_CONTROLLED };

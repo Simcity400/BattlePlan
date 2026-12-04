@@ -41,6 +41,7 @@ pub const MATRIX_LOOK: MatrixLook = MatrixLook {
     unread: NO_ATTEMPT,
     unheld: UNHELD,
     rank: None,
+    facts: &[],
 };
 
 pub fn project_matrix(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MatrixModel>, String> {
