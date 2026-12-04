@@ -450,6 +450,10 @@ pub fn bakeable_native_recording(path: &std::path::Path, campaign: &[u8], hours:
     bakeable_sessions_as(path, campaign, &[(0..hours, 0)], "", &|_, _| {}, Written::Native, &[], false);
 }
 
+pub fn bakeable_native_loads(path: &std::path::Path, campaign: &[u8], sessions: &[(std::ops::Range<i32>, i64)]) {
+    bakeable_sessions_as(path, campaign, sessions, "", &|_, _| {}, Written::Native, &[], true);
+}
+
 pub const IDENTITY_HOURS: i32 = 72;
 pub const IDENTITY_RELOAD: i32 = 30;
 pub const IDENTITY_TAGS: [&str; 6] = ["ZZA", "ZZB", "ZZC", "ZZD", "ZZE", "ZZQ"];

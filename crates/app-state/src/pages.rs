@@ -465,6 +465,7 @@ impl Pages {
         let mut doc = self.document().clone();
         let entry = doc.page_mut(&page).expect("the shown page exists");
         let current = entry.current;
+        let alignment = entry.layout().alignment.clone();
         let clash = entry.layouts.iter().find(|layout| layout.name.to_lowercase() == name.to_lowercase() && (how == SaveAs::New || layout.id != current));
         if let Some(clash) = clash {
             return Outcome::Refused(Refusal(taken(&clash.name)));
@@ -477,7 +478,7 @@ impl Pages {
             }
             SaveAs::New => {
                 let id = LayoutId(entry.layouts.iter().map(|layout| layout.id.0).max().unwrap_or(0) + 1);
-                entry.layouts.push(Layout { id, name: name.clone(), placements: draft });
+                entry.layouts.push(Layout { id, name: name.clone(), placements: draft, alignment });
                 entry.current = id;
             }
         }

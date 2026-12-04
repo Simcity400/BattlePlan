@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use playback_clock::Sample;
@@ -13,7 +13,8 @@ use crate::export::{Export, ExportEffect, ExportEvent, Exporting, Target};
 use crate::files::{FileJobs, FilesEffect, FilesEvent, Job};
 use crate::frame::{Frames, FramesEffect, FramesEvent};
 use crate::input::{Input, InputEffect, InputEvent, Shortcut, Surface};
-use crate::layout::{Catalogue, Change, GridMetrics, PagesDocument, PlacementId, Reads};
+use crate::compare::Compare;
+use crate::layout::{Catalogue, Change, GridMetrics, PagesDocument, PlacementId, Reads, TimeKind, TimeMode};
 use crate::leaving::{Leave, Leaving, LeavingEffect, LeavingEvent, Prompt, Unsaved};
 use crate::library::{Edits, EditsEffect, EditsEvent, Job as EditJob, Library, LibraryEffect, LibraryEvent, Task};
 use crate::machine::{Ignored, Machine, Mint, Outcome, Refusal, Token};
@@ -80,6 +81,7 @@ pub enum AppEvent {
     Pages(PagesEvent),
     LayoutsWrite(SaveEvent<PagesDocument>),
     Frames(FramesEvent),
+    Assign(PlacementId, PathBuf),
     ResetWidget(PlacementId),
     ExportOf(Target),
     Export(ExportEvent),
@@ -152,7 +154,7 @@ impl AppEvent {
             AppEvent::Note(_) | AppEvent::NotesWrite(_) => "campaign notes",
             AppEvent::Playback(_) => "playback",
             AppEvent::Pages(_) | AppEvent::LayoutsWrite(_) => "pages",
-            AppEvent::Frames(_) | AppEvent::ResetWidget(_) => "widget",
+            AppEvent::Frames(_) | AppEvent::Assign(..) | AppEvent::ResetWidget(_) => "widget",
             AppEvent::ExportOf(_) | AppEvent::Export(_) => "export",
             AppEvent::Update(_) => "update",
             AppEvent::Leave(_) | AppEvent::Leaving(_) => "leaving",
@@ -205,6 +207,7 @@ pub struct App {
     asked: Option<(Token, Folders)>,
     back: Location,
     resume: Option<(Role, crate::session::Place)>,
+    assigning: Vec<(Role, PlacementId)>,
     mint: Mint,
 }
 
@@ -264,6 +267,7 @@ impl App {
             asked: None,
             back: Location::Map,
             resume: None,
+            assigning: Vec::new(),
             mint: Mint::default(),
         };
         let mut effects = Vec::new();
@@ -609,6 +613,43 @@ impl App {
         }
     }
 
+    fn campaigned(&mut self, role: Role, event: CampaignEvent) -> Outcome<AppEffect> {
+        let opened = matches!(event, CampaignEvent::Opened { .. });
+        let chosen = match event {
+            CampaignEvent::ChooseBranch(branch) => Some(branch),
+            _ => None,
+        };
+        let lost = |app: &App| app.campaigns.slot(role).is_some_and(|slot| matches!(slot.state(), Campaign::Open { lost: true, .. }));
+        let (refused, was_lost) = (match &event {
+            CampaignEvent::NotRepointed { why, .. } => Some(why.clone()),
+            _ => None,
+        }, lost(self));
+        let outcome = self.campaigns.step(role, event).map(|effect| AppEffect::Campaign(role, effect));
+        let about = crate::notice::About::Fact(format!("moved {}", role.0));
+        match (refused.filter(|_| outcome.applied()), was_lost, lost(self)) {
+            (Some(why), false, true) => {
+                self.notices.step(NoticeEvent::Raise(Notice { about, text: why, dismissal: crate::notice::Dismissal::ByUser }));
+            }
+            (_, true, false) => {
+                self.notices.step(NoticeEvent::End(about));
+            }
+            _ => {}
+        }
+        if let (Some(branch), true) = (chosen, outcome.applied()) {
+            let Some(id) = self.campaigns.slot(role).and_then(Slot::selection).map(|selection| selection.recording) else { return outcome };
+            let next = self.notes.value().edited(NoteEdit::Branch(id, Some(branch)));
+            let mut effects = outcome.effects();
+            effects.extend(self.notes.step(SaveEvent::Change(next)).effects().into_iter().map(AppEffect::Notes));
+            return Outcome::Applied(effects);
+        }
+        if !(opened && outcome.applied()) {
+            return outcome;
+        }
+        let mut effects = outcome.effects();
+        effects.extend(self.restore(role));
+        Outcome::Applied(effects)
+    }
+
     fn route(&mut self, event: AppEvent) -> Outcome<AppEffect> {
         match event {
             AppEvent::Go(location) => {
@@ -633,42 +674,12 @@ impl App {
             }
             AppEvent::Show(role) => self.campaigns.show(role).map(|effect| AppEffect::Campaign(role, effect)),
             AppEvent::Campaign(_, CampaignEvent::ChooseJoin { .. } | CampaignEvent::Rejoin(_)) => Outcome::Ignored(Ignored::NotNow),
-            AppEvent::Campaign(role, event) => {
-                let opened = matches!(event, CampaignEvent::Opened { .. });
-                let chosen = match event {
-                    CampaignEvent::ChooseBranch(branch) => Some(branch),
-                    _ => None,
-                };
-                let lost = |app: &App| app.campaigns.slot(role).is_some_and(|slot| matches!(slot.state(), Campaign::Open { lost: true, .. }));
-                let (refused, was_lost) = (match &event {
-                    CampaignEvent::NotRepointed { why, .. } => Some(why.clone()),
-                    _ => None,
-                }, lost(self));
-                let outcome = self.campaigns.step(role, event).map(|effect| AppEffect::Campaign(role, effect));
-                let about = crate::notice::About::Fact(format!("moved {}", role.0));
-                match (refused.filter(|_| outcome.applied()), was_lost, lost(self)) {
-                    (Some(why), false, true) => {
-                        self.notices.step(NoticeEvent::Raise(Notice { about, text: why, dismissal: crate::notice::Dismissal::ByUser }));
-                    }
-                    (_, true, false) => {
-                        self.notices.step(NoticeEvent::End(about));
-                    }
-                    _ => {}
-                }
-                if let (Some(branch), true) = (chosen, outcome.applied()) {
-                    let Some(id) = self.campaigns.slot(role).and_then(Slot::selection).map(|selection| selection.recording) else { return outcome };
-                    let next = self.notes.value().edited(NoteEdit::Branch(id, Some(branch)));
-                    let mut effects = outcome.effects();
-                    effects.extend(self.notes.step(SaveEvent::Change(next)).effects().into_iter().map(AppEffect::Notes));
-                    return Outcome::Applied(effects);
-                }
-                if !(opened && outcome.applied()) {
-                    return outcome;
-                }
-                let mut effects = outcome.effects();
-                effects.extend(self.restore(role));
-                Outcome::Applied(effects)
+            AppEvent::Campaign(role, event) if crate::machine::Event::reply(&event).is_some() => {
+                let outcome = self.campaigned(role, event);
+                self.assigned(role, outcome)
             }
+            AppEvent::Campaign(role, event) => self.campaigned(role, event),
+            AppEvent::Assign(id, path) => self.assign(id, path),
             AppEvent::ChooseJoin { role, segment, parent } => {
                 let Some((recording, _)) = self.campaigns.slot(role).and_then(Slot::shown) else { return Outcome::refuse(crate::session::NO_CAMPAIGN) };
                 let next = self.notes.value().edited(NoteEdit::Join(recording.id.clone(), segment.clone(), parent.clone()));
@@ -1042,6 +1053,80 @@ impl App {
         }
     }
 
+    pub fn compare(&self) -> Option<Compare> {
+        let read = self.pages.placements().iter().filter_map(|placement| match placement.reads {
+            Reads::Role(role) => Some(role),
+            Reads::Shown => None,
+        });
+        self.comparing(read.collect::<BTreeSet<Role>>())
+    }
+
+    fn comparing(&self, roles: impl IntoIterator<Item = Role>) -> Option<Compare> {
+        let (shown, (_, branch)) = (self.campaigns.shown_role()?, self.campaigns.shown()?);
+        let alignment = self.pages.document().page(self.pages.shown()).map(|page| page.layout().alignment.clone()).unwrap_or_default();
+        let compared: Vec<(Role, &crate::session::Branch)> = roles.into_iter().filter_map(|role| self.campaigns.slot(role).and_then(Slot::shown).map(|(_, branch)| (role, branch))).collect();
+        Some(Compare::new(&alignment, (shown, branch), compared))
+    }
+
+    fn carried(&self, id: PlacementId, change: Change) -> Change {
+        let Some(current) = self.pages.placement(id) else { return change };
+        let (reads, time) = match &change {
+            Change::Reads(reads) => (*reads, current.time),
+            Change::Settings(next) if next.time == current.time => (next.reads, next.time),
+            _ => return change,
+        };
+        let (from, to) = (self.role_for(current.reads), self.role_for(reads));
+        if from == to || matches!(time, TimeMode::Follow | TimeMode::Campaign) {
+            return change;
+        }
+        let Some(compare) = self.comparing([from, to]) else { return change };
+        let carried = compare.carry(from, to, time).unwrap_or_else(|| {
+            let times = self.pages.catalogue().view(&current.view).map(|entry| entry.times.clone()).unwrap_or_default();
+            if times.is_empty() || times.contains(&TimeKind::Follow) { TimeMode::Follow } else { TimeMode::Campaign }
+        });
+        let base = match change {
+            Change::Settings(next) => next,
+            _ => current.clone(),
+        };
+        Change::Settings(crate::layout::Placement { reads, time: carried, ..base })
+    }
+
+    fn assign(&mut self, id: PlacementId, path: PathBuf) -> Outcome<AppEffect> {
+        if self.pages.placement(id).is_none() {
+            return Outcome::refuse(crate::pages::NO_WIDGET);
+        }
+        if let Some(role) = self.campaigns.holding(&path) {
+            if let Err(refusal) = self.campaigns.assignable(role) {
+                return Outcome::Refused(refusal);
+            }
+            self.assigning.retain(|(_, placement)| *placement != id);
+            return self.route(AppEvent::Frames(FramesEvent::Set(id, Change::Reads(Reads::Role(role)))));
+        }
+        let (role, outcome) = self.campaigns.load(path);
+        if outcome.applied() {
+            self.assigning.retain(|(_, placement)| *placement != id);
+            self.assigning.push((role, id));
+        }
+        outcome.map(|effect| AppEffect::Campaign(role, effect))
+    }
+
+    fn assigned(&mut self, role: Role, outcome: Outcome<AppEffect>) -> Outcome<AppEffect> {
+        let state = self.campaigns.slot(role).map(Slot::state);
+        if matches!(state, Some(Campaign::Opening { .. })) {
+            return outcome;
+        }
+        let (now, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.assigning).into_iter().partition(|(waiting, _)| *waiting == role);
+        self.assigning = kept;
+        if !matches!(state, Some(Campaign::Open { .. })) || now.is_empty() {
+            return outcome;
+        }
+        let Outcome::Applied(mut effects) = outcome else { return outcome };
+        for (_, id) in now {
+            effects.extend(self.route(AppEvent::Frames(FramesEvent::Set(id, Change::Reads(Reads::Role(role))))).effects());
+        }
+        Outcome::Applied(effects)
+    }
+
     fn themed(&self, event: ThemeEvent) -> Result<(ThemeEditor, Settings), Outcome<AppEffect>> {
         let mut trial = self.theme.clone();
         let effects = trial.step(event).split()?;
@@ -1079,6 +1164,7 @@ impl App {
         self.frames = frames;
         let mut out = Vec::new();
         for FramesEffect::Change(id, change) in effects {
+            let change = self.carried(id, change);
             out.extend(self.paged(PagesEvent::Change(id, change)).effects());
         }
         Outcome::Applied(out)
@@ -1248,6 +1334,7 @@ impl App {
     }
 
     fn released(&mut self, role: Role) {
+        self.assigning.retain(|(waiting, _)| *waiting != role);
         if let Some((held, header)) = self.headers.get_mut(&role) {
             header.step(HeaderEvent::Reset);
             *held = None;
@@ -1276,19 +1363,25 @@ impl App {
         for role in released {
             self.released(role);
         }
-        if self.shown() == before {
+        let axis = self.compare().map(|compare| compare.axis());
+        let same = self.shown() == before;
+        if same && self.playback.extent() == axis {
             return;
         }
-        let event = match self.campaigns.shown() {
-            None => PlaybackEvent::Close,
-            Some((_, branch)) => {
-                let within = |hour: &i32| (branch.extent.first..=branch.extent.last).contains(hour);
+        let event = match (self.campaigns.shown(), axis) {
+            (Some((_, branch)), Some(axis)) => {
+                let within = |hour: &i32| (axis.first..=axis.last).contains(hour);
                 let resumed = self.resume.as_ref().filter(|(role, _)| self.campaigns.shown_role() == Some(*role)).map(|(_, place)| place.hour).filter(within);
                 let held = self.playback.sample().map(|sample| sample.hour()).filter(within);
-                PlaybackEvent::Open { branch: branch.id, extent: branch.extent, at: resumed.or(held).unwrap_or(branch.extent.first) }
+                PlaybackEvent::Open { branch: branch.id, extent: axis, at: resumed.or(held).unwrap_or(branch.extent.first) }
             }
+            _ => PlaybackEvent::Close,
         };
+        let playing = same && self.playback.sample().is_some_and(|sample| sample.playing);
         self.playback.step(event);
+        if playing {
+            self.playback.step(PlaybackEvent::Play);
+        }
     }
 
     fn headed(&mut self, role: Role, outcome: Outcome<HeaderEffect>) -> Outcome<AppEffect> {
