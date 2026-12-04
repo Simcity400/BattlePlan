@@ -571,13 +571,17 @@ impl dataset::definitions::DefinitionSource for MixDefs {
 
     fn sub_unit(&self, token: &str) -> Result<Option<dataset::definitions::SubUnit>, String> {
         Ok(match token {
-            "zq_skiff" => Some(dataset::definitions::SubUnit { group: None, order: 0, naval: Ok(true), naval_order: Some(0), requirements: Vec::new() }),
-            "zq_dreadhull" => Some(dataset::definitions::SubUnit { group: None, order: 1, naval: Ok(true), naval_order: Some(1), requirements: Vec::new() }),
+            "zq_skiff" => Some(dataset::definitions::SubUnit { group: None, order: 0, naval: Ok(true), naval_order: Some(0), requirements: Vec::new(), role: role(0b10, &["zq_screen"]) }),
+            "zq_dreadhull" => Some(dataset::definitions::SubUnit { group: None, order: 1, naval: Ok(true), naval_order: Some(1), requirements: Vec::new(), role: role(0b101, &["zq_capital", "zq_line"]) }),
             _ => None,
         })
     }
 
     fn digest(&self, _: &mut dataset::definitions::Hasher) {}
+}
+
+fn role(mask: u64, names: &[&str]) -> Result<dataset::definitions::Role, String> {
+    Ok(dataset::definitions::Role { mask, names: names.iter().map(|name| (*name).to_owned()).collect() })
 }
 
 fn mix_names() -> dataset::Names {
@@ -586,6 +590,8 @@ fn mix_names() -> dataset::Names {
     names.insert("zq_cloudram", "Cloudram");
     names.insert("zq_skiff", "Skiff");
     names.insert("zq_dreadhull", "Dreadhull");
+    names.insert("zq_screen", "Screen");
+    names.insert("zq_capital", "Capital");
     names.insert("zq_flash_core", "Flash core");
     names.insert("zq_sun_core", "Sun core");
     names
@@ -993,6 +999,26 @@ fn navy_classes_names_ship_classes_checks_reconciliation_and_is_pinned() {
     let assigned_k00 = assigned10.table.position(&RowKey::from("K00#0")).unwrap();
     assert_eq!(integer(assigned10.table.cell(assigned_k00, assigned_col("ships"))), Some(55), "ships counted for the country the fleet is assigned to");
     assert_eq!(integer(assigned10.table.cell(assigned_k00, assigned_col("part:class:zq_dreadhull"))), Some(55), "only the assigned country's class rows make its mix");
+    let roles = other(&[("grouping", "type")]);
+    let roles10 = &roles[&10];
+    let role_parts: Vec<(&str, &str)> = roles10.table.columns().iter().filter(|c| c.key.starts_with(dataset::catalogue::PART)).map(|c| (&*c.key, &*c.label)).collect();
+    assert_eq!(
+        role_parts,
+        [
+            ("part:type:2", "Screen"),
+            ("part:type:5", "Capital / zq_line"),
+            ("part::role/zq_ironbarge", crate::navy_classes::UNAVAILABLE),
+            ("part::ship/999", crate::navy_classes::UNAVAILABLE),
+        ],
+        "grouped by role, each part is the classes sharing the content's unit categories, named by each category (an unlocalised one by its key), in content order"
+    );
+    let roles_col = |key: &str| roles10.table.column(key).unwrap_or_else(|| panic!("missing column {key}"));
+    let roles_k00 = roles10.table.position(&RowKey::from("K00#0")).unwrap();
+    assert_eq!((integer(roles10.table.cell(roles_k00, roles_col("part:type:2"))), integer(roles10.table.cell(roles_k00, roles_col("part:type:5")))), (Some(12), Some(6)));
+    let mix = &crate::navy_classes::MIX;
+    assert!(mix.options.iter().any(|spec| spec.name == "grouping" && spec.label == "Group by"), "the mix offers the old Group by choice");
+    let by_role = mix.options([("grouping".to_owned(), views::OptionValue::Choice("type".into()))]).unwrap();
+    assert_eq!(mix.sources(&by_role).unwrap()[0], descriptor.instance(descriptor.params([("grouping", "type")]).unwrap()), "Role reads the dataset grouped by role");
     let at15 = &states[&15];
     let k02 = at15.table.position(&RowKey::from("K02#2")).unwrap();
     assert!(not_recorded(at15.table.cell(k02, at15.table.column("ships").unwrap())).is_some());
@@ -1013,7 +1039,7 @@ fn navy_classes_names_ship_classes_checks_reconciliation_and_is_pinned() {
     assert_eq!(rekeyed, bake::testing::stored_digest(&ordinary, registration, &instance, &[33, 70]), "naval.navy-classes is keyed by holder slot");
     bake::testing::check_dataset(&ordinary, registration, &instance, &[33, 70]).unwrap();
     bake::testing::check_dataset(&fixed, registration, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, registration, &instance, &[33, 70], 3, "16116 bytes da3d80a0065c94c5d022a356180aedd0e31113541a3eccf8bb0e6d516bc06198");
+    bake::testing::assert_pin(&ordinary, registration, &instance, &[33, 70], 4, "16116 bytes da3d80a0065c94c5d022a356180aedd0e31113541a3eccf8bb0e6d516bc06198");
 }
 
 #[test]
