@@ -187,7 +187,7 @@ pub enum Done {
     LeaderDossier { id: app_state::details::DetailId, ticket: app_state::details::Ticket, result: app_state::details::Read<native_land::detail::leaders::CommanderDossier> },
     TableWindow(crate::details::table_windows::Delivered),
     ReaderWindow { id: app_state::details::DetailId, ticket: u64, handle: Option<Arc<crate::details::reading::Handle>>, facts: widget_core::tooltip::Tooltip },
-    ArmyDetail { id: app_state::details::DetailId, ticket: app_state::details::Ticket, result: app_state::details::Read<crate::details::army::Loaded>, live: Option<Arc<dashboard_engine::Live>> },
+    ArmyDetail { id: app_state::details::DetailId, ticket: app_state::details::Ticket, result: app_state::details::Read<crate::details::army::Loaded>, live: Option<Arc<crate::details::reading::Handle>> },
     Panicked { job: &'static str, why: String, then: Box<Done> },
 }
 
@@ -2830,10 +2830,10 @@ impl Shell {
             move || {
                 let live = match held {
                     Some(live) => Ok(live),
-                    None => reader.native().ok_or_else(|| crate::native::NOT_BAKED.to_owned()).and_then(|native| native.live(branch_id)).and_then(|live| live.apart().map(Arc::new).ok_or_else(|| crate::native::NOT_BAKED.to_owned())),
+                    None => reader.native().ok_or_else(|| crate::native::NOT_BAKED.to_owned()).and_then(|native| native.live(branch_id)).and_then(|live| crate::details::reading::Handle::over(&live).map(Arc::new).ok_or_else(|| crate::native::NOT_BAKED.to_owned())),
                 };
                 match live {
-                    Ok(live) => Done::ArmyDetail { id, ticket, result: crate::details::army::read_detail(&live, &kind), live: Some(live) },
+                    Ok(live) => Done::ArmyDetail { id, ticket, result: crate::details::army::read_detail(live.live(), &kind), live: Some(live) },
                     Err(why) => Done::ArmyDetail { id, ticket, result: app_state::details::Read::Failed(why), live: None },
                 }
             },

@@ -73,10 +73,10 @@ fn an_army_size_window_reads_its_first_picture_once_through_its_own_reader_and_l
 
     let wanted = window.follow(&details, None, &mut renderer);
     assert_eq!(wanted.len(), 1, "the window asks for its first picture");
-    let live = Arc::new(shared.apart().expect("a new-format recording gives a window its own reader"));
-    let on = Arc::clone(live.reader().expect("read through the recording's reader"));
+    let live = Arc::new(app_shell::details::reading::Handle::over(&shared).expect("a new-format recording gives a window its own reader"));
+    let on = Arc::clone(live.live().reader().expect("read through the recording's reader"));
     let batches = on.counts().batches;
-    let read = army::read_detail(&live, &wanted[0].kind);
+    let read = army::read_detail(live.live(), &wanted[0].kind);
     assert_eq!(on.counts().batches - batches, 1, "the army and the countries at the hour are one batch of the reader");
     let opened_interest = reader.interest_held();
     assert!(opened_interest.len() > before.len(), "the open window holds its interest in the recording's tables");
