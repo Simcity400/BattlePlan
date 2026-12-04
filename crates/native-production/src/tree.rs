@@ -1,6 +1,9 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
 
-use dataset::Shown;
+use dataset::designs::{self, Design};
+use dataset::keyed::{Keyed, NameKey};
+use dataset::{Facts, Names, Shown};
 use dataset::fold::Country;
 use dataset::parts::{self, Row};
 use dataset::rows::reason;
@@ -87,12 +90,64 @@ pub(crate) struct Part {
     pub name: TextValue,
     pub paint: Option<Paint>,
     pub art: Option<Art>,
+    pub named: Option<NameKey>,
+}
+
+const FIXED: u8 = 0;
+const LOOKED: u8 = 1;
+const MISSING: u8 = 2;
+const DESIGNED: u8 = 3;
+const NO_PAINT: u8 = 4;
+
+fn paint_key(paint: Option<Paint>) -> NameKey {
+    match paint {
+        Some(Paint::Series(slot)) => NameKey::Id(u64::from(slot)),
+        _ => NameKey::Code(NO_PAINT),
+    }
+}
+
+fn paint_cell(key: &NameKey) -> Cell {
+    key.id().and_then(|slot| u8::try_from(slot).ok()).map_or(Cell::Empty, |slot| Cell::Paint(Paint::Series(slot)))
 }
 
 impl Part {
     pub(crate) fn named(code: u64, key: &str, name: &str, paint: Option<Paint>) -> Part {
-        Part { code, key: key.to_owned(), name: known_text(name), paint, art: None }
+        let named = NameKey::List(vec![NameKey::Code(FIXED), NameKey::Recorded(Arc::from(name)), paint_key(paint)]);
+        Part { code, key: key.to_owned(), name: known_text(name), paint, art: None, named: Some(named) }
     }
+
+    pub(crate) fn looked(code: u64, key: String, names: &Names, spelling: &str) -> Part {
+        let named = NameKey::List(vec![NameKey::Code(LOOKED), NameKey::Spelling(Arc::from(spelling))]);
+        Part { code, key, name: names.text(spelling), paint: None, art: None, named: Some(named) }
+    }
+
+    pub(crate) fn missing(code: u64, key: String, why: &str) -> Part {
+        let named = NameKey::List(vec![NameKey::Code(MISSING), NameKey::Recorded(Arc::from(why))]);
+        Part { code, key, name: TextValue::NotRecorded(reason(why)), paint: None, art: None, named: Some(named) }
+    }
+
+    pub(crate) fn designed(code: u64, key: String, (design, query): (Design, NameKey)) -> Part {
+        let named = NameKey::List(vec![NameKey::Code(DESIGNED), query]);
+        Part { code, key, name: design.name, paint: None, art: Some(design.art), named: Some(named) }
+    }
+}
+
+pub(crate) fn part_cells(facts: &Facts, key: &NameKey) -> Option<Vec<Cell>> {
+    Some(match key.list() {
+        [NameKey::Code(FIXED), NameKey::Recorded(name), paint] => vec![Cell::Text(known_text(name)), paint_cell(paint), Cell::Empty],
+        [NameKey::Code(LOOKED), NameKey::Spelling(spelling)] => vec![Cell::Text(facts.names.text(spelling)), Cell::Empty, Cell::Empty],
+        [NameKey::Code(MISSING), NameKey::Recorded(why)] => vec![Cell::Text(TextValue::NotRecorded(reason(why))), Cell::Empty, Cell::Empty],
+        [NameKey::Code(DESIGNED), query] => {
+            let design = designs::design_of_key(&facts.names, &facts.definitions, query)?;
+            vec![Cell::Text(design.name), Cell::Empty, Cell::Art(design.art)]
+        }
+        _ => return None,
+    })
+}
+
+pub(crate) fn kept_to_shown(keyed: &mut Keyed, shown: &Shown<Id>) {
+    let rows: HashSet<&str> = shown.shown().table.rows().iter().map(|row| row.key.as_str()).collect();
+    keyed.retain(|row| rows.contains(row));
 }
 
 struct Branch {
@@ -136,7 +191,7 @@ pub(crate) struct Whole {
     pub composition: Option<String>,
 }
 
-pub(crate) fn emit(shown: &mut Shown<Id>, slot: u32, country: &Country, whole: Whole, tree: &Tree, ids: &mut Vec<Id>) {
+pub(crate) fn emit(shown: &mut Shown<Id>, slot: u32, country: &Country, whole: Whole, tree: &Tree, ids: &mut Vec<Id>, mut keyed: Option<&mut Keyed>) {
     let owner = country.key.as_str();
     let text = |cell: &Cell| match cell {
         Cell::Text(t) => t.clone(),
@@ -151,24 +206,27 @@ pub(crate) fn emit(shown: &mut Shown<Id>, slot: u32, country: &Country, whole: W
         _ => None,
     };
     let row = Row { owner, parent: None, part: None, name: text(&country.cells[0]), paint, art, value: whole.value, composition: whole.composition.as_deref().map(known_text) };
-    put(shown, ids, (slot, 0, 0, 0), row);
+    put(shown, ids, (slot, 0, 0, 0), row, None);
     for top in tree.tops.values() {
         let row = Row { owner, parent: None, part: Some(&top.part.key), name: top.part.name.clone(), paint: top.part.paint, art: top.part.art.clone(), value: top.sum.value(), composition: None };
-        put(shown, ids, (slot, top.part.code, 0, 0), row);
+        put(shown, ids, (slot, top.part.code, 0, 0), row, keyed.as_deref_mut().zip(top.part.named.as_ref()));
         for mid in top.kids.values() {
             let row = Row { owner, parent: Some(&top.part.key), part: Some(&mid.part.key), name: mid.part.name.clone(), paint: mid.part.paint, art: mid.part.art.clone(), value: mid.sum.value(), composition: None };
-            put(shown, ids, (slot, top.part.code, mid.part.code, 0), row);
+            put(shown, ids, (slot, top.part.code, mid.part.code, 0), row, keyed.as_deref_mut().zip(mid.part.named.as_ref()));
             let parent = format!("{}/{}", top.part.key, mid.part.key);
             for leaf in mid.kids.values() {
                 let row = Row { owner, parent: Some(&parent), part: Some(&leaf.part.key), name: leaf.part.name.clone(), paint: leaf.part.paint, art: leaf.part.art.clone(), value: leaf.sum.value(), composition: None };
-                put(shown, ids, (slot, top.part.code, mid.part.code, leaf.part.code), row);
+                put(shown, ids, (slot, top.part.code, mid.part.code, leaf.part.code), row, keyed.as_deref_mut().zip(leaf.part.named.as_ref()));
             }
         }
     }
 }
 
-fn put(shown: &mut Shown<Id>, ids: &mut Vec<Id>, id: Id, row: Row<'_>) {
+fn put(shown: &mut Shown<Id>, ids: &mut Vec<Id>, id: Id, row: Row<'_>, named: Option<(&mut Keyed, &NameKey)>) {
     let key: RowKey = row.key();
+    if let Some((keyed, named)) = named {
+        keyed.set(&key, named.clone());
+    }
     shown.set(id, key, row.cells());
     ids.push(id);
 }

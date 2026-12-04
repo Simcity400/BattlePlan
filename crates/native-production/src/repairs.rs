@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use dataset::designs::{self, Designs};
-use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Hour, Input, Seed, Stored};
+use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Hour, Input, Seed, Stored};
+use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::handover::{self, Kept};
 use dataset::parts;
 use dataset::rows::{Population, reason};
@@ -77,6 +78,10 @@ pub(crate) fn repair_ic(raw: i128) -> Value {
     Fixed::new(sixths, 6).map_or_else(|_| not_recorded("The sum is too large to show"), |fixed| Value::partial(fixed, reason(ROUNDED), Bound::Partial))
 }
 
+pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
+    tree::part_cells(facts, key?).map(Named::Cells)
+}
+
 #[derive(Clone, Default, PartialEq)]
 struct Held {
     designs: BTreeMap<u64, i128>,
@@ -93,6 +98,7 @@ pub struct Repairs {
     split: usize,
     held: Kept<u32, Held>,
     shown: Shown<Id>,
+    keyed: Keyed,
 }
 
 const HELD: u8 = handover::OWN;
@@ -132,6 +138,7 @@ impl Repairs {
             split: fold::column(TableId::DockyardRepairRates, "split_known"),
             held: Kept::new(),
             shown: Shown::new(tree::columns(&COLUMNS)),
+            keyed: Keyed::default(),
         }
     }
 
@@ -247,7 +254,7 @@ impl Repairs {
                 }
                 None => tree::whole_of(&tree, NOTHING),
             };
-            tree::emit(&mut self.shown, slot, country, whole, &tree, &mut ids);
+            tree::emit(&mut self.shown, slot, country, whole, &tree, &mut ids, Some(&mut self.keyed));
         }
         let unplaced = u32::try_from(unplaced.len()).unwrap_or(u32::MAX);
         let refused = (unplaced > 0).then(|| reason(&holders.holding().unresolved().unwrap_or_else(|| UNPLACED.to_owned())));
@@ -268,6 +275,7 @@ impl Fold for Repairs {
             self.shown.clear();
             self.shown.refuse(Some(Arc::from(why.as_str())));
             self.designs.forget();
+            self.keyed.clear();
             return;
         }
         self.shown.refuse(None);
@@ -281,16 +289,23 @@ impl Fold for Repairs {
         self.shown.populate(Population::default());
         self.shown.refuse(Some(Arc::from(why)));
         self.designs.forget();
+        self.keyed.clear();
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
         self.held.settle();
-        self.shown.take(out)
+        let taken = self.shown.take(out);
+        tree::kept_to_shown(&mut self.keyed, &self.shown);
+        self.keyed.settle();
+        taken
     }
 
     fn settle(&mut self) -> bool {
         self.held.settle();
-        self.shown.settle()
+        let settled = self.shown.settle();
+        tree::kept_to_shown(&mut self.keyed, &self.shown);
+        self.keyed.settle();
+        settled
     }
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
@@ -306,18 +321,28 @@ impl Fold for Repairs {
     }
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
-        self.shown.export(handover::SHOWN, out) && self.held.export(HELD, out, put_held)
+        self.shown.export(handover::SHOWN, out) && self.held.export(HELD, out, put_held) && self.keyed.export(out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[handover::SHOWN, HELD])?;
+        handover::claimed(records, &[handover::SHOWN, HELD, handover::KEYS])?;
         self.shown.import(handover::SHOWN, records)?;
-        self.held.import(HELD, records, held_of)
+        self.held.import(HELD, records, held_of)?;
+        self.keyed.import(records)
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         let shown = self.shown.changed(handover::SHOWN, out);
         let held = self.held.changed(HELD, out, put_held);
-        shown && held
+        let keyed = self.keyed.changed(out);
+        shown && held && keyed
+    }
+
+    fn keys(&self) -> Option<&Keyed> {
+        Some(&self.keyed)
+    }
+
+    fn keys_mut(&mut self) -> Option<&mut Keyed> {
+        Some(&mut self.keyed)
     }
 }
