@@ -518,7 +518,7 @@ pub fn bakeable_forked_recording(path: &std::path::Path, campaign: &[u8], hours:
 }
 
 pub fn bakeable_native_sessions(path: &std::path::Path, campaign: &[u8], sessions: &[(std::ops::Range<i32>, i64)]) {
-    bakeable_sessions_as(path, campaign, sessions, "", &|_, _| {}, Written::Native, &[], true);
+    bakeable_sessions_as(path, campaign, sessions, "", &|_, _| {}, Written::Native, &[], &[], true);
 }
 
 pub fn bakeable_faction_recording(path: &std::path::Path, campaign: &[u8], hours: i32, dissolves: i32) {
