@@ -504,7 +504,8 @@ fn nuclear_arsenal_race_projects_from_baked_series_and_countries_labels() {
     let early_flash = early.rows.columns().iter().position(|c| &*c.label == "Flash core").unwrap();
     assert!(not_recorded(early.rows.cell(k04, early_flash)).is_some(), "its types are not recorded, never zero");
     let whole = project(10).1.unwrap();
-    assert!(whole.rows.columns().iter().all(|c| &*c.label != "Flash core"), "with the split off the bars are whole stockpiles");
+    assert!(whole.rows.columns().iter().filter(|c| !c.key.starts_with(widget_bars::col::FACT)).all(|c| &*c.label != "Flash core"), "with the split off the bars are whole stockpiles");
+    assert!(whole.rows.columns().iter().any(|c| c.key.starts_with(widget_bars::col::FACT) && &*c.label == "Flash core"), "and each type's count is in the hover");
 }
 
 fn part_of(state: &State, part: Option<&str>) -> Option<(String, Cell, Cell)> {
