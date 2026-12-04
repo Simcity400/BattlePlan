@@ -2806,6 +2806,7 @@ impl Shell {
                     }
                     self.act(AppEvent::Details(DetailsEvent::Drag { id, dx, dy }));
                 }
+                Effect::Open { from, link } => self.open_child(id, from, link),
             }
         }
         self.redraw = true;
@@ -3321,11 +3322,11 @@ impl Shell {
         self.redraw = true;
     }
 
-    fn open_child(&mut self, parent: app_state::details::DetailId, row: usize, link: crate::details::projects::Link) {
+    fn open_child(&mut self, parent: app_state::details::DetailId, from: scene_marks::Key, link: crate::details::projects::Link) {
         let Some(spec) = crate::details::spec(link.endpoint) else { return };
         let Some((recording, branch)) = self.app.campaigns().shown() else { return };
         let shown = app_state::details::Shown { recording: recording.id.clone(), revision: recording.revision.clone(), branch: branch.id };
-        let opening = crate::details::child_opening(parent, row, &link, spec, shown, self.dashboard.generation());
+        let opening = crate::details::child_opening_from(parent, from, &link, spec, shown, self.dashboard.generation());
         self.act(AppEvent::Details(DetailsEvent::Open(opening)));
         if let Some(window) = self.app.details().windows().iter().find(|window| window.endpoint == link.endpoint && window.subject == link.subject && window.hour == link.hour) {
             self.details.adopt(window.id, Arc::new(crate::details::reader::busy(&window.title, link.hour)));
@@ -3346,7 +3347,7 @@ impl Shell {
                         MenuItem::Settings(placement) => self.act(AppEvent::Frames(app_state::frame::FramesEvent::Open(placement, app_state::frame::Popover::Settings))),
                     }
                 } else if let Some(link) = self.reader_windows.link(id, at).cloned() {
-                    self.open_child(id, at, link);
+                    self.open_child(id, crate::details::layout::key(Part::Row(at)), link);
                 } else {
                     self.details.focus(id, Some(part));
                     self.act(AppEvent::Details(DetailsEvent::Raise(id)));

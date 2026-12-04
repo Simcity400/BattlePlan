@@ -30,7 +30,6 @@ pub const SLOT_TITLE: &str = "Research slot";
 pub const DOCTRINE_TITLE: &str = "Doctrine mastery";
 pub const CLOSE: &str = "Close";
 pub const ARTWORK_NOTE: &str = "Artwork from current installation";
-pub const EFFECTS_NOT_READ: &str = "technology effects are not read through the recording’s reader";
 pub const REWARDS_NOT_READ: &str = "doctrine reward descriptions are not read through the recording’s reader";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -59,6 +58,7 @@ pub enum Hit {
     Title,
     Close,
     Body,
+    Link(usize),
 }
 
 pub fn key(hit: Hit) -> Key {
@@ -66,16 +66,19 @@ pub fn key(hit: Hit) -> Key {
         Hit::Title => Key::of("research title"),
         Hit::Close => Key::of("research close"),
         Hit::Body => Key::of("research body"),
+        Hit::Link(at) => Key::of(("research link", at)),
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+pub type Effects = Result<super::projects::Shown, Missing>;
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum Data {
-    Slot(Box<SlotDetail>),
+    Slot(Box<SlotDetail>, Box<Effects>),
     Doctrine(Box<DoctrineTrackDetail>),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum LoadState {
     Wanted,
     Asked,
@@ -97,12 +100,41 @@ pub fn read(handle: Option<&Handle>, kind: Kind, subject: &str, hour: i32) -> Re
         Kind::Slot => {
             let query = &native_research::detail::slot::SLOT_DETAILS;
             let state = handle.read(&[query.instance(query.defaults())], hour).remove(0)?;
-            native_research::detail::slot::read_slot_detail(&state, subject, hour).map(|detail| Data::Slot(Box::new(detail))).map_err(Missing::Refused)
+            let detail = native_research::detail::slot::read_slot_detail(&state, subject, hour).map_err(Missing::Refused)?;
+            let effects = effects(handle, &detail, hour);
+            Ok(Data::Slot(Box::new(detail), Box::new(effects)))
         }
         Kind::Doctrine => {
             let state = handle.read(&[native_research::detail::doctrine::instance()], hour).remove(0)?;
             native_research::detail::doctrine::track_detail(&state, subject, hour).map(|detail| Data::Doctrine(Box::new(detail))).map_err(Missing::Refused)
         }
+    }
+}
+
+fn effects(handle: &Handle, detail: &SlotDetail, hour: i32) -> Effects {
+    let mut shown = super::projects::Shown::default();
+    if detail.token.is_empty() {
+        return Ok(shown);
+    }
+    let content = super::game_text::of(handle.facts()).map_err(Missing::Refused)?;
+    let tables = super::game_text::technology_tables();
+    let frame = handle.rows(&[(hour, tables.as_slice())]).pop().unwrap_or_else(|| Err(Missing::Refused(super::projects::NO_ROW.to_owned())))?;
+    let described = content.technology(&frame, detail.holder_slot, &detail.token, detail.database_index);
+    super::projects::effects_rows(&mut shown, &described, detail.holder_slot, hour);
+    Ok(shown)
+}
+
+pub fn link(held: &Held, at: usize) -> Option<&super::projects::Link> {
+    match &held.data {
+        LoadState::Ready(Data::Slot(_, effects)) => effects.as_ref().as_ref().ok()?.links.get(at).map(|(_, link)| link),
+        _ => None,
+    }
+}
+
+fn link_count(held: &Held) -> usize {
+    match &held.data {
+        LoadState::Ready(Data::Slot(_, effects)) => effects.as_ref().as_ref().map_or(0, |shown| shown.links.len()),
+        _ => 0,
     }
 }
 
@@ -149,16 +181,20 @@ impl Held {
 
     pub fn art_handle(&self) -> Option<&str> {
         match &self.data {
-            LoadState::Ready(Data::Slot(detail)) => detail.art_handle.as_deref(),
+            LoadState::Ready(Data::Slot(detail, _)) => detail.art_handle.as_deref(),
             LoadState::Ready(Data::Doctrine(detail)) => detail.art_handle.as_deref(),
             _ => None,
         }
     }
 
     pub fn focus_next(&mut self, back: bool) -> bool {
-        self.focus = match (self.focus, back) {
-            (None, false) => Some(Hit::Close),
-            _ => None,
+        let order: Vec<Hit> = std::iter::once(Hit::Close).chain((0..link_count(self)).map(Hit::Link)).collect();
+        let at = self.focus.and_then(|focus| order.iter().position(|hit| *hit == focus));
+        self.focus = match (at, back) {
+            (None, false) => order.first().copied(),
+            (Some(at), false) => order.get(at + 1).copied(),
+            (Some(at), true) => at.checked_sub(1).and_then(|before| order.get(before).copied()),
+            (None, true) => None,
         };
         self.version += 1;
         self.focus.is_some()
@@ -233,7 +269,7 @@ impl ResearchWindows {
         match result {
             Ok(data) => {
                 let named = match &data {
-                    Data::Slot(detail) => detail.name.display_text().map(str::to_owned),
+                    Data::Slot(detail, _) => detail.name.display_text().map(str::to_owned),
                     Data::Doctrine(detail) => detail.sub_name.as_ref().and_then(TextState::display_text).or_else(|| detail.track_name.display_text()).map(str::to_owned),
                 };
                 if let Some(named) = named {
@@ -337,7 +373,12 @@ impl ResearchWindows {
         if !laid.nodes.iter().any(|node| node.key == target) {
             return None;
         }
-        [Hit::Close].into_iter().find(|&hit| self::key(hit) == target)
+        let links = link_count(self.held.get(&id)?);
+        std::iter::once(Hit::Close).chain((0..links).map(Hit::Link)).find(|&hit| self::key(hit) == target)
+    }
+
+    pub fn link(&self, id: DetailId, at: usize) -> Option<&super::projects::Link> {
+        self::link(self.held.get(&id)?, at)
     }
 
     pub fn scroll_by(&mut self, id: DetailId, delta: f32) {
@@ -478,6 +519,7 @@ struct Composer<'a> {
     width: f32,
     y: f32,
     seq: u64,
+    links: Vec<(Rect, usize)>,
 }
 
 impl<'a> Composer<'a> {
@@ -657,6 +699,24 @@ impl<'a> Composer<'a> {
         self.y = total_y1 + self.tokens.space.get(SpaceRole::Hair);
     }
 
+    fn link_row(&mut self, kind: &str, title: &str, at: usize, focused: bool, indent_px: f32) {
+        let start = self.y;
+        let colour = self.ink(ColourRole::Accent);
+        self.kv_row(kind, title, colour, None, indent_px);
+        let rect = Rect::new(self.left + indent_px, start, self.left + self.width, self.y);
+        if focused && self.visible(rect.y0, rect.y1) {
+            let ring = self.tokens.stroke.get(StrokeRole::Focus);
+            let k = self.next_key("res link focus");
+            self.b.rect(k, rect, &RectStyle::fill(Color::TRANSPARENT).stroke(ring, self.ink(ColourRole::FocusRing)));
+        }
+        if let Some(node) = self.nodes.last_mut() {
+            node.key = key(Hit::Link(at));
+            node.role = egui::accesskit::Role::Link;
+            node.actionable = true;
+        }
+        self.links.push((rect, at));
+    }
+
     fn progress_bar(&mut self, fraction: Option<f32>, ticks: &[f32]) {
         let bar_h = self.tokens.space.get(SpaceRole::Sm);
         let r = self.tokens.radius.get(RadiusRole::Mark);
@@ -796,7 +856,7 @@ fn text_state_display(state: &TextState, fallback: &str) -> String {
     }
 }
 
-fn draw_slot(c: &mut Composer<'_>, detail: &SlotDetail) {
+fn draw_slot(c: &mut Composer<'_>, detail: &SlotDetail, effects: &Effects, focus: Option<Hit>) {
     let primary = c.ink(ColourRole::TextPrimary);
     let secondary = c.ink(ColourRole::TextSecondary);
     let tertiary = c.ink(ColourRole::TextTertiary);
@@ -903,7 +963,30 @@ fn draw_slot(c: &mut Composer<'_>, detail: &SlotDetail) {
     }
 
     c.section("Technology effects");
-    c.missing();
+    match effects {
+        Ok(shown) => draw_effects(c, shown, focus, primary, secondary),
+        Err(_) => c.missing(),
+    }
+}
+
+fn draw_effects(c: &mut Composer<'_>, shown: &super::projects::Shown, focus: Option<Hit>, primary: Color, secondary: Color) {
+    let indent = c.tokens.space.get(SpaceRole::Md);
+    for (at, row) in shown.rows.iter().enumerate() {
+        if let Some(link) = shown.links.iter().position(|(row_at, _)| *row_at == at) {
+            c.link_row(&row.label, &plain(&row.value), link, focus == Some(Hit::Link(link)), indent);
+        } else if let widget_core::tooltip::TipValue::Partial { figure, .. } = &row.value {
+            c.kv_row(&row.label, figure, secondary, None, indent);
+        } else {
+            c.wrapped(&row.label, TypeRole::Body, primary, indent);
+        }
+    }
+}
+
+fn plain(value: &widget_core::tooltip::TipValue) -> String {
+    match value {
+        widget_core::tooltip::TipValue::Text(text) | widget_core::tooltip::TipValue::Figure(text) => text.clone(),
+        _ => DASH.to_owned(),
+    }
 }
 
 #[expect(clippy::too_many_arguments, reason = "renders the modifier breakdown with ahead penalty, floor flag and theme colours")]
@@ -1169,6 +1252,7 @@ fn lay(held: &Held, size: (f32, f32), ppp: f32, tokens: &Tokens, text: &dyn Text
         width: inner_w,
         y: start_y,
         seq: 0,
+        links: Vec::new(),
     };
 
     match &held.data {
@@ -1179,11 +1263,17 @@ fn lay(held: &Held, size: (f32, f32), ppp: f32, tokens: &Tokens, text: &dyn Text
             composer.wrapped(&format!("{RECORDING_GAP} · {} – {}", widget_core::date::format_date_time(*first), widget_core::date::format_date_time(*last)), TypeRole::Body, ink(ColourRole::Missing), 0.0);
         }
         LoadState::Failed(Missing::Refused(_)) => composer.missing(),
-        LoadState::Ready(Data::Slot(detail)) => draw_slot(&mut composer, detail),
+        LoadState::Ready(Data::Slot(detail, effects)) => draw_slot(&mut composer, detail, effects, held.focus),
         LoadState::Ready(Data::Doctrine(detail)) => draw_doctrine(&mut composer, detail),
     }
 
+    let links = std::mem::take(&mut composer.links);
     let content = (composer.y - start_y + pad + pad).max(0.0);
+    for (rect, at) in links {
+        if let Some(rect) = meet(rect, body) {
+            hits.push((rect, Hit::Link(at)));
+        }
+    }
     let body_h = body.height();
     if content > body_h && body_h > 0.0 {
         let thumb_h = (body_h * (body_h / content)).max(tokens.space.get(SpaceRole::Xxl)).min(body_h);

@@ -51,7 +51,7 @@ impl Job {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
     Raise,
     Close,
@@ -61,6 +61,7 @@ pub enum Effect {
     Grab,
     Release,
     Drag { dx: f32, dy: f32 },
+    Open { from: Key, link: super::projects::Link },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -155,6 +156,7 @@ impl TableWindows {
     fn press(&mut self, id: DetailId, hit: Pressed) -> Vec<Effect> {
         match hit {
             Pressed::Research(research::Hit::Close) | Pressed::Production(production::Hit::Close) => vec![Effect::Close],
+            Pressed::Research(hit @ research::Hit::Link(at)) => self.research.link(id, at).map(|link| vec![Effect::Open { from: research::key(hit), link: link.clone() }]).unwrap_or_default(),
             Pressed::Research(_) => Vec::new(),
             Pressed::Production(hit) => {
                 self.production.press(id, hit);
@@ -400,8 +402,11 @@ mod tests {
             let counts = windows.handle(id).unwrap().counts();
             assert_eq!(counts.batches, 1, "{endpoint}: the first picture is one batch through the reader");
             assert!(opened.native.reader().interest_held().len() > before.len(), "{endpoint}: an open window declares its own tables");
+            let rows = windows.handle(id).unwrap().row_batches();
+            assert_eq!(rows, u64::from(endpoint == research::SLOT), "{endpoint}: the slot window's technology effects are one batch of the hour's recorded rows; no other window reads rows");
             assert!(windows.follow(&details, &mut Vec::new(), &handle).is_empty(), "{endpoint}: nothing is asked again for the same hour");
             assert_eq!(windows.handle(id).unwrap().counts(), counts, "{endpoint}: a repaint reads nothing");
+            assert_eq!(windows.handle(id).unwrap().row_batches(), rows, "{endpoint}: a repaint reads no rows");
             let _ = details.step(DetailsEvent::Close(id));
             let _ = windows.follow(&details, &mut Vec::new(), &handle);
             assert!(!windows.has(id), "{endpoint}: a closed window is dropped");
@@ -441,7 +446,7 @@ mod tests {
             }
             let research_slots = ask(SLOTS.instance(SLOTS.defaults()), hour);
             match (research::read(Some(&handle), research::Kind::Slot, SLOT, hour), research_slots) {
-                (Ok(research::Data::Slot(detail)), Ok(state)) => {
+                (Ok(research::Data::Slot(detail, _)), Ok(state)) => {
                     assert_eq!(detail.progress_percent_thousandths, units(&state, SLOT, COL_PROGRESS, 3), "{hour}: progress");
                     assert_eq!(detail.days_left_at_hour.map(i64::from), units(&state, SLOT, COL_DAYS_LEFT, 0), "{hour}: days left");
                     assert_eq!(detail.banked_days_raw, units(&state, SLOT, COL_BANKED_DAYS, 5), "{hour}: saved days");
