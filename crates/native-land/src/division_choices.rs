@@ -310,6 +310,8 @@ const TEMPLATE_UNREAD: u8 = 1;
 const NO_ICON: u8 = 0;
 const NO_FLAG: u8 = 0;
 const NO_TAG: u8 = 0;
+const AWARDS_HELD: u8 = 0;
+const AWARDS_UNREAD: u8 = 1;
 
 fn name_fallback(template: &TextValue, id: u64) -> Option<String> {
     Some(match template.text() {
@@ -341,10 +343,70 @@ fn reading_key(value: &Result<i64, String>) -> NameKey {
     }
 }
 
+fn awards_unread(why: &str) -> NameKey {
+    NameKey::List(vec![NameKey::Code(AWARDS_UNREAD), NameKey::Recorded(Arc::from(why))])
+}
+
+fn awards_text(names: &Names, key: &NameKey) -> Option<TextValue> {
+    let (total, held) = match key.list() {
+        [NameKey::Code(AWARDS_UNREAD), NameKey::Recorded(why)] => return Some(TextValue::NotRecorded(reason(why))),
+        [NameKey::Code(AWARDS_HELD), NameKey::Id(total), NameKey::List(held)] => (*total as i64, held),
+        _ => return None,
+    };
+    if total <= 0 {
+        return Some(template::known("No medals"));
+    }
+    let mut parts: Vec<String> = Vec::new();
+    let mut partial_why: Option<String> = None;
+    let mut identified = 0u32;
+    for entry in held {
+        let [award, NameKey::Id(count)] = entry.list() else { return None };
+        let count = u32::try_from(*count).ok()?;
+        identified = identified.saturating_add(count);
+        let label = match award {
+            NameKey::Spelling(spelling) => match names.text(spelling) {
+                TextValue::Known(t) => t.as_str().to_owned(),
+                TextValue::Partial { text, reason, .. } => {
+                    partial_why.get_or_insert_with(|| reason.as_str().to_owned());
+                    text.as_str().to_owned()
+                }
+                TextValue::NotRecorded(r) | TextValue::NotApplicable(r) | TextValue::Pending(r) => {
+                    partial_why.get_or_insert_with(|| r.as_str().to_owned());
+                    spelling.to_string()
+                }
+            },
+            NameKey::List(unread) => {
+                let [NameKey::Recorded(why), NameKey::Id(token)] = unread.as_slice() else { return None };
+                partial_why.get_or_insert_with(|| why.to_string());
+                format!("Medal #{token}")
+            }
+            _ => return None,
+        };
+        if count > 1 {
+            parts.push(format!("{label} \u{00d7}{count}"));
+        } else {
+            parts.push(label);
+        }
+    }
+    if let Some(rest) = i32::try_from(total).ok().and_then(|t| unidentified_awards(t, identified)) {
+        partial_why.get_or_insert_with(|| "Some awards in the recorded medal total could not be identified".to_owned());
+        parts.push(format!("{rest} unidentified"));
+    }
+    if parts.is_empty() {
+        return Some(TextValue::NotRecorded(reason(partial_why.as_deref().unwrap_or("Medal details were not recorded"))));
+    }
+    let joined = parts.join(", ");
+    Some(match (Text::new(joined), partial_why) {
+        (Ok(text), None) => TextValue::Known(text),
+        (Ok(text), Some(why)) => TextValue::Partial { text, reason: reason(&why), bound: widget_core::Bound::Partial },
+        (Err(_), why) => TextValue::NotRecorded(reason(why.as_deref().unwrap_or("Medal summary is blank"))),
+    })
+}
+
 pub fn named(facts: &Facts, row: &str, key: Option<&NameKey>, asked: i32) -> Option<Named> {
     let (names, definitions) = (&*facts.names, &*facts.definitions);
     let id: u64 = row.parse().ok()?;
-    let [army, template_key, icon, flag, experience, manpower] = key?.list() else { return None };
+    let [army, template_key, icon, flag, experience, manpower, awards] = key?.list() else { return None };
     let template_name = match template_key.list() {
         [NameKey::Code(TEMPLATE_NAMED), tag, NameKey::Bytes(name), NameKey::Bytes(key)] => template::name(names, tag.text(), Some(&**name), Some(&**key)),
         [NameKey::Code(TEMPLATE_UNREAD), NameKey::Recorded(why)] => TextValue::NotRecorded(reason(why)),
@@ -361,7 +423,7 @@ pub fn named(facts: &Facts, row: &str, key: Option<&NameKey>, asked: i32) -> Opt
     };
     let manpower = reading(manpower)?.and_then(|men| i32::try_from(men).map_err(|_| "Division manpower is out of range".to_owned()));
     let (_, _, level_name) = division_name::resolve_experience(reading(experience)?, manpower, definitions, names);
-    Some(Named::Cells(vec![Cell::Text(name), icon_art(icon)?, flag, Cell::Text(template_name), Cell::Text(level_name)]))
+    Some(Named::Cells(vec![Cell::Text(name), icon_art(icon)?, flag, Cell::Text(template_name), Cell::Text(level_name), Cell::Text(awards_text(names, awards)?)]))
 }
 
 impl DivisionChoices {
@@ -526,17 +588,12 @@ impl DivisionChoices {
         None
     }
 
-    fn awards_summary(&self, id: u64, total: i64, lexical: &In<'_>) -> TextValue {
-        if total <= 0 {
-            return template::known("No medals");
-        }
+    fn awards_key(&self, id: u64, total: i64, lexical: &In<'_>) -> NameKey {
         let mut grouped: BTreeMap<(Option<i32>, i32), u32> = BTreeMap::new();
         let mut order: Vec<(Option<i32>, i32)> = Vec::new();
-        let mut identified = 0u32;
-        if let Some(entries) = self.awards.get(&id) {
+        if let Some(entries) = self.awards.get(&id).filter(|_| total > 0) {
             for &(token, def) in entries.values() {
                 let Some(token) = token else { continue };
-                identified = identified.saturating_add(1);
                 let key = (def, token);
                 let count = grouped.entry(key).or_insert(0);
                 if *count == 0 {
@@ -545,47 +602,18 @@ impl DivisionChoices {
                 *count = count.saturating_add(1);
             }
         }
-        let mut parts: Vec<String> = Vec::new();
-        let mut partial_why: Option<String> = None;
-        for key in order {
-            let count = grouped[&key];
-            let token_u32 = key.1 as u32;
-            let label = match template::literal(lexical, self.literal, token_u32) {
-                Ok(spelling) => match self.names.text(&spelling) {
-                    TextValue::Known(t) => t.as_str().to_owned(),
-                    TextValue::Partial { text, reason, .. } => {
-                        partial_why.get_or_insert_with(|| reason.as_str().to_owned());
-                        text.as_str().to_owned()
-                    }
-                    TextValue::NotRecorded(r) | TextValue::NotApplicable(r) | TextValue::Pending(r) => {
-                        partial_why.get_or_insert_with(|| r.as_str().to_owned());
-                        spelling
-                    }
-                },
-                Err(why) => {
-                    partial_why.get_or_insert(why);
-                    format!("Medal #{token_u32}")
-                }
-            };
-            if count > 1 {
-                parts.push(format!("{label} \u{00d7}{count}"));
-            } else {
-                parts.push(label);
-            }
-        }
-        if let Some(rest) = i32::try_from(total).ok().and_then(|t| unidentified_awards(t, identified)) {
-            partial_why.get_or_insert_with(|| "Some awards in the recorded medal total could not be identified".to_owned());
-            parts.push(format!("{rest} unidentified"));
-        }
-        if parts.is_empty() {
-            return TextValue::NotRecorded(reason(partial_why.as_deref().unwrap_or("Medal details were not recorded")));
-        }
-        let joined = parts.join(", ");
-        match (Text::new(joined), partial_why) {
-            (Ok(text), None) => TextValue::Known(text),
-            (Ok(text), Some(why)) => TextValue::Partial { text, reason: reason(&why), bound: widget_core::Bound::Partial },
-            (Err(_), why) => TextValue::NotRecorded(reason(why.as_deref().unwrap_or("Medal summary is blank"))),
-        }
+        let held = order
+            .into_iter()
+            .map(|key| {
+                let token = key.1 as u32;
+                let award = match template::literal(lexical, self.literal, token) {
+                    Ok(spelling) => NameKey::Spelling(Arc::from(spelling)),
+                    Err(why) => NameKey::List(vec![NameKey::Recorded(Arc::from(why)), NameKey::Id(u64::from(token))]),
+                };
+                NameKey::List(vec![award, NameKey::Id(u64::from(grouped[&key]))])
+            })
+            .collect();
+        NameKey::List(vec![NameKey::Code(AWARDS_HELD), NameKey::Id(total as u64), NameKey::List(held)])
     }
 
     fn update_row(&mut self, id: u64, held: &Holders, at: &Hour<'_>, force_write: bool) {
@@ -694,25 +722,19 @@ impl DivisionChoices {
         let experience_key = reading_key(&experience_raw);
         let manpower_key = reading_key(&manpower_read.clone().map(i64::from));
         let (experience, level, level_name) = division_name::resolve_experience(experience_raw, manpower_read, &self.definitions, &self.names);
-        let row = RowKey::new(id.to_string());
-        self.keyed.set(&row, NameKey::List(vec![army_key, template_key, icon_key, flag_key, experience_key, manpower_key]));
-
-        let (medals, awards) = if !history.complete() {
-            let why = reason(&format!("Division history is not known at this hour: {}", history.refusal(TableId::DivisionHistory)));
-            (Value::NotRecorded(why.clone()), TextValue::NotRecorded(why))
+        let (medals, awards_key) = if !history.complete() {
+            let why = format!("Division history is not known at this hour: {}", history.refusal(TableId::DivisionHistory));
+            (Value::NotRecorded(reason(&why)), awards_unread(&why))
         } else {
             match self.medals.get(&id) {
-                Some(SummaryMedals::Held(amount)) => (Value::known(Fixed::integer(i128::from(*amount))), self.awards_summary(id, *amount, &lexical)),
-                Some(SummaryMedals::Refused(why)) => {
-                    let r = reason(why);
-                    (Value::NotRecorded(r.clone()), TextValue::NotRecorded(r))
-                }
-                None => {
-                    let r = reason(HISTORY_UNREAD);
-                    (Value::NotRecorded(r.clone()), TextValue::NotRecorded(r))
-                }
+                Some(SummaryMedals::Held(amount)) => (Value::known(Fixed::integer(i128::from(*amount))), self.awards_key(id, *amount, &lexical)),
+                Some(SummaryMedals::Refused(why)) => (Value::NotRecorded(reason(why)), awards_unread(why)),
+                None => (Value::NotRecorded(reason(HISTORY_UNREAD)), awards_unread(HISTORY_UNREAD)),
             }
         };
+        let awards = awards_text(&self.names, &awards_key).unwrap_or_else(|| TextValue::NotRecorded(reason(HISTORY_UNREAD)));
+        let row = RowKey::new(id.to_string());
+        self.keyed.set(&row, NameKey::List(vec![army_key, template_key, icon_key, flag_key, experience_key, manpower_key, awards_key]));
 
         let killed = if kills.complete() {
             match kills.find(u128::from(id)) {

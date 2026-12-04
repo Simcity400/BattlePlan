@@ -592,9 +592,9 @@ impl RaidLog {
         }
     }
 
-    fn emit_if_changed(out: &mut LogOut, keyed: &mut Keyed, ep: &mut RaidEpisode, index: Vec<IndexAdd>) {
+    fn emit_if_changed(out: &mut LogOut, keyed: &mut Keyed, ep: &mut RaidEpisode, index: Vec<IndexAdd>, renamed: bool) {
         let cells = ep.cells();
-        if cells != ep.last_cells || !index.is_empty() {
+        if cells != ep.last_cells || !index.is_empty() || renamed {
             ep.last_cells.clone_from(&cells);
             keyed.set(&RowKey::new(ep.log_id.to_string()), ep.named.clone());
             out.amend(Amendment { index, born: ep.born, id: ep.log_id, cells, children: Vec::new() });
@@ -638,7 +638,7 @@ impl Stream for RaidLog {
                     let mut ep = held.clone();
                     ep.went_blind = true;
                     ep.status = Cell::Text(TextValue::NotRecorded(reason(&why)));
-                    Self::emit_if_changed(&mut self.out, &mut self.keyed, &mut ep, Vec::new());
+                    Self::emit_if_changed(&mut self.out, &mut self.keyed, &mut ep, Vec::new(), false);
                     if self.open.get(&key) != Some(&ep) {
                         self.open.insert(key, ep);
                     }
@@ -658,7 +658,7 @@ impl Stream for RaidLog {
                     old.date = at.hour;
                     old.status = Cell::Text(TextValue::NotRecorded(reason(OUTCOME_NOT_RECORDED)));
                     old.preparation = Cell::Value(Value::NotApplicable(reason(NOT_PREPARING)));
-                    Self::emit_if_changed(&mut self.out, &mut self.keyed, &mut old, Vec::new());
+                    Self::emit_if_changed(&mut self.out, &mut self.keyed, &mut old, Vec::new(), false);
                 }
             }
 
@@ -692,7 +692,7 @@ impl Stream for RaidLog {
                 };
                 let mut named_type = kept_type;
                 let mut named_place = kept_place;
-                if !matches!(raid_type_cell, Cell::Text(TextValue::NotRecorded(_))) {
+                if matches!(raid_type_key.spelled(), Some(Spelled::Spelling(_))) {
                     ep.raid_type = raid_type_cell;
                     named_type = raid_type_key;
                 }
@@ -713,10 +713,12 @@ impl Stream for RaidLog {
                     ep.place_known = true;
                     named_place = place_key;
                 }
-                ep.named = NameKey::List(vec![named_type, named_place]);
+                let named = NameKey::List(vec![named_type, named_place]);
+                let renamed = named != ep.named;
+                ep.named = named;
                 ep.preparation = prep_cell;
                 ep.status = status_cell;
-                Self::emit_if_changed(&mut self.out, &mut self.keyed, &mut ep, added_index);
+                Self::emit_if_changed(&mut self.out, &mut self.keyed, &mut ep, added_index, renamed);
                 if self.open.get(&key) != Some(&ep) {
                     self.open.insert(key, ep);
                 }
@@ -772,7 +774,7 @@ impl Stream for RaidLog {
             ep.date = at.hour;
             ep.preparation = Cell::Value(Value::NotApplicable(reason(NOT_PREPARING)));
             ep.status = Cell::Text(TextValue::NotRecorded(reason(if ep.went_blind { BLIND_ENDED } else { OUTCOME_NOT_RECORDED })));
-            Self::emit_if_changed(&mut self.out, &mut self.keyed, &mut ep, Vec::new());
+            Self::emit_if_changed(&mut self.out, &mut self.keyed, &mut ep, Vec::new(), false);
         }
     }
 
