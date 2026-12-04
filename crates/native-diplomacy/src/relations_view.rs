@@ -30,6 +30,7 @@ pub const LOOK: MatrixLook = MatrixLook {
     unread: NOT_READ,
     unheld: UNHELD,
     rank: Some(Rank { by: &dataset::factories::FACTORIES, column: "all.built", none: NO_FACTORIES }),
+    facts: &[],
 };
 
 pub fn project(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MatrixModel>, String> {

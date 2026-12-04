@@ -29,6 +29,7 @@ pub struct MatrixLook {
     pub unread: &'static str,
     pub unheld: &'static str,
     pub rank: Option<Rank>,
+    pub facts: &'static [&'static str],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -192,6 +193,7 @@ pub fn matrix_of(look: &MatrixLook, chosen: Chosen, options: &Options, state: &S
         _ => (ends, None),
     };
     let columns = columns.as_ref().unwrap_or(&rows);
+    let facts: Vec<usize> = look.facts.iter().filter(|key| **key != look.value).map(|key| pairs::column(state, key)).collect::<Result<_, _>>()?;
     let mut b = MatrixBuilder::new(hour, (look.scale)());
     b.corner(look.corner).own(look.own);
     for end in columns {
@@ -210,6 +212,10 @@ pub fn matrix_of(look: &MatrixLook, chosen: Chosen, options: &Options, state: &S
                 (Axis::Held(a), Axis::Held(z)) => {
                     if let Some(&pair) = read.pairs.get(&(*a, *z)) {
                         row = row.cell(&to.key, Entry::value(pairs::value(state, pair, at, look.unread)));
+                        for &c in &facts {
+                            let spec = &state.table.columns()[c];
+                            row = row.fact_value(&to.key, &spec.label, pairs::value(state, pair, c, look.unread), spec.format.clone());
+                        }
                     }
                 }
                 (Axis::Unheld(_), _) => {}
