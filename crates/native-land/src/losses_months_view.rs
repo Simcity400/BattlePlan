@@ -11,8 +11,14 @@ const LOOK: Look = Look { measure: "Manpower lost", format: Format::Integer, dec
 
 const PARTS: Parts = Parts { names: Names::Columns(&LOSSES_MONTHS), form: Form::Stacked, area: true, drawn: &[] };
 
+pub const DETAIL: &str = "army:losses-month";
+
 fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
-    series::chart(&LOOK, &Lines::parts(options, beside, &PARTS), slice, hour)
+    let chart = series::chart(&LOOK, &Lines::parts(options, beside, &PARTS), slice, hour)?;
+    match options.country(COUNTRY.name) {
+        Some(tag) => widget_time_chart::linked(chart, DETAIL, tag).map_err(|refusal| refusal.to_string()),
+        None => Ok(chart),
+    }
 }
 
 fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {

@@ -397,6 +397,11 @@ fn by_measure_shows_facing_sides_war_and_viewpoint_choice_ended_wars_and_as_of()
     assert_eq!(keys, [key("10.0", 4).as_str(), key("10.0", 1).as_str(), key("10.0", 0).as_str()], "main war attackers on the left, largest part first");
     let opp = model.rows.column(widget_bars::col::OPP).unwrap();
     assert_eq!(model.rows.cell(0, opp).key().map(RowKey::as_str), Some(key("10.0", 2).as_str()), "defenders face them on the right");
+    let action = model.rows.column(widget_bars::col::ACTION).unwrap();
+    assert!(
+        (0..model.rows.len()).all(|row| model.rows.cell(row, action).text().and_then(widget_core::TextValue::text).map(widget_core::Text::as_str) == Some(crate::contribution_measure::DETAIL)),
+        "every pair row opens the contributor window, its member by its row key and the facing member by its own"
+    );
     let value = model.rows.column(widget_bars::col::VALUE).unwrap();
     let whole = 3 * equipment(2) + equipment(0) + equipment(1) + equipment(4);
     let expected = game_model::war_overview::permyriad(i128::from(equipment(4)), i128::from(whole)).unwrap();

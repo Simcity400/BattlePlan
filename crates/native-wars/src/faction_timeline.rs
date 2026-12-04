@@ -15,6 +15,8 @@ use widget_timeline::{Gap, Since, TimelineBuilder, TimelineDelta, TimelineModel,
 use crate::faction_history::FACTION_HISTORY;
 use crate::factions::{FACTION_NAMES, name_runs};
 
+pub const DETAIL: &str = "wars:faction";
+
 pub const ENDED: OptionSpec = OptionSpec { name: "ended", label: "Dissolved factions and former members", kind: OptionKind::Toggle { default: true } };
 
 const OPTIONS: &[OptionSpec] = &[COUNTRIES, ENDED];
@@ -273,6 +275,7 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
 
     for entry in factions {
         let fac_key = format!("fac:{}", entry.id);
+        let fac_subject = crate::factions::key(entry.id);
         let fac_paint = Paint::Series((entry.id % 20) as u8);
         let fac_name = match fac_names.who(entry.id).0 {
             TextValue::NotRecorded(_) if fac_missing.is_none() => TextValue::NotRecorded(reason(UNNAMED_FACTION)),
@@ -284,7 +287,7 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
         } else {
             TextValue::Known(Text::new("Dissolved").expect("a fixed status"))
         };
-        b.group(&fac_key, fac_name.clone()).sub(sub).swatch(fac_paint).opens(entry.ongoing);
+        b.group(&fac_key, fac_name.clone()).sub(sub).swatch(fac_paint).opens(entry.ongoing).detail(DETAIL, &fac_subject);
 
         let span_last = if entry.ongoing { hour.max(entry.first) } else { entry.last.max(entry.first) };
         let history = fac_runs
@@ -328,7 +331,7 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
 
         for member in entry.members {
             let lane_key = format!("{fac_key}:{}", member.key);
-            let mut lane = b.lane(&lane_key, member.name).within(&fac_key);
+            let mut lane = b.lane(&lane_key, member.name).within(&fac_key).detail(DETAIL, &fac_subject);
             if let Some(paint) = member.paint {
                 lane = lane.swatch(paint);
             }
@@ -548,6 +551,10 @@ mod tests {
         let amber_pos = model.lanes.position(&RowKey::from(amber_key.as_str())).unwrap();
         assert_eq!(kind_of(&model.lanes.rows()[cobalt_pos]), Some(Kind::Group));
         assert_eq!(kind_of(&model.lanes.rows()[amber_pos]), Some(Kind::Group));
+        let cobalt_subject = crate::factions::key(COBALT);
+        assert_eq!(widget_timeline::detail_of(&model.lanes.rows()[cobalt_pos]), Some((DETAIL, cobalt_subject.as_str())), "a faction's lane opens its faction window");
+        let member = model.lanes.position(&RowKey::from(format!("{cobalt_key}:c:V01").as_str())).unwrap();
+        assert_eq!(widget_timeline::detail_of(&model.lanes.rows()[member]), Some((DETAIL, cobalt_subject.as_str())), "and so does each member's lane");
         assert_eq!(model.lanes.cell(cobalt_pos, L::Name.at()).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Cobalt Union"));
         assert_eq!(
             model.lanes.cell(amber_pos, L::Name.at()).text().and_then(TextValue::text).map(|t| t.as_str()),
