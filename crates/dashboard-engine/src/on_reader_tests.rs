@@ -1040,10 +1040,129 @@ fn stopping(name: &str) -> Option<Registration> {
     }
 }
 
-fn same_answer(a: &Result<Answer, Refusal>, b: &Result<Answer, Refusal>) -> bool {
-    match (a, b) {
-        (Ok(a), Ok(b)) => *a.state == *b.state && a.standing == b.standing,
-        (Err(a), Err(b)) => a == b,
+
+struct Followed {
+    bytes: Arc<Vec<u8>>,
+    tip: u64,
+    first: i32,
+}
+
+const FOLLOWED_RUN: i32 = 60;
+const FOLLOWED_GAP: i32 = 3;
+const FOLLOWED_HOURS: i32 = 140;
+
+fn followed_campaign(countries: u32) -> Followed {
+    use replay_data::rows::{CountryFactoriesRow, TableId, TagHolderRow, TagNameRow};
+    let first = dataset::testing::FIRST_DAY * 24;
+    let tag = |slot: u32| format!("T{slot:03}").into_bytes();
+    let mut writer = HourWriter::create(Vec::new(), settings(), Box::new(RecordedForms::new(Facts::default()))).expect("a recording in memory");
+    let mut open = false;
+    let mut runs = 0u32;
+    let mut failed: Option<io::Error> = None;
+    {
+        let mut seen = |store: &replay_columnar::store::Store, run: u32, hour: i32| {
+            if failed.is_some() {
+                return;
+            }
+            let at = hour - first;
+            let recorded = if run == 0 { at < FOLLOWED_RUN } else { at < FOLLOWED_HOURS };
+            let mut step = || -> io::Result<()> {
+                if !recorded {
+                    if open {
+                        writer.finish_run(&[])?;
+                        open = false;
+                    }
+                    return Ok(());
+                }
+                if !open {
+                    let join = runs.checked_sub(1).map(|parent| Join { parent: RunId(parent), hour, evidence: Evidence::Only, carried: false });
+                    let reason = if join.is_some() { StartReason::Load } else { StartReason::Start };
+                    let loaded = join.is_some().then_some(hour);
+                    let committed = join.is_some().then(|| RecordingFile::open(Arc::new(writer.sink().clone()))).transpose().map_err(|why| io::Error::other(why.to_string()))?;
+                    writer.begin_run(RunId(runs), 1, RunStart { first: hour, reason, join, candidates: Vec::new(), branch: Some(1), loaded }, committed.as_ref())?;
+                    runs += 1;
+                }
+                writer.hour(store, hour)?;
+                open = true;
+                Ok(())
+            };
+            if let Err(error) = step() {
+                failed = Some(error);
+            }
+        };
+        let writers = recorder_derive_framework::framework::Writers::new(Vec::new());
+        let mut file = replay_journal::fixtures::writer(writers, replay_journal::fixtures::identity(b"followed campaign", 0), |_| {});
+        for (run, start) in [(0u32, 0), (1, FOLLOWED_RUN + FOLLOWED_GAP)] {
+            let mut synthetic = replay_journal::synthetic::Synthetic::new(1, first + start).expect("a synthetic run");
+            file.start_run(1, replay_columnar::envelope::epoch::START, first + start).expect("the run starts");
+            for ordinal in 0..replay_columnar::envelope::UNIT_ORDINALS {
+                let at = start + i32::try_from(ordinal).expect("an hour");
+                let held = |slot: u32| !(slot == 5 && (at / 10) % 2 == 1);
+                let holders: Vec<TagHolderRow> = (0..countries).filter(|&slot| held(slot)).map(|slot| TagHolderRow { number: slot, epoch: 0, slot, id: 1_000 + slot, tag: tag(slot) }).collect();
+                let names: Vec<TagNameRow> = (0..countries).map(|slot| TagNameRow { number: slot, tag: tag(slot) }).collect();
+                let moving = [at.rem_euclid(4) as u32, 4 + at.rem_euclid(3) as u32];
+                let built = |slot: u32| !(slot == 6 && (at / 6) % 2 == 1);
+                let factories: Vec<CountryFactoriesRow> = (0..countries)
+                    .filter(|&slot| built(slot))
+                    .map(|slot| CountryFactoriesRow { country: 1_000 + slot, military_total_raw: (i64::from(slot) + if moving.contains(&slot) { i64::from(at) } else { 0 }) * 100_000, ..Default::default() })
+                    .collect();
+                dataset::testing::snapshot(&mut synthetic, TableId::TagHolders, &holders);
+                dataset::testing::snapshot(&mut synthetic, TableId::TagNames, &names);
+                dataset::testing::snapshot(&mut synthetic, TableId::CountryFactories, &factories);
+                synthetic.end_encoded(|manifest, sections| file.hour_seen(manifest, sections, &mut |store, hour| seen(store, run, hour))).expect("the hour encodes").expect("the hour is written");
+            }
+        }
+    }
+    if let Some(error) = failed {
+        panic!("the followed campaign was not written: {error}");
+    }
+    if open {
+        writer.finish_run(&[]).expect("the last run finishes");
+    }
+    Followed { bytes: Arc::new(writer.into_sink()), tip: u64::from(runs.saturating_sub(1)), first }
+}
+
+impl Followed {
+    fn on_reader(&self) -> (Arc<OnReader>, Live) {
+        let file = Arc::clone(&self.bytes) as Arc<dyn ReadAt + Send + Sync>;
+        let reader = Reader::open(file, Limits::ASSIGNED).expect("the reader opens the campaign");
+        let line = reader.line(self.tip, &Choices::default()).expect("the line through the last run");
+        let on = Arc::new(OnReader::new(reader, line, Facts::default()));
+        let live = Live::on_reader(Arc::clone(&on), catalogue::dataset, catalogue::recorded_series);
+        (on, live)
+    }
+}
+
+fn followed_asks(live: &Live, hour: i32) -> Vec<Ask> {
+    [dataset::countries::DATASET.descriptor, dataset::factories::DATASET.descriptor].into_iter().map(|descriptor| Ask { instance: descriptor.instance(descriptor.defaults()), at: live.at(hour), sort: None, rows: None }).collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Leg {
+    Follow,
+    Drag,
+    Back,
+    Gap,
+    Branch,
+    Far,
+}
+
+fn followed_route(first: i32) -> Vec<(i32, Leg)> {
+    let mut route: Vec<(i32, Leg)> = (2..=40).map(|at| (first + at, Leg::Follow)).collect();
+    route.extend([45, 50, 55].map(|at| (first + at, Leg::Drag)));
+    route.extend((30..=54).rev().map(|at| (first + at, Leg::Back)));
+    route.extend([25, 20].map(|at| (first + at, Leg::Drag)));
+    route.extend((58..=62).map(|at| (first + at, Leg::Gap)));
+    route.extend((63..=80).map(|at| (first + at, Leg::Branch)));
+    route.extend((130..=139).map(|at| (first + at, Leg::Far)));
+    route.extend((10..=15).map(|at| (first + at, Leg::Far)));
+    route
+}
+
+fn same_answer(kept: &Result<Answer, Refusal>, fresh: &Result<Answer, Refusal>) -> bool {
+    match (kept, fresh) {
+        (Ok(kept), Ok(fresh)) => *kept.state == *fresh.state && kept.standing == fresh.standing,
+        (Err(kept), Err(fresh)) => kept == fresh,
         _ => false,
     }
 }
@@ -1157,4 +1276,73 @@ fn every_read_of_a_recording_runs_in_the_executable_tables_its_own_facts_hold() 
         }
     });
     assert_eq!(engine_executable::executable_tables::current().map(|tables| tables.identity().sha256), None, "no recording's tables stay in scope after its reads");
+}
+
+fn spent(after: recorder_forms::back::Work, before: recorder_forms::back::Work) -> recorder_forms::back::Work {
+    recorder_forms::back::Work {
+        batches: after.batches - before.batches,
+        built: after.built - before.built,
+        stepped: after.stepped - before.stepped,
+        reused: after.reused - before.reused,
+        hours_fed: after.hours_fed - before.hours_fed,
+        keys_placed: after.keys_placed - before.keys_placed,
+        cells_written: after.cells_written - before.cells_written,
+        compared: after.compared - before.compared,
+    }
+}
+
+#[test]
+fn following_an_hour_places_and_writes_only_what_it_changed_and_answers_as_a_fresh_read_at_every_hour() {
+    const SIZES: [u32; 2] = [16, 128];
+    let mut followed: Vec<Vec<(Leg, recorder_forms::back::Work)>> = Vec::new();
+    let mut fresh_cells: Vec<u64> = Vec::new();
+    for countries in SIZES {
+        let campaign = followed_campaign(countries);
+        let (on, live) = campaign.on_reader();
+        let mut legs = Vec::new();
+        for (hour, leg) in followed_route(campaign.first) {
+            let before = on.counts().work;
+            let kept = live.answer(&followed_asks(&live, hour), &Generation::new(1));
+            let work = spent(on.counts().work, before);
+            let (fresh_on, fresh_live) = campaign.on_reader();
+            let fresh = fresh_live.answer(&followed_asks(&fresh_live, hour), &Generation::new(1));
+            for (kept, fresh) in kept.iter().zip(&fresh) {
+                assert!(same_answer(kept, fresh), "{countries} countries, hour {hour} ({leg:?}): the kept answer is the fresh read's: {:?} against {:?}", kept.as_ref().err(), fresh.as_ref().err());
+            }
+            if leg == Leg::Follow && hour == campaign.first + 2 {
+                fresh_cells.push(fresh_on.counts().work.cells_written);
+            }
+            legs.push((leg, work));
+        }
+        let follows: Vec<&recorder_forms::back::Work> = legs.iter().filter(|(leg, _)| *leg == Leg::Follow).skip(1).map(|(_, work)| work).collect();
+        let (placed, written, compared) = follows.iter().fold((0, 0, 0), |(p, w, c), work| (p + work.keys_placed, w + work.cells_written, c + work.compared));
+        println!(
+            "FOLLOWED {countries} countries: {} followed hours, {} stepped, {} built; keys placed {placed}, cells written {written}, ordinals compared {compared}; a fresh read writes {} cells; kept bytes {}",
+            follows.len(),
+            follows.iter().map(|work| work.stepped).sum::<u64>(),
+            follows.iter().map(|work| work.built).sum::<u64>(),
+            fresh_cells.last().copied().unwrap_or(0),
+            on.kept_bytes()
+        );
+        for leg in [Leg::Drag, Leg::Back, Leg::Gap, Leg::Branch, Leg::Far] {
+            let held: Vec<&recorder_forms::back::Work> = legs.iter().filter(|(at, _)| *at == leg).map(|(_, work)| work).collect();
+            println!(
+                "  {leg:?}: {} asks, {} stepped, {} built, keys placed {}, cells written {}, ordinals compared {}",
+                held.len(),
+                held.iter().map(|work| work.stepped).sum::<u64>(),
+                held.iter().map(|work| work.built).sum::<u64>(),
+                held.iter().map(|work| work.keys_placed).sum::<u64>(),
+                held.iter().map(|work| work.cells_written).sum::<u64>(),
+                held.iter().map(|work| work.compared).sum::<u64>()
+            );
+        }
+        assert!(follows.iter().all(|work| work.built == 0 && work.stepped == 2), "{countries} countries: every followed hour steps both datasets and rebuilds neither");
+        assert!(legs.iter().any(|(leg, work)| *leg == Leg::Back && work.stepped > 0), "{countries} countries: a drag back steps the kept datasets");
+        assert!(legs.iter().any(|(leg, work)| *leg == Leg::Branch && work.built > 0), "{countries} countries: the first hour after a load is built fresh");
+        followed.push(legs);
+    }
+    let per_hour = |legs: &[(Leg, recorder_forms::back::Work)]| -> Vec<(u64, u64)> { legs.iter().filter(|(leg, _)| matches!(leg, Leg::Follow | Leg::Drag | Leg::Back)).skip(1).map(|(_, work)| (work.keys_placed, work.cells_written)).collect() };
+    assert_eq!(per_hour(&followed[0]), per_hour(&followed[1]), "following, dragging and stepping back place and write the same keys and cells at {} and at {} countries: the work is what each hour changed, not the live keys", SIZES[0], SIZES[1]);
+    assert!(per_hour(&followed[1]).iter().all(|&(placed, written)| placed <= 8 && written <= 80), "no followed hour places more than the rows born or gone nor writes more than their cells and the changed counts: {:?}", per_hour(&followed[1]));
+    assert!(fresh_cells[1] >= 4 * fresh_cells[0] && fresh_cells[1] >= u64::from(SIZES[1]), "a fresh read writes every live key's cells, so it grows with the countries: {fresh_cells:?}");
 }

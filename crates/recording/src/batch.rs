@@ -16,7 +16,7 @@ use crate::plane::{Plane, VALUE};
 use crate::reader::{Inner, unreadable};
 use crate::source::{Chunks, Epoch, EpochEntry, RunInfo, TableInfo, YearPage};
 use crate::{
-    AliveAt, At, Births, CarriedAt, Changed, ColumnAt, ColumnId, CountryId, Field, FormId, Generation, History, Hour, HourRows, Key, Keys, Kind, Lifetimes, Line, LineId, LogAt,
+    AliveAt, At, Births, CarriedAt, CellsAt, Changed, ColumnAt, ColumnId, CountryId, Field, FormId, Generation, History, Hour, HourRows, Key, Keys, Kind, Lifetimes, Line, LineId, LogAt,
     Moves, OpenSpan, Place, Reader, Refusal, RunId, SPAN_BEGAN, SPAN_FROM, SPAN_VALUES, SampledAt, SpansAt, Standing, Standings, Stretch, TableId, Upcoming,
 };
 
@@ -87,6 +87,7 @@ pub(crate) enum Ask {
     Appended { at: At, table: TableId },
     Sampled { at: At, table: TableId },
     Standings { line: Line, table: TableId, hours: RangeInclusive<Hour> },
+    Cells { at: At, column: ColumnId, ordinals: Vec<u32> },
 }
 
 impl Ask {
@@ -101,7 +102,8 @@ impl Ask {
             | Ask::Spans { at, .. }
             | Ask::Carried { at, .. }
             | Ask::Appended { at, .. }
-            | Ask::Sampled { at, .. } => [Some(at.line), None],
+            | Ask::Sampled { at, .. }
+            | Ask::Cells { at, .. } => [Some(at.line), None],
             Ask::Changed { from, to, .. } | Ask::Moves { from, to, .. } => [Some(from.line), Some(to.line)],
             Ask::History { line, .. } | Ask::Born { line, .. } | Ask::Lifetimes { line, .. } | Ask::Standings { line, .. } => [Some(line.id), None],
         }
@@ -294,6 +296,10 @@ impl<'r> Batch<'r> {
 
     pub fn sampled(&mut self, at: &At, table: TableId) -> Slot<SampledAt> {
         self.ask(Ask::Sampled { at: *at, table })
+    }
+
+    pub fn cells(&mut self, at: &At, column: ColumnId, ordinals: &[u32]) -> Slot<CellsAt> {
+        self.ask(Ask::Cells { at: *at, column, ordinals: ordinals.to_vec() })
     }
 
     pub fn standings(&mut self, line: &Line, table: TableId, hours: RangeInclusive<Hour>) -> Slot<Standings> {
@@ -803,7 +809,7 @@ fn plan(ctx: &Ctx<'_>, needs: &mut Needs, ask: &Ask) -> Result<Planned, Refusal>
             let placed = ctx.place(at)?;
             crate::carry::plan(ctx, needs, placed, *form).map(Planned::Carried)
         }
-        Ask::Changed { .. } | Ask::Moves { .. } | Ask::History { .. } | Ask::Born { .. } | Ask::Lifetimes { .. } | Ask::Log { .. } | Ask::LineLog { .. } | Ask::Appended { .. } | Ask::Standings { .. } => Ok(Planned::Later),
+        Ask::Changed { .. } | Ask::Moves { .. } | Ask::History { .. } | Ask::Born { .. } | Ask::Lifetimes { .. } | Ask::Log { .. } | Ask::LineLog { .. } | Ask::Appended { .. } | Ask::Standings { .. } | Ask::Cells { .. } => Ok(Planned::Later),
         Ask::Sampled { at, table } => crate::reads::plan(ctx, needs, at, *table).map(Planned::Sampled),
     }
 }
@@ -905,6 +911,7 @@ fn answer(ctx: &Ctx<'_>, ask: &Ask, planned: Planned, planes: &[Result<Arc<Plane
         (Ask::LineLog { at, table, stretch, rows }, Planned::Later) => crate::carry::line_log(ctx, at, *table, *stretch, rows.clone()).map(Answer::Log),
         (Ask::Appended { at, table }, Planned::Later) => crate::logs::appended(ctx, at, *table).map(Answer::Log),
         (Ask::Standings { line, table, hours }, Planned::Later) => crate::scan::standings(ctx, line, *table, hours.clone()).map(Answer::Standings),
+        (Ask::Cells { at, column, ordinals }, Planned::Later) => crate::scan::cells(ctx, at, *column, ordinals).map(Answer::Cells),
         (Ask::Sampled { at, table }, Planned::Sampled(reads)) => {
             let slices = match reads.and_then(|index| needs.get(index)) {
                 None => None,
