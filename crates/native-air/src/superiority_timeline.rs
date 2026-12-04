@@ -11,7 +11,10 @@ use widget_core::model::{Cell, LogDelta, Row, RowKey, Valid};
 use widget_core::{Bound, Fixed, Format, Reason, Text, TextValue, Value};
 use widget_heat::{LaneHead, LanesBuilder, LanesDelta, LanesModel, Run, Scale, Tile};
 
+use crate::choices::{PICKED_REGIONS, STRATEGIC_REGIONS, picked};
 use crate::superiority::{COL_NAME, COL_REGION, SUPERIORITY, row_id, split_row_id};
+use crate::superiority_region::strategic_name;
+use crate::theatres::{THEATRE_REGIONS, THEATRES, THEATRES_OPTION, regions_of_chosen};
 
 pub const TOP_REGIONS: OptionSpec = OptionSpec {
     name: "top",
@@ -19,8 +22,15 @@ pub const TOP_REGIONS: OptionSpec = OptionSpec {
     kind: OptionKind::Count { min: 1, max: 1_500, default: Some(7) },
 };
 
-pub const OPTIONS: &[OptionSpec] = &[COUNTRY, TOP_REGIONS];
-pub const TIMELINE_READS: &[ViewRead] = &[ViewRead { dataset: &SUPERIORITY, params: &[] }, HOLDERS, ViewRead { dataset: &SUPERIORITY, params: &[] }];
+pub const OPTIONS: &[OptionSpec] = &[COUNTRY, THEATRES_OPTION, PICKED_REGIONS, TOP_REGIONS];
+pub const TIMELINE_READS: &[ViewRead] = &[
+    ViewRead { dataset: &SUPERIORITY, params: &[] },
+    HOLDERS,
+    ViewRead { dataset: &SUPERIORITY, params: &[] },
+    ViewRead { dataset: &STRATEGIC_REGIONS, params: &[] },
+    ViewRead { dataset: &THEATRES, params: &[] },
+    ViewRead { dataset: &THEATRE_REGIONS, params: &[] },
+];
 pub const CHOOSE_PROMPT: &str = "Choose a country to see its air superiority over time";
 
 const NO_HOLDERS: &str = "This timeline reads no holder history (world.holders), so the chosen country cannot be followed through its slots.";
@@ -36,18 +46,18 @@ const NEW_LANE: &str = "A lane enters at this hour, so the lanes are projected a
 const CLEARED: &str = "A region became inactive at this hour, so the lanes are projected again";
 const BACKWARD: &str = "The lanes are stepped only forward";
 
-fn reason(text: &str) -> Reason {
+pub(crate) fn reason(text: &str) -> Reason {
     make_reason(if text.trim().is_empty() { UNREASONED } else { text })
 }
 
-fn partial_region_name(region: u32, why: &str) -> TextValue {
+pub(crate) fn partial_region_name(region: u32, why: &str) -> TextValue {
     match Text::new(format!("Region {region}")) {
         Ok(text) => TextValue::Partial { text, reason: reason(why), bound: Bound::Partial },
         Err(_) => TextValue::NotRecorded(reason(why)),
     }
 }
 
-fn share_scale() -> Scale {
+pub(crate) fn share_scale() -> Scale {
     Scale::diverging(Format::RecordedPercent)
         .fixed(Fixed::ZERO, Fixed::integer(100))
         .around(Fixed::integer(50))
@@ -72,9 +82,9 @@ fn at_least_tile(bps: i64, why: &str) -> Tile {
     }
 }
 
-fn region_names(beside: &Beside<'_>) -> (HashMap<u32, TextValue>, String) {
+pub(crate) fn region_names(beside: &Beside<'_>, named: &'static dataset::Descriptor) -> (HashMap<u32, TextValue>, String) {
     let mut map = HashMap::new();
-    match beside.of(&SUPERIORITY) {
+    match beside.of(named) {
         None => return (map, REGION_NAME_ABSENT.to_owned()),
         Some(Side::Without(why)) => return (map, why.to_string()),
         Some(Side::Read(state)) => {
@@ -141,7 +151,7 @@ fn summarised_tile(bucket: &Bucket) -> Option<Tile> {
     Some(Tile::Level(Value::NotRecorded(reason(why))))
 }
 
-fn read_of(slice: &Slice) -> Result<&Read, String> {
+pub(crate) fn read_of(slice: &Slice) -> Result<&Read, String> {
     match &slice.window.base {
         Base::Series(read) => Ok(read),
         Base::History { .. } | Base::Log(_) => Err(NOT_SERIES.to_owned()),
@@ -149,13 +159,13 @@ fn read_of(slice: &Slice) -> Result<&Read, String> {
 }
 
 #[derive(Default)]
-struct Lane {
-    runs: Vec<(i32, Option<i32>, Tile)>,
+pub(crate) struct Lane {
+    pub(crate) runs: Vec<(i32, Option<i32>, Tile)>,
     open: Option<(i32, Tile)>,
 }
 
 impl Lane {
-    fn at(&mut self, start: i32, tile: Option<Tile>) {
+    pub(crate) fn at(&mut self, start: i32, tile: Option<Tile>) {
         if self.open.as_ref().map(|(_, t)| t) == tile.as_ref() {
             return;
         }
@@ -165,7 +175,7 @@ impl Lane {
         self.open = tile.map(|t| (start, t));
     }
 
-    fn end(&mut self, last: i32) {
+    pub(crate) fn end(&mut self, last: i32) {
         if let Some((from, t)) = self.open.take() {
             self.runs.push((from, None, t));
         }
@@ -175,11 +185,11 @@ impl Lane {
         }
     }
 
-    fn active_at_end(&self) -> bool {
+    pub(crate) fn active_at_end(&self) -> bool {
         self.runs.last().is_some_and(|(_, end, _)| end.is_none())
     }
 
-    fn latest_hour(&self, hour: i32) -> i32 {
+    pub(crate) fn latest_hour(&self, hour: i32) -> i32 {
         self.runs.last().map_or(i32::MIN, |(_, end, _)| end.unwrap_or(hour))
     }
 }
@@ -336,8 +346,17 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
         lane.end(hour);
     }
     lanes.retain(|_, lane| !lane.runs.is_empty());
+    if let Some(chosen) = regions_of_chosen(options, beside)? {
+        lanes.retain(|region, _| chosen.contains(region));
+    }
 
-    let mut ordered: Vec<u32> = lanes.keys().copied().collect();
+    let mut pinned: Vec<u32> = Vec::new();
+    for region in picked(options) {
+        if !pinned.contains(&region) {
+            pinned.push(region);
+        }
+    }
+    let mut ordered: Vec<u32> = lanes.keys().copied().filter(|region| !pinned.contains(region)).collect();
     if let Some(top) = options.count(TOP_REGIONS.name)
         && ordered.len() > top as usize
     {
@@ -351,8 +370,10 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
         });
         ordered.truncate(top as usize);
     }
+    pinned.append(&mut ordered);
+    let ordered = pinned;
 
-    let (names, missing_name_why) = region_names(beside);
+    let (names, missing_name_why) = region_names(beside, &SUPERIORITY);
     let mut b = LanesBuilder::new(hour, (first, slice.through.max(hour)), share_scale());
     b.empty("No air regions active yet at this date.");
     for (start, last, _, why) in bands.iter().filter(|band| band.0 <= hour) {
@@ -361,7 +382,7 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     let mut runs: Vec<(i32, u32, Option<i32>, Tile)> = Vec::new();
     for region in ordered {
         let key = region.to_string();
-        let label = names.get(&region).cloned().unwrap_or_else(|| partial_region_name(region, &missing_name_why));
+        let label = names.get(&region).cloned().or_else(|| strategic_name(beside, region)).unwrap_or_else(|| partial_region_name(region, &missing_name_why));
         b.lane(&key, LaneHead::new(label));
         if let Some(lane) = lanes.get_mut(&region) {
             runs.extend(lane.runs.drain(..).map(|(start, end, tile)| (start, region, end, tile)));
@@ -393,6 +414,7 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
     let Some(viewer_slot) = tenancy.stints(country, hour, hour).first().and_then(|(slot, ..)| u32::try_from(*slot).ok()) else {
         return Err(REHELD.to_owned());
     };
+    let chosen = regions_of_chosen(options, beside)?;
     let through = slice.through.max(hour);
     let held = &model.spec.0;
     let spec = (held.end != through || (hour > base && held.gaps.last().is_some_and(|g| g.last == base))).then(|| {
@@ -424,7 +446,7 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
                 return Err(RECOVERED.to_owned());
             }
             let (holder, region) = split_row_id(*key);
-            if holder != viewer_slot {
+            if holder != viewer_slot || chosen.as_ref().is_some_and(|regions| !regions.contains(&region)) {
                 continue;
             }
             let lane = RowKey::new(region.to_string());

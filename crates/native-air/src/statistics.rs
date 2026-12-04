@@ -95,7 +95,7 @@ pub const fn row_id(slot: u32, region: u32) -> u64 {
     ((slot as u64) << 32) | (region as u64)
 }
 
-fn channel_label(names: &Names, channel: usize, fallback: &str) -> String {
+pub(crate) fn channel_label(names: &Names, channel: usize, fallback: &str) -> String {
     let pair = channel % PAIRS;
     let enemy = channel >= PAIRS;
     let Some(key) = localisation_key(pair, enemy) else {

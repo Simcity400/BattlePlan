@@ -4,10 +4,13 @@ use std::sync::Arc;
 use dataset::definitions::{self, Definitions, Lexicon};
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holder, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, count, reason};
+use dataset::stream::{Dark, Reading};
+use dataset::stream_out::SeriesOut;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
 use game_model::air_superiority::assignment::{self, AssignedSide};
 use game_model::air_superiority::compose::{self, Compose, Operands, Pair, Roster, View};
 use replay_data::rows::TableId;
+use views::{Choices, OptionKind, OptionSpec, Unset};
 use widget_core::model::{Cell, Column, Paint, RowKey};
 use widget_core::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
 
@@ -20,6 +23,8 @@ pub const COL_SIDE_NAME: &str = "side-name";
 pub const COL_SIDE_PAINT: &str = "side-paint";
 pub const COL_SCORE: &str = "score";
 pub const COL_FACTION: &str = "faction";
+pub const COL_EXCLUDED: &str = "excluded";
+pub const COL_SERIES: &str = "series";
 
 pub const SIDE_SCORE_UNKNOWN: &str = "One or more sides had unrecorded air superiority scores in this region at this hour";
 pub const UNSCALED: &str = "The recorded air superiority score does not fit a number the table can show";
@@ -29,14 +34,16 @@ const FACTION_NO_NAME: &str = "The game stored no name and no template for this 
 const FACTION_EMPTY_TEMPLATE: &str = "The faction's template in the recording's content gives it no name";
 const UNLINKED_MEMBER: &str = "Per-side air superiority is not known at this hour: a faction member has no country link or holder";
 const UNLINKED_WAR: &str = "Per-side air superiority is not known at this hour: an active war relation has no country link or holder";
+pub const SIDE_ABSENT: &str = "Air superiority holds no reading for this war side in this region at this hour";
+const UNKEYED: &str = "A war side's id does not fit the per-side series key, so per-side air superiority over time is not known at this hour";
 const DUPLICATE_FACTION_MEMBER: &str = "Per-side air superiority is not known at this hour: a country belongs to more than one faction";
 
 pub static SUPERIORITY_SIDES: Descriptor = Descriptor {
     name: "air.superiority-sides",
-    version: 1,
+    version: 2,
     title: "Air superiority by region and war side",
     shape: Shape::Table,
-    key: "The strategic region's recorded id and the assigned war side's key (region>side), one row per active or unknown side in each active strategic region",
+    key: "The strategic region's recorded id and the assigned war side's key (region>side), one row per active or unknown side in each active strategic region; its companion series is keyed by (region << 32) | (kind << 30) | id (kind 0 a faction's id, 1 a war leader's slot, 2 a country's slot, 3 the region's own refusal with id 0) and holds the side's friendly score in hundred-thousandths",
     columns: &[
         ColumnSpec::new(COL_REGION, CellKind::Value, "The strategic region's recorded id").label("Region id"),
         ColumnSpec::new(COL_NAME, CellKind::Text, "The strategic region's localised name from the recording's strategic region definitions, or Region <id> as partial with why").label("Region"),
@@ -45,6 +52,8 @@ pub static SUPERIORITY_SIDES: Descriptor = Descriptor {
         ColumnSpec::new(COL_SIDE_PAINT, CellKind::Paint, "The war side's colour from its colour faction or leading country").label("Colour"),
         ColumnSpec::new(COL_SCORE, CellKind::Value, "The war side's friendly air superiority score in the region as read from its leader or coalition representative (hundred-thousandths)").label("Air score").unit("air score").decimals(5),
         ColumnSpec::new(COL_FACTION, CellKind::Value, "The war side's anchor faction id when the side is faction-backed, or empty").label("Faction id"),
+        ColumnSpec::new(COL_EXCLUDED, CellKind::Value, "The number of war sides the game's composition leaves out of the comparison at this hour, the same on every row of the hour").label("Excluded sides"),
+        ColumnSpec::new(COL_SERIES, CellKind::Value, "The side's part of its companion series key, (kind << 30) | id, or empty when its id does not fit").label("Series side"),
     ],
     cadence: Cadence::Hourly,
     content: true,
@@ -66,7 +75,7 @@ pub static DATASET: Dataset = Dataset {
     ],
     stored: Stored::Chain,
     seed: Seed::HourBefore,
-    series: false,
+    series: true,
     open: |_, facts| fold::lent(AirSuperioritySides::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
 };
 
@@ -78,6 +87,31 @@ const WARS_AT: usize = 6;
 const LEXICON_AT: usize = 7;
 
 type RowId = (u32, u8, u64);
+
+pub static SIDE_CHOICES: Choices = Choices { dataset: &SUPERIORITY_SIDES, key: COL_SIDE, label: COL_SIDE_NAME, art: None, group: None, choose: "Choose sides", find: "Find a side", unset: Unset::Every };
+
+pub const SIDES_OPTION: OptionSpec = OptionSpec { name: "sides", label: "Sides compared", kind: OptionKind::Rows(&SIDE_CHOICES) };
+
+pub const KIND_FACTION: u8 = 0;
+pub const KIND_WAR: u8 = 1;
+pub const KIND_COUNTRY: u8 = 2;
+pub const KIND_REASON: u8 = 3;
+const ID_BITS: u32 = 30;
+
+pub const fn series_key(region: u32, kind: u8, id: u64) -> Option<u64> {
+    if id >= 1 << ID_BITS || kind > KIND_REASON {
+        return None;
+    }
+    Some(((region as u64) << 32) | ((kind as u64) << ID_BITS) | id)
+}
+
+pub const fn split_series_key(key: u64) -> (u32, u8, u64) {
+    ((key >> 32) as u32, ((key >> ID_BITS) & 0b11) as u8, key & ((1 << ID_BITS) - 1))
+}
+
+fn series_cell((region, kind, id): RowId) -> Cell {
+    series_key(region, kind, id).map_or(Cell::Empty, |key| count(i64::try_from(key & 0xFFFF_FFFF).ok(), None, None))
+}
 
 pub fn table_columns() -> Vec<Column> {
     SUPERIORITY_SIDES
@@ -137,6 +171,7 @@ pub struct AirSuperioritySides {
     region_names: HashMap<u32, TextValue>,
     faction_names: HashMap<u64, TextValue>,
     shown: Shown<RowId>,
+    series: SeriesOut,
     friendly: usize,
     enemy: usize,
     link_slot: usize,
@@ -159,6 +194,7 @@ impl AirSuperioritySides {
             region_names: HashMap::new(),
             faction_names: HashMap::new(),
             shown: Shown::new(table_columns()),
+            series: SeriesOut::new(SIDE_ABSENT),
             friendly: fold::column(TableId::RaidAirScores, "friendly"),
             enemy: fold::column(TableId::RaidAirScores, "enemy"),
             link_slot: fold::column(TableId::CountryLinks, "canonical_slot"),
@@ -289,6 +325,7 @@ impl AirSuperioritySides {
         if self.refused && self.shown.shown().missing.as_deref() == Some(why.as_str()) {
             return;
         }
+        self.series.dark(Dark::Blind(Arc::from(why.as_str())));
         self.shown.clear();
         self.shown.populate(Population::default());
         self.shown.refuse(Some(Arc::from(why)));
@@ -298,6 +335,7 @@ impl AirSuperioritySides {
 
 impl Fold for AirSuperioritySides {
     fn hour(&mut self, at: &Hour<'_>) {
+        self.series.begin(at.hour);
         let held = at.holders();
         let holding = held.holding();
         let scores = at.input(SCORES_AT);
@@ -483,6 +521,8 @@ impl Fold for AirSuperioritySides {
         let composed = Compose::new(Some(&roster), &operands, View::Sides);
         let mut next_rows: BTreeMap<RowId, (RowKey, Vec<Cell>)> = BTreeMap::new();
         let mut side_meta: HashMap<u32, (TextValue, Cell)> = HashMap::new();
+        let excluded = count(i64::try_from(composed.excluded()).ok(), None, None);
+        let mut readings: BTreeMap<RowId, Reading> = BTreeMap::new();
 
         for region in active_regions {
             let pairs = region_pairs.get(&region).map(Vec::as_slice);
@@ -497,17 +537,18 @@ impl Fold for AirSuperioritySides {
                             .entry(pos)
                             .or_insert_with(|| self.side_name_and_paint(side, &factions, &tokens, &faction_leaders, &tag_slot, held))
                             .clone();
-                        let score_cell = match by_raw.get(&raw) {
-                            Some(pair) => Cell::Value(Fixed::from_i64(pair.friendly, 5).map_or_else(|_| Value::NotRecorded(reason(UNSCALED)), Value::known)),
-                            None => Cell::Value(Value::NotRecorded(reason(SIDE_SCORE_UNKNOWN))),
+                        let (score_cell, reading) = match by_raw.get(&raw) {
+                            Some(pair) => (Cell::Value(Fixed::from_i64(pair.friendly, 5).map_or_else(|_| Value::NotRecorded(reason(UNSCALED)), Value::known)), Reading::Value(pair.friendly)),
+                            None => (Cell::Value(Value::NotRecorded(reason(SIDE_SCORE_UNKNOWN))), Reading::Missing(Arc::from(SIDE_SCORE_UNKNOWN))),
                         };
                         let faction_cell = side.faction.map_or(Cell::Empty, |id| count(Some(id as i64), None, None));
                         let key_cell = Text::new(side.key.as_str()).map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(t)));
                         let id = side_row_id(region, side, &tag_slot);
                         let row_key = RowKey::new(format!("{region}>{}", side.key));
+                        readings.insert(id, reading);
                         next_rows.insert(
                             id,
-                            (row_key, vec![count(Some(i64::from(region)), None, None), region_label.clone(), key_cell, Cell::Text(side_name), side_paint, score_cell, faction_cell]),
+                            (row_key, vec![count(Some(i64::from(region)), None, None), region_label.clone(), key_cell, Cell::Text(side_name), side_paint, score_cell, faction_cell, excluded.clone(), series_cell(id)]),
                         );
                     }
                     for pos in sides_cell.unknown {
@@ -520,6 +561,7 @@ impl Fold for AirSuperioritySides {
                         let key_cell = Text::new(side.key.as_str()).map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(t)));
                         let id = side_row_id(region, side, &tag_slot);
                         let row_key = RowKey::new(format!("{region}>{}", side.key));
+                        readings.insert(id, Reading::Missing(Arc::from(SIDE_SCORE_UNKNOWN)));
                         next_rows.insert(
                             id,
                             (
@@ -532,6 +574,8 @@ impl Fold for AirSuperioritySides {
                                     side_paint,
                                     Cell::Value(Value::NotRecorded(reason(SIDE_SCORE_UNKNOWN))),
                                     faction_cell,
+                                    excluded.clone(),
+                                    series_cell(id),
                                 ],
                             ),
                         );
@@ -539,18 +583,21 @@ impl Fold for AirSuperioritySides {
                 }
                 compose::Cell::Reason(why) => {
                     let key_cell = Text::new("*").map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(t)));
+                    readings.insert((region, KIND_REASON, 0), Reading::Missing(Arc::from(why)));
                     next_rows.insert(
-                        (region, 3, 0),
+                        (region, KIND_REASON, 0),
                         (
                             RowKey::new(format!("{region}>*")),
                             vec![
                                 count(Some(i64::from(region)), None, None),
                                 region_label,
                                 key_cell,
-                                Cell::Text(TextValue::NotRecorded(reason(why))),
+                                Cell::Empty,
                                 Cell::Empty,
                                 Cell::Value(Value::NotRecorded(reason(why))),
                                 Cell::Empty,
+                                excluded.clone(),
+                                series_cell((region, KIND_REASON, 0)),
                             ],
                         ),
                     );
@@ -567,18 +614,44 @@ impl Fold for AirSuperioritySides {
             self.shown.set(id, key, cells);
         }
         self.shown.populate(Population::default());
+        let keyed: Option<BTreeMap<u64, Reading>> = readings.into_iter().map(|((region, kind, id), reading)| series_key(region, kind, id).map(|key| (key, reading))).collect();
+        match keyed {
+            None => self.series.dark(Dark::Blind(Arc::from(UNKEYED))),
+            Some(keyed) => {
+                self.series.lit();
+                let gone: Vec<u64> = self.series.keys().filter(|key| !keyed.contains_key(key)).collect();
+                for key in gone {
+                    self.series.gone(key);
+                }
+                for (key, reading) in keyed {
+                    self.series.set(key, reading);
+                }
+            }
+        }
     }
 
     fn gap(&mut self, why: &str) {
         let names = Arc::clone(&self.names);
         let definitions = Arc::clone(&self.definitions);
         let mut shown = std::mem::replace(&mut self.shown, Shown::new(Vec::new()));
+        let series = std::mem::replace(&mut self.series, SeriesOut::new(SIDE_ABSENT));
         *self = Self::new(names, definitions);
         shown.clear();
         shown.populate(Population::default());
         shown.refuse(Some(Arc::from(why)));
         self.shown = shown;
+        self.series = series;
         self.refused = true;
+    }
+
+    fn gap_at(&mut self, hour: i32, why: &str) {
+        self.gap(why);
+        self.series.begin(hour);
+        self.series.dark(Dark::Gap(Arc::from(why)));
+    }
+
+    fn series(&mut self) -> Option<&mut SeriesOut> {
+        Some(&mut self.series)
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {

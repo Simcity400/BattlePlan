@@ -717,6 +717,15 @@ impl BarsBuilder {
         self
     }
 
+    pub fn noted(&mut self) -> &mut Self {
+        if self.table.column(col::READOUT).is_some() && self.table.column(col::READOUT_NOTE).is_none() {
+            let mut columns = self.table.columns().to_vec();
+            columns.push(Column::new(col::READOUT_NOTE, col::READOUT_NOTE));
+            self.table = Table::new(columns);
+        }
+        self
+    }
+
     pub fn readout_header(&mut self, header: &str) -> &mut Self {
         self.spec.readout_header = Some(header.into());
         self
