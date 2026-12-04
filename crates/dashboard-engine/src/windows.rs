@@ -4,7 +4,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use dataset::chart_read::{self, Read};
-use dataset::country_series::CountrySeries;
+use dataset::country_series::{CountrySeries, Scale};
 use dataset::fold::refusal_of;
 use dataset::level::{Bucket, Held, RECORDED, Sum, bucket_of, bucket_start};
 use dataset::live::{GAP, Walked};
@@ -67,12 +67,13 @@ pub(crate) struct Series {
     pub source: u32,
     pub skip: &'static [u64],
     pub unrecorded: Arc<str>,
+    pub scale: Scale,
 }
 
 impl Series {
     pub fn of(stream: &'static StreamDataset, series: &CountrySeries, instance: &Instance) -> Self {
         let (table, column) = series.source();
-        Self { stream, instance: instance.clone(), table, source: u32::try_from(column).unwrap_or(u32::MAX), skip: series.skip, unrecorded: Arc::from(series.parts[0].unrecorded()) }
+        Self { stream, instance: instance.clone(), table, source: u32::try_from(column).unwrap_or(u32::MAX), skip: series.skip, unrecorded: Arc::from(series.parts[0].unrecorded()), scale: series.parts[0].scale().unwrap_or(Scale::ONE) }
     }
 }
 
@@ -142,6 +143,12 @@ fn summed(series: &Series, line: u64, held: Option<(i64, i64, i64, i64)>, valued
     if held.is_none() && lived == 0 {
         return None;
     }
+    let scaled = held.map(|(first, last, min, max)| Ok::<_, &'static str>((series.scale.of(first)?, series.scale.of(last)?, series.scale.of(min)?, series.scale.of(max)?)));
+    let (held, valued, refused) = match scaled {
+        Some(Err(why)) => (None, 0, Some(why)),
+        Some(Ok(held)) => (Some(held), valued, None),
+        None => (None, valued, None),
+    };
     let mut flags = 0u8;
     if lived > valued {
         flags |= flag::MISSING;
@@ -156,7 +163,7 @@ fn summed(series: &Series, line: u64, held: Option<(i64, i64, i64, i64)>, valued
     let end = match held {
         _ if !single => Held::Absent,
         Some((_, last, ..)) => Held::Value(last),
-        None => Held::Missing(Arc::clone(&series.unrecorded)),
+        None => Held::Missing(refused.map_or_else(|| Arc::clone(&series.unrecorded), Arc::from)),
     };
     Some((line, sum, end))
 }

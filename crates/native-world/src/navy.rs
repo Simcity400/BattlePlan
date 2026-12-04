@@ -56,15 +56,12 @@ pub static NAVY: Descriptor = Descriptor {
 const COLUMNS: [&str; 4] = ["roster_ships", "roster_strength_raw", "logical_ships", "logical_strength_raw"];
 const INPUTS: &[Input] = &[Input { table: TableId::NavyTotals, columns: &COLUMNS, keyed: false }];
 const TOO_MANY: &str = "The ship count is too large to show";
-
-fn scaled(ships: i64) -> Result<i64, &'static str> {
-    ships.checked_mul(100_000).ok_or(TOO_MANY)
-}
+const SHIP: i64 = 100_000;
 
 static PARTS: [[Part; 1]; 4] = [
-    [Part::new("roster_ships", "The ship count was not recorded").map(scaled)],
+    [Part::new("roster_ships", "The ship count was not recorded").scaled(SHIP, TOO_MANY)],
     [Part::new("roster_strength_raw", "The hull strength was not recorded")],
-    [Part::new("logical_ships", "The ship count for the assigned country was not recorded").map(scaled)],
+    [Part::new("logical_ships", "The ship count for the assigned country was not recorded").scaled(SHIP, TOO_MANY)],
     [Part::new("logical_strength_raw", "The hull strength for the assigned country was not recorded")],
 ];
 
@@ -77,7 +74,7 @@ pub fn series_for(instance: &Instance) -> CountrySeries {
     CountrySeries { parts: &PARTS[at], ..SERIES }
 }
 
-pub const SERIES: CountrySeries = CountrySeries { descriptor: &NAVY, inputs: INPUTS, key: Key::Slot, parts: &[Part::new("roster_ships", "The ship count was not recorded").map(scaled)], holders_first: false, absent: ABSENT, skip: &[] };
+pub const SERIES: CountrySeries = CountrySeries { descriptor: &NAVY, inputs: INPUTS, key: Key::Slot, parts: &[Part::new("roster_ships", "The ship count was not recorded").scaled(SHIP, TOO_MANY)], holders_first: false, absent: ABSENT, skip: &[] };
 
 pub static DATASET: StreamDataset = SERIES.dataset(|instance, _| series_for(instance).open());
 

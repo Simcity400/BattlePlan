@@ -29,29 +29,71 @@ pub enum Said {
 }
 
 #[derive(Clone, Copy, Debug)]
+pub enum Values {
+    Plain,
+    Scaled { by: i64, too_large: &'static str },
+    Mapped(fn(i64) -> Result<i64, &'static str>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Scale {
+    pub by: i64,
+    pub too_large: &'static str,
+}
+
+impl Scale {
+    pub const ONE: Scale = Scale { by: 1, too_large: "" };
+
+    pub fn of(self, value: i64) -> Result<i64, &'static str> {
+        value.checked_mul(self.by).ok_or(self.too_large)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
 pub struct Part {
     pub value: &'static str,
     pub reasons: Option<Reasons>,
     pub missing: &'static str,
-    pub map: Option<fn(i64) -> Result<i64, &'static str>>,
+    pub values: Values,
 }
 
 impl Part {
     pub const fn new(value: &'static str, missing: &'static str) -> Self {
-        Self { value, reasons: None, missing, map: None }
+        Self { value, reasons: None, missing, values: Values::Plain }
     }
 
     pub const fn reasons(self, reasons: Reasons) -> Self {
         Self { reasons: Some(reasons), ..self }
     }
 
+    pub const fn scaled(self, by: i64, too_large: &'static str) -> Self {
+        assert!(by > 0, "a part's scale is a positive constant");
+        Self { values: Values::Scaled { by, too_large }, ..self }
+    }
+
     pub const fn map(self, map: fn(i64) -> Result<i64, &'static str>) -> Self {
-        Self { map: Some(map), ..self }
+        Self { values: Values::Mapped(map), ..self }
+    }
+
+    pub fn scale(&self) -> Option<Scale> {
+        match self.values {
+            Values::Plain => Some(Scale::ONE),
+            Values::Scaled { by, too_large } => Some(Scale { by, too_large }),
+            Values::Mapped(_) => None,
+        }
+    }
+
+    pub fn value_of(&self, value: i64) -> Result<i64, &'static str> {
+        match self.values {
+            Values::Plain => Ok(value),
+            Values::Scaled { by, too_large } => Scale { by, too_large }.of(value),
+            Values::Mapped(map) => map(value),
+        }
     }
 
     pub fn said(&self, value: Option<i64>, code: impl FnOnce() -> Option<i64>) -> Said {
         if let Some(value) = value {
-            return match self.map.map_or(Ok(value), |map| map(value)) {
+            return match self.value_of(value) {
                 Ok(value) => Said::Value(value),
                 Err(why) => Said::Refused(why),
             };
