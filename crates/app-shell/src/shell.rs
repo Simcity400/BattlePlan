@@ -1441,7 +1441,7 @@ impl Shell {
                 let result = match (&set.game, &set.user, guard.check(&cache).err().or_else(|| crate::revision::follow(&set.recording, &revision).err())) {
                     (_, _, Some(why)) => Err(why),
                     (Some(game), Some(user), None) => match (held.native(), source) {
-                        (Some(native), _) => Ok(crate::art::read_native(native.recorded(), game, user, &cache)),
+                        (Some(native), _) => Ok(native.scoped(|| crate::art::read_native(native.recorded(), game, user, &cache))),
                         (None, Some(source)) => crate::art::read_from(source, game, user, &cache),
                         (None, None) => crate::art::read(&set.recording, &choices, game, user, &cache),
                     },
@@ -4823,7 +4823,10 @@ impl Shell {
                         None => reader.store(job.asked.branch).map_err(|why| GameWindowError::failed(why.to_string()))?,
                     };
                     let inputs = Inputs { path: reader.path(), replay: reader.replay().map(|(replay, _)| replay), reading, store, game: game_dir, user: user_dir, cache, service, art };
-                    game::run(&job, &inputs, kind)
+                    match reader.native() {
+                        Some(native) => native.scoped(|| game::run(&job, &inputs, kind)),
+                        None => game::run(&job, &inputs, kind),
+                    }
                 });
                 Done::GameComposed(Reply { id, epoch, hour, scale, result })
             },

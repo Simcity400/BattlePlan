@@ -96,6 +96,6 @@ fn identities(reader: &Reader, line: &Line, localised: &Localised) -> Identities
 pub fn on_reader(reader: &Reader, line: &Line, session: Option<&Identity>, withheld: Option<&str>) -> Facts {
     let (facts, localised) = recording_facts::on_reader(reader, line, session, withheld);
     let (reader, line) = (reader.clone(), line.clone());
-    let identities = Identities::later(move || identities(&reader, &line, &localised));
+    let identities = Identities::later(move || localised.scoped(|| identities(&reader, &line, &localised)));
     Facts { identities: Arc::new(identities), ..facts }
 }

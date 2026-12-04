@@ -1,6 +1,8 @@
+use std::cell::Cell as Seen;
 use std::collections::BTreeMap;
 use std::io;
-use std::sync::Arc;
+use std::path::Path;
+use std::sync::{Arc, LazyLock};
 use std::sync::atomic::{AtomicU32, Ordering as Counted};
 use std::time::{Duration, Instant};
 
@@ -9,7 +11,7 @@ use dataset::level::{bucket_of, bucket_start};
 use dataset::stream::Kind;
 use dataset::stream_replay::HistoryReplay;
 use dataset::testing::{Campaign, Covering, HourPlan, Plan, RunPlan, plans};
-use dataset::{Facts, Instance, Registration, State};
+use dataset::{Dataset, Facts, Instance, Registration, State};
 use proptest::strategy::{Strategy, ValueTree};
 use proptest::test_runner::TestRunner;
 use recorder_forms::RecordedForms;
@@ -116,7 +118,14 @@ fn dual_covering(plan: &Plan, covering: &Covering, carried: bool) -> Dual {
 }
 
 fn dual_with(plan: &Plan, covering: &Covering, carried: bool, forms: Box<dyn recording_writer::Forms>, still_written: bool) -> Dual {
+    dual_holding(plan, covering, carried, forms, still_written, None)
+}
+
+fn dual_holding(plan: &Plan, covering: &Covering, carried: bool, forms: Box<dyn recording_writer::Forms>, still_written: bool, facts: Option<&[u8]>) -> Dual {
     let mut writer = HourWriter::create(Vec::new(), settings(), forms).expect("a recording in memory");
+    if let Some(pack) = facts {
+        writer.file().fact(recording_facts::SESSION_FACTS, recording_facts::SESSION_FACTS_FORMAT, pack).expect("the facts are written");
+    }
     let mut open: Option<(i32, u32)> = None;
     let mut runs = 0u32;
     let mut failed: Option<io::Error> = None;
@@ -949,4 +958,137 @@ fn the_hours_of_a_recording_still_written_past_its_newest_command_packet_read_as
         assert_eq!(ask(through + 1).err(), Some(Refusal::Beyond { through }), "{name}: the first hour past the newest packet is not reached");
         assert_eq!(ask(first + 19).err(), Some(Refusal::Beyond { through }), "{name}: the newest hour, whose packets have not arrived, is not reached");
     }
+}
+
+const STOPS: &str = "the test's fold stops";
+
+static STOPPING: LazyLock<Dataset> = LazyLock::new(|| {
+    let factories = &dataset::factories::DATASET;
+    Dataset { descriptor: factories.descriptor, inputs: factories.inputs, stored: factories.stored, seed: factories.seed, series: factories.series, open: |_, _| panic!("{STOPS}") }
+});
+
+fn stopping(name: &str) -> Option<Registration> {
+    match name == dataset::factories::DATASET.descriptor.name {
+        true => Some(Registration::Chain(LazyLock::force(&STOPPING))),
+        false => catalogue::dataset(name),
+    }
+}
+
+fn same_answer(a: &Result<Answer, Refusal>, b: &Result<Answer, Refusal>) -> bool {
+    match (a, b) {
+        (Ok(a), Ok(b)) => *a.state == *b.state && a.standing == b.standing,
+        (Err(a), Err(b)) => a == b,
+        _ => false,
+    }
+}
+
+#[test]
+fn a_dataset_whose_read_stops_in_a_batch_leaves_every_other_answer_as_it_is_alone() {
+    let mut runner = TestRunner::deterministic();
+    let plan = plans().prop_map(recorded_whole).new_tree(&mut runner).expect("a generated plan").current();
+    let dual = dual(&plan, 7, false);
+    let (reader, line) = dual.reader(None);
+    let live = Live::on_reader(Arc::new(OnReader::new(reader, line, dual.old.0.facts.clone())), stopping, catalogue::recorded_series);
+    let listed: Vec<(Registration, Instance, Today)> = listed().into_iter().filter(|(_, _, how)| matches!(how, Today::Folded | Today::Baked | Today::Named)).collect();
+    assert!(listed.iter().any(|(registration, ..)| registration.name() == dataset::factories::DATASET.descriptor.name), "the dataset that stops is asked in the batch");
+    let span = dual.old.0.span;
+    let mut compared = 0usize;
+    for hour in [span.first(), span.last()] {
+        let generation = Generation::new(1);
+        let together = live.answer(&asks(&live, &listed, hour), &generation);
+        for ((registration, instance, _), together) in listed.iter().zip(&together) {
+            let alone = live.answer(&[Ask { instance: instance.clone(), at: live.at(hour), sort: None, rows: None }], &generation).remove(0);
+            if registration.name() == dataset::factories::DATASET.descriptor.name {
+                assert!(matches!(together, Err(Refusal::Refused { detail, .. }) if detail.contains(STOPS)), "{instance} at hour {hour}: the read that stops is refused by name, for it alone: {:?}", together.as_ref().err());
+            }
+            assert!(same_answer(together, &alone), "{instance} at hour {hour}: in the batch {:?}, alone {:?}", together.as_ref().err(), alone.as_ref().err());
+            compared += usize::from(together.is_ok());
+        }
+    }
+    assert!(compared > 0, "answers that read were compared");
+}
+
+thread_local! {
+    static PROBED: Seen<Option<[u8; 32]>> = const { Seen::new(None) };
+}
+
+static PROBING: LazyLock<Dataset> = LazyLock::new(|| {
+    let factories = &dataset::factories::DATASET;
+    Dataset {
+        descriptor: factories.descriptor,
+        inputs: factories.inputs,
+        stored: factories.stored,
+        seed: factories.seed,
+        series: factories.series,
+        open: |instance, facts| {
+            PROBED.set(engine_executable::executable_tables::current().map(|tables| tables.identity().sha256));
+            (dataset::factories::DATASET.open)(instance, facts)
+        },
+    }
+});
+
+fn probing(name: &str) -> Option<Registration> {
+    match name == dataset::factories::DATASET.descriptor.name {
+        true => Some(Registration::Chain(LazyLock::force(&PROBING))),
+        false => catalogue::dataset(name),
+    }
+}
+
+fn facts_pack(root: &Path, sha256: [u8; 32]) -> Vec<u8> {
+    use content_reader_layers::content::facts;
+    use engine_executable::executable_tables::synthetic::Parts;
+    let tables = Parts { identity: engine_executable::build::ExecutableIdentity { size: 1, sha256 }, ..Parts::empty() }.assemble();
+    let files = [
+        ("hoi4.exe", "test"),
+        ("user/settings.txt", "language=l_english"),
+        ("user/dlc_load.json", r#"{"enabled_mods":[],"disabled_dlcs":[]}"#),
+        ("localisation/languages.yml", "\u{feff}l_english:\n l_english: \"English\"\n"),
+    ];
+    for (path, text) in files {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().expect("a folder")).expect("the folder is made");
+        std::fs::write(path, text).expect("the file is written");
+    }
+    std::fs::create_dir_all(root.join("dlc")).expect("the folder is made");
+    let gathered = content_reader_layers::gather(&content_reader_layers::GatherOptions { game_dir: root.to_owned(), user_dir: root.join("user"), cache_dir: root.join("cache"), dlc_order: Some(Vec::new()) }).expect("the test game is gathered");
+    let identity = gathered.identity("test".into(), sha256, 1, "test".into(), [1; 32]).expect("an identity");
+    let source = facts::Source { layers: &gathered.layers, withheld: Default::default() };
+    facts::write(&source, &identity, Ok(engine_executable::executable_tables::recorded::encode(tables)), &root.join("cache"), &|| false, |_| Err("no equipment in the test game".to_owned())).expect("the facts are packed").0
+}
+
+#[test]
+fn every_read_of_a_recording_runs_in_the_executable_tables_its_own_facts_hold() {
+    let root = std::env::temp_dir().join(format!("reader-tables-{}", std::process::id()));
+    let registration = catalogue::dataset(dataset::factories::DATASET.descriptor.name).expect("factories are registered");
+    let covering = Covering::of(registration.inputs().iter().map(|input| input.table), 13);
+    let plan = Plan::new(vec![RunPlan::new((0..4).map(|_| HourPlan::recorded(Vec::new())).collect())]);
+    let opened: Vec<([u8; 32], Live)> = [[0xA1; 32], [0xB2; 32]]
+        .into_iter()
+        .enumerate()
+        .map(|(at, sha256)| {
+            let pack = facts_pack(&root.join(at.to_string()), sha256);
+            let dual = dual_holding(&plan, &covering, false, Box::new(recording_writer::NoForms), false, Some(&pack));
+            let (reader, line) = dual.reader(None);
+            (sha256, Live::on_reader(Arc::new(OnReader::new(reader, line, dual.old.0.facts.clone())), probing, catalogue::recorded_series))
+        })
+        .collect();
+    std::fs::remove_dir_all(&root).expect("the test game is removed");
+    let factories = dataset::factories::DATASET.descriptor.instance(dataset::factories::DATASET.descriptor.defaults());
+    let read = |live: &Live| -> Option<[u8; 32]> {
+        PROBED.set(None);
+        let hour = live.reader().and_then(|on| on.span()).expect("recorded hours").last();
+        let answer = live.answer(&[Ask { instance: factories.clone(), at: live.at(hour), sort: None, rows: None }], &Generation::new(1)).remove(0);
+        assert!(answer.is_ok(), "factories read: {:?}", answer.err());
+        PROBED.get()
+    };
+    for (sha256, live) in opened.iter().chain(opened.iter().rev()) {
+        assert_eq!(read(live), Some(*sha256), "a read of the recording runs in the tables its own facts hold");
+    }
+    std::thread::scope(|scope| {
+        let reads: Vec<_> = opened.iter().map(|(sha256, live)| (sha256, scope.spawn(|| read(live)))).collect();
+        for (sha256, held) in reads {
+            assert_eq!(held.join().expect("the read finishes"), Some(*sha256), "two recordings read at once each run in their own tables");
+        }
+    });
+    assert_eq!(engine_executable::executable_tables::current().map(|tables| tables.identity().sha256), None, "no recording's tables stay in scope after its reads");
 }
