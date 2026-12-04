@@ -366,7 +366,7 @@ fn with_a_data_folder_given_nothing_is_written_outside_it() {
 fn a_map_export_is_refused_by_name_until_its_frames_are_built() {
     let run = Run::new("refused");
     let recording = run.recording("campaign");
-    let out = run.path("map.png");
+    let out = run.path("map.mp4");
     let end = run.play(script([opened(&recording), vec![app(json!({ "ExportOf": "Map" })), app(json!({ "Export": { "Destination": out } })), app(json!({ "Export": "Start" })), frames(1), json!("settle"), frames(1)]]), &[]);
     assert_eq!(end["app"]["export"]["why"], app_shell::export::MAP_NOT_BUILT, "{:#}", end["app"]["export"]);
     assert!(!std::path::Path::new(&out).exists(), "a refused export writes nothing");
@@ -3294,6 +3294,11 @@ const NATIVE: [&str; 5] = ["egui::Slider", ".checkbox(", "egui::ComboBox", "menu
 const VISUALS: [&str; 2] = ["button_ink", "quiet_ink"];
 const SITES: &[(&str, &str, &str, &[&str])] = &[
     ("chrome.rs", "run", PLATE, &[]),
+    ("chrome.rs", "header", CHROME, &[]),
+    ("export/dialog.rs", "counts", PLATE, &[]),
+    ("export/dialog.rs", "date_field", PLATE, &[]),
+    ("export/dialog.rs", "settings", PLATE, &[]),
+    ("export/dialog.rs", "draw", PLATE, &[]),
     ("chrome.rs", "nav_row", CHROME, &[]),
     ("chrome.rs", "nav_group", CHROME, &[]),
     ("chrome.rs", "two_line_row", CHROME, &[]),

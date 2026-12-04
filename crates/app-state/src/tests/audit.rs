@@ -36,7 +36,7 @@ fn requests(effects: &[AppEffect]) -> Vec<(Request, Token)> {
             AppEffect::Layouts(SaveEffect::Write { token, .. }) => Some((Request::Layouts, *token)),
             AppEffect::Settings(SaveEffect::Write { token, .. }) => Some((Request::Settings, *token)),
             AppEffect::Notes(SaveEffect::Write { token, .. }) => Some((Request::Notes, *token)),
-            AppEffect::Export(ExportEffect::RenderPreview { token, .. } | ExportEffect::Start { token, .. }) => Some((Request::Export, *token)),
+            AppEffect::Export(ExportEffect::RenderPreview { token, .. } | ExportEffect::Pick { token, .. } | ExportEffect::Start { token, .. } | ExportEffect::SavePartial { token, .. }) => Some((Request::Export, *token)),
             AppEffect::Update(UpdateEffect::Check { token } | UpdateEffect::Download { token } | UpdateEffect::Install { token }) => Some((Request::Update, *token)),
             AppEffect::Files(FilesEffect::Import { token, .. } | FilesEffect::Export { token, .. } | FilesEffect::Store { token, .. }) => Some((Request::Files, *token)),
             _ => None,

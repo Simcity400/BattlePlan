@@ -4,7 +4,7 @@ use egui::Id;
 use scene_style::TypeRole;
 
 use crate::chrome::Act;
-use crate::components::{self as kit_ui, Kind, Kit, Severity, Size};
+use crate::components::{self as kit_ui, Kind, Kit, Size};
 
 pub const EXPORT_PAGE: &str = "Export";
 pub const TITLE_VIDEO: &str = "Export video";
@@ -165,10 +165,10 @@ pub fn draw(ctx: &egui::Context, kit: &Kit, app: &App, shown: &Shown<'_>, acts: 
                 if job.config.output == Output::Video
                     && let Some(encoder) = shown.encoder
                 {
-                    kit_ui::notice(ui, kit, Severity::Warning, encoder, None);
+                    ui.label(kit.text(encoder.to_owned(), TypeRole::Body, kit.c.overlay_ink));
                 }
                 if let Preview::Failed(why) = preview {
-                    kit_ui::notice(ui, kit, Severity::Error, why, None);
+                    ui.label(kit.text(why.to_owned(), TypeRole::Body, kit.c.overlay_ink));
                 }
                 if let (Preview::Shown, Some((texture, size))) = (preview, shown.preview) {
                     let width = ui.available_width().min(kit.c.catalogue_max_width);
@@ -211,7 +211,7 @@ pub fn draw(ctx: &egui::Context, kit: &Kit, app: &App, shown: &Shown<'_>, acts: 
             Exporting::Done { output, warnings, .. } => {
                 ui.label(kit.text(format!("Saved {}", output.display()), TypeRole::Body, kit.c.overlay_quiet_ink));
                 for warning in warnings {
-                    kit_ui::notice(ui, kit, Severity::Warning, warning, None);
+                    ui.label(kit.text(warning.to_owned(), TypeRole::Body, kit.c.overlay_ink));
                 }
                 ui.horizontal(|ui| {
                     if kit_ui::button(ui, kit, Kind::Primary, Size::Regular, REVEAL).clicked() {
@@ -223,7 +223,7 @@ pub fn draw(ctx: &egui::Context, kit: &Kit, app: &App, shown: &Shown<'_>, acts: 
                 });
             }
             Exporting::Failed { why, partial, .. } => {
-                kit_ui::notice(ui, kit, Severity::Error, why, None);
+                ui.label(kit.text(why.to_owned(), TypeRole::Body, kit.c.overlay_ink));
                 ui.horizontal(|ui| {
                     if kit_ui::button(ui, kit, Kind::Primary, Size::Regular, RETRY).clicked() {
                         acts.push(export(ExportEvent::Retry));
