@@ -38,6 +38,7 @@ pub use replay_columnar::state::Kind;
 pub use answers::Answer;
 pub use answers::{Answered, Answers};
 pub use batch::{Batch, Slot};
+pub use source::Chunks;
 pub use cells::{AliveAt, AliveRef, ColumnAt, ColumnRef};
 pub use clock::{Clock, Wall};
 pub use interest::Asker;
@@ -286,6 +287,13 @@ pub struct LogRow {
     pub row: u64,
     pub key: Key,
     pub born: Hour,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CellsAt {
+    pub at: At,
+    pub standing: Standing,
+    pub cells: Vec<Cell<'static>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
