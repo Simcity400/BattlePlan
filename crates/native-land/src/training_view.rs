@@ -2,7 +2,8 @@ use dataset::State;
 use views::common::COUNTRY;
 use views::{Beside, Choose, Family, Options, Population, Program, Read, View};
 use widget_core::model::{Cell, Table, Valid};
-use widget_core::{Direction, Fixed, Format, Text, TextValue, Value};
+use widget_core::format::format_shown;
+use widget_core::{Bound, Direction, Fixed, Format, Text, TextValue, Value};
 use widget_table::{Figure, Kind, TableBuilder, TableModel, TipLine, Who};
 
 use crate::chosen;
@@ -19,11 +20,13 @@ const EXILE: &str = "Government in exile";
 pub const LOCATION: &str = "Location";
 const CLOSED: &str = "Closed";
 const YES: &str = "Yes";
+pub const EQUIPMENT: &str = "Equipment";
+pub const NEEDED: &str = "needed";
 
 pub fn queue(options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, String> {
     let tag = chosen::tag(options, CHOOSE)?;
     let t = &state.table;
-    let c: Vec<usize> = ["country", "parent", "name", "counter", "divisions", "training", "equipment", "manpower", "needed", "priority", "ordinal", "waves", "closed", "exile", "location"].iter().map(|key| t.column(key).ok_or_else(|| MISSING.to_owned())).collect::<Result<_, _>>()?;
+    let c: Vec<usize> = ["country", "parent", "name", "counter", "divisions", "training", "equipment", "manpower", "needed", "priority", "ordinal", "waves", "closed", "exile", "location", "held", "need"].iter().map(|key| t.column(key).ok_or_else(|| MISSING.to_owned())).collect::<Result<_, _>>()?;
     let chosen_rows = chosen::rows(t, c[0], tag)?;
     let parent_of = |row: usize| chosen::text(t, row, c[1]).text().map(|p| p.as_str().to_owned());
     let place = |row: usize| (chosen::number(t, row, c[10]).is_none(), chosen::number(t, row, c[10]), t.rows()[row].key.as_str().to_owned());
@@ -70,7 +73,14 @@ pub fn queue(options: &Options, state: &State, population: &Population, hour: i3
         let equip_bar = progress_bar(chosen::value(t, row, c[6]));
         let men = Figure::of(chosen::value(t, row, c[7])).out_of(chosen::value(t, row, c[8]));
         let prio = chosen::text(t, row, c[9]);
-        let tips = if parent.is_none() { order_tips(t, row, &c, &prio) } else { Vec::new() };
+        let tips = if parent.is_none() {
+            order_tips(t, row, &c, &prio)
+        } else {
+            let key = t.rows()[row].key.as_str();
+            let mut needs: Vec<usize> = chosen_rows.iter().copied().filter(|&need| parent_of(need).as_deref() == Some(key)).collect();
+            needs.sort_by_key(|&need| place(need));
+            division_tips(t, &needs, &c, &chosen::value(t, row, c[6]))
+        };
         let mut r = b.row(t.rows()[row].key.as_str()).who(who, name).figure(training, train_bar).figure(equipment, equip_bar).figure(manpower, men).text(priority, prio).tips(tips);
         match parent {
             Some(parent) => r = r.parent(&parent),
@@ -98,6 +108,37 @@ fn order_tips(t: &Table, row: usize, c: &[usize], priority: &TextValue) -> Vec<T
     }
     if chosen::number(t, row, c[12]).is_some_and(|closed| closed != 0) {
         tips.push(TipLine::text(CLOSED, Text::new(YES).map_or_else(|_| TextValue::NotRecorded(chosen::absent()), TextValue::Known)));
+    }
+    tips
+}
+
+fn whole(value: &Value) -> Option<String> {
+    let units = value.measured()?.trunc();
+    format_shown(Fixed::integer(units), &Format::Integer).ok()
+}
+
+fn division_tips(t: &Table, needs: &[usize], c: &[usize], fill: &Value) -> Vec<TipLine> {
+    if needs.is_empty() {
+        return match fill {
+            Value::NotRecorded(why) => vec![TipLine::text(EQUIPMENT, TextValue::NotRecorded(why.clone())).divider()],
+            _ => Vec::new(),
+        };
+    }
+    let mut tips = Vec::with_capacity(needs.len());
+    for &row in needs {
+        let name = chosen::text(t, row, c[2]);
+        let label = name.text().map_or(EQUIPMENT, |name| name.as_str());
+        let (held, need) = (chosen::value(t, row, c[15]), chosen::value(t, row, c[16]));
+        let shown = match (whole(&held), whole(&need), &held) {
+            (Some(held), Some(need), _) => Text::new(format!("{held} / {need}")).map_or_else(|_| TextValue::NotRecorded(chosen::absent()), TextValue::Known),
+            (None, Some(need), Value::NotRecorded(why)) => match Text::new(format!("{need} {NEEDED}")) {
+                Ok(text) => TextValue::Partial { text, reason: why.clone(), bound: Bound::Partial },
+                Err(_) => TextValue::NotRecorded(why.clone()),
+            },
+            _ => TextValue::NotRecorded(chosen::absent()),
+        };
+        let line = TipLine::text(label, shown);
+        tips.push(if tips.is_empty() { line.divider() } else { line });
     }
     tips
 }
