@@ -261,6 +261,10 @@ impl TriggerLoader {
         self.checked(content_reader_key_names::tag_aliases::read(&self.layers))
     }
 
+    pub fn country_tags(&self) -> Result<content_reader_key_names::country_tags::TagIndex, String> {
+        content_reader_key_names::country_tags::country_tag_index(&self.layers).map_err(|error| format!("common/country_tags is unreadable: {error}"))
+    }
+
     pub fn leader_roles(&self) -> Result<Arc<LeaderRoles>, String> {
         let result = leader_roles(&self.layers);
         if let Err(error) = &result {
@@ -355,6 +359,7 @@ impl TriggerLoader {
     pub fn load(&self, defines: &Defines, map: &MapData) -> io::Result<TriggerContent> {
         let buildings = self.buildings()?;
         let tag_aliases = Arc::new(self.tag_aliases()?);
+        let country_tags = self.country_tags();
         let leader_roles = self.leader_roles();
         let (states, _) = self.states(defines, map)?;
         let states = states.definitions();
@@ -368,6 +373,7 @@ impl TriggerLoader {
         let script_constants = self.constants();
         Ok(assemble_trigger_content(
             tag_aliases,
+            country_tags,
             leader_roles,
             buildings,
             state_provinces,
@@ -401,6 +407,7 @@ pub fn state_content(
 
 pub fn assemble_trigger_content(
     tag_aliases: Arc<content_reader_key_names::tag_aliases::TagAliases>,
+    country_tags: Result<content_reader_key_names::country_tags::TagIndex, String>,
     leader_roles: Result<Arc<LeaderRoles>, String>,
     buildings: content_reader_key_names::buildings::Buildings,
     state_provinces: BTreeMap<u32, Vec<u32>>,
@@ -419,6 +426,7 @@ pub fn assemble_trigger_content(
         character_traits: None,
         terrain: None,
         tag_aliases,
+        country_tags,
         leader_roles,
         buildings,
         state_provinces,
