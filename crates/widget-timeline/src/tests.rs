@@ -788,6 +788,192 @@ fn a_name_inside_a_span_that_began_before_the_window_starts_where_the_span_is_se
 }
 
 #[test]
+fn a_run_icon_sits_at_the_start_of_its_bar_and_the_name_inside_follows_it() {
+    let kit = Kit::new();
+    let art = widget_core::Art::new("sprite/reign", "Reign");
+    let model = |hour: i32| {
+        let mut b = TimelineBuilder::new(hour, FIRST);
+        for lane in ["icon", "plain", "short"] {
+            b.lane(lane, text("Lane"));
+            let end = if lane == "short" { FIRST + DAY } else { FIRST + YEAR - DAY };
+            let run = b.run(lane, "long", FIRST, Some(end)).label(text("Long reign")).paint(Paint::Series(0));
+            if lane != "plain" {
+                let _ = run.icon(art.clone());
+            }
+        }
+        b.build().unwrap().into_model()
+    };
+    let m = model(FIRST + YEAR);
+    let d = draw(&kit, &m, 640.0, 200.0);
+    let placed = |lane: &str| d.layout.placed(&RowKey::from(lane)).unwrap().clone();
+    let px = |p: &crate::Placed, x: f32| d.layout.to_panel(p, Rect::new(x, 0.0, x, 0.0), true).x0;
+    let name_x = |lane: &str| {
+        let p = placed(lane);
+        p.runs.iter().find_map(|mk| match mk { Mark::Text { origin, text, .. } => Some(px(&p, origin.from.x) + text.glyphs.first().map_or(0, |g| g.x) as f32), _ => None }).expect("the name is inside the bar")
+    };
+    let with = placed("icon");
+    let bar = with.runs.iter().find_map(|mk| match mk { Mark::Rect { rect, .. } => Some(d.layout.to_panel(&with, rect.from, true)), _ => None }).unwrap();
+    let drawn = with.arts.iter().find(|a| a.art == art).expect("the run's icon is drawn on its bar");
+    let band = d.layout.to_panel(&with, Rect::new(0.0, 0.0, 0.0, 0.0), false).y0;
+    let icon = Rect::new(px(&with, drawn.at) + drawn.rect.x0, band + drawn.rect.y0, px(&with, drawn.at) + drawn.rect.x1, band + drawn.rect.y1);
+    assert!(icon.x0 > bar.x0 && icon.x1 < bar.x1 && icon.y0 >= bar.y0 && icon.y1 <= bar.y1, "the icon sits inside the bar: {icon:?} in {bar:?}");
+    assert!(name_x("icon") >= icon.x1, "the name starts after the icon");
+    assert!(name_x("plain") < name_x("icon"), "a bar without an icon starts its name at the bar's start");
+    assert!(placed("plain").arts.is_empty() && !placed("plain").runs.iter().any(|mk| matches!(mk, Mark::Art { .. })), "a run without an icon draws none");
+    assert!(placed("short").arts.is_empty(), "a bar narrower than an inside name draws no icon");
+    let size = kit.styles.timeline.icon_size.min(kit.styles.timeline.bar_height);
+    assert_eq!((drawn.rect.width(), drawn.rect.height()), (size, size), "the icon is drawn at its own size in pixels, never stretched by the window's hours");
+    let mut state = TimelineState::default();
+    state.zoom = Some(Zoom { span: 120 * DAY, end: Some(FIRST + 150 * DAY) });
+    let zoomed = draw_with(&kit, &kit.cx(), &m, None, &state, Rect::new(0.0, 0.0, 640.0, 200.0));
+    let z = zoomed.layout.placed(&RowKey::from("icon")).unwrap().arts.first().expect("still drawn when zoomed").rect;
+    assert_eq!(z, drawn.rect, "zooming moves the icon with its bar and keeps its size");
+    let missing = draw_with(&kit, &kit.cx().with_art(&NoSprites), &m, None, &TimelineState::default(), Rect::new(0.0, 0.0, 640.0, 200.0));
+    assert_eq!(shown_as(&missing.layout, "icon", "art long"), Some(Shown::Missing), "a picture the app cannot show is its named placeholder and is read as missing");
+    let present = draw_with(&kit, &kit.cx().with_art(&AllSprites), &m, None, &TimelineState::default(), Rect::new(0.0, 0.0, 640.0, 200.0));
+    assert_eq!(shown_as(&present.layout, "icon", "art long"), None);
+}
+
+#[test]
+fn a_runs_facts_follow_its_dates_in_the_hover_and_the_speech_with_one_column_per_label() {
+    let kit = Kit::new();
+    let mut b = TimelineBuilder::new(FIRST + 400 * DAY, FIRST);
+    b.gap(FIRST + 150 * DAY, Some(FIRST + 160 * DAY), crate::Darkness::Gap, reason("Not read"));
+    b.lane("side", text("Arvenia"));
+    b.run("side", "a", FIRST + 100 * DAY, Some(FIRST + 200 * DAY)).label(text("Arvenia")).fact("Tag", text("ARV")).fact("Annexed by", text("Belmont"));
+    b.run("side", "b", FIRST + 300 * DAY, None).label(text("Arvenia")).fact("Annexed by", TextValue::NotRecorded(reason("unread")));
+    b.run("side", "c", FIRST + 350 * DAY, Some(FIRST + 360 * DAY)).label(text("Plain"));
+    let m = b.build().unwrap().into_model();
+    let facts: Vec<(String, String)> = m.runs.columns().iter().filter(|c| c.key.starts_with(col::FACT)).map(|c| (c.key.to_string(), c.label.to_string())).collect();
+    assert_eq!(facts, [("fact:0", "Tag"), ("fact:1", "Annexed by")].map(|(k, l)| (k.to_owned(), l.to_owned())), "one column per label, in first-seen order");
+    let d = draw(&kit, &m, 640.0, 200.0);
+    let tip = |id: &str| crate::tooltip(&m, &d.layout, &TimelineTarget::Run(RowKey::from("side"), run_key("side", id))).unwrap();
+    let a = tip("a");
+    let labels: Vec<&str> = a.rows.iter().map(|r| r.label.as_str()).collect();
+    assert_eq!(labels, [crate::facts::LANE, crate::facts::STARTED, crate::facts::ENDED, "Tag", "Annexed by", widget_core::missing::RECORDING_GAP], "the facts follow the dates and come before the gap: {:?}", a.rows);
+    assert_eq!(a.rows[3].value, TipValue::Text("ARV".to_owned()));
+    let b_tip = tip("b");
+    assert!(b_tip.rows.iter().any(|r| r.label == "Annexed by" && matches!(r.value, TipValue::NotRecorded(_))), "a fact the recording does not hold is shown as missing, never guessed: {:?}", b_tip.rows);
+    assert!(!b_tip.rows.iter().any(|r| r.label == "Tag"), "a run without the fact shows no row for it: {:?}", b_tip.rows);
+    assert!(!tip("c").rows.iter().any(|r| r.label == "Tag" || r.label == "Annexed by"));
+    let p = d.layout.placed(&RowKey::from("side")).unwrap();
+    assert!(p.cache[0].speech.contains("Tag ARV") && p.cache[0].speech.contains("Annexed by Belmont"), "the facts are spoken after the dates: {}", p.cache[0].speech);
+    let back = Valid::<TimelineModel>::read(&m.to_bytes()).unwrap().into_model();
+    assert_eq!(back, m, "the facts travel with the model");
+    let wrong = rebuilt(&m, |m| {
+        let rows: Vec<_> = m.runs.rows().cloned().collect();
+        let mut log = widget_core::model::Log::new(m.runs.columns().to_vec());
+        for mut row in rows {
+            row.cells[crate::RUNS.len()] = Cell::Int(1);
+            log.append(row.key, row.cells).unwrap();
+        }
+        m.runs = log;
+    });
+    let r = wrong.check().expect_err("a fact that is not text is refused");
+    assert_eq!(r.column.as_deref(), Some(col::FACT), "{r}");
+}
+
+#[test]
+fn a_blank_stretch_answers_with_the_lanes_state_and_its_dates_and_a_gap_keeps_its_own_hover() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let hour = FIRST + 200 * DAY;
+    let mut b = TimelineBuilder::new(hour, FIRST);
+    b.gap(FIRST + 70 * DAY, Some(FIRST + 80 * DAY - 1), crate::Darkness::Gap, reason("Not read"));
+    b.lane("held", text("Spirit")).blank(text("Not held"));
+    b.lane("plain", text("Other"));
+    for lane in ["held", "plain"] {
+        b.run(lane, "a", FIRST + 10 * DAY, Some(FIRST + 50 * DAY - 1)).label(text("Held"));
+        b.run(lane, "b", FIRST + 100 * DAY, Some(FIRST + 120 * DAY - 1)).label(text("Held"));
+    }
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 640.0, 200.0);
+    let mut blanks: Vec<i32> = d.layout.hit_rects().into_iter().filter_map(|(t, _)| match t {
+        TimelineTarget::Blank(lane, first) if lane.as_str() == "held" => Some(first),
+        TimelineTarget::Blank(lane, _) => panic!("only a lane with a blank state answers its blank hours: {lane:?}"),
+        _ => None,
+    }).collect();
+    blanks.sort_unstable();
+    assert_eq!(blanks, [FIRST, FIRST + 50 * DAY, FIRST + 80 * DAY, FIRST + 120 * DAY], "every stretch with no run, cut where the recording gap begins and resumed after it");
+    let tip = crate::tooltip(&m, &d.layout, &TimelineTarget::Blank(RowKey::from("held"), FIRST + 50 * DAY)).unwrap();
+    let rows: Vec<(&str, &TipValue)> = tip.rows.iter().map(|r| (r.label.as_str(), &r.value)).collect();
+    assert_eq!(rows[0], (crate::facts::STATUS, &TipValue::Text("Not held".to_owned())), "{:?}", tip.rows);
+    assert_eq!(rows.iter().map(|(l, _)| *l).collect::<Vec<_>>(), [crate::facts::STATUS, crate::facts::FROM, crate::facts::TO], "a closed stretch gives its first and last day: {:?}", tip.rows);
+    assert_eq!(rows[2].1, &TipValue::Figure(widget_core::date::format_day(FIRST + 70 * DAY - 1)), "it ends the hour before the gap: {:?}", tip.rows);
+    let trailing = crate::tooltip(&m, &d.layout, &TimelineTarget::Blank(RowKey::from("held"), FIRST + 120 * DAY)).unwrap();
+    assert_eq!(trailing.rows.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(), [crate::facts::STATUS, crate::facts::SINCE], "the stretch that reaches the playhead says since when: {:?}", trailing.rows);
+    let target = |p: Point| d.scene.hit(p).and_then(|k| d.picture.target(k));
+    let lane = d.layout.lane_rect(d.layout.line_of(&RowKey::from("held"), &m).unwrap());
+    let y = lane.centre().y;
+    assert_eq!(target(Point::new(f32::midpoint(d.layout.x(FIRST + 55 * DAY), d.layout.x(FIRST + 60 * DAY)), y)), Some(Target::Body(TimelineTarget::Blank(RowKey::from("held"), FIRST + 50 * DAY))));
+    assert_eq!(target(Point::new(d.layout.x(FIRST + 75 * DAY), y)), Some(Target::Body(TimelineTarget::Gap(RowKey::from("held"), FIRST + 70 * DAY))), "an hour in a recording gap keeps the gap's own hover");
+    assert!(matches!(target(Point::new(d.layout.x(FIRST + 30 * DAY), y)), Some(Target::Body(TimelineTarget::Run(..)))), "a run still answers over its own hours");
+    let mut p = panel((640.0, 200.0));
+    p.set_model(v(m), None);
+    p.rebuild(&cx, Fades::NONE);
+    let (_, r) = p.layout().unwrap().hit_rects().into_iter().find(|(t, _)| matches!(t, TimelineTarget::Blank(_, first) if *first == FIRST + 50 * DAY)).unwrap();
+    assert!(click(&mut p, &cx, r.centre()).iter().all(|i| !matches!(i, Intent::Seek { .. })), "a blank stretch never seeks");
+    assert_eq!(p.state().list.hover, Some(TimelineTarget::Blank(RowKey::from("held"), FIRST + 50 * DAY)));
+}
+
+#[test]
+fn the_keyboard_steps_from_a_lane_into_its_runs_and_back_and_a_zoomed_window_follows_the_focused_run() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut b = TimelineBuilder::new(FIRST + 3 * YEAR, FIRST);
+    b.lane("one", text("One"));
+    b.lane("two", text("Two"));
+    b.run("one", "a", FIRST + 10 * DAY, Some(FIRST + 90 * DAY)).label(text("First"));
+    b.run("one", "b", FIRST + 2 * YEAR, None).label(text("Second"));
+    b.run("two", "c", FIRST + 20 * DAY, None).label(text("Third"));
+    let m = b.build().unwrap().into_model();
+    let mut p = panel((640.0, 200.0));
+    p.set_model(v(m), None);
+    p.rebuild(&cx, Fades::NONE);
+    let key = |p: &mut Panel<Timeline>, nav: Nav, t: u64| {
+        let intents = p.key(&cx, nav, widget_core::Mods::default(), t);
+        p.rebuild(&cx, Fades::NONE);
+        intents
+    };
+    let run = |lane: &str, id: &str| Some(TimelineTarget::Run(RowKey::from(lane), run_key(lane, id)));
+    let _ = key(&mut p, Nav::Home, 1);
+    assert_eq!(p.state().list.focus, Some(TimelineTarget::Lane(RowKey::from("one"))));
+    let _ = key(&mut p, Nav::Right, 2);
+    assert_eq!(p.state().list.focus, run("one", "a"), "right steps from the lane into its first run");
+    let ring = &p.layout().unwrap().focus.marks;
+    assert!(matches!(ring.as_slice(), [Mark::Ring { .. }]), "the focused run carries the focus ring: {ring:?}");
+    assert!(!p.layout().unwrap().placed(&RowKey::from("one")).unwrap().head.iter().any(|mk| matches!(mk, Mark::Ring { .. })), "and its lane does not");
+    let _ = key(&mut p, Nav::Right, 3);
+    assert_eq!(p.state().list.focus, run("one", "b"));
+    let _ = key(&mut p, Nav::Right, 4);
+    assert_eq!(p.state().list.focus, run("one", "b"), "the last run holds the focus");
+    assert!(key(&mut p, Nav::Activate, 5).contains(&Intent::Seek { hour: FIRST + 2 * YEAR }), "Enter on a run seeks its start");
+    let _ = key(&mut p, Nav::Left, 6);
+    let _ = key(&mut p, Nav::Left, 7);
+    assert_eq!(p.state().list.focus, Some(TimelineTarget::Lane(RowKey::from("one"))), "left from the first run returns to the lane");
+    assert!(p.layout().unwrap().focus.marks.is_empty());
+    let _ = key(&mut p, Nav::Right, 8);
+    let _ = key(&mut p, Nav::Down, 9);
+    assert_eq!(p.state().list.focus, Some(TimelineTarget::Lane(RowKey::from("two"))), "down from a run moves to the next lane");
+    let l = p.layout().unwrap();
+    let at = Point::new(l.geo.plot.0 + 1.0, l.geo.axis.centre().y);
+    for _ in 0..4 {
+        let _ = p.wheel(&cx, at, Point::new(0.0, -1.0));
+    }
+    p.rebuild(&cx, Fades::NONE);
+    let zoomed = p.layout().unwrap().window;
+    assert!(zoomed.end < FIRST + 2 * YEAR, "zoomed into the start: {zoomed:?}");
+    let _ = key(&mut p, Nav::Up, 10);
+    let _ = key(&mut p, Nav::Right, 11);
+    let _ = key(&mut p, Nav::Right, 12);
+    assert_eq!(p.state().list.focus, run("one", "b"));
+    let w = p.layout().unwrap().window;
+    assert!(w.start <= FIRST + 2 * YEAR && FIRST + 2 * YEAR < w.end && w.hours() == zoomed.hours(), "the window pans to the focused run and keeps its span: {w:?}");
+    let tip = Timeline::pointed(p.model().unwrap(), p.state(), p.layout().unwrap());
+    assert_eq!(tip, run("one", "b"), "the focused run is the one whose tooltip shows");
+}
+
+#[test]
 fn clicking_a_timeline_run_label_seeks_to_that_run() {
     let kit = Kit::new();
     let cx = kit.cx();
@@ -864,8 +1050,12 @@ fn fifteen_hundred_lanes_place_only_the_visible_window() {
     let d = draw_with(&kit, &kit.cx(), &m, None, &state, Rect::new(0.0, 0.0, 600.0, 400.0));
     assert!(d.layout.placed.len() < 20, "{}", d.layout.placed.len());
     assert_eq!(d.layout.placed.last().unwrap().key.as_str(), "c1499");
-    let items = d.scene.semantics().into_iter().filter(|n| n.role == Role::ListItem).count();
-    assert_eq!(items, d.layout.placed.len());
+    let items: Vec<_> = d.scene.semantics().into_iter().filter(|n| n.role == Role::ListItem).collect();
+    assert_eq!(items.len(), d.layout.placed.len());
+    let last = items.iter().find(|n| n.name == "Country 1499").expect("the last lane is spoken");
+    assert!(last.value.as_ref().is_some_and(|v| v.spoken.ends_with("1500 of 1500")), "a lane says its place among every lane, placed or not: {:?}", last.value);
+    let runs: Vec<_> = d.scene.semantics().into_iter().filter(|n| n.role == Role::Point).collect();
+    assert!(!runs.is_empty() && runs.len() <= d.layout.placed.len() && runs.iter().all(|n| n.name.ends_with("run 1 of 1")), "a run says its place among its lane's runs: {:?}", runs.first().map(|n| &n.name));
 }
 
 #[test]
@@ -1006,8 +1196,8 @@ fn an_unchanged_step_patches_nothing_and_an_hour_patches_little() {
     let at = |h: i32| {
         let mut b = TimelineBuilder::new(h, FIRST);
         for i in 0..12 {
-            b.lane(&format!("l{i}"), text(&format!("Lane {i}")));
-            b.run(&format!("l{i}"), "a", FIRST + i * DAY, Some(FIRST + (i + 30) * DAY)).label(text("Done")).paint(Paint::Series(u8::try_from(i).unwrap()));
+            b.lane(&format!("l{i}"), text(&format!("Lane {i}"))).blank(text("Empty"));
+            b.run(&format!("l{i}"), "a", FIRST + i * DAY, Some(FIRST + (i + 30) * DAY)).label(text("Done")).paint(Paint::Series(u8::try_from(i).unwrap())).icon(Art::new(format!("icon:{i}"), "I")).fact("Tag", text("ARV"));
             if i % 3 == 0 {
                 b.run(&format!("l{i}"), "b", FIRST + (i + 60) * DAY, None).paint(Paint::Series(u8::try_from(i).unwrap()));
             }

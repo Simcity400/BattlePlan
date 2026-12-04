@@ -43,6 +43,8 @@ pub struct Bind {
     pub followed: Option<RowKey>,
     pub only: Option<Vec<RowKey>>,
     pub detail: Option<Arc<str>>,
+    pub facts: Vec<Arc<str>>,
+    pub info: Option<Arc<str>>,
 }
 
 impl Bind {
@@ -63,6 +65,8 @@ impl Bind {
             followed: None,
             only: None,
             detail: None,
+            facts: Vec::new(),
+            info: None,
         }
     }
 
@@ -529,6 +533,19 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
     }
     if let Some(followed) = &follow {
         builder.follow(followed.as_str());
+    }
+    for key in &bind.facts {
+        let c = column(key)?;
+        let spec = &table.columns()[c];
+        for (i, row) in table.rows().iter().enumerate() {
+            let cell = table.cell(i, c);
+            if matches!(cell, Cell::Text(_) | Cell::Value(_)) {
+                builder.fact_of(&row.key, &spec.label, cell.clone(), &spec.format);
+            }
+        }
+    }
+    if let Some(line) = &bind.info {
+        builder.info(line);
     }
     let mut model = builder.finish().map_err(BindError::Build)?;
     if let (Some(detail), Some(action)) = (bind.detail.as_deref().and_then(|d| widget_core::Text::new(d).ok()), model.rows.column(crate::model::col::ACTION)) {

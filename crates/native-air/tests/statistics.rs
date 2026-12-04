@@ -5,10 +5,12 @@ use bake::testing::{assert_pin, check_dataset, states};
 use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, StrategicRegion, TokenOf};
 use dataset::testing::{Campaign, recording, snapshot};
 use dataset::{Arg, Facts, NameSource, Names, Registration, State};
-use game_model::air_statistics::PAIRS;
+use game_model::air_statistics::{PAIRS, localisation_key};
+use native_air::statistic_channels::{self, CHANNELS};
 use native_air::statistics::{self, CHANNEL_COLS, COL_NAME, SHARED_SLOT, STATISTICS};
 use native_air::statistics_view::{self, DEFAULT};
-use replay_data::rows::{AirStatisticsRow, CountryLinkRow, TableId};
+use native_air::theatres::{self, THEATRE_REGIONS, THEATRES};
+use replay_data::rows::{AirStatisticsRow, AirTheatreGroupRow, AirTheatreMemberRow, AirTheatreRow, AirWingRow, CountryLinkRow, TableId};
 use timeline::Span;
 use views::{Beside, OptionValue, Population, Side};
 use widget_bars::col;
@@ -189,13 +191,33 @@ fn statistics_view_draws_butterfly_bars_with_localised_headers_ratios_and_refusa
     assert!(DEFAULT.hosted().is_ok());
     let campaign = campaign();
     let by_hour = states(&campaign, Registration::Chain(&statistics::DATASET), &STATISTICS.instance(STATISTICS.defaults()));
-    let sides = [Side::Read(countries(&[(4, "KQA", "Zedland", Paint::Series(3)), (5, "KQB", "Bexmark", Paint::Series(1))]))];
+    let channel_reg = Registration::Chain(&statistic_channels::DATASET);
+    let channel_inst = CHANNELS.instance(CHANNELS.defaults());
+    let channel_hours = states(&campaign, channel_reg, &channel_inst);
+    check_dataset(&campaign, channel_reg, &channel_inst, &[1]).unwrap();
+    let channels = Arc::new(channel_hours[&0].clone());
+    let listed: Vec<(String, String)> = views::choices::listed(&statistic_channels::CHANNEL_CHOICES, &channels).into_iter().map(|l| (l.key, l.label)).collect();
+    assert_eq!(listed.len(), PAIRS, "every recorded statistic is offered");
+    assert!(listed.contains(&("3".to_owned(), "Our scouts lost / Enemy scouts lost".to_owned())), "a choice is named from the recording's localisation, ours / enemy: {listed:?}");
+    let raw = format!("{} / {}", localisation_key(1, false).unwrap(), localisation_key(1, true).unwrap());
+    assert!(listed.contains(&("1".to_owned(), raw)), "a statistic the localisation does not name shows its key");
+    assert!(channel_hours[&2].missing.as_deref().is_some_and(|why| why.contains("Air statistics are not known")));
+    let with_channels = |mut sides: Vec<Side>| {
+        while sides.len() < 4 {
+            sides.push(Side::Read(Arc::new(State::new(Table::new(vec![Column::new("name", "Region")])))));
+        }
+        sides.push(Side::Read(Arc::clone(&channels)));
+        sides
+    };
+    let sides = with_channels(vec![Side::Read(countries(&[(4, "KQA", "Zedland", Paint::Series(3)), (5, "KQB", "Bexmark", Paint::Series(1))]))]);
     let beside = Beside::new(DEFAULT.beside(), &sides);
 
     let opts = DEFAULT.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KQA"))))]).unwrap();
     let model = statistics_view::project(&opts, &by_hour[&0], &Population::default(), &beside, 0).unwrap();
-    assert_eq!(model.spec.0.left_header.as_deref(), Some("Our scouts lost"));
+    assert_eq!(model.spec.0.left_header.as_deref(), Some("Our scouts lost"), "unset, the statistic is the old default, fighters lost (pair 3)");
     assert_eq!(model.spec.0.right_header.as_deref(), Some("Enemy scouts lost"));
+    let unknown = DEFAULT.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KQA")))), ("channel".to_owned(), OptionValue::Row(Some(Arc::from("12"))))]).unwrap();
+    assert!(statistics_view::project(&unknown, &by_hour[&0], &Population::default(), &beside, 0).unwrap_err().contains("not in this recording"), "a statistic the recording does not hold is named, never guessed");
     assert_eq!(model.spec.0.readout_header.as_deref(), Some("Ratio"));
     let keys: Vec<&str> = model.rows.rows().iter().map(|r| r.key.as_str()).collect();
     assert_eq!(keys, ["8", "7"], "region 8 total 15.00 > region 7 total 13.00");
@@ -206,7 +228,7 @@ fn statistics_view_draws_butterfly_bars_with_localised_headers_ratios_and_refusa
     let buildings = DEFAULT
         .options([
             ("country".to_owned(), OptionValue::Country(Some(Arc::from("KQA")))),
-            ("channel".to_owned(), OptionValue::Choice(Arc::from("0"))),
+            ("channel".to_owned(), OptionValue::Row(Some(Arc::from("0")))),
             ("ratio".to_owned(), OptionValue::Toggle(false)),
         ])
         .unwrap();
@@ -233,6 +255,37 @@ fn statistics_view_draws_butterfly_bars_with_localised_headers_ratios_and_refusa
     let no_country = DEFAULT.options([]).unwrap();
     assert_eq!(statistics_view::project(&no_country, &by_hour[&0], &Population::default(), &beside, 0).unwrap_err(), statistics_view::CHOOSE_PROMPT);
     assert!(statistics_view::project(&opts, &by_hour[&2], &Population::default(), &beside, 2).unwrap_err().contains("Air statistics are not known"));
+
+    let theatre_rec = recording(3, |s, h| {
+        if h == 2 {
+            return;
+        }
+        snapshot(s, TableId::AirTheatres, &[AirTheatreRow { id: 1, owner: 40, ordinal: 0, name: b"North Air".to_vec() }, AirTheatreRow { id: 2, owner: 40, ordinal: 1, name: Vec::new() }]);
+        snapshot(s, TableId::AirTheatreGroups, &[AirTheatreGroupRow { id: 10, theatre: 1, ..Default::default() }, AirTheatreGroupRow { id: 20, theatre: 2, ..Default::default() }]);
+        snapshot(s, TableId::AirTheatreMembers, &[AirTheatreMemberRow { group: 10, wing: 100, ordinal: 0 }, AirTheatreMemberRow { group: 20, wing: 200, ordinal: 0 }]);
+        snapshot(s, TableId::AirWings, &[AirWingRow { id: 100, mission_region: Some(if h == 0 { 8 } else { 7 }), ..Default::default() }, AirWingRow { id: 200, mission_region: Some(7), ..Default::default() }]);
+    });
+    let theatre_camp = Campaign { facts: facts(), recording: theatre_rec, stretches: vec![(0, 0, 2)], span: Span::new(0, 2).unwrap(), witnessed: BTreeMap::new() };
+    let named = states(&theatre_camp, Registration::Chain(&theatres::THEATRES_DATASET), &THEATRES.instance(THEATRES.defaults()));
+    let placed = states(&theatre_camp, Registration::Chain(&theatres::REGIONS_DATASET), &THEATRE_REGIONS.instance(THEATRE_REGIONS.defaults()));
+    check_dataset(&theatre_camp, Registration::Chain(&theatres::THEATRES_DATASET), &THEATRES.instance(THEATRES.defaults()), &[1]).unwrap();
+    check_dataset(&theatre_camp, Registration::Chain(&theatres::REGIONS_DATASET), &THEATRE_REGIONS.instance(THEATRE_REGIONS.defaults()), &[1]).unwrap();
+    let theatre_name = |key: &str| named[&0].table.position(&RowKey::from(key)).map(|row| named[&0].table.cell(row, 0).clone());
+    assert_eq!(theatre_name("1"), Some(known("North Air")));
+    assert!(matches!(theatre_name("2"), Some(Cell::Text(TextValue::NotRecorded(_)))), "a theatre without a name is not named, never given one");
+    let pairs = |hour: i32| placed[&hour].table.rows().iter().map(|r| r.key.as_str().to_owned()).collect::<Vec<String>>();
+    assert_eq!(pairs(0), ["1/8", "2/7"], "a theatre holds the regions its wings fly their missions in");
+    assert_eq!(pairs(1), ["1/7", "2/7"], "and follows a wing that moves");
+    assert!(placed[&2].missing.as_deref().is_some_and(|why| why.contains("not known")));
+    let in_theatre = |hour: i32, theatre: &str| {
+        let sides = with_channels(vec![Side::Read(countries(&[(4, "KQA", "Zedland", Paint::Series(3)), (5, "KQB", "Bexmark", Paint::Series(1))])), Side::Read(Arc::new(State::new(Table::new(vec![Column::new("name", "Region")])))), Side::Read(Arc::new(named[&0].clone())), Side::Read(Arc::new(placed[&hour].clone()))]);
+        let opts = DEFAULT.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KQA")))), ("theatres".to_owned(), OptionValue::Rows(vec![Arc::from(theatre)]))]).unwrap();
+        statistics_view::project(&opts, &by_hour[&0], &Population::default(), &Beside::new(DEFAULT.beside(), &sides), 0).map(|model| model.rows.rows().iter().map(|r| r.key.as_str().to_owned()).collect::<Vec<String>>())
+    };
+    assert_eq!(in_theatre(0, "1").unwrap(), ["8"], "only the regions of the chosen theatres are drawn");
+    assert_eq!(in_theatre(1, "1").unwrap(), ["7"]);
+    assert!(in_theatre(2, "1").unwrap_err().contains("not known"), "a theatre filter the recording cannot answer refuses the view, naming why");
+    assert_eq!(statistics_view::project(&opts, &by_hour[&0], &Population::default(), &beside, 0).unwrap().rows.len(), 2, "with no theatre chosen every region is drawn");
 }
 
 fn pin_campaign(countries: u32, regions: u32, hours: u32) -> Campaign {
@@ -257,6 +310,11 @@ fn pin_campaign(countries: u32, regions: u32, hours: u32) -> Campaign {
         snapshot(s, TableId::AirStatistics, &rows);
     });
     Campaign { facts: facts(), recording: rec, stretches: vec![(0, 0, hours as i32 - 1)], span: Span::new(0, hours as i32 - 1).unwrap(), witnessed: BTreeMap::new() }
+}
+
+#[test]
+fn air_statistic_channels_stored_bytes_and_version_pin() {
+    assert_pin(&campaign(), Registration::Chain(&statistic_channels::DATASET), &CHANNELS.instance(CHANNELS.defaults()), &[1], 1, "5051 bytes 5416ea69161e1a13c013184440e377f7d479ab78870cdd3a4aa4762b7ec177e0");
 }
 
 #[test]

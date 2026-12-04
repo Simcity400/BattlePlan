@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use dataset::rows::reason;
 use dataset::{Descriptor, State};
@@ -6,8 +7,9 @@ use widget_core::model::{Paint, Valid};
 use widget_core::{Format, TextValue, Value};
 use widget_flow::{FlowBuilder, FlowModel, Side, Who};
 
-use crate::Beside;
+use crate::common::COUNTRIES;
 use crate::pairs;
+use crate::{Beside, OptionKind, OptionSpec, Options};
 use crate::series::Labels;
 
 #[derive(Clone, Copy, Debug)]
@@ -18,6 +20,41 @@ pub struct FlowLook {
     pub label: &'static str,
     pub headers: (&'static str, &'static str),
     pub unread: &'static str,
+}
+
+pub const SHOWN: OptionSpec = OptionSpec { name: "top", label: "Countries shown", kind: OptionKind::Count { min: 1, max: 1_500, default: None } };
+
+pub const fn between(choices: &'static [(&'static str, &'static str); 2]) -> OptionSpec {
+    OptionSpec { name: "between", label: "With countries chosen, show", kind: OptionKind::Choice { choices, default: choices[0].0 } }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Chosen {
+    pub countries: Vec<Arc<str>>,
+    pub between: bool,
+    pub top: Option<u32>,
+}
+
+impl Chosen {
+    pub fn of(options: &Options) -> Chosen {
+        let countries = options.countries(COUNTRIES.name).to_vec();
+        let between = options.choice("between") == "between";
+        let top = if countries.is_empty() { options.count(SHOWN.name) } else { None };
+        Chosen { countries, between, top }
+    }
+
+    fn keeps(&self, labels: &Labels, from: u64, to: u64) -> bool {
+        if self.countries.is_empty() {
+            return true;
+        }
+        let chosen = |end: u64| {
+            labels.tag(end).is_some_and(|tag| {
+                let bare = tag.split_once('#').map_or(tag.as_str(), |(bare, _)| bare);
+                self.countries.iter().any(|c| &**c == bare)
+            })
+        };
+        if self.between { chosen(from) && chosen(to) } else { chosen(from) || chosen(to) }
+    }
 }
 
 fn who(labels: &Labels, end: u64) -> Who {
@@ -40,14 +77,22 @@ fn amount(value: Value, what: &str) -> Value {
 }
 
 pub fn flow(look: &FlowLook, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<FlowModel>, String> {
-    let read = pairs::read(state, look.value, look.unread)?;
+    chosen_flow(look, &Chosen::default(), state, beside, hour)
+}
+
+pub fn chosen_flow(look: &FlowLook, chosen: &Chosen, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<FlowModel>, String> {
+    let mut read = pairs::read(state, look.value, look.unread)?;
     let at = pairs::column(state, look.value)?;
     let t = &state.table;
     let format = t.columns().get(at).map_or(Format::Integer, |c| c.format.clone());
     let parts: Vec<usize> = look.parts.map_or_else(Vec::new, |prefix| (0..t.columns().len()).filter(|&c| t.columns()[c].key.starts_with(prefix) && t.columns()[c].key.len() > prefix.len()).collect());
     let labels = Labels::from(beside, look.names);
+    read.pairs.retain(|&(from, to), _| chosen.keeps(&labels, from, to));
     let mut b = FlowBuilder::bipartite(hour, look.label, format);
     b.headers(look.headers.0, look.headers.1);
+    if let Some(top) = chosen.top {
+        b.top(top);
+    }
     for &c in &parts {
         let column = &t.columns()[c];
         b.part(&column.key, TextValue::from_option(Some(column.label.as_ref()), reason(look.unread)), column.paint);

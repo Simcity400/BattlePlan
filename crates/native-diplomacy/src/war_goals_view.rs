@@ -3,7 +3,7 @@ use dataset::rows::{holders, reason};
 use game_model::wargoals::{GoalState, goal_state};
 use views::common::COUNTRY;
 use views::series::LABELS;
-use views::{Beside, Choose, Family, OptionSpec, Options, Population, Program, Read, Side, View};
+use views::{Beside, Choose, Family, OptionKind, OptionSpec, Options, Population, Program, Read, Side, View};
 use widget_card::{CardBuilder, CardModel, StateMark};
 use widget_core::date::format_day;
 use widget_core::model::{Cell, Valid};
@@ -19,7 +19,9 @@ pub const COST_NOT_RECORDED: &str = "The justification cost was not recorded";
 pub const PROGRESS_UNREAD: &str = "Justification progress was not recorded";
 pub const PAUSE_UNREAD: &str = "Whether the justification is paused was not recorded";
 
-const OPTIONS: &[OptionSpec] = &[COUNTRY];
+pub const NAMES: OptionSpec = OptionSpec { name: "targetNames", label: "Show names", kind: OptionKind::Toggle { default: false } };
+
+const OPTIONS: &[OptionSpec] = &[COUNTRY, NAMES];
 const READS: &[Read] = &[Read { dataset: &WAR_GOALS, params: &[] }, LABELS];
 
 struct Columns {
@@ -107,6 +109,7 @@ fn state_of(row: &[Cell], c: &Columns, hour: i32) -> (GoalState, Option<String>)
 
 fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<CardModel>, String> {
     let tag = options.country(COUNTRY.name).ok_or_else(|| CHOOSE.to_owned())?;
+    let names = options.toggle(NAMES.name);
     if let Some(why) = &state.missing {
         return Err(why.to_string());
     }
@@ -137,7 +140,7 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
             (Ok(_), _) => missing(PAUSED_NO_DATE),
             (Err(why), _) => missing(why.as_deref().unwrap_or(PAUSE_UNREAD)),
         };
-        let item = decorate(builder.item(key, title(row, &c)), row, &c).meter(justified, Value::known(Fixed::integer(1))).figure("Days left", figure);
+        let item = decorate(builder.item(key, title(row, &c)), row, &c, names).meter(justified, Value::known(Fixed::integer(1))).figure("Days left", figure);
         match paused {
             Ok(0) => item.state(StateMark::Running, known("Justifying")),
             Ok(_) => item.state(StateMark::Waiting, known("Paused")),
@@ -146,7 +149,7 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
     }
     goals.sort_by_key(|(shown, ..)| *shown);
     for (shown, why, key, row) in goals {
-        let item = decorate(builder.item(key, title(row, &c)), row, &c);
+        let item = decorate(builder.item(key, title(row, &c)), row, &c, names);
         let expires = value(&row[c.expires]);
         let item = match shown {
             GoalState::Unknown => item.figure("State", missing(why.as_deref().unwrap_or(WAR_UNREAD))),
@@ -188,9 +191,11 @@ fn title(row: &[Cell], c: &Columns) -> TextValue {
     text(&row[c.name]).unwrap_or_else(|| missing(crate::war_goals::KIND_NOT_RECORDED))
 }
 
-fn decorate<'a>(mut item: widget_card::ItemMut<'a>, row: &[Cell], c: &Columns) -> widget_card::ItemMut<'a> {
-    if let Some(unheld @ TextValue::NotRecorded(_)) = text(&row[c.target]) {
-        item = item.sub(unheld);
+fn decorate<'a>(mut item: widget_card::ItemMut<'a>, row: &[Cell], c: &Columns, names: bool) -> widget_card::ItemMut<'a> {
+    match text(&row[c.target]) {
+        Some(unheld @ TextValue::NotRecorded(_)) => item = item.sub(unheld),
+        Some(target) if names => item = item.sub(target),
+        _ => {}
     }
     if let Cell::Art(art) = &row[c.art] {
         item = item.flag(art.clone());
@@ -288,6 +293,15 @@ mod tests {
         assert_eq!(words(&owner, "KQA#0/goal/0", col::FIGURE).as_deref(), Some(format!("Expires {}", format_day(EXPIRY)).as_str()));
         assert_eq!(words(&owner, "KQA#0/goal/0", col::TITLE).as_deref(), Some("Claim Land"));
         assert_eq!(at(&owner, "KQA#0/goal/0", col::SUB), &Cell::Empty, "a held target is shown by its flag");
+        let named = {
+            let options = DEFAULT.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KQA")))), ("targetNames".to_owned(), OptionValue::Toggle(true))]).unwrap();
+            let sides = [Side::Read(Arc::new(baked.labels[&0].clone()))];
+            card(&options, &baked.goals[&0], &Population::default(), &Beside::new(DEFAULT.beside(), &sides), 0).unwrap()
+        };
+        let goals = &baked.goals[&0].table;
+        let target = goals.cell(goals.position(&RowKey::from("KQA#0/goal/0")).unwrap(), goals.column(TARGET).unwrap()).text().and_then(TextValue::text).map(|t| t.as_str().to_owned());
+        assert!(target.is_some(), "the fixture's goal names its target");
+        assert_eq!(words(&named, "KQA#0/goal/0", col::SUB), target, "with names shown, a held target's name is written beside its flag");
         assert!(matches!(at(&owner, "KQA#0/goal/0", col::FLAG), Cell::Art(_)));
         assert_eq!(words(&owner, "KQA#0/goal/0", col::PLACE).as_deref(), Some("Upper Varn · Lowfen · State 13"));
 

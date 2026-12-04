@@ -4,10 +4,11 @@ use dataset::rows::reason;
 use views::common::COUNTRY as CHOSEN;
 use views::log::LogProgram;
 use views::series::{LABELS, Labels};
-use views::{Beside, Family, Options, Program, Read, View};
+use views::{Beside, Family, OptionKind, OptionSpec, Options, Program, Read, View};
+use widget_core::date::format_day;
 use widget_core::model::{Cell, Valid};
-use widget_core::{Art, Format, TextValue, Value};
-use widget_table::{Figure, Status, StatusMark, TableBuilder, TableModel, Tone, Who};
+use widget_core::{Art, Fixed, Format, Text, TextValue, Value};
+use widget_table::{Figure, Icon, Kind, Status, StatusMark, TableBuilder, TableModel, TipLine, Tone, Who};
 
 use crate::feed_logs::{self, CHOICES, DECISIONS, choice, decision};
 
@@ -17,6 +18,9 @@ pub const EVENT_DETAIL: &str = "politics:event";
 pub const DECISION_DETAIL: &str = "politics:decision";
 pub const VIEW: &str = "View";
 const NOT_A_READING: &str = "The log holds no reading here";
+const HOURS_PER_DAY: i64 = 24;
+
+pub const ARTWORK: OptionSpec = OptionSpec { name: "art", label: "Game artwork", kind: OptionKind::Toggle { default: true } };
 
 const DECISION_READS: &[Read] = &[Read { dataset: &DECISIONS, params: &[] }, LABELS];
 const CHOICE_READS: &[Read] = &[Read { dataset: &CHOICES, params: &[] }, LABELS];
@@ -109,6 +113,17 @@ pub fn parse_subject(subject: &str) -> Option<(i32, u64, u64)> {
     Some((born.parse().ok()?, id.parse().ok()?, position.parse().ok()?))
 }
 
+fn timer_share(row: &[Cell], hour: i32) -> Option<Value> {
+    let days = match &row[decision::TIMER] {
+        Cell::Value(value) => value.exact().and_then(|days| i64::try_from(days.trunc()).ok()).filter(|&d| d > 0)?,
+        _ => return None,
+    };
+    let Cell::Int(from) = row[decision::TIMER_FROM] else { return None };
+    let total = days.saturating_mul(HOURS_PER_DAY);
+    let elapsed = i64::from(hour).saturating_sub(from).clamp(0, total);
+    Fixed::new(i128::from(elapsed) * 10_000 / i128::from(total), 4).ok().map(Value::known)
+}
+
 pub fn days_left(row: &[Cell], hour: i32) -> Value {
     let active = text(&row[decision::STATUS]).text().is_some_and(|t| t.as_str() == feed_logs::ACTIVE);
     let timer = match &row[decision::TIMER] {
@@ -125,19 +140,38 @@ pub fn days_left(row: &[Cell], hour: i32) -> Value {
     }
 }
 
+fn day_of(hour: i32) -> i64 {
+    i64::from(hour).div_euclid(HOURS_PER_DAY)
+}
+
+fn days_text(days: i64) -> String {
+    if days == 1 { "1 day".to_owned() } else { format!("{days} days") }
+}
+
+fn known(words: &str) -> TextValue {
+    Text::new(words).map_or_else(|_| TextValue::NotRecorded(reason(NOT_A_READING)), TextValue::Known)
+}
+
+fn icon_of(name: &TextValue, art: &Art) -> Option<Icon> {
+    let name = name.text().cloned().or_else(|| Text::new(art.short.as_ref()).ok())?;
+    Some(Icon { art: art.clone(), name, count: None })
+}
+
 fn end_note(page: &Page, noun: &str) -> String {
     format!("{} {noun}", page.total)
 }
 
-pub fn decisions_table(_: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+pub fn decisions_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+    let artwork = options.toggle(ARTWORK.name);
     let labels = Labels::of(beside);
     let mut t = TableBuilder::log(hour, None);
     let date = t.date("date", "Date").id();
+    let kind = t.icons("kind", "Kind").unsortable().id();
     let name = t.who("decision", "Decision").id();
     let category = t.text("category", "Category").id();
     let countries = t.flags("countries", "Countries").id();
     let state = t.status("status", "Status").id();
-    let left = t.figure("left", "Days left", Format::Integer).id();
+    let left = t.figure_as("left", "Days left", Format::Integer, Kind::Track).id();
     let pp = t.figure("pp-cost", "PP cost", Format::Amount).id();
     let cp = t.figure("cp-cost", "CP cost", Format::Amount).id();
     let view = t.action("view", VIEW).id();
@@ -153,15 +187,20 @@ pub fn decisions_table(_: &Options, page: &Page, beside: &Beside<'_>, hour: i32)
         let mut parties = Vec::new();
         parties.extend(who(&labels, &cells[decision::ACTOR]));
         parties.extend(who(&labels, &cells[decision::TARGET]));
+        let title = text(&cells[decision::NAME]);
+        let icons: Vec<Icon> = art_of(&cells[decision::ART]).filter(|_| artwork).and_then(|art| icon_of(&title, &art)).into_iter().collect();
+        let left_value = days_left(cells, hour);
+        let bar = left_value.measured().and_then(|_| timer_share(cells, hour));
         let r = t
             .row(&key)
             .hour(when)
             .at(date, when)
-            .who(name, who_item(text(&cells[decision::NAME]), art_of(&cells[decision::ART])))
+            .icons(kind, icons)
+            .who(name, Who::new(title))
             .text(category, text(&cells[decision::CATEGORY]))
             .flags(countries, parties)
             .status(state, status(&cells[decision::STATUS]))
-            .figure(left, Figure::of(days_left(cells, hour)))
+            .figure(left, Figure { bar, ..Figure::of(left_value) })
             .figure(pp, Figure::of(value(&cells[decision::PP_COST])))
             .figure(cp, Figure::of(value(&cells[decision::CP_COST])))
             .action(view, VIEW)
@@ -174,6 +213,7 @@ pub fn decisions_table(_: &Options, page: &Page, beside: &Beside<'_>, hour: i32)
                 .parent(&key)
                 .hour(child.hour)
                 .at(date, child.hour)
+                .icons(kind, Vec::new())
                 .who(name, Who::new(text(&child.cells[decision::NAME])))
                 .text(category, text(&child.cells[decision::CATEGORY]))
                 .flags(countries, Vec::new())
@@ -191,12 +231,13 @@ pub fn decisions_table(_: &Options, page: &Page, beside: &Beside<'_>, hour: i32)
     t.build().map_err(|e| e.to_string())
 }
 
-pub fn choices_table(_: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+pub fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+    let artwork = options.toggle(ARTWORK.name);
     let labels = Labels::of(beside);
     let mut t = TableBuilder::log(hour, None);
     let date = t.date("date", "Date").id();
     let name = t.who("event", "Event").id();
-    let kind = t.text("kind", "Kind").id();
+    let kind = t.who("kind", "Kind").id();
     let country = t.flags("country", "Country").id();
     let option = t.text("choice", "Choice").id();
     let resolved = t.date("resolved", "Resolved").absent(reason(feed_logs::AWAITING)).id();
@@ -214,20 +255,36 @@ pub fn choices_table(_: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -
         let mut parties = Vec::new();
         parties.extend(who(&labels, &cells[choice::RECEIVER]));
         parties.extend(who(&labels, &cells[choice::SENDER]));
+        let chosen = match &cells[choice::RESOLVED] {
+            Cell::Int(at) => Some(i32::try_from(*at).unwrap_or(when)),
+            _ => None,
+        };
+        let picked = text(&cells[choice::OPTION]);
+        let tips = match (chosen, &picked) {
+            (Some(at), _) => {
+                let days = day_of(at) - day_of(when);
+                let after = if days > 0 { days_text(days) } else { "same day".to_owned() };
+                vec![TipLine::text("Timing", known(&format!("{} \u{2192} chosen {} \u{b7} {after}", format_day(when), format_day(at))))]
+            }
+            (None, TextValue::NotApplicable(_)) => vec![TipLine::text("Status", known(&format!("Awaiting choice \u{b7} {} open", days_text((day_of(hour) - day_of(when)).max(0)))))],
+            (None, _) => Vec::new(),
+        };
         let r = t
             .row(&key)
             .hour(when)
             .at(date, when)
-            .who(name, who_item(text(&cells[choice::NAME]), art_of(&cells[choice::ART])))
-            .text(kind, text(&cells[choice::KIND]))
+            .who(name, Who::new(text(&cells[choice::NAME])))
+            .who(kind, who_item(text(&cells[choice::KIND]), art_of(&cells[choice::ART]).filter(|_| artwork)))
             .flags(country, parties)
-            .text(option, text(&cells[choice::OPTION]))
+            .text(option, picked.clone())
             .text(description, text(&cells[choice::DESCRIPTION]))
             .action(view, VIEW)
-            .detail(EVENT_DETAIL, &subject(row));
-        let r = match &cells[choice::RESOLVED] {
-            Cell::Int(at) => r.at(resolved, i32::try_from(*at).unwrap_or(when)),
-            _ => r,
+            .detail(EVENT_DETAIL, &subject(row))
+            .tips(tips);
+        let r = match (chosen, &picked) {
+            (Some(at), _) => r.at(resolved, at),
+            (None, TextValue::NotRecorded(why)) => r.date(resolved, Value::NotRecorded(why.clone())),
+            (None, _) => r,
         };
         if !o.children.is_empty() {
             r.branch();
@@ -238,7 +295,7 @@ pub fn choices_table(_: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -
                 .hour(child.hour)
                 .at(date, child.hour)
                 .who(name, Who::new(text(&child.cells[choice::NAME])))
-                .text(kind, text(&child.cells[choice::KIND]))
+                .who(kind, Who::new(text(&child.cells[choice::KIND])))
                 .flags(country, Vec::new())
                 .text(option, text(&child.cells[choice::OPTION]))
                 .text(description, text(&child.cells[choice::DESCRIPTION]));
@@ -260,7 +317,7 @@ pub static DECISIONS_VIEW: View = View {
     label: "Table",
     family: Family::Table,
     reads: DECISION_READS,
-    options: &[CHOSEN],
+    options: &[CHOSEN, ARTWORK],
     choose: None,
     program: Program::Log(LogProgram { project: decisions_table, filter: decision_filter }),
 };
@@ -273,7 +330,7 @@ pub static CHOICES_VIEW: View = View {
     label: "Table",
     family: Family::Table,
     reads: CHOICE_READS,
-    options: &[CHOSEN],
+    options: &[CHOSEN, ARTWORK],
     choose: None,
     program: Program::Stamped(views::Stamped::Log(LogProgram { project: choices_table, filter: choice_filter })),
 };

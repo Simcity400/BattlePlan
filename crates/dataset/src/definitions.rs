@@ -173,6 +173,13 @@ pub struct SubUnit {
     pub naval: Result<bool, String>,
     pub naval_order: Option<u32>,
     pub requirements: Vec<(String, i64)>,
+    pub role: Result<Role, String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Role {
+    pub mask: u64,
+    pub names: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

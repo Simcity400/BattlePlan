@@ -21,6 +21,7 @@ pub mod col {
     pub const NOTE: &str = "note";
     pub const TICK: &str = "tick:";
     pub const LABEL: &str = ":label";
+    pub const FACT: &str = "fact:";
 
     pub fn tick(k: usize) -> String {
         format!("{TICK}{k}")
@@ -28,6 +29,10 @@ pub mod col {
 
     pub fn tick_label(k: usize) -> String {
         format!("{TICK}{k}{LABEL}")
+    }
+
+    pub fn fact(k: usize) -> String {
+        format!("{FACT}{k}")
     }
 }
 
@@ -285,6 +290,7 @@ struct Pending {
     note: Option<TextValue>,
     detail: Option<Text>,
     ticks: Vec<Threshold>,
+    facts: Vec<(Arc<str>, TextValue)>,
 }
 
 pub struct MeterBuilder {
@@ -306,6 +312,13 @@ impl MeterMut<'_> {
             Entry::Meter(m) => Some((&mut m.sub, &mut m.note, &mut m.detail, &mut m.ticks)),
             Entry::Heading { .. } => None,
         }
+    }
+
+    pub fn fact(self, label: &str, text: TextValue) -> Self {
+        if let Entry::Meter(m) = self.entry {
+            m.facts.push((Arc::from(label), text));
+        }
+        self
     }
 
     pub fn sub(mut self, text: TextValue) -> Self {
@@ -413,7 +426,7 @@ impl MeterBuilder {
     }
 
     fn push(&mut self, key: &str, who: Who, pair: Option<Who>, value: Value, max: Value) -> MeterMut<'_> {
-        self.entries.push(Entry::Meter(Box::new(Pending { key: RowKey::from(key), who, pair, value, max, sub: None, note: None, detail: None, ticks: Vec::new() })));
+        self.entries.push(Entry::Meter(Box::new(Pending { key: RowKey::from(key), who, pair, value, max, sub: None, note: None, detail: None, ticks: Vec::new(), facts: Vec::new() })));
         MeterMut { entry: self.entries.last_mut().expect("just pushed") }
     }
 
@@ -427,6 +440,19 @@ impl MeterBuilder {
         for k in 0..ticks {
             columns.push(Column::new(col::tick(k), format!("Threshold {}", k + 1)).format(format.clone()));
             columns.push(Column::new(col::tick_label(k), col::tick_label(k)));
+        }
+        let mut fact_labels: Vec<Arc<str>> = Vec::new();
+        for e in &self.entries {
+            if let Entry::Meter(m) = e {
+                for (label, _) in &m.facts {
+                    if !fact_labels.contains(label) {
+                        fact_labels.push(label.clone());
+                    }
+                }
+            }
+        }
+        for (k, label) in fact_labels.iter().enumerate() {
+            columns.push(Column::new(col::fact(k), label.clone()));
         }
         let at = |key: &str| columns.iter().position(|c| &*c.key == key).expect("declared column");
         let (name, art, pair, pair_art, sub, section, count, caption, action, value, max) =
@@ -444,7 +470,7 @@ impl MeterBuilder {
                     key
                 }
                 Entry::Meter(boxed) => {
-                    let Pending { key, who, pair: p, value: v, max: m, sub: s, note, detail, ticks } = *boxed;
+                    let Pending { key, who, pair: p, value: v, max: m, sub: s, note, detail, ticks, facts } = *boxed;
                     cells[name] = Cell::Text(who.name);
                     cells[art] = who.art.map_or(Cell::Empty, Cell::Art);
                     if let Some(p) = p {
@@ -459,6 +485,11 @@ impl MeterBuilder {
                     for (k, t) in ticks.into_iter().enumerate() {
                         cells[at(&col::tick(k))] = Cell::Value(t.at);
                         cells[at(&col::tick_label(k))] = text(t.label);
+                    }
+                    for (label, t) in facts {
+                        if let Some(k) = fact_labels.iter().position(|l| *l == label) {
+                            cells[at(&col::fact(k))] = Cell::Text(t);
+                        }
                     }
                     key
                 }

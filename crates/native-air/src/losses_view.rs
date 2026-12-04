@@ -2,12 +2,12 @@ use std::sync::Arc;
 
 use dataset::State;
 use views::common::{COUNTRIES, FOLLOW, TOP, countries};
-use views::series::{self, HOLDERS, Lines, Look};
+use views::series::{self, Drawn, HOLDERS, Lines, Look};
 use views::{Beside, Family, Gain, OptionKind, OptionSpec, Options, Param, Population, Program, Read, Slice, Stepping, View};
 use widget_bars::{BarsModel, Bind};
 use widget_core::model::Valid;
 use widget_core::{Format, NumberFormat};
-use widget_time_chart::TimeChartModel;
+use widget_time_chart::{Role, TimeChartModel};
 
 use crate::choices::{CAUSES, LOSS_CAUSES, LOSS_REGIONS, REGIONS};
 use crate::losses::{ABSENT, CAUSE_PREFIX, DEALT_COL, DEALT_PART, LOSSES, TAKEN_COL, TAKEN_PART};
@@ -20,9 +20,10 @@ pub const MEASURE: OptionSpec = OptionSpec {
 };
 
 pub const DETAIL: &str = "air:loss-causes";
+pub const RANK_BY: OptionSpec = OptionSpec { name: MEASURE.name, label: "Rank by", kind: MEASURE.kind };
 
 const OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, MEASURE, REGIONS, CAUSES];
-const LINES_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, MEASURE, REGIONS, CAUSES, views::chart::follow(true), views::chart::days(21), views::chart::END_LABELS, views::chart::FROM, views::chart::TO, views::chart::LOG];
+const LINES_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, RANK_BY, REGIONS, CAUSES, views::chart::follow(true), views::chart::days(21), views::chart::END_LABELS, views::chart::FROM, views::chart::TO, views::chart::LOG];
 const BREAKDOWN_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, REGIONS, CAUSES];
 const FILTERED: Read = Read { dataset: &LOSSES, params: &[("regions", Param::Rows("regions")), ("causes", Param::Rows("causes"))] };
 const REGION_ROWS: Read = Read { dataset: &LOSS_REGIONS, params: &[] };
@@ -30,21 +31,21 @@ const CAUSE_ROWS: Read = Read { dataset: &LOSS_CAUSES, params: &[] };
 const READS: &[Read] = &[FILTERED, HOLDERS, REGION_ROWS, CAUSE_ROWS];
 const BAR_READS: &[Read] = &[FILTERED, REGION_ROWS, CAUSE_ROWS];
 
-static TAKEN_LOOK: Look = Look { measure: "Own losses", format: Format::Integer, decimals: 5, step: true, absent: ABSENT };
-static DEALT_LOOK: Look = Look { measure: "Enemy losses", format: Format::Integer, decimals: 5, step: true, absent: ABSENT };
+static LOOK: Look = Look { measure: "Air kills & losses", format: Format::Integer, decimals: 5, step: true, absent: ABSENT };
 
-fn selected(options: &Options) -> (&'static Look, u32) {
-    if options.choice(MEASURE.name) == "dealt" { (&DEALT_LOOK, DEALT_PART) } else { (&TAKEN_LOOK, TAKEN_PART) }
+pub const DRAWN: &[Drawn] = &[(DEALT_PART, Role::Primary, DEALT_COL.label), (TAKEN_PART, Role::Comparison, TAKEN_COL.label)];
+
+fn lines(options: &Options, beside: &Beside<'_>) -> Lines {
+    let rank = if options.choice(RANK_BY.name) == "dealt" { DEALT_PART } else { TAKEN_PART };
+    Lines::ranked(options, beside, DRAWN, rank)
 }
 
 fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
-    let (look, part) = selected(options);
-    series::chart(look, &Lines::part(options, beside, part), slice, hour)
+    series::chart(&LOOK, &lines(options, beside), slice, hour)
 }
 
 fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
-    let (look, part) = selected(options);
-    series::step(look, &Lines::part(options, beside, part), slice, model, gains, hour)
+    series::step(&LOOK, &lines(options, beside), slice, model, gains, hour)
 }
 
 fn rank_column(options: &Options) -> &'static str {

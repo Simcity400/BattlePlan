@@ -3,18 +3,22 @@ use std::collections::BTreeSet;
 use dataset::State;
 use dataset::rows::reason;
 use views::common::{COUNTRIES, FOLLOW};
-use views::matrix::{MatrixLook, matrix};
+use views::matrix::{Chosen, MatrixLook, Ranking, matrix_of};
 use views::series::{LABELS, Labels};
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Population, Program, Read, View};
 use widget_core::format::{FormatOptions, format_value};
-use widget_core::model::{Cell, Valid};
+use widget_core::model::{Cell, Table, Valid};
 use widget_core::{Fixed, Format, NumberFormat, Text, TextValue, Value};
 use widget_heat::{MatrixModel, Scale};
 use widget_meter::{MeterBuilder, MeterModel, Who};
 
 use crate::decryption::{
-    COL_AMOUNT, COL_BONUS_DAYS, COL_FROM, COL_PROGRESS, COL_STATUS, COL_THRESHOLD, COL_TO, DECRYPTION, NO_ATTEMPT, STATUS_BROKEN, STATUS_DECRYPTING, STATUS_PAUSED,
+    COL_AMOUNT, COL_BONUS_DAYS, COL_BROKEN_AT, COL_FROM, COL_PROGRESS, COL_STARTED, COL_STATUS, COL_THRESHOLD, COL_TO, DECRYPTION, NO_ATTEMPT, STATUS_BROKEN, STATUS_DECRYPTING,
+    STATUS_PAUSED,
 };
+
+pub const STARTED: &str = "Started";
+pub const BROKEN: &str = "Broken";
 
 pub const UNHELD: &str = "No country holds this tag at this hour.";
 const NO_SLOT: &str = "The cipher's country slot was not recorded";
@@ -26,7 +30,7 @@ pub const ROLE: OptionSpec = OptionSpec {
     kind: OptionKind::Choice { choices: &[("decryptor", "Decryptor"), ("target", "Target")], default: "decryptor" },
 };
 const CIPHER_OPTIONS: &[OptionSpec] = &[COUNTRIES, ROLE];
-const MATRIX_OPTIONS: &[OptionSpec] = &[FOLLOW, COUNTRIES];
+const MATRIX_OPTIONS: &[OptionSpec] = &[FOLLOW, COUNTRIES, ROLE];
 
 fn progress_scale() -> Scale {
     Scale::sequential(Format::WholePercent).fixed(Fixed::ZERO, Fixed::integer(100))
@@ -41,10 +45,39 @@ pub const MATRIX_LOOK: MatrixLook = MatrixLook {
     unread: NO_ATTEMPT,
     unheld: UNHELD,
     rank: None,
+    facts: &[COL_STARTED, COL_BROKEN_AT],
 };
 
+fn day_of(value: &Value) -> TextValue {
+    match (value.measured().and_then(|h| i32::try_from(h.trunc()).ok()), value) {
+        (Some(hour), _) => Text::new(widget_core::date::format_day(hour)).map_or_else(|_| TextValue::NotRecorded(reason(NO_SLOT)), TextValue::Known),
+        (None, Value::NotApplicable(why)) => TextValue::NotApplicable(why.clone()),
+        (None, Value::Pending(why)) => TextValue::Pending(why.clone()),
+        (None, other) => TextValue::NotRecorded(other.reason().cloned().unwrap_or_else(|| reason(NO_SLOT))),
+    }
+}
+
+fn dated(state: &State) -> State {
+    let t = &state.table;
+    let (Some(started), Some(broken)) = (t.column(COL_STARTED), t.column(COL_BROKEN_AT)) else { return state.clone() };
+    let mut table = Table::new(t.columns().to_vec());
+    for row in t.rows() {
+        let mut cells = row.cells.clone();
+        for c in [started, broken] {
+            cells[c] = match &cells[c] {
+                Cell::Value(Value::NotApplicable(_)) if c == broken => Cell::Empty,
+                Cell::Value(v) => Cell::Text(day_of(v)),
+                other => other.clone(),
+            };
+        }
+        let _ = table.push(row.key.clone(), cells);
+    }
+    State { table, missing: state.missing.clone(), population: state.population.clone() }
+}
+
 pub fn project_matrix(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MatrixModel>, String> {
-    matrix(&MATRIX_LOOK, options, state, beside, hour)
+    let chosen = if options.choice(ROLE.name) == "target" { Chosen::Columns } else { Chosen::Rows };
+    matrix_of(&MATRIX_LOOK, chosen, Ranking::Look, options, &dated(state), beside, hour)
 }
 
 fn slot_of(cell: &Cell) -> Option<u32> {
@@ -100,6 +133,8 @@ struct Row {
     pct: Option<Fixed>,
     owner_sort: String,
     target_sort: String,
+    started: TextValue,
+    broke: Option<(Option<i32>, TextValue)>,
 }
 
 fn sort_key(who: &Who, fallback: &str) -> String {
@@ -118,6 +153,8 @@ pub fn project_ciphers(options: &Options, state: &State, _population: &Populatio
     let amount_col = col(COL_AMOUNT)?;
     let threshold_col = col(COL_THRESHOLD)?;
     let bonus_col = col(COL_BONUS_DAYS)?;
+    let started_col = col(COL_STARTED)?;
+    let broken_col = col(COL_BROKEN_AT)?;
 
     let labels = Labels::of(beside);
     let chosen = options.countries(COUNTRIES.name);
@@ -151,7 +188,17 @@ pub fn project_ciphers(options: &Options, state: &State, _population: &Populatio
         };
         let pct = progress.measured();
         let note = note_of(&status, &amount, &threshold, &bonus_days);
-        rows.push(Row { key: row.key.as_str().to_owned(), bucket, owner, target, status, progress, note, pct, owner_sort, target_sort });
+        let seen = |c: usize| state.table.cell(at, c).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(NO_SLOT)));
+        let started = day_of(&seen(started_col));
+        let broke = (bucket == Bucket::Broken).then(|| {
+            let at = seen(broken_col);
+            (at.measured().and_then(|h| i32::try_from(h.trunc()).ok()), day_of(&at))
+        });
+        let status = match &broke {
+            Some((_, TextValue::Known(day))) => Text::new(format!("{STATUS_BROKEN} {}", day.as_str())).map_or(status, TextValue::Known),
+            _ => status,
+        };
+        rows.push(Row { key: row.key.as_str().to_owned(), bucket, owner, target, status, progress, note, pct, owner_sort, target_sort, started, broke });
     }
 
     let mut b = MeterBuilder::new(hour, "Decryption", Format::WholePercent);
@@ -170,9 +217,10 @@ pub fn project_ciphers(options: &Options, state: &State, _population: &Populatio
             continue;
         }
         group.sort_by(|a, b| {
-            a.pct
-                .is_none()
-                .cmp(&b.pct.is_none())
+            let broke = |r: &Row| r.broke.as_ref().and_then(|(hour, _)| *hour);
+            broke(b)
+                .cmp(&broke(a))
+                .then_with(|| a.pct.is_none().cmp(&b.pct.is_none()))
                 .then_with(|| b.pct.cmp(&a.pct))
                 .then_with(|| a.owner_sort.cmp(&b.owner_sort))
                 .then_with(|| a.target_sort.cmp(&b.target_sort))
@@ -182,7 +230,10 @@ pub fn project_ciphers(options: &Options, state: &State, _population: &Populatio
         b.section(key, TextValue::Known(Text::new(title).expect("fixed section title")))
             .count(TextValue::Known(Text::new(count_text.as_str()).expect("non-empty count")));
         for row in group {
-            let meter = b.pair(&row.key, row.owner.clone(), row.target.clone(), row.progress.clone(), max.clone()).sub(row.status.clone());
+            let mut meter = b.pair(&row.key, row.owner.clone(), row.target.clone(), row.progress.clone(), max.clone()).sub(row.status.clone()).fact(STARTED, row.started.clone());
+            if let Some((_, day)) = &row.broke {
+                meter = meter.fact(BROKEN, day.clone());
+            }
             if let Some(note) = &row.note {
                 meter.note(note.clone());
             }

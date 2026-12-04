@@ -300,11 +300,19 @@ fn empty(b: &mut TimelineBuilder, dark: bool) {
     b.empty(Text::new(sentence).expect("a fixed sentence"));
 }
 
-fn project_wars(_options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimelineModel>, String> {
+fn chosen_keys(options: &Options, countries: &Labels) -> Vec<String> {
+    match (options.country(views::common::COUNTRY.name), countries.tenancy()) {
+        (Some(tag), Some(tenancy)) => tenancy.countries(tag).iter().map(|&country| format!("c:{}", tenancy.id(country))).collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn project_wars(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimelineModel>, String> {
     let Replayed { runs, gaps, first, hour, dark } = replay(slice, hour)?;
     let countries = Labels::of(beside);
     let book = Book::of(beside);
     let wars = entries(&runs, &countries, hour);
+    let chosen = chosen_keys(options, &countries);
     let mut b = TimelineBuilder::new(hour, first);
     if wars.is_empty() {
         empty(&mut b, dark);
@@ -318,7 +326,8 @@ fn project_wars(_options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i3
         let at = if war.ongoing { hour } else { war.last };
         let Oriented { order, titles } = oriented(entry.and_then(|entry| entry.attacks));
         let ends = entry.map_or(&[][..], |entry| entry.ends.as_slice());
-        let viewpoint = entry.and_then(|entry| entry.viewpoint);
+        let picked = war.sides.iter().flatten().find(|member| chosen.contains(&member.key)).map(|member| member.slot);
+        let viewpoint = picked.or_else(|| entry.and_then(|entry| entry.viewpoint));
         let leads = order.map(|side| {
             let joined: Vec<(u32, i32)> = war.sides[side].iter().map(|member| (member.slot, member.first)).collect();
             war_overview::side_lead(&joined, viewpoint, ends)
@@ -483,7 +492,7 @@ pub static GANTT: View = View {
     label: "Wars",
     family: Family::Timeline,
     reads: READS,
-    options: &[],
+    options: &[views::common::COUNTRY],
     choose: None,
     program: Program::Timeline(Stepping { project: project_wars, step: step_wars, trailing: |_| None }),
 };

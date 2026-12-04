@@ -9,6 +9,7 @@ use widget_core::{Drawn, Fade, Out, Projection, Shown, Stack, StackItem, Window}
 
 use crate::layout::{ChartLayout, ChartTarget, EndLabel, LinePlace, Raw, axis_key, chunk_origin, split, uneven};
 use crate::model::{Composition, Form, TimeChartModel, Trace, composition};
+use crate::months::{MonthSlot, MonthsPlace};
 
 fn window(l: &ChartLayout, origin: f32) -> Window {
     Window { px: (l.plot.x0, l.plot.x1), data: Tween::new(l.window, l.window_next), origin }
@@ -218,6 +219,114 @@ fn declare_all(l: &ChartLayout, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) -> Slo
     Slots { ticks, overlays, clip, times, lines, tails, stack, tlabels, lane, icons, labels, dots, cross, halos }
 }
 
+fn tick_slots(l: &ChartLayout, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) -> Vec<Key> {
+    let st = &cx.styles.time_chart;
+    let plot = l.plot;
+    l.y_ticks
+        .iter()
+        .map(|(d, _)| {
+            let v = l.scale.y(d.to_f64() as f32);
+            out.project(Projection { key: tick_key(d), x: None, y: Some((axis_key(), (plot.y1, plot.y0))), point: None, fade: Some(Fade { at: Point::new(0.0, v), band: plot, px: st.tick_fade, top: true, sides: false }), opacity: 1.0 });
+            tick_key(d)
+        })
+        .collect()
+}
+
+fn month_marks(model: &TimeChartModel, l: &ChartLayout, m: &MonthsPlace, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
+    let st = &cx.styles.time_chart;
+    let plot = l.plot;
+    out.domain(l.domain);
+    let ticks_at = tick_slots(l, cx, out);
+    let clip = out.b.clip(plot);
+    let bars = Key::of(("tc", "months"));
+    out.project(Projection { key: bars, x: None, y: Some((axis_key(), (plot.y1, plot.y0))), point: None, fade: None, opacity: 1.0 });
+    out.still();
+    out.group(Key::of(("tc", "g", "ticks")), l.stamps.ticks, |out| ticks(l, &ticks_at, cx, out));
+    out.b.set_clip(clip);
+    out.still();
+    let hovered = l.hover.as_ref().and_then(|h| m.slot_of(h.hour));
+    if let Some(s) = hovered {
+        out.area(ChartTarget::Hour(m.hour_of(s)), Rect::new(s.x0, plot.y0, s.x1, plot.y1));
+    }
+    out.area(ChartTarget::Plot, plot);
+    if let Some(s) = hovered {
+        let band = Rect::new(s.x0, plot.y0, s.x1, plot.y1);
+        out.group(Key::of(("tc", "g", "month-hover")), l.stamps.hover, |out| {
+            out.still();
+            out.b.rect(Key::of(("tc", "month-hover")), band, &RectStyle::fill(cx.ink(st.crosshair).with_alpha(st.month_hover_opacity)));
+        });
+    }
+    for s in &m.slots {
+        out.group(Key::of(("tc", "g", "month", s.months.0, s.months.1)), s.stamp, |out| month_slot(m, s, l, bars, cx, out));
+    }
+    out.still();
+    if let Some(words) = &l.unread {
+        out.group(Key::of(("tc", "g", "unread")), l.stamps.unread, |out| unread(l, words, cx, out));
+    }
+    out.b.set_clip(ClipId::WIDGET);
+    out.group(Key::of(("tc", "g", "month-labels")), m.labels, |out| {
+        out.still();
+        for (s, label) in m.slots.iter().filter_map(|s| Some((s, s.label.as_ref()?))) {
+            let ink = cx.ink(if label.major { st.major_tick_ink } else { st.tick_ink });
+            let y = baseline(l.axis_band.y0, l.axis_band.height(), &label.shaped);
+            out.b.text(Key::of(("tc", "month-label", s.months.0)), Point::new((label.centre - f32::midpoint(label.shaped.width, 0.0)).round(), y), &label.shaped, ink);
+        }
+    });
+    if let Some((rect, entries, placed)) = &l.legend {
+        out.group(Key::of(("tc", "g", "legend")), l.stamps.legend, |out| legend_entries(out, *rect, entries, placed, model.spec().unit.as_deref(), cx));
+    }
+    month_semantics(model, l, m, out);
+}
+
+fn month_slot(m: &MonthsPlace, s: &MonthSlot, l: &ChartLayout, bars: Key, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
+    let st = &cx.styles.time_chart;
+    let plot = l.plot;
+    let cols = &m.cols[s.cols.0..=s.cols.1];
+    let column = Rect::new(s.bar.0, plot.y0, s.bar.1, plot.y1);
+    let key = Key::of(("tc", "month", s.months.0, s.months.1));
+    if let Some(dark) = cols.iter().find_map(|c| c.dark.clone()) {
+        out.still();
+        out.owned(ChartTarget::Gap(dark), Reach::EXACT, |out| out.b.hatch(key.child("gap"), column, &hatch(cx, 0.0)));
+        return;
+    }
+    let col = &cols[0];
+    if s.folded() || !col.read {
+        out.still();
+        out.b.rect(key.child("unread"), column, &RectStyle::fill(cx.ink(cx.styles.missing.hatch_ground)));
+        return;
+    }
+    out.b.select_slot(bars);
+    let faded = if col.open { st.month_partial_opacity } else { 1.0 };
+    for (i, p) in col.parts.iter().enumerate().filter(|(_, p)| p.hi > p.lo) {
+        out.b.band(key.child(i), s.bar, BandEdges { a0: p.hi, a1: p.lo, b0: p.hi, b1: p.lo }, &BandStyle::solid(p.colour.with_alpha(p.opacity * faded)));
+    }
+}
+
+fn month_semantics(model: &TimeChartModel, l: &ChartLayout, m: &MonthsPlace, out: &mut Out<ChartTarget>) {
+    let spec = model.spec();
+    let (Some(first), Some(last)) = (m.cols.first(), m.cols.last()) else { return };
+    let name = format!("{}: {} series, {}", spec.measure, l.lines.len(), crate::months::span_title(first, last));
+    let chart = out.node(Node::new(Key::of(("tc", "chart")), Role::Chart, l.plot).name(name).hour(l.hour));
+    for line in &l.lines {
+        let mut node = Node::new(Key::of(("tc", "series-node", line.key.as_str())), Role::Series, l.plot).parent(chart).name(line.spoken.name.clone()).value(line.spoken.printed.clone(), line.spoken.spoken.clone());
+        if let Some(h) = line.spoken.hour {
+            node = node.hour(h);
+        }
+        out.node(node);
+    }
+    let Some(h) = &l.hover else { return };
+    let Some(s) = m.slot_of(h.hour) else { return };
+    let key = h.nearest.clone().or_else(|| l.lines.first().map(|x| x.key.clone()));
+    if let Some(key) = key
+        && let Some(said) = crate::facts::said_at(model, &key, m.hour_of(s))
+    {
+        let who = l.line(&key).map_or_else(String::new, |x| x.spoken.name.clone());
+        let when = if s.folded() { crate::months::span_title(&m.cols[s.cols.0], &m.cols[s.cols.1]) } else { crate::months::title(&m.cols[s.cols.0]) };
+        let (printed, spoken) = said.node();
+        out.node(Node::new(Key::of(("tc", "point")), Role::Point, Rect::new(s.x0, l.plot.y0, s.x1, l.plot.y1)).parent(chart).name(format!("{who}, {when}")).value(printed, spoken).hour(said.at));
+    }
+}
+
 fn tick_key(d: &scene_marks::motion::Decimal) -> Key {
     Key::of(("tc", "ytick", d.units, d.scale))
 }
@@ -232,10 +341,14 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, cx: &Ctx<'_>, out: &mut Ou
         nothing("time-chart", model.hour(), &said, l.body, cx, out);
         return;
     }
+    if let Some(m) = &l.months {
+        month_marks(model, l, m, cx, out);
+        return;
+    }
     let slots = declare_all(l, cx, out);
     let plot = l.plot;
     let stamps = &l.stamps;
-    out.group(Key::of(("tc", "g", "ticks")), stamps.ticks, |out| ticks(l, &slots, cx, out));
+    out.group(Key::of(("tc", "g", "ticks")), stamps.ticks, |out| ticks(l, &slots.ticks, cx, out));
     out.b.set_clip(slots.clip);
     if let Some(slot) = slots.overlays {
         out.group(Key::of(("tc", "g", "overlays")), stamps.overlays, |out| overlays(l, slot, cx, out));
@@ -388,10 +501,10 @@ fn overlays(l: &ChartLayout, slot: Key, cx: &Ctx<'_>, out: &mut Out<ChartTarget>
     }
 }
 
-fn ticks(l: &ChartLayout, slots: &Slots, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
+fn ticks(l: &ChartLayout, slots: &[Key], cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
     let st = &cx.styles.time_chart;
     let plot = l.plot;
-    for ((d, label), slot) in l.y_ticks.iter().zip(&slots.ticks) {
+    for ((d, label), slot) in l.y_ticks.iter().zip(slots) {
         out.b.select_slot(*slot);
         let v = l.scale.y(d.to_f64() as f32);
         let key = tick_key(d);
@@ -1233,6 +1346,28 @@ pub fn drawn(model: &TimeChartModel, l: &ChartLayout) -> Vec<Drawn> {
             out.push(d);
         }
     };
+    if let Some(m) = &l.months {
+        for s in &m.slots {
+            for c in &m.cols[s.cols.0..=s.cols.1] {
+                match &c.dark {
+                    Some(gap) => add(gap.as_str(), "gap", Shown::Missing),
+                    None if !c.read || s.folded() => add("month", "column", Shown::Missing),
+                    None => {
+                        for p in &c.parts {
+                            add(p.key.as_str(), "month", Shown::Exact);
+                        }
+                    }
+                }
+            }
+        }
+        if l.unread.is_some() {
+            add("plot", "history", Shown::Missing);
+        }
+        if let Some(shown) = l.legend_hidden.filter(|_| l.legend.is_some()) {
+            add("legend", "more", shown);
+        }
+        return out;
+    }
     let mut scratch = Scratch::default();
     for &(c, ..) in &l.stamps.chunks {
         match l.form {

@@ -20,6 +20,13 @@ pub const SCOPE: ParamSpec = ParamSpec {
     meaning: "Which spending to split: military factories by source (land, air), equipment type and design; dockyards by equipment type and design, without refits; military factories on air or on land equipment by purpose, equipment type and design; or dockyards by purpose (new ships, refits), equipment type and design",
 };
 
+pub const REFITS: ParamSpec = ParamSpec {
+    name: "refits",
+    choices: &["without", "with"],
+    default: "without",
+    meaning: "Whether the military factories and dockyards scopes count refits and conversions: with them, refit lines sit under their equipment type and design and the whole is all IC spent; the purpose scopes always show refits as their own purpose",
+};
+
 const SPENT: ColumnSpec = ColumnSpec::new(parts::VALUE, CellKind::Value, "IC spent since the recording began counting the country's production (ProductionTotals.spent), five decimals")
     .label("Used")
     .decimals(5)
@@ -29,14 +36,14 @@ const COLUMNS: [ColumnSpec; 8] = parts::columns(SPENT);
 
 pub static SPENDING: Descriptor = Descriptor {
     name: "production.spending",
-    version: 3,
+    version: 4,
     title: "Production spending",
     shape: Shape::Table,
     key: "A parts table: the owner's whole (TAG#slot), its first level (TAG#slot/source or purpose), the equipment type under it (TAG#slot/first/type) and the design under that (TAG#slot/first/type/design)",
     columns: &COLUMNS,
     cadence: Cadence::Hourly,
     content: true,
-    params: &[SCOPE],
+    params: &[SCOPE, REFITS],
     missing: "The hour is refused, naming the table, while who holds each tag, ProductionTotals, ProductionCountryTotals or ProductionCoverage is not complete. A country whose production totals are not recorded, or whose spending the recording marks unknown from an hour, is not recorded with that reason; a design whose spending is not recorded is not recorded with the recorded reason, and its parents are lower bounds. A design whose equipment type is not recorded sits under \"Type not resolved\", and then which factories spent the whole is not recorded. Names the recording cannot give are partial or not recorded with their reason",
 };
 
@@ -81,7 +88,8 @@ pub static DATASET: Dataset = Dataset {
     series: false,
     open: |instance, facts| {
         let scope = Scope::of(instance.params.get(SCOPE.name).unwrap_or(SCOPE.default));
-        fold::lent(Spending::new(scope, Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs)
+        let refits = scope.purposed() || instance.params.get(REFITS.name) == Some("with");
+        fold::lent(Spending::new(scope, refits, Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs)
     },
 };
 
@@ -313,6 +321,7 @@ pub(crate) fn design_part(designs: &mut Designs, at: &Hour<'_>, holders: &Holder
 
 pub struct Spending {
     scope: Scope,
+    refits: bool,
     names: Arc<Names>,
     designs: Designs,
     kinds: Kinds,
@@ -322,8 +331,8 @@ pub struct Spending {
 }
 
 impl Spending {
-    fn new(scope: Scope, names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
-        Spending { scope, designs: Designs::new(Arc::clone(&names), Arc::clone(&definitions), FIRST), names, kinds: Kinds::new(), fields: Fields::new(), shown: Shown::new(tree::columns(&COLUMNS)), refused: true }
+    fn new(scope: Scope, refits: bool, names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
+        Spending { scope, refits, designs: Designs::new(Arc::clone(&names), Arc::clone(&definitions), FIRST), names, kinds: Kinds::new(), fields: Fields::new(), shown: Shown::new(tree::columns(&COLUMNS)), refused: true }
     }
 
     fn refuse(&mut self, why: &str) {
@@ -359,7 +368,7 @@ impl Spending {
         for (_, key) in countries.rows() {
             out.entry(key as u32).or_default();
         }
-        let refits = self.scope.purposed();
+        let refits = self.refits;
         for (&id, country) in &mut out {
             let row = countries.find(u128::from(id));
             let context = match (row, lines_unknown) {
@@ -388,7 +397,7 @@ impl Spending {
             }
             let context = country.context.unwrap_or(Context::NotShown);
             for line in &country.lines {
-                if !scope.purposed() && line.purpose == OutputPurpose::Refit {
+                if !self.refits && line.purpose == OutputPurpose::Refit {
                     continue;
                 }
                 if !scope.holds(self.kinds.domain(&definitions, line.variant)) {

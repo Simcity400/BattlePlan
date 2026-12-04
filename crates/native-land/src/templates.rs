@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, reason};
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, ParamSpec, Shape, Shown, State};
 use replay_data::rows::{DivisionEquipmentCountRow, TableId, TemplateGrids, TemplateSettings, TemplateSubunit};
 use widget_core::model::{Cell, Column, RowKey};
 use widget_core::{Bound, Fixed, Format, Text, TextValue, Value};
@@ -18,7 +18,7 @@ const NONE_OF_PART: &str = "The template has none";
 pub const COUNTRY: ColumnSpec = ColumnSpec::new("country", CellKind::Text, "The tag of the country that owns the template, as world.countries shows it (TAG, or TAG#slot where a tag is held by more than one slot)").label("Country");
 pub const NAME: ColumnSpec = ColumnSpec::new("name", CellKind::Text, "The template's name: its recorded name, or else its localisation key named through the recording's localisation, the owner's own key first; the key with the reason when the recording holds neither").label("Template");
 pub const COUNTER: ColumnSpec = ColumnSpec::new("counter", CellKind::Art, "The template's counter: its custom icon, or else its priority unit's icon, drawn from the installed game; empty when the recording names neither");
-pub const FIELDED: ColumnSpec = ColumnSpec::new("fielded", CellKind::Value, "Divisions of the template the recorder counted for its owner, expeditionary divisions counting for the country that sent them (DivisionEquipmentByTemplate.divisions); zero when it counted none").label("Fielded").unit("divisions");
+pub const FIELDED: ColumnSpec = ColumnSpec::new("fielded", CellKind::Value, "Divisions of the template the recorder counted for its owner (DivisionEquipmentByTemplate.divisions), expeditionary divisions counting for the country that sent them or, with count=host, for the one hosting them; zero when it counted none").label("Fielded").unit("divisions");
 pub const BATTALIONS: ColumnSpec = ColumnSpec::new("battalions", CellKind::Text, "The template's line battalions with their counts, then its support companies, named through the recording's localisation; partial with the reason when a sub-unit is not named").label("Battalions");
 pub const WIDTH: ColumnSpec = ColumnSpec::new("width", CellKind::Value, "The template's base combat width as the game holds it, five decimals").label("Base combat width").decimals(5);
 pub const PRIORITY: ColumnSpec = ColumnSpec::new("priority", CellKind::Text, "The template's reinforcement priority as the recording's localisation names it").label("Priority");
@@ -38,14 +38,14 @@ pub const COLUMNS: [ColumnSpec; 17] = [COUNTRY, NAME, COUNTER, FIELDED, BATTALIO
 
 pub static TEMPLATES: Descriptor = Descriptor {
     name: "land.templates",
-    version: 2,
+    version: 3,
     title: "Division templates",
     shape: Shape::Table,
     key: "The template's recorded id; one row for every division template whose owner a slot holds",
     columns: &COLUMNS,
     cadence: Cadence::Hourly,
     content: true,
-    params: &[],
+    params: &[ParamSpec { name: "count", choices: &["owner", "host"], default: "owner", meaning: "Whether expeditionary divisions count for the country that owns them or the one hosting them" }],
     missing: "A reading the recording does not hold is not recorded with its reason, never zero: fielded divisions while the division counts are not complete or some division's country has no recorded link, composition, width, priority, roster order and obsolete mark while the template's composition or settings were not read. A template whose owner has no recorded link, or no slot holds, is counted as not placed; the hour is refused, naming why, while DivisionTemplates or CountryLinks is not complete or who holds each tag is not known",
 };
 
@@ -74,7 +74,10 @@ pub static DATASET: Dataset = Dataset {
     stored: Stored::Chain,
     seed: Seed::HourBefore,
     series: false,
-    open: |_, facts| fold::lent(Templates::new(Arc::clone(&facts.names)), facts, DATASET.inputs),
+    open: |instance, facts| {
+        let side = if instance.params.get("count") == Some("host") { DivisionEquipmentCountRow::HOST } else { DivisionEquipmentCountRow::OWNER };
+        fold::lent(Templates::counting(side, Arc::clone(&facts.names)), facts, DATASET.inputs)
+    },
 };
 
 pub const UNPLACED: &str = "Some templates are not listed: their country has no recorded link, or no slot holds it, at this hour";
@@ -87,16 +90,16 @@ const NO_SETTINGS: &str = "The template's settings were not recorded at this hou
 const REFUSED_SETTINGS: &str = "The template's settings were refused at capture";
 const UNNAMED_UNIT: &str = "A sub-unit's name was not recorded";
 
-pub fn owner_key(slot: u32) -> u128 {
-    (u128::from(slot) << 8) | u128::from(DivisionEquipmentCountRow::OWNER)
+pub fn count_key(slot: u32, side: u8) -> u128 {
+    (u128::from(slot) << 8) | u128::from(side)
 }
 
-pub fn template_key(slot: u32, template: u64) -> u128 {
-    (u128::from(slot) << 72) | (u128::from(DivisionEquipmentCountRow::OWNER) << 64) | u128::from(template)
+pub fn template_key(slot: u32, side: u8, template: u64) -> u128 {
+    (u128::from(slot) << 72) | (u128::from(side) << 64) | u128::from(template)
 }
 
-fn owned_template(key: u128) -> Option<(u32, u64)> {
-    (((key >> 64) & 0xff) as u8 == DivisionEquipmentCountRow::OWNER).then_some(((key >> 72) as u32, key as u64))
+fn counted_template(key: u128, side: u8) -> Option<(u32, u64)> {
+    (((key >> 64) & 0xff) as u8 == side).then_some(((key >> 72) as u32, key as u64))
 }
 
 pub struct Unit {
@@ -152,6 +155,7 @@ pub fn priority(names: &Names, priority: i32) -> TextValue {
 }
 
 pub struct Templates {
+    side: u8,
     names: Arc<Names>,
     shown: Shown<u64>,
     owners: HashMap<u64, u32>,
@@ -170,12 +174,17 @@ pub struct Templates {
 
 impl Templates {
     pub fn new(names: Arc<Names>) -> Self {
+        Self::counting(DivisionEquipmentCountRow::OWNER, names)
+    }
+
+    pub fn counting(side: u8, names: Arc<Names>) -> Self {
         let columns = COLUMNS.iter().map(|c| match c.key {
             "width" => Column::new(c.key, c.label).format(Format::Width),
             _ if matches!(c.kind, CellKind::Value) => Column::new(c.key, c.label).format(Format::Integer),
             _ => Column::new(c.key, c.label),
         });
         Self {
+            side,
             names,
             shown: Shown::new(columns.collect()),
             owners: HashMap::new(),
@@ -231,10 +240,10 @@ impl Templates {
                 return Value::NotRecorded(reason(&format!("Divisions were not counted at this hour: {}", table.refusal(id))));
             }
         }
-        if counts.find(owner_key(slot)).is_some_and(|row| counts.number(self.unresolved, row).unwrap_or(0) != 0) {
+        if counts.find(count_key(slot, self.side)).is_some_and(|row| counts.number(self.unresolved, row).unwrap_or(0) != 0) {
             return Value::NotRecorded(reason(UNLINKED_DIVISION));
         }
-        match by.find(template_key(slot, template)) {
+        match by.find(template_key(slot, self.side, template)) {
             None => Value::Zero,
             Some(row) => template::count(by.number(self.divisions, row), NOT_COUNTED),
         }
@@ -381,9 +390,9 @@ impl Fold for Templates {
             dirty.extend(self.unplaced.iter().copied());
         } else {
             dirty.extend(keys(&roster).chain(keys(&at.input(ICONS))).map(|key| key as u64));
-            dirty.extend(keys(&at.input(BY_TEMPLATE)).filter_map(owned_template).map(|(_, template)| template));
+            dirty.extend(keys(&at.input(BY_TEMPLATE)).filter_map(|key| counted_template(key, self.side)).map(|(_, template)| template));
             for key in keys(&at.input(COUNTS)) {
-                if (key & 0xff) as u8 == DivisionEquipmentCountRow::OWNER {
+                if (key & 0xff) as u8 == self.side {
                     dirty.extend(self.by_slot.get(&((key >> 8) as u32)).into_iter().flatten().copied());
                 }
             }

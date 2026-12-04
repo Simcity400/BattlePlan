@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use dataset::State;
@@ -12,8 +12,10 @@ use widget_core::model::{Cell, Paint, Valid};
 use widget_core::{Fixed, Format, NumberFormat, Text, TextValue, Value};
 
 use crate::choices::{PICKED_REGIONS, STRATEGIC_REGIONS, picked};
+use crate::region_wings::REGION_WINGS;
 use crate::superiority::{COL_ENEMY, COL_FRIENDLY, COL_NAME, COL_REGION, COL_VIEWER, SCORE_MISSING, SUPERIORITY};
-use crate::superiority_sides::{self, COL_FACTION, COL_SCORE, COL_SIDE, COL_SIDE_NAME, COL_SIDE_PAINT, SIDE_SCORE_UNKNOWN, SUPERIORITY_SIDES};
+use crate::superiority_sides::{self, COL_EXCLUDED, COL_FACTION, COL_SCORE, COL_SIDE, COL_SIDE_NAME, COL_SIDE_PAINT, SIDE_SCORE_UNKNOWN, SIDES_OPTION, SUPERIORITY_SIDES};
+use crate::theatres::{THEATRE_REGIONS, THEATRES, THEATRES_OPTION, regions_of_chosen};
 
 pub const MODE: OptionSpec = OptionSpec {
     name: "mode",
@@ -32,18 +34,24 @@ pub const READS: &[Read] = &[
     LABELS,
     Read { dataset: &SUPERIORITY_SIDES, params: &[] },
     Read { dataset: &STRATEGIC_REGIONS, params: &[] },
+    Read { dataset: &REGION_WINGS, params: &[] },
+    Read { dataset: &THEATRES, params: &[] },
+    Read { dataset: &THEATRE_REGIONS, params: &[] },
 ];
-pub const OPTIONS: &[OptionSpec] = &[MODE, PICKED_REGIONS, ORDER, COUNTRY];
+pub const OPTIONS: &[OptionSpec] = &[MODE, SIDES_OPTION, THEATRES_OPTION, PICKED_REGIONS, ORDER, COUNTRY];
 
-pub(crate) fn region_label(beside: &Beside<'_>, region: u32) -> TextValue {
-    let named = match beside.of(&STRATEGIC_REGIONS) {
+pub(crate) fn strategic_name(beside: &Beside<'_>, region: u32) -> Option<TextValue> {
+    match beside.of(&STRATEGIC_REGIONS) {
         Some(Side::Read(state)) => state.table.position(&widget_core::model::RowKey::from(region.to_string().as_str())).and_then(|row| match state.table.cell(row, 0) {
             Cell::Text(text) => Some(text.clone()),
             _ => None,
         }),
         _ => None,
-    };
-    named.unwrap_or_else(|| match Text::new(format!("Region {region}")) {
+    }
+}
+
+pub(crate) fn region_label(beside: &Beside<'_>, region: u32) -> TextValue {
+    strategic_name(beside, region).unwrap_or_else(|| match Text::new(format!("Region {region}")) {
         Ok(text) => TextValue::Partial { text, reason: reason("The recording's strategic regions do not name this region at this hour"), bound: widget_core::Bound::Partial },
         Err(_) => TextValue::NotRecorded(reason("The recording's strategic regions do not name this region at this hour")),
     })
@@ -64,8 +72,46 @@ pub(crate) fn pin_first<T>(entries: &mut Vec<T>, picked: &[u32], region_of: impl
     *entries = pinned;
 }
 
+const NO_WINGS_READ: &str = "This view reads no air wings by region (air.region-wings).";
+
+pub(crate) fn wings_text(beside: &Beside<'_>, region: u32) -> TextValue {
+    let state = match beside.of(&REGION_WINGS) {
+        None => return TextValue::NotRecorded(reason(NO_WINGS_READ)),
+        Some(Side::Without(why)) => return TextValue::NotRecorded(reason(why)),
+        Some(Side::Read(state)) => state,
+    };
+    if let Some(why) = &state.missing {
+        return TextValue::NotRecorded(reason(why));
+    }
+    let count = match state.table.position(&widget_core::model::RowKey::from(region.to_string().as_str())) {
+        None => Value::Zero,
+        Some(row) => value_cell(state.table.cell(row, 0)),
+    };
+    match count.measured() {
+        Some(wings) => {
+            let printed = widget_core::fact::printed(&Value::known(wings), &Format::Integer).drawn;
+            known_text(&format!("{printed} air {}", if wings == Fixed::from(1) { "wing" } else { "wings" }))
+        }
+        None => TextValue::NotRecorded(count.reason().cloned().unwrap_or_else(|| reason(SCORE_MISSING))),
+    }
+}
+
+fn readout(state: TextValue, beside: &Beside<'_>, region: u32) -> Readout {
+    Readout { note: Some(wings_text(beside, region)), ..Readout::of(state) }
+}
+
 fn no_activity() -> TextValue {
     TextValue::NotApplicable(reason("No air activity"))
+}
+
+pub const OUTSIDE_THEATRES: &str = "Outside selected air theatres";
+const NO_SELECTED_SIDE: &str = "No selected side has a score";
+
+fn quiet_state(theatres: Option<&BTreeSet<u32>>, region: u32) -> TextValue {
+    match theatres {
+        Some(regions) if !regions.contains(&region) => TextValue::NotApplicable(reason(OUTSIDE_THEATRES)),
+        _ => no_activity(),
+    }
 }
 pub const CHOOSE_PROMPT: &str = "Choose a country to see air superiority from its viewpoint";
 pub const NO_COUNTRIES_READ: &str = "This view reads no country names (world.countries), so the chosen country cannot be resolved.";
@@ -169,7 +215,7 @@ struct ViewpointEntry {
     state: TextValue,
 }
 
-fn project_viewpoint(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+fn project_viewpoint(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32, theatres: Option<&BTreeSet<u32>>) -> Result<Valid<BarsModel>, String> {
     if let Some(why) = &state.missing {
         return Err(why.to_string());
     }
@@ -184,6 +230,9 @@ fn project_viewpoint(options: &Options, state: &State, population: &Population, 
             continue;
         }
         let Some(region) = u32_cell(state.table.cell(row, region_col)) else { continue };
+        if theatres.is_some_and(|regions| !regions.contains(&region)) {
+            continue;
+        }
         let name = match state.table.cell(row, name_col) {
             Cell::Text(text) => text.clone(),
             _ => TextValue::NotRecorded(reason("The air.superiority table holds no region name for this row")),
@@ -233,7 +282,7 @@ fn project_viewpoint(options: &Options, state: &State, population: &Population, 
         whole: Value::Zero,
         friendly: Value::Zero,
         enemy: Value::Zero,
-        state: no_activity(),
+        state: quiet_state(theatres, region),
     });
 
     let friendly_paint = viewer.paint.unwrap_or(Paint::Series(0));
@@ -241,7 +290,7 @@ fn project_viewpoint(options: &Options, state: &State, population: &Population, 
     let parts = [PartSpec::new(PART_FRIENDLY, viewer.label, friendly_paint), PartSpec::new(PART_ENEMY, ENEMIES, enemy_paint)];
     let mut b = BarsBuilder::shares(hour, "Air superiority score", Format::Number(NumberFormat::new(2)), &parts);
     b.unit("air score").empty("No active air regions at this date.");
-    b.readout_header("State");
+    b.readout_header("State").noted();
     if let Some(why) = &population.refused {
         b.unranked(why.as_str());
     } else if entries.iter().any(|entry| !entry.known) {
@@ -254,7 +303,7 @@ fn project_viewpoint(options: &Options, state: &State, population: &Population, 
             entry.whole,
             [(Arc::from(PART_FRIENDLY), entry.friendly), (Arc::from(PART_ENEMY), entry.enemy)],
         )
-        .readout(Readout::of(entry.state));
+        .readout(readout(entry.state, beside, entry.region));
     }
     if let Ok(caption) = Text::new("The chosen country's own reading of friendly and enemy air superiority per region") {
         b.caption(TextValue::Known(caption), None);
@@ -280,7 +329,8 @@ struct SideRegion {
     state: TextValue,
 }
 
-fn project_sides(options: &Options, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+fn project_sides(options: &Options, beside: &Beside<'_>, hour: i32, theatres: Option<&BTreeSet<u32>>) -> Result<Valid<BarsModel>, String> {
+    let kept = views::choices::any(options, beside, &SIDES_OPTION)?;
     let sides_state = match beside.of(&SUPERIORITY_SIDES) {
         None => return Err(NO_SIDES_READ.to_owned()),
         Some(Side::Without(why)) => return Err(why.to_string()),
@@ -300,12 +350,16 @@ fn project_sides(options: &Options, beside: &Beside<'_>, hour: i32) -> Result<Va
     let side_paint_col = col(COL_SIDE_PAINT)?;
     let score_col = col(COL_SCORE)?;
     let faction_col = col(COL_FACTION)?;
+    let excluded = sides_state.table.column(COL_EXCLUDED).and_then(|c| (0..sides_state.table.len()).find_map(|row| u32_cell(sides_state.table.cell(row, c))));
 
     let mut side_info: HashMap<String, SideMeta> = HashMap::new();
     let mut by_region: BTreeMap<u32, (TextValue, Vec<(String, String, Value)>)> = BTreeMap::new();
 
     for row in 0..sides_state.table.len() {
         let Some(region) = u32_cell(sides_state.table.cell(row, region_col)) else { continue };
+        if theatres.is_some_and(|regions| !regions.contains(&region)) {
+            continue;
+        }
         let region_name = match sides_state.table.cell(row, name_col) {
             Cell::Text(text) => text.clone(),
             _ => TextValue::NotRecorded(reason("The air.superiority-sides table holds no region name for this row")),
@@ -335,6 +389,10 @@ fn project_sides(options: &Options, beside: &Beside<'_>, hour: i32) -> Result<Va
             .cloned()
             .unwrap_or_else(|| Value::NotRecorded(reason(SIDE_SCORE_UNKNOWN)));
 
+        let entry = by_region.entry(region).or_insert_with(|| (region_name, Vec::new()));
+        if side_key != "*" && !kept.holds(&side_key) {
+            continue;
+        }
         if side_key != "*" {
             side_info.entry(side_key.clone()).or_insert_with(|| SideMeta {
                 key: side_key.clone(),
@@ -343,7 +401,7 @@ fn project_sides(options: &Options, beside: &Beside<'_>, hour: i32) -> Result<Va
                 faction,
             });
         }
-        by_region.entry(region).or_insert_with(|| (region_name, Vec::new())).1.push((side_key, side_label, score));
+        entry.1.push((side_key, side_label, score));
     }
 
     let mut ordered_sides: Vec<SideMeta> = side_info.into_values().collect();
@@ -362,6 +420,19 @@ fn project_sides(options: &Options, beside: &Beside<'_>, hour: i32) -> Result<Va
 
     let mut entries = Vec::with_capacity(by_region.len());
     for (region, (name, mut rows)) in by_region {
+        if rows.is_empty() {
+            entries.push(SideRegion {
+                region,
+                name,
+                known: true,
+                lead: f64::INFINITY,
+                total_raw: 0,
+                whole: Value::Zero,
+                parts: Vec::new(),
+                state: TextValue::NotApplicable(reason(NO_SELECTED_SIDE)),
+            });
+            continue;
+        }
         let missing_why = rows.iter().find_map(|(_, _, value)| value.reason().cloned());
         if let Some(why) = missing_why {
             entries.push(SideRegion {
@@ -462,30 +533,35 @@ fn project_sides(options: &Options, beside: &Beside<'_>, hour: i32) -> Result<Va
         total_raw: 0,
         whole: Value::Zero,
         parts: Vec::new(),
-        state: no_activity(),
+        state: quiet_state(theatres, region),
     });
 
     let mut b = BarsBuilder::shares(hour, "Air superiority score", Format::Number(NumberFormat::new(2)), &part_specs);
     b.unit("air score").empty("No active air regions at this date.");
-    b.readout_header("State");
+    b.readout_header("State").noted();
+    if let Some(gone) = &kept.gone {
+        b.warn(gone);
+    }
     if entries.iter().any(|entry| !entry.known) {
         b.unranked(UNRANKED_WHY);
     }
     for entry in entries {
         let parts: Vec<(Arc<str>, Value)> = entry.parts.into_iter().map(|(k, v)| (Arc::from(k.as_str()), v)).collect();
         b.share_row(&entry.region.to_string(), Who::unpainted(entry.name), entry.whole, parts)
-            .readout(Readout::of(entry.state));
+            .readout(readout(entry.state, beside, entry.region));
     }
     if let Ok(caption) = Text::new("Air superiority per war side across active strategic regions") {
-        b.caption(TextValue::Known(caption), None);
+        let right = excluded.filter(|n| *n > 0).map(|n| format!("Excluded sides: {n}"));
+        b.caption(TextValue::Known(caption), right.as_deref());
     }
     b.build().map_err(|e| e.to_string())
 }
 
 pub fn project(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+    let theatres = regions_of_chosen(options, beside)?;
     match options.choice(MODE.name) {
-        "viewpoint" => project_viewpoint(options, state, population, beside, hour),
-        _ => project_sides(options, beside, hour),
+        "viewpoint" => project_viewpoint(options, state, population, beside, hour, theatres.as_ref()),
+        _ => project_sides(options, beside, hour, theatres.as_ref()),
     }
 }
 

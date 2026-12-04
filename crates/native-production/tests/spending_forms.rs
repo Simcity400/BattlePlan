@@ -128,7 +128,7 @@ fn spending_mosaic_and_parts_views_match_their_rings_in_id_shape_and_values() {
 
     let factory_ring = project(&rings::MILITARY_FACTORY, &krr, &air[&2], &Beside::NONE, 2).unwrap();
     for (view, form) in [(&spending_forms::MILITARY_FACTORY_MOSAIC, Form::Mosaic), (&spending_forms::MILITARY_FACTORY_PARTS, Form::Parts)] {
-        assert_eq!(view.sources(&view.options([("equipment".to_owned(), OptionValue::Choice(Arc::from("land")))]).unwrap()).unwrap()[0].to_string(), "production.spending?scope=land");
+        assert_eq!(view.sources(&view.options([("equipment".to_owned(), OptionValue::Choice(Arc::from("land")))]).unwrap()).unwrap()[0].to_string(), "production.spending?refits=without&scope=land");
         assert!(project(view, &[], &air[&2], &Beside::NONE, 2).unwrap_err().contains("Choose a country"));
         assert!(project(view, &[("country", OptionValue::Country(Some(Arc::from("ZZZ"))))], &air[&2], &Beside::NONE, 2).unwrap_err().contains("ZZZ"));
         let model = project(view, &krr, &air[&2], &Beside::NONE, 2).unwrap();

@@ -1,10 +1,19 @@
+use std::sync::Arc;
+
+use dataset::catalogue::PART;
 use dataset::country_series::{CountrySeries, Key, Part};
 use dataset::fold::{HOLDER_TABLES, Input};
+use dataset::rows::reason;
 use dataset::stream::StreamDataset;
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape};
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape, State};
 use replay_data::rows::TableId;
-use views::{Family, Program, Read, View};
-use widget_bars::Bind;
+use views::common::{COUNTRIES, FOLLOW, TOP};
+use views::{Beside, Family, OptionKind, OptionSpec, Options, Population, Program, Read, Side, View};
+use widget_bars::{BarsModel, Bind, Parts};
+use widget_core::Value;
+use widget_core::model::{Cell, Table, Valid};
+
+use crate::nuclear_types::NUCLEAR_TYPES;
 
 pub const ABSENT: &str = "CountryNukeTotals holds no row for this country at this hour";
 
@@ -35,6 +44,37 @@ pub const SERIES: CountrySeries = CountrySeries {
 
 pub static DATASET: StreamDataset = SERIES.dataset(|_, _| SERIES.open());
 
+pub const SHOW_TYPES: OptionSpec = OptionSpec { name: "split", label: "Show weapon types", kind: OptionKind::Toggle { default: true } };
+const RACE_OPTIONS: &[OptionSpec] = &[SHOW_TYPES, TOP, FOLLOW, COUNTRIES];
+const NO_TYPES: &str = "The weapon types of this stockpile were not recorded at this hour";
+
+fn with_types(totals: &Table, types: &State) -> Table {
+    let parts: Vec<usize> = (0..types.table.columns().len()).filter(|&c| types.table.columns()[c].key.starts_with(PART)).collect();
+    let mut columns = totals.columns().to_vec();
+    columns.extend(parts.iter().map(|&c| types.table.columns()[c].clone()));
+    let mut joined = Table::new(columns);
+    let unread = Cell::Value(Value::NotRecorded(reason(types.missing.as_deref().unwrap_or(NO_TYPES))));
+    for row in totals.rows() {
+        let typed = types.table.position(&row.key).filter(|_| types.missing.is_none());
+        let mut cells = row.cells.clone();
+        cells.extend(parts.iter().map(|&c| typed.map_or_else(|| unread.clone(), |at| types.table.cell(at, c).clone())));
+        let _ = joined.push(row.key.clone(), cells);
+    }
+    joined
+}
+
+fn race(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+    let types = match beside.of(&NUCLEAR_TYPES) {
+        Some(Side::Read(types)) if options.toggle(SHOW_TYPES.name) => Some(Arc::clone(types)),
+        _ => None,
+    };
+    let base = if types.is_some() { Bind::race_with_parts(NUKES.key, Parts::Prefix(Arc::from(PART))) } else { Bind::race(NUKES.key) };
+    let bind = Bind { ranks: true, ..views::common::countries(base, options) };
+    let table = types.map_or_else(|| state.table.clone(), |types| with_types(&state.table, &types));
+    let Population { refused, unplaced, breakdown } = population.clone();
+    widget_bars::project_population(&bind, &table, &widget_bars::Population { refused, unplaced, breakdown }, hour).map_err(|e| e.to_string())
+}
+
 pub static RACE: View = View {
     kind: "nuclear-arsenal",
     view: "race",
@@ -42,8 +82,8 @@ pub static RACE: View = View {
     group: "Research",
     label: "Race",
     family: Family::Bars,
-    reads: &[Read { dataset: &NUCLEAR, params: &[] }, views::series::LABELS],
-    options: views::series::OPTIONS,
+    reads: &[Read { dataset: &NUCLEAR, params: &[] }, views::series::LABELS, Read { dataset: &NUCLEAR_TYPES, params: &[] }],
+    options: RACE_OPTIONS,
     choose: None,
-    program: Program::Bars(|o| Bind { ranks: true, ..views::common::countries(Bind::race(NUKES.key), o) }),
+    program: Program::BarsAt(race),
 };

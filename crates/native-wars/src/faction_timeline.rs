@@ -8,7 +8,7 @@ use views::common::COUNTRIES;
 use views::series::{HOLDERS, Holding, Labels};
 use views::{Base, Beside, Family, Gain, OptionKind, OptionSpec, Options, Program, Read, Side, Slice, Stepping, View};
 use widget_core::model::{Column, Darkness, Paint, Table, Valid};
-use widget_core::value::Reason;
+use widget_core::value::{Direction, Reason};
 use widget_core::{Text, TextValue};
 use widget_timeline::{Gap, Since, TimelineBuilder, TimelineDelta, TimelineModel, Until};
 
@@ -16,14 +16,22 @@ use crate::faction_history::FACTION_HISTORY;
 use crate::factions::{FACTION_NAMES, name_runs};
 
 pub const ENDED: OptionSpec = OptionSpec { name: "ended", label: "Dissolved factions and former members", kind: OptionKind::Toggle { default: true } };
+pub const ORDER: OptionSpec = OptionSpec {
+    name: "order",
+    label: "Factions",
+    kind: OptionKind::Choice { choices: &[("founded", "Date founded"), ("members", "Most members"), ("name", "Name")], default: "founded" },
+};
+pub const MEMBERS: OptionSpec =
+    OptionSpec { name: "members", label: "Members", kind: OptionKind::Choice { choices: &[("joined", "Date joined"), ("name", "Name")], default: "joined" } };
 
-const OPTIONS: &[OptionSpec] = &[COUNTRIES, ENDED];
+const OPTIONS: &[OptionSpec] = &[COUNTRIES, ORDER, MEMBERS, ENDED];
 const READS: &[Read] = &[Read { dataset: &FACTION_HISTORY, params: &[] }, HOLDERS, Read { dataset: &FACTION_NAMES, params: &[] }];
 const NOT_HISTORY: &str = "This timeline reads a history window, and its source answered another kind";
 const UNREASONED: &str = "The recording gives no reason.";
 const NO_HOLDERS: &str = "This timeline reads no holder history (world.holders), so it cannot filter by country.";
 const NO_FACTIONS: &str = "This timeline reads faction names (wars.faction-names), and it was not read";
 const UNNAMED_FACTION: &str = "wars.faction-names holds no name for this faction up to this hour";
+pub const NOT_MEMBER: &str = "Not a member";
 
 fn reason(text: &str) -> Reason {
     dataset::rows::reason(if text.trim().is_empty() { UNREASONED } else { text })
@@ -128,6 +136,8 @@ struct MemberLane {
 
 struct FactionEntry {
     id: u64,
+    name: TextValue,
+    active: usize,
     first: i32,
     last: i32,
     ongoing: bool,
@@ -205,6 +215,7 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
         by_faction.entry(run.lane).or_default().push(run);
     }
 
+    let (fac_names, fac_runs, fac_missing) = faction_labels(beside);
     let mut matched_total = 0usize;
     let mut factions: Vec<FactionEntry> = Vec::new();
     for (faction_id, mut group_runs) in by_faction {
@@ -243,19 +254,33 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
         let held_before = group_runs.iter().filter(|r| r.start == fac_first).all(|r| r.held_before);
         let unseen = !ongoing && group_runs.iter().filter(|r| r.end.unwrap_or(hour).max(r.start) == fac_last).all(|r| r.unseen);
 
+        let active = by_member.values().filter(|(_, lane)| lane.ongoing).count();
         let mut members: Vec<MemberLane> = by_member
             .into_values()
             .map(|(_, lane)| lane)
             .filter(|lane| include_ended || lane.ongoing)
             .collect();
-        members.sort_by(|a, b| a.first.cmp(&b.first).then_with(|| a.key.cmp(&b.key)));
+        if options.choice(MEMBERS.name) == "name" {
+            members.sort_by(|a, b| a.name.compare(&b.name, Direction::Ascending).then_with(|| a.key.cmp(&b.key)));
+        } else {
+            let leads = |lane: &MemberLane| !lane.runs.iter().any(|r| r.id == 1 && r.end.is_none());
+            members.sort_by(|a, b| {
+                a.first.cmp(&b.first).then_with(|| leads(a).cmp(&leads(b))).then_with(|| a.name.compare(&b.name, Direction::Ascending)).then_with(|| a.key.cmp(&b.key))
+            });
+        }
 
-        factions.push(FactionEntry { id: faction_id, first: fac_first, last: fac_last, ongoing, held_before, unseen, members });
+        let name = match fac_names.who(faction_id).0 {
+            TextValue::NotRecorded(_) if fac_missing.is_none() => TextValue::NotRecorded(reason(UNNAMED_FACTION)),
+            other => other,
+        };
+        factions.push(FactionEntry { id: faction_id, name, active, first: fac_first, last: fac_last, ongoing, held_before, unseen, members });
     }
 
-    factions.sort_by_key(|f| (f.first, f.id));
-
-    let (fac_names, fac_runs, fac_missing) = faction_labels(beside);
+    match options.choice(ORDER.name) {
+        "name" => factions.sort_by(|a, b| a.name.compare(&b.name, Direction::Ascending).then_with(|| a.id.cmp(&b.id))),
+        "members" => factions.sort_by(|a, b| b.active.cmp(&a.active).then_with(|| (a.first, a.id).cmp(&(b.first, b.id)))),
+        _ => factions.sort_by_key(|f| (f.first, f.id)),
+    }
     let mut b = TimelineBuilder::new(hour, first);
     if factions.is_empty() {
         let empty = if filter_countries.is_some() && matched_total == 0 {
@@ -274,11 +299,8 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
     for entry in factions {
         let fac_key = format!("fac:{}", entry.id);
         let fac_paint = Paint::Series((entry.id % 20) as u8);
-        let fac_name = match fac_names.who(entry.id).0 {
-            TextValue::NotRecorded(_) if fac_missing.is_none() => TextValue::NotRecorded(reason(UNNAMED_FACTION)),
-            other => other,
-        };
-        let active_count = entry.members.iter().filter(|m| m.ongoing).count();
+        let fac_name = entry.name;
+        let active_count = entry.active;
         let sub = if entry.ongoing {
             TextValue::Known(Text::new(format!("{active_count} {}", if active_count == 1 { "member" } else { "members" })).expect("a fixed count"))
         } else {
@@ -328,7 +350,7 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
 
         for member in entry.members {
             let lane_key = format!("{fac_key}:{}", member.key);
-            let mut lane = b.lane(&lane_key, member.name).within(&fac_key);
+            let mut lane = b.lane(&lane_key, member.name).within(&fac_key).blank(TextValue::Known(Text::new(NOT_MEMBER).expect("a fixed state")));
             if let Some(paint) = member.paint {
                 lane = lane.swatch(paint);
             }
@@ -546,6 +568,13 @@ mod tests {
         let amber_key = format!("fac:{AMBER}");
         let cobalt_pos = model.lanes.position(&RowKey::from(cobalt_key.as_str())).unwrap();
         let amber_pos = model.lanes.position(&RowKey::from(amber_key.as_str())).unwrap();
+        assert!(amber_pos < cobalt_pos, "by date founded, then id, the older id comes first");
+        let by_members = DEFAULT.options(vec![("order".into(), OptionValue::Choice("members".into()))]).unwrap();
+        let ranked = project(&by_members, &Slice { window: Arc::clone(&window), through: 70 }, &beside, 70).unwrap();
+        let at = |m: &TimelineModel, key: &str| m.lanes.position(&RowKey::from(key)).unwrap();
+        assert!(at(&ranked, &cobalt_key) < at(&ranked, &amber_key), "two members now rank above a dissolved faction's none");
+        let joined: Vec<usize> = ["c:V00", "c:V01", "c:V05"].iter().map(|m| at(&model, &format!("{cobalt_key}:{m}"))).collect();
+        assert!(joined.is_sorted(), "members in the order they joined");
         assert_eq!(kind_of(&model.lanes.rows()[cobalt_pos]), Some(Kind::Group));
         assert_eq!(kind_of(&model.lanes.rows()[amber_pos]), Some(Kind::Group));
         assert_eq!(model.lanes.cell(cobalt_pos, L::Name.at()).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Cobalt Union"));
@@ -563,6 +592,8 @@ mod tests {
         assert!(model.lanes.position(&RowKey::from(format!("{cobalt_key}:c:V05").as_str())).is_some(), "slot 1 after hour 55 belongs to V05, not merged into V01");
         let leader_run = model.runs.row(&run_key(&format!("{cobalt_key}:c:V00"), "0@1")).unwrap();
         assert_eq!(leader_run.cells[R::Label.at()].text().and_then(TextValue::text).map(|t| t.as_str()), Some("Leader"));
+        let member = model.lanes.position(&RowKey::from(format!("{cobalt_key}:c:V01").as_str())).unwrap();
+        assert_eq!(model.lanes.cell(member, L::Blank.at()).text().and_then(TextValue::text).map(|t| t.as_str()), Some(NOT_MEMBER), "a member lane's hours outside its membership answer Not a member");
 
         let active_only = DEFAULT.options(vec![("ended".into(), OptionValue::Toggle(false))]).unwrap();
         let active = project(&active_only, &Slice { window: Arc::clone(&window), through: 70 }, &beside, 70).unwrap();

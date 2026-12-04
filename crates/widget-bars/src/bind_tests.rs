@@ -378,3 +378,38 @@ fn bind_detail_populates_the_action_column_for_every_row() {
     let shares = project(&Bind { detail: Some(Arc::from("army:size")), ..Bind::shares("battalions", Parts::Prefix(Arc::from("part:"))) }, &army(), 5).unwrap();
     assert_eq!(cell(&shares, "GER", col::ACTION).text().and_then(TextValue::text).map(|t| t.as_str()), Some("army:size"));
 }
+
+#[test]
+fn bound_bars_carry_the_datasets_fact_columns_into_each_rows_hover() {
+    let mut t = army();
+    let mut columns = t.columns().to_vec();
+    columns.push(Column::new("names", "Operatives"));
+    columns.push(Column::new("strength", "Strength"));
+    let mut with = Table::new(columns);
+    for (i, row) in t.rows().iter().enumerate() {
+        let mut cells = row.cells.clone();
+        cells.push(if i == 0 { name("Hans, Greta") } else { Cell::Empty });
+        cells.push(if i == 0 { known(1500) } else { not_recorded("unread") });
+        with.push(row.key.clone(), cells).unwrap();
+    }
+    t = with;
+    let mut bind = Bind::race("battalions");
+    bind.facts = vec![Arc::from("names"), Arc::from("strength")];
+    let model = project(&bind, &t, 1).unwrap();
+    let at = |key: &str, column: &str| {
+        let row = model.rows.position(&RowKey::from(key)).unwrap();
+        let c = model.rows.columns().iter().position(|c| &*c.key == column).unwrap();
+        model.rows.cell(row, c).clone()
+    };
+    let labels: Vec<&str> = model.rows.columns().iter().filter(|c| c.key.starts_with(col::FACT)).map(|c| &*c.label).collect();
+    assert_eq!(labels, ["Operatives", "Strength"], "each fact column keeps the dataset's label");
+    assert_eq!(at("GER", "fact:0"), name("Hans, Greta"));
+    assert_eq!(at("GER", "fact:1"), known(1500));
+    assert_eq!(at("SOV", "fact:0"), Cell::Empty, "a row with no fact holds nothing for it");
+    assert!(matches!(at("SOV", "fact:1"), Cell::Value(Value::NotRecorded(_))), "an unread fact stays unread");
+    assert_eq!(model.spec.0.info, None, "a bound view without an information line gives none");
+    bind.info = Some(Arc::from("Counted when the game lists a sinking."));
+    assert_eq!(project(&bind, &t, 1).unwrap().spec.0.info.as_deref(), Some("Counted when the game lists a sinking."), "a bound view hands its information line to the family");
+    bind.facts = vec![Arc::from("nowhere")];
+    assert!(matches!(project(&bind, &t, 1), Err(BindError::Column(c)) if &*c == "nowhere"), "a fact column the table lacks is refused by name");
+}

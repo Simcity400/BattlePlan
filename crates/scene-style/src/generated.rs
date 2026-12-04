@@ -1970,6 +1970,16 @@ pub struct TimeChartStyle {
     pub band_label_pad_y: f32,
     pub band_label_min_height: f32,
     pub overlay_stroke: StrokeRole,
+    pub month_bar_ratio: f32,
+    pub month_bar_max: f32,
+    pub month_bar_min: f32,
+    pub month_partial_opacity: f32,
+    pub month_fold_count: u32,
+    pub month_fold_width: f32,
+    pub month_fold_min: f32,
+    pub month_fold_ratio: f32,
+    pub month_label_gap: f32,
+    pub month_hover_opacity: f32,
 }
 
 impl TimeChartStyle {
@@ -2082,6 +2092,16 @@ impl TimeChartStyle {
             band_label_pad_y: scale.px(3.0),
             band_label_min_height: scale.px(16.0),
             overlay_stroke: StrokeRole::SeriesFocus,
+            month_bar_ratio: 0.62,
+            month_bar_max: scale.px(26.0),
+            month_bar_min: scale.px(1.0),
+            month_partial_opacity: 0.55,
+            month_fold_count: 6,
+            month_fold_width: scale.px(46.0),
+            month_fold_min: scale.px(28.0),
+            month_fold_ratio: 0.25,
+            month_label_gap: scale.px(8.0),
+            month_hover_opacity: 0.055,
         }
     }
 }
@@ -2225,6 +2245,8 @@ pub struct BarsStyle {
     pub grid: ColourRole,
     pub net_baseline: ColourRole,
     pub paired_divider: ColourRole,
+    pub info_height: f32,
+    pub info_font: TypeRole,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -2372,6 +2394,8 @@ impl BarsStyle {
             grid: ColourRole::Grid,
             net_baseline: ColourRole::Axis,
             paired_divider: ColourRole::Axis,
+            info_height: scale.px(20.0),
+            info_font: TypeRole::Micro,
         }
     }
 }

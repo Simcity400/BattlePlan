@@ -53,7 +53,7 @@ fn part_labels(model: &widget_bars::BarsModel) -> Vec<String> {
 
 fn factories() -> State {
     let mut columns = vec![Column::new("name", "name"), Column::new("paint", "paint"), Column::new("art", "art")];
-    for (g, label) in RENAMED {
+    for (g, label) in RENAMED.into_iter().chain([("military+naval", "Factories"), ("military+civilian", "Factories"), ("naval+civilian", "Factories")]) {
         for m in ["built", "available", "top-bar"] {
             columns.push(Column::new(format!("{g}.{m}"), label));
         }
@@ -65,6 +65,11 @@ fn factories() -> State {
         for g in 1..=4 {
             for m in 1..=3 {
                 cells.push(n(base * g + m));
+            }
+        }
+        for (a, b) in [(1, 2), (1, 3), (2, 3)] {
+            for m in 1..=3 {
+                cells.push(n(base * a + m + base * b + m));
             }
         }
         t.push(RowKey::from(tag), cells).unwrap();
@@ -130,6 +135,25 @@ fn split_bars_by_type_keep_the_factory_count_as_bar_length_and_keep_ranks() {
     assert_eq!(parts.len(), 3);
     assert_eq!(part_labels(&split), ["Foundry \u{b7} Works", widget_core::missing::DASH, "Mill"], "split bars name each part by the recorded label");
     assert_eq!(cell_of(&split, "BBB", &parts[0]).measured(), Some(Fixed::integer(32)), "each part is sized by its own amount");
+}
+
+#[test]
+fn the_factory_types_filter_counts_and_splits_only_the_chosen_types() {
+    let types = |types: &str, more: Vec<(String, OptionValue)>| [vec![("types".to_owned(), OptionValue::Choice(Arc::from(types)))], more].concat();
+    let race = bound("factories", "race", types("military+civilian", vec![("mode".to_owned(), OptionValue::Choice(Arc::from("built")))]), &factories());
+    assert_eq!(cell_of(&race, "BBB", widget_bars::col::VALUE).measured(), Some(Fixed::integer(31 + 91)), "the bar is military and civilian built, not every type");
+    let keys: Vec<&str> = race.rows.rows().iter().map(|r| r.key.as_str()).collect();
+    assert_eq!(keys, ["BBB", "CCC", "AAA"]);
+    let split = bound("factories", "race", types("naval+civilian", vec![("split".to_owned(), OptionValue::Toggle(true))]), &factories());
+    let parts = parts_of(&split);
+    assert_eq!(parts.len(), 2, "split bars split into the chosen types only");
+    assert_eq!((cell_of(&split, "AAA", &parts[0]).measured(), cell_of(&split, "AAA", &parts[1]).measured()), (Some(Fixed::integer(22)), Some(Fixed::integer(32))));
+    assert_eq!(cell_of(&split, "AAA", widget_bars::col::VALUE).measured(), Some(Fixed::integer(54)));
+    let mix = bound("factories", "mix", types("naval", Vec::new()), &factories());
+    assert_eq!(parts_of(&mix).len(), 1);
+    assert_eq!(cell_of(&mix, "CCC", widget_bars::col::WHOLE).measured(), Some(Fixed::integer(42)), "the mix's whole is the chosen type's count");
+    let every = bound("factories", "mix", Vec::new(), &factories());
+    assert_eq!((parts_of(&every).len(), cell_of(&every, "CCC", widget_bars::col::WHOLE).measured()), (3, Some(Fixed::integer(82))), "all types stay the default");
 }
 
 #[test]
@@ -1591,7 +1615,7 @@ fn heat_lanes_tile_each_key_from_its_buckets_show_a_gap_as_a_gap_and_step_as_the
     let sides = [crate::Side::Read(labels(&[("#11", Some("Northern Reach"), 1), ("#12", Some("Saltmere"), 2)]))];
     let beside = crate::Beside::new(&reads, &sides);
     let level = |v: i64| Tile::Level(Value::known(Fixed::from(v)));
-    let model = lanes(&SHARE_LANES, &beside, &played.slice(70), 70).unwrap();
+    let model = lanes(&SHARE_LANES, &beside, &played.slice(70), 70, &[]).unwrap();
     let heads: Vec<(String, Option<String>)> = model.lanes.rows().iter().map(|r| (r.key.as_str().to_owned(), match &r.cells[0] {
         Cell::Text(t) => t.text().map(|t| t.as_str().to_owned()),
         _ => None,
@@ -1609,20 +1633,20 @@ fn heat_lanes_tile_each_key_from_its_buckets_show_a_gap_as_a_gap_and_step_as_the
     assert!(matches!(&twelve[1], (16, Some(31), Tile::Level(Value::Partial { value, reason, .. })) if *value == Fixed::from(50) && reason.as_str().contains("not recorded at its start") && reason.as_str().contains("Control of this region was not recorded")), "a bucket holding missing hours and then a value is drawn as mixed, never as the value alone: {twelve:?}");
     assert_eq!(twelve[2..], [(32, Some(47), level(50)), (64, None, level(50))]);
     assert_eq!(lane(&runs, "13"), [(64, None, level(10))], "a key with no row before the gap has no run there");
-    let mut stepped = lanes(&SHARE_LANES, &beside, &played.slice(70), 70).unwrap();
+    let mut stepped = lanes(&SHARE_LANES, &beside, &played.slice(70), 70, &[]).unwrap();
     let gains = played.extend(&mut source, 90);
-    step(&SHARE_LANES, &played.slice(90), &mut stepped, &gains, 90).unwrap();
-    let projected = lanes(&SHARE_LANES, &beside, &played.slice(90), 90).unwrap();
+    step(&SHARE_LANES, &played.slice(90), &mut stepped, &gains, 90, &[]).unwrap();
+    let projected = lanes(&SHARE_LANES, &beside, &played.slice(90), 90, &[]).unwrap();
     assert_eq!(*stepped, *projected, "stepping the lanes forward equals projecting them");
     let mut dark = Played::open(&mut source, 0, 55, 4);
-    let mut inside = lanes(&SHARE_LANES, &beside, &dark.slice(55), 55).unwrap();
+    let mut inside = lanes(&SHARE_LANES, &beside, &dark.slice(55), 55, &[]).unwrap();
     let gains = dark.extend(&mut source, 60);
-    step(&SHARE_LANES, &dark.slice(60), &mut inside, &gains, 60).unwrap();
-    assert_eq!(*inside, *lanes(&SHARE_LANES, &beside, &dark.slice(60), 60).unwrap(), "inside a gap a step carries the gap forward, still unfilled");
+    step(&SHARE_LANES, &dark.slice(60), &mut inside, &gains, 60, &[]).unwrap();
+    assert_eq!(*inside, *lanes(&SHARE_LANES, &beside, &dark.slice(60), 60, &[]).unwrap(), "inside a gap a step carries the gap forward, still unfilled");
     let gains = dark.extend(&mut source, 70);
-    assert!(step(&SHARE_LANES, &dark.slice(70), &mut inside, &gains, 70).is_err_and(|why| why.contains("projected again")), "the end of a gap is projected, not stepped");
+    assert!(step(&SHARE_LANES, &dark.slice(70), &mut inside, &gains, 70, &[]).is_err_and(|why| why.contains("projected again")), "the end of a gap is projected, not stepped");
     assert_eq!(lane(&runs_of(&projected), "11")[2..], [(64, Some(79), level(70)), (80, None, level(90))]);
-    let weather = lanes(&WEATHER_LANES, &beside, &played.slice(90), 90).unwrap();
+    let weather = lanes(&WEATHER_LANES, &beside, &played.slice(90), 90, &[]).unwrap();
     let weather = runs_of(&weather);
     assert_eq!(lane(&weather, "11")[0], (0, Some(31), Tile::Category(Arc::from("storm"))), "a code is its category");
     assert!(matches!(&lane(&weather, "11")[1].2, Tile::Level(Value::NotRecorded(why)) if why.as_str().contains("code 70")), "a code the lanes do not name is missing with the code, never another category");
@@ -1646,12 +1670,12 @@ fn a_lanes_bucket_holding_a_value_and_hours_not_recorded_is_drawn_as_mixed_and_i
     let beside = crate::Beside::new(&reads, &sides);
     let level = |v: i64| Tile::Level(Value::known(Fixed::from(v)));
     let hourly = Played::open(&mut source, 0, 40, 0);
-    let runs = runs_of(&lanes(&SHARE_LANES, &beside, &hourly.slice(40), 40).unwrap());
+    let runs = runs_of(&lanes(&SHARE_LANES, &beside, &hourly.slice(40), 40, &[]).unwrap());
     assert_eq!(runs[0], ("11".to_owned(), 0, Some(5), level(75)), "{runs:?}");
     assert!(matches!(&runs[1], (_, 6, Some(15), Tile::Level(Value::NotRecorded(why))) if why.as_str() == UNREAD), "at hourly zoom the unread hours are their own missing run: {runs:?}");
     assert_eq!(runs[2], ("11".to_owned(), 16, None, level(40)));
     let coarse = Played::open(&mut source, 0, 40, 4);
-    let runs = runs_of(&lanes(&SHARE_LANES, &beside, &coarse.slice(40), 40).unwrap());
+    let runs = runs_of(&lanes(&SHARE_LANES, &beside, &coarse.slice(40), 40, &[]).unwrap());
     let first = &runs[0];
     assert_eq!((first.1, first.2), (0, Some(15)), "{runs:?}");
     match &first.3 {
@@ -1697,7 +1721,7 @@ fn heat_lanes_over_countries_give_each_country_its_own_hours_of_a_slot() {
     let sides = [crate::Side::Read(holders)];
     let beside = crate::Beside::new(&reads, &sides);
     let played = Played::open(&mut source, 0, 40, 0);
-    let model = lanes(&COUNTRY_LANES, &beside, &played.slice(40), 40).unwrap();
+    let model = lanes(&COUNTRY_LANES, &beside, &played.slice(40), 40, &[]).unwrap();
     let heads: Vec<(String, Option<String>)> = model.lanes.rows().iter().map(|r| (r.key.as_str().to_owned(), r.cells[0].text().and_then(TextValue::text).map(|t| t.as_str().to_owned()))).collect();
     assert_eq!(heads, [("KQB".to_owned(), Some("Bexmark".to_owned())), ("KQA".to_owned(), Some("Zedland".to_owned())), ("KQC".to_owned(), Some("Corvane".to_owned()))], "one lane per country, named as itself");
     let runs = runs_of(&model);
@@ -2254,6 +2278,8 @@ fn army_size_and_factories_views_select_all_measures_modes_and_attribution() {
         out.set(part_key(3, dataset::factories::PART_BUILT), Stored::Value(18));
         out.set(part_key(3, dataset::factories::PART_AVAILABLE), Stored::Value(13));
         out.set(part_key(3, dataset::factories::PART_TOP_BAR), Stored::Value(16));
+        out.set(part_key(3, dataset::factories::series_part("military+civilian", dataset::factories::PART_BUILT).unwrap()), Stored::Value(17));
+        out.set(part_key(3, dataset::factories::series_part("naval", dataset::factories::PART_AVAILABLE).unwrap()), Stored::Value(2));
     });
     let fplayed = Played::open(&mut fac_src, 0, 10, 0);
     for (mode, label, expected) in [("available", "Factories (available)", 13), ("built", "Factories (built)", 18), ("top-bar", "Factories (top bar)", 16)] {
@@ -2263,6 +2289,14 @@ fn army_size_and_factories_views_select_all_measures_modes_and_attribution() {
         match model.answer(&RowKey::from("KAA"), 10) {
             Some(widget_time_chart::Answer::At { value, .. }) => assert_eq!(value.measured(), Some(Fixed::integer(expected))),
             other => panic!("unexpected factory {mode} answer: {other:?}"),
+        }
+    }
+    for (mode, types, expected) in [("built", "military+civilian", 17), ("available", "naval", 2), ("top-bar", "all", 16)] {
+        let opts = fac_lines.options([("mode".to_owned(), OptionValue::Choice(Arc::from(mode))), ("types".to_owned(), OptionValue::Choice(Arc::from(types)))]).unwrap();
+        let model = (fac_step.project)(&opts, &fplayed.slice(10), &beside, 10).unwrap();
+        match model.answer(&RowKey::from("KAA"), 10) {
+            Some(widget_time_chart::Answer::At { value, .. }) => assert_eq!(value.measured(), Some(Fixed::integer(expected)), "{types} {mode}: the line is the chosen types' own count"),
+            other => panic!("unexpected factory {types} {mode} answer: {other:?}"),
         }
     }
 }

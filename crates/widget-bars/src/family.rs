@@ -92,6 +92,7 @@ impl Family for Bars {
         let spec = &model.spec.0;
     let chrome_caption = layout.caption.is_some() && !matches!(spec.form, crate::model::Form::Paired | crate::model::Form::StackedPair);
     let list = spec.caption.as_ref().filter(|_| chrome_caption).map(|c| Drawn { subject: std::sync::Arc::from(""), fact: "caption".into(), shown: widget_core::Shown::of(name_of(c).look) });
+    let info = layout.info.as_ref().map(|_| Drawn { subject: std::sync::Arc::from(""), fact: "information".into(), shown: widget_core::Shown::Exact });
         layout
             .visible
             .iter()
@@ -103,6 +104,7 @@ impl Family for Bars {
                 })
             })
             .chain(list)
+            .chain(info)
             .collect()
     }
 }
@@ -145,6 +147,7 @@ pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<
     {
         rows.push(TipRow::new(&**label, TipValue::NotRecorded(layout::ENTERING.into())).tone(Tone::Positive));
     }
+    rows.extend(facts::fact_rows(t, i));
     let name = match (&facts.shape, target) {
         (facts::Shape::Split { theirs: Some((name, _)), .. }, BarTarget::Opponent(..)) => *name,
         _ => facts.name,
