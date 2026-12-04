@@ -27,8 +27,8 @@ struct Held {
     shown: Option<embed::Shown>,
     loading: bool,
     followed: bool,
-    fog: Option<bool>,
-    base: dashboard_core::protocol::MapOptions,
+    sent: Option<dashboard_core::protocol::MapOptions>,
+    diagnostics: Option<bool>,
     moving: Option<Place>,
     placed: Option<Place>,
     missed: Option<String>,
@@ -147,8 +147,7 @@ impl MapView {
         apply(&mut map, &camera);
         map.context().enable_accesskit();
         self.opened += 1;
-        let base = kept.options.as_ref().map(host_options).unwrap_or_default();
-        self.page = Some(Held { token, generation, recording: recording.clone(), map: Box::new(map), camera, shown: None, loading: false, followed: false, fog: None, base, moving: kept.place, placed: kept.place, missed: None, access: None });
+        self.page = Some(Held { token, generation, recording: recording.clone(), map: Box::new(map), camera, shown: None, loading: false, followed: false, sent: None, diagnostics: None, moving: kept.place, placed: kept.place, missed: None, access: None });
         Ok(())
     }
 
@@ -214,13 +213,6 @@ impl MapView {
         }
         let missed = (output.focus_missed != held.missed).then(|| output.focus_missed.clone()).flatten();
         held.missed = output.focus_missed;
-        for change in &output.changes {
-            match change {
-                embed::Change::Options(options) => held.base = dashboard_core::protocol::MapOptions { observed: None, ..options.clone() },
-                embed::Change::Observe(country) => (held.base.country, held.base.country_slot) = (Some(country.tag.clone()), Some(country.slot)),
-                embed::Change::Toggle(_) | embed::Change::Modes(_) => {}
-            }
-        }
         let mut changes: Vec<ViewerChange> = output.changes.into_iter().map(change).chain(output.aircraft.map(aircraft)).collect();
         let place = output.place.map(|place| Place { x: place.x, z: place.z, height: place.height });
         if place.is_some() && place == held.moving && place != held.placed {
@@ -270,12 +262,18 @@ impl MapView {
         }
     }
 
-    pub fn fog(&mut self, fog: bool) {
-        if let Some(held) = &mut self.page
-            && held.fog != Some(fog)
-        {
-            held.fog = Some(fog);
-            held.map.configure(&dashboard_core::protocol::MapOptions { fog, ..held.base.clone() });
+    pub fn options(&mut self, options: &ViewerOptions) {
+        let options = host_options(options);
+        if let Some(held) = self.page.as_mut().filter(|held| held.sent.as_ref() != Some(&options)) {
+            held.map.configure(&options);
+            held.sent = Some(options);
+        }
+    }
+
+    pub fn diagnostics(&mut self, shown: bool) {
+        if let Some(held) = self.page.as_mut().filter(|held| held.diagnostics != Some(shown)) {
+            held.map.diagnostics(shown);
+            held.diagnostics = Some(shown);
         }
     }
 
@@ -293,7 +291,7 @@ impl MapView {
 
     pub fn lend(&mut self, options: &dashboard_core::protocol::MapOptions, province: Option<u32>) {
         if let Some(held) = &mut self.page {
-            held.fog = None;
+            held.sent = None;
             held.map.configure(options);
             if province.is_some() {
                 held.map.focus_province(province);
@@ -334,7 +332,7 @@ fn host_options(options: &ViewerOptions) -> dashboard_core::protocol::MapOptions
         map_mode: options.map_mode.clone(),
         map_mode_slots: options.map_mode_slots.clone(),
         picker_hidden: options.picker_hidden,
-        observed: None,
+        observed: options.observed,
     }
 }
 

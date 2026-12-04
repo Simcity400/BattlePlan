@@ -3200,3 +3200,30 @@ fn country_who_column_uses_tags_for_whole_column_when_a_country_overflows_and_ke
     let d = draw(&kit, &topped, None, &TableState::default(), body(240.0, 200.0));
     assert!(!d.layout.fit.cols.iter().find(|c| c.column == who.index()).unwrap().use_tags, "a long name outside the top N is not drawn, so it does not switch the drawn names to tags");
 }
+
+struct FamilyMeasure {
+    inner: MonoMeasure,
+    seen: std::cell::RefCell<std::collections::BTreeSet<String>>,
+}
+
+impl scene_marks::TextMeasure for FamilyMeasure {
+    fn shape(&self, text: &str, style: &scene_style::TypeStyle, max_width: Option<f32>) -> scene_marks::ShapedText {
+        self.seen.borrow_mut().insert(format!("{:?}", style.family));
+        self.inner.shape(text, style, max_width)
+    }
+}
+
+#[test]
+fn a_table_measures_and_draws_every_string_in_the_tables_family() {
+    let kit = Kit::new();
+    let text = FamilyMeasure { inner: MonoMeasure { em: 0.55 }, seen: Default::default() };
+    let cx = Ctx::new(&kit.tokens, &kit.styles, &text, 0);
+    let model = scoreboard(10, &[("GER", "German Reich", known(293), known(120)), ("FRA", "France", known(12), Value::NotApplicable(reason("No army")))]);
+    let state = TableState::default();
+    let layout = TableFamily::layout(&model, None, &state, body(480.0, 240.0), &cx);
+    let mut out = Out::new();
+    TableFamily::marks(&model, &layout, &state, &cx, &mut out);
+    let seen: Vec<String> = text.seen.borrow().iter().cloned().collect();
+    assert_eq!(seen, ["Tables"], "the table's names, figures, heads and notes all ask for the tables font");
+    assert_eq!(cx.ty(scene_style::TypeRole::Body).family, scene_style::TypeFamily::Interface, "outside the table the context keeps its own family");
+}

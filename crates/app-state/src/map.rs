@@ -437,8 +437,6 @@ impl Machine for Map {
                                 return Outcome::Ignored(Ignored::Stale);
                             }
                         }
-                        let kept = self.kept.options.get_or_insert_with(ViewerOptions::default);
-                        (kept.country, kept.country_slot) = (Some(observed.tag.clone()), Some(observed.slot));
                         self.feedback.observed = Some(observed);
                         Outcome::none()
                     }
