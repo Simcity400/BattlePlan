@@ -37,6 +37,12 @@ pub struct SpokenValue {
     pub spoken: String,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Grid {
+    Table { rows: u32, columns: u32, tree: bool },
+    Row { index: u32, level: Option<u32>, expanded: Option<bool> },
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub struct Node {
     pub key: Key,
@@ -46,11 +52,12 @@ pub struct Node {
     pub value: Option<SpokenValue>,
     pub hour: Option<i32>,
     pub bounds: Rect,
+    pub grid: Option<Grid>,
 }
 
 impl Node {
     pub fn new(key: Key, role: Role, bounds: Rect) -> Self {
-        Self { key, parent: None, role, name: String::new(), value: None, hour: None, bounds }
+        Self { key, parent: None, role, name: String::new(), value: None, hour: None, bounds, grid: None }
     }
 
     pub fn parent(self, parent: NodeId) -> Self {
@@ -67,6 +74,10 @@ impl Node {
 
     pub fn hour(self, hour: i32) -> Self {
         Self { hour: Some(hour), ..self }
+    }
+
+    pub fn grid(self, grid: Grid) -> Self {
+        Self { grid: Some(grid), ..self }
     }
 
     pub fn clocked(self) -> Self {

@@ -1307,6 +1307,7 @@ impl Shell {
                         let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.art).withholding(self.withheld_details());
                         let intents = self.dashboard.activate(at, &cx, key);
                         self.redraw = true;
+                        self.keep_table();
                         self.intents(Some(at), intents);
                     }
                 }
@@ -1699,7 +1700,8 @@ impl Shell {
                         _ => {}
                     }
                 }
-                crate::arrange::Spot { placement: widget.placement, title: widget.name.clone(), rect, controls }
+                let table = matches!(self.app.frames(), app_state::frame::Frames::Open { placement, popover: app_state::frame::Popover::Settings, .. } if *placement == widget.placement).then(|| self.dashboard.table_menu(at)).flatten();
+                crate::arrange::Spot { placement: widget.placement, title: widget.name.clone(), rect, controls, table }
             })
             .collect()
     }
@@ -2025,6 +2027,7 @@ impl Shell {
                     zoom: placement.zoom,
                     editing: crate::arrange::editing(&self.app).is_some(),
                     time_static,
+                    table: Some(crate::table_choices::saved(&placement.table)),
                 },
             );
         }
@@ -3381,7 +3384,16 @@ impl Shell {
             self.chrome.scroll_by(-delta.y * per);
         }
         self.redraw = true;
+        self.keep_table();
         self.intents(from, intents);
+    }
+
+    fn keep_table(&mut self) {
+        let Some((placement, saved)) = self.dashboard.take_kept() else { return };
+        let chosen = crate::table_choices::chosen(&saved);
+        if self.app.pages().placement(placement).is_some_and(|held| *held.table != chosen) {
+            self.act(AppEvent::Frames(app_state::frame::FramesEvent::Set(placement, app_state::layout::Change::Table(chosen))));
+        }
     }
 
     fn scroll_key(&mut self, key: egui::Key) {

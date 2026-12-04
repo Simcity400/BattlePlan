@@ -71,6 +71,7 @@ pub fn aces_table(options: &Options, state: &State, population: &Population, _: 
     let status_col = b.text("status", "Status").id();
     let killer_col = b.text("killer", "Killed by").id();
     b.sort(since_col, Direction::Descending);
+    b.density(widget_table::Density::Comfortable);
 
     if let Some(why) = withheld(population) {
         b.warn(&why);
