@@ -436,6 +436,44 @@ fn a_map_that_cannot_open_is_a_named_failure_with_a_retry_and_the_dashboard_carr
     assert!(!end["dashboard"]["widgets"].as_array().unwrap().is_empty());
 }
 
+#[test]
+fn the_one_map_moves_into_the_pop_out_and_a_map_tile_and_every_other_place_reads_as_a_plate_with_one_control() {
+    use app_shell::map::{BRING_BACK, IN_POPOUT, IN_TILE, POPOUT_STOPPED, SHOW_HERE};
+    let run = Run::new("popout");
+    let recording = run.recording("campaign");
+    let tile = || vec![app(json!({ "Pages": "Edit" })), app(json!({ "Pages": "Picker" })), app(json!({ "Pages": { "Add": { "kind": "map", "view": "default" } } })), app(json!({ "Pages": "Done" })), frames(3)];
+    let steps = script([
+        opened(&recording),
+        vec![app(json!({ "Go": "Map" })), frames(2), app(json!({ "PopOut": "Open" })), frames(3), json!({ "snapshot": run.path("popped.json") })],
+        vec![app(json!({ "Go": "Analytics" })), frames(1)],
+        tile(),
+        vec![json!({ "snapshot": run.path("tile.json") }), json!({ "a11y-click": BRING_BACK }), frames(3), json!({ "snapshot": run.path("back.json") })],
+        tile(),
+        vec![json!({ "snapshot": run.path("two.json") }), app(json!({ "PopOut": "Open" })), frames(3), json!("popout-lost"), frames(3), json!({ "snapshot": run.path("lost.json") })],
+    ]);
+    let end = run.play(steps, &["--game", &run.path("no-game"), "--user", &run.path("no-user")]);
+    let popped = run.snapshot("popped.json");
+    assert_eq!((popped["app"]["popout"]["state"].as_str(), popped["map"]["place"].as_str()), (Some("open"), Some("PopOut")), "{:#}", popped["app"]["popout"]);
+    assert!(popped["map"]["popoutDrawn"].as_u64().unwrap() > 0, "the pop-out window is drawn on the app's one device");
+    let page = labels(&popped);
+    assert!(page.iter().any(|label| label == IN_POPOUT) && page.iter().any(|label| label == BRING_BACK), "the Map page reads where the map is and offers one control: {page:?}");
+    let tiled = run.snapshot("tile.json");
+    assert_eq!(tiled["map"]["place"].as_str(), Some("PopOut"), "a tile does not take the map from the pop-out");
+    let read = labels(&tiled);
+    assert!(read.iter().any(|label| label == IN_POPOUT) && read.iter().any(|label| label == BRING_BACK), "the tile's plate reads where the map is, with its one control: {read:?}");
+    let back = run.snapshot("back.json");
+    assert_eq!(back["app"]["popout"]["state"].as_str(), Some("closed"), "Bring map back, pressed through the accessibility tree, closes the pop-out");
+    assert!(back["map"]["place"].as_str().is_some_and(|place| place.starts_with("Widget")), "{:#}", back["map"]);
+    let two = labels(&run.snapshot("two.json"));
+    assert!(two.iter().any(|label| label == IN_TILE) && two.iter().any(|label| label == SHOW_HERE), "a second map tile shows the plate, never refused: {two:?}");
+    let lost = run.snapshot("lost.json");
+    assert_eq!(lost["app"]["popout"]["state"].as_str(), Some("failed"));
+    assert!(lost["map"]["place"].as_str().is_some_and(|place| place.starts_with("Widget")), "a lost pop-out gives the map back: {:#}", lost["map"]);
+    assert!(labels(&lost).iter().any(|label| label.starts_with(POPOUT_STOPPED)), "the lost window is named with a retry");
+    assert_eq!(end["map"]["opened"], 1, "every move kept the one map: {:#}", end["map"]);
+    assert_eq!((end["resources"]["readers"].as_u64(), end["resources"]["readersOpened"].as_u64()), (Some(1), Some(1)), "and the one reader: {:#}", end["resources"]);
+}
+
 fn relative_files(root: &Path) -> Vec<String> {
     let mut out = Vec::new();
     let mut stack = vec![root.to_owned()];
@@ -5001,7 +5039,7 @@ fn manifest_dir() -> PathBuf {
 }
 
 fn battleplan() -> String {
-    if let Some(path) = std::env::var_os("NEXTEST_BIN_EXE_battleplan") {
+    if let Some(path) = std::env::var_os("NEXTEST_BIN_EXE_battleplan").or_else(|| std::env::var_os("CARGO_BIN_EXE_battleplan")) {
         return path.to_string_lossy().into_owned();
     }
     let test = std::env::current_exe().expect("the test knows its own path");

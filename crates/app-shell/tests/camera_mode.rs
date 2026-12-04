@@ -107,6 +107,7 @@ fn run_chrome(chrome: &mut Chrome, app: &App, detail: Option<&FailureDetail>, ev
         map: map.as_ref(),
         map_refused: None,
         map_loading: false,
+        map_tile: None,
         grid_height: 0.0,
         semantics: &[],
         spots: &[],
@@ -475,4 +476,56 @@ fn opening_a_dialog_while_flying_releases_grab_and_closing_allows_recapture() {
 
     let cmd = viewer.capture();
     assert_eq!(viewer.reconcile(&mut app, cmd, false, true), vec![AppEffect::Input(InputEffect::Grab(true))], "closing dialogs lets Fly recapture the cursor");
+}
+
+fn labelled(chrome: &Chrome, text: &str) -> bool {
+    chrome.tree().iter().any(|node| node.label.as_deref() == Some(text) || node.value.as_deref() == Some(text))
+}
+
+#[test]
+fn the_map_page_pop_out_controls_open_move_retry_restart_and_bring_back_the_one_map_and_the_page_reads_as_a_plate() {
+    use app_shell::map::{BRING_BACK, CLOSE_POP_OUT, IN_POPOUT, NEXT_MONITOR, NOT_MOVED, POP_OUT, RESTART};
+    use app_state::map::{PopOutEffect, PopOutEvent};
+    let (mut app, map, _) = ready_map_app();
+    let mut chrome = offscreen_chrome();
+    run_chrome(&mut chrome, &app, None, Vec::new());
+    assert!(button_id(&chrome, NEXT_MONITOR).is_none() && button_id(&chrome, CLOSE_POP_OUT).is_none(), "no pop-out controls before there is a pop-out");
+    let click = click_node(&chrome, POP_OUT);
+    let acts = run_chrome(&mut chrome, &app, None, vec![click]);
+    let effects = apply_acts(&mut app, acts);
+    let token = effects.iter().find_map(|e| match e { AppEffect::PopOut(PopOutEffect::Make { token }) => Some(*token), _ => None }).unwrap_or_else(|| panic!("Pop out map asks for the window: {effects:?}"));
+    assert!(!effects.iter().any(|e| matches!(e, AppEffect::Map(_, MapEffect::Create { .. }))), "popping out makes no second map: {effects:?}");
+    app.step(AppEvent::PopOut(PopOutEvent::Made { token }));
+    run_chrome(&mut chrome, &app, None, Vec::new());
+    assert!(labelled(&chrome, IN_POPOUT), "the Map page names where the map is");
+    assert!(button_id(&chrome, BRING_BACK).is_some(), "with its one control");
+    assert!(button_id(&chrome, FLY).is_some(), "the camera control targets the one map, now in the pop-out");
+    let click = click_node(&chrome, FLY);
+    let acts = run_chrome(&mut chrome, &app, None, vec![click]);
+    let flying = apply_acts(&mut app, acts);
+    assert!(flying.iter().any(|e| matches!(e, AppEffect::Map(_, MapEffect::Configure { camera, .. }) if camera.mode == CameraMode::Fly)), "{flying:?}");
+    let click = click_node(&chrome, NEXT_MONITOR);
+    let acts = run_chrome(&mut chrome, &app, None, vec![click]);
+    assert_eq!(apply_acts(&mut app, acts), [AppEffect::PopOut(PopOutEffect::NextMonitor { token })]);
+    app.step(AppEvent::PopOut(PopOutEvent::NotMoved { token, why: "Only one monitor is connected.".into() }));
+    run_chrome(&mut chrome, &app, None, Vec::new());
+    assert!(chrome.tree().iter().any(|node| node.label.as_deref().is_some_and(|label| label.starts_with(NOT_MOVED))), "the refused move is named");
+    let click = click_node(&chrome, app_shell::chrome::TRY_AGAIN);
+    let acts = run_chrome(&mut chrome, &app, None, vec![click]);
+    assert_eq!(apply_acts(&mut app, acts), [AppEffect::PopOut(PopOutEffect::NextMonitor { token })], "and retried");
+    app.step(AppEvent::PopOut(PopOutEvent::Moved { token }));
+    app.step(AppEvent::Map(MapSurface::PopOut, MapEvent::Stopped { token: map, why: "Lost.".into() }));
+    run_chrome(&mut chrome, &app, None, Vec::new());
+    let click = click_node(&chrome, RESTART);
+    let acts = run_chrome(&mut chrome, &app, None, vec![click]);
+    let restarted = apply_acts(&mut app, acts);
+    assert_eq!(restarted.iter().filter(|e| matches!(e, AppEffect::Map(_, MapEffect::Create { .. }))).count(), 1, "Restart map makes the one map again: {restarted:?}");
+    run_chrome(&mut chrome, &app, None, Vec::new());
+    let click = click_node(&chrome, BRING_BACK);
+    let acts = run_chrome(&mut chrome, &app, None, vec![click]);
+    let back = apply_acts(&mut app, acts);
+    assert!(back.contains(&AppEffect::PopOut(PopOutEffect::Drop { token })), "{back:?}");
+    assert_eq!(app.map_place(), Some(MapSurface::Page));
+    run_chrome(&mut chrome, &app, None, Vec::new());
+    assert!(!labelled(&chrome, IN_POPOUT) && button_id(&chrome, POP_OUT).is_some(), "the map plays on the Map page again");
 }

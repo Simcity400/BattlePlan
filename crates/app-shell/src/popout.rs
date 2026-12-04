@@ -40,6 +40,13 @@ pub fn plate_act(at: MapSurface, here: Option<PlacementId>) -> Option<AppEvent> 
     }
 }
 
+pub fn busy_over(place: Option<MapSurface>, loading: bool) -> Option<MapSurface> {
+    match place {
+        Some(place @ (MapSurface::Page | MapSurface::Widget(_) | MapSurface::PopOut)) if loading => Some(place),
+        _ => None,
+    }
+}
+
 pub fn tile_sample(sample: playback_clock::Sample, time: Option<app_state::layout::TimeMode>, last: Option<i32>) -> playback_clock::Sample {
     use app_state::layout::TimeMode;
     let held = |hour: i32| playback_clock::Sample { position: f64::from(hour), playing: false, ..sample };
@@ -81,6 +88,26 @@ mod tests {
     fn failed() -> MapView {
         let showing = Showing { recording: app_state::session::RecordingId("r".into()), path: "r.battleplan".into(), branch: 1, revision: "rev".into(), joins: Default::default() };
         MapView::Failed { camera: Camera::default(), showing, why: "No adapter.".into() }
+    }
+
+    #[test]
+    fn the_late_picture_dots_are_drawn_over_whichever_place_has_the_map_and_never_over_a_plate() {
+        for place in [MapSurface::Page, MapSurface::Widget(PlacementId(2)), MapSurface::PopOut] {
+            assert_eq!(busy_over(Some(place), true), Some(place), "a late map in {place:?} shows the dots there");
+            assert_eq!(busy_over(Some(place), false), None, "up to three late frames keep the picture with no mark");
+        }
+        assert_eq!(busy_over(None, true), None, "with no place on screen nothing is drawn");
+    }
+
+    #[test]
+    fn a_pinned_or_campaign_map_tile_holds_its_own_hour_and_a_following_one_plays_the_clock() {
+        use app_state::layout::TimeMode;
+        let sample = playback_clock::Sample { branch: 1, position: 40.5, playing: true, hours_per_second: 24.0, generation: 3 };
+        assert_eq!(tile_sample(sample, Some(TimeMode::Follow), Some(200)), sample);
+        let pinned = tile_sample(sample, Some(TimeMode::Pin(12)), Some(200));
+        assert_eq!((pinned.hour(), pinned.playing, pinned.branch), (12, false, 1));
+        let ended = tile_sample(sample, Some(TimeMode::Campaign), Some(200));
+        assert_eq!((ended.hour(), ended.playing), (200, false));
     }
 
     #[test]
