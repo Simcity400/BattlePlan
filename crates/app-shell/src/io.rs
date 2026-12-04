@@ -141,6 +141,10 @@ impl Reader {
         blake3::hash(&self.identity).to_hex().to_string()
     }
 
+    pub fn superseded(&self) -> bool {
+        self.native.as_ref().is_some_and(|native| native.reader().superseded())
+    }
+
     pub fn holds(&self, recording: &RecordingId, revision: &str, joins: &app_state::session::Joins) -> bool {
         let chosen: Option<std::collections::BTreeMap<u64, u64>> = joins.iter().map(|(segment, parent)| Some((segment.parse().ok()?, parent.parse().ok()?))).collect();
         self.id == *recording && self.revision() == revision && chosen.as_ref() == Some(&self.choices)
@@ -490,6 +494,21 @@ pub fn open_watched(path: &Path, cache: &Path, joins: &app_state::session::Joins
     read
 }
 
+pub fn reopen(path: &Path, cache: &Path, joins: &app_state::session::Joins) -> Result<(Recording, Reader), String> {
+    off_frame();
+    let once = || -> Result<(Recording, Reader), String> {
+        if !path.exists() {
+            return Err(format!("The recording {} {GONE}.", path.display()));
+        }
+        if !crate::native::is_native(path) {
+            return Err(NOT_A_RECORDING.into());
+        }
+        let id = recording_id(path).map_err(|error| format!("Couldn’t read the recording: {error}"))?;
+        open_native(path, id, cache, joins)
+    };
+    once().or_else(|_| once())
+}
+
 fn open_native(path: &Path, id: RecordingId, cache: &Path, joins: &app_state::session::Joins) -> Result<(Recording, Reader), String> {
     let crate::native::Opened { native, recording, identity, choices } = crate::native::Native::open(path, id, joins)?;
     let cache = timeline::Cache::new(cache, u64::MAX).map_err(|error| format!("Couldn’t prepare the data folder: {error}"))?;
@@ -593,6 +612,10 @@ pub fn live(instance: &Instance) -> bool {
 pub fn deliver_live(live: &Live, asks: &[(Instance, Request)], wanted: &Wanted) -> Vec<Delivery> {
     off_frame();
     live.deliver(asks, wanted)
+}
+
+pub fn answered(reader: &Reader, deliveries: Vec<Delivery>) -> Vec<Delivery> {
+    if reader.superseded() { Vec::new() } else { deliveries }
 }
 
 pub fn whole(extent: Extent) -> Progress {
