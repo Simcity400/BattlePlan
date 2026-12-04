@@ -5,7 +5,7 @@ use game_model::calendar::{HOUR_EPOCH, HOURS_PER_DAY};
 use views::common::COUNTRY as CHOSEN;
 use views::log::LogProgram;
 use views::series::{LABELS, Labels};
-use views::{Beside, Family, Options, Program, Read, View};
+use views::{Beside, Family, OptionKind, OptionSpec, Options, Program, Read, View};
 use widget_core::model::{Cell, Valid};
 use widget_core::{Text, TextValue, Value};
 use widget_table::{Status, StatusMark, TableBuilder, TableModel, Tone, Who};
@@ -17,6 +17,7 @@ use crate::operations_log::{
 const READS: &[Read] = &[Read { dataset: &OPERATIONS_LOG, params: &[] }, LABELS];
 
 pub const EMPTY: &str = "No espionage operations match these settings.";
+pub const ARTWORK: OptionSpec = OptionSpec { name: "art", label: "Game artwork", kind: OptionKind::Toggle { default: true } };
 const NOT_TEXT: &str = "The operations log holds no text here";
 
 fn filter(options: &Options) -> Option<Filter> {
@@ -108,7 +109,8 @@ fn progress_text(cells: &[Cell], hour: i32) -> TextValue {
     }
 }
 
-pub fn operations_table(_options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+pub fn operations_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+    let artwork = options.toggle(ARTWORK.name);
     let labels = Labels::of(beside);
     let mut t = TableBuilder::log(hour, None);
     let date = t.date("date", "Date").id();
@@ -133,7 +135,7 @@ pub fn operations_table(_options: &Options, page: &Page, beside: &Beside<'_>, ho
         party.extend(who_of(&labels, &cells[OWNER]));
         party.extend(who_of(&labels, &cells[TARGET]));
         let item = match &cells[ART] {
-            Cell::Art(art) => Who::new(text_of(&cells[OPERATION])).art(art.clone()),
+            Cell::Art(art) if artwork => Who::new(text_of(&cells[OPERATION])).art(art.clone()),
             _ => Who::new(text_of(&cells[OPERATION])),
         };
         t.row(&key)
@@ -163,7 +165,7 @@ pub static DEFAULT: View = View {
     label: "Table",
     family: Family::Table,
     reads: READS,
-    options: &[CHOSEN],
+    options: &[CHOSEN, ARTWORK],
     choose: None,
     program: Program::Log(LogProgram { project: operations_table, filter }),
 };

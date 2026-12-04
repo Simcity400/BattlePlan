@@ -259,6 +259,12 @@ fn espionage_log_view_projects_dates_flags_operation_art_live_progress_and_filte
     let all_opts = view.options([]).unwrap();
     let model = (program.project)(&all_opts, &page, &beside, 5).unwrap();
     assert_eq!(model.rows().len(), 2);
+    assert!(all_opts.toggle("art"), "game artwork is shown by default");
+    let operation = model.column("operation").unwrap();
+    let art = |model: &widget_table::TableModel| (0..model.rows().len()).filter(|&row| matches!(model.rows().cell(row, operation), widget_table::TableCell::Who(who) if who.art.is_some())).count();
+    assert!(art(&model) > 0, "the operation's recorded icon sits beside its name");
+    let plain = (program.project)(&view.options([("art".to_owned(), OptionValue::Toggle(false))]).unwrap(), &page, &beside, 5).unwrap();
+    assert_eq!(art(&plain), 0, "hiding game artwork leaves the operation's name alone");
 }
 
 #[test]
