@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use dataset::State;
 use dataset::rows::reason;
 use views::common::{COUNTRIES, FOLLOW};
-use views::matrix::{MatrixLook, matrix};
+use views::matrix::{Chosen, MatrixLook, matrix_of};
 use views::series::{LABELS, Labels};
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Population, Program, Read, View};
 use widget_core::format::{FormatOptions, format_value};
@@ -26,7 +26,7 @@ pub const ROLE: OptionSpec = OptionSpec {
     kind: OptionKind::Choice { choices: &[("decryptor", "Decryptor"), ("target", "Target")], default: "decryptor" },
 };
 const CIPHER_OPTIONS: &[OptionSpec] = &[COUNTRIES, ROLE];
-const MATRIX_OPTIONS: &[OptionSpec] = &[FOLLOW, COUNTRIES];
+const MATRIX_OPTIONS: &[OptionSpec] = &[FOLLOW, COUNTRIES, ROLE];
 
 fn progress_scale() -> Scale {
     Scale::sequential(Format::WholePercent).fixed(Fixed::ZERO, Fixed::integer(100))
@@ -44,7 +44,8 @@ pub const MATRIX_LOOK: MatrixLook = MatrixLook {
 };
 
 pub fn project_matrix(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MatrixModel>, String> {
-    matrix(&MATRIX_LOOK, options, state, beside, hour)
+    let chosen = if options.choice(ROLE.name) == "target" { Chosen::Columns } else { Chosen::Rows };
+    matrix_of(&MATRIX_LOOK, chosen, options, state, beside, hour)
 }
 
 fn slot_of(cell: &Cell) -> Option<u32> {
