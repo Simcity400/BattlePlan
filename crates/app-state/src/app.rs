@@ -472,7 +472,7 @@ impl App {
         };
         items.extend(file.map(|(job, state)| Item::File { job: crate::files::job_name(job), state }));
         items.extend(match self.export.state() {
-            Exporting::Running { .. } => Some(Item::Export { failed: false }),
+            Exporting::Running { .. } | Exporting::Saving { .. } => Some(Item::Export { failed: false }),
             Exporting::Failed { .. } => Some(Item::Export { failed: true }),
             _ => None,
         });

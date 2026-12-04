@@ -10,8 +10,9 @@ use super::ReaderClock;
 use crate::layers::{Carried, Inputs, Layer, Settling, View};
 use crate::playhead_host::at_hour::HourTables;
 use crate::playhead_host::mirror::Mirrors;
+use crate::playhead_host::fixed_turn::{ExportAbsence, ExportAsk, ExportStamp, ExportWait, Exported, TurnFailureKind};
 use crate::playhead_host::{MapSide, OrdersPolicy, Side, open_private};
-use crate::test_support::dual::{Campaign, Rng, Ticking, plain, plain_campaign, state_tables};
+use crate::test_support::dual::{Campaign, Rng, Ticking, loaded_runs, plain, plain_campaign, state_tables};
 use crate::test_support::host_recording::{quick, units};
 
 const HOURS: u32 = 240;
@@ -118,6 +119,15 @@ fn over_reader(campaign: &Campaign, reader: Reader, line: Line, tables: &[TableI
     let clock = Arc::new(ReaderClock::new(first, last, first));
     let source = HourTables::new(reader, line, Arc::clone(&campaign.kinds), None);
     MapSide::on_reader(clock, source, 0, None, vec![Box::new(Digest::new(tables))], View::default(), OrdersPolicy::Bounded).unwrap()
+}
+
+fn over_reader_with(campaign: &Campaign, tables: &[TableId], more: Vec<Box<dyn Layer>>) -> MapSide {
+    let (first, last) = (campaign.line.stretches.first().unwrap().first, campaign.line.stretches.last().unwrap().last);
+    let clock = Arc::new(ReaderClock::new(first, last, first));
+    let source = HourTables::new(campaign.reader.clone(), campaign.line.clone(), Arc::clone(&campaign.kinds), None);
+    let mut layers: Vec<Box<dyn Layer>> = vec![Box::new(Digest::new(tables))];
+    layers.extend(more);
+    MapSide::on_reader(clock, source, 0, None, layers, View::default(), OrdersPolicy::Bounded).unwrap()
 }
 
 fn digest(side: &MapSide) -> (Held, Vec<String>) {
@@ -257,4 +267,169 @@ fn a_late_reader_map_keeps_its_picture_for_three_late_frames_and_shows_loading_f
     late_frames(&ours, near, 1, far, "one late frame after an answer counts from one again");
     ours.catch_up(near).unwrap();
     assert_eq!(ours.on_screen().unwrap().late_frames, 0, "an answer after one late frame");
+}
+
+struct Gated(Arc<std::sync::atomic::AtomicBool>);
+
+impl Gated {
+    fn shut(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+
+impl Layer for Gated {
+    fn name(&self) -> &'static str {
+        "gated"
+    }
+
+    fn inputs(&mut self, _view: &View, _inputs: &mut Inputs<'_>) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    fn compose(&mut self, _mirrors: &Mirrors) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    fn apply(&mut self, _step: &playhead::Step, _mirrors: &Mirrors) {}
+
+    fn settle(&mut self, _mirrors: &Mirrors, _settling: Settling) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    fn published(&self) -> crate::layers::Published {
+        if self.shut() { crate::layers::Published::Nothing } else { crate::layers::Published::Current }
+    }
+
+    fn made_at(&self, _head: Hour) -> bool {
+        !self.shut()
+    }
+
+    fn uploaded(&self) -> bool {
+        !self.shut()
+    }
+
+    fn carried(&self) -> Carried {
+        Carried { entities: 0 }
+    }
+
+    fn held(&self) -> usize {
+        0
+    }
+
+    fn any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+fn side_on(reader: Reader, line: Line, kinds: &Arc<Vec<Vec<replay_columnar::state::Kind>>>, layers: Vec<Box<dyn Layer>>) -> MapSide {
+    let (first, last) = (line.stretches.first().unwrap().first, line.stretches.last().unwrap().last);
+    let clock = Arc::new(ReaderClock::new(first, last, first));
+    let source = HourTables::new(reader, line, Arc::clone(kinds), None);
+    MapSide::on_reader(clock, source, 1, None, layers, View::default(), OrdersPolicy::Bounded).unwrap()
+}
+
+fn ask(generation: u64, hour: Hour, next: Option<Hour>, reset: bool) -> ExportAsk {
+    ExportAsk { generation, hour, next, reset }
+}
+
+fn settled(side: &mut MapSide, asked: ExportAsk, accepted: &mut u32) -> ExportStamp {
+    for _ in 0..8 {
+        match side.export(asked) {
+            Exported::Ready(stamp) => {
+                *accepted += 1;
+                return stamp;
+            }
+            Exported::Waiting(_) => {}
+            other => panic!("{asked:?}: {other:?}"),
+        }
+    }
+    panic!("{asked:?} did not settle: {}", side.shown_states())
+}
+
+fn hours(stamp: &ExportStamp) -> Vec<(String, Option<u64>, Option<Hour>, Option<i32>)> {
+    stamp.stamps.iter().map(|held| (held.name.clone(), held.generation, held.drawn_hour, held.lag_hours)).collect()
+}
+
+#[test]
+fn a_held_layer_accepts_no_export_frame_and_once_released_exactly_hours_10_and_10_5_are_accepted_with_their_stamps() {
+    let mut rng = Rng::new(51);
+    let tables = some_plain(&mut rng, 10);
+    let campaign = plain_campaign(52, &tables, HOURS);
+    let gate = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let mut ours = over_reader_with(&campaign, &tables, vec![Box::new(Gated(Arc::clone(&gate)))]);
+    let mut accepted = 0;
+    for asked in [ask(1, 10, None, true), ask(1, 10, Some(11), false)] {
+        for poll in 0..6 {
+            match ours.export(asked) {
+                Exported::Ready(_) => accepted += 1,
+                Exported::Waiting(waits) => assert!(poll == 0 || waits.contains(&ExportWait::Layer { name: "gated", hour: 10 }), "{asked:?}: the held layer is named: {waits:?}"),
+                other => panic!("{asked:?}: {other:?}"),
+            }
+        }
+    }
+    assert_eq!(accepted, 0, "no frame is accepted while a layer is held");
+    gate.store(false, std::sync::atomic::Ordering::Release);
+    let whole = settled(&mut ours, ask(1, 10, None, true), &mut accepted);
+    assert_eq!((whole.generation, whole.hour, whole.next, whole.moved_units), (1, 10, None, None));
+    assert!(hours(&whole).iter().all(|(_, generation, drawn, lag)| (*generation, *drawn, *lag) == (Some(1), Some(10), Some(0))), "every layer is painted at hour 10 for generation 1: {:?}", hours(&whole));
+    assert_eq!(hours(&whole).iter().map(|(name, ..)| name.as_str()).collect::<Vec<_>>(), ["map", "digest", "gated"]);
+    let half = settled(&mut ours, ask(1, 10, Some(11), false), &mut accepted);
+    assert_eq!((half.generation, half.hour, half.next), (1, 10, Some(11)), "10.5 is hour 10 with its next pose 11");
+    assert!(half.moved_units.is_some(), "the motion between 10 and 11 was read");
+    assert_eq!(hours(&half), hours(&whole), "10.5 draws hour 10's layers");
+    assert_eq!(accepted, 2, "exactly the frames at 10 and 10.5");
+    let mut theirs = over_reader(&campaign, campaign.reader.clone(), campaign.line.clone(), &tables);
+    seek(&mut theirs, 10);
+    assert_eq!(digest(&ours), digest(&theirs), "the export's layers equal a settled screen draw of hour 10");
+    assert!(digest(&ours).0.len() > 10, "the layers hold real rows");
+    let mut again = over_reader_with(&campaign, &tables, vec![Box::new(Gated(Arc::new(std::sync::atomic::AtomicBool::new(false))))]);
+    let mut repeated = 0;
+    let first = settled(&mut again, ask(1, 10, None, true), &mut repeated);
+    let second = settled(&mut again, ask(1, 10, Some(11), false), &mut repeated);
+    assert_eq!((hours(&first), hours(&second), digest(&again)), (hours(&whole), hours(&half), digest(&ours)), "a repeated export is equal");
+}
+
+#[test]
+fn a_painting_of_the_same_hour_from_the_previous_generation_is_rejected() {
+    let mut rng = Rng::new(53);
+    let tables = some_plain(&mut rng, 10);
+    let campaign = plain_campaign(54, &tables, HOURS);
+    let mut ours = over_reader(&campaign, campaign.reader.clone(), campaign.line.clone(), &tables);
+    let mut accepted = 0;
+    let before = settled(&mut ours, ask(1, 10, None, true), &mut accepted);
+    let next = ask(2, 10, None, true);
+    let Exported::Waiting(waits) = ours.export_check(next) else { panic!("the earlier generation's picture is not accepted for the next") };
+    assert!(waits.iter().any(|wait| matches!(wait, ExportWait::Painted { kind: TurnFailureKind::StaleGeneration, .. })), "{waits:?}");
+    let after = settled(&mut ours, next, &mut accepted);
+    assert!(after.epoch > before.epoch, "the next generation reads the hour again: {} after {}", after.epoch, before.epoch);
+    assert_eq!((after.generation, after.hour), (2, 10));
+    assert!(matches!(ours.export_check(ask(1, 10, None, true)), Exported::Waiting(_)), "nor is the newer picture taken for the older generation");
+}
+
+#[test]
+fn a_load_resets_the_map_a_chosen_parent_gives_its_line_and_a_gap_or_an_hour_outside_is_named_with_its_dates() {
+    let mut rng = Rng::new(55);
+    let tables = some_plain(&mut rng, 8);
+    let runs = loaded_runs(56, &tables, 60, 30, Some(30));
+    let mut accepted = 0;
+    let mut loaded = side_on(runs.reader.clone(), runs.line.clone(), &runs.kinds, vec![Box::new(Digest::new(&tables))]);
+    let parent = settled(&mut loaded, ask(1, 29, None, true), &mut accepted);
+    let resets = loaded.on_screen().unwrap().resets;
+    let child = settled(&mut loaded, ask(2, 30, None, true), &mut accepted);
+    assert!(child.epoch > parent.epoch && loaded.on_screen().unwrap().resets > resets, "the load reads its first hour whole and resets the layers");
+    let mut screen = side_on(runs.reader.clone(), runs.line.clone(), &runs.kinds, vec![Box::new(Digest::new(&tables))]);
+    seek(&mut screen, 30);
+    assert_eq!(digest(&loaded), digest(&screen), "the child's first hour equals the screen's");
+    let choices = recording::Choices { parents: [(recording::RunId(1), Some(recording::Candidate { run: recording::RunId(0), hour: 27, evidence: recording::Evidence::Only }))].into() };
+    let tips: Vec<u64> = runs.reader.branches().tips(&choices).iter().map(|branch| branch.id).collect();
+    assert!(tips.contains(&0) && tips.contains(&1), "the parent left before its end is its own tip: {tips:?}");
+    let chosen = runs.reader.line(1, &choices).unwrap();
+    assert_eq!((chosen.stretches[0].last, chosen.stretches[1].first), (26, 30), "the chosen parent gives its own line: {:?}", chosen.stretches);
+    let mut ours = side_on(runs.reader.clone(), chosen, &runs.kinds, vec![Box::new(Digest::new(&tables))]);
+    settled(&mut ours, ask(1, 26, None, true), &mut accepted);
+    assert_eq!(ours.export(ask(1, 28, None, false)), Exported::Absent(ExportAbsence::Gap { first: 27, last: 29 }), "the hours the chosen join leaves are a gap");
+    assert_eq!(ours.applied(), Some(26), "a gap reads nothing");
+    let after = settled(&mut ours, ask(2, 30, None, true), &mut accepted);
+    assert_eq!(after.hour, 30);
+    assert!(matches!(ours.export(ask(2, 200, None, false)), Exported::Absent(ExportAbsence::Outside { first: 0, .. })), "an hour past the line is outside it");
 }

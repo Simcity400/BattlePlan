@@ -29,6 +29,8 @@ pub enum Wait {
     NextPose { hour: i32 },
     Picture { hour: i32 },
     Art(Arc<str>),
+    Layer { name: Arc<str>, hour: i32 },
+    Overlay { hour: i32 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -1084,6 +1084,7 @@ pub struct MapSide<P: PlaybackProducts = NoProducts> {
     doing: Arc<Doing>,
     composed: Arc<AtomicU64>,
     fixed_turn: fixed_turn::FixedTurnState,
+    export: fixed_turn::Exporting,
 }
 
 fn offer(applied: &[Arc<Step>], later: &[Arc<Step>], epoch: u64, reads: &BTreeSet<usize>, offered: &mut Option<Hour>, out: &mut Vec<Arc<Step>>) {
@@ -1316,6 +1317,7 @@ impl<P: PlaybackProducts> MapSide<P> {
             doing: Arc::default(),
             composed: Arc::default(),
             fixed_turn: fixed_turn::FixedTurnState::default(),
+            export: fixed_turn::Exporting::default(),
         };
         Ok(side)
     }
@@ -2355,7 +2357,8 @@ impl<P: PlaybackProducts> MapSide<P> {
                 return Ok(true);
             }
             self.post_makers();
-            let asked = self.ask_overlay_step(true, lay, Arc::default());
+            let moved = self.export.moved().unwrap_or_default();
+            let asked = self.ask_overlay_step(true, lay, moved);
             self.post_makers();
             if !self.makers_home() || !asked || !self.join_overlay(Settling::Whole) || !self.settle_makers()? {
                 return Ok(false);
