@@ -37,6 +37,11 @@ const FORMS: &[Form] = &[Form::Lines, Form::Stacked, Form::Share];
 const INTERPOLATIONS: &[Interpolation] = &[Interpolation::Linear, Interpolation::Step];
 const ROLES: &[Role] = &[Role::Primary, Role::Comparison, Role::Ceiling, Role::Tail];
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Months {
+    pub fold: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct AxisRule {
     pub min: Option<Fixed>,
@@ -79,6 +84,7 @@ pub struct ChartSpec {
     pub partly: Vec<(i32, i32)>,
     pub empty: Option<Arc<str>>,
     pub facts: Vec<FactSpec>,
+    pub months: Option<Months>,
 }
 
 pub mod col {
@@ -746,6 +752,7 @@ impl Model for TimeChartModel {
     }
 
     fn check(&self) -> Result<(), widget_core::model::Refusal> {
+        months_fit(self.spec(), self.markers.len()).map_err(BuildError::refusal)?;
         invariants(&self.looks, &self.markers, &self.gaps, &self.series, &self.spec().format, true, &[]).map_err(BuildError::refusal)?;
         facts_fit(&self.series, &self.facts, &self.spec().facts).map_err(BuildError::refusal)?;
         held_hours(&self.series, &self.spec().partly).map_err(BuildError::refusal)
@@ -767,6 +774,7 @@ impl Model for TimeChartModel {
         };
         self.looks.check(&d.looks).map_err(refuse)?;
         self.markers.check(&d.markers).map_err(refuse)?;
+        months_fit(d.spec.as_ref().unwrap_or(self.spec()), self.markers.len() + d.markers.appended.len()).map_err(BuildError::refusal)?;
         let labels = d.spec.as_ref().map_or(self.spec().facts.len(), |s| s.facts.len());
         let fact_keys = d.facts.appended.iter().map(|(k, _)| k).chain(d.facts.replaced.iter().map(|(k, _, _)| k));
         if d.facts.hour != d.series.hour || fact_keys.into_iter().any(|k| !fact_known(k, labels)) {
@@ -809,6 +817,17 @@ impl Model for TimeChartModel {
     }
 }
 
+pub const MONTH_FORM: &str = "month bars stack their lines, so a month chart is a stacked chart";
+pub const MONTH_MARKERS: &str = "month bars carry no markers";
+
+fn months_fit(spec: &ChartSpec, markers: usize) -> Result<(), BuildError> {
+    match spec.months {
+        Some(_) if spec.form != Form::Stacked => Err(BuildError::Months(MONTH_FORM)),
+        Some(_) if markers > 0 => Err(BuildError::Months(MONTH_MARKERS)),
+        _ => Ok(()),
+    }
+}
+
 fn fact_known(key: &RowKey, labels: usize) -> bool {
     key.as_str().rsplit_once(FACT_KEY).and_then(|(_, k)| k.parse::<usize>().ok()).is_some_and(|k| k < labels)
 }
@@ -835,6 +854,7 @@ pub enum BuildError {
     GapEndsBeforeStart { first: i32, last: i32 },
     OutsideShare { key: RowKey, hour: i32 },
     Schema(&'static str),
+    Months(&'static str),
     Series(SeriesError),
     Refused(widget_core::model::Refusal),
 }
@@ -852,6 +872,7 @@ impl fmt::Display for BuildError {
             BuildError::GapEndsBeforeStart { first, last } => write!(f, "a recording gap starting at hour {first} ends before it, at hour {last}"),
             BuildError::OutsideShare { key, hour } => write!(f, "series {key:?} has a reading at hour {hour} that a share cannot show: a share lies between zero and one"),
             BuildError::Schema(what) => write!(f, "the chart's {what} do not have the chart's columns"),
+            BuildError::Months(why) => f.write_str(why),
             BuildError::Series(e) => e.fmt(f),
             BuildError::Refused(r) => write!(f, "{r}"),
         }
@@ -867,7 +888,7 @@ impl BuildError {
         }
         let key = match &self {
             BuildError::DuplicateKey(k) | BuildError::ReadingInGap { key: k, .. } | BuildError::TwoReadingsAtOneHour { key: k, .. } | BuildError::MarkerOutsideStep { key: k, .. } | BuildError::HourlyInHeld { key: k, .. } | BuildError::OutsideShare { key: k, .. } => Some(k.clone()),
-            BuildError::BlankText | BuildError::GapEndsBeforeStart { .. } | BuildError::BeforeStep { .. } | BuildError::Schema(_) | BuildError::Series(_) | BuildError::Refused(_) => None,
+            BuildError::BlankText | BuildError::GapEndsBeforeStart { .. } | BuildError::BeforeStep { .. } | BuildError::Schema(_) | BuildError::Months(_) | BuildError::Series(_) | BuildError::Refused(_) => None,
         };
         let refusal = widget_core::model::Refusal::new(self.to_string());
         match key {
@@ -1244,6 +1265,7 @@ impl TimeChartBuilder {
                 partly: Vec::new(),
                 empty: None,
                 facts: Vec::new(),
+                months: None,
             },
             origin,
             hour,
@@ -1296,6 +1318,14 @@ impl TimeChartBuilder {
 
     pub fn step(&mut self) -> &mut Self {
         self.spec.interpolation = Interpolation::Step;
+        self
+    }
+
+    pub fn months(&mut self, fold: bool) -> &mut Self {
+        self.spec.months = Some(Months { fold });
+        self.spec.interpolation = Interpolation::Step;
+        self.spec.end_labels = false;
+        self.spec.legend = true;
         self
     }
 
@@ -1616,6 +1646,7 @@ impl Codec for ChartSpec {
             w.str(&f.label);
             f.format.encode(w);
         });
+        w.opt(&self.months, |w, m| w.bool(m.fold));
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -1639,7 +1670,8 @@ impl Codec for ChartSpec {
         let partly = r.list(|r| Ok((hour(r)?, hour(r)?)))?;
         let empty = r.opt(Reader::str)?;
         let facts = r.list(|r| Ok(FactSpec { label: r.str()?, format: Format::decode(r)? }))?;
-        Ok(ChartSpec { form, interpolation, measure, format, unit, span, axis, end_labels, log, legend, area, followed, first, partly, empty, facts })
+        let months = r.opt(|r| Ok(Months { fold: r.bool()? }))?;
+        Ok(ChartSpec { form, interpolation, measure, format, unit, span, axis, end_labels, log, legend, area, followed, first, partly, empty, facts, months })
     }
 }
 
