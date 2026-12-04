@@ -608,22 +608,47 @@ pub fn bakeable_details_recording(path: &std::path::Path, campaign: &[u8], nativ
 }
 
 pub const FUEL_HOURS: i32 = 72;
+pub const FUEL_DIVISION_RATES: [i64; 2] = [100_000, -10_000];
+pub const FUEL_TASK_FORCE_RATE: i64 = 50_000;
+pub const FUEL_READ_TABLES: [replay_data::rows::TableId; 4] = [
+    replay_data::rows::TableId::CountryFuel,
+    replay_data::rows::TableId::CountryFuelConsumers,
+    replay_data::rows::TableId::FuelAwardRecipients,
+    replay_data::rows::TableId::FuelDemandParts,
+];
+
+pub fn fuel_read_at(hour: i32) -> i32 {
+    (0..=hour).rev().find(|&at| at == 0 || replay_data::cadence::is_refresh(FUEL_READ_TABLES[0], at)).unwrap_or(0)
+}
 
 pub fn bakeable_fuel_recording(path: &std::path::Path, campaign: &[u8], native: bool) {
-    use replay_data::rows::{CountryFuelConsumerRow, CountryFuelRow, FuelAwardDay, FuelAwardDayHour, FuelAwardRecipientRow, TableId, TableRows};
+    use replay_data::rows::{
+        CountryFuelConsumerRow, CountryFuelRow, FuelAwardDay, FuelAwardDayHour, FuelAwardRecipientRow, FuelDemandHour, FuelDemandPart, FuelDemandPartRow, FuelDemandRead, FuelDemandUnit, Recorded, TableId, TableRows,
+    };
     use replay_frame::frame::TableView;
     let names = " FUEL_DAILY_GAIN_BASE:0 \"Base gain $NUM$\"
  TOPBAR_ARMY:0 \"Land forces\"
  zz_first_army:0 \"First Army\"
 ";
     let extra = |hour: i32, frame: &mut DecodedFrame| {
-        let day = i64::from(hour / 24);
+        let read = fuel_read_at(hour);
+        if read == hour {
+            for table in FUEL_READ_TABLES {
+                frame.metrics.table_ns[table.index()] = 1;
+            }
+        }
+        let day = i64::from(read / 24);
         let mut put = |table: TableId, rows: TableRows| {
             frame.tables[table.index()] = TableView::Complete(rows).into();
         };
+        let unit = |reference: u64, rate: i64| FuelDemandUnit { reference, rate_raw: Some(rate), ..Default::default() };
+        let divisions = FUEL_DIVISION_RATES.iter().zip(0_u32..).map(|(&rate, position)| FuelDemandPartRow { country: 701, kind: 0, ident: 20 + u64::from(position), occurrence: 0, position, part: FuelDemandPart::Division(unit(20 + u64::from(position), rate)) });
+        let task_force = FuelDemandPartRow { country: 701, kind: 3, ident: 30, occurrence: 0, position: 0, part: FuelDemandPart::TaskForce(unit(30, FUEL_TASK_FORCE_RATE)) };
+        put(TableId::FuelDemandParts, TableRows::FuelDemandParts(divisions.chain([task_force]).collect()));
+        let demand = Recorded::Value(FuelDemandRead { hour: FuelDemandHour::Stamped(read), ..Default::default() });
         let applied = FuelAwardDay {
             continuity_start_hour: Some(0),
-            last_hour: FuelAwardDayHour::Stamped(hour),
+            last_hour: FuelAwardDayHour::Stamped(read),
             gains_raw: [100_000 + day * 1_000, 60_000, 40_000, 0],
             own_gain_raw: 200_000 + day * 1_000,
             own_gain_quantity_raw: 65_536 + day * 327,
@@ -632,7 +657,7 @@ pub fn bakeable_fuel_recording(path: &std::path::Path, campaign: &[u8], native: 
             received_raw: [150_000, 50_000, 0],
             ..Default::default()
         };
-        put(TableId::CountryFuel, TableRows::CountryFuel(vec![CountryFuelRow { country: 701, current_raw: 32_768 * (50 + day), maximum_raw: 32_768 * 200, award_day: applied.into(), ..Default::default() }]));
+        put(TableId::CountryFuel, TableRows::CountryFuel(vec![CountryFuelRow { country: 701, current_raw: 32_768 * (50 + day), maximum_raw: 32_768 * 200, award_day: applied.into(), demand, ..Default::default() }]));
         put(
             TableId::FuelAwardRecipients,
             TableRows::FuelAwardRecipients(vec![

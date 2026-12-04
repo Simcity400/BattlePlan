@@ -303,7 +303,7 @@ mod tests {
     use crate::details::reading::Handle;
     use app_state::Machine;
     use app_state::details::{Area, Details, DetailsEvent, Opening, Origin, Shown};
-    use dashboard_base::test_fixtures::{FUEL_HOURS, bakeable_fuel_recording};
+    use dashboard_base::test_fixtures::{FUEL_DIVISION_RATES, FUEL_HOURS, FUEL_TASK_FORCE_RATE, bakeable_fuel_recording, fuel_read_at};
 
     struct Folder(std::path::PathBuf);
     impl Drop for Folder {
@@ -401,8 +401,12 @@ mod tests {
         let dash = crate::missing::DASH.to_owned();
         let accounted = [GAINED_LABEL, BURNED_LABEL, NET_LABEL, CONVERSION_LABEL, "Land forces", "TOPBAR_AIR", "FUEL_DAILY_GAIN_FROM_STATES"];
         let (mut kept, mut left) = (0, 0);
+        let daily = |rate: i64| i128::from(rate) * 24;
+        let army: Vec<i128> = FUEL_DIVISION_RATES.iter().map(|&rate| daily(rate)).collect();
+        let (native_army, positive_army, navy) = (army.iter().sum::<i128>(), army.iter().map(|&day| day.max(0)).sum::<i128>(), daily(FUEL_TASK_FORCE_RATE));
         for hour in 0..FUEL_HOURS {
-            let d = i128::from(hour / 24);
+            let day_read = fuel_read_at(hour);
+            let d = i128::from(day_read / 24);
             let facts = read(&window, FUEL, "ZZA/part0", hour).unwrap();
             assert_eq!(facts.title, "Zedland fuel");
             assert_eq!(values(&read(&window, FUEL, "ZZA#7:0", hour).unwrap()), values(&facts), "a line of a several-country chart opens the same window");
@@ -411,13 +415,14 @@ mod tests {
             assert_eq!(value_of(&facts, FULL_LABEL), tenths(50 + d, 200));
             assert_eq!(listed_under(&facts, &format!("Land forces {RECIPIENTS}")), [("First Army".to_owned(), units(100_000, g)), ("zz_raw_army".to_owned(), units(50_000, g))], "the army's recipients, most first; a name with no entry shows its key");
             assert_eq!(listed_under(&facts, &format!("TOPBAR_AIR {RECIPIENTS}")), [(dash.clone(), units(50_000, g))], "a recipient whose name was not recorded is a dash");
-            assert_eq!(listed_under(&facts, DEMAND_LABEL).into_iter().map(|(_, value)| value).collect::<Vec<_>>(), [dash.clone(), dash.clone(), dash.clone()], "no demand was recorded: each family is a dash");
+            assert_eq!(value_of(&facts, DAY_LABEL), widget_core::date::format_date_time(day_read), "the window names the last day read at or before hour {hour}");
+            assert_eq!(listed_under(&facts, DEMAND_LABEL).into_iter().map(|(_, value)| value).collect::<Vec<_>>(), [units(native_army, g), units(0, g), units(navy, g)], "each family's demand per day is its units' recorded rates over 24 hours");
             assert!(matches!(&facts.rows.last().unwrap().value, TipValue::NotApplicable(name) if name.as_str() == HISTORY), "the history is refused by name");
             if value_of(&facts, GAINED_LABEL) == dash {
                 assert!(accounted.iter().all(|label| value_of(&facts, label) == dash), "a day left out shows every figure as a dash at hour {hour}: {:?}", values(&facts));
+                assert!(day_read < 23, "only a day whose 24 hours begin before the recording is left out here (hour {hour}, read {day_read})");
                 left += 1;
             } else {
-                assert_eq!(value_of(&facts, DAY_LABEL), widget_core::date::format_date_time(hour), "the day read at the hour");
                 let gained = 200_000 + d * 1_000;
                 assert_eq!(value_of(&facts, GAINED_LABEL), units(gained, g));
                 assert_eq!(value_of(&facts, BURNED_LABEL), units(98_304, q));
@@ -431,6 +436,7 @@ mod tests {
                 assert_eq!(value_of(&facts, CONVERSION_LABEL), format!("{} ({})", units(conversion, g * q), tenths(conversion, burned)));
                 assert_eq!(value_of(&facts, "Land forces"), format!("{} ({})", units(150_000, g), tenths(150_000 * q, burned)));
                 assert_eq!(value_of(&facts, "TOPBAR_AIR"), format!("{} ({})", units(50_000, g), tenths(50_000 * q, burned)));
+                assert!(day_read >= 23, "a day is kept once its 24 hours lie inside the recording (hour {hour}, read {day_read})");
                 kept += 1;
             }
 
@@ -440,6 +446,9 @@ mod tests {
             assert_eq!(value_of(&branch, REQUESTED_LABEL), units(200_000, g));
             assert_eq!(value_of(&branch, RECEIVED_LABEL), units(150_000, g));
             assert_eq!(value_of(&branch, SHARE_LABEL), "75.00%", "received over requested by the dataset's rule");
+            assert_eq!(value_of(&branch, DEMAND_LABEL), units(native_army, g));
+            assert_eq!(value_of(&branch, KNOWN_LABEL), units(native_army, g), "known demand sums the units whose rate is recorded");
+            assert_eq!(value_of(&branch, POSITIVE_LABEL), units(positive_army, g), "positive demand leaves out units that give fuel back");
             assert_eq!(branch.rows.iter().filter(|row| row.indent).map(|row| row.label.as_str()).collect::<Vec<_>>(), ["First Army", "zz_raw_army"]);
             assert_eq!(value_of(&read(&window, BRANCH, "7/3", hour).unwrap_or_else(|why| crate::details::reader::missing("", hour, &why)), crate::missing::DATA_MISSING), dash, "a branch the recording does not hold is Data missing once");
         }
