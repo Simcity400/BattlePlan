@@ -65,6 +65,17 @@ impl<C, S> Drop for PendingScene<C, S> {
 
 pub(super) type SceneBuild = PendingScene<crate::document::Content, Scene>;
 
+pub(super) struct LateParts {
+    parts: mpsc::Receiver<ShownPart>,
+    stop: content_reader_layers::stop::Stop,
+}
+
+impl Drop for LateParts {
+    fn drop(&mut self) {
+        self.stop.request();
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Wanted {
     Release,
@@ -355,6 +366,8 @@ impl Viewer {
         let job_stop = stop.clone();
         let (sender, result) = mpsc::sync_channel(1);
         let (part_sender, parts) = mpsc::channel::<ShownPart>();
+        let parts_stop = content_reader_layers::stop::Stop::default();
+        let job_parts_stop = parts_stop.clone();
         let whole = self.capture.is_some() || self.options.window_dump;
         let wake = ctx.clone();
         let build = SceneBuild {
@@ -405,7 +418,7 @@ impl Viewer {
                                 show_first(scene);
                             })
                         } else {
-                            load_scene_in_order(&device, &queue, &content, graphics, &workers, show_first, show)
+                            load_scene_in_order(&device, &queue, &content, graphics, &workers, (show_first, show), &job_parts_stop)
                         }
                         .map_err(|error| error.to_string())
                     }))
@@ -425,7 +438,7 @@ impl Viewer {
         match spawned {
             Ok(_) => {
                 self.scene_build = Some(build);
-                self.scene_parts = Some(parts);
+                self.scene_parts = Some(LateParts { parts, stop: parts_stop });
             }
             Err(error) => {
                 let error = error.to_string();
@@ -439,7 +452,7 @@ impl Viewer {
         let (Some(scene), Some(parts)) = (self.scene.as_mut(), self.scene_parts.as_ref()) else {
             return;
         };
-        match parts.try_recv() {
+        match parts.parts.try_recv() {
             Ok((part, Ok(prepared))) => {
                 scene.install(prepared);
                 if part == super::Part::Orders {

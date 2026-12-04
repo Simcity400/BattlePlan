@@ -715,7 +715,7 @@ pub struct Viewer {
     scene: Option<Scene>,
     window_layout: Option<viewer_native_gui::native_windows::NativeWindows>,
     scene_build: Option<residency::SceneBuild>,
-    scene_parts: Option<mpsc::Receiver<ShownPart>>,
+    scene_parts: Option<residency::LateParts>,
     scene_part_refusals: Vec<String>,
     scene_error: Option<String>,
     scene_target: Presented,
@@ -927,8 +927,8 @@ pub(crate) fn load_scene_in_order(
     document: &crate::document::Content,
     graphics: dashboard_core::protocol::MapGraphics,
     workers: &viewer_runtime::parallel::Workers,
-    show_first: impl FnOnce(Scene) -> bool,
-    show: impl FnMut(ShownPart) -> bool,
+    (show_first, show): (impl FnOnce(Scene) -> bool, impl FnMut(ShownPart) -> bool),
+    parts_stop: &content_reader_layers::stop::Stop,
 ) -> std::io::Result<()> {
     let _startup = crate::perf_log::StartupSpan::new("scene");
     let maker = std::cell::OnceCell::new();
@@ -943,6 +943,8 @@ pub(crate) fn load_scene_in_order(
             show_first,
             &Part::AFTER_FIRST_PICTURE,
             |part| {
+                let _entered = parts_stop.enter();
+                content_reader_layers::stop::check()?;
                 let _stage = viewer_runtime::load_record::stage(part.name());
                 let maker = maker.get().expect("the first scene made the maker");
                 Ok((part, maker.prepare(device, queue, late_input(document, part)).map_err(|error| error.to_string())))
