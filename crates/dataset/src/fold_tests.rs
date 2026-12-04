@@ -155,7 +155,7 @@ fn factory_groups_are_labelled_by_the_recorded_buildings_a_building_with_no_entr
         assert_eq!(label(&renamed[0], &format!("naval.{mode}")), widget_core::missing::DASH, "no recorded building counts as naval, so its label is not recorded");
         assert_eq!(label(&renamed[0], &format!("civilian.{mode}")), "Works \u{b7} zz_unnamed_mill", "a building the recording's localisation has no entry for shows its key, as the game does");
     }
-    let unnamed = drive(&held, &crate::factories::DATASET, &Facts { names: Arc::new(crate::Names::default()), ..facts.clone() }, &[], 1);
+    let unnamed = drive(&held, &crate::factories::DATASET, &Facts { names: Arc::new(crate::Names::default()), ..facts }, &[], 1);
     assert_eq!(label(&unnamed[0], "civilian.built"), format!("{} \u{b7} {}", widget_core::missing::DASH, widget_core::missing::DASH), "with no localisation recorded a building's name is not recorded, never its key");
     assert_eq!(cell(&renamed[0], "AAA#7", "military.built"), &known(4), "the group keys and their counts stay");
     let unopened = drive(&held, &crate::factories::DATASET, &Facts::default(), &[], 1);
