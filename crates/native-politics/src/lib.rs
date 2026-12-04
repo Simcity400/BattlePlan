@@ -51,6 +51,8 @@ pub static VIEWS: &[&views::View] = &[
     &power_spending_table::POLITICAL,
     &power_spending_table::COMMAND,
     &power_spending_breakdown::DEFAULT,
+    &power_spending_breakdown::PARTS,
+    &power_spending_breakdown::MOSAIC,
     &national_focus::DEFAULT,
     &national_spirits::DEFAULT,
     &idea_timelines::SPIRIT_HISTORY,

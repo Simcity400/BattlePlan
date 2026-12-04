@@ -1,24 +1,56 @@
-use views::common::COUNTRY;
-use views::series::{self, Axis, EACH_OPTIONS, HOLDERS, Lines, Look, Names, Parts};
-use views::{Beside, Choose, Family, Gain, Options, Program, Read, Slice, Stepping, View};
+use views::common::{COUNTRIES, COUNTRY};
+use views::series::{self, Axis, HOLDERS, Lines, Look, Names, Parts};
+use views::{Beside, Choose, Family, Gain, OptionKind, OptionSpec, Options, Program, Read, Slice, Stepping, View};
 use widget_core::Format;
 use widget_core::model::Valid;
-use widget_time_chart::{Role, TimeChartModel};
+use widget_time_chart::{Role, TimeChartDelta, TimeChartModel};
 
 use crate::stability::{ABSENT, STABILITY, STABILITY_COL, STABILITY_PART, WAR_SUPPORT_PART};
 
+pub const STABILITY_LINE: OptionSpec = OptionSpec { name: "stability", label: "Stability", kind: OptionKind::Toggle { default: true } };
+pub const WAR_SUPPORT_LINE: OptionSpec = OptionSpec { name: "warSupport", label: "War support", kind: OptionKind::Toggle { default: true } };
+pub const SCALE: OptionSpec = OptionSpec { name: "scale", label: "Scale", kind: OptionKind::Choice { choices: &[("fixed", "0–100%"), ("zoom", "Zoom")], default: "fixed" } };
+const OPTIONS: &[OptionSpec] = &[COUNTRIES, COUNTRY, STABILITY_LINE, WAR_SUPPORT_LINE, SCALE];
+
+pub const BOTH_OFF: &str = "Both lines are switched off in the settings.";
+
 const LOOK: Look = Look { measure: "Stability & War support", format: Format::RecordedPercent, decimals: STABILITY_COL.decimals, step: true, absent: ABSENT };
 
-const PARTS: Parts = Parts { drawn: &[(STABILITY_PART, Role::Primary), (WAR_SUPPORT_PART, Role::Comparison)], ..Parts::lines(Names::Columns(&STABILITY)) };
+const BOTH: Parts = Parts { drawn: &[(STABILITY_PART, Role::Primary), (WAR_SUPPORT_PART, Role::Comparison)], ..Parts::lines(Names::Columns(&STABILITY)) };
+const STABILITY_ONLY: Parts = Parts { drawn: &[(STABILITY_PART, Role::Primary)], ..Parts::lines(Names::Columns(&STABILITY)) };
+const WAR_SUPPORT_ONLY: Parts = Parts { drawn: &[(WAR_SUPPORT_PART, Role::Comparison)], ..Parts::lines(Names::Columns(&STABILITY)) };
+const NEITHER: Parts = Parts { drawn: &[(u32::MAX, Role::Primary)], ..Parts::lines(Names::Columns(&STABILITY)) };
 
-const AXIS: Axis = Axis::Fixed { min: 0, max: 100 * 10i64.pow(STABILITY_COL.decimals as u32) };
+const FIXED: Axis = Axis::Fixed { min: 0, max: 100 * 10i64.pow(STABILITY_COL.decimals as u32) };
+
+fn parts(options: &Options) -> &'static Parts {
+    match (options.toggle(STABILITY_LINE.name), options.toggle(WAR_SUPPORT_LINE.name)) {
+        (true, true) => &BOTH,
+        (true, false) => &STABILITY_ONLY,
+        (false, true) => &WAR_SUPPORT_ONLY,
+        (false, false) => &NEITHER,
+    }
+}
+
+fn axis(options: &Options) -> Axis {
+    match options.choice(SCALE.name) {
+        "zoom" => Axis::Fitted,
+        _ => FIXED,
+    }
+}
 
 fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
-    series::chart_with(&LOOK, AXIS, &Lines::each(options, beside, &PARTS), slice, hour)
+    let mut model = series::chart_with(&LOOK, axis(options), &Lines::each(options, beside, parts(options)), slice, hour)?;
+    if !options.toggle(STABILITY_LINE.name) && !options.toggle(WAR_SUPPORT_LINE.name) {
+        let mut spec = model.spec().clone();
+        spec.empty = Some(BOTH_OFF.into());
+        model.apply(&TimeChartDelta { spec: Some(spec), ..TimeChartDelta::default() }).map_err(|e| e.to_string())?;
+    }
+    Ok(model)
 }
 
 fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
-    series::step(&LOOK, &Lines::each(options, beside, &PARTS), slice, model, gains, hour)
+    series::step(&LOOK, &Lines::each(options, beside, parts(options)), slice, model, gains, hour)
 }
 
 pub static DEFAULT: View = View {
@@ -29,7 +61,7 @@ pub static DEFAULT: View = View {
     label: "Lines",
     family: Family::TimeChart,
     reads: &[Read { dataset: &STABILITY, params: &[] }, HOLDERS],
-    options: EACH_OPTIONS,
+    options: OPTIONS,
     choose: Some(Choose { option: COUNTRY.name, prompt: "Choose a country to see its stability and war support." }),
     program: Program::TimeChart(Stepping { project, step, trailing: |_| None }),
 };

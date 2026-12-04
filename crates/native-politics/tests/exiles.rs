@@ -203,6 +203,8 @@ fn politics_exiles_covers_host_identity_missing_figures_refusals_and_host_rekey(
 
     assert_eq!(cell(h0, "KRR#0", "host"), &Cell::Text(TextValue::Known(Text::new("Menn Directorate").unwrap())));
     assert_eq!(cell(h0, "KRR#0", "host-art"), &Cell::Art(dataset::art::flag(["MNN"], "MNN")));
+    assert_eq!(cell(h0, "KRR#0", "host-tag"), &Cell::Text(TextValue::Known(Text::new("MNN").unwrap())), "the host's tag, so a chosen host finds the governments it hosts");
+    assert_eq!(cell(h0, "PQQ#2", "host-tag"), &Cell::Empty, "a host with no identity has no tag");
     assert_eq!(cell(h0, "KRR#0", "legitimacy"), &Cell::Value(Value::known(Fixed::from_i64(7_500_000, 5).unwrap())));
     assert_eq!(cell(h0, "KRR#0", "manpower"), &Cell::Value(Value::known(Fixed::from(12_000i64))));
     assert_eq!(cell(h0, "KRR#0", "manpower-cap"), &Cell::Value(Value::known(Fixed::from(50_000i64))));
@@ -248,7 +250,7 @@ fn politics_exiles_covers_host_identity_missing_figures_refusals_and_host_rekey(
 }
 
 #[test]
-fn governments_in_exile_view_shows_host_and_figures_sorted_by_legitimacy() {
+fn governments_in_exile_view_shows_host_legitimacy_track_and_manpower_of_cap_sorted_by_manpower() {
     let view = &governments_in_exile::DEFAULT;
     let Program::Stamped(views::Stamped::Table(program)) = view.program else { panic!("governments in exile is a table view") };
     let text = |s: &str| Cell::Text(TextValue::Known(Text::new(s).unwrap()));
@@ -260,6 +262,7 @@ fn governments_in_exile_view_shows_host_and_figures_sorted_by_legitimacy() {
         Column::new("tag", "tag"),
         Column::new("host", "Host"),
         Column::new("host-art", "Host flag"),
+        Column::new("host-tag", "Host tag"),
         Column::new("legitimacy", "Legitimacy").format(Format::Number(NumberFormat::new(0).percent(Percent::Points))),
         Column::new("manpower", "Manpower").format(Format::Integer),
         Column::new("manpower-cap", "Manpower cap").format(Format::Integer),
@@ -276,6 +279,7 @@ fn governments_in_exile_view_shows_host_and_figures_sorted_by_legitimacy() {
                 text("KRR"),
                 text("Menn Directorate"),
                 Cell::Art(dataset::art::flag(["MNN"], "MNN")),
+                text("MNN"),
                 Cell::Value(Value::known(Fixed::from_i64(7_500_000, 5).unwrap())),
                 Cell::Value(Value::known(Fixed::from(12_000i64))),
                 Cell::Value(Value::known(Fixed::from(50_000i64))),
@@ -294,6 +298,7 @@ fn governments_in_exile_view_shows_host_and_figures_sorted_by_legitimacy() {
                 text("PQQ"),
                 text("Menn Directorate"),
                 Cell::Empty,
+                Cell::Empty,
                 Cell::Value(Value::known(Fixed::from_i64(4_000_000, 5).unwrap())),
                 Cell::Value(Value::NotRecorded(missing.clone())),
                 Cell::Value(Value::known(Fixed::from(20_000i64))),
@@ -306,12 +311,26 @@ fn governments_in_exile_view_shows_host_and_figures_sorted_by_legitimacy() {
     let options = view.options(Vec::new()).unwrap();
     let model = program(&options, &state, &Population::default(), &Beside::NONE, 10).unwrap();
     let keys: Vec<&str> = model.columns().iter().map(|c| &*c.key).collect();
-    assert_eq!(keys[1..], ["country", "host", "legitimacy", "manpower", "manpower-cap", "air-crews", "leaders"]);
+    assert_eq!(keys[1..], ["country", "host", "legitimacy", "manpower", "air-crews", "leaders"], "the cap is read with the manpower, as its denominator");
     let leg_col = model.column("legitimacy").unwrap();
     let mp_col = model.column("manpower").unwrap();
-    assert_eq!(model.spec().sort, Some((u16::try_from(leg_col).unwrap(), Direction::Descending)));
+    assert_eq!(model.spec().sort, Some((u16::try_from(mp_col).unwrap(), Direction::Descending)), "manpower first, as the old table sorted");
+    assert_eq!((model.look(leg_col).kind, model.look(mp_col).kind, model.look(mp_col).bars), (widget_table::Kind::Track, widget_table::Kind::OutOf, true));
+    let row_k = model.rows().position(&RowKey::from("KRR#0")).unwrap();
+    let figure = |row: usize, col: usize| match model.rows().cell(row, col) {
+        widget_table::TableCell::Figure(f) => (**f).clone(),
+        other => panic!("not a figure: {other:?}"),
+    };
+    assert_eq!(figure(row_k, leg_col).bar.as_ref().and_then(Value::measured).map(Fixed::approx_f64), Some(0.75), "75% legitimacy fills three quarters of its track");
+    let manpower = figure(row_k, mp_col);
+    assert_eq!((manpower.value.measured(), manpower.of.as_ref().and_then(Value::measured)), (Some(Fixed::from(12_000i64)), Some(Fixed::from(50_000i64))));
     let row_p = model.rows().position(&RowKey::from("PQQ#2")).unwrap();
     assert_eq!(model.rows().cell(row_p, mp_col).value(), Some(&Value::NotRecorded(missing)));
+    assert_eq!(figure(row_p, mp_col).of.as_ref().and_then(Value::measured), Some(Fixed::from(20_000i64)), "a cap is kept where the manpower was not read");
+
+    let host = view.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("MNN")]))]).unwrap();
+    let hosted = program(&host, &state, &Population::default(), &Beside::NONE, 10).unwrap();
+    assert_eq!((0..hosted.len()).map(|i| hosted.rows().key(i).as_str()).collect::<Vec<_>>(), ["KRR#0"], "choosing a host shows the governments it hosts");
 
     let only = view.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("KRR")]))]).unwrap();
     let filtered = program(&only, &state, &Population::default(), &Beside::NONE, 10).unwrap();
@@ -333,7 +352,7 @@ fn politics_exiles_stored_bytes_and_version_pin() {
         registration,
         &instance,
         &[8, 17],
-        1,
-        "5827 bytes 3e8e1b0f7c5c6e5ca4064892ecbc39d631cd580c67f26a5a6cccec5c913faf52",
+        2,
+        "6065 bytes 071653fb01426cc52a935e30eea4921027c669ae47b60b17e8fc5ba960369c82",
     );
 }

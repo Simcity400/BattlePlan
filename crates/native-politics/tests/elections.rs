@@ -12,6 +12,7 @@ use timeline::Span;
 use views::{Beside, OptionValue, Population, Program};
 use widget_core::model::{Cell, Column, Paint, RowKey, Table};
 use widget_core::{Direction, Fixed, Reason, Text, TextValue, Value};
+use widget_table::TableCell;
 
 fn base_hour() -> i32 {
     engine_hour(GameDate { year: 1936, month: 1, day: 1, hour: 1 }).unwrap()
@@ -167,6 +168,7 @@ fn politics_elections_covers_eligibility_cache_missing_refusal_gap_and_rekey() {
     assert!(h0.table.position(&RowKey::from("PQQ#2")).is_none(), "zero owned states has no row");
     assert_eq!(cell(h0, "KRR#0", "last"), &Cell::Value(Value::known(Fixed::from(i64::from(last)))));
     assert_eq!(cell(h0, "KRR#0", "next"), &Cell::Value(Value::known(Fixed::from(i64::from(expected_next)))));
+    assert_eq!(cell(h0, "KRR#0", "interval"), &Cell::Value(Value::known(Fixed::from(48i64))), "the recorded interval in months");
     assert!(matches!(cell(h0, "VXX#3", "last"), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("holds elections")));
     assert!(matches!(cell(h0, "VXX#3", "next"), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("holds elections")));
     assert!(matches!(cell(h0, "ZYY#4", "last"), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("cache")));
@@ -219,24 +221,26 @@ fn next_elections_view_derives_days_and_term_served_and_propagates_not_recorded(
         Column::new("tag", "tag"),
         Column::new("last", "Last election"),
         Column::new("next", "Election"),
+        Column::new("interval", "Election interval"),
     ]);
     let text = |s: &str| Cell::Text(TextValue::Known(Text::new(s).unwrap()));
+    let months = |n: i64| Cell::Value(Value::known(Fixed::from(n)));
     table
         .push(
             RowKey::from("KRR#0"),
-            vec![text("Korr Republic"), Cell::Paint(Paint::Series(0)), Cell::Empty, text("KRR"), Cell::Value(Value::known(Fixed::from(i64::from(last)))), Cell::Value(Value::known(Fixed::from(i64::from(next))))],
+            vec![text("Korr Republic"), Cell::Paint(Paint::Series(0)), Cell::Empty, text("KRR"), Cell::Value(Value::known(Fixed::from(i64::from(last)))), Cell::Value(Value::known(Fixed::from(i64::from(next)))), months(48)],
         )
         .unwrap();
     table
         .push(
             RowKey::from("ZYY#4"),
-            vec![text("Zeyy Federation"), Cell::Paint(Paint::Series(1)), Cell::Empty, text("ZYY"), Cell::Value(Value::NotRecorded(cache_reason.clone())), Cell::Value(Value::known(Fixed::from(i64::from(next))))],
+            vec![text("Zeyy Federation"), Cell::Paint(Paint::Series(1)), Cell::Empty, text("ZYY"), Cell::Value(Value::NotRecorded(cache_reason.clone())), Cell::Value(Value::known(Fixed::from(i64::from(next)))), months(1)],
         )
         .unwrap();
     table
         .push(
             RowKey::from("WQQ#5"),
-            vec![text("Weqq Canton"), Cell::Paint(Paint::Series(2)), Cell::Empty, text("WQQ"), Cell::Value(Value::NotRecorded(cache_reason.clone())), Cell::Value(Value::NotRecorded(missing_next.clone()))],
+            vec![text("Weqq Canton"), Cell::Paint(Paint::Series(2)), Cell::Empty, text("WQQ"), Cell::Value(Value::NotRecorded(cache_reason.clone())), Cell::Value(Value::NotRecorded(missing_next.clone())), Cell::Value(Value::NotRecorded(missing_next.clone()))],
         )
         .unwrap();
     let state = State::new(table);
@@ -251,6 +255,16 @@ fn next_elections_view_derives_days_and_term_served_and_propagates_not_recorded(
     let row_a = |key: &str| model_a.rows().position(&RowKey::from(key)).unwrap();
     assert_eq!(model_a.rows().cell(row_a("KRR#0"), days_col).value().and_then(Value::measured), Some(Fixed::integer(75)));
     assert_eq!(model_a.rows().cell(row_a("KRR#0"), term_col).value().and_then(Value::measured), Some(Fixed::new(2500, 2).unwrap()));
+    let later = program(&options, &state, &Population::default(), &Beside::NONE, hour_a + 13).unwrap();
+    assert_eq!(later.rows().cell(row_a("KRR#0"), term_col), model_a.rows().cell(row_a("KRR#0"), term_col), "term served runs from the start of the shown day, as the old table counted it, so the bar does not move within a day");
+    let interval = |key: &str| match model_a.rows().cell(row_a(key), 0) {
+        TableCell::Info(info) => info.tips.iter().find(|tip| &*tip.label == "Election interval").map(|tip| tip.figure.clone()),
+        other => panic!("no row info: {other:?}"),
+    };
+    let every = |words: &str| Some(widget_table::TipFigure::Text(TextValue::Known(Text::new(words).unwrap())));
+    assert_eq!(interval("KRR#0"), every("Every 48 months"));
+    assert_eq!(interval("ZYY#4"), every("Every 1 month"));
+    assert_eq!(interval("WQQ#5"), Some(widget_table::TipFigure::Text(TextValue::NotRecorded(missing_next.clone()))), "an interval not recorded is the dash");
     assert_eq!(model_a.rows().cell(row_a("KRR#0"), next_col).value().and_then(Value::measured), Some(Fixed::integer(i128::from(next))));
     assert_eq!(model_a.rows().cell(row_a("ZYY#4"), days_col).value().and_then(Value::measured), Some(Fixed::integer(75)));
     assert_eq!(model_a.rows().cell(row_a("ZYY#4"), term_col).value(), Some(&Value::NotRecorded(cache_reason)));
@@ -284,7 +298,7 @@ fn politics_elections_stored_bytes_and_version_pin() {
         registration,
         &instance,
         &[8, 17],
-        1,
-        "5943 bytes a6096f7af9fd44f5b08a7acf84d994c99becadd9d5266ce2cc760be90c18aa1c",
+        2,
+        "6232 bytes 86268bdcc52110b5a48264a16a0cf9b6338165023e5f1237d4a564dd4a5b7142",
     );
 }
