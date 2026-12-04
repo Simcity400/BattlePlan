@@ -136,6 +136,7 @@ fn run_chrome(
         details: &[],
         prepared: None,
         recording: None,
+        export: app_shell::export::dialog::Shown::default(),
     };
     chrome.run(&shown, events, [1280, 800], 1.0, 1.0, 1.0 / 60.0, true).acts
 }

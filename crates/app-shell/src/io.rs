@@ -497,6 +497,23 @@ pub fn open_watched(path: &Path, cache: &Path, joins: &app_state::session::Joins
     read
 }
 
+pub fn admit(path: &Path, cache: &Path, joins: &app_state::session::Joins) -> Result<(Recording, Reader), String> {
+    use std::io::Read as _;
+    off_frame();
+    let mut header = [0; recording_format::header::HEADER_BYTES];
+    let checked = match std::fs::File::open(path) {
+        Ok(mut file) => match file.read_exact(&mut header) {
+            Ok(()) => recording_format::header::check(&header),
+            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Err(recording_format::refused::Refused::NotARecording),
+            Err(error) => Err(error.into()),
+        },
+        Err(error) => Err(error.into()),
+    };
+    checked.map_err(|refused| format!("{}: {}: {refused}", path.display(), refused.name()))?;
+    let id = crate::native::campaign(path)?;
+    open_native(path, id, cache, joins)
+}
+
 fn open_native(path: &Path, id: RecordingId, cache: &Path, joins: &app_state::session::Joins) -> Result<(Recording, Reader), String> {
     let crate::native::Opened { native, recording, identity, choices } = crate::native::Native::open(path, id, joins)?;
     let cache = timeline::Cache::new(cache, u64::MAX).map_err(|error| format!("Couldn’t prepare the data folder: {error}"))?;
@@ -648,6 +665,11 @@ pub fn pick_file(title: &str, extension: &str) -> Option<PathBuf> {
 pub fn pick_save(title: &str, name: &str) -> Option<PathBuf> {
     off_frame();
     rfd::FileDialog::new().set_title(title).set_file_name(name).add_filter("json", &["json"]).save_file()
+}
+
+pub fn pick_media(title: &str, name: &str, extension: &str) -> Option<PathBuf> {
+    off_frame();
+    rfd::FileDialog::new().set_title(title).set_file_name(name).add_filter(extension.to_uppercase(), &[extension]).save_file()
 }
 
 pub fn pick_folder(title: &str, start: Option<&Path>) -> Option<PathBuf> {

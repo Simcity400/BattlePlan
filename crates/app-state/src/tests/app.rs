@@ -608,6 +608,7 @@ fn closing_with_only_an_export_running_cancels_it_and_exits() {
     let mut app = start();
     open(&mut app, 0);
     app.step(AppEvent::ExportOf(Target::Map));
+    app.step(AppEvent::Export(crate::export::ExportEvent::Destination("/videos/out.mp4".into())));
     let [AppEffect::Export(ExportEffect::Start { token, .. })] = app.step(AppEvent::Export(crate::export::ExportEvent::Start)).effects()[..] else { panic!() };
     let leave = app.step(AppEvent::Leave(Leave::Close)).effects();
     super::bake::place_saved(&mut app, &leave);
@@ -637,7 +638,7 @@ pub fn event(app: &App, choice: u8, pick: u32) -> AppEvent {
         10 => AppEvent::Frames(FramesEvent::Set(placement, [Change::Zoom(150), Change::Reads(Reads::Role(role)), Change::Title(Some("T".into()))][pick as usize / 3 % 3].clone())),
         11 => AppEvent::ResetWidget(placement),
         12 => AppEvent::ExportOf(Target::Map),
-        13 => AppEvent::Export([crate::export::ExportEvent::Start, crate::export::ExportEvent::Cancel, crate::export::ExportEvent::Dismiss][pick as usize % 3].clone()),
+        13 => AppEvent::Export([crate::export::ExportEvent::Start, crate::export::ExportEvent::Cancel, crate::export::ExportEvent::Dismiss, crate::export::ExportEvent::Destination("/videos/out.mp4".into())][pick as usize % 4].clone()),
         14 => AppEvent::Leave(if pick % 2 == 0 { Leave::Close } else { Leave::Restart }),
         15 => AppEvent::Leaving([LeavingEvent::Stay, LeavingEvent::Discard, LeavingEvent::Save][pick as usize % 3].clone()),
         16 => AppEvent::SettingsWrite(SaveEvent::Written(awaited(app.settings().awaiting()))),
@@ -969,6 +970,7 @@ fn an_export_identifies_its_branch() {
     app.step(AppEvent::Campaign(role, CampaignEvent::ChooseBranch(0)));
     assert_eq!(app.export().kind(), "configuring");
     assert_eq!(app.step(AppEvent::Export(crate::export::ExportEvent::PreviewShown { token })), Outcome::Ignored(Ignored::Stale), "the other branch's preview is stale");
+    app.step(AppEvent::Export(crate::export::ExportEvent::Destination("/videos/out.mp4".into())));
     let [AppEffect::Export(ExportEffect::Start { ref job, .. })] = app.step(AppEvent::Export(crate::export::ExportEvent::Start)).effects()[..] else { panic!() };
     assert_eq!((job.branch, job.config.from, job.config.to), (0, 0, 50), "the job names the shown branch and covers its hours");
 }
@@ -1209,6 +1211,7 @@ fn closing_the_recording_a_running_export_reads_cancels_it() {
     let mut app = start();
     let role = open(&mut app, 0);
     app.step(AppEvent::ExportOf(Target::Map));
+    app.step(AppEvent::Export(crate::export::ExportEvent::Destination("/videos/out.mp4".into())));
     let [AppEffect::Export(ExportEffect::Start { token, .. })] = app.step(AppEvent::Export(crate::export::ExportEvent::Start)).effects()[..] else { panic!() };
     let closed = app.step(AppEvent::Campaign(role, CampaignEvent::Close)).effects();
     assert!(closed.contains(&AppEffect::Export(ExportEffect::Cancel { token })), "{closed:?}");
@@ -1302,6 +1305,7 @@ fn a_video_export_that_fails_while_its_prompt_is_open_waits_for_the_answer() {
     let mut app = start();
     open(&mut app, 0);
     app.step(AppEvent::ExportOf(Target::Map));
+    app.step(AppEvent::Export(crate::export::ExportEvent::Destination("/videos/out.mp4".into())));
     let [AppEffect::Export(ExportEffect::Start { token, .. })] = app.step(AppEvent::Export(crate::export::ExportEvent::Start)).effects()[..] else { panic!() };
     app.step(AppEvent::Leave(Leave::Close));
     let failed = app.step(AppEvent::Export(crate::export::ExportEvent::NotFinished { token, why: "The encoder stopped.".into(), partial: None })).effects();

@@ -149,7 +149,50 @@ fn data(args: Vec<OsString>) -> u8 {
     }
 }
 
-const COMMANDS: [(&str, bool, Command); 2] = [(app_shell::bake::WORKER, false, worker), (bake_app::data::COMMAND, true, data)];
+fn exported(name: &'static str, args: Vec<OsString>) -> u8 {
+    let parsed = match args::parse_export(name, args) {
+        Ok(parsed) => parsed,
+        Err(why) => {
+            eprintln!("battleplan {name}: {why}");
+            return 2;
+        }
+    };
+    let job = move || app_shell::export::command(&parsed, &mut app_shell::export::Machine::new(), &mut app_shell::export::Told);
+    let ran = std::thread::Builder::new().name("battleplan export".into()).stack_size(app_shell::window::FRAME_STACK).spawn(job).map_err(|error| error.to_string()).and_then(|thread| thread.join().map_err(|_| "The export stopped unexpectedly.".to_owned())).and_then(|done| done);
+    match ran {
+        Ok(finished) => {
+            for warning in &finished.warnings {
+                eprintln!("battleplan {name}: {warning}");
+            }
+            println!("{}", finished.path.display());
+            0
+        }
+        Err(why) => {
+            eprintln!("battleplan {name}: {why}");
+            1
+        }
+    }
+}
+
+fn render(args: Vec<OsString>) -> u8 {
+    exported(args::RENDER, args)
+}
+
+fn export_video(args: Vec<OsString>) -> u8 {
+    exported(args::EXPORT_VIDEO, args)
+}
+
+fn encoder_worker(_: Vec<OsString>) -> u8 {
+    u8::try_from(video_export::mf_worker::run_worker()).unwrap_or(1)
+}
+
+const COMMANDS: [(&str, bool, Command); 5] = [
+    (app_shell::bake::WORKER, false, worker),
+    (video_export::mf_worker::WORKER_ARG, false, encoder_worker),
+    (bake_app::data::COMMAND, true, data),
+    (args::RENDER, true, render),
+    (args::EXPORT_VIDEO, true, export_video),
+];
 
 fn main() -> ExitCode {
     dashboard_base::stamps::start();

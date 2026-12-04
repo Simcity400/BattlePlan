@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 pub const USAGE: &str = "battleplan [RECORDING] [--data DIR] [--recording FILE] [--library DIR] [--game DIR --user DIR] [--baker EXE] [--size WxH] [--scale S]
                   [--headless --script FILE [--shot PNG] [--snapshot JSON]]
 battleplan data ...
+battleplan render ... | battleplan export-video ... (battleplan render --help for their options)
 
 --data names the folder that holds this run's settings, pages, caches and baked data; without it BattlePlan uses the user's own folder.
 A recording given while BattlePlan already runs on the same data folder opens in that window.";
@@ -83,6 +84,127 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Asked, String> 
         }
     }
     Ok(Asked::Run(Box::new(out)))
+}
+
+pub const RENDER: &str = "render";
+pub const EXPORT_VIDEO: &str = "export-video";
+pub const EXPORT_USAGE: &str = "battleplan render --recording FILE --target page:PAGE|widget:PAGE/N|map --hour H[.F] --out FILE.png [OPTIONS]
+battleplan export-video --recording FILE --target page:PAGE|widget:PAGE/N|map --from-hour A --to-hour B --out FILE.mp4 [OPTIONS]
+
+OPTIONS: --data DIR (the profile whose saved pages and settings are used), --size WxH (up to 2560x1440), --branch N, --join CHILD=PARENT,
+         --overwrite, --framing full|viewport, and for video --fps N (1 to 240), --speed HOURS_PER_SECOND, --linear, --cut-seconds S, --quality standard|high|max";
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Media {
+    Picture { hour: f64 },
+    Video { from: i32, to: i32, fps: u32, speed: Option<f64>, linear: bool, cut_seconds: f64 },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Export {
+    pub recording: PathBuf,
+    pub target: app_state::export::Target,
+    pub out: PathBuf,
+    pub data: Option<PathBuf>,
+    pub size: [u32; 2],
+    pub branch: Option<u64>,
+    pub joins: app_state::session::Joins,
+    pub overwrite: bool,
+    pub framing: app_state::export::Framing,
+    pub quality: app_state::export::Quality,
+    pub media: Media,
+}
+
+pub fn target(text: &str) -> Result<app_state::export::Target, String> {
+    use app_state::export::Target;
+    use app_state::layout::{PageId, PlacementId};
+    let whole = "--target takes map, page:PAGE or widget:PAGE/N";
+    if text == "map" {
+        return Ok(Target::Map);
+    }
+    if let Some(page) = text.strip_prefix("page:").filter(|page| !page.is_empty()) {
+        return Ok(Target::Page(PageId(page.to_owned())));
+    }
+    let widget = text.strip_prefix("widget:").ok_or(whole)?;
+    let (page, placement) = widget.rsplit_once('/').filter(|(page, _)| !page.is_empty()).ok_or("a widget is named by its page as well as its number: widget:PAGE/N")?;
+    let placement = placement.parse().map_err(|_| format!("{placement} is not a widget number"))?;
+    Ok(Target::Widget(PageId(page.to_owned()), PlacementId(placement)))
+}
+
+fn size(text: &str) -> Result<[u32; 2], String> {
+    let (w, h) = text.split_once('x').ok_or("--size takes WxH")?;
+    let size = [w.parse().map_err(|_| "--size takes a whole width")?, h.parse().map_err(|_| "--size takes a whole height")?];
+    app_state::export::size_refusal(size[0], size[1]).map_or(Ok(size), |why| Err(why.to_owned()))
+}
+
+pub fn parse_export(command: &str, args: impl IntoIterator<Item = OsString>) -> Result<Export, String> {
+    let mut args = args.into_iter();
+    let (mut recording, mut target_text, mut out, mut data, mut chosen_size, mut branch) = (None, None, None, None, None, None);
+    let (mut hour, mut from, mut to, mut fps, mut speed, mut linear, mut cut, mut overwrite) = (None, None, None, None, None, false, None, false);
+    let (mut joins, mut framing, mut quality) = (app_state::session::Joins::new(), app_state::export::Framing::FullPage, app_state::export::Quality::High);
+    let video = command == EXPORT_VIDEO;
+    while let Some(arg) = args.next() {
+        let flag = arg.to_str().ok_or_else(|| format!("{} is not an option\n{EXPORT_USAGE}", arg.to_string_lossy()))?.to_owned();
+        let mut value = || args.next().ok_or_else(|| format!("{flag} needs a value\n{EXPORT_USAGE}"));
+        match flag.as_str() {
+            "--recording" => recording = Some(PathBuf::from(value()?)),
+            "--out" => out = Some(PathBuf::from(value()?)),
+            "--data" => data = Some(PathBuf::from(value()?)),
+            "--target" => target_text = Some(text(&flag, value()?)?),
+            "--size" => chosen_size = Some(size(&text(&flag, value()?)?)?),
+            "--branch" => branch = Some(text(&flag, value()?)?.parse().map_err(|_| "--branch takes a whole number")?),
+            "--join" => {
+                let join = text(&flag, value()?)?;
+                let (child, parent) = join.split_once('=').ok_or("--join takes CHILD=PARENT")?;
+                joins.insert(child.to_owned(), parent.to_owned());
+            }
+            "--overwrite" => overwrite = true,
+            "--framing" => {
+                framing = match text(&flag, value()?)?.as_str() {
+                    "full" => app_state::export::Framing::FullPage,
+                    "viewport" => app_state::export::Framing::Viewport,
+                    other => return Err(format!("--framing takes full or viewport, not {other}")),
+                }
+            }
+            "--hour" if !video => hour = Some(text(&flag, value()?)?.parse::<f64>().ok().filter(|hour| hour.is_finite()).ok_or("--hour takes an hour such as 120 or 120.5")?),
+            "--from-hour" if video => from = Some(text(&flag, value()?)?.parse::<i32>().map_err(|_| "--from-hour takes a whole hour")?),
+            "--to-hour" if video => to = Some(text(&flag, value()?)?.parse::<i32>().map_err(|_| "--to-hour takes a whole hour")?),
+            "--fps" if video => fps = Some(text(&flag, value()?)?.parse::<u32>().ok().filter(|fps| (1..=240).contains(fps)).ok_or("--fps takes 1 to 240")?),
+            "--speed" if video => speed = Some(text(&flag, value()?)?.parse::<f64>().ok().filter(|speed| speed.is_finite() && *speed > 0.0).ok_or("--speed takes hours a second above zero")?),
+            "--linear" if video => linear = true,
+            "--cut-seconds" if video => cut = Some(text(&flag, value()?)?.parse::<f64>().ok().filter(|cut| cut.is_finite() && *cut >= 0.0).ok_or("--cut-seconds takes zero or more seconds")?),
+            "--quality" if video => {
+                quality = match text(&flag, value()?)?.as_str() {
+                    "standard" => app_state::export::Quality::Standard,
+                    "high" => app_state::export::Quality::High,
+                    "max" => app_state::export::Quality::Max,
+                    other => return Err(format!("--quality takes standard, high or max, not {other}")),
+                }
+            }
+            "--help" | "-h" => return Err(EXPORT_USAGE.to_owned()),
+            other => return Err(format!("battleplan {command} has no option {other}\n{EXPORT_USAGE}")),
+        }
+    }
+    let needs = |what: &str| format!("battleplan {command} needs {what}\n{EXPORT_USAGE}");
+    let media = if video {
+        Media::Video { from: from.ok_or_else(|| needs("--from-hour"))?, to: to.ok_or_else(|| needs("--to-hour"))?, fps: fps.unwrap_or(60), speed, linear, cut_seconds: cut.unwrap_or(1.0) }
+    } else {
+        Media::Picture { hour: hour.ok_or_else(|| needs("--hour"))? }
+    };
+    let data = data.map(|data| resolved(&data)).transpose()?;
+    Ok(Export {
+        recording: resolved(&recording.ok_or_else(|| needs("--recording"))?)?,
+        target: target(&target_text.ok_or_else(|| needs("--target"))?)?,
+        out: resolved(&out.ok_or_else(|| needs("--out"))?)?,
+        data,
+        size: chosen_size.unwrap_or([1920, 1080]),
+        branch,
+        joins,
+        overwrite,
+        framing,
+        quality,
+        media,
+    })
 }
 
 pub fn resolved(path: &Path) -> Result<PathBuf, String> {
