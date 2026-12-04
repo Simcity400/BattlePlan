@@ -2060,6 +2060,7 @@ mod tests {
                 .character_traits()
                 .or(Ok((&content.leader_traits, Box::leak(Box::default())))),
             tag_aliases: Box::leak(Box::default()),
+            country_tags: Err("the test declares no country tags"),
             buildings: Ok(Box::leak(Box::default())),
             resource_bonuses: Err("the test has no resource bonuses"),
             leader_roles: Ok(Box::leak(Box::new(

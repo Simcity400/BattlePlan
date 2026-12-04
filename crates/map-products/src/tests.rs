@@ -59,6 +59,10 @@ fn trigger_content() -> TriggerContent {
         continents: Ok(Vec::new()),
         character_traits: None,
         tag_aliases: Default::default(),
+        country_tags: Ok(content_reader_key_names::country_tags::TagIndex {
+            files: [("ZZD".into(), "countries/ZZD.txt".into())].into(),
+            skipped: Vec::new(),
+        }),
         buildings: Default::default(),
         dlcs: Default::default(),
         state_provinces: Default::default(),

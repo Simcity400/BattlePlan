@@ -8,7 +8,7 @@ use std::{
     sync::{Arc, Mutex, OnceLock, PoisonError},
 };
 
-use content_reader_key_names::{characters::{LeaderTemplate, ScientistVisibilityTemplate}, tag_aliases::TagAliases, unit_leader::Traits};
+use content_reader_key_names::{characters::{LeaderTemplate, ScientistVisibilityTemplate}, country_tags::TagIndex, tag_aliases::TagAliases, unit_leader::Traits};
 use content_reader_military::leader_traits::LeaderTraits;
 use content_reader_politics::script_constants::Constants;
 use content_reader_script::trigger_keys::TriggerNames;
@@ -101,7 +101,7 @@ pub(crate) type AuthoredStates<'a> = (
     Result<(), &'a str>,
 );
 pub(crate) trait PreparedContent: Send + Sync {
-    fn country_tags(&self) -> Result<&content_reader_key_names::country_tags::TagIndex, &str>;
+    fn country_tags(&self) -> Result<&TagIndex, &str>;
     fn ideas(&self) -> Result<&content_reader_politics::ideas::IdeaContent, &str>;
     fn mio_traits(&self) -> Result<&content_reader_military::mio_traits::Catalog, &str>;
     fn equipment_groups(&self) -> Result<&content_reader_key_names::equipment::Groups, &str>;
@@ -550,6 +550,7 @@ impl<'a> GeographyInputs<'a> {
 pub struct World<'a> {
     frame: HourFrame<'a>,
     prepared_content: Option<&'a dyn PreparedContent>,
+    country_tags: Result<&'a TagIndex, &'a str>,
     hour: Hour,
     core_gaps: Vec<(&'static str, Failure)>,
     link_rows: Rowset<'a, CountryLinkRow>,
@@ -647,6 +648,7 @@ pub struct ContentFacts<'a> {
     pub triggers: Result<&'a TriggerNames, &'a str>,
     pub character_traits: Result<(&'a Traits, &'a LeaderTraits), &'a str>,
     pub tag_aliases: &'a Arc<TagAliases>,
+    pub country_tags: Result<&'a TagIndex, &'a str>,
     pub buildings: Result<&'a content_reader_key_names::buildings::Buildings, &'a str>,
     pub resource_bonuses: Result<[i64; 2], &'a str>,
     pub leader_roles: Result<&'a LeaderRoles, &'a str>,
@@ -676,6 +678,7 @@ impl<'a> ContentFacts<'a> {
             triggers: Ok(triggers),
             character_traits: Err("character traits are unavailable in this content-only check"),
             tag_aliases: aliases,
+            country_tags: Err("the content's country tags are not read for this text"),
             buildings: Ok(BUILDINGS.get_or_init(Default::default)),
             resource_bonuses: Err("resource defines are unavailable in this content-only check"),
             leader_roles: Err("character templates are unavailable in this content-only check"),
@@ -1601,6 +1604,7 @@ impl<'a> World<'a> {
         Self {
             frame,
             prepared_content: None,
+            country_tags: content.country_tags,
             hour: frame.hour(),
             core_gaps,
             link_rows: links,
@@ -1710,8 +1714,8 @@ impl<'a> World<'a> {
     }
 
     pub(crate) fn declares_tag(&self, tag: &str) -> Result<bool, Failure> {
-        let content = self.prepared_content.ok_or_else(|| -> Failure { "the content's country tags are not read for this text".into() })?;
-        content.country_tags().map(|tags| tags.files.contains_key(tag)).map_err(|why| Failure::from(why.to_owned()))
+        let tags = self.prepared_content.map_or(self.country_tags, |content| content.country_tags());
+        tags.map(|tags| tags.files.contains_key(tag)).map_err(|why| Failure::from(why.to_owned()))
     }
 
     pub(crate) fn with_prepared_content(mut self, content: &'a dyn PreparedContent) -> Self {
