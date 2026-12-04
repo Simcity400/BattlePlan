@@ -228,6 +228,9 @@ fn stability_view_shows_chosen_countrys_stability_and_war_support_in_percent_and
     );
     let axis = &comparison.spec().axis;
     assert_eq!((axis.min.map(Fixed::approx_f64), axis.max.map(Fixed::approx_f64)), (Some(0.0), Some(100.0)), "a comparison keeps the axis");
+    let detail = native_politics::stability_view::DETAIL;
+    assert_eq!((model.spec().detail.as_deref(), model.spec().subject.as_deref()), (Some(detail), Some("KRR")), "a mark opens the chosen country's stability drill");
+    assert_eq!((comparison.spec().detail.as_deref(), comparison.spec().subject.as_deref()), (Some(detail), Some("KRR,MNN")), "a mark of several countries names them all, so the window offers those drawn at its hour");
 
     let mut read_early = dataset::chart_read::read(&mut source, None, 0, 6, 0).unwrap();
     let early_gains: Vec<(i32, views::Gain)> = std::mem::take(&mut read_early.gains)

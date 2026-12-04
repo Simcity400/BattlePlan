@@ -5,26 +5,29 @@ use dataset::State;
 use native_economy::detail::fuel_day::{self as day, FUEL_DAY};
 use native_economy::fuel_branches::FUEL_BRANCHES;
 use native_economy::fuel_consumers::{FUEL_CONSUMERS, RECEIVED as CONSUMER_RECEIVED, REQUESTED, branch_key, consumer_key};
-use views::series::{KEY, LABELS, Labels, part_key};
+use native_politics::detail::stability_parts::{self as parts, STABILITY_PARTS};
+use native_politics::stability_names as part_names;
+use views::series::{KEY, LABELS, Labels, SLOT, part_key};
 use views::{Beside, Side};
 use widget_core::format::{FormatOptions, format_value};
 use widget_core::model::{Cell, Table};
 use widget_core::tooltip::{TipRow, TipValue, Tooltip};
-use widget_core::{Fixed, Format, NumberFormat, Ratio, Reason, TextValue, Value};
+use widget_core::{Fixed, Format, NumberFormat, Percent, Ratio, Reason, TextValue, Value};
 
 use super::Spec;
 use super::reader::Source;
 
 pub const FUEL: &str = native_economy::fuel_view::DETAIL;
 pub const BRANCH: &str = native_economy::fuel_branches_view::DETAIL;
-pub const ENDPOINTS: [&str; 2] = [FUEL, BRANCH];
+pub const STABILITY: &str = native_politics::stability_view::DETAIL;
+pub const ENDPOINTS: [&str; 3] = [FUEL, BRANCH, STABILITY];
 
 const SIZE: (f32, f32) = (420.0, 560.0);
 const NOWHERE: scene_marks::Rect = scene_marks::Rect::new(0.0, 0.0, 0.0, 0.0);
 const fn spec(endpoint: &'static str) -> Spec {
     Spec { endpoint, size: SIZE, fit: Fit::Anchored, pauses: false, facts: false }
 }
-pub const SPECS: [Spec; 2] = [spec(FUEL), spec(BRANCH)];
+pub const SPECS: [Spec; 3] = [spec(FUEL), spec(BRANCH), spec(STABILITY)];
 
 pub const HISTORY: &str = "fuel: a history over hours is not read on the reader; the window's query is assembled at one hour";
 pub const DEMAND_PARTS: &str = "fuel: each consumer's own demand is held in FuelDemandParts and read by no query yet";
@@ -51,10 +54,18 @@ pub const RECIPIENTS: &str = "recipients";
 pub const HISTORY_LABEL: &str = "History";
 pub const CONSUMERS_LABEL: &str = "Each consumer's demand";
 
+pub const STABILITY_HISTORY: &str = "stability: the parts over time and the next or previous change are not read on the reader; the window's query is assembled at one hour";
+pub const NOT_DRAWN: &str = "none of the chart's countries is drawn at this hour";
+pub const NO_PARTS: &str = "No breakdown was recorded for this date";
+pub const STABILITY_TITLE: &str = "What makes up stability and war support";
+pub const CHOOSE_PROMPT: &str = "Choose a country from the drawn lines for this moment.";
+pub const MEASURE_LABELS: [&str; 2] = ["Stability", "War support"];
+
 pub fn title(endpoint: &str) -> Option<&'static str> {
     match endpoint {
         FUEL => Some("Fuel"),
         BRANCH => Some("Fuel by branch"),
+        STABILITY => Some(STABILITY_TITLE),
         _ => None,
     }
 }
@@ -63,7 +74,18 @@ pub fn read(source: &dyn Source, endpoint: &str, subject: &str, hour: i32) -> Re
     match endpoint {
         FUEL => fuel(source, subject, hour),
         BRANCH => branch(source, subject, hour),
+        STABILITY => stability(source, subject, hour),
         _ => Err(BAD_SUBJECT.to_owned()),
+    }
+}
+
+pub fn pick(endpoint: &str, facts: &Tooltip, row: usize) -> Option<widget_core::family::Open> {
+    if endpoint != STABILITY || facts.title != STABILITY_TITLE || facts.rows.first().map(|first| first.label.as_str()) != Some(CHOOSE_PROMPT) || row == 0 {
+        return None;
+    }
+    match &facts.rows.get(row)?.value {
+        TipValue::Text(tag) if !tag.is_empty() => Some(widget_core::family::Open::new(STABILITY, tag.as_str()).at(facts.hour?)),
+        _ => None,
     }
 }
 
@@ -295,6 +317,98 @@ fn branch_share(shares: Option<&State>, slot: u32, index: u32) -> TipValue {
     }
 }
 
+pub fn effect(value: &Value, signed: bool) -> TipValue {
+    let format = NumberFormat::new(1).fixed().percent(Percent::Fraction);
+    let format = Format::Number(if signed { format.signed() } else { format });
+    format_value(value, &format, &SHOWN).map_or_else(|_| TipValue::NotRecorded(why(NO_PARTS)), |formatted| TipValue::of(&formatted))
+}
+
+pub fn effect_of(raw: i64, signed: bool) -> TipValue {
+    effect(&Fixed::from_ratio(i128::from(raw), parts::SCALE).map_or_else(|| Value::NotRecorded(why(NO_PARTS)), Value::known), signed)
+}
+
+fn drawn(series: Option<&State>, slot: u32) -> bool {
+    let Some(table) = series.filter(|state| state.missing.is_none()).map(|state| &state.table) else { return false };
+    let (Some(at), Some(value)) = (table.column(SLOT), table.column(native_politics::stability::STABILITY_COL.key)) else { return false };
+    table.rows().iter().any(|row| row.cells[at].int() == Some(i64::from(slot)) && matches!(row.cells[value].value(), Some(Value::Known(_) | Value::Zero | Value::Partial { .. })))
+}
+
+struct Part {
+    label: TextValue,
+    id: String,
+    raw: i64,
+}
+
+fn raw_of(value: &Value) -> Option<i64> {
+    let fixed = known(value)?;
+    let scale = u32::from(fixed.scale());
+    let raw = if scale <= parts::DECIMALS { fixed.units().checked_mul(10_i128.pow(parts::DECIMALS - scale))? } else { fixed.units() / 10_i128.pow(scale - parts::DECIMALS) };
+    i64::try_from(raw).ok()
+}
+
+fn measure_rows(table: &Table, slot: u32, measure: u8) -> Vec<TipRow> {
+    let prefix = parts::prefix(slot, measure);
+    let mut total = false;
+    let mut shown = Vec::new();
+    let mut remainder = None;
+    for (at, row) in table.rows().iter().enumerate().filter(|(_, row)| row.key.as_str().starts_with(&prefix)) {
+        let kind = int_at(table, at, parts::KIND);
+        let raw = raw_of(&value_at(table, at, parts::VALUE));
+        let label = text_at(table, at, dataset::NAME.key).unwrap_or_else(|| TextValue::NotRecorded(why(NO_PARTS)));
+        let id = row.key.as_str()[prefix.len()..].to_owned();
+        match (kind, raw) {
+            (Some(parts::TOTAL), raw) => total = raw.is_some(),
+            (Some(parts::REMAINDER), Some(raw)) if raw != 0 => remainder = Some(Part { label, id, raw }),
+            (_, Some(raw)) if raw != 0 => shown.push(Part { label, id, raw }),
+            _ => {}
+        }
+    }
+    let mut rows = vec![TipRow::new(MEASURE_LABELS[usize::from(measure)], TipValue::Text(String::new())).strong()];
+    if !total {
+        rows.push(TipRow { indent: true, ..TipRow::new(part_names::TOTAL_LABEL, TipValue::NotRecorded(why(NO_PARTS))) });
+        return rows;
+    }
+    shown.sort_by(|a, b| b.raw.unsigned_abs().cmp(&a.raw.unsigned_abs()).then_with(|| a.id.cmp(&b.id)));
+    let sum = shown.iter().chain(&remainder).fold(0_i64, |sum, part| sum.wrapping_add(part.raw));
+    for part in shown.iter().chain(&remainder) {
+        rows.push(TipRow { indent: true, ..TipRow::new(label_text(Some(&part.label), crate::missing::DASH), effect_of(part.raw, true)) });
+    }
+    rows.push(TipRow { indent: true, ..TipRow::new(part_names::TOTAL_LABEL, effect_of(sum, false)).strong() });
+    rows
+}
+
+fn stability(source: &dyn Source, subject: &str, hour: i32) -> Result<Tooltip, String> {
+    let mut read = source.tables(&[&STABILITY_PARTS, &dataset::countries::COUNTRIES, &native_politics::stability::STABILITY], hour).into_iter();
+    let mut next = || read.next().unwrap_or_else(|| Err(NO_ROW.to_owned()));
+    let (state, countries, series) = (next()?, next(), next());
+    if let Some(why_not) = &state.missing {
+        return Err(why_not.to_string());
+    }
+    let listed = subject.split('/').next().unwrap_or(subject);
+    let slots: Vec<(&str, u32)> = listed.split(',').filter(|tag| !tag.is_empty()).filter_map(|tag| slot_of(tag, countries.as_deref().ok()).map(|slot| (tag, slot))).collect();
+    let labels = labels_of(countries);
+    let slot = match slots.as_slice() {
+        [] => return Err(BAD_SUBJECT.to_owned()),
+        [(_, slot)] => *slot,
+        several => {
+            let shown: Vec<(&str, u32)> = several.iter().copied().filter(|(_, slot)| drawn(series.as_deref().ok(), *slot)).collect();
+            match shown.as_slice() {
+                [] => return Err(NOT_DRAWN.to_owned()),
+                [(_, slot)] => *slot,
+                many => {
+                    let mut rows = vec![TipRow::new(CHOOSE_PROMPT, TipValue::Text(String::new()))];
+                    rows.extend(many.iter().map(|(tag, slot)| TipRow::new(country_name(&labels, *slot), TipValue::Text((*tag).to_owned()))));
+                    return Ok(Tooltip::new(STABILITY_TITLE, Some(hour), rows, NOWHERE));
+                }
+            }
+        }
+    };
+    let mut rows = measure_rows(&state.table, slot, part_names::STABILITY);
+    rows.extend(measure_rows(&state.table, slot, part_names::WAR_SUPPORT));
+    rows.push(refused(HISTORY_LABEL, STABILITY_HISTORY));
+    Ok(Tooltip::new(format!("{}: {STABILITY_TITLE}", country_name(&labels, slot)), Some(hour), rows, NOWHERE))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -468,5 +582,140 @@ mod tests {
         assert!(kept > 0 && left > 0, "the campaign holds kept days and days left out ({kept} kept, {left} left out; hour, left out, day read: {seen:?})");
         assert_eq!(read(&window, FUEL, "ZZQ/part0", 12).unwrap_err(), BAD_SUBJECT, "a country the recording does not hold opens nothing");
         println!("FUEL WINDOWS: {kept} hours with a kept day, {left} with the day left out");
+    }
+
+    fn stability_window(name: &str) -> (Folder, crate::native::Opened) {
+        let folder = folder(name);
+        let path = folder.0.join("native.battleplan");
+        dashboard_base::test_fixtures::bakeable_stability_recording(&path, dashboard_core::test_fixtures::CAMPAIGN);
+        let opened = crate::native::Native::open(&path, crate::native::campaign(&path).unwrap(), &app_state::session::Joins::new()).unwrap();
+        (folder, opened)
+    }
+
+    const CHOOSER: &str = "ZZA,ZZB/ZZA#7:0";
+
+    #[test]
+    fn the_stability_drill_and_its_chooser_ask_their_own_reader_once_and_leave_no_interest_when_closed() {
+        let (_folder, opened) = stability_window("stability-asks");
+        let (native, recording) = (&opened.native, &opened.recording);
+        let branch = recording.branches[0].id;
+        let dashboard = native.live(branch).unwrap();
+        let reader = native.reader().clone();
+        let before = reader.interest_held();
+        let shown = Shown { recording: recording.id.clone(), revision: recording.revision.clone(), branch };
+        let mut details = Details::default();
+        let _ = details.step(DetailsEvent::Viewport(Area::new(0.0, 0.0, 1600.0, 900.0)));
+        let _ = details.step(DetailsEvent::Shown(Some(shown.clone())));
+        for subject in ["ZZA/part0", CHOOSER] {
+            let _ = details.step(DetailsEvent::Open(opening(STABILITY, subject, &shown, 12)));
+        }
+        let mut readers = Readers::default();
+        let jobs = readers.follow(&details);
+        assert_eq!(jobs.len(), 2, "the drill and the chooser each ask for their first picture");
+        let mut kept = Vec::new();
+        for job in &jobs {
+            let (handle, facts) = run(job, || Ok(Arc::clone(&dashboard)));
+            let handle = handle.expect("the window holds a handle on the reader");
+            assert!(!std::ptr::eq(handle.live(), Arc::as_ptr(&dashboard)), "{}: the window's handle is its own", job.subject);
+            assert_eq!(handle.counts().batches, 1, "{}: one batch of the reader for the first picture", job.subject);
+            assert_ne!(facts.rows[0].label, crate::missing::DATA_MISSING, "{}: the window reads its country: {:?}", job.subject, values(&facts));
+            if job.subject == CHOOSER {
+                let chosen = pick(STABILITY, &facts, 2).expect("a chooser row opens its country's drill");
+                assert_eq!((chosen.endpoint.0.as_ref(), chosen.subject.0.as_ref(), chosen.hour), (STABILITY, "ZZB", Some(12)), "the second drawn country, at the mark's hour");
+                assert!(pick(STABILITY, &facts, 0).is_none(), "the prompt opens nothing");
+            } else {
+                assert!(pick(STABILITY, &facts, 1).is_none(), "a drill's rows open nothing");
+            }
+            assert!(readers.loaded(job.id, job.ticket, Some(Arc::clone(&handle))));
+            kept.push(handle);
+        }
+        assert!(reader.interest_held().len() > before.len(), "the windows' tables are the reader's interest while they are open");
+        assert!(readers.follow(&details).is_empty(), "the same hour again asks nothing");
+        assert!(kept.iter().all(|handle| handle.counts().batches == 1), "nothing more was read for the same hour");
+        drop((jobs, kept));
+        for id in details.windows().iter().map(|window| window.id).collect::<Vec<_>>() {
+            let _ = details.step(DetailsEvent::Close(id));
+        }
+        assert!(readers.follow(&details).is_empty());
+        assert_eq!(reader.interest_held(), before, "closing every window leaves no interest of theirs");
+        assert!(crate::details::withheld_from_rows(false).contains(&STABILITY) && !crate::details::withheld_from_rows(true).contains(&STABILITY), "an older-format recording offers no link to the drill");
+    }
+
+    fn expected_parts(country: u32, hour: i32) -> Vec<(String, String)> {
+        use dashboard_base::test_fixtures::{STABILITY_COUNTRIES, stability_inputs, stability_read_at};
+        use replay_data::rows::CountryStabilityLineRow as L;
+        let offset = STABILITY_COUNTRIES.iter().find(|(id, _)| *id == country).unwrap().1;
+        let (row, lines) = stability_inputs(country, stability_read_at(offset, hour));
+        let named = |line: &L| -> String {
+            match (line.kind, line.identity.as_slice()) {
+                (L::IDEA, b"zz_spirit_calm") => "Calm Minds".into(),
+                (L::IDEA, b"zz_law_drill") => "zz_law_drill".into(),
+                (L::ADVISOR, _) => "Ada Vane".into(),
+                (L::COUNTRY_LEADER, _) => "Country leader: zz_leader_script".into(),
+                (L::IDEOLOGY, _) => "Ideology: Calm Way".into(),
+                (L::STATIC, identity) => String::from_utf8_lossy(identity).into_owned(),
+                (L::UNPAIRED, _) => String::from_utf8_lossy(&line.text).into_owned(),
+                other => panic!("no expected name for {other:?}"),
+            }
+        };
+        let figure = |raw: i64, signed: bool| value_text(&effect_of(raw, signed)).0;
+        let mut out = Vec::new();
+        let measures = [(replay_data::country_stability::stability(&row), "stabilityFactor", 0_usize), (replay_data::country_stability::war_support(&row), "warSupportFactor", 5)];
+        for (measure, (terms, lines_term, key)) in measures.into_iter().enumerate() {
+            out.push((MEASURE_LABELS[measure].to_owned(), String::new()));
+            let mut parts: Vec<(String, i64)> = Vec::new();
+            let mut remainder = 0;
+            for (name, raw) in &terms.terms {
+                let raw = raw.expect("every term is recorded");
+                if *name == lines_term {
+                    let lined: Vec<&L> = lines.iter().filter(|line| line.key as usize == key && line.value != 0).collect();
+                    parts.extend(lined.iter().map(|line| (named(line), line.value)));
+                    remainder = row.totals()[key].unwrap() - lined.iter().map(|line| line.value).sum::<i64>();
+                } else if raw != 0 {
+                    assert_eq!(*name, "base", "the campaign's only other term is the base value");
+                    parts.push(("Base value".to_owned(), raw));
+                }
+            }
+            let clamp = terms.value.unwrap() - terms.unclamped.unwrap();
+            if clamp != 0 {
+                parts.push(("Limited to the allowed range".to_owned(), clamp));
+            }
+            parts.sort_by_key(|(_, raw)| std::cmp::Reverse(raw.unsigned_abs()));
+            if remainder != 0 {
+                parts.push(("Other".to_owned(), remainder));
+            }
+            let total: i64 = parts.iter().map(|(_, raw)| raw).sum();
+            assert_eq!(total, terms.value.unwrap(), "the parts add up to the displayed value");
+            out.extend(parts.into_iter().map(|(name, raw)| (name, figure(raw, true))));
+            out.push(("Total".to_owned(), figure(total, false)));
+        }
+        out.push((HISTORY_LABEL.to_owned(), value_text(&TipValue::NotApplicable(why(STABILITY_HISTORY))).0));
+        out
+    }
+
+    #[test]
+    fn the_stability_drill_names_every_part_by_the_old_rule_and_shows_its_recorded_effect_at_every_hour() {
+        let (_folder, opened) = stability_window("stability-figures");
+        let (native, recording) = (&opened.native, &opened.recording);
+        let window = Handle::over(&native.live(recording.branches[0].id).unwrap()).unwrap();
+        let mut changes = 0;
+        let mut last = Vec::new();
+        for hour in 0..dashboard_base::test_fixtures::STABILITY_HOURS {
+            let facts = read(&window, STABILITY, "ZZA/part0", hour).unwrap();
+            assert_eq!(facts.title, format!("Zedland: {STABILITY_TITLE}"));
+            assert_eq!(values(&facts), expected_parts(701, hour), "Zedland at hour {hour}");
+            changes += usize::from(!last.is_empty() && last != values(&facts));
+            last = values(&facts);
+            let bexmark = read(&window, STABILITY, "ZZB", hour).unwrap();
+            assert_eq!(values(&bexmark), expected_parts(801, hour), "Bexmark at hour {hour}: the clamp is a part");
+            let chooser = read(&window, STABILITY, CHOOSER, hour).unwrap();
+            assert_eq!(chooser.title, STABILITY_TITLE);
+            assert_eq!(values(&chooser), [(CHOOSE_PROMPT.to_owned(), String::new()), ("Zedland".to_owned(), "ZZA".to_owned()), ("Bexmark".to_owned(), "ZZB".to_owned())], "the chooser lists the countries drawn at hour {hour}");
+            let chosen = pick(STABILITY, &chooser, 1).unwrap();
+            assert_eq!(values(&read(&window, STABILITY, &chosen.subject.0, hour).unwrap()), values(&facts), "choosing a country opens its drill at the same hour");
+        }
+        assert!(changes > 0, "the parts change at the country's reads");
+        assert_eq!(read(&window, STABILITY, "ZZQ", 12).unwrap_err(), BAD_SUBJECT, "a country the recording does not hold opens nothing");
+        println!("STABILITY DRILL: {} hours, {changes} changes of Zedland's parts", dashboard_base::test_fixtures::STABILITY_HOURS);
     }
 }

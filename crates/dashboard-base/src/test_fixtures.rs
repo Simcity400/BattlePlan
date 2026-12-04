@@ -678,6 +678,108 @@ pub fn bakeable_fuel_recording(path: &std::path::Path, campaign: &[u8], native: 
     bakeable_sessions_as(path, campaign, &[(0..FUEL_HOURS, 0)], names, &extra, if native { Written::Native } else { Written::Old }, &[], false);
 }
 
+pub const STABILITY_HOURS: i32 = 48;
+pub const STABILITY_SLICE: i32 = 6;
+pub const STABILITY_COUNTRIES: [(u32, i32); 2] = [(701, 0), (801, 3)];
+pub const STABILITY_NAMES: &str = " zz_spirit_calm:0 \"Calm Minds\"
+ zz_adv_saved:0 \"Ada Vane\"
+ zz_ideology_calm:0 \"Calm Way\"
+";
+
+pub fn stability_read_at(offset: i32, hour: i32) -> i32 {
+    (0..=hour).rev().find(|&at| at == 0 || at % STABILITY_SLICE == offset).unwrap_or(0)
+}
+
+pub fn stability_inputs(country: u32, read: i32) -> (replay_data::rows::CountryStabilityInputRow, Vec<replay_data::rows::CountryStabilityLineRow>) {
+    use replay_data::rows::{CountryStabilityInputRow, CountryStabilityLineRow as L};
+    let step = i64::from(read / STABILITY_SLICE);
+    let line = |at: u32, key: u32, kind: u8, identity: &[u8], identity_id: u32, value: i64, text: &[u8]| L { country, line: at, key, kind, identity: identity.to_vec(), identity_id, secondary: 0, value, text: text.to_vec() };
+    let (base, max, lines, remainder, war_line) = match country {
+        701 => (
+            30_000 + step * 500,
+            100_000,
+            vec![
+                line(0, 0, L::IDEA, b"zz_spirit_calm", 0, 10_000 + step * 100, b""),
+                line(1, 0, L::IDEA, b"zz_law_drill", 0, -4_500, b""),
+                line(2, 0, L::ADVISOR, b"zz_adv_token", 7, 4_000, b""),
+                line(3, 0, L::UNPAIRED, b"", 0, 3_000, b"Mystery bonus"),
+                line(4, 0, L::COUNTRY_LEADER, b"", 8, 1_500, b""),
+                line(5, 0, L::IDEOLOGY, b"zz_ideology_calm", 0, 500, b""),
+                line(6, 5, L::STATIC, b"zz_static_mod", 0, 2_000, b""),
+            ],
+            1_000,
+            2_000,
+        ),
+        _ => (40_000, 50_000, vec![line(0, 0, L::UNPAIRED, b"", 0, 20_000, b"Calm streets")], 0, 0),
+    };
+    let factor = lines.iter().filter(|line| line.key == 0).map(|line| line.value).sum::<i64>() + remainder;
+    let row = CountryStabilityInputRow {
+        country,
+        stability_raw: base,
+        war_support_raw: 20_000,
+        max_stability: max,
+        max_war_support: 100_000,
+        stability_factor: Some(factor),
+        party_popularity_stability_factor: Some(0),
+        war_stability_factor: Some(0),
+        offensive_war_stability_factor: Some(0),
+        defensive_war_stability_factor: Some(0),
+        war_support_factor: Some(war_line),
+        stability_weekly: Some(0),
+        war_support_weekly: Some(0),
+        keys: (0..10).collect(),
+        ..Default::default()
+    };
+    (row, lines)
+}
+
+pub fn bakeable_stability_recording(path: &std::path::Path, campaign: &[u8]) {
+    use replay_data::rows::{CharacterRow, LexicalTokenRow, SliceReadRow, TableId, TableRows};
+    use replay_frame::frame::TableView;
+    let extra = |hour: i32, frame: &mut DecodedFrame| {
+        let mut inputs = Vec::new();
+        let mut lines = Vec::new();
+        let mut reads = Vec::new();
+        for (country, offset) in STABILITY_COUNTRIES {
+            let read = stability_read_at(offset, hour);
+            if read == hour {
+                for table in [TableId::CountryStabilityInputs, TableId::CountryStabilityLines] {
+                    frame.metrics.table_ns[table.index()] = 1;
+                }
+            }
+            let (row, held) = stability_inputs(country, read);
+            inputs.push(row);
+            lines.extend(held);
+            for table in [TableId::CountryStabilityInputs, TableId::CountryStabilityLines] {
+                reads.push(SliceReadRow { table: table.index() as u32, owner: country, sample_hour: read });
+            }
+        }
+        reads.sort_by_key(|row| (row.table, row.owner));
+        let mut put = |table: TableId, rows: TableRows| {
+            frame.tables[table.index()] = TableView::Complete(rows).into();
+        };
+        put(TableId::CountryStabilityInputs, TableRows::CountryStabilityInputs(inputs));
+        put(TableId::CountryStabilityLines, TableRows::CountryStabilityLines(lines));
+        put(TableId::SliceReads, TableRows::SliceReads(reads));
+        put(
+            TableId::Characters,
+            TableRows::Characters(vec![
+                CharacterRow { id: 7, country: 701, name_token_id: 30, token: b"zz_adv_saved".to_vec(), ..Default::default() },
+                CharacterRow { id: 8, country: 701, name_token_id: 31, ..Default::default() },
+            ]),
+        );
+        put(
+            TableId::LexicalTokens,
+            TableRows::LexicalTokens(vec![
+                LexicalTokenRow { token: 10, literal: b"zz_walkers".to_vec() },
+                LexicalTokenRow { token: 30, literal: b"zz_adv_script".to_vec() },
+                LexicalTokenRow { token: 31, literal: b"zz_leader_script".to_vec() },
+            ]),
+        );
+    };
+    bakeable_sessions_as(path, campaign, &[(0..STABILITY_HOURS, 0)], STABILITY_NAMES, &extra, Written::Native, &[], false);
+}
+
 pub fn bakeable_forked_recording(path: &std::path::Path, campaign: &[u8], hours: i32, reload: i32, lift: i64) {
     bakeable_sessions(path, campaign, &[(0..hours, 0), (reload..hours, lift)], "", &|_, _| {});
 }
