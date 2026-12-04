@@ -707,3 +707,25 @@ fn stepping_an_hour_does_work_bounded_by_that_hour_s_changes_whatever_the_campai
     }
     assert_eq!((work[0].1, work[0].3), (work[1].1, work[1].3), "the same changes cost the same work at 500 and at 20,000 keys: {work:?}");
 }
+
+#[test]
+fn two_hour_tables_on_one_reader_keep_each_others_columns_in_the_reader_s_interest() {
+    let mut rng = Rng::new(97);
+    let tables = some_tables(&mut rng, 2);
+    let campaign = campaign(98, &tables, HOURS);
+    let alive = |table: TableId| recording::ColumnId { table: recording::TableId::from(table), field: recording::Field::Alive };
+    let declared = |table: TableId| {
+        let mut held = HourTables::new(campaign.reader.clone(), campaign.line.clone(), Arc::clone(&campaign.kinds), None);
+        held.declare(&BTreeMap::from([(table.index(), Read { keyed: true, ..Read::default() })]));
+        held.declare_interest();
+        held
+    };
+    let map = declared(tables[0]);
+    let other = declared(tables[1]);
+    let held = campaign.reader.interest_held();
+    assert!(held.contains(&alive(tables[0])) && held.contains(&alive(tables[1])), "a second reader of hours does not take the map's columns out of the interest: {held:?}");
+    drop(other);
+    let held = campaign.reader.interest_held();
+    assert!(held.contains(&alive(tables[0])) && !held.contains(&alive(tables[1])), "a closed reader of hours withdraws only its own columns: {held:?}");
+    drop(map);
+}

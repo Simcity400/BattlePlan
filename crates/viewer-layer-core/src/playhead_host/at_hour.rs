@@ -121,6 +121,7 @@ impl Reading {
 
 pub struct HourTables {
     reader: Reader,
+    asker: recording::Asker,
     line: Line,
     kinds: Arc<Vec<Vec<Kind>>>,
     capture: Option<CaptureMode>,
@@ -167,6 +168,7 @@ fn named(refusal: &Refusal) -> String {
 impl HourTables {
     pub fn new(reader: Reader, line: Line, kinds: Arc<Vec<Vec<Kind>>>, capture: Option<CaptureMode>) -> Self {
         Self {
+            asker: reader.asker(),
             reader,
             line,
             kinds,
@@ -221,7 +223,7 @@ impl HourTables {
     }
 
     pub fn declare_interest(&self) {
-        self.reader.interest(&self.line, &self.interest);
+        self.asker.declare(&self.line, &self.interest);
     }
 
     pub fn reader(&self) -> &Reader {
