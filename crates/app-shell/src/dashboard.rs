@@ -29,6 +29,7 @@ pub struct Content {
     pub extent: Extent,
     pub revision: u64,
     pub compared: Vec<Track>,
+    pub native: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -379,6 +380,7 @@ impl Dashboard {
                 let span = timeline::Span::new(content.extent.first, content.extent.last).ok_or("The shown history holds no hours.")?;
                 let mut page = Page::new(placements, span).map_err(|error| error.to_string())?;
                 page.set_late(LATE_FRAMES);
+                page.offer_beside_windows(content.native);
                 present(&mut page, presentations, times);
                 self.page = Some(page);
             }
@@ -397,6 +399,7 @@ impl Dashboard {
                     let span = timeline::Span::new(track.extent.first, track.extent.last).ok_or("The compared history holds no hours.")?;
                     let mut page = Page::new(placements, span).map_err(|error| error.to_string())?;
                     page.set_late(LATE_FRAMES);
+                    page.offer_beside_windows(true);
                     present(&mut page, presentations, times);
                     self.minted += 1;
                     Part { track: track.clone(), page, generation: PARTS | self.minted, asked: BTreeMap::new() }

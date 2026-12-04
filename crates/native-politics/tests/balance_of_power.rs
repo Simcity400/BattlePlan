@@ -303,6 +303,13 @@ fn balance_of_power_view_shows_signed_balance_named_from_content_empty_for_count
     assert_eq!(model.spec().axis.min, Some(Fixed::from_i64(-120_000, 5).unwrap()));
     assert_eq!(model.spec().axis.max, Some(Fixed::from_i64(100_000, 5).unwrap()));
     assert_eq!(&*model.spec().measure, "Guild Assembly \u{2194} Crown Directorate \u{b7} Crown Ascendant");
+    assert_eq!(model.spec().bands.len(), 3, "every authored range is a range band");
+    assert_eq!(model.spec().bands[0].label.as_deref(), Some("Guild Ascendant"));
+    assert_eq!(model.spec().bands[1].label.as_deref(), Some("Even Hold"));
+    assert_eq!(model.spec().bands[2].label.as_deref(), Some("Crown Ascendant"));
+    assert_eq!(model.spec().thresholds.len(), 5, "interior thresholds (-0.1, 0, 0.1) plus left/right side labels");
+    assert!(model.spec().thresholds.iter().any(|t| t.label.as_deref() == Some("Guild Assembly")));
+    assert!(model.spec().thresholds.iter().any(|t| t.label.as_deref() == Some("Crown Directorate")));
     assert_eq!(model.name(&RowKey::new(line(0, council))).and_then(TextValue::text).map(|t| t.as_str()), Some("Korr Council Balance"));
     assert_eq!(
         match model.answer(&RowKey::new(line(0, council)), 0) {
@@ -349,4 +356,27 @@ fn balance_of_power_view_shows_signed_balance_named_from_content_empty_for_count
     assert!(window.extend(10, gains.clone()));
     (stepping.step)(&chosen, &Slice { window, through: 10 }, &beside, &mut stepped, &gains, 10).unwrap();
     assert_eq!(*stepped, *model);
+
+    let mut missing_table = Table::new(POWER_BALANCE.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
+    missing_table
+        .push(
+            RowKey::new(format!("#{council}")),
+            vec![
+                Cell::Text(known("Korr Council Balance")),
+                Cell::Empty,
+                Cell::Empty,
+                Cell::Text(known("krr_council_bop")),
+                Cell::Text(TextValue::NotRecorded(dataset::rows::reason("Balance definitions not recorded"))),
+                Cell::Text(TextValue::NotRecorded(dataset::rows::reason("Balance definitions not recorded"))),
+                Cell::Empty,
+                Cell::Empty,
+                Cell::Text(TextValue::NotRecorded(dataset::rows::reason("Balance definitions not recorded"))),
+            ],
+        )
+        .unwrap();
+    let missing_sides = [Side::Read(Arc::new(dataset::testing::holders_of(&country_labels(), 0))), Side::Read(Arc::new(State::new(missing_table)))];
+    let missing_beside = Beside::new(view.beside(), &missing_sides);
+    let missing_model = (stepping.project)(&chosen, &slice_full, &missing_beside, 10).unwrap();
+    assert_eq!(missing_model.spec().bands.len(), 0);
+    assert_eq!(missing_model.marker_gap_spans().len(), 1, "unrecorded balance ranges surface honestly in the marker lane");
 }

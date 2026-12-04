@@ -116,6 +116,13 @@ impl Live {
         Self { source: Source::Reader(on), registered, series, folded: Mutex::new(Vec::new()), windows: Mutex::new(Vec::new()), work: Mutex::new(()) }
     }
 
+    pub fn apart(&self) -> Option<Self> {
+        match &self.source {
+            Source::Old(_) => None,
+            Source::Reader(on) => Some(Self::on_reader(Arc::new(OnReader::new(on.reader().clone(), on.line().clone(), on.facts().clone())), self.registered, self.series)),
+        }
+    }
+
     pub fn recorded(&self) -> Option<&Arc<dyn Recorded>> {
         match &self.source {
             Source::Old(recorded) => Some(recorded),

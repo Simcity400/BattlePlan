@@ -1,4 +1,4 @@
-mod army_size;
+pub mod army_size;
 pub mod breakdown;
 pub mod choices;
 pub mod common;
@@ -72,21 +72,54 @@ impl Side {
     }
 }
 
+#[derive(Clone, Debug)]
+pub enum WindowSide {
+    Read(Slice),
+    Without(Arc<str>),
+}
+
+impl WindowSide {
+    pub fn same(&self, other: &WindowSide) -> bool {
+        match (self, other) {
+            (WindowSide::Read(a), WindowSide::Read(b)) => a.same(b),
+            (WindowSide::Without(a), WindowSide::Without(b)) => a == b,
+            _ => false,
+        }
+    }
+
+    pub fn follows(&self, earlier: &WindowSide) -> bool {
+        match (self, earlier) {
+            (WindowSide::Read(a), WindowSide::Read(b)) => a.follows(b),
+            _ => false,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Beside<'a> {
     reads: &'a [Read],
     sides: &'a [Side],
+    window_reads: &'a [Read],
+    windows: &'a [WindowSide],
 }
 
 impl<'a> Beside<'a> {
-    pub const NONE: Beside<'static> = Beside { reads: &[], sides: &[] };
+    pub const NONE: Beside<'static> = Beside { reads: &[], sides: &[], window_reads: &[], windows: &[] };
 
     pub fn new(reads: &'a [Read], sides: &'a [Side]) -> Self {
-        Beside { reads, sides }
+        Beside { reads, sides, window_reads: &[], windows: &[] }
+    }
+
+    pub fn with_windows(reads: &'a [Read], sides: &'a [Side], window_reads: &'a [Read], windows: &'a [WindowSide]) -> Self {
+        Beside { reads, sides, window_reads, windows }
     }
 
     pub fn of(&self, dataset: &Descriptor) -> Option<&'a Side> {
         self.reads.iter().zip(self.sides).find(|(read, _)| read.dataset.name == dataset.name).map(|(_, side)| side)
+    }
+
+    pub fn window(&self, dataset: &Descriptor) -> Option<&'a WindowSide> {
+        self.window_reads.iter().zip(self.windows).find(|(read, _)| read.dataset.name == dataset.name).map(|(_, side)| side)
     }
 
     pub fn reads(&self) -> &'a [Read] {
@@ -280,7 +313,11 @@ impl View {
         if let Some(read) = self.beside().get(max_beside) {
             return Err(ViewError::Beside { view: self.id(), dataset: read.dataset.name });
         }
-        if let Some(read) = self.beside().iter().find(|read| read.dataset.shape != dataset::Shape::Table) {
+        let allowed_beside = |shape: dataset::Shape| match self.program {
+            Program::TimeChart(_) => matches!(shape, dataset::Shape::Table | dataset::Shape::Log | dataset::Shape::History),
+            _ => shape == dataset::Shape::Table,
+        };
+        if let Some(read) = self.beside().iter().find(|read| !allowed_beside(read.dataset.shape)) {
             return Err(ViewError::Beside { view: self.id(), dataset: read.dataset.name });
         }
         for option in self.options {

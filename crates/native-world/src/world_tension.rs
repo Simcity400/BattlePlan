@@ -8,12 +8,12 @@ use dataset::stream_out::SeriesOut;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Shape, State, Stream, StreamDataset, handover};
 use replay_data::rows::TableId;
 use views::common::{COUNTRIES, FOLLOW, TOP};
-use views::series::{self, HOLDERS, KEY, LABELS, Labels, Lines, Look, OPTIONS, part_key, split};
+use views::series::{self, HOLDERS, KEY, LABELS, Labels, Lines, LogWindow, Look, MarkerEntry, MarkerSet, OPTIONS, Overlay, part_key, split};
 use views::{Beside, Family, Gain, OptionKind, OptionSpec, Options, Population, Program, Read, Slice, Stepping, View};
 use widget_bars::{BarsBuilder, BarsModel, Who as BarWho};
-use widget_core::model::{Paint, Valid};
-use widget_core::{Direction, Format, NumberFormat, Percent, TextValue, Value};
-use widget_time_chart::{Form, TimeChartModel};
+use widget_core::model::{Cell, Paint, Valid};
+use widget_core::{ColourRole, Direction, Format, NumberFormat, Percent, Text, TextValue, Value};
+use widget_time_chart::{Form, Role, TimeChartModel};
 
 pub const PART_CONTRIBUTION: u32 = 0;
 pub const PART_TOTAL: u32 = 1;
@@ -273,7 +273,7 @@ pub const VALUES: OptionSpec = OptionSpec {
     kind: OptionKind::Choice { choices: &[("share", "Share of world tension"), ("recorded", "Contributions")], default: "share" },
 };
 
-const STACK_OPTIONS: &[OptionSpec] = &[VALUES, TOP, FOLLOW, COUNTRIES];
+const STACK_OPTIONS: &[OptionSpec] = &[VALUES, TOP, FOLLOW, COUNTRIES, MARKERS];
 
 fn stacked(options: &Options) -> (&'static Look, u32) {
     match options.choice(VALUES.name) {
@@ -282,20 +282,164 @@ fn stacked(options: &Options) -> (&'static Look, u32) {
     }
 }
 
-const HISTORY_READS: &[Read] = &[Read { dataset: &TENSION, params: &[] }, HOLDERS];
+pub const MARKERS: OptionSpec = OptionSpec { name: "markers", label: "Threat markers", kind: OptionKind::Toggle { default: true } };
+
+const HISTORY_READS: &[Read] = &[
+    Read { dataset: &TENSION, params: &[] },
+    HOLDERS,
+    Read { dataset: &crate::threat_events::THREAT_EVENTS, params: &[] },
+];
+const HISTORY_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, MARKERS];
 const RACE_READS: &[Read] = &[Read { dataset: &TENSION, params: &[] }, LABELS];
 
+fn world_overlay() -> Overlay {
+    Overlay {
+        key: part_key(WORLD_SLOT, PART_TOTAL),
+        id: Arc::from("world-tension"),
+        name: "World tension",
+        paint: Paint::Role(ColourRole::TextPrimary),
+        role: Role::Ceiling,
+    }
+}
+
+fn allowed_slots(options: &Options, labels: &Labels) -> Option<BTreeSet<u64>> {
+    let chosen = options.countries(COUNTRIES.name);
+    if chosen.is_empty() {
+        return None;
+    }
+    let mut slots = BTreeSet::new();
+    for tag in chosen {
+        slots.extend(labels.slots(tag));
+    }
+    Some(slots)
+}
+
+fn threat_delta_raw(cell: &Cell) -> Option<i64> {
+    let fixed = cell.value()?.measured()?;
+    let scale = fixed.scale();
+    let units = i64::try_from(fixed.units()).ok()?;
+    match scale.cmp(&FIXED5) {
+        std::cmp::Ordering::Equal => Some(units),
+        std::cmp::Ordering::Less => units.checked_mul(10i64.pow(u32::from(FIXED5 - scale))),
+        std::cmp::Ordering::Greater => Some(units / 10i64.pow(u32::from(scale - FIXED5))),
+    }
+}
+
+fn threat_paint(delta: Option<i64>) -> Paint {
+    match delta {
+        Some(v) if v > 0 => Paint::Role(ColourRole::Negative),
+        Some(v) if v < 0 => Paint::Role(ColourRole::Positive),
+        _ => Paint::Role(ColourRole::Warning),
+    }
+}
+
+fn threat_marker_from_cells(
+    id: u64,
+    born: i32,
+    cells: &[Cell],
+    labels: &Labels,
+    filter: Option<&BTreeSet<u64>>,
+) -> Option<(i32, Option<i64>, u64, TextValue, Option<widget_core::Art>)> {
+    let slot = cells.get(crate::threat_events::SLOT).and_then(series::int_cell).and_then(|v| u64::try_from(v).ok());
+    if let Some(allowed) = filter
+        && slot.is_none_or(|s| !allowed.contains(&s))
+    {
+        return None;
+    }
+    let at = cells.get(crate::threat_events::CREATED).and_then(series::int_cell).and_then(|v| i32::try_from(v).ok()).unwrap_or(born);
+    let added = cells.get(crate::threat_events::ADDED).and_then(threat_delta_raw);
+    let reason_text = cells
+        .get(crate::threat_events::REASON)
+        .and_then(Cell::text)
+        .cloned()
+        .unwrap_or_else(|| TextValue::NotRecorded(reason(crate::threat_events::MISSING_REASON)));
+    let art = slot.and_then(|s| labels.who(s).2);
+    Some((at, added, id, reason_text, art))
+}
+
+fn threat_texts(reason_text: TextValue, delta: Option<i64>, count: usize) -> (TextValue, Option<TextValue>) {
+    let (title, detail) = match &reason_text {
+        TextValue::Known(lead) => game_model::chart_markers::format_threat_group(lead.as_str(), delta, count),
+        _ => game_model::chart_markers::format_threat_group("", delta, count),
+    };
+    let detail = detail.and_then(|text| Text::new(text).ok()).map(TextValue::Known);
+    match reason_text {
+        TextValue::Known(_) => (Text::new(title).map_or_else(|_| TextValue::NotRecorded(reason(crate::threat_events::MISSING_REASON)), TextValue::Known), detail),
+        other => (other, detail),
+    }
+}
+
+fn threat_markers(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> MarkerSet {
+    if !options.toggle(MARKERS.name) {
+        return MarkerSet::default();
+    }
+    let page = match series::log_window(beside, &crate::threat_events::THREAT_EVENTS, hour) {
+        LogWindow::None => return MarkerSet::default(),
+        LogWindow::Without(why) => return series::without_marker_gap(slice.window.first, hour, &why),
+        LogWindow::Page(page) => page,
+    };
+    let labels = Labels::of(beside);
+    let filter = allowed_slots(options, &labels);
+    let mut by_hour: BTreeMap<i32, Vec<(Option<i64>, u64, TextValue, Option<widget_core::Art>)>> = BTreeMap::new();
+    for row in &page.rows {
+        let occ = &row.occurrence;
+        if let Some((at, added, id, reason_text, art)) = threat_marker_from_cells(occ.id, occ.born, &occ.cells, &labels, filter.as_ref()) {
+            by_hour.entry(at).or_default().push((added, id, reason_text, art));
+        }
+    }
+    let mut markers = Vec::with_capacity(by_hour.len());
+    for (at, mut group) in by_hour {
+        group.sort_by(|a, b| b.0.map(i64::abs).unwrap_or(-1).cmp(&a.0.map(i64::abs).unwrap_or(-1)).then_with(|| a.1.cmp(&b.1)));
+        let count = group.len();
+        let (delta, id, reason_text, art) = group.into_iter().next().expect("non-empty group");
+        let (title, detail) = threat_texts(reason_text, delta, count);
+        markers.push(MarkerEntry { key: format!("threat:{at}:{id}"), hour: at, title, detail, art, paint: Some(threat_paint(delta)) });
+    }
+    MarkerSet { markers, gaps: series::log_marker_gaps(&page) }
+}
+
+fn step_threat_birth(
+    at: i32,
+    birth: &dataset::log::Birth,
+    labels: &Labels,
+    filter: Option<&BTreeSet<u64>>,
+) -> Option<MarkerEntry> {
+    let (hour, delta, id, reason_text, art) = threat_marker_from_cells(birth.id, at, &birth.cells, labels, filter)?;
+    let (title, detail) = threat_texts(reason_text, delta, 1);
+    Some(MarkerEntry { key: format!("threat:{hour}:{id}"), hour, title, detail, art, paint: Some(threat_paint(delta)) })
+}
+
 fn lines_project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
-    series::chart(&LINES_LOOK, &Lines::part(options, beside, PART_CONTRIBUTION), slice, hour)
+    let markers = threat_markers(options, slice, beside, hour);
+    series::chart_marked(&LINES_LOOK, &Lines::part(options, beside, PART_CONTRIBUTION), slice, hour, &markers)
 }
 
 fn lines_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
-    series::step(&LINES_LOOK, &Lines::part(options, beside, PART_CONTRIBUTION), slice, model, gains, hour)
+    let lines = Lines::part(options, beside, PART_CONTRIBUTION);
+    let filter = allowed_slots(options, &lines.labels);
+    series::step_with_log_markers(
+        &LINES_LOOK,
+        &lines,
+        slice,
+        beside,
+        &crate::threat_events::THREAT_EVENTS,
+        options.toggle(MARKERS.name),
+        model,
+        gains,
+        hour,
+        |at, birth| step_threat_birth(at, birth, &lines.labels, filter.as_ref()),
+    )
+}
+
+fn stack_lines(options: &Options, beside: &Beside<'_>, part: u32) -> Lines {
+    let lines = Lines::part(options, beside, part);
+    if part == PART_CONTRIBUTION { lines.with_overlay(world_overlay()) } else { lines }
 }
 
 fn stack_project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
     let (look, part) = stacked(options);
-    let mut model = series::chart(look, &Lines::part(options, beside, part), slice, hour)?.into_model();
+    let markers = threat_markers(options, slice, beside, hour);
+    let mut model = series::chart_marked(look, &stack_lines(options, beside, part), slice, hour, &markers)?.into_model();
     model.spec.0.form = Form::Stacked;
     model.spec.0.area = true;
     model.spec.0.legend = true;
@@ -304,7 +448,20 @@ fn stack_project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i3
 
 fn stack_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
     let (look, part) = stacked(options);
-    series::step(look, &Lines::part(options, beside, part), slice, model, gains, hour)
+    let lines = stack_lines(options, beside, part);
+    let filter = allowed_slots(options, &lines.labels);
+    series::step_with_log_markers(
+        look,
+        &lines,
+        slice,
+        beside,
+        &crate::threat_events::THREAT_EVENTS,
+        options.toggle(MARKERS.name),
+        model,
+        gains,
+        hour,
+        |at, birth| step_threat_birth(at, birth, &lines.labels, filter.as_ref()),
+    )
 }
 
 fn data_paint(paint: Option<Paint>) -> Option<Paint> {
@@ -426,7 +583,7 @@ pub static LINES: View = View {
     label: "Contributions over time",
     family: Family::TimeChart,
     reads: HISTORY_READS,
-    options: OPTIONS,
+    options: HISTORY_OPTIONS,
     choose: None,
     program: Program::TimeChart(Stepping { project: lines_project, step: lines_step, trailing: |_| None }),
 };
@@ -667,17 +824,62 @@ mod tests {
         let stack_options = TENSION_STACK.options([]).unwrap();
         assert_eq!(stack_options.choice(VALUES.name), "share", "layers show shares of world tension until contributions are chosen");
         let recorded = TENSION_STACK.options([("values".to_owned(), OptionValue::Choice(Arc::from("recorded")))]).unwrap();
-        for (options, look) in [(&stack_options, &SHARE_LOOK), (&recorded, &STACK_LOOK)] {
+        for (options, look, drawn) in [(&stack_options, &SHARE_LOOK, 3), (&recorded, &STACK_LOOK, 4)] {
             let mut stacked = stack_project(options, &slice, &beside, 9).unwrap();
             assert_eq!(stacked.spec.0.form, Form::Stacked);
             assert!(stacked.spec.0.area);
             assert!(stacked.spec.0.legend);
-            assert_eq!(stacked.looks.len(), 3, "{}", look.measure);
+            assert_eq!(stacked.looks.len(), drawn, "{}: three countries, and the capped world tension over recorded contributions", look.measure);
             stack_step(options, &slice, &beside, &mut stacked, &[(10, gain_at_10.clone())], 10).unwrap();
             let direct = stack_project(options, &slice, &beside, 10).unwrap();
             assert_eq!(stacked.hour(), direct.hour());
             assert_eq!(stacked.looks.len(), direct.looks.len());
         }
+        let ceiling = stack_project(&recorded, &slice, &beside, 9).unwrap();
+        assert_eq!(ceiling.role(&RowKey::from("world-tension")), Role::Ceiling, "the capped world tension draws over the recorded contributions");
+        assert!(!stack_project(&stack_options, &slice, &beside, 9).unwrap().has_line(&RowKey::from("world-tension")), "shares already stack to world tension");
+        let threat_page = dataset::log_read::Page {
+            hour: 9,
+            ask: dataset::log_read::Ask { offset: 0, limit: u32::MAX, filter: None },
+            total: 1,
+            bounded: false,
+            rows: vec![dataset::log_read::Row {
+                position: 0,
+                occurrence: dataset::log::Occurrence::of(
+                    4,
+                    dataset::log::Birth {
+                        id: 1,
+                        index: vec![(1, 0)],
+                        cells: vec![
+                            Cell::Value(Value::known(Fixed::from(4i64))),
+                            Cell::Value(Value::known(Fixed::from(0i64))),
+                            Cell::Text(TextValue::Known(Text::new("Border clash").unwrap())),
+                            Cell::Value(Value::known(Fixed::from_i64(250_000, FIXED5).unwrap())),
+                            Cell::Empty,
+                        ],
+                        children: Vec::new(),
+                    },
+                ),
+            }],
+            gaps: vec![dataset::log::Run { first: 0, last: 2, dark: Dark::Blind(Arc::from("Threat sources not recorded")) }],
+            light: None,
+            cost: dataset::log_read::Cost::default(),
+        };
+        let threat_win = Window::new(Base::Log(Box::new(threat_page)), 0, 9, Vec::new());
+        let table_reads = [HOLDERS];
+        let win_reads = [Read { dataset: &crate::threat_events::THREAT_EVENTS, params: &[] }];
+        let win_sides = [views::WindowSide::Read(Slice { window: threat_win, through: 9 })];
+        let marked_beside = Beside::with_windows(&table_reads, &sides, &win_reads, &win_sides);
+        let marked_stack = stack_project(&recorded, &slice, &marked_beside, 9).unwrap();
+        assert_eq!(marked_stack.markers.len(), 1);
+        assert_eq!(marked_stack.marker_gap_spans().len(), 1);
+        let marked_lines = lines_project(&LINES.options([]).unwrap(), &slice, &marked_beside, 9).unwrap();
+        assert_eq!(marked_lines.markers.len(), 1);
+
+        let no_markers = TENSION_STACK.options([("values".to_owned(), OptionValue::Choice(Arc::from("recorded"))), ("markers".to_owned(), OptionValue::Toggle(false))]).unwrap();
+        let plain_stack = stack_project(&no_markers, &slice, &marked_beside, 9).unwrap();
+        assert_eq!(plain_stack.markers.len(), 0);
+        assert_eq!(plain_stack.marker_gap_spans().len(), 0);
     }
 
     #[test]
