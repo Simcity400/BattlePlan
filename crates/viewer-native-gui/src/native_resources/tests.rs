@@ -835,7 +835,7 @@ fn held_unreadable(path: &Path) -> std::fs::File {
     #[cfg(not(windows))]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0)).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
         std::fs::File::open(path.parent().unwrap()).unwrap()
     }
 }

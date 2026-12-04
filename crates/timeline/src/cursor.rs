@@ -8,7 +8,7 @@ use std::path::Path;
 #[cfg(test)]
 use crate::{
     file::{Source, latest_commit, read_header, read_slots},
-    format::{FIXED_HEADER, Header, SLOT_LEN, SLOT_OFFSETS},
+    format::{Header, SLOT_LEN, SLOT_OFFSETS},
     sys,
 };
 #[cfg(test)]
@@ -640,6 +640,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn an_io_error_reading_the_key_is_an_io_error_not_a_damaged_header() {
+        use crate::format::FIXED_HEADER;
         use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::{
             Foundation::HANDLE,
