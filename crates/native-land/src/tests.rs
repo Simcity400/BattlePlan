@@ -454,6 +454,9 @@ fn decorated_divisions_rank_the_divisions_holding_medals_with_their_counter_and_
         }
         other => panic!("expected award icon strip: {other:?}"),
     }
+    let rundown: Vec<(String, String)> = model.rows().info(one).tips.iter().map(|t| (t.label.to_string(), format!("{:?}", t.figure))).collect();
+    assert_eq!(rundown.len(), 1, "the row's hover gives the award rundown: {rundown:?}");
+    assert!(rundown[0].0 == "Zorr Star" && rundown[0].1.contains("\u{d7}2"), "each award by name with how many times it was given: {rundown:?}");
     assert!(model.spec().warnings.iter().any(|w| w.contains("2 divisions")), "the table says how many divisions are not ranked: {:?}", model.spec().warnings);
     let only = view.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("K02")]))]).unwrap();
     let model = program(view)(&only, at, &at.population, &views::Beside::NONE, 30).unwrap();
