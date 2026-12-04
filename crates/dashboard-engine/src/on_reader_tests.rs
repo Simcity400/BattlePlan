@@ -24,7 +24,8 @@ use widget_core::TextValue;
 use widget_core::model::Cell;
 
 use super::OnReader;
-use crate::live::{Answer, Ask, Generation, Live, Recorded, Recording, Refusal, WindowAnswer, WindowAsk};
+use crate::core::{Found, Request};
+use crate::live::{Answer, Ask, Gap, Generation, Live, Place, Recorded, Recording, Refusal, WindowAnswer, WindowAsk};
 
 struct Old(Campaign);
 
@@ -291,6 +292,18 @@ fn named_differs(registration: Registration, old: &State, new: &State, resolved:
         }
     }
     None
+}
+
+fn handed(found: Option<&Found>) -> String {
+    match found {
+        Some(Found::Gap(gap)) => format!("the gap {}..={}", gap.first, gap.last),
+        Some(Found::Reading { content, .. }) => format!("a reading missing {:?}", content.missing()),
+        Some(Found::Failed(why)) => format!("a failure: {why}"),
+        Some(Found::Outside) => "outside the recording".to_owned(),
+        Some(Found::Nothing) => "nothing".to_owned(),
+        Some(Found::Damaged { why, .. }) => format!("damage: {why}"),
+        None => "no answer".to_owned(),
+    }
 }
 
 fn hours_both_ways(span: Span) -> Vec<i32> {
@@ -679,6 +692,7 @@ fn every_listed_dataset_reads_through_the_reader_as_it_reads_today_at_every_hour
     let mut sifted = [0usize; 2];
     let mut joined = 0usize;
     let mut returned: Vec<(u64, i32)> = Vec::new();
+    let mut gap_hours = 0usize;
     for case in 0..6u64 {
         let plan = strategy.new_tree(&mut runner).expect("a generated plan").current();
         let carried = case % 2 == 0;
@@ -697,6 +711,11 @@ fn every_listed_dataset_reads_through_the_reader_as_it_reads_today_at_every_hour
         }
         for hour in hours_both_ways(old.span) {
             let generation = Generation::new(1);
+            let gap = match dual.old.place(hour) {
+                Place::Gap(gap) => Some(gap),
+                Place::Recorded { .. } | Place::Outside { .. } | Place::Beyond { .. } => None,
+            };
+            let same_gap = |got: &Gap| gap.as_ref().is_some_and(|want| (want.first, want.last) == (got.first, got.last));
             let new = new_live.answer(&asks(&new_live, &listed, hour), &generation);
             let folded: Vec<usize> = (0..listed.len()).filter(|&at| listed[at].2 == Today::Folded).collect();
             let old_asks: Vec<Ask> = folded.iter().map(|&at| Ask { instance: listed[at].1.clone(), at: old_live.at(hour), sort: None, rows: None }).collect();
@@ -722,18 +741,18 @@ fn every_listed_dataset_reads_through_the_reader_as_it_reads_today_at_every_hour
                         }
                     }
                     Today::Walked => match (walked(old, *registration, instance, hour), new) {
-                        (_, Err(Refusal::Gap(_))) if old.stretches.iter().all(|&(_, first, last)| hour < first || last < hour) => None,
+                        (_, Err(Refusal::Gap(got))) if same_gap(got) => None,
                         (Some(state), Ok(answer)) if *state == *answer.state => None,
                         (want, got) => Some(format!("walked today {:?}, through the reader {:?}", want.is_some(), got.as_ref().err())),
                     },
                     Today::Baked => match (baked[at].as_ref().and_then(|states| states.get(&hour)), new) {
-                        (None, Err(Refusal::Gap(_))) => None,
+                        (None, Err(Refusal::Gap(got))) if same_gap(got) => None,
                         (Some(state), Ok(answer)) if *state == *answer.state => None,
                         (Some(_), Ok(_)) => Some("the form read back differs from today's fold".to_owned()),
                         (want, got) => Some(format!("today held a state: {}, through the reader {:?}", want.is_some(), got.as_ref().err())),
                     },
                     Today::Named => match (baked[at].as_ref().and_then(|states| states.get(&hour)), new) {
-                        (None, Err(Refusal::Gap(_))) => None,
+                        (None, Err(Refusal::Gap(got))) if same_gap(got) => None,
                         (Some(state), Ok(answer)) => named_differs(*registration, state, &answer.state, resolved.entry(registration.name().to_owned()).or_default()),
                         (want, got) => Some(format!("today held a state: {}, through the reader {:?}", want.is_some(), got.as_ref().err())),
                     },
@@ -747,9 +766,20 @@ fn every_listed_dataset_reads_through_the_reader_as_it_reads_today_at_every_hour
                     note(name, hour, what);
                 }
             }
+            if let Some(want) = &gap {
+                gap_hours += 1;
+                for (_, instance, _) in listed.iter().filter(|(_, _, how)| *how != Today::Refused) {
+                    let request = Request { source: 0, hour, generation: 1, serial: 0, window: None };
+                    match new_live.found(instance, &request) {
+                        Some(Found::Gap(got)) if (got.first, got.last) == (want.first, want.last) => {}
+                        other => note(format!("{instance} handed to its widget"), hour, format!("inside the recording gap {}..={} it is handed {}", want.first, want.last, handed(other.as_ref()))),
+                    }
+                }
+            }
         }
     }
     assert!(joined > 0, "no generated case held a load, so no join was compared");
+    assert!(gap_hours > 0, "no generated case held an hour inside a recording gap, so no gap was compared");
     assert!([Today::Folded, Today::Baked, Today::Named].iter().all(|how| compared.get(how).copied().unwrap_or(0) > 0), "every shape was compared: {compared:?}");
     assert!(
         [WindowToday::Charted, WindowToday::Baked, WindowToday::Paged, WindowToday::Spanned, WindowToday::Refused].iter().all(|kind| windows_compared.get(kind).copied().unwrap_or(0) > 0),

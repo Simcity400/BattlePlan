@@ -161,7 +161,7 @@ impl OnReader {
             match self.place(ask.at.hour) {
                 Place::Outside { first, last } => *slot = Some((Err(Refusal::Outside { first, last }), None)),
                 Place::Beyond { through } => *slot = Some((Err(Refusal::Beyond { through }), None)),
-                Place::Gap(gap) => *slot = Some((Err(Refusal::Gap(gap)), self.gapped(registration, &way, &ask.instance, ask.at.hour))),
+                Place::Gap(gap) => *slot = Some((Err(Refusal::Gap(gap)), None)),
                 Place::Recorded { .. } => {
                     hours.push(ask.at.hour);
                     *held = Some((registration, way));
@@ -182,14 +182,6 @@ impl OnReader {
             }
         }
         out.into_iter().map(|answer| answer.unwrap_or_else(|| (Err(refused(UNREADABLE, "no answer was made".to_owned())), None))).collect()
-    }
-
-    fn gapped(&self, registration: Registration, way: &Way, instance: &Instance, hour: i32) -> Option<Arc<State>> {
-        match (way, registration) {
-            (Way::Rows, Registration::Chain(_)) => back::gapped(registration, instance, &self.facts, hour),
-            (Way::Rows, Registration::Stream(_)) => back::gapped_readings(registration, instance, &self.facts, hour).map(|held| views::series::state(instance.descriptor, &held)),
-            (Way::Form(_), _) => None,
-        }
     }
 
     fn hour(&self, asks: &[Ask], ways: &[Option<(Registration, Way)>], at: &[usize], hour: i32, asked: &Generation, deadline: Option<Instant>) -> Vec<Result<(Arc<State>, crate::live::Standing), Refusal>> {
