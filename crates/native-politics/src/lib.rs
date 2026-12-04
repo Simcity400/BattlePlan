@@ -12,6 +12,7 @@ pub mod power_spending_breakdown;
 pub mod power_spending_table;
 pub mod ruling_party_view;
 pub mod stability;
+pub mod stability_markers;
 pub mod stability_view;
 pub mod ideas;
 pub mod national_spirits;

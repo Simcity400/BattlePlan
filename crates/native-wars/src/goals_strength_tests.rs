@@ -14,7 +14,10 @@ fn faction_goals_list_each_factions_held_completed_and_cancelled_goals_hour_by_h
     let held = |n: u32| pool_row(EMBER, &format!("held#{n}"));
     let ember_key = crate::factions::key(EMBER);
     let ember: Vec<&str> = keys(at(10)).into_iter().filter(|key| key.starts_with(&format!("{ember_key}/"))).collect();
-    assert_eq!(ember, [pool_row(EMBER, "cancelled#0"), pool_row(EMBER, "completed#0"), held(0), held(1), held(2)], "the held goals and the completed and cancelled lists; no row for a list this app does not show");
+    assert_eq!(ember, [pool_row(EMBER, "cancelled#0"), pool_row(EMBER, "completed#0"), held(0), held(1), held(2), pool_row(EMBER, "manifest")], "the held goals, the completed and cancelled lists and the manifest; no row for a list this app does not show");
+    assert_eq!(text(cell(at(10), &pool_row(EMBER, "manifest"), "name")), Some(("Unity of the Pact".to_owned(), true)), "the manifest is the goal its recorded token names, read through the recorded content");
+    assert!(matches!(cell(at(10), &pool_row(EMBER, "manifest"), "art"), Some(widget_core::model::Cell::Art(a)) if a.handle.contains("GFX_zz_goal_unity_group")), "with the goal's sprite");
+    assert!(matches!(cell(at(10), &pool_row(GREY, "manifest"), "name"), Some(widget_core::model::Cell::Text(TextValue::NotApplicable(why))) if why.as_str() == crate::faction_goals::NO_MANIFEST), "a faction whose status holds no manifest has none, never a dash");
     assert_eq!(text(cell(at(10), &held(0), "name")), Some(("Unity of the Pact".to_owned(), true)), "a goal is named by its recorded definition");
     assert!(matches!(cell(at(10), &held(0), "art"), Some(widget_core::model::Cell::Art(a)) if a.handle.contains("GFX_zz_goal_unity_group")), "goal sprite comes from faction_goal_icon");
     assert_eq!(text(cell(at(10), &held(0), "term")), Some(("Long Term".to_owned(), true)), "goal term name is carried");
@@ -34,12 +37,12 @@ fn faction_goals_list_each_factions_held_completed_and_cancelled_goals_hour_by_h
     assert_eq!(figure(cell(at(10), &pool_row(GREY, "held#0"), "progress")), Some(Fixed::from(100)));
     assert!(at(46).missing.is_some() && keys(at(46)).is_empty(), "an hour no session recorded is refused");
     assert!(at(101).missing.as_deref().is_some_and(|why| why.starts_with("Faction goals are not known at this hour")), "the hour is refused, naming why: {:?}", at(101).missing);
-    assert_eq!(keys(at(110)).len(), 6, "the rows come back with the table");
+    assert_eq!(keys(at(110)).len(), 8, "the rows come back with the table: six goals and both factions' manifests");
 }
 
 #[test]
 fn faction_goals_are_a_function_of_the_recording_and_pinned() {
-    pinned(Registration::Chain(&crate::faction_goals::DATASET), 2, "11223 bytes 868bea5655691f7818f207212bec0dc845ce1e6ad0a0bc92770fbf8d609a03f4");
+    pinned(Registration::Chain(&crate::faction_goals::DATASET), 3, "12269 bytes 62f740ee9a07f392aba3911c0d293d7b7f8f4bade756b986d9381fb682f2938b");
 }
 
 #[test]

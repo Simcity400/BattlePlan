@@ -156,7 +156,7 @@ pub fn sides(options: &views::Options, state: &State, _: &Population, beside: &B
                     TipLine::value(spec.hint, value, raw_format.clone())
                 })
                 .collect();
-            let mut row = b.row(&format!("{pos}:{}", member.key.as_str())).pane(pane).who(country_col, table_who(member)).tips(tips);
+            let mut row = b.row(&format!("{pos}:{}", member.key.as_str())).pane(pane).detail(crate::contribution_measure::DETAIL, member.key.as_str()).who(country_col, table_who(member)).tips(tips);
             if let Some(title) = member.name.text() {
                 row = row.tip_title(title.as_str());
             }

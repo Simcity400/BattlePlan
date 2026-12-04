@@ -11,6 +11,11 @@ const LOOK: Look = Look { measure: "Party popularity", format: Format::RecordedP
 
 const PARTS: Parts = Parts { names: Names::Labels(&PARTIES), form: Form::Share, area: true, drawn: &[] };
 
+pub const GOVERNMENT_CHANGE: &str = "Government change markers: the recording keeps each government change (GovernmentChanges), which no dataset reads";
+pub const ELECTION: &str = "Election markers: the recording keeps each country's last election (Politics.last_election), which no dataset keeps as a history; politics.elections holds the next election";
+pub const LEADER_CHANGE: &str = "Leader change markers: the recording keeps each country's leader (CountryAppearance.leader_character), which no dataset reads";
+pub const REFUSED: [&str; 3] = [GOVERNMENT_CHANGE, ELECTION, LEADER_CHANGE];
+
 const READS: &[Read] = &[
     Read { dataset: &PARTIES, params: &[] },
     HOLDERS,
@@ -18,6 +23,11 @@ const READS: &[Read] = &[
 ];
 
 fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+    if series::single_country_tag(options).is_some() {
+        for refused in REFUSED {
+            widget_core::missing::met(refused, None, None);
+        }
+    }
     series::chart(&LOOK, &Lines::parts(options, beside, &PARTS), slice, hour)
 }
 
