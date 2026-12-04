@@ -2268,6 +2268,10 @@ impl Shell {
         self.redraw = true;
     }
 
+    pub fn popout_awaits(&self, token: Token) -> bool {
+        app_state::Machine::awaiting(self.app.popout()).contains(&token)
+    }
+
     pub fn grab_in_popout(&self) -> bool {
         self.app.input().grab() == Some(Surface::Map(1))
     }

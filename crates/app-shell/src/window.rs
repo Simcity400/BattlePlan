@@ -674,6 +674,7 @@ fn frames(window: Arc<Winit>, instance: wgpu::Instance, mut surface: wgpu::Surfa
                 Message::Close => app.push(AppEvent::Leave(Leave::Close)),
                 Message::Redraw | Message::Wake => *redraw = true,
                 Message::Open(path) => app.push(AppEvent::Open(path)),
+                Message::PopOutMade(token, _) if !shell.popout_awaits(token) => {}
                 Message::PopOutMade(token, window) => {
                     let made = instance.create_surface(Arc::clone(&window)).map_err(|error| error.to_string()).and_then(|surface| {
                         let size = window_state(&window, false);
