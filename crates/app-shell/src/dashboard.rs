@@ -18,6 +18,8 @@ use widget_core::{Body, Ctx, FrameContent, Intent, Panel};
 
 pub const ASSIGNED: &str = "This widget reads another campaign. The native dashboard shows one campaign’s figures at a time, so it waits until that campaign is the shown one.";
 pub const LATE_FRAMES: u64 = 1;
+pub const UPDATE_BUDGET_NS: u64 = 1_000_000;
+pub const PROJECTION_THREADS: usize = 2;
 pub const NOT_BUILT: &str = "This widget’s family isn’t built in the native app yet. Its saved settings are retained.";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -48,6 +50,7 @@ pub struct Widget {
     id: WidgetId,
     pub faults: Option<String>,
     pub patches: u64,
+    seen: u64,
     pub hidden: bool,
 }
 
@@ -88,6 +91,7 @@ pub struct Dashboard {
     waiting: Vec<(u64, Vec<Delivery>)>,
     hovered: Option<usize>,
     damaged: Vec<Damage>,
+    spawn: Option<dashboard_engine::Spawn>,
 }
 
 fn subject(title: &str) -> Subject {
@@ -165,6 +169,10 @@ pub fn clock(sample: &Sample, frame_rate: f64) -> Clock {
 const EPOCH: u64 = 1 << 40;
 
 impl Dashboard {
+    pub fn detached(spawn: dashboard_engine::Spawn) -> Self {
+        Self { spawn: Some(spawn), ..Self::default() }
+    }
+
     pub fn clock(&mut self, sample: &Sample, frame_rate: f64) -> Clock {
         let plain = clock(sample, frame_rate);
         let moved = !sample.playing && self.scrubbed.is_some_and(|(generation, branch, position)| generation == sample.generation && branch == sample.branch && position != sample.position);
@@ -251,7 +259,7 @@ impl Dashboard {
             };
             let label = crate::catalogue::find(&placement.view).map(|view| view.label).filter(|label| !label.is_empty());
             let name = label.map_or_else(|| title.clone(), |label| format!("{title} · {label}"));
-            self.widgets.push(Widget { placement: placement.id, title, name, rect, drawn, id, faults: None, patches: 0, hidden: false });
+            self.widgets.push(Widget { placement: placement.id, title, name, rect, drawn, id, faults: None, patches: 0, seen: u64::MAX, hidden: false });
         }
         for id in kept.into_values() {
             let _ = renderer.remove_widget(id);
@@ -284,6 +292,8 @@ impl Dashboard {
         let (placements, presentations, times) = self.build(&content, rects, renderer)?;
         let mut page = Page::new(placements, span).map_err(|error| error.to_string())?;
         page.set_late(LATE_FRAMES);
+        page.set_budget(UPDATE_BUDGET_NS);
+        page.set_spawn(self.spawn.clone());
         present(&mut page, presentations, times);
         self.page = Some(page);
         self.content = Some(content);
@@ -479,19 +489,31 @@ impl Dashboard {
             }
         }
         self.patched = self.stats.patch_bytes > 0;
-        for widget in &mut self.widgets {
-            if let Drawn::Alone(panel) = &mut widget.drawn {
-                panel.rebuild(cx, Fades::NONE);
-                panel.pose(cx, &widget_core::pose::Clock::still(0.0));
-                let patch = panel.patch();
-                drop(panel.recycle());
-                self.patched |= patch.bytes() > 0;
-                if let Err(error) = renderer.apply(widget.id, &patch) {
-                    failed.get_or_insert(error.to_string());
+        let mut changed: Vec<usize> = Vec::new();
+        for (at, widget) in self.widgets.iter_mut().enumerate() {
+            match &mut widget.drawn {
+                Drawn::Alone(panel) => {
+                    if !panel.needs_rebuild(cx) {
+                        continue;
+                    }
+                    panel.rebuild(cx, Fades::NONE);
+                    panel.pose(cx, &widget_core::pose::Clock::still(0.0));
+                    let patch = panel.patch();
+                    drop(panel.recycle());
+                    self.patched |= patch.bytes() > 0;
+                    changed.push(at);
+                    if let Err(error) = renderer.apply(widget.id, &patch) {
+                        failed.get_or_insert(error.to_string());
+                    }
                 }
+                Drawn::Engine(_) if widget.patches != widget.seen => {
+                    widget.seen = widget.patches;
+                    changed.push(at);
+                }
+                Drawn::Engine(_) => {}
             }
         }
-        for at in 0..self.widgets.len() {
+        for at in changed {
             if let Some(Body::Failed { failure, .. }) = self.body(at) {
                 let named = format!("{failure:?}");
                 if !self.failed.contains(&named) {
