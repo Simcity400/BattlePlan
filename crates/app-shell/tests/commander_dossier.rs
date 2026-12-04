@@ -357,3 +357,129 @@ fn follow_toggle_tracks_playback_holds_hour_when_paused_and_retains_no_colour_ta
     assert_eq!(bench.leaders.at(&bench.details, [rect.x + 12.0, rect.y + 12.0]).map(|(_, _, h)| h), Some(Hit::Title));
     assert_eq!(bench.leaders.at(&bench.details, [rect.right() - 12.0, rect.y + 12.0]).map(|(_, _, h)| h), Some(Hit::Close));
 }
+
+struct Folder(PathBuf);
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn both_formats(name: &str, sessions: &[(std::ops::Range<i32>, i64)]) -> (Folder, PathBuf, PathBuf) {
+    let folder = Folder(std::env::temp_dir().join(format!("bp-{name}-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&folder.0);
+    std::fs::create_dir_all(&folder.0).unwrap();
+    let (old, new) = (folder.0.join("old.battleplan"), folder.0.join("new.battleplan"));
+    dashboard_base::test_fixtures::bakeable_leaders_recording(&old, b"campaign-leaders", false, sessions);
+    dashboard_base::test_fixtures::bakeable_leaders_recording(&new, b"campaign-leaders", true, sessions);
+    (folder, old, new)
+}
+
+fn dossier_instances() -> Vec<dataset::Instance> {
+    [&native_land::leader_career::LEADER_CAREER, &native_land::leader_choices::LEADER_CHOICES, &native_land::leader_commands::LEADER_COMMANDS, &native_land::leader_commands::LEADER_COMMAND_NAMES]
+        .map(|descriptor| descriptor.instance(descriptor.defaults()))
+        .to_vec()
+}
+
+fn subject(id: u32) -> String {
+    dashboard_base::test_fixtures::leader_handle(id).to_string()
+}
+
+type Seen = std::collections::BTreeMap<(u64, u32, i32), (String, String, String)>;
+
+fn compared_in_both_formats(name: &str, sessions: &[(std::ops::Range<i32>, i64)], through: i32) -> (usize, Seen) {
+    use dashboard_base::test_fixtures::{LEADERS_GAP, LEADERS_HOURS, LEADERS_LOAD};
+    let (folder, old, new) = both_formats(name, sessions);
+    let cache = folder.0.join("cache");
+    let (recording, prepared) = app_shell::io::open(&old, &cache, &Default::default()).expect("the older recording opens");
+    let instances = dossier_instances();
+    let registered = instances.iter().map(|instance| catalogue::dataset(instance.name()).unwrap()).collect::<Vec<_>>();
+    let timelines = timeline::Cache::new(&cache, u64::MAX).unwrap();
+    for branch in &recording.branches {
+        let opened = bake_app::open_with(&old, &bake_app::Inputs { branch: Some(branch.id), joins: Default::default(), content_cache: folder.0.join("content") }).unwrap();
+        let plan = bake::Plan { instances: instances.clone(), from: None, through: None, workers: 1, registered: registered.clone() };
+        let baked = bake::bake(&opened, &timelines, &plan, &|_| {}, &std::sync::atomic::AtomicBool::new(false));
+        assert!(matches!(baked.ended, bake::Ended::Complete), "the older recording's dossier tables bake: {:?}", baked.ended);
+    }
+    let app_shell::native::Opened { native, recording: opened_new, .. } = app_shell::native::Native::open(&new, app_shell::native::campaign(&new).unwrap(), &Default::default()).expect("the new recording opens");
+    assert_eq!(opened_new.branches.len(), recording.branches.len(), "both formats hold the same branches: {:?} against {:?}", opened_new.branches, recording.branches);
+    let (mut compared, mut seen) = (0, Seen::new());
+    for branch in &recording.branches {
+        let twin = opened_new.branches.iter().find(|held| held.extent == branch.extent && held.gaps == branch.gaps).unwrap_or_else(|| panic!("the new format holds branch {} with the same hours and gaps: {branch:?} against {:?}", branch.id, opened_new.branches));
+        let store = prepared.store(branch.id).unwrap().expect("the branch's dossier tables are prepared");
+        let live = native.window_live(twin.id).unwrap();
+        for id in 1..=3 {
+            for hour in [0, 3, 8, 12, 16, 19, LEADERS_GAP.0, LEADERS_GAP.1, LEADERS_LOAD, 29, 30, 35, 39, 40, 59, 60, LEADERS_HOURS - 1] {
+                if hour < branch.extent.first || hour > branch.extent.last.min(through) {
+                    continue;
+                }
+                let today = leaders::read_dossier(leaders::Source::Prepared(&store), &subject(id), hour);
+                let read = leaders::read_dossier(leaders::Source::Reader(&live), &subject(id), hour);
+                assert_eq!(read, today, "commander {id} at hour {hour} of branch {}", branch.id);
+                let shown = match &read {
+                    Read::Ready(dossier) => (format!("{:?}|{:?}", dossier.rank, dossier.skill), format!("{:?}", dossier.assignments), format!("{:?}", dossier.experience)),
+                    other => (format!("{other:?}"), String::new(), String::new()),
+                };
+                seen.insert((branch.id, id, hour), shown);
+                compared += 1;
+            }
+        }
+    }
+    (compared, seen)
+}
+
+#[test]
+fn the_commander_dossier_reads_through_the_recordings_reader_what_the_prepared_tables_give_for_every_commander_and_hour() {
+    use dashboard_base::test_fixtures::{LEADERS_GAP, LEADERS_GAPPED, LEADERS_HOURS, LEADERS_LOAD, LEADERS_LOADED};
+    let (loaded, seen) = compared_in_both_formats("dossier-loaded", &LEADERS_LOADED, LEADERS_HOURS);
+    let differs = |id: u32, (from, to): (i32, i32), which: fn(&(String, String, String)) -> &String| {
+        seen.iter().any(|((branch, held, hour), at)| *held == id && *hour == from && seen.get(&(*branch, id, to)).is_some_and(|later| which(at) != which(later)))
+    };
+    assert!(differs(1, (29, 40), |shown| &shown.0), "the promoted commander's rank and skill change between hours 29 and 40");
+    assert!(differs(2, (8, 16), |shown| &shown.1), "the second commander's command history has a gap between two commands");
+    assert!(differs(3, (19, 35), |shown| &shown.1) && differs(3, (19, 35), |shown| &shown.2), "the third commander takes a fleet and gains experience after the load");
+    let (gapped, seen) = compared_in_both_formats("dossier-gapped", &LEADERS_GAPPED, LEADERS_LOAD - 1);
+    assert!(seen.keys().any(|(_, _, hour)| (LEADERS_GAP.0..=LEADERS_GAP.1).contains(hour)), "hours inside the recording gap are compared: {:?}", seen.keys());
+    println!("DOSSIER PAIRS EQUAL: {}", loaded + gapped);
+    assert!(loaded + gapped >= 60, "a spread of hours and commanders is compared: {}", loaded + gapped);
+}
+
+#[test]
+fn a_dossier_window_on_the_reader_asks_once_for_its_first_picture_rejects_a_stale_reply_and_leaves_no_interest_when_closed() {
+    let (_folder, _, new) = both_formats("dossier-window", &dashboard_base::test_fixtures::LEADERS_LOADED);
+    let opened = app_shell::native::Native::open(&new, app_shell::native::campaign(&new).unwrap(), &Default::default()).unwrap();
+    let (native, branch) = (opened.native, opened.recording.branches[0].id);
+    let (pages, generals_id) = army_pages();
+    let mut bench = Bench::new(Area::new(0.0, 40.0, 1280.0, 760.0), 1.0);
+    let id = bench.open(&subject(1), 35, generals_id, false);
+    let wanted = bench.leaders.follow(&bench.details, Some(35), &mut bench.renderer);
+    assert_eq!(wanted.len(), 1, "the first picture is one ask");
+    let live = bench.leaders.reading(id, branch, || native.window_live(branch)).expect("the window is open").unwrap();
+    let again = bench.leaders.reading(id, branch, || panic!("the window keeps its own handle")).unwrap().unwrap();
+    assert!(Arc::ptr_eq(&live, &again));
+    let on = Arc::clone(live.reader().expect("the window reads through the reader"));
+    let read = leaders::read_dossier(leaders::Source::Reader(&live), &wanted[0].subject, wanted[0].hour);
+    let counts = on.counts();
+    assert!(matches!(&read, Read::Ready(dossier) if dossier.reference == subject(1)), "{read:?}");
+    assert_eq!(counts.hours_read, 1, "the first picture reads one hour of the recording's tables, not a replay: {counts:?}");
+    assert_eq!(counts.hours_fed, 0, "nothing is folded for the first picture: {counts:?}");
+    assert!(bench.leaders.loaded(id, wanted[0].ticket, read));
+    assert!(bench.leaders.follow(&bench.details, Some(35), &mut bench.renderer).is_empty(), "the same commander and hour ask nothing again");
+    assert_eq!(on.counts(), counts);
+
+    assert!(bench.leaders.switch_commander(id, subject(2), Some(35), None));
+    let switched = bench.leaders.follow(&bench.details, Some(35), &mut bench.renderer);
+    let stale = leaders::read_dossier(leaders::Source::Reader(&live), &subject(1), 35);
+    assert!(!bench.leaders.loaded(id, wanted[0].ticket, stale), "a reply for the earlier commander is rejected");
+    assert!(bench.leaders.loaded(id, switched[0].ticket, leaders::read_dossier(leaders::Source::Reader(&live), &switched[0].subject, switched[0].hour)));
+    bench.sync(None, &pages);
+    let handle = Arc::downgrade(&on);
+
+    drop((live, again, on));
+    bench.details.step(DetailsEvent::Close(id));
+    assert!(bench.leaders.follow(&bench.details, Some(35), &mut bench.renderer).is_empty());
+    assert!(!bench.leaders.has(id));
+    assert!(handle.upgrade().is_none(), "the closed window's own handle on the reader is released");
+    assert!(native.reader().interest_held().is_empty(), "a closed dossier leaves no interest on the reader");
+}

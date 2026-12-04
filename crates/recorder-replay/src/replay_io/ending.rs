@@ -156,7 +156,6 @@ pub fn finalize_session_ahead(
         for unrenamed in &finalized.unrenamed {
             println!("{unrenamed}");
         }
-        live.wait_compactions();
         Ok(finalized)
     })
 }

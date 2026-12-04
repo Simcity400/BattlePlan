@@ -367,3 +367,14 @@ fn paired_need_net_and_opponent_measures_bind_two_figures_of_each_row_and_keep_a
     assert_eq!((cell(&opponents, "KQA", col::OPP_NAME).text().and_then(TextValue::text).map(|t| t.as_str().to_owned()), cell(&opponents, "KQA", col::OPP_VALUE).value().cloned()), (Some("Bellwick".to_owned()), Some(Value::known(Fixed::integer(70)))), "each row faces its opponent's figure");
     assert!(matches!(project(&Bind::opponents("taken", "them."), &fronts(), 7), Err(BindError::Column(c)) if &*c == "them.value"), "an opponent column the table lacks is refused by name");
 }
+
+#[test]
+fn bind_detail_populates_the_action_column_for_every_row() {
+    let bind = Bind { detail: Some(Arc::from("army:size")), ..Bind::race("battalions") };
+    let model = project(&bind, &army(), 5).unwrap();
+    for key in ["GER", "SOV", "ITA"] {
+        assert_eq!(cell(&model, key, col::ACTION).text().and_then(TextValue::text).map(|t| t.as_str()), Some("army:size"));
+    }
+    let shares = project(&Bind { detail: Some(Arc::from("army:size")), ..Bind::shares("battalions", Parts::Prefix(Arc::from("part:"))) }, &army(), 5).unwrap();
+    assert_eq!(cell(&shares, "GER", col::ACTION).text().and_then(TextValue::text).map(|t| t.as_str()), Some("army:size"));
+}

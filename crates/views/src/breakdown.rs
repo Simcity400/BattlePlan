@@ -7,7 +7,7 @@ use widget_breakdown::{BreakdownBuilder, BreakdownModel, Comparison, Form, Tint,
 use widget_core::model::{Cell, Table, Valid};
 use widget_core::{Format, TextValue, Value};
 
-use crate::Options;
+use crate::{OptionKind, OptionSpec, Options};
 use crate::common::COUNTRY;
 
 #[derive(Clone, Copy, Debug)]
@@ -27,20 +27,26 @@ pub enum Scope {
 pub struct Look {
     pub label: &'static str,
     pub unit: Option<&'static str>,
+    pub period: Option<&'static str>,
     pub scope: Scope,
 }
 
 impl Look {
     pub const fn country(label: &'static str, choose: &'static str, none: &'static str) -> Self {
-        Self { label, unit: None, scope: Scope::Country { choose, none } }
+        Self { label, unit: None, period: None, scope: Scope::Country { choose, none } }
     }
 
     pub const fn world(label: &'static str, missing: &'static str) -> Self {
-        Self { label, unit: None, scope: Scope::Owner { owner: "world", missing } }
+        Self { label, unit: None, period: None, scope: Scope::Owner { owner: "world", missing } }
     }
 
     pub const fn unit(mut self, unit: &'static str) -> Self {
         self.unit = Some(unit);
+        self
+    }
+
+    pub const fn period(mut self, period: &'static str) -> Self {
+        self.period = Some(period);
         self
     }
 }
@@ -223,11 +229,20 @@ fn emit_children(b: &mut BreakdownBuilder, parent: &str, tint: Tint, children: V
 }
 
 pub fn build(look: &Look, form: Form, parts: Parts, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+    build_named(look, form, true, parts, hour)
+}
+
+pub fn build_named(look: &Look, form: Form, names_in_ring: bool, parts: Parts, hour: i32) -> Result<Valid<BreakdownModel>, String> {
     let mut b = BreakdownBuilder::new(hour, form, look.label, parts.format);
+    b.names_in_ring(names_in_ring);
     if let Some(unit) = look.unit {
         b.unit(unit);
     }
+    if let Some(period) = look.period {
+        b.period(TextValue::from_option(Some(period), reason(period)));
+    }
     b.whole(parts.whole);
+
     if let Some(why) = parts.unsplit.as_deref() {
         b.unsplit(why);
     }
@@ -258,4 +273,25 @@ pub fn ring(look: &RingLook, options: &Options, state: &State, hour: i32) -> Res
 
 pub fn breakdown(look: &RingLook, form: Form, options: &Options, state: &State, hour: i32) -> Result<Valid<BreakdownModel>, String> {
     project(&Look::country(look.label, look.choose, look.none), form, options, state, hour)
+}
+
+pub const FORM: OptionSpec = OptionSpec {
+    name: "form",
+    label: "Layout",
+    kind: OptionKind::Choice { choices: &[("ring", "Ring"), ("parts", "Parts"), ("mosaic", "Mosaic")], default: "ring" },
+};
+
+pub const NAMES_IN_RING: OptionSpec = OptionSpec { name: "namesInRing", label: "Names in ring", kind: OptionKind::Toggle { default: true } };
+
+pub fn form_of(options: &Options) -> Form {
+    match options.choice(FORM.name) {
+        "parts" => Form::Parts,
+        "mosaic" => Form::Mosaic,
+        _ => Form::Ring,
+    }
+}
+
+pub fn laid_out(look: &RingLook, options: &Options, state: &State, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+    let look = Look::country(look.label, look.choose, look.none);
+    build_named(&look, form_of(options), options.toggle(NAMES_IN_RING.name), read(&look, options, state)?, hour)
 }

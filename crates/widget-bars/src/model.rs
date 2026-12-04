@@ -115,6 +115,7 @@ pub mod col {
     pub const TARGET: &str = "target";
     pub const READOUT: &str = "readout";
     pub const READOUT_NOTE: &str = "readout.note";
+    pub const STATUS: &str = "status";
     pub const SHORTFALL: &str = "readout.shortfall";
     pub const WHOLE: &str = "whole";
     pub const LEFT: &str = "left";
@@ -138,6 +139,17 @@ pub struct Who {
 }
 
 pub const NO_NAME: &str = "The recording holds no name for this row.";
+
+pub fn linked(model: Valid<BarsModel>, detail: &str, offered: impl Fn(&RowKey) -> bool) -> Result<Valid<BarsModel>, Refusal> {
+    let mut model = model.into_model();
+    if let (Some(at), Ok(text)) = (model.rows.column(col::ACTION), Text::new(detail)) {
+        let rows: Vec<usize> = model.rows.rows().iter().enumerate().filter(|(_, row)| offered(&row.key)).map(|(row, _)| row).collect();
+        for row in rows {
+            model.rows.set(row, at, Cell::Text(TextValue::Known(text.clone())));
+        }
+    }
+    Valid::new(model)
+}
 
 impl Who {
     pub fn new(name: TextValue, paint: Paint) -> Self {
@@ -302,6 +314,10 @@ impl RowMut<'_> {
 
     pub fn caption(self, caption: TextValue) -> Self {
         self.set(col::CAPTION, Cell::Text(caption), "caption")
+    }
+
+    pub fn status(self, status: TextValue) -> Self {
+        self.set(col::STATUS, Cell::Text(status), "status")
     }
 }
 
@@ -616,6 +632,17 @@ impl BarsBuilder {
     pub fn caption(&mut self, caption: TextValue, right: Option<&str>) -> &mut Self {
         self.spec.caption = Some(caption);
         self.spec.caption_right = right.map(Into::into);
+        self
+    }
+
+    pub fn status(&mut self, label: &str) -> &mut Self {
+        if self.table.len() > 0 || self.table.column(col::STATUS).is_some() {
+            self.fail(BuildError::DuplicateColumn(col::STATUS.into()));
+            return self;
+        }
+        let mut columns = self.table.columns().to_vec();
+        columns.push(Column::new(col::STATUS, label));
+        self.table = Table::new(columns);
         self
     }
 

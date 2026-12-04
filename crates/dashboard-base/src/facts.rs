@@ -12,6 +12,10 @@ impl PackSource for RecordingFacts {
     }
 }
 
+pub fn in_scope<T>(pack: Option<&Pack>, work: impl FnOnce() -> T) -> T {
+    engine_executable::executable_tables::scope(pack.and_then(|pack| pack.tables().ok()), work)
+}
+
 pub fn recorded(replay: &Arc<Replay>) -> Result<Arc<Pack>, String> {
     let Some(at) = replay.fact_packs.len().checked_sub(1) else {
         return Err(

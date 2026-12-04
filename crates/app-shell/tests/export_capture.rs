@@ -201,11 +201,14 @@ fn build_chrome(gpu: &app_shell::shell::Gpu, size: [u32; 2], pixels_per_point: f
     let tooltip_art = BTreeMap::new();
     let country_flags = BTreeMap::new();
     let draft_refused = app_shell::settings_page::DraftRefused::default();
+    let game = app_shell::map_settings::GameSettings::default();
+    let mods = app_shell::map_mods::Mods::default();
     let shown = Shown {
         app: &app,
         map: None,
         map_refused: None,
         map_loading: false,
+        map_tile: None,
         grid_height: 0.0,
         semantics: &[],
         spots: &[],
@@ -220,6 +223,7 @@ fn build_chrome(gpu: &app_shell::shell::Gpu, size: [u32; 2], pixels_per_point: f
         draft_refused: &draft_refused,
         detail: None,
         icon_menu: None,
+        fonts: None,
         pointer: None,
         announcement: None,
         map_access: None,
@@ -227,6 +231,9 @@ fn build_chrome(gpu: &app_shell::shell::Gpu, size: [u32; 2], pixels_per_point: f
         aircraft: None,
         prepared: None,
         recording: None,
+        export: app_shell::export::dialog::Shown::default(),
+        map_inputs: app_shell::map_gear::Inputs { game: &game, countries: &[], mods: &mods },
+        encoders: None,
     };
     let _ = chrome.run(&shown, Vec::new(), size, pixels_per_point, 1.0, 0.0, true);
     chrome

@@ -38,11 +38,13 @@ pub use replay_columnar::state::Kind;
 pub use answers::Answer;
 pub use answers::{Answered, Answers};
 pub use batch::{Batch, Slot};
+pub use source::Chunks;
 pub use cells::{AliveAt, AliveRef, ColumnAt, ColumnRef};
 pub use clock::{Clock, Wall};
 pub use interest::Asker;
 pub use ids::{Carry, ColumnId, Field, FormId, ReasonId, RunId, SPAN_BEGAN, SPAN_FROM, SPAN_VALUES, StringId, TableId};
 pub use line::{Branch, Branches, Candidate, Choices, Evidence, Run};
+pub use plane::Delta;
 pub use reader::{Limits, Reader, ReaderMemory};
 pub use reads::SampledAt;
 pub use rows::HourRows;
@@ -129,7 +131,10 @@ pub enum Refusal {
     Refused { name: &'static str, detail: Reason },
     Cancelled,
     Late,
+    Superseded,
 }
+
+pub const SUPERSEDED: &str = "revision rewritten";
 
 impl Refusal {
     pub(crate) fn refused(name: &'static str, detail: impl Into<String>) -> Self {
@@ -137,12 +142,15 @@ impl Refusal {
     }
 
     pub fn is_reading_withheld(&self) -> bool {
-        matches!(self, Refusal::Cancelled | Refusal::Late)
+        matches!(self, Refusal::Cancelled | Refusal::Late | Refusal::Superseded)
     }
 }
 
 impl From<Refused> for Refusal {
     fn from(refused: Refused) -> Self {
+        if refused.name == SUPERSEDED {
+            return Self::Superseded;
+        }
         Self::Refused { name: refused.name, detail: refused.detail }
     }
 }
@@ -285,6 +293,13 @@ pub struct LogRow {
     pub row: u64,
     pub key: Key,
     pub born: Hour,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CellsAt {
+    pub at: At,
+    pub standing: Standing,
+    pub cells: Vec<Cell<'static>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

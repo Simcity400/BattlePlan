@@ -552,7 +552,7 @@ const DIAGNOSTICS_KEY: egui::Key = egui::Key::F3;
 
 const CAMERA_MODE_KEY: egui::Key = egui::Key::F12;
 
-fn is_diagnostics_shortcut(event: &egui::Event) -> bool {
+pub(crate) fn is_diagnostics_shortcut(event: &egui::Event) -> bool {
     matches!(
         event,
         egui::Event::Key {
@@ -689,6 +689,7 @@ pub struct Viewer {
     map_warnings: Vec<String>,
     pub(crate) diagnostics: bool,
     diagnostics_open: bool,
+    host_diagnostics: bool,
     audio: Option<viewer_audio::Owner>,
     pub(crate) audio_focus: bool,
     pub(crate) campaign_tab: bool,
@@ -881,7 +882,7 @@ pub struct Viewer {
     capture: Option<Capture>,
     capture_note: Option<String>,
     private_playhead: bool,
-    video_crop: Option<(Option<[u32; 2]>, crate::video_export::CropRect)>,
+    pub(crate) video_crop: Option<(Option<[u32; 2]>, crate::video_export::CropRect)>,
     video_preload: Option<(
         viewer_playback::on_reader::Held,
         String,
@@ -1242,6 +1243,7 @@ impl Viewer {
             map_warnings: Vec::new(),
             diagnostics: options.diagnostics,
             diagnostics_open: false,
+            host_diagnostics: false,
             audio: None,
             audio_focus: true,
             campaign_tab: false,
@@ -1910,6 +1912,14 @@ impl Viewer {
         self.picker.find.focus(province);
     }
 
+    pub(crate) fn host_diagnostics(&mut self, shown: bool) {
+        self.host_diagnostics = shown;
+    }
+
+    fn diagnostics_shown(&self) -> bool {
+        if self.dashboard_map { self.host_diagnostics } else { self.diagnostics }
+    }
+
     pub(crate) fn focus_missed(&self) -> Option<String> {
         self.picker.find.missed()
     }
@@ -2564,6 +2574,25 @@ impl Viewer {
 
     pub(crate) fn map_loading(&self) -> bool {
         self.live_map().and_then(|side| side.on_screen()).is_some_and(|on| on.loading())
+    }
+
+    pub(crate) fn export_line(&self, branch: replay_data::BranchId) -> Option<Option<(recording::Revision, Option<recording::LineId>)>> {
+        let document = self.document.as_ref()?;
+        Some(document.playback.recording().reading().map(|on| (on.reader().revision(), on.line(branch).map(|line| line.id))))
+    }
+
+    pub(crate) fn export_side(&self, ask: crate::playhead_host::fixed_turn::ExportAsk) -> Option<crate::playhead_host::fixed_turn::Exported> {
+        Some(self.live_map()?.export(ask))
+    }
+
+    pub(crate) fn export_painted(&self, branch: replay_data::BranchId, hour: i32, generation: u64, fraction: f64) -> bool {
+        let target = Playhead { branch, hour, fraction };
+        let overlay = self.live_map().is_none_or(|side| !side.products().overlay_coming()) || self.overlay_drawn_fraction == Some(fraction as f32);
+        self.placed == Some(Stamp { branch, hour, generation: Some(generation) })
+            && self.rendered.is_some_and(|rendered| rendered == target)
+            && !self.playing
+            && overlay
+            && self.picture_whole(target, false)
     }
 
     fn live_map(&self) -> Option<&viewer_playback::side::SideThread> {
@@ -4281,7 +4310,7 @@ impl Viewer {
             let drawing = self.last_view.is_some() && self.picture_ready();
             let at = self.wanted_head(drawing);
             let stepped = matches!(at, crate::playhead_host::Head::Stepped(_)).then(|| self.side_ask(document));
-            let wanted = builds_warnings(self.diagnostics, self.capture.as_ref());
+            let wanted = builds_warnings(self.diagnostics_shown(), self.capture.as_ref());
             let saved = self.saves_a_frame();
             let through = shown_head.map(|head| head.hour).filter(|_| !saved && self.playing);
             let mut installed = None;
@@ -4461,7 +4490,7 @@ impl Viewer {
         laps.lap("hour_misc");
         drop(_other_cost);
         let _other_cost = replay_frame::cpu::scope("frame.camera", Some("other"));
-        let build_warnings = builds_warnings(self.diagnostics, self.capture.as_ref());
+        let build_warnings = builds_warnings(self.diagnostics_shown(), self.capture.as_ref());
         let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
         let map_size = MapSize::of(&document.map);
         if !self.camera_manual {
@@ -6889,7 +6918,7 @@ impl Viewer {
             || self.combat.is_loading()
             || document.icons.counters.gui.loading_window_art()
             || window_misses != document.icons.combat.gui.window_art_misses();
-        let diagnostics = self.diagnostics && !self.dashboard_map;
+        let diagnostics = self.diagnostics_shown();
         if loading_art || diagnostics {
             let software = is_software(&state.adapter);
             let overlay_style = self.overlay_style;

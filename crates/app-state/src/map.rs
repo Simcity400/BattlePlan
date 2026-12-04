@@ -5,13 +5,22 @@ use serde::{Deserialize, Serialize};
 use crate::layout::PlacementId;
 use crate::machine::{table, Event, Ignored, Kind, Machine, Mint, Outcome, Token, Transition};
 use crate::session::RecordingId;
+use crate::map_settings::{MapChange, MapChoices};
 use crate::settings::MapSettings;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum MapSurface {
     Page,
     Widget(PlacementId),
+    Battle,
     PopOut,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum Shows {
+    Live,
+    Plate { at: MapSurface },
+    Nothing,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,23 +64,36 @@ impl Camera {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MapToggles {
     pub fog: Option<bool>,
-    pub day_night: Option<bool>,
-    pub allied_plans: Option<bool>,
+    #[serde(default)]
+    pub choices: Box<MapChoices>,
+}
+
+impl MapToggles {
+    pub fn changed(&self, change: &MapChange) -> MapToggles {
+        match change {
+            MapChange::Fog(fog) => MapToggles { fog: *fog, ..self.clone() },
+            change => MapToggles { choices: Box::new(self.choices.changed(change)), fog: self.fog },
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Shown {
     pub fog: bool,
-    pub day_night: bool,
-    pub allied_plans: bool,
 }
 
 pub fn resolve(global: &MapSettings, campaign: Option<&MapToggles>, widget: Option<&MapToggles>) -> Shown {
-    let pick = |own: fn(&MapToggles) -> Option<bool>, base: bool| widget.and_then(own).or_else(|| campaign.and_then(own)).unwrap_or(base);
-    Shown { fog: pick(|t| t.fog, global.fog), day_night: pick(|t| t.day_night, global.day_night), allied_plans: pick(|t| t.allied_plans, global.allied_plans) }
+    Shown { fog: widget.and_then(|t| t.fog).or_else(|| campaign.and_then(|t| t.fog)).unwrap_or(global.fog) }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MapScopes<'a> {
+    pub global: &'a MapChoices,
+    pub campaign: Option<&'a MapChoices>,
+    pub tile: Option<&'a MapChoices>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,7 +107,11 @@ pub struct Showing {
 
 impl Showing {
     fn same_history(&self, other: &Showing) -> bool {
-        (&self.recording, &self.revision, &self.joins) == (&other.recording, &other.revision, &other.joins)
+        self.same_campaign(other) && self.revision == other.revision
+    }
+
+    fn same_campaign(&self, other: &Showing) -> bool {
+        (&self.recording, &self.joins) == (&other.recording, &other.joins)
     }
 }
 
@@ -192,7 +218,6 @@ pub enum MapEvent {
     Close,
     Retry,
     Camera(Camera),
-    NextMonitor,
     #[serde(skip)]
     Shows(Option<Showing>),
     Created { token: Token },
@@ -205,7 +230,6 @@ pub enum MapEvent {
 pub enum MapEffect {
     Create { token: Token, generation: u64, camera: Camera, showing: Showing, kept: Box<Kept> },
     Configure { token: Token, generation: u64, camera: Camera },
-    NextMonitor { token: Token },
     Destroy { token: Token },
 }
 
@@ -216,7 +240,6 @@ impl Kind for MapEvent {
             MapEvent::Close => "close",
             MapEvent::Retry => "retry",
             MapEvent::Camera(_) => "camera",
-            MapEvent::NextMonitor => "next-monitor",
             MapEvent::Shows(_) => "shows",
             MapEvent::Created { .. } => "created",
             MapEvent::NotCreated { .. } => "not-created",
@@ -240,7 +263,6 @@ impl Kind for MapEffect {
         match self {
             MapEffect::Create { .. } => "create",
             MapEffect::Configure { .. } => "configure",
-            MapEffect::NextMonitor { .. } => "next-monitor",
             MapEffect::Destroy { .. } => "destroy",
         }
     }
@@ -290,6 +312,10 @@ impl Map {
         self.showing().is_some_and(|held| held.same_history(next))
     }
 
+    pub(crate) fn keep_place(&mut self, place: Place) {
+        self.kept.place = Some(place);
+    }
+
     pub(crate) fn set_aircraft(&mut self, aircraft: Option<String>) {
         let camera = match &mut self.state {
             MapView::Closed { camera, .. } | MapView::Creating { camera, .. } | MapView::Ready { camera, .. } | MapView::Failed { camera, .. } => camera,
@@ -319,7 +345,7 @@ impl Map {
         let camera = self.camera().clone();
         let live: Vec<MapEffect> = self.awaiting().into_iter().map(|token| MapEffect::Destroy { token }).collect();
         let same = self.showing().zip(next.as_ref()).is_some_and(|(held, next)| held.same_history(next));
-        if !same {
+        if !self.showing().zip(next.as_ref()).is_some_and(|(held, next)| held.same_campaign(next)) {
             self.kept = Kept::default();
         }
         match (&mut self.state, next) {
@@ -360,7 +386,6 @@ impl Machine for Map {
         "creating", "camera" => "creating";
         "ready", "camera" => "ready" ["configure"];
         "failed", "camera" => "failed";
-        "ready", "next-monitor" => "ready" ["next-monitor"];
         "closed", "shows" => "closed";
         "creating", "shows" => "creating";
         "creating", "shows" => "creating" ["destroy", "create"];
@@ -437,8 +462,6 @@ impl Machine for Map {
                                 return Outcome::Ignored(Ignored::Stale);
                             }
                         }
-                        let kept = self.kept.options.get_or_insert_with(ViewerOptions::default);
-                        (kept.country, kept.country_slot) = (Some(observed.tag.clone()), Some(observed.slot));
                         self.feedback.observed = Some(observed);
                         Outcome::none()
                     }
@@ -498,7 +521,6 @@ impl Machine for Map {
                     None => Outcome::none(),
                 }
             }
-            (MapView::Ready { token, .. }, MapEvent::NextMonitor) => Outcome::one(MapEffect::NextMonitor { token: *token }),
             _ => Outcome::Ignored(Ignored::NotNow),
         }
     }
@@ -515,6 +537,198 @@ impl Machine for Map {
     fn awaiting(&self) -> Vec<Token> {
         match &self.state {
             MapView::Creating { token, .. } | MapView::Ready { token, .. } => vec![*token],
+            _ => Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Window {
+    Closed,
+    Opening { token: Token },
+    Open { token: Token },
+    Failed { why: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PopOut {
+    state: Window,
+    mint: Mint,
+    refused: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PopOutEvent {
+    Open,
+    Close,
+    NextMonitor,
+    Retry,
+    Made { token: Token },
+    NotMade { token: Token, why: String },
+    Lost { token: Token, why: String },
+    Moved { token: Token },
+    NotMoved { token: Token, why: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PopOutEffect {
+    Make { token: Token },
+    NextMonitor { token: Token },
+    Drop { token: Token },
+}
+
+impl Kind for PopOutEvent {
+    fn kind(&self) -> &'static str {
+        match self {
+            PopOutEvent::Open => "open",
+            PopOutEvent::Close => "close",
+            PopOutEvent::NextMonitor => "next-monitor",
+            PopOutEvent::Retry => "retry",
+            PopOutEvent::Made { .. } => "made",
+            PopOutEvent::NotMade { .. } => "not-made",
+            PopOutEvent::Lost { .. } => "lost",
+            PopOutEvent::Moved { .. } => "moved",
+            PopOutEvent::NotMoved { .. } => "not-moved",
+        }
+    }
+}
+
+impl Event for PopOutEvent {
+    fn reply(&self) -> Option<Token> {
+        match self {
+            PopOutEvent::Made { token } | PopOutEvent::NotMade { token, .. } | PopOutEvent::Lost { token, .. } | PopOutEvent::Moved { token } | PopOutEvent::NotMoved { token, .. } => Some(*token),
+            _ => None,
+        }
+    }
+}
+
+impl Kind for PopOutEffect {
+    fn kind(&self) -> &'static str {
+        match self {
+            PopOutEffect::Make { .. } => "make",
+            PopOutEffect::NextMonitor { .. } => "next-monitor",
+            PopOutEffect::Drop { .. } => "drop",
+        }
+    }
+}
+
+impl Default for PopOut {
+    fn default() -> Self {
+        PopOut { state: Window::Closed, mint: Mint::default(), refused: None }
+    }
+}
+
+impl PopOut {
+    pub fn state(&self) -> &Window {
+        &self.state
+    }
+
+    pub fn open(&self) -> bool {
+        matches!(self.state, Window::Open { .. })
+    }
+
+    pub fn opening(&self) -> bool {
+        matches!(self.state, Window::Opening { .. })
+    }
+
+    pub fn closed(&self) -> bool {
+        self.state == Window::Closed
+    }
+
+    pub fn refused(&self) -> Option<&str> {
+        self.refused.as_deref()
+    }
+
+    fn make(&mut self) -> Outcome<PopOutEffect> {
+        let token = self.mint.next();
+        self.refused = None;
+        self.state = Window::Opening { token };
+        Outcome::one(PopOutEffect::Make { token })
+    }
+}
+
+impl Machine for PopOut {
+    type Event = PopOutEvent;
+    type Effect = PopOutEffect;
+
+    const TABLE: &'static [Transition] = table! {
+        "closed", "open" => "opening" ["make"];
+        "failed", "open" => "opening" ["make"];
+        "failed", "retry" => "opening" ["make"];
+        "opening", "made" => "open";
+        "opening", "not-made" => "failed";
+        "opening", "close" => "closed" ["drop"];
+        "open", "close" => "closed" ["drop"];
+        "failed", "close" => "closed";
+        "open", "lost" => "failed" ["drop"];
+        "open", "next-monitor" => "open" ["next-monitor"];
+        "open", "retry" => "open" ["next-monitor"];
+        "open", "moved" => "open";
+        "open", "not-moved" => "open";
+    };
+    const RESTING: &'static [&'static str] = &["closed", "open", "failed"];
+
+    fn step(&mut self, event: PopOutEvent) -> Outcome<PopOutEffect> {
+        if let Some(token) = event.reply() {
+            if !self.awaiting().contains(&token) {
+                return Outcome::Ignored(Ignored::Stale);
+            }
+        }
+        match (&self.state, event) {
+            (Window::Closed | Window::Failed { .. }, PopOutEvent::Open) | (Window::Failed { .. }, PopOutEvent::Retry) => self.make(),
+            (Window::Opening { token }, PopOutEvent::Made { .. }) => {
+                self.state = Window::Open { token: *token };
+                Outcome::none()
+            }
+            (Window::Opening { .. }, PopOutEvent::NotMade { why, .. }) => {
+                self.state = Window::Failed { why };
+                Outcome::none()
+            }
+            (Window::Opening { token } | Window::Open { token }, PopOutEvent::Close) => {
+                let token = *token;
+                self.refused = None;
+                self.state = Window::Closed;
+                Outcome::one(PopOutEffect::Drop { token })
+            }
+            (Window::Failed { .. }, PopOutEvent::Close) => {
+                self.state = Window::Closed;
+                Outcome::none()
+            }
+            (Window::Open { token }, PopOutEvent::Lost { why, .. }) => {
+                let token = *token;
+                self.refused = None;
+                self.state = Window::Failed { why };
+                Outcome::one(PopOutEffect::Drop { token })
+            }
+            (Window::Open { token }, PopOutEvent::NextMonitor) => Outcome::one(PopOutEffect::NextMonitor { token: *token }),
+            (Window::Open { token }, PopOutEvent::Retry) if self.refused.is_some() => Outcome::one(PopOutEffect::NextMonitor { token: *token }),
+            (Window::Open { .. }, PopOutEvent::Moved { .. }) => match self.refused.take() {
+                Some(_) => Outcome::none(),
+                None => Outcome::Ignored(Ignored::Unchanged),
+            },
+            (Window::Open { .. }, PopOutEvent::NotMoved { why, .. }) => {
+                if self.refused.as_deref() == Some(why.as_str()) {
+                    return Outcome::Ignored(Ignored::Unchanged);
+                }
+                self.refused = Some(why);
+                Outcome::none()
+            }
+            _ => Outcome::Ignored(Ignored::NotNow),
+        }
+    }
+
+    fn kind(&self) -> &'static str {
+        match self.state {
+            Window::Closed => "closed",
+            Window::Opening { .. } => "opening",
+            Window::Open { .. } => "open",
+            Window::Failed { .. } => "failed",
+        }
+    }
+
+    fn awaiting(&self) -> Vec<Token> {
+        match &self.state {
+            Window::Opening { token } | Window::Open { token } => vec![*token],
             _ => Vec::new(),
         }
     }

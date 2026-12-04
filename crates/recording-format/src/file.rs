@@ -1,11 +1,12 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::cell::{Cell, ColumnKind};
 use crate::directory::{
     AmendEntry, DirectoryPage, EpochEntry, FactRef, LogBlockEntry, Revision, Root, RunDir, RunRef, TableDir, YearPage, decode_run_list,
 };
 use crate::facts::{FACT_TABLE, FactTable};
-use crate::envelope::{Extent, SectionKind, last_footer, open_section};
+use crate::envelope::{Extent, FOOTER_BYTES, SectionKind, last_footer, open_section, read_footer, verified_root};
 use crate::epoch::{ChunkRange, Epoch, EpochBuild, EpochCursor, EpochSink, decode_parts_into};
 use crate::header::{HEADER_BYTES, check};
 use crate::ids::{Hour, Ordinal, RunId, year_of};
@@ -20,6 +21,7 @@ pub struct RecordingFile {
     revision: Revision,
     root: Root,
     runs: Vec<RunRef>,
+    superseded: AtomicBool,
 }
 
 impl RecordingFile {
@@ -30,7 +32,7 @@ impl RecordingFile {
         check(&header)?;
         let (footer, root) = last_footer(&*read)?;
         let root = Root::decode(&root)?;
-        let mut file = RecordingFile { read, revision: Revision { number: root.revision, length: footer.end, root: footer.digest }, root, runs: Vec::new() };
+        let mut file = RecordingFile { read, revision: Revision { number: root.revision, length: footer.end, root: footer.digest }, root, runs: Vec::new(), superseded: AtomicBool::new(false) };
         let mut runs = match file.root.finished {
             Some(extent) => decode_run_list(&file.section(&extent)?)?,
             None => Vec::new(),
@@ -62,7 +64,32 @@ impl RecordingFile {
     }
 
     pub fn section(&self, extent: &Extent) -> Result<Vec<u8>, Refused> {
-        extent.read_from(&*self.read, self.revision.length)
+        self.held(extent.read_from(&*self.read, self.revision.length))
+    }
+
+    fn held<T>(&self, read: Result<T, Refused>) -> Result<T, Refused> {
+        match read {
+            Err(Refused::Damaged { .. } | Refused::Io { .. }) if !self.still_holds() => {
+                self.superseded.store(true, Ordering::Release);
+                Err(Refused::Superseded { revision: self.revision.number })
+            }
+            read => read,
+        }
+    }
+
+    pub fn superseded(&self) -> bool {
+        self.superseded.load(Ordering::Acquire)
+    }
+
+    pub fn still_holds(&self) -> bool {
+        let end = self.revision.length;
+        let Some(start) = end.checked_sub(FOOTER_BYTES as u64) else { return false };
+        let mut bytes = [0u8; FOOTER_BYTES];
+        if self.read.read_at(start, &mut bytes).is_err() {
+            return false;
+        }
+        let Some(footer) = read_footer(&bytes, end) else { return false };
+        footer.digest == self.revision.root && matches!(verified_root(&*self.read, &footer), Ok(Some(_)))
     }
 
     pub fn facts(&self) -> &[FactRef] {
@@ -149,7 +176,7 @@ impl RecordingFile {
             if part.after != after || part.through < after || (at > 0 && part.changes == 0) {
                 return Err(differs(entry));
             }
-            part.extent.read_into(&*self.read, self.revision.length, raw)?;
+            self.held(part.extent.read_into(&*self.read, self.revision.length, raw))?;
             after = part.through;
         }
         Ok(())

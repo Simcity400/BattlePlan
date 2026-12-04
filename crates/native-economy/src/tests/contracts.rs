@@ -107,6 +107,11 @@ fn market_contracts_view_leads_with_the_seller_and_sorts_by_payment_collected() 
     assert_eq!(keys[1..], ["item", "buyer", "equipment", "price", "convoys", "convoys-needed", "collected", "deliveries"]);
     assert_eq!(model.columns()[1].label.as_ref(), "Seller");
     assert_eq!(model.spec().sort, Some((u16::try_from(model.column("collected").unwrap()).unwrap(), Direction::Descending)));
+    for row in 0..model.len() {
+        let info = model.rows().info(row);
+        let detail = info.detail.as_ref().expect("every contract row opens the market window");
+        assert_eq!((&*detail.detail, &*detail.subject), (crate::market::DETAIL, format!("{}{}", crate::market::CONTRACT_SUBJECT, model.rows().key(row).as_str()).as_str()));
+    }
 }
 
 #[test]

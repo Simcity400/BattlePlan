@@ -33,6 +33,7 @@ pub enum PageTask {
 pub enum Shift {
     Up,
     Down,
+    To(usize),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -163,13 +164,17 @@ impl Pages {
         &self.doc
     }
 
+    pub fn at_defaults(&self) -> bool {
+        self.edits.is_empty() && self.doc == self.catalogue.document()
+    }
+
     pub fn catalogue(&self) -> &Catalogue {
         &self.catalogue
     }
 
-    pub fn set_recording_presets(&mut self, presets: Vec<PresetEntry>) {
+    pub fn set_recording_presets(&mut self, presets: Vec<PresetEntry>) -> bool {
         if self.catalogue.presets[self.static_presets..] == presets[..] {
-            return;
+            return false;
         }
         self.catalogue.presets.truncate(self.static_presets);
         self.catalogue.presets.extend(presets);
@@ -181,6 +186,7 @@ impl Pages {
                 }
             }
         }
+        true
     }
 
     pub fn shown(&self) -> &PageId {
@@ -211,6 +217,13 @@ impl Pages {
         match self.edit(self.shown()) {
             Edit::Editing { draft, .. } => draft,
             Edit::Viewing => &self.document().shown().layout().placements,
+        }
+    }
+
+    pub fn placements_of(&self, page: &PageId) -> Option<&[Placement]> {
+        match self.edit(page) {
+            Edit::Editing { draft, .. } => Some(draft),
+            Edit::Viewing => self.document().page(page).map(|page| page.layout().placements.as_slice()),
         }
     }
 
@@ -327,9 +340,11 @@ impl Pages {
                 let to = match shift {
                     Shift::Up => at.checked_sub(1),
                     Shift::Down => Some(at + 1).filter(|to| *to < doc.pages.len()),
+                    Shift::To(to) => Some(to).filter(|to| *to < doc.pages.len() && *to != at),
                 };
                 let Some(to) = to else { return Outcome::Ignored(Ignored::NotNow) };
-                doc.pages.swap(at, to);
+                let moved = doc.pages.remove(at);
+                doc.pages.insert(to, moved);
                 self.save(doc)
             }
             PagesEvent::DeletePage(page) => {
@@ -465,6 +480,7 @@ impl Pages {
         let mut doc = self.document().clone();
         let entry = doc.page_mut(&page).expect("the shown page exists");
         let current = entry.current;
+        let alignment = entry.layout().alignment.clone();
         let clash = entry.layouts.iter().find(|layout| layout.name.to_lowercase() == name.to_lowercase() && (how == SaveAs::New || layout.id != current));
         if let Some(clash) = clash {
             return Outcome::Refused(Refusal(taken(&clash.name)));
@@ -477,7 +493,7 @@ impl Pages {
             }
             SaveAs::New => {
                 let id = LayoutId(entry.layouts.iter().map(|layout| layout.id.0).max().unwrap_or(0) + 1);
-                entry.layouts.push(Layout { id, name: name.clone(), placements: draft });
+                entry.layouts.push(Layout { id, name: name.clone(), placements: draft, alignment });
                 entry.current = id;
             }
         }
@@ -615,9 +631,9 @@ impl Pages {
             (Edit::Editing { panel: Panel::Closed, .. }, PagesEvent::Done) => self.set_edit(Edit::Viewing),
             (Edit::Editing { draft, panel: Panel::Closed | Panel::Naming { .. } }, PagesEvent::Discard) if dirty => self.set_edit(Edit::Editing { draft, panel: Panel::ConfirmDiscard }),
             (Edit::Editing { panel: Panel::Closed, .. }, PagesEvent::Discard) => self.set_edit(Edit::Viewing),
-            (Edit::Editing { draft, panel: Panel::Closed }, PagesEvent::Reset) => self.set_edit(Edit::Editing { draft, panel: Panel::ConfirmReset }),
+            (Edit::Editing { draft, panel: Panel::Closed }, PagesEvent::Reset) if dirty => self.set_edit(Edit::Editing { draft, panel: Panel::ConfirmReset }),
             (Edit::Editing { panel: Panel::ConfirmDiscard, .. }, PagesEvent::Confirm) => self.set_edit(Edit::Viewing),
-            (Edit::Editing { panel: Panel::ConfirmReset, .. }, PagesEvent::Confirm) => {
+            (Edit::Editing { panel: Panel::Closed, .. }, PagesEvent::Reset) | (Edit::Editing { panel: Panel::ConfirmReset, .. }, PagesEvent::Confirm) => {
                 let draft = self.catalogue.defaults(&page);
                 self.new_era(vec![page]);
                 self.set_edit(Edit::Editing { draft, panel: Panel::Closed })
@@ -712,6 +728,7 @@ const PAGES_TABLE: &[Transition] = table! {
     "editing", "picker" => "picking";
     "editing", "remove" => "editing";
     "editing", "reset" => "confirming-reset";
+    "editing", "reset" => "editing";
     "editing", "reset-pages" => "viewing" ["save"];
     "editing", "resize" => "editing";
     "editing", "show" => "editing" ["save"];
@@ -729,7 +746,6 @@ const PAGES_TABLE: &[Transition] = table! {
     "naming", "commit-all" => "viewing" ["save"];
     "confirming-discard", "commit-all" => "viewing" ["save"];
     "confirming-reset", "commit-all" => "viewing" ["save"];
-    "confirming-reset", "commit-all" => "viewing";
     "renaming-page", "commit-all" => "viewing";
     "renaming-page", "commit-all" => "viewing" ["save"];
     "confirming-delete", "commit-all" => "viewing";

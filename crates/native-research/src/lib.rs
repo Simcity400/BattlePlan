@@ -7,6 +7,7 @@ pub mod research_view;
 pub mod slots;
 pub mod special_projects_history_view;
 pub mod special_projects_live_view;
+pub mod detail;
 
 pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Chain(&slots::DATASET),

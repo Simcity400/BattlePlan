@@ -11,6 +11,7 @@ fn option(spec: &views::OptionSpec) -> OptionEntry {
         views::OptionKind::Choice { choices, default } => OptionKind::Choice { choices: choices.iter().map(|(name, _)| (*name).to_owned()).collect(), default: default.to_owned() },
         views::OptionKind::Toggle { default } => OptionKind::Toggle { default },
         views::OptionKind::Count { min, max, default } => OptionKind::Count { min, max, default },
+        views::OptionKind::Number { min, max } => OptionKind::Number { min, max },
         views::OptionKind::Country => OptionKind::Country,
         views::OptionKind::Countries => OptionKind::Countries,
         views::OptionKind::Row(choices) => OptionKind::Row { unset: unset(choices) },
@@ -367,11 +368,34 @@ pub fn switch(view: &ViewRef, title: &str) -> Option<widget_core::ViewSwitch> {
     })
 }
 
+pub const MAP_TITLE: &str = "Campaign map";
+
+pub fn map_view() -> ViewRef {
+    ViewRef { kind: "map".to_owned(), view: "default".to_owned() }
+}
+
+pub fn is_map(view: &ViewRef) -> bool {
+    *view == map_view()
+}
+
+fn map_entry() -> ViewEntry {
+    ViewEntry {
+        view: map_view(),
+        title: MAP_TITLE.to_owned(),
+        category: category("map", "Overview").to_owned(),
+        min: Size { w: 3, h: 8 },
+        size: Size { w: 7, h: 11 },
+        options: Vec::new(),
+        times: vec![TimeKind::Follow, TimeKind::Campaign, TimeKind::Pin],
+        map: true,
+    }
+}
+
 pub fn build() -> Catalogue {
     let mut ordered: Vec<&'static views::View> = catalogue::views().collect();
     ordered.sort_by_key(|view| place(view.kind, view.group, view.title, view.label, view.view));
-    let views: Vec<ViewEntry> = ordered
-        .into_iter()
+    let views: Vec<ViewEntry> = std::iter::once(map_entry())
+        .chain(ordered.into_iter()
         .map(|view| ViewEntry {
             view: view_ref(view),
             title: view.title.to_owned(),
@@ -379,13 +403,13 @@ pub fn build() -> Catalogue {
             min: MIN,
             size: SIZE,
             options: view.options.iter().map(option).collect(),
-            times: time_kinds(view.program),
+            times: time_kinds(view),
             map: false,
-        })
+        }))
         .collect();
     let columns = app_state::layout::COLUMNS / SIZE.w;
     let mut pages: Vec<DefaultPage> = Vec::new();
-    for entry in &views {
+    for entry in views.iter().filter(|entry| !entry.map) {
         let at = match pages.iter().position(|page| page.label == entry.category) {
             Some(at) => at,
             None => {
@@ -400,21 +424,49 @@ pub fn build() -> Catalogue {
     Catalogue { views, presets: crate::presets::static_presets(), pages }
 }
 
-fn time_kinds(program: views::Program) -> Vec<TimeKind> {
-    match program {
-        views::Program::TimeChart(_) | views::Program::Timeline(_) | views::Program::HeatLanes(_) | views::Program::Log(_) | views::Program::Stamped(views::Stamped::Log(_)) => {
-            vec![TimeKind::Follow, TimeKind::Campaign, TimeKind::Pin, TimeKind::Range]
-        }
-        views::Program::Bars(_)
-        | views::Program::BarsAt(_)
-        | views::Program::Table(_)
-        | views::Program::Meter(_)
-        | views::Program::Breakdown(_)
-        | views::Program::Card(_)
-        | views::Program::Flow(_)
-        | views::Program::HeatMatrix(_)
-        | views::Program::Stamped(_) => vec![TimeKind::Follow, TimeKind::Campaign, TimeKind::Pin],
+const RANGED: &[&str] = &[
+    "air-force-size", "air-kills-losses", "air-superiority-timeline", "apm-graph", "apm-table", "army-losses-by-month", "army-size", "autonomy", "balance-of-power",
+    "bombing-damage", "campaign-clock", "casualties", "civil-wars", "command-power", "construction-log", "convoy-health", "decisions", "decryption",
+    "diplomatic-pacts", "division-log", "dockyard-spending", "equipment-produced", "equipment-stockpile", "espionage-log", "event-choices", "event-feed",
+    "experience", "faction-strength", "faction-upgrades", "factions", "factories", "fuel-branches", "fuel", "game-score", "idea-timeline", "land-battles",
+    "lend-lease-balance", "market-ledger", "military-factory-spending", "naval-battles", "naval-losses", "naval-supremacy", "navy-size", "nuclear-arsenal",
+    "occupation-reserve-manpower", "occupation-trend", "peace-deals", "political-power", "production-spending", "raid-log", "raid-tally", "resource-balance",
+    "ruling-party", "ships-sunk", "special-projects", "spirit-history", "stability", "subjects", "supply-health", "territory", "war-contribution", "wars",
+    "weather-by-region", "world-tension",
+];
+
+const FOLLOW_AND_PIN: &[&str] = &[
+    "agency-comparison", "air-missions", "air-superiority-region", "command-power-spending", "diplomatic-relations", "equipment-designs", "faction-goals",
+    "faction-pooled-strength", "governments-in-exile", "industrial-organisations", "international-market", "lend-lease-agreements", "next-elections",
+    "operatives-roster", "political-power-spending", "production-licences", "production-lines", "scoreboard", "territory-transfers", "war-goals",
+];
+
+fn old_kind(view: &views::View) -> &str {
+    match (view.kind, view.view) {
+        ("air-superiority", "region") => "air-superiority-region",
+        ("air-superiority", _) => "air-superiority-timeline",
+        ("eapm", "graph") => "apm-graph",
+        ("eapm", _) => "apm-table",
+        ("admirals", _) => "generals",
+        (kind, _) => kind,
     }
+}
+
+fn spans_time(program: views::Program) -> bool {
+    matches!(program, views::Program::TimeChart(_) | views::Program::Timeline(_) | views::Program::HeatLanes(_) | views::Program::Log(_) | views::Program::Stamped(views::Stamped::Log(_)))
+}
+
+pub fn time_kinds(view: &views::View) -> Vec<TimeKind> {
+    let kind = old_kind(view);
+    let mut kinds = vec![TimeKind::Follow];
+    if !FOLLOW_AND_PIN.contains(&kind) {
+        kinds.push(TimeKind::Campaign);
+    }
+    kinds.push(TimeKind::Pin);
+    if RANGED.contains(&kind) || spans_time(view.program) {
+        kinds.push(TimeKind::Range);
+    }
+    kinds
 }
 
 fn page_id(group: &str) -> PageId {
@@ -443,12 +495,23 @@ pub fn find(view: &ViewRef) -> Option<&'static views::View> {
     catalogue::view(&view.kind, &view.view)
 }
 
+pub fn while_following(given: &std::collections::BTreeMap<String, OptionValue>, time: app_state::layout::TimeMode) -> std::borrow::Cow<'_, std::collections::BTreeMap<String, OptionValue>> {
+    let recent = matches!(given.get(views::chart::PLAYBACK), Some(OptionValue::Choice(mode)) if mode == views::chart::RECENT);
+    if !recent || time == app_state::layout::TimeMode::Follow {
+        return std::borrow::Cow::Borrowed(given);
+    }
+    let mut grown = given.clone();
+    grown.insert(views::chart::PLAYBACK.to_owned(), OptionValue::Choice(views::chart::GROW.to_owned()));
+    std::borrow::Cow::Owned(grown)
+}
+
 pub fn options(view: &'static views::View, given: &std::collections::BTreeMap<String, OptionValue>) -> Result<views::Options, String> {
     let given = given.iter().map(|(name, value)| {
         let value = match value {
             OptionValue::Choice(choice) => views::OptionValue::Choice(Arc::from(choice.as_str())),
             OptionValue::Toggle(on) => views::OptionValue::Toggle(*on),
             OptionValue::Count(count) => views::OptionValue::Count(*count),
+            OptionValue::Number(number) => views::OptionValue::Number(*number),
             OptionValue::Country(country) => views::OptionValue::Country(country.as_deref().map(Arc::from)),
             OptionValue::Countries(countries) => views::OptionValue::Countries(countries.iter().map(|tag| Arc::from(tag.as_str())).collect()),
             OptionValue::Row(key) => views::OptionValue::Row(key.as_deref().map(Arc::from)),
@@ -462,6 +525,37 @@ pub fn options(view: &'static views::View, given: &std::collections::BTreeMap<St
 #[cfg(test)]
 mod tests {
     use super::{CATEGORIES, VIEW_ORDER, category, place};
+
+    #[test]
+    fn a_recent_window_applies_only_while_the_widget_follows_playback_and_every_view_offering_it_names_its_length() {
+        use app_state::layout::{OptionKind, OptionValue, TimeMode};
+        let recent: std::collections::BTreeMap<String, OptionValue> = [(views::chart::PLAYBACK.to_owned(), OptionValue::Choice(views::chart::RECENT.to_owned()))].into();
+        assert_eq!(*super::while_following(&recent, TimeMode::Follow), recent, "following playback keeps the recent window");
+        for time in [TimeMode::Campaign, TimeMode::Pin(40), TimeMode::Range { from: 10, to: 40 }] {
+            assert_eq!(super::while_following(&recent, time)[views::chart::PLAYBACK], OptionValue::Choice(views::chart::GROW.to_owned()), "{time:?} shows every hour, as the old app did");
+        }
+        let built = super::build();
+        let mut offered = 0;
+        for entry in &built.views {
+            let named = |name: &str| entry.options.iter().find(|option| option.name == name);
+            let names: std::collections::BTreeSet<&str> = entry.options.iter().map(|option| option.name.as_str()).collect();
+            assert_eq!(names.len(), entry.options.len(), "{:?} names each of its options once", entry.view);
+            if let Some(follow) = named(views::chart::PLAYBACK) {
+                offered += 1;
+                assert!(matches!(&follow.kind, OptionKind::Choice { choices, .. } if choices.len() == 2), "{:?}", entry.view);
+                assert!(matches!(named("days").map(|days| &days.kind), Some(OptionKind::Count { min: 7, max: 3650, default: Some(_) })), "{:?} names its window length", entry.view);
+                let view = super::find(&entry.view).unwrap();
+                let options = super::options(view, &std::collections::BTreeMap::new()).unwrap();
+                assert_eq!(view.program.trailing(&options).flatten().is_some(), options.choice(views::chart::PLAYBACK) == views::chart::RECENT, "{:?} reads its recent window from its own options", entry.view);
+            }
+            for bound in [views::chart::FROM.name, views::chart::TO.name] {
+                if let Some(option) = named(bound) {
+                    assert!(matches!(option.kind, OptionKind::Number { .. }), "{:?} {bound}", entry.view);
+                }
+            }
+        }
+        assert!(offered >= 10, "the time charts offer the follow mode: {offered}");
+    }
 
     #[test]
     fn every_group_has_its_own_default_page_in_the_old_apps_category_order() {
@@ -484,7 +578,28 @@ mod tests {
             let cells: std::collections::BTreeSet<(u16, u16)> = page.views.iter().map(|(_, cell)| (cell.x, cell.y)).collect();
             assert_eq!(cells.len(), page.views.len(), "{}: no two views share a cell", page.label);
         }
-        assert_eq!(built.pages.iter().map(|page| page.views.len()).sum::<usize>(), built.views.len(), "every view is placed once");
+        assert_eq!(built.pages.iter().map(|page| page.views.len()).sum::<usize>(), built.views.iter().filter(|entry| !entry.map).count(), "every view is placed once");
+        let maps: Vec<_> = built.views.iter().filter(|entry| entry.map).collect();
+        assert_eq!(maps.iter().map(|entry| (&entry.view, entry.category.as_str())).collect::<Vec<_>>(), [(&super::map_view(), "Overview")], "the campaign map tile is offered once, under Overview");
+        assert!(!built.pages.iter().flat_map(|page| &page.views).any(|(view, _)| super::is_map(view)), "a default page makes no map: the map is loaded only where the user places it");
+    }
+
+    #[test]
+    fn each_view_offers_its_old_widget_s_time_modes_and_date_range_where_the_old_app_did() {
+        use app_state::layout::TimeKind::{Campaign, Follow, Pin, Range};
+        let built = super::build();
+        let times = |kind: &str, view: &str| built.views.iter().find(|entry| entry.view.kind == kind && entry.view.view == view).map(|entry| entry.times.clone()).unwrap_or_else(|| panic!("{kind}/{view} is catalogued"));
+        for (kind, view) in [("army-size", "race"), ("army-size", "mix"), ("casualties", "butterfly"), ("casualties", "race"), ("air-force-size", "race"), ("air-kills-losses", "paired"), ("air-kills-losses", "breakdown"), ("bombing-damage", "default"), ("navy-size", "race"), ("naval-losses", "mix"), ("naval-supremacy", "shares"), ("territory", "race"), ("territory", "share"), ("occupation-trend", "race"), ("occupation-reserve-manpower", "main"), ("decryption", "ciphers"), ("decryption", "matrix"), ("raid-tally", "race")] {
+            assert_eq!(times(kind, view), [Follow, Campaign, Pin, Range], "{kind}/{view}: the old time menu offered Date range");
+        }
+        for (kind, view) in [("agency-comparison", "default"), ("air-missions", "default"), ("operatives-roster", "default"), ("air-superiority", "region")] {
+            assert_eq!(times(kind, view), [Follow, Pin], "{kind}/{view}: the old time menu offered Live and Pinned only");
+        }
+        assert_eq!(times("aces", "default"), [Follow, Campaign, Pin], "the old Aces had no Date range");
+        assert_eq!(times("general-career", "timeline"), [Follow, Campaign, Pin, Range], "a view that draws a stretch of time keeps its range: Pin as widget opens one");
+        for entry in &built.views {
+            assert_eq!(entry.times[0], Follow, "{:?}: the old app's default time was Live", entry.view);
+        }
     }
 
     #[test]

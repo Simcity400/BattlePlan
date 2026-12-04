@@ -1,4 +1,4 @@
-use app_shell::access::{self, Frame, MapTree, Node};
+use app_shell::access::{self, Frame, MapTree, Node, Spoken};
 use app_shell::chrome::Act;
 use app_state::layout::PlacementId;
 use egui::accesskit::{Action, ActionRequest, NodeId, Role, Tree, TreeId, TreeUpdate};
@@ -15,8 +15,12 @@ fn pass(ctx: &egui::Context, events: Vec<egui::Event>, draw: impl FnMut(&mut egu
     (output.platform_output.accesskit_update.expect("accessibility is on"), acts)
 }
 
-fn joined(ctx: &egui::Context, frames: &[Frame], events: Vec<egui::Event>) -> (TreeUpdate, Vec<Act>) {
-    pass(ctx, events, |ui, acts| access::join(ui, frames, 1.0, false, acts))
+fn joined(published: &mut access::Published, frames: &[Frame], events: Vec<egui::Event>) -> (TreeUpdate, Vec<Act>) {
+    let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 200.0));
+    let mut acts = Vec::new();
+    published.acts(frames, area, 1.0, &events, &mut acts);
+    let patch = published.publish(frames, area, 1.0);
+    (TreeUpdate { nodes: patch.nodes, tree: None, tree_id: TreeId::ROOT, focus: NodeId(0) }, acts)
 }
 
 fn context() -> egui::Context {
@@ -38,42 +42,44 @@ fn row(key: Key, name: &str, y0: f32) -> Node {
 }
 
 fn widget(placement: u32, stamp: u64, nodes: Vec<Node>) -> Frame {
-    Frame { placement, stamp, title: "Forces".to_owned(), rect: egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(400.0, 100.0)), nodes }
+    static REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let revision = REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    Frame { placement, stamp, revision, title: "Forces".to_owned(), rect: egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(400.0, 100.0)), spoken: vec![Spoken::default(); nodes.len()], nodes }
 }
 
 #[test]
 fn a_row_that_moves_keeps_its_node_id_so_an_activation_reaches_it_and_not_the_row_now_in_its_place() {
-    let ctx = context();
+    let mut published = access::Published::default();
     let (alpha, beta) = (Key::of(("row", "alpha")), Key::of(("row", "beta")));
-    let (first, _) = joined(&ctx, &[widget(7, 1, vec![row(alpha, "Alpha", 10.0), row(beta, "Beta", 50.0)])], Vec::new());
+    let (first, _) = joined(&mut published, &[widget(7, 1, vec![row(alpha, "Alpha", 10.0), row(beta, "Beta", 50.0)])], Vec::new());
     let (alpha_id, beta_id) = (find(&first, "Alpha").expect("Alpha").0, find(&first, "Beta").expect("Beta").0);
     assert_ne!(alpha_id, beta_id);
-    let (moved, acts) = joined(&ctx, &[widget(7, 1, vec![row(beta, "Beta", 10.0), row(alpha, "Alpha", 50.0)])], vec![request(alpha_id, Action::Click)]);
+    let (moved, acts) = joined(&mut published, &[widget(7, 1, vec![row(beta, "Beta", 10.0), row(alpha, "Alpha", 50.0)])], vec![request(alpha_id, Action::Click)]);
     assert_eq!((find(&moved, "Alpha").expect("Alpha").0, find(&moved, "Beta").expect("Beta").0), (alpha_id, beta_id), "each row keeps its id when the two swap places");
     assert_eq!(acts, [Act::ActivateWidget { placement: PlacementId(7), key: alpha, stamp: 1 }], "the id Alpha was published with activates Alpha");
 }
 
 #[test]
 fn an_activation_of_a_node_published_from_a_page_that_has_changed_since_is_refused() {
-    let ctx = context();
+    let mut published = access::Published::default();
     let alpha = Key::of(("row", "alpha"));
-    let (first, _) = joined(&ctx, &[widget(7, 1, vec![row(alpha, "Alpha", 10.0)])], Vec::new());
+    let (first, _) = joined(&mut published, &[widget(7, 1, vec![row(alpha, "Alpha", 10.0)])], Vec::new());
     let alpha_id = find(&first, "Alpha").expect("Alpha").0;
-    let (_, acts) = joined(&ctx, &[widget(7, 2, vec![row(alpha, "Alpha", 10.0)])], vec![request(alpha_id, Action::Click)]);
+    let (_, acts) = joined(&mut published, &[widget(7, 2, vec![row(alpha, "Alpha", 10.0)])], vec![request(alpha_id, Action::Click)]);
     assert_eq!(acts, [Act::StaleActivation], "the stamp the reader saw is not the page's stamp now");
-    let (_, acts) = joined(&ctx, &[widget(7, 2, vec![row(alpha, "Alpha", 10.0)])], vec![request(alpha_id, Action::Click)]);
+    let (_, acts) = joined(&mut published, &[widget(7, 2, vec![row(alpha, "Alpha", 10.0)])], vec![request(alpha_id, Action::Click)]);
     assert_eq!(acts, [Act::ActivateWidget { placement: PlacementId(7), key: alpha, stamp: 2 }], "once read again from the new page it activates");
 }
 
 #[test]
 fn a_fully_clipped_row_has_no_node_and_its_visible_child_moves_up_to_the_widget() {
-    let ctx = context();
+    let mut published = access::Published::default();
     let mut child = row(Key::of("child"), "Visible child", 20.0);
     child.parent = Some(1);
     let nodes = vec![row(Key::of("visible"), "Visible row", 10.0), row(Key::of("below"), "Clipped below", 140.0), child, row(Key::of("empty"), "Clipped empty", 100.0)];
     let mut flat = nodes;
     flat[3].bounds = Rect::new(0.0, 100.0, 300.0, 100.0);
-    let (update, _) = joined(&ctx, &[widget(3, 1, flat)], Vec::new());
+    let (update, _) = joined(&mut published, &[widget(3, 1, flat)], Vec::new());
     assert!(find(&update, "Clipped below").is_none() && find(&update, "Clipped empty").is_none(), "rows wholly outside the widget, or empty, are not published");
     let (_, group) = find(&update, "Forces").expect("the widget's group");
     let (visible, _) = find(&update, "Visible row").expect("visible row");
@@ -83,18 +89,18 @@ fn a_fully_clipped_row_has_no_node_and_its_visible_child_moves_up_to_the_widget(
 
 #[test]
 fn every_actionable_role_offers_click_and_focus_and_focus_moves_to_the_widget() {
-    let ctx = context();
+    let mut published = access::Published::default();
     let marks = [Mark::Button, Mark::Row, Mark::ListItem, Mark::Cell, Mark::ColumnHeader, Mark::Point, Mark::Label, Mark::Table, Mark::Status];
     let nodes = marks.iter().enumerate().map(|(at, mark)| Node { key: Key::of(("mark", at as u32)), parent: None, role: access::role(*mark), actionable: access::actionable(*mark), name: format!("{mark:?}"), value: None, bounds: Rect::new(0.0, at as f32 * 10.0, 200.0, at as f32 * 10.0 + 10.0) }).collect();
     let frames = [widget(5, 1, nodes)];
-    let (update, _) = joined(&ctx, &frames, Vec::new());
+    let (update, _) = joined(&mut published, &frames, Vec::new());
     for mark in marks {
         let (_, node) = find(&update, &format!("{mark:?}")).unwrap_or_else(|| panic!("{mark:?}"));
         let offered = (node.supports_action(Action::Click), node.supports_action(Action::Focus));
         assert_eq!(offered, if access::actionable(mark) { (true, true) } else { (false, false) }, "{mark:?}");
     }
     let (row_id, _) = find(&update, "Row").expect("row");
-    let (_, acts) = joined(&ctx, &frames, vec![request(row_id, Action::Focus)]);
+    let (_, acts) = joined(&mut published, &frames, vec![request(row_id, Action::Focus)]);
     assert_eq!(acts, [Act::FocusWidget { placement: PlacementId(5) }]);
 }
 

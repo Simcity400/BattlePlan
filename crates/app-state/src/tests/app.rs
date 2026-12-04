@@ -80,6 +80,31 @@ fn f8_the_map_the_dashboard_and_a_pop_out_follow_one_clock() {
 }
 
 #[test]
+fn the_change_count_moves_with_every_applied_or_refused_event_and_not_with_a_tick_that_only_moved_the_playhead() {
+    let mut app = start();
+    open(&mut app, 0);
+    let opened = app.changes();
+    app.step(AppEvent::Tick(1.0));
+    assert_eq!(app.changes(), opened, "a paused tick changes nothing");
+    app.step(AppEvent::Playback(PlaybackEvent::Play));
+    let playing = app.changes();
+    assert!(playing > opened, "pressing play is a change");
+    let before = app.sample().unwrap().position;
+    app.step(AppEvent::Tick(1.0));
+    assert!(app.sample().unwrap().position > before, "the playhead moved");
+    assert_eq!(app.changes(), playing, "a tick that only moved the playhead is not a change: what shows the playhead is drawn from the sample");
+    app.step(AppEvent::Go(Location::Analytics));
+    let shown = app.changes();
+    assert!(shown > playing, "going to another page is a change");
+    assert_eq!(app.step(AppEvent::Go(Location::Analytics)), Outcome::Ignored(Ignored::Unchanged));
+    assert_eq!(app.changes(), shown, "an ignored event changes nothing");
+    app.step(AppEvent::Width(700));
+    let narrow = app.changes();
+    assert_eq!(app.step(AppEvent::Pages(PagesEvent::Edit)), Outcome::refuse(crate::layout::WIDEN_TO_EDIT));
+    assert!(app.changes() > narrow, "a refusal raises its notice, a change");
+}
+
+#[test]
 fn closing_the_shown_recording_stops_playback_and_ends_its_export_configuration() {
     let mut app = start();
     let role = open(&mut app, 0);
@@ -91,6 +116,70 @@ fn closing_the_shown_recording_stops_playback_and_ends_its_export_configuration(
     assert!(matches!(&closed[..], [AppEffect::Campaign(_, CampaignEffect::Release { .. }), AppEffect::Map(crate::map::MapSurface::Page, crate::map::MapEffect::Destroy { .. })]), "{closed:?}");
     assert_eq!((app.playback().kind(), app.export().kind()), ("closed", "idle"));
     assert_eq!(app.step(AppEvent::ExportOf(Target::Map)), Outcome::refuse(NOTHING_TO_EXPORT));
+}
+
+fn followed(app: &mut App, role: Role) -> (crate::session::Recording, Token) {
+    let recording = app.campaigns().shown().map(|(recording, _)| recording.clone()).expect("a shown campaign");
+    let effects = app.step(AppEvent::Campaign(role, CampaignEvent::Superseded { revision: recording.revision.clone(), hour: None })).effects();
+    let [AppEffect::Campaign(asked, CampaignEffect::Follow { token, path, joins })] = &effects[..] else { panic!("a rewritten revision asks for one reopening: {effects:?}") };
+    assert_eq!((*asked, path, joins), (role, &recording.path, &crate::session::Joins::new()), "the same recording, with the same chosen parents");
+    (recording, *token)
+}
+
+#[test]
+fn a_rewritten_recording_reopens_at_its_newest_revision_with_the_same_history_hour_and_playing_clock() {
+    let mut app = start();
+    let role = open(&mut app, 0);
+    app.step(AppEvent::Playback(PlaybackEvent::Seek(130)));
+    app.step(AppEvent::Playback(PlaybackEvent::Play));
+    app.step(AppEvent::Tick(0.5));
+    assert_eq!(app.step(AppEvent::Campaign(role, CampaignEvent::Superseded { revision: "a revision this reader never held".into(), hour: None })), Outcome::Ignored(Ignored::Stale), "only a read of the revision the slot holds starts a reopening");
+    let (held, token) = followed(&mut app, role);
+    let Some(Campaign::Open { following: Some(following), branch, .. }) = app.campaigns().slot(role).map(|slot| slot.state().clone()) else { panic!("the slot keeps its campaign while the newest revision opens") };
+    assert_eq!((following.token, following.hour, branch), (token, Some(130), 1), "the event carries the shown hour, which the app fills in from its one clock");
+    assert_eq!(app.campaigns().slot(role).map(|slot| slot.kind()), Some("following"));
+    assert!(app.campaigns().shown().is_some_and(|(recording, _)| recording.revision == held.revision), "the previous picture stays shown while the newest revision opens");
+    assert_eq!(app.step(AppEvent::Campaign(role, CampaignEvent::Superseded { revision: held.revision.clone(), hour: None })), Outcome::Ignored(Ignored::Unchanged), "a second rewritten read while the reopening is under way starts no other");
+    app.step(AppEvent::Tick(0.5));
+    let before = app.sample().unwrap();
+    assert!(before.playing && before.position > 130.5, "the clock plays on while the newest revision opens: {before:?}");
+    let mut newest = held;
+    newest.revision = "the newest revision".into();
+    newest.branches[1].extent.last = 400;
+    let effects = app.step(AppEvent::Campaign(role, CampaignEvent::Opened { token, recording: newest })).effects();
+    assert!(!effects.iter().any(|effect| matches!(effect, AppEffect::Campaign(_, CampaignEffect::Release { .. }))), "the reader is swapped by the shell, never released into an empty slot: {effects:?}");
+    let after = app.sample().unwrap();
+    assert_eq!((after.branch, after.position, after.playing), (before.branch, before.position, true), "the same history at the same hour, still playing");
+    assert!(after.generation > before.generation, "the dashboard and the map ask again, of the newest revision");
+    assert_eq!(app.playback().extent(), Some(playback_clock::Extent { first: 100, last: 400 }));
+    assert_eq!(app.campaigns().shown().map(|(recording, branch)| (recording.revision.as_str(), branch.id)), Some(("the newest revision", 1)));
+    assert_eq!(app.campaigns().slot(role).map(|slot| slot.kind()), Some("open"));
+}
+
+#[test]
+fn a_reopening_that_cannot_show_the_same_history_ends_in_the_named_failure_and_releases_the_reader() {
+    for newest in [None, Some(0), Some(1)] {
+        let mut app = start();
+        let role = open(&mut app, 0);
+        app.step(AppEvent::Playback(PlaybackEvent::Seek(130)));
+        let (held, token) = followed(&mut app, role);
+        let reply = match newest {
+            None => CampaignEvent::NotOpened { token, why: "The recording isn’t there any more.".into() },
+            Some(kept) => {
+                let mut newest = held.clone();
+                newest.revision = "the newest revision".into();
+                newest.branches.retain(|branch| branch.id == kept);
+                newest.branches[0].main = true;
+                newest.branches[0].extent.last = newest.branches[0].extent.last.min(120);
+                CampaignEvent::Opened { token, recording: newest }
+            }
+        };
+        let effects = app.step(AppEvent::Campaign(role, reply)).effects();
+        assert!(effects.iter().any(|effect| matches!(effect, AppEffect::Campaign(r, CampaignEffect::Release { recording }) if *r == role && *recording == held.id)), "{newest:?}: {effects:?}");
+        let Some(Campaign::Failed { why, path, .. }) = app.campaigns().slot(role).map(|slot| slot.state().clone()) else { panic!("{newest:?}: not failed") };
+        let expected = if newest.is_none() { "The recording isn’t there any more." } else { crate::session::NOT_IN_NEWEST };
+        assert_eq!((why.as_str(), path), (expected, held.path.clone()), "{newest:?}: refused by name, never a guessed history or hour");
+    }
 }
 
 #[test]
@@ -359,7 +448,7 @@ fn the_header_country_is_asked_again_as_the_hour_moves_and_reset_for_a_new_recor
 
 #[test]
 fn a_map_surface_belongs_to_the_shown_recording_and_is_made_again_through_the_machine_when_it_changes() {
-    use crate::map::{MapEffect, MapEvent, MapSurface, MapView};
+    use crate::map::{MapEffect, MapEvent, MapSurface, MapView, PopOutEffect, PopOutEvent};
     let mut app = start();
     let creates = |effects: &[AppEffect], want: MapSurface| effects.iter().filter_map(|e| match e {
         AppEffect::Map(surface, MapEffect::Create { token, showing, .. }) if *surface == want => Some((*token, showing.recording.clone(), showing.branch)),
@@ -368,26 +457,29 @@ fn a_map_surface_belongs_to_the_shown_recording_and_is_made_again_through_the_ma
     let (role, token) = opening(&app.step(AppEvent::Load(path(0))).effects());
     let opened = app.step(AppEvent::Campaign(role, CampaignEvent::Opened { token, recording: recording(&path(0), 2) })).effects();
     let [(first, ref shown, 1)] = creates(&opened, MapSurface::Page)[..] else { panic!("{opened:?}") };
-    assert_eq!(app.map(MapSurface::Page).and_then(|map| map.showing()).map(|s| &s.recording), Some(shown));
+    assert_eq!(app.map().showing().map(|s| &s.recording), Some(shown));
     app.step(AppEvent::Map(MapSurface::Page, MapEvent::Created { token: first }));
-    assert!(app.step(AppEvent::Map(MapSurface::PopOut, MapEvent::Open)).applied());
+    assert!(app.step(AppEvent::PopOut(PopOutEvent::Open)).applied());
     let branch = app.step(AppEvent::Campaign(role, CampaignEvent::ChooseBranch(0))).effects();
     assert!(!branch.iter().any(|e| matches!(e, AppEffect::Map(..))), "another branch of the same recording is followed by the sample, with no new map: {branch:?}");
-    assert!(matches!(app.map(MapSurface::Page).map(|map| map.state()), Some(MapView::Ready { showing, .. }) if showing.branch == 0));
+    assert!(matches!(app.map().state(), MapView::Ready { showing, .. } if showing.branch == 0));
     let second = open(&mut app, 1);
     let shown = app.step(AppEvent::Show(second)).effects();
     let destroyed: Vec<_> = shown.iter().filter_map(|e| match e { AppEffect::Map(surface, MapEffect::Destroy { token }) => Some((*surface, *token)), _ => None }).collect();
     assert!(destroyed.contains(&(MapSurface::Page, first)), "the old recording's surface is destroyed: {shown:?}");
     let [(_, ref recording_now, _)] = creates(&shown, MapSurface::Page)[..] else { panic!("{shown:?}") };
     assert_eq!(Some(recording_now), app.campaigns().shown().map(|(recording, _)| &recording.id));
-    assert_eq!(creates(&shown, MapSurface::PopOut).len(), 1, "the pop-out follows the shown recording too");
+    let made = shown.iter().filter(|e| matches!(e, AppEffect::Map(_, MapEffect::Create { .. }))).count();
+    assert_eq!(made, 1, "the pop-out holds no map of its own: one map is made for the shown recording: {shown:?}");
+    assert_eq!(app.popout().kind(), "opening", "the pop-out window stays open across the change of recording");
     assert_eq!(app.step(AppEvent::Map(MapSurface::Page, MapEvent::Stopped { token: first, why: "late".into() })), Outcome::Ignored(Ignored::Stale), "the old surface's late reply is stale by its token");
     assert_eq!(app.step(AppEvent::Map(MapSurface::Page, MapEvent::Shows(None))), Outcome::Ignored(Ignored::NotNow), "only the app says what a surface shows");
     app.step(AppEvent::Campaign(role, CampaignEvent::Close));
-    app.step(AppEvent::Campaign(second, CampaignEvent::Close));
-    assert_eq!(app.map(MapSurface::PopOut).map(Machine::kind), Some("creating"), "the pop-out is the user's and keeps the last recording it showed");
-    app.step(AppEvent::Map(MapSurface::PopOut, MapEvent::Close));
-    assert_eq!(app.step(AppEvent::Map(MapSurface::PopOut, MapEvent::Open)), Outcome::refuse(crate::app::NOTHING_TO_POP_OUT));
+    let closed = app.step(AppEvent::Campaign(second, CampaignEvent::Close)).effects();
+    assert_eq!(app.popout().kind(), "closed", "closing the shown campaign, with none left, closes the pop-out");
+    assert!(closed.iter().any(|e| matches!(e, AppEffect::PopOut(PopOutEffect::Drop { .. }))), "{closed:?}");
+    app.step(AppEvent::PopOut(PopOutEvent::Close));
+    assert_eq!(app.step(AppEvent::PopOut(PopOutEvent::Open)), Outcome::refuse(crate::app::NOTHING_TO_POP_OUT));
 }
 
 #[test]
@@ -425,44 +517,58 @@ fn the_map_holds_the_cursor_only_while_its_page_shows_a_ready_map_and_the_window
 }
 
 #[test]
-fn the_page_map_exists_only_while_a_map_is_on_screen_and_a_map_widget_gets_its_own() {
-    use crate::map::{MapEffect, MapEvent, MapSurface};
+fn the_page_map_exists_only_while_a_map_is_on_screen_and_a_map_widget_takes_the_one_map() {
+    use crate::map::{MapEffect, MapEvent, MapSurface, PopOutEffect, PopOutEvent, Shows};
     let mut app = start();
     let created = |effects: &[AppEffect], want: MapSurface| effects.iter().find_map(|e| match e {
         AppEffect::Map(surface, MapEffect::Create { token, .. }) if *surface == want => Some(*token),
         _ => None,
     });
+    let any_created = |effects: &[AppEffect]| effects.iter().any(|e| matches!(e, AppEffect::Map(_, MapEffect::Create { .. })));
     let destroyed = |effects: &[AppEffect], want: MapSurface| effects.iter().any(|e| matches!(e, AppEffect::Map(surface, MapEffect::Destroy { .. }) if *surface == want));
+    let any_destroyed = |effects: &[AppEffect]| effects.iter().any(|e| matches!(e, AppEffect::Map(_, MapEffect::Destroy { .. })));
     app.step(AppEvent::Go(Location::Analytics));
     let role = open(&mut app, 0);
-    assert_eq!(app.map(MapSurface::Page).map(Machine::kind), None, "a campaign shown on an analytics page makes no page map");
+    assert_eq!((app.map().kind(), app.map_place()), ("closed", None), "a campaign shown on an analytics page makes no page map");
     let to_map = app.step(AppEvent::Go(Location::Map)).effects();
     let page = created(&to_map, MapSurface::Page).unwrap_or_else(|| panic!("going to the Map page makes its map: {to_map:?}"));
     app.step(AppEvent::Map(MapSurface::Page, MapEvent::Created { token: page }));
     app.step(AppEvent::Pages(PagesEvent::Edit));
     app.step(AppEvent::Pages(PagesEvent::Picker));
     app.step(AppEvent::Pages(PagesEvent::Add(view("map"))));
-    let widget = MapSurface::Widget(app.pages().placements().last().unwrap().id);
+    let tile = app.pages().placements().last().unwrap().id;
+    let widget = MapSurface::Widget(tile);
     let shown = app.step(AppEvent::Go(Location::Analytics)).effects();
-    assert!(destroyed(&shown, MapSurface::Page), "leaving the Map page releases its map: {shown:?}");
-    assert_eq!(app.map(MapSurface::Page).map(Machine::kind), Some("closed"));
-    let token = created(&shown, widget).expect("the map widget asks for its view on the analytics page");
-    app.step(AppEvent::Map(widget, MapEvent::NotCreated { token, why: "No adapter.".into() }));
-    assert_eq!(app.map(widget).map(Machine::kind), Some("failed"));
+    assert!(!any_destroyed(&shown) && !any_created(&shown), "leaving the Map page for a page with a map tile moves the one map there: {shown:?}");
+    assert_eq!((app.map().kind(), app.map_place()), ("ready", Some(widget)));
+    assert_eq!(app.map_shows(MapSurface::Page), Shows::Plate { at: widget });
+    let stopped = app.step(AppEvent::Map(widget, MapEvent::Stopped { token: page, why: "No adapter.".into() }));
+    assert!(stopped.applied());
+    assert_eq!(app.map().kind(), "failed");
+    let retried = app.step(AppEvent::Map(widget, MapEvent::Retry)).effects();
+    let token = created(&retried, widget).expect("the tile's Try again makes the one map again");
+    app.step(AppEvent::Map(widget, MapEvent::Created { token }));
     let lent = app.step(AppEvent::MapBorrowed(true)).effects();
-    assert!(created(&lent, MapSurface::Page).is_some(), "a battle window on an analytics page borrows the page map: {lent:?}");
-    assert_eq!(app.map(widget).map(Machine::kind), Some("failed"), "the widget's view is untouched");
+    assert!(!any_created(&lent), "a battle window on an analytics page borrows the one map, making none: {lent:?}");
+    assert_eq!(app.map_place(), Some(MapSurface::Battle));
+    assert_eq!(app.map_shows(widget), Shows::Plate { at: MapSurface::Battle }, "the tile names where the map is");
     assert_eq!(app.step(AppEvent::MapBorrowed(true)), Outcome::Ignored(Ignored::Unchanged));
-    assert!(destroyed(&app.step(AppEvent::Go(Location::Settings(crate::app::Section::Diagnostics))).effects(), MapSurface::Page), "a borrow holds the map only while its window is on screen");
-    assert!(created(&app.step(AppEvent::Go(Location::Analytics)).effects(), MapSurface::Page).is_some());
-    assert!(destroyed(&app.step(AppEvent::MapBorrowed(false)).effects(), MapSurface::Page), "the map is released when no window draws from it");
-    let popped = app.step(AppEvent::Map(MapSurface::PopOut, MapEvent::Open)).effects();
+    assert!(destroyed(&app.step(AppEvent::Go(Location::Settings(crate::app::Section::Diagnostics))).effects(), MapSurface::Battle), "a borrow holds the map only while its window is on screen");
+    assert!(created(&app.step(AppEvent::Go(Location::Analytics)).effects(), MapSurface::Battle).is_some());
+    let returned = app.step(AppEvent::MapBorrowed(false)).effects();
+    assert!(!any_destroyed(&returned), "the map goes back to the tile when the battle window lets it go: {returned:?}");
+    assert_eq!(app.map_place(), Some(widget));
+    app.step(AppEvent::Pages(PagesEvent::Back));
+    let removed = app.step(AppEvent::Pages(PagesEvent::Remove(tile))).effects();
+    assert!(destroyed(&removed, widget), "the map is released when no window draws from it: {removed:?}");
+    let popped = app.step(AppEvent::PopOut(PopOutEvent::Open)).effects();
     assert!(created(&popped, MapSurface::PopOut).is_some());
+    assert!(popped.iter().any(|e| matches!(e, AppEffect::PopOut(PopOutEffect::Make { .. }))), "{popped:?}");
     assert_eq!(app.step(AppEvent::Map(MapSurface::Page, MapEvent::Close)), Outcome::Ignored(Ignored::NotNow), "the page and widget views follow what is shown");
     app.step(AppEvent::Go(Location::Map));
     let closed = app.step(AppEvent::Campaign(role, CampaignEvent::Close)).effects();
     assert!(destroyed(&closed, MapSurface::Page), "{closed:?}");
-    assert_eq!(app.map(MapSurface::PopOut).map(Machine::kind), Some("creating"), "a popped-out map stays until the user closes it");
+    assert_eq!(app.popout().kind(), "closed", "closing the shown campaign closes the pop-out");
 }
 
 #[test]
@@ -475,7 +581,7 @@ fn leaving_the_map_page_and_returning_finds_its_place_map_mode_and_country_as_th
     let (map, first) = made(&opened).unwrap_or_else(|| panic!("{opened:?}"));
     assert_eq!(first, Kept::default(), "a first map starts where the viewer puts it");
     app.step(AppEvent::Map(MapSurface::Page, MapEvent::Created { token: map }));
-    let generation = app.map(MapSurface::Page).unwrap().generation();
+    let generation = app.map().generation();
     let place = Place { x: 1234.5, z: 678.25, height: 310.0 };
     let options = ViewerOptions { map_mode: Some("terrain".into()), map_mode_slots: vec!["terrain".into()], ..ViewerOptions::default() };
     for change in [ViewerChange::Place(place), ViewerChange::Options(options.clone()), ViewerChange::Observe(ObservedCountry { slot: 7, tag: "AAA".into(), sequence: 1 })] {
@@ -484,11 +590,55 @@ fn leaving_the_map_page_and_returning_finds_its_place_map_mode_and_country_as_th
     app.step(AppEvent::Go(Location::Analytics));
     let back = app.step(AppEvent::Go(Location::Map)).effects();
     let (_, kept) = made(&back).unwrap_or_else(|| panic!("{back:?}"));
-    let chosen = ViewerOptions { country: Some("AAA".into()), country_slot: Some(7), ..options };
-    assert_eq!(kept, Kept { place: Some(place), options: Some(chosen) }, "the map made again is given the place, map mode and country it was left with");
+    assert_eq!(kept, Kept { place: Some(place), options: Some(options.clone()) }, "the map made again is given the place and map mode it was left with");
+    let given = app.map_options(MapSurface::Page);
+    assert_eq!(given, ViewerOptions { country: Some("AAA".into()), country_slot: Some(7), fog: true, ..options }, "and the country it was left with, which the header holds");
     let second = open(&mut app, 1);
     let shown = app.step(AppEvent::Show(second)).effects();
     assert_eq!(made(&shown).map(|(_, kept)| kept), Some(Kept::default()), "another recording's map starts afresh");
+}
+
+#[test]
+fn rapid_map_option_writes_keep_each_other_and_the_header_and_map_hand_the_country_over() {
+    use crate::country::{Followed, HeaderEffect, HeaderEvent};
+    use crate::map::{MapEffect, MapEvent, MapSetting, MapSurface, ObservedCountry, ViewerChange, ViewerOptions};
+    let mut app = start();
+    let (role, token) = opening(&app.step(AppEvent::Load(path(0))).effects());
+    let opened = app.step(AppEvent::Campaign(role, CampaignEvent::Opened { token, recording: recording(&path(0), 2) })).effects();
+    let map = opened.iter().find_map(|e| match e { AppEffect::Map(MapSurface::Page, MapEffect::Create { token, .. }) => Some(*token), _ => None }).unwrap_or_else(|| panic!("{opened:?}"));
+    app.step(AppEvent::Map(MapSurface::Page, MapEvent::Created { token: map }));
+    let id = app.campaigns().shown().map(|(recording, _)| recording.id.clone()).expect("a shown campaign");
+    let generation = app.map().generation();
+    let changed = |change| AppEvent::Map(MapSurface::Page, MapEvent::Changed { token: map, generation, change });
+    let campaign_fog = |app: &App| app.notes().value().of(&id).and_then(|notes| notes.map.fog);
+    assert_eq!(app.map_options(MapSurface::Page), ViewerOptions { fog: true, ..ViewerOptions::default() }, "a first map follows the player, with the fog of the settings");
+    let picked = ViewerOptions { map_mode: Some("terrain".into()), map_mode_slots: vec!["terrain".into(), "supply".into()], ..ViewerOptions::default() };
+    assert!(app.step(changed(ViewerChange::Options(picked.clone()))).applied());
+    assert!(app.step(changed(ViewerChange::Toggle(MapSetting::Fog))).applied());
+    assert_eq!(campaign_fog(&app), Some(false), "the map's own fog button is this campaign's fog");
+    let header = app.step(AppEvent::Header(role, HeaderEvent::Pick { tag: "GER".into(), slot: 3 })).effects();
+    let [AppEffect::Header(_, HeaderEffect::Resolve { token: asked, .. })] = header[..] else { panic!("{header:?}") };
+    assert_eq!(app.map_options(MapSurface::Page), ViewerOptions { country: Some("GER".into()), country_slot: Some(3), fog: false, ..picked.clone() }, "a header pick reaches the map at once, keeping the picked mode and the flipped fog");
+    app.step(AppEvent::Header(role, HeaderEvent::Resolved { token: asked, holder: Some("GER".into()) }));
+    let observed = app.step(changed(ViewerChange::Observe(ObservedCountry { slot: 7, tag: "AAA".into(), sequence: 41 }))).effects();
+    let Some(asked) = observed.iter().find_map(|e| match e {
+        AppEffect::Header(r, HeaderEffect::Resolve { token, slot: 7, .. }) if *r == role => Some(*token),
+        _ => None,
+    }) else {
+        panic!("a country observed on the map is asked of the header: {observed:?}")
+    };
+    let handed = ViewerOptions { country: Some("AAA".into()), country_slot: Some(7), fog: false, observed: Some(41), ..picked.clone() };
+    assert_eq!(app.map_options(MapSurface::Page), handed, "the observe is echoed with its sequence while the header checks the country");
+    app.step(AppEvent::Header(role, HeaderEvent::Resolved { token: asked, holder: Some("AAA".into()) }));
+    assert_eq!(app.followed(role), Followed::Country { tag: "AAA", slot: 7 }, "the header follows the country observed on the map");
+    assert!(app.step(changed(ViewerChange::Toggle(MapSetting::Fog))).applied());
+    assert_eq!(app.map_options(MapSurface::Page), ViewerOptions { fog: true, ..handed }, "a second flip keeps the country, the mode and the echo");
+    let camera = app.map().camera().with_overlays(true);
+    app.step(AppEvent::Map(MapSurface::Page, MapEvent::Camera(camera)));
+    assert_eq!(app.step(changed(ViewerChange::Toggle(MapSetting::Fog))), Outcome::Ignored(Ignored::Stale), "a toggle the viewer sent before a camera change flips nothing");
+    assert_eq!(campaign_fog(&app), Some(true));
+    app.step(AppEvent::Header(role, HeaderEvent::Follow));
+    assert_eq!(app.map_options(MapSurface::Page), ViewerOptions { fog: true, observed: Some(41), ..picked }, "a later header choice wins over the earlier observe");
 }
 
 #[test]
@@ -608,6 +758,7 @@ fn closing_with_only_an_export_running_cancels_it_and_exits() {
     let mut app = start();
     open(&mut app, 0);
     app.step(AppEvent::ExportOf(Target::Map));
+    app.step(AppEvent::Export(crate::export::ExportEvent::Destination("/videos/out.mp4".into())));
     let [AppEffect::Export(ExportEffect::Start { token, .. })] = app.step(AppEvent::Export(crate::export::ExportEvent::Start)).effects()[..] else { panic!() };
     let leave = app.step(AppEvent::Leave(Leave::Close)).effects();
     super::bake::place_saved(&mut app, &leave);
@@ -623,10 +774,16 @@ pub fn event(app: &App, choice: u8, pick: u32) -> AppEvent {
     let placement = app.pages().placements().get(pick as usize % 3).map_or(crate::layout::PlacementId(9), |p| p.id);
     match choice % 20 {
         0 | 1 => AppEvent::Load(path(pick % 3)),
-        2 => match pick % 3 {
+        2 => match pick % 6 {
             0 => AppEvent::Show(role),
-            1 => AppEvent::Go([Location::Map, Location::Analytics][pick as usize / 3 % 2]),
-            _ => AppEvent::MapBorrowed(pick / 3 % 2 == 0),
+            1 => AppEvent::Go([Location::Map, Location::Analytics, Location::Settings(crate::app::Section::Folders)][pick as usize / 6 % 3]),
+            2 => AppEvent::MapBorrowed(pick / 6 % 2 == 0),
+            3 => AppEvent::PopOut([crate::map::PopOutEvent::Open, crate::map::PopOutEvent::Close, crate::map::PopOutEvent::NextMonitor, crate::map::PopOutEvent::Retry][pick as usize / 6 % 4].clone()),
+            4 => {
+                let token = awaited(app.popout().awaiting());
+                AppEvent::PopOut([crate::map::PopOutEvent::Made { token }, crate::map::PopOutEvent::Lost { token, why: "Gone.".into() }, crate::map::PopOutEvent::NotMade { token, why: "No window.".into() }][pick as usize / 6 % 3].clone())
+            }
+            _ => AppEvent::MapHere(placement),
         },
         3 => AppEvent::Campaign(role, CampaignEvent::Opened { token: awaited(slot_token), recording: recording(&path(pick % 3), pick % 3) }),
         4 => AppEvent::Campaign(role, [CampaignEvent::Close, CampaignEvent::Retry, CampaignEvent::ChooseBranch(u64::from(pick % 2))][pick as usize / 3 % 3].clone()),
@@ -637,7 +794,7 @@ pub fn event(app: &App, choice: u8, pick: u32) -> AppEvent {
         10 => AppEvent::Frames(FramesEvent::Set(placement, [Change::Zoom(150), Change::Reads(Reads::Role(role)), Change::Title(Some("T".into()))][pick as usize / 3 % 3].clone())),
         11 => AppEvent::ResetWidget(placement),
         12 => AppEvent::ExportOf(Target::Map),
-        13 => AppEvent::Export([crate::export::ExportEvent::Start, crate::export::ExportEvent::Cancel, crate::export::ExportEvent::Dismiss][pick as usize % 3].clone()),
+        13 => AppEvent::Export([crate::export::ExportEvent::Start, crate::export::ExportEvent::Cancel, crate::export::ExportEvent::Dismiss, crate::export::ExportEvent::Destination("/videos/out.mp4".into())][pick as usize % 4].clone()),
         14 => AppEvent::Leave(if pick % 2 == 0 { Leave::Close } else { Leave::Restart }),
         15 => AppEvent::Leaving([LeavingEvent::Stay, LeavingEvent::Discard, LeavingEvent::Save][pick as usize % 3].clone()),
         16 => AppEvent::SettingsWrite(SaveEvent::Written(awaited(app.settings().awaiting()))),
@@ -667,21 +824,27 @@ fn the_app_keeps_playback_on_the_shown_branch_and_its_machines_apart_over_any_se
                 if app.leaving().kind() == "going" {
                     break;
                 }
-                assert_eq!(app.playback().extent(), app.campaigns().shown().map(|(_, branch)| branch.extent), "after {next:?}");
+                assert_eq!(app.playback().extent(), app.compare().map(|compare| compare.axis()), "the clock spans the shown campaign and the campaigns its page reads, after {next:?}");
+                if let (Some(axis), Some((_, branch))) = (app.playback().extent(), app.campaigns().shown()) {
+                    assert!(axis.first <= branch.extent.first && branch.extent.last <= axis.last, "the clock holds every hour of the shown campaign, after {next:?}");
+                }
                 if let Exporting::Configuring { job, .. } = app.export().state() {
                     assert!(app.campaigns().roles().any(|(_, slot)| slot.shown().is_some_and(|(r, _)| r.id == job.recording)), "after {next:?}");
                 }
-                for id in app.pages().placements().iter().map(|p| p.id).chain([crate::layout::PlacementId(9)]) {
-                    let open = app.map(crate::map::MapSurface::Widget(id)).is_some_and(|map| !map.closed());
-                    assert!(!open || (app.location() == Location::Analytics && app.pages().placement(id).is_some()), "a map widget view outlived its widget after {next:?}");
+                let place = app.map_place();
+                if let Some(crate::map::MapSurface::Widget(id)) = place {
+                    assert!(app.location() == Location::Analytics && app.pages().placement(id).is_some(), "a map widget view outlived its widget after {next:?}");
                 }
-                let on_screen = app.location() == Location::Map || (app.location() == Location::Analytics && app.map_borrowed());
-                assert_eq!(app.map(crate::map::MapSurface::Page).is_some_and(|map| !map.closed()), app.campaigns().shown().is_some() && on_screen, "the page map exists only while it is on screen, after {next:?}");
+                let in_app = matches!(app.location(), Location::Map | Location::Analytics);
+                let page = app.location() == Location::Map && !app.popout().open() && !(in_app && app.map_borrowed());
+                assert_eq!(place == Some(crate::map::MapSurface::Page), app.campaigns().shown().is_some() && page, "the page has the map only while it is on screen and nothing else holds it, after {next:?}");
+                assert_eq!(!app.map().closed(), app.campaigns().shown().is_some() && (place.is_some() || app.popout().opening()), "the one map exists only while a place for it is on screen, after {next:?}");
+                assert!(!app.popout().open() || place == Some(crate::map::MapSurface::PopOut), "an open pop-out has the map, after {next:?}");
+                let places = app.pages().placements().iter().map(|p| crate::map::MapSurface::Widget(p.id)).chain([crate::map::MapSurface::Page, crate::map::MapSurface::Battle, crate::map::MapSurface::PopOut]);
+                assert!(places.filter(|surface| app.map_shows(*surface) == crate::map::Shows::Live).count() <= 1, "one place plays the map at a time, after {next:?}");
                 if let Some((recording, branch)) = app.campaigns().shown() {
-                    for id in app.pages().placements().iter().map(|p| crate::map::MapSurface::Widget(p.id)).chain([crate::map::MapSurface::Page, crate::map::MapSurface::PopOut]) {
-                        let shows = app.map(id).filter(|map| !map.closed()).and_then(|map| map.showing()).map(|showing| (&showing.recording, showing.branch));
-                        assert!(shows.is_none_or(|shows| shows == (&recording.id, branch.id)), "{id:?} shows {shows:?}, not the shown campaign, after {next:?}");
-                    }
+                    let shows = Some(app.map()).filter(|map| !map.closed()).and_then(|map| map.showing()).map(|showing| (&showing.recording, showing.branch));
+                    assert!(shows.is_none_or(|shows| shows == (&recording.id, branch.id)), "the map shows {shows:?}, not the shown campaign, after {next:?}");
                 }
                 if let Some(id) = app.frames().about() {
                     assert!(app.pages().placement(id).is_some(), "a frame state names a placement that is gone after {next:?}");
@@ -969,6 +1132,7 @@ fn an_export_identifies_its_branch() {
     app.step(AppEvent::Campaign(role, CampaignEvent::ChooseBranch(0)));
     assert_eq!(app.export().kind(), "configuring");
     assert_eq!(app.step(AppEvent::Export(crate::export::ExportEvent::PreviewShown { token })), Outcome::Ignored(Ignored::Stale), "the other branch's preview is stale");
+    app.step(AppEvent::Export(crate::export::ExportEvent::Destination("/videos/out.mp4".into())));
     let [AppEffect::Export(ExportEffect::Start { ref job, .. })] = app.step(AppEvent::Export(crate::export::ExportEvent::Start)).effects()[..] else { panic!() };
     assert_eq!((job.branch, job.config.from, job.config.to), (0, 0, 50), "the job names the shown branch and covers its hours");
 }
@@ -986,7 +1150,7 @@ fn a_refused_clock_open_cannot_split_the_shown_branch() {
     assert!(matches!(app.campaigns().slot(role).map(crate::session::Slot::state), Some(Campaign::Failed { why, .. }) if *why == crate::session::inverted(&broken)), "a branch that ends before it starts is refused by name where the recording enters");
     assert_eq!(app.step(AppEvent::Campaign(role, CampaignEvent::ChooseBranch(1))), Outcome::Ignored(Ignored::NotNow), "no machine holds it, so there is nothing to choose");
     assert_eq!((app.playback().kind(), app.campaigns().shown().is_none()), ("closed", true));
-    assert!(app.map(crate::map::MapSurface::Page).is_none_or(|map| map.closed()));
+    assert!(app.map().closed());
 }
 
 #[test]
@@ -1037,6 +1201,41 @@ fn a_retried_layout_write_that_lands_leaves_the_saved_layout_on_disk() {
     assert_eq!(app.pages().document().shown().layout().name, "X");
     assert_eq!(app.layouts().value(), app.pages().document());
     assert_eq!(app.step(AppEvent::Pages(PagesEvent::Name("Y".into()))), Outcome::Ignored(Ignored::NotNow), "there is no panel left to type into");
+}
+
+#[test]
+fn a_tables_choices_are_saved_with_its_layout_read_back_and_reset_with_the_widget() {
+    use crate::table::{Bars, ColumnChoice, RowHeight, TableChoices, TableSort, COLUMN_WIDTH};
+    let mut app = start();
+    let id = app.pages().placements()[0].id;
+    let plain = serde_json::to_string(&app.pages().placements()[0]).unwrap();
+    assert!(!plain.contains("\"table\":"), "a table at its defaults writes nothing new into the layout: {plain}");
+    let chosen = TableChoices {
+        height: Some(RowHeight::Comfortable),
+        bars: Some(Bars::Off),
+        rank: Some(true),
+        sort: Some(TableSort { column: "name".into(), descending: false }),
+        order: vec!["b".into(), "a".into()],
+        columns: [("a".to_owned(), ColumnChoice { shown: Some(false), names: Some(true), width: Some(140) })].into(),
+    };
+    let effects = app.step(AppEvent::Frames(FramesEvent::Set(id, Change::Table(chosen.clone())))).effects();
+    let (token, written) = effects
+        .iter()
+        .find_map(|effect| match effect {
+            AppEffect::Layouts(SaveEffect::Write { token, document }) => Some((*token, serde_json::to_string(&document.0).unwrap())),
+            _ => None,
+        })
+        .expect("the choice is written with the layout");
+    let read: crate::layout::PagesDocument = serde_json::from_str(&written).unwrap();
+    assert_eq!(*read.shown().layout().placements[0].table, chosen, "the table's choices come back from the saved layout");
+    app.step(AppEvent::LayoutsWrite(SaveEvent::Written(token)));
+    app.step(AppEvent::ResetWidget(id));
+    assert!(app.pages().placements()[0].table.is_empty(), "the widget's reset returns its table to the view's defaults");
+    app.step(AppEvent::Frames(FramesEvent::Undo));
+    assert_eq!(*app.pages().placements()[0].table, chosen, "and its undo brings them back");
+    let narrow = TableChoices { columns: [("a".to_owned(), ColumnChoice { width: Some(20), ..ColumnChoice::default() })].into(), ..TableChoices::default() };
+    assert_eq!(app.step(AppEvent::Frames(FramesEvent::Set(id, Change::Table(narrow)))), Outcome::refuse(COLUMN_WIDTH));
+    assert_eq!(*app.pages().placements()[0].table, chosen, "a refused width changes nothing");
 }
 
 #[test]
@@ -1209,6 +1408,7 @@ fn closing_the_recording_a_running_export_reads_cancels_it() {
     let mut app = start();
     let role = open(&mut app, 0);
     app.step(AppEvent::ExportOf(Target::Map));
+    app.step(AppEvent::Export(crate::export::ExportEvent::Destination("/videos/out.mp4".into())));
     let [AppEffect::Export(ExportEffect::Start { token, .. })] = app.step(AppEvent::Export(crate::export::ExportEvent::Start)).effects()[..] else { panic!() };
     let closed = app.step(AppEvent::Campaign(role, CampaignEvent::Close)).effects();
     assert!(closed.contains(&AppEffect::Export(ExportEffect::Cancel { token })), "{closed:?}");
@@ -1302,6 +1502,7 @@ fn a_video_export_that_fails_while_its_prompt_is_open_waits_for_the_answer() {
     let mut app = start();
     open(&mut app, 0);
     app.step(AppEvent::ExportOf(Target::Map));
+    app.step(AppEvent::Export(crate::export::ExportEvent::Destination("/videos/out.mp4".into())));
     let [AppEffect::Export(ExportEffect::Start { token, .. })] = app.step(AppEvent::Export(crate::export::ExportEvent::Start)).effects()[..] else { panic!() };
     app.step(AppEvent::Leave(Leave::Close));
     let failed = app.step(AppEvent::Export(crate::export::ExportEvent::NotFinished { token, why: "The encoder stopped.".into(), partial: None })).effects();
@@ -1371,7 +1572,7 @@ fn toggling_overlays_preserves_saved_aircraft() {
     let effects = app.step(AppEvent::Note(NoteEdit::Aircraft(recording.id.clone(), Some("P".into())))).effects();
     let Some(token) = effects.iter().find_map(|e| match e { AppEffect::Notes(SaveEffect::Write { token, .. }) => Some(*token), _ => None }) else { panic!("{effects:?}") };
     app.step(AppEvent::NotesWrite(SaveEvent::Written(token)));
-    let camera = app.map(MapSurface::Page).unwrap().camera().clone();
+    let camera = app.map().camera().clone();
     assert_eq!(camera.aircraft.as_deref(), Some("P"), "the camera reads the saved aircraft");
     app.step(AppEvent::Map(MapSurface::Page, MapEvent::Camera(crate::map::Camera { overlays: !camera.overlays, ..camera })));
     assert_eq!(app.notes().value().of(&recording.id).and_then(|notes| notes.aircraft.as_deref()), Some("P"), "toggling overlays keeps the saved aircraft");
@@ -1445,10 +1646,11 @@ fn a_flip_of_views_keeps_the_options_the_shown_view_does_not_offer_and_reset_wid
     let score = |name: &str| ViewRef { kind: "score".into(), view: name.into() };
     let choice = |name: &str, choices: &[&str]| OptionEntry { name: name.into(), label: name.into(), kind: OptionKind::Choice { choices: choices.iter().map(|c| (*c).to_owned()).collect(), default: choices[0].into() }, single_country: false };
     let toggle = |name: &str| OptionEntry { name: name.into(), label: name.into(), kind: OptionKind::Toggle { default: false }, single_country: false };
+    let number = |name: &str| OptionEntry { name: name.into(), label: name.into(), kind: OptionKind::Number { min: -1_000, max: 1_000 }, single_country: false };
     let entry = |name: &str, options: Vec<OptionEntry>| ViewEntry { view: score(name), title: "Score".into(), category: "Army".into(), min: Size { w: 2, h: 2 }, size: Size { w: 4, h: 4 }, options, times: vec![TimeKind::Follow], map: false };
     let mut catalogue = catalogue();
     catalogue.views.push(entry("race", vec![toggle("split"), choice("mode", &["free", "total"])]));
-    catalogue.views.push(entry("lines", vec![toggle("log"), choice("mode", &["free", "built"])]));
+    catalogue.views.push(entry("lines", vec![toggle("log"), choice("mode", &["free", "built"]), number("to")]));
     catalogue.pages[0].views.push((score("race"), Cell { x: 0, y: 8, w: 4, h: 4 }));
     let mut settings = Settings::default();
     settings.folders.recordings = Some(PathBuf::from("/recordings"));
@@ -1465,13 +1667,16 @@ fn a_flip_of_views_keeps_the_options_the_shown_view_does_not_offer_and_reset_wid
     set(&mut app, Change::Option("split".into(), OptionValue::Toggle(true)));
     set(&mut app, Change::Option("mode".into(), on("total")));
     set(&mut app, Change::View(score("lines")));
-    assert_eq!(options(&app), held(&[("log", OptionValue::Toggle(false)), ("mode", on("free"))]), "a shared option whose value the new view does not accept takes the new view's default");
+    assert_eq!(options(&app), held(&[("log", OptionValue::Toggle(false)), ("mode", on("free")), ("to", OptionValue::Number(None))]), "a shared option whose value the new view does not accept takes the new view's default");
     set(&mut app, Change::Option("log".into(), OptionValue::Toggle(true)));
     set(&mut app, Change::Option("mode".into(), on("built")));
+    set(&mut app, Change::Option("to".into(), OptionValue::Number(Some(-40))));
     set(&mut app, Change::View(score("race")));
     assert_eq!(options(&app), held(&[("split", OptionValue::Toggle(true)), ("mode", on("total"))]), "the race view's own option comes back, and the shared option takes the value it set aside");
     set(&mut app, Change::View(score("lines")));
-    assert_eq!(options(&app), held(&[("log", OptionValue::Toggle(true)), ("mode", on("built"))]), "the lines view's own option comes back across the race view");
+    assert_eq!(options(&app), held(&[("log", OptionValue::Toggle(true)), ("mode", on("built")), ("to", OptionValue::Number(Some(-40)))]), "the lines view's own options come back across the race view");
+    let lines = app.pages().placements().iter().find(|placement| placement.id == id).unwrap().clone();
+    assert_eq!(catalogue.changed(&lines, Change::Option("to".into(), OptionValue::Number(Some(1_001)))).unwrap_err().0, crate::layout::UNOFFERED, "a number outside the option's range is refused");
     set(&mut app, Change::Option("mode".into(), on("free")));
     set(&mut app, Change::View(score("race")));
     assert_eq!(options(&app)["mode"], on("free"), "a shared value the new view accepts is kept");
@@ -1479,7 +1684,8 @@ fn a_flip_of_views_keeps_the_options_the_shown_view_does_not_offer_and_reset_wid
     let saved: PagesDocument = serde_json::from_str(&serde_json::to_string(app.pages().document()).unwrap()).unwrap();
     assert_eq!(&saved, app.pages().document(), "a saved layout carries the options set aside");
     let restored = saved.shown().layout().placements.iter().find(|placement| placement.id == id).unwrap();
-    assert_eq!(catalogue.changed(restored, Change::View(score("lines"))).unwrap().options["log"], OptionValue::Toggle(true), "a restored layout flips back to the values it set aside");
+    let flipped = catalogue.changed(restored, Change::View(score("lines"))).unwrap();
+    assert_eq!((&flipped.options["log"], &flipped.options["to"]), (&OptionValue::Toggle(true), &OptionValue::Number(Some(-40))), "a restored layout flips back to the values it set aside");
 
     let reset = |app: &mut App| {
         let token = layout_write(&app.step(AppEvent::ResetWidget(id)).effects());
@@ -1494,7 +1700,7 @@ fn a_flip_of_views_keeps_the_options_the_shown_view_does_not_offer_and_reset_wid
     assert_eq!(placed(&app), before, "undoing the reset brings them back");
     reset(&mut app);
     set(&mut app, Change::View(score("lines")));
-    assert_eq!(options(&app), held(&[("log", OptionValue::Toggle(false)), ("mode", on("free"))]), "after a reset a flip shows the new view's defaults");
+    assert_eq!(options(&app), held(&[("log", OptionValue::Toggle(false)), ("mode", on("free")), ("to", OptionValue::Number(None))]), "after a reset a flip shows the new view's defaults");
 }
 
 fn start_with(notes: crate::session::CampaignNotes) -> (App, Vec<AppEffect>) {
@@ -1544,7 +1750,7 @@ fn a_changed_parent_makes_the_map_again_on_the_one_selection_the_campaign_holds(
     let mut app = start();
     let role = open(&mut app, 0);
     let held = app.campaigns().slot(role).and_then(crate::session::Slot::selection).unwrap();
-    let showing = app.map(MapSurface::Page).and_then(|map| map.showing()).cloned().unwrap();
+    let showing = app.map().showing().cloned().unwrap();
     assert_eq!((&showing.recording, &showing.revision, showing.branch, &showing.joins), (&held.recording, &held.revision, held.branch, &held.joins), "the map is given the campaign's own selection");
     let effects = app.step(AppEvent::ChooseJoin { role, segment: "s1".into(), parent: Some("p1".into()) }).effects();
     let (_, token) = opening(&effects);
@@ -1624,18 +1830,18 @@ fn aircraft_selection_persists_per_campaign_and_role_or_revision_switch_never_le
     let mut app = start();
     let role_a = open(&mut app, 0);
     let id_a = app.campaigns().shown().map(|(recording, _)| recording.id.clone()).unwrap();
-    let token_a = match app.map(MapSurface::Page).unwrap().state() {
+    let token_a = match app.map().state() {
         crate::map::MapView::Creating { token, .. } => *token,
         other => panic!("expected creating page map: {other:?}"),
     };
     app.step(AppEvent::Map(MapSurface::Page, MapEvent::Created { token: token_a }));
 
-    let camera = app.map(MapSurface::Page).unwrap().camera().with_mode(CameraMode::Fly).with_aircraft(Some("zz_kestrel_entity".into()));
+    let camera = app.map().camera().with_mode(CameraMode::Fly).with_aircraft(Some("zz_kestrel_entity".into()));
     let effects = app.step(AppEvent::Map(MapSurface::Page, MapEvent::Camera(camera))).effects();
     let written = notes_written(&effects).expect("selecting an aircraft persists through NoteEdit::Aircraft");
     assert_eq!(written.of(&id_a).and_then(|notes| notes.aircraft.as_deref()), Some("zz_kestrel_entity"));
     assert!(effects.iter().any(|e| matches!(e, AppEffect::Map(MapSurface::Page, MapEffect::Configure { camera, .. }) if camera.aircraft.as_deref() == Some("zz_kestrel_entity"))));
-    let gen_a = app.map(MapSurface::Page).unwrap().generation();
+    let gen_a = app.map().generation();
     app.step(AppEvent::Map(
         MapSurface::Page,
         MapEvent::Changed {
@@ -1644,7 +1850,7 @@ fn aircraft_selection_persists_per_campaign_and_role_or_revision_switch_never_le
             change: ViewerChange::Aircraft(AircraftStatus { aircraft: Some("zz_kestrel_entity".into()), state: AircraftState::Ready }),
         },
     ));
-    assert!(app.map(MapSurface::Page).unwrap().feedback().aircraft.is_some());
+    assert!(app.map().feedback().aircraft.is_some());
 
     let role_b = open(&mut app, 1);
     let id_b = app.campaigns().slot(role_b).and_then(|slot| slot.shown()).map(|(recording, _)| recording.id.clone()).unwrap();
@@ -1659,11 +1865,11 @@ fn aircraft_selection_persists_per_campaign_and_role_or_revision_switch_never_le
         })
         .expect("role switch recreates the page map for the new campaign");
     assert_eq!(created_b.1.aircraft.as_deref(), Some("zz_falcon_entity"), "role switch passes the target campaign's aircraft to Create and never leaks the previous campaign's model");
-    assert_eq!(app.map(MapSurface::Page).unwrap().feedback().aircraft, None, "role switch clears previous campaign's aircraft feedback");
+    assert_eq!(app.map().feedback().aircraft, None, "role switch clears previous campaign's aircraft feedback");
     assert!(!switched.iter().any(|e| matches!(e, AppEffect::Map(MapSurface::Page, MapEffect::Configure { token, .. }) if *token == token_a)), "dying campaign map receives no spurious Configure");
 
     app.step(AppEvent::Map(MapSurface::Page, MapEvent::Created { token: created_b.0 }));
-    let ejected = app.step(AppEvent::Map(MapSurface::Page, MapEvent::Camera(app.map(MapSurface::Page).unwrap().camera().with_aircraft(None)))).effects();
+    let ejected = app.step(AppEvent::Map(MapSurface::Page, MapEvent::Camera(app.map().camera().with_aircraft(None)))).effects();
     assert_eq!(app.notes().value().of(&id_b).and_then(|notes| notes.aircraft.as_deref()), None, "eject clears saved aircraft for the active campaign");
     assert_eq!(app.notes().value().of(&id_a).and_then(|notes| notes.aircraft.as_deref()), Some("zz_kestrel_entity"), "ejecting in campaign B preserves campaign A's saved aircraft");
     assert!(ejected.iter().any(|e| matches!(e, AppEffect::Map(MapSurface::Page, MapEffect::Configure { camera, .. }) if camera.aircraft.is_none())));
@@ -1681,4 +1887,188 @@ fn aircraft_selection_persists_per_campaign_and_role_or_revision_switch_never_le
     let rev_role = revision_at(&mut app, "/recordings/rev-two.battleplan", "rev-2", 48);
     let rev_switch = app.step(AppEvent::Show(rev_role)).effects();
     assert!(rev_switch.iter().any(|effect| matches!(effect, AppEffect::Map(MapSurface::Page, MapEffect::Create { camera, showing, .. }) if showing.revision == "rev-2" && camera.aircraft.is_none())), "switching to a different recording revision recreates the map with its own saved aircraft");
+}
+
+fn map_tiles(app: &mut App, count: usize) -> Vec<crate::layout::PlacementId> {
+    app.step(AppEvent::Pages(PagesEvent::Edit));
+    for _ in 0..count {
+        app.step(AppEvent::Pages(PagesEvent::Picker));
+        assert!(app.step(AppEvent::Pages(PagesEvent::Add(view("map")))).applied());
+    }
+    app.step(AppEvent::Pages(PagesEvent::Done));
+    let catalogue = app.pages().catalogue().clone();
+    app.pages().placements().iter().filter(|p| catalogue.view(&p.view).is_some_and(|entry| entry.map)).map(|p| p.id).collect()
+}
+
+fn made_and_dropped(effects: &[AppEffect]) -> (usize, usize) {
+    use crate::map::MapEffect;
+    let made = effects.iter().filter(|e| matches!(e, AppEffect::Map(_, MapEffect::Create { .. }))).count();
+    let dropped = effects.iter().filter(|e| matches!(e, AppEffect::Map(_, MapEffect::Destroy { .. }))).count();
+    (made, dropped)
+}
+
+fn window_made(app: &mut App, effects: &[AppEffect]) -> Token {
+    use crate::map::{PopOutEffect, PopOutEvent};
+    let token = effects.iter().find_map(|e| match e { AppEffect::PopOut(PopOutEffect::Make { token }) => Some(*token), _ => None }).unwrap_or_else(|| panic!("the pop-out window is asked for: {effects:?}"));
+    assert!(app.step(AppEvent::PopOut(PopOutEvent::Made { token })).applied());
+    token
+}
+
+#[test]
+fn the_one_map_moves_between_the_map_page_tiles_the_battle_window_and_the_pop_out_and_is_made_once() {
+    use crate::map::{MapEffect, MapEvent, MapSurface, PopOutEvent, Shows};
+    let mut app = start();
+    let mut all = Vec::new();
+    let mut step = |app: &mut App, event: AppEvent| {
+        let effects = app.step(event).effects();
+        all.extend(effects.iter().cloned());
+        effects
+    };
+    let (role, token) = opening(&step(&mut app, AppEvent::Load(path(0))));
+    let opened = step(&mut app, AppEvent::Campaign(role, CampaignEvent::Opened { token, recording: recording(&path(0), 2) }));
+    let map = opened.iter().find_map(|e| match e { AppEffect::Map(MapSurface::Page, MapEffect::Create { token, .. }) => Some(*token), _ => None }).expect("the Map page makes the map");
+    step(&mut app, AppEvent::Map(MapSurface::Page, MapEvent::Created { token: map }));
+    assert_eq!(app.map_place(), Some(MapSurface::Page));
+    let tiles = map_tiles(&mut app, 2);
+    let [first, second] = tiles[..] else { panic!("two map tiles: {tiles:?}") };
+    step(&mut app, AppEvent::Go(Location::Analytics));
+    assert_eq!(app.map_place(), Some(MapSurface::Widget(first)), "the first map tile in layout order has the map");
+    assert_eq!(app.map_shows(MapSurface::Widget(second)), Shows::Plate { at: MapSurface::Widget(first) }, "the second tile shows the plate, never refused");
+    assert_eq!(app.map_shows(MapSurface::Page), Shows::Plate { at: MapSurface::Widget(first) });
+    step(&mut app, AppEvent::MapHere(second));
+    assert_eq!(app.map_place(), Some(MapSurface::Widget(second)), "Show map here moves the map to that tile");
+    assert_eq!(app.map_shows(MapSurface::Widget(first)), Shows::Plate { at: MapSurface::Widget(second) });
+    assert_eq!(app.step(AppEvent::MapHere(second)), Outcome::Ignored(Ignored::Unchanged));
+    step(&mut app, AppEvent::Go(Location::Map));
+    step(&mut app, AppEvent::Go(Location::Analytics));
+    assert_eq!(app.map_place(), Some(MapSurface::Widget(second)), "the page keeps the tile chosen for it");
+    let popping = step(&mut app, AppEvent::PopOut(PopOutEvent::Open));
+    assert_eq!(app.map_place(), Some(MapSurface::Widget(second)), "the source keeps playing until the window is made");
+    window_made(&mut app, &popping);
+    assert_eq!(app.map_place(), Some(MapSurface::PopOut));
+    for surface in [MapSurface::Widget(first), MapSurface::Widget(second), MapSurface::Page, MapSurface::Battle] {
+        assert_eq!(app.map_shows(surface), Shows::Plate { at: MapSurface::PopOut }, "{surface:?} does not play while the pop-out has the map");
+    }
+    step(&mut app, AppEvent::Go(Location::Map));
+    assert_eq!(app.map_shows(MapSurface::Page), Shows::Plate { at: MapSurface::PopOut });
+    step(&mut app, AppEvent::Go(Location::Settings(crate::app::Section::Folders)));
+    assert_eq!(app.map_place(), Some(MapSurface::PopOut), "the pop-out keeps the map while the app shows Settings");
+    step(&mut app, AppEvent::Go(Location::Analytics));
+    step(&mut app, AppEvent::PopOut(PopOutEvent::Close));
+    assert_eq!(app.map_place(), Some(MapSurface::Widget(second)), "bringing the map back returns it to the place on screen");
+    step(&mut app, AppEvent::MapBorrowed(true));
+    assert_eq!(app.map_place(), Some(MapSurface::Battle));
+    step(&mut app, AppEvent::MapBorrowed(false));
+    assert_eq!(app.map_place(), Some(MapSurface::Widget(second)));
+    assert_eq!(made_and_dropped(&all), (1, 0), "every move kept the one map: {all:?}");
+    assert_eq!(app.map().kind(), "ready");
+    let away = app.step(AppEvent::Go(Location::Settings(crate::app::Section::Folders))).effects();
+    assert_eq!(made_and_dropped(&away), (0, 1), "with no map place on screen the map is released");
+}
+
+#[test]
+fn the_pop_out_open_over_a_dashboard_page_with_a_map_tile_leaves_the_tile_a_plate_and_bringing_it_back_closes_the_window() {
+    use crate::map::{MapEvent, MapSurface, PopOutEffect, PopOutEvent, Shows};
+    let mut app = start();
+    open(&mut app, 0);
+    let Some(token) = app.map().awaiting().first().copied() else { panic!("{:?}", app.map()) };
+    app.step(AppEvent::Map(MapSurface::Page, MapEvent::Created { token }));
+    let popping = app.step(AppEvent::PopOut(PopOutEvent::Open)).effects();
+    window_made(&mut app, &popping);
+    let tiles = map_tiles(&mut app, 1);
+    let switched = app.step(AppEvent::Go(Location::Analytics)).effects();
+    assert_eq!(made_and_dropped(&switched), (0, 0), "{switched:?}");
+    assert_eq!(app.map_shows(MapSurface::Widget(tiles[0])), Shows::Plate { at: MapSurface::PopOut }, "the tile does not play while the pop-out has the map");
+    assert_eq!(app.step(AppEvent::MapHere(tiles[0])), Outcome::Ignored(Ignored::NotNow), "a tile cannot take the map from the pop-out: its plate brings the map back instead");
+    let back = app.step(AppEvent::PopOut(PopOutEvent::Close)).effects();
+    assert!(back.iter().any(|e| matches!(e, AppEffect::PopOut(PopOutEffect::Drop { .. }))), "{back:?}");
+    assert_eq!(made_and_dropped(&back), (0, 0));
+    assert_eq!(app.map_place(), Some(MapSurface::Widget(tiles[0])), "Bring map back closes the window and the tile plays");
+}
+
+#[test]
+fn the_pop_out_closed_by_the_os_lost_with_its_monitor_or_across_a_device_loss_returns_or_keeps_the_one_map() {
+    use crate::map::{MapEvent, MapSurface, PopOutEffect, PopOutEvent, Shows};
+    let mut app = start();
+    open(&mut app, 0);
+    let Some(token) = app.map().awaiting().first().copied() else { panic!("{:?}", app.map()) };
+    app.step(AppEvent::Map(MapSurface::Page, MapEvent::Created { token }));
+    let popping = app.step(AppEvent::PopOut(PopOutEvent::Open)).effects();
+    window_made(&mut app, &popping);
+    let os = app.step(AppEvent::PopOut(PopOutEvent::Close)).effects();
+    assert!(os.iter().any(|e| matches!(e, AppEffect::PopOut(PopOutEffect::Drop { .. }))), "the window's own close button drops it: {os:?}");
+    assert_eq!((app.map_place(), made_and_dropped(&os)), (Some(MapSurface::Page), (0, 0)));
+    let popping = app.step(AppEvent::PopOut(PopOutEvent::Open)).effects();
+    let window = window_made(&mut app, &popping);
+    let lost = app.step(AppEvent::PopOut(PopOutEvent::Lost { token: window, why: "The window can’t be drawn any more.".into() })).effects();
+    assert!(lost.iter().any(|e| matches!(e, AppEffect::PopOut(PopOutEffect::Drop { .. }))), "{lost:?}");
+    assert_eq!((app.popout().kind(), app.map_place(), made_and_dropped(&lost)), ("failed", Some(MapSurface::Page), (0, 0)), "the map comes home and the window's failure is shown there");
+    assert_eq!(app.map_shows(MapSurface::Page), Shows::Live);
+    let again = app.step(AppEvent::PopOut(PopOutEvent::Retry)).effects();
+    let window = window_made(&mut app, &again);
+    assert_eq!(app.map_place(), Some(MapSurface::PopOut));
+    assert_eq!(app.step(AppEvent::PopOut(PopOutEvent::NextMonitor)).effects(), [AppEffect::PopOut(PopOutEffect::NextMonitor { token: window })]);
+    app.step(AppEvent::PopOut(PopOutEvent::NotMoved { token: window, why: "Only one monitor is connected.".into() }));
+    assert_eq!(app.popout().refused(), Some("Only one monitor is connected."));
+    assert_eq!(app.step(AppEvent::PopOut(PopOutEvent::Retry)).effects(), [AppEffect::PopOut(PopOutEffect::NextMonitor { token: window })], "a refused move is retried");
+    app.step(AppEvent::PopOut(PopOutEvent::Moved { token: window }));
+    assert_eq!(app.popout().refused(), None);
+    let Some(map) = app.map().awaiting().first().copied() else { panic!() };
+    let gone = app.step(AppEvent::Map(MapSurface::PopOut, MapEvent::Stopped { token: map, why: "The graphics device was lost.".into() })).effects();
+    assert_eq!((app.map().kind(), app.popout().kind(), app.map_place()), ("failed", "open", Some(MapSurface::PopOut)), "a device loss stops the map; the window stays and shows the failure: {gone:?}");
+    let retried = app.step(AppEvent::Map(MapSurface::PopOut, MapEvent::Retry)).effects();
+    assert_eq!(made_and_dropped(&retried), (1, 0), "Try again makes the one map again, in the pop-out");
+}
+
+#[test]
+fn the_cursor_follows_the_map_into_the_pop_out() {
+    use crate::input::InputEffect;
+    use crate::map::{MapEvent, MapSurface, PopOutEvent};
+    let mut app = start();
+    open(&mut app, 0);
+    let Some(token) = app.map().awaiting().first().copied() else { panic!() };
+    app.step(AppEvent::Map(MapSurface::Page, MapEvent::Created { token }));
+    app.step(AppEvent::Input(InputEvent::Focus(Surface::Map(0))));
+    assert_eq!(app.step(AppEvent::Input(InputEvent::Grab { surface: Surface::Map(0), on: true })).effects(), [AppEffect::Input(InputEffect::Grab(true))]);
+    let popping = app.step(AppEvent::PopOut(PopOutEvent::Open)).effects();
+    let made = {
+        let token = popping.iter().find_map(|e| match e { AppEffect::PopOut(crate::map::PopOutEffect::Make { token }) => Some(*token), _ => None }).unwrap();
+        app.step(AppEvent::PopOut(PopOutEvent::Made { token })).effects()
+    };
+    assert!(made.contains(&AppEffect::Input(InputEffect::Grab(false))), "the page's grab ends when the map leaves it: {made:?}");
+    assert_eq!(app.step(AppEvent::Input(InputEvent::Grab { surface: Surface::Map(0), on: true })), Outcome::Ignored(Ignored::NotNow), "the Map page holds no map to grab for");
+    app.step(AppEvent::Input(InputEvent::Focus(Surface::Map(1))));
+    assert_eq!(app.step(AppEvent::Input(InputEvent::Grab { surface: Surface::Map(1), on: true })).effects(), [AppEffect::Input(InputEffect::Grab(true))], "the pop-out's map takes the cursor");
+}
+
+#[test]
+fn launch_options_choose_the_history_hour_and_camera_of_the_launched_recording_and_name_what_they_cannot() {
+    use crate::app::Launch;
+    use crate::map::{MapEffect, Place};
+    let launched = |launch: Launch| {
+        let mut settings = Settings::default();
+        settings.folders.recordings = Some(PathBuf::from("/recordings"));
+        let at = launch.recording.clone();
+        let (mut app, effects) = App::new(Start { catalogue: catalogue(), pages: Restored::Missing, settings: Restored::Read(settings), notes: Restored::Missing, updates_off: None, content_ready: true, launch: Some(launch), session: Default::default(), set_aside: Default::default(), built_in_themes: vec!["BattlePlan".into()], paths: PathSyntax::Unix, grid: GRID });
+        let (role, token) = opening(&effects);
+        let opened = app.step(AppEvent::Campaign(role, CampaignEvent::Opened { token, recording: recording(&at, 2) })).effects();
+        let kept = opened.iter().find_map(|effect| match effect {
+            AppEffect::Map(_, MapEffect::Create { kept, .. }) => Some(kept.place),
+            _ => None,
+        });
+        (app, kept)
+    };
+    let place = Place { x: 1200.0, z: 800.0, height: 450.0 };
+    let (app, kept) = launched(Launch { recording: path(1), branch: Some(0), hour: Some(30), camera: Some(place) });
+    assert_eq!(app.campaigns().shown().map(|(_, branch)| branch.id), Some(0), "--branch opens that history, not the main one");
+    assert_eq!(app.sample().map(|sample| sample.hour()), Some(30), "--hour opens the clock there");
+    assert_eq!(kept, Some(Some(place)), "--camera is where the map opens");
+    assert!(app.notices().shown().is_empty(), "{:?}", app.notices().shown());
+
+    let (app, kept) = launched(Launch { recording: path(1), branch: Some(7), hour: Some(999), camera: None });
+    assert_eq!(app.campaigns().shown().map(|(_, branch)| branch.id), Some(1), "a history the recording does not hold leaves the usual one");
+    assert_eq!(app.sample().map(|sample| sample.hour()), Some(100), "an hour the history does not hold leaves the usual start");
+    assert_eq!(kept, Some(None));
+    let texts: Vec<&str> = app.notices().shown().iter().map(|notice| notice.text.as_str()).collect();
+    assert_eq!(texts, [crate::app::no_launch_branch(7).as_str(), crate::app::no_launch_hour(1, 999).as_str()], "each option it cannot use is named");
 }

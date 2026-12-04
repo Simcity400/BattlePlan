@@ -71,6 +71,7 @@ pub struct Cols {
     pub inflow: Option<usize>,
     pub outflow: Option<usize>,
     pub caption: Option<usize>,
+    pub status: Option<usize>,
     pub parts: Vec<usize>,
     pub head: Vec<usize>,
 }
@@ -91,6 +92,7 @@ impl Cols {
             target: c(col::TARGET),
             readout: c(col::READOUT),
             note: c(col::READOUT_NOTE),
+            status: c(col::STATUS),
             shortfall: c(col::SHORTFALL),
             whole: c(col::WHOLE),
             left: c(col::LEFT),
@@ -610,7 +612,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
             .iter()
             .map(|&c| {
                 let column = &t.columns()[c];
-                LegendEntry { label: column.label.to_string(), colour: column.paint.map_or(cx.ink(st.missing_mark), |p| p.resolve(cx.tokens)), hatched: false }
+                LegendEntry { label: column.label.to_string(), colour: column.paint.map_or(cx.ink(st.missing_mark), |p| p.resolve(cx.tokens)), hatched: false, dash: None }
             })
             .collect()
     } else {

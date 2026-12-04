@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -102,6 +102,10 @@ impl Library {
 
     pub fn unread(&self) -> &[Entry] {
         &self.unread
+    }
+
+    pub fn read_once(&self) -> bool {
+        !matches!(&self.state, Listing::Reading { entries, .. } if entries.is_empty())
     }
 
     fn folder(&self) -> Option<&PathBuf> {
@@ -421,4 +425,62 @@ impl Machine for Edits {
             _ => Vec::new(),
         }
     }
+}
+
+pub const FIRST_SHELF: usize = 10;
+pub const MORE_SHELF: usize = 25;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Enter {
+    Show(crate::session::Role),
+    Open(PathBuf),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sole {
+    pub enter: Enter,
+    pub name: String,
+}
+
+impl Sole {
+    pub fn spoken(&self) -> String {
+        match self.enter {
+            Enter::Show(_) => format!("Press Enter to show {}.", self.name),
+            Enter::Open(_) => format!("Press Enter to open {}.", self.name),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Found {
+    pub searching: bool,
+    pub open: Vec<crate::session::Role>,
+    pub library: Vec<usize>,
+    pub more: bool,
+    pub sole: Option<Sole>,
+}
+
+fn matches(needle: &str, name: &str, path: Option<&Path>) -> bool {
+    let has = |text: &std::ffi::OsStr| text.to_string_lossy().to_lowercase().contains(needle);
+    name.to_lowercase().contains(needle) || path.is_some_and(|path| path.file_name().is_some_and(has) || path.parent().and_then(Path::file_name).is_some_and(has))
+}
+
+pub fn find(query: &str, open: &[(crate::session::Role, &str, Option<&Path>)], library: &[(&str, &Path)], settled: bool, shelf: usize) -> Found {
+    let needle = query.trim().to_lowercase();
+    let searching = !needle.is_empty();
+    let unopened = library.iter().enumerate().filter(|(_, (_, path))| !open.iter().any(|(_, _, held)| *held == Some(*path)));
+    if !searching {
+        let unopened: Vec<usize> = unopened.map(|(at, _)| at).collect();
+        let more = unopened.len() > shelf;
+        return Found { searching, open: open.iter().map(|(role, ..)| *role).collect(), library: unopened.into_iter().take(shelf).collect(), more, sole: None };
+    }
+    let found_open: Vec<_> = open.iter().filter(|(_, name, path)| matches(&needle, name, *path)).collect();
+    let found_library: Vec<_> = unopened.filter(|(_, (name, path))| matches(&needle, name, Some(path))).collect();
+    let sole = match (found_open.as_slice(), found_library.as_slice()) {
+        _ if !settled => None,
+        ([(role, name, _)], []) => Some(Sole { enter: Enter::Show(*role), name: (*name).to_owned() }),
+        ([], [(_, (name, path))]) => Some(Sole { enter: Enter::Open(path.to_path_buf()), name: (*name).to_owned() }),
+        _ => None,
+    };
+    Found { searching, open: found_open.iter().map(|(role, ..)| *role).collect(), library: found_library.iter().map(|(at, _)| *at).collect(), more: false, sole }
 }

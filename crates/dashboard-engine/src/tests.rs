@@ -23,11 +23,11 @@ fn army() -> Instance {
 }
 
 fn state(hour: i32) -> Arc<State> {
-    let mut table = Table::new(vec![Column::new("name", "name"), Column::new("paint", "paint"), Column::new("art", "art"), Column::new("battalions", "Battalions")]);
+    let mut table = Table::new(vec![Column::new("name", "name"), Column::new("paint", "paint"), Column::new("art", "art"), Column::new("battalions", "Battalions"), Column::new("manpower", "Fielded manpower")]);
     for (i, tag) in ["AAA", "BBB", "CCC"].into_iter().enumerate() {
         let value = Value::known(Fixed::from(i64::from(hour % 97) + i as i64 * 10));
         let name = TextValue::from_option(Some(tag), Reason::new("no name").unwrap());
-        table.push(RowKey::from(tag), vec![Cell::Text(name), Cell::Paint(Paint::Series(i as u8)), Cell::Empty, Cell::Value(value)]).unwrap();
+        table.push(RowKey::from(tag), vec![Cell::Text(name), Cell::Paint(Paint::Series(i as u8)), Cell::Empty, Cell::Value(value.clone()), Cell::Value(value)]).unwrap();
     }
     Arc::new(State::new(table))
 }
@@ -177,13 +177,25 @@ fn with_nothing_baked_the_widget_waits_with_progress() {
 }
 
 #[test]
-fn a_reading_the_recording_does_not_hold_shows_as_not_recorded() {
+fn a_reading_the_recording_does_not_hold_shows_as_not_recorded_and_an_hour_in_a_gap_as_the_gap_with_its_dates() {
     let mut engine = Engine::new();
+    engine.set_extent(timeline::Span::new(0, 99).unwrap());
     let source = engine.source(army(), None);
     let request = engine.frame(&clock(10.0, 0.0, false, 0)).requests.remove(0);
     let refused = Arc::new(State::with_missing(Table::default(), "Army totals are not recorded"));
     engine.deliver(Delivery { request, found: Found::Reading { shows: 10, quality: Quality::Exact, content: Content::Table(refused) } });
-    assert!(matches!(engine.decide(source, false).body, Body::NotRecorded { reason: Some(r), .. } if r.contains("not recorded")));
+    assert!(matches!(engine.decide(source, false).body, Body::NotRecorded { reason: Some(r), span: None } if r.contains("not recorded")));
+    let gap = crate::live::Gap { first: 20, last: 29, reason: Arc::from(dataset::live::GAP) };
+    let span = Some(widget_core::body::Span { first: 20, last: 29 });
+    for request in engine.frame(&clock(25.0, 0.0, false, 1)).requests.into_iter().filter(|request| request.source == source) {
+        engine.deliver(Delivery { request, found: Found::Gap(gap.clone()) });
+    }
+    assert!(matches!(engine.decide(source, false).body, Body::NotRecorded { span: s, .. } if s == span), "a followed widget in a gap shows the gap and its dates");
+    let pinned = engine.source_bound(army(), None, crate::TimeBind::Pin(22));
+    for request in engine.frame(&clock(25.0, 0.0, false, 1)).requests.into_iter().filter(|request| request.source == pinned) {
+        engine.deliver(Delivery { request, found: Found::Gap(gap.clone()) });
+    }
+    assert!(matches!(engine.decide(pinned, false).body, Body::NotRecorded { span: s, .. } if s == span), "a pinned widget in a gap shows the gap and its dates");
 }
 
 #[test]
@@ -508,11 +520,11 @@ fn pointer_and_keys_reach_the_widget_the_host_names_and_its_state_outlives_a_new
 }
 
 fn army_parts(hour: i32) -> Arc<State> {
-    let mut table = Table::new(vec![Column::new("name", "name"), Column::new("paint", "paint"), Column::new("art", "art"), Column::new("battalions", "Battalions"), Column::new("part:infantry", "Infantry")]);
+    let mut table = Table::new(vec![Column::new("name", "name"), Column::new("paint", "paint"), Column::new("art", "art"), Column::new("battalions", "Battalions"), Column::new("part:infantry", "Infantry"), Column::new("manpower", "Fielded manpower")]);
     for (i, tag) in ["AAA", "BBB", "CCC"].into_iter().enumerate() {
         let value = |v: i64| Cell::Value(Value::known(Fixed::from(v)));
         let name = TextValue::from_option(Some(tag), Reason::new("no name").unwrap());
-        table.push(RowKey::from(tag), vec![Cell::Text(name), Cell::Paint(Paint::Series(i as u8)), Cell::Empty, value(i64::from(hour % 97) + i as i64 * 10), value(30 - i as i64 * 10)]).unwrap();
+        table.push(RowKey::from(tag), vec![Cell::Text(name), Cell::Paint(Paint::Series(i as u8)), Cell::Empty, value(i64::from(hour % 97) + i as i64 * 10), value(30 - i as i64 * 10), value(i64::from(hour % 97) + i as i64 * 10)]).unwrap();
     }
     Arc::new(State::new(table))
 }
@@ -845,6 +857,12 @@ fn a_widget_is_matched_by_the_key_its_host_gives_so_identical_widgets_keep_their
     page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
     assert_eq!((sort(&page, 0), sort(&page, 1)), (None, None), "the right table keeps its own state, not the removed middle one's");
     assert_eq!(page.hosted(1).placement().key, 3);
+    let saved = widget_table::Saved { choices: std::sync::Arc::new(widget_table::Choices { rank: Some(true), ..widget_table::Choices::default() }), sort: Some((std::sync::Arc::from("part:infantry"), widget_core::Direction::Ascending)) };
+    page.set_presentation(1, crate::Presentation { table: Some(saved.clone()), ..crate::Presentation::default() });
+    assert_eq!(page.panel_of::<TableFamily>(1).unwrap().state().saved(), saved, "a layout's saved sort and choices become the table's own");
+    assert_eq!(page.panel_of::<TableFamily>(0).unwrap().state().saved(), widget_table::Saved::default(), "and no other table's");
+    page.set_presentation(1, crate::Presentation { table: Some(widget_table::Saved::default()), ..crate::Presentation::default() });
+    assert_eq!(page.panel_of::<TableFamily>(1).unwrap().state().saved(), widget_table::Saved::default(), "a reset widget returns its table to the view's defaults");
 }
 
 #[test]
@@ -1091,9 +1109,9 @@ fn the_army_table_and_the_race_agree_that_a_chosen_country_without_a_reading_is_
         Placement { key, view, options: view.options(chosen()).unwrap(), rect }
     };
     let mut page = Page::new(vec![at(1, "race"), at(2, "table")], timeline::Span::new(0, 5_000).unwrap()).unwrap();
-    let mut table = Table::new(vec![Column::new("name", "name"), Column::new("paint", "paint"), Column::new("art", "art"), Column::new("battalions", "Battalions"), Column::new("part:infantry", "Infantry")]);
+    let mut table = Table::new(vec![Column::new("name", "name"), Column::new("paint", "paint"), Column::new("art", "art"), Column::new("battalions", "Battalions"), Column::new("part:infantry", "Infantry"), Column::new("manpower", "Fielded manpower")]);
     let value = |v: i64| Cell::Value(Value::known(Fixed::from(v)));
-    table.push(RowKey::from("AAA"), vec![Cell::Text(TextValue::from_option(Some("AAA"), Reason::new("no name").unwrap())), Cell::Paint(Paint::Series(0)), Cell::Empty, value(12), value(12)]).unwrap();
+    table.push(RowKey::from("AAA"), vec![Cell::Text(TextValue::from_option(Some("AAA"), Reason::new("no name").unwrap())), Cell::Paint(Paint::Series(0)), Cell::Empty, value(12), value(12), value(12)]).unwrap();
     let only_aaa = Arc::new(State::new(table));
     let paused = clock(700.0, 0.0, false, 0);
     for request in page.requests(&paused) {
@@ -1173,7 +1191,7 @@ fn a_verdict_goes_with_the_answer_it_came_from() {
 }
 
 fn swapping(hour: i32) -> Arc<State> {
-    let mut table = Table::new(vec![Column::new("name", "name"), Column::new("paint", "paint"), Column::new("art", "art"), Column::new("battalions", "Battalions")]);
+    let mut table = Table::new(vec![Column::new("name", "name"), Column::new("paint", "paint"), Column::new("art", "art"), Column::new("battalions", "Battalions"), Column::new("manpower", "Fielded manpower")]);
     for (i, tag) in ["AAA", "BBB", "CCC"].into_iter().enumerate() {
         let value = match (tag, hour >= 101) {
             ("AAA", false) => 10,
@@ -1182,7 +1200,7 @@ fn swapping(hour: i32) -> Arc<State> {
             _ => 20,
         };
         let name = TextValue::from_option(Some(tag), Reason::new("no name").unwrap());
-        table.push(RowKey::from(tag), vec![Cell::Text(name), Cell::Paint(Paint::Series(i as u8)), Cell::Empty, Cell::Value(Value::known(Fixed::from(value)))]).unwrap();
+        table.push(RowKey::from(tag), vec![Cell::Text(name), Cell::Paint(Paint::Series(i as u8)), Cell::Empty, Cell::Value(Value::known(Fixed::from(value))), Cell::Value(Value::known(Fixed::from(value)))]).unwrap();
     }
     Arc::new(State::new(table))
 }
@@ -1241,6 +1259,7 @@ fn presentation_sets_custom_title_country_chip_and_zoom_without_dropping_view_sw
             zoom: 150,
             editing: true,
             time_static: false,
+            table: None,
         },
     );
     page.update(&kit.cx(), &at, 1.0 / 60.0, Fades::NONE, |_, _| {});
@@ -1481,6 +1500,20 @@ fn a_pinned_widget_does_not_retime_or_rebuild_while_playing_and_outside_pin_is_n
         range_engine.decide(outside_range, false).body,
         Body::OutsideRecording { covers: Some(widget_core::body::Span { first: 0, last: 5_000 }) }
     );
+}
+
+#[test]
+fn a_date_range_binds_an_instant_view_to_its_last_hour_clamped_to_the_recording_as_the_old_app_did() {
+    let mut engine = Engine::new();
+    engine.set_extent(timeline::Span::new(0, 5_000).unwrap());
+    for (from, to, asked) in [(100, 400, Some(400)), (-50, 300, Some(300)), (4_000, 6_000, Some(5_000)), (5_001, 6_000, None), (-90, -10, None)] {
+        let source = engine.source_bound(army(), None, crate::TimeBind::Range { from, to });
+        let frame = engine.frame(&clock(200.0, 24.0, true, 1));
+        let hours: Vec<i32> = frame.requests.iter().filter(|request| request.source == source).map(|request| request.hour).collect();
+        assert_eq!(hours, asked.into_iter().collect::<Vec<_>>(), "range {from}..{to}: the view's cutoff is the range's last hour inside the recording");
+        assert!(frame.requests.iter().filter(|request| request.source == source).all(|request| request.window.is_none()), "an instant view asks one hour, never a window");
+        engine.release(source);
+    }
 }
 
 #[test]

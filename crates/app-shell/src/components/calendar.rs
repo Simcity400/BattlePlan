@@ -19,6 +19,7 @@ const LAST_HOUR: u8 = HOURS_PER_DAY as u8;
 
 pub const NO_CALENDAR_DATE: &str = "This part of the recording has no calendar date.";
 pub const NO_CAMPAIGN: &str = "No campaign";
+pub const HEADER_DATE: &str = "header date picker";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CalendarBounds {
@@ -376,7 +377,7 @@ pub struct DatePickerOutcome {
 
 pub fn header_date_picker(ui: &mut Ui, kit: &Kit, sample: Option<Sample>, extent: Option<Extent>, gaps: &[(i32, i32)], acts: &mut Vec<Act>) {
     let bounds = extent.map(|ext| CalendarBounds::from_extent(ext, gaps));
-    let id = Id::new("header date picker");
+    let id = Id::new(HEADER_DATE);
     let config = DatePickerConfig {
         id,
         label: "Date",
@@ -629,7 +630,24 @@ fn date_time_trigger(ui: &mut Ui, kit: &Kit, config: &DatePickerConfig<'_>, valu
     let text_ink = kit.ink(c.button_ink).gamma_multiply(text_alpha);
     let hour_ink = kit.ink(c.quiet_ink).gamma_multiply(alpha);
     let date_role = if compact { TypeRole::LabelStrong } else { TypeRole::DataStrong };
-    if let Some(hour_str) = time_label {
+    if config.id == Id::new(HEADER_DATE) && !(open && config.require_armed) {
+        let gap = if compact { c.popover_compact_pad } else { c.calendar_trigger_gap };
+        let piece = crate::kept::DatePiece {
+            node: response.id,
+            label: config.label.to_owned(),
+            rect,
+            x,
+            right,
+            gap,
+            min_slot: c.calendar_trigger_date_min_slot,
+            min_width: c.calendar_trigger_date_min_width,
+            date: crate::style::text_format(&kit.tokens, date_role, text_ink),
+            text_ink,
+            hour_font: kit.font(TypeRole::Label),
+            hour_ink,
+        };
+        crate::kept::piece(ui, crate::kept::Piece::Date(piece), crate::kept::Now { hour: value, position: None });
+    } else if let Some(hour_str) = time_label {
         let hour_galley = ui.painter().layout_no_wrap(hour_str, kit.font(TypeRole::Label), hour_ink);
         let gap = if compact { c.popover_compact_pad } else { c.calendar_trigger_gap };
         let hour_x = (right - hour_galley.size().x).max(x + c.calendar_trigger_date_min_slot);

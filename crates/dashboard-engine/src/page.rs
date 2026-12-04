@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use scene_marks::{Fades, Patch, Point, Rect};
 use dataset::{Instance, Shape};
-use views::{Options, Program, Scope, Side, Stamped, View, ViewError};
+use views::{Options, Program, Scope, Side, Stamped, View, ViewError, WindowSide};
 use widget_bars::Bars;
 use widget_core::body::{Action, Retry};
 use widget_core::{Body, Button, Ctx, Family, Intent, Mods, Nav, Panel};
@@ -18,7 +18,7 @@ use widget_timeline::Timeline;
 
 use crate::cadence::Clock;
 use crate::core::{Content, Damage, Decision, Delivered, Delivery, Engine, Exact, Found, Missing, Pose, Posed, Progress, Reading, Request, SourceId, TimeBind, Wanted};
-use crate::hosted::{At as PerHour, BuiltProgram, Hosted, Sided, Spawn, Steps, Widget};
+use crate::hosted::{At as PerHour, BuiltProgram, Hosted, Sided, Spawn, Steps, Widget, WindowSided};
 use crate::live::{At, Question, Refusal, Reply};
 use crate::store::Read;
 use rayon::iter::{IntoParallelIterator, ParallelIterator};
@@ -109,6 +109,7 @@ pub enum Rejected {
     Another { asked: At, answered: At },
     Generation { asked: u64, answered: u64 },
     Late,
+    Superseded,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -138,6 +139,8 @@ pub struct Page {
     hidden: Vec<u64>,
     reduced: bool,
     sides: Vec<(SourceId, Sided)>,
+    window_sides: Vec<(SourceId, WindowSided)>,
+    beside_windows: bool,
     refilter_all: bool,
     budget: u64,
     frames: u64,
@@ -220,6 +223,14 @@ fn side_bind(time: TimeBind) -> TimeBind {
     }
 }
 
+fn side_scope(instance: &Instance) -> Option<Scope> {
+    match instance.descriptor.shape {
+        Shape::Table | Shape::Series => None,
+        Shape::History => Some(Scope { trailing: None, px: 0, zoom: None, log: None }),
+        Shape::Log => Some(Scope { trailing: None, px: 0, zoom: None, log: Some(views::LogAsk { offset: 0, limit: u32::MAX, filter: None }) }),
+    }
+}
+
 fn source_of(placement: &Placement) -> Result<Sourced, ViewError> {
     placement.view.hosted()?;
     let mut sources = placement.view.sources(&placement.options)?.into_iter();
@@ -249,6 +260,18 @@ fn side(decision: &Decision) -> Option<Sided> {
     }
 }
 
+fn window_side(decision: &Decision) -> Option<WindowSided> {
+    let at = Some(decision.hour);
+    let without = |why: &str| Some(WindowSided { side: WindowSide::Without(Arc::from(why)), hour: at });
+    match &decision.body {
+        Body::Picture | Body::Held { .. } => decision.now.as_ref().and_then(Content::slice).map(|slice| WindowSided { side: WindowSide::Read(slice.clone()), hour: at }),
+        Body::NotRecorded { reason, .. } => without(reason.as_deref().unwrap_or(UNREASONED)),
+        Body::OutsideRecording { .. } => without(OUTSIDE),
+        Body::Failed { failure, .. } => without(failure.reason.as_deref().unwrap_or(&failure.detail)),
+        _ => None,
+    }
+}
+
 pub(crate) fn now() -> u64 {
     platform::meter::precise_thread_ns()
 }
@@ -257,7 +280,7 @@ impl Page {
     pub fn new(placements: Vec<Placement>, extent: timeline::Span) -> Result<Self, ViewError> {
         let mut engine = Engine::new();
         engine.set_extent(extent);
-        let mut page = Self { exactly: None, engine, widgets: Vec::new(), times: Vec::new(), due: Vec::new(), hidden: Vec::new(), reduced: false, sides: Vec::new(), refilter_all: true, budget: u64::MAX, frames: 0, pending: Vec::new(), costs: Vec::new(), spawn: None, measure: None };
+        let mut page = Self { exactly: None, engine, widgets: Vec::new(), times: Vec::new(), due: Vec::new(), hidden: Vec::new(), reduced: false, sides: Vec::new(), window_sides: Vec::new(), refilter_all: true, beside_windows: false, budget: u64::MAX, frames: 0, pending: Vec::new(), costs: Vec::new(), spawn: None, measure: None };
         page.arrange(placements)?;
         Ok(page)
     }
@@ -296,7 +319,13 @@ impl Page {
                 }
             };
             let s_bind = side_bind(time);
-            let sides: Vec<SourceId> = beside.into_iter().map(|instance| self.engine.source_bound(instance, None, s_bind)).collect();
+            let sides: Vec<SourceId> = beside
+                .into_iter()
+                .map(|instance| {
+                    let scope = side_scope(&instance);
+                    self.engine.source_bound(instance, scope, s_bind)
+                })
+                .collect();
             widget.set_sides(sides);
             self.widgets.push(widget);
             self.times.push(time);
@@ -361,7 +390,13 @@ impl Page {
         let next_source = self.engine.source_bound(instance, scope, time);
         let side_instances: Vec<Instance> = self.widgets[widget].sides().iter().map(|&s| self.engine.instance(s).clone()).collect();
         let s_bind = side_bind(time);
-        let next_sides: Vec<SourceId> = side_instances.into_iter().map(|inst| self.engine.source_bound(inst, None, s_bind)).collect();
+        let next_sides: Vec<SourceId> = side_instances
+            .into_iter()
+            .map(|inst| {
+                let scope = side_scope(&inst);
+                self.engine.source_bound(inst, scope, s_bind)
+            })
+            .collect();
         self.widgets[widget].reset_source(next_source);
         self.widgets[widget].set_sides(next_sides);
         let shown = !self.hidden.contains(&self.widgets[widget].placement().key);
@@ -413,8 +448,16 @@ impl Page {
     fn hush(&mut self) {
         let live: Vec<SourceId> = self.engine.live().collect();
         for source in live {
-            let heard = self.widgets.iter().any(|w| (w.source() == source || w.sides().contains(&source)) && !self.hidden.contains(&w.placement().key));
+            let offered = self.beside_windows || side_scope(self.engine.instance(source)).is_none() || self.widgets.iter().any(|w| w.source() == source);
+            let heard = offered && self.widgets.iter().any(|w| (w.source() == source || w.sides().contains(&source)) && !self.hidden.contains(&w.placement().key));
             self.engine.quiet(source, !heard);
+        }
+    }
+
+    pub fn offer_beside_windows(&mut self, offered: bool) {
+        if self.beside_windows != offered {
+            self.beside_windows = offered;
+            self.hush();
         }
     }
 
@@ -523,6 +566,14 @@ impl Page {
         self.engine.live().map(|source| (source, self.engine.instance(source)))
     }
 
+    pub fn set_extent(&mut self, extent: timeline::Span) {
+        self.engine.set_extent(extent);
+    }
+
+    pub fn set_outside(&mut self, outside: bool) {
+        self.engine.set_outside(outside);
+    }
+
     pub fn set_late(&mut self, frames: u64) {
         self.engine.set_late(frames);
     }
@@ -587,12 +638,32 @@ impl Page {
     fn decide_sides(&mut self, playing: bool) -> (usize, Vec<SourceId>) {
         let engine = &self.engine;
         self.sides.retain(|(source, _)| engine.is_live(*source));
+        self.window_sides.retain(|(source, _)| engine.is_live(*source));
         let mut wanted: Vec<SourceId> = self.widgets.iter().filter(|w| !self.hidden.contains(&w.placement().key)).flat_map(|w| w.sides().iter().copied()).collect();
         wanted.sort_unstable();
         wanted.dedup();
         let mut changed = Vec::new();
         for &source in &wanted {
-            let Some(side) = side(&self.engine.decide(source, playing)) else { continue };
+            let is_window = matches!(self.engine.instance(source).descriptor.shape, Shape::Log | Shape::History);
+            let decision = self.engine.decide(source, playing);
+            if is_window {
+                let Some(side) = window_side(&decision) else { continue };
+                match self.window_sides.binary_search_by_key(&source, |(held, _)| *held) {
+                    Ok(at) if self.window_sides[at].1.side.same(&side.side) => {
+                        self.window_sides[at].1.hour = side.hour;
+                    }
+                    Ok(at) => {
+                        self.window_sides[at].1 = side;
+                        changed.push(source);
+                    }
+                    Err(at) => {
+                        self.window_sides.insert(at, (source, side));
+                        changed.push(source);
+                    }
+                }
+                continue;
+            }
+            let Some(side) = side(&decision) else { continue };
             match self.sides.binary_search_by_key(&source, |(held, _)| *held) {
                 Ok(at) if self.sides[at].1.side.same(&side.side) => {
                     let held = &mut self.sides[at].1;
@@ -649,14 +720,14 @@ impl Page {
     }
 
     pub fn update_on(&mut self, cx: &Ctx<'_>, pool: Pool<'_>, clock: &Clock, dt: f32, fades: Fades, admit: impl Fn(usize) -> bool, out: impl FnMut(usize, Patch)) -> FrameStats {
-        let Ctx { tokens, styles, revision, withheld, .. } = *cx;
+        let Ctx { tokens, styles, revision, withheld, family, .. } = *cx;
         let Pool { text, art } = pool;
         let motion = self.motion(clock);
         self.update_with(motion, dt, admit, out, |tasks, due, _| {
             tasks
                 .into_par_iter()
-                .map(|mut task| {
-                    let cx = Ctx { tokens, styles, text, art, revision, withheld };
+                .map(|task| {
+                    let cx = Ctx { tokens, styles, text, art, revision, withheld, family };
                     task.widget.set_room(u64::MAX);
                     if task.admitted { task.run(&cx, fades, due) } else { task.defer(&cx) }
                 })
@@ -725,6 +796,7 @@ impl Page {
                 found
             }
             Err(Refusal::Late) => return Err(Rejected::Late),
+            Err(Refusal::Superseded) => return Err(Rejected::Superseded),
             Err(Refusal::Cancelled) => {
                 frame.cancelled = true;
                 frame.asked.remove(asked);
@@ -749,7 +821,7 @@ impl Page {
         self.update_with(Motion { playing, interval, reset }, dt, |_| true, out, |tasks, due, _| {
             tasks
                 .into_iter()
-                .map(|mut task| {
+                .map(|task| {
                     task.widget.set_room(u64::MAX);
                     task.run(cx, Fades::NONE, due)
                 })
@@ -830,6 +902,11 @@ impl Page {
             for at in 0..widget.sides().len() {
                 if let Ok(i) = self.sides.binary_search_by_key(&widget.sides()[at], |(held, _)| *held) {
                     widget.beside(at, self.sides[i].1.clone());
+                }
+            }
+            for at in 0..widget.sides().len() {
+                if let Ok(i) = self.window_sides.binary_search_by_key(&widget.sides()[at], |(held, _)| *held) {
+                    widget.beside_window(at, self.window_sides[i].1.clone());
                 }
             }
             let decision = self.engine.decide(source, playing);

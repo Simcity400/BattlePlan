@@ -200,6 +200,10 @@ impl<'a> In<'a> {
         !self.whole && self.src.inserted().is_empty() && self.src.deleted().is_empty() && self.written().all(Vec::is_empty)
     }
 
+    pub fn unchanged(&self) -> bool {
+        (!self.whole || self.resumed) && self.src.inserted().is_empty() && self.src.deleted().is_empty() && self.written().all(Vec::is_empty)
+    }
+
     pub fn complete(&self) -> bool {
         self.src.status() == Status::Complete
     }

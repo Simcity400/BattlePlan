@@ -382,7 +382,13 @@ fn agency_comparison_view_shows_columns_options_and_withheld_defense() {
     let max_col = model.column("maximum").unwrap();
     assert_eq!(&*model.columns()[def_col].label, "Spy Shield");
     assert_eq!(model.spec().sort, Some((u16::try_from(def_col).unwrap(), Direction::Descending)));
-    assert_eq!(model.spec().top, Some(10));
+    assert_eq!(model.spec().top, None, "the comparison opens on every agency, as the old one did");
+    let by_active = view.options([("rank".to_owned(), OptionValue::Choice(Arc::from("active"))), ("top".to_owned(), OptionValue::Count(Some(2)))]).unwrap();
+    let ranked = program(&by_active, &state, &Population::default(), &Beside::NONE, 10).unwrap();
+    let active_col = ranked.column("active").unwrap();
+    assert_eq!((ranked.spec().sort, ranked.spec().top), (Some((u16::try_from(active_col).unwrap(), Direction::Descending)), Some(2)), "the top countries by the chosen measure");
+    assert_eq!(view.options(Vec::new()).unwrap().choice("rank"), "defense", "counter-intelligence by default");
+
     let row_k = model.rows().position(&RowKey::from("KRR#0")).unwrap();
     assert!(matches!(model.rows().cell(row_k, def_col), widget_table::TableCell::Text(TextValue::Known(t), _) if t.as_str() == "0.3"));
     let order: Vec<String> = widget_table::sorted_keys(&model, &widget_table::TableState::default()).iter().map(|k| k.as_str().to_owned()).collect();
@@ -415,7 +421,41 @@ fn intelligence_agencies_stored_bytes_and_version_pin() {
         registration,
         &instance,
         &[8, 17],
-        3,
-        "7194 bytes 906cf454a748796047c70a1e1c9bda697501ba2f3ae055e8b7d5dbb05a11bcb2",
+        4,
+        "7446 bytes 2a9756772df323a3b019189bbcd1e4216b9586163dff7923689d59b55bbf6e65",
     );
+}
+
+#[test]
+fn an_agency_row_links_the_agency_window_of_the_country_its_holder_holds_at_the_hour_when_a_tag_moves_to_another_slot() {
+    let recording = recording(1, |synthetic, hour| {
+        let names = [(0, "KRR"), (1, "MNN"), (3, "VXX")].map(|(number, tag)| TagNameRow { number, tag: tag.as_bytes().to_vec() });
+        snapshot(synthetic, TableId::TagNames, &names);
+        let holders = if hour < 4 {
+            vec![holder("KRR", 0, 0, 100), holder("MNN", 1, 1, 101), holder("VXX", 3, 3, 103)]
+        } else {
+            vec![holder("KRR", 0, 0, 100), holder("MNN", 1, 3, 103), holder("VXX", 3, 5, 105)]
+        };
+        snapshot(synthetic, TableId::TagHolders, &holders);
+        let agency = |country: u32, name: &str| IntelligenceAgencyRow { country, created: 1, name: name.as_bytes().to_vec(), defense_raw: 100_000, active_count: 1, unknown_f0: 1, ..Default::default() };
+        snapshot(synthetic, TableId::IntelligenceAgencies, &[agency(100, "Silver Bureau"), agency(101, "Paper Office"), agency(103, "Glass Watch"), agency(105, "Cinder Desk")]);
+        snapshot(synthetic, TableId::AgencyUpgradeLevels, &Vec::<AgencyUpgradeLevelRow>::new());
+    });
+    let facts = Facts { identities: Arc::new(synthetic_identities()), names: Arc::new(Names::with_source(Arc::new(AgencyNames))), ..Facts::default() };
+    let campaign = Campaign { facts, recording, stretches: vec![(0, 0, 7)], span: Span::new(0, 7).unwrap(), witnessed: BTreeMap::new() };
+    let states = capture(&campaign);
+    let view = &agency_comparison::DEFAULT;
+    let Program::Stamped(views::Stamped::Table(program)) = view.program else { panic!("agency comparison is a table view") };
+    let options = view.options(Vec::new()).unwrap();
+    let links = |hour: i32| -> Vec<(String, String, String)> {
+        let model = program(&options, &states[&hour], &Population::default(), &Beside::NONE, hour).unwrap();
+        let mut out: Vec<(String, String, String)> = (0..model.rows().len())
+            .filter_map(|row| model.rows().info(row).detail.as_ref().map(|link| (model.rows().key(row).as_str().to_owned(), link.detail.to_string(), link.subject.to_string())))
+            .collect();
+        out.sort();
+        out
+    };
+    let link = |key: &str, country: u32| (key.to_owned(), agency_comparison::DETAIL.to_owned(), format!("{}{country}", agency_comparison::SUBJECT));
+    assert_eq!(links(2), [link("KRR#0", 100), link("MNN#1", 101), link("VXX#3", 103)], "each row opens the agency of the country its holder holds");
+    assert_eq!(links(6), [link("KRR#0", 100), link("MNN#3", 103), link("VXX#5", 105)], "after VXX moves to slot 5 its row opens country 105's agency, and slot 3's new holder opens 103's, never by the tag's earlier slot");
 }

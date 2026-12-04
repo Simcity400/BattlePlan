@@ -83,7 +83,7 @@ fn a_key_belongs_to_whoever_took_its_key_down_whatever_changes_in_between() {
 }
 
 #[test]
-fn shortcuts_fire_outside_text_fields_only_and_find_moves_the_focus_to_search() {
+fn shortcuts_fire_outside_text_fields_but_ctrl_f3_fires_while_typing_and_find_moves_the_focus_to_search() {
     let mut input = Input::default();
     assert_eq!(input.step(InputEvent::KeyDown { code: 48, key: Key::Char('b'), mods: CTRL, repeat: false }).effects(), [InputEffect::Shortcut(Shortcut::ToggleSidebar)]);
     assert_eq!(input.step(InputEvent::KeyDown { code: 48, key: Key::Char('b'), mods: CTRL, repeat: true }), Outcome::Ignored(Ignored::Unchanged), "a shortcut's repeats go nowhere");
@@ -95,6 +95,12 @@ fn shortcuts_fire_outside_text_fields_only_and_find_moves_the_focus_to_search() 
     input.step(InputEvent::KeyUp { code: 53 });
     let typed = input.step(InputEvent::KeyDown { code: 48, key: Key::Char('b'), mods: CTRL, repeat: false }).effects();
     assert!(matches!(&typed[..], [InputEffect::Deliver { to: Surface::Text(Field::Search), input: Delivery::KeyDown { .. } }]), "{typed:?}");
+    input.step(InputEvent::KeyUp { code: 48 });
+    assert_eq!(input.step(InputEvent::KeyDown { code: 61, key: Key::F(3), mods: CTRL, repeat: false }).effects(), [InputEffect::Shortcut(Shortcut::ToggleDiagnostics)], "Ctrl+F3 switches the technical overlay while a field has the keyboard");
+    assert_eq!(input.focus(), Surface::Text(Field::Search), "and the field keeps it");
+    assert_eq!(input.step(InputEvent::KeyUp { code: 61 }), Outcome::none());
+    let slash = input.step(InputEvent::KeyDown { code: 53, key: Key::Char('/'), mods: Mods::default(), repeat: false }).effects();
+    assert!(matches!(&slash[..], [InputEffect::Deliver { to: Surface::Text(Field::Search), input: Delivery::KeyDown { .. } }]), "a slash is typed, not a shortcut: {slash:?}");
 }
 
 #[test]

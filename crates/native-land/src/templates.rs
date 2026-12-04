@@ -10,6 +10,11 @@ use widget_core::{Bound, Fixed, Format, Text, TextValue, Value};
 
 use crate::template;
 
+const NULL_DATE: i32 = game_model::calendar::HOUR_EPOCH + game_model::calendar::DAYS_PER_YEAR * game_model::calendar::HOURS_PER_DAY;
+const NOT_OBSOLETE: &str = "The template is not obsolete";
+const NO_OBSOLETE_DATE: &str = "When the template was marked obsolete was not recorded";
+const NONE_OF_PART: &str = "The template has none";
+
 pub const COUNTRY: ColumnSpec = ColumnSpec::new("country", CellKind::Text, "The tag of the country that owns the template, as world.countries shows it (TAG, or TAG#slot where a tag is held by more than one slot)").label("Country");
 pub const NAME: ColumnSpec = ColumnSpec::new("name", CellKind::Text, "The template's name: its recorded name, or else its localisation key named through the recording's localisation, the owner's own key first; the key with the reason when the recording holds neither").label("Template");
 pub const COUNTER: ColumnSpec = ColumnSpec::new("counter", CellKind::Art, "The template's counter: its custom icon, or else its priority unit's icon, drawn from the installed game; empty when the recording names neither");
@@ -20,11 +25,20 @@ pub const PRIORITY: ColumnSpec = ColumnSpec::new("priority", CellKind::Text, "Th
 pub const ORDINAL: ColumnSpec = ColumnSpec::new("ordinal", CellKind::Value, "The template's place in its country's roster, as the game orders the roster").label("Roster order");
 pub const OBSOLETE: ColumnSpec = ColumnSpec::new("obsolete", CellKind::Value, "One when the template is marked obsolete, zero when it is not").label("Obsolete");
 
-pub const COLUMNS: [ColumnSpec; 9] = [COUNTRY, NAME, COUNTER, FIELDED, BATTALIONS, WIDTH, PRIORITY, ORDINAL, OBSOLETE];
+pub const LINE: ColumnSpec = ColumnSpec::new("line", CellKind::Text, "The template's line battalions with their counts, named through the recording's localisation; not applicable when it has none").label("Line battalions");
+pub const SUPPORT: ColumnSpec = ColumnSpec::new("support", CellKind::Text, "The template's support companies with their counts, named through the recording's localisation; not applicable when it has none").label("Support companies");
+pub const LOCKED: ColumnSpec = ColumnSpec::new("locked", CellKind::Value, "One when the template is locked, zero when it is not").label("Locked");
+pub const RECRUITS: ColumnSpec = ColumnSpec::new("recruits", CellKind::Value, "One when the template recruits regardless of manpower, zero when it does not").label("Recruits regardless of manpower");
+pub const NEW_EQUIPMENT: ColumnSpec = ColumnSpec::new("new-equipment", CellKind::Value, "One when the template accepts new equipment, zero when it does not").label("Accepts new equipment");
+pub const FOREIGN_EQUIPMENT: ColumnSpec = ColumnSpec::new("foreign-equipment", CellKind::Value, "One when the template accepts foreign equipment, zero when it does not").label("Accepts foreign equipment");
+pub const MANPOWER: ColumnSpec = ColumnSpec::new("manpower", CellKind::Value, "The manpower one division of the template needs, in whole people, as the game holds it").label("Manpower").unit("men");
+pub const OBSOLETE_SINCE: ColumnSpec = ColumnSpec::new("obsolete-since", CellKind::Value, "The hour the template was marked obsolete, as the game holds it; not applicable while it is not obsolete").label("Obsolete since");
+
+pub const COLUMNS: [ColumnSpec; 17] = [COUNTRY, NAME, COUNTER, FIELDED, BATTALIONS, WIDTH, PRIORITY, ORDINAL, OBSOLETE, LINE, SUPPORT, LOCKED, RECRUITS, NEW_EQUIPMENT, FOREIGN_EQUIPMENT, MANPOWER, OBSOLETE_SINCE];
 
 pub static TEMPLATES: Descriptor = Descriptor {
     name: "land.templates",
-    version: 1,
+    version: 2,
     title: "Division templates",
     shape: Shape::Table,
     key: "The template's recorded id; one row for every division template whose owner a slot holds",
@@ -89,6 +103,10 @@ pub struct Unit {
     pub name: TextValue,
     pub count: i32,
     pub support: bool,
+}
+
+fn part(units: &[Unit]) -> TextValue {
+    if units.is_empty() { TextValue::NotApplicable(reason(NONE_OF_PART)) } else { composition(units) }
 }
 
 pub fn composition(units: &[Unit]) -> TextValue {
@@ -256,16 +274,22 @@ impl Templates {
         let not = |why: &str| (TextValue::NotRecorded(reason(why)), Value::NotRecorded(reason(why)));
         let read = icons.find(u128::from(template)).filter(|_| icons.complete());
         let unread = if icons.complete() { NOT_READ.to_owned() } else { format!("{NOT_READ}: {}", icons.refusal(TableId::DivisionTemplateIcons)) };
+        let unread_parts = |why: &str| [TextValue::NotRecorded(reason(why)), TextValue::NotRecorded(reason(why)), TextValue::NotRecorded(reason(why))];
         let (battalions, width, settings) = match read {
-            None => (TextValue::NotRecorded(reason(&unread)), Value::NotRecorded(reason(&unread)), Err(unread.clone())),
+            None => (unread_parts(&unread), Value::NotRecorded(reason(&unread)), Err(unread.clone())),
             Some(row) => {
                 let battalions = if icons.number(self.icon[5], row).unwrap_or(0) != 0 {
-                    TextValue::NotRecorded(reason(MODEL_UNREADABLE))
+                    unread_parts(MODEL_UNREADABLE)
                 } else {
                     match icons.opaque::<TemplateGrids>(self.icon[4], row) {
-                        None => TextValue::NotRecorded(reason("The template's composition was not recorded at this hour")),
-                        Some(Err(e)) => TextValue::NotRecorded(reason(&format!("The template's composition does not decode: {e}"))),
-                        Some(Ok(grids)) => composition(&self.units(&lexical, &grids)),
+                        None => unread_parts("The template's composition was not recorded at this hour"),
+                        Some(Err(e)) => unread_parts(&format!("The template's composition does not decode: {e}")),
+                        Some(Ok(grids)) => {
+                            let units = self.units(&lexical, &grids);
+                            let whole = composition(&units);
+                            let (support, line): (Vec<Unit>, Vec<Unit>) = units.into_iter().partition(|unit| unit.support);
+                            [whole, part(&line), part(&support)]
+                        }
                     }
                 };
                 let width = icons.number(self.icon[3], row).and_then(|raw| Fixed::from_i64(raw, 5).ok()).map_or_else(|| Value::NotRecorded(reason(NO_WIDTH)), Value::known);
@@ -278,15 +302,27 @@ impl Templates {
                 (battalions, width, settings)
             }
         };
-        let (priority, ordinal, obsolete) = match settings {
-            Ok(s) => (priority(&self.names, s.priority), Value::known(Fixed::integer(i128::from(s.roster_ordinal))), Value::known(Fixed::integer(i128::from(s.obsolete != 0)))),
+        let flag = |on: u8| Cell::Value(Value::known(Fixed::integer(i128::from(on != 0))));
+        let (priority, ordinal, obsolete, kept) = match settings {
+            Ok(s) => {
+                let since = match (s.obsolete != 0, s.obsolete_change_date) {
+                    (false, _) => Value::NotApplicable(reason(NOT_OBSOLETE)),
+                    (true, NULL_DATE) => Value::NotRecorded(reason(NO_OBSOLETE_DATE)),
+                    (true, hour) => Value::known(Fixed::integer(i128::from(hour))),
+                };
+                let kept = [flag(s.locked), flag(s.force_allow_recruiting), flag(s.allow_new_equipment), flag(s.allow_foreign_equipment), Cell::Value(Value::known(Fixed::integer(i128::from(s.total_manpower)))), Cell::Value(since)];
+                (priority(&self.names, s.priority), Value::known(Fixed::integer(i128::from(s.roster_ordinal))), Value::known(Fixed::integer(i128::from(s.obsolete != 0))), kept)
+            }
             Err(why) => {
                 let (text, value) = not(&why);
-                (text, value.clone(), value)
+                let kept: [Cell; 6] = std::array::from_fn(|_| Cell::Value(value.clone()));
+                (text, value.clone(), value, kept)
             }
         };
         let [_, _, _, tag_cell] = country.cells.clone();
-        let cells = vec![tag_cell, Cell::Text(name), counter.map_or(Cell::Empty, Cell::Art), Cell::Value(fielded), Cell::Text(battalions), Cell::Value(width), Cell::Text(priority), Cell::Value(ordinal), Cell::Value(obsolete)];
+        let [battalions, line, support] = battalions;
+        let mut cells = vec![tag_cell, Cell::Text(name), counter.map_or(Cell::Empty, Cell::Art), Cell::Value(fielded), Cell::Text(battalions), Cell::Value(width), Cell::Text(priority), Cell::Value(ordinal), Cell::Value(obsolete), Cell::Text(line), Cell::Text(support)];
+        cells.extend(kept);
         self.shown.set(template, RowKey::new(template.to_string()), cells);
     }
 

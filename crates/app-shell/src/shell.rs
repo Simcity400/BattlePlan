@@ -29,7 +29,6 @@ use crate::io::{self, Documents, Reader};
 use crate::passes::Pass;
 use crate::pool::{InFrame, Pool};
 
-pub const EXPORT_NOT_BUILT: &str = "Video export isn’t built in the native app yet.";
 pub const UPDATES_NOT_BUILT: &str = "Updates aren’t built in the native app yet.";
 pub const DEVICE: &str = "graphics device";
 pub const DASHBOARD: &str = "dashboard";
@@ -78,7 +77,8 @@ pub struct Overrides {
     pub game: Option<PathBuf>,
     pub user: Option<PathBuf>,
     pub library: Option<PathBuf>,
-    pub launch: Option<PathBuf>,
+    pub launch: Option<app_state::app::Launch>,
+    pub diagnostics: bool,
     pub set_aside: app_state::settings::Folders,
 }
 
@@ -159,18 +159,23 @@ pub enum Done {
     Written { doc: Doc, token: Token, destination: PathBuf, result: Result<Option<String>, String> },
     Filed { destination: PathBuf, event: FilesEvent, warning: Option<String> },
     Delivered { generation: u64, ask: u64, deliveries: Vec<Delivery> },
+    Groups { role: Role, reader: std::sync::Weak<io::Reader>, branch: u64, result: crate::groups::Held },
     Progressed { generation: u64, role: Role, revision: String, recording: RecordingId, branch: u64, progress: Vec<(Instance, Progress)>, baked: bool, ended: bool, measured: u64 },
     Rebaked { token: Token, damage: dashboard_engine::Damage, result: Result<io::Rebuilt, String> },
     BakeStarted { token: Token, child: Result<platform::child::Tied, String> },
     BakeExited { token: Token, exit: app_state::bake::Exit },
     Watching { folder: PathBuf, result: Result<crate::watch::Watcher, String> },
     Picked { folder: crate::settings_page::Folder, path: Option<PathBuf> },
+    Fonts(Option<Arc<scene_text::Catalogue>>),
+    PickedRecording(Option<PathBuf>),
     Detected(crate::detect::Detected),
     Chosen { job: Option<app_state::files::Job> },
     Backdrop { name: String, result: Result<(), String> },
     Art(crate::art::Done),
     Held,
     CacheSize { visit: u64, result: Result<(u64, Vec<String>), String> },
+    GameSettings { user: PathBuf, result: Result<dashboard_core::map_settings::Game, String>, map_scale: (f32, Option<String>) },
+    VisualMods { folders: crate::map_mods::Folders, asked: u64, result: Result<Vec<content_reader_layers::content::visual::InstalledMod>, String> },
     Header { role: Role, event: app_state::country::HeaderEvent },
     Countries { scope: CountryScope, result: Result<Arc<[crate::header::Country]>, String> },
     Moved { role: Role, event: CampaignEvent },
@@ -185,11 +190,61 @@ pub enum Done {
     NavalHover { ticket: app_state::details::Ticket, read: app_state::details::Read<game_model::naval_battle::NavalBattleDetail> },
     GameComposed(crate::details::game::Reply),
     LeaderDossier { id: app_state::details::DetailId, ticket: app_state::details::Ticket, result: app_state::details::Read<native_land::detail::leaders::CommanderDossier> },
+    TableWindow(crate::details::table_windows::Delivered),
+    ReaderWindow { id: app_state::details::DetailId, ticket: u64, handle: Option<Arc<crate::details::reading::Handle>>, facts: widget_core::tooltip::Tooltip },
+    ArmyDetail { id: app_state::details::DetailId, ticket: app_state::details::Ticket, result: app_state::details::Read<crate::details::army::Loaded>, live: Option<Arc<crate::details::reading::Handle>> },
     Panicked { job: &'static str, why: String, then: Box<Done> },
+    ExportPicked { token: Token, path: Option<PathBuf> },
+    ExportPreviewed { token: Token, result: Result<(app_harness::Shot, u64, f64), String> },
+    Exported { token: Token, result: Result<crate::export::Finished, (String, Option<Box<crate::export::Held>>)> },
+    ExportPartial { token: Token, result: Result<crate::publish::MediaPublished, String> },
+    ExportProbed(Option<String>),
+    EncodersProbed { backend: app_state::settings::ExportBackend, note: String },
+    EncoderPicked(Option<PathBuf>),
+    ExportSummarized { job: Box<Option<app_state::export::Job>>, summary: Option<video_export::schedule::ScheduleSummary> },
+    ExportRevealed(Result<(), String>),
+}
+
+pub struct Exporting {
+    token: Token,
+    control: crate::export::Control,
+    progress: Arc<Mutex<Option<app_state::export::Progress>>>,
+}
+
+struct Progressing {
+    latest: Arc<Mutex<Option<app_state::export::Progress>>>,
+    wake: Arc<dyn Fn() + Send + Sync>,
+}
+
+impl crate::export::Watch for Progressing {
+    fn progress(&mut self, progress: app_state::export::Progress) {
+        *self.latest.lock().unwrap_or_else(PoisonError::into_inner) = Some(progress);
+        (self.wake)();
+    }
+}
+
+pub const EXPORT: &str = "Video export";
+pub const NOT_OPEN: &str = "The recording to export is no longer open";
+
+enum Installed {
+    Unasked,
+    Listing,
+    Ready(Arc<scene_text::Catalogue>),
 }
 
 fn panicked(job: &'static str, why: String, then: Done) -> Done {
     Done::Panicked { job, why, then: Box::new(then) }
+}
+
+pub fn rewritten(readers: &BTreeMap<Role, Arc<Reader>>, campaigns: &app_state::session::Campaigns) -> VecDeque<AppEvent> {
+    readers
+        .iter()
+        .filter(|(_, reader)| reader.superseded())
+        .filter_map(|(role, reader)| match campaigns.slot(*role).map(app_state::session::Slot::state) {
+            Some(Campaign::Open { recording, moving: None, lost: false, following: None, .. }) if recording.revision == reader.revision() => Some(AppEvent::Campaign(*role, CampaignEvent::Superseded { revision: recording.revision.clone(), hour: None })),
+            _ => None,
+        })
+        .collect()
 }
 
 pub struct FrameInput {
@@ -205,6 +260,13 @@ pub struct FrameInput {
 pub struct FrameOutput {
     pub exit: bool,
     pub platform: Option<egui::PlatformOutput>,
+}
+
+enum MapAt<'a> {
+    Page,
+    Tile(app_state::layout::PlacementId, embed::Area),
+    Lend(&'a crate::details::battle::Lend),
+    PopOut { area: embed::Area, pixels_per_point: f32, focused: bool },
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -255,6 +317,7 @@ pub struct Shell {
     window_ppp: f32,
     renderer: Renderer,
     pub(crate) chrome: Chrome,
+    seen: crate::seen::Seen,
     pub(crate) map: crate::map::MapView,
     pub(crate) dashboard: Dashboard,
     pool: Pool<Done>,
@@ -283,6 +346,8 @@ pub struct Shell {
     window: Option<Window>,
     pub(crate) because: Vec<&'static str>,
     system_dark: bool,
+    system_reduced: bool,
+    display_rate: Option<f64>,
     watcher: Option<crate::watch::Watcher>,
     watching: Option<PathBuf>,
     pub(crate) refreshes: u64,
@@ -291,6 +356,15 @@ pub struct Shell {
     wake: Arc<dyn Fn() + Send + Sync>,
     lane: crate::lane::Lane<Done>,
     pub(crate) published: crate::publish::Shared,
+    exporting: Option<Exporting>,
+    export_held: Option<(Token, Box<crate::export::Held>)>,
+    export_shot: Option<(Token, app_harness::Shot, u64, f64)>,
+    export_texture: Option<(Token, egui::TextureHandle, [u32; 2])>,
+    export_encoder: Option<Option<String>>,
+    export_jobs: u64,
+    export_counts: Option<(u64, f64)>,
+    export_summary: Option<(app_state::export::Job, Option<video_export::schedule::ScheduleSummary>)>,
+    encoders: Option<(app_state::settings::ExportBackend, Option<String>)>,
     dispatched: Vec<(app_state::snapshot::Request, Token, Arc<std::sync::atomic::AtomicBool>)>,
     held_pool: Option<Arc<(Mutex<bool>, std::sync::Condvar)>>,
     finish_budget: std::time::Duration,
@@ -307,13 +381,21 @@ pub struct Shell {
     pub(crate) intents: Vec<String>,
     pub(crate) art: crate::art::Art,
     cache: Option<CacheMeasure>,
+    pub(crate) game_settings: crate::map_settings::GameSettings,
+    game_asked: Option<PathBuf>,
+    pub(crate) visual_mods: crate::map_mods::Mods,
+    mods_asked: u64,
+    map_framed: f64,
     diagnostics_shown: bool,
     diagnostics_visit: u64,
+    run_diagnostics: bool,
     pub(crate) copied: Option<String>,
     draft_refused: crate::settings_page::DraftRefused,
     pub(crate) countries: BTreeMap<Role, (CountryScope, Arc<[crate::header::Country]>)>,
     countries_failed: BTreeMap<Role, (CountryScope, String)>,
     countries_asked: Option<CountryScope>,
+    pub(crate) groups: BTreeMap<Role, (std::sync::Weak<io::Reader>, u64, crate::groups::Held)>,
+    groups_asked: std::collections::BTreeSet<(Role, u64)>,
     choice_rows: BTreeMap<(app_state::layout::PlacementId, &'static str), (Arc<dataset::State>, Arc<[views::choices::Listed]>)>,
     replace_on_open: Option<PathBuf>,
     scratch: Option<PathBuf>,
@@ -329,6 +411,7 @@ pub struct Shell {
     trace: bool,
     detail_modal: Option<crate::chrome::FailureDetail>,
     icon_menu: Option<crate::popovers::IconMenu>,
+    installed: Installed,
     announcement: Option<String>,
     lift: Option<crate::arrange::Lift>,
     updates: crate::update_host::UpdateHost,
@@ -341,10 +424,17 @@ pub struct Shell {
     naval_hover: app_state::details::Reads<game_model::naval_battle::NavalBattleDetail>,
     naval_hover_key: Option<(app_state::layout::PlacementId, app_state::details::ReadKey)>,
     lent: Option<(app_state::details::DetailId, dashboard_core::protocol::MapOptions)>,
+    popout_asks: Vec<app_state::map::PopOutEffect>,
+    pub popout_drawn: u64,
+    popout_chrome: Option<Chrome>,
     battle_pressed: Option<(app_state::details::DetailId, crate::details::battle::Hit)>,
     games: crate::details::game::Games,
     leaders: crate::details::leaders::Leaders,
+    tables: crate::details::table_windows::TableWindows,
     leader_pressed: Option<(app_state::details::DetailId, crate::details::leaders::Hit)>,
+    reader_windows: crate::details::reader::Readers,
+    army: crate::details::army::Army,
+    army_pressed: Option<(app_state::details::DetailId, crate::details::army::Hit)>,
     exit: bool,
 }
 
@@ -373,8 +463,17 @@ pub fn zoom(settings: &app_state::settings::Settings) -> f32 {
     f32::from(settings.map.interface_scale) / 100.0
 }
 
-pub fn map_zoom(settings: &app_state::settings::Settings) -> f32 {
-    f32::from(settings.map.map_scale) / 100.0
+pub fn map_zoom(settings: &app_state::settings::Settings, matched: f32) -> f32 {
+    settings.map.map_scale.map_or(matched, |scale| f32::from(scale) / 100.0)
+}
+
+pub fn frame_wait(limit: Option<u16>, since: f64) -> Option<f64> {
+    let interval = 1.0 / f64::from(limit?);
+    (since < interval).then_some(interval - since)
+}
+
+pub fn present_mode(vsync: bool) -> wgpu::PresentMode {
+    if vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync }
 }
 
 #[derive(Clone, Debug)]
@@ -419,11 +518,14 @@ fn folder_bytes(folder: &Path, unreadable: &mut Vec<String>) -> u64 {
 
 const ART_HELD_SECONDS: f64 = 1.5;
 
-pub(crate) fn frame_rate(settings: &app_state::settings::Settings) -> f64 {
+pub const UNKNOWN_DISPLAY_RATE: f64 = 60.0;
+
+pub fn frame_rate(settings: &app_state::settings::Settings, display: Option<f64>) -> f64 {
     match settings.appearance.frame_rate {
         app_state::settings::FrameRate::Thirty => 30.0,
-        app_state::settings::FrameRate::Sixty | app_state::settings::FrameRate::Uncapped => 60.0,
+        app_state::settings::FrameRate::Sixty => 60.0,
         app_state::settings::FrameRate::HundredTwenty => 120.0,
+        app_state::settings::FrameRate::Uncapped => display.filter(|hz| hz.is_finite() && *hz > 0.0).unwrap_or(UNKNOWN_DISPLAY_RATE),
     }
 }
 
@@ -491,18 +593,23 @@ impl Shell {
         let grid = start.grid;
         let (app, effects) = App::new(start);
         let settings = app.settings().value();
-        let look = crate::style::Look::of(settings, true, pixels_per_point);
+        let system_reduced = crate::style::system_reduced_motion();
+        let look = crate::style::Look::of(settings, (true, system_reduced), pixels_per_point);
         let ppp = pixels_per_point * zoom(settings);
         let mut refused = None;
         let theme = crate::style::theme(settings, look.mode).unwrap_or_else(|why| {
             refused = Some(why);
             crate::style::built_in(settings, look.mode)
         });
-        let styled = crate::style::styled(&theme, ppp)?;
-        let reduced = crate::style::reduced(settings);
-        let chrome = Chrome::new(gpu.device(), gpu.format, &styled.logical, &styled.logical_styles, reduced);
+        let styled = crate::style::styled(&theme, ppp)?.typed(crate::style::typography(settings));
+        let reduced = look.reduced;
+        let mut chrome = Chrome::new(gpu.device(), gpu.format, &styled.logical, &styled.logical_styles, reduced);
         let (tokens, styles, mode) = (styled.tokens, styled.styles, look.mode);
         let text = Arc::new(TextSystem::new());
+        if look.families.iter().any(Option::is_some) {
+            chrome.refont(&look.families);
+            text.choose(look.families.clone());
+        }
         let renderer = Renderer::new(gpu.device(), gpu.format, RendererOptions::default(), Arc::clone(&text)).map_err(|error| error.to_string())?;
         let map_wake = Arc::clone(&wake);
         let mut map = crate::map::MapView::new(Arc::new(move |_: Duration| map_wake()));
@@ -522,6 +629,7 @@ impl Shell {
             styles,
             renderer,
             chrome,
+            seen: crate::seen::Seen::default(),
             map,
             dashboard: Dashboard::detached(dashboard_engine::projector(crate::dashboard::PROJECTION_THREADS, Arc::clone(&wake)).map_err(|error| error.to_string())?, measuring),
             pool: Pool::new(threads, wake_pool).map_err(|error| error.to_string())?,
@@ -550,6 +658,8 @@ impl Shell {
             window: None,
             because: Vec::new(),
             system_dark: true,
+            system_reduced,
+            display_rate: None,
             watcher: None,
             watching: None,
             refreshes: 0,
@@ -558,6 +668,15 @@ impl Shell {
             wake: Arc::clone(&wake),
             lane: crate::lane::Lane::default(),
             published: Arc::default(),
+            exporting: None,
+            export_held: None,
+            export_shot: None,
+            export_texture: None,
+            export_encoder: None,
+            export_jobs: 0,
+            export_counts: None,
+            export_summary: None,
+            encoders: None,
             dispatched: Vec::new(),
             held_pool: None,
             finish_budget: std::time::Duration::from_secs(FINISH_SECONDS),
@@ -576,11 +695,19 @@ impl Shell {
             cache: None,
             diagnostics_shown: false,
             diagnostics_visit: 0,
+            run_diagnostics: overrides.diagnostics,
+            game_settings: crate::map_settings::GameSettings::default(),
+            game_asked: None,
+            visual_mods: crate::map_mods::Mods::default(),
+            mods_asked: 0,
+            map_framed: f64::NEG_INFINITY,
             copied: None,
             draft_refused: crate::settings_page::DraftRefused::default(),
             countries: BTreeMap::new(),
             countries_failed: BTreeMap::new(),
             countries_asked: None,
+            groups: BTreeMap::new(),
+            groups_asked: std::collections::BTreeSet::new(),
             choice_rows: BTreeMap::new(),
             replace_on_open: None,
             scratch: None,
@@ -596,6 +723,7 @@ impl Shell {
             trace: false,
             detail_modal: None,
             icon_menu: None,
+            installed: Installed::Unasked,
             announcement: None,
             lift: None,
             updates,
@@ -608,9 +736,16 @@ impl Shell {
             naval_hover: app_state::details::Reads::default(),
             naval_hover_key: None,
             lent: None,
+            popout_asks: Vec::new(),
+            popout_drawn: 0,
+            popout_chrome: None,
             battle_pressed: None,
             games: crate::details::game::Games::default(),
             leaders: crate::details::leaders::Leaders::default(),
+            tables: crate::details::table_windows::TableWindows::default(),
+            reader_windows: crate::details::reader::Readers::default(),
+            army: crate::details::army::Army::default(),
+            army_pressed: None,
             leader_pressed: None,
             exit: false,
             gpu,
@@ -770,15 +905,17 @@ impl Shell {
         self.answer_wait = Some(budget);
     }
 
-    fn answered_in_frame(&mut self, ask: u64, budget: std::time::Duration) {
+    fn answered_in_frame(&mut self, asks: &[u64], budget: std::time::Duration) {
         let began = std::time::Instant::now();
         let deadline = began + budget;
+        let mut outstanding = asks.to_vec();
         while let Some(done) = self.pool.wait_until(deadline) {
             match done {
                 Done::Delivered { generation, ask: arrived, deliveries } => {
                     dashboard_base::stamps::first("first answers applied");
                     self.dashboard.arrived(generation, deliveries);
-                    if arrived == ask {
+                    outstanding.retain(|ask| *ask != arrived);
+                    if outstanding.is_empty() {
                         break;
                     }
                 }
@@ -935,9 +1072,14 @@ impl Shell {
         FrameOutput { exit: self.exit, platform: None }
     }
 
+    pub fn display_rate(&mut self, hz: Option<f64>) {
+        self.display_rate = hz;
+    }
+
     pub fn system_theme(&mut self, dark: bool) {
-        if self.system_dark != dark {
-            self.system_dark = dark;
+        let reduced = crate::style::system_reduced_motion();
+        if (self.system_dark, self.system_reduced) != (dark, reduced) {
+            (self.system_dark, self.system_reduced) = (dark, reduced);
             self.redraw = true;
         }
     }
@@ -967,23 +1109,30 @@ impl Shell {
         self.battles.forget();
         self.games.forget();
         self.leaders.forget();
+        self.tables.forget();
+        self.army.forget();
         self.lent = None;
+        self.popout_chrome = None;
         let stopped = self.map.lose_device();
         self.post(About::Fact(DEVICE.into()), format!("The graphics device was lost ({why}); the window was rebuilt."), Dismissal::ByUser);
         if let Some(token) = stopped {
-            self.drain([AppEvent::Map(MapSurface::Page, MapEvent::Stopped { token, why: crate::map::DEVICE_LOST.into() })].into());
+            let place = self.app.map_place().unwrap_or(MapSurface::Page);
+            self.drain([AppEvent::Map(place, MapEvent::Stopped { token, why: crate::map::DEVICE_LOST.into() })].into());
         }
     }
 
     pub fn replace_gpu(&mut self, gpu: Gpu) -> Result<(), String> {
-        let scale = Scale::new(1.0).map_err(|_| "no unit scale")?;
-        let kit = self.chrome.kit().clone();
-        self.chrome = Chrome::new(gpu.device(), gpu.format, &kit.tokens, &FamilyStyles::at(scale), kit.reduced);
+        self.chrome.replace_device(gpu.device(), gpu.format);
+        self.chrome_art.clear();
+        self.header_shield.clear();
         self.renderer = Renderer::new(gpu.device(), gpu.format, RendererOptions::default(), Arc::clone(&self.text)).map_err(|error| error.to_string())?;
         self.details.forget();
         self.battles.forget();
         self.games.forget();
         self.leaders.forget();
+        self.popout_chrome = None;
+        self.tables.forget();
+        self.army.forget();
         self.gpu = gpu;
         self.dress();
         Ok(())
@@ -1002,7 +1151,7 @@ impl Shell {
 
     fn restyle(&mut self, window_ppp: f32) {
         let settings = self.previewed();
-        let look = crate::style::Look::of(&settings, self.system_dark, window_ppp);
+        let look = crate::style::Look::of(&settings, (self.system_dark, self.system_reduced), window_ppp);
         if self.look == look {
             return;
         }
@@ -1027,11 +1176,16 @@ impl Shell {
             }
         };
         let Ok(styled) = crate::style::styled(&theme, self.pixels_per_point) else { return };
+        let styled = styled.typed(crate::style::typography(&settings));
+        if self.look.families != look.families {
+            self.chrome.refont(&look.families);
+            self.text.choose(look.families.clone());
+        }
         self.look = look;
         self.tokens = styled.tokens;
         self.styles = styled.styles;
         self.revision = self.revision.wrapping_add(1);
-        self.chrome.restyle(&styled.logical, &styled.logical_styles, crate::style::reduced(&settings));
+        self.chrome.restyle(&styled.logical, &styled.logical_styles, self.look.reduced);
         self.map.restyle(&styled.logical, &styled.logical_styles);
         self.dress();
         self.redraw = true;
@@ -1055,6 +1209,7 @@ impl Shell {
             self.drain([AppEvent::Visible(true)].into());
         }
         self.replies();
+        self.follow_rewritten();
         self.dashboard.offer();
         let rested = self.rested();
         self.drain([rested].into());
@@ -1073,6 +1228,8 @@ impl Shell {
         let out = self.chrome_pass(dt, input.focused);
         self.passes.end(Pass::Chrome);
         self.follow_resources();
+        self.follow_game_settings();
+        self.follow_visual_mods(false);
         let sample = self.app.sample();
         let location = self.app.location();
         self.battles_pass(dt);
@@ -1083,15 +1240,31 @@ impl Shell {
         self.hover_reads_pass();
         self.games_pass();
         self.leaders_pass();
+        self.tables_pass();
+        self.reader_windows_pass();
+        self.army_pass();
         let lend = if self.details_shown() { self.battles.lend(self.app.details()) } else { None };
         self.passes.end(Pass::Panes);
-        if location == Location::Map || lend.is_some() {
-            self.map_pass(sample, input.focused, lend.as_ref());
-        } else {
-            self.lent = None;
-            self.map.release_input();
-            if self.battles.waiting() {
-                self.map_settle(sample);
+        self.follow_map_tiles();
+        let place = self.app.map_place();
+        let tile = match place {
+            Some(MapSurface::Widget(id)) => self.tile_area(id).map(|area| (id, area)),
+            _ => None,
+        };
+        match (place, lend.as_ref(), tile) {
+            (Some(MapSurface::PopOut), _, _) => self.lent = None,
+            (_, Some(lend), _) => self.map_pass(sample, input.focused, MapAt::Lend(lend)),
+            (Some(MapSurface::Page), None, _) => self.map_pass(sample, input.focused, MapAt::Page),
+            (Some(MapSurface::Widget(_)), None, Some((id, area))) => {
+                let sample = sample.map(|sample| self.tile_sample(id, sample));
+                self.map_pass(sample, input.focused, MapAt::Tile(id, area));
+            }
+            _ => {
+                self.lent = None;
+                self.map.release_input();
+                if self.battles.waiting() {
+                    self.map_settle(sample);
+                }
             }
         }
         self.passes.end(Pass::Map);
@@ -1134,7 +1307,8 @@ impl Shell {
         self.details_pass(location);
         self.passes.end(Pass::Details);
         if let Some(target) = target {
-            self.draw(target, location == Location::Map, analytics);
+            let map_clip = self.map_clip();
+            self.draw(target, map_clip, analytics);
         }
         self.restyle(input.pixels_per_point);
         self.passes.end(Pass::Draw);
@@ -1144,7 +1318,7 @@ impl Shell {
         let entry = self.meter.entry(mode).or_default();
         *entry = (entry.0 + 1, entry.1 + frame_cpu_ns, entry.2.max(frame_cpu_ns));
         let mut out = out;
-        if location == Location::Map && out.cursor_icon == egui::CursorIcon::Default {
+        if matches!(self.app.map_place(), Some(MapSurface::Page | MapSurface::Widget(_))) && out.cursor_icon == egui::CursorIcon::Default {
             out.cursor_icon = self.map_cursor;
         }
         FrameOutput { exit: self.exit, platform: Some(out) }
@@ -1159,7 +1333,11 @@ impl Shell {
 
     fn chrome_pass(&mut self, dt: f64, focused: bool) -> egui::PlatformOutput {
         let events = std::mem::take(&mut self.routing.chrome);
-        let map = self.app.map(MapSurface::Page).map(|map| map.state().clone());
+        let (export_preview, export_counts) = self.export_shown();
+        let export_encoder = self.export_encoder.clone().flatten();
+        let export_summary = self.export_summary.as_ref().and_then(|(_, summary)| summary.clone());
+        let encoders = self.encoders_shown();
+        let map = (!self.app.map().closed()).then(|| self.app.map().state().clone());
         let mut header = self.header_shown();
         let recording_presets = self
             .app
@@ -1174,8 +1352,7 @@ impl Shell {
         let diagnostics = on_diagnostics.then(|| self.diagnostics());
         let arrangement = self.shown_arrangement();
         let grid_height = arrangement.height;
-        let semantics = self.semantics();
-        let spots = self.spots();
+        self.seen.follow(&self.dashboard, &self.app, self.pixels_per_point, self.styles.frame.header_height);
         let tooltips = self.tooltips();
         let tooltip_art = self.tooltip_art(&tooltips);
         let row_choices = self.row_choices();
@@ -1184,25 +1361,33 @@ impl Shell {
             header.flag_reasons = flag_reasons;
         }
         let aircraft_flags = self.aircraft_pass(header.as_ref());
-        let aircraft_status = self.app.map(MapSurface::Page).and_then(|map| map.feedback().aircraft.as_ref());
+        let aircraft_status = self.app.map().feedback().aircraft.as_ref();
         let aircraft_view = self.aircraft.view(aircraft_status, &aircraft_flags);
         let windows = if self.details_shown() {
             let mut windows = self.details.access(self.app.details(), self.pixels_per_point);
             windows.extend(self.battles.access(self.app.details(), self.pixels_per_point));
             windows.extend(self.games.access(self.app.details(), self.pixels_per_point));
             windows.extend(self.leaders.access(self.app.details(), self.pixels_per_point));
+            windows.extend(self.tables.access(self.app.details(), self.pixels_per_point));
+            windows.extend(self.army.access(self.app.details(), self.pixels_per_point));
             windows
         } else {
             Vec::new()
         };
         let shown = crate::chrome::Shown {
+            export: crate::export::dialog::Shown { preview: export_preview, counts: export_counts, encoder: export_encoder.as_deref(), summary: export_summary.as_ref() },
+            encoders: encoders.as_deref(),
             grid_height,
-            semantics: &semantics,
+            semantics: self.seen.frames(),
             app: &self.app,
             map: map.as_ref(),
             map_refused: self.map.refused.as_deref(),
-            map_loading: self.map.loading(),
-            spots: &spots,
+            map_loading: crate::popout::busy_over(self.app.map_place(), self.map.loading()) == Some(MapSurface::Page),
+            map_tile: match crate::popout::busy_over(self.app.map_place(), self.map.loading()) {
+                Some(MapSurface::Widget(id)) => self.dashboard.map_body(id).map(|body| self.points(body)),
+                _ => None,
+            },
+            spots: self.seen.spots(),
             tooltips: &tooltips,
             tooltip_art: &tooltip_art,
             country_flags: &country_flags,
@@ -1219,11 +1404,16 @@ impl Shell {
             draft_refused: &self.draft_refused,
             detail: self.detail_modal.as_ref(),
             icon_menu: self.icon_menu.as_ref(),
+            fonts: match &self.installed {
+                Installed::Ready(catalogue) => Some(catalogue.families()),
+                Installed::Unasked | Installed::Listing => None,
+            },
             pointer: self.routing.pointer,
             announcement: self.announcement.as_deref(),
-            map_access: self.map.access().map(|(tree, ppp)| crate::access::MapTree { tree, scale: ppp / self.pixels_per_point }),
+            map_access: self.map.access().filter(|_| self.app.map_place() == Some(MapSurface::Page)).map(|(tree, ppp)| crate::access::MapTree { tree, scale: ppp / self.pixels_per_point }),
             details: &windows,
             recording: self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role)).map(|reader| &**reader),
+            map_inputs: crate::map_gear::Inputs { game: &self.game_settings, countries: header.as_ref().map_or(&[][..], |header| &header.list[..]), mods: &self.visual_mods },
             aircraft: Some(aircraft_view),
             prepared: self.progress.as_ref().and_then(|(rec, branch, progress)| {
                 let (shown_rec, shown_branch) = self.app.campaigns().shown()?;
@@ -1256,7 +1446,7 @@ impl Shell {
         for act in out.acts {
             match act {
                 Act::App(event) => self.act(*event),
-                Act::RetryMap => self.act(AppEvent::Map(MapSurface::Page, MapEvent::Retry)),
+                Act::RetryMap => self.act(AppEvent::Map(self.app.map_place().unwrap_or(MapSurface::Page), MapEvent::Retry)),
                 Act::RetryBake => self.retry_bake(),
                 Act::RetryCountries => {
                     if let Some(role) = self.app.campaigns().shown_role() {
@@ -1268,6 +1458,12 @@ impl Shell {
                     self.act(AppEvent::Library(LibraryEvent::Refresh));
                     self.redraw = true;
                 }
+                Act::ListFonts => {
+                    if matches!(self.installed, Installed::Unasked) {
+                        self.installed = Installed::Listing;
+                        self.pool.run(|| Done::Fonts(Some(scene_text::Catalogue::system())), |why| panicked("font list", why, Done::Fonts(None)));
+                    }
+                }
                 Act::CopyDiagnostics => {
                     let text = self.diagnostics();
                     self.chrome.context().copy_text(text.clone());
@@ -1277,6 +1473,7 @@ impl Shell {
                     self.chrome.context().copy_text(text.clone());
                     self.copied = Some(text);
                 }
+                Act::RefreshVisualMods => self.follow_visual_mods(true),
                 Act::CloseDetail => {
                     self.detail_modal = None;
                     self.redraw = true;
@@ -1297,10 +1494,14 @@ impl Shell {
                         self.press_battle(id, hit);
                     } else if let Some(hit) = self.leaders.hit_of(id, key) {
                         self.press_leader(id, hit);
+                    } else if let Some(hit) = self.army.hit_of(id, key) {
+                        self.press_army(id, hit);
                     } else if let Some(part) = self.details.part_of(id, key) {
                         self.press_detail(id, part);
                     } else if let Some(hit) = self.games.hit_of(id, key) {
                         self.press_game(id, hit, None);
+                    } else if let Some(effects) = self.tables.activate(id, key) {
+                        self.table_effects(id, effects);
                     }
                 }
                 Act::Aircraft(action) => {
@@ -1318,6 +1519,7 @@ impl Shell {
                         let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.art).withholding(self.withheld_details());
                         let intents = self.dashboard.activate(at, &cx, key);
                         self.redraw = true;
+                        self.keep_table();
                         self.intents(Some(at), intents);
                     }
                 }
@@ -1330,10 +1532,12 @@ impl Shell {
                     let name = format!("{}.json", theme.name);
                     self.pool.run(move || Done::Chosen { job: crate::io::pick_save(crate::settings_page::EXPORT_THEME, &name).map(|to| app_state::files::Job::ExportTheme { theme, to }) }, |why| panicked("file picker", why, Done::Chosen { job: None }));
                 }
+                Act::PickRecording => self.pool.run(|| Done::PickedRecording(crate::io::pick_file(crate::chrome::OPEN_RECORDING, replay_files::recording_files::EXTENSION)), |why| panicked("file picker", why, Done::PickedRecording(None))),
                 Act::PickFolder(folder) => {
                     let start = folder.get(self.app.settings().value()).cloned();
                     self.pool.run(move || Done::Picked { folder, path: crate::io::pick_folder(folder.label(), start.as_deref()) }, move |why| panicked("folder picker", why, Done::Picked { folder, path: None }));
                 }
+                Act::PickEncoder => self.pool.run(move || Done::EncoderPicked(crate::io::pick_program(crate::settings_page::FFMPEG_PATH)), |why| panicked("file picker", why, Done::EncoderPicked(None))),
                 Act::DetectFolders => {
                     let config_dir = self.folders.documents.settings.parent().map(Path::to_path_buf);
                     let explicit_data = self.folders.explicit_data;
@@ -1397,7 +1601,7 @@ impl Shell {
                 let result = match (&set.game, &set.user, guard.check(&cache).err().or_else(|| crate::revision::follow(&set.recording, &revision).err())) {
                     (_, _, Some(why)) => Err(why),
                     (Some(game), Some(user), None) => match (held.native(), source) {
-                        (Some(native), _) => Ok(crate::art::read_native(native.recorded(), game, user, &cache)),
+                        (Some(native), _) => Ok(native.scoped(|| crate::art::read_native(native.recorded(), game, user, &cache))),
                         (None, Some(source)) => crate::art::read_from(source, game, user, &cache),
                         (None, None) => crate::art::read(&set.recording, &choices, game, user, &cache),
                     },
@@ -1408,6 +1612,8 @@ impl Shell {
         }
         let mut wanted_handles = self.dashboard.wanted_art();
         wanted_handles.extend(self.leaders.wanted_art());
+        wanted_handles.extend(self.tables.wanted_art());
+        wanted_handles.extend(self.army.wanted_art());
         let wanted = self.art.wanted(wanted_handles);
         let queue = self.gpu.queue().clone();
         self.art.register(&mut self.renderer, &queue);
@@ -1470,6 +1676,32 @@ impl Shell {
         let hour = self.app.sample()?.hour();
         let reader = self.readers.get(&role).map(Arc::clone)?;
         Some((CountryScope { role, reader: Arc::downgrade(&reader), branch: branch.id, hour }, reader))
+    }
+
+    fn groups_source(&self, role: Role) -> Option<(&Arc<io::Reader>, u64)> {
+        let reader = self.readers.get(&role)?;
+        let (_, branch) = self.app.campaigns().slot(role).and_then(app_state::session::Slot::shown)?;
+        Some((reader, branch.id))
+    }
+
+    fn ask_groups(&mut self, role: Role) {
+        let Some((reader, branch)) = self.groups_source(role).map(|(reader, branch)| (Arc::clone(reader), branch)) else { return };
+        if self.groups_of(role).is_some() || !self.groups_asked.insert((role, branch)) {
+            return;
+        }
+        let (weak, failed) = (Arc::downgrade(&reader), Arc::downgrade(&reader));
+        self.pool.run(move || Done::Groups { role, reader: weak, branch, result: reader.groups(branch) }, move |why| Done::Groups { role, reader: failed, branch, result: Err(why) });
+    }
+
+    pub(crate) fn groups_of(&self, role: Role) -> Option<&crate::groups::Held> {
+        let (reader, branch) = self.groups_source(role)?;
+        self.groups.get(&role).filter(|(held, at, _)| held.ptr_eq(&Arc::downgrade(reader)) && *at == branch).map(|(_, _, groups)| groups)
+    }
+
+    fn group_hour(&self, reads: app_state::layout::Reads, time: app_state::layout::TimeMode) -> Option<i32> {
+        let (branch, now) = self.app.read_by(reads)?;
+        let sampled = now.or_else(|| self.app.sample().map(|sample| sample.hour()))?;
+        Some(crate::groups::shown_hour(time, sampled, branch.extent))
     }
 
     pub(crate) fn countries_shown(&self) -> Option<(&(CountryScope, Arc<[crate::header::Country]>), i32)> {
@@ -1597,7 +1829,10 @@ impl Shell {
             };
             options.insert(spec.name.to_owned(), listed);
         }
-        Some(crate::arrange::RowChoices { placement, options })
+        let placed = self.app.pages().placement(placement).map(|placed| (placed.reads, placed.time));
+        let groups = placed.and_then(|(reads, _)| self.groups_of(self.app.role_for(reads)).cloned());
+        let hour = placed.and_then(|(reads, time)| self.group_hour(reads, time)).or_else(|| self.app.sample().map(|sample| sample.hour())).unwrap_or(0);
+        Some(crate::arrange::RowChoices { placement, options, groups, hour })
     }
 
     fn country_flags(&mut self, header: Option<&crate::chrome::HeaderShown>, rows: Option<&crate::arrange::RowChoices>) -> (BTreeMap<Arc<str>, egui::TextureId>, BTreeMap<Arc<str>, String>) {
@@ -1657,64 +1892,6 @@ impl Shell {
         egui::Rect::from_min_max(egui::pos2(rect.x0 / ppp, rect.y0 / ppp), egui::pos2(rect.x1 / ppp, rect.y1 / ppp))
     }
 
-    fn spots(&self) -> Vec<crate::arrange::Spot> {
-        let ppp = self.pixels_per_point;
-        let header_h = self.styles.frame.header_height;
-        self.dashboard
-            .widgets()
-            .iter()
-            .enumerate()
-            .map(|(at, widget)| {
-                let shown = self.dashboard.shown_rect(widget);
-                let rect = self.points(shown);
-                let mut controls = crate::arrange::SpotControls::default();
-                let menu_name = format!("Configure {}", widget.title);
-                let grip_name = format!("Move {}", widget.title);
-                let country_name = format!("{}: choose countries", widget.title);
-                let time_prefix = format!("{}: time, ", widget.title);
-                let view_prefix = format!("{} view: ", widget.title);
-                for node in self.dashboard.semantics(at) {
-                    if node.bounds.is_empty() {
-                        continue;
-                    }
-                    let mapped = egui::Rect::from_min_max(
-                        egui::pos2(rect.min.x + node.bounds.x0 / ppp, rect.min.y + node.bounds.y0 / ppp),
-                        egui::pos2(rect.min.x + node.bounds.x1 / ppp, rect.min.y + node.bounds.y1 / ppp),
-                    );
-                    match node.role {
-                        scene_marks::Role::Button => {
-                            if node.name == menu_name {
-                                controls.menu = Some(mapped);
-                            } else if node.name == grip_name {
-                                controls.grip = Some(mapped);
-                            } else if node.name == country_name {
-                                controls.country = Some(mapped);
-                                controls.country_label = node.value.as_ref().map(|v| v.spoken.clone());
-                            } else if let Some(rest) = node.name.strip_prefix(&time_prefix) {
-                                controls.time = Some(mapped);
-                                controls.time_label = Some(rest.to_owned());
-                            } else if let Some(rest) = node.name.strip_prefix(&view_prefix) {
-                                controls.view_menu = Some(mapped);
-                                controls.view_label = Some(rest.to_owned());
-                            }
-                        }
-                        scene_marks::Role::Label => {
-                            if let Some(rest) = node.name.strip_prefix(&time_prefix) {
-                                controls.time = Some(mapped);
-                                controls.time_label = Some(rest.to_owned());
-                            }
-                        }
-                        scene_marks::Role::Image if node.name == widget.title && node.bounds.y1 <= header_h => {
-                            controls.icon = Some(mapped);
-                        }
-                        _ => {}
-                    }
-                }
-                crate::arrange::Spot { placement: widget.placement, title: widget.name.clone(), rect, controls }
-            })
-            .collect()
-    }
-
     fn tooltips(&self) -> Vec<(widget_core::Tooltip, egui::Rect)> {
         self.dashboard
             .tooltips()
@@ -1737,29 +1914,6 @@ impl Shell {
         let previewed = self.lift.as_ref().and_then(|lift| self.app.pages().arranged_with(lift.placement, lift.cell));
         previewed.map_or_else(|| self.app.arrangement(), |placements| app_state::layout::arranged(&placements, width, self.grid))
     }
-
-    fn semantics(&self) -> Vec<crate::access::Frame> {
-        let mut frames: Vec<crate::access::Frame> = self
-            .dashboard
-            .widgets()
-            .iter()
-            .enumerate()
-            .map(|(at, widget)| {
-                let rect = self.dashboard.shown_rect(widget);
-                let ppp = self.pixels_per_point;
-                crate::access::Frame {
-                    placement: widget.placement.0,
-                    stamp: self.dashboard.generation(),
-                    title: widget.title.clone(),
-                    rect: egui::Rect::from_min_max(egui::pos2(rect.x0 / ppp, rect.y0 / ppp), egui::pos2(rect.x1 / ppp, rect.y1 / ppp)),
-                    nodes: crate::access::nodes(&self.dashboard.semantics(at)),
-                }
-            })
-            .collect();
-        crate::access::reading_order(&mut frames);
-        frames
-    }
-
 
     fn map_folders(&self) -> crate::map::Folders {
         let folders = self.app.folders();
@@ -1791,6 +1945,55 @@ impl Shell {
         }
     }
 
+    fn follow_visual_mods(&mut self, refresh: bool) {
+        let shown = matches!(self.app.location(), Location::Map | Location::Settings(app_state::app::Section::Graphics));
+        let folders = self.app.folders();
+        let (Some(game), Some(user)) = (folders.game, folders.user) else { return };
+        let folders = crate::map_mods::Folders { game, user };
+        if !refresh && !(shown && self.visual_mods.wants(&folders)) {
+            return;
+        }
+        self.mods_asked += 1;
+        let asked = self.mods_asked;
+        self.visual_mods.ask(folders.clone(), asked);
+        let cache = self.folders.content_cache.clone();
+        let failed = folders.clone();
+        self.pool.run(
+            move || {
+                let options = content_reader_layers::ResolveOptions { game_dir: folders.game.clone(), user_dir: folders.user.clone(), cache_dir: cache };
+                let result = content_reader_layers::content::visual::installed(&options, &std::sync::atomic::AtomicBool::new(false)).map_err(|error| error.to_string());
+                Done::VisualMods { folders, asked, result }
+            },
+            move |why| Done::VisualMods { folders: failed, asked, result: Err(why) },
+        );
+    }
+
+    fn follow_game_settings(&mut self) {
+        let Some(user) = self.app.folders().user else { return };
+        if self.game_settings.read.as_ref() == Some(&user) || self.game_asked.as_ref() == Some(&user) {
+            return;
+        }
+        self.game_asked = Some(user.clone());
+        let asked = user.clone();
+        self.pool.run(
+            move || Done::GameSettings { result: dashboard_core::map_settings::read_game(&user).map_err(|error| error.to_string()), map_scale: viewer::embed::game_map_scale(&user), user },
+            move |why| Done::GameSettings { user: asked, result: Err(why.clone()), map_scale: (1.0, Some(why)) },
+        );
+    }
+
+    pub(crate) fn map_settings_of(&self, surface: MapSurface) -> dashboard_core::protocol::ResolvedMapSettings {
+        crate::map_settings::resolve(&self.game_settings.game, self.app.map_scopes(surface))
+    }
+
+    pub fn vsync(&self) -> bool {
+        self.app.settings().value().map.vsync
+    }
+
+    pub(crate) fn map_host(&self) -> crate::map::Host {
+        let map = &self.app.settings().value().map;
+        crate::map::Host { muted: map.muted, diagnostics: map.diagnostics || self.run_diagnostics }
+    }
+
     fn follow_resources(&mut self) {
         self.follow_library();
         self.bake_fact();
@@ -1802,10 +2005,8 @@ impl Shell {
 
     fn aircraft_pass(&mut self, header: Option<&crate::chrome::HeaderShown>) -> BTreeMap<String, Result<egui::TextureId, String>> {
         let in_fly_map = self.app.location() == Location::Map
-            && matches!(
-                self.app.map(MapSurface::Page).map(app_state::map::Map::state),
-                Some(app_state::map::MapView::Ready { camera, .. }) if camera.mode == app_state::map::CameraMode::Fly
-            );
+            && matches!(self.app.map_place(), Some(MapSurface::Page | MapSurface::PopOut))
+            && matches!(self.app.map().state(), app_state::map::MapView::Ready { camera, .. } if camera.mode == app_state::map::CameraMode::Fly);
         if !in_fly_map {
             self.aircraft.close();
         }
@@ -1829,7 +2030,7 @@ impl Shell {
                     let path = reader.path();
                     let choices = reader.choices.clone();
                     let replay = reader.replay().map(|(replay, _)| replay);
-                    let native = reader.native().is_some();
+                    let held = Arc::clone(&reader);
                     let cache_dir = self.folders.content_cache.clone();
                     let guard = self.guard();
                     let job_id = job.job_id;
@@ -1839,18 +2040,9 @@ impl Shell {
                     let cached_recording = job.cached_recording;
                     self.pool.run(
                         move || {
-                            let outcome = guard.check(&cache_dir).and_then(|()| if native { Err(crate::native::NO_AIRCRAFT.to_owned()) } else {
-                                crate::details::aircraft::load_catalogue(
-                                    &path,
-                                    &scope.revision,
-                                    &choices,
-                                    replay,
-                                    &game,
-                                    &user,
-                                    &cache_dir,
-                                    cached_recording,
-                                    &cancel,
-                                )
+                            let outcome = guard.check(&cache_dir).and_then(|()| match held.native() {
+                                Some(native) => crate::details::aircraft::load_reader_catalogue(native.recorded(), &scope.revision, &game, &user, &cache_dir, cached_recording, &cancel),
+                                None => crate::details::aircraft::load_catalogue(&path, &scope.revision, &choices, replay, &game, &user, &cache_dir, cached_recording, &cancel),
                             });
                             Done::Aircraft(crate::details::aircraft::JobResult { job_id, scope, outcome })
                         },
@@ -1889,7 +2081,7 @@ impl Shell {
     }
 
     fn map_settle(&mut self, sample: Option<playback_clock::Sample>) {
-        let map_ppp = self.window_ppp * map_zoom(self.app.settings().value());
+        let map_ppp = self.window_ppp * map_zoom(self.app.settings().value(), self.game_settings.map_scale);
         let frame = self.map.frame(embed::View { area: embed::Area { x: 0, y: 0, width: 1, height: 1 }, pixels_per_point: map_ppp, focused: false, sample });
         if let Some(delay) = frame.repaint {
             self.due_for("map loading for a battle", delay.as_secs_f64());
@@ -1910,10 +2102,34 @@ impl Shell {
         dashboard_core::protocol::MapOptions { country, country_slot, fog: false, picker_hidden: true, ..Default::default() }
     }
 
-    fn map_pass(&mut self, sample: Option<playback_clock::Sample>, window_focused: bool, lend: Option<&crate::details::battle::Lend>) {
+    fn map_pass(&mut self, sample: Option<playback_clock::Sample>, window_focused: bool, at: MapAt<'_>) {
         let covered = self.chrome_covered();
-        let (area, focused, sample) = match lend {
-            Some(lend) => {
+        let lend = match at {
+            MapAt::Lend(lend) => Some(lend),
+            _ => None,
+        };
+        let surface = match at {
+            MapAt::Page | MapAt::Lend(_) => Surface::Map(0),
+            MapAt::PopOut { .. } => Surface::Map(1),
+            MapAt::Tile(..) => Surface::Map(2),
+        };
+        let place = self.app.map_place().unwrap_or(MapSurface::Page);
+        let settings = self.map_settings_of(place);
+        if self.map.settings(&settings, self.map_host()).is_some() {
+            self.drain([AppEvent::Map(place, MapEvent::Retry)].into());
+        }
+        if let Some(wait) = frame_wait(self.app.settings().value().map.frame_limit, self.time - self.map_framed)
+            && lend.is_none()
+            && self.map.is_open()
+        {
+            self.due_for("map frame limit", wait);
+            return;
+        }
+        self.map_framed = self.time;
+        let zoom = map_zoom(self.app.settings().value(), self.game_settings.map_scale);
+        let mut map_ppp = self.window_ppp * zoom;
+        let (area, focused, sample) = match at {
+            MapAt::Lend(lend) => {
                 let options = self.battle_map_options();
                 if self.lent.as_ref() != Some(&(lend.id, options.clone())) {
                     let fresh = self.lent.as_ref().is_none_or(|(id, _)| *id != lend.id);
@@ -1923,15 +2139,25 @@ impl Shell {
                 let area = embed::Area { x: lend.body.x0.max(0.0) as u32, y: lend.body.y0.max(0.0) as u32, width: lend.body.width().max(1.0) as u32, height: lend.body.height().max(1.0) as u32 };
                 (area, window_focused && !covered && self.app.input().focus() == Surface::Detail(lend.id), Some(lend.sample))
             }
-            None => {
+            MapAt::Page => {
                 self.lent = None;
                 let area = pixels(self.central, self.pixels_per_point);
                 let area = embed::Area { x: area.x0 as u32, y: area.y0 as u32, width: area.width().max(1.0) as u32, height: area.height().max(1.0) as u32 };
-                self.map.fog(self.app.map_toggles(MapSurface::Page).fog);
-                (area, window_focused && !covered && matches!(self.app.input().focus(), Surface::Map(_)), sample)
+                self.map.options(&self.app.map_options(MapSurface::Page));
+                (area, window_focused && !covered && self.app.input().focus() == Surface::Map(0), sample)
+            }
+            MapAt::Tile(id, area) => {
+                self.lent = None;
+                self.map.options(&self.app.map_options(MapSurface::Widget(id)));
+                (area, window_focused && !covered && self.app.input().focus() == Surface::Map(2), sample)
+            }
+            MapAt::PopOut { area, pixels_per_point, focused } => {
+                self.lent = None;
+                map_ppp = pixels_per_point * zoom;
+                self.map.options(&app_state::map::ViewerOptions { picker_hidden: true, ..self.app.map_options(MapSurface::PopOut) });
+                (area, focused, sample)
             }
         };
-        let map_ppp = self.window_ppp * map_zoom(self.app.settings().value());
         let frame = self.map.frame(embed::View { area, pixels_per_point: map_ppp, focused, sample });
         if let Some(delay) = frame.repaint {
             self.due_for("map repaint", delay.as_secs_f64());
@@ -1942,25 +2168,63 @@ impl Shell {
             self.redraw = true;
         }
         let mut queue: VecDeque<AppEvent> = VecDeque::new();
-        if let Some(token) = frame.token {
-            queue.extend(frame.changes.into_iter().map(|change| AppEvent::Map(MapSurface::Page, MapEvent::Changed { token, generation: frame.generation, change })));
+        if let Some(scope) = self.app.map_scope(place) {
+            queue.extend(frame.changes.iter().filter_map(|change| crate::map_settings::flipped(change, &settings)).map(|change| AppEvent::MapChoice(scope.clone(), change)));
         }
+        if let Some(token) = frame.token {
+            queue.extend(frame.changes.into_iter().map(|change| AppEvent::Map(place, MapEvent::Changed { token, generation: frame.generation, change })));
+        }
+        let popped = matches!(at, MapAt::PopOut { .. });
+        let up = if popped { focused } else { !covered && window_focused };
         match frame.grab {
-            Some(on) if lend.is_none() => queue.push_back(AppEvent::Input(InputEvent::Grab { surface: Surface::Map(0), on: on && !covered && window_focused })),
+            Some(on) if lend.is_none() => queue.push_back(AppEvent::Input(InputEvent::Grab { surface, on: on && up })),
             Some(_) => {}
-            None if (covered || !window_focused) && self.app.input().grab().is_some() => queue.push_back(AppEvent::Input(InputEvent::Grab { surface: Surface::Map(0), on: false })),
+            None if !up && self.app.input().grab() == Some(surface) => queue.push_back(AppEvent::Input(InputEvent::Grab { surface, on: false })),
             None => {}
         }
-        if frame.close && focused && lend.is_none() {
+        if frame.close && focused && lend.is_none() && !popped {
             queue.push_back(AppEvent::Input(InputEvent::Focus(Surface::Chrome)));
         }
         if let Some((token, why)) = frame.failed {
-            queue.push_back(AppEvent::Map(MapSurface::Page, MapEvent::Stopped { token, why }));
+            queue.push_back(AppEvent::Map(place, MapEvent::Stopped { token, why }));
         }
         self.drain(queue);
         if frame.captured && self.app.input().grab().is_none() {
             self.map.release_input();
         }
+    }
+
+    fn compared_tracks(&self, shown: Role) -> Vec<crate::dashboard::Track> {
+        let Some(compare) = self.app.compare() else { return Vec::new() };
+        compare
+            .roles()
+            .filter(|role| *role != shown && self.readers.get(role).is_some_and(|reader| reader.native().is_some()))
+            .filter_map(|role| {
+                let (recording, branch) = self.app.campaigns().slot(role).and_then(app_state::session::Slot::shown)?;
+                Some(crate::dashboard::Track { role, recording: recording.id.clone(), revision: recording.revision.clone(), branch: branch.id, extent: branch.extent, offset: compare.offset(role) })
+            })
+            .collect()
+    }
+
+    fn compared_asks(&mut self, clock: &dashboard_engine::Clock) -> Vec<u64> {
+        let mut waits = Vec::new();
+        for crate::dashboard::Compared { role, branch, asks } in self.dashboard.compared(clock) {
+            let Some(reader) = self.readers.get(&role).map(Arc::clone) else { continue };
+            self.asked_live += 1;
+            let (ask, generation, wanted, content) = (self.asked_live, asks.generation, asks.wanted, self.folders.content_cache.clone());
+            let live = asks.asks;
+            let requests: Vec<dashboard_engine::Request> = live.iter().map(|(_, request)| request.clone()).collect();
+            let failed = move |why: String| Done::Delivered { generation, ask, deliveries: requests.into_iter().map(|request| Delivery { request, found: dashboard_engine::Found::Failed(why.clone()) }).collect() };
+            self.pool.run(move || {
+                let deliveries = match reader.live(branch, &content) {
+                    Ok(held) => io::deliver_live(&held, &live, &wanted),
+                    Err(why) => live.iter().map(|(_, request)| Delivery { request: request.clone(), found: dashboard_engine::Found::Failed(why.clone()) }).collect(),
+                };
+                Done::Delivered { generation, ask, deliveries: io::answered(&reader, deliveries) }
+            }, failed);
+            waits.push(ask);
+        }
+        waits
     }
 
     fn dashboard_pass(&mut self, sample: &playback_clock::Sample, dt: f64) {
@@ -1987,8 +2251,22 @@ impl Shell {
         }
         let countries_list = self.countries_shown().map(|((_, list), _)| Arc::clone(list));
         let player_tag = player_slot.and_then(|slot| countries_list.as_ref().and_then(|list| list.iter().find(|country| country.slot == slot).map(|country| country.tag.clone())));
+        let placements = self.app.pages().placements().to_vec();
+        let picked = match self.app.frames() {
+            app_state::frame::Frames::Open { popover: app_state::frame::Popover::Countries, placement, .. } => self.app.pages().placement(*placement).map(|placed| placed.reads),
+            _ => None,
+        };
+        let grouped: std::collections::BTreeSet<Role> = placements.iter().filter(|placement| crate::groups::wants(self.app.pages().catalogue(), placement)).map(|placement| placement.reads).chain(picked).map(|reads| self.app.role_for(reads)).collect();
+        for wanted in &grouped {
+            self.ask_groups(*wanted);
+        }
+        let held_groups: BTreeMap<Role, crate::groups::Held> = grouped.iter().filter_map(|wanted| self.groups_of(*wanted).map(|held| (*wanted, held.clone()))).collect();
+        let group_hours: Vec<Option<i32>> = placements.iter().map(|placement| self.group_hour(placement.reads, placement.time)).collect();
+        let compared = self.compared_tracks(role);
+        let native = reader.native().is_some();
+        let editing = crate::arrange::editing(&self.app).is_some();
         let shown = crate::dashboard::Shown {
-            placements: self.app.pages().placements(),
+            placements: &placements,
             page: self.app.pages().shown(),
             recording: &recording,
             role,
@@ -1997,16 +2275,16 @@ impl Shell {
             revision: self.revision,
             player: player_tag.as_deref(),
             countries: countries_list.as_ref(),
-            editing: crate::arrange::editing(&self.app).is_some(),
+            editing,
+            groups: &held_groups,
+            group_hours,
+            compared: compared.clone(),
+            native,
         };
         let followed = |placement: &app_state::layout::Placement| self.app.followed(self.app.role_for(placement.reads));
         if self.dashboard.holds(&shown, followed) {
             self.dashboard.show_held(&rects, area, arrangement.height * ppp, &mut self.renderer);
         } else {
-            let catalogue = self.app.pages().catalogue();
-            let placements = self.app.pages().placements().to_vec();
-            let mut effective_options = BTreeMap::new();
-            let mut presentations = BTreeMap::new();
             let lookup = |tag: &str| {
                 let entry = countries_list.as_ref().and_then(|list| list.iter().find(|country| country.tag == tag));
                 let name = entry.and_then(crate::header::Country::display_name).unwrap_or(tag).to_owned();
@@ -2014,59 +2292,23 @@ impl Shell {
                 let present = countries_list.as_ref().is_none_or(|list| list.is_empty() || entry.is_some());
                 (name, art, present)
             };
-            for placement in &placements {
-                let header_role = self.app.role_for(placement.reads);
-                let effective = catalogue.effective_options(placement, self.app.followed(header_role), player_tag.as_deref());
-                effective_options.insert(placement.id, effective);
-                let display_title = placement
-                    .title
-                    .as_deref()
-                    .or_else(|| crate::catalogue::find(&placement.view).map(|view| view.title))
-                    .unwrap_or(&placement.view.kind);
-                let country = match self.app.resolve_country(placement, player_tag.as_deref()).map(|resolved| resolved.bound) {
-                    Some(app_state::layout::BoundCountry::Following(tag)) => {
-                        let (name, art, present) = lookup(&tag);
-                        let label = if present { name } else { format!("{name} · Not at this date") };
-                        Some(widget_core::CountryChip { label, art: if present { art } else { None } })
-                    }
-                    Some(app_state::layout::BoundCountry::Pinned(tag)) => {
-                        let (name, art, present) = lookup(&tag);
-                        let label = if present { format!("{name} · Pinned") } else { format!("{name} · Not at this date") };
-                        Some(widget_core::CountryChip { label, art: if present { art } else { None } })
-                    }
-                    Some(app_state::layout::BoundCountry::Gone(tag)) => {
-                        let (name, _, _) = lookup(&tag);
-                        Some(widget_core::CountryChip { label: format!("{name} · Not at this date"), art: None })
-                    }
-                    Some(app_state::layout::BoundCountry::Unset) => Some(widget_core::CountryChip { label: widget_core::body::Action::ChooseCountry.label().to_owned(), art: None }),
-                    None => multi_country_chip(catalogue, placement, &lookup),
-                };
-                let time_static = catalogue.view(&placement.view).is_some_and(|entry| entry.times.len() <= 1);
-                presentations.insert(
-                    placement.id,
-                    dashboard_engine::Presentation {
-                        title: placement.title.clone(),
-                        icon: Some(crate::catalogue::icon(&placement.view).art()),
-                        country,
-                        views: crate::catalogue::switch(&placement.view, display_title),
-                        zoom: placement.zoom,
-                        editing: crate::arrange::editing(&self.app).is_some(),
-                        time_static,
-                    },
-                );
-            }
-            let unavailable = placements.iter().filter_map(|placement| catalogue.unavailable(placement).map(|why| (placement.id, why))).collect();
+            let catalogue = self.app.pages().catalogue();
+            let groups = |placement: &app_state::layout::Placement| (held_groups.get(&self.app.role_for(placement.reads)), self.group_hour(placement.reads, placement.time).unwrap_or_else(|| sample.hour()));
+            let (effective_options, presentations, unavailable, waiting) = crate::export::presented(catalogue, &placements, &followed, player_tag.as_deref(), &lookup, &groups, editing);
             let content = Content {
                 page: self.app.pages().shown().clone(),
-                placements,
+                placements: placements.clone(),
                 effective_options,
                 presentations,
                 unavailable,
+                waiting,
                 recording: recording.clone(),
                 role,
                 branch: branch.id,
                 extent: branch.extent,
                 revision: self.revision,
+                compared,
+                native,
             };
             if let Err(why) = self.dashboard.show(content, &rects, area, arrangement.height * ppp, &mut self.renderer) {
                 self.post(About::Fact(DASHBOARD.into()), why, Dismissal::ByUser);
@@ -2074,7 +2316,7 @@ impl Shell {
             }
             self.dashboard.remember(&shown, followed);
         }
-        let clock = self.dashboard.clock(sample, frame_rate(self.app.settings().value()));
+        let clock = self.dashboard.clock(sample, frame_rate(self.app.settings().value(), self.display_rate));
         let refused = match self.app.campaigns().shown_role().and_then(|role| self.bake_of(role)).map(|launch| &launch.child) {
             Some(app_state::bake::Child::Refused { why }) => Some(why.clone()),
             _ => None,
@@ -2085,6 +2327,7 @@ impl Shell {
         } else if refused.is_none() && self.refusal_offered.as_ref() == Some(&reader.id) {
             self.refusal_offered = None;
         }
+        let mut waits: Vec<u64> = Vec::new();
         if let Some(asks) = self.dashboard.asks(&clock) {
             dashboard_base::stamps::first("first ask sent");
             let (branch, content, generation, wanted) = (branch.id, self.folders.content_cache.clone(), asks.generation, asks.wanted);
@@ -2101,7 +2344,7 @@ impl Shell {
                         Ok(held) => dashboard_base::stamps::first_span("first live answer", || io::deliver_live(&held, &live, &wanted)),
                         Err(why) => unread(&live, &why),
                     };
-                    Done::Delivered { generation, ask, deliveries }
+                    Done::Delivered { generation, ask, deliveries: io::answered(&reader, deliveries) }
                 }, failed);
                 ask
             });
@@ -2116,10 +2359,12 @@ impl Shell {
                     Done::Delivered { generation, ask: 0, deliveries }
                 }, failed(0, asked));
             }
-            if let Some(ask) = live_ask {
-                let budget = self.answer_wait.unwrap_or_else(|| std::time::Duration::from_secs_f64(0.5 / frame_rate(self.app.settings().value())));
-                self.answered_in_frame(ask, budget);
-            }
+            waits.extend(live_ask);
+        }
+        waits.extend(self.compared_asks(&clock));
+        if !waits.is_empty() {
+            let budget = self.answer_wait.unwrap_or_else(|| std::time::Duration::from_secs_f64(0.5 / frame_rate(self.app.settings().value(), self.display_rate)));
+            self.answered_in_frame(&waits, budget);
         }
         let damaged: VecDeque<AppEvent> = self.dashboard.take_damaged().iter().map(|damage| AppEvent::Damaged { role, revision: revision.clone(), branch: branch.id, part: crate::bake::part(damage) }).collect();
         self.drain(damaged);
@@ -2141,11 +2386,11 @@ impl Shell {
             }, move |why| panicked("progress", why, Done::Progressed { generation, role, revision: failed_revision, recording: failed, branch, progress: Vec::new(), baked: true, ended: false, measured: 0 }));
         }
         let interval = if clock.playing && clock.speed > 0.0 { (1.0 / clock.speed) as f32 } else { f32::INFINITY };
-        let reduced = self.app.settings().value().appearance.motion == app_state::settings::Motion::Reduced;
+        let reduced = self.look.reduced;
         let fades = if dt > 0.0 && !reduced { app_harness::family_page::fades(&self.tokens, interval) } else { scene_marks::Fades::NONE };
         let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.art);
         self.passes.end(Pass::Dashboard);
-        let budget = crate::dashboard::update_budget(frame_rate(self.app.settings().value()), self.passes.frame_ns());
+        let budget = crate::dashboard::update_budget(frame_rate(self.app.settings().value(), self.display_rate), self.passes.frame_ns());
         let updated = self.dashboard.update(&cx, &clock, dt as f32, fades, reduced, budget, &mut self.renderer);
         self.passes.end(Pass::Update);
         if let Err(why) = updated {
@@ -2153,7 +2398,7 @@ impl Shell {
         }
     }
 
-    fn draw(&mut self, target: &wgpu::Texture, map: bool, analytics: bool) {
+    fn draw(&mut self, target: &wgpu::Texture, map_clip: Option<crate::headless::draw::PixelClip>, analytics: bool) {
         use crate::details::Pane;
         use crate::details::battle::{Body, Pass};
         use crate::headless::draw::{DrawLayout, DrawPasses, DrawTarget, PixelClip, PreparedPass};
@@ -2162,12 +2407,16 @@ impl Shell {
         let shown = self.details_shown();
         let windows = if shown { self.details.order(self.app.details(), size) } else { Vec::new() };
         let leader_windows = if shown { self.leaders.order(self.app.details(), size) } else { Vec::new() };
+        let table_windows = if shown { self.tables.order(self.app.details(), size) } else { Vec::new() };
+        let army_windows = if shown { self.army.order(self.app.details(), size) } else { Vec::new() };
         let lent = self.lent.as_ref().map(|(id, _)| *id).filter(|_| shown);
-        let central = self.central_pixels();
         let ppp = self.pixels_per_point;
         let order: Vec<app_state::details::DetailId> = if shown { self.app.details().windows().iter().map(|window| window.id).collect() } else { Vec::new() };
         let mut slot: Option<&mut crate::map::MapView> = Some(&mut self.map);
-        let map_pass: Option<(&mut dyn PreparedPass, _)> = if map && lent.is_none() { slot.take().map(|map| (map as &mut dyn PreparedPass, central)) } else { None };
+        let map_pass: Option<(&mut dyn PreparedPass, _)> = match map_clip {
+            Some(clip) if lent.is_none() => slot.take().map(|map| (map as &mut dyn PreparedPass, Some(clip))),
+            _ => None,
+        };
         let battle_panes = if shown { self.battles.panes(self.app.details(), size, lent) } else { Vec::new() };
         let mut passes: Vec<(app_state::details::DetailId, Pass<'_>)> = Vec::new();
         let mut lent_pass: Option<(app_state::details::DetailId, Lent<'_>)> = None;
@@ -2201,7 +2450,7 @@ impl Shell {
         for id in order {
             if let Some((_, widget, clip)) = windows.iter().find(|(window, ..)| *window == id) {
                 panes.push(Pane::Rows(*widget, *clip));
-            } else if let Some((_, widget, clip)) = leader_windows.iter().find(|(window, ..)| *window == id) {
+            } else if let Some((_, widget, clip)) = leader_windows.iter().chain(&table_windows).chain(&army_windows).find(|(window, ..)| *window == id) {
                 panes.push(Pane::Rows(*widget, *clip));
             } else if let Some((widget, clip, body)) = frames.remove(&id) {
                 let body = body.and_then(|body| match pass_of.remove(&id) {
@@ -2220,6 +2469,108 @@ impl Shell {
         if let Err(why) = drawn {
             self.post(About::Fact(FRAME.into()), format!("The frame couldn’t be drawn: {why:?}"), Dismissal::ByUser);
         }
+    }
+
+    fn map_clip(&self) -> Option<crate::headless::draw::PixelClip> {
+        match self.app.map_place()? {
+            MapSurface::Page if self.app.location() == Location::Map => self.central_pixels(),
+            MapSurface::Widget(id) if self.app.location() == Location::Analytics => {
+                let body = self.dashboard.map_body(id)?;
+                let view = pixels(self.central, self.pixels_per_point);
+                let (x0, y0, x1, y1) = (body.x0.max(view.x0).max(0.0), body.y0.max(view.y0).max(0.0), body.x1.min(view.x1), body.y1.min(view.y1));
+                (x1 - x0 >= 1.0 && y1 - y0 >= 1.0).then(|| crate::headless::draw::PixelClip { x: x0 as u32, y: y0 as u32, width: (x1 - x0) as u32, height: (y1 - y0) as u32 })
+            }
+            _ => None,
+        }
+    }
+
+    fn tile_area(&self, id: app_state::layout::PlacementId) -> Option<embed::Area> {
+        let body = self.dashboard.map_body(id)?;
+        (body.width() >= 1.0 && body.height() >= 1.0).then(|| embed::Area { x: body.x0.max(0.0) as u32, y: body.y0.max(0.0) as u32, width: body.width() as u32, height: body.height() as u32 })
+    }
+
+    fn tile_sample(&self, id: app_state::layout::PlacementId, sample: playback_clock::Sample) -> playback_clock::Sample {
+        let time = self.app.pages().placement(id).map(|placement| placement.time);
+        let last = self.app.campaigns().shown().map(|(_, branch)| branch.extent.last);
+        crate::popout::tile_sample(sample, time, last)
+    }
+
+    fn follow_map_tiles(&mut self) {
+        for tile in self.dashboard.map_tiles() {
+            let body = crate::popout::tile_body(self.app.map_shows(MapSurface::Widget(tile)), self.app.map().state(), self.app.map().closed());
+            self.dashboard.set_map_body(tile, body);
+        }
+    }
+
+    pub fn take_popout(&mut self) -> Vec<app_state::map::PopOutEffect> {
+        std::mem::take(&mut self.popout_asks)
+    }
+
+    pub fn popout_reply(&mut self, event: app_state::map::PopOutEvent) {
+        self.drain([AppEvent::PopOut(event)].into());
+        self.redraw = true;
+    }
+
+    pub fn popout_awaits(&self, token: Token) -> bool {
+        app_state::Machine::awaiting(self.app.popout()).contains(&token)
+    }
+
+    pub fn grab_in_popout(&self) -> bool {
+        self.app.input().grab() == Some(Surface::Map(1))
+    }
+
+    pub fn popout_turn(&mut self, frame: crate::popout::PopOutFrame, texture: Option<&wgpu::Texture>) -> crate::popout::PopOutOutput {
+        use crate::headless::draw::{DrawLayout, DrawPasses, DrawTarget, Layer, PixelClip};
+        if self.app.map_place() != Some(MapSurface::PopOut) || frame.size[0] == 0 || frame.size[1] == 0 {
+            return crate::popout::PopOutOutput::default();
+        }
+        let _in = InFrame::enter();
+        let zoom = map_zoom(self.app.settings().value(), self.game_settings.map_scale);
+        let open = self.map.is_open();
+        let mut plate_events = Vec::new();
+        for event in frame.events {
+            if open {
+                self.map.input(in_map_points(event, 1.0 / zoom));
+            } else {
+                plate_events.push(event);
+            }
+        }
+        let area = embed::Area { x: 0, y: 0, width: frame.size[0], height: frame.size[1] };
+        self.map_pass(self.app.sample(), frame.focused, MapAt::PopOut { area, pixels_per_point: frame.pixels_per_point, focused: frame.focused });
+        let kit = self.chrome.kit().clone();
+        let chrome = self.popout_chrome.get_or_insert_with(|| Chrome::new(self.gpu.device(), self.gpu.format, &kit.tokens, &FamilyStyles::at(Scale::new(1.0).expect("a unit scale")), kit.reduced));
+        let plate = crate::chrome::PopOutShown {
+            map: (!self.app.map().closed()).then(|| self.app.map().state()),
+            loading: crate::popout::busy_over(self.app.map_place(), self.map.loading()) == Some(MapSurface::PopOut),
+            access: self.map.access().map(|(tree, ppp)| crate::access::MapTree { tree, scale: ppp / frame.pixels_per_point }),
+        };
+        let out = chrome.run_popout(&plate, plate_events, frame.size, frame.pixels_per_point, frame.focused);
+        for act in out.acts {
+            match act {
+                Act::RetryMap => self.act(AppEvent::Map(MapSurface::PopOut, MapEvent::Retry)),
+                Act::App(event) => self.act(*event),
+                _ => {}
+            }
+        }
+        let mut output = crate::popout::PopOutOutput { platform: Some(out.platform), drawn: false };
+        if let Some(texture) = texture.filter(|_| frame.visible) {
+            let (device, queue) = (self.gpu.map.device.clone(), self.gpu.map.queue.clone());
+            let full = PixelClip { x: 0, y: 0, width: frame.size[0], height: frame.size[1] };
+            let mut layers: Vec<Layer<'_>> = Vec::new();
+            if open {
+                layers.push(Layer::Map { pass: &mut self.map, clip: Some(full) });
+            }
+            if let Some(chrome) = self.popout_chrome.as_mut() {
+                layers.push(Layer::Chrome(chrome));
+            }
+            let passes = DrawPasses { canvas_clear: Some(self.tokens.colour(scene_style::ColourRole::SurfaceCanvas)), renderers: Vec::new(), layers };
+            let drawn = DrawLayout::screen(frame.size, frame.pixels_per_point).and_then(|layout| crate::headless::draw::draw_frame(&device, &queue, &DrawTarget { texture, layout, frame: app_harness::capture::FrameKey::screen(self.counts.frames) }, passes));
+            match drawn {
+                Ok(_) => output.drawn = true,
+                Err(why) => self.post(About::Fact(FRAME.into()), format!("The pop-out map couldn’t be drawn: {why:?}"), Dismissal::ByUser),
+            }
+        }
+        output
     }
 
     fn central_pixels(&self) -> Option<crate::headless::draw::PixelClip> {
@@ -2644,20 +2995,226 @@ impl Shell {
                     self.revision,
                     |window, held| crate::details::leaders::plan_pin(&held.subject, held.following, held.hour, window.from, window_shown, shown, pages),
                 )
-            });
+            })
+            .and_then(|()| self.tables.sync(self.app.details(), view, &mut self.renderer, &self.tokens, &self.styles.chrome, &*self.text, &self.art, self.pixels_per_point, self.revision))
+            .and_then(|()| self.army.sync(self.app.details(), view, &mut self.renderer, &self.tokens, &self.styles, &*self.text, &self.art, self.pixels_per_point, self.revision));
         if let Err(why) = synced {
             self.post(About::Fact(FRAME.into()), format!("A detail window couldn’t be drawn: {why}"), Dismissal::ByUser);
         }
     }
 
     pub fn detail_census(&self) -> crate::details::Census {
-        let (rows, battles, games, leaders) = (self.details.census(), self.battles.census(), self.games.census(), self.leaders.census());
+        let (rows, battles, games, leaders, tables, army) = (self.details.census(), self.battles.census(), self.games.census(), self.leaders.census(), self.tables.census(), self.army.census());
         crate::details::Census {
-            windows: rows.windows + battles.windows + games.windows + leaders.windows,
-            targets: rows.targets + battles.targets + games.targets + leaders.targets,
-            gpu_bytes: rows.gpu_bytes + battles.gpu_bytes + games.gpu_bytes + leaders.gpu_bytes,
-            cpu_bytes: rows.cpu_bytes + battles.cpu_bytes + games.cpu_bytes + leaders.cpu_bytes,
+            windows: rows.windows + battles.windows + games.windows + leaders.windows + tables.windows + army.windows,
+            targets: rows.targets + battles.targets + games.targets + leaders.targets + tables.targets + army.targets,
+            gpu_bytes: rows.gpu_bytes + battles.gpu_bytes + games.gpu_bytes + leaders.gpu_bytes + tables.gpu_bytes + army.gpu_bytes,
+            cpu_bytes: rows.cpu_bytes + battles.cpu_bytes + games.cpu_bytes + leaders.cpu_bytes + tables.cpu_bytes + army.cpu_bytes,
         }
+    }
+
+    fn tables_pass(&mut self) {
+        if !self.details_shown() {
+            return;
+        }
+        let branch = self.app.campaigns().shown().map(|(_, branch)| branch.id);
+        let native = self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role)).and_then(|reader| reader.native());
+        let handle = |_: &app_state::details::Window| native.zip(branch).and_then(|(native, branch)| native.live(branch).ok()).and_then(|live| crate::details::reading::Handle::over(&live));
+        let mut retired = Vec::new();
+        let jobs = self.tables.follow(self.app.details(), &mut retired, &handle);
+        for widget in retired {
+            let _ = self.renderer.remove_widget(widget);
+        }
+        for job in jobs {
+            let refused = job.refusal();
+            self.pool.run(move || Done::TableWindow(job.run()), move |why| Done::TableWindow(refused(why)));
+        }
+    }
+
+    fn table_effects(&mut self, id: app_state::details::DetailId, effects: Vec<crate::details::table_windows::Effect>) {
+        use crate::details::table_windows::Effect;
+        for effect in effects {
+            match effect {
+                Effect::Raise => {
+                    for popup in self.app.details().windows().iter().filter(|window| window.fit == app_state::details::Fit::Popup && window.id != id).map(|window| window.id).collect::<Vec<_>>() {
+                        self.act(AppEvent::Details(DetailsEvent::Close(popup)));
+                    }
+                    self.act(AppEvent::Details(DetailsEvent::Raise(id)));
+                }
+                Effect::Close => self.act(AppEvent::Details(DetailsEvent::Close(id))),
+                Effect::Escape => self.act(AppEvent::Details(DetailsEvent::Escape)),
+                Effect::ToChrome => self.act(AppEvent::Input(InputEvent::Focus(Surface::Chrome))),
+                Effect::Home => self.act(AppEvent::Details(DetailsEvent::Home(id))),
+                Effect::Grab => self.routing.drag = self.routing.pointer.map(|at| (id, at)),
+                Effect::Release => self.routing.drag = None,
+                Effect::Drag { dx, dy } => {
+                    if let Some((dragged, from)) = self.routing.drag.filter(|(dragged, _)| *dragged == id) {
+                        self.routing.drag = Some((dragged, from + egui::vec2(dx, dy)));
+                    }
+                    self.act(AppEvent::Details(DetailsEvent::Drag { id, dx, dy }));
+                }
+            }
+        }
+        self.redraw = true;
+    }
+
+    fn army_pass(&mut self) {
+        if !self.details_shown() {
+            return;
+        }
+        let playhead = self.app.sample().map(|sample| sample.hour());
+        for want in self.army.follow(self.app.details(), playhead, &mut self.renderer) {
+            self.read_army(want);
+        }
+    }
+
+    fn read_army(&mut self, want: crate::details::army::Wanted) {
+        let Some(role) = self.app.campaigns().shown_role() else { return };
+        let Some((_, branch)) = self.app.campaigns().shown() else { return };
+        let Some(reader) = self.readers.get(&role).map(Arc::clone) else { return };
+        let (id, ticket, kind, branch_id, held) = (want.id, want.ticket, want.kind, branch.id, self.army.live_of(want.id));
+        self.pool.run(
+            move || {
+                let live = match held {
+                    Some(live) => Ok(live),
+                    None => reader.native().ok_or_else(|| crate::native::NOT_BAKED.to_owned()).and_then(|native| native.live(branch_id)).and_then(|live| crate::details::reading::Handle::over(&live).map(Arc::new).ok_or_else(|| crate::native::NOT_BAKED.to_owned())),
+                };
+                match live {
+                    Ok(live) => Done::ArmyDetail { id, ticket, result: crate::details::army::read_detail(live.live(), &kind), live: Some(live) },
+                    Err(why) => Done::ArmyDetail { id, ticket, result: app_state::details::Read::Failed(why), live: None },
+                }
+            },
+            move |why| Done::ArmyDetail { id, ticket, result: app_state::details::Read::Failed(why), live: None },
+        );
+    }
+
+    fn press_army(&mut self, id: app_state::details::DetailId, hit: crate::details::army::Hit) {
+        use crate::details::army::Hit;
+        match hit {
+            Hit::Close => self.act(AppEvent::Details(DetailsEvent::Close(id))),
+            Hit::Follow => {
+                let playhead = self.app.sample().map(|sample| sample.hour());
+                self.army.toggle_follow(id, playhead);
+                self.act(AppEvent::Details(DetailsEvent::Raise(id)));
+            }
+            Hit::Scope => {
+                self.army.toggle_scope(id);
+                self.act(AppEvent::Details(DetailsEvent::Raise(id)));
+            }
+            Hit::Measure(measure) => {
+                self.army.set_size_measure(id, measure);
+                self.act(AppEvent::Details(DetailsEvent::Raise(id)));
+            }
+            Hit::Retry => {
+                self.army.retry(id);
+                self.act(AppEvent::Details(DetailsEvent::Raise(id)));
+            }
+            Hit::Title | Hit::Body => self.act(AppEvent::Details(DetailsEvent::Raise(id))),
+        }
+        self.redraw = true;
+    }
+
+    fn table_input(&mut self, id: app_state::details::DetailId, event: &egui::Event) {
+        let dragging = self.routing.drag.filter(|(dragged, _)| *dragged == id).map(|(_, from)| from);
+        let effects = self.tables.input(self.app.details(), id, event, self.pixels_per_point, self.styles.chrome.detail_row_height, dragging);
+        self.table_effects(id, effects);
+    }
+
+    fn army_hit(&self, id: app_state::details::DetailId, px: [f32; 2]) -> Option<crate::details::army::Hit> {
+        self.army.at(self.app.details(), px).filter(|(_, over, _)| *over == id).map(|(_, _, hit)| hit)
+    }
+
+    fn army_input(&mut self, id: app_state::details::DetailId, event: &egui::Event) {
+        use crate::details::army::Hit;
+        let ppp = self.pixels_per_point;
+        let px = |at: egui::Pos2| [at.x * ppp, at.y * ppp];
+        match event {
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, .. } => {
+                self.act(AppEvent::Details(DetailsEvent::Raise(id)));
+                let hit = self.army_hit(id, px(*pos));
+                self.army_pressed = hit.map(|hit| (id, hit));
+                if hit == Some(Hit::Title) {
+                    self.routing.drag = Some((id, *pos));
+                }
+            }
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, .. } => {
+                self.routing.drag = None;
+                let hit = self.army_hit(id, px(*pos));
+                if let Some((pressed, at)) = self.army_pressed.take()
+                    && pressed == id
+                    && hit == Some(at)
+                    && !matches!(at, Hit::Title | Hit::Body)
+                {
+                    self.press_army(id, at);
+                }
+            }
+            egui::Event::PointerMoved(at) => {
+                if let Some((dragged, from)) = self.routing.drag
+                    && dragged == id
+                {
+                    let delta = *at - from;
+                    self.routing.drag = Some((id, *at));
+                    self.act(AppEvent::Details(DetailsEvent::Drag { id, dx: delta.x, dy: delta.y }));
+                    self.redraw = true;
+                }
+            }
+            egui::Event::MouseWheel { unit, delta, .. } => {
+                let step = self.styles.chrome.dossier_scroll_step;
+                let by = match unit {
+                    egui::MouseWheelUnit::Point => -delta.y * ppp,
+                    egui::MouseWheelUnit::Line => -delta.y * step,
+                    egui::MouseWheelUnit::Page => -delta.y * self.app.details().window(id).map_or(step, |window| window.rect.h * ppp),
+                };
+                self.army.scroll_by(id, by);
+                self.redraw = true;
+            }
+            egui::Event::Key { key, pressed: true, modifiers, .. } => self.army_key(id, *key, *modifiers),
+            _ => {}
+        }
+    }
+
+    fn army_key(&mut self, id: app_state::details::DetailId, key: egui::Key, modifiers: egui::Modifiers) {
+        use crate::details::army::Hit;
+        use egui::Key;
+        let nudge = app_state::details::NUDGE;
+        let step = self.styles.chrome.dossier_scroll_step;
+        let focus = self.army.get(id).and_then(|held| held.focus);
+        match key {
+            Key::Escape => self.act(AppEvent::Details(DetailsEvent::Escape)),
+            Key::Tab => {
+                let inside = self.army.get_mut(id).is_some_and(|held| held.focus_next(modifiers.shift));
+                if !inside {
+                    self.act(AppEvent::Input(InputEvent::Focus(Surface::Chrome)));
+                }
+            }
+            Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown if modifiers.ctrl => {
+                let (dx, dy) = match key {
+                    Key::ArrowLeft => (-nudge, 0.0),
+                    Key::ArrowRight => (nudge, 0.0),
+                    Key::ArrowUp => (0.0, -nudge),
+                    _ => (0.0, nudge),
+                };
+                self.act(AppEvent::Details(DetailsEvent::Drag { id, dx, dy }));
+            }
+            Key::Home if modifiers.ctrl => self.act(AppEvent::Details(DetailsEvent::Home(id))),
+            Key::ArrowDown => {
+                self.army.scroll_by(id, step);
+            }
+            Key::ArrowUp => {
+                self.army.scroll_by(id, -step);
+            }
+            Key::Home => self.army.scroll_to(id, 0.0),
+            Key::End => {
+                self.army.scroll_by(id, f32::MAX / 4.0);
+            }
+            Key::Enter | Key::Space => {
+                if let Some(hit) = focus.filter(|hit| !matches!(hit, Hit::Title | Hit::Body)) {
+                    self.press_army(id, hit);
+                }
+            }
+            _ => {}
+        }
+        self.redraw = true;
     }
 
     fn leaders_pass(&mut self) {
@@ -2670,17 +3227,42 @@ impl Shell {
         }
     }
 
+    fn reader_windows_pass(&mut self) {
+        let Some(role) = self.app.campaigns().shown_role() else { return };
+        let Some((_, branch)) = self.app.campaigns().shown() else { return };
+        let Some(reader) = self.readers.get(&role).map(Arc::clone) else { return };
+        let branch = branch.id;
+        for job in self.reader_windows.follow(self.app.details()) {
+            let reader = Arc::clone(&reader);
+            let (id, ticket, hour) = (job.id, job.ticket, job.hour);
+            let title = crate::details::reader::title(&job.endpoint).unwrap_or_default();
+            self.pool.run(
+                move || {
+                    let (handle, facts) = crate::details::reader::run(&job, || reader.native().ok_or_else(|| crate::details::reader::NO_READER.to_owned())?.live(branch));
+                    Done::ReaderWindow { id, ticket, handle, facts }
+                },
+                move |why| Done::ReaderWindow { id, ticket, handle: None, facts: crate::details::reader::missing(title, hour, &why) },
+            );
+        }
+    }
+
     fn read_leader(&mut self, want: crate::details::leaders::Wanted) {
         let Some(role) = self.app.campaigns().shown_role() else { return };
         let Some((_, branch)) = self.app.campaigns().shown() else { return };
         let Some(reader) = self.readers.get(&role).map(Arc::clone) else { return };
         let (id, ticket, subject, hour, branch_id) = (want.id, want.ticket, want.subject, want.hour, branch.id);
+        let live = reader.native().and_then(|native| self.leaders.reading(id, branch_id, || native.window_live(branch_id)));
         self.pool.run(
             move || {
-                let result = match reader.store(branch_id) {
-                    Ok(Some(store)) => crate::details::leaders::read_dossier(&store, &subject, hour),
-                    Ok(None) => app_state::details::Read::Failed(crate::details::leaders::NOT_BAKED.to_owned()),
-                    Err(why) => app_state::details::Read::Failed(why.to_string()),
+                use crate::details::leaders::{Source, read_dossier};
+                let result = match live {
+                    Some(Ok(live)) => read_dossier(Source::Reader(&live), &subject, hour),
+                    Some(Err(why)) => app_state::details::Read::Failed(why),
+                    None => match reader.store(branch_id) {
+                        Ok(Some(store)) => read_dossier(Source::Prepared(&store), &subject, hour),
+                        Ok(None) => app_state::details::Read::Failed(crate::details::leaders::NOT_BAKED.to_owned()),
+                        Err(why) => app_state::details::Read::Failed(why.to_string()),
+                    },
                 };
                 Done::LeaderDossier { id, ticket, result }
             },
@@ -2856,11 +3438,16 @@ impl Shell {
 
     fn withheld_details(&self) -> &'static [&'static str] {
         let native = self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role)).is_some_and(|reader| reader.native().is_some());
-        crate::details::withheld(native)
+        crate::details::withheld_from_rows(native)
     }
 
     fn open_detail(&mut self, placement: Option<app_state::layout::PlacementId>, open: widget_core::family::Open) {
         let (endpoint, subject) = (open.endpoint.0.to_string(), open.subject.0.to_string());
+        let native = self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role)).is_some_and(|reader| reader.native().is_some());
+        if !native && crate::details::army::is_size_endpoint(&endpoint) {
+            self.show_country(native_land::detail::army_size::tag_of_subject(&subject));
+            return;
+        }
         let Some(spec) = crate::details::spec(&endpoint).filter(|_| !self.withheld_details().contains(&endpoint.as_str())) else {
             self.post(About::NotBuilt(format!("detail:{endpoint}")), crate::details::not_built(&endpoint, &subject), Dismissal::ByUser);
             return;
@@ -2913,8 +3500,10 @@ impl Shell {
             (Some(facts), _, _) => facts.title.clone(),
             (None, Some(title), _) => title.to_owned(),
             (None, None, crate::details::leaders::DETAIL) => crate::details::leaders::TITLE.to_owned(),
-            (None, None, _) => crate::details::game::title(&endpoint).map_or_else(|| subject.clone(), str::to_owned),
+            (None, None, crate::details::army::SIZE_DETAIL) => crate::details::army::SIZE_TITLE.to_owned(),
+            (None, None, _) => crate::details::game::title(&endpoint).or_else(|| crate::details::table_windows::title(&endpoint)).or_else(|| crate::details::reader::title(&endpoint)).map_or_else(|| subject.clone(), str::to_owned),
         };
+        let branch_last = branch.extent.last;
         let opening = app_state::details::Opening { endpoint: endpoint.clone(), subject: subject.clone(), title, from, source, size: spec.size, fit: spec.fit, shown, hour, stamp: self.dashboard.generation(), parent: None, pauses: spec.pauses, playing: false };
         self.act(AppEvent::Details(DetailsEvent::Open(opening)));
         if let Some(follow) = leader_follow
@@ -2922,10 +3511,22 @@ impl Shell {
         {
             self.leaders.set_initial_follow(window.id, follow);
         }
+        if crate::details::army::is_size_endpoint(&endpoint)
+            && let Some(window) = self.app.details().windows().iter().find(|window| window.endpoint == endpoint && window.subject == subject && window.hour == hour)
+        {
+            let (playing, playhead) = sample.map_or((false, hour), |s| (s.playing, s.hour()));
+            let opening = crate::details::army::plan_size_open(placement.and_then(|p| self.app.pages().placement(p)), hour, playing, playhead, branch_last);
+            self.army.set_initial_size(window.id, opening);
+        }
         if let Some(facts) = facts
             && let Some(window) = self.app.details().windows().iter().find(|window| window.endpoint == endpoint && window.subject == subject && window.hour == hour)
         {
             self.details.adopt(window.id, facts);
+        }
+        if crate::details::reader::kind(&endpoint).is_some()
+            && let Some(window) = self.app.details().windows().iter().find(|window| window.endpoint == endpoint && window.subject == subject && window.hour == hour)
+        {
+            self.details.adopt(window.id, Arc::new(crate::details::reader::busy(&window.title, hour)));
         }
         self.redraw = true;
     }
@@ -3222,11 +3823,16 @@ impl Shell {
             return Surface::Detail(id);
         }
         match self.app.location() {
-            Location::Map if self.map.is_open() => Surface::Map(0),
+            Location::Map if self.map.is_open() && self.app.map_place() == Some(MapSurface::Page) => Surface::Map(0),
             Location::Analytics if crate::arrange::editing(&self.app).is_some() || self.dashboard.widgets().is_empty() => Surface::Chrome,
             Location::Analytics if self.app.campaigns().shown().is_some() => {
                 let px = [at.x * self.pixels_per_point, at.y * self.pixels_per_point];
-                self.dashboard.widget_at(px).and_then(|index| self.dashboard.widgets().get(index)).map_or(Surface::Dashboard, |widget| Surface::Widget(widget.placement))
+                let over = self.dashboard.widget_at(px).and_then(|index| self.dashboard.widgets().get(index));
+                match over {
+                    Some(widget) if self.map.is_open() && self.app.map_place() == Some(MapSurface::Widget(widget.placement)) && self.dashboard.map_body(widget.placement).is_some_and(|body| body.contains(scene_marks::Point::new(px[0], px[1]))) => Surface::Map(2),
+                    Some(widget) => Surface::Widget(widget.placement),
+                    None => Surface::Dashboard,
+                }
             }
             Location::Map | Location::Analytics | Location::Settings(_) => Surface::Chrome,
         }
@@ -3238,7 +3844,9 @@ impl Shell {
         let battles = self.battles.at(details, px).map(|(index, id, _)| (index, id));
         let games = self.games.at(details, px).map(|(index, id, _)| (index, id));
         let leaders = self.leaders.at(details, px).map(|(index, id, _)| (index, id));
-        rows.into_iter().chain(battles).chain(games).chain(leaders).max_by_key(|(index, _)| *index).map(|(_, id)| id)
+        let tables = self.tables.at(details, px);
+        let army = self.army.at(details, px).map(|(index, id, _)| (index, id));
+        rows.into_iter().chain(battles).chain(games).chain(leaders).chain(tables).chain(army).max_by_key(|(index, _)| *index).map(|(_, id)| id)
     }
 
     fn deliver(&mut self, to: Surface, event: egui::Event) {
@@ -3264,8 +3872,13 @@ impl Shell {
         }
         match to {
             Surface::Chrome | Surface::Text(_) => self.routing.chrome.push(event),
-            Surface::Map(_) => {
-                if self.app.location() == Location::Map {
+            Surface::Map(n) => {
+                let here = match self.app.map_place() {
+                    Some(MapSurface::Page) => n == 0 && self.app.location() == Location::Map,
+                    Some(MapSurface::Widget(_)) => n == 2 && self.app.location() == Location::Analytics,
+                    _ => false,
+                };
+                if here {
                     let event = in_map_points(event, self.map_points());
                     self.map.input(event);
                 }
@@ -3276,6 +3889,8 @@ impl Shell {
             Surface::Detail(id) if self.battles.has(id) => self.battle_input(id, &event),
             Surface::Detail(id) if self.games.has(id) => self.game_input(id, &event),
             Surface::Detail(id) if self.leaders.has(id) => self.leader_input(id, &event),
+            Surface::Detail(id) if self.tables.has(id) => self.table_input(id, &event),
+            Surface::Detail(id) if self.army.has(id) => self.army_input(id, &event),
             Surface::Detail(id) => self.detail_input(id, &event),
         }
     }
@@ -3414,7 +4029,16 @@ impl Shell {
             self.chrome.scroll_by(-delta.y * per);
         }
         self.redraw = true;
+        self.keep_table();
         self.intents(from, intents);
+    }
+
+    fn keep_table(&mut self) {
+        let Some((placement, saved)) = self.dashboard.take_kept() else { return };
+        let chosen = crate::table_choices::chosen(&saved);
+        if self.app.pages().placement(placement).is_some_and(|held| *held.table != chosen) {
+            self.act(AppEvent::Frames(app_state::frame::FramesEvent::Set(placement, app_state::layout::Change::Table(chosen))));
+        }
     }
 
     fn scroll_key(&mut self, key: egui::Key) {
@@ -3434,12 +4058,27 @@ impl Shell {
         }
     }
 
+    fn show_country(&mut self, tag: &str) {
+        if let Some(role) = self.app.campaigns().shown_role() {
+            let found = self.countries_shown().and_then(|((_, list), _)| list.iter().find(|country| country.tag == tag).map(|country| country.slot));
+            match found {
+                Some(slot) => self.act(AppEvent::Header(role, app_state::country::HeaderEvent::Pick { tag: tag.to_owned(), slot })),
+                None => self.post(About::Fact(crate::header::HEADER.into()), format!("{tag} isn’t in this recording at this date."), Dismissal::ByUser),
+            }
+        }
+    }
+
     fn intents(&mut self, from: Option<usize>, intents: Vec<widget_core::Intent>) {
         use app_state::frame::FramesEvent;
         let placement = from.and_then(|at| self.dashboard.widgets().get(at)).map(|widget| widget.placement);
+        let tile = placement.filter(|placement| self.dashboard.map_tiles().contains(placement));
         for intent in intents {
             if self.trace {
                 self.intents.push(format!("{intent:?}"));
+            }
+            if let Some(event) = tile.and_then(|tile| crate::popout::tile_act(tile, self.app.map_shows(MapSurface::Widget(tile)), &intent)) {
+                self.act(event);
+                continue;
             }
             match classify_intent(intent) {
                 IntentAction::Seek(hour) => self.act(AppEvent::Playback(app_state::playback::PlaybackEvent::Seek(hour))),
@@ -3447,17 +4086,7 @@ impl Shell {
                     self.chrome.context().copy_text(text.clone());
                     self.copied = Some(text);
                 }
-                IntentAction::ShowCountry(tag) => {
-                    if let Some(role) = self.app.campaigns().shown_role() {
-                        let found = self
-                            .countries_shown()
-                            .and_then(|((_, list), _)| list.iter().find(|country| country.tag == &*tag).map(|country| country.slot));
-                        match found {
-                            Some(slot) => self.act(AppEvent::Header(role, app_state::country::HeaderEvent::Pick { tag: tag.to_string(), slot })),
-                            None => self.post(About::Fact(crate::header::HEADER.into()), format!("{tag} isn’t in this recording at this date."), Dismissal::ByUser),
-                        }
-                    }
-                }
+                IntentAction::ShowCountry(tag) => self.show_country(&tag),
                 IntentAction::OpenDetail(open) => self.open_detail(placement, open),
                 IntentAction::Menu { at, hour } => match (placement, hour) {
                     (Some(placement), Some(hour)) => self.open_menu(placement, at, hour),
@@ -3566,6 +4195,199 @@ impl Shell {
         self.pool.run(move || Done::Backdrop { result: crate::theme_file::image_state(&data, &name, largest), name }, move |why| Done::Backdrop { name: failed, result: Err(why) });
     }
 
+    fn export_inputs(&self, job: &app_state::export::Job) -> Result<crate::export::Inputs, String> {
+        let role = self.app.campaigns().shown_role().unwrap_or(Role(0));
+        let chosen = crate::export::Chosen {
+            pages: self.app.pages(),
+            settings: self.app.settings().value(),
+            mode: self.look.mode,
+            follow: crate::export::Follow::of(self.app.followed(role)),
+            player: self.app.campaigns().shown().and_then(|(recording, _)| recording.player_slot),
+            role,
+            grid: self.grid,
+            overwrite: crate::publish::Overwrite::Confirmed,
+            profile: video_export::schedule::frame_plan::ValidationProfile::Gui,
+            folders: self.app.folders(),
+            map: self.map_settings_of(MapSurface::Page),
+        };
+        crate::export::Inputs::of(job, &chosen)
+    }
+
+    fn export_reader(&self, job: &app_state::export::Job) -> Option<Arc<Reader>> {
+        self.readers.values().find(|reader| reader.id == job.recording).map(Arc::clone)
+    }
+
+    fn export_effect(&mut self, effect: ExportEffect, queue: &mut VecDeque<AppEvent>) {
+        match effect {
+            ExportEffect::Pick { token, name, output } => {
+                let title = match output {
+                    app_state::export::Output::Video => crate::export::dialog::TITLE_VIDEO,
+                    app_state::export::Output::Picture => crate::export::dialog::TITLE_PICTURE,
+                };
+                self.pool.run(move || Done::ExportPicked { token, path: crate::io::pick_media(title, &name, output.extension()) }, move |why| panicked("file picker", why, Done::ExportPicked { token, path: None }));
+            }
+            ExportEffect::RenderPreview { token, job } => {
+                let (inputs, reader) = match (self.export_inputs(&job), self.export_reader(&job)) {
+                    (Ok(inputs), Some(reader)) => (inputs, reader),
+                    (Err(why), _) => return queue.push_back(AppEvent::Export(ExportEvent::PreviewFailed { token, why })),
+                    (_, None) => return queue.push_back(AppEvent::Export(ExportEvent::PreviewFailed { token, why: NOT_OPEN.into() })),
+                };
+                let (device, text, art, published) = (crate::export::Device::of(&self.gpu), Arc::clone(&self.text), self.art.loader(), Arc::clone(&self.published));
+                let at = match job.config.output {
+                    app_state::export::Output::Picture => job.config.at.floor() as i32,
+                    app_state::export::Output::Video => job.config.from,
+                };
+                self.export_jobs += 1;
+                let work = video_export::Work { job: self.export_jobs, generation: 1 };
+                self.pool.run_named(
+                    "export preview".to_owned(),
+                    move || {
+                        let previewed = (|| {
+                            let recipe = crate::export::freeze(inputs, &reader)?;
+                            let summary = crate::export::plan(&recipe, &reader)?.summary().schedule.clone();
+                            let control = crate::export::Control::default();
+                            let run = crate::export::Run { recipe: &recipe, reader: &reader, device: &device, text, art, published: &published, worker: None, control: &control, work };
+                            let shot = crate::export::preview(&run, video_export::schedule::frame_plan::PreviewTarget::AxisHour(at))?;
+                            Ok((shot, summary.total_frames, summary.output_seconds))
+                        })();
+                        Done::ExportPreviewed { token, result: previewed }
+                    },
+                    move |why| Done::ExportPreviewed { token, result: Err(why) },
+                );
+            }
+            ExportEffect::Start { token, job } => {
+                self.export_held = None;
+                let (inputs, reader) = match (self.export_inputs(&job), self.export_reader(&job)) {
+                    (Ok(inputs), Some(reader)) => (inputs, reader),
+                    (Err(why), _) => return queue.push_back(AppEvent::Export(ExportEvent::NotFinished { token, why, partial: None })),
+                    (_, None) => return queue.push_back(AppEvent::Export(ExportEvent::NotFinished { token, why: NOT_OPEN.into(), partial: None })),
+                };
+                let (device, text, art, published) = (crate::export::Device::of(&self.gpu), Arc::clone(&self.text), self.art.loader(), Arc::clone(&self.published));
+                let control = crate::export::Control::default();
+                let progress = Arc::new(Mutex::new(None));
+                let mut watch = Progressing { latest: Arc::clone(&progress), wake: Arc::clone(&self.wake) };
+                self.exporting = Some(Exporting { token, control: control.clone(), progress });
+                self.export_jobs += 1;
+                let work = video_export::Work { job: self.export_jobs, generation: 1 };
+                self.pool.run_named(
+                    "video export".to_owned(),
+                    move || {
+                        let result = crate::export::freeze(inputs, &reader).map_err(|why| (why, None)).and_then(|recipe| {
+                            let run = crate::export::Run { recipe: &recipe, reader: &reader, device: &device, text, art, published: &published, worker: video_export::WorkerCommand::this_executable().ok(), control: &control, work };
+                            crate::export::run(&run, &mut watch).map_err(|stopped| match stopped {
+                                crate::export::Stopped::Cancelled => (crate::export::CANCELLED.to_owned(), None),
+                                crate::export::Stopped::Failed { why, partial } => (why, partial),
+                            })
+                        });
+                        Done::Exported { token, result }
+                    },
+                    move |why| Done::Exported { token, result: Err((why, None)) },
+                );
+            }
+            ExportEffect::Cancel { token } => {
+                if let Some(running) = self.exporting.as_ref().filter(|running| running.token == token) {
+                    running.control.cancel();
+                }
+            }
+            ExportEffect::SavePartial { token, .. } => match self.export_held.take() {
+                Some((held_token, held)) if held_token == token => {
+                    let published = Arc::clone(&self.published);
+                    self.pool.run(move || Done::ExportPartial { token, result: (*held).publish(&published) }, move |why| Done::ExportPartial { token, result: Err(why) });
+                }
+                other => {
+                    self.export_held = other;
+                    queue.push_back(AppEvent::Export(ExportEvent::NotFinished { token, why: crate::publish::STOPPED.into(), partial: None }));
+                }
+            },
+            ExportEffect::Forget { token } => {
+                if self.export_held.as_ref().is_some_and(|(held, _)| *held == token) {
+                    self.export_held = None;
+                }
+            }
+            ExportEffect::Reveal { path } => self.pool.run(move || Done::ExportRevealed(crate::export::reveal(&path)), |why| Done::ExportRevealed(Err(why))),
+        }
+    }
+
+    fn encoders_shown(&mut self) -> Option<String> {
+        if self.app.location() != Location::Settings(app_state::app::Section::Graphics) {
+            self.encoders = None;
+            return None;
+        }
+        let backend = self.app.settings().value().export_backend.clone();
+        if self.encoders.as_ref().is_none_or(|(probed, _)| *probed != backend) {
+            self.encoders = Some((backend.clone(), None));
+            let (_, ffmpeg) = crate::export::backend(self.app.settings().value());
+            let failed = backend.clone();
+            self.pool.run(
+                move || {
+                    let found = video_export::probe_backends(ffmpeg.as_deref());
+                    Done::EncodersProbed { backend, note: crate::settings_page::encoders_note(&found.media_foundation, &found.ffmpeg) }
+                },
+                move |why| Done::EncodersProbed { backend: failed, note: why },
+            );
+        }
+        self.encoders.as_ref().and_then(|(_, note)| note.clone())
+    }
+
+    fn export_probe(&mut self) {
+        self.export_encoder = Some(None);
+        let (choice, ffmpeg) = crate::export::backend(self.app.settings().value());
+        self.pool.run(
+            move || {
+                let found = video_export::probe_backends(ffmpeg.as_deref());
+                let tried: Vec<String> = video_export::candidates(choice)
+                    .into_iter()
+                    .filter_map(|backend| match backend {
+                        video_export::Backend::MediaFoundation => found.media_foundation.clone().err(),
+                        video_export::Backend::Ffmpeg => found.ffmpeg.clone().err(),
+                    })
+                    .collect();
+                let usable = tried.len() < video_export::candidates(choice).len();
+                Done::ExportProbed((!usable).then(|| tried.join(" ")))
+            },
+            |why| Done::ExportProbed(Some(why)),
+        );
+    }
+
+    fn export_shown(&mut self) -> (Option<(egui::TextureId, [u32; 2])>, Option<(u64, f64)>) {
+        let configuring = match self.app.export().state() {
+            app_state::export::Exporting::Configuring { job, preview, .. } => Some((job.clone(), matches!(preview, app_state::export::Preview::Shown | app_state::export::Preview::Whole))),
+            _ => None,
+        };
+        let Some((job, shown)) = configuring else {
+            self.export_shot = None;
+            self.export_texture = None;
+            self.export_counts = None;
+            self.export_encoder = None;
+            self.export_summary = None;
+            return (None, None);
+        };
+        let output = job.config.output;
+        if output == app_state::export::Output::Video && self.export_summary.as_ref().is_none_or(|(counted, _)| *counted != job) {
+            self.export_summary = Some((job.clone(), None));
+            if let Some(reader) = self.export_reader(&job) {
+                self.pool.run(
+                    move || {
+                        let summary = crate::export::summary(&job, &reader).ok();
+                        Done::ExportSummarized { job: Box::new(Some(job)), summary }
+                    },
+                    |_| Done::ExportSummarized { job: Box::default(), summary: None },
+                );
+            }
+        }
+        if output == app_state::export::Output::Video && self.export_encoder.is_none() {
+            self.export_probe();
+        }
+        if let Some((token, shot, frames, seconds)) = self.export_shot.take() {
+            let image = egui::ColorImage::from_rgba_unmultiplied([shot.width as usize, shot.height as usize], &shot.rgba);
+            let texture = self.chrome.context().load_texture(format!("export preview {token:?}"), image, egui::TextureOptions::LINEAR);
+            self.export_texture = Some((token, texture, [shot.width, shot.height]));
+            self.export_counts = Some((frames, seconds));
+        }
+        let preview = self.export_texture.as_ref().filter(|_| shown).map(|(_, texture, size)| (texture.id(), *size));
+        (preview, self.export_counts)
+    }
+
     fn protection(&self) -> crate::publish::Protection {
         crate::publish::Protection::of(self.readers.values().map(|reader| reader.path()).collect(), &self.app.in_use(), self.app.session()).asking(self.app.asked_folders(), self.app.session(), &self.folders.roots)
     }
@@ -3587,7 +4409,7 @@ impl Shell {
     }
 
     fn map_points(&self) -> f32 {
-        self.pixels_per_point / (self.window_ppp * map_zoom(self.app.settings().value()))
+        self.pixels_per_point / (self.window_ppp * map_zoom(self.app.settings().value(), self.game_settings.map_scale))
     }
 
     pub fn interface_zoom(&self) -> f32 {
@@ -3846,6 +4668,10 @@ impl Shell {
                     Done::Opened { role, token, result: result.map(Box::new) }
                 }, move |why| Done::Opened { role, token, result: Err(why) });
             }
+            AppEffect::Campaign(role, CampaignEffect::Follow { token, path, joins }) => {
+                let cache = self.folders.data.clone();
+                self.pool.run(move || Done::Opened { role, token, result: io::reopen(&path, &cache, &joins).map(Box::new) }, move |why| Done::Opened { role, token, result: Err(why) });
+            }
             AppEffect::Campaign(role, CampaignEffect::Release { recording }) => {
                 if self.readers.remove(&role).is_some() {
                     self.counts.readers_released += 1;
@@ -3880,11 +4706,19 @@ impl Shell {
                 None => queue.push_back(AppEvent::Header(role, app_state::country::HeaderEvent::Resolved { token, holder: None })),
             },
             AppEffect::Header(_, HeaderEffect::Dropped { .. }) => {}
+            AppEffect::PopOut(ask) => {
+                self.popout_asks.push(ask);
+                self.redraw = true;
+            }
             AppEffect::Map(surface, MapEffect::Create { token, generation, camera, showing, kept }) => {
                 let folders = self.map_folders();
                 let holder = self.readers.values().find(|reader| reader.holds(&showing.recording, &showing.revision, &showing.joins));
                 let made = match holder.map(|reader| reader.map_source()).transpose() {
-                    Ok(source) => self.map.create(surface, (token, generation), (camera, &kept), &showing, source.flatten(), &self.gpu.map, self.gpu.format, &folders),
+                    Ok(source) => {
+                        let settings = self.map_settings_of(surface);
+                        let host = self.map_host();
+                        self.map.create((token, generation), (camera, &kept), &showing, source.flatten(), &self.gpu.map, self.gpu.format, (&folders, &settings, host))
+                    }
                     Err(why) => Err(why),
                 };
                 queue.push_back(AppEvent::Map(surface, match made {
@@ -3893,7 +4727,6 @@ impl Shell {
                 }));
             }
             AppEffect::Map(_, MapEffect::Configure { token, generation, camera }) => self.map.configure(token, generation, camera),
-            AppEffect::Map(_, MapEffect::NextMonitor { .. }) => self.post(About::NotBuilt("pop-out map".into()), crate::map::NOT_BUILT.into(), Dismissal::ByUser),
             AppEffect::Map(_, MapEffect::Destroy { token }) => self.map.destroy(token),
             AppEffect::Files(FilesEffect::Import { token, from }) => {
                 let source = from.clone();
@@ -3931,9 +4764,7 @@ impl Shell {
                 self.pool.run(move || Done::FoldersChecked { token, refused: crate::publish::holding(&roots, &protection) }, move |why| Done::FoldersChecked { token, refused: Some(why) });
             }
             AppEffect::Notes(SaveEffect::Write { token, document }) => self.write(Doc::Notes, token, *document),
-            AppEffect::Export(ExportEffect::RenderPreview { token, .. }) => queue.push_back(AppEvent::Export(ExportEvent::PreviewFailed { token, why: EXPORT_NOT_BUILT.into() })),
-            AppEffect::Export(ExportEffect::Start { token, .. }) => queue.push_back(AppEvent::Export(ExportEvent::NotFinished { token, why: EXPORT_NOT_BUILT.into(), partial: None })),
-            AppEffect::Export(ExportEffect::Cancel { .. }) => {}
+            AppEffect::Export(effect) => self.export_effect(effect, queue),
             AppEffect::Update(effect) => self.updates.handle(effect, self.app.settings().value().channel),
             AppEffect::Input(InputEffect::Deliver { to, .. }) => {
                 if let Some(event) = self.routing.event.clone() {
@@ -3967,6 +4798,10 @@ impl Shell {
     }
 
     fn replies(&mut self) {
+        let progressed = self.exporting.as_ref().and_then(|running| running.progress.lock().unwrap_or_else(PoisonError::into_inner).take().map(|progress| (running.token, progress)));
+        if let Some((token, progress)) = progressed {
+            self.drain([AppEvent::Export(ExportEvent::Progress { token, progress })].into());
+        }
         let mut done = std::mem::take(&mut self.held);
         done.extend(self.pool.finished());
         done.extend(self.children.exited().into_iter().map(|(token, exit)| Done::BakeExited { token, exit }));
@@ -3980,18 +4815,32 @@ impl Shell {
         self.updates.poll_close_requests(&mut self.app, &mut self.exit);
     }
 
+    fn follow_rewritten(&mut self) {
+        if *self.app.leaving() != app_state::leaving::Leaving::Staying {
+            return;
+        }
+        let rewritten = rewritten(&self.readers, self.app.campaigns());
+        if !rewritten.is_empty() {
+            self.drain(rewritten);
+        }
+    }
+
     fn reply(&mut self, done: Done) {
         let mut queue = VecDeque::new();
         match done {
             Done::Opened { role, token, result: Ok(opened) } => {
                 let (recording, reader) = *opened;
                 let reader = Arc::new(reader);
+                let followed = self.app.campaigns().slot(role).is_some_and(|slot| matches!(slot.state(), Campaign::Open { following: Some(following), .. } if following.token == token));
                 let previous = self.readers.insert(role, Arc::clone(&reader));
                 let stale = self.step(AppEvent::Campaign(role, CampaignEvent::Opened { token, recording }), &mut queue);
                 let open = self.app.campaigns().slot(role).is_some_and(|slot| matches!(slot.state(), Campaign::Open { .. }));
                 let held = self.readers.get(&role).is_some_and(|held| Arc::ptr_eq(held, &reader));
                 if stale.is_none() && open && held {
                     self.counts.readers_opened += 1;
+                    if followed && previous.is_some() {
+                        self.counts.readers_released += 1;
+                    }
                 } else {
                     self.counts.readers_stale += 1;
                     if held {
@@ -4041,6 +4890,8 @@ impl Shell {
             }
             Done::Chosen { job: Some(job) } => self.act(AppEvent::Files(FilesEvent::Start(job))),
             Done::Chosen { job: None } => {}
+            Done::PickedRecording(Some(path)) => self.act(AppEvent::Open(path)),
+            Done::PickedRecording(None) => {}
             Done::Backdrop { name, result } => {
                 let about = About::Fact(BACKDROP_IMAGE.into());
                 let shown = self.app.settings().value().appearance.backdrop.kind == app_state::settings::BackdropKind::Image(name);
@@ -4114,6 +4965,10 @@ impl Shell {
                 self.step(AppEvent::Settings(next), &mut queue);
             }
             Done::Picked { path: None, .. } => {}
+            Done::Fonts(catalogue) => {
+                self.installed = catalogue.map_or(Installed::Unasked, Installed::Ready);
+                self.redraw = true;
+            }
             Done::Detected(found) => {
                 let safe = safe_detected(found, &self.folders.roots, self.app.session());
                 if safe.is_empty() {
@@ -4147,12 +5002,30 @@ impl Shell {
                 self.redraw = true;
             }
             Done::CacheSize { .. } => {}
+            Done::VisualMods { folders, asked, result } => {
+                self.visual_mods.take(folders, asked, result);
+                self.redraw = true;
+            }
+            Done::GameSettings { user, result, map_scale } => {
+                if self.game_asked.as_ref() == Some(&user) {
+                    self.game_asked = None;
+                }
+                self.game_settings.take(user, result, map_scale);
+                self.redraw = true;
+            }
             Done::Header { role, event } => self.step(AppEvent::Header(role, event), &mut queue).map_or((), drop),
+            Done::Groups { role, reader, branch, result } => {
+                self.groups_asked.remove(&(role, branch));
+                if self.readers.get(&role).is_some_and(|current| reader.ptr_eq(&Arc::downgrade(current))) {
+                    self.groups.insert(role, (reader, branch, result));
+                }
+                self.redraw = true;
+            }
             Done::Countries { scope, result } => {
                 if self.countries_asked.as_ref() == Some(&scope) {
                     self.countries_asked = None;
                 }
-                let current = self.readers.get(&scope.role).is_some_and(|reader| scope.reader.ptr_eq(&Arc::downgrade(reader)));
+                let current = self.readers.get(&scope.role).is_some_and(|reader| scope.reader.ptr_eq(&Arc::downgrade(reader)) && !reader.superseded());
                 match result {
                     _ if !current => {}
                     Ok(list) => {
@@ -4214,8 +5087,72 @@ impl Shell {
                     self.redraw = true;
                 }
             }
+            Done::TableWindow(delivered) => {
+                self.tables.delivered(delivered);
+                self.redraw = true;
+            }
+            Done::ReaderWindow { id, ticket, handle, facts } => {
+                if self.reader_windows.loaded(id, ticket, handle) {
+                    self.details.replace(id, Arc::new(facts));
+                    self.redraw = true;
+                }
+            }
+            Done::ArmyDetail { id, ticket, result, live } => {
+                if self.army.loaded(id, ticket, result, live) {
+                    self.redraw = true;
+                }
+            }
             Done::Moved { role, event } => self.step(AppEvent::Campaign(role, event), &mut queue).map_or((), drop),
             Done::FoldersChecked { token, refused } => self.step(AppEvent::FoldersChecked { token, refused }, &mut queue).map_or((), drop),
+            Done::ExportPicked { token, path } => queue.push_back(AppEvent::Export(ExportEvent::Picked { token, path })),
+            Done::ExportPreviewed { token, result } => match result {
+                Ok((shot, frames, seconds)) => {
+                    self.export_shot = Some((token, shot, frames, seconds));
+                    queue.push_back(AppEvent::Export(ExportEvent::PreviewShown { token }));
+                }
+                Err(why) => queue.push_back(AppEvent::Export(ExportEvent::PreviewFailed { token, why })),
+            },
+            Done::Exported { token, result } => {
+                if self.exporting.as_ref().is_some_and(|running| running.token == token) {
+                    self.exporting = None;
+                }
+                match result {
+                    Ok(finished) => queue.push_back(AppEvent::Export(ExportEvent::Finished { token, output: finished.path, warnings: finished.warnings })),
+                    Err((why, held)) => {
+                        let partial = held.as_ref().map(|held| held.through());
+                        self.export_held = held.map(|held| (token, held));
+                        queue.push_back(AppEvent::Export(ExportEvent::NotFinished { token, why, partial }));
+                    }
+                }
+            }
+            Done::ExportPartial { token, result } => match result {
+                Ok(saved) => queue.push_back(AppEvent::Export(ExportEvent::Finished { token, output: saved.path, warnings: saved.warning.into_iter().collect() })),
+                Err(why) => queue.push_back(AppEvent::Export(ExportEvent::NotFinished { token, why, partial: None })),
+            },
+            Done::ExportProbed(note) => self.export_encoder = Some(note),
+            Done::EncodersProbed { backend, note } => {
+                if self.encoders.as_ref().is_some_and(|(probed, _)| *probed == backend) {
+                    self.encoders = Some((backend, Some(note)));
+                }
+            }
+            Done::EncoderPicked(Some(path)) => {
+                let mut next = self.app.settings().value().clone();
+                next.export_backend = app_state::settings::ExportBackend::Ffmpeg(Some(path));
+                self.step(AppEvent::Settings(next), &mut queue);
+            }
+            Done::EncoderPicked(None) => {}
+            Done::ExportSummarized { job, summary } => {
+                if let (Some(job), Some((counted, held))) = (*job, self.export_summary.as_mut())
+                    && *counted == job
+                {
+                    *held = summary;
+                }
+            }
+            Done::ExportRevealed(result) => {
+                if let Err(why) = result {
+                    self.post(About::Fact(EXPORT.into()), why, Dismissal::ByUser);
+                }
+            }
             Done::Panicked { job, why, then } => {
                 self.post(About::Fact(format!("{job} job")), why, Dismissal::ByUser);
                 self.reply(*then);
@@ -4386,7 +5323,13 @@ type CountriesRead = BTreeMap<Role, (CountryScope, Arc<[crate::header::Country]>
 
 fn answered(read: &mut CountriesRead, scope: CountryScope, list: Option<Arc<[crate::header::Country]>>) {
     match list {
-        Some(list) => drop(read.insert(scope.role, (scope, list))),
+        Some(list) => {
+            let list = match read.get(&scope.role) {
+                Some((_, held)) if **held == *list => Arc::clone(held),
+                _ => list,
+            };
+            drop(read.insert(scope.role, (scope, list)));
+        }
         None => drop(read.remove(&scope.role)),
     }
 }
@@ -4407,7 +5350,7 @@ impl crate::headless::draw::PreparedPass for Lent<'_> {
     }
 }
 
-fn multi_country_chip(
+pub(crate) fn multi_country_chip(
     catalogue: &app_state::layout::Catalogue,
     placement: &app_state::layout::Placement,
     lookup: &dyn Fn(&str) -> (String, Option<widget_core::Art>, bool),
@@ -4644,7 +5587,10 @@ impl Shell {
                         None => reader.store(job.asked.branch).map_err(|why| GameWindowError::failed(why.to_string()))?,
                     };
                     let inputs = Inputs { path: reader.path(), replay: reader.replay().map(|(replay, _)| replay), reading, store, game: game_dir, user: user_dir, cache, service, art };
-                    game::run(&job, &inputs, kind)
+                    match reader.native() {
+                        Some(native) => native.scoped(|| game::run(&job, &inputs, kind)),
+                        None => game::run(&job, &inputs, kind),
+                    }
                 });
                 Done::GameComposed(Reply { id, epoch, hour, scale, result })
             },
@@ -4798,6 +5744,23 @@ fn preparing(progress: Option<Progress>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+
+    #[test]
+    fn an_uncapped_playback_rate_follows_the_display_and_the_others_are_what_they_say() {
+        use app_state::settings::{FrameRate, Settings};
+        let at = |rate| {
+            let mut settings = Settings::default();
+            settings.appearance.frame_rate = rate;
+            settings
+        };
+        assert_eq!(super::frame_rate(&at(FrameRate::Uncapped), Some(144.0)), 144.0, "Uncapped is the display's own rate, not 60");
+        assert_eq!(super::frame_rate(&at(FrameRate::Uncapped), Some(59.94)), 59.94);
+        assert_eq!(super::frame_rate(&at(FrameRate::Uncapped), None), super::UNKNOWN_DISPLAY_RATE, "a display that names no rate gets the named fallback");
+        assert_eq!(super::frame_rate(&at(FrameRate::Uncapped), Some(0.0)), super::UNKNOWN_DISPLAY_RATE);
+        for (rate, hz) in [(FrameRate::Thirty, 30.0), (FrameRate::Sixty, 60.0), (FrameRate::HundredTwenty, 120.0)] {
+            assert_eq!(super::frame_rate(&at(rate), Some(144.0)), hz, "{rate:?} holds whatever the display");
+        }
+    }
 
     #[test]
     fn the_preparing_notice_reports_unfinished_work_and_goes_when_it_is_done() {

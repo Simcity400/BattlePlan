@@ -36,16 +36,26 @@ fn an_option_feeds_the_dataset_key_and_bad_values_are_refused_by_name() {
     assert_eq!(race.sources(&host).unwrap()[0].to_string(), "land.army?count=host");
     let owner = race.options(Vec::new()).unwrap();
     assert_eq!(race.sources(&owner).unwrap()[0].to_string(), "land.army?count=owner");
+    let Program::Bars(bind) = race.program else { panic!("the army race is a plain binding") };
+    assert_eq!(bind(&owner).label.as_deref(), Some("Fielded manpower"), "an unset measure is the recorded fielded manpower, as the old view chose it");
+    let lines = find("army-size", "lines").unwrap();
+    assert_eq!(lines.options(Vec::new()).unwrap().choice("measure"), "manpower", "the army lines start on fielded manpower too");
     assert!(matches!(race.options([("countFor".to_owned(), OptionValue::Choice(Arc::from("both")))]), Err(ViewError::Option(_))));
     assert!(matches!(race.options([("top".to_owned(), OptionValue::Count(Some(0)))]), Err(ViewError::Option(_))));
     assert!(matches!(race.options([("colour".to_owned(), OptionValue::Toggle(true))]), Err(ViewError::Option(_))));
 }
 
+const RENAMED: [(&str, &str); 4] = [("military", "Foundry \u{b7} Works"), ("naval", widget_core::missing::DASH), ("civilian", "Mill"), ("all", "Factories")];
+
+fn part_labels(model: &widget_bars::BarsModel) -> Vec<String> {
+    model.rows.columns().iter().filter(|c| c.key.starts_with(widget_bars::col::PART)).map(|c| c.label.to_string()).collect()
+}
+
 fn factories() -> State {
     let mut columns = vec![Column::new("name", "name"), Column::new("paint", "paint"), Column::new("art", "art")];
-    for g in ["military", "naval", "civilian", "all"] {
+    for (g, label) in RENAMED {
         for m in ["built", "available", "top-bar"] {
-            columns.push(Column::new(format!("{g}.{m}"), g));
+            columns.push(Column::new(format!("{g}.{m}"), label));
         }
     }
     let mut t = Table::new(columns);
@@ -84,6 +94,11 @@ fn the_one_country_view_transposes_the_chosen_row_and_names_what_is_missing() {
     let model = program(&ccc, &factories(), &crate::Population::default(), &crate::Beside::NONE, 7).unwrap();
     let keys: Vec<&str> = model.rows.rows().iter().map(|r| r.key.as_str()).collect();
     assert_eq!(keys, ["civilian", "naval", "military"]);
+    let name = model.rows.column(widget_bars::col::NAME).unwrap();
+    let names: Vec<&Cell> = (0..model.rows.len()).map(|r| model.rows.cell(r, name)).collect();
+    assert!(matches!(names[0], Cell::Text(TextValue::Known(t)) if t.as_str() == "Mill"), "a renamed group is named by the recording: {:?}", names[0]);
+    assert!(matches!(names[1], Cell::Text(TextValue::NotRecorded(_))), "a group label the recording does not hold is not recorded, never a word: {:?}", names[1]);
+    assert!(matches!(names[2], Cell::Text(TextValue::Known(t)) if t.as_str() == "Foundry \u{b7} Works"), "{:?}", names[2]);
     let gone = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("ZZZ"))))]).unwrap();
     assert!(program(&gone, &factories(), &crate::Population::default(), &crate::Beside::NONE, 0).unwrap_err().contains("ZZZ"));
 }
@@ -113,6 +128,7 @@ fn split_bars_by_type_keep_the_factory_count_as_bar_length_and_keep_ranks() {
     assert_eq!(ranks, [Some(1), Some(2), Some(3)]);
     let parts = parts_of(&split);
     assert_eq!(parts.len(), 3);
+    assert_eq!(part_labels(&split), ["Foundry \u{b7} Works", widget_core::missing::DASH, "Mill"], "split bars name each part by the recorded label");
     assert_eq!(cell_of(&split, "BBB", &parts[0]).measured(), Some(Fixed::integer(32)), "each part is sized by its own amount");
 }
 
@@ -124,6 +140,7 @@ fn one_negative_factory_count_withholds_only_that_countrys_breakdown() {
     state.table.set(bbb, naval, Cell::Value(Value::known(Fixed::integer(-2))));
     let mix = bound("factories", "mix", Vec::new(), &state);
     let parts = parts_of(&mix);
+    assert_eq!(part_labels(&mix), ["Foundry \u{b7} Works", widget_core::missing::DASH, "Mill"], "the mix names each part by the recorded label");
     assert_eq!(cell_of(&mix, "AAA", &parts[1]).measured(), Some(Fixed::integer(22)), "other countries keep their breakdown");
     assert_eq!(cell_of(&mix, "CCC", &parts[0]).measured(), Some(Fixed::integer(22)));
     assert_eq!(cell_of(&mix, "BBB", widget_bars::col::WHOLE).measured(), Some(Fixed::integer(122)), "the country's own total stays as recorded");
@@ -884,6 +901,20 @@ fn line_colours_are_distinct_for_the_lines_present_and_a_function_of_their_keys(
     let slots = slots_of(&model);
     let distinct: std::collections::HashSet<Paint> = slots.iter().map(|(_, p)| *p).collect();
     assert_eq!(distinct.len(), 10, "ten arbitrary keys get ten different slots: {slots:?}");
+    let many: Vec<u64> = (0..25).map(|i| 1_000 + 7 * i).collect();
+    let mut source = series_hours(0, 63, |hour, out| {
+        out.lit();
+        for (i, &key) in many.iter().enumerate() {
+            if i < 12 || hour >= 40 {
+                out.set(key, Stored::Value(1));
+            }
+        }
+    });
+    let (stepped, projected) = stepped_and_projected(&mut source, 0, 35, 45, 4);
+    let looks = |m: &widget_time_chart::TimeChartModel| m.looks.rows().iter().map(|r| (r.key.as_str().to_owned(), (m.paint(&r.key), m.stroke(&r.key)))).collect::<std::collections::BTreeMap<_, _>>();
+    assert_eq!(looks(&stepped), looks(&projected), "a step gives the colours and strokes a projection gives");
+    let drawn: std::collections::HashSet<(Paint, u8)> = looks(&projected).into_values().collect();
+    assert_eq!(drawn.len(), 25, "twenty-five lines past the palette's twenty colours are each told apart by colour and stroke: {:?}", looks(&projected));
     let added = |extra: &[(u64, i32)]| {
         let mut source = series_hours(0, 63, |hour, out| {
             out.lit();
@@ -2180,9 +2211,18 @@ fn army_size_and_factories_views_select_all_measures_modes_and_attribution() {
         assert_eq!(model.rows.rows()[0].key.as_str(), first_key, "{measure} ranks highest first");
         assert_eq!(cell_of(&model, first_key, widget_bars::col::VALUE).measured(), Some(expected), "{measure} value");
     }
-    let stacked_opts = race_view.options([("byType".to_owned(), OptionValue::Toggle(true))]).unwrap();
+    let stacked_opts = race_view.options([("measure".to_owned(), OptionValue::Choice(Arc::from("battalions"))), ("byType".to_owned(), OptionValue::Toggle(true))]).unwrap();
     let stacked = widget_bars::project(&race_bind(&stacked_opts), &army_state.table, 5).unwrap();
     assert_eq!(parts_of(&stacked).len(), 2, "byType splits battalion race bars by unit group");
+    let action_col = stacked.rows.column(widget_bars::col::ACTION).unwrap();
+    assert_eq!(stacked.rows.cell(0, action_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some(crate::army_size::DETAIL));
+
+    let mix_view = find("army-size", "mix").unwrap();
+    let Program::Bars(mix_bind) = mix_view.program else { panic!("army-size/mix is Bars") };
+    let mix_opts = mix_view.options(Vec::new()).unwrap();
+    let mix_model = widget_bars::project(&mix_bind(&mix_opts), &army_state.table, 5).unwrap();
+    let mix_action_col = mix_model.rows.column(widget_bars::col::ACTION).unwrap();
+    assert_eq!(mix_model.rows.cell(0, mix_action_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some(crate::army_size::DETAIL));
 
     let army_lines = find("army-size", "lines").unwrap();
     let host_opts = army_lines.options([("countFor".to_owned(), OptionValue::Choice(Arc::from("host"))), ("measure".to_owned(), OptionValue::Choice(Arc::from("strength")))]).unwrap();
@@ -2225,6 +2265,50 @@ fn army_size_and_factories_views_select_all_measures_modes_and_attribution() {
             other => panic!("unexpected factory {mode} answer: {other:?}"),
         }
     }
+}
+
+#[test]
+fn a_lines_view_hands_its_chart_options_to_the_chart_and_reads_its_recent_window_from_them() {
+    use crate::chart;
+    use crate::series::part_key;
+    let army_lines = find("army-size", "lines").unwrap();
+    let Program::TimeChart(army_step) = army_lines.program else { panic!("army-size/lines is TimeChart") };
+    let mut army_src = series_hours(0, 10, |hour, out| {
+        out.lit();
+        out.set(part_key(3, dataset::army::PART_BATTALIONS), Stored::Value(40 + i64::from(hour)));
+    });
+    let holders = holders_state(&[("KAA", 3, 0, None, "Kandor", 1)]);
+    let reads = [crate::series::HOLDERS];
+    let sides = [crate::Side::Read(holders)];
+    let beside = crate::Beside::new(&reads, &sides);
+    let played = Played::open(&mut army_src, 0, 10, 0);
+    let spec_of = |options: &crate::Options| (army_step.project)(options, &played.slice(10), &beside, 10).unwrap().spec().clone();
+
+    let defaults = army_lines.options(Vec::new()).unwrap();
+    assert_eq!((army_step.trailing)(&defaults), Some(14 * 24), "the old app's army lines followed a recent window of 14 days");
+    let spec = spec_of(&defaults);
+    assert_eq!(spec.span, widget_time_chart::Span::Trailing { hours: 14 * 24 });
+    assert!(spec.end_labels && !spec.log && spec.axis.min.is_none() && spec.axis.max.is_none(), "{spec:?}");
+
+    let set = army_lines
+        .options([
+            (chart::PLAYBACK.to_owned(), OptionValue::Choice(Arc::from(chart::GROW))),
+            (chart::END_LABELS.name.to_owned(), OptionValue::Toggle(false)),
+            (chart::LOG.name.to_owned(), OptionValue::Toggle(true)),
+            (chart::FROM.name.to_owned(), OptionValue::Number(Some(-5))),
+            (chart::TO.name.to_owned(), OptionValue::Number(Some(500))),
+        ])
+        .unwrap();
+    assert_eq!((army_step.trailing)(&set), None, "Grow to now reads the whole history");
+    let spec = spec_of(&set);
+    assert_eq!(spec.span, widget_time_chart::Span::All);
+    assert!(!spec.end_labels && spec.log, "{spec:?}");
+    assert_eq!((spec.axis.min, spec.axis.max), (Some(Fixed::integer(-5)), Some(Fixed::integer(500))));
+
+    let thirty = army_lines.options([("days".to_owned(), OptionValue::Count(Some(30)))]).unwrap();
+    assert_eq!((army_step.trailing)(&thirty), Some(30 * 24));
+    assert!(army_lines.options([(chart::FROM.name.to_owned(), OptionValue::Number(Some(2_000_000_000)))]).is_err(), "a bound outside the old app's range is refused");
+    assert!(army_lines.options([("days".to_owned(), OptionValue::Count(Some(3)))]).is_err(), "a window under seven days is refused");
 }
 
 #[test]
@@ -2306,4 +2390,150 @@ fn a_binary_scaled_chart_and_state_read_values_above_the_i64_decimal_limit_exact
         }
         other => panic!("unexpected coarse answer at 0: {other:?}"),
     }
+}
+
+#[test]
+fn time_chart_hosts_companion_log_and_steps_markers_and_overlay() {
+    use dataset::log::{Birth, Entry, Occurrence};
+    use dataset::log_read::{Ask, Cost, Page, Row as LogRow};
+    use dataset::{Cadence, Descriptor, Shape};
+    use widget_core::model::{Cell, Paint, RowKey};
+    use widget_core::{Format, TextValue};
+    use widget_time_chart::Role;
+
+    static LOG_DESC: Descriptor = Descriptor {
+        name: "test.markers",
+        version: 1,
+        title: "Test markers",
+        shape: Shape::Log,
+        key: "marker id",
+        columns: &[],
+        cadence: Cadence::Hourly,
+        content: false,
+        params: &[],
+        missing: "dark when unrecorded",
+    };
+    static SERIES_DESC: Descriptor = Descriptor {
+        name: "test.series",
+        version: 1,
+        title: "Test series",
+        shape: Shape::Series,
+        key: "slot",
+        columns: &[],
+        cadence: Cadence::Hourly,
+        content: false,
+        params: &[],
+        missing: "dark when unrecorded",
+    };
+    static READS: &[crate::Read] = &[
+        crate::Read { dataset: &SERIES_DESC, params: &[] },
+        crate::series::HOLDERS,
+        crate::Read { dataset: &LOG_DESC, params: &[] },
+    ];
+    let view = crate::View {
+        kind: "test",
+        view: "marked",
+        title: "Marked",
+        group: "Test",
+        label: "Marked",
+        family: crate::Family::TimeChart,
+        reads: READS,
+        options: crate::series::OPTIONS,
+        choose: None,
+        program: crate::Program::TimeChart(crate::Stepping {
+            project: |_, _, _, _| Err("unused".to_owned()),
+            step: |_, _, _, _, _, _| Err("unused".to_owned()),
+            trailing: |_| None,
+        }),
+    };
+    assert_eq!(view.hosted(), Ok(()));
+
+    let k1 = crate::series::part_key(1, 0);
+    let kcap = crate::series::part_key(0, 1);
+    let mut src = series_hours(0, 40, |h, out| {
+        out.lit();
+        out.set(k1, Stored::Value(10 + i64::from(h)));
+        out.set(kcap, Stored::Value(100));
+    });
+    let look = crate::series::Look { measure: "Score", format: Format::Integer, decimals: 0, step: true, absent: "absent" };
+    let options = crate::Options::defaults(crate::series::OPTIONS);
+    let overlay = crate::series::Overlay { key: kcap, id: Arc::from("cap"), name: "Cap", paint: Paint::Series(0), role: Role::Ceiling };
+
+    let base_page = Page {
+        hour: 20,
+        ask: Ask { offset: 0, limit: u32::MAX, filter: None },
+        total: 1,
+        bounded: false,
+        rows: vec![LogRow {
+            position: 0,
+            occurrence: Occurrence::of(10, Birth { id: 1, index: Vec::new(), cells: vec![Cell::Text(TextValue::Known(widget_core::value::Text::new("First event").unwrap()))], children: Vec::new() }),
+        }],
+        gaps: Vec::new(),
+        light: None,
+        cost: Cost::default(),
+    };
+    let log_win = crate::Window::new(crate::Base::Log(Box::new(base_page)), 0, 20, Vec::new());
+    let wreads = [crate::Read { dataset: &LOG_DESC, params: &[] }];
+    let wsides = [crate::WindowSide::Read(crate::Slice { window: Arc::clone(&log_win), through: 20 })];
+    let beside = crate::Beside::with_windows(&[], &[], &wreads, &wsides);
+    let lines = crate::series::Lines::part(&options, &beside, 0).with_overlay(overlay.clone());
+
+    let mut played = Played::open(&mut src, 0, 20, 0);
+    let markers = match crate::series::log_window(&beside, &LOG_DESC, 20) {
+        crate::series::LogWindow::Page(page) => crate::series::MarkerSet {
+            markers: page.rows.iter().map(|r| crate::series::MarkerEntry {
+                key: format!("m:{}", r.occurrence.id),
+                hour: r.occurrence.born,
+                title: r.occurrence.cells[0].text().cloned().unwrap(),
+                detail: None,
+                art: None,
+                paint: None,
+            }).collect(),
+            gaps: crate::series::log_marker_gaps(&page),
+        },
+        _ => panic!("expected log page"),
+    };
+    let mut model = crate::series::chart_marked(&look, &lines, &played.slice(20), 20, &markers).unwrap();
+    assert!(model.has_line(&RowKey::from("cap")));
+    assert_eq!(model.role(&RowKey::from("cap")), Role::Ceiling);
+    assert_eq!(model.markers.len(), 1);
+
+    let gains = played.extend(&mut src, 30);
+    assert!(log_win.extend(
+        30,
+        vec![(
+            25,
+            crate::Gain::Log {
+                hour: 25,
+                entries: vec![Entry::Born(Birth {
+                    id: 2,
+                    index: Vec::new(),
+                    cells: vec![Cell::Text(TextValue::Known(widget_core::value::Text::new("Second event").unwrap()))],
+                    children: Vec::new(),
+                })],
+            },
+        )],
+    ));
+    let wsides2 = [crate::WindowSide::Read(crate::Slice { window: Arc::clone(&log_win), through: 30 })];
+    let beside2 = crate::Beside::with_windows(&[], &[], &wreads, &wsides2);
+    let lines2 = crate::series::Lines::part(&options, &beside2, 0).with_overlay(overlay);
+    crate::series::step_with_log_markers(&look, &lines2, &played.slice(30), &beside2, &LOG_DESC, true, &mut model, &gains, 30, |at, birth| {
+        Some(crate::series::MarkerEntry {
+            key: format!("m:{}", birth.id),
+            hour: at,
+            title: birth.cells.first()?.text()?.clone(),
+            detail: None,
+            art: None,
+            paint: None,
+        })
+    })
+    .unwrap();
+    assert_eq!(model.markers.len(), 2);
+
+    let refused = [crate::WindowSide::Without(Arc::from("Markers were withheld"))];
+    let beside_refused = crate::Beside::with_windows(&[], &[], &wreads, &refused);
+    assert!(matches!(crate::series::log_window(&beside_refused, &LOG_DESC, 30), crate::series::LogWindow::Without(_)));
+    let gap_set = crate::series::without_marker_gap(0, 30, &Arc::from("Markers were withheld"));
+    let refused_model = crate::series::chart_marked(&look, &lines2, &played.slice(30), 30, &gap_set).unwrap();
+    assert_eq!(refused_model.marker_gap_spans().len(), 1);
 }

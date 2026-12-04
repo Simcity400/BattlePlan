@@ -8,7 +8,7 @@ use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape, Shown, State};
 use game_model::naval_yards::refit_cost;
 use replay_data::rows::TableId;
 use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Fixed, Format, Text, TextValue, Value};
+use widget_core::{Fixed, Format, NumberFormat, Text, TextValue, Value};
 
 use crate::ships;
 
@@ -20,11 +20,35 @@ pub const PROGRESS: ColumnSpec = ColumnSpec::new("progress", CellKind::Value, "O
 pub const STRENGTH: ColumnSpec = ColumnSpec::new("strength", CellKind::Value, "On a ship's row, its strength as a share of its maximum, in percentage points, two decimals; not applicable on a line's row").label("Strength").unit("%").decimals(2);
 pub const DOCKYARDS: ColumnSpec = ColumnSpec::new("dockyards", CellKind::Value, "On a line's row, the dockyards working it, from the line's daily record; not applicable on a ship's row").label("Dockyards").unit("dockyards");
 
-pub const COLUMNS: [ColumnSpec; 7] = [COUNTRY, PARENT, NAME, ART, PROGRESS, STRENGTH, DOCKYARDS];
+pub const DONE: ColumnSpec = ColumnSpec::new("done", CellKind::Value, "On a line's row, the work done on it so far, in IC; not applicable on a ship's row").label("Work done").unit("IC").decimals(ships::STRENGTH_DECIMALS);
+pub const COST: ColumnSpec = ColumnSpec::new("cost", CellKind::Value, "On a line's row, the line's whole refit cost, in IC; not applicable on a ship's row").label("Cost").unit("IC").decimals(ships::STRENGTH_DECIMALS);
+pub const REMAINING: ColumnSpec = ColumnSpec::new("remaining", CellKind::Value, "On a line's row, the cost not yet worked, the cost less the work done, in IC; not applicable on a ship's row").label("Remaining cost").unit("IC").decimals(ships::STRENGTH_DECIMALS);
+pub const SHIPS_ON: ColumnSpec = ColumnSpec::new("ships", CellKind::Value, "On a line's row, the ships on it; not applicable on a ship's row").label("Ships").unit("ships");
+
+pub const COLUMNS: [ColumnSpec; 18] = [
+    COUNTRY,
+    PARENT,
+    NAME,
+    ART,
+    PROGRESS,
+    STRENGTH,
+    DOCKYARDS,
+    DONE,
+    COST,
+    REMAINING,
+    SHIPS_ON,
+    ships::SOURCE,
+    ships::HULL,
+    ships::MAXIMUM,
+    ships::DESIGN,
+    ships::CLASS,
+    ships::TASK_FORCE,
+    ships::POLICY,
+];
 
 pub static REFITS: Descriptor = Descriptor {
     name: "naval.refits",
-    version: 1,
+    version: 2,
     title: "Naval refits",
     shape: Shape::Table,
     key: "TAG#slot/l<line handle> for each refit line of a country a slot holds, and TAG#slot/l<line>/s<ship id> for each ship on it",
@@ -32,10 +56,11 @@ pub static REFITS: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused, naming why, while NavalRefitProgress, ProductionLines or CountryLinks is not complete or who holds each tag is not known. A line with no positive finite cost has its progress not recorded; a ship not recorded, or without its maximum strength, has its strength not recorded; a ship with no recorded name shows its design's name, partial with the reason. While NavalRefitShips is not complete, no ship rows are listed and the table says why. A line whose country has no recorded link, or no slot holds it, is counted as not placed",
+    missing: "The hour is refused, naming why, while NavalRefitProgress, ProductionLines or CountryLinks is not complete or who holds each tag is not known. A line with no positive finite cost has its progress not recorded; a ship not recorded, or without its maximum strength, has its strength not recorded; a ship with no recorded name shows its design's name, partial with the reason. While NavalRefitShips is not complete, no ship rows are listed and the table says why. While NavalRefitShips is not complete a line's ship count is not recorded. A ship's class, task force or repair policy that the recording does not hold or name is not recorded. A line whose country has no recorded link, or no slot holds it, is counted as not placed",
 };
 
 const DESIGNS: usize = 2;
+const LEXICAL: usize = DESIGNS + 1;
 const LINKS: usize = DESIGNS + 3;
 const SHIPS: usize = DESIGNS + designs::INPUTS.len();
 const PROGRESS_IN: usize = SHIPS + ships::INPUTS.len();
@@ -63,6 +88,8 @@ pub static DATASET: Dataset = Dataset {
         designs::INPUTS[11],
         ships::INPUTS[0],
         ships::INPUTS[1],
+        ships::INPUTS[2],
+        ships::INPUTS[3],
         Input { table: TableId::NavalRefitProgress, columns: &["progress_raw"], keyed: true },
         Input { table: TableId::NavalRefitShips, columns: &["line"], keyed: true },
         Input { table: TableId::ProductionLines, columns: &LINE_FIELDS, keyed: true },
@@ -75,6 +102,8 @@ pub static DATASET: Dataset = Dataset {
 
 pub const UNPLACED: &str = "Some refit lines are not listed: their country has no recorded link or daily line record, or no slot holds it, at this hour";
 pub const NO_COST: &str = "Refit cost not recorded";
+pub const NO_PROGRESS: &str = "Refit progress not recorded";
+pub const NO_REMAINING: &str = "Remaining cost not recorded";
 pub const ON_LINE: &str = "Shown on the refit line";
 pub const ON_SHIP: &str = "Shown on each ship";
 
@@ -92,6 +121,7 @@ pub struct Refits {
     linked: usize,
     line: [usize; 4],
     on_refit: Vec<u64>,
+    forces: Vec<u64>,
     seen: u64,
     refused: bool,
 }
@@ -108,17 +138,20 @@ impl Refits {
     pub fn new(names: Arc<dataset::Names>, definitions: Arc<dataset::definitions::Definitions>) -> Self {
         let columns = COLUMNS.iter().map(|c| match c.key {
             "progress" | "strength" => Column::new(c.key, c.label).format(Format::Progress),
-            "dockyards" => Column::new(c.key, c.label).format(Format::Integer),
+            "dockyards" | "ships" => Column::new(c.key, c.label).format(Format::Integer),
+            "hull" | "maximum" => Column::new(c.key, c.label).format(Format::Number(NumberFormat::new(2))),
+            "done" | "cost" | "remaining" => Column::new(c.key, c.label).format(Format::Number(NumberFormat::new(2).unit("IC"))),
             _ => Column::new(c.key, c.label),
         });
         Self {
             shown: Shown::new(columns.collect()),
-            designs: Designs::new(names, definitions, DESIGNS),
-            ships: ships::Look::new(SHIPS),
+            designs: Designs::new(Arc::clone(&names), definitions, DESIGNS),
+            ships: ships::Look::new(SHIPS, LEXICAL, names),
             progress: fold::column(TableId::NavalRefitProgress, "progress_raw"),
             linked: fold::column(TableId::NavalRefitShips, "line"),
             line: LINE_FIELDS.map(|f| fold::column(TableId::ProductionLines, f)),
             on_refit: Vec::new(),
+            forces: Vec::new(),
             seen: u64::MAX,
             refused: false,
         }
@@ -127,6 +160,7 @@ impl Refits {
     fn refuse(&mut self, why: &str) {
         self.shown.clear();
         self.on_refit.clear();
+        self.forces.clear();
         self.designs.forget();
         self.shown.populate(Population::default());
         self.shown.refuse(Some(Arc::from(why)));
@@ -145,6 +179,7 @@ impl Refits {
         }
         let mut rows: BTreeMap<Id, (RowKey, Vec<Cell>)> = BTreeMap::new();
         let mut on_refit: BTreeSet<u64> = BTreeSet::new();
+        let mut forces: BTreeSet<u64> = BTreeSet::new();
         let mut unplaced = 0_u32;
         for (row, handle) in progress.rows() {
             let handle = handle as u64;
@@ -163,13 +198,24 @@ impl Refits {
             let variant = number(1).map(|v| v as u64).filter(|&v| v != 0);
             let design = variant.map(|variant| self.designs.design(at, held, variant));
             let done = progress.number(self.progress, row);
-            let value = match (number(3).and_then(refit_cost), done) {
+            let cost = number(3).and_then(refit_cost);
+            let remaining = match (cost, done) {
+                (Some(cost), Some(done)) => ships::fixed5(cost.checked_sub(done), NO_REMAINING),
+                (None, _) => Value::NotRecorded(reason(NO_COST)),
+                (_, None) => Value::NotRecorded(reason(NO_PROGRESS)),
+            };
+            let on_line = if linked.complete() {
+                Value::known(Fixed::integer(ships_of.get(&handle).map_or(0, Vec::len) as i128))
+            } else {
+                Value::NotRecorded(reason(&linked.refusal(TableId::NavalRefitShips)))
+            };
+            let value = match (cost, done) {
                 (Some(cost), Some(done)) => ships::share(done, cost).unwrap_or_else(|| Value::NotRecorded(reason(NO_COST))),
                 (None, _) => Value::NotRecorded(reason(NO_COST)),
-                (_, None) => Value::NotRecorded(reason("Refit progress not recorded")),
+                (_, None) => Value::NotRecorded(reason(NO_PROGRESS)),
             };
             let dockyards = number(2).map_or_else(|| Value::NotRecorded(reason("Refit dockyards not recorded")), |n| Value::known(Fixed::integer(i128::from(n))));
-            let cells = vec![
+            let mut cells = vec![
                 tag.clone(),
                 Cell::Empty,
                 design.as_ref().map_or_else(|| Cell::Text(TextValue::NotRecorded(reason("Refit design name unavailable"))), |design| design.name_cell()),
@@ -177,12 +223,20 @@ impl Refits {
                 Cell::Value(value),
                 not_applicable(ON_SHIP),
                 Cell::Value(dockyards),
+                Cell::Value(ships::fixed5(done, NO_PROGRESS)),
+                Cell::Value(ships::fixed5(cost, NO_COST)),
+                Cell::Value(remaining),
+                Cell::Value(on_line),
             ];
+            cells.extend(std::iter::repeat_n(Cell::Empty, ships::COLUMNS.len()));
             rows.insert(Id::Line(handle), (RowKey::new(key.clone()), cells));
             for &ship in ships_of.get(&handle).into_iter().flatten() {
                 on_refit.insert(ship);
                 let found = self.ships.ship(at, held, &mut self.designs, ship);
-                let cells = vec![tag.clone(), key_text(&key), Cell::Text(found.name), found.art, not_applicable(ON_LINE), Cell::Value(found.strength), not_applicable(ON_LINE)];
+                forces.extend(found.force);
+                let mut cells = vec![tag.clone(), key_text(&key), Cell::Text(found.name.clone()), found.art.clone(), not_applicable(ON_LINE), Cell::Value(found.strength.clone()), not_applicable(ON_LINE)];
+                cells.extend(std::iter::repeat_n(not_applicable(ON_LINE), 4));
+                cells.extend(found.cells());
                 rows.insert(Id::Ship(handle, ship), (RowKey::new(format!("{key}/s{ship}")), cells));
             }
         }
@@ -194,6 +248,7 @@ impl Refits {
             self.shown.set(id, key, cells);
         }
         self.on_refit = on_refit.into_iter().collect();
+        self.forces = forces.into_iter().collect();
         let mut why: Vec<String> = Vec::new();
         if unplaced > 0 {
             why.push(UNPLACED.to_owned());
@@ -229,7 +284,7 @@ impl Fold for Refits {
             let input = at.input(input);
             input.whole || input.moved || !input.quiet()
         };
-        let all = self.refused || holders_changed || designs.all || !designs.variants.is_empty() || [PROGRESS_IN, LINKED, LINES].into_iter().any(moved) || self.ships.changed(at, &self.on_refit);
+        let all = self.refused || holders_changed || designs.all || !designs.variants.is_empty() || [PROGRESS_IN, LINKED, LINES].into_iter().any(moved) || self.ships.changed(at, &self.on_refit, &self.forces);
         if self.refused {
             self.shown.refuse(None);
             self.refused = false;

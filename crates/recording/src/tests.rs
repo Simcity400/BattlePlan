@@ -1930,6 +1930,18 @@ fn a_run_keeps_the_hour_it_was_loaded_at_and_a_run_begun_otherwise_names_none() 
     assert_eq!(loaded, vec![(RunId(0), 0, None), (RunId(1), 10, Some(10)), (RunId(2), 20, Some(17))], "the loaded hour is kept even when it was never written");
 }
 #[test]
+fn a_read_of_a_revision_the_recorder_rewrote_is_withheld_by_name_never_called_damage() {
+    let rewritten = recording_format::Refused::Superseded { revision: 3 };
+    let through_io = crate::reader::unreadable(&std::io::Error::from(rewritten.clone()));
+    assert_eq!(through_io.name, crate::SUPERSEDED, "a rewritten revision read through the file is named, not called damaged: {through_io}");
+    let refusal = crate::Refusal::from(through_io);
+    assert_eq!(refusal, crate::Refusal::Superseded);
+    assert!(refusal.is_reading_withheld(), "the read is withheld, so the asker keeps its picture and asks again of the newest revision");
+    assert_eq!(crate::Refusal::from(crate::Refused::new(rewritten.name(), rewritten.to_string())), crate::Refusal::Superseded, "and so it is when the file names it directly");
+    let damaged = crate::reader::unreadable(&std::io::Error::from(recording_format::Refused::Damaged { what: "an extent", detail: "differs from its check".to_owned() }));
+    assert_eq!(damaged.name, "damaged", "real damage is still damage");
+}
+#[test]
 fn a_forked_parent_keeps_its_own_tip_and_a_continued_one_gives_it_up() {
     use crate::source::{Parent, RunInfo, Segment};
     let run = |id: u32, first: Hour, last: Hour, parent: Option<(u32, Hour)>| RunInfo {
@@ -1958,4 +1970,35 @@ fn a_forked_parent_keeps_its_own_tip_and_a_continued_one_gives_it_up() {
     let mut choices = Choices::default();
     choices.parents.insert(RunId(2), Some(crate::Candidate { run: RunId(0), hour: 40, evidence: crate::Evidence::Chosen }));
     assert_eq!(chosen(&choices), [1, 2], "a session another goes on from by choice gives up its tip, and the one it left takes its own back");
+}
+
+#[test]
+fn two_choices_of_a_load_s_parent_cut_at_different_hours_are_two_lines_and_each_reads_its_own_hours() {
+    use recording_format::{Candidate, Evidence, FileWriter, Join, RunStart, StartReason};
+    let mut writer = FileWriter::create(Vec::new()).expect("a file in memory");
+    let offered = [30, 27].map(|hour| Candidate { parent: RunId(0), hour, evidence: Evidence::Unconfirmed }).to_vec();
+    let join = Join { parent: RunId(0), hour: 30, evidence: Evidence::Unconfirmed, carried: false };
+    let runs = [(RunId(0), 0, 50, StartReason::Start, None, Vec::new()), (RunId(1), 30, 60, StartReason::Load, Some(join), offered)];
+    for (run, first, last, reason, join, candidates) in runs {
+        {
+            let _started = writer.begin_run(run, RunStart { first, reason, join, candidates, branch: None, loaded: Some(first).filter(|_| join.is_some()) }).expect("a run begins");
+        }
+        for hour in first..=last {
+            writer.end_hour(run, hour).expect("an hour ends");
+        }
+        writer.finish_run(run).expect("the run finishes");
+    }
+    let reader = Reader::open(Arc::new(writer.into_sink()), Limits::ASSIGNED).expect("the reader opens the file");
+    let at_30 = reader.line(1, &Choices::default()).expect("the line through the written parent");
+    let mut choices = Choices::default();
+    choices.parents.insert(RunId(1), Some(crate::Candidate { run: RunId(0), hour: 27, evidence: crate::Evidence::Chosen }));
+    let at_27 = reader.line(1, &choices).expect("the line through the chosen parent");
+    let stretches = |line: &Line| line.stretches.iter().map(|stretch| (stretch.run.0, stretch.first, stretch.last)).collect::<Vec<_>>();
+    assert_eq!(stretches(&at_30), [(0, 0, 29), (1, 30, 60)]);
+    assert_eq!(stretches(&at_27), [(0, 0, 26), (1, 30, 60)]);
+    assert_eq!(reader.place(&at_30, 28), Place::Recorded { run: 0, ordinal: 28 }, "the line cut at 30 holds hour 28 after the line cut at 27 was resolved");
+    assert!(matches!(reader.place(&at_27, 28), Place::Gap(gap) if (gap.first, gap.last) == (27, 29)), "the line cut at 27 does not hold hour 28");
+    assert_ne!(at_30.id, at_27.id, "the same sessions cut at another hour are another line");
+    assert_eq!(reader.line(1, &Choices::default()).expect("the written parent again").id, at_30.id, "the same choice resolved again is the same line");
+    assert!(matches!(reader.place(&at_27, 28), Place::Gap(gap) if (gap.first, gap.last) == (27, 29)), "resolving the line cut at 30 again leaves the line cut at 27 its own hours");
 }

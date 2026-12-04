@@ -27,6 +27,7 @@ fn refused(name: &'static str, detail: String) -> Refusal {
 }
 
 pub(crate) enum Windowed {
+    Walked(&'static dataset::Dataset),
     Chart(CountrySeries),
     Form(Registration),
     Log(&'static Decl, Registration),
@@ -47,6 +48,10 @@ pub(crate) fn windowed(registered: fn(&str) -> Option<Registration>, series: Ser
     let stream = registration.streams().filter(|_| !registration.chain());
     match back::route(registration) {
         Route::Unwritten(why) => Err(refusal(back::unwritten(registration, why))),
+        Route::Walked => match (registration, &scope.log) {
+            (Registration::Chain(dataset), None) if dataset.series => Ok(Windowed::Walked(dataset)),
+            _ => Err(refused(NOT_LIVE, format!("{instance} is read at an hour, not as a window"))),
+        },
         Route::Form(decl) => match (stream, &scope.log) {
             (Some(Kind::Log), Some(_)) => {
                 back::names_resolve(decl, registration).map_err(refusal)?;
@@ -127,7 +132,7 @@ impl FromForm<'_> {
     fn timeline(&self, from: i32, through: i32) -> Result<Option<Vec<(i32, Vec<(u64, Held)>)>>, String> {
         match forms::series_timeline(self.on.reader(), self.on.line(), self.generation, &self.name, self.form, from, through) {
             Ok(timeline) => Ok(Some(timeline)),
-            Err(recording::Refusal::Cancelled | recording::Refusal::Late) => Ok(None),
+            Err(recording::Refusal::Cancelled | recording::Refusal::Late | recording::Refusal::Superseded) => Ok(None),
             Err(other) => Err(format!("{} could not be read: {}", self.name, told(&other))),
         }
     }
@@ -158,6 +163,52 @@ impl Buckets for FromForm<'_> {
     fn hours(&mut self, from: i32, through: i32) -> Result<Walked, String> {
         let Some(timeline) = self.timeline(from, through)? else { return Err(format!("{} was cancelled", self.name)) };
         self.on.counted(2, 0, 0);
+        let (first, hours, state) = chart_read::walked_of(&timeline, from, through);
+        Ok(Walked { first, hours, state, standing: recording::Standing::Complete })
+    }
+}
+
+pub(crate) struct FromWalk<'a> {
+    pub on: &'a OnReader,
+    pub dataset: &'static dataset::Dataset,
+    pub instance: &'a Instance,
+    pub span: Span,
+}
+
+impl FromWalk<'_> {
+    fn timeline(&self, from: i32, through: i32) -> Result<Vec<(i32, Vec<(u64, Held)>)>, String> {
+        let through = match self.on.reached(through) {
+            Ok(()) => through,
+            Err(crate::live::Refusal::Beyond { through: reached }) => reached.max(from - 1),
+            Err(_) => through,
+        };
+        self.on.walks().timeline(self.dataset, self.instance, self.on.facts(), &self.on.stretches(), from, through)
+    }
+}
+
+impl Buckets for FromWalk<'_> {
+    fn span(&self) -> Span {
+        self.span
+    }
+
+    fn closed(&mut self, shift: u32, buckets: Range<i64>, going: &dyn Fn() -> bool) -> Result<Option<Vec<Shut>>, String> {
+        if buckets.is_empty() {
+            return Ok(Some(Vec::new()));
+        }
+        let span = self.span;
+        let start = |bucket: i64| i32::try_from(bucket_start(bucket, shift)).unwrap_or(i32::MAX).max(span.first());
+        let through = start(buckets.end) - 1;
+        let from = chart_read::chunk_first(span, start(buckets.start)).ok_or_else(|| format!("{} asked a window outside its line", self.instance))?;
+        let timeline = self.timeline(from, through)?;
+        if !going() {
+            return Ok(None);
+        }
+        let closed = chart_read::closed_of(span, from, &timeline, shift, buckets.clone()).map_err(|why| format!("{} could not be read: {why}", self.instance))?;
+        Ok(Some(closed.into_iter().zip(buckets).map(|(read, bucket)| (shown(read), coverage_of(&timeline, start(bucket), start(bucket + 1) - 1))).collect()))
+    }
+
+    fn hours(&mut self, from: i32, through: i32) -> Result<Walked, String> {
+        let timeline = self.timeline(from, through)?;
         let (first, hours, state) = chart_read::walked_of(&timeline, from, through);
         Ok(Walked { first, hours, state, standing: recording::Standing::Complete })
     }
@@ -343,7 +394,7 @@ impl FromReader<'_> {
         let (on, cells) = (self.on, &self.cells);
         let unreadable = |why: &recording::Refusal| format!("{} could not be read: {}", cells.instance, told(why));
         let refused = |why: recording::Refusal| match why {
-            recording::Refusal::Cancelled | recording::Refusal::Late => Ok(None),
+            recording::Refusal::Cancelled | recording::Refusal::Late | recording::Refusal::Superseded => Ok(None),
             other => Err(unreadable(&other)),
         };
         let (reader, line) = (on.reader(), on.line());
@@ -584,6 +635,7 @@ fn taken<T>(name: &str, answer: Result<T, recording::Refusal>) -> Result<T, Refu
     answer.map_err(|why| match why {
         recording::Refusal::Cancelled => Refusal::Cancelled,
         recording::Refusal::Late => Refusal::Late,
+        recording::Refusal::Superseded => Refusal::Superseded,
         other => unread(name, &other),
     })
 }
@@ -670,7 +722,7 @@ fn raw_page(on: &OnReader, registration: Registration, instance: &Instance, hour
     if !hours.is_empty() {
         on.declare(&[registration]);
         let mut batch = reader.batch(generation);
-        let planned: Vec<_> = hours.iter().map(|&hour| (hour, batch.born(line, log, hour..=hour), back::Rows::plan(&mut batch, reader, &[(registration, instance)], on.facts(), None, &at(hour)))).collect();
+        let planned: Vec<_> = hours.iter().map(|&hour| (hour, batch.born(line, log, hour..=hour), back::Rows::fresh(&mut batch, reader, &[(registration, instance)], on.facts(), back::place_run(reader, line, hour).unwrap_or(recording::RunId(0)), None, &at(hour)))).collect();
         let mut answers = batch.run(None);
         for (hour, born, rows) in planned {
             let births = taken(&name, answers.take(born))?;
@@ -678,7 +730,7 @@ fn raw_page(on: &OnReader, registration: Registration, instance: &Instance, hour
                 return Err(refused(UNREADABLE, format!("{name} holds no row born at hour {hour}, where a row of its page was born")));
             };
             let first = position_of(&lit, stretch, rows_born.start).ok_or_else(|| refused(UNREADABLE, format!("{name}'s rows born at hour {hour} lie outside its lit hours")))?;
-            let entries = taken(&name, rows.logged(&mut answers, on.facts()))?.into_iter().next().unwrap_or_else(|| Err(format!("{name} was not folded")));
+            let entries = taken(&name, rows.logged(&mut answers, reader, generation, on.facts(), on.row_slots()))?.into_iter().next().unwrap_or_else(|| Err(format!("{name} was not folded")));
             let entries = entries.map_err(|why| refused(UNREADABLE, format!("{name} could not be read at hour {hour}: {why}")))?;
             let births: Vec<dataset::log::Birth> = entries
                 .into_iter()

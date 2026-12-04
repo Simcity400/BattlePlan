@@ -24,6 +24,7 @@ replay.workspace = true
 replay-settings.workspace = true
 replay-files.workspace = true
 replay-recording.workspace = true
+recording.workspace = true
 viewer-counter-kit.workspace = true
 viewer-engagements.workspace = true
 viewer-foundation.workspace = true

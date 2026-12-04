@@ -334,10 +334,15 @@ fn decryption_ciphers_and_matrix_project_sections_progress_and_unheld_tags() {
     let note_col = model.rows.column(mcol::NOTE).unwrap();
     assert_eq!(model.rows.cell(5, note_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("14 bonus days"));
 
-    let filtered = ciphers.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("PQQ")]))]).unwrap();
-    let fmodel = project_ciphers(&filtered, &states[&0], &Population::default(), &beside, 0).unwrap();
-    let fkeys: Vec<&str> = fmodel.rows.rows().iter().map(|r| r.key.as_str()).collect();
-    assert_eq!(fkeys, ["broken", "0>2"]);
+    let chosen = |tag: &str, role: Option<&str>| {
+        let mut given = vec![("countries".to_owned(), OptionValue::Countries(vec![Arc::from(tag)]))];
+        given.extend(role.map(|role| ("role".to_owned(), OptionValue::Choice(Arc::from(role)))));
+        let model = project_ciphers(&ciphers.options(given).unwrap(), &states[&0], &Population::default(), &beside, 0).unwrap();
+        model.rows.rows().iter().map(|r| r.key.as_str().to_owned()).collect::<Vec<_>>()
+    };
+    assert_eq!(chosen("PQQ", Some("target")), ["broken", "0>2"], "as the target, the ciphers others hold against the country");
+    assert_eq!(chosen("KRR", None), ["decrypting", "0>1", "broken", "0>2"], "by default the chosen country is matched as the decryptor");
+    assert!(chosen("PQQ", None).is_empty(), "a country that decrypts nothing has no rows as the decryptor");
 
     let matrix_view = &decryption_views::MATRIX;
     assert_eq!(matrix_view.hosted(), Ok(()));
@@ -422,6 +427,8 @@ fn coverage_dataset_and_matrix_handle_all_measures_bases_refusals_and_ranking() 
     let view = &coverage_view::DEFAULT;
     assert_eq!(view.hosted(), Ok(()));
     assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("intel-network-coverage", "default", "Intel network coverage", "Matrix", "Intelligence"));
+    assert_eq!(view.options(Vec::new()).unwrap().count("top"), Some(12), "the old matrix opens on twelve countries");
+    assert!(view.options([("top".to_owned(), OptionValue::Count(Some(1)))]).is_err(), "and shows at least two");
     let Program::Stamped(views::Stamped::HeatMatrix(project)) = view.program else { panic!("coverage is HeatMatrix") };
     let sides = [Side::Read(countries), Side::Read(factories)];
     let beside = Beside::new(view.beside(), &sides);

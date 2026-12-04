@@ -45,6 +45,21 @@ pub struct AxisRule {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct RangeBand {
+    pub min: Fixed,
+    pub max: Fixed,
+    pub label: Option<Arc<str>>,
+    pub paint: Option<Paint>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Threshold {
+    pub value: Fixed,
+    pub label: Option<Arc<str>>,
+    pub paint: Option<Paint>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct ChartSpec {
     pub form: Form,
     pub interpolation: Interpolation,
@@ -54,12 +69,15 @@ pub struct ChartSpec {
     pub span: Span,
     pub axis: AxisRule,
     pub end_labels: bool,
+    pub log: bool,
     pub legend: bool,
     pub area: bool,
     pub followed: Option<RowKey>,
     pub first: Option<i32>,
     pub partly: Vec<(i32, i32)>,
     pub empty: Option<Arc<str>>,
+    pub bands: Vec<RangeBand>,
+    pub thresholds: Vec<Threshold>,
 }
 
 pub mod col {
@@ -67,6 +85,7 @@ pub mod col {
     pub const PAINT: &str = "paint";
     pub const ART: &str = "art";
     pub const ROLE: &str = "role";
+    pub const STROKE: &str = "stroke";
     pub const HOUR: &str = "hour";
     pub const TITLE: &str = "title";
     pub const DETAIL: &str = "detail";
@@ -84,12 +103,13 @@ pub struct Cols {
     pub paint: usize,
     pub art: usize,
     pub role: usize,
+    pub stroke: usize,
 }
 
-pub const LOOK_COLS: Cols = Cols { name: 0, paint: 1, art: 1 + 1, role: 1 + 1 + 1 };
+pub const LOOK_COLS: Cols = Cols { name: 0, paint: 1, art: 1 + 1, role: 1 + 1 + 1, stroke: 1 + 1 + 1 + 1 };
 
 fn look_columns() -> Vec<Column> {
-    [col::NAME, col::PAINT, col::ART, col::ROLE].into_iter().map(|k| Column::new(k, k)).collect()
+    LOOK_KEYS.iter().copied().map(|k| Column::new(k, k)).collect()
 }
 
 fn marker_columns() -> Vec<Column> {
@@ -107,20 +127,57 @@ pub struct TimeChartModel {
     series: Series,
     pub markers: Log,
     pub gaps: Log,
+    pub marker_gaps: Log,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Scale {
+    #[default]
+    Linear,
+    Log,
+}
+
+impl Scale {
+    pub fn y(self, v: f32) -> f32 {
+        match self {
+            Scale::Linear => v,
+            Scale::Log => v.max(f32::MIN_POSITIVE).log10(),
+        }
+    }
+
+    pub fn summary(self, s: Summary) -> Summary {
+        if self == Scale::Linear || !s.has_value() {
+            return s;
+        }
+        let y = |v| self.y(v);
+        Summary { first: y(s.first), last: y(s.last), min: y(s.min), max: y(s.max), partial_min: y(s.partial_min), partial_max: y(s.partial_max), flags: s.flags }
+    }
 }
 
 #[derive(Clone, Copy)]
 pub struct Trace<'a> {
     history: &'a History,
+    pub scale: Scale,
 }
 
 impl Trace<'_> {
+    #[must_use]
+    pub fn scaled(self, scale: Scale) -> Self {
+        Trace { scale, ..self }
+    }
+
     pub fn bucket(&self, shift: u32, b: u64) -> Summary {
-        self.history.bucket(shift, b)
+        self.scale.summary(self.history.bucket(shift, b))
     }
 
     pub fn buckets(&self, shift: u32, first: u64, count: usize, out: &mut Vec<Summary>) {
+        let from = out.len();
         self.history.buckets(shift, first, count, out);
+        if self.scale != Scale::Linear {
+            for s in &mut out[from..] {
+                *s = self.scale.summary(*s);
+            }
+        }
     }
 
     pub fn floor(&self, b: u64, shift: u32) -> u32 {
@@ -128,11 +185,11 @@ impl Trace<'_> {
     }
 
     pub fn range(&self, lo: u64, hi: u64, shift: u32) -> Summary {
-        let Some(p) = self.history.prefix().filter(|p| lo < p.end() && lo < hi) else { return self.history.range(lo, hi, shift) };
+        let Some(p) = self.history.prefix().filter(|p| lo < p.end() && lo < hi) else { return self.scale.summary(self.history.range(lo, hi, shift)) };
         let (a, z) = ((lo >> p.shift).max(p.first), (hi.min(p.end()) - 1) >> p.shift);
         let index = |b: u64| usize::try_from(b - p.first).unwrap_or(usize::MAX);
         let held = if a > z { Summary::EMPTY } else { p.fold(index(a), index(z).saturating_add(1)) };
-        if hi > p.end() { held.then(self.history.range(p.end(), hi, shift)) } else { held }
+        self.scale.summary(if hi > p.end() { held.then(self.history.range(p.end(), hi, shift)) } else { held })
     }
 
     pub(crate) fn prefix_end(&self) -> u64 {
@@ -163,6 +220,7 @@ pub struct TimeChartDelta {
     pub series: SeriesDelta,
     pub markers: LogDelta,
     pub gaps: LogDelta,
+    pub marker_gaps: LogDelta,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -277,7 +335,7 @@ impl TimeChartModel {
     }
 
     pub fn trace(&self, key: &RowKey) -> Option<Trace<'_>> {
-        self.series.line(key).map(|l| Trace { history: &l.history })
+        self.series.line(key).map(|l| Trace { history: &l.history, scale: Scale::Linear })
     }
 
     #[cfg(test)]
@@ -315,6 +373,9 @@ impl TimeChartModel {
         let mut span = None;
         let mut col = Vec::with_capacity(self.keys().len());
         for key in self.keys() {
+            if self.spec().form != Form::Lines && self.role(key) == Role::Ceiling {
+                continue;
+            }
             col.push(match self.answer(key, hour)? {
                 Answer::Held { first, last, sum, .. } => {
                     span.get_or_insert((first, last));
@@ -426,6 +487,10 @@ impl TimeChartModel {
     pub fn art(&self, line: &RowKey) -> Option<&Art> {
         let i = self.looks.position(line)?;
         self.looks.cell(i, LOOK_COLS.art).art()
+    }
+
+    pub fn stroke(&self, line: &RowKey) -> u8 {
+        self.looks.position(line).and_then(|i| self.looks.cell(i, LOOK_COLS.stroke).int()).and_then(|s| u8::try_from(s).ok()).unwrap_or(0)
     }
 
     pub fn role(&self, line: &RowKey) -> Role {
@@ -595,35 +660,27 @@ impl TimeChartModel {
     }
 
     pub fn open_gap(&self) -> Option<GapSpan> {
-        let t = &self.gaps;
-        let r = t.rows().next_back()?;
-        let at = |k: &str| t.column(k).unwrap_or_default();
-        if !matches!(r.cells[at(col::LAST)], Cell::Empty) {
-            return None;
-        }
-        let first = i32::try_from(r.cells[at(col::FIRST)].int()?).ok()?;
-        let kind = Darkness::of(&r.cells[at(col::KIND)])?;
-        let reason = r.cells[at(col::REASON)].text().and_then(TextValue::text).map_or_else(String::new, |t| t.as_str().to_owned());
-        Some(GapSpan { key: r.key.clone(), first, last: None, kind, reason })
+        open_gap_in(&self.gaps)
     }
 
     pub fn gap_spans(&self) -> Vec<GapSpan> {
-        self.gaps.rows().filter_map(|r| self.gap_span(r)).collect()
+        self.gaps.rows().filter_map(|r| gap_span_in(&self.gaps, r)).collect()
     }
 
     pub fn gap(&self, key: &RowKey) -> Option<GapSpan> {
-        self.gap_span(self.gaps.row(key)?)
+        gap_span_in(&self.gaps, self.gaps.row(key)?)
     }
 
-    fn gap_span(&self, r: &Row) -> Option<GapSpan> {
-        let t = &self.gaps;
-        let at = |k: &str| t.column(k).unwrap_or_default();
-        let (first, last, kind, reason) = (at(col::FIRST), at(col::LAST), at(col::KIND), at(col::REASON));
-        let first = i32::try_from(r.cells[first].int()?).ok()?;
-        let last = r.cells[last].int().and_then(|v| i32::try_from(v).ok());
-        let kind = Darkness::of(&r.cells[kind])?;
-        let reason = r.cells[reason].text().and_then(TextValue::text).map_or_else(String::new, |t| t.as_str().to_owned());
-        Some(GapSpan { key: r.key.clone(), first, last, kind, reason })
+    pub fn open_marker_gap(&self) -> Option<GapSpan> {
+        open_gap_in(&self.marker_gaps)
+    }
+
+    pub fn marker_gap_spans(&self) -> Vec<GapSpan> {
+        self.marker_gaps.rows().filter_map(|r| gap_span_in(&self.marker_gaps, r)).collect()
+    }
+
+    pub fn marker_gap(&self, key: &RowKey) -> Option<GapSpan> {
+        gap_span_in(&self.marker_gaps, self.marker_gaps.row(key)?)
     }
 
     pub fn marker_hours(&self) -> Vec<Marker> {
@@ -633,12 +690,34 @@ impl TimeChartModel {
     }
 
     pub fn step(&self, hour: i32) -> Result<ChartStep<'_>, BuildError> {
-        Ok(ChartStep { model: self, hour, series: self.series.step(hour).map_err(BuildError::Series)?, readings: Vec::new(), gaps: LogDelta::default(), markers: LogDelta::default(), error: None })
+        Ok(ChartStep { model: self, hour, series: self.series.step(hour).map_err(BuildError::Series)?, readings: Vec::new(), gaps: LogDelta::default(), marker_gaps: LogDelta::default(), markers: LogDelta::default(), error: None })
     }
 
     pub fn memory(&self) -> usize {
         self.series.memory()
     }
+}
+
+fn open_gap_in(t: &Log) -> Option<GapSpan> {
+    let r = t.rows().next_back()?;
+    let at = |k: &str| t.column(k).unwrap_or_default();
+    if !matches!(r.cells[at(col::LAST)], Cell::Empty) {
+        return None;
+    }
+    let first = i32::try_from(r.cells[at(col::FIRST)].int()?).ok()?;
+    let kind = Darkness::of(&r.cells[at(col::KIND)])?;
+    let reason = r.cells[at(col::REASON)].text().and_then(TextValue::text).map_or_else(String::new, |t| t.as_str().to_owned());
+    Some(GapSpan { key: r.key.clone(), first, last: None, kind, reason })
+}
+
+fn gap_span_in(t: &Log, r: &Row) -> Option<GapSpan> {
+    let at = |k: &str| t.column(k).unwrap_or_default();
+    let (first, last, kind, reason) = (at(col::FIRST), at(col::LAST), at(col::KIND), at(col::REASON));
+    let first = i32::try_from(r.cells[first].int()?).ok()?;
+    let last = r.cells[last].int().and_then(|v| i32::try_from(v).ok());
+    let kind = Darkness::of(&r.cells[kind])?;
+    let reason = r.cells[reason].text().and_then(TextValue::text).map_or_else(String::new, |t| t.as_str().to_owned());
+    Some(GapSpan { key: r.key.clone(), first, last, kind, reason })
 }
 
 impl Model for TimeChartModel {
@@ -651,18 +730,19 @@ impl Model for TimeChartModel {
             series: self.series.diff(&next.series),
             markers: self.markers.diff(&next.markers),
             gaps: self.gaps.diff(&next.gaps),
+            marker_gaps: self.marker_gaps.diff(&next.marker_gaps),
         }
     }
 
     fn check(&self) -> Result<(), widget_core::model::Refusal> {
-        invariants(&self.looks, &self.markers, &self.gaps, &self.series, &self.spec().format, true, &[]).map_err(BuildError::refusal)?;
+        invariants(&self.looks, &self.markers, &self.gaps, &self.marker_gaps, &self.series, &self.spec().format, true, &[]).map_err(BuildError::refusal)?;
         held_hours(&self.series, &self.spec().partly).map_err(BuildError::refusal)
     }
 
     fn admits(&self, d: &TimeChartDelta) -> Result<(), widget_core::model::Refusal> {
         let refuse = |e: DeltaError| widget_core::model::Refusal::new(e.to_string());
-        let reset = d.series.reset.is_some() || d.looks.reset.is_some() || d.markers.reset.is_some() || d.gaps.reset.is_some();
-        let bands = if reset { Err(None) } else { stepped_bands(self, &d.gaps) };
+        let reset = d.series.reset.is_some() || d.looks.reset.is_some() || d.markers.reset.is_some() || d.gaps.reset.is_some() || d.marker_gaps.reset.is_some();
+        let bands = if reset { Err(None) } else { stepped_bands_in(&self.gaps, self.hour(), &d.gaps, true) };
         let bands = match bands {
             Ok(bands) => bands,
             Err(Some(e)) => return Err(e.refusal()),
@@ -673,8 +753,21 @@ impl Model for TimeChartModel {
                 return next.check();
             }
         };
+        if !d.marker_gaps.is_empty() {
+            match stepped_bands_in(&self.marker_gaps, self.hour(), &d.marker_gaps, false) {
+                Ok(_) => {}
+                Err(Some(e)) => return Err(e.refusal()),
+                Err(None) => {
+                    counted(0, 1);
+                    let mut next = self.clone();
+                    next.change(d).map_err(refuse)?;
+                    return next.check();
+                }
+            }
+        }
         self.looks.check(&d.looks).map_err(refuse)?;
         self.markers.check(&d.markers).map_err(refuse)?;
+        self.marker_gaps.check(&d.marker_gaps).map_err(refuse)?;
         if d.looks.inserted.iter().any(|r| r.cells.len() != LOOK_KEYS.len()) {
             return Err(BuildError::Schema("looks").refusal());
         }
@@ -703,11 +796,13 @@ impl Model for TimeChartModel {
         self.looks.check(&d.looks)?;
         self.markers.check(&d.markers)?;
         self.gaps.check(&d.gaps)?;
+        self.marker_gaps.check(&d.marker_gaps)?;
         self.series.change(&d.series)?;
         self.spec.change(&d.spec)?;
         self.looks.change(&d.looks)?;
         self.markers.change(&d.markers)?;
-        self.gaps.change(&d.gaps)
+        self.gaps.change(&d.gaps)?;
+        self.marker_gaps.change(&d.marker_gaps)
     }
 }
 
@@ -820,13 +915,18 @@ pub struct Who {
     pub paint: Paint,
     pub art: Option<Art>,
     pub role: Role,
+    pub stroke: u8,
 }
 
 pub const NO_NAME: &str = "The recording holds no name for this series.";
 
+pub fn dash(stroke: u8, style: &scene_style::TimeChartStyle) -> Option<(f32, f32)> {
+    (stroke > 0).then(|| (style.reuse_dash * f32::from(stroke), style.reuse_gap))
+}
+
 impl Who {
     pub fn new(name: TextValue, paint: Paint) -> Self {
-        Self { name, paint, art: None, role: Role::Primary }
+        Self { name, paint, art: None, role: Role::Primary, stroke: 0 }
     }
 
     pub fn named(name: &str, paint: Paint) -> Self {
@@ -840,9 +940,13 @@ impl Who {
     pub fn role(self, role: Role) -> Self {
         Self { role, ..self }
     }
+
+    pub fn stroke(self, stroke: u8) -> Self {
+        Self { stroke, ..self }
+    }
 }
 
-const LOOK_KEYS: &[&str] = &[col::NAME, col::PAINT, col::ART, col::ROLE];
+const LOOK_KEYS: &[&str] = &[col::NAME, col::PAINT, col::ART, col::ROLE, col::STROKE];
 const MARKER_KEYS: &[&str] = &[col::HOUR, col::TITLE, col::DETAIL, col::ART, col::PAINT];
 const GAP_KEYS: &[&str] = &[col::FIRST, col::LAST, col::KIND, col::REASON];
 
@@ -913,14 +1017,14 @@ fn held_hours(series: &Series, partly: &[(i32, i32)]) -> Result<(), BuildError> 
     Ok(())
 }
 
-fn stepped_bands(model: &TimeChartModel, d: &LogDelta) -> Result<Vec<Band>, Option<BuildError>> {
-    let gaps = &model.gaps;
+fn stepped_bands_in(gaps: &Log, base: i32, d: &LogDelta, track: bool) -> Result<Vec<Band>, Option<BuildError>> {
     let last_col = gaps.column(col::LAST).and_then(|c| u32::try_from(c).ok()).ok_or(None)?;
-    let base = model.hour();
     let tail_row = gaps.rows().next_back();
     let tail_band = tail_row.and_then(|r| band_cells(gaps, r).ok());
     let open = tail_row.zip(tail_band).filter(|(_, b)| b.1.is_none()).map(|(r, b)| (r.key.clone(), b));
-    counted(u64::from(open.is_some()), 0);
+    if track {
+        counted(u64::from(open.is_some()), 0);
+    }
     let mut bands: Vec<Band> = Vec::new();
     let mut tail: Option<Band> = tail_band;
     if let Some((key, (first, _))) = &open {
@@ -944,7 +1048,9 @@ fn stepped_bands(model: &TimeChartModel, d: &LogDelta) -> Result<Vec<Band>, Opti
         return Err(None);
     }
     for r in &d.appended {
-        counted(1, 0);
+        if track {
+            counted(1, 0);
+        }
         let band = band_cells(gaps, r).map_err(Some)?;
         if band.0 <= base {
             return Err(None);
@@ -956,7 +1062,8 @@ fn stepped_bands(model: &TimeChartModel, d: &LogDelta) -> Result<Vec<Band>, Opti
     Ok(bands)
 }
 
-pub(crate) fn invariants(looks: &Table, markers: &Log, gaps: &Log, series: &Series, format: &Format, whole: bool, pending: &[(RowKey, i32, Value)]) -> Result<(), BuildError> {
+#[expect(clippy::too_many_arguments, reason = "validating a time chart model inspects every table and log alongside the pending readings")]
+pub(crate) fn invariants(looks: &Table, markers: &Log, gaps: &Log, marker_gaps: &Log, series: &Series, format: &Format, whole: bool, pending: &[(RowKey, i32, Value)]) -> Result<(), BuildError> {
     if !same_columns(looks.columns(), LOOK_KEYS) || looks.rows().iter().any(|r| r.cells.len() != LOOK_KEYS.len()) {
         return Err(BuildError::Schema("looks"));
     }
@@ -965,6 +1072,9 @@ pub(crate) fn invariants(looks: &Table, markers: &Log, gaps: &Log, series: &Seri
     }
     if !same_columns(gaps.columns(), GAP_KEYS) {
         return Err(BuildError::Schema("gaps"));
+    }
+    if !same_columns(marker_gaps.columns(), GAP_KEYS) {
+        return Err(BuildError::Schema("marker_gaps"));
     }
     if *format == Format::Share {
         shares(series, pending, whole)?;
@@ -975,6 +1085,12 @@ pub(crate) fn invariants(looks: &Table, markers: &Log, gaps: &Log, series: &Seri
         let band = band_cells(gaps, r)?;
         ordered(bands.last().copied(), band)?;
         bands.push(band);
+    }
+    let mut mgaps: Vec<Band> = Vec::with_capacity(marker_gaps.len());
+    for r in marker_gaps.rows() {
+        let band = band_cells(marker_gaps, r)?;
+        ordered(mgaps.last().copied(), band)?;
+        mgaps.push(band);
     }
     if whole {
         held_outside(series, &bands)?;
@@ -1008,6 +1124,10 @@ fn gap_key(first: i32) -> RowKey {
     RowKey::new(format!("gap:{first}"))
 }
 
+fn marker_gap_key(first: i32) -> RowKey {
+    RowKey::new(format!("mgap:{first}"))
+}
+
 fn role_index(role: Role) -> i64 {
     ROLES.iter().position(|r| *r == role).and_then(|i| i64::try_from(i).ok()).unwrap_or_default()
 }
@@ -1023,6 +1143,7 @@ pub struct TimeChartBuilder {
     windows: std::collections::HashMap<usize, Window>,
     markers: Log,
     gaps: Vec<(i32, Option<i32>, Darkness, Reason)>,
+    marker_gaps: Vec<(i32, Option<i32>, Darkness, Reason)>,
     error: Option<BuildError>,
 }
 
@@ -1078,6 +1199,10 @@ impl MarkerMut<'_> {
         }
     }
 
+    pub fn detail_value(self, detail: TextValue) -> Self {
+        self.set(col::DETAIL, Cell::Text(detail))
+    }
+
     pub fn art(self, art: Art) -> Self {
         self.set(col::ART, Cell::Art(art))
     }
@@ -1099,12 +1224,15 @@ impl TimeChartBuilder {
                 span: Span::All,
                 axis: AxisRule::default(),
                 end_labels: form == Form::Lines,
+                log: false,
                 legend: form != Form::Lines,
                 area: false,
                 followed: None,
                 first: None,
                 partly: Vec::new(),
                 empty: None,
+                bands: Vec::new(),
+                thresholds: Vec::new(),
             },
             origin,
             hour,
@@ -1113,6 +1241,7 @@ impl TimeChartBuilder {
             windows: std::collections::HashMap::new(),
             markers: Log::new(marker_columns()),
             gaps: Vec::new(),
+            marker_gaps: Vec::new(),
             error: None,
         }
     }
@@ -1179,6 +1308,11 @@ impl TimeChartBuilder {
         self
     }
 
+    pub fn log(&mut self, on: bool) -> &mut Self {
+        self.spec.log = on;
+        self
+    }
+
     pub fn legend(&mut self, on: bool) -> &mut Self {
         self.spec.legend = on;
         self
@@ -1204,8 +1338,18 @@ impl TimeChartBuilder {
         self
     }
 
+    pub fn band(&mut self, band: RangeBand) -> &mut Self {
+        self.spec.bands.push(band);
+        self
+    }
+
+    pub fn threshold(&mut self, threshold: Threshold) -> &mut Self {
+        self.spec.thresholds.push(threshold);
+        self
+    }
+
     pub fn line(&mut self, key: &str, who: Who) -> LineMut<'_> {
-        let cells = vec![Cell::Text(who.name), Cell::Paint(who.paint), who.art.map_or(Cell::Empty, Cell::Art), Cell::Int(role_index(who.role))];
+        let cells = vec![Cell::Text(who.name), Cell::Paint(who.paint), who.art.map_or(Cell::Empty, Cell::Art), Cell::Int(role_index(who.role)), Cell::Int(i64::from(who.stroke))];
         let line = match self.looks.push(RowKey::from(key), cells) {
             Ok(_) => {
                 self.lines.push((RowKey::from(key), Vec::new()));
@@ -1222,6 +1366,14 @@ impl TimeChartBuilder {
     pub fn gap(&mut self, first: i32, last: Option<i32>, kind: Darkness, reason: &str) -> &mut Self {
         match Reason::new(reason) {
             Ok(r) => self.gaps.push((first, last, kind, r)),
+            Err(_) => self.fail(BuildError::BlankText),
+        }
+        self
+    }
+
+    pub fn marker_gap(&mut self, first: i32, last: Option<i32>, kind: Darkness, reason: &str) -> &mut Self {
+        match Reason::new(reason) {
+            Ok(r) => self.marker_gaps.push((first, last, kind, r)),
             Err(_) => self.fail(BuildError::BlankText),
         }
         self
@@ -1244,6 +1396,17 @@ impl TimeChartBuilder {
         MarkerMut { b: self, row }
     }
 
+    pub fn marker_value(&mut self, key: &str, hour: i32, title: TextValue) -> MarkerMut<'_> {
+        let row = match self.markers.append(RowKey::from(key), vec![Cell::Int(i64::from(hour)), Cell::Text(title), Cell::Empty, Cell::Empty, Cell::Empty]) {
+            Ok(r) => Some(r),
+            Err(_) => {
+                self.fail(BuildError::DuplicateKey(RowKey::from(key)));
+                None
+            }
+        };
+        MarkerMut { b: self, row }
+    }
+
     pub fn build(self) -> Result<widget_core::model::Valid<TimeChartModel>, BuildError> {
         if let Some(e) = self.error {
             return Err(e);
@@ -1253,6 +1416,11 @@ impl TimeChartBuilder {
         for (first, last, kind, reason) in &self.gaps {
             let cells = vec![Cell::Int(i64::from(*first)), last.map_or(Cell::Empty, |l| Cell::Int(i64::from(l))), kind.cell(), Cell::Text(TextValue::Known(Text::new(reason.as_str()).map_err(|_| BuildError::BlankText)?))];
             gaps.append(gap_key(*first), cells).map_err(|_| BuildError::DuplicateKey(gap_key(*first)))?;
+        }
+        let mut marker_gaps = Log::new(gap_columns());
+        for (first, last, kind, reason) in &self.marker_gaps {
+            let cells = vec![Cell::Int(i64::from(*first)), last.map_or(Cell::Empty, |l| Cell::Int(i64::from(l))), kind.cell(), Cell::Text(TextValue::Known(Text::new(reason.as_str()).map_err(|_| BuildError::BlankText)?))];
+            marker_gaps.append(marker_gap_key(*first), cells).map_err(|_| BuildError::DuplicateKey(marker_gap_key(*first)))?;
         }
         let mut all: Vec<(i32, usize, Value)> = Vec::new();
         let mut given: Vec<(RowKey, i32, Value)> = Vec::new();
@@ -1270,15 +1438,15 @@ impl TimeChartBuilder {
             given.extend(readings.iter().map(|(h, v)| (key.clone(), *h, v.clone())));
             all.extend(readings.into_iter().map(|(h, v)| (h, li, v)));
         }
-        invariants(&self.looks, &self.markers, &gaps, &Series::new(self.origin, self.hour).map_err(BuildError::Series)?, &self.spec.format, false, &given)?;
+        invariants(&self.looks, &self.markers, &gaps, &marker_gaps, &Series::new(self.origin, self.hour).map_err(BuildError::Series)?, &self.spec.format, false, &given)?;
         all.sort_by_key(|(h, li, _)| (*h, *li));
         for (h, li, v) in &all {
             series.record(*li, *h, v).map_err(BuildError::Series)?;
         }
         series.finish();
-        invariants(&self.looks, &self.markers, &gaps, &series, &self.spec.format, true, &[])?;
+        invariants(&self.looks, &self.markers, &gaps, &marker_gaps, &series, &self.spec.format, true, &[])?;
         held_hours(&series, &self.spec.partly)?;
-        widget_core::model::Valid::new(TimeChartModel { spec: Spec(self.spec), looks: self.looks, series, markers: self.markers, gaps }).map_err(BuildError::Refused)
+        widget_core::model::Valid::new(TimeChartModel { spec: Spec(self.spec), looks: self.looks, series, markers: self.markers, gaps, marker_gaps }).map_err(BuildError::Refused)
     }
 }
 
@@ -1288,6 +1456,7 @@ pub struct ChartStep<'a> {
     series: widget_core::model::SeriesStep<'a>,
     readings: Vec<(RowKey, i32, Value)>,
     gaps: LogDelta,
+    marker_gaps: LogDelta,
     markers: LogDelta,
     error: Option<BuildError>,
 }
@@ -1336,15 +1505,47 @@ impl ChartStep<'_> {
         self
     }
 
+    pub fn marker_gap_begins(&mut self, hour: i32, kind: Darkness, reason: &str) -> &mut Self {
+        let Ok(r) = Reason::new(reason) else {
+            self.error.get_or_insert(BuildError::BlankText);
+            return self;
+        };
+        let key = marker_gap_key(hour);
+        if self.model.marker_gaps.position(&key).is_some() || self.marker_gaps.appended.iter().any(|x| x.key == key) {
+            self.error.get_or_insert(BuildError::DuplicateKey(key));
+            return self;
+        }
+        let cells = vec![Cell::Int(i64::from(hour)), Cell::Empty, kind.cell(), Cell::Text(TextValue::Known(Text::new(r.as_str()).expect("checked reason")))];
+        self.marker_gaps.appended.push(Row { key, cells });
+        self
+    }
+
+    pub fn marker_gap_ends(&mut self, last: i32) -> &mut Self {
+        let last_col = self.model.marker_gaps.column(col::LAST).unwrap_or(1);
+        if let Some(row) = self.marker_gaps.appended.last_mut().filter(|r| r.cells.get(last_col).is_some_and(|c| *c == Cell::Empty)) {
+            row.cells[last_col] = Cell::Int(i64::from(last));
+            return self;
+        }
+        let open = self.model.marker_gaps.rows().next_back().filter(|r| r.cells.get(last_col).is_some_and(|c| *c == Cell::Empty)).map(|r| r.key.clone());
+        if let Some(open) = open {
+            self.marker_gaps.cells.push((open, u32::try_from(last_col).unwrap_or(1), Cell::Int(i64::from(last))));
+        }
+        self
+    }
+
     pub fn marker(&mut self, key: &str, hour: i32, title: &str) -> &mut Self {
         self.marker_with(key, hour, title, None, None)
     }
 
     pub fn marker_with(&mut self, key: &str, hour: i32, title: &str, detail: Option<&str>, art: Option<Art>) -> &mut Self {
-        let (Ok(t), Ok(d)) = (text_cell(title), detail.map_or(Ok(Cell::Empty), text_cell)) else {
+        let (Ok(t), Ok(d)) = (Text::new(title).map(TextValue::Known), detail.map_or(Ok(None), |x| Text::new(x).map(|v| Some(TextValue::Known(v))))) else {
             self.error.get_or_insert(BuildError::BlankText);
             return self;
         };
+        self.marker_painted(key, hour, t, d, art, None)
+    }
+
+    pub fn marker_painted(&mut self, key: &str, hour: i32, title: TextValue, detail: Option<TextValue>, art: Option<Art>, paint: Option<Paint>) -> &mut Self {
         if hour <= self.model.hour() || hour > self.hour {
             self.error.get_or_insert(BuildError::MarkerOutsideStep { key: RowKey::from(key), hour });
             return self;
@@ -1354,7 +1555,16 @@ impl ChartStep<'_> {
             self.error.get_or_insert(BuildError::DuplicateKey(key));
             return self;
         }
-        self.markers.appended.push(Row { key, cells: vec![Cell::Int(i64::from(hour)), t, d, art.map_or(Cell::Empty, Cell::Art), Cell::Empty] });
+        self.markers.appended.push(Row {
+            key,
+            cells: vec![
+                Cell::Int(i64::from(hour)),
+                Cell::Text(title),
+                detail.map_or(Cell::Empty, Cell::Text),
+                art.map_or(Cell::Empty, Cell::Art),
+                paint.map_or(Cell::Empty, Cell::Paint),
+            ],
+        });
         self
     }
 
@@ -1366,7 +1576,13 @@ impl ChartStep<'_> {
         if let Some(l) = self.gaps.cells.iter().filter_map(|(_, _, c)| c.int().and_then(|v| i32::try_from(v).ok())).find(|l| *l < model.hour()) {
             return Err(BuildError::BeforeStep { hour: l.saturating_add(1), shown: model.hour() });
         }
-        let bands = stepped_bands(model, &self.gaps).map_err(|e| e.unwrap_or(BuildError::Schema("gaps")))?;
+        let bands = stepped_bands_in(&model.gaps, model.hour(), &self.gaps, true).map_err(|e| e.unwrap_or(BuildError::Schema("gaps")))?;
+        if !self.marker_gaps.is_empty() {
+            if let Some(l) = self.marker_gaps.cells.iter().filter_map(|(_, _, c)| c.int().and_then(|v| i32::try_from(v).ok())).find(|l| *l < model.hour()) {
+                return Err(BuildError::BeforeStep { hour: l.saturating_add(1), shown: model.hour() });
+            }
+            stepped_bands_in(&model.marker_gaps, model.hour(), &self.marker_gaps, false).map_err(|e| e.unwrap_or(BuildError::Schema("marker_gaps")))?;
+        }
         if model.spec().format == Format::Share {
             shares(&model.series, &self.readings, false)?;
         }
@@ -1376,7 +1592,7 @@ impl ChartStep<'_> {
         for (key, hour, value) in &self.readings {
             self.series.reading(key, *hour, value).map_err(BuildError::Series)?;
         }
-        Ok(TimeChartDelta { spec: None, looks: TableDelta::default(), series: self.series.finish(), markers: self.markers, gaps: self.gaps })
+        Ok(TimeChartDelta { spec: None, looks: TableDelta::default(), series: self.series.finish(), markers: self.markers, gaps: self.gaps, marker_gaps: self.marker_gaps })
     }
 }
 
@@ -1387,6 +1603,31 @@ fn tag<T: PartialEq>(all: &[T], v: &T) -> u8 {
 fn pick<T: Copy>(all: &[T], r: &mut Reader<'_>) -> Result<T, CodecError> {
     let t = r.u8()?;
     all.get(usize::from(t)).copied().ok_or(CodecError::BadTag(t))
+}
+
+impl Codec for RangeBand {
+    fn encode(&self, w: &mut Writer) {
+        self.min.encode(w);
+        self.max.encode(w);
+        w.opt(&self.label, |w, s| w.str(s));
+        w.opt(&self.paint, |w, p| p.encode(w));
+    }
+
+    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        Ok(RangeBand { min: Fixed::decode(r)?, max: Fixed::decode(r)?, label: r.opt(Reader::str)?, paint: r.opt(Paint::decode)? })
+    }
+}
+
+impl Codec for Threshold {
+    fn encode(&self, w: &mut Writer) {
+        self.value.encode(w);
+        w.opt(&self.label, |w, s| w.str(s));
+        w.opt(&self.paint, |w, p| p.encode(w));
+    }
+
+    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        Ok(Threshold { value: Fixed::decode(r)?, label: r.opt(Reader::str)?, paint: r.opt(Paint::decode)? })
+    }
 }
 
 impl Codec for ChartSpec {
@@ -1404,6 +1645,7 @@ impl Codec for ChartSpec {
             w.opt(f, |w, f| f.encode(w));
         }
         w.bool(self.end_labels);
+        w.bool(self.log);
         w.bool(self.legend);
         w.bool(self.area);
         w.opt(&self.followed, |w, k| k.encode(w));
@@ -1413,6 +1655,8 @@ impl Codec for ChartSpec {
             w.i64(i64::from(*z));
         });
         w.opt(&self.empty, |w, s| w.str(s));
+        w.list(&self.bands, |w, b| b.encode(w));
+        w.list(&self.thresholds, |w, t| t.encode(w));
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -1427,6 +1671,7 @@ impl Codec for ChartSpec {
         };
         let axis = AxisRule { min: r.opt(Fixed::decode)?, max: r.opt(Fixed::decode)?, full: r.opt(Fixed::decode)? };
         let end_labels = r.bool()?;
+        let log = r.bool()?;
         let legend = r.bool()?;
         let area = r.bool()?;
         let followed = r.opt(RowKey::decode)?;
@@ -1434,7 +1679,9 @@ impl Codec for ChartSpec {
         let hour = |r: &mut Reader<'_>| i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber);
         let partly = r.list(|r| Ok((hour(r)?, hour(r)?)))?;
         let empty = r.opt(Reader::str)?;
-        Ok(ChartSpec { form, interpolation, measure, format, unit, span, axis, end_labels, legend, area, followed, first, partly, empty })
+        let bands = r.list(RangeBand::decode)?;
+        let thresholds = r.list(Threshold::decode)?;
+        Ok(ChartSpec { form, interpolation, measure, format, unit, span, axis, end_labels, log, legend, area, followed, first, partly, empty, bands, thresholds })
     }
 }
 
@@ -1445,10 +1692,18 @@ impl Codec for TimeChartModel {
         self.series.encode(w);
         self.markers.encode(w);
         self.gaps.encode(w);
+        self.marker_gaps.encode(w);
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(TimeChartModel { spec: Spec::decode(r)?, looks: Table::decode(r)?, series: Series::decode(r)?, markers: Log::decode(r)?, gaps: Log::decode(r)? })
+        Ok(TimeChartModel {
+            spec: Spec::decode(r)?,
+            looks: Table::decode(r)?,
+            series: Series::decode(r)?,
+            markers: Log::decode(r)?,
+            gaps: Log::decode(r)?,
+            marker_gaps: Log::decode(r)?,
+        })
     }
 }
 
@@ -1459,6 +1714,7 @@ impl Codec for TimeChartDelta {
         self.series.encode(w);
         self.markers.encode(w);
         self.gaps.encode(w);
+        self.marker_gaps.encode(w);
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -1468,6 +1724,7 @@ impl Codec for TimeChartDelta {
             series: SeriesDelta::decode(r)?,
             markers: LogDelta::decode(r)?,
             gaps: LogDelta::decode(r)?,
+            marker_gaps: LogDelta::decode(r)?,
         })
     }
 }
@@ -1479,6 +1736,7 @@ impl TimeChartModel {
         self.series.encode_keyframe(w, sink);
         self.markers.encode(w);
         self.gaps.encode(w);
+        self.marker_gaps.encode(w);
     }
 
     pub fn decode_keyframe(r: &mut Reader<'_>, find: &dyn Fn(u64) -> Option<Arc<widget_core::model::series::Block>>) -> Result<widget_core::model::Valid<Self>, CodecError> {
@@ -1488,6 +1746,7 @@ impl TimeChartModel {
             series: Series::decode_keyframe(r, find)?,
             markers: Log::decode(r)?,
             gaps: Log::decode(r)?,
+            marker_gaps: Log::decode(r)?,
         };
         widget_core::model::Valid::new(model).map_err(CodecError::Refused)
     }

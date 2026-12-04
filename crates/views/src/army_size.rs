@@ -11,6 +11,8 @@ use crate::common::{COUNTRIES, FOLLOW, TOP, countries};
 use crate::table::{Shown, TableLook, table};
 use crate::{Family, OptionKind, OptionSpec, Options, Param, Program, Read, View};
 
+pub const DETAIL: &str = "army:size";
+
 pub(crate) const COUNT_FOR: OptionSpec = OptionSpec {
     name: "countFor",
     label: "Expeditionary forces count for",
@@ -21,7 +23,7 @@ pub(crate) const MEASURE: OptionSpec = OptionSpec {
     label: "Measure",
     kind: OptionKind::Choice {
         choices: &[("battalions", "Battalions"), ("manpower", "Fielded manpower"), ("divisions", "Divisions"), ("strength", "Strength")],
-        default: "battalions",
+        default: "manpower",
     },
 };
 const BY_TYPE: OptionSpec = OptionSpec { name: "byType", label: "Battalions by unit group", kind: OptionKind::Toggle { default: false } };
@@ -41,7 +43,7 @@ fn race(o: &Options) -> Bind {
     } else {
         Bind::race(column)
     };
-    Bind { ranks: true, label: Some(Arc::from(label)), unit: Some(Arc::from(unit)), format: Some(format), ..countries(base, o) }
+    Bind { ranks: true, label: Some(Arc::from(label)), unit: Some(Arc::from(unit)), format: Some(format), detail: Some(Arc::from(DETAIL)), ..countries(base, o) }
 }
 
 pub static RACE: View = View {
@@ -67,7 +69,7 @@ pub static MIX: View = View {
     reads: READS,
     options: OPTIONS,
     choose: None,
-    program: Program::Bars(|o| countries(Bind::shares("battalions", Parts::Prefix("part:".into())), o)),
+    program: Program::Bars(|o| Bind { detail: Some(Arc::from(DETAIL)), ..countries(Bind::shares("battalions", Parts::Prefix("part:".into())), o) }),
 };
 
 const TABLE_LOOK: TableLook = TableLook {

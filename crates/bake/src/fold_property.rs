@@ -363,10 +363,10 @@ fn land_army_stored_bytes_and_version_pin() {
     let host = dataset::army::ARMY.instance(dataset::army::ARMY.params([("count", "host")]).unwrap());
     check_dataset(&planned, registration, &owner, &[50, 120]).unwrap();
     check_dataset(&planned, registration, &host, &[50, 120]).unwrap();
-    assert_pin(&planned, registration, &owner, &[50, 120], 9, "73200 bytes d8f60cb38dba6df8e0f2dd61f4e1903f361e60f6e47b8a91c4b13bfd568a2e20");
-    assert_pin(&planned, registration, &host, &[50, 120], 9, "43668 bytes da543d77564777f91ea1f7088b50d3e8706f94113e4f0ca36fce5112056afe33");
-    assert_pin(&wide, registration, &owner, &[45], 9, "53351 bytes 093de01068684ae77c4129fb7edacbf7d4c8b5a27a8e091a63862004ec292a51");
-    assert_pin(&wide, registration, &host, &[45], 9, "35866 bytes aa11ca513abe350729eb3c4849c7b2f47ffea7eaf5bd48e67a69deec5142ecd6");
+    assert_pin(&planned, registration, &owner, &[50, 120], 10, "73725 bytes e95a4ffad59940cf66c6b18141c6484f47fbce6f503af5f8cb9c7f424b3eeb06");
+    assert_pin(&planned, registration, &host, &[50, 120], 10, "43668 bytes da543d77564777f91ea1f7088b50d3e8706f94113e4f0ca36fce5112056afe33");
+    assert_pin(&wide, registration, &owner, &[45], 10, "53491 bytes 48ce05c3c40c47f3fac999078d868d6e452d3d51c16b7119937ae1e945ad9fc8");
+    assert_pin(&wide, registration, &host, &[45], 10, "35866 bytes aa11ca513abe350729eb3c4849c7b2f47ffea7eaf5bd48e67a69deec5142ecd6");
 }
 
 #[test]
@@ -376,8 +376,8 @@ fn world_factories_stored_bytes_and_version_pin() {
     let registration = Registration::Chain(&dataset::factories::DATASET);
     let instance = dataset::factories::FACTORIES.instance(dataset::factories::FACTORIES.defaults());
     check_dataset(&planned, registration, &instance, &[50, 120]).unwrap();
-    assert_pin(&planned, registration, &instance, &[50, 120], 9, "35217 bytes 6d7e88b03df2aa7e2a7264bd91069e90a3f8fd206781e2444cfade42c16c3bcf");
-    assert_pin(&wide, registration, &instance, &[45], 9, "45294 bytes 86a25cec7781a9f642521737b582c52c2a6181bacbb44453a794c560f822c5fe");
+    assert_pin(&planned, registration, &instance, &[50, 120], 10, "34497 bytes 91551d2d031b867bf0f93ab3e77f085d2a25f12af9ba3fbc2fcb2c8087bea6b8");
+    assert_pin(&wide, registration, &instance, &[45], 10, "45102 bytes 2d78a12c64cee24ec5de49d23d1eed8b4604d66a2051f152c49f147bbc57f663");
 }
 
 #[test]

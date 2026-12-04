@@ -42,7 +42,7 @@ impl Family for Meters {
                 ListEvent::Activate(target) => {
                     let row = target.row();
                     if let Some(i) = model.rows.position(row)
-                        && let Some(detail) = cell(&model.rows, i, layout.cols.action).text().and_then(TextValue::text)
+                        && let Some(detail) = cell(&model.rows, i, layout.cols.action).text().and_then(TextValue::text).filter(|detail| cx.offers(detail.as_str()))
                     {
                         intents.push(Intent::OpenDetail(widget_core::family::Open::new(detail.as_str(), row.0.clone())));
                     }
