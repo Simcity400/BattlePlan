@@ -19,6 +19,7 @@ use crate::missing::{BUSY, DASH, DATA_MISSING, RECORDING_GAP};
 use widget_core::{Art, Format, Value};
 
 use super::host::pixels;
+use super::reading::Handle;
 use super::{Census, Spec};
 use crate::headless::draw::PixelClip;
 
@@ -268,7 +269,7 @@ pub struct Army {
     held: BTreeMap<DetailId, Held>,
     reads: Reads<Loaded>,
     initial_size: BTreeMap<DetailId, SizeOpening>,
-    lives: BTreeMap<DetailId, Arc<Live>>,
+    lives: BTreeMap<DetailId, Arc<Handle>>,
     viewport: Option<Rect>,
 }
 
@@ -441,11 +442,11 @@ impl Army {
         wanted
     }
 
-    pub fn live_of(&self, id: DetailId) -> Option<Arc<Live>> {
+    pub fn live_of(&self, id: DetailId) -> Option<Arc<Handle>> {
         self.lives.get(&id).cloned()
     }
 
-    pub fn loaded(&mut self, id: DetailId, ticket: Ticket, read: Read<Loaded>, live: Option<Arc<Live>>) -> bool {
+    pub fn loaded(&mut self, id: DetailId, ticket: Ticket, read: Read<Loaded>, live: Option<Arc<Handle>>) -> bool {
         if let Some(live) = live.filter(|_| self.held.contains_key(&id)) {
             self.lives.entry(id).or_insert(live);
         }
