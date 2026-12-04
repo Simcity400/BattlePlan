@@ -266,6 +266,11 @@ impl Live {
         held.iter().position(|((kept, at), _)| kept == instance && *at == shift).map(|at| held.remove(at).1).unwrap_or_default()
     }
 
+    #[cfg(test)]
+    pub(crate) fn kept_held(&self) -> usize {
+        self.windows.lock().unwrap_or_else(PoisonError::into_inner).iter().map(|(_, stock)| stock.kept_held()).sum()
+    }
+
     fn put_stock(&self, instance: Instance, shift: u32, stock: Stock) {
         let mut held = self.windows.lock().unwrap_or_else(PoisonError::into_inner);
         held.retain(|((kept, at), _)| !(*kept == instance && *at == shift));

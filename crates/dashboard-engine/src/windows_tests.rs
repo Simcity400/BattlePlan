@@ -226,7 +226,13 @@ static AIR_FORCE_RECENT: views::View = views::View {
 
 const KEYED: u64 = 7;
 
-fn dragged(view: &'static views::View, hours: &[i32]) -> Vec<u64> {
+struct Dragged {
+    rows: u64,
+    kept: usize,
+    buckets: i64,
+}
+
+fn dragged(view: &'static views::View, hours: &[i32]) -> Vec<Dragged> {
     let tokens = scene_style::Tokens::resolve(scene_style::Theme::built_in(scene_style::Mode::Dark), scene_style::Scale::ONE);
     let styles = scene_style::FamilyStyles::at(scene_style::Scale::ONE);
     let text = widget_core::testing::MonoMeasure { em: 0.55 };
@@ -251,14 +257,15 @@ fn dragged(view: &'static views::View, hours: &[i32]) -> Vec<u64> {
         let answer = fresh.windows(&[WindowAsk { instance: asks[0].0.clone(), at: fresh.at(hour), scope: asks[0].1.window.clone().unwrap() }], &Generation::default()).remove(0).expect("a fresh window");
         let made = air_force_lines(&options, &answer.slice, &views::Beside::NONE, hour).map(|model| (*model).clone());
         assert_eq!(Ok(shown), made, "at hour {hour}: the dragged chart draws what a chart made fresh at this window draws");
-        stats.rows_projected
+        let (first, last, shift) = crate::windows::shape(Span::new(0, HOURS - 1).unwrap(), asks[0].1.window.as_ref().unwrap(), hour);
+        Dragged { rows: stats.rows_projected, kept: live.kept_held(), buckets: dataset::level::bucket_of(last, shift) - dataset::level::bucket_of(first, shift) }
     };
     hours.iter().map(|&hour| drag(hour)).collect()
 }
 
 #[test]
 fn a_live_chart_dragged_over_hours_it_holds_projects_no_row_again_and_new_hours_cost_their_rows() {
-    let rows = dragged(&AIR_FORCE_LINES, &[1_005, 1_004, 1_005, 1_007, 1_040, 990]);
+    let rows: Vec<u64> = dragged(&AIR_FORCE_LINES, &[1_005, 1_004, 1_005, 1_007, 1_040, 990]).iter().map(|step| step.rows).collect();
     assert!(rows[0] > 0, "the first picture reads its window");
     assert_eq!(rows[1], 0, "back over hours the chart holds: no row is projected again");
     assert_eq!(rows[2], 0, "forward over hours the chart holds: no row is projected again");
@@ -270,10 +277,25 @@ fn a_live_chart_dragged_over_hours_it_holds_projects_no_row_again_and_new_hours_
 #[test]
 fn a_live_chart_in_a_recent_window_dragged_over_hours_costs_only_the_hours_its_window_enters() {
     let hours = [1_005, 1_004, 1_005, 1_007, 1_040, 990];
-    let rows = dragged(&AIR_FORCE_RECENT, &hours);
+    let rows: Vec<u64> = dragged(&AIR_FORCE_RECENT, &hours).iter().map(|step| step.rows).collect();
     assert!(rows[0] > 0, "the first picture reads its window");
     for (at, pair) in hours.windows(2).enumerate() {
         let moved = u64::from((pair[1] - pair[0]).unsigned_abs());
         assert!(rows[at + 1] <= (moved + 2) * KEYED, "from hour {} to {}: {} rows, at most the hours the window enters at its two ends times the lines and the coverage", pair[0], pair[1], rows[at + 1]);
     }
+}
+
+#[test]
+fn a_recent_window_played_across_the_campaign_keeps_the_buckets_of_its_window_not_of_the_hours_played() {
+    let hours: Vec<i32> = (400..HOURS).step_by(6).collect();
+    let steps = dragged(&AIR_FORCE_RECENT, &hours);
+    let lines = 6 + 1;
+    for (hour, step) in hours.iter().zip(&steps) {
+        let bound = usize::try_from(2 * step.buckets.max(1)).unwrap() * (2 * lines + 1);
+        println!("hour {hour}: kept {} cells for a window of {} buckets (bound {bound})", step.kept, step.buckets);
+        assert!(step.kept <= bound, "at hour {hour}: the recent chart keeps {} cells, more than {bound} for its window of {} buckets kept twice over its {lines} lines", step.kept, step.buckets);
+    }
+    let (early, late) = (&steps[steps.len() / 4], &steps[steps.len() - 1]);
+    assert_eq!(early.buckets, late.buckets, "a recent window keeps its width");
+    assert!(late.kept <= early.kept + usize::try_from(late.buckets).unwrap() * lines, "after {} hours more played the recent chart keeps {} cells against {}: what it keeps does not grow with the hours played", hours[hours.len() - 1] - hours[steps.len() / 4], late.kept, early.kept);
 }
