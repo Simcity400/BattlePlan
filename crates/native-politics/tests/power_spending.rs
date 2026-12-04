@@ -12,7 +12,7 @@ use replay_data::rows::{
     PowerSpendDayRow, PowerSpendGainRow, PowerSpendPaymentRow, Recorded, TableId, TagHolderRow, TagNameRow,
 };
 use timeline::Span;
-use views::{Beside, OptionValue, Population, Program};
+use views::{Beside, OptionValue, Population, Program, View};
 use widget_core::model::{Cell, Paint, RowKey};
 use widget_core::{Bound, Direction, Fixed, Text, TextValue, Value};
 use widget_table::TableCell;
@@ -683,6 +683,16 @@ fn political_power_spending_table_view_shows_categories_children_share_last_summ
 
     let dec_row = model.rows().position(&RowKey::from("decisions")).unwrap();
     assert_eq!(model.rows().cell(dec_row, share_col).value().and_then(Value::measured), Some(Fixed::new(250, 1).unwrap()));
+    let art_col = model.columns().iter().position(|c| &*c.key == "art").unwrap();
+    let item_col = model.columns().iter().position(|c| &*c.key == "item").unwrap();
+    assert!(art_col < item_col, "the artwork has its own column before Spent on, as in the old table");
+    match model.rows().cell(dec_row, art_col) {
+        TableCell::Icons(widget_table::Icons::Listed(icons, None)) => {
+            assert_eq!(icons.iter().map(|icon| (icon.art.clone(), icon.name.as_str().to_owned())).collect::<Vec<_>>(), [(dataset::art::text_icon("decision_icon_small", "Decisions"), "Decisions".to_owned())]);
+        }
+        other => panic!("the category's art is in the Artwork column: {other:?}"),
+    }
+    assert!(matches!(model.rows().cell(dec_row, item_col), TableCell::Who(who) if who.art.is_none()), "and no longer inside Spent on");
 
     let child_rows: Vec<usize> = (0..model.rows().len())
         .filter(|&i| matches!(model.rows().cell(i, 0), TableCell::Info(info) if info.parent.is_some()))
@@ -832,6 +842,24 @@ fn political_power_spending_breakdown_ring_shows_whole_parts_children_comparison
     let partial = program(&with(Some("KRR")), &by_hour[&3], &Population::default(), &Beside::NONE, 3).unwrap();
     assert!(matches!(partial.spec.0.whole, Value::Partial { bound: Bound::AtLeast, .. }));
     assert!(partial.rows.position(&RowKey::from("focus")).is_some());
+
+    assert_eq!(model.spec.0.format, widget_core::Format::Number(widget_core::NumberFormat::new(0)), "whole PP by default, as the old breakdown showed");
+    assert!(model.spec.0.names_in_ring, "names in the ring by default");
+    let chosen = |view: &'static View, extra: Vec<(String, OptionValue)>| {
+        let Program::Stamped(views::Stamped::Breakdown(program)) = view.program else { panic!("{} is a breakdown", view.view) };
+        let mut options = vec![("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR"))))];
+        options.extend(extra);
+        program(&view.options(options).unwrap(), &by_hour[&2], &Population::default(), &Beside::NONE, 2).unwrap()
+    };
+    let plain = chosen(&power_spending_breakdown::DEFAULT, vec![("namesInRing".to_owned(), OptionValue::Toggle(false)), ("decimals".to_owned(), OptionValue::Count(Some(2)))]);
+    assert!(!plain.spec.0.names_in_ring);
+    assert_eq!(plain.spec.0.format, widget_core::Format::Number(widget_core::NumberFormat::new(2)));
+    for (view, form, label) in [(&power_spending_breakdown::PARTS, widget_breakdown::Form::Parts, "Parts"), (&power_spending_breakdown::MOSAIC, widget_breakdown::Form::Mosaic, "Mosaic")] {
+        assert_eq!((view.kind, view.label), (power_spending_breakdown::DEFAULT.kind, label));
+        let other = chosen(view, Vec::new());
+        assert_eq!(other.spec.0.form, form);
+        assert_eq!((other.spec.0.whole.clone(), other.rows.len(), other.spec.0.comparison.clone()), (model.spec.0.whole.clone(), model.rows.len(), model.spec.0.comparison.clone()), "{label} shows the ring's parts, whole and gained");
+    }
 }
 
 #[test]
