@@ -202,6 +202,29 @@ pub struct OptionEntry {
     pub label: String,
     pub kind: OptionKind,
     pub single_country: bool,
+    pub when: Option<When>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct When {
+    pub option: String,
+    pub is: Is,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Is {
+    Choices(Vec<String>),
+    Toggle(bool),
+}
+
+impl When {
+    fn holds(&self, value: &OptionValue) -> bool {
+        match (&self.is, value) {
+            (Is::Choices(wanted), OptionValue::Choice(chosen)) => wanted.contains(chosen),
+            (Is::Toggle(wanted), OptionValue::Toggle(on)) => wanted == on,
+            _ => false,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -436,6 +459,18 @@ impl Catalogue {
         entry.options.iter().find(|option| placement.options.get(&option.name).is_some_and(|value| !option.kind.holds(value))).map(|option| retired(&option.label))
     }
 
+    pub fn shown<'e>(entry: &'e ViewEntry, options: &BTreeMap<String, OptionValue>) -> Vec<&'e OptionEntry> {
+        let mut values: Vec<(bool, OptionValue)> = Vec::with_capacity(entry.options.len());
+        for option in &entry.options {
+            let stored = || options.get(&option.name).filter(|value| option.kind.holds(value)).cloned().unwrap_or_else(|| option.kind.default_value());
+            let shown = option.when.as_ref().is_none_or(|when| {
+                entry.options.iter().zip(&values).find(|(by, _)| by.name == when.option).is_some_and(|(_, (shown, value))| *shown && when.holds(value))
+            });
+            values.push((shown, if shown { stored() } else { option.kind.default_value() }));
+        }
+        entry.options.iter().zip(values).filter_map(|(option, (shown, _))| shown.then_some(option)).collect()
+    }
+
     pub fn countries_option(entry: &ViewEntry) -> Option<&OptionEntry> {
         entry.options.iter().find(|option| option.kind == OptionKind::Countries)
     }
@@ -468,6 +503,9 @@ impl Catalogue {
     pub fn resolve_country(&self, placement: &Placement, header: crate::country::Followed<'_>, player: Option<&str>) -> Option<ResolvedCountry> {
         let entry = self.view(&placement.view)?;
         let option = entry.options.iter().find(|option| option.name == COUNTRY_OPTION && option.kind == OptionKind::Country)?;
+        if option.when.is_some() && !Self::shown(entry, &placement.options).contains(&option) {
+            return None;
+        }
         let pinned = match placement.options.get(&option.name) {
             Some(OptionValue::Country(Some(tag))) => Some(tag.clone()),
             _ => None,

@@ -5,7 +5,7 @@ fn entry(view: &ViewRef, options: Vec<OptionEntry>) -> ViewEntry {
 }
 
 fn option(name: &str, kind: OptionKind) -> OptionEntry {
-    OptionEntry { name: name.into(), label: name.into(), kind, single_country: false }
+    OptionEntry { name: name.into(), label: name.into(), kind, single_country: false, when: None }
 }
 
 #[test]
@@ -13,7 +13,7 @@ fn a_choice_from_the_recording_saves_its_rows_key_resolves_against_the_hours_row
     let goals = ViewRef { kind: "pact-goals".into(), view: "table".into() };
     let strength = ViewRef { kind: "pact-goals".into(), view: "lines".into() };
     let sides = ViewRef { kind: "war-sides".into(), view: "default".into() };
-    let country = OptionEntry { name: COUNTRY_OPTION.into(), label: "Country".into(), kind: OptionKind::Country, single_country: true };
+    let country = OptionEntry { name: COUNTRY_OPTION.into(), label: "Country".into(), kind: OptionKind::Country, single_country: true, when: None };
     let catalogue = Catalogue {
         views: vec![
             entry(&goals, vec![country.clone(), option("pact", OptionKind::Row { unset: Unset::Follow }), option("kinds", OptionKind::Rows { unset: Unset::Every })]),

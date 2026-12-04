@@ -371,35 +371,55 @@ pub fn kept(model: &TableModel, sort: Option<(u16, Direction)>, open: &BTreeMap<
 
 pub fn retained(model: &TableModel, o: &Ordered, range: Range<usize>, top: Option<u32>) -> (Option<Vec<u32>>, Option<usize>) {
     let Some(n) = top else { return (None, None) };
+    let spec = model.spec();
     let lines = &o.lines[range.clone()];
-    let followed = model.spec().followed.as_ref().and_then(|k| model.rows.position(k)).and_then(|r| o.line_of(r)).filter(|l| range.contains(l)).map(|mut root| {
+    let followed = spec.followed.as_ref().and_then(|k| model.rows.position(k)).and_then(|r| o.line_of(r)).filter(|l| range.contains(l)).map(|mut root| {
         while root > range.start && o.lines[root].level > 1 {
             root -= 1;
         }
         root
     });
-    let key = |l: &Line| o.keys.get(l.row as usize).copied();
-    let zero_is_none = o.sort.is_some_and(|(_, d)| d == Direction::Descending) && !lines.iter().any(|l| l.is_row() && matches!(key(l), Some(Compact::Num(_, units, _)) if units < 0));
+    let measure = o
+        .sort
+        .filter(|(c, _)| !model.look(usize::from(*c)).kind.numeric())
+        .and(effective_sort(spec, None))
+        .filter(|own| o.sort != Some(*own))
+        .map(|(c, d)| Sorter::new(&model.rows, Some((key_column(spec, usize::from(c)), d)), spec.order, Arc::clone(&o.ties)));
+    let (keys, direction) = match &measure {
+        Some(sorter) => (&sorter.keys, sorter.sort.map(|(_, d)| d)),
+        None => (&o.keys, o.sort.map(|(_, d)| d)),
+    };
+    let key = |l: &Line| keys.get(l.row as usize).copied();
+    let zero_is_none = direction == Some(Direction::Descending) && !lines.iter().any(|l| l.is_row() && matches!(key(l), Some(Compact::Num(_, units, _)) if units < 0));
+    let mut roots: Vec<usize> = lines.iter().enumerate().filter(|(_, l)| l.is_row() && l.level <= 1).map(|(k, _)| k).collect();
+    if let Some(sorter) = &measure {
+        roots.sort_by(|&a, &b| sorter.cmp(lines[a].row as usize, lines[b].row as usize));
+    }
+    let mut root_kept = vec![false; lines.len()];
+    let (mut counted, mut ghost) = (0u32, None);
+    for k in roots {
+        let (l, at) = (&lines[k], range.start + k);
+        let total = model.rows.info(l.row as usize).total;
+        let none = zero_is_none && !total && followed != Some(at) && matches!(key(l), Some(Compact::Num(_, 0, _)));
+        root_kept[k] = !none && (total || counted < n || followed == Some(at));
+        if !total && !none {
+            if !root_kept[k] && ghost.is_none() {
+                ghost = Some(at);
+            }
+            counted += 1;
+        }
+    }
     let mut keep = vec![false; lines.len()];
-    let (mut roots, mut ghost, mut root_kept, mut dropped) = (0u32, None, true, false);
+    let (mut kept, mut dropped) = (true, false);
     for (k, l) in lines.iter().enumerate() {
         if !l.is_row() {
             continue;
         }
-        let at = range.start + k;
         if l.level <= 1 {
-            let total = model.rows.info(l.row as usize).total;
-            let none = zero_is_none && !total && followed != Some(at) && matches!(key(l), Some(Compact::Num(_, 0, _)));
-            root_kept = !none && (total || roots < n || followed == Some(at));
-            if !total && !none {
-                if !root_kept && ghost.is_none() {
-                    ghost = Some(at);
-                }
-                roots += 1;
-            }
+            kept = root_kept[k];
         }
-        keep[k] = root_kept;
-        dropped |= !root_kept;
+        keep[k] = kept;
+        dropped |= !kept;
     }
     if !dropped {
         return (None, None);

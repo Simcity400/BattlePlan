@@ -1181,7 +1181,7 @@ fn widget_popover(ctx: &egui::Context, kit: &Kit, app: &App, spot: &Spot, placem
     let c = &kit.c;
     let id = placement.id;
     let shown = app.pages().catalogue().view(&placement.view);
-    let has_rows = shown.is_some_and(|entry| entry.options.iter().any(|option| matches!(option.kind, OptionKind::Row { .. } | OptionKind::Rows { .. })));
+    let has_rows = shown.is_some_and(|entry| app_state::layout::Catalogue::shown(entry, &placement.options).iter().any(|option| matches!(option.kind, OptionKind::Row { .. } | OptionKind::Rows { .. })));
     let label_kind = if popover == Popover::Countries && has_rows { CHOICES } else { popover_name(popover) };
     let accessible_label = format!("{} · {label_kind}", spot.title);
     let anchor = control_anchor(c, spot, popover, kit.bar);
@@ -1418,7 +1418,7 @@ fn settings(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, entry: &Vi
             });
         }
     }
-    for option in &entry.options {
+    for option in app_state::layout::Catalogue::shown(entry, &placement.options) {
         ui.add_space(c.popover_compact_pad);
         match option.kind {
             OptionKind::Country | OptionKind::Countries => {
@@ -1447,7 +1447,7 @@ fn settings(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, entry: &Vi
                 let summary = match placement.options.get(&option.name) {
                     Some(OptionValue::Row(Some(key))) => label_of(key),
                     Some(OptionValue::Rows(keys)) if !keys.is_empty() => keys.iter().map(|key| label_of(key)).collect::<Vec<_>>().join(", "),
-                    _ => unset_summary(unset, &option.label),
+                    _ => automatic(&placement.view, &option.name).map_or_else(|| unset_summary(unset, &option.label), str::to_owned),
                 };
                 ui.horizontal_wrapped(|ui| {
                     ui.label(kit.text(summary, TypeRole::Body, c.overlay_quiet_ink));
@@ -1520,6 +1520,13 @@ pub fn option_control(ui: &mut Ui, kit: &Kit, option: &OptionEntry, value: Optio
     }
 }
 
+fn automatic(view: &ViewRef, option: &str) -> Option<&'static str> {
+    match crate::catalogue::choices(view, option)?.1.unset {
+        views::Unset::Scoped(views::Scoped { follow: Some(_), automatic, .. }) => Some(automatic),
+        _ => None,
+    }
+}
+
 fn unset_summary(unset: app_state::layout::Unset, label: &str) -> String {
     match unset {
         app_state::layout::Unset::Follow => format!("{FOLLOW_HEADER}’s {}", label.to_lowercase()),
@@ -1572,8 +1579,8 @@ enum MultiMode {
     All,
 }
 
-fn country_options(entry: &ViewEntry) -> impl Iterator<Item = &OptionEntry> {
-    entry.options.iter().filter(|option| matches!(option.kind, OptionKind::Country | OptionKind::Countries | OptionKind::Row { .. } | OptionKind::Rows { .. }))
+fn country_options<'e>(entry: &'e ViewEntry, placement: &Placement) -> impl Iterator<Item = &'e OptionEntry> {
+    app_state::layout::Catalogue::shown(entry, &placement.options).into_iter().filter(|option| matches!(option.kind, OptionKind::Country | OptionKind::Countries | OptionKind::Row { .. } | OptionKind::Rows { .. }))
 }
 
 fn named(row: &views::choices::Listed) -> std::borrow::Cow<'_, str> {
@@ -1885,7 +1892,7 @@ fn group_choice(ui: &mut Ui, kit: &Kit, placement: &Placement, chooser: &Country
 fn countries(ui: &mut Ui, kit: &Kit, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, scope: &mut PopoverScope, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
     use crate::components::picker::{self, ChosenCountry, PickerConfig, PickerEntry};
     let c = &kit.c;
-    let options: Vec<&OptionEntry> = country_options(entry).collect();
+    let options: Vec<&OptionEntry> = country_options(entry, placement).collect();
     if options.is_empty() {
         ui.label(kit.text(NO_COUNTRY_CHOICE, TypeRole::Body, c.overlay_quiet_ink));
         return;
@@ -1971,7 +1978,7 @@ fn countries(ui: &mut Ui, kit: &Kit, placement: &Placement, entry: &ViewEntry, c
                     Some(OptionValue::Rows(keys)) => keys.iter().map(String::as_str).collect(),
                     _ => Vec::new(),
                 };
-                let follow = unset_summary(app_state::layout::Unset::Follow, &option.label);
+                let follow = automatic(&placement.view, &option.name).map_or_else(|| unset_summary(app_state::layout::Unset::Follow, &option.label), str::to_owned);
                 let unset_label = match (multi, unset) {
                     (true, _) => CLEAR_COUNTRIES,
                     (false, app_state::layout::Unset::Follow) => follow.as_str(),
@@ -2015,6 +2022,9 @@ fn countries(ui: &mut Ui, kit: &Kit, placement: &Placement, entry: &ViewEntry, c
                 }
                 for (row, label) in listed_rows.iter().zip(&labels) {
                     let selected = chosen.contains(&row.key.as_str());
+                    if !chooser.offered(placement.id, &option.name, row, selected) {
+                        continue;
+                    }
                     let search = format!("{} {}", label.to_lowercase(), row.key.to_lowercase());
                     entries.push(PickerEntry {
                         key: row.key.as_str(),
