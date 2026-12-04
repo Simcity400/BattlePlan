@@ -379,7 +379,7 @@ impl Chrome {
     fn keep(&mut self, shown: &Shown<'_>, frame: crate::kept::Frame, ppp: f32) -> Option<Out> {
         let Self { ctx, kept, seen, work, published, mirror, time, fresh, .. } = self;
         let held = kept.as_mut()?;
-        if !held.quiet || held.due.is_some_and(|due| due <= *time) || !held.inputs.same(shown, frame) {
+        if !held.quiet || held.due.is_some_and(|due| due <= *time) || !held.inputs.same(shown, frame, ctx.pointer_hover_pos()) {
             return None;
         }
         let now = crate::kept::Now::of(shown.app.sample());
@@ -433,7 +433,7 @@ impl Chrome {
         }
         self.work = crate::kept::Work::default();
         let frame = crate::kept::Frame { size, pixels_per_point, zoom, focused };
-        let keepable = crate::kept::Inputs::keepable(shown) && self.brand.is_some() && !self.focus_search && self.scroll_by == 0.0;
+        let keepable = crate::kept::Inputs::keepable(shown) && self.brand.is_some() && !self.focus_search && self.scroll_by == 0.0 && !kit_ui::any_popover_open(&self.ctx);
         if events.is_empty()
             && keepable
             && let Some(out) = self.keep(shown, frame, pixels_per_point * zoom)
