@@ -16,18 +16,23 @@ pub struct Decl {
     pub carry: Carry,
     pub display: &'static [&'static str],
     pub not_live: Option<&'static str>,
+    pub walked: bool,
 }
 
 const fn decl(name: &'static str, shape: Shape, carry: Carry, display: &'static [&'static str]) -> Decl {
-    Decl { name, shape, carry, display, not_live: None }
+    Decl { name, shape, carry, display, not_live: None, walked: false }
 }
 
 const fn not_live(name: &'static str, shape: Shape, carry: Carry, why: &'static str) -> Decl {
-    Decl { name, shape, carry, display: &[], not_live: Some(why) }
+    Decl { name, shape, carry, display: &[], not_live: Some(why), walked: false }
 }
 
-pub const NOT_LIVE_APM: &str = "Player actions are not written as the game runs: a player's identity is taken from every observation of that player in the branch, including later ones, and a running total cannot be corrected afterwards";
-pub const NOT_LIVE_CLOCK: &str = "The campaign clock is not written as the game runs: it is read from the index of the branch's command packets, which the recorder does not hold as tables while it records";
+const fn walked(name: &'static str, shape: Shape, carry: Carry, why: &'static str) -> Decl {
+    Decl { name, shape, carry, display: &[], not_live: Some(why), walked: true }
+}
+
+pub const NOT_LIVE_APM: &str = "Player actions are read from the recording's command packets when asked: the recorder keeps each packet as it arrives, often after the hour it describes was written, so it writes no form of them";
+pub const NOT_LIVE_CLOCK: &str = "The campaign clock is read from the recording's command packets when asked: the recorder keeps each packet as it arrives, often after the hour it describes was written, so it writes no form of it";
 pub const NOT_LIVE_FEED: &str = "The event feed is not written as the game runs: it names countries through who held each tag over the whole branch, indexed once when it is opened, including hours before this session and hours the recorder has not reached";
 
 pub const DECLS: &[Decl] = &[
@@ -49,8 +54,8 @@ pub const DECLS: &[Decl] = &[
     decl("air.bombing", Shape::Total, Carry::Local, &[]),
     decl("naval.losses", Shape::Points, Carry::Local, &[]),
     decl("naval.sunk-classes", Shape::Total, Carry::Local, &[]),
-    not_live("players.apm", Shape::Total, Carry::Local, NOT_LIVE_APM),
-    not_live("players.clock", Shape::Total, Carry::Local, NOT_LIVE_CLOCK),
+    walked("players.apm", Shape::Total, Carry::Local, NOT_LIVE_APM),
+    walked("players.clock", Shape::Total, Carry::Local, NOT_LIVE_CLOCK),
     decl("politics.focus", Shape::Points, Carry::Local, &[]),
     decl("politics.idea-names", Shape::Log, Carry::Local, &["slot-name"]),
     decl("politics.active-ideas", Shape::Spans, Carry::Local, &["category", "slot", "description"]),

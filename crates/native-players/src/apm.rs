@@ -2,12 +2,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use dataset::commands::{Commands, CountryHour, CountryKey, Counts};
+use dataset::handover;
 use dataset::rows::{Population, reason};
 use dataset::stream::{Dark, Reading};
 use dataset::stream_out::SeriesOut;
 use dataset::{Cadence, CellKind, ColumnSpec, Dataset, Descriptor, Facts, Fold, Hour, Instance, Seed, Shape, Shown, State, Stored};
 use game_model::apm::{MINUTES_OVERFLOW, Minutes};
-use widget_core::model::{Cell, Column, RowKey};
+use widget_core::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
 use widget_core::{Bound, Fixed, Format, Value};
 
 pub const NOT_RECORDED: &str = "Player orders were not recorded in this campaign.";
@@ -189,6 +190,36 @@ impl Total {
     }
 }
 
+fn put_counts(w: &mut Writer, counts: &Counts) {
+    for value in [counts.orders, counts.paused_orders, counts.unresolved, counts.unclassified, counts.paused_unresolved] {
+        w.u64(value);
+    }
+}
+
+fn take_counts(r: &mut Reader<'_>) -> Result<Counts, CodecError> {
+    Ok(Counts { orders: r.u64()?, paused_orders: r.u64()?, unresolved: r.u64()?, unclassified: r.u64()?, paused_unresolved: r.u64()? })
+}
+
+fn put_total(w: &mut Writer, total: &Total) {
+    put_counts(w, &total.counts);
+    w.uv(total.minutes.num);
+    w.uv(total.minutes.den);
+    w.bool(total.measured);
+    w.bool(total.incomplete);
+    w.bool(total.paused_incomplete);
+    w.bool(total.overflow.is_some());
+    w.opt(&total.breaks, |w, breaks| w.u64(u64::from(*breaks)));
+}
+
+fn take_total(r: &mut Reader<'_>) -> Result<Total, CodecError> {
+    let counts = take_counts(r)?;
+    let minutes = Minutes { num: r.uv()?, den: r.uv()? };
+    let (measured, incomplete, paused_incomplete) = (r.bool()?, r.bool()?, r.bool()?);
+    let overflow = r.bool()?.then_some(MINUTES_OVERFLOW);
+    let breaks = r.opt(|r| u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber))?;
+    Ok(Total { counts, minutes, measured, incomplete, paused_incomplete, overflow, breaks })
+}
+
 struct ApmFold {
     commands: Arc<Commands>,
     shown: Shown<u32>,
@@ -350,5 +381,49 @@ impl Fold for ApmFold {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        if !self.shown.export(handover::SHOWN, out) || !self.series.export(handover::SERIES, out) {
+            return false;
+        }
+        let own = handover::bytes(|w| {
+            w.list(&self.totals.iter().collect::<Vec<_>>(), |w, (slot, total)| {
+                w.u64(u64::from(**slot));
+                put_total(w, total);
+            });
+            w.list(&self.unplaced.iter().collect::<Vec<_>>(), |w, (raw, why)| {
+                w.u64(u64::from(**raw));
+                w.str(why);
+            });
+            w.list(&self.ends.iter().collect::<Vec<_>>(), |w, (timeline, end)| {
+                w.u64(u64::from(**timeline));
+                w.u64(**end);
+            });
+            w.u64(u64::from(self.breaks));
+            w.bool(self.gaps);
+            w.bool(self.started);
+            w.bool(self.withheld);
+        });
+        out(handover::key(handover::OWN, 0), &own);
+        true
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[handover::SHOWN, handover::SERIES, handover::OWN])?;
+        self.shown.import(handover::SHOWN, records)?;
+        self.series.import(handover::SERIES, records)?;
+        let (_, own) = handover::of(records, handover::OWN).next().ok_or_else(|| "the handed-over player actions hold no totals".to_owned())?;
+        let narrow = |value: u64| u32::try_from(value).map_err(|_| CodecError::BadNumber);
+        handover::read("player actions", own, |r| {
+            self.totals = r.list(|r| Ok((narrow(r.u64()?)?, take_total(r)?)))?.into_iter().collect();
+            self.unplaced = r.list(|r| Ok((narrow(r.u64()?)?, r.str()?.to_string())))?.into_iter().collect();
+            self.ends = r.list(|r| Ok((narrow(r.u64()?)?, r.u64()?)))?.into_iter().collect();
+            self.breaks = narrow(r.u64()?)?;
+            self.gaps = r.bool()?;
+            self.started = r.bool()?;
+            self.withheld = r.bool()?;
+            Ok(())
+        })
     }
 }

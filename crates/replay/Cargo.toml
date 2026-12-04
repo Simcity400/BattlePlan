@@ -41,6 +41,7 @@ serde_json.workspace = true
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
+dataset.workspace = true
 recorder-derive.workspace = true
 recorder-derive-framework.workspace = true
 recorder-derive-world.workspace = true

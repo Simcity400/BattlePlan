@@ -24,7 +24,10 @@ content-reader-script.workspace = true
 dataset.workspace = true
 engine-executable.workspace = true
 recording.workspace = true
+replay-capture-spool.workspace = true
 replay-data.workspace = true
+replay-frame.workspace = true
+replay-recording.workspace = true
 
 [dev-dependencies]
 dataset = { workspace = true, features = ["test-support"] }
@@ -52,9 +55,9 @@ content-reader-regions = { workspace = true, features = ["test-support"] }
 engine-executable = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
 recorder-derive-framework = { workspace = true, features = ["test-support"] }
+replay-capture-spool = { workspace = true, features = ["journal", "test-support"] }
 replay-derive = { workspace = true, features = ["test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
-replay-recording = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
 unify-either = { workspace = true }
 unify-smallvec = { workspace = true }
@@ -72,9 +75,9 @@ content-reader-regions = { workspace = true, features = ["test-support"] }
 engine-executable = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
 recorder-derive-framework = { workspace = true, features = ["test-support"] }
+replay-capture-spool = { workspace = true, features = ["journal", "test-support"] }
 replay-derive = { workspace = true, features = ["test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
-replay-recording = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
 unify-either = { workspace = true }
 unify-smallvec = { workspace = true }

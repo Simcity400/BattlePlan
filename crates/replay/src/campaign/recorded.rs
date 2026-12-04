@@ -229,6 +229,10 @@ impl Recorded {
         })
     }
 
+    pub fn commands(&self) -> recording_facts::commands::Records {
+        recording_facts::commands::Records { sessions: self.sessions.clone(), branches: self.branches.clone(), controls: self.controls.clone() }
+    }
+
     pub fn reader(&self) -> &Reader {
         &self.reader
     }
