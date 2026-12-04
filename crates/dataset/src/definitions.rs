@@ -65,6 +65,14 @@ pub struct Building {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FactoryBuilding {
+    pub name_key: String,
+    pub military_production: bool,
+    pub naval_production: bool,
+    pub general_production: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sprite {
     pub texture: Option<String>,
     pub frames: u32,
@@ -543,6 +551,10 @@ pub trait DefinitionSource: Send + Sync {
         Err(NOT_OPENED.to_owned())
     }
 
+    fn factory_buildings(&self) -> Result<Vec<FactoryBuilding>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
     fn digest(&self, hash: &mut Hasher);
 }
 
@@ -836,6 +848,10 @@ impl Definitions {
 
     pub fn province_terrain(&self, province: u32) -> Result<Option<String>, String> {
         self.source()?.province_terrain(province)
+    }
+
+    pub fn factory_buildings(&self) -> Result<Vec<FactoryBuilding>, String> {
+        self.source()?.factory_buildings()
     }
 
     pub fn digest(&self, hash: &mut blake3::Hasher) {

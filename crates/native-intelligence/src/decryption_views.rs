@@ -5,7 +5,7 @@ use dataset::rows::reason;
 use views::common::{COUNTRIES, FOLLOW};
 use views::matrix::{MatrixLook, matrix};
 use views::series::{LABELS, Labels};
-use views::{Beside, Family, OptionSpec, Options, Population, Program, Read, View};
+use views::{Beside, Family, OptionKind, OptionSpec, Options, Population, Program, Read, View};
 use widget_core::format::{FormatOptions, format_value};
 use widget_core::model::{Cell, Valid};
 use widget_core::{Fixed, Format, NumberFormat, Text, TextValue, Value};
@@ -20,7 +20,12 @@ pub const UNHELD: &str = "No country holds this tag at this hour.";
 const NO_SLOT: &str = "The cipher's country slot was not recorded";
 
 const READS: &[Read] = &[Read { dataset: &DECRYPTION, params: &[] }, LABELS];
-const CIPHER_OPTIONS: &[OptionSpec] = &[COUNTRIES];
+pub const ROLE: OptionSpec = OptionSpec {
+    name: "role",
+    label: "Country role",
+    kind: OptionKind::Choice { choices: &[("decryptor", "Decryptor"), ("target", "Target")], default: "decryptor" },
+};
+const CIPHER_OPTIONS: &[OptionSpec] = &[COUNTRIES, ROLE];
 const MATRIX_OPTIONS: &[OptionSpec] = &[FOLLOW, COUNTRIES];
 
 fn progress_scale() -> Scale {
@@ -125,7 +130,8 @@ pub fn project_ciphers(options: &Options, state: &State, _population: &Populatio
         }
         let Some(from_slot) = slot_of(state.table.cell(at, from_col)) else { continue };
         let Some(to_slot) = slot_of(state.table.cell(at, to_col)) else { continue };
-        if !chosen.is_empty() && !filter_slots.contains(&from_slot) && !filter_slots.contains(&to_slot) {
+        let side = if options.choice(ROLE.name) == "target" { to_slot } else { from_slot };
+        if !chosen.is_empty() && !filter_slots.contains(&side) {
             continue;
         }
         let owner = who_of(from_slot, &labels);

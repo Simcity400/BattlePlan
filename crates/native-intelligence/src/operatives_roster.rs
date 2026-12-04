@@ -1,6 +1,6 @@
 use dataset::State;
 use views::common::COUNTRY;
-use views::table::{Shown, TableLook, table};
+use views::table::{Shown, TableLook, tipped};
 use views::{Beside, Choose, Family, OptionSpec, Options, Population, Program, Read, View};
 use widget_core::Direction;
 use widget_core::model::{Table, Valid};
@@ -10,6 +10,7 @@ use crate::operatives::OPERATIVES;
 
 const OPTIONS: &[OptionSpec] = &[COUNTRY];
 const READS: &[Read] = &[Read { dataset: &OPERATIVES, params: &[] }];
+const TIPS: &[&str] = &["target", "captor", "captured-on"];
 
 const TABLE_LOOK: TableLook = TableLook {
     who: "Operative",
@@ -40,7 +41,7 @@ pub fn roster_of(state: &State, tag: &str) -> Result<State, String> {
 
 fn roster(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
     let tag = options.country(COUNTRY.name).ok_or_else(|| "Choose a country to see its operatives.".to_owned())?;
-    table(&TABLE_LOOK, options, &roster_of(state, tag)?, &Population::default(), hour)
+    tipped(&TABLE_LOOK, TIPS, options, &roster_of(state, tag)?, &Population::default(), hour)
 }
 
 pub static DEFAULT: View = View {

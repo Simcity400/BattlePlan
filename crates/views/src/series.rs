@@ -458,6 +458,7 @@ enum Keys {
 #[derive(Clone, Debug, Default)]
 pub struct Lines {
     pub labels: Labels,
+    chart: crate::chart::Asked,
     top: Option<u32>,
     follow: Option<Arc<str>>,
     chosen: Vec<Arc<str>>,
@@ -518,14 +519,14 @@ fn joined(name: TextValue, part: Option<&str>) -> TextValue {
     }
 }
 
-fn shared_paints(ranks: &[u64]) -> Vec<Paint> {
+fn shared_paints(ranks: &[u64]) -> Vec<(Paint, u8)> {
     let mut distinct: Vec<u64> = Vec::new();
     for rank in ranks {
         if !distinct.contains(rank) {
             distinct.push(*rank);
         }
     }
-    let colours = paints(&distinct);
+    let colours = strokes(&distinct);
     ranks.iter().map(|rank| colours[distinct.iter().position(|d| d == rank).unwrap_or(0)]).collect()
 }
 
@@ -539,7 +540,7 @@ fn part_of(id: &str) -> Option<(u32, Option<&str>)> {
 
 impl Lines {
     pub fn of(options: &Options, beside: &Beside<'_>) -> Lines {
-        Lines { labels: Labels::of(beside), top: options.count(TOP.name), follow: options.country(FOLLOW.name).map(Arc::from), chosen: options.countries(COUNTRIES.name).to_vec(), keys: Keys::Countries }
+        Lines { labels: Labels::of(beside), chart: crate::chart::Asked::of(options), top: options.count(TOP.name), follow: options.country(FOLLOW.name).map(Arc::from), chosen: options.countries(COUNTRIES.name).to_vec(), keys: Keys::Countries }
     }
 
     pub fn part(options: &Options, beside: &Beside<'_>, part: u32) -> Lines {
@@ -547,10 +548,14 @@ impl Lines {
     }
 
     pub fn parts(options: &Options, beside: &Beside<'_>, parts: &'static Parts) -> Lines {
-        Lines::parts_of(options.country(COUNTRY.name), beside, parts, false)
+        Lines { chart: crate::chart::Asked::of(options), ..Lines::parts_of(options.country(COUNTRY.name), beside, parts, false) }
     }
 
     pub fn each(options: &Options, beside: &Beside<'_>, parts: &'static Parts) -> Lines {
+        Lines { chart: crate::chart::Asked::of(options), ..Lines::each_of(options, beside, parts) }
+    }
+
+    fn each_of(options: &Options, beside: &Beside<'_>, parts: &'static Parts) -> Lines {
         let chosen = options.countries(COUNTRIES.name);
         if chosen.len() < 2 {
             return Lines::parts_of(chosen.first().map(|tag| &**tag).or(options.country(COUNTRY.name)), beside, parts, true);
@@ -573,7 +578,7 @@ impl Lines {
             Names::Labels(source) => Labels::from(beside, source),
             Names::Columns(_) => Labels::default(),
         };
-        Lines { labels, top: None, follow: None, chosen: Vec::new(), keys: Keys::Each { parts, names, countries } }
+        Lines { labels, chart: crate::chart::Asked::default(), top: None, follow: None, chosen: Vec::new(), keys: Keys::Each { parts, names, countries } }
     }
 
     fn parts_of(chosen: Option<&str>, beside: &Beside<'_>, parts: &'static Parts, lone: bool) -> Lines {
@@ -589,7 +594,7 @@ impl Lines {
             Names::Labels(source) => Labels::from(beside, source),
             Names::Columns(_) => Labels::default(),
         };
-        Lines { labels, top: None, follow: None, chosen: Vec::new(), keys: Keys::Parts { parts, names, tag, lone } }
+        Lines { labels, chart: crate::chart::Asked::default(), top: None, follow: None, chosen: Vec::new(), keys: Keys::Parts { parts, names, tag, lone } }
     }
 
     fn check(&self) -> Result<(), String> {
@@ -865,16 +870,20 @@ impl Lines {
         }
     }
 
-    fn colours(&self, ranks: &[u64]) -> Vec<Paint> {
+    fn colours(&self, ranks: &[u64]) -> Vec<(Paint, u8)> {
         match self.keys {
             Keys::Each { .. } => shared_paints(ranks),
-            _ => paints(ranks),
+            _ => strokes(ranks),
         }
     }
 
-    fn who(&self, id: &str, fallback: Paint) -> Who {
+    fn who(&self, id: &str, fallback: (Paint, u8)) -> Who {
         let (name, paint, art, role) = self.look(id);
-        let who = Who::new(name, paint.unwrap_or(fallback)).role(role);
+        let who = match paint {
+            Some(paint) => Who::new(name, paint),
+            None => Who::new(name, fallback.0).stroke(fallback.1),
+        }
+        .role(role);
         match art {
             Some(art) => who.art(art),
             None => who,
@@ -917,14 +926,20 @@ pub fn value_scaled(look: &Look, scale: Scale, held: &Held) -> Value {
 const PALETTE: u8 = 20;
 
 pub fn paints(keys: &[u64]) -> Vec<Paint> {
+    strokes(keys).into_iter().map(|(paint, _)| paint).collect()
+}
+
+pub fn strokes(keys: &[u64]) -> Vec<(Paint, u8)> {
     let size = usize::from(PALETTE);
     let mut taken = vec![false; size];
     let mut used = 0;
+    let mut reuse = 0u8;
     keys.iter()
         .map(|&key| {
             if used == size {
                 taken.fill(false);
                 used = 0;
+                reuse = reuse.saturating_add(1);
             }
             let mut slot = usize::try_from(key % u64::from(PALETTE)).unwrap_or(0);
             while taken[slot] {
@@ -932,7 +947,7 @@ pub fn paints(keys: &[u64]) -> Vec<Paint> {
             }
             taken[slot] = true;
             used += 1;
-            Paint::Series(u8::try_from(slot).unwrap_or(0))
+            (Paint::Series(u8::try_from(slot).unwrap_or(0)), reuse)
         })
         .collect()
 }
@@ -1408,6 +1423,7 @@ fn charted(asked: &Asked<'_>, opened: &Opened, mut closed: Closed<'_>) -> Result
     if area {
         b.area();
     }
+    lines.chart.apply(&mut b);
     if first > origin {
         b.first(first);
     }
@@ -1467,8 +1483,8 @@ fn charted(asked: &Asked<'_>, opened: &Opened, mut closed: Closed<'_>) -> Result
         b.line(&line.id, who).window(shift, origin, sums, Some(Exact::scaled(scale, units)), enter).readings(readings);
     }
     if !plan.unattributed.is_empty() {
-        let paint = lines.colours(&plan.lines.iter().map(|line| line.rank.0).chain(std::iter::once(u64::MAX)).collect::<Vec<u64>>()).pop().unwrap_or(Paint::Series(0));
-        window.unattributed(&mut b, Who::new(unattributed_name(), paint), &plan.unattributed);
+        let paint = lines.colours(&plan.lines.iter().map(|line| line.rank.0).chain(std::iter::once(u64::MAX)).collect::<Vec<u64>>()).pop().unwrap_or((Paint::Series(0), 0));
+        window.unattributed(&mut b, Who::new(unattributed_name(), paint.0).stroke(paint.1), &plan.unattributed);
     }
     b.build().map_err(|e| e.to_string())
 }
@@ -1597,17 +1613,24 @@ pub fn step_scaled(look: &Look, scale: Scale, lines: &Lines, slice: &Slice, mode
                 }
             }
             let paint_column = u32::try_from(widget_time_chart::LOOK_COLS.paint).unwrap_or(u32::MAX);
-            let colours = paints(&all.iter().map(|(rank, ..)| rank.0).collect::<Vec<u64>>());
-            for ((_, id, new), colour) in all.iter().zip(colours) {
+            let stroke_column = u32::try_from(widget_time_chart::LOOK_COLS.stroke).unwrap_or(u32::MAX);
+            let colours = strokes(&all.iter().map(|(rank, ..)| rank.0).collect::<Vec<u64>>());
+            for ((_, id, new), (colour, stroke)) in all.iter().zip(colours) {
                 let row = RowKey::new(&**id);
                 if *new {
                     let (name, paint, art, role) = lines.look(id);
                     if role != Role::Primary {
                         return Err(ROLED.to_owned());
                     }
-                    looks.inserted.push(Row { key: row, cells: vec![Cell::Text(name), Cell::Paint(paint.unwrap_or(colour)), art.map_or(Cell::Empty, Cell::Art), Cell::Int(0)] });
-                } else if lines.look(id).1.is_none() && model.paint(&row) != colour {
-                    looks.cells.push((row, paint_column, Cell::Paint(colour)));
+                    let (paint, stroke) = paint.map_or((colour, stroke), |paint| (paint, 0));
+                    looks.inserted.push(Row { key: row, cells: vec![Cell::Text(name), Cell::Paint(paint), art.map_or(Cell::Empty, Cell::Art), Cell::Int(0), Cell::Int(i64::from(stroke))] });
+                } else if lines.look(id).1.is_none() {
+                    if model.paint(&row) != colour {
+                        looks.cells.push((row.clone(), paint_column, Cell::Paint(colour)));
+                    }
+                    if model.stroke(&row) != stroke {
+                        looks.cells.push((row, stroke_column, Cell::Int(i64::from(stroke))));
+                    }
                 }
             }
             s.order(all.iter().map(|(_, id, _)| RowKey::new(&**id)).collect());

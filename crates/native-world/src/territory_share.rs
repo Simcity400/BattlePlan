@@ -232,7 +232,21 @@ impl Fold for TerritoryShare {
 
 const UNHELD_NAME: &str = "Held by no country";
 const REST_NAME: &str = "Rest of the world";
-const SHARE_TOP: OptionSpec = OptionSpec { name: "top", label: "Countries shown", kind: OptionKind::Count { min: 1, max: 1_500, default: None } };
+const SHARE_TOP: OptionSpec = OptionSpec { name: "top", label: "Countries shown", kind: OptionKind::Count { min: 1, max: 1_500, default: Some(10) } };
+
+pub const fn period(measure: &str, rule: &str) -> &'static str {
+    let occupied = matches!(rule.as_bytes(), b"occupied");
+    match (measure.as_bytes(), occupied) {
+        (b"provinces", false) => "Share of world provinces",
+        (b"provinces", true) => "Share of all occupied provinces",
+        (b"victoryPoints", false) => "Share of world victory points",
+        (b"victoryPoints", true) => "Share of all occupied victory points",
+        (b"area", false) => "Share of world map cells",
+        (b"area", true) => "Share of all occupied map cells",
+        (_, false) => "Share of world states",
+        (_, true) => "Share of all occupied states",
+    }
+}
 const SHARE_OPTIONS: &[OptionSpec] = &[MEASURE, RULE, SHARE_TOP, COUNTRIES];
 
 fn matches_chosen(part_key: &str, chosen: &[Arc<str>]) -> bool {
@@ -255,8 +269,9 @@ pub fn share(state: &State, hour: i32) -> Result<Valid<BreakdownModel>, String> 
 
 pub fn share_with(options: &Options, state: &State, hour: i32) -> Result<Valid<BreakdownModel>, String> {
     let meta = info(options.choice(MEASURE.name), options.choice(RULE.name));
-    let look = Look::world(meta.verb, NO_WORLD).unit(meta.unit);
+    let look = Look::world(meta.verb, NO_WORLD).unit(meta.unit).period(period(options.choice(MEASURE.name), options.choice(RULE.name)));
     let mut parts = breakdown::read(&look, &Options::defaults(&[]), state)?;
+
     let chosen = options.countries(COUNTRIES.name);
     let top = chosen.is_empty().then(|| options.count(SHARE_TOP.name)).flatten();
     let mut known: Vec<(Fixed, usize, Part)> = Vec::new();

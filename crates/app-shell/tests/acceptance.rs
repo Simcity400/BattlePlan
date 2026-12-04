@@ -671,7 +671,7 @@ fn the_library_opens_by_click_and_by_enter_and_refreshes_when_search_gains_focus
     let steps = script([
         vec![app(json!({ "Go": "Map" })), frames(1), json!("settle"), frames(2), json!({ "snapshot": run.path("listed.json") })],
         vec![json!({ "press": "alpha" }), frames(1), json!("settle"), frames(2), json!({ "snapshot": run.path("clicked.json") })],
-        vec![json!({ "press": app_shell::chrome::SEARCH }), frames(1), json!({ "text": "brav" }), frames(1), json!({ "key": { "name": "Enter" } }), frames(1), json!("settle"), frames(2)],
+        vec![json!({ "press": app_shell::chrome::SEARCH }), frames(1), json!({ "text": "br" }), frames(1), json!("device-lost"), frames(2), json!({ "text": "av" }), frames(1), json!({ "key": { "name": "Enter" } }), frames(1), json!("settle"), frames(2)],
     ]);
     let end = run.play(steps, &["--library", &lib]);
     let listed = run.snapshot("listed.json");
@@ -680,7 +680,8 @@ fn the_library_opens_by_click_and_by_enter_and_refreshes_when_search_gains_focus
     assert!(clicked["app"]["campaigns"][0]["path"].as_str().unwrap().ends_with("alpha.battleplan"), "{:#}", clicked["app"]["campaigns"]);
     assert!(end["library"]["lists"].as_u64().unwrap() > listed["library"]["lists"].as_u64().unwrap(), "the search box gaining focus asks for a fresh listing");
     let paths: Vec<&str> = end["app"]["campaigns"].as_array().unwrap().iter().map(|c| c["path"].as_str().unwrap()).collect();
-    assert!(paths.iter().any(|p| p.ends_with("bravo.battleplan")), "Enter opens the only match: {paths:?}");
+    assert!(paths.iter().any(|p| p.ends_with("bravo.battleplan")), "Enter opens the only match of the text typed before and after the graphics device was rebuilt: {paths:?}");
+    assert_eq!(end["frames"]["deviceLosses"], 1, "the device was lost while the search was being typed");
 }
 
 #[test]
@@ -4753,7 +4754,7 @@ fn back_from_settings_returns_to_the_page_it_was_entered_from() {
 fn military_at(snapshot: &Value, country: &str, hour: i64) -> Option<i64> {
     snapshot["dashboard"]["widgets"].as_array()?.iter().flat_map(|widget| widget["semantics"].as_array().into_iter().flatten()).find_map(|node| {
         let spoken = node["value"].as_str().filter(|_| node["name"] == country && node["hour"] == hour)?;
-        spoken.split(", ").find_map(|part| part.strip_prefix("Military "))?.split(' ').next()?.parse().ok()
+        spoken.split(", ").find_map(|part| part.strip_prefix("Arms Works "))?.split(' ').next()?.parse().ok()
     })
 }
 

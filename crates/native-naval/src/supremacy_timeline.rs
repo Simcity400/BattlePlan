@@ -15,7 +15,7 @@ use widget_core::{Format, Reason, TextValue, Value};
 use widget_heat::{Category, LaneHead, LanesBuilder, LanesDelta, LanesModel, Run, Scale, Tile};
 
 use crate::supremacy::{COL_NAME, COL_REGION, SUPREMACY, partial_region_name, series_key, split_series_key};
-use crate::supremacy_shares::{CHOOSE_PROMPT, OPTIONS, TOP_REGIONS};
+use crate::supremacy_shares::{CHOOSE_PROMPT, CONTESTED, ENEMY_CONTROL, FRIENDLY_CONTROL, OPTIONS, TOP_REGIONS};
 
 const TIMELINE_READS: &[ViewRead] = &[ViewRead { dataset: &SUPREMACY, params: &[] }, views::series::HOLDERS, ViewRead { dataset: &SUPREMACY, params: &[] }];
 const CAT_FRIENDLY: &str = "friendly";
@@ -344,9 +344,9 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     };
     let enemy_paint = if friendly_paint == Paint::Series(1) { Paint::Series(2) } else { Paint::Series(1) };
     let mut b = LanesBuilder::new(hour, (first, slice.through.max(hour)), control_scale());
-    b.category(Category::new(CAT_FRIENDLY, "Friendly", Some(friendly_paint)))
-        .category(Category::new(CAT_CONTESTED, "Contested", None))
-        .category(Category::new(CAT_ENEMY, "Enemy", Some(enemy_paint)));
+    b.category(Category::new(CAT_FRIENDLY, FRIENDLY_CONTROL, Some(friendly_paint)))
+        .category(Category::new(CAT_CONTESTED, CONTESTED, None))
+        .category(Category::new(CAT_ENEMY, ENEMY_CONTROL, Some(enemy_paint)));
     for (start, last, _, why) in bands.iter().filter(|band| band.0 <= hour) {
         b.gap(*start, last.map_or(hour, |l| l.min(hour)), reason(why));
     }
@@ -665,6 +665,8 @@ mod tests {
         assert_eq!(model_68.lanes.cell(0, name_col), &known("Outer Reef"));
         assert!(matches!(model_68.lanes.cell(1, name_col), Cell::Text(TextValue::Partial { text, reason, .. }) if text.as_str() == "Region 9" && reason.as_str() == REGION_NAME_ABSENT));
         assert_eq!(model_68.spec.0.categories.len(), 3);
+        let named: Vec<&str> = model_68.spec.0.categories.iter().map(|c| &*c.label).collect();
+        assert_eq!(named, [FRIENDLY_CONTROL, CONTESTED, ENEMY_CONTROL], "a dated cell names whose control it shows, as the shares hover does");
         assert_eq!(model_68.spec.0.gaps.len(), 1);
         assert_eq!((model_68.spec.0.gaps[0].first, model_68.spec.0.gaps[0].last), (48, 63));
 

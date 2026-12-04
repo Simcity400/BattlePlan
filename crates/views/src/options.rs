@@ -8,6 +8,7 @@ pub enum OptionKind {
     Choice { choices: &'static [(&'static str, &'static str)], default: &'static str },
     Toggle { default: bool },
     Count { min: u32, max: u32, default: Option<u32> },
+    Number { min: i64, max: i64 },
     Country,
     Countries,
     Row(&'static Choices),
@@ -53,7 +54,7 @@ impl OptionKind {
     pub fn choices(&self) -> Option<&'static Choices> {
         match self {
             OptionKind::Row(choices) | OptionKind::Rows(choices) => Some(choices),
-            OptionKind::Choice { .. } | OptionKind::Toggle { .. } | OptionKind::Count { .. } | OptionKind::Country | OptionKind::Countries => None,
+            OptionKind::Choice { .. } | OptionKind::Toggle { .. } | OptionKind::Count { .. } | OptionKind::Number { .. } | OptionKind::Country | OptionKind::Countries => None,
         }
     }
 }
@@ -70,6 +71,7 @@ pub enum OptionValue {
     Choice(Arc<str>),
     Toggle(bool),
     Count(Option<u32>),
+    Number(Option<i64>),
     Country(Option<Arc<str>>),
     Countries(Vec<Arc<str>>),
     Row(Option<Arc<str>>),
@@ -99,6 +101,7 @@ impl OptionSpec {
             OptionKind::Choice { default, .. } => OptionValue::Choice(Arc::from(default)),
             OptionKind::Toggle { default } => OptionValue::Toggle(default),
             OptionKind::Count { default, .. } => OptionValue::Count(default),
+            OptionKind::Number { .. } => OptionValue::Number(None),
             OptionKind::Country => OptionValue::Country(None),
             OptionKind::Countries => OptionValue::Countries(Vec::new()),
             OptionKind::Row(_) => OptionValue::Row(None),
@@ -114,6 +117,8 @@ impl OptionSpec {
             (OptionKind::Toggle { .. }, v @ OptionValue::Toggle(_)) => Ok(v),
             (OptionKind::Count { min, max, .. }, OptionValue::Count(Some(n))) if n < min || n > max => Err(invalid("outside its range")),
             (OptionKind::Count { .. }, v @ OptionValue::Count(_)) => Ok(v),
+            (OptionKind::Number { min, max }, OptionValue::Number(Some(n))) if n < min || n > max => Err(invalid("outside its range")),
+            (OptionKind::Number { .. }, v @ OptionValue::Number(_)) => Ok(v),
             (OptionKind::Country, OptionValue::Country(Some(tag))) if tag.trim().is_empty() => Err(invalid("a country needs a tag")),
             (OptionKind::Country, v @ OptionValue::Country(_)) => Ok(v),
             (OptionKind::Countries, OptionValue::Countries(tags)) if tags.iter().any(|t| t.trim().is_empty()) => Err(invalid("a country needs a tag")),
@@ -164,6 +169,13 @@ impl Options {
     pub fn count(&self, name: &str) -> Option<u32> {
         match self.get(name) {
             Some(OptionValue::Count(n)) => *n,
+            _ => None,
+        }
+    }
+
+    pub fn number(&self, name: &str) -> Option<i64> {
+        match self.get(name) {
+            Some(OptionValue::Number(n)) => *n,
             _ => None,
         }
     }
