@@ -1,3 +1,4 @@
+use views::chart;
 use views::common::{COUNTRIES, COUNTRY};
 use views::series::{self, Axis, HOLDERS, Lines, Look, Names, Parts};
 use views::{Beside, Choose, Family, Gain, OptionKind, OptionSpec, Options, Program, Read, Slice, Stepping, View};
@@ -10,7 +11,7 @@ use crate::stability::{ABSENT, STABILITY, STABILITY_COL, STABILITY_PART, WAR_SUP
 pub const STABILITY_LINE: OptionSpec = OptionSpec { name: "stability", label: "Stability", kind: OptionKind::Toggle { default: true } };
 pub const WAR_SUPPORT_LINE: OptionSpec = OptionSpec { name: "warSupport", label: "War support", kind: OptionKind::Toggle { default: true } };
 pub const SCALE: OptionSpec = OptionSpec { name: "scale", label: "Scale", kind: OptionKind::Choice { choices: &[("fixed", "0–100%"), ("zoom", "Zoom")], default: "fixed" } };
-const OPTIONS: &[OptionSpec] = &[COUNTRIES, COUNTRY, STABILITY_LINE, WAR_SUPPORT_LINE, SCALE];
+const OPTIONS: &[OptionSpec] = &[COUNTRIES, COUNTRY, chart::follow(true), chart::days(21), STABILITY_LINE, WAR_SUPPORT_LINE, SCALE];
 
 pub const BOTH_OFF: &str = "Both lines are switched off in the settings.";
 
@@ -63,5 +64,5 @@ pub static DEFAULT: View = View {
     reads: &[Read { dataset: &STABILITY, params: &[] }, HOLDERS],
     options: OPTIONS,
     choose: Some(Choose { option: COUNTRY.name, prompt: "Choose a country to see its stability and war support." }),
-    program: Program::TimeChart(Stepping { project, step, trailing: |_| None }),
+    program: Program::TimeChart(Stepping { project, step, trailing: chart::trailing }),
 };

@@ -6,7 +6,7 @@ use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Dataset, Facts, Fold, Hour, Identities, Identity, Instance, Registration, State};
 use native_politics::exiles::{DATASET, EXILES};
 use native_politics::governments_in_exile;
-use replay_data::rows::{CountryDeployedManpowerRow, CountryStabilityInputRow, Recorded, TableId, TagHolderRow, TagNameRow};
+use replay_data::rows::{CountryDeployedManpowerRow, CountryStabilityInputRow, Recorded, SliceReadRow, TableId, TagHolderRow, TagNameRow};
 use timeline::Span;
 use views::{Beside, OptionValue, Population, Program};
 use widget_core::model::{Cell, Column, Paint, RowKey, Table};
@@ -168,6 +168,11 @@ fn synthetic_exiles_campaign() -> Campaign {
             ];
             snapshot(synthetic, TableId::CountryStabilityInputs, &stability);
         }
+        if hour != 7 {
+            let read = |owner: u32, sample_hour: i32| SliceReadRow { table: TableId::CountryStabilityInputs.index() as u32, owner, sample_hour };
+            let sampled = i32::try_from(hour - hour % 4).unwrap();
+            snapshot(synthetic, TableId::SliceReads, &[read(100, sampled), read(888, sampled)]);
+        }
         if hour != 5 {
             let deployed = vec![
                 CountryDeployedManpowerRow { slot: 0, exile_air: Recorded::Value(420), ..Default::default() },
@@ -222,6 +227,11 @@ fn politics_exiles_covers_host_identity_missing_figures_refusals_and_host_rekey(
     assert_eq!(cell(h0, "PQQ#2", "manpower-cap"), &Cell::Value(Value::known(Fixed::from(20_000i64))));
     assert!(matches!(cell(h0, "PQQ#2", "air-crews"), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("air crews")));
     assert_eq!(cell(h0, "PQQ#2", "leaders"), &Cell::Value(Value::known(Fixed::from(1i64))));
+    assert_eq!(cell(h0, "KRR#0", "read-hour"), &Cell::Value(Value::Zero), "the hour its figures were read");
+    assert!(matches!(cell(h0, "PQQ#2", "read-hour"), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("were read was not recorded")));
+    assert_eq!(cell(&states[&6], "KRR#0", "read-hour"), &Cell::Value(Value::known(Fixed::from(4i64))), "figures read four hours before are still shown, with the hour they were read");
+    assert!(matches!(cell(&states[&7], "KRR#0", "read-hour"), Cell::Value(Value::NotRecorded(_))), "unknown read hours withhold only this column");
+    assert_eq!(cell(&states[&7], "KRR#0", "manpower"), &Cell::Value(Value::known(Fixed::from(12_000i64))));
 
     let h5 = &states[&5];
     assert_eq!(h5.missing, None, "missing deployed manpower does not refuse the hour");
@@ -268,6 +278,7 @@ fn governments_in_exile_view_shows_host_legitimacy_track_and_manpower_of_cap_sor
         Column::new("manpower-cap", "Manpower cap").format(Format::Integer),
         Column::new("air-crews", "Air crews").format(Format::Integer),
         Column::new("leaders", "Army leaders").format(Format::Integer),
+        Column::new("read-hour", "Resources last read").format(Format::Integer),
     ]);
     table
         .push(
@@ -285,6 +296,7 @@ fn governments_in_exile_view_shows_host_legitimacy_track_and_manpower_of_cap_sor
                 Cell::Value(Value::known(Fixed::from(50_000i64))),
                 Cell::Value(Value::known(Fixed::from(420i64))),
                 Cell::Value(Value::known(Fixed::from(3i64))),
+                Cell::Value(Value::known(Fixed::from(4i64))),
             ],
         )
         .unwrap();
@@ -304,6 +316,7 @@ fn governments_in_exile_view_shows_host_legitimacy_track_and_manpower_of_cap_sor
                 Cell::Value(Value::known(Fixed::from(20_000i64))),
                 Cell::Value(Value::known(Fixed::from(0i64))),
                 Cell::Value(Value::known(Fixed::from(1i64))),
+                Cell::Value(Value::known(Fixed::from(10i64))),
             ],
         )
         .unwrap();
@@ -327,6 +340,16 @@ fn governments_in_exile_view_shows_host_legitimacy_track_and_manpower_of_cap_sor
     let row_p = model.rows().position(&RowKey::from("PQQ#2")).unwrap();
     assert_eq!(model.rows().cell(row_p, mp_col).value(), Some(&Value::NotRecorded(missing)));
     assert_eq!(figure(row_p, mp_col).of.as_ref().and_then(Value::measured), Some(Fixed::from(20_000i64)), "a cap is kept where the manpower was not read");
+    let tips = |row: usize| match model.rows().cell(row, 0) {
+        widget_table::TableCell::Info(info) => info.tips.iter().map(|tip| (tip.label.to_string(), tip.figure.clone())).collect::<Vec<_>>(),
+        other => panic!("no row info: {other:?}"),
+    };
+    assert_eq!(
+        tips(row_k),
+        [("Resources last read".to_owned(), widget_table::TipFigure::Text(TextValue::Known(Text::new(widget_core::date::format_day(4)).unwrap())))],
+        "figures read before the shown hour say when"
+    );
+    assert!(tips(row_p).is_empty(), "figures read at the shown hour say nothing more");
 
     let host = view.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("MNN")]))]).unwrap();
     let hosted = program(&host, &state, &Population::default(), &Beside::NONE, 10).unwrap();
@@ -352,7 +375,7 @@ fn politics_exiles_stored_bytes_and_version_pin() {
         registration,
         &instance,
         &[8, 17],
-        2,
-        "6065 bytes 071653fb01426cc52a935e30eea4921027c669ae47b60b17e8fc5ba960369c82",
+        3,
+        "7128 bytes 5fa44708702cb3ca7647ef7c9f7d316c09dec7f3a49f69da5a81c9c04c57d52f",
     );
 }
