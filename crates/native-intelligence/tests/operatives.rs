@@ -439,6 +439,9 @@ fn operative_pairs_count_working_operatives_abroad_by_spy_and_target() {
     assert_eq!(cell(h0, "KRR#0>MNN#1", "art"), &Cell::Art(dataset::art::flag(["KRR"], "KRR")));
     assert_eq!(cell(h0, "KRR#0>MNN#1", "operatives"), &number(2));
     assert_eq!(cell(h0, "KRR#0>PQQ#2", "operatives"), &number(1));
+    assert_eq!(cell(h0, "KRR#0>MNN#1", "names"), &known("Ash Vole, Pale Lynx"), "a pair names the operatives it counts");
+    assert_eq!(cell(h0, "KRR#0>?", "names"), &known("Dim Crow"), "the unknown-target row names those it counts, not the one whose target was not recorded");
+    assert_eq!(cell(h0, "PQQ#2>?", "names"), &known("Far Heron"));
     assert!(matches!(cell(h0, "MNN#1>?", "name"), Cell::Text(TextValue::Partial { text, reason, .. }) if text.as_str() == "Menn Directorate → Target not known" && reason.as_str().contains("not recorded")));
     assert!(says(cell(h0, "MNN#1>?", "operatives"), "target country of 1 working operative was not recorded"), "an unrecorded target is not counted as none: {:?}", cell(h0, "MNN#1>?", "operatives"));
     assert!(matches!(cell(h0, "KRR#0>?", "name"), Cell::Text(TextValue::Partial { reason, .. }) if reason.as_str().contains("recorded as none") && reason.as_str().contains("not recorded")));
@@ -469,6 +472,8 @@ fn who_spies_on_whom_pairs_are_bars_of_operatives_most_first() {
     assert_eq!(order.len(), 5);
     let short = model.rows.column(widget_bars::col::SHORT).unwrap();
     assert_eq!(model.rows.cell(0, short).text().and_then(TextValue::text).map(|t| t.as_str()), Some("KRR → MNN"), "a pair carries its tags as the label it draws where the names do not fit");
+    let names = model.rows.columns().iter().position(|c| c.key.starts_with(widget_bars::col::FACT) && &*c.label == "Names").expect("the pair's names are a hover fact");
+    assert_eq!(model.rows.cell(0, names), &known("Ash Vole, Pale Lynx"), "the bar's hover names the pair's operatives");
     let mnn = view.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("MNN")]))]).unwrap();
     let chosen = project(&mnn, &states[&0], &Population::default(), &Beside::NONE, 0).unwrap();
     let pairs: Vec<&str> = chosen.rows.rows().iter().map(|r| r.key.as_str()).collect();
@@ -482,7 +487,7 @@ fn operative_pairs_are_a_function_of_the_recording_and_pinned() {
     let registration = Registration::Chain(&operative_pairs::DATASET);
     let instance = PAIRS.instance(PAIRS.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[8, 17]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[8, 17], 3, "11455 bytes aa8efa9b786893512879e7a1e5cf9cc03974d66017e51c7590beeb1d23ed91bb");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[8, 17], 4, "12315 bytes 57fb74d037912303a69f49219b8bee17a702151302650227847980cfe4d1f8af");
 }
 
 #[test]
