@@ -9,12 +9,12 @@ use widget_core::model::{Paint, RowKey};
 use widget_core::paint::{LegendEntry, legend_rows, tick_label};
 use widget_core::{Art, AxisKey, Domain, Previous, Shown, capacity, stamp};
 
-use crate::axis::{TimeTick, ValueAxis, time_ticks, value_axis};
+use crate::axis::{TimeTick, ValueAxis, log_axis, time_ticks, value_axis};
 use crate::facts::{bands_at, data_extent, end_piece, glides};
 use crate::family::TimeChart;
 pub use crate::facts::{Piece, Raw, name_of, split, uneven};
 use crate::facts::{said_at, said_last};
-use crate::model::{Answer, Form, Interpolation, Role, Span, TimeChartModel, col};
+use crate::model::{Answer, Form, Interpolation, Role, Scale, Span, TimeChartModel, col};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ChartTarget {
@@ -186,6 +186,7 @@ pub struct Stamps {
     pub legend: Stamp,
     pub hover: Stamp,
     pub unread: Stamp,
+    pub note: Stamp,
     pub playhead: Stamp,
 }
 
@@ -254,6 +255,7 @@ pub struct ChartLayout {
     pub grain: u64,
     pub x_origin: f32,
     pub domain: Domain,
+    pub scale: Scale,
     pub axis: ValueAxis,
     pub y_ticks: Vec<(Decimal, ShapedText)>,
     pub y_label_right: f32,
@@ -273,6 +275,7 @@ pub struct ChartLayout {
     pub label_lane: (f32, f32),
     pub gaps: Vec<GapPlace>,
     pub unread: Option<ShapedText>,
+    pub log_refused: Option<ShapedText>,
     pub markers: Vec<MarkerPlace>,
     pub marker_lane: Rect,
     pub hover: Option<HoverPlace>,
@@ -411,17 +414,19 @@ fn spoken(model: &TimeChartModel, key: &RowKey, name: Option<String>) -> Spoken 
     }
 }
 
-fn valued(answer: Option<Answer>) -> Option<(i32, f32)> {
+pub const LOG_REFUSED: &str = "Log scale needs every value shown above zero, so the value axis is linear.";
+
+fn valued(answer: Option<Answer>, scale: Scale) -> Option<(i32, f32)> {
     match answer? {
-        Answer::At { hour, value } => Some((hour, value.measured()?.plotted())),
+        Answer::At { hour, value } => Some((hour, scale.y(value.measured()?.plotted()))),
         Answer::Listed { .. } | Answer::Absent { .. } | Answer::Dark { .. } | Answer::Held { .. } => None,
     }
 }
 
-fn head_of(model: &TimeChartModel, next: Option<&TimeChartModel>, key: &RowKey, shift: u32, shown: Option<Shown>) -> Option<Head> {
-    let trace = model.trace(key)?;
+fn head_of(model: &TimeChartModel, next: Option<&TimeChartModel>, key: &RowKey, shift: u32, shown: Option<Shown>, scale: Scale) -> Option<Head> {
+    let trace = model.trace(key)?.scaled(scale);
     let at = model.covered().checked_sub(1)?;
-    let (_, v) = valued(model.answer(key, model.hour()))?;
+    let (_, v) = valued(model.answer(key, model.hour()), scale)?;
     let head = at as f32;
     let last = end_piece(trace, shift, at >> shift, head, true).filter(|p| p.sum.has_value());
     let from = last.map_or(Point::new(head, v), |p| Point::new(p.x, p.sum.last));
@@ -431,7 +436,7 @@ fn head_of(model: &TimeChartModel, next: Option<&TimeChartModel>, key: &RowKey, 
         .filter(|n| glides(model, n, key))
         .and_then(|n| {
             let na = n.covered().checked_sub(1)?;
-            let (_, ny) = valued(n.answer(key, n.hour()))?;
+            let (_, ny) = valued(n.answer(key, n.hour()), scale)?;
             let y = if step { v } else { ny };
             Some(Point::new((i64::from(n.hour_of(na)) - i64::from(model.origin())) as f32, y))
         })
@@ -522,7 +527,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
                 continue;
             }
             let p = model.answer(k, model.hour());
-            let Some((at, v)) = valued(p.clone()) else { continue };
+            let Some((at, v)) = valued(p.clone(), Scale::Linear) else { continue };
             if (i64::from(model.hour()) - i64::from(at)) as f32 > recency {
                 continue;
             }
@@ -534,7 +539,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
                 }
             };
             let gliding = spec.form == Form::Lines && spec.interpolation == Interpolation::Linear;
-            let next_v = next.filter(|n| gliding && glides(model, n, k)).and_then(|n| valued(n.answer(k, n.hour()))).map_or(anchor_now, |(_, y)| y);
+            let next_v = next.filter(|n| gliding && glides(model, n, k)).and_then(|n| valued(n.answer(k, n.hour()), Scale::Linear)).map_or(anchor_now, |(_, y)| y);
             let before = prior.as_ref().filter(|p| p.extends).and_then(|p| p.layout.labels.iter().find(|e| &e.key == k));
             let (value, value_ink) = match before.filter(|e| e.reading == p) {
                 Some(e) => (e.value.clone(), e.value_ink),
@@ -637,7 +642,17 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         (all, all)
     };
     let (data, data_next) = measure(guess);
-    let axis = value_axis(data, &spec.axis, &spec.format, small, st);
+    let log_asked = spec.log && spec.form == Form::Lines && spec.axis.full.is_none();
+    let scale = if log_asked && data.is_some_and(|(lo, _)| lo > 0.0) { Scale::Log } else { Scale::Linear };
+    let axis = match scale {
+        Scale::Log => log_axis(data, &spec.axis, &spec.format, small, st),
+        Scale::Linear => value_axis(data, &spec.axis, &spec.format, small, st),
+    };
+    if scale == Scale::Log {
+        for l in &mut labels {
+            l.anchor = Tween::new(scale.y(l.anchor.from), scale.y(l.anchor.to));
+        }
+    }
     let tick_format = if spec.form == Form::Share { widget_core::Format::Share } else { spec.format.clone() };
     let ticks_kept = prior.as_ref().is_some_and(|p| p.extends && p.layout.y_ticks.iter().map(|t| t.0).eq(axis.ticks.iter().copied()));
     let y_ticks: Vec<(Decimal, ShapedText)> = match prior.as_mut().filter(|_| ticks_kept) {
@@ -664,7 +679,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         (union(data, d), union(data_next, n))
     };
     let target = positive((axis.lo as f32, axis.hi as f32));
-    let as32 = |d: Option<(f64, f64)>| d.map_or(target, |(a, b)| positive((a as f32, b as f32)));
+    let as32 = |d: Option<(f64, f64)>| d.map_or(target, |(a, b)| positive((scale.y(a as f32), scale.y(b as f32))));
     let domain = Domain { key: axis_key(), target, data: Tween::new(as32(data), as32(data_next.or(data))) };
     let reach = span.max(window_next.1 - window_next.0).max(1.0) as u64;
     let grain = u64::from(BLOCK_HOURS).max(reach.next_power_of_two());
@@ -701,9 +716,9 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         .map(|(index, key)| {
             let (colour, width, opacity, area) = line_look(model, key, state, cx);
             let spoken = std::mem::take(&mut spokens[index]);
-            let head_val = if spec.form == Form::Lines && in_view { head_of(model, next, key, shift, spoken.shown) } else { None };
+            let head_val = if spec.form == Form::Lines && in_view { head_of(model, next, key, shift, spoken.shown, scale) } else { None };
             let now = model.answer(key, model.hour());
-            let trace = model.trace(key);
+            let trace = model.trace(key).map(|t| t.scaled(scale));
             let points = trace.map_or(0, |t| t.count());
             let sparse = spec.form == Form::Lines && !area && trace.is_some_and(|t| t.prefix_end() == 0 && t.count() <= u64::from(cx.styles.time_chart.sparse_point_count));
             let tail = if spec.form == Form::Lines && !area && window.1 > window.0 && last_gap_end < model.covered() {
@@ -769,6 +784,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         widget_core::missing::met(crate::facts::UNREAD, None, Some(model.hour()));
         prior.as_ref().and_then(|p| p.layout.unread.clone()).unwrap_or_else(|| cx.shape(widget_core::missing::DATA_MISSING, TypeRole::Micro, None))
     });
+    let log_refused = (log_asked && scale == Scale::Linear && data.is_some() && unread.is_none()).then(|| prior.as_ref().and_then(|p| p.layout.log_refused.clone()).unwrap_or_else(|| cx.shape(LOG_REFUSED, TypeRole::Micro, None)));
 
     let marker_lane = Rect::new(plot.x0, plot.y1, plot.x1, plot.y1 + lane_h);
     let mt = &model.markers;
@@ -838,14 +854,14 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let visible = (first_bucket / chunk, last_bucket / chunk);
     let step = spec.interpolation == Interpolation::Step;
     let fresh = Stamp::fresh;
-    let mut stamps = Stamps { chunks: Vec::new(), head: fresh(), dots: fresh(), ticks: fresh(), time: fresh(), tlabels: fresh(), markers: fresh(), legend: fresh(), hover: fresh(), unread: fresh(), playhead: fresh() };
+    let mut stamps = Stamps { chunks: Vec::new(), head: fresh(), dots: fresh(), ticks: fresh(), time: fresh(), tlabels: fresh(), markers: fresh(), legend: fresh(), hover: fresh(), unread: fresh(), note: fresh(), playhead: fresh() };
     let mark_ring = cx.ink(st.mark_ring);
     if let Some(p) = &prior {
         let b = &p.layout;
         let styled = |x: &LinePlace, y: &LinePlace| x.key == y.key && x.lineage == y.lineage && x.colour == y.colour && x.width == y.width && x.opacity == y.opacity && x.area == y.area;
         let styles = b.lines.len() == lines.len() && b.lines.iter().zip(&lines).all(|(x, y)| styled(x, y));
         let same_gaps = b.gaps == gaps && b.last_gap_end == last_gap_end && b.origin == model.origin();
-        let line_base = p.extends && b.plot == plot && b.form == spec.form;
+        let line_base = p.extends && b.plot == plot && b.form == spec.form && b.scale == scale;
         if line_base && b.lines.len() == lines.len() {
             for (o, n) in b.lines.iter().zip(&mut lines) {
                 if !styled(o, n) {
@@ -876,7 +892,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         if same_dots {
             stamps.dots = b.stamps.dots;
         }
-        if ticks_kept && b.plot == plot && (b.axis.lo < 0.0) == (axis.lo < 0.0) {
+        if ticks_kept && b.plot == plot && b.scale == scale && (b.axis.lo < 0.0) == (axis.lo < 0.0) {
             stamps.ticks = b.stamps.ticks;
         }
         if b.gaps == gaps && b.x_origin == x_origin && b.plot == plot && b.origin == model.origin() {
@@ -894,6 +910,9 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         }
         if b.unread == unread && b.plot == plot {
             stamps.unread = b.stamps.unread;
+        }
+        if b.log_refused == log_refused && b.plot == plot {
+            stamps.note = b.stamps.note;
         }
     } else {
         for c in visible.0..=visible.1 {
@@ -918,6 +937,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         grain,
         x_origin,
         domain,
+        scale,
         axis,
         y_ticks,
         y_label_right: plot.x0 - st.plot_gap,
@@ -939,6 +959,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         markers,
         marker_lane,
         unread,
+        log_refused,
         hover: None,
         pointer: state.pointer_x.filter(|_| state.pinned.is_none() && state.hover.is_some()),
         stamps,
@@ -982,7 +1003,7 @@ fn hover(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, prior: Opt
         }
         let Some(said) = said_at(model, &line.key, hour) else { continue };
         let Some(m) = said.measured else { continue };
-        dots.push(Dot { key: line.key.clone(), value: m.plotted(), colour: line.colour, shown: said.shown() });
+        dots.push(Dot { key: line.key.clone(), value: l.scale.y(m.plotted()), colour: line.colour, shown: said.shown() });
     }
     let nearest = state.line.clone().or_else(|| {
         let y = state.pointer_y?;

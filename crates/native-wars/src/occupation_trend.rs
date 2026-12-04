@@ -1,5 +1,8 @@
 use views::common::COUNTRY;
-use views::series::{self, HOLDERS, Lines, Look, Names, OPTIONS, Parts};
+use views::common::{COUNTRIES, FOLLOW, TOP};
+use views::series::{self, HOLDERS, Lines, Look, Names, Parts};
+
+const LINES_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, views::chart::follow(true), views::chart::days(21), views::chart::END_LABELS, views::chart::FROM, views::chart::TO, views::chart::LOG];
 use views::{Beside, Choose, Family, Gain, OptionKind, OptionSpec, Options, Program, Read, Slice, Stepping, View};
 use widget_core::Format;
 use widget_core::model::Valid;
@@ -26,9 +29,9 @@ pub static LINES: View = View {
     label: "Lines",
     family: Family::TimeChart,
     reads: &[Read { dataset: &OCCUPIERS, params: &[] }, HOLDERS],
-    options: OPTIONS,
+    options: LINES_OPTIONS,
     choose: None,
-    program: Program::TimeChart(Stepping { project, step, trailing: |_| None }),
+    program: Program::TimeChart(Stepping { project, step, trailing: views::chart::trailing }),
 };
 
 pub const MEASURE: OptionSpec = OptionSpec { name: "measure", label: "Measure", kind: OptionKind::Choice { choices: &[("resistance", "Resistance"), ("compliance", "Compliance"), ("both", "Both")], default: "resistance" } };
@@ -62,7 +65,7 @@ pub static MIX: View = View {
     label: "Mix",
     family: Family::TimeChart,
     reads: &[Read { dataset: &OCCUPIERS, params: &[] }, HOLDERS],
-    options: &[COUNTRY, MEASURE],
+    options: &[COUNTRY, MEASURE, views::chart::follow(false), views::chart::days(365), views::chart::END_LABELS, views::chart::FROM, views::chart::TO, views::chart::LOG],
     choose: Some(Choose { option: COUNTRY.name, prompt: "Choose a country to see its occupation trend" }),
-    program: Program::TimeChart(Stepping { project: mix, step: mix_step, trailing: |_| None }),
+    program: Program::TimeChart(Stepping { project: mix, step: mix_step, trailing: views::chart::trailing }),
 };

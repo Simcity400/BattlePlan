@@ -201,7 +201,7 @@ impl Dashboard {
             let Some(rect) = rects.get(&placement.id).copied() else { continue };
             let effective = content.effective_options.get(&placement.id).unwrap_or(&placement.options);
             let presentation = content.presentations.get(&placement.id).cloned().unwrap_or_default();
-            let built = crate::catalogue::find(&placement.view).map(|view| (view, crate::catalogue::options(view, effective)));
+            let built = crate::catalogue::find(&placement.view).map(|view| (view, crate::catalogue::options(view, &crate::catalogue::while_following(effective, placement.time))));
             let elsewhere = matches!(placement.reads, app_state::layout::Reads::Role(role) if role != content.role);
             let (title, drawn) = match (built, content.unavailable.get(&placement.id)) {
                 (Some((view, _)), _) if elsewhere => {

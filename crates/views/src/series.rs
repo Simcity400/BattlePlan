@@ -458,6 +458,7 @@ enum Keys {
 #[derive(Clone, Debug, Default)]
 pub struct Lines {
     pub labels: Labels,
+    chart: crate::chart::Asked,
     top: Option<u32>,
     follow: Option<Arc<str>>,
     chosen: Vec<Arc<str>>,
@@ -539,7 +540,7 @@ fn part_of(id: &str) -> Option<(u32, Option<&str>)> {
 
 impl Lines {
     pub fn of(options: &Options, beside: &Beside<'_>) -> Lines {
-        Lines { labels: Labels::of(beside), top: options.count(TOP.name), follow: options.country(FOLLOW.name).map(Arc::from), chosen: options.countries(COUNTRIES.name).to_vec(), keys: Keys::Countries }
+        Lines { labels: Labels::of(beside), chart: crate::chart::Asked::of(options), top: options.count(TOP.name), follow: options.country(FOLLOW.name).map(Arc::from), chosen: options.countries(COUNTRIES.name).to_vec(), keys: Keys::Countries }
     }
 
     pub fn part(options: &Options, beside: &Beside<'_>, part: u32) -> Lines {
@@ -547,10 +548,14 @@ impl Lines {
     }
 
     pub fn parts(options: &Options, beside: &Beside<'_>, parts: &'static Parts) -> Lines {
-        Lines::parts_of(options.country(COUNTRY.name), beside, parts, false)
+        Lines { chart: crate::chart::Asked::of(options), ..Lines::parts_of(options.country(COUNTRY.name), beside, parts, false) }
     }
 
     pub fn each(options: &Options, beside: &Beside<'_>, parts: &'static Parts) -> Lines {
+        Lines { chart: crate::chart::Asked::of(options), ..Lines::each_of(options, beside, parts) }
+    }
+
+    fn each_of(options: &Options, beside: &Beside<'_>, parts: &'static Parts) -> Lines {
         let chosen = options.countries(COUNTRIES.name);
         if chosen.len() < 2 {
             return Lines::parts_of(chosen.first().map(|tag| &**tag).or(options.country(COUNTRY.name)), beside, parts, true);
@@ -573,7 +578,7 @@ impl Lines {
             Names::Labels(source) => Labels::from(beside, source),
             Names::Columns(_) => Labels::default(),
         };
-        Lines { labels, top: None, follow: None, chosen: Vec::new(), keys: Keys::Each { parts, names, countries } }
+        Lines { labels, chart: crate::chart::Asked::default(), top: None, follow: None, chosen: Vec::new(), keys: Keys::Each { parts, names, countries } }
     }
 
     fn parts_of(chosen: Option<&str>, beside: &Beside<'_>, parts: &'static Parts, lone: bool) -> Lines {
@@ -589,7 +594,7 @@ impl Lines {
             Names::Labels(source) => Labels::from(beside, source),
             Names::Columns(_) => Labels::default(),
         };
-        Lines { labels, top: None, follow: None, chosen: Vec::new(), keys: Keys::Parts { parts, names, tag, lone } }
+        Lines { labels, chart: crate::chart::Asked::default(), top: None, follow: None, chosen: Vec::new(), keys: Keys::Parts { parts, names, tag, lone } }
     }
 
     fn check(&self) -> Result<(), String> {
@@ -1418,6 +1423,7 @@ fn charted(asked: &Asked<'_>, opened: &Opened, mut closed: Closed<'_>) -> Result
     if area {
         b.area();
     }
+    lines.chart.apply(&mut b);
     if first > origin {
         b.first(first);
     }

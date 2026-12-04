@@ -1481,6 +1481,7 @@ pub fn option_control(ui: &mut Ui, kit: &Kit, option: &OptionEntry, value: Optio
         OptionKind::Choice { choices, default } => choice_option(ui, kit, choices, default, value),
         OptionKind::Toggle { default } => toggle_option(ui, &option.label, *default, value),
         OptionKind::Count { min, max, default } => count_option(ui, &option.label, *min, *max, *default, value),
+        OptionKind::Number { min, max } => number_option(ui, kit, &option.label, *min..=*max, value),
         OptionKind::Country | OptionKind::Countries | OptionKind::Row { .. } | OptionKind::Rows { .. } => None,
     }
 }
@@ -1528,6 +1529,35 @@ fn count_option(ui: &mut Ui, label: &str, min: u32, max: u32, default: Option<u3
     let changed = response.changed();
     let next = Some(shown.round() as u32);
     (changed && next != current).then_some(OptionValue::Count(next))
+}
+
+pub const NUMBER_UNSET: &str = "Empty fits the data";
+
+fn number_option(ui: &mut Ui, kit: &Kit, label: &str, range: std::ops::RangeInclusive<i64>, value: Option<&OptionValue>) -> Option<OptionValue> {
+    let current = match value {
+        Some(OptionValue::Number(number)) => *number,
+        _ => None,
+    };
+    let id = ui.make_persistent_id(("number option", label));
+    let saved = || current.map(|n| n.to_string()).unwrap_or_default();
+    let mut text = ui.ctx().data(|data| data.get_temp::<String>(id)).unwrap_or_else(saved);
+    let field = crate::components::field(ui, kit, &mut text, NUMBER_UNSET, id);
+    field.widget_info(|| WidgetInfo::labeled(WidgetType::TextEdit, true, label));
+    let next = if field.lost_focus() { number_entered(&text, &range) } else { None };
+    if field.has_focus() {
+        ui.ctx().data_mut(|data| data.insert_temp(id, text));
+    } else {
+        ui.ctx().data_mut(|data| data.remove::<String>(id));
+    }
+    next.filter(|n| *n != current).map(OptionValue::Number)
+}
+
+fn number_entered(text: &str, range: &std::ops::RangeInclusive<i64>) -> Option<Option<i64>> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Some(None);
+    }
+    text.parse::<i64>().ok().filter(|n| range.contains(n)).map(Some)
 }
 
 pub const COUNTRY_GROUPS_NOT_BUILT: &str = "Country groups (factions, players, wars) aren’t built in the native app yet.";
@@ -2300,6 +2330,16 @@ fn time_segmented(ui: &mut Ui, kit: &Kit, current: TimeKind, supported: &[TimeKi
 pub(crate) mod tests {
     use super::*;
     use crate::arrange::SpotControls;
+
+    #[test]
+    fn a_number_option_saves_a_whole_number_in_its_range_and_empty_as_automatic() {
+        let range = -1_000_000_000..=1_000_000_000;
+        assert_eq!(number_entered(" -40 ", &range), Some(Some(-40)));
+        assert_eq!(number_entered("", &range), Some(None), "an empty field fits the data");
+        assert_eq!(number_entered("2000000000", &range), None, "outside the range nothing is saved");
+        assert_eq!(number_entered("1.5", &range), None, "the old app took whole numbers");
+        assert_eq!(number_entered("ten", &range), None);
+    }
 
     pub(crate) fn kit_and_context() -> (crate::style::Styled, egui::Context) {
         let settings = app_state::settings::Settings::default();

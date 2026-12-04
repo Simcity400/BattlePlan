@@ -98,6 +98,10 @@
    "list": "step",
    "length": 6
   },
+  "timeChart.logStepRatios": {
+   "list": "step",
+   "length": 3
+  },
   "breakdown.tileTintRatios": {
    "list": "opacity",
    "length": 4
@@ -471,6 +475,7 @@
    "quarterCount",
    "dayStepRatios",
    "yearStepRatios",
+   "logStepRatios",
    "historyChunkCount",
    "sparsePointCount",
    "wheelZoomRatio",
