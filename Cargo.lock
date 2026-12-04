@@ -316,6 +316,7 @@ dependencies = [
  "dashboard-research",
  "dashboard-text",
  "dashboard-wars",
+ "dashboard-world",
  "dataset",
  "egui",
  "egui-wgpu",

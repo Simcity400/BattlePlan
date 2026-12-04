@@ -14,7 +14,6 @@ use widget_core::{Fixed, Format, Text, TextValue, Value};
 
 pub use dataset::factions::{FACTION, FACTION_NAME, FACTION_NAMES, FACTIONS, SINCE};
 
-pub const SINCE: ColumnSpec = ColumnSpec::new("since", CellKind::Value, "On a faction's historical name-run row (faction#id/at/n), the game hour the name was first seen; empty on the faction's latest-name row").label("Since");
 
 pub static DATASET: Dataset = Dataset {
     descriptor: &FACTIONS,

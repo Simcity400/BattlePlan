@@ -151,7 +151,7 @@ const INPUTS: [Input; 33] = [
     designs::INPUTS[9],
     designs::INPUTS[10],
     designs::INPUTS[11],
-    Input { table: TableId::Ships, columns: &["strength", "name", "task_force"], keyed: true },
+    ships::INPUTS[0],
     ships::INPUTS[1],
     ports::INPUTS[0],
     ports::INPUTS[1],
@@ -330,7 +330,7 @@ impl Management {
         Self {
             shown: Shown::new(columns),
             designs: Designs::new(Arc::clone(&names), Arc::clone(&definitions), DESIGNS),
-            ships: ships::Look::new(SHIPS_IN),
+            ships: ships::Look::new(SHIPS_IN, LEXICAL, Arc::clone(&names)),
             places: Places::new(Arc::clone(&names), Arc::clone(&definitions), PLACES),
             names,
             definitions,
