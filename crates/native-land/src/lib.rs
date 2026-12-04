@@ -18,6 +18,7 @@ pub mod army_parts_view;
 pub mod supply;
 pub mod supply_view;
 pub mod losses_months;
+pub mod losses_month_totals;
 pub mod losses_months_view;
 pub mod division_log;
 pub mod division_log_view;
@@ -45,6 +46,7 @@ pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Chain(&army_parts::DATASET),
     dataset::Registration::Stream(&supply::DATASET),
     dataset::Registration::Stream(&losses_months::DATASET),
+    dataset::Registration::Chain(&losses_month_totals::DATASET),
     dataset::Registration::Stream(&division_log::DATASET),
     dataset::Registration::Stream(&battles_log::DATASET),
     dataset::Registration::Chain(&leader_choices::DATASET),
