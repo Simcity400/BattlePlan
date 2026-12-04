@@ -99,6 +99,13 @@ fn dual(plan: &Plan, seed: u64, carried: bool) -> Dual {
     dual_covering(plan, &everything(seed), carried)
 }
 
+fn localised_but_one(mut dual: Dual) -> Dual {
+    let mut names = dataset::Names::default();
+    names.insert("zz_only_entry", "Only Entry");
+    Arc::get_mut(&mut dual.old).expect("the campaign has one owner before it is read").0.facts.names = Arc::new(names);
+    dual
+}
+
 fn dual_covering(plan: &Plan, covering: &Covering, carried: bool) -> Dual {
     dual_with(plan, covering, carried, Box::new(RecordedForms::new(Facts::default())))
 }
@@ -682,7 +689,7 @@ fn every_listed_dataset_reads_through_the_reader_as_it_reads_today_at_every_hour
     for case in 0..6u64 {
         let plan = strategy.new_tree(&mut runner).expect("a generated plan").current();
         let carried = case % 2 == 0;
-        let dual = dual(&plan, case, carried);
+        let dual = localised_but_one(dual(&plan, case, carried));
         let old = &dual.old.0;
         joined += usize::from(old.stretches.len() > 1);
         let old_live = dual.old_live();

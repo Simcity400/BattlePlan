@@ -118,8 +118,8 @@ fn decode_part_key(key: u128) -> (u32, u8, Option<u64>) {
 }
 
 pub(crate) fn localised_label(names: &Names, key: &str, unavailable: &str) -> String {
-    match names.get(key) {
-        Ok(Some(name)) if !name.is_empty() => name,
+    match names.text(key) {
+        TextValue::Known(name) => name.as_str().to_owned(),
         _ => unavailable.to_owned(),
     }
 }

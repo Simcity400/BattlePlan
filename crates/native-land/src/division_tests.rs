@@ -165,8 +165,7 @@ fn templates_list_each_countrys_templates_with_their_fielded_divisions_compositi
     assert_eq!(value(cell(h1, "502", "fielded")), &Value::Zero);
     assert_eq!(why(cell(&by_hour[&3], "502", "fielded")), crate::templates::UNLINKED_DIVISION, "a division without a country link makes the count unknown, never a lower number");
     assert_eq!(text(cell(h1, "500", "battalions")).as_deref(), Some("Zinf \u{d7}9 \u{b7} Zeng, Zrec \u{d7}2"));
-    assert!(matches!(cell(h1, "501", "battalions"), Cell::Text(TextValue::Partial { text, reason, .. }) if text.as_str() == "Zinf \u{d7}3" && reason.as_str().contains("no localised name")), "an unnamed sub-unit makes the composition partial: {:?}", cell(h1, "501", "battalions"));
-    assert_eq!(why(cell(h1, "502", "battalions")), crate::templates::MODEL_UNREADABLE);
+    assert_eq!(text(cell(h1, "501", "battalions")).as_deref(), Some("zq_odd \u{d7}1, Zinf \u{d7}3"), "a sub-unit the localisation has no entry for is named by its key, as the game shows it");    assert_eq!(why(cell(h1, "502", "battalions")), crate::templates::MODEL_UNREADABLE);
     assert_eq!(value(cell(h1, "500", "width")), &Value::known(Fixed::from_i64(1_850_000, 5).unwrap()));
     assert_eq!(text(cell(h1, "500", "priority")).as_deref(), Some("Zmedium"));
     assert!(why(cell(h1, "501", "priority")).contains("priority 5 has no proved name"));

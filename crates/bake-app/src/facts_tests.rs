@@ -145,8 +145,7 @@ fn names_fact_comes_only_from_the_recording_and_changes_the_content_digest() {
     let with_folder = sourced.source.in_scope(|| dashboard_base::content::names(&sourced.source, Some(&installed)));
     assert_eq!(with_folder.text("zz_carbine"), TextValue::Known(Text::new("Zed Carbine").unwrap()), "playback takes names from the recording's own facts, never the installed folder");
 
-    let missing = first.facts.names.text("zz_absent");
-    assert!(matches!(&missing, TextValue::NotRecorded(reason) if reason.as_str().contains("no localised name")), "{missing:?}");
+    assert_eq!(first.facts.names.text("zz_absent"), TextValue::Known(Text::new("zz_absent").unwrap()), "a key the recording's localisation has no entry for is shown as the key, as the game shows it");
 
     let scripted = first.facts.names.text("zz_scripted");
     assert!(matches!(&scripted, TextValue::Partial { text, reason, .. } if text.as_str() == "\u{2026} Carbine" && reason.as_str().contains("[Root.GetName]")), "{scripted:?}");

@@ -11,7 +11,7 @@ use widget_core::{Bound, Fixed, Format, Text, TextValue, Value};
 use crate::template;
 
 pub const COUNTRY: ColumnSpec = ColumnSpec::new("country", CellKind::Text, "The tag of the country that owns the template, as world.countries shows it (TAG, or TAG#slot where a tag is held by more than one slot)").label("Country");
-pub const NAME: ColumnSpec = ColumnSpec::new("name", CellKind::Text, "The template's name: its recorded name, or else its localisation key named through the recording's localisation, the owner's own key first; the key with the reason when the recording holds neither").label("Template");
+pub const NAME: ColumnSpec = ColumnSpec::new("name", CellKind::Text, "The template's name: its recorded name, or else its localisation key named through the recording's localisation, the owner's own key first, and the key itself where the localisation has no entry for it; not recorded when the recording holds neither").label("Template");
 pub const COUNTER: ColumnSpec = ColumnSpec::new("counter", CellKind::Art, "The template's counter: its custom icon, or else its priority unit's icon, drawn from the installed game; empty when the recording names neither");
 pub const FIELDED: ColumnSpec = ColumnSpec::new("fielded", CellKind::Value, "Divisions of the template the recorder counted for its owner, expeditionary divisions counting for the country that sent them (DivisionEquipmentByTemplate.divisions); zero when it counted none").label("Fielded").unit("divisions");
 pub const BATTALIONS: ColumnSpec = ColumnSpec::new("battalions", CellKind::Text, "The template's line battalions with their counts, then its support companies, named through the recording's localisation; partial with the reason when a sub-unit is not named").label("Battalions");

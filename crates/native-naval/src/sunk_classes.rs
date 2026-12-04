@@ -93,15 +93,13 @@ fn sort_parts(parts: &mut [Arc<ClassPart>]) {
 fn localised_label(names: &Names, spelling: &str, canonical: &str) -> String {
     match names.get(spelling) {
         Ok(Some(name)) if !name.is_empty() => return name,
+        Err(_) => return UNAVAILABLE.to_owned(),
         _ => {}
     }
-    if canonical != spelling
-        && let Ok(Some(name)) = names.get(canonical)
-        && !name.is_empty()
-    {
-        return name;
+    match names.text(canonical) {
+        TextValue::Known(name) => name.as_str().to_owned(),
+        _ => UNAVAILABLE.to_owned(),
     }
-    UNAVAILABLE.to_owned()
 }
 
 fn base_columns() -> Vec<Column> {

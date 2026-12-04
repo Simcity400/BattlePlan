@@ -45,15 +45,14 @@ pub fn group_label(units: Option<&SubUnits>, localisation: Option<&Localisation>
         Some(Ok(String::new()))
     } else {
         let titled = format!("group_{label}_title");
-        localisation.and_then(|localisation| {
-            let key = if localisation.get(&titled).is_some() {
-                titled.as_str()
+        localisation.filter(|localisation| !localisation.is_empty()).map(|localisation| {
+            if localisation.get(&titled).is_some() {
+                localised(localisation, &titled, View::Plain)
             } else if localisation.get(label).is_some() {
-                label
+                localised(localisation, label, View::Plain)
             } else {
-                return None;
-            };
-            Some(localised(localisation, key, View::Plain))
+                Ok(label.to_owned())
+            }
         })
     };
     let label = match localised {

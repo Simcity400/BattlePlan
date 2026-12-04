@@ -50,6 +50,9 @@ impl NameSource for Recorded {
 }
 
 pub fn recorded(localisation: Arc<Localisation>) -> Names {
+    if localisation.is_empty() {
+        return Names::unavailable("This recording holds no localisation in its language");
+    }
     Names::with_source(Arc::new(Recorded(localisation)))
 }
 
@@ -75,5 +78,17 @@ mod tests {
         assert_eq!(names.format("ZZ_ABSENT", &[("WHO", Arg::Text("Quorl"))]), Ok(None));
         let scripted = names.format("ZZ_SCRIPTED", &[]).unwrap_err();
         assert!(scripted.contains("[Root.GetName]"), "a scripted expression is refused by name: {scripted}");
+    }
+
+    #[test]
+    fn a_recorded_name_is_its_entry_or_its_key_and_a_recording_without_localisation_names_nothing() {
+        use widget_core::{Text, TextValue};
+        let localisation: Localisation = [("zz_carbine".to_owned(), "Zed Carbine".to_owned())].into_iter().collect();
+        let names = super::recorded(Arc::new(localisation));
+        assert_eq!(names.text("zz_carbine"), TextValue::Known(Text::new("Zed Carbine").unwrap()));
+        assert_eq!(names.text("zz_focus_without_entry"), TextValue::Known(Text::new("zz_focus_without_entry").unwrap()), "no entry shows the key, as the game does");
+        assert!(matches!(names.text(""), TextValue::NotRecorded(_)), "a key that is not recorded is not known");
+        let none = super::recorded(Arc::new(Localisation::default()));
+        assert!(matches!(none.text("zz_carbine"), TextValue::NotRecorded(_)), "a recording holding no localisation names nothing, never the key");
     }
 }

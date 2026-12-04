@@ -221,7 +221,8 @@ fn op_cells(names: &Names, definitions: &Definitions, key: &NameKey) -> Option<(
                     TextValue::Known(t) => TextValue::Known(t),
                     TextValue::Partial { text, reason, bound } => TextValue::Partial { text, reason, bound },
                     TextValue::Pending(why) => TextValue::Pending(why),
-                    TextValue::NotRecorded(why) | TextValue::NotApplicable(why) => match Text::new(spelling) {
+                    TextValue::NotRecorded(why) => TextValue::NotRecorded(why),
+                    TextValue::NotApplicable(why) => match Text::new(spelling) {
                         Ok(text) => TextValue::Partial { text, reason: why, bound: Bound::Partial },
                         Err(_) => TextValue::NotRecorded(why),
                     },
