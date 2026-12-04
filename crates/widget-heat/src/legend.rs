@@ -1,8 +1,8 @@
 use std::borrow::Cow;
 use std::hash::Hash;
 
-use scene_marks::{Color, Corners, GradientStyle, Key, Point, Rect, RectStyle, ShapedText};
-use scene_style::RampKind;
+use scene_marks::{Color, Corners, GradientStyle, Hatch, Key, Point, Rect, RectStyle, ShapedText, Tween};
+use scene_style::{RampKind, StrokeRole};
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::format::format_compact;
 use widget_core::missing::{DATA_MISSING, RECORDING_GAP};
@@ -19,6 +19,7 @@ pub enum Sample {
     Fill(Color),
     Hatch,
     Missing,
+    Unaccounted,
     Outline(Color),
     Blank,
 }
@@ -71,7 +72,7 @@ pub fn states(seen: &Seen) -> Vec<Entry> {
         entries.push(Entry { label: DATA_MISSING.into(), look: Sample::Missing });
     }
     if seen.unaccounted {
-        entries.push(Entry { label: NOT_ACCOUNTED.into(), look: Sample::Missing });
+        entries.push(Entry { label: NOT_ACCOUNTED.into(), look: Sample::Unaccounted });
     }
     if seen.gap {
         entries.push(Entry { label: RECORDING_GAP.into(), look: Sample::Hatch });
@@ -188,6 +189,15 @@ pub fn place(legend: &Legend, rect: Rect, step: f32, ramp_radius: f32, cx: &Ctx<
     Placed { marks, ramp }
 }
 
+pub fn missing_hatch<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: impl Into<Tween<Rect>>, radius: f32, cx: &Ctx<'_>) {
+    let rect = rect.into();
+    let m = &cx.styles.missing;
+    if rect.to.width().min(rect.to.height()) < m.cell_hatch_min {
+        return;
+    }
+    out.b.hatch(key, rect, &Hatch { pitch: m.cell_hatch_pitch, width: cx.stroke(StrokeRole::Hatch), radius, line: cx.ink(m.hatch_line), ground: Color::TRANSPARENT });
+}
+
 pub fn draw<T: Hash + Clone>(out: &mut Out<T>, key: Key, marks: &[Mark], cx: &Ctx<'_>) {
     let l = &cx.styles.legend;
     let radius = cx.radius(l.swatch_radius).min(l.swatch_radius_max);
@@ -218,7 +228,11 @@ pub fn draw<T: Hash + Clone>(out: &mut Out<T>, key: Key, marks: &[Mark], cx: &Ct
             Mark::Swatch { rect, look, .. } => match look {
                 Sample::Fill(c) => out.b.rect(k, *rect, &RectStyle::fill(*c).radius(radius)),
                 Sample::Hatch => out.b.hatch(k, *rect, &hatch(cx, radius)),
-                Sample::Missing => out.b.rect(k, *rect, &swatch(cx.ink(cx.styles.missing.hatch_ground), radius, cx)),
+                Sample::Missing => {
+                    out.b.rect(k, *rect, &swatch(cx.ink(cx.styles.missing.hatch_ground), radius, cx));
+                    missing_hatch(out, k.child("hatch"), *rect, radius, cx);
+                }
+                Sample::Unaccounted => out.b.rect(k, *rect, &swatch(cx.ink(cx.styles.missing.hatch_ground), radius, cx)),
                 Sample::Outline(c) => out.b.rect(k, *rect, &RectStyle::fill(Color::TRANSPARENT).radius(radius).stroke(cx.hairline(), *c)),
                 Sample::Blank => {}
             },

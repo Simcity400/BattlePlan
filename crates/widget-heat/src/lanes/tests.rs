@@ -50,7 +50,7 @@ fn shown_in(m: &LanesModel, l: &LanesLayout, lane: &str, fact: &str) -> Option<S
 }
 
 #[test]
-fn lanes_draw_each_run_plain_hatch_recording_gaps_and_fill_missing_hours_neutral() {
+fn lanes_draw_each_run_plain_hatch_recording_gaps_and_finely_hatch_missing_hours() {
     let kit = Kit::new();
     let s = jan_1936();
     let m = convoy(119);
@@ -62,7 +62,7 @@ fn lanes_draw_each_run_plain_hatch_recording_gaps_and_fill_missing_hours_neutral
     assert_eq!(shown_in(&m, &d.layout, "11", &format!("hole {}", s + 72)), Some(Shown::Missing), "hours a lane has no run for are not recorded, not blank");
     let hole = |k: &str, at: i32| d.layout.placed(&RowKey::from(k)).unwrap().done.iter().chain(&d.layout.placed(&RowKey::from(k)).unwrap().live).find(|t| t.target == LaneTarget::Hole(RowKey::from(k), at)).map(|t| t.look.clone());
     assert_eq!(hole("10", s + 48), Some(TileLook::Hatch), "a recording gap is hatched");
-    assert_eq!(hole("11", s + 72), Some(TileLook::Missing), "an hour a lane has no run for is the neutral ground, not hatched");
+    assert_eq!(hole("11", s + 72), Some(TileLook::Missing), "an hour a lane has no run for is missing, not a recording gap");
     let gap = crate::lanes::family::tooltip(&m, &d.layout, &LaneTarget::Hole(RowKey::from("10"), s + 48)).unwrap();
     assert_eq!(gap.rows[0].label, widget_core::missing::RECORDING_GAP);
     assert!(matches!(&gap.rows[0].value, TipValue::Text(t) if !t.contains("paused")), "the gap names its dates, not its cause: {:?}", gap.rows);
@@ -74,6 +74,24 @@ fn lanes_draw_each_run_plain_hatch_recording_gaps_and_fill_missing_hours_neutral
     let nodes = d.scene.semantics();
     let item = nodes.iter().find(|n| n.role == Role::ListItem && n.name == "English Channel").expect("a lane node");
     assert_eq!(item.value.as_ref().map(|v| v.printed.as_str()), Some("40"));
+    let mut b = LanesBuilder::new(s + 100, (s, s + 100), Scale::sequential(Format::Integer).fixed(Fixed::ZERO, Fixed::integer(100)));
+    b.lane("a", LaneHead::named("A")).run("a", s, Some(s), level(unread())).run("a", s + 1, Some(s + 50), level(known(40)));
+    let m = b.build().unwrap();
+    for mode in [scene_style::Mode::Dark, scene_style::Mode::Light] {
+        let kit = Kit::of(mode);
+        let d = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(720.0, 160.0));
+        let lane = d.layout.placed(&RowKey::from("a")).unwrap();
+        let tile = |t: &LaneTarget| lane.done.iter().chain(&lane.live).find(|p| p.target == *t).map(|p| p.rect.to).unwrap();
+        let (narrow, wide) = (tile(&LaneTarget::Run(RowKey::from("a"), s)), tile(&LaneTarget::Hole(RowKey::from("a"), s + 51)));
+        let min = kit.styles.missing.cell_hatch_min;
+        assert!(narrow.width() < min && wide.width() >= min, "{mode:?}: the case needs one tile on each side of the size limit: {narrow:?} {wide:?}");
+        let list = d.scene.draw_list();
+        let ground = kit.cx().ink(kit.styles.missing.hatch_ground);
+        let drawn = |r: Rect, kind: u8| list.iter().filter(|(x, _)| x.kind == kind && x.a == [r.x0, r.y0, r.x1, r.y1]).map(|(x, _)| x.b[0]).collect::<Vec<_>>();
+        assert_eq!(drawn(wide, scene_marks::record::kind::HATCH), [kit.styles.missing.cell_hatch_pitch], "{mode:?}: a missing stretch is finely hatched, so it never reads as a low value");
+        assert!(drawn(narrow, scene_marks::record::kind::HATCH).is_empty(), "{mode:?}: below the size limit a hatch is noise, so the tile is plain grey");
+        assert!(list.iter().any(|(x, _)| x.kind == scene_marks::record::kind::RECT && x.color == ground.0 && x.a == [narrow.x0, narrow.y0, narrow.x1, narrow.y1]), "{mode:?}: the narrow tile keeps the missing grey");
+    }
 }
 
 #[test]

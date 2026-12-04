@@ -525,6 +525,15 @@ fn a_number_is_cut_from_its_round_trip_spelling_never_rounded_first() {
 }
 
 #[test]
+fn thousands_separators_and_the_decimal_mark_stay_fixed_on_every_machine() {
+    assert_eq!(shown(f(1_234.5), &Format::Decimal1), "1,234.5");
+    assert_eq!(shown(f(1_234.5), &Format::Amount), "1,234.5");
+    assert_eq!(shown(f(-1_234.5), &Format::Amount), "\u{2212}1,234.5");
+    assert_eq!(format_exact(f(1_234_567.25), &Format::Amount).unwrap(), "1,234,567.25");
+    assert_eq!(format_compact(f(1_500.0), &Format::Amount).unwrap().text, "1.5K");
+}
+
+#[test]
 fn the_clock_truncates_seconds_and_progress_truncates_its_own_decimal() {
     assert_eq!(shown(f(3_661.0), &Format::ClockSeconds), "1:01:01");
     assert_eq!(shown(f(3_661.9), &Format::ClockSeconds), "1:01:01");
@@ -533,7 +542,9 @@ fn the_clock_truncates_seconds_and_progress_truncates_its_own_decimal() {
     assert_eq!((clock(3_661.9).exact.as_str(), clock(3_661.9).spoken.as_str()), ("1:01:01.9", "1:01:01.9"));
     assert_eq!((clock(-30.0).exact.as_str(), clock(-30.0).spoken.as_str()), ("\u{2212}0:00:30", "\u{2212}0:00:30"));
     let debt = state(&Value::known(f(-12.5)), &Format::Amount);
-    assert_eq!((debt.drawn.as_str(), debt.exact.as_str(), debt.spoken.as_str()), ("!", "\u{2212}12.5", "\u{2212}12.5"));
+    assert_eq!((debt.drawn.as_str(), debt.exact.as_str(), debt.spoken.as_str()), ("\u{2212}12.5", "\u{2212}12.5", "\u{2212}12.5"));
+    let compact = |x: f64| format_compact(f(x), &Format::Amount).unwrap().text;
+    assert_eq!((compact(-1_234.0), compact(1_234.0)), ("\u{2212}1.23K".to_owned(), "1.23K".to_owned()));
     assert_eq!(format_progress(f(0.009999999999999)), "0%");
     assert_eq!(format_progress(f(0.57)), "57%");
     assert_eq!(format_progress(f(0.29)), "29%");
@@ -800,9 +811,6 @@ proptest! {
             Format::Number(if signed { number.signed() } else { number })
         }),
     ]) {
-        if format == Format::Amount {
-            prop_assume!(!a.is_negative() && !b.is_negative());
-        }
         let (low, high) = if a <= b { (a, b) } else { (b, a) };
         let unit = if matches!(format, Format::Number(_)) { " t" } else { "" };
         let low_text = format_compact(low, &format).unwrap().text;
