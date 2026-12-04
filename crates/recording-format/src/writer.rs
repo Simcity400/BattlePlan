@@ -166,8 +166,6 @@ impl ColumnWriter {
             }
             at = end;
         }
-        pending.clear();
-        self.pending = pending;
     }
 
     fn settle(&mut self, hour: Hour, live: u64) -> Option<Piece> {
@@ -930,6 +928,15 @@ impl<S: Sink> FileWriter<S> {
         }
         self.runs.push(RunWriter::new(run, start, self.rules));
         Ok(self.runs.last_mut().expect("the run just added"))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pending_room(&self) -> usize {
+        let columns = self.runs.iter().flat_map(|run| &run.tables).filter_map(|table| match table {
+            TableWriter::State(table) => Some(&table.columns),
+            TableWriter::Log(_) => None,
+        });
+        columns.flatten().map(|column| column.pending.capacity()).sum()
     }
 
     pub fn run(&mut self, run: RunId) -> Option<&mut RunWriter> {
