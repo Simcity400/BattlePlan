@@ -226,12 +226,10 @@ fn differs(before: &Plane, after: &Plane, ordinal: usize) -> bool {
 }
 
 pub(crate) fn delta(before: &Plane, after: &Plane, from: Hour, to: Hour) -> Delta {
-    let (mut ordinals, compared): (Vec<u32>, usize) = match after.touched_since(from).or_else(|| before.touched_since(to)) {
+    let len = before.len().max(after.len());
+    let (mut ordinals, compared): (Vec<u32>, usize) = match after.touched_since(from).or_else(|| before.touched_since(to)).filter(|touched| touched.len() < len) {
         Some(touched) => (touched.iter().copied().filter(|&ordinal| differs(before, after, ordinal as usize)).collect(), touched.len()),
-        None => {
-            let len = before.len().max(after.len());
-            ((0..len).filter(|&ordinal| differs(before, after, ordinal)).map(|ordinal| ordinal as u32).collect(), len)
-        }
+        None => ((0..len).filter(|&ordinal| differs(before, after, ordinal)).map(|ordinal| ordinal as u32).collect(), len),
     };
     ordinals.sort_unstable();
     ordinals.dedup();
