@@ -315,6 +315,7 @@ struct Tracked {
     id: u64,
     cells: Vec<Cell>,
     ended: bool,
+    named: Option<NameKey>,
 }
 
 type TrackedKey = (u64, i32, u8, i32);
@@ -338,6 +339,7 @@ fn put_tracked(held: &Tracked, w: &mut Writer) {
     w.bool(held.ended);
     if !held.ended {
         w.list(&held.cells, |w, cell| cell.encode(w));
+        w.opt(&held.named, |w, key| key.put(w));
     }
 }
 
@@ -345,8 +347,8 @@ fn tracked_of(r: &mut Reader<'_>) -> Result<Tracked, CodecError> {
     let born = i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)?;
     let id = r.u64()?;
     let ended = r.bool()?;
-    let cells = if ended { Vec::new() } else { r.list(Cell::decode)? };
-    Ok(Tracked { born, id, cells, ended })
+    let (cells, named) = if ended { (Vec::new(), None) } else { (r.list(Cell::decode)?, r.opt(NameKey::take)?) };
+    Ok(Tracked { born, id, cells, ended, named })
 }
 
 fn put_unit(_: &(), _: &mut Writer) {}
@@ -573,10 +575,11 @@ impl Stream for BattlesLog {
             let tracked = tracked_key(battle_key);
             match self.tracked.get(&tracked) {
                 Some(held) => {
-                    if !held.ended && held.cells != cells {
+                    if !held.ended && (held.cells != cells || held.named.as_ref() != Some(&named)) {
                         let (born, id) = (held.born, held.id);
                         if let Some(held) = self.tracked.get_mut(&tracked) {
                             held.cells = cells.clone();
+                            held.named = Some(named.clone());
                         }
                         self.keyed.set(&RowKey::new(id.to_string()), named);
                         self.out.amend(Amendment { index: Vec::new(), born, id, cells, children: Vec::new() });
@@ -586,9 +589,9 @@ impl Stream for BattlesLog {
                     let id = self.next_id;
                     self.next_id += 1;
                     let index = Self::country_index(&att_slots, &def_slots);
-                    self.keyed.set(&RowKey::new(id.to_string()), named);
+                    self.keyed.set(&RowKey::new(id.to_string()), named.clone());
                     self.out.born(Birth { id, index, cells: cells.clone(), children: Vec::new() });
-                    self.tracked.insert(tracked, Tracked { born: at.hour, id, cells, ended: false });
+                    self.tracked.insert(tracked, Tracked { born: at.hour, id, cells, ended: false, named: Some(named) });
                 }
             }
         }
@@ -683,13 +686,14 @@ impl Stream for BattlesLog {
             match self.tracked.get(&tracked) {
                 Some(held) => {
                     let (born, id, was_ended) = (held.born, held.id, held.ended);
-                    let differs = held.cells != cells;
+                    let differs = held.cells != cells || held.named.as_ref() != Some(&named);
                     if (!was_ended || differs)
                         && let Some(held) = self.tracked.get_mut(&tracked)
                     {
                         held.ended = true;
                         if differs {
                             held.cells = cells.clone();
+                            held.named = Some(named.clone());
                         }
                     }
                     if differs {
@@ -704,9 +708,9 @@ impl Stream for BattlesLog {
                     let id = self.next_id;
                     self.next_id += 1;
                     let index = Self::country_index(&att_slots, &def_slots);
-                    self.keyed.set(&RowKey::new(id.to_string()), named);
+                    self.keyed.set(&RowKey::new(id.to_string()), named.clone());
                     self.out.born_closed(Birth { id, index, cells: cells.clone(), children: Vec::new() });
-                    self.tracked.insert(tracked, Tracked { born: at.hour, id, cells, ended: true });
+                    self.tracked.insert(tracked, Tracked { born: at.hour, id, cells, ended: true, named: Some(named) });
                 }
             }
         }

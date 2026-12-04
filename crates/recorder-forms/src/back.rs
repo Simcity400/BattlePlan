@@ -600,7 +600,7 @@ pub fn names_refused(decl: &Decl, registration: Registration) -> Vec<&'static st
         .columns
         .iter()
         .map(|column| column.key)
-        .filter(|&key| !naming.country_cell(key) && !naming.resolves(key) && (naming.made.contains(&key) || dropped(decl, registration).any(|dropped| dropped == key)))
+        .filter(|&key| !naming.country_cell(key) && !naming.resolves(key) && dropped(decl, registration).any(|dropped| dropped == key))
         .collect()
 }
 

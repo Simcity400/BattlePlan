@@ -113,6 +113,7 @@ fn words(text: &str) -> Cell {
 struct Project {
     born: i32,
     cells: Vec<Cell>,
+    named: Option<NameKey>,
 }
 
 const SCALARS: u8 = handover::OWN;
@@ -121,11 +122,12 @@ const OPEN: u8 = handover::OWN + 1;
 fn put_project(project: &Project, w: &mut Writer) {
     w.i64(i64::from(project.born));
     w.list(&project.cells, |w, cell| cell.encode(w));
+    w.opt(&project.named, |w, key| key.put(w));
 }
 
 fn project_of(r: &mut Reader<'_>) -> Result<Project, CodecError> {
     let born = i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)?;
-    Ok(Project { born, cells: r.list(Cell::decode)? })
+    Ok(Project { born, cells: r.list(Cell::decode)?, named: r.opt(NameKey::take)? })
 }
 
 const NONE: u8 = 0;
@@ -390,20 +392,20 @@ impl Stream for ConstructionLog {
             match self.open.get(&id) {
                 Some(project) => {
                     let (cells, named) = self.cells(&rows, &lexical, row, project.cells[COUNTRY].clone());
-                    if cells != project.cells {
+                    if cells != project.cells || project.named.as_ref() != Some(&named) {
                         let born = project.born;
-                        self.keyed.set(&RowKey::new(id.to_string()), named);
+                        self.keyed.set(&RowKey::new(id.to_string()), named.clone());
                         self.out.amend(Amendment { index: Vec::new(), born, id, cells: cells.clone(), children: Vec::new() });
-                        self.open.insert(id, Project { born, cells });
+                        self.open.insert(id, Project { born, cells, named: Some(named) });
                     }
                 }
                 None => {
                     let (owner, slot) = self.owner(&rows, row);
                     let (cells, named) = self.cells(&rows, &lexical, row, owner);
                     let index = slot.map(|slot| vec![(COUNTRY as u8, slot)]).unwrap_or_default();
-                    self.keyed.set(&RowKey::new(id.to_string()), named);
+                    self.keyed.set(&RowKey::new(id.to_string()), named.clone());
                     self.out.born(Birth { id, index, cells: cells.clone(), children: Vec::new() });
-                    self.open.insert(id, Project { born: at.hour, cells });
+                    self.open.insert(id, Project { born: at.hour, cells, named: Some(named) });
                 }
             }
         }
