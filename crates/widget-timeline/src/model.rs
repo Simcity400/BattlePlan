@@ -38,7 +38,7 @@ pub mod col {
 }
 
 pub const LANES: &[&str] = &[col::NAME, col::SUB, col::KIND, col::PARENT, col::OPENS, col::FLAG, col::ICON, col::SWATCH, col::PAIR, col::PAIR_FLAG, col::OUTCOME];
-pub const RUNS: &[&str] = &[col::LANE, col::START, col::END, col::LABEL, col::PAINT, col::SHAPE, col::SINCE, col::UNTIL];
+pub const RUNS: &[&str] = &[col::LANE, col::START, col::END, col::LABEL, col::PAINT, col::SHAPE, col::SINCE, col::UNTIL, col::ICON];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum L {
@@ -65,6 +65,7 @@ pub enum R {
     Shape,
     Since,
     Until,
+    Icon,
 }
 
 impl L {
@@ -444,6 +445,9 @@ fn check_run(lanes: &Table, hour: i32, first: i32, row: &Row) -> Result<i64, Bui
     let shape = pick(SHAPES, c(R::Shape)).ok_or_else(|| wrong(col::SHAPE))?;
     pick(SINCES, c(R::Since)).ok_or_else(|| wrong(col::SINCE))?;
     let until = pick(UNTILS, c(R::Until)).ok_or_else(|| wrong(col::UNTIL))?;
+    if !matches!(c(R::Icon), Cell::Empty | Cell::Art(_)) {
+        return Err(wrong(col::ICON));
+    }
     if start < i64::from(first) {
         return Err(BuildError::BeforeFirst(key.clone()));
     }
@@ -780,6 +784,10 @@ impl RunMut<'_> {
 
     pub fn until(self, until: Until) -> Self {
         self.set(R::Until, Cell::Int(tag(UNTILS, &until)))
+    }
+
+    pub fn icon(self, art: Art) -> Self {
+        self.set(R::Icon, Cell::Art(art))
     }
 }
 
