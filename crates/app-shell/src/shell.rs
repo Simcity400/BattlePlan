@@ -1999,6 +1999,9 @@ impl Shell {
             self.redraw = true;
         }
         let mut queue: VecDeque<AppEvent> = VecDeque::new();
+        if let Some(scope) = self.app.map_scope(MapSurface::Page) {
+            queue.extend(frame.changes.iter().filter_map(|change| crate::map_settings::flipped(change, &settings)).map(|change| AppEvent::MapChoice(scope.clone(), change)));
+        }
         if let Some(token) = frame.token {
             queue.extend(frame.changes.into_iter().map(|change| AppEvent::Map(MapSurface::Page, MapEvent::Changed { token, generation: frame.generation, change })));
         }

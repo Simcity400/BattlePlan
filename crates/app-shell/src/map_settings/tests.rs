@@ -114,3 +114,15 @@ fn vertical_sync_the_frame_limit_and_the_map_scale_reach_the_window_and_the_map(
     assert_eq!(crate::settings_page::frame_limit("144"), Some(Some(144)));
     assert_eq!((crate::settings_page::frame_limit("0"), crate::settings_page::frame_limit("1001"), crate::settings_page::frame_limit("fast")), (None, None, None));
 }
+
+#[test]
+fn the_maps_own_day_night_and_allied_plans_buttons_flip_what_the_map_shows() {
+    use app_state::map::{MapSetting, ViewerChange};
+    let game = Game::default();
+    let campaign = with(MapChange::Switch(Switch::DayNight, Some(false)));
+    let shown = resolve(&game, scopes(&MapChoices::default(), Some(&campaign), None));
+    assert_eq!(super::flipped(&ViewerChange::Toggle(MapSetting::DayNight), &shown), Some(MapChange::Switch(Switch::DayNight, Some(true))));
+    let allied = shown.graphics.show_allied_plans;
+    assert_eq!(super::flipped(&ViewerChange::Toggle(MapSetting::AlliedPlans), &shown), Some(MapChange::Switch(Switch::ShowAlliedPlans, Some(!allied))));
+    assert_eq!(super::flipped(&ViewerChange::Toggle(MapSetting::Fog), &shown), None, "fog is the map's own option, not a graphics choice");
+}

@@ -127,7 +127,7 @@ pub fn section(ui: &mut Ui, kit: &Kit, _app: &App, inputs: &Inputs<'_>, scoped: 
             return;
         }
         Mods::Failed { why, .. } => {
-            if kit_ui::notice(ui, kit, kit_ui::Severity::Error, &format!("{UNREAD} {why}"), Some(crate::chrome::TRY_AGAIN)) {
+            if crate::map_gear::failure(ui, kit, &format!("{UNREAD} {why}"), scoped.on_plate) {
                 acts.push(Act::RefreshVisualMods);
             }
             return;
