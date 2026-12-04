@@ -31,11 +31,12 @@ pub(crate) struct Content {
     opened: OnceLock<Result<Opened, String>>,
     localisation: OnceLock<Result<Arc<Localisation>, String>>,
     politics: OnceLock<Result<(Arc<IdeaCatalogue>, Arc<CharacterCatalogue>), String>>,
+    stack: OnceLock<Result<Arc<crate::RecordedStack>, String>>,
 }
 
 impl Content {
     pub(crate) fn new(pack: Arc<Vec<u8>>, identity: Identity) -> Self {
-        Self { pack, identity, opened: OnceLock::new(), localisation: OnceLock::new(), politics: OnceLock::new() }
+        Self { pack, identity, opened: OnceLock::new(), localisation: OnceLock::new(), politics: OnceLock::new(), stack: OnceLock::new() }
     }
 
     fn opened(&self) -> Result<&Opened, String> {
@@ -78,6 +79,16 @@ impl Content {
         let opened = self.opened()?;
         let localisation = self.localised().as_deref().map_err(Clone::clone)?;
         Ok(Scripting { content: Arc::clone(&opened.content), localisation, tables: opened.tables, language: self.language() })
+    }
+
+    pub(crate) fn stack(&self) -> Result<Arc<crate::RecordedStack>, String> {
+        self.stack
+            .get_or_init(|| {
+                let opened = self.opened()?;
+                let localisation = self.localised().clone()?;
+                Ok(Arc::new(crate::RecordedStack::new(Arc::clone(&opened.content), localisation, self.language().to_owned(), opened.tables)))
+            })
+            .clone()
     }
 
     pub(crate) fn names(&self) -> Names {

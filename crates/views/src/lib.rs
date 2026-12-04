@@ -3,7 +3,7 @@ pub mod breakdown;
 pub mod choices;
 pub mod common;
 pub mod flow;
-mod factories;
+pub mod factories;
 pub mod history;
 mod labels;
 pub mod lanes;

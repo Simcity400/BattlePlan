@@ -87,6 +87,7 @@ engine-native-parts = { workspace = true, features = ["test-support"] }
 content-reader-gui = { workspace = true, features = ["test-support"] }
 content-reader-layers = { workspace = true, features = ["test-support"] }
 content-reader-script = { workspace = true, features = ["test-support"] }
+content-reader-key-names = { workspace = true, features = ["test-support"] }
 replay-capture-spool.workspace = true
 replay-tools.workspace = true
 replay = { workspace = true, features = ["test-support"] }
