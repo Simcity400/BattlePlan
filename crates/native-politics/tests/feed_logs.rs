@@ -429,6 +429,11 @@ fn decisions_and_event_choices_views_list_occurrences_with_countries_children_ga
     assert!(left.contains("30"), "days left on the timer at the hour: {left}");
     assert!(widget_table::exact_text(&model, bridge, model.column("pp-cost").unwrap()).contains("50"));
     assert!(widget_table::exact_text(&model, bridge, model.column("cp-cost").unwrap()).contains("25"));
+    let detail = model.rows().info(bridge).detail.clone().expect("a decision row opens the decision window");
+    assert_eq!(&*detail.detail, native_politics::feed_log_views::DECISION_DETAIL);
+    let position = page.rows.iter().find(|row| (row.occurrence.born, row.occurrence.id) == (1, 0)).unwrap().position;
+    assert_eq!(native_politics::feed_log_views::parse_subject(&detail.subject), Some((1, 0, position)), "the subject names the occurrence and its position in the log");
+    assert!(model.rows().info(model.rows().position(&RowKey::from("1-0/0")).unwrap()).detail.is_none(), "an event of a decision opens nothing");
     let mission = model.rows().position(&RowKey::from("1-1")).expect("the failed mission's row");
     assert_eq!(widget_table::exact_text(&model, mission, model.column("status").unwrap()), "Failed");
     let aborted = model.rows().position(&RowKey::from("2-3")).expect("the aborted mission's row");
@@ -449,6 +454,8 @@ fn decisions_and_event_choices_views_list_occurrences_with_countries_children_ga
     assert_eq!(widget_table::exact_text(&model, flood, model.column("description").unwrap()), "Waters rise across the basin.");
     let choice_countries = widget_table::exact_text(&model, flood, model.column("country").unwrap());
     assert!(choice_countries.contains("Menn Directorate") && choice_countries.contains("Korr Republic"), "both receiver and sender flags shown: {choice_countries}");
+    let detail = model.rows().info(flood).detail.clone().expect("an event row opens the event window");
+    assert_eq!((&*detail.detail, native_politics::feed_log_views::parse_subject(&detail.subject).map(|(born, id, _)| (born, id))), (native_politics::feed_log_views::EVENT_DETAIL, Some((1, 0))));
 }
 
 #[test]

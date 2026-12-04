@@ -159,8 +159,8 @@ fn text_sample(gpu: &Gpu, text: &Arc<TextSystem>, mode: Mode, scale: f32, gamma:
     let names = ["Valbel", "Sendra", "Keszelzel", "Kesprais Union", "Isostost"];
     let figures = ["3,177,878", "7,740,974", "2,734,624", "6,358,066", "3,315,580"];
     let row = (29.0 * scale).round();
-    let name_style = TypeStyle { size: 12.0 * scale, line_height: 18.0 * scale, weight: 400, tracking: 0.0, tabular: false };
-    let fig_style = TypeStyle { size: 13.0 * scale, line_height: 18.0 * scale, weight: 400, tracking: 0.0, tabular: true };
+    let name_style = TypeStyle { size: 12.0 * scale, line_height: 18.0 * scale, weight: 400, tracking: 0.0, tabular: false, family: scene_style::TypeFamily::Interface };
+    let fig_style = TypeStyle { size: 13.0 * scale, line_height: 18.0 * scale, weight: 400, tracking: 0.0, tabular: true, family: scene_style::TypeFamily::Interface };
     let mut b = SceneBuilder::new();
     let mut layout = String::from("[");
     let hex = |c: Color| format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b());

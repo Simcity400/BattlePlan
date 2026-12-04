@@ -1058,6 +1058,8 @@ fn a_table_dataset_with_a_series_answers_its_chart_from_its_series_files_and_its
     assert!(matches!(table, Found::Reading { content: Content::Table(_), .. }), "the table is asked of its chain file: {table:?}");
 }
 
+static RIVALS: Descriptor = Descriptor { name: "test.rivals", title: "Synthetic rival scores", ..SCORES };
+
 static BOTH: View = View {
     kind: "test",
     view: "both",
@@ -1065,18 +1067,21 @@ static BOTH: View = View {
     group: "Test",
     label: "Lines",
     family: Family::TimeChart,
-    reads: &[Reads { dataset: &SCORES, params: &[] }, Reads { dataset: &PAIRS, params: &[] }],
+    reads: &[Reads { dataset: &SCORES, params: &[] }, Reads { dataset: &RIVALS, params: &[] }],
     options: &[],
     program: Program::TimeChart(Stepping { project: chart, step: chart_step, trailing: |_| None }),
     choose: None,
 };
+
+static MARKED_BY_PAIRS: View = View { view: "marked", reads: &[Reads { dataset: &SCORES, params: &[] }, Reads { dataset: &PAIRS, params: &[] }], ..BOTH };
 
 #[test]
 fn a_view_with_two_declared_reads_cannot_silently_run_on_only_the_first() {
     let branch = Span::new(0, 1_000).unwrap();
     let placed = Page::new(vec![Placement { key: 0, view: &BOTH, options: BOTH.options(Vec::new()).unwrap(), rect: Rect::new(0.0, 0.0, 640.0, 300.0) }], branch);
     let refused = placed.err().expect("a view that reads two datasets is not hosted on the first");
-    assert_eq!(refused, views::ViewError::Beside { view: "test/both".to_owned(), dataset: "test.pairs" });
+    assert_eq!(refused, views::ViewError::Beside { view: "test/both".to_owned(), dataset: "test.rivals" });
+    assert!(Page::new(vec![Placement { key: 0, view: &MARKED_BY_PAIRS, options: MARKED_BY_PAIRS.options(Vec::new()).unwrap(), rect: Rect::new(0.0, 0.0, 640.0, 300.0) }], branch).is_ok(), "a history beside a chart is read as its markers, not dropped");
     let mut page = page(&[(&CHART, Rect::new(0.0, 0.0, 640.0, 300.0))], branch);
     let again = page.arrange(vec![Placement { key: 0, view: &BOTH, options: BOTH.options(Vec::new()).unwrap(), rect: Rect::new(0.0, 0.0, 640.0, 300.0) }]);
     assert!(matches!(again, Err(views::ViewError::Beside { .. })), "nor arranged onto a page: {again:?}");

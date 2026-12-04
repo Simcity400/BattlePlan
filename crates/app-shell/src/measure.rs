@@ -856,7 +856,7 @@ impl Session {
                 over += usize::from(wall > FRAME);
                 let Some(sample) = playhead(shell) else { continue };
                 last = sample.hour();
-                let stride = dashboard_engine::cadence::stride(sample.hours_per_second, crate::shell::frame_rate(shell.app.settings().value()));
+                let stride = dashboard_engine::cadence::stride(sample.hours_per_second, crate::shell::frame_rate(shell.app.settings().value(), None));
                 let slot = dashboard_engine::cadence::on_grid(last, stride);
                 let census = census(shell, |shown| (slot..=last).contains(&shown));
                 widget_frames += census.visible();

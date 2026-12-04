@@ -14,7 +14,8 @@ use crate::layout::{Cell, Change, Countries, Group, LayoutId, OptionValue, PageI
 use crate::leaving::{Leave, LeavingEvent};
 use crate::library::{EditsEvent, Entry, Finished, Flags, Job as EditJob, LibraryEvent};
 use crate::machine::{Kind, Token};
-use crate::map::{Camera, CameraMode, MapEvent, MapSurface, MapToggles};
+use crate::map::{Camera, CameraMode, MapEvent, MapSurface, MapToggles, PopOutEvent};
+use crate::map_settings::{Counters, MapChange, MapChoices, MapScope, Sound, Switch, Texture, VisualMod};
 use crate::notice::{About, Dismissal, NoticeEvent};
 use crate::pages::{PagesEvent, SaveAs, Shift};
 use crate::playback::{PlaybackEvent, Speed, Step};
@@ -52,12 +53,21 @@ fn every_sendable_event() -> Vec<AppEvent> {
         AppEvent::ChooseJoin { role, segment: "s1".into(), parent: Some("p1".into()) },
         AppEvent::ChooseJoin { role, segment: "s1".into(), parent: None },
         AppEvent::ResetWidget(id),
+        AppEvent::Assign(id, PathBuf::from("other.battleplan")),
         AppEvent::ExportOf(Target::Map),
         AppEvent::ExportOf(Target::Widget(PageId("land".into()), id)),
         AppEvent::ExportOf(Target::Page(PageId("land".into()))),
         AppEvent::Leave(Leave::Close),
         AppEvent::Leave(Leave::Restart),
         AppEvent::Settings(Settings::default()),
+        AppEvent::MapChoice(MapScope::Global, MapChange::Switch(Switch::Rivers, Some(false))),
+        AppEvent::MapChoice(MapScope::Global, MapChange::Samples(Some(8))),
+        AppEvent::MapChoice(MapScope::Global, MapChange::Texture(Some(Texture::Low))),
+        AppEvent::MapChoice(MapScope::Global, MapChange::Volume(Sound::Music, Some(40))),
+        AppEvent::MapChoice(MapScope::Global, MapChange::Fog(Some(false))),
+        AppEvent::MapChoice(MapScope::Global, MapChange::Inherit),
+        AppEvent::MapChoice(MapScope::Campaign(RecordingId("r1".into())), MapChange::Counters(Some(Counters::Countries(vec!["GER".into()])))),
+        AppEvent::MapChoice(MapScope::Tile(id), MapChange::VisualMods(Some(vec![VisualMod { id: "mod/a.mod".into(), name: "A".into() }]))),
         AppEvent::FoldersChecked { token: token(3), refused: Some("The data folder is inside it.".into()) },
         AppEvent::Visible(true),
         AppEvent::Visible(false),
@@ -82,16 +92,13 @@ fn every_sendable_event() -> Vec<AppEvent> {
         [crate::country::HeaderEvent::Pick { tag: "GER".into(), slot: 3 }, crate::country::HeaderEvent::Follow, crate::country::HeaderEvent::Resolved { token: token(2), holder: Some("DDR".into()) }, crate::country::HeaderEvent::Resolved { token: token(2), holder: None }]
             .map(|event| AppEvent::Header(role, event)),
     );
-    for surface in [MapSurface::Page, MapSurface::Widget(id), MapSurface::PopOut] {
+    for surface in [MapSurface::Page, MapSurface::Widget(id), MapSurface::Battle, MapSurface::PopOut] {
         events.extend(
             [
-                MapEvent::Open,
-                MapEvent::Close,
                 MapEvent::Retry,
                 MapEvent::Camera(camera.clone()),
                 MapEvent::Camera(Camera { mode: CameraMode::Walk, overlays: false, aircraft: None }),
                 MapEvent::Camera(Camera::default()),
-                MapEvent::NextMonitor,
                 MapEvent::Created { token: token(3) },
                 MapEvent::NotCreated { token: token(3), why: "No adapter.".into() },
                 MapEvent::Stopped { token: token(3), why: "The device was lost.".into() },
@@ -101,6 +108,21 @@ fn every_sendable_event() -> Vec<AppEvent> {
             .map(|event| AppEvent::Map(surface, event)),
         );
     }
+    events.extend(
+        [
+            PopOutEvent::Open,
+            PopOutEvent::Close,
+            PopOutEvent::NextMonitor,
+            PopOutEvent::Retry,
+            PopOutEvent::Made { token: token(4) },
+            PopOutEvent::NotMade { token: token(4), why: "No window.".into() },
+            PopOutEvent::Lost { token: token(4), why: "The window can’t be drawn any more.".into() },
+            PopOutEvent::Moved { token: token(4) },
+            PopOutEvent::NotMoved { token: token(4), why: "No other monitor.".into() },
+        ]
+        .map(AppEvent::PopOut),
+    );
+    events.push(AppEvent::MapHere(id));
     events.extend(crate::tests::details::sendable(&shown).into_iter().map(AppEvent::Details));
     for about in [About::Document("settings".into()), About::Refusal("playback".into()), About::NotBuilt("export".into()), About::Fact("bake".into())] {
         events.push(AppEvent::Notice(NoticeEvent::Dismiss(about.clone())));
@@ -153,7 +175,8 @@ fn every_sendable_event() -> Vec<AppEvent> {
             NoteEdit::Faction(recording_id.clone(), "axis".into(), Faction { colour: Some(Rgb(1, 2, 3)), name: Some("Axis".into()) }),
             NoteEdit::Counter(recording_id.clone(), "land".into(), vec!["GER".into()]),
             NoteEdit::Join(recording_id.clone(), "s1".into(), None),
-            NoteEdit::Map(recording_id.clone(), MapToggles { fog: Some(false), day_night: None, allied_plans: Some(true) }),
+            NoteEdit::Map(recording_id.clone(), MapToggles { fog: Some(false), choices: Box::new(MapChoices { switches: BTreeMap::from([(Switch::ShowAlliedPlans, true)]), ..MapChoices::default() }) }),
+            NoteEdit::MapChoice(recording_id.clone(), MapChange::Switch(Switch::DayNight, Some(false))),
             NoteEdit::Aircraft(recording_id, None),
             NoteEdit::Shared("axis".into(), Some(Rgb(9, 9, 9))),
             NoteEdit::ColourSet(ColourSet { id: "c1".into(), name: "Classic".into(), entries: vec![SetEntry { faction: "axis".into(), colour: Rgb(4, 5, 6), name: None }] }),
@@ -241,6 +264,15 @@ fn every_sendable_event() -> Vec<AppEvent> {
         Change::Reads(Reads::Shown),
         Change::Reads(Reads::Role(role)),
         Change::Map(MapToggles::default()),
+        Change::MapChoice(MapChange::Fog(Some(false))),
+        Change::Table(crate::table::TableChoices {
+            height: Some(crate::table::RowHeight::Compact),
+            bars: Some(crate::table::Bars::Sorted),
+            rank: Some(true),
+            sort: Some(crate::table::TableSort { column: "count".into(), descending: false }),
+            order: vec!["count".into(), "name".into()],
+            columns: [("name".to_owned(), crate::table::ColumnChoice { shown: Some(false), names: Some(true), width: Some(120) })].into(),
+        }),
         Change::Settings(placement),
     ];
     events.extend(changes.map(|change| AppEvent::Frames(FramesEvent::Set(id, change))));
@@ -358,6 +390,7 @@ fn internal_events() -> Vec<AppEvent> {
         AppEvent::Playback(PlaybackEvent::Open { branch: 0, extent, at: 0 }),
         AppEvent::Playback(PlaybackEvent::Follow { branch: 0, extent }),
         AppEvent::Playback(PlaybackEvent::Close),
+        AppEvent::Playback(PlaybackEvent::Follow { branch: 0, extent }),
         AppEvent::Pages(PagesEvent::Change(PlacementId(1), Change::Zoom(100))),
         AppEvent::Pages(PagesEvent::CommitAll),
         AppEvent::Frames(FramesEvent::Chosen(PlacementId(1), Change::Zoom(100))),
@@ -376,7 +409,7 @@ fn internal_events() -> Vec<AppEvent> {
     ]
 }
 
-const INTERNAL: [(&str, &[&str]); 19] = [
+const INTERNAL: [(&str, &[&str]); 20] = [
     ("campaign", &["choose-join", "rejoin", "superseded"]),
     ("bake child", &["unwanted", "tick"]),
     ("header country", &["at", "reset", "choose"]),
@@ -392,7 +425,8 @@ const INTERNAL: [(&str, &[&str]); 19] = [
     ("theme editor", &[]),
     ("appearance files", &[]),
     ("input", &[]),
-    ("map view", &["shows"]),
+    ("map view", &["shows", "open", "close"]),
+    ("pop-out window", &[]),
     ("notices", &["raise", "applied"]),
     ("campaign notes", &["change"]),
     ("detail windows", &["shown", "transport"]),
@@ -404,6 +438,7 @@ fn machine_of(event: &AppEvent) -> Option<(&'static str, &'static str)> {
         AppEvent::Bake(event) => ("bake child", event.kind()),
         AppEvent::Header(_, event) => ("header country", event.kind()),
         AppEvent::Map(_, event) => ("map view", event.kind()),
+        AppEvent::PopOut(event) => ("pop-out window", event.kind()),
         AppEvent::Notice(event) => ("notices", event.kind()),
         AppEvent::Files(event) => ("appearance files", event.kind()),
         AppEvent::Library(event) => ("library", event.kind()),
@@ -420,7 +455,7 @@ fn machine_of(event: &AppEvent) -> Option<(&'static str, &'static str)> {
         AppEvent::Theme(event) => ("theme editor", event.kind()),
         AppEvent::Input(event) => ("input", event.kind()),
         AppEvent::Details(event) => ("detail windows", event.kind()),
-        AppEvent::Go(_) | AppEvent::Load(_) | AppEvent::Open(_) | AppEvent::Show(_) | AppEvent::ChooseJoin { .. } | AppEvent::Note(_) | AppEvent::ResetWidget(_) | AppEvent::ExportOf(_) | AppEvent::Leave(_) | AppEvent::Settings(_) | AppEvent::FoldersChecked { .. } | AppEvent::Visible(_) | AppEvent::MapBorrowed(_) | AppEvent::Width(_) | AppEvent::Tick(_) | AppEvent::Missing { .. } | AppEvent::RetryBake { .. } | AppEvent::Damaged { .. } => return None,
+        AppEvent::Go(_) | AppEvent::Load(_) | AppEvent::Open(_) | AppEvent::Show(_) | AppEvent::ChooseJoin { .. } | AppEvent::Note(_) | AppEvent::ResetWidget(_) | AppEvent::Assign(..) | AppEvent::ExportOf(_) | AppEvent::Leave(_) | AppEvent::Settings(_) | AppEvent::MapChoice(..) | AppEvent::FoldersChecked { .. } | AppEvent::Visible(_) | AppEvent::MapBorrowed(_) | AppEvent::MapHere(_) | AppEvent::Width(_) | AppEvent::Tick(_) | AppEvent::Missing { .. } | AppEvent::RetryBake { .. } | AppEvent::Damaged { .. } => return None,
     })
 }
 
@@ -472,7 +507,7 @@ fn a_scripted_session_replayed_from_its_serialised_events_reaches_the_same_snaps
     send(&mut app, AppEvent::Load(first.clone()));
     let opening = awaited(&app, &Request::Campaign { role: Role(0) });
     send(&mut app, AppEvent::Campaign(Role(0), CampaignEvent::Opened { token: opening, recording: recording(&first, 2) }));
-    let map = awaited(&app, &Request::Map { surface: MapSurface::Page });
+    let map = awaited(&app, &Request::Map);
     send(&mut app, AppEvent::Map(MapSurface::Page, MapEvent::Created { token: map }));
     for event in [
         AppEvent::Go(Location::Analytics),
@@ -504,7 +539,7 @@ fn a_scripted_session_replayed_from_its_serialised_events_reaches_the_same_snaps
     let snapshot = app.snapshot();
     assert_eq!(snapshot.playback.position, Some(51.248178375505404), "a fractional scrub is held exactly");
     assert_eq!(snapshot.shown.as_ref().map(|shown| (&shown.recording, shown.branch)), Some((&RecordingId(format!("id-{}", second.display())), 2)));
-    assert!(!snapshot.maps.iter().any(|map| map.surface == MapSurface::Page), "an analytics page holds no page map: {:?}", snapshot.maps);
+    assert!(snapshot.map.as_ref().is_none_or(|map| map.place != Some(MapSurface::Page)), "an analytics page holds no page map: {:?}", snapshot.map);
     assert!(snapshot.notices.is_empty(), "the scrub, the next playback step, ended the playback refusal: {:?}", snapshot.notices);
     assert!(snapshot.page.widgets.iter().any(|widget| widget.placement == id && widget.frame == "open" && widget.popover == Some(Popover::Time)));
     let text = serde_json::to_string_pretty(&script).unwrap();
@@ -523,14 +558,16 @@ fn the_snapshot_names_are_a_contract() {
     let value = serde_json::to_value(app.snapshot()).unwrap();
     let keys = |value: &serde_json::Value| value.as_object().unwrap().keys().cloned().collect::<BTreeSet<String>>();
     let names = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<BTreeSet<String>>();
-    assert_eq!(keys(&value), names(&["location", "shown", "campaigns", "bakes", "library", "playback", "header_countries", "page", "pages", "maps", "notices", "settings", "unsaved", "writes", "export", "update", "leaving", "theme_editor", "files", "input", "awaiting"]));
+    assert_eq!(keys(&value), names(&["location", "shown", "campaigns", "bakes", "library", "playback", "header_countries", "page", "pages", "map", "popout", "notices", "settings", "unsaved", "writes", "export", "update", "leaving", "theme_editor", "files", "input", "awaiting"]));
     assert_eq!(keys(&value["page"]), names(&["id", "label", "state", "layout", "unsaved", "columns", "height", "widgets"]));
     assert_eq!(keys(&value["page"]["widgets"][0]), names(&["placement", "kind", "view", "title", "cell", "rect", "frame", "popover", "undo_seconds"]));
     assert_eq!(keys(&value["settings"]), names(&["folders", "session", "appearance", "map"]));
     assert_eq!(value["settings"]["appearance"]["contrast"], serde_json::json!(100.0));
     assert_eq!(keys(&value["playback"]), names(&["state", "branch", "position", "hour", "playing", "hours_per_second", "speed", "first", "last"]));
-    let awaited = serde_json::to_value(Awaited { request: Request::Map { surface: MapSurface::Widget(PlacementId(4)) }, token: Token::raw(9) }).unwrap();
-    assert_eq!(awaited, serde_json::json!({ "for": "Map", "surface": { "Widget": 4 }, "token": 9 }));
+    let awaited = serde_json::to_value(Awaited { request: Request::Map, token: Token::raw(9) }).unwrap();
+    assert_eq!(awaited, serde_json::json!({ "for": "Map", "token": 9 }));
+    let awaited = serde_json::to_value(Awaited { request: Request::PopOut, token: Token::raw(9) }).unwrap();
+    assert_eq!(awaited, serde_json::json!({ "for": "PopOut", "token": 9 }));
 }
 
 #[test]

@@ -108,6 +108,11 @@ fn market_requests_view_leads_with_the_buyer_and_sorts_by_amount() {
     assert_eq!(model.columns()[1].label.as_ref(), "Buyer");
     assert_eq!(model.spec().sort, Some((u16::try_from(model.column("amount").unwrap()).unwrap(), Direction::Descending)));
     assert_eq!(model.len(), 3);
+    for row in 0..model.len() {
+        let info = model.rows().info(row);
+        let detail = info.detail.as_ref().expect("every request row opens the market window");
+        assert_eq!((&*detail.detail, &*detail.subject), (crate::market::DETAIL, format!("{}{}", crate::market::REQUEST_SUBJECT, model.rows().key(row).as_str()).as_str()));
+    }
 }
 
 #[test]

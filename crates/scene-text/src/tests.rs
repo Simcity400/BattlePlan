@@ -3,7 +3,7 @@ use scene_marks::{ShapedText, TextMeasure};
 use scene_style::TypeStyle;
 
 fn style(size: f32, weight: u16, tabular: bool) -> TypeStyle {
-    TypeStyle { size, line_height: size * 1.4, weight, tracking: 0.0, tabular }
+    TypeStyle { size, line_height: size * 1.4, weight, tracking: 0.0, tabular, family: scene_style::TypeFamily::Interface }
 }
 
 #[test]
@@ -454,4 +454,95 @@ fn tabular_primary_font_maps_ascii_digits_to_equal_width_tnum_glyphs_at_every_we
             assert!((adv - one).abs() < 1e-3, "weight {weight}: digit {digit} advance {adv} != {one}");
         }
     }
+}
+
+fn chosen_catalogue() -> std::sync::Arc<crate::Catalogue> {
+    let greek = crate::bundled_fonts().iter().find(|f| f.name == "Inter greek").expect("a bundled Greek subset").bytes;
+    let tabular = crate::tabular_primary_font().expect("a tabular Inter");
+    std::sync::Arc::new(crate::Catalogue::named([("Test Tabular", std::sync::Arc::new(tabular) as crate::FontData), ("Test Greek", std::sync::Arc::new(greek) as crate::FontData)]))
+}
+
+fn face_of(text: &TextSystem, id: scene_marks::GlyphId) -> (String, u32) {
+    let inner = text.lock();
+    let key = inner.keys[&id.0];
+    (inner.fonts.faces[usize::from(key.face)].name.clone(), key.glyph)
+}
+
+fn roles(interface: Option<&str>, display: Option<&str>, tables: Option<&str>) -> [Option<String>; 4] {
+    [interface.map(str::to_owned), display.map(str::to_owned), tables.map(str::to_owned), None]
+}
+
+#[test]
+fn a_chosen_family_measures_and_draws_its_role_in_its_own_face_at_its_own_size() {
+    use scene_style::TypeFamily;
+    let text = TextSystem::over(chosen_catalogue());
+    let body = style(12.0, 400, false);
+    let heading = body.in_family(TypeFamily::Display);
+    let before = (text.width("1111", &body), text.width("1111", &heading));
+    assert_eq!(before.0, before.1, "no family is chosen, so both roles draw Inter");
+    assert!(text.choose(roles(None, Some("Test Tabular"), None)));
+    assert_eq!(text.width("1111", &body), before.0, "the interface keeps Inter");
+    let chosen = text.width("1111", &heading);
+    assert!(chosen > before.1 + 1.0, "the headings role measures with the chosen face's tabular ones: {chosen} vs {}", before.1);
+    let shaped = text.shape("1111", &heading, None);
+    assert!(shaped.glyphs.iter().all(|g| face_of(&text, g.id).0 == "Test Tabular"), "every glyph is drawn from the chosen face");
+    assert!(text.raster(shaped.glyphs[0].id, Ink::Dark).width > 0);
+    let large = text.width("1111", &style(20.0, 400, false).in_family(TypeFamily::Display));
+    assert!((large / chosen - 20.0 / 12.0).abs() < 0.05, "a larger size measures larger in the same face: {large} vs {chosen}");
+    let fitted = text.shape("1111111111", &heading, Some(chosen * 1.5));
+    assert!(fitted.truncated && fitted.width <= chosen * 1.5, "fitting truncates with the chosen face's widths");
+}
+
+#[test]
+fn a_family_no_longer_installed_draws_inter_and_says_nothing() {
+    let text = TextSystem::over(chosen_catalogue());
+    let body = style(12.0, 500, false);
+    let inter: Vec<_> = text.shape("Campaign overview", &body, None).glyphs;
+    assert!(text.choose(roles(Some("A Font Since Removed"), Some("A Font Since Removed"), None)));
+    assert_eq!(text.shape("Campaign overview", &body, None).glyphs, inter, "the same Inter glyphs, placed the same");
+    assert_eq!(text.face_names().len(), crate::bundled_fonts().len(), "nothing was loaded for the missing family");
+}
+
+#[test]
+fn a_glyph_the_chosen_family_lacks_falls_back_to_the_bundled_face_for_that_glyph_never_a_box() {
+    let text = TextSystem::over(chosen_catalogue());
+    let body = style(12.0, 400, false);
+    assert!(text.choose(roles(Some("Test Greek"), None, None)));
+    let line = "\u{39b}\u{3b1} 12 \u{2212}3 \u{2265} \u{2013}\u{b7}\u{d7}";
+    let shaped = text.shape(line, &body, None);
+    let bundled: Vec<&str> = crate::bundled_fonts().iter().map(|f| f.name).collect();
+    let chosen_index = text.lock().fonts.first(scene_style::TypeFamily::Interface, 400.0).expect("the Greek face loads");
+    let chosen_covers = |c: char| text.lock().fonts.faces[usize::from(chosen_index)].covers(c);
+    let faces: Vec<(String, u32)> = shaped.glyphs.iter().map(|g| face_of(&text, g.id)).collect();
+    assert!(faces.iter().all(|(_, glyph)| *glyph != 0), "no glyph is the missing box: {faces:?}");
+    assert_eq!(face_of(&text, shaped.glyphs[0].id).0, "Test Greek", "capital lambda comes from the chosen face");
+    for c in ['\u{2212}', '\u{2265}', '\u{2013}', '\u{d7}', '\u{b7}'] {
+        let alone = text.shape(&c.to_string(), &body, None);
+        let (face, glyph) = face_of(&text, alone.glyphs[0].id);
+        assert_ne!(glyph, 0, "U+{:04X} is a box", u32::from(c));
+        if chosen_covers(c) {
+            assert_eq!(face, "Test Greek");
+        } else {
+            assert!(bundled.contains(&face.as_str()), "U+{:04X} came from {face}, not a bundled Inter face", u32::from(c));
+        }
+    }
+}
+
+#[test]
+fn one_face_is_loaded_once_however_many_roles_and_shapes_use_it() {
+    use scene_style::TypeFamily;
+    let text = TextSystem::over(chosen_catalogue());
+    assert!(text.choose(roles(Some("Test Tabular"), Some("Test Tabular"), Some("Test Tabular"))));
+    for family in [TypeFamily::Interface, TypeFamily::Display, TypeFamily::Tables] {
+        for line in ["Equipment production across all active lines", "12,345.67", "Coverage 98.5%"] {
+            let _ = text.shape(line, &style(12.0, 400, false).in_family(family), None);
+            let _ = text.width(line, &style(13.0, 400, true).in_family(family));
+        }
+    }
+    let names = text.face_names();
+    assert_eq!(names.iter().filter(|n| *n == "Test Tabular").count(), 1, "faces loaded: {names:?}");
+    assert!(!text.choose(roles(Some("Test Tabular"), Some("Test Tabular"), Some("Test Tabular"))), "the same choice changes nothing");
+    assert!(text.choose([None, None, None, None]));
+    let body = style(12.0, 400, false);
+    assert!(text.shape("1111", &body, None).glyphs.iter().all(|g| face_of(&text, g.id).0 == "Inter latin"), "cleared, the role draws Inter again");
 }

@@ -43,6 +43,7 @@ pub fn queue(options: &Options, state: &State, population: &Population, hour: i3
     let manpower = b.figure_as("manpower", "Manpower", Format::Integer, Kind::OutOf).absent(chosen::absent()).id();
     let priority = b.text("priority", "Priority").hidden().id();
     b.sort(training, Direction::Descending);
+    b.density(widget_table::Density::Comfortable);
     if let Some(why) = chosen::withheld(population, "training order") {
         b.warn(&why);
     }

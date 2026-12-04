@@ -3,7 +3,7 @@ use std::sync::Arc;
 use dataset::State;
 use dataset::rows::Population;
 use scene_marks::{Fades, Key, Node, Patch, Point, Rect, Scene};
-use views::{Beside, Gain, Options, Program, Side, Slice, Stepping, View};
+use views::{Beside, Gain, Options, Program, Side, Slice, Stepping, View, WindowSide};
 use dataset::log_read::Page;
 use views::stamp::Stamp;
 use widget_bars::{Bars, BarsModel, Bind};
@@ -111,6 +111,12 @@ fn same_next(a: &Option<(Side, i32)>, b: &Option<(Side, i32)>) -> bool {
         (None, None) => true,
         _ => false,
     }
+}
+
+#[derive(Clone, Debug)]
+pub struct WindowSided {
+    pub side: WindowSide,
+    pub hour: Option<i32>,
 }
 
 fn table(content: &Content) -> Result<&State, String> {
@@ -344,11 +350,12 @@ pub struct Presentation {
     pub zoom: u16,
     pub editing: bool,
     pub time_static: bool,
+    pub table: Option<widget_table::Saved>,
 }
 
 impl Default for Presentation {
     fn default() -> Self {
-        Self { title: None, icon: None, country: None, views: None, zoom: 100, editing: false, time_static: false }
+        Self { title: None, icon: None, country: None, views: None, zoom: 100, editing: false, time_static: false, table: None }
     }
 }
 
@@ -372,6 +379,8 @@ pub trait Hosted: Send {
     fn activate(&mut self, cx: &Ctx<'_>, key: Key) -> Vec<Intent>;
 
     fn beside(&mut self, at: usize, side: Sided);
+
+    fn beside_window(&mut self, at: usize, side: WindowSided);
 
     fn offer(&mut self, reading: &Reading);
 
@@ -478,10 +487,14 @@ pub(crate) struct Widget<P: Projection> {
     placement: Placement,
     source: SourceId,
     sides: Vec<SourceId>,
+    side_index: Vec<(bool, usize)>,
     reads: Vec<views::Read>,
     beside: Vec<Side>,
     beside_at: Vec<Option<i32>>,
     beside_next: Vec<Option<(Side, i32)>>,
+    window_reads: Vec<views::Read>,
+    window_beside: Vec<WindowSide>,
+    window_at: Vec<Option<i32>>,
     pictured: Option<i32>,
     projection: P,
     panel: Panel<P::Family>,
@@ -529,6 +542,7 @@ pub(crate) fn frame(view: &View, decision: Option<&Decision>, chip: Option<TimeC
     }
 }
 
+#[expect(clippy::too_many_arguments, reason = "projecting a hosted widget passes both table sides and companion window sides into Beside")]
 fn project_into<P: Projection>(
     placement: &Placement,
     reads: &[views::Read],
@@ -537,8 +551,10 @@ fn project_into<P: Projection>(
     content: &Content,
     hour: i32,
     sides: &[Side],
+    window_reads: &[views::Read],
+    windows: &[WindowSide],
 ) -> Result<Model<P>, String> {
-    let beside = Beside::new(reads, sides);
+    let beside = Beside::with_windows(reads, sides, window_reads, windows);
     let series = placement.view.reads.first().is_some_and(|read| read.dataset.shape == dataset::Shape::Series);
     work.projections += 1;
     if series && !projection.steps() && let Some(state) = content.table() {
@@ -566,17 +582,35 @@ where
         let size = (placement.rect.width(), placement.rect.height());
         let presentation = Presentation::default();
         let panel = Panel::new(frame(placement.view, None, None, &presentation), subject(placement.view), size);
-        let reads = placement.view.sides();
+        let all_reads = placement.view.sides();
+        let mut reads = Vec::new();
+        let mut window_reads = Vec::new();
+        let mut side_index = Vec::with_capacity(all_reads.len());
+        for read in all_reads {
+            if matches!(read.dataset.shape, dataset::Shape::Log | dataset::Shape::History) {
+                side_index.push((true, window_reads.len()));
+                window_reads.push(read);
+            } else {
+                side_index.push((false, reads.len()));
+                reads.push(read);
+            }
+        }
         let count = reads.len();
+        let wcount = window_reads.len();
         let beside = vec![Side::Without(Arc::from(UNSIDED)); count];
+        let window_beside = vec![WindowSide::Without(Arc::from(UNSIDED)); wcount];
         Box::new(Widget {
             placement,
             source,
             sides: Vec::new(),
+            side_index,
             reads,
             beside,
             beside_at: vec![None; count],
             beside_next: vec![None; count],
+            window_reads,
+            window_beside,
+            window_at: vec![None; wcount],
             pictured: None,
             projection,
             panel,
@@ -607,14 +641,16 @@ where
     }
 
     fn consistent(&self, hour: i32) -> bool {
-        self.beside_at.iter().all(|at| at.is_none_or(|at| at == hour))
+        self.beside_at.iter().chain(&self.window_at).all(|at| at.is_none_or(|at| at == hour))
     }
 
     fn ready(&self, content: &Content) -> bool {
         let answered = |at: &Option<i32>| at.is_some();
         let reads: Vec<views::Read> = self.reads.iter().zip(&self.beside_at).filter(|(_, at)| answered(at)).map(|(read, _)| *read).collect();
         let sides: Vec<Side> = self.beside.iter().zip(&self.beside_at).filter(|(_, at)| answered(at)).map(|(side, _)| side.clone()).collect();
-        self.projection.ready(&self.placement.options, content, &Beside::new(&reads, &sides))
+        let wreads: Vec<views::Read> = self.window_reads.iter().zip(&self.window_at).filter(|(_, at)| answered(at)).map(|(read, _)| *read).collect();
+        let wsides: Vec<WindowSide> = self.window_beside.iter().zip(&self.window_at).filter(|(_, at)| answered(at)).map(|(side, _)| side.clone()).collect();
+        self.projection.ready(&self.placement.options, content, &Beside::with_windows(&reads, &sides, &wreads, &wsides))
     }
 
     fn next_sides(&self, hour: i32) -> Option<Vec<Side>> {
@@ -627,7 +663,7 @@ where
     }
 
     fn project(&mut self, content: &Content, hour: i32) -> Result<Model<P>, String> {
-        project_into(&self.placement, &self.reads, &mut self.projection, &mut self.work, content, hour, &self.beside)
+        project_into(&self.placement, &self.reads, &mut self.projection, &mut self.work, content, hour, &self.beside, &self.window_reads, &self.window_beside)
     }
 
     fn clear(&mut self) {
@@ -713,7 +749,7 @@ where
                 (model, drawn)
             }
         };
-        let beside = Beside::new(&self.reads, &self.beside);
+        let beside = Beside::with_windows(&self.reads, &self.beside, &self.window_reads, &self.window_beside);
         let projection = &mut self.projection;
         let options = &self.placement.options;
         let work = &mut self.work;
@@ -839,7 +875,7 @@ where
                     ahead_stamped = true;
                     Some((model, h))
                 }
-                None => match project_into(&self.placement, &self.reads, &mut self.projection, &mut self.work, n, h, &sides) {
+                None => match project_into(&self.placement, &self.reads, &mut self.projection, &mut self.work, n, h, &sides, &self.window_reads, &self.window_beside) {
                     Ok(model) => Some((model, h)),
                     Err(why) => {
                         self.next_failed = Some(why);
@@ -904,6 +940,13 @@ where
 
     fn set_presentation(&mut self, presentation: Presentation) {
         if self.presentation != presentation {
+            if presentation.table != self.presentation.table
+                && let Some(saved) = &presentation.table
+                && let Some(table) = (&mut self.panel as &mut dyn Any).downcast_mut::<Panel<widget_table::TableFamily>>()
+            {
+                let state = table.state().with_saved(saved);
+                table.set_state(state);
+            }
             self.panel.set_zoom(f32::from(presentation.zoom) / 100.0);
             self.presentation = presentation;
             self.panel.set_frame(frame(self.placement.view, self.decision.as_ref(), self.panel.frame().time, &self.presentation));
@@ -915,10 +958,11 @@ where
     }
 
     fn beside(&mut self, at: usize, sided: Sided) {
-        let Some(held) = self.beside.get_mut(at) else { return };
-        let moved = self.beside_at[at] != sided.hour || !same_next(&self.beside_next[at], &sided.next);
-        self.beside_at[at] = sided.hour;
-        self.beside_next[at] = sided.next;
+        let Some(&(false, idx)) = self.side_index.get(at) else { return };
+        let Some(held) = self.beside.get_mut(idx) else { return };
+        let moved = self.beside_at[idx] != sided.hour || !same_next(&self.beside_next[idx], &sided.next);
+        self.beside_at[idx] = sided.hour;
+        self.beside_next[idx] = sided.next;
         if held.same(&sided.side) {
             self.offered |= moved;
             return;
@@ -930,6 +974,30 @@ where
         self.spare_at = None;
         if let Some(kept) = self.kept.as_mut() {
             kept.model = None;
+        }
+    }
+
+    fn beside_window(&mut self, at: usize, sided: WindowSided) {
+        let Some(&(true, idx)) = self.side_index.get(at) else { return };
+        let Some(held) = self.window_beside.get_mut(idx) else { return };
+        let moved = self.window_at[idx] != sided.hour;
+        self.window_at[idx] = sided.hour;
+        if held.same(&sided.side) {
+            self.offered |= moved;
+            return;
+        }
+        let stepped = self.projection.steps()
+            && sided.side.follows(held)
+            && matches!(held, WindowSide::Read(prev) if self.pictured.is_none_or(|h| prev.through >= h));
+        *held = sided.side;
+        self.offered = true;
+        if !stepped {
+            self.drawn = None;
+            self.spare = None;
+            self.spare_at = None;
+            if let Some(kept) = self.kept.as_mut() {
+                kept.model = None;
+            }
         }
     }
 

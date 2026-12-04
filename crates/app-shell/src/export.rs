@@ -94,6 +94,7 @@ pub struct Inputs {
     pub profile: ValidationProfile,
     pub game: Option<PathBuf>,
     pub user: Option<PathBuf>,
+    pub map: dashboard_core::protocol::ResolvedMapSettings,
 }
 
 pub fn backend(settings: &Settings) -> (BackendChoice, Option<PathBuf>) {
@@ -124,6 +125,7 @@ pub struct Chosen<'a> {
     pub overwrite: Overwrite,
     pub profile: ValidationProfile,
     pub folders: app_state::settings::Folders,
+    pub map: dashboard_core::protocol::ResolvedMapSettings,
 }
 
 impl Inputs {
@@ -144,7 +146,7 @@ impl Inputs {
             catalogue: chosen.pages.catalogue().clone(),
             grid: chosen.grid,
             theme: theme(chosen.settings, chosen.mode),
-            reduced: crate::style::reduced(chosen.settings),
+            reduced: crate::style::reduced(chosen.settings, false),
             backend,
             ffmpeg,
             follow: chosen.follow.clone(),
@@ -155,6 +157,7 @@ impl Inputs {
             profile: chosen.profile,
             game: chosen.folders.game.clone(),
             user: chosen.folders.user.clone(),
+            map: chosen.map.clone(),
         })
     }
 }
@@ -171,20 +174,35 @@ pub struct Recipe {
     pub media: Media,
 }
 
-pub type Presented = (BTreeMap<PlacementId, BTreeMap<String, app_state::layout::OptionValue>>, BTreeMap<PlacementId, dashboard_engine::Presentation>, BTreeMap<PlacementId, String>);
+pub type Presented = (BTreeMap<PlacementId, BTreeMap<String, app_state::layout::OptionValue>>, BTreeMap<PlacementId, dashboard_engine::Presentation>, BTreeMap<PlacementId, String>, std::collections::BTreeSet<PlacementId>);
 
-pub fn presented<'f>(
+pub fn presented<'f, 'g>(
     catalogue: &Catalogue,
     placements: &[Placement],
     followed: &dyn Fn(&Placement) -> app_state::country::Followed<'f>,
     player: Option<&str>,
     lookup: &dyn Fn(&str) -> (String, Option<widget_core::Art>, bool),
+    groups: &dyn Fn(&Placement) -> (Option<&'g crate::groups::Held>, i32),
     editing: bool,
 ) -> Presented {
     let mut effective_options = BTreeMap::new();
     let mut presentations = BTreeMap::new();
+    let mut waiting = std::collections::BTreeSet::new();
+    let mut grouped_out = BTreeMap::new();
     for placement in placements {
-        effective_options.insert(placement.id, catalogue.effective_options(placement, followed(placement), player));
+        let (held, hour) = groups(placement);
+        let effective = match crate::groups::resolve(catalogue, placement, catalogue.effective_options(placement, followed(placement), player), held, hour) {
+            crate::groups::Resolved::Options(options) => options,
+            crate::groups::Resolved::Waiting => {
+                waiting.insert(placement.id);
+                placement.options.clone()
+            }
+            crate::groups::Resolved::Without(why) => {
+                grouped_out.insert(placement.id, why);
+                placement.options.clone()
+            }
+        };
+        effective_options.insert(placement.id, effective);
         let display_title = placement.title.as_deref().or_else(|| crate::catalogue::find(&placement.view).map(|view| view.title)).unwrap_or(&placement.view.kind);
         let chip = |label: String, art| Some(widget_core::CountryChip { label, art });
         let country = match catalogue.resolve_country(placement, followed(placement), player).map(|resolved| resolved.bound) {
@@ -198,7 +216,10 @@ pub fn presented<'f>(
             }
             Some(app_state::layout::BoundCountry::Gone(tag)) => chip(format!("{} · Not at this date", lookup(&tag).0), None),
             Some(app_state::layout::BoundCountry::Unset) => chip(widget_core::body::Action::ChooseCountry.label().to_owned(), None),
-            None => crate::shell::multi_country_chip(catalogue, placement, lookup),
+            None => match placement.countries.group().filter(|_| catalogue.view(&placement.view).and_then(Catalogue::countries_option).is_some()) {
+                Some(group) => chip(crate::groups::label(group, held, hour, &|tag| lookup(tag).0), None),
+                None => crate::shell::multi_country_chip(catalogue, placement, lookup),
+            },
         };
         let time_static = catalogue.view(&placement.view).is_some_and(|entry| entry.times.len() <= 1);
         presentations.insert(
@@ -211,11 +232,16 @@ pub fn presented<'f>(
                 zoom: placement.zoom,
                 editing,
                 time_static,
+                table: Some(crate::table_choices::saved(&placement.table)),
             },
         );
     }
-    let unavailable = placements.iter().filter_map(|placement| catalogue.unavailable(placement).map(|why| (placement.id, why))).collect();
-    (effective_options, presentations, unavailable)
+    let mut unavailable: BTreeMap<_, _> = placements.iter().filter_map(|placement| catalogue.unavailable(placement).map(|why| (placement.id, why))).collect();
+    for (id, why) in grouped_out {
+        unavailable.entry(id).or_insert(why);
+    }
+    waiting.retain(|id| !unavailable.contains_key(id));
+    (effective_options, presentations, unavailable, waiting)
 }
 
 fn placed(rect: app_state::layout::Rect, scale: f32, left: f32) -> Rect {
@@ -266,7 +292,9 @@ fn drawn_page(inputs: &Inputs, page: app_state::layout::PageId, native: &crate::
     let follow = inputs.follow.clone();
     let follow = &follow;
     let followed = move |_: &Placement| follow.followed();
-    let (effective_options, presentations, unavailable) = presented(&inputs.catalogue, &inputs.placements, &followed, player.as_deref(), &lookup, false);
+    let memberships = inputs.placements.iter().any(|placement| crate::groups::wants(&inputs.catalogue, placement)).then(|| native.memberships(job.branch));
+    let groups = |placement: &Placement| (memberships.as_ref(), crate::groups::shown_hour(placement.time, start, job.extent));
+    let (effective_options, presentations, unavailable, waiting) = presented(&inputs.catalogue, &inputs.placements, &followed, player.as_deref(), &lookup, &groups, false);
     let (rects, scale) = match &job.target {
         Target::Widget(..) => (inputs.placements.iter().map(|placement| (placement.id, Rect::new(0.0, 0.0, size[0] as f32, size[1] as f32))).collect(), 1.0),
         _ => {
@@ -285,11 +313,14 @@ fn drawn_page(inputs: &Inputs, page: app_state::layout::PageId, native: &crate::
         effective_options,
         presentations,
         unavailable,
+        waiting,
         recording: job.recording.clone(),
         role: inputs.role,
         branch: job.branch,
         extent: job.extent,
         revision: 0,
+        compared: Vec::new(),
+        native: true,
     };
     Drawing::Page { content: Box::new(content), rects, scale }
 }
@@ -880,6 +911,10 @@ pub fn command(args: &crate::args::Export, setup: &mut dyn Setup, watch: &mut dy
     let (recording, reader) = crate::io::admit(&args.recording, &cache, &args.joins)?;
     let job = job_of(args, &recording)?;
     let pages = app_state::pages::Pages::new(crate::catalogue::build(), saved);
+    let notes = crate::io::read::<app_state::session::CampaignNotes>(&documents.notes)?.unwrap_or_default();
+    let game = settings.folders.user.as_deref().and_then(|user| dashboard_core::map_settings::read_game(user).ok()).unwrap_or_default();
+    let campaign = notes.of(&recording.id).map(|notes| &*notes.map.choices);
+    let map = crate::map_settings::resolve(&game, app_state::map::MapScopes { global: &settings.map.choices, campaign, tile: None });
     let chosen = Chosen {
         pages: &pages,
         settings: &settings,
@@ -891,6 +926,7 @@ pub fn command(args: &crate::args::Export, setup: &mut dyn Setup, watch: &mut dy
         overwrite: if args.overwrite { Overwrite::Confirmed } else { Overwrite::CreateOnly },
         profile: ValidationProfile::Cli,
         folders: settings.folders.clone(),
+        map,
     };
     let inputs = Inputs::of(&job, &chosen)?;
     let recipe_fps = match args.media {

@@ -529,6 +529,7 @@ pub struct Engine {
     motion: Option<(f64, bool, f64)>,
     serials: u64,
     wanted: Wanted,
+    outside: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -651,6 +652,14 @@ impl Engine {
         }
     }
 
+    pub fn set_outside(&mut self, outside: bool) {
+        self.outside = outside;
+    }
+
+    pub fn outside(&self) -> bool {
+        self.outside
+    }
+
     pub fn set_extent(&mut self, extent: timeline::Span) {
         self.extent = Some(extent);
     }
@@ -738,6 +747,11 @@ impl Engine {
                     source.asked.push(Asked { hour: at, serial: self.serials, issued: source.revision, shown });
                     out.requests.push(Request { source: id, hour: at, generation: 0, serial: self.serials, window: source.scope.clone() });
                 }
+                continue;
+            }
+            if self.outside {
+                source.asked.clear();
+                source.ahead.clear();
                 continue;
             }
             let at = source.at(cadence.slot, cadence.hour);
@@ -1015,6 +1029,9 @@ impl Engine {
             generation: None,
             behind: false,
         };
+        if self.outside {
+            return Decision { body: Body::Unavailable { message: widget_core::missing::DASH.to_owned() }, chip: TimeChip::Reading { hour, spinner: false }, progress: None, waiting: None, generation: Some(generation), ..waiting };
+        }
         let broken = |failure: widget_core::body::Failure, waiting: &Decision| Decision { body: Body::Failed { failure, retry: widget_core::body::Retry::Local }, chip: TimeChip::Reading { hour, spinner: false }, progress: None, waiting: None, generation: Some(generation), ..waiting.clone() };
         if let Some(damage) = blocking(&self.broken, source, self.extent, hour).min_by_key(|b| b.damage.chunk.first()) {
             return broken(damage.failure(), &waiting);

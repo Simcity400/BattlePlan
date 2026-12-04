@@ -13,6 +13,9 @@ use crate::feed_logs::{self, CHOICES, DECISIONS, choice, decision};
 
 pub const NO_DECISIONS: &str = "No decisions match these settings.";
 pub const NO_CHOICES: &str = "No events match these settings.";
+pub const EVENT_DETAIL: &str = "politics:event";
+pub const DECISION_DETAIL: &str = "politics:decision";
+pub const VIEW: &str = "View";
 const NOT_A_READING: &str = "The log holds no reading here";
 
 const DECISION_READS: &[Read] = &[Read { dataset: &DECISIONS, params: &[] }, LABELS];
@@ -96,7 +99,17 @@ fn status(cell: &Cell) -> Status {
     Status { word, mark, tone }
 }
 
-fn days_left(row: &[Cell], hour: i32) -> Value {
+pub fn subject(row: &dataset::log_read::Row) -> String {
+    format!("{}-{}@{}", row.occurrence.born, row.occurrence.id, row.position)
+}
+
+pub fn parse_subject(subject: &str) -> Option<(i32, u64, u64)> {
+    let (occurrence, position) = subject.split_once('@')?;
+    let (born, id) = occurrence.rsplit_once('-')?;
+    Some((born.parse().ok()?, id.parse().ok()?, position.parse().ok()?))
+}
+
+pub fn days_left(row: &[Cell], hour: i32) -> Value {
     let active = text(&row[decision::STATUS]).text().is_some_and(|t| t.as_str() == feed_logs::ACTIVE);
     let timer = match &row[decision::TIMER] {
         Cell::Value(value) => value.exact().and_then(|days| i64::try_from(days.trunc()).ok()),
@@ -127,6 +140,7 @@ pub fn decisions_table(_: &Options, page: &Page, beside: &Beside<'_>, hour: i32)
     let left = t.figure("left", "Days left", Format::Integer).id();
     let pp = t.figure("pp-cost", "PP cost", Format::Amount).id();
     let cp = t.figure("cp-cost", "CP cost", Format::Amount).id();
+    let view = t.action("view", VIEW).id();
     t.title(DECISIONS.title);
     for gap in &page.gaps {
         t.gap(gap.first, gap.last, reason(gap.dark.reason()));
@@ -149,7 +163,9 @@ pub fn decisions_table(_: &Options, page: &Page, beside: &Beside<'_>, hour: i32)
             .status(state, status(&cells[decision::STATUS]))
             .figure(left, Figure::of(days_left(cells, hour)))
             .figure(pp, Figure::of(value(&cells[decision::PP_COST])))
-            .figure(cp, Figure::of(value(&cells[decision::CP_COST])));
+            .figure(cp, Figure::of(value(&cells[decision::CP_COST])))
+            .action(view, VIEW)
+            .detail(DECISION_DETAIL, &subject(row));
         if !o.children.is_empty() {
             r.branch();
         }
@@ -185,6 +201,7 @@ pub fn choices_table(_: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -
     let option = t.text("choice", "Choice").id();
     let resolved = t.date("resolved", "Resolved").absent(reason(feed_logs::AWAITING)).id();
     let description = t.text("description", "Description").id();
+    let view = t.action("view", VIEW).id();
     t.title(CHOICES.title);
     for gap in &page.gaps {
         t.gap(gap.first, gap.last, reason(gap.dark.reason()));
@@ -205,7 +222,9 @@ pub fn choices_table(_: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -
             .text(kind, text(&cells[choice::KIND]))
             .flags(country, parties)
             .text(option, text(&cells[choice::OPTION]))
-            .text(description, text(&cells[choice::DESCRIPTION]));
+            .text(description, text(&cells[choice::DESCRIPTION]))
+            .action(view, VIEW)
+            .detail(EVENT_DETAIL, &subject(row));
         let r = match &cells[choice::RESOLVED] {
             Cell::Int(at) => r.at(resolved, i32::try_from(*at).unwrap_or(when)),
             _ => r,

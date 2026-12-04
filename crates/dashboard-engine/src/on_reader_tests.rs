@@ -1408,3 +1408,38 @@ fn following_an_hour_places_and_writes_only_what_it_changed_and_answers_as_a_fre
     assert!(per_hour(&followed[1]).iter().all(|&(placed, written)| placed <= 8 && written <= 80), "no followed hour places more than the rows born or gone nor writes more than their cells and the changed counts: {:?}", per_hour(&followed[1]));
     assert!(fresh_cells[1] >= 4 * fresh_cells[0] && fresh_cells[1] >= u64::from(SIZES[1]), "a fresh read writes every live key's cells, so it grows with the countries: {fresh_cells:?}");
 }
+
+#[test]
+fn every_chart_views_marker_log_and_history_beside_its_chart_reads_through_the_reader() {
+    let companions: Vec<(&'static views::View, Instance, Scope)> = catalogue::views()
+        .filter(|view| matches!(view.program, views::Program::TimeChart(_)))
+        .flat_map(|view| {
+            view.beside().iter().filter_map(move |read| {
+                let scope = match read.dataset.shape {
+                    dataset::Shape::Log => Scope { trailing: None, px: 0, zoom: None, log: Some(LogAsk { offset: 0, limit: u32::MAX, filter: None }) },
+                    dataset::Shape::History => Scope { trailing: None, px: 0, zoom: None, log: None },
+                    dataset::Shape::Table | dataset::Shape::Series => return None,
+                };
+                Some((view, read.dataset.instance(read.dataset.defaults()), scope))
+            })
+        })
+        .collect();
+    assert!(companions.iter().any(|(_, instance, _)| instance.name() == "world.threat-events"), "the world tension charts read their threat events beside them");
+    let mut runner = TestRunner::deterministic();
+    let plan = plans().prop_map(recorded_whole).new_tree(&mut runner).expect("a generated plan").current();
+    let dual = dual(&plan, 0, true);
+    let (_, live) = dual.on_reader(None);
+    let mut read = vec![0usize; companions.len()];
+    for hour in hours_both_ways(dual.old.0.span).into_iter().step_by(7) {
+        for ((view, instance, scope), read) in companions.iter().zip(&mut read) {
+            match ask_window(&live, instance, scope, hour) {
+                Ok(_) => *read += 1,
+                Err(Refusal::Gap(_) | Refusal::Outside { .. } | Refusal::Beyond { .. }) => {}
+                Err(other) => panic!("{} beside {}/{} at hour {hour} is refused through the reader: {other:?}", instance, view.kind, view.view),
+            }
+        }
+    }
+    for ((view, instance, _), read) in companions.iter().zip(&read) {
+        assert!(*read > 0, "{} beside {}/{} was never read", instance, view.kind, view.view);
+    }
+}

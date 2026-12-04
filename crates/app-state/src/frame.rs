@@ -24,10 +24,11 @@ pub struct Place {
 pub enum Frames {
     Resting { on: Place },
     Open { on: Place, placement: PlacementId, popover: Popover },
-    Undoable { on: Place, placement: PlacementId, before: Placement, left: f64 },
+    Undoable { on: Place, placement: PlacementId, before: Box<Placement>, left: f64 },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[expect(clippy::large_enum_variant, reason = "a reset carries two whole placements in one short-lived step; one step is in flight at a time, so boxing them saves nothing")]
 pub enum FramesEvent {
     Open(PlacementId, Popover),
     Close,
@@ -163,11 +164,11 @@ impl Machine for Frames {
                     return Outcome::Ignored(Ignored::Unchanged);
                 }
                 let placement = current.id;
-                *self = Frames::Undoable { on: self.on().clone(), placement, before: current, left: UNDO_SECONDS };
+                *self = Frames::Undoable { on: self.on().clone(), placement, before: Box::new(current), left: UNDO_SECONDS };
                 Outcome::one(FramesEffect::Change(placement, Change::Settings(default)))
             }
             (Frames::Undoable { placement, before, .. }, FramesEvent::Undo) => {
-                let effect = FramesEffect::Change(*placement, Change::Settings(before.clone()));
+                let effect = FramesEffect::Change(*placement, Change::Settings((**before).clone()));
                 self.rest();
                 Outcome::one(effect)
             }

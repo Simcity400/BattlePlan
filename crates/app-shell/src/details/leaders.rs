@@ -6,6 +6,7 @@ use app_state::details::{DetailId, Details, Fit, Origin, Owner, Read, ReadKey, R
 use app_state::layout::{Countries, OptionValue, Placement, PlacementId, Reads as LayoutReads, TimeMode, ViewRef};
 use app_state::pages::Pages;
 use app_state::session::{Branch, Recording};
+use dashboard_engine::live::{Ask, Generation, Live, Refusal, WindowAsk};
 use dashboard_engine::store::{Read as _, Store};
 use native_land::detail::leaders::{
     AssignmentEntry, CommanderDossier, ExperienceRead, ServiceStartRead, TrainingRead, TraitsRead, build_dossier,
@@ -46,6 +47,7 @@ pub const TRY_AGAIN: &str = "Try again";
 pub const READING_DOSSIER: &str = BUSY;
 pub const NOT_BAKED: &str = "The commander’s dossier can’t be read until this campaign’s tables are built.";
 pub const OUTSIDE_BRANCH: &str = "This date is outside the shown history.";
+pub const NOT_ANSWERED: &str = "The recording’s reader gave no answer for this commander; try again.";
 pub const PIN_NO_CAMPAIGN: &str = "Open a campaign first: there is no recorded history to pin.";
 pub const PIN_HISTORY_CHANGED: &str = "The campaign history changed, so this commander cannot be pinned.";
 pub const PIN_NO_REFERENCE: &str = "That commander has no recorded reference to pin.";
@@ -192,6 +194,14 @@ enum HistoryRead {
     Failed(String),
 }
 
+pub enum Source<'a> {
+    Prepared(&'a Mutex<Store>),
+    Reader(&'a Live),
+}
+
+const TABLES: [&dataset::Descriptor; 3] = [&LEADER_CAREER, &LEADER_CHOICES, &LEADER_COMMAND_NAMES];
+const HISTORY: views::Scope = views::Scope { trailing: None, px: 0, zoom: None, log: None };
+
 fn read_table(store: &Mutex<Store>, descriptor: &'static dataset::Descriptor, hour: i32) -> TableRead {
     let instance = descriptor.instance(descriptor.defaults());
     let request = dashboard_engine::Request { source: 0, hour, generation: 0, serial: 0, window: None };
@@ -211,8 +221,7 @@ fn read_table(store: &Mutex<Store>, descriptor: &'static dataset::Descriptor, ho
 
 fn read_history(store: &Mutex<Store>, descriptor: &'static dataset::Descriptor, hour: i32) -> HistoryRead {
     let instance = descriptor.instance(descriptor.defaults());
-    let scope = views::Scope { trailing: None, px: 0, zoom: None, log: None };
-    let request = dashboard_engine::Request { source: 0, hour, generation: 0, serial: 0, window: Some(scope) };
+    let request = dashboard_engine::Request { source: 0, hour, generation: 0, serial: 0, window: Some(HISTORY) };
     let delivery = store.lock().unwrap_or_else(PoisonError::into_inner).read(&instance, &request);
     match delivery.found {
         dashboard_engine::Found::Reading { content: dashboard_engine::Content::Window(slice), .. } => HistoryRead::Ready(slice),
@@ -223,16 +232,50 @@ fn read_history(store: &Mutex<Store>, descriptor: &'static dataset::Descriptor, 
     }
 }
 
-pub fn read_dossier(store: &Mutex<Store>, subject: &str, hour: i32) -> Read<CommanderDossier> {
-    let career_state = match read_table(store, &LEADER_CAREER, hour) {
+fn refused(refusal: Refusal) -> Result<Arc<str>, TableRead> {
+    match refusal {
+        Refusal::Gap(gap) => Ok(gap.reason),
+        Refusal::Outside { .. } => Err(TableRead::Outside),
+        Refusal::Beyond { through } => Err(TableRead::Failed(format!("Hours after {through} are not recorded yet"))),
+        Refusal::Refused { detail, .. } => Err(TableRead::Failed(detail.to_string())),
+        Refusal::Cancelled | Refusal::Late | Refusal::Superseded => Err(TableRead::Failed(NOT_ANSWERED.to_owned())),
+    }
+}
+
+fn on_reader(live: &Live, hour: i32) -> ([TableRead; 3], HistoryRead) {
+    let generation = Generation::new(0);
+    let asks: Vec<Ask> = TABLES.iter().map(|descriptor| Ask { instance: descriptor.instance(descriptor.defaults()), at: live.at(hour), sort: None, rows: None }).collect();
+    let mut answers = live.answer(&asks, &generation).into_iter().map(|answer| match answer {
+        Ok(answer) => TableRead::Ready(answer.state),
+        Err(refusal) => refused(refusal).map_or_else(|read| read, |why| TableRead::Ready(Arc::new(dataset::State { missing: Some(why), ..dataset::State::default() }))),
+    });
+    let mut next = || answers.next().unwrap_or_else(|| TableRead::Failed(NOT_ANSWERED.to_owned()));
+    let tables = [next(), next(), next()];
+    let window = WindowAsk { instance: LEADER_COMMANDS.instance(LEADER_COMMANDS.defaults()), at: live.at(hour), scope: HISTORY };
+    let history = match live.windows(&[window], &generation).pop() {
+        Some(Ok(answer)) => HistoryRead::Ready(answer.slice),
+        Some(Err(refusal)) => match refused(refusal) {
+            Ok(why) => HistoryRead::Failed(why.to_string()),
+            Err(TableRead::Outside) => HistoryRead::Outside,
+            Err(TableRead::Failed(why)) => HistoryRead::Failed(why),
+            Err(TableRead::Ready(_) | TableRead::NotBaked) => HistoryRead::Failed(NOT_ANSWERED.to_owned()),
+        },
+        None => HistoryRead::Failed(NOT_ANSWERED.to_owned()),
+    };
+    (tables, history)
+}
+
+pub fn read_dossier(source: Source<'_>, subject: &str, hour: i32) -> Read<CommanderDossier> {
+    let ([career_read, choices_read, names_read], commands_read) = match source {
+        Source::Prepared(store) => (TABLES.map(|descriptor| read_table(store, descriptor, hour)), read_history(store, &LEADER_COMMANDS, hour)),
+        Source::Reader(live) => on_reader(live, hour),
+    };
+    let career_state = match career_read {
         TableRead::Ready(state) => state,
         TableRead::NotBaked => return Read::Failed(NOT_BAKED.to_owned()),
         TableRead::Outside => return Read::Missing(OUTSIDE_BRANCH.to_owned()),
         TableRead::Failed(why) => return Read::Failed(why),
     };
-    let choices_read = read_table(store, &LEADER_CHOICES, hour);
-    let commands_read = read_history(store, &LEADER_COMMANDS, hour);
-    let names_read = read_table(store, &LEADER_COMMAND_NAMES, hour);
 
     let choices_ref = match &choices_read {
         TableRead::Ready(state) => Some(Ok(state.as_ref())),
@@ -281,6 +324,7 @@ pub struct Held {
     rect: Rect,
     laid: Option<Laid>,
     drawn: Option<u64>,
+    reading: Option<(u64, Arc<Live>)>,
 }
 
 impl Held {
@@ -299,6 +343,7 @@ impl Held {
             rect: Rect::new(0.0, 0.0, 0.0, 0.0),
             laid: None,
             drawn: None,
+            reading: None,
         }
     }
 
@@ -381,6 +426,17 @@ impl Leaders {
             .rev()
             .find(|window| window.endpoint == DETAIL && matches!(window.from, Origin::Widget { placement: p, .. } if p == placement))
             .map(|window| window.id)
+    }
+
+    pub fn reading(&mut self, id: DetailId, branch: u64, made: impl FnOnce() -> Result<Arc<Live>, String>) -> Option<Result<Arc<Live>, String>> {
+        let held = self.held.get_mut(&id)?;
+        if let Some((kept, live)) = &held.reading
+            && *kept == branch
+        {
+            return Some(Ok(Arc::clone(live)));
+        }
+        held.reading = None;
+        Some(made().inspect(|live| held.reading = Some((branch, Arc::clone(live)))))
     }
 
     pub fn set_initial_follow(&mut self, id: DetailId, following: bool) {

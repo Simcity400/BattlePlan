@@ -496,6 +496,7 @@ pub(crate) const GATE: GateDesign = GateDesign {
         Pairing { name: "timeChart.markerMark", ink: Ink::Role(ColourRole::TextSecondary), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "timeChart.dateChipInk", ink: Ink::Role(ColourRole::TextPrimary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[(ColourRole::FillControl, 1.0)])], opacity: 1.0 },
         Pairing { name: "timeChart.hoverChipInk", ink: Ink::Role(ColourRole::MarkRing), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[(ColourRole::TextPrimary, 1.0)])], opacity: 1.0 },
+        Pairing { name: "timeChart.bandLabelInk", ink: Ink::Role(ColourRole::TextSecondary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "bars.rankInk", ink: Ink::Role(ColourRole::TextTertiary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowSelected, 1.0)])], opacity: 1.0 },
         Pairing { name: "bars.primaryInk", ink: Ink::Role(ColourRole::TextPrimary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowSelected, 1.0)])], opacity: 1.0 },
         Pairing { name: "bars.secondaryInk", ink: Ink::Role(ColourRole::TextSecondary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowSelected, 1.0)])], opacity: 1.0 },
@@ -1618,6 +1619,8 @@ pub struct MissingStyle {
     pub not_applicable_ink: ColourRole,
     pub hatch_line: ColourRole,
     pub hatch_ground: ColourRole,
+    pub cell_hatch_pitch: f32,
+    pub cell_hatch_min: f32,
 }
 
 impl MissingStyle {
@@ -1633,6 +1636,8 @@ impl MissingStyle {
             not_applicable_ink: ColourRole::TextTertiary,
             hatch_line: ColourRole::MissingHatch,
             hatch_ground: ColourRole::MissingFill,
+            cell_hatch_pitch: scale.px(3.0),
+            cell_hatch_min: scale.px(6.0),
         }
     }
 }
@@ -1676,6 +1681,8 @@ pub struct TableStyle {
     pub text_min_width: f32,
     pub text_max_width: f32,
     pub slim_width: f32,
+    pub column_min_width: f32,
+    pub column_max_width: f32,
     pub text_width: f32,
     pub wide_width: f32,
     pub action_width: f32,
@@ -1783,6 +1790,8 @@ impl TableStyle {
             text_min_width: scale.px(128.0),
             text_max_width: scale.px(340.0),
             slim_width: scale.px(48.0),
+            column_min_width: scale.px(40.0),
+            column_max_width: scale.px(1000.0),
             text_width: scale.px(150.0),
             wide_width: scale.px(220.0),
             action_width: scale.px(76.0),
@@ -1949,6 +1958,18 @@ pub struct TimeChartStyle {
     pub date_chip_ink: ColourRole,
     pub hover_chip_plate: ColourRole,
     pub hover_chip_ink: ColourRole,
+    pub band_opacity: f32,
+    pub band_alt_opacity: f32,
+    pub band_tint: ColourRole,
+    pub band_rule: ColourRole,
+    pub threshold_rule: ColourRole,
+    pub threshold_stroke: StrokeRole,
+    pub band_label_font: TypeRole,
+    pub band_label_ink: ColourRole,
+    pub band_label_pad_x: f32,
+    pub band_label_pad_y: f32,
+    pub band_label_min_height: f32,
+    pub overlay_stroke: StrokeRole,
 }
 
 impl TimeChartStyle {
@@ -2049,6 +2070,18 @@ impl TimeChartStyle {
             date_chip_ink: ColourRole::TextPrimary,
             hover_chip_plate: ColourRole::TextPrimary,
             hover_chip_ink: ColourRole::MarkRing,
+            band_opacity: 0.07,
+            band_alt_opacity: 0.035,
+            band_tint: ColourRole::TextPrimary,
+            band_rule: ColourRole::Hairline,
+            threshold_rule: ColourRole::Axis,
+            threshold_stroke: StrokeRole::Axis,
+            band_label_font: TypeRole::Micro,
+            band_label_ink: ColourRole::TextSecondary,
+            band_label_pad_x: scale.px(6.0),
+            band_label_pad_y: scale.px(3.0),
+            band_label_min_height: scale.px(16.0),
+            overlay_stroke: StrokeRole::SeriesFocus,
         }
     }
 }
@@ -3707,6 +3740,7 @@ pub struct ChromeStyle {
     pub popover_min_inner_width: f32,
     pub popover_initial_extent: f32,
     pub popover_inline_view_count: u32,
+    pub campaign_search_from_count: u32,
     pub time_popover_width: f32,
     pub view_popover_width: f32,
     pub sub_popover_max_height: f32,
@@ -4177,6 +4211,7 @@ impl ChromeStyle {
             popover_min_inner_width: scale.px(60.0),
             popover_initial_extent: scale.px(160.0),
             popover_inline_view_count: 3,
+            campaign_search_from_count: 6,
             time_popover_width: scale.px(296.0),
             view_popover_width: scale.px(172.0),
             sub_popover_max_height: scale.px(300.0),

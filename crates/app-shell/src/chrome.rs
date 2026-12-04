@@ -132,8 +132,10 @@ pub enum Act {
     PickTheme,
     PickImage,
     PickExport(app_state::settings::Theme),
+    ListFonts,
     CopyDiagnostics,
     CopyText(String),
+    RefreshVisualMods,
     CloseDetail,
     CloseIconMenu,
     ActivateWidget { placement: app_state::layout::PlacementId, key: scene_marks::Key, stamp: u64 },
@@ -158,6 +160,7 @@ pub struct Shown<'a> {
     pub map: Option<&'a app_state::map::MapView>,
     pub map_refused: Option<&'a str>,
     pub map_loading: bool,
+    pub map_tile: Option<egui::Rect>,
     pub grid_height: f32,
     pub semantics: &'a [crate::access::Frame],
     pub spots: &'a [Spot],
@@ -172,6 +175,7 @@ pub struct Shown<'a> {
     pub draft_refused: &'a crate::settings_page::DraftRefused,
     pub detail: Option<&'a FailureDetail>,
     pub icon_menu: Option<&'a crate::popovers::IconMenu>,
+    pub fonts: Option<&'a [scene_text::InstalledFamily]>,
     pub pointer: Option<egui::Pos2>,
     pub announcement: Option<&'a str>,
     pub map_access: Option<crate::access::MapTree<'a>>,
@@ -180,6 +184,13 @@ pub struct Shown<'a> {
     pub prepared: Option<f32>,
     pub recording: Option<&'a crate::io::Reader>,
     pub export: crate::export::dialog::Shown<'a>,
+    pub map_inputs: crate::map_gear::Inputs<'a>,
+}
+
+pub struct PopOutShown<'a> {
+    pub map: Option<&'a app_state::map::MapView>,
+    pub loading: bool,
+    pub access: Option<crate::access::MapTree<'a>>,
 }
 
 #[derive(Clone, Debug)]
@@ -319,6 +330,11 @@ impl Chrome {
         self.kit = Kit::new(tokens, styles, reduced);
     }
 
+    pub fn refont(&mut self, families: &scene_text::Families) {
+        let catalogue = families.iter().any(Option::is_some).then(scene_text::Catalogue::system);
+        self.ctx.set_fonts(crate::style::fonts_for(families, catalogue.as_deref()));
+    }
+
     pub fn kit(&self) -> &Kit {
         &self.kit
     }
@@ -419,7 +435,7 @@ impl Chrome {
             let analytics = app.location() == Location::Analytics && app.campaigns().shown().is_some();
             let empty_analytics = analytics && app.pages().placements().is_empty();
             let response = egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| match app.location() {
-                Location::Settings(section) => crate::settings_page::page(ui, &kit, app, section, (shown.diagnostics, shown.draft_refused), drafts, &mut acts),
+                Location::Settings(section) => crate::settings_page::page(ui, &kit, app, section, (shown.diagnostics, shown.draft_refused, &shown.map_inputs, shown.fonts), drafts, &mut acts),
                 Location::Analytics if analytics => {
                     let editing = crate::arrange::editing(app).is_some();
                     if empty_analytics {
@@ -430,6 +446,9 @@ impl Chrome {
                         central = rect;
                         scroll = offset;
                         crate::access::join(ui, shown.semantics, pixels_per_point * zoom, editing, &mut acts);
+                        if let Some(tile) = shown.map_tile {
+                            kit.busy(ui, tile);
+                        }
                     }
                     crate::access::windows(ui, shown.details, pixels_per_point * zoom, &mut acts);
                 }
@@ -443,7 +462,7 @@ impl Chrome {
             }
             let ctx = ui.ctx().clone();
             if analytics {
-                let chooser = crate::arrange::CountryChooser { list: shown.header.map_or(&[][..], |header| &header.list), flags: shown.country_flags, rows: shown.row_choices };
+                let chooser = crate::arrange::CountryChooser { list: shown.header.map_or(&[][..], |header| &header.list), flags: shown.country_flags, rows: shown.row_choices, shown: shown.header.and_then(|header| header.chosen.as_ref().or(header.player.as_ref())).map(|country| country.tag.as_str()) };
                 crate::arrange::overlays(&ctx, &kit, app, shown.spots, central, shown.cells.as_ref(), shown.unavailable, &chooser, shown.icon_menu, shown.pointer, &mut acts);
                 if crate::arrange::editing(app).is_none() {
                     for (at, (tip, anchor)) in shown.tooltips.iter().enumerate() {
@@ -462,7 +481,7 @@ impl Chrome {
                 crate::details::aircraft::popover(&ctx, &kit, camera, aircraft, &mut acts);
             }
             if let Some(detail) = shown.detail {
-                detail_modal(&ctx, &kit, detail, &mut acts);
+                detail_modal(&ctx, &kit, (detail, shown.app.settings().value().typography.word_wrap), &mut acts);
             }
             crate::export::dialog::draw(&ctx, &kit, app, &shown.export, &mut acts);
             if let Some(text) = shown.announcement {
@@ -509,6 +528,50 @@ impl Chrome {
         let repaint = output.viewport_output.get(&egui::ViewportId::ROOT).map(|root| root.repaint_delay).filter(|delay| *delay < std::time::Duration::MAX).map(|delay| delay.as_secs_f64());
         self.causes = self.ctx.repaint_causes().iter().map(|cause| cause.to_string()).collect();
         Out { acts, scroll, central, typing, repaint, platform: output.platform_output }
+    }
+
+    pub fn run_popout(&mut self, shown: &PopOutShown<'_>, events: Vec<egui::Event>, size: crate::shell::Pixels, pixels_per_point: f32, focused: bool) -> Out {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size[0] as f32, size[1] as f32) / pixels_per_point);
+        let mut raw = egui::RawInput { screen_rect: Some(screen), focused, events, ..Default::default() };
+        let viewport = raw.viewports.entry(egui::ViewportId::ROOT).or_default();
+        viewport.native_pixels_per_point = Some(pixels_per_point);
+        viewport.inner_rect = Some(screen);
+        viewport.focused = Some(focused);
+        let kit = self.kit.clone();
+        let mut acts = Vec::new();
+        let output = self.ctx.run_ui(raw, |ui| {
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| match shown.map {
+                Some(app_state::map::MapView::Failed { why, .. }) => {
+                    if kit_ui::empty_state(
+                        ui,
+                        &kit,
+                        egui::Id::new("pop-out map failed"),
+                        kit_ui::EmptyState { icon: crate::icons::Icon::Alert, title: crate::map::COULD_NOT_OPEN, detail: why, action: Some((None, TRY_AGAIN)), error: true, dashed: false },
+                    ) {
+                        acts.push(Act::RetryMap);
+                    }
+                }
+                Some(app_state::map::MapView::Creating { .. }) | None => {
+                    kit_ui::empty_state(
+                        ui,
+                        &kit,
+                        egui::Id::new("pop-out map creating"),
+                        kit_ui::EmptyState { icon: crate::icons::Icon::Map, title: OPENING, detail: OPENING_DETAIL, action: None, error: false, dashed: false },
+                    );
+                }
+                Some(_) => {
+                    crate::access::graft(ui, shown.access.as_ref(), &mut acts);
+                    if shown.loading {
+                        kit.busy(ui, ui.max_rect());
+                    }
+                }
+            });
+        });
+        let primitives = self.ctx.tessellate(output.shapes, output.pixels_per_point);
+        self.textures.append(output.textures_delta);
+        self.painting = Some((primitives, egui_wgpu::ScreenDescriptor { size_in_pixels: size, pixels_per_point: output.pixels_per_point }));
+        let repaint = output.viewport_output.get(&egui::ViewportId::ROOT).map(|root| root.repaint_delay).filter(|delay| *delay < std::time::Duration::MAX).map(|delay| delay.as_secs_f64());
+        Out { acts, scroll: 0.0, central: screen, typing: None, repaint, platform: output.platform_output }
     }
 
     pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder) -> Vec<wgpu::CommandBuffer> {
@@ -923,6 +986,7 @@ fn sidebar_frame(ui: &mut egui::Ui, kit: &Kit, full: egui::Rect, side: &mut Side
     if ui.put(gear, |ui: &mut egui::Ui| crate::icons::button(ui, kit, crate::icons::Icon::Settings, c.gear_size, c.gear_glyph_size, SETTINGS, true)).clicked() {
         acts.push(Act::app(AppEvent::Go(Location::Settings(app_state::app::Section::Folders))));
     }
+    crate::update_entry::draw(ui, kit, gear.translate(egui::vec2(c.gear_size + c.button_gap, 0.0)), app, acts);
     if !side.peeking {
         rail(ui, kit, full, app, acts);
     }
@@ -1453,7 +1517,15 @@ fn header(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, slider_min_width: f32
                 acts.push(Act::App(Box::new(AppEvent::ExportOf(app_state::export::Target::Page(app.pages().shown().clone())))));
             }
         }
+        if app.location() == Location::Map && app.campaigns().shown().is_some() {
+            crate::map_gear::gear(ui, kit, app, &shown.map_inputs, acts);
+        }
+        let controlled = matches!(app.map_place(), Some(app_state::map::MapSurface::Page | app_state::map::MapSurface::PopOut));
+        if app.location() == Location::Map && controlled && shown.map.is_some() {
+            crate::map_controls::popout(ui, kit, app, acts);
+        }
         if app.location() == Location::Map
+            && controlled
             && let Some(app_state::map::MapView::Ready { camera, .. }) = shown.map
         {
             crate::map_controls::camera(ui, kit, camera, acts);
@@ -1553,8 +1625,30 @@ fn transport(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, medium: bool, narr
         narrow,
     };
     let mut chosen = Vec::new();
-    playback(ui, kit, &state, &mut |ui| history(ui, kit, app, &mut chosen), acts);
+    playback(ui, kit, &state, &mut |ui| {
+        history(ui, kit, app, &mut chosen);
+        mute(ui, kit, app, &mut chosen);
+    }, acts);
     acts.extend(chosen);
+}
+
+pub const MUTE: &str = "Mute map audio";
+pub const UNMUTE: &str = "Unmute map audio";
+pub const MUTE_FAILED: &str = "Couldn’t change map audio";
+
+fn mute(ui: &mut egui::Ui, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
+    let c = &kit.c;
+    let settings = app.settings().value();
+    let muted = settings.map.muted;
+    let label = if muted { UNMUTE } else { MUTE };
+    let failed = app.settings().status() == app_state::document::WriteStatus::Failed && app.settings().disk().map.muted != muted;
+    let tip = if failed { format!("{label} · {MUTE_FAILED}") } else { label.to_owned() };
+    let response = crate::icons::button(ui, kit, if muted { crate::icons::Icon::VolumeOff } else { crate::icons::Icon::Volume }, c.icon_button_size, c.toolbar_icon_size, label, true);
+    if kit_ui::on_hover_tooltip(response, kit, &tip, true).clicked() {
+        let mut next = settings.clone();
+        next.map.muted = !muted;
+        acts.push(Act::app(AppEvent::Settings(next)));
+    }
 }
 
 fn history(ui: &mut egui::Ui, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
@@ -2126,6 +2220,12 @@ fn notices(ui: &mut egui::Ui, shown: &Shown<'_>, kit: &Kit, acts: &mut Vec<Act>)
         let dismiss = (notice.dismissal != app_state::notice::Dismissal::BySender).then(|| (DISMISS, Act::app(AppEvent::Notice(app_state::notice::NoticeEvent::Dismiss(notice.about.clone())))));
         lines.push((notice.text.clone(), Severity::Warning, dismiss));
     }
+    if let app_state::map::Window::Failed { why } = app.popout().state() {
+        lines.push((format!("{}: {why}", crate::map::POPOUT_STOPPED), Severity::Error, Some((TRY_AGAIN, Act::app(AppEvent::PopOut(app_state::map::PopOutEvent::Retry))))));
+    }
+    if let Some(why) = app.popout().refused() {
+        lines.push((format!("{}: {why}", crate::map::NOT_MOVED), Severity::Error, Some((TRY_AGAIN, Act::app(AppEvent::PopOut(app_state::map::PopOutEvent::Retry))))));
+    }
     if let Some(why) = failed_write(app.settings().state()) {
         lines.push((format!("Couldn’t save your settings: {why}"), Severity::Error, Some((TRY_AGAIN, Act::app(AppEvent::SettingsWrite(app_state::document::SaveEvent::Retry))))));
     }
@@ -2209,6 +2309,19 @@ fn empty_analytics_page(ui: &mut egui::Ui, kit: &Kit, editing: bool, acts: &mut 
     }
 }
 
+pub fn map_plate(ui: &mut egui::Ui, kit: &Kit, at: app_state::map::MapSurface, acts: &mut Vec<Act>) {
+    let (title, action) = crate::popout::plate(at);
+    let pressed = kit_ui::empty_state(
+        ui,
+        kit,
+        egui::Id::new("map plate"),
+        kit_ui::EmptyState { icon: crate::icons::Icon::Map, title, detail: "", action: action.map(|label| (None, label)), error: false, dashed: false },
+    );
+    if pressed && let Some(event) = crate::popout::plate_act(at, None) {
+        acts.push(Act::app(event));
+    }
+}
+
 fn map_refused_note(ui: &mut egui::Ui, kit: &Kit, refused: &str) {
     ui.label(kit.text(refused, TypeRole::Body, kit.c.quiet_ink));
 }
@@ -2242,7 +2355,13 @@ fn page(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
         }
         return;
     }
+    let elsewhere = app.map_place().filter(|at| *at != app_state::map::MapSurface::Page);
     match app.location() {
+        Location::Map if elsewhere.is_some() => {
+            if let Some(at) = elsewhere {
+                map_plate(ui, kit, at, acts);
+            }
+        }
         Location::Map => match shown.map {
             Some(app_state::map::MapView::Failed { why, .. }) => {
                 if kit_ui::empty_state(
@@ -2320,12 +2439,11 @@ fn page(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
     }
 }
 
-fn detail_modal(ctx: &egui::Context, kit: &Kit, detail: &FailureDetail, acts: &mut Vec<Act>) {
+fn detail_modal(ctx: &egui::Context, kit: &Kit, (detail, wrap): (&FailureDetail, bool), acts: &mut Vec<Act>) {
     kit_ui::modal(ctx, kit, "failure details", |ui| {
         kit_ui::heading(ui, kit, &format!("{} · {FAILURE_DETAILS}", detail.title));
-        let mut text = detail.detail.as_str();
         egui::ScrollArea::vertical().id_salt("failure details text").max_height(kit.c.picker_height).show(ui, |ui| {
-            ui.add(egui::TextEdit::multiline(&mut text).font(egui::TextStyle::Monospace).desired_width(f32::INFINITY));
+            crate::settings_page::report(ui, kit, wrap, &detail.detail, egui::Id::new("failure details report"));
         });
         ui.horizontal(|ui| {
             if kit_ui::button(ui, kit, Kind::Primary, Size::Regular, COPY_DETAILS).clicked() {
@@ -2415,12 +2533,13 @@ mod tests {
         assert_eq!(widths, [reset as u16], "a double-click puts the sidebar back to its default width: {twice:?}");
     }
 
-    fn empty_shown<'a>(app: &'a App, empty: &'a BTreeMap<Arc<str>, egui::TextureId>, unavailable: &'a BTreeMap<ViewRef, String>, refused: &'a crate::settings_page::DraftRefused) -> Shown<'a> {
+    fn empty_shown<'a>(app: &'a App, empty: &'a BTreeMap<Arc<str>, egui::TextureId>, unavailable: &'a BTreeMap<ViewRef, String>, refused: &'a crate::settings_page::DraftRefused, map_inputs: crate::map_gear::Inputs<'a>) -> Shown<'a> {
         Shown {
             app,
             map: None,
             map_refused: None,
             map_loading: false,
+            map_tile: None,
             grid_height: 0.0,
             semantics: &[],
             spots: &[],
@@ -2435,6 +2554,7 @@ mod tests {
             draft_refused: refused,
             detail: None,
             icon_menu: None,
+            fonts: None,
             pointer: None,
             announcement: None,
             map_access: None,
@@ -2443,6 +2563,7 @@ mod tests {
             prepared: None,
             recording: None,
             export: crate::export::dialog::Shown::default(),
+            map_inputs,
         }
     }
 
@@ -2453,7 +2574,8 @@ mod tests {
         let app = test_app(232);
         assert!(app.folders().game.is_none(), "the test starts with no game folder");
         let (empty, unavailable, refused) = (BTreeMap::new(), BTreeMap::new(), crate::settings_page::DraftRefused::default());
-        let shown = empty_shown(&app, &empty, &unavailable, &refused);
+        let (game, mods) = (crate::map_settings::GameSettings::default(), crate::map_mods::Mods::default());
+        let shown = empty_shown(&app, &empty, &unavailable, &refused, crate::map_gear::Inputs { game: &game, countries: &[], mods: &mods });
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(232.0, 700.0));
         let frame = |events: Vec<egui::Event>| {
             let (mut search, mut acts) = (String::new(), Vec::new());
@@ -2478,7 +2600,8 @@ mod tests {
         let kit = Kit::new(&styled.tokens, &styled.styles, true);
         let app = test_app(232);
         let (empty, unavailable, refused) = (BTreeMap::new(), BTreeMap::new(), crate::settings_page::DraftRefused::default());
-        let shown = empty_shown(&app, &empty, &unavailable, &refused);
+        let (game, mods) = (crate::map_settings::GameSettings::default(), crate::map_mods::Mods::default());
+        let shown = empty_shown(&app, &empty, &unavailable, &refused, crate::map_gear::Inputs { game: &game, countries: &[], mods: &mods });
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0));
         let frame = |time: f64, at: egui::Pos2| {
             let mut search = String::new();

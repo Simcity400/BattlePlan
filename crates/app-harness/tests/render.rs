@@ -182,7 +182,7 @@ fn full() -> Placement {
 
 fn word(text: &TextSystem, s: &str) -> Build {
     let mut b = SceneBuilder::new();
-    b.text(Key::of("word"), Point::new(20.0, 40.0), &text.shape(s, &scene_style::TypeStyle { size: 12.0, line_height: 16.0, weight: 400, tracking: 0.0, tabular: false }, None), Color::hex(0x161a21));
+    b.text(Key::of("word"), Point::new(20.0, 40.0), &text.shape(s, &scene_style::TypeStyle { size: 12.0, line_height: 16.0, weight: 400, tracking: 0.0, tabular: false, family: scene_style::TypeFamily::Interface }, None), Color::hex(0x161a21));
     b.finish()
 }
 
@@ -676,7 +676,7 @@ fn an_unknown_glyph_id_is_refused_and_caches_no_blank_for_the_id_assigned_later(
     let text = Arc::new(TextSystem::bundled_only());
     let other = Arc::new(TextSystem::bundled_only());
     let t = tokens(Mode::Dark);
-    let _ = text.shape("A", &scene_style::TypeStyle { size: 12.0, line_height: 16.0, weight: 400, tracking: 0.0, tabular: false }, None);
+    let _ = text.shape("A", &scene_style::TypeStyle { size: 12.0, line_height: 16.0, weight: 400, tracking: 0.0, tabular: false, family: scene_style::TypeFamily::Interface }, None);
     let mut off = offscreen(&gpu, &t, GlassTier::Full, &text);
     let early = off.renderer.add_widget(full()).expect("a widget handle");
     let mut s = Scene::new();
@@ -835,7 +835,7 @@ fn a_patch_shaped_by_another_text_system_is_refused() {
     let gpu = gpu();
     let bound = Arc::new(TextSystem::bundled_only());
     let other = Arc::new(TextSystem::bundled_only());
-    let body = scene_style::TypeStyle { size: 12.0, line_height: 16.0, weight: 400, tracking: 0.0, tabular: false };
+    let body = scene_style::TypeStyle { size: 12.0, line_height: 16.0, weight: 400, tracking: 0.0, tabular: false, family: scene_style::TypeFamily::Interface };
     let a = bound.shape("A", &body, None).glyphs[0].id;
     let b = other.shape("B", &body, None).glyphs[0].id;
     let t = tokens(Mode::Dark);
