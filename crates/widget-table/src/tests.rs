@@ -1836,7 +1836,7 @@ fn a_log_does_not_reuse_the_order_of_a_keyed_table_with_an_equal_spec() {
     let make = |log: bool| {
         let mut t = if log { TableBuilder::log(5, None) } else { TableBuilder::new(5) };
         if !log {
-            t.by_date(true).product_order();
+            t.by_date(true).product_order().bars(BarsMode::Off);
         }
         let n = t.text("n", "Event").id();
         t.row("A").label(n, "First");
