@@ -191,6 +191,17 @@ fn panicked(job: &'static str, why: String, then: Done) -> Done {
     Done::Panicked { job, why, then: Box::new(then) }
 }
 
+pub fn rewritten(readers: &BTreeMap<Role, Arc<Reader>>, campaigns: &app_state::session::Campaigns) -> VecDeque<AppEvent> {
+    readers
+        .iter()
+        .filter(|(_, reader)| reader.superseded())
+        .filter_map(|(role, reader)| match campaigns.slot(*role).map(app_state::session::Slot::state) {
+            Some(Campaign::Open { recording, moving: None, lost: false, following: None, .. }) if recording.revision == reader.revision() => Some(AppEvent::Campaign(*role, CampaignEvent::Superseded { revision: recording.revision.clone(), hour: None })),
+            _ => None,
+        })
+        .collect()
+}
+
 pub struct FrameInput {
     pub dt: f64,
     pub redraw: bool,
@@ -1051,6 +1062,7 @@ impl Shell {
             self.drain([AppEvent::Visible(true)].into());
         }
         self.replies();
+        self.follow_rewritten();
         self.dashboard.offer();
         let rested = self.rested();
         self.drain([rested].into());
@@ -2072,7 +2084,7 @@ impl Shell {
                         Ok(held) => dashboard_base::stamps::first_span("first live answer", || io::deliver_live(&held, &live, &wanted)),
                         Err(why) => unread(&live, &why),
                     };
-                    Done::Delivered { generation, ask, deliveries }
+                    Done::Delivered { generation, ask, deliveries: io::answered(&reader, deliveries) }
                 }, failed);
                 ask
             });
@@ -3813,6 +3825,10 @@ impl Shell {
                     Done::Opened { role, token, result: result.map(Box::new) }
                 }, move |why| Done::Opened { role, token, result: Err(why) });
             }
+            AppEffect::Campaign(role, CampaignEffect::Follow { token, path, joins }) => {
+                let cache = self.folders.data.clone();
+                self.pool.run(move || Done::Opened { role, token, result: io::reopen(&path, &cache, &joins).map(Box::new) }, move |why| Done::Opened { role, token, result: Err(why) });
+            }
             AppEffect::Campaign(role, CampaignEffect::Release { recording }) => {
                 if self.readers.remove(&role).is_some() {
                     self.counts.readers_released += 1;
@@ -3947,18 +3963,32 @@ impl Shell {
         self.updates.poll_close_requests(&mut self.app, &mut self.exit);
     }
 
+    fn follow_rewritten(&mut self) {
+        if *self.app.leaving() != app_state::leaving::Leaving::Staying {
+            return;
+        }
+        let rewritten = rewritten(&self.readers, self.app.campaigns());
+        if !rewritten.is_empty() {
+            self.drain(rewritten);
+        }
+    }
+
     fn reply(&mut self, done: Done) {
         let mut queue = VecDeque::new();
         match done {
             Done::Opened { role, token, result: Ok(opened) } => {
                 let (recording, reader) = *opened;
                 let reader = Arc::new(reader);
+                let followed = self.app.campaigns().slot(role).is_some_and(|slot| matches!(slot.state(), Campaign::Open { following: Some(following), .. } if following.token == token));
                 let previous = self.readers.insert(role, Arc::clone(&reader));
                 let stale = self.step(AppEvent::Campaign(role, CampaignEvent::Opened { token, recording }), &mut queue);
                 let open = self.app.campaigns().slot(role).is_some_and(|slot| matches!(slot.state(), Campaign::Open { .. }));
                 let held = self.readers.get(&role).is_some_and(|held| Arc::ptr_eq(held, &reader));
                 if stale.is_none() && open && held {
                     self.counts.readers_opened += 1;
+                    if followed && previous.is_some() {
+                        self.counts.readers_released += 1;
+                    }
                 } else {
                     self.counts.readers_stale += 1;
                     if held {
@@ -4119,7 +4149,7 @@ impl Shell {
                 if self.countries_asked.as_ref() == Some(&scope) {
                     self.countries_asked = None;
                 }
-                let current = self.readers.get(&scope.role).is_some_and(|reader| scope.reader.ptr_eq(&Arc::downgrade(reader)));
+                let current = self.readers.get(&scope.role).is_some_and(|reader| scope.reader.ptr_eq(&Arc::downgrade(reader)) && !reader.superseded());
                 match result {
                     _ if !current => {}
                     Ok(list) => {

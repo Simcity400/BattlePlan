@@ -26,7 +26,7 @@ fn requests(effects: &[AppEffect]) -> Vec<(Request, Token)> {
     effects
         .iter()
         .filter_map(|effect| match effect {
-            AppEffect::Campaign(role, CampaignEffect::Open { token, .. } | CampaignEffect::Check { token, .. }) => Some((Request::Campaign { role: *role }, *token)),
+            AppEffect::Campaign(role, CampaignEffect::Open { token, .. } | CampaignEffect::Check { token, .. } | CampaignEffect::Follow { token, .. }) => Some((Request::Campaign { role: *role }, *token)),
             AppEffect::CheckFolders { token, .. } => Some((Request::Folders, *token)),
             AppEffect::Bake(BakeEffect::Spawn { token, .. }) => Some((Request::Bake, *token)),
             AppEffect::Bake(BakeEffect::Rebake { token, .. }) => Some((Request::Rebuild, *token)),

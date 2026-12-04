@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::cell::{Cell, ColumnKind};
 use crate::directory::{
@@ -20,6 +21,7 @@ pub struct RecordingFile {
     revision: Revision,
     root: Root,
     runs: Vec<RunRef>,
+    superseded: AtomicBool,
 }
 
 impl RecordingFile {
@@ -30,7 +32,7 @@ impl RecordingFile {
         check(&header)?;
         let (footer, root) = last_footer(&*read)?;
         let root = Root::decode(&root)?;
-        let mut file = RecordingFile { read, revision: Revision { number: root.revision, length: footer.end, root: footer.digest }, root, runs: Vec::new() };
+        let mut file = RecordingFile { read, revision: Revision { number: root.revision, length: footer.end, root: footer.digest }, root, runs: Vec::new(), superseded: AtomicBool::new(false) };
         let mut runs = match file.root.finished {
             Some(extent) => decode_run_list(&file.section(&extent)?)?,
             None => Vec::new(),
@@ -67,9 +69,16 @@ impl RecordingFile {
 
     fn held<T>(&self, read: Result<T, Refused>) -> Result<T, Refused> {
         match read {
-            Err(Refused::Damaged { .. } | Refused::Io { .. }) if !self.still_holds() => Err(Refused::Superseded { revision: self.revision.number }),
+            Err(Refused::Damaged { .. } | Refused::Io { .. }) if !self.still_holds() => {
+                self.superseded.store(true, Ordering::Release);
+                Err(Refused::Superseded { revision: self.revision.number })
+            }
             read => read,
         }
+    }
+
+    pub fn superseded(&self) -> bool {
+        self.superseded.load(Ordering::Acquire)
     }
 
     pub fn still_holds(&self) -> bool {

@@ -125,6 +125,10 @@ impl Reader {
         self.inner.revision
     }
 
+    pub fn superseded(&self) -> bool {
+        self.inner.source.file().is_some_and(RecordingFile::superseded)
+    }
+
     pub fn facts(&self) -> &Facts {
         self.inner.source.facts()
     }
