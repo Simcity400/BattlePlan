@@ -391,7 +391,7 @@ fn a_log_read_prints_the_occurrences_born_in_the_hours_asked_as_known_at_the_las
 
 fn refused(args: &[&str]) -> super::Refused {
     let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
-    match super::command(&args, &mut Vec::new()) {
+    match super::command(&args, &mut Vec::new(), &mut Vec::new()) {
         Ok(()) => panic!("{args:?} was refused"),
         Err(refused) => refused,
     }
