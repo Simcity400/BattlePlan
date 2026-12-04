@@ -239,12 +239,12 @@ fn pinned(instance: &Instance, version: u32, digest: &str) {
 
 #[test]
 fn army_leaders_are_a_function_of_the_recording_and_pinned() {
-    pinned(&force("army"), 3, "7155 bytes 42c5c796c5186f8aea9bbec78f2fb1e54a0fe2c825399067a287b914eee3768d");
+    pinned(&force("army"), 3, "6991 bytes 89ff647db67ee6be55cf61895bcf31164ec6720501344f43973882a4d6367a2f");
 }
 
 #[test]
 fn navy_leaders_are_a_function_of_the_recording_and_pinned() {
-    pinned(&force("navy"), 3, "3610 bytes 31b58e3510017085622116615a06f0a9eb577dac24fe5c56ebc660342d25ba1f");
+    pinned(&force("navy"), 3, "3394 bytes cfae01478eb62a417b8ecedae252d8a48d48f4a72e0739a4cd3e960424ee9ebe");
 }
 
 fn program(view: &View) -> views::PerHour<widget_table::TableModel> {

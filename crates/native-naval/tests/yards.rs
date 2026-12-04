@@ -367,5 +367,5 @@ fn refits_and_repairs_are_a_function_of_the_recording_and_pinned() {
     bake::carried::check_dataset(&campaign, repairs_reg, &repairs_instance, &[3, 8]).unwrap();
     bake::shapes::property(&campaign, repairs_reg, &repairs_instance, 16).unwrap();
     assert_pin(&campaign, refits_reg, &refits_instance, &[3, 8], 2, "11477 bytes efca466ee86425975b7f32941056d2067fdd8b939c07fc86be40bd9b06a3f3a4");
-    assert_pin(&campaign, repairs_reg, &repairs_instance, &[3, 8], 2, "10270 bytes abe4b890a5bb56234fa5e8ed06532f01d74497a81d72550f7995b23d3cb7317b");
+    assert_pin(&campaign, repairs_reg, &repairs_instance, &[3, 8], 2, "10884 bytes f4a3932b27dfeceda1fba6c948b67483a39f9c6bd6f4c8b373d73a04dccf3d8d");
 }

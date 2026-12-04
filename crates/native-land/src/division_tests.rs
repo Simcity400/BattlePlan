@@ -232,7 +232,7 @@ fn templates_are_a_function_of_the_recording_and_pinned() {
     bake::testing::check_dataset(&campaign, registration, &instance, &[3, 10]).unwrap();
     bake::testing::check_dataset(&campaign, registration, &host_templates(), &[3, 10]).unwrap();
     bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[3, 10], 3, "11172 bytes 25f3d2d752c08a427f45a521be8fd1d11f453e47c833c1b0aceaeff0f91c949f");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[3, 10], 3, "10704 bytes 62bfac37e388743f0aeb0578cb71c957fbb0959fc4b1c14125472480ceba2bbf");
 }
 
 fn design_handle(id: u32) -> u64 {

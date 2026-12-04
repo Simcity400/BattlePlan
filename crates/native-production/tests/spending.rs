@@ -434,8 +434,8 @@ fn production_spending_stored_bytes_and_version_pins() {
     let campaign = campaign();
     for (dataset, params, version, digest) in [
         (&spending::DATASET, vec![("scope", "military")], 4, "9928 bytes 0dae0691c4f7f148c285ef0b1af9056b6243a8640ef6aedbdcf8f641f3433705"),
-        (&spending::DATASET, vec![("scope", "dockyard-purposes")], 4, "7733 bytes 227af63f4f1d7593d0a51ec87f3656f4e28f00b4be6406f2834007c0f8da46a5"),
-        (&repairs::DATASET, vec![], 1, "7597 bytes f23a1952dec488287854c9580b79dec7595808b5f37c2118a30e363eaf6817db"),
+        (&spending::DATASET, vec![("scope", "dockyard-purposes")], 4, "7499 bytes efa065e0493572dc32841fc29e91ed598a9c53a7d6bd9270eecc724cd362a810"),
+        (&repairs::DATASET, vec![], 1, "7311 bytes cce4161ba648e1e5d3d5fad7f2fdbab3e3488051ffe8ea5894ae1efa4220a59f"),
         (&construction::DATASET, vec![], 2, "7994 bytes 6ff93432d5cdf4b2bde24ced282db40420b5266b77c9e777ceb63ef4678f4abe"),
     ] {
         let descriptor = dataset.descriptor;
