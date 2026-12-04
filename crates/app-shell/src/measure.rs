@@ -919,7 +919,7 @@ pub fn catalogue(shell: &Shell, path: &Path) -> Result<(), String> {
                 .options
                 .iter()
                 .map(|option| {
-                    let kind = match option.kind {
+                    let kind = match option.kind.plain() {
                         views::OptionKind::Choice { .. } => "choice",
                         views::OptionKind::Toggle { .. } => "toggle",
                         views::OptionKind::Count { .. } => "count",
@@ -928,6 +928,7 @@ pub fn catalogue(shell: &Shell, path: &Path) -> Result<(), String> {
                         views::OptionKind::Countries => "countries",
                         views::OptionKind::Row(_) => "row",
                         views::OptionKind::Rows(_) => "rows",
+                        views::OptionKind::Shown { kind, .. } => unreachable!("{kind:?} is plain"),
                     };
                     json!({ "name": option.name, "kind": kind })
                 })

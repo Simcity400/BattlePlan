@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use views::common::{COUNTRIES, FOLLOW, TOP, countries};
 use views::series::{self, HOLDERS, Lines, Look};
-use views::{Beside, Family, Gain, OptionKind, OptionSpec, Options, Param, Program, Read, Slice, Stepping, View};
+use views::{Beside, Family, Gain, OptionKind, OptionSpec, Options, Param, Program, Read, Slice, Stepping, View, When};
 use widget_bars::{Bind, Parts};
 use widget_core::Format;
 use widget_core::model::Valid;
@@ -35,7 +35,7 @@ pub const NOTE: &str = "Counted when the game lists a sinking; a country is name
 pub const SPLIT: OptionSpec = OptionSpec {
     name: "split",
     label: "Split bars by kind",
-    kind: OptionKind::Toggle { default: false },
+    kind: OptionKind::Toggle { default: false }.shown_when(When::equal(KIND.name, "both")),
 };
 
 const LINES_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, KIND, ATTRIBUTION, PERIOD, views::chart::follow(true), views::chart::days(14), views::chart::END_LABELS, views::chart::FROM, views::chart::TO, views::chart::LOG];

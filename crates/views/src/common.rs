@@ -3,12 +3,33 @@ use std::sync::Arc;
 use widget_bars::Bind;
 use widget_core::model::{RowKey, Table};
 
-use crate::{OptionKind, OptionSpec, Options};
+use crate::{CountryScope, OptionKind, OptionSpec, Options, When};
 
 pub const TOP: OptionSpec = OptionSpec { name: "top", label: "Countries shown", kind: OptionKind::Count { min: 1, max: 1_500, default: Some(10) } };
 pub const FOLLOW: OptionSpec = OptionSpec { name: "follow", label: "Always show", kind: OptionKind::Country };
 pub const COUNTRIES: OptionSpec = OptionSpec { name: "countries", label: "Countries", kind: OptionKind::Countries };
 pub const COUNTRY: OptionSpec = OptionSpec { name: "country", label: "Country", kind: OptionKind::Country };
+
+pub const SELECTED: &str = "selected";
+pub const EVERY: &str = "every";
+pub const CHOSEN: &str = "chosen";
+pub const SCOPE: OptionSpec = OptionSpec {
+    name: "scope",
+    label: "Countries",
+    kind: OptionKind::Choice { choices: &[(SELECTED, "Selected country"), (EVERY, "Every country"), (CHOSEN, "Chosen countries")], default: SELECTED },
+};
+pub const SCOPED_COUNTRY: OptionSpec = OptionSpec { kind: COUNTRY.kind.shown_when(When::equal(SCOPE.name, SELECTED)), ..COUNTRY };
+pub const SCOPED_COUNTRIES: OptionSpec = OptionSpec { label: "Chosen countries", kind: COUNTRIES.kind.shown_when(When::equal(SCOPE.name, CHOSEN)), ..COUNTRIES };
+
+pub fn scope<'o>(options: &'o Options, choose: &str) -> Result<CountryScope<'o>, String> {
+    let chosen = options.countries(COUNTRIES.name);
+    match options.choice(SCOPE.name) {
+        EVERY => Ok(CountryScope::Every),
+        CHOSEN if chosen.is_empty() => Err(format!("Choose countries, or {}", choose.to_lowercase())),
+        CHOSEN => Ok(CountryScope::Among(chosen)),
+        _ => options.country(COUNTRY.name).map(CountryScope::One).ok_or_else(|| format!("Choose a country, or {}", choose.to_lowercase())),
+    }
+}
 
 pub struct Contenders {
     pub rows: Vec<usize>,

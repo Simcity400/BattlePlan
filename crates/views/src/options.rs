@@ -13,6 +13,87 @@ pub enum OptionKind {
     Countries,
     Row(&'static Choices),
     Rows(&'static Choices),
+    Shown { when: When, kind: Plain },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Plain {
+    Choice { choices: &'static [(&'static str, &'static str)], default: &'static str },
+    Toggle { default: bool },
+    Count { min: u32, max: u32, default: Option<u32> },
+    Number { min: i64, max: i64 },
+    Country,
+    Countries,
+    Row(&'static Choices),
+    Rows(&'static Choices),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct When {
+    pub option: &'static str,
+    pub is: Is,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Is {
+    Equal(&'static str),
+    OneOf(&'static [&'static str]),
+    On,
+    Off,
+}
+
+impl When {
+    pub const fn equal(option: &'static str, value: &'static str) -> When {
+        When { option, is: Is::Equal(value) }
+    }
+
+    pub const fn one_of(option: &'static str, values: &'static [&'static str]) -> When {
+        When { option, is: Is::OneOf(values) }
+    }
+
+    pub const fn on(option: &'static str) -> When {
+        When { option, is: Is::On }
+    }
+
+    pub const fn off(option: &'static str) -> When {
+        When { option, is: Is::Off }
+    }
+
+    pub fn holds(&self, value: &OptionValue) -> bool {
+        match (self.is, value) {
+            (Is::Equal(wanted), OptionValue::Choice(chosen)) => **chosen == *wanted,
+            (Is::OneOf(wanted), OptionValue::Choice(chosen)) => wanted.iter().any(|w| **chosen == **w),
+            (Is::On, OptionValue::Toggle(on)) => *on,
+            (Is::Off, OptionValue::Toggle(on)) => !*on,
+            _ => false,
+        }
+    }
+
+    fn refused(&self, by: Option<&OptionSpec>) -> Option<&'static str> {
+        let Some(by) = by else { return Some("it is shown by an option the view does not declare before it") };
+        match (by.kind.plain(), self.is) {
+            (OptionKind::Choice { choices, .. }, Is::Equal(value)) => (!choices.iter().any(|(c, _)| *c == value)).then_some("it is shown by a value its option does not offer"),
+            (OptionKind::Choice { choices, .. }, Is::OneOf(values)) => (values.is_empty() || values.iter().any(|v| !choices.iter().any(|(c, _)| c == v))).then_some("it is shown by a value its option does not offer"),
+            (OptionKind::Toggle { .. }, Is::On | Is::Off) => None,
+            (OptionKind::Choice { .. }, Is::On | Is::Off) | (OptionKind::Toggle { .. }, Is::Equal(_) | Is::OneOf(_)) => Some("it is shown by a value of another kind than its option holds"),
+            _ => Some("it is shown by an option that is neither a choice nor a switch"),
+        }
+    }
+}
+
+impl Plain {
+    pub const fn kind(self) -> OptionKind {
+        match self {
+            Plain::Choice { choices, default } => OptionKind::Choice { choices, default },
+            Plain::Toggle { default } => OptionKind::Toggle { default },
+            Plain::Count { min, max, default } => OptionKind::Count { min, max, default },
+            Plain::Number { min, max } => OptionKind::Number { min, max },
+            Plain::Country => OptionKind::Country,
+            Plain::Countries => OptionKind::Countries,
+            Plain::Row(choices) => OptionKind::Row(choices),
+            Plain::Rows(choices) => OptionKind::Rows(choices),
+        }
+    }
 }
 
 pub type Follow = fn(&str, &State) -> Result<Followed<String>, String>;
@@ -28,6 +109,41 @@ pub enum Unset {
     Follow(Follow),
     Choose,
     Every,
+    Scoped(Scoped),
+}
+
+pub type FollowIn = fn(&CountryScope<'_>, &State) -> Result<Followed<String>, String>;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Scoped {
+    pub country: &'static str,
+    pub follow: Option<FollowIn>,
+    pub automatic: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CountryScope<'a> {
+    One(&'a str),
+    Every,
+    Among(&'a [Arc<str>]),
+}
+
+impl CountryScope<'_> {
+    pub fn holds(&self, tag: &str) -> bool {
+        let base = |tag: &'_ str| tag.split_once('#').map_or(tag, |(tag, _)| tag).len();
+        let same = |one: &str| one[..base(one)] == tag[..base(tag)];
+        match self {
+            CountryScope::One(one) => same(one),
+            CountryScope::Every => true,
+            CountryScope::Among(among) => among.iter().any(|one| same(one)),
+        }
+    }
+}
+
+impl Unset {
+    pub fn follows(&self) -> bool {
+        matches!(self, Unset::Follow(_) | Unset::Scoped(Scoped { follow: Some(_), .. }))
+    }
 }
 
 #[derive(Debug)]
@@ -52,9 +168,38 @@ impl Eq for Choices {}
 
 impl OptionKind {
     pub fn choices(&self) -> Option<&'static Choices> {
-        match self {
+        match self.plain() {
             OptionKind::Row(choices) | OptionKind::Rows(choices) => Some(choices),
-            OptionKind::Choice { .. } | OptionKind::Toggle { .. } | OptionKind::Count { .. } | OptionKind::Number { .. } | OptionKind::Country | OptionKind::Countries => None,
+            OptionKind::Choice { .. } | OptionKind::Toggle { .. } | OptionKind::Count { .. } | OptionKind::Number { .. } | OptionKind::Country | OptionKind::Countries | OptionKind::Shown { .. } => None,
+        }
+    }
+
+    pub const fn shown_when(self, when: When) -> OptionKind {
+        let kind = match self {
+            OptionKind::Choice { choices, default } => Plain::Choice { choices, default },
+            OptionKind::Toggle { default } => Plain::Toggle { default },
+            OptionKind::Count { min, max, default } => Plain::Count { min, max, default },
+            OptionKind::Number { min, max } => Plain::Number { min, max },
+            OptionKind::Country => Plain::Country,
+            OptionKind::Countries => Plain::Countries,
+            OptionKind::Row(choices) => Plain::Row(choices),
+            OptionKind::Rows(choices) => Plain::Rows(choices),
+            OptionKind::Shown { .. } => panic!("an option is shown by one rule"),
+        };
+        OptionKind::Shown { when, kind }
+    }
+
+    pub const fn plain(self) -> OptionKind {
+        match self {
+            OptionKind::Shown { kind, .. } => kind.kind(),
+            plain => plain,
+        }
+    }
+
+    pub const fn when(self) -> Option<When> {
+        match self {
+            OptionKind::Shown { when, .. } => Some(when),
+            _ => None,
         }
     }
 }
@@ -97,7 +242,7 @@ impl std::error::Error for OptionError {}
 
 impl OptionSpec {
     pub fn default_value(&self) -> OptionValue {
-        match self.kind {
+        match self.kind.plain() {
             OptionKind::Choice { default, .. } => OptionValue::Choice(Arc::from(default)),
             OptionKind::Toggle { default } => OptionValue::Toggle(default),
             OptionKind::Count { default, .. } => OptionValue::Count(default),
@@ -106,12 +251,13 @@ impl OptionSpec {
             OptionKind::Countries => OptionValue::Countries(Vec::new()),
             OptionKind::Row(_) => OptionValue::Row(None),
             OptionKind::Rows(_) => OptionValue::Rows(Vec::new()),
+            OptionKind::Shown { .. } => unreachable!("a plain kind is never shown by a rule"),
         }
     }
 
     fn check(&self, value: OptionValue) -> Result<OptionValue, OptionError> {
         let invalid = |why| OptionError::Invalid { option: self.name, why };
-        match (self.kind, value) {
+        match (self.kind.plain(), value) {
             (OptionKind::Choice { choices, .. }, OptionValue::Choice(v)) if choices.iter().any(|(c, _)| **c == *v) => Ok(OptionValue::Choice(v)),
             (OptionKind::Choice { .. }, OptionValue::Choice(_)) => Err(invalid("not one of its choices")),
             (OptionKind::Toggle { .. }, v @ OptionValue::Toggle(_)) => Ok(v),
@@ -132,6 +278,22 @@ impl OptionSpec {
     }
 }
 
+pub fn shown(schema: &[OptionSpec], values: &[(&'static str, OptionValue)]) -> Vec<bool> {
+    let mut shown = vec![true; schema.len()];
+    for (at, spec) in schema.iter().enumerate() {
+        let Some(when) = spec.kind.when() else { continue };
+        shown[at] = schema[..at].iter().position(|by| by.name == when.option).is_some_and(|by| shown[by] && values.get(by).is_some_and(|(_, value)| when.holds(value)));
+    }
+    shown
+}
+
+pub(crate) fn refused(schema: &[OptionSpec]) -> Option<(&'static str, &'static str)> {
+    schema.iter().enumerate().find_map(|(at, spec)| {
+        let when = spec.kind.when()?;
+        when.refused(schema[..at].iter().find(|by| by.name == when.option)).map(|why| (spec.name, why))
+    })
+}
+
 pub(crate) type Held = std::collections::BTreeMap<Arc<str>, Vec<u64>>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -143,6 +305,14 @@ impl Options {
         for (name, value) in given {
             let at = schema.iter().position(|s| s.name == name).ok_or_else(|| OptionError::Unknown(name.clone()))?;
             values[at].1 = schema[at].check(value)?;
+        }
+        if schema.iter().any(|spec| spec.kind.when().is_some()) {
+            let shown = shown(schema, &values);
+            for ((spec, shown), (_, value)) in schema.iter().zip(shown).zip(&mut values) {
+                if !shown {
+                    *value = spec.default_value();
+                }
+            }
         }
         Ok(Options(values, None))
     }

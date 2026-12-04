@@ -2606,6 +2606,38 @@ fn top_n_keeps_the_followed_row_at_its_true_rank_and_headers_only_for_kept_membe
 }
 
 #[test]
+fn a_top_n_keeps_the_rows_its_measure_ranks_first_when_sorted_by_a_column_that_is_no_figure_and_a_figure_sort_ranks_by_that_figure() {
+    let kit = Kit::new();
+    let table = |follow: Option<&str>| {
+        let mut t = TableBuilder::new(1);
+        let who = t.who("country", "Country").id();
+        let planes = t.figure("planes", "Aircraft", Format::Integer).id();
+        let ships = t.figure("ships", "Ships", Format::Integer).id();
+        t.sort(planes, Direction::Descending).ranked().top(3);
+        if let Some(tag) = follow {
+            t.follow(tag);
+        }
+        for (k, name, p, s) in [("AAR", "Aarland", 1, 9), ("BEX", "Bexmoor", 7, 1), ("CUL", "Culvia", 3, 5), ("DOR", "Dorrin", 9, 2), ("ELM", "Elmar", 5, 7), ("FEN", "Fennik", 2, 8)] {
+            t.row(k).who(who, Who::named(name)).value(planes, known(p)).value(ships, known(s));
+        }
+        t.build().unwrap().into_model()
+    };
+    let row = |k: &str| TableTarget::Row(RowKey::from(k));
+    let sorted = |column: &str, direction: Direction| TableState { sort: Some((std::sync::Arc::from(column), direction)), ..TableState::default() };
+    let m = table(None);
+    let shown = |state: &TableState| nav_targets(&draw(&kit, &m, None, state, body(700.0, 400.0)).layout);
+    assert_eq!(shown(&TableState::default()), [row("DOR"), row("BEX"), row("ELM")], "the top three by aircraft, most first");
+    assert_eq!(shown(&sorted("country", Direction::Ascending)), [row("BEX"), row("DOR"), row("ELM")], "sorted by country the same three stay, in country order");
+    assert_eq!(shown(&sorted("country", Direction::Descending)), [row("ELM"), row("DOR"), row("BEX")]);
+    assert_eq!(shown(&sorted("ships", Direction::Descending)), [row("AAR"), row("FEN"), row("ELM")], "a sort by another figure ranks by that figure, as the old scoreboard did");
+    assert_eq!(shown(&sorted("planes", Direction::Ascending)), [row("AAR"), row("FEN"), row("CUL")], "and a figure sorted lowest first keeps the lowest three");
+    let d = draw(&kit, &m, None, &sorted("country", Direction::Ascending), body(700.0, 400.0));
+    assert_eq!(d.layout.panes[0].ghost.map(|g| d.layout.order.lines[g].key.as_str()), Some("CUL"), "the row waiting unseen is the measure's next, not the next name");
+    let followed = table(Some("AAR"));
+    assert_eq!(nav_targets(&draw(&kit, &followed, None, &sorted("country", Direction::Ascending), body(700.0, 400.0)).layout), [row("AAR"), row("BEX"), row("DOR"), row("ELM")], "the followed row joins the top three in its place by country");
+}
+
+#[test]
 fn a_top_n_keeps_no_zero_while_nothing_is_below_zero_and_a_nameless_row_never_wins_a_tie() {
     let kit = Kit::new();
     let table = |rows: &[(&str, Option<&str>, i64)], top: Option<u32>| {
