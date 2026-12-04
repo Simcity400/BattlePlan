@@ -7,7 +7,7 @@ use views::series::{HOLDERS, Labels};
 use views::{Beside, Family, Options, Program, Read, View};
 use widget_core::model::{Cell, Paint, Valid};
 use widget_core::{Fixed, Format, NumberFormat, TextValue, Value};
-use widget_table::{Segment, Status, StatusMark, TableBuilder, TableModel, Tone, Who};
+use widget_table::{MarkCell, Segment, Status, StatusMark, TableBuilder, TableModel, TipLine, Tone, Who};
 
 use crate::battles_log::{
     BATTLES_LOG, COL_ATTACKER, COL_ATTACKER_CONVOYS, COL_ATTACKER_CONVOYS_SUNK, COL_ATTACKER_IC, COL_ATTACKER_SHIPS, COL_ATTACKER_SUNK, COL_BATTLE, COL_DATE, COL_DEFENDER,
@@ -20,6 +20,39 @@ pub const DETAIL: &str = "battle:naval";
 const READS: &[Read] = &[Read { dataset: &BATTLES_LOG, params: &[] }, HOLDERS];
 
 pub const EMPTY: &str = "No recorded battles match these settings.";
+pub const KIND_SPRITE: &str = "GFX_naval_combat_icon";
+pub const KIND_LABEL: &str = "Naval battle";
+pub const SIDES: [&str; 2] = ["Attacker", "Defender"];
+
+struct SideCells<'a> {
+    ships: &'a Cell,
+    convoys: &'a Cell,
+    sunk: &'a Cell,
+    convoys_sunk: &'a Cell,
+    ic: &'a Cell,
+}
+
+fn none(value: &Value) -> bool {
+    matches!(value, Value::Zero) || value.measured().is_some_and(|v| v == Fixed::ZERO)
+}
+
+fn side_tips(label: &str, who: Option<TextValue>, side: &SideCells<'_>) -> Vec<TipLine> {
+    let (convoys, convoys_sunk) = (value(side.convoys), value(side.convoys_sunk));
+    let show_convoys = !(none(&convoys) && none(&convoys_sunk));
+    let mut out = vec![
+        TipLine::text(label, who.unwrap_or_else(|| TextValue::NotRecorded(reason(MISSING_CELL)))).divider(),
+        TipLine::value("Ships", value(side.ships), Format::Integer).indent(),
+    ];
+    if show_convoys {
+        out.push(TipLine::value("Convoys", convoys, Format::Integer).indent());
+    }
+    out.push(TipLine::value("Ships sunk", value(side.sunk), Format::Integer).indent());
+    if show_convoys {
+        out.push(TipLine::value("Convoys sunk", convoys_sunk, Format::Integer).indent());
+    }
+    out.push(TipLine::value("IC lost", value(side.ic), Format::Number(NumberFormat::new(1))).indent());
+    out
+}
 const MISSING_CELL: &str = "The naval battles log holds no reading here";
 
 fn filter(options: &Options) -> Option<Filter> {
@@ -133,6 +166,7 @@ pub fn battles_table(_options: &Options, page: &Page, beside: &Beside<'_>, hour:
     let labels = Labels::of(beside);
     let mut t = TableBuilder::log(hour, None);
     let date = t.date("date", "Date").id();
+    let kind = t.mark("kind", "Type").id();
     let countries = t.flags("countries", "Countries").id();
     let battle = t.text("battle", "Battle").id();
     let ships_sunk = t.pair("ships_sunk", "Ships sunk", Format::Integer, ("Atk", "Def")).id();
@@ -155,10 +189,22 @@ pub fn battles_table(_options: &Options, page: &Page, beside: &Beside<'_>, hour:
         };
         let (atk_who, atk_paint) = who_at(&labels, &cells[COL_ATTACKER], battle_hour);
         let (def_who, def_paint) = who_at(&labels, &cells[COL_DEFENDER], battle_hour);
+        let names = [atk_who.as_ref().map(|w| w.name.clone()), def_who.as_ref().map(|w| w.name.clone())];
         let mut flags = Vec::with_capacity(2);
         flags.extend(atk_who);
         flags.extend(def_who);
         let paints = [atk_paint, def_paint];
+        let [atk_name, def_name] = names;
+        let mut tips = side_tips(
+            SIDES[0],
+            atk_name,
+            &SideCells { ships: &cells[COL_ATTACKER_SHIPS], convoys: &cells[COL_ATTACKER_CONVOYS], sunk: &cells[COL_ATTACKER_SUNK], convoys_sunk: &cells[COL_ATTACKER_CONVOYS_SUNK], ic: &cells[COL_ATTACKER_IC] },
+        );
+        tips.extend(side_tips(
+            SIDES[1],
+            def_name,
+            &SideCells { ships: &cells[COL_DEFENDER_SHIPS], convoys: &cells[COL_DEFENDER_CONVOYS], sunk: &cells[COL_DEFENDER_SUNK], convoys_sunk: &cells[COL_DEFENDER_CONVOYS_SUNK], ic: &cells[COL_DEFENDER_IC] },
+        ));
 
         let atk_sunk = sum_vessels(&cells[COL_ATTACKER_SUNK], &cells[COL_ATTACKER_CONVOYS_SUNK]);
         let def_sunk = sum_vessels(&cells[COL_DEFENDER_SUNK], &cells[COL_DEFENDER_CONVOYS_SUNK]);
@@ -176,12 +222,14 @@ pub fn battles_table(_options: &Options, page: &Page, beside: &Beside<'_>, hour:
             .row(&key)
             .hour(battle_hour)
             .at(date, battle_hour)
+            .mark(kind, MarkCell::Art(dataset::art::sprite(KIND_SPRITE, KIND_LABEL)))
             .flags(countries, flags)
             .text(battle, text(&cells[COL_BATTLE]))
             .pair(ships_sunk, atk_sunk, def_sunk, sunk_split)
             .pair(ic_lost, atk_ic, def_ic, ic_split)
             .pair(ships, atk_ships, def_ships, Vec::new())
-            .status(result, status);
+            .status(result, status)
+            .tips(tips);
         let r = match crate::battles_log::battle_key(o) {
             Some(battle) => r.detail(DETAIL, &format!("{}@{}.{}", battle.encode(), o.born, o.id)),
             None => r,
@@ -304,6 +352,14 @@ mod tests {
         let countries_col = model.column("countries").unwrap();
         let flags_text = widget_table::exact_text(&model, 0, countries_col);
         assert!(flags_text.contains("Aldenmark") && flags_text.contains("Bexholm"), "{flags_text}");
+        let kind_col = model.column("kind").unwrap();
+        assert!(matches!(model.rows().cell(0, kind_col), widget_table::TableCell::Mark(widget_table::MarkCell::Art(art)) if art.handle.ends_with(KIND_SPRITE)), "every naval battle row carries the naval battle mark");
+        let tips = &model.rows().info(0).tips;
+        let labels: Vec<&str> = tips.iter().map(|line| &*line.label).collect();
+        assert_eq!(labels, ["Attacker", "Ships", "Ships sunk", "IC lost", "Defender", "Ships", "Ships sunk", "IC lost"], "each side's readings, convoys left out where a side had none");
+        assert!(matches!(&tips[0].figure, widget_table::TipFigure::Text(TextValue::Known(name)) if name.as_str() == "Aldenmark"));
+        assert_eq!(tips[1].figure, widget_table::TipFigure::Value(Value::known(Fixed::integer(2)), Format::Integer));
+        assert_eq!(tips[6].figure, widget_table::TipFigure::Value(Value::known(Fixed::integer(1)), Format::Integer));
         let detail = model.rows().info(0).detail.clone().expect("a battle row opens the battle window");
         assert_eq!((&*detail.detail, &*detail.subject), (DETAIL, "combat:77:2@2.0"));
 
