@@ -20,7 +20,6 @@ pub fn whole(format: &Format) -> bool {
 pub fn value_axis(data: Option<(f64, f64)>, rule: &AxisRule, format: &Format, small: bool, st: &TimeChartStyle) -> ValueAxis {
     let f = |v: Option<widget_core::Fixed>| v.map(widget_core::Fixed::approx_f64);
     let (min, max, full) = (f(rule.min), f(rule.max), f(rule.full));
-    let (min, max) = held(min, max, data);
     let fixed_count = if small { st.fixed_small_tick_count } else { st.fixed_tick_count };
     let free_count = if small { st.small_tick_count } else { st.wide_tick_count };
     let (lo, hi, count) = match (min, max, full, data) {
@@ -49,16 +48,9 @@ pub fn value_axis(data: Option<(f64, f64)>, rule: &AxisRule, format: &Format, sm
     ValueAxis { lo, hi, ticks: ticks(lo, hi, count, whole(format)) }
 }
 
-fn held(min: Option<f64>, max: Option<f64>, data: Option<(f64, f64)>) -> (Option<f64>, Option<f64>) {
-    match data {
-        Some((lo, hi)) => (min.map(|m| m.min(lo)), max.map(|m| m.max(hi))),
-        None => (min, max),
-    }
-}
-
 pub fn log_axis(data: Option<(f64, f64)>, rule: &AxisRule, format: &Format, small: bool, st: &TimeChartStyle) -> ValueAxis {
     let f = |v: Option<widget_core::Fixed>| v.map(widget_core::Fixed::approx_f64);
-    let (min, max) = held(f(rule.min).filter(|m| *m > 0.0), f(rule.max), data);
+    let (min, max) = (f(rule.min).filter(|m| *m > 0.0), f(rule.max));
     let decade = decade();
     let (dlo, dhi) = data.filter(|d| d.0 > 0.0).unwrap_or((1.0, decade));
     let lo = min.filter(|m| *m > 0.0).unwrap_or(dlo);
