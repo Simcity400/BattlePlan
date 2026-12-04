@@ -613,7 +613,7 @@ impl Fold for TerritoryRegions {
 pub const FORM: OptionSpec = OptionSpec {
     name: "form",
     label: "Layout",
-    kind: OptionKind::Choice { choices: &[("ring", "Ring"), ("parts", "Parts"), ("mosaic", "Mosaic")], default: "ring" },
+    kind: OptionKind::Choice { choices: &[("parts", "Parts"), ("ring", "Ring"), ("mosaic", "Mosaic")], default: "parts" },
 };
 
 const BREAKDOWN_OPTIONS: &[OptionSpec] = &[FORM, MEASURE, BREAKDOWN_RULE, COUNTRIES];
@@ -670,9 +670,9 @@ fn project(options: &Options, state: &State, _: &views::Population, _: &Beside<'
     let meta = info(options.choice(MEASURE.name), options.choice(BREAKDOWN_RULE.name));
     let look = Look::world(meta.verb, NO_WORLD).unit(meta.unit);
     let form = match options.choice(FORM.name) {
-        "parts" => Form::Parts,
+        "ring" => Form::Ring,
         "mosaic" => Form::Mosaic,
-        _ => Form::Ring,
+        _ => Form::Parts,
     };
     let mut parts = breakdown::read(&look, options, state)?;
     let chosen = options.countries(COUNTRIES.name);
@@ -694,7 +694,7 @@ pub static DEFAULT: View = View {
     view: "default",
     title: "Territory breakdown",
     group: "Diplomacy",
-    label: "Ring",
+    label: "Parts",
     family: Family::Breakdown,
     reads: &[Read { dataset: &TERRITORY_REGIONS, params: &[("measure", Param::Option("measure")), ("rule", Param::Option("rule"))] }],
     options: BREAKDOWN_OPTIONS,
