@@ -9,7 +9,7 @@ use dataset::stream_out::SeriesOut;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
 use replay_data::rows::TableId;
 use views::lanes::{self, Code, LanesLook, Tiles};
-use views::{Beside, Family, Gain, Options, Program, Read, Slice, Stepping, View};
+use views::{Beside, Choices, Family, Gain, OptionKind, OptionSpec, Options, Program, Read, Slice, Stepping, Unset, View};
 use widget_core::model::{Cell, Column, RowKey, Valid};
 use widget_core::{Bound, Fixed, Format, Text, TextValue, Value};
 use widget_heat::LanesModel;
@@ -275,12 +275,20 @@ pub const LOOK: LanesLook = LanesLook { tiles: Tiles::Category(CODES), decimals:
 
 const READS: &[Read] = &[Read { dataset: &WEATHER, params: &[] }, Read { dataset: &WEATHER, params: &[] }];
 
-fn project(_: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<LanesModel>, String> {
-    lanes::lanes(&LOOK, beside, slice, hour)
+pub static REGION_CHOICES: Choices = Choices { dataset: &WEATHER, key: "", label: dataset::NAME.key, art: None, group: None, choose: "Choose regions", find: "Find a region", unset: Unset::Every };
+pub const REGIONS: OptionSpec = OptionSpec { name: "regions", label: "Regions", kind: OptionKind::Rows(&REGION_CHOICES) };
+const OPTIONS: &[OptionSpec] = &[REGIONS, views::chart::follow(true), views::chart::days(7)];
+
+fn picked(options: &Options) -> Vec<u64> {
+    options.rows(REGIONS.name).iter().filter_map(|key| key.strip_prefix('#').unwrap_or(key).parse::<u64>().ok()).collect()
 }
 
-fn step(_: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<LanesModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
-    lanes::step_beside(&LOOK, beside, slice, model, gains, hour)
+fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<LanesModel>, String> {
+    lanes::lanes(&LOOK, beside, slice, hour, &picked(options))
+}
+
+fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<LanesModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+    lanes::step_beside(&LOOK, beside, slice, model, gains, hour, &picked(options))
 }
 
 pub static DEFAULT: View = View {
@@ -291,9 +299,9 @@ pub static DEFAULT: View = View {
     label: "Heat lanes",
     family: Family::HeatLanes,
     reads: READS,
-    options: &[],
+    options: OPTIONS,
     choose: None,
-    program: Program::HeatLanes(Stepping { project, step, trailing: |_| None }),
+    program: Program::HeatLanes(Stepping { project, step, trailing: views::chart::trailing }),
 };
 
 #[cfg(test)]
@@ -307,7 +315,7 @@ mod tests {
     use dataset::{Facts, Instance, Names, Registration};
     use replay_data::rows::{TableId, WeatherRegionRow};
     use timeline::Span;
-    use views::{Base, Beside, Family, Gain, Side, Slice, Window};
+    use views::{Base, Beside, Family, Gain, OptionValue, Side, Slice, Window};
     use widget_core::model::{Cell, RowKey};
     use widget_core::TextValue;
     use widget_heat::Tile;
@@ -509,10 +517,19 @@ mod tests {
         assert!(model.runs.rows().any(|r| r.cells[0].lane == RowKey::from("10") && r.cells[0].tile == Tile::Category(Arc::from("heavy_rain"))));
         assert!(model.runs.rows().any(|r| r.cells[0].lane == RowKey::from("20") && r.cells[0].tile == Tile::Category(Arc::from("blizzard"))));
 
-        step(&options, &slice, &beside, &mut model, &[(8, gain_at_8)], 8).unwrap();
+        step(&options, &slice, &beside, &mut model, &[(8, gain_at_8.clone())], 8).unwrap();
         let direct = project(&options, &slice, &beside, 8).unwrap();
         assert_eq!(model.hour, direct.hour);
         assert_eq!(model.runs.len(), direct.runs.len());
+
+        assert_eq!(DEFAULT.program.trailing(&options), Some(Some(7 * 24)), "the lanes follow playback over the recent week by default");
+        let picked = DEFAULT.options([("regions".to_owned(), OptionValue::Rows(vec![Arc::from("#20"), Arc::from("#30")]))]).unwrap();
+        let mut chosen = project(&picked, &slice, &beside, 7).unwrap();
+        let lanes: Vec<&str> = chosen.lanes.rows().iter().map(|r| r.key.as_str()).collect();
+        assert_eq!(lanes, ["20", "30"], "only the chosen regions, in the order chosen; a chosen region without a reading keeps its lane");
+        assert!(chosen.runs.rows().all(|r| r.cells[0].lane == RowKey::from("20")), "the region without a reading holds no run");
+        step(&picked, &slice, &beside, &mut chosen, &[(8, gain_at_8)], 8).unwrap();
+        assert_eq!(*chosen, *project(&picked, &slice, &beside, 8).unwrap(), "a change in a region not chosen steps nothing");
     }
 
     #[test]
