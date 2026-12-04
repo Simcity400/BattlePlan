@@ -79,10 +79,6 @@ def path_to(graph, start, forbidden):
 
 def check(normal, all_targets):
     failures = []
-    facades = {"engine", "content-reader"}
-    for name, dependencies in all_targets.items():
-        for dependency in sorted(dependencies & facades):
-            failures.append(f"{name} -> {dependency}: depend on the owning libraries")
     layers = {
         "replay-data": {"replay-frame", "replay-derive", "replay"},
         "replay-rows": {"replay-frame", "replay-derive", "replay"},

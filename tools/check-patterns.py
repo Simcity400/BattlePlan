@@ -3,7 +3,7 @@
 usage: python tools/check-patterns.py --against REF [--head REV]
        python tools/check-patterns.py --count [--head REV]
 
-Rules, over first-party files (vendor/ and fuzz/ are not read):
+Rules, over first-party files (vendor/ is not read):
 - test-clock: test code that sleeps or reads the wall clock. Rust `thread::sleep`, `Instant::now`
   and `SystemTime::now` in test code; `setTimeout` or `setInterval` in a JS or TS `*.test.*`
   file; `Start-Sleep` or `::Sleep(` in a PowerShell `*.tests.ps1` file.
@@ -1560,7 +1560,7 @@ def git(*args):
 
 def read(name):
     """Whether a rule reads the file: first-party Rust, family/widget TS, JS and TS tests, PowerShell tests."""
-    if name.startswith(("vendor/", "fuzz/")):
+    if name.startswith("vendor/"):
         return False
     return name.endswith(".rs") or is_family_or_widget(name) or bool(JS_TEST.search(name) or PS_TEST.search(name))
 

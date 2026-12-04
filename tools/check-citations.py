@@ -2,7 +2,7 @@
 
 usage: python tools/check-citations.py [--summary] [--code] [--revision REV] [paths...]
 
-Default paths: crates, tools, docs, ui/src, fuzz and the top-level Markdown files.
+Default paths: crates, tools, docs, ui/src and the top-level Markdown files.
 
 - `address`: an executable address (`0x14xxxxxxx`, a bare `14xxxxxxx`, `Name@14xxxxxxx`) in a
   comment, string literal or doc. One used as a code value is counted (`code-address`) and
@@ -97,7 +97,7 @@ EXTENSIONS = {'.rs', '.c', '.h', '.cpp', '.md', '.py', '.ts', '.tsx', '.mjs', '.
 DOC_EXTENSIONS = {'.md', '.txt'}
 HASH_COMMENTS = {'.py', '.ps1', '.toml'}
 CODE_EXTENSIONS = {'.rs', '.c', '.h', '.cpp', '.ts', '.tsx', '.mjs', '.js', '.wgsl', '.hlsl'}
-DEFAULT_PATHS = ['crates', 'tools', 'docs', 'ui/src', 'fuzz']
+DEFAULT_PATHS = ['crates', 'tools', 'docs', 'ui/src']
 SELF = 'tools/check-citations.py'
 
 PREFILTER = (r'14[0-9A-Fa-f]{7}|_[0-9A-Fa-f]{3}|C[A-Z][A-Za-z0-9]+::|\bvf[0-9]'

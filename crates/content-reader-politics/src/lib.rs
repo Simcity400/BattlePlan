@@ -19,3 +19,6 @@ pub mod opinion_modifiers;
 pub mod power_balance;
 pub mod script_constants;
 pub mod static_modifiers;
+
+#[cfg(test)]
+mod mod_layers_tests;

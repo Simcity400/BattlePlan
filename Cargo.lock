@@ -3985,49 +3985,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d52eff69cd5e647efe296129160853a42795992097e8af39800e1060caeea9b"
 
 [[package]]
-name = "content-reader"
-version = "0.1.0"
-dependencies = [
- "content-reader-abilities",
- "content-reader-country-names",
- "content-reader-defines",
- "content-reader-division-names",
- "content-reader-equipment-graphics",
- "content-reader-events",
- "content-reader-focus",
- "content-reader-gfx",
- "content-reader-gui",
- "content-reader-image",
- "content-reader-key-names",
- "content-reader-layers",
- "content-reader-localisation",
- "content-reader-map",
- "content-reader-mesh",
- "content-reader-military",
- "content-reader-naval-combat-defines",
- "content-reader-naval-path",
- "content-reader-parser",
- "content-reader-politics",
- "content-reader-province-area",
- "content-reader-raids",
- "content-reader-regions",
- "content-reader-script",
- "content-reader-scripted-localisation",
- "content-reader-settings",
- "content-reader-state-categories",
- "content-reader-states",
- "content-reader-unit-path",
- "content-reader-wargoals",
- "content-reader-weather",
- "either",
- "engine-allocation",
- "replay-frame",
- "replay-identity",
- "smallvec",
- "test-unify",
-]
-
-[[package]]
 name = "content-reader-abilities"
 version = "0.1.0"
 dependencies = [
@@ -4155,6 +4112,7 @@ dependencies = [
  "content-reader-gfx",
  "content-reader-gui",
  "content-reader-layers",
+ "content-reader-parser",
  "content-reader-script",
  "either",
  "engine-allocation",
@@ -4620,42 +4578,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "core-cursor"
-version = "0.1.0"
-
-[[package]]
-name = "core-events"
-version = "0.1.0"
-dependencies = [
- "content-reader-equipment-graphics",
- "content-reader-focus",
- "content-reader-gfx",
- "content-reader-gui",
- "content-reader-key-names",
- "content-reader-localisation",
- "content-reader-map",
- "content-reader-mesh",
- "content-reader-politics",
- "content-reader-province-area",
- "content-reader-regions",
- "content-reader-states",
- "dataset",
- "either",
- "engagement-fold",
- "engine-executable",
- "engine-native-land",
- "recorder-derive-framework",
- "replay",
- "replay-capture-spool",
- "replay-columnar",
- "replay-data",
- "replay-derive",
- "replay-identity",
- "smallvec",
- "test-unify",
-]
-
-[[package]]
 name = "core-foundation"
 version = "0.9.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4703,63 +4625,6 @@ dependencies = [
  "bitflags 1.3.2",
  "core-foundation 0.9.4",
  "libc",
-]
-
-[[package]]
-name = "core-indexes"
-version = "0.1.0"
-dependencies = [
- "engine-allocation",
- "replay-data",
- "replay-identity",
- "test-unify",
-]
-
-[[package]]
-name = "core-shared-owners"
-version = "0.1.0"
-dependencies = [
- "content-reader-equipment-graphics",
- "content-reader-focus",
- "content-reader-gfx",
- "content-reader-gui",
- "content-reader-key-names",
- "content-reader-localisation",
- "content-reader-map",
- "content-reader-mesh",
- "content-reader-politics",
- "content-reader-province-area",
- "content-reader-regions",
- "content-reader-states",
- "core-events",
- "dataset",
- "either",
- "engagement-fold",
- "engine-executable",
- "engine-native-land",
- "recorder-derive-framework",
- "replay",
- "replay-capture-spool",
- "replay-derive",
- "replay-identity",
- "smallvec",
- "test-unify",
-]
-
-[[package]]
-name = "core-spool"
-version = "0.1.0"
-dependencies = [
- "crc32fast",
- "engine-allocation",
- "lz4_flex",
- "replay-data",
- "replay-identity",
- "serde",
- "serde_json",
- "sha2",
- "test-unify",
- "zstd",
 ]
 
 [[package]]
@@ -6407,48 +6272,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "engine"
-version = "0.1.0"
-dependencies = [
- "engine-air-history",
- "engine-allocation",
- "engine-characters",
- "engine-decisions",
- "engine-deployment",
- "engine-dlc",
- "engine-equipment",
- "engine-events",
- "engine-executable",
- "engine-fixed-layout",
- "engine-focus",
- "engine-fuel",
- "engine-intelligence",
- "engine-land-inputs",
- "engine-map-air",
- "engine-mutations",
- "engine-native",
- "engine-native-air",
- "engine-native-land",
- "engine-native-memory",
- "engine-native-parts",
- "engine-naval-history",
- "engine-occupation",
- "engine-peace",
- "engine-power-balance",
- "engine-production",
- "engine-projects",
- "engine-raid-inputs",
- "engine-railways",
- "engine-research",
- "engine-resources",
- "engine-scripts",
- "engine-stability",
- "engine-visibility",
- "test-unify",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "engine-air-history"
 version = "0.1.0"
 dependencies = [
@@ -7067,6 +6890,7 @@ name = "engine-visibility"
 version = "0.1.0"
 dependencies = [
  "engine-allocation",
+ "engine-deployment",
  "engine-dlc-features",
  "engine-executable",
  "engine-native",
