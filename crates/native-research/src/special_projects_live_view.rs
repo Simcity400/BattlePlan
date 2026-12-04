@@ -277,6 +277,10 @@ mod tests {
         let fig_col = m10.rows.column(col::FIGURE).unwrap();
         let sub_col = m10.rows.column(col::SUB).unwrap();
         let date_col = m10.rows.column(col::DATE).unwrap();
+        let detail_col = m10.rows.column(col::DETAIL).unwrap();
+        for row in [1, 2, 5] {
+            assert_eq!(m10.rows.cell(row, detail_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some(DETAIL), "every project row opens its special project window");
+        }
         assert_eq!(m10.rows.cell(1, title_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Prism Beam"));
         assert_eq!(m10.rows.cell(1, fig_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Dr. Maren Kolv"));
         assert_eq!(m10.rows.cell(1, sub_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Optics Lab"));

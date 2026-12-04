@@ -61,7 +61,7 @@ fn a_special_project_window_reads_once_through_its_own_reader_opens_technology_a
     assert!(state.table.position(&RowKey::from(key.as_str())).is_some());
     let before = reader.interest_held();
 
-    let shown = Shown { recording: opened.recording.id.clone(), revision: opened.recording.revision.clone(), branch };
+    let shown = Shown { recording: opened.recording.id.clone(), revision: opened.recording.revision, branch };
     let mut details = Details::default();
     let _ = details.step(DetailsEvent::Viewport(Area::new(0.0, 40.0, 1280.0, 760.0)));
     let _ = details.step(DetailsEvent::Shown(Some(shown.clone())));
@@ -167,7 +167,7 @@ fn a_special_project_window_reads_once_through_its_own_reader_opens_technology_a
         hour,
     };
     let entity_spec = app_shell::details::spec(projects::ENTITY).expect("the entity window is registered");
-    let _ = details.step(DetailsEvent::Open(app_shell::details::child_opening(technology_window, 1, &unit, entity_spec, shown.clone(), 4)));
+    let _ = details.step(DetailsEvent::Open(app_shell::details::child_opening(technology_window, 1, &unit, entity_spec, shown, 4)));
     let grandchild = details.top().expect("the entity window opened").id;
     assert_eq!(details.window(grandchild).and_then(|window| window.parent), Some(technology_window), "the entity window keeps the technology window as its parent");
     let jobs = readers.follow(&details);
@@ -205,14 +205,14 @@ fn a_factory_parts_window_reads_once_shows_the_bars_counts_and_every_recorded_pa
     let subject = state.table.rows()[row].key.as_str().to_owned();
     let before = reader.interest_held();
 
-    let shown = Shown { recording: opened.recording.id.clone(), revision: opened.recording.revision.clone(), branch };
+    let shown = Shown { recording: opened.recording.id.clone(), revision: opened.recording.revision, branch };
     let mut details = Details::default();
     let _ = details.step(DetailsEvent::Viewport(Area::new(0.0, 40.0, 1280.0, 760.0)));
     let _ = details.step(DetailsEvent::Shown(Some(shown.clone())));
     let spec = app_shell::details::spec(parts::DETAIL).expect("the factory parts window is registered");
     let _ = details.step(DetailsEvent::Open(Opening {
         endpoint: parts::DETAIL.into(),
-        subject: subject.clone(),
+        subject,
         title: parts::TITLE.into(),
         from: Origin::Widget { placement: PlacementId(1), key: 1 },
         source: None,

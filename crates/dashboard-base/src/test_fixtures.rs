@@ -660,7 +660,7 @@ pub fn bakeable_projects_recording(path: &std::path::Path, campaign: &[u8], nati
                 active_project: Some(1),
                 scientist,
                 assignments: Recorded::Value(Some(vec![ProjectScientistAssignment { scientist, target: 10, current: 4, timed: 1 }])),
-                facility: Recorded::NotRecorded,
+                facility: Recorded::Value(None),
                 ..Default::default()
             }]),
         );
