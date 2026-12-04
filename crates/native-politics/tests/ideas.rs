@@ -651,7 +651,7 @@ fn politics_idea_names_holds_the_bakes_property_and_its_pin() {
     bake::testing::check_dataset(&campaign, Registration::Chain(&NAMES_DATASET), &instance, &[4, 11]).unwrap();
     bake::carried::check_dataset(&campaign, Registration::Chain(&NAMES_DATASET), &instance, &[4, 11]).unwrap();
     bake::shapes::property(&campaign, Registration::Chain(&NAMES_DATASET), &instance, 16).unwrap();
-    bake::testing::assert_pin(&campaign, Registration::Chain(&NAMES_DATASET), &instance, &[4, 11], 1, "9745 bytes dd7d9182d926e0574ccd5aca847ba6856f2b8cdff8be2e99255d3632983e238a");
+    bake::testing::assert_pin(&campaign, Registration::Chain(&NAMES_DATASET), &instance, &[4, 11], 1, "9563 bytes c249ec0a5964c40091d9a2eafded4ec28a7d3e2201cb250fa6bdb87d04fc9eac");
 }
 
 #[test]
@@ -661,7 +661,7 @@ fn politics_active_ideas_holds_the_bakes_property_and_its_pin() {
     bake::testing::check_dataset(&campaign, Registration::Chain(&ACTIVE_DATASET), &instance, &[4, 11]).unwrap();
     bake::carried::check_dataset(&campaign, Registration::Chain(&ACTIVE_DATASET), &instance, &[4, 11]).unwrap();
     bake::shapes::property(&campaign, Registration::Chain(&ACTIVE_DATASET), &instance, 16).unwrap();
-    bake::testing::assert_pin(&campaign, Registration::Chain(&ACTIVE_DATASET), &instance, &[4, 11], 1, "10114 bytes bca88a7455c134af908301500beb44d42e685c88ef6a9a5733cde9851dcf29a9");
+    bake::testing::assert_pin(&campaign, Registration::Chain(&ACTIVE_DATASET), &instance, &[4, 11], 1, "9880 bytes de9d7f6dc0c59c68e3efe943feaee6e45c94d1653b0272d9174afa564a078878");
 }
 
 #[test]

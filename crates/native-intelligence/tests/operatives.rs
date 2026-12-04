@@ -365,7 +365,7 @@ fn operatives_are_a_function_of_the_recording_and_pinned() {
     let registration = Registration::Chain(&operatives::DATASET);
     let instance = OPERATIVES.instance(OPERATIVES.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[8, 17]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[8, 17], 2, "12017 bytes ac81d5eac3f27243fa56336401ecba10bfb050c3f8382c4dffcac274a2a40772");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[8, 17], 2, "12527 bytes 16c1d6917cc76d52d0f9b29a178dce64ec6c5f35fb1dac7276f8594d5b4fede2");
 }
 
 fn pair_states() -> BTreeMap<i32, State> {

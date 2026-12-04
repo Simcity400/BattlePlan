@@ -240,6 +240,6 @@ fn bombing_dataset_is_a_function_of_the_recording_and_pinned() {
     bake::shapes::property(&campaign, reg, &taken_inst, 16).unwrap();
     bake::carried::check_dataset(&campaign, reg, &dealt_inst, &[3, 7]).unwrap();
     bake::shapes::property(&campaign, reg, &dealt_inst, 16).unwrap();
-    assert_pin(&campaign, reg, &taken_inst, &[3, 7], 2, "11299 bytes 5cd3369e54b0d85eceaedcb0e8e44af3a18c7ee732daa95269559174d035f11a");
-    assert_pin(&campaign, reg, &dealt_inst, &[3, 7], 2, "11436 bytes 06b630a76a4008faaa9a63bb5cc2ccad7a2609486eeba0b70d6ab0972082d409");
+    assert_pin(&campaign, reg, &taken_inst, &[3, 7], 2, "11038 bytes b584dbe0be1532160f5a99e46f4d880aaba13d2e0b5b8b1b615041597a814b3b");
+    assert_pin(&campaign, reg, &dealt_inst, &[3, 7], 2, "11204 bytes bc79ffd8b187e0e30ea960af69676b199d3a02f17733188c0f812e0bff80cf83");
 }

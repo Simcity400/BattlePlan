@@ -672,7 +672,7 @@ fn air_force_parts_groups_variants_by_archetype_checks_reconciliation_and_is_pin
     );
     assert_eq!(&*at10.table.columns()[col("part:zq_skyblade")].label, "Skyblade");
     assert_eq!(&*at10.table.columns()[col("part:zq_cloudram")].label, "Cloudram");
-    assert_eq!(&*at10.table.columns()[col("part:zq_glider")].label, crate::air_force_parts::UNAVAILABLE);
+    assert_eq!(&*at10.table.columns()[col("part:zq_glider")].label, "zq_glider", "an aircraft type the localisation has no entry for is its key, as the game shows it");
     assert_eq!(&*at10.table.columns()[col("part::not-identified")].label, crate::air_force_parts::UNIDENTIFIED_LABEL);
     assert_eq!(&*at10.table.columns()[col("part::variant/999")].label, crate::air_force_parts::UNAVAILABLE);
     let row = |key: &str| at10.table.position(&RowKey::from(key)).unwrap_or_else(|| panic!("missing row {key}"));
@@ -719,7 +719,7 @@ fn air_force_parts_groups_variants_by_archetype_checks_reconciliation_and_is_pin
     assert_eq!(rekeyed, bake::testing::stored_digest(&ordinary, registration, &instance, &[33, 70]), "air.force-parts is keyed by holder slot");
     bake::testing::check_dataset(&ordinary, registration, &instance, &[33, 70]).unwrap();
     bake::testing::check_dataset(&fixed, registration, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, registration, &instance, &[33, 70], 2, "17941 bytes a8ed0c64d2e52afd392e895372cf4469c0b49ec83edcd5e562991dd1bb1ed1d3");
+    bake::testing::assert_pin(&ordinary, registration, &instance, &[33, 70], 2, "17731 bytes 03faa8249b559042762b0ddb1ce02172635823261e2bfb36a668bec0b641a48b");
 }
 
 #[test]
@@ -839,7 +839,7 @@ fn navy_classes_names_ship_classes_checks_reconciliation_and_is_pinned() {
     );
     assert_eq!(&*at10.table.columns()[col("part:class:zq_skiff")].label, "Skiff");
     assert_eq!(&*at10.table.columns()[col("part:class:zq_dreadhull")].label, "Dreadhull");
-    assert_eq!(&*at10.table.columns()[col("part:class:zq_ironbarge")].label, crate::navy_classes::UNAVAILABLE);
+    assert_eq!(&*at10.table.columns()[col("part:class:zq_ironbarge")].label, "zq_ironbarge", "a ship class the localisation has no entry for is its key, as the game shows it");
     assert_eq!(&*at10.table.columns()[col("part::ship/999")].label, crate::navy_classes::UNAVAILABLE);
     let row = |key: &str| at10.table.position(&RowKey::from(key)).unwrap_or_else(|| panic!("missing row {key}"));
     let k00 = row("K00#0");
@@ -881,7 +881,7 @@ fn navy_classes_names_ship_classes_checks_reconciliation_and_is_pinned() {
     assert_eq!(rekeyed, bake::testing::stored_digest(&ordinary, registration, &instance, &[33, 70]), "naval.navy-classes is keyed by holder slot");
     bake::testing::check_dataset(&ordinary, registration, &instance, &[33, 70]).unwrap();
     bake::testing::check_dataset(&fixed, registration, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, registration, &instance, &[33, 70], 2, "16116 bytes da3d80a0065c94c5d022a356180aedd0e31113541a3eccf8bb0e6d516bc06198");
+    bake::testing::assert_pin(&ordinary, registration, &instance, &[33, 70], 2, "15966 bytes d5033053005c529f6ab6c5883aaded0dd8f14bdfa96a198b4d616ec90b7f12cb");
 }
 
 #[test]
