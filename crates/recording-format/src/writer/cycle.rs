@@ -20,6 +20,8 @@ use crate::refused::Refused;
 
 pub const SETTLED: &str = "format.settled";
 
+pub const PENDING: &str = "format.pending";
+
 pub const STOPPED: &str = "a cycle stopped before it was installed";
 
 pub const WINDOW_A_THREAD: usize = 2;
@@ -100,6 +102,28 @@ impl Settled {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pending {
+    pub length: u64,
+    pub from: u64,
+}
+
+impl Pending {
+    fn encode(&self) -> Vec<u8> {
+        let mut out = Out::new();
+        out.varint(self.length);
+        out.varint(self.from);
+        out.bytes
+    }
+
+    fn decode(raw: &[u8]) -> Result<Pending, Refused> {
+        let mut bytes = Bytes::new(raw);
+        let (length, from) = (bytes.varint()?, bytes.varint()?);
+        bytes.finish("a pending cycle's record")?;
+        Ok(Pending { length, from })
+    }
+}
+
 pub fn chained_body(previous: Option<Extent>, chunk: &[u8]) -> Vec<u8> {
     let mut body = Vec::with_capacity(26 + chunk.len());
     match previous {
@@ -140,7 +164,6 @@ pub struct Spent {
     pub decoded: AtomicU64,
     pub encoded: AtomicU64,
     pub pieces: AtomicU64,
-    pub paced: AtomicU64,
     pub held: AtomicU64,
 }
 
@@ -598,7 +621,7 @@ pub fn layout(input: &RecordingFile, from: u64, how: &Layout<'_>) -> io::Result<
         }
     }
     for (name, extent) in &root.named {
-        if extent.offset < from || name == SETTLED {
+        if extent.offset < from || name == SETTLED || name == PENDING {
             continue;
         }
         if how.chains.contains(&name.as_str()) {
@@ -635,12 +658,11 @@ pub fn layout(input: &RecordingFile, from: u64, how: &Layout<'_>) -> io::Result<
         how.threads.max(1),
         works,
         |work| {
-            if let Some(spent) = spent {
-                spent.paced.fetch_add(1, Ordering::Relaxed);
-                spent.pieces.fetch_add(1, Ordering::Relaxed);
-            }
             if !(how.pace)() {
                 return Err(io::Error::new(io::ErrorKind::Interrupted, STOPPED));
+            }
+            if let Some(spent) = spent {
+                spent.pieces.fetch_add(1, Ordering::Relaxed);
             }
             prepared(input, codec, work, spent)
         },
@@ -774,6 +796,29 @@ impl<S: Sink> FileWriter<S> {
             Some(extent) => Ok(Settled::decode(&named_body(&self.sink, &extent)?)?),
             None => Ok(Settled::default()),
         }
+    }
+
+    pub fn pending(&self) -> io::Result<Option<Pending>> {
+        match self.named_extent(PENDING) {
+            Some(extent) => Ok(Some(Pending::decode(&named_body(&self.sink, &extent)?)?)),
+            None => Ok(None),
+        }
+    }
+
+    pub fn lay(&mut self, pending: Pending) -> io::Result<()> {
+        self.named(PENDING, &pending.encode())
+    }
+
+    pub fn unlay(&mut self) {
+        self.named.retain(|(name, _)| name != PENDING);
+    }
+
+    pub fn unlay_unpublished(&mut self, published: u64) -> io::Result<()> {
+        self.unlay();
+        if self.sink.len() > published {
+            self.sink.set_len(published)?;
+        }
+        Ok(())
     }
 
     pub fn hours(&self) -> u64 {
@@ -931,6 +976,7 @@ impl<S: Sink> FileWriter<S> {
         if self.finished_list.is_some_and(|extent| extent.offset >= from && extent.offset < dead) {
             self.finished_dirty = true;
         }
+        self.unlay();
         self.left_in(from, dead)?;
         let settled = Settled { settled: from, pieces: from, hours: image.hours, revision: self.revision + 1, moving: Some(Moving { from, dead, image: image_at, finals: finals_at, pieces: pieces_at }) };
         self.named(SETTLED, &settled.encode())?;
@@ -980,7 +1026,7 @@ impl<S: Sink> FileWriter<S> {
     pub fn settle(&mut self, chains: &[&str]) -> io::Result<Option<Revision>> {
         let settled = self.settled()?;
         let Some(moving) = settled.moving else { return Ok(None) };
-        if !self.at_rest() {
+        if !self.at_rest() || self.named_extent(PENDING).is_some() {
             return Ok(None);
         }
         let (from, dead) = (moving.from, moving.dead);

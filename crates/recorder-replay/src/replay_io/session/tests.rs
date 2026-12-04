@@ -683,20 +683,39 @@ fn naming(settings: &Path) -> Naming<'_> {
     }
 }
 
-const WEEKS: std::ops::RangeInclusive<i32> = 5..=250;
+const WEEKS: std::ops::RangeInclusive<i32> = 5..=400;
 
-fn capture_under_way(root: &Root, live: &mut Live) -> (PathBuf, PathBuf) {
+const RECORDS_A_STEP: u32 = 40;
+
+fn capture_under_way(root: &Root, live: &mut Live, name: &str) -> (PathBuf, PathBuf) {
     let settings = root.settings();
     let session = root.0.join("sessions").join("1");
-    write_capture(&session.join(campaign()), 0, &load_segment_records(10, WEEKS, RELOAD), false);
-    live.advance(&session, &root.target(), &|_| true, naming(&settings), &|| false)
-        .unwrap();
-    let recording = locate(&root.target(), campaign()).unwrap().expect("the capture's recording");
-    (session, recording)
+    write_capture(&session.join(name), 0, &load_segment_records(10, WEEKS, RELOAD), false);
+    for _ in 0..WEEKS.count() {
+        let taken = std::cell::Cell::new(0);
+        let stop = || {
+            taken.set(taken.get() + 1);
+            taken.get() > RECORDS_A_STEP
+        };
+        live.advance(&session, &root.target(), &|_| true, naming(&settings), &stop)
+            .unwrap();
+        if let Some(recording) = locate(&root.target(), name).unwrap()
+            && waiting(live, name)
+            && newest_frames(&recording).len() > 7 * 24
+        {
+            return (session, recording);
+        }
+    }
+    panic!("the capture under way never stopped while a compaction of its second week waited for the game");
 }
 
-fn waiting(live: &Live) -> bool {
-    live.campaigns.get(campaign()).and_then(|held| held.writer.as_ref()).is_some_and(|(_, writer, _)| writer.compaction_running())
+fn waiting(live: &Live, name: &str) -> bool {
+    live.campaigns.get(name).and_then(|held| held.writer.as_ref()).is_some_and(|(_, writer, _)| writer.compaction_running())
+}
+
+fn installed(live: &mut Live, name: &str) -> usize {
+    let compactions = live.campaigns.get_mut(name).and_then(|held| held.writer.as_mut()).map(|(_, writer, _)| writer.compactions()).unwrap_or_default();
+    compactions.iter().filter(|outcome| matches!(outcome, live::Compaction::Installed { .. })).count()
 }
 
 #[test]
@@ -706,14 +725,15 @@ fn another_campaign_s_hours_are_written_while_one_campaign_s_compaction_waits_fo
     let gate = Gate::shut();
     let mut live = Live::default();
     live.paced(gate.clone());
-    let (session, _) = capture_under_way(&root, &mut live);
-    assert!(waiting(&live), "the capture under way has a compaction waiting for the game");
-    write_second_capture(&session, LONG, true);
+    let (session, _) = capture_under_way(&root, &mut live, SECOND);
+    assert!(waiting(&live, SECOND), "the capture under way has a compaction waiting for the game");
+    installed(&mut live, SECOND);
+    write_capture(&session.join(campaign()), 0, &load_segment_records(10, LONG, RELOAD), true);
     live.advance(&session, &target, &|_| true, naming(&settings), &|| false)
         .unwrap();
-    let second = locate(&target, SECOND).unwrap().expect("the second campaign's recording");
-    assert_eq!(newest_frames(&second).len(), LONG.count(), "the second campaign's hours are written while the first's compaction waits");
-    assert!(waiting(&live), "the first campaign's compaction is still waiting");
+    let first = locate(&target, campaign()).unwrap().expect("the other campaign's recording");
+    assert_eq!(newest_frames(&first).len(), LONG.count(), "the other campaign's hours are written while the first's compaction waits");
+    assert!(installed(&mut live, SECOND) > 0, "the compaction the game never let through is installed at its campaign's next commit");
     gate.open();
     drop(live);
     assert!(gate.waited.load(Ordering::Acquire) > 0, "the compaction asked the game's gate");
@@ -725,8 +745,8 @@ fn a_recorder_that_exits_while_a_compaction_waits_leaves_the_recording_at_its_la
     let gate = Gate::shut();
     let mut live = Live::default();
     live.paced(gate);
-    let (_, recording) = capture_under_way(&root, &mut live);
-    assert!(waiting(&live), "a compaction waits for the game");
+    let (_, recording) = capture_under_way(&root, &mut live, campaign());
+    assert!(waiting(&live, campaign()), "a compaction waits for the game");
     let (written, frames) = (fs::read(&recording).unwrap(), newest_frames(&recording));
     assert!(frames.len() > 7 * 24, "the recording committed more than a week before the exit");
     drop(live);
