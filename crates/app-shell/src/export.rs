@@ -94,6 +94,7 @@ pub struct Inputs {
     pub profile: ValidationProfile,
     pub game: Option<PathBuf>,
     pub user: Option<PathBuf>,
+    pub map: dashboard_core::protocol::ResolvedMapSettings,
 }
 
 pub fn backend(settings: &Settings) -> (BackendChoice, Option<PathBuf>) {
@@ -124,6 +125,7 @@ pub struct Chosen<'a> {
     pub overwrite: Overwrite,
     pub profile: ValidationProfile,
     pub folders: app_state::settings::Folders,
+    pub map: dashboard_core::protocol::ResolvedMapSettings,
 }
 
 impl Inputs {
@@ -144,7 +146,7 @@ impl Inputs {
             catalogue: chosen.pages.catalogue().clone(),
             grid: chosen.grid,
             theme: theme(chosen.settings, chosen.mode),
-            reduced: crate::style::reduced(chosen.settings),
+            reduced: crate::style::reduced(chosen.settings, false),
             backend,
             ffmpeg,
             follow: chosen.follow.clone(),
@@ -155,6 +157,7 @@ impl Inputs {
             profile: chosen.profile,
             game: chosen.folders.game.clone(),
             user: chosen.folders.user.clone(),
+            map: chosen.map.clone(),
         })
     }
 }
@@ -880,6 +883,10 @@ pub fn command(args: &crate::args::Export, setup: &mut dyn Setup, watch: &mut dy
     let (recording, reader) = crate::io::admit(&args.recording, &cache, &args.joins)?;
     let job = job_of(args, &recording)?;
     let pages = app_state::pages::Pages::new(crate::catalogue::build(), saved);
+    let notes = crate::io::read::<app_state::session::CampaignNotes>(&documents.notes)?.unwrap_or_default();
+    let game = settings.folders.user.as_deref().and_then(|user| dashboard_core::map_settings::read_game(user).ok()).unwrap_or_default();
+    let campaign = notes.of(&recording.id).map(|notes| &*notes.map.choices);
+    let map = crate::map_settings::resolve(&game, app_state::map::MapScopes { global: &settings.map.choices, campaign, tile: None });
     let chosen = Chosen {
         pages: &pages,
         settings: &settings,
@@ -891,6 +898,7 @@ pub fn command(args: &crate::args::Export, setup: &mut dyn Setup, watch: &mut dy
         overwrite: if args.overwrite { Overwrite::Confirmed } else { Overwrite::CreateOnly },
         profile: ValidationProfile::Cli,
         folders: settings.folders.clone(),
+        map,
     };
     let inputs = Inputs::of(&job, &chosen)?;
     let recipe_fps = match args.media {
