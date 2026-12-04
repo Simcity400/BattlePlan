@@ -1,3 +1,4 @@
+pub mod commands;
 mod content;
 pub mod definitions;
 pub mod groups;

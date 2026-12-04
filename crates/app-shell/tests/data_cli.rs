@@ -293,7 +293,9 @@ fn a_new_format_recording_reads_through_the_reader_byte_for_byte_as_the_old_and_
         assert!(compared.iter().any(|name| *name == printed), "{printed} prints rows and is compared equal: {compared:?}");
     }
     assert!(compared.iter().any(|name| *name == "world.factories"), "a dataset that names countries prints rows and is compared equal once the recording's identities are read: {compared:?}");
-    assert!(tally.refused.iter().any(|(name, why)| name == "politics.idea-categories" && why.contains(bake_app::data::reader::NOT_GIVEN)), "a dataset whose content definitions this format does not give yet is refused by name: {:?}", tally.refused);
+    for answered in ["politics.idea-categories", "research.doctrine-folders", "research.folders", "intelligence.raids", "production.spending-months"] {
+        assert!(tally.at_hour.0.iter().any(|name| name == answered), "{answered}, read from the recording's own content definitions or asked as the window its form is, prints at every hour what the old format prints: {:?}", tally.refused);
+    }
 
     let kind_of = |name: &str| datasets.iter().find(|(n, _)| n == name).map(|(_, kind)| kind.clone()).unwrap();
     let mut through_program: BTreeSet<String> = ["world.factories".to_owned(), "politics.idea-categories".to_owned()].into();
@@ -374,7 +376,7 @@ fn first_lines(bytes: &[u8]) -> String {
 }
 
 fn program() -> String {
-    if let Some(path) = std::env::var_os("NEXTEST_BIN_EXE_battleplan") {
+    if let Some(path) = std::env::var_os("NEXTEST_BIN_EXE_battleplan").or_else(|| std::env::var_os("CARGO_BIN_EXE_battleplan")) {
         return path.to_string_lossy().into_owned();
     }
     let test = std::env::current_exe().expect("the test knows its own path");

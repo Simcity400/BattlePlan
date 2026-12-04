@@ -1,5 +1,7 @@
 use super::*;
 use recording::{Candidate, Choices, Reader};
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 const SECOND: u64 = 8;
 
@@ -18,7 +20,25 @@ fn begun(id: BranchId, session: u64, reason: BranchReason, loaded: Option<Hour>,
     Spooled::BranchStart(BranchStart { id, session, loaded_hour: loaded, first_hour, parent: Parentage::Unknown, reason })
 }
 
-fn played(branch: BranchId, session: u64, hours: std::ops::RangeInclusive<Hour>, count: Count) -> Vec<Spooled> {
+fn commanded(branch: BranchId, session: u64, start: Hour, hour: Hour) -> Spooled {
+    use replay_recording::command_packet::{Actor, Batch, Category, Event, Kind, Origin, Packet, Span};
+    let ordinal = u64::try_from(hour - start).unwrap();
+    let from_qpc = u64::try_from(hour).unwrap() * 100;
+    let to_qpc = from_qpc + 100;
+    let first = ordinal == 0;
+    let batch = Batch {
+        kinds: if first { vec![Kind { id: 1, token: 1, name: "move".into(), category: Category::Army }] } else { Vec::new() },
+        actors: if first { vec![Actor { id: 1, player: 1, country: 300, since_qpc: from_qpc, at_qpc: from_qpc, user: b"player".to_vec(), name: b"Player".to_vec(), tag: b"AAA".to_vec() }] } else { Vec::new() },
+        departures: Vec::new(),
+        events: (0..u64::try_from(hour.rem_euclid(3)).unwrap())
+            .map(|at| Event { qpc: from_qpc + 10 + at, hour, actor: 1, player: 1, kind: 1, command_country: Some(300), origin: Origin::PlayerOrder, sequence: u32::try_from(at).unwrap(), paused: false })
+            .collect(),
+        spans: vec![Span { from_qpc, to_qpc: from_qpc + 60, complete: true, hour, paused: false }, Span { from_qpc: from_qpc + 60, to_qpc, complete: true, hour, paused: true }],
+    };
+    Spooled::Control(ControlRecord::PlayerCommands { session, packet: Box::new(Packet::pack(branch, 1, branch, ordinal, from_qpc, to_qpc, 0, &batch).unwrap()) })
+}
+
+fn played(branch: BranchId, session: u64, start: Hour, hours: std::ops::RangeInclusive<Hour>, count: Count) -> Vec<Spooled> {
     let load = i64::try_from(branch).unwrap();
     hours
         .flat_map(|hour| {
@@ -28,7 +48,7 @@ fn played(branch: BranchId, session: u64, hours: std::ops::RangeInclusive<Hour>,
                 Count::From(base) => Some(base + hour),
             };
             frame.tables[TableId::Clock.index()] = TableUpdate::Snapshot(TableRows::Clock(vec![ClockRow { hour, play_session_started_at: load, unit, ..Default::default() }]));
-            [Spooled::Control(ControlRecord::ClockWitness { session, qpc: 1_000 + hour as u64, hour, load_signal: Some(load) }), Spooled::Frame(frame)]
+            [Spooled::Control(ControlRecord::ClockWitness { session, qpc: 1_000 + hour as u64, hour, load_signal: Some(load) }), Spooled::Frame(frame), commanded(branch, session, start, hour)]
         })
         .collect()
 }
@@ -74,12 +94,12 @@ fn captures(plays: &[Play]) -> Vec<Vec<Spooled>> {
         }
         let records = out.last_mut().unwrap();
         records.push(begun(play.id, play.session, play.reason, play.loaded, *play.hours.start()));
-        records.extend(played(play.id, play.session, play.hours.clone(), play.count));
+        records.extend(played(play.id, play.session, *play.hours.start(), play.hours.clone(), play.count));
         if let Some((first, through)) = play.gap_after {
             records.push(lost(play.id, first, through));
         }
         if let Some(then) = &play.then {
-            records.extend(played(play.id, play.session, then.clone(), play.count));
+            records.extend(played(play.id, play.session, *play.hours.start(), then.clone(), play.count));
         }
     }
     if let (Some(held), Some(records)) = (session, out.last_mut()) {
@@ -341,4 +361,73 @@ fn the_same_sessions_written_in_both_formats_give_the_same_lines_parents_and_alt
     assert_eq!(new.main.hours, [(1, 0, 50), (2, 55, 70)], "the parent's play after the hour the game was loaded at was abandoned");
     assert_eq!(old.main.hours, [(1, 0, 54), (2, 55, 70)], "the older app keeps that abandoned play on the line");
     assert_eq!((&new.main.joins, &new.lines.len()), (&old.main.joins, &old.lines.len()), "the loaded-hour cut is the one difference");
+}
+
+fn commands_old(plays: &[Play], chosen: &[(BranchId, BranchId)], placer: &Arc<recording_facts::commands::Placer>) -> BTreeMap<BranchId, (dataset::Commands, Hour, Hour)> {
+    let bytes = fixtures::encode_records(recorder_derive::writers(), CAMPAIGN.to_vec(), &captures(plays)).unwrap();
+    let replay = crate::campaign::Replay::open(bytes).unwrap().into_timelines(&chosen.iter().copied().collect()).unwrap();
+    let timelines = replay.timelines().unwrap();
+    timelines
+        .list
+        .iter()
+        .map(|timeline| {
+            let index = crate::campaign::commands::index_branch(&replay, timeline.id, || Ok(())).unwrap();
+            let (first, last) = (timeline.pieces.first().unwrap().first_hour, timeline.pieces.last().unwrap().last_hour);
+            let tip = timeline.pieces.last().unwrap().segment;
+            (tip, (recording_facts::commands::of_index(&index, Some((first, last)), Arc::clone(placer)), first, last))
+        })
+        .collect()
+}
+
+fn coverage_at(commands: &dataset::Commands, hour: Hour) -> String {
+    let actors: Vec<_> = commands.actors(hour).into_iter().map(|actor| (actor.timeline, actor.session, actor.actor, actor.player_id.to_owned(), actor.counts, actor.counts_incomplete, actor.unpaused, actor.pause_unknown)).collect();
+    format!("recorded {} observed {} clock {:?} actors {actors:?}", commands.recorded(), commands.observed(hour), commands.clock(hour))
+}
+
+#[test]
+fn player_commands_on_every_line_read_as_the_older_format_reads_them_at_every_hour_where_sessions_meet_and_after_a_chosen_parent() {
+    let cases: Vec<(&str, Vec<Play>, Vec<Vec<(BranchId, BranchId)>>)> = vec![
+        ("commands-unconfirmed", vec![opening(0..=60, Count::Unread), load(2, 29, 30..=50, Count::Unread)], vec![]),
+        ("commands-into-gap", vec![Play { gap_after: Some((21, 39)), then: Some(40..=60), ..opening(0..=20, Count::Unread) }, load(2, 29, 30..=45, Count::Unread)], vec![]),
+        ("commands-twice", vec![opening(0..=60, Count::Unread), load(2, 29, 30..=40, Count::Unread), load(3, 29, 30..=35, Count::Unread)], vec![]),
+        ("commands-two-viable", vec![opening(0..=60, Count::Unread), load(2, 29, 30..=60, Count::Unread), load(3, 44, 45..=50, Count::Unread)], vec![vec![(3, 1)], vec![(3, 2)]]),
+        ("commands-only", vec![opening(0..=60, Count::From(0)), load(2, 29, 30..=50, Count::From(100))], vec![]),
+        ("commands-trailing-gap", vec![Play { gap_after: Some((11, 14)), ..opening(0..=10, Count::Unread) }, jump(2, 20..=30)], vec![]),
+        ("commands-fork-tip", vec![opening(0..=60, Count::From(0)), load(2, 29, 30..=40, Count::From(100)), load(3, 29, 30..=45, Count::From(200)), jump(4, 70..=80)], vec![]),
+        ("commands-chosen-tips", vec![opening(0..=20, Count::Unread), load(2, 4, 5..=15, Count::Unread), load(3, 39, 40..=50, Count::Unread)], vec![vec![(3, 1)]]),
+    ];
+    let mut compared = 0usize;
+    let mut seams = 0usize;
+    for (name, plays, choices) in &cases {
+        for chosen in std::iter::once(&Vec::new()).chain(choices) {
+            let (folder, _) = recorded_new(name, plays);
+            let recorded = crate::campaign::recorded::Recorded::open_path(&folder.recording()).unwrap();
+            let reader = recorded.reader();
+            let runs = &reader.branches().runs;
+            let branch_of = |run: RunId| runs[run.0 as usize].spool_branch.unwrap();
+            let mut choices = Choices::default();
+            for &(child, parent) in chosen {
+                let run = runs.iter().find(|run| run.spool_branch == Some(child) && run.parent.is_some()).unwrap();
+                let candidate = run.candidates.iter().find(|candidate| branch_of(candidate.run) == parent).unwrap();
+                choices.parents.insert(run.id, Some(Candidate { evidence: recording::Evidence::Chosen, ..*candidate }));
+            }
+            let records = Arc::new(recording_facts::commands::Records { sessions: recorded.sessions.clone(), branches: recorded.branches.clone(), controls: recorded.controls.clone() });
+            let placer: Arc<recording_facts::commands::Placer> = Arc::new(|_, _, _| Vec::new());
+            let old = commands_old(plays, chosen, &placer);
+            for tip in reader.branches().tips(&choices) {
+                let line = reader.line(tip.id, &choices).unwrap();
+                let segment = branch_of(line.stretches.last().unwrap().run);
+                let (old_commands, first, last) = old.get(&segment).unwrap_or_else(|| panic!("{name}: the older format holds a line ending on branch {segment}"));
+                let scanned = Arc::new(recording_facts::commands::Scanned::default());
+                let new = recording_facts::commands::on_line(reader, &line, Arc::clone(&records), Arc::clone(&scanned));
+                for hour in first - 2..=last + 2 {
+                    assert_eq!(coverage_at(&new, hour), coverage_at(old_commands, hour), "{name}, choosing {chosen:?}, line through branch {segment}, hour {hour}");
+                    compared += 1;
+                    seams += usize::from(!old_commands.observed(hour) && !old_commands.clock(hour).is_empty());
+                }
+                assert!(scanned.packets() > 0, "{name}: the line's packets were scanned when first read");
+            }
+        }
+    }
+    assert!(compared > 0 && seams > 0, "hours were compared ({compared}), some of them where two sessions meet ({seams})");
 }
