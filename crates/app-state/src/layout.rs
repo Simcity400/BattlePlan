@@ -564,6 +564,7 @@ impl Catalogue {
                 let map = next.map.changed(&change);
                 map.choices.check()?;
                 next.map = map;
+            }
             Change::Table(table) => {
                 if !table.widths_fit() {
                     return Err(Refusal::new(crate::table::COLUMN_WIDTH));

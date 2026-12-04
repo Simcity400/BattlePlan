@@ -21,7 +21,6 @@ pub struct Place {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-#[expect(clippy::large_enum_variant, reason = "a whole placement rides in this short-lived step or state; one at a time is held, so boxing it saves nothing")]
 pub enum Frames {
     Resting { on: Place },
     Open { on: Place, placement: PlacementId, popover: Popover },
@@ -29,6 +28,7 @@ pub enum Frames {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[expect(clippy::large_enum_variant, reason = "a reset carries two whole placements in one short-lived step; one step is in flight at a time, so boxing them saves nothing")]
 pub enum FramesEvent {
     Open(PlacementId, Popover),
     Close,
