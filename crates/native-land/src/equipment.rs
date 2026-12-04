@@ -247,7 +247,7 @@ impl Equipment {
 
     fn build(&mut self, slot: u32, tag: &Cell, held: &Holders, at: &Hour<'_>, out: &mut BTreeMap<Id, (RowKey, Vec<Cell>)>) {
         let (counts, types, design_rows, lexical) = (at.input(COUNTS), at.input(TYPES), at.input(DESIGN_ROWS), at.input(LEXICAL));
-        let count_row = counts.find(super::templates::owner_key(slot));
+        let count_row = counts.find(super::templates::count_key(slot, replay_data::rows::DivisionEquipmentCountRow::OWNER));
         let unknown = count_row.map_or(Some(0), |row| counts.number(self.counts[0], row));
         let unresolved = count_row.and_then(|row| counts.number(self.counts[1], row)).unwrap_or(0) != 0;
         let why = coverage(unknown).or_else(|| unresolved.then(|| UNRESOLVED.to_owned()));

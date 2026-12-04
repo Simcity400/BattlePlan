@@ -1,7 +1,7 @@
 use dataset::State;
 use dataset::rows::reason;
 use views::common::COUNTRY;
-use views::{Beside, Choose, Family, Options, Population, Program, Read, View};
+use views::{Beside, Choose, Family, OptionKind, OptionSpec, Options, Param, Population, Program, Read, View};
 use widget_core::date::format_day;
 use widget_core::model::{Cell, Table, Valid};
 use widget_core::{Format, TextValue, Value};
@@ -10,6 +10,12 @@ use widget_table::{TableBuilder, TableModel, TipLine, Who};
 use crate::chosen;
 use crate::template::known;
 use crate::templates::TEMPLATES;
+
+pub const COUNT_FOR: OptionSpec = OptionSpec {
+    name: "countFor",
+    label: "Expeditionary forces count for",
+    kind: OptionKind::Choice { choices: &[("owner", "Owner"), ("host", "Host")], default: "owner" },
+};
 
 const CHOOSE: &str = "Choose a country to see its templates.";
 const MISSING: &str = "The dataset holds no division templates";
@@ -141,8 +147,8 @@ pub static TABLE: View = View {
     group: "Army",
     label: "Table",
     family: Family::Table,
-    reads: &[Read { dataset: &TEMPLATES, params: &[] }],
-    options: &[COUNTRY],
+    reads: &[Read { dataset: &TEMPLATES, params: &[("count", Param::Option("countFor"))] }],
+    options: &[COUNTRY, COUNT_FOR],
     choose: Some(Choose { option: COUNTRY.name, prompt: CHOOSE }),
     program: Program::Stamped(views::Stamped::Table(program)),
 };
