@@ -89,8 +89,8 @@ impl<'r> ColumnRef<'r> {
         plane.cell(at)
     }
 
-    pub fn delta(&self, before: &ColumnRef<'_>, since: Hour) -> Option<Delta> {
-        Some(delta(before.plane.as_deref()?, self.plane.as_deref()?, since))
+    pub fn delta(&self, before: &ColumnRef<'_>, from: Hour, to: Hour) -> Option<Delta> {
+        Some(delta(before.plane.as_deref()?, self.plane.as_deref()?, from, to))
     }
 
     pub fn iter(&self) -> Iter<'_, 'r> {
@@ -192,8 +192,8 @@ impl<'r> AliveRef<'r> {
         Some(if hour <= self.opened { Born::BeforeStretch } else { Born::At(hour) })
     }
 
-    pub fn delta(&self, before: &AliveRef<'_>, since: Hour) -> Option<Delta> {
-        Some(delta(before.plane.as_deref()?, self.plane.as_deref()?, since))
+    pub fn delta(&self, before: &AliveRef<'_>, from: Hour, to: Hour) -> Option<Delta> {
+        Some(delta(before.plane.as_deref()?, self.plane.as_deref()?, from, to))
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (Key, Born)> + '_ {
