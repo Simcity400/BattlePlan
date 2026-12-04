@@ -447,7 +447,22 @@ const NEVER_FILLED: [Unfilled; 3] = [
     Unfilled { dataset: "research.doctrine-folders", reason: CONTENT_ONLY },
 ];
 
-const NEVER_CHARTED: [&str; 2] = ["production.spending-months?scope=air", "production.spending-months?scope=land"];
+const NEVER_CHARTED: [&str; 14] = [
+    "production.produced?count=ic&measure=day&refits=with",
+    "production.produced?count=ic&measure=day&refits=without",
+    "production.produced?count=ic&measure=month&refits=with",
+    "production.produced?count=ic&measure=month&refits=without",
+    "production.produced?count=ic&measure=week&refits=with",
+    "production.produced?count=ic&measure=week&refits=without",
+    "production.produced?count=units&measure=day&refits=with",
+    "production.produced?count=units&measure=day&refits=without",
+    "production.produced?count=units&measure=month&refits=with",
+    "production.produced?count=units&measure=month&refits=without",
+    "production.produced?count=units&measure=week&refits=with",
+    "production.produced?count=units&measure=week&refits=without",
+    "production.spending-months?scope=air",
+    "production.spending-months?scope=land",
+];
 
 fn chart_scopes() -> [Scope; 2] {
     [Scope { trailing: None, px: 64, zoom: None, log: None }, Scope { trailing: Some(24), px: 16, zoom: None, log: None }]

@@ -53,10 +53,15 @@ fn part_labels(model: &widget_bars::BarsModel) -> Vec<String> {
 
 fn factories() -> State {
     let mut columns = vec![Column::new("name", "name"), Column::new("paint", "paint"), Column::new("art", "art")];
+    let sets = ["military", "naval", "civilian", "all", "military+naval", "military+civilian", "naval+civilian"];
     for (g, label) in RENAMED.into_iter().chain([("military+naval", "Factories"), ("military+civilian", "Factories"), ("naval+civilian", "Factories")]) {
         for m in ["built", "available", "top-bar"] {
             columns.push(Column::new(format!("{g}.{m}"), label));
         }
+    }
+    for g in sets {
+        columns.push(Column::new(format!("{g}.damaged"), format!("Damaged {g}")));
+        columns.push(Column::new(format!("{g}.intact"), g));
     }
     let mut t = Table::new(columns);
     let n = |v: i64| Cell::Value(Value::known(Fixed::integer(i128::from(v))));
@@ -71,6 +76,11 @@ fn factories() -> State {
             for m in 1..=3 {
                 cells.push(n(base * a + m + base * b + m));
             }
+        }
+        let built = [base + 1, base * 2 + 1, base * 3 + 1, base * 4 + 1, base * 3 + 2, base * 4 + 2, base * 5 + 2];
+        for (built, damaged) in built.into_iter().zip([1, 1, 1, 3, 2, 2, 2]) {
+            cells.push(n(damaged));
+            cells.push(n(built - damaged));
         }
         t.push(RowKey::from(tag), cells).unwrap();
     }
@@ -156,6 +166,21 @@ fn the_factory_types_filter_counts_and_splits_only_the_chosen_types() {
     assert_eq!(cell_of(&mix, "CCC", widget_bars::col::WHOLE).measured(), Some(Fixed::integer(42)), "the mix's whole is the chosen type's count");
     let every = bound("factories", "mix", Vec::new(), &factories());
     assert_eq!((parts_of(&every).len(), cell_of(&every, "CCC", widget_bars::col::WHOLE).measured()), (3, Some(Fixed::integer(82))), "all types stay the default");
+    assert!(every.spec.0.hatched.is_empty(), "only built factories have damaged parts");
+    let built = |view: &str, more: Vec<(String, OptionValue)>| bound("factories", view, types("military+civilian", [vec![("mode".to_owned(), OptionValue::Choice(Arc::from("built")))], more].concat()), &factories());
+    assert_eq!(parts_of(&race), ["part:military+civilian.intact", "part:military+civilian.damaged"], "built bars split into undamaged and damaged factories");
+    assert_eq!(&*race.spec.0.hatched, [Arc::from("part:military+civilian.damaged")], "the damaged part is hatched");
+    assert_eq!((cell_of(&race, "BBB", "part:military+civilian.intact").measured(), cell_of(&race, "BBB", "part:military+civilian.damaged").measured()), (Some(Fixed::integer(120)), Some(Fixed::integer(2))));
+    let split = built("race", vec![("split".to_owned(), OptionValue::Toggle(true))]);
+    assert_eq!(parts_of(&split), ["part:military.intact", "part:military.damaged", "part:civilian.intact", "part:civilian.damaged"], "each chosen type splits into its undamaged and damaged factories");
+    assert_eq!(split.spec.0.hatched.len(), 2);
+    let colour = |model: &widget_bars::BarsModel, part: &str| model.rows.columns().iter().find(|c| *c.key == *part).and_then(|c| c.paint);
+    assert_eq!(colour(&split, "part:civilian.damaged"), colour(&split, "part:civilian.intact"), "a type's damaged factories are hatched in the type's own colour");
+    assert_eq!(colour(&split, "part:civilian.intact"), Some(Paint::Series(1)), "and the types keep the colours they have without damage");
+    let mix = built("mix", Vec::new());
+    assert_eq!(parts_of(&mix).len(), 4);
+    assert_eq!(cell_of(&mix, "BBB", "part:military.damaged").measured(), Some(Fixed::integer(1)), "the mix shows each type's damaged factories");
+    assert_eq!(mix.spec.0.hatched.len(), 2);
 }
 
 #[test]
