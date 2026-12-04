@@ -58,7 +58,7 @@ The most common defect here is a change that works on the tested path and is mis
 
 ## Where code lives
 
-All Rust is in `crates/`; names group by prefix.
+All Rust but `tools/release-signer` is in `crates/`; names group by prefix.
 
 - `engine-*`: pinned game layouts, guarded memory reads and the hourly sampling boundary.
 - `collector-*`: the readers loaded into the game, one crate per domain.

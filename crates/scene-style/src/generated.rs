@@ -1618,6 +1618,8 @@ pub struct MissingStyle {
     pub not_applicable_ink: ColourRole,
     pub hatch_line: ColourRole,
     pub hatch_ground: ColourRole,
+    pub cell_hatch_pitch: f32,
+    pub cell_hatch_min: f32,
 }
 
 impl MissingStyle {
@@ -1633,6 +1635,8 @@ impl MissingStyle {
             not_applicable_ink: ColourRole::TextTertiary,
             hatch_line: ColourRole::MissingHatch,
             hatch_ground: ColourRole::MissingFill,
+            cell_hatch_pitch: scale.px(3.0),
+            cell_hatch_min: scale.px(6.0),
         }
     }
 }

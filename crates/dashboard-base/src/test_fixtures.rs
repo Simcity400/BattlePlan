@@ -152,6 +152,18 @@ fn write_native_with_facts(
     replay::campaign::live::revise(path, None, Some(&pack), true).unwrap();
 }
 
+fn record_native_with_facts(
+    path: &std::path::Path,
+    options: &crate::products::ContentOptions,
+    identity: &replay_data::identity::Identity,
+    campaign: &[u8],
+    segments: &[Vec<Record>],
+    tables: engine_executable::executable_tables::Tables,
+) {
+    let pack = facts_pack(options, identity, tables);
+    replay::campaign::fixtures::record_with_facts(path, recorder_derive::writers(), campaign, segments, pack).unwrap();
+}
+
 fn facts_pack(
     options: &crate::products::ContentOptions,
     identity: &replay_data::identity::Identity,
@@ -507,9 +519,96 @@ pub fn bakeable_identities_recording(path: &std::path::Path, campaign: &[u8], na
     bakeable_sessions_as(path, campaign, &sessions, names, &extra, if native { Written::Native } else { Written::Old }, &[("common/defines/zz.lua", "NDefines={NGame={MAX_SCRIPTED_LOC_RECURSION=7}}")], &IDENTITY_MOD, true);
 }
 
+pub const LEADERS_HOURS: i32 = 72;
+pub const LEADERS_LOAD: i32 = 24;
+pub const LEADERS_GAP: (i32, i32) = (20, 23);
+pub const LEADERS_LOADED: [(std::ops::Range<i32>, i64); 2] = [(0..40, 0), (LEADERS_LOAD..LEADERS_HOURS, 1)];
+pub const LEADERS_GAPPED: [(std::ops::Range<i32>, i64); 2] = [(0..LEADERS_GAP.0, 0), (LEADERS_GAP.1 + 1..LEADERS_HOURS, 1)];
+pub const LEADER_REFERENCE: u32 = 7;
+
+pub fn leader_handle(id: u32) -> u64 {
+    (u64::from(id) << 32) | u64::from(LEADER_REFERENCE)
+}
+
+pub fn bakeable_leaders_recording(path: &std::path::Path, campaign: &[u8], native: bool, sessions: &[(std::ops::Range<i32>, i64)]) {
+    use replay_data::rows::{CharacterRow, ClockRow, FleetRow, LexicalTokenRow, OrdersGroupRow, Recorded, TableId, TableRows, UnitLeaderRow, UnitLeaderTraitExperienceRow, UnitLeaderTraitRow};
+    use replay_frame::frame::TableView;
+    const KIND_ARMY: u8 = 1;
+    const KIND_NAVY: u8 = 2;
+    const TRAIT_LIST_TRAINING: u8 = 0;
+    let names = " ZZ_char_one:0 \"Varo Quill\"
+ ZZ_char_two:0 \"Tarn Vale\"
+ ZZ_char_three:0 \"Ossa Brine\"
+ ztrait_alpha:0 \"Alpha Knack\"
+ ztrait_gamma:0 \"Gamma Craft\"
+";
+    let extra = |hour: i32, frame: &mut DecodedFrame| {
+        let lift = match &*frame.tables[TableId::CountryFactories.index()] {
+            TableView::Complete(TableRows::CountryFactories(rows)) => rows.iter().find(|row| row.country == 701).map_or(0, |row| row.military_total_raw / 100_000 - 5 - i64::from(hour / 24)),
+            _ => 0,
+        };
+        let leader = |id: u32, owner: u32, kind: u8, category: i32, character: u32, skill: i32, experience: i64| UnitLeaderRow {
+            id,
+            reference_type: LEADER_REFERENCE,
+            owner,
+            kind,
+            category,
+            character_id: character,
+            skill_valid: 1,
+            skill_level: skill,
+            components: [4, 3, 2, 1],
+            experience,
+            ..Default::default()
+        };
+        let promoted = leader(1, 701, KIND_ARMY, if hour >= 40 { 0 } else { 1 }, 10, if hour >= 30 { 4 } else { 3 }, i64::from(hour) * 1_000_000);
+        let gapped = leader(2, 701, KIND_ARMY, 1, 11, 2, 5_000_000);
+        let loaded = leader(3, 801, KIND_NAVY, 2, 12, 5, (20 + lift * 7) * 1_000_000);
+        let group = |handle: u64, id: u32, army_group: bool, name: &str| OrdersGroupRow { handle, leader: leader_handle(id), is_army_group: u8::from(army_group), name: Recorded::Value(Some(name.as_bytes().to_vec())), ..Default::default() };
+        let mut groups = vec![group(500, 1, hour >= 40, "First Zed Army")];
+        if (4..12).contains(&hour) {
+            groups.push(group(502, 2, false, "Second Zed Army"));
+        }
+        if (16..60).contains(&hour) {
+            groups.push(group(503, 2, false, "Third Zed Army"));
+        }
+        let fleet_leader = (lift > 0 && hour >= LEADERS_LOAD + 6).then(|| leader_handle(3));
+        let fleets = vec![FleetRow { id: 800, owner: 801, leader: Recorded::Value(fleet_leader), name: Recorded::Value(Some(b"Northern Bex Fleet".to_vec())), ..Default::default() }];
+        let mut traits = vec![UnitLeaderTraitRow { leader_reference: leader_handle(1), ordinal: 0, token: b"ztrait_alpha".to_vec(), ..Default::default() }];
+        if hour >= 30 {
+            traits.push(UnitLeaderTraitRow { leader_reference: leader_handle(1), ordinal: 1, token: b"ztrait_gamma".to_vec(), ..Default::default() });
+        }
+        let rows = [
+            (TableId::UnitLeaders, TableRows::UnitLeaders(vec![promoted, gapped, loaded])),
+            (TableId::Characters, TableRows::Characters([(10, "ZZ_char_one"), (11, "ZZ_char_two"), (12, "ZZ_char_three")].map(|(id, token)| CharacterRow { id, token: token.as_bytes().to_vec(), ..Default::default() }).to_vec())),
+            (TableId::CharacterPortraits, TableRows::CharacterPortraits(Vec::new())),
+            (TableId::UnitLeaderTraits, TableRows::UnitLeaderTraits(traits)),
+            (
+                TableId::UnitLeaderTraitExperience,
+                TableRows::UnitLeaderTraitExperience(vec![UnitLeaderTraitExperienceRow { leader_reference: leader_handle(1), list: TRAIT_LIST_TRAINING, ordinal: 0, token_id: 103, definition_ordinal: 0, experience: i64::from(hour) * 100_000 }]),
+            ),
+            (TableId::OrdersGroups, TableRows::OrdersGroups(groups)),
+            (TableId::Clock, TableRows::Clock(vec![ClockRow { hour, unit: Some(hour), ..Default::default() }])),
+            (TableId::Fleets, TableRows::Fleets(fleets)),
+            (
+                TableId::LexicalTokens,
+                TableRows::LexicalTokens(vec![
+                    LexicalTokenRow { token: 10, literal: b"zz_walkers".to_vec() },
+                    LexicalTokenRow { token: 101, literal: b"ztrait_alpha".to_vec() },
+                    LexicalTokenRow { token: 103, literal: b"ztrait_gamma".to_vec() },
+                ]),
+            ),
+        ];
+        for (table, rows) in rows {
+            frame.tables[table.index()] = TableView::Complete(rows).into();
+        }
+    };
+    bakeable_sessions_as(path, campaign, sessions, names, &extra, if native { Written::Recorded } else { Written::Old }, &[], &[], true);
+}
+
 enum Written<'a> {
     Old,
     Native,
+    Recorded,
     CompactedWhileOpen { opened_after: usize, opened: &'a mut dyn FnMut(), compactions: &'a mut Vec<replay::campaign::live::Compaction> },
 }
 
@@ -821,6 +920,7 @@ fn bakeable_sessions_as(path: &std::path::Path, campaign: &[u8], sessions: &[(st
     match written {
         Written::Old => write_segments_with_facts(path, &options, &identity, campaign, &segments, recorded_tables()),
         Written::Native => write_native_with_facts(path, &options, &identity, campaign, &segments, recorded_tables()),
+        Written::Recorded => record_native_with_facts(path, &options, &identity, campaign, &segments, recorded_tables()),
         Written::CompactedWhileOpen { opened_after, opened, compactions } => {
             let pack = facts_pack(&options, &identity, recorded_tables());
             *compactions = replay::campaign::fixtures::record_compacted_while_open(path, recorder_derive::writers(), campaign, &segments, Some(pack), opened_after, opened).unwrap();

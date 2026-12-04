@@ -103,6 +103,13 @@ impl Header {
     pub fn followed(&self) -> Followed<'_> {
         self.state.followed()
     }
+
+    pub fn asked(&self) -> Followed<'_> {
+        match &self.state {
+            HeaderCountry::Choosing { tag, slot, .. } => Followed::Country { tag, slot: *slot },
+            state => state.followed(),
+        }
+    }
 }
 
 impl HeaderCountry {

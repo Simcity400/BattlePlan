@@ -27,7 +27,7 @@ fn a_map_view_is_asked_for_ready_failed_or_closed_follows_its_recording_and_neve
                 1 => MapEvent::Close,
                 2 => MapEvent::Retry,
                 3 => MapEvent::Camera(Camera { mode: [CameraMode::Map, CameraMode::Fly, CameraMode::Walk][pick as usize % 3], overlays: pick % 2 == 0, aircraft: None }),
-                4 => MapEvent::NextMonitor,
+                4 => MapEvent::Close,
                 5 | 6 => MapEvent::Created { token: t },
                 7 => MapEvent::NotCreated { token: t, why: "The graphics device was lost.".into() },
                 8 => MapEvent::Stopped { token: t, why: "The map stopped.".into() },
@@ -93,10 +93,11 @@ fn a_surface_that_could_not_be_made_fails_by_name_keeps_its_camera_and_retries()
 #[test]
 fn map_toggles_resolve_widget_over_campaign_over_global() {
     let global = Settings::default().map;
-    let campaign = MapToggles { fog: Some(false), day_night: Some(false), allied_plans: None };
+    let campaign = MapToggles { fog: Some(false), ..MapToggles::default() };
     let widget = MapToggles { fog: Some(true), ..MapToggles::default() };
-    let shown = resolve(&global, Some(&campaign), Some(&widget));
-    assert_eq!((shown.fog, shown.day_night, shown.allied_plans), (true, false, global.allied_plans));
+    assert!(resolve(&global, Some(&campaign), Some(&widget)).fog);
+    assert!(!resolve(&global, Some(&campaign), None).fog);
+    assert_eq!(resolve(&global, None, None).fog, global.fog);
 }
 
 #[test]

@@ -179,6 +179,9 @@ fn f10_editing_saving_and_discarding_are_one_state_and_dirty_is_derived() {
     pages.step(PagesEvent::Discard);
     assert_eq!(pages.kind(), "confirming-discard", "a dirty discard asks first");
     pages.step(PagesEvent::Back);
+    pages.step(PagesEvent::Reset);
+    assert_eq!(pages.kind(), "confirming-reset", "a dirty reset asks first");
+    pages.step(PagesEvent::Back);
     pages.step(PagesEvent::Done);
     assert_eq!(pages.kind(), "naming", "done while dirty opens the save choice, never saving and discarding at once");
     assert_eq!(pages.step(PagesEvent::Save(SaveAs::New)), Outcome::refuse(crate::pages::taken("Default")));
@@ -189,6 +192,9 @@ fn f10_editing_saving_and_discarding_are_one_state_and_dirty_is_derived() {
     let page = pages.document().shown();
     assert_eq!((page.layouts.len(), page.layout().name.as_str()), (2, "Wide"));
     assert_eq!(pages.step(PagesEvent::Edit), Outcome::none());
+    assert_eq!(pages.step(PagesEvent::Reset), Outcome::none());
+    assert_eq!(pages.kind(), "editing", "with nothing unsaved a reset has nothing to lose, so it does not ask");
+    assert!(pages.dirty(&overview), "the reset draft is the default arrangement, not the saved one");
     assert_eq!(pages.step(PagesEvent::ChooseLayout(LayoutId(1))), Outcome::refuse(FINISH_EDITING));
 }
 

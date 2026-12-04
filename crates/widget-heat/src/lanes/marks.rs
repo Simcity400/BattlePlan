@@ -143,7 +143,10 @@ fn tile_marks(out: &mut Out<LaneTarget>, key: Key, t: &PlacedTile, track: Rect, 
                     out.b.rect(key, rect, &RectStyle::paint(Paint::Ramp { ramp: ramp_id(kind), t: (*at).into(), alpha: 1.0 }).radius(radius).corners(corners));
                 }
                 TileLook::Hatch => out.b.hatch(key, rect, &hatch(cx, 0.0)),
-                TileLook::Missing => out.b.rect(key, rect, &RectStyle::fill(cx.ink(cx.styles.missing.hatch_ground)).radius(radius).corners(corners)),
+                TileLook::Missing => {
+                    out.b.rect(key, rect, &RectStyle::fill(cx.ink(cx.styles.missing.hatch_ground)).radius(radius).corners(corners));
+                    legend::missing_hatch(out, key.child("hatch"), rect, radius, cx);
+                }
                 TileLook::Fill(c) => out.b.rect(key, rect, &RectStyle::fill(*c).radius(radius).corners(corners)),
                 TileLook::Stripes { stripes, rest } => {
                     let single = stripes.len() == 1 && rest.is_none();
@@ -224,7 +227,10 @@ fn live(l: &LanesLayout, p: &PlacedLane, cx: &Ctx<'_>, out: &mut Out<LaneTarget>
                     out.b.rect(k("swatch"), *r, &RectStyle::fill(c).radius(radius));
                 }
                 TileLook::Hatch => out.b.hatch(k("swatch"), *r, &hatch(cx, radius)),
-                TileLook::Missing => out.b.rect(k("swatch"), *r, &widget_core::paint::swatch(cx.ink(cx.styles.missing.hatch_ground), radius, cx)),
+                TileLook::Missing => {
+                    out.b.rect(k("swatch"), *r, &widget_core::paint::swatch(cx.ink(cx.styles.missing.hatch_ground), radius, cx));
+                    legend::missing_hatch(out, k("swatch").child("hatch"), *r, radius, cx);
+                }
                 TileLook::Track | TileLook::Nothing => out.b.rect(k("swatch"), *r, &RectStyle::fill(Color::TRANSPARENT).radius(radius).stroke(cx.hairline(), cx.ink(st.track_ground))),
             }
         }
