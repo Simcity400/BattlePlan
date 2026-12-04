@@ -1013,6 +1013,11 @@ fn gap_edges(c: &Context<'_, '_>, it: &Item<'_>) -> (f32, f32) {
     (if lead { edge } else { 0.0 }, if trail { edge } else { 0.0 })
 }
 
+fn icon_room(c: &Context<'_, '_>, it: &Item<'_>) -> f32 {
+    let st = &c.cx.styles.timeline;
+    if it.shape == Shape::Bar && it.facts.last().is_some_and(|f| f.icon.is_some()) { st.icon_size.min(st.bar_height) + st.media_gap } else { 0.0 }
+}
+
 fn inside_step(c: &Context<'_, '_>) -> i32 {
     let per_px = 1.0 / crate::window::hours_px(c.window, c.geo.plot);
     let step = (per_px.log2() * f64::from(c.cx.styles.timeline.inside_step_count)).floor();
@@ -1033,7 +1038,7 @@ fn place_of(c: &Context<'_, '_>, scale: Scale, step: i32, kind: Kind, items: &[I
         let (least, most) = if it.open { (exact, exact) } else { ((f64::from(step) / n).exp2(), (f64::from(step.saturating_add(1)) / n).exp2()) };
         let px = (hours / most) as f32;
         let (lead, trail) = gap_edges(c, it);
-        let lead = if start == it.start { lead } else { 0.0 };
+        let lead = if start == it.start { lead } else { 0.0 } + icon_room(c, it);
         let room = px - lead - trail - st.run_label_gap - st.run_label_gap;
         if px >= st.inside_min && room > 0.0 {
             let from = c.data(start) + (f64::from(lead + st.run_label_gap) * least) as f32;
@@ -1155,13 +1160,22 @@ fn item_marks(c: &Context<'_, '_>, scale: Scale, line: &Line, lane: &LaneFacts<'
                 let w = edge.min(xe0 - x0);
                 out.push(Mark::Hatch { rect: Tween::from(Rect::new(xe0 - w, y0, xe0, y1)), radius: 0.0 });
             }
+            let room = icon_room(c, it);
+            if let Some(icon) = last.icon
+                && room > 0.0
+                && xe0 - x0 - gap_edges(c, it).0 >= room + st.run_label_gap + st.run_label_gap
+            {
+                let size = room - st.media_gap;
+                let ix = x0 + gap_edges(c, it).0 + st.run_label_gap;
+                out.push(Mark::Art { rect: Rect::from_size(ix, (mid - f32::midpoint(size, 0.0)).round(), size, size), art: icon.clone(), radius: st.icon_radius });
+            }
             (y0, y1)
         }
     };
     if let Place::Inside { room, from } = place
         && let Some(said) = last.label_said()
     {
-        let lead = if from == it.start { gap_edges(c, it).0 } else { 0.0 };
+        let lead = if from == it.start { gap_edges(c, it).0 } else { 0.0 } + icon_room(c, it);
         let lx = c.data(from);
         let text = cx.shape(&said.drawn, st.inside_font, Some(room.max(0.0)));
         let ground = mix(cx.ink(scene_style::ColourRole::GlassPanelFlat), Color::rgba(ink.r(), ink.g(), ink.b(), u8::MAX), f32::from(ink.a()) / f32::from(u8::MAX));

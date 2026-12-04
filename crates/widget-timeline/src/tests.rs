@@ -788,6 +788,30 @@ fn a_name_inside_a_span_that_began_before_the_window_starts_where_the_span_is_se
 }
 
 #[test]
+fn a_run_icon_sits_at_the_start_of_its_bar_and_the_name_inside_follows_it() {
+    let kit = Kit::new();
+    let mut b = TimelineBuilder::new(FIRST + YEAR, FIRST);
+    let art = widget_core::Art::new("sprite/reign", "Reign");
+    for lane in ["icon", "plain"] {
+        b.lane(lane, text("Lane"));
+        let run = b.run(lane, "long", FIRST, Some(FIRST + YEAR - DAY)).label(text("Long reign")).paint(Paint::Series(0));
+        if lane == "icon" {
+            let _ = run.icon(art.clone());
+        }
+    }
+    let d = draw(&kit, &b.build().unwrap().into_model(), 640.0, 200.0);
+    let marks = |lane: &str| d.layout.placed(&RowKey::from(lane)).unwrap().runs.clone();
+    let name_x = |lane: &str| marks(lane).iter().find_map(|mk| match mk { Mark::Text { origin, text, .. } => Some(origin.from.x + text.glyphs.first().map_or(0, |g| g.x) as f32), _ => None }).expect("the name is inside the bar");
+    let with = marks("icon");
+    let bar = with.iter().find_map(|mk| match mk { Mark::Rect { rect, .. } => Some(rect.from), _ => None }).unwrap();
+    let icon = with.iter().find_map(|mk| match mk { Mark::Art { rect, art: drawn, .. } if *drawn == art => Some(*rect), _ => None }).expect("the run's icon is drawn on its bar");
+    assert!(icon.x0 > bar.x0 && icon.x1 < bar.x1 && icon.y0 >= bar.y0 && icon.y1 <= bar.y1, "the icon sits inside the bar: {icon:?} in {bar:?}");
+    assert!(name_x("icon") >= icon.x1, "the name starts after the icon");
+    assert!(name_x("plain") < name_x("icon"), "a bar without an icon starts its name at the bar's start");
+    assert!(!marks("plain").iter().any(|mk| matches!(mk, Mark::Art { .. })), "a run without an icon draws none");
+}
+
+#[test]
 fn clicking_a_timeline_run_label_seeks_to_that_run() {
     let kit = Kit::new();
     let cx = kit.cx();
