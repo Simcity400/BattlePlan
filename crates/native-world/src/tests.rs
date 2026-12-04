@@ -467,6 +467,10 @@ fn nuclear_arsenal_race_projects_from_baked_series_and_countries_labels() {
     let val_col = m10.rows.column(widget_bars::col::VALUE).unwrap();
     let k06 = m10.rows.position(&RowKey::from("K06#6")).expect("slot 6 present with its tag#slot key");
     assert_eq!(m10.rows.cell(k06, val_col).value(), Some(&widget_core::Value::known(Fixed::integer(2))));
+    let type_parts: Vec<String> = types[&10].table.columns().iter().filter(|c| c.key.starts_with(dataset::catalogue::PART)).map(|c| c.label.to_string()).collect();
+    let unsplit_facts: Vec<String> = m10.rows.columns().iter().filter(|c| c.key.starts_with(widget_bars::col::FACT)).map(|c| c.label.to_string()).collect();
+    assert!(!type_parts.is_empty());
+    assert_eq!(unsplit_facts, type_parts, "with the weapon types not shown, a bar's hover still lists each type");
     assert!(m10.rows.position(&RowKey::from("K07#7")).is_none(), "slot 7 has no row at hour 10");
     assert!(m10.rows.rows().iter().all(|r| !r.key.as_str().ends_with(&format!("#{STRAY}"))), "stray id is withheld");
 
