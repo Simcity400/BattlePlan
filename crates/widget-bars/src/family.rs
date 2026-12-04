@@ -149,6 +149,11 @@ pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<
         (facts::Shape::Split { theirs: Some((name, _)), .. }, BarTarget::Opponent(..)) => *name,
         _ => facts.name,
     };
+    if let Some(k) = c.status
+        && let Cell::Text(status) = cell(t, i, Some(k))
+    {
+        rows.insert(0, facts::status_row(&t.columns()[k].label, status));
+    }
     if let Some(TextValue::Pending(reason)) = name {
         rows.insert(0, TipRow::new("Name", TipValue::Pending(reason.clone())));
     }

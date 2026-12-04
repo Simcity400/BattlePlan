@@ -2,6 +2,7 @@ pub mod aces;
 pub mod aces_view;
 pub mod bombing;
 pub mod bombing_view;
+pub mod choices;
 pub mod losses;
 pub mod losses_view;
 pub mod missions;
@@ -21,6 +22,9 @@ pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Chain(&aces::DATASET),
     dataset::Registration::Chain(&missions::DATASET),
     dataset::Registration::Chain(&losses::DATASET),
+    dataset::Registration::Chain(&choices::REGIONS_DATASET),
+    dataset::Registration::Chain(&choices::CAUSES_DATASET),
+    dataset::Registration::Chain(&choices::STRATEGIC_DATASET),
     dataset::Registration::Chain(&bombing::DATASET),
     dataset::Registration::Chain(&bombing_totals::DATASET),
     dataset::Registration::Chain(&superiority::DATASET),

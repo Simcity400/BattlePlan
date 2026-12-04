@@ -191,9 +191,31 @@ pub struct Decoded {
     faction_upgrades: Loaded<Arc<FactionUpgrades>>,
     faction_templates: Loaded<Arc<FactionTemplates>>,
     doctrines: Loaded<Doctrines>,
+    factory_buildings: Loaded<Vec<dataset::definitions::FactoryBuilding>>,
 }
 
 impl Decoded {
+    pub fn factory_buildings(&self, from: &dyn Holder) -> Result<Vec<dataset::definitions::FactoryBuilding>, String> {
+        loaded(&self.factory_buildings, || {
+            let layers = from.layers()?;
+            let buildings = scoped(from, || content_reader_key_names::buildings::read(layers)).map_err(|error| format!("The recording's building definitions are unreadable: {error}"))?;
+            Ok(buildings
+                .declaration_order
+                .iter()
+                .filter(|token| !buildings.ambiguous_factory_types.contains(*token))
+                .filter_map(|token| buildings.factory_flags.get(token).map(|flags| (token, flags)))
+                .map(|(token, flags)| dataset::definitions::FactoryBuilding {
+                    name_key: token.clone(),
+                    military_production: flags.military(),
+                    naval_production: flags.naval(),
+                    general_production: flags.civilian(),
+                })
+                .filter(|building| building.military_production || building.naval_production || building.general_production)
+                .collect())
+        })
+        .cloned()
+    }
+
     pub fn research_folders(&self, from: &dyn Holder) -> Result<Vec<ResearchFolder>, String> {
         Ok(self.technologies(from)?.untriggered.clone())
     }
@@ -776,6 +798,10 @@ mod source {
 
         fn building(&self, _token: &str) -> Result<Option<Building>, String> {
             refused()
+        }
+
+        fn factory_buildings(&self) -> Result<Vec<FactoryBuilding>, String> {
+            self.decoded.factory_buildings(&*self.content)
         }
 
         fn define_fixed5(&self, section: &str, name: &str) -> Result<i64, String> {

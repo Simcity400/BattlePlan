@@ -6,14 +6,16 @@ use dataset::definitions::Definitions;
 use dataset::factories::columns;
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, count, reason};
-use dataset::{ART, COMPOSITION, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, PAINT, Shape, Shown, State, TAG};
+use dataset::{ART, COMPOSITION, Cadence, CellKind, ColumnSpec, Descriptor, Instance, NAME, Names, PAINT, Shape, Shown, State, TAG};
 use replay_data::rows::TableId;
 use views::{Family, Program, Read, View};
 use widget_bars::{Bind, Parts};
 use widget_core::model::{Cell, Column, Paint};
 use widget_core::{Format, Reason, TextValue};
 
-pub const PLANES: ColumnSpec = ColumnSpec::new("planes", CellKind::Value, "Aircraft on the country's air roster, counted for the country that owns them").label("Aircraft").unit("aircraft");
+use crate::air_force::{MEASURE_PARAM, OWNERSHIP_PARAM, PARAMS, TOTAL_COLUMNS, counted, counted_by};
+
+pub const PLANES: ColumnSpec = crate::air_force::PLANES;
 
 pub static AIR_FORCE_PARTS: Descriptor = Descriptor {
     name: "air.force-parts",
@@ -28,13 +30,13 @@ pub static AIR_FORCE_PARTS: Descriptor = Descriptor {
         TAG,
         PLANES,
         COMPOSITION,
-        ColumnSpec::new(PART, CellKind::Value, "Aircraft of one equipment archetype, labelled from the recording's own localisation; unidentified aircraft and unresolved variants remain separate; columns are ordered by the recording's sub-unit content order")
+        ColumnSpec::new(PART, CellKind::Value, "Aircraft of one equipment archetype, or air wings whose recorded composition is of one archetype (a wing of several archetypes is a Mixed types part), labelled from the recording's own localisation; unidentified aircraft, unresolved variants and unresolved wing compositions remain separate; columns are ordered by the recording's sub-unit content order")
             .unit("aircraft")
             .family(),
     ],
     cadence: Cadence::Hourly,
     content: true,
-    params: &[],
+    params: &[MEASURE_PARAM, OWNERSHIP_PARAM],
     missing: "An aircraft count the recording does not hold is not recorded, never zero; a country whose breakdown is absent, incomplete or does not reconcile with its total keeps its total and holds why in its composition cell; a variant without a recorded archetype or spelling stays separate; the hour is refused, naming why, while AirForceTotals is not complete or who holds each tag is not known",
 };
 
@@ -43,15 +45,17 @@ pub static DATASET: Dataset = Dataset {
     inputs: &[
         HOLDER_TABLES[0],
         HOLDER_TABLES[1],
-        Input { table: TableId::AirForceTotals, columns: &["roster_planes"], keyed: false },
+        Input { table: TableId::AirForceTotals, columns: &TOTAL_COLUMNS, keyed: false },
         Input { table: TableId::AirForceParts, columns: &["planes"], keyed: false },
         Input { table: TableId::VariantDefinitions, columns: &["archetype_token"], keyed: true },
         Input { table: TableId::LexicalTokens, columns: &["literal"], keyed: true },
+        Input { table: TableId::AirForceWingKinds, columns: &["wings"], keyed: false },
+        Input { table: TableId::AirForceWingSignatures, columns: &["variants"], keyed: true },
     ],
     stored: Stored::Chain,
     seed: Seed::HourBefore,
     series: false,
-    open: |_, facts| fold::lent(AirForceParts::new(facts), facts, DATASET.inputs),
+    open: |instance, facts| fold::lent(AirForceParts::new(facts, instance), facts, DATASET.inputs),
 };
 
 pub static MIX: View = View {
@@ -61,10 +65,10 @@ pub static MIX: View = View {
     group: "Air",
     label: "Mix",
     family: Family::Bars,
-    reads: &[Read { dataset: &AIR_FORCE_PARTS, params: &[] }],
-    options: views::series::OPTIONS,
+    reads: &[Read { dataset: &AIR_FORCE_PARTS, params: PARAMS }],
+    options: crate::air_force::OPTIONS,
     choose: None,
-    program: Program::Bars(|o| views::common::countries(Bind::shares(PLANES.key, Parts::Prefix(PART.into())), o)),
+    program: Program::Bars(|o| Bind { unit: Some(Arc::from(counted_by(o).unit)), ..views::common::countries(Bind::shares(PLANES.key, Parts::Prefix(PART.into())), o) }),
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -86,7 +90,15 @@ const UNPLACED_WHY: &str = "Some air force totals could not be placed on a count
 pub(crate) const UNAVAILABLE: &str = "Aircraft type name unavailable";
 pub(crate) const UNIDENTIFIED_KEY: &str = ":not-identified";
 pub(crate) const UNIDENTIFIED_LABEL: &str = "Other / not identified";
+pub(crate) const MIXED_KEY: &str = ":mixed/";
+pub(crate) const MIXED_LABEL: &str = "Mixed types: ";
 const FIGURES: usize = 4;
+
+struct Lookups<'a> {
+    definitions: In<'a>,
+    tokens: In<'a>,
+    signatures: In<'a>,
+}
 
 pub(crate) fn split(total: Option<i64>, held: &[(usize, Option<i64>)], groups: usize, not_counted: &'static str) -> (Vec<Option<i64>>, Option<&'static str>) {
     if held.is_empty() && total != Some(0) {
@@ -117,6 +129,10 @@ fn decode_part_key(key: u128) -> (u32, u8, Option<u64>) {
     (slot, ownership, variant)
 }
 
+fn decode_wing_key(key: u128) -> (u32, u8, Option<u64>) {
+    ((key >> 40) as u32, (key >> 32) as u8, Some(u64::from(key as u32)))
+}
+
 pub(crate) fn localised_label(names: &Names, key: &str, unavailable: &str) -> String {
     match names.get(key) {
         Ok(Some(name)) if !name.is_empty() => name,
@@ -132,12 +148,17 @@ pub struct AirForceParts {
     totals: HashMap<u32, Option<i64>>,
     mix: HashMap<u32, BTreeMap<Option<u64>, Option<i64>>>,
     resolved: HashMap<Option<u64>, Arc<Part>>,
+    variants: HashMap<Option<u64>, Arc<Part>>,
     parts: Vec<Arc<Part>>,
     index: HashMap<String, usize>,
     total: usize,
     planes: usize,
     archetype: usize,
     literal: usize,
+    wing_count: usize,
+    signature: usize,
+    owner: u8,
+    wings: bool,
     refused: bool,
     mix_refused: Option<String>,
     unplaced: Option<(u32, Option<Reason>)>,
@@ -145,11 +166,13 @@ pub struct AirForceParts {
 }
 
 impl AirForceParts {
-    pub fn new(facts: &Facts) -> Self {
-        Self::with_facts(Arc::clone(&facts.names), Arc::clone(&facts.definitions))
+    pub fn new(facts: &Facts, instance: &Instance) -> Self {
+        let measure = instance.params.get(MEASURE_PARAM.name).unwrap_or(MEASURE_PARAM.default);
+        let ownership = instance.params.get(OWNERSHIP_PARAM.name).unwrap_or(OWNERSHIP_PARAM.default);
+        Self::with_facts(Arc::clone(&facts.names), Arc::clone(&facts.definitions), measure == "wings", ownership == "effective")
     }
 
-    fn with_facts(names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
+    fn with_facts(names: Arc<Names>, definitions: Arc<Definitions>, wings: bool, effective: bool) -> Self {
         Self {
             names,
             definitions,
@@ -158,12 +181,17 @@ impl AirForceParts {
             totals: HashMap::new(),
             mix: HashMap::new(),
             resolved: HashMap::new(),
+            variants: HashMap::new(),
             parts: Vec::new(),
             index: HashMap::new(),
-            total: fold::column(TableId::AirForceTotals, "roster_planes"),
+            total: fold::column(TableId::AirForceTotals, counted(if wings { "wings" } else { "planes" }, if effective { "effective" } else { "roster" }).field),
             planes: fold::column(TableId::AirForceParts, "planes"),
             archetype: fold::column(TableId::VariantDefinitions, "archetype_token"),
             literal: fold::column(TableId::LexicalTokens, "literal"),
+            wing_count: fold::column(TableId::AirForceWingKinds, "wings"),
+            signature: fold::column(TableId::AirForceWingSignatures, "variants"),
+            owner: u8::from(effective),
+            wings,
             refused: false,
             mix_refused: None,
             unplaced: None,
@@ -171,8 +199,45 @@ impl AirForceParts {
         }
     }
 
-    fn part(&mut self, variant: Option<u64>, definitions: &In<'_>, tokens: &In<'_>) -> Arc<Part> {
-        if let Some(part) = self.resolved.get(&variant) {
+    fn part(&mut self, unit: Option<u64>, inputs: &Lookups<'_>) -> Arc<Part> {
+        if let Some(part) = self.resolved.get(&unit) {
+            return Arc::clone(part);
+        }
+        let part = match (self.wings, unit) {
+            (true, Some(signature)) => self.wing_part(signature, inputs),
+            _ => self.variant_part(unit, &inputs.definitions, &inputs.tokens),
+        };
+        self.resolved.insert(unit, Arc::clone(&part));
+        part
+    }
+
+    fn wing_part(&mut self, signature: u64, inputs: &Lookups<'_>) -> Arc<Part> {
+        let listed = inputs.signatures.find(u128::from(signature)).and_then(|slot| inputs.signatures.text(self.signature, slot));
+        let Some(bytes) = listed.filter(|bytes| bytes.len() % 8 == 0) else {
+            return Arc::new(Part { key: format!(":composition/{signature}"), label: UNAVAILABLE.to_owned(), order: None });
+        };
+        let mut kinds: BTreeMap<String, Arc<Part>> = BTreeMap::new();
+        for chunk in bytes.chunks_exact(8) {
+            let mut word = [0_u8; 8];
+            word.copy_from_slice(chunk);
+            let part = self.variant_part(Some(u64::from_le_bytes(word)), &inputs.definitions, &inputs.tokens);
+            kinds.entry(part.key.clone()).or_insert(part);
+        }
+        let mut kinds: Vec<Arc<Part>> = kinds.into_values().collect();
+        match kinds.len() {
+            0 => self.variant_part(None, &inputs.definitions, &inputs.tokens),
+            1 => kinds.remove(0),
+            _ => {
+                sort_parts(&mut kinds);
+                let key = format!("{MIXED_KEY}{}", kinds.iter().map(|kind| kind.key.as_str()).collect::<Vec<_>>().join("+"));
+                let label = format!("{MIXED_LABEL}{}", kinds.iter().map(|kind| kind.label.as_str()).collect::<Vec<_>>().join(" / "));
+                Arc::new(Part { key, label, order: None })
+            }
+        }
+    }
+
+    fn variant_part(&mut self, variant: Option<u64>, definitions: &In<'_>, tokens: &In<'_>) -> Arc<Part> {
+        if let Some(part) = self.variants.get(&variant) {
             return Arc::clone(part);
         }
         let part = match variant {
@@ -199,11 +264,11 @@ impl AirForceParts {
             }
         };
         let part = Arc::new(part);
-        self.resolved.insert(variant, Arc::clone(&part));
+        self.variants.insert(variant, Arc::clone(&part));
         part
     }
 
-    fn part_set(&mut self, holders: &Holders, definitions: &In<'_>, tokens: &In<'_>) -> Vec<Arc<Part>> {
+    fn part_set(&mut self, holders: &Holders, inputs: &Lookups<'_>) -> Vec<Arc<Part>> {
         let variants: Vec<Option<u64>> = self
             .mix
             .iter()
@@ -212,7 +277,7 @@ impl AirForceParts {
             .collect();
         let mut keys: BTreeMap<String, Arc<Part>> = BTreeMap::new();
         for variant in variants {
-            let part = self.part(variant, definitions, tokens);
+            let part = self.part(variant, inputs);
             keys.entry(part.key.clone()).or_insert(part);
         }
         let mut out: Vec<Arc<Part>> = keys.into_values().collect();
@@ -244,7 +309,7 @@ impl AirForceParts {
         Population { refused, unplaced, breakdown }
     }
 
-    fn row(&mut self, slot: u32, whole: bool, holders: &Holders, definitions: &In<'_>, tokens: &In<'_>) {
+    fn row(&mut self, slot: u32, whole: bool, holders: &Holders, inputs: &Lookups<'_>) {
         let total = self.totals.get(&slot).copied();
         let (Some(total), Some(country)) = (total, holders.country(slot)) else {
             self.shown.remove(slot);
@@ -259,7 +324,7 @@ impl AirForceParts {
                 let mix: Vec<(Option<u64>, Option<i64>)> = self.mix.get(&slot).into_iter().flatten().map(|(&variant, &value)| (variant, value)).collect();
                 let mut held = Vec::with_capacity(mix.len());
                 for (variant, value) in mix {
-                    let part = self.part(variant, definitions, tokens);
+                    let part = self.part(variant, inputs);
                     if let Some(&at) = self.index.get(&part.key) {
                         held.push((at, value));
                     }
@@ -295,7 +360,13 @@ impl AirForceParts {
 impl Fold for AirForceParts {
     fn hour(&mut self, at: &Hour<'_>) {
         let held = at.holders();
-        let (totals, parts_in, definitions, tokens) = (at.input(2), at.input(3), at.input(4), at.input(5));
+        let (totals, definitions, tokens, signatures) = (at.input(2), at.input(4), at.input(5), at.input(7));
+        let (parts_in, parts_table, decode, value_at) = if self.wings {
+            (at.input(6), TableId::AirForceWingKinds, decode_wing_key as fn(u128) -> (u32, u8, Option<u64>), self.wing_count)
+        } else {
+            (at.input(3), TableId::AirForceParts, decode_part_key as fn(u128) -> (u32, u8, Option<u64>), self.planes)
+        };
+        let owner = self.owner;
         let rekeyed = held.changed();
         let mut touched: BTreeSet<u32> = BTreeSet::new();
         let holders_moved = held.holding().version() != self.seen;
@@ -326,44 +397,50 @@ impl Fold for AirForceParts {
             if self.refused || self.mix_refused.is_some() || parts_in.whole || parts_in.moved {
                 self.mix.clear();
                 for (slot, key) in parts_in.rows() {
-                    let (owner, ownership, variant) = decode_part_key(key);
-                    if ownership != 0 {
+                    let (holder, ownership, unit) = decode(key);
+                    if ownership != owner {
                         continue;
                     }
-                    let value = parts_in.number(self.planes, slot);
-                    self.mix.entry(owner).or_default().insert(variant, value);
+                    let value = parts_in.number(value_at, slot);
+                    self.mix.entry(holder).or_default().insert(unit, value);
                 }
             } else {
                 for &(_, key) in parts_in.deleted() {
-                    let (owner, ownership, variant) = decode_part_key(key);
-                    if ownership != 0 {
+                    let (holder, ownership, unit) = decode(key);
+                    if ownership != owner {
                         continue;
                     }
-                    if let Some(entries) = self.mix.get_mut(&owner) {
-                        entries.remove(&variant);
+                    if let Some(entries) = self.mix.get_mut(&holder) {
+                        entries.remove(&unit);
                         if entries.is_empty() {
-                            self.mix.remove(&owner);
+                            self.mix.remove(&holder);
                         }
                     }
-                    touched.insert(owner);
+                    touched.insert(holder);
                     shape = true;
                 }
                 for (slot, key) in parts_in.touched() {
-                    let (owner, ownership, variant) = decode_part_key(key);
-                    if ownership != 0 {
+                    let (holder, ownership, unit) = decode(key);
+                    if ownership != owner {
                         continue;
                     }
-                    let value = parts_in.number(self.planes, slot);
-                    match self.mix.entry(owner).or_default().insert(variant, value) {
+                    let value = parts_in.number(value_at, slot);
+                    match self.mix.entry(holder).or_default().insert(unit, value) {
                         Some(old) if old == value => continue,
                         None => shape = true,
                         Some(_) => {}
                     }
-                    touched.insert(owner);
+                    touched.insert(holder);
                 }
             }
         }
         if definitions.whole || definitions.moved || !definitions.quiet() || tokens.whole || tokens.moved || !tokens.quiet() {
+            self.resolved.clear();
+            self.variants.clear();
+            shape = true;
+            all = true;
+        }
+        if self.wings && (signatures.whole || signatures.moved || !signatures.quiet()) {
             self.resolved.clear();
             shape = true;
             all = true;
@@ -390,16 +467,18 @@ impl Fold for AirForceParts {
             shape = true;
         }
         let mix_refused = (!parts_in.complete())
-            .then(|| parts_in.refusal(TableId::AirForceParts))
+            .then(|| parts_in.refusal(parts_table))
+            .or_else(|| (self.wings && !signatures.complete()).then(|| signatures.refusal(TableId::AirForceWingSignatures)))
             .or_else(|| (!definitions.complete()).then(|| definitions.refusal(TableId::VariantDefinitions)))
             .or_else(|| (!tokens.complete()).then(|| tokens.refusal(TableId::LexicalTokens)));
+        let lookups = Lookups { definitions, tokens, signatures };
         if mix_refused != self.mix_refused {
             self.mix_refused = mix_refused;
             all = true;
             shape = true;
         }
         if shape {
-            let parts = if self.mix_refused.is_some() { Vec::new() } else { self.part_set(held, &definitions, &tokens) };
+            let parts = if self.mix_refused.is_some() { Vec::new() } else { self.part_set(held, &lookups) };
             if parts != self.parts {
                 self.index = parts.iter().enumerate().map(|(i, p)| (p.key.clone(), i)).collect();
                 self.parts = parts;
@@ -417,7 +496,7 @@ impl Fold for AirForceParts {
         }
         touched.extend(rekeyed);
         for slot in touched {
-            self.row(slot, all || rekeyed.contains(&slot), held, &definitions, &tokens);
+            self.row(slot, all || rekeyed.contains(&slot), held, &lookups);
         }
         let population = self.population();
         self.shown.populate(population);
@@ -425,7 +504,7 @@ impl Fold for AirForceParts {
 
     fn gap(&mut self, why: &str) {
         let mut shown = std::mem::replace(&mut self.shown, Shown::new(Vec::new()));
-        *self = AirForceParts::with_facts(Arc::clone(&self.names), Arc::clone(&self.definitions));
+        *self = AirForceParts::with_facts(Arc::clone(&self.names), Arc::clone(&self.definitions), self.wings, self.owner == 1);
         shown.clear();
         shown.reset(columns(&AIR_FORCE_PARTS));
         shown.populate(Population::default());

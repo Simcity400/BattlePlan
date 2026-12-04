@@ -16,8 +16,8 @@ const ARMY_BATTALIONS: Look = Look { measure: "Battalions", format: Format::Inte
 const ARMY_DIVISIONS: Look = Look { measure: "Divisions", format: Format::Integer, decimals: 0, step: true, absent: dataset::army::ABSENT };
 const ARMY_MANPOWER: Look = Look { measure: "Fielded manpower", format: Format::Integer, decimals: 0, step: true, absent: dataset::army::ABSENT };
 
-const FACTORY_OPTIONS: &[OptionSpec] = &[MODE, TOP, FOLLOW, COUNTRIES];
-const ARMY_OPTIONS: &[OptionSpec] = &[MEASURE, COUNT_FOR, TOP, FOLLOW, COUNTRIES];
+const FACTORY_OPTIONS: &[OptionSpec] = &[MODE, TOP, FOLLOW, COUNTRIES, crate::chart::follow(true), crate::chart::days(14), crate::chart::END_LABELS, crate::chart::FROM, crate::chart::TO, crate::chart::LOG];
+const ARMY_OPTIONS: &[OptionSpec] = &[MEASURE, COUNT_FOR, TOP, FOLLOW, COUNTRIES, crate::chart::follow(true), crate::chart::days(14), crate::chart::END_LABELS, crate::chart::FROM, crate::chart::TO, crate::chart::LOG];
 
 fn factory_measure(options: &Options) -> (&'static Look, u32) {
     match options.choice(MODE.name) {
@@ -66,7 +66,7 @@ pub static FACTORY_LINES: View = View {
     reads: &[Read { dataset: &dataset::catalogue::FACTORIES, params: &[] }, HOLDERS],
     options: FACTORY_OPTIONS,
     choose: None,
-    program: Program::TimeChart(Stepping { project: factories, step: factories_step, trailing: |_| None }),
+    program: Program::TimeChart(Stepping { project: factories, step: factories_step, trailing: crate::chart::trailing }),
 };
 
 pub static ARMY_LINES: View = View {
@@ -79,5 +79,5 @@ pub static ARMY_LINES: View = View {
     reads: &[Read { dataset: &dataset::catalogue::ARMY, params: &[("count", Param::Option("countFor"))] }, HOLDERS],
     options: ARMY_OPTIONS,
     choose: None,
-    program: Program::TimeChart(Stepping { project: army, step: army_step, trailing: |_| None }),
+    program: Program::TimeChart(Stepping { project: army, step: army_step, trailing: crate::chart::trailing }),
 };

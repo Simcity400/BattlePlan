@@ -5,7 +5,7 @@ use views::common::COUNTRIES;
 use views::{Beside, Family, Options, Population, Program, Read, View};
 use widget_core::model::{Cell, Valid};
 use widget_core::{Direction, Format, Reason, Text, TextValue, Value};
-use widget_table::{Icon, TableBuilder, TableModel, Who};
+use widget_table::{Icon, TableBuilder, TableModel, TipLine, Who};
 
 use crate::decorated::{DECORATED, LEVEL_NAME, PARENT, TEMPLATE};
 
@@ -13,6 +13,7 @@ const ABSENT: &str = "The dataset holds no value here for this division at this 
 const MISSING: &str = "The dataset holds no decorated divisions";
 const NO_AWARD_ART: &str = "Medal artwork was not recorded for this division";
 const UNNAMED_MEDAL: &str = "Unnamed medal";
+const AWARDED: &str = "Awarded";
 
 fn reason(text: &str) -> Reason {
     dataset::rows::reason(text)
@@ -115,7 +116,18 @@ pub fn decorated(options: &Options, state: &State, population: &Population, hour
             .value(medals_id, t.cell(row, medals_col).value().cloned().unwrap_or_else(|| Value::NotRecorded(absent.clone())))
             .text(level_id, text(row, level_col));
         match award_icons.remove(key) {
-            Some(icons) if !icons.is_empty() => r = r.icons(awards_id, icons),
+            Some(icons) if !icons.is_empty() => {
+                let rundown = icons
+                    .iter()
+                    .enumerate()
+                    .map(|(at, icon)| {
+                        let times = icon.count.map_or_else(|| AWARDED.to_owned(), |n| format!("\u{d7}{n}"));
+                        let line = TipLine::text(icon.name.as_str(), Text::new(times).map_or_else(|_| TextValue::NotRecorded(absent.clone()), TextValue::Known));
+                        if at == 0 { line.divider() } else { line }
+                    })
+                    .collect();
+                r = r.icons(awards_id, icons).tips(rundown);
+            }
             _ => r = r.icons_missing(awards_id, reason(NO_AWARD_ART)),
         }
         for &(c, id) in &figures {

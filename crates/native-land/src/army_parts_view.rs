@@ -13,7 +13,7 @@ const COUNT_FOR: OptionSpec = OptionSpec {
     kind: OptionKind::Choice { choices: &[("owner", "Owner"), ("host", "Host")], default: "owner" },
 };
 
-const OPTIONS: &[OptionSpec] = &[COUNTRY, COUNT_FOR];
+const OPTIONS: &[OptionSpec] = &[COUNTRY, COUNT_FOR, views::chart::FROM, views::chart::TO];
 
 const READS: &[Read] = &[
     Read { dataset: &ARMY_PARTS, params: &[("count", Param::Option("countFor"))] },

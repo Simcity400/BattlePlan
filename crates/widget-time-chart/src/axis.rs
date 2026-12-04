@@ -48,6 +48,59 @@ pub fn value_axis(data: Option<(f64, f64)>, rule: &AxisRule, format: &Format, sm
     ValueAxis { lo, hi, ticks: ticks(lo, hi, count, whole(format)) }
 }
 
+pub fn log_axis(data: Option<(f64, f64)>, rule: &AxisRule, format: &Format, small: bool, st: &TimeChartStyle) -> ValueAxis {
+    let f = |v: Option<widget_core::Fixed>| v.map(widget_core::Fixed::approx_f64);
+    let (min, max) = (f(rule.min).filter(|m| *m > 0.0), f(rule.max));
+    let decade = decade();
+    let (dlo, dhi) = data.filter(|d| d.0 > 0.0).unwrap_or((1.0, decade));
+    let lo = min.filter(|m| *m > 0.0).unwrap_or(dlo);
+    let hi = max.filter(|m| *m > lo).unwrap_or_else(|| (dhi * (1.0 + f64::from(st.pad_top_ratio))).max(lo * decade));
+    let count = if small { st.small_tick_count } else { st.wide_tick_count };
+    ValueAxis { lo: lo.log10(), hi: hi.log10(), ticks: log_ticks(lo, hi, whole(format), count, &st.log_step_ratios) }
+}
+
+fn decade() -> f64 {
+    std::f64::consts::LN_10.exp()
+}
+
+fn power(m: i128, k: i32) -> Option<Decimal> {
+    if k >= 0 {
+        Some(Decimal { units: m.checked_mul((decade().round() as i128).checked_pow(k.unsigned_abs())?)?, scale: 0 })
+    } else {
+        Some(Decimal { units: m, scale: u8::try_from(k.unsigned_abs()).ok()? })
+    }
+}
+
+pub fn log_ticks(lo: f64, hi: f64, whole: bool, count: u32, steps: &[f32]) -> Vec<Decimal> {
+    if !(hi > lo && lo > 0.0) || !hi.is_finite() {
+        return Vec::new();
+    }
+    let (first, last) = (lo.log10().floor() as i32, hi.log10().ceil() as i32);
+    let at = |mantissas: &[i128], every: i32| -> Vec<Decimal> {
+        (first..=last)
+            .filter(|k| k.rem_euclid(every) == 0)
+            .filter(|k| !whole || *k >= 0)
+            .flat_map(|k| mantissas.iter().filter_map(move |m| power(*m, k)))
+            .filter(|d| (lo..=hi).contains(&d.to_f64()))
+            .collect()
+    };
+    let all: Vec<i128> = steps.iter().map(|s| s.round() as i128).filter(|m| *m > 0).collect();
+    let count = usize::try_from(count.max(1)).unwrap_or(usize::MAX);
+    let mut every = 1;
+    let mut mantissas: &[i128] = &all;
+    loop {
+        let ticks = at(mantissas, every);
+        if ticks.len() <= count || (mantissas.len() <= 1 && ticks.len() <= 1) {
+            return ticks;
+        }
+        if mantissas.len() > 1 {
+            mantissas = &all[..1];
+        } else {
+            every += 1;
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TimeTick {
     pub hour: i32,

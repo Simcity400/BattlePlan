@@ -54,6 +54,7 @@ pub struct ChartSpec {
     pub span: Span,
     pub axis: AxisRule,
     pub end_labels: bool,
+    pub log: bool,
     pub legend: bool,
     pub area: bool,
     pub followed: Option<RowKey>,
@@ -67,6 +68,7 @@ pub mod col {
     pub const PAINT: &str = "paint";
     pub const ART: &str = "art";
     pub const ROLE: &str = "role";
+    pub const STROKE: &str = "stroke";
     pub const HOUR: &str = "hour";
     pub const TITLE: &str = "title";
     pub const DETAIL: &str = "detail";
@@ -84,12 +86,13 @@ pub struct Cols {
     pub paint: usize,
     pub art: usize,
     pub role: usize,
+    pub stroke: usize,
 }
 
-pub const LOOK_COLS: Cols = Cols { name: 0, paint: 1, art: 1 + 1, role: 1 + 1 + 1 };
+pub const LOOK_COLS: Cols = Cols { name: 0, paint: 1, art: 1 + 1, role: 1 + 1 + 1, stroke: 1 + 1 + 1 + 1 };
 
 fn look_columns() -> Vec<Column> {
-    [col::NAME, col::PAINT, col::ART, col::ROLE].into_iter().map(|k| Column::new(k, k)).collect()
+    LOOK_KEYS.iter().copied().map(|k| Column::new(k, k)).collect()
 }
 
 fn marker_columns() -> Vec<Column> {
@@ -109,18 +112,54 @@ pub struct TimeChartModel {
     pub gaps: Log,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Scale {
+    #[default]
+    Linear,
+    Log,
+}
+
+impl Scale {
+    pub fn y(self, v: f32) -> f32 {
+        match self {
+            Scale::Linear => v,
+            Scale::Log => v.max(f32::MIN_POSITIVE).log10(),
+        }
+    }
+
+    pub fn summary(self, s: Summary) -> Summary {
+        if self == Scale::Linear || !s.has_value() {
+            return s;
+        }
+        let y = |v| self.y(v);
+        Summary { first: y(s.first), last: y(s.last), min: y(s.min), max: y(s.max), partial_min: y(s.partial_min), partial_max: y(s.partial_max), flags: s.flags }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Trace<'a> {
     history: &'a History,
+    pub scale: Scale,
 }
 
 impl Trace<'_> {
+    #[must_use]
+    pub fn scaled(self, scale: Scale) -> Self {
+        Trace { scale, ..self }
+    }
+
     pub fn bucket(&self, shift: u32, b: u64) -> Summary {
-        self.history.bucket(shift, b)
+        self.scale.summary(self.history.bucket(shift, b))
     }
 
     pub fn buckets(&self, shift: u32, first: u64, count: usize, out: &mut Vec<Summary>) {
+        let from = out.len();
         self.history.buckets(shift, first, count, out);
+        if self.scale != Scale::Linear {
+            for s in &mut out[from..] {
+                *s = self.scale.summary(*s);
+            }
+        }
     }
 
     pub fn floor(&self, b: u64, shift: u32) -> u32 {
@@ -128,10 +167,10 @@ impl Trace<'_> {
     }
 
     pub fn range(&self, lo: u64, hi: u64, shift: u32) -> Summary {
-        let Some(p) = self.history.prefix().filter(|p| lo < p.end() && lo < hi) else { return self.history.range(lo, hi, shift) };
+        let Some(p) = self.history.prefix().filter(|p| lo < p.end() && lo < hi) else { return self.scale.summary(self.history.range(lo, hi, shift)) };
         let (a, z) = ((lo >> p.shift).max(p.first), (hi.min(p.end()) - 1) >> p.shift);
         let held = (a..=z).filter_map(|b| p.sums.get(usize::try_from(b - p.first).ok()?)).fold(Summary::EMPTY, |s, b| s.then(*b));
-        if hi > p.end() { held.then(self.history.range(p.end(), hi, shift)) } else { held }
+        self.scale.summary(if hi > p.end() { held.then(self.history.range(p.end(), hi, shift)) } else { held })
     }
 
     pub(crate) fn prefix_end(&self) -> u64 {
@@ -276,7 +315,7 @@ impl TimeChartModel {
     }
 
     pub fn trace(&self, key: &RowKey) -> Option<Trace<'_>> {
-        self.series.line(key).map(|l| Trace { history: &l.history })
+        self.series.line(key).map(|l| Trace { history: &l.history, scale: Scale::Linear })
     }
 
     #[cfg(test)]
@@ -425,6 +464,10 @@ impl TimeChartModel {
     pub fn art(&self, line: &RowKey) -> Option<&Art> {
         let i = self.looks.position(line)?;
         self.looks.cell(i, LOOK_COLS.art).art()
+    }
+
+    pub fn stroke(&self, line: &RowKey) -> u8 {
+        self.looks.position(line).and_then(|i| self.looks.cell(i, LOOK_COLS.stroke).int()).and_then(|s| u8::try_from(s).ok()).unwrap_or(0)
     }
 
     pub fn role(&self, line: &RowKey) -> Role {
@@ -819,13 +862,18 @@ pub struct Who {
     pub paint: Paint,
     pub art: Option<Art>,
     pub role: Role,
+    pub stroke: u8,
 }
 
 pub const NO_NAME: &str = "The recording holds no name for this series.";
 
+pub fn dash(stroke: u8, style: &scene_style::TimeChartStyle) -> Option<(f32, f32)> {
+    (stroke > 0).then(|| (style.reuse_dash * f32::from(stroke), style.reuse_gap))
+}
+
 impl Who {
     pub fn new(name: TextValue, paint: Paint) -> Self {
-        Self { name, paint, art: None, role: Role::Primary }
+        Self { name, paint, art: None, role: Role::Primary, stroke: 0 }
     }
 
     pub fn named(name: &str, paint: Paint) -> Self {
@@ -839,9 +887,13 @@ impl Who {
     pub fn role(self, role: Role) -> Self {
         Self { role, ..self }
     }
+
+    pub fn stroke(self, stroke: u8) -> Self {
+        Self { stroke, ..self }
+    }
 }
 
-const LOOK_KEYS: &[&str] = &[col::NAME, col::PAINT, col::ART, col::ROLE];
+const LOOK_KEYS: &[&str] = &[col::NAME, col::PAINT, col::ART, col::ROLE, col::STROKE];
 const MARKER_KEYS: &[&str] = &[col::HOUR, col::TITLE, col::DETAIL, col::ART, col::PAINT];
 const GAP_KEYS: &[&str] = &[col::FIRST, col::LAST, col::KIND, col::REASON];
 
@@ -1098,6 +1150,7 @@ impl TimeChartBuilder {
                 span: Span::All,
                 axis: AxisRule::default(),
                 end_labels: form == Form::Lines,
+                log: false,
                 legend: form != Form::Lines,
                 area: false,
                 followed: None,
@@ -1178,6 +1231,11 @@ impl TimeChartBuilder {
         self
     }
 
+    pub fn log(&mut self, on: bool) -> &mut Self {
+        self.spec.log = on;
+        self
+    }
+
     pub fn legend(&mut self, on: bool) -> &mut Self {
         self.spec.legend = on;
         self
@@ -1204,7 +1262,7 @@ impl TimeChartBuilder {
     }
 
     pub fn line(&mut self, key: &str, who: Who) -> LineMut<'_> {
-        let cells = vec![Cell::Text(who.name), Cell::Paint(who.paint), who.art.map_or(Cell::Empty, Cell::Art), Cell::Int(role_index(who.role))];
+        let cells = vec![Cell::Text(who.name), Cell::Paint(who.paint), who.art.map_or(Cell::Empty, Cell::Art), Cell::Int(role_index(who.role)), Cell::Int(i64::from(who.stroke))];
         let line = match self.looks.push(RowKey::from(key), cells) {
             Ok(_) => {
                 self.lines.push((RowKey::from(key), Vec::new()));
@@ -1403,6 +1461,7 @@ impl Codec for ChartSpec {
             w.opt(f, |w, f| f.encode(w));
         }
         w.bool(self.end_labels);
+        w.bool(self.log);
         w.bool(self.legend);
         w.bool(self.area);
         w.opt(&self.followed, |w, k| k.encode(w));
@@ -1426,6 +1485,7 @@ impl Codec for ChartSpec {
         };
         let axis = AxisRule { min: r.opt(Fixed::decode)?, max: r.opt(Fixed::decode)?, full: r.opt(Fixed::decode)? };
         let end_labels = r.bool()?;
+        let log = r.bool()?;
         let legend = r.bool()?;
         let area = r.bool()?;
         let followed = r.opt(RowKey::decode)?;
@@ -1433,7 +1493,7 @@ impl Codec for ChartSpec {
         let hour = |r: &mut Reader<'_>| i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber);
         let partly = r.list(|r| Ok((hour(r)?, hour(r)?)))?;
         let empty = r.opt(Reader::str)?;
-        Ok(ChartSpec { form, interpolation, measure, format, unit, span, axis, end_labels, legend, area, followed, first, partly, empty })
+        Ok(ChartSpec { form, interpolation, measure, format, unit, span, axis, end_labels, log, legend, area, followed, first, partly, empty })
     }
 }
 

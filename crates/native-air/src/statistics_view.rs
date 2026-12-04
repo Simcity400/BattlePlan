@@ -8,6 +8,8 @@ use widget_bars::{BarsBuilder, BarsModel, Readout, Who};
 use widget_core::model::{Cell, Paint, Valid};
 use widget_core::{Fixed, Format, NumberFormat, Text, TextValue, Value};
 
+use crate::choices::{PICKED_REGIONS, STRATEGIC_REGIONS, picked};
+use crate::superiority_region::region_label;
 use crate::statistics::{CHANNEL_COLS, COL_NAME, COL_REGION, COL_VIEWER, STAT_MISSING, STATISTICS};
 
 pub const CHANNEL_CHOICES: &[(&str, &str)] = &[
@@ -43,8 +45,9 @@ pub const RATIO: OptionSpec = OptionSpec {
     kind: OptionKind::Toggle { default: true },
 };
 
-pub const READS: &[Read] = &[Read { dataset: &STATISTICS, params: &[] }, LABELS];
-pub const OPTIONS: &[OptionSpec] = &[COUNTRY, CHANNEL, TOP_REGIONS, RATIO];
+pub const READS: &[Read] = &[Read { dataset: &STATISTICS, params: &[] }, LABELS, Read { dataset: &STRATEGIC_REGIONS, params: &[] }];
+pub const OPTIONS: &[OptionSpec] = &[COUNTRY, CHANNEL, PICKED_REGIONS, TOP_REGIONS, RATIO];
+const NO_ROW: &str = "air.statistics holds no reading for this country in this region at this hour";
 pub const CHOOSE_PROMPT: &str = "Choose a country to see its air statistics";
 pub const NO_COUNTRIES_READ: &str = "This view reads no country names (world.countries), so the chosen country cannot be resolved.";
 const UNRANKED_WHY: &str = "A region's air statistics are not recorded at this hour.";
@@ -155,8 +158,18 @@ pub fn project(options: &Options, state: &State, population: &Population, beside
         let activity = activity_of(&ours, &enemy);
         entries.push(Entry { region, name, activity, ours, enemy });
     }
+    let chosen = picked(options);
+    if !chosen.is_empty() {
+        entries.retain(|entry| chosen.contains(&entry.region));
+        for &region in &chosen {
+            if !entries.iter().any(|entry| entry.region == region) {
+                let missing = Value::NotRecorded(reason(NO_ROW));
+                entries.push(Entry { region, name: region_label(beside, region), activity: None, ours: missing.clone(), enemy: missing });
+            }
+        }
+    }
     entries.sort_by(|a, b| a.activity.is_none().cmp(&b.activity.is_none()).then_with(|| b.activity.cmp(&a.activity)).then_with(|| a.region.cmp(&b.region)));
-    if let Some(top) = options.count(TOP_REGIONS.name) {
+    if let (true, Some(top)) = (chosen.is_empty(), options.count(TOP_REGIONS.name)) {
         entries.truncate(top as usize);
     }
 
