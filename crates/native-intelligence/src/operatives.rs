@@ -7,7 +7,8 @@ use dataset::rows::{Population, reason};
 use dataset::{Arg, Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
 use game_model::calendar::{HOUR_EPOCH, HOURS_PER_DAY};
 use game_model::operatives::{
-    ACTIVE_ROSTER, CAPTURED, COOLDOWN, MISSION, NULL_CAPTURE_HOUR, OPERATION, OPERATIVE_CATEGORY, OPERATIVE_ROLE, capture_progress, cooldown_key, mission_key, terminal,
+    ACTIVE_ROSTER, CAPTURED, COOLDOWN, MISSION, NULL_CAPTURE_HOUR, OPERATION, OPERATIVE_CATEGORY, OPERATIVE_ROLE, capture_progress, cooldown_key, cooldown_remaining, mission_key,
+    skill_progress, terminal,
 };
 use replay_data::rows::{CharacterPortrait, PORTRAIT_LARGE, TableId, portrait_entry};
 use widget_core::model::{Cell, Column, RowKey};
@@ -15,7 +16,7 @@ use widget_core::{Bound, Fixed, Format, Text, TextValue, Value};
 
 pub static OPERATIVES: Descriptor = Descriptor {
     name: "intelligence.operatives",
-    version: 3,
+    version: 4,
     title: "Operatives",
     shape: Shape::Table,
     key: "The roster country's TAG#slot and the operative's recorded id (TAG#slot/id); one row for every operative on a country's active roster at the hour that is neither disbanded nor killed",
@@ -33,6 +34,18 @@ pub static OPERATIVES: Descriptor = Descriptor {
         ),
         ColumnSpec::new("skill", CellKind::Value, "The operative's skill level as recorded; not recorded naming why").label("Skill"),
         ColumnSpec::new(
+            "progress",
+            CellKind::Value,
+            "Percent of the way to the next skill level: the recorded experience over the experience the recording's leader skill levels require of an operative at its skill, divided as the game divides it; not applicable at the highest level; not recorded naming why",
+        )
+        .label("Next skill"),
+        ColumnSpec::new(
+            "experience",
+            CellKind::Text,
+            "The game's skill line, LEADER_SKILL_WITH_PROGRESS with the skill and its progress, or LEADER_SKILL_AT_CAP at the highest level, from the recording's names; not recorded naming why",
+        )
+        .label("Experience"),
+        ColumnSpec::new(
             "traits",
             CellKind::Text,
             "The operative's localised leader traits from CharacterOperatives.trait_definitions, joined with commas; not applicable when a linked character has none; not recorded naming why",
@@ -49,6 +62,12 @@ pub static OPERATIVES: Descriptor = Descriptor {
         ColumnSpec::new("state", CellKind::Text, "Captured, Cooling down, On mission or In operation, from the recorded assignment").label("State"),
         ColumnSpec::new("captor", CellKind::Text, "The name of the country holding a captured operative, from OperativeMemberships.capturer_country; empty for an operative not captured; not recorded naming why").label("Captured by"),
         ColumnSpec::new("captured-on", CellKind::Text, "The day a captured operative was captured, from OperativeMemberships.captured_hour; empty for an operative not captured; not recorded naming why").label("Captured on"),
+        ColumnSpec::new(
+            "days-left",
+            CellKind::Text,
+            "A captivity's or cooldown's remaining days through DURATION_DAYS: a captivity counts from its recorded capture day over the recording's capture duration, a cooldown to its recorded end; empty for an operative on a mission or in an operation; not recorded naming why",
+        )
+        .label("Days left"),
     ],
     cadence: Cadence::Hourly,
     content: true,
@@ -56,7 +75,20 @@ pub static OPERATIVES: Descriptor = Descriptor {
     missing: "The hour is refused, naming why, while who holds each tag or OperativeMemberships is not complete; portraits are empty and traits are not recorded naming why while CharacterOperatives or CharacterPortraits is not complete; operations and capture durations are partial or not recorded naming why when Operations, LexicalTokens, definitions or formatted names are missing; operatives whose roster country no slot holds are counted as not placed",
 };
 
-const MEMBER_FIELDS: [&str; 9] = ["assignment", "skill", "action_variant", "target_country", "name", "cooldown_kind", "capturer_country", "captured_hour", "operation"];
+const MEMBER_FIELDS: [&str; 12] = [
+    "assignment",
+    "skill",
+    "action_variant",
+    "target_country",
+    "name",
+    "cooldown_kind",
+    "capturer_country",
+    "captured_hour",
+    "operation",
+    "experience_raw",
+    "cooldown_start_hour",
+    "cooldown_end_hour",
+];
 const CHARACTER_FIELDS: [&str; 4] = ["reference", "resolved", "category", "trait_definitions"];
 const PORTRAIT_FIELDS: [&str; 1] = ["portraits"];
 const OPERATION_FIELDS: [&str; 1] = ["definition_token"];
@@ -96,6 +128,10 @@ const NO_OPERATION_ID: &str = "The operation id was not recorded for this operat
 const NO_CAPTURE_DATE: &str = "Captured duration has no recorded capture date";
 const CAPTURER_NOT_RECORDED: &str = "The capturer country was not recorded at this hour";
 const CAPTURER_UNHELD: &str = "No slot holds the capturer country at this hour";
+const AT_HIGHEST_SKILL: &str = "The operative is at the highest skill level";
+const EXPERIENCE_NOT_RECORDED: &str = "The operative's experience was not recorded at this hour";
+const SKILL_LINE_ABSENT: &str = "The skill line is absent from recorded names";
+const COOLDOWN_DATES_NOT_RECORDED: &str = "The cooldown's kind or dates were not recorded at this hour";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Member {
@@ -110,6 +146,8 @@ struct Member {
     capturer: Option<u32>,
     captured_hour: Option<i32>,
     operation: Option<u64>,
+    experience: Option<i64>,
+    cooldown_dates: Option<(i32, i32)>,
 }
 
 fn columns() -> Vec<Column> {
@@ -117,6 +155,7 @@ fn columns() -> Vec<Column> {
         .columns
         .iter()
         .map(|c| match c.kind {
+            CellKind::Value if c.key == "progress" => Column::new(c.key, c.label).format(Format::Progress),
             CellKind::Value => Column::new(c.key, c.label).format(Format::Integer),
             _ => Column::new(c.key, c.label),
         })
@@ -191,7 +230,7 @@ pub struct Operatives {
     links: HashMap<u64, BTreeSet<u32>>,
     characters: HashMap<u32, u64>,
     character_traits: HashMap<u32, Result<Vec<u32>, String>>,
-    member_fields: [usize; 9],
+    member_fields: [usize; 12],
     character_fields: [usize; 4],
     portrait_field: usize,
     operation_field: usize,
@@ -233,7 +272,7 @@ impl Operatives {
     }
 
     fn read_member(&self, at: &In<'_>, slot: u32, key: u128) -> Option<Member> {
-        let [assignment, skill, variant, target, name, cooldown, capturer, captured_hour, operation] = self.member_fields;
+        let [assignment, skill, variant, target, name, cooldown, capturer, captured_hour, operation, experience, cooldown_start, cooldown_end] = self.member_fields;
         let roster_kind = key as u8;
         let assignment = at.number(assignment, slot).map(|v| v as u32)?;
         if roster_kind != ACTIVE_ROSTER || terminal(assignment) {
@@ -251,6 +290,8 @@ impl Operatives {
             capturer: at.number(capturer, slot).map(|v| v as u32),
             captured_hour: at.number(captured_hour, slot).map(|v| v as i32),
             operation: at.number(operation, slot).map(|v| v as u64),
+            experience: at.number(experience, slot),
+            cooldown_dates: at.number(cooldown_start, slot).zip(at.number(cooldown_end, slot)).map(|(start, end)| (start as i32, end as i32)),
         })
     }
 
@@ -469,6 +510,52 @@ impl Operatives {
         [captor, day]
     }
 
+    fn skill_cells(&self, member: &Member) -> [Cell; 2] {
+        let not = |why: &str| [Cell::Value(Value::NotRecorded(reason(why))), Cell::Text(TextValue::NotRecorded(reason(why)))];
+        let Some(skill) = member.skill.and_then(|skill| i32::try_from(skill).ok()) else {
+            return not(SKILL_NOT_RECORDED);
+        };
+        let (progress, line) = match self.definitions.leader_skill_cost(skill, OPERATIVE_CATEGORY) {
+            Err(why) => return not(&why),
+            Ok(Some(cost)) => {
+                let Some(raw) = member.experience else { return not(EXPERIENCE_NOT_RECORDED) };
+                let progress = skill_progress(raw, cost);
+                let shown = Fixed::new(i128::from(progress), 3).map_or_else(|_| Value::NotRecorded(reason(EXPERIENCE_NOT_RECORDED)), Value::known);
+                (shown, self.names.format("LEADER_SKILL_WITH_PROGRESS", &[("SKILL", Arg::Int(skill)), ("PROGRESS", Arg::Fixed5(progress))]))
+            }
+            Ok(None) => (Value::NotApplicable(reason(AT_HIGHEST_SKILL)), self.names.format("LEADER_SKILL_AT_CAP", &[("SKILL", Arg::Int(skill))])),
+        };
+        let line = match line {
+            Ok(Some(line)) if !line.trim().is_empty() => text(&line),
+            Ok(_) => TextValue::NotRecorded(reason(SKILL_LINE_ABSENT)),
+            Err(why) => TextValue::NotRecorded(reason(&why)),
+        };
+        [Cell::Value(progress), Cell::Text(line)]
+    }
+
+    fn days_left(&mut self, member: &Member, at_hour: i32) -> Cell {
+        let remaining = match member.assignment {
+            CAPTURED => match member.captured_hour {
+                None | Some(NULL_CAPTURE_HOUR) => Err(NO_CAPTURE_DATE.to_owned()),
+                Some(captured_hour) => match self.capture_days.get_or_insert_with(|| self.definitions.define_i32("NOperatives", "OPERATIVE_CAPTURE_DURATION_IN_DAYS")) {
+                    Ok(days) => Ok(capture_progress(captured_hour, at_hour, *days).0),
+                    Err(why) => Err(why.clone()),
+                },
+            },
+            COOLDOWN => match (member.cooldown.and_then(|kind| u32::try_from(kind).ok()), member.cooldown_dates) {
+                (Some(kind), Some((_, end))) => Ok(cooldown_remaining(kind, end, at_hour)),
+                _ => Err(COOLDOWN_DATES_NOT_RECORDED.to_owned()),
+            },
+            _ => return Cell::Empty,
+        };
+        let shown = remaining.and_then(|days| match self.names.format("DURATION_DAYS", &[("NUM", Arg::Int(days))]) {
+            Ok(Some(rendered)) if !rendered.trim().is_empty() => Ok(rendered),
+            Ok(_) => Err("DURATION_DAYS is absent from recorded names".to_owned()),
+            Err(why) => Err(why),
+        });
+        Cell::Text(shown.map_or_else(|why| TextValue::NotRecorded(reason(&why)), |days| text(&days)))
+    }
+
     fn roster_slot(holders: &Holders, roster: u32) -> Option<u32> {
 
         let holding = holders.holding();
@@ -487,6 +574,7 @@ impl Operatives {
         let (target, target_art) = Self::target(holders, member.target);
         let traits = self.traits(member.id);
         let mission_text = self.mission_cell(&member, at_hour, holders, operations, tokens);
+        let [progress, experience] = self.skill_cells(&member);
         let mut cells = vec![
             Cell::Text(member.name.clone()),
             self.portrait(member.id, portraits),
@@ -494,6 +582,8 @@ impl Operatives {
                 Some(v) => Value::known(Fixed::from(v)),
                 None => Value::NotRecorded(reason(SKILL_NOT_RECORDED)),
             }),
+            progress,
+            experience,
             traits,
             Cell::Text(mission_text),
             target,
@@ -501,6 +591,7 @@ impl Operatives {
             Cell::Text(state(member.assignment)),
         ];
         cells.extend(Self::capture(&member, holders));
+        cells.push(self.days_left(&member, at_hour));
         self.shown.set(key, RowKey::new(format!("{}/{}", country.key.as_str(), member.id)), cells);
     }
 
@@ -645,6 +736,7 @@ impl Fold for Operatives {
             if capture_day_changed {
                 dirty.extend(self.members.iter().filter(|(_, m)| m.assignment == CAPTURED).map(|(&k, _)| k));
             }
+            dirty.extend(self.members.iter().filter(|(_, m)| m.assignment == COOLDOWN).map(|(&k, _)| k));
         }
         for key in dirty {
             self.row(key, at.hour, held, &portraits, &operations, &tokens);
