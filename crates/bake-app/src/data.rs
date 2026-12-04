@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use dashboard_engine::{Content, Found, Read, Request, Store};
 use dataset::log_read::Page;
@@ -82,17 +82,24 @@ pub struct Header {
 pub fn run(args: impl IntoIterator<Item = String>) -> i32 {
     reach_console();
     let args: Vec<String> = args.into_iter().collect();
-    let stdout = io::stdout();
-    let mut out = io::BufWriter::new(stdout.lock());
-    let result = command(&args, &mut out).and_then(|()| out.flush().map_err(Refused::from));
+    run_on(&args, &mut io::stdout().lock(), &mut io::stderr())
+}
+
+pub fn run_on(args: &[String], stdout: &mut dyn Write, stderr: &mut (dyn Write + Send)) -> i32 {
+    let mut out = io::BufWriter::new(stdout);
+    let result = command(args, &mut out, stderr).and_then(|()| out.flush().map_err(Refused::from));
     match result {
         Ok(()) => 0,
         Err(refused) if refused.code == CLOSED => 0,
         Err(refused) => {
-            eprintln!("battleplan data: {}", refused.why);
+            say(stderr, &refused.why);
             refused.code
         }
     }
+}
+
+fn say(stderr: &mut dyn Write, what: &str) {
+    let _ = writeln!(stderr, "battleplan data: {what}");
 }
 
 #[cfg(windows)]
@@ -111,7 +118,7 @@ fn reach_console() {
 #[cfg(not(windows))]
 fn reach_console() {}
 
-pub fn command(args: &[String], out: &mut dyn Write) -> Result<(), Refused> {
+pub fn command(args: &[String], out: &mut dyn Write, stderr: &mut (dyn Write + Send)) -> Result<(), Refused> {
     match args.first().map(String::as_str) {
         Some("datasets") => {
             let json = match &args[1..] {
@@ -121,7 +128,7 @@ pub fn command(args: &[String], out: &mut dyn Write) -> Result<(), Refused> {
             };
             datasets(json, out)
         }
-        Some("read") => read(&args[1..], out),
+        Some("read") => read(&args[1..], out, stderr),
         Some("help" | "--help" | "-h") => Ok(writeln!(out, "{USAGE}")?),
         _ => Err(Refused::asked(USAGE)),
     }
@@ -357,7 +364,7 @@ pub fn datasets(json: bool, out: &mut dyn Write) -> Result<(), Refused> {
     Ok(())
 }
 
-fn read(args: &[String], out: &mut dyn Write) -> Result<(), Refused> {
+fn read(args: &[String], out: &mut dyn Write, stderr: &mut (dyn Write + Send)) -> Result<(), Refused> {
     let asked = parse(args)?;
     let instance = instance(&asked.dataset, &asked.params)?;
     if instance.descriptor.shape == Shape::History {
@@ -394,8 +401,8 @@ fn read(args: &[String], out: &mut dyn Write) -> Result<(), Refused> {
         let progress = store.progress(i);
         progress.hours_baked < progress.hours
     }) {
-        eprintln!("battleplan data: {instance} {BAKING} {}", cache_dir.display());
-        bake(&opened, &cache, &wanted)?;
+        say(stderr, &format!("{instance} {BAKING} {}", cache_dir.display()));
+        bake(&opened, &cache, &wanted, stderr)?;
         store.bake_ended();
     }
     emit(&mut store, &instance, &asked, opened.branch, out)
@@ -469,14 +476,16 @@ pub fn needs(instance: &Instance) -> Vec<Instance> {
     wanted
 }
 
-fn bake(opened: &bake::Opened, cache: &timeline::Cache, wanted: &[Instance]) -> Result<(), Refused> {
+fn bake(opened: &bake::Opened, cache: &timeline::Cache, wanted: &[Instance], stderr: &mut (dyn Write + Send)) -> Result<(), Refused> {
     let plan = Plan { instances: crate::cli::planned(&[], wanted), from: None, through: None, workers: 1, registered: catalogue::datasets().collect() };
     let stop = AtomicBool::new(false);
     let mut finished = None;
+    let said = Mutex::new(stderr);
     for run in crate::cli::runs(&plan, wanted) {
         let progress = |p: Progress| {
             if let Done::Skipped(skip) = p.done {
-                eprintln!("battleplan data: {} hours {}..{} skipped: {}", run.instances[p.instance], p.chunk.first(), p.chunk.last(), skip.described());
+                let skipped = format!("{} hours {}..{} skipped: {}", run.instances[p.instance], p.chunk.first(), p.chunk.last(), skip.described());
+                say(*said.lock().unwrap_or_else(PoisonError::into_inner), &skipped);
             }
         };
         let ran = bake::bake(opened, cache, &run, &progress, &stop);
@@ -486,15 +495,16 @@ fn bake(opened: &bake::Opened, cache: &timeline::Cache, wanted: &[Instance]) -> 
             break;
         }
     }
+    let stderr = said.into_inner().unwrap_or_else(PoisonError::into_inner);
     let baked = finished.ok_or_else(|| Refused::failed("The bake planned no run"))?;
     if baked.report.total().skips() > 0 {
-        eprintln!("battleplan data: {BUSY}");
+        say(stderr, BUSY);
     }
     match baked.ended {
         Ended::Complete | Ended::Skipped => Ok(()),
         Ended::Withheld(failed) => {
             for (dataset, why) in &failed {
-                eprintln!("battleplan data: the bake withheld {dataset}: {why}");
+                say(stderr, &format!("the bake withheld {dataset}: {why}"));
             }
             Ok(())
         }
