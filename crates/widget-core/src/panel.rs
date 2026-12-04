@@ -40,6 +40,26 @@ fn zoomed_pair(cx: &Ctx<'_>, zoom: f32) -> Option<(scene_style::Tokens, scene_st
     Some((tokens, styles))
 }
 
+pub struct Measure<F: Family> {
+    frame: FrameContent,
+    size: (f32, f32),
+    state: F::State,
+    zoom: f32,
+}
+
+impl<F: Family> Measure<F> {
+    pub fn measure(&self, model: &F::Model, cx: &Ctx<'_>) {
+        let zoomed = zoomed_pair(cx, self.zoom);
+        let body_cx = match &zoomed {
+            Some((tokens, styles)) => Ctx { tokens, styles, ..*cx },
+            None => *cx,
+        };
+        let body = frame::layout(&self.frame, self.size.0, self.size.1, true, cx).body;
+        let layout = F::layout(model, None, &self.state, body, &body_cx);
+        F::marks(model, &layout, &self.state, &body_cx, &mut Out::new());
+    }
+}
+
 struct Laid<F: Family> {
     layout: F::Layout,
     state: F::State,
@@ -289,6 +309,10 @@ impl<F: Family> Panel<F> {
 
     pub fn model(&self) -> Option<&Valid<F::Model>> {
         self.model.as_ref()
+    }
+
+    pub fn measuring(&self) -> Measure<F> {
+        Measure { frame: self.frame.clone(), size: self.size, state: self.state.clone(), zoom: self.zoom }
     }
 
     pub fn state(&self) -> &F::State {

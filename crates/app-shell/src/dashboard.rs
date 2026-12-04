@@ -139,6 +139,8 @@ pub struct Dashboard {
     hovered: Option<usize>,
     damaged: Vec<Damage>,
     spawn: Option<dashboard_engine::Spawn>,
+    text: Option<Arc<dyn scene_marks::TextMeasure + Send + Sync>>,
+    measure: Option<(u64, dashboard_engine::Measure)>,
     inputs: Option<Inputs>,
 }
 
@@ -222,8 +224,18 @@ pub fn clock(sample: &Sample, frame_rate: f64) -> Clock {
 const EPOCH: u64 = 1 << 40;
 
 impl Dashboard {
-    pub fn detached(spawn: dashboard_engine::Spawn) -> Self {
-        Self { spawn: Some(spawn), ..Self::default() }
+    pub fn detached(spawn: dashboard_engine::Spawn, text: Arc<dyn scene_marks::TextMeasure + Send + Sync>) -> Self {
+        Self { spawn: Some(spawn), text: Some(text), ..Self::default() }
+    }
+
+    fn measure(&mut self, cx: &Ctx<'_>) {
+        let Some(text) = self.text.as_ref().filter(|_| self.measure.as_ref().is_none_or(|(revision, _)| *revision != cx.revision)) else { return };
+        let (tokens, styles, text, revision) = (cx.tokens.clone(), *cx.styles, Arc::clone(text), cx.revision);
+        let measure: dashboard_engine::Measure = Arc::new(move |f: &mut dyn FnMut(&Ctx<'_>)| f(&Ctx::new(&tokens, &styles, &*text, revision)));
+        if let Some(page) = self.page.as_mut() {
+            page.set_measure(Some(Arc::clone(&measure)));
+        }
+        self.measure = Some((revision, measure));
     }
 
     pub fn clock(&mut self, sample: &Sample, frame_rate: f64) -> Clock {
@@ -394,6 +406,7 @@ impl Dashboard {
         let mut page = Page::new(placements, span).map_err(|error| error.to_string())?;
         page.set_late(LATE_FRAMES);
         page.set_spawn(self.spawn.clone());
+        page.set_measure(self.measure.as_ref().map(|(_, measure)| Arc::clone(measure)));
         present(&mut page, presentations, times);
         self.page = Some(page);
         self.content = Some(content);
@@ -566,6 +579,7 @@ impl Dashboard {
             Drawn::Engine(at) => Some((at, widget.id)),
             Drawn::Alone(_) => None,
         }).collect();
+        self.measure(cx);
         if let Some(page) = self.page.as_mut() {
             page.set_reduced(reduced);
             page.set_budget(budget);

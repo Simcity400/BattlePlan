@@ -144,6 +144,7 @@ pub struct Page {
     pending: Vec<(u64, u64)>,
     costs: Vec<(u64, u64)>,
     spawn: Option<Spawn>,
+    measure: Option<crate::hosted::Measure>,
 }
 
 fn host(placement: Placement, source: SourceId) -> Box<dyn Hosted> {
@@ -256,7 +257,7 @@ impl Page {
     pub fn new(placements: Vec<Placement>, extent: timeline::Span) -> Result<Self, ViewError> {
         let mut engine = Engine::new();
         engine.set_extent(extent);
-        let mut page = Self { exactly: None, engine, widgets: Vec::new(), times: Vec::new(), due: Vec::new(), hidden: Vec::new(), reduced: false, sides: Vec::new(), refilter_all: true, budget: u64::MAX, frames: 0, pending: Vec::new(), costs: Vec::new(), spawn: None };
+        let mut page = Self { exactly: None, engine, widgets: Vec::new(), times: Vec::new(), due: Vec::new(), hidden: Vec::new(), reduced: false, sides: Vec::new(), refilter_all: true, budget: u64::MAX, frames: 0, pending: Vec::new(), costs: Vec::new(), spawn: None, measure: None };
         page.arrange(placements)?;
         Ok(page)
     }
@@ -287,6 +288,7 @@ impl Page {
                     let hidden = self.hidden.contains(&placement.key);
                     let mut widget = host(placement, source);
                     widget.set_spawn(self.spawn.clone());
+                    widget.set_measure(self.measure.clone());
                     if let Some(reading) = self.engine.held(source).filter(|_| !hidden) {
                         widget.offer(reading);
                     }
@@ -527,6 +529,13 @@ impl Page {
 
     pub fn set_budget(&mut self, ns: u64) {
         self.budget = ns;
+    }
+
+    pub fn set_measure(&mut self, measure: Option<crate::hosted::Measure>) {
+        for widget in &mut self.widgets {
+            widget.set_measure(measure.clone());
+        }
+        self.measure = measure;
     }
 
     pub fn set_spawn(&mut self, spawn: Option<Spawn>) {
