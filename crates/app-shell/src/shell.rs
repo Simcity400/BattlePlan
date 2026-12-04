@@ -763,14 +763,16 @@ impl Shell {
         self.answer_wait = Some(budget);
     }
 
-    fn answered_in_frame(&mut self, ask: u64, budget: std::time::Duration) {
+    fn answered_in_frame(&mut self, asks: &[u64], budget: std::time::Duration) {
         let deadline = std::time::Instant::now() + budget;
+        let mut outstanding = asks.to_vec();
         while let Some(done) = self.pool.wait_until(deadline) {
             match done {
                 Done::Delivered { generation, ask: arrived, deliveries } => {
                     dashboard_base::stamps::first("first answers applied");
                     self.dashboard.arrived(generation, deliveries);
-                    if arrived == ask {
+                    outstanding.retain(|ask| *ask != arrived);
+                    if outstanding.is_empty() {
                         break;
                     }
                 }
@@ -1933,6 +1935,39 @@ impl Shell {
         }
     }
 
+    fn compared_tracks(&self, shown: Role) -> Vec<crate::dashboard::Track> {
+        let Some(compare) = self.app.compare() else { return Vec::new() };
+        compare
+            .roles()
+            .filter(|role| *role != shown && self.readers.get(role).is_some_and(|reader| reader.native().is_some()))
+            .filter_map(|role| {
+                let (recording, branch) = self.app.campaigns().slot(role).and_then(app_state::session::Slot::shown)?;
+                Some(crate::dashboard::Track { role, recording: recording.id.clone(), revision: recording.revision.clone(), branch: branch.id, extent: branch.extent, offset: compare.offset(role) })
+            })
+            .collect()
+    }
+
+    fn compared_asks(&mut self, clock: &dashboard_engine::Clock) -> Vec<u64> {
+        let mut waits = Vec::new();
+        for crate::dashboard::Compared { role, branch, asks } in self.dashboard.compared(clock) {
+            let Some(reader) = self.readers.get(&role).map(Arc::clone) else { continue };
+            self.asked_live += 1;
+            let (ask, generation, wanted, content) = (self.asked_live, asks.generation, asks.wanted, self.folders.content_cache.clone());
+            let live = asks.asks;
+            let requests: Vec<dashboard_engine::Request> = live.iter().map(|(_, request)| request.clone()).collect();
+            let failed = move |why: String| Done::Delivered { generation, ask, deliveries: requests.into_iter().map(|request| Delivery { request, found: dashboard_engine::Found::Failed(why.clone()) }).collect() };
+            self.pool.run(move || {
+                let deliveries = match reader.live(branch, &content) {
+                    Ok(held) => io::deliver_live(&held, &live, &wanted),
+                    Err(why) => live.iter().map(|(_, request)| Delivery { request: request.clone(), found: dashboard_engine::Found::Failed(why.clone()) }).collect(),
+                };
+                Done::Delivered { generation, ask, deliveries }
+            }, failed);
+            waits.push(ask);
+        }
+        waits
+    }
+
     fn dashboard_pass(&mut self, sample: &playback_clock::Sample, dt: f64) {
         let Some((role, recording, revision, player_slot, branch)) = self
             .app
@@ -2021,6 +2056,7 @@ impl Shell {
             branch: branch.id,
             extent: branch.extent,
             revision: self.revision,
+            compared: self.compared_tracks(role),
         };
         if let Err(why) = self.dashboard.show(content, &rects, area, arrangement.height * ppp, &mut self.renderer) {
             self.post(About::Fact(DASHBOARD.into()), why, Dismissal::ByUser);
@@ -2037,6 +2073,7 @@ impl Shell {
         } else if refused.is_none() && self.refusal_offered.as_ref() == Some(&reader.id) {
             self.refusal_offered = None;
         }
+        let mut waits: Vec<u64> = Vec::new();
         if let Some(asks) = self.dashboard.asks(&clock) {
             dashboard_base::stamps::first("first ask sent");
             let (branch, content, generation, wanted) = (branch.id, self.folders.content_cache.clone(), asks.generation, asks.wanted);
@@ -2068,10 +2105,12 @@ impl Shell {
                     Done::Delivered { generation, ask: 0, deliveries }
                 }, failed(0, asked));
             }
-            if let Some(ask) = live_ask {
-                let budget = self.answer_wait.unwrap_or_else(|| std::time::Duration::from_secs_f64(0.5 / frame_rate(self.app.settings().value())));
-                self.answered_in_frame(ask, budget);
-            }
+            waits.extend(live_ask);
+        }
+        waits.extend(self.compared_asks(&clock));
+        if !waits.is_empty() {
+            let budget = self.answer_wait.unwrap_or_else(|| std::time::Duration::from_secs_f64(0.5 / frame_rate(self.app.settings().value())));
+            self.answered_in_frame(&waits, budget);
         }
         let damaged: VecDeque<AppEvent> = self.dashboard.take_damaged().iter().map(|damage| AppEvent::Damaged { role, revision: revision.clone(), branch: branch.id, part: crate::bake::part(damage) }).collect();
         self.drain(damaged);

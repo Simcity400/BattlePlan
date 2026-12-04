@@ -1712,7 +1712,170 @@ fn assigned_widget_reads_its_own_campaign() {
     assert_eq!(shown["reason"], app_shell::dashboard::ASSIGNED, "and says why: {shown:#}");
     assert!(shown["semantics"].as_array().unwrap().iter().any(|node| node["name"] == app_shell::dashboard::ASSIGNED), "in plain words on the tile: {shown:#}");
     assert_eq!(shown["requests"], Value::Null, "it asks nothing of the shown campaign");
-    assert!(find(&end, app_shell::arrange::READS).is_none(), "the control that saves a choice the app cannot honour is not offered");
+    assert!(find(&end, &app_shell::popovers::campaign_control(&format!("Campaign 1 {}", app_shell::popovers::NOT_LOADED))).is_some(), "the widget's campaign chooser names the campaign it reads, which is not loaded");
+}
+
+fn native_sessions(run: &Run, name: &str, campaign: &[u8], sessions: &[(std::ops::Range<i32>, i64)]) -> String {
+    let path = run.dir.join(format!("{name}.battleplan"));
+    dashboard_base::test_fixtures::bakeable_native_loads(&path, campaign, sessions);
+    path.to_string_lossy().into_owned()
+}
+
+fn settled(name: String) -> Vec<Value> {
+    vec![frames(1), json!("settle"), frames(1), json!("settle"), frames(1), json!({ "snapshot": name })]
+}
+
+fn seek(hour: i64) -> Value {
+    app(json!({ "Playback": { "Seek": hour } }))
+}
+
+fn values(snapshot: &Value, placement: u64) -> Vec<(String, String)> {
+    sorted(&widget(snapshot, placement)["semantics"].as_array().unwrap().iter().filter_map(|node| Some((node["name"].as_str()?.to_owned(), node["value"].as_str()?.to_owned()))).collect::<Vec<_>>())
+}
+
+const COMPARED: u64 = 8;
+const SECOND: &[u8] = b"compared-campaign";
+
+fn compared_document(alignment: app_state::compare::Alignment) -> app_state::layout::PagesDocument {
+    use app_state::layout::{PageId, Reads};
+    use app_state::session::Role;
+    let mut document = fixture::document();
+    document.pages[0].layouts[0].placements[7].reads = Reads::Role(Role(1));
+    document.pages[0].layouts[0].alignment = alignment;
+    let mut other = document.pages[0].clone();
+    other.id = PageId("second".into());
+    other.label = "Second".into();
+    let mut beside = fixture::placement(7, 1, fixture::cell(0));
+    beside.reads = Reads::Role(Role(1));
+    other.layouts[0].placements = vec![beside];
+    document.pages.push(other);
+    document
+}
+
+fn alone(run: &Run, recording: &str, hours: &[i64]) -> Vec<Value> {
+    fixture::install(run);
+    let mut steps = vec![opened(recording)];
+    for hour in hours {
+        steps.push(vec![seek(*hour)]);
+        steps.push(settled(run.path(&format!("alone-{hour}.json"))));
+    }
+    run.play(script(steps), &[]);
+    hours.iter().map(|hour| run.snapshot(&format!("alone-{hour}.json"))).collect()
+}
+
+#[test]
+fn a_widget_reads_a_second_campaign_at_the_same_date_on_one_clock_and_each_recording_keeps_one_reader() {
+    let run = Run::new("compared");
+    let first = native_recording(&run, "first");
+    let second = native_sessions(&run, "second", SECOND, &[(24..60, 0), (70..96, 1)]);
+    let reference = alone(&run, &second, &[30, 65, 80]);
+    pages_file(&run, &compared_document(app_state::compare::Alignment::Calendar));
+    let steps = script([
+        opened(&first),
+        vec![app(json!({ "Load": second }))],
+        settled(run.path("start.json")),
+        vec![seek(30)],
+        settled(run.path("thirty.json")),
+        vec![seek(65)],
+        settled(run.path("gap.json")),
+        vec![seek(80)],
+        settled(run.path("eighty.json")),
+        vec![app(json!({ "Pages": { "Show": "second" } }))],
+        settled(run.path("page.json")),
+        vec![app(json!({ "Pages": { "Show": "fixture" } })), app(json!({ "Campaign": [1, "Close"] }))],
+        settled(run.path("closed.json")),
+        vec![app(json!({ "Load": second }))],
+        settled(run.path("again.json")),
+    ]);
+    run.play(steps, &[]);
+    let start = run.snapshot("start.json");
+    assert_eq!(start["app"]["campaigns"].as_array().unwrap().len(), 2);
+    assert_eq!(start["app"]["shown"]["role"], 0, "loading the second campaign leaves the first one shown: {:#}", start["app"]["shown"]);
+    assert_eq!(extent(&start), (0, 95), "the clock spans the shown campaign and the campaign the page reads");
+    let at_start = widget(&start, COMPARED);
+    assert_eq!((at_start["campaign"].as_u64(), at_start["body"].as_str(), at_start["reason"].as_str()), (Some(1), Some("unavailable"), Some(widget_core::missing::DASH)), "before the second recording began its widget shows a dash: {at_start:#}");
+    assert_eq!(at_start["requests"], 0, "and asks nothing: {at_start:#}");
+    for shot in [&start, &run.snapshot("thirty.json"), &run.snapshot("eighty.json"), &run.snapshot("page.json")] {
+        assert_eq!(shot["resources"]["readers"], 2);
+        assert_eq!(shot["resources"]["recordingReaders"], 2, "one reader per recording, however many widgets and pages read it");
+    }
+    let thirty = run.snapshot("thirty.json");
+    let read = widget(&thirty, COMPARED);
+    assert_eq!(read["body"], "picture", "{read:#}");
+    assert!(read["requests"].as_u64().unwrap() > 0);
+    assert_eq!(values(&thirty, COMPARED), values(&reference[0], COMPARED), "the compared widget shows the second recording's values at the same date, as it shows when that campaign is the shown one");
+    assert_eq!(widget(&thirty, 4)["body"], "picture", "the shown campaign's widgets read their own recording at that date");
+    let gap = run.snapshot("gap.json");
+    let named = |shot: &Value| widget(shot, COMPARED)["semantics"].as_array().unwrap().iter().filter_map(|node| node["name"].as_str().map(str::to_owned)).collect::<Vec<_>>();
+    assert_eq!(named(&gap), named(&reference[1]), "inside the second recording's gap its widget reads what that recording reads there when shown");
+    assert!(widget(&thirty, COMPARED)["body"] != widget(&gap, COMPARED)["body"] || values(&thirty, COMPARED) != values(&gap, COMPARED), "the gap hour is not drawn as the recorded hour before it");
+    assert_eq!(widget(&gap, COMPARED)["body"], widget(&reference[1], COMPARED)["body"], "inside the second recording's gap the compared widget shows what that recording shows there: {:#}", widget(&gap, COMPARED));
+    assert_eq!(values(&gap, COMPARED), values(&reference[1], COMPARED));
+    let eighty = run.snapshot("eighty.json");
+    assert_eq!(values(&eighty, COMPARED), values(&reference[2], COMPARED));
+    let beyond = widget(&eighty, 4);
+    assert_eq!((beyond["body"].as_str(), beyond["reason"].as_str()), (Some("unavailable"), Some(widget_core::missing::DASH)), "after the shown recording ended its own widgets show a dash: {beyond:#}");
+    let held: Vec<&Value> = thirty["resources"]["recordingMemory"].as_array().unwrap().iter().filter(|memory| memory["role"] == 1).collect();
+    let [memory] = held[..] else { panic!("the second recording's reader reports what it holds: {:#}", thirty["resources"]["recordingMemory"]) };
+    let n = |key: &str| memory[key].as_u64().unwrap();
+    assert_eq!((n("cacheCap"), n("materialisedCap")), (48 << 20, 31 << 20), "the second reader is held to the assigned caps");
+    assert!(n("cache") <= n("cacheCap") && n("materialised") <= n("materialisedCap"), "{memory:#}");
+    let bound = n("directory") + n("cacheCap") + n("materialisedCap") + n("lexicons") + n("facts") + n("marks");
+    assert!(bound <= 132_000_000, "a second campaign holds at most about 132 MB: {bound} ({memory:#})");
+    let page = run.snapshot("page.json");
+    assert_eq!(page["resources"]["dashboardParts"], json!([{ "role": 1, "sources": 1 }]), "the second page's widget reads the second campaign through its own part");
+    assert_eq!(widget(&page, 1)["campaign"], 1);
+    let closed = run.snapshot("closed.json");
+    let gone = widget(&closed, COMPARED);
+    assert_eq!((gone["body"].as_str(), gone["reason"].as_str()), (Some("unavailable"), Some(app_shell::dashboard::ASSIGNED)), "an unloaded campaign's widget shows the existing assigned state: {gone:#}");
+    assert_eq!(closed["resources"]["recordingReaders"], 1);
+    assert_eq!(extent(&closed), (0, 47), "and leaves the clock");
+    let again = run.snapshot("again.json");
+    assert_eq!(widget(&again, COMPARED)["campaign"], 1, "loaded again, the widget reads it again");
+    assert_eq!(again["resources"]["recordingReaders"], 2);
+}
+
+#[test]
+fn a_stored_layout_with_anchors_aligns_the_second_campaign_at_its_anchor() {
+    use std::collections::BTreeMap;
+    use app_state::session::Role;
+    let run = Run::new("anchored");
+    let first = native_recording(&run, "first");
+    let second = native_sessions(&run, "second", SECOND, &[(24..96, 0)]);
+    let reference = alone(&run, &second, &[24, 30]);
+    pages_file(&run, &compared_document(app_state::compare::Alignment::Anchors(BTreeMap::from([(Role(0), 0), (Role(1), 0)]))));
+    let steps = script([opened(&first), vec![app(json!({ "Load": second }))], settled(run.path("anchored.json")), vec![seek(6)], settled(run.path("six.json"))]);
+    run.play(steps, &[]);
+    let anchored = run.snapshot("anchored.json");
+    assert_eq!(extent(&anchored), (0, 71), "the second campaign sits on the clock from its anchor");
+    assert_eq!(widget(&anchored, COMPARED)["body"], "picture");
+    assert_eq!(values(&anchored, COMPARED), values(&reference[0], COMPARED), "at the first campaign's start the second is read at its own start");
+    assert_eq!(values(&run.snapshot("six.json"), COMPARED), values(&reference[1], COMPARED), "six hours later both have moved six hours");
+}
+
+#[test]
+fn the_campaign_chooser_assigns_an_open_campaign_and_opens_a_library_recording_without_showing_it() {
+    use app_shell::popovers::{DEFAULT_CAMPAIGN, campaign_control};
+    let run = Run::new("chooser");
+    let folder = run.dir.join("library");
+    std::fs::create_dir_all(&folder).unwrap();
+    let first = folder.join("first.battleplan");
+    dashboard_base::test_fixtures::bakeable_native_recording(&first, dashboard_core::test_fixtures::CAMPAIGN, 48);
+    dashboard_base::test_fixtures::bakeable_native_loads(&folder.join("second.battleplan"), SECOND, &[(0..96, 0)]);
+    fixture::install(&run);
+    let lib = folder.to_string_lossy().into_owned();
+    let open = app(json!({ "Frames": { "Open": [COMPARED, "Settings"] } }));
+    let choose = |label: &str, then: &str| vec![open.clone(), frames(2), json!({ "press": campaign_control(DEFAULT_CAMPAIGN) }), frames(2), json!({ "snapshot": run.path(&format!("{then}-menu.json")) }), json!({ "press": label }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path(&format!("{then}.json")) })];
+    let steps = script([opened(&first.to_string_lossy()), choose("second", "library")]);
+    run.play(steps, &["--library", &lib]);
+    let menu = run.snapshot("library-menu.json");
+    assert!(find(&menu, DEFAULT_CAMPAIGN).is_some(), "the chooser lists the default campaign: {:?}", labels(&menu));
+    assert!(find(&menu, "second").is_some(), "and the library's recordings that are not open");
+    let chosen = run.snapshot("library.json");
+    assert_eq!(chosen["app"]["campaigns"].as_array().unwrap().len(), 2, "choosing a library recording opens it");
+    assert_eq!(chosen["app"]["shown"]["role"], 0, "without showing it");
+    assert_eq!(widget(&chosen, COMPARED)["campaign"], 1, "and the widget reads it: {:#}", widget(&chosen, COMPARED));
+    assert_eq!(chosen["resources"]["recordingReaders"], 2);
 }
 
 fn alive(pid: u64) -> bool {
@@ -5001,7 +5164,7 @@ fn manifest_dir() -> PathBuf {
 }
 
 fn battleplan() -> String {
-    if let Some(path) = std::env::var_os("NEXTEST_BIN_EXE_battleplan") {
+    if let Some(path) = std::env::var_os("NEXTEST_BIN_EXE_battleplan").or_else(|| std::env::var_os("CARGO_BIN_EXE_battleplan")) {
         return path.to_string_lossy().into_owned();
     }
     let test = std::env::current_exe().expect("the test knows its own path");
