@@ -180,6 +180,13 @@ impl Reader {
         *self.path.write().unwrap_or_else(PoisonError::into_inner) = path;
     }
 
+    pub fn groups(&self, branch: u64) -> crate::groups::Held {
+        match &self.native {
+            Some(native) => native.memberships(branch),
+            None => Err(crate::groups::OLD_FORMAT.to_owned()),
+        }
+    }
+
     pub fn forget_failed_countries(&self) {
         let mut held = self.countries.lock().unwrap_or_else(PoisonError::into_inner);
         if held.as_ref().is_some_and(|(_, countries)| countries.is_err()) {

@@ -124,3 +124,55 @@ fn work_is_cancelled_once_the_askers_generation_moves() {
     assert!(matches!(&answers[1], Ok(Answer { generation: 1, .. })), "the first hour's work ran at the generation it started with: {answers:?}");
     assert_eq!(answers[0].as_ref().err(), Some(&Refusal::Cancelled), "the generation moved before the second hour's work, so it is never answered");
 }
+
+#[test]
+fn one_clock_drives_two_campaigns_each_read_by_its_own_live_at_its_aligned_hour_and_a_campaign_outside_its_recording_asks_nothing() {
+    use crate::cadence::Clock;
+    use crate::core::{Engine, Found};
+    let factories = dataset::factories::DATASET.descriptor.instance(dataset::factories::DATASET.descriptor.defaults());
+    let (first, second) = (bake::testing::countries_campaign(4, 48), bake::testing::countries_campaign(8, 96));
+    let spans = [first.span, second.span];
+    let lives = [Live::new(Arc::new(Held(first, None)), catalogue::dataset, catalogue::recorded_series), Live::new(Arc::new(Held(second, None)), catalogue::dataset, catalogue::recorded_series)];
+    let mut engines = [Engine::new(), Engine::new()];
+    for (engine, span) in engines.iter_mut().zip(spans) {
+        engine.set_extent(span);
+    }
+    let shown = engines[0].source(factories.clone(), None);
+    let compared: Vec<_> = (0..3).map(|_| engines[1].source(factories.clone(), None)).collect();
+    assert!(compared.iter().all(|source| *source == compared[0]) && engines[1].sources() == 1, "three widgets reading one campaign's dataset are one source on its one reader");
+    let offsets = [0, 30];
+    for (generation, position) in [(1, 5.0), (2, 17.0), (3, 40.0)] {
+        for (at, engine) in engines.iter_mut().enumerate() {
+            let clock = Clock { position: position + f64::from(offsets[at]), speed: 0.0, frame_rate: 60.0, playing: false, generation };
+            let requests = engine.frame(&clock).requests;
+            let hour = position as i32 + offsets[at];
+            assert_eq!(requests.iter().map(|request| request.hour).collect::<Vec<_>>(), [hour], "campaign {at} is asked at its own aligned hour, once");
+            let asks: Vec<(Instance, crate::core::Request)> = requests.iter().map(|request| (engine.instance(request.source).clone(), request.clone())).collect();
+            for delivery in lives[at].deliver(&asks, &engine.wanted()) {
+                assert!(matches!(delivery.found, Found::Reading { shows, .. } if shows == hour), "campaign {at} is answered by its own reader at hour {hour}: {:?}", delivery.found);
+                assert!(engine.deliver(delivery).accepted());
+            }
+            let source = if at == 0 { shown } else { compared[0] };
+            let decision = engine.decide(source, false);
+            assert_eq!((decision.body, decision.hour), (widget_core::Body::Picture, hour));
+        }
+    }
+    let mut ranged = Engine::new();
+    ranged.set_extent(spans[1]);
+    let range = ranged.source_bound(factories, None, crate::TimeBind::Range { from: 60, to: 90 });
+    let requests = ranged.frame(&Clock { position: 5.0 + f64::from(offsets[1]), speed: 0.0, frame_rate: 60.0, playing: false, generation: 1 }).requests;
+    assert_eq!(requests.iter().map(|request| request.hour).collect::<Vec<_>>(), [90], "a date range on the compared campaign binds to its own hours, past the shown campaign's end, wherever the clock is");
+    let asks: Vec<(Instance, crate::core::Request)> = requests.iter().map(|request| (ranged.instance(request.source).clone(), request.clone())).collect();
+    for delivery in lives[1].deliver(&asks, &ranged.wanted()) {
+        assert!(ranged.deliver(delivery).accepted());
+    }
+    let decision = ranged.decide(range, false);
+    assert_eq!((decision.body, decision.hour), (widget_core::Body::Picture, 90), "and is answered by that campaign's reader");
+    engines[1].set_outside(true);
+    let clock = Clock { position: 130.0, speed: 0.0, frame_rate: 60.0, playing: false, generation: 4 };
+    assert!(engines[1].frame(&clock).requests.is_empty(), "a campaign with no hour at the aligned position is asked nothing");
+    assert_eq!(engines[1].decide(compared[0], false).body, widget_core::Body::Unavailable { message: widget_core::missing::DASH.to_owned() }, "and its widgets show a dash and no sentence");
+    engines[1].set_outside(false);
+    let back = Clock { position: 50.0, ..clock };
+    assert_eq!(engines[1].frame(&back).requests.iter().map(|request| request.hour).collect::<Vec<_>>(), [50], "back inside its recording it is read again");
+}

@@ -464,6 +464,17 @@ fn a_restored_humans_group_cannot_show_all_countries() {
     let placement = &restored.pages[0].layouts[0].placements[0];
     assert_eq!(placement.countries, Countries::Group(layout::Group::Humans), "the saved group loads");
     assert_eq!(catalogue.unavailable(placement), Some(layout::GROUP_UNAVAILABLE.to_owned()), "a group the widget does not apply is named unavailable, never drawn as every country");
+    for (countries, time) in [
+        (Countries::Ever(layout::Group::Faction("77".into())), TimeMode::Range { from: 10, to: 90 }),
+        (Countries::Group(layout::Group::War("GER".into())), TimeMode::Pin(40)),
+        (Countries::Group(layout::Group::Top(5)), TimeMode::Follow),
+    ] {
+        doc.pages[0].layouts[0].placements[0].countries = countries.clone();
+        doc.pages[0].layouts[0].placements[0].time = time;
+        let restored: crate::layout::PagesDocument = serde_json::from_value(serde_json::to_value(&doc).unwrap()).unwrap();
+        let placement = &restored.pages[0].layouts[0].placements[0];
+        assert_eq!((&placement.countries, placement.time), (&countries, time), "the group and its time are saved with the layout");
+    }
 }
 
 #[test]

@@ -799,7 +799,10 @@ fn the_app_keeps_playback_on_the_shown_branch_and_its_machines_apart_over_any_se
                 if app.leaving().kind() == "going" {
                     break;
                 }
-                assert_eq!(app.playback().extent(), app.campaigns().shown().map(|(_, branch)| branch.extent), "after {next:?}");
+                assert_eq!(app.playback().extent(), app.compare().map(|compare| compare.axis()), "the clock spans the shown campaign and the campaigns its page reads, after {next:?}");
+                if let (Some(axis), Some((_, branch))) = (app.playback().extent(), app.campaigns().shown()) {
+                    assert!(axis.first <= branch.extent.first && branch.extent.last <= axis.last, "the clock holds every hour of the shown campaign, after {next:?}");
+                }
                 if let Exporting::Configuring { job, .. } = app.export().state() {
                     assert!(app.campaigns().roles().any(|(_, slot)| slot.shown().is_some_and(|(r, _)| r.id == job.recording)), "after {next:?}");
                 }

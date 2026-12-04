@@ -33,6 +33,7 @@ pub struct Host {
     scroll: BTreeMap<DetailId, f32>,
     focused: BTreeMap<DetailId, Part>,
     viewport: Option<Rect>,
+    titles: BTreeMap<DetailId, String>,
 }
 
 pub fn pixels(area: app_state::details::Area, ppp: f32) -> Rect {
@@ -78,6 +79,7 @@ impl Host {
         self.facts.retain(|id, _| open.iter().any(|window| window.id == *id));
         self.scroll.retain(|id, _| open.iter().any(|window| window.id == *id));
         self.focused.retain(|id, _| open.iter().any(|window| window.id == *id));
+        self.titles.retain(|id, _| open.iter().any(|window| window.id == *id));
         for window in open {
             let Some(facts) = self.facts.get(&window.id).cloned() else { continue };
             let rect = pixels(window.rect, ppp);
@@ -94,13 +96,13 @@ impl Host {
             }
             let size = (rect.width(), rect.height());
             let body = size.1 - layout::HEADER * ppp - if facts.hour.is_some() { c.detail_row_height } else { 0.0 };
-            let most = (layout::content_height(&facts, c) - body.max(0.0)).max(0.0);
+            let most = (layout::content_height(&facts, size.0, tokens, c, text) - body.max(0.0)).max(0.0);
             let scroll = self.scroll.get(&window.id).copied().unwrap_or(0.0).clamp(0.0, most);
             self.scroll.insert(window.id, scroll);
             let focus = self.focused.get(&window.id).copied();
             let key = (Rect::new(0.0, 0.0, size.0, size.1), scroll, focus, revision);
             if shown.drawn != Some(key) {
-                let laid = layout::lay(&window.title, &facts, size, scroll, focus, ppp, tokens, c, text);
+                let laid = layout::lay(self.titles.get(&window.id).map_or(window.title.as_str(), String::as_str), &facts, size, scroll, focus, ppp, tokens, c, text);
                 shown.scene.reconcile(laid.build.clone(), Fades::NONE);
                 renderer.apply(shown.widget, &shown.scene.patch()).map_err(|why| why.to_string())?;
                 shown.laid = Some(laid);
@@ -174,9 +176,17 @@ impl Host {
                     .filter(|node| node.bounds.y1 <= laid.body.y0 || (node.bounds.y1 > laid.body.y0 && node.bounds.y0 < laid.body.y1))
                     .map(|node| crate::access::Node { key: node.key, parent: None, role: node.role, actionable: node.actionable, name: node.name.clone(), value: node.value.clone(), bounds: node.bounds })
                     .collect();
-                Some(crate::access::Window { id: window.id, stamp: window.stamp, title: window.title.clone(), rect, nodes })
+                Some(crate::access::Window { id: window.id, stamp: window.stamp, title: self.titles.get(&window.id).cloned().unwrap_or_else(|| window.title.clone()), rect, nodes })
             })
             .collect()
+    }
+
+    pub fn replace(&mut self, id: DetailId, facts: Arc<Tooltip>) {
+        self.titles.insert(id, facts.title.clone());
+        self.facts.insert(id, facts);
+        if let Some(shown) = self.shown.get_mut(&id) {
+            shown.drawn = None;
+        }
     }
 
     pub fn census(&self) -> Census {

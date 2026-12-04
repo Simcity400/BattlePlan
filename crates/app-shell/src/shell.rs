@@ -157,6 +157,7 @@ pub enum Done {
     Written { doc: Doc, token: Token, destination: PathBuf, result: Result<Option<String>, String> },
     Filed { destination: PathBuf, event: FilesEvent, warning: Option<String> },
     Delivered { generation: u64, ask: u64, deliveries: Vec<Delivery> },
+    Groups { role: Role, reader: std::sync::Weak<io::Reader>, branch: u64, result: crate::groups::Held },
     Progressed { generation: u64, role: Role, revision: String, recording: RecordingId, branch: u64, progress: Vec<(Instance, Progress)>, baked: bool, ended: bool, measured: u64 },
     Rebaked { token: Token, damage: dashboard_engine::Damage, result: Result<io::Rebuilt, String> },
     BakeStarted { token: Token, child: Result<platform::child::Tied, String> },
@@ -185,6 +186,9 @@ pub enum Done {
     NavalHover { ticket: app_state::details::Ticket, read: app_state::details::Read<game_model::naval_battle::NavalBattleDetail> },
     GameComposed(crate::details::game::Reply),
     LeaderDossier { id: app_state::details::DetailId, ticket: app_state::details::Ticket, result: app_state::details::Read<native_land::detail::leaders::CommanderDossier> },
+    TableWindow(crate::details::table_windows::Delivered),
+    ReaderWindow { id: app_state::details::DetailId, ticket: u64, handle: Option<Arc<crate::details::reading::Handle>>, facts: widget_core::tooltip::Tooltip },
+    ArmyDetail { id: app_state::details::DetailId, ticket: app_state::details::Ticket, result: app_state::details::Read<crate::details::army::Loaded>, live: Option<Arc<crate::details::reading::Handle>> },
     Panicked { job: &'static str, why: String, then: Box<Done> },
     ExportPicked { token: Token, path: Option<PathBuf> },
     ExportPreviewed { token: Token, result: Result<(app_harness::Shot, u64, f64), String> },
@@ -373,6 +377,8 @@ pub struct Shell {
     pub(crate) countries: BTreeMap<Role, (CountryScope, Arc<[crate::header::Country]>)>,
     countries_failed: BTreeMap<Role, (CountryScope, String)>,
     countries_asked: Option<CountryScope>,
+    pub(crate) groups: BTreeMap<Role, (std::sync::Weak<io::Reader>, u64, crate::groups::Held)>,
+    groups_asked: std::collections::BTreeSet<(Role, u64)>,
     choice_rows: BTreeMap<(app_state::layout::PlacementId, &'static str), (Arc<dataset::State>, Arc<[views::choices::Listed]>)>,
     replace_on_open: Option<PathBuf>,
     scratch: Option<PathBuf>,
@@ -406,7 +412,11 @@ pub struct Shell {
     battle_pressed: Option<(app_state::details::DetailId, crate::details::battle::Hit)>,
     games: crate::details::game::Games,
     leaders: crate::details::leaders::Leaders,
+    tables: crate::details::table_windows::TableWindows,
     leader_pressed: Option<(app_state::details::DetailId, crate::details::leaders::Hit)>,
+    reader_windows: crate::details::reader::Readers,
+    army: crate::details::army::Army,
+    army_pressed: Option<(app_state::details::DetailId, crate::details::army::Hit)>,
     exit: bool,
 }
 
@@ -669,6 +679,8 @@ impl Shell {
             countries: BTreeMap::new(),
             countries_failed: BTreeMap::new(),
             countries_asked: None,
+            groups: BTreeMap::new(),
+            groups_asked: std::collections::BTreeSet::new(),
             choice_rows: BTreeMap::new(),
             replace_on_open: None,
             scratch: None,
@@ -702,6 +714,10 @@ impl Shell {
             battle_pressed: None,
             games: crate::details::game::Games::default(),
             leaders: crate::details::leaders::Leaders::default(),
+            tables: crate::details::table_windows::TableWindows::default(),
+            reader_windows: crate::details::reader::Readers::default(),
+            army: crate::details::army::Army::default(),
+            army_pressed: None,
             leader_pressed: None,
             exit: false,
             gpu,
@@ -861,14 +877,16 @@ impl Shell {
         self.answer_wait = Some(budget);
     }
 
-    fn answered_in_frame(&mut self, ask: u64, budget: std::time::Duration) {
+    fn answered_in_frame(&mut self, asks: &[u64], budget: std::time::Duration) {
         let deadline = std::time::Instant::now() + budget;
+        let mut outstanding = asks.to_vec();
         while let Some(done) = self.pool.wait_until(deadline) {
             match done {
                 Done::Delivered { generation, ask: arrived, deliveries } => {
                     dashboard_base::stamps::first("first answers applied");
                     self.dashboard.arrived(generation, deliveries);
-                    if arrived == ask {
+                    outstanding.retain(|ask| *ask != arrived);
+                    if outstanding.is_empty() {
                         break;
                     }
                 }
@@ -1061,6 +1079,8 @@ impl Shell {
         self.battles.forget();
         self.games.forget();
         self.leaders.forget();
+        self.tables.forget();
+        self.army.forget();
         self.lent = None;
         self.popout_chrome = None;
         let stopped = self.map.lose_device();
@@ -1081,6 +1101,8 @@ impl Shell {
         self.games.forget();
         self.leaders.forget();
         self.popout_chrome = None;
+        self.tables.forget();
+        self.army.forget();
         self.gpu = gpu;
         self.dress();
         Ok(())
@@ -1181,6 +1203,9 @@ impl Shell {
         self.hover_reads_pass();
         self.games_pass();
         self.leaders_pass();
+        self.tables_pass();
+        self.reader_windows_pass();
+        self.army_pass();
         let lend = if self.details_shown() { self.battles.lend(self.app.details()) } else { None };
         self.follow_map_tiles();
         let place = self.app.map_place();
@@ -1300,6 +1325,8 @@ impl Shell {
             windows.extend(self.battles.access(self.app.details(), self.pixels_per_point));
             windows.extend(self.games.access(self.app.details(), self.pixels_per_point));
             windows.extend(self.leaders.access(self.app.details(), self.pixels_per_point));
+            windows.extend(self.tables.access(self.app.details(), self.pixels_per_point));
+            windows.extend(self.army.access(self.app.details(), self.pixels_per_point));
             windows
         } else {
             Vec::new()
@@ -1413,10 +1440,14 @@ impl Shell {
                         self.press_battle(id, hit);
                     } else if let Some(hit) = self.leaders.hit_of(id, key) {
                         self.press_leader(id, hit);
+                    } else if let Some(hit) = self.army.hit_of(id, key) {
+                        self.press_army(id, hit);
                     } else if let Some(part) = self.details.part_of(id, key) {
                         self.press_detail(id, part);
                     } else if let Some(hit) = self.games.hit_of(id, key) {
                         self.press_game(id, hit, None);
+                    } else if let Some(effects) = self.tables.activate(id, key) {
+                        self.table_effects(id, effects);
                     }
                 }
                 Act::Aircraft(action) => {
@@ -1524,6 +1555,8 @@ impl Shell {
         }
         let mut wanted_handles = self.dashboard.wanted_art();
         wanted_handles.extend(self.leaders.wanted_art());
+        wanted_handles.extend(self.tables.wanted_art());
+        wanted_handles.extend(self.army.wanted_art());
         let wanted = self.art.wanted(wanted_handles);
         let queue = self.gpu.queue().clone();
         self.art.register(&mut self.renderer, &queue);
@@ -1586,6 +1619,32 @@ impl Shell {
         let hour = self.app.sample()?.hour();
         let reader = self.readers.get(&role).map(Arc::clone)?;
         Some((CountryScope { role, reader: Arc::downgrade(&reader), branch: branch.id, hour }, reader))
+    }
+
+    fn groups_source(&self, role: Role) -> Option<(&Arc<io::Reader>, u64)> {
+        let reader = self.readers.get(&role)?;
+        let (_, branch) = self.app.campaigns().slot(role).and_then(app_state::session::Slot::shown)?;
+        Some((reader, branch.id))
+    }
+
+    fn ask_groups(&mut self, role: Role) {
+        let Some((reader, branch)) = self.groups_source(role).map(|(reader, branch)| (Arc::clone(reader), branch)) else { return };
+        if self.groups_of(role).is_some() || !self.groups_asked.insert((role, branch)) {
+            return;
+        }
+        let (weak, failed) = (Arc::downgrade(&reader), Arc::downgrade(&reader));
+        self.pool.run(move || Done::Groups { role, reader: weak, branch, result: reader.groups(branch) }, move |why| Done::Groups { role, reader: failed, branch, result: Err(why) });
+    }
+
+    pub(crate) fn groups_of(&self, role: Role) -> Option<&crate::groups::Held> {
+        let (reader, branch) = self.groups_source(role)?;
+        self.groups.get(&role).filter(|(held, at, _)| held.ptr_eq(&Arc::downgrade(reader)) && *at == branch).map(|(_, _, groups)| groups)
+    }
+
+    fn group_hour(&self, reads: app_state::layout::Reads, time: app_state::layout::TimeMode) -> Option<i32> {
+        let (branch, now) = self.app.read_by(reads)?;
+        let sampled = now.or_else(|| self.app.sample().map(|sample| sample.hour()))?;
+        Some(crate::groups::shown_hour(time, sampled, branch.extent))
     }
 
     pub(crate) fn countries_shown(&self) -> Option<(&(CountryScope, Arc<[crate::header::Country]>), i32)> {
@@ -1713,7 +1772,10 @@ impl Shell {
             };
             options.insert(spec.name.to_owned(), listed);
         }
-        Some(crate::arrange::RowChoices { placement, options })
+        let placed = self.app.pages().placement(placement).map(|placed| (placed.reads, placed.time));
+        let groups = placed.and_then(|(reads, _)| self.groups_of(self.app.role_for(reads)).cloned());
+        let hour = placed.and_then(|(reads, time)| self.group_hour(reads, time)).or_else(|| self.app.sample().map(|sample| sample.hour())).unwrap_or(0);
+        Some(crate::arrange::RowChoices { placement, options, groups, hour })
     }
 
     fn country_flags(&mut self, header: Option<&crate::chrome::HeaderShown>, rows: Option<&crate::arrange::RowChoices>) -> (BTreeMap<Arc<str>, egui::TextureId>, BTreeMap<Arc<str>, String>) {
@@ -1861,6 +1923,8 @@ impl Shell {
             .iter()
             .enumerate()
             .map(|(at, widget)| {
+                let view = self.app.pages().placement(widget.placement).and_then(|placed| crate::catalogue::find(&placed.view));
+                let (nodes, spoken) = crate::access::widget(&self.dashboard.semantics(at), view.map(|view| view.family), view.map_or(widget.title.as_str(), |view| view.title));
                 let rect = self.dashboard.shown_rect(widget);
                 let ppp = self.pixels_per_point;
                 crate::access::Frame {
@@ -1868,7 +1932,8 @@ impl Shell {
                     stamp: self.dashboard.generation(),
                     title: widget.title.clone(),
                     rect: egui::Rect::from_min_max(egui::pos2(rect.x0 / ppp, rect.y0 / ppp), egui::pos2(rect.x1 / ppp, rect.y1 / ppp)),
-                    nodes: crate::access::nodes(&self.dashboard.semantics(at)),
+                    nodes,
+                    spoken,
                 }
             })
             .collect();
@@ -2165,6 +2230,39 @@ impl Shell {
         }
     }
 
+    fn compared_tracks(&self, shown: Role) -> Vec<crate::dashboard::Track> {
+        let Some(compare) = self.app.compare() else { return Vec::new() };
+        compare
+            .roles()
+            .filter(|role| *role != shown && self.readers.get(role).is_some_and(|reader| reader.native().is_some()))
+            .filter_map(|role| {
+                let (recording, branch) = self.app.campaigns().slot(role).and_then(app_state::session::Slot::shown)?;
+                Some(crate::dashboard::Track { role, recording: recording.id.clone(), revision: recording.revision.clone(), branch: branch.id, extent: branch.extent, offset: compare.offset(role) })
+            })
+            .collect()
+    }
+
+    fn compared_asks(&mut self, clock: &dashboard_engine::Clock) -> Vec<u64> {
+        let mut waits = Vec::new();
+        for crate::dashboard::Compared { role, branch, asks } in self.dashboard.compared(clock) {
+            let Some(reader) = self.readers.get(&role).map(Arc::clone) else { continue };
+            self.asked_live += 1;
+            let (ask, generation, wanted, content) = (self.asked_live, asks.generation, asks.wanted, self.folders.content_cache.clone());
+            let live = asks.asks;
+            let requests: Vec<dashboard_engine::Request> = live.iter().map(|(_, request)| request.clone()).collect();
+            let failed = move |why: String| Done::Delivered { generation, ask, deliveries: requests.into_iter().map(|request| Delivery { request, found: dashboard_engine::Found::Failed(why.clone()) }).collect() };
+            self.pool.run(move || {
+                let deliveries = match reader.live(branch, &content) {
+                    Ok(held) => io::deliver_live(&held, &live, &wanted),
+                    Err(why) => live.iter().map(|(_, request)| Delivery { request: request.clone(), found: dashboard_engine::Found::Failed(why.clone()) }).collect(),
+                };
+                Done::Delivered { generation, ask, deliveries: io::answered(&reader, deliveries) }
+            }, failed);
+            waits.push(ask);
+        }
+        waits
+    }
+
     fn dashboard_pass(&mut self, sample: &playback_clock::Sample, dt: f64) {
         let Some((role, recording, revision, player_slot, branch)) = self
             .app
@@ -2189,8 +2287,16 @@ impl Shell {
         }
         let countries_list = self.countries_shown().map(|((_, list), _)| Arc::clone(list));
         let player_tag = player_slot.and_then(|slot| countries_list.as_ref().and_then(|list| list.iter().find(|country| country.slot == slot).map(|country| country.tag.clone())));
-        let catalogue = self.app.pages().catalogue();
         let placements = self.app.pages().placements().to_vec();
+        let picked = match self.app.frames() {
+            app_state::frame::Frames::Open { popover: app_state::frame::Popover::Countries, placement, .. } => self.app.pages().placement(*placement).map(|placed| placed.reads),
+            _ => None,
+        };
+        let grouped: std::collections::BTreeSet<Role> = placements.iter().filter(|placement| crate::groups::wants(self.app.pages().catalogue(), placement)).map(|placement| placement.reads).chain(picked).map(|reads| self.app.role_for(reads)).collect();
+        for wanted in &grouped {
+            self.ask_groups(*wanted);
+        }
+        let held_groups: BTreeMap<Role, crate::groups::Held> = grouped.iter().filter_map(|wanted| self.groups_of(*wanted).map(|held| (*wanted, held.clone()))).collect();
         let lookup = |tag: &str| {
             let entry = countries_list.as_ref().and_then(|list| list.iter().find(|country| country.tag == tag));
             let name = entry.and_then(crate::header::Country::display_name).unwrap_or(tag).to_owned();
@@ -2199,18 +2305,22 @@ impl Shell {
             (name, art, present)
         };
         let followed = |placement: &app_state::layout::Placement| self.app.followed(self.app.role_for(placement.reads));
-        let (effective_options, presentations, unavailable) = crate::export::presented(catalogue, &placements, &followed, player_tag.as_deref(), &lookup, crate::arrange::editing(&self.app).is_some());
+        let groups = |placement: &app_state::layout::Placement| (held_groups.get(&self.app.role_for(placement.reads)), self.group_hour(placement.reads, placement.time).unwrap_or_else(|| sample.hour()));
+        let (effective_options, presentations, unavailable, waiting) = crate::export::presented(catalogue, &placements, &followed, player_tag.as_deref(), &lookup, &groups, crate::arrange::editing(&self.app).is_some());
         let content = Content {
             page: self.app.pages().shown().clone(),
             placements,
             effective_options,
             presentations,
             unavailable,
+            waiting,
             recording: recording.clone(),
             role,
             branch: branch.id,
             extent: branch.extent,
             revision: self.revision,
+            compared: self.compared_tracks(role),
+            native: reader.native().is_some(),
         };
         if let Err(why) = self.dashboard.show(content, &rects, area, arrangement.height * ppp, &mut self.renderer) {
             self.post(About::Fact(DASHBOARD.into()), why, Dismissal::ByUser);
@@ -2227,6 +2337,7 @@ impl Shell {
         } else if refused.is_none() && self.refusal_offered.as_ref() == Some(&reader.id) {
             self.refusal_offered = None;
         }
+        let mut waits: Vec<u64> = Vec::new();
         if let Some(asks) = self.dashboard.asks(&clock) {
             dashboard_base::stamps::first("first ask sent");
             let (branch, content, generation, wanted) = (branch.id, self.folders.content_cache.clone(), asks.generation, asks.wanted);
@@ -2258,10 +2369,12 @@ impl Shell {
                     Done::Delivered { generation, ask: 0, deliveries }
                 }, failed(0, asked));
             }
-            if let Some(ask) = live_ask {
-                let budget = self.answer_wait.unwrap_or_else(|| std::time::Duration::from_secs_f64(0.5 / frame_rate(self.app.settings().value(), self.display_rate)));
-                self.answered_in_frame(ask, budget);
-            }
+            waits.extend(live_ask);
+        }
+        waits.extend(self.compared_asks(&clock));
+        if !waits.is_empty() {
+            let budget = self.answer_wait.unwrap_or_else(|| std::time::Duration::from_secs_f64(0.5 / frame_rate(self.app.settings().value(), self.display_rate)));
+            self.answered_in_frame(&waits, budget);
         }
         let damaged: VecDeque<AppEvent> = self.dashboard.take_damaged().iter().map(|damage| AppEvent::Damaged { role, revision: revision.clone(), branch: branch.id, part: crate::bake::part(damage) }).collect();
         self.drain(damaged);
@@ -2300,6 +2413,8 @@ impl Shell {
         let shown = self.details_shown();
         let windows = if shown { self.details.order(self.app.details(), size) } else { Vec::new() };
         let leader_windows = if shown { self.leaders.order(self.app.details(), size) } else { Vec::new() };
+        let table_windows = if shown { self.tables.order(self.app.details(), size) } else { Vec::new() };
+        let army_windows = if shown { self.army.order(self.app.details(), size) } else { Vec::new() };
         let lent = self.lent.as_ref().map(|(id, _)| *id).filter(|_| shown);
         let ppp = self.pixels_per_point;
         let order: Vec<app_state::details::DetailId> = if shown { self.app.details().windows().iter().map(|window| window.id).collect() } else { Vec::new() };
@@ -2341,7 +2456,7 @@ impl Shell {
         for id in order {
             if let Some((_, widget, clip)) = windows.iter().find(|(window, ..)| *window == id) {
                 panes.push(Pane::Rows(*widget, *clip));
-            } else if let Some((_, widget, clip)) = leader_windows.iter().find(|(window, ..)| *window == id) {
+            } else if let Some((_, widget, clip)) = leader_windows.iter().chain(&table_windows).chain(&army_windows).find(|(window, ..)| *window == id) {
                 panes.push(Pane::Rows(*widget, *clip));
             } else if let Some((widget, clip, body)) = frames.remove(&id) {
                 let body = body.and_then(|body| match pass_of.remove(&id) {
@@ -2886,20 +3001,226 @@ impl Shell {
                     self.revision,
                     |window, held| crate::details::leaders::plan_pin(&held.subject, held.following, held.hour, window.from, window_shown, shown, pages),
                 )
-            });
+            })
+            .and_then(|()| self.tables.sync(self.app.details(), view, &mut self.renderer, &self.tokens, &self.styles.chrome, &*self.text, &self.art, self.pixels_per_point, self.revision))
+            .and_then(|()| self.army.sync(self.app.details(), view, &mut self.renderer, &self.tokens, &self.styles, &*self.text, &self.art, self.pixels_per_point, self.revision));
         if let Err(why) = synced {
             self.post(About::Fact(FRAME.into()), format!("A detail window couldn’t be drawn: {why}"), Dismissal::ByUser);
         }
     }
 
     pub fn detail_census(&self) -> crate::details::Census {
-        let (rows, battles, games, leaders) = (self.details.census(), self.battles.census(), self.games.census(), self.leaders.census());
+        let (rows, battles, games, leaders, tables, army) = (self.details.census(), self.battles.census(), self.games.census(), self.leaders.census(), self.tables.census(), self.army.census());
         crate::details::Census {
-            windows: rows.windows + battles.windows + games.windows + leaders.windows,
-            targets: rows.targets + battles.targets + games.targets + leaders.targets,
-            gpu_bytes: rows.gpu_bytes + battles.gpu_bytes + games.gpu_bytes + leaders.gpu_bytes,
-            cpu_bytes: rows.cpu_bytes + battles.cpu_bytes + games.cpu_bytes + leaders.cpu_bytes,
+            windows: rows.windows + battles.windows + games.windows + leaders.windows + tables.windows + army.windows,
+            targets: rows.targets + battles.targets + games.targets + leaders.targets + tables.targets + army.targets,
+            gpu_bytes: rows.gpu_bytes + battles.gpu_bytes + games.gpu_bytes + leaders.gpu_bytes + tables.gpu_bytes + army.gpu_bytes,
+            cpu_bytes: rows.cpu_bytes + battles.cpu_bytes + games.cpu_bytes + leaders.cpu_bytes + tables.cpu_bytes + army.cpu_bytes,
         }
+    }
+
+    fn tables_pass(&mut self) {
+        if !self.details_shown() {
+            return;
+        }
+        let branch = self.app.campaigns().shown().map(|(_, branch)| branch.id);
+        let native = self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role)).and_then(|reader| reader.native());
+        let handle = |_: &app_state::details::Window| native.zip(branch).and_then(|(native, branch)| native.live(branch).ok()).and_then(|live| crate::details::reading::Handle::over(&live));
+        let mut retired = Vec::new();
+        let jobs = self.tables.follow(self.app.details(), &mut retired, &handle);
+        for widget in retired {
+            let _ = self.renderer.remove_widget(widget);
+        }
+        for job in jobs {
+            let refused = job.refusal();
+            self.pool.run(move || Done::TableWindow(job.run()), move |why| Done::TableWindow(refused(why)));
+        }
+    }
+
+    fn table_effects(&mut self, id: app_state::details::DetailId, effects: Vec<crate::details::table_windows::Effect>) {
+        use crate::details::table_windows::Effect;
+        for effect in effects {
+            match effect {
+                Effect::Raise => {
+                    for popup in self.app.details().windows().iter().filter(|window| window.fit == app_state::details::Fit::Popup && window.id != id).map(|window| window.id).collect::<Vec<_>>() {
+                        self.act(AppEvent::Details(DetailsEvent::Close(popup)));
+                    }
+                    self.act(AppEvent::Details(DetailsEvent::Raise(id)));
+                }
+                Effect::Close => self.act(AppEvent::Details(DetailsEvent::Close(id))),
+                Effect::Escape => self.act(AppEvent::Details(DetailsEvent::Escape)),
+                Effect::ToChrome => self.act(AppEvent::Input(InputEvent::Focus(Surface::Chrome))),
+                Effect::Home => self.act(AppEvent::Details(DetailsEvent::Home(id))),
+                Effect::Grab => self.routing.drag = self.routing.pointer.map(|at| (id, at)),
+                Effect::Release => self.routing.drag = None,
+                Effect::Drag { dx, dy } => {
+                    if let Some((dragged, from)) = self.routing.drag.filter(|(dragged, _)| *dragged == id) {
+                        self.routing.drag = Some((dragged, from + egui::vec2(dx, dy)));
+                    }
+                    self.act(AppEvent::Details(DetailsEvent::Drag { id, dx, dy }));
+                }
+            }
+        }
+        self.redraw = true;
+    }
+
+    fn army_pass(&mut self) {
+        if !self.details_shown() {
+            return;
+        }
+        let playhead = self.app.sample().map(|sample| sample.hour());
+        for want in self.army.follow(self.app.details(), playhead, &mut self.renderer) {
+            self.read_army(want);
+        }
+    }
+
+    fn read_army(&mut self, want: crate::details::army::Wanted) {
+        let Some(role) = self.app.campaigns().shown_role() else { return };
+        let Some((_, branch)) = self.app.campaigns().shown() else { return };
+        let Some(reader) = self.readers.get(&role).map(Arc::clone) else { return };
+        let (id, ticket, kind, branch_id, held) = (want.id, want.ticket, want.kind, branch.id, self.army.live_of(want.id));
+        self.pool.run(
+            move || {
+                let live = match held {
+                    Some(live) => Ok(live),
+                    None => reader.native().ok_or_else(|| crate::native::NOT_BAKED.to_owned()).and_then(|native| native.live(branch_id)).and_then(|live| crate::details::reading::Handle::over(&live).map(Arc::new).ok_or_else(|| crate::native::NOT_BAKED.to_owned())),
+                };
+                match live {
+                    Ok(live) => Done::ArmyDetail { id, ticket, result: crate::details::army::read_detail(live.live(), &kind), live: Some(live) },
+                    Err(why) => Done::ArmyDetail { id, ticket, result: app_state::details::Read::Failed(why), live: None },
+                }
+            },
+            move |why| Done::ArmyDetail { id, ticket, result: app_state::details::Read::Failed(why), live: None },
+        );
+    }
+
+    fn press_army(&mut self, id: app_state::details::DetailId, hit: crate::details::army::Hit) {
+        use crate::details::army::Hit;
+        match hit {
+            Hit::Close => self.act(AppEvent::Details(DetailsEvent::Close(id))),
+            Hit::Follow => {
+                let playhead = self.app.sample().map(|sample| sample.hour());
+                self.army.toggle_follow(id, playhead);
+                self.act(AppEvent::Details(DetailsEvent::Raise(id)));
+            }
+            Hit::Scope => {
+                self.army.toggle_scope(id);
+                self.act(AppEvent::Details(DetailsEvent::Raise(id)));
+            }
+            Hit::Measure(measure) => {
+                self.army.set_size_measure(id, measure);
+                self.act(AppEvent::Details(DetailsEvent::Raise(id)));
+            }
+            Hit::Retry => {
+                self.army.retry(id);
+                self.act(AppEvent::Details(DetailsEvent::Raise(id)));
+            }
+            Hit::Title | Hit::Body => self.act(AppEvent::Details(DetailsEvent::Raise(id))),
+        }
+        self.redraw = true;
+    }
+
+    fn table_input(&mut self, id: app_state::details::DetailId, event: &egui::Event) {
+        let dragging = self.routing.drag.filter(|(dragged, _)| *dragged == id).map(|(_, from)| from);
+        let effects = self.tables.input(self.app.details(), id, event, self.pixels_per_point, self.styles.chrome.detail_row_height, dragging);
+        self.table_effects(id, effects);
+    }
+
+    fn army_hit(&self, id: app_state::details::DetailId, px: [f32; 2]) -> Option<crate::details::army::Hit> {
+        self.army.at(self.app.details(), px).filter(|(_, over, _)| *over == id).map(|(_, _, hit)| hit)
+    }
+
+    fn army_input(&mut self, id: app_state::details::DetailId, event: &egui::Event) {
+        use crate::details::army::Hit;
+        let ppp = self.pixels_per_point;
+        let px = |at: egui::Pos2| [at.x * ppp, at.y * ppp];
+        match event {
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, .. } => {
+                self.act(AppEvent::Details(DetailsEvent::Raise(id)));
+                let hit = self.army_hit(id, px(*pos));
+                self.army_pressed = hit.map(|hit| (id, hit));
+                if hit == Some(Hit::Title) {
+                    self.routing.drag = Some((id, *pos));
+                }
+            }
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, .. } => {
+                self.routing.drag = None;
+                let hit = self.army_hit(id, px(*pos));
+                if let Some((pressed, at)) = self.army_pressed.take()
+                    && pressed == id
+                    && hit == Some(at)
+                    && !matches!(at, Hit::Title | Hit::Body)
+                {
+                    self.press_army(id, at);
+                }
+            }
+            egui::Event::PointerMoved(at) => {
+                if let Some((dragged, from)) = self.routing.drag
+                    && dragged == id
+                {
+                    let delta = *at - from;
+                    self.routing.drag = Some((id, *at));
+                    self.act(AppEvent::Details(DetailsEvent::Drag { id, dx: delta.x, dy: delta.y }));
+                    self.redraw = true;
+                }
+            }
+            egui::Event::MouseWheel { unit, delta, .. } => {
+                let step = self.styles.chrome.dossier_scroll_step;
+                let by = match unit {
+                    egui::MouseWheelUnit::Point => -delta.y * ppp,
+                    egui::MouseWheelUnit::Line => -delta.y * step,
+                    egui::MouseWheelUnit::Page => -delta.y * self.app.details().window(id).map_or(step, |window| window.rect.h * ppp),
+                };
+                self.army.scroll_by(id, by);
+                self.redraw = true;
+            }
+            egui::Event::Key { key, pressed: true, modifiers, .. } => self.army_key(id, *key, *modifiers),
+            _ => {}
+        }
+    }
+
+    fn army_key(&mut self, id: app_state::details::DetailId, key: egui::Key, modifiers: egui::Modifiers) {
+        use crate::details::army::Hit;
+        use egui::Key;
+        let nudge = app_state::details::NUDGE;
+        let step = self.styles.chrome.dossier_scroll_step;
+        let focus = self.army.get(id).and_then(|held| held.focus);
+        match key {
+            Key::Escape => self.act(AppEvent::Details(DetailsEvent::Escape)),
+            Key::Tab => {
+                let inside = self.army.get_mut(id).is_some_and(|held| held.focus_next(modifiers.shift));
+                if !inside {
+                    self.act(AppEvent::Input(InputEvent::Focus(Surface::Chrome)));
+                }
+            }
+            Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown if modifiers.ctrl => {
+                let (dx, dy) = match key {
+                    Key::ArrowLeft => (-nudge, 0.0),
+                    Key::ArrowRight => (nudge, 0.0),
+                    Key::ArrowUp => (0.0, -nudge),
+                    _ => (0.0, nudge),
+                };
+                self.act(AppEvent::Details(DetailsEvent::Drag { id, dx, dy }));
+            }
+            Key::Home if modifiers.ctrl => self.act(AppEvent::Details(DetailsEvent::Home(id))),
+            Key::ArrowDown => {
+                self.army.scroll_by(id, step);
+            }
+            Key::ArrowUp => {
+                self.army.scroll_by(id, -step);
+            }
+            Key::Home => self.army.scroll_to(id, 0.0),
+            Key::End => {
+                self.army.scroll_by(id, f32::MAX / 4.0);
+            }
+            Key::Enter | Key::Space => {
+                if let Some(hit) = focus.filter(|hit| !matches!(hit, Hit::Title | Hit::Body)) {
+                    self.press_army(id, hit);
+                }
+            }
+            _ => {}
+        }
+        self.redraw = true;
     }
 
     fn leaders_pass(&mut self) {
@@ -2909,6 +3230,25 @@ impl Shell {
         let playhead = self.app.sample().map(|sample| sample.hour());
         for want in self.leaders.follow(self.app.details(), playhead, &mut self.renderer) {
             self.read_leader(want);
+        }
+    }
+
+    fn reader_windows_pass(&mut self) {
+        let Some(role) = self.app.campaigns().shown_role() else { return };
+        let Some((_, branch)) = self.app.campaigns().shown() else { return };
+        let Some(reader) = self.readers.get(&role).map(Arc::clone) else { return };
+        let branch = branch.id;
+        for job in self.reader_windows.follow(self.app.details()) {
+            let reader = Arc::clone(&reader);
+            let (id, ticket, hour) = (job.id, job.ticket, job.hour);
+            let title = crate::details::reader::title(&job.endpoint).unwrap_or_default();
+            self.pool.run(
+                move || {
+                    let (handle, facts) = crate::details::reader::run(&job, || reader.native().ok_or_else(|| crate::details::reader::NO_READER.to_owned())?.live(branch));
+                    Done::ReaderWindow { id, ticket, handle, facts }
+                },
+                move |why| Done::ReaderWindow { id, ticket, handle: None, facts: crate::details::reader::missing(title, hour, &why) },
+            );
         }
     }
 
@@ -3104,11 +3444,16 @@ impl Shell {
 
     fn withheld_details(&self) -> &'static [&'static str] {
         let native = self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role)).is_some_and(|reader| reader.native().is_some());
-        crate::details::withheld(native)
+        crate::details::withheld_from_rows(native)
     }
 
     fn open_detail(&mut self, placement: Option<app_state::layout::PlacementId>, open: widget_core::family::Open) {
         let (endpoint, subject) = (open.endpoint.0.to_string(), open.subject.0.to_string());
+        let native = self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role)).is_some_and(|reader| reader.native().is_some());
+        if !native && crate::details::army::is_size_endpoint(&endpoint) {
+            self.show_country(native_land::detail::army_size::tag_of_subject(&subject));
+            return;
+        }
         let Some(spec) = crate::details::spec(&endpoint).filter(|_| !self.withheld_details().contains(&endpoint.as_str())) else {
             self.post(About::NotBuilt(format!("detail:{endpoint}")), crate::details::not_built(&endpoint, &subject), Dismissal::ByUser);
             return;
@@ -3161,8 +3506,10 @@ impl Shell {
             (Some(facts), _, _) => facts.title.clone(),
             (None, Some(title), _) => title.to_owned(),
             (None, None, crate::details::leaders::DETAIL) => crate::details::leaders::TITLE.to_owned(),
-            (None, None, _) => crate::details::game::title(&endpoint).map_or_else(|| subject.clone(), str::to_owned),
+            (None, None, crate::details::army::SIZE_DETAIL) => crate::details::army::SIZE_TITLE.to_owned(),
+            (None, None, _) => crate::details::game::title(&endpoint).or_else(|| crate::details::table_windows::title(&endpoint)).or_else(|| crate::details::reader::title(&endpoint)).map_or_else(|| subject.clone(), str::to_owned),
         };
+        let branch_last = branch.extent.last;
         let opening = app_state::details::Opening { endpoint: endpoint.clone(), subject: subject.clone(), title, from, source, size: spec.size, fit: spec.fit, shown, hour, stamp: self.dashboard.generation(), parent: None, pauses: spec.pauses, playing: false };
         self.act(AppEvent::Details(DetailsEvent::Open(opening)));
         if let Some(follow) = leader_follow
@@ -3170,10 +3517,22 @@ impl Shell {
         {
             self.leaders.set_initial_follow(window.id, follow);
         }
+        if crate::details::army::is_size_endpoint(&endpoint)
+            && let Some(window) = self.app.details().windows().iter().find(|window| window.endpoint == endpoint && window.subject == subject && window.hour == hour)
+        {
+            let (playing, playhead) = sample.map_or((false, hour), |s| (s.playing, s.hour()));
+            let opening = crate::details::army::plan_size_open(placement.and_then(|p| self.app.pages().placement(p)), hour, playing, playhead, branch_last);
+            self.army.set_initial_size(window.id, opening);
+        }
         if let Some(facts) = facts
             && let Some(window) = self.app.details().windows().iter().find(|window| window.endpoint == endpoint && window.subject == subject && window.hour == hour)
         {
             self.details.adopt(window.id, facts);
+        }
+        if crate::details::reader::kind(&endpoint).is_some()
+            && let Some(window) = self.app.details().windows().iter().find(|window| window.endpoint == endpoint && window.subject == subject && window.hour == hour)
+        {
+            self.details.adopt(window.id, Arc::new(crate::details::reader::busy(&window.title, hour)));
         }
         self.redraw = true;
     }
@@ -3491,7 +3850,9 @@ impl Shell {
         let battles = self.battles.at(details, px).map(|(index, id, _)| (index, id));
         let games = self.games.at(details, px).map(|(index, id, _)| (index, id));
         let leaders = self.leaders.at(details, px).map(|(index, id, _)| (index, id));
-        rows.into_iter().chain(battles).chain(games).chain(leaders).max_by_key(|(index, _)| *index).map(|(_, id)| id)
+        let tables = self.tables.at(details, px);
+        let army = self.army.at(details, px).map(|(index, id, _)| (index, id));
+        rows.into_iter().chain(battles).chain(games).chain(leaders).chain(tables).chain(army).max_by_key(|(index, _)| *index).map(|(_, id)| id)
     }
 
     fn deliver(&mut self, to: Surface, event: egui::Event) {
@@ -3534,6 +3895,8 @@ impl Shell {
             Surface::Detail(id) if self.battles.has(id) => self.battle_input(id, &event),
             Surface::Detail(id) if self.games.has(id) => self.game_input(id, &event),
             Surface::Detail(id) if self.leaders.has(id) => self.leader_input(id, &event),
+            Surface::Detail(id) if self.tables.has(id) => self.table_input(id, &event),
+            Surface::Detail(id) if self.army.has(id) => self.army_input(id, &event),
             Surface::Detail(id) => self.detail_input(id, &event),
         }
     }
@@ -3692,6 +4055,16 @@ impl Shell {
         }
     }
 
+    fn show_country(&mut self, tag: &str) {
+        if let Some(role) = self.app.campaigns().shown_role() {
+            let found = self.countries_shown().and_then(|((_, list), _)| list.iter().find(|country| country.tag == tag).map(|country| country.slot));
+            match found {
+                Some(slot) => self.act(AppEvent::Header(role, app_state::country::HeaderEvent::Pick { tag: tag.to_owned(), slot })),
+                None => self.post(About::Fact(crate::header::HEADER.into()), format!("{tag} isn’t in this recording at this date."), Dismissal::ByUser),
+            }
+        }
+    }
+
     fn intents(&mut self, from: Option<usize>, intents: Vec<widget_core::Intent>) {
         use app_state::frame::FramesEvent;
         let placement = from.and_then(|at| self.dashboard.widgets().get(at)).map(|widget| widget.placement);
@@ -3710,17 +4083,7 @@ impl Shell {
                     self.chrome.context().copy_text(text.clone());
                     self.copied = Some(text);
                 }
-                IntentAction::ShowCountry(tag) => {
-                    if let Some(role) = self.app.campaigns().shown_role() {
-                        let found = self
-                            .countries_shown()
-                            .and_then(|((_, list), _)| list.iter().find(|country| country.tag == &*tag).map(|country| country.slot));
-                        match found {
-                            Some(slot) => self.act(AppEvent::Header(role, app_state::country::HeaderEvent::Pick { tag: tag.to_string(), slot })),
-                            None => self.post(About::Fact(crate::header::HEADER.into()), format!("{tag} isn’t in this recording at this date."), Dismissal::ByUser),
-                        }
-                    }
-                }
+                IntentAction::ShowCountry(tag) => self.show_country(&tag),
                 IntentAction::OpenDetail(open) => self.open_detail(placement, open),
                 IntentAction::Menu { at, hour } => match (placement, hour) {
                     (Some(placement), Some(hour)) => self.open_menu(placement, at, hour),
@@ -4607,6 +4970,13 @@ impl Shell {
                 self.redraw = true;
             }
             Done::Header { role, event } => self.step(AppEvent::Header(role, event), &mut queue).map_or((), drop),
+            Done::Groups { role, reader, branch, result } => {
+                self.groups_asked.remove(&(role, branch));
+                if self.readers.get(&role).is_some_and(|current| reader.ptr_eq(&Arc::downgrade(current))) {
+                    self.groups.insert(role, (reader, branch, result));
+                }
+                self.redraw = true;
+            }
             Done::Countries { scope, result } => {
                 if self.countries_asked.as_ref() == Some(&scope) {
                     self.countries_asked = None;
@@ -4670,6 +5040,21 @@ impl Shell {
             }
             Done::LeaderDossier { id, ticket, result } => {
                 if self.leaders.loaded(id, ticket, result) {
+                    self.redraw = true;
+                }
+            }
+            Done::TableWindow(delivered) => {
+                self.tables.delivered(delivered);
+                self.redraw = true;
+            }
+            Done::ReaderWindow { id, ticket, handle, facts } => {
+                if self.reader_windows.loaded(id, ticket, handle) {
+                    self.details.replace(id, Arc::new(facts));
+                    self.redraw = true;
+                }
+            }
+            Done::ArmyDetail { id, ticket, result, live } => {
+                if self.army.loaded(id, ticket, result, live) {
                     self.redraw = true;
                 }
             }
