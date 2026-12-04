@@ -16,6 +16,7 @@ pub mod superiority_region;
 pub mod statistics;
 pub mod statistics_view;
 pub mod superiority_sides;
+pub mod superiority_sides_timeline;
 pub mod superiority_timeline;
 pub mod theatres;
 pub mod aircraft_catalogue;
@@ -49,4 +50,5 @@ pub static VIEWS: &[&views::View] = &[
     &superiority_region::REGION,
     &statistics_view::DEFAULT,
     &superiority_timeline::TIMELINE,
+    &superiority_sides_timeline::SIDES_TIMELINE,
 ];
