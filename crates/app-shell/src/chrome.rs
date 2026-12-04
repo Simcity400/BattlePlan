@@ -157,6 +157,7 @@ pub struct Shown<'a> {
     pub map: Option<&'a app_state::map::MapView>,
     pub map_refused: Option<&'a str>,
     pub map_loading: bool,
+    pub map_tile: Option<egui::Rect>,
     pub grid_height: f32,
     pub semantics: &'a [crate::access::Frame],
     pub spots: &'a [Spot],
@@ -422,6 +423,9 @@ impl Chrome {
                         central = rect;
                         scroll = offset;
                         crate::access::join(ui, shown.semantics, pixels_per_point * zoom, editing, &mut acts);
+                        if let Some(tile) = shown.map_tile {
+                            kit.busy(ui, tile);
+                        }
                     }
                     crate::access::windows(ui, shown.details, pixels_per_point * zoom, &mut acts);
                 }

@@ -1215,7 +1215,11 @@ impl Shell {
             app: &self.app,
             map: map.as_ref(),
             map_refused: self.map.refused.as_deref(),
-            map_loading: self.map.loading(),
+            map_loading: crate::popout::busy_over(self.app.map_place(), self.map.loading()) == Some(MapSurface::Page),
+            map_tile: match crate::popout::busy_over(self.app.map_place(), self.map.loading()) {
+                Some(MapSurface::Widget(id)) => self.dashboard.map_body(id).map(|body| self.points(body)),
+                _ => None,
+            },
             spots: &spots,
             tooltips: &tooltips,
             tooltip_art: &tooltip_art,
@@ -2290,7 +2294,7 @@ impl Shell {
         let chrome = self.popout_chrome.get_or_insert_with(|| Chrome::new(self.gpu.device(), self.gpu.format, &kit.tokens, &FamilyStyles::at(Scale::new(1.0).expect("a unit scale")), kit.reduced));
         let plate = crate::chrome::PopOutShown {
             map: (!self.app.map().closed()).then(|| self.app.map().state()),
-            loading: self.map.loading(),
+            loading: crate::popout::busy_over(self.app.map_place(), self.map.loading()) == Some(MapSurface::PopOut),
             access: self.map.access().map(|(tree, ppp)| crate::access::MapTree { tree, scale: ppp / frame.pixels_per_point }),
         };
         let out = chrome.run_popout(&plate, plate_events, frame.size, frame.pixels_per_point, frame.focused);
