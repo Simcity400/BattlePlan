@@ -342,7 +342,7 @@ fn labels() -> Arc<State> {
 const LINE_VIEWS: &[(&View, Option<&View>, u8)] = &[
     (&crate::lines::AIR_FORCE_LINES, Some(&crate::air_force::RACE), 0),
     (&crate::lines::NAVY_LINES, Some(&crate::navy::RACE), 0),
-    (&crate::lines::NUCLEAR_LINES, Some(&crate::nuclear::RACE), 0),
+    (&crate::lines::NUCLEAR_LINES, None, 0),
     (&crate::lines::TERRITORY_LINES, Some(&crate::territory::RACE), 0),
     (&crate::lines::POLITICAL_POWER_LINES, None, 5),
 ];
@@ -410,7 +410,7 @@ fn nuclear_arsenal_race_projects_from_baked_series_and_countries_labels() {
     let view = &crate::nuclear::RACE;
     assert_eq!((view.kind, view.view, view.group), ("nuclear-arsenal", "race", "Research"));
     assert_eq!(view.hosted(), Ok(()));
-    let Program::Bars(bind_fn) = view.program else { panic!("nuclear-arsenal/race is a bars view") };
+    let Program::BarsAt(race) = view.program else { panic!("nuclear-arsenal/race is a per-hour bars view") };
 
     let ordinary = campaign(12, 120, ORDINARY);
     let nukes_reg = Registration::Stream(&crate::nuclear::DATASET);
@@ -434,13 +434,20 @@ fn nuclear_arsenal_race_projects_from_baked_series_and_countries_labels() {
         views::series::label_state(&raw, &beside)
     };
 
-    let options = view.options([("top".to_owned(), OptionValue::Count(Some(12)))]).unwrap();
-    let bind = bind_fn(&options);
-    let project = |hour: i32| {
+    let types_reg = Registration::Chain(&crate::nuclear_types::DATASET);
+    let types = bake::testing::states(&nuclear_mix_campaign(12, 120, ORDINARY, true), types_reg, &defaults(types_reg));
+    let project_with = |hour: i32, entries: Vec<(String, OptionValue)>| {
         let s = state_at(hour);
         let pop = dataset::rows::population(&s);
-        let bars_pop = widget_bars::Population { refused: pop.refused, unplaced: pop.unplaced, breakdown: pop.breakdown };
-        (s.clone(), widget_bars::project_population(&bind, &s.table, &bars_pop, hour))
+        let sides = [views::Side::Read(Arc::new(baked_countries[&hour].clone())), views::Side::Read(Arc::new(types[&hour].clone()))];
+        let options = view.options(entries).unwrap();
+        (s.clone(), race(&options, &s, &pop, &views::Beside::new(view.beside(), &sides), hour))
+    };
+    let top = || vec![("top".to_owned(), OptionValue::Count(Some(12)))];
+    let project = |hour: i32| {
+        let mut off = top();
+        off.push(("split".to_owned(), OptionValue::Toggle(false)));
+        project_with(hour, off)
     };
 
     let (s10, m10) = project(10);
@@ -464,6 +471,25 @@ fn nuclear_arsenal_race_projects_from_baked_series_and_countries_labels() {
     let s47 = state_at(47);
     assert!(s47.missing.is_some(), "gap hour 47 is refused with the darkness reason");
     assert!(s47.table.is_empty());
+
+    let (_, split) = project_with(10, top());
+    let split = split.unwrap();
+    let value = split.rows.column(widget_bars::col::VALUE).unwrap();
+    let flash = split.rows.columns().iter().position(|c| &*c.label == "Flash core").expect("a segment per weapon type, named from the recording");
+    let sun = split.rows.columns().iter().position(|c| &*c.label == "Sun core").expect("Sun core segment");
+    let k06 = split.rows.position(&RowKey::from("K06#6")).unwrap();
+    assert_eq!(split.rows.cell(k06, value).value(), Some(&widget_core::Value::known(Fixed::integer(2))), "the bar is still the recorded total");
+    let k11 = split.rows.position(&RowKey::from("K11#11")).unwrap();
+    assert_eq!((integer(split.rows.cell(k11, flash)), integer(split.rows.cell(k11, sun))), (Some(12), Some(0)), "split into its recorded weapon types");
+    let unnamed = split.rows.columns().iter().position(|c| &*c.label == crate::nuclear_types::UNNAMED).expect("a type the game does not name keeps its own segment");
+    assert_eq!(integer(split.rows.cell(k06, unnamed)), Some(4));
+    let (_, early) = project_with(25, top());
+    let early = early.unwrap();
+    let k04 = early.rows.position(&RowKey::from("K04#4")).expect("a total with no weapon-type rows still races");
+    let early_flash = early.rows.columns().iter().position(|c| &*c.label == "Flash core").unwrap();
+    assert!(not_recorded(early.rows.cell(k04, early_flash)).is_some(), "its types are not recorded, never zero");
+    let whole = project(10).1.unwrap();
+    assert!(whole.rows.columns().iter().all(|c| &*c.label != "Flash core"), "with the split off the bars are whole stockpiles");
 }
 
 fn part_of(state: &State, part: Option<&str>) -> Option<(String, Cell, Cell)> {
