@@ -302,7 +302,7 @@ pub fn record_compacted_while_open(path: &Path, writers: Writers, campaign_id: &
     write_journal(&journal, 0, campaign_id, segments, true)?;
     let mut host = Given(facts);
     let mut writer = LiveWriter::open_with(path, "fixture", 0, writers)?;
-    writer.compacting(Cycles::new(CODEC).timed(Timing::Inline { after: 0 }));
+    writer.compacting(Cycles::new(CODEC).timed(Timing::Inline));
     let mut source = replay_journal::columnar_journal::Journal::open(&journal, 0);
     source.start(writer.segments())?;
     let taken = std::cell::Cell::new(0_usize);

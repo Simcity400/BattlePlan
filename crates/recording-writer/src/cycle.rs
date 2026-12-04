@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 
-use recording_format::writer::cycle::{Image, Layout, Spent, layout};
+use recording_format::writer::cycle::{Image, Pending, Layout, Spent, layout};
 use recording_format::{Codec, ReadAt, RecordingFile, Revision, Sink};
 
 use crate::records::RECORDS;
@@ -37,7 +37,7 @@ impl Pace for Open {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Timing {
     Background,
-    Inline { after: u32 },
+    Inline,
 }
 
 pub type Reader<S> = dyn Fn(&S) -> io::Result<Arc<dyn ReadAt + Send + Sync>>;
@@ -60,9 +60,10 @@ impl fmt::Display for Outcome {
     }
 }
 
-enum Job {
-    Running { started: u64, thread: thread::JoinHandle<io::Result<Image>>, urgent: Arc<AtomicBool>, stop: Arc<AtomicBool> },
-    Ready { image: Box<Image>, wait: u32 },
+struct Job {
+    thread: thread::JoinHandle<io::Result<Image>>,
+    urgent: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
 }
 
 pub struct Cycles {
@@ -74,6 +75,7 @@ pub struct Cycles {
     pace: Arc<dyn Pace>,
     floor: u64,
     job: Option<Job>,
+    unpublished: Option<(u64, u64)>,
     spent: Arc<Spent>,
     outcomes: Vec<Outcome>,
     newest: Option<Revision>,
@@ -82,7 +84,7 @@ pub struct Cycles {
 
 impl Cycles {
     pub fn new(codec: Codec) -> Cycles {
-        Cycles { codec, every: CYCLE_HOURS, budget: TAIL_BUDGET, threads: THREADS, timing: Timing::Background, pace: Arc::new(Open), floor: 0, job: None, spent: Arc::default(), outcomes: Vec::new(), newest: None, on: true }
+        Cycles { codec, every: CYCLE_HOURS, budget: TAIL_BUDGET, threads: THREADS, timing: Timing::Background, pace: Arc::new(Open), floor: 0, job: None, unpublished: None, spent: Arc::default(), outcomes: Vec::new(), newest: None, on: true }
     }
 
     pub fn off(codec: Codec) -> Cycles {
@@ -131,44 +133,17 @@ impl Cycles {
     }
 
     pub fn at_commit<S: Sink + Send>(&mut self, writer: &mut HourWriter<S>, reader: &Reader<S>) -> io::Result<()> {
+        self.unpublished = None;
         if !self.on || !writer.file().at_rest() {
             return Ok(());
         }
+        if writer.file().pending()?.is_some() {
+            return self.install_pending(writer, reader);
+        }
+        self.stop();
         let hours = writer.file().hours();
-        let mut overdue = false;
-        match self.job.take() {
-            Some(Job::Ready { image, wait }) if wait > 0 => {
-                self.job = Some(Job::Ready { image, wait: wait - 1 });
-                return Ok(());
-            }
-            Some(Job::Ready { image, .. }) => return self.install(writer, *image),
-            Some(Job::Running { started, thread, urgent, stop }) => {
-                if thread.is_finished() {
-                    return match thread.join() {
-                        Ok(Ok(image)) => self.install(writer, image),
-                        Ok(Err(error)) => {
-                            self.outcomes.push(Outcome::Failed(error.to_string()));
-                            Ok(())
-                        }
-                        Err(_) => {
-                            self.outcomes.push(Outcome::Failed("its thread ended without an image".to_owned()));
-                            Ok(())
-                        }
-                    };
-                }
-                if hours.saturating_sub(started) < self.every {
-                    self.job = Some(Job::Running { started, thread, urgent, stop });
-                    return Ok(());
-                }
-                stop.store(true, Ordering::Release);
-                urgent.store(true, Ordering::Release);
-                self.pace.wake();
-                let _ = thread.join();
-                overdue = true;
-            }
-            None => {}
-        }        let settled = writer.file().settled()?;
-        if !overdue && hours.saturating_sub(settled.hours) < self.every {
+        let settled = writer.file().settled()?;
+        if settled.revision == writer.file().revision() || hours.saturating_sub(settled.hours) < self.every {
             return Ok(());
         }
         let length = writer.sink().len();
@@ -177,16 +152,10 @@ impl Cycles {
             return Ok(());
         }
         let read = reader(writer.sink())?;
-        let timing = if overdue { Timing::Inline { after: 0 } } else { self.timing };
-        match timing {
-            Timing::Inline { after } => {
+        match self.timing {
+            Timing::Inline => {
                 let image = self.inline(read, length, from, 1)?;
-                if after == 0 {
-                    self.install(writer, image)
-                } else {
-                    self.job = Some(Job::Ready { image: Box::new(image), wait: after - 1 });
-                    Ok(())
-                }
+                self.install(writer, image)
             }
             Timing::Background => {
                 let (urgent, stop) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
@@ -198,10 +167,35 @@ impl Cycles {
                     let go_on = || !stopping.load(Ordering::Acquire) && pace.wait(&waiting) && !stopping.load(Ordering::Acquire);
                     layout(&input, from, &Layout { codec, budget, threads: 1, chains: CHAINS, pace: &go_on, spent: Some(&spent) })
                 })?;
-                self.job = Some(Job::Running { started: hours, thread, urgent, stop });
+                self.job = Some(Job { thread, urgent, stop });
+                self.unpublished = Some((writer.file().revision(), length));
+                let file = writer.file();
+                on_own_thread(move || file.lay(Pending { length, from }))
+            }
+        }
+    }
+
+    fn install_pending<S: Sink + Send>(&mut self, writer: &mut HourWriter<S>, reader: &Reader<S>) -> io::Result<()> {
+        let Some(pending) = writer.file().pending()? else { return Ok(()) };
+        let laid = match self.job.take() {
+            Some(job) => self.finish(job),
+            None => Err(io::Error::other("the cycle was laid out by a recorder that stopped")),
+        };
+        let image = laid.or_else(|_| reader(writer.sink()).and_then(|read| self.inline(read, pending.length, pending.from, 1)));
+        match image {
+            Ok(image) => self.install(writer, image),
+            Err(error) => {
+                writer.file().unlay();
+                self.outcomes.push(Outcome::Failed(error.to_string()));
                 Ok(())
             }
         }
+    }
+
+    fn finish(&self, job: Job) -> io::Result<Image> {
+        job.urgent.store(true, Ordering::Release);
+        self.pace.wake();
+        job.thread.join().unwrap_or_else(|_| Err(io::Error::other("its thread ended without an image")))
     }
 
     fn inline(&self, read: Arc<dyn ReadAt + Send + Sync>, length: u64, from: u64, threads: usize) -> io::Result<Image> {
@@ -219,19 +213,15 @@ impl Cycles {
 
     fn install<S: Sink + Send>(&mut self, writer: &mut HourWriter<S>, image: Image) -> io::Result<()> {
         let file = writer.file();
-        let installed = thread::scope(|scope| {
-            scope
-                .spawn(move || -> io::Result<Option<(Revision, Option<Revision>)>> {
-                    let Some(revision) = file.install(image)? else { return Ok(None) };
-                    let settled = file.settle(CHAINS)?;
-                    Ok(Some((revision, settled)))
-                })
-                .join()
-                .unwrap_or_else(|_| Err(io::Error::other("a compaction's install ended without an outcome")))
+        let installed = on_own_thread(move || -> io::Result<Option<(Revision, Option<Revision>)>> {
+            let Some(revision) = file.install(image)? else { return Ok(None) };
+            let settled = file.settle(CHAINS)?;
+            Ok(Some((revision, settled)))
         })?;
         writer.rebased();
-        if let Some((revision, settled)) = installed {
-            self.newest = Some(settled.unwrap_or(revision));
+        match installed {
+            Some((revision, settled)) => self.newest = Some(settled.unwrap_or(revision)),
+            None => writer.file().unlay(),
         }
         self.outcomes.push(match installed {
             None => Outcome::Dropped,
@@ -242,20 +232,17 @@ impl Cycles {
     }
 
     pub fn stop(&mut self) {
-        match self.job.take() {
-            Some(Job::Running { thread, urgent, stop, .. }) => {
-                stop.store(true, Ordering::Release);
-                urgent.store(true, Ordering::Release);
-                self.pace.wake();
-                let _ = thread.join();
-            }
-            Some(Job::Ready { .. }) | None => {}
+        if let Some(Job { thread, urgent, stop }) = self.job.take() {
+            stop.store(true, Ordering::Release);
+            urgent.store(true, Ordering::Release);
+            self.pace.wake();
+            let _ = thread.join();
         }
     }
 
     pub fn taken_up<S: Sink + Send>(&mut self, writer: &mut HourWriter<S>) -> io::Result<()> {
         let file = writer.file();
-        let settled = thread::scope(|scope| scope.spawn(move || file.settle(CHAINS)).join().unwrap_or_else(|_| Err(io::Error::other("a compaction's move ended without an outcome"))))?;
+        let settled = on_own_thread(move || file.settle(CHAINS))?;
         writer.rebased();
         if let Some(revision) = settled {
             self.newest = Some(revision);
@@ -265,10 +252,19 @@ impl Cycles {
     }
 
     pub fn end<S: Sink + Send>(&mut self, writer: &mut HourWriter<S>, reader: &Reader<S>) -> io::Result<()> {
-        self.stop();
+        if let Some((revision, published)) = self.unpublished.take()
+            && revision == writer.file().revision()
+        {
+            self.stop();
+            let file = writer.file();
+            on_own_thread(move || file.unlay_unpublished(published))?;
+        }
         if !self.on || !writer.file().at_rest() {
+            self.stop();
             return Ok(());
         }
+        self.install_pending(writer, reader)?;
+        self.stop();
         self.taken_up(writer)?;
         let settled = writer.file().settled()?;
         if settled.moving.is_none() && settled.revision == writer.file().revision() {
@@ -288,6 +284,10 @@ impl Drop for Cycles {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+fn on_own_thread<T: Send>(work: impl FnOnce() -> io::Result<T> + Send) -> io::Result<T> {
+    thread::scope(|scope| scope.spawn(work).join().unwrap_or_else(|_| Err(io::Error::other("a compaction's step ended without an outcome"))))
 }
 
 fn open_at_length(read: Arc<dyn ReadAt + Send + Sync>, length: u64) -> io::Result<RecordingFile> {

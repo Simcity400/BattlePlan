@@ -727,6 +727,8 @@ impl LiveWriter {
             records::append(file.file(), &chunk)?;
             file.finish_run(&resume)?;
             self.pending = Records::default();
+        } else {
+            self.cycle(taken, false)?;
         }
         Ok(())
     }
