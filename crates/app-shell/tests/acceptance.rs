@@ -376,7 +376,7 @@ fn a_map_export_is_refused_by_name_until_its_frames_are_built() {
 fn the_app_exports_the_chosen_page_as_a_verified_picture_through_the_one_job() {
     let run = Run::new("export-picture");
     let recording = native_recording(&run, "campaign");
-    fixture::install(&run);
+    pages_file(&run, &fixture::of(&[("factories", "race"), ("army-size", "race")]));
     let out = run.path("page.png");
     std::fs::write(&out, b"the picture before").unwrap();
     let config = app_state::export::ExportConfig { output: app_state::export::Output::Picture, at: 20.0, width: 1280, height: 720, ..app_state::export::ExportConfig::new(playback_clock::Extent { first: 0, last: 47 }) };
@@ -406,7 +406,7 @@ fn the_app_exports_the_chosen_page_as_a_verified_picture_through_the_one_job() {
 fn the_command_line_renders_a_page_and_refuses_4k_and_the_map_by_name() {
     let run = Run::new("export-command");
     let recording = native_recording(&run, "campaign");
-    fixture::install(&run);
+    pages_file(&run, &fixture::of(&[("factories", "race"), ("army-size", "race")]));
     let out = run.path("page.png");
     let data = run.data().to_string_lossy().into_owned();
     let page = format!("page:{}", fixture::PAGE);

@@ -361,6 +361,7 @@ impl Machine for Export {
         "failed", "dismiss" => "idle";
         "failed", "dismiss" => "idle" ["forget"];
         "cancelled", "dismiss" => "idle";
+        "saving", "dismiss" => "idle";
         "configuring", "closed" => "idle";
         "configuring", "moved" => "configuring";
     };
@@ -439,10 +440,7 @@ impl Machine for Export {
             }
             (Exporting::Configuring { job, picking, .. }, ExportEvent::Picked { path: Some(path), .. }) => {
                 *picking = None;
-                let path = match destination_for(&path, job.config.output) {
-                    Ok(path) => path,
-                    Err(refusal) => return Outcome::Refused(refusal),
-                };
+                let Ok(path) = destination_for(&path, job.config.output) else { return Outcome::none() };
                 job.destination = Some(path);
                 let job = job.clone();
                 self.start(job)
@@ -479,7 +477,7 @@ impl Machine for Export {
                 Outcome::one(ExportEffect::SavePartial { token, job })
             }
             (Exporting::Done { output, .. }, ExportEvent::Reveal) => Outcome::one(ExportEffect::Reveal { path: output.clone() }),
-            (Exporting::Configuring { .. } | Exporting::Done { .. } | Exporting::Failed { .. } | Exporting::Cancelled { .. }, ExportEvent::Dismiss) => self.leave_failed(Exporting::Idle),
+            (Exporting::Configuring { .. } | Exporting::Done { .. } | Exporting::Failed { .. } | Exporting::Cancelled { .. } | Exporting::Saving { .. }, ExportEvent::Dismiss) => self.leave_failed(Exporting::Idle),
             (Exporting::Configuring { job, .. }, ExportEvent::Closed(recording)) if job.recording == recording => {
                 self.state = Exporting::Idle;
                 Outcome::none()

@@ -474,10 +474,12 @@ impl Painter {
         renderer.set_tier(GlassTier::Full);
         let page = ExactPage::of(&run.recipe.content, &run.recipe.rects, &mut renderer)?;
         let mut art = Art::default();
-        art.show(Some(Set { recording: run.reader.path(), game: None, user: None }));
-        let token = art.token();
-        let read = run.art.clone().ok_or_else(|| crate::native::NO_ICONS.to_owned());
-        art.reply(ArtDone::Read { token, result: read, cpu_ns: 0 }, &mut renderer, &device.queue);
+        let installed = run.art.as_ref().map(|_| PathBuf::new());
+        art.show(Some(Set { recording: run.reader.path(), game: installed.clone(), user: installed }));
+        if let Some(loader) = run.art.clone() {
+            let token = art.token();
+            art.reply(ArtDone::Read { token, result: Ok(loader), cpu_ns: 0 }, &mut renderer, &device.queue);
+        }
         let target = RenderTarget::new(&device.device, run.recipe.size, device.format, wgpu::TextureUsages::empty()).map_err(|error| format!("{error:?}"))?;
         let layout = DrawLayout::screen(run.recipe.size, 1.0).map_err(|error| format!("{error:?}"))?;
         Ok(Painter { page, renderer, tokens, styles, art, loader: run.art.clone(), live, target, layout })
@@ -500,8 +502,10 @@ impl Painter {
     }
 
     fn load_art(&mut self, queue: &wgpu::Queue) -> bool {
+        let before = self.art.placeholders;
         let handles = self.art.wanted(self.page.wanted_art());
-        let any = !handles.is_empty();
+        self.art.register(&mut self.renderer, queue);
+        let any = !handles.is_empty() || self.art.placeholders != before;
         for handle in handles {
             let result = match &self.loader {
                 Some(loader) => crate::art::dispatch(&**loader, &handle),
