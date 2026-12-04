@@ -153,6 +153,7 @@ const COMMANDS: [(&str, bool, Command); 2] = [(app_shell::bake::WORKER, false, w
 
 fn main() -> ExitCode {
     dashboard_base::stamps::start();
+    platform::meter::anchor();
     let mut raw = std::env::args_os().skip(1).peekable();
     if let Some((_, console_command, command)) = raw.peek().and_then(|first| COMMANDS.into_iter().find(|(name, ..)| first == name)) {
         raw.next();

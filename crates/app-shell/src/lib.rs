@@ -26,6 +26,7 @@ pub mod map_controls;
 pub mod measure;
 pub mod missing;
 pub mod native;
+pub mod passes;
 pub mod pool;
 pub mod popovers;
 pub mod progress;
