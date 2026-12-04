@@ -25,6 +25,24 @@ pub fn capture_progress(captured_hour: i32, now: i32, duration: i32) -> (i32, f3
     (remaining, elapsed as f32 / denominator as f32)
 }
 
+pub fn cooldown_remaining(kind: u32, end: i32, now: i32) -> i32 {
+    if kind == 0 {
+        return 0;
+    }
+    let end = end.wrapping_sub(HOUR_EPOCH);
+    let now = now.wrapping_sub(HOUR_EPOCH);
+    end.wrapping_add(23_i32.wrapping_sub(now)) / HOURS_PER_DAY
+}
+
+pub fn skill_progress(experience_raw: i64, cost: i32) -> i64 {
+    let denominator = i64::from(cost) * 100_000;
+    if denominator != 0 && (experience_raw as u64).wrapping_add(0x7fff_ffff_ffff_fffe) < 0xffff_ffff_ffff_fffd {
+        experience_raw.wrapping_mul(100_000) / denominator
+    } else {
+        0xffff_ffff
+    }
+}
+
 pub fn terminal(assignment: u32) -> bool {
     matches!(assignment, DISBANDED | KILLED)
 }
@@ -91,5 +109,9 @@ mod tests {
         let (remaining, progress) = capture_progress(HOUR_EPOCH + 240, HOUR_EPOCH + 480, 47);
         assert_eq!(remaining, 37);
         assert!((progress - (10.0 / 47.0)).abs() < 1e-6);
+        assert_eq!(cooldown_remaining(2, HOUR_EPOCH + 60, HOUR_EPOCH), 3);
+        assert_eq!(cooldown_remaining(0, HOUR_EPOCH + 60, HOUR_EPOCH), 0);
+        assert_eq!(skill_progress(7_500_000, 300), 25_000);
+        assert_eq!(skill_progress(7_500_000, 0), 0xffff_ffff);
     }
 }

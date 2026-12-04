@@ -10,13 +10,14 @@ use crate::operatives::OPERATIVES;
 
 const OPTIONS: &[OptionSpec] = &[COUNTRY];
 const READS: &[Read] = &[Read { dataset: &OPERATIVES, params: &[] }];
-const TIPS: &[&str] = &["target", "captor", "captured-on"];
+const TIPS: &[&str] = &["experience", "target", "days-left", "captor", "captured-on"];
 
 const TABLE_LOOK: TableLook = TableLook {
     who: "Operative",
     countries: false,
     shown: &[
         Shown::Figure("skill"),
+        Shown::Track("progress"),
         Shown::Text("traits"),
         Shown::Text("mission"),
         Shown::Who { name: "target", art: "target-art" },

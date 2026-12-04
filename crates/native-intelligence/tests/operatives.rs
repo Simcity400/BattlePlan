@@ -56,6 +56,21 @@ impl NameSource for OpNames {
                 });
                 Ok(capturer.map(|s| format!("Held by {s}")))
             }
+            "LEADER_SKILL_WITH_PROGRESS" => {
+                let skill = args.iter().find_map(|(k, v)| match (*k, *v) {
+                    ("SKILL", Arg::Int(n)) => Some(n),
+                    _ => None,
+                });
+                let progress = args.iter().find_map(|(k, v)| match (*k, *v) {
+                    ("PROGRESS", Arg::Fixed5(n)) => Some(n),
+                    _ => None,
+                });
+                Ok(skill.zip(progress).map(|(s, p)| format!("Level {s}, {p} toward the next")))
+            }
+            "LEADER_SKILL_AT_CAP" => Ok(args.iter().find_map(|(k, v)| match (*k, *v) {
+                ("SKILL", Arg::Int(n)) => Some(format!("Level {n}, the highest")),
+                _ => None,
+            })),
             "DURATION_DAYS" => {
                 let num = args.iter().find_map(|(k, v)| match (*k, *v) {
                     ("NUM", Arg::Int(n)) => Some(n),
@@ -114,6 +129,15 @@ impl DefinitionSource for OpDefs {
         })
     }
 
+    fn leader_skill_cost(&self, skill: i32, category: i32) -> Result<Option<i32>, String> {
+        match (skill, category) {
+            (_, c) if c != 3 => Err(format!("Category {c} is not an operative's")),
+            (1..=4, _) => Ok(Some(skill * 100)),
+            (5, _) => Ok(None),
+            _ => Err(format!("Skill {skill} has no recorded level")),
+        }
+    }
+
     fn define_i32(&self, section: &str, name: &str) -> Result<i32, String> {
         match (section, name) {
             ("NOperatives", "OPERATIVE_CAPTURE_DURATION_IN_DAYS") => Ok(47),
@@ -144,6 +168,8 @@ struct Op {
     operation: Recorded<Option<u64>>,
     name: &'static [u8],
     cooldown: Option<u32>,
+    experience: i64,
+    cooldown_end: Option<i32>,
 }
 
 impl Op {
@@ -162,6 +188,9 @@ impl Op {
             operation: self.operation.clone(),
             name: Recorded::Value(self.name.to_vec()),
             cooldown_kind: Recorded::Value(self.cooldown),
+            experience_raw: self.experience,
+            cooldown_start_hour: Recorded::Value(self.cooldown_end.map(|end| end - 72)),
+            cooldown_end_hour: Recorded::Value(self.cooldown_end),
             ..Default::default()
         }
     }
@@ -182,6 +211,8 @@ fn op(id: u64, roster: u32, assignment: u32, name: &'static [u8]) -> Op {
         operation: Recorded::Value(None),
         name,
         cooldown: None,
+        experience: 0,
+        cooldown_end: None,
     }
 }
 
@@ -206,10 +237,10 @@ fn rows_of(ops: impl Iterator<Item = Op>) -> Vec<OperativeMembershipRow> {
 
 fn ops(hour: u32) -> [Op; 11] {
     [
-        Op { skill: Some(if hour >= 6 { 4 } else { 3 }), variant: Some(1), target: Recorded::Value(Some(101)), ..op(1, 100, MISSION, b"Ash Vole") },
+        Op { skill: Some(if hour >= 6 { 4 } else { 3 }), experience: 7_500_000, variant: Some(1), target: Recorded::Value(Some(101)), ..op(1, 100, MISSION, b"Ash Vole") },
         Op { skill: None, capturer: 101, captured_hour: 0, target: Recorded::NotRecorded, ..op(2, 100, 0, b"") },
         Op { skill: Some(2), operation: Recorded::Value(Some(55)), target: Recorded::Value(Some(102)), ..op(3, 100, OPERATION, b"ZZ_OPERATIVE_KEY") },
-        Op { cooldown: Some(2), target: Recorded::Value(Some(999)), ..op(4, 101, 1, b"Fen Dusk") },
+        Op { cooldown: Some(2), cooldown_end: Some(60), target: Recorded::Value(Some(999)), ..op(4, 101, 1, b"Fen Dusk") },
         op(5, 100, 5, b"Gone Wren"),
         Op { variant: Some(1), target: Recorded::Value(Some(101)), ..op(6, 777, MISSION, b"Lost Kite") },
         Op { kind: 1, ..op(7, 100, MISSION, b"Spare Moth") },
@@ -315,6 +346,19 @@ fn operatives_list_each_active_roster_with_name_portrait_skill_mission_target_an
     assert_eq!(cell(h0, "KRR#0/3", "state"), &known("In operation"));
 
     assert!(matches!(cell(h0, "KRR#0/10", "traits"), Cell::Text(TextValue::NotApplicable(why)) if why.as_str() == "No traits"));
+
+    let progress = |hour: i32, key: &str| cell(&states[&hour], key, "progress").clone();
+    assert_eq!(progress(0, "KRR#0/1"), Cell::Value(Value::known(Fixed::new(25_000, 3).unwrap())), "75 experience of the 300 skill 3 needs is 25 percent toward the next level");
+    assert_eq!(cell(h0, "KRR#0/1", "experience"), &known("Level 3, 25000 toward the next"), "the game's skill line with its progress");
+    assert_eq!(progress(6, "KRR#0/1"), Cell::Value(Value::known(Fixed::new(18_750, 3).unwrap())), "at skill 4 the same experience is measured against 400");
+    assert!(matches!(progress(0, "KRR#0/10"), Cell::Value(Value::NotApplicable(_))), "the highest skill has no next level");
+    assert_eq!(cell(h0, "KRR#0/10", "experience"), &known("Level 5, the highest"));
+    assert!(says(cell(h0, "KRR#0/2", "progress"), "skill was not recorded"), "{:?}", cell(h0, "KRR#0/2", "progress"));
+    assert_eq!(cell(h0, "KRR#0/2", "days-left"), &known("47 days"), "a captivity's remaining days");
+    assert_eq!(cell(&states[&24], "QRR#0/2", "days-left"), &known("46 days"));
+    assert_eq!(cell(h0, "MNN#1/4", "days-left"), &known("3 days"), "a cooldown's remaining days, from its recorded end");
+    assert_eq!(cell(&states[&24], "MNN#1/4", "days-left"), &known("2 days"));
+    assert_eq!(cell(h0, "KRR#0/1", "days-left"), &Cell::Empty, "an operative on a mission has no countdown");
     assert!(says(cell(h0, "MNN#1/11", "mission"), "operation id was not recorded"));
 
     assert_eq!(cell(h0, "MNN#1/4", "mission"), &known("Lying Low"));
@@ -352,7 +396,6 @@ fn operatives_roster_shows_the_chosen_countrys_operatives_sorted_by_skill() {
     let options = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR"))))]).unwrap();
     let model = program(&options, &states[&0], &Population::default(), &Beside::NONE, 0).unwrap();
     let keys: Vec<&str> = model.columns().iter().map(|c| &*c.key).collect();
-    assert_eq!(keys[1..], ["item", "skill", "traits", "mission", "target", "state"]);
     let mut rows: Vec<&str> = (0..model.len()).map(|i| model.rows().key(i).as_str()).collect();
     rows.sort_unstable();
     assert_eq!(rows, ["KRR#0/1", "KRR#0/10", "KRR#0/2", "KRR#0/3"]);
@@ -362,8 +405,9 @@ fn operatives_roster_shows_the_chosen_countrys_operatives_sorted_by_skill() {
         let row = model.rows().position(&RowKey::from(key)).unwrap();
         model.rows().info(row).tips.iter().map(|tip| tip.label.to_string()).collect::<Vec<_>>()
     };
-    assert_eq!(tips("KRR#0/2"), ["Captured by", "Captured on"], "a captured operative's hover names its captor and the day, and no target it does not have");
-    assert_eq!(tips("KRR#0/1"), ["Target"], "an operative at work names its target in the hover");
+    assert_eq!(keys[1..], ["item", "skill", "progress", "traits", "mission", "target", "state"], "the progress to the next skill follows the skill");
+    assert_eq!(tips("KRR#0/2"), ["Experience", "Days left", "Captured by", "Captured on"], "a captured operative's hover names its experience (not recorded: its skill was not), countdown, captor and the day, and no target it does not have");
+    assert_eq!(tips("KRR#0/1"), ["Experience", "Target"], "an operative at work names its experience and target in the hover");
     let other = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("MNN"))))]).unwrap();
 
     assert_eq!(program(&other, &states[&0], &Population::default(), &Beside::NONE, 0).unwrap().len(), 4);
@@ -375,7 +419,7 @@ fn operatives_are_a_function_of_the_recording_and_pinned() {
     let registration = Registration::Chain(&operatives::DATASET);
     let instance = OPERATIVES.instance(OPERATIVES.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[8, 17]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[8, 17], 3, "12630 bytes bc77c46f346199a628a21bd4d5c6d28a7b500d6b83f264f0ed61ac427b730815");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[8, 17], 4, "16302 bytes 71a9209c99510d630326df36d0cb31934799e87d7b6400f8ac6275fe9262559e");
 }
 
 fn pair_states() -> BTreeMap<i32, State> {
