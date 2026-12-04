@@ -343,8 +343,20 @@ mod tests {
     fn width(fonts: egui::FontDefinitions, font: FontId, text: &str) -> f32 {
         let ctx = egui::Context::default();
         ctx.set_fonts(fonts);
-        let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
-        ctx.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), font, egui::Color32::WHITE).size().x)
+        let pass = |measure: Option<(&FontId, &str)>| {
+            let mut width = 0.0;
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                if let Some((font, text)) = measure {
+                    width = ui.painter().layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::WHITE).size().x;
+                }
+            });
+            out.textures_delta.clear();
+            width
+        };
+        pass(None);
+        let width = pass(Some((&font, text)));
+        pass(None);
+        width
     }
 
     #[test]
