@@ -43,7 +43,8 @@ pub struct Order {
 fn read(placement: &Placement) -> Vec<dataset::Instance> {
     let Some(view) = crate::catalogue::find(&placement.view) else { return Vec::new() };
     let sources = crate::catalogue::options(view, &placement.options).ok().and_then(|options| view.sources(&options).ok()).unwrap_or_default();
-    sources.into_iter().enumerate().filter(|(at, instance)| *at == 0 || matches!(instance.descriptor.shape, dataset::Shape::Table | dataset::Shape::Series)).map(|(_, instance)| instance).collect()
+    let mut sources = sources.into_iter();
+    sources.next().into_iter().chain(sources.take_while(|instance| matches!(instance.descriptor.shape, dataset::Shape::Table | dataset::Shape::Series))).collect()
 }
 
 fn default(instance: &dataset::Instance) -> bool {
@@ -409,5 +410,10 @@ mod tests {
         assert!(admirals.also.is_empty() && admirals.first.is_empty(), "a view whose every read is served live asks nothing of the bake, at any parameter: {admirals:?}");
         let tension = self::wants(&[placed("world-tension", "tension", 9, None)], &[]);
         assert!(!tension.first.iter().any(|label| label.starts_with("world.threat-events")), "the log beside a chart is read only through a new-format recording's reader, so an older recording's bake is never asked for it first: {tension:?}");
+        let stability = self::wants(&[placed("stability", "default", 10, None)], &[]);
+        assert!(
+            !stability.first.iter().any(|label| ["politics.feed", "politics.ideas", "wars.faction-history", "politics.idea-names", "politics.focus"].iter().any(|name| label.starts_with(name))),
+            "a table read after the log or history beside a chart serves only its markers, so an older recording's bake is never asked for it first either: {stability:?}"
+        );
     }
 }

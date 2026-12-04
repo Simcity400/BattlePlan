@@ -98,13 +98,13 @@ impl Shown {
     }
 }
 
-struct Names<'a> {
+pub(crate) struct Names<'a> {
     state: Option<&'a State>,
     why: Option<String>,
 }
 
 impl<'a> Names<'a> {
-    fn of(beside: &'a Beside<'_>) -> Names<'a> {
+    pub(crate) fn of(beside: &'a Beside<'_>) -> Names<'a> {
         match beside.of(&NAMES) {
             Some(Side::Read(state)) if state.missing.is_none() => Names { state: Some(state.as_ref()), why: None },
             Some(Side::Read(state)) => Names { state: None, why: state.missing.as_deref().map(str::to_owned) },
@@ -126,7 +126,7 @@ impl<'a> Names<'a> {
         table.position(&RowKey::new(format!("#{idea}")))
     }
 
-    fn text(&self, tag: &str, idea: u32, character: Option<u32>, at: usize) -> TextValue {
+    pub(crate) fn text(&self, tag: &str, idea: u32, character: Option<u32>, at: usize) -> TextValue {
         let Some(state) = self.state else { return TextValue::NotRecorded(reason(self.why.as_deref().unwrap_or(NOT_READ))) };
         match self.row(tag, idea, character).map(|row| state.table.cell(row, at)) {
             Some(Cell::Text(text)) => text.clone(),
@@ -134,7 +134,7 @@ impl<'a> Names<'a> {
         }
     }
 
-    fn art(&self, tag: &str, idea: u32, character: Option<u32>) -> Option<Art> {
+    pub(crate) fn art(&self, tag: &str, idea: u32, character: Option<u32>) -> Option<Art> {
         let state = self.state?;
         let row = self.row(tag, idea, character)?;
         match state.table.cell(row, NAMES_ART_AT) {
@@ -176,11 +176,11 @@ fn chosen(options: &Options, beside: &Beside<'_>, shown: Shown) -> Result<(Label
     Ok((labels, country))
 }
 
-struct Gap {
-    first: i32,
-    last: Option<i32>,
-    kind: Darkness,
-    reason: Reason,
+pub(crate) struct Gap {
+    pub(crate) first: i32,
+    pub(crate) last: Option<i32>,
+    pub(crate) kind: Darkness,
+    pub(crate) reason: Reason,
 }
 
 fn darkness(dark: &Dark) -> Darkness {
@@ -190,7 +190,7 @@ fn darkness(dark: &Dark) -> Darkness {
     }
 }
 
-fn replay(slice: &Slice, hour: i32) -> (Vec<Run>, Vec<Gap>) {
+pub(crate) fn replay(slice: &Slice, hour: i32) -> (Vec<Run>, Vec<Gap>) {
     let mut history = HistoryReplay::default();
     let mut gaps: Vec<Gap> = Vec::new();
     slice.window.gains(None, hour, |gains| {

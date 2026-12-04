@@ -390,10 +390,19 @@ impl Page {
     fn hush(&mut self) {
         let live: Vec<SourceId> = self.engine.live().collect();
         for source in live {
-            let offered = self.beside_windows || side_scope(self.engine.instance(source)).is_none() || self.widgets.iter().any(|w| w.source() == source);
-            let heard = offered && self.widgets.iter().any(|w| (w.source() == source || w.sides().contains(&source)) && !self.hidden.contains(&w.placement().key));
+            let own = self.widgets.iter().any(|w| w.source() == source);
+            let heard = self
+                .widgets
+                .iter()
+                .filter(|w| !self.hidden.contains(&w.placement().key))
+                .any(|w| w.source() == source || (own && w.sides().contains(&source)) || self.offered_beside(w.sides(), source));
             self.engine.quiet(source, !heard);
         }
+    }
+
+    fn offered_beside(&self, sides: &[SourceId], source: SourceId) -> bool {
+        let Some(at) = sides.iter().position(|&side| side == source) else { return false };
+        self.beside_windows || !sides[..=at].iter().any(|&side| side_scope(self.engine.instance(side)).is_some())
     }
 
     pub fn offer_beside_windows(&mut self, offered: bool) {
