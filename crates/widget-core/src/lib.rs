@@ -41,6 +41,7 @@ pub use panel::Panel;
 pub use pose::{Clock, Pose};
 pub use project::{Domain, Fade, Projection, Stack, StackItem, Window, capacity, decollide};
 pub use scene_marks::TextMeasure;
+pub use scene_style::ColourRole;
 pub use tooltip::{TipRow, TipValue, Tone, Tooltip};
 pub use value::{Bound, Direction, Reason, Text, TextValue, Value, ValueKind};
 

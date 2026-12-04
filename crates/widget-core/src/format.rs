@@ -597,16 +597,6 @@ pub fn format_recorded_percent(value: Fixed, signed: bool) -> String {
     )
 }
 
-fn amount(value: Fixed, decimals: usize) -> String {
-    if value.is_zero() {
-        "0".to_owned()
-    } else if value.is_negative() {
-        "!".to_owned()
-    } else {
-        plain(&Decimal::of(value), decimals)
-    }
-}
-
 pub fn format_shown(value: Fixed, format: &Format) -> Result<String, FormatError> {
     let decimal = Decimal::of(value);
     Ok(match format {
@@ -635,7 +625,7 @@ pub fn format_shown(value: Fixed, format: &Format) -> Result<String, FormatError
                 percent_cut(&decimal, 0, true)
             }
         }
-        Format::Amount => amount(value, 2),
+        Format::Amount => plain(&decimal, 2),
         Format::Number(number) => {
             let decimal = if number.percent == Percent::Fraction {
                 decimal.shifted(2)

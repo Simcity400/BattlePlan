@@ -19,6 +19,8 @@ pub const MEASURE: OptionSpec = OptionSpec {
     kind: OptionKind::Choice { choices: &[("taken", "Own losses"), ("dealt", "Enemy losses")], default: "taken" },
 };
 
+pub const DETAIL: &str = "air:loss-causes";
+
 const OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, MEASURE, REGIONS, CAUSES];
 const LINES_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, MEASURE, REGIONS, CAUSES, views::chart::follow(true), views::chart::days(21), views::chart::END_LABELS, views::chart::FROM, views::chart::TO, views::chart::LOG];
 const BREAKDOWN_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, REGIONS, CAUSES];
@@ -64,12 +66,16 @@ fn pair_spec(options: &Options, stacked: bool) -> PairedSpec {
     }
 }
 
+fn linked(state: &State, model: Valid<BarsModel>) -> Result<Valid<BarsModel>, String> {
+    widget_bars::linked(model, DETAIL, |key| state.table.position(key).is_some()).map_err(|refusal| refusal.to_string())
+}
+
 fn butterfly(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
-    paired_bars::project(&pair_spec(options, false), options, state, population, hour)
+    linked(state, paired_bars::project(&pair_spec(options, false), options, state, population, hour)?)
 }
 
 fn paired(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
-    paired_bars::project(&pair_spec(options, true), options, state, population, hour)
+    linked(state, paired_bars::project(&pair_spec(options, true), options, state, population, hour)?)
 }
 
 fn breakdown_bind(options: &Options) -> Bind {
@@ -81,7 +87,8 @@ fn breakdown(options: &Options, state: &State, population: &Population, _: &Besi
         return Err(why.to_string());
     }
     let population = widget_bars::Population { refused: population.refused.clone(), unplaced: population.unplaced, breakdown: population.breakdown.clone() };
-    widget_bars::project_population(&breakdown_bind(options), &state.table, &population, hour).map_err(|e| e.to_string())
+    let model = widget_bars::project_population(&breakdown_bind(options), &state.table, &population, hour).map_err(|e| e.to_string())?;
+    linked(state, model)
 }
 
 pub static LINES: View = View {

@@ -41,7 +41,6 @@ pub const REMOVE: &str = "Remove widget";
 pub const ADD_BELOW: &str = "Add below";
 pub const TITLE: &str = "Title";
 pub const ZOOM: &str = "Zoom %";
-pub const READS: &str = "Campaign read";
 pub const NOT_AVAILABLE: &str = "Not available";
 pub const MOVE_OR_RESIZE: &str = "Move or resize";
 pub const MOVE: &str = "Move";
@@ -67,6 +66,7 @@ pub struct CountryChooser<'a> {
     pub list: &'a [crate::header::Country],
     pub flags: &'a BTreeMap<std::sync::Arc<str>, egui::TextureId>,
     pub rows: Option<&'a RowChoices>,
+    pub shown: Option<&'a str>,
 }
 
 pub type Listed = Result<std::sync::Arc<[views::choices::Listed]>, String>;
@@ -75,6 +75,8 @@ pub type Listed = Result<std::sync::Arc<[views::choices::Listed]>, String>;
 pub struct RowChoices {
     pub placement: PlacementId,
     pub options: BTreeMap<String, Listed>,
+    pub groups: Option<crate::groups::Held>,
+    pub hour: i32,
 }
 
 impl CountryChooser<'_> {
@@ -102,6 +104,7 @@ pub struct Spot {
     pub title: String,
     pub rect: egui::Rect,
     pub controls: SpotControls,
+    pub table: Option<widget_table::Menu>,
 }
 
 pub fn editing(app: &App) -> Option<(&[Placement], &Panel)> {

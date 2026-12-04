@@ -204,6 +204,9 @@ fn row(l: &MatrixLayout, p: &PlacedRow, c: &Clips, cx: &Ctx<'_>, out: &mut Out<M
                 if let Some(style) = cell_style(&cell.look, l, radius, cx) {
                     out.b.rect(ck, cell.rect, &style);
                 }
+                if cell.look == CellLook::Missing {
+                    legend::missing_hatch(out, ck.child("hatch"), cell.rect, radius, cx);
+                }
             });
         }
         if let Some((tx, text, ink)) = &cell.label {

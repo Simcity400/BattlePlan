@@ -42,7 +42,8 @@ pub struct Order {
 
 fn read(placement: &Placement) -> Vec<dataset::Instance> {
     let Some(view) = crate::catalogue::find(&placement.view) else { return Vec::new() };
-    crate::catalogue::options(view, &placement.options).ok().and_then(|options| view.sources(&options).ok()).unwrap_or_default()
+    let sources = crate::catalogue::options(view, &placement.options).ok().and_then(|options| view.sources(&options).ok()).unwrap_or_default();
+    sources.into_iter().enumerate().filter(|(at, instance)| *at == 0 || matches!(instance.descriptor.shape, dataset::Shape::Table | dataset::Shape::Series)).map(|(_, instance)| instance).collect()
 }
 
 fn default(instance: &dataset::Instance) -> bool {
@@ -406,5 +407,7 @@ mod tests {
         let leaders = ::catalogue::dataset("land.leaders").expect("leaders are registered").descriptor();
         assert!(crate::io::live(&leaders.instance(leaders.defaults())), "leaders at an hour are read live");
         assert!(admirals.also.is_empty() && admirals.first.is_empty(), "a view whose every read is served live asks nothing of the bake, at any parameter: {admirals:?}");
+        let tension = self::wants(&[placed("world-tension", "tension", 9, None)], &[]);
+        assert!(!tension.first.iter().any(|label| label.starts_with("world.threat-events")), "the log beside a chart is read only through a new-format recording's reader, so an older recording's bake is never asked for it first: {tension:?}");
     }
 }

@@ -2,7 +2,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use app_harness::capture::{ReadbackSlot, RenderTarget};
-use app_state::map::{Camera, Kept, MapSurface};
+use app_state::map::{Camera, Kept};
 use scene_marks::{Fades, Rect, Scene};
 use scene_render::{BackdropSpec, GlassTier, Placement, Renderer, RendererOptions, WidgetId};
 use scene_style::{ColourRole, FamilyStyles, Scale, Tokens};
@@ -15,7 +15,7 @@ use widget_core::body::{Body, Span, Subject};
 
 use super::{Control, Device, Run, Stage, Stopped, Watch, NOT_NATIVE, OTHER_FRAME, POLL, UNSETTLED};
 use crate::headless::draw::{draw_and_submit_readback, draw_frame, DrawLayout, DrawPasses, DrawTarget, Layer};
-use crate::map::{Folders, MapView};
+use crate::map::{Folders, Host, MapView};
 
 pub const MAP: PlacementKey = PlacementKey(0);
 
@@ -80,7 +80,7 @@ impl Map {
         let showing = app_state::map::Showing { recording: job.recording.clone(), path: run.reader.path(), branch: job.branch, revision: run.reader.revision(), joins: app_state::session::Joins::new() };
         let source = (embed::on_reader::Held::Reader(native.map_reader(job.branch)?), run.reader.revision());
         let token = app_state::machine::Mint::default().next();
-        map.create(MapSurface::Page, (token, 1), (Camera::default(), &Kept::default()), &showing, Some(source), &run.device.map, run.device.format, &Folders { game: inputs.game.clone(), user: inputs.user.clone() })?;
+        map.create((token, 1), (Camera::default(), &Kept::default()), &showing, Some(source), &run.device.map, run.device.format, (&Folders { game: inputs.game.clone(), user: inputs.user.clone() }, &inputs.map, Host { muted: true, diagnostics: false }))?;
         let [width, height] = run.recipe.size;
         let view = embed::View { area: embed::Area { x: 0, y: 0, width, height }, pixels_per_point: 1.0, focused: false, sample: None };
         let device = run.device;

@@ -217,7 +217,9 @@
   "notApplicableFont": "type-data",
   "notApplicableInk": "text-tertiary",
   "hatchLine": "missing-hatch",
-  "hatchGround": "missing-fill"
+  "hatchGround": "missing-fill",
+  "cellHatchPitch": 3,
+  "cellHatchMin": 6
  },
  "table": {
   "rowHeight": {
@@ -269,6 +271,8 @@
   "textMinWidth": 128,
   "textMaxWidth": 340,
   "slimWidth": 48,
+  "columnMinWidth": 40,
+  "columnMaxWidth": 1000,
   "textWidth": 150,
   "wideWidth": 220,
   "actionWidth": 76,
@@ -525,7 +529,19 @@
   "hoverChipInk": {
    "role": "mark-ring",
    "on": ["hoverChipPlate"]
-  }
+  },
+  "bandOpacity": 0.07,
+  "bandAltOpacity": 0.035,
+  "bandTint": "text-primary",
+  "bandRule": "hairline",
+  "thresholdRule": "axis",
+  "thresholdStroke": "stroke-axis",
+  "bandLabelFont": "type-micro",
+  "bandLabelInk": "text-secondary",
+  "bandLabelPadX": 6,
+  "bandLabelPadY": 3,
+  "bandLabelMinHeight": 16,
+  "overlayStroke": "stroke-series-focus"
  },
  "bars": {
   "padX": 12,
@@ -1803,6 +1819,7 @@
   "popoverMinInnerWidth": 60,
   "popoverInitialExtent": 160,
   "popoverInlineViewCount": 3,
+  "campaignSearchFromCount": 6,
   "timePopoverWidth": 296,
   "viewPopoverWidth": 172,
   "subPopoverMaxHeight": 300,

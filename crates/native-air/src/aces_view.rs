@@ -72,6 +72,7 @@ pub fn aces_table(options: &Options, state: &State, population: &Population, _: 
     let wing_col = b.who("wing", "Air wing").id();
     let since_col = b.date("since", "Ace since").id();
     b.sort(since_col, Direction::Descending);
+    b.density(widget_table::Density::Comfortable);
 
     if let Some(why) = withheld(population) {
         b.warn(&why);

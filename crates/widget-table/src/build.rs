@@ -212,6 +212,11 @@ impl<K> ColumnMut<'_, K> {
         self
     }
 
+    pub fn named(mut self) -> Self {
+        self.look().names = true;
+        self
+    }
+
     pub fn icon(mut self, art: Art) -> Self {
         self.look().icon = Some(art);
         self
@@ -482,6 +487,7 @@ impl TableBuilder {
         b.log = Some(tail);
         b.spec.order = Order::Product;
         b.spec.log = Some(LogLook { by_date: true });
+        b.spec.bars = BarsMode::Off;
         b
     }
 

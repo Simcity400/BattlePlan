@@ -1402,7 +1402,7 @@ fn summary(l: &ChartLayout) -> String {
     static ONE: std::sync::OnceLock<scene_marks::Stamp> = std::sync::OnceLock::new();
     let one = *ONE.get_or_init(scene_marks::Stamp::fresh);
     let mut l = l.clone();
-    l.stamps = crate::layout::Stamps { chunks: l.stamps.chunks.iter().map(|c| (c.0, c.1, one, c.3)).collect(), head: one, dots: one, ticks: one, time: one, tlabels: one, markers: one, legend: one, hover: one, unread: one, note: one, playhead: one };
+    l.stamps = crate::layout::Stamps { chunks: l.stamps.chunks.iter().map(|c| (c.0, c.1, one, c.3)).collect(), head: one, dots: one, ticks: one, time: one, tlabels: one, markers: one, legend: one, hover: one, unread: one, note: one, playhead: one, overlays: one };
     for line in &mut l.lines {
         line.stamp = one;
     }
@@ -2872,4 +2872,92 @@ fn quiet_and_sparse_steps_at_1500_lines_patch_only_changed_lines() {
     wpanel.pose(&cx, &Clock::still(0.0));
     let wp_one = wpanel.patch();
     assert!(wp_one.bytes() <= 8 * 1024 && wp_one.records.len() <= 40 && wp_one.slots.len() <= 32, "windowed 1-line step patched {} B ({} records, {} slots)", wp_one.bytes(), wp_one.records.len(), wp_one.slots.len());
+}
+
+#[test]
+fn stacked_chart_draws_ceiling_line_unstacked_over_stack() {
+    let kit = Kit::new();
+    let end = H1936 + 48;
+    let mut b = TimeChartBuilder::stacked(H1936, end, "Tension", Format::Integer);
+    b.line("A", who("Arvenia", 0)).readings([(H1936, known(30)), (end, known(70))]);
+    b.line("B", who("Borelia", 1)).readings([(H1936, known(20)), (end, known(60))]);
+    b.line("CAP", Who::named("Capped total", Paint::Role(scene_style::ColourRole::TextPrimary)).role(crate::Role::Ceiling))
+        .readings([(H1936, known(50)), (end, known(100))]);
+    let model = b.build().unwrap().into_model();
+    let d = draw(&kit, &model, None, &ChartState { hover: Some(end), ..ChartState::default() }, 720.0, 320.0);
+    assert!(d.layout.axis.hi >= 130.0, "axis includes stacked sum 70 + 60");
+    let cap = d.layout.line(&RowKey::from("CAP")).unwrap();
+    assert_eq!(cap.role, crate::Role::Ceiling);
+    assert!(cap.head.is_some());
+    assert_eq!(cap.opacity, 1.0);
+    let hover = d.layout.hover.as_ref().unwrap();
+    assert!(hover.dots.iter().any(|dot| dot.key == RowKey::from("CAP") && (dot.value - 100.0).abs() < 0.01));
+    let shown = TimeChart::drawn(&model, &d.layout);
+    assert!(shown.iter().any(|x| &*x.subject == "stack" && &*x.fact == "column"));
+    assert!(shown.iter().any(|x| &*x.subject == "CAP" && &*x.fact == "history"));
+}
+
+#[test]
+fn range_bands_and_thresholds_round_trip_and_draw() {
+    let kit = Kit::new();
+    let end = H1936 + 72;
+    let mut b = TimeChartBuilder::lines(H1936, end, "Balance", Format::Integer);
+    b.min(Fixed::integer(-100)).max(Fixed::integer(100));
+    b.band(crate::RangeBand { min: Fixed::integer(-100), max: Fixed::integer(-30), label: Some("Left dominance".into()), paint: Some(Paint::Series(0)) });
+    b.band(crate::RangeBand { min: Fixed::integer(-30), max: Fixed::integer(30), label: Some("Middle ground".into()), paint: None });
+    b.band(crate::RangeBand { min: Fixed::integer(30), max: Fixed::integer(100), label: Some("Right dominance".into()), paint: Some(Paint::Series(1)) });
+    b.threshold(crate::Threshold { value: Fixed::integer(-30), label: None, paint: None });
+    b.threshold(crate::Threshold { value: Fixed::integer(0), label: Some("Centre".into()), paint: None });
+    b.threshold(crate::Threshold { value: Fixed::integer(30), label: None, paint: None });
+    b.line("A", who("Arvenia", 0)).readings([(H1936, known(-10)), (end, known(45))]);
+    let valid = b.build().unwrap();
+    let bytes = valid.to_bytes();
+    let decoded = widget_core::model::Valid::<TimeChartModel>::read(&bytes).unwrap();
+    assert_eq!(decoded.spec().bands, valid.spec().bands);
+    assert_eq!(decoded.spec().thresholds, valid.spec().thresholds);
+    let d = draw(&kit, &decoded, None, &ChartState::default(), 720.0, 320.0);
+    assert_eq!(d.layout.bands.len(), 3);
+    assert_eq!(d.layout.thresholds.len(), 3);
+    assert!(d.first.records.iter().any(|r| r.kind == kind::BAND));
+}
+
+#[test]
+fn marker_gaps_and_unrecorded_markers_draw_in_lane_without_blocking_series() {
+    let kit = Kit::new();
+    let end = H1936 + 48;
+    let mut b = TimeChartBuilder::lines(H1936, end, "Stability", Format::Integer);
+    b.line("A", who("Arvenia", 0)).readings([(H1936, known(50)), (H1936 + 24, known(60)), (end, known(65))]);
+    b.marker_gap(H1936, Some(H1936 + 12), crate::Darkness::Gap, "Markers were not recorded for these hours.");
+    b.marker_value("m1", H1936 + 24, widget_core::TextValue::NotRecorded(reason("Name not recorded.")))
+        .detail_value(widget_core::TextValue::Known(widget_core::value::Text::new("Event detail").unwrap()));
+    let mut valid = b.build().unwrap();
+    let mut step = valid.step(end + 24).unwrap();
+    step.reading("A", &known(70));
+    step.marker_gap_begins(end + 1, crate::Darkness::Blind, "Recorder paused marker capture.");
+    step.marker_gap_ends(end + 12);
+    step.marker_painted(
+        "m2",
+        end + 24,
+        widget_core::TextValue::Known(widget_core::value::Text::new("Treaty signed").unwrap()),
+        None,
+        None,
+        Some(Paint::Series(2)),
+    );
+    valid.apply(&step.finish().unwrap()).unwrap();
+    let m = &*valid;
+    assert_eq!(m.marker_gap_spans().len(), 2);
+    assert_eq!(m.markers.len(), 2);
+    let d = draw(&kit, m, None, &ChartState::default(), 720.0, 320.0);
+    assert_eq!(d.layout.marker_gaps.len(), 2);
+    assert!(d.layout.marker_lane.height() > 0.0);
+    let gkey = d.layout.marker_gaps[0].key.clone();
+    let gtip = TimeChart::tooltip(m, &d.layout, &ChartTarget::MarkerGap(gkey.clone()), None).unwrap();
+    assert!(gtip.title.starts_with(widget_core::missing::DATA_MISSING));
+    assert!(gtip.note.is_none() && gtip.rows.is_empty());
+    let mtip = TimeChart::tooltip(m, &d.layout, &ChartTarget::Marker(RowKey::from("m1")), None).unwrap();
+    assert_eq!(mtip.title, widget_core::missing::DASH);
+    assert_eq!(mtip.note.as_deref(), Some("Event detail"));
+    let shown = TimeChart::drawn(m, &d.layout);
+    assert!(shown.iter().any(|x| &*x.subject == gkey.as_str() && &*x.fact == "marker gap" && x.shown == widget_core::Shown::Missing));
+    assert!(shown.iter().any(|x| &*x.subject == "m1" && &*x.fact == "marker" && x.shown == widget_core::Shown::Missing));
 }

@@ -1,9 +1,10 @@
 use skrifa::instance::{Location, Size};
 use skrifa::{FontRef, MetadataProvider, Tag};
+use scene_style::TypeFamily;
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
-pub(crate) type FontData = Arc<dyn AsRef<[u8]> + Send + Sync>;
+pub type FontData = Arc<dyn AsRef<[u8]> + Send + Sync>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FontRole {
@@ -240,18 +241,137 @@ fn charmap_covers(map: &skrifa::charmap::Charmap<'_>, cluster: &[char]) -> bool 
     })
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstalledFamily {
+    pub name: String,
+    pub monospace: bool,
+}
+
+pub struct Catalogue {
+    db: Mutex<fontdb::Database>,
+    families: Vec<InstalledFamily>,
+    fallbacks: Vec<fontdb::ID>,
+}
+
+static SYSTEM: OnceLock<Arc<Catalogue>> = OnceLock::new();
+
+impl Catalogue {
+    pub fn system() -> Arc<Catalogue> {
+        Arc::clone(SYSTEM.get_or_init(|| {
+            let mut db = fontdb::Database::new();
+            db.load_system_fonts();
+            Arc::new(Catalogue::over(db))
+        }))
+    }
+
+    pub fn system_ready() -> Option<Arc<Catalogue>> {
+        SYSTEM.get().cloned()
+    }
+
+    pub fn named<'a>(fonts: impl IntoIterator<Item = (&'a str, FontData)>) -> Catalogue {
+        let mut db = fontdb::Database::new();
+        for (name, data) in fonts {
+            for id in db.load_font_source(fontdb::Source::Binary(data)) {
+                let Some(mut info) = db.face(id).cloned() else { continue };
+                db.remove_face(id);
+                info.families = vec![(name.to_owned(), fontdb::Language::English_UnitedStates)];
+                info.id = fontdb::ID::dummy();
+                db.push_face_info(info);
+            }
+        }
+        Catalogue::over(db)
+    }
+
+    fn over(db: fontdb::Database) -> Catalogue {
+        let mut families: Vec<InstalledFamily> = Vec::new();
+        let mut seen: HashMap<String, usize> = HashMap::new();
+        for face in db.faces() {
+            let Some((name, _)) = face.families.first() else { continue };
+            if name.is_empty() || name.starts_with('@') {
+                continue;
+            }
+            match seen.get(name) {
+                Some(&at) => families[at].monospace |= face.monospaced,
+                None => {
+                    seen.insert(name.clone(), families.len());
+                    families.push(InstalledFamily { name: name.clone(), monospace: face.monospaced });
+                }
+            }
+        }
+        families.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.name.cmp(&b.name)));
+        let mut order: Vec<(usize, u16, fontdb::ID)> = db
+            .faces()
+            .filter(|f| f.style == fontdb::Style::Normal)
+            .map(|f| {
+                let rank = f
+                    .families
+                    .iter()
+                    .filter_map(|(name, _)| PREFERRED_FALLBACKS.iter().position(|p| p.eq_ignore_ascii_case(name)))
+                    .min()
+                    .unwrap_or(PREFERRED_FALLBACKS.len());
+                (rank, f.weight.0.abs_diff(400), f.id)
+            })
+            .collect();
+        order.sort_by_key(|&(rank, weight, _)| (rank, weight));
+        Catalogue { db: Mutex::new(db), families, fallbacks: order.into_iter().map(|(_, _, id)| id).collect() }
+    }
+
+    pub fn families(&self) -> &[InstalledFamily] {
+        &self.families
+    }
+
+    pub fn family(&self, name: &str) -> Option<&InstalledFamily> {
+        self.families.iter().find(|family| family.name == name)
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, fontdb::Database> {
+        self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn best(db: &fontdb::Database, name: &str, weight: u16) -> Option<fontdb::ID> {
+        let families = [fontdb::Family::Name(name)];
+        db.query(&fontdb::Query { families: &families, weight: fontdb::Weight(weight), ..fontdb::Query::default() })
+    }
+
+    pub fn regular(&self, name: &str) -> Option<(Vec<u8>, u32)> {
+        let db = self.lock();
+        let id = Self::best(&db, name, 400)?;
+        db.with_face_data(id, |data, index| (data.to_vec(), index))
+    }
+
+    fn shared(db: &mut fontdb::Database, id: fontdb::ID) -> Option<(FontData, u32, String)> {
+        let name = db.face(id).and_then(|f| f.families.first()).map_or_else(String::new, |(n, _)| n.clone());
+        // SAFETY: the face data maps an installed font file, and the mapping is sound only while no
+        // other process rewrites that file. We accept that, as every font stack that maps system
+        // fonts does. fontdb keeps the mapping alive for as long as the returned Arc lives.
+        let (data, index) = unsafe { db.make_shared_face_data(id) }?;
+        Some((data, index, name))
+    }
+}
+
+pub(crate) enum Source {
+    Bundled,
+    System,
+    Given(Arc<Catalogue>),
+}
+
 pub(crate) struct Fonts {
     pub faces: Vec<Face>,
     bundled: usize,
-    system: Option<fontdb::Database>,
-    system_order: Vec<fontdb::ID>,
+    source: Source,
+    catalogue: Option<Arc<Catalogue>>,
     loaded: HashMap<fontdb::ID, u16>,
     coverage: HashMap<char, Option<u16>>,
-    pub allow_system: bool,
+    chosen: crate::Families,
+    picked: HashMap<(usize, u16), Option<u16>>,
 }
 
 impl Fonts {
     pub fn new(allow_system: bool) -> Self {
+        Self::from(if allow_system { Source::System } else { Source::Bundled })
+    }
+
+    pub fn from(source: Source) -> Self {
         let faces: Vec<Face> = bundled_fonts()
             .iter()
             .map(|font| {
@@ -262,15 +382,73 @@ impl Fonts {
         Fonts {
             bundled: faces.len(),
             faces,
-            system: None,
-            system_order: Vec::new(),
+            source,
+            catalogue: None,
             loaded: HashMap::new(),
             coverage: HashMap::new(),
-            allow_system,
+            chosen: Default::default(),
+            picked: HashMap::new(),
         }
     }
 
-    pub fn face_for(&mut self, c: char, current: Option<u16>) -> Option<u16> {
+    fn catalogue(&mut self) -> Option<Arc<Catalogue>> {
+        if self.catalogue.is_none() {
+            self.catalogue = match &self.source {
+                Source::Bundled => None,
+                Source::System => Some(Catalogue::system()),
+                Source::Given(given) => Some(Arc::clone(given)),
+            };
+        }
+        self.catalogue.clone()
+    }
+
+    pub fn choose(&mut self, chosen: crate::Families) -> bool {
+        if self.chosen == chosen {
+            return false;
+        }
+        self.chosen = chosen;
+        self.picked.clear();
+        true
+    }
+
+    pub fn first(&mut self, family: TypeFamily, weight: f32) -> Option<u16> {
+        let at = family.index();
+        self.chosen[at].as_ref()?;
+        let key = (at, weight.round() as u16);
+        if let Some(&hit) = self.picked.get(&key) {
+            return hit;
+        }
+        let found = self.pick(at, key.1);
+        self.picked.insert(key, found);
+        found
+    }
+
+    fn pick(&mut self, at: usize, weight: u16) -> Option<u16> {
+        let catalogue = self.catalogue()?;
+        let name = self.chosen[at].clone()?;
+        let mut db = catalogue.lock();
+        let id = Catalogue::best(&db, &name, weight)?;
+        self.load(&mut db, id)
+    }
+
+    fn load(&mut self, db: &mut fontdb::Database, id: fontdb::ID) -> Option<u16> {
+        if let Some(&i) = self.loaded.get(&id) {
+            return Some(i);
+        }
+        let (data, index, name) = Catalogue::shared(db, id)?;
+        let face = Face::load(data, index, name)?;
+        self.faces.push(face);
+        let idx = u16::try_from(self.faces.len() - 1).ok()?;
+        self.loaded.insert(id, idx);
+        Some(idx)
+    }
+
+    pub fn face_for(&mut self, c: char, current: Option<u16>, first: Option<u16>) -> Option<u16> {
+        if let Some(first) = first
+            && self.faces[usize::from(first)].covers(c)
+        {
+            return Some(first);
+        }
         if let Some(cur) = current
             && self.faces[usize::from(cur)].covers(c)
         {
@@ -284,8 +462,13 @@ impl Fonts {
         found
     }
 
-    pub fn face_for_cluster(&mut self, cluster: &[char], current: Option<u16>) -> Option<u16> {
+    pub fn face_for_cluster(&mut self, cluster: &[char], current: Option<u16>, first: Option<u16>) -> Option<u16> {
         let all = |f: &Face| f.covers_cluster(cluster);
+        if let Some(first) = first
+            && all(&self.faces[usize::from(first)])
+        {
+            return Some(first);
+        }
         if let Some(cur) = current
             && all(&self.faces[usize::from(cur)])
         {
@@ -295,51 +478,20 @@ impl Fonts {
     }
 
     fn system_face_for(&mut self, cluster: &[char]) -> Option<u16> {
-        if !self.allow_system {
-            return None;
-        }
-        if self.system.is_none() {
-            let mut db = fontdb::Database::new();
-            db.load_system_fonts();
-            let mut order: Vec<(usize, u16, fontdb::ID)> = db
-                .faces()
-                .filter(|f| f.style == fontdb::Style::Normal)
-                .map(|f| {
-                    let rank = f
-                        .families
-                        .iter()
-                        .filter_map(|(name, _)| PREFERRED_FALLBACKS.iter().position(|p| p.eq_ignore_ascii_case(name)))
-                        .min()
-                        .unwrap_or(PREFERRED_FALLBACKS.len());
-                    (rank, f.weight.0.abs_diff(400), f.id)
-                })
-                .collect();
-            order.sort_by_key(|&(rank, weight, _)| (rank, weight));
-            self.system_order = order.into_iter().map(|(_, _, id)| id).collect();
-            self.system = Some(db);
-        }
-        let db = self.system.as_ref()?;
-        let id = self.system_order.iter().copied().find(|id| match self.loaded.get(id) {
+        let catalogue = self.catalogue()?;
+        let mut db = catalogue.lock();
+        let id = catalogue.fallbacks.iter().copied().find(|id| match self.loaded.get(id) {
             Some(&i) => self.faces[usize::from(i)].covers_cluster(cluster),
             None => db.with_face_data(*id, |data, index| FontRef::from_index(data, index).is_ok_and(|f| charmap_covers(&f.charmap(), cluster))).unwrap_or(false),
         })?;
-        if let Some(&i) = self.loaded.get(&id) {
-            return Some(i);
-        }
-        let db = self.system.as_mut()?;
-        let name = db.face(id).and_then(|f| f.families.first()).map_or_else(String::new, |(n, _)| n.clone());
-        // SAFETY: the face data maps an installed system font file, and the mapping is sound only
-        // while no other process rewrites that file. We accept that, as every font stack that maps
-        // system fonts does. fontdb keeps the mapping alive for as long as the returned Arc lives.
-        let (data, index) = unsafe { db.make_shared_face_data(id) }?;
-        let face = Face::load(data, index, name)?;
-        self.faces.push(face);
-        let idx = u16::try_from(self.faces.len() - 1).ok()?;
-        self.loaded.insert(id, idx);
-        Some(idx)
+        self.load(&mut db, id)
     }
 
     pub fn primary(&self) -> &Face {
         &self.faces[0]
+    }
+
+    pub fn face(&self, first: Option<u16>) -> &Face {
+        first.map_or_else(|| self.primary(), |at| &self.faces[usize::from(at)])
     }
 }

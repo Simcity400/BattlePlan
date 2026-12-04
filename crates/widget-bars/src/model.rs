@@ -140,6 +140,17 @@ pub struct Who {
 
 pub const NO_NAME: &str = "The recording holds no name for this row.";
 
+pub fn linked(model: Valid<BarsModel>, detail: &str, offered: impl Fn(&RowKey) -> bool) -> Result<Valid<BarsModel>, Refusal> {
+    let mut model = model.into_model();
+    if let (Some(at), Ok(text)) = (model.rows.column(col::ACTION), Text::new(detail)) {
+        let rows: Vec<usize> = model.rows.rows().iter().enumerate().filter(|(_, row)| offered(&row.key)).map(|(row, _)| row).collect();
+        for row in rows {
+            model.rows.set(row, at, Cell::Text(TextValue::Known(text.clone())));
+        }
+    }
+    Valid::new(model)
+}
+
 impl Who {
     pub fn new(name: TextValue, paint: Paint) -> Self {
         Self { name, paint: Some(paint), art: None }

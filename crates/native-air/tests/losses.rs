@@ -360,6 +360,8 @@ fn losses_breakdown_view_stacks_own_losses_by_cause_and_keeps_unproved_and_unatt
     let m_only = project(&only_opts, h0, &dataset::rows::population(h0), &Beside::NONE, 0).unwrap();
     assert_eq!(bar_keys(&m_only), vec!["MNN#1", "PQQ"]);
     assert!(matches!(bar_cell(&m_only, "PQQ", bars_col::WHOLE), Cell::Value(Value::NotRecorded(_))));
+    assert_eq!(bar_cell(&m_only, "MNN#1", bars_col::ACTION).text().and_then(TextValue::text).map(|t| t.as_str()), Some(losses_view::DETAIL), "a country row with recorded losses opens its loss causes");
+    assert_eq!(bar_cell(&m_only, "PQQ", bars_col::ACTION), &Cell::Empty, "a country without recorded losses opens nothing");
 }
 
 #[test]

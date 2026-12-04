@@ -472,6 +472,7 @@ impl Pages {
         let mut doc = self.document().clone();
         let entry = doc.page_mut(&page).expect("the shown page exists");
         let current = entry.current;
+        let alignment = entry.layout().alignment.clone();
         let clash = entry.layouts.iter().find(|layout| layout.name.to_lowercase() == name.to_lowercase() && (how == SaveAs::New || layout.id != current));
         if let Some(clash) = clash {
             return Outcome::Refused(Refusal(taken(&clash.name)));
@@ -484,7 +485,7 @@ impl Pages {
             }
             SaveAs::New => {
                 let id = LayoutId(entry.layouts.iter().map(|layout| layout.id.0).max().unwrap_or(0) + 1);
-                entry.layouts.push(Layout { id, name: name.clone(), placements: draft });
+                entry.layouts.push(Layout { id, name: name.clone(), placements: draft, alignment });
                 entry.current = id;
             }
         }
@@ -622,9 +623,9 @@ impl Pages {
             (Edit::Editing { panel: Panel::Closed, .. }, PagesEvent::Done) => self.set_edit(Edit::Viewing),
             (Edit::Editing { draft, panel: Panel::Closed | Panel::Naming { .. } }, PagesEvent::Discard) if dirty => self.set_edit(Edit::Editing { draft, panel: Panel::ConfirmDiscard }),
             (Edit::Editing { panel: Panel::Closed, .. }, PagesEvent::Discard) => self.set_edit(Edit::Viewing),
-            (Edit::Editing { draft, panel: Panel::Closed }, PagesEvent::Reset) => self.set_edit(Edit::Editing { draft, panel: Panel::ConfirmReset }),
+            (Edit::Editing { draft, panel: Panel::Closed }, PagesEvent::Reset) if dirty => self.set_edit(Edit::Editing { draft, panel: Panel::ConfirmReset }),
             (Edit::Editing { panel: Panel::ConfirmDiscard, .. }, PagesEvent::Confirm) => self.set_edit(Edit::Viewing),
-            (Edit::Editing { panel: Panel::ConfirmReset, .. }, PagesEvent::Confirm) => {
+            (Edit::Editing { panel: Panel::Closed, .. }, PagesEvent::Reset) | (Edit::Editing { panel: Panel::ConfirmReset, .. }, PagesEvent::Confirm) => {
                 let draft = self.catalogue.defaults(&page);
                 self.new_era(vec![page]);
                 self.set_edit(Edit::Editing { draft, panel: Panel::Closed })
@@ -719,6 +720,7 @@ const PAGES_TABLE: &[Transition] = table! {
     "editing", "picker" => "picking";
     "editing", "remove" => "editing";
     "editing", "reset" => "confirming-reset";
+    "editing", "reset" => "editing";
     "editing", "reset-pages" => "viewing" ["save"];
     "editing", "resize" => "editing";
     "editing", "show" => "editing" ["save"];
@@ -736,7 +738,6 @@ const PAGES_TABLE: &[Transition] = table! {
     "naming", "commit-all" => "viewing" ["save"];
     "confirming-discard", "commit-all" => "viewing" ["save"];
     "confirming-reset", "commit-all" => "viewing" ["save"];
-    "confirming-reset", "commit-all" => "viewing";
     "renaming-page", "commit-all" => "viewing";
     "renaming-page", "commit-all" => "viewing" ["save"];
     "confirming-delete", "commit-all" => "viewing";

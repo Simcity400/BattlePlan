@@ -1,5 +1,6 @@
 pub mod app;
 pub mod bake;
+pub mod compare;
 pub mod country;
 pub mod details;
 pub mod document;
@@ -12,12 +13,14 @@ pub mod leaving;
 pub mod library;
 pub mod machine;
 pub mod map;
+pub mod map_settings;
 pub mod notice;
 pub mod pages;
 pub mod playback;
 pub mod session;
 pub mod settings;
 pub mod snapshot;
+pub mod table;
 pub mod update;
 
 #[cfg(test)]
@@ -27,7 +30,7 @@ mod tests;
 
 pub use machine::{Ignored, Kind, Machine, Outcome, Refusal, Token, Transition};
 
-pub fn tables() -> [(&'static str, &'static [Transition], &'static [&'static str]); 19] {
+pub fn tables() -> [(&'static str, &'static [Transition], &'static [&'static str]); 20] {
     fn of<M: Machine>(name: &'static str) -> (&'static str, &'static [Transition], &'static [&'static str]) {
         (name, M::TABLE, M::RESTING)
     }
@@ -49,6 +52,7 @@ pub fn tables() -> [(&'static str, &'static [Transition], &'static [&'static str
         of::<input::Input>("input"),
         of::<details::Details>("detail windows"),
         of::<map::Map>("map view"),
+        of::<map::PopOut>("pop-out window"),
         of::<notice::Notices>("notices"),
         of::<document::Persisted<session::CampaignNotes>>("campaign notes"),
     ]

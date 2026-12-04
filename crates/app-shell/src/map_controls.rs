@@ -209,6 +209,33 @@ pub fn camera(ui: &mut Ui, kit: &Kit, camera: &Camera, acts: &mut Vec<Act>) {
     });
 }
 
+pub fn popout(ui: &mut Ui, kit: &Kit, app: &app_state::app::App, acts: &mut Vec<Act>) {
+    use crate::components::{self as kit_ui, Kind, Size};
+    use app_state::map::{PopOutEvent, Window};
+    let place = app.map_place();
+    let failed = matches!(app.map().state(), app_state::map::MapView::Failed { .. });
+    ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = kit.c.button_gap;
+        let mut press = |ui: &mut Ui, label: &str, event: AppEvent| {
+            if kit_ui::button(ui, kit, Kind::Secondary, Size::Small, label).clicked() {
+                acts.push(Act::app(event));
+            }
+        };
+        match app.popout().state() {
+            Window::Open { .. } => {
+                if failed && place == Some(MapSurface::PopOut) {
+                    press(ui, crate::map::RESTART, AppEvent::Map(MapSurface::PopOut, MapEvent::Retry));
+                }
+                press(ui, crate::map::NEXT_MONITOR, AppEvent::PopOut(PopOutEvent::NextMonitor));
+                press(ui, crate::map::CLOSE_POP_OUT, AppEvent::PopOut(PopOutEvent::Close));
+            }
+            Window::Opening { .. } => press(ui, crate::map::CLOSE_POP_OUT, AppEvent::PopOut(PopOutEvent::Close)),
+            Window::Closed | Window::Failed { .. } if place == Some(MapSurface::Page) => press(ui, crate::map::POP_OUT, AppEvent::PopOut(PopOutEvent::Open)),
+            Window::Closed | Window::Failed { .. } => {}
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

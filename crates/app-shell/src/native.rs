@@ -48,6 +48,7 @@ pub struct Native {
     withheld: Option<String>,
     tables: recording_facts::Scope,
     lives: Mutex<HashMap<u64, Result<(Arc<Live>, dataset::Facts), String>>>,
+    memberships: Mutex<HashMap<u64, crate::groups::Held>>,
     map: OnceLock<Result<Arc<viewer::embed::on_reader::OnReader>, String>>,
     commands: OnceLock<Arc<recording_facts::commands::Records>>,
 }
@@ -115,7 +116,7 @@ fn branches(reader: &Reader, choices: &Choices) -> Result<Vec<Branch>, String> {
     let mut out = Vec::with_capacity(lines.len());
     for (id, line) in &lines {
         let (first, last) = (line.stretches[0].first, line.stretches[line.stretches.len() - 1].last);
-        let gaps = line.stretches.windows(2).map(|pair| Extent { first: pair[0].last + 1, last: pair[1].first - 1 }).collect();
+        let gaps = line.stretches.windows(2).map(|pair| Extent { first: pair[0].last + 1, last: pair[1].first - 1 }).filter(|gap| gap.first <= gap.last).collect();
         let joins = line
             .joins
             .iter()
@@ -180,7 +181,7 @@ impl Native {
         let tables = recording_facts::Scope::of(recorded.reader());
         let recorded = Arc::new(recorded);
         OPEN.lock().unwrap_or_else(PoisonError::into_inner).push(Arc::downgrade(&recorded));
-        Ok(Opened { native: Native { recorded, choices, main, withheld, tables, lives: Mutex::default(), map: OnceLock::new(), commands: OnceLock::new() }, recording, identity, choices: chosen_runs })
+        Ok(Opened { native: Native { recorded, choices, main, withheld, tables, lives: Mutex::default(), memberships: Mutex::default(), map: OnceLock::new(), commands: OnceLock::new() }, recording, identity, choices: chosen_runs })
     }
 
     pub fn reader(&self) -> &Reader {
@@ -223,8 +224,27 @@ impl Native {
         self.held(branch).map(|(live, _)| live)
     }
 
+    pub fn window_live(&self, branch: u64) -> Result<Arc<Live>, String> {
+        let shared = self.live(branch)?;
+        let on = shared.reader().ok_or(NOT_BAKED)?;
+        let own = Arc::new(OnReader::new(on.reader().clone(), on.line().clone(), on.facts().clone()));
+        Ok(Arc::new(Live::on_reader(own, catalogue::dataset, catalogue::recorded_series)))
+    }
+
     pub fn facts(&self, branch: u64) -> Result<dataset::Facts, String> {
         self.held(branch).map(|(_, facts)| facts)
+    }
+
+    pub fn memberships(&self, branch: u64) -> crate::groups::Held {
+        if let Some(held) = self.memberships.lock().unwrap_or_else(PoisonError::into_inner).get(&branch) {
+            return held.clone();
+        }
+        let facts = self.facts(branch)?;
+        let reader = self.reader().clone();
+        let line = reader.line(branch, &self.choices).map_err(|refused| format!("Couldn’t read the recording’s history {branch}: {refused}"))?;
+        let made: crate::groups::Held = Ok(Arc::new(recording_facts::memberships::memberships(&reader, &line, &facts.tenures, &facts.definitions)));
+        self.memberships.lock().unwrap_or_else(PoisonError::into_inner).insert(branch, made.clone());
+        made
     }
 
     fn held(&self, branch: u64) -> Result<(Arc<Live>, dataset::Facts), String> {

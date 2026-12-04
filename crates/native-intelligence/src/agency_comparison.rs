@@ -1,12 +1,16 @@
 use dataset::State;
-use views::common::{COUNTRIES, FOLLOW};
-use views::table::{Shown, TableLook, table};
+use views::common::{COUNTRIES, FOLLOW, TOP};
+use views::table::{Link, Shown, Subject, TableLook, linked};
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Population, Program, Read, View};
-use widget_core::Direction;
+use widget_core::{Direction, Value};
 use widget_core::model::Valid;
 use widget_table::TableModel;
 
-use crate::agencies::AGENCIES;
+use crate::agencies::{AGENCIES, COUNTRY_ID};
+
+pub const DETAIL: &str = "game:intelligence-agency";
+pub const SUBJECT: &str = "agency:";
+pub const LINK: Link = Link { detail: DETAIL, subject: Subject::Cell(COUNTRY_ID, |cell| cell.value().and_then(Value::exact).and_then(|id| u32::try_from(id.trunc()).ok()).map(|id| format!("{SUBJECT}{id}"))) };
 
 pub const TOP: OptionSpec = OptionSpec { name: "top", label: "Countries shown", kind: OptionKind::Count { min: 1, max: 1_500, default: None } };
 pub const RANK: OptionSpec = OptionSpec {
@@ -43,7 +47,7 @@ fn agencies_table(options: &Options, state: &State, population: &Population, _: 
         "maximum" => &BY_MAXIMUM,
         _ => &TABLE_LOOK,
     };
-    table(look, options, state, population, hour)
+    linked(look, &LINK, options, state, population, hour)
 }
 
 

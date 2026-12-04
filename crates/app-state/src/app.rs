@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use playback_clock::Sample;
@@ -13,11 +13,12 @@ use crate::export::{Export, ExportEffect, ExportEvent, Exporting, Target};
 use crate::files::{FileJobs, FilesEffect, FilesEvent, Job};
 use crate::frame::{Frames, FramesEffect, FramesEvent};
 use crate::input::{Input, InputEffect, InputEvent, Shortcut, Surface};
-use crate::layout::{Catalogue, Change, GridMetrics, PagesDocument, PlacementId, Reads};
+use crate::compare::Compare;
+use crate::layout::{Catalogue, Change, GridMetrics, PagesDocument, PlacementId, Reads, TimeKind, TimeMode};
 use crate::leaving::{Leave, Leaving, LeavingEffect, LeavingEvent, Prompt, Unsaved};
 use crate::library::{Edits, EditsEffect, EditsEvent, Job as EditJob, Library, LibraryEffect, LibraryEvent, Task};
 use crate::machine::{Ignored, Machine, Mint, Outcome, Refusal, Token};
-use crate::map::{Map, MapEffect, MapEvent, MapSurface, Showing};
+use crate::map::{Map, MapEffect, MapEvent, MapSetting, MapSurface, PopOut, PopOutEffect, PopOutEvent, Shows, Showing, ViewerChange, ViewerOptions};
 use crate::notice::{restore, Notice, NoticeEvent, Notices, Restored};
 use crate::pages::{Pages, PagesEffect, PagesEvent};
 use crate::playback::{Playback, PlaybackEvent};
@@ -70,6 +71,8 @@ pub enum AppEvent {
     ChooseJoin { role: Role, segment: String, parent: Option<String> },
     Header(Role, HeaderEvent),
     Map(MapSurface, MapEvent),
+    PopOut(PopOutEvent),
+    MapHere(PlacementId),
     Notice(NoticeEvent),
     Files(FilesEvent),
     Library(LibraryEvent),
@@ -80,6 +83,7 @@ pub enum AppEvent {
     Pages(PagesEvent),
     LayoutsWrite(SaveEvent<PagesDocument>),
     Frames(FramesEvent),
+    Assign(PlacementId, PathBuf),
     ResetWidget(PlacementId),
     ExportOf(Target),
     Export(ExportEvent),
@@ -87,6 +91,7 @@ pub enum AppEvent {
     Leave(Leave),
     Leaving(LeavingEvent),
     Settings(Settings),
+    MapChoice(crate::map_settings::MapScope, crate::map_settings::MapChange),
     FoldersChecked { token: Token, refused: Option<String> },
     SettingsWrite(SaveEvent<Settings>),
     Theme(ThemeEvent),
@@ -105,6 +110,7 @@ pub enum AppEffect {
     Bake(BakeEffect),
     Header(Role, HeaderEffect),
     Map(MapSurface, MapEffect),
+    PopOut(PopOutEffect),
     Files(FilesEffect),
     Library(LibraryEffect),
     Edits(EditsEffect),
@@ -127,6 +133,7 @@ impl AppEvent {
             AppEvent::Campaign(_, event) => event.reply().is_some(),
             AppEvent::Header(_, event) => event.reply().is_some(),
             AppEvent::Map(_, event) => event.reply().is_some(),
+            AppEvent::PopOut(event) => event.reply().is_some(),
             AppEvent::Files(event) => event.reply().is_some(),
             AppEvent::Library(event) => event.reply().is_some(),
             AppEvent::Edits(event) => event.reply().is_some(),
@@ -145,18 +152,18 @@ impl AppEvent {
             AppEvent::Load(_) | AppEvent::Open(_) | AppEvent::Show(_) | AppEvent::Campaign(..) | AppEvent::ChooseJoin { .. } => "campaign",
             AppEvent::Bake(_) | AppEvent::Missing { .. } | AppEvent::RetryBake { .. } | AppEvent::Damaged { .. } => "bake",
             AppEvent::Header(..) => "header country",
-            AppEvent::Map(..) => "map",
+            AppEvent::Map(..) | AppEvent::PopOut(_) | AppEvent::MapHere(_) => "map",
             AppEvent::Notice(_) => "notices",
             AppEvent::Files(_) => "appearance files",
             AppEvent::Library(_) | AppEvent::Edits(_) => "library",
             AppEvent::Note(_) | AppEvent::NotesWrite(_) => "campaign notes",
             AppEvent::Playback(_) => "playback",
             AppEvent::Pages(_) | AppEvent::LayoutsWrite(_) => "pages",
-            AppEvent::Frames(_) | AppEvent::ResetWidget(_) => "widget",
+            AppEvent::Frames(_) | AppEvent::Assign(..) | AppEvent::ResetWidget(_) => "widget",
             AppEvent::ExportOf(_) | AppEvent::Export(_) => "export",
             AppEvent::Update(_) => "update",
             AppEvent::Leave(_) | AppEvent::Leaving(_) => "leaving",
-            AppEvent::Settings(_) | AppEvent::FoldersChecked { .. } | AppEvent::SettingsWrite(_) | AppEvent::Theme(_) => "settings",
+            AppEvent::Settings(_) | AppEvent::MapChoice(..) | AppEvent::FoldersChecked { .. } | AppEvent::SettingsWrite(_) | AppEvent::Theme(_) => "settings",
             AppEvent::Input(_) => "input",
             AppEvent::Details(_) | AppEvent::MapBorrowed(_) => "details",
             AppEvent::Visible(_) => "visibility",
@@ -164,6 +171,13 @@ impl AppEvent {
             AppEvent::Tick(_) => "tick",
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MapWrite {
+    pub status: WriteStatus,
+    pub why: Option<String>,
+    pub unsaved: Vec<crate::map_settings::Choice>,
 }
 
 pub const NOTHING_TO_EXPORT: &str = "Open a campaign to export it.";
@@ -194,7 +208,10 @@ pub struct App {
     details: Details,
     width: u32,
     headers: BTreeMap<Role, (Option<RecordingId>, Header)>,
-    maps: BTreeMap<MapSurface, Map>,
+    map: Map,
+    popout: PopOut,
+    chosen: BTreeMap<crate::layout::PageId, PlacementId>,
+    place: Option<MapSurface>,
     borrowed: bool,
     notices: Notices,
     files: FileJobs,
@@ -205,6 +222,7 @@ pub struct App {
     asked: Option<(Token, Folders)>,
     back: Location,
     resume: Option<(Role, crate::session::Place)>,
+    assigning: Vec<(Role, PlacementId)>,
     mint: Mint,
 }
 
@@ -253,7 +271,10 @@ impl App {
             details: Details::default(),
             width: crate::layout::BREAKPOINTS[0].0,
             headers: BTreeMap::new(),
-            maps: BTreeMap::new(),
+            map: Map::default(),
+            popout: PopOut::default(),
+            chosen: BTreeMap::new(),
+            place: None,
             borrowed: false,
             notices: Notices::new(notices),
             files: FileJobs::default(),
@@ -264,6 +285,7 @@ impl App {
             asked: None,
             back: Location::Map,
             resume: None,
+            assigning: Vec::new(),
             mint: Mint::default(),
         };
         let mut effects = Vec::new();
@@ -425,16 +447,28 @@ impl App {
         self.theme = theme;
     }
 
-    pub fn map(&self, surface: MapSurface) -> Option<&Map> {
-        self.maps.get(&surface)
+    pub fn map(&self) -> &Map {
+        &self.map
+    }
+
+    pub fn popout(&self) -> &PopOut {
+        &self.popout
+    }
+
+    pub fn map_place(&self) -> Option<MapSurface> {
+        self.place
+    }
+
+    pub fn map_shows(&self, surface: MapSurface) -> Shows {
+        match self.place {
+            Some(place) if place == surface => Shows::Live,
+            Some(place) => Shows::Plate { at: place },
+            None => Shows::Nothing,
+        }
     }
 
     pub fn map_borrowed(&self) -> bool {
         self.borrowed
-    }
-
-    pub fn maps(&self) -> impl Iterator<Item = (MapSurface, &Map)> {
-        self.maps.iter().map(|(surface, map)| (*surface, map))
     }
 
     pub fn headers(&self) -> impl Iterator<Item = (Role, &Header)> {
@@ -448,6 +482,60 @@ impl App {
             _ => None,
         };
         crate::map::resolve(&self.settings.value().map, campaign, widget)
+    }
+
+    pub fn map_options(&self, surface: MapSurface) -> ViewerOptions {
+        let kept = self.map.kept().options.clone().unwrap_or_default();
+        let (country, country_slot) = match self.campaigns.shown_role().and_then(|role| self.header(role)).map(Header::asked) {
+            Some(Followed::Country { tag, slot }) => (Some(tag.to_owned()), Some(slot)),
+            Some(Followed::Gone { tag }) => (Some(tag.to_owned()), None),
+            Some(Followed::Player) | None => (None, None),
+        };
+        let observed = self.map.feedback().observed.as_ref().map(|observed| observed.sequence);
+        ViewerOptions { country, country_slot, fog: self.map_toggles(surface).fog, observed, ..kept }
+    }
+
+    fn map_fog(&self, recording: &RecordingId, fog: bool) -> CampaignNotes {
+        self.notes.value().edited(NoteEdit::MapChoice(recording.clone(), crate::map_settings::MapChange::Fog(Some(fog))))
+    }
+
+    pub fn map_scopes(&self, surface: MapSurface) -> crate::map::MapScopes<'_> {
+        let campaign = self.campaigns.shown().and_then(|(recording, _)| self.notes.value().of(&recording.id)).map(|notes| &*notes.map.choices);
+        let tile = match surface {
+            MapSurface::Widget(id) => self.pages.placement(id).map(|placement| &*placement.map.choices),
+            _ => None,
+        };
+        crate::map::MapScopes { global: &self.settings.value().map.choices, campaign, tile }
+    }
+
+    pub fn map_scope(&self, surface: MapSurface) -> Option<crate::map_settings::MapScope> {
+        match surface {
+            MapSurface::Widget(id) => Some(crate::map_settings::MapScope::Tile(id)),
+            MapSurface::Page | MapSurface::PopOut | MapSurface::Battle => self.campaigns.shown().map(|(recording, _)| crate::map_settings::MapScope::Campaign(recording.id.clone())),
+        }
+    }
+
+    pub fn map_write(&self, scope: &crate::map_settings::MapScope) -> MapWrite {
+        use crate::document::Save;
+        use crate::map_settings::MapScope;
+        let unsaved = |value: &crate::map_settings::MapChoices, disk: &crate::map_settings::MapChoices| value.differing(disk);
+        let (status, why, choices) = match scope {
+            MapScope::Global => {
+                let why = match self.settings.state() { Save::Failed { why, .. } => Some(why.clone()), _ => None };
+                (self.settings.status(), why, unsaved(&self.settings.value().map.choices, &self.settings.disk().map.choices))
+            }
+            MapScope::Campaign(recording) => {
+                let why = match self.notes.state() { Save::Failed { why, .. } => Some(why.clone()), _ => None };
+                let of = |notes: &CampaignNotes| notes.of(recording).map(|notes| (*notes.map.choices).clone()).unwrap_or_default();
+                (self.notes.status(), why, unsaved(&of(self.notes.value()), &of(self.notes.disk())))
+            }
+            MapScope::Tile(id) => {
+                let why = match self.layouts.state() { Save::Failed { why, .. } => Some(why.clone()), _ => None };
+                let _ = id;
+                (self.layouts.status(), why, Vec::new())
+            }
+        };
+        MapWrite { status, why, unsaved: choices }
     }
 
     pub fn arrangement(&self) -> crate::layout::Arrangement {
@@ -592,12 +680,19 @@ impl App {
         }
     }
 
-    fn map_shown(&self) -> bool {
-        self.location == Location::Map && self.maps.get(&MapSurface::Page).is_some_and(|map| matches!(map.state(), crate::map::MapView::Ready { .. }))
+    pub fn map_input(&self) -> Option<Surface> {
+        if !matches!(self.map.state(), crate::map::MapView::Ready { .. }) {
+            return None;
+        }
+        match self.place? {
+            MapSurface::Page => Some(Surface::Map(0)),
+            MapSurface::PopOut => Some(Surface::Map(1)),
+            MapSurface::Widget(_) | MapSurface::Battle => None,
+        }
     }
 
     fn follow_grab(&mut self, effects: &mut Vec<AppEffect>) {
-        if !self.map_shown() {
+        if self.input.grab().is_some() && self.input.grab() != self.map_input() {
             effects.extend(self.release_grab());
         }
     }
@@ -607,6 +702,43 @@ impl App {
             Some(surface) => self.input.step(InputEvent::Grab { surface, on: false }).effects().into_iter().map(AppEffect::Input).collect(),
             None => Vec::new(),
         }
+    }
+
+    fn campaigned(&mut self, role: Role, event: CampaignEvent) -> Outcome<AppEffect> {
+        let opened = matches!(event, CampaignEvent::Opened { .. }) && !self.campaigns.slot(role).is_some_and(|slot| matches!(slot.state(), Campaign::Open { following: Some(_), .. }));
+        let chosen = match event {
+            CampaignEvent::ChooseBranch(branch) => Some(branch),
+            _ => None,
+        };
+        let lost = |app: &App| app.campaigns.slot(role).is_some_and(|slot| matches!(slot.state(), Campaign::Open { lost: true, .. }));
+        let (refused, was_lost) = (match &event {
+            CampaignEvent::NotRepointed { why, .. } => Some(why.clone()),
+            _ => None,
+        }, lost(self));
+        let outcome = self.campaigns.step(role, event).map(|effect| AppEffect::Campaign(role, effect));
+        let about = crate::notice::About::Fact(format!("moved {}", role.0));
+        match (refused.filter(|_| outcome.applied()), was_lost, lost(self)) {
+            (Some(why), false, true) => {
+                self.notices.step(NoticeEvent::Raise(Notice { about, text: why, dismissal: crate::notice::Dismissal::ByUser }));
+            }
+            (_, true, false) => {
+                self.notices.step(NoticeEvent::End(about));
+            }
+            _ => {}
+        }
+        if let (Some(branch), true) = (chosen, outcome.applied()) {
+            let Some(id) = self.campaigns.slot(role).and_then(Slot::selection).map(|selection| selection.recording) else { return outcome };
+            let next = self.notes.value().edited(NoteEdit::Branch(id, Some(branch)));
+            let mut effects = outcome.effects();
+            effects.extend(self.notes.step(SaveEvent::Change(next)).effects().into_iter().map(AppEffect::Notes));
+            return Outcome::Applied(effects);
+        }
+        if !(opened && outcome.applied()) {
+            return outcome;
+        }
+        let mut effects = outcome.effects();
+        effects.extend(self.restore(role));
+        Outcome::Applied(effects)
     }
 
     fn route(&mut self, event: AppEvent) -> Outcome<AppEffect> {
@@ -637,42 +769,12 @@ impl App {
                 let hour = self.sample().filter(|_| self.campaigns.shown_role() == Some(role)).map(|sample| sample.hour());
                 self.campaigns.step(role, CampaignEvent::Superseded { revision, hour }).map(|effect| AppEffect::Campaign(role, effect))
             }
-            AppEvent::Campaign(role, event) => {
-                let opened = matches!(event, CampaignEvent::Opened { .. }) && !self.campaigns.slot(role).is_some_and(|slot| matches!(slot.state(), Campaign::Open { following: Some(_), .. }));
-                let chosen = match event {
-                    CampaignEvent::ChooseBranch(branch) => Some(branch),
-                    _ => None,
-                };
-                let lost = |app: &App| app.campaigns.slot(role).is_some_and(|slot| matches!(slot.state(), Campaign::Open { lost: true, .. }));
-                let (refused, was_lost) = (match &event {
-                    CampaignEvent::NotRepointed { why, .. } => Some(why.clone()),
-                    _ => None,
-                }, lost(self));
-                let outcome = self.campaigns.step(role, event).map(|effect| AppEffect::Campaign(role, effect));
-                let about = crate::notice::About::Fact(format!("moved {}", role.0));
-                match (refused.filter(|_| outcome.applied()), was_lost, lost(self)) {
-                    (Some(why), false, true) => {
-                        self.notices.step(NoticeEvent::Raise(Notice { about, text: why, dismissal: crate::notice::Dismissal::ByUser }));
-                    }
-                    (_, true, false) => {
-                        self.notices.step(NoticeEvent::End(about));
-                    }
-                    _ => {}
-                }
-                if let (Some(branch), true) = (chosen, outcome.applied()) {
-                    let Some(id) = self.campaigns.slot(role).and_then(Slot::selection).map(|selection| selection.recording) else { return outcome };
-                    let next = self.notes.value().edited(NoteEdit::Branch(id, Some(branch)));
-                    let mut effects = outcome.effects();
-                    effects.extend(self.notes.step(SaveEvent::Change(next)).effects().into_iter().map(AppEffect::Notes));
-                    return Outcome::Applied(effects);
-                }
-                if !(opened && outcome.applied()) {
-                    return outcome;
-                }
-                let mut effects = outcome.effects();
-                effects.extend(self.restore(role));
-                Outcome::Applied(effects)
+            AppEvent::Campaign(role, event) if crate::machine::Event::reply(&event).is_some() => {
+                let outcome = self.campaigned(role, event);
+                self.assigned(role, outcome)
             }
+            AppEvent::Campaign(role, event) => self.campaigned(role, event),
+            AppEvent::Assign(id, path) => self.assign(id, path),
             AppEvent::ChooseJoin { role, segment, parent } => {
                 let Some((recording, _)) = self.campaigns.slot(role).and_then(Slot::shown) else { return Outcome::refuse(crate::session::NO_CAMPAIGN) };
                 let next = self.notes.value().edited(NoteEdit::Join(recording.id.clone(), segment.clone(), parent.clone()));
@@ -731,27 +833,50 @@ impl App {
                 None if crate::machine::Event::reply(&event).is_some() => Outcome::Ignored(Ignored::Stale),
                 None => Outcome::refuse(crate::session::NO_CAMPAIGN),
             },
-            AppEvent::Map(MapSurface::Page | MapSurface::Widget(_), MapEvent::Open | MapEvent::Close) | AppEvent::Map(MapSurface::Page | MapSurface::Widget(_), MapEvent::NextMonitor) | AppEvent::Map(_, MapEvent::Shows(_)) => Outcome::Ignored(Ignored::NotNow),
-            AppEvent::Map(MapSurface::PopOut, MapEvent::Open) if self.showing().is_none() => Outcome::refuse(NOTHING_TO_POP_OUT),
-            AppEvent::Map(surface, event) => {
-                let mut map = self.maps.get(&surface).cloned().unwrap_or_default();
-                if event == MapEvent::Open {
-                    map.step(MapEvent::Shows(self.showing()));
+            AppEvent::Map(_, MapEvent::Open | MapEvent::Close | MapEvent::Shows(_)) => Outcome::Ignored(Ignored::NotNow),
+            AppEvent::PopOut(PopOutEvent::Open) if self.showing().is_none() => Outcome::refuse(NOTHING_TO_POP_OUT),
+            AppEvent::PopOut(event) => self.popout.step(event).map(AppEffect::PopOut),
+            AppEvent::MapHere(id) => {
+                let on_page = self.location == Location::Analytics && self.map_tiles().contains(&id);
+                if !on_page || self.popout.open() || self.borrowed {
+                    return Outcome::Ignored(Ignored::NotNow);
                 }
-                let notes = match (&event, surface, self.campaigns.shown()) {
-                    (MapEvent::Camera(camera), MapSurface::Page, Some((recording, _))) if camera.aircraft != map.camera().aircraft => Some(self.notes.value().edited(NoteEdit::Aircraft(recording.id.clone(), camera.aircraft.clone()))),
+                let page = self.pages.shown().clone();
+                if self.place == Some(MapSurface::Widget(id)) {
+                    return Outcome::Ignored(Ignored::Unchanged);
+                }
+                self.chosen.insert(page, id);
+                Outcome::none()
+            }
+            AppEvent::Map(_, event) => {
+                let key = self.map_key();
+                let mut map = self.map.clone();
+                let notes = match (&event, self.campaigns.shown()) {
+                    (MapEvent::Camera(camera), Some((recording, _))) if camera.aircraft != map.camera().aircraft => Some(self.notes.value().edited(NoteEdit::Aircraft(recording.id.clone(), camera.aircraft.clone()))),
+                    (MapEvent::Changed { change: ViewerChange::Toggle(MapSetting::Fog), .. }, Some((recording, _))) if matches!(key, MapSurface::Page | MapSurface::PopOut) => Some(self.map_fog(&recording.id, !self.map_toggles(key).fog)),
+                    _ => None,
+                };
+                let observed = match (&event, self.campaigns.shown_role()) {
+                    (MapEvent::Changed { change: ViewerChange::Observe(country), .. }, Some(role)) if matches!(key, MapSurface::Page | MapSurface::PopOut) => Some((role, country.tag.clone(), country.slot)),
                     _ => None,
                 };
                 if let Some(Err(refusal)) = notes.as_ref().map(Document::check) {
                     return Outcome::Refused(refusal);
                 }
-                let outcome = map.step(event).map(|effect| AppEffect::Map(surface, effect));
+                let outcome = map.step(event).map(|effect| AppEffect::Map(key, effect));
                 if outcome.applied() {
-                    self.maps.insert(surface, map);
+                    self.map = map;
                 }
-                match (outcome, notes) {
+                let outcome = match (outcome, notes) {
                     (Outcome::Applied(mut effects), Some(next)) => {
                         effects.extend(self.notes.step(SaveEvent::Change(next)).effects().into_iter().map(AppEffect::Notes));
+                        Outcome::Applied(effects)
+                    }
+                    (outcome, _) => outcome,
+                };
+                match (outcome, observed) {
+                    (Outcome::Applied(mut effects), Some((role, tag, slot))) => {
+                        effects.extend(self.apply(AppEvent::Header(role, HeaderEvent::Pick { tag, slot })).effects());
                         Outcome::Applied(effects)
                     }
                     (outcome, _) => outcome,
@@ -948,6 +1073,18 @@ impl App {
                     (_, outcome) => outcome,
                 }
             }
+            AppEvent::MapChoice(scope, change) => match scope {
+                crate::map_settings::MapScope::Global => {
+                    let mut next = self.settings.value().clone();
+                    match &change {
+                        crate::map_settings::MapChange::Fog(fog) => next.map.fog = fog.unwrap_or(Settings::default().map.fog),
+                        change => next.map.choices = next.map.choices.changed(change),
+                    }
+                    self.settings.step(SaveEvent::Change(next)).map(AppEffect::Settings)
+                }
+                crate::map_settings::MapScope::Campaign(recording) => self.route(AppEvent::Note(NoteEdit::MapChoice(recording, change))),
+                crate::map_settings::MapScope::Tile(id) => self.route(AppEvent::Frames(FramesEvent::Set(id, crate::layout::Change::MapChoice(change)))),
+            },
             AppEvent::FoldersChecked { token, refused } => {
                 let Some((_, folders)) = self.asked.take_if(|(asked, _)| *asked == token) else { return Outcome::Ignored(Ignored::Stale) };
                 if let Some(why) = refused {
@@ -975,7 +1112,7 @@ impl App {
                 Ok(effects) => Outcome::Applied(effects),
                 Err(outcome) => outcome,
             },
-            AppEvent::Input(InputEvent::Grab { on: true, .. }) if !self.map_shown() => Outcome::Ignored(Ignored::NotNow),
+            AppEvent::Input(InputEvent::Grab { on: true, surface }) if self.map_input() != Some(surface) => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Input(event) => {
                 let effects = match self.input.step(event).split() {
                     Ok(effects) => effects,
@@ -1046,6 +1183,87 @@ impl App {
         }
     }
 
+    pub fn compare(&self) -> Option<Compare> {
+        let read = self.pages.placements().iter().filter_map(|placement| match placement.reads {
+            Reads::Role(role) => Some(role),
+            Reads::Shown => None,
+        });
+        self.comparing(read.collect::<BTreeSet<Role>>())
+    }
+
+    pub fn read_by(&self, reads: Reads) -> Option<(&crate::session::Branch, Option<i32>)> {
+        let role = self.role_for(reads);
+        let (_, branch) = self.campaigns.slot(role).and_then(Slot::shown)?;
+        let now = self.sample().and_then(|sample| self.comparing([role])?.hour(role, sample.position));
+        Some((branch, now))
+    }
+
+    fn comparing(&self, roles: impl IntoIterator<Item = Role>) -> Option<Compare> {
+        let (shown, (_, branch)) = (self.campaigns.shown_role()?, self.campaigns.shown()?);
+        let alignment = self.pages.document().page(self.pages.shown()).map(|page| page.layout().alignment.clone()).unwrap_or_default();
+        let compared: Vec<(Role, &crate::session::Branch)> = roles.into_iter().filter_map(|role| self.campaigns.slot(role).and_then(Slot::shown).map(|(_, branch)| (role, branch))).collect();
+        Some(Compare::new(&alignment, (shown, branch), compared))
+    }
+
+    fn carried(&self, id: PlacementId, change: Change) -> Change {
+        let Some(current) = self.pages.placement(id) else { return change };
+        let (reads, time) = match &change {
+            Change::Reads(reads) => (*reads, current.time),
+            Change::Settings(next) if next.time == current.time => (next.reads, next.time),
+            _ => return change,
+        };
+        let (from, to) = (self.role_for(current.reads), self.role_for(reads));
+        if from == to || matches!(time, TimeMode::Follow | TimeMode::Campaign) {
+            return change;
+        }
+        let Some(compare) = self.comparing([from, to]) else { return change };
+        let carried = compare.carry(from, to, time).unwrap_or_else(|| {
+            let times = self.pages.catalogue().view(&current.view).map(|entry| entry.times.clone()).unwrap_or_default();
+            if times.is_empty() || times.contains(&TimeKind::Follow) { TimeMode::Follow } else { TimeMode::Campaign }
+        });
+        let base = match change {
+            Change::Settings(next) => next,
+            _ => current.clone(),
+        };
+        Change::Settings(crate::layout::Placement { reads, time: carried, ..base })
+    }
+
+    fn assign(&mut self, id: PlacementId, path: PathBuf) -> Outcome<AppEffect> {
+        if self.pages.placement(id).is_none() {
+            return Outcome::refuse(crate::pages::NO_WIDGET);
+        }
+        if let Some(role) = self.campaigns.holding(&path) {
+            if let Err(refusal) = self.campaigns.assignable(role) {
+                return Outcome::Refused(refusal);
+            }
+            self.assigning.retain(|(_, placement)| *placement != id);
+            return self.route(AppEvent::Frames(FramesEvent::Set(id, Change::Reads(Reads::Role(role)))));
+        }
+        let (role, outcome) = self.campaigns.load(path);
+        if outcome.applied() {
+            self.assigning.retain(|(_, placement)| *placement != id);
+            self.assigning.push((role, id));
+        }
+        outcome.map(|effect| AppEffect::Campaign(role, effect))
+    }
+
+    fn assigned(&mut self, role: Role, outcome: Outcome<AppEffect>) -> Outcome<AppEffect> {
+        let state = self.campaigns.slot(role).map(Slot::state);
+        if matches!(state, Some(Campaign::Opening { .. })) {
+            return outcome;
+        }
+        let (now, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.assigning).into_iter().partition(|(waiting, _)| *waiting == role);
+        self.assigning = kept;
+        if !matches!(state, Some(Campaign::Open { .. })) || now.is_empty() {
+            return outcome;
+        }
+        let Outcome::Applied(mut effects) = outcome else { return outcome };
+        for (_, id) in now {
+            effects.extend(self.route(AppEvent::Frames(FramesEvent::Set(id, Change::Reads(Reads::Role(role))))).effects());
+        }
+        Outcome::Applied(effects)
+    }
+
     fn themed(&self, event: ThemeEvent) -> Result<(ThemeEditor, Settings), Outcome<AppEffect>> {
         let mut trial = self.theme.clone();
         let effects = trial.step(event).split()?;
@@ -1083,6 +1301,7 @@ impl App {
         self.frames = frames;
         let mut out = Vec::new();
         for FramesEffect::Change(id, change) in effects {
+            let change = self.carried(id, change);
             out.extend(self.paged(PagesEvent::Change(id, change)).effects());
         }
         Outcome::Applied(out)
@@ -1252,6 +1471,7 @@ impl App {
     }
 
     fn released(&mut self, role: Role) {
+        self.assigning.retain(|(waiting, _)| *waiting != role);
         if let Some((held, header)) = self.headers.get_mut(&role) {
             header.step(HeaderEvent::Reset);
             *held = None;
@@ -1280,11 +1500,13 @@ impl App {
         for role in released {
             self.released(role);
         }
-        if self.shown() == before {
+        let axis = self.compare().map(|compare| compare.axis());
+        let same = self.shown() == before;
+        if same && self.playback.extent() == axis {
             return;
         }
-        let followed = match (&before, self.campaigns.shown()) {
-            (Some((id, _, held)), Some((recording, branch))) if *id == recording.id && *held == branch.id && self.playback.sample().is_some_and(|sample| sample.branch == branch.id) => Some(PlaybackEvent::Follow { branch: branch.id, extent: branch.extent }),
+        let followed = match (&before, self.campaigns.shown(), axis) {
+            (Some((id, _, held)), Some((recording, branch)), Some(axis)) if *id == recording.id && *held == branch.id && self.playback.sample().is_some_and(|sample| sample.branch == branch.id) => Some(PlaybackEvent::Follow { branch: branch.id, extent: axis }),
             _ => None,
         };
         if let Some(follow) = followed
@@ -1292,16 +1514,20 @@ impl App {
         {
             return;
         }
-        let event = match self.campaigns.shown() {
-            None => PlaybackEvent::Close,
-            Some((_, branch)) => {
-                let within = |hour: &i32| (branch.extent.first..=branch.extent.last).contains(hour);
+        let event = match (self.campaigns.shown(), axis) {
+            (Some((_, branch)), Some(axis)) => {
+                let within = |hour: &i32| (axis.first..=axis.last).contains(hour);
                 let resumed = self.resume.as_ref().filter(|(role, _)| self.campaigns.shown_role() == Some(*role)).map(|(_, place)| place.hour).filter(within);
                 let held = self.playback.sample().map(|sample| sample.hour()).filter(within);
-                PlaybackEvent::Open { branch: branch.id, extent: branch.extent, at: resumed.or(held).unwrap_or(branch.extent.first) }
+                PlaybackEvent::Open { branch: branch.id, extent: axis, at: resumed.or(held).unwrap_or(branch.extent.first) }
             }
+            _ => PlaybackEvent::Close,
         };
+        let playing = same && self.playback.sample().is_some_and(|sample| sample.playing);
         self.playback.step(event);
+        if playing {
+            self.playback.step(PlaybackEvent::Play);
+        }
     }
 
     fn headed(&mut self, role: Role, outcome: Outcome<HeaderEffect>) -> Outcome<AppEffect> {
@@ -1353,41 +1579,63 @@ impl App {
         }
     }
 
+    fn map_tiles(&self) -> Vec<PlacementId> {
+        let catalogue = self.pages.catalogue();
+        self.pages.placements().iter().filter(|placement| catalogue.view(&placement.view).is_some_and(|entry| entry.map)).map(|placement| placement.id).collect()
+    }
+
+    fn placed(&self) -> Option<MapSurface> {
+        self.campaigns.shown()?;
+        if self.popout.open() {
+            return Some(MapSurface::PopOut);
+        }
+        let in_app = matches!(self.location, Location::Map | Location::Analytics);
+        if in_app && self.borrowed {
+            return Some(MapSurface::Battle);
+        }
+        match self.location {
+            Location::Map => Some(MapSurface::Page),
+            Location::Analytics => {
+                let tiles = self.map_tiles();
+                let chosen = self.chosen.get(self.pages.shown()).filter(|id| tiles.contains(id));
+                chosen.or(tiles.first()).map(|id| MapSurface::Widget(*id))
+            }
+            Location::Settings(_) => None,
+        }
+    }
+
+    fn map_key(&self) -> MapSurface {
+        self.place.unwrap_or(if self.popout.opening() { MapSurface::PopOut } else { MapSurface::Page })
+    }
+
     fn follow_maps(&mut self, effects: &mut Vec<AppEffect>) {
-        let mut wanted = Vec::new();
-        if self.campaigns.shown().is_some() {
-            if self.location == Location::Map || (self.location == Location::Analytics && self.borrowed) {
-                wanted.push(MapSurface::Page);
-            }
-            if self.location == Location::Analytics {
-                let catalogue = self.pages.catalogue();
-                wanted.extend(self.pages.placements().iter().filter(|placement| catalogue.view(&placement.view).is_some_and(|entry| entry.map)).map(|placement| MapSurface::Widget(placement.id)));
-            }
+        let showing = self.showing();
+        if showing.is_none() && !self.popout.closed() {
+            effects.extend(self.popout.step(PopOutEvent::Close).effects().into_iter().map(AppEffect::PopOut));
         }
-        let stale: Vec<MapSurface> = self.maps.iter().filter(|(surface, map)| **surface != MapSurface::PopOut && !map.closed() && !wanted.contains(surface)).map(|(surface, _)| *surface).collect();
-        for surface in stale {
-            let map = self.maps.get_mut(&surface).expect("listed above");
-            effects.extend(map.step(MapEvent::Close).effects().into_iter().map(|effect| AppEffect::Map(surface, effect)));
+        let tiles = self.map_tiles();
+        let page = self.pages.shown().clone();
+        if self.chosen.get(&page).is_some_and(|id| !tiles.contains(id)) {
+            self.chosen.remove(&page);
         }
-        let Some(showing) = self.showing() else { return };
+        let left = self.map_key();
+        self.place = self.placed();
+        let wanted = showing.is_some() && (self.place.is_some() || self.popout.opening());
+        if !wanted {
+            effects.extend(self.map.step(MapEvent::Close).effects().into_iter().map(|effect| AppEffect::Map(left, effect)));
+        }
+        let Some(showing) = showing else { return };
+        let key = self.map_key();
         let aircraft = self.notes.value().of(&showing.recording).and_then(|notes| notes.aircraft.clone());
-        if let Some(page) = self.maps.get_mut(&MapSurface::Page)
-            && !page.same_history(&showing)
-        {
-            page.set_aircraft(aircraft.clone());
+        if !self.map.same_history(&showing) {
+            self.map.set_aircraft(aircraft.clone());
         }
-        for (surface, map) in &mut self.maps {
-            effects.extend(map.step(MapEvent::Shows(Some(showing.clone()))).effects().into_iter().map(|effect| AppEffect::Map(*surface, effect)));
-        }
-        for surface in wanted {
-            let map = self.maps.entry(surface).or_default();
-            if surface == MapSurface::Page {
-                let camera = crate::map::Camera { aircraft: aircraft.clone(), ..map.camera().clone() };
-                effects.extend(map.step(MapEvent::Camera(camera)).effects().into_iter().map(|effect| AppEffect::Map(surface, effect)));
-            }
-            if map.closed() {
-                map.step(MapEvent::Shows(Some(showing.clone())));
-                effects.extend(map.step(MapEvent::Open).effects().into_iter().map(|effect| AppEffect::Map(surface, effect)));
+        effects.extend(self.map.step(MapEvent::Shows(Some(showing))).effects().into_iter().map(|effect| AppEffect::Map(key, effect)));
+        if wanted {
+            let camera = crate::map::Camera { aircraft, ..self.map.camera().clone() };
+            effects.extend(self.map.step(MapEvent::Camera(camera)).effects().into_iter().map(|effect| AppEffect::Map(key, effect)));
+            if self.map.closed() {
+                effects.extend(self.map.step(MapEvent::Open).effects().into_iter().map(|effect| AppEffect::Map(key, effect)));
             }
         }
     }

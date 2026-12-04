@@ -97,16 +97,19 @@ fn remade(effects: &[AppEffect]) -> Token {
 }
 
 fn run_chrome(chrome: &mut Chrome, app: &App, detail: Option<&FailureDetail>, events: Vec<egui::Event>) -> Vec<Act> {
-    let map = app.map(MapSurface::Page).map(|map| map.state().clone());
+    let map = (!app.map().closed()).then(|| app.map().state().clone());
     let empty_art = BTreeMap::new();
     let empty_flags = BTreeMap::new();
     let empty_unavailable = BTreeMap::new();
     let draft_refused = DraftRefused::default();
+    let game = app_shell::map_settings::GameSettings::default();
+    let mods = app_shell::map_mods::Mods::default();
     let shown = Shown {
         app,
         map: map.as_ref(),
         map_refused: None,
         map_loading: false,
+        map_tile: None,
         grid_height: 0.0,
         semantics: &[],
         spots: &[],
@@ -123,12 +126,14 @@ fn run_chrome(chrome: &mut Chrome, app: &App, detail: Option<&FailureDetail>, ev
         announcement: None,
         map_access: None,
         icon_menu: None,
+        fonts: None,
         pointer: None,
         details: &[],
         aircraft: None,
         prepared: None,
         recording: None,
         export: app_shell::export::dialog::Shown::default(),
+        map_inputs: app_shell::map_gear::Inputs { game: &game, countries: &[], mods: &mods },
     };
     chrome.run(&shown, events, [1280, 800], 1.0, 1.0, 1.0 / 60.0, true).acts
 }
@@ -266,7 +271,7 @@ fn toolbar_and_f12_order_and_viewer_escape_stay_synchronised_with_generation_gua
     let mut chrome = offscreen_chrome();
     let (mut app, token, g1) = ready_map_app();
     app.step(AppEvent::Note(NoteEdit::Aircraft(RecordingId("alpha".into()), Some("kestrel".into()))));
-    let g1 = app.map(MapSurface::Page).unwrap().generation().max(g1);
+    let g1 = app.map().generation().max(g1);
 
     let _ = run_chrome(&mut chrome, &app, None, Vec::new());
     assert!(chrome.tree().iter().any(|n| n.role == "Group" && n.label.as_deref() == Some(CAMERA)));
@@ -290,7 +295,7 @@ fn toolbar_and_f12_order_and_viewer_escape_stay_synchronised_with_generation_gua
 
     let stale = app.step(AppEvent::Map(MapSurface::Page, MapEvent::Changed { token, generation: g1, change: ViewerChange::Camera { mode: CameraMode::Map, overlays: false } }));
     assert_eq!(stale, Outcome::Ignored(Ignored::Stale), "old generation viewer report cannot overwrite newer toolbar choice");
-    assert_eq!(app.map(MapSurface::Page).unwrap().camera().mode, CameraMode::Fly);
+    assert_eq!(app.map().camera().mode, CameraMode::Fly);
 
     let _ = run_chrome(&mut chrome, &app, None, Vec::new());
     assert!(chrome.tree().iter().any(|n| n.role == "Group" && n.label.as_deref() == Some(CAMERA_OVERLAYS)));
@@ -298,7 +303,7 @@ fn toolbar_and_f12_order_and_viewer_escape_stay_synchronised_with_generation_gua
 
     let f12 = app.step(AppEvent::Map(MapSurface::Page, MapEvent::Changed { token, generation: g2, change: ViewerChange::Camera { mode: CameraMode::Walk, overlays: false } }));
     assert_eq!(f12, Outcome::none(), "F12 from Fly to Walk updates app-state without echoing Configure back");
-    assert_eq!(app.map(MapSurface::Page).unwrap().camera(), &Camera { mode: CameraMode::Walk, overlays: false, aircraft: Some("kestrel".into()) });
+    assert_eq!(app.map().camera(), &Camera { mode: CameraMode::Walk, overlays: false, aircraft: Some("kestrel".into()) });
 
     let _ = run_chrome(&mut chrome, &app, None, Vec::new());
     let click_overlays = click_node(&chrome, OVERLAYS);
@@ -318,7 +323,7 @@ fn toolbar_and_f12_order_and_viewer_escape_stay_synchronised_with_generation_gua
 
     let escaped = app.step(AppEvent::Map(MapSurface::Page, MapEvent::Changed { token, generation: g3, change: ViewerChange::Camera { mode: CameraMode::Map, overlays: true } }));
     assert_eq!(escaped, Outcome::none(), "viewer Escape back to Map syncs cleanly");
-    assert_eq!(app.map(MapSurface::Page).unwrap().camera(), &Camera { mode: CameraMode::Map, overlays: true, aircraft: Some("kestrel".into()) });
+    assert_eq!(app.map().camera(), &Camera { mode: CameraMode::Map, overlays: true, aircraft: Some("kestrel".into()) });
 
     let _ = run_chrome(&mut chrome, &app, None, Vec::new());
     assert!(button_id(&chrome, OVERLAYS).is_none(), "returning to Map hides Overlays");
@@ -330,7 +335,7 @@ fn camera_mode_and_overlays_work_while_paused_and_while_playing_without_disrupti
     let initial = app.sample().expect("open campaign has a sample");
     assert!(!initial.playing);
 
-    let base_camera = app.map(MapSurface::Page).unwrap().camera().clone();
+    let base_camera = app.map().camera().clone();
     assert!(app.step(AppEvent::Map(MapSurface::Page, MapEvent::Camera(base_camera.with_mode(CameraMode::Fly)))).applied());
     let after_paused = app.sample().unwrap();
     assert!(!after_paused.playing && after_paused.position == initial.position);
@@ -340,9 +345,9 @@ fn camera_mode_and_overlays_work_while_paused_and_while_playing_without_disrupti
     let playing_before = app.sample().unwrap();
     assert!(playing_before.playing && playing_before.position > initial.position);
 
-    let fly = app.map(MapSurface::Page).unwrap().camera().clone();
+    let fly = app.map().camera().clone();
     assert!(app.step(AppEvent::Map(MapSurface::Page, MapEvent::Camera(fly.with_overlays(true)))).applied());
-    let generation = app.map(MapSurface::Page).unwrap().generation();
+    let generation = app.map().generation();
     assert!(app.step(AppEvent::Map(MapSurface::Page, MapEvent::Changed { token, generation, change: ViewerChange::Camera { mode: CameraMode::Walk, overlays: true } })).applied());
     app.step(AppEvent::Tick(0.25));
     let playing_after = app.sample().unwrap();
@@ -352,7 +357,7 @@ fn camera_mode_and_overlays_work_while_paused_and_while_playing_without_disrupti
 #[test]
 fn recapture_succeeds_after_escape_after_popover_refusal_and_after_window_focus_loss() {
     let (mut app, _, _) = ready_map_app();
-    let fly = app.map(MapSurface::Page).unwrap().camera().with_mode(CameraMode::Fly);
+    let fly = app.map().camera().with_mode(CameraMode::Fly);
     app.step(AppEvent::Map(MapSurface::Page, MapEvent::Camera(fly)));
     app.step(AppEvent::Input(InputEvent::Focus(Surface::Map(0))));
 
@@ -398,9 +403,9 @@ fn recapture_succeeds_after_escape_after_popover_refusal_and_after_window_focus_
 fn stale_effects_after_a_page_switch_never_grab_or_clobber_the_map() {
     let mut chrome = offscreen_chrome();
     let (mut app, token, _) = ready_map_app();
-    let fly = app.map(MapSurface::Page).unwrap().camera().with_mode(CameraMode::Fly);
+    let fly = app.map().camera().with_mode(CameraMode::Fly);
     app.step(AppEvent::Map(MapSurface::Page, MapEvent::Camera(fly)));
-    let generation = app.map(MapSurface::Page).unwrap().generation();
+    let generation = app.map().generation();
     app.step(AppEvent::Input(InputEvent::Focus(Surface::Map(0))));
     app.step(AppEvent::Input(InputEvent::Grab { surface: Surface::Map(0), on: true }));
     assert_eq!(app.input().grab(), Some(Surface::Map(0)));
@@ -422,7 +427,7 @@ fn stale_effects_after_a_page_switch_never_grab_or_clobber_the_map() {
         Outcome::Ignored(Ignored::Stale),
         "a stale viewer report after switching pages is refused"
     );
-    assert_eq!(app.map(MapSurface::Page).unwrap().camera().mode, CameraMode::Fly);
+    assert_eq!(app.map().camera().mode, CameraMode::Fly);
 
     let back = app.step(AppEvent::Go(Location::Map)).effects();
     assert!(app.input().grab().is_none(), "returning to Map does not auto-grab");
@@ -442,7 +447,7 @@ fn opening_a_dialog_while_flying_releases_grab_and_closing_allows_recapture() {
     let back = app.step(AppEvent::Go(Location::Map)).effects();
     app.step(AppEvent::Map(MapSurface::Page, MapEvent::Created { token: remade(&back) }));
 
-    let fly = app.map(MapSurface::Page).unwrap().camera().with_mode(CameraMode::Fly);
+    let fly = app.map().camera().with_mode(CameraMode::Fly);
     app.step(AppEvent::Map(MapSurface::Page, MapEvent::Camera(fly)));
     app.step(AppEvent::Input(InputEvent::Focus(Surface::Map(0))));
 
@@ -476,4 +481,167 @@ fn opening_a_dialog_while_flying_releases_grab_and_closing_allows_recapture() {
 
     let cmd = viewer.capture();
     assert_eq!(viewer.reconcile(&mut app, cmd, false, true), vec![AppEffect::Input(InputEffect::Grab(true))], "closing dialogs lets Fly recapture the cursor");
+}
+
+#[test]
+fn the_map_settings_gear_sets_this_campaigns_fog_and_the_map_is_given_it_with_its_other_options() {
+    use app_shell::map_gear::{FOG_OF_WAR, MAP_SETTINGS};
+    use app_state::map::ViewerOptions;
+    use app_state::map_settings::{MapChange, MapScope};
+    let mut chrome = offscreen_chrome();
+    let (mut app, token, generation) = ready_map_app();
+    let picked = ViewerOptions { map_mode: Some("terrain".into()), map_mode_slots: vec!["terrain".into()], ..ViewerOptions::default() };
+    assert!(app.step(AppEvent::Map(MapSurface::Page, MapEvent::Changed { token, generation, change: ViewerChange::Options(picked.clone()) })).applied());
+    assert_eq!(app.map_options(MapSurface::Page), ViewerOptions { fog: true, ..picked.clone() });
+    let _ = run_chrome(&mut chrome, &app, None, Vec::new());
+    let gear = click_node(&chrome, MAP_SETTINGS);
+    let opened = run_chrome(&mut chrome, &app, None, vec![gear]);
+    assert!(opened.is_empty(), "opening the gear changes nothing: {opened:?}");
+    let _ = run_chrome(&mut chrome, &app, None, Vec::new());
+    let fog = chrome.tree().into_iter().find(|node| node.role == "CheckBox" && node.label.as_deref() == Some(FOG_OF_WAR)).map(|node| node.id).expect("the gear offers Fog of war");
+    let click = egui::Event::AccessKitActionRequest(ActionRequest { action: Action::Click, target_tree: TreeId::ROOT, target_node: fog, data: None });
+    let acts = run_chrome(&mut chrome, &app, None, vec![click]);
+    assert!(matches!(&acts[..], [Act::App(event)] if matches!(&**event, AppEvent::MapChoice(MapScope::Campaign(_), MapChange::Fog(Some(false))))), "{acts:?}");
+    apply_acts(&mut app, acts);
+    assert_eq!(app.map_options(MapSurface::Page), ViewerOptions { fog: false, ..picked }, "the campaign's fog reaches the map without resetting its picked mode");
+    assert!(app.settings().value().map.fog, "the setting for every campaign is untouched");
+}
+
+fn node_by_label(chrome: &Chrome, label: &str) -> Option<NodeId> {
+    chrome.tree().into_iter().find(|node| node.label.as_deref() == Some(label) && node.role != "Label").map(|node| node.id)
+}
+
+fn click_label(chrome: &Chrome, label: &str) -> egui::Event {
+    let target_node = node_by_label(chrome, label).unwrap_or_else(|| panic!("missing control {label}"));
+    egui::Event::AccessKitActionRequest(ActionRequest { action: Action::Click, target_tree: TreeId::ROOT, target_node, data: None })
+}
+
+fn map_choices(acts: &[Act]) -> Vec<(app_state::map_settings::MapScope, app_state::map_settings::MapChange)> {
+    acts.iter()
+        .filter_map(|act| match act {
+            Act::App(event) => match &**event {
+                AppEvent::MapChoice(scope, change) => Some((scope.clone(), change.clone())),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_map_gear_opens_this_campaigns_settings_and_its_switches_write_the_campaign_scope() {
+    use app_state::map_settings::{MapChange, MapScope, Switch};
+    let (mut app, _, _) = ready_map_app();
+    app.step(AppEvent::Go(Location::Map));
+    let mut chrome = offscreen_chrome();
+    run_chrome(&mut chrome, &app, None, Vec::new());
+    let opened = click_label(&chrome, app_shell::map_gear::MAP_SETTINGS);
+    run_chrome(&mut chrome, &app, None, vec![opened]);
+    run_chrome(&mut chrome, &app, None, Vec::new());
+    let campaign = MapScope::Campaign(RecordingId("alpha".into()));
+    let fog = click_label(&chrome, app_shell::map_gear::FOG_OF_WAR);
+    let acts = run_chrome(&mut chrome, &app, None, vec![fog]);
+    assert_eq!(map_choices(&acts), vec![(campaign.clone(), MapChange::Fog(Some(false)))], "the gear's fog switch is this campaign's");
+    apply_acts(&mut app, acts);
+    let shadows = click_label(&chrome, "Shadows");
+    let acts = run_chrome(&mut chrome, &app, None, vec![shadows]);
+    assert_eq!(map_choices(&acts), vec![(campaign, MapChange::Switch(Switch::Shadows, Some(false)))]);
+    apply_acts(&mut app, acts);
+    let notes = app.notes().value().of(&RecordingId("alpha".into())).expect("the campaign's notes").map.clone();
+    assert_eq!((notes.fog, notes.choices.switches.get(&Switch::Shadows)), (Some(false), Some(&false)), "the second write kept the first");
+    assert!(app.settings().value().map.choices.switches.is_empty(), "the global scope is untouched");
+}
+
+#[test]
+fn a_map_setting_that_fails_to_save_names_itself_on_the_settings_page_and_try_again_writes_it_again() {
+    use app_state::document::SaveEvent;
+    use app_state::map_settings::{MapChange, MapScope, Switch};
+    let (mut app, _, _) = ready_map_app();
+    app.step(AppEvent::Go(Location::Settings(app_state::app::Section::Graphics)));
+    let mut chrome = offscreen_chrome();
+    run_chrome(&mut chrome, &app, None, Vec::new());
+    let shadows = click_label(&chrome, "Shadows");
+    let acts = run_chrome(&mut chrome, &app, None, vec![shadows]);
+    assert_eq!(map_choices(&acts), vec![(MapScope::Global, MapChange::Switch(Switch::Shadows, Some(false)))]);
+    let token = apply_acts(&mut app, acts)
+        .iter()
+        .find_map(|effect| match effect {
+            AppEffect::Settings(app_state::document::SaveEffect::Write { token, .. }) => Some(*token),
+            _ => None,
+        })
+        .expect("the choice is written");
+    app.step(AppEvent::SettingsWrite(SaveEvent::NotWritten(token, "Access is denied.".into())));
+    run_chrome(&mut chrome, &app, None, Vec::new());
+    assert_eq!(app_shell::map_gear::failure_text(&app.map_write(&MapScope::Global)).as_deref(), Some("Couldn’t save your change to shadows. Access is denied."), "the failure names the setting");
+    let retry = click_node(&chrome, app_shell::chrome::TRY_AGAIN);
+    let acts = run_chrome(&mut chrome, &app, None, vec![retry]);
+    assert!(acts.iter().any(|act| matches!(act, Act::App(event) if **event == AppEvent::SettingsWrite(SaveEvent::Retry))), "Try again writes the settings again");
+}
+
+#[test]
+fn the_playback_strip_mutes_and_unmutes_the_map() {
+    let (mut app, _, _) = ready_map_app();
+    let mut chrome = offscreen_chrome();
+    run_chrome(&mut chrome, &app, None, Vec::new());
+    let mute = click_node(&chrome, app_shell::chrome::MUTE);
+    let acts = run_chrome(&mut chrome, &app, None, vec![mute]);
+    apply_acts(&mut app, acts);
+    assert!(app.settings().value().map.muted, "the map is muted");
+    run_chrome(&mut chrome, &app, None, Vec::new());
+    let unmute = click_node(&chrome, app_shell::chrome::UNMUTE);
+    let acts = run_chrome(&mut chrome, &app, None, vec![unmute]);
+    apply_acts(&mut app, acts);
+    assert!(!app.settings().value().map.muted);
+}
+
+fn labelled(chrome: &Chrome, text: &str) -> bool {
+    chrome.tree().iter().any(|node| node.label.as_deref() == Some(text) || node.value.as_deref() == Some(text))
+}
+
+#[test]
+fn the_map_page_pop_out_controls_open_move_retry_restart_and_bring_back_the_one_map_and_the_page_reads_as_a_plate() {
+    use app_shell::map::{BRING_BACK, CLOSE_POP_OUT, IN_POPOUT, NEXT_MONITOR, NOT_MOVED, POP_OUT, RESTART};
+    use app_state::map::{PopOutEffect, PopOutEvent};
+    let (mut app, map, _) = ready_map_app();
+    let mut chrome = offscreen_chrome();
+    run_chrome(&mut chrome, &app, None, Vec::new());
+    assert!(button_id(&chrome, NEXT_MONITOR).is_none() && button_id(&chrome, CLOSE_POP_OUT).is_none(), "no pop-out controls before there is a pop-out");
+    let click = click_node(&chrome, POP_OUT);
+    let acts = run_chrome(&mut chrome, &app, None, vec![click]);
+    let effects = apply_acts(&mut app, acts);
+    let token = effects.iter().find_map(|e| match e { AppEffect::PopOut(PopOutEffect::Make { token }) => Some(*token), _ => None }).unwrap_or_else(|| panic!("Pop out map asks for the window: {effects:?}"));
+    assert!(!effects.iter().any(|e| matches!(e, AppEffect::Map(_, MapEffect::Create { .. }))), "popping out makes no second map: {effects:?}");
+    app.step(AppEvent::PopOut(PopOutEvent::Made { token }));
+    run_chrome(&mut chrome, &app, None, Vec::new());
+    assert!(labelled(&chrome, IN_POPOUT), "the Map page names where the map is");
+    assert!(button_id(&chrome, BRING_BACK).is_some(), "with its one control");
+    assert!(button_id(&chrome, FLY).is_some(), "the camera control targets the one map, now in the pop-out");
+    let click = click_node(&chrome, FLY);
+    let acts = run_chrome(&mut chrome, &app, None, vec![click]);
+    let flying = apply_acts(&mut app, acts);
+    assert!(flying.iter().any(|e| matches!(e, AppEffect::Map(_, MapEffect::Configure { camera, .. }) if camera.mode == CameraMode::Fly)), "{flying:?}");
+    let click = click_node(&chrome, NEXT_MONITOR);
+    let acts = run_chrome(&mut chrome, &app, None, vec![click]);
+    assert_eq!(apply_acts(&mut app, acts), [AppEffect::PopOut(PopOutEffect::NextMonitor { token })]);
+    app.step(AppEvent::PopOut(PopOutEvent::NotMoved { token, why: "Only one monitor is connected.".into() }));
+    run_chrome(&mut chrome, &app, None, Vec::new());
+    assert!(chrome.tree().iter().any(|node| node.label.as_deref().or(node.value.as_deref()).is_some_and(|text| text.starts_with(NOT_MOVED))), "the refused move is named");
+    let click = click_node(&chrome, app_shell::chrome::TRY_AGAIN);
+    let acts = run_chrome(&mut chrome, &app, None, vec![click]);
+    assert_eq!(apply_acts(&mut app, acts), [AppEffect::PopOut(PopOutEffect::NextMonitor { token })], "and retried");
+    app.step(AppEvent::PopOut(PopOutEvent::Moved { token }));
+    app.step(AppEvent::Map(MapSurface::PopOut, MapEvent::Stopped { token: map, why: "Lost.".into() }));
+    run_chrome(&mut chrome, &app, None, Vec::new());
+    let click = click_node(&chrome, RESTART);
+    let acts = run_chrome(&mut chrome, &app, None, vec![click]);
+    let restarted = apply_acts(&mut app, acts);
+    assert_eq!(restarted.iter().filter(|e| matches!(e, AppEffect::Map(_, MapEffect::Create { .. }))).count(), 1, "Restart map makes the one map again: {restarted:?}");
+    run_chrome(&mut chrome, &app, None, Vec::new());
+    let click = click_node(&chrome, BRING_BACK);
+    let acts = run_chrome(&mut chrome, &app, None, vec![click]);
+    let back = apply_acts(&mut app, acts);
+    assert!(back.contains(&AppEffect::PopOut(PopOutEffect::Drop { token })), "{back:?}");
+    assert_eq!(app.map_place(), Some(MapSurface::Page));
+    run_chrome(&mut chrome, &app, None, Vec::new());
+    assert!(!labelled(&chrome, IN_POPOUT) && button_id(&chrome, POP_OUT).is_some(), "the map plays on the Map page again");
 }

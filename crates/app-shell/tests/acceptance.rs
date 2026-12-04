@@ -475,7 +475,7 @@ fn a_device_lost_while_hidden_is_noticed_before_the_frame_is_skipped_and_the_win
     let lost = run.snapshot("lost.json");
     assert_eq!(lost["frames"]["deviceLosses"], 1, "the loss is handled while the window is hidden");
     assert!(notices(&lost).iter().any(|text| text.contains("graphics device was lost")));
-    assert_ne!(lost["app"]["maps"][0]["state"], "ready", "the map made on the lost device is gone: {:#}", lost["app"]["maps"]);
+    assert_ne!(lost["app"]["map"]["state"], "ready", "the map made on the lost device is gone: {:#}", lost["app"]["map"]);
     assert!(end["frames"]["drawn"].as_u64().unwrap() > lost["frames"]["drawn"].as_u64().unwrap(), "frames are drawn again on the new device");
     assert!(!end["dashboard"]["widgets"].as_array().unwrap().is_empty());
 }
@@ -487,10 +487,48 @@ fn a_map_that_cannot_open_is_a_named_failure_with_a_retry_and_the_dashboard_carr
     let steps = script([vec![app(json!({ "Load": recording })), json!("settle"), app(json!({ "Go": "Map" })), json!({ "until": { "label": app_shell::chrome::TRY_AGAIN, "frames": 6000 } }), json!({ "snapshot": run.path("map.json") }), json!({ "press": app_shell::chrome::TRY_AGAIN }), frames(3), json!({ "snapshot": run.path("retried.json") })], opened(&recording)]);
     let end = run.play(steps, &["--game", &run.path("no-game"), "--user", &run.path("no-user")]);
     let map = run.snapshot("map.json");
-    assert_eq!(map["app"]["maps"][0]["state"], "failed", "{:#}", map["app"]["maps"]);
+    assert_eq!(map["app"]["map"]["state"], "failed", "{:#}", map["app"]["map"]);
     assert!(labels(&map).iter().any(|label| label == app_shell::chrome::TRY_AGAIN));
     assert_eq!(run.snapshot("retried.json")["map"]["opened"], 2, "pressing Try again makes the map again");
     assert!(!end["dashboard"]["widgets"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn the_one_map_moves_into_the_pop_out_and_a_map_tile_and_every_other_place_reads_as_a_plate_with_one_control() {
+    use app_shell::map::{BRING_BACK, IN_POPOUT, IN_TILE, POPOUT_STOPPED, SHOW_HERE};
+    let run = Run::new("popout");
+    let recording = run.recording("campaign");
+    let tile = || vec![app(json!({ "Pages": "Edit" })), app(json!({ "Pages": "Picker" })), app(json!({ "Pages": { "Add": { "kind": "map", "view": "default" } } })), app(json!({ "Pages": "Back" })), app(json!({ "Pages": "Done" })), app(json!({ "Pages": { "Save": "Update" } })), frames(3)];
+    let steps = script([
+        opened(&recording),
+        vec![app(json!({ "Go": "Map" })), frames(2), app(json!({ "PopOut": "Open" })), frames(3), json!({ "snapshot": run.path("popped.json") })],
+        vec![app(json!({ "Go": "Analytics" })), app(json!({ "Pages": "AddPage" })), frames(1), app(json!({ "Pages": "Back" })), frames(1)],
+        tile(),
+        vec![json!({ "snapshot": run.path("tile.json") }), json!({ "a11y-click": BRING_BACK }), frames(3), json!({ "snapshot": run.path("back.json") })],
+        tile(),
+        vec![json!({ "snapshot": run.path("two.json") }), app(json!({ "PopOut": "Open" })), frames(3), json!("popout-lost"), frames(3), json!({ "snapshot": run.path("lost.json") })],
+    ]);
+    let end = run.play(steps, &["--game", &run.path("no-game"), "--user", &run.path("no-user")]);
+    let popped = run.snapshot("popped.json");
+    assert_eq!((popped["app"]["popout"]["state"].as_str(), popped["map"]["place"].as_str()), (Some("open"), Some("PopOut")), "{:#}", popped["app"]["popout"]);
+    assert!(popped["map"]["popoutDrawn"].as_u64().unwrap() > 0, "the pop-out window is drawn on the app's one device");
+    let page = labels(&popped);
+    assert!(page.iter().any(|label| label == IN_POPOUT) && page.iter().any(|label| label == BRING_BACK), "the Map page reads where the map is and offers one control: {page:?}");
+    let tiled = run.snapshot("tile.json");
+    assert_eq!(tiled["map"]["place"].as_str(), Some("PopOut"), "a tile does not take the map from the pop-out");
+    let read = labels(&tiled);
+    assert!(read.iter().any(|label| label == IN_POPOUT) && read.iter().any(|label| label == BRING_BACK), "the tile's plate reads where the map is, with its one control: {read:?}");
+    let back = run.snapshot("back.json");
+    assert_eq!(back["app"]["popout"]["state"].as_str(), Some("closed"), "Bring map back, pressed through the accessibility tree, closes the pop-out");
+    assert!(back["map"]["place"].as_str().is_some_and(|place| place.starts_with("Widget")), "{:#}", back["map"]);
+    let two = labels(&run.snapshot("two.json"));
+    assert!(two.iter().any(|label| label == IN_TILE) && two.iter().any(|label| label == SHOW_HERE), "a second map tile shows the plate, never refused: {two:?}");
+    let lost = run.snapshot("lost.json");
+    assert_eq!(lost["app"]["popout"]["state"].as_str(), Some("failed"));
+    assert!(lost["map"]["place"].as_str().is_some_and(|place| place.starts_with("Widget")), "a lost pop-out gives the map back: {:#}", lost["map"]);
+    assert!(labels(&lost).iter().any(|label| label.starts_with(POPOUT_STOPPED)), "the lost window is named with a retry");
+    assert_eq!(end["map"]["opened"], popped["map"]["opened"], "no move after the map reached the Map page opened another map: {:#}", end["map"]);
+    assert_eq!((end["resources"]["readers"].as_u64(), end["resources"]["readersOpened"].as_u64()), (Some(1), Some(1)), "and the one reader: {:#}", end["resources"]);
 }
 
 fn relative_files(root: &Path) -> Vec<String> {
@@ -1460,13 +1498,16 @@ fn discarding_and_resetting_an_edited_layout_ask_first() {
     let steps = script([
         opened(&recording),
         vec![json!({ "press": EDIT }), frames(2), json!({ "press": format!("{MOVE_OR_RESIZE} “{title}”") }), frames(2), json!({ "key": { "name": "ArrowDown", "shift": true } }), frames(2), json!({ "press": DISCARD }), frames(2), json!({ "snapshot": run.path("asking.json") }), json!({ "press": CONFIRM_DISCARD }), frames(2), json!({ "snapshot": run.path("discarded.json") })],
-        vec![json!({ "press": EDIT }), frames(2), json!({ "press": RESET }), frames(2), json!({ "snapshot": run.path("reset.json") }), json!({ "press": CONFIRM_RESET }), frames(2), json!({ "press": DISCARD }), frames(2)],
+        vec![json!({ "press": EDIT }), frames(2), json!({ "press": format!("{MOVE_OR_RESIZE} “{title}”") }), frames(2), json!({ "key": { "name": "ArrowDown", "shift": true } }), frames(2), json!({ "press": RESET }), frames(2), json!({ "snapshot": run.path("reset.json") }), json!({ "press": CONFIRM_RESET }), frames(2), json!({ "press": DISCARD }), frames(2), json!({ "press": CONFIRM_DISCARD }), frames(2)],
+        vec![json!({ "press": EDIT }), frames(2), json!({ "press": RESET }), frames(2), json!({ "snapshot": run.path("reset-clean.json") }), json!({ "press": DISCARD }), frames(2), json!({ "press": CONFIRM_DISCARD }), frames(2)],
     ]);
     let end = run.play(steps, &[]);
     assert_eq!(run.snapshot("asking.json")["app"]["page"]["state"], "confirming-discard");
     let discarded = run.snapshot("discarded.json");
     assert_eq!(discarded["app"]["page"]["state"], "viewing");
     assert_eq!(discarded["app"]["page"]["widgets"], probe["app"]["page"]["widgets"], "nothing moved");
+    let clean = run.snapshot("reset-clean.json");
+    assert_eq!((&clean["app"]["page"]["state"], &clean["app"]["page"]["unsaved"]), (&json!("editing"), &json!(true)), "with nothing unsaved a reset happens without asking");
     assert_eq!(run.snapshot("reset.json")["app"]["page"]["state"], "confirming-reset");
     assert_ne!(end["app"]["page"]["state"], "editing", "{:#}", end["app"]["page"]["state"]);
 }
@@ -1770,7 +1811,170 @@ fn assigned_widget_reads_its_own_campaign() {
     assert_eq!(shown["reason"], app_shell::dashboard::ASSIGNED, "and says why: {shown:#}");
     assert!(shown["semantics"].as_array().unwrap().iter().any(|node| node["name"] == app_shell::dashboard::ASSIGNED), "in plain words on the tile: {shown:#}");
     assert_eq!(shown["requests"], Value::Null, "it asks nothing of the shown campaign");
-    assert!(find(&end, app_shell::arrange::READS).is_none(), "the control that saves a choice the app cannot honour is not offered");
+    assert!(find(&end, &app_shell::popovers::campaign_control(&format!("Campaign 1 {}", app_shell::popovers::NOT_LOADED))).is_some(), "the widget's campaign chooser names the campaign it reads, which is not loaded");
+}
+
+fn native_sessions(run: &Run, name: &str, campaign: &[u8], sessions: &[(std::ops::Range<i32>, i64)]) -> String {
+    let path = run.dir.join(format!("{name}.battleplan"));
+    dashboard_base::test_fixtures::bakeable_native_loads(&path, campaign, sessions);
+    path.to_string_lossy().into_owned()
+}
+
+fn settled(name: String) -> Vec<Value> {
+    vec![frames(1), json!("settle"), frames(1), json!("settle"), frames(1), json!({ "snapshot": name })]
+}
+
+fn seek(hour: i64) -> Value {
+    app(json!({ "Playback": { "Seek": hour } }))
+}
+
+fn values(snapshot: &Value, placement: u64) -> Vec<(String, String)> {
+    sorted(&widget(snapshot, placement)["semantics"].as_array().unwrap().iter().filter_map(|node| Some((node["name"].as_str()?.to_owned(), node["value"].as_str()?.to_owned()))).collect::<Vec<_>>())
+}
+
+const COMPARED: u64 = 8;
+const SECOND: &[u8] = b"compared-campaign";
+
+fn compared_document(alignment: app_state::compare::Alignment) -> app_state::layout::PagesDocument {
+    use app_state::layout::{PageId, Reads};
+    use app_state::session::Role;
+    let mut document = fixture::document();
+    document.pages[0].layouts[0].placements[7].reads = Reads::Role(Role(1));
+    document.pages[0].layouts[0].alignment = alignment;
+    let mut other = document.pages[0].clone();
+    other.id = PageId("second".into());
+    other.label = "Second".into();
+    let mut beside = fixture::placement(7, 1, fixture::cell(0));
+    beside.reads = Reads::Role(Role(1));
+    other.layouts[0].placements = vec![beside];
+    document.pages.push(other);
+    document
+}
+
+fn alone(run: &Run, recording: &str, hours: &[i64]) -> Vec<Value> {
+    fixture::install(run);
+    let mut steps = vec![opened(recording)];
+    for hour in hours {
+        steps.push(vec![seek(*hour)]);
+        steps.push(settled(run.path(&format!("alone-{hour}.json"))));
+    }
+    run.play(script(steps), &[]);
+    hours.iter().map(|hour| run.snapshot(&format!("alone-{hour}.json"))).collect()
+}
+
+#[test]
+fn a_widget_reads_a_second_campaign_at_the_same_date_on_one_clock_and_each_recording_keeps_one_reader() {
+    let run = Run::new("compared");
+    let first = native_recording(&run, "first");
+    let second = native_sessions(&run, "second", SECOND, &[(24..60, 0), (70..96, 1)]);
+    let reference = alone(&run, &second, &[30, 65, 80]);
+    pages_file(&run, &compared_document(app_state::compare::Alignment::Calendar));
+    let steps = script([
+        opened(&first),
+        vec![app(json!({ "Load": second }))],
+        settled(run.path("start.json")),
+        vec![seek(30)],
+        settled(run.path("thirty.json")),
+        vec![seek(65)],
+        settled(run.path("gap.json")),
+        vec![seek(80)],
+        settled(run.path("eighty.json")),
+        vec![app(json!({ "Pages": { "Show": "second" } }))],
+        settled(run.path("page.json")),
+        vec![app(json!({ "Pages": { "Show": "fixture" } })), app(json!({ "Campaign": [1, "Close"] }))],
+        settled(run.path("closed.json")),
+        vec![app(json!({ "Load": second }))],
+        settled(run.path("again.json")),
+    ]);
+    run.play(steps, &[]);
+    let start = run.snapshot("start.json");
+    assert_eq!(start["app"]["campaigns"].as_array().unwrap().len(), 2);
+    assert_eq!(start["app"]["shown"]["role"], 0, "loading the second campaign leaves the first one shown: {:#}", start["app"]["shown"]);
+    assert_eq!(extent(&start), (0, 95), "the clock spans the shown campaign and the campaign the page reads");
+    let at_start = widget(&start, COMPARED);
+    assert_eq!((at_start["campaign"].as_u64(), at_start["body"].as_str(), at_start["reason"].as_str()), (Some(1), Some("unavailable"), Some(widget_core::missing::DASH)), "before the second recording began its widget shows a dash: {at_start:#}");
+    assert_eq!(at_start["requests"], 0, "and asks nothing: {at_start:#}");
+    for shot in [&start, &run.snapshot("thirty.json"), &run.snapshot("eighty.json"), &run.snapshot("page.json")] {
+        assert_eq!(shot["resources"]["readers"], 2);
+        assert_eq!(shot["resources"]["recordingReaders"], 2, "one reader per recording, however many widgets and pages read it");
+    }
+    let thirty = run.snapshot("thirty.json");
+    let read = widget(&thirty, COMPARED);
+    assert_eq!(read["body"], "picture", "{read:#}");
+    assert!(read["requests"].as_u64().unwrap() > 0);
+    assert_eq!(values(&thirty, COMPARED), values(&reference[0], COMPARED), "the compared widget shows the second recording's values at the same date, as it shows when that campaign is the shown one");
+    assert_eq!(widget(&thirty, 4)["body"], "picture", "the shown campaign's widgets read their own recording at that date");
+    let gap = run.snapshot("gap.json");
+    let named = |shot: &Value| widget(shot, COMPARED)["semantics"].as_array().unwrap().iter().filter_map(|node| node["name"].as_str().map(str::to_owned)).collect::<Vec<_>>();
+    assert_eq!(named(&gap), named(&reference[1]), "inside the second recording's gap its widget reads what that recording reads there when shown");
+    assert!(widget(&thirty, COMPARED)["body"] != widget(&gap, COMPARED)["body"] || values(&thirty, COMPARED) != values(&gap, COMPARED), "the gap hour is not drawn as the recorded hour before it");
+    assert_eq!(widget(&gap, COMPARED)["body"], widget(&reference[1], COMPARED)["body"], "inside the second recording's gap the compared widget shows what that recording shows there: {:#}", widget(&gap, COMPARED));
+    assert_eq!(values(&gap, COMPARED), values(&reference[1], COMPARED));
+    let eighty = run.snapshot("eighty.json");
+    assert_eq!(values(&eighty, COMPARED), values(&reference[2], COMPARED));
+    let beyond = widget(&eighty, 4);
+    assert_eq!((beyond["body"].as_str(), beyond["reason"].as_str()), (Some("unavailable"), Some(widget_core::missing::DASH)), "after the shown recording ended its own widgets show a dash: {beyond:#}");
+    let held: Vec<&Value> = thirty["resources"]["recordingMemory"].as_array().unwrap().iter().filter(|memory| memory["role"] == 1).collect();
+    let [memory] = held[..] else { panic!("the second recording's reader reports what it holds: {:#}", thirty["resources"]["recordingMemory"]) };
+    let n = |key: &str| memory[key].as_u64().unwrap();
+    assert_eq!((n("cacheCap"), n("materialisedCap")), (48 << 20, 31 << 20), "the second reader is held to the assigned caps");
+    assert!(n("cache") <= n("cacheCap") && n("materialised") <= n("materialisedCap"), "{memory:#}");
+    let bound = n("directory") + n("cacheCap") + n("materialisedCap") + n("lexicons") + n("facts") + n("marks");
+    assert!(bound <= 132_000_000, "a second campaign holds at most about 132 MB: {bound} ({memory:#})");
+    let page = run.snapshot("page.json");
+    assert_eq!(page["resources"]["dashboardParts"], json!([{ "role": 1, "sources": 1 }]), "the second page's widget reads the second campaign through its own part");
+    assert_eq!(widget(&page, 1)["campaign"], 1);
+    let closed = run.snapshot("closed.json");
+    let gone = widget(&closed, COMPARED);
+    assert_eq!((gone["body"].as_str(), gone["reason"].as_str()), (Some("unavailable"), Some(app_shell::dashboard::ASSIGNED)), "an unloaded campaign's widget shows the existing assigned state: {gone:#}");
+    assert_eq!(closed["resources"]["recordingReaders"], 1);
+    assert_eq!(extent(&closed), (0, 47), "and leaves the clock");
+    let again = run.snapshot("again.json");
+    assert_eq!(widget(&again, COMPARED)["campaign"], 1, "loaded again, the widget reads it again");
+    assert_eq!(again["resources"]["recordingReaders"], 2);
+}
+
+#[test]
+fn a_stored_layout_with_anchors_aligns_the_second_campaign_at_its_anchor() {
+    use std::collections::BTreeMap;
+    use app_state::session::Role;
+    let run = Run::new("anchored");
+    let first = native_recording(&run, "first");
+    let second = native_sessions(&run, "second", SECOND, &[(24..96, 0)]);
+    let reference = alone(&run, &second, &[24, 30]);
+    pages_file(&run, &compared_document(app_state::compare::Alignment::Anchors(BTreeMap::from([(Role(0), 0), (Role(1), 0)]))));
+    let steps = script([opened(&first), vec![app(json!({ "Load": second }))], settled(run.path("anchored.json")), vec![seek(6)], settled(run.path("six.json"))]);
+    run.play(steps, &[]);
+    let anchored = run.snapshot("anchored.json");
+    assert_eq!(extent(&anchored), (0, 71), "the second campaign sits on the clock from its anchor");
+    assert_eq!(widget(&anchored, COMPARED)["body"], "picture");
+    assert_eq!(values(&anchored, COMPARED), values(&reference[0], COMPARED), "at the first campaign's start the second is read at its own start");
+    assert_eq!(values(&run.snapshot("six.json"), COMPARED), values(&reference[1], COMPARED), "six hours later both have moved six hours");
+}
+
+#[test]
+fn the_campaign_chooser_assigns_an_open_campaign_and_opens_a_library_recording_without_showing_it() {
+    use app_shell::popovers::{DEFAULT_CAMPAIGN, campaign_control};
+    let run = Run::new("chooser");
+    let folder = run.dir.join("library");
+    std::fs::create_dir_all(&folder).unwrap();
+    let first = folder.join("first.battleplan");
+    dashboard_base::test_fixtures::bakeable_native_recording(&first, dashboard_core::test_fixtures::CAMPAIGN, 48);
+    dashboard_base::test_fixtures::bakeable_native_loads(&folder.join("second.battleplan"), SECOND, &[(0..96, 0)]);
+    fixture::install(&run);
+    let lib = folder.to_string_lossy().into_owned();
+    let open = app(json!({ "Frames": { "Open": [COMPARED, "Settings"] } }));
+    let choose = |label: &str, then: &str| vec![open.clone(), frames(2), json!({ "press": campaign_control(DEFAULT_CAMPAIGN) }), frames(2), json!({ "snapshot": run.path(&format!("{then}-menu.json")) }), json!({ "press": label }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path(&format!("{then}.json")) })];
+    let steps = script([opened(&first.to_string_lossy()), choose("second", "library")]);
+    run.play(steps, &["--library", &lib]);
+    let menu = run.snapshot("library-menu.json");
+    assert!(find(&menu, DEFAULT_CAMPAIGN).is_some(), "the chooser lists the default campaign: {:?}", labels(&menu));
+    assert!(find(&menu, "second").is_some(), "and the library's recordings that are not open");
+    let chosen = run.snapshot("library.json");
+    assert_eq!(chosen["app"]["campaigns"].as_array().unwrap().len(), 2, "choosing a library recording opens it");
+    assert_eq!(chosen["app"]["shown"]["role"], 0, "without showing it");
+    assert_eq!(widget(&chosen, COMPARED)["campaign"], 1, "and the widget reads it: {:#}", widget(&chosen, COMPARED));
+    assert_eq!(chosen["resources"]["recordingReaders"], 2);
 }
 
 fn alive(pid: u64) -> bool {
@@ -2558,7 +2762,7 @@ fn glass_radius_and_chart_motion_restyle_the_app_in_those_values_and_nothing_els
     let end = run.play(script([vec![frames(1), app(json!({ "Settings": changed })), frames(2)]]), &[]);
     let settings: Settings = serde_json::from_value(end["documents"]["settings"].clone()).unwrap();
     assert_eq!((settings.appearance.glass, settings.appearance.radius, settings.appearance.chart_motion), (92.0, 12.0, ChartMotion::Cinematic));
-    assert_ne!(app_shell::style::Look::of(&settings, true, 1.0), app_shell::style::Look::of(&defaults, true, 1.0), "the change restyles the window");
+    assert_ne!(app_shell::style::Look::of(&settings, (true, false), 1.0), app_shell::style::Look::of(&defaults, (true, false), 1.0), "the change restyles the window");
 
     let styled = resolved(&settings);
     let (panel, was) = (styled.glass(GlassTier::Full, GlassSurface::Panel), plain.glass(GlassTier::Full, GlassSurface::Panel));
@@ -2663,8 +2867,10 @@ fn every_default_page_has_its_every_widget_test_and_the_pages_together_hold_ever
     let catalogue = app_shell::catalogue::build();
     let pages: Vec<&str> = catalogue.pages.iter().map(|page| page.id.0.as_str()).collect();
     assert_eq!(pages, EVERY_WIDGET_PAGES, "each default page has its own `every_widget_on!` test, in the catalogue's order");
-    let missing: Vec<String> = catalogue.views.iter().filter(|entry| !catalogue.pages.iter().any(|page| page.views.iter().any(|(view, _)| *view == entry.view))).map(|entry| format!("{}/{}", entry.view.kind, entry.view.view)).collect();
-    assert!(missing.is_empty(), "the default pages together hold every view of the catalogue: {missing:?} missing");
+    let missing: Vec<String> = catalogue.views.iter().filter(|entry| !entry.map && !catalogue.pages.iter().any(|page| page.views.iter().any(|(view, _)| *view == entry.view))).map(|entry| format!("{}/{}", entry.view.kind, entry.view.view)).collect();
+    assert!(missing.is_empty(), "the default pages together hold every view of the catalogue but the campaign map tile: {missing:?} missing");
+    let maps: Vec<String> = catalogue.views.iter().filter(|entry| entry.map).map(|entry| format!("{}/{}", entry.view.kind, entry.view.view)).collect();
+    assert_eq!(maps, ["map/default"], "the one view no default page holds is the campaign map tile, loaded only where the user places it");
 }
 
 fn prepared(run: &Run, recording: &str) -> Value {
@@ -3223,7 +3429,7 @@ fn probe_theme() -> app_state::settings::Theme {
 }
 
 fn tokens_of(settings: &app_state::settings::Settings, mode: scene_style::Mode) -> Option<scene_style::Tokens> {
-    app_shell::style::theme(settings, mode).and_then(|theme| app_shell::style::styled(&theme, 1.0)).ok().map(|styled| styled.tokens)
+    app_shell::style::theme(settings, mode).and_then(|theme| app_shell::style::styled(&theme, 1.0)).ok().map(|styled| styled.typed(app_shell::style::typography(settings)).tokens)
 }
 
 fn chart_motion_drives(tokens: &scene_style::Tokens) -> String {
@@ -3235,31 +3441,37 @@ fn glass_drives(tokens: &scene_style::Tokens, surfaces: &[scene_style::GlassSurf
     surfaces.iter().map(|&surface| [GlassTier::Full, GlassTier::Flat].map(|tier| tokens.glass(tier, surface)).map(|g| format!("{:?} {}", g.tint, g.blur)).join(" ")).collect::<Vec<_>>().join(" | ")
 }
 
-const APPEARANCE_CONTROLS: [(&str, fn(&mut app_state::settings::Settings), &str, Driven); 10] = {
-    use app_state::settings::{ChartMotion, FrameRate, Motion, Scheme};
+const APPEARANCE_CONTROLS: [(&str, fn(&mut app_state::settings::Settings), &str, Driven); 16] = {
+    use app_state::settings::{BackdropKind, ChartMotion, FrameRate, Motion, Scheme};
     use scene_style::{GlassSurface, Mode};
     [
         ("Dark scheme theme", |s| s.appearance.dark_theme = "probe".into(), "the dark theme built, or its refusal by name", Driven::By(|s| Some(format!("{:?}", app_shell::style::theme(s, Mode::Dark).map(|t| *t.inputs()))))),
         ("Light scheme theme", |s| s.appearance.light_theme = "probe".into(), "the light theme built, or its refusal by name", Driven::By(|s| Some(format!("{:?}", app_shell::style::theme(s, Mode::Light).map(|t| *t.inputs()))))),
         ("Colour scheme", |s| s.appearance.scheme = Scheme::Light, "the mode drawn", Driven::By(|s| Some(format!("{:?}", app_shell::style::theme_mode(s, true))))),
-        ("Motion", |s| s.appearance.motion = Motion::Reduced, "whether motion is cut", Driven::By(|s| Some(app_shell::style::reduced(s).to_string()))),
+        ("Motion", |s| s.appearance.motion = Motion::Reduced, "whether motion is cut", Driven::By(|s| Some(app_shell::style::reduced(s, false).to_string()))),
         ("Chart motion", |s| s.appearance.chart_motion = ChartMotion::Cinematic, "the chart durations and followers", Driven::By(|s| tokens_of(s, Mode::Dark).map(|t| chart_motion_drives(&t)))),
-        ("Playback frame rate", |s| s.appearance.frame_rate = FrameRate::Thirty, "the dashboard clock's frame rate (shell::frame_rate)", Driven::Source(include_str!("../src/shell.rs"), "settings.appearance.frame_rate")),
+        ("Playback frame rate", |s| s.appearance.frame_rate = FrameRate::Uncapped, "the dashboard clock's frame rate (shell::frame_rate)", Driven::Source(include_str!("../src/shell.rs"), "settings.appearance.frame_rate")),
+        ("Backdrop", |s| s.appearance.backdrop.kind = BackdropKind::Ambient, "the backdrop's lights (shell::dress)", Driven::Source(include_str!("../src/shell.rs"), "appearance.backdrop.kind")),
         ("Contrast", |s| s.appearance.contrast = 75.0, "the theme's colours", Driven::By(|s| tokens_of(s, Mode::Dark).map(|t| format!("{:?}", t.colour)))),
         ("Glass", |s| s.appearance.glass = 92.0, "the panel and overlay glass tints and blurs", Driven::By(|s| tokens_of(s, Mode::Dark).map(|t| glass_drives(&t, &[GlassSurface::Panel, GlassSurface::Overlay])))),
         ("Chrome glass", |s| s.appearance.chrome_glass = 95.0, "the chrome glass tint and blur", Driven::By(|s| tokens_of(s, Mode::Dark).map(|t| glass_drives(&t, &[GlassSurface::Chrome])))),
         ("Corner radius", |s| s.appearance.radius = 12.0, "the radii", Driven::By(|s| tokens_of(s, Mode::Dark).map(|t| format!("{:?}", t.radius)))),
+        ("Advanced", |s| s.typography.advanced = true, "whether the diagnostics family and size apply (Settings::drawn_families)", Driven::Source(include_str!("../../app-state/src/settings.rs"), "if self.typography.advanced")),
+        ("Interface font size", |s| s.typography.interface_size = 20, "the interface type sizes", Driven::By(|s| tokens_of(s, Mode::Dark).map(|t| format!("{:?}", t.type_scale.body)))),
+        ("Interface font", |s| s.fonts.interface = "Probe Sans".into(), "the family the chrome and the widgets draw the interface in", Driven::By(|s| Some(format!("{:?}", app_shell::style::Look::of(s, (true, false), 1.0).families[0])))),
+        ("Tables font", |s| s.fonts.tables = "Probe Mono".into(), "the family the table widgets draw in", Driven::By(|s| Some(format!("{:?}", app_shell::style::Look::of(s, (true, false), 1.0).families[2])))),
+        ("Word wrapping", |s| s.typography.word_wrap = false, "the technical reports' layout (settings_page::report)", Driven::Source(include_str!("../src/settings_page.rs"), "typography.word_wrap")),
     ]
 };
 
 const VALUE_ROLES: [&str; 7] = ["Slider", "CheckBox", "ComboBox", "TextInput", "MultilineTextInput", "RadioButton", "Switch"];
 
 fn appearance_controls(tree: &[Value]) -> Vec<String> {
-    use app_shell::settings_page::{EDIT_THEME, EXPORT_THEME, IMPORT_THEME, NEW_THEME, STORE_IMAGE};
+    use app_shell::settings_page::{EDIT_THEME, EXPORT_THEME, IMPORT_THEME, NEW_THEME, RESET, STORE_IMAGE};
     let role = |at: usize| tree.get(at).and_then(|node| node["role"].as_str()).unwrap_or("");
     let depth = |at: usize| tree.get(at).and_then(|node| node["depth"].as_u64()).unwrap_or(0);
     let name = |at: usize| tree[at]["label"].as_str().or(tree[at]["value"].as_str()).unwrap_or("").to_owned();
-    let action = |label: &str| [NEW_THEME, IMPORT_THEME, STORE_IMAGE].contains(&label) || [EDIT_THEME, EXPORT_THEME].iter().any(|verb| label.starts_with(&format!("{verb} “")));
+    let action = |label: &str| [NEW_THEME, IMPORT_THEME, STORE_IMAGE, RESET].contains(&label) || [EDIT_THEME, EXPORT_THEME].iter().any(|verb| label.starts_with(&format!("{verb} “")));
     let themes = tree.iter().position(|node| node["value"].as_str() == Some("Themes")).expect("the Appearance page holds its themes");
     let page = (0..themes).rev().find(|&at| depth(at) < depth(themes)).expect("the page's frame holds its themes heading");
     let mut offered = Vec::new();
@@ -3331,6 +3543,34 @@ const SITES: &[(&str, &str, &str, &[&str])] = &[
     ("chrome.rs", "page", PANEL, &[]),
     ("chrome.rs", "detail_modal", PLATE, &[]),
     ("map_controls.rs", "segment", CHROME, &[]),
+    ("map_controls.rs", "popout", CHROME, &[]),
+    ("chrome.rs", "map_plate", PANEL, &[]),
+    ("chrome.rs", "run_popout", PANEL, &[]),
+    ("update_entry.rs", "draw", CHROME, &["warning_mark"]),
+    ("update_entry.rs", "draw", PLATE, &["overlay_ink", "quiet_ink", "primary_ink"]),
+    ("recording_diagnostics.rs", "rows", PANEL, &[]),
+    ("chrome.rs", "mute", CHROME, &[]),
+    ("map_gear.rs", "gear", CHROME, &[]),
+    ("map_gear.rs", "popover", PLATE, &[]),
+    ("map_gear.rs", "body", PLATE, &[]),
+    ("map_gear.rs", "fog_row", PLATE, &[]),
+    ("map_gear.rs", "chosen_countries", PLATE, &[]),
+    ("map_gear.rs", "panel_failure", PANEL, &[]),
+    ("map_gear.rs", "plate_failure", PLATE, &[]),
+    ("map_gear.rs", "reset_button", PANEL, &[]),
+    ("map_gear.rs", "reset_button", PLATE, &[]),
+    ("map_gear.rs", "reset_scope", PANEL, &[]),
+    ("map_gear.rs", "reset_scope", PLATE, &[]),
+    ("map_gear.rs", "switch_row", PANEL, &[]),
+    ("map_gear.rs", "switch_row", PLATE, &[]),
+    ("map_gear.rs", "tabs_row", PANEL, &[]),
+    ("map_gear.rs", "tabs_row", PLATE, &[]),
+    ("map_gear.rs", "volume_row", PANEL, &[]),
+    ("map_gear.rs", "volume_row", PLATE, &[]),
+    ("map_mods.rs", "section", PANEL, &[]),
+    ("map_mods.rs", "section", PLATE, &[]),
+    ("map_mods.rs", "inherit", PANEL, &[]),
+    ("map_mods.rs", "inherit", PLATE, &[]),
     ("arrange.rs", "tool", CHROME, &[]),
     ("arrange.rs", "labelled_tool", CHROME, &[]),
     ("icons.rs", "button", CHROME, &[]),
@@ -3356,6 +3596,9 @@ const SITES: &[(&str, &str, &str, &[&str])] = &[
     ("popovers.rs", "header_tooltips", PLATE, &[]),
     ("popovers.rs", "view_menu", PLATE, &[]),
     ("popovers.rs", "settings", PLATE, &[]),
+    ("table_menu.rs", "options", PLATE, &[]),
+    ("table_menu.rs", "line", PLATE, &[]),
+    ("table_menu.rs", "step", PLATE, &[]),
     ("popovers.rs", "option_control", PLATE, &[]),
     ("popovers.rs", "choice_option", PLATE, &[]),
     ("popovers.rs", "toggle_option", PLATE, &[]),
@@ -3363,6 +3606,7 @@ const SITES: &[(&str, &str, &str, &[&str])] = &[
     ("popovers.rs", "number_option", PLATE, &[]),
     ("popovers.rs", "mode_tab", PLATE, &[]),
     ("popovers.rs", "multi_countries", PLATE, &[]),
+    ("popovers.rs", "group_choice", PLATE, &[]),
     ("popovers.rs", "countries", PLATE, &[]),
     ("popovers.rs", "time", PLATE, &[]),
     ("components/picker.rs", "flag_tile", CHROME, &[]),
@@ -3395,7 +3639,16 @@ const SITES: &[(&str, &str, &str, &[&str])] = &[
     ("settings_page.rs", "folders", PAGE, &[]),
     ("settings_page.rs", "choice_row", PANEL, &[]),
     ("settings_page.rs", "slider_row", PANEL, &[]),
+    ("settings_page.rs", "frame_limit_row", PANEL, &[]),
+    ("settings_page.rs", "map", PANEL, &[]),
     ("settings_page.rs", "themes", PANEL, &[]),
+    ("settings_page.rs", "appearance", PANEL, &[]),
+    ("settings_page.rs", "typography", PANEL, &[]),
+    ("settings_page.rs", "font_row", PANEL, &[]),
+    ("settings_page.rs", "font_menu", PANEL, &[]),
+    ("settings_page.rs", "size_menu", PANEL, &[]),
+    ("settings_page.rs", "font_sample", PANEL, &[]),
+    ("settings_page.rs", "report", PANEL, &[]),
     ("settings_page.rs", "theme_editor", PAGE_PLATE, &[]),
     ("settings_page.rs", "updates", PANEL, &[]),
     ("settings_page.rs", "diagnostics_page", PANEL, &[]),
@@ -3757,12 +4010,13 @@ fn a_widget_with_selected_country_tags_excludes_other_countries() {
 }
 
 #[test]
-fn the_playback_frame_rate_offers_only_rates_the_app_applies() {
+fn the_playback_frame_rate_offers_every_rate_the_app_applies_including_uncapped() {
     let run = Run::new("frame-rates");
     let mut saved = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
     saved["appearance"]["frame_rate"] = json!("Uncapped");
     let end = run.play(script([vec![frames(1), app(json!({ "Settings": saved })), app(json!({ "Go": { "Settings": "Appearance" } })), frames(3)]]), &[]);
-    assert!(find(&end, "Uncapped").is_none(), "a rate the app does not pace by is not offered");
+    assert!(find(&end, app_shell::settings_page::UNCAPPED).is_some(), "Uncapped is offered, because the dashboard clock paces by the display's rate (shell::frame_rate)");
+    assert!(include_str!("../src/shell.rs").contains("FrameRate::Uncapped => display"), "and Uncapped is the display's rate, not 60");
     for rate in ["30", "60", "120"] {
         assert!(find(&end, rate).is_some(), "{rate} is offered");
     }
@@ -5034,9 +5288,25 @@ fn settings_navigation_lists_updates_and_search_jumps_to_matching_section() {
     let steps = script([
         vec![frames(2), json!({ "snapshot": run.path("nav.json") })],
         vec![json!({ "press": "Updates" }), frames(2), json!({ "snapshot": run.path("updates.json") })],
-        vec![json!({ "press": SEARCH_SETTINGS }), frames(1), json!({ "text": "fog" }), frames(2), json!({ "key": { "name": "Enter" } }), frames(2)],
+        vec![
+            json!({ "press": SEARCH_SETTINGS }),
+            frames(1),
+            json!({ "text": "f" }),
+            frames(1),
+            json!({ "text": "o" }),
+            frames(1),
+            json!({ "text": "g" }),
+            frames(2),
+            json!({ "snapshot": run.path("typed.json") }),
+            json!({ "key": { "name": "Enter" } }),
+            frames(2),
+        ],
     ]);
     let end = run.play(steps, &[]);
+    let typed = run.snapshot("typed.json");
+    let focused = typed["accessibility"].as_array().unwrap().iter().find(|node| node["focused"] == true).unwrap_or_else(|| panic!("something has the keyboard: {:?}", labels(&typed)));
+    assert_eq!((focused["label"].as_str(), focused["value"].as_str()), (Some(SEARCH_SETTINGS), Some("fog")), "the search field keeps the keyboard and the query while results replace the sections: {focused:#}");
+    assert!(labels(&typed).iter().any(|l| l == "Fog of war · Map"), "the matching setting is listed: {:?}", labels(&typed));
     let nav = run.snapshot("nav.json");
     for section in ["Folders", "Appearance", "Map", "Updates", DIAGNOSTICS] {
         assert!(find(&nav, section).is_some(), "settings sidebar lists {section}: {:?}", labels(&nav));

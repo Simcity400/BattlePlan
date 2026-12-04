@@ -17,6 +17,12 @@ pub fn omitted(replay: &replay::campaign::Replay) -> Option<&'static str> {
     replay_data::scope::omits(replay.capture_mode)
 }
 
+pub fn game_map_scale(user: &Path) -> (f32, Option<String>) {
+    let display = content_reader_settings::settings::read_display(user).map_err(|error| error.to_string());
+    let monitors = content_reader_settings::settings::desktops().map_err(|error| error.to_string());
+    viewer_gpu::ui_scale::Setting::MatchGame.resolve(display.as_ref().map_err(String::as_str), monitors.as_deref().map_err(String::as_str))
+}
+
 pub fn instance() -> wgpu::Instance {
     shader_pipeline::gpu::instance()
 }
@@ -76,6 +82,7 @@ pub struct Setup {
     options: Options,
     error: Option<String>,
     replay: Option<(viewer_playback::on_reader::Held, String)>,
+    settings: Option<dashboard_core::protocol::ResolvedMapSettings>,
 }
 
 impl Setup {
@@ -98,7 +105,7 @@ impl Setup {
         if let Some(path) = &options.user_dir {
             config.user_dir = path.clone();
         }
-        Self { config, options, error, replay: None }
+        Self { config, options, error, replay: None, settings: None }
     }
 
     #[must_use]
@@ -110,6 +117,12 @@ impl Setup {
     #[must_use]
     pub fn reading(mut self, on: Arc<viewer_playback::on_reader::OnReader>, revision: String) -> Self {
         self.replay = Some((viewer_playback::on_reader::Held::Reader(on), revision));
+        self
+    }
+
+    #[must_use]
+    pub fn settings(mut self, settings: dashboard_core::protocol::ResolvedMapSettings) -> Self {
+        self.settings = Some(settings);
         self
     }
 
@@ -224,6 +237,22 @@ struct Held {
     events: Vec<egui::Event>,
     textures: Deltas,
     painting: Option<Painting>,
+    loaded: Loaded,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Loaded {
+    visual_mods: Vec<content_reader_layers::content::visual::Choice>,
+    texture_quality: u8,
+}
+
+impl Loaded {
+    fn of(settings: Option<&dashboard_core::protocol::ResolvedMapSettings>) -> Self {
+        settings.map_or_else(Self::default, |settings| Self {
+            visual_mods: settings.visual_mods.clone().unwrap_or_default(),
+            texture_quality: settings.graphics.texture_quality,
+        })
+    }
 }
 
 #[derive(Default)]
@@ -269,10 +298,11 @@ impl Map {
         ctx.set_request_repaint_callback(move |info| wake(info.delay));
         let mut frame = eframe::Frame::_new_kittest();
         frame.wgpu_render_state = Some(state.clone());
-        let Setup { config, options, error, replay } = setup;
+        let Setup { config, options, error, replay, settings } = setup;
+        let loaded = Loaded::of(settings.as_ref());
         let viewer = {
             let _generation = content_reader_layers::content::Generation::enter();
-            app::Viewer::new_with_video_source(&ctx, Some(&state), config, options, error, Arc::clone(&failure), replay.map(|(replay, revision)| (replay, revision, None)))
+            app::Viewer::new_with_video_source(&ctx, Some(&state), config, options, error, Arc::clone(&failure), replay.map(|(replay, revision)| (replay, revision, settings)))
         };
         Self(Some(Held {
             ctx,
@@ -284,6 +314,7 @@ impl Map {
             events: Vec::new(),
             textures: Deltas::default(),
             painting: None,
+            loaded,
         }))
     }
 
@@ -306,7 +337,25 @@ impl Map {
     }
 
     pub fn input(&mut self, event: egui::Event) {
-        self.held().events.push(event);
+        if !app::is_diagnostics_shortcut(&event) {
+            self.held().events.push(event);
+        }
+    }
+
+    #[must_use]
+    pub fn settings(&mut self, settings: &dashboard_core::protocol::ResolvedMapSettings) -> bool {
+        let held = self.held();
+        held.viewer.set_embedded_graphics(settings);
+        held.ctx.request_repaint();
+        held.loaded != Loaded::of(Some(settings))
+    }
+
+    pub fn muted(&mut self, muted: bool) {
+        let held = self.held();
+        if held.viewer.muted != muted {
+            held.viewer.muted = muted;
+            held.viewer.apply_audio_mix();
+        }
     }
 
     pub fn configure(&mut self, options: &dashboard_core::protocol::MapOptions) {
@@ -318,6 +367,12 @@ impl Map {
     pub fn restyle(&mut self, tokens: &scene_style::Tokens, styles: &scene_style::FamilyStyles) {
         let held = self.held();
         held.viewer.restyle(tokens, styles);
+        held.ctx.request_repaint();
+    }
+
+    pub fn diagnostics(&mut self, shown: bool) {
+        let held = self.held();
+        held.viewer.host_diagnostics(shown);
         held.ctx.request_repaint();
     }
 
@@ -446,11 +501,11 @@ impl Map {
     pub fn render_within(&mut self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, scissor: Option<Area>) {
         let held = self.held();
         let mut renderer = held.state.renderer.write();
-        if let Some(Painting { mut primitives, screen: Some(screen), .. }) = held.painting.take() {
+        if let Some(Painting { primitives, screen: Some(screen), .. }) = held.painting.as_mut() {
             if let Some(cut) = scissor {
                 let ppp = screen.pixels_per_point;
                 let points = egui::Rect::from_min_max(egui::pos2(cut.x as f32 / ppp, cut.y as f32 / ppp), egui::pos2((cut.x + cut.width) as f32 / ppp, (cut.y + cut.height) as f32 / ppp));
-                within(&mut primitives, points);
+                within(primitives, points);
             }
             let pass = encoder.counted_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("map view"),
@@ -465,7 +520,7 @@ impl Map {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            renderer.render(&mut pass.forget_lifetime(), &primitives, &screen);
+            renderer.render(&mut pass.forget_lifetime(), primitives, screen);
         }
         for id in held.textures.0.free.drain() {
             renderer.free_texture(&id);
