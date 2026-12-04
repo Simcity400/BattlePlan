@@ -1,7 +1,9 @@
 use app_state::details::Fit;
 use dashboard_base::products::game_text::{EntityKind, GameRun};
 use dataset::State;
-use replay_data::rows::{CharacterRoleTraitRow, ProjectHistoryRow, ProjectRow, Recorded, TableId, tables};
+use std::collections::BTreeMap;
+
+use replay_data::rows::{CharacterRoleTraitRow, ProjectHistoryRow, ProjectProgramRow, ProjectRow, Recorded, ScientistDailyRow, TableId, tables};
 use replay_frame::frame::DecodedFrame;
 use widget_core::date::format_date_time;
 use widget_core::model::{Cell, RowKey};
@@ -22,10 +24,8 @@ const fn spec(endpoint: &'static str, size: (f32, f32)) -> Spec {
 }
 pub const SPECS: [Spec; 3] = [spec(PROJECT, (440.0, 600.0)), spec(TECHNOLOGY, (400.0, 440.0)), spec(ENTITY, (380.0, 440.0))];
 
-pub const ITERATION_OUTPUT: &str = "special project: an iteration's output needs its iteration's seeds and scopes, which this window does not evaluate";
-pub const EARLIER_ATTEMPTS: &str = "special project: which iterations belong to an earlier attempt is not decided here";
-pub const VISIBILITY: &str = "special project: roster visibility needs the game's scientist template rule, which this window does not evaluate";
-pub const FACILITY_SPEED: &str = "special project: the facility's research speed and its sources need the game's facility rule, which this window does not evaluate";
+pub const CHOSEN_ABSENT: &str = "Chosen option is absent from recorded content";
+pub const CHOSEN_SHARED: &str = "Several options of this reward share the chosen token";
 pub const BAD_SUBJECT: &str = "the window's subject names no special project or technology";
 pub const NO_ROW: &str = "the project is not in the recording's projects at this hour";
 pub const NO_DEFINITION: &str = "the project's definition is not in the recording's content";
@@ -43,6 +43,7 @@ pub const NONE_PENDING: &str = "None pending";
 pub const OPTION: &str = "Option";
 pub const ITERATIONS: &str = "Iterations";
 pub const EARLIER: &str = "Earlier attempts";
+pub const NO_CHANGES: &str = "No changes";
 pub const OUTPUT: &str = "Project output";
 pub const VARIABLES: &str = "Project variables";
 pub const SEED: &str = "Variable random seed";
@@ -54,6 +55,8 @@ pub const LEVEL: &str = "Level";
 pub const EXPERIENCE: &str = "experience";
 pub const TRAITS: &str = "Traits";
 pub const VISIBLE: &str = "Roster visibility";
+pub const SHOWN: &str = "Visible";
+pub const HIDDEN: &str = "Hidden";
 pub const BREAKTHROUGHS: &str = "Specialization progress";
 pub const FACILITIES: &str = "Facility assignments";
 pub const FACILITY_IN: &str = "Facility in province";
@@ -61,6 +64,7 @@ pub const LEAD: &str = "Lead";
 pub const SUPPORTING: &str = "Supporting";
 pub const DELAYED: &str = "Delayed unassignment, days left";
 pub const SPEED: &str = "Research speed";
+pub const RESEARCH_BONUS: &str = "research bonus";
 pub const EFFECTS: &str = "Effects";
 pub const WITHHELD: &str = "Withheld clauses";
 pub const TECHNOLOGY_LINK: &str = "Technology";
@@ -252,6 +256,7 @@ pub fn project_tables() -> Vec<TableId> {
         TableId::LexicalTokens,
         TableId::SliceReads,
         TableId::CountryLinks,
+        TableId::ModifierDefinitions,
     ]);
     tables.sort_unstable();
     tables.dedup();
@@ -350,7 +355,9 @@ fn project(handle: &Handle, subject: &str, hour: i32) -> (Tooltip, Vec<(usize, L
         }
     }
     let tables = project_tables();
-    let frame = match handle.rows(&[(hour, &tables)]).pop() {
+    let visibility_read = native_research::detail::project::daily_read(TableId::ScientistDaily, hour);
+    let mut first = handle.rows(&[(hour, tables.as_slice()), (visibility_read, dashboard_text::triggers::RECORDED_TABLES)]).into_iter();
+    let frame = match first.next() {
         Some(Ok(frame)) => frame,
         Some(Err(missing_read)) => {
             shown.push(TipRow::new(crate::missing::DATA_MISSING, dash(&missing_text(&missing_read))));
@@ -358,11 +365,31 @@ fn project(handle: &Handle, subject: &str, hour: i32) -> (Tooltip, Vec<(usize, L
         }
         None => return (Tooltip::new(name, Some(hour), shown.rows, NOWHERE), shown.links),
     };
+    let world = first.next().unwrap_or_else(|| Err(Missing::Refused(NO_ROW.to_owned()))).map_err(|missing_read| missing_text(&missing_read));
+    let hours: Vec<i32> = frame
+        .complete::<tables::ProjectHistory>()
+        .map(|rows| {
+            let mut hours: Vec<i32> = native_research::detail::project::attempts(&native_research::detail::project::history_of(rows, subject.owner, subject.local)).into_iter().map(|(_, row)| row.date).collect();
+            hours.sort_unstable();
+            hours.dedup();
+            hours
+        })
+        .unwrap_or_default();
+    let asked: Vec<(i32, &[TableId])> = hours.iter().map(|&at| (at, tables.as_slice())).collect();
+    let choices: BTreeMap<i32, Result<DecodedFrame, String>> =
+        if asked.is_empty() { BTreeMap::new() } else { hours.iter().copied().zip(handle.rows(&asked).into_iter().map(|read| read.map_err(|missing_read| missing_text(&missing_read)))).collect() };
     let facts = handle.facts();
     let names = &*facts.names;
     let text_content = super::game_text::of(facts);
-    dossier(&mut shown, &frame, names, text_content.as_deref().map_err(String::as_str), &subject, hour);
+    let reads = Reads { frame: &frame, world: world.as_ref().map_err(String::as_str), choices: &choices };
+    dossier(&mut shown, &reads, names, text_content.as_deref().map_err(String::as_str), &subject, hour);
     (Tooltip::new(name, Some(hour), shown.rows, NOWHERE), shown.links)
+}
+
+struct Reads<'r> {
+    frame: &'r DecodedFrame,
+    world: Result<&'r DecodedFrame, &'r str>,
+    choices: &'r BTreeMap<i32, Result<DecodedFrame, String>>,
 }
 
 fn owners_of(frame: &DecodedFrame, slot: u32) -> Vec<u32> {
@@ -386,7 +413,8 @@ fn person(frame: &DecodedFrame, names: &dataset::Names, reference: u64) -> TipVa
     }
 }
 
-fn dossier(shown: &mut Shown, frame: &DecodedFrame, names: &dataset::Names, content: Result<&Text, &str>, subject: &ProjectSubject, hour: i32) {
+fn dossier(shown: &mut Shown, reads: &Reads<'_>, names: &dataset::Names, content: Result<&Text, &str>, subject: &ProjectSubject, hour: i32) {
+    let frame = reads.frame;
     let read = frame.complete::<tables::SliceReads>().ok().and_then(|reads| replay_data::sliced::read_hour(reads, TableId::Projects, subject.owner));
     shown.push(TipRow::new(READ, read.map_or_else(|| dash(NO_ROW), |read| text(format_date_time(read)))));
     let project: Option<ProjectRow> = frame.complete::<tables::Projects>().ok().and_then(|rows| rows.iter().find(|row| row.owner == subject.owner && row.local_id == subject.local).cloned());
@@ -402,7 +430,7 @@ fn dossier(shown: &mut Shown, frame: &DecodedFrame, names: &dataset::Names, cont
     };
     let at = ProjectAt { owner: subject.owner, local: subject.local, scientist: scientist_of(frame, &project), facility: facility_of(frame, &project) };
     pending(shown, frame, names, content, &project, token.as_deref().map_err(String::as_str), projects.as_deref().map_err(String::as_str), subject, &at, hour);
-    iterations(shown, frame, names, &project, token.as_deref().map_err(String::as_str), projects.as_deref().map_err(String::as_str));
+    iterations(shown, reads, names, content, &project, token.as_deref().map_err(String::as_str), projects.as_deref().map_err(String::as_str), subject.slot);
     shown.push(heading(OUTPUT));
     match (content, &definition) {
         (Ok(content), Ok(definition)) => effects_rows(shown, &content.project_output(frame, subject.slot, at.clone(), &definition.output), subject.slot, hour),
@@ -411,7 +439,7 @@ fn dossier(shown: &mut Shown, frame: &DecodedFrame, names: &dataset::Names, cont
     }
     variables(shown, &project);
     let owners = owners_of(frame, subject.slot);
-    scientists(shown, frame, names, &owners);
+    scientists(shown, frame, names, &owners, content, reads.world, subject.slot);
     breakthroughs(shown, frame, names, &owners);
     facilities(shown, frame, names, &owners);
 }
@@ -498,18 +526,35 @@ fn pending(
     }
 }
 
-fn iterations(shown: &mut Shown, frame: &DecodedFrame, names: &dataset::Names, project: &ProjectRow, token: Result<&str, &str>, catalog: Result<&content_reader_military::special_projects::Catalog, &str>) {
+#[expect(clippy::too_many_arguments, reason = "an iteration reads the listing, its own hour's rows, the project's definition and the evaluator together")]
+fn iterations(
+    shown: &mut Shown,
+    reads: &Reads<'_>,
+    names: &dataset::Names,
+    content: Result<&Text, &str>,
+    project: &ProjectRow,
+    token: Result<&str, &str>,
+    catalog: Result<&content_reader_military::special_projects::Catalog, &str>,
+    slot: u32,
+) {
+    let frame = reads.frame;
     shown.push(TipRow::new(ITERATIONS, TipValue::Figure(project.state.iterations.max(0).to_string())).strong());
-    let rows: Vec<&ProjectHistoryRow> = match frame.complete::<tables::ProjectHistory>() {
-        Ok(rows) => rows.iter().filter(|row| row.owner == project.owner && row.project == project.local_id && row.prototype_reward_handle != native_research::projects::COMPLETION_MARKER).collect(),
+    let listing = match frame.complete::<tables::ProjectHistory>() {
+        Ok(rows) => native_research::detail::project::history_of(rows, project.owner, project.local_id),
         Err(why) => return shown.push(indented(TipRow::new(ITERATIONS, dash(&why.to_string())))),
     };
-    for row in rows {
-        let reward = spelled(frame, row.prototype_reward_handle);
-        let option = spelled(frame, row.option_handle);
-        let label = match (&reward, catalog, token) {
-            (Ok(reward_token), Ok(catalog), Ok(token)) => match catalog.reward_named(token, reward_token) {
-                Ok(found) => {
+    let split = native_research::detail::project::attempts(&listing);
+    let (earlier, current): (Vec<_>, Vec<_>) = split.into_iter().partition(|(earlier, _)| *earlier);
+    let list = |shown: &mut Shown, rows: Vec<(bool, &ProjectHistoryRow)>| {
+        for (_, row) in rows {
+            let reward = spelled(frame, row.prototype_reward_handle);
+            let option = spelled(frame, row.option_handle);
+            let authored = match (&reward, catalog, token) {
+                (Ok(reward_token), Ok(catalog), Ok(token)) => catalog.reward_named(token, reward_token).ok(),
+                _ => None,
+            };
+            let label = match (&reward, authored) {
+                (Ok(_), Some(found)) => {
                     let reward_name = plain(&named(names, found.name.as_deref().unwrap_or(&found.token)));
                     let option_name = option.as_ref().map_or_else(
                         |why| plain(&dash(why)),
@@ -520,14 +565,81 @@ fn iterations(shown: &mut Shown, frame: &DecodedFrame, names: &dataset::Names, p
                     );
                     format!("{reward_name} · {option_name}")
                 }
-                Err(_) => format!("{} · {}", plain(&named(names, reward_token)), option.as_ref().map_or_else(|why| plain(&dash(why)), |option| plain(&named(names, option)))),
-            },
-            _ => format!("{} · {}", reward.as_ref().map_or_else(|why| plain(&dash(why)), |reward| plain(&named(names, reward))), option.as_ref().map_or_else(|why| plain(&dash(why)), |option| plain(&named(names, option)))),
-        };
-        shown.push(indented(TipRow::new(format_date_time(row.date), text(label))));
-        shown.push(indented(TipRow::new(OUTPUT, dash(ITERATION_OUTPUT))));
+                _ => format!("{} · {}", reward.as_ref().map_or_else(|why| plain(&dash(why)), |reward| plain(&named(names, reward))), option.as_ref().map_or_else(|why| plain(&dash(why)), |option| plain(&named(names, option)))),
+            };
+            shown.push(indented(TipRow::new(format_date_time(row.date), text(label))));
+            let chosen = match (authored, &option) {
+                (Some(found), Ok(option)) => chosen(found, option),
+                (None, _) => Err(reward.as_ref().err().cloned().unwrap_or_else(|| NO_DEFINITION.to_owned())),
+                (_, Err(why)) => Err(why.clone()),
+            };
+            let output = (|| -> Result<super::game_text::Iteration, String> {
+                let option = chosen?;
+                let content = content.map_err(str::to_owned)?;
+                let then = reads.choices.get(&row.date).ok_or(NO_ROW)?.as_ref().map_err(Clone::clone)?;
+                choice_proven(then, &listing, row, project, slot)?;
+                Ok(content.iteration(then, slot, project.owner, project.local_id, scopes(then, row), &option.output))
+            })();
+            match output {
+                Ok(iteration) if iteration.no_changes => shown.push(indented(TipRow::new(OUTPUT, text(NO_CHANGES)))),
+                Ok(iteration) => effects_rows(shown, &iteration.described, slot, row.date),
+                Err(why) => shown.push(indented(TipRow::new(OUTPUT, dash(&why)))),
+            }
+        }
+    };
+    list(shown, current);
+    if !earlier.is_empty() {
+        shown.push(TipRow::new(EARLIER, TipValue::Figure(earlier.len().to_string())).strong());
+        list(shown, earlier);
     }
-    shown.push(indented(TipRow::new(EARLIER, dash(EARLIER_ATTEMPTS))));
+}
+
+fn chosen<'c>(reward: &'c content_reader_military::special_projects::PrototypeReward, option: &str) -> Result<&'c content_reader_military::special_projects::PrototypeOption, String> {
+    let mut options = reward.options.iter().filter(|candidate| candidate.token.eq_ignore_ascii_case(option));
+    let found = options.next().ok_or(CHOSEN_ABSENT)?;
+    if options.any(|other| other.output != found.output) {
+        return Err(CHOSEN_SHARED.to_owned());
+    }
+    Ok(found)
+}
+
+fn choice_proven(then: &DecodedFrame, listing: &[&ProjectHistoryRow], row: &ProjectHistoryRow, project: &ProjectRow, slot: u32) -> Result<(), String> {
+    use native_research::detail::project::{ChoiceHour, same_project};
+    let slices = then.complete::<tables::SliceReads>().ok();
+    let read = |table: TableId| slices.and_then(|reads| replay_data::sliced::read_hour(reads, table, project.owner));
+    let history = then.complete::<tables::ProjectHistory>().map_err(|why| why.to_string())?;
+    let definition = then.complete::<tables::Projects>().map_err(|why| why.to_string())?.iter().find(|held| held.owner == project.owner && held.local_id == project.local_id).map(|held| held.definition_id);
+    let hour = ChoiceHour {
+        definition,
+        projects_read: read(TableId::Projects),
+        history_read: read(TableId::ProjectHistory),
+        history: native_research::detail::project::history_of(history, project.owner, project.local_id),
+        owned: owners_of(then, slot).contains(&project.owner),
+    };
+    same_project(listing, row, project.definition_id, &hour).map_err(str::to_owned)
+}
+
+fn scopes(frame: &DecodedFrame, row: &ProjectHistoryRow) -> dashboard_effects::effect_description::IterationScopes {
+    let context = &row.context;
+    let scientist = match context.character_reference {
+        0 => Ok(None),
+        reference if reference as u32 == CHARACTER_REFERENCE => Ok(Some((reference >> 32) as u32)),
+        _ => Err(native_research::projects::UNKNOWN_SCIENTIST_REF.to_owned()),
+    };
+    let facility = match u32::try_from(context.province) {
+        Ok(0) | Err(_) => Ok(None),
+        Ok(province) => frame
+            .complete::<tables::Provinces>()
+            .map_err(|why| why.to_string())
+            .and_then(|rows| rows.iter().find(|row| row.id == province).map(|row| Some((province, row.state))).ok_or_else(|| NO_ROW.to_owned())),
+    };
+    dashboard_effects::effect_description::IterationScopes {
+        country_seed: context.country_reference,
+        scientist,
+        scientist_seed: context.scientist_reference,
+        facility,
+        state_seed: context.state_reference,
+    }
 }
 
 fn variables(shown: &mut Shown, project: &ProjectRow) {
@@ -547,7 +659,24 @@ fn variables(shown: &mut Shown, project: &ProjectRow) {
     }
 }
 
-fn scientists(shown: &mut Shown, frame: &DecodedFrame, names: &dataset::Names, owners: &[u32]) {
+fn visibility(row: &ScientistDailyRow, content: Result<&Text, &str>, world: Result<&DecodedFrame, &str>, slot: u32) -> TipValue {
+    use native_research::detail::project::{visibility_origin, visibility_without_world};
+    let verdict = visibility_without_world(row).map_err(str::to_owned).and_then(|verdict| match verdict {
+        Some(visible) => Ok(visible),
+        None => {
+            let (path, line) = visibility_origin(row)?;
+            let content = content.map_err(str::to_owned)?;
+            content.visible(world.map_err(str::to_owned)?, slot, row.character, path, line)
+        }
+    });
+    match verdict {
+        Ok(true) => text(SHOWN),
+        Ok(false) => text(HIDDEN),
+        Err(why) => dash(&why),
+    }
+}
+
+fn scientists(shown: &mut Shown, frame: &DecodedFrame, names: &dataset::Names, owners: &[u32], content: Result<&Text, &str>, world: Result<&DecodedFrame, &str>, slot: u32) {
     let rows = match frame.complete::<tables::Scientists>() {
         Ok(rows) => rows,
         Err(why) => {
@@ -569,11 +698,13 @@ fn scientists(shown: &mut Shown, frame: &DecodedFrame, names: &dataset::Names, o
             _ => dash(NO_ROW),
         };
         shown.push(TipRow::new(plain(&name), state).strong());
-        let injury = match &daily {
-            Ok(rows) => match rows.iter().find(|row| row.character == character && row.country == scientist.country).map(|row| &row.injury_days) {
-                Some(Recorded::Value(Some(days))) => TipValue::Figure(days.to_string()),
+        let observed = daily.as_ref().map(|rows| rows.iter().find(|row| row.character == character && row.country == scientist.country));
+        let injury = match &observed {
+            Ok(Some(row)) => match &row.injury_days {
+                Recorded::Value(Some(days)) => TipValue::Figure(days.to_string()),
                 _ => dash(NO_ROW),
             },
+            Ok(None) => dash(NO_ROW),
             Err(why) => dash(&why.to_string()),
         };
         shown.push(indented(TipRow::new(INJURY, injury)));
@@ -594,7 +725,12 @@ fn scientists(shown: &mut Shown, frame: &DecodedFrame, names: &dataset::Names, o
             Err(why) => dash(&why.to_string()),
         };
         shown.push(indented(TipRow::new(TRAITS, held)));
-        shown.push(indented(TipRow::new(VISIBLE, dash(VISIBILITY))));
+        let visible = match &observed {
+            Ok(Some(row)) => visibility(row, content, world, slot),
+            Ok(None) => dash(NO_ROW),
+            Err(why) => dash(&why.to_string()),
+        };
+        shown.push(indented(TipRow::new(VISIBLE, visible)));
     }
 }
 
@@ -644,7 +780,47 @@ fn facilities(shown: &mut Shown, frame: &DecodedFrame, names: &dataset::Names, o
             }
             _ => shown.push(indented(TipRow::new(LEAD, dash(NO_ROW)))),
         }
-        shown.push(indented(TipRow::new(SPEED, dash(FACILITY_SPEED))));
+        facility(shown, frame, names, program);
+    }
+}
+
+fn facility(shown: &mut Shown, frame: &DecodedFrame, names: &dataset::Names, program: &ProjectProgramRow) {
+    use native_research::detail::project::{Unit, facility_kind, facility_speed, facility_value};
+    let Recorded::Value(Some(operands)) = &program.facility else { return shown.push(indented(TipRow::new(SPEED, dash(NO_ROW)))) };
+    let speed = match facility_speed(program, operands) {
+        Ok(speed) => TipValue::Figure(format!("{}×", research_number(speed))),
+        Err(why) => dash(why),
+    };
+    shown.push(indented(TipRow::new(SPEED, speed)));
+    let modifiers = frame.complete::<tables::ModifierDefinitions>().ok();
+    let assignments = match &program.assignments {
+        Recorded::Value(Some(assignments)) => assignments.as_slice(),
+        _ => &[],
+    };
+    for operand in operands {
+        let (kind, unit) = facility_kind(operand.kind);
+        let mut parts = vec![kind.to_owned()];
+        if operand.token != 0 {
+            parts.push(plain(&token_name(frame, names, operand.token)));
+        }
+        if operand.key != 0 {
+            let definition = modifiers.and_then(|rows| rows.binary_search_by_key(&operand.key, |row| row.index).ok().map(|at| &rows[at]));
+            let key = definition.map_or_else(|| operand.key.to_string(), |row| String::from_utf8_lossy(&row.name_key).into_owned());
+            parts.push(plain(&named(names, &key)));
+        }
+        if operand.scientist != 0 {
+            let role = if operand.assignment == 0 { LEAD } else { SUPPORTING };
+            let who = assignments.get(operand.assignment as usize).map_or_else(|| dash(NO_ROW), |assignment| person(frame, names, assignment.scientist));
+            parts.push(format!("{role}: {}", plain(&who)));
+        }
+        let label = parts.join(" · ");
+        let value = research_number(facility_value(operand));
+        let value = match unit {
+            Unit::Factor => format!("{value}×"),
+            Unit::Bonus => format!("{value} {RESEARCH_BONUS}"),
+            Unit::Progress | Unit::Experience | Unit::Unknown => value,
+        };
+        shown.push(indented(TipRow::new(label, TipValue::Figure(value))));
     }
 }
 
@@ -674,7 +850,7 @@ fn entity(handle: &Handle, subject: &str, hour: i32) -> Tooltip {
         Ok(content) => content,
         Err(why) => return missing(title, hour, &why),
     };
-    let sheet = super::game_text::scoped(&content, || dashboard_research::products::entity_stats::entity_stats(&content.catalogue, kind, token));
+    let sheet = super::game_text::scoped(&content, || dashboard_base::entity_stats::entity_stats(&content.catalogue, kind, token));
     let mut rows = vec![TipRow::new(title, named(&handle.facts().names, token))];
     if let Some(why) = &sheet.unavailable {
         rows.push(TipRow::new(crate::missing::DATA_MISSING, dash(why)));
