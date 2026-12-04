@@ -93,8 +93,10 @@ pub fn on_reader(reader: &Reader, line: &Line, session: Option<&Identity>, withh
     let (facts, localised) = recording_facts::on_reader(reader, line, session, withheld);
     let (reader, line) = (reader.clone(), line.clone());
     let identities = Identities::later(move || {
-        let localisation = localised.get().map_err(|error| format!("Country names show tags: {error}"));
-        identities(&reader, &line, localisation.as_ref().map(|held| *held).map_err(String::as_str))
+        localised.scoped(|| {
+            let localisation = localised.get().map_err(|error| format!("Country names show tags: {error}"));
+            identities(&reader, &line, localisation.as_ref().map(|held| *held).map_err(String::as_str))
+        })
     });
     Facts { identities: Arc::new(identities), ..facts }
 }

@@ -191,7 +191,7 @@ impl Reader {
             return countries.clone();
         }
         let countries = match &self.native {
-            Some(native) => native.facts(branch).and_then(|facts| dashboard_base::stamps::span("header: countries", || crate::header::Countries::of_tenures(&facts.tenures, Arc::clone(&facts.identities), crate::presets::idea_category_presets(&facts.definitions, &facts.names)))).map(Arc::new),
+            Some(native) => native.facts(branch).and_then(|facts| native.scoped(|| dashboard_base::stamps::span("header: countries", || crate::header::Countries::of_tenures(&facts.tenures, Arc::clone(&facts.identities), crate::presets::idea_category_presets(&facts.definitions, &facts.names))))).map(Arc::new),
             None => self.old_countries(branch, content_cache),
         };
         *self.countries.lock().unwrap_or_else(PoisonError::into_inner) = Some((branch, countries.clone()));

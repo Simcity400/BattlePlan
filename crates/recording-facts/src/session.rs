@@ -63,6 +63,10 @@ impl Localised {
             Err(why) => Err(why.to_string()),
         }
     }
+
+    pub fn scoped<T>(&self, work: impl FnOnce() -> T) -> T {
+        engine_executable::executable_tables::scope(self.0.as_ref().ok().and_then(|content| content.tables()), work)
+    }
 }
 
 pub fn on_reader(reader: &Reader, line: &Line, session: Option<&Identity>, withheld: Option<&str>) -> (Facts, Localised) {

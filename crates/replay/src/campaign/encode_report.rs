@@ -1,6 +1,6 @@
 
 use replay_data::Hour;
-use super::{SESSION_FACTS_FILE, SESSION_FACTS_MAGIC, live::{self, Admit, Applied, Asked, Committed, Host, LiveWriter}, session_facts_for};
+use super::{SESSION_FACTS_FILE, SESSION_FACTS_MAGIC, live::{self, Admit, Applied, Asked, Committed, Host, LiveWriter, SESSION_FACTS, SESSION_FACTS_FORMAT}, session_facts_for};
 use replay_journal::columnar_journal::{Journal, Record, Source};
 use recorder_derive_framework::framework::Writers;
 use replay_data::identity::{Identity, SessionStart};
@@ -10,6 +10,7 @@ use std::{
     io,
     path::{Path, PathBuf},
     rc::Rc,
+    sync::Arc,
     time::Instant,
 };
 
@@ -78,6 +79,31 @@ pub fn facts_pack(path: &Path, bytes: Vec<u8>, content: &Identity, session_only:
     session_facts_for(&bytes, content)
         .map(<[u8]>::to_vec)
         .ok_or_else(|| io::Error::other(format!("{} is another content's facts", path.display())))
+}
+
+pub const NO_TABLES: &str = "The journal is not encoded without the recording's executable tables, which its recording facts hold";
+
+pub fn tables(facts: Option<&[u8]>, out: &Path) -> io::Result<recording_facts::Scope> {
+    let refused = |why: String| io::Error::other(format!("{NO_TABLES}: {why}"));
+    let pack = match facts {
+        Some(pack) => pack.to_vec(),
+        None => carried(out)?.ok_or_else(|| refused(format!("no facts file was given or found beside the journal, and {} holds none", out.display())))?,
+    };
+    recording_facts::Scope::held(Arc::new(pack)).map_err(refused)
+}
+
+fn carried(out: &Path) -> io::Result<Option<Vec<u8>>> {
+    let file = match std::fs::File::open(out) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let read: Arc<dyn recording_format::ReadAt + Send + Sync> = Arc::new(file);
+    match recording_format::RecordingFile::open(read)?.fact(SESSION_FACTS)? {
+        None => Ok(None),
+        Some((SESSION_FACTS_FORMAT, pack)) => Ok(Some(pack)),
+        Some((format, _)) => Err(io::Error::other(format!("{NO_TABLES}: {} holds its facts in format {format}, which this build does not read", out.display()))),
+    }
 }
 
 pub struct Everything {
@@ -235,5 +261,20 @@ pub fn report_phases() {
             .map(|charge| json!({ "owner": charge.owner, "kind": charge.kind.name(), "at_peak": charge.at_peak, "peak": charge.peak, "end": charge.end }))
             .collect();
         eprintln!("{}", json!({ "phase": summary, "phase_peak": phase.tracked_peak, "os_at_peak": os, "labels": held }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn journal_encode_refuses_by_name_when_no_recording_facts_hold_the_executable_tables() {
+        let out = std::env::temp_dir().join(format!("journal-encode-no-recording-{}.battleplan", std::process::id()));
+        let refused = |facts: Option<&[u8]>| tables(facts, &out).err().map(|error| error.to_string()).expect("encoding without the tables is refused");
+        let none = refused(None);
+        assert!(none.starts_with(NO_TABLES) && none.contains("holds none"), "{none}");
+        let unreadable = refused(Some(b"not a pack"));
+        assert!(unreadable.starts_with(NO_TABLES) && unreadable.contains("cannot be read"), "{unreadable}");
     }
 }

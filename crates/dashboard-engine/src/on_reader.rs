@@ -28,6 +28,7 @@ pub struct OnReader {
     line: Line,
     facts: Facts,
     asker: recording::Asker,
+    tables: recording_facts::Scope,
     declared: Mutex<Vec<ColumnId>>,
     counting: Counting,
 }
@@ -75,7 +76,12 @@ type Answered = (Result<Answer, Refusal>, Option<Arc<State>>);
 impl OnReader {
     pub fn new(reader: Reader, line: Line, facts: Facts) -> Self {
         let asker = reader.asker();
-        Self { reader, line, facts, asker, declared: Mutex::new(Vec::new()), counting: Counting::default() }
+        let tables = recording_facts::Scope::of(&reader);
+        Self { reader, line, facts, asker, tables, declared: Mutex::new(Vec::new()), counting: Counting::default() }
+    }
+
+    pub fn scoped<T>(&self, work: impl FnOnce() -> T) -> T {
+        self.tables.run(work)
     }
 
     pub fn reader(&self) -> &Reader {
@@ -222,40 +228,74 @@ impl OnReader {
         self.counting.batches.fetch_add(1, Ordering::Relaxed);
         self.counting.hours_read.fetch_add(1 + u64::from(before.is_some() && planned.is_some()), Ordering::Relaxed);
         let mut answers = batch.run(deadline);
-        let assembled: Option<Result<Vec<Assembled>, recording::Refusal>> = planned.map(|plan| {
+        let assembled = planned.map(|plan| {
             self.counting.hours_fed.fetch_add(u64::from(plan.hours()), Ordering::Relaxed);
-            plan.assemble(&mut answers, &self.facts)
+            guarded(|| plan.assemble(&mut answers, &self.facts).map_err(refusal))
         });
         let mut out: Vec<Result<(Arc<State>, crate::live::Standing), Refusal>> = at.iter().map(|_| Err(refused(UNREADABLE, format!("nothing was assembled at hour {hour}")))).collect();
         let mut countries_state: Option<Arc<State>> = None;
+        let mut place = |position: Option<usize>, answer: Result<(Arc<State>, crate::live::Standing), Refusal>| match position {
+            Some(position) => out[position] = answer,
+            None => countries_state = answer.ok().map(|(state, _)| state),
+        };
         match assembled {
-            Some(Ok(assembled)) => {
-                for ((made, (_, instance)), position) in assembled.into_iter().zip(&rows).zip(&positions) {
-                    let answer = match made {
-                        Assembled::Table { state, standing } => Ok((state, standing)),
-                        Assembled::Readings { held, standing } => Ok((views::series::state(instance.descriptor, &held), standing)),
-                        Assembled::Fault(why) => Err(refused(UNREADABLE, format!("{instance} could not be read at hour {hour}: {why}"))),
-                    };
-                    match position {
-                        Some(position) => out[*position] = answer,
-                        None => countries_state = answer.ok().map(|(state, _)| state),
-                    }
+            Some(Ok(Ok(assembled))) => {
+                for ((made, (_, instance)), &position) in assembled.into_iter().zip(&rows).zip(&positions) {
+                    place(position, shown(made, instance, hour));
                 }
             }
-            Some(Err(refused_here)) => {
-                let refused_here = refusal(refused_here);
-                for position in positions.iter().flatten() {
-                    out[*position] = Err(refused_here.clone());
+            Some(Ok(Err(whole))) if rows.len() == 1 || matches!(whole, Refusal::Cancelled | Refusal::Late) => {
+                for &position in &positions {
+                    place(position, Err(whole.clone()));
+                }
+            }
+            Some(Err(said)) if rows.len() == 1 => {
+                for (&position, (_, instance)) in positions.iter().zip(&rows) {
+                    place(position, Err(stopped(instance, hour, &said)));
+                }
+            }
+            Some(_) => {
+                for (&row, &position) in rows.iter().zip(&positions) {
+                    place(position, self.alone(row, hour, before.as_ref(), &reading, asked, deadline));
                 }
             }
             None => {}
         }
         let run = back::place_run(&self.reader, &self.line, hour).unwrap_or(RunId(0));
         for (position, formed) in formed {
-            out[position] = formed.and_then(|formed| formed.assemble(&mut answers, &self.reader, run, countries_state.as_deref(), &self.facts)).map_err(refusal);
+            let instance = &asks[at[position]].instance;
+            out[position] = guarded(|| formed.and_then(|formed| formed.assemble(&mut answers, &self.reader, run, countries_state.as_deref(), &self.facts)).map_err(refusal)).unwrap_or_else(|said| Err(stopped(instance, hour, &said)));
         }
         out
     }
+
+    fn alone(&self, row: (Registration, &Instance), hour: i32, before: Option<&At>, reading: &At, asked: &Generation, deadline: Option<Instant>) -> Result<(Arc<State>, crate::live::Standing), Refusal> {
+        let mut batch = self.reader.batch(asked);
+        let plan = Rows::plan(&mut batch, &self.reader, &[row], &self.facts, before, reading);
+        self.counted(1, 1 + u64::from(before.is_some()), u64::from(plan.hours()));
+        let mut answers = batch.run(deadline);
+        match guarded(|| plan.assemble(&mut answers, &self.facts).map_err(refusal)) {
+            Ok(Ok(mut made)) => made.pop().map_or_else(|| Err(refused(UNREADABLE, format!("nothing was assembled at hour {hour}"))), |made| shown(made, row.1, hour)),
+            Ok(Err(refusal)) => Err(refusal),
+            Err(said) => Err(stopped(row.1, hour, &said)),
+        }
+    }
+}
+
+fn shown(made: Assembled, instance: &Instance, hour: i32) -> Result<(Arc<State>, crate::live::Standing), Refusal> {
+    match made {
+        Assembled::Table { state, standing } => Ok((state, standing)),
+        Assembled::Readings { held, standing } => Ok((views::series::state(instance.descriptor, &held), standing)),
+        Assembled::Fault(why) => Err(refused(UNREADABLE, format!("{instance} could not be read at hour {hour}: {why}"))),
+    }
+}
+
+fn guarded<T>(work: impl FnOnce() -> T) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).map_err(|payload| payload.downcast_ref::<&str>().map(|said| (*said).to_owned()).or_else(|| payload.downcast_ref::<String>().cloned()).unwrap_or_default())
+}
+
+fn stopped(instance: &Instance, hour: i32, said: &str) -> Refusal {
+    refused(UNREADABLE, format!("{instance} could not be read at hour {hour}: its reader stopped: {said}"))
 }
 
 #[cfg(test)]
