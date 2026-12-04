@@ -392,7 +392,7 @@ fn internal_events() -> Vec<AppEvent> {
     ]
 }
 
-const INTERNAL: [(&str, &[&str]); 19] = [
+const INTERNAL: [(&str, &[&str]); 20] = [
     ("campaign", &["choose-join", "rejoin"]),
     ("bake child", &["unwanted", "tick"]),
     ("header country", &["at", "reset", "choose"]),
