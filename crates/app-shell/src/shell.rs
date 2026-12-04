@@ -315,7 +315,7 @@ pub struct Shell {
     countries_failed: BTreeMap<Role, (CountryScope, String)>,
     countries_asked: Option<CountryScope>,
     pub(crate) groups: BTreeMap<Role, (std::sync::Weak<io::Reader>, u64, crate::groups::Held)>,
-    groups_asked: Option<(Role, u64)>,
+    groups_asked: std::collections::BTreeSet<(Role, u64)>,
     choice_rows: BTreeMap<(app_state::layout::PlacementId, &'static str), (Arc<dataset::State>, Arc<[views::choices::Listed]>)>,
     replace_on_open: Option<PathBuf>,
     scratch: Option<PathBuf>,
@@ -583,7 +583,7 @@ impl Shell {
             countries_failed: BTreeMap::new(),
             countries_asked: None,
             groups: BTreeMap::new(),
-            groups_asked: None,
+            groups_asked: std::collections::BTreeSet::new(),
             choice_rows: BTreeMap::new(),
             replace_on_open: None,
             scratch: None,
@@ -1468,17 +1468,30 @@ impl Shell {
         Some((CountryScope { role, reader: Arc::downgrade(&reader), branch: branch.id, hour }, reader))
     }
 
-    fn ask_groups(&mut self, role: Role, reader: &Arc<io::Reader>, branch: u64) {
-        if self.groups_of(role, reader, branch).is_some() || self.groups_asked == Some((role, branch)) {
-            return;
-        }
-        self.groups_asked = Some((role, branch));
-        let (held, weak, failed) = (Arc::clone(reader), Arc::downgrade(reader), Arc::downgrade(reader));
-        self.pool.run(move || Done::Groups { role, reader: weak, branch, result: held.groups(branch) }, move |why| Done::Groups { role, reader: failed, branch, result: Err(why) });
+    fn groups_source(&self, role: Role) -> Option<(&Arc<io::Reader>, u64)> {
+        let reader = self.readers.get(&role)?;
+        let (_, branch) = self.app.campaigns().slot(role).and_then(app_state::session::Slot::shown)?;
+        Some((reader, branch.id))
     }
 
-    pub(crate) fn groups_of(&self, role: Role, reader: &Arc<io::Reader>, branch: u64) -> Option<&crate::groups::Held> {
+    fn ask_groups(&mut self, role: Role) {
+        let Some((reader, branch)) = self.groups_source(role).map(|(reader, branch)| (Arc::clone(reader), branch)) else { return };
+        if self.groups_of(role).is_some() || !self.groups_asked.insert((role, branch)) {
+            return;
+        }
+        let (weak, failed) = (Arc::downgrade(&reader), Arc::downgrade(&reader));
+        self.pool.run(move || Done::Groups { role, reader: weak, branch, result: reader.groups(branch) }, move |why| Done::Groups { role, reader: failed, branch, result: Err(why) });
+    }
+
+    pub(crate) fn groups_of(&self, role: Role) -> Option<&crate::groups::Held> {
+        let (reader, branch) = self.groups_source(role)?;
         self.groups.get(&role).filter(|(held, at, _)| held.ptr_eq(&Arc::downgrade(reader)) && *at == branch).map(|(_, _, groups)| groups)
+    }
+
+    fn group_hour(&self, reads: app_state::layout::Reads, time: app_state::layout::TimeMode) -> Option<i32> {
+        let (branch, now) = self.app.read_by(reads)?;
+        let sampled = now.or_else(|| self.app.sample().map(|sample| sample.hour()))?;
+        Some(crate::groups::shown_hour(time, sampled, branch.extent))
     }
 
     pub(crate) fn countries_shown(&self) -> Option<(&(CountryScope, Arc<[crate::header::Country]>), i32)> {
@@ -1606,14 +1619,9 @@ impl Shell {
             };
             options.insert(spec.name.to_owned(), listed);
         }
-        let role = self.app.campaigns().shown_role();
-        let shown = self.app.campaigns().shown().map(|(_, branch)| (branch.id, branch.extent));
-        let groups = role.zip(shown).and_then(|(role, (branch, _))| self.readers.get(&role).and_then(|reader| self.groups_of(role, reader, branch)).cloned());
-        let time = self.app.pages().placement(placement).map(|placed| placed.time);
-        let hour = match (time, self.app.sample(), shown) {
-            (Some(time), Some(sample), Some((_, extent))) => crate::groups::shown_hour(time, sample.hour(), extent),
-            (_, sample, _) => sample.map_or(0, |sample| sample.hour()),
-        };
+        let placed = self.app.pages().placement(placement).map(|placed| (placed.reads, placed.time));
+        let groups = placed.and_then(|(reads, _)| self.groups_of(self.app.role_for(reads)).cloned());
+        let hour = placed.and_then(|(reads, time)| self.group_hour(reads, time)).or_else(|| self.app.sample().map(|sample| sample.hour())).unwrap_or(0);
         Some(crate::arrange::RowChoices { placement, options, groups, hour })
     }
 
@@ -2041,11 +2049,15 @@ impl Shell {
         let countries_list = self.countries_shown().map(|((_, list), _)| Arc::clone(list));
         let player_tag = player_slot.and_then(|slot| countries_list.as_ref().and_then(|list| list.iter().find(|country| country.slot == slot).map(|country| country.tag.clone())));
         let placements = self.app.pages().placements().to_vec();
-        let picking = matches!(self.app.frames(), app_state::frame::Frames::Open { popover: app_state::frame::Popover::Countries, .. });
-        if picking || placements.iter().any(|placement| crate::groups::wants(self.app.pages().catalogue(), placement)) {
-            self.ask_groups(role, &reader, branch.id);
+        let picked = match self.app.frames() {
+            app_state::frame::Frames::Open { popover: app_state::frame::Popover::Countries, placement, .. } => self.app.pages().placement(*placement).map(|placed| placed.reads),
+            _ => None,
+        };
+        let grouped: std::collections::BTreeSet<Role> = placements.iter().filter(|placement| crate::groups::wants(self.app.pages().catalogue(), placement)).map(|placement| placement.reads).chain(picked).map(|reads| self.app.role_for(reads)).collect();
+        for wanted in &grouped {
+            self.ask_groups(*wanted);
         }
-        let held_groups = self.groups_of(role, &reader, branch.id).cloned();
+        let held_groups: BTreeMap<Role, crate::groups::Held> = grouped.iter().filter_map(|wanted| self.groups_of(*wanted).map(|held| (*wanted, held.clone()))).collect();
         let catalogue = self.app.pages().catalogue();
         let mut effective_options = BTreeMap::new();
         let mut presentations = BTreeMap::new();
@@ -2061,8 +2073,9 @@ impl Shell {
         for placement in &placements {
             let header_role = self.app.role_for(placement.reads);
             let effective = catalogue.effective_options(placement, self.app.followed(header_role), player_tag.as_deref());
-            let shown_hour = crate::groups::shown_hour(placement.time, sample.hour(), branch.extent);
-            let effective = match crate::groups::resolve(catalogue, placement, effective, held_groups.as_ref(), shown_hour) {
+            let shown_hour = self.group_hour(placement.reads, placement.time).unwrap_or_else(|| sample.hour());
+            let held = held_groups.get(&header_role);
+            let effective = match crate::groups::resolve(catalogue, placement, effective, held, shown_hour) {
                 crate::groups::Resolved::Options(options) => options,
                 crate::groups::Resolved::Waiting => {
                     waiting.insert(placement.id);
@@ -2096,7 +2109,7 @@ impl Shell {
                 }
                 Some(app_state::layout::BoundCountry::Unset) => Some(widget_core::CountryChip { label: widget_core::body::Action::ChooseCountry.label().to_owned(), art: None }),
                 None => match placement.countries.group().filter(|_| catalogue.view(&placement.view).and_then(app_state::layout::Catalogue::countries_option).is_some()) {
-                    Some(group) => Some(widget_core::CountryChip { label: crate::groups::label(group, held_groups.as_ref(), shown_hour, &|tag| lookup(tag).0), art: None }),
+                    Some(group) => Some(widget_core::CountryChip { label: crate::groups::label(group, held, shown_hour, &|tag| lookup(tag).0), art: None }),
                     None => multi_country_chip(catalogue, placement, &lookup),
                 },
             };
@@ -4211,9 +4224,7 @@ impl Shell {
             Done::CacheSize { .. } => {}
             Done::Header { role, event } => self.step(AppEvent::Header(role, event), &mut queue).map_or((), drop),
             Done::Groups { role, reader, branch, result } => {
-                if self.groups_asked == Some((role, branch)) {
-                    self.groups_asked = None;
-                }
+                self.groups_asked.remove(&(role, branch));
                 if self.readers.get(&role).is_some_and(|current| reader.ptr_eq(&Arc::downgrade(current))) {
                     self.groups.insert(role, (reader, branch, result));
                 }

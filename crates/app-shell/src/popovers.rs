@@ -1305,11 +1305,13 @@ fn country_tooltip_text(kit: &Kit, app: &App, spot: &Spot, chooser: &CountryChoo
 }
 
 fn time_tooltip_text(app: &App, spot: &Spot) -> String {
-    let mode = app.pages().placement(spot.placement).map(|p| p.time);
-    let extent = app.playback().extent();
+    let placed = app.pages().placement(spot.placement);
+    let mode = placed.map(|p| p.time);
+    let read = placed.and_then(|p| app.read_by(p.reads));
+    let extent = read.map(|(branch, _)| branch.extent);
     match mode {
-        Some(TimeMode::Follow) => match app.sample() {
-            Some(sample) => format!("Live · {}", widget_core::date::format_date_time(sample.hour())),
+        Some(TimeMode::Follow) => match read.and_then(|(_, now)| now) {
+            Some(hour) => format!("Live · {}", widget_core::date::format_date_time(hour)),
             None => "Live · follows playback".to_owned(),
         },
         Some(TimeMode::Campaign) => match extent {
@@ -2164,8 +2166,9 @@ fn time(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, entry: &ViewEn
     use crate::components::calendar::{CalendarBounds, DatePickerConfig, date_time_picker, validate_hour};
 
     let c = &kit.c;
-    let bounds = app.campaigns().shown().map(|(_, branch)| CalendarBounds::from_branch(branch));
-    let sample_hour = app.sample().map(|sample| sample.hour());
+    let read = app.read_by(placement.reads);
+    let bounds = read.map(|(branch, _)| CalendarBounds::from_branch(branch));
+    let sample_hour = read.and_then(|(_, now)| now);
     let refused_key = Id::new(("time popover refused", placement.id.0));
     let mut refused = if scope.just_opened {
         None
