@@ -69,6 +69,18 @@ fn partial_region_name(region: u32, why: &str) -> TextValue {
     }
 }
 
+pub(crate) fn region_name(region: u32, names: &Names, definitions: &Definitions) -> TextValue {
+    match definitions.strategic_region(region) {
+        Ok(Some(def)) => match names.text(&def.name_key) {
+            TextValue::Known(text) => TextValue::Known(text),
+            TextValue::Pending(reason) => TextValue::Pending(reason),
+            TextValue::Partial { reason, .. } | TextValue::NotRecorded(reason) | TextValue::NotApplicable(reason) => partial_region_name(region, reason.as_str()),
+        },
+        Ok(None) => partial_region_name(region, REGION_MISSING),
+        Err(why) => partial_region_name(region, &why),
+    }
+}
+
 pub fn condition_code(light_rain: Option<i64>, heavy_rain: Option<i64>, snow: Option<i64>, blizzard: Option<i64>, sandstorm: Option<i64>, arctic_water: Option<i64>) -> Option<i64> {
     let (Some(lr), Some(hr), Some(sn), Some(bl), Some(ss), Some(aw)) = (light_rain, heavy_rain, snow, blizzard, sandstorm, arctic_water) else {
         return None;
@@ -139,15 +151,7 @@ impl RegionalWeather {
         if let Some(cached) = self.region_names.get(&region) {
             return cached.clone();
         }
-        let resolved = match self.definitions.strategic_region(region) {
-            Ok(Some(def)) => match self.names.text(&def.name_key) {
-                TextValue::Known(text) => TextValue::Known(text),
-                TextValue::Pending(reason) => TextValue::Pending(reason),
-                TextValue::Partial { reason, .. } | TextValue::NotRecorded(reason) | TextValue::NotApplicable(reason) => partial_region_name(region, reason.as_str()),
-            },
-            Ok(None) => partial_region_name(region, REGION_MISSING),
-            Err(why) => partial_region_name(region, &why),
-        };
+        let resolved = region_name(region, &self.names, &self.definitions);
         if !matches!(resolved, TextValue::Pending(_)) {
             self.region_names.insert(region, resolved.clone());
         }
@@ -530,6 +534,121 @@ mod tests {
         assert!(chosen.runs.rows().all(|r| r.cells[0].lane == RowKey::from("20")), "the region without a reading holds no run");
         step(&picked, &slice, &beside, &mut chosen, &[(8, gain_at_8)], 8).unwrap();
         assert_eq!(*chosen, *project(&picked, &slice, &beside, 8).unwrap(), "a change in a region not chosen steps nothing");
+    }
+
+    #[test]
+    fn weather_modifiers_record_each_region_modifier_name_them_and_project_the_chosen_one() {
+        use crate::weather_modifiers::{self as wm, MODIFIER_NAMES, MODIFIERS_VIEW, WEATHER_MODIFIERS, modifier_key};
+        use engine_reference_values::modifier_keys;
+        use replay_data::rows::{ModifierDefinitionRow, RegionCombatWeather};
+        use replay_data::rows::Recorded;
+
+        let recording = recording(1, |synthetic, h| {
+            if h == 8 {
+                return;
+            }
+            let mut first = region_row(10, 0, 0, 0, 0, 0, 0);
+            first.air_detection = Recorded::Value(Some(Some(if h < 5 { -20_000 } else { -40_000 })));
+            first.map_modifiers_known = Recorded::Value(true);
+            first.naval_detection = Recorded::Value(Some(-5_000));
+            first.air_attack = Recorded::Value(None);
+            first.air_defence = Recorded::NotRecorded;
+            first.combat = Recorded::Value(Some(RegionCombatWeather { army_attack_factor: Some(-10_000), ..Default::default() }));
+            let mut second = region_row(20, 0, 0, 0, 0, 0, 1);
+            second.air_detection = Recorded::Value(None);
+            second.map_modifiers_known = Recorded::Value(false);
+            second.combat = Recorded::Value(None);
+            snapshot(synthetic, TableId::WeatherRegions, &[first, second]);
+            snapshot(synthetic, TableId::ModifierDefinitions, &[ModifierDefinitionRow { index: modifier_keys::REGION_AIR_DETECTION, name_key: b"MOD_ZQ_AIR_DETECTION".to_vec(), ..Default::default() }]);
+        });
+        let mut names = Names::default();
+        names.insert("STRAT_ZQ_HIGHLANDS", "Korval Highlands");
+        names.insert("MOD_ZQ_AIR_DETECTION", "Air detection");
+        let facts = Facts { names: Arc::new(names), definitions: Arc::new(Definitions::with_source(Arc::new(TestRegions))), ..Facts::default() };
+        let camp = Campaign { facts, recording, stretches: vec![(0, 0, 13), (0, 16, 20)], span: Span::new(0, 20).unwrap(), witnessed: BTreeMap::new() };
+
+        let reg = Registration::Chain(&wm::DATASET);
+        let inst = WEATHER_MODIFIERS.instance(WEATHER_MODIFIERS.defaults());
+        let series = bake::testing::series(&camp, reg, &inst);
+        let key = |modifier: u32, region: u32| modifier_key(modifier, region);
+        assert_eq!(series.at(0, key(0, 10)), Held::Value(-20_000));
+        assert_eq!(series.at(5, key(0, 10)), Held::Value(-40_000));
+        assert_eq!(series.at(0, key(1, 10)), Held::Value(-5_000), "naval detection while the map modifiers are known");
+        assert_eq!(series.at(0, key(2, 10)), Held::Value(0), "a recorded absent modifier is 0, as the game reads it");
+        assert!(matches!(series.at(0, key(3, 10)), Held::Missing(_)), "a modifier not recorded is not recorded, never 0");
+        assert_eq!(series.at(0, key(4, 10)), Held::Value(-10_000));
+        assert_eq!(series.at(0, key(5, 10)), Held::Value(0));
+        assert!(matches!(series.at(0, key(1, 20)), Held::Missing(_)), "map modifiers not known");
+        assert!(matches!(series.at(0, key(0, 20)), Held::Missing(_)));
+        assert!(matches!(series.at(0, key(4, 20)), Held::Missing(_)));
+        assert!(matches!(series.dark(8), Some(Dark::Blind(_))));
+        assert!(matches!(series.dark(14), Some(Dark::Gap(_))));
+        let states = bake::testing::states(&camp, reg, &inst);
+        let row = states[&0].table.position(&RowKey::new(format!("#{}", key(0, 10)))).unwrap();
+        let column = states[&0].table.column(wm::COL_MODIFIER).unwrap();
+        assert_eq!(states[&0].table.cell(row, column).value().and_then(Value::measured), Some(Fixed::from_i64(-20_000, 3).unwrap()), "in percent: -20%");
+        bake::testing::check_dataset(&camp, reg, &inst, &[5, 11, 18]).unwrap();
+
+        let names_reg = Registration::Chain(&wm::NAMES_DATASET);
+        let names_inst = MODIFIER_NAMES.instance(MODIFIER_NAMES.defaults());
+        let named = bake::testing::states(&camp, names_reg, &names_inst);
+        bake::testing::check_dataset(&camp, names_reg, &names_inst, &[5, 11]).unwrap();
+        let name_of = |key: &str| named[&0].table.position(&RowKey::from(key)).map(|row| named[&0].table.cell(row, 0).clone());
+        assert_eq!(name_of("0").as_ref().and_then(Cell::text).and_then(TextValue::text).map(|t| t.as_str().to_owned()), Some("Air detection".to_owned()), "named from the recording's modifier definitions");
+        assert!(matches!(name_of("1"), Some(Cell::Text(TextValue::NotRecorded(_)))), "a modifier the definitions do not hold is not named");
+        assert!(named[&8].missing.is_some());
+
+        assert_eq!(MODIFIERS_VIEW.hosted(), Ok(()));
+        let weather = bake::testing::states(&camp, Registration::Chain(&DATASET), &instance());
+        let mut out = SeriesOut::new(wm::ABSENT);
+        let hours: Vec<(i32, Vec<u8>)> = (0..=8)
+            .map(|h| {
+                out.begin(h);
+                out.lit();
+                out.set(key(0, 10), Reading::Value(if h < 5 { -20_000 } else { -40_000 }));
+                out.set(key(0, 20), Reading::Missing(Arc::from(wm::NOT_RECORDED)));
+                out.set(key(1, 10), Reading::Value(-5_000));
+                let mut bytes = Vec::new();
+                if h == 0 {
+                    out.take(&mut Vec::new());
+                    out.seed(&mut bytes);
+                } else {
+                    out.take(&mut bytes);
+                }
+                (h, bytes)
+            })
+            .collect();
+        let chunk = Span::new(0, 8).unwrap();
+        let levels = dataset::level::build(chunk, &hours).unwrap();
+        let mut source = Hours { chunks: vec![chunk], hours, levels };
+        let read = dataset::chart_read::read(&mut source, None, 0, 7, 0).unwrap();
+        let gain = Gain::Series(dataset::chart_read::Gain::Hour { hour: 8, changes: vec![(key(0, 10), Held::Value(-30_000)), (key(1, 10), Held::Value(-6_000))] });
+        let window = Window::new(Base::Series(Box::new(read)), 0, 7, Vec::new());
+        assert!(window.extend(8, vec![(8, gain.clone())]));
+        let slice = Slice { window, through: 8 };
+        let sides = [Side::Read(Arc::new(states[&0].clone())), Side::Read(Arc::new(weather[&0].clone())), Side::Read(Arc::new(named[&0].clone()))];
+        let beside = Beside::new(MODIFIERS_VIEW.beside(), &sides);
+
+        let unset = MODIFIERS_VIEW.options([]).unwrap();
+        assert_eq!(wm::project(&unset, &slice, &beside, 7).unwrap_err(), "Choose a modifier");
+        let detection = MODIFIERS_VIEW.options([("modifier".to_owned(), OptionValue::Row(Some(Arc::from("0"))))]).unwrap();
+        let mut model = wm::project(&detection, &slice, &beside, 7).unwrap();
+        let lanes: Vec<String> = model.lanes.rows().iter().map(|r| r.key.as_str().to_owned()).collect();
+        assert_eq!(lanes, [key(0, 10).to_string(), key(0, 20).to_string()], "one lane per strategic region for the chosen modifier, every region by default");
+        let name_col = model.lanes.column(dataset::NAME.key).unwrap();
+        assert_eq!(model.lanes.cell(0, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Korval Highlands"), "a lane is named for its region");
+        let tile_at = |model: &LanesModel, lane: u64, hour: i32| model.runs.rows().filter_map(|r| r.cells.first()).find(|run| run.lane == RowKey::new(lane.to_string()) && run.start <= hour && run.end.is_none_or(|e| e >= hour)).map(|run| run.tile.clone());
+        assert_eq!(tile_at(&model, key(0, 10), 3), Some(Tile::Level(Value::known(Fixed::from_i64(-20_000, 3).unwrap()))), "the hover gives the dated modifier in percent");
+        assert!(matches!(tile_at(&model, key(0, 20), 3), Some(Tile::Level(Value::NotRecorded(_)))));
+        assert!(model.runs.rows().all(|r| r.cells[0].lane != RowKey::new(key(1, 10).to_string())), "another modifier draws nothing");
+        wm::step(&detection, &slice, &beside, &mut model, &[(8, gain)], 8).unwrap();
+        assert_eq!(*model, *wm::project(&detection, &slice, &beside, 8).unwrap(), "a step equals a fresh projection");
+        let naval = MODIFIERS_VIEW.options([("modifier".to_owned(), OptionValue::Row(Some(Arc::from("1")))), ("regions".to_owned(), OptionValue::Rows(vec![Arc::from("#10")]))]).unwrap();
+        let naval_model = wm::project(&naval, &slice, &beside, 7).unwrap();
+        assert_eq!(naval_model.lanes.rows().iter().map(|r| r.key.as_str().to_owned()).collect::<Vec<_>>(), [key(1, 10).to_string()], "only the chosen region, for the chosen modifier");
+        assert_eq!(naval_model.lanes.cell(0, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Korval Highlands"));
+        assert_eq!(tile_at(&naval_model, key(1, 10), 3), Some(Tile::Level(Value::known(Fixed::from_i64(-5_000, 3).unwrap()))));
+        bake::testing::assert_pin(&camp, reg, &inst, &[5, 11, 18], 1, "12099 bytes f7dd6b7c9699900b4dcd52e8bf722299d76f1281674ea135a015f9bb6c595826");
     }
 
     #[test]
