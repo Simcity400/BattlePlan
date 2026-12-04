@@ -1,12 +1,13 @@
 use std::collections::{BTreeMap, HashMap};
 use std::io;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
 
 use dataset::level::{Held, Population};
 use dataset::stream::{Decoder, Kind};
 use dataset::keyed::NameKey;
 use dataset::{Facts, Instance, Registration, Seed, State};
-use recording::{AliveAt, Answers, At, Batch, Carried, CarriedAt, Cell, ColumnAt, ColumnId, Field, Keys, LogAt, Reader, Refusal, RunId, Scalar, Slot, Standing, StringId, TableId};
+use recording::{AliveAt, Answers, At, Batch, Carried, CarriedAt, Cell, ColumnAt, ColumnId, Field, Generation, Keys, LogAt, Reader, Refusal, Revision, RunId, Scalar, Slot, Standing, StringId, TableId};
 use recording_format::{FormKind, Key};
 use recording_format::forms::{total_number, total_status};
 use replay_columnar::manifest::Status;
@@ -136,126 +137,580 @@ pub fn columns_of(registrations: &[Registration]) -> Vec<ColumnId> {
     columns
 }
 
-pub(crate) struct HourAsk<'r> {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Work {
+    pub batches: u64,
+    pub built: u64,
+    pub stepped: u64,
+    pub reused: u64,
+    pub hours_fed: u64,
+    pub keys_placed: u64,
+    pub cells_written: u64,
+    pub compared: u64,
+}
+
+impl std::ops::AddAssign for Work {
+    fn add_assign(&mut self, other: Work) {
+        self.batches += other.batches;
+        self.built += other.built;
+        self.stepped += other.stepped;
+        self.reused += other.reused;
+        self.hours_fed += other.hours_fed;
+        self.keys_placed += other.keys_placed;
+        self.cells_written += other.cells_written;
+        self.compared += other.compared;
+    }
+}
+
+const UNPLACED: u32 = u32::MAX;
+
+type RowIndex = HashMap<(Revision, RunId, usize), Arc<[u32]>>;
+
+#[derive(Default)]
+pub struct RowSlots {
+    held: Mutex<RowIndex>,
+}
+
+impl RowSlots {
+    fn lock(&self) -> MutexGuard<'_, RowIndex> {
+        self.held.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn keep(&self, revision: Revision) {
+        self.lock().retain(|(held, ..), _| *held == revision);
+    }
+
+    pub fn bytes(&self) -> usize {
+        self.lock().values().map(|index| index.len() * 4).sum()
+    }
+
+    fn table(&self, rows: &ColumnAt<'_>, table: usize) -> Arc<[u32]> {
+        let key = (rows.at.revision, rows.values.run(), table);
+        if let Some(held) = self.lock().get(&key) {
+            return Arc::clone(held);
+        }
+        let mut index: Vec<u32> = Vec::new();
+        for at in 0..rows.values.ordinals() as u32 {
+            let Some(row) = rows.values.key(at) else { continue };
+            if (row >> 64) as usize != table {
+                continue;
+            }
+            let ordinal = row as u64 as usize;
+            if index.len() <= ordinal {
+                index.resize(ordinal + 1, UNPLACED);
+            }
+            index[ordinal] = at;
+        }
+        let index: Arc<[u32]> = Arc::from(index);
+        self.lock().insert(key, Arc::clone(&index));
+        index
+    }
+}
+
+pub(crate) struct Placing<'a, 'r> {
+    rows: &'a ColumnAt<'r>,
+    index: Arc<[u32]>,
+}
+
+impl Placing<'_, '_> {
+    fn slot(&self, ordinal: u32) -> Option<u32> {
+        let at = *self.index.get(ordinal as usize)?;
+        if at == UNPLACED {
+            return None;
+        }
+        number_of(&self.rows.values.at(at)).and_then(|slot| u32::try_from(slot).ok())
+    }
+}
+
+fn slot_at(slots: &[u32], ordinal: u32) -> Option<u32> {
+    slots.get(ordinal as usize).copied().filter(|&slot| slot != UNPLACED)
+}
+
+fn set_slot(slots: &mut Vec<u32>, ordinal: u32, slot: u32) {
+    let at = ordinal as usize;
+    if slots.len() <= at {
+        slots.resize(at + 1, UNPLACED);
+    }
+    slots[at] = slot;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Write {
+    Always,
+    IfChanged,
+}
+
+#[expect(clippy::too_many_arguments, reason = "one cell's table, column and row, its value, and how it is written, each borrowed once")]
+fn put(store: &mut Store, index: usize, column: usize, kind: Stored, slot: u32, cell: &Cell<'_>, write: Write, work: &mut Work) -> io::Result<()> {
+    let Some(value) = stored(store, kind, cell)? else { return Ok(()) };
+    if write == Write::IfChanged && store.table_state(index).is_some_and(|state| state.value(column, slot) == value) {
+        return Ok(());
+    }
+    store.table(index)?.put_value(slot, column, value)?;
+    work.cells_written += 1;
+    Ok(())
+}
+
+fn status_of(store: &mut Store, read: &Took<'_>) -> io::Result<Status> {
+    Ok(match read {
+        Err(reason) => Status::Unavailable { reason: store.intern(reason.as_bytes())? },
+        Ok(held) => match held.standing() {
+            Standing::Complete => Status::Complete,
+            Standing::Truncated { missing } => Status::Truncated { missing: *missing },
+            Standing::NotRecorded(_) => Status::NotRecorded,
+            Standing::Unavailable(reason) | Standing::Withheld(reason) => Status::Unavailable { reason: store.intern(reason.as_bytes())? },
+        },
+    })
+}
+
+fn standing_at(registration: Registration, tables: &[(RecordedTable, Vec<usize>, bool)], now: &[Took<'_>]) -> Standing {
+    standing_of(registration.inputs().iter().filter_map(|input| tables.iter().position(|(table, ..)| *table == input.table)).filter_map(|at| now.get(at).map(|read| (tables[at].0, read))))
+}
+
+enum Move {
+    Status,
+    Place,
+    Delta { died: Vec<u32>, born: Vec<u32>, cells: Vec<Vec<u32>> },
+}
+
+impl Move {
+    fn births(&self) -> bool {
+        match self {
+            Move::Status => false,
+            Move::Place => true,
+            Move::Delta { born, .. } => !born.is_empty(),
+        }
+    }
+}
+
+pub struct Followed {
+    registration: Registration,
+    instance: Instance,
+    revision: Revision,
+    run: RunId,
+    built: i32,
     hour: i32,
-    tables: Vec<TableAsk<'r>>,
-    slots: Option<Slot<ColumnAt<'r>>>,
+    driver: Driver,
+    fold: Folding,
+    settled: Settled,
+    store: Store,
+    slots: Vec<Vec<u32>>,
+    held: Vec<Option<i32>>,
+    steppable: bool,
+    standing: Standing,
 }
 
-pub(crate) struct HourRead<'r> {
-    pub(crate) tables: Vec<Took<'r>>,
-    pub(crate) slots: Option<ColumnAt<'r>>,
+impl Followed {
+    pub fn instance(&self) -> &Instance {
+        &self.instance
+    }
+
+    pub fn hour(&self) -> i32 {
+        self.hour
+    }
+
+    pub fn revision(&self) -> Revision {
+        self.revision
+    }
+
+    pub fn bytes(&self) -> usize {
+        let tables: usize = self.driver.tables().iter().filter_map(|(table, ..)| self.store.table_state(table.index())).map(|state| state.bytes().total()).sum();
+        tables + self.store.strings().bytes() + self.slots.iter().map(|slots| slots.capacity() * 4).sum::<usize>()
+    }
+
+    pub fn assembled(&self) -> Assembled {
+        let standing = self.standing.clone();
+        match &self.fold {
+            Folding::Chain(fold) => match fold.fault() {
+                Some(why) => Assembled::Fault(why.to_owned()),
+                None => Assembled::Table { state: fold.state(), standing },
+            },
+            Folding::Stream(_) => match &self.settled.fault {
+                Some(why) => Assembled::Fault(why.clone()),
+                None => Assembled::Readings { held: self.settled.population.state.iter().filter(|(_, held)| **held != Held::Absent).map(|(key, held)| (*key, held.clone())).collect(), standing },
+            },
+            Folding::Off => Assembled::Fault(format!("{} was not opened", self.registration.name())),
+        }
+    }
+
+    fn logged(self) -> Result<Vec<dataset::log::Entry>, String> {
+        match (&self.fold, self.settled.fault) {
+            (_, Some(why)) => Err(why),
+            (Folding::Stream(_), None) if self.registration.streams() == Some(Kind::Log) => Ok(self.settled.entries),
+            _ => Err(format!("{} is not a log", self.registration.name())),
+        }
+    }
+
+    fn feed(&mut self, hour: i32, first: bool, work: &mut Work) -> io::Result<()> {
+        self.store.settle();
+        let mut folds = [&mut self.fold];
+        self.driver.hour(hour, first, &self.store, &mut folds)?;
+        self.settled.hour(&mut self.fold, hour, first)?;
+        work.hours_fed += 1;
+        Ok(())
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "a fresh build's dataset, its stamp, the hours it reads and the slots it places rows at")]
+    fn build<'a, 'r: 'a>(registration: Registration, instance: Instance, facts: &Facts, (revision, run): (Revision, RunId), before: Option<i32>, hour: i32, reads: &Reads<'r>, placing: &dyn Fn(i32) -> Vec<Option<Placing<'a, 'r>>>, work: &mut Work) -> io::Result<Followed> {
+        let driver = Driver::new(&[registration], facts);
+        let tables = driver.tables().to_vec();
+        let first = before.unwrap_or(hour);
+        let mut store = store()?;
+        store.begin_run(first);
+        let mut followed = Followed {
+            fold: Folding::open(registration, &instance, facts),
+            settled: Settled { log: registration.streams() == Some(Kind::Log), ..Settled::default() },
+            registration,
+            instance,
+            revision,
+            run,
+            built: first,
+            hour,
+            driver,
+            store,
+            slots: vec![Vec::new(); tables.len()],
+            held: vec![None; tables.len()],
+            steppable: true,
+            standing: Standing::Complete,
+        };
+        let steps: Vec<(i32, bool)> = match before {
+            Some(before) => vec![(before, true), (hour, false)],
+            None => vec![(hour, true)],
+        };
+        for (step, whole) in steps {
+            let read = reads_at(reads, step).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, format!("the hour {step} was not read")))?;
+            let placing = placing(step);
+            followed.store.begin_hour(step, &[])?;
+            for (at, ((table, declared, _), took)) in tables.iter().zip(read).enumerate() {
+                let filled = fill(&mut followed.store, table.index(), declared, took, &mut followed.slots[at], placing.get(at).and_then(Option::as_ref), whole, work)?;
+                if filled.rows {
+                    followed.held[at] = Some(step);
+                }
+                followed.steppable &= filled.exact;
+            }
+            followed.feed(step, whole, work)?;
+        }
+        followed.standing = standing_at(registration, &tables, reads_at(reads, hour).unwrap_or(&[]));
+        work.built += 1;
+        Ok(followed)
+    }
+
+    fn analyse(&self, from: i32, src: &[Took<'_>], dst: &[Took<'_>], held: &[Option<i32>], seed: bool, work: &mut Work) -> Option<Vec<Move>> {
+        let mut moves = Vec::with_capacity(dst.len());
+        for ((after, before), held) in dst.iter().zip(src).zip(held) {
+            let rows = match after {
+                Err(_) => None,
+                Ok(Read::Log(_)) => return None,
+                Ok(Read::Table(alive, columns)) => match alive.standing {
+                    Standing::Complete => Some((alive, columns)),
+                    Standing::Truncated { .. } => return None,
+                    _ => None,
+                },
+            };
+            let Some((alive, columns)) = rows else {
+                if seed && held.is_some() {
+                    return None;
+                }
+                moves.push(Move::Status);
+                continue;
+            };
+            match *held {
+                None => moves.push(Move::Place),
+                Some(hour) if hour == from => {
+                    let Ok(Read::Table(alive_before, columns_before)) = before else { return None };
+                    let keys = alive.keys.delta(&alive_before.keys, from)?;
+                    work.compared += keys.compared as u64;
+                    let (mut died, mut born) = (Vec::new(), Vec::new());
+                    for &ordinal in &keys.ordinals {
+                        if alive_before.keys.born(ordinal).is_some() {
+                            died.push(ordinal);
+                        }
+                        if alive.keys.born(ordinal).is_some() {
+                            born.push(ordinal);
+                        }
+                    }
+                    let mut cells = Vec::with_capacity(columns.len());
+                    for (now, then) in columns.iter().zip(columns_before) {
+                        let changed = now.values.delta(&then.values, from)?;
+                        work.compared += changed.compared as u64;
+                        cells.push(changed.ordinals);
+                    }
+                    moves.push(Move::Delta { died, born, cells });
+                }
+                Some(_) => return None,
+            }
+        }
+        Some(moves)
+    }
+
+    fn placeable(moves: &[Move], dst: &[Took<'_>], placing: &[Option<Placing<'_, '_>>]) -> bool {
+        moves.iter().zip(dst).zip(placing).all(|((step, read), placing)| match (step, read) {
+            (Move::Status, _) => true,
+            (Move::Delta { born, .. }, _) => born.is_empty() || placing.as_ref().is_some_and(|placing| born.iter().all(|&ordinal| placing.slot(ordinal).is_some())),
+            (Move::Place, Ok(Read::Table(alive, _))) => placing.as_ref().is_some_and(|placing| (0..alive.keys.ordinals() as u32).filter(|&ordinal| alive.keys.born(ordinal).is_some()).all(|ordinal| placing.slot(ordinal).is_some())),
+            (Move::Place, _) => false,
+        })
+    }
+
+    fn step(&mut self, hour: i32, moves: &[Move], dst: &[Took<'_>], placing: &[Option<Placing<'_, '_>>], work: &mut Work) -> io::Result<()> {
+        self.store.begin_hour(hour, &[])?;
+        let tables = self.driver.tables().to_vec();
+        for (at, (((table, declared, _), step), read)) in tables.iter().zip(moves).zip(dst).enumerate() {
+            let index = table.index();
+            match step {
+                Move::Status => {
+                    let status = status_of(&mut self.store, read)?;
+                    self.store.status(index, status, true, None, false)?;
+                }
+                Move::Place => {
+                    let placing = placing.get(at).and_then(Option::as_ref);
+                    fill(&mut self.store, index, declared, read, &mut self.slots[at], placing, false, work)?;
+                    self.held[at] = Some(hour);
+                }
+                Move::Delta { died, born, cells } => {
+                    let status = status_of(&mut self.store, read)?;
+                    self.store.status(index, status, true, None, false)?;
+                    let (Ok(Read::Table(alive, columns)), Some(placing)) = (read, placing.get(at)) else { return Err(io::Error::new(io::ErrorKind::InvalidData, "a stepped table read no rows")) };
+                    let slots = &mut self.slots[at];
+                    for &ordinal in died {
+                        if let Some(slot) = slot_at(slots, ordinal) {
+                            self.store.table(index)?.delete(slot)?;
+                            set_slot(slots, ordinal, UNPLACED);
+                            work.keys_placed += 1;
+                        }
+                    }
+                    let mut placed: Vec<u32> = Vec::with_capacity(born.len());
+                    for &ordinal in born {
+                        let (Some(key), Some(slot)) = (alive.keys.key(ordinal), placing.as_ref().and_then(|placing| placing.slot(ordinal))) else {
+                            return Err(io::Error::new(io::ErrorKind::InvalidData, "a row born while following has no recorded slot"));
+                        };
+                        self.store.table(index)?.insert_at(slot, key)?;
+                        set_slot(slots, ordinal, slot);
+                        placed.push(slot);
+                        work.keys_placed += 1;
+                    }
+                    placed.sort_unstable();
+                    for ((&column, answer), changed) in declared.iter().zip(columns).zip(cells) {
+                        let kind = self.store.kinds(index)[column];
+                        for &ordinal in born {
+                            if let Some(slot) = slot_at(slots, ordinal) {
+                                put(&mut self.store, index, column, kind, slot, &answer.values.at(ordinal), Write::Always, work)?;
+                            }
+                        }
+                        for &ordinal in changed {
+                            if let Some(slot) = slot_at(slots, ordinal).filter(|slot| placed.binary_search(slot).is_err()) {
+                                put(&mut self.store, index, column, kind, slot, &answer.values.at(ordinal), Write::IfChanged, work)?;
+                            }
+                        }
+                    }
+                    self.held[at] = Some(hour);
+                }
+            }
+        }
+        self.feed(hour, false, work)
+    }
 }
 
-pub(crate) fn ask_hour<'r>(batch: &mut Batch<'r>, at: &At, tables: &[(RecordedTable, Vec<usize>, bool)], slots: Option<recording::FormId>) -> HourAsk<'r> {
-    HourAsk { hour: at.hour, tables: ask_tables(batch, at, tables), slots: slots.map(|form| batch.column(at, ColumnId { table: TableId::Carry(form), field: Field::Value(0) }, Keys::All)) }
+enum Way {
+    Reuse,
+    Step { from: i32 },
+    Fresh,
 }
 
-pub(crate) fn took_hour<'r>(answers: &mut Answers<'r>, ask: HourAsk<'r>) -> Result<(i32, HourRead<'r>), Refusal> {
-    let tables = took(answers, ask.tables)?;
-    let slots = match ask.slots.map(|slot| answers.take(slot)) {
-        None | Some(Err(Refusal::Refused { .. })) => None,
-        Some(Ok(slots)) => Some(slots),
-        Some(Err(refusal)) => return Err(refusal),
-    };
-    Ok((ask.hour, HourRead { tables, slots }))
+pub struct Asked {
+    pub registration: Registration,
+    pub instance: Instance,
+    pub kept: Option<Followed>,
+}
+
+struct Plan<'r> {
+    registration: Registration,
+    instance: Instance,
+    kept: Option<Followed>,
+    way: Way,
+    tables: Vec<(RecordedTable, Vec<usize>, bool)>,
+    hours: Vec<(i32, Vec<TableAsk<'r>>)>,
+    rows: Vec<(i32, Slot<ColumnAt<'r>>)>,
 }
 
 pub struct Rows<'r> {
-    driver: Driver,
-    asked: Vec<(Registration, Instance)>,
-    before: Option<HourAsk<'r>>,
-    at: HourAsk<'r>,
+    plans: Vec<Plan<'r>>,
+    form: Option<recording::FormId>,
+    revision: Revision,
+    line: recording::LineId,
+    run: RunId,
+    before: Option<i32>,
+    hour: i32,
 }
 
+type Reads<'r> = Vec<(i32, Vec<Took<'r>>)>;
+
+fn reads_at<'a, 'r>(reads: &'a Reads<'r>, hour: i32) -> Option<&'a [Took<'r>]> {
+    reads.iter().find(|(at, _)| *at == hour).map(|(_, held)| held.as_slice())
+}
+
+fn rows_read<'r>(read: Result<ColumnAt<'r>, Refusal>) -> Result<Option<ColumnAt<'r>>, Refusal> {
+    match read {
+        Ok(rows) => Ok(Some(rows)),
+        Err(Refusal::Refused { .. }) => Ok(None),
+        Err(refusal) => Err(refusal),
+    }
+}
+
+type Chain = Vec<(i32, Vec<Move>)>;
+
 impl<'r> Rows<'r> {
-    pub fn plan(batch: &mut Batch<'r>, reader: &Reader, asked: &[(Registration, &Instance)], facts: &Facts, before: Option<&At>, at: &At) -> Rows<'r> {
-        let registrations: Vec<Registration> = asked.iter().map(|(registration, _)| *registration).collect();
-        let driver = Driver::new(&registrations, facts);
-        let slots = reader.form(recording_writer::transpose::ROWS);
-        let before = before.map(|before| ask_hour(batch, before, driver.tables(), slots));
-        let now = ask_hour(batch, at, driver.tables(), slots);
-        Rows { driver, asked: asked.iter().map(|(registration, instance)| (*registration, (*instance).clone())).collect(), before, at: now }
-    }
-
-    pub fn hours(&self) -> u32 {
-        1 + u32::from(self.before.is_some())
-    }
-
-    pub fn assemble(self, answers: &mut Answers<'r>, facts: &Facts) -> Result<Vec<Assembled>, Refusal> {
-        let asked: Vec<Registration> = self.asked.iter().map(|(registration, _)| *registration).collect();
-        let (folds, settled, standings) = self.settle(answers, facts)?;
-        Ok(folds
+    pub fn plan(batch: &mut Batch<'r>, reader: &Reader, asked: Vec<Asked>, facts: &Facts, run: RunId, before: Option<&At>, at: &At) -> Rows<'r> {
+        let form = reader.form(recording_writer::transpose::ROWS);
+        let hour = at.hour;
+        let before = before.map(|before| before.hour);
+        let at_hour = |hour: i32| At { hour, ..*at };
+        let rows_column = |form: recording::FormId| ColumnId { table: TableId::Carry(form), field: Field::Value(0) };
+        let plans = asked
             .into_iter()
-            .zip(settled)
-            .zip(standings)
-            .zip(&asked)
-            .map(|(((fold, settled), standing), registration)| match fold {
-                Folding::Chain(fold) => match fold.fault() {
-                    Some(why) => Assembled::Fault(why.to_owned()),
-                    None => Assembled::Table { state: fold.state(), standing },
-                },
-                Folding::Stream(_) => match settled.fault {
-                    Some(why) => Assembled::Fault(why),
-                    None => Assembled::Readings { held: settled.population.state.into_iter().filter(|(_, held)| *held != Held::Absent).collect(), standing },
-                },
-                Folding::Off => Assembled::Fault(format!("{} was not opened", registration.name())),
+            .map(|Asked { registration, instance, kept }| {
+                let same = kept.as_ref().filter(|kept| kept.revision == at.revision && kept.run == run);
+                let way = match same {
+                    Some(kept) if kept.hour == hour => Way::Reuse,
+                    Some(kept) if kept.steppable && before.is_some() && kept.built != hour && Some(kept.built) != before => Way::Step { from: kept.hour },
+                    _ => Way::Fresh,
+                };
+                let kept = match way {
+                    Way::Fresh => None,
+                    Way::Reuse | Way::Step { .. } => kept,
+                };
+                let tables = match &kept {
+                    Some(kept) => kept.driver.tables().to_vec(),
+                    None => Driver::new(&[registration], facts).tables().to_vec(),
+                };
+                let mut hours: Vec<i32> = match way {
+                    Way::Reuse => Vec::new(),
+                    Way::Step { from } => [Some(from), before, Some(hour)].into_iter().flatten().collect(),
+                    Way::Fresh => [before, Some(hour)].into_iter().flatten().collect(),
+                };
+                hours.sort_unstable();
+                hours.dedup();
+                let rows = match (&way, form) {
+                    (Way::Fresh, Some(form)) => hours.iter().map(|&read| (read, batch.column(&at_hour(read), rows_column(form), Keys::All))).collect(),
+                    _ => Vec::new(),
+                };
+                let hours = hours.iter().map(|&read| (read, ask_tables(batch, &at_hour(read), &tables))).collect();
+                Plan { registration, instance, kept, way, tables, hours, rows }
             })
-            .collect())
+            .collect();
+        Rows { plans, form, revision: at.revision, line: at.line, run, before, hour }
     }
 
-    pub fn logged(self, answers: &mut Answers<'r>, facts: &Facts) -> Result<Vec<Result<Vec<dataset::log::Entry>, String>>, Refusal> {
-        let asked: Vec<Registration> = self.asked.iter().map(|(registration, _)| *registration).collect();
-        let (folds, settled, _) = self.settle(answers, facts)?;
-        Ok(folds
-            .into_iter()
-            .zip(settled)
-            .zip(&asked)
-            .map(|((fold, settled), registration)| match (fold, settled.fault) {
-                (_, Some(why)) => Err(why),
-                (Folding::Stream(_), None) if registration.streams() == Some(Kind::Log) => Ok(settled.entries),
-                _ => Err(format!("{} is not a log", registration.name())),
-            })
-            .collect())
+    pub fn hours(&self) -> u64 {
+        let mut hours: Vec<i32> = self.plans.iter().flat_map(|plan| plan.hours.iter().map(|(hour, _)| *hour)).collect();
+        hours.sort_unstable();
+        hours.dedup();
+        hours.len() as u64
     }
 
-    fn settle(self, answers: &mut Answers<'r>, facts: &Facts) -> Result<(Vec<Folding>, Vec<Settled>, Vec<Standing>), Refusal> {
-        let Rows { mut driver, asked, before, at } = self;
-        let tables = driver.tables().to_vec();
-        let before = match before {
-            Some(ask) => Some(took_hour(answers, ask)?),
-            None => None,
-        };
-        let (hour, now) = took_hour(answers, at)?;
-        let mut store = store().map_err(|error| refused(NOT_ASSEMBLED, error.to_string()))?;
-        let mut folds: Vec<Folding> = asked.iter().map(|(registration, instance)| Folding::open(*registration, instance, facts)).collect();
-        let mut settled: Vec<Settled> = asked.iter().map(|(registration, _)| Settled { log: registration.streams() == Some(Kind::Log), ..Settled::default() }).collect();
-        let mut slots: Vec<HashMap<u128, u32>> = vec![HashMap::new(); tables.len()];
-        store.begin_run(before.as_ref().map_or(hour, |(first, _)| *first));
-        let mut fed = |store: &mut Store, step: i32, read: &HourRead<'r>, first: bool| -> io::Result<()> {
-            store.begin_hour(step, &[])?;
-            for (((table, columns, _), held), slots) in tables.iter().zip(&read.tables).zip(&mut slots) {
-                fill(store, table.index(), columns, held, slots, read.slots.as_ref(), first)?;
-            }
-            store.settle();
-            let mut refs: Vec<&mut Folding> = folds.iter_mut().collect();
-            driver.hour(step, first, store, &mut refs)?;
-            for (fold, settled) in folds.iter_mut().zip(&mut settled) {
-                settled.hour(fold, step, first)?;
-            }
-            Ok(())
-        };
-        let mut steps = Vec::with_capacity(2);
-        if let Some((step, read)) = &before {
-            steps.push((*step, read, true));
-        }
-        steps.push((hour, &now, before.is_none()));
-        for (step, read, first) in steps {
-            fed(&mut store, step, read, first).map_err(|error| refused(NOT_ASSEMBLED, format!("the hour {step} could not be assembled from its rows: {error}")))?;
-        }
-        let standings = asked.iter().map(|(registration, _)| standing_of(registration.inputs().iter().filter_map(|input| tables.iter().position(|(table, ..)| *table == input.table)).map(|at| (tables[at].0, &now.tables[at])))).collect();
-        Ok((folds, settled, standings))
+    pub fn fresh(batch: &mut Batch<'r>, reader: &Reader, asked: &[(Registration, &Instance)], facts: &Facts, run: RunId, before: Option<&At>, at: &At) -> Rows<'r> {
+        let asked = asked.iter().map(|(registration, instance)| Asked { registration: *registration, instance: (*instance).clone(), kept: None }).collect();
+        Rows::plan(batch, reader, asked, facts, run, before, at)
     }
+
+    #[expect(clippy::too_many_arguments, reason = "the batch's answers, the reader, generation and deadline for the slots asked after it, and the facts and slot index the folds and placement read")]
+    pub fn assemble(self, answers: &mut Answers<'r>, reader: &'r Reader, generation: &Generation, deadline: Option<Instant>, facts: &Facts, row_slots: &RowSlots, work: &mut Work) -> Result<Vec<Followed>, Refusal> {
+        let Rows { plans, form, revision, line, run, before, hour } = self;
+        let mut taken: Vec<(Plan<'r>, Reads<'r>, Vec<(i32, Option<ColumnAt<'r>>)>)> = Vec::with_capacity(plans.len());
+        for mut plan in plans {
+            let mut reads = Vec::with_capacity(plan.hours.len());
+            for (at, asks) in std::mem::take(&mut plan.hours) {
+                reads.push((at, took(answers, asks)?));
+            }
+            let mut rows = Vec::with_capacity(plan.rows.len());
+            for (at, slot) in std::mem::take(&mut plan.rows) {
+                rows.push((at, rows_read(answers.take(slot))?));
+            }
+            taken.push((plan, reads, rows));
+        }
+        let mut chains: Vec<Option<Chain>> = Vec::with_capacity(taken.len());
+        let mut wanted: Vec<i32> = Vec::new();
+        for (plan, reads, rows) in &taken {
+            let chain = match (&plan.way, plan.kept.as_ref()) {
+                (Way::Step { from }, Some(kept)) => chain(kept, *from, before, hour, reads, work),
+                _ => None,
+            };
+            let fresh = !matches!(plan.way, Way::Reuse) && chain.is_none();
+            let births = chain.as_ref().is_some_and(|chain| chain.iter().any(|(_, moves)| moves.iter().any(Move::births)));
+            if fresh || births {
+                wanted.extend(before.into_iter().chain([hour]).filter(|at| !rows.iter().any(|(held, _)| held == at)));
+            }
+            chains.push(chain);
+        }
+        wanted.sort_unstable();
+        wanted.dedup();
+        let mut more: Vec<(i32, Option<ColumnAt<'r>>)> = Vec::new();
+        if let (false, Some(form)) = (wanted.is_empty(), form) {
+            let mut batch = reader.batch(generation);
+            let column = ColumnId { table: TableId::Carry(form), field: Field::Value(0) };
+            let slots: Vec<(i32, Slot<ColumnAt<'r>>)> = wanted.iter().map(|&at| (at, batch.column(&At { revision, line, hour: at }, column, Keys::All))).collect();
+            let mut asked = batch.run(deadline);
+            work.batches += 1;
+            for (at, slot) in slots {
+                more.push((at, rows_read(asked.take(slot))?));
+            }
+        }
+        let mut out = Vec::with_capacity(taken.len());
+        for ((plan, reads, mut rows), chain) in taken.into_iter().zip(chains) {
+            rows.extend(more.iter().filter(|(at, _)| !rows.iter().any(|(held, _)| held == at)).map(|(at, read)| (*at, read.clone())).collect::<Vec<_>>());
+            let Plan { registration, instance, kept, way, tables, .. } = plan;
+            let placing = |at: i32| -> Vec<Option<Placing<'_, 'r>>> {
+                let rows = rows.iter().find(|(held, _)| *held == at).and_then(|(_, read)| read.as_ref());
+                tables.iter().map(|(table, ..)| rows.map(|rows| Placing { rows, index: row_slots.table(rows, table.index()) })).collect()
+            };
+            let kept = match (way, kept, chain) {
+                (Way::Reuse, Some(kept), _) => {
+                    work.reused += 1;
+                    out.push(kept);
+                    continue;
+                }
+                (Way::Step { .. }, Some(mut kept), Some(chain)) if chain.iter().all(|(target, moves)| reads_at(&reads, *target).is_some_and(|dst| Followed::placeable(moves, dst, &placing(*target)))) => {
+                    let stepped = chain.iter().try_for_each(|(target, moves)| kept.step(*target, moves, reads_at(&reads, *target).unwrap_or(&[]), &placing(*target), work));
+                    stepped.is_ok().then(|| {
+                        kept.hour = hour;
+                        kept.standing = standing_at(registration, &tables, reads_at(&reads, hour).unwrap_or(&[]));
+                        work.stepped += 1;
+                        kept
+                    })
+                }
+                _ => None,
+            };
+            let followed = match kept {
+                Some(kept) => kept,
+                None => Followed::build(registration, instance, facts, (revision, run), before, hour, &reads, &placing, work).map_err(|error| refused(NOT_ASSEMBLED, format!("the hour {hour} could not be assembled from its rows: {error}")))?,
+            };
+            out.push(followed);
+        }
+        Ok(out)
+    }
+
+    pub fn logged(self, answers: &mut Answers<'r>, reader: &'r Reader, generation: &Generation, facts: &Facts, row_slots: &RowSlots) -> Result<Vec<Result<Vec<dataset::log::Entry>, String>>, Refusal> {
+        let mut work = Work::default();
+        Ok(self.assemble(answers, reader, generation, None, facts, row_slots, &mut work)?.into_iter().map(Followed::logged).collect())
+    }
+}
+
+fn chain(kept: &Followed, from: i32, before: Option<i32>, hour: i32, reads: &Reads<'_>, work: &mut Work) -> Option<Chain> {
+    let mut held = kept.held.clone();
+    let mut chain: Chain = Vec::new();
+    let mut source = from;
+    for (target, seed) in [(before, true), (Some(hour), false)] {
+        let Some(target) = target.filter(|&target| target != source) else { continue };
+        let moves = kept.analyse(source, reads_at(reads, source)?, reads_at(reads, target)?, &held, seed, work)?;
+        for (held, step) in held.iter_mut().zip(&moves) {
+            if !matches!(step, Move::Status) {
+                *held = Some(target);
+            }
+        }
+        chain.push((target, moves));
+        source = target;
+    }
+    Some(chain)
 }
 
 #[derive(Default)]
@@ -354,74 +809,71 @@ fn stored<'c>(store: &mut Store, kind: Stored, cell: &'c Cell<'_>) -> io::Result
     }))
 }
 
-fn recorded_slot(recorded: &ColumnAt<'_>, alive: &AliveAt<'_>, table: usize, key: u128) -> Option<u32> {
-    let ordinal = alive.keys.ordinal(key)?;
-    number_of(&recorded.values.get(recording_writer::transpose::row_key(table, u64::from(ordinal)))).and_then(|slot| u32::try_from(slot).ok())
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Filled {
+    rows: bool,
+    exact: bool,
 }
 
-pub(crate) fn fill(store: &mut Store, index: usize, declared: &[usize], read: &Took<'_>, slots: &mut HashMap<u128, u32>, recorded: Option<&ColumnAt<'_>>, whole: bool) -> io::Result<()> {
-    let read = match read {
-        Err(reason) => {
-            let reason = store.intern(reason.as_bytes())?;
-            return store.status(index, Status::Unavailable { reason }, true, None, false);
-        }
-        Ok(held) => held,
-    };
-    let status = match read.standing() {
-        Standing::Complete => Status::Complete,
-        Standing::Truncated { missing } => Status::Truncated { missing: *missing },
-        Standing::NotRecorded(_) => Status::NotRecorded,
-        Standing::Unavailable(reason) | Standing::Withheld(reason) => Status::Unavailable { reason: store.intern(reason.as_bytes())? },
-    };
+#[expect(clippy::too_many_arguments, reason = "a table's place in the store, its read, the slots it keeps and the recorded slots it places rows at, each borrowed once")]
+pub(crate) fn fill(store: &mut Store, index: usize, declared: &[usize], read: &Took<'_>, slots: &mut Vec<u32>, placing: Option<&Placing<'_, '_>>, whole: bool, work: &mut Work) -> io::Result<Filled> {
+    let status = status_of(store, read)?;
     store.status(index, status, true, None, false)?;
+    let Ok(read) = read else { return Ok(Filled { rows: false, exact: true }) };
     if !matches!(status, Status::Complete | Status::Truncated { .. }) {
-        return Ok(());
+        return Ok(Filled { rows: false, exact: true });
     }
     let (alive, columns) = match read {
         Read::Table(alive, columns) => (alive, columns),
-        Read::Log(log) => return append(store, index, declared, log),
+        Read::Log(log) => {
+            append(store, index, declared, log)?;
+            return Ok(Filled { rows: true, exact: false });
+        }
     };
-    let gone: Vec<(u128, u32)> = slots.iter().filter(|(key, _)| alive.keys.get(**key).is_none()).map(|(&key, &slot)| (key, slot)).collect();
-    for (key, slot) in gone {
-        store.table(index)?.delete(slot)?;
-        slots.remove(&key);
+    for ordinal in 0..slots.len() as u32 {
+        if let Some(slot) = slot_at(slots, ordinal).filter(|_| alive.keys.born(ordinal).is_none()) {
+            store.table(index)?.delete(slot)?;
+            set_slot(slots, ordinal, UNPLACED);
+            work.keys_placed += 1;
+        }
     }
     let mut born: Vec<u32> = Vec::new();
-    let mut unplaced: Vec<u128> = Vec::new();
-    for (key, _) in alive.keys.iter() {
-        if slots.contains_key(&key) {
+    let mut unplaced: Vec<(u32, u128)> = Vec::new();
+    for ordinal in 0..alive.keys.ordinals() as u32 {
+        if alive.keys.born(ordinal).is_none() || slot_at(slots, ordinal).is_some() {
             continue;
         }
-        match recorded.and_then(|recorded| recorded_slot(recorded, alive, index, key)) {
+        let Some(key) = alive.keys.key(ordinal) else { continue };
+        match placing.and_then(|placing| placing.slot(ordinal)) {
             Some(slot) => {
                 store.table(index)?.insert_at(slot, key)?;
-                slots.insert(key, slot);
+                set_slot(slots, ordinal, slot);
                 born.push(slot);
+                work.keys_placed += 1;
             }
-            None => unplaced.push(key),
+            None => unplaced.push((ordinal, key)),
         }
     }
-    for key in unplaced {
+    let exact = unplaced.is_empty() && !matches!(status, Status::Truncated { .. });
+    for (ordinal, key) in unplaced {
         let slot = store.table(index)?.insert(key)?;
-        slots.insert(key, slot);
+        set_slot(slots, ordinal, slot);
         born.push(slot);
+        work.keys_placed += 1;
     }
     born.sort_unstable();
     for (&column, answer) in declared.iter().zip(columns) {
         let kind = store.kinds(index)[column];
-        for (key, cell) in answer.values.iter() {
-            let Some(&slot) = slots.get(&key) else { continue };
-            let Some(value) = stored(store, kind, &cell)? else { continue };
-            if !whole && born.binary_search(&slot).is_err() && store.table_state(index).is_some_and(|state| state.value(column, slot) == value) {
-                continue;
-            }
-            store.table(index)?.put_value(slot, column, value)?;
+        for ordinal in 0..answer.values.ordinals() as u32 {
+            let Some(slot) = slot_at(slots, ordinal) else { continue };
+            let write = if whole || born.binary_search(&slot).is_ok() { Write::Always } else { Write::IfChanged };
+            put(store, index, column, kind, slot, &answer.values.at(ordinal), write, work)?;
         }
     }
     if matches!(status, Status::Truncated { .. }) {
         let mut read: Vec<u32> = match columns.first() {
-            Some(first) => slots.iter().filter(|(key, _)| first.values.ordinal(**key).is_some_and(|ordinal| first.values.read(ordinal))).map(|(_, &slot)| slot).collect(),
-            None => slots.values().copied().collect(),
+            Some(first) => (0..slots.len() as u32).filter(|&ordinal| first.values.read(ordinal)).filter_map(|ordinal| slot_at(slots, ordinal)).collect(),
+            None => slots.iter().copied().filter(|&slot| slot != UNPLACED).collect(),
         };
         read.sort_unstable();
         let mut table = store.table(index)?;
@@ -430,7 +882,7 @@ pub(crate) fn fill(store: &mut Store, index: usize, declared: &[usize], read: &T
             table.read_done();
         }
     }
-    Ok(())
+    Ok(Filled { rows: true, exact })
 }
 
 enum Owned<'c> {
