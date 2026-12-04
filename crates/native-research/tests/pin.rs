@@ -357,7 +357,7 @@ fn research_doctrine_stored_bytes_and_version_pin() {
     let registration = dataset::Registration::Chain(&native_research::doctrine::DATASET);
     let instance = native_research::doctrine::DOCTRINE.instance(native_research::doctrine::DOCTRINE.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[24, 48]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "11682 bytes 015e49044235c6bd33eb7394359562a39d09b8782c9ee2408e7756802a6ad7a1");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 2, "12132 bytes 043d0a2eaab69e117c50442fcbaf9d116bf61562bb3c1a6ee079509a038d2273");
 }
 
 #[test]

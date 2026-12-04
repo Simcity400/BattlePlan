@@ -463,7 +463,7 @@ fn intelligence_agencies_stored_bytes_and_version_pin() {
         &instance,
         &[8, 17],
         4,
-        "8662 bytes cb7e58ae6b4a0968bd9e5bd64ea0e110c4aa105dbf9d46b38666e76cbbbf8967",
+        "8654 bytes 4bad5659834c44f6e62583a6e477514fd70c6a15528a0857a08580120f27eb3b",
     );
 }
 
