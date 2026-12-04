@@ -297,7 +297,8 @@ impl OnReader {
             out[position] = guarded(|| formed.and_then(|formed| formed.assemble(&mut answers, &self.reader, run, countries_state.as_deref(), &self.facts)).map_err(refusal)).unwrap_or_else(|said| Err(stopped(instance, hour, &said)));
         }
         for (position, dataset) in walked {
-            out[position] = self.walked(dataset, &asks[at[position]].instance, hour);
+            let instance = &asks[at[position]].instance;
+            out[position] = guarded(|| self.walked(dataset, instance, hour)).unwrap_or_else(|said| Err(stopped(instance, hour, &said)));
         }
         out
     }
