@@ -2,7 +2,8 @@ use std::collections::BTreeMap;
 
 use app_state::app::{App, AppEvent};
 use app_state::frame::{Frames, FramesEvent, Popover};
-use app_state::layout::{Change, OptionEntry, OptionKind, OptionValue, PageId, PickerTarget, Placement, PlacementId, PresetEntry, TimeKind, TimeMode, ViewEntry, ViewRef};
+use app_state::layout::{Change, OptionEntry, OptionKind, OptionValue, PageId, PickerTarget, Placement, PlacementId, PresetEntry, Reads, TimeKind, TimeMode, ViewEntry, ViewRef};
+use app_state::session::{Campaign, Slot};
 use app_state::pages::{PageTask, PagesEvent, Panel, SaveAs, Shift};
 use app_state::playback::{PlaybackEvent, Speed};
 use egui::{Color32, CornerRadius, Id, Order, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType};
@@ -20,6 +21,31 @@ use crate::chrome::Act;
 use crate::icons::{self, Icon};
 
 pub const NO_COUNTRY_CHOICE: &str = "This view has no country choice.";
+pub const CAMPAIGN: &str = "Campaign";
+pub const DEFAULT_CAMPAIGN: &str = "Default campaign";
+pub const CURRENT_CAMPAIGN: &str = "Current campaign";
+pub const OPEN_CAMPAIGNS: &str = "Open";
+pub const OPEN_ANOTHER: &str = "Open another recording";
+pub const FIND_RECORDING: &str = "Find a recording";
+pub const NO_MATCHING_RECORDINGS: &str = "No matching recordings.";
+pub const ALL_OPEN: &str = "Every recording in your folder is already open.";
+pub const READING_FOLDER: &str = "Reading your recordings folder…";
+pub const CHOOSE_CAMPAIGN: &str = "Choose the widget’s campaign";
+pub const NOT_LOADED: &str = "(not loaded)";
+
+pub fn campaign_label(app: &App, reads: Reads) -> String {
+    match reads {
+        Reads::Shown => DEFAULT_CAMPAIGN.to_owned(),
+        Reads::Role(role) => match app.campaigns().slot(role).map(Slot::state) {
+            Some(Campaign::Open { recording, .. }) => app.notes().value().name(recording).to_owned(),
+            _ => format!("Campaign {} {NOT_LOADED}", role.0),
+        },
+    }
+}
+
+pub fn campaign_control(label: &str) -> String {
+    format!("Widget campaign: {label}")
+}
 pub const ICON_CUSTOM_NOT_BUILT: &str = "Custom widget icons aren’t built in the native app yet.";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1374,6 +1400,8 @@ fn settings(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, entry: &Vi
         }
     }
     ui.add_space(c.popover_gap);
+    campaign_field(ui, kit, app, placement, scope, acts, set);
+    ui.add_space(c.popover_gap);
     kit_ui::group(ui, kit, ZOOM);
     let mut zoom = f32::from(placement.zoom);
     let range = app_state::layout::ZOOMS;
@@ -2258,5 +2286,97 @@ mod tests {
         assert_eq!(control_anchor(c, &spot, Popover::Time, 38.0).rect, time);
         assert_eq!(control_anchor(c, &spot, Popover::View, 38.0).rect, view);
         assert_eq!(control_anchor(c, &spot, Popover::Countries, 38.0).rect, country);
+    }
+}
+
+fn campaign_field(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, scope: &mut PopoverScope, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
+    let c = &kit.c;
+    let id = placement.id;
+    kit_ui::group(ui, kit, CAMPAIGN);
+    let label = campaign_label(app, placement.reads);
+    let menu_id = Id::new(("campaign menu", id.0));
+    let button = kit_ui::button(ui, kit, Kind::Secondary, Size::Small, &label);
+    let named = campaign_control(&label);
+    button.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, &named));
+    if button.clicked() {
+        kit_ui::popover_toggle(ui.ctx(), menu_id, Some(button.id));
+    }
+    if !kit_ui::popover_is_open(ui.ctx(), menu_id) {
+        return;
+    }
+    let config = PopoverConfig::new(menu_id, AnchorRect::of(button.rect), CHOOSE_CAMPAIGN)
+        .align(PopoverAlign::Start)
+        .width(c.menu_width)
+        .max_height(c.sub_popover_max_height)
+        .padding(Vec2::splat(c.menu_pad))
+        .opener(Some(button.id));
+    let sub = kit_ui::popover(ui.ctx(), kit, config, |ui, sub_scope| {
+        let name = |recording: &app_state::session::Recording| app.notes().value().name(recording).to_owned();
+        let hint = app.campaigns().shown().map_or_else(|| CURRENT_CAMPAIGN.to_owned(), |(recording, _)| format!("Now {}", name(recording)));
+        let shown = placement.reads == Reads::Shown;
+        if kit_ui::menu_row(ui, kit, &MenuItem::new(DEFAULT_CAMPAIGN).icon(Icon::Star).hint(&hint).checked(shown)).clicked() {
+            if !shown {
+                acts.push(set(Change::Reads(Reads::Shown)));
+            }
+            sub_scope.close();
+        }
+        let open: Vec<(app_state::session::Role, String)> = app.campaigns().roles().filter_map(|(role, slot)| match slot.state() {
+            Campaign::Open { recording, .. } => Some((role, name(recording))),
+            _ => None,
+        }).collect();
+        if !open.is_empty() {
+            kit_ui::group(ui, kit, OPEN_CAMPAIGNS);
+        }
+        for (role, title) in &open {
+            let on = placement.reads == Reads::Role(*role);
+            if kit_ui::menu_row(ui, kit, &MenuItem::new(title).icon(Icon::Flag).checked(on)).clicked() {
+                if !on {
+                    acts.push(set(Change::Reads(Reads::Role(*role))));
+                }
+                sub_scope.close();
+            }
+        }
+        for (_, slot) in app.campaigns().roles().filter(|(_, slot)| matches!(slot.state(), Campaign::Opening { .. })) {
+            let stem = slot.path().and_then(|path| path.file_stem()).map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
+            ui.label(kit.text(format!("Loading {stem}…"), TypeRole::Body, c.overlay_quiet_ink));
+        }
+        let entries = app.library().entries();
+        let reading = matches!(app.library().state(), app_state::library::Listing::Reading { .. });
+        if reading && entries.is_empty() {
+            ui.label(kit.text(READING_FOLDER, TypeRole::Body, c.overlay_quiet_ink));
+        }
+        if entries.is_empty() {
+            return;
+        }
+        kit_ui::group(ui, kit, OPEN_ANOTHER);
+        let query_id = Id::new(("campaign query", id.0));
+        let mut query: String = ui.data(|data| data.get_temp(query_id)).unwrap_or_default();
+        if entries.len() > 6 {
+            kit_ui::field(ui, kit, &mut query, FIND_RECORDING, query_id.with("field"));
+            ui.data_mut(|data| data.insert_temp(query_id, query.clone()));
+        }
+        let words = query.trim().to_lowercase();
+        let folder = |entry: &app_state::library::Entry| entry.path.parent().and_then(|parent| parent.file_name()).map(|name| name.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let library: Vec<&app_state::library::Entry> = entries.iter().filter(|entry| app.campaigns().holding(&entry.path).is_none()).filter(|entry| words.is_empty() || entry.name.to_lowercase().contains(&words) || folder(entry).contains(&words)).collect();
+        egui::ScrollArea::vertical().max_height(c.sub_popover_scroll_height).show(ui, |ui| {
+            for entry in &library {
+                if kit_ui::menu_row(ui, kit, &MenuItem::new(&entry.name).icon(Icon::Folder)).clicked() {
+                    acts.push(Act::app(AppEvent::Assign(id, entry.path.clone())));
+                    sub_scope.close();
+                }
+            }
+            if library.is_empty() && !reading {
+                ui.label(kit.text(if words.is_empty() { ALL_OPEN } else { NO_MATCHING_RECORDINGS }, TypeRole::Body, c.overlay_quiet_ink));
+            }
+        });
+    });
+    if ui.ctx().input(|input| input.pointer.interact_pos().is_some_and(|at| sub.rect.contains(at))) {
+        scope.keep_open();
+    }
+    if sub.closed {
+        if sub.close_reason == Some(kit_ui::CloseReason::Escape) {
+            scope.consume_escape();
+        }
+        kit_ui::popover_close(ui.ctx(), menu_id, false);
     }
 }
