@@ -2211,7 +2211,7 @@ fn army_size_and_factories_views_select_all_measures_modes_and_attribution() {
         assert_eq!(model.rows.rows()[0].key.as_str(), first_key, "{measure} ranks highest first");
         assert_eq!(cell_of(&model, first_key, widget_bars::col::VALUE).measured(), Some(expected), "{measure} value");
     }
-    let stacked_opts = race_view.options([("byType".to_owned(), OptionValue::Toggle(true))]).unwrap();
+    let stacked_opts = race_view.options([("measure".to_owned(), OptionValue::Choice(Arc::from("battalions"))), ("byType".to_owned(), OptionValue::Toggle(true))]).unwrap();
     let stacked = widget_bars::project(&race_bind(&stacked_opts), &army_state.table, 5).unwrap();
     assert_eq!(parts_of(&stacked).len(), 2, "byType splits battalion race bars by unit group");
 
