@@ -7,7 +7,7 @@ use widget_core::tooltip::{TipRow, TipValue};
 use widget_core::value::{Bound, Reason, Text};
 use widget_core::{Art, Formatted, Look, Shown, TextValue};
 
-use crate::model::{Gap, Kind, L, Opens, R, SHAPES, SINCES, Shape, Since, TimelineModel, TimelineSpec, UNTILS, Until, kind_of, opens_of, pick, run_id};
+use crate::model::{Gap, Kind, L, Opens, R, RUNS, SHAPES, SINCES, Shape, Since, TimelineModel, TimelineSpec, UNTILS, Until, kind_of, opens_of, pick, run_id};
 
 pub const STARTED_BY: &str = "It was first seen after a recording gap, so it started during the gap.";
 pub const ENDED_UNSEEN: &str = "It was last seen here, so it ended during the recording gap that follows.";
@@ -20,6 +20,10 @@ pub const LANE: &str = "Lane";
 pub const STARTED: &str = "Started";
 pub const ENDED: &str = "Ended";
 pub const ON: &str = "On";
+pub const STATUS: &str = "Status";
+pub const FROM: &str = "From";
+pub const TO: &str = "To";
+pub const SINCE: &str = "Since";
 
 fn fixed(text: &'static str) -> Reason {
     Reason::new(text).expect("a fixed reason")
@@ -59,6 +63,7 @@ pub struct LaneFacts<'a> {
     pub icon: Option<&'a Art>,
     pub pair_flag: Option<&'a Art>,
     pub swatch: Option<Paint>,
+    pub blank: Option<&'a TextValue>,
     pub parent: Option<&'a RowKey>,
     pub opens: Option<Opens>,
     pub unshown: Vec<Arc<str>>,
@@ -88,6 +93,7 @@ pub fn lane(t: &Table, i: usize) -> LaneFacts<'_> {
         icon: art_at(row, L::Icon),
         pair_flag: art_at(row, L::PairFlag),
         swatch: row.cells.get(L::Swatch.at()).and_then(Cell::paint),
+        blank: text_at(row, L::Blank),
         parent: row.cells.get(L::Parent.at()).and_then(Cell::key),
         opens: opens_of(row),
         unshown: Vec::new(),
@@ -193,6 +199,7 @@ pub struct RunFacts<'a> {
     pub since: Since,
     pub until: Until,
     pub icon: Option<&'a Art>,
+    pub facts: Vec<(&'a str, &'a TextValue)>,
     pub gaps: Vec<GapFacts<'a>>,
 }
 
@@ -221,8 +228,45 @@ pub fn run<'a>(m: &'a TimelineModel, row: &'a Row) -> Option<RunFacts<'a>> {
         },
         until: c(R::Until).and_then(|x| pick(UNTILS, x)).unwrap_or(Until::Seen),
         icon: c(R::Icon).and_then(Cell::art),
+        facts: m.runs.columns().iter().zip(&row.cells).skip(RUNS.len()).filter_map(|(column, cell)| cell.text().map(|t| (&*column.label, t))).collect(),
         gaps: gaps_over(&m.spec.0, m.hour, start, reach).collect(),
     })
+}
+
+pub fn blanks(runs: impl Iterator<Item = (i32, i32)>, spec: &TimelineSpec, hour: i32) -> Vec<(i32, i32)> {
+    let now = hour.saturating_add(1);
+    let mut held: Vec<(i32, i32)> = runs.collect();
+    held.extend(spec.gaps.iter().map(|g| (g.first, g.last.map_or(now, |l| l.saturating_add(1)))));
+    held.sort_unstable();
+    let mut out = Vec::new();
+    let mut from = spec.first;
+    for (a, z) in held {
+        if a > from {
+            out.push((from, a.min(now)));
+        }
+        from = from.max(z);
+    }
+    if from < now {
+        out.push((from, now));
+    }
+    out.retain(|(a, z)| a < z);
+    out
+}
+
+pub fn fact_row(label: &str, t: &TextValue) -> TipRow {
+    let f = said(t, label);
+    TipRow::new(label, if f.look == Look::Figure && f.reason.is_none() { TipValue::Text(f.drawn) } else { TipValue::of(&f) })
+}
+
+pub fn blank_rows(status: &TextValue, (first, end): (i32, i32), hour: i32) -> Vec<TipRow> {
+    let mut rows = vec![fact_row(STATUS, status)];
+    if end > hour {
+        rows.push(TipRow::of(SINCE, &said(&dated(first, None), SINCE)));
+    } else {
+        rows.push(TipRow::of(FROM, &said(&dated(first, None), FROM)));
+        rows.push(TipRow::of(TO, &said(&dated(end.saturating_sub(1), None), TO)));
+    }
+    rows
 }
 
 impl RunFacts<'_> {
@@ -272,6 +316,7 @@ impl RunFacts<'_> {
             (Shape::Bar, Some(_)) => out.push(format!("from {began} to {}", said(&self.ended(), ENDED).spoken)),
             (Shape::Bar, None) => out.push(format!("ongoing since {began}")),
         }
+        out.extend(self.facts.iter().map(|(label, t)| format!("{label} {}", said(t, label).spoken)));
         out.extend(self.gaps.iter().map(GapFacts::speech));
         out.retain(|s| !s.is_empty());
         out.join(", ")
@@ -291,6 +336,7 @@ impl RunFacts<'_> {
                 rows.push(TipRow::new(ENDED, if self.ongoing() { TipValue::Text(ended.drawn) } else { TipValue::of(&ended) }));
             }
         }
+        rows.extend(self.facts.iter().map(|(label, t)| fact_row(label, t)));
         rows.extend(self.gaps.iter().map(GapFacts::tip));
         rows
     }

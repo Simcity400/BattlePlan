@@ -8,7 +8,7 @@ use widget_core::{Ctx, Drawn, Family, Input, Intent, Nav, Out, Previous};
 use crate::facts::{self, STARTED, said};
 use crate::layout::{self, TimelineLayout, TimelineState, TimelineTarget};
 use crate::marks;
-use crate::model::{TimelineModel, opens_of, start_of};
+use crate::model::{TimelineModel, end_of, opens_of, start_of};
 use crate::window::{self, Zoom};
 
 pub struct Timeline;
@@ -33,6 +33,21 @@ impl Family for Timeline {
     }
 
     fn reduce(model: &TimelineModel, layout: &TimelineLayout, state: &TimelineState, input: &Input<TimelineTarget>, cx: &Ctx<'_>) -> (TimelineState, Vec<Intent>) {
+        if let Input::Key { nav: nav @ (Nav::Left | Nav::Right), .. } = input
+            && let Some(target) = stepped(model, layout, state, *nav == Nav::Right)
+        {
+            let mut next = state.clone();
+            if let Some(hour) = run_start(model, &target) {
+                let w = window::shown(model, state.zoom.as_ref());
+                if state.zoom.is_some() && (hour < w.start || hour >= w.end) {
+                    let lead = (w.hours() as f32 * cx.styles.timeline.pan_ratio).round() as i32;
+                    next.zoom = panned(model, state, hour - w.start - lead);
+                }
+            }
+            next.list.focus = Some(target);
+            next.list.keyboard = true;
+            return (next, Vec::new());
+        }
         match input {
             Input::Wheel { at, delta } if over_axis(layout, *at) => {
                 let zoom = zoomed(model, layout, state, *at, *delta, cx);
@@ -56,7 +71,7 @@ impl Family for Timeline {
                         intents.push(Intent::Seek { hour });
                     }
                 }
-                ListEvent::Activate(TimelineTarget::Gap(..)) => {}
+                ListEvent::Activate(TimelineTarget::Gap(..) | TimelineTarget::Blank(..)) => {}
                 ListEvent::Activate(TimelineTarget::Toggle(lane)) => {
                     toggle(model, &mut next, &lane);
                 }
@@ -108,10 +123,41 @@ impl Family for Timeline {
 
     fn tooltip(model: &TimelineModel, layout: &TimelineLayout, target: &TimelineTarget, posed: Option<Rect>) -> Option<Tooltip> {
         let mut tip = tooltip(model, layout, target)?;
-        if let (Some(r), TimelineTarget::Run(..) | TimelineTarget::Gap(..)) = (posed, target) {
+        if let (Some(r), TimelineTarget::Run(..) | TimelineTarget::Gap(..) | TimelineTarget::Blank(..)) = (posed, target) {
             tip.anchor = Rect::new(r.x0, tip.anchor.y0, r.x1, tip.anchor.y1);
         }
         Some(tip)
+    }
+}
+
+fn run_start(model: &TimelineModel, target: &TimelineTarget) -> Option<i32> {
+    let TimelineTarget::Run(_, run) = target else { return None };
+    model.runs.row(run).and_then(start_of).and_then(|h| i32::try_from(h).ok())
+}
+
+fn stepped(model: &TimelineModel, layout: &TimelineLayout, state: &TimelineState, right: bool) -> Option<TimelineTarget> {
+    let focus = state.list.focus.as_ref()?;
+    let lane = focus.lane();
+    let all = window::full(model);
+    let now = i64::from(model.hour.saturating_add(1));
+    let runs: Vec<&widget_core::model::RowKey> = layout
+        .index
+        .runs(lane)
+        .iter()
+        .filter(|k| model.runs.row(k).is_some_and(|r| start_of(r).is_some_and(|s| s < i64::from(all.end)) && end_of(r).map_or(now, |e| e.saturating_add(1)) > i64::from(all.start)))
+        .collect();
+    let run = |k: &widget_core::model::RowKey| TimelineTarget::Run(lane.clone(), k.clone());
+    match focus {
+        TimelineTarget::Lane(_) if right => runs.first().map(|k| run(k)),
+        TimelineTarget::Run(_, r) => {
+            let at = runs.iter().position(|k| *k == r)?;
+            match (right, at) {
+                (true, _) => Some(runs.get(at + 1).map_or_else(|| focus.clone(), |k| run(k))),
+                (false, 0) => Some(TimelineTarget::Lane(lane.clone())),
+                (false, _) => runs.get(at - 1).map(|k| run(k)),
+            }
+        }
+        _ => None,
     }
 }
 
@@ -178,6 +224,12 @@ pub fn tooltip(model: &TimelineModel, l: &TimelineLayout, target: &TimelineTarge
     let band = l.lane_rect(line);
     match target {
         TimelineTarget::Toggle(_) => None,
+        TimelineTarget::Blank(key, first) => {
+            let (from, to) = l.blank(model, key, *first)?;
+            let status = lane.blank?;
+            let anchor = Rect::new(l.x(from).max(l.geo.plot.0), band.y0, l.x(to).min(l.geo.plot.1).max(l.x(from)), band.y1);
+            Some(Tooltip::new(lane.title(), Some(model.hour), facts::blank_rows(status, (from, to), model.hour), anchor))
+        }
         TimelineTarget::Gap(_, first) => {
             let g = model.spec.0.gaps.iter().find(|g| g.first == *first).map(|g| facts::gap(g, model.hour))?;
             let anchor = Rect::new(l.x(g.first).max(l.geo.plot.0), band.y0, l.x(g.last.saturating_add(1)).min(l.geo.plot.1).max(l.x(g.first)), band.y1);
