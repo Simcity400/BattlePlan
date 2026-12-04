@@ -17,9 +17,7 @@ const LOOK: TableLook = TableLook {
     who: "Equipment",
     countries: false,
     shown: &[
-        Shown::Figure(ACTIVE.key),
-        Shown::Figure(MAX.key),
-        Shown::Figure(REQUESTED.key),
+        Shown::OutOf { value: ACTIVE.key, of: MAX.key, tips: &[REQUESTED.key] },
         Shown::Figure(EFFICIENCY.key),
         Shown::Figure(OUTPUT.key),
         Shown::Figure(PRODUCED.key),

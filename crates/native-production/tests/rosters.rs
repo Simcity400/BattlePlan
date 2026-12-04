@@ -360,6 +360,13 @@ fn production_lines_dataset_and_view_compute_rates_outputs_mios_refusals_and_rek
     let model = project(view, Some("KQA"), h0, BASE_HOUR).unwrap();
     let keys = widget_table::sorted_keys(&model, &TableState::default());
     assert_eq!(keys.iter().map(RowKey::as_str).collect::<Vec<_>>(), [row_a.as_str(), row_b.as_str()], "sorted descending by active factories");
+    let factories = model.columns().iter().position(|c| &*c.key == lines::ACTIVE.key).unwrap();
+    assert_eq!(model.look(factories).kind, widget_table::Kind::OutOf, "factories read as assigned of the assignable maximum");
+    assert!(model.columns().iter().all(|c| ![lines::MAX.key, lines::REQUESTED.key].contains(&&*c.key)), "the maximum and requested factories are not columns of their own");
+    let at = model.rows().position(&RowKey::new(row_a)).unwrap();
+    let widget_table::TableCell::Figure(figure) = model.rows().cell(at, factories) else { panic!("factories is a figure") };
+    assert_eq!((&figure.value, &figure.of), (&Value::known(Fixed::from(12)), &Some(Value::known(Fixed::from(20)))));
+    assert_eq!(figure.tips.iter().map(|tip| (&*tip.label, &tip.figure)).collect::<Vec<_>>(), [("Requested", &widget_table::TipFigure::Value(Value::known(Fixed::from(15)), widget_core::Format::Integer))], "requested factories are a hover fact");
 }
 
 #[test]
