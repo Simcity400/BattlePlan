@@ -2,7 +2,8 @@ use std::collections::BTreeMap;
 
 use app_state::app::{App, AppEvent};
 use app_state::frame::{Frames, FramesEvent, Popover};
-use app_state::layout::{Change, OptionEntry, OptionKind, OptionValue, PageId, PickerTarget, Placement, PlacementId, PresetEntry, TimeKind, TimeMode, ViewEntry, ViewRef};
+use app_state::layout::{Change, Countries, Group, OptionEntry, OptionKind, OptionValue, PageId, PickerTarget, Placement, PlacementId, PresetEntry, Reads, TimeKind, TimeMode, ViewEntry, ViewRef};
+use app_state::session::{Campaign, Slot};
 use app_state::pages::{PageTask, PagesEvent, Panel, SaveAs, Shift};
 use app_state::playback::{PlaybackEvent, Speed};
 use egui::{Color32, CornerRadius, Id, Order, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType};
@@ -20,7 +21,31 @@ use crate::chrome::Act;
 use crate::icons::{self, Icon};
 
 pub const NO_COUNTRY_CHOICE: &str = "This view has no country choice.";
-pub const ICON_CUSTOM_NOT_BUILT: &str = "Custom widget icons aren’t built in the native app yet.";
+pub const CAMPAIGN: &str = "Campaign";
+pub const DEFAULT_CAMPAIGN: &str = "Default campaign";
+pub const CURRENT_CAMPAIGN: &str = "Current campaign";
+pub const OPEN_CAMPAIGNS: &str = "Open";
+pub const OPEN_ANOTHER: &str = "Open another recording";
+pub const FIND_RECORDING: &str = "Find a recording";
+pub const NO_MATCHING_RECORDINGS: &str = "No matching recordings.";
+pub const ALL_OPEN: &str = "Every recording in your folder is already open.";
+pub const READING_FOLDER: &str = "Reading your recordings folder…";
+pub const CHOOSE_CAMPAIGN: &str = "Choose the widget’s campaign";
+pub const NOT_LOADED: &str = "(not loaded)";
+
+pub fn campaign_label(app: &App, reads: Reads) -> String {
+    match reads {
+        Reads::Shown => DEFAULT_CAMPAIGN.to_owned(),
+        Reads::Role(role) => match app.campaigns().slot(role).map(Slot::state) {
+            Some(Campaign::Open { recording, .. }) => app.notes().value().name(recording).to_owned(),
+            _ => format!("Campaign {} {NOT_LOADED}", role.0),
+        },
+    }
+}
+
+pub fn campaign_control(label: &str) -> String {
+    format!("Widget campaign: {label}")
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct IconMenu {
@@ -1181,7 +1206,12 @@ fn widget_popover(ctx: &egui::Context, kit: &Kit, app: &App, spot: &Spot, placem
         };
         let set = |change: Change| frames(FramesEvent::Set(id, change));
         match popover {
-            Popover::Settings => settings(ui, kit, app, placement, entry, chooser, scope, acts, &set),
+            Popover::Settings => {
+                settings(ui, kit, app, placement, entry, chooser, scope, acts, &set);
+                if let Some(menu) = &spot.table {
+                    crate::table_menu::options(ui, kit, menu, acts, &set);
+                }
+            }
             Popover::View => view_menu(ui, kit, placement, scope, acts, &set),
             Popover::Countries => countries(ui, kit, placement, entry, chooser, scope, acts, &set),
             Popover::Time => time(ui, kit, app, placement, entry, scope, acts, &set),
@@ -1200,20 +1230,19 @@ enum IconAction {
     Remove,
 }
 
-fn icon_context_menu(ctx: &egui::Context, kit: &Kit, app: &App, menu: &IconMenu, acts: &mut Vec<Act>) {
-    let mut entries = vec![
-        (None, MenuItem::new("Change icon").icon(Icon::Image).disabled(true).hint(ICON_CUSTOM_NOT_BUILT)),
-        (None, MenuItem::new("Change icon colour").icon(Icon::Palette).disabled(true).hint(ICON_CUSTOM_NOT_BUILT)),
-        (Some(IconAction::Settings), MenuItem::new("Widget settings").icon(Icon::Settings)),
-    ];
-    let can_remove = editing(app).is_some();
+fn icon_menu_entries(can_remove: bool) -> Vec<(IconAction, MenuItem<'static>)> {
+    let mut entries = vec![(IconAction::Settings, MenuItem::new(crate::shell::WIDGET_SETTINGS).icon(Icon::Settings))];
     if can_remove {
-        entries.push((Some(IconAction::Remove), MenuItem::new(REMOVE).icon(Icon::Trash).danger(true)));
+        entries.push((IconAction::Remove, MenuItem::new(REMOVE).icon(Icon::Trash).danger(true)));
     }
-    let actions: Vec<Option<IconAction>> = entries.iter().map(|(action, _)| *action).collect();
-    let items: Vec<MenuItem<'_>> = entries.into_iter().map(|(_, item)| item).collect();
+    entries
+}
+
+fn icon_context_menu(ctx: &egui::Context, kit: &Kit, app: &App, menu: &IconMenu, acts: &mut Vec<Act>) {
+    let can_remove = editing(app).is_some();
+    let (actions, items): (Vec<IconAction>, Vec<MenuItem<'_>>) = icon_menu_entries(can_remove).into_iter().unzip();
     let out = kit_ui::context_menu(ctx, kit, Id::new(("widget icon menu", menu.placement.0)), AnchorRect::at(menu.anchor), &format!("{} icon", menu.title), &items);
-    if let Some(action) = out.chosen.and_then(|at| actions.get(at).copied().flatten()) {
+    if let Some(action) = out.chosen.and_then(|at| actions.get(at).copied()) {
         match action {
             IconAction::Settings => acts.push(frames(FramesEvent::Open(menu.placement, Popover::Settings))),
             IconAction::Remove if can_remove => acts.push(pages(PagesEvent::Remove(menu.placement))),
@@ -1279,11 +1308,13 @@ fn country_tooltip_text(kit: &Kit, app: &App, spot: &Spot, chooser: &CountryChoo
 }
 
 fn time_tooltip_text(app: &App, spot: &Spot) -> String {
-    let mode = app.pages().placement(spot.placement).map(|p| p.time);
-    let extent = app.playback().extent();
+    let placed = app.pages().placement(spot.placement);
+    let mode = placed.map(|p| p.time);
+    let read = placed.and_then(|p| app.read_by(p.reads));
+    let extent = read.map(|(branch, _)| branch.extent);
     match mode {
-        Some(TimeMode::Follow) => match app.sample() {
-            Some(sample) => format!("Live · {}", widget_core::date::format_date_time(sample.hour())),
+        Some(TimeMode::Follow) => match read.and_then(|(_, now)| now) {
+            Some(hour) => format!("Live · {}", widget_core::date::format_date_time(hour)),
             None => "Live · follows playback".to_owned(),
         },
         Some(TimeMode::Campaign) => match extent {
@@ -1393,9 +1424,11 @@ fn settings(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, entry: &Vi
             OptionKind::Country | OptionKind::Countries => {
                 kit_ui::group(ui, kit, &option.label);
                 let label_of = |tag: &str| chooser.list.iter().find(|country| country.tag == tag).map(crate::header::Country::label).unwrap_or_else(|| tag.to_owned());
-                let summary = match placement.options.get(&option.name) {
-                    Some(OptionValue::Country(Some(tag))) => label_of(tag),
-                    Some(OptionValue::Countries(tags)) if !tags.is_empty() => tags.iter().map(|tag| label_of(tag)).collect::<Vec<_>>().join(", "),
+                let group = placement.countries.group().filter(|_| option.kind == OptionKind::Countries);
+                let summary = match (group, placement.options.get(&option.name)) {
+                    (Some(group), _) => crate::groups::label(group, chooser.rows.and_then(|rows| rows.groups.as_ref()), chooser.rows.map_or(0, |rows| rows.hour), &label_of),
+                    (None, Some(OptionValue::Country(Some(tag)))) => label_of(tag),
+                    (None, Some(OptionValue::Countries(tags))) if !tags.is_empty() => tags.iter().map(|tag| label_of(tag)).collect::<Vec<_>>().join(", "),
                     _ if option.kind == OptionKind::Country && option.name == app_state::layout::COUNTRY_OPTION => FOLLOW_HEADER.to_owned(),
                     _ => "None".to_owned(),
                 };
@@ -1431,6 +1464,8 @@ fn settings(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, entry: &Vi
         }
     }
     ui.add_space(c.popover_gap);
+    campaign_field(ui, kit, app, placement, scope, acts, set);
+    ui.add_space(c.popover_gap);
     kit_ui::group(ui, kit, ZOOM);
     let mut zoom = f32::from(placement.zoom);
     let range = app_state::layout::ZOOMS;
@@ -1440,6 +1475,10 @@ fn settings(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, entry: &Vi
         acts.push(set(Change::Zoom(zoom.round() as u16)));
     }
     ui.add_space(c.popover_gap);
+    if editing(app).is_none() && kit_ui::button(ui, kit, Kind::Secondary, Size::Small, crate::export::dialog::EXPORT_WIDGET).clicked() {
+        acts.push(Act::app(AppEvent::ExportOf(app_state::export::Target::Widget(app.pages().shown().clone(), id))));
+        scope.close();
+    }
     let add_below_id = Id::new(("add below menu", id.0));
     let add_below_btn = kit_ui::button(ui, kit, Kind::Secondary, Size::Small, ADD_BELOW);
     if add_below_btn.clicked() {
@@ -1481,6 +1520,7 @@ pub fn option_control(ui: &mut Ui, kit: &Kit, option: &OptionEntry, value: Optio
         OptionKind::Choice { choices, default } => choice_option(ui, kit, choices, default, value),
         OptionKind::Toggle { default } => toggle_option(ui, &option.label, *default, value),
         OptionKind::Count { min, max, default } => count_option(ui, &option.label, *min, *max, *default, value),
+        OptionKind::Number { min, max } => number_option(ui, kit, &option.label, *min..=*max, value),
         OptionKind::Country | OptionKind::Countries | OptionKind::Row { .. } | OptionKind::Rows { .. } => None,
     }
 }
@@ -1530,11 +1570,39 @@ fn count_option(ui: &mut Ui, label: &str, min: u32, max: u32, default: Option<u3
     (changed && next != current).then_some(OptionValue::Count(next))
 }
 
-pub const COUNTRY_GROUPS_NOT_BUILT: &str = "Country groups (factions, players, wars) aren’t built in the native app yet.";
+pub const NUMBER_UNSET: &str = "Empty fits the data";
+
+fn number_option(ui: &mut Ui, kit: &Kit, label: &str, range: std::ops::RangeInclusive<i64>, value: Option<&OptionValue>) -> Option<OptionValue> {
+    let current = match value {
+        Some(OptionValue::Number(number)) => *number,
+        _ => None,
+    };
+    let id = ui.make_persistent_id(("number option", label));
+    let saved = || current.map(|n| n.to_string()).unwrap_or_default();
+    let mut text = ui.ctx().data(|data| data.get_temp::<String>(id)).unwrap_or_else(saved);
+    let field = crate::components::field(ui, kit, &mut text, NUMBER_UNSET, id);
+    field.widget_info(|| WidgetInfo::labeled(WidgetType::TextEdit, true, label));
+    let next = if field.lost_focus() { number_entered(&text, &range) } else { None };
+    if field.has_focus() {
+        ui.ctx().data_mut(|data| data.insert_temp(id, text));
+    } else {
+        ui.ctx().data_mut(|data| data.remove::<String>(id));
+    }
+    next.filter(|n| *n != current).map(OptionValue::Number)
+}
+
+fn number_entered(text: &str, range: &std::ops::RangeInclusive<i64>) -> Option<Option<i64>> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Some(None);
+    }
+    text.parse::<i64>().ok().filter(|n| range.contains(n)).map(Some)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MultiMode {
     Countries,
+    Group,
     All,
 }
 
@@ -1626,7 +1694,9 @@ fn multi_mode_bar(ui: &mut Ui, kit: &Kit, mode: MultiMode) -> Option<MultiMode> 
             if mode_tab(ui, kit, mode == MultiMode::Countries, true, "Countries", None).clicked() && mode != MultiMode::Countries {
                 next = Some(MultiMode::Countries);
             }
-            let _ = mode_tab(ui, kit, false, false, "Group", Some(COUNTRY_GROUPS_NOT_BUILT));
+            if mode_tab(ui, kit, mode == MultiMode::Group, true, "Group", None).clicked() && mode != MultiMode::Group {
+                next = Some(MultiMode::Group);
+            }
             if mode_tab(ui, kit, mode == MultiMode::All, true, "All", None).clicked() && mode != MultiMode::All {
                 next = Some(MultiMode::All);
             }
@@ -1640,7 +1710,10 @@ fn multi_countries(ui: &mut Ui, kit: &Kit, placement: &Placement, entry: &ViewEn
     use crate::components::picker::{self, ChosenCountry, PickerConfig};
     let c = &kit.c;
     let mode_key = Id::new(("multi country mode", placement.id.0, option.name.as_str()));
-    let mut mode = if scope.just_opened {
+    let grouped = placement.countries.group().is_some();
+    let mut mode = if grouped {
+        MultiMode::Group
+    } else if scope.just_opened {
         MultiMode::Countries
     } else {
         ui.ctx().data(|data| data.get_temp::<MultiMode>(mode_key)).unwrap_or(MultiMode::Countries)
@@ -1654,9 +1727,16 @@ fn multi_countries(ui: &mut Ui, kit: &Kit, placement: &Placement, entry: &ViewEn
         if switched == MultiMode::All && !chosen.is_empty() {
             acts.push(set(Change::Option(option.name.clone(), OptionValue::Countries(Vec::new()))));
         }
+        if switched != MultiMode::Group && grouped {
+            acts.push(set(Change::Countries(Countries::Follow)));
+        }
     }
     ui.ctx().data_mut(|data| data.insert_temp(mode_key, mode));
     ui.add_space(c.popover_gap);
+    if mode == MultiMode::Group {
+        group_choice(ui, kit, placement, chooser, scope, max_height, acts, set);
+        return;
+    }
     if mode == MultiMode::All {
         let top_limit = entry
             .options
@@ -1739,6 +1819,99 @@ fn multi_countries(ui: &mut Ui, kit: &Kit, placement: &Placement, entry: &ViewEn
     if let Some(action) = action.filter(|action| !retried(action, acts)) {
         let next = apply_picker_action(action, true, &chosen, OptionValue::Country, OptionValue::Countries);
         acts.push(set(Change::Option(option.name.clone(), next)));
+    }
+}
+
+fn group_rows(held: Option<&crate::groups::Held>, hour: i32) -> Vec<(Group, String)> {
+    let mut rows = vec![(Group::Humans, crate::groups::HUMANS.to_owned())];
+    if let Some(Ok(memberships)) = held {
+        rows.extend(memberships.factions().map(|id| (Group::Faction(id.to_string()), memberships.faction_name(id, hour))));
+    }
+    rows.push((Group::War(String::new()), crate::groups::WAR.to_owned()));
+    rows
+}
+
+fn grouped(ever: bool, group: Group) -> Countries {
+    if ever { Countries::Ever(group) } else { Countries::Group(group) }
+}
+
+#[expect(clippy::too_many_arguments, reason = "the group choice draws the membership tabs, the group list and the war's country picker")]
+fn group_choice(ui: &mut Ui, kit: &Kit, placement: &Placement, chooser: &CountryChooser<'_>, scope: &mut PopoverScope, max_height: f32, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
+    use crate::components::picker::{self, PickerConfig};
+    let c = &kit.c;
+    let held = chooser.rows.and_then(|rows| rows.groups.as_ref());
+    let hour = chooser.rows.map_or(0, |rows| rows.hour);
+    let current = placement.countries.group();
+    let ever = matches!(placement.countries, Countries::Ever(_));
+    if let Some(group) = current.filter(|group| !matches!(group, Group::Top(_))) {
+        ui.horizontal(|ui| {
+            kit_ui::group(ui, kit, "Members");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                kit_ui::tabs(ui, kit, |ui| {
+                    for (counts_ever, label, hint) in [(false, crate::groups::AT_HOUR, crate::groups::AT_HOUR_HINT), (true, crate::groups::EVER, crate::groups::EVER_HINT)] {
+                        let tab = kit_ui::tab(ui, kit, ever == counts_ever, label);
+                        let tab = kit_ui::on_hover_tooltip(tab, kit, hint, false);
+                        if tab.clicked() && ever != counts_ever {
+                            acts.push(set(Change::Countries(grouped(counts_ever, group.clone()))));
+                        }
+                    }
+                });
+            });
+        });
+        ui.add_space(c.popover_gap);
+    }
+    if let Some(Err(why)) = held {
+        ui.add(egui::Label::new(kit.text(why, TypeRole::Label, c.overlay_quiet_ink)).wrap());
+    } else if held.is_none() {
+        ui.label(kit.text(NOT_READ_YET, TypeRole::Body, c.overlay_quiet_ink));
+    }
+    for (group, label) in group_rows(held, hour) {
+        let chosen = match (&group, current) {
+            (Group::War(_), Some(Group::War(_))) => true,
+            (_, Some(current)) => *current == group,
+            (_, None) => false,
+        };
+        if kit_ui::menu_row(ui, kit, &MenuItem::new(&label).checked(chosen)).clicked() && !chosen {
+            match group {
+                Group::War(_) => {
+                    if let Some(tag) = chooser.shown {
+                        acts.push(set(Change::Countries(grouped(ever, Group::War(tag.to_owned())))));
+                    }
+                }
+                group => acts.push(set(Change::Countries(grouped(ever, group)))),
+            }
+        }
+    }
+    let Some(Group::War(tag)) = current else { return };
+    kit_ui::menu_separator(ui, kit);
+    let (pending, error) = picker::countries_status(ui.ctx());
+    let entries: Vec<picker::PickerEntry<'_>> = chooser.list.iter().map(|country| picker::country_entry(country, country.tag == *tag)).collect();
+    let action = picker::picker(
+        ui,
+        kit,
+        scope,
+        PickerConfig {
+            id: Id::new(("widget war picker", placement.id.0)),
+            search_label: crate::header::FIND_COUNTRY,
+            search_placeholder: crate::header::SEARCH_COUNTRIES,
+            max_height,
+            multi: false,
+            loading: pending && chooser.list.is_empty(),
+            error: error.as_deref(),
+            empty_message: "No countries at this date.",
+            no_match: &|query| format!("{query} isn’t in this recording at this date."),
+            gone: &[],
+            autofocus_search: false,
+            retry: error.is_some(),
+        },
+        &entries,
+        chooser.flags,
+    );
+    if let Some(action) = action.filter(|action| !retried(action, acts))
+        && let picker::PickerAction::Choose(chosen) = action
+        && chosen != *tag
+    {
+        acts.push(set(Change::Countries(grouped(ever, Group::War(chosen)))));
     }
 }
 
@@ -2030,8 +2203,9 @@ fn time(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, entry: &ViewEn
     use crate::components::calendar::{CalendarBounds, DatePickerConfig, date_time_picker, validate_hour};
 
     let c = &kit.c;
-    let bounds = app.campaigns().shown().map(|(_, branch)| CalendarBounds::from_branch(branch));
-    let sample_hour = app.sample().map(|sample| sample.hour());
+    let read = app.read_by(placement.reads);
+    let bounds = read.map(|(branch, _)| CalendarBounds::from_branch(branch));
+    let sample_hour = read.and_then(|(_, now)| now);
     let refused_key = Id::new(("time popover refused", placement.id.0));
     let mut refused = if scope.just_opened {
         None
@@ -2064,23 +2238,22 @@ fn time(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, entry: &ViewEn
                 }
             }
             TimeKind::Pin => {
-                if let (Some(b), Some(hour)) = (&bounds, sample_hour) {
-                    match validate_hour(b, hour) {
+                let held = match placement.time {
+                    TimeMode::Range { to, .. } => bounds.as_ref().and_then(|b| validate_hour(b, to).ok()),
+                    _ => None,
+                };
+                match (held, &bounds, sample_hour) {
+                    (Some(valid), _, _) => acts.push(set(Change::Time(TimeMode::Pin(valid)))),
+                    (None, Some(b), Some(hour)) => match validate_hour(b, hour) {
                         Ok(valid) => acts.push(set(Change::Time(TimeMode::Pin(valid)))),
                         Err(err) => refused = Some(format!("Can’t pin now: {}", err.message())),
-                    }
+                    },
+                    _ => {}
                 }
             }
             TimeKind::Range => {
                 if let Some(b) = &bounds {
-                    let next = match placement.time {
-                        TimeMode::Range { from, to } => TimeMode::Range { from, to },
-                        _ => {
-                            let from = b.first_recorded_hour().unwrap_or(b.first);
-                            let to = b.last_recorded_hour().unwrap_or(b.last).max(from);
-                            TimeMode::Range { from, to }
-                        }
-                    };
+                    let next = carried_range(placement.time, b.first_recorded_hour().unwrap_or(b.first), b.last_recorded_hour().unwrap_or(b.last));
                     if placement.time != next {
                         acts.push(set(Change::Time(next)));
                     }
@@ -2229,6 +2402,14 @@ fn time(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, entry: &ViewEn
     }
 }
 
+fn carried_range(time: TimeMode, first: i32, last: i32) -> TimeMode {
+    match time {
+        TimeMode::Range { from, to } => TimeMode::Range { from, to },
+        TimeMode::Pin(hour) if (first..=last).contains(&hour) => TimeMode::Range { from: first, to: hour },
+        _ => TimeMode::Range { from: first, to: last.max(first) },
+    }
+}
+
 fn time_segmented(ui: &mut Ui, kit: &Kit, current: TimeKind, supported: &[TimeKind], has_campaign: bool, scope: &mut PopoverScope, chosen: &mut Option<TimeKind>) {
     let c = &kit.c;
     let avail_w = ui.available_width().max(c.popover_min_size);
@@ -2299,7 +2480,27 @@ fn time_segmented(ui: &mut Ui, kit: &Kit, current: TimeKind, supported: &[TimeKi
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
     use crate::arrange::SpotControls;
+
+    #[test]
+    fn a_number_option_saves_a_whole_number_in_its_range_and_empty_as_automatic() {
+        let range = -1_000_000_000..=1_000_000_000;
+        assert_eq!(number_entered(" -40 ", &range), Some(Some(-40)));
+        assert_eq!(number_entered("", &range), Some(None), "an empty field fits the data");
+        assert_eq!(number_entered("2000000000", &range), None, "outside the range nothing is saved");
+        assert_eq!(number_entered("1.5", &range), None, "the old app took whole numbers");
+        assert_eq!(number_entered("ten", &range), None);
+    }
+
+    #[test]
+    fn switching_between_pin_and_date_range_keeps_the_shown_hour() {
+        use app_state::layout::TimeMode;
+        assert_eq!(super::carried_range(TimeMode::Pin(300), 10, 900), TimeMode::Range { from: 10, to: 300 }, "a pin becomes a range that ends at the pinned hour");
+        assert_eq!(super::carried_range(TimeMode::Range { from: 40, to: 80 }, 10, 900), TimeMode::Range { from: 40, to: 80 }, "a range is kept");
+        assert_eq!(super::carried_range(TimeMode::Follow, 10, 900), TimeMode::Range { from: 10, to: 900 }, "from Live, the whole recorded campaign, as the old app chose");
+        assert_eq!(super::carried_range(TimeMode::Pin(5_000), 10, 900), TimeMode::Range { from: 10, to: 900 }, "a pin outside the recording does not carry");
+    }
 
     pub(crate) fn kit_and_context() -> (crate::style::Styled, egui::Context) {
         let settings = app_state::settings::Settings::default();
@@ -2369,6 +2570,7 @@ pub(crate) mod tests {
                 time_label: None,
                 view_label: None,
             },
+            table: None,
         };
         let styles = scene_style::FamilyStyles::at(scene_style::Scale::ONE);
         let c = &styles.chrome;
@@ -2376,5 +2578,104 @@ pub(crate) mod tests {
         assert_eq!(control_anchor(c, &spot, Popover::Time, 38.0).rect, time);
         assert_eq!(control_anchor(c, &spot, Popover::View, 38.0).rect, view);
         assert_eq!(control_anchor(c, &spot, Popover::Countries, 38.0).rect, country);
+    }
+
+    #[test]
+    fn the_widget_icon_menu_offers_only_what_it_can_do_and_no_disabled_custom_icon_entries() {
+        let labels = |can_remove| super::icon_menu_entries(can_remove).into_iter().map(|(_, item)| (item.label, item.disabled)).collect::<Vec<_>>();
+        assert_eq!(labels(false), [(crate::shell::WIDGET_SETTINGS, false)]);
+        assert_eq!(labels(true), [(crate::shell::WIDGET_SETTINGS, false), (REMOVE, false)], "Remove only while editing the page");
+    }
+}
+
+fn campaign_field(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, scope: &mut PopoverScope, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
+    let c = &kit.c;
+    let id = placement.id;
+    kit_ui::group(ui, kit, CAMPAIGN);
+    let label = campaign_label(app, placement.reads);
+    let menu_id = Id::new(("campaign menu", id.0));
+    let button = kit_ui::button(ui, kit, Kind::Secondary, Size::Small, &label);
+    let named = campaign_control(&label);
+    button.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, &named));
+    if button.clicked() {
+        kit_ui::popover_toggle(ui.ctx(), menu_id, Some(button.id));
+    }
+    if !kit_ui::popover_is_open(ui.ctx(), menu_id) {
+        return;
+    }
+    let config = PopoverConfig::new(menu_id, AnchorRect::of(button.rect), CHOOSE_CAMPAIGN)
+        .align(PopoverAlign::Start)
+        .width(c.menu_width)
+        .max_height(c.sub_popover_max_height)
+        .padding(Vec2::splat(c.menu_pad))
+        .opener(Some(button.id));
+    let sub = kit_ui::popover(ui.ctx(), kit, config, |ui, sub_scope| {
+        let name = |recording: &app_state::session::Recording| app.notes().value().name(recording).to_owned();
+        let hint = app.campaigns().shown().map_or_else(|| CURRENT_CAMPAIGN.to_owned(), |(recording, _)| format!("Now {}", name(recording)));
+        let shown = placement.reads == Reads::Shown;
+        if kit_ui::menu_row(ui, kit, &MenuItem::new(DEFAULT_CAMPAIGN).icon(Icon::Star).hint(&hint).checked(shown)).clicked() {
+            if !shown {
+                acts.push(set(Change::Reads(Reads::Shown)));
+            }
+            sub_scope.close();
+        }
+        let open: Vec<(app_state::session::Role, String)> = app.campaigns().roles().filter_map(|(role, slot)| match slot.state() {
+            Campaign::Open { recording, .. } => Some((role, name(recording))),
+            _ => None,
+        }).collect();
+        if !open.is_empty() {
+            kit_ui::group(ui, kit, OPEN_CAMPAIGNS);
+        }
+        for (role, title) in &open {
+            let on = placement.reads == Reads::Role(*role);
+            if kit_ui::menu_row(ui, kit, &MenuItem::new(title).icon(Icon::Flag).checked(on)).clicked() {
+                if !on {
+                    acts.push(set(Change::Reads(Reads::Role(*role))));
+                }
+                sub_scope.close();
+            }
+        }
+        for (_, slot) in app.campaigns().roles().filter(|(_, slot)| matches!(slot.state(), Campaign::Opening { .. })) {
+            let stem = slot.path().and_then(|path| path.file_stem()).map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
+            ui.label(kit.text(format!("Loading {stem}…"), TypeRole::Body, c.overlay_quiet_ink));
+        }
+        let entries = app.library().entries();
+        let reading = matches!(app.library().state(), app_state::library::Listing::Reading { .. });
+        if reading && entries.is_empty() {
+            ui.label(kit.text(READING_FOLDER, TypeRole::Body, c.overlay_quiet_ink));
+        }
+        if entries.is_empty() {
+            return;
+        }
+        kit_ui::group(ui, kit, OPEN_ANOTHER);
+        let query_id = Id::new(("campaign query", id.0));
+        let mut query: String = ui.data(|data| data.get_temp(query_id)).unwrap_or_default();
+        if entries.len() > c.campaign_search_from_count as usize {
+            kit_ui::field(ui, kit, &mut query, FIND_RECORDING, query_id.with("field"));
+            ui.data_mut(|data| data.insert_temp(query_id, query.clone()));
+        }
+        let words = query.trim().to_lowercase();
+        let folder = |entry: &app_state::library::Entry| entry.path.parent().and_then(|parent| parent.file_name()).map(|name| name.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let library: Vec<&app_state::library::Entry> = entries.iter().filter(|entry| app.campaigns().holding(&entry.path).is_none()).filter(|entry| words.is_empty() || entry.name.to_lowercase().contains(&words) || folder(entry).contains(&words)).collect();
+        egui::ScrollArea::vertical().max_height(c.sub_popover_scroll_height).show(ui, |ui| {
+            for entry in &library {
+                if kit_ui::menu_row(ui, kit, &MenuItem::new(&entry.name).icon(Icon::Folder)).clicked() {
+                    acts.push(Act::app(AppEvent::Assign(id, entry.path.clone())));
+                    sub_scope.close();
+                }
+            }
+            if library.is_empty() && !reading {
+                ui.label(kit.text(if words.is_empty() { ALL_OPEN } else { NO_MATCHING_RECORDINGS }, TypeRole::Body, c.overlay_quiet_ink));
+            }
+        });
+    });
+    if ui.ctx().input(|input| input.pointer.interact_pos().is_some_and(|at| sub.rect.contains(at))) {
+        scope.keep_open();
+    }
+    if sub.closed {
+        if sub.close_reason == Some(kit_ui::CloseReason::Escape) {
+            scope.consume_escape();
+        }
+        kit_ui::popover_close(ui.ctx(), menu_id, false);
     }
 }

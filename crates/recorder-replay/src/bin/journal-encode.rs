@@ -56,6 +56,7 @@ fn main() -> io::Result<()> {
     eprintln!("{}", json!({ "facts": facts.as_ref().map(|(path, pack)| json!({ "file": path, "pack_bytes": pack.len() })) }));
     let facts = facts.map(|(_, pack)| pack);
     let out = Path::new(out);
+    encode_report::tables(facts.as_deref(), out)?.enter();
     if let (Some(start), Some(block)) = (start, stop_after)
         && block <= u64::from(start)
     {

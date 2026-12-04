@@ -9,7 +9,7 @@ use widget_core::model::Darkness;
 use widget_core::tooltip::{TipRow, TipValue};
 use widget_core::{Fact, Formatted, Shown, TextValue, Value};
 
-use crate::model::{Answer, Form, Interpolation, TimeChartModel, Trace};
+use crate::model::{Answer, Form, Interpolation, Role, TimeChartModel, Trace};
 use widget_core::value::Reason;
 
 pub fn formatted(v: &Value, model: &TimeChartModel) -> Formatted {
@@ -149,8 +149,8 @@ pub fn data_extent(model: &TimeChartModel, window: (f32, f32), shift: u32) -> Op
     let b0 = (w0.floor() as u64).min(head) >> shift;
     let b1 = (w1.floor() as u64).min(head) >> shift;
     let (lo, hi) = (b0 << shift, ((b1 + 1) << shift).min(covered));
-    let traces: Vec<Trace<'_>> = model.keys().filter_map(|k| model.trace(k)).collect();
-    let ranges: Vec<Summary> = traces.iter().map(|t| t.range(lo, hi, shift)).collect();
+    let lines: Vec<(&RowKey, Trace<'_>)> = model.keys().filter_map(|k| Some((k, model.trace(k)?))).collect();
+    let ranges: Vec<Summary> = lines.iter().map(|(_, t)| t.range(lo, hi, shift)).collect();
     let valued = || ranges.iter().filter(|r| r.has_value());
     match model.spec().form {
         Form::Lines => {
@@ -163,7 +163,7 @@ pub fn data_extent(model: &TimeChartModel, window: (f32, f32), shift: u32) -> Op
             for r in valued() {
                 add(r.drawn_min(), r.drawn_max());
             }
-            for &h in &traces {
+            for &(_, h) in &lines {
                 if b0 > 0
                     && let Some(y) = edge(h, shift, b0 - 1, w0, headf, step)
                 {
@@ -178,9 +178,40 @@ pub fn data_extent(model: &TimeChartModel, window: (f32, f32), shift: u32) -> Op
             ext
         }
         Form::Stacked => {
-            let up: f64 = valued().map(|r| f64::from(r.drawn_max().max(0.0))).sum();
-            let down: f64 = valued().map(|r| f64::from(r.drawn_min().min(0.0))).sum();
-            valued().next().map(|_| (down, up))
+            let step = model.spec().interpolation == Interpolation::Step;
+            let mut stacked_any = false;
+            let mut up = 0.0f64;
+            let mut down = 0.0f64;
+            let mut ext: Option<(f64, f64)> = None;
+            let mut add = |a: f32, z: f32| {
+                let (a, z) = (f64::from(a), f64::from(z));
+                ext = Some(ext.map_or((a, z), |(x, y)| (x.min(a), y.max(z))));
+            };
+            for (&(key, h), r) in lines.iter().zip(&ranges) {
+                if model.role(key) == Role::Ceiling {
+                    if r.has_value() {
+                        add(r.drawn_min(), r.drawn_max());
+                    }
+                    if b0 > 0
+                        && let Some(y) = edge(h, shift, b0 - 1, w0, headf, step)
+                    {
+                        add(y, y);
+                    }
+                    if b1 < head >> shift
+                        && let Some(y) = edge(h, shift, b1, w1, headf, step)
+                    {
+                        add(y, y);
+                    }
+                } else if r.has_value() {
+                    stacked_any = true;
+                    up += f64::from(r.drawn_max().max(0.0));
+                    down += f64::from(r.drawn_min().min(0.0));
+                }
+            }
+            if stacked_any {
+                ext = Some(ext.map_or((down, up), |(x, y)| (x.min(down), y.max(up))));
+            }
+            ext
         }
         Form::Share => valued().next().map(|_| (0.0, 1.0)),
     }
@@ -281,6 +312,10 @@ pub fn bands_at(model: &TimeChartModel) -> Vec<Option<(f32, f32)>> {
     let none = vec![None; model.keys().len()];
     let mut values: Vec<Option<f64>> = Vec::with_capacity(model.keys().len());
     for key in model.keys() {
+        if model.role(key) == Role::Ceiling {
+            values.push(None);
+            continue;
+        }
         match model.answer(key, model.hour()) {
             Some(Answer::At { value: Value::Partial { .. }, .. }) => return none,
             Some(Answer::At { value, .. }) => values.push(value.measured().map(|m| f64::from(m.plotted()))),

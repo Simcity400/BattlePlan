@@ -17,6 +17,12 @@ pub fn omitted(replay: &replay::campaign::Replay) -> Option<&'static str> {
     replay_data::scope::omits(replay.capture_mode)
 }
 
+pub fn game_map_scale(user: &Path) -> (f32, Option<String>) {
+    let display = content_reader_settings::settings::read_display(user).map_err(|error| error.to_string());
+    let monitors = content_reader_settings::settings::desktops().map_err(|error| error.to_string());
+    viewer_gpu::ui_scale::Setting::MatchGame.resolve(display.as_ref().map_err(String::as_str), monitors.as_deref().map_err(String::as_str))
+}
+
 pub fn instance() -> wgpu::Instance {
     shader_pipeline::gpu::instance()
 }
@@ -76,6 +82,7 @@ pub struct Setup {
     options: Options,
     error: Option<String>,
     replay: Option<(viewer_playback::on_reader::Held, String)>,
+    settings: Option<dashboard_core::protocol::ResolvedMapSettings>,
 }
 
 impl Setup {
@@ -98,7 +105,7 @@ impl Setup {
         if let Some(path) = &options.user_dir {
             config.user_dir = path.clone();
         }
-        Self { config, options, error, replay: None }
+        Self { config, options, error, replay: None, settings: None }
     }
 
     #[must_use]
@@ -110,6 +117,12 @@ impl Setup {
     #[must_use]
     pub fn reading(mut self, on: Arc<viewer_playback::on_reader::OnReader>, revision: String) -> Self {
         self.replay = Some((viewer_playback::on_reader::Held::Reader(on), revision));
+        self
+    }
+
+    #[must_use]
+    pub fn settings(mut self, settings: dashboard_core::protocol::ResolvedMapSettings) -> Self {
+        self.settings = Some(settings);
         self
     }
 
@@ -224,6 +237,22 @@ struct Held {
     events: Vec<egui::Event>,
     textures: Deltas,
     painting: Option<Painting>,
+    loaded: Loaded,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Loaded {
+    visual_mods: Vec<content_reader_layers::content::visual::Choice>,
+    texture_quality: u8,
+}
+
+impl Loaded {
+    fn of(settings: Option<&dashboard_core::protocol::ResolvedMapSettings>) -> Self {
+        settings.map_or_else(Self::default, |settings| Self {
+            visual_mods: settings.visual_mods.clone().unwrap_or_default(),
+            texture_quality: settings.graphics.texture_quality,
+        })
+    }
 }
 
 #[derive(Default)]
@@ -269,10 +298,11 @@ impl Map {
         ctx.set_request_repaint_callback(move |info| wake(info.delay));
         let mut frame = eframe::Frame::_new_kittest();
         frame.wgpu_render_state = Some(state.clone());
-        let Setup { config, options, error, replay } = setup;
+        let Setup { config, options, error, replay, settings } = setup;
+        let loaded = Loaded::of(settings.as_ref());
         let viewer = {
             let _generation = content_reader_layers::content::Generation::enter();
-            app::Viewer::new_with_video_source(&ctx, Some(&state), config, options, error, Arc::clone(&failure), replay.map(|(replay, revision)| (replay, revision, None)))
+            app::Viewer::new_with_video_source(&ctx, Some(&state), config, options, error, Arc::clone(&failure), replay.map(|(replay, revision)| (replay, revision, settings)))
         };
         Self(Some(Held {
             ctx,
@@ -284,6 +314,7 @@ impl Map {
             events: Vec::new(),
             textures: Deltas::default(),
             painting: None,
+            loaded,
         }))
     }
 
@@ -306,7 +337,25 @@ impl Map {
     }
 
     pub fn input(&mut self, event: egui::Event) {
-        self.held().events.push(event);
+        if !app::is_diagnostics_shortcut(&event) {
+            self.held().events.push(event);
+        }
+    }
+
+    #[must_use]
+    pub fn settings(&mut self, settings: &dashboard_core::protocol::ResolvedMapSettings) -> bool {
+        let held = self.held();
+        held.viewer.set_embedded_graphics(settings);
+        held.ctx.request_repaint();
+        held.loaded != Loaded::of(Some(settings))
+    }
+
+    pub fn muted(&mut self, muted: bool) {
+        let held = self.held();
+        if held.viewer.muted != muted {
+            held.viewer.muted = muted;
+            held.viewer.apply_audio_mix();
+        }
     }
 
     pub fn configure(&mut self, options: &dashboard_core::protocol::MapOptions) {
@@ -321,6 +370,12 @@ impl Map {
         held.ctx.request_repaint();
     }
 
+    pub fn diagnostics(&mut self, shown: bool) {
+        let held = self.held();
+        held.viewer.host_diagnostics(shown);
+        held.ctx.request_repaint();
+    }
+
     pub fn focus_province(&mut self, province: Option<u32>) {
         let held = self.held();
         held.viewer.focus_province(province);
@@ -331,6 +386,10 @@ impl Map {
         let held = self.held();
         held.viewer.choose_aircraft(aircraft);
         held.ctx.request_repaint();
+    }
+
+    pub fn crop(&mut self, viewport: [u32; 2], crop: crate::video_export::CropRect) {
+        self.held().viewer.video_crop = (!crop.is_full()).then_some((Some(viewport), crop));
     }
 
     pub fn camera_mode(&mut self, mode: dashboard_core::protocol::CameraMode, overlays: bool) {
@@ -351,12 +410,17 @@ impl Map {
     }
 
     pub fn frame(&mut self, view: View) -> Output {
+        let time = self.held().started.elapsed().as_secs_f64();
+        self.frame_at(view, time)
+    }
+
+    fn frame_at(&mut self, view: View, time: f64) -> Output {
         let held = self.held();
         let rect = view.area.points(view.pixels_per_point);
         let mut raw = egui::RawInput {
             screen_rect: Some(rect),
             max_texture_side: Some(held.state.device.limits().max_texture_dimension_2d as usize),
-            time: Some(held.started.elapsed().as_secs_f64()),
+            time: Some(time),
             focused: view.focused,
             events: std::mem::take(&mut held.events),
             ..Default::default()
@@ -441,11 +505,11 @@ impl Map {
     pub fn render_within(&mut self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, scissor: Option<Area>) {
         let held = self.held();
         let mut renderer = held.state.renderer.write();
-        if let Some(Painting { mut primitives, screen: Some(screen), .. }) = held.painting.take() {
+        if let Some(Painting { primitives, screen: Some(screen), .. }) = held.painting.as_mut() {
             if let Some(cut) = scissor {
                 let ppp = screen.pixels_per_point;
                 let points = egui::Rect::from_min_max(egui::pos2(cut.x as f32 / ppp, cut.y as f32 / ppp), egui::pos2((cut.x + cut.width) as f32 / ppp, (cut.y + cut.height) as f32 / ppp));
-                within(&mut primitives, points);
+                within(primitives, points);
             }
             let pass = encoder.counted_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("map view"),
@@ -460,7 +524,7 @@ impl Map {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            renderer.render(&mut pass.forget_lifetime(), &primitives, &screen);
+            renderer.render(&mut pass.forget_lifetime(), primitives, screen);
         }
         for id in held.textures.0.free.drain() {
             renderer.free_texture(&id);
@@ -479,6 +543,93 @@ impl Map {
 
     pub fn sound(&mut self, on: bool) {
         self.held().viewer.audio_focus = on;
+    }
+}
+
+pub const NO_MAP_IN_FRAME: &str = "The frame places no map";
+pub const NO_MAP_EXPORT: &str = "The map exports only a recording in the new format";
+pub const ANOTHER_LINE: &str = "The map reads another line or revision than the frame's";
+pub const LINES_DISAGREE: &str = "The frame and the map's line disagree on what the hour holds";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MapShot {
+    pub key: video_export::FrameKey,
+    pub branch: u64,
+    pub hour: i32,
+    pub next: Option<i32>,
+    pub fraction_bits: u64,
+    pub epoch: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Shot {
+    Picture(MapShot),
+    Absent(video_export::readiness::Missing),
+}
+
+fn waits(placement: video_export::schedule::frame_plan::PlacementKey, hour: i32, waits: Vec<crate::playhead_host::fixed_turn::ExportWait>) -> Vec<video_export::readiness::Waiting> {
+    use crate::playhead_host::fixed_turn::ExportWait;
+    use video_export::readiness::{Wait, Waiting};
+    waits
+        .into_iter()
+        .map(|wait| Waiting {
+            placement,
+            on: match wait {
+                ExportWait::Read { hour } => Wait::Answer { hour },
+                ExportWait::Layer { name, hour } => Wait::Layer { name: Arc::from(name), hour },
+                ExportWait::Overlay { hour } => Wait::Overlay { hour },
+                ExportWait::Painted { .. } => Wait::Picture { hour },
+            },
+        })
+        .collect()
+}
+
+impl Map {
+    pub fn export(&mut self, view: View, frame: &video_export::schedule::frame_plan::PlannedFrame, placement: video_export::schedule::frame_plan::PlacementKey, branch: u64) -> video_export::Readiness<Shot> {
+        use crate::playhead_host::fixed_turn::{ExportAsk, Exported};
+        use video_export::Readiness;
+        use video_export::readiness::{Failed, Missing, Wait, Waiting};
+        use video_export::schedule::frame_plan::ParticipantState;
+        let refused = |name: &str| Readiness::Failed(vec![Failed { placement: Some(placement), name: name.to_owned() }]);
+        let Some(participant) = frame.participant(placement) else { return Readiness::Failed(vec![Failed { placement: None, name: NO_MAP_IN_FRAME.to_owned() }]) };
+        let sample = match &participant.state {
+            ParticipantState::Absent(absent) => return Readiness::Ready(Shot::Absent(Missing { placement, hour: absent.source_hour, absence: absent.absence })),
+            ParticipantState::Ready(sample) => sample,
+        };
+        let hour = sample.source_hour;
+        let picture = || Readiness::Waiting(vec![Waiting { placement, on: Wait::Picture { hour } }]);
+        if let Some(failure) = self.failure() {
+            self.held().painting = None;
+            return refused(&failure);
+        }
+        let held = self.held();
+        held.painting = None;
+        match held.viewer.export_line(branch) {
+            None => return picture(),
+            Some(None) => return refused(NO_MAP_EXPORT),
+            Some(Some((revision, line))) if revision != participant.revision || line != Some(participant.line) => return refused(ANOTHER_LINE),
+            Some(Some(_)) => {}
+        }
+        let fraction = sample.pose_fraction;
+        let generation = frame.key.generation;
+        held.viewer.follow_sample(Sample { branch, position: f64::from(hour) + fraction, playing: false, hours_per_second: 0.0, generation });
+        let next = sample.next_pose_hour.filter(|_| fraction > 0.0);
+        let side = held.viewer.export_side(ExportAsk { generation, hour, next, reset: sample.motion.reset_continuity });
+        let stamp = match side {
+            None => return picture(),
+            Some(Exported::Ready(stamp)) => stamp,
+            Some(Exported::Waiting(outstanding)) => return Readiness::Waiting(waits(placement, hour, outstanding)),
+            Some(Exported::Absent(_)) => return refused(LINES_DISAGREE),
+            Some(Exported::Failed(names)) => return Readiness::Failed(names.into_iter().map(|name| Failed { placement: Some(placement), name }).collect()),
+            Some(Exported::Cancelled) => return Readiness::Cancelled,
+        };
+        self.frame_at(View { sample: None, ..view }, frame.virtual_time.elapsed_seconds);
+        let held = self.held();
+        if !held.viewer.export_painted(branch, hour, generation, fraction) {
+            held.painting = None;
+            return picture();
+        }
+        Readiness::Ready(Shot::Picture(MapShot { key: frame.key, branch, hour, next, fraction_bits: fraction.to_bits(), epoch: stamp.epoch }))
     }
 }
 

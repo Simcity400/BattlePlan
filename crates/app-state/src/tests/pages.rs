@@ -179,6 +179,9 @@ fn f10_editing_saving_and_discarding_are_one_state_and_dirty_is_derived() {
     pages.step(PagesEvent::Discard);
     assert_eq!(pages.kind(), "confirming-discard", "a dirty discard asks first");
     pages.step(PagesEvent::Back);
+    pages.step(PagesEvent::Reset);
+    assert_eq!(pages.kind(), "confirming-reset", "a dirty reset asks first");
+    pages.step(PagesEvent::Back);
     pages.step(PagesEvent::Done);
     assert_eq!(pages.kind(), "naming", "done while dirty opens the save choice, never saving and discarding at once");
     assert_eq!(pages.step(PagesEvent::Save(SaveAs::New)), Outcome::refuse(crate::pages::taken("Default")));
@@ -189,6 +192,9 @@ fn f10_editing_saving_and_discarding_are_one_state_and_dirty_is_derived() {
     let page = pages.document().shown();
     assert_eq!((page.layouts.len(), page.layout().name.as_str()), (2, "Wide"));
     assert_eq!(pages.step(PagesEvent::Edit), Outcome::none());
+    assert_eq!(pages.step(PagesEvent::Reset), Outcome::none());
+    assert_eq!(pages.kind(), "editing", "with nothing unsaved a reset has nothing to lose, so it does not ask");
+    assert!(pages.dirty(&overview), "the reset draft is the default arrangement, not the saved one");
     assert_eq!(pages.step(PagesEvent::ChooseLayout(LayoutId(1))), Outcome::refuse(FINISH_EDITING));
 }
 
@@ -265,6 +271,7 @@ fn the_arrangement_previewed_during_a_drag_is_the_one_the_drop_commits() {
 #[test]
 fn page_structure_keeps_one_page_and_one_layout() {
     let mut pages = pages();
+    assert!(pages.at_defaults(), "a fresh profile has the built-in pages");
     pages.step(PagesEvent::DeletePage(PageId("land".into())));
     assert_eq!(pages.kind(), "confirming-delete");
     assert_eq!(pages.step(PagesEvent::Edit), Outcome::Ignored(Ignored::NotNow), "a half-done delete takes only its own answer");
@@ -280,8 +287,10 @@ fn page_structure_keeps_one_page_and_one_layout() {
     assert_eq!(pages.step(PagesEvent::Confirm), Outcome::none(), "an empty name keeps the old one");
     assert_eq!(pages.document().shown().label, "Logistics");
     assert_eq!(pages.step(PagesEvent::MovePage(PageId("page-1".into()), Shift::Down)), Outcome::Ignored(Ignored::NotNow));
+    assert!(!pages.at_defaults(), "a page added or removed is off the defaults, so Reset pages is offered");
     pages.step(PagesEvent::ResetPages);
     assert_eq!(*pages.document(), catalogue().document());
+    assert!(pages.at_defaults());
 }
 
 #[test]
@@ -458,6 +467,17 @@ fn a_restored_humans_group_cannot_show_all_countries() {
     let placement = &restored.pages[0].layouts[0].placements[0];
     assert_eq!(placement.countries, Countries::Group(layout::Group::Humans), "the saved group loads");
     assert_eq!(catalogue.unavailable(placement), Some(layout::GROUP_UNAVAILABLE.to_owned()), "a group the widget does not apply is named unavailable, never drawn as every country");
+    for (countries, time) in [
+        (Countries::Ever(layout::Group::Faction("77".into())), TimeMode::Range { from: 10, to: 90 }),
+        (Countries::Group(layout::Group::War("GER".into())), TimeMode::Pin(40)),
+        (Countries::Group(layout::Group::Top(5)), TimeMode::Follow),
+    ] {
+        doc.pages[0].layouts[0].placements[0].countries = countries.clone();
+        doc.pages[0].layouts[0].placements[0].time = time;
+        let restored: crate::layout::PagesDocument = serde_json::from_value(serde_json::to_value(&doc).unwrap()).unwrap();
+        let placement = &restored.pages[0].layouts[0].placements[0];
+        assert_eq!((&placement.countries, placement.time), (&countries, time), "the group and its time are saved with the layout");
+    }
 }
 
 #[test]
@@ -507,4 +527,30 @@ fn a_preset_round_trips_through_a_saved_layout_and_keeps_its_title_and_options()
     dynamic.set_recording_presets(Vec::new());
     assert!(dynamic.catalogue().preset(&recorded.id).is_none(), "a recording preset absent from the next recording is not offered");
     assert!(dynamic.catalogue().preset(&preset.id).is_some(), "static presets survive recording preset updates");
+}
+
+#[test]
+fn a_page_dragged_to_another_place_lands_there_and_the_others_keep_their_order() {
+    let mut pages = pages();
+    for _ in 0..3 {
+        pages.step(PagesEvent::AddPage);
+        pages.step(PagesEvent::Confirm);
+    }
+    let order = |pages: &Pages| pages.document().pages.iter().map(|page| page.id.0.clone()).collect::<Vec<_>>();
+    let before = order(&pages);
+    assert!(before.len() >= 4, "{before:?}");
+    assert!(pages.step(PagesEvent::MovePage(PageId(before[0].clone()), Shift::To(2))).applied());
+    let mut expected = before;
+    let moved = expected.remove(0);
+    expected.insert(2, moved);
+    assert_eq!(order(&pages), expected, "the dragged page lands at the drop place and the others keep their order");
+    let last = PageId(expected.last().unwrap().clone());
+    assert!(pages.step(PagesEvent::MovePage(last, Shift::To(0))).applied());
+    let moved = expected.pop().unwrap();
+    expected.insert(0, moved);
+    assert_eq!(order(&pages), expected, "a page dragged to the top is first");
+    let first = PageId(expected[0].clone());
+    assert!(!pages.step(PagesEvent::MovePage(first.clone(), Shift::To(0))).applied(), "a drop where it already is changes nothing");
+    assert!(!pages.step(PagesEvent::MovePage(first, Shift::To(expected.len()))).applied(), "a drop past the last page is refused");
+    assert_eq!(order(&pages), expected);
 }

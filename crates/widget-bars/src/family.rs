@@ -44,7 +44,7 @@ impl Family for Bars {
                 ListEvent::Activate(target) => {
                     let row = target.row();
                     let Some(i) = model.rows.position(row) else { continue };
-                    if let Some(detail) = cell(&model.rows, i, layout.cols.action).text().and_then(TextValue::text) {
+                    if let Some(detail) = cell(&model.rows, i, layout.cols.action).text().and_then(TextValue::text).filter(|detail| cx.offers(detail.as_str())) {
                         intents.push(Intent::OpenDetail(widget_core::family::Open::new(detail.as_str(), row.0.clone())));
                     } else if let Some(tag) = cell(&model.rows, i, layout.cols.country).text().and_then(TextValue::text) {
                         intents.push(Intent::ShowCountry { tag: Arc::from(tag.as_str()) });
@@ -149,6 +149,11 @@ pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<
         (facts::Shape::Split { theirs: Some((name, _)), .. }, BarTarget::Opponent(..)) => *name,
         _ => facts.name,
     };
+    if let Some(k) = c.status
+        && let Cell::Text(status) = cell(t, i, Some(k))
+    {
+        rows.insert(0, facts::status_row(&t.columns()[k].label, status));
+    }
     if let Some(TextValue::Pending(reason)) = name {
         rows.insert(0, TipRow::new("Name", TipValue::Pending(reason.clone())));
     }

@@ -1,10 +1,12 @@
 use scene_marks::{Point as Point2, Rect};
 use widget_core::list::ListRules;
 use widget_core::model::RowKey;
-use widget_core::tooltip::{TipRow, Tooltip};
-use widget_core::{Button, Ctx, Family, Hit, Input, Intent, Nav, Out, Previous, TextValue};
+use widget_core::fixed::Ratio;
+use widget_core::format::format_share_ratio;
+use widget_core::tooltip::{TipRow, TipValue, Tooltip};
+use widget_core::{Button, Ctx, Family, Fixed, Hit, Input, Intent, Nav, Out, Previous, TextValue, Value};
 
-use crate::facts::{said_at, said_last};
+use crate::facts::{Said, formatted, said_at, said_last};
 use crate::layout::{self, ChartLayout, ChartState, ChartTarget, Drag, Pin, Zoom};
 use crate::marks;
 use crate::model::{Answer, Composition, Form, TimeChartModel, col};
@@ -64,7 +66,7 @@ impl Family for TimeChart {
         }
         let tip = tooltip(model, layout, target)?;
         Some(match (target, posed) {
-            (ChartTarget::Gap(_) | ChartTarget::Marker(_) | ChartTarget::Legend(_) | ChartTarget::Label(_), Some(anchor)) => Tooltip { anchor, ..tip },
+            (ChartTarget::Gap(_) | ChartTarget::MarkerGap(_) | ChartTarget::Marker(_) | ChartTarget::Legend(_) | ChartTarget::Label(_), Some(anchor)) => Tooltip { anchor, ..tip },
             _ => tip,
         })
     }
@@ -168,6 +170,7 @@ fn drawn(l: &ChartLayout, t: &ChartTarget) -> bool {
         ChartTarget::Legend(_) | ChartTarget::LegendMore => legend(t),
         ChartTarget::Label(k) => l.labels.iter().any(|e| &e.key == k),
         ChartTarget::Marker(k) => l.markers.iter().any(|m| &m.key == k),
+        ChartTarget::MarkerGap(k) => l.marker_gaps.iter().any(|g| &g.key == k),
         ChartTarget::Gap(k) => l.gaps.iter().any(|g| &g.key == k),
     }
 }
@@ -206,7 +209,10 @@ pub fn settle(model: &TimeChartModel, l: &ChartLayout, state: &ChartState) -> Ch
             Some(k) => gap_hours(model, &k).map(|(a, z)| Pin { hour: p.hour.clamp(a, z.max(a)), gap: Some(k) }),
         })
         .filter(|p| inside(&p.hour));
-    s.drag = s.drag.take().filter(|d| inside(&d.window.0) && inside(&d.window.1)).map(|d| Drag { pin: d.pin.filter(|p| inside(&p.hour) && p.gap.as_ref().is_none_or(|k| gap_hours(model, k).is_some_and(|(a, z)| (a..=z).contains(&p.hour)))), ..d });
+    s.drag = s.drag.take().and_then(|d| match rebased(Zoom::Window(d.window.0, d.window.1), first, last) {
+        Zoom::Window(a, z) => Some(Drag { window: (a, z), pin: d.pin.filter(|p| inside(&p.hour) && p.gap.as_ref().is_none_or(|k| gap_hours(model, k).is_some_and(|(a, z)| (a..=z).contains(&p.hour)))), ..d }),
+        Zoom::Whole => None,
+    });
     s.zoom = s.zoom.map(|z| rebased(z, first, last));
     s.line = s.line.take().filter(line);
     s.focus = s.focus.take().filter(line);
@@ -287,7 +293,7 @@ pub fn reduce(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, input
                         s.pinned = if s.pinned.as_ref() == Some(&p) { None } else { Some(p) };
                     }
                 }
-                Some(ChartTarget::Hour(_)) | None => {}
+                Some(ChartTarget::Hour(_) | ChartTarget::MarkerGap(_)) | None => {}
             }
         }
         Input::Release { .. } => {}
@@ -398,15 +404,51 @@ fn composed(c: Composition) -> Option<&'static str> {
     }
 }
 
+pub const TOTAL: &str = "Total";
+
+fn shares(said: &[(&RowKey, Said<'_>)]) -> Option<(Vec<Option<String>>, Fixed)> {
+    let counts: Vec<Fixed> = said.iter().map(|(_, s)| s.measured.filter(|m| !m.is_negative())).collect::<Option<_>>()?;
+    let total = counts.iter().try_fold(Fixed::ZERO, |sum, &c| sum.checked_add(c).ok())?;
+    let parts = counts
+        .iter()
+        .map(|&c| Ratio::of(c, total).ok().flatten().and_then(|r| format_share_ratio(r.numerator(), r.denominator()).ok()))
+        .collect();
+    Some((parts, total))
+}
+
+fn with_share(row: TipRow, share: &str) -> TipRow {
+    let value = match row.value {
+        TipValue::Figure(figure) => TipValue::Figure(format!("{share} \u{b7} {figure}")),
+        TipValue::Partial { figure, reason } => TipValue::Partial { figure: format!("{share} \u{b7} {figure}"), reason },
+        other => other,
+    };
+    TipRow { value, ..row }
+}
+
 pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) -> Option<Tooltip> {
     match target {
         ChartTarget::Hour(h) => {
-            let rows: Vec<TipRow> = model.keys().filter_map(|key| Some(said_at(model, key, *h)?.row().swatch(model.paint(key)).art(model.art(key).cloned()))).collect();
+            let said: Vec<(&RowKey, Said<'_>)> = model.keys().filter_map(|key| Some((key, said_at(model, key, *h)?))).collect();
+            let shares = (model.spec().form == Form::Share).then(|| shares(&said)).flatten();
+            let mut rows: Vec<TipRow> = said
+                .iter()
+                .enumerate()
+                .map(|(i, (key, s))| {
+                    let row = match shares.as_ref().and_then(|(parts, _)| parts[i].as_deref()) {
+                        Some(share) => with_share(s.row(), share),
+                        None => s.row(),
+                    };
+                    row.swatch(model.paint(key)).art(model.art(key).cloned())
+                })
+                .collect();
             let px = l.hover.as_ref().map_or(l.plot.x1, |x| x.px);
             if let Some(why) = (model.spec().form != Form::Lines).then(|| model.held_column(*h)).flatten().and_then(composed) {
                 widget_core::missing::met(why, None, Some(*h));
             }
             let read = rows.first().and_then(|r| r.hour).filter(|&at| rows.iter().all(|r| r.hour == Some(at)));
+            if let Some((_, total)) = shares {
+                rows.push(TipRow::of(TOTAL, &formatted(&Value::known(total), model)).strong());
+            }
             Some(Tooltip::new(model.spec().measure.to_string(), Some(read.unwrap_or(*h)), rows, Rect::new(px, l.plot.y0, px + 1.0, l.plot.y1)))
         }
         ChartTarget::Legend(k) | ChartTarget::Label(k) => {
@@ -423,14 +465,31 @@ pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) ->
             let title = format!("{} \u{b7} {}", widget_core::missing::RECORDING_GAP, widget_core::date::format_date_range(g.first, last));
             Some(Tooltip::new(title, Some(g.first), Vec::new(), anchor))
         }
+        ChartTarget::MarkerGap(k) => {
+            let g = model.marker_gap(k)?;
+            let last = g.last.unwrap_or(model.hour()).min(model.hour());
+            widget_core::missing::met(&g.reason, None, Some(g.first));
+            let anchor = l.marker_gaps.iter().find(|p| &p.key == k).map_or(l.marker_lane, |p| Rect::new(l.to_px(p.x0), l.marker_lane.y0, l.to_px(p.x1), l.marker_lane.y1));
+            let title = format!("{} \u{b7} {}", widget_core::missing::DATA_MISSING, widget_core::date::format_date_range(g.first, last));
+            Some(Tooltip::new(title, Some(g.first), Vec::new(), anchor))
+        }
         ChartTarget::Marker(k) => {
             let t = &model.markers;
             let i = t.position(k)?;
-            let text = |c: &str| t.column(c).and_then(|c| t.get(i, c)).and_then(|cell| cell.text()).and_then(TextValue::text).map(|x| x.as_str().to_owned());
+            let cell_text = |c: &str| t.column(c).and_then(|c| t.get(i, c)).and_then(|cell| cell.text());
             let hour = t.column(col::HOUR).and_then(|c| t.get(i, c)).and_then(|cell| cell.int()).and_then(|h| i32::try_from(h).ok());
             let placed = l.markers.iter().find(|m| &m.key == k);
             let anchor = placed.map_or(l.marker_lane, |m| m.hit);
-            Some(Tooltip::new(text(col::TITLE).unwrap_or_default(), hour, Vec::new(), anchor).note(text(col::DETAIL)))
+            let shown = |c: &str| {
+                cell_text(c).map(|value| match value {
+                    TextValue::Known(text) | TextValue::Partial { text, .. } => text.as_str().to_owned(),
+                    TextValue::NotRecorded(reason) | TextValue::NotApplicable(reason) | TextValue::Pending(reason) => {
+                        widget_core::missing::met_reason(reason, hour);
+                        widget_core::missing::DASH.to_owned()
+                    }
+                })
+            };
+            Some(Tooltip::new(shown(col::TITLE).unwrap_or_default(), hour, Vec::new(), anchor).note(shown(col::DETAIL)))
         }
     }
 }

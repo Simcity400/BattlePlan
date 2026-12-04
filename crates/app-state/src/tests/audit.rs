@@ -13,7 +13,7 @@ use crate::leaving::{Leave, LeavingEvent};
 use crate::library::{LibraryEffect, LibraryEvent};
 use crate::machine::{Ignored, Machine, Outcome, Token};
 use crate::pages::{PagesEvent, SaveAs};
-use crate::map::{MapEffect, MapEvent, MapSurface};
+use crate::map::{MapEffect, MapEvent, MapSurface, PopOutEffect, PopOutEvent};
 use crate::session::{CampaignEffect, CampaignEvent, NoteEdit, RecordingId, Role};
 use crate::export::Exporting;
 use crate::layout::{LayoutId, PageId, PagesDocument, Placement};
@@ -26,17 +26,18 @@ fn requests(effects: &[AppEffect]) -> Vec<(Request, Token)> {
     effects
         .iter()
         .filter_map(|effect| match effect {
-            AppEffect::Campaign(role, CampaignEffect::Open { token, .. } | CampaignEffect::Check { token, .. }) => Some((Request::Campaign { role: *role }, *token)),
+            AppEffect::Campaign(role, CampaignEffect::Open { token, .. } | CampaignEffect::Check { token, .. } | CampaignEffect::Follow { token, .. }) => Some((Request::Campaign { role: *role }, *token)),
             AppEffect::CheckFolders { token, .. } => Some((Request::Folders, *token)),
             AppEffect::Bake(BakeEffect::Spawn { token, .. }) => Some((Request::Bake, *token)),
             AppEffect::Bake(BakeEffect::Rebake { token, .. }) => Some((Request::Rebuild, *token)),
             AppEffect::Header(role, HeaderEffect::Resolve { token, .. }) => Some((Request::HeaderCountry { role: *role }, *token)),
-            AppEffect::Map(surface, MapEffect::Create { token, .. }) => Some((Request::Map { surface: *surface }, *token)),
+            AppEffect::Map(_, MapEffect::Create { token, .. }) => Some((Request::Map, *token)),
+            AppEffect::PopOut(PopOutEffect::Make { token }) => Some((Request::PopOut, *token)),
             AppEffect::Library(LibraryEffect::List { token, .. }) => Some((Request::Library, *token)),
             AppEffect::Layouts(SaveEffect::Write { token, .. }) => Some((Request::Layouts, *token)),
             AppEffect::Settings(SaveEffect::Write { token, .. }) => Some((Request::Settings, *token)),
             AppEffect::Notes(SaveEffect::Write { token, .. }) => Some((Request::Notes, *token)),
-            AppEffect::Export(ExportEffect::RenderPreview { token, .. } | ExportEffect::Start { token, .. }) => Some((Request::Export, *token)),
+            AppEffect::Export(ExportEffect::RenderPreview { token, .. } | ExportEffect::Pick { token, .. } | ExportEffect::Start { token, .. } | ExportEffect::SavePartial { token, .. }) => Some((Request::Export, *token)),
             AppEffect::Update(UpdateEffect::Check { token } | UpdateEffect::Download { token } | UpdateEffect::Install { token }) => Some((Request::Update, *token)),
             AppEffect::Files(FilesEffect::Import { token, .. } | FilesEffect::Export { token, .. } | FilesEffect::Store { token, .. }) => Some((Request::Files, *token)),
             _ => None,
@@ -51,7 +52,8 @@ fn reply_of(event: &AppEvent) -> Option<(Request, Token)> {
         AppEvent::Bake(event @ BakeEvent::Rebaked { .. }) => (Request::Rebuild, event.reply()),
         AppEvent::Bake(event) => (Request::Bake, event.reply()),
         AppEvent::Header(role, event) => (Request::HeaderCountry { role: *role }, event.reply()),
-        AppEvent::Map(surface, event) => (Request::Map { surface: *surface }, event.reply()),
+        AppEvent::Map(_, event) => (Request::Map, event.reply()),
+        AppEvent::PopOut(event) => (Request::PopOut, event.reply()),
         AppEvent::Library(event) => (Request::Library, event.reply()),
         AppEvent::LayoutsWrite(event) => (Request::Layouts, event.reply()),
         AppEvent::SettingsWrite(event) => (Request::Settings, event.reply()),
@@ -83,9 +85,13 @@ fn failure(app: &App, request: &Request, token: Token) -> AppEvent {
         },
         Request::Rebuild => AppEvent::Bake(BakeEvent::Rebaked { token, outcome: Rebaked::Failed(why) }),
         Request::HeaderCountry { role } => AppEvent::Header(*role, HeaderEvent::Resolved { token, holder: None }),
-        Request::Map { surface } => match snapshot.maps.iter().find(|map| map.surface == *surface).map(|map| map.state) {
-            Some("ready") => AppEvent::Map(*surface, MapEvent::Stopped { token, why }),
-            _ => AppEvent::Map(*surface, MapEvent::NotCreated { token, why }),
+        Request::Map => match snapshot.map.as_ref().map(|map| (map.state, map.place)) {
+            Some(("ready", place)) => AppEvent::Map(place.unwrap_or(MapSurface::Page), MapEvent::Stopped { token, why }),
+            place => AppEvent::Map(place.and_then(|(_, place)| place).unwrap_or(MapSurface::Page), MapEvent::NotCreated { token, why }),
+        },
+        Request::PopOut => match snapshot.popout.state {
+            "open" => AppEvent::PopOut(PopOutEvent::Lost { token, why }),
+            _ => AppEvent::PopOut(PopOutEvent::NotMade { token, why }),
         },
         Request::Library => AppEvent::Library(LibraryEvent::NotListed { token, why }),
         Request::Edits => AppEvent::Edits(crate::library::EditsEvent::Done { token, result: Err(why) }),
@@ -324,11 +330,11 @@ impl Oracle {
         }).collect();
         let undone = match (app.frames(), app.pages().kind()) {
             (crate::frame::Frames::Undoable { placement, before, .. }, "viewing") => Some(
-                app.pages().placements().iter().map(|held| if held.id == *placement { Placement { cell: held.cell, ..before.clone() } } else { held.clone() }).collect(),
+                app.pages().placements().iter().map(|held| if held.id == *placement { Placement { cell: held.cell, ..(**before).clone() } } else { held.clone() }).collect(),
             ),
             _ => None,
         };
-        let aircraft = app.map(MapSurface::Page).filter(|map| !map.closed()).map(|map| map.camera().aircraft.clone());
+        let aircraft = Some(app.map()).filter(|map| !map.closed()).map(|map| map.camera().aircraft.clone());
         Before {
             kind: app.pages().kind(),
             leaving: app.leaving().kind(),
@@ -351,7 +357,12 @@ impl Oracle {
                     *self.epochs.entry(page.clone()).or_default() += 1;
                 }
             }
-            if before.kind == "confirming-reset" && *next == AppEvent::Pages(PagesEvent::Confirm) {
+            let reset = match (before.kind, next) {
+                ("confirming-reset", AppEvent::Pages(PagesEvent::Confirm)) => true,
+                ("editing", AppEvent::Pages(PagesEvent::Reset)) => app.pages().kind() == "editing",
+                _ => false,
+            };
+            if reset {
                 *self.epochs.entry(app.pages().shown().clone()).or_default() += 1;
             }
             if *next == AppEvent::Pages(PagesEvent::ResetPages) {
@@ -442,7 +453,7 @@ impl Oracle {
         if app.notes().value() != &before.notes {
             let named = match next {
                 AppEvent::Note(_) | AppEvent::ChooseJoin { .. } | AppEvent::Campaign(_, CampaignEvent::ChooseBranch(_)) | AppEvent::Leave(_) => true,
-                AppEvent::Map(MapSurface::Page, MapEvent::Camera(camera)) => Some(&camera.aircraft) != before.aircraft.as_ref(),
+                AppEvent::Map(_, MapEvent::Camera(camera)) => Some(&camera.aircraft) != before.aircraft.as_ref(),
                 _ => false,
             };
             assert!(named, "O3: the campaign notes were changed by {next:?}, which does not name them");
@@ -460,15 +471,20 @@ fn token_for(app: &App, want: impl Fn(&Request) -> bool, pick: u32) -> Token {
 
 fn event(app: &App, choice: u8, pick: u32) -> AppEvent {
     let theme = Theme { id: format!("t{}", pick % 2), name: format!("Theme {}", pick % 2), dark: Default::default(), light: Default::default() };
-    let surface = [MapSurface::Page, MapSurface::PopOut, MapSurface::Widget(crate::layout::PlacementId(pick % 4))][pick as usize % 3];
+    let surface = [MapSurface::Page, MapSurface::PopOut, MapSurface::Widget(crate::layout::PlacementId(pick % 4)), MapSurface::Battle][pick as usize % 4];
     let role = Role((pick % 3) as u16);
     if pick % 5 == 0 {
         return baking(app, pick / 5);
     }
     match choice % 64 {
         20 => {
-            let token = token_for(app, |r| *r == Request::Map { surface }, pick);
-            AppEvent::Map(surface, [MapEvent::Created { token }, MapEvent::NotCreated { token, why: "No adapter.".into() }, MapEvent::Stopped { token, why: "Lost.".into() }, MapEvent::Open, MapEvent::Close][pick as usize / 3 % 5].clone())
+            let token = token_for(app, |r| *r == Request::Map, pick);
+            let window = token_for(app, |r| *r == Request::PopOut, pick);
+            match pick / 3 % 12 {
+                0..5 => AppEvent::Map(surface, [MapEvent::Created { token }, MapEvent::NotCreated { token, why: "No adapter.".into() }, MapEvent::Stopped { token, why: "Lost.".into() }, MapEvent::Open, MapEvent::Close][pick as usize / 3 % 5].clone()),
+                5 => AppEvent::MapHere(crate::layout::PlacementId(pick % 4)),
+                n => AppEvent::PopOut([PopOutEvent::Open, PopOutEvent::Close, PopOutEvent::Made { token: window }, PopOutEvent::NotMade { token: window, why: "No window.".into() }, PopOutEvent::Lost { token: window, why: "Gone.".into() }, PopOutEvent::NextMonitor, PopOutEvent::NotMoved { token: window, why: "One monitor.".into() }][n as usize % 7].clone()),
+            }
         }
         21 => {
             let token = token_for(app, |r| *r == Request::HeaderCountry { role }, pick);
@@ -481,7 +497,7 @@ fn event(app: &App, choice: u8, pick: u32) -> AppEvent {
                     ExportEvent::Preview,
                     ExportEvent::PreviewShown { token },
                     ExportEvent::PreviewFailed { token, why: "No encoder.".into() },
-                    ExportEvent::Progress { token, progress: Progress { frame: 1, frames: 2, hour: 3 } },
+                    ExportEvent::Progress { token, progress: Progress { frame: 1, frames: 2, hour: 3, ..Progress::default() } },
                     ExportEvent::Finished { token, output: "/videos/a.mp4".into(), warnings: Vec::new() },
                     ExportEvent::NotFinished { token, why: "Stopped.".into(), partial: None },
                 ][pick as usize / 3 % 6]
@@ -645,7 +661,7 @@ fn weighted(app: &App, choice: u8, pick: u32) -> AppEvent {
                 _ => AppEvent::Load("campaign-0.battleplan".into()),
             },
             Some((recording, _)) => {
-                let camera = app.map(MapSurface::Page).map(|map| map.camera().clone()).unwrap_or_default();
+                let camera = app.map().camera().clone();
                 let saved = app.notes().value().of(&recording.id).and_then(|notes| notes.aircraft.clone());
                 match (saved.as_deref(), pick % 4) {
                     (Some("P"), 0) => AppEvent::NotesWrite(SaveEvent::Written(token_for(app, |r| *r == Request::Notes, pick | 1))),
@@ -657,7 +673,7 @@ fn weighted(app: &App, choice: u8, pick: u32) -> AppEvent {
         },
         _ => {
             let token = token_for(app, |r| *r == Request::Export, pick | 1);
-            [AppEvent::ExportOf(Target::Map), AppEvent::Export(ExportEvent::Start), AppEvent::Export(ExportEvent::NotFinished { token, why: "Stopped.".into(), partial: None })][pick as usize % 3].clone()
+            [AppEvent::ExportOf(Target::Map), AppEvent::Export(ExportEvent::Destination("/videos/out.mp4".into())), AppEvent::Export(ExportEvent::Start), AppEvent::Export(ExportEvent::NotFinished { token, why: "Stopped.".into(), partial: None })][pick as usize % 4].clone()
         }
     }
 }

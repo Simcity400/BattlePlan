@@ -5,7 +5,7 @@ use views::common::COUNTRIES;
 use views::{Beside, Family, Options, Param, Population, Program, Read, View};
 use widget_core::model::{Cell, Table, Valid};
 use widget_core::{Art, Direction, Format, Reason, Text, TextValue, Value};
-use widget_table::{Icon, Kind, TableBuilder, TableModel, Who};
+use widget_table::{Icon, Kind, TableBuilder, TableModel, TipLine, Who};
 
 use crate::leaders::{LEADERS, PARENT, SKILL_PARENT};
 
@@ -14,6 +14,20 @@ pub const DETAIL: &str = crate::detail::leaders::DETAIL;
 const ABSENT: &str = "The dataset holds no value here for this commander at this hour.";
 const MISSING: &str = "The dataset holds no commanders";
 const NO_TRAITS_NAMED: &str = "The trait has no name in the recording";
+const UNRESOLVED_WHY: &str = "The recorded battles won and lost exceed the battles fought";
+const FOUGHT_LABEL: &str = "Battles fought";
+const UNRESOLVED_LABEL: &str = "Unresolved";
+const TRAITS_LABEL: &str = "Traits";
+
+fn unresolved(fought: &Value, won: &Value, lost: &Value) -> Value {
+    let (Some(f), Some(w), Some(l)) = (fought.measured(), won.measured(), lost.measured()) else {
+        return [fought, won, lost].into_iter().find(|v| v.measured().is_none()).cloned().unwrap_or_else(|| Value::NotRecorded(reason(ABSENT)));
+    };
+    match f.checked_sub(w).and_then(|d| d.checked_sub(l)) {
+        Ok(open) if !open.is_negative() => Value::known(open),
+        _ => Value::NotRecorded(reason(UNRESOLVED_WHY)),
+    }
+}
 
 fn reason(text: &str) -> Reason {
     dataset::rows::reason(text)
@@ -73,8 +87,8 @@ pub fn commanders(options: &Options, state: &State, population: &Population, hou
     let [parent, name, art, rank, country, flag, traits] = [PARENT.key, "name", "art", "rank", "country", "flag", "traits"].map(at);
     let (parent, name, art, rank, country, flag, traits) = (parent?, name?, art?, rank?, country?, flag?, traits?);
     let figures = ["skill", "attack", "defense", "third", "fourth"].map(at);
-    let [won, lost] = ["won", "lost"].map(at);
-    let (won, lost) = (won?, lost?);
+    let [won, lost, fought] = ["won", "lost", "fought"].map(at);
+    let (won, lost, fought) = (won?, lost?, fought?);
     let (mut held, skill_sprites) = icons(t, &[parent, name, art]);
     let absent = reason(ABSENT);
     let mut b = TableBuilder::new(hour);
@@ -93,8 +107,10 @@ pub fn commanders(options: &Options, state: &State, population: &Population, hou
     }
     let strip = b.icons("traits", "Traits").unsortable().id();
     let won_col = b.figure("won", &t.columns()[won].label, Format::Integer).absent(absent.clone()).id();
-    let lost_col = b.figure("lost", &t.columns()[lost].label, Format::Integer).absent(absent).id();
+    let lost_col = b.figure("lost", &t.columns()[lost].label, Format::Integer).absent(absent.clone()).id();
     let rate = b.win_rate("win-rate", "Win rate").id();
+    let fought_col = b.figure("fought", FOUGHT_LABEL, Format::Integer).absent(absent.clone()).hidden().id();
+    let unresolved_col = b.figure("unresolved", UNRESOLVED_LABEL, Format::Integer).absent(absent).hidden().id();
     b.sort(skills[0].1, Direction::Descending);
     if let Some(why) = withheld(population) {
         b.warn(&why);
@@ -125,12 +141,28 @@ pub fn commanders(options: &Options, state: &State, population: &Population, hou
         for &(c, id) in &skills {
             r = r.value(id, value(t, row, c));
         }
-        r = match t.cell(row, traits) {
-            Cell::Text(TextValue::NotRecorded(why)) => r.icons_missing(strip, why.clone()),
-            _ => r.icons(strip, held.remove(key).unwrap_or_default()),
+        let tip = match t.cell(row, traits) {
+            Cell::Text(TextValue::NotRecorded(why)) => {
+                r = r.icons_missing(strip, why.clone());
+                Some(TextValue::NotRecorded(why.clone()))
+            }
+            _ => {
+                let icons = held.remove(key).unwrap_or_default();
+                let names = icons.iter().map(|icon| icon.name.as_str()).collect::<Vec<_>>().join(", ");
+                r = r.icons(strip, icons);
+                Text::new(names).ok().map(TextValue::Known)
+            }
         };
-        let (w, l) = (value(t, row, won), value(t, row, lost));
-        let r = r.value(won_col, w.clone()).value(lost_col, l.clone()).win_rate(rate, w, l).detail(DETAIL, key);
+        let (w, l, f) = (value(t, row, won), value(t, row, lost), value(t, row, fought));
+        let open = unresolved(&f, &w, &l);
+        let r = r
+            .value(won_col, w.clone())
+            .value(lost_col, l.clone())
+            .win_rate(rate, w, l)
+            .value(fought_col, f)
+            .value(unresolved_col, open)
+            .tips(tip.map(|tip| TipLine::text(TRAITS_LABEL, tip).divider()).into_iter().collect())
+            .detail(DETAIL, key);
         if let Some(owner) = owner {
             r.country(&owner);
         }

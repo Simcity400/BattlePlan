@@ -25,6 +25,8 @@ impl Tenure {
 
 const UNREAD: &str = "The recording's holder history was not read for this bake, so no value can be given to the country that held its slot";
 
+pub type Held = Vec<(u32, Arc<str>)>;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tenures {
     list: Vec<Tenure>,
@@ -37,6 +39,18 @@ impl Default for Tenures {
     }
 }
 
+pub fn unique(held: &[(u32, Arc<str>)], slot: u32) -> Option<&str> {
+    let mut found: Option<&str> = None;
+    for (_, tag) in held.iter().filter(|(held, _)| *held == slot) {
+        match found {
+            None => found = Some(tag),
+            Some(prev) if prev == &**tag => {}
+            Some(_) => return None,
+        }
+    }
+    found
+}
+
 impl Tenures {
     pub fn unavailable(reason: impl Into<Arc<str>>) -> Self {
         Self { list: Vec::new(), unavailable: Some(reason.into()) }
@@ -45,6 +59,13 @@ impl Tenures {
     pub fn new(mut list: Vec<Tenure>) -> Self {
         list.sort_by(|a, b| (a.first, a.slot, &a.tag, a.last).cmp(&(b.first, b.slot, &b.tag, b.last)));
         Self { list, unavailable: None }
+    }
+
+    pub fn held_at(&self, hour: i32) -> Result<Held, Arc<str>> {
+        if let Some(why) = &self.unavailable {
+            return Err(Arc::clone(why));
+        }
+        Ok(self.list.iter().filter(|tenure| tenure.covers(hour)).map(|tenure| (tenure.slot, Arc::clone(&tenure.tag))).collect())
     }
 
     pub fn read(recording: &Recording, stretches: &[(u32, i32, i32)]) -> Self {

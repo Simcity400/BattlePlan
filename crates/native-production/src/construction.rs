@@ -128,7 +128,7 @@ impl Construction {
 
     fn building(&self, lexical: &In<'_>, railway: bool, token: u32) -> Part {
         if railway {
-            return Part { code: MID_RAILWAY, key: "railway".to_owned(), name: self.railway_name(), paint: None, art: None };
+            return Part { code: MID_RAILWAY, key: "railway".to_owned(), name: self.railway_name(), paint: None, art: None, named: None };
         }
         if token == TagHolderRow::NONE {
             return Part::named(MID_NONE, "~building", "Building type not recorded", None);
@@ -145,7 +145,7 @@ impl Construction {
                 None => TextValue::NotRecorded(reason(&format!("Lexical tokens lack building type token {token}"))),
             }
         };
-        Part { code: MID_BUILDING | u64::from(token), key: format!("b{token}"), name, paint: None, art: None }
+        Part { code: MID_BUILDING | u64::from(token), key: format!("b{token}"), name, paint: None, art: None, named: None }
     }
 
     fn rebuild(&mut self, at: &Hour<'_>) {
@@ -185,7 +185,7 @@ impl Construction {
                 let purpose = if repair { top(2, "repair", "Repairs", true) } else { top(1, "new", "New buildings", true) };
                 tree.add(&[purpose, self.building(&lexical, railway, token)], &value);
             }
-            tree::emit(&mut self.shown, slot, country, tree::whole_of(&tree, NOTHING), &tree, &mut ids);
+            tree::emit(&mut self.shown, slot, country, tree::whole_of(&tree, NOTHING), &tree, &mut ids, None);
         }
         let refused = (unplaced > 0).then(|| reason(&holders.holding().unresolved().unwrap_or_else(|| UNPLACED.to_owned())));
         self.shown.populate(Population { unplaced, refused, ..Population::default() });

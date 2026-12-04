@@ -305,6 +305,10 @@ impl<S: Sink> HourWriter<S> {
         Ok(revision)
     }
 
+    pub(crate) fn rebased(&mut self) {
+        self.committed_length = self.file.sink().len();
+    }
+
     pub fn finish_run(&mut self, caller: &[u8]) -> io::Result<Revision> {
         let open = self.open.as_ref().ok_or_else(|| invalid("no run is under way to finish"))?;
         let at = open.at;

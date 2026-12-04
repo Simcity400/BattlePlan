@@ -3,14 +3,26 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use app_state::Token;
-use app_state::map::{AircraftState, AircraftStatus, Camera, CameraMode, Kept, MapModeChoice, MapSetting, MapSurface, ObservedCountry, Place, ViewerChange, ViewerOptions};
+use app_state::map::{AircraftState, AircraftStatus, Camera, CameraMode, Kept, MapModeChoice, MapSetting, ObservedCountry, Place, ViewerChange, ViewerOptions};
 use app_state::session::RecordingId;
 use viewer::embed;
 
-pub const NOT_BUILT: &str = "Map widgets and the pop-out map aren’t built in the native app yet.";
+pub const IN_POPOUT: &str = "In the pop-out window";
+pub const IN_BATTLE: &str = "In the battle window";
+pub const IN_TILE: &str = "In another tile";
+pub const BRING_BACK: &str = "Bring map back";
+pub const SHOW_HERE: &str = "Show map here";
+pub const POP_OUT: &str = "Pop out map";
+pub const CLOSE_POP_OUT: &str = "Close pop-out map";
+pub const NEXT_MONITOR: &str = "Move pop-out to next monitor";
+pub const RESTART: &str = "Restart map";
+pub const POPOUT_STOPPED: &str = "The pop-out window stopped";
+pub const NOT_MOVED: &str = "Couldn’t move the pop-out map";
+pub const POPOUT_TITLE: &str = "BattlePlan map";
 pub const STOPPED: &str = "The map stopped";
 pub const COULD_NOT_OPEN: &str = "The map couldn’t open this campaign";
 pub const DEVICE_LOST: &str = "The graphics device was lost, so the map was closed. Try again to reopen it.";
+pub const NO_MAP_OPEN: &str = "No map is open to export";
 pub const NO_SELECTION: &str = "The map wasn’t given this campaign’s chosen history, so it shows none rather than another";
 
 pub struct Folders {
@@ -27,12 +39,19 @@ struct Held {
     shown: Option<embed::Shown>,
     loading: bool,
     followed: bool,
-    fog: Option<bool>,
-    base: dashboard_core::protocol::MapOptions,
+    sent: Option<dashboard_core::protocol::MapOptions>,
     moving: Option<Place>,
     placed: Option<Place>,
     missed: Option<String>,
     access: Option<(egui::accesskit::TreeUpdate, f32)>,
+    settings: dashboard_core::protocol::ResolvedMapSettings,
+    host: Host,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Host {
+    pub muted: bool,
+    pub diagnostics: bool,
 }
 
 #[derive(Default)]
@@ -84,7 +103,7 @@ impl Given {
 }
 
 pub struct MapView {
-    page: Option<Held>,
+    held: Option<Held>,
     pub given: Option<Given>,
     wake: Arc<dyn Fn(Duration) + Send + Sync>,
     style: Option<(scene_style::Tokens, scene_style::FamilyStyles)>,
@@ -100,8 +119,8 @@ pub struct Showing {
     pub shown: Option<(u64, i32, bool)>,
 }
 
-fn opened(gpu: &embed::Gpu, format: wgpu::TextureFormat, path: &Path, (held, revision): (embed::on_reader::Held, String), place: Option<Place>, folders: &Folders, wake: &Arc<dyn Fn(Duration) + Send + Sync>) -> Result<embed::Map, String> {
-    let setup = embed::Setup::open(path).map_err(|error| error.to_string())?;
+fn opened(gpu: &embed::Gpu, format: wgpu::TextureFormat, path: &Path, (held, revision): (embed::on_reader::Held, String), place: Option<Place>, folders: &Folders, settings: &dashboard_core::protocol::ResolvedMapSettings, wake: &Arc<dyn Fn(Duration) + Send + Sync>) -> Result<embed::Map, String> {
+    let setup = embed::Setup::open(path).map_err(|error| error.to_string())?.settings(settings.clone());
     let setup = match held {
         embed::on_reader::Held::Replay(replay) => setup.replay(replay, revision),
         embed::on_reader::Held::Reader(on) => setup.reading(on, revision),
@@ -120,40 +139,51 @@ fn opened(gpu: &embed::Gpu, format: wgpu::TextureFormat, path: &Path, (held, rev
 
 impl MapView {
     pub fn new(wake: Arc<dyn Fn(Duration) + Send + Sync>) -> Self {
-        Self { page: None, given: None, wake, style: None, refused: None, layers_refused: None, opened: 0, destroyed: 0 }
+        Self { held: None, given: None, wake, style: None, refused: None, layers_refused: None, opened: 0, destroyed: 0 }
     }
 
     pub fn restyle(&mut self, tokens: &scene_style::Tokens, styles: &scene_style::FamilyStyles) {
         self.style = Some((tokens.clone(), styles.clone()));
-        if let Some(held) = &mut self.page {
+        if let Some(held) = &mut self.held {
             held.map.restyle(tokens, styles);
         }
     }
 
     #[expect(clippy::too_many_arguments, reason = "one map's whole making: what it shows, from what, on which device")]
-    pub fn create(&mut self, surface: MapSurface, (token, generation): (Token, u64), (camera, kept): (Camera, &Kept), showing: &app_state::map::Showing, source: Option<(embed::on_reader::Held, String)>, gpu: &embed::Gpu, format: wgpu::TextureFormat, folders: &Folders) -> Result<(), String> {
-        if surface != MapSurface::Page {
-            return Err(NOT_BUILT.into());
-        }
-        self.drop_page();
+    pub fn create(&mut self, (token, generation): (Token, u64), (camera, kept): (Camera, &Kept), showing: &app_state::map::Showing, source: Option<(embed::on_reader::Held, String)>, gpu: &embed::Gpu, format: wgpu::TextureFormat, (folders, settings, host): (&Folders, &dashboard_core::protocol::ResolvedMapSettings, Host)) -> Result<(), String> {
+        self.drop_held();
         self.given = None;
         let (held, revision) = source.ok_or(NO_SELECTION)?;
         self.given = Some(Given::of(showing, &held));
         let recording = &showing.recording;
-        let mut map = opened(gpu, format, &showing.path, (held, revision), kept.place, folders, &self.wake)?;
+        let mut map = opened(gpu, format, &showing.path, (held, revision), kept.place, folders, settings, &self.wake)?;
+        map.muted(host.muted);
+        map.diagnostics(host.diagnostics);
         if let Some((tokens, styles)) = &self.style {
             map.restyle(tokens, styles);
         }
         apply(&mut map, &camera);
         map.context().enable_accesskit();
         self.opened += 1;
-        let base = kept.options.as_ref().map(host_options).unwrap_or_default();
-        self.page = Some(Held { token, generation, recording: recording.clone(), map: Box::new(map), camera, shown: None, loading: false, followed: false, fog: None, base, moving: kept.place, placed: kept.place, missed: None, access: None });
+        self.held = Some(Held { token, generation, recording: recording.clone(), map: Box::new(map), camera, shown: None, loading: false, followed: false, sent: None, moving: kept.place, placed: kept.place, missed: None, access: None, settings: settings.clone(), host });
         Ok(())
     }
 
+    pub fn export(&mut self, view: embed::View, frame: &video_export::schedule::frame_plan::PlannedFrame, placement: video_export::schedule::frame_plan::PlacementKey) -> video_export::Readiness<embed::Shot> {
+        let (Some(held), Some(given)) = (self.held.as_mut(), self.given.as_ref()) else {
+            return video_export::Readiness::Failed(vec![video_export::readiness::Failed { placement: Some(placement), name: NO_MAP_OPEN.to_owned() }]);
+        };
+        held.map.export(view, frame, placement, given.showing.branch)
+    }
+
+    pub fn crop(&mut self, viewport: [u32; 2], crop: viewer::video_export::CropRect) {
+        if let Some(held) = self.held.as_mut() {
+            held.map.crop(viewport, crop);
+        }
+    }
+
     pub fn configure(&mut self, token: Token, generation: u64, camera: Camera) {
-        if let Some(held) = self.page.as_mut().filter(|held| held.token == token) {
+        if let Some(held) = self.held.as_mut().filter(|held| held.token == token) {
             apply(&mut held.map, &camera);
             held.camera = camera;
             held.generation = generation;
@@ -161,48 +191,48 @@ impl MapView {
     }
 
     pub fn destroy(&mut self, token: Token) {
-        if self.page.as_ref().is_some_and(|held| held.token == token) {
-            self.drop_page();
+        if self.held.as_ref().is_some_and(|held| held.token == token) {
+            self.drop_held();
             self.given = None;
         }
     }
 
-    fn drop_page(&mut self) {
+    fn drop_held(&mut self) {
         self.refused = None;
         self.layers_refused = None;
-        if self.page.take().is_some() {
+        if self.held.take().is_some() {
             self.destroyed += 1;
         }
     }
 
     pub fn lose_device(&mut self) -> Option<Token> {
-        let token = self.page.as_ref().map(|held| held.token);
-        self.drop_page();
+        let token = self.held.as_ref().map(|held| held.token);
+        self.drop_held();
         token
     }
 
     pub fn showing(&self) -> Option<Showing> {
-        self.page.as_ref().map(|held| Showing { recording: held.recording.clone(), shown: held.shown.map(|shown| (shown.branch, shown.hour, shown.stale)) })
+        self.held.as_ref().map(|held| Showing { recording: held.recording.clone(), shown: held.shown.map(|shown| (shown.branch, shown.hour, shown.stale)) })
     }
 
     pub fn loading(&self) -> bool {
-        self.page.as_ref().is_some_and(|held| held.loading && held.shown.is_some())
+        self.held.as_ref().is_some_and(|held| held.loading && held.shown.is_some())
     }
 
     pub fn input(&mut self, event: egui::Event) {
-        if let Some(held) = &mut self.page {
+        if let Some(held) = &mut self.held {
             held.map.input(event);
         }
     }
 
     pub fn release_input(&mut self) {
-        if let Some(held) = &mut self.page {
+        if let Some(held) = &mut self.held {
             held.map.release_input();
         }
     }
 
     pub fn frame(&mut self, view: embed::View) -> Frame {
-        let Some(held) = self.page.as_mut() else { return Frame::default() };
+        let Some(held) = self.held.as_mut() else { return Frame::default() };
         let mut output = held.map.frame(view);
         held.followed |= view.sample.is_some();
         if output.shown.is_some() {
@@ -214,13 +244,6 @@ impl MapView {
         }
         let missed = (output.focus_missed != held.missed).then(|| output.focus_missed.clone()).flatten();
         held.missed = output.focus_missed;
-        for change in &output.changes {
-            match change {
-                embed::Change::Options(options) => held.base = dashboard_core::protocol::MapOptions { observed: None, ..options.clone() },
-                embed::Change::Observe(country) => (held.base.country, held.base.country_slot) = (Some(country.tag.clone()), Some(country.slot)),
-                embed::Change::Toggle(_) | embed::Change::Modes(_) => {}
-            }
-        }
         let mut changes: Vec<ViewerChange> = output.changes.into_iter().map(change).chain(output.aircraft.map(aircraft)).collect();
         let place = output.place.map(|place| Place { x: place.x, z: place.z, height: place.height });
         if place.is_some() && place == held.moving && place != held.placed {
@@ -251,49 +274,67 @@ impl MapView {
         self.layers_refused = output.layers_refused;
         let Some(why) = held.map.failure() else { return frame };
         let (token, ever) = (held.token, held.shown.is_some());
-        self.drop_page();
+        self.drop_held();
         frame.failed = Some((token, if ever { format!("{STOPPED}: {why}") } else { why }));
         frame
     }
 
     pub fn access(&self) -> Option<(&egui::accesskit::TreeUpdate, f32)> {
-        self.page.as_ref().and_then(|held| held.access.as_ref()).map(|(tree, ppp)| (tree, *ppp))
+        self.held.as_ref().and_then(|held| held.access.as_ref()).map(|(tree, ppp)| (tree, *ppp))
     }
 
     pub fn prepare(&mut self, encoder: &mut wgpu::CommandEncoder, size: [u32; 2]) -> Vec<wgpu::CommandBuffer> {
-        self.page.as_mut().map(|held| held.map.prepare(encoder, size)).unwrap_or_default()
+        self.held.as_mut().map(|held| held.map.prepare(encoder, size)).unwrap_or_default()
     }
 
     pub fn render(&mut self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, clip: Option<embed::Area>) {
-        if let Some(held) = &mut self.page {
+        if let Some(held) = &mut self.held {
             held.map.render_within(encoder, target, clip);
         }
     }
 
-    pub fn fog(&mut self, fog: bool) {
-        if let Some(held) = &mut self.page
-            && held.fog != Some(fog)
-        {
-            held.fog = Some(fog);
-            held.map.configure(&dashboard_core::protocol::MapOptions { fog, ..held.base.clone() });
+    pub fn options(&mut self, options: &ViewerOptions) {
+        let options = host_options(options);
+        if let Some(held) = self.held.as_mut().filter(|held| held.sent.as_ref() != Some(&options)) {
+            held.map.configure(&options);
+            held.sent = Some(options);
         }
     }
 
+    #[must_use]
+    pub fn settings(&mut self, settings: &dashboard_core::protocol::ResolvedMapSettings, host: Host) -> Option<Token> {
+        let held = self.held.as_mut()?;
+        if held.host != host {
+            held.map.muted(host.muted);
+            held.map.diagnostics(host.diagnostics);
+            held.host = host;
+        }
+        if held.settings == *settings {
+            return None;
+        }
+        held.settings = settings.clone();
+        held.map.settings(settings).then_some(held.token)
+    }
+
+    pub fn received(&self) -> Option<(&dashboard_core::protocol::ResolvedMapSettings, Host)> {
+        self.held.as_ref().map(|held| (&held.settings, held.host))
+    }
+
     pub fn is_open(&self) -> bool {
-        self.page.is_some()
+        self.held.is_some()
     }
 
     pub fn battle(&self, battle: viewer::battle::Battle, format: wgpu::TextureFormat, wake: impl Fn() + Send + Sync + 'static) -> Result<viewer::battle::View, String> {
-        self.page.as_ref().ok_or(embed::BATTLE_WAITS)?.map.battle(battle, format, wake)
+        self.held.as_ref().ok_or(embed::BATTLE_WAITS)?.map.battle(battle, format, wake)
     }
 
     pub fn holds(&self, battle: &viewer::battle::View) -> bool {
-        self.page.as_ref().is_some_and(|held| held.map.holds(battle))
+        self.held.as_ref().is_some_and(|held| held.map.holds(battle))
     }
 
     pub fn lend(&mut self, options: &dashboard_core::protocol::MapOptions, province: Option<u32>) {
-        if let Some(held) = &mut self.page {
-            held.fog = None;
+        if let Some(held) = &mut self.held {
+            held.sent = None;
             held.map.configure(options);
             if province.is_some() {
                 held.map.focus_province(province);
@@ -334,7 +375,7 @@ fn host_options(options: &ViewerOptions) -> dashboard_core::protocol::MapOptions
         map_mode: options.map_mode.clone(),
         map_mode_slots: options.map_mode_slots.clone(),
         picker_hidden: options.picker_hidden,
-        observed: None,
+        observed: options.observed,
     }
 }
 

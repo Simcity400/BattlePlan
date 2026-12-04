@@ -86,9 +86,23 @@ pub fn key_released(key: egui::Key) -> egui::Event {
     egui::Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers: egui::Modifiers::NONE }
 }
 
+pub fn menu_key(key: &winit::keyboard::Key, pressed: bool) -> Option<egui::Event> {
+    (*key == winit::keyboard::Key::Named(winit::keyboard::NamedKey::ContextMenu)).then_some(egui::Event::Key { key: egui::Key::F10, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::SHIFT })
+}
+
 #[cfg(test)]
 mod tests {
     use super::turn_end;
+
+    #[test]
+    fn the_context_menu_key_opens_a_menu_as_shift_f10_does() {
+        use winit::keyboard::{Key, NamedKey};
+        let shift_f10 = |pressed| egui::Event::Key { key: egui::Key::F10, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::SHIFT };
+        assert_eq!(super::menu_key(&Key::Named(NamedKey::ContextMenu), true), Some(shift_f10(true)));
+        assert_eq!(super::menu_key(&Key::Named(NamedKey::ContextMenu), false), Some(shift_f10(false)));
+        assert_eq!(super::menu_key(&Key::Named(NamedKey::F10), true), None, "every other key is egui's to translate");
+        assert_eq!(super::menu_key(&Key::Character("m".into()), true), None);
+    }
 
     fn turns(mut batch: Vec<egui::Event>) -> Vec<Vec<egui::Event>> {
         let mut out = Vec::new();

@@ -53,6 +53,7 @@ pub enum OptionValue {
     Choice(String),
     Toggle(bool),
     Count(Option<u32>),
+    Number(Option<i64>),
     Country(Option<String>),
     Countries(Vec<String>),
     Row(Option<String>),
@@ -99,6 +100,16 @@ pub enum Countries {
     Follow,
     All,
     Group(Group),
+    Ever(Group),
+}
+
+impl Countries {
+    pub fn group(&self) -> Option<&Group> {
+        match self {
+            Countries::Group(group) | Countries::Ever(group) => Some(group),
+            Countries::Follow | Countries::All => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -148,6 +159,8 @@ pub struct Placement {
     pub time: TimeMode,
     pub reads: Reads,
     pub map: crate::map::MapToggles,
+    #[serde(default, skip_serializing_if = "crate::table::TableChoices::is_empty")]
+    pub table: Box<crate::table::TableChoices>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -155,6 +168,8 @@ pub struct Layout {
     pub id: LayoutId,
     pub name: String,
     pub placements: Vec<Placement>,
+    #[serde(default, skip_serializing_if = "crate::compare::Alignment::is_calendar")]
+    pub alignment: crate::compare::Alignment,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -176,6 +191,7 @@ pub enum OptionKind {
     Choice { choices: Vec<String>, default: String },
     Toggle { default: bool },
     Count { min: u32, max: u32, default: Option<u32> },
+    Number { min: i64, max: i64 },
     Country,
     Countries,
     Row { unset: Unset },
@@ -250,6 +266,8 @@ pub enum Change {
     Zoom(u16),
     Reads(Reads),
     Map(crate::map::MapToggles),
+    MapChoice(crate::map_settings::MapChange),
+    Table(crate::table::TableChoices),
     Settings(Placement),
 }
 
@@ -257,7 +275,7 @@ pub const NEW_PAGE: &str = "New page";
 pub const DEFAULT_LAYOUT: &str = "Default";
 pub const UNSUPPORTED_TIME: &str = "This widget does not support that time mode. Choose a supported mode in its settings.";
 pub const UNOFFERED: &str = "That value isn’t one this widget offers.";
-pub const GROUP_UNAVAILABLE: &str = "This widget was saved showing only a group of countries, which the native app can’t apply yet, so it shows nothing rather than every country. Its saved settings are retained.";
+pub const GROUP_UNAVAILABLE: &str = "This widget was saved showing only a group of countries, which this view can’t choose, so it shows nothing rather than every country. Its saved settings are retained.";
 
 pub const OFF_THE_GRID: &str = "A widget must sit inside the grid, at least one cell wide and tall.";
 pub const ZOOM_RANGE: &str = "Zoom runs from 50% to 200%.";
@@ -297,6 +315,7 @@ impl OptionKind {
             OptionKind::Choice { default, .. } => OptionValue::Choice(default.clone()),
             OptionKind::Toggle { default } => OptionValue::Toggle(*default),
             OptionKind::Count { default, .. } => OptionValue::Count(*default),
+            OptionKind::Number { .. } => OptionValue::Number(None),
             OptionKind::Country => OptionValue::Country(None),
             OptionKind::Countries => OptionValue::Countries(Vec::new()),
             OptionKind::Row { .. } => OptionValue::Row(None),
@@ -310,6 +329,7 @@ impl OptionKind {
             (OptionKind::Choice { choices, .. }, OptionValue::Choice(chosen)) => choices.contains(chosen),
             (OptionKind::Toggle { .. }, OptionValue::Toggle(_)) => true,
             (OptionKind::Count { min, max, .. }, OptionValue::Count(count)) => count.is_none_or(|n| (*min..=*max).contains(&n)),
+            (OptionKind::Number { min, max }, OptionValue::Number(number)) => number.is_none_or(|n| (*min..=*max).contains(&n)),
             (OptionKind::Country, OptionValue::Country(country)) => country.as_ref().is_none_or(tag),
             (OptionKind::Countries, OptionValue::Countries(countries)) => countries.iter().all(tag),
             (OptionKind::Row { .. }, OptionValue::Row(key)) => key.as_ref().is_none_or(tag),
@@ -389,6 +409,7 @@ impl Catalogue {
             },
             reads: Reads::Shown,
             map: crate::map::MapToggles::default(),
+            table: Box::default(),
         })
     }
 
@@ -409,7 +430,7 @@ impl Catalogue {
 
     pub fn unavailable(&self, placement: &Placement) -> Option<String> {
         let Some(entry) = self.view(&placement.view) else { return Some(not_installed(&placement.view.kind)) };
-        if matches!(placement.countries, Countries::Group(_)) {
+        if placement.countries.group().is_some() && Self::countries_option(entry).is_none() {
             return Some(GROUP_UNAVAILABLE.into());
         }
         if !entry.times.contains(&placement.time.kind()) {
@@ -417,6 +438,10 @@ impl Catalogue {
         }
 
         entry.options.iter().find(|option| placement.options.get(&option.name).is_some_and(|value| !option.kind.holds(value))).map(|option| retired(&option.label))
+    }
+
+    pub fn countries_option(entry: &ViewEntry) -> Option<&OptionEntry> {
+        entry.options.iter().find(|option| option.kind == OptionKind::Countries)
     }
 
     pub fn single_choice(&self, placement: &Placement, change: &Change) -> bool {
@@ -539,12 +564,23 @@ impl Catalogue {
             Change::Zoom(zoom) => next.zoom = zoom,
             Change::Reads(reads) => next.reads = reads,
             Change::Map(toggles) => next.map = toggles,
+            Change::MapChoice(change) => {
+                let map = next.map.changed(&change);
+                map.choices.check()?;
+                next.map = map;
+            }
+            Change::Table(table) => {
+                if !table.widths_fit() {
+                    return Err(Refusal::new(crate::table::COLUMN_WIDTH));
+                }
+                next.table = Box::new(table);
+            }
             Change::Settings(settings) => {
                 if settings.view != next.view {
                     next = self.one_change(&next, Change::View(settings.view.clone()))?;
                 }
                 let options = settings.options.into_iter().map(|(name, value)| Change::Option(name, value));
-                let fields = [Change::Countries(settings.countries), Change::Time(settings.time), Change::Title(settings.title), Change::Zoom(settings.zoom), Change::Reads(settings.reads), Change::Map(settings.map)];
+                let fields = [Change::Countries(settings.countries), Change::Time(settings.time), Change::Title(settings.title), Change::Zoom(settings.zoom), Change::Reads(settings.reads), Change::Map(settings.map), Change::Table(*settings.table)];
                 for change in options.chain(fields) {
                     let changed = self.one_change(&next, change.clone())?;
                     if changed != next {
@@ -559,7 +595,7 @@ impl Catalogue {
 }
 
 fn blank(id: PageId, label: String) -> Page {
-    Page { id, label, layouts: vec![Layout { id: LayoutId(1), name: DEFAULT_LAYOUT.into(), placements: Vec::new() }], current: LayoutId(1) }
+    Page { id, label, layouts: vec![Layout { id: LayoutId(1), name: DEFAULT_LAYOUT.into(), placements: Vec::new(), alignment: crate::compare::Alignment::Calendar }], current: LayoutId(1) }
 }
 
 impl Page {

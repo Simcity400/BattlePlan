@@ -97,6 +97,75 @@ impl Default for Typography {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum FontRole {
+    Interface,
+    Display,
+    Tables,
+    Diagnostics,
+}
+
+impl FontRole {
+    pub const ALL: [FontRole; 4] = [FontRole::Interface, FontRole::Display, FontRole::Tables, FontRole::Diagnostics];
+
+    pub fn sizes(self) -> Option<Range> {
+        match self {
+            FontRole::Interface => Some(INTERFACE_TEXT),
+            FontRole::Display => Some(HEADING_TEXT),
+            FontRole::Tables => None,
+            FontRole::Diagnostics => Some(DIAGNOSTICS_TEXT),
+        }
+    }
+
+    pub fn advanced(self) -> bool {
+        matches!(self, FontRole::Display | FontRole::Diagnostics)
+    }
+
+    pub fn monospace(self) -> bool {
+        self == FontRole::Diagnostics
+    }
+}
+
+impl Fonts {
+    pub fn get(&self, role: FontRole) -> &str {
+        match role {
+            FontRole::Interface => &self.interface,
+            FontRole::Display => &self.display,
+            FontRole::Tables => &self.tables,
+            FontRole::Diagnostics => &self.diagnostics,
+        }
+    }
+
+    fn slot(&mut self, role: FontRole) -> &mut String {
+        match role {
+            FontRole::Interface => &mut self.interface,
+            FontRole::Display => &mut self.display,
+            FontRole::Tables => &mut self.tables,
+            FontRole::Diagnostics => &mut self.diagnostics,
+        }
+    }
+}
+
+impl Typography {
+    pub fn size(&self, role: FontRole) -> Option<u8> {
+        match role {
+            FontRole::Interface => Some(self.interface_size),
+            FontRole::Display => Some(self.display_size),
+            FontRole::Tables => None,
+            FontRole::Diagnostics => Some(self.diagnostics_size),
+        }
+    }
+
+    fn size_slot(&mut self, role: FontRole) -> Option<&mut u8> {
+        match role {
+            FontRole::Interface => Some(&mut self.interface_size),
+            FontRole::Display => Some(&mut self.display_size),
+            FontRole::Tables => None,
+            FontRole::Diagnostics => Some(&mut self.diagnostics_size),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Icon {
     Named(String),
@@ -183,17 +252,17 @@ impl Folders {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MapSettings {
     pub vsync: bool,
     pub interface_scale: u16,
-    pub map_scale: u16,
+    pub map_scale: Option<u16>,
     pub frame_limit: Option<u16>,
     pub fog: bool,
-    pub day_night: bool,
-    pub allied_plans: bool,
     pub diagnostics: bool,
     pub muted: bool,
+    #[serde(default)]
+    pub choices: crate::map_settings::MapChoices,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -252,7 +321,7 @@ impl Default for Settings {
             themes: Vec::new(),
             sidebar: Sidebar { shown: true, width: 232, library_open: true },
             folders: Folders::default(),
-            map: MapSettings { vsync: true, interface_scale: 100, map_scale: 100, frame_limit: None, fog: true, day_night: true, allied_plans: false, diagnostics: false, muted: false },
+            map: MapSettings { vsync: true, interface_scale: 100, map_scale: Some(100), frame_limit: None, fog: true, diagnostics: false, muted: false, choices: crate::map_settings::MapChoices::default() },
             channel: Channel::Stable,
             export_backend: ExportBackend::Auto,
         }
@@ -271,6 +340,11 @@ pub const HEADING_TEXT: Range = 12.0..=20.0;
 pub const DIAGNOSTICS_TEXT: Range = 8.0..=20.0;
 pub const INTERFACE_SCALE: Range = 50.0..=300.0;
 pub const MAP_SCALE: Range = 50.0..=300.0;
+pub const FRAME_LIMIT: Range = 1.0..=1000.0;
+
+pub fn map_percent(scale: f32) -> u16 {
+    (scale * 100.0).round().clamp(*MAP_SCALE.start(), *MAP_SCALE.end()) as u16
+}
 
 fn within(value: f32, range: Range, what: &str) -> Result<(), Refusal> {
     if value.is_finite() && range.contains(&value) { Ok(()) } else { Err(Refusal(format!("{what} runs from {} to {}.", range.start(), range.end()))) }
@@ -298,7 +372,13 @@ impl Document for Settings {
             return Err(Refusal::new("The sidebar is between 200 and 400 pixels wide."));
         }
         within(f32::from(self.map.interface_scale), INTERFACE_SCALE, "Interface scale")?;
-        within(f32::from(self.map.map_scale), MAP_SCALE, "Map interface scale")?;
+        if let Some(scale) = self.map.map_scale {
+            within(f32::from(scale), MAP_SCALE, "Map interface scale")?;
+        }
+        if let Some(limit) = self.map.frame_limit {
+            within(f32::from(limit), FRAME_LIMIT, "The map frame rate limit")?;
+        }
+        self.map.choices.check()?;
         let mut ids = BTreeSet::new();
         let mut names = BTreeSet::new();
         for theme in &self.themes {
@@ -349,6 +429,55 @@ impl Settings {
             ImageUse::WidgetIcon(kind) => icon(&mut next.widget_icons, kind),
         }
         next
+    }
+
+    pub fn with_font(&self, role: FontRole, family: &str) -> Settings {
+        let mut next = self.clone();
+        *next.fonts.slot(role) = family.trim().to_owned();
+        next
+    }
+
+    pub fn with_size(&self, role: FontRole, size: u8) -> Settings {
+        let mut next = self.clone();
+        if let Some(slot) = next.typography.size_slot(role) {
+            *slot = size;
+        }
+        next
+    }
+
+    pub fn role_changed(&self, role: FontRole) -> bool {
+        !self.fonts.get(role).is_empty() || self.typography.size(role) != Typography::default().size(role)
+    }
+
+    pub fn with_role_reset(&self, role: FontRole) -> Settings {
+        let mut next = self.with_font(role, "");
+        if let (Some(slot), Some(size)) = (next.typography.size_slot(role), Typography::default().size(role)) {
+            *slot = size;
+        }
+        next
+    }
+
+    pub fn typography_changed(&self) -> bool {
+        self.fonts != Fonts::default() || Typography { advanced: false, ..self.typography } != Typography::default()
+    }
+
+    pub fn with_typography_reset(&self) -> Settings {
+        let mut next = self.clone();
+        next.fonts = Fonts::default();
+        next.typography = Typography { advanced: self.typography.advanced, ..Typography::default() };
+        next
+    }
+
+    pub fn drawn_families(&self) -> [Option<String>; 4] {
+        let own = |family: &str| (!family.is_empty()).then(|| family.to_owned());
+        let interface = own(&self.fonts.interface);
+        let inherit = |family: &str| own(family).or_else(|| interface.clone());
+        let diagnostics = if self.typography.advanced { own(&self.fonts.diagnostics) } else { None };
+        [interface.clone(), inherit(&self.fonts.display), inherit(&self.fonts.tables), diagnostics]
+    }
+
+    pub fn drawn_diagnostics_size(&self) -> u8 {
+        if self.typography.advanced { self.typography.diagnostics_size } else { Typography::default().diagnostics_size }
     }
 
     pub fn with_theme(&self, theme: Theme, replacing: Option<&str>) -> Settings {

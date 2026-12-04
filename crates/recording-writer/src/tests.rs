@@ -16,6 +16,8 @@ use crate::spec::{Recorded, table_spec};
 use crate::transpose::NOT_READ;
 use crate::{Cadence, HourTimings, HourWriter, NoForms, Settings};
 
+mod cycled;
+
 const RUN: RunId = RunId(0);
 const BRANCH: u64 = 7;
 const KEYS: u128 = 12;
@@ -191,32 +193,52 @@ fn value(random: &mut Random, kind: Held, strings: usize) -> Value {
 }
 
 fn history(seed: u64, first: Hour, hours: usize) -> History {
-    let mut random = Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
-    let kinds = kinds();
-    let mut truth = Truth {
-        tables: [BTreeMap::new(), BTreeMap::new()],
-        status: [Status::Complete; 3],
-        read: Vec::new(),
-        log: Vec::new(),
-        strings: Vec::new(),
-        reads: [true; 2],
-        whole: true,
-        slices: Vec::new(),
-    };
-    let mut steps = Vec::with_capacity(hours);
+    let mut steps = Steps::new(seed, first);
+    let mut held = Vec::with_capacity(hours);
     let mut truths = Vec::with_capacity(hours);
-    let mut logged = 0u128;
-    for at in 0..hours {
+    for _ in 0..hours {
+        held.push(steps.step());
+        truths.push(steps.truth.clone());
+    }
+    History { first, steps: held, truth: truths }
+}
+
+struct Steps {
+    random: Random,
+    kinds: Vec<Vec<Held>>,
+    truth: Truth,
+    first: Hour,
+    at: usize,
+    logged: u128,
+}
+
+impl Steps {
+    fn new(seed: u64, first: Hour) -> Steps {
+        let truth = Truth {
+            tables: [BTreeMap::new(), BTreeMap::new()],
+            status: [Status::Complete; 3],
+            read: Vec::new(),
+            log: Vec::new(),
+            strings: Vec::new(),
+            reads: [true; 2],
+            whole: true,
+            slices: Vec::new(),
+        };
+        Steps { random: Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1), kinds: kinds(), truth, first, at: 0, logged: 0 }
+    }
+
+    fn step(&mut self) -> Step {
+        let (at, first) = (self.at, self.first);
         let hour = first + at as Hour;
         let mut step = Step::default();
-        if random.chance(30) {
-            let text = match truth.strings.len() {
+        if self.random.chance(30) {
+            let text = match self.truth.strings.len() {
                 0 => b"name 0".to_vec(),
-                held if random.chance(35) => truth.strings[random.below(held as u64) as usize].clone(),
+                held if self.random.chance(35) => self.truth.strings[self.random.below(held as u64) as usize].clone(),
                 held => format!("name {held}").into_bytes(),
             };
             step.strings.push(text.clone());
-            truth.strings.push(text);
+            self.truth.strings.push(text);
         }
         for table in 0..2 {
             if table == 1 && at > 0 && (hour - DAILY_SLOT as Hour).rem_euclid(24) != 0 {
@@ -224,21 +246,21 @@ fn history(seed: u64, first: Hour, hours: usize) -> History {
             }
             for number in 0..KEYS {
                 let key = ((table as u128 + 1) << 64) | number;
-                let alive = truth.tables[table].contains_key(&key);
-                if alive && random.chance(7) {
+                let alive = self.truth.tables[table].contains_key(&key);
+                if alive && self.random.chance(7) {
                     step.ops.push(Op::Delete { table, key });
-                    truth.tables[table].remove(&key);
-                } else if alive && random.chance(35) {
-                    let column = random.below(kinds[table].len() as u64) as usize;
-                    let value = value(&mut random, kinds[table][column], truth.strings.len());
-                    let row = truth.tables[table].get_mut(&key).expect("an alive key");
-                    row.cells[column] = expected(Some(&value), &truth.strings);
+                    self.truth.tables[table].remove(&key);
+                } else if alive && self.random.chance(35) {
+                    let column = self.random.below(self.kinds[table].len() as u64) as usize;
+                    let value = value(&mut self.random, self.kinds[table][column], self.truth.strings.len());
+                    let row = self.truth.tables[table].get_mut(&key).expect("an alive key");
+                    row.cells[column] = expected(Some(&value), &self.truth.strings);
                     step.ops.push(Op::Write { table, key, column, value });
-                } else if !alive && random.chance(if at == 0 { 60 } else { 20 }) {
+                } else if !alive && self.random.chance(if at == 0 { 60 } else { 20 }) {
                     let cells: Vec<Option<Value>> =
-                        kinds[table].iter().map(|&kind| (!random.chance(15)).then(|| value(&mut random, kind, truth.strings.len()))).collect();
-                    let row = Row { born: hour, cells: cells.iter().map(|cell| expected(cell.as_ref(), &truth.strings)).collect() };
-                    truth.tables[table].insert(key, row);
+                        self.kinds[table].iter().map(|&kind| (!self.random.chance(15)).then(|| value(&mut self.random, kind, self.truth.strings.len()))).collect();
+                    let row = Row { born: hour, cells: cells.iter().map(|cell| expected(cell.as_ref(), &self.truth.strings)).collect() };
+                    self.truth.tables[table].insert(key, row);
                     step.ops.push(Op::Insert { table, key, cells });
                 }
             }
@@ -248,62 +270,60 @@ fn history(seed: u64, first: Hour, hours: usize) -> History {
                 step.ops.push(Op::Status { table, status: Status::Complete, read: Vec::new() });
             }
         } else {
-            let next = match truth.status[0] {
-                Status::Complete if random.chance(6) => Some(Status::Truncated { missing: random.below(4) as u32 }),
-                Status::Complete if random.chance(3) => Some(Status::NotRecorded),
-                Status::Complete if random.chance(3) && !truth.strings.is_empty() => Some(Status::Unavailable { reason: random.below(truth.strings.len() as u64) as u32 }),
+            let next = match self.truth.status[0] {
+                Status::Complete if self.random.chance(6) => Some(Status::Truncated { missing: self.random.below(4) as u32 }),
+                Status::Complete if self.random.chance(3) => Some(Status::NotRecorded),
+                Status::Complete if self.random.chance(3) && !self.truth.strings.is_empty() => Some(Status::Unavailable { reason: self.random.below(self.truth.strings.len() as u64) as u32 }),
                 Status::Complete => None,
-                _ if random.chance(35) => Some(Status::Complete),
+                _ if self.random.chance(35) => Some(Status::Complete),
                 held => Some(held),
             };
             if let Some(status) = next {
                 let read: Vec<u128> = match status {
-                    Status::Truncated { .. } => truth.tables[0].keys().copied().filter(|_| random.chance(60)).collect(),
+                    Status::Truncated { .. } => self.truth.tables[0].keys().copied().filter(|_| self.random.chance(60)).collect(),
                     _ => Vec::new(),
                 };
-                truth.status[0] = status;
-                truth.read = read.clone();
+                self.truth.status[0] = status;
+                self.truth.read = read.clone();
                 step.ops.push(Op::Status { table: 0, status, read });
             }
         }
         let daily = (hour - DAILY_SLOT as Hour).rem_euclid(24) == 0;
-        truth.reads = match at {
+        self.truth.reads = match at {
             0 => [true; 2],
-            _ => [!random.chance(10), if daily { !random.chance(20) } else { random.chance(5) }],
+            _ => [!self.random.chance(10), if daily { !self.random.chance(20) } else { self.random.chance(5) }],
         };
-        step.reads = vec![(0, truth.status[0], truth.reads[0]), (1, Status::Complete, truth.reads[1]), (SLICE_READS, Status::Complete, true), (SLICED, Status::Complete, true), (BUSY, Status::Complete, true)];
-        truth.whole = at == 0 || random.chance(8);
-        truth.slices.resize(OWNERS as usize, None);
+        step.reads = vec![(0, self.truth.status[0], self.truth.reads[0]), (1, Status::Complete, self.truth.reads[1]), (SLICE_READS, Status::Complete, true), (SLICED, Status::Complete, true), (BUSY, Status::Complete, true)];
+        self.truth.whole = at == 0 || self.random.chance(8);
+        self.truth.slices.resize(OWNERS as usize, None);
         for owner in 0..OWNERS {
             let on_slot = owner % 24 == hour.rem_euclid(24) as u32;
-            if truth.whole || on_slot {
-                truth.slices[owner as usize] = Some(hour);
+            if self.truth.whole || on_slot {
+                self.truth.slices[owner as usize] = Some(hour);
                 step.ops.push(Op::Slice { owner });
             }
         }
-        if random.chance(30) {
-            for _ in 0..=random.below(2) {
-                let cells: Vec<Value> = kinds[LOG]
+        if self.random.chance(30) {
+            for _ in 0..=self.random.below(2) {
+                let cells: Vec<Value> = self.kinds[LOG]
                     .iter()
                     .map(|&kind| loop {
-                        let value = value(&mut random, kind, truth.strings.len());
+                        let value = value(&mut self.random, kind, self.truth.strings.len());
                         if !matches!(value, Value::Unrecord) {
                             break value;
                         }
                     })
                     .collect();
-                let key = 1_000 + logged * 3;
-                logged += 1;
-                truth.log.push((key, hour, cells.iter().map(|cell| expected(Some(cell), &truth.strings)).collect()));
+                let key = 1_000 + self.logged * 3;
+                self.logged += 1;
+                self.truth.log.push((key, hour, cells.iter().map(|cell| expected(Some(cell), &self.truth.strings)).collect()));
                 step.ops.push(Op::Append { key, cells });
             }
         }
-        steps.push(step);
-        truths.push(truth.clone());
+        self.at += 1;
+        step
     }
-    History { first, steps, truth: truths }
 }
-
 fn busy(mut history: History, seed: u64) -> History {
     let mut random = Random(seed.wrapping_mul(0xD1B5_4A32_D192_ED03) | 1);
     let blob = |random: &mut Random| Value::Opaque((0..2_048 + random.below(2_048)).map(|_| random.below(256) as u8).collect());
@@ -592,6 +612,18 @@ impl Sink for Stopping {
         self.stopped()?;
         self.synced = self.bytes.len();
         self.tick()
+    }
+
+    fn read_at(&self, at: u64, out: &mut [u8]) -> io::Result<()> {
+        recording_format::ReadAt::read_at(self.bytes.as_slice(), at, out)
+    }
+
+    fn write_at(&mut self, _at: u64, _bytes: &[u8]) -> io::Result<()> {
+        Err(io::Error::other("a recorder that only appends writes nothing in place"))
+    }
+
+    fn set_len(&mut self, _length: u64) -> io::Result<()> {
+        Err(io::Error::other("a recorder that only appends cuts nothing"))
     }
 }
 
@@ -949,342 +981,3 @@ fn written_runs(runs: &[History], settings: &Settings, tally: bool) -> Vec<u8> {
     writer.into_sink()
 }
 
-fn how(settings: &Settings, threads: usize) -> crate::compact::Compacting {
-    crate::compact::Compacting { codec: settings.codec, rules: settings.rules, threads }
-}
-
-fn compacted(bytes: &[u8], kept: Option<recording_format::Revision>, settings: &Settings) -> Vec<u8> {
-    let file = RecordingFile::open(Arc::new(bytes.to_vec())).expect("the recording opens");
-    let base = recording_format::writer::compact::base(&file, kept).expect("its kept part");
-    let (sink, revision) = crate::compact::compact_into(&file, base, Vec::new(), &how(settings, 3), &|| false).expect("the recording compacts").expect("a tail to compact");
-    assert_eq!(revision.length, sink.len() as u64, "the compacted file ends at its last revision");
-    sink
-}
-
-fn daily(seed: u64, rule: CloseRule) -> Settings {
-    let cadence = Cadence { hours: 1 + (seed % 9) as Hour, bytes: if seed % 4 == 0 { 900 } else { u64::MAX } };
-    Settings { codec: if seed % 3 == 0 { Codec::Zstd } else { Codec::Packed }, ..settings(cadence, rule) }
-}
-
-#[test]
-fn a_campaign_written_with_daily_commits_and_compacted_is_byte_for_byte_the_file_written_without_them() {
-    for seed in 0..10 {
-        let runs = campaign(seed);
-        for rule in RULES {
-            for tally in [false, true] {
-                let committed = daily(seed, rule);
-                let uncommitted = Settings { cadence: UNCOMMITTED, ..committed.clone() };
-                let reference = written_runs(&runs, &uncommitted, tally);
-                let bytes = written_runs(&runs, &committed, tally);
-                assert!(bytes.len() > reference.len(), "seed {seed}: the daily commits wrote more than one part an epoch");
-                let compacted = compacted(&bytes, None, &committed);
-                assert!(compacted == reference, "seed {seed} rule {rule:?} forms {tally}: compacted, {} bytes against the uncommitted file's {}", compacted.len(), reference.len());
-            }
-        }
-    }
-}
-
-#[test]
-fn a_recording_compacted_then_continued_with_daily_commits_and_compacted_again_is_the_file_of_all_its_runs_written_without_commits() {
-    for seed in 20..28 {
-        let runs = campaign(seed);
-        let split = 1 + seed as usize % (runs.len() - 1);
-        let (earlier, later) = runs.split_at(split);
-        for rule in RULES {
-            let committed = daily(seed, rule);
-            let uncommitted = Settings { cadence: UNCOMMITTED, ..committed.clone() };
-            let mut whole = HourWriter::create(Vec::new(), uncommitted, forms_of(true)).expect("a new recording");
-            write_runs(&mut whole, earlier, 0).expect("the earlier runs");
-            write_runs(&mut whole, later, split as u32).expect("the later runs");
-            let reference = whole.into_sink();
-            let daily_layout = written_runs(earlier, &committed, true);
-            let held = RecordingFile::open(Arc::new(daily_layout.clone())).expect("the daily recording opens");
-            assert_eq!(recording_format::writer::compact::compacted_through(&held).expect("its runs"), None, "seed {seed}: no run of the daily layout is compact");
-            let first = compacted(&daily_layout, None, &committed);
-            let taken = RecordingFile::open(Arc::new(first.clone())).expect("the compacted recording opens");
-            let (mut writer, _) = HourWriter::resume(first.clone(), &taken, committed.clone(), forms_of(true)).expect("the compacted recording is taken up");
-            write_runs(&mut writer, later, split as u32).expect("the later runs go on");
-            let continued = writer.into_sink();
-            assert!(continued.starts_with(&first), "seed {seed}: a take-up appends to the compacted recording");
-            let again = compacted(&continued, Some(taken.revision()), &committed);
-            assert!(again.starts_with(&first), "seed {seed}: the second compaction keeps the first one's bytes");
-            assert!(again == reference, "seed {seed} rule {rule:?}: compacted twice, {} bytes against the uncommitted file's {}", again.len(), reference.len());
-            let file = RecordingFile::open(Arc::new(continued.clone())).expect("the continued recording opens");
-            assert_eq!(recording_format::writer::compact::compacted_through(&file).expect("its runs"), Some(taken.revision()), "seed {seed}: the compact runs end where the first compaction ended");
-            let scratch = Scratch::new(&format!("compaction-earliest-{seed}"));
-            let path = scratch.recording(&continued);
-            let how = how(&committed, 2);
-            let outcome = crate::compact::compact_path_from(&path, crate::compact::Start::Earliest(None), &how, &|| false, crate::compact::copy_file, crate::compact::synced);
-            assert!(matches!(outcome, crate::compact::Outcome::Compacted { .. }), "{outcome}");
-            assert!(std::fs::read(&path).expect("the compacted recording") == reference, "seed {seed}: compacting from the earliest run not compact is the uncommitted file");
-        }
-    }
-}
-
-struct Scratch(std::path::PathBuf);
-
-impl Scratch {
-    fn new(name: &str) -> Scratch {
-        let folder = std::env::temp_dir().join(format!("recording-writer-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&folder);
-        std::fs::create_dir_all(&folder).expect("the test's own folder");
-        Scratch(folder)
-    }
-
-    fn recording(&self, bytes: &[u8]) -> std::path::PathBuf {
-        let path = self.0.join("campaign.battleplan");
-        std::fs::write(&path, bytes).expect("the test's recording");
-        path
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn reads_whole(bytes: &[u8]) -> recording_format::Revision {
-    let file = RecordingFile::open(Arc::new(bytes.to_vec())).expect("the recording opens");
-    for run in file.runs() {
-        let dir = file.run_dir(run.run).expect("every run's directory");
-        file.lexicon(&dir).expect("every run's lexicon");
-        for held in &dir.tables {
-            file.keys(held).expect("every table's keys");
-            for column in &held.columns {
-                for extent in column.years.iter().flatten() {
-                    for entry in file.year_page(extent).expect("every year page").epochs {
-                        file.epoch(&entry, entry.chunks()).expect("every epoch");
-                    }
-                }
-            }
-            for block in &held.log_blocks {
-                file.log_rows(block).expect("every log block");
-            }
-        }
-    }
-    file.revision()
-}
-
-struct FileStopping {
-    file: std::fs::File,
-    length: u64,
-    ops: u64,
-    stop: u64,
-    full: bool,
-}
-
-impl Sink for FileStopping {
-    fn len(&self) -> u64 {
-        self.length
-    }
-
-    fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
-        use std::io::Write;
-        self.ops += 1;
-        if self.ops >= self.stop {
-            return Err(if self.full { io::Error::from(io::ErrorKind::StorageFull) } else { io::Error::other("the recorder stops here") });
-        }
-        self.file.write_all(bytes)?;
-        self.length += bytes.len() as u64;
-        Ok(())
-    }
-
-    fn sync(&mut self) -> io::Result<()> {
-        self.ops += 1;
-        if self.ops >= self.stop {
-            return Err(io::Error::other("the recorder stops here"));
-        }
-        self.file.sync_data()
-    }
-}
-
-fn stopping_after(stop: u64, full: bool) -> impl FnOnce(&std::path::Path) -> io::Result<FileStopping> {
-    move |path| Ok(FileStopping { file: std::fs::OpenOptions::new().write(true).create_new(true).open(path)?, length: 0, ops: 0, stop, full })
-}
-
-#[test]
-fn a_recorder_stopped_after_any_write_or_sync_of_a_compaction_leaves_the_old_file_or_the_new_one_whole() {
-    let scratch = Scratch::new("compaction-stopped");
-    let runs = campaign(3);
-    let settings = daily(4, RULES[0]);
-    let reference = written_runs(&runs, &Settings { cadence: UNCOMMITTED, ..settings.clone() }, true);
-    let bytes = written_runs(&runs, &settings, true);
-    let original = reads_whole(&bytes);
-    let mut stop = 1;
-    loop {
-        let path = scratch.recording(&bytes);
-        let temporary = crate::compact::temporary(&path);
-        std::fs::write(&temporary, b"a copy left by a recorder stopped part way").expect("a stale copy");
-        let outcome = crate::compact::compact_path_with(&path, None, &how(&settings, 2), &|| false, stopping_after(stop, false), |_| Ok(()));
-        let now = std::fs::read(&path).expect("the recording is still there");
-        assert!(!temporary.exists(), "stopped after operation {stop}, compaction leaves no copy behind");
-        if let crate::compact::Outcome::Compacted { revision, .. } = outcome {
-            assert!(now == reference, "the replace leaves the compacted file");
-            assert_eq!(reads_whole(&now), revision, "the compacted file reads whole");
-            break;
-        }
-        assert!(matches!(outcome, crate::compact::Outcome::Failed(_)), "stopped after operation {stop}: {outcome}");
-        assert!(now == bytes, "stopped after operation {stop}, the recording is untouched");
-        assert_eq!(reads_whole(&now), original, "stopped after operation {stop}, the recording reads whole at its last revision");
-        stop += 1;
-    }
-    assert!(stop > 20, "the compaction wrote and synced more than a few times");
-}
-
-#[test]
-fn a_compaction_that_cannot_finish_leaves_the_recording_as_it_was_and_says_why() {
-    use crate::compact::{Outcome, compact_path, compact_path_with};
-    let scratch = Scratch::new("compaction-abandoned");
-    let runs = campaign(5);
-    let settings = daily(5, RULES[1]);
-    let bytes = written_runs(&runs, &settings, true);
-    let unchanged = |path: &std::path::Path, outcome: &Outcome, case: &str| {
-        assert!(std::fs::read(path).expect("the recording") == bytes, "{case}: the recording is left as it was ({outcome})");
-        assert!(!crate::compact::temporary(path).exists(), "{case}: no copy is left behind");
-    };
-    let path = scratch.recording(&bytes);
-    let outcome = compact_path_with(&path, None, &how(&settings, 1), &|| false, stopping_after(40, true), |_| Ok(()));
-    assert!(matches!(outcome, Outcome::DiskFull(_)), "a full disk is named: {outcome}");
-    assert!(outcome.to_string().contains("too little free disk"), "{outcome}");
-    unchanged(&path, &outcome, "a full disk");
-    let outcome = compact_path(&path, None, &how(&settings, 1), &|| true);
-    assert_eq!(outcome, Outcome::Stopped, "a recorder asked to stop does not replace the recording");
-    assert!(outcome.to_string().contains("asked to stop"), "{outcome}");
-    unchanged(&path, &outcome, "a stop");
-    let calls = std::sync::atomic::AtomicUsize::new(0);
-    let late = || calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 2;
-    let outcome = compact_path(&path, None, &how(&settings, 1), &late);
-    assert_eq!(outcome, Outcome::Stopped, "a stop asked part way abandons it");
-    unchanged(&path, &outcome, "a stop part way");
-    let ends = revisions(&bytes);
-    let under_way = ends
-        .iter()
-        .copied()
-        .find(|&end| RecordingFile::open(Arc::new(bytes[..end as usize].to_vec())).is_ok_and(|file| !file.root().open.is_empty()))
-        .expect("a revision with a run under way");
-    let cut = scratch.0.join("cut.battleplan");
-    std::fs::write(&cut, &bytes[..under_way as usize]).expect("the test's cut recording");
-    let outcome = compact_path(&cut, None, &how(&settings, 1), &|| false);
-    assert!(matches!(&outcome, Outcome::Refused(why) if why.contains("run under way")), "a run under way is refused by name: {outcome}");
-    assert!(std::fs::read(&cut).expect("the cut recording") == bytes[..under_way as usize], "the run under way is left as it was");
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&path).expect("another program holds the recording");
-        let outcome = compact_path(&path, None, &how(&settings, 1), &|| false);
-        assert!(matches!(outcome, Outcome::HeldOpen(_)), "a recording held open is named: {outcome}");
-        assert!(outcome.to_string().contains("held open"), "{outcome}");
-        unchanged(&path, &outcome, "a recording held open");
-        drop(held);
-    }
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(windows)]
-    std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 7);
-    let reader = options.open(&path).expect("the app reads the recording");
-    let outcome = compact_path(&path, None, &how(&settings, 0), &|| false);
-    assert!(matches!(outcome, Outcome::Compacted { .. }), "a recording the app reads is compacted: {outcome}");
-    let mut old = vec![0; bytes.len()];
-    recording_format::ReadAt::read_at(&reader, 0, &mut old).expect("the app's handle still reads");
-    assert!(old == bytes, "the app's handle reads the recording it opened until it opens the new one");
-    let once = std::fs::read(&path).expect("the compacted recording");
-    let taken = reads_whole(&once);
-    assert_eq!(compact_path(&path, Some(taken), &how(&settings, 1), &|| false), Outcome::Nothing, "a recording compacted up to the revision taken up has nothing left to compact");
-    let again = compact_path(&path, None, &how(&settings, 1), &|| false);
-    assert!(matches!(again, Outcome::Compacted { .. }), "{again}");
-    assert!(std::fs::read(&path).expect("the recording compacted twice") == once, "compacting a compacted recording again gives the same bytes");
-}
-
-#[test]
-fn a_revision_kept_outside_the_recording_keeps_its_bytes_and_compaction_starts_after_its_run() {
-    let scratch = Scratch::new("compaction-kept");
-    let runs = campaign(11);
-    let settings = daily(11, RULES[0]);
-    let bytes = written_runs(&runs, &settings, true);
-    let open = |length: u64| RecordingFile::open(Arc::new(bytes[..length as usize].to_vec())).expect("a whole revision");
-    let ends = revisions(&bytes);
-    let mid_run = ends.iter().copied().find(|&end| !open(end).root().open.is_empty()).expect("a revision with a run under way");
-    let kept = open(mid_run).revision();
-    let file = RecordingFile::open(Arc::new(bytes.clone())).expect("the recording opens");
-    let base = recording_format::writer::compact::base(&file, Some(kept)).expect("its kept part").expect("a kept revision");
-    assert!(base.length > kept.length && open(base.length).root().open.is_empty(), "compaction starts at the first revision after the kept one with no run under way");
-    let path = scratch.recording(&bytes);
-    let outcome = crate::compact::compact_path(&path, Some(kept), &how(&settings, 2), &|| false);
-    assert!(matches!(outcome, crate::compact::Outcome::Compacted { .. }), "{outcome}");
-    let now = std::fs::read(&path).expect("the compacted recording");
-    assert!(now.starts_with(&bytes[..base.length as usize]), "every byte through the kept revision's run is kept");
-    assert!(now.len() < bytes.len(), "the runs after it are compacted");
-    assert_eq!(RecordingFile::open(Arc::new(now[..kept.length as usize].to_vec())).expect("the kept revision").revision(), kept, "the kept revision is still held");
-    reads_whole(&now);
-}
-
-#[test]
-fn a_compaction_in_its_own_thread_reports_when_done_and_a_stop_or_a_drop_leaves_the_recording_as_it_was() {
-    use crate::compact::{Outcome, Start, copy_file, spawn_with, synced, temporary};
-    use std::sync::atomic::{AtomicBool, Ordering};
-    let scratch = Scratch::new("compaction-running");
-    let runs = campaign(7);
-    let settings = daily(7, RULES[0]);
-    let reference = written_runs(&runs, &Settings { cadence: UNCOMMITTED, ..settings.clone() }, true);
-    let bytes = written_runs(&runs, &settings, true);
-    let test = std::thread::current().id();
-    let held = |path: &std::path::Path, released: &Arc<AtomicBool>| {
-        let (tell, started) = std::sync::mpsc::channel();
-        let stop = Arc::new(AtomicBool::new(false));
-        let (stopping, release) = (Arc::clone(&stop), Arc::clone(released));
-        let running = spawn_with(path, Start::After(None), &how(&settings, 2), stop, copy_file, move |sink| {
-            assert_ne!(std::thread::current().id(), test, "the compaction runs in its own thread");
-            tell.send(std::thread::current()).expect("the test waits for the compaction");
-            while !release.load(Ordering::Acquire) && !stopping.load(Ordering::Acquire) {
-                std::thread::park();
-            }
-            synced(sink)
-        });
-        (running, started.recv().expect("the compaction reached its copy's sync"))
-    };
-    let path = scratch.recording(&bytes);
-    let released = Arc::new(AtomicBool::new(false));
-    let (mut running, thread) = held(&path, &released);
-    assert_eq!(running.poll(), None, "a held compaction has no outcome yet");
-    released.store(true, Ordering::Release);
-    thread.unpark();
-    assert!(matches!(running.wait(), Outcome::Compacted { .. }), "a released compaction finishes");
-    assert!(std::fs::read(&path).expect("the compacted recording") == reference, "and replaces the recording with the uncommitted layout");
-    for dropped in [false, true] {
-        let path = scratch.recording(&bytes);
-        let (running, _) = held(&path, &Arc::new(AtomicBool::new(false)));
-        if dropped {
-            drop(running);
-        } else {
-            running.stop();
-            assert_eq!(running.wait(), Outcome::Stopped, "a stopped compaction says so");
-        }
-        assert!(std::fs::read(&path).expect("the recording") == bytes, "dropped {dropped}: the recording is as it was");
-        assert!(!temporary(&path).exists(), "dropped {dropped}: no copy is left behind");
-    }
-    let finished = crate::compact::Running::finished(Outcome::Nothing);
-    assert_eq!(finished.wait(), Outcome::Nothing, "an outcome reached without a thread is reported as one");
-}
-
-#[test]
-fn a_compaction_holds_at_most_a_window_of_pieces_a_thread_whatever_the_recording_s_length() {
-    use recording_format::writer::compact::{Compaction, Resident, WINDOW_A_THREAD, compact};
-    use std::sync::atomic::Ordering;
-    for (seed, threads) in [(13, 1), (14, 2), (15, 4)] {
-        let settings = daily(seed, RULES[0]);
-        let bytes = written_runs(&campaign(seed), &settings, true);
-        let file = RecordingFile::open(Arc::new(bytes)).expect("the recording opens");
-        let resident = Resident::default();
-        let how = Compaction { codec: settings.codec, rules: settings.rules, threads, stop: &|| false, resident: Some(&resident) };
-        let mut named = |_: &mut recording_format::FileWriter<Vec<u8>>, _: &RecordingFile, _: &recording_format::Root, _: u64| Ok(());
-        compact(&file, None, Vec::new(), &how, &mut named).expect("the recording compacts").expect("a tail to compact");
-        let window = threads * WINDOW_A_THREAD;
-        let (pieces, bytes) = (resident.peak_pieces.load(Ordering::Acquire), resident.peak_bytes.load(Ordering::Acquire));
-        let (largest, total, count) = (resident.largest.load(Ordering::Acquire), resident.total.load(Ordering::Acquire), resident.count.load(Ordering::Acquire));
-        assert!(count > 4 * window, "seed {seed}: {count} pieces, many more than a window of {window}");
-        assert!(pieces <= window, "seed {seed}, {threads} threads: {pieces} pieces held at once, more than {window}");
-        assert!(bytes <= window as u64 * largest, "seed {seed}: {bytes} epoch bytes held at once, more than {window} pieces of at most {largest}");
-        assert!(bytes < total, "seed {seed}: never all {total} bytes at once");
-    }
-}

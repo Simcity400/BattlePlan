@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -14,7 +15,7 @@ use widget_time_chart::{Darkness, Form, Role, TimeChartBuilder, TimeChartModel, 
 
 use crate::common::{COUNTRIES, COUNTRY, FOLLOW, TOP};
 use crate::window::{Base, Gain, Opened, Slice};
-use crate::{Beside, Options};
+use crate::{Beside, Options, WindowSide};
 
 #[derive(Clone, Debug)]
 pub struct Look {
@@ -455,13 +456,24 @@ enum Keys {
     Each { parts: &'static Parts, names: Labels, countries: Result<Vec<usize>, Arc<str>> },
 }
 
+#[derive(Clone, Debug)]
+pub struct Overlay {
+    pub key: u64,
+    pub id: Arc<str>,
+    pub name: &'static str,
+    pub paint: Paint,
+    pub role: Role,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Lines {
     pub labels: Labels,
+    chart: crate::chart::Asked,
     top: Option<u32>,
     follow: Option<Arc<str>>,
     chosen: Vec<Arc<str>>,
     keys: Keys,
+    overlay: Option<Overlay>,
 }
 
 const UNCHOSEN: &str = "This chart shows the parts of one country, and no country is chosen.";
@@ -518,14 +530,14 @@ fn joined(name: TextValue, part: Option<&str>) -> TextValue {
     }
 }
 
-fn shared_paints(ranks: &[u64]) -> Vec<Paint> {
+fn shared_paints(ranks: &[u64]) -> Vec<(Paint, u8)> {
     let mut distinct: Vec<u64> = Vec::new();
     for rank in ranks {
         if !distinct.contains(rank) {
             distinct.push(*rank);
         }
     }
-    let colours = paints(&distinct);
+    let colours = strokes(&distinct);
     ranks.iter().map(|rank| colours[distinct.iter().position(|d| d == rank).unwrap_or(0)]).collect()
 }
 
@@ -539,18 +551,27 @@ fn part_of(id: &str) -> Option<(u32, Option<&str>)> {
 
 impl Lines {
     pub fn of(options: &Options, beside: &Beside<'_>) -> Lines {
-        Lines { labels: Labels::of(beside), top: options.count(TOP.name), follow: options.country(FOLLOW.name).map(Arc::from), chosen: options.countries(COUNTRIES.name).to_vec(), keys: Keys::Countries }
+        Lines { labels: Labels::of(beside), chart: crate::chart::Asked::of(options), top: options.count(TOP.name), follow: options.country(FOLLOW.name).map(Arc::from), chosen: options.countries(COUNTRIES.name).to_vec(), keys: Keys::Countries, overlay: None }
     }
 
     pub fn part(options: &Options, beside: &Beside<'_>, part: u32) -> Lines {
         Lines { keys: Keys::Part(part), ..Lines::of(options, beside) }
     }
 
+    pub fn with_overlay(mut self, overlay: Overlay) -> Lines {
+        self.overlay = Some(overlay);
+        self
+    }
+
     pub fn parts(options: &Options, beside: &Beside<'_>, parts: &'static Parts) -> Lines {
-        Lines::parts_of(options.country(COUNTRY.name), beside, parts, false)
+        Lines { chart: crate::chart::Asked::of(options), ..Lines::parts_of(options.country(COUNTRY.name), beside, parts, false) }
     }
 
     pub fn each(options: &Options, beside: &Beside<'_>, parts: &'static Parts) -> Lines {
+        Lines { chart: crate::chart::Asked::of(options), ..Lines::each_of(options, beside, parts) }
+    }
+
+    fn each_of(options: &Options, beside: &Beside<'_>, parts: &'static Parts) -> Lines {
         let chosen = options.countries(COUNTRIES.name);
         if chosen.len() < 2 {
             return Lines::parts_of(chosen.first().map(|tag| &**tag).or(options.country(COUNTRY.name)), beside, parts, true);
@@ -573,7 +594,7 @@ impl Lines {
             Names::Labels(source) => Labels::from(beside, source),
             Names::Columns(_) => Labels::default(),
         };
-        Lines { labels, top: None, follow: None, chosen: Vec::new(), keys: Keys::Each { parts, names, countries } }
+        Lines { labels, chart: crate::chart::Asked::default(), top: None, follow: None, chosen: Vec::new(), keys: Keys::Each { parts, names, countries }, overlay: None }
     }
 
     fn parts_of(chosen: Option<&str>, beside: &Beside<'_>, parts: &'static Parts, lone: bool) -> Lines {
@@ -589,7 +610,7 @@ impl Lines {
             Names::Labels(source) => Labels::from(beside, source),
             Names::Columns(_) => Labels::default(),
         };
-        Lines { labels, top: None, follow: None, chosen: Vec::new(), keys: Keys::Parts { parts, names, tag, lone } }
+        Lines { labels, chart: crate::chart::Asked::default(), top: None, follow: None, chosen: Vec::new(), keys: Keys::Parts { parts, names, tag, lone }, overlay: None }
     }
 
     fn check(&self) -> Result<(), String> {
@@ -599,7 +620,14 @@ impl Lines {
         }
     }
 
+    fn is_overlay_key(&self, key: u64) -> bool {
+        self.overlay.as_ref().is_some_and(|o| o.key == key)
+    }
+
     fn admits(&self, key: u64) -> bool {
+        if self.is_overlay_key(key) {
+            return true;
+        }
         match &self.keys {
             Keys::Countries => true,
             Keys::Part(part) => split(key).1 == *part,
@@ -648,7 +676,7 @@ impl Lines {
         let mut ranked: Vec<(i64, u64)> = values
             .into_iter()
             .flatten()
-            .filter(|(key, _)| **key != RECORDED && self.admits(**key) && !self.labels.vacant(self.owner(**key)) && !self.labels.shared(self.owner(**key)))
+            .filter(|(key, _)| **key != RECORDED && !self.is_overlay_key(**key) && self.admits(**key) && !self.labels.vacant(self.owner(**key)) && !self.labels.shared(self.owner(**key)))
             .map(|(&key, &value)| (value, key))
             .collect();
         if !ranked.iter().any(|&(value, _)| value < 0) {
@@ -663,6 +691,9 @@ impl Lines {
             return None;
         }
         let mut requested: BTreeSet<u64> = self.follow.as_deref().map(|tag| self.by_tag(tag)).unwrap_or_default().into_iter().collect();
+        if let Some(overlay) = &self.overlay {
+            requested.insert(overlay.key);
+        }
         if !self.chosen.is_empty() {
             requested.extend(self.chosen.iter().flat_map(|tag| self.by_tag(tag)));
             return Some(Shown { requested, ranked: BTreeSet::new() });
@@ -675,6 +706,10 @@ impl Lines {
     }
 
     fn attribute(&self, key: u64, from: i32, to: i32, out: &mut dyn FnMut(Arc<str>, i32, i32)) {
+        if let Some(overlay) = self.overlay.as_ref().filter(|o| o.key == key) {
+            out(Arc::clone(&overlay.id), from, to);
+            return;
+        }
         let Some(tenancy) = self.labels.tenancy() else {
             out(Arc::from(line_key(key)), from, to);
             return;
@@ -729,6 +764,9 @@ impl Lines {
     }
 
     fn rank(&self, id: &Arc<str>) -> Rank {
+        if self.overlay.as_ref().is_some_and(|o| &o.id == id) {
+            return (u64::MAX, 2, 0, Arc::clone(id));
+        }
         if let Ok(key) = id.parse::<u64>() {
             return (self.owner(key), 0, key, Arc::clone(id));
         }
@@ -748,7 +786,8 @@ impl Lines {
         let Some(tenancy) = self.labels.tenancy() else {
             let shown = self.shown(values);
             for &key in keys.iter().filter(|&&key| shown.as_ref().is_none_or(|shown| shown.contains(key))) {
-                segs.entry(Arc::from(line_key(key))).or_default().push((key, first, hour));
+                let id = self.overlay.as_ref().filter(|o| o.key == key).map_or_else(|| Arc::from(line_key(key)), |o| Arc::clone(&o.id));
+                segs.entry(id).or_default().push((key, first, hour));
             }
             let mut lines: Vec<Planned> = segs.into_iter().map(|(id, segs)| Planned { rank: self.rank(&id), id, segs }).collect();
             lines.sort_by(|a, b| a.rank.cmp(&b.rank));
@@ -772,9 +811,9 @@ impl Lines {
         let allowed: Option<BTreeSet<Arc<str>>> = if matches!(self.keys, Keys::Parts { .. } | Keys::Each { .. }) {
             None
         } else if !self.chosen.is_empty() {
-            Some(self.chosen.iter().flat_map(|tag| self.country_ids(tenancy, tag)).chain(followed.iter().cloned()).collect())
+            Some(self.chosen.iter().flat_map(|tag| self.country_ids(tenancy, tag)).chain(followed.iter().cloned()).chain(self.overlay.iter().map(|o| Arc::clone(&o.id))).collect())
         } else if self.top.is_some() {
-            Some(self.top_keys(values).iter().flat_map(|key| from_key.get(key).into_iter().flatten().cloned()).chain(followed.iter().cloned()).collect())
+            Some(self.top_keys(values).iter().flat_map(|key| from_key.get(key).into_iter().flatten().cloned()).chain(followed.iter().cloned()).chain(self.overlay.iter().map(|o| Arc::clone(&o.id))).collect())
         } else {
             None
         };
@@ -803,6 +842,9 @@ impl Lines {
     }
 
     fn look(&self, id: &str) -> (TextValue, Option<Paint>, Option<Art>, Role) {
+        if let Some(overlay) = self.overlay.as_ref().filter(|o| &*o.id == id) {
+            return (TextValue::from_option(Some(overlay.name), reason(NO_NAME)), Some(overlay.paint), None, overlay.role);
+        }
         if let Ok(key) = id.parse::<u64>() {
             let name = match (self.labels.tenancy(), self.labels.countries_only(), self.labels.why()) {
                 (Some(_), _, _) => TextValue::NotRecorded(reason(NOBODY)),
@@ -865,16 +907,20 @@ impl Lines {
         }
     }
 
-    fn colours(&self, ranks: &[u64]) -> Vec<Paint> {
+    fn colours(&self, ranks: &[u64]) -> Vec<(Paint, u8)> {
         match self.keys {
             Keys::Each { .. } => shared_paints(ranks),
-            _ => paints(ranks),
+            _ => strokes(ranks),
         }
     }
 
-    fn who(&self, id: &str, fallback: Paint) -> Who {
+    fn who(&self, id: &str, fallback: (Paint, u8)) -> Who {
         let (name, paint, art, role) = self.look(id);
-        let who = Who::new(name, paint.unwrap_or(fallback)).role(role);
+        let who = match paint {
+            Some(paint) => Who::new(name, paint),
+            None => Who::new(name, fallback.0).stroke(fallback.1),
+        }
+        .role(role);
         match art {
             Some(art) => who.art(art),
             None => who,
@@ -917,14 +963,20 @@ pub fn value_scaled(look: &Look, scale: Scale, held: &Held) -> Value {
 const PALETTE: u8 = 20;
 
 pub fn paints(keys: &[u64]) -> Vec<Paint> {
+    strokes(keys).into_iter().map(|(paint, _)| paint).collect()
+}
+
+pub fn strokes(keys: &[u64]) -> Vec<(Paint, u8)> {
     let size = usize::from(PALETTE);
     let mut taken = vec![false; size];
     let mut used = 0;
+    let mut reuse = 0u8;
     keys.iter()
         .map(|&key| {
             if used == size {
                 taken.fill(false);
                 used = 0;
+                reuse = reuse.saturating_add(1);
             }
             let mut slot = usize::try_from(key % u64::from(PALETTE)).unwrap_or(0);
             while taken[slot] {
@@ -932,7 +984,7 @@ pub fn paints(keys: &[u64]) -> Vec<Paint> {
             }
             taken[slot] = true;
             used += 1;
-            Paint::Series(u8::try_from(slot).unwrap_or(0))
+            (Paint::Series(u8::try_from(slot).unwrap_or(0)), reuse)
         })
         .collect()
 }
@@ -1014,6 +1066,14 @@ impl<T: Clone> Cells<T> {
         self.cells[index] = Some(cell.clone());
         cell
     }
+
+    fn keep(&mut self, buckets: &Range<i64>) {
+        let end = usize::try_from(buckets.end.saturating_sub(self.base)).unwrap_or(0).min(self.cells.len());
+        self.cells.truncate(end);
+        let start = usize::try_from(buckets.start.saturating_sub(self.base)).unwrap_or(0).min(self.cells.len());
+        self.cells.drain(..start);
+        self.base = self.base.saturating_add(i64::try_from(start).unwrap_or(i64::MAX));
+    }
 }
 
 #[derive(Debug, Default)]
@@ -1021,6 +1081,13 @@ struct Columns {
     present: BTreeMap<u64, BTreeSet<i64>>,
     cover: Cells<Cover>,
     lines: HashMap<(u64, Scale), Cells<Summed>>,
+    seen: BTreeSet<i64>,
+}
+
+impl Columns {
+    fn holds(&self, buckets: &Range<i64>) -> bool {
+        usize::try_from(buckets.end - buckets.start).is_ok_and(|wanted| self.seen.range(buckets.clone()).count() == wanted)
+    }
 }
 
 #[derive(Debug, Default)]
@@ -1033,9 +1100,38 @@ pub struct Kept {
 impl Kept {
     pub fn saw(&self, bucket: i64, buckets: &BTreeMap<u64, Bucket>) {
         let mut columns = self.lock();
+        columns.seen.insert(bucket);
         for key in buckets.keys().copied().filter(|key| *key != RECORDED) {
             columns.present.entry(key).or_default().insert(bucket);
         }
+    }
+
+    pub fn keep(&self, buckets: Range<i64>) {
+        let mut columns = self.lock();
+        let inside = |at: &BTreeSet<i64>| at.first().is_none_or(|first| buckets.contains(first)) && at.last().is_none_or(|last| buckets.contains(last));
+        if !inside(&columns.seen) {
+            let mut seen = columns.seen.split_off(&buckets.start);
+            seen.split_off(&buckets.end);
+            columns.seen = seen;
+        }
+        columns.present.retain(|_, at| {
+            if !inside(at) {
+                let mut kept = at.split_off(&buckets.start);
+                kept.split_off(&buckets.end);
+                *at = kept;
+            }
+            !at.is_empty()
+        });
+        columns.cover.keep(&buckets);
+        columns.lines.retain(|_, cells| {
+            cells.keep(&buckets);
+            !cells.cells.is_empty()
+        });
+    }
+
+    pub fn held(&self) -> usize {
+        let columns = self.lock();
+        columns.seen.len() + columns.present.values().map(BTreeSet::len).sum::<usize>() + columns.cover.cells.len() + columns.lines.values().map(|cells| cells.cells.len()).sum::<usize>()
     }
 
     pub fn tally(&self) -> (u64, u64) {
@@ -1066,12 +1162,12 @@ impl<'a> Closed<'a> {
 
     fn stored(&self, entered: &[u64]) -> BTreeSet<u64> {
         let mut stored: BTreeSet<u64> = entered.iter().copied().collect();
+        let window = self.read.first..self.read.first + self.read.closed.len() as i64;
         match &self.kept {
-            Some((_, columns)) => {
-                let (a, b) = (self.read.first, self.read.first + self.read.closed.len() as i64);
-                stored.extend(columns.present.iter().filter(|(_, at)| at.range(a..b).next().is_some()).map(|(key, _)| *key));
+            Some((_, columns)) if columns.holds(&window) => {
+                stored.extend(columns.present.iter().filter(|(_, at)| at.range(window.clone()).next().is_some()).map(|(key, _)| *key));
             }
-            None => {
+            _ => {
                 for bucket in &self.read.closed {
                     stored.extend(bucket.keys().copied());
                 }
@@ -1336,8 +1432,123 @@ impl Window<'_, '_> {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct MarkerEntry {
+    pub key: String,
+    pub hour: i32,
+    pub title: TextValue,
+    pub detail: Option<TextValue>,
+    pub art: Option<Art>,
+    pub paint: Option<Paint>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MarkerSet {
+    pub markers: Vec<MarkerEntry>,
+    pub gaps: Vec<(i32, Option<i32>, Darkness, Arc<str>)>,
+}
+
+pub enum LogWindow {
+    None,
+    Without(Arc<str>),
+    Page(dataset::log_read::Page),
+}
+
+pub fn darkness_of(dark: &Dark) -> (Darkness, Arc<str>) {
+    explained(dark)
+}
+
+pub fn int_cell(cell: &Cell) -> Option<i64> {
+    cell.int().or_else(|| cell.value().and_then(Value::measured).and_then(|v| i64::try_from(v.trunc()).ok()))
+}
+
+pub fn single_country_tag(options: &Options) -> Option<&str> {
+    let chosen = options.countries(COUNTRIES.name);
+    match chosen {
+        [one] => Some(&**one),
+        [] => options.country(COUNTRY.name).or_else(|| options.country(FOLLOW.name)),
+        _ => None,
+    }
+}
+
+pub fn log_window(beside: &Beside<'_>, descriptor: &Descriptor, hour: i32) -> LogWindow {
+    match beside.window(descriptor) {
+        None => LogWindow::None,
+        Some(WindowSide::Without(why)) => LogWindow::Without(Arc::clone(why)),
+        Some(WindowSide::Read(slice)) => match crate::log::page(slice, hour) {
+            Ok(page) => LogWindow::Page(page),
+            Err(why) => LogWindow::Without(Arc::from(why)),
+        },
+    }
+}
+
+pub fn log_marker_gaps(page: &dataset::log_read::Page) -> Vec<(i32, Option<i32>, Darkness, Arc<str>)> {
+    let mut out: Vec<(i32, Option<i32>, Darkness, Arc<str>)> = page
+        .gaps
+        .iter()
+        .map(|run| {
+            let (kind, why) = explained(&run.dark);
+            (run.first, Some(run.last), kind, why)
+        })
+        .collect();
+    if let Some(dark) = &page.light {
+        let (kind, why) = explained(dark);
+        match out.last_mut() {
+            Some((_, end @ Some(_), k, r)) if *k == kind && *r == why && end.is_some_and(|e| e >= page.hour) => *end = None,
+            _ => out.push((page.hour, None, kind, why)),
+        }
+    }
+    out
+}
+
+pub fn without_marker_gap(first: i32, hour: i32, why: &Arc<str>) -> MarkerSet {
+    let _ = hour;
+    MarkerSet { markers: Vec::new(), gaps: vec![(first, None, Darkness::Blind, said(why))] }
+}
+
+fn normalized_gaps(gaps: &[(i32, Option<i32>, Darkness, Arc<str>)], first: i32, hour: i32) -> Vec<(i32, Option<i32>, Darkness, Arc<str>)> {
+    let mut spans: Vec<(i32, Option<i32>, Darkness, Arc<str>)> = gaps
+        .iter()
+        .filter_map(|(a, z, kind, why)| {
+            let lo = (*a).max(first);
+            let hi = z.map(|x| x.min(hour));
+            if hi.is_some_and(|x| x < lo) || lo > hour {
+                return None;
+            }
+            Some((lo, hi, *kind, said(why)))
+        })
+        .collect();
+    spans.sort_by_key(|(a, ..)| *a);
+    let mut out: Vec<(i32, Option<i32>, Darkness, Arc<str>)> = Vec::with_capacity(spans.len());
+    for (lo, hi, kind, why) in spans {
+        match out.last_mut() {
+            Some((_, end, k, r)) => {
+                let end_hi = end.unwrap_or(hour);
+                if lo <= end_hi.saturating_add(1) {
+                    if *k != kind || *r != why {
+                        *k = Darkness::Varies;
+                        *r = Arc::from(VARIES);
+                    }
+                    *end = match (*end, hi) {
+                        (None, _) | (_, None) => None,
+                        (Some(a), Some(b)) => Some(a.max(b)),
+                    };
+                } else {
+                    out.push((lo, hi, kind, why));
+                }
+            }
+            None => out.push((lo, hi, kind, why)),
+        }
+    }
+    out
+}
+
 pub fn chart(look: &Look, lines: &Lines, slice: &Slice, hour: i32) -> Result<Valid<TimeChartModel>, String> {
     chart_with(look, Axis::Fitted, lines, slice, hour)
+}
+
+pub fn chart_marked(look: &Look, lines: &Lines, slice: &Slice, hour: i32, markers: &MarkerSet) -> Result<Valid<TimeChartModel>, String> {
+    chart_scaled_marked(look, Scale::Decimal(look.decimals), Axis::Fitted, lines, slice, hour, Some(markers))
 }
 
 const AXIS_EMPTY: &str = "The view declares a fixed axis whose top is not above its bottom";
@@ -1346,10 +1557,18 @@ pub fn chart_with(look: &Look, axis: Axis, lines: &Lines, slice: &Slice, hour: i
     chart_scaled(look, Scale::Decimal(look.decimals), axis, lines, slice, hour)
 }
 
+pub fn chart_with_marked(look: &Look, axis: Axis, lines: &Lines, slice: &Slice, hour: i32, markers: &MarkerSet) -> Result<Valid<TimeChartModel>, String> {
+    chart_scaled_marked(look, Scale::Decimal(look.decimals), axis, lines, slice, hour, Some(markers))
+}
+
 pub fn chart_scaled(look: &Look, scale: Scale, axis: Axis, lines: &Lines, slice: &Slice, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+    chart_scaled_marked(look, scale, axis, lines, slice, hour, None)
+}
+
+pub fn chart_scaled_marked(look: &Look, scale: Scale, axis: Axis, lines: &Lines, slice: &Slice, hour: i32, markers: Option<&MarkerSet>) -> Result<Valid<TimeChartModel>, String> {
     lines.check()?;
     let read = read_of(slice)?;
-    let asked = Asked { look, scale, axis, lines, slice, read, hour: hour.min(slice.through) };
+    let asked = Asked { look, scale, axis, lines, slice, read, hour: hour.min(slice.through), markers };
     match slice.window.kept().filter(|_| read.shift != 0) {
         Some(kept) => slice.window.opened(read, asked.hour, |opened| charted(&asked, opened, Closed::of(read, scale, Some(&**kept)))),
         None => {
@@ -1367,10 +1586,11 @@ struct Asked<'a> {
     slice: &'a Slice,
     read: &'a Read,
     hour: i32,
+    markers: Option<&'a MarkerSet>,
 }
 
 fn charted(asked: &Asked<'_>, opened: &Opened, mut closed: Closed<'_>) -> Result<Valid<TimeChartModel>, String> {
-    let Asked { look, scale, axis, lines, slice, read, hour } = *asked;
+    let Asked { look, scale, axis, lines, slice, read, hour, markers } = *asked;
     let shift = read.shift;
     let origin = origin(read);
     let edge = edge(read);
@@ -1408,6 +1628,7 @@ fn charted(asked: &Asked<'_>, opened: &Opened, mut closed: Closed<'_>) -> Result
     if area {
         b.area();
     }
+    lines.chart.apply(&mut b);
     if first > origin {
         b.first(first);
     }
@@ -1467,8 +1688,32 @@ fn charted(asked: &Asked<'_>, opened: &Opened, mut closed: Closed<'_>) -> Result
         b.line(&line.id, who).window(shift, origin, sums, Some(Exact::scaled(scale, units)), enter).readings(readings);
     }
     if !plan.unattributed.is_empty() {
-        let paint = lines.colours(&plan.lines.iter().map(|line| line.rank.0).chain(std::iter::once(u64::MAX)).collect::<Vec<u64>>()).pop().unwrap_or(Paint::Series(0));
-        window.unattributed(&mut b, Who::new(unattributed_name(), paint), &plan.unattributed);
+        let paint = lines.colours(&plan.lines.iter().map(|line| line.rank.0).chain(std::iter::once(u64::MAX)).collect::<Vec<u64>>()).pop().unwrap_or((Paint::Series(0), 0));
+        window.unattributed(&mut b, Who::new(unattributed_name(), paint.0).stroke(paint.1), &plan.unattributed);
+    }
+    if let Some(markers) = markers {
+        let top_hour = hour.max(first);
+        for (a, z, kind, why) in normalized_gaps(&markers.gaps, first, top_hour) {
+            b.marker_gap(a, z, kind, &why);
+        }
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut entries: Vec<&MarkerEntry> = markers.markers.iter().filter(|m| m.hour >= first && m.hour <= top_hour).collect();
+        entries.sort_by(|a, b| a.hour.cmp(&b.hour).then_with(|| a.key.cmp(&b.key)));
+        for m in entries {
+            if !seen.insert(m.key.as_str()) {
+                continue;
+            }
+            let mut mm = b.marker_value(&m.key, m.hour, m.title.clone());
+            if let Some(detail) = &m.detail {
+                mm = mm.detail_value(detail.clone());
+            }
+            if let Some(art) = &m.art {
+                mm = mm.art(art.clone());
+            }
+            if let Some(paint) = m.paint {
+                let _ = mm.paint(paint);
+            }
+        }
     }
     b.build().map_err(|e| e.to_string())
 }
@@ -1489,12 +1734,144 @@ fn probe<T>(cost: u64, found: T) -> T {
 const RESELECTED: &str = "The lines shown change at this hour, so the chart is projected again";
 const ROLED: &str = "A part with its own role enters at this hour, so the chart is projected again";
 const REHELD: &str = "A slot changes holder at this hour, so the chart is projected again";
+const REMARKED: &str = "The chart's markers changed in a way that needs a fresh projection";
 
 pub fn step(look: &Look, lines: &Lines, slice: &Slice, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
     step_scaled(look, Scale::Decimal(look.decimals), lines, slice, model, gains, hour)
 }
 
 pub fn step_scaled(look: &Look, scale: Scale, lines: &Lines, slice: &Slice, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+    step_scaled_with(look, scale, lines, slice, model, gains, hour, |_, _, _| Ok(()))
+}
+
+#[expect(clippy::too_many_arguments, reason = "stepping a marked time chart updates both the primary series and its companion marker log in one delta")]
+pub fn step_with_log_markers<F>(
+    look: &Look,
+    lines: &Lines,
+    slice: &Slice,
+    beside: &Beside<'_>,
+    descriptor: &'static Descriptor,
+    enabled: bool,
+    model: &mut Valid<TimeChartModel>,
+    gains: &[(i32, Gain)],
+    hour: i32,
+    extract: F,
+) -> Result<(), String>
+where
+    F: Fn(i32, &dataset::log::Birth) -> Option<MarkerEntry>,
+{
+    step_scaled_with(look, Scale::Decimal(look.decimals), lines, slice, model, gains, hour, |current, base, s| {
+        if !enabled {
+            return if current.markers.is_empty() && current.marker_gaps.is_empty() { Ok(()) } else { Err(REMARKED.to_owned()) };
+        }
+        step_log_markers(beside, descriptor, base, hour, current, s, &extract)
+    })
+}
+
+fn step_log_markers<F>(
+    beside: &Beside<'_>,
+    descriptor: &Descriptor,
+    base: i32,
+    hour: i32,
+    model: &TimeChartModel,
+    s: &mut widget_time_chart::ChartStep<'_>,
+    extract: &F,
+) -> Result<(), String>
+where
+    F: Fn(i32, &dataset::log::Birth) -> Option<MarkerEntry>,
+{
+    match beside.window(descriptor) {
+        None => {
+            if model.markers.is_empty() && model.marker_gaps.is_empty() {
+                Ok(())
+            } else {
+                Err(REMARKED.to_owned())
+            }
+        }
+        Some(WindowSide::Without(why)) => {
+            let reason = said(why);
+            if model.open_marker_gap().is_some_and(|g| g.reason == &*reason) {
+                Ok(())
+            } else {
+                Err(REMARKED.to_owned())
+            }
+        }
+        Some(WindowSide::Read(mslice)) => {
+            if mslice.window.read > base {
+                return Err(REMARKED.to_owned());
+            }
+            let mut bands: Vec<Band> = model.open_marker_gap().map(|g| (g.first, None, g.kind, Arc::from(g.reason.as_str()))).into_iter().collect();
+            let mut fresh: Vec<MarkerEntry> = Vec::new();
+            let through = hour.min(mslice.through);
+            let outcome: Result<(), String> = mslice.window.gains(Some(base), through, |mgains| {
+                for (_, gain) in mgains {
+                    let Gain::Log { hour: at, entries } = gain else { continue };
+                    if *at <= base || *at > through {
+                        continue;
+                    }
+                    for entry in entries {
+                        match entry {
+                            dataset::log::Entry::Seed | dataset::log::Entry::Amend(_) => return Err(REMARKED.to_owned()),
+                            dataset::log::Entry::Dark(dark) => {
+                                let before = bands.last().cloned();
+                                coverage_changes(&mut bands, *at, &Held::Dark(dark.clone()));
+                                let now = bands.last().cloned();
+                                if before != now {
+                                    if before.is_some_and(|b| b.1.is_none()) {
+                                        s.marker_gap_ends(at - 1);
+                                    }
+                                    if let Some((first, None, kind, why)) = now.filter(|n| n.0 == *at) {
+                                        s.marker_gap_begins(first, kind, &why);
+                                    }
+                                }
+                            }
+                            dataset::log::Entry::Sight => {
+                                let before = bands.last().cloned();
+                                coverage_changes(&mut bands, *at, &Held::Absent);
+                                let now = bands.last().cloned();
+                                if before != now && before.is_some_and(|b| b.1.is_none()) {
+                                    s.marker_gap_ends(at - 1);
+                                }
+                            }
+                            dataset::log::Entry::Born(birth) => {
+                                if let Some(m) = extract(*at, birth) {
+                                    if m.hour <= base || m.hour > hour {
+                                        return Err(REMARKED.to_owned());
+                                    }
+                                    fresh.push(m);
+                                }
+                            }
+                        }
+                    }
+                }
+                Ok(())
+            });
+            outcome?;
+            if fresh.len() > 1 {
+                fresh.sort_by_key(|m| m.hour);
+                if fresh.windows(2).any(|w| w[0].hour == w[1].hour) {
+                    return Err(REMARKED.to_owned());
+                }
+            }
+            for m in fresh {
+                s.marker_painted(&m.key, m.hour, m.title, m.detail, m.art, m.paint);
+            }
+            Ok(())
+        }
+    }
+}
+
+#[expect(clippy::too_many_arguments, reason = "stepping a series chart needs its look, scale, lines, slice, model, gains, target hour and optional companion step")]
+fn step_scaled_with(
+    look: &Look,
+    scale: Scale,
+    lines: &Lines,
+    slice: &Slice,
+    model: &mut Valid<TimeChartModel>,
+    gains: &[(i32, Gain)],
+    hour: i32,
+    extra: impl FnOnce(&TimeChartModel, i32, &mut widget_time_chart::ChartStep<'_>) -> Result<(), String>,
+) -> Result<(), String> {
     lines.check()?;
     let base = model.hour();
     let tenancy = lines.labels.tenancy();
@@ -1521,7 +1898,9 @@ pub fn step_scaled(look: &Look, scale: Scale, lines: &Lines, slice: &Slice, mode
             return Err(RESELECTED.to_owned());
         }
     }
-    let chosen: Option<BTreeSet<Arc<str>>> = tenancy.filter(|_| !lines.chosen.is_empty()).map(|t| lines.chosen.iter().chain(lines.follow.iter()).flat_map(|tag| lines.country_ids(t, tag)).collect());
+    let chosen: Option<BTreeSet<Arc<str>>> = tenancy
+        .filter(|_| !lines.chosen.is_empty())
+        .map(|t| lines.chosen.iter().chain(lines.follow.iter()).flat_map(|tag| lines.country_ids(t, tag)).chain(lines.overlay.iter().map(|o| Arc::clone(&o.id))).collect());
     let mut fresh: Vec<Arc<str>> = Vec::new();
     let mut met: HashSet<Arc<str>> = HashSet::new();
     let delta = {
@@ -1558,6 +1937,9 @@ pub fn step_scaled(look: &Look, scale: Scale, lines: &Lines, slice: &Slice, mode
                     return Err(REATTRIBUTED.to_owned());
                 }
                 if !model.has_line(&RowKey::new(&*id)) {
+                    if lines.is_overlay_key(*key) {
+                        return Err(ROLED.to_owned());
+                    }
                     if tenancy.is_some() {
                         if ranked_now.as_ref().is_some_and(|ranked| ranked.contains(key)) {
                             return Err(RESELECTED.to_owned());
@@ -1573,6 +1955,7 @@ pub fn step_scaled(look: &Look, scale: Scale, lines: &Lines, slice: &Slice, mode
                 s.reading_at(&id, *at, &value_scaled(look, scale, held));
             }
         }
+        extra(model, base, &mut s)?;
         let mut looks = TableDelta::default();
         if !fresh.is_empty() && matches!(lines.keys, Keys::Each { .. }) {
             return Err(RESELECTED.to_owned());
@@ -1597,17 +1980,24 @@ pub fn step_scaled(look: &Look, scale: Scale, lines: &Lines, slice: &Slice, mode
                 }
             }
             let paint_column = u32::try_from(widget_time_chart::LOOK_COLS.paint).unwrap_or(u32::MAX);
-            let colours = paints(&all.iter().map(|(rank, ..)| rank.0).collect::<Vec<u64>>());
-            for ((_, id, new), colour) in all.iter().zip(colours) {
+            let stroke_column = u32::try_from(widget_time_chart::LOOK_COLS.stroke).unwrap_or(u32::MAX);
+            let colours = strokes(&all.iter().map(|(rank, ..)| rank.0).collect::<Vec<u64>>());
+            for ((_, id, new), (colour, stroke)) in all.iter().zip(colours) {
                 let row = RowKey::new(&**id);
                 if *new {
                     let (name, paint, art, role) = lines.look(id);
                     if role != Role::Primary {
                         return Err(ROLED.to_owned());
                     }
-                    looks.inserted.push(Row { key: row, cells: vec![Cell::Text(name), Cell::Paint(paint.unwrap_or(colour)), art.map_or(Cell::Empty, Cell::Art), Cell::Int(0)] });
-                } else if lines.look(id).1.is_none() && model.paint(&row) != colour {
-                    looks.cells.push((row, paint_column, Cell::Paint(colour)));
+                    let (paint, stroke) = paint.map_or((colour, stroke), |paint| (paint, 0));
+                    looks.inserted.push(Row { key: row, cells: vec![Cell::Text(name), Cell::Paint(paint), art.map_or(Cell::Empty, Cell::Art), Cell::Int(0), Cell::Int(i64::from(stroke))] });
+                } else if lines.look(id).1.is_none() {
+                    if model.paint(&row) != colour {
+                        looks.cells.push((row.clone(), paint_column, Cell::Paint(colour)));
+                    }
+                    if model.stroke(&row) != stroke {
+                        looks.cells.push((row, stroke_column, Cell::Int(i64::from(stroke))));
+                    }
                 }
             }
             s.order(all.iter().map(|(_, id, _)| RowKey::new(&**id)).collect());

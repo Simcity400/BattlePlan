@@ -141,6 +141,10 @@ impl Reader {
         blake3::hash(&self.identity).to_hex().to_string()
     }
 
+    pub fn superseded(&self) -> bool {
+        self.native.as_ref().is_some_and(|native| native.reader().superseded())
+    }
+
     pub fn holds(&self, recording: &RecordingId, revision: &str, joins: &app_state::session::Joins) -> bool {
         let chosen: Option<std::collections::BTreeMap<u64, u64>> = joins.iter().map(|(segment, parent)| Some((segment.parse().ok()?, parent.parse().ok()?))).collect();
         self.id == *recording && self.revision() == revision && chosen.as_ref() == Some(&self.choices)
@@ -176,6 +180,13 @@ impl Reader {
         *self.path.write().unwrap_or_else(PoisonError::into_inner) = path;
     }
 
+    pub fn groups(&self, branch: u64) -> crate::groups::Held {
+        match &self.native {
+            Some(native) => native.memberships(branch),
+            None => Err(crate::groups::OLD_FORMAT.to_owned()),
+        }
+    }
+
     pub fn forget_failed_countries(&self) {
         let mut held = self.countries.lock().unwrap_or_else(PoisonError::into_inner);
         if held.as_ref().is_some_and(|(_, countries)| countries.is_err()) {
@@ -191,7 +202,7 @@ impl Reader {
             return countries.clone();
         }
         let countries = match &self.native {
-            Some(native) => native.facts(branch).and_then(|facts| dashboard_base::stamps::span("header: countries", || crate::header::Countries::of_tenures(&facts.tenures, Arc::clone(&facts.identities), crate::presets::idea_category_presets(&facts.definitions, &facts.names)))).map(Arc::new),
+            Some(native) => native.facts(branch).and_then(|facts| native.scoped(|| dashboard_base::stamps::span("header: countries", || crate::header::Countries::of_tenures(&facts.tenures, Arc::clone(&facts.identities), crate::presets::idea_category_presets(&facts.definitions, &facts.names))))).map(Arc::new),
             None => self.old_countries(branch, content_cache),
         };
         *self.countries.lock().unwrap_or_else(PoisonError::into_inner) = Some((branch, countries.clone()));
@@ -497,6 +508,38 @@ pub fn open_watched(path: &Path, cache: &Path, joins: &app_state::session::Joins
     read
 }
 
+pub fn admit(path: &Path, cache: &Path, joins: &app_state::session::Joins) -> Result<(Recording, Reader), String> {
+    use std::io::Read as _;
+    off_frame();
+    let mut header = [0; recording_format::header::HEADER_BYTES];
+    let checked = match std::fs::File::open(path) {
+        Ok(mut file) => match file.read_exact(&mut header) {
+            Ok(()) => recording_format::header::check(&header),
+            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Err(recording_format::refused::Refused::NotARecording),
+            Err(error) => Err(error.into()),
+        },
+        Err(error) => Err(error.into()),
+    };
+    checked.map_err(|refused| format!("{}: {}: {refused}", path.display(), refused.name()))?;
+    let id = crate::native::campaign(path)?;
+    open_native(path, id, cache, joins)
+}
+
+pub fn reopen(path: &Path, cache: &Path, joins: &app_state::session::Joins) -> Result<(Recording, Reader), String> {
+    off_frame();
+    let once = || -> Result<(Recording, Reader), String> {
+        if !path.exists() {
+            return Err(format!("The recording {} {GONE}.", path.display()));
+        }
+        if !crate::native::is_native(path) {
+            return Err(NOT_A_RECORDING.into());
+        }
+        let id = recording_id(path).map_err(|error| format!("Couldn’t read the recording: {error}"))?;
+        open_native(path, id, cache, joins)
+    };
+    once().or_else(|_| once())
+}
+
 fn open_native(path: &Path, id: RecordingId, cache: &Path, joins: &app_state::session::Joins) -> Result<(Recording, Reader), String> {
     let crate::native::Opened { native, recording, identity, choices } = crate::native::Native::open(path, id, joins)?;
     let cache = timeline::Cache::new(cache, u64::MAX).map_err(|error| format!("Couldn’t prepare the data folder: {error}"))?;
@@ -602,6 +645,10 @@ pub fn deliver_live(live: &Live, asks: &[(Instance, Request)], wanted: &Wanted) 
     live.deliver(asks, wanted)
 }
 
+pub fn answered(reader: &Reader, deliveries: Vec<Delivery>) -> Vec<Delivery> {
+    if reader.superseded() { Vec::new() } else { deliveries }
+}
+
 pub fn whole(extent: Extent) -> Progress {
     let span = timeline::Span::new(extent.first, extent.last.max(extent.first));
     let hours = span.map_or(0, |span| u64::try_from(dataset::hours(span)).unwrap_or(0));
@@ -645,9 +692,19 @@ pub fn pick_file(title: &str, extension: &str) -> Option<PathBuf> {
     rfd::FileDialog::new().set_title(title).add_filter(extension, &[extension]).pick_file()
 }
 
+pub fn pick_program(title: &str) -> Option<PathBuf> {
+    off_frame();
+    rfd::FileDialog::new().set_title(title).pick_file()
+}
+
 pub fn pick_save(title: &str, name: &str) -> Option<PathBuf> {
     off_frame();
     rfd::FileDialog::new().set_title(title).set_file_name(name).add_filter("json", &["json"]).save_file()
+}
+
+pub fn pick_media(title: &str, name: &str, extension: &str) -> Option<PathBuf> {
+    off_frame();
+    rfd::FileDialog::new().set_title(title).set_file_name(name).add_filter(extension.to_uppercase(), &[extension]).save_file()
 }
 
 pub fn pick_folder(title: &str, start: Option<&Path>) -> Option<PathBuf> {

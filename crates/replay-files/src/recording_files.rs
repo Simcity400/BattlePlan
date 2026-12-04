@@ -680,7 +680,7 @@ mod tests {
         let bytes = fs::read(&second).unwrap();
         fs::write(
             &second,
-            &bytes[..bytes.len() - recording_format::envelope::FOOTER_BYTES],
+            &bytes[..recording_format::header::HEADER_BYTES],
         )
         .unwrap();
         assert!(campaign_of(&second).is_err(), "it has no header to read");

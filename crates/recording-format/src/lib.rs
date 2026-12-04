@@ -42,7 +42,7 @@ pub use ids::{ColumnId, Field, FormId, HOURS_A_YEAR, Hour, Key, Ordinal, ReasonI
 pub use keys::KeyMap;
 pub use lexicon::{Lexicon, LexiconWriter};
 pub use log::{Amendments, LogRows};
-pub use read_at::{FileSink, ReadAt, Sink};
+pub use read_at::{FileSink, ReadAt, Sink, SinkRead};
 pub use refused::Refused;
 pub use standing::{Standing, Standings};
 pub use writer::{FileWriter, FormRegistry, LogTable, RunWriter, StateTable};

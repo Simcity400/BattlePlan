@@ -12,7 +12,7 @@ use widget_core::model::{Cell, Paint, Valid};
 use widget_core::{Fixed, Format, Text, TextValue, Value};
 
 use crate::supremacy::{
-    COL_ENEMY, COL_ENEMY_SHIPS, COL_FRIENDLY, COL_NAME, COL_OWN_SHIPS, COL_REGION, COL_SHARE, COL_VIEWER, CONTROL_OPERANDS_MISSING, SHARE_OPERANDS_MISSING, SUPREMACY, partial_region_name,
+    COL_CONTROL, COL_ENEMY, COL_ENEMY_SHIPS, COL_FRIENDLY, COL_NAME, COL_OWN_SHIPS, COL_REGION, COL_SHARE, COL_VIEWER, CONTROL_OPERANDS_MISSING, SHARE_OPERANDS_MISSING, SUPREMACY, partial_region_name,
 };
 
 pub const TOP_REGIONS: OptionSpec = OptionSpec {
@@ -30,6 +30,26 @@ const CAPTION_TEXT: &str = "Terrain-floored friendly share of naval dominance fr
 const PART_FRIENDLY: &str = "friendly";
 const PART_ENEMY: &str = "enemy";
 const REGION_NAME_ABSENT: &str = "The naval.supremacy table holds no region name cell for this row";
+pub const CONTROL_LABEL: &str = "Control";
+pub const FRIENDLY_CONTROL: &str = "Friendly control";
+pub const ENEMY_CONTROL: &str = "Enemy control";
+pub const CONTESTED: &str = "Contested";
+
+pub fn control_text(cell: &Cell) -> TextValue {
+    let named = match cell.value() {
+        Some(value) => match value.measured().filter(|f| f.scale() == 0).map(Fixed::trunc) {
+            Some(0) => Ok(CONTESTED),
+            Some(1) => Ok(FRIENDLY_CONTROL),
+            Some(2) => Ok(ENEMY_CONTROL),
+            _ => Err(value.reason().cloned().unwrap_or_else(|| reason(CONTROL_OPERANDS_MISSING))),
+        },
+        None => Err(reason(CONTROL_OPERANDS_MISSING)),
+    };
+    match named {
+        Ok(name) => TextValue::Known(Text::new(name).expect("a fixed control name is text")),
+        Err(why) => TextValue::NotRecorded(why),
+    }
+}
 
 pub struct Viewer {
     pub slot: u32,
@@ -102,6 +122,7 @@ struct ShareEntry {
     friendly: Value,
     enemy: Value,
     readout: TextValue,
+    control: TextValue,
 }
 
 fn share_parts(share: &Value) -> (Value, Value, Value) {
@@ -132,6 +153,7 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
     let share_col = col(COL_SHARE)?;
     let own_ships_col = col(COL_OWN_SHIPS)?;
     let enemy_ships_col = col(COL_ENEMY_SHIPS)?;
+    let control_col = col(COL_CONTROL)?;
 
     let mut own_rows: BTreeMap<u32, usize> = BTreeMap::new();
     let mut every_rows: BTreeMap<u32, usize> = BTreeMap::new();
@@ -164,6 +186,7 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
         let own_ships = value_cell(state.table.cell(row_idx, own_ships_col), "Ships not recorded");
         let enemy_ships = value_cell(state.table.cell(row_idx, enemy_ships_col), "Ships not recorded");
         let readout = ships_readout(&own_ships, &enemy_ships);
+        let control = control_text(state.table.cell(row_idx, control_col));
 
         match (friendly.measured(), enemy.measured()) {
             (Some(f), Some(e)) => {
@@ -178,7 +201,7 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
                         let bad = Value::NotRecorded(share.reason().cloned().unwrap_or_else(|| reason(NEGATIVE_SCORE)));
                         (bad.clone(), bad.clone(), bad)
                     };
-                    entries.push(ShareEntry { region, name, activity: None, whole, friendly: part_f, enemy: part_e, readout });
+                    entries.push(ShareEntry { region, name, activity: None, whole, friendly: part_f, enemy: part_e, readout, control });
                     continue;
                 }
                 let activity = match f.checked_add(e) {
@@ -189,7 +212,7 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
                     }
                 };
                 let (whole, part_f, part_e) = share_parts(&share);
-                entries.push(ShareEntry { region, name, activity, whole, friendly: part_f, enemy: part_e, readout });
+                entries.push(ShareEntry { region, name, activity, whole, friendly: part_f, enemy: part_e, readout, control });
             }
             _ => {
                 unranked = true;
@@ -208,6 +231,7 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
                     friendly: bad.clone(),
                     enemy: bad,
                     readout,
+                    control,
                 });
             }
         }
@@ -232,7 +256,7 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
     ];
 
     let mut b = BarsBuilder::shares(hour, "Dominance share", Format::RecordedPercent, &parts);
-    b.unit("%").empty("No active sea regions at this date.");
+    b.unit("%").empty("No active sea regions at this date.").status(CONTROL_LABEL);
     if let Ok(caption) = Text::new(CAPTION_TEXT) {
         b.caption(TextValue::Known(caption), None);
     }
@@ -247,7 +271,8 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
             entry.whole,
             [(Arc::from(PART_FRIENDLY), entry.friendly), (Arc::from(PART_ENEMY), entry.enemy)],
         )
-        .readout(Readout::of(entry.readout));
+        .readout(Readout::of(entry.readout))
+        .status(entry.control);
     }
     b.build().map_err(|e| e.to_string())
 }
@@ -388,6 +413,10 @@ mod tests {
         supremacy_row(&mut table, Some(4), 11, text("Quiet Sound"), fixed5(0), fixed5(0), Value::NotApplicable(reason("No naval activity")), ships(0), ships(0));
         supremacy_row(&mut table, Some(4), 13, partial_region_name(13, "Strategic region 13 is absent"), fixed5(200_000), fixed5(200_000), share_pct(42_500), ships(3), Value::NotRecorded(reason("enemy missing")));
         supremacy_row(&mut table, Some(5), 20, text("Far Bay"), fixed5(900_000), fixed5(900_000), share_pct(50_000), ships(9), ships(9));
+        let control = table.column(COL_CONTROL).unwrap();
+        table.set(0, control, Cell::Value(ships(1)));
+        table.set(2, control, Cell::Value(ships(2)));
+        table.set(4, control, Cell::Value(Value::NotRecorded(reason("control withheld"))));
 
         let state = State::new(table);
         let sides = [Side::Read(countries)];
@@ -419,6 +448,12 @@ mod tests {
         assert_eq!(model.rows.cell(2, friendly_col), &Cell::Value(share_pct(42_500)));
         assert_eq!(model.rows.cell(2, enemy_col), &Cell::Value(share_pct(57_500)));
         assert_eq!(model.rows.cell(2, readout_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("3 v n/a ships"));
+
+        let status_col = model.rows.column(col::STATUS).unwrap();
+        assert_eq!(&*model.rows.columns()[status_col].label, CONTROL_LABEL);
+        assert_eq!(model.rows.cell(0, status_col), &known(ENEMY_CONTROL), "the fallback row's recorded control state");
+        assert_eq!(model.rows.cell(1, status_col), &known(FRIENDLY_CONTROL), "the viewer's own row's control state, beside its shares");
+        assert!(matches!(model.rows.cell(2, status_col), Cell::Text(TextValue::NotRecorded(r)) if r.as_str() == "control withheld"));
 
         let top2 = SHARES
             .options([

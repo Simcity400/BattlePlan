@@ -4,7 +4,7 @@ use crate::shell::Shell;
 
 pub fn snapshot(shell: &Shell) -> Value {
     let app = &shell.app;
-    let told = app.map(app_state::map::MapSurface::Page).and_then(app_state::map::Map::showing).map(|showing| showing.branch);
+    let told = app.map().showing().map(|showing| showing.branch);
     let given = shell.map.given.as_ref().map(|given| {
         let branch = told.unwrap_or(given.showing.branch);
         json!({ "recording": given.showing.recording.0, "revision": given.showing.revision, "joins": given.showing.joins, "branch": branch, "pieces": given.pieces(branch) })
@@ -37,7 +37,8 @@ pub fn snapshot(shell: &Shell) -> Value {
                 "hidden": widget.hidden,
                 "patches": widget.patches,
                 "source": shell.dashboard.source_of(at),
-                "requests": shell.dashboard.source_of(at).map(|source| shell.dashboard.asked.get(&source).copied().unwrap_or(0)),
+                "requests": shell.dashboard.requests(at),
+                "campaign": shell.dashboard.campaign_of(at).map(|role| role.0),
                 "semantics": shell.dashboard.semantics(at).iter().map(|node| json!({ "role": format!("{:?}", node.role), "name": node.name, "hour": node.hour, "value": node.value.as_ref().map(|value| value.spoken.clone()), "shown": [shown.x0 + node.bounds.x0, shown.y0 + node.bounds.y0, shown.x0 + node.bounds.x1, shown.y0 + node.bounds.y1] })).collect::<Vec<_>>(),
             })
         })
@@ -73,10 +74,17 @@ pub fn snapshot(shell: &Shell) -> Value {
             })
         })
         .collect();
+    let recording_memory: Vec<Value> = shell
+        .readers
+        .iter()
+        .filter_map(|(role, reader)| reader.native().map(|native| (role, native.reader().memory())))
+        .map(|(role, memory)| json!({ "role": role.0, "directory": memory.directory, "cache": memory.cache, "cacheCap": memory.cache_cap, "materialised": memory.materialised, "materialisedCap": memory.materialised_cap, "lexicons": memory.lexicons, "facts": memory.facts, "marks": memory.marks }))
+        .collect();
+    let dashboard_parts: Vec<Value> = shell.dashboard.part_sources().iter().map(|(role, sources)| json!({ "role": role.0, "sources": sources })).collect();
     let mut out = json!({
         "app": serde_json::to_value(app.snapshot()).unwrap_or(Value::Null),
         "documents": { "settings": serde_json::to_value(app.settings().value()).unwrap_or(Value::Null), "layouts": serde_json::to_value(app.layouts().value()).unwrap_or(Value::Null), "notes": serde_json::to_value(app.notes().value()).unwrap_or(Value::Null) },
-        "map": { "showing": showing, "given": given, "refused": shell.map.refused, "layersRefused": shell.map.layers_refused, "opened": shell.map.opened, "destroyed": shell.map.destroyed },
+        "map": { "showing": showing, "given": given, "refused": shell.map.refused, "layersRefused": shell.map.layers_refused, "opened": shell.map.opened, "destroyed": shell.map.destroyed, "place": app.map_place().map(|place| format!("{place:?}")), "popoutDrawn": shell.popout_drawn },
         "dashboard": { "arranged": shell.dashboard.arranged, "placed": shell.dashboard.placed, "generation": shell.dashboard.generation(), "dropped": shell.dashboard.dropped, "delivered": shell.dashboard.delivered, "visible": shell.visible_widgets(), "widgets": widgets, "stats": { "requests": shell.dashboard.stats.requests, "models": shell.dashboard.stats.models, "rebuilt": shell.dashboard.stats.rebuilt, "patchBytes": shell.dashboard.stats.patch_bytes } },
         "progress": shell.progress.as_ref().map(|(recording, branch, p)| json!({ "recording": recording.0, "branch": branch, "hoursBaked": p.hours_baked, "hours": p.hours, "daysBaked": p.days_baked, "days": p.days })),
         "bakes": bakes,
@@ -107,11 +115,14 @@ pub fn snapshot(shell: &Shell) -> Value {
             "readersReleased": counts.readers_released,
             "readersDroppedStale": counts.readers_stale,
             "recordingReaders": crate::native::readers_open(),
+            "recordingMemory": recording_memory,
+            "dashboardParts": dashboard_parts,
             "inFlight": shell.in_flight(),
         },
         "frames": { "drawn": counts.frames, "hidden": counts.hidden_turns, "idle": counts.idle_turns, "lastDrawnBecause": shell.because, "deviceLosses": counts.device_losses, "lastLoss": shell.last_lost, "lastFrameCpuNs": shell.frame_cpu_ns(), "threadCpuNs": platform::meter::precise_thread_ns(), "seconds": shell.seconds() },
         "hovered": shell.routed_hover().map(|surface| format!("{surface:?}")),
         "exit": shell.exiting(),
+        "filesTouchedOnFrame": crate::pool::touched_on_frame(),
         "meter": shell.meter.iter().map(|(mode, (frames, cpu, worst))| (mode.clone(), json!({ "frames": frames, "cpuNsPerFrame": cpu.checked_div(*frames).unwrap_or(0), "worstCpuNs": worst }))).collect::<serde_json::Map<String, Value>>(),
         "memory": {
             "privateBytes": platform::meter::memory().private,

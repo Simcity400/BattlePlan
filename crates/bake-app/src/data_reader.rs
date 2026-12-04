@@ -5,11 +5,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use dashboard_engine::{Content, Found, Live, OnReader, Request};
+use dataset::chart_read;
+use dataset::level::Held;
+use dataset::stream::Kind;
 use dataset::{CellKind, Descriptor, Identities, Instance, State};
+use recorder_forms::back::{self, Route};
 use recording::{Candidate, Choices, Evidence, Run, RunId};
 use recording_facts::session::NO_IDENTITIES;
 use replay::campaign::recorded::Recorded;
-use views::Base;
+use views::{Base, Gain, Scope};
 use widget_core::model::Cell;
 use widget_core::{TextValue, Value};
 
@@ -81,7 +85,7 @@ impl Reading {
                 }),
                 Base::Series(_) | Base::History { .. } => None,
             },
-            Found::Nothing | Found::Outside | Found::Failed(_) | Found::Damaged { .. } => None,
+            Found::Nothing | Found::Outside | Found::Gap(_) | Found::Failed(_) | Found::Damaged { .. } => None,
         }
     }
 }
@@ -90,9 +94,49 @@ fn not_given(instance: &Instance, why: &str) -> String {
     format!("{instance} {NOT_GIVEN}: {why}")
 }
 
+fn written_as_window(instance: &Instance) -> bool {
+    catalogue::dataset(instance.name()).is_some_and(|registration| !registration.chain() && registration.streams() == Some(Kind::Series) && matches!(back::route(registration), Route::Form(_)))
+}
+
+fn held_at(slice: &views::Slice, hour: i32) -> Result<BTreeMap<u64, Held>, &'static str> {
+    let Base::Series(read) = &slice.window.base else { return Err("did not read as a series") };
+    if read.shift != 0 || !read.closed.is_empty() {
+        return Err("did not read as one hour");
+    }
+    let mut held = read.entered.clone();
+    slice.window.gains(None, hour, |gains| {
+        for (_, gain) in gains {
+            let Gain::Series(chart_read::Gain::Hour { changes, .. }) = gain else { continue };
+            for (key, now) in changes {
+                match now {
+                    Held::Absent => held.remove(key),
+                    now => held.insert(*key, now.clone()),
+                };
+            }
+        }
+    });
+    Ok(held)
+}
+
+impl Reading {
+    fn found(&self, instance: &Instance, request: &Request) -> Option<Found> {
+        if request.window.is_some() || !written_as_window(instance) {
+            return self.live.found(instance, request);
+        }
+        let hour = Request { window: Some(Scope { trailing: Some(1), px: 0, zoom: None, log: None }), ..request.clone() };
+        Some(match self.live.found(instance, &hour)? {
+            Found::Reading { shows, quality, content: Content::Window(slice) } => match held_at(&slice, request.hour) {
+                Ok(held) => Found::Reading { shows, quality, content: Content::Table(views::series::state(instance.descriptor, &held)) },
+                Err(why) => Found::Failed(format!("{instance} {why} at hour {}", request.hour)),
+            },
+            other => other,
+        })
+    }
+}
+
 impl Reads for Reading {
     fn ask(&mut self, instance: &Instance, request: &Request) -> Found {
-        let found = self.live.found(instance, request).unwrap_or_else(|| Found::Failed(format!("{instance} was not answered at hour {}", request.hour)));
+        let found = self.found(instance, request).unwrap_or_else(|| Found::Failed(format!("{instance} was not answered at hour {}", request.hour)));
         match self.in_found(instance.descriptor, &found) {
             Some(why) => Found::Failed(not_given(instance, why)),
             None => found,
@@ -143,7 +187,7 @@ pub fn open(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>) -> Res
     };
     let span = span.ok_or("the branch holds no recorded hour")?;
     let withheld = recording_facts::unverified(&recorded.identity, recorded.sessions.iter().map(|session| &session.identity));
-    let mut facts = dashboard_engine::facts::of(reader, &line, Some(&recorded.identity), withheld.as_deref());
+    let mut facts = dashboard_engine::facts::of(reader, &line, Some(&recorded.identity), withheld.as_deref(), Arc::new(recording_facts::commands::Records { sessions: recorded.sessions.clone(), branches: recorded.branches.clone(), controls: recorded.controls.clone() }));
     let identities_asked = watched(&facts.identities).map(|(identities, asked)| {
         facts.identities = Arc::new(identities);
         asked

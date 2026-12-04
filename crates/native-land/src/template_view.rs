@@ -2,9 +2,10 @@ use dataset::State;
 use dataset::rows::reason;
 use views::common::COUNTRY;
 use views::{Beside, Choose, Family, Options, Population, Program, Read, View};
-use widget_core::model::{Cell, Valid};
+use widget_core::date::format_day;
+use widget_core::model::{Cell, Table, Valid};
 use widget_core::{Format, TextValue, Value};
-use widget_table::{TableBuilder, TableModel, Who};
+use widget_table::{TableBuilder, TableModel, TipLine, Who};
 
 use crate::chosen;
 use crate::template::known;
@@ -21,11 +22,52 @@ enum Status {
     Unknown(String),
 }
 
+const DETAILS: [(&str, &str); 8] = [
+    ("line", "Line battalions"),
+    ("support", "Support companies"),
+    ("locked", "Locked"),
+    ("recruits", "Recruits regardless of manpower"),
+    ("new-equipment", "Accepts new equipment"),
+    ("foreign-equipment", "Accepts foreign equipment"),
+    ("manpower", "Manpower"),
+    ("obsolete-since", "Obsolete since"),
+];
+const YES: &str = "Yes";
+const NO: &str = "No";
+
+fn tips(t: &Table, row: usize, details: &[usize]) -> Vec<TipLine> {
+    let mut tips = Vec::with_capacity(details.len());
+    for (at, (&column, (_, label))) in details.iter().zip(DETAILS).enumerate() {
+        let line = match at {
+            0 | 1 => match chosen::text(t, row, column) {
+                TextValue::NotApplicable(_) => continue,
+                text => TipLine::text(label, text).strong(),
+            },
+            2..=5 => match chosen::value(t, row, column) {
+                Value::Zero => TipLine::text(label, known(NO)),
+                value if value.measured().is_some() => TipLine::text(label, known(YES)),
+                value => TipLine::value(label, value, Format::Integer),
+            },
+            6 => TipLine::value(label, chosen::value(t, row, column), Format::Integer),
+            _ => match chosen::number(t, row, column).and_then(|hour| i32::try_from(hour).ok()) {
+                Some(hour) => TipLine::text(label, known(&format_day(hour))),
+                None => match chosen::value(t, row, column) {
+                    Value::NotApplicable(_) => continue,
+                    value => TipLine::value(label, value, Format::Integer),
+                },
+            },
+        };
+        tips.push(if at == 0 || at == 2 { line.divider() } else { line });
+    }
+    tips
+}
+
 pub fn templates(options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, String> {
     let tag = chosen::tag(options, CHOOSE)?;
     let t = &state.table;
     let at = |key: &str| t.column(key).ok_or_else(|| MISSING.to_owned());
     let (country, name, counter, fielded, battalions, width, priority, ordinal, obsolete) = (at("country")?, at("name")?, at("counter")?, at("fielded")?, at("battalions")?, at("width")?, at("priority")?, at("ordinal")?, at("obsolete")?);
+    let details = DETAILS.map(|(key, _)| at(key)).into_iter().collect::<Result<Vec<_>, _>>()?;
     let mut rows = chosen::rows(t, country, tag)?;
     rows.sort_by_key(|&row| (chosen::number(t, row, ordinal).is_none(), chosen::number(t, row, ordinal), t.rows()[row].key.as_str().parse::<u64>().ok()));
     let mut b = TableBuilder::new(hour);
@@ -62,7 +104,7 @@ pub fn templates(options: &Options, state: &State, population: &Population, hour
         if let Cell::Art(art) = t.cell(row, counter) {
             who_cell = who_cell.art(art.clone());
         }
-        let mut r = b.row(t.rows()[row].key.as_str()).who(who, who_cell).value(fielded_col, chosen::value(t, row, fielded)).text(battalions_col, chosen::text(t, row, battalions)).value(width_col, chosen::value(t, row, width)).text(priority_col, chosen::text(t, row, priority));
+        let mut r = b.row(t.rows()[row].key.as_str()).who(who, who_cell).value(fielded_col, chosen::value(t, row, fielded)).text(battalions_col, chosen::text(t, row, battalions)).value(width_col, chosen::value(t, row, width)).text(priority_col, chosen::text(t, row, priority)).tips(tips(t, row, &details));
         if let Some(parent) = parent {
             r = r.parent(parent);
         }

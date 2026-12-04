@@ -5,6 +5,11 @@ use crate::record::{Record, SlotRecord};
 use crate::semantics::{Node, NodeId};
 use crate::{BandEdges, Key, Point, Rect, Transform, Tween, Wave};
 
+fn fresh_epoch() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 pub(crate) const BLANK: u32 = 0;
 const UNPLACED: u32 = u32::MAX;
 
@@ -303,7 +308,7 @@ impl Scene {
             fraction: 1.0,
             opacity: 1.0,
             generation: 0,
-            pick_epoch: 0,
+            pick_epoch: fresh_epoch(),
             stats: ReconcileStats::default(),
             faults: Vec::new(),
             clock: None,
@@ -379,7 +384,7 @@ impl Scene {
 
     fn apply(&mut self, build: &mut Build, fades: Fades) {
         self.generation += 1;
-        self.pick_epoch += 1;
+        self.pick_epoch = fresh_epoch();
         self.owned = std::cell::OnceCell::new();
         let generation = self.generation;
         let revived = self.reconcile_slots(build, fades);
@@ -1018,7 +1023,9 @@ impl Scene {
             st.rate != 0.0
         });
         self.moving = moving;
-        self.pick_epoch += u64::from(crossed);
+        if crossed {
+            self.pick_epoch = fresh_epoch();
+        }
         if any_dead {
             self.release_dead_slots();
             let end = self.seq.iter().map(|k| &self.marks[k]).filter(|st| st.at != UNPLACED).map(|st| st.at + st.cap).max().unwrap_or(0);
@@ -1043,7 +1050,7 @@ impl Scene {
         if !same_transform(&st.base, &transform) {
             st.base = transform;
             self.dirty_slots.push(u32::from(idx));
-            self.pick_epoch += 1;
+            self.pick_epoch = fresh_epoch();
             if let Some(owned) = self.owned.get_mut()
                 && owned.slot_used.get(usize::from(idx)).copied().unwrap_or(false)
             {
@@ -1081,7 +1088,7 @@ impl Scene {
         if self.fraction != fraction {
             self.fraction = fraction;
             self.widget_dirty = true;
-            self.pick_epoch += 1;
+            self.pick_epoch = fresh_epoch();
         }
     }
 

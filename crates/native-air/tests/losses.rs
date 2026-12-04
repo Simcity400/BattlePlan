@@ -13,7 +13,7 @@ use replay_data::rows::{AirLossTotalRow, Recorded, TableId, TagNameRow};
 use timeline::Span;
 use views::series::{HOLDERS, part_key};
 use views::{Beside, Family, OptionValue, Program, Side, Window};
-use widget_bars::{Bind, Form, Population as BarsPopulation, col as bars_col, project as project_bars, project_population as project_bars_population};
+use widget_bars::{Bind, Form, col as bars_col, project as project_bars};
 use widget_core::model::{Cell, Paint, RowKey};
 use widget_core::{Bound, Fixed, Text, TextValue, Value};
 
@@ -268,6 +268,49 @@ fn losses_dataset_is_a_function_of_the_recording_and_pinned() {
     assert_pin(&campaign, reg, &instance, &[3, 7], 2, "9344 bytes eff447696eaf4c9bd7a9318899d07f51e926199ef75f25e5809c7c56439e10e4");
 }
 
+#[test]
+fn losses_count_only_the_chosen_regions_and_causes_and_the_views_list_them_to_choose() {
+    use native_air::choices::{CAUSES_DATASET, CAUSE_CHOICES, REGIONS_DATASET, REGION_CHOICES};
+    let campaign = synthetic_losses_campaign();
+    let reg = Registration::Chain(&losses::DATASET);
+    let filtered = |regions: &str, causes: &str| LOSSES.instance(LOSSES.params([("regions", regions), ("causes", causes)]).unwrap());
+    let known = |raw: i128| Cell::Value(Value::known(Fixed::new(raw, 5).unwrap()));
+    check_dataset(&campaign, reg, &filtered("10", "1,3"), &[3, 7]).unwrap();
+
+    let region = states(&campaign, reg, &filtered("10", "")).remove(&0).unwrap();
+    assert_eq!(cell(&region, "KRR#0", TAKEN_COL.key), &known(600_000), "own losses in the chosen region only");
+    assert_eq!(cell(&region, "KRR#0", DEALT_COL.key), &known(150_000), "enemy losses in the chosen region only");
+    assert_eq!(cell(&region, "MNN#1", TAKEN_COL.key), &known(100_000));
+
+    let cause = states(&campaign, reg, &filtered("", "3")).remove(&0).unwrap();
+    assert_eq!(cell(&cause, "KRR#0", TAKEN_COL.key), &known(400_000), "own losses to the chosen cause only");
+    assert!(cause.table.position(&RowKey::from("MNN#1")).is_none(), "a country with no losses to the chosen causes is absent, never zero");
+    assert!(cause.table.column("cause:1").is_none() && cause.table.column("cause:3").is_some(), "only the chosen causes are drawn");
+    let stream = series(&campaign, reg, &filtered("", "3"));
+    assert_eq!(stream.at(0, part_key(0, TAKEN_PART)), Held::Value(400_000), "the dated lines count the chosen causes too");
+
+    let refused = states(&campaign, reg, &filtered("ten", "")).remove(&0).unwrap();
+    assert!(refused.missing.as_deref().is_some_and(|why| why.contains("not a list of region ids")), "{:?}", refused.missing);
+
+    let regions = states(&campaign, Registration::Chain(&REGIONS_DATASET), &REGIONS_DATASET.descriptor.instance(REGIONS_DATASET.descriptor.defaults()));
+    let listed: Vec<(String, String)> = views::choices::listed(&REGION_CHOICES, &regions[&0]).into_iter().map(|row| (row.key, row.label)).collect();
+    assert_eq!(listed, [("10".to_owned(), "Region 10".to_owned()), ("20".to_owned(), "Region 20".to_owned())], "every region the totals hold, named from the recording's facts");
+    assert!(regions[&5].missing.is_some(), "the hour without air loss totals is refused");
+    let causes = states(&campaign, Registration::Chain(&CAUSES_DATASET), &CAUSES_DATASET.descriptor.instance(CAUSES_DATASET.descriptor.defaults()));
+    let keys: Vec<String> = views::choices::listed(&CAUSE_CHOICES, &causes[&2]).into_iter().map(|row| row.key).collect();
+    assert_eq!(keys.len(), 4, "the four causes held at hour 2: {keys:?}");
+    assert!(views::choices::listed(&CAUSE_CHOICES, &causes[&2]).iter().any(|row| row.key == "9" && row.label == "Cause 9 (unproved)"));
+
+    for view in [&losses_view::LINES, &losses_view::BUTTERFLY, &losses_view::PAIRED, &losses_view::BREAKDOWN] {
+        assert_eq!(view.hosted(), Ok(()), "{}", view.id());
+        let options = view.options([("regions".to_owned(), OptionValue::Rows(vec![Arc::from("20"), Arc::from("10")])), ("causes".to_owned(), OptionValue::Rows(vec![Arc::from("3")]))]).unwrap();
+        let sources = view.sources(&options).unwrap();
+        assert_eq!((sources[0].params.get("regions"), sources[0].params.get("causes")), (Some("10,20"), Some("3")), "{} reads the chosen regions and causes", view.id());
+        let every = view.sources(&view.options([]).unwrap()).unwrap();
+        assert_eq!((every[0].params.get("regions"), every[0].params.get("causes")), (Some(""), Some("")), "{} counts every region and cause by default", view.id());
+    }
+}
+
 fn bar_cell<'m>(model: &'m widget_bars::BarsModel, key: &str, col: &str) -> &'m Cell {
     let row = model.rows.position(&RowKey::from(key)).unwrap_or_else(|| panic!("bar row {key} missing"));
     let col = model.rows.column(col).unwrap_or_else(|| panic!("bar column {col} missing"));
@@ -278,24 +321,20 @@ fn bar_keys(model: &widget_bars::BarsModel) -> Vec<&str> {
     model.rows.rows().iter().map(|r| r.key.as_str()).collect()
 }
 
-fn bars_population(state: &State) -> BarsPopulation {
-    let pop = dataset::rows::population(state);
-    BarsPopulation { refused: pop.refused, unplaced: pop.unplaced, breakdown: pop.breakdown }
-}
 
 #[test]
 fn losses_breakdown_view_stacks_own_losses_by_cause_and_keeps_unproved_and_unattributed_honest() {
     let view = &losses_view::BREAKDOWN;
     assert_eq!((view.kind, view.view, view.title, view.label, view.group, view.family), ("air-kills-losses", "breakdown", "Air kills & losses", "Loss causes", "Air", Family::Bars));
     assert_eq!(view.hosted(), Ok(()));
-    let Program::Bars(bind_fn) = view.program else { panic!("expected Program::Bars") };
+    let Program::Stamped(views::Stamped::Bars(project)) = view.program else { panic!("expected a stamped bars program") };
 
     let campaign = synthetic_losses_campaign();
     let by_hour = states(&campaign, Registration::Chain(&losses::DATASET), &LOSSES.instance(LOSSES.defaults()));
 
     let opts = view.options([]).unwrap();
     let h0 = &by_hour[&0];
-    let m0 = project_bars_population(&bind_fn(&opts), &h0.table, &bars_population(h0), 0).unwrap();
+    let m0 = project(&opts, h0, &dataset::rows::population(h0), &Beside::NONE, 0).unwrap();
     assert_eq!(m0.spec.0.form, Form::Stacked);
     assert_eq!(m0.spec.0.unit.as_deref(), Some("Aircraft"));
     assert_eq!(m0.spec.0.unranked, None);
@@ -305,22 +344,24 @@ fn losses_breakdown_view_stacks_own_losses_by_cause_and_keeps_unproved_and_unatt
     assert_eq!(bar_cell(&m0, "KRR#0", "part:cause:3"), &Cell::Value(Value::known(Fixed::new(400_000, 5).unwrap())));
 
     let h2 = &by_hour[&2];
-    let m2 = project_bars_population(&bind_fn(&opts), &h2.table, &bars_population(h2), 2).unwrap();
+    let m2 = project(&opts, h2, &dataset::rows::population(h2), &Beside::NONE, 2).unwrap();
     let col9 = m2.rows.column("part:cause:9").expect("unproved cause:9 column");
     assert_eq!(m2.rows.columns()[col9].label.as_ref(), "Cause 9 (unproved)");
     assert_eq!(bar_cell(&m2, "MNN#1", "part:cause:9"), &Cell::Value(Value::known(Fixed::new(150_000, 5).unwrap())));
 
     let h3 = &by_hour[&3];
-    let m3 = project_bars_population(&bind_fn(&opts), &h3.table, &bars_population(h3), 3).unwrap();
+    let m3 = project(&opts, h3, &dataset::rows::population(h3), &Beside::NONE, 3).unwrap();
     assert_eq!(m3.spec.0.unranked.as_deref(), Some(UNATTRIBUTED));
     assert!(matches!(bar_cell(&m3, "KRR#0", bars_col::WHOLE), Cell::Value(Value::Partial { bound: Bound::AtLeast, .. })));
 
     let only_opts = view
         .options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("MNN"), Arc::from("PQQ")]))])
         .unwrap();
-    let m_only = project_bars_population(&bind_fn(&only_opts), &h0.table, &bars_population(h0), 0).unwrap();
+    let m_only = project(&only_opts, h0, &dataset::rows::population(h0), &Beside::NONE, 0).unwrap();
     assert_eq!(bar_keys(&m_only), vec!["MNN#1", "PQQ"]);
     assert!(matches!(bar_cell(&m_only, "PQQ", bars_col::WHOLE), Cell::Value(Value::NotRecorded(_))));
+    assert_eq!(bar_cell(&m_only, "MNN#1", bars_col::ACTION).text().and_then(TextValue::text).map(|t| t.as_str()), Some(losses_view::DETAIL), "a country row with recorded losses opens its loss causes");
+    assert_eq!(bar_cell(&m_only, "PQQ", bars_col::ACTION), &Cell::Empty, "a country without recorded losses opens nothing");
 }
 
 #[test]

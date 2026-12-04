@@ -307,6 +307,14 @@ fn aces_view_projects_columns_sorts_by_since_warns_and_filters_by_country() {
     assert_eq!(filtered.rows().key(0).as_str(), "ace#101");
     let ace_col = filtered.column("ace").unwrap();
     assert!(matches!(filtered.rows().cell(0, ace_col), widget_table::TableCell::Who(who) if who.art.as_ref() == Some(&art::sprite("GFX_KRR_ace_Trell_Vorr", "KRR"))));
+
+    for (key, shown) in [("ace", true), ("country", true), ("wing", true), ("since", true), ("aircraft", false), ("status", false), ("killer", false)] {
+        assert_eq!(model.column(key).is_some(), shown, "the default columns are the ace, country, air wing and ace since; {key} is {}", if shown { "one" } else { "in the hover" });
+    }
+    let tips: Vec<&str> = filtered.rows().info(0).tips.iter().map(|line| &*line.label).collect();
+    for label in ["Aircraft", "Became an ace", "Status"] {
+        assert!(tips.contains(&label), "the hover gives {label}: {tips:?}");
+    }
 }
 
 #[test]

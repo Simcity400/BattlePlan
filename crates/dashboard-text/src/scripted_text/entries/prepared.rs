@@ -18,6 +18,7 @@ pub(super) struct PreparedInputs {
     equipment_groups: OnceLock<Result<content_reader_key_names::equipment::Groups, String>>,
     special_projects:
         OnceLock<Result<std::sync::Arc<content_reader_military::special_projects::Catalog>, String>>,
+    country_tags: OnceLock<Result<content_reader_key_names::country_tags::TagIndex, String>>,
     pub(super) dlcs: OnceLock<Result<BTreeSet<String>, String>>,
     pub(super) neighbors: OnceLock<Result<BTreeMap<u32, Vec<u32>>, String>>,
     pub(super) terrain: OnceLock<Option<content_reader_map::movement::MovementMap>>,
@@ -143,6 +144,14 @@ impl Environment {
 }
 
 impl PreparedContent for ScriptedContent {
+    fn country_tags(&self) -> Result<&content_reader_key_names::country_tags::TagIndex, &str> {
+        self.prepared_environment()?
+            .prepared
+            .country_tags
+            .get_or_init(|| content_reader_key_names::country_tags::country_tag_index(&self.layers.layers).map_err(|error| format!("common/country_tags is unreadable: {error}")))
+            .as_ref()
+            .map_err(String::as_str)
+    }
     fn surrender_limits(&self) -> Result<SurrenderLimits, &str> {
         self.prepared_environment()?.surrender_limits()
     }

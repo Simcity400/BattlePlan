@@ -7,6 +7,7 @@ use views::{Scope, Slice};
 use widget_core::{Body, TimeChip};
 
 use crate::cadence::{Cadence, Clock, cadence};
+use crate::live::Gap;
 
 pub type SourceId = usize;
 
@@ -173,6 +174,7 @@ pub enum Found {
     Reading { shows: i32, quality: Quality, content: Content },
     Nothing,
     Outside,
+    Gap(Gap),
     Failed(String),
     Damaged { chunk: timeline::Span, why: String, bake: u64 },
 }
@@ -221,6 +223,10 @@ impl Broken {
 
 fn blocking<'a>(broken: &'a [Broken], source: &'a Source, extent: Option<timeline::Span>, hour: i32) -> impl Iterator<Item = &'a Broken> + 'a {
     broken.iter().filter(move |b| b.blocks(source, extent, hour))
+}
+
+fn gapped(gap: &Gap) -> Body {
+    Body::NotRecorded { reason: Some(gap.reason.to_string()), span: Some(widget_core::body::Span { first: gap.first, last: gap.last }) }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -281,6 +287,7 @@ pub(crate) enum Answer {
     Reading(Reading),
     Nothing,
     Outside,
+    Gap(Gap),
     Failed(String),
     Damaged(Damage),
     Retried,
@@ -296,6 +303,7 @@ pub(crate) struct Answered {
 #[derive(Clone, Debug)]
 pub(crate) enum Verdict {
     Outside,
+    Gap(Gap),
     NotRecorded(Reading),
 }
 
@@ -413,6 +421,7 @@ impl Source {
         match answer.map(|a| &a.answer) {
             Some(Answer::Reading(r)) if r.is_exact() && !r.picture() => self.verdict = Some(Final { hour, generation, verdict: Verdict::NotRecorded(r.clone()) }),
             Some(Answer::Outside) => self.verdict = Some(Final { hour, generation, verdict: Verdict::Outside }),
+            Some(Answer::Gap(gap)) => self.verdict = Some(Final { hour, generation, verdict: Verdict::Gap(gap.clone()) }),
             Some(_) => {
                 self.verdict.take_if(|f| f.hour == hour && f.generation == generation);
             }
@@ -520,6 +529,7 @@ pub struct Engine {
     motion: Option<(f64, bool, f64)>,
     serials: u64,
     wanted: Wanted,
+    outside: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -642,6 +652,14 @@ impl Engine {
         }
     }
 
+    pub fn set_outside(&mut self, outside: bool) {
+        self.outside = outside;
+    }
+
+    pub fn outside(&self) -> bool {
+        self.outside
+    }
+
     pub fn set_extent(&mut self, extent: timeline::Span) {
         self.extent = Some(extent);
     }
@@ -729,6 +747,11 @@ impl Engine {
                     source.asked.push(Asked { hour: at, serial: self.serials, issued: source.revision, shown });
                     out.requests.push(Request { source: id, hour: at, generation: 0, serial: self.serials, window: source.scope.clone() });
                 }
+                continue;
+            }
+            if self.outside {
+                source.asked.clear();
+                source.ahead.clear();
                 continue;
             }
             let at = source.at(cadence.slot, cadence.hour);
@@ -839,7 +862,7 @@ impl Engine {
             None | Some(Answer::Retried | Answer::Nothing) => Err(Exact::Waiting(hour)),
             Some(Answer::Failed(why)) => Err(Exact::Failed(why.clone())),
             Some(Answer::Damaged(damage)) => Err(Exact::Failed(damage.named())),
-            Some(Answer::Outside) => Ok(false),
+            Some(Answer::Outside | Answer::Gap(_)) => Ok(false),
             Some(Answer::Reading(r)) if !r.is_exact() || r.generation != generation => Err(Exact::Waiting(hour)),
             Some(Answer::Reading(r)) => Ok(r.picture()),
         };
@@ -939,6 +962,7 @@ impl Engine {
             }
             Found::Nothing => Answer::Nothing,
             Found::Outside => Answer::Outside,
+            Found::Gap(gap) => Answer::Gap(gap),
             Found::Failed(why) => Answer::Failed(why),
             Found::Damaged { chunk, why, bake } => {
                 let damage = Damage { instance: source.instance.clone(), chunk };
@@ -1005,6 +1029,9 @@ impl Engine {
             generation: None,
             behind: false,
         };
+        if self.outside {
+            return Decision { body: Body::Unavailable { message: widget_core::missing::DASH.to_owned() }, chip: TimeChip::Reading { hour, spinner: false }, progress: None, waiting: None, generation: Some(generation), ..waiting };
+        }
         let broken = |failure: widget_core::body::Failure, waiting: &Decision| Decision { body: Body::Failed { failure, retry: widget_core::body::Retry::Local }, chip: TimeChip::Reading { hour, spinner: false }, progress: None, waiting: None, generation: Some(generation), ..waiting.clone() };
         if let Some(damage) = blocking(&self.broken, source, self.extent, hour).min_by_key(|b| b.damage.chunk.first()) {
             return broken(damage.failure(), &waiting);
@@ -1017,6 +1044,9 @@ impl Engine {
         match source.verdict_for(hour, generation) {
             Some(Verdict::Outside) => {
                 return Decision { body: Body::OutsideRecording { covers: None }, chip: TimeChip::Reading { hour, spinner: false }, progress: None, waiting: None, generation: Some(generation), ..waiting };
+            }
+            Some(Verdict::Gap(gap)) => {
+                return Decision { body: gapped(gap), chip: TimeChip::Live { playing }, progress: None, waiting: None, generation: Some(generation), ..waiting };
             }
             Some(Verdict::NotRecorded(r)) => {
                 let body = Body::NotRecorded { reason: r.content.missing(), span: None };
@@ -1079,10 +1109,12 @@ impl Engine {
             Some(Answer::Failed(why)) => return failed(widget_core::body::Failure { reason: Some(why.clone()), detail: why.clone() }),
             Some(Answer::Damaged(damage)) => return failed(self.failure(damage)),
             Some(Answer::Outside) => return dash(),
+            Some(Answer::Gap(gap)) => return settled(gapped(gap)),
             _ => {}
         }
         match source.verdict_for(hour, generation) {
             Some(Verdict::Outside) => return dash(),
+            Some(Verdict::Gap(gap)) => return settled(gapped(gap)),
             Some(Verdict::NotRecorded(r)) => return settled(Body::NotRecorded { reason: r.content.missing(), span: None }),
             None => {}
         }
@@ -1169,6 +1201,9 @@ impl Engine {
         match source.verdict_for(hour, 0) {
             Some(Verdict::Outside) => {
                 return base(hour, fixed_chip, Body::OutsideRecording { covers }, Some(0));
+            }
+            Some(Verdict::Gap(gap)) => {
+                return base(hour, fixed_chip, gapped(gap), Some(0));
             }
             Some(Verdict::NotRecorded(r)) => {
                 return base(hour, fixed_chip, Body::NotRecorded { reason: r.content.missing(), span: None }, Some(0));

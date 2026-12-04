@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use dataset::definitions::{Definitions, NOT_OPENED};
+use dataset::definitions::{Definitions, NOT_OPENED, ResearchFolder};
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, PAINT, Shape, Shown, State};
@@ -425,15 +425,33 @@ impl TechResolution {
     }
 }
 
+pub const FOLDERS_UNDECIDED: &str = "Whether these research folders show is decided by their availability triggers, which are not read here, so where each later folder stands is not recorded";
+
+struct Listed {
+    shown: Vec<(String, Option<usize>)>,
+    undecided: Vec<String>,
+}
+
+fn listed(list: Vec<ResearchFolder>) -> Listed {
+    let mut listed = Listed { shown: Vec::new(), undecided: Vec::new() };
+    for folder in list {
+        match folder.available {
+            Some(false) => {}
+            None => listed.undecided.push(folder.key),
+            Some(true) => {
+                let ordinal = listed.undecided.is_empty().then_some(listed.shown.len());
+                listed.shown.push((folder.key, ordinal));
+            }
+        }
+    }
+    listed
+}
+
 pub(crate) fn folder_ordinals(definitions: &Definitions) -> HashMap<String, usize> {
     let Ok(list) = definitions.research_folders() else {
         return HashMap::new();
     };
-    list.into_iter()
-        .filter(|f| f.available != Some(false))
-        .enumerate()
-        .map(|(ord, f)| (f.key, ord))
-        .collect()
+    listed(list).shown.into_iter().filter_map(|(key, ordinal)| Some((key, ordinal?))).collect()
 }
 
 pub(crate) fn resolve_technology(
@@ -538,19 +556,17 @@ impl Fold for ResearchFolders {
         self.populated = true;
         match self.definitions.research_folders() {
             Ok(list) => {
-                for (ord, folder) in list.into_iter().filter(|f| f.available != Some(false)).enumerate() {
-                    let row_id = u32::try_from(ord).unwrap_or(u32::MAX);
-                    self.shown.set(
-                        row_id,
-                        RowKey::new(folder.key.clone()),
-                        vec![
-                            Cell::Text(self.names.text(&folder.key)),
-                            Cell::Paint(Paint::Series((ord % 10) as u8)),
-                            Cell::Value(Value::known(Fixed::integer(ord as i128))),
-                        ],
-                    );
+                let listed = listed(list);
+                let undecided = (!listed.undecided.is_empty()).then(|| reason(&format!("{} ({}): {FOLDERS_UNDECIDED}", listed.undecided.join(", "), listed.undecided.len())));
+                for (at, (key, ordinal)) in listed.shown.into_iter().enumerate() {
+                    let row_id = u32::try_from(at).unwrap_or(u32::MAX);
+                    let (paint, ordinal) = match ordinal {
+                        Some(ord) => (Cell::Paint(Paint::Series((ord % 10) as u8)), Cell::Value(Value::known(Fixed::integer(ord as i128)))),
+                        None => (Cell::Empty, Cell::Value(Value::NotRecorded(undecided.clone().unwrap_or_else(|| reason(FOLDERS_UNDECIDED))))),
+                    };
+                    self.shown.set(row_id, RowKey::new(key.clone()), vec![Cell::Text(self.names.text(&key)), paint, ordinal]);
                 }
-                self.shown.populate(Population::default());
+                self.shown.populate(Population { refused: undecided, ..Population::default() });
             }
             Err(why) => {
                 self.shown.clear();

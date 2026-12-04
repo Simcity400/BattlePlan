@@ -4,7 +4,7 @@ use std::sync::Arc;
 use dataset::level::{Bucket, Held, RECORDED};
 use dataset::testing::{Campaign, recording, snapshot};
 use dataset::{Facts, Instance, Registration};
-use replay_data::rows::{AirForceTotalRow, Recorded as Cell, TableId};
+use replay_data::rows::{AirForceTotalRow, NavyTotalRow, Recorded as Cell, TableId};
 use timeline::Span;
 use views::{Base, Gain, Scope, Window};
 use widget_core::model::series::flag;
@@ -72,6 +72,40 @@ fn air_force() -> (Registration, Instance) {
     (registration, descriptor.instance(descriptor.defaults()))
 }
 
+const SHIPS_AT_THE_BOUND: i64 = i64::MAX / 100_000;
+
+fn navies() -> Campaign {
+    let recorded = recording(2, |synthetic, ordinal| {
+        let hour = i32::try_from(ordinal).unwrap();
+        if DARK.contains(&hour) {
+            return;
+        }
+        let mut rows = vec![
+            NavyTotalRow { slot: 0, roster_ships: Cell::Value(i64::from((hour * 7) % 50)), ..Default::default() },
+            NavyTotalRow { slot: 1, roster_ships: Cell::Value(i64::from(hour / 24)), ..Default::default() },
+            NavyTotalRow { slot: 3, roster_ships: if hour % 37 < 5 { Cell::NotRecorded } else { Cell::Value(i64::from(hour / 10)) }, ..Default::default() },
+            NavyTotalRow { slot: 4, roster_ships: Cell::Value(SHIPS_AT_THE_BOUND - i64::from(hour % 3)), ..Default::default() },
+        ];
+        if (hour / 100) % 3 != 1 {
+            rows.push(NavyTotalRow { slot: 2, roster_ships: Cell::Value(i64::from(hour % 13)), ..Default::default() });
+        }
+        snapshot(synthetic, TableId::NavyTotals, &rows);
+    });
+    Campaign { facts: Facts::default(), recording: recorded, stretches: vec![(0, 0, 899), (0, 960, HOURS - 1)], span: Span::new(0, HOURS - 1).unwrap(), witnessed: BTreeMap::new() }
+}
+
+fn navy() -> (Registration, Instance) {
+    let registration = Registration::Stream(&native_world::navy::DATASET);
+    let descriptor = registration.descriptor();
+    (registration, descriptor.instance(descriptor.defaults()))
+}
+
+type Charting = (fn() -> Campaign, (Registration, Instance), &'static views::series::Look);
+
+fn charted_series() -> [Charting; 2] {
+    [(air_forces, air_force(), &native_world::lines::AIR_FORCE), (navies, navy(), &native_world::lines::NAVY)]
+}
+
 fn shown(buckets: &BTreeMap<u64, Bucket>) -> BTreeMap<u64, Bucket> {
     buckets.iter().filter(|(_, bucket)| bucket.sum.flags & !(flag::ABSENT | flag::BREAK_BEFORE | flag::BREAK_AFTER) != 0).map(|(key, bucket)| (*key, bucket.clone())).collect()
 }
@@ -82,8 +116,13 @@ fn scope(px: u32, trailing: Option<u32>, zoom: Option<(i32, i32)>) -> Scope {
 
 #[test]
 fn a_chart_window_from_the_pyramid_equals_the_window_from_levels() {
-    let campaign = air_forces();
-    let (registration, instance) = air_force();
+    for (campaign_of, (registration, instance), look) in charted_series() {
+        a_chart_window_equals_the_window_from_levels(campaign_of, registration, &instance, look);
+    }
+}
+
+fn a_chart_window_equals_the_window_from_levels(campaign_of: fn() -> Campaign, registration: Registration, instance: &Instance, look: &views::series::Look) {
+    let campaign = campaign_of();
     let span = campaign.span;
     let live = Live::new(Arc::new(Held1(campaign)), catalogue::dataset, catalogue::recorded_series);
     let asked = [
@@ -104,10 +143,10 @@ fn a_chart_window_from_the_pyramid_equals_the_window_from_levels() {
         (scope(50, Some(300), None), 1_200),
         (scope(40, None, Some((100, 700))), HOURS - 1),
     ];
-    let campaign = air_forces();
+    let campaign = campaign_of();
     for (scope, hour) in asked {
         let (first, last, shift) = crate::windows::shape(span, &scope, hour);
-        let baked = bake::testing::chart(&campaign, registration, &instance, first, last, shift);
+        let baked = bake::testing::chart(&campaign, registration, instance, first, last, shift);
         let ask = WindowAsk { instance: instance.clone(), at: live.at(hour), scope: scope.clone() };
         let answer = match live.windows(&[ask], &Generation::new(2)).remove(0) {
             Ok(answer) => answer,
@@ -129,8 +168,8 @@ fn a_chart_window_from_the_pyramid_equals_the_window_from_levels() {
         assert_eq!(gains, levels, "{scope:?} at hour {hour}: the open bucket's hours");
         let fresh = views::Slice { window: Window::new(Base::Series(Box::new(baked)), first, last, levels), through: last };
         for lines in [views::series::Lines::default(), top(2)] {
-            let moved = views::series::chart(&native_world::lines::AIR_FORCE, &lines, &answer.slice, last).map(|model| (*model).clone());
-            let made = views::series::chart(&native_world::lines::AIR_FORCE, &lines, &fresh, last).map(|model| (*model).clone());
+            let moved = views::series::chart(look, &lines, &answer.slice, last).map(|model| (*model).clone());
+            let made = views::series::chart(look, &lines, &fresh, last).map(|model| (*model).clone());
             assert_eq!(moved, made, "{scope:?} at hour {hour}: a chart moved here through the asks before draws what a chart made fresh at this window draws");
         }
     }
@@ -158,10 +197,15 @@ fn a_window_bucket_says_which_hours_were_recorded_dark_and_between_sessions() {
 
 #[test]
 fn a_series_hour_is_read_live_and_equals_the_baked_hour() {
-    let campaign = air_forces();
-    let (registration, instance) = air_force();
+    for (campaign_of, (registration, instance), _) in charted_series() {
+        a_series_hour_equals_the_baked_hour(campaign_of, registration, instance);
+    }
+}
+
+fn a_series_hour_equals_the_baked_hour(campaign_of: fn() -> Campaign, registration: Registration, instance: Instance) {
+    let campaign = campaign_of();
     let baked = bake::testing::series(&campaign, registration, &instance);
-    let live = Live::new(Arc::new(Held1(air_forces())), catalogue::dataset, catalogue::recorded_series);
+    let live = Live::new(Arc::new(Held1(campaign_of())), catalogue::dataset, catalogue::recorded_series);
     for hour in [0, 1, 36, 37, 300, 400, 403, 406, 699, 700, 899, 960, 1_200, HOURS - 1] {
         let mut expected: BTreeMap<u64, Held> = baked.keys(hour).clone();
         expected.insert(RECORDED, baked.dark(hour).cloned().map_or(Held::Value(1), Held::Dark));
@@ -209,15 +253,37 @@ static AIR_FORCE_LINES: views::View = views::View {
     program: views::Program::TimeChart(views::Stepping { project: air_force_lines, step: air_force_step, trailing: |_| None }),
 };
 
-#[test]
-fn a_live_chart_dragged_over_hours_it_holds_projects_no_row_again_and_new_hours_cost_their_rows() {
+const RECENT: &[views::OptionSpec] = &[views::common::TOP, views::common::FOLLOW, views::common::COUNTRIES, views::chart::follow(true), views::chart::days(14), views::chart::END_LABELS, views::chart::FROM, views::chart::TO, views::chart::LOG];
+
+static AIR_FORCE_RECENT: views::View = views::View {
+    kind: "air-force-size",
+    view: "dragged-recent",
+    title: "Air force size",
+    group: "Air",
+    label: "Lines",
+    family: views::Family::TimeChart,
+    reads: &[views::Read { dataset: &native_world::air_force::AIR_FORCE, params: &[] }],
+    options: RECENT,
+    choose: None,
+    program: views::Program::TimeChart(views::Stepping { project: air_force_lines, step: air_force_step, trailing: views::chart::trailing }),
+};
+
+const KEYED: u64 = 7;
+
+struct Dragged {
+    rows: u64,
+    kept: usize,
+    buckets: i64,
+}
+
+fn dragged(view: &'static views::View, hours: &[i32]) -> Vec<Dragged> {
     let tokens = scene_style::Tokens::resolve(scene_style::Theme::built_in(scene_style::Mode::Dark), scene_style::Scale::ONE);
     let styles = scene_style::FamilyStyles::at(scene_style::Scale::ONE);
     let text = widget_core::testing::MonoMeasure { em: 0.55 };
     let cx = widget_core::Ctx::new(&tokens, &styles, &text, 0);
     let live = Live::new(Arc::new(Held1(air_forces())), catalogue::dataset, catalogue::recorded_series);
-    let options = AIR_FORCE_LINES.options(Vec::new()).unwrap();
-    let placement = crate::page::Placement { key: 0, view: &AIR_FORCE_LINES, options: options.clone(), rect: scene_marks::Rect::new(0.0, 0.0, 160.0, 300.0) };
+    let options = view.options(Vec::new()).unwrap();
+    let placement = crate::page::Placement { key: 0, view, options: options.clone(), rect: scene_marks::Rect::new(0.0, 0.0, 160.0, 300.0) };
     let mut page = crate::page::Page::new(vec![placement], Span::new(0, HOURS - 1).unwrap()).unwrap();
     let mut generation = 0;
     let mut drag = |hour: i32| {
@@ -235,15 +301,45 @@ fn a_live_chart_dragged_over_hours_it_holds_projects_no_row_again_and_new_hours_
         let answer = fresh.windows(&[WindowAsk { instance: asks[0].0.clone(), at: fresh.at(hour), scope: asks[0].1.window.clone().unwrap() }], &Generation::default()).remove(0).expect("a fresh window");
         let made = air_force_lines(&options, &answer.slice, &views::Beside::NONE, hour).map(|model| (*model).clone());
         assert_eq!(Ok(shown), made, "at hour {hour}: the dragged chart draws what a chart made fresh at this window draws");
-        stats.rows_projected
+        let (first, last, shift) = crate::windows::shape(Span::new(0, HOURS - 1).unwrap(), asks[0].1.window.as_ref().unwrap(), hour);
+        Dragged { rows: stats.rows_projected, kept: live.kept_held(), buckets: dataset::level::bucket_of(last, shift) - dataset::level::bucket_of(first, shift) }
     };
-    let keyed = 7;
-    assert!(drag(1_005) > 0, "the first picture reads its window");
-    assert_eq!(drag(1_004), 0, "back over hours the chart holds: no row is projected again");
-    assert_eq!(drag(1_005), 0, "forward over hours the chart holds: no row is projected again");
-    assert_eq!(drag(1_007), 0, "forward into two hours of the open bucket, where the lines shown do not change: the chart steps through their changes and projects nothing");
-    let entered = drag(1_040);
-    assert!(entered <= (1_040 - 1_007) * keyed, "forward into a new bucket: {entered} rows, at most the hours entered times the lines and the coverage");
-    let entered = drag(990);
-    assert!(entered <= (990 - 976 + 2) * keyed, "back into a bucket the chart held only as a summary: {entered} rows, at most its hours to the pointer times the lines and the coverage");
+    hours.iter().map(|&hour| drag(hour)).collect()
+}
+
+#[test]
+fn a_live_chart_dragged_over_hours_it_holds_projects_no_row_again_and_new_hours_cost_their_rows() {
+    let rows: Vec<u64> = dragged(&AIR_FORCE_LINES, &[1_005, 1_004, 1_005, 1_007, 1_040, 990]).iter().map(|step| step.rows).collect();
+    assert!(rows[0] > 0, "the first picture reads its window");
+    assert_eq!(rows[1], 0, "back over hours the chart holds: no row is projected again");
+    assert_eq!(rows[2], 0, "forward over hours the chart holds: no row is projected again");
+    assert_eq!(rows[3], 0, "forward into two hours of the open bucket, where the lines shown do not change: the chart steps through their changes and projects nothing");
+    assert!(rows[4] <= (1_040 - 1_007) * KEYED, "forward into a new bucket: {} rows, at most the hours entered times the lines and the coverage", rows[4]);
+    assert!(rows[5] <= (990 - 976 + 2) * KEYED, "back into a bucket the chart held only as a summary: {} rows, at most its hours to the pointer times the lines and the coverage", rows[5]);
+}
+
+#[test]
+fn a_live_chart_in_a_recent_window_dragged_over_hours_costs_only_the_hours_its_window_enters() {
+    let hours = [1_005, 1_004, 1_005, 1_007, 1_040, 990];
+    let rows: Vec<u64> = dragged(&AIR_FORCE_RECENT, &hours).iter().map(|step| step.rows).collect();
+    assert!(rows[0] > 0, "the first picture reads its window");
+    for (at, pair) in hours.windows(2).enumerate() {
+        let moved = u64::from((pair[1] - pair[0]).unsigned_abs());
+        assert!(rows[at + 1] <= (moved + 2) * KEYED, "from hour {} to {}: {} rows, at most the hours the window enters at its two ends times the lines and the coverage", pair[0], pair[1], rows[at + 1]);
+    }
+}
+
+#[test]
+fn a_recent_window_played_across_the_campaign_keeps_the_buckets_of_its_window_not_of_the_hours_played() {
+    let hours: Vec<i32> = (400..HOURS).step_by(6).collect();
+    let steps = dragged(&AIR_FORCE_RECENT, &hours);
+    let lines = 6 + 1;
+    for (hour, step) in hours.iter().zip(&steps) {
+        let bound = usize::try_from(2 * step.buckets.max(1)).unwrap() * (2 * lines + 1);
+        println!("hour {hour}: kept {} cells for a window of {} buckets (bound {bound})", step.kept, step.buckets);
+        assert!(step.kept <= bound, "at hour {hour}: the recent chart keeps {} cells, more than {bound} for its window of {} buckets kept twice over its {lines} lines", step.kept, step.buckets);
+    }
+    let (early, late) = (&steps[steps.len() / 4], &steps[steps.len() - 1]);
+    assert_eq!(early.buckets, late.buckets, "a recent window keeps its width");
+    assert!(late.kept <= early.kept + usize::try_from(late.buckets).unwrap() * lines, "after {} hours more played the recent chart keeps {} cells against {}: what it keeps does not grow with the hours played", hours[hours.len() - 1] - hours[steps.len() / 4], late.kept, early.kept);
 }

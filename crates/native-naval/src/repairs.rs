@@ -7,7 +7,7 @@ use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape, Shown, State};
 use replay_data::rows::TableId;
 use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Fixed, Format, Text, TextValue, Value};
+use widget_core::{Fixed, Format, NumberFormat, Text, TextValue, Value};
 
 use crate::ports::{self, Places};
 use crate::ships;
@@ -22,11 +22,28 @@ pub const DOCKYARDS: ColumnSpec = ColumnSpec::new("dockyards", CellKind::Value, 
 pub const LIMIT: ColumnSpec = ColumnSpec::new("limit", CellKind::Value, "On the country's row, the most dockyards it allows to repair; empty elsewhere").label("Repair limit").unit("dockyards");
 pub const WAITING: ColumnSpec = ColumnSpec::new("waiting", CellKind::Value, "On a port's row, the ships queued there (a ship queued twice counts twice); on the country's row, the distinct ships queued at its ports; empty on a ship's row").label("Ships waiting").unit("ships");
 
-pub const COLUMNS: [ColumnSpec; 9] = [COUNTRY, PARENT, NAME, ART, STRENGTH, PRIORITY, DOCKYARDS, LIMIT, WAITING];
+pub const COLUMNS: [ColumnSpec; 16] = [
+    COUNTRY,
+    PARENT,
+    NAME,
+    ART,
+    STRENGTH,
+    PRIORITY,
+    DOCKYARDS,
+    LIMIT,
+    WAITING,
+    ships::SOURCE,
+    ships::HULL,
+    ships::MAXIMUM,
+    ships::DESIGN,
+    ships::CLASS,
+    ships::TASK_FORCE,
+    ships::POLICY,
+];
 
 pub static REPAIRS: Descriptor = Descriptor {
     name: "naval.repairs",
-    version: 1,
+    version: 2,
     title: "Dockyards and repairs",
     shape: Shape::Table,
     key: "TAG#slot for a country with a port under repair, TAG#slot/p<province> for each of its ports with a repair order or queue, and TAG#slot/p<province>/q<ordinal> for each ship queued there",
@@ -34,10 +51,11 @@ pub static REPAIRS: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused, naming why, while NavalBases or CountryLinks is not complete or who holds each tag is not known. While NavalRepairBases is not complete a port's priority and dockyards are not recorded and only ports with a queue are listed; while NavalRepairQueue is not complete the ships waiting are not recorded, no ship rows are listed and only ports with a repair order are; the table says why. A port the game gives no name the recording can resolve is not recorded with the reason; a ship not recorded, or without its maximum strength, has its strength not recorded; a ship with no recorded name shows its design's name, partial with the reason. A port whose country has no recorded link, or no slot holds it, is counted as not placed",
+    missing: "The hour is refused, naming why, while NavalBases or CountryLinks is not complete or who holds each tag is not known. While NavalRepairBases is not complete a port's priority and dockyards are not recorded and only ports with a queue are listed; while NavalRepairQueue is not complete the ships waiting are not recorded, no ship rows are listed and only ports with a repair order are; the table says why. A port the game gives no name the recording can resolve is not recorded with the reason; a ship not recorded, or without its maximum strength, has its strength not recorded; a ship with no recorded name shows its design's name, partial with the reason. A ship's class, task force or repair policy, and a port's repair policy, that the recording does not hold or name is not recorded. A port whose country has no recorded link, or no slot holds it, is counted as not placed",
 };
 
 const DESIGNS: usize = 2;
+const LEXICAL: usize = DESIGNS + 1;
 const LINKS: usize = DESIGNS + 3;
 const SHIPS: usize = DESIGNS + designs::INPUTS.len();
 const PLACES: usize = SHIPS + ships::INPUTS.len();
@@ -65,6 +83,8 @@ pub static DATASET: Dataset = Dataset {
         designs::INPUTS[11],
         ships::INPUTS[0],
         ships::INPUTS[1],
+        ships::INPUTS[2],
+        ships::INPUTS[3],
         ports::INPUTS[0],
         ports::INPUTS[1],
         ports::INPUTS[2],
@@ -83,6 +103,7 @@ pub const UNPLACED: &str = "Some repair ports are not listed: their country has 
 pub const ON_PORT: &str = "Shown on the port";
 pub const ON_SHIP: &str = "Shown on each ship";
 pub const NO_ORDER: &str = "This port has no repair order at this hour";
+pub const NO_PRIORITY: &str = "Repair priority not recorded";
 pub const NO_COUNTRY_ROW: &str = "The country's repair dockyards are not recorded at this hour";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -104,6 +125,8 @@ pub struct Repairs {
     limit: usize,
     used: usize,
     waiting: Vec<u64>,
+    forces: Vec<u64>,
+    names: Arc<dataset::Names>,
     seen: u64,
     refused: bool,
 }
@@ -134,14 +157,15 @@ impl Repairs {
     pub fn new(names: Arc<dataset::Names>, definitions: Arc<dataset::definitions::Definitions>) -> Self {
         let columns = COLUMNS.iter().map(|c| match c.key {
             "strength" => Column::new(c.key, c.label).format(Format::Progress),
+            "hull" | "maximum" => Column::new(c.key, c.label).format(Format::Number(NumberFormat::new(2))),
             _ if matches!(c.kind, CellKind::Value) => Column::new(c.key, c.label).format(Format::Integer),
             _ => Column::new(c.key, c.label),
         });
         Self {
             shown: Shown::new(columns.collect()),
             designs: Designs::new(Arc::clone(&names), Arc::clone(&definitions), DESIGNS),
-            ships: ships::Look::new(SHIPS),
-            places: Places::new(names, definitions, PLACES),
+            ships: ships::Look::new(SHIPS, LEXICAL, Arc::clone(&names)),
+            places: Places::new(Arc::clone(&names), definitions, PLACES),
             owner: fold::column(TableId::NavalBases, "country"),
             priority: fold::column(TableId::NavalRepairBases, "priority"),
             allocated: fold::column(TableId::NavalRepairBases, "allocated_dockyards"),
@@ -149,6 +173,8 @@ impl Repairs {
             limit: fold::column(TableId::NavalRepairCountries, "max_allowed_dockyards_to_repair"),
             used: fold::column(TableId::NavalRepairCountries, "num_used_dockyards"),
             waiting: Vec::new(),
+            forces: Vec::new(),
+            names,
             seen: u64::MAX,
             refused: false,
         }
@@ -157,6 +183,7 @@ impl Repairs {
     fn refuse(&mut self, why: &str) {
         self.shown.clear();
         self.waiting.clear();
+        self.forces.clear();
         self.designs.forget();
         self.places.forget();
         self.shown.populate(Population::default());
@@ -216,6 +243,7 @@ impl Repairs {
         let by_slot = self.country_rows(at, held, &countries);
         let mut rows: BTreeMap<Id, (RowKey, Vec<Cell>)> = BTreeMap::new();
         let mut waiting: BTreeSet<u64> = BTreeSet::new();
+        let mut forces: BTreeSet<u64> = BTreeSet::new();
         let mut per_slot: BTreeMap<u32, BTreeSet<u64>> = BTreeMap::new();
         for (&province, port) in &ports {
             let Some(country) = held.country(port.slot) else { continue };
@@ -223,23 +251,30 @@ impl Repairs {
             let owner = country.key.as_str().to_owned();
             let key = format!("{owner}/p{province}");
             let name = self.places.port(at, held, &self.designs, province);
-            let (priority, dockyards) = match port.repair {
-                Some(row) => (integer(repairs.number(self.priority, row), "Repair priority not recorded"), integer(repairs.number(self.allocated, row), "Dockyards repairing not recorded")),
-                None if repairs.complete() => (Value::NotRecorded(reason(NO_ORDER)), Value::NotRecorded(reason(NO_ORDER))),
+            let (priority, dockyards, policy) = match port.repair {
+                Some(row) => {
+                    let raw = repairs.number(self.priority, row);
+                    (integer(raw, NO_PRIORITY), integer(repairs.number(self.allocated, row), "Dockyards repairing not recorded"), ships::port_policy(&self.names, raw, NO_PRIORITY))
+                }
+                None if repairs.complete() => (Value::NotRecorded(reason(NO_ORDER)), Value::NotRecorded(reason(NO_ORDER)), TextValue::NotRecorded(reason(NO_ORDER))),
                 None => {
                     let why = repairs.refusal(TableId::NavalRepairBases);
-                    (Value::NotRecorded(reason(&why)), Value::NotRecorded(reason(&why)))
+                    (Value::NotRecorded(reason(&why)), Value::NotRecorded(reason(&why)), TextValue::NotRecorded(reason(&why)))
                 }
             };
             let queued = if queue.complete() { count(port.queue.len()) } else { Value::NotRecorded(reason(&queue.refusal(TableId::NavalRepairQueue))) };
-            let cells = vec![tag.clone(), Cell::Empty, Cell::Text(name), Cell::Empty, not_applicable(ON_SHIP), Cell::Value(priority), Cell::Value(dockyards), Cell::Empty, Cell::Value(queued)];
+            let mut cells = vec![tag.clone(), Cell::Empty, Cell::Text(name), Cell::Empty, not_applicable(ON_SHIP), Cell::Value(priority), Cell::Value(dockyards), Cell::Empty, Cell::Value(queued)];
+            cells.extend(std::iter::repeat_n(Cell::Empty, ships::COLUMNS.len() - 1));
+            cells.push(Cell::Text(policy));
             rows.insert(Id::Port(province), (RowKey::new(key.clone()), cells));
             let distinct = per_slot.entry(port.slot).or_default();
             for &(ordinal, ship) in &port.queue {
                 waiting.insert(ship);
                 distinct.insert(ship);
                 let found = self.ships.ship(at, held, &mut self.designs, ship);
-                let cells = vec![tag.clone(), key_text(&key), Cell::Text(found.name), found.art, Cell::Value(found.strength), not_applicable(ON_PORT), not_applicable(ON_PORT), Cell::Empty, Cell::Empty];
+                forces.extend(found.force);
+                let mut cells = vec![tag.clone(), key_text(&key), Cell::Text(found.name.clone()), found.art.clone(), Cell::Value(found.strength.clone()), not_applicable(ON_PORT), not_applicable(ON_PORT), Cell::Empty, Cell::Empty];
+                cells.extend(found.cells());
                 rows.insert(Id::Ship(province, ordinal), (RowKey::new(format!("{key}/q{ordinal}")), cells));
             }
         }
@@ -254,7 +289,8 @@ impl Repairs {
                 }
             };
             let queued = if queue.complete() { count(distinct.len()) } else { Value::NotRecorded(reason(&queue.refusal(TableId::NavalRepairQueue))) };
-            let cells = vec![country.cells[3].clone(), Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Value(used), Cell::Value(limit), Cell::Value(queued)];
+            let mut cells = vec![country.cells[3].clone(), Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Value(used), Cell::Value(limit), Cell::Value(queued)];
+            cells.extend(std::iter::repeat_n(Cell::Empty, ships::COLUMNS.len()));
             rows.insert(Id::Country(slot), (country.key.clone(), cells));
         }
         let stale: Vec<Id> = self.shown.ids().filter(|id| !rows.contains_key(id)).collect();
@@ -265,6 +301,7 @@ impl Repairs {
             self.shown.set(id, key, cells);
         }
         self.waiting = waiting.into_iter().collect();
+        self.forces = forces.into_iter().collect();
         let mut why: Vec<String> = Vec::new();
         if unplaced > 0 {
             why.push(UNPLACED.to_owned());
@@ -308,7 +345,7 @@ impl Fold for Repairs {
         if structural {
             self.places.forget();
         }
-        let all = structural || !designs.variants.is_empty() || self.ships.changed(at, &self.waiting);
+        let all = structural || !designs.variants.is_empty() || self.ships.changed(at, &self.waiting, &self.forces);
         if self.refused {
             self.shown.refuse(None);
             self.refused = false;
