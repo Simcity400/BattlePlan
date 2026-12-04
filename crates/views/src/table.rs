@@ -15,6 +15,7 @@ pub enum Shown {
     Text(&'static str),
     Date(&'static str),
     Track(&'static str),
+    OutOf { value: &'static str, of: &'static str, label: &'static str },
     Who { name: &'static str, art: &'static str },
     Sorted { shown: &'static Shown, by: &'static str },
 }
@@ -44,6 +45,7 @@ enum Column {
     Text(usize, Col<kind::Text>),
     Date(usize, Col<kind::Date>),
     Track(usize, Col<kind::Figure>),
+    OutOf(usize, usize, Col<kind::Figure>),
     Who(usize, Option<usize>, Col<kind::Who>),
     Key(usize, Col<kind::Figure>),
 }
@@ -51,7 +53,7 @@ enum Column {
 impl Column {
     fn key(&self, t: &Table) -> String {
         let at = match self {
-            Column::Figure(c, _) | Column::Text(c, _) | Column::Date(c, _) | Column::Track(c, _) | Column::Who(c, _, _) | Column::Key(c, _) => *c,
+            Column::Figure(c, _) | Column::Text(c, _) | Column::Date(c, _) | Column::Track(c, _) | Column::OutOf(c, _, _) | Column::Who(c, _, _) | Column::Key(c, _) => *c,
         };
         t.columns()[at].key.to_string()
     }
@@ -179,6 +181,11 @@ fn built(look: &TableLook, link: Option<&Link>, tips: &[&str], options: &Options
                 let spec = &t.columns()[c];
                 columns.push(Column::Track(c, keyed(b.figure_as(&spec.key, &spec.label, spec.format.clone(), Kind::Track).absent(absent.clone()), key)));
             }
+            Shown::OutOf { value, of, label } => {
+                let (c, o) = (column(value)?, column(of)?);
+                let spec = &t.columns()[c];
+                columns.push(Column::OutOf(c, o, keyed(b.figure_as(&spec.key, label, spec.format.clone(), Kind::OutOf).absent(absent.clone()), key)));
+            }
             Shown::Who { name, art } => {
                 let c = column(name)?;
                 let spec = &t.columns()[c];
@@ -192,7 +199,7 @@ fn built(look: &TableLook, link: Option<&Link>, tips: &[&str], options: &Options
             Some(Column::Figure(_, id)) => b.sort(*id, direction),
             Some(Column::Text(_, id)) => b.sort(*id, direction),
             Some(Column::Date(_, id)) => b.sort(*id, direction),
-            Some(Column::Track(_, id)) => b.sort(*id, direction),
+            Some(Column::Track(_, id) | Column::OutOf(_, _, id)) => b.sort(*id, direction),
             Some(Column::Who(_, _, id)) => b.sort(*id, direction),
             Some(Column::Key(..)) | None => return Err(look.missing.to_owned()),
         };
@@ -230,6 +237,10 @@ fn built(look: &TableLook, link: Option<&Link>, tips: &[&str], options: &Options
                 Column::Text(at, id) => r.text(*id, text(t, i, Some(*at)).unwrap_or_else(|| TextValue::NotRecorded(absent.clone()))),
                 Column::Date(at, id) => r.date(*id, t.cell(i, *at).value().cloned().unwrap_or_else(|| Value::NotRecorded(absent.clone()))),
                 Column::Track(at, id) => r.figure(*id, filled(t.cell(i, *at).value().unwrap_or(&Value::NotRecorded(absent.clone())))),
+                Column::OutOf(at, of, id) => {
+                    let figure = |at: usize| t.cell(i, at).value().cloned().unwrap_or_else(|| Value::NotRecorded(absent.clone()));
+                    r.figure(*id, Figure::of(figure(*at)).out_of(figure(*of)))
+                }
                 Column::Who(at, art, id) => r.who(*id, who(t, i, Some(*at), None, *art)),
             };
         }
@@ -248,7 +259,7 @@ fn built(look: &TableLook, link: Option<&Link>, tips: &[&str], options: &Options
         let mut r = b.row(tag).who(first, Who::new(TextValue::from_option(Some(&**tag), none.clone())));
         for c in &columns {
             r = match c {
-                Column::Figure(_, id) | Column::Key(_, id) | Column::Track(_, id) => r.value(*id, Value::NotRecorded(none.clone())),
+                Column::Figure(_, id) | Column::Key(_, id) | Column::Track(_, id) | Column::OutOf(_, _, id) => r.value(*id, Value::NotRecorded(none.clone())),
                 Column::Text(_, id) => r.text(*id, TextValue::NotRecorded(none.clone())),
                 Column::Date(_, id) => r.date(*id, Value::NotRecorded(none.clone())),
                 Column::Who(_, _, id) => r.who(*id, Who::new(TextValue::NotRecorded(none.clone()))),
