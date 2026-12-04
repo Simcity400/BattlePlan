@@ -603,6 +603,31 @@ fn bombing_damage_continues_after_a_stop_to_the_same_bytes_in_the_case_of_covera
 }
 
 #[test]
+fn a_general_s_career_continues_after_a_stop_to_the_same_bytes_in_the_case_of_coverage_seed_2026324732282333667() {
+    use dataset::testing::Coverage::{NotRecorded, Truncated, Unavailable};
+    let mut hours = recorded_hours(10);
+    hours[1].coverage[6] = Truncated;
+    hours[3] = HourPlan::recorded(vec![Op::Total { slot: 1, battalions: Some(Some(14)) }]);
+    hours[3].coverage[0] = Unavailable;
+    hours[3].coverage[1] = Truncated;
+    hours[4] = HourPlan::recorded(vec![Op::Factories { slot: 0, military: Some(1) }]);
+    hours[4].coverage[5] = Truncated;
+    hours[4].coverage[6] = Truncated;
+    hours[5] = HourPlan::recorded(vec![Op::Subject { overlord: 2, subject: 1, on: false }]);
+    hours[5].coverage[4] = Unavailable;
+    hours[6] = HourPlan::recorded(vec![Op::SubjectRenew { overlord: 1, subject: 4, back: 24 }]);
+    hours[6].coverage[1] = NotRecorded;
+    hours[7] = HourPlan::recorded(vec![Op::Twin { slot: 0, on: true }]);
+    hours[7].coverage[6] = Unavailable;
+    hours[8].coverage[0] = Unavailable;
+    hours[8].coverage[2] = Unavailable;
+    hours[8].coverage[4] = Unavailable;
+    hours[9].coverage[6] = NotRecorded;
+    let plan = Plan { start: 14, begin: Begin::Held, content: None, runs: vec![RunPlan { after: 0, tags: [0, 0, 0], tokens: [0, 0], hours }] };
+    stopped_and_loaded(&plan, 2_026_324_732_282_333_667, 9).unwrap_or_else(|why| panic!("{why}"));
+}
+
+#[test]
 fn faction_rules_name_when_a_programme_began_as_today_s_fold_names_it_in_the_case_of_coverage_seed_8262026864292862574() {
     let plan = Plan { start: 7, begin: Begin::Held, content: Some(Content { renamed: 0, unknown: Some(32) }), runs: vec![RunPlan::new(recorded_hours(7))] };
     check(&record(&plan, &covering(8_262_026_864_292_862_574), None, None)).unwrap_or_else(|why| panic!("{why}"));

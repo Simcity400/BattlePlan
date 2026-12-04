@@ -779,6 +779,7 @@ impl LeaderCareerFold {
         self.listed_training.clear();
         self.reads.clear();
         self.by_token.clear();
+        self.keyed.clear();
         self.shown.populate(Population::default());
         self.shown.refuse(Some(Arc::from(why)));
         self.refused = true;
