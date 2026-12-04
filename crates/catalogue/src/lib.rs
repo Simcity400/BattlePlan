@@ -37,7 +37,7 @@ pub fn dataset(name: &str) -> Option<Registration> {
 pub fn recorded_series(instance: &Instance) -> Option<CountrySeries> {
     match instance.name() {
         name if name == native_world::air_force::AIR_FORCE.name => Some(native_world::air_force::series_for(instance)),
-        name if name == native_world::navy::NAVY.name => Some(native_world::navy::SERIES),
+        name if name == native_world::navy::NAVY.name => Some(native_world::navy::series_for(instance)),
         name if name == native_world::territory::TERRITORY.name => Some(native_world::territory::series_for(instance)),
         name if name == native_world::political_power::POLITICAL_POWER.name => Some(native_world::political_power::SERIES),
         name if name == native_world::nuclear::NUCLEAR.name => Some(native_world::nuclear::SERIES),

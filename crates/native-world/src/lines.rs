@@ -58,9 +58,33 @@ pub static AIR_FORCE_LINES: View = View {
     program: Program::TimeChart(Stepping { project: air_force, step: air_force_step, trailing: |_| None }),
 };
 
-pub const NAVY: Look = Look { measure: "Ships", format: Format::Integer, decimals: 0, step: true, absent: crate::navy::ABSENT };
+pub const NAVY: Look = Look { measure: "Number of ships", format: Format::Integer, decimals: crate::navy::DECIMALS, step: true, absent: crate::navy::ABSENT };
+pub const NAVY_STRENGTH: Look = Look { measure: "Current hull strength (HP)", format: Format::Integer, decimals: crate::navy::DECIMALS, step: true, absent: crate::navy::ABSENT };
 
-lines!(NAVY_LINES, NAVY, navy, navy_step, "navy-size", "lines", "Navy size", "Naval", "Lines", crate::navy::NAVY);
+fn navy_look(options: &Options) -> &'static Look {
+    if options.choice(crate::navy::MEASURE.name) == "strength" { &NAVY_STRENGTH } else { &NAVY }
+}
+
+fn navy(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+    series::chart(navy_look(options), &Lines::of(options, beside), slice, hour)
+}
+
+fn navy_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+    series::step(navy_look(options), &Lines::of(options, beside), slice, model, gains, hour)
+}
+
+pub static NAVY_LINES: View = View {
+    kind: "navy-size",
+    view: "lines",
+    title: "Navy size",
+    group: "Naval",
+    label: "Lines",
+    family: Family::TimeChart,
+    reads: &[Read { dataset: &crate::navy::NAVY, params: crate::navy::PARAMS }, HOLDERS],
+    options: crate::navy::OPTIONS,
+    choose: None,
+    program: Program::TimeChart(Stepping { project: navy, step: navy_step, trailing: |_| None }),
+};
 
 pub const NUCLEAR: Look = Look { measure: "Nuclear weapons", format: Format::Integer, decimals: 0, step: true, absent: crate::nuclear::ABSENT };
 
