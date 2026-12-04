@@ -102,6 +102,13 @@ class TestCode(unittest.TestCase):
         self.assertEqual(rust(files, LIB)["test-clock"], [6, 9])
         self.assertEqual(rust(files, "crates/a/src/tests.rs")["test-clock"], [1])
 
+    def test_a_test_only_field_or_literal_field_ends_where_its_struct_or_literal_closes(self):
+        text = ("struct S {\n    a: A,\n    #[cfg(test)]\n    watch: W,\n}\n"
+                "impl S {\n    fn new() -> S {\n        S {\n            a,\n            #[cfg(test)]\n            watch: w(),\n        }\n    }\n"
+                "    fn live(&self) { let _ = std::time::Instant::now(); }\n"
+                "    #[cfg(test)]\n    fn probe(&self) { let _ = std::time::Instant::now(); }\n}\n")
+        self.assertEqual(rust({LIB: text}, LIB)["test-clock"], [16])
+
     def test_a_module_is_test_code_through_a_path_attribute_an_inline_parent_or_a_test_parent(self):
         files = {
             LIB: '#[cfg(test)]\n#[path = "x/named_elsewhere.rs"]\nmod checks;\nmod live;\nmod outer {\n    #[cfg(test)]\n    mod live;\n}\n#[cfg(test)]\nmod kit;\n',
