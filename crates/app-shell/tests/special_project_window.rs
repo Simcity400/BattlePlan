@@ -89,7 +89,7 @@ fn a_special_project_window_reads_once_through_its_own_reader_opens_technology_a
     let (handle, facts, links) = reader::run(&jobs[0], || Ok(Arc::clone(&shared)));
     let handle = handle.expect("a new-format recording gives the window its own handle");
     assert_eq!(handle.counts().batches, 1, "the project's dataset row is one batch of the reader");
-    assert_eq!(handle.row_batches(), 2, "the project's recorded rows at the hour and at the scientists' daily read are one batch, its iterations' own hours a second");
+    assert_eq!(handle.row_batches(), 2, "the project's recorded rows at the hour are one batch; its iterations' own hours and the scientists' daily read, asked because a template has conditions, a second");
     assert!(reader.interest_held().len() > before.len(), "the open window holds its interest in the recording's tables");
     assert!(links.is_empty(), "this project's effects name no technology");
     assert!(readers.loaded(jobs[0].id, jobs[0].ticket, Some(Arc::clone(&handle)), links));
