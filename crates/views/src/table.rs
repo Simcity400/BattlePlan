@@ -1,7 +1,7 @@
 use dataset::State;
 use widget_core::model::{Cell, Table, Valid};
 use widget_core::{Direction, Reason, TextValue, Value};
-use widget_table::{Col, ColumnMut, Figure, Kind, TableBuilder, TableModel, TipLine, Who, kind};
+use widget_table::{Col, ColumnMut, Figure, Kind, Status, StatusMark, TableBuilder, TableModel, TipLine, Tone, Who, kind};
 
 use crate::common::{COUNTRIES, FOLLOW, TOP, contenders};
 use crate::{Options, Population};
@@ -12,6 +12,7 @@ pub enum Shown {
     OutOf { value: &'static str, of: &'static str, tips: &'static [&'static str] },
     Family(&'static str),
     Text(&'static str),
+    Status { key: &'static str, running: &'static str },
     Date(&'static str),
     Who { name: &'static str, art: &'static str },
     Sorted { shown: &'static Shown, by: &'static str },
@@ -41,6 +42,7 @@ enum Column {
     Figure(usize, Col<kind::Figure>),
     OutOf { value: usize, of: usize, tips: Vec<usize>, id: Col<kind::Figure> },
     Text(usize, Col<kind::Text>),
+    Status { at: usize, running: &'static str, id: Col<kind::Status> },
     Date(usize, Col<kind::Date>),
     Who(usize, Option<usize>, Col<kind::Who>),
     Key(usize, Col<kind::Figure>),
@@ -49,7 +51,7 @@ enum Column {
 impl Column {
     fn key(&self, t: &Table) -> String {
         let at = match self {
-            Column::Figure(c, _) | Column::OutOf { value: c, .. } | Column::Text(c, _) | Column::Date(c, _) | Column::Who(c, _, _) | Column::Key(c, _) => *c,
+            Column::Figure(c, _) | Column::OutOf { value: c, .. } | Column::Status { at: c, .. } | Column::Text(c, _) | Column::Date(c, _) | Column::Who(c, _, _) | Column::Key(c, _) => *c,
         };
         t.columns()[at].key.to_string()
     }
@@ -143,6 +145,11 @@ fn built(look: &TableLook, link: Option<&Link>, options: &Options, state: &State
                 let spec = &t.columns()[c];
                 columns.push(Column::Text(c, keyed(b.text(&spec.key, &spec.label), key)));
             }
+            Shown::Status { key: key_column, running } => {
+                let c = column(key_column)?;
+                let spec = &t.columns()[c];
+                columns.push(Column::Status { at: c, running, id: keyed(b.status(&spec.key, &spec.label), key) });
+            }
             Shown::Date(key_column) => {
                 let c = column(key_column)?;
                 let spec = &t.columns()[c];
@@ -160,6 +167,7 @@ fn built(look: &TableLook, link: Option<&Link>, options: &Options, state: &State
         match columns.iter().find(|c| !matches!(c, Column::Key(..)) && c.key(t) == key) {
             Some(Column::Figure(_, id) | Column::OutOf { id, .. }) => b.sort(*id, direction),
             Some(Column::Text(_, id)) => b.sort(*id, direction),
+            Some(Column::Status { id, .. }) => b.sort(*id, direction),
             Some(Column::Date(_, id)) => b.sort(*id, direction),
             Some(Column::Who(_, _, id)) => b.sort(*id, direction),
             Some(Column::Key(..)) | None => return Err(look.missing.to_owned()),
@@ -201,6 +209,11 @@ fn built(look: &TableLook, link: Option<&Link>, options: &Options, state: &State
                     r.figure(*id, Figure { of: Some(read(*of)), tips, ..Figure::of(read(*value)) })
                 }
                 Column::Text(at, id) => r.text(*id, text(t, i, Some(*at)).unwrap_or_else(|| TextValue::NotRecorded(absent.clone()))),
+                Column::Status { at, running, id } => {
+                    let word = text(t, i, Some(*at)).unwrap_or_else(|| TextValue::NotRecorded(absent.clone()));
+                    let tone = if word.text().is_some_and(|w| w.as_str() == *running) { Tone::Positive } else { Tone::Muted };
+                    r.status(*id, Status { word, mark: StatusMark::Dot, tone })
+                }
                 Column::Date(at, id) => r.date(*id, t.cell(i, *at).value().cloned().unwrap_or_else(|| Value::NotRecorded(absent.clone()))),
                 Column::Who(at, art, id) => r.who(*id, who(t, i, Some(*at), None, *art)),
             };
@@ -219,6 +232,7 @@ fn built(look: &TableLook, link: Option<&Link>, options: &Options, state: &State
             r = match c {
                 Column::Figure(_, id) | Column::Key(_, id) | Column::OutOf { id, .. } => r.value(*id, Value::NotRecorded(none.clone())),
                 Column::Text(_, id) => r.text(*id, TextValue::NotRecorded(none.clone())),
+                Column::Status { id, .. } => r.status(*id, Status { word: TextValue::NotRecorded(none.clone()), mark: StatusMark::Dot, tone: Tone::Muted }),
                 Column::Date(_, id) => r.date(*id, Value::NotRecorded(none.clone())),
                 Column::Who(_, _, id) => r.who(*id, Who::new(TextValue::NotRecorded(none.clone()))),
             };
