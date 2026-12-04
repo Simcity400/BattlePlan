@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use crate::cache::{Cache, Held, Item, KeyMap};
 use crate::clock::{Clock, Wall};
 use crate::interest::{Asker, DEFAULT};
-use crate::lanes::Lanes;
+use crate::lanes::{Lanes, PlaneWork};
 use crate::line::{self, Branches, Choices, Resolved};
 use crate::reads::Marks;
 use crate::source::{Chunks, Epoch, EpochEntry, Lexicon, RunInfo, Source, YearPage};
@@ -34,6 +34,8 @@ pub struct ReaderMemory {
     pub cache_cap: u64,
     pub materialised: u64,
     pub materialised_cap: u64,
+    pub kept: u64,
+    pub kept_epochs: u64,
     pub lexicons: u64,
     pub facts: u64,
     pub marks: u64,
@@ -167,12 +169,20 @@ impl Reader {
         locked(&self.inner.lanes).declare(DEFAULT, wanted.iter().map(|interest| interest.column));
     }
 
+    pub fn plane_work(&self) -> PlaneWork {
+        locked(&self.inner.lanes).work()
+    }
+
     pub fn interest_held(&self) -> Vec<ColumnId> {
         locked(&self.inner.lanes).interest()
     }
 
     pub fn asker(&self) -> Asker {
         Asker::new(Arc::downgrade(&self.inner))
+    }
+
+    pub fn kept_asker(&self) -> Asker {
+        Asker::kept(Arc::downgrade(&self.inner))
     }
 
     pub fn form(&self, name: &str) -> Option<FormId> {
@@ -203,15 +213,15 @@ impl Reader {
     pub fn memory(&self) -> ReaderMemory {
         let cache = &self.inner.cache;
         let (directory, cache_cap) = (cache.directory(), cache.cap());
-        let (materialised, decoders) = {
+        let (materialised, decoders, (kept, kept_epochs)) = {
             let lanes = locked(&self.inner.lanes);
-            (lanes.held(), lanes.decoders())
+            (lanes.held(), lanes.decoders(), lanes.kept())
         };
         let cache = cache.held().saturating_sub(directory) + decoders;
         let lexicons = self.inner.lexicons.iter().filter_map(OnceLock::get).map(|lexicon| lexicon.held() as u64).sum();
         let facts = self.inner.source.facts().held() as u64;
         let marks: u64 = self.inner.marks.iter().filter_map(OnceLock::get).filter_map(|held| held.as_ref().ok().and_then(Option::as_ref)).map(|marks| marks.held() as u64).sum();
-        ReaderMemory { directory, cache, cache_cap, materialised, materialised_cap: self.inner.limits.materialised, lexicons, facts, marks }
+        ReaderMemory { directory, cache, cache_cap, materialised, materialised_cap: self.inner.limits.materialised, kept, kept_epochs, lexicons, facts, marks }
     }
 
     pub fn text(&self, run: RunId, id: StringId) -> Option<&str> {
@@ -278,7 +288,7 @@ impl Inner {
     pub fn cached_epoch(&self, run: RunId, column: ColumnId, first: Hour, chunks: Chunks) -> Option<Arc<Epoch>> {
         match self.cache().get(&Item::Epoch { run, column, first, chunks }) {
             Some(Held::Epoch(epoch)) => Some(epoch),
-            _ => None,
+            _ => self.lanes().epoch((run, column, chunks), first),
         }
     }
 

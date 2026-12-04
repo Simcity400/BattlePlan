@@ -7,7 +7,7 @@ use replay_data::{Hour, rows::TableId};
 
 use super::{HourTables, Unread};
 use crate::layers::Read;
-use crate::test_support::dual::{Campaign, Rng, Ticking, campaign, state_tables};
+use crate::test_support::dual::{Campaign, Rng, Ticking, campaign, plain, sized, state_tables};
 
 const HOURS: u32 = 120;
 
@@ -253,13 +253,18 @@ fn script_values_read_through_the_reader_answer_as_today_s_lane() {
     let campaign = campaign(87, &[table], HOURS);
     assert!(matches!(campaign.kinds[table.index()].first(), Some(replay_columnar::state::Kind::I64 | replay_columnar::state::Kind::U64)), "value_raw is a number");
     let values = ScriptValues::reading(HourTables::new(campaign.reader.clone(), campaign.line.clone(), Arc::clone(&campaign.kinds), None));
+    assert_eq!(values.bytes(), 0, "reader script values hold no mirror copy");
     let mut rng = Rng::new(88);
     let mut hour = 0;
+    let mut prev_hour = None;
     for _ in 0..40 {
         hour = next_hour(&mut rng, hour);
+        let before_batches = values.reader_batches();
         let old = campaign.old_mirror(table, &[0], true, hour);
         let unrecorded = old.rows().any(|slot| old.cell(0, slot) == crate::playhead_host::mirror::Cell::Unrecorded);
+        let mut queried = false;
         for slot in old.rows() {
+            queried = true;
             let key = old.key(slot).expect("a keyed row");
             let got = values.read(hour, Some(key));
             match old.status() {
@@ -273,9 +278,17 @@ fn script_values_read_through_the_reader_answer_as_today_s_lane() {
             }
         }
         if old.status() == Some(Status::Complete) && !unrecorded {
+            queried = true;
             assert_eq!(values.read(hour, Some(u128::MAX)), KeyedNumber::Value(None), "a key with no row has no value at hour {hour}");
         }
+        if queried {
+            let expected = u64::from(prev_hour != Some(hour));
+            assert_eq!(values.reader_batches() - before_batches, expected, "hour {hour}: at most one batch per hour across all key lookups");
+            prev_hour = Some(hour);
+        }
     }
+    values.release();
+    assert_eq!(values.bytes(), 0, "release leaves zero mirror bytes");
 }
 fn standings(source: &HourTables) -> Vec<(TableId, Hour)> {
     let mut held = source.standing_in().to_vec();
@@ -347,12 +360,12 @@ fn after_any_seeks_the_mirrors_moved_by_the_reader_s_changes_equal_a_read_at_the
         let before = shown;
         hour = seek_from(&mut rng, hour, &hours);
         match moved.advance(hour, &generation, None, &mut ()).expect("an hour on the line is read") {
-            super::Moved::Whole => wholes += 1,
+            super::Moved::Whole { .. } => wholes += 1,
             super::Moved::Same => {
                 assert_eq!(before, Some(hour), "only the hour shown is the same hour");
                 sames += 1;
             }
-            super::Moved::Step { step, reset, visited: seen } => {
+            super::Moved::Step { step, reset, visited: seen, .. } => {
                 let from = before.expect("a step moves from the hour shown");
                 assert!(from < hour, "a step only moves forward: {from} to {hour}");
                 assert_eq!((step.first(), step.last()), (from + 1, hour));
@@ -393,7 +406,7 @@ fn across_a_gap_and_a_load_the_mirrors_moved_by_the_reader_s_changes_equal_a_rea
                     assert_eq!(reset.len(), reads.len(), "hour {hour} after {before:?}: across a gap or a load every table is rebuilt");
                     crossed += 1;
                 }
-                super::Moved::Whole if hour == second || !runs.hours.contains(&hour) => crossed += 1,
+                super::Moved::Whole { .. } if hour == second || !runs.hours.contains(&hour) => crossed += 1,
                 _ => {}
             }
             same_as_read_at(&moved, &mut fresh, &reads, &runs.kinds, hour);
@@ -670,5 +683,125 @@ fn a_late_moves_read_gives_no_place_and_never_a_partial_one() {
     let moved = composer.moved(HOURS as Hour - 13, &generation, None).expect("moves read in time");
     if let Some((want, _)) = stepped_by_the_hour(&campaign, province, HOURS as Hour - 13, HOURS as Hour - 1) {
         assert_eq!(moved.divisions, want);
+    }
+}
+
+#[test]
+fn stepping_an_hour_does_work_bounded_by_that_hour_s_changes_whatever_the_campaign_s_size() {
+    let table = state_tables().into_iter().find(|&table| plain(table)).expect("a plain table");
+    let (changes, steps) = (8u32, 100);
+    let mut work = Vec::new();
+    for keys in [500, 20_000] {
+        let (reader, line, kinds) = sized(table, keys, 120, changes);
+        let mut tables = HourTables::new(reader.clone(), line, Arc::clone(&kinds), None);
+        let columns = (0..kinds[table.index()].len()).collect();
+        tables.declare(&BTreeMap::from([(table.index(), Read { columns, keyed: true, ..Read::default() })]));
+        tables.declare_interest();
+        let generation = Generation::new(0);
+        assert!(tables.advance(10, &generation, None, &mut ()).is_ok(), "the first hour is read");
+        let before = reader.plane_work();
+        let mut visited = 0;
+        for hour in 11..11 + steps {
+            match tables.advance(hour, &generation, None, &mut ()).expect("an hour on the line is read") {
+                super::Moved::Step { reset, visited: seen, behind, .. } => {
+                    assert!(reset.is_empty() && behind.is_empty(), "{keys} keys, hour {hour}: a step rebuilds nothing and leaves nothing behind");
+                    visited += seen.rows + seen.cells;
+                }
+                _ => panic!("{keys} keys, hour {hour}: one hour forward is a step"),
+            }
+        }
+        let after = reader.plane_work();
+        work.push((keys, visited, after.rebuilt - before.rebuilt, after.applied - before.applied));
+    }
+    let changed = u64::from(changes) * steps as u64;
+    for &(keys, visited, rebuilt, applied) in &work {
+        assert_eq!(rebuilt, 0, "{keys} keys: no plane is rebuilt from a snapshot while stepping");
+        assert!(visited <= changed && applied <= changed, "{keys} keys: {visited} cells visited and {applied} changes applied for {changed} changes");
+    }
+    assert_eq!((work[0].1, work[0].3), (work[1].1, work[1].3), "the same changes cost the same work at 500 and at 20,000 keys: {work:?}");
+}
+
+#[test]
+fn two_hour_tables_on_one_reader_keep_each_others_columns_in_the_reader_s_interest() {
+    let mut rng = Rng::new(97);
+    let tables = some_tables(&mut rng, 2);
+    let campaign = campaign(98, &tables, HOURS);
+    let alive = |table: TableId| recording::ColumnId { table: recording::TableId::from(table), field: recording::Field::Alive };
+    let declared = |table: TableId| {
+        let mut held = HourTables::new(campaign.reader.clone(), campaign.line.clone(), Arc::clone(&campaign.kinds), None);
+        held.declare(&BTreeMap::from([(table.index(), Read { keyed: true, ..Read::default() })]));
+        held.declare_interest();
+        held
+    };
+    let map = declared(tables[0]);
+    let other = declared(tables[1]);
+    let held = campaign.reader.interest_held();
+    assert!(held.contains(&alive(tables[0])) && held.contains(&alive(tables[1])), "a second reader of hours does not take the map's columns out of the interest: {held:?}");
+    drop(other);
+    let held = campaign.reader.interest_held();
+    assert!(held.contains(&alive(tables[0])) && !held.contains(&alive(tables[1])), "a closed reader of hours withdraws only its own columns: {held:?}");
+    drop(map);
+}
+
+#[test]
+fn unchanged_empty_log_table_skips_log_reads_and_layer_resets() {
+    let log = TableId::NuclearStrikes;
+    let campaign = campaign(101, &[log], 40);
+    let mut tables = HourTables::new(campaign.reader.clone(), campaign.line.clone(), Arc::clone(&campaign.kinds), None);
+    let columns = (0..campaign.kinds[log.index()].len()).collect();
+    tables.declare(&BTreeMap::from([(log.index(), Read { columns, keyed: true, ..Read::default() })]));
+    let generation = Generation::new(0);
+    assert!(tables.advance(0, &generation, None, &mut ()).is_ok(), "initial log read");
+    let after_first = tables.log_reads();
+    let mut empty_steps = 0u64;
+    let mut resets_on_empty = 0u64;
+    let mut reads_on_empty = 0u64;
+    for hour in 1..40 {
+        let before_reads = tables.log_reads();
+        let was_empty = tables.mirrors().get(log).is_some_and(|mirror| mirror.rows().next().is_none());
+        let was_status = tables.mirrors().get(log).and_then(|mirror| mirror.status());
+        let moved = tables.advance(hour, &generation, None, &mut ()).expect("log step");
+        let now_empty = tables.mirrors().get(log).is_some_and(|mirror| mirror.rows().next().is_none());
+        let now_status = tables.mirrors().get(log).and_then(|mirror| mirror.status());
+        if was_empty && now_empty && was_status == now_status {
+            empty_steps += 1;
+            reads_on_empty += tables.log_reads() - before_reads;
+            if let super::Moved::Step { reset, .. } = moved
+                && reset.contains(&log.index())
+            {
+                resets_on_empty += 1;
+            }
+        }
+    }
+    assert!(after_first <= 1, "first hour reads log at most once: {after_first}");
+    assert!(empty_steps == 0 || (reads_on_empty == 0 && resets_on_empty == 0), "empty unchanged log steps={empty_steps}, extra_reads={reads_on_empty}, resets={resets_on_empty}");
+}
+
+#[test]
+fn multi_hour_hourly_step_and_moves_from_events_match_hour_by_hour_walk() {
+    let table = TableId::Divisions;
+    let campaign = campaign(103, &[table], HOURS);
+    let width = campaign.kinds[table.index()].len();
+    let columns: Vec<usize> = (0..width).collect();
+    let province = campaign.kinds[table.index()].iter().position(|kind| matches!(kind, replay_columnar::state::Kind::U32)).unwrap_or(0);
+    let moving = [crate::layers::Moving { table, province, unit: viewer_runtime::unit_handle::Unit::Division }];
+    let mut fast = HourTables::new(campaign.reader.clone(), campaign.line.clone(), Arc::clone(&campaign.kinds), None);
+    fast.declare(&BTreeMap::from([(table.index(), Read { columns: columns.clone(), keyed: true, hourly: true, ..Read::default() })]));
+    fast.declare_interest();
+    let mut fresh = HourTables::new(campaign.reader.clone(), campaign.line.clone(), Arc::clone(&campaign.kinds), None);
+    let reads = BTreeMap::from([(table.index(), Read { columns, keyed: true, hourly: true, ..Read::default() })]);
+    let generation = Generation::new(0);
+    let mut hour = 5;
+    fast.advance_with(hour, &generation, None, &mut (), None, &moving, false).expect("start hour");
+    for span in [1, 4, 12, 24, 30, 17, 24] {
+        let next = (hour + span).min(HOURS as Hour - 1);
+        let moved = fast.advance_with(next, &generation, None, &mut (), None, &moving, false).expect("multi-hour step");
+        same_as_read_at(&fast, &mut fresh, &reads, &campaign.kinds, next);
+        if let super::Moved::Step { moved: Some(got), .. } = moved
+            && let Some((want, _)) = stepped_by_the_hour(&campaign, province, hour, next)
+        {
+            assert_eq!(got.divisions, want, "moved hours {hour}..={next}");
+        }
+        hour = next;
     }
 }
