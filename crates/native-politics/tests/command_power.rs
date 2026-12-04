@@ -240,6 +240,21 @@ fn command_power_view_shows_chosen_countrys_value_and_ceiling_roles_and_steps() 
         comparison.answer(&RowKey::new("MNN~part0"), 10),
         Some(Answer::At { value, .. }) if value.measured() == Some(Fixed::new(7_000_000, 5).unwrap())
     ));
+    assert!(model.spec().area && !comparison.spec().area, "one country's command power is shaded by default; several are lines");
+    assert_eq!(model.spec().format, widget_core::Format::Number(widget_core::NumberFormat::new(0)), "whole points by default, as the old chart showed");
+
+    let without_maximum = view
+        .options([
+            ("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR")))),
+            ("ceiling".to_owned(), OptionValue::Toggle(false)),
+            ("area".to_owned(), OptionValue::Toggle(false)),
+            ("decimals".to_owned(), OptionValue::Count(Some(3))),
+        ])
+        .unwrap();
+    let plain = (stepping.project)(&without_maximum, &slice_full, &beside, 10).unwrap();
+    assert_eq!(plain.keys().map(|k| k.as_str().to_owned()).collect::<Vec<_>>(), [line(0, VALUE_PART)], "Maximum switched off leaves the balance alone");
+    assert!(!plain.spec().area, "Area fill switched off");
+    assert_eq!(plain.spec().format, widget_core::Format::Number(widget_core::NumberFormat::new(3)));
 
     let mut read_early = dataset::chart_read::read(&mut source, None, 0, 6, 0).unwrap();
     let early_gains: Vec<(i32, views::Gain)> = std::mem::take(&mut read_early.gains)
