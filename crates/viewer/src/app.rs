@@ -37,6 +37,7 @@ use viewer_runtime::retirement::Dropper;
 use viewer_foundation::tooltip_text::Tooltip;
 use viewer_runtime::unit_handle::Unit;
 use viewer_world::scene::Scene;
+use viewer_world::scene::parts::Part;
 use crate::{Config, Options, document::{Document, InitialHour}, render};
 use viewer_gpu::{camera::{Camera, MapSize}, frame::{DayNight, GameSpeeds}};
 use eframe::{egui, wgpu};
@@ -714,6 +715,8 @@ pub struct Viewer {
     scene: Option<Scene>,
     window_layout: Option<viewer_native_gui::native_windows::NativeWindows>,
     scene_build: Option<residency::SceneBuild>,
+    scene_parts: Option<mpsc::Receiver<ShownPart>>,
+    scene_part_refusals: Vec<String>,
     scene_error: Option<String>,
     scene_target: Presented,
     map_error: Option<String>,
@@ -902,7 +905,13 @@ pub(crate) fn load_scene(
 ) -> std::io::Result<Scene> {
     let _startup = crate::perf_log::StartupSpan::new("scene");
     let scene = engine_executable::executable_tables::scope(document.tables, || {
-        load_scene_scoped(device, queue, document, graphics, workers)
+        let mut scene = first_scene(device, queue, document, graphics, workers)?;
+        let maker = scene.maker();
+        for part in Part::AFTER_FIRST_PICTURE {
+            let _stage = viewer_runtime::load_record::stage(part.name());
+            scene.install(maker.prepare(device, queue, late_input(document, part))?);
+        }
+        Ok(scene)
     });
     if scene.is_err() {
         document.release_loading();
@@ -910,7 +919,53 @@ pub(crate) fn load_scene(
     scene
 }
 
-fn load_scene_scoped(
+pub(crate) type ShownPart = (Part, Result<viewer_world::scene::parts::Prepared, String>);
+
+pub(crate) fn load_scene_in_order(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    document: &crate::document::Content,
+    graphics: dashboard_core::protocol::MapGraphics,
+    workers: &viewer_runtime::parallel::Workers,
+    show_first: impl FnOnce(Scene) -> bool,
+    show: impl FnMut(ShownPart) -> bool,
+) -> std::io::Result<()> {
+    let _startup = crate::perf_log::StartupSpan::new("scene");
+    let maker = std::cell::OnceCell::new();
+    let built = engine_executable::executable_tables::scope(document.tables, || {
+        viewer_world::scene::parts::build_in_order(
+            || {
+                let mut scene = first_scene(device, queue, document, graphics, workers)?;
+                scene.expect_parts(&Part::AFTER_FIRST_PICTURE);
+                let _ = maker.set(scene.maker());
+                Ok(scene)
+            },
+            show_first,
+            &Part::AFTER_FIRST_PICTURE,
+            |part| {
+                let _stage = viewer_runtime::load_record::stage(part.name());
+                let maker = maker.get().expect("the first scene made the maker");
+                Ok((part, maker.prepare(device, queue, late_input(document, part)).map_err(|error| error.to_string())))
+            },
+            show,
+        )
+    });
+    if built.is_err() {
+        document.release_loading();
+    }
+    built
+}
+
+fn late_input(document: &crate::document::Content, part: Part) -> viewer_world::scene::parts::Late<'_> {
+    use viewer_world::scene::parts::Late;
+    match part {
+        Part::Rivers => Late::Rivers { assets: &document.river_assets, mesh: &document.river_mesh },
+        Part::Orders => Late::Orders(&document.orders),
+        Part::Trees => Late::Trees { assets: &document.tree_assets, geometry: document.tree_geometry.clone(), field: &document.tree_field },
+    }
+}
+
+fn first_scene(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     document: &crate::document::Content,
@@ -957,21 +1012,6 @@ fn load_scene_scoped(
             straits: &document.straits,
         },
     )?;
-    apply(
-        "scene.rivers",
-        SceneInput::SetRivers {
-            assets: &document.river_assets,
-            mesh: &document.river_mesh,
-        },
-    )?;
-    apply(
-        "scene.trees",
-        SceneInput::SetTrees {
-            assets: &document.tree_assets,
-            geometry: document.tree_geometry.clone(),
-            field: &document.tree_field,
-        },
-    )?;
     apply("scene.sprawl", SceneInput::SetSprawl(&document.sprawl))?;
     apply("scene.map_frame", SceneInput::SetMapFrame(&document.frame_assets))?;
     apply("scene.trains", SceneInput::WarmTrains(&document.trains))?;
@@ -980,7 +1020,6 @@ fn load_scene_scoped(
     apply("scene.map_buildings", SceneInput::WarmMapBuildings(&document.map_buildings))?;
     apply("scene.bridges", SceneInput::WarmBridges(&document.bridges))?;
     apply("scene.railways", SceneInput::WarmRailways(&document.rail_assets))?;
-    apply("scene.orders", SceneInput::WarmOrders(&document.orders))?;
     apply("scene.weather", SceneInput::WarmWeather(document.weather_effects.clone()))?;
     apply(
         "scene.political",
@@ -1327,6 +1366,8 @@ impl Viewer {
             scene: None,
             window_layout: None,
             scene_build: None,
+            scene_parts: None,
+            scene_part_refusals: Vec::new(),
             scene_error: None,
             scene_target: Presented::default(),
             map_error: None,
@@ -2579,6 +2620,7 @@ impl Viewer {
         let target = Playhead { branch, hour, fraction };
         let overlay = self.live_map().is_none_or(|side| !side.products().overlay_coming()) || self.overlay_drawn_fraction == Some(fraction as f32);
         self.placed == Some(Stamp { branch, hour, generation: Some(generation) })
+            && self.scene.as_ref().is_some_and(|scene| scene.pending_parts().next().is_none())
             && self.rendered.is_some_and(|rendered| rendered == target)
             && !self.playing
             && overlay
@@ -6885,6 +6927,7 @@ impl Viewer {
                 ));
             }
         }
+        warnings.extend(self.scene_part_refusals.iter().cloned());
         self.map_warnings = warnings;
         self.profile_frame += 1;
         let texture = self

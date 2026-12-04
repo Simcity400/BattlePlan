@@ -44,6 +44,9 @@ pub use player::PlayerModel;
 pub mod input;
 pub use input::SceneInput;
 
+#[path = "scene_parts.rs"]
+pub mod parts;
+
 #[cfg(any(test, feature = "test-support"))]
 use super::scene_faults as failure_tests;
 
@@ -365,6 +368,7 @@ pub struct Scene {
     unit_gates: Option<UnitGates>,
     pub unit_history: viewer_unit_history::unit_history::History,
     player: Option<player::Player>,
+    pending: BTreeSet<parts::Part>,
 }
 
 #[derive(Clone, Copy)]
@@ -1069,6 +1073,7 @@ impl Scene {
                 samples,
             ),
             weather_effects: None,
+            pending: BTreeSet::new(),
             encode_lane: viewer_scene_base::lane::Lane::new("map encode"),
             models_lane: viewer_scene_base::lane::Lane::new("map models encode"),
             beside_lane: viewer_scene_base::lane::Lane::new("map step beside"),
@@ -1694,6 +1699,9 @@ impl Scene {
         assets: &OrderAssets,
         parts: [Option<&OrderField>; viewer_aircraft::order_pass::ORDER_PARTS],
     ) -> io::Result<viewer_aircraft::order_pass::OrderUpload> {
+        if self.awaits(parts::Part::Orders) {
+            return Ok(Default::default());
+        }
         Self::install_orders(
             OrderParts {
                 orders: &mut self.orders,
