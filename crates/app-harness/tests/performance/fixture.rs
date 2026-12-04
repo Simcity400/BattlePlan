@@ -701,7 +701,7 @@ pub fn default_options(view: &'static View, country: &str) -> Options {
     let mut given: Vec<(String, OptionValue)> = Vec::new();
     if let Some(choose) = view.choose {
         if let Some(spec) = view.options.iter().find(|spec| spec.name == choose.option) {
-            match spec.kind {
+            match spec.kind.plain() {
                 OptionKind::Country => given.push((spec.name.to_owned(), OptionValue::Country(Some(Arc::from(country))))),
                 OptionKind::Countries => given.push((spec.name.to_owned(), OptionValue::Countries(vec![Arc::from(country)]))),
                 OptionKind::Row(choices) => {

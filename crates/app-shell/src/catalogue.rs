@@ -1,13 +1,13 @@
 use std::sync::Arc;
 
-use app_state::layout::{Catalogue, Cell, DefaultPage, OptionEntry, OptionKind, OptionValue, PageId, Size, TimeKind, Unset, ViewEntry, ViewRef};
+use app_state::layout::{Catalogue, Cell, DefaultPage, Is, OptionEntry, OptionKind, OptionValue, PageId, Size, TimeKind, Unset, ViewEntry, ViewRef, When};
 use widget_core::icons::Icon;
 
 const SIZE: Size = Size { w: 4, h: 10 };
 const MIN: Size = Size { w: 3, h: 6 };
 
 fn option(spec: &views::OptionSpec) -> OptionEntry {
-    let kind = match spec.kind {
+    let kind = match spec.kind.plain() {
         views::OptionKind::Choice { choices, default } => OptionKind::Choice { choices: choices.iter().map(|(name, _)| (*name).to_owned()).collect(), default: default.to_owned() },
         views::OptionKind::Toggle { default } => OptionKind::Toggle { default },
         views::OptionKind::Count { min, max, default } => OptionKind::Count { min, max, default },
@@ -15,14 +15,24 @@ fn option(spec: &views::OptionSpec) -> OptionEntry {
         views::OptionKind::Countries => OptionKind::Countries,
         views::OptionKind::Row(choices) => OptionKind::Row { unset: unset(choices) },
         views::OptionKind::Rows(choices) => OptionKind::Rows { unset: unset(choices) },
+        views::OptionKind::Shown { kind, .. } => unreachable!("{kind:?} is plain"),
     };
-    OptionEntry { name: spec.name.to_owned(), label: spec.label.to_owned(), single_country: matches!(spec.kind, views::OptionKind::Country), kind }
+    let when = spec.kind.when().map(|when| When {
+        option: when.option.to_owned(),
+        is: match when.is {
+            views::Is::Equal(value) => Is::Choices(vec![value.to_owned()]),
+            views::Is::OneOf(values) => Is::Choices(values.iter().map(|value| (*value).to_owned()).collect()),
+            views::Is::On => Is::Toggle(true),
+            views::Is::Off => Is::Toggle(false),
+        },
+    });
+    OptionEntry { name: spec.name.to_owned(), label: spec.label.to_owned(), single_country: kind == OptionKind::Country, kind, when }
 }
 
 fn unset(choices: &views::Choices) -> Unset {
     match choices.unset {
-        views::Unset::Follow(_) => Unset::Follow,
-        views::Unset::Choose => Unset::Choose,
+        views::Unset::Follow(_) | views::Unset::Scoped(views::Scoped { follow: Some(_), .. }) => Unset::Follow,
+        views::Unset::Choose | views::Unset::Scoped(views::Scoped { follow: None, .. }) => Unset::Choose,
         views::Unset::Every => Unset::Every,
     }
 }
@@ -645,5 +655,41 @@ mod tests {
             ],
             "a kind the old app knew joins its old category in the old order with its views in their old order, a view the old app did not name follows by name, a kind it did not know follows by name, and a group it did not name follows the named ones by name"
         );
+    }
+    #[test]
+    fn an_option_shown_by_another_leaves_the_menu_exactly_when_the_view_stops_reading_it() {
+        use app_state::layout::{Catalogue, OptionValue};
+        let built = super::build();
+        let mut rules = 0;
+        for view in catalogue::views() {
+            let entry = built.view(&super::view_ref(view)).unwrap_or_else(|| panic!("{} is catalogued", view.id()));
+            for (at, spec) in view.options.iter().enumerate() {
+                let Some(when) = spec.kind.when() else { continue };
+                let changed = match spec.default_value() {
+                    views::OptionValue::Toggle(on) => OptionValue::Toggle(!on),
+                    views::OptionValue::Choice(chosen) => match spec.kind.plain() {
+                        views::OptionKind::Choice { choices, .. } => OptionValue::Choice(choices.iter().map(|(name, _)| *name).find(|name| **name != *chosen).unwrap_or_else(|| panic!("{}: {} offers a second choice", view.id(), spec.name)).to_owned()),
+                        _ => continue,
+                    },
+                    _ => continue,
+                };
+                let by = view.options[..at].iter().find(|by| by.name == when.option).unwrap_or_else(|| panic!("{}: {} names an option before it", view.id(), spec.name));
+                let values: Vec<OptionValue> = match by.kind.plain() {
+                    views::OptionKind::Choice { choices, .. } => choices.iter().map(|(name, _)| OptionValue::Choice((*name).to_owned())).collect(),
+                    _ => vec![OptionValue::Toggle(false), OptionValue::Toggle(true)],
+                };
+                for value in values {
+                    rules += 1;
+                    let given = std::collections::BTreeMap::from([(by.name.to_owned(), value.clone()), (spec.name.to_owned(), changed.clone())]);
+                    let menu = Catalogue::shown(entry, &given).iter().any(|option| option.name == spec.name);
+                    let read = super::options(view, &given).unwrap_or_else(|why| panic!("{}: {why}", view.id())).get(spec.name) != Some(&spec.default_value());
+                    assert_eq!(menu, read, "{}: with {} = {value:?}, {} is in the menu exactly when the view reads its value", view.id(), by.name, spec.name);
+                }
+            }
+        }
+        let race = built.view(&app_state::layout::ViewRef { kind: "naval-losses".into(), view: "race".into() }).expect("the naval losses race is catalogued");
+        let shown = |count: &str| Catalogue::shown(race, &std::collections::BTreeMap::from([("kind".to_owned(), OptionValue::Choice(count.to_owned()))])).iter().any(|option| option.name == "split");
+        assert_eq!((shown("ships"), shown("convoys"), shown("both")), (false, false, true), "Split bars by kind is offered only while Count is Ships and convoys (V141.07)");
+        assert!(rules >= 3, "every rule of the catalogue is checked against each value of its option");
     }
 }
