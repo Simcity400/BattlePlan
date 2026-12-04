@@ -219,11 +219,17 @@ fn operations_log_records_lifecycle_completions_orphans_blind_and_gaps() {
     let op10_run = h2.rows.iter().find(|r| named(&r.occurrence.cells[operations_log::OPERATION]) == Some("Vault Heist")).unwrap();
     assert_eq!(named(&op10_run.occurrence.cells[operations_log::STATUS]), Some(STATUS_RUNNING));
     assert_eq!(op10_run.occurrence.cells[operations_log::DURATION_DAYS], Cell::Int(10));
+    assert_eq!((&op10_run.occurrence.cells[operations_log::PHASES], &op10_run.occurrence.cells[operations_log::PHASE]), (&Cell::Int(2), &Cell::Int(1)), "a running operation records its phases and the one in progress");
+    assert_eq!(operations_log::current_phase(2 + 5 * 24, 2, 10, 2), Some(1), "half the run's days elapsed is the second phase");
+    assert_eq!(operations_log::current_phase(2 + 10 * 24, 2, 10, 2), None, "the run's last day names no phase");
+    let op20_prep = h2.rows.iter().find(|r| named(&r.occurrence.cells[operations_log::OPERATION]) == Some("Border Probe")).unwrap();
+    assert_eq!((&op20_prep.occurrence.cells[operations_log::PHASES], &op20_prep.occurrence.cells[operations_log::PHASE]), (&Cell::Empty, &Cell::Empty), "a preparing operation has no phases yet");
 
     let h5 = baked.page(5, all());
     let op10_done = h5.rows.iter().find(|r| named(&r.occurrence.cells[operations_log::OPERATION]) == Some("Vault Heist")).unwrap();
     assert_eq!(named(&op10_done.occurrence.cells[operations_log::STATUS]), Some(STATUS_COMPLETED));
     assert_eq!(named(&op10_done.occurrence.cells[operations_log::OUTCOME]), Some("Blueprints taken · Bonus"));
+    assert_eq!((&op10_done.occurrence.cells[operations_log::PHASES], &op10_done.occurrence.cells[operations_log::PHASE]), (&Cell::Int(2), &Cell::Empty), "a completed operation keeps its phase count and names no phase in progress");
     let op20_ended = h5.rows.iter().find(|r| named(&r.occurrence.cells[operations_log::OPERATION]) == Some("Border Probe")).unwrap();
     assert_eq!(named(&op20_ended.occurrence.cells[operations_log::STATUS]), Some(STATUS_ENDED));
 
@@ -277,9 +283,12 @@ fn espionage_log_view_projects_dates_flags_operation_art_live_progress_and_filte
     let rows: Vec<Vec<String>> = (0..model.rows().len()).map(tips).collect();
     let day = |hour: i32| widget_core::date::format_day(hour);
     assert!(
-        rows.iter().any(|lines| lines.len() == 2 && lines[0].starts_with("Started") && lines[0].contains(&day(2)) && lines[1].starts_with("Completed") && lines[1].contains(&day(4))),
-        "a completed operation names when it started and when it completed: {rows:?}"
+        rows.iter().any(|lines| lines.len() == 3 && lines[0].starts_with("Started") && lines[0].contains(&day(2)) && lines[1].starts_with("Completed") && lines[1].contains(&day(4)) && lines[2].starts_with("Phases") && lines[2].contains("2 phases")),
+        "a completed operation names when it started and when it completed, and its phases: {rows:?}"
     );
+    let running = (program.project)(&all_opts, &baked.page(2, all()), &beside, 2).unwrap();
+    let running_tips: Vec<String> = (0..running.rows().len()).flat_map(|row| running.rows().info(row).tips.iter().map(|tip| format!("{} {:?}", tip.label, tip.figure)).collect::<Vec<_>>()).collect();
+    assert!(running_tips.iter().any(|tip| tip.starts_with("Phases") && tip.contains("Phase 1 of 2")), "a running operation names the phase in progress: {running_tips:?}");
     assert!(rows.iter().any(|lines| lines.len() == 1 && lines[0].starts_with("Ended") && lines[0].contains(&day(5))), "an operation that ended before running names when it ended: {rows:?}");
 }
 
@@ -290,7 +299,7 @@ fn operations_log_is_a_function_of_the_recording_and_pinned() {
     let instance = OPERATIONS_LOG.instance(OPERATIONS_LOG.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[4, 10]).unwrap();
     bake::shapes::property(&campaign, registration, &instance, 16).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[4, 10], 2, "2069 bytes fcc07d68d89d3154303b6cbbb6e0348f62d5fabbc5a0b7f6c7d184f7a115fa60");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[4, 10], 3, "2090 bytes 49c2dab3ce02fbae4af5edfb5f2e3ba7dd5ede69ccbff44a90ad30a889234d5e");
 }
 
 fn raid_campaign() -> Campaign {
@@ -352,7 +361,8 @@ fn raid_campaign() -> Campaign {
             }],
             4 => vec![RaidRow { reference_type: 1, id: 1, parent_slot: 0, phase: PHASE_PREPARING, outcome: 0, preparation_hours: 12, ..Default::default() }],
             6 => vec![RaidRow { reference_type: 1, id: 1, parent_slot: 0, phase: 5, outcome: 4, ..Default::default() }],
-            10..=12 => vec![RaidRow { reference_type: 1, id: 1, parent_slot: 2, phase: 4, outcome: 0, ..Default::default() }],
+            10 | 12 => vec![RaidRow { reference_type: 1, id: 1, parent_slot: 2, phase: 4, outcome: 0, ..Default::default() }],
+            11 => vec![RaidRow { reference_type: 1, id: 1, parent_slot: 2, phase: 4, outcome: 0, ..Default::default() }, RaidRow { reference_type: 1, id: 3, parent_slot: 1, phase: 4, outcome: 0, ..Default::default() }],
             _ => Vec::new(),
         };
         if hour != 5 {
@@ -426,6 +436,11 @@ fn raid_log_view_projects_dates_flags_type_place_preparation_status_and_filter()
     let all_opts = view.options([]).unwrap();
     let model = (program.project)(&all_opts, &page, &beside, 3).unwrap();
     assert_eq!(model.rows().len(), 2);
+    let tips = |model: &widget_table::TableModel| (0..model.rows().len()).flat_map(|row| model.rows().info(row).tips.iter().map(|tip| format!("{} {:?}", tip.label, tip.figure)).collect::<Vec<_>>()).collect::<Vec<_>>();
+    assert!(tips(&model).iter().all(|tip| !tip.starts_with("No longer seen")), "an ended raid is not one no longer seen: {:?}", tips(&model));
+    let later = (program.project)(&all_opts, &baked.page(12, all()), &beside, 12).unwrap();
+    let day = widget_core::date::format_day(12);
+    assert!(tips(&later).iter().any(|tip| tip.starts_with("No longer seen") && tip.contains(&day)), "a raid that vanished before it ended names the hour it was no longer seen: {:?}", tips(&later));
 }
 
 #[test]
@@ -436,7 +451,7 @@ fn raid_log_is_a_function_of_the_recording_and_pinned() {
     bake::testing::check_dataset(&campaign, registration, &instance, &[3, 8]).unwrap();
     bake::carried::check_dataset(&campaign, registration, &instance, &[3, 8]).unwrap();
     bake::shapes::property(&campaign, registration, &instance, 16).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[3, 8], 1, "1629 bytes 20f60701336096ad340264b102f1d5fc7548640dd1971b4686def896fab50cac");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[3, 8], 1, "1985 bytes 3cbeb671f9fdfbb977c23223ebc5f23c3b5ce768d354d90c6bc57df7e74db2ec");
 }
 
 #[test]
