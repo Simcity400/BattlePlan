@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use dataset::log::Filter;
 use dataset::log_read::Page;
 use dataset::rows::reason;
@@ -7,10 +9,10 @@ use views::series::{LABELS, Labels};
 use views::{Beside, Family, Options, Program, Read, View};
 use widget_core::model::{Cell, Valid};
 use widget_core::{Text, TextValue, Value};
-use widget_table::{Status, StatusMark, TableBuilder, TableModel, Tone, Who};
+use widget_table::{Status, StatusMark, TableBuilder, TableModel, TipLine, Tone, Who};
 
 use crate::raid_log::{
-    DATE, PLACE, PREPARATION, RAID_LOG, RAID_TYPE, RAIDER, STATUS, STATUS_ASSEMBLING, STATUS_CANCELLED, STATUS_CRITICAL_SUCCESS, STATUS_FAILED, STATUS_IN_PROGRESS, STATUS_LIMITED_SUCCESS,
+    DATE, OUTCOME_NOT_RECORDED, PLACE, PREPARATION, RAID_LOG, RAID_TYPE, RAIDER, STATUS, STATUS_ASSEMBLING, STATUS_CANCELLED, STATUS_CRITICAL_SUCCESS, STATUS_FAILED, STATUS_IN_PROGRESS, STATUS_LIMITED_SUCCESS,
     STATUS_PREPARED, STATUS_PREPARING, STATUS_SUCCEEDED, VICTIM,
 };
 
@@ -91,6 +93,12 @@ fn preparation_text(cells: &[Cell]) -> TextValue {
     }
 }
 
+fn no_longer_seen(cells: &[Cell], when: i32) -> Vec<TipLine> {
+    let unseen = matches!(&cells[STATUS], Cell::Text(TextValue::NotRecorded(why)) if why.as_str() == OUTCOME_NOT_RECORDED);
+    let day = Text::new(widget_core::date::format_day(when).as_str()).ok().filter(|_| unseen);
+    day.map(|day| TipLine::text(Arc::from("No longer seen"), TextValue::Known(day))).into_iter().collect()
+}
+
 pub fn raid_log_table(_options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
     let labels = Labels::of(beside);
     let mut t = TableBuilder::log(hour, None);
@@ -122,7 +130,8 @@ pub fn raid_log_table(_options: &Options, page: &Page, beside: &Beside<'_>, hour
             .text(raid, text_of(&cells[RAID_TYPE]))
             .text(place, text_of(&cells[PLACE]))
             .text(preparation, preparation_text(cells))
-            .status(state, status_of(&cells[STATUS]));
+            .status(state, status_of(&cells[STATUS]))
+            .tips(no_longer_seen(cells, when));
     }
     let noun = if page.total == 1 { "raid" } else { "raids" };
     let shown = format!("{} {noun}", page.total);
