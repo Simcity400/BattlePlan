@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use app_shell::export::{Chosen, Control, Device, Finished, Follow, Inputs, Recipe, Run, Setup, Stage, Stopped, Watch};
+use app_shell::export::{Chosen, Control, Device, Drawing, Finished, Follow, Inputs, Recipe, Run, Setup, Stage, Stopped, Watch};
 use app_shell::publish::{Overwrite, Protection, Published};
 use app_state::export::{ExportConfig, Fps, Job, Output, Target, UHD_LEFT_OUT};
 use app_state::layout::{Catalogue, Cell, PageId, PagesDocument, PlacementId, ViewRef};
@@ -137,6 +137,7 @@ fn gui(job: &Job, document: &PagesDocument, recording: &Recording, reader: &app_
         grid: app_shell::export::grid(),
         overwrite: Overwrite::Confirmed,
         profile: ValidationProfile::Gui,
+        folders: settings.folders.clone(),
     };
     app_shell::export::freeze(Inputs::of(job, &chosen)?, reader)
 }
@@ -245,16 +246,21 @@ fn two_pages_with_the_same_placement_number_resolve_distinctly() {
     let out = dir.0.join("widget.png");
     let alpha = gui(&job(&recording, Target::Widget(PageId(ALPHA.into()), PlacementId(1)), picture(20.0), &out), &document, &recording, &reader).expect("alpha's widget 1 resolves");
     let beta = gui(&job(&recording, Target::Widget(PageId(BETA.into()), PlacementId(1)), picture(20.0), &out), &document, &recording, &reader).expect("beta's widget 1 resolves");
-    let views = |recipe: &Recipe| recipe.content.placements.iter().map(|placement| (placement.id, placement.view.clone())).collect::<Vec<_>>();
-    assert_eq!(views(&alpha), [(PlacementId(1), ViewRef { kind: "factories".into(), view: "race".into() })]);
-    assert_eq!(views(&beta), [(PlacementId(1), ViewRef { kind: "army-size".into(), view: "table".into() })]);
-    assert_eq!((&alpha.content.page, &beta.content.page), (&PageId(ALPHA.into()), &PageId(BETA.into())));
+    let page = |recipe: &Recipe| match &recipe.drawing {
+        Drawing::Page { content, .. } => (content.page.clone(), content.placements.iter().map(|placement| (placement.id, placement.view.clone())).collect::<Vec<_>>()),
+        Drawing::Map => panic!("a widget target draws its page"),
+    };
+    let (alpha_page, alpha_views) = page(&alpha);
+    let (beta_page, beta_views) = page(&beta);
+    assert_eq!(alpha_views, [(PlacementId(1), ViewRef { kind: "factories".into(), view: "race".into() })]);
+    assert_eq!(beta_views, [(PlacementId(1), ViewRef { kind: "army-size".into(), view: "table".into() })]);
+    assert_eq!((&alpha_page, &beta_page), (&PageId(ALPHA.into()), &PageId(BETA.into())));
     let missing = gui(&job(&recording, Target::Widget(PageId(BETA.into()), PlacementId(2)), picture(20.0), &out), &document, &recording, &reader).err().expect("beta has no widget 2");
     assert!(missing.starts_with(app_shell::export::NO_PLACEMENT), "{missing}");
     assert_eq!(app_shell::args::target("widget:7").unwrap_err(), "a widget is named by its page as well as its number: widget:PAGE/N");
     assert_eq!(app_shell::args::target("widget:beta/1").unwrap(), Target::Widget(PageId(BETA.into()), PlacementId(1)));
-    let map = gui(&job(&recording, Target::Map, picture(20.0), &out), &document, &recording, &reader).err().expect("the map target is refused");
-    assert_eq!(map, app_shell::export::MAP_NOT_BUILT);
+    let map = gui(&job(&recording, Target::Map, picture(20.0), &out), &document, &recording, &reader).expect("the map target is frozen");
+    assert!(matches!(map.drawing, Drawing::Map) && map.inputs.placements.is_empty(), "the map target draws the map and no page");
 }
 
 #[test]
@@ -295,7 +301,7 @@ fn the_gui_job_and_the_command_line_accept_30_equal_frames_for_hours_10_to_39_an
     assert_eq!((lab.devices, lab.workers), (1, 1));
 }
 
-fn held_cancel(stage: Stage, frame: u64, config: ExportConfig, name: &str) {
+fn held_cancel(target: Target, stage: Stage, frame: u64, config: ExportConfig, name: &str) {
     let dir = Scratch::new(name);
     let path = dir.recording();
     let before = std::fs::read(&path).unwrap();
@@ -305,7 +311,7 @@ fn held_cancel(stage: Stage, frame: u64, config: ExportConfig, name: &str) {
     let document = document();
     let gpu = app_shell::shell::Gpu::new(&viewer::embed::instance(), None, None).expect("offscreen graphics device");
     let (recording, reader) = admit(&path, &dir.0);
-    let recipe = gui(&job(&recording, Target::Page(PageId(ALPHA.into())), config, &out), &document, &recording, &reader).unwrap();
+    let recipe = gui(&job(&recording, target, config, &out), &document, &recording, &reader).unwrap();
     let control = Control::default();
     let shared = published(&path);
     let (held_tx, held_rx) = channel();
@@ -335,13 +341,16 @@ fn held_cancel(stage: Stage, frame: u64, config: ExportConfig, name: &str) {
 #[test]
 fn a_job_cancelled_during_a_held_read_capture_or_encode_publishes_nothing_and_touches_no_existing_bytes() {
     let _serial = serial();
-    held_cancel(Stage::Read, 0, picture(20.0), "held-read");
-    held_cancel(Stage::Capture, 0, picture(20.0), "held-capture");
-    held_cancel(Stage::Encode, 0, picture(20.0), "held-picture-encode");
+    let alpha = || Target::Page(PageId(ALPHA.into()));
+    held_cancel(alpha(), Stage::Read, 0, picture(20.0), "held-read");
+    held_cancel(alpha(), Stage::Capture, 0, picture(20.0), "held-capture");
+    held_cancel(alpha(), Stage::Encode, 0, picture(20.0), "held-picture-encode");
+    held_cancel(Target::Map, Stage::Read, 0, picture(20.0), "held-map-read");
     if encoder() {
-        held_cancel(Stage::Read, 3, video(10, 19), "held-video-read");
-        held_cancel(Stage::Capture, 3, video(10, 19), "held-video-capture");
-        held_cancel(Stage::Encode, 3, video(10, 19), "held-video-encode");
+        held_cancel(alpha(), Stage::Read, 3, video(10, 19), "held-video-read");
+        held_cancel(alpha(), Stage::Capture, 3, video(10, 19), "held-video-capture");
+        held_cancel(alpha(), Stage::Encode, 3, video(10, 19), "held-video-encode");
+        held_cancel(Target::Map, Stage::Read, 0, video(10, 19), "held-map-video-read");
     }
 }
 
@@ -423,4 +432,80 @@ fn a_4k_request_is_refused_by_name_on_the_command_line() {
     assert_eq!(portrait, UHD_LEFT_OUT);
     let largest = app_shell::args::parse_export("render", ["--recording", "a.battleplan", "--target", "page:alpha", "--hour", "3.5", "--out", "a.png", "--size", "2560x1440"].map(OsString::from)).unwrap();
     assert_eq!((largest.size, largest.media), ([2560, 1440], app_shell::args::Media::Picture { hour: 3.5 }));
+}
+
+#[derive(Default)]
+struct Stages {
+    reached: Vec<(Stage, u64)>,
+    hashes: Hashes,
+}
+
+impl Watch for Stages {
+    fn at(&mut self, stage: Stage, frame: u64) {
+        self.reached.push((stage, frame));
+    }
+
+    fn accepted(&mut self, key: &FrameKey, raw: &[u8]) {
+        self.hashes.accepted(key, raw);
+    }
+}
+
+#[test]
+fn a_map_target_and_a_page_target_of_the_same_hours_plan_the_same_frames_under_the_same_keys() {
+    let _serial = serial();
+    let dir = Scratch::new("map-plan");
+    let path = dir.recording();
+    let (recording, reader) = admit(&path, &dir.0);
+    let document = document();
+    let work = Work { job: 8, generation: 1 };
+    for config in [video(10, 39), picture(20.5)] {
+        let keys = |target: Target| {
+            let out = dir.0.join(format!("plan.{}", config.output.extension()));
+            let recipe = gui(&job(&recording, target, config, &out), &document, &recording, &reader).unwrap();
+            let plan = app_shell::export::plan(&recipe, &reader).unwrap();
+            let cursor = if plan.is_still() { plan.still_cursor(work) } else { plan.video_cursor(work) };
+            cursor.unwrap().map(|frame| frame.unwrap().key).collect::<Vec<FrameKey>>()
+        };
+        let (map, page) = (keys(Target::Map), keys(Target::Page(PageId(ALPHA.into()))));
+        assert!(!map.is_empty());
+        assert_eq!(map.len(), page.len(), "{:?}: the map and the page plan the same number of frames", config.output);
+        assert_eq!(map, page, "{:?}: each frame of the map has the page's key", config.output);
+    }
+}
+
+#[test]
+fn a_map_export_without_the_game_s_folders_accepts_zero_frames_and_ends_with_the_map_s_named_refusal_from_the_job_and_the_command_line() {
+    let _serial = serial();
+    let dir = Scratch::new("map-refused");
+    let path = dir.recording();
+    let document = document();
+    let gpu = app_shell::shell::Gpu::new(&viewer::embed::instance(), None, None).expect("offscreen graphics device");
+    let (recording, reader) = admit(&path, &dir.0);
+    let out = dir.0.join("map.png");
+    let recipe = gui(&job(&recording, Target::Map, picture(20.0), &out), &document, &recording, &reader).unwrap();
+    let control = Control::default();
+    let shared = published(&path);
+    let gpu_device = device(&gpu);
+    let run = Run { recipe: &recipe, reader: &reader, device: &gpu_device, text: text(), art: None, published: &shared, worker: None, control: &control, work: Work { job: 9, generation: 1 } };
+    let mut stages = Stages::default();
+    let from_job = match app_shell::export::run(&run, &mut stages) {
+        Err(Stopped::Failed { why, partial: None }) => why,
+        Err(stopped) => panic!("the job ends failed by name with nothing held, not {}", stopped.why()),
+        Ok(done) => panic!("without the game's folders the map publishes nothing, yet {} was published", done.path.display()),
+    };
+    assert!(from_job.contains("game folder"), "the job's failure is the map's own refusal: {from_job}");
+    assert_eq!(stages.reached, [(Stage::Read, 0)], "the job waited at its read and never reached a capture");
+    assert!(stages.hashes.raw.is_empty(), "no frame is accepted while the map's picture is outstanding");
+
+    let data = dir.0.join("data");
+    saved_profile(&data, &document);
+    let (data_text, path_text, out_text) = (data.to_string_lossy().into_owned(), path.to_string_lossy().into_owned(), out.to_string_lossy().into_owned());
+    let args = command(&["render", "--recording", &path_text, "--target", "map", "--hour", "20", "--size", "320x180", "--data", &data_text, "--out", &out_text]);
+    let mut lab = Lab { device: Some(device(&gpu)), worker: None, devices: 0, workers: 0 };
+    let mut from_cli = Stages::default();
+    let why = app_shell::export::command(&args, &mut lab, &mut from_cli).err().expect("the command line refuses the map by its own name");
+    assert_eq!(why, from_job, "the command line ends with the job's refusal");
+    assert_eq!((lab.devices, lab.workers), (1, 0), "the command reached the job's graphics device");
+    assert!(from_cli.hashes.raw.is_empty());
+    assert_eq!(dir.names(), ["campaign.battleplan"], "nothing was published and no stage is left");
 }

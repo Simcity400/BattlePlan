@@ -363,12 +363,15 @@ fn with_a_data_folder_given_nothing_is_written_outside_it() {
 }
 
 #[test]
-fn a_map_export_is_refused_by_name_until_its_frames_are_built() {
-    let run = Run::new("refused");
-    let recording = run.recording("campaign");
-    let out = run.path("map.mp4");
-    let end = run.play(script([opened(&recording), vec![app(json!({ "ExportOf": "Map" })), app(json!({ "Export": { "Destination": out } })), app(json!({ "Export": "Start" })), frames(1), json!("settle"), frames(1)]]), &[]);
-    assert_eq!(end["app"]["export"]["why"], app_shell::export::MAP_NOT_BUILT, "{:#}", end["app"]["export"]);
+fn a_map_export_reaches_the_job_and_without_the_game_s_folders_ends_with_the_map_s_own_refusal() {
+    let run = Run::new("map-export");
+    let recording = native_recording(&run, "campaign");
+    let out = run.path("map.png");
+    let config = app_state::export::ExportConfig { output: app_state::export::Output::Picture, at: 20.0, width: 640, height: 360, ..app_state::export::ExportConfig::new(playback_clock::Extent { first: 0, last: 47 }) };
+    let steps = script([opened(&recording), vec![app(json!({ "ExportOf": "Map" })), app(json!({ "Export": { "Edit": config } })), app(json!({ "Export": { "Destination": out } })), app(json!({ "Export": "Start" })), frames(1), json!("settle"), frames(1)]]);
+    let end = run.play(steps, &[]);
+    assert_eq!(end["app"]["export"]["state"], "failed", "{:#}", end["app"]["export"]);
+    assert!(end["app"]["export"]["why"].as_str().is_some_and(|why| why.contains("game folder")), "the map's own refusal: {:#}", end["app"]["export"]);
     assert!(!std::path::Path::new(&out).exists(), "a refused export writes nothing");
 }
 
@@ -403,7 +406,7 @@ fn the_app_exports_the_chosen_page_as_a_verified_picture_through_the_one_job() {
 }
 
 #[test]
-fn the_command_line_renders_a_page_and_refuses_4k_and_the_map_by_name() {
+fn the_command_line_renders_a_page_and_refuses_4k_and_a_map_without_the_game_s_folders_by_name() {
     let run = Run::new("export-command");
     let recording = native_recording(&run, "campaign");
     pages_file(&run, &fixture::of(&[("factories", "race"), ("army-size", "race")]));
@@ -420,7 +423,7 @@ fn the_command_line_renders_a_page_and_refuses_4k_and_the_map_by_name() {
     assert!(String::from_utf8_lossy(&uhd.stderr).contains(app_state::export::UHD_LEFT_OUT), "{}", String::from_utf8_lossy(&uhd.stderr));
     let map = Command::new(battleplan()).args(["render", "--recording", &recording, "--target", "map", "--hour", "20", "--data", &data, "--out", &run.path("map.png")]).output().unwrap();
     assert_eq!(map.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&map.stderr).contains(app_shell::export::MAP_NOT_BUILT), "{}", String::from_utf8_lossy(&map.stderr));
+    assert!(String::from_utf8_lossy(&map.stderr).contains("game folder"), "without the game's folders the map refuses by its own name: {}", String::from_utf8_lossy(&map.stderr));
     assert!(!run.dir.join("uhd.mp4").exists() && !run.dir.join("map.png").exists(), "refused commands write nothing");
 }
 
