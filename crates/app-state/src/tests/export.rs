@@ -18,13 +18,14 @@ fn configure(n: u32) -> ExportEvent {
 fn the_export_job_runs_one_job_ignores_old_replies_and_never_sticks() {
     Explore::<Export> {
         seed: 0xe4b0_2700,
-        cases: 4096,
+        cases: 8192,
         start: Export::default,
         decode: |export, choice, pick| {
             let t = token(&export.awaiting(), pick);
-            match choice % 21 {
+            match choice % 19 {
                 0 => configure(pick),
                 1 => ExportEvent::Edit(ExportConfig { from: (pick % 3) as i32 * 200, width: [1920, 1921][pick as usize / 3 % 2], ..ExportConfig::new(EXTENT) }),
+                2 if pick % 4 == 3 => ExportEvent::PreviewWhole,
                 2 => ExportEvent::Preview,
                 3 => ExportEvent::PreviewShown { token: t },
                 4 => ExportEvent::PreviewFailed { token: t, why: "The map is not ready.".into() },
@@ -35,12 +36,11 @@ fn the_export_job_runs_one_job_ignores_old_replies_and_never_sticks() {
                 10 => ExportEvent::Cancel,
                 11 => ExportEvent::Retry,
                 12 => ExportEvent::Dismiss,
+                14 if pick % 4 == 3 => ExportEvent::Viewport([[0, 900], [1600, 900], [1280, 720]][pick as usize / 4 % 3]),
                 14 => ExportEvent::Destination(PathBuf::from(["out", "out.mp4", "out.png"][pick as usize % 3])),
                 15 => ExportEvent::Picked { token: t, path: [None, Some(PathBuf::from("picked")), Some(PathBuf::from("picked.mp4"))][pick as usize % 3].clone() },
                 16 => ExportEvent::SavePartial,
                 17 => ExportEvent::Reveal,
-                19 => ExportEvent::Viewport([[0, 900], [1600, 900], [1280, 720]][pick as usize % 3]),
-                20 => ExportEvent::PreviewWhole,
                 18 => ExportEvent::Edit(ExportConfig { output: [Output::Video, Output::Picture][pick as usize % 2], ..ExportConfig::new(EXTENT) }),
                 13 if pick % 2 == 0 => ExportEvent::Moved { recording: RecordingId(format!("r{}", pick / 2 % 2)), branch: u64::from(pick / 4 % 2), extent: EXTENT },
                 _ => ExportEvent::Closed(RecordingId(format!("r{}", pick % 2))),
