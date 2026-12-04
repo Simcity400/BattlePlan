@@ -22,8 +22,8 @@ use std::{
 use video_export::{
     AudioConfig, BackendChoice, Quality, VideoConfig, VideoSink,
     schedule::{
-        CutNotice, FrameKind, FrameSchedule, OwnedFrameCursor, RecordedStretch, ScheduleRequest,
-        ScheduledFrame, StretchJoin, UnheldGap, build_schedule,
+        CutNotice, FrameKind, FrameSchedule, Gap, GapKind, OwnedFrameCursor, Piece, ScheduleRequest,
+        ScheduledFrame, Span, build_schedule, cover,
     },
 };
 use viewer_foundation::perspective::Choice;
@@ -162,8 +162,8 @@ pub struct MapExportSnapshot {
     #[serde(default)]
     pub map_settings: Option<dashboard_core::protocol::ResolvedMapSettings>,
     pub max_texture_dimension: u32,
-    pub stretches: Vec<RecordedStretch>,
-    pub unheld: Vec<UnheldGap>,
+    pub stretches: Vec<Span>,
+    pub unheld: Vec<Gap>,
     pub first_hour: Hour,
     pub last_hour: Hour,
 }
@@ -246,7 +246,7 @@ pub enum MapVideoOutcome {
 pub fn branch_schedule_inputs(
     path: &Path,
     branch: BranchId,
-) -> Result<(Vec<RecordedStretch>, Vec<UnheldGap>), String> {
+) -> Result<Vec<Piece>, String> {
     let replay = replay::campaign::Replay::open_timelines(path)
         .map_err(|e| format!("Couldn’t open recording for export: {e}"))?;
     let timeline = dashboard_query::timeline::resolve(&replay, branch)
@@ -254,30 +254,22 @@ pub fn branch_schedule_inputs(
     Ok(timeline_to_schedule_inputs(&timeline))
 }
 
-pub fn timeline_to_schedule_inputs(timeline: &Timeline) -> (Vec<RecordedStretch>, Vec<UnheldGap>) {
-    let stretches = timeline
+pub fn timeline_to_schedule_inputs(timeline: &Timeline) -> Vec<Piece> {
+    timeline
         .stretches
         .iter()
-        .map(|s| RecordedStretch {
-            first: s.first,
-            last: s.last,
-            join: match s.join {
-                Join::Start => StretchJoin::Start,
-                Join::Load { .. } => StretchJoin::Load,
-                Join::Break => StretchJoin::Break,
-            },
-        })
-        .collect();
-    let unheld = timeline
-        .unheld
-        .iter()
-        .map(|g| UnheldGap {
-            first: g.first,
-            last: g.last,
-            reason: g.reason.clone(),
-        })
-        .collect();
-    (stretches, unheld)
+        .map(|s| Piece { first: s.first, last: s.last, joined: matches!(s.join, Join::Load { .. }) })
+        .collect()
+}
+
+fn gap_card(kind: GapKind, first: Hour, last: Hour) -> (&'static str, String) {
+    match kind {
+        GapKind::Recording => (
+            "Recording gap",
+            format!("{} to {}", format_campaign_date(first), format_campaign_date(last)),
+        ),
+        GapKind::Outside => ("\u{2014}", String::new()),
+    }
 }
 
 pub fn cropped_placement(camera: &Camera, source_viewport: [u32; 2], crop: CropRect) -> Placement {
@@ -707,8 +699,8 @@ pub(crate) enum VideoMode {
     },
     Frames {
         tx: std::sync::mpsc::SyncSender<Result<MapFrameChunk, String>>,
-        stretches: Vec<RecordedStretch>,
-        unheld: Vec<UnheldGap>,
+        stretches: Vec<Span>,
+        unheld: Vec<Gap>,
     },
 }
 
@@ -913,34 +905,30 @@ impl VideoSession {
                 return Ok(true);
             }
             if let FrameKind::Recorded { hour, .. } = scheduled.kind {
-                let uncovered_reason = match &self.mode {
+                let uncovered = match &self.mode {
                     VideoMode::Frames { stretches, unheld, .. } => {
                         let covered = stretches.iter().any(|s| s.first <= hour && hour <= s.last);
                         if covered {
                             None
                         } else {
-                            let reason = unheld
-                                .iter()
-                                .find(|g| g.first <= hour && hour <= g.last)
-                                .map_or_else(
-                                    || "Outside this campaign’s recorded branch".to_owned(),
-                                    |g| g.reason.clone(),
-                                );
-                            Some(reason)
+                            Some(unheld.iter().find(|g| g.first <= hour && hour <= g.last).map_or_else(
+                                || gap_card(GapKind::Outside, hour, hour),
+                                |g| gap_card(g.kind, g.first, g.last),
+                            ))
                         }
                     }
                     _ => None,
                 };
-                if let Some(reason) = uncovered_reason {
+                if let Some((title, detail)) = uncovered {
                     let scheduled = self.take_current().expect("checked above");
                     let date = format_campaign_date(hour);
-                    let key = format!("map-missing:{date}:{reason}");
+                    let key = format!("map-missing:{date}:{title}:{detail}");
                     let rgba = if self.cached_card.as_ref().is_some_and(|(k, _)| k == &key) {
                         self.cached_card.as_ref().expect("checked").1.clone()
                     } else {
                         let burner = self.burner.get_or_insert_with(|| OverlayBurner::new(device));
                         let rendered = burner
-                            .render_card_rgba(device, queue, self.size, "Not recorded", &date, &reason)
+                            .render_card_rgba(device, queue, self.size, title, &date, &detail)
                             .map_err(|e| e.to_string())?;
                         self.cached_card = Some((key, rendered.clone()));
                         rendered
@@ -958,7 +946,7 @@ impl VideoSession {
                     hour,
                     gap_first,
                     gap_last,
-                    reason,
+                    kind,
                     crossed_gap,
                 } => {
                     if matches!(self.mode, VideoMode::Frames { .. }) {
@@ -966,28 +954,23 @@ impl VideoSession {
                         self.frames_done += 1;
                         continue;
                     }
-                    let dates = format!(
-                        "{}  (gap: {} to {})",
-                        format_campaign_date(hour),
-                        format_campaign_date(gap_first),
-                        format_campaign_date(gap_last),
-                    );
+                    let (title, span) = gap_card(kind, gap_first, gap_last);
+                    let dates = format_campaign_date(hour);
                     let detail = match crossed_gap {
                         Some(cut) => format!(
-                            "{reason} · earlier gap skipped: {} -> {} ({} h omitted)",
+                            "{span} · Recording gap skipped · {} to {}",
                             format_campaign_date(cut.from_hour),
                             format_campaign_date(cut.to_hour),
-                            cut.omitted_hours,
                         ),
-                        None => reason,
+                        None => span,
                     };
-                    let key = format!("gap:{dates}:{detail}");
+                    let key = format!("gap:{dates}:{title}:{detail}");
                     let rgba = if self.cached_card.as_ref().is_some_and(|(k, _)| k == &key) {
                         self.cached_card.as_ref().expect("checked").1.clone()
                     } else {
                         let burner = self.burner.get_or_insert_with(|| OverlayBurner::new(device));
                         let rendered = burner
-                            .render_card_rgba(device, queue, self.size, "Unrecorded stretch", &dates, &detail)
+                            .render_card_rgba(device, queue, self.size, title, &dates, &detail)
                             .map_err(|e| e.to_string())?;
                         self.cached_card = Some((key, rendered.clone()));
                         rendered
@@ -1007,14 +990,14 @@ impl VideoSession {
                         format_campaign_date(cut.from_hour),
                         format_campaign_date(cut.to_hour),
                     );
-                    let detail = format!("{} unrecorded hours omitted · {}", cut.omitted_hours, cut.reason);
+                    let detail = format!("{} hours omitted", cut.omitted_hours);
                     let key = format!("cut:{dates}:{detail}");
                     let rgba = if self.cached_card.as_ref().is_some_and(|(k, _)| k == &key) {
                         self.cached_card.as_ref().expect("checked").1.clone()
                     } else {
                         let burner = self.burner.get_or_insert_with(|| OverlayBurner::new(device));
                         let rendered = burner
-                            .render_card_rgba(device, queue, self.size, "Unrecorded gap skipped", &dates, &detail)
+                            .render_card_rgba(device, queue, self.size, "Recording gap skipped", &dates, &detail)
                             .map_err(|e| e.to_string())?;
                         self.cached_card = Some((key, rendered.clone()));
                         rendered
@@ -1504,7 +1487,8 @@ fn run_map_video_on_thread(
     );
     let timeline = dashboard_query::timeline::resolve(&replay, request.branch)
         .map_err(|e| format!("Couldn’t read branch timeline: {e}"))?;
-    let (map_stretches, map_unheld) = timeline_to_schedule_inputs(&timeline);
+    let (map_stretches, map_unheld) =
+        cover(&[timeline_to_schedule_inputs(&timeline)], request.from_hour, request.to_hour);
     let (schedule, mode) = match target {
         VideoTarget::File {
             staged_path,

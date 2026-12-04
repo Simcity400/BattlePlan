@@ -1106,6 +1106,205 @@ impl<P: PlaybackProducts> MapSide<P> {
     }
 }
 
+pub const NO_EXPORT: &str = "The map exports only a recording in the new format";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExportAsk {
+    pub generation: u64,
+    pub hour: Hour,
+    pub next: Option<Hour>,
+    pub reset: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExportWait {
+    Read { hour: Hour },
+    Layer { name: &'static str, hour: Hour },
+    Overlay { hour: Hour },
+    Painted { name: String, kind: TurnFailureKind },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExportAbsence {
+    Gap { first: Hour, last: Hour },
+    Outside { first: Hour, last: Hour },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExportStamp {
+    pub generation: u64,
+    pub epoch: u64,
+    pub hour: Hour,
+    pub next: Option<Hour>,
+    pub moved_units: Option<usize>,
+    pub stamps: Vec<PublicationStamp>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Exported {
+    Ready(ExportStamp),
+    Waiting(Vec<ExportWait>),
+    Absent(ExportAbsence),
+    Failed(Vec<String>),
+    Cancelled,
+}
+
+#[derive(Default)]
+pub(super) struct Exporting {
+    asked: Option<ExportAsk>,
+    generations: Vec<(u64, u64)>,
+    moved: Option<Arc<viewer_unit_reads::counter_move::MovedHours>>,
+}
+
+impl Exporting {
+    pub(super) fn moved(&self) -> Option<Arc<viewer_unit_reads::counter_move::MovedHours>> {
+        self.moved.clone()
+    }
+
+    fn generation_of(&self, epoch: u64) -> Option<u64> {
+        self.generations.iter().rev().find(|&&(first, _)| first <= epoch).map(|&(_, generation)| generation)
+    }
+}
+
+fn absence(place: recording::Place, hour: Hour) -> Result<(), Exported> {
+    match place {
+        recording::Place::Recorded { .. } => Ok(()),
+        recording::Place::Gap(gap) => Err(Exported::Absent(ExportAbsence::Gap { first: gap.first, last: gap.last })),
+        recording::Place::Outside { first, last } => Err(Exported::Absent(ExportAbsence::Outside { first, last })),
+        recording::Place::Beyond { through } => Err(Exported::Failed(vec![format!("hour {hour} is beyond the last recorded hour {through}")])),
+    }
+}
+
+fn failed(error: io::Error) -> Exported {
+    match error.kind() {
+        io::ErrorKind::Interrupted => Exported::Cancelled,
+        _ => Exported::Failed(vec![error.to_string()]),
+    }
+}
+
+impl<P: PlaybackProducts> MapSide<P> {
+    pub fn export(&mut self, ask: ExportAsk) -> Exported {
+        let super::Feed::Reader(feed) = &self.feed else { return Exported::Failed(vec![NO_EXPORT.to_owned()]) };
+        if let Err(absent) = absence(feed.place(ask.hour), ask.hour) {
+            return absent;
+        }
+        if let Some(next) = ask.next
+            && !matches!(feed.place(next), recording::Place::Recorded { .. })
+        {
+            return Exported::Failed(vec![format!("the next pose's hour {next} is not recorded on the line")]);
+        }
+        if self.export.asked != Some(ask) {
+            let held = self.export.asked;
+            let whole = ask.reset || self.applied.is_none() || held.is_none_or(|held| held.generation != ask.generation || ask.hour < held.hour);
+            let before = self.clock.epoch();
+            self.anchor(ask.hour, false, 0.0, whole);
+            if whole {
+                if self.clock.epoch() == before
+                    && let super::Feed::Reader(feed) = &self.feed
+                {
+                    super::Clocks::seek(&**feed.clock(), ask.hour);
+                }
+                let epoch = self.clock.epoch();
+                self.export.generations.retain(|&(_, generation)| generation != ask.generation);
+                self.export.generations.push((epoch, ask.generation));
+            }
+            (self.export.asked, self.export.moved) = (Some(ask), None);
+        }
+        if let Err(error) = self.continuing() {
+            return failed(error);
+        }
+        let (was, blocked) = (self.strict(true), self.feed.set_blocking(true));
+        let stepped = self.frame_step(ask.hour, Settling::step(), false, true, false);
+        self.feed.set_blocking(blocked);
+        self.strict(was);
+        if let Err(error) = stepped {
+            return failed(error);
+        }
+        let read = ExportWait::Read { hour: ask.hour };
+        if self.composing || self.superseded || !self.ready.iter().zip(&self.reads).all(|(&ready, reads)| ready || reads.is_err()) {
+            return Exported::Waiting(self.unready(ask.hour, read));
+        }
+        if self.applied != Some(ask.hour) {
+            return Exported::Waiting(vec![read]);
+        }
+        match self.settle_makers() {
+            Err(error) => return failed(error),
+            Ok(false) => return Exported::Waiting(self.unready(ask.hour, read)),
+            Ok(true) => {}
+        }
+        if let Some(next) = ask.next
+            && self.export.moved.is_none()
+        {
+            let super::Feed::Reader(feed) = &self.feed else { return Exported::Failed(vec![NO_EXPORT.to_owned()]) };
+            match feed.motion((&self.layers[..], &self.reads[..], &self.ready[..]), ask.hour, next) {
+                Ok(moved) => self.export.moved = Some(Arc::new(moved)),
+                Err(why) => return Exported::Failed(vec![why]),
+            }
+        }
+        match self.overlay_whole(ask.hour) {
+            Err(error) => return failed(error),
+            Ok(false) => return Exported::Waiting(vec![ExportWait::Overlay { hour: ask.hour }]),
+            Ok(true) => {}
+        }
+        if !self.exact_for_request(ask.hour) {
+            return Exported::Waiting(self.unready(ask.hour, read));
+        }
+        if !self.overlay_answers_request() {
+            return Exported::Waiting(vec![ExportWait::Overlay { hour: ask.hour }]);
+        }
+        self.update_shown();
+        self.export_check(ask)
+    }
+
+    pub fn export_check(&self, ask: ExportAsk) -> Exported {
+        let super::Feed::Reader(feed) = &self.feed else { return Exported::Failed(vec![NO_EXPORT.to_owned()]) };
+        let expected = StampExpectation { frame: self.frame, branch: feed.branch(), generation: ask.generation, requested_hour: ask.hour, max_lag_hours: 0, allowance: 0, admitted: 0 };
+        let painted = self.export.generation_of(self.drawn_epoch);
+        let settled = self.on_screen().is_some_and(|on| on.settled && !on.composing);
+        let stamp = |name: &str, drawn: Option<Hour>, carried: usize| PublicationStamp {
+            name: name.to_owned(),
+            is_overlay: false,
+            branch: self.branch,
+            generation: painted,
+            requested_hour: ask.hour,
+            installed_hour: drawn,
+            drawn_hour: drawn,
+            valid_from: None,
+            valid_through: None,
+            lag_hours: None,
+            withheld_reason: None,
+            carried: carried as u64,
+        };
+        let mut failures = Vec::new();
+        let mut stamps = vec![evaluate_stamp(expected, stamp("map", self.drawn.filter(|_| settled), 0), &mut failures)];
+        for at in (0..self.layers.len()).filter(|&at| self.reads[at].is_ok() && self.ready[at]) {
+            let layer = &self.layers[at];
+            let shown = self.shown.get(at).copied().flatten().filter(|_| layer.uploaded() && layer.made_at(ask.hour));
+            stamps.push(evaluate_stamp(expected, stamp(self.names[at], shown, layer.carried().entities), &mut failures));
+        }
+        if !failures.is_empty() {
+            return Exported::Waiting(failures.into_iter().map(|failure| ExportWait::Painted { name: failure.name, kind: failure.kind }).collect());
+        }
+        let moved_units = ask.next.map(|_| self.export.moved.as_deref().map_or(0, |moved| moved.divisions.len() + moved.task_forces.len()));
+        Exported::Ready(ExportStamp { generation: ask.generation, epoch: self.drawn_epoch, hour: ask.hour, next: ask.next, moved_units, stamps })
+    }
+
+    fn strict(&mut self, strict: bool) -> bool {
+        match &mut self.feed {
+            super::Feed::Reader(feed) => feed.set_strict(strict),
+            super::Feed::Playhead { .. } => false,
+        }
+    }
+
+    fn unready(&self, hour: Hour, otherwise: ExportWait) -> Vec<ExportWait> {
+        let waits: Vec<ExportWait> = (0..self.layers.len())
+            .filter(|&at| self.reads[at].is_ok() && (!self.ready[at] || !self.layers[at].made_at(hour)))
+            .map(|at| ExportWait::Layer { name: self.names[at], hour })
+            .collect();
+        if waits.is_empty() { vec![otherwise] } else { waits }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
