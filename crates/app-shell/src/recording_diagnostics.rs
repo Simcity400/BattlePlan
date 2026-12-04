@@ -17,6 +17,9 @@ pub const NO_RECORDED_GAPS: &str = "No recorded gaps";
 pub const NO_RECORDED_TIME: &str = "No recorded time";
 pub const GAME_VERSION: &str = "Game version";
 pub const SHOWING: &str = "Showing";
+pub const EVENTS_INCOMPLETE: &str = "Events incomplete";
+pub const EVENT_LOSSES: &str = "Event losses";
+pub const GAME_VERSION_NOTES: &str = "Game version notes";
 pub const SHOW: &str = "Show";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,6 +52,44 @@ fn build(recording: &Recording) -> Option<&str> {
     })
 }
 
+pub fn losses(recording: &Recording) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for notice in &recording.notices {
+        if let Notice::EventLoss { after, hour } = notice {
+            let line = format!("{} – {}", format_date_time(*after), format_date_time(*hour));
+            if !out.contains(&line) {
+                out.push(line);
+            }
+        }
+    }
+    out
+}
+
+pub fn build_notes(recording: &Recording) -> Vec<&str> {
+    let mut out: Vec<&str> = Vec::new();
+    for notice in &recording.notices {
+        if let Notice::UnrecognisedBuild { version } = notice
+            && !out.contains(&version.as_str())
+        {
+            out.push(version);
+        }
+    }
+    out
+}
+
+fn list(ui: &mut egui::Ui, kit: &Kit, label: &str, items: &[impl AsRef<str>]) {
+    let list = ui.vertical(|ui| {
+        for line in items {
+            let item = ui.label(kit.text(line.as_ref(), TypeRole::Label, kit.c.quiet_ink));
+            ui.ctx().accesskit_node_builder(item.id, |node| node.set_role(egui::accesskit::Role::ListItem));
+        }
+    });
+    ui.ctx().accesskit_node_builder(list.response.id, |node| {
+        node.set_role(egui::accesskit::Role::List);
+        node.set_label(label);
+    });
+}
+
 fn counted(count: usize, one: &str, many: &str) -> String {
     if count == 1 { format!("1 {one}") } else { format!("{count} {many}") }
 }
@@ -69,6 +110,8 @@ pub fn status(recording: &Recording) -> String {
         STOPPED_EARLY.to_owned()
     } else if gaps > 0 {
         counted(gaps, "gap", "gaps")
+    } else if !losses(recording).is_empty() {
+        EVENTS_INCOMPLETE.to_owned()
     } else {
         COMPLETE.to_owned()
     }
@@ -124,6 +167,10 @@ pub fn notes(recording: &Recording) -> Vec<(&'static str, String)> {
     if let Some(version) = build(recording) {
         out.push((GAME_VERSION, format!("The game version {version} is new to this release of BattlePlan, so some details may be missing.")));
     }
+    let lost = losses(recording);
+    if !lost.is_empty() {
+        out.push((EVENT_LOSSES, counted(lost.len(), "interval", "intervals")));
+    }
     out
 }
 
@@ -140,8 +187,16 @@ pub fn rows(ui: &mut egui::Ui, kit: &Kit, (role, recording, shown): (Role, &Reco
             });
         });
     });
+    let (builds, lost) = (build_notes(recording), losses(recording));
     for (label, detail) in notes(recording) {
-        row(ui, "diagnostics.recording_note", &mut |ui| crate::settings_page::row_label(ui, kit, label, Some(&detail)));
+        row(ui, "diagnostics.recording_note", &mut |ui| {
+            crate::settings_page::row_label(ui, kit, label, Some(&detail));
+            match label {
+                GAME_VERSION if builds.len() > 1 => list(ui, kit, GAME_VERSION_NOTES, &builds),
+                EVENT_LOSSES => list(ui, kit, EVENT_LOSSES, &lost),
+                _ => {}
+            }
+        });
     }
     for history in coverage(recording, shown) {
         row(ui, "diagnostics.coverage", &mut |ui| {
@@ -212,5 +267,18 @@ mod tests {
         assert_eq!(missing_time(1), "1 hour");
         assert_eq!(missing_time(72), "3 days");
         assert_eq!(span(&recording(Vec::new(), Vec::new())), NO_RECORDED_TIME);
+    }
+
+    #[test]
+    fn event_losses_and_every_game_version_note_are_listed_by_date_and_name() {
+        let lost = recording(vec![branch(1, true, None, (0, 240), Vec::new())], vec![Notice::EventLoss { after: 24, hour: 25 }, Notice::EventLoss { after: 100, hour: 101 }, Notice::EventLoss { after: 24, hour: 25 }]);
+        assert_eq!(status(&lost), EVENTS_INCOMPLETE, "a recording whose only fault is lost events says so");
+        assert_eq!(losses(&lost), [format!("{} – {}", format_date_time(24), format_date_time(25)), format!("{} – {}", format_date_time(100), format_date_time(101))], "each interval once, by its dates, with no reason");
+        assert_eq!(notes(&lost).iter().map(|(label, detail)| (*label, detail.as_str())).collect::<Vec<_>>(), [(EVENT_LOSSES, "2 intervals")]);
+        let gapped = recording(vec![branch(1, true, None, (0, 240), vec![(10, 19)])], vec![Notice::EventLoss { after: 24, hour: 25 }]);
+        assert_eq!(status(&gapped), "1 gap", "a gap outranks lost events in the status");
+        let builds = recording(vec![branch(1, true, None, (0, 24), Vec::new())], vec![Notice::UnrecognisedBuild { version: "9.9".into() }, Notice::UnrecognisedBuild { version: "checksum abc".into() }, Notice::UnrecognisedBuild { version: "9.9".into() }]);
+        assert_eq!(build_notes(&builds), ["9.9", "checksum abc"], "every game version note is listed once");
+        assert!(losses(&builds).is_empty());
     }
 }

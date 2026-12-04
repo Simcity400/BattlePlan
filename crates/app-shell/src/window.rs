@@ -504,6 +504,11 @@ impl ApplicationHandler<Back> for Main {
         let window = Arc::clone(window);
         let sender = sender.clone();
         let send = |message| drop(sender.send(message));
+        if let WindowEvent::KeyboardInput { event: key, .. } = &event
+            && let Some(menu) = crate::input::menu_key(&key.logical_key, key.state.is_pressed())
+        {
+            return send(Message::Events(vec![menu]));
+        }
         match &event {
             WindowEvent::CloseRequested => return send(Message::Close),
             WindowEvent::RedrawRequested => send(Message::Redraw),
@@ -517,6 +522,7 @@ impl ApplicationHandler<Back> for Main {
                 send(Message::Focused(*on));
             }
             WindowEvent::ThemeChanged(theme) => send(Message::Theme(*theme == winit::window::Theme::Dark)),
+            WindowEvent::DroppedFile(path) => return send(Message::Open(path.clone())),
             WindowEvent::CursorMoved { position, .. } if self.grab == Grab::Warped && !self.grab_popout => {
                 let middle = centre(&window);
                 if let Some(delta) = warped_delta(*position, middle) {

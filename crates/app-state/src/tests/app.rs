@@ -2015,3 +2015,35 @@ fn the_cursor_follows_the_map_into_the_pop_out() {
     app.step(AppEvent::Input(InputEvent::Focus(Surface::Map(1))));
     assert_eq!(app.step(AppEvent::Input(InputEvent::Grab { surface: Surface::Map(1), on: true })).effects(), [AppEffect::Input(InputEffect::Grab(true))], "the pop-out's map takes the cursor");
 }
+
+#[test]
+fn launch_options_choose_the_history_hour_and_camera_of_the_launched_recording_and_name_what_they_cannot() {
+    use crate::app::Launch;
+    use crate::map::{MapEffect, Place};
+    let launched = |launch: Launch| {
+        let mut settings = Settings::default();
+        settings.folders.recordings = Some(PathBuf::from("/recordings"));
+        let at = launch.recording.clone();
+        let (mut app, effects) = App::new(Start { catalogue: catalogue(), pages: Restored::Missing, settings: Restored::Read(settings), notes: Restored::Missing, updates_off: None, content_ready: true, launch: Some(launch), session: Default::default(), set_aside: Default::default(), built_in_themes: vec!["BattlePlan".into()], paths: PathSyntax::Unix, grid: GRID });
+        let (role, token) = opening(&effects);
+        let opened = app.step(AppEvent::Campaign(role, CampaignEvent::Opened { token, recording: recording(&at, 2) })).effects();
+        let kept = opened.iter().find_map(|effect| match effect {
+            AppEffect::Map(_, MapEffect::Create { kept, .. }) => Some(kept.place),
+            _ => None,
+        });
+        (app, kept)
+    };
+    let place = Place { x: 1200.0, z: 800.0, height: 450.0 };
+    let (app, kept) = launched(Launch { recording: path(1), branch: Some(0), hour: Some(30), camera: Some(place) });
+    assert_eq!(app.campaigns().shown().map(|(_, branch)| branch.id), Some(0), "--branch opens that history, not the main one");
+    assert_eq!(app.sample().map(|sample| sample.hour()), Some(30), "--hour opens the clock there");
+    assert_eq!(kept, Some(Some(place)), "--camera is where the map opens");
+    assert!(app.notices().shown().is_empty(), "{:?}", app.notices().shown());
+
+    let (app, kept) = launched(Launch { recording: path(1), branch: Some(7), hour: Some(999), camera: None });
+    assert_eq!(app.campaigns().shown().map(|(_, branch)| branch.id), Some(1), "a history the recording does not hold leaves the usual one");
+    assert_eq!(app.sample().map(|sample| sample.hour()), Some(100), "an hour the history does not hold leaves the usual start");
+    assert_eq!(kept, Some(None));
+    let texts: Vec<&str> = app.notices().shown().iter().map(|notice| notice.text.as_str()).collect();
+    assert_eq!(texts, [crate::app::no_launch_branch(7).as_str(), crate::app::no_launch_hour(1, 999).as_str()], "each option it cannot use is named");
+}

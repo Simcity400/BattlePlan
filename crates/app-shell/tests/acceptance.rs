@@ -723,6 +723,35 @@ fn the_library_opens_by_click_and_by_enter_and_refreshes_when_search_gains_focus
 }
 
 #[test]
+fn a_recording_opened_from_outside_the_library_opens_where_it_is_and_is_never_copied_or_written() {
+    let run = Run::new("open-in-place");
+    let folder = run.dir.join("library");
+    std::fs::create_dir_all(&folder).unwrap();
+    synthetic_of(&folder.join("alpha.battleplan"), b"campaign-alpha");
+    let outside = run.dir.join("elsewhere").join("outside.battleplan");
+    synthetic_of(&outside, b"campaign-outside");
+    let (bytes, modified) = (std::fs::read(&outside).unwrap(), std::fs::metadata(&outside).unwrap().modified().unwrap());
+    let lib = folder.to_string_lossy().into_owned();
+    let steps = script([vec![app(json!({ "Go": "Map" })), frames(1), json!("settle"), app(json!({ "Open": outside })), frames(1), json!("settle"), frames(2), json!("settle"), frames(2)]]);
+    let end = run.play(steps, &["--library", &lib]);
+    assert_eq!(end["app"]["shown"]["path"].as_str().map(Path::new), Some(outside.as_path()), "the recording opens from where it is: {:#}", end["app"]["shown"]);
+    assert_eq!((std::fs::read(&outside).unwrap(), std::fs::metadata(&outside).unwrap().modified().unwrap()), (bytes, modified), "and is never written");
+    let listed: Vec<String> = std::fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!(listed, ["alpha.battleplan"], "nothing is copied into the library");
+    let mut folders = vec![run.data()];
+    while let Some(at) = folders.pop() {
+        for entry in std::fs::read_dir(&at).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                assert!(!replay_files::recording_files::is_recording(&path), "nothing is imported into the data folder: {}", path.display());
+            }
+        }
+    }
+}
+
+#[test]
 fn start_up_notices_are_drawn_from_their_machine_and_dismissed_through_it() {
     let run = Run::new("notices");
     std::fs::write(config(&run).join("pages.json"), br#"{"version":99,"document":{}}"#).unwrap();
@@ -3467,11 +3496,11 @@ const APPEARANCE_CONTROLS: [(&str, fn(&mut app_state::settings::Settings), &str,
 const VALUE_ROLES: [&str; 7] = ["Slider", "CheckBox", "ComboBox", "TextInput", "MultilineTextInput", "RadioButton", "Switch"];
 
 fn appearance_controls(tree: &[Value]) -> Vec<String> {
-    use app_shell::settings_page::{EDIT_THEME, EXPORT_THEME, IMPORT_THEME, NEW_THEME, RESET, STORE_IMAGE};
+    use app_shell::settings_page::{EDIT_THEME, EXPORT_THEME, IMPORT_THEME, NEW_THEME, RESET, RESET_PAGES, STORE_IMAGE};
     let role = |at: usize| tree.get(at).and_then(|node| node["role"].as_str()).unwrap_or("");
     let depth = |at: usize| tree.get(at).and_then(|node| node["depth"].as_u64()).unwrap_or(0);
     let name = |at: usize| tree[at]["label"].as_str().or(tree[at]["value"].as_str()).unwrap_or("").to_owned();
-    let action = |label: &str| [NEW_THEME, IMPORT_THEME, STORE_IMAGE, RESET].contains(&label) || [EDIT_THEME, EXPORT_THEME].iter().any(|verb| label.starts_with(&format!("{verb} “")));
+    let action = |label: &str| [NEW_THEME, IMPORT_THEME, STORE_IMAGE, RESET, RESET_PAGES].contains(&label) || [EDIT_THEME, EXPORT_THEME].iter().any(|verb| label.starts_with(&format!("{verb} “")));
     let themes = tree.iter().position(|node| node["value"].as_str() == Some("Themes")).expect("the Appearance page holds its themes");
     let page = (0..themes).rev().find(|&at| depth(at) < depth(themes)).expect("the page's frame holds its themes heading");
     let mut offered = Vec::new();
@@ -3556,6 +3585,7 @@ const SITES: &[(&str, &str, &str, &[&str])] = &[
     ("update_entry.rs", "draw", CHROME, &["warning_mark"]),
     ("update_entry.rs", "draw", PLATE, &["overlay_ink", "quiet_ink", "primary_ink"]),
     ("recording_diagnostics.rs", "rows", PANEL, &[]),
+    ("recording_diagnostics.rs", "list", PANEL, &[]),
     ("chrome.rs", "mute", CHROME, &[]),
     ("map_gear.rs", "gear", CHROME, &[]),
     ("map_gear.rs", "popover", PLATE, &[]),
@@ -3656,6 +3686,7 @@ const SITES: &[(&str, &str, &str, &[&str])] = &[
     ("settings_page.rs", "size_menu", PANEL, &[]),
     ("settings_page.rs", "font_sample", PANEL, &[]),
     ("settings_page.rs", "report", PANEL, &[]),
+    ("settings_page.rs", "reset_pages", PANEL, &[]),
     ("settings_page.rs", "theme_editor", PAGE_PLATE, &[]),
     ("settings_page.rs", "updates", PANEL, &[]),
     ("settings_page.rs", "diagnostics_page", PANEL, &[]),
@@ -4961,8 +4992,8 @@ fn one_click_in_the_library_shows_the_campaign_clicked() {
     assert!(first["app"]["shown"]["path"].as_str().unwrap().ends_with("alpha.battleplan"));
     assert!(end["app"]["shown"]["path"].as_str().is_some_and(|path| path.ends_with("bravo.battleplan")), "one click shows the campaign clicked: {:#}", end["app"]["shown"]);
     assert_ne!(end["app"]["shown"]["name"], first["app"]["shown"]["name"], "its name changes with it");
-    assert!(find(&end, &format!("alpha · {}", app_shell::chrome::OPEN_ALREADY)).is_some(), "the campaign still open but not shown says so in the library: {:?}", labels(&end));
-    assert!(find(&end, "bravo").is_some(), "the shown one is its own row");
+    assert!(find(&end, &app_shell::chrome::show_campaign("alpha")).is_some() && find(&end, "alpha").is_none(), "the campaign still open but not shown is listed under Campaigns and no longer in the library: {:?}", labels(&end));
+    assert!(find(&end, &app_shell::chrome::shown_campaign("bravo")).is_some(), "the shown one is its own row");
 }
 
 #[test]
