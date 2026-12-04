@@ -43,6 +43,7 @@ pub struct Bind {
     pub followed: Option<RowKey>,
     pub only: Option<Vec<RowKey>>,
     pub facts: Vec<Arc<str>>,
+    pub info: Option<Arc<str>>,
 }
 
 impl Bind {
@@ -63,6 +64,7 @@ impl Bind {
             followed: None,
             only: None,
             facts: Vec::new(),
+            info: None,
         }
     }
 
@@ -539,6 +541,9 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
                 builder.fact_of(&row.key, &spec.label, cell.clone(), &spec.format);
             }
         }
+    }
+    if let Some(line) = &bind.info {
+        builder.info(line);
     }
     let mut model = builder.finish().map_err(BindError::Build)?;
     if let (Some(tags), Some(country)) = (table.column(&bind.country), model.rows.column(crate::model::col::COUNTRY)) {
