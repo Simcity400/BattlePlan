@@ -593,8 +593,12 @@ impl<'r> Rows<'r> {
         for plan in &mut self.plans {
             let Some((before, asks)) = plan.before.take() else { continue };
             let read = took(answers, asks)?;
-            let stepped = match plan.kept.as_mut() {
-                Some(kept) => kept.step_to(before, &read, true, work).map_err(|error| refused(NOT_ASSEMBLED, format!("the hour {before} could not be stepped to: {error}")))?,
+            let stepped = match plan.kept.as_mut().map(|kept| kept.step_to(before, &read, true, work)) {
+                Some(Ok(stepped)) => stepped,
+                Some(Err(error)) => {
+                    plan.kept = None;
+                    return Err(refused(NOT_ASSEMBLED, format!("the hour {before} could not be stepped to: {error}")));
+                }
                 None => false,
             };
             if !stepped {
@@ -605,37 +609,67 @@ impl<'r> Rows<'r> {
         Ok(())
     }
 
-    pub fn assemble(self, answers: &mut Answers<'r>, reader: &'r Reader, generation: &Generation, deadline: Option<Instant>, facts: &Facts, work: &mut Work) -> Result<Vec<Followed>, Refusal> {
+    pub fn kept(self) -> Vec<Followed> {
+        self.plans.into_iter().filter_map(|plan| plan.kept).collect()
+    }
+
+    pub fn assemble(self, answers: &mut Answers<'r>, reader: &'r Reader, generation: &Generation, deadline: Option<Instant>, facts: &Facts, work: &mut Work) -> Result<Vec<Followed>, (Refusal, Vec<Followed>)> {
         let Rows { plans, revision, line, run, before, hour } = self;
         let mut out: Vec<Followed> = Vec::with_capacity(plans.len());
-        for plan in plans {
+        let mut plans = plans.into_iter();
+        while let Some(plan) = plans.next() {
             let Plan { registration, instance, kept, way, at, .. } = plan;
-            let read = match at {
-                Some(asks) => took(answers, asks)?,
+            let read = match at.map(|asks| took(answers, asks)) {
+                Some(Ok(read)) => read,
+                Some(Err(refusal)) => {
+                    out.extend(kept);
+                    out.extend(plans.filter_map(|plan| plan.kept));
+                    return Err((refusal, out));
+                }
                 None => Vec::new(),
             };
-            let assembled = |error: io::Error| refused(NOT_ASSEMBLED, format!("the hour {hour} could not be assembled from its rows: {error}"));
-            let followed = match (way, kept) {
-                (Way::Reuse, Some(kept)) => {
-                    work.reused += 1;
-                    kept
+            let made = Rows::made(reader, generation, deadline, facts, (revision, line, run, before, hour), (registration, instance, kept, way), &read, work);
+            match made {
+                Ok(followed) => out.push(followed),
+                Err(refusal) => {
+                    out.extend(plans.filter_map(|plan| plan.kept));
+                    return Err((refusal, out));
                 }
-                (Way::Step { .. }, Some(mut kept)) => match kept.step_to(hour, &read, false, work).map_err(assembled)? {
-                    true => kept,
-                    false => {
-                        let at = |hour: i32| At { revision, line, hour };
-                        Rows::rebuilt(reader, generation, deadline, (registration, instance), facts, (run, before.map(at), at(hour)), work)?
-                    }
-                },
-                (Way::Fresh, Some(mut kept)) => {
-                    kept.fill_hour(hour, &read, false, work).map_err(assembled)?;
-                    kept
-                }
-                _ => Followed::build(registration, instance, facts, (revision, run), hour, &read, work).map_err(assembled)?,
-            };
-            out.push(followed);
+            }
         }
         Ok(out)
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "the reader, generation and deadline a step that cannot be taken rebuilds with, the facts, the hours, the dataset and its kept state, the hour's read and the work it counts")]
+    fn made(
+        reader: &'r Reader,
+        generation: &Generation,
+        deadline: Option<Instant>,
+        facts: &Facts,
+        (revision, line, run, before, hour): (Revision, recording::LineId, RunId, Option<i32>, i32),
+        (registration, instance, kept, way): (Registration, Instance, Option<Followed>, Way),
+        read: &[Took<'_>],
+        work: &mut Work,
+    ) -> Result<Followed, Refusal> {
+        let assembled = |error: io::Error| refused(NOT_ASSEMBLED, format!("the hour {hour} could not be assembled from its rows: {error}"));
+        Ok(match (way, kept) {
+            (Way::Reuse, Some(kept)) => {
+                work.reused += 1;
+                kept
+            }
+            (Way::Step { .. }, Some(mut kept)) => match kept.step_to(hour, read, false, work).map_err(assembled)? {
+                true => kept,
+                false => {
+                    let at = |hour: i32| At { revision, line, hour };
+                    Rows::rebuilt(reader, generation, deadline, (registration, instance), facts, (run, before.map(at), at(hour)), work)?
+                }
+            },
+            (Way::Fresh, Some(mut kept)) => {
+                kept.fill_hour(hour, read, false, work).map_err(assembled)?;
+                kept
+            }
+            _ => Followed::build(registration, instance, facts, (revision, run), hour, read, work).map_err(assembled)?,
+        })
     }
 
     fn rebuilt(reader: &'r Reader, generation: &Generation, deadline: Option<Instant>, (registration, instance): (Registration, Instance), facts: &Facts, (run, before, hour): (RunId, Option<At>, At), work: &mut Work) -> Result<Followed, Refusal> {
@@ -658,7 +692,7 @@ impl<'r> Rows<'r> {
 
     pub fn logged(self, answers: &mut Answers<'r>, reader: &'r Reader, generation: &Generation, facts: &Facts) -> Result<Vec<Result<Vec<dataset::log::Entry>, String>>, Refusal> {
         let mut work = Work::default();
-        Ok(self.assemble(answers, reader, generation, None, facts, &mut work)?.into_iter().map(Followed::logged).collect())
+        Ok(self.assemble(answers, reader, generation, None, facts, &mut work).map_err(|(refusal, _)| refusal)?.into_iter().map(Followed::logged).collect())
     }
 }
 
