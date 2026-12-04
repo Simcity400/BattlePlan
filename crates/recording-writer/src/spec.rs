@@ -53,7 +53,7 @@ pub fn table_spec(table: recording_format::TableId, kinds: &[Held], shape: Shape
         Refresh::Hourly | Refresh::Sliced => Class::Hourly,
     };
     let fields: Vec<(ColumnKind, Class)> = kinds.iter().map(|&kind| (column_kind(kind), class)).collect();
-    TableSpec::state(table, refresh, true, &fields).captured(capture(mode))
+    TableSpec::state(table, refresh, true, &fields).slotted().captured(capture(mode))
 }
 
 fn held(kind: Kind) -> Held {

@@ -62,6 +62,7 @@ impl From<replay_data::rows::TableId> for TableId {
 pub enum Field {
     Alive,
     Read,
+    Slot,
     Value(u16),
 }
 

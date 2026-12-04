@@ -699,7 +699,7 @@ fn stepping_an_hour_does_work_bounded_by_that_hour_s_changes_whatever_the_campai
         tables.declare_interest();
         let generation = Generation::new(0);
         assert!(tables.advance(10, &generation, None, &mut ()).is_ok(), "the first hour is read");
-        let before = reader.plane_work();
+        let before = reader.lane_work();
         let mut visited = 0;
         for hour in 11..11 + steps {
             match tables.advance(hour, &generation, None, &mut ()).expect("an hour on the line is read") {
@@ -710,7 +710,7 @@ fn stepping_an_hour_does_work_bounded_by_that_hour_s_changes_whatever_the_campai
                 _ => panic!("{keys} keys, hour {hour}: one hour forward is a step"),
             }
         }
-        let after = reader.plane_work();
+        let after = reader.lane_work();
         work.push((keys, visited, after.rebuilt - before.rebuilt, after.applied - before.applied));
     }
     let changed = u64::from(changes) * steps as u64;

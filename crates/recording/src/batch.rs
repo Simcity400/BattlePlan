@@ -10,7 +10,7 @@ use rayon::prelude::*;
 use crate::answers::Answer;
 use crate::cache::{Held, Item, KeyMap, View};
 use crate::cells::{AliveRef, ColumnRef, Filter};
-use crate::lanes::{Lane, LaneKey};
+use crate::lanes::{Follow, Lane, LaneKey};
 use crate::line::Resolved;
 use crate::plane::{Plane, VALUE};
 use crate::reader::{Inner, unreadable};
@@ -230,13 +230,18 @@ pub struct Batch<'r> {
     reader: &'r Reader,
     generation: Generation,
     expected: u64,
+    follow: Option<Follow>,
     scratch: Scratch,
 }
 
 impl<'r> Batch<'r> {
     pub(crate) fn new(reader: &'r Reader, generation: Generation) -> Self {
         let expected = generation.load();
-        Self { reader, generation, expected, scratch: scratch() }
+        Self { reader, generation, expected, follow: None, scratch: scratch() }
+    }
+
+    pub fn follow(&mut self, follow: Follow) {
+        self.follow = Some(follow);
     }
 
     fn ask<T>(&mut self, ask: Ask) -> Slot<T> {
@@ -325,7 +330,7 @@ impl<'r> Batch<'r> {
         let inner: &'r Inner = &reader.inner;
         let mut s = std::mem::take(&mut self.scratch);
         let mut answers = stored();
-        let mut ctx = Ctx { inner, generation: self.generation.clone(), expected: self.expected, deadline, held: Mutex::new(HashMap::new()), lines: std::mem::take(&mut s.lines) };
+        let mut ctx = Ctx { inner, generation: self.generation.clone(), expected: self.expected, deadline, follow: self.follow, held: Mutex::new(HashMap::new()), lines: std::mem::take(&mut s.lines) };
         if ctx.admit_generation().is_err() {
             answers.extend(s.asks.iter().map(|_| Some(Err(Refusal::Cancelled))));
             s.lines = ctx.lines;
@@ -397,12 +402,21 @@ pub(crate) struct Ctx<'r> {
     generation: Generation,
     expected: u64,
     deadline: Option<Instant>,
+    follow: Option<Follow>,
     held: Mutex<HashMap<(RunId, ColumnId, Hour, Chunks), Result<Arc<Epoch>, Refusal>>>,
     lines: Vec<(LineId, Arc<Resolved>)>,
 }
 
 pub(crate) fn has_values(standing: &Standing) -> bool {
     matches!(standing, Standing::Complete | Standing::Truncated { .. })
+}
+
+fn holding(epochs: &[EpochEntry], hour: Hour) -> Option<usize> {
+    let closing = epochs.partition_point(|entry| entry.first < hour);
+    match closing.checked_sub(1) {
+        Some(at) if epochs[at].last >= hour => Some(at),
+        _ => epochs.get(closing).filter(|entry| entry.first == hour).map(|_| closing).or_else(|| closing.checked_sub(1)),
+    }
 }
 
 fn located(view: &View<'_>, run: &RunInfo, table: &TableInfo, column: ColumnId, hour: Hour) -> Option<Result<EntryRef, Refusal>> {
@@ -413,8 +427,7 @@ fn located(view: &View<'_>, run: &RunInfo, table: &TableInfo, column: ColumnId, 
     let mut year = run.year_of(hour).min(table.years - 1);
     loop {
         let Some(Held::Page(page)) = view.get(&Item::Page { run: run.id, column, year }) else { return None };
-        let at = page.epochs.partition_point(|entry| entry.first <= hour);
-        if let Some(at) = at.checked_sub(1) {
+        if let Some(at) = holding(&page.epochs, hour) {
             return Some(if page.epochs[at].last >= hour { Ok(EntryRef { page, at }) } else { Err(none()) });
         }
         if year == 0 {
@@ -504,8 +517,7 @@ impl<'r> Ctx<'r> {
         let mut year = run.year_of(hour).min(table.years - 1);
         loop {
             let page = self.page(run.id, column, year)?;
-            let at = page.epochs.partition_point(|entry| entry.first <= hour);
-            if let Some(at) = at.checked_sub(1) {
+            if let Some(at) = holding(&page.epochs, hour) {
                 return if page.epochs[at].last >= hour { Ok(EntryRef { page, at }) } else { Err(none()) };
             }
             if year == 0 {
@@ -530,6 +542,12 @@ impl<'r> Ctx<'r> {
         };
         self.held().insert(key, result.clone());
         result
+    }
+
+    fn closing(&self, need: &Need, first: Hour) -> Option<Arc<Epoch>> {
+        let (run, table) = self.table(need.run, need.table).ok()?;
+        let entry = self.entry(run, table, need.column, first).ok().filter(|entry| entry.first < first && entry.last == first)?;
+        self.epoch_chunks(need.run, need.column, &entry, need.chunks).ok()
     }
 
     pub fn epoch_at(&self, run: &RunInfo, table: &TableInfo, column: ColumnId, hour: Hour) -> Result<(EntryRef, Arc<Epoch>), Refusal> {
@@ -663,7 +681,8 @@ impl<'r> Ctx<'r> {
                     self.admit()?;
                     self.inner.source.cursor(need.run, need.column, entry, plane, reuse).map_err(|error| unreadable(&error).into())
                 };
-                let plane = lane.serve(need.kind, entry.first, entry.last, epoch, need.hour, need.events, open);
+                let via = (epoch.is_some() && lane.crossing(entry.first, self.follow)).then(|| self.closing(need, entry.first)).flatten();
+                let plane = lane.serve(need.kind, entry.first, entry.last, epoch, via.as_ref(), need.hour, need.events, self.follow, &self.inner.work, open);
                 lane.served.push(plane);
             }
         };

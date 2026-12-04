@@ -77,8 +77,8 @@ pub fn snapshot(shell: &Shell) -> Value {
     let recording_memory: Vec<Value> = shell
         .readers
         .iter()
-        .filter_map(|(role, reader)| reader.native().map(|native| (role, native.reader().memory())))
-        .map(|(role, memory)| json!({ "role": role.0, "directory": memory.directory, "cache": memory.cache, "cacheCap": memory.cache_cap, "materialised": memory.materialised, "materialisedCap": memory.materialised_cap, "lexicons": memory.lexicons, "facts": memory.facts, "marks": memory.marks }))
+        .filter_map(|(role, reader)| reader.native().map(|native| (role, native.memory())))
+        .map(|(role, (memory, followers_kept))| json!({ "role": role.0, "directory": memory.directory, "cache": memory.cache, "cacheCap": memory.cache_cap, "materialised": memory.materialised, "materialisedCap": memory.materialised_cap, "followedOwn": memory.followed_own, "followersKept": followers_kept, "lexicons": memory.lexicons, "facts": memory.facts, "marks": memory.marks }))
         .collect();
     let dashboard_parts: Vec<Value> = shell.dashboard.part_sources().iter().map(|(role, sources)| json!({ "role": role.0, "sources": sources })).collect();
     let mut out = json!({

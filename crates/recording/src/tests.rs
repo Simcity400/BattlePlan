@@ -737,9 +737,9 @@ fn a_kept_askers_planes_move_forward_outside_the_budget_and_count_apart_while_an
         read(hour, &other);
         let kept = reader.inner.lanes().columns();
         assert!(wanted.iter().all(|column| kept.contains(column)), "hour {hour}: another read over the budget keeps the declared planes: {kept:?}");
-        let before = reader.plane_work().rebuilt;
+        let before = reader.lane_work().rebuilt;
         read(hour, &wanted);
-        rebuilt += reader.plane_work().rebuilt - before;
+        rebuilt += reader.lane_work().rebuilt - before;
         let kept = reader.inner.lanes().columns();
         assert!(kept.iter().all(|held| wanted.contains(held) || held.field == Field::Read), "hour {hour}: the other asker's plane is held to the budget of 0 once its batch is over: {kept:?}");
         let memory = reader.memory();
@@ -2092,7 +2092,7 @@ fn kept_decoders_survive_zero_cache_and_constant_epochs_move_both_ways_without_r
     assert_eq!(answers.take(s0).expect("hour 0 changing").values.get(1).into_owned(), Cell::Value(Scalar::Int(10)));
     assert_eq!(answers.take(s1).expect("hour 0 constant").values.get(1).into_owned(), Cell::Value(Scalar::Int(99)));
     drop(answers);
-    let after_open = reader.plane_work().rebuilt;
+    let after_open = reader.lane_work().rebuilt;
     assert_eq!(after_open, 2);
     assert!(reader.memory().kept_epochs > 0, "kept streaming decoder is counted under kept_epochs");
 
@@ -2102,7 +2102,7 @@ fn kept_decoders_survive_zero_cache_and_constant_epochs_move_both_ways_without_r
         let mut answers = batch.run(None);
         assert_eq!(answers.take(slot).expect("kept changing").values.get(1).into_owned(), Cell::Value(Scalar::Int(10 + i64::from(hour))));
     }
-    assert_eq!(reader.plane_work().rebuilt, after_open, "kept streaming decoder survives zero epoch_cache without rebuilds");
+    assert_eq!(reader.lane_work().rebuilt, after_open, "kept streaming decoder survives zero epoch_cache without rebuilds");
 
     let mut prev = 0;
     for hour in [50, 5, 40, 0, 60, 12] {
@@ -2114,15 +2114,15 @@ fn kept_decoders_survive_zero_cache_and_constant_epochs_move_both_ways_without_r
         assert_eq!(got.values.get(1).into_owned(), Cell::Value(Scalar::Int(99)));
         prev = hour;
     }
-    assert_eq!(reader.plane_work().rebuilt, after_open, "constant epoch moves forward and backward with zero rebuilds");
+    assert_eq!(reader.lane_work().rebuilt, after_open, "constant epoch moves forward and backward with zero rebuilds");
 
-    let before_unkept = reader.plane_work().rebuilt;
+    let before_unkept = reader.lane_work().rebuilt;
     for hour in [0, 5] {
         let mut batch = reader.batch(&generation);
         let slot = batch.column(&reader_at(&reader, &line, hour), unkept, Keys::All);
         assert!(batch.run(None).take(slot).is_ok());
     }
-    assert_eq!(reader.plane_work().rebuilt, before_unkept + 2, "unkept column decoder is still evicted at zero cache");
+    assert_eq!(reader.lane_work().rebuilt, before_unkept + 2, "unkept column decoder is still evicted at zero cache");
 }
 
 #[test]

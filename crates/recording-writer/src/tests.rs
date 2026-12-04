@@ -121,6 +121,7 @@ enum Op {
     Delete { table: usize, key: u128 },
     Status { table: usize, status: Status, read: Vec<u128> },
     Append { key: u128, cells: Vec<Value> },
+    Forget { first: u64, count: u64 },
     Slice { owner: u32 },
 }
 
@@ -210,6 +211,7 @@ struct Steps {
     first: Hour,
     at: usize,
     logged: u128,
+    listed: std::collections::BTreeSet<u64>,
 }
 
 impl Steps {
@@ -224,7 +226,7 @@ impl Steps {
             whole: true,
             slices: Vec::new(),
         };
-        Steps { random: Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1), kinds: kinds(), truth, first, at: 0, logged: 0 }
+        Steps { random: Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1), kinds: kinds(), truth, first, at: 0, logged: 0, listed: std::collections::BTreeSet::new() }
     }
 
     fn step(&mut self) -> Step {
@@ -303,6 +305,16 @@ impl Steps {
                 step.ops.push(Op::Slice { owner });
             }
         }
+        if self.listed.len() > 3 && self.random.chance(15) {
+            let rows: Vec<u64> = self.listed.iter().copied().collect();
+            let (first, count) = if self.random.chance(50) { (rows[0], 1 + self.random.below(2)) } else { (rows[1 + self.random.below(rows.len() as u64 - 2) as usize], 1) };
+            if (first..first + count).all(|row| self.listed.contains(&row)) {
+                (first..first + count).for_each(|row| {
+                    self.listed.remove(&row);
+                });
+                step.ops.push(Op::Forget { first, count });
+            }
+        }
         if self.random.chance(30) {
             for _ in 0..=self.random.below(2) {
                 let cells: Vec<Value> = self.kinds[LOG]
@@ -318,6 +330,7 @@ impl Steps {
                 self.logged += 1;
                 self.truth.log.push((key, hour, cells.iter().map(|cell| expected(Some(cell), &self.truth.strings)).collect()));
                 step.ops.push(Op::Append { key, cells });
+                self.listed.insert(self.logged as u64 - 1);
             }
         }
         self.at += 1;
@@ -416,6 +429,7 @@ fn apply(store: &mut Store, hour: Hour, step: &Step) -> io::Result<()> {
                 let cells: Vec<Option<Put<'_>>> = cells.iter().map(|cell| Some(put(cell))).collect();
                 store.table(LOG)?.append(*key, &cells)?;
             }
+            Op::Forget { first, count } => store.table(LOG)?.forget_run(*first, *count)?,
         }
     }
     store.after(0, true);
