@@ -3,7 +3,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use crate::cache::KeyMap;
-use crate::plane::{ABSENT, Plane, VALUE};
+use crate::plane::{ABSENT, Delta, Plane, VALUE, delta};
 use crate::{At, Born, Cell, Hour, Key, Kind, RunId, Sampled, Standing};
 
 #[derive(Clone, Debug)]
@@ -87,6 +87,10 @@ impl<'r> ColumnRef<'r> {
             return Cell::Unrecorded;
         }
         plane.cell(at)
+    }
+
+    pub fn delta(&self, before: &ColumnRef<'_>, from: Hour, to: Hour) -> Option<Delta> {
+        Some(delta(before.plane.as_deref()?, self.plane.as_deref()?, from, to))
     }
 
     pub fn iter(&self) -> Iter<'_, 'r> {
@@ -186,6 +190,10 @@ impl<'r> AliveRef<'r> {
         }
         let hour = plane.word(at) as u32 as i32;
         Some(if hour <= self.opened { Born::BeforeStretch } else { Born::At(hour) })
+    }
+
+    pub fn delta(&self, before: &AliveRef<'_>, from: Hour, to: Hour) -> Option<Delta> {
+        Some(delta(before.plane.as_deref()?, self.plane.as_deref()?, from, to))
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (Key, Born)> + '_ {
