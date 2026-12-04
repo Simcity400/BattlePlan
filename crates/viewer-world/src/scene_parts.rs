@@ -166,7 +166,6 @@ pub fn build_in_order<S, P>(
         return Ok(());
     }
     for &part in late {
-        content_reader_layers::stop::check()?;
         if !show(prepare(part)?) {
             break;
         }
