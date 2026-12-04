@@ -387,6 +387,10 @@ pub trait DefinitionSource: Send + Sync {
         Err(NOT_OPENED.to_owned())
     }
 
+    fn sub_unit_name(&self, _index: u32) -> Result<Option<String>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
     fn equipment_archetype(&self, _token: &str) -> Result<Option<String>, String> {
         Err(NOT_OPENED.to_owned())
     }
@@ -680,6 +684,10 @@ impl Definitions {
 
     pub fn sub_unit(&self, token: &str) -> Result<Option<SubUnit>, String> {
         self.source()?.sub_unit(token)
+    }
+
+    pub fn sub_unit_name(&self, index: u32) -> Result<Option<String>, String> {
+        self.source()?.sub_unit_name(index)
     }
 
     pub fn equipment_archetype(&self, token: &str) -> Result<Option<String>, String> {
