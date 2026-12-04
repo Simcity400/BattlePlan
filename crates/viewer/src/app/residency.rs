@@ -322,6 +322,7 @@ impl Viewer {
     }
 
     fn release_scene(&mut self, frame: Option<&eframe::Frame>) {
+        self.early.clear(self.dropper.as_deref());
         if let Some(frame) = frame {
             self.free_scene_target(frame);
         }

@@ -32,6 +32,7 @@ pub struct SceneSources {
     pub icon_images: Vec<viewer_gpu::textures::GuiSource>,
 }
 
+#[derive(Clone)]
 pub struct TerrainReader {
     pub layers: Arc<content_reader_layers::ResolvedLayers>,
     pub terrain: String,

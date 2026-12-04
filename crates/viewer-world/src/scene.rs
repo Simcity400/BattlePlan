@@ -649,7 +649,8 @@ impl SceneTextures {
     }
 }
 
-pub struct TextureCache(std::sync::Mutex<Uploads>);
+#[derive(Clone)]
+pub struct TextureCache(Arc<std::sync::Mutex<Uploads>>);
 
 struct DeviceUpload {
     device: wgpu::Device,
@@ -706,11 +707,19 @@ impl Uploads {
 impl TextureCache {
     pub fn new(sources: SceneSources) -> Self {
         let SceneSources { reader, icon_images } = sources;
-        Self(std::sync::Mutex::new(Uploads {
+        Self(Arc::new(std::sync::Mutex::new(Uploads {
             reader,
             icon_sources: icon_images.into(),
             entries: Vec::new(),
-        }))
+        })))
+    }
+
+    pub fn set_icon_sources(&self, icon_images: Vec<viewer_gpu::textures::GuiSource>) {
+        let mut uploads = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        uploads.icon_sources = icon_images.into();
+        for entry in &mut uploads.entries {
+            entry.icons = std::sync::Weak::new();
+        }
     }
 
     pub fn uploaded_icons(&self, device: &wgpu::Device) -> Option<Arc<IconTextures>> {
@@ -745,8 +754,19 @@ impl TextureCache {
             .find(|entry| &entry.device == device)
             .and_then(|entry| entry.terrain.upgrade())
         {
+            let icons = uploads.icons_for(device, queue)?;
+            if Arc::ptr_eq(&shared.icon_textures, &icons) {
+                viewer_runtime::load_record::count("scene textures reused", 1, 0);
+                return Ok(shared);
+            }
+            let mut rebound = (*shared).clone();
+            rebound.icon_textures = icons;
+            let rebound = Arc::new(rebound);
+            let entry = uploads.entry_mut(device);
+            entry.icons = Arc::downgrade(&rebound.icon_textures);
+            entry.terrain = Arc::downgrade(&rebound);
             viewer_runtime::load_record::count("scene textures reused", 1, 0);
-            return Ok(shared);
+            return Ok(rebound);
         }
         viewer_runtime::load_record::count("scene textures read", 1, 0);
         let (sources, warnings) = uploads.reader.read(&assets.heightmap)?;

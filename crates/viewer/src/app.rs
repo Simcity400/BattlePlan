@@ -59,6 +59,7 @@ use viewer_world::scene::{Overlay, Request};
 
 mod air_orders;
 mod content_load;
+mod early;
 mod residency;
 pub(crate) mod combat_rows;
 mod drop;
@@ -710,6 +711,7 @@ pub struct Viewer {
     options: Options,
     document: Option<Document>,
     loading: Option<content_load::Load<LoadedReplay>>,
+    early: early::EarlyState,
     startup_content: Option<content_reader_layers::content::Loading>,
     error: Option<String>,
     scene: Option<Scene>,
@@ -1363,6 +1365,7 @@ impl Viewer {
             options,
             document: None,
             loading: None,
+            early: early::EarlyState::default(),
             startup_content: content_reader_layers::content::Generation::loading(),
             error,
             scene: None,
@@ -2934,6 +2937,10 @@ impl Viewer {
         }
         let fallbacks = Arc::clone(&self.visual_fallbacks);
         let wake = ctx.clone();
+        let early_wake = ctx.clone();
+        let (early_tx, early_rx) = (!self.saves_a_frame())
+            .then(|| mpsc::sync_channel::<viewer_playback::document::EarlyMap>(1))
+            .unzip();
         let startup_content = self.startup_content.take();
         let video_preload = self.video_preload.take();
         let spawned = content_load::start(
@@ -3050,16 +3057,32 @@ impl Viewer {
                                         mods,
                                         preferences.graphics.texture_quality,
                                     ),
-                                    viewer_playback::on_reader::Held::Reader(on) => Document::load_reading(
-                                        &path,
-                                        on,
-                                        &resolve,
-                                        options.allow_unverified,
-                                        &initial,
-                                        mods,
-                                        preferences.graphics.texture_quality,
-                                        None,
-                                    ),
+                                    viewer_playback::on_reader::Held::Reader(on) => match early_tx {
+                                        Some(sender) => Document::load_reading_progressive(
+                                            &path,
+                                            on,
+                                            &resolve,
+                                            options.allow_unverified,
+                                            &initial,
+                                            mods,
+                                            preferences.graphics.texture_quality,
+                                            None,
+                                            move |early| {
+                                                let _ = sender.try_send(early);
+                                                viewer_runtime::worker_priority::at_least(Some(0), || early_wake.request_repaint());
+                                            },
+                                        ),
+                                        None => Document::load_reading(
+                                            &path,
+                                            on,
+                                            &resolve,
+                                            options.allow_unverified,
+                                            &initial,
+                                            mods,
+                                            preferences.graphics.texture_quality,
+                                            None,
+                                        ),
+                                    },
                                 }
                             }
                             None => Document::load(
@@ -3094,12 +3117,18 @@ impl Viewer {
             },
         );
         match spawned {
-            Ok(loading) => self.begin_open(loading),
+            Ok(loading) => {
+                self.begin_open(loading);
+                if let Some(receiver) = early_rx {
+                    self.early.expect(receiver, self.dropper.as_deref());
+                }
+            }
             Err(error) => self.failed_load(error.to_string(), ctx),
         }
     }
 
     fn begin_open(&mut self, loading: content_load::Load<LoadedReplay>) {
+        self.early.clear(self.dropper.as_deref());
         self.loading = Some(loading);
         self.opened = Some(Instant::now());
         self.combat.close();
@@ -3230,6 +3259,12 @@ impl Viewer {
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
+        let workers = self
+            .shared_pool
+            .as_ref()
+            .map_or_else(Default::default, |pool| pool.workers());
+        let sample = self.head_sample();
+        self.early.poll(ctx, self.gpu.as_ref(), self.graphics, workers, sample);
         let result = self.loading.as_ref().map(content_load::Load::try_recv);
         if self.options.replay.is_none()
             && result
@@ -3237,6 +3272,7 @@ impl Viewer {
                 .is_some_and(|result| !matches!(result, Err(mpsc::TryRecvError::Empty)))
         {
             self.loading = None;
+            self.early.clear(self.dropper.as_deref());
             if let Some(Ok(Ok(loaded))) = result {
                 self.retire(loaded);
             }
@@ -3308,10 +3344,12 @@ impl Viewer {
             }
             Some(Ok(Err(error))) => {
                 self.loading = None;
+                self.early.clear(self.dropper.as_deref());
                 self.failed_load(error, ctx);
             }
             Some(Err(mpsc::TryRecvError::Disconnected)) => {
                 self.loading = None;
+                self.early.clear(self.dropper.as_deref());
                 self.failed_load(
                     "Replay loader stopped before returning a result".into(),
                     ctx,
@@ -4344,6 +4382,8 @@ impl Viewer {
             let drawing = self.last_view.is_some() && self.picture_ready();
             let at = self.wanted_head(drawing);
             let stepped = matches!(at, crate::playhead_host::Head::Stepped(_)).then(|| self.side_ask(document));
+            let live_ask = (stepped.is_none() && self.hosted.is_some() && !self.dashboard_map && matches!(at, crate::playhead_host::Head::Sample(..)))
+                .then(|| self.side_ask(document));
             let wanted = builds_warnings(self.diagnostics, self.capture.as_ref());
             let saved = self.saves_a_frame();
             let through = shown_head.map(|head| head.hour).filter(|_| !saved && self.playing);
@@ -4354,10 +4394,24 @@ impl Viewer {
                 let presentation = Arc::clone(&self.counter_view.presentation);
                 let side = self.playhead_map.as_mut().expect("the map's side is open");
                 let settle_saved = saved && (stepped.is_some() || !(side.has_lagging_buildings() || side.has_lagging_scripts()));
-                let window = match stepped {
-                    Some((view, crate::playhead_host::Head::Stepped(hour), overlay_ask, combat_ask)) => {
+                let window = match (stepped, live_ask) {
+                    (Some((view, crate::playhead_host::Head::Stepped(hour), overlay_ask, combat_ask)), _) => {
                         side.ask(view, crate::playhead_host::Head::Stepped(hour), overlay_ask, combat_ask);
                         side.stepped_window(hour)
+                    }
+                    (_, Some((view, at @ crate::playhead_host::Head::Sample(hour, playing), overlay_ask, combat_ask))) => {
+                        let serial = side.ask_serial(view, at, overlay_ask, combat_ask);
+                        let settled = side.on_screen().is_some_and(|on| {
+                            !on.composing && on.drawn == Some(hour) && (playing || on.epoch == side.clock().epoch())
+                        });
+                        let wait = if settled {
+                            Duration::ZERO
+                        } else if playing {
+                            Duration::from_millis(4)
+                        } else {
+                            Duration::from_millis(10)
+                        };
+                        side.window_for(serial, wait)
                     }
                     _ => side.window(),
                 };
@@ -4502,9 +4556,23 @@ impl Viewer {
             }, ui.ctx())?;
             self.rendered = None;
             ui.ctx().request_repaint();
-            ui.centered_and_justified(|ui| {
-                ui.spinner();
-            });
+            let sample = self.head_sample();
+            let painted_early = self.early.paint(
+                ui,
+                state,
+                self.camera,
+                sample,
+                self.graphics,
+                self.postfx,
+                &mut self.scene_target,
+                &mut self.placed,
+                &self.overlay_style,
+            );
+            if !painted_early {
+                ui.centered_and_justified(|ui| {
+                    ui.spinner();
+                });
+            }
             return Ok(());
         }
         self.follow_continuity(&document.playback.recording().gaps());
@@ -6938,6 +7006,9 @@ impl Viewer {
             .ok_or("Map target was not registered")?;
         let uv = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
         let first_picture_slot = if self.shown_whole || self.dashboard_map {
+            if self.early.has_ready() {
+                self.early.clear(self.dropper.as_deref());
+            }
             self.remember_map_request();
             ui.painter().image(texture, rect, uv, egui::Color32::WHITE);
             self.place_picture();
@@ -7683,29 +7754,49 @@ impl Viewer {
             drawn
         } else {
             self.release_audio();
-            central_panel.show(ui, |ui| {
-                if self.loading.is_some() {
-                    ui.vertical_centered(|ui| {
-                        ui.add_space(100.0);
-                        ui.spinner();
-                    });
-                    ui.ctx().request_repaint_after(Duration::from_millis(100));
-                } else if self.building_scene() || !self.document_fallback_current() {
-                    ui.vertical_centered(|ui| {
-                        ui.add_space(100.0);
-                        ui.spinner();
-                    });
-                    ui.ctx().request_repaint_after(Duration::from_millis(100));
-                } else if let Some(error) = self.reported_error() {
-                    let error_ink = self.overlay_style.error_ink;
-                    ui.vertical_centered(|ui| {
-                        ui.add_space(100.0);
-                        ui.heading("The map could not open");
-                        ui.colored_label(error_ink, error);
-                    });
-                }
-            });
-            false
+            let sample = self.head_sample();
+            let render_state = frame.wgpu_render_state();
+            central_panel
+                .show(ui, |ui| {
+                    if (self.loading.is_some() || self.building_scene())
+                        && let Some(state) = render_state
+                        && self.early.paint(
+                            ui,
+                            state,
+                            self.camera,
+                            sample,
+                            self.graphics,
+                            self.postfx,
+                            &mut self.scene_target,
+                            &mut self.placed,
+                            &self.overlay_style,
+                        )
+                    {
+                        return true;
+                    }
+                    if self.loading.is_some() {
+                        ui.vertical_centered(|ui| {
+                            ui.add_space(100.0);
+                            ui.spinner();
+                        });
+                        ui.ctx().request_repaint_after(Duration::from_millis(100));
+                    } else if self.building_scene() || !self.document_fallback_current() {
+                        ui.vertical_centered(|ui| {
+                            ui.add_space(100.0);
+                            ui.spinner();
+                        });
+                        ui.ctx().request_repaint_after(Duration::from_millis(100));
+                    } else if let Some(error) = self.reported_error() {
+                        let error_ink = self.overlay_style.error_ink;
+                        ui.vertical_centered(|ui| {
+                            ui.add_space(100.0);
+                            ui.heading("The map could not open");
+                            ui.colored_label(error_ink, error);
+                        });
+                    }
+                    false
+                })
+                .inner
         };
         mark_frame_end();
         drawn
