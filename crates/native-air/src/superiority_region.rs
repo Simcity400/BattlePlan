@@ -12,6 +12,7 @@ use widget_core::model::{Cell, Paint, Valid};
 use widget_core::{Fixed, Format, NumberFormat, Text, TextValue, Value};
 
 use crate::choices::{PICKED_REGIONS, STRATEGIC_REGIONS, picked};
+use crate::region_wings::REGION_WINGS;
 use crate::superiority::{COL_ENEMY, COL_FRIENDLY, COL_NAME, COL_REGION, COL_VIEWER, SCORE_MISSING, SUPERIORITY};
 use crate::superiority_sides::{self, COL_FACTION, COL_SCORE, COL_SIDE, COL_SIDE_NAME, COL_SIDE_PAINT, SIDE_SCORE_UNKNOWN, SUPERIORITY_SIDES};
 
@@ -32,18 +33,22 @@ pub const READS: &[Read] = &[
     LABELS,
     Read { dataset: &SUPERIORITY_SIDES, params: &[] },
     Read { dataset: &STRATEGIC_REGIONS, params: &[] },
+    Read { dataset: &REGION_WINGS, params: &[] },
 ];
 pub const OPTIONS: &[OptionSpec] = &[MODE, PICKED_REGIONS, ORDER, COUNTRY];
 
-pub(crate) fn region_label(beside: &Beside<'_>, region: u32) -> TextValue {
-    let named = match beside.of(&STRATEGIC_REGIONS) {
+pub(crate) fn strategic_name(beside: &Beside<'_>, region: u32) -> Option<TextValue> {
+    match beside.of(&STRATEGIC_REGIONS) {
         Some(Side::Read(state)) => state.table.position(&widget_core::model::RowKey::from(region.to_string().as_str())).and_then(|row| match state.table.cell(row, 0) {
             Cell::Text(text) => Some(text.clone()),
             _ => None,
         }),
         _ => None,
-    };
-    named.unwrap_or_else(|| match Text::new(format!("Region {region}")) {
+    }
+}
+
+pub(crate) fn region_label(beside: &Beside<'_>, region: u32) -> TextValue {
+    strategic_name(beside, region).unwrap_or_else(|| match Text::new(format!("Region {region}")) {
         Ok(text) => TextValue::Partial { text, reason: reason("The recording's strategic regions do not name this region at this hour"), bound: widget_core::Bound::Partial },
         Err(_) => TextValue::NotRecorded(reason("The recording's strategic regions do not name this region at this hour")),
     })
@@ -62,6 +67,34 @@ pub(crate) fn pin_first<T>(entries: &mut Vec<T>, picked: &[u32], region_of: impl
     }
     pinned.append(entries);
     *entries = pinned;
+}
+
+const NO_WINGS_READ: &str = "This view reads no air wings by region (air.region-wings).";
+
+pub(crate) fn wings_text(beside: &Beside<'_>, region: u32) -> TextValue {
+    let state = match beside.of(&REGION_WINGS) {
+        None => return TextValue::NotRecorded(reason(NO_WINGS_READ)),
+        Some(Side::Without(why)) => return TextValue::NotRecorded(reason(why)),
+        Some(Side::Read(state)) => state,
+    };
+    if let Some(why) = &state.missing {
+        return TextValue::NotRecorded(reason(why));
+    }
+    let count = match state.table.position(&widget_core::model::RowKey::from(region.to_string().as_str())) {
+        None => Value::Zero,
+        Some(row) => value_cell(state.table.cell(row, 0)),
+    };
+    match count.measured() {
+        Some(wings) => {
+            let printed = widget_core::fact::printed(&Value::known(wings), &Format::Integer).drawn;
+            known_text(&format!("{printed} air {}", if wings == Fixed::from(1) { "wing" } else { "wings" }))
+        }
+        None => TextValue::NotRecorded(count.reason().cloned().unwrap_or_else(|| reason(SCORE_MISSING))),
+    }
+}
+
+fn readout(state: TextValue, beside: &Beside<'_>, region: u32) -> Readout {
+    Readout { note: Some(wings_text(beside, region)), ..Readout::of(state) }
 }
 
 fn no_activity() -> TextValue {
@@ -241,7 +274,7 @@ fn project_viewpoint(options: &Options, state: &State, population: &Population, 
     let parts = [PartSpec::new(PART_FRIENDLY, viewer.label, friendly_paint), PartSpec::new(PART_ENEMY, ENEMIES, enemy_paint)];
     let mut b = BarsBuilder::shares(hour, "Air superiority score", Format::Number(NumberFormat::new(2)), &parts);
     b.unit("air score").empty("No active air regions at this date.");
-    b.readout_header("State");
+    b.readout_header("State").noted();
     if let Some(why) = &population.refused {
         b.unranked(why.as_str());
     } else if entries.iter().any(|entry| !entry.known) {
@@ -254,7 +287,7 @@ fn project_viewpoint(options: &Options, state: &State, population: &Population, 
             entry.whole,
             [(Arc::from(PART_FRIENDLY), entry.friendly), (Arc::from(PART_ENEMY), entry.enemy)],
         )
-        .readout(Readout::of(entry.state));
+        .readout(readout(entry.state, beside, entry.region));
     }
     if let Ok(caption) = Text::new("The chosen country's own reading of friendly and enemy air superiority per region") {
         b.caption(TextValue::Known(caption), None);
@@ -467,14 +500,14 @@ fn project_sides(options: &Options, beside: &Beside<'_>, hour: i32) -> Result<Va
 
     let mut b = BarsBuilder::shares(hour, "Air superiority score", Format::Number(NumberFormat::new(2)), &part_specs);
     b.unit("air score").empty("No active air regions at this date.");
-    b.readout_header("State");
+    b.readout_header("State").noted();
     if entries.iter().any(|entry| !entry.known) {
         b.unranked(UNRANKED_WHY);
     }
     for entry in entries {
         let parts: Vec<(Arc<str>, Value)> = entry.parts.into_iter().map(|(k, v)| (Arc::from(k.as_str()), v)).collect();
         b.share_row(&entry.region.to_string(), Who::unpainted(entry.name), entry.whole, parts)
-            .readout(Readout::of(entry.state));
+            .readout(readout(entry.state, beside, entry.region));
     }
     if let Ok(caption) = Text::new("Air superiority per war side across active strategic regions") {
         b.caption(TextValue::Known(caption), None);

@@ -10,6 +10,7 @@ pub mod missions_view;
 mod paired_bars;
 pub mod bombing_totals;
 pub mod bombing_totals_view;
+pub mod region_wings;
 pub mod superiority;
 pub mod superiority_region;
 pub mod statistics;
@@ -25,6 +26,7 @@ pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Chain(&choices::REGIONS_DATASET),
     dataset::Registration::Chain(&choices::CAUSES_DATASET),
     dataset::Registration::Chain(&choices::STRATEGIC_DATASET),
+    dataset::Registration::Chain(&region_wings::DATASET),
     dataset::Registration::Chain(&bombing::DATASET),
     dataset::Registration::Chain(&bombing_totals::DATASET),
     dataset::Registration::Chain(&superiority::DATASET),
