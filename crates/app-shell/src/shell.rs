@@ -170,6 +170,8 @@ pub enum Done {
     Art(crate::art::Done),
     Held,
     CacheSize { visit: u64, result: Result<(u64, Vec<String>), String> },
+    GameSettings { user: PathBuf, result: Result<dashboard_core::map_settings::Game, String>, map_scale: (f32, Option<String>) },
+    VisualMods { folders: crate::map_mods::Folders, asked: u64, result: Result<Vec<content_reader_layers::content::visual::InstalledMod>, String> },
     Header { role: Role, event: app_state::country::HeaderEvent },
     Countries { scope: CountryScope, result: Result<Arc<[crate::header::Country]>, String> },
     Moved { role: Role, event: CampaignEvent },
@@ -308,6 +310,11 @@ pub struct Shell {
     pub(crate) intents: Vec<String>,
     pub(crate) art: crate::art::Art,
     cache: Option<CacheMeasure>,
+    pub(crate) game_settings: crate::map_settings::GameSettings,
+    game_asked: Option<PathBuf>,
+    pub(crate) visual_mods: crate::map_mods::Mods,
+    mods_asked: u64,
+    map_framed: f64,
     diagnostics_shown: bool,
     diagnostics_visit: u64,
     pub(crate) copied: Option<String>,
@@ -374,8 +381,17 @@ pub fn zoom(settings: &app_state::settings::Settings) -> f32 {
     f32::from(settings.map.interface_scale) / 100.0
 }
 
-pub fn map_zoom(settings: &app_state::settings::Settings) -> f32 {
-    f32::from(settings.map.map_scale) / 100.0
+pub fn map_zoom(settings: &app_state::settings::Settings, matched: f32) -> f32 {
+    settings.map.map_scale.map_or(matched, |scale| f32::from(scale) / 100.0)
+}
+
+pub fn frame_wait(limit: Option<u16>, since: f64) -> Option<f64> {
+    let interval = 1.0 / f64::from(limit?);
+    (since < interval).then_some(interval - since)
+}
+
+pub fn present_mode(vsync: bool) -> wgpu::PresentMode {
+    if vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync }
 }
 
 #[derive(Clone, Debug)]
@@ -582,6 +598,11 @@ impl Shell {
             cache: None,
             diagnostics_shown: false,
             diagnostics_visit: 0,
+            game_settings: crate::map_settings::GameSettings::default(),
+            game_asked: None,
+            visual_mods: crate::map_mods::Mods::default(),
+            mods_asked: 0,
+            map_framed: f64::NEG_INFINITY,
             copied: None,
             draft_refused: crate::settings_page::DraftRefused::default(),
             countries: BTreeMap::new(),
@@ -1080,6 +1101,8 @@ impl Shell {
         self.drain([AppEvent::Tick(input.dt)].into());
         let out = self.chrome_pass(dt, input.focused);
         self.follow_resources();
+        self.follow_game_settings();
+        self.follow_visual_mods(false);
         let sample = self.app.sample();
         let location = self.app.location();
         self.battles_pass(dt);
@@ -1226,6 +1249,7 @@ impl Shell {
             map_access: self.map.access().map(|(tree, ppp)| crate::access::MapTree { tree, scale: ppp / self.pixels_per_point }),
             details: &windows,
             recording: self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role)).map(|reader| &**reader),
+            map_inputs: crate::map_gear::Inputs { game: &self.game_settings, countries: header.as_ref().map_or(&[][..], |header| &header.list[..]), mods: &self.visual_mods },
             aircraft: Some(aircraft_view),
             prepared: self.progress.as_ref().and_then(|(rec, branch, progress)| {
                 let (shown_rec, shown_branch) = self.app.campaigns().shown()?;
@@ -1279,6 +1303,7 @@ impl Shell {
                     self.chrome.context().copy_text(text.clone());
                     self.copied = Some(text);
                 }
+                Act::RefreshVisualMods => self.follow_visual_mods(true),
                 Act::CloseDetail => {
                     self.detail_modal = None;
                     self.redraw = true;
@@ -1793,6 +1818,55 @@ impl Shell {
         }
     }
 
+    fn follow_visual_mods(&mut self, refresh: bool) {
+        let shown = matches!(self.app.location(), Location::Map | Location::Settings(app_state::app::Section::Graphics));
+        let folders = self.app.folders();
+        let (Some(game), Some(user)) = (folders.game, folders.user) else { return };
+        let folders = crate::map_mods::Folders { game, user };
+        if !refresh && !(shown && self.visual_mods.wants(&folders)) {
+            return;
+        }
+        self.mods_asked += 1;
+        let asked = self.mods_asked;
+        self.visual_mods.ask(folders.clone(), asked);
+        let cache = self.folders.content_cache.clone();
+        let failed = folders.clone();
+        self.pool.run(
+            move || {
+                let options = content_reader_layers::ResolveOptions { game_dir: folders.game.clone(), user_dir: folders.user.clone(), cache_dir: cache };
+                let result = content_reader_layers::content::visual::installed(&options, &std::sync::atomic::AtomicBool::new(false)).map_err(|error| error.to_string());
+                Done::VisualMods { folders, asked, result }
+            },
+            move |why| Done::VisualMods { folders: failed, asked, result: Err(why) },
+        );
+    }
+
+    fn follow_game_settings(&mut self) {
+        let Some(user) = self.app.folders().user else { return };
+        if self.game_settings.read.as_ref() == Some(&user) || self.game_asked.as_ref() == Some(&user) {
+            return;
+        }
+        self.game_asked = Some(user.clone());
+        let asked = user.clone();
+        self.pool.run(
+            move || Done::GameSettings { result: dashboard_core::map_settings::read_game(&user).map_err(|error| error.to_string()), map_scale: viewer::embed::game_map_scale(&user), user },
+            move |why| Done::GameSettings { user: asked, result: Err(why.clone()), map_scale: (1.0, Some(why)) },
+        );
+    }
+
+    pub(crate) fn map_settings_of(&self, surface: MapSurface) -> dashboard_core::protocol::ResolvedMapSettings {
+        crate::map_settings::resolve(&self.game_settings.game, self.app.map_scopes(surface))
+    }
+
+    pub fn vsync(&self) -> bool {
+        self.app.settings().value().map.vsync
+    }
+
+    pub(crate) fn map_host(&self) -> crate::map::Host {
+        let map = &self.app.settings().value().map;
+        crate::map::Host { muted: map.muted, diagnostics: map.diagnostics }
+    }
+
     fn follow_resources(&mut self) {
         self.follow_library();
         self.bake_fact();
@@ -1891,7 +1965,7 @@ impl Shell {
     }
 
     fn map_settle(&mut self, sample: Option<playback_clock::Sample>) {
-        let map_ppp = self.window_ppp * map_zoom(self.app.settings().value());
+        let map_ppp = self.window_ppp * map_zoom(self.app.settings().value(), self.game_settings.map_scale);
         let frame = self.map.frame(embed::View { area: embed::Area { x: 0, y: 0, width: 1, height: 1 }, pixels_per_point: map_ppp, focused: false, sample });
         if let Some(delay) = frame.repaint {
             self.due_for("map loading for a battle", delay.as_secs_f64());
@@ -1914,6 +1988,18 @@ impl Shell {
 
     fn map_pass(&mut self, sample: Option<playback_clock::Sample>, window_focused: bool, lend: Option<&crate::details::battle::Lend>) {
         let covered = self.chrome_covered();
+        let settings = self.map_settings_of(MapSurface::Page);
+        if self.map.settings(&settings, self.map_host()).is_some() {
+            self.drain([AppEvent::Map(MapSurface::Page, MapEvent::Retry)].into());
+        }
+        if let Some(wait) = frame_wait(self.app.settings().value().map.frame_limit, self.time - self.map_framed)
+            && lend.is_none()
+            && self.map.is_open()
+        {
+            self.due_for("map frame limit", wait);
+            return;
+        }
+        self.map_framed = self.time;
         let (area, focused, sample) = match lend {
             Some(lend) => {
                 let options = self.battle_map_options();
@@ -1930,11 +2016,10 @@ impl Shell {
                 let area = pixels(self.central, self.pixels_per_point);
                 let area = embed::Area { x: area.x0 as u32, y: area.y0 as u32, width: area.width().max(1.0) as u32, height: area.height().max(1.0) as u32 };
                 self.map.options(&self.app.map_options(MapSurface::Page));
-                self.map.diagnostics(self.app.settings().value().map.diagnostics);
                 (area, window_focused && !covered && matches!(self.app.input().focus(), Surface::Map(_)), sample)
             }
         };
-        let map_ppp = self.window_ppp * map_zoom(self.app.settings().value());
+        let map_ppp = self.window_ppp * map_zoom(self.app.settings().value(), self.game_settings.map_scale);
         let frame = self.map.frame(embed::View { area, pixels_per_point: map_ppp, focused, sample });
         if let Some(delay) = frame.repaint {
             self.due_for("map repaint", delay.as_secs_f64());
@@ -1945,6 +2030,9 @@ impl Shell {
             self.redraw = true;
         }
         let mut queue: VecDeque<AppEvent> = VecDeque::new();
+        if let Some(scope) = self.app.map_scope(MapSurface::Page) {
+            queue.extend(frame.changes.iter().filter_map(|change| crate::map_settings::flipped(change, &settings)).map(|change| AppEvent::MapChoice(scope.clone(), change)));
+        }
         if let Some(token) = frame.token {
             queue.extend(frame.changes.into_iter().map(|change| AppEvent::Map(MapSurface::Page, MapEvent::Changed { token, generation: frame.generation, change })));
         }
@@ -3574,7 +3662,7 @@ impl Shell {
     }
 
     fn map_points(&self) -> f32 {
-        self.pixels_per_point / (self.window_ppp * map_zoom(self.app.settings().value()))
+        self.pixels_per_point / (self.window_ppp * map_zoom(self.app.settings().value(), self.game_settings.map_scale))
     }
 
     pub fn interface_zoom(&self) -> f32 {
@@ -3871,7 +3959,11 @@ impl Shell {
                 let folders = self.map_folders();
                 let holder = self.readers.values().find(|reader| reader.holds(&showing.recording, &showing.revision, &showing.joins));
                 let made = match holder.map(|reader| reader.map_source()).transpose() {
-                    Ok(source) => self.map.create(surface, (token, generation), (camera, &kept), &showing, source.flatten(), &self.gpu.map, self.gpu.format, &folders),
+                    Ok(source) => {
+                        let settings = self.map_settings_of(surface);
+                        let host = self.map_host();
+                        self.map.create(surface, (token, generation), (camera, &kept), &showing, source.flatten(), &self.gpu.map, self.gpu.format, (&folders, &settings, host))
+                    }
                     Err(why) => Err(why),
                 };
                 queue.push_back(AppEvent::Map(surface, match made {
@@ -4134,6 +4226,17 @@ impl Shell {
                 self.redraw = true;
             }
             Done::CacheSize { .. } => {}
+            Done::VisualMods { folders, asked, result } => {
+                self.visual_mods.take(folders, asked, result);
+                self.redraw = true;
+            }
+            Done::GameSettings { user, result, map_scale } => {
+                if self.game_asked.as_ref() == Some(&user) {
+                    self.game_asked = None;
+                }
+                self.game_settings.take(user, result, map_scale);
+                self.redraw = true;
+            }
             Done::Header { role, event } => self.step(AppEvent::Header(role, event), &mut queue).map_or((), drop),
             Done::Countries { scope, result } => {
                 if self.countries_asked.as_ref() == Some(&scope) {

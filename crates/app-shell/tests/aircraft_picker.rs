@@ -110,6 +110,8 @@ fn run_chrome(
     let empty_flags = BTreeMap::new();
     let empty_unavailable = BTreeMap::new();
     let draft_refused = DraftRefused::default();
+    let game = app_shell::map_settings::GameSettings::default();
+    let mods = app_shell::map_mods::Mods::default();
     let shown = Shown {
         app,
         map: map.as_ref(),
@@ -136,6 +138,7 @@ fn run_chrome(
         details: &[],
         prepared: None,
         recording: None,
+        map_inputs: app_shell::map_gear::Inputs { game: &game, countries: &[], mods: &mods },
     };
     chrome.run(&shown, events, [1280, 800], 1.0, 1.0, 1.0 / 60.0, true).acts
 }

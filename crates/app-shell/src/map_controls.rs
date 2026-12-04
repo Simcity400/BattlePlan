@@ -208,7 +208,7 @@ pub fn gear(ui: &mut Ui, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
     if !crate::components::popover_is_open(ui.ctx(), id) {
         return;
     }
-    let held = app.notes().value().of(&recording.id).map(|notes| notes.map).unwrap_or_default();
+    let held = app.notes().value().of(&recording.id).map(|notes| notes.map.clone()).unwrap_or_default();
     let mut fog = app.map_toggles(MapSurface::Page).fog;
     let config = crate::components::PopoverConfig::new(id, crate::components::AnchorRect::of(trigger.rect), MAP_SETTINGS)
         .align(crate::components::PopoverAlign::End)

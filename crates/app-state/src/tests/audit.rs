@@ -324,7 +324,7 @@ impl Oracle {
         }).collect();
         let undone = match (app.frames(), app.pages().kind()) {
             (crate::frame::Frames::Undoable { placement, before, .. }, "viewing") => Some(
-                app.pages().placements().iter().map(|held| if held.id == *placement { Placement { cell: held.cell, ..before.clone() } } else { held.clone() }).collect(),
+                app.pages().placements().iter().map(|held| if held.id == *placement { Placement { cell: held.cell, ..(**before).clone() } } else { held.clone() }).collect(),
             ),
             _ => None,
         };
