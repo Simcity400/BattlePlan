@@ -9,6 +9,7 @@ use crate::glass::{Backdrop, GlassRecipe, GlassTier, Material, legible_window};
 use crate::palette::{Palette, Ramp, RampKind};
 use crate::scale::Scale;
 use crate::theme::{Mode, Theme};
+use crate::type_scale::{TypeStyle, Typography};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tokens {
@@ -20,6 +21,8 @@ pub struct Tokens {
     pub diverging: Ramp,
     pub type_scale: TypeScale,
     pub type_min_size: f32,
+    pub typography: Typography,
+    pub diagnostics: TypeStyle,
     pub space: Space,
     pub grid: Grid,
     pub radius: Radii,
@@ -72,8 +75,10 @@ impl Tokens {
             series: theme.series().clone(),
             sequential: theme.sequential().clone(),
             diverging: theme.diverging().clone(),
-            type_scale: TypeScale::at(scale),
+            type_scale: Typography::default().apply(&TypeScale::at(scale)),
             type_min_size: scale.px(TYPE_MIN_SIZE),
+            typography: Typography::default(),
+            diagnostics: Typography::default().diagnostics(&TypeScale::at(scale)),
             space: Space::at(scale),
             grid: Grid::at(scale),
             focus_ring: FocusRing::at(scale, &stroke, &radius),
@@ -86,6 +91,17 @@ impl Tokens {
             followers: appearance.followers(FOLLOWERS),
             appearance,
             materials,
+        }
+    }
+
+    pub fn typed(self, typography: Typography) -> Self {
+        let base = TypeScale::at(self.scale);
+        Self {
+            type_scale: typography.apply(&base),
+            type_min_size: self.scale.px(TYPE_MIN_SIZE) * typography.interface,
+            typography,
+            diagnostics: typography.diagnostics(&base),
+            ..self
         }
     }
 

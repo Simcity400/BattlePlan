@@ -3,11 +3,11 @@ use std::path::PathBuf;
 
 use app_state::app::{App, AppEvent, Location, Section};
 use app_state::document::{Save, SaveEvent};
-use app_state::settings::{BackdropKind, ChartMotion, FrameRate, Motion, Scheme, Settings};
+use app_state::settings::{BackdropKind, ChartMotion, FontRole, FrameRate, Motion, Scheme, Settings};
 use scene_style::{SpaceRole, TypeRole};
 
 use crate::chrome::Act;
-use crate::components::{self as kit_ui, Kind, Kit, Severity, Size};
+use crate::components::{self as kit_ui, Kind, Kit, MenuItem, Severity, Size};
 use crate::icons::Icon;
 
 pub const CHOOSE: &str = "Choose…";
@@ -130,6 +130,13 @@ const ENTRIES: &[SettingEntry] = &[
     SettingEntry { id: "appearance.radius", section: Section::Appearance, title: "Corner radius", keywords: "rounded corners" },
     SettingEntry { id: "appearance.backdrop", section: Section::Appearance, title: "Backdrop", keywords: "ambient solid image background wallpaper" },
     SettingEntry { id: "appearance.reset", section: Section::Appearance, title: "Reset appearance", keywords: "defaults restore" },
+    SettingEntry { id: "appearance.typography_advanced", section: Section::Appearance, title: "Advanced typography", keywords: "fonts typography headings diagnostics more" },
+    SettingEntry { id: "appearance.interface_font", section: Section::Appearance, title: "Interface font", keywords: "typography typeface text size menus labels controls" },
+    SettingEntry { id: "appearance.display_font", section: Section::Appearance, title: "Headings font", keywords: "typography typeface titles widget country names size" },
+    SettingEntry { id: "appearance.tables_font", section: Section::Appearance, title: "Tables font", keywords: "typography typeface data tables" },
+    SettingEntry { id: "appearance.diagnostics_font", section: Section::Appearance, title: "Diagnostics font", keywords: "typography monospace technical report size" },
+    SettingEntry { id: "appearance.word_wrap", section: Section::Appearance, title: "Word wrapping", keywords: "tables text lines wrap" },
+    SettingEntry { id: "appearance.reset_typography", section: Section::Appearance, title: "Reset typography", keywords: "fonts sizes defaults restore" },
     SettingEntry { id: "map.vsync", section: Section::Graphics, title: "Vertical sync", keywords: "vsync tear frame rate display" },
     SettingEntry { id: "map.interface_scale", section: Section::Graphics, title: "Interface scale %", keywords: "zoom ui size dpi" },
     SettingEntry { id: "map.map_scale", section: Section::Graphics, title: "Map interface scale %", keywords: "map zoom ui size" },
@@ -472,7 +479,7 @@ pub(crate) fn row_label(ui: &mut egui::Ui, kit: &Kit, title: &str, hint: Option<
     });
 }
 
-pub fn page(ui: &mut egui::Ui, kit: &Kit, app: &App, section: Section, (diagnostics, draft_refused): (Option<&str>, &DraftRefused), drafts: &mut BTreeMap<Folder, String>, acts: &mut Vec<Act>) {
+pub fn page(ui: &mut egui::Ui, kit: &Kit, app: &App, section: Section, (diagnostics, draft_refused, installed): (Option<&str>, &DraftRefused, Option<&[scene_text::InstalledFamily]>), drafts: &mut BTreeMap<Folder, String>, acts: &mut Vec<Act>) {
     let c = &kit.c;
     let settings = app.settings().value();
     let avail = ui.available_width();
@@ -493,7 +500,7 @@ pub fn page(ui: &mut egui::Ui, kit: &Kit, app: &App, section: Section, (diagnost
             }
             match section {
                 Section::Folders => folders(ui, kit, app, drafts, acts),
-                Section::Appearance => appearance(ui, kit, app, settings, draft_refused, acts),
+                Section::Appearance => appearance(ui, kit, app, settings, (draft_refused, installed), acts),
                 Section::Graphics => map(ui, kit, settings, acts),
                 Section::Updates => updates(ui, kit),
                 Section::Diagnostics => diagnostics_page(ui, kit, app, diagnostics, acts),
@@ -864,7 +871,7 @@ fn theme_editor(ui: &mut egui::Ui, kit: &Kit, draft: &app_state::settings::Theme
     });
 }
 
-fn appearance(ui: &mut egui::Ui, kit: &Kit, app: &App, settings: &Settings, draft_refused: &DraftRefused, acts: &mut Vec<Act>) {
+fn appearance(ui: &mut egui::Ui, kit: &Kit, app: &App, settings: &Settings, (draft_refused, installed): (&DraftRefused, Option<&[scene_text::InstalledFamily]>), acts: &mut Vec<Act>) {
     let c = &kit.c;
     section_header(ui, kit, "Appearance", "Themes, colour scheme, motion and glass surfaces.");
     themes(ui, kit, app, settings, draft_refused, acts);
@@ -955,6 +962,8 @@ fn appearance(ui: &mut egui::Ui, kit: &Kit, app: &App, settings: &Settings, draf
         }
     });
     ui.add_space(c.settings_block_gap);
+    typography(ui, kit, settings, installed, acts);
+    ui.add_space(c.settings_block_gap);
     panel_group(ui, kit, |ui| {
         settings_row(ui, kit, "appearance.reset", true, |ui| {
             ui.horizontal(|ui| {
@@ -974,6 +983,295 @@ fn appearance(ui: &mut egui::Ui, kit: &Kit, app: &App, settings: &Settings, draf
     for next in out {
         change(acts, next);
     }
+}
+
+pub const TYPOGRAPHY: &str = "Typography";
+pub const ADVANCED: &str = "Advanced";
+pub const ADVANCED_HINT: &str = "Show the headings and diagnostics fonts.";
+pub const SEARCH_FONTS: &str = "Search fonts";
+pub const NO_FONTS: &str = "No fonts found.";
+pub const BUNDLED_FONT: &str = "Inter";
+pub const WORD_WRAP: &str = "Word wrapping";
+pub const WORD_WRAP_HINT: &str = "Wrap long text in tables and technical reports.";
+pub const RESET_TYPOGRAPHY: &str = "Reset typography";
+pub const RESET_TYPOGRAPHY_HINT: &str = "Returns every font, text size and wrapping choice here to its default.";
+pub const SAMPLE_HEADING: &str = "Campaign overview";
+pub const SAMPLE_SUBHEADING: &str = "Research and production";
+pub const SAMPLE_INTERFACE: &str = "Example campaign · 12 Mar · 14:00";
+pub const SAMPLE_CONTROL: &str = "Preview control";
+pub const SAMPLE_TABLE: &[(&str, &str)] = &[("Category", "Value"), ("Equipment production across all active lines", "12,345.67"), ("Coverage", "98.5%")];
+pub const SAMPLE_DIAGNOSTICS: &str = "Playback ready\nSamples: 12345    Coverage: complete\nFrame: 16.7 ms   Cache: 128 MiB";
+
+#[derive(Clone, Copy)]
+pub struct FontRow {
+    pub role: FontRole,
+    pub target_id: &'static str,
+    pub label: &'static str,
+    pub hint: &'static str,
+}
+
+pub const FONT_ROWS: &[FontRow] = &[
+    FontRow { role: FontRole::Interface, target_id: "appearance.interface_font", label: "Interface font", hint: "Menus, labels and controls." },
+    FontRow { role: FontRole::Display, target_id: "appearance.display_font", label: "Headings font", hint: "Page headings, country names and widget titles." },
+    FontRow { role: FontRole::Tables, target_id: "appearance.tables_font", label: "Tables font", hint: "Data tables. Unless you choose one, tables use the interface font, as charts do." },
+    FontRow { role: FontRole::Diagnostics, target_id: "appearance.diagnostics_font", label: "Diagnostics font", hint: "Technical reports and recording diagnostics." },
+];
+
+pub fn reset_role_label(row: &FontRow) -> String {
+    let lower = row.label.to_lowercase();
+    if row.role.sizes().is_some() { format!("Reset {lower} and its size") } else { format!("Reset {lower}") }
+}
+
+pub fn size_label(row: &FontRow) -> String {
+    format!("{} size", row.label)
+}
+
+pub fn font_choices<'a>(role: FontRole, installed: &'a [scene_text::InstalledFamily], query: &str) -> Vec<&'a str> {
+    let query = query.trim().to_lowercase();
+    let wanted = |name: &str| query.is_empty() || name.to_lowercase().contains(&query);
+    std::iter::once(BUNDLED_FONT)
+        .filter(|name| wanted(name))
+        .chain(installed.iter().filter(|family| (!role.monospace() || family.monospace) && family.name != BUNDLED_FONT && wanted(&family.name)).map(|family| family.name.as_str()))
+        .collect()
+}
+
+pub fn shown_family(settings: &Settings, role: FontRole) -> &str {
+    let own = settings.fonts.get(role);
+    let inherited = match role {
+        FontRole::Display | FontRole::Tables => settings.fonts.get(FontRole::Interface),
+        FontRole::Interface | FontRole::Diagnostics => "",
+    };
+    [own, inherited].into_iter().find(|name| !name.is_empty()).unwrap_or(BUNDLED_FONT)
+}
+
+fn font_menu_id(role: FontRole) -> egui::Id {
+    egui::Id::new(("font menu", role))
+}
+
+fn font_menu(ui: &mut egui::Ui, kit: &Kit, row: &FontRow, (settings, installed): (&Settings, Option<&[scene_text::InstalledFamily]>), out: &mut Vec<Settings>, acts: &mut Vec<Act>) {
+    let c = &kit.c;
+    let id = font_menu_id(row.role);
+    let shown = shown_family(settings, row.role);
+    let trigger = kit_ui::button(ui, kit, Kind::Secondary, Size::Small, shown);
+    trigger.widget_info(|| choice_info(row.label, shown));
+    if trigger.clicked() {
+        kit_ui::popover_toggle(ui.ctx(), id, Some(trigger.id));
+        acts.push(Act::ListFonts);
+    }
+    if !kit_ui::popover_is_open(ui.ctx(), id) {
+        return;
+    }
+    let query_id = id.with("query");
+    let config = kit_ui::PopoverConfig::new(id, kit_ui::AnchorRect::of(trigger.rect), row.label).align(kit_ui::PopoverAlign::End).width(c.menu_width).opener(kit_ui::popover_opener(ui.ctx(), id));
+    kit_ui::popover(ui.ctx(), kit, config, |ui, scope| {
+        let mut query = ui.data(|data| data.get_temp::<String>(query_id)).unwrap_or_default();
+        let search = kit_ui::field(ui, kit, &mut query, SEARCH_FONTS, query_id.with("field"));
+        scope.autofocus(&search);
+        ui.data_mut(|data| data.insert_temp(query_id, query.clone()));
+        let Some(installed) = installed else {
+            let (area, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), c.menu_row_min_height), egui::Sense::hover());
+            kit.busy(ui, area);
+            ui.ctx().request_repaint();
+            return;
+        };
+        let choices = font_choices(row.role, installed, &query);
+        if choices.is_empty() {
+            ui.label(kit.text(NO_FONTS, TypeRole::Body, c.quiet_ink));
+            return;
+        }
+        let current = settings.fonts.get(row.role);
+        let picked = if search.has_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) { choices.first().copied() } else { None };
+        let mut chosen = picked;
+        let mut ids = Vec::new();
+        egui::ScrollArea::vertical().id_salt(id.with("list")).max_height(c.picker_height).show_rows(ui, c.menu_row_min_height, choices.len(), |ui, rows| {
+            for &name in &choices[rows] {
+                let is_current = if name == BUNDLED_FONT { current.is_empty() } else { current == name };
+                let response = kit_ui::menu_row(ui, kit, &MenuItem::new(name).checked(is_current));
+                ids.push(response.id);
+                if response.clicked() {
+                    chosen = Some(name);
+                }
+            }
+        });
+        kit_ui::menu_keys(ui.ctx(), &ids);
+        if let Some(name) = chosen {
+            let family = if name == BUNDLED_FONT { "" } else { name };
+            if family != current {
+                out.push(settings.with_font(row.role, family));
+            }
+            ui.data_mut(|data| data.remove::<String>(query_id));
+            scope.close();
+        }
+    });
+}
+
+fn size_menu(ui: &mut egui::Ui, kit: &Kit, row: &FontRow, settings: &Settings, out: &mut Vec<Settings>) {
+    let (Some(range), Some(size)) = (row.role.sizes(), settings.typography.size(row.role)) else { return };
+    let label = size_label(row);
+    let id = egui::Id::new(("font size", row.role));
+    let shown = format!("{size}px");
+    let trigger = kit_ui::button(ui, kit, Kind::Secondary, Size::Small, &shown);
+    trigger.widget_info(|| choice_info(&label, &shown));
+    if trigger.clicked() {
+        kit_ui::popover_toggle(ui.ctx(), id, Some(trigger.id));
+    }
+    if !kit_ui::popover_is_open(ui.ctx(), id) {
+        return;
+    }
+    let config = kit_ui::PopoverConfig::new(id, kit_ui::AnchorRect::of(trigger.rect), &label).align(kit_ui::PopoverAlign::End).opener(kit_ui::popover_opener(ui.ctx(), id));
+    kit_ui::popover(ui.ctx(), kit, config, |ui, scope| {
+        let sizes: Vec<u8> = ((*range.start() as u8)..=(*range.end() as u8)).collect();
+        let mut ids = Vec::new();
+        egui::ScrollArea::vertical().id_salt(id.with("list")).max_height(kit.c.picker_height).show(ui, |ui| {
+            for option in sizes {
+                let text = format!("{option}px");
+                let response = kit_ui::menu_row(ui, kit, &MenuItem::new(&text).checked(option == size));
+                scope.autofocus(&response);
+                ids.push(response.id);
+                if response.clicked() {
+                    if option != size {
+                        out.push(settings.with_size(row.role, option));
+                    }
+                    scope.close();
+                }
+            }
+        });
+        kit_ui::menu_keys(ui.ctx(), &ids);
+    });
+}
+
+fn choice_info(label: &str, value: &str) -> egui::WidgetInfo {
+    let mut info = egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, label);
+    info.current_text_value = Some(value.to_owned());
+    info
+}
+
+fn font_sample(ui: &mut egui::Ui, kit: &Kit, row: &FontRow, settings: &Settings) {
+    use scene_style::TypeFamily;
+    let c = &kit.c;
+    let tokens = &kit.tokens;
+    let in_role = |role: TypeRole, family: TypeFamily| tokens.type_scale.get(role).in_family(family);
+    ui.add_space(c.popover_compact_pad);
+    match row.role {
+        FontRole::Interface => {
+            if !settings.typography.advanced {
+                ui.label(crate::style::styled_text(tokens, SAMPLE_HEADING, &tokens.type_scale.title, kit.ink(c.overlay_ink)));
+                ui.label(kit.text(SAMPLE_SUBHEADING, TypeRole::Body, c.quiet_ink));
+            }
+            ui.horizontal(|ui| {
+                ui.label(kit.text(SAMPLE_INTERFACE, TypeRole::Body, c.overlay_ink));
+                egui::Frame::new().fill(kit.ink(c.button_band)).corner_radius(kit.radius(c.chip_radius)).inner_margin(Kit::margin(c.button_pad_x, c.popover_compact_pad)).show(ui, |ui| {
+                    ui.label(kit.text(SAMPLE_CONTROL, c.button_font, c.button_ink));
+                });
+            });
+        }
+        FontRole::Display => {
+            ui.label(crate::style::styled_text(tokens, SAMPLE_HEADING, &tokens.type_scale.title, kit.ink(c.overlay_ink)));
+            ui.label(kit.text(SAMPLE_SUBHEADING, TypeRole::Body, c.quiet_ink));
+        }
+        FontRole::Tables => {
+            let wrap = settings.typography.word_wrap;
+            for (index, &(name, value)) in SAMPLE_TABLE.iter().enumerate() {
+                let head = index == 0;
+                let (name_role, value_role, ink) = if head { (TypeRole::LabelStrong, TypeRole::LabelStrong, c.quiet_ink) } else { (TypeRole::Body, TypeRole::Data, c.overlay_ink) };
+                ui.horizontal(|ui| {
+                    ui.scope(|ui| {
+                        ui.set_max_width(c.settings_hint_max_width);
+                        let label = egui::Label::new(crate::style::styled_text(tokens, name, &in_role(name_role, TypeFamily::Tables), kit.ink(ink)));
+                        ui.add(if wrap { label.wrap() } else { label.truncate() });
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(crate::style::styled_text(tokens, value, &in_role(value_role, TypeFamily::Tables), kit.ink(ink)));
+                    });
+                });
+            }
+        }
+        FontRole::Diagnostics => report(ui, kit, settings.typography.word_wrap, SAMPLE_DIAGNOSTICS, egui::Id::new("diagnostics sample")),
+    }
+}
+
+pub(crate) fn report(ui: &mut egui::Ui, kit: &Kit, wrap: bool, text: &str, id: egui::Id) {
+    let mut shown = text;
+    if wrap {
+        ui.add(egui::TextEdit::multiline(&mut shown).id(id).font(egui::TextStyle::Monospace).desired_width(f32::INFINITY));
+        return;
+    }
+    let font = crate::style::font_of(&kit.tokens, &kit.tokens.diagnostics);
+    let ink = kit.ink(kit.c.overlay_ink);
+    let room = ui.available_width();
+    let mut unwrapped = |ui: &egui::Ui, buffer: &dyn egui::TextBuffer, _: f32| ui.ctx().fonts_mut(|fonts| fonts.layout_no_wrap(buffer.as_str().to_owned(), font.clone(), ink));
+    egui::ScrollArea::horizontal().id_salt(id.with("scroll")).show(ui, |ui| {
+        ui.add(egui::TextEdit::multiline(&mut shown).id(id).font(egui::TextStyle::Monospace).desired_width(room).layouter(&mut unwrapped));
+    });
+}
+
+fn font_row(ui: &mut egui::Ui, kit: &Kit, row: &FontRow, (settings, installed): (&Settings, Option<&[scene_text::InstalledFamily]>), out: &mut Vec<Settings>, acts: &mut Vec<Act>) {
+    settings_row(ui, kit, row.target_id, false, |ui| {
+        ui.horizontal(|ui| {
+            row_label(ui, kit, row.label, Some(row.hint));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = kit.c.button_gap;
+                size_menu(ui, kit, row, settings, out);
+                font_menu(ui, kit, row, (settings, installed), out, acts);
+                if settings.role_changed(row.role) {
+                    let label = reset_role_label(row);
+                    let reset = kit_ui::button_with_icon(ui, kit, false, Size::Small, Icon::Refresh, RESET);
+                    reset.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label.clone()));
+                    if reset.clicked() {
+                        out.push(settings.with_role_reset(row.role));
+                    }
+                }
+            });
+        });
+        font_sample(ui, kit, row, settings);
+    });
+}
+
+fn typography(ui: &mut egui::Ui, kit: &Kit, settings: &Settings, installed: Option<&[scene_text::InstalledFamily]>, acts: &mut Vec<Act>) {
+    let mut out = Vec::new();
+    let searched_advanced = flash_target(ui).is_some_and(|target| FONT_ROWS.iter().any(|row| row.role.advanced() && row.target_id == target));
+    if searched_advanced && !settings.typography.advanced {
+        let mut next = settings.clone();
+        next.typography.advanced = true;
+        change(acts, next);
+    }
+    block_heading(ui, kit, TYPOGRAPHY, None);
+    panel_group(ui, kit, |ui| {
+        let mut advanced = settings.typography.advanced;
+        if switch_row(ui, kit, RowMeta { target_id: "appearance.typography_advanced", first: true, label: ADVANCED, hint: Some(ADVANCED_HINT) }, &mut advanced) {
+            let mut next = settings.clone();
+            next.typography.advanced = advanced;
+            out.push(next);
+        }
+        for row in FONT_ROWS.iter().filter(|row| advanced || !row.role.advanced()) {
+            font_row(ui, kit, row, (settings, installed), &mut out, acts);
+        }
+        let mut wrap = settings.typography.word_wrap;
+        if switch_row(ui, kit, RowMeta { target_id: "appearance.word_wrap", first: false, label: WORD_WRAP, hint: Some(WORD_WRAP_HINT) }, &mut wrap) {
+            let mut next = settings.clone();
+            next.typography.word_wrap = wrap;
+            out.push(next);
+        }
+        if settings.typography_changed() {
+            settings_row(ui, kit, "appearance.reset_typography", false, |ui| {
+                ui.horizontal(|ui| {
+                    row_label(ui, kit, RESET_TYPOGRAPHY, Some(RESET_TYPOGRAPHY_HINT));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if kit_ui::button_with_icon(ui, kit, false, Size::Small, Icon::Refresh, RESET_TYPOGRAPHY).clicked() {
+                            out.push(settings.with_typography_reset());
+                        }
+                    });
+                });
+            });
+        }
+    });
+    for next in out {
+        change(acts, next);
+    }
+}
+
+fn flash_target(ui: &egui::Ui) -> Option<String> {
+    ui.ctx().data(|data| data.get_temp::<SearchFlash>(search_flash_key())).map(|flash| flash.target.to_owned())
 }
 
 fn map(ui: &mut egui::Ui, kit: &Kit, settings: &Settings, acts: &mut Vec<Act>) {
@@ -1076,8 +1374,7 @@ fn diagnostics_page(ui: &mut egui::Ui, kit: &Kit, app: &App, diagnostics: Option
             });
         });
         settings_row(ui, kit, "diagnostics.report_text", false, |ui| {
-            let mut text = diagnostics.unwrap_or_default();
-            ui.add(egui::TextEdit::multiline(&mut text).font(egui::TextStyle::Monospace).desired_width(f32::INFINITY));
+            report(ui, kit, app.settings().value().typography.word_wrap, diagnostics.unwrap_or_default(), egui::Id::new("diagnostics report"));
         });
     });
 }

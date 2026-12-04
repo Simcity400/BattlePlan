@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use app_state::settings::{Motion, Settings};
 use egui::{CornerRadius, FontFamily, FontId, Margin, Stroke, TextStyle};
-use scene_style::{ColourRole, FamilyStyles, Mode, Scale, SpaceRole, Srgb8, Theme, ThemeInputs, Tokens, TypeRole};
+use scene_style::{ColourRole, FamilyStyles, Mode, Scale, SpaceRole, Srgb8, Theme, ThemeInputs, Tokens, TypeFamily, TypeRole, TypeStyle};
 
 pub use crate::components::colour;
 
@@ -15,10 +15,27 @@ fn margin(tokens: &Tokens, x: SpaceRole, y: SpaceRole) -> Margin {
     Margin::symmetric(at(x), at(y))
 }
 
-pub fn font_id(tokens: &Tokens, role: TypeRole) -> FontId {
-    let spec = tokens.type_scale.get(role);
-    let family = if spec.tabular { FontFamily::Monospace } else { FontFamily::Proportional };
+pub fn family_name(family: TypeFamily) -> &'static str {
+    match family {
+        TypeFamily::Interface => "interface",
+        TypeFamily::Display => "display",
+        TypeFamily::Tables => "tables",
+        TypeFamily::Diagnostics => "diagnostics",
+    }
+}
+
+pub fn font_of(tokens: &Tokens, spec: &TypeStyle) -> FontId {
+    let family = match spec.family {
+        TypeFamily::Interface => None,
+        owned if tokens.typography.owns(owned) => Some(FontFamily::Name(family_name(owned).into())),
+        _ => None,
+    };
+    let family = family.unwrap_or(if spec.tabular { FontFamily::Monospace } else { FontFamily::Proportional });
     FontId::new(spec.size, family)
+}
+
+pub fn font_id(tokens: &Tokens, role: TypeRole) -> FontId {
+    font_of(tokens, &tokens.type_scale.get(role))
 }
 
 pub fn text_format(tokens: &Tokens, role: TypeRole, ink: egui::Color32) -> egui::TextFormat {
@@ -33,21 +50,43 @@ pub fn text_format(tokens: &Tokens, role: TypeRole, ink: egui::Color32) -> egui:
 }
 
 pub fn rich_text(tokens: &Tokens, text: impl Into<String>, role: TypeRole, ink: egui::Color32) -> egui::RichText {
-    let spec = tokens.type_scale.get(role);
-    egui::RichText::new(text).font(font_id(tokens, role)).color(ink).variation(b"wght", f32::from(spec.weight)).extra_letter_spacing(spec.tracking)
+    styled_text(tokens, text, &tokens.type_scale.get(role), ink)
+}
+
+pub fn styled_text(tokens: &Tokens, text: impl Into<String>, spec: &TypeStyle, ink: egui::Color32) -> egui::RichText {
+    egui::RichText::new(text).font(font_of(tokens, spec)).color(ink).variation(b"wght", f32::from(spec.weight)).extra_letter_spacing(spec.tracking)
 }
 
 pub fn fonts() -> egui::FontDefinitions {
+    fonts_for(&Default::default(), None)
+}
+
+pub fn fonts_for(families: &scene_text::Families, catalogue: Option<&scene_text::Catalogue>) -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
     let mut names = Vec::new();
     for face in scene_text::bundled_fonts() {
         fonts.font_data.insert(face.name.to_owned(), Arc::new(egui::FontData::from_static(face.bytes)));
         names.push(face.name.to_owned());
     }
+    let mut chosen = [None, None, None, None];
+    for (slot, family) in chosen.iter_mut().zip(families) {
+        let Some(family) = family else { continue };
+        let key = format!("chosen {family}");
+        if !fonts.font_data.contains_key(&key) {
+            let Some((bytes, index)) = catalogue.and_then(|catalogue| catalogue.regular(family)) else { continue };
+            fonts.font_data.insert(key.clone(), Arc::new(egui::FontData { index, ..egui::FontData::from_owned(bytes) }));
+        }
+        *slot = Some(key);
+    }
+    let lead = |first: &Option<String>, rest: &[String]| first.iter().cloned().chain(rest.iter().cloned()).collect::<Vec<_>>();
     let proportional = fonts.families.entry(FontFamily::Proportional).or_default();
     for name in names.iter().rev() {
         proportional.insert(0, name.clone());
     }
+    if let Some(name) = &chosen[TypeFamily::Interface.index()] {
+        proportional.insert(0, name.clone());
+    }
+    let proportional = proportional.clone();
     let tabular = scene_text::tabular_primary_font().map(|bytes| {
         let name = "Inter latin tabular".to_owned();
         fonts.font_data.insert(name.clone(), Arc::new(egui::FontData::from_owned(bytes)));
@@ -60,7 +99,30 @@ pub fn fonts() -> egui::FontDefinitions {
     if let Some(name) = tabular {
         monospace.insert(0, name);
     }
+    if let Some(name) = &chosen[TypeFamily::Interface.index()] {
+        monospace.insert(0, name.clone());
+    }
+    let tabular_list = monospace.clone();
+    let inter_list = &proportional[usize::from(chosen[TypeFamily::Interface.index()].is_some())..];
+    for family in [TypeFamily::Display, TypeFamily::Tables] {
+        fonts.families.insert(FontFamily::Name(family_name(family).into()), lead(&chosen[family.index()], inter_list));
+    }
+    let mono = &tabular_list[usize::from(chosen[TypeFamily::Interface.index()].is_some())..];
+    fonts.families.insert(FontFamily::Name(family_name(TypeFamily::Diagnostics).into()), lead(&chosen[TypeFamily::Diagnostics.index()], mono));
     fonts
+}
+
+pub fn typography(settings: &Settings) -> scene_style::Typography {
+    let sizes = &settings.typography;
+    let defaults = app_state::settings::Typography::default();
+    let ratio = |size: u8, default: u8| f32::from(size) / f32::from(default);
+    let drawn = settings.drawn_families();
+    scene_style::Typography {
+        interface: ratio(sizes.interface_size, defaults.interface_size),
+        display: ratio(sizes.display_size, defaults.display_size),
+        diagnostics: ratio(settings.drawn_diagnostics_size(), defaults.diagnostics_size),
+        own: drawn.map(|family| family.is_some()),
+    }
 }
 
 pub fn egui_style(tokens: &Tokens, styles: &FamilyStyles, reduced: bool) -> egui::Style {
@@ -112,7 +174,7 @@ pub fn egui_style(tokens: &Tokens, styles: &FamilyStyles, reduced: bool) -> egui
         (TextStyle::Body, font_id(tokens, TypeRole::Body)),
         (TextStyle::Button, font_id(tokens, c.button_font)),
         (TextStyle::Heading, font_id(tokens, c.heading_font)),
-        (TextStyle::Monospace, font_id(tokens, TypeRole::Data)),
+        (TextStyle::Monospace, font_of(tokens, &tokens.diagnostics)),
     ]
     .into();
     let spacing = &mut style.spacing;
@@ -231,11 +293,22 @@ pub struct Look {
     pub scale: u32,
     pub interface: u16,
     pub reduced: bool,
+    pub families: scene_text::Families,
+    pub typography: scene_style::Typography,
 }
 
 impl Look {
     pub fn of(settings: &Settings, (system_dark, system_reduced): (bool, bool), pixels_per_point: f32) -> Self {
-        Self { mode: theme_mode(settings, system_dark), appearance: settings.appearance.clone(), themes: settings.themes.clone(), scale: pixels_per_point.to_bits(), interface: settings.map.interface_scale, reduced: reduced(settings, system_reduced) }
+        Self {
+            mode: theme_mode(settings, system_dark),
+            appearance: settings.appearance.clone(),
+            themes: settings.themes.clone(),
+            scale: pixels_per_point.to_bits(),
+            interface: settings.map.interface_scale,
+            reduced: reduced(settings, system_reduced),
+            families: settings.drawn_families(),
+            typography: typography(settings),
+        }
     }
 }
 
@@ -250,4 +323,67 @@ pub fn styled(theme: &Theme, pixels_per_point: f32) -> Result<Styled, String> {
     let scale = Scale::new(pixels_per_point).map_err(|_| "The window reports no usable scale.")?;
     let unit = Scale::new(1.0).map_err(|_| "no unit scale")?;
     Ok(Styled { tokens: Tokens::resolve(theme, scale), styles: FamilyStyles::at(scale), logical: Tokens::resolve(theme, unit), logical_styles: FamilyStyles::at(unit) })
+}
+
+impl Styled {
+    pub fn typed(self, typography: scene_style::Typography) -> Self {
+        Self { tokens: self.tokens.typed(typography), logical: self.logical.typed(typography), ..self }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn catalogue() -> scene_text::Catalogue {
+        let tabular = scene_text::tabular_primary_font().expect("a tabular Inter");
+        scene_text::Catalogue::named([("Test Tabular", Arc::new(tabular) as scene_text::FontData)])
+    }
+
+    fn width(fonts: egui::FontDefinitions, font: FontId, text: &str) -> f32 {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(fonts);
+        let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
+        ctx.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), font, egui::Color32::WHITE).size().x)
+    }
+
+    #[test]
+    fn the_chrome_draws_a_role_in_its_chosen_family_and_a_family_no_longer_installed_in_inter() {
+        let catalogue = catalogue();
+        let chosen: scene_text::Families = [Some("Test Tabular".into()), None, None, None];
+        let body = FontId::new(12.0, FontFamily::Proportional);
+        let inter = width(fonts(), body.clone(), "1111");
+        let drawn = width(fonts_for(&chosen, Some(&catalogue)), body.clone(), "1111");
+        assert!(drawn > inter + 1.0, "the interface family measures its own ones: {drawn} vs {inter}");
+        let gone: scene_text::Families = [Some("A Font Since Removed".into()), Some("A Font Since Removed".into()), None, Some("A Font Since Removed".into())];
+        let fallen = fonts_for(&gone, Some(&catalogue));
+        let defaults = fonts();
+        for family in [FontFamily::Proportional, FontFamily::Monospace] {
+            assert_eq!(fallen.families[&family], defaults.families[&family], "{family:?} falls back to Inter and says nothing");
+        }
+        assert_eq!(width(fallen, body, "1111"), inter);
+    }
+
+    #[test]
+    fn each_role_maps_to_its_own_chrome_family_only_when_it_has_one_and_the_defaults_are_todays() {
+        let tokens = Tokens::resolve(&Theme::built_in(Mode::Dark), Scale::new(1.0).unwrap());
+        assert_eq!(font_id(&tokens, TypeRole::Title), FontId::new(tokens.type_scale.title.size, FontFamily::Proportional));
+        assert_eq!(font_id(&tokens, TypeRole::Data), FontId::new(tokens.type_scale.data.size, FontFamily::Monospace));
+        let style = egui_style(&tokens, &FamilyStyles::at(Scale::new(1.0).unwrap()), false);
+        assert_eq!(style.text_styles[&TextStyle::Monospace], FontId::new(tokens.type_scale.data.size, FontFamily::Monospace), "the diagnostics report draws as it always has");
+        let mut settings = Settings::default();
+        settings.fonts.display = "Test Tabular".into();
+        settings.fonts.diagnostics = "Test Tabular".into();
+        settings.typography.advanced = true;
+        settings.typography.display_size = 20;
+        settings.typography.diagnostics_size = 8;
+        let typed = tokens.clone().typed(typography(&settings));
+        assert_eq!(font_id(&typed, TypeRole::Title), FontId::new(tokens.type_scale.title.size * 20.0 / 14.0, FontFamily::Name("display".into())));
+        assert_eq!(font_id(&typed, TypeRole::Body), font_id(&tokens, TypeRole::Body), "the interface keeps Inter at its size");
+        let style = egui_style(&typed, &FamilyStyles::at(Scale::new(1.0).unwrap()), false);
+        assert_eq!(style.text_styles[&TextStyle::Monospace], FontId::new(tokens.type_scale.data.size * 8.0 / 12.0, FontFamily::Name("diagnostics".into())));
+        let defs = fonts_for(&settings.drawn_families(), Some(&catalogue()));
+        assert_eq!(defs.families[&FontFamily::Name("display".into())].first().map(String::as_str), Some("chosen Test Tabular"));
+        assert_eq!(defs.families[&FontFamily::Name("diagnostics".into())].first().map(String::as_str), Some("chosen Test Tabular"));
+    }
 }

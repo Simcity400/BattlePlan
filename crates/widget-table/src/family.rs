@@ -14,6 +14,10 @@ use crate::marks;
 use crate::model::{Kind, TableCell, TableModel};
 use crate::order;
 
+fn tables<'a>(cx: &Ctx<'a>) -> Ctx<'a> {
+    cx.in_family(scene_style::TypeFamily::Tables)
+}
+
 pub struct TableFamily;
 
 impl Family for TableFamily {
@@ -30,19 +34,19 @@ impl Family for TableFamily {
     }
 
     fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState, body: Rect, cx: &Ctx<'_>) -> TableLayout {
-        layout::layout(model, next, state, body, cx)
+        layout::layout(model, next, state, body, &tables(cx))
     }
 
     fn relayout(model: &TableModel, next: Option<&TableModel>, state: &TableState, body: Rect, cx: &Ctx<'_>, previous: Previous<'_, TableFamily>) -> TableLayout {
-        layout::relayout(model, next, state, body, cx, previous)
+        layout::relayout(model, next, state, body, &tables(cx), previous)
     }
 
     fn marks(model: &TableModel, layout: &TableLayout, state: &TableState, cx: &Ctx<'_>, out: &mut Out<TableTarget>) {
-        marks::marks(model, layout, state, cx, out);
+        marks::marks(model, layout, state, &tables(cx), out);
     }
 
     fn reduce(model: &TableModel, layout: &TableLayout, state: &TableState, input: &Input<TableTarget>, cx: &Ctx<'_>) -> (TableState, Vec<Intent>) {
-        reduce(model, layout, state, input, cx)
+        reduce(model, layout, state, input, &tables(cx))
     }
 
     fn hover(state: &TableState) -> Option<TableTarget> {
