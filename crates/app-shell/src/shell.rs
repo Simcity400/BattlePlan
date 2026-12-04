@@ -186,7 +186,7 @@ pub enum Done {
     GameComposed(crate::details::game::Reply),
     LeaderDossier { id: app_state::details::DetailId, ticket: app_state::details::Ticket, result: app_state::details::Read<native_land::detail::leaders::CommanderDossier> },
     TableWindow(crate::details::table_windows::Delivered),
-    ReaderWindow { id: app_state::details::DetailId, ticket: u64, handle: Option<Arc<crate::details::reading::Handle>>, facts: widget_core::tooltip::Tooltip },
+    ReaderWindow { id: app_state::details::DetailId, ticket: u64, handle: Option<Arc<crate::details::reading::Handle>>, facts: widget_core::tooltip::Tooltip, links: Vec<(usize, crate::details::projects::Link)> },
     ArmyDetail { id: app_state::details::DetailId, ticket: app_state::details::Ticket, result: app_state::details::Read<crate::details::army::Loaded>, live: Option<Arc<crate::details::reading::Handle>> },
     Panicked { job: &'static str, why: String, then: Box<Done> },
 }
@@ -2991,10 +2991,10 @@ impl Shell {
             let title = crate::details::reader::title(&job.endpoint).unwrap_or_default();
             self.pool.run(
                 move || {
-                    let (handle, facts) = crate::details::reader::run(&job, || reader.native().ok_or_else(|| crate::details::reader::NO_READER.to_owned())?.live(branch));
-                    Done::ReaderWindow { id, ticket, handle, facts }
+                    let (handle, facts, links) = crate::details::reader::run(&job, || reader.native().ok_or_else(|| crate::details::reader::NO_READER.to_owned())?.live(branch));
+                    Done::ReaderWindow { id, ticket, handle, facts, links }
                 },
-                move |why| Done::ReaderWindow { id, ticket, handle: None, facts: crate::details::reader::missing(title, hour, &why) },
+                move |why| Done::ReaderWindow { id, ticket, handle: None, facts: crate::details::reader::missing(title, hour, &why), links: Vec::new() },
             );
         }
     }
@@ -3270,7 +3270,7 @@ impl Shell {
         {
             self.details.adopt(window.id, facts);
         }
-        if crate::details::reader::kind(&endpoint).is_some()
+        if crate::details::reader::hosted(&endpoint)
             && let Some(window) = self.app.details().windows().iter().find(|window| window.endpoint == endpoint && window.subject == subject && window.hour == hour)
         {
             self.details.adopt(window.id, Arc::new(crate::details::reader::busy(&window.title, hour)));
@@ -3321,6 +3321,18 @@ impl Shell {
         self.redraw = true;
     }
 
+    fn open_child(&mut self, parent: app_state::details::DetailId, row: usize, link: crate::details::projects::Link) {
+        let Some(spec) = crate::details::spec(link.endpoint) else { return };
+        let Some((recording, branch)) = self.app.campaigns().shown() else { return };
+        let shown = app_state::details::Shown { recording: recording.id.clone(), revision: recording.revision.clone(), branch: branch.id };
+        let opening = crate::details::child_opening(parent, row, &link, spec, shown, self.dashboard.generation());
+        self.act(AppEvent::Details(DetailsEvent::Open(opening)));
+        if let Some(window) = self.app.details().windows().iter().find(|window| window.endpoint == link.endpoint && window.subject == link.subject && window.hour == link.hour) {
+            self.details.adopt(window.id, Arc::new(crate::details::reader::busy(&window.title, link.hour)));
+        }
+        self.redraw = true;
+    }
+
     fn press_detail(&mut self, id: app_state::details::DetailId, part: crate::details::Part) {
         use crate::details::Part;
         match part {
@@ -3333,6 +3345,8 @@ impl Shell {
                         MenuItem::Disabled => {}
                         MenuItem::Settings(placement) => self.act(AppEvent::Frames(app_state::frame::FramesEvent::Open(placement, app_state::frame::Popover::Settings))),
                     }
+                } else if let Some(link) = self.reader_windows.link(id, at).cloned() {
+                    self.open_child(id, at, link);
                 } else {
                     self.details.focus(id, Some(part));
                     self.act(AppEvent::Details(DetailsEvent::Raise(id)));
@@ -4577,8 +4591,8 @@ impl Shell {
                 self.tables.delivered(delivered);
                 self.redraw = true;
             }
-            Done::ReaderWindow { id, ticket, handle, facts } => {
-                if self.reader_windows.loaded(id, ticket, handle) {
+            Done::ReaderWindow { id, ticket, handle, facts, links } => {
+                if self.reader_windows.loaded(id, ticket, handle, links) {
                     self.details.replace(id, Arc::new(facts));
                     self.redraw = true;
                 }
