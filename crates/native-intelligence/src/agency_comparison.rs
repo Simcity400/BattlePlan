@@ -17,7 +17,7 @@ pub const RANK: OptionSpec = OptionSpec {
 pub const UNCREATED: OptionSpec = OptionSpec { name: "uncreated", label: "Include agencies not created", kind: OptionKind::Toggle { default: false } };
 const OPTIONS: &[OptionSpec] = &[TOP, RANK, UNCREATED, FOLLOW, COUNTRIES];
 const TIPS: &[&str] = &["status"];
-const OPERATIVES: Shown = Shown::OutOf { value: "active", of: "maximum", label: "Operatives" };
+const OPERATIVES: Shown = Shown::OutOf { value: "active", of: "maximum", label: Some("Operatives"), tips: &[] };
 const READS: &[Read] = &[Read { dataset: &AGENCIES, params: &[] }];
 
 const TABLE_LOOK: TableLook = TableLook {

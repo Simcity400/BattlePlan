@@ -19,6 +19,12 @@ pub struct Rank {
     pub none: &'static str,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ranking {
+    Look,
+    Traffic,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct MatrixLook {
     pub value: &'static str,
@@ -103,6 +109,16 @@ fn ranks(rank: &Rank, beside: &Beside<'_>) -> Result<HashMap<u64, i64>, String> 
     Ok(out)
 }
 
+fn traffic(state: &State, read: &Pairs, at: usize, unread: &str) -> HashMap<u64, f64> {
+    let mut out: HashMap<u64, f64> = HashMap::new();
+    for (&(from, to), &row) in &read.pairs {
+        let amount = pairs::value(state, row, at, unread).measured().map_or(0.0, |v| v.approx_f64().max(0.0));
+        *out.entry(from).or_insert(0.0) += amount;
+        *out.entry(to).or_insert(0.0) += amount;
+    }
+    out
+}
+
 fn held(slot: u64, labels: &Labels, meta: &HashMap<u64, (String, Option<String>)>) -> End {
     let (name, paint, art) = labels.who(slot);
     let (key, short) = meta.get(&slot).cloned().unwrap_or_else(|| (format!("#{slot}"), None));
@@ -143,7 +159,7 @@ fn partners(ends: &[End], read: &Pairs, labels: &Labels, meta: &HashMap<u64, (St
     sorted(found.into_iter().map(|slot| held(slot, labels, meta)).collect())
 }
 
-fn axis(look: &MatrixLook, options: &Options, beside: &Beside<'_>, labels: &Labels, owners: &Pairs, meta: &HashMap<u64, (String, Option<String>)>) -> Result<Vec<End>, String> {
+fn axis(look: &MatrixLook, options: &Options, beside: &Beside<'_>, labels: &Labels, owners: &Pairs, meta: &HashMap<u64, (String, Option<String>)>, traffic: Option<&HashMap<u64, f64>>) -> Result<Vec<End>, String> {
     let chosen = options.countries(COUNTRIES.name);
     let mut slots: BTreeSet<u64> = BTreeSet::new();
     let mut tags: BTreeSet<Arc<str>> = BTreeSet::new();
@@ -155,10 +171,18 @@ fn axis(look: &MatrixLook, options: &Options, beside: &Beside<'_>, labels: &Labe
     };
     if chosen.is_empty() {
         let mut candidates: Vec<u64> = owners.owners.keys().copied().collect();
-        if let (Some(limit), Some(rank)) = (options.count(TOP.name), &look.rank) {
-            let totals = ranks(rank, beside)?;
-            candidates.sort_by(|a, b| totals.get(b).copied().unwrap_or(0).cmp(&totals.get(a).copied().unwrap_or(0)).then_with(|| a.cmp(b)));
-            candidates.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+        match (options.count(TOP.name), traffic, &look.rank) {
+            (Some(limit), Some(totals), _) => {
+                let of = |slot: &u64| totals.get(slot).copied().unwrap_or(0.0);
+                candidates.sort_by(|a, b| of(b).total_cmp(&of(a)).then_with(|| a.cmp(b)));
+                candidates.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+            }
+            (Some(limit), None, Some(rank)) => {
+                let totals = ranks(rank, beside)?;
+                candidates.sort_by(|a, b| totals.get(b).copied().unwrap_or(0).cmp(&totals.get(a).copied().unwrap_or(0)).then_with(|| a.cmp(b)));
+                candidates.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+            }
+            _ => {}
         }
         slots.extend(candidates);
     } else {
@@ -171,15 +195,16 @@ fn axis(look: &MatrixLook, options: &Options, beside: &Beside<'_>, labels: &Labe
 }
 
 pub fn matrix(look: &MatrixLook, options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<MatrixModel>, String> {
-    matrix_of(look, Chosen::Both, options, state, beside, hour)
+    matrix_of(look, Chosen::Both, Ranking::Look, options, state, beside, hour)
 }
 
-pub fn matrix_of(look: &MatrixLook, chosen: Chosen, options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<MatrixModel>, String> {
+pub fn matrix_of(look: &MatrixLook, chosen: Chosen, ranking: Ranking, options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<MatrixModel>, String> {
     let read = pairs::read(state, look.value, look.unread)?;
     let at = pairs::column(state, look.value)?;
     let labels = Labels::from(beside, look.names);
     let meta = meta(look, beside);
-    let ends = axis(look, options, beside, &labels, &read, &meta)?;
+    let traffic = (ranking == Ranking::Traffic).then(|| traffic(state, &read, at, look.unread));
+    let ends = axis(look, options, beside, &labels, &read, &meta, traffic.as_ref())?;
     let picked = !options.countries(COUNTRIES.name).is_empty();
     let (rows, columns) = match (chosen, picked) {
         (Chosen::Rows, true) => {

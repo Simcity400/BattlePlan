@@ -104,8 +104,13 @@ fn market_contracts_view_leads_with_the_seller_and_sorts_by_payment_collected() 
     let state = at(&states, 0);
     let model = program(&options, state, &state.population, &Beside::NONE, 0).unwrap();
     let keys: Vec<&str> = model.columns().iter().map(|column| &*column.key).collect();
-    assert_eq!(keys[1..], ["item", "buyer", "equipment", "price", "convoys", "convoys-needed", "collected", "deliveries"]);
+    assert_eq!(keys[1..], ["item", "buyer", "equipment", "price", "convoys", "collected", "deliveries"]);
     assert_eq!(model.columns()[1].label.as_ref(), "Seller");
+    let convoys = model.column("convoys").unwrap();
+    assert_eq!(model.look(convoys).kind, widget_table::Kind::OutOf, "convoys used read against the convoys needed, as one figure");
+    let one = model.rows().position(&widget_core::model::RowKey::new(terms_key(KRR, 0x20, 1))).unwrap();
+    let widget_table::TableCell::Figure(figure) = model.rows().cell(one, convoys) else { panic!("convoys is a figure") };
+    assert_eq!((&figure.value, &figure.of), (&Value::known(widget_core::Fixed::from_i64(3, 0).unwrap()), &Some(Value::known(widget_core::Fixed::from_i64(5, 0).unwrap()))));
     assert_eq!(model.spec().sort, Some((u16::try_from(model.column("collected").unwrap()).unwrap(), Direction::Descending)));
 }
 
