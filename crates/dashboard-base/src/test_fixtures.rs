@@ -797,7 +797,7 @@ pub fn bakeable_fuel_recording(path: &std::path::Path, campaign: &[u8], native: 
             ]),
         );
     };
-    bakeable_sessions_as(path, campaign, &[(0..FUEL_HOURS, 0)], names, &extra, if native { Written::Native } else { Written::Old }, &[], false);
+    bakeable_sessions_as(path, campaign, &[(0..FUEL_HOURS, 0)], names, &extra, if native { Written::Native } else { Written::Old }, &[], &[], false);
 }
 
 pub const STABILITY_HOURS: i32 = 48;
@@ -899,7 +899,7 @@ pub fn bakeable_stability_recording(path: &std::path::Path, campaign: &[u8]) {
             ]),
         );
     };
-    bakeable_sessions_as(path, campaign, &[(0..STABILITY_HOURS, 0)], STABILITY_NAMES, &extra, Written::Native, &[], false);
+    bakeable_sessions_as(path, campaign, &[(0..STABILITY_HOURS, 0)], STABILITY_NAMES, &extra, Written::Native, &[], &[], false);
 }
 
 pub const NAVY_HOURS: i32 = 48;
@@ -1068,7 +1068,7 @@ pub fn bakeable_navy_recording(path: &std::path::Path, campaign: &[u8]) {
             TableRows::LexicalTokens(vec![LexicalTokenRow { token: 10, literal: b"zz_walkers".to_vec() }, LexicalTokenRow { token: NAVY_COMPOSITION_TOKEN, literal: b"zz_comp_screen".to_vec() }]),
         );
     };
-    bakeable_sessions_as(path, campaign, &[(0..NAVY_HOURS, 0)], NAVY_NAMES, &extra, Written::Native, &[NAVY_UNITS], false);
+    bakeable_sessions_as(path, campaign, &[(0..NAVY_HOURS, 0)], NAVY_NAMES, &extra, Written::Native, &[NAVY_UNITS], &[], false);
 }
 
 pub fn bakeable_forked_recording(path: &std::path::Path, campaign: &[u8], hours: i32, reload: i32, lift: i64) {
