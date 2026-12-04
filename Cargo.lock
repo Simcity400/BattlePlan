@@ -313,7 +313,6 @@ dependencies = [
  "dashboard-query",
  "dashboard-research",
  "dashboard-wars",
- "dashboard-world",
  "dataset",
  "egui",
  "egui-wgpu",

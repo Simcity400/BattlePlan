@@ -1244,7 +1244,11 @@ pub fn definitions(source: &Arc<Source>, content: Option<&ContentOptions>) -> da
 }
 
 pub fn recorded_language(replay: &replay::campaign::Replay) -> String {
-    let language = &replay.identity.language;
+    language_of(&replay.identity)
+}
+
+pub fn language_of(identity: &replay_data::identity::Identity) -> String {
+    let language = &identity.language;
     language.strip_prefix("l_").unwrap_or(language).to_owned()
 }
 
@@ -1263,19 +1267,23 @@ pub fn check_replay(
     allow_unverified: bool,
     warnings: &mut Vec<String>,
 ) -> io::Result<()> {
-    check_verification(
-        "recording",
-        &replay.identity.verification,
+    check_identities(
+        &replay.identity,
+        replay.sessions.iter().map(|session| &session.identity),
         allow_unverified,
         warnings,
-    )?;
-    for session in &replay.sessions {
-        check_verification(
-            "session",
-            &session.identity.verification,
-            allow_unverified,
-            warnings,
-        )?;
+    )
+}
+
+pub fn check_identities<'a>(
+    recording: &replay_data::identity::Identity,
+    sessions: impl IntoIterator<Item = &'a replay_data::identity::Identity>,
+    allow_unverified: bool,
+    warnings: &mut Vec<String>,
+) -> io::Result<()> {
+    check_verification("recording", &recording.verification, allow_unverified, warnings)?;
+    for session in sessions {
+        check_verification("session", &session.verification, allow_unverified, warnings)?;
     }
     Ok(())
 }

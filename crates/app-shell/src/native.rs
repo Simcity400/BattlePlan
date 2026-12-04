@@ -15,8 +15,6 @@ pub const NO_CAMPAIGN: &str = "The recording names no campaign, so BattlePlan ca
 pub const NOT_BAKED: &str = "This recording format is read directly, not through prepared tables, and what reads prepared tables is not read from it yet";
 pub const NO_BAKE: &str = "The background bake does not read this recording format: its dashboard reads the recording directly";
 pub const NO_HISTORY: &str = "The recording holds no history the map could show";
-pub const NO_AIRCRAFT: &str = "The aircraft catalogue is not read from this recording format yet";
-pub const NO_ICONS: &str = "Icons other than flags are not read from this recording format yet";
 
 pub fn readers_open() -> usize {
     let mut open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
