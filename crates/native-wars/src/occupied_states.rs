@@ -237,11 +237,11 @@ impl Joins {
         };
         let not = |why: &str| TextValue::NotRecorded(reason(why));
         let Some(key @ (controller, occupied, _)) = key else { return not(UNRESOLVED_KEY) };
-        let group = match (self.failures.get(&controller), self.groups.get(&(controller, occupied))) {
-            (Some(why), _) => Err(why.as_str()),
-            (None, Some(law)) => Ok(Some(law.as_deref())),
-            (None, None) if self.settled.contains(&controller) => Ok(None),
-            (None, None) => Err(self.settings_missing.as_deref().unwrap_or("The occupier's occupation settings are missing")),
+        let group = match (&self.settings_missing, self.failures.get(&controller), self.groups.get(&(controller, occupied))) {
+            (Some(why), ..) | (None, Some(why), _) => Err(why.as_str()),
+            (None, None, Some(law)) => Ok(Some(law.as_deref())),
+            (None, None, None) if self.settled.contains(&controller) => Ok(None),
+            (None, None, None) => Err("The occupier's occupation settings are missing"),
         };
         if matches!(group, Ok(None)) {
             return match self.fallbacks.get(&controller) {
@@ -250,11 +250,11 @@ impl Joins {
                 None => not("The native database fallback law is missing"),
             };
         }
-        if let Some(bytes) = self.overrides.get(&key) {
-            return token(bytes);
-        }
         if let Some(why) = &self.overrides_missing {
             return not(why);
+        }
+        if let Some(bytes) = self.overrides.get(&key) {
+            return token(bytes);
         }
         match group {
             Ok(Some(Some(bytes))) => token(bytes),
