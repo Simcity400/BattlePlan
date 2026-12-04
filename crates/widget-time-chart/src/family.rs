@@ -424,12 +424,16 @@ fn with_share(row: TipRow, share: &str) -> TipRow {
     TipRow { value, ..row }
 }
 
+fn fact_rows(model: &TimeChartModel, line: &str, hour: i32, indent: bool) -> impl Iterator<Item = TipRow> {
+    model.fact_at(line, hour).into_iter().map(move |(spec, value)| TipRow { indent, ..TipRow::of(&*spec.label, &widget_core::fact::printed(&value, &spec.format)) })
+}
+
 pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) -> Option<Tooltip> {
     match target {
         ChartTarget::Hour(h) => {
             let said: Vec<(&RowKey, Said<'_>)> = model.keys().filter_map(|key| Some((key, said_at(model, key, *h)?))).collect();
             let shares = (model.spec().form == Form::Share).then(|| shares(&said)).flatten();
-            let mut rows: Vec<TipRow> = said
+            let lines: Vec<TipRow> = said
                 .iter()
                 .enumerate()
                 .map(|(i, (key, s))| {
@@ -444,10 +448,16 @@ pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) ->
             if let Some(why) = (model.spec().form != Form::Lines).then(|| model.held_column(*h)).flatten().and_then(composed) {
                 widget_core::missing::met(why, None, Some(*h));
             }
-            let read = rows.first().and_then(|r| r.hour).filter(|&at| rows.iter().all(|r| r.hour == Some(at)));
+            let read = lines.first().and_then(|r| r.hour).filter(|&at| lines.iter().all(|r| r.hour == Some(at)));
+            let mut rows = Vec::with_capacity(lines.len());
+            for ((key, _), row) in said.iter().zip(lines) {
+                rows.push(row);
+                rows.extend(fact_rows(model, key.as_str(), *h, true));
+            }
             if let Some((_, total)) = shares {
                 rows.push(TipRow::of(TOTAL, &formatted(&Value::known(total), model)).strong());
             }
+            rows.extend(fact_rows(model, "", *h, false));
             Some(Tooltip::new(model.spec().measure.to_string(), Some(read.unwrap_or(*h)), rows, Rect::new(px, l.plot.y0, px + 1.0, l.plot.y1)))
         }
         ChartTarget::Legend(k) | ChartTarget::Label(k) => {

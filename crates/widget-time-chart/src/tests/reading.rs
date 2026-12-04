@@ -257,3 +257,51 @@ fn a_withheld_share_column_is_marked_not_left_blank() {
     assert!(has(&read(&zero, &z.layout), "stack", "column", Shown::Withheld), "a zero total has no shares to show: {:?}", read(&zero, &z.layout));
     assert!(covers(&z), "and is marked, not left blank: {:?}", hatches_in_data_hours(&z));
 }
+
+fn facts_of(rows: &[widget_core::tooltip::TipRow]) -> Vec<(String, TipValue, bool)> {
+    rows.iter().map(|r| (r.label.clone(), r.value.clone(), r.indent)).collect()
+}
+
+#[test]
+fn an_hour_hover_gives_each_drawn_points_facts_and_the_hover_only_lines_at_that_hour() {
+    let kit = Kit::new();
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "Occupied", Format::Integer);
+    b.gap(H1936 + 70, Some(H1936 + 72), crate::Darkness::Gap, "Game not running");
+    b.line("A", who("Arvenia", 0)).readings([(H1936, known(10)), (H1936 + 50, known(20))]).fact("States held", Format::Integer, [(H1936, known(3)), (H1936 + 50, known(5))]);
+    b.line("B", who("Belmark", 1)).readings([(H1936, known(7))]).fact("States held", Format::Integer, [(H1936, Value::NotRecorded(reason("States unread")))]);
+    b.line("C", who("Corvo", 2)).readings([(H1936, known(4))]);
+    b.fact("Uncapped sum", Format::Integer, [(H1936, known(21)), (H1936 + 50, known(31))]);
+    let m = b.build().unwrap().into_model();
+    assert_eq!(TimeChartModel::from_bytes(&m.to_bytes()).unwrap(), m, "the facts round-trip through bytes");
+
+    crate::model::FACT_READS.with(|c| c.set(0));
+    let d = draw(&kit, &m, None, &ChartState::default(), 700.0, 300.0);
+    let _ = draw(&kit, &m, None, &ChartState { hover: Some(H1936 + 60), ..ChartState::default() }, 700.0, 300.0);
+    assert_eq!(crate::model::FACT_READS.with(std::cell::Cell::get), 0, "drawing, hovered or not, reads no fact");
+
+    let tip = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(H1936 + 60)).unwrap();
+    assert_eq!(crate::model::FACT_READS.with(std::cell::Cell::get), 3 * 2 + 2, "one look-up per drawn line and fact label, and per label for the hover-only lines, at the hovered hour only");
+    let rows = facts_of(&tip.rows);
+    let fact = |line: usize| rows.iter().filter(|r| !r.2).nth(line).map(|r| r.0.clone());
+    assert_eq!(fact(0).as_deref(), Some("Arvenia"));
+    assert_eq!(rows[1], ("States held".to_owned(), TipValue::Figure("5".into()), true), "a point's fact follows it, indented: {rows:?}");
+    assert_eq!(rows[2].0, "Belmark");
+    assert!(rows[3].0 == "States held" && matches!(rows[3].1, TipValue::NotRecorded(_)) && rows[3].2, "an unread fact is a dash: {rows:?}");
+    assert_eq!(rows[4].0, "Corvo", "a line with no facts has none: {rows:?}");
+    assert_eq!(rows.last(), Some(&("Uncapped sum".to_owned(), TipValue::Figure("31".into()), false)), "a hover-only line closes the hover: {rows:?}");
+
+    let early = facts_of(&crate::tooltip(&m, &d.layout, &ChartTarget::Hour(H1936 + 10)).unwrap().rows);
+    assert!(early.contains(&("States held".to_owned(), TipValue::Figure("3".into()), true)), "each fact is read at the hovered hour: {early:?}");
+    let dark = facts_of(&crate::tooltip(&m, &d.layout, &ChartTarget::Hour(H1936 + 71)).unwrap().rows);
+    assert!(!dark.iter().any(|r| r.0 == "States held" || r.0 == "Uncapped sum"), "inside a recording gap no fact is carried over: {dark:?}");
+
+    let mut step = m.step(H1936 + 101).unwrap();
+    step.reading("A", &known(21)).fact("A", "States held", &known(6)).fact("", "Uncapped sum", &known(33)).fact("C", "Divisions", &known(9));
+    let mut next = m.clone();
+    next.change(&step.finish().unwrap()).unwrap();
+    let rows = facts_of(&crate::tooltip(&next, &d.layout, &ChartTarget::Hour(H1936 + 101)).unwrap().rows);
+    assert!(rows.contains(&("States held".to_owned(), TipValue::Figure("6".into()), true)), "a step adds a point's fact: {rows:?}");
+    assert!(rows.contains(&("Divisions".to_owned(), TipValue::Figure("9".into()), true)), "a step may bring a new fact label: {rows:?}");
+    assert_eq!(rows.last(), Some(&("Uncapped sum".to_owned(), TipValue::Figure("33".into()), false)), "{rows:?}");
+    assert_eq!(TimeChartDelta::from_bytes(&m.diff(&next).to_bytes()).unwrap(), m.diff(&next), "the facts' delta round-trips");
+}
