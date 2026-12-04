@@ -3,7 +3,7 @@ use std::io;
 use std::sync::OnceLock;
 
 use playhead::changes::{Changes, Written};
-use recording::{AliveAt, Cell as Read, ColumnAt, ColumnId, Field, Key, LogAt, Sampled, Scalar, Standing};
+use recording::{AliveAt, Born, Cell as Read, ColumnAt, Key, LogAt, Sampled, Scalar, Standing};
 use replay_columnar::{manifest::Status, state::Kind, store::Value};
 use replay_data::{Hour, rows::TableId, scope::CaptureMode};
 
@@ -43,11 +43,15 @@ impl Marks {
     }
 }
 
-pub struct Keyed<'k> {
-    pub born: &'k [Key],
-    pub died: &'k [Key],
-    pub revived: &'k [Key],
-    pub cells: &'k [(ColumnId, Vec<Key>)],
+pub struct Touched<'t> {
+    pub alive: Option<&'t [u32]>,
+    pub columns: Vec<Option<&'t [u32]>>,
+}
+
+impl<'t> Touched<'t> {
+    pub fn of(alive: &'t AliveAt<'_>, columns: &'t [ColumnAt<'_>], since: Hour) -> Self {
+        Self { alive: alive.keys.touched_since(since), columns: columns.iter().map(|column| column.values.touched_since(since)).collect() }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -211,45 +215,70 @@ impl Mirror {
         }
     }
 
-    pub(crate) fn changes(&self, kinds: &[Kind], alive: &AliveAt<'_>, columns: &[ColumnAt<'_>], keyed: &Keyed<'_>, hour: Hour, names: &mut Names, marks: &mut Marks) -> io::Result<(Changes, Visited)> {
+    pub(crate) fn stands_as(&self, standing: &Standing, names: &mut Names) -> bool {
+        match (standing, self.status.0) {
+            (Standing::Complete, Status::Complete) | (Standing::NotRecorded(_), Status::NotRecorded) => true,
+            (Standing::Unavailable(why) | Standing::Withheld(why), Status::Unavailable { reason }) => names.id(why.as_bytes()) == reason,
+            _ => false,
+        }
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "the table's kinds, its answers at the hour, what each lane move touched, the span and the shared text and mark tables are one step")]
+    pub(crate) fn step(&self, kinds: &[Kind], alive: &AliveAt<'_>, columns: &[ColumnAt<'_>], touched: &Touched<'_>, from: Hour, hour: Hour, names: &mut Names, marks: &mut Marks) -> io::Result<(Changes, Visited)> {
         let mut made = Changes::made(self.table, hour);
         let mut visited = Visited { held: self.live.count() as u64, ..Visited::default() };
         if !matches!(alive.standing, Standing::Complete) {
             return Ok((made, visited));
+        }
+        if columns.len() != self.columns.len() || touched.columns.len() != columns.len() {
+            return Err(io::Error::other(format!("{:?} was answered {} columns for the {} it holds", self.table(), columns.len(), self.columns.len())));
         }
         let sampled = sampled_hour(columns.first().and_then(|column| column.sampled));
         if sampled != self.status.1 {
             made.restate(self.status.0, sampled);
         }
         marks.clear();
-        for &key in keyed.born.iter().chain(keyed.revived) {
-            let Some(ordinal) = alive.keys.ordinal(key).filter(|&ordinal| alive.keys.born(ordinal).is_some()) else { continue };
-            if self.live.get(ordinal as usize) {
-                made.died(hour, ordinal, key);
+        let slots = alive.keys.ordinals().max(self.live.0.len() * 64) as u32;
+        let liveness = |ordinal: u32, made: &mut Changes, marks: &mut Marks| {
+            let now = alive.keys.born(ordinal);
+            let was = self.live.get(ordinal as usize);
+            let key = alive.keys.key(ordinal);
+            match (was, now, key) {
+                (false, Some(_), Some(key)) => {
+                    made.born(hour, ordinal, key);
+                    marks.mark(ordinal, key);
+                }
+                (true, None, Some(key)) => made.died(hour, ordinal, key),
+                (true, Some(Born::At(at)), Some(key)) if at > from => {
+                    made.died(hour, ordinal, key);
+                    made.born(hour, ordinal, key);
+                    marks.mark(ordinal, key);
+                }
+                _ => {}
             }
-            made.born(hour, ordinal, key);
-            marks.mark(ordinal, key);
-        }
-        for &key in keyed.died {
-            if let Some(ordinal) = alive.keys.ordinal(key)
-                && self.live.get(ordinal as usize)
-                && alive.keys.born(ordinal).is_none()
-            {
-                made.died(hour, ordinal, key);
+        };
+        match touched.alive {
+            Some(ordinals) => {
+                let mut seen: Vec<u32> = ordinals.to_vec();
+                seen.sort_unstable();
+                seen.dedup();
+                visited.rows += seen.len() as u64;
+                for ordinal in seen {
+                    liveness(ordinal, &mut made, marks);
+                }
+            }
+            None => {
+                visited.rows += u64::from(slots);
+                for ordinal in 0..slots {
+                    liveness(ordinal, &mut made, marks);
+                }
             }
         }
-        visited.rows = (made.inserted().len() + made.deleted().len()) as u64;
-        if columns.len() != self.columns.len() {
-            return Err(io::Error::other(format!("{:?} was answered {} columns for the {} it holds", self.table(), columns.len(), self.columns.len())));
-        }
-        for (column, answer) in self.columns.iter().zip(columns) {
+        for ((column, answer), touched) in self.columns.iter().zip(columns).zip(&touched.columns) {
             let shape = shape(kinds.get(column.index).copied());
-            let field = Field::Value(u16::try_from(column.index).unwrap_or(u16::MAX));
-            let changed = keyed.cells.iter().find(|(id, _)| id.field == field).map_or(&[][..], |(_, keys)| keys.as_slice());
             let mut written = Written::made(column.index, kinds.get(column.index).copied().unwrap_or(Kind::U64));
-            let fresh = marks.rows.iter().map(|&(ordinal, _)| ordinal);
-            let moved = changed.iter().filter_map(|&key| alive.keys.ordinal(key)).filter(|&ordinal| alive.keys.born(ordinal).is_some() && !marks.marked(ordinal));
-            for ordinal in fresh.chain(moved) {
+            let mut put = |ordinal: u32, compare: bool, made: &mut Changes, visited: &mut Visited| -> io::Result<()> {
+                visited.cells += 1;
                 let cell = answer.values.at(ordinal);
                 let value = match (&cell, shape) {
                     (Read::Value(Scalar::Bytes(bytes)), Shape::Text) => {
@@ -266,9 +295,30 @@ impl Mirror {
                     (Read::Missing(_), _) => Value::Missing,
                     (Read::Unrecorded | Read::Absent, _) => Value::Unrecorded,
                 };
-                written.put(ordinal, value)?;
+                if !(compare && column.holds(ordinal as usize, &value)) {
+                    written.put(ordinal, value)?;
+                }
+                Ok(())
+            };
+            for &(ordinal, _) in &marks.rows {
+                put(ordinal, false, &mut made, &mut visited)?;
             }
-            visited.cells += written.len() as u64;
+            let live = |ordinal: u32| alive.keys.born(ordinal).is_some() && !marks.marked(ordinal);
+            match touched {
+                Some(ordinals) => {
+                    let mut seen: Vec<u32> = ordinals.iter().copied().filter(|&ordinal| live(ordinal)).collect();
+                    seen.sort_unstable();
+                    seen.dedup();
+                    for ordinal in seen {
+                        put(ordinal, true, &mut made, &mut visited)?;
+                    }
+                }
+                None => {
+                    for ordinal in (0..alive.keys.ordinals() as u32).filter(|&ordinal| live(ordinal)) {
+                        put(ordinal, true, &mut made, &mut visited)?;
+                    }
+                }
+            }
             made.written(written);
         }
         Ok((made, visited))

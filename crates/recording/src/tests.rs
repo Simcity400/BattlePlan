@@ -706,18 +706,22 @@ fn the_cache_stays_under_its_cap_in_a_mode() {
 }
 
 #[test]
-fn the_declared_interest_keeps_its_planes_moving_forward_whatever_else_is_read() {
-    in_every_mode(the_declared_interest_keeps_its_planes_moving_forward_whatever_else_is_read_in_a_mode);
+fn a_kept_askers_planes_move_forward_outside_the_budget_and_count_apart_while_another_askers_stay_bounded() {
+    in_every_mode(a_kept_askers_planes_move_forward_outside_the_budget_and_count_apart_while_another_askers_stay_bounded_in_a_mode);
 }
 
-fn the_declared_interest_keeps_its_planes_moving_forward_whatever_else_is_read_in_a_mode() {
+fn a_kept_askers_planes_move_forward_outside_the_budget_and_count_apart_while_another_askers_stay_bounded_in_a_mode() {
     let (_, memory) = world();
     let reader = open_reader(Arc::clone(&memory), Limits { epoch_cache: Limits::ASSIGNED.epoch_cache, materialised: 0 }, wall());
     let line = branch(&reader, 1);
     let generation = Generation::new(0);
     let wanted: Vec<ColumnId> = (0..2).map(|at| column(STATE, Field::Value(at))).collect();
     let other = [column(STATE, Field::Value(2))];
-    reader.interest(&line, &wanted.iter().map(|&column| Interest { column, keys: Keys::All }).collect::<Vec<_>>());
+    let interest = |columns: &[ColumnId]| columns.iter().map(|&column| Interest { column, keys: Keys::All }).collect::<Vec<_>>();
+    let map = reader.kept_asker();
+    map.declare(&line, &interest(&wanted));
+    let widgets = reader.asker();
+    widgets.declare(&line, &interest(&other));
     let read = |hour: Hour, columns: &[ColumnId]| {
         let mut batch = reader.batch(&generation);
         let slots: Vec<_> = columns.iter().map(|&asked| batch.column(&reader_at(&reader, &line, hour), asked, Keys::All)).collect();
@@ -736,6 +740,10 @@ fn the_declared_interest_keeps_its_planes_moving_forward_whatever_else_is_read_i
         let before = reader.plane_work().rebuilt;
         read(hour, &wanted);
         rebuilt += reader.plane_work().rebuilt - before;
+        let kept = reader.inner.lanes().columns();
+        assert!(kept.iter().all(|held| wanted.contains(held) || held.field == Field::Read), "hour {hour}: the other asker's plane is held to the budget of 0 once its batch is over: {kept:?}");
+        let memory = reader.memory();
+        assert!(memory.kept > 0, "hour {hour}: the kept planes are counted apart from the budget");
     }
     assert!(rebuilt * 4 < wanted.len() as u64 * hours as u64, "the declared planes move forward by their changes, rebuilt {rebuilt} times in {hours} hours");
 }

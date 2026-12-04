@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Weak;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -13,10 +13,21 @@ static NEXT: AtomicU64 = AtomicU64::new(DEFAULT + 1);
 pub(crate) struct Interests {
     askers: HashMap<u64, Vec<ColumnId>>,
     union: HashMap<ColumnId, u32>,
+    kept_askers: HashSet<u64>,
+    kept: HashMap<ColumnId, u32>,
 }
 
 impl Interests {
+    pub fn keep(&mut self, asker: u64) {
+        if self.kept_askers.insert(asker) {
+            for column in self.askers.get(&asker).cloned().unwrap_or_default() {
+                *self.kept.entry(column).or_insert(0) += 1;
+            }
+        }
+    }
+
     pub fn declare(&mut self, asker: u64, columns: impl IntoIterator<Item = ColumnId>) {
+        let kept = self.kept_askers.contains(&asker);
         let mut wanted: Vec<ColumnId> = columns.into_iter().collect();
         wanted.sort_unstable();
         wanted.dedup();
@@ -29,15 +40,15 @@ impl Interests {
                     new += 1;
                 }
                 (Some(held), Some(asked)) if held < asked => {
-                    self.less(held);
+                    self.less(held, kept);
                     old += 1;
                 }
                 (Some(held), None) => {
-                    self.less(held);
+                    self.less(held, kept);
                     old += 1;
                 }
                 (_, Some(asked)) => {
-                    self.more(asked);
+                    self.more(asked, kept);
                     new += 1;
                 }
                 (None, None) => break,
@@ -50,10 +61,15 @@ impl Interests {
 
     pub fn withdraw(&mut self, asker: u64) {
         self.declare(asker, std::iter::empty());
+        self.kept_askers.remove(&asker);
     }
 
     pub fn contains(&self, column: &ColumnId) -> bool {
         self.union.contains_key(column)
+    }
+
+    pub fn kept(&self, column: &ColumnId) -> bool {
+        self.kept.contains_key(column)
     }
 
     pub fn union(&self) -> Vec<ColumnId> {
@@ -62,15 +78,23 @@ impl Interests {
         held
     }
 
-    fn more(&mut self, column: ColumnId) {
+    fn more(&mut self, column: ColumnId, kept: bool) {
         *self.union.entry(column).or_insert(0) += 1;
+        if kept {
+            *self.kept.entry(column).or_insert(0) += 1;
+        }
     }
 
-    fn less(&mut self, column: ColumnId) {
-        if let Some(count) = self.union.get_mut(&column) {
-            *count -= 1;
-            if *count == 0 {
-                self.union.remove(&column);
+    fn less(&mut self, column: ColumnId, kept: bool) {
+        for (counts, counted) in [(&mut self.union, true), (&mut self.kept, kept)] {
+            if !counted {
+                continue;
+            }
+            if let Some(count) = counts.get_mut(&column) {
+                *count -= 1;
+                if *count == 0 {
+                    counts.remove(&column);
+                }
             }
         }
     }
@@ -85,6 +109,14 @@ pub struct Asker {
 impl Asker {
     pub(crate) fn new(reader: Weak<Inner>) -> Self {
         Self { reader, id: NEXT.fetch_add(1, Ordering::Relaxed) }
+    }
+
+    pub(crate) fn kept(reader: Weak<Inner>) -> Self {
+        let asker = Self::new(reader);
+        if let Some(inner) = asker.reader.upgrade() {
+            inner.lanes().keep(asker.id);
+        }
+        asker
     }
 
     pub fn declare(&self, line: &Line, wanted: &[Interest]) {
