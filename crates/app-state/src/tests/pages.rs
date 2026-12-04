@@ -20,9 +20,9 @@ pub fn catalogue() -> Catalogue {
         times,
         map: kind == "map",
     };
-    let metric = OptionEntry { name: "metric".into(), label: "Measure".into(), kind: OptionKind::Choice { choices: vec!["men".into(), "divisions".into()], default: "men".into() }, single_country: false };
-    let top = OptionEntry { name: "top".into(), label: "Countries shown".into(), kind: OptionKind::Count { min: 1, max: 50, default: Some(10) }, single_country: false };
-    let country = OptionEntry { name: "country".into(), label: "Country".into(), kind: OptionKind::Country, single_country: true };
+    let metric = OptionEntry { name: "metric".into(), label: "Measure".into(), kind: OptionKind::Choice { choices: vec!["men".into(), "divisions".into()], default: "men".into() }, single_country: false, when: None };
+    let top = OptionEntry { name: "top".into(), label: "Countries shown".into(), kind: OptionKind::Count { min: 1, max: 50, default: Some(10) }, single_country: false, when: None };
+    let country = OptionEntry { name: "country".into(), label: "Country".into(), kind: OptionKind::Country, single_country: true, when: None };
     Catalogue {
         views: vec![
             entry("bars", Size { w: 3, h: 4 }, Size { w: 6, h: 8 }, vec![metric, top], vec![TimeKind::Follow, TimeKind::Pin]),

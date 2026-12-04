@@ -1810,13 +1810,19 @@ impl Shell {
         let placement = *placement;
         self.choice_rows.retain(|(at, _), _| *at == placement);
         let view = self.app.pages().placement(placement).and_then(|placed| crate::catalogue::find(&placed.view))?;
+        let given = self.dashboard.shown().and_then(|content| content.effective_options.get(&placement)).cloned().or_else(|| self.app.pages().placement(placement).map(|placed| placed.options.clone())).unwrap_or_default();
+        let read = crate::catalogue::options(view, &given).ok();
         let mut options = BTreeMap::new();
+        let mut within = BTreeMap::new();
         for spec in view.options {
             let Some(choices) = spec.kind.choices() else { continue };
             let listed = match self.dashboard.side(placement, choices.dataset) {
                 Some(views::Side::Read(state)) => match state.missing.as_deref().map(str::to_owned) {
                     Some(why) => Err(why),
                     None => {
+                        if let Some(scoped) = read.as_ref().and_then(|read| views::common::scope(read, choices.choose).ok()).and_then(|scope| views::choices::within(choices, &state, &scope)) {
+                            within.insert(spec.name.to_owned(), scoped);
+                        }
                         let held = self.choice_rows.get(&(placement, spec.name)).filter(|(held, _)| Arc::ptr_eq(held, &state)).map(|(_, listed)| Arc::clone(listed));
                         let listed = held.unwrap_or_else(|| views::choices::listed(choices, &state).into());
                         self.choice_rows.insert((placement, spec.name), (state, Arc::clone(&listed)));
@@ -1831,7 +1837,7 @@ impl Shell {
         let placed = self.app.pages().placement(placement).map(|placed| (placed.reads, placed.time));
         let groups = placed.and_then(|(reads, _)| self.groups_of(self.app.role_for(reads)).cloned());
         let hour = placed.and_then(|(reads, time)| self.group_hour(reads, time)).or_else(|| self.app.sample().map(|sample| sample.hour())).unwrap_or(0);
-        Some(crate::arrange::RowChoices { placement, options, groups, hour })
+        Some(crate::arrange::RowChoices { placement, options, groups, hour, within })
     }
 
     fn country_flags(&mut self, header: Option<&crate::chrome::HeaderShown>, rows: Option<&crate::arrange::RowChoices>) -> (BTreeMap<Arc<str>, egui::TextureId>, BTreeMap<Arc<str>, String>) {
@@ -5330,7 +5336,7 @@ pub(crate) fn multi_country_chip(
 ) -> Option<widget_core::CountryChip> {
     use app_state::layout::{OptionKind, OptionValue};
     let entry = catalogue.view(&placement.view)?;
-    let option = entry.options.iter().find(|opt| opt.kind == OptionKind::Countries)?;
+    let option = entry.options.iter().find(|opt| opt.kind == OptionKind::Countries).filter(|opt| opt.when.is_none() || app_state::layout::Catalogue::shown(entry, &placement.options).contains(opt))?;
     if let Some(OptionValue::Countries(tags)) = placement.options.get(&option.name)
         && !tags.is_empty()
     {

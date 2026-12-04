@@ -2571,3 +2571,37 @@ fn time_chart_hosts_companion_log_and_steps_markers_and_overlay() {
     let refused_model = crate::series::chart_marked(&look, &lines2, &played.slice(30), 30, &gap_set).unwrap();
     assert_eq!(refused_model.marker_gap_spans().len(), 1);
 }
+
+#[test]
+fn an_option_shown_by_another_reads_its_default_while_hidden_and_a_view_refuses_a_rule_it_cannot_keep() {
+    use crate::{OptionKind, OptionSpec, Options, When};
+    const KIND: OptionSpec = OptionSpec { name: "kind", label: "Count", kind: OptionKind::Choice { choices: &[("ships", "Ships"), ("convoys", "Convoys"), ("both", "Ships and convoys")], default: "both" } };
+    const SPLIT: OptionSpec = OptionSpec { name: "split", label: "Split bars by kind", kind: OptionKind::Toggle { default: false }.shown_when(When::equal("kind", "both")) };
+    const NAMES: OptionSpec = OptionSpec { name: "names", label: "Names in bars", kind: OptionKind::Toggle { default: true }.shown_when(When::on("split")) };
+    const WINDOW: OptionSpec = OptionSpec { name: "days", label: "Window length in days", kind: OptionKind::Count { min: 7, max: 3650, default: Some(14) }.shown_when(When::one_of("kind", &["ships", "convoys"])) };
+    static SCHEMA: [OptionSpec; 4] = [KIND, SPLIT, NAMES, WINDOW];
+    let of = |given: &[(&str, OptionValue)]| Options::of(&SCHEMA, given.iter().map(|(name, value)| ((*name).to_owned(), value.clone()))).unwrap();
+    let choice = |value: &str| OptionValue::Choice(Arc::from(value));
+
+    assert_eq!(SPLIT.kind.plain(), OptionKind::Toggle { default: false }, "a rule leaves the option's own kind as it was declared");
+    assert_eq!(SPLIT.default_value(), OptionValue::Toggle(false));
+    let shown = of(&[("split", OptionValue::Toggle(true)), ("names", OptionValue::Toggle(false))]);
+    assert!(shown.toggle("split") && !shown.toggle("names"), "while its rule holds an option reads the value it holds");
+    assert_eq!(shown.count("days"), Some(14), "and an option whose rule fails reads its default");
+    let hidden = of(&[("kind", choice("ships")), ("split", OptionValue::Toggle(true)), ("names", OptionValue::Toggle(false)), ("days", OptionValue::Count(Some(30)))]);
+    assert!(!hidden.toggle("split"), "a hidden option is not applied: the view reads its default");
+    assert!(hidden.toggle("names"), "an option shown by a hidden option is hidden too, so it reads its default");
+    assert_eq!(hidden.count("days"), Some(30), "one of several values shows an option");
+    assert_eq!(hidden, of(&[("kind", choice("ships")), ("days", OptionValue::Count(Some(30)))]), "two widgets that differ only in hidden values read the same, so they share one read");
+    assert!(matches!(Options::of(&SCHEMA, [("split".to_owned(), choice("on"))]), Err(crate::OptionError::Invalid { option: "split", .. })), "a hidden option still refuses a value of another kind");
+
+    static FIXED: &[crate::Read] = &[crate::Read { dataset: &dataset::catalogue::ARMY, params: &[] }];
+    static KEPT: View = View { kind: "test", view: "shown", title: "Shown", group: "Test", label: "Shown", family: crate::Family::Bars, reads: FIXED, options: &SCHEMA, program: Program::Bars(|_| widget_bars::Bind::race("men")), choose: None };
+    assert_eq!(KEPT.hosted(), Ok(()));
+    static LATE: [OptionSpec; 2] = [SPLIT, KIND];
+    static OFFERED: [OptionSpec; 2] = [KIND, OptionSpec { name: "split", label: "Split", kind: OptionKind::Toggle { default: false }.shown_when(When::equal("kind", "tankers")) }];
+    static KINDLESS: [OptionSpec; 2] = [KIND, OptionSpec { name: "split", label: "Split", kind: OptionKind::Toggle { default: false }.shown_when(When::on("kind")) }];
+    for (options, why) in [(&LATE[..], "it is shown by an option the view does not declare before it"), (&OFFERED[..], "it is shown by a value its option does not offer"), (&KINDLESS[..], "it is shown by a value of another kind than its option holds")] {
+        assert_eq!(View { options, ..KEPT }.hosted(), Err(ViewError::Shown { view: "test/shown".to_owned(), option: "split", why }), "a rule the menus could never honour is refused by name");
+    }
+}

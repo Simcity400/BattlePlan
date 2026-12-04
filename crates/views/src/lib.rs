@@ -26,7 +26,7 @@ use widget_bars::{BarsModel, Bind};
 use widget_core::model::Valid;
 
 pub use dataset;
-pub use options::{Choices, Follow, Followed, OptionError, OptionKind, OptionSpec, OptionValue, Options, Unset};
+pub use options::{Choices, CountryScope, Follow, FollowIn, Followed, Is, OptionError, OptionKind, OptionSpec, OptionValue, Options, Plain, Scoped, Unset, When};
 pub use window::{Base, Gain, LogAsk, Scope, Slice, Window};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -255,6 +255,7 @@ pub enum ViewError {
     Option(OptionError),
     Beside { view: String, dataset: &'static str },
     Choices { view: String, option: &'static str, why: &'static str },
+    Shown { view: String, option: &'static str, why: &'static str },
 }
 
 impl fmt::Display for ViewError {
@@ -265,6 +266,7 @@ impl fmt::Display for ViewError {
             ViewError::Option(e) => e.fmt(f),
             ViewError::Beside { view, dataset } => write!(f, "{view} reads {dataset} beside its first read, and a read beside the first is hosted as a table at the playhead: {dataset} is not a table, or the view's program takes nothing beside its first read"),
             ViewError::Choices { view, option, why } => write!(f, "{view} offers the option {option} from the recording's rows, and {why}"),
+            ViewError::Shown { view, option, why } => write!(f, "{view} shows the option {option} only while another option holds a value, and {why}"),
         }
     }
 }
@@ -283,7 +285,7 @@ impl View {
     pub fn unbound(&self, options: &Options) -> Option<Choose> {
         let choose = self.choose?;
         let set = |spec: &OptionSpec| options.row(spec.name).is_some() || !options.rows(spec.name).is_empty();
-        let follows = |spec: &OptionSpec| spec.kind.choices().is_some_and(|choices| matches!(choices.unset, Unset::Follow(_)));
+        let follows = |spec: &OptionSpec| spec.kind.choices().is_some_and(|choices| choices.unset.follows());
         let open = match self.options.iter().find(|spec| spec.name == choose.option) {
             Some(spec) if spec.kind.choices().is_some() => !set(spec),
             _ => options.country(choose.option).is_none() && !self.options.iter().any(|spec| follows(spec) && set(spec)),
@@ -306,7 +308,7 @@ impl View {
 
     pub fn sides(&self) -> Vec<Read> {
         let mut sides = self.beside().to_vec();
-        let chooses_countries = self.options.iter().any(|o| matches!(o.kind, OptionKind::Country | OptionKind::Countries));
+        let chooses_countries = self.options.iter().any(|o| matches!(o.kind.plain(), OptionKind::Country | OptionKind::Countries));
         if self.program.log().is_some() && chooses_countries && !sides.iter().any(|read| read.dataset.name == dataset::holders::HOLDERS.name) {
             sides.push(series::HOLDERS);
         }
@@ -332,6 +334,9 @@ impl View {
         }
         for option in self.options {
             choices::hosted(self, option).map_err(|why| ViewError::Choices { view: self.id(), option: option.name, why })?;
+        }
+        if let Some((option, why)) = options::refused(self.options) {
+            return Err(ViewError::Shown { view: self.id(), option, why });
         }
         Ok(())
     }

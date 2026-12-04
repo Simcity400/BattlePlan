@@ -77,11 +77,16 @@ pub struct RowChoices {
     pub options: BTreeMap<String, Listed>,
     pub groups: Option<crate::groups::Held>,
     pub hour: i32,
+    pub within: BTreeMap<String, std::collections::BTreeSet<String>>,
 }
 
 impl CountryChooser<'_> {
     pub(crate) fn listed(&self, placement: PlacementId, option: &str) -> Option<&Listed> {
         self.rows.filter(|rows| rows.placement == placement).and_then(|rows| rows.options.get(option))
+    }
+
+    pub(crate) fn offered(&self, placement: PlacementId, option: &str, row: &views::choices::Listed, chosen: bool) -> bool {
+        chosen || self.rows.filter(|rows| rows.placement == placement).and_then(|rows| rows.within.get(option)).is_none_or(|within| within.contains(&row.key))
     }
 }
 
@@ -713,4 +718,33 @@ pub fn overlays(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], grid:
     }
     crate::popovers::page_task_overlay(ctx, kit, app, acts);
     crate::popovers::frame_overlay(ctx, kit, app, spots, grid, chooser, icon_menu, pointer, acts);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use app_state::layout::PlacementId;
+
+    use super::{CountryChooser, RowChoices};
+
+    #[test]
+    fn the_row_picker_offers_only_the_rows_within_the_scope_and_always_a_chosen_one() {
+        let row = |key: &str| views::choices::Listed { key: key.into(), label: key.into(), art: None, group: None };
+        let rows = RowChoices {
+            placement: PlacementId(4),
+            options: BTreeMap::new(),
+            groups: None,
+            hour: 0,
+            within: BTreeMap::from([("leader".to_owned(), BTreeSet::from(["11".to_owned(), "12".to_owned()]))]),
+        };
+        let flags = BTreeMap::new();
+        let chooser = CountryChooser { list: &[], flags: &flags, rows: Some(&rows), shown: None };
+        let offered = |placement: u32, option: &str, key: &str, chosen: bool| chooser.offered(PlacementId(placement), option, &row(key), chosen);
+        assert!(offered(4, "leader", "11", false), "a row of the scope's countries is offered");
+        assert!(!offered(4, "leader", "31", false), "a row of another country is not");
+        assert!(offered(4, "leader", "31", true), "a chosen row stays in the list so it can be cleared");
+        assert!(offered(4, "division", "31", false), "an option with no scope offers every row");
+        assert!(offered(5, "leader", "31", false), "another widget's scope filters nothing here");
+    }
 }

@@ -143,6 +143,14 @@ impl Names {
         }
     }
 
+    pub fn label(&self, key: &str) -> String {
+        match self.format(key, &[]) {
+            Ok(Some(text)) if !text.trim().is_empty() => text,
+            Ok(_) => key.to_owned(),
+            Err(_) => self.elided(key, &[]).map_or_else(|| widget_core::missing::DASH.to_owned(), |text| text.as_str().to_owned()),
+        }
+    }
+
     fn elided(&self, key: &str, args: &[(&str, Arg<'_>)]) -> Option<Text> {
         let Backing::Source(source) = &self.held().backing else { return None };
         source.elided(key, args).and_then(|text| Text::new(text.as_str()).ok())
@@ -203,6 +211,28 @@ mod tests {
         names.insert("zz_carbine", "Zed Carbine Mk II");
         assert_ne!(before, digest_of(&names));
         assert_ne!(digest_of(&Names::default()), digest_of(&unavailable));
+    }
+
+    #[test]
+    fn a_label_is_its_localisation_else_its_raw_key_as_the_game_shows_it_and_a_dash_only_without_localisation() {
+        let mut names = Names::default();
+        names.insert("ZZ_POWER", "Quorl power");
+        names.insert("ZZ_BLANK", "  ");
+        assert_eq!(names.label("ZZ_POWER"), "Quorl power");
+        assert_eq!(names.label("ZZ_SUPPORT"), "ZZ_SUPPORT", "a key the localisation holds no entry for shows its raw id");
+        assert_eq!(names.label("ZZ_BLANK"), "ZZ_BLANK", "a blank entry draws its raw id rather than an empty label");
+        assert_eq!(Names::unavailable("localisation withheld").label("ZZ_POWER"), widget_core::missing::DASH, "with no localisation recorded the label is not known at all");
+        struct Scripted;
+        impl NameSource for Scripted {
+            fn lookup(&self, _: &str) -> Result<Option<String>, String> {
+                Err("localisation ZZ_SCRIPTED holds the scripted expression \"[Root.GetName]\"".to_owned())
+            }
+            fn elided(&self, _: &str, _: &[(&str, Arg<'_>)]) -> Option<String> {
+                Some("\u{2026} power".to_owned())
+            }
+            fn digest(&self, _: &mut blake3::Hasher) {}
+        }
+        assert_eq!(Names::with_source(Arc::new(Scripted)).label("ZZ_SCRIPTED"), "\u{2026} power", "the text around a scripted expression, as the name does");
     }
 
     struct Templates;
