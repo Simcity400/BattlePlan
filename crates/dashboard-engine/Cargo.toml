@@ -39,7 +39,9 @@ widget-timeline.workspace = true
 [dev-dependencies]
 bake = { workspace = true, features = ["test-support"] }
 catalogue.workspace = true
+content-reader-layers.workspace = true
 dataset = { workspace = true, features = ["test-support"] }
+engine-executable = { workspace = true, features = ["test-support"] }
 native-diplomacy.workspace = true
 native-world.workspace = true
 proptest.workspace = true
@@ -70,7 +72,6 @@ content-reader-province-area = { workspace = true, features = ["test-support"] }
 content-reader-regions = { workspace = true, features = ["test-support"] }
 content-reader-states = { workspace = true, features = ["test-support"] }
 engagement-fold = { workspace = true, features = ["test-support"] }
-engine-executable = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
 recorder-derive-framework = { workspace = true, features = ["test-support"] }
 replay = { workspace = true, features = ["default", "recorded", "recording", "test-support"] }
@@ -96,7 +97,6 @@ content-reader-province-area = { workspace = true, features = ["test-support"] }
 content-reader-regions = { workspace = true, features = ["test-support"] }
 content-reader-states = { workspace = true, features = ["test-support"] }
 engagement-fold = { workspace = true, features = ["test-support"] }
-engine-executable = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
 recorder-derive-framework = { workspace = true, features = ["test-support"] }
 replay = { workspace = true, features = ["default", "recorded", "recording", "test-support"] }

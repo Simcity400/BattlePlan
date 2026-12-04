@@ -162,8 +162,15 @@ impl Live {
     }
 
     pub fn answer_by(&self, asks: &[Ask], generation: &Generation, deadline: Option<Instant>) -> Vec<Result<Answer, Refusal>> {
+        self.working(|| self.answered(asks, generation, deadline).into_iter().map(|(answer, _)| answer).collect())
+    }
+
+    fn working<T>(&self, work: impl FnOnce() -> T) -> T {
         let _working = self.work.lock().unwrap_or_else(PoisonError::into_inner);
-        self.answered(asks, generation, deadline).into_iter().map(|(answer, _)| answer).collect()
+        match &self.source {
+            Source::Old(_) => work(),
+            Source::Reader(on) => on.scoped(work),
+        }
     }
 
     fn answered(&self, asks: &[Ask], asked: &Generation, deadline: Option<Instant>) -> Vec<(Result<Answer, Refusal>, Option<Arc<State>>)> {
@@ -268,8 +275,7 @@ impl Live {
     }
 
     pub fn windows(&self, asks: &[WindowAsk], generation: &Generation) -> Vec<Result<WindowAnswer, Refusal>> {
-        let _working = self.work.lock().unwrap_or_else(PoisonError::into_inner);
-        self.windowed(asks, generation)
+        self.working(|| self.windowed(asks, generation))
     }
 
     fn windowed(&self, asks: &[WindowAsk], generation: &Generation) -> Vec<Result<WindowAnswer, Refusal>> {
@@ -413,35 +419,38 @@ impl Live {
     }
 
     pub fn found(&self, instance: &Instance, request: &Request) -> Option<Found> {
-        let _working = self.work.lock().unwrap_or_else(PoisonError::into_inner);
         let (at, generation) = (self.at(request.hour), Generation::new(request.generation));
-        match &request.window {
+        self.working(|| match &request.window {
             Some(scope) => windowed_found(self.windowed(&[WindowAsk { instance: instance.clone(), at, scope: scope.clone() }], &generation).remove(0), request.hour),
             None => {
                 let (answer, gapped) = self.answered(&[Ask { instance: instance.clone(), at, sort: None, rows: None }], &generation, None).remove(0);
                 found(answer, gapped, request.hour)
             }
-        }
+        })
     }
 
     pub fn ask(&self, questions: &[Question], generation: &Generation) -> Vec<Reply> {
-        let _working = self.work.lock().unwrap_or_else(PoisonError::into_inner);
-        let tables: Vec<Ask> = questions.iter().filter(|q| q.request.window.is_none()).map(|q| Ask { instance: q.instance.clone(), at: q.at, sort: None, rows: None }).collect();
-        let mut tables = self.answered(&tables, generation, None).into_iter().map(|(answer, _)| answer);
-        questions
-            .iter()
-            .map(|q| match &q.request.window {
-                None => Reply::Table(tables.next().unwrap_or(Err(Refusal::Cancelled))),
-                Some(scope) => Reply::Window(self.windowed(&[WindowAsk { instance: q.instance.clone(), at: q.at, scope: scope.clone() }], generation).remove(0)),
-            })
-            .collect()
+        self.working(|| {
+            let tables: Vec<Ask> = questions.iter().filter(|q| q.request.window.is_none()).map(|q| Ask { instance: q.instance.clone(), at: q.at, sort: None, rows: None }).collect();
+            let mut tables = self.answered(&tables, generation, None).into_iter().map(|(answer, _)| answer);
+            questions
+                .iter()
+                .map(|q| match &q.request.window {
+                    None => Reply::Table(tables.next().unwrap_or(Err(Refusal::Cancelled))),
+                    Some(scope) => Reply::Window(self.windowed(&[WindowAsk { instance: q.instance.clone(), at: q.at, scope: scope.clone() }], generation).remove(0)),
+                })
+                .collect()
+        })
     }
 
     pub fn deliver(&self, asks: &[(Instance, Request)], wanted: &Wanted) -> Vec<Delivery> {
         if !asks.iter().any(|(_, request)| wanted.wants(request)) {
             return Vec::new();
         }
-        let _working = self.work.lock().unwrap_or_else(PoisonError::into_inner);
+        self.working(|| self.delivered(asks, wanted))
+    }
+
+    fn delivered(&self, asks: &[(Instance, Request)], wanted: &Wanted) -> Vec<Delivery> {
         let mut hours: Vec<(u64, i32)> = asks.iter().filter(|(_, request)| wanted.wants(request)).map(|(_, request)| (request.generation, request.hour)).collect();
         hours.sort_unstable();
         hours.dedup();
