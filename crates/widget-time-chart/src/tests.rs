@@ -2329,6 +2329,7 @@ mod options;
 mod said;
 mod reading;
 mod round4;
+mod steps;
 
 fn extents_of(h: &widget_core::model::series::History, shift: u32, count: usize) -> Option<widget_core::model::series::Exact> {
     use widget_core::model::series::{Exact, Reading};

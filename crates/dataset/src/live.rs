@@ -206,8 +206,10 @@ pub fn whole(registration: Registration) -> bool {
     serves(registration).is_some_and(|dataset| !dataset.series)
 }
 
+static SUMMARIES: std::sync::LazyLock<Option<Vec<(usize, Summarized)>>> = std::sync::LazyLock::new(|| replay_recording::summaries::registry().ok());
+
 pub fn summarized(table: TableId, column: usize) -> bool {
-    replay_recording::summaries::registry().is_ok_and(|registry| {
+    SUMMARIES.as_ref().is_some_and(|registry| {
         registry.iter().any(|(held, shape)| *held == table.index() && matches!(shape, Summarized::Values(columns) if columns.iter().any(|summary| matches!(summary.source, Source::Cell(at) if at == column))))
     })
 }

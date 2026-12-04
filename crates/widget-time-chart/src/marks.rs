@@ -1170,11 +1170,18 @@ fn edge(model: &TimeChartModel, l: &ChartLayout, b: u64, first: bool) -> Option<
     Some((span, cols[p * width..(p + 1) * width].to_vec()))
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static SEAMS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 pub fn seam(model: &TimeChartModel, l: &ChartLayout, chunk: u64) -> u64 {
     use std::hash::{Hash, Hasher};
     if l.form == Form::Lines || l.step {
         return 0;
     }
+    #[cfg(test)]
+    SEAMS.with(|n| n.set(n.get() + 1));
     let (s, c) = (l.shift, l.chunk);
     let last = l.covered.saturating_sub(1) >> s;
     let lo = chunk * c;

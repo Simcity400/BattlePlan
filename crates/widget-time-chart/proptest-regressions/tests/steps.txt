@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc e6f1ca8bc88b89a2358c29514ff5f8790fb8eb1d4c6a68ff3c2e03175b493426 # shrinks to script = Script { form: 0, step: false, days: None, keys: ["L0"], born: 1, readings: [(60759360, "L0", Zero)], gaps: [], markers: [], hour: 60760640, origin: 60759360, legend: None }, edits = [(Step(24, [None, None, None, None]), [])], with_next = false, shift = 1, w = 284.35193, h = 140.0, seed = 0

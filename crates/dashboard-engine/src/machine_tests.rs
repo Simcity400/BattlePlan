@@ -449,6 +449,8 @@ struct Run {
     blind: [Vec<Drawn>; WIDGETS],
     due: HashSet<(usize, Drawn)>,
     busy: [bool; WIDGETS],
+    late: [u64; WIDGETS],
+    last: [Option<Shown>; WIDGETS],
 }
 
 fn placements(views: &[(&'static View, Options)], present: &[bool; WIDGETS]) -> Vec<Placement> {
@@ -489,6 +491,8 @@ impl Run {
             blind: std::array::from_fn(|_| Vec::new()),
             due: HashSet::new(),
             busy: [false; WIDGETS],
+            late: [0; WIDGETS],
+            last: std::array::from_fn(|_| None),
         }
     }
 
@@ -667,6 +671,7 @@ impl Run {
     }
 
     fn fresh_widget(&mut self, widget: usize) {
+        self.last[widget] = None;
         self.best[widget] = None;
         self.newest[widget] = None;
         self.blind[widget].clear();
@@ -818,16 +823,26 @@ impl Run {
                 return Err(format!("source {source}: a failure in generation {} names {:?}", at.generation, decision.generation));
             }
         }
+        for widget in 0..WIDGETS {
+            if !self.shown_widgets().contains(&widget) {
+                self.last[widget] = None;
+                self.late[widget] = 0;
+            }
+        }
         for widget in self.shown_widgets() {
             let shown = self.shown(widget);
             let tag = |e: String| format!("widget {widget}: {e}");
             if busy[widget] {
-                invariant_7_a_late_build_is_marked(self, widget, &shown, &at).map_err(tag)?;
+                self.late[widget] += 1;
+                invariant_7_a_late_build_keeps_its_picture_then_shows_the_loading_dots(self.late[widget], self.last[widget].as_ref(), &shown).map_err(tag)?;
+                self.last[widget] = Some(shown);
                 continue;
             }
+            self.late[widget] = 0;
             invariant_1_shown_says_what_it_is(self, widget, &shown, &at).map_err(tag)?;
             invariant_2_never_worse(self, widget, &shown, &at).map_err(tag)?;
             invariant_3_no_older_generation(self, widget, &shown, &at).map_err(tag)?;
+            self.last[widget] = Some(shown);
         }
         Ok(())
     }
@@ -978,20 +993,14 @@ fn invariant_1_shown_says_what_it_is(run: &Run, widget: usize, s: &Shown, at: &E
     Ok(())
 }
 
-fn invariant_7_a_late_build_is_marked(run: &Run, widget: usize, s: &Shown, at: &Expected) -> Result<(), String> {
-    match s.body {
-        Body::Picture => {
-            let hour = run.at(run.source_of(widget), at);
-            let exact = run.told(run.source_of(widget), hour).is_some_and(|t| t.drawable_exact(widget, hour));
-            if !exact || s.chip != Some(TimeChip::Live { playing: run.clock.playing }) || s.hour != Some(hour) || s.drawn != Some(Drawn { generation: at.generation, shows: hour, grade: 2 }) {
-                return Err(format!("a widget whose build missed the frame shows an unmarked picture labelled {:?} drawing {:?} at hour {:?} where the frame's hour is {hour}", s.chip, s.drawn, s.hour));
-            }
-            Ok(())
-        }
-        Body::Held { since } if s.chip != Some(TimeChip::Held { hour: since }) || s.hour != Some(since) || s.drawn.is_none_or(|d| d.shows != since) || s.lookahead.is_some() || s.fraction != 0.0 => {
-            Err(format!("a widget whose build missed the frame is held from {since} labelled {:?}, drawing {:?} at hour {:?}", s.chip, s.drawn, s.hour))
-        }
-        _ => Ok(()),
+fn invariant_7_a_late_build_keeps_its_picture_then_shows_the_loading_dots(late: u64, last: Option<&Shown>, s: &Shown) -> Result<(), String> {
+    let dots = matches!(s.body, Body::Loading { .. });
+    match last {
+        Some(last) if s == last => Ok(()),
+        _ if dots && late > crate::page::HOLD_FRAMES => Ok(()),
+        None if !dots => Ok(()),
+        Some(last) => Err(format!("a widget whose build missed {late} frames changed what it shows from {last:?} to {s:?}")),
+        None => Err(format!("a widget whose build missed {late} frames shows the loading dots before {} frames", crate::page::HOLD_FRAMES)),
     }
 }
 

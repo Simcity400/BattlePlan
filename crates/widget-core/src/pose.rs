@@ -44,8 +44,9 @@ impl Pose {
         self.domains.get(&axis).map(DomainFollower::value)
     }
 
-    pub fn apply<T>(&mut self, picture: &Picture<T>, clock: &Clock, tokens: &Tokens, scene: &mut Scene) {
+    pub fn apply<T>(&mut self, picture: &Picture<T>, clock: &Clock, tokens: &Tokens, scene: &mut Scene) -> bool {
         let snap = clock.reduced || clock.reset;
+        let mut moved = false;
         scene.set_fraction(clock.fraction);
 
         let rank = tokens.followers.rank_follower;
@@ -64,12 +65,14 @@ impl Pose {
         for axis in &picture.axes {
             let data = axis.data.at(clock.fraction);
             let target = axis.target.max(data);
+            let before = self.axes.get(&axis.key).copied().unwrap_or_else(|| AxisFollower::at(target));
             let follower = self.axes.entry(axis.key).or_insert_with(|| AxisFollower::at(target));
             if snap {
                 *follower = AxisFollower::at(target);
             } else {
                 follower.step(target, data, &rules, clock.dt);
             }
+            moved |= before != *follower;
             shown.insert(axis.key, follower.value());
         }
         self.axes.retain(|k, _| shown.contains_key(k));
@@ -78,12 +81,14 @@ impl Pose {
         for d in &picture.domains {
             let data = d.data_at(clock.fraction);
             let target = (d.target.0.min(data.0), d.target.1.max(data.1));
+            let before = self.domains.get(&d.key).copied().unwrap_or_else(|| DomainFollower::at(target.0, target.1));
             let follower = self.domains.entry(d.key).or_insert_with(|| DomainFollower::at(target.0, target.1));
             if snap {
                 *follower = DomainFollower::at(target.0, target.1);
             } else {
                 follower.step(target, data, &rules, clock.dt);
             }
+            moved |= before != *follower;
             domains.insert(d.key, follower.value());
         }
         self.domains.retain(|k, _| domains.contains_key(k));
@@ -102,8 +107,10 @@ impl Pose {
         seen.clear();
         for m in &picture.moving {
             let y = if m.glide {
+                let before = self.glides.get(&m.key).copied().unwrap_or(Follower { position: m.y, velocity: 0.0 });
                 let f = self.glides.entry(m.key).or_insert(Follower { position: m.y, velocity: 0.0 });
                 *f = if snap { Follower { position: m.y, velocity: 0.0 } } else { spring.step(*f, m.y, clock.dt) };
+                moved |= before != *f;
                 seen.insert(m.key);
                 f.position
             } else {
@@ -133,6 +140,7 @@ impl Pose {
             scene.set_transform(p.key, Transform::IDENTITY.with_opacity(p.high));
             scene.set_wave(p.key, live.then(|| Wave::between(p.low, p.high, p.period).phased(p.phase)));
         }
+        moved
     }
 }
 

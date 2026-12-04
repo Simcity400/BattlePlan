@@ -1540,3 +1540,197 @@ fn every_catalogued_view_draws_a_one_line_header_of_one_height_with_one_title_bo
     assert!(drawn.values().map(Vec::len).sum::<usize>() > 200, "every catalogued view was laid out");
     assert_eq!(drawn.len(), 1, "every header is one line at one height with its title in one box: {drawn:?}");
 }
+
+fn counted_page(follow: usize, pinned: usize) -> Page {
+    let rect = Rect::new(0.0, 0.0, 480.0, 300.0);
+    let families = ["race", "mix", "table"];
+    let placements = (0..follow + pinned)
+        .map(|at| {
+            let view = ::catalogue::view("army-size", if at < follow { families[at % families.len()] } else { "race" }).unwrap();
+            Placement { key: at as u64, view, options: view.options(Vec::new()).unwrap(), rect }
+        })
+        .collect();
+    let mut page = Page::new(placements, timeline::Span::new(0, 50_000).unwrap()).unwrap();
+    for at in follow..follow + pinned {
+        page.set_time(at, crate::TimeBind::Pin(100 + at as i32));
+    }
+    page
+}
+
+fn answer_all(page: &mut Page, clock: &Clock) {
+    for request in page.requests(clock) {
+        page.deliver(Delivery { request: request.clone(), found: Found::Reading { shows: request.hour, quality: Quality::Exact, content: Content::Table(army_parts(700)) } });
+    }
+}
+
+fn work(stats: &crate::FrameStats) -> (usize, usize, usize, u64, usize) {
+    (stats.updated, stats.rebuilt, stats.patch_bytes, stats.projections, stats.models)
+}
+
+#[test]
+fn the_update_works_on_what_changed_none_on_an_unchanged_frame_and_k_of_n_in_proportion_to_k() {
+    let kit = Kit::new();
+    let played = |follow: usize, pinned: usize| {
+        let mut page = counted_page(follow, pinned);
+        let paused = clock(700.0, 0.0, false, 0);
+        answer_all(&mut page, &paused);
+        page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+        let still = page.update(&kit.cx(), &paused, 1.0 / 60.0, Fades::NONE, |_, _| {});
+        let mut changed = Vec::new();
+        for frame in 1..=4 {
+            let playing = clock(700.0 + f64::from(frame) * 24.0 + 0.5, 1_440.0, true, 0);
+            answer_all(&mut page, &playing);
+            changed.push(page.update(&kit.cx(), &playing, 1.0 / 60.0, Fades::NONE, |_, _| {}));
+        }
+        let mut held = Vec::new();
+        for frame in 5..=12 {
+            let playing = clock(700.0 + f64::from(frame) * 24.0 + 0.5, 1_440.0, true, 0);
+            let _ = page.requests(&playing);
+            held.push(page.update(&kit.cx(), &playing, 1.0 / 60.0, Fades::NONE, |_, _| {}));
+        }
+        assert!((0..follow).all(|at| matches!(page.hosted(at).body(), Body::Held { .. })), "the followed widgets hold their last answer once answers stop");
+        (still, changed, held)
+    };
+    for (follow, pinned) in [(3, 1), (3, 9), (6, 1), (6, 24)] {
+        let (still, changed, held) = played(follow, pinned);
+        assert_eq!(work(&still), (0, 0, 0, 0, 0), "{follow} of {}: a paused frame where nothing changed does no work", follow + pinned);
+        for (at, stats) in held.iter().enumerate().skip(1) {
+            assert_eq!(work(stats), (0, 0, 0, 0, 0), "{follow} of {}: held frame {at}, the hour moved but nothing shown changed, does no work", follow + pinned);
+        }
+        for stats in &changed[1..] {
+            assert_eq!(stats.updated, follow, "{follow} of {}: a frame where the followed widgets got a new hour updates those widgets and no other", follow + pinned);
+        }
+    }
+    let per = |follow: usize, pinned: usize| played(follow, pinned).1[1..].iter().map(work).collect::<Vec<_>>();
+    assert_eq!(per(3, 1), per(3, 9), "the work of a frame where 3 widgets changed does not grow with the widgets that did not");
+    assert_eq!(per(6, 1), per(6, 24), "nor where 6 changed");
+    let (three, six) = (per(3, 1), per(6, 1));
+    for (three, six) in three.iter().zip(&six) {
+        assert_eq!((2 * three.0, 2 * three.1, 2 * three.2, 2 * three.3, 2 * three.4), *six, "twice the changed widgets is twice the work");
+    }
+}
+
+#[test]
+fn a_frame_over_its_budget_applies_the_oldest_changes_keeps_the_rest_unmarked_for_three_frames_then_shows_the_loading_dots() {
+    let kit = Kit::new();
+    let mut page = counted_page(5, 0);
+    let first = clock(700.0, 0.0, false, 0);
+    answer_all(&mut page, &first);
+    page.update(&kit.cx(), &first, 0.0, Fades::NONE, |_, _| {});
+    assert!((0..5).all(|at| page.hosted(at).shown() == Some(crate::Shown::Hour(700))));
+    page.set_budget(0);
+    let moved = clock(900.0, 0.0, false, 0);
+    answer_all(&mut page, &moved);
+    let mut admitted = Vec::new();
+    for frame in 0..5 {
+        let stats = page.update(&kit.cx(), &moved, 1.0 / 60.0, Fades::NONE, |_, _| {});
+        admitted.push((stats.admitted, stats.deferred));
+        for at in 0..5 {
+            let body = page.hosted(at).body().clone();
+            let hour = page.hosted(at).shown();
+            match at.cmp(&frame) {
+                std::cmp::Ordering::Greater if frame < 3 => assert_eq!((body, hour), (Body::Picture, Some(crate::Shown::Hour(700))), "frame {frame}: widget {at} keeps its picture, unmarked"),
+                std::cmp::Ordering::Greater => assert!(matches!(body, Body::Loading { .. }), "frame {frame}: widget {at} late for its fourth frame shows the loading dots, not {body:?}"),
+                _ => assert_eq!((body, hour), (Body::Picture, Some(crate::Shown::Hour(900))), "frame {frame}: widget {at} shows the hour asked, oldest change first"),
+            }
+        }
+    }
+    assert_eq!(admitted, [(1, 4), (1, 3), (1, 2), (1, 1), (1, 0)], "one change a frame over a spent budget, never none, each widget in turn");
+    let quiet = page.update(&kit.cx(), &moved, 1.0 / 60.0, Fades::NONE, |_, _| {});
+    assert_eq!(work(&quiet), (0, 0, 0, 0, 0), "and once every change is applied the frame does nothing");
+}
+
+#[test]
+fn a_projection_that_fits_the_frame_is_applied_in_it_and_one_that_does_not_keeps_the_picture_three_frames_then_shows_the_loading_dots() {
+    type Queue = Arc<std::sync::Mutex<Vec<Box<dyn FnOnce() + Send>>>>;
+    let kit = Kit::new();
+    let queue: Queue = Arc::default();
+    let held = Arc::clone(&queue);
+    let mut page = counted_page(2, 0);
+    page.set_spawn(Some(Arc::new(move |job| held.lock().unwrap().push(job))));
+    let run_all = |queue: &Queue| {
+        let jobs: Vec<_> = std::mem::take(&mut *queue.lock().unwrap());
+        let ran = jobs.len();
+        for job in jobs {
+            job();
+        }
+        ran
+    };
+    let first = clock(700.0, 0.0, false, 0);
+    answer_all(&mut page, &first);
+    page.update(&kit.cx(), &first, 0.0, Fades::NONE, |_, _| {});
+    assert_eq!(page.hosted(0).body(), &Body::Loading { label: widget_core::body::LoadingLabel::Loading, label_shown: false }, "nothing drawn yet while the first projection is made");
+    assert_eq!(run_all(&queue), 2, "one projection a widget, off the frame thread");
+    page.update(&kit.cx(), &first, 1.0 / 60.0, Fades::NONE, |_, _| {});
+    assert!((0..2).all(|at| page.hosted(at).shown() == Some(crate::Shown::Hour(700))), "the landed projections are shown in the next frame");
+    let near = clock(800.0, 0.0, false, 0);
+    answer_all(&mut page, &near);
+    page.update(&kit.cx(), &near, 1.0 / 60.0, Fades::NONE, |_, _| {});
+    assert!((0..2).all(|at| (page.hosted(at).body(), page.hosted(at).shown()) == (&Body::Picture, Some(crate::Shown::Hour(800)))), "a projection whose measured cost fits what the frame has left is made in the frame that got its answer");
+    assert_eq!(run_all(&queue), 0, "and nothing is sent off the frame thread");
+    page.set_budget(0);
+    let moved = clock(900.0, 0.0, false, 0);
+    answer_all(&mut page, &moved);
+    for frame in 0..3 {
+        page.update(&kit.cx(), &moved, 1.0 / 60.0, Fades::NONE, |_, _| {});
+        assert!((0..2).all(|at| (page.hosted(at).body(), page.hosted(at).shown()) == (&Body::Picture, Some(crate::Shown::Hour(800)))), "frame {frame}: a projection that does not fit the frame leaves it, and the picture stays, unmarked, while it is made");
+    }
+    page.update(&kit.cx(), &moved, 1.0 / 60.0, Fades::NONE, |_, _| {});
+    assert!((0..2).all(|at| matches!(page.hosted(at).body(), Body::Loading { .. })), "a projection late for a fourth frame shows the loading dots");
+    assert_eq!(run_all(&queue), 2, "a projection is asked once, not again each frame it is late, and a widget waiting for one never takes another's turn");
+    page.set_budget(u64::MAX);
+    page.update(&kit.cx(), &moved, 1.0 / 60.0, Fades::NONE, |_, _| {});
+    assert!((0..2).all(|at| (page.hosted(at).body(), page.hosted(at).shown()) == (&Body::Picture, Some(crate::Shown::Hour(900)))), "and its picture once it lands");
+    let quiet = page.update(&kit.cx(), &moved, 1.0 / 60.0, Fades::NONE, |_, _| {});
+    assert_eq!(work(&quiet), (0, 0, 0, 0, 0), "then nothing");
+}
+
+struct FirstMeasured {
+    inner: MonoMeasure,
+    seen: std::sync::Mutex<std::collections::HashMap<(String, u32, u32), std::thread::ThreadId>>,
+}
+
+impl scene_marks::TextMeasure for FirstMeasured {
+    fn shape(&self, text: &str, style: &scene_style::TypeStyle, max_width: Option<f32>) -> scene_marks::ShapedText {
+        let key = (text.to_owned(), style.size.to_bits(), max_width.map_or(u32::MAX, f32::to_bits));
+        self.seen.lock().unwrap().entry(key).or_insert_with(|| std::thread::current().id());
+        self.inner.shape(text, style, max_width)
+    }
+}
+
+fn first_install(measured: bool) -> Vec<String> {
+    type Queue = Arc<std::sync::Mutex<Vec<Box<dyn FnOnce() + Send>>>>;
+    let kit = Kit::new();
+    let text = Arc::new(FirstMeasured { inner: kit.text, seen: std::sync::Mutex::default() });
+    let queue: Queue = Arc::default();
+    let held = Arc::clone(&queue);
+    let mut page = counted_page(3, 0);
+    page.set_spawn(Some(Arc::new(move |job| held.lock().unwrap().push(job))));
+    if measured {
+        let (tokens, styles, shared) = (kit.tokens.clone(), kit.styles, Arc::clone(&text));
+        page.set_measure(Some(Arc::new(move |f: &mut dyn FnMut(&Ctx<'_>)| f(&Ctx::new(&tokens, &styles, &*shared, 0)))));
+    }
+    let cx = Ctx::new(&kit.tokens, &kit.styles, &*text, 0);
+    let first = clock(700.0, 0.0, false, 0);
+    answer_all(&mut page, &first);
+    page.update(&cx, &first, 0.0, Fades::NONE, |_, _| {});
+    let jobs: Vec<_> = std::mem::take(&mut *queue.lock().unwrap());
+    assert_eq!(jobs.len(), 3, "one projection a widget");
+    std::thread::spawn(move || jobs.into_iter().for_each(|job| job())).join().unwrap();
+    let frame = std::thread::current().id();
+    let before: std::collections::HashSet<(String, u32, u32)> = text.seen.lock().unwrap().iter().filter(|(_, at)| **at == frame).map(|(k, _)| k.clone()).collect();
+    page.update(&cx, &first, 1.0 / 60.0, Fades::NONE, |_, _| {});
+    assert!((0..3).all(|at| page.hosted(at).shown() == Some(crate::Shown::Hour(700))), "the landed projections are installed in the next frame");
+    let mut new: Vec<String> = text.seen.lock().unwrap().iter().filter(|(k, at)| **at == frame && !before.contains(*k)).map(|(k, _)| k.0.clone()).collect();
+    new.sort();
+    new
+}
+
+#[test]
+fn a_table_s_first_build_after_its_projection_lands_measures_no_text_on_the_frame_thread() {
+    let unmeasured = first_install(false);
+    let measured = first_install(true);
+    let frame = ["Army size", "Live"];
+    assert!(unmeasured.iter().any(|t| !frame.contains(&t.as_str())), "without a measuring context the body's text is measured on the frame thread: {unmeasured:?}");
+    assert!(measured.iter().all(|t| frame.contains(&t.as_str())), "the projection's job measured every text the body lays out and draws, so the frame thread measures only the frame's own title and time: {measured:?}");
+}
