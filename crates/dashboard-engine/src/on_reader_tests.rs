@@ -885,59 +885,60 @@ fn followed_campaign(countries: u32) -> Followed {
     let mut open = false;
     let mut runs = 0u32;
     let mut failed: Option<io::Error> = None;
-    let mut seen = |store: &replay_columnar::store::Store, run: u32, hour: i32| {
-        if failed.is_some() {
-            return;
-        }
-        let at = hour - first;
-        let recorded = if run == 0 { at < FOLLOWED_RUN } else { at < FOLLOWED_HOURS };
-        let mut step = || -> io::Result<()> {
-            if !recorded {
-                if open {
-                    writer.finish_run(&[])?;
-                    open = false;
+    {
+        let mut seen = |store: &replay_columnar::store::Store, run: u32, hour: i32| {
+            if failed.is_some() {
+                return;
+            }
+            let at = hour - first;
+            let recorded = if run == 0 { at < FOLLOWED_RUN } else { at < FOLLOWED_HOURS };
+            let mut step = || -> io::Result<()> {
+                if !recorded {
+                    if open {
+                        writer.finish_run(&[])?;
+                        open = false;
+                    }
+                    return Ok(());
                 }
-                return Ok(());
+                if !open {
+                    let join = runs.checked_sub(1).map(|parent| Join { parent: RunId(parent), hour, evidence: Evidence::Only, carried: false });
+                    let reason = if join.is_some() { StartReason::Load } else { StartReason::Start };
+                    let loaded = join.is_some().then_some(hour);
+                    let committed = join.is_some().then(|| RecordingFile::open(Arc::new(writer.sink().clone()))).transpose().map_err(|why| io::Error::other(why.to_string()))?;
+                    writer.begin_run(RunId(runs), 1, RunStart { first: hour, reason, join, candidates: Vec::new(), branch: Some(1), loaded }, committed.as_ref())?;
+                    runs += 1;
+                }
+                writer.hour(store, hour)?;
+                open = true;
+                Ok(())
+            };
+            if let Err(error) = step() {
+                failed = Some(error);
             }
-            if !open {
-                let join = runs.checked_sub(1).map(|parent| Join { parent: RunId(parent), hour, evidence: Evidence::Only, carried: false });
-                let reason = if join.is_some() { StartReason::Load } else { StartReason::Start };
-                let loaded = join.is_some().then_some(hour);
-                let committed = join.is_some().then(|| RecordingFile::open(Arc::new(writer.sink().clone()))).transpose().map_err(|why| io::Error::other(why.to_string()))?;
-                writer.begin_run(RunId(runs), 1, RunStart { first: hour, reason, join, candidates: Vec::new(), branch: Some(1), loaded }, committed.as_ref())?;
-                runs += 1;
-            }
-            writer.hour(store, hour)?;
-            open = true;
-            Ok(())
         };
-        if let Err(error) = step() {
-            failed = Some(error);
-        }
-    };
-    let writers = recorder_derive_framework::framework::Writers::new(Vec::new());
-    let mut file = replay_journal::fixtures::writer(writers, replay_journal::fixtures::identity(b"followed campaign", 0), |_| {});
-    for (run, start) in [(0u32, 0), (1, FOLLOWED_RUN + FOLLOWED_GAP)] {
-        let mut synthetic = replay_journal::synthetic::Synthetic::new(1, first + start).expect("a synthetic run");
-        file.start_run(1, replay_columnar::envelope::epoch::START, first + start).expect("the run starts");
-        for ordinal in 0..replay_columnar::envelope::UNIT_ORDINALS {
-            let at = start + i32::try_from(ordinal).expect("an hour");
-            let held = |slot: u32| !(slot == 5 && (at / 10) % 2 == 1);
-            let holders: Vec<TagHolderRow> = (0..countries).filter(|&slot| held(slot)).map(|slot| TagHolderRow { number: slot, epoch: 0, slot, id: 1_000 + slot, tag: tag(slot) }).collect();
-            let names: Vec<TagNameRow> = (0..countries).map(|slot| TagNameRow { number: slot, tag: tag(slot) }).collect();
-            let moving = [at.rem_euclid(4) as u32, 4 + at.rem_euclid(3) as u32];
-            let built = |slot: u32| !(slot == 6 && (at / 6) % 2 == 1);
-            let factories: Vec<CountryFactoriesRow> = (0..countries)
-                .filter(|&slot| built(slot))
-                .map(|slot| CountryFactoriesRow { country: 1_000 + slot, military_total_raw: (i64::from(slot) + if moving.contains(&slot) { i64::from(at) } else { 0 }) * 100_000, ..Default::default() })
-                .collect();
-            dataset::testing::snapshot(&mut synthetic, TableId::TagHolders, &holders);
-            dataset::testing::snapshot(&mut synthetic, TableId::TagNames, &names);
-            dataset::testing::snapshot(&mut synthetic, TableId::CountryFactories, &factories);
-            synthetic.end_encoded(|manifest, sections| file.hour_seen(manifest, sections, &mut |store, hour| seen(store, run, hour))).expect("the hour encodes").expect("the hour is written");
+        let writers = recorder_derive_framework::framework::Writers::new(Vec::new());
+        let mut file = replay_journal::fixtures::writer(writers, replay_journal::fixtures::identity(b"followed campaign", 0), |_| {});
+        for (run, start) in [(0u32, 0), (1, FOLLOWED_RUN + FOLLOWED_GAP)] {
+            let mut synthetic = replay_journal::synthetic::Synthetic::new(1, first + start).expect("a synthetic run");
+            file.start_run(1, replay_columnar::envelope::epoch::START, first + start).expect("the run starts");
+            for ordinal in 0..replay_columnar::envelope::UNIT_ORDINALS {
+                let at = start + i32::try_from(ordinal).expect("an hour");
+                let held = |slot: u32| !(slot == 5 && (at / 10) % 2 == 1);
+                let holders: Vec<TagHolderRow> = (0..countries).filter(|&slot| held(slot)).map(|slot| TagHolderRow { number: slot, epoch: 0, slot, id: 1_000 + slot, tag: tag(slot) }).collect();
+                let names: Vec<TagNameRow> = (0..countries).map(|slot| TagNameRow { number: slot, tag: tag(slot) }).collect();
+                let moving = [at.rem_euclid(4) as u32, 4 + at.rem_euclid(3) as u32];
+                let built = |slot: u32| !(slot == 6 && (at / 6) % 2 == 1);
+                let factories: Vec<CountryFactoriesRow> = (0..countries)
+                    .filter(|&slot| built(slot))
+                    .map(|slot| CountryFactoriesRow { country: 1_000 + slot, military_total_raw: (i64::from(slot) + if moving.contains(&slot) { i64::from(at) } else { 0 }) * 100_000, ..Default::default() })
+                    .collect();
+                dataset::testing::snapshot(&mut synthetic, TableId::TagHolders, &holders);
+                dataset::testing::snapshot(&mut synthetic, TableId::TagNames, &names);
+                dataset::testing::snapshot(&mut synthetic, TableId::CountryFactories, &factories);
+                synthetic.end_encoded(|manifest, sections| file.hour_seen(manifest, sections, &mut |store, hour| seen(store, run, hour))).expect("the hour encodes").expect("the hour is written");
+            }
         }
     }
-    drop(seen);
     if let Some(error) = failed {
         panic!("the followed campaign was not written: {error}");
     }
