@@ -119,11 +119,15 @@ fn dual_with(plan: &Plan, covering: &Covering, carried: bool, forms: Box<dyn rec
     let mut open: Option<(i32, u32)> = None;
     let mut runs = 0u32;
     let mut failed: Option<io::Error> = None;
+    let planned_through = plan.runs.iter().enumerate().fold(plan.first_hour(), |hour, (at, run)| hour + if at > 0 { i32::from(run.after) } else { 0 } + i32::try_from(run.hours.len()).unwrap_or(0)) - 1;
     let mut campaign = plan.write_seen_derived(covering, &[(replay_data::rows::TableId::SupplyHealth, 2)], &mut |store, run, hour, recorded| {
         if failed.is_some() {
             return;
         }
         let mut step = || -> io::Result<()> {
+            if still_written && hour > planned_through {
+                return Ok(());
+            }
             let continues = matches!(open, Some((last, at)) if at == run && last + 1 == hour);
             if (!recorded || !continues) && open.take().is_some() {
                 writer.finish_run(&[])?;
@@ -140,6 +144,9 @@ fn dual_with(plan: &Plan, covering: &Covering, carried: bool, forms: Box<dyn rec
                 runs += 1;
             }
             writer.hour(store, hour)?;
+            if still_written && hour == planned_through {
+                writer.commit(Some(store), &[])?;
+            }
             open = Some((hour, run));
             Ok(())
         };
@@ -150,12 +157,8 @@ fn dual_with(plan: &Plan, covering: &Covering, carried: bool, forms: Box<dyn rec
     if let Some(error) = failed {
         panic!("the campaign was not written in the new format: {error}");
     }
-    if open.is_some() {
-        if still_written {
-            writer.commit(None, &[]).expect("the last run is committed and left open");
-        } else {
-            writer.finish_run(&[]).expect("the last run finishes");
-        }
+    if open.is_some() && !still_written {
+        writer.finish_run(&[]).expect("the last run finishes");
     }
     let records = commanded(plan, &mut campaign);
     Dual { old: Arc::new(Old(campaign)), bytes: Arc::new(writer.into_sink()), tip: u64::from(runs.saturating_sub(1)), records }
