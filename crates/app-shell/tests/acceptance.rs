@@ -4707,8 +4707,8 @@ fn one_click_in_the_library_shows_the_campaign_clicked() {
     assert!(first["app"]["shown"]["path"].as_str().unwrap().ends_with("alpha.battleplan"));
     assert!(end["app"]["shown"]["path"].as_str().is_some_and(|path| path.ends_with("bravo.battleplan")), "one click shows the campaign clicked: {:#}", end["app"]["shown"]);
     assert_ne!(end["app"]["shown"]["name"], first["app"]["shown"]["name"], "its name changes with it");
-    assert!(find(&end, &format!("alpha · {}", app_shell::chrome::OPEN_ALREADY)).is_some(), "the campaign still open but not shown says so in the library: {:?}", labels(&end));
-    assert!(find(&end, "bravo").is_some(), "the shown one is its own row");
+    assert!(find(&end, &app_shell::chrome::show_campaign("alpha")).is_some() && find(&end, "alpha").is_none(), "the campaign still open but not shown is listed under Campaigns and no longer in the library: {:?}", labels(&end));
+    assert!(find(&end, &app_shell::chrome::shown_campaign("bravo")).is_some(), "the shown one is its own row");
 }
 
 #[test]
