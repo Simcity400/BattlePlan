@@ -722,7 +722,7 @@ fn raw_page(on: &OnReader, registration: Registration, instance: &Instance, hour
     if !hours.is_empty() {
         on.declare(&[registration]);
         let mut batch = reader.batch(generation);
-        let planned: Vec<_> = hours.iter().map(|&hour| (hour, batch.born(line, log, hour..=hour), back::Rows::fresh(&mut batch, reader, &[(registration, instance)], on.facts(), back::place_run(reader, line, hour).unwrap_or(recording::RunId(0)), None, &at(hour)))).collect();
+        let planned: Vec<_> = hours.iter().map(|&hour| (hour, batch.born(line, log, hour..=hour), back::Rows::fresh(&mut batch, &[(registration, instance)], on.facts(), back::place_run(reader, line, hour).unwrap_or(recording::RunId(0)), &at(hour)))).collect();
         let mut answers = batch.run(None);
         for (hour, born, rows) in planned {
             let births = taken(&name, answers.take(born))?;
@@ -730,7 +730,7 @@ fn raw_page(on: &OnReader, registration: Registration, instance: &Instance, hour
                 return Err(refused(UNREADABLE, format!("{name} holds no row born at hour {hour}, where a row of its page was born")));
             };
             let first = position_of(&lit, stretch, rows_born.start).ok_or_else(|| refused(UNREADABLE, format!("{name}'s rows born at hour {hour} lie outside its lit hours")))?;
-            let entries = taken(&name, rows.logged(&mut answers, reader, generation, on.facts(), on.row_slots()))?.into_iter().next().unwrap_or_else(|| Err(format!("{name} was not folded")));
+            let entries = taken(&name, rows.logged(&mut answers, reader, generation, on.facts()))?.into_iter().next().unwrap_or_else(|| Err(format!("{name} was not folded")));
             let entries = entries.map_err(|why| refused(UNREADABLE, format!("{name} could not be read at hour {hour}: {why}")))?;
             let births: Vec<dataset::log::Birth> = entries
                 .into_iter()

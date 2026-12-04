@@ -11,7 +11,7 @@ use replay_columnar::unit::Discard;
 
 use crate::spec::Recorded;
 use crate::texts::{REASON, TEXTS, text_key};
-use crate::transpose::{ROWS, STRINGS, row_key};
+use crate::transpose::STRINGS;
 
 fn invalid(what: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, what.into())
@@ -48,6 +48,10 @@ impl Cursor<'_> {
         Ok(u32::from_le_bytes(self.take::<4>()?))
     }
 
+    fn wide(&mut self) -> io::Result<u64> {
+        Ok(u64::from_le_bytes(self.take::<8>()?))
+    }
+
     fn optional(&mut self) -> io::Result<Option<i32>> {
         let [some] = self.take::<1>()?;
         let value = i32::from_le_bytes(self.take::<4>()?);
@@ -55,10 +59,17 @@ impl Cursor<'_> {
     }
 }
 
-pub fn read_extras(raw: &[u8]) -> io::Result<HashMap<usize, Kept>> {
+#[derive(Debug, Default)]
+pub struct Extras {
+    pub kept: HashMap<usize, Kept>,
+    pub listed: HashMap<usize, Listed>,
+}
+
+pub fn read_extras(raw: &[u8]) -> io::Result<Extras> {
     let mut kept = HashMap::new();
+    let mut listed = HashMap::new();
     if raw.is_empty() {
-        return Ok(kept);
+        return Ok(Extras { kept, listed });
     }
     let mut cursor = Cursor { raw, at: 0 };
     for _ in 0..cursor.word()? {
@@ -72,10 +83,26 @@ pub fn read_extras(raw: &[u8]) -> io::Result<HashMap<usize, Kept>> {
         };
         kept.insert(table, Kept { sampled, last });
     }
+    for _ in 0..cursor.word()? {
+        let table = cursor.word()? as usize;
+        let mut rows = Listed::default();
+        let mut after = 0;
+        for _ in 0..cursor.wide()? {
+            let (first, end) = (cursor.wide()?, cursor.wide()?);
+            if end <= first || first < after {
+                return Err(invalid(format!("log table {table} lists its rows out of order")));
+            }
+            for row in first..end {
+                rows.append(row);
+            }
+            after = end;
+        }
+        listed.insert(table, rows);
+    }
     if cursor.at != raw.len() {
         return Err(invalid("the recorder's table state holds bytes past its end"));
     }
-    Ok(kept)
+    Ok(Extras { kept, listed })
 }
 
 fn form(file: &RecordingFile, name: &str) -> io::Result<FormId> {
@@ -99,39 +126,32 @@ fn alive(cells: &[OwnedCell], ordinal: usize) -> bool {
 struct Place<'f> {
     file: &'f RecordingFile,
     dir: &'f RunDir,
-    rows: usize,
-    rows_keys: Vec<Key>,
     texts: usize,
     texts_keys: Vec<Key>,
     ids: HashMap<&'f [u8], u32>,
 }
 
 struct Ids {
-    slots: HashMap<Key, u32>,
     texts: HashMap<Key, u32>,
 }
 
 impl Place<'_> {
     fn ids(&self, hour: Hour) -> io::Result<Ids> {
-        Ok(Ids { slots: self.hidden(self.rows, &self.rows_keys, hour)?, texts: self.hidden(self.texts, &self.texts_keys, hour)? })
-    }
-
-    fn hidden(&self, table: usize, keys: &[Key], hour: Hour) -> io::Result<HashMap<Key, u32>> {
-        let alive_cells = column(self.file, self.dir, table, Field::Alive, hour)?;
-        let values = column(self.file, self.dir, table, Field::Value(0), hour)?;
-        let mut slots = HashMap::new();
-        for (ordinal, &key) in keys.iter().enumerate() {
+        let alive_cells = column(self.file, self.dir, self.texts, Field::Alive, hour)?;
+        let values = column(self.file, self.dir, self.texts, Field::Value(0), hour)?;
+        let mut texts = HashMap::new();
+        for (ordinal, &key) in self.texts_keys.iter().enumerate() {
             if !alive(&alive_cells, ordinal) {
                 continue;
             }
             match values.get(ordinal) {
-                Some(&OwnedCell::Number(slot)) => {
-                    slots.insert(key, u32::try_from(slot).map_err(|_| invalid("a recorded slot past 32 bits"))?);
+                Some(&OwnedCell::Number(id)) => {
+                    texts.insert(key, u32::try_from(id).map_err(|_| invalid("a recorded text id past 32 bits"))?);
                 }
-                _ => return Err(invalid("a recorded row without its slot")),
+                _ => return Err(invalid("a recorded text without its id")),
             }
         }
-        Ok(slots)
+        Ok(Ids { texts })
     }
 
     fn id(&self, text: &[u8]) -> io::Result<u32> {
@@ -153,12 +173,12 @@ impl Place<'_> {
     }
 
     fn fill(&self, store: &mut Store, at: usize, table: usize, hour: Hour, (status, sampled): (Status, Option<i32>), ids: &Ids) -> io::Result<()> {
-        let slots = &ids.slots;
         store.status(table, status, true, sampled, false)?;
         let held = &self.dir.tables[at];
         let keys = self.file.keys(held)?;
         let kinds: Vec<Held> = store.kinds(table).to_vec();
         let alive_cells = column(self.file, self.dir, at, Field::Alive, hour)?;
+        let slots = column(self.file, self.dir, at, Field::Slot, hour)?;
         let values: Vec<Vec<OwnedCell>> = (0..kinds.len()).map(|field| column(self.file, self.dir, at, Field::Value(field as u16), hour)).collect::<io::Result<_>>()?;
         let reads = match (status, held.spec.column(Field::Read)) {
             (Status::Truncated { .. }, Some(_)) => column(self.file, self.dir, at, Field::Read, hour)?,
@@ -170,7 +190,10 @@ impl Place<'_> {
             if !alive(&alive_cells, ordinal) {
                 continue;
             }
-            let slot = *slots.get(&row_key(table, ordinal as u64)).ok_or_else(|| invalid(format!("table {table} holds a live row without its slot")))?;
+            let slot = match slots.get(ordinal) {
+                Some(&OwnedCell::Number(slot)) => u32::try_from(slot).map_err(|_| invalid(format!("table {table} holds a row slot past 32 bits")))?,
+                _ => return Err(invalid(format!("table {table} holds a live row without its slot"))),
+            };
             changes.insert_given_at(slot, key)?;
             for (field, &kind) in kinds.iter().enumerate() {
                 let cell = values[field].get(ordinal).cloned().unwrap_or(OwnedCell::Unrecorded);
@@ -252,8 +275,7 @@ pub fn rebuild_store(
     let (first, through) = (held.first, held.through);
     let dir = file.run_dir(run)?;
     let lexicon = file.lexicon(&dir)?;
-    let kept = read_extras(extras)?;
-    let rows = table_at(&dir, TableId::Carry(form(file, ROWS)?))?;
+    let Extras { kept, mut listed } = read_extras(extras)?;
     let strings_at = table_at(&dir, TableId::Carry(form(file, STRINGS)?))?;
     let mut strings: Vec<Vec<u8>> = Vec::new();
     for entry in &dir.tables[strings_at].log_blocks {
@@ -280,8 +302,6 @@ pub fn rebuild_store(
     let place = Place {
         file,
         dir: &dir,
-        rows,
-        rows_keys: file.keys(&dir.tables[rows])?.keys().to_vec(),
         texts,
         texts_keys: file.keys(&dir.tables[texts])?.keys().to_vec(),
         ids,
@@ -298,13 +318,7 @@ pub fn rebuild_store(
         let kept = kept.get(&table).copied().unwrap_or_default();
         if recorded.spec.shape == Shape::Log {
             store.status(table, status, true, kept.sampled, false)?;
-            let mut listed: Vec<u64> = now.slots.keys().filter(|&&key| (key >> 64) as usize == table).map(|&key| key as u64).collect();
-            listed.sort_unstable();
-            let mut held = Listed::default();
-            for row in listed {
-                held.append(row);
-            }
-            store.restore_log(table, dir.tables[at].rows(), held)?;
+            store.restore_log(table, dir.tables[at].rows(), listed.remove(&table).unwrap_or_default())?;
             continue;
         }
         if let KeptLast::Apart { read, hour, sampled } = kept.last {

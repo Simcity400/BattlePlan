@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use dataset::stream::Kind;
 use dataset::{Facts, Instance, Registration, Seed, State};
-use recorder_forms::back::{self, Asked, Assembled, Followed, Formed, Route, RowSlots, Rows, Work};
+use recorder_forms::back::{self, Asked, Assembled, Followed, Formed, Route, Rows, Work};
 use recording::{ColumnId, Interest, Keys, Line, Reader, RunId};
 
 use crate::live::{ANOTHER_LINE, Answer, Ask, At, Frontier, Generation, NOT_LIVE, Place, Refusal, UNREADABLE};
@@ -43,7 +43,6 @@ pub struct OnReader {
     counting: Counting,
     walks: crate::walked::Walks,
     kept: Mutex<Kept>,
-    row_slots: RowSlots,
 }
 
 fn refused(name: &'static str, detail: String) -> Refusal {
@@ -96,26 +95,21 @@ impl OnReader {
     pub fn new(reader: Reader, line: Line, facts: Facts) -> Self {
         let asker = reader.asker();
         let tables = recording_facts::Scope::of(&reader);
-        Self { reader, line, facts, asker, tables, declared: Mutex::new(Vec::new()), counting: Counting::default(), walks: crate::walked::Walks::default(), kept: Mutex::new(Kept::default()), row_slots: RowSlots::default() }
+        Self { reader, line, facts, asker, tables, declared: Mutex::new(Vec::new()), counting: Counting::default(), walks: crate::walked::Walks::default(), kept: Mutex::new(Kept::default()) }
     }
 
     pub fn scoped<T>(&self, work: impl FnOnce() -> T) -> T {
         self.tables.run(work)
     }
 
-    pub fn row_slots(&self) -> &RowSlots {
-        &self.row_slots
-    }
-
     pub fn kept_bytes(&self) -> usize {
-        self.kept.lock().unwrap_or_else(PoisonError::into_inner).followed.iter().map(|(_, _, bytes)| *bytes).sum::<usize>() + self.row_slots.bytes()
+        self.kept.lock().unwrap_or_else(PoisonError::into_inner).followed.iter().map(|(_, _, bytes)| *bytes).sum::<usize>()
     }
 
     fn take_kept(&self, asked: &[(Registration, &Instance)]) -> Vec<Option<Followed>> {
         let revision = self.reader.revision();
         let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
         kept.followed.retain(|(followed, ..)| followed.revision() == revision);
-        self.row_slots.keep(revision);
         asked.iter().map(|(_, instance)| kept.followed.iter().position(|(followed, ..)| followed.instance() == *instance).map(|at| kept.followed.swap_remove(at).0)).collect()
     }
 
@@ -302,7 +296,10 @@ impl OnReader {
         let registrations: Vec<Registration> = rows.iter().map(|(registration, _)| *registration).collect();
         self.declare(&registrations);
         let run = back::place_run(&self.reader, &self.line, hour).unwrap_or(RunId(0));
+        let mut pre = self.reader.batch(asked);
+        pre.follow(recording::Follow::Capped);
         let mut batch = self.reader.batch(asked);
+        batch.follow(recording::Follow::Capped);
         let mut distinct: Vec<(Registration, &Instance)> = Vec::with_capacity(rows.len());
         let mut asked_at: Vec<usize> = Vec::with_capacity(rows.len());
         for &(registration, instance) in &rows {
@@ -317,16 +314,34 @@ impl OnReader {
         let planned = (!distinct.is_empty()).then(|| {
             let kept = self.take_kept(&distinct);
             let asked_rows = distinct.iter().zip(kept).map(|((registration, instance), kept)| Asked { registration: *registration, instance: (*instance).clone(), kept }).collect();
-            Rows::plan(&mut batch, &self.reader, asked_rows, &self.facts, run, before.as_ref(), &reading)
+            Rows::plan(&mut pre, &mut batch, asked_rows, &self.facts, run, before.as_ref(), &reading)
+        });
+        let mut work = Work::default();
+        let planned = planned.map(|mut plan| {
+            let mut seeds = pre.run(deadline);
+            work.batches += 1;
+            match guarded(|| plan.seed(&mut seeds, &self.reader, &self.facts, &mut work)) {
+                Ok(Ok(())) => Ok(plan),
+                Ok(Err(refusal)) => {
+                    self.put_kept(plan.kept());
+                    Err(refusal)
+                }
+                Err(said) => Err(back::refused(UNREADABLE, format!("the hour before {hour} could not be read: its reader stopped: {said}"))),
+            }
         });
         let formed: Vec<(usize, Result<Formed, recording::Refusal>)> = forms.iter().map(|&(position, decl, registration)| (position, back::plan_form(&mut batch, &self.reader, &self.line, &reading, decl, registration, &asks[at[position]].instance))).collect();
         self.counting.batches.fetch_add(1, Ordering::Relaxed);
-        self.counting.hours_read.fetch_add(planned.as_ref().map_or(1, |plan| plan.hours().max(1)), Ordering::Relaxed);
+        self.counting.hours_read.fetch_add(planned.as_ref().map_or(1, |plan| plan.as_ref().map_or(1, |plan| plan.hours().max(1))), Ordering::Relaxed);
         let mut answers = batch.run(deadline);
-        let mut work = Work::default();
         let assembled = planned.map(|plan| {
             guarded(|| {
-                let followed = plan.assemble(&mut answers, &self.reader, asked, deadline, &self.facts, &self.row_slots, &mut work).map_err(refusal)?;
+                let followed = match plan.map_err(refusal)?.assemble(&mut answers, &self.reader, asked, deadline, &self.facts, &mut work) {
+                    Ok(followed) => followed,
+                    Err((refused_here, kept)) => {
+                        self.put_kept(kept);
+                        return Err(refusal(refused_here));
+                    }
+                };
                 let assembled: Vec<Assembled> = asked_at.iter().map(|&at| followed[at].assembled()).collect();
                 self.put_kept(followed);
                 Ok(assembled)
@@ -376,12 +391,18 @@ impl OnReader {
     }
 
     fn alone(&self, row: (Registration, &Instance), hour: i32, run: RunId, before: Option<&At>, reading: &At, asked: &Generation, deadline: Option<Instant>) -> Result<(Arc<State>, crate::live::Standing), Refusal> {
+        let mut pre = self.reader.batch(asked);
         let mut batch = self.reader.batch(asked);
-        let plan = Rows::fresh(&mut batch, &self.reader, &[row], &self.facts, run, before, reading);
-        let mut answers = batch.run(deadline);
+        let asked_row = vec![Asked { registration: row.0, instance: row.1.clone(), kept: None }];
+        let mut plan = Rows::plan(&mut pre, &mut batch, asked_row, &self.facts, run, before, reading);
         let mut work = Work::default();
-        let made = guarded(|| plan.assemble(&mut answers, &self.reader, asked, deadline, &self.facts, &self.row_slots, &mut work).map_err(refusal));
-        self.counted(1, 1 + u64::from(before.is_some()), work.hours_fed);
+        let made = guarded(|| {
+            let mut seeds = pre.run(deadline);
+            plan.seed(&mut seeds, &self.reader, &self.facts, &mut work).map_err(refusal)?;
+            let mut answers = batch.run(deadline);
+            plan.assemble(&mut answers, &self.reader, asked, deadline, &self.facts, &mut work).map_err(|(refused_here, _)| refusal(refused_here))
+        });
+        self.counted(2, 1 + u64::from(before.is_some()), work.hours_fed);
         match made {
             Ok(Ok(followed)) => {
                 let made = followed.first().map(Followed::assembled);

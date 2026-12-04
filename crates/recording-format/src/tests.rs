@@ -489,7 +489,7 @@ proptest! {
         prop_assert_eq!(entries.first().map(|entry| entry.first), Some(0));
         prop_assert_eq!(entries.last().map(|entry| entry.last), Some(last));
         for pair in entries.windows(2) {
-            prop_assert_eq!(pair[1].first, pair[0].last + 1, "epochs cover every hour once");
+            prop_assert_eq!(pair[1].first, pair[0].last, "each epoch opens at the hour the one before it closed");
         }
         let threshold = u64::from(rule.r) * CloseRule::held_for(KEYS * CloseRule::NUMBER_BYTES) / CloseRule::NUMBER_BYTES;
         prop_assert!(entries.iter().all(|entry| entry.closed), "a finished run closes every epoch");
