@@ -22,6 +22,8 @@ pub const IDEAS_CHOOSE: &str = "Choose a country to see its laws, advisors and o
 pub const NO_SPIRITS: &str = "No national spirits recorded yet.";
 pub const NO_ACTIVE_SPIRITS: &str = "No active national spirits at this date.";
 pub const NO_IDEAS: &str = "No political-screen idea slots defined in this recording.";
+pub const NOT_HELD: &str = "Not held";
+pub const EMPTY: &str = "Empty";
 const NOT_HISTORY: &str = "This timeline reads a history window, and its source answered another kind";
 const NO_HOLDERS: &str = "This timeline reads no holder history (world.holders), so the chosen country cannot be followed through its slots.";
 const UNREASONED: &str = "The recording gives no reason.";
@@ -388,7 +390,7 @@ fn spirit_lanes(b: &mut TimelineBuilder, names: &Names<'_>, tag: &str, held: Vec
         let name = names.text(tag, idea, None, NAME_AT);
         let kind = names.text(tag, idea, None, KIND_AT);
         let art = names.art(tag, idea, None);
-        let mut lane = b.lane(&key, name.clone()).sub(spirit_sub(kind, runs));
+        let mut lane = b.lane(&key, name.clone()).sub(spirit_sub(kind, runs)).blank(known_text(NOT_HELD));
         if let Some(art) = &art {
             lane = lane.icon(art.clone());
         }
@@ -478,7 +480,7 @@ fn slot_lanes(b: &mut TimelineBuilder, names: &Names<'_>, tag: &str, picked: &vi
         }
         for (n, (_, _, seat_runs)) in seats.into_iter().enumerate() {
             let key = format!("slot:{}/{}#{n}", picked.key, slot.token);
-            let mut lane = b.lane(&key, slot.name.clone()).within(&group);
+            let mut lane = b.lane(&key, slot.name.clone()).within(&group).blank(known_text(EMPTY));
             if let Some(current) = seat_runs.last().filter(|h| h.end.is_none()) {
                 lane = lane.sub(names.text(tag, current.idea, current.character, NAME_AT));
                 if let Some(art) = names.art(tag, current.idea, current.character) {
@@ -487,7 +489,7 @@ fn slot_lanes(b: &mut TimelineBuilder, names: &Names<'_>, tag: &str, picked: &vi
             } else if dark_now {
                 lane = lane.sub(TextValue::NotRecorded(reason("Not recorded at this date")));
             } else {
-                lane = lane.sub(known_text("Empty"));
+                lane = lane.sub(known_text(EMPTY));
             }
             let _ = lane;
             for h in &seat_runs {
