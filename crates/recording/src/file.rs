@@ -509,6 +509,73 @@ impl recording_format::EpochSink for PlaneSink<'_> {
     }
 }
 
+struct Points<'a> {
+    convert: Convert,
+    wanted: &'a [u32],
+    hour: Hour,
+    at: u32,
+    held: Vec<Cell<'static>>,
+}
+
+impl Points<'_> {
+    fn put(&mut self, ordinal: u32, cell: recording_format::Cell<'_>) -> Result<(), recording_format::Refused> {
+        if let Ok(at) = self.wanted.binary_search(&ordinal) {
+            self.held[at] = self.convert.owned(cell).map_err(format_damage)?;
+        }
+        Ok(())
+    }
+}
+
+impl recording_format::EpochSink for Points<'_> {
+    fn begin(&mut self, _kind: ColumnKind, _first: Hour, _through: Hour, _keys: usize, _changes: usize) -> Result<(), recording_format::Refused> {
+        self.at = 0;
+        Ok(())
+    }
+
+    fn snapshot(&mut self, _ordinal: u32, cell: recording_format::Cell<'_>) -> Result<(), recording_format::Refused> {
+        self.at += 1;
+        self.put(self.at - 1, cell)
+    }
+
+    fn part(&mut self, _after: Hour, _through: Hour, _changes: usize) -> Result<(), recording_format::Refused> {
+        Ok(())
+    }
+
+    fn change(&mut self, hour: Hour, ordinal: u32, cell: recording_format::Cell<'_>) -> Result<(), recording_format::Refused> {
+        if hour > self.hour {
+            return Ok(());
+        }
+        self.put(ordinal, cell)
+    }
+
+    fn snapshot_absent(&mut self, _from: u32, count: usize) -> Result<(), recording_format::Refused> {
+        self.at += count as u32;
+        Ok(())
+    }
+
+    fn snapshot_numbers(&mut self, states: &[u8], numbers: &[i64]) -> Result<(), recording_format::Refused> {
+        for (&state, &number) in states.iter().zip(numbers) {
+            self.at += 1;
+            self.put(self.at - 1, recording_format::number_cell(state, number))?;
+        }
+        Ok(())
+    }
+
+    fn numbers(&mut self, hour: Hour, ordinals: &[u32], states: &[u8], values: &[i64]) -> Result<(), recording_format::Refused> {
+        if hour > self.hour {
+            return Ok(());
+        }
+        for ((&ordinal, &state), &value) in ordinals.iter().zip(states).zip(values) {
+            self.put(ordinal, recording_format::number_cell(state, value))?;
+        }
+        Ok(())
+    }
+
+    fn end(&mut self, _last: Hour) -> Result<(), recording_format::Refused> {
+        Ok(())
+    }
+}
+
 struct FileCursor {
     cursor: recording_format::EpochCursor<Vec<u8>>,
     convert: Convert,
@@ -596,6 +663,15 @@ impl Source for File {
 
     fn cursors(&self) -> bool {
         true
+    }
+
+    fn cells(&self, run: RunId, column: ColumnId, entry: &EpochEntry, chunks: Chunks, hour: Hour, wanted: &[u32]) -> io::Result<Vec<Cell<'static>>> {
+        let info = self.info(run, column.table)?;
+        let kind = info.kind(column.field).ok_or_else(|| io::Error::other(format!("{:?} has no column {:?}", column.table, column.field)))?;
+        let run_first = self.dir(run)?.start.first;
+        let mut sink = Points { convert: Convert { kind, alive: column.field == Field::Alive, run_first }, wanted, hour, at: 0, held: vec![Cell::Absent; wanted.len()] };
+        self.file.epoch_into(entry, chunks.within(entry.chunks()), &mut sink).map_err(|error| damaged_epoch(error, &info.title, entry.first))?;
+        Ok(sink.held)
     }
 
     fn cursor(&self, run: RunId, column: ColumnId, entry: &EpochEntry, plane: &mut Plane, reuse: Option<Box<dyn Cursor>>) -> io::Result<Box<dyn Cursor>> {
