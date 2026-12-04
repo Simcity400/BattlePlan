@@ -5,7 +5,8 @@ use views::common::COUNTRY as CHOSEN;
 use views::log::LogProgram;
 use views::series::{LABELS, Labels};
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Program, Read, View};
-use widget_core::date::format_day;
+use widget_core::date::{format_date_time, format_day};
+use widget_core::format::format_shown;
 use widget_core::model::{Cell, Valid};
 use widget_core::{Art, Fixed, Format, Text, TextValue, Value};
 use widget_table::{Figure, Icon, Kind, Status, StatusMark, TableBuilder, TableModel, TipLine, Tone, Who};
@@ -144,6 +145,119 @@ fn icon_of(name: &TextValue, art: &Art) -> Option<Icon> {
     Some(Icon { art: art.clone(), name, count: None })
 }
 
+fn token_tip(cell: &Cell) -> Option<TipLine> {
+    match cell {
+        Cell::Text(token @ TextValue::Known(_)) => Some(TipLine::text("Content identity", token.clone())),
+        _ => None,
+    }
+}
+
+fn lettered(letter: &Cell, option: TextValue) -> TextValue {
+    let Cell::Text(TextValue::Known(letter)) = letter else { return option };
+    let joined = |text: &Text| Text::new(format!("{} \u{b7} {}", letter.as_str(), text.as_str())).unwrap_or_else(|_| text.clone());
+    match option {
+        TextValue::Known(text) => TextValue::Known(joined(&text)),
+        TextValue::Partial { text, reason: why, bound } => TextValue::Partial { text: joined(&text), reason: why, bound },
+        TextValue::NotRecorded(why) => TextValue::Partial { text: letter.clone(), reason: why, bound: widget_core::Bound::Partial },
+        other => other,
+    }
+}
+
+fn cost(pp: &Cell, cp: &Cell) -> TextValue {
+    let mut shown = Vec::new();
+    let mut lacking = Vec::new();
+    let mut none = None;
+    for (cell, unit) in [(pp, "PP"), (cp, "CP")] {
+        let (amount, why) = match value(cell) {
+            Value::Known(_) | Value::Zero => (value(cell).exact(), None),
+            Value::Partial { value: amount, reason: why, .. } => (Some(amount), Some(why)),
+            Value::NotApplicable(why) => {
+                none.get_or_insert(why);
+                continue;
+            }
+            Value::NotRecorded(why) | Value::Pending(why) => (None, Some(why)),
+        };
+        if let Some(amount) = amount.and_then(|amount| format_shown(amount, &Format::Amount).ok()) {
+            shown.push(format!("{amount} {unit}"));
+        }
+        lacking.extend(why.map(|why| why.as_str().to_owned()));
+    }
+    let lacking = (!lacking.is_empty()).then(|| reason(&lacking.join("; ")));
+    match (Text::new(shown.join(", ")).ok(), lacking) {
+        (Some(text), None) => TextValue::Known(text),
+        (Some(text), Some(why)) => TextValue::Partial { text, reason: why, bound: widget_core::Bound::Partial },
+        (None, Some(why)) => TextValue::NotRecorded(why),
+        (None, None) => TextValue::NotApplicable(none.unwrap_or_else(|| reason(feed_logs::NOT_AN_OCCURRENCE))),
+    }
+}
+
+fn word_of(cell: &Cell) -> Option<&str> {
+    match cell {
+        Cell::Text(TextValue::Known(text) | TextValue::Partial { text, .. }) => Some(text.as_str()),
+        _ => None,
+    }
+}
+
+fn lifecycle(o: &dataset::log::Occurrence, hour: i32) -> String {
+    let start = o.children.iter().find(|child| matches!(word_of(&child.cells[decision::NAME]), Some("Selected" | "Activated")));
+    let ends = [feed_logs::DONE, feed_logs::CANCELLED_WORD, feed_logs::TIMED_OUT_WORD, feed_logs::REMOVED_WORD];
+    let end = o.children.iter().rev().find(|child| word_of(&child.cells[decision::NAME]).is_some_and(|word| ends.contains(&word)));
+    let started = start.map(|start| format!("{} {}", word_of(&start.cells[decision::NAME]).unwrap_or_default(), format_day(start.hour)));
+    let after = |verb: &str, end: &dataset::log::Child| match start {
+        None => format!("{verb} {}", format_day(end.hour)),
+        Some(start) => match day_of(end.hour) - day_of(start.hour) {
+            0 => format!("{verb} the same day"),
+            days => format!("{verb} after {}", days_text(days)),
+        },
+    };
+    let failed = o.children.iter().find(|child| word_of(&child.cells[decision::STATUS]) == Some(feed_logs::FAILED_WORD));
+    let end_word = end.and_then(|end| word_of(&end.cells[decision::NAME]));
+    match &o.cells[decision::STATUS] {
+        Cell::Text(TextValue::NotRecorded(_)) => format!("{} \u{b7} status not recorded", started.as_deref().unwrap_or("Running")),
+        status => match word_of(status).unwrap_or_default() {
+            feed_logs::ACTIVE => match (&o.cells[decision::TIMER], days_left(&o.cells, hour).measured()) {
+                (Cell::Value(timer), left) if timer.exact().is_some() => {
+                    let days = timer.exact().and_then(|days| i64::try_from(days.trunc()).ok()).unwrap_or_default();
+                    let left = left.and_then(|left| i64::try_from(left.trunc()).ok()).map(|left| format!(" \u{b7} {} left", days_text(left))).unwrap_or_default();
+                    format!("{days}-day timer{left}")
+                }
+                _ => started.unwrap_or_else(|| "Running".to_owned()),
+            },
+            feed_logs::TAKEN => started.unwrap_or_else(|| feed_logs::TAKEN.to_owned()),
+            feed_logs::DONE => match (started, end) {
+                (Some(started), Some(end)) => format!("{started} \u{2192} completed {}", format_day(end.hour)),
+                (None, Some(end)) => format!("Completed {}", format_day(end.hour)),
+                (Some(started), None) => format!("{started} \u{2192} completed"),
+                (None, None) => feed_logs::DONE.to_owned(),
+            },
+            feed_logs::FAILED_WORD => match (end, end_word, failed) {
+                (Some(end), Some(feed_logs::TIMED_OUT_WORD | feed_logs::CANCELLED_WORD), _) => format!("Failed \u{b7} {}", after(end_word.unwrap_or_default(), end)),
+                (_, _, Some(failed)) => match started {
+                    Some(started) => format!("{started} \u{2192} failed {}", format_day(failed.hour)),
+                    None => format!("Failed {}", format_day(failed.hour)),
+                },
+                _ => started.map_or_else(|| feed_logs::FAILED_WORD.to_owned(), |started| format!("{started} \u{2192} failed")),
+            },
+            feed_logs::ABORTED_WORD | feed_logs::CANCELLED_WORD => match end {
+                Some(end) => after("Cancelled", end),
+                None => started.map_or_else(|| feed_logs::ABORTED_WORD.to_owned(), |started| format!("{started} \u{2192} aborted")),
+            },
+            feed_logs::TIMED_OUT_WORD => end.map_or_else(|| feed_logs::TIMED_OUT_WORD.to_owned(), |end| after(feed_logs::TIMED_OUT_WORD, end)),
+            feed_logs::REMOVED_WORD => "Removed by the game".to_owned(),
+            other => other.to_owned(),
+        },
+    }
+}
+
+fn decision_tips(o: &dataset::log::Occurrence, hour: i32) -> Vec<TipLine> {
+    let mut tips = vec![TipLine::text("Lifecycle", known(&lifecycle(o, hour)))];
+    if let Some(failed) = o.children.iter().find(|child| word_of(&child.cells[decision::STATUS]) == Some(feed_logs::FAILED_WORD)) {
+        tips.push(TipLine::text("Failure observed", known(&format_date_time(failed.hour))));
+    }
+    tips.extend(token_tip(&o.cells[decision::TOKEN]));
+    tips
+}
+
 fn end_note(page: &Page, noun: &str) -> String {
     format!("{} {noun}", page.total)
 }
@@ -157,10 +271,10 @@ pub fn decisions_table(options: &Options, page: &Page, beside: &Beside<'_>, hour
     let name = t.who("decision", "Decision").id();
     let category = t.text("category", "Category").id();
     let countries = t.flags("countries", "Countries").id();
+    let place = t.text("place", "Place").id();
     let state = t.status("status", "Status").id();
     let left = t.figure_as("left", "Days left", Format::Integer, Kind::Track).id();
-    let pp = t.figure("pp-cost", "PP cost", Format::Amount).id();
-    let cp = t.figure("cp-cost", "CP cost", Format::Amount).id();
+    let spent = t.text("cost", "Cost").id();
     t.title(DECISIONS.title);
     for gap in &page.gaps {
         t.gap(gap.first, gap.last, reason(gap.dark.reason()));
@@ -185,10 +299,11 @@ pub fn decisions_table(options: &Options, page: &Page, beside: &Beside<'_>, hour
             .who(name, Who::new(title))
             .text(category, text(&cells[decision::CATEGORY]))
             .flags(countries, parties)
+            .text(place, text(&cells[decision::PLACE]))
             .status(state, status(&cells[decision::STATUS]))
             .figure(left, Figure { bar, ..Figure::of(left_value) })
-            .figure(pp, Figure::of(value(&cells[decision::PP_COST])))
-            .figure(cp, Figure::of(value(&cells[decision::CP_COST])));
+            .text(spent, cost(&cells[decision::PP_COST], &cells[decision::CP_COST]))
+            .tips(decision_tips(o, hour));
         if !o.children.is_empty() {
             r.branch();
         }
@@ -201,10 +316,10 @@ pub fn decisions_table(options: &Options, page: &Page, beside: &Beside<'_>, hour
                 .who(name, Who::new(text(&child.cells[decision::NAME])))
                 .text(category, text(&child.cells[decision::CATEGORY]))
                 .flags(countries, Vec::new())
+                .text(place, text(&child.cells[decision::PLACE]))
                 .status(state, status(&child.cells[decision::STATUS]))
                 .figure(left, Figure::of(Value::NotApplicable(reason(feed_logs::NOT_AN_OCCURRENCE))))
-                .figure(pp, Figure::of(value(&child.cells[decision::PP_COST])))
-                .figure(cp, Figure::of(value(&child.cells[decision::CP_COST])));
+                .text(spent, cost(&child.cells[decision::PP_COST], &child.cells[decision::CP_COST]));
         }
     }
     t.end_note(&end_note(page, "decisions"));
@@ -243,7 +358,7 @@ pub fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
             _ => None,
         };
         let picked = text(&cells[choice::OPTION]);
-        let tips = match (chosen, &picked) {
+        let mut tips = match (chosen, &picked) {
             (Some(at), _) => {
                 let days = day_of(at) - day_of(when);
                 let after = if days > 0 { days_text(days) } else { "same day".to_owned() };
@@ -252,6 +367,7 @@ pub fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
             (None, TextValue::NotApplicable(_)) => vec![TipLine::text("Status", known(&format!("Awaiting choice \u{b7} {} open", days_text((day_of(hour) - day_of(when)).max(0)))))],
             (None, _) => Vec::new(),
         };
+        tips.extend(token_tip(&cells[choice::TOKEN]));
         let r = t
             .row(&key)
             .hour(when)
@@ -259,7 +375,7 @@ pub fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
             .who(name, Who::new(text(&cells[choice::NAME])))
             .who(kind, who_item(text(&cells[choice::KIND]), art_of(&cells[choice::ART]).filter(|_| artwork)))
             .flags(country, parties)
-            .text(option, picked.clone())
+            .text(option, lettered(&cells[choice::LETTER], picked.clone()))
             .text(description, text(&cells[choice::DESCRIPTION]))
             .tips(tips);
         let r = match (chosen, &picked) {
