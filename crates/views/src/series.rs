@@ -33,6 +33,14 @@ pub struct Fact {
     pub decimals: u8,
 }
 
+#[derive(Clone, Debug)]
+pub struct Named {
+    pub from: u32,
+    pub label: &'static str,
+    pub format: Format,
+    pub decimals: u8,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Axis {
     #[default]
@@ -477,6 +485,7 @@ pub struct Lines {
     chosen: Vec<Arc<str>>,
     keys: Keys,
     facts: &'static [Fact],
+    named: Option<&'static Named>,
 }
 
 const UNCHOSEN: &str = "This chart shows the parts of one country, and no country is chosen.";
@@ -554,11 +563,39 @@ fn part_of(id: &str) -> Option<(u32, Option<&str>)> {
 
 impl Lines {
     pub fn of(options: &Options, beside: &Beside<'_>) -> Lines {
-        Lines { labels: Labels::of(beside), chart: crate::chart::Asked::of(options), top: options.count(TOP.name), follow: options.country(FOLLOW.name).map(Arc::from), chosen: options.countries(COUNTRIES.name).to_vec(), keys: Keys::Countries, facts: &[] }
+        Lines { labels: Labels::of(beside), chart: crate::chart::Asked::of(options), top: options.count(TOP.name), follow: options.country(FOLLOW.name).map(Arc::from), chosen: options.countries(COUNTRIES.name).to_vec(), keys: Keys::Countries, facts: &[], named: None }
     }
 
     pub fn with_facts(self, facts: &'static [Fact]) -> Lines {
         Lines { facts, ..self }
+    }
+
+    pub fn with_named_facts(self, named: &'static Named) -> Lines {
+        Lines { named: Some(named), ..self }
+    }
+
+    fn named_of(&self, key: u64) -> Option<(&'static Named, u64, u64)> {
+        let named = self.named?;
+        let (slot, part) = split(key);
+        let target = u64::from(part.checked_sub(named.from)?);
+        let drawn = match &self.keys {
+            Keys::Part(drawn) => *drawn,
+            Keys::Paired { first, .. } => *first,
+            _ => return None,
+        };
+        Some((named, part_key(slot, drawn), target))
+    }
+
+    fn named_label(&self, named: &Named, target: u64, hour: i32) -> String {
+        let (name, ..) = match self.labels.tenancy() {
+            Some(_) => self.labels.who_at(target, hour),
+            None => self.labels.who(target),
+        };
+        let shown = match name.text() {
+            Some(text) => text.as_str().to_owned(),
+            None => format!("Slot {target}"),
+        };
+        format!("{}: {shown}", named.label)
     }
 
     fn fact_of(&self, key: u64) -> Option<(&'static Fact, u64, bool)> {
@@ -615,7 +652,7 @@ impl Lines {
             Names::Labels(source) => Labels::from(beside, source),
             Names::Columns(_) | Names::Arted(..) => Labels::default(),
         };
-        Lines { labels, chart: crate::chart::Asked::default(), top: None, follow: None, chosen: Vec::new(), keys: Keys::Each { parts, names, countries }, facts: &[] }
+        Lines { labels, chart: crate::chart::Asked::default(), top: None, follow: None, chosen: Vec::new(), keys: Keys::Each { parts, names, countries }, facts: &[], named: None }
     }
 
     fn parts_of(chosen: Option<&str>, beside: &Beside<'_>, parts: &'static Parts, lone: bool) -> Lines {
@@ -631,7 +668,7 @@ impl Lines {
             Names::Labels(source) => Labels::from(beside, source),
             Names::Columns(_) | Names::Arted(..) => Labels::default(),
         };
-        Lines { labels, chart: crate::chart::Asked::default(), top: None, follow: None, chosen: Vec::new(), keys: Keys::Parts { parts, names, tag, lone }, facts: &[] }
+        Lines { labels, chart: crate::chart::Asked::default(), top: None, follow: None, chosen: Vec::new(), keys: Keys::Parts { parts, names, tag, lone }, facts: &[], named: None }
     }
 
     fn check(&self) -> Result<(), String> {
@@ -642,6 +679,9 @@ impl Lines {
     }
 
     fn admits(&self, key: u64) -> bool {
+        if self.named.is_some_and(|n| split(key).1 >= n.from) {
+            return false;
+        }
         match &self.keys {
             Keys::Countries => true,
             Keys::Part(part) => split(key).1 == *part,
@@ -1582,24 +1622,24 @@ fn charted(asked: &Asked<'_>, opened: &Opened, mut closed: Closed<'_>) -> Result
         let enter = read.entered.get(&key).map(|held| (edge - 1, value_scaled(look, scale, held)));
         b.line(&line.id, who).window(shift, origin, sums, Some(Exact::scaled(scale, units)), enter).readings(readings);
     }
-    if !lines.facts.is_empty() {
-        let fact_readings = |segs: &[(u64, i32, i32)], f: &Fact| -> Vec<(i32, Value)> {
-            let scale = Scale::Decimal(f.decimals);
-            let mut out: Vec<(i32, Value)> = Vec::new();
-            for &(key, a, z) in segs {
-                let fk = part_key(split(key).0, f.part);
-                let mut all: Vec<(i32, Value)> = match hourly.as_ref().filter(|_| !read.closed.is_empty()) {
-                    Some(h) => h.get(&fk).map(|h| h.iter().map(|(at, held)| (*at, value_scaled(look, scale, held))).collect()).unwrap_or_default(),
-                    None => read.entered.get(&fk).map(|held| ((edge - 1).max(origin), value_scaled(look, scale, held))).into_iter().collect(),
-                };
-                all.extend(opened.changes(fk, hour).iter().map(|(at, held)| (*at, value_scaled(look, scale, held))));
-                stint(&mut out, &all, a.max(first), z, false);
-                if z < hour {
-                    out.push((z + 1, value_scaled(look, scale, &Held::Absent)));
-                }
+    let fact_readings = |segs: &[(u64, i32, i32)], part: u32, decimals: u8| -> Vec<(i32, Value)> {
+        let scale = Scale::Decimal(decimals);
+        let mut out: Vec<(i32, Value)> = Vec::new();
+        for &(key, a, z) in segs {
+            let fk = part_key(split(key).0, part);
+            let mut all: Vec<(i32, Value)> = match hourly.as_ref().filter(|_| !read.closed.is_empty()) {
+                Some(h) => h.get(&fk).map(|h| h.iter().map(|(at, held)| (*at, value_scaled(look, scale, held))).collect()).unwrap_or_default(),
+                None => read.entered.get(&fk).map(|held| ((edge - 1).max(origin), value_scaled(look, scale, held))).into_iter().collect(),
+            };
+            all.extend(opened.changes(fk, hour).iter().map(|(at, held)| (*at, value_scaled(look, scale, held))));
+            stint(&mut out, &all, a.max(first), z, false);
+            if z < hour {
+                out.push((z + 1, value_scaled(look, scale, &Held::Absent)));
             }
-            settled(out)
-        };
+        }
+        settled(out)
+    };
+    if !lines.facts.is_empty() {
         let mut hovered = false;
         for line in &plan.lines {
             let Some(&(key, ..)) = line.segs.first() else { continue };
@@ -1608,7 +1648,7 @@ fn charted(asked: &Asked<'_>, opened: &Opened, mut closed: Closed<'_>) -> Result
                 if (hover && hovered) || (!hover && drawn != key) {
                     continue;
                 }
-                let readings = fact_readings(&line.segs, f);
+                let readings = fact_readings(&line.segs, f.part, f.decimals);
                 if hover {
                     b.fact(f.label, f.format.clone(), readings);
                 } else {
@@ -1616,6 +1656,23 @@ fn charted(asked: &Asked<'_>, opened: &Opened, mut closed: Closed<'_>) -> Result
                 }
             }
             hovered = true;
+        }
+    }
+    if let Some(named) = lines.named {
+        let every: BTreeSet<u64> = stored.iter().copied().chain(opened.changed(hour)).collect();
+        for line in &plan.lines {
+            let mut parts: BTreeSet<u32> = BTreeSet::new();
+            for &(key, ..) in &line.segs {
+                let slot = split(key).0;
+                if lines.named_of(part_key(slot, named.from)).is_none_or(|(_, drawn, _)| drawn != key) {
+                    continue;
+                }
+                parts.extend(every.range(part_key(slot, named.from)..=part_key(slot, u32::MAX)).map(|&k| split(k).1));
+            }
+            for part in parts {
+                let readings = fact_readings(&line.segs, part, named.decimals);
+                b.line_fact(&line.id, &lines.named_label(named, u64::from(part - named.from), hour), named.format.clone(), readings);
+            }
         }
     }
     if !plan.unattributed.is_empty() {
@@ -1641,6 +1698,7 @@ fn probe<T>(cost: u64, found: T) -> T {
 const RESELECTED: &str = "The lines shown change at this hour, so the chart is projected again";
 const ROLED: &str = "A part with its own role enters at this hour, so the chart is projected again";
 const REHELD: &str = "A slot changes holder at this hour, so the chart is projected again";
+const NAMED: &str = "A named fact enters at this hour, so the chart is projected again";
 
 pub fn step(look: &Look, lines: &Lines, slice: &Slice, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
     step_scaled(look, Scale::Decimal(look.decimals), lines, slice, model, gains, hour)
@@ -1676,6 +1734,7 @@ pub fn step_scaled(look: &Look, scale: Scale, lines: &Lines, slice: &Slice, mode
     let chosen: Option<BTreeSet<Arc<str>>> = tenancy.filter(|_| !lines.chosen.is_empty()).map(|t| lines.chosen.iter().chain(lines.follow.iter()).flat_map(|tag| lines.country_ids(t, tag)).flat_map(|id| lines.widen(&id)).collect());
     let mut fresh: Vec<Arc<str>> = Vec::new();
     let mut met: HashSet<Arc<str>> = HashSet::new();
+    let mut named: Vec<(Arc<str>, String, Format, i32, Value)> = Vec::new();
     let delta = {
         let mut s = model.step(hour).map_err(|e| e.to_string())?;
         let mut bands: Vec<Band> = model.open_gap().map(|g| (g.first, None, g.kind, Arc::from(g.reason.as_str()))).into_iter().collect();
@@ -1696,6 +1755,12 @@ pub fn step_scaled(look: &Look, scale: Scale, lines: &Lines, slice: &Slice, mode
                         if let Some((first, None, kind, why)) = now.filter(|n| n.0 == *at) {
                             s.gap_begins(first, kind, &why);
                         }
+                    }
+                    continue;
+                }
+                if let Some((n, drawn, target)) = lines.named_of(*key) {
+                    if let Some(id) = lines.line_at(drawn, *at) {
+                        named.push((id, lines.named_label(n, target, hour), n.format.clone(), *at, value_scaled(look, Scale::Decimal(n.decimals), held)));
                     }
                     continue;
                 }
@@ -1729,6 +1794,14 @@ pub fn step_scaled(look: &Look, scale: Scale, lines: &Lines, slice: &Slice, mode
                     }
                 }
                 s.reading_at(&id, *at, &value_scaled(look, scale, held));
+            }
+        }
+        for (id, label, format, at, value) in &named {
+            if met.contains(id) || (model.has_line(&RowKey::new(&**id)) && !model.spec().facts.iter().any(|f| &*f.label == label.as_str())) {
+                return Err(NAMED.to_owned());
+            }
+            if model.has_line(&RowKey::new(&**id)) {
+                s.fact_as(id, label, format.clone(), *at, value);
             }
         }
         let mut looks = TableDelta::default();

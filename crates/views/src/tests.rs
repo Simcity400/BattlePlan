@@ -2416,3 +2416,49 @@ fn a_binary_scaled_chart_and_state_read_values_above_the_i64_decimal_limit_exact
         other => panic!("unexpected coarse answer at 0: {other:?}"),
     }
 }
+
+#[test]
+fn named_facts_give_each_line_one_fact_per_slot_its_parts_name_and_a_step_equals_a_projection() {
+    use crate::series::{Look, Named, part_key};
+    static COLLABORATION: Named = Named { from: 1 << 20, label: "Country collaboration", format: widget_core::Format::Percent2, decimals: 5 };
+    const LOOK: Look = Look { measure: "Average resistance", format: widget_core::Format::Percent2, decimals: 5, step: true, absent: NO_ROW };
+    let source_of = |last: i32| {
+        series_hours(0, last, |hour, out| {
+            out.lit();
+            out.set(part_key(3, 0), Stored::Value(4_000_000));
+            out.set(part_key(5, 0), Stored::Value(1_000_000));
+            out.set(part_key(3, COLLABORATION.from + 5), Stored::Value(if hour < 8 { 2_000_000 } else { 3_000_000 }));
+            if hour >= 10 {
+                out.set(part_key(3, COLLABORATION.from + 9), Stored::Value(500_000));
+            }
+        })
+    };
+    let state = labels(&[("KAA#3", Some("Kandor"), 4), ("KBB#5", Some("Brell"), 6), ("KCC#9", Some("Covet"), 8)]);
+    let reads = [crate::series::HOLDERS];
+    let sides = [crate::Side::Read(Arc::new(dataset::testing::holders_of(&state, 0)))];
+    let beside = crate::Beside::new(&reads, &sides);
+    let options = crate::Options::of(crate::series::OPTIONS, Vec::new()).unwrap();
+    let lines = || crate::series::Lines::part(&options, &beside, 0).with_named_facts(&COLLABORATION);
+    let facts = |model: &widget_time_chart::TimeChartModel, line: &str, hour: i32| model.fact_at(line, hour).into_iter().map(|(spec, value)| (spec.label.to_string(), value)).collect::<Vec<_>>();
+    let share = |units: i128| Value::known(Fixed::new(units, 5).unwrap());
+
+    let mut source = source_of(12);
+    let whole = Played::open(&mut source, 0, 9, 0);
+    let model = crate::series::chart(&LOOK, &lines(), &whole.slice(9), 9).unwrap();
+    let keys: Vec<String> = model.keys().map(|k| k.as_str().to_owned()).collect();
+    assert_eq!(keys, ["KAA", "KBB"], "a named part is never drawn as a line of its own");
+    assert_eq!(facts(&model, "KAA", 7), [("Country collaboration: Brell".to_owned(), share(2_000_000))], "a line's fact is named by the slot its part names, read at the hovered hour");
+    assert_eq!(facts(&model, "KAA", 9), [("Country collaboration: Brell".to_owned(), share(3_000_000))]);
+    assert!(facts(&model, "KBB", 9).is_empty(), "a line whose slot names nobody has no such fact");
+
+    let mut played = Played::open(&mut source, 0, 7, 0);
+    let mut stepped = crate::series::chart(&LOOK, &lines(), &played.slice(7), 7).unwrap();
+    let gains = played.extend(&mut source, 9);
+    crate::series::step(&LOOK, &lines(), &played.slice(9), &mut stepped, &gains, 9).unwrap();
+    assert_eq!(*stepped, *crate::series::chart(&LOOK, &lines(), &played.slice(9), 9).unwrap(), "stepping a named fact equals projecting it");
+    let gains = played.extend(&mut source, 12);
+    let refused = crate::series::step(&LOOK, &lines(), &played.slice(12), &mut stepped, &gains, 12).unwrap_err();
+    assert!(refused.contains("named fact enters"), "a newly named slot projects the chart again, so its fact keeps the projection's order: {refused}");
+    let again = crate::series::chart(&LOOK, &lines(), &played.slice(12), 12).unwrap();
+    assert_eq!(facts(&again, "KAA", 12), [("Country collaboration: Brell".to_owned(), share(3_000_000)), ("Country collaboration: Covet".to_owned(), share(500_000))]);
+}
