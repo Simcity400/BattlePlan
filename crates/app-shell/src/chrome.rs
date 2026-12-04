@@ -2517,6 +2517,7 @@ mod tests {
             map: None,
             map_refused: None,
             map_loading: false,
+            map_tile: None,
             grid_height: 0.0,
             semantics: &[],
             spots: &[],

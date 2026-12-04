@@ -519,7 +519,7 @@ fn rapid_map_option_writes_keep_each_other_and_the_header_and_map_hand_the_count
     let map = opened.iter().find_map(|e| match e { AppEffect::Map(MapSurface::Page, MapEffect::Create { token, .. }) => Some(*token), _ => None }).unwrap_or_else(|| panic!("{opened:?}"));
     app.step(AppEvent::Map(MapSurface::Page, MapEvent::Created { token: map }));
     let id = app.campaigns().shown().map(|(recording, _)| recording.id.clone()).expect("a shown campaign");
-    let generation = app.map(MapSurface::Page).unwrap().generation();
+    let generation = app.map().generation();
     let changed = |change| AppEvent::Map(MapSurface::Page, MapEvent::Changed { token: map, generation, change });
     let campaign_fog = |app: &App| app.notes().value().of(&id).and_then(|notes| notes.map.fog);
     assert_eq!(app.map_options(MapSurface::Page), ViewerOptions { fog: true, ..ViewerOptions::default() }, "a first map follows the player, with the fog of the settings");
@@ -544,7 +544,7 @@ fn rapid_map_option_writes_keep_each_other_and_the_header_and_map_hand_the_count
     assert_eq!(app.followed(role), Followed::Country { tag: "AAA", slot: 7 }, "the header follows the country observed on the map");
     assert!(app.step(changed(ViewerChange::Toggle(MapSetting::Fog))).applied());
     assert_eq!(app.map_options(MapSurface::Page), ViewerOptions { fog: true, ..handed }, "a second flip keeps the country, the mode and the echo");
-    let camera = app.map(MapSurface::Page).unwrap().camera().with_overlays(true);
+    let camera = app.map().camera().with_overlays(true);
     app.step(AppEvent::Map(MapSurface::Page, MapEvent::Camera(camera)));
     assert_eq!(app.step(changed(ViewerChange::Toggle(MapSetting::Fog))), Outcome::Ignored(Ignored::Stale), "a toggle the viewer sent before a camera change flips nothing");
     assert_eq!(campaign_fog(&app), Some(true));
