@@ -3342,6 +3342,7 @@ const SITES: &[(&str, &str, &str, &[&str])] = &[
     ("update_entry.rs", "draw", CHROME, &["warning_mark"]),
     ("update_entry.rs", "draw", PLATE, &["overlay_ink", "quiet_ink", "primary_ink"]),
     ("recording_diagnostics.rs", "rows", PANEL, &[]),
+    ("recording_diagnostics.rs", "list", PANEL, &[]),
     ("chrome.rs", "mute", CHROME, &[]),
     ("map_gear.rs", "gear", CHROME, &[]),
     ("map_gear.rs", "popover", PLATE, &[]),

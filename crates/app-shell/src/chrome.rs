@@ -1296,7 +1296,7 @@ fn find_campaigns(app: &App, search: &str, shelf: usize) -> app_state::library::
     let entries = app.library().entries();
     let labels = entry_labels(entries, library_folder(app));
     let library: Vec<_> = labels.iter().map(String::as_str).zip(entries.iter().map(|entry| entry.path.as_path())).collect();
-    app_state::library::find(search, &open, &library, app.library().settled(), shelf)
+    app_state::library::find(search, &open, &library, app.library().read_once(), shelf)
 }
 
 fn search_row(ui: &mut egui::Ui, kit: &Kit, search: &mut String) -> (bool, egui::Id) {
