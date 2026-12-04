@@ -510,7 +510,17 @@
    "dateChipPlate",
    "dateChipInk",
    "hoverChipPlate",
-   "hoverChipInk"
+   "hoverChipInk",
+   "monthBarRatio",
+   "monthBarMax",
+   "monthBarMin",
+   "monthPartialOpacity",
+   "monthFoldCount",
+   "monthFoldWidth",
+   "monthFoldMin",
+   "monthFoldRatio",
+   "monthLabelGap",
+   "monthHoverOpacity"
   ],
   "bars": [
    "padX",
@@ -649,7 +659,9 @@
    "rowRule",
    "grid",
    "netBaseline",
-   "pairedDivider"
+   "pairedDivider",
+   "infoHeight",
+   "infoFont"
   ],
   "breakdown": [
    "padX",

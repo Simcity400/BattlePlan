@@ -47,6 +47,9 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
         node = node.name(named.join(", "));
     }
     out.node(node);
+    if let (Some((rect, _)), Some(line)) = (&l.info, &spec.info) {
+        out.node(Node::new(Key::of(("bars", "info")), Role::Label, *rect).name(line.to_string()));
+    }
     let offset = l.rows_top - l.scroll;
     for p in &l.visible {
         let row_slot = out.moving(Moving { key: p.ids.slot, x: 0.0, y: p.top, offset, glide: true, axis: None, opacity: 1.0 });
@@ -115,6 +118,10 @@ fn chrome(model: &BarsModel, l: &BarsLayout, cx: &Ctx<'_>, out: &mut Out<BarTarg
                 }
             }
         }
+    }
+
+    if let Some((rect, text)) = &l.info {
+        out.b.text(Key::of(("bars", "info")), Point::new(rect.x0, baseline(rect.y0, rect.height(), text)), text, muted);
     }
 
     if let Some(ticks) = &l.ticks {

@@ -47,6 +47,7 @@ pub struct BarsSpec {
     pub unsplit: Option<Arc<str>>,
     pub empty: Option<Arc<str>>,
     pub warnings: Arc<[Arc<str>]>,
+    pub info: Option<Arc<str>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -460,6 +461,7 @@ impl BarsBuilder {
                 unsplit: None,
                 empty: None,
                 warnings: Arc::from([]),
+                info: None,
             },
             table: Table::new(columns),
             error: None,
@@ -693,6 +695,11 @@ impl BarsBuilder {
         self
     }
 
+    pub fn info(&mut self, line: &str) -> &mut Self {
+        self.spec.info = Some(line.into());
+        self
+    }
+
     pub fn caption(&mut self, caption: TextValue, right: Option<&str>) -> &mut Self {
         self.spec.caption = Some(caption);
         self.spec.caption_right = right.map(Into::into);
@@ -867,6 +874,7 @@ impl Codec for BarsSpec {
         w.opt(&self.unsplit, |w, s| w.str(s));
         w.opt(&self.empty, |w, s| w.str(s));
         w.list(&self.warnings, |w, s| w.str(s));
+        w.opt(&self.info, |w, s| w.str(s));
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -889,7 +897,8 @@ impl Codec for BarsSpec {
         let unsplit = r.opt(Reader::str)?;
         let empty = r.opt(Reader::str)?;
         let warnings = r.list(Reader::str)?.into();
-        Ok(BarsSpec { form, axis, scale_max, axis_format, unit, caption, caption_right, left_header, right_header, readout_header, ranks, top, followed, unranked, unsplit, empty, warnings })
+        let info = r.opt(Reader::str)?;
+        Ok(BarsSpec { form, axis, scale_max, axis_format, unit, caption, caption_right, left_header, right_header, readout_header, ranks, top, followed, unranked, unsplit, empty, warnings, info })
     }
 }
 
