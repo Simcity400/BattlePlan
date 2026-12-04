@@ -2866,8 +2866,10 @@ fn every_default_page_has_its_every_widget_test_and_the_pages_together_hold_ever
     let catalogue = app_shell::catalogue::build();
     let pages: Vec<&str> = catalogue.pages.iter().map(|page| page.id.0.as_str()).collect();
     assert_eq!(pages, EVERY_WIDGET_PAGES, "each default page has its own `every_widget_on!` test, in the catalogue's order");
-    let missing: Vec<String> = catalogue.views.iter().filter(|entry| !catalogue.pages.iter().any(|page| page.views.iter().any(|(view, _)| *view == entry.view))).map(|entry| format!("{}/{}", entry.view.kind, entry.view.view)).collect();
-    assert!(missing.is_empty(), "the default pages together hold every view of the catalogue: {missing:?} missing");
+    let missing: Vec<String> = catalogue.views.iter().filter(|entry| !entry.map && !catalogue.pages.iter().any(|page| page.views.iter().any(|(view, _)| *view == entry.view))).map(|entry| format!("{}/{}", entry.view.kind, entry.view.view)).collect();
+    assert!(missing.is_empty(), "the default pages together hold every view of the catalogue but the campaign map tile: {missing:?} missing");
+    let maps: Vec<String> = catalogue.views.iter().filter(|entry| entry.map).map(|entry| format!("{}/{}", entry.view.kind, entry.view.view)).collect();
+    assert_eq!(maps, ["map/default"], "the one view no default page holds is the campaign map tile, loaded only where the user places it");
 }
 
 fn prepared(run: &Run, recording: &str) -> Value {
