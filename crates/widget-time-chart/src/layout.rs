@@ -15,6 +15,7 @@ use crate::family::TimeChart;
 pub use crate::facts::{Piece, Raw, name_of, split, uneven};
 use crate::facts::{said_at, said_last};
 use crate::model::{Answer, Form, Interpolation, Role, Scale, Span, TimeChartModel, col};
+use crate::months::{self, MonthsPlace};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ChartTarget {
@@ -304,6 +305,7 @@ pub struct ChartLayout {
     pub thresholds: Vec<ThresholdPlace>,
     pub hover: Option<HoverPlace>,
     pub pointer: Option<f32>,
+    pub months: Option<MonthsPlace>,
     pub stamps: Stamps,
 }
 
@@ -321,6 +323,11 @@ impl ChartLayout {
     }
 
     pub fn hour_at(&self, x: f32) -> i32 {
+        if let Some(m) = &self.months
+            && let Some(s) = m.slot_at(x)
+        {
+            return m.hour_of(s);
+        }
         let at = if self.px_per_hour > 0.0 { self.window.0 + (x - self.plot.x0) / self.px_per_hour } else { self.window.1 };
         let at = at.round().clamp(0.0, (self.covered.saturating_sub(1)) as f32);
         self.origin.saturating_add(at as i32)
@@ -551,7 +558,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let mut labels: Vec<EndLabel> = Vec::new();
     let recency = st.end_label_recency_count as f32;
     let in_view = window.1 >= head;
-    if spec.end_labels && in_view {
+    if spec.end_labels && in_view && spec.months.is_none() {
         let bands = bands_at(model);
         for (i, k) in keys.iter().enumerate() {
             if model.role(k) == Role::Tail {
@@ -673,7 +680,33 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         let all = both(data_extent(model, glide, shift), next.and_then(|n| data_extent(n, window_next, shift)));
         (all, all)
     };
-    let (data, data_next) = measure(guess);
+    let month_colours: Vec<(Color, f32)> = if spec.months.is_some() {
+        keys.iter()
+            .map(|k| {
+                let (colour, _, opacity, _) = line_look(model, k, state, cx);
+                (colour, opacity)
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let mut month_before: Option<months::Before> = None;
+    let month_cols = spec.months.map(|_| {
+        let shown = months::months_shown(model, window);
+        let taken = prior.as_mut().and_then(|p| p.layout.months.take().map(|m| (m, p.extends, p.model.hour())));
+        let kept = taken.and_then(|(m, extends, hour)| {
+            let stamps = m.cols.iter().map(|c| (c.month, c.stamp)).collect();
+            let reuse = extends && m.colours == month_colours;
+            month_before = Some(months::Before { slots: m.slots, labels: m.labels, stamps });
+            reuse.then_some((m.cols, hour))
+        });
+        months::columns(model, shown, &month_colours, kept)
+    });
+    let month_extent = month_cols.as_deref().map(months::extent);
+    let (data, data_next) = match month_extent {
+        Some(e) => (e, e),
+        None => measure(guess),
+    };
     let log_asked = spec.log && spec.form == Form::Lines && spec.axis.full.is_none();
     let scale = if log_asked && data.is_some_and(|(lo, _)| lo > 0.0) { Scale::Log } else { Scale::Linear };
     let axis = match scale {
@@ -699,12 +732,13 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let right = (body.x1 - column).max(left + 1.0);
     let plot = Rect::new(left, top, right, bottom.max(top + 1.0));
     let px_per_hour = plot.width() / span;
+    let months = month_cols.map(|cols| months::place(model, cols, month_colours, &months::Room { plot, small }, month_before.take(), cx));
     let shift = shift_for(1.0 / px_per_hour.max(f32::MIN_POSITIVE)).max(floor);
     let union = |a: Option<(f64, f64)>, b: Option<(f64, f64)>| match (a, b) {
         (Some(a), Some(b)) => Some((a.0.min(b.0), a.1.max(b.1))),
         (a, b) => a.or(b),
     };
-    let (data, data_next) = if shift == guess {
+    let (data, data_next) = if shift == guess || month_extent.is_some() {
         (data, data_next)
     } else {
         let (d, n) = measure(shift);
@@ -834,6 +868,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let min_w = st.min_gap_width / px_per_hour.max(f32::MIN_POSITIVE);
     let gaps = gap_spans
         .into_iter()
+        .filter(|_| months.is_none())
         .filter_map(|g| {
             let a = off(g.first).max(window.0);
             let z = g.last.map_or(head, |l| off(l).min(head)) + 1.0;
@@ -850,7 +885,11 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         })
         .collect::<Vec<GapPlace>>();
     let (lo, hi) = (model.hour_of(window.0.max(0.0).floor() as u64), model.hour_of(window.1.max(0.0).ceil() as u64).min(model.hour()));
-    let unread = (!keys.is_empty() && gaps.is_empty() && !keys.iter().any(|k| model.shows(k, lo, hi))).then(|| {
+    let none_read = match &months {
+        Some(m) => !keys.is_empty() && !m.cols.iter().any(|c| c.read || c.dark.is_some()),
+        None => !keys.is_empty() && gaps.is_empty() && !keys.iter().any(|k| model.shows(k, lo, hi)),
+    };
+    let unread = none_read.then(|| {
         widget_core::missing::met(crate::facts::UNREAD, None, Some(model.hour()));
         prior.as_ref().and_then(|p| p.layout.unread.clone()).unwrap_or_else(|| cx.shape(widget_core::missing::DATA_MISSING, TypeRole::Micro, None))
     });
@@ -918,7 +957,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
 
     let axis_band = Rect::new(plot.x0, axis_top, plot.x1, body.y1);
     let tick_font = cx.ty(st.tick_font);
-    let fresh_ticks = time_ticks(model.origin().saturating_add(window.0.floor() as i32), model.origin().saturating_add(window.1.ceil() as i32), plot.width(), st);
+    let fresh_ticks = if months.is_some() { Vec::new() } else { time_ticks(model.origin().saturating_add(window.0.floor() as i32), model.origin().saturating_add(window.1.ceil() as i32), plot.width(), st) };
     let same_ticks = prior.as_ref().is_some_and(|p| p.layout.time_ticks.iter().map(|x| &x.0).eq(fresh_ticks.iter()));
     let time_ticks: Vec<(TimeTick, Option<ShapedText>)> = match prior.as_mut().filter(|_| same_ticks) {
         Some(p) => std::mem::take(&mut p.layout.time_ticks),
@@ -1071,8 +1110,12 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         log_refused,
         hover: None,
         pointer: state.pointer_x.filter(|_| state.pinned.is_none() && state.hover.is_some()),
+        months,
         stamps,
     };
+    if layout.months.is_some() {
+        layout.stamps.chunks.clear();
+    }
     let seams: Vec<u64> = layout.stamps.chunks.iter().map(|x| crate::marks::seam(model, &layout, x.0)).collect();
     for (x, seam) in layout.stamps.chunks.iter_mut().zip(seams) {
         x.3 = seam;
@@ -1082,7 +1125,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         }
     }
     let prior_chip = |p: &Prior<'_>| p.layout.playhead.clone();
-    layout.playhead = in_view.then(|| date_chip(model.hour(), plot.x1, &layout, prior.as_ref().and_then(prior_chip).as_ref(), cx));
+    layout.playhead = (in_view && layout.months.is_none()).then(|| date_chip(model.hour(), plot.x1, &layout, prior.as_ref().and_then(prior_chip).as_ref(), cx));
     layout.hover = hover(model, &layout, state, prior.as_ref().and_then(|p| p.layout.hover.as_ref()).and_then(|h| h.chip.as_ref()), cx);
     layout.hidden_ticks = hidden_ticks(&layout, st.date_chip_clear);
     if let Some(p) = &prior {
@@ -1101,6 +1144,11 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
 
 fn hover(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, prior: Option<&DateChip>, cx: &Ctx<'_>) -> Option<HoverPlace> {
     let hour = state.shown_hour()?;
+    if let Some(m) = &l.months {
+        let s = m.slot_of(hour)?;
+        let hour = m.hour_of(s);
+        return Some(HoverPlace { hour, at: model.offset(hour)? as f32, px: f32::midpoint(s.x0, s.x1), nearest: state.line.clone(), dots: Vec::new(), chip: None });
+    }
     let at = model.offset(hour)? as f32;
     if at < l.window.0 || at > l.window.1 || hour > model.hour() {
         return None;

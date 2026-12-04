@@ -1,10 +1,10 @@
 use dataset::rows::reason;
 use dataset::{ART, NAME, PAINT, State, TAG};
 use views::common::COUNTRIES;
-use views::table::{Shown, TableLook, table};
+use views::table::{Shown, TableLook, tipped};
 use views::{Beside, Family, OptionSpec, Options, Population, Program, Read, View};
 use widget_core::model::{Cell, Column, Table, Valid};
-use widget_core::{Direction, Fixed, Format, Value};
+use widget_core::{Direction, Fixed, Format, Text, TextValue, Value};
 use widget_table::TableModel;
 
 use crate::elections::ELECTIONS;
@@ -57,7 +57,8 @@ fn derive_row(last: &Value, next: &Value, hour: i32) -> (Value, Value) {
                 Value::NotRecorded(reason(NON_POSITIVE_SPAN))
             } else {
                 let span = next_hour - last_hour;
-                let elapsed = (i128::from(hour) - last_hour).clamp(0, span);
+                let day_start = i128::from(hour).div_euclid(HOURS_PER_DAY) * HOURS_PER_DAY;
+                let elapsed = (day_start - last_hour).clamp(0, span);
                 let hundredths = elapsed.saturating_mul(10_000) / span;
                 Value::known(Fixed::new(hundredths, 2).expect("scale 2 is within range"))
             }
@@ -66,11 +67,19 @@ fn derive_row(last: &Value, next: &Value, hour: i32) -> (Value, Value) {
     (term_value, days_value)
 }
 
+fn every(interval: &Value) -> TextValue {
+    match interval.exact().and_then(|months| i64::try_from(months.trunc()).ok()) {
+        Some(1) => Text::new("Every 1 month").map_or_else(|_| TextValue::NotRecorded(reason(ABSENT)), TextValue::Known),
+        Some(months) => Text::new(format!("Every {months} months")).map_or_else(|_| TextValue::NotRecorded(reason(ABSENT)), TextValue::Known),
+        None => TextValue::NotRecorded(interval.reason().cloned().unwrap_or_else(|| reason(ABSENT))),
+    }
+}
+
 fn elections_table(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
     let source = &state.table;
     let last_col = source.column("last").ok_or_else(|| MISSING.to_owned())?;
     let next_col = source.column("next").ok_or_else(|| MISSING.to_owned())?;
-    let (name_col, paint_col, art_col, tag_col) = (source.column(NAME.key), source.column(PAINT.key), source.column(ART.key), source.column(TAG.key));
+    let (name_col, paint_col, art_col, tag_col, interval_col) = (source.column(NAME.key), source.column(PAINT.key), source.column(ART.key), source.column(TAG.key), source.column("interval"));
     let mut derived = Table::new(vec![
         Column::new(NAME.key, NAME.label),
         Column::new(PAINT.key, PAINT.label),
@@ -79,6 +88,7 @@ fn elections_table(options: &Options, state: &State, population: &Population, _:
         Column::new("term", "Term served").format(Format::Progress),
         Column::new("days", "Days until").format(Format::Integer),
         Column::new("next", "Election"),
+        Column::new("interval", "Election interval"),
     ]);
     for i in 0..source.len() {
         let last = value_at(source, i, last_col);
@@ -92,11 +102,12 @@ fn elections_table(options: &Options, state: &State, population: &Population, _:
             Cell::Value(term),
             Cell::Value(days),
             Cell::Value(next),
+            Cell::Text(every(&interval_col.map_or_else(|| Value::NotRecorded(reason(MISSING)), |c| value_at(source, i, c)))),
         ];
         derived.push(source.rows()[i].key.clone(), cells).map_err(|e| format!("{e:?}"))?;
     }
     let state = State { table: derived, missing: state.missing.clone(), population: state.population.clone() };
-    table(&TABLE_LOOK, options, &state, population, hour)
+    tipped(&TABLE_LOOK, &["interval"], options, &state, population, hour)
 }
 
 pub static DEFAULT: View = View {

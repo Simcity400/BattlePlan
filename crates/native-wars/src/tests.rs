@@ -316,6 +316,10 @@ fn occupiers_average_resistance_per_holder_slot_hour_by_hour() {
     assert_eq!(at(16, 0), mean(0, 16));
     assert_eq!((part(91, 4, COMPLIED), part(12, 1, COMPLIED), part(22, 2, COMPLIED), part(30, 3, COMPLIED)), (compliance(4, 91), missing(crate::occupiers::COMPLIANCE_UNRECORDED), Held::Absent, Held::Absent), "each part has its own reading; no states or no row is absent for both");
     assert_eq!(part(61, 5, COMPLIED), compliance(5, 61));
+    let held = crate::occupiers::HELD;
+    assert_eq!((part(7, 0, held), part(7, 4, held)), (Held::Value(3), Held::Value(5)), "the third part is the number of states behind the averages");
+    assert_eq!(part(12, 1, held), missing(crate::occupiers::STATES_UNRECORDED), "a count not recorded is not recorded, never zero");
+    assert_eq!((part(22, 2, held), part(30, 3, held)), (Held::Absent, Held::Absent), "no states or no row is absent, as the averages are");
     let recorded = dataset::level::RECORDED;
     assert!(matches!(hours[&46].get(&recorded), Some(Held::Dark(Dark::Gap(_)))) && at(46, 0) == Held::Absent && part(46, 0, COMPLIED) == Held::Absent, "an hour no session recorded is a gap: {:?}", hours[&46]);
     assert!(matches!(hours[&101].get(&recorded), Some(Held::Dark(Dark::Blind(why))) if why.contains("ccupier totals")), "the hour is blind while OccupierTotals is not recorded, naming it: {:?}", hours[&101]);
@@ -341,7 +345,7 @@ fn occupiers_are_keyed_by_the_holder_slot_a_function_of_the_recording_and_pinned
     let registration = Registration::Stream(&crate::occupiers::DATASET);
     assert_eq!(stored(registration, Variant { ids: 7000, ..ORDINARY }), stored(registration, ORDINARY), "a line is keyed by its holder slot, so other ids on the same slots store the same bytes");
     assert_eq!(stored(registration, Variant { bare: true, ..ORDINARY }), stored(registration, ORDINARY), "an occupier with no occupied state stores what an occupier without a row stores");
-    pinned(registration, 2, "18783 bytes b6767a62cadd8cc9396ee929f7c38f4c0395cebf700456d661eb28c2756ccccf");
+    pinned(registration, 3, "21128 bytes ff20caa9246a3038d566df47ebe386ebe082be75888d089a16869a6c24708b89");
 }
 
 pub(crate) struct Hours {
@@ -381,6 +385,9 @@ fn three_occupiers(last: i32) -> Hours {
             out.set(key(5, RESISTED), Reading::Value(1_000_000));
             out.set(key(5, COMPLIED), Reading::Value(if hour < 8 { 9_000_000 } else { 8_000_000 }));
             out.set(key(9, RESISTED), Reading::Value(2_500_000));
+            out.set(key(3, crate::occupiers::HELD), Reading::Value(3));
+            out.set(key(5, crate::occupiers::HELD), Reading::Value(if hour < 9 { 2 } else { 4 }));
+            out.set(key(9, crate::occupiers::HELD), Reading::Value(1));
             if hour >= 6 {
                 out.set(key(9, COMPLIED), Reading::Missing(Arc::from(crate::occupiers::COMPLIANCE_UNRECORDED)));
             }
@@ -458,11 +465,42 @@ fn the_occupation_trend_names_its_lines_from_the_labels_and_shows_the_most_resis
     let name = model.name(&RowKey::new("KCC")).and_then(TextValue::text).map(|t| t.as_str().to_owned());
     assert_eq!(name.as_deref(), Some("Covet"), "a line is a country, named as itself");
     assert_eq!(measured(&model, "KAA", 10), Some(Fixed::new(4_250_000, 5).unwrap()), "the stored hundred-thousandths are read as percent");
+    let states = |model: &widget_time_chart::TimeChartModel, line: &str, hour: i32| model.fact_at(line, hour).into_iter().map(|(spec, value)| (spec.label.to_string(), value)).collect::<Vec<_>>();
+    assert_eq!(states(&model, "KAA", 10), [("States".to_owned(), widget_core::Value::known(Fixed::from(3)))], "a line's hover gives the number of states behind its average");
+    assert_eq!(states(&model, "KCC", 10), [("States".to_owned(), widget_core::Value::known(Fixed::from(1)))]);
     let complied = view.options([("top".to_owned(), OptionValue::Count(Some(2))), ("measure".to_owned(), OptionValue::Choice(Arc::from("compliance")))]).unwrap();
     let model = (stepping.project)(&complied, &slice, &views::Beside::new(view.beside(), &sides), 10).unwrap();
     let keys: Vec<String> = model.keys().map(|k| k.as_str().to_owned()).collect();
     assert_eq!(keys, ["KAA", "KBB"], "compliance draws the two occupiers with the most compliance; the one whose compliance is not recorded is not among them");
     assert_eq!(measured(&model, "KBB", 10), Some(Fixed::new(8_000_000, 5).unwrap()));
+    use widget_time_chart::Role;
+    let both = |rank: &str| view.options([("top".to_owned(), OptionValue::Count(Some(2))), ("measure".to_owned(), OptionValue::Choice(Arc::from("both"))), ("rank".to_owned(), OptionValue::Choice(Arc::from(rank)))]).unwrap();
+    let looks = |model: &widget_time_chart::TimeChartModel| model.keys().map(|k| (k.as_str().to_owned(), model.name(k).and_then(TextValue::text).map(|t| t.as_str().to_owned()), model.role(k))).collect::<Vec<_>>();
+    let line = |id: &str, name: &str, role: Role| (id.to_owned(), Some(name.to_owned()), role);
+    let paired = (stepping.project)(&both("resistance"), &slice, &views::Beside::new(view.beside(), &sides), 10).unwrap();
+    assert_eq!(
+        looks(&paired),
+        [line("KAA~part0", "Kandor", Role::Primary), line("KAA~part1", "Kandor · Average compliance", Role::Comparison), line("KCC~part0", "Covet", Role::Primary), line("KCC~part1", "Covet · Average compliance", Role::Comparison)],
+        "both measures draw each of the two most resisted occupiers twice: resistance, by which they are ranked, and compliance as its comparison"
+    );
+    assert_eq!(paired.paint(&RowKey::new("KAA~part0")), paired.paint(&RowKey::new("KAA~part1")), "a country's two lines share its colour");
+    assert_eq!(measured(&paired, "KAA~part1", 10), Some(Fixed::new(500_000, 5).unwrap()));
+    assert!(matches!(paired.answer(&RowKey::new("KCC~part1"), 10), Some(widget_time_chart::Answer::Listed { value: widget_core::Value::NotRecorded(_), .. })), "a compliance not recorded stays missing on its comparison line, never zero");
+    assert_eq!(states(&paired, "KAA~part0", 10), [("States".to_owned(), widget_core::Value::known(Fixed::from(3)))], "the number of states is given once, under the ranked line");
+    assert!(states(&paired, "KAA~part1", 10).is_empty());
+    let by_compliance = (stepping.project)(&both("compliance"), &slice, &views::Beside::new(view.beside(), &sides), 10).unwrap();
+    assert_eq!(
+        looks(&by_compliance),
+        [line("KAA~part0", "Kandor · Average resistance", Role::Comparison), line("KAA~part1", "Kandor", Role::Primary), line("KBB~part0", "Brell · Average resistance", Role::Comparison), line("KBB~part1", "Brell", Role::Primary)],
+        "ranking both by compliance draws the two occupiers with the most compliance, compliance as the ranked line"
+    );
+    let mut source = three_occupiers(12);
+    let mut played = played(&mut source, 7);
+    let beside = views::Beside::new(view.beside(), &sides);
+    let mut stepped = (stepping.project)(&both("resistance"), &played.slice(7), &beside, 7).unwrap();
+    let gains = played.extend(&mut source, 12);
+    (stepping.step)(&both("resistance"), &played.slice(12), &beside, &mut stepped, &gains, 12).unwrap();
+    assert_eq!(*stepped, *(stepping.project)(&both("resistance"), &played.slice(12), &beside, 12).unwrap(), "stepping both measures equals projecting them");
 }
 
 fn line(part: u32) -> String {
@@ -516,6 +554,8 @@ fn the_occupation_mix_draws_one_countrys_resistance_and_compliance_named_by_part
     (stepping.step)(&chosen, &played.slice(12), &beside, &mut stepped, &gains, 12).unwrap();
     assert_eq!(*stepped, *(stepping.project)(&chosen, &played.slice(12), &beside, 12).unwrap(), "stepping one country's parts equals projecting them");
     assert_eq!(measured(&stepped, &line(COMPLIED), 12), Some(Fixed::new(8_000_000, 5).unwrap()));
+    let states = |hour: i32| stepped.fact_at("", hour).into_iter().map(|(spec, value)| (spec.label.to_string(), value)).collect::<Vec<_>>();
+    assert_eq!((states(7), states(12)), (vec![("States".to_owned(), widget_core::Value::known(Fixed::from(2)))], vec![("States".to_owned(), widget_core::Value::known(Fixed::from(4)))]), "the chosen country's hover gives its number of states at the hovered hour, stepped as projected");
 }
 
 struct Played {

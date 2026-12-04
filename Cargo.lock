@@ -8922,6 +8922,7 @@ dependencies = [
  "engagement-fold",
  "engine-executable",
  "engine-native-land",
+ "engine-reference-values",
  "game-model",
  "proptest",
  "recorder-derive-framework",

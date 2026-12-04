@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Dataset, Facts, Fold, Hour, Instance, Names, Registration, State};
-use replay_data::rows::{CharacterRow, LeaderBattleTotalRow, TableId, TagNameRow, UnitLeaderRow, UnitLeaderTraitRow};
+use replay_data::rows::{CharacterRow, LeaderBattleTotalRow, LeaderTraitDateRow, TableId, TagNameRow, UnitLeaderRow, UnitLeaderTraitRow};
 use timeline::Span;
 use views::{OptionValue, Program, View};
 use widget_core::model::{Cell, RowKey};
@@ -132,6 +132,11 @@ fn leaders_campaign(hours: u32) -> Campaign {
         }
         traits.push(UnitLeaderTraitRow { leader_reference: handle(3), ordinal: 0, token: b"ztrait_delta".to_vec(), ..Default::default() });
         snapshot(synthetic, TableId::UnitLeaderTraits, &traits);
+        let mut dates = vec![LeaderTraitDateRow { leader: handle(1), token: 101, first_hour: 0, first_class: 0, gained_hour: None, spelling: b"ztrait_alpha".to_vec() }];
+        if h >= 30 {
+            dates.push(LeaderTraitDateRow { leader: handle(1), token: 102, first_hour: 30, first_class: 1, gained_hour: Some(30), spelling: b"ztrait_beta".to_vec() });
+        }
+        snapshot(synthetic, TableId::LeaderTraitDates, &dates);
         let battles = [LeaderBattleTotalRow { leader: handle(1), fought: h / 5, won: h / 10, lost: h / 20 }];
         snapshot(synthetic, TableId::LeaderBattleTotals, &battles);
     });
@@ -234,12 +239,12 @@ fn pinned(instance: &Instance, version: u32, digest: &str) {
 
 #[test]
 fn army_leaders_are_a_function_of_the_recording_and_pinned() {
-    pinned(&force("army"), 2, "6763 bytes d31a1b4439b65d0383a4b5a8b0acd5dd2fa39bb955ff26809f7d67661727baee");
+    pinned(&force("army"), 3, "7155 bytes 42c5c796c5186f8aea9bbec78f2fb1e54a0fe2c825399067a287b914eee3768d");
 }
 
 #[test]
 fn navy_leaders_are_a_function_of_the_recording_and_pinned() {
-    pinned(&force("navy"), 2, "3278 bytes 626109e5232b5bb50fa8767673438e531fa609e7199f64469c88b7dc17596748");
+    pinned(&force("navy"), 3, "3610 bytes 31b58e3510017085622116615a06f0a9eb577dac24fe5c56ebc660342d25ba1f");
 }
 
 fn program(view: &View) -> views::PerHour<widget_table::TableModel> {
@@ -255,6 +260,15 @@ fn the_generals_table_shows_commanders_with_their_trait_strip_sorted_by_skill() 
     let army = capture(&campaign, &LEADERS_SPY, &leaders::DATASET, &force("army"));
     let state = &army[&55];
     let view = &crate::generals::LAND;
+    let leaders = view.options.iter().find(|spec| spec.name == "leaders").expect("one view switches between generals and admirals");
+    assert_eq!(
+        (leaders.label, leaders.kind),
+        ("Leaders", views::OptionKind::Choice { choices: &[("army", "Generals"), ("navy", "Admirals")], default: "army" }),
+        "the old Leaders switch, Generals by default"
+    );
+    assert_eq!(view.sources(&view.options(Vec::new()).unwrap()).unwrap(), [force("army")]);
+    let admirals = view.options([("leaders".to_owned(), OptionValue::Choice(Arc::from("navy")))]).unwrap();
+    assert_eq!(view.sources(&admirals).unwrap(), [force("navy")], "Admirals reads the navy's commanders");
     let model = program(view)(&view.options(Vec::new()).unwrap(), state, &state.population, &views::Beside::NONE, 55).unwrap();
     let keys: Vec<&str> = model.columns().iter().map(|c| &*c.key).collect();
     assert_eq!(keys[1..], ["commander", "country", "skill", "attack", "defense", "third", "fourth", "traits", "won", "lost", "win-rate", "fought", "unresolved"]);
@@ -267,8 +281,28 @@ fn the_generals_table_shows_commanders_with_their_trait_strip_sorted_by_skill() 
         other => panic!("{key} is a figure: {other:?}"),
     };
     assert_eq!((figure("fought"), figure("unresolved")), (whole(11), whole(4)), "fought as recorded, and unresolved is fought less won and lost (11 - 5 - 2)");
-    let traits_tip = model.rows().info(first).tips.iter().find(|t| &*t.label == "Traits").expect("the row's hover names its traits");
-    assert!(matches!(&traits_tip.figure, widget_table::TipFigure::Text(TextValue::Known(t)) if t.as_str().starts_with("Alpha Knack")), "the hover lists the traits by their recorded names: {:?}", traits_tip.figure);
+    let date = |prefix: &str, hour: i32| format!("{prefix} {}", widget_core::date::format_date_time(hour));
+    let trait_tips: Vec<(String, Option<String>, bool, bool)> = model
+        .rows()
+        .info(first)
+        .tips
+        .iter()
+        .map(|t| match &t.figure {
+            widget_table::TipFigure::Text(text) => (t.label.to_string(), text.text().map(|n| n.as_str().to_owned()), t.indent, t.divider),
+            widget_table::TipFigure::Value(..) => (t.label.to_string(), None, t.indent, t.divider),
+        })
+        .collect();
+    assert_eq!(
+        trait_tips,
+        [
+            ("Alpha Knack".to_owned(), Some(date(crate::generals::HELD_BEFORE, 0)), true, true),
+            ("ztrait_beta".to_owned(), Some(date(crate::generals::GAINED, 30)), true, false),
+            ("ztrait_gamma".to_owned(), Some(crate::generals::UNDATED.to_owned()), true, false),
+        ],
+        "the hover lists each trait by its recorded name with when it was gained or first held"
+    );
+    let alpha = format!("{}/0", handle(1));
+    assert_eq!((cell(state, &alpha, "trait-date").value().and_then(Value::measured), cell(state, &alpha, "trait-gain").value().and_then(Value::measured)), (Some(Fixed::ZERO), Some(Fixed::ZERO)), "a trait held before its first sighting is dated at it");
     let skill = model.column("skill").unwrap();
     assert_eq!(model.spec().sort, Some((u16::try_from(skill).unwrap(), widget_core::Direction::Descending)), "sorted by skill, highest first");
     let one = model.rows().position(&RowKey::from(handle(1).to_string().as_str())).unwrap();

@@ -139,6 +139,8 @@ fn the_peace_deals_view_lists_settlements_newest_first_with_their_sides_terms_ga
     assert!(sides.contains("Qarn Union") && sides.contains("Bexmark"), "both sides named: {sides}");
     assert_eq!(model.spec().gaps.len(), 2);
     assert!(model.spec().end_note.as_deref().is_some_and(|n| n == "4 peace deals"), "{:?}", model.spec().end_note);
-    let chosen = DEFAULT.options([("country".to_owned(), views::OptionValue::Country(Some(Arc::from("KQC#3"))))]).unwrap();
-    assert_eq!(views::log::country(&PEACE_LOG, "country", &chosen, "country"), Some(Filter::one(COUNTRY as u8, 3)), "the view's country option is the store's filter");
+    let chosen = DEFAULT.options([("countries".to_owned(), views::OptionValue::Countries(vec![Arc::from("KQC#3"), Arc::from("KQA#1")]))]).unwrap();
+    assert_eq!(views::log::countries(&PEACE_LOG, "country", &chosen, "countries"), Some(Filter::new(COUNTRY as u8, [1, 3])), "the view's chosen countries are the store's filter");
+    let views::Program::Stamped(views::Stamped::Log(program)) = DEFAULT.program else { panic!("the peace deals view is a log") };
+    assert_eq!((program.filter)(&DEFAULT.options([]).unwrap()), None, "every peace deal until countries are chosen");
 }

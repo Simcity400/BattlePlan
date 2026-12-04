@@ -6,7 +6,7 @@ use dataset::art::{self, EquipmentIcon};
 use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, Sprite, TokenOf};
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Arg, Facts, Identities, Identity, NameSource, Names, Registration, State};
-use native_air::aces::{self, ACES, AIRCRAFT, AIRCRAFT_ART, COUNTRY, COUNTRY_TAG, KILLER, SINCE, STATUS, WING};
+use native_air::aces::{self, ACES, AIRCRAFT, AIRCRAFT_ART, COUNTRY, COUNTRY_TAG, KILLED_AT, KILLER, SINCE, STATUS, WING};
 use native_air::aces_view;
 use replay_data::rows::{
     AceDeath, AirAcePortraitInputs, AirAcePresentation, AirAceRow, AirWingRow, CountryAppearanceRow, CountryLinkRow, LexicalTokenRow, Recorded, TableId, TagNameRow, VariantDefinitionRow, WingEquipmentRow,
@@ -260,6 +260,8 @@ fn aces_dataset_tracks_wings_designs_first_seen_deaths_refusals_rekey_and_gap() 
     let h4 = &by_hour[&4];
     assert_eq!(cell(h4, "ace#102", STATUS.key), &Cell::Text(TextValue::Known(Text::new("Killed").unwrap())));
     assert_eq!(cell(h4, "ace#102", KILLER.key), &Cell::Text(TextValue::Known(Text::new("Vorr, Trell (Korrland)").unwrap())));
+    assert_eq!(cell(h4, "ace#102", KILLED_AT.key), &Cell::Value(Value::known(Fixed::from(4))), "killed at the first read that saw it dead after one that saw it alive");
+    assert_eq!(cell(h4, "ace#101", KILLED_AT.key), &Cell::Empty);
 
     let h5 = &by_hour[&5];
     assert_eq!(h5.missing, None);
@@ -277,10 +279,14 @@ fn aces_dataset_tracks_wings_designs_first_seen_deaths_refusals_rekey_and_gap() 
     assert_eq!(h9.missing, None);
     assert_eq!(cell(h9, "ace#101", COUNTRY_TAG.key), &Cell::Text(TextValue::Known(Text::new("QRR#0").unwrap())));
     assert_eq!(cell(h9, "ace#101", SINCE.key), &Cell::Value(Value::known(Fixed::from(0))));
+    assert_eq!(cell(h9, "ace#102", KILLER.key), &Cell::Text(TextValue::Known(Text::new("Vorr, Trell (Korrland)").unwrap())), "the killer country is the one that held its slot when the ace was killed, though Qorrland holds it now");
+    assert_eq!(cell(h9, "ace#102", KILLED_AT.key), &Cell::Value(Value::known(Fixed::from(4))));
 
     assert!(by_hour[&10].missing.is_some());
     let h11 = &by_hour[&11];
     assert_eq!(cell(h11, "ace#101", SINCE.key), &Cell::Value(Value::known(Fixed::from(11))));
+    assert!(matches!(cell(h11, "ace#102", KILLED_AT.key), Cell::Value(Value::NotRecorded(_))), "an ace first read already killed has no recorded hour of death");
+    assert_eq!(cell(h11, "ace#102", KILLER.key), &Cell::Text(TextValue::Known(Text::new("Vorr, Trell (Qorrland)").unwrap())), "and its killer country is named at that first read");
 }
 
 #[test]
@@ -315,6 +321,13 @@ fn aces_view_projects_columns_sorts_by_since_warns_and_filters_by_country() {
     for label in ["Aircraft", "Became an ace", "Status"] {
         assert!(tips.contains(&label), "the hover gives {label}: {tips:?}");
     }
+    let mennish = aces_view::DEFAULT.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("MNN")]))]).unwrap();
+    let killed = project(&mennish, h4, &h4.population, &Beside::NONE, 4).unwrap();
+    let lines: Vec<(String, Option<String>)> = killed.rows().info(0).tips.iter().map(|line| (line.label.to_string(), match &line.figure { widget_table::TipFigure::Text(text) => text.text().map(|t| t.as_str().to_owned()), widget_table::TipFigure::Value(..) => None })).collect();
+    let at = |label: &str| lines.iter().position(|(l, _)| l == label).unwrap_or_else(|| panic!("no {label} line: {lines:?}"));
+    assert_eq!(lines[at("Killed")].1.as_deref(), Some(widget_core::date::format_day(4).as_str()), "the hover dates the death");
+    assert_eq!(lines[at("Killed by")].1.as_deref(), Some("Vorr, Trell (Korrland)"));
+    assert!(at("Status") < at("Killed") && at("Killed") < at("Killed by"));
 }
 
 #[test]
@@ -325,5 +338,5 @@ fn aces_dataset_is_a_function_of_the_recording_and_pinned() {
     check_dataset(&campaign, reg, &instance, &[4, 9]).unwrap();
     bake::carried::check_dataset(&campaign, reg, &instance, &[4, 9]).unwrap();
     bake::shapes::property(&campaign, reg, &instance, 16).unwrap();
-    assert_pin(&campaign, reg, &instance, &[4, 9], 2, "5637 bytes bf2a6fdde6b197508ec0c1f0432dc02224f9ad92494166792c23346245c69fa5");
+    assert_pin(&campaign, reg, &instance, &[4, 9], 3, "5949 bytes 85b58316e18fe12b76732d401655de351180f644d72bd8086e86d5f638ddde4b");
 }

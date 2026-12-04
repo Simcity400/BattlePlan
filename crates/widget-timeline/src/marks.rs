@@ -113,7 +113,16 @@ pub fn marks(model: &TimelineModel, l: &TimelineLayout, _state: &TimelineState, 
             let edge = k("edge group", lane);
             out.group(edge, p.edge_stamp, |out| draw(out, edge.child("marks"), &p.edges, cx));
         }
+        for a in &p.arts {
+            out.project(Projection { key: a.key, x: Some(window), y: rows, point: Some(Tween::from(Point::new(a.at, 0.0))), fade: None, opacity: 1.0 });
+            let group = a.key.child("group");
+            out.group(group, a.stamp, |out| art(out, group.child("art"), a.rect, &a.art, cx.styles.timeline.icon_radius, cx));
+        }
     }
+    out.b.set_clip(plot_clip);
+    out.still();
+    let focus = Key::of(("timeline", "focus"));
+    out.group(focus, l.focus.stamp, |out| draw(out, focus.child("marks"), &l.focus.marks, cx));
     out.b.set_clip(axis_clip);
     out.b.select_slot(window_key());
     let gaps = Key::of(("timeline", "gaps"));

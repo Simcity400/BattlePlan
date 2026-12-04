@@ -22,6 +22,8 @@ pub const IDEAS_CHOOSE: &str = "Choose a country to see its laws, advisors and o
 pub const NO_SPIRITS: &str = "No national spirits recorded yet.";
 pub const NO_ACTIVE_SPIRITS: &str = "No active national spirits at this date.";
 pub const NO_IDEAS: &str = "No political-screen idea slots defined in this recording.";
+pub const NOT_HELD: &str = "Not held";
+pub const EMPTY: &str = "Empty";
 const NOT_HISTORY: &str = "This timeline reads a history window, and its source answered another kind";
 const NO_HOLDERS: &str = "This timeline reads no holder history (world.holders), so the chosen country cannot be followed through its slots.";
 const UNREASONED: &str = "The recording gives no reason.";
@@ -33,6 +35,8 @@ pub const ENDED: OptionSpec = OptionSpec {
     label: "Ended spirits",
     kind: OptionKind::Choice { choices: &[("shown", "Shown"), ("hidden", "Hidden")], default: "shown" },
 };
+
+pub const ICONS: OptionSpec = OptionSpec { name: "iconsOnBars", label: "Icons on bars", kind: OptionKind::Toggle { default: true } };
 
 fn first_category(_country: &str, state: &State) -> Result<views::Followed<String>, String> {
     let mut best: Option<(i64, usize, &str)> = None;
@@ -69,10 +73,10 @@ pub const CATEGORY: OptionSpec = OptionSpec {
     kind: OptionKind::Row(&CATEGORY_CHOICES),
 };
 
-const SPIRIT_OPTIONS: &[OptionSpec] = &[COUNTRY, ENDED];
+const SPIRIT_OPTIONS: &[OptionSpec] = &[COUNTRY, ENDED, ICONS];
 const SPIRIT_READS: &[Read] = &[Read { dataset: &IDEAS, params: &[] }, HOLDERS, Read { dataset: &NAMES, params: &[] }];
 
-const IDEA_OPTIONS: &[OptionSpec] = &[COUNTRY, CATEGORY];
+const IDEA_OPTIONS: &[OptionSpec] = &[COUNTRY, CATEGORY, ICONS];
 const IDEA_READS: &[Read] = &[Read { dataset: &IDEAS, params: &[] }, HOLDERS, Read { dataset: &NAMES, params: &[] }, Read { dataset: &CATEGORIES, params: &[] }];
 
 fn reason(text: &str) -> Reason {
@@ -320,7 +324,7 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32, sho
         Shown::Spirits => {
             let show_ended = options.choice(ENDED.name) != "hidden";
             let had_any = !held.is_empty();
-            let count = spirit_lanes(&mut b, &names, tag, held, show_ended);
+            let count = spirit_lanes(&mut b, &names, tag, held, show_ended, options.toggle(ICONS.name));
             if count == 0 {
                 let sentence = if had_any { NO_ACTIVE_SPIRITS } else { NO_SPIRITS };
                 b.empty(Text::new(sentence).map_err(|e| e.to_string())?);
@@ -328,7 +332,7 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32, sho
         }
         Shown::Slotted => {
             let picked = views::choices::one(options, beside, &CATEGORY)?;
-            let count = slot_lanes(&mut b, &names, tag, &picked, held, dark_now);
+            let count = slot_lanes(&mut b, &names, tag, &picked, held, dark_now, options.toggle(ICONS.name));
             if count == 0 {
                 b.empty(Text::new(NO_IDEAS).map_err(|e| e.to_string())?);
             }
@@ -337,11 +341,14 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32, sho
     b.build().map_err(|e| e.to_string())
 }
 
-fn add_run(b: &mut TimelineBuilder, lane: &str, h: &Held, label: TextValue, paint: Option<Paint>) {
+fn add_run(b: &mut TimelineBuilder, lane: &str, h: &Held, label: TextValue, paint: Option<Paint>, icon: Option<Art>) {
     let mut r = if h.end.is_some_and(|e| e == h.start) { b.event(lane, &h.id, h.start) } else { b.run(lane, &h.id, h.start, h.end) };
     r = r.label(label).since(h.since).until(h.until);
     if let Some(paint) = paint {
         r = r.paint(paint);
+    }
+    if let Some(icon) = icon {
+        r = r.icon(icon);
     }
     let _ = r;
 }
@@ -363,7 +370,7 @@ fn spirit_sub(kind: TextValue, runs: &[Held]) -> TextValue {
     }
 }
 
-fn spirit_lanes(b: &mut TimelineBuilder, names: &Names<'_>, tag: &str, held: Vec<Held>, show_ended: bool) -> usize {
+fn spirit_lanes(b: &mut TimelineBuilder, names: &Names<'_>, tag: &str, held: Vec<Held>, show_ended: bool, icons: bool) -> usize {
     let mut lanes: BTreeMap<u32, Vec<Held>> = BTreeMap::new();
     let mut order: Vec<u32> = Vec::new();
     for h in held {
@@ -382,13 +389,14 @@ fn spirit_lanes(b: &mut TimelineBuilder, names: &Names<'_>, tag: &str, held: Vec
         let key = format!("idea:{idea}");
         let name = names.text(tag, idea, None, NAME_AT);
         let kind = names.text(tag, idea, None, KIND_AT);
-        let mut lane = b.lane(&key, name.clone()).sub(spirit_sub(kind, runs));
-        if let Some(art) = names.art(tag, idea, None) {
-            lane = lane.icon(art);
+        let art = names.art(tag, idea, None);
+        let mut lane = b.lane(&key, name.clone()).sub(spirit_sub(kind, runs)).blank(known_text(NOT_HELD));
+        if let Some(art) = &art {
+            lane = lane.icon(art.clone());
         }
         let _ = lane;
         for h in runs {
-            add_run(b, &key, h, name.clone(), None);
+            add_run(b, &key, h, name.clone(), None, art.clone().filter(|_| icons));
         }
         shown += 1;
     }
@@ -436,7 +444,7 @@ fn category_slots(picked: &views::choices::Picked<'_>) -> Vec<CategorySlot> {
     slots
 }
 
-fn slot_lanes(b: &mut TimelineBuilder, names: &Names<'_>, tag: &str, picked: &views::choices::Picked<'_>, held: Vec<Held>, dark_now: bool) -> usize {
+fn slot_lanes(b: &mut TimelineBuilder, names: &Names<'_>, tag: &str, picked: &views::choices::Picked<'_>, held: Vec<Held>, dark_now: bool, icons: bool) -> usize {
     let slots = category_slots(picked);
     if slots.is_empty() {
         return 0;
@@ -472,7 +480,7 @@ fn slot_lanes(b: &mut TimelineBuilder, names: &Names<'_>, tag: &str, picked: &vi
         }
         for (n, (_, _, seat_runs)) in seats.into_iter().enumerate() {
             let key = format!("slot:{}/{}#{n}", picked.key, slot.token);
-            let mut lane = b.lane(&key, slot.name.clone()).within(&group);
+            let mut lane = b.lane(&key, slot.name.clone()).within(&group).blank(known_text(EMPTY));
             if let Some(current) = seat_runs.last().filter(|h| h.end.is_none()) {
                 lane = lane.sub(names.text(tag, current.idea, current.character, NAME_AT));
                 if let Some(art) = names.art(tag, current.idea, current.character) {
@@ -481,11 +489,11 @@ fn slot_lanes(b: &mut TimelineBuilder, names: &Names<'_>, tag: &str, picked: &vi
             } else if dark_now {
                 lane = lane.sub(TextValue::NotRecorded(reason("Not recorded at this date")));
             } else {
-                lane = lane.sub(known_text("Empty"));
+                lane = lane.sub(known_text(EMPTY));
             }
             let _ = lane;
             for h in &seat_runs {
-                add_run(b, &key, h, names.text(tag, h.idea, h.character, NAME_AT), Some(paint));
+                add_run(b, &key, h, names.text(tag, h.idea, h.character, NAME_AT), Some(paint), names.art(tag, h.idea, h.character).filter(|_| icons));
             }
             total_lanes += 1;
         }

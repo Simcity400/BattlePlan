@@ -28,12 +28,14 @@ impl Dataset for ElectionsByCountry {
         }
         let last_col = rows.at("last");
         let next_col = rows.at("next");
+        let interval_col = rows.at("interval");
         for entry in &reply.rows {
             let slot = entry.key.parse::<u32>().ok();
             let cells = rows.row(&entry.tag, slot);
             cells[last_col] = count(entry.last.map(i64::from), Some(LAST_NEEDS_CACHE), None);
             let next_missing = if entry.last.is_none() { CACHE_NOT_RECORDED } else { INTERVAL_NOT_RECORDED };
             cells[next_col] = count(entry.next.map(i64::from), Some(next_missing), None);
+            cells[interval_col] = count(entry.interval.map(i64::from), Some(INTERVAL_NOT_RECORDED), None);
         }
         State::new(rows.finish())
     }

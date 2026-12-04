@@ -372,6 +372,11 @@ fn the_wars_timeline_shows_each_war_with_its_sides_outcome_and_capitulations_and
     let member = wars.runs.row(&run_key("war:10.0:1:c:Y02", "10@1")).expect("the defender's run");
     assert_eq!(member.cells[R::Label.at()].text().and_then(TextValue::text).map(|t| t.as_str()), Some("Defender"));
     assert!(wars.lanes.position(&RowKey::from("war:10.0:against")).is_some(), "the sides are split by a heading");
+    let at = |model: &TimelineModel, key: &str| model.lanes.position(&RowKey::from(key)).unwrap_or_else(|| panic!("{key} has a lane"));
+    assert!(at(&wars, "war:10.0:0:c:Y00") < at(&wars, "war:10.0:0:c:Y04"), "with no country chosen the side's first and named member leads it");
+    let viewed = project(&GANTT, vec![("country".to_owned(), OptionValue::Country(Some(Arc::from("Y04"))))]);
+    assert!(at(&viewed, "war:10.0:0:c:Y04") < at(&viewed, "war:10.0:0:c:Y00"), "the chosen country leads its side in each war it fights");
+    assert_eq!(lane_text(&viewed, "war:30.0", L::Pair), lane_text(&wars, "war:30.0", L::Pair), "a war without the chosen country keeps its leads");
 
     let countries = project(&COUNTRIES, Vec::new());
     assert_eq!(lane_text(&countries, "country:c:Y00", L::Sub).as_deref(), Some("1 war ongoing"));

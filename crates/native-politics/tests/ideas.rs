@@ -541,6 +541,11 @@ fn spirit_history_follows_the_chosen_country_through_its_slot_and_names_ended_sp
     assert_eq!(rain_runs.len(), 1, "the new holder's rain spirit in the same slot is not the chosen country's");
     assert_eq!(rain_runs[0].cells[R::End.at()], Cell::Int(4), "the spirit ended when it was no longer held");
     assert_eq!(rain_runs[0].cells[R::Since.at()], Cell::Int(widget_timeline::tag(widget_timeline::SINCES, &Since::HeldBefore)));
+    assert_eq!(rain_runs[0].cells[R::Icon.at()], Cell::Art(dataset::art::sprite("GFX_idea_synth_rain", "Rain Spirit")), "the spirit's icon is drawn on its bar by default");
+    let (bare, ..) = timeline(&campaign, &SPIRIT_HISTORY, "KRR", [("iconsOnBars".to_owned(), OptionValue::Toggle(false))], 13);
+    assert!(bare.runs.rows().all(|row| row.cells[R::Icon.at()] == Cell::Empty), "Icons on bars switched off leaves the bars plain");
+    assert_eq!(lane_cell(&bare, &rain, L::Icon), lane_cell(&model, &rain, L::Icon), "and keeps the lane's icon");
+    assert_eq!(words(lane_cell(&model, &rain, L::Blank)).as_deref(), Some(native_politics::idea_timelines::NOT_HELD), "an hour with no holding of the spirit answers Not held; an unrecorded one is a recording gap");
     let (resumed, ..) = timeline(&campaign, &SPIRIT_HISTORY, "KRR", [], 11);
     let mill_sub = words(lane_cell(&resumed, &mill, L::Sub));
     assert!(mill_sub.as_deref().is_some_and(|s| s.starts_with("First seen") && s.ends_with("after a gap")), "a spirit first read after the session gap inside the recording says so, not \"Active since\": {mill_sub:?}");
@@ -572,6 +577,7 @@ fn idea_timeline_groups_laws_advisors_and_slotted_ideas_by_category_and_slot() {
     assert_eq!(lane_cell(&default_cat, "slot:synth_cat_laws/synth_slot_ledger#0", L::Icon), &Cell::Art(dataset::art::sprite("GFX_idea_synth_law_open", "Open Ledger")));
     assert_eq!(lane_name(&default_cat, "slot:synth_cat_laws/synth_slot_trade#0").as_deref(), Some("Trade"), "an unheld slot still has its empty seat lane");
     assert_eq!(words(lane_cell(&default_cat, "slot:synth_cat_laws/synth_slot_trade#0", L::Sub)).as_deref(), Some("Empty"));
+    assert_eq!(words(lane_cell(&default_cat, "slot:synth_cat_laws/synth_slot_ledger#0", L::Blank)).as_deref(), Some(native_politics::idea_timelines::EMPTY), "a seat's hour with no holder answers Empty");
     let law = default_cat.runs.rows().find(|row| row.cells[R::Lane.at()] == Cell::Key(RowKey::from("slot:synth_cat_laws/synth_slot_ledger#0"))).expect("the law's run");
     assert_eq!(words(&law.cells[R::Label.at()]).as_deref(), Some("Open Ledger"));
 
@@ -588,6 +594,8 @@ fn idea_timeline_groups_laws_advisors_and_slotted_ideas_by_category_and_slot() {
     let advisor = council.runs.rows().find(|row| row.cells[R::Lane.at()] == Cell::Key(RowKey::from("slot:synth_cat_council/synth_seat_civic#0"))).expect("the advisor's run");
     assert_eq!(advisor.cells[R::Start.at()], Cell::Int(2));
     assert_eq!(words(&advisor.cells[R::Label.at()]).as_deref(), Some("Kestrel Vance"));
+    assert_eq!(advisor.cells[R::Icon.at()], Cell::Art(dataset::art::portrait(1, "gfx/leaders/KRR/kestrel_small.dds", "Kestrel Vance")), "the holder's own art is on the bar");
+    assert_eq!(law.cells[R::Icon.at()], Cell::Art(dataset::art::sprite("GFX_idea_synth_law_open", "Open Ledger")));
     assert!(council.lanes.rows().iter().all(|row| !row.key.as_str().contains("idea:")), "spirits are not in the idea timeline");
 }
 

@@ -75,9 +75,72 @@ pub fn first_hour_of_month(year: i32, month: u8) -> Option<i32> {
     })
 }
 
+pub fn month_index(engine_hour: i32) -> i32 {
+    let days = (i64::from(engine_hour) - i64::from(HOUR_EPOCH)).div_euclid(i64::from(HOURS_PER_DAY));
+    let year = days.div_euclid(i64::from(DAYS_PER_YEAR));
+    let mut day = days.rem_euclid(i64::from(DAYS_PER_YEAR));
+    let mut month = 0;
+    while month < 11 && day >= i64::from(MONTH_LENGTHS[month]) {
+        day -= i64::from(MONTH_LENGTHS[month]);
+        month += 1;
+    }
+    i32::try_from(year * 12 + month as i64).unwrap_or(if year < 0 { i32::MIN } else { i32::MAX })
+}
+
+pub fn month_first_hour(index: i32) -> i32 {
+    let (year, month) = (i64::from(index).div_euclid(12), index.rem_euclid(12) as usize);
+    let before: i64 = MONTH_LENGTHS[..month].iter().map(|&d| i64::from(d)).sum();
+    let hour = i64::from(HOUR_EPOCH) + (year * i64::from(DAYS_PER_YEAR) + before) * i64::from(HOURS_PER_DAY);
+    i32::try_from(hour).unwrap_or(if hour < 0 { i32::MIN } else { i32::MAX })
+}
+
+pub fn month_last_hour(index: i32) -> i32 {
+    month_first_hour(index.saturating_add(1)).saturating_sub(1)
+}
+
+pub fn month_year(index: i32) -> (i32, u8) {
+    (index.div_euclid(12), index.rem_euclid(12) as u8 + 1)
+}
+
+pub fn month_name(month: u8) -> &'static str {
+    MONTH_NAMES.get(usize::from(month).wrapping_sub(1)).copied().unwrap_or_default()
+}
+
+pub fn month_abbreviation(month: u8) -> &'static str {
+    month_name(month).get(..3).unwrap_or_default()
+}
+
+pub fn opens_quarter(month: u8) -> bool {
+    matches!(month, 1 | 4 | 7 | 10)
+}
+
+pub fn year_in_century(year: i32) -> i32 {
+    year.rem_euclid(100)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn months_follow_the_game_calendar_of_365_days_with_no_leap_day() {
+        let at = |year: i32, month: u8, day: u8, hour: u8| engine_hour(GameDate { year, month, day, hour }).unwrap();
+        let feb_1940 = month_index(at(1940, 2, 1, 1));
+        assert_eq!(month_year(feb_1940), (1940, 2));
+        assert_eq!(month_first_hour(feb_1940), at(1940, 2, 1, 1));
+        assert_eq!(month_last_hour(feb_1940), at(1940, 2, 28, 24), "1940 is a leap year on the system calendar, but the game's February ends on the 28th");
+        assert_eq!(month_index(at(1940, 2, 28, 24)), feb_1940);
+        assert_eq!(month_index(at(1940, 3, 1, 1)), feb_1940 + 1, "the hour after the 28th of February is in March");
+        for (year, month, last) in [(1936, 1, 31), (1936, 4, 30), (1939, 12, 31), (1944, 2, 28)] {
+            let index = month_index(at(year, month, 15, 12));
+            assert_eq!(month_year(index), (year, month));
+            assert_eq!((month_first_hour(index), month_last_hour(index)), (at(year, month, 1, 1), at(year, month, last, 24)), "{year}-{month}");
+            assert_eq!(month_index(month_last_hour(index) + 1), index + 1, "{year}-{month} ends where the next month begins");
+        }
+        assert_eq!(month_year(month_index(at(1939, 12, 31, 24)) + 1), (1940, 1), "December is followed by the next year's January");
+        assert_eq!(month_index(HOUR_EPOCH - 1), -1, "an hour before the calendar's first day is in the month before it");
+        assert_eq!(month_first_hour(-1), HOUR_EPOCH - 31 * HOURS_PER_DAY);
+    }
 
     #[test]
     fn hours_and_dates_convert_both_ways() {

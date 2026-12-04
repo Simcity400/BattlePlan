@@ -6,7 +6,7 @@ use widget_core::model::{Cell, Table, Valid};
 use widget_core::{Direction, Reason, Text, TextValue, Value};
 use widget_table::{TableBuilder, TableModel, TipLine, Who};
 
-use crate::aces::{ACES, AIRCRAFT, CALLSIGN, COUNTRY, COUNTRY_TAG, FLAG, KILLER, NO_WING, SINCE, STATUS, WING};
+use crate::aces::{ACES, AIRCRAFT, CALLSIGN, COUNTRY, COUNTRY_TAG, FLAG, KILLED_AT, KILLER, NO_WING, SINCE, STATUS, WING};
 
 const OPTIONS: &[OptionSpec] = &[COUNTRIES];
 const READS: &[Read] = &[Read { dataset: &ACES, params: &[] }];
@@ -49,7 +49,7 @@ fn tag_of(t: &Table, row: usize, column: usize) -> Option<&str> {
 pub fn aces_table(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
     let t = &state.table;
     let at = |key: &str| t.column(key).ok_or_else(|| MISSING.to_owned());
-    let [name, art, callsign, country, country_tag, flag, wing, aircraft, since, status, killer] = [
+    let [name, art, callsign, country, country_tag, flag, wing, aircraft, since, status, killed, killer] = [
         dataset::NAME.key,
         dataset::ART.key,
         CALLSIGN.key,
@@ -60,11 +60,12 @@ pub fn aces_table(options: &Options, state: &State, population: &Population, _: 
         AIRCRAFT.key,
         SINCE.key,
         STATUS.key,
+        KILLED_AT.key,
         KILLER.key,
     ]
     .map(at);
-    let (name, art, callsign, country, country_tag, flag, wing, aircraft, since, status, killer) =
-        (name?, art?, callsign?, country?, country_tag?, flag?, wing?, aircraft?, since?, status?, killer?);
+    let (name, art, callsign, country, country_tag, flag, wing, aircraft, since, status, killed, killer) =
+        (name?, art?, callsign?, country?, country_tag?, flag?, wing?, aircraft?, since?, status?, killed?, killer?);
 
     let mut b = TableBuilder::new(hour);
     let ace_col = b.who("ace", "Ace").pinned().id();
@@ -113,12 +114,15 @@ pub fn aces_table(options: &Options, state: &State, population: &Population, _: 
             tips.push(TipLine::text("Nickname", known(&nickname)));
         }
         tips.push(TipLine::text("Aircraft", planes));
-        let became = match since_val.measured().and_then(|hour| i32::try_from(hour.trunc()).ok()) {
+        let day = |value: Option<&Value>| match value.and_then(Value::measured).and_then(|hour| i32::try_from(hour.trunc()).ok()) {
             Some(hour) => known(&format_day(hour)),
-            None => TextValue::NotRecorded(reason(ABSENT)),
+            None => TextValue::NotRecorded(value.and_then(Value::reason).cloned().unwrap_or_else(|| reason(ABSENT))),
         };
-        tips.push(TipLine::text("Became an ace", became).divider());
+        tips.push(TipLine::text("Became an ace", day(Some(&since_val))).divider());
         tips.push(TipLine::text("Status", text_cell(t, row, status)));
+        if let Cell::Value(died) = t.cell(row, killed) {
+            tips.push(TipLine::text("Killed", day(Some(died))));
+        }
         if let Cell::Text(killer) = t.cell(row, killer) {
             tips.push(TipLine::text("Killed by", killer.clone()));
         }

@@ -11,27 +11,8 @@ use widget_core::{Fixed, Format, NumberFormat, Text, TextValue, Value};
 use crate::choices::{PICKED_REGIONS, STRATEGIC_REGIONS, picked};
 use crate::superiority_region::region_label;
 use crate::statistics::{CHANNEL_COLS, COL_NAME, COL_REGION, COL_VIEWER, STAT_MISSING, STATISTICS};
-
-pub const CHANNEL_CHOICES: &[(&str, &str)] = &[
-    ("0", "Buildings bombed"),
-    ("1", "Troops bombed"),
-    ("2", "Ships bombed"),
-    ("3", "Fighters lost"),
-    ("4", "Bombers lost"),
-    ("5", "Close air support lost"),
-    ("6", "Transports lost"),
-    ("7", "Trains lost"),
-    ("8", "Trucks lost"),
-    ("9", "Railway guns lost"),
-    ("10", "Bombers disrupted"),
-    ("11", "Missiles lost"),
-];
-
-pub const CHANNEL: OptionSpec = OptionSpec {
-    name: "channel",
-    label: "Statistic",
-    kind: OptionKind::Choice { choices: CHANNEL_CHOICES, default: "3" },
-};
+use crate::statistic_channels::{CHANNEL, CHANNELS};
+use crate::theatres::{THEATRE_REGIONS, THEATRES, THEATRES_OPTION, regions_of_chosen};
 
 pub const TOP_REGIONS: OptionSpec = OptionSpec {
     name: "top",
@@ -45,8 +26,15 @@ pub const RATIO: OptionSpec = OptionSpec {
     kind: OptionKind::Toggle { default: true },
 };
 
-pub const READS: &[Read] = &[Read { dataset: &STATISTICS, params: &[] }, LABELS, Read { dataset: &STRATEGIC_REGIONS, params: &[] }];
-pub const OPTIONS: &[OptionSpec] = &[COUNTRY, CHANNEL, PICKED_REGIONS, TOP_REGIONS, RATIO];
+pub const READS: &[Read] = &[
+    Read { dataset: &STATISTICS, params: &[] },
+    LABELS,
+    Read { dataset: &STRATEGIC_REGIONS, params: &[] },
+    Read { dataset: &THEATRES, params: &[] },
+    Read { dataset: &THEATRE_REGIONS, params: &[] },
+    Read { dataset: &CHANNELS, params: &[] },
+];
+pub const OPTIONS: &[OptionSpec] = &[COUNTRY, CHANNEL, PICKED_REGIONS, THEATRES_OPTION, TOP_REGIONS, RATIO];
 const NO_ROW: &str = "air.statistics holds no reading for this country in this region at this hour";
 pub const CHOOSE_PROMPT: &str = "Choose a country to see its air statistics";
 pub const NO_COUNTRIES_READ: &str = "This view reads no country names (world.countries), so the chosen country cannot be resolved.";
@@ -130,12 +118,8 @@ pub fn project(options: &Options, state: &State, population: &Population, beside
         return Err(why.to_string());
     }
     let viewer = resolve_viewer(options, beside)?;
-    let pair: usize = options
-        .choice(CHANNEL.name)
-        .parse::<usize>()
-        .ok()
-        .filter(|&p| p < PAIRS)
-        .ok_or_else(|| format!("Unknown air statistics channel {:?}", options.choice(CHANNEL.name)))?;
+    let picked_channel = views::choices::one(options, beside, &CHANNEL)?;
+    let pair: usize = picked_channel.key.parse::<usize>().ok().filter(|&p| p < PAIRS).ok_or_else(|| format!("Unknown air statistics channel {:?}", picked_channel.key))?;
     let col = |name: &str| state.table.column(name).ok_or_else(|| format!("air.statistics is missing column {name}"));
     let viewer_col = col(COL_VIEWER)?;
     let region_col = col(COL_REGION)?;
@@ -159,6 +143,9 @@ pub fn project(options: &Options, state: &State, population: &Population, beside
         entries.push(Entry { region, name, activity, ours, enemy });
     }
     let chosen = picked(options);
+    if let Some(within) = regions_of_chosen(options, beside)? {
+        entries.retain(|entry| within.contains(&entry.region));
+    }
     if !chosen.is_empty() {
         entries.retain(|entry| chosen.contains(&entry.region));
         for &region in &chosen {

@@ -1,7 +1,7 @@
 use dataset::log::Filter;
 use dataset::log_read::Page;
 use dataset::rows::reason;
-use views::common::COUNTRY;
+use views::common::COUNTRIES;
 use views::log::LogProgram;
 use views::{Beside, Family, Options, Program, Read, View};
 use widget_core::TextValue;
@@ -14,7 +14,7 @@ pub const EMPTY: &str = "No peace deals match these settings.";
 const NOT_TEXT: &str = "The log holds no text here";
 
 fn filter(options: &Options) -> Option<Filter> {
-    views::log::country(&PEACE_LOG, "country", options, COUNTRY.name)
+    views::log::countries(&PEACE_LOG, "country", options, COUNTRIES.name)
 }
 
 fn text(cell: &Cell) -> TextValue {
@@ -89,7 +89,7 @@ pub static DEFAULT: View = View {
     label: "Table",
     family: Family::Table,
     reads: &[Read { dataset: &PEACE_LOG, params: &[] }],
-    options: &[COUNTRY],
+    options: &[COUNTRIES],
     choose: None,
     program: Program::Stamped(views::Stamped::Log(LogProgram { project: peace_table, filter })),
 };

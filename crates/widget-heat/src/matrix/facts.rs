@@ -7,7 +7,7 @@ use widget_core::model::{Cell, RowKey, Table};
 use widget_core::tooltip::{TipRow, TipValue};
 use widget_core::{Art, Fact, Formatted, Shown, TextValue, Value};
 
-use crate::matrix::model::{Entry, MCell, MatrixModel, col};
+use crate::matrix::model::{Entry, MCell, MatrixModel, TipFact, col};
 use crate::scale::Category;
 use crate::scale::{Range, Ramp, Scale};
 use crate::span::{NO_RANGE, Seen, Span};
@@ -94,6 +94,39 @@ impl CellFacts<'_> {
                 }
             }
         }
+    }
+}
+
+pub fn tips_of<'a>(m: &'a MatrixModel, row: usize, column: &str) -> &'a [TipFact] {
+    let facts = m.rows.column(col::FACTS).and_then(|c| m.rows.get(row, c)).map_or(&[][..], MCell::facts);
+    facts.binary_search_by(|(k, _)| (**k).cmp(column)).map_or(&[][..], |i| &facts[i].1)
+}
+
+pub fn holds(m: &MatrixModel, row: usize, column: &str) -> bool {
+    let cells = m.rows.column(col::CELLS).and_then(|c| m.rows.get(row, c)).map_or(&[][..], MCell::entries);
+    cells.binary_search_by(|(k, _)| (**k).cmp(column)).is_ok()
+}
+
+pub fn vacant_of(m: &MatrixModel, row: usize) -> Option<&TextValue> {
+    m.rows.column(col::VACANT).and_then(|c| m.rows.get(row, c)).map(MCell::base).and_then(Cell::text)
+}
+
+fn said_row(text: String) -> TipRow {
+    TipRow::new(text, TipValue::Text(String::new())).tone(widget_core::tooltip::Tone::Muted)
+}
+
+pub fn cell_tips(m: &MatrixModel, row: usize, column: &str) -> Vec<TipRow> {
+    let own = tips_of(m, row, column);
+    let vacant = (own.is_empty() && !holds(m, row, column)).then(|| vacant_of(m, row)).flatten();
+    vacant.map(|v| said_row(name_of(v).drawn)).into_iter().chain(own.iter().map(tip_of)).collect()
+}
+
+fn tip_of(fact: &TipFact) -> TipRow {
+    match fact {
+        TipFact::Text { label, text: TextValue::Known(t) } => TipRow::new(&**label, TipValue::Text(t.as_str().to_owned())),
+        TipFact::Text { label, text } => TipRow::of(&**label, &format_text(text, &FormatOptions::default())),
+        TipFact::Figure { label, value, format } => TipRow::of(&**label, &widget_core::fact::printed(value, format)),
+        TipFact::Said(text) => said_row(text.to_string()),
     }
 }
 

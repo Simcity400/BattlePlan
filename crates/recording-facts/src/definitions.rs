@@ -19,7 +19,7 @@ use content_reader_politics::faction_upgrades::Catalog as FactionUpgrades;
 use content_reader_script::localization_binding::BoundLocalization;
 use content_reader_politics::ideas::{Idea, IdeaCategory as AuthoredCategory, IdeaContent};
 use content_reader_script::sub_units::{SubUnit as UnitIndex, SubUnits};
-use dataset::definitions::{AdvisorRole as Advisor, CharacterInfo, Decision, DoctrineFolderInfo, FocusDetails, IconAsset, IdeaCategories, IdeaCategory, IdeaSlot, ResearchFolder, SpecialProjectInfo, SubUnit, TechnologyDetails, TokenOf};
+use dataset::definitions::{AdvisorRole as Advisor, CharacterInfo, Decision, DoctrineFolderInfo, FocusDetails, IconAsset, IdeaCategories, IdeaCategory, IdeaSlot, ResearchFolder, Role, SpecialProjectInfo, SubUnit, TechnologyDetails, TokenOf};
 use engine_executable::executable_tables::{self, Tables};
 
 type Loaded<T> = OnceLock<Result<T, String>>;
@@ -47,6 +47,23 @@ pub trait Holder {
 
 fn scoped<T>(from: &dyn Holder, work: impl FnOnce() -> T) -> T {
     executable_tables::scope(from.tables(), work)
+}
+
+fn role_of(mask: u64) -> Result<Role, String> {
+    let table = executable_tables::auxiliary_part(|tables| &tables.category_names).map_err(|withheld| format!("The recording's unit category names are unavailable: {withheld}"))?;
+    let mut unknown = mask;
+    let mut names = Vec::new();
+    for &(name, bit) in table {
+        if bit != 0 && mask & bit != 0 {
+            names.push(name.to_owned());
+            unknown &= !bit;
+        }
+    }
+    match (unknown, names.is_empty()) {
+        (0, false) => Ok(Role { mask, names }),
+        (0, true) => Err("The sub-unit has no unit category".to_owned()),
+        (bits, _) => Err(format!("Unknown unit category bits {bits:#x}")),
+    }
 }
 
 fn idea_of<'a>(from: &dyn Holder, politics: &Politics<'a>, token: &str) -> Result<Option<&'a Idea>, String> {
@@ -489,7 +506,8 @@ impl Decoded {
         let naval = units.naval(registered.as_bytes());
         let naval_order = self.naval_orders(from).ok().and_then(|orders| orders.get(&registered.to_ascii_lowercase()).copied());
         let requirements = self.sub_unit_needs(from)?.get(registered).map(<[_]>::to_vec).unwrap_or_default();
-        Ok(Some(SubUnit { group, order, naval, naval_order, requirements }))
+        let role = units.category(registered.as_bytes()).and_then(|mask| scoped(from, || role_of(mask)));
+        Ok(Some(SubUnit { group, order, naval, naval_order, requirements, role }))
     }
 
     pub fn focus_details(&self, from: &dyn Holder, token: &str, continuous: bool, tag: Option<&str>) -> Result<Option<FocusDetails>, String> {

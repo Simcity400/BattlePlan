@@ -11,8 +11,9 @@ use widget_bars::{BarsBuilder, BarsModel, PartSpec, Readout, Who};
 use widget_core::model::{Cell, Paint, Valid};
 use widget_core::{Fixed, Format, Text, TextValue, Value};
 
+use crate::sea_regions::{PICKED_SEA_REGIONS, SEA_REGIONS, picked, pin_first, sea_region_label};
 use crate::supremacy::{
-    COL_CONTROL, COL_ENEMY, COL_ENEMY_SHIPS, COL_FRIENDLY, COL_NAME, COL_OWN_SHIPS, COL_REGION, COL_SHARE, COL_VIEWER, CONTROL_OPERANDS_MISSING, SHARE_OPERANDS_MISSING, SUPREMACY, partial_region_name,
+    ABSENT, COL_CONTROL, COL_ENEMY, COL_ENEMY_SHIPS, COL_FRIENDLY, COL_NAME, COL_OWN_SHIPS, COL_REGION, COL_SHARE, COL_VIEWER, CONTROL_OPERANDS_MISSING, SHARE_OPERANDS_MISSING, SUPREMACY, partial_region_name,
 };
 
 pub const TOP_REGIONS: OptionSpec = OptionSpec {
@@ -21,8 +22,8 @@ pub const TOP_REGIONS: OptionSpec = OptionSpec {
     kind: OptionKind::Count { min: 1, max: 1_500, default: Some(7) },
 };
 
-pub const READS: &[Read] = &[Read { dataset: &SUPREMACY, params: &[] }, LABELS];
-pub const OPTIONS: &[OptionSpec] = &[COUNTRY, TOP_REGIONS];
+pub const READS: &[Read] = &[Read { dataset: &SUPREMACY, params: &[] }, LABELS, Read { dataset: &SEA_REGIONS, params: &[] }];
+pub const OPTIONS: &[OptionSpec] = &[COUNTRY, PICKED_SEA_REGIONS, TOP_REGIONS];
 pub const CHOOSE_PROMPT: &str = "Choose a country to see its naval supremacy";
 pub const NO_COUNTRIES_READ: &str = "This view reads no country names (world.countries), so the chosen country cannot be resolved.";
 const UNRANKED_WHY: &str = "A region's naval scores are not recorded at this hour.";
@@ -30,10 +31,16 @@ const CAPTION_TEXT: &str = "Terrain-floored friendly share of naval dominance fr
 const PART_FRIENDLY: &str = "friendly";
 const PART_ENEMY: &str = "enemy";
 const REGION_NAME_ABSENT: &str = "The naval.supremacy table holds no region name cell for this row";
+const PICKED_NAME_ABSENT: &str = "The recording's sea regions do not name this region at this hour";
 pub const CONTROL_LABEL: &str = "Control";
 pub const FRIENDLY_CONTROL: &str = "Friendly control";
 pub const ENEMY_CONTROL: &str = "Enemy control";
 pub const CONTESTED: &str = "Contested";
+pub const NO_ACTIVITY: &str = "No activity";
+
+fn no_activity() -> TextValue {
+    TextValue::Known(Text::new(NO_ACTIVITY).expect("a fixed state name is text"))
+}
 
 pub fn control_text(cell: &Cell) -> TextValue {
     let named = match cell.value() {
@@ -171,6 +178,7 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
         }
     }
 
+    let picked = picked(options);
     let regions: BTreeSet<u32> = own_rows.keys().chain(every_rows.keys()).copied().collect();
     let mut entries: Vec<ShareEntry> = Vec::with_capacity(regions.len());
     let mut unranked = false;
@@ -191,6 +199,9 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
         match (friendly.measured(), enemy.measured()) {
             (Some(f), Some(e)) => {
                 if f <= Fixed::ZERO && e <= Fixed::ZERO {
+                    if picked.contains(&region) {
+                        entries.push(ShareEntry { region, name, activity: None, whole: Value::Zero, friendly: Value::Zero, enemy: Value::Zero, readout, control: no_activity() });
+                    }
                     continue;
                 }
                 if f.is_negative() || e.is_negative() {
@@ -244,9 +255,16 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
             .then_with(|| b.activity.cmp(&a.activity))
             .then_with(|| a.region.cmp(&b.region))
     });
-    if let Some(top) = options.count(TOP_REGIONS.name) {
-        entries.truncate(top as usize);
-    }
+    pin_first(&mut entries, &picked, options.count(TOP_REGIONS.name), |entry| entry.region, |region| ShareEntry {
+        region,
+        name: sea_region_label(beside, region).unwrap_or_else(|| partial_region_name(region, PICKED_NAME_ABSENT)),
+        activity: None,
+        whole: Value::Zero,
+        friendly: Value::Zero,
+        enemy: Value::Zero,
+        readout: TextValue::NotRecorded(reason(ABSENT)),
+        control: no_activity(),
+    });
 
     let friendly_paint = viewer.paint.unwrap_or(Paint::Series(0));
     let enemy_paint = if friendly_paint == Paint::Series(1) { Paint::Series(2) } else { Paint::Series(1) };
@@ -464,6 +482,40 @@ mod tests {
         let capped = project(&top2, &state, &Population::default(), &beside, 100).unwrap();
         let capped_keys: Vec<&str> = capped.rows.rows().iter().map(|r| r.key.as_str()).collect();
         assert_eq!(capped_keys, ["9", "7"]);
+
+        let seas = sea_regions_state(&[(30, "Abyss Gate")]);
+        let sides = [Side::Read(countries_state(&[(4, "KQA", "Zedland", Paint::Series(0))])), Side::Read(seas)];
+        let beside = Beside::new(SHARES.beside(), &sides);
+        let pinned = SHARES
+            .options([
+                ("country".to_owned(), OptionValue::Country(Some(Arc::from("KQA")))),
+                ("regions".to_owned(), OptionValue::Rows(vec![Arc::from("11"), Arc::from("30"), Arc::from("7")])),
+                ("top".to_owned(), OptionValue::Count(Some(1))),
+            ])
+            .unwrap();
+        let model = project(&pinned, &state, &Population::default(), &beside, 100).unwrap();
+        let keys: Vec<&str> = model.rows.rows().iter().map(|r| r.key.as_str()).collect();
+        assert_eq!(keys, ["11", "30", "7", "9"], "picked regions first in their order, idle ones kept, then the most active of the rest up to the count");
+        let name_col = model.rows.column(col::NAME).unwrap();
+        let whole_col = model.rows.column(col::WHOLE).unwrap();
+        let status_col = model.rows.column(col::STATUS).unwrap();
+        let readout_col = model.rows.column(col::READOUT).unwrap();
+        assert_eq!(model.rows.cell(0, name_col), &known("Quiet Sound"));
+        assert_eq!(model.rows.cell(0, whole_col), &Cell::Value(Value::Zero));
+        assert_eq!(model.rows.cell(0, status_col), &known(NO_ACTIVITY));
+        assert_eq!(model.rows.cell(0, readout_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("0 v 0 ships"));
+        assert_eq!(model.rows.cell(1, name_col), &known("Abyss Gate"), "a picked region with no reading is named from the recording's sea regions");
+        assert_eq!(model.rows.cell(1, whole_col), &Cell::Value(Value::Zero));
+        assert_eq!(model.rows.cell(1, status_col), &known(NO_ACTIVITY));
+        assert_eq!(model.rows.cell(2, status_col), &known(FRIENDLY_CONTROL));
+    }
+
+    fn sea_regions_state(entries: &[(u32, &str)]) -> Arc<State> {
+        let mut table = Table::new(vec![Column::new("name", "Sea region")]);
+        for &(region, name) in entries {
+            table.push(RowKey::new(region.to_string()), vec![known(name)]).unwrap();
+        }
+        Arc::new(State::new(table))
     }
 
     #[test]
