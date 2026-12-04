@@ -87,7 +87,7 @@ pub const MISSION_LABEL: &str = "Mission state";
 pub const PLACE_LABEL: &str = "Place";
 
 pub fn kind(endpoint: &str) -> Option<&'static str> {
-    ENDPOINTS.into_iter().find(|known| *known == endpoint)
+    ENDPOINTS.into_iter().chain(super::drill::ENDPOINTS).find(|known| *known == endpoint)
 }
 
 pub fn title(endpoint: &str) -> Option<&'static str> {
@@ -99,7 +99,8 @@ pub fn title(endpoint: &str) -> Option<&'static str> {
         war_windows::FACTION => "Faction",
         war_windows::CONTRIBUTOR => "War contribution",
         war_windows::LOSSES => "Army losses by month",
-        _ => "Decision",
+        DECISION => "Decision",
+        other => return super::drill::title(other),
     })
 }
 
@@ -213,7 +214,8 @@ pub fn read(source: &dyn Source, endpoint: &str, subject: &str, hour: i32) -> To
         Some(war_windows::FACTION) => war_windows::faction(source, subject, hour),
         Some(war_windows::CONTRIBUTOR) => war_windows::contributor(source, subject, hour),
         Some(war_windows::LOSSES) => war_windows::losses_month(source, subject),
-        _ => Err(BAD_SUBJECT.to_owned()),
+        Some(other) => super::drill::read(source, other, subject, hour),
+        None => Err(BAD_SUBJECT.to_owned()),
     };
     made.unwrap_or_else(|why_not| missing(title, hour, &why_not))
 }

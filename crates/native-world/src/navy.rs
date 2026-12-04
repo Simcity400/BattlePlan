@@ -6,6 +6,7 @@ use replay_data::rows::TableId;
 use views::{Family, Program, Read, View};
 use widget_bars::Bind;
 
+pub const DETAIL: &str = "naval:management";
 pub const ABSENT: &str = "NavyTotals holds no row for this country at this hour";
 
 pub const SHIPS: ColumnSpec = ColumnSpec::new("ships", CellKind::Value, "Ships counted for the country holding the fleet they serve in").label("Ships").unit("ships");
@@ -45,5 +46,5 @@ pub static RACE: View = View {
     reads: &[Read { dataset: &NAVY, params: &[] }, views::series::LABELS],
     options: views::series::OPTIONS,
     choose: None,
-    program: Program::Bars(|o| Bind { ranks: true, ..views::common::countries(Bind::race(SHIPS.key), o) }),
+    program: Program::Bars(|o| Bind { ranks: true, detail: Some(std::sync::Arc::from(DETAIL)), ..views::common::countries(Bind::race(SHIPS.key), o) }),
 };

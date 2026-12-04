@@ -14,6 +14,8 @@ pub mod ruling_party_view;
 pub mod stability;
 pub mod stability_markers;
 pub mod stability_view;
+pub mod stability_names;
+pub mod detail;
 pub mod ideas;
 pub mod national_spirits;
 pub mod idea_timelines;

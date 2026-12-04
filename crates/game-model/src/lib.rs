@@ -29,6 +29,7 @@ pub mod naval_losses;
 pub use game_base::naval_modifier_trees;
 pub use game_base::naval_supremacy;
 pub mod naval_yards;
+pub mod naval_management;
 pub use game_base::nukes;
 pub mod occupation;
 pub use game_base::occupation_effect;

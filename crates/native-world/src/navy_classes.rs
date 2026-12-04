@@ -65,7 +65,7 @@ pub static MIX: View = View {
     reads: &[Read { dataset: &NAVY_CLASSES, params: &[] }],
     options: views::series::OPTIONS,
     choose: None,
-    program: Program::Bars(|o| views::common::countries(Bind::shares(SHIPS.key, Parts::Prefix(PART.into())), o)),
+    program: Program::Bars(|o| Bind { detail: Some(Arc::from(crate::navy::DETAIL)), ..views::common::countries(Bind::shares(SHIPS.key, Parts::Prefix(PART.into())), o) }),
 };
 
 const NOT_COUNTED: &str = "The ships of a class were not recorded at this hour";
