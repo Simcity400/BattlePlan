@@ -61,8 +61,16 @@ pub fn views() -> impl Iterator<Item = &'static View> {
     all.into_iter()
 }
 
+static BY_KIND: std::sync::LazyLock<std::collections::HashMap<&'static str, Vec<&'static View>>> = std::sync::LazyLock::new(|| {
+    let mut by_kind: std::collections::HashMap<&'static str, Vec<&'static View>> = std::collections::HashMap::new();
+    for view in BATCHES.iter().flat_map(|b| b.views.iter().copied()) {
+        by_kind.entry(view.kind).or_default().push(view);
+    }
+    by_kind
+});
+
 pub fn view(kind: &str, name: &str) -> Option<&'static View> {
-    BATCHES.iter().flat_map(|b| b.views.iter().copied()).find(|v| v.kind == kind && v.view == name)
+    BY_KIND.get(kind)?.iter().copied().find(|v| v.view == name)
 }
 
 #[cfg(test)]

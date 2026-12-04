@@ -342,10 +342,19 @@ pub fn view_label(view: &views::View) -> &'static str {
     if view.label.is_empty() { view.title } else { view.label }
 }
 
-pub fn kin(kind: &str) -> Vec<&'static views::View> {
-    let mut kin: Vec<&'static views::View> = catalogue::views().filter(|view| view.kind == kind).collect();
-    kin.sort_by_key(|view| place(view.kind, view.group, view.title, view.label, view.view));
+static KIN: std::sync::LazyLock<std::collections::HashMap<&'static str, Vec<&'static views::View>>> = std::sync::LazyLock::new(|| {
+    let mut kin: std::collections::HashMap<&'static str, Vec<&'static views::View>> = std::collections::HashMap::new();
+    for view in catalogue::views() {
+        kin.entry(view.kind).or_default().push(view);
+    }
+    for views in kin.values_mut() {
+        views.sort_by_key(|view| place(view.kind, view.group, view.title, view.label, view.view));
+    }
     kin
+});
+
+pub fn kin(kind: &str) -> Vec<&'static views::View> {
+    KIN.get(kind).cloned().unwrap_or_default()
 }
 
 pub fn switch(view: &ViewRef, title: &str) -> Option<widget_core::ViewSwitch> {
