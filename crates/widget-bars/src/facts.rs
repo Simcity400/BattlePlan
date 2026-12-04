@@ -42,6 +42,12 @@ fn tip_row(f: &Fact<'_>) -> TipRow {
     TipRow::of(f.label, f.text())
 }
 
+pub fn status_row(label: &str, status: &TextValue) -> TipRow {
+    let f = text_of(status);
+    let printed = f.drawn.clone();
+    TipRow::new(label, tip_text(f, printed))
+}
+
 pub fn text_of(t: &TextValue) -> Formatted {
     format_text(t, &FormatOptions::default())
 }
