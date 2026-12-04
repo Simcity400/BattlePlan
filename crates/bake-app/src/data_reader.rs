@@ -187,7 +187,7 @@ pub fn open(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>) -> Res
     };
     let span = span.ok_or("the branch holds no recorded hour")?;
     let withheld = recording_facts::unverified(&recorded.identity, recorded.sessions.iter().map(|session| &session.identity));
-    let mut facts = dashboard_engine::facts::of(reader, &line, Some(&recorded.identity), withheld.as_deref(), Arc::new(recorded.commands()));
+    let mut facts = dashboard_engine::facts::of(reader, &line, Some(&recorded.identity), withheld.as_deref(), Arc::new(recording_facts::commands::Records { sessions: recorded.sessions.clone(), branches: recorded.branches.clone(), controls: recorded.controls.clone() }));
     let identities_asked = watched(&facts.identities).map(|(identities, asked)| {
         facts.identities = Arc::new(identities);
         asked

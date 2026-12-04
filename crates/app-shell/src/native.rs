@@ -194,7 +194,7 @@ impl Native {
     }
 
     fn commands(&self) -> Arc<recording_facts::commands::Records> {
-        Arc::clone(self.commands.get_or_init(|| Arc::new(self.recorded.commands())))
+        Arc::clone(self.commands.get_or_init(|| Arc::new(recording_facts::commands::Records { sessions: self.recorded.sessions.clone(), branches: self.recorded.branches.clone(), controls: self.recorded.controls.clone() })))
     }
 
     pub fn on_reader(&self) -> Result<Arc<viewer::embed::on_reader::OnReader>, String> {
