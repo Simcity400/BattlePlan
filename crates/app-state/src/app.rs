@@ -1061,6 +1061,13 @@ impl App {
         self.comparing(read.collect::<BTreeSet<Role>>())
     }
 
+    pub fn read_by(&self, reads: Reads) -> Option<(&crate::session::Branch, Option<i32>)> {
+        let role = self.role_for(reads);
+        let (_, branch) = self.campaigns.slot(role).and_then(Slot::shown)?;
+        let now = self.sample().and_then(|sample| self.comparing([role])?.hour(role, sample.position));
+        Some((branch, now))
+    }
+
     fn comparing(&self, roles: impl IntoIterator<Item = Role>) -> Option<Compare> {
         let (shown, (_, branch)) = (self.campaigns.shown_role()?, self.campaigns.shown()?);
         let alignment = self.pages.document().page(self.pages.shown()).map(|page| page.layout().alignment.clone()).unwrap_or_default();

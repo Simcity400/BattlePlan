@@ -157,6 +157,17 @@ fn one_clock_drives_two_campaigns_each_read_by_its_own_live_at_its_aligned_hour_
             assert_eq!((decision.body, decision.hour), (widget_core::Body::Picture, hour));
         }
     }
+    let mut ranged = Engine::new();
+    ranged.set_extent(spans[1]);
+    let range = ranged.source_bound(factories, None, crate::TimeBind::Range { from: 60, to: 90 });
+    let requests = ranged.frame(&Clock { position: 5.0 + f64::from(offsets[1]), speed: 0.0, frame_rate: 60.0, playing: false, generation: 1 }).requests;
+    assert_eq!(requests.iter().map(|request| request.hour).collect::<Vec<_>>(), [90], "a date range on the compared campaign binds to its own hours, past the shown campaign's end, wherever the clock is");
+    let asks: Vec<(Instance, crate::core::Request)> = requests.iter().map(|request| (ranged.instance(request.source).clone(), request.clone())).collect();
+    for delivery in lives[1].deliver(&asks, &ranged.wanted()) {
+        assert!(ranged.deliver(delivery).accepted());
+    }
+    let decision = ranged.decide(range, false);
+    assert_eq!((decision.body, decision.hour), (widget_core::Body::Picture, 90), "and is answered by that campaign's reader");
     engines[1].set_outside(true);
     let clock = Clock { position: 130.0, speed: 0.0, frame_rate: 60.0, playing: false, generation: 4 };
     assert!(engines[1].frame(&clock).requests.is_empty(), "a campaign with no hour at the aligned position is asked nothing");

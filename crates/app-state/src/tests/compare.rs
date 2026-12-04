@@ -201,3 +201,31 @@ fn a_campaign_unloaded_while_a_widget_reads_it_keeps_the_choice_and_is_read_agai
     assert_eq!(app.compare().unwrap().place(b, 300.0), Place::Hour(300));
     assert_eq!(app.playback().extent(), Some(Extent { first: 100, last: 400 }));
 }
+
+#[test]
+fn a_widget_reading_another_campaign_takes_its_dates_and_its_hour_now_from_that_campaign_through_the_alignment() {
+    use crate::app::Start;
+    use crate::notice::Restored;
+    use crate::settings::{PathSyntax, Settings};
+    let mut document = start().pages().document().clone();
+    let shown = document.shown.clone();
+    let page = document.pages.iter_mut().find(|page| page.id == shown).unwrap();
+    let layout = page.layout_mut();
+    layout.alignment = Alignment::Anchors(BTreeMap::from([(A, 10), (B, 0)]));
+    layout.placements[0].reads = Reads::Role(Role(2));
+    layout.placements[1].reads = Reads::Role(B);
+    let mut settings = Settings::default();
+    settings.folders.recordings = Some(PathBuf::from("/recordings"));
+    let start = Start { catalogue: super::pages::catalogue(), pages: Restored::Read(document), settings: Restored::Read(settings), notes: Restored::Missing, updates_off: None, content_ready: true, launch: None, session: Default::default(), set_aside: Default::default(), built_in_themes: Vec::new(), paths: PathSyntax::Unix, grid: super::app::GRID };
+    let (mut app, _) = App::new(start);
+    assert_eq!(opened(&mut app, 0, 100, 200), A);
+    assert_eq!(opened(&mut app, 1, 5000, 5100), B);
+    assert_eq!(opened(&mut app, 2, 300, 400), Role(2));
+    assert!(app.step(AppEvent::Playback(crate::playback::PlaybackEvent::Seek(130))).applied());
+    let (branch, now) = app.read_by(Reads::Shown).unwrap();
+    assert_eq!((branch.extent, now), (Extent { first: 100, last: 200 }, Some(130)), "the shown campaign's own dates and the clock's hour");
+    let (branch, now) = app.read_by(Reads::Role(B)).unwrap();
+    assert_eq!((branch.extent, now), (Extent { first: 5000, last: 5100 }, Some(5020)), "a date range or pin is chosen among the compared campaign's dates, and now is its aligned hour");
+    let (branch, now) = app.read_by(Reads::Role(Role(2))).unwrap();
+    assert_eq!((branch.extent, now), (Extent { first: 300, last: 400 }, None), "a campaign the anchors do not align has its dates but no hour now");
+}
