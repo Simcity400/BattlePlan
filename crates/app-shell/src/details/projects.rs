@@ -273,7 +273,7 @@ pub fn read(handle: &Handle, endpoint: &str, subject: &str, hour: i32) -> (Toolt
     }
 }
 
-fn effects_rows(shown: &mut Shown, described: &Described, slot: u32, hour: i32) {
+pub fn effects_rows(shown: &mut Shown, described: &Described, slot: u32, hour: i32) {
     let mut line = String::new();
     let flush = |shown: &mut Shown, line: &mut String| {
         for piece in line.split('\n').map(str::trim).filter(|piece| !piece.is_empty()) {

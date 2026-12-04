@@ -76,11 +76,15 @@ pub fn on_page(local: scene_marks::Rect, widget: scene_marks::Rect) -> scene_mar
 }
 
 pub fn child_opening(parent: app_state::details::DetailId, row: usize, link: &projects::Link, spec: &Spec, shown: app_state::details::Shown, stamp: u64) -> app_state::details::Opening {
+    child_opening_from(parent, layout::key(Part::Row(row)), link, spec, shown, stamp)
+}
+
+pub fn child_opening_from(parent: app_state::details::DetailId, from: scene_marks::Key, link: &projects::Link, spec: &Spec, shown: app_state::details::Shown, stamp: u64) -> app_state::details::Opening {
     app_state::details::Opening {
         endpoint: link.endpoint.to_owned(),
         subject: link.subject.clone(),
         title: link.title.clone(),
-        from: app_state::details::Origin::Detail { id: parent, key: layout::key(Part::Row(row)).0 },
+        from: app_state::details::Origin::Detail { id: parent, key: from.0 },
         source: None,
         size: spec.size,
         fit: spec.fit,
