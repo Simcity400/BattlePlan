@@ -260,6 +260,8 @@ impl OnReader {
         let registrations: Vec<Registration> = rows.iter().map(|(registration, _)| *registration).collect();
         self.declare(&registrations);
         let run = back::place_run(&self.reader, &self.line, hour).unwrap_or(RunId(0));
+        let mut pre = self.reader.batch(asked);
+        pre.follow(recording::Follow::Capped);
         let mut batch = self.reader.batch(asked);
         batch.follow(recording::Follow::Capped);
         let mut distinct: Vec<(Registration, &Instance)> = Vec::with_capacity(rows.len());
@@ -276,15 +278,20 @@ impl OnReader {
         let planned = (!distinct.is_empty()).then(|| {
             let kept = self.take_kept(&distinct);
             let asked_rows = distinct.iter().zip(kept).map(|((registration, instance), kept)| Asked { registration: *registration, instance: (*instance).clone(), kept }).collect();
-            Rows::plan(&mut batch, asked_rows, &self.facts, run, before.as_ref(), &reading)
+            Rows::plan(&mut pre, &mut batch, asked_rows, &self.facts, run, before.as_ref(), &reading)
+        });
+        let mut work = Work::default();
+        let planned = planned.map(|mut plan| {
+            let mut seeds = pre.run(deadline);
+            work.batches += 1;
+            plan.seed(&mut seeds, &self.facts, &mut work).map(|()| plan)
         });
         let formed: Vec<(usize, Result<Formed, recording::Refusal>)> = forms.iter().map(|&(position, decl, registration)| (position, back::plan_form(&mut batch, &self.reader, &self.line, &reading, decl, registration, &asks[at[position]].instance))).collect();
         self.counting.batches.fetch_add(1, Ordering::Relaxed);
-        self.counting.hours_read.fetch_add(planned.as_ref().map_or(1, |plan| plan.hours().max(1)), Ordering::Relaxed);
+        self.counting.hours_read.fetch_add(planned.as_ref().map_or(1, |plan| plan.as_ref().map_or(1, |plan| plan.hours().max(1))), Ordering::Relaxed);
         let mut answers = batch.run(deadline);
-        let mut work = Work::default();
         let assembled: Option<Result<Vec<Assembled>, recording::Refusal>> = planned.map(|plan| {
-            let followed = plan.assemble(&mut answers, &self.facts, &mut work)?;
+            let followed = plan?.assemble(&mut answers, &self.reader, asked, deadline, &self.facts, &mut work)?;
             let assembled = asked_at.iter().map(|&at| followed[at].assembled()).collect();
             self.put_kept(followed);
             Ok(assembled)
