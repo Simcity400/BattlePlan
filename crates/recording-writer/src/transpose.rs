@@ -2,20 +2,18 @@ use std::io;
 
 use recording_format::cell::OPTIONAL_NONE;
 use recording_format::{
-    Carry, Cell, Class, ColumnKind, FormDecl, FormKind, FormRegistry, Hour, Key, LexiconWriter, Ordinal, Refresh, RunWriter, Seed, Shape, Standing, TableId,
+    Carry, Cell, ColumnKind, FormDecl, FormKind, FormRegistry, Hour, Key, LexiconWriter, Ordinal, RunWriter, Seed, Shape, Standing, TableId,
     TableSpec,
 };
 use replay_columnar::manifest::Status;
 use replay_columnar::state::Kind as Held;
-use replay_columnar::store::{Last, Store, Strings, TableView, Value};
+use replay_columnar::store::{Last, Listed, Store, Strings, TableView, Value};
 use replay_columnar::store::Value as StoreValue;
 
 use crate::spec::Recorded;
 use crate::texts::{REASON, Texts, text_key};
 
 pub const NOT_READ: &str = "the collector did not read this table this hour";
-
-pub const ROWS: &str = "recorder.rows";
 
 pub const STRINGS: &str = "recorder.strings";
 
@@ -102,15 +100,10 @@ impl Place {
 #[derive(Debug)]
 pub struct Transposer {
     places: Vec<Place>,
-    rows: u32,
     strings: u32,
     strings_next: u32,
     apart: Vec<(usize, Hour)>,
     texts: Texts,
-}
-
-pub fn row_key(table: usize, index: u64) -> Key {
-    ((table as Key) << 64) | Key::from(index)
 }
 
 #[derive(Debug)]
@@ -134,14 +127,9 @@ pub fn not_continued(error: &io::Error) -> bool {
     error.get_ref().is_some_and(|inner| inner.is::<NotContinued>())
 }
 
-fn hidden(forms: &mut FormRegistry<'_>) -> [TableSpec; 2] {
-    let decl = |name: &str, kind: FormKind| FormDecl { name: name.to_owned(), kind, carry: Carry::None, seed: Seed::Run, carry_table: true };
-    let rows = forms.form(decl(ROWS, FormKind::Points));
-    let strings = forms.form(decl(STRINGS, FormKind::Log));
-    [
-        TableSpec::state(TableId::Carry(rows), Refresh::Hourly, false, &[(ColumnKind::Number, Class::Rare)]),
-        TableSpec::log(TableId::Carry(strings), &[ColumnKind::Bytes]),
-    ]
+fn hidden(forms: &mut FormRegistry<'_>) -> TableSpec {
+    let strings = forms.form(FormDecl { name: STRINGS.to_owned(), kind: FormKind::Log, carry: Carry::None, seed: Seed::Run, carry_table: true });
+    TableSpec::log(TableId::Carry(strings), &[ColumnKind::Bytes])
 }
 
 fn row<'v>(view: &TableView<'v>, kinds: &[Held], strings: &'v Strings, slot: u32, scratch: &'v mut [[u8; 8]]) -> io::Result<Vec<Cell<'v>>> {
@@ -154,9 +142,9 @@ fn row<'v>(view: &TableView<'v>, kinds: &[Held], strings: &'v Strings, slot: u32
 
 impl Transposer {
     pub fn declare(forms: &mut FormRegistry<'_>, run: &mut RunWriter, tables: &[Recorded]) -> io::Result<Transposer> {
-        let [rows, strings] = hidden(forms);
+        let strings = hidden(forms);
         let texts = Texts::spec(forms);
-        for spec in tables.iter().map(|table| &table.spec).chain([&rows, &strings, &texts]) {
+        for spec in tables.iter().map(|table| &table.spec).chain([&strings, &texts]) {
             if run.declared(spec.table).is_some_and(|held| held != spec) {
                 return Err(io::Error::new(io::ErrorKind::InvalidData, NotContinued::Table(spec.table)));
             }
@@ -165,9 +153,9 @@ impl Transposer {
             .iter()
             .map(|table| Place { store: table.store, index: run.declare(table.spec.clone()), shape: table.spec.shape, ordinals: Vec::new(), read: Vec::new() })
             .collect();
-        let (rows, strings) = (run.declare(rows), run.declare(strings));
+        let strings = run.declare(strings);
         let texts = Texts::declared(run.declare(texts));
-        Ok(Transposer { places, rows, strings, strings_next: 0, apart: Vec::new(), texts })
+        Ok(Transposer { places, strings, strings_next: 0, apart: Vec::new(), texts })
     }
 
     pub fn resumed(forms: &mut FormRegistry<'_>, run: &mut RunWriter, tables: &[Recorded], store: &Store, apart: Vec<(usize, Hour)>) -> io::Result<Transposer> {
@@ -248,6 +236,23 @@ impl Transposer {
             }
         }
         out[..4].copy_from_slice(&count.to_le_bytes());
+        let logs: Vec<(usize, &Listed)> = self.places.iter().filter_map(|place| Some((place.store, store.table_state(place.store)?.listed()?))).collect();
+        out.extend_from_slice(&(logs.len() as u32).to_le_bytes());
+        for (table, listed) in logs {
+            let mut runs: Vec<(u64, u64)> = Vec::new();
+            for row in listed.ones() {
+                match runs.last_mut() {
+                    Some((_, end)) if *end == row => *end += 1,
+                    _ => runs.push((row, row + 1)),
+                }
+            }
+            out.extend_from_slice(&(table as u32).to_le_bytes());
+            out.extend_from_slice(&(runs.len() as u64).to_le_bytes());
+            for (first, end) in runs {
+                out.extend_from_slice(&first.to_le_bytes());
+                out.extend_from_slice(&end.to_le_bytes());
+            }
+        }
         out
     }
 
@@ -255,7 +260,6 @@ impl Transposer {
         let whole = store.first_of_run();
         let log = store.log();
         let strings = store.strings();
-        let mut hidden: Vec<(Key, Option<u32>)> = Vec::new();
         let mut texts: Vec<(Key, Option<u32>)> = Vec::new();
         self.texts.learn(store)?;
         for place in &mut self.places {
@@ -287,10 +291,6 @@ impl Transposer {
                     if at != first + u64::from(slot) {
                         return Err(invalid(format!("log table {} appended row {} where the recording holds row {at}", place.store, first + u64::from(slot))));
                     }
-                    hidden.push((row_key(place.store, at), Some(0)));
-                }
-                for forgotten in &held.forgotten {
-                    hidden.extend(forgotten.clone().map(|row| (row_key(place.store, row), None)));
                 }
                 continue;
             }
@@ -302,8 +302,8 @@ impl Transposer {
                 for slot in view.rows() {
                     let key = view.key(slot).ok_or_else(|| invalid(format!("table {} has a live slot {slot} with no key", place.store)))?;
                     let ordinal = table.born(key);
+                    table.slot(ordinal, slot);
                     place.put(slot, ordinal);
-                    hidden.push((row_key(place.store, u64::from(ordinal)), Some(slot)));
                     for (field, cell) in row(&view, kinds, strings, slot, &mut scratch)?.into_iter().enumerate() {
                         table.set(ordinal, field as u16, cell);
                     }
@@ -316,7 +316,6 @@ impl Transposer {
                     place.clear(slot);
                     if let Some(ordinal) = table.ordinal(key).filter(|&ordinal| table.is_alive(ordinal)) {
                         table.died(ordinal);
-                        hidden.push((row_key(place.store, u64::from(ordinal)), None));
                         for (field, _) in kinds.iter().enumerate().filter(|(_, kind)| **kind == Held::Bytes) {
                             texts.push((text_key(place.store, field as u16, ordinal), None));
                         }
@@ -328,8 +327,8 @@ impl Transposer {
                     }
                     let key = view.key(slot).ok_or_else(|| invalid(format!("table {} has a live slot {slot} with no key", place.store)))?;
                     let ordinal = table.born(key);
+                    table.slot(ordinal, slot);
                     place.put(slot, ordinal);
-                    hidden.push((row_key(place.store, u64::from(ordinal)), Some(slot)));
                     for (field, cell) in row(&view, kinds, strings, slot, &mut scratch)?.into_iter().enumerate() {
                         table.set(ordinal, field as u16, cell);
                     }
@@ -381,20 +380,6 @@ impl Transposer {
             }
         }
         self.texts.apply(run, texts)?;
-        let rows = run.state(self.rows).ok_or_else(|| invalid("the recorder's rows are held as a log"))?;
-        for (key, slot) in hidden {
-            match slot {
-                Some(slot) => {
-                    let ordinal = rows.born(key);
-                    rows.set(ordinal, 0, Cell::number(i64::from(slot)));
-                }
-                None => {
-                    if let Some(ordinal) = rows.ordinal(key).filter(|&ordinal| rows.is_alive(ordinal)) {
-                        rows.died(ordinal);
-                    }
-                }
-            }
-        }
         let next = strings.next();
         let held = run.log(self.strings).ok_or_else(|| invalid("the recorder's strings are held as state"))?;
         for id in self.strings_next..next {

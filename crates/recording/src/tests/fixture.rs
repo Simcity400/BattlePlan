@@ -570,6 +570,7 @@ pub fn build_with(seed: u64, plans: &[RunPlan], keys: usize, r: usize, ceiling: 
                 let kind = match field {
                     Field::Alive => Kind::I32,
                     Field::Read => Kind::Bool,
+                    Field::Slot => Kind::I64,
                     Field::Value(at) => truth.kinds[usize::from(at)],
                 };
                 let column = ColumnId { table, field };

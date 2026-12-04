@@ -175,6 +175,7 @@ impl TableInfo {
             Field::Value(column) => self.kinds.get(usize::from(column)).copied(),
             Field::Alive => Some(Kind::I32),
             Field::Read => self.truncatable.then_some(Kind::Bool),
+            Field::Slot => self.fields.contains(&Field::Slot).then_some(Kind::I64),
         }
     }
 }
