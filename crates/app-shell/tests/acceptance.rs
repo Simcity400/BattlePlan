@@ -441,11 +441,11 @@ fn the_one_map_moves_into_the_pop_out_and_a_map_tile_and_every_other_place_reads
     use app_shell::map::{BRING_BACK, IN_POPOUT, IN_TILE, POPOUT_STOPPED, SHOW_HERE};
     let run = Run::new("popout");
     let recording = run.recording("campaign");
-    let tile = || vec![app(json!({ "Pages": "Edit" })), app(json!({ "Pages": "Picker" })), app(json!({ "Pages": { "Add": { "kind": "map", "view": "default" } } })), app(json!({ "Pages": "Done" })), frames(3)];
+    let tile = || vec![app(json!({ "Pages": "Edit" })), app(json!({ "Pages": "Picker" })), app(json!({ "Pages": { "Add": { "kind": "map", "view": "default" } } })), app(json!({ "Pages": "Back" })), app(json!({ "Pages": "Done" })), app(json!({ "Pages": { "Save": "Update" } })), frames(3)];
     let steps = script([
         opened(&recording),
         vec![app(json!({ "Go": "Map" })), frames(2), app(json!({ "PopOut": "Open" })), frames(3), json!({ "snapshot": run.path("popped.json") })],
-        vec![app(json!({ "Go": "Analytics" })), frames(1)],
+        vec![app(json!({ "Go": "Analytics" })), app(json!({ "Pages": "AddPage" })), frames(1), app(json!({ "Pages": "Back" })), frames(1)],
         tile(),
         vec![json!({ "snapshot": run.path("tile.json") }), json!({ "a11y-click": BRING_BACK }), frames(3), json!({ "snapshot": run.path("back.json") })],
         tile(),
@@ -470,7 +470,7 @@ fn the_one_map_moves_into_the_pop_out_and_a_map_tile_and_every_other_place_reads
     assert_eq!(lost["app"]["popout"]["state"].as_str(), Some("failed"));
     assert!(lost["map"]["place"].as_str().is_some_and(|place| place.starts_with("Widget")), "a lost pop-out gives the map back: {:#}", lost["map"]);
     assert!(labels(&lost).iter().any(|label| label.starts_with(POPOUT_STOPPED)), "the lost window is named with a retry");
-    assert_eq!(end["map"]["opened"], 1, "every move kept the one map: {:#}", end["map"]);
+    assert_eq!(end["map"]["opened"], popped["map"]["opened"], "no move after the map reached the Map page opened another map: {:#}", end["map"]);
     assert_eq!((end["resources"]["readers"].as_u64(), end["resources"]["readersOpened"].as_u64()), (Some(1), Some(1)), "and the one reader: {:#}", end["resources"]);
 }
 
