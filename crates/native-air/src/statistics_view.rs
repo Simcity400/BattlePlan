@@ -11,6 +11,7 @@ use widget_core::{Fixed, Format, NumberFormat, Text, TextValue, Value};
 use crate::choices::{PICKED_REGIONS, STRATEGIC_REGIONS, picked};
 use crate::superiority_region::region_label;
 use crate::statistics::{CHANNEL_COLS, COL_NAME, COL_REGION, COL_VIEWER, STAT_MISSING, STATISTICS};
+use crate::theatres::{THEATRE_REGIONS, THEATRES, THEATRES_OPTION, regions_of_chosen};
 
 pub const CHANNEL_CHOICES: &[(&str, &str)] = &[
     ("0", "Buildings bombed"),
@@ -45,8 +46,8 @@ pub const RATIO: OptionSpec = OptionSpec {
     kind: OptionKind::Toggle { default: true },
 };
 
-pub const READS: &[Read] = &[Read { dataset: &STATISTICS, params: &[] }, LABELS, Read { dataset: &STRATEGIC_REGIONS, params: &[] }];
-pub const OPTIONS: &[OptionSpec] = &[COUNTRY, CHANNEL, PICKED_REGIONS, TOP_REGIONS, RATIO];
+pub const READS: &[Read] = &[Read { dataset: &STATISTICS, params: &[] }, LABELS, Read { dataset: &STRATEGIC_REGIONS, params: &[] }, Read { dataset: &THEATRES, params: &[] }, Read { dataset: &THEATRE_REGIONS, params: &[] }];
+pub const OPTIONS: &[OptionSpec] = &[COUNTRY, CHANNEL, PICKED_REGIONS, THEATRES_OPTION, TOP_REGIONS, RATIO];
 const NO_ROW: &str = "air.statistics holds no reading for this country in this region at this hour";
 pub const CHOOSE_PROMPT: &str = "Choose a country to see its air statistics";
 pub const NO_COUNTRIES_READ: &str = "This view reads no country names (world.countries), so the chosen country cannot be resolved.";
@@ -159,6 +160,9 @@ pub fn project(options: &Options, state: &State, population: &Population, beside
         entries.push(Entry { region, name, activity, ours, enemy });
     }
     let chosen = picked(options);
+    if let Some(within) = regions_of_chosen(options, beside)? {
+        entries.retain(|entry| within.contains(&entry.region));
+    }
     if !chosen.is_empty() {
         entries.retain(|entry| chosen.contains(&entry.region));
         for &region in &chosen {
