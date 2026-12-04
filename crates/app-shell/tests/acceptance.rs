@@ -3602,6 +3602,7 @@ const SITES: &[(&str, &str, &str, &[&str])] = &[
     ("popovers.rs", "count_option", PLATE, &[]),
     ("popovers.rs", "mode_tab", PLATE, &[]),
     ("popovers.rs", "multi_countries", PLATE, &[]),
+    ("popovers.rs", "group_choice", PLATE, &[]),
     ("popovers.rs", "countries", PLATE, &[]),
     ("popovers.rs", "time", PLATE, &[]),
     ("components/picker.rs", "flag_tile", CHROME, &[]),
