@@ -579,8 +579,8 @@ fn named_log_cells(registration: Registration, got: &[Cell], want: &[Cell], reso
     if got.len() != want.len() || got.len() != columns.len() {
         return Some(format!("{} cells read where today holds {} for {} columns", got.len(), want.len(), columns.len()));
     }
-    let named = match (back::route(registration), recorder_forms::named::naming_of(registration.name())) {
-        (Route::Form(decl), Some(naming)) => Some((back::names_refused(decl, registration), naming)),
+    let named = match (recorder_forms::decl::written_of(registration.name()), recorder_forms::named::naming_of(registration.name())) {
+        (Some(decl), Some(naming)) => Some((back::names_refused(decl, registration), naming)),
         _ => None,
     };
     for ((column, now), was) in columns.iter().zip(got).zip(want) {
@@ -605,7 +605,7 @@ fn same_child(registration: Registration, now: &dataset::log::Child, was: &datas
     if let Some(what) = named_log_cells(registration, &now.cells, &was.cells, &mut 0) {
         return Some(format!("child at hour {}: {what}", was.hour));
     }
-    let Route::Form(decl) = back::route(registration) else { return None };
+    let Some(decl) = recorder_forms::decl::written_of(registration.name()) else { return None };
     *child_names += was.named.as_ref().and_then(|key| recorder_forms::logs::child_named_at(registration.descriptor(), decl, key)).map_or(0, |named| named.len());
     None
 }
