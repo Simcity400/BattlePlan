@@ -21,7 +21,7 @@ pub(crate) const MEASURE: OptionSpec = OptionSpec {
     label: "Measure",
     kind: OptionKind::Choice {
         choices: &[("battalions", "Battalions"), ("manpower", "Fielded manpower"), ("divisions", "Divisions"), ("strength", "Strength")],
-        default: "battalions",
+        default: "manpower",
     },
 };
 const BY_TYPE: OptionSpec = OptionSpec { name: "byType", label: "Battalions by unit group", kind: OptionKind::Toggle { default: false } };

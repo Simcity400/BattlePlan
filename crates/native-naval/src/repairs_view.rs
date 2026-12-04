@@ -3,10 +3,10 @@ use views::common::COUNTRY;
 use views::{Beside, Choose, Family, Options, Population, Program, Read, View};
 use widget_core::model::Valid;
 use widget_core::{Direction, Format};
-use widget_table::{TableBuilder, TableModel};
+use widget_table::{TableBuilder, TableModel, TipLine};
 
 use crate::repairs::REPAIRS;
-use crate::yards_view::{absent, bar_figure, chosen, columns, number, plural, tree, value, who, withheld};
+use crate::yards_view::{SHIP_KEYS, absent, bar_figure, chosen, columns, number, plural, ship_tips, text, tree, value, who, withheld};
 
 pub const CHOOSE: &str = "Choose a country to see its dockyards.";
 const MISSING: &str = "The dataset holds no repair ports";
@@ -26,6 +26,7 @@ pub fn table(options: &Options, state: &State, population: &Population, hour: i3
     let tag = options.country(COUNTRY.name).ok_or_else(|| CHOOSE.to_owned())?;
     let t = &state.table;
     let c = columns(t, &["country", "parent", "name", "art", "strength", "priority", "dockyards", "limit", "waiting"], MISSING)?;
+    let ship = columns(t, &SHIP_KEYS, MISSING)?;
     let mine = chosen(t, c[0], tag)?;
     let is_country = |row: usize| !t.rows()[row].key.as_str().contains('/');
     let rows = tree(t, &mine, c[1], |row| !is_country(row));
@@ -57,9 +58,13 @@ pub fn table(options: &Options, state: &State, population: &Population, hour: i3
             .figure(strength, bar_figure(value(t, row, c[4])))
             .value(priority, value(t, row, c[5]))
             .value(dockyards, value(t, row, c[6]));
-        if let Some(port) = under {
-            r = r.parent(&port);
-        }
+        r = match under {
+            Some(port) => r.parent(&port).tips(ship_tips(t, row, &ship)),
+            None => r.tips(vec![
+                TipLine::text("Repair policy", text(t, row, ship[6])).divider(),
+                TipLine::value("Ships waiting", value(t, row, c[8]), Format::Integer),
+            ]),
+        };
         r.country(tag);
     }
     b.build().map_err(|e| e.to_string())

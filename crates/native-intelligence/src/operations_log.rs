@@ -15,7 +15,7 @@ use widget_core::{Bound, Fixed, Text, TextValue, Value};
 
 pub static OPERATIONS_LOG: Descriptor = Descriptor {
     name: "intelligence.operations-log",
-    version: 1,
+    version: 2,
     title: "Espionage operations",
     shape: Shape::Log,
     key: "One occurrence for every espionage operation episode observed in Operations or OperationCompletions within a stretch, amended as its preparation, execution, completion or disappearance is recorded",
@@ -23,8 +23,8 @@ pub static OPERATIONS_LOG: Descriptor = Descriptor {
         ColumnSpec::new("date", CellKind::Value, "The game hour of the operation's current milestone: first seen while preparing, execution start while running, completion hour when completed, or disappearance hour when ended").label("Date"),
         ColumnSpec::new("operation", CellKind::Text, "The operation's name from Operations/OperationCompletions definition_token, LexicalTokens, content operation definitions and localisation; partial or not recorded naming why").label("Operation"),
         ColumnSpec::new("art", CellKind::Art, "The operation's recorded map icon sprite handle when declared in recorded content; empty otherwise").label("Operation icon"),
-        ColumnSpec::new("owner", CellKind::Value, "The owning country's canonical holder slot; not recorded naming why when unrecorded or unheld").label("Owner"),
-        ColumnSpec::new("target", CellKind::Value, "The target country's canonical holder slot; not recorded naming why when unrecorded or unheld").label("Target"),
+        ColumnSpec::new("owner", CellKind::Value, "The owning country's canonical holder slot; not recorded naming why when unrecorded or unheld; indexed by the slot it had when the operation was born").label("Owner").indexed(),
+        ColumnSpec::new("target", CellKind::Value, "The target country's canonical holder slot; not recorded naming why when unrecorded or unheld; indexed by the slot it had when the operation was born").label("Target").indexed(),
         ColumnSpec::new("status", CellKind::Text, "Preparing, Running, Completed, Ended, or not recorded naming why when operations or completions were blind").label("Status"),
         ColumnSpec::new("preparation", CellKind::Value, "Preparation progress in whole percent (0 to 100) while preparing; not applicable once running or finished; not recorded when preparation inputs were absent").label("Preparation").unit("%"),
         ColumnSpec::new("start-hour", CellKind::Value, "Execution start game hour once duration_days is non-zero; empty before execution starts").label("Started"),
@@ -93,6 +93,13 @@ pub static DATASET: StreamDataset = StreamDataset {
     seed: Seed::RunStart,
     open: |_, facts| Box::new(OperationsLog::new(facts)),
 };
+
+fn parties(owner: Option<u64>, target: Option<u64>) -> Vec<(u8, u64)> {
+    let mut index: Vec<(u8, u64)> = [owner, target].into_iter().flatten().map(|slot| (COUNTRY as u8, slot)).collect();
+    index.extend(owner.map(|slot| (OWNER as u8, slot)));
+    index.extend(target.map(|slot| (TARGET as u8, slot)));
+    index
+}
 
 fn known_text(s: &str) -> TextValue {
     TextValue::Known(Text::new(s).expect("fixed operation word"))
@@ -656,7 +663,7 @@ impl Stream for OperationsLog {
                 let (op_cell, art_cell, op_named) = self.resolve_operation(def_token, &tokens);
                 let log_id = self.next_id;
                 self.next_id += 1;
-                let index: Vec<(u8, u64)> = [owner_slot, target_slot].into_iter().flatten().map(|s| (COUNTRY as u8, s)).collect();
+                let index = parties(owner_slot, target_slot);
                 let cells = vec![
                     Cell::Int(i64::from(comp_hour)),
                     op_cell,
@@ -740,7 +747,7 @@ impl Stream for OperationsLog {
                 let date = if running { raw.start_hour.unwrap_or(at.hour) } else { at.hour };
                 let log_id = self.next_id;
                 self.next_id += 1;
-                let index: Vec<(u8, u64)> = [owner_slot, target_slot].into_iter().flatten().map(|s| (COUNTRY as u8, s)).collect();
+                let index = parties(owner_slot, target_slot);
                 let mut ep = OpEpisode {
                     born: at.hour,
                     log_id,

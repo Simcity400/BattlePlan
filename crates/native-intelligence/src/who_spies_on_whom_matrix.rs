@@ -10,6 +10,7 @@ use widget_core::model::{Cell, Paint, Valid};
 use widget_core::{Bound, Format, Text, TextValue, Value};
 use widget_heat::{Entry, Head, MatrixBuilder, MatrixModel, Scale};
 
+use crate::agencies::AGENCIES;
 use crate::operative_pairs::PAIRS;
 
 pub const UNHELD: &str = "No country holds this tag at this hour.";
@@ -17,8 +18,45 @@ const UNKNOWN_COL: &str = "unknown";
 const UNKNOWN_LABEL: &str = "Target not known";
 const TARGET_MISSING: &str = "An operative's target country was not recorded or could not be resolved at this hour";
 const NO_OPERATIVES: &str = "No working operatives in this target at this hour";
+const NAMES: &str = "Names";
+const VACANT: &str = "No operatives";
+const NONE_UNKNOWN: &str = "No operatives with target not recorded";
 
-const READS: &[Read] = &[Read { dataset: &PAIRS, params: &[] }, LABELS];
+const READS: &[Read] = &[Read { dataset: &PAIRS, params: &[] }, LABELS, Read { dataset: &AGENCIES, params: &[] }];
+const CAPACITY: &str = "Active / maximum";
+const NO_AGENCY: &str = "No agency";
+const NO_AGENCIES: &str = "The intelligence agencies are not known at this hour";
+
+enum Capacity {
+    Known(Value, Value),
+    None,
+    Missing(Arc<str>),
+}
+
+fn capacities(beside: &Beside<'_>) -> Result<HashMap<String, (Value, Value, bool)>, Arc<str>> {
+    let state = match beside.of(&AGENCIES) {
+        Some(Side::Read(state)) => state,
+        Some(Side::Without(why)) => return Err(Arc::from(why.as_ref())),
+        None => return Err(Arc::from(NO_AGENCIES)),
+    };
+    if let Some(why) = &state.missing {
+        return Err(Arc::from(why.as_ref()));
+    }
+    let t = &state.table;
+    let (Some(active), Some(maximum), Some(status)) = (t.column("active"), t.column("maximum"), t.column("status")) else { return Err(Arc::from(NO_AGENCIES)) };
+    let value = |at: usize, c: usize| t.cell(at, c).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(NO_AGENCIES)));
+    Ok(t.rows().iter().enumerate().map(|(at, row)| (row.key.as_str().to_owned(), (value(at, active), value(at, maximum), matches!(t.cell(at, status), Cell::Empty)))).collect())
+}
+
+fn capacity(of: &Result<HashMap<String, (Value, Value, bool)>, Arc<str>>, key: &str) -> Capacity {
+    match of {
+        Err(why) => Capacity::Missing(Arc::clone(why)),
+        Ok(found) => match found.get(key) {
+            Some((active, maximum, true)) => Capacity::Known(active.clone(), maximum.clone()),
+            _ => Capacity::None,
+        },
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Axis {
@@ -102,9 +140,11 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
     }
     let name_col = state.table.column("name").ok_or_else(|| "intelligence.operative-pairs is missing column name".to_owned())?;
     let ops_col = state.table.column("operatives").ok_or_else(|| "intelligence.operative-pairs is missing column operatives".to_owned())?;
+    let names_col = state.table.column("names").ok_or_else(|| "intelligence.operative-pairs is missing column names".to_owned())?;
 
     let mut pairs: BTreeMap<(u64, u64), Value> = BTreeMap::new();
     let mut unknown: BTreeMap<u64, (Value, Arc<str>)> = BTreeMap::new();
+    let mut names: HashMap<(u64, Option<u64>), TextValue> = HashMap::new();
     let mut activity: HashMap<u64, i64> = HashMap::new();
 
     for (at, row) in state.table.rows().iter().enumerate() {
@@ -112,6 +152,9 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
         let Some(spy) = slot_of(left) else { continue };
         let cell = state.table.cell(at, ops_col);
         let n = count_of(cell).unwrap_or(0);
+        if let Some(listed) = state.table.cell(at, names_col).text() {
+            names.insert((spy, if right == "?" { None } else { slot_of(right) }), listed.clone());
+        }
         if right == "?" {
             let why = reason_of(state.table.cell(at, name_col));
             let value = match cell.value().cloned() {
@@ -160,7 +203,8 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
     let has_unknown = ends.iter().any(|end| matches!(end.axis, Axis::Held(slot) if unknown.contains_key(&slot)));
 
     let mut b = MatrixBuilder::new(hour, Scale::sequential(Format::Integer));
-    b.corner("Spy ↓ · target →").own("Own country").wide().empty("No active espionage networks at this date.");
+    b.corner("Spy ↓ · target →").own("Own country").wide().empty("No active espionage networks at this date.").margin(CAPACITY, Format::Integer);
+    let agencies = capacities(beside);
     for end in &ends {
         b.column(&end.key, end.head.clone());
     }
@@ -177,13 +221,25 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
             },
             Axis::Unheld(_) => Value::NotRecorded(reason(UNHELD)),
         };
+        if matches!(absent, Value::NotApplicable(_)) {
+            row = row.vacant(TextValue::Known(Text::new(VACANT).expect("fixed word")));
+        }
         row = row.absent(Entry::value(absent));
+        row = match (&from.axis, capacity(&agencies, &from.key)) {
+            (Axis::Unheld(_), _) => row.margin(Value::NotRecorded(reason(UNHELD))),
+            (Axis::Held(_), Capacity::Known(active, maximum)) => row.margin(active).cap(maximum),
+            (Axis::Held(_), Capacity::None) => row.trailing(TextValue::Known(Text::new(NO_AGENCY).expect("fixed word"))),
+            (Axis::Held(_), Capacity::Missing(why)) => row.margin(Value::NotRecorded(reason(&why))),
+        };
         for to in ends.iter().filter(|to| to.key != from.key) {
             match (&from.axis, &to.axis) {
                 (Axis::Held(_), Axis::Unheld(_)) => row = row.cell(&to.key, Entry::value(Value::NotRecorded(reason(UNHELD)))),
                 (Axis::Held(a), Axis::Held(z)) => {
                     if let Some(val) = pairs.get(&(*a, *z)) {
                         row = row.cell(&to.key, Entry::value(val.clone()));
+                    }
+                    if let Some(listed) = names.get(&(*a, Some(*z))) {
+                        row = row.fact(&to.key, NAMES, listed.clone());
                     }
                 }
                 (Axis::Unheld(_), _) => {}
@@ -194,9 +250,12 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
                 Axis::Held(slot) => match unknown.get(slot) {
                     Some((value, _)) => {
                         row = row.cell(UNKNOWN_COL, Entry::value(value.clone()));
+                        if let Some(listed) = names.get(&(*slot, None)) {
+                            row = row.fact(UNKNOWN_COL, NAMES, listed.clone());
+                        }
                     }
                     None => {
-                        row = row.cell(UNKNOWN_COL, Entry::value(Value::NotApplicable(reason(NO_OPERATIVES))));
+                        row = row.cell(UNKNOWN_COL, Entry::value(Value::NotApplicable(reason(NO_OPERATIVES)))).said(UNKNOWN_COL, NONE_UNKNOWN);
                     }
                 },
                 Axis::Unheld(_) => {

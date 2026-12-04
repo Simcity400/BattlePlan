@@ -89,7 +89,7 @@ fn declare_all(l: &ChartLayout, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) -> Slo
         .y_ticks
         .iter()
         .map(|(d, _)| {
-            let v = d.to_f64() as f32;
+            let v = l.scale.y(d.to_f64() as f32);
             out.project(Projection { key: tick_key(d), x: None, y: Some((axis_key(), ys)), point: None, fade: Some(Fade { at: Point::new(0.0, v), band: plot, px: st.tick_fade, top: true, sides: false }), opacity: 1.0 });
             tick_key(d)
         })
@@ -258,6 +258,9 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, cx: &Ctx<'_>, out: &mut Ou
     if let Some(words) = &l.unread {
         out.group(Key::of(("tc", "g", "unread")), stamps.unread, |out| unread(l, words, cx, out));
     }
+    if let Some(words) = &l.log_refused {
+        out.group(Key::of(("tc", "g", "log-refused")), stamps.note, |out| refused(l, words, cx, out));
+    }
     let mut scratch = Scratch::default();
     let last_bucket = l.covered.saturating_sub(1) >> l.shift;
     let has_chunked = l.form != Form::Lines || l.lines.iter().any(|line| !line.sparse);
@@ -304,7 +307,10 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, cx: &Ctx<'_>, out: &mut Ou
                 let Some(tail_slot) = slots.tail(t.anchor, line.opacity) else { continue };
                 out.group(Key::of(("tc", "g", "tail", line.key.as_str())), line.stamp, |out| {
                     out.b.select_slot(tail_slot);
-                    out.b.line(line_key(line).child("tail"), (Point::new(0.0, t.y), Point::new(1.0, t.y)), line.width, line.colour);
+                    match line.dash {
+                        Some(dash) => out.b.dashed(line_key(line).child("tail"), (Point::new(0.0, t.y), Point::new(1.0, t.y)), line.width, line.colour, dash, 0.0),
+                        None => out.b.line(line_key(line).child("tail"), (Point::new(0.0, t.y), Point::new(1.0, t.y)), line.width, line.colour),
+                    }
                 });
             }
         }
@@ -348,7 +354,7 @@ fn ticks(l: &ChartLayout, slots: &Slots, cx: &Ctx<'_>, out: &mut Out<ChartTarget
     let plot = l.plot;
     for ((d, label), slot) in l.y_ticks.iter().zip(&slots.ticks) {
         out.b.select_slot(*slot);
-        let v = d.to_f64() as f32;
+        let v = l.scale.y(d.to_f64() as f32);
         let key = tick_key(d);
         let zero = d.units == 0 && l.axis.lo < 0.0;
         let ink = cx.ink(if zero { st.baseline } else { st.grid });
@@ -381,6 +387,14 @@ fn unread(l: &ChartLayout, words: &ShapedText, cx: &Ctx<'_>, out: &mut Out<Chart
     out.b.rect(k, plot, &RectStyle::fill(cx.ink(cx.styles.missing.hatch_ground)));
     if plot.width() >= words.width + st.gap_label_gap {
         out.b.text(k.child("words"), Point::new(plot.x0 + st.gap_label_gap, (plot.y0 + st.gap_label_gap + words.ascent).round()), words, cx.ink(st.missing_ink));
+    }
+}
+
+fn refused(l: &ChartLayout, words: &ShapedText, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
+    let st = &cx.styles.time_chart;
+    let plot = l.plot;
+    if plot.width() >= words.width + st.gap_label_gap {
+        out.b.text(Key::of(("tc", "log-refused")), Point::new(plot.x0 + st.gap_label_gap, (plot.y0 + st.gap_label_gap + words.ascent).round()), words, cx.ink(st.tick_ink));
     }
 }
 
@@ -507,7 +521,11 @@ fn heads(l: &ChartLayout, slots: &Slots, out: &mut Out<ChartTarget>) {
         let Some(slot) = slots.line(line.opacity, o) else { continue };
         out.b.select_slot(slot);
         let local = |p: Point| Point::new(p.x - o as f32, p.y);
-        out.b.line(line_key(line).child("lead"), Tween::new((local(h.from), local(h.now)), (local(h.from), local(h.next))), line.width, line.colour);
+        let ends = Tween::new((local(h.from), local(h.now)), (local(h.from), local(h.next)));
+        match line.dash {
+            Some(dash) => out.b.dashed(line_key(line).child("lead"), ends, line.width, line.colour, dash, o as f32),
+            None => out.b.line(line_key(line).child("lead"), ends, line.width, line.colour),
+        }
     }
 }
 
@@ -603,7 +621,7 @@ fn line_pieces(model: &TimeChartModel, h: Trace<'_>, l: &ChartLayout, chunk: u64
 
 #[expect(clippy::too_many_arguments, reason = "a chunk line is drawn from the layout, its line, its chunk, the origin its records are relative to and the step's scratch buffers")]
 fn line_chunk(model: &TimeChartModel, l: &ChartLayout, line: &LinePlace, chunk: u64, o: f32, scratch: &mut Scratch, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
-    let Some(trace) = model.trace(&line.key) else { return };
+    let Some(trace) = model.trace(&line.key).map(|t| t.scaled(l.scale)) else { return };
     let Some((mut prev, onward)) = line_pieces(model, trace, l, chunk, o, line.tail.map(|t| t.bucket), scratch) else { return };
     let step = l.step;
     let area = line.area.then(|| line.colour.with_alpha(cx.styles.time_chart.focus_area_top_opacity * f32::from(line.colour.a()) / f32::from(u8::MAX)));
@@ -616,8 +634,8 @@ fn line_chunk(model: &TimeChartModel, l: &ChartLayout, line: &LinePlace, chunk: 
     for p in pieces.iter() {
         let (sum, x) = (p.sum, p.x);
         if !sum.has_value() {
-            flush(out, &mut run, line, gk, &mut n);
-            dot(out, &mut lone, line, gk, &mut n);
+            flush(out, &mut run, line, gk, &mut n, o);
+            dot(out, &mut lone, line, gk, &mut n, o);
             prev = None;
             continue;
         }
@@ -631,47 +649,47 @@ fn line_chunk(model: &TimeChartModel, l: &ChartLayout, line: &LinePlace, chunk: 
                     out.b.tiled_area(next(gk, &mut n), Area { x0: p.x, x1: x, top0: p.y, top1: if step { p.y } else { sum.first }, bottom: 0.0 }, &AreaPaint::Solid(fill));
                 }
                 if run.is_some_and(|r| r.2 != ink) {
-                    flush(out, &mut run, line, gk, &mut n);
+                    flush(out, &mut run, line, gk, &mut n, o);
                 }
                 if flat && p.y == sum.first {
                     run = Some(run.map_or((p, x, ink), |(a, _, c)| (a, x, c)));
                 } else {
-                    flush(out, &mut run, line, gk, &mut n);
+                    flush(out, &mut run, line, gk, &mut n, o);
                     if step {
-                        seg(out, next(gk, &mut n), p, Point::new(x, p.y), line, ink);
-                        seg(out, next(gk, &mut n), Point::new(x, p.y), Point::new(x, sum.first), line, ink);
+                        seg(out, next(gk, &mut n), p, Point::new(x, p.y), line, ink, o);
+                        seg(out, next(gk, &mut n), Point::new(x, p.y), Point::new(x, sum.first), line, ink, o);
                     } else {
-                        seg(out, next(gk, &mut n), p, Point::new(x, sum.first), line, ink);
+                        seg(out, next(gk, &mut n), p, Point::new(x, sum.first), line, ink, o);
                     }
                 }
             }
             None => {
-                flush(out, &mut run, line, gk, &mut n);
-                dot(out, &mut lone, line, gk, &mut n);
+                flush(out, &mut run, line, gk, &mut n, o);
+                dot(out, &mut lone, line, gk, &mut n, o);
                 lone = Some((Point::new(x, sum.first), ink));
             }
         }
         if !flat {
-            flush(out, &mut run, line, gk, &mut n);
-            seg(out, next(gk, &mut n), Point::new(x, lo), Point::new(x, hi), line, ink);
+            flush(out, &mut run, line, gk, &mut n, o);
+            seg(out, next(gk, &mut n), Point::new(x, lo), Point::new(x, hi), line, ink, o);
             lone = None;
         }
         prev = if sum.breaks_after() { None } else { Some(Point::new(x, sum.last)) };
         if prev.is_none() {
-            flush(out, &mut run, line, gk, &mut n);
-            dot(out, &mut lone, line, gk, &mut n);
+            flush(out, &mut run, line, gk, &mut n, o);
+            dot(out, &mut lone, line, gk, &mut n, o);
         }
     }
-    flush(out, &mut run, line, gk, &mut n);
+    flush(out, &mut run, line, gk, &mut n, o);
     if !(prev.is_some() && onward) {
-        dot(out, &mut lone, line, gk, &mut n);
+        dot(out, &mut lone, line, gk, &mut n, o);
     }
     out.b.end_join();
 }
 
-fn dot(out: &mut Out<ChartTarget>, lone: &mut Option<(Point, Color)>, line: &LinePlace, group: Key, n: &mut u32) {
+fn dot(out: &mut Out<ChartTarget>, lone: &mut Option<(Point, Color)>, line: &LinePlace, group: Key, n: &mut u32, o: f32) {
     if let Some((p, ink)) = lone.take() {
-        seg(out, next(group, n), p, p, line, ink);
+        seg(out, next(group, n), p, p, line, ink, o);
     }
 }
 
@@ -680,19 +698,22 @@ fn next(group: Key, n: &mut u32) -> Key {
     group.child(*n)
 }
 
-fn seg(out: &mut Out<ChartTarget>, key: Key, a: Point, b: Point, line: &LinePlace, ink: Color) {
-    out.b.line(key, (a, b), line.width, ink);
+fn seg(out: &mut Out<ChartTarget>, key: Key, a: Point, b: Point, line: &LinePlace, ink: Color, o: f32) {
+    match line.dash {
+        Some(dash) => out.b.dashed(key, (a, b), line.width, ink, dash, o),
+        None => out.b.line(key, (a, b), line.width, ink),
+    }
 }
 
-fn flush(out: &mut Out<ChartTarget>, run: &mut Option<(Point, f32, Color)>, line: &LinePlace, group: Key, n: &mut u32) {
+fn flush(out: &mut Out<ChartTarget>, run: &mut Option<(Point, f32, Color)>, line: &LinePlace, group: Key, n: &mut u32, o: f32) {
     if let Some((a, x, ink)) = run.take() {
-        seg(out, next(group, n), a, Point::new(x, a.y), line, ink);
+        seg(out, next(group, n), a, Point::new(x, a.y), line, ink, o);
     }
 }
 
 fn sparse_line(model: &TimeChartModel, l: &ChartLayout, line: &LinePlace, slot: Key, tail_slot: Option<Key>, out: &mut Out<ChartTarget>) {
     use widget_core::model::series::Reading;
-    let Some(trace) = model.trace(&line.key) else { return };
+    let Some(trace) = model.trace(&line.key).map(|t| t.scaled(l.scale)) else { return };
     let covered = l.covered;
     if covered == 0 {
         return;
@@ -724,8 +745,8 @@ fn sparse_line(model: &TimeChartModel, l: &ChartLayout, line: &LinePlace, slot: 
     }
     impl Drawer<'_> {
         fn break_run(&mut self, out: &mut Out<ChartTarget>) {
-            flush(out, &mut self.run, self.line, self.gk, &mut self.n);
-            dot(out, &mut self.lone, self.line, self.gk, &mut self.n);
+            flush(out, &mut self.run, self.line, self.gk, &mut self.n, self.o);
+            dot(out, &mut self.lone, self.line, self.gk, &mut self.n, self.o);
             self.prev = None;
         }
         fn emit_lit(&mut self, ra: u64, rz: u64, v: f32, ink: Color, out: &mut Out<ChartTarget>) {
@@ -741,7 +762,7 @@ fn sparse_line(model: &TimeChartModel, l: &ChartLayout, line: &LinePlace, slot: 
                                 if xa > p.x {
                                     self.run = Some(self.run.map_or((p, xa, pink), |(a, _, c)| (a, xa, c)));
                                 }
-                                flush(out, &mut self.run, self.line, self.gk, &mut self.n);
+                                flush(out, &mut self.run, self.line, self.gk, &mut self.n, self.o);
                                 self.tail_drawn = Some((v, ink));
                                 self.prev = None;
                             } else {
@@ -754,9 +775,9 @@ fn sparse_line(model: &TimeChartModel, l: &ChartLayout, line: &LinePlace, slot: 
                             if xa > p.x {
                                 self.run = Some(self.run.map_or((p, xa, pink), |(a, _, c)| (a, xa, c)));
                             }
-                            flush(out, &mut self.run, self.line, self.gk, &mut self.n);
+                            flush(out, &mut self.run, self.line, self.gk, &mut self.n, self.o);
                             if p.y != v {
-                                seg(out, next(self.gk, &mut self.n), Point::new(xa, p.y), Point::new(xa, v), self.line, ink);
+                                seg(out, next(self.gk, &mut self.n), Point::new(xa, p.y), Point::new(xa, v), self.line, ink, self.o);
                             }
                             if is_tail {
                                 self.tail_drawn = Some((v, ink));
@@ -773,7 +794,7 @@ fn sparse_line(model: &TimeChartModel, l: &ChartLayout, line: &LinePlace, slot: 
                             if xa > p.x {
                                 self.run = Some(self.run.map_or((p, xa, pink), |(a, _, c)| (a, xa, c)));
                             }
-                            flush(out, &mut self.run, self.line, self.gk, &mut self.n);
+                            flush(out, &mut self.run, self.line, self.gk, &mut self.n, self.o);
                             self.tail_drawn = Some((v, ink));
                             self.prev = None;
                         } else {
@@ -783,8 +804,8 @@ fn sparse_line(model: &TimeChartModel, l: &ChartLayout, line: &LinePlace, slot: 
                             self.prev = Some((Point::new(xz, v), ink, rz));
                         }
                     } else {
-                        flush(out, &mut self.run, self.line, self.gk, &mut self.n);
-                        seg(out, next(self.gk, &mut self.n), p, Point::new(xa, v), self.line, ink);
+                        flush(out, &mut self.run, self.line, self.gk, &mut self.n, self.o);
+                        seg(out, next(self.gk, &mut self.n), p, Point::new(xa, v), self.line, ink, self.o);
                         if is_tail {
                             self.tail_drawn = Some((v, ink));
                             self.prev = None;
@@ -797,8 +818,8 @@ fn sparse_line(model: &TimeChartModel, l: &ChartLayout, line: &LinePlace, slot: 
                     }
                 }
                 None => {
-                    flush(out, &mut self.run, self.line, self.gk, &mut self.n);
-                    dot(out, &mut self.lone, self.line, self.gk, &mut self.n);
+                    flush(out, &mut self.run, self.line, self.gk, &mut self.n, self.o);
+                    dot(out, &mut self.lone, self.line, self.gk, &mut self.n, self.o);
                     if is_tail && ra + 1 < rz {
                         self.tail_drawn = Some((v, ink));
                         self.prev = None;
@@ -836,7 +857,7 @@ fn sparse_line(model: &TimeChartModel, l: &ChartLayout, line: &LinePlace, slot: 
             drawer.break_run(out);
             return;
         };
-        let Some(v) = reading.and_then(Reading::drawn) else {
+        let Some(v) = reading.and_then(Reading::drawn).map(|v| trace.scale.y(v)) else {
             drawer.break_run(out);
             return;
         };
@@ -862,9 +883,9 @@ fn sparse_line(model: &TimeChartModel, l: &ChartLayout, line: &LinePlace, slot: 
             drawer.emit_lit(cur, z, v, ink, out);
         }
     });
-    flush(out, &mut drawer.run, line, gk, &mut drawer.n);
+    flush(out, &mut drawer.run, line, gk, &mut drawer.n, drawer.o);
     if drawer.tail_drawn.is_none() {
-        dot(out, &mut drawer.lone, line, gk, &mut drawer.n);
+        dot(out, &mut drawer.lone, line, gk, &mut drawer.n, drawer.o);
     }
     out.b.end_join();
     if let (Some((v, ink)), Some(ts)) = (drawer.tail_drawn, tail_slot) {

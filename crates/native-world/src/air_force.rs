@@ -1,14 +1,63 @@
+use std::sync::Arc;
+
 use dataset::country_series::{CountrySeries, Key, Part};
 use dataset::fold::Input;
 use dataset::stream::StreamDataset;
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape};
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Instance, ParamSpec, Shape};
 use replay_data::rows::TableId;
-use views::{Family, Program, Read, View};
-use widget_bars::Bind;
+use views::common::{COUNTRIES, FOLLOW, TOP};
+use views::{Family, OptionKind, OptionSpec, Options, Param, Program, Read, View};
+use widget_bars::{Bind, Parts};
 
 pub const ABSENT: &str = "AirForceTotals holds no row for this country at this hour";
 
-pub const PLANES: ColumnSpec = ColumnSpec::new("planes", CellKind::Value, "Aircraft on the country's air roster, counted for the country that owns them").label("Aircraft").unit("aircraft");
+pub const PLANES: ColumnSpec = ColumnSpec::new("planes", CellKind::Value, "Aircraft in the country's air wings, or its air wings when the measure is wings, counted for the roster owner or for the country the wings fight for as the ownership param says").label("Aircraft").unit("aircraft");
+
+pub const MEASURE_PARAM: ParamSpec = ParamSpec { name: "measure", choices: &["planes", "wings"], default: "planes", meaning: "Whether the count is of aircraft in air wings or of air wings" };
+pub const OWNERSHIP_PARAM: ParamSpec = ParamSpec {
+    name: "ownership",
+    choices: &["roster", "effective"],
+    default: "roster",
+    meaning: "Whether a wing counts for the country whose roster holds it or for the country it fights for",
+};
+
+pub const MEASURE: OptionSpec = OptionSpec {
+    name: "measure",
+    label: "Measure",
+    kind: OptionKind::Choice { choices: &[("planes", "Number of planes"), ("wings", "Number of wings")], default: "planes" },
+};
+pub const OWNERSHIP: OptionSpec = OptionSpec {
+    name: "ownership",
+    label: "Count for",
+    kind: OptionKind::Choice { choices: &[("roster", "Roster owner"), ("effective", "Country it fights for")], default: "roster" },
+};
+pub const SPLIT: OptionSpec = OptionSpec { name: "split", label: "Split bars by aircraft type", kind: OptionKind::Toggle { default: false } };
+pub const PARAMS: &[(&str, Param)] = &[("measure", Param::Option("measure")), ("ownership", Param::Option("ownership"))];
+pub const OPTIONS: &[OptionSpec] = &[MEASURE, OWNERSHIP, TOP, FOLLOW, COUNTRIES];
+pub const RACE_OPTIONS: &[OptionSpec] = &[MEASURE, OWNERSHIP, SPLIT, TOP, FOLLOW, COUNTRIES];
+
+pub struct Counted {
+    pub field: &'static str,
+    pub label: &'static str,
+    pub unit: &'static str,
+}
+
+pub fn counted(measure: &str, ownership: &str) -> Counted {
+    let wings = measure == "wings";
+    let field = match (wings, ownership == "effective") {
+        (false, false) => "roster_planes",
+        (true, false) => "roster_wings",
+        (false, true) => "effective_planes",
+        (true, true) => "effective_wings",
+    };
+    if wings { Counted { field, label: "Air wings", unit: "air wings" } } else { Counted { field, label: "Aircraft", unit: "aircraft" } }
+}
+
+pub fn counted_by(options: &Options) -> Counted {
+    counted(options.choice(MEASURE.name), options.choice(OWNERSHIP.name))
+}
+
+pub const TOTAL_COLUMNS: [&str; 4] = ["roster_planes", "roster_wings", "effective_planes", "effective_wings"];
 
 pub static AIR_FORCE: Descriptor = Descriptor {
     name: "air.force-size",
@@ -19,21 +68,45 @@ pub static AIR_FORCE: Descriptor = Descriptor {
     columns: &[PLANES],
     cadence: Cadence::Hourly,
     content: false,
-    params: &[],
+    params: &[MEASURE_PARAM, OWNERSHIP_PARAM],
     missing: "A count the recording does not hold is not recorded; a country without a row is absent from the hour, never zero; the hour is dark while AirForceTotals is not complete",
 };
 
+const INPUTS: &[Input] = &[Input { table: TableId::AirForceTotals, columns: &TOTAL_COLUMNS, keyed: false }];
+
+static TOTAL_PARTS: [[Part; 1]; 4] = [
+    [Part::new("roster_planes", "The aircraft count was not recorded")],
+    [Part::new("roster_wings", "The air wing count was not recorded")],
+    [Part::new("effective_planes", "The aircraft count was not recorded")],
+    [Part::new("effective_wings", "The air wing count was not recorded")],
+];
+
+pub fn series_for(instance: &Instance) -> CountrySeries {
+    let field = counted(instance.params.get(MEASURE_PARAM.name).unwrap_or("planes"), instance.params.get(OWNERSHIP_PARAM.name).unwrap_or("roster")).field;
+    CountrySeries { parts: TOTAL_PARTS.iter().find(|parts| parts[0].value == field).unwrap_or(&TOTAL_PARTS[0]), ..SERIES }
+}
+
 pub const SERIES: CountrySeries = CountrySeries {
     descriptor: &AIR_FORCE,
-    inputs: &[Input { table: TableId::AirForceTotals, columns: &["roster_planes"], keyed: false }],
+    inputs: INPUTS,
     key: Key::Slot,
-    parts: &[Part::new("roster_planes", "The aircraft count was not recorded")],
+    parts: &TOTAL_PARTS[0],
     holders_first: false,
     absent: ABSENT,
     skip: &[],
 };
 
-pub static DATASET: StreamDataset = SERIES.dataset(|_, _| SERIES.open());
+pub static DATASET: StreamDataset = SERIES.dataset(|instance, _| series_for(instance).open());
+
+fn race(options: &Options) -> Bind {
+    let counted = counted_by(options);
+    let base = if options.toggle(SPLIT.name) {
+        Bind::race_with_parts(PLANES.key, Parts::Prefix(Arc::from(dataset::catalogue::PART)))
+    } else {
+        Bind::race(PLANES.key)
+    };
+    Bind { ranks: true, label: Some(Arc::from(counted.label)), unit: Some(Arc::from(counted.unit)), ..views::common::countries(base, options) }
+}
 
 pub static RACE: View = View {
     kind: "air-force-size",
@@ -42,8 +115,8 @@ pub static RACE: View = View {
     group: "Air",
     label: "Race",
     family: Family::Bars,
-    reads: &[Read { dataset: &AIR_FORCE, params: &[] }, views::series::LABELS],
-    options: views::series::OPTIONS,
+    reads: &[Read { dataset: &crate::air_force_parts::AIR_FORCE_PARTS, params: PARAMS }],
+    options: RACE_OPTIONS,
     choose: None,
-    program: Program::Bars(|o| Bind { ranks: true, ..views::common::countries(Bind::race(PLANES.key), o) }),
+    program: Program::Bars(race),
 };

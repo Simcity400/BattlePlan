@@ -19,6 +19,7 @@ use replay_data::rows::{
 use timeline::Span;
 use views::{Beside, OptionValue, Population, Program, Side};
 use widget_core::model::{Cell, Column, Paint, RowKey, Table};
+use widget_core::tooltip::TipValue;
 use widget_core::{Bound, Fixed, Format, Text, TextValue, Value};
 use widget_heat::{Entry, MatrixModel};
 use widget_meter::col as mcol;
@@ -135,9 +136,9 @@ fn who_spies_on_whom_matrix_shows_operative_pairs_unknown_targets_and_unheld_tag
         ]);
         snapshot(synthetic, TableId::TagHolders, &[holder("KRR", 0, 0, 100), holder("MNN", 1, 1, 101), holder("PQQ", 2, 2, 102)]);
         let mut rows = vec![
-            OperativeMembershipRow { id: 1, owner_country: 100, roster_country: 100, roster_kind: 0, assignment: 3, action_variant: Some(1), target_country: Recorded::Value(Some(101)), ..Default::default() },
-            OperativeMembershipRow { id: 2, owner_country: 100, roster_country: 100, roster_kind: 0, assignment: 3, action_variant: Some(1), target_country: Recorded::Value(Some(101)), ..Default::default() },
-            OperativeMembershipRow { id: 3, owner_country: 100, roster_country: 100, roster_kind: 0, assignment: 3, action_variant: Some(1), target_country: Recorded::Value(Some(102)), ..Default::default() },
+            OperativeMembershipRow { id: 1, owner_country: 100, roster_country: 100, roster_kind: 0, assignment: 3, action_variant: Some(1), target_country: Recorded::Value(Some(101)), name: Recorded::Value(b"Ash Vole".to_vec()), ..Default::default() },
+            OperativeMembershipRow { id: 2, owner_country: 100, roster_country: 100, roster_kind: 0, assignment: 3, action_variant: Some(1), target_country: Recorded::Value(Some(101)), name: Recorded::Value(b"Pale Lynx".to_vec()), ..Default::default() },
+            OperativeMembershipRow { id: 3, owner_country: 100, roster_country: 100, roster_kind: 0, assignment: 3, action_variant: Some(1), target_country: Recorded::Value(Some(102)), name: Recorded::NotRecorded, ..Default::default() },
             OperativeMembershipRow { id: 4, owner_country: 101, roster_country: 101, roster_kind: 0, assignment: 3, action_variant: Some(2), target_country: Recorded::NotRecorded, ..Default::default() },
         ];
         rows.sort_by_key(|r| (u128::from(r.id) << 40) | (u128::from(r.roster_country) << 8) | u128::from(r.roster_kind));
@@ -153,16 +154,45 @@ fn who_spies_on_whom_matrix_shows_operative_pairs_unknown_targets_and_unheld_tag
     assert_eq!(view.hosted(), Ok(()));
     assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("who-spies-on-whom", "matrix", "Who spies on whom", "Matrix", "Intelligence"));
     let Program::Stamped(views::Stamped::HeatMatrix(project)) = view.program else { panic!("matrix view is HeatMatrix") };
-    let sides = [Side::Read(Arc::new(country_states[&0].clone()))];
+    let mut agencies = Table::new(native_intelligence::agencies::AGENCIES.columns.iter().map(|c| Column::new(c.key, c.label).format(Format::Integer)).collect());
+    let agency = |active: i64, maximum: i64, status: Cell| {
+        let mut cells: Vec<Cell> = native_intelligence::agencies::AGENCIES.columns.iter().map(|_| Cell::Empty).collect();
+        let at = |key: &str| native_intelligence::agencies::AGENCIES.columns.iter().position(|c| c.key == key).unwrap();
+        cells[at("active")] = Cell::Value(Value::known(Fixed::from(active)));
+        cells[at("maximum")] = Cell::Value(Value::known(Fixed::from(maximum)));
+        cells[at("status")] = status;
+        cells
+    };
+    agencies.push(RowKey::from("KRR#0"), agency(3, 5, Cell::Empty)).unwrap();
+    agencies.push(RowKey::from("MNN#1"), agency(0, 1, known_text("Not created"))).unwrap();
+    let sides = [Side::Read(Arc::new(country_states[&0].clone())), Side::Read(Arc::new(State::new(agencies)))];
     let beside = Beside::new(view.beside(), &sides);
     let opts = view.options([]).unwrap();
     let model = project(&opts, &pair_states[&0], &Population::default(), &beside, 0).unwrap();
+    let side = |row: &str, col: &str| {
+        let r = model.rows.position(&RowKey::from(row)).unwrap();
+        model.rows.column(col).and_then(|c| model.rows.get(r, c)).map(|cell| cell.base().clone())
+    };
+    assert_eq!(side("KRR#0", "margin"), Some(Cell::Value(Value::known(Fixed::from(3)))), "a spy's active operatives beside it");
+    assert_eq!(side("KRR#0", "cap"), Some(Cell::Value(Value::known(Fixed::from(5)))), "out of its maximum");
+    assert_eq!(side("MNN#1", "trailing"), Some(known_text("No agency")), "a country that has not created its agency says so");
+    assert!(matches!(side("PQQ#2", "trailing"), Some(c) if c == known_text("No agency")), "as does one with no agency row");
 
     assert_eq!(entry_at(&model, "KRR#0", "MNN#1"), &Entry::Value(Value::known(Fixed::from(2))));
     assert_eq!(entry_at(&model, "KRR#0", "PQQ#2"), &Entry::Value(Value::known(Fixed::from(1))));
     assert!(matches!(entry_at(&model, "PQQ#2", "KRR#0"), Entry::Value(Value::NotApplicable(_))));
     assert!(matches!(entry_at(&model, "MNN#1", "KRR#0"), Entry::Value(Value::NotRecorded(r)) if r.as_str().contains("not recorded")), "a spy with unknown-target operatives is not known to have none elsewhere");
     assert!(matches!(entry_at(&model, "MNN#1", "unknown"), Entry::Value(Value::NotRecorded(r)) if r.as_str().contains("not recorded")), "an operative whose target was not recorded is not counted");
+
+    let tip = |row: &str, column: &str| {
+        let i = model.rows.position(&RowKey::from(row)).unwrap();
+        widget_heat::cell_tips(&model, i, column).into_iter().map(|r| (r.label, r.value)).collect::<Vec<_>>()
+    };
+    assert_eq!(tip("KRR#0", "MNN#1"), [("Names".to_owned(), TipValue::Text("Ash Vole, Pale Lynx".to_owned()))], "a pair's hover names its operatives");
+    assert!(matches!(tip("KRR#0", "PQQ#2").as_slice(), [(label, TipValue::Partial { figure, .. })] if label == "Names" && figure == "\u{2014}"), "a name that is not recorded is a dash: {:?}", tip("KRR#0", "PQQ#2"));
+    assert_eq!(tip("PQQ#2", "KRR#0"), [("No operatives".to_owned(), TipValue::Text(String::new()))], "an empty pair says it has no operatives");
+    assert!(tip("MNN#1", "KRR#0").is_empty(), "a spy whose operatives' targets are not all known says nothing of an empty pair");
+    assert_eq!(tip("KRR#0", "unknown"), [("No operatives with target not recorded".to_owned(), TipValue::Text(String::new()))]);
 
     let top2 = view.options([("top".to_owned(), OptionValue::Count(Some(2)))]).unwrap();
     let top_model = project(&top2, &pair_states[&0], &Population::default(), &beside, 0).unwrap();
@@ -334,10 +364,15 @@ fn decryption_ciphers_and_matrix_project_sections_progress_and_unheld_tags() {
     let note_col = model.rows.column(mcol::NOTE).unwrap();
     assert_eq!(model.rows.cell(5, note_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("14 bonus days"));
 
-    let filtered = ciphers.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("PQQ")]))]).unwrap();
-    let fmodel = project_ciphers(&filtered, &states[&0], &Population::default(), &beside, 0).unwrap();
-    let fkeys: Vec<&str> = fmodel.rows.rows().iter().map(|r| r.key.as_str()).collect();
-    assert_eq!(fkeys, ["broken", "0>2"]);
+    let chosen = |tag: &str, role: Option<&str>| {
+        let mut given = vec![("countries".to_owned(), OptionValue::Countries(vec![Arc::from(tag)]))];
+        given.extend(role.map(|role| ("role".to_owned(), OptionValue::Choice(Arc::from(role)))));
+        let model = project_ciphers(&ciphers.options(given).unwrap(), &states[&0], &Population::default(), &beside, 0).unwrap();
+        model.rows.rows().iter().map(|r| r.key.as_str().to_owned()).collect::<Vec<_>>()
+    };
+    assert_eq!(chosen("PQQ", Some("target")), ["broken", "0>2"], "as the target, the ciphers others hold against the country");
+    assert_eq!(chosen("KRR", None), ["decrypting", "0>1", "broken", "0>2"], "by default the chosen country is matched as the decryptor");
+    assert!(chosen("PQQ", None).is_empty(), "a country that decrypts nothing has no rows as the decryptor");
 
     let matrix_view = &decryption_views::MATRIX;
     assert_eq!(matrix_view.hosted(), Ok(()));
@@ -352,7 +387,23 @@ fn decryption_ciphers_and_matrix_project_sections_progress_and_unheld_tags() {
 
     let unheld_opts = matrix_view.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("KRR"), Arc::from("VZZ")]))]).unwrap();
     let umodel = project_matrix(&unheld_opts, &states[&0], &Population::default(), &m_beside, 0).unwrap();
-    assert!(matches!(entry_at(&umodel, "KRR#0", "unheld:VZZ"), Entry::Value(Value::NotRecorded(r)) if r.as_str().contains("No country holds")));
+    assert!(matches!(entry_at(&umodel, "unheld:VZZ", "MNN#1"), Entry::Value(Value::NotRecorded(r)) if r.as_str().contains("No country holds")), "a chosen tag no country holds says so down the side");
+    let unheld_targets = matrix_view
+        .options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("KRR"), Arc::from("VZZ")])), ("role".to_owned(), OptionValue::Choice(Arc::from("target")))])
+        .unwrap();
+    let tmodel = project_matrix(&unheld_targets, &states[&0], &Population::default(), &m_beside, 0).unwrap();
+    assert!(matches!(entry_at(&tmodel, "MNN#1", "unheld:VZZ"), Entry::Value(Value::NotRecorded(r)) if r.as_str().contains("No country holds")), "and across the top as a target");
+
+    let axes = |tag: &str, role: Option<&str>| {
+        let mut given = vec![("countries".to_owned(), OptionValue::Countries(vec![Arc::from(tag)]))];
+        given.extend(role.map(|role| ("role".to_owned(), OptionValue::Choice(Arc::from(role)))));
+        let model = project_matrix(&matrix_view.options(given).unwrap(), &states[&0], &Population::default(), &m_beside, 0).unwrap();
+        let rows = model.rows.rows().iter().map(|r| r.key.as_str().to_owned()).collect::<Vec<_>>();
+        let columns = model.columns.rows().iter().map(|r| r.key.as_str().to_owned()).collect::<Vec<_>>();
+        (rows, columns)
+    };
+    assert_eq!(axes("KRR", None), (vec!["KRR#0".to_owned()], vec!["MNN#1".to_owned(), "PQQ#2".to_owned()]), "by default the chosen country reads, down the side, the ciphers across the top");
+    assert_eq!(axes("KRR", Some("target")), (vec!["MNN#1".to_owned()], vec!["KRR#0".to_owned()]), "as the target, the countries that read its cipher");
 }
 
 #[test]
@@ -422,6 +473,8 @@ fn coverage_dataset_and_matrix_handle_all_measures_bases_refusals_and_ranking() 
     let view = &coverage_view::DEFAULT;
     assert_eq!(view.hosted(), Ok(()));
     assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("intel-network-coverage", "default", "Intel network coverage", "Matrix", "Intelligence"));
+    assert_eq!(view.options(Vec::new()).unwrap().count("top"), Some(12), "the old matrix opens on twelve countries");
+    assert!(view.options([("top".to_owned(), OptionValue::Count(Some(1)))]).is_err(), "and shows at least two");
     let Program::Stamped(views::Stamped::HeatMatrix(project)) = view.program else { panic!("coverage is HeatMatrix") };
     let sides = [Side::Read(countries), Side::Read(factories)];
     let beside = Beside::new(view.beside(), &sides);
@@ -430,6 +483,11 @@ fn coverage_dataset_and_matrix_handle_all_measures_bases_refusals_and_ranking() 
     let m1 = project(&covered_core, h0, &Population::default(), &beside, 0).unwrap();
     assert_eq!(entry_at(&m1, "KRR#0", "MNN#1"), &Entry::Value(Value::known(Fixed::from(2))));
     assert!(matches!(entry_at(&m1, "PQQ#2", "KRR#0"), Entry::Value(Value::NotRecorded(r)) if r.as_str().contains("Negative")));
+    let i = m1.rows.position(&RowKey::from("KRR#0")).unwrap();
+    let tips = widget_heat::cell_tips(&m1, i, "MNN#1");
+    let labels: Vec<&str> = tips.iter().map(|r| r.label.as_str()).collect();
+    assert_eq!(labels, ["Controlled states", "Controlled strength", "Core strength", "Strongest state"], "a cell's hover gives every other measure of the pair");
+    assert_eq!(tips[0].value, TipValue::Figure("4".into()));
 
     let strength = view.options([("measure".to_owned(), OptionValue::Choice("strength".into())), ("basis".to_owned(), OptionValue::Choice("controlled".into()))]).unwrap();
     let m2 = project(&strength, h0, &Population::default(), &beside, 0).unwrap();

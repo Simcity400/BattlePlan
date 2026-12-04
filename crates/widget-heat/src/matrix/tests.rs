@@ -718,7 +718,7 @@ fn an_unchanged_step_builds_nothing_and_one_changed_cell_rebuilds_one_row() {
             b.column(&format!("c{i}"), Head::named(&format!("C{i}")));
         }
         for i in 0..10 {
-            b.row(&format!("c{i}"), Head::named(&format!("C{i}"))).cell("c0", Entry::value(known(if i == 3 { v } else { 10 })));
+            b.row(&format!("c{i}"), Head::named(&format!("C{i}"))).cell("c0", Entry::value(known(if i == 3 { v } else { 10 }))).fact("c0", "Operatives", text("Hans")).fact_value("c1", "Strength", known(5), Format::Integer).vacant(text("No operatives"));
         }
         b.build().unwrap()
     };
@@ -727,7 +727,7 @@ fn an_unchanged_step_builds_nothing_and_one_changed_cell_rebuilds_one_row() {
     let _ = p.patch();
     p.set_model(mk(10), None);
     p.rebuild(&cx, Fades::NONE);
-    assert_eq!(p.scene().last_reconcile().records_built, 0, "an unchanged model builds nothing");
+    assert_eq!(p.scene().last_reconcile().records_built, 0, "an unchanged model builds nothing, its cells' hover facts included");
     p.set_model(mk(60), None);
     p.rebuild(&cx, Fades::NONE);
     let built = p.scene().last_reconcile().records_built;
@@ -897,4 +897,47 @@ fn empty_matrix_draws_sentence_instead_of_legend_only() {
     let nodes = d.scene.semantics();
     assert!(nodes.iter().any(|n| n.role == scene_marks::Role::Status && n.name == "No active espionage networks at this date."), "empty matrix states why: {nodes:?}");
     assert!(!nodes.iter().any(|n| n.role == scene_marks::Role::Table), "empty matrix omits empty table: {nodes:?}");
+}
+
+
+fn text(s: &str) -> widget_core::TextValue {
+    widget_core::TextValue::Known(widget_core::Text::new(s).unwrap())
+}
+
+#[test]
+fn a_cell_carries_further_hover_facts_and_an_empty_cell_says_what_it_is() {
+    let kit = Kit::new();
+    let mut b = MatrixBuilder::new(1, Scale::sequential(Format::Integer));
+    b.own("Own country");
+    for k in ["GER", "ENG", "FRA"] {
+        b.column(k, Head::named(k));
+    }
+    b.row("GER", Head::named("GER"))
+        .absent(Entry::value(Value::Zero))
+        .vacant(text("No operatives"))
+        .cell("ENG", Entry::value(known(2)))
+        .fact("ENG", "Operatives", text("Hans, Greta"))
+        .fact_value("ENG", "Strength", unread(), Format::Integer)
+        .said("GER", "No operatives on counter-intelligence");
+    b.row("ENG", Head::named("ENG")).cell("FRA", Entry::value(known(1)));
+    let m = b.build().unwrap();
+    assert_eq!(MatrixModel::from_bytes(&m.to_bytes()).unwrap(), *m, "the facts round-trip through bytes");
+    let d = draw::<HeatMatrix>(&kit, &m, None, &MatrixState::default(), body(520.0, 260.0));
+    let tip = |row: &str, column: &str| crate::matrix::family::tooltip(&m, &d.layout, &MatrixTarget::Cell(RowKey::from(row), Arc::from(column))).unwrap().rows;
+    let full = tip("GER", "ENG");
+    assert_eq!(full[0].value, TipValue::Figure("2".into()), "the cell's own value leads: {full:?}");
+    assert!(full.iter().any(|r| r.label == "Operatives" && r.value == TipValue::Text("Hans, Greta".into())), "{full:?}");
+    assert!(full.iter().any(|r| r.label == "Strength" && matches!(r.value, TipValue::NotRecorded(_))), "an unread fact is a dash: {full:?}");
+    assert!(!full.iter().any(|r| r.label == "No operatives"), "a cell with an entry is not vacant: {full:?}");
+    let empty = tip("GER", "FRA");
+    assert!(empty.iter().any(|r| r.label == "No operatives" && r.tone == widget_core::tooltip::Tone::Muted), "an empty cell says what it is: {empty:?}");
+    let own = tip("GER", "GER");
+    assert!(own.iter().any(|r| r.label == "No operatives on counter-intelligence"), "{own:?}");
+    assert!(!own.iter().any(|r| r.label == "No operatives"), "a cell's own line replaces the row's vacant line: {own:?}");
+    let plain = tip("ENG", "GER");
+    assert!(!plain.iter().any(|r| r.label == "No operatives" || r.label == "Operatives"), "a row without facts shows none: {plain:?}");
+    let mut wrong = MatrixBuilder::new(1, Scale::sequential(Format::Integer));
+    wrong.column("A", Head::named("A"));
+    wrong.row("A", Head::named("A")).fact("Z", "Operatives", text("Hans"));
+    assert_eq!(wrong.build().unwrap_err().to_string(), widget_core::model::Refusal::new(crate::matrix::model::UNKNOWN_COLUMN).row(RowKey::from("A")).column("Z").to_string(), "a fact on a column the matrix lacks is refused by name");
 }

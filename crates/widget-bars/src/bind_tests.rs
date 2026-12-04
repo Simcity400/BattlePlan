@@ -367,3 +367,35 @@ fn paired_need_net_and_opponent_measures_bind_two_figures_of_each_row_and_keep_a
     assert_eq!((cell(&opponents, "KQA", col::OPP_NAME).text().and_then(TextValue::text).map(|t| t.as_str().to_owned()), cell(&opponents, "KQA", col::OPP_VALUE).value().cloned()), (Some("Bellwick".to_owned()), Some(Value::known(Fixed::integer(70)))), "each row faces its opponent's figure");
     assert!(matches!(project(&Bind::opponents("taken", "them."), &fronts(), 7), Err(BindError::Column(c)) if &*c == "them.value"), "an opponent column the table lacks is refused by name");
 }
+
+#[test]
+fn bound_bars_carry_the_datasets_fact_columns_into_each_rows_hover() {
+    let mut t = army();
+    let mut columns = t.columns().to_vec();
+    columns.push(Column::new("names", "Operatives"));
+    columns.push(Column::new("strength", "Strength"));
+    let mut with = Table::new(columns);
+    for (i, row) in t.rows().iter().enumerate() {
+        let mut cells = row.cells.clone();
+        cells.push(if i == 0 { name("Hans, Greta") } else { Cell::Empty });
+        cells.push(if i == 0 { known(1500) } else { not_recorded("unread") });
+        with.push(row.key.clone(), cells).unwrap();
+    }
+    t = with;
+    let mut bind = Bind::race("battalions");
+    bind.facts = vec![Arc::from("names"), Arc::from("strength")];
+    let model = project(&bind, &t, 1).unwrap();
+    let at = |key: &str, column: &str| {
+        let row = model.rows.position(&RowKey::from(key)).unwrap();
+        let c = model.rows.columns().iter().position(|c| &*c.key == column).unwrap();
+        model.rows.cell(row, c).clone()
+    };
+    let labels: Vec<&str> = model.rows.columns().iter().filter(|c| c.key.starts_with(col::FACT)).map(|c| &*c.label).collect();
+    assert_eq!(labels, ["Operatives", "Strength"], "each fact column keeps the dataset's label");
+    assert_eq!(at("GER", "fact:0"), name("Hans, Greta"));
+    assert_eq!(at("GER", "fact:1"), known(1500));
+    assert_eq!(at("SOV", "fact:0"), Cell::Empty, "a row with no fact holds nothing for it");
+    assert!(matches!(at("SOV", "fact:1"), Cell::Value(Value::NotRecorded(_))), "an unread fact stays unread");
+    bind.facts = vec![Arc::from("nowhere")];
+    assert!(matches!(project(&bind, &t, 1), Err(BindError::Column(c)) if &*c == "nowhere"), "a fact column the table lacks is refused by name");
+}

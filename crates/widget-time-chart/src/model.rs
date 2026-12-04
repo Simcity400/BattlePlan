@@ -44,6 +44,23 @@ pub struct AxisRule {
     pub full: Option<Fixed>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct FactSpec {
+    pub label: Arc<str>,
+    pub format: Format,
+}
+
+pub const FACT_KEY: char = '\u{1f}';
+
+pub fn fact_key(line: &str, k: usize) -> RowKey {
+    RowKey::new(format!("{line}{FACT_KEY}{k}"))
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static FACT_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChartSpec {
     pub form: Form,
@@ -54,12 +71,14 @@ pub struct ChartSpec {
     pub span: Span,
     pub axis: AxisRule,
     pub end_labels: bool,
+    pub log: bool,
     pub legend: bool,
     pub area: bool,
     pub followed: Option<RowKey>,
     pub first: Option<i32>,
     pub partly: Vec<(i32, i32)>,
     pub empty: Option<Arc<str>>,
+    pub facts: Vec<FactSpec>,
 }
 
 pub mod col {
@@ -67,6 +86,7 @@ pub mod col {
     pub const PAINT: &str = "paint";
     pub const ART: &str = "art";
     pub const ROLE: &str = "role";
+    pub const STROKE: &str = "stroke";
     pub const HOUR: &str = "hour";
     pub const TITLE: &str = "title";
     pub const DETAIL: &str = "detail";
@@ -84,12 +104,13 @@ pub struct Cols {
     pub paint: usize,
     pub art: usize,
     pub role: usize,
+    pub stroke: usize,
 }
 
-pub const LOOK_COLS: Cols = Cols { name: 0, paint: 1, art: 1 + 1, role: 1 + 1 + 1 };
+pub const LOOK_COLS: Cols = Cols { name: 0, paint: 1, art: 1 + 1, role: 1 + 1 + 1, stroke: 1 + 1 + 1 + 1 };
 
 fn look_columns() -> Vec<Column> {
-    [col::NAME, col::PAINT, col::ART, col::ROLE].into_iter().map(|k| Column::new(k, k)).collect()
+    LOOK_KEYS.iter().copied().map(|k| Column::new(k, k)).collect()
 }
 
 fn marker_columns() -> Vec<Column> {
@@ -107,20 +128,57 @@ pub struct TimeChartModel {
     series: Series,
     pub markers: Log,
     pub gaps: Log,
+    facts: Series,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Scale {
+    #[default]
+    Linear,
+    Log,
+}
+
+impl Scale {
+    pub fn y(self, v: f32) -> f32 {
+        match self {
+            Scale::Linear => v,
+            Scale::Log => v.max(f32::MIN_POSITIVE).log10(),
+        }
+    }
+
+    pub fn summary(self, s: Summary) -> Summary {
+        if self == Scale::Linear || !s.has_value() {
+            return s;
+        }
+        let y = |v| self.y(v);
+        Summary { first: y(s.first), last: y(s.last), min: y(s.min), max: y(s.max), partial_min: y(s.partial_min), partial_max: y(s.partial_max), flags: s.flags }
+    }
 }
 
 #[derive(Clone, Copy)]
 pub struct Trace<'a> {
     history: &'a History,
+    pub scale: Scale,
 }
 
 impl Trace<'_> {
+    #[must_use]
+    pub fn scaled(self, scale: Scale) -> Self {
+        Trace { scale, ..self }
+    }
+
     pub fn bucket(&self, shift: u32, b: u64) -> Summary {
-        self.history.bucket(shift, b)
+        self.scale.summary(self.history.bucket(shift, b))
     }
 
     pub fn buckets(&self, shift: u32, first: u64, count: usize, out: &mut Vec<Summary>) {
+        let from = out.len();
         self.history.buckets(shift, first, count, out);
+        if self.scale != Scale::Linear {
+            for s in &mut out[from..] {
+                *s = self.scale.summary(*s);
+            }
+        }
     }
 
     pub fn floor(&self, b: u64, shift: u32) -> u32 {
@@ -128,10 +186,10 @@ impl Trace<'_> {
     }
 
     pub fn range(&self, lo: u64, hi: u64, shift: u32) -> Summary {
-        let Some(p) = self.history.prefix().filter(|p| lo < p.end() && lo < hi) else { return self.history.range(lo, hi, shift) };
+        let Some(p) = self.history.prefix().filter(|p| lo < p.end() && lo < hi) else { return self.scale.summary(self.history.range(lo, hi, shift)) };
         let (a, z) = ((lo >> p.shift).max(p.first), (hi.min(p.end()) - 1) >> p.shift);
         let held = (a..=z).filter_map(|b| p.sums.get(usize::try_from(b - p.first).ok()?)).fold(Summary::EMPTY, |s, b| s.then(*b));
-        if hi > p.end() { held.then(self.history.range(p.end(), hi, shift)) } else { held }
+        self.scale.summary(if hi > p.end() { held.then(self.history.range(p.end(), hi, shift)) } else { held })
     }
 
     pub(crate) fn prefix_end(&self) -> u64 {
@@ -162,6 +220,7 @@ pub struct TimeChartDelta {
     pub series: SeriesDelta,
     pub markers: LogDelta,
     pub gaps: LogDelta,
+    pub facts: SeriesDelta,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -276,7 +335,7 @@ impl TimeChartModel {
     }
 
     pub fn trace(&self, key: &RowKey) -> Option<Trace<'_>> {
-        self.series.line(key).map(|l| Trace { history: &l.history })
+        self.series.line(key).map(|l| Trace { history: &l.history, scale: Scale::Linear })
     }
 
     #[cfg(test)]
@@ -425,6 +484,10 @@ impl TimeChartModel {
     pub fn art(&self, line: &RowKey) -> Option<&Art> {
         let i = self.looks.position(line)?;
         self.looks.cell(i, LOOK_COLS.art).art()
+    }
+
+    pub fn stroke(&self, line: &RowKey) -> u8 {
+        self.looks.position(line).and_then(|i| self.looks.cell(i, LOOK_COLS.stroke).int()).and_then(|s| u8::try_from(s).ok()).unwrap_or(0)
     }
 
     pub fn role(&self, line: &RowKey) -> Role {
@@ -632,11 +695,39 @@ impl TimeChartModel {
     }
 
     pub fn step(&self, hour: i32) -> Result<ChartStep<'_>, BuildError> {
-        Ok(ChartStep { model: self, hour, series: self.series.step(hour).map_err(BuildError::Series)?, readings: Vec::new(), gaps: LogDelta::default(), markers: LogDelta::default(), error: None })
+        Ok(ChartStep {
+            model: self,
+            hour,
+            series: self.series.step(hour).map_err(BuildError::Series)?,
+            facts: self.facts.step(hour).map_err(BuildError::Series)?,
+            fact_specs: self.spec.0.facts.clone(),
+            fact_readings: Vec::new(),
+            readings: Vec::new(),
+            gaps: LogDelta::default(),
+            markers: LogDelta::default(),
+            error: None,
+        })
     }
 
     pub fn memory(&self) -> usize {
-        self.series.memory()
+        self.series.memory() + self.facts.memory()
+    }
+
+    pub fn fact_at(&self, line: &str, hour: i32) -> Vec<(&FactSpec, Value)> {
+        if self.spec.0.facts.is_empty() || self.gap_at(hour).is_some() || self.partly_at(hour).is_some() {
+            return Vec::new();
+        }
+        self.spec
+            .0
+            .facts
+            .iter()
+            .enumerate()
+            .filter_map(|(k, spec)| {
+                #[cfg(test)]
+                FACT_READS.with(|c| c.set(c.get() + 1));
+                self.facts.value_at(&fact_key(line, k), hour).map(|(_, v)| (spec, v)).filter(|(_, v)| !matches!(v, Value::NotApplicable(_)))
+            })
+            .collect()
     }
 }
 
@@ -650,17 +741,19 @@ impl Model for TimeChartModel {
             series: self.series.diff(&next.series),
             markers: self.markers.diff(&next.markers),
             gaps: self.gaps.diff(&next.gaps),
+            facts: self.facts.diff(&next.facts),
         }
     }
 
     fn check(&self) -> Result<(), widget_core::model::Refusal> {
         invariants(&self.looks, &self.markers, &self.gaps, &self.series, &self.spec().format, true, &[]).map_err(BuildError::refusal)?;
+        facts_fit(&self.series, &self.facts, &self.spec().facts).map_err(BuildError::refusal)?;
         held_hours(&self.series, &self.spec().partly).map_err(BuildError::refusal)
     }
 
     fn admits(&self, d: &TimeChartDelta) -> Result<(), widget_core::model::Refusal> {
         let refuse = |e: DeltaError| widget_core::model::Refusal::new(e.to_string());
-        let reset = d.series.reset.is_some() || d.looks.reset.is_some() || d.markers.reset.is_some() || d.gaps.reset.is_some();
+        let reset = d.series.reset.is_some() || d.looks.reset.is_some() || d.markers.reset.is_some() || d.gaps.reset.is_some() || d.facts.reset.is_some();
         let bands = if reset { Err(None) } else { stepped_bands(self, &d.gaps) };
         let bands = match bands {
             Ok(bands) => bands,
@@ -674,6 +767,11 @@ impl Model for TimeChartModel {
         };
         self.looks.check(&d.looks).map_err(refuse)?;
         self.markers.check(&d.markers).map_err(refuse)?;
+        let labels = d.spec.as_ref().map_or(self.spec().facts.len(), |s| s.facts.len());
+        let fact_keys = d.facts.appended.iter().map(|(k, _)| k).chain(d.facts.replaced.iter().map(|(k, _, _)| k));
+        if d.facts.hour != d.series.hour || fact_keys.into_iter().any(|k| !fact_known(k, labels)) {
+            return Err(BuildError::Schema("facts").refusal());
+        }
         if d.looks.inserted.iter().any(|r| r.cells.len() != LOOK_KEYS.len()) {
             return Err(BuildError::Schema("looks").refusal());
         }
@@ -681,7 +779,7 @@ impl Model for TimeChartModel {
             return Err(BuildError::Schema("markers").refusal());
         }
         let format = d.spec.as_ref().map_or(&self.spec().format, |s| &s.format);
-        if d.spec.as_ref().is_some_and(|s| s.partly != self.spec().partly) {
+        if d.spec.as_ref().is_some_and(|s| s.partly != self.spec().partly || !s.facts.starts_with(&self.spec().facts)) {
             counted(0, 1);
             let mut next = self.clone();
             next.change(d).map_err(refuse)?;
@@ -703,10 +801,25 @@ impl Model for TimeChartModel {
         self.markers.check(&d.markers)?;
         self.gaps.check(&d.gaps)?;
         self.series.change(&d.series)?;
+        self.facts.change(&d.facts)?;
         self.spec.change(&d.spec)?;
         self.looks.change(&d.looks)?;
         self.markers.change(&d.markers)?;
         self.gaps.change(&d.gaps)
+    }
+}
+
+fn fact_known(key: &RowKey, labels: usize) -> bool {
+    key.as_str().rsplit_once(FACT_KEY).and_then(|(_, k)| k.parse::<usize>().ok()).is_some_and(|k| k < labels)
+}
+
+fn facts_fit(series: &Series, facts: &Series, specs: &[FactSpec]) -> Result<(), BuildError> {
+    if facts.origin() != series.origin() || facts.hour() != series.hour() {
+        return Err(BuildError::Schema("facts"));
+    }
+    match facts.lines().iter().find(|l| !fact_known(&l.key, specs.len())) {
+        Some(_) => Err(BuildError::Schema("facts")),
+        None => Ok(()),
     }
 }
 
@@ -819,13 +932,18 @@ pub struct Who {
     pub paint: Paint,
     pub art: Option<Art>,
     pub role: Role,
+    pub stroke: u8,
 }
 
 pub const NO_NAME: &str = "The recording holds no name for this series.";
 
+pub fn dash(stroke: u8, style: &scene_style::TimeChartStyle) -> Option<(f32, f32)> {
+    (stroke > 0).then(|| (style.reuse_dash * f32::from(stroke), style.reuse_gap))
+}
+
 impl Who {
     pub fn new(name: TextValue, paint: Paint) -> Self {
-        Self { name, paint, art: None, role: Role::Primary }
+        Self { name, paint, art: None, role: Role::Primary, stroke: 0 }
     }
 
     pub fn named(name: &str, paint: Paint) -> Self {
@@ -839,9 +957,13 @@ impl Who {
     pub fn role(self, role: Role) -> Self {
         Self { role, ..self }
     }
+
+    pub fn stroke(self, stroke: u8) -> Self {
+        Self { stroke, ..self }
+    }
 }
 
-const LOOK_KEYS: &[&str] = &[col::NAME, col::PAINT, col::ART, col::ROLE];
+const LOOK_KEYS: &[&str] = &[col::NAME, col::PAINT, col::ART, col::ROLE, col::STROKE];
 const MARKER_KEYS: &[&str] = &[col::HOUR, col::TITLE, col::DETAIL, col::ART, col::PAINT];
 const GAP_KEYS: &[&str] = &[col::FIRST, col::LAST, col::KIND, col::REASON];
 
@@ -1013,6 +1135,13 @@ fn role_index(role: Role) -> i64 {
 
 type Window = (u32, i32, Vec<widget_core::model::series::Summary>, Option<widget_core::model::series::Exact>, Option<(i32, Value)>);
 
+fn fact_index(specs: &mut Vec<FactSpec>, label: &str, format: Format) -> usize {
+    specs.iter().position(|s| &*s.label == label).unwrap_or_else(|| {
+        specs.push(FactSpec { label: label.into(), format });
+        specs.len() - 1
+    })
+}
+
 pub struct TimeChartBuilder {
     spec: ChartSpec,
     origin: i32,
@@ -1022,6 +1151,7 @@ pub struct TimeChartBuilder {
     windows: std::collections::HashMap<usize, Window>,
     markers: Log,
     gaps: Vec<(i32, Option<i32>, Darkness, Reason)>,
+    facts: Vec<(RowKey, Vec<(i32, Value)>)>,
     error: Option<BuildError>,
 }
 
@@ -1048,6 +1178,14 @@ impl LineMut<'_> {
     pub fn window(self, shift: u32, first: i32, sums: Vec<widget_core::model::series::Summary>, exact: Option<widget_core::model::series::Exact>, enter: Option<(i32, Value)>) -> Self {
         if let Some(i) = self.line {
             self.b.windows.insert(i, (shift, first, sums, exact, enter));
+        }
+        self
+    }
+
+    pub fn fact(self, label: &str, format: Format, readings: impl IntoIterator<Item = (i32, Value)>) -> Self {
+        if let Some(i) = self.line {
+            let line = self.b.lines[i].0.clone();
+            self.b.add_fact(line.as_str(), label, format, readings);
         }
         self
     }
@@ -1098,12 +1236,14 @@ impl TimeChartBuilder {
                 span: Span::All,
                 axis: AxisRule::default(),
                 end_labels: form == Form::Lines,
+                log: false,
                 legend: form != Form::Lines,
                 area: false,
                 followed: None,
                 first: None,
                 partly: Vec::new(),
                 empty: None,
+                facts: Vec::new(),
             },
             origin,
             hour,
@@ -1112,8 +1252,28 @@ impl TimeChartBuilder {
             windows: std::collections::HashMap::new(),
             markers: Log::new(marker_columns()),
             gaps: Vec::new(),
+            facts: Vec::new(),
             error: None,
         }
+    }
+
+    fn add_fact(&mut self, line: &str, label: &str, format: Format, readings: impl IntoIterator<Item = (i32, Value)>) {
+        let k = fact_index(&mut self.spec.facts, label, format);
+        let key = fact_key(line, k);
+        match self.facts.iter_mut().find(|(f, _)| *f == key) {
+            Some((_, have)) => have.extend(readings),
+            None => self.facts.push((key, readings.into_iter().collect())),
+        }
+    }
+
+    pub fn fact(&mut self, label: &str, format: Format, readings: impl IntoIterator<Item = (i32, Value)>) -> &mut Self {
+        self.add_fact("", label, format, readings);
+        self
+    }
+
+    pub fn line_fact(&mut self, line: &str, label: &str, format: Format, readings: impl IntoIterator<Item = (i32, Value)>) -> &mut Self {
+        self.add_fact(line, label, format, readings);
+        self
     }
 
     pub fn lines(origin: i32, hour: i32, measure: &str, format: Format) -> Self {
@@ -1178,6 +1338,11 @@ impl TimeChartBuilder {
         self
     }
 
+    pub fn log(&mut self, on: bool) -> &mut Self {
+        self.spec.log = on;
+        self
+    }
+
     pub fn legend(&mut self, on: bool) -> &mut Self {
         self.spec.legend = on;
         self
@@ -1204,7 +1369,7 @@ impl TimeChartBuilder {
     }
 
     pub fn line(&mut self, key: &str, who: Who) -> LineMut<'_> {
-        let cells = vec![Cell::Text(who.name), Cell::Paint(who.paint), who.art.map_or(Cell::Empty, Cell::Art), Cell::Int(role_index(who.role))];
+        let cells = vec![Cell::Text(who.name), Cell::Paint(who.paint), who.art.map_or(Cell::Empty, Cell::Art), Cell::Int(role_index(who.role)), Cell::Int(i64::from(who.stroke))];
         let line = match self.looks.push(RowKey::from(key), cells) {
             Ok(_) => {
                 self.lines.push((RowKey::from(key), Vec::new()));
@@ -1277,7 +1442,22 @@ impl TimeChartBuilder {
         series.finish();
         invariants(&self.looks, &self.markers, &gaps, &series, &self.spec.format, true, &[])?;
         held_hours(&series, &self.spec.partly)?;
-        widget_core::model::Valid::new(TimeChartModel { spec: Spec(self.spec), looks: self.looks, series, markers: self.markers, gaps }).map_err(BuildError::Refused)
+        let mut facts = Series::new(self.origin, self.hour).map_err(BuildError::Series)?;
+        let mut stamped: Vec<(i32, usize, Value)> = Vec::new();
+        for (key, mut readings) in self.facts {
+            let li = facts.add_line(key.clone()).map_err(BuildError::Series)?;
+            readings.sort_by_key(|(h, _)| *h);
+            if let Some(w) = readings.windows(1 + 1).find(|w| w[0].0 == w[1].0) {
+                return Err(BuildError::TwoReadingsAtOneHour { key, hour: w[0].0 });
+            }
+            stamped.extend(readings.into_iter().map(|(h, v)| (h, li, v)));
+        }
+        stamped.sort_by_key(|(h, li, _)| (*h, *li));
+        for (h, li, v) in &stamped {
+            facts.record(*li, *h, v).map_err(BuildError::Series)?;
+        }
+        facts.finish();
+        widget_core::model::Valid::new(TimeChartModel { spec: Spec(self.spec), looks: self.looks, series, markers: self.markers, gaps, facts }).map_err(BuildError::Refused)
     }
 }
 
@@ -1285,6 +1465,9 @@ pub struct ChartStep<'a> {
     model: &'a TimeChartModel,
     hour: i32,
     series: widget_core::model::SeriesStep<'a>,
+    facts: widget_core::model::SeriesStep<'a>,
+    fact_specs: Vec<FactSpec>,
+    fact_readings: Vec<(RowKey, i32, Value)>,
     readings: Vec<(RowKey, i32, Value)>,
     gaps: LogDelta,
     markers: LogDelta,
@@ -1299,6 +1482,17 @@ impl ChartStep<'_> {
 
     pub fn order(&mut self, keys: Vec<RowKey>) -> &mut Self {
         self.series.order(keys);
+        self
+    }
+
+    pub fn fact(&mut self, line: &str, label: &str, value: &Value) -> &mut Self {
+        let hour = self.hour;
+        self.fact_as(line, label, Format::Integer, hour, value)
+    }
+
+    pub fn fact_as(&mut self, line: &str, label: &str, format: Format, hour: i32, value: &Value) -> &mut Self {
+        let k = fact_index(&mut self.fact_specs, label, format);
+        self.fact_readings.push((fact_key(line, k), hour, value.clone()));
         self
     }
 
@@ -1375,7 +1569,12 @@ impl ChartStep<'_> {
         for (key, hour, value) in &self.readings {
             self.series.reading(key, *hour, value).map_err(BuildError::Series)?;
         }
-        Ok(TimeChartDelta { spec: None, looks: TableDelta::default(), series: self.series.finish(), markers: self.markers, gaps: self.gaps })
+        self.fact_readings.sort_by_key(|p| p.1);
+        for (key, hour, value) in &self.fact_readings {
+            self.facts.reading(key, *hour, value).map_err(BuildError::Series)?;
+        }
+        let spec = (self.fact_specs != model.spec().facts).then(|| ChartSpec { facts: self.fact_specs, ..model.spec().clone() });
+        Ok(TimeChartDelta { spec, looks: TableDelta::default(), series: self.series.finish(), markers: self.markers, gaps: self.gaps, facts: self.facts.finish() })
     }
 }
 
@@ -1403,6 +1602,7 @@ impl Codec for ChartSpec {
             w.opt(f, |w, f| f.encode(w));
         }
         w.bool(self.end_labels);
+        w.bool(self.log);
         w.bool(self.legend);
         w.bool(self.area);
         w.opt(&self.followed, |w, k| k.encode(w));
@@ -1412,6 +1612,10 @@ impl Codec for ChartSpec {
             w.i64(i64::from(*z));
         });
         w.opt(&self.empty, |w, s| w.str(s));
+        w.list(&self.facts, |w, f| {
+            w.str(&f.label);
+            f.format.encode(w);
+        });
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -1426,6 +1630,7 @@ impl Codec for ChartSpec {
         };
         let axis = AxisRule { min: r.opt(Fixed::decode)?, max: r.opt(Fixed::decode)?, full: r.opt(Fixed::decode)? };
         let end_labels = r.bool()?;
+        let log = r.bool()?;
         let legend = r.bool()?;
         let area = r.bool()?;
         let followed = r.opt(RowKey::decode)?;
@@ -1433,7 +1638,8 @@ impl Codec for ChartSpec {
         let hour = |r: &mut Reader<'_>| i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber);
         let partly = r.list(|r| Ok((hour(r)?, hour(r)?)))?;
         let empty = r.opt(Reader::str)?;
-        Ok(ChartSpec { form, interpolation, measure, format, unit, span, axis, end_labels, legend, area, followed, first, partly, empty })
+        let facts = r.list(|r| Ok(FactSpec { label: r.str()?, format: Format::decode(r)? }))?;
+        Ok(ChartSpec { form, interpolation, measure, format, unit, span, axis, end_labels, log, legend, area, followed, first, partly, empty, facts })
     }
 }
 
@@ -1444,10 +1650,11 @@ impl Codec for TimeChartModel {
         self.series.encode(w);
         self.markers.encode(w);
         self.gaps.encode(w);
+        self.facts.encode(w);
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(TimeChartModel { spec: Spec::decode(r)?, looks: Table::decode(r)?, series: Series::decode(r)?, markers: Log::decode(r)?, gaps: Log::decode(r)? })
+        Ok(TimeChartModel { spec: Spec::decode(r)?, looks: Table::decode(r)?, series: Series::decode(r)?, markers: Log::decode(r)?, gaps: Log::decode(r)?, facts: Series::decode(r)? })
     }
 }
 
@@ -1458,6 +1665,7 @@ impl Codec for TimeChartDelta {
         self.series.encode(w);
         self.markers.encode(w);
         self.gaps.encode(w);
+        self.facts.encode(w);
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -1467,6 +1675,7 @@ impl Codec for TimeChartDelta {
             series: SeriesDelta::decode(r)?,
             markers: LogDelta::decode(r)?,
             gaps: LogDelta::decode(r)?,
+            facts: SeriesDelta::decode(r)?,
         })
     }
 }
@@ -1478,6 +1687,7 @@ impl TimeChartModel {
         self.series.encode_keyframe(w, sink);
         self.markers.encode(w);
         self.gaps.encode(w);
+        self.facts.encode_keyframe(w, sink);
     }
 
     pub fn decode_keyframe(r: &mut Reader<'_>, find: &dyn Fn(u64) -> Option<Arc<widget_core::model::series::Block>>) -> Result<widget_core::model::Valid<Self>, CodecError> {
@@ -1487,6 +1697,7 @@ impl TimeChartModel {
             series: Series::decode_keyframe(r, find)?,
             markers: Log::decode(r)?,
             gaps: Log::decode(r)?,
+            facts: Series::decode_keyframe(r, find)?,
         };
         widget_core::model::Valid::new(model).map_err(CodecError::Refused)
     }

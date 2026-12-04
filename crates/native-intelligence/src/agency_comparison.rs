@@ -1,14 +1,23 @@
 use dataset::State;
-use views::common::{COUNTRIES, FOLLOW, TOP};
-use views::table::{Shown, TableLook, table};
-use views::{Beside, Family, OptionSpec, Options, Population, Program, Read, View};
+use views::common::{COUNTRIES, FOLLOW};
+use views::table::{Shown, TableLook, tipped};
+use views::{Beside, Family, OptionKind, OptionSpec, Options, Population, Program, Read, View};
 use widget_core::Direction;
-use widget_core::model::Valid;
+use widget_core::model::{Cell, Table, Valid};
 use widget_table::TableModel;
 
 use crate::agencies::AGENCIES;
 
-const OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES];
+pub const TOP: OptionSpec = OptionSpec { name: "top", label: "Countries shown", kind: OptionKind::Count { min: 1, max: 1_500, default: None } };
+pub const RANK: OptionSpec = OptionSpec {
+    name: "rank",
+    label: "Top countries by",
+    kind: OptionKind::Choice { choices: &[("defense", "Counter-intelligence"), ("active", "Active operatives"), ("maximum", "Maximum operatives")], default: "defense" },
+};
+pub const UNCREATED: OptionSpec = OptionSpec { name: "uncreated", label: "Include agencies not created", kind: OptionKind::Toggle { default: false } };
+const OPTIONS: &[OptionSpec] = &[TOP, RANK, UNCREATED, FOLLOW, COUNTRIES];
+const TIPS: &[&str] = &["status"];
+const OPERATIVES: Shown = Shown::OutOf { value: "active", of: "maximum", label: "Operatives" };
 const READS: &[Read] = &[Read { dataset: &AGENCIES, params: &[] }];
 
 const TABLE_LOOK: TableLook = TableLook {
@@ -18,8 +27,7 @@ const TABLE_LOOK: TableLook = TableLook {
         Shown::Text("agency"),
         Shown::Figure("upgrades"),
         Shown::Sorted { shown: &Shown::Text("defense"), by: "defense-level" },
-        Shown::Figure("active"),
-        Shown::Figure("maximum"),
+        OPERATIVES,
     ],
     sort: Some(("defense", Direction::Descending)),
     ranked: false,
@@ -28,9 +36,43 @@ const TABLE_LOOK: TableLook = TableLook {
     empty: "No intelligence agencies at this date.",
 };
 
-fn agencies_table(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
-    table(&TABLE_LOOK, options, state, population, hour)
+const BY_ACTIVE: TableLook = TableLook { sort: Some(("active", Direction::Descending)), ..TABLE_LOOK };
+const BY_MAXIMUM: TableLook = TableLook {
+    shown: &[
+        Shown::Text("agency"),
+        Shown::Figure("upgrades"),
+        Shown::Sorted { shown: &Shown::Text("defense"), by: "defense-level" },
+        Shown::Sorted { shown: &OPERATIVES, by: "maximum" },
+    ],
+    sort: Some(("active", Direction::Descending)),
+    ..TABLE_LOOK
+};
+
+fn created_only(state: &State) -> Result<State, String> {
+    let t = &state.table;
+    let status = t.column("status").ok_or_else(|| TABLE_LOOK.missing.to_owned())?;
+    let mut kept = Table::new(t.columns().to_vec());
+    for (at, row) in t.rows().iter().enumerate() {
+        if matches!(t.cell(at, status), Cell::Empty) {
+            kept.push(row.key.clone(), row.cells.clone()).map_err(|e| format!("{e:?}"))?;
+        }
+    }
+    Ok(State { table: kept, missing: state.missing.clone(), population: state.population.clone() })
 }
+
+fn agencies_table(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+    let look = match options.choice(RANK.name) {
+        "active" => &BY_ACTIVE,
+        "maximum" => &BY_MAXIMUM,
+        _ => &TABLE_LOOK,
+    };
+    if options.toggle(UNCREATED.name) {
+        tipped(look, TIPS, options, state, population, hour)
+    } else {
+        tipped(look, TIPS, options, &created_only(state)?, population, hour)
+    }
+}
+
 
 pub static DEFAULT: View = View {
     kind: "agency-comparison",

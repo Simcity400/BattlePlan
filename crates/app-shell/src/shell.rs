@@ -1023,9 +1023,9 @@ impl Shell {
     }
 
     pub fn replace_gpu(&mut self, gpu: Gpu) -> Result<(), String> {
-        let scale = Scale::new(1.0).map_err(|_| "no unit scale")?;
-        let kit = self.chrome.kit().clone();
-        self.chrome = Chrome::new(gpu.device(), gpu.format, &kit.tokens, &FamilyStyles::at(scale), kit.reduced);
+        self.chrome.replace_device(gpu.device(), gpu.format);
+        self.chrome_art.clear();
+        self.header_shield.clear();
         self.renderer = Renderer::new(gpu.device(), gpu.format, RendererOptions::default(), Arc::clone(&self.text)).map_err(|error| error.to_string())?;
         self.details.forget();
         self.battles.forget();

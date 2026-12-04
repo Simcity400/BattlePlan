@@ -234,6 +234,10 @@ fn operations_log_records_lifecycle_completions_orphans_blind_and_gaps() {
 
     let filtered = baked.page(7, Ask { offset: 0, limit: 20, filter: Some(Filter::one(operations_log::COUNTRY as u8, 0)) });
     assert_eq!(filtered.total, 2, "Korr (slot 0) participated in op 10 and op 30");
+    let owned = baked.page(7, Ask { offset: 0, limit: 20, filter: Some(Filter::one(operations_log::OWNER as u8, 0)) });
+    assert_eq!(owned.total, 1, "Korr owns op 10");
+    let targeted = baked.page(7, Ask { offset: 0, limit: 20, filter: Some(Filter::one(operations_log::TARGET as u8, 0)) });
+    assert_eq!(targeted.total, 1, "Korr is the target of op 30");
 
     let h12 = baked.page(12, all());
     assert_eq!(h12.total, 5, "operation continuing in new session begins again after gap");
@@ -251,7 +255,10 @@ fn espionage_log_view_projects_dates_flags_operation_art_live_progress_and_filte
     assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("espionage-log", "default", "Espionage operations", "Table", "Intelligence"));
     let Program::Log(program) = view.program else { panic!("espionage-log is Program::Log") };
     let opts = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR#0"))))]).unwrap();
-    assert_eq!((program.filter)(&opts), Some(Filter::one(operations_log::COUNTRY as u8, 0)));
+    assert_eq!((program.filter)(&opts), Some(Filter::one(operations_log::OWNER as u8, 0)), "the chosen country is matched as the owner by default");
+    let as_role = |role: &str| view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR#0")))), ("role".to_owned(), OptionValue::Choice(Arc::from(role)))]).unwrap();
+    assert_eq!((program.filter)(&as_role("target")), Some(Filter::one(operations_log::TARGET as u8, 0)));
+    assert_eq!((program.filter)(&as_role("either")), Some(Filter::one(operations_log::COUNTRY as u8, 0)));
 
     let page = baked.page(5, all());
     let sides = [Side::Read(Arc::new(countries[&5].clone()))];
@@ -259,6 +266,21 @@ fn espionage_log_view_projects_dates_flags_operation_art_live_progress_and_filte
     let all_opts = view.options([]).unwrap();
     let model = (program.project)(&all_opts, &page, &beside, 5).unwrap();
     assert_eq!(model.rows().len(), 2);
+    assert!(all_opts.toggle("art"), "game artwork is shown by default");
+    let operation = model.column("operation").unwrap();
+    let art = |model: &widget_table::TableModel| (0..model.rows().len()).filter(|&row| matches!(model.rows().cell(row, operation), widget_table::TableCell::Who(who) if who.art.is_some())).count();
+    assert!(art(&model) > 0, "the operation's recorded icon sits beside its name");
+    let plain = (program.project)(&view.options([("art".to_owned(), OptionValue::Toggle(false))]).unwrap(), &page, &beside, 5).unwrap();
+    assert_eq!(art(&plain), 0, "hiding game artwork leaves the operation's name alone");
+
+    let tips = |row: usize| model.rows().info(row).tips.iter().map(|tip| format!("{} {:?}", tip.label, tip.figure)).collect::<Vec<_>>();
+    let rows: Vec<Vec<String>> = (0..model.rows().len()).map(tips).collect();
+    let day = |hour: i32| widget_core::date::format_day(hour);
+    assert!(
+        rows.iter().any(|lines| lines.len() == 2 && lines[0].starts_with("Started") && lines[0].contains(&day(2)) && lines[1].starts_with("Completed") && lines[1].contains(&day(4))),
+        "a completed operation names when it started and when it completed: {rows:?}"
+    );
+    assert!(rows.iter().any(|lines| lines.len() == 1 && lines[0].starts_with("Ended") && lines[0].contains(&day(5))), "an operation that ended before running names when it ended: {rows:?}");
 }
 
 #[test]
@@ -268,7 +290,7 @@ fn operations_log_is_a_function_of_the_recording_and_pinned() {
     let instance = OPERATIONS_LOG.instance(OPERATIONS_LOG.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[4, 10]).unwrap();
     bake::shapes::property(&campaign, registration, &instance, 16).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[4, 10], 1, "1968 bytes f507e40d310bb98eb5706290f65882c9ef7d27914eb0f67d8b801982b53eac98");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[4, 10], 2, "2069 bytes fcc07d68d89d3154303b6cbbb6e0348f62d5fabbc5a0b7f6c7d184f7a115fa60");
 }
 
 fn raid_campaign() -> Campaign {

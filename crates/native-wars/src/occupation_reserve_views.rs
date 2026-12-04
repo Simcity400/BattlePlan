@@ -1,6 +1,8 @@
 use views::common::COUNTRY;
-use views::series::{self, HOLDERS, LABELS, Lines, Look, MixForm, MixLook, Names, OPTIONS, PART_OPTIONS, Parts, mix};
-use views::{Beside, Choose, Family, Gain, Options, Program, Read, Slice, Stepping, View};
+use views::series::{self, HOLDERS, LABELS, Lines, Look, MixForm, MixLook, Names, OPTIONS, Parts, mix};
+use views::{Beside, Choose, Family, Gain, OptionSpec, Options, Program, Read, Slice, Stepping, View};
+
+const BREAKDOWN_OPTIONS: &[OptionSpec] = &[COUNTRY, views::chart::FROM, views::chart::TO];
 use widget_core::Format;
 use widget_core::model::Valid;
 use widget_time_chart::{Form, TimeChartModel};
@@ -29,7 +31,7 @@ pub static BREAKDOWN: View = View {
     label: "Holder breakdown",
     family: Family::TimeChart,
     reads: &[Read { dataset: &OCCUPATION_RESERVE, params: &[] }, HOLDERS],
-    options: PART_OPTIONS,
+    options: BREAKDOWN_OPTIONS,
     choose: Some(Choose { option: COUNTRY.name, prompt: NO_COUNTRY }),
     program: Program::TimeChart(Stepping { project: project_breakdown, step: step_breakdown, trailing: |_| None }),
 };

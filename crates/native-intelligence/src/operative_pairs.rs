@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, reason};
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape, Shown, State};
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
 use game_model::operatives::working;
 use replay_data::rows::TableId;
 use widget_core::model::{Cell, Column, RowKey};
@@ -11,7 +11,7 @@ use widget_core::{Bound, Fixed, Format, Text, TextValue, Value};
 
 pub static PAIRS: Descriptor = Descriptor {
     name: "intelligence.operative-pairs",
-    version: 3,
+    version: 4,
     title: "Operative pairs",
     shape: Shape::Table,
     key: "The spy country's TAG#slot and the target country's TAG#slot (SPY#slot>TARGET#slot), or the spy's TAG#slot and ? (SPY#slot>?) for its working operatives whose target is not known; one row for every such pair holding at least one working operative abroad at the hour",
@@ -31,6 +31,12 @@ pub static PAIRS: Descriptor = Descriptor {
         )
         .label("Operatives"),
         ColumnSpec::new("short", CellKind::Text, "Spy tag → target tag (or ? when the target is not known), the pair's label where the names do not fit"),
+        ColumnSpec::new(
+            "names",
+            CellKind::Text,
+            "The names of the operatives the pair counts, in the order the recording keeps them, localised as the roster's names are; a name that is not recorded is a dash, and makes the list partial naming why",
+        )
+        .label("Names"),
     ],
     cadence: Cadence::Hourly,
     content: true,
@@ -38,7 +44,7 @@ pub static PAIRS: Descriptor = Descriptor {
     missing: "The hour is refused, naming why, while who holds each tag or OperativeMemberships is not complete; working operatives whose own country no slot holds are counted as not placed; a target recorded as none or held by no slot is counted on the spy's unknown-target row, naming why; a target that is not recorded is not counted, and makes that row's count not recorded, or a lower bound beside what is counted, naming why",
 };
 
-const MEMBER_FIELDS: [&str; 5] = ["owner_country", "assignment", "action_variant", "target_country", "operation"];
+const MEMBER_FIELDS: [&str; 6] = ["owner_country", "assignment", "action_variant", "target_country", "operation", "name"];
 
 pub static DATASET: Dataset = Dataset {
     descriptor: &PAIRS,
@@ -46,7 +52,7 @@ pub static DATASET: Dataset = Dataset {
     stored: Stored::Chain,
     seed: Seed::HourBefore,
     series: false,
-    open: |_, facts| fold::lent(Pairs::new(), facts, DATASET.inputs),
+    open: |_, facts| fold::lent(Pairs::new(Arc::clone(&facts.names)), facts, DATASET.inputs),
 };
 
 const UNPLACED_WHY: &str = "Some working operatives could not be placed on a country because no slot holds their own country at this hour";
@@ -63,20 +69,45 @@ enum Target {
     Unrecorded,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Working {
     owner: u32,
     target: Target,
+    name: TextValue,
 }
 
 #[derive(Default)]
-struct Unknown {
+struct Unknown<'a> {
     none: i64,
     unheld: i64,
     unrecorded: i64,
+    names: Vec<&'a TextValue>,
 }
 
-impl Unknown {
+pub fn names_of(names: &[&TextValue]) -> Cell {
+    let mut why: Option<&str> = None;
+    let shown: Vec<&str> = names
+        .iter()
+        .map(|n| match n {
+            TextValue::Known(t) => t.as_str(),
+            TextValue::Partial { text, reason, .. } => {
+                why.get_or_insert(reason.as_str());
+                text.as_str()
+            }
+            TextValue::NotRecorded(reason) | TextValue::NotApplicable(reason) | TextValue::Pending(reason) => {
+                why.get_or_insert(reason.as_str());
+                widget_core::missing::DASH
+            }
+        })
+        .collect();
+    let Ok(text) = Text::new(shown.join(", ")) else { return Cell::Empty };
+    Cell::Text(match why {
+        None => TextValue::Known(text),
+        Some(why) => TextValue::Partial { text, reason: reason(why), bound: Bound::Partial },
+    })
+}
+
+impl Unknown<'_> {
     fn why(&self) -> String {
         [(self.none, TARGET_NONE), (self.unheld, TARGET_UNHELD), (self.unrecorded, TARGET_UNRECORDED)].into_iter().filter(|(n, _)| *n > 0).map(|(_, why)| why).collect::<Vec<_>>().join("; ")
     }
@@ -150,24 +181,19 @@ pub fn label(spy: (String, Option<String>), target: Result<(String, Option<Strin
 pub struct Pairs {
     shown: Shown<u64>,
     working: BTreeMap<u128, Working>,
-    fields: [usize; 5],
+    fields: [usize; 6],
+    names: Arc<Names>,
     refused: bool,
     seen: u64,
 }
 
-impl Default for Pairs {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl Pairs {
-    pub fn new() -> Self {
-        Self { shown: Shown::new(columns()), working: BTreeMap::new(), fields: MEMBER_FIELDS.map(|f| fold::column(TableId::OperativeMemberships, f)), refused: false, seen: u64::MAX }
+    pub fn new(names: Arc<Names>) -> Self {
+        Self { shown: Shown::new(columns()), working: BTreeMap::new(), fields: MEMBER_FIELDS.map(|f| fold::column(TableId::OperativeMemberships, f)), names, refused: false, seen: u64::MAX }
     }
 
     fn read(&self, at: &In<'_>, slot: u32, key: u128) -> Option<Working> {
-        let [owner, assignment, variant, target, operation] = self.fields;
+        let [owner, assignment, variant, target, operation, name] = self.fields;
         let assignment = at.number(assignment, slot).map(|v| v as u32)?;
         let variant = at.number(variant, slot).map(|v| v as u32);
         let operation = at.number(operation, slot).map(|v| v as u64);
@@ -176,13 +202,13 @@ impl Pairs {
             None if at.recorded(target, slot) => Target::None,
             None => Target::Unrecorded,
         };
-        working(key as u8, assignment, variant, operation).then(|| Working { owner: at.number(owner, slot).map_or(UNKNOWN, |v| v as u32), target })
+        working(key as u8, assignment, variant, operation).then(|| Working { owner: at.number(owner, slot).map_or(UNKNOWN, |v| v as u32), target, name: crate::operatives::operative_name(at.text(name, slot), &self.names) })
     }
 
     fn rebuild(&mut self, holders: &Holders) {
         let holding = holders.holding();
         let slot_of = |raw: u32| holding.slots_of_id(raw).find(|&s| holding.held(s));
-        let mut pairs: BTreeMap<(u32, u32), i64> = BTreeMap::new();
+        let mut pairs: BTreeMap<(u32, u32), Vec<&TextValue>> = BTreeMap::new();
         let mut unknown: BTreeMap<u32, Unknown> = BTreeMap::new();
         let mut unplaced = 0u32;
         for member in self.working.values() {
@@ -193,28 +219,40 @@ impl Pairs {
             match member.target {
                 Target::Country(raw) => match slot_of(raw).filter(|&s| holders.country(s).is_some()) {
                     Some(target) if target == spy => {}
-                    Some(target) => *pairs.entry((spy, target)).or_default() += 1,
-                    None => unknown.entry(spy).or_default().unheld += 1,
+                    Some(target) => pairs.entry((spy, target)).or_default().push(&member.name),
+                    None => {
+                        let u = unknown.entry(spy).or_default();
+                        u.unheld += 1;
+                        u.names.push(&member.name);
+                    }
                 },
-                Target::None => unknown.entry(spy).or_default().none += 1,
+                Target::None => {
+                    let u = unknown.entry(spy).or_default();
+                    u.none += 1;
+                    u.names.push(&member.name);
+                }
                 Target::Unrecorded => unknown.entry(spy).or_default().unrecorded += 1,
             }
         }
         let mut kept: BTreeSet<u64> = BTreeSet::new();
         let who = |slot: u32| holders.country(slot).expect("placed slots hold a country");
-        for ((spy, target), count) in pairs {
+        let mut rows: Vec<(u64, RowKey, Vec<Cell>)> = Vec::new();
+        for ((spy, target), names) in pairs {
             let (s, t) = (who(spy), who(target));
             let id = u64::from(spy) << 32 | u64::from(target);
             let name = label(named(&s.cells[0], &s.cells[3]), Ok(named(&t.cells[0], &t.cells[3])));
-            let cells = vec![Cell::Text(name), s.cells[1].clone(), s.cells[2].clone(), Cell::Value(Value::known(Fixed::from(count))), short(&s.cells[3], Some(&t.cells[3]))];
-            self.shown.set(id, RowKey::new(format!("{}>{}", s.key.as_str(), t.key.as_str())), cells);
-            kept.insert(id);
+            let count = i64::try_from(names.len()).unwrap_or(i64::MAX);
+            let cells = vec![Cell::Text(name), s.cells[1].clone(), s.cells[2].clone(), Cell::Value(Value::known(Fixed::from(count))), short(&s.cells[3], Some(&t.cells[3])), names_of(&names)];
+            rows.push((id, RowKey::new(format!("{}>{}", s.key.as_str(), t.key.as_str())), cells));
         }
         for (spy, unknown) in unknown {
             let s = who(spy);
             let id = u64::from(spy) << 32 | u64::from(UNKNOWN);
-            let cells = vec![Cell::Text(label(named(&s.cells[0], &s.cells[3]), Err(unknown.why().as_str()))), s.cells[1].clone(), s.cells[2].clone(), Cell::Value(unknown.operatives()), short(&s.cells[3], None)];
-            self.shown.set(id, RowKey::new(format!("{}>?", s.key.as_str())), cells);
+            let cells = vec![Cell::Text(label(named(&s.cells[0], &s.cells[3]), Err(unknown.why().as_str()))), s.cells[1].clone(), s.cells[2].clone(), Cell::Value(unknown.operatives()), short(&s.cells[3], None), names_of(&unknown.names)];
+            rows.push((id, RowKey::new(format!("{}>?", s.key.as_str())), cells));
+        }
+        for (id, key, cells) in rows {
+            self.shown.set(id, key, cells);
             kept.insert(id);
         }
         let gone: Vec<u64> = self.shown.ids().filter(|id| !kept.contains(id)).collect();
@@ -277,7 +315,7 @@ impl Fold for Pairs {
 
     fn gap(&mut self, why: &str) {
         let mut shown = std::mem::replace(&mut self.shown, Shown::new(Vec::new()));
-        *self = Pairs::new();
+        *self = Pairs::new(Arc::clone(&self.names));
         shown.clear();
         shown.populate(Population::default());
         shown.refuse(Some(Arc::from(why)));

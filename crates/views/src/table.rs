@@ -1,7 +1,9 @@
+use std::sync::Arc;
+
 use dataset::State;
 use widget_core::model::{Cell, Table, Valid};
-use widget_core::{Direction, Reason, TextValue, Value};
-use widget_table::{Col, ColumnMut, TableBuilder, TableModel, Who, kind};
+use widget_core::{Direction, Fixed, Reason, TextValue, Value};
+use widget_table::{Col, ColumnMut, Figure, Kind, TableBuilder, TableModel, TipLine, Who, kind};
 
 use crate::common::{COUNTRIES, FOLLOW, TOP, contenders};
 use crate::{Options, Population};
@@ -12,6 +14,8 @@ pub enum Shown {
     Family(&'static str),
     Text(&'static str),
     Date(&'static str),
+    Track(&'static str),
+    OutOf { value: &'static str, of: &'static str, label: &'static str },
     Who { name: &'static str, art: &'static str },
     Sorted { shown: &'static Shown, by: &'static str },
 }
@@ -40,6 +44,8 @@ enum Column {
     Figure(usize, Col<kind::Figure>),
     Text(usize, Col<kind::Text>),
     Date(usize, Col<kind::Date>),
+    Track(usize, Col<kind::Figure>),
+    OutOf(usize, usize, Col<kind::Figure>),
     Who(usize, Option<usize>, Col<kind::Who>),
     Key(usize, Col<kind::Figure>),
 }
@@ -47,7 +53,7 @@ enum Column {
 impl Column {
     fn key(&self, t: &Table) -> String {
         let at = match self {
-            Column::Figure(c, _) | Column::Text(c, _) | Column::Date(c, _) | Column::Who(c, _, _) | Column::Key(c, _) => *c,
+            Column::Figure(c, _) | Column::Text(c, _) | Column::Date(c, _) | Column::Track(c, _) | Column::OutOf(c, _, _) | Column::Who(c, _, _) | Column::Key(c, _) => *c,
         };
         t.columns()[at].key.to_string()
     }
@@ -66,6 +72,23 @@ fn withheld(population: &Population) -> Option<String> {
         (None, 0) => None,
         (None, 1) => Some("The ranking is incomplete: 1 contender is not placed.".to_owned()),
         (None, n) => Some(format!("The ranking is incomplete: {n} contenders are not placed.")),
+    }
+}
+
+fn filled(value: &Value) -> Figure {
+    let bar = value.measured().and_then(|points| Fixed::new(points.units(), points.scale().checked_add(2)?).ok()).map(|fraction| {
+        if fraction.is_negative() {
+            Fixed::integer(0)
+        } else if fraction > Fixed::integer(1) {
+            Fixed::integer(1)
+        } else {
+            fraction
+        }
+    });
+    let figure = Figure::of(value.clone());
+    match bar {
+        Some(fraction) => figure.bar(Value::known(fraction)),
+        None => figure,
     }
 }
 
@@ -92,17 +115,31 @@ fn who(t: &Table, row: usize, name: Option<usize>, paint: Option<usize>, art: Op
 }
 
 pub fn table(look: &TableLook, options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, String> {
-    built(look, None, options, state, population, hour)
+    built(look, None, &[], options, state, population, hour)
 }
 
 pub fn linked(look: &TableLook, link: &Link, options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, String> {
-    built(look, Some(link), options, state, population, hour)
+    built(look, Some(link), &[], options, state, population, hour)
 }
 
-fn built(look: &TableLook, link: Option<&Link>, options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, String> {
+pub fn tipped(look: &TableLook, tips: &[&str], options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, String> {
+    built(look, None, tips, options, state, population, hour)
+}
+
+fn tip(t: &Table, row: usize, column: usize, absent: &Reason) -> Option<TipLine> {
+    let spec = &t.columns()[column];
+    Some(match t.cell(row, column) {
+        Cell::Empty => return None,
+        Cell::Text(text) => TipLine::text(Arc::clone(&spec.label), text.clone()),
+        cell => TipLine::value(Arc::clone(&spec.label), cell.value().cloned().unwrap_or_else(|| Value::NotRecorded(absent.clone())), spec.format.clone()),
+    })
+}
+
+fn built(look: &TableLook, link: Option<&Link>, tips: &[&str], options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, String> {
     let t = &state.table;
     let column = |key: &str| t.column(key).ok_or_else(|| look.missing.to_owned());
     let absent = reason(look.absent);
+    let tipping = tips.iter().map(|key| column(key)).collect::<Result<Vec<usize>, String>>()?;
     let mut b = TableBuilder::new(hour);
     let first = b.who(if look.countries { "country" } else { "item" }, look.who).pinned().id();
     let mut columns: Vec<Column> = Vec::new();
@@ -139,6 +176,16 @@ fn built(look: &TableLook, link: Option<&Link>, options: &Options, state: &State
                 let spec = &t.columns()[c];
                 columns.push(Column::Date(c, keyed(b.date(&spec.key, &spec.label), key)));
             }
+            Shown::Track(key_column) => {
+                let c = column(key_column)?;
+                let spec = &t.columns()[c];
+                columns.push(Column::Track(c, keyed(b.figure_as(&spec.key, &spec.label, spec.format.clone(), Kind::Track).absent(absent.clone()), key)));
+            }
+            Shown::OutOf { value, of, label } => {
+                let (c, o) = (column(value)?, column(of)?);
+                let spec = &t.columns()[c];
+                columns.push(Column::OutOf(c, o, keyed(b.figure_as(&spec.key, label, spec.format.clone(), Kind::OutOf).absent(absent.clone()), key)));
+            }
             Shown::Who { name, art } => {
                 let c = column(name)?;
                 let spec = &t.columns()[c];
@@ -152,6 +199,7 @@ fn built(look: &TableLook, link: Option<&Link>, options: &Options, state: &State
             Some(Column::Figure(_, id)) => b.sort(*id, direction),
             Some(Column::Text(_, id)) => b.sort(*id, direction),
             Some(Column::Date(_, id)) => b.sort(*id, direction),
+            Some(Column::Track(_, id) | Column::OutOf(_, _, id)) => b.sort(*id, direction),
             Some(Column::Who(_, _, id)) => b.sort(*id, direction),
             Some(Column::Key(..)) | None => return Err(look.missing.to_owned()),
         };
@@ -188,11 +236,19 @@ fn built(look: &TableLook, link: Option<&Link>, options: &Options, state: &State
                 Column::Figure(at, id) | Column::Key(at, id) => r.value(*id, t.cell(i, *at).value().cloned().unwrap_or_else(|| Value::NotRecorded(absent.clone()))),
                 Column::Text(at, id) => r.text(*id, text(t, i, Some(*at)).unwrap_or_else(|| TextValue::NotRecorded(absent.clone()))),
                 Column::Date(at, id) => r.date(*id, t.cell(i, *at).value().cloned().unwrap_or_else(|| Value::NotRecorded(absent.clone()))),
+                Column::Track(at, id) => r.figure(*id, filled(t.cell(i, *at).value().unwrap_or(&Value::NotRecorded(absent.clone())))),
+                Column::OutOf(at, of, id) => {
+                    let figure = |at: usize| t.cell(i, at).value().cloned().unwrap_or_else(|| Value::NotRecorded(absent.clone()));
+                    r.figure(*id, Figure::of(figure(*at)).out_of(figure(*of)))
+                }
                 Column::Who(at, art, id) => r.who(*id, who(t, i, Some(*at), None, *art)),
             };
         }
         if let Some((link, subject)) = link.and_then(|link| Some((link, (link.subject)(key)?))) {
             r = r.detail(link.detail, &subject);
+        }
+        if !tipping.is_empty() {
+            r = r.tips(tipping.iter().filter_map(|&c| tip(t, i, c, &absent)).collect());
         }
         if look.countries {
             r.country(key.split_once('#').map_or(key, |(tag, _)| tag));
@@ -203,7 +259,7 @@ fn built(look: &TableLook, link: Option<&Link>, options: &Options, state: &State
         let mut r = b.row(tag).who(first, Who::new(TextValue::from_option(Some(&**tag), none.clone())));
         for c in &columns {
             r = match c {
-                Column::Figure(_, id) | Column::Key(_, id) => r.value(*id, Value::NotRecorded(none.clone())),
+                Column::Figure(_, id) | Column::Key(_, id) | Column::Track(_, id) | Column::OutOf(_, _, id) => r.value(*id, Value::NotRecorded(none.clone())),
                 Column::Text(_, id) => r.text(*id, TextValue::NotRecorded(none.clone())),
                 Column::Date(_, id) => r.date(*id, Value::NotRecorded(none.clone())),
                 Column::Who(_, _, id) => r.who(*id, Who::new(TextValue::NotRecorded(none.clone()))),

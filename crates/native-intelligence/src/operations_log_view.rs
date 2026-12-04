@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use dataset::log::Filter;
 use dataset::log_read::Page;
 use dataset::rows::reason;
@@ -5,10 +7,10 @@ use game_model::calendar::{HOUR_EPOCH, HOURS_PER_DAY};
 use views::common::COUNTRY as CHOSEN;
 use views::log::LogProgram;
 use views::series::{LABELS, Labels};
-use views::{Beside, Family, Options, Program, Read, View};
+use views::{Beside, Family, OptionKind, OptionSpec, Options, Program, Read, View};
 use widget_core::model::{Cell, Valid};
 use widget_core::{Text, TextValue, Value};
-use widget_table::{Status, StatusMark, TableBuilder, TableModel, Tone, Who};
+use widget_table::{Status, StatusMark, TableBuilder, TableModel, TipLine, Tone, Who};
 
 use crate::operations_log::{
     ART, DATE, DURATION_DAYS, OPERATIONS_LOG, OPERATION, OUTCOME, OWNER, PREPARATION, START_HOUR, STATUS, STATUS_COMPLETED, STATUS_ENDED, STATUS_PREPARING, STATUS_RUNNING, TARGET,
@@ -17,10 +19,21 @@ use crate::operations_log::{
 const READS: &[Read] = &[Read { dataset: &OPERATIONS_LOG, params: &[] }, LABELS];
 
 pub const EMPTY: &str = "No espionage operations match these settings.";
+pub const ARTWORK: OptionSpec = OptionSpec { name: "art", label: "Game artwork", kind: OptionKind::Toggle { default: true } };
+pub const ROLE: OptionSpec = OptionSpec {
+    name: "role",
+    label: "Country role",
+    kind: OptionKind::Choice { choices: &[("owner", "Owner"), ("target", "Target"), ("either", "Either")], default: "owner" },
+};
 const NOT_TEXT: &str = "The operations log holds no text here";
 
 fn filter(options: &Options) -> Option<Filter> {
-    views::log::country(&OPERATIONS_LOG, "country", options, CHOSEN.name)
+    let column = match options.choice(ROLE.name) {
+        "target" => "target",
+        "either" => "country",
+        _ => "owner",
+    };
+    views::log::country(&OPERATIONS_LOG, column, options, CHOSEN.name)
 }
 
 fn text_of(cell: &Cell) -> TextValue {
@@ -62,6 +75,22 @@ fn status_of(cell: &Cell) -> Status {
         _ => (StatusMark::Outline, Tone::Grey),
     };
     Status { word, mark, tone }
+}
+
+fn dates(cells: &[Cell], when: i32) -> Vec<TipLine> {
+    let day = |label: &str, hour: i32| Text::new(widget_core::date::format_day(hour).as_str()).ok().map(|day| TipLine::text(Arc::from(label), TextValue::Known(day)));
+    let mut lines = Vec::new();
+    if let Cell::Int(start) = cells[START_HOUR]
+        && let Ok(start) = i32::try_from(start)
+    {
+        lines.extend(day("Started", start));
+    }
+    match text_of(&cells[STATUS]).text().map(|t| t.as_str()) {
+        Some(STATUS_COMPLETED) => lines.extend(day("Completed", when)),
+        Some(STATUS_ENDED) => lines.extend(day("Ended", when)),
+        _ => {}
+    }
+    lines
 }
 
 fn game_day(hour: i32) -> i32 {
@@ -108,7 +137,8 @@ fn progress_text(cells: &[Cell], hour: i32) -> TextValue {
     }
 }
 
-pub fn operations_table(_options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+pub fn operations_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+    let artwork = options.toggle(ARTWORK.name);
     let labels = Labels::of(beside);
     let mut t = TableBuilder::log(hour, None);
     let date = t.date("date", "Date").id();
@@ -133,7 +163,7 @@ pub fn operations_table(_options: &Options, page: &Page, beside: &Beside<'_>, ho
         party.extend(who_of(&labels, &cells[OWNER]));
         party.extend(who_of(&labels, &cells[TARGET]));
         let item = match &cells[ART] {
-            Cell::Art(art) => Who::new(text_of(&cells[OPERATION])).art(art.clone()),
+            Cell::Art(art) if artwork => Who::new(text_of(&cells[OPERATION])).art(art.clone()),
             _ => Who::new(text_of(&cells[OPERATION])),
         };
         t.row(&key)
@@ -143,7 +173,8 @@ pub fn operations_table(_options: &Options, page: &Page, beside: &Beside<'_>, ho
             .who(operation, item)
             .text(progress, progress_text(cells, hour))
             .status(state, status_of(&cells[STATUS]))
-            .text(outcome, text_of(&cells[OUTCOME]));
+            .text(outcome, text_of(&cells[OUTCOME]))
+            .tips(dates(cells, when));
     }
     let noun = if page.total == 1 { "operation" } else { "operations" };
     let shown = format!("{} {noun}", page.total);
@@ -163,7 +194,7 @@ pub static DEFAULT: View = View {
     label: "Table",
     family: Family::Table,
     reads: READS,
-    options: &[CHOSEN],
+    options: &[CHOSEN, ROLE, ARTWORK],
     choose: None,
     program: Program::Log(LogProgram { project: operations_table, filter }),
 };
