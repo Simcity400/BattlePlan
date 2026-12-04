@@ -1608,7 +1608,7 @@ fn a_frame_over_its_budget_applies_the_oldest_changes_keeps_the_rest_unmarked_fo
 }
 
 #[test]
-fn a_projection_made_off_the_frame_thread_keeps_the_picture_until_it_lands_and_shows_the_loading_dots_past_three_frames() {
+fn a_projection_that_fits_the_frame_is_applied_in_it_and_one_that_does_not_keeps_the_picture_three_frames_then_shows_the_loading_dots() {
     type Queue = Arc<std::sync::Mutex<Vec<Box<dyn FnOnce() + Send>>>>;
     let kit = Kit::new();
     let queue: Queue = Arc::default();
@@ -1630,15 +1630,22 @@ fn a_projection_made_off_the_frame_thread_keeps_the_picture_until_it_lands_and_s
     assert_eq!(run_all(&queue), 2, "one projection a widget, off the frame thread");
     page.update(&kit.cx(), &first, 1.0 / 60.0, Fades::NONE, |_, _| {});
     assert!((0..2).all(|at| page.hosted(at).shown() == Some(crate::Shown::Hour(700))), "the landed projections are shown in the next frame");
+    let near = clock(800.0, 0.0, false, 0);
+    answer_all(&mut page, &near);
+    page.update(&kit.cx(), &near, 1.0 / 60.0, Fades::NONE, |_, _| {});
+    assert!((0..2).all(|at| (page.hosted(at).body(), page.hosted(at).shown()) == (&Body::Picture, Some(crate::Shown::Hour(800)))), "a projection whose measured cost fits what the frame has left is made in the frame that got its answer");
+    assert_eq!(run_all(&queue), 0, "and nothing is sent off the frame thread");
+    page.set_budget(0);
     let moved = clock(900.0, 0.0, false, 0);
     answer_all(&mut page, &moved);
     for frame in 0..3 {
         page.update(&kit.cx(), &moved, 1.0 / 60.0, Fades::NONE, |_, _| {});
-        assert!((0..2).all(|at| (page.hosted(at).body(), page.hosted(at).shown()) == (&Body::Picture, Some(crate::Shown::Hour(700)))), "frame {frame}: the picture stays, unmarked, while its projection is made");
+        assert!((0..2).all(|at| (page.hosted(at).body(), page.hosted(at).shown()) == (&Body::Picture, Some(crate::Shown::Hour(800)))), "frame {frame}: a projection that does not fit the frame leaves it, and the picture stays, unmarked, while it is made");
     }
     page.update(&kit.cx(), &moved, 1.0 / 60.0, Fades::NONE, |_, _| {});
     assert!((0..2).all(|at| matches!(page.hosted(at).body(), Body::Loading { .. })), "a projection late for a fourth frame shows the loading dots");
-    assert_eq!(run_all(&queue), 2, "a projection is asked once, not again each frame it is late");
+    assert_eq!(run_all(&queue), 2, "a projection is asked once, not again each frame it is late, and a widget waiting for one never takes another's turn");
+    page.set_budget(u64::MAX);
     page.update(&kit.cx(), &moved, 1.0 / 60.0, Fades::NONE, |_, _| {});
     assert!((0..2).all(|at| (page.hosted(at).body(), page.hosted(at).shown()) == (&Body::Picture, Some(crate::Shown::Hour(900)))), "and its picture once it lands");
     let quiet = page.update(&kit.cx(), &moved, 1.0 / 60.0, Fades::NONE, |_, _| {});

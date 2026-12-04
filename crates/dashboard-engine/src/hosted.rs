@@ -29,7 +29,7 @@ pub(crate) const PENDING: &str = "A projection for this picture is being made of
 
 const JOBS: usize = 2;
 
-type Landed<M> = Arc<Mutex<Option<(Result<(M, Option<Carried>), String>, Work)>>>;
+type Landed<M> = Arc<Mutex<Option<(Result<(M, Option<Carried>), String>, Work, u64)>>>;
 
 struct Job<M> {
     content: Content,
@@ -485,6 +485,10 @@ pub trait Hosted: Send {
 
     fn set_measure(&mut self, measure: Option<Measure>);
 
+    fn set_room(&mut self, ns: u64);
+
+    fn in_flight(&self) -> bool;
+
     fn waiting(&self) -> bool;
 
     fn takes(&self, reading: &Reading) -> bool;
@@ -641,6 +645,8 @@ pub(crate) struct Widget<P: Projection> {
     presentation: Presentation,
     spawn: Option<Spawn>,
     measure: Option<Measure>,
+    room: u64,
+    projected: Option<u64>,
     jobs: Vec<Job<Model<P>>>,
     pending: bool,
     waited: bool,
@@ -751,22 +757,33 @@ where
             presentation,
             spawn: None,
             measure: None,
+            room: u64::MAX,
+            projected: None,
             jobs: Vec::new(),
             pending: false,
             waited: false,
         })
     }
 
+    fn projected(&mut self, cost: u64) {
+        self.projected = Some(self.projected.map_or(cost, |held| cost.max(held / 4 * 3)));
+    }
+
     fn fresh(&mut self, content: &Content, hour: i32, sides: Vec<Side>) -> Result<Model<P>, String> {
-        let detached = self.spawn.as_ref().and_then(|spawn| self.projection.detached().map(|detached| (Arc::clone(spawn), detached)));
+        let fits = self.projected.is_some_and(|cost| cost <= self.room);
+        let detached = self.spawn.as_ref().filter(|_| !fits).and_then(|spawn| self.projection.detached().map(|detached| (Arc::clone(spawn), detached)));
         let Some((spawn, detached)) = detached else {
-            return project_into(&self.placement, &self.reads, &mut self.projection, &mut self.work, content, hour, &sides);
+            let began = crate::page::now();
+            let model = project_into(&self.placement, &self.reads, &mut self.projection, &mut self.work, content, hour, &sides);
+            self.projected(crate::page::now().saturating_sub(began));
+            return model;
         };
         if let Some(at) = self.jobs.iter().position(|job| job.is(content, hour, &sides)) {
             let landed = self.jobs[at].landed.lock().unwrap_or_else(PoisonError::into_inner).take();
             return match landed {
-                Some((model, work)) => {
+                Some((model, work, cost)) => {
                     self.jobs.remove(at);
+                    self.projected(cost);
                     self.work = self.work.plus(work);
                     model.map(|(model, carried)| {
                         if let Some(carried) = carried {
@@ -787,11 +804,13 @@ where
             if job_cancel.load(Ordering::Relaxed) {
                 return;
             }
-            let done = project_with(view, &options, &reads, steps, &job_content, hour, &job_sides, |options, content, beside, hour| detached(options, content, beside, hour));
-            if let (Some((m, panel)), (Ok((model, _)), _)) = (&measure, &done) {
+            let began = crate::page::now();
+            let (model, work) = project_with(view, &options, &reads, steps, &job_content, hour, &job_sides, |options, content, beside, hour| detached(options, content, beside, hour));
+            let cost = crate::page::now().saturating_sub(began);
+            if let (Some((m, panel)), Ok((model, _))) = (&measure, &model) {
                 m(&mut |cx| panel.measure(model, cx));
             }
-            *job_landed.lock().unwrap_or_else(PoisonError::into_inner) = Some(done);
+            *job_landed.lock().unwrap_or_else(PoisonError::into_inner) = Some((model, work, cost));
         }));
         self.jobs.push(Job { content: content.clone(), hour, sides, landed, cancel });
         if self.jobs.len() > JOBS {
@@ -1181,6 +1200,14 @@ where
 
     fn set_measure(&mut self, measure: Option<Measure>) {
         self.measure = measure;
+    }
+
+    fn set_room(&mut self, ns: u64) {
+        self.room = ns;
+    }
+
+    fn in_flight(&self) -> bool {
+        !self.jobs.is_empty() && !self.landed()
     }
 
     fn waiting(&self) -> bool {
