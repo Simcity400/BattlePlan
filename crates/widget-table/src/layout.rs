@@ -67,6 +67,16 @@ pub struct TableState {
     pub resizing: Option<Resize>,
 }
 
+impl TableState {
+    pub fn saved(&self) -> crate::choices::Saved {
+        crate::choices::Saved { choices: self.choices.clone(), sort: self.sort.clone() }
+    }
+
+    pub fn with_saved(&self, saved: &crate::choices::Saved) -> TableState {
+        TableState { choices: saved.choices.clone(), sort: saved.sort.clone(), resizing: None, ..self.clone() }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Resize {
     pub column: Arc<str>,

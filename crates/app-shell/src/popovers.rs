@@ -1181,7 +1181,12 @@ fn widget_popover(ctx: &egui::Context, kit: &Kit, app: &App, spot: &Spot, placem
         };
         let set = |change: Change| frames(FramesEvent::Set(id, change));
         match popover {
-            Popover::Settings => settings(ui, kit, app, placement, entry, chooser, scope, acts, &set),
+            Popover::Settings => {
+                settings(ui, kit, app, placement, entry, chooser, scope, acts, &set);
+                if let Some(menu) = &spot.table {
+                    crate::table_menu::options(ui, kit, menu, acts, &set);
+                }
+            }
             Popover::View => view_menu(ui, kit, placement, scope, acts, &set),
             Popover::Countries => countries(ui, kit, placement, entry, chooser, scope, acts, &set),
             Popover::Time => time(ui, kit, app, placement, entry, scope, acts, &set),
@@ -2369,6 +2374,7 @@ pub(crate) mod tests {
                 time_label: None,
                 view_label: None,
             },
+            table: None,
         };
         let styles = scene_style::FamilyStyles::at(scene_style::Scale::ONE);
         let c = &styles.chrome;

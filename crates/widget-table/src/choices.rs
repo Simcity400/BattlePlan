@@ -3,6 +3,7 @@ use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 use scene_style::Density;
+use widget_core::value::Direction;
 
 use crate::model::{BarsMode, Kind, Ranks, TableCell, TableModel};
 
@@ -22,6 +23,12 @@ pub struct Choices {
     pub rank: Option<bool>,
     pub order: Arc<[Arc<str>]>,
     pub columns: Arc<BTreeMap<Arc<str>, ColumnChoice>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Saved {
+    pub choices: Arc<Choices>,
+    pub sort: Option<(Arc<str>, Direction)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -142,14 +149,58 @@ impl Choices {
         Choices { columns: Arc::new(columns), ..self.clone() }
     }
 
-    pub fn moved(&self, model: &TableModel, key: &str, by: isize) -> Choices {
-        let mut keys: Vec<Arc<str>> = self.ordered(model).into_iter().map(|c| model.columns()[c].key.clone()).collect();
-        let Some(at) = keys.iter().position(|k| &**k == key) else { return self.clone() };
+    pub fn shown_as(&self, key: &Arc<str>, shown: bool) -> Choices {
+        self.with_column(key, |c| c.shown = (!shown).then_some(false))
+    }
+
+    pub fn named_as(&self, key: &Arc<str>, names: bool) -> Choices {
+        self.with_column(key, |c| c.names = Some(names))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Menu {
+    pub saved: Saved,
+    pub density: Density,
+    pub bars: BarsMode,
+    pub rank: bool,
+    pub columns: Vec<Arranged>,
+    pub widths_set: bool,
+    pub order_changed: bool,
+    default_order: Vec<Arc<str>>,
+}
+
+impl Menu {
+    pub fn of(model: &TableModel, state: &crate::layout::TableState) -> Menu {
+        let choices = &state.choices;
+        let keys = |ordered: Vec<usize>| ordered.into_iter().map(|c| model.columns()[c].key.clone()).collect();
+        Menu {
+            saved: state.saved(),
+            density: choices.density(model),
+            bars: choices.bars(model),
+            rank: choices.ranks(model) != Ranks::Off,
+            columns: choices.arranged(model),
+            widths_set: choices.widths_set(),
+            order_changed: choices.order_changed(model),
+            default_order: keys(Choices::default().ordered(model)),
+        }
+    }
+
+    pub fn with(&self, choices: Choices) -> Saved {
+        Saved { choices: Arc::new(choices), sort: self.saved.sort.clone() }
+    }
+
+    pub fn choices(&self) -> &Choices {
+        &self.saved.choices
+    }
+
+    pub fn moved(&self, key: &str, by: isize) -> Choices {
+        let mut keys: Vec<Arc<str>> = self.columns.iter().map(|c| c.key.clone()).collect();
+        let Some(at) = keys.iter().position(|k| &**k == key) else { return self.choices().clone() };
         let to = at.saturating_add_signed(by).min(keys.len().saturating_sub(1));
         let moved = keys.remove(at);
         keys.insert(to, moved);
-        let default: Vec<Arc<str>> = Choices::default().ordered(model).into_iter().map(|c| model.columns()[c].key.clone()).collect();
-        Choices { order: if keys == default { Arc::from([]) } else { keys.into() }, ..self.clone() }
+        Choices { order: if keys == self.default_order { Arc::from([]) } else { keys.into() }, ..self.choices().clone() }
     }
 }
 
