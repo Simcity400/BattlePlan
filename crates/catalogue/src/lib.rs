@@ -30,8 +30,16 @@ pub fn datasets() -> impl Iterator<Item = Registration> {
     BATCHES.iter().flat_map(|b| b.datasets.iter().copied())
 }
 
+static BY_NAME: std::sync::LazyLock<std::collections::HashMap<&'static str, Registration>> = std::sync::LazyLock::new(|| {
+    let mut by_name = std::collections::HashMap::new();
+    for registration in datasets() {
+        by_name.entry(registration.name()).or_insert(registration);
+    }
+    by_name
+});
+
 pub fn dataset(name: &str) -> Option<Registration> {
-    datasets().find(|d| d.name() == name)
+    BY_NAME.get(name).copied()
 }
 
 pub fn recorded_series(instance: &Instance) -> Option<CountrySeries> {
