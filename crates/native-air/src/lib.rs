@@ -15,6 +15,7 @@ pub mod superiority;
 pub mod superiority_region;
 pub mod statistics;
 pub mod statistics_view;
+pub mod statistic_channels;
 pub mod superiority_sides;
 pub mod superiority_sides_timeline;
 pub mod superiority_timeline;
@@ -36,6 +37,7 @@ pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Chain(&superiority::DATASET),
     dataset::Registration::Chain(&statistics::DATASET),
     dataset::Registration::Chain(&superiority_sides::DATASET),
+    dataset::Registration::Chain(&statistic_channels::DATASET),
 ];
 
 pub static VIEWS: &[&views::View] = &[

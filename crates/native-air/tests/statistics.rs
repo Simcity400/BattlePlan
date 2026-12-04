@@ -5,7 +5,8 @@ use bake::testing::{assert_pin, check_dataset, states};
 use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, StrategicRegion, TokenOf};
 use dataset::testing::{Campaign, recording, snapshot};
 use dataset::{Arg, Facts, NameSource, Names, Registration, State};
-use game_model::air_statistics::PAIRS;
+use game_model::air_statistics::{PAIRS, localisation_key};
+use native_air::statistic_channels::{self, CHANNELS};
 use native_air::statistics::{self, CHANNEL_COLS, COL_NAME, SHARED_SLOT, STATISTICS};
 use native_air::statistics_view::{self, DEFAULT};
 use native_air::theatres::{self, THEATRE_REGIONS, THEATRES};
@@ -190,13 +191,33 @@ fn statistics_view_draws_butterfly_bars_with_localised_headers_ratios_and_refusa
     assert!(DEFAULT.hosted().is_ok());
     let campaign = campaign();
     let by_hour = states(&campaign, Registration::Chain(&statistics::DATASET), &STATISTICS.instance(STATISTICS.defaults()));
-    let sides = [Side::Read(countries(&[(4, "KQA", "Zedland", Paint::Series(3)), (5, "KQB", "Bexmark", Paint::Series(1))]))];
+    let channel_reg = Registration::Chain(&statistic_channels::DATASET);
+    let channel_inst = CHANNELS.instance(CHANNELS.defaults());
+    let channel_hours = states(&campaign, channel_reg, &channel_inst);
+    check_dataset(&campaign, channel_reg, &channel_inst, &[1]).unwrap();
+    let channels = Arc::new(channel_hours[&0].clone());
+    let listed: Vec<(String, String)> = views::choices::listed(&statistic_channels::CHANNEL_CHOICES, &channels).into_iter().map(|l| (l.key, l.label)).collect();
+    assert_eq!(listed.len(), PAIRS, "every recorded statistic is offered");
+    assert!(listed.contains(&("3".to_owned(), "Our scouts lost / Enemy scouts lost".to_owned())), "a choice is named from the recording's localisation, ours / enemy: {listed:?}");
+    let raw = format!("{} / {}", localisation_key(1, false).unwrap(), localisation_key(1, true).unwrap());
+    assert!(listed.contains(&("1".to_owned(), raw)), "a statistic the localisation does not name shows its key");
+    assert!(channel_hours[&2].missing.as_deref().is_some_and(|why| why.contains("Air statistics are not known")));
+    let with_channels = |mut sides: Vec<Side>| {
+        while sides.len() < 4 {
+            sides.push(Side::Read(Arc::new(State::new(Table::new(vec![Column::new("name", "Region")])))));
+        }
+        sides.push(Side::Read(Arc::clone(&channels)));
+        sides
+    };
+    let sides = with_channels(vec![Side::Read(countries(&[(4, "KQA", "Zedland", Paint::Series(3)), (5, "KQB", "Bexmark", Paint::Series(1))]))]);
     let beside = Beside::new(DEFAULT.beside(), &sides);
 
     let opts = DEFAULT.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KQA"))))]).unwrap();
     let model = statistics_view::project(&opts, &by_hour[&0], &Population::default(), &beside, 0).unwrap();
-    assert_eq!(model.spec.0.left_header.as_deref(), Some("Our scouts lost"));
+    assert_eq!(model.spec.0.left_header.as_deref(), Some("Our scouts lost"), "unset, the statistic is the old default, fighters lost (pair 3)");
     assert_eq!(model.spec.0.right_header.as_deref(), Some("Enemy scouts lost"));
+    let unknown = DEFAULT.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KQA")))), ("channel".to_owned(), OptionValue::Row(Some(Arc::from("12"))))]).unwrap();
+    assert!(statistics_view::project(&unknown, &by_hour[&0], &Population::default(), &beside, 0).unwrap_err().contains("not in this recording"), "a statistic the recording does not hold is named, never guessed");
     assert_eq!(model.spec.0.readout_header.as_deref(), Some("Ratio"));
     let keys: Vec<&str> = model.rows.rows().iter().map(|r| r.key.as_str()).collect();
     assert_eq!(keys, ["8", "7"], "region 8 total 15.00 > region 7 total 13.00");
@@ -207,7 +228,7 @@ fn statistics_view_draws_butterfly_bars_with_localised_headers_ratios_and_refusa
     let buildings = DEFAULT
         .options([
             ("country".to_owned(), OptionValue::Country(Some(Arc::from("KQA")))),
-            ("channel".to_owned(), OptionValue::Choice(Arc::from("0"))),
+            ("channel".to_owned(), OptionValue::Row(Some(Arc::from("0")))),
             ("ratio".to_owned(), OptionValue::Toggle(false)),
         ])
         .unwrap();
@@ -257,7 +278,7 @@ fn statistics_view_draws_butterfly_bars_with_localised_headers_ratios_and_refusa
     assert_eq!(pairs(1), ["1/7", "2/7"], "and follows a wing that moves");
     assert!(placed[&2].missing.as_deref().is_some_and(|why| why.contains("not known")));
     let in_theatre = |hour: i32, theatre: &str| {
-        let sides = [Side::Read(countries(&[(4, "KQA", "Zedland", Paint::Series(3)), (5, "KQB", "Bexmark", Paint::Series(1))])), Side::Read(Arc::new(State::new(Table::new(vec![Column::new("name", "Region")])))), Side::Read(Arc::new(named[&0].clone())), Side::Read(Arc::new(placed[&hour].clone()))];
+        let sides = with_channels(vec![Side::Read(countries(&[(4, "KQA", "Zedland", Paint::Series(3)), (5, "KQB", "Bexmark", Paint::Series(1))])), Side::Read(Arc::new(State::new(Table::new(vec![Column::new("name", "Region")])))), Side::Read(Arc::new(named[&0].clone())), Side::Read(Arc::new(placed[&hour].clone()))]);
         let opts = DEFAULT.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KQA")))), ("theatres".to_owned(), OptionValue::Rows(vec![Arc::from(theatre)]))]).unwrap();
         statistics_view::project(&opts, &by_hour[&0], &Population::default(), &Beside::new(DEFAULT.beside(), &sides), 0).map(|model| model.rows.rows().iter().map(|r| r.key.as_str().to_owned()).collect::<Vec<String>>())
     };
@@ -289,6 +310,11 @@ fn pin_campaign(countries: u32, regions: u32, hours: u32) -> Campaign {
         snapshot(s, TableId::AirStatistics, &rows);
     });
     Campaign { facts: facts(), recording: rec, stretches: vec![(0, 0, hours as i32 - 1)], span: Span::new(0, hours as i32 - 1).unwrap(), witnessed: BTreeMap::new() }
+}
+
+#[test]
+fn air_statistic_channels_stored_bytes_and_version_pin() {
+    assert_pin(&campaign(), Registration::Chain(&statistic_channels::DATASET), &CHANNELS.instance(CHANNELS.defaults()), &[1], 1, "5051 bytes 5416ea69161e1a13c013184440e377f7d479ab78870cdd3a4aa4762b7ec177e0");
 }
 
 #[test]
