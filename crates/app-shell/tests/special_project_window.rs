@@ -37,7 +37,7 @@ fn one(facts: &Tooltip, label: &str) -> String {
 }
 
 #[test]
-fn a_special_project_window_reads_once_through_its_own_reader_opens_a_technology_window_inside_it_and_each_closes_leaving_no_interest() {
+fn a_special_project_window_reads_once_through_its_own_reader_opens_technology_and_entity_windows_inside_it_and_each_closes_leaving_no_interest() {
     let folder = Folder(std::env::temp_dir().join(format!("bp-special-project-window-{}", std::process::id())));
     std::fs::create_dir_all(&folder.0).unwrap();
     let path = folder.0.join("native.battleplan");
@@ -154,13 +154,31 @@ fn a_special_project_window_reads_once_through_its_own_reader_opens_a_technology
     assert!(readers.follow(&details).is_empty());
     assert_eq!(reader.interest_held(), open_parent, "a closed child leaves no interest and its parent keeps its own");
 
-    let _ = details.step(DetailsEvent::Open(app_shell::details::child_opening(parent, 3, &link, tech_spec, shown, 3)));
+    let _ = details.step(DetailsEvent::Open(app_shell::details::child_opening(parent, 3, &link, tech_spec, shown.clone(), 3)));
     let again = readers.follow(&details);
     assert_eq!(again.len(), 1);
     let (child_handle, _, _) = reader::run(&again[0], || Ok(Arc::clone(&shared)));
     assert!(readers.loaded(again[0].id, again[0].ticket, child_handle, Vec::new()));
+    let technology_window = again[0].id;
+    let unit = Link {
+        endpoint: projects::ENTITY,
+        subject: projects::entity_subject(dashboard_base::products::game_text::EntityKind::SubUnit, "zz_walkers"),
+        title: "zz_walkers".into(),
+        hour,
+    };
+    let entity_spec = app_shell::details::spec(projects::ENTITY).expect("the entity window is registered");
+    let _ = details.step(DetailsEvent::Open(app_shell::details::child_opening(technology_window, 1, &unit, entity_spec, shown.clone(), 4)));
+    let grandchild = details.top().expect("the entity window opened").id;
+    assert_eq!(details.window(grandchild).and_then(|window| window.parent), Some(technology_window), "the entity window keeps the technology window as its parent");
+    let jobs = readers.follow(&details);
+    assert_eq!(jobs.len(), 1);
+    let (entity_handle, stats, _) = reader::run(&jobs[0], || Ok(Arc::clone(&shared)));
+    assert_eq!(stats.title, "Sub-unit");
+    assert_eq!(one(&stats, "Sub-unit"), "zz_walkers", "a sub-unit with no localisation shows its raw id");
+    assert!(stats.rows.iter().all(|row| !matches!(row.value, TipValue::Pending(_))));
+    assert!(readers.loaded(jobs[0].id, jobs[0].ticket, entity_handle, Vec::new()));
     let _ = details.step(DetailsEvent::Close(parent));
-    assert!(details.windows().is_empty(), "closing the parent closes its child with it");
+    assert!(details.windows().is_empty(), "closing the parent closes its child and the child's child with it");
     assert!(readers.follow(&details).is_empty());
     drop(handle);
     assert_eq!(reader.interest_held(), before, "closed windows leave no interest in the recording");

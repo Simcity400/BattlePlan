@@ -14,12 +14,13 @@ use super::reading::{Handle, Missing};
 
 pub const PROJECT: &str = native_research::special_projects_live_view::DETAIL;
 pub const TECHNOLOGY: &str = "research:technology";
-pub const ENDPOINTS: [&str; 2] = [PROJECT, TECHNOLOGY];
+pub const ENTITY: &str = "research:entity";
+pub const ENDPOINTS: [&str; 3] = [PROJECT, TECHNOLOGY, ENTITY];
 
 const fn spec(endpoint: &'static str, size: (f32, f32)) -> Spec {
     Spec { endpoint, size, fit: Fit::Anchored, pauses: false, facts: false }
 }
-pub const SPECS: [Spec; 2] = [spec(PROJECT, (440.0, 600.0)), spec(TECHNOLOGY, (400.0, 440.0))];
+pub const SPECS: [Spec; 3] = [spec(PROJECT, (440.0, 600.0)), spec(TECHNOLOGY, (400.0, 440.0)), spec(ENTITY, (380.0, 440.0))];
 
 pub const ITERATION_OUTPUT: &str = "special project: an iteration's output needs its iteration's seeds and scopes, which this window does not evaluate";
 pub const EARLIER_ATTEMPTS: &str = "special project: which iterations belong to an earlier attempt is not decided here";
@@ -100,7 +101,8 @@ pub fn kind(endpoint: &str) -> Option<&'static str> {
 pub fn title(endpoint: &str) -> Option<&'static str> {
     Some(match kind(endpoint)? {
         PROJECT => "Special project",
-        _ => "Technology",
+        TECHNOLOGY => "Technology",
+        _ => "Stats",
     })
 }
 
@@ -211,6 +213,30 @@ fn parse_technology(subject: &str) -> Option<(u32, String, Option<i32>)> {
     (!token.is_empty()).then(|| (slot.parse().ok(), token.to_owned(), index)).and_then(|(slot, token, index)| Some((slot?, token, index)))
 }
 
+pub fn entity_label(kind: EntityKind) -> &'static str {
+    match kind {
+        EntityKind::Equipment => "Equipment",
+        EntityKind::Module => "Module",
+        EntityKind::SubUnit => "Sub-unit",
+        EntityKind::Building => "Building",
+        EntityKind::Tactic => "Tactic",
+        EntityKind::Technology => TECHNOLOGY_LINK,
+    }
+}
+
+const KINDS: [(EntityKind, &str); 5] = [(EntityKind::Equipment, "equipment"), (EntityKind::Module, "module"), (EntityKind::SubUnit, "sub-unit"), (EntityKind::Building, "building"), (EntityKind::Tactic, "tactic")];
+
+pub fn entity_subject(kind: EntityKind, token: &str) -> String {
+    let word = KINDS.iter().find(|(known, _)| *known == kind).map_or("equipment", |(_, word)| word);
+    format!("{word}:{token}")
+}
+
+fn parse_entity(subject: &str) -> Option<(EntityKind, &str)> {
+    let (word, token) = subject.split_once(':')?;
+    let kind = KINDS.iter().find(|(_, known)| *known == word)?.0;
+    (!token.is_empty()).then_some((kind, token))
+}
+
 pub fn project_tables() -> Vec<TableId> {
     let mut tables = super::game_text::technology_tables();
     tables.extend([
@@ -237,6 +263,7 @@ pub fn read(handle: &Handle, endpoint: &str, subject: &str, hour: i32) -> (Toolt
     match kind(endpoint) {
         Some(PROJECT) => project(handle, subject, hour),
         Some(TECHNOLOGY) => technology(handle, subject, hour),
+        Some(ENTITY) => (entity(handle, subject, hour), Vec::new()),
         _ => (missing(title, hour, BAD_SUBJECT), Vec::new()),
     }
 }
@@ -256,11 +283,13 @@ fn effects_rows(shown: &mut Shown, described: &Described, slot: u32, hour: i32) 
             GameRun::Flag { tag } => line.push_str(tag),
             GameRun::Link { entity, token, database_index, text: shown_text, .. } => {
                 line.push_str(shown_text);
-                if *entity == EntityKind::Technology {
-                    flush(shown, &mut line);
-                    let link = Link { endpoint: TECHNOLOGY, subject: technology_subject(slot, token, *database_index), title: shown_text.trim().to_owned(), hour };
-                    shown.link(indented(TipRow::new(TECHNOLOGY_LINK, text(shown_text.trim()))), link);
-                }
+                flush(shown, &mut line);
+                let title = shown_text.trim().to_owned();
+                let (endpoint, subject) = match entity {
+                    EntityKind::Technology => (TECHNOLOGY, technology_subject(slot, token, *database_index)),
+                    other => (ENTITY, entity_subject(*other, token)),
+                };
+                shown.link(indented(TipRow::new(entity_label(*entity), text(title.clone()))), Link { endpoint, subject, title, hour });
             }
         }
     }
@@ -636,4 +665,46 @@ fn technology(handle: &Handle, subject: &str, hour: i32) -> (Tooltip, Vec<(usize
         None => shown.push(indented(TipRow::new(EFFECTS, dash(NO_ROW)))),
     }
     (Tooltip::new(plain(&name), Some(hour), shown.rows, NOWHERE), shown.links)
+}
+
+fn entity(handle: &Handle, subject: &str, hour: i32) -> Tooltip {
+    let Some((kind, token)) = parse_entity(subject) else { return missing("Stats", hour, BAD_SUBJECT) };
+    let title = entity_label(kind);
+    let content = match super::game_text::of(handle.facts()) {
+        Ok(content) => content,
+        Err(why) => return missing(title, hour, &why),
+    };
+    let sheet = super::game_text::scoped(&content, || dashboard_research::products::entity_stats::entity_stats(&content.catalogue, kind, token));
+    let mut rows = vec![TipRow::new(title, named(&handle.facts().names, token))];
+    if let Some(why) = &sheet.unavailable {
+        rows.push(TipRow::new(crate::missing::DATA_MISSING, dash(why)));
+    }
+    for stat in &sheet.stats {
+        let label = runs_text(&stat.label);
+        let value = runs_text(&stat.value);
+        rows.push(TipRow::new(label, text(value)));
+        if let Some(source) = &stat.source {
+            rows.push(indented(TipRow::new(source.clone(), text(""))));
+        }
+    }
+    if let Some((reason, _)) = sheet.refusals.iter().next() {
+        let count: usize = sheet.refusals.values().sum();
+        rows.push(TipRow::new(WITHHELD, TipValue::Partial { figure: count.to_string(), reason: why(reason) }));
+    }
+    Tooltip::new(title, Some(hour), rows, NOWHERE)
+}
+
+fn runs_text(runs: &[GameRun]) -> String {
+    runs.iter()
+        .map(|run| match run {
+            GameRun::Text { text, .. } => text.as_str(),
+            GameRun::Icon { sprite } => sprite.as_str(),
+            GameRun::Flag { tag } => tag.as_str(),
+            GameRun::Link { text, .. } => text.as_str(),
+        })
+        .collect::<String>()
+        .trim()
+        .trim_end_matches(':')
+        .trim()
+        .to_owned()
 }

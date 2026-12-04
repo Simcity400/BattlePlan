@@ -370,65 +370,63 @@ impl AtHour for EntityStatsAt {
     }
 
     fn reply(_frame: &DecodedFrame, params: &Self::Params, at: &At<'_, Self::Context>) -> io::Result<Self::Reply> {
-        let mut out = EntityStats { kind: params.kind, token: params.token.clone(), stats: Vec::new(), refusals: BTreeMap::new(), unavailable: None, warnings: Vec::new() };
-        let content = match &at.context.content {
-            Ok(content) => content,
-            Err(why) => {
-                out.unavailable = Some(why.clone());
-                return Ok(out);
-            }
-        };
-        let catalogue = &content.catalogue;
-        let localisation = &catalogue.localisation;
-        let mut sheet = Sheet::new(localisation);
-        let token = params.token.as_str();
-        let read = (|| -> Result<(), String> {
-            let effects = catalogue.scripted_content()?.effects()?;
-            let view = effects.view(None);
-            let technologies = || view.doctrines.and_then(|doctrines| doctrines.technologies.as_ref()).ok_or_else(|| "The recorded technology content was not read".to_owned());
-            let equipment = || view.equipment.ok_or_else(|| "The recorded equipment content was not read".to_owned());
-            match params.kind {
-                EntityKind::Equipment => {
-                    let metadata = stat_metadata()?;
-                    let totals = equipment_totals(equipment()?, metadata, localisation, token)?;
-                    equipment_sheet(&mut sheet, metadata, &totals);
-                }
-                EntityKind::Module => {
-                    let (database, metadata) = (equipment()?, stat_metadata()?);
-                    let missing = || format!("Module {token} is not in the recorded content");
-                    let (stats, design) = (database.module_stats(token).ok_or_else(missing)?, database.module_design(token).ok_or_else(missing)?);
-                    sheet.module(metadata, stats);
-                    module_design(&mut sheet, metadata, design, None);
-                }
-                EntityKind::Tactic => {
-                    let tactics = technologies()?.tactics.as_ref().ok_or("The recorded combat tactics were not read")?.as_ref().map_err(Clone::clone)?;
-                    let tactic = tactics.tactics.iter().find(|tactic| tactic.token == token.as_bytes()).ok_or_else(|| format!("Combat tactic {token} is not in the recorded content"))?;
-                    if let Some(why) = &tactic.unproven {
-                        return Err(why.clone());
-                    }
-                    sheet.tactic(tactic, &mut out.warnings);
-                }
-                EntityKind::SubUnit => {
-                    let sheets = catalogue.content.layers.derived::<catalogue::CachedResult<SubUnitSheets>>().get_or_init(|| SubUnitSheets::load(&catalogue.content.layers)).map_err(|why| format!("Sub-unit content unavailable: {why}"))?;
-                    let unit = sheets.subunit(token).ok_or_else(|| format!("Sub-unit {token} is not in the recorded content"))?;
-                    sheet.sub_unit(stat_metadata()?, &unit.sheet);
-                }
-                EntityKind::Building => {
-                    let buildings = view.buildings.ok_or("The recorded building content was not read")?;
-                    let building = buildings.by_token(token).map_err(|why| why.to_string())?.ok_or_else(|| format!("Building {token} is not in the recorded content"))?;
-                    sheet.building(building, catalogue.defines()?);
-                }
-                EntityKind::Technology => {
-                    return Err("A technology has no stats sheet; its effects describe it".into());
-                }
-            }
-            Ok(())
-        })();
-        if let Err(why) = read {
-            out.unavailable = Some(why);
+        match &at.context.content {
+            Ok(content) => Ok(entity_stats(&content.catalogue, params.kind, &params.token)),
+            Err(why) => Ok(EntityStats { kind: params.kind, token: params.token.clone(), stats: Vec::new(), refusals: BTreeMap::new(), unavailable: Some(why.clone()), warnings: Vec::new() }),
         }
-        out.stats = sheet.stats;
-        out.refusals = sheet.refusals;
-        Ok(out)
     }
+}
+
+pub fn entity_stats(catalogue: &catalogue::Catalogue, kind: EntityKind, token: &str) -> EntityStats {
+    let mut out = EntityStats { kind, token: token.to_owned(), stats: Vec::new(), refusals: BTreeMap::new(), unavailable: None, warnings: Vec::new() };
+    let localisation = &catalogue.localisation;
+    let mut sheet = Sheet::new(localisation);
+    let read = (|| -> Result<(), String> {
+        let effects = catalogue.scripted_content()?.effects()?;
+        let view = effects.view(None);
+        let technologies = || view.doctrines.and_then(|doctrines| doctrines.technologies.as_ref()).ok_or_else(|| "The recorded technology content was not read".to_owned());
+        let equipment = || view.equipment.ok_or_else(|| "The recorded equipment content was not read".to_owned());
+        match kind {
+            EntityKind::Equipment => {
+                let metadata = stat_metadata()?;
+                let totals = equipment_totals(equipment()?, metadata, localisation, token)?;
+                equipment_sheet(&mut sheet, metadata, &totals);
+            }
+            EntityKind::Module => {
+                let (database, metadata) = (equipment()?, stat_metadata()?);
+                let missing = || format!("Module {token} is not in the recorded content");
+                let (stats, design) = (database.module_stats(token).ok_or_else(missing)?, database.module_design(token).ok_or_else(missing)?);
+                sheet.module(metadata, stats);
+                module_design(&mut sheet, metadata, design, None);
+            }
+            EntityKind::Tactic => {
+                let tactics = technologies()?.tactics.as_ref().ok_or("The recorded combat tactics were not read")?.as_ref().map_err(Clone::clone)?;
+                let tactic = tactics.tactics.iter().find(|tactic| tactic.token == token.as_bytes()).ok_or_else(|| format!("Combat tactic {token} is not in the recorded content"))?;
+                if let Some(why) = &tactic.unproven {
+                    return Err(why.clone());
+                }
+                sheet.tactic(tactic, &mut out.warnings);
+            }
+            EntityKind::SubUnit => {
+                let sheets = catalogue.content.layers.derived::<catalogue::CachedResult<SubUnitSheets>>().get_or_init(|| SubUnitSheets::load(&catalogue.content.layers)).map_err(|why| format!("Sub-unit content unavailable: {why}"))?;
+                let unit = sheets.subunit(token).ok_or_else(|| format!("Sub-unit {token} is not in the recorded content"))?;
+                sheet.sub_unit(stat_metadata()?, &unit.sheet);
+            }
+            EntityKind::Building => {
+                let buildings = view.buildings.ok_or("The recorded building content was not read")?;
+                let building = buildings.by_token(token).map_err(|why| why.to_string())?.ok_or_else(|| format!("Building {token} is not in the recorded content"))?;
+                sheet.building(building, catalogue.defines()?);
+            }
+            EntityKind::Technology => {
+                return Err("A technology has no stats sheet; its effects describe it".into());
+            }
+        }
+        Ok(())
+    })();
+    if let Err(why) = read {
+        out.unavailable = Some(why);
+    }
+    out.stats = sheet.stats;
+    out.refusals = sheet.refusals;
+    out
 }
