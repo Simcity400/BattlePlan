@@ -506,10 +506,10 @@ fn a_stepped_chart_steps_in_place_with_at_most_one_clone_per_projection_and_read
 fn army_state(hour: i32) -> Arc<dataset::State> {
     use widget_core::model::{Cell, Column, Paint, RowKey, Table};
     use widget_core::{Fixed, Reason, TextValue, Value};
-    let mut table = Table::new(vec![Column::new("name", "name"), Column::new("paint", "paint"), Column::new("art", "art"), Column::new("battalions", "Battalions")]);
+    let mut table = Table::new(vec![Column::new("name", "name"), Column::new("paint", "paint"), Column::new("art", "art"), Column::new("battalions", "Battalions"), Column::new("manpower", "Fielded manpower")]);
     for (i, tag) in ["AAA", "BBB"].into_iter().enumerate() {
         let name = TextValue::from_option(Some(tag), Reason::new("no name").unwrap());
-        table.push(RowKey::from(tag), vec![Cell::Text(name), Cell::Paint(Paint::Series(u8::try_from(i).unwrap())), Cell::Empty, Cell::Value(Value::known(Fixed::from(i64::from(hour % 50) + 10 * i64::try_from(i).unwrap())))]).unwrap();
+        table.push(RowKey::from(tag), vec![Cell::Text(name), Cell::Paint(Paint::Series(u8::try_from(i).unwrap())), Cell::Empty, Cell::Value(Value::known(Fixed::from(i64::from(hour % 50) + 10 * i64::try_from(i).unwrap()))), Cell::Value(Value::known(Fixed::from(i64::from(hour % 50) + 10 * i64::try_from(i).unwrap())))]).unwrap();
     }
     Arc::new(dataset::State::new(table))
 }

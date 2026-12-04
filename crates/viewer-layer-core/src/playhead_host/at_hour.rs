@@ -160,6 +160,7 @@ fn named(refusal: &Refusal) -> String {
         Refusal::Beyond { through } => format!("beyond the last recorded hour {through}"),
         Refusal::Cancelled => "the read was cancelled".to_owned(),
         Refusal::Late => "the read was late".to_owned(),
+        Refusal::Superseded => "the read was asked of a revision the recorder rewrote".to_owned(),
     }
 }
 
@@ -337,7 +338,7 @@ impl HourTables {
         let mut gap = false;
         for refusal in refusals {
             let unread = match refusal {
-                Refusal::Late | Refusal::Cancelled => Unread::NotReady,
+                Refusal::Late | Refusal::Cancelled | Refusal::Superseded => Unread::NotReady,
                 Refusal::Outside { first, last } => Unread::Outside { first: *first, last: *last },
                 Refusal::Beyond { through } => Unread::Beyond { through: *through },
                 Refusal::Gap(_) => {
@@ -491,7 +492,7 @@ pub fn moves_between(layers: &[Box<dyn Layer>], reads: &[Result<BTreeSet<usize>,
     for (province, alive) in asked {
         match (answers.take(province), answers.take(alive)) {
             (Ok(Moves::Set(province)), Ok(Moves::Set(alive))) => taken.push(Some((province, alive))),
-            (Err(Refusal::Late | Refusal::Cancelled), _) | (_, Err(Refusal::Late | Refusal::Cancelled)) => return Err(Unread::NotReady),
+            (Err(Refusal::Late | Refusal::Cancelled | Refusal::Superseded), _) | (_, Err(Refusal::Late | Refusal::Cancelled | Refusal::Superseded)) => return Err(Unread::NotReady),
             (Err(Refusal::Outside { first, last }), _) | (_, Err(Refusal::Outside { first, last })) => return Err(Unread::Outside { first, last }),
             (Err(Refusal::Beyond { through }), _) | (_, Err(Refusal::Beyond { through })) => return Err(Unread::Beyond { through }),
             _ => taken.push(None),

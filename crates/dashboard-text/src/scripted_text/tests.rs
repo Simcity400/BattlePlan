@@ -807,6 +807,30 @@ fn a_tag_alias_is_resolved_or_refused_by_name() {
 }
 
 #[test]
+fn a_declared_tag_without_a_country_does_not_exist_an_undeclared_one_is_dropped_and_unreadable_tags_refuse() {
+    script_game::enter();
+    let scripted = "defined_text = { name = ZzReleased text = { trigger = { ZZD = { exists = yes } } localization_key = GER } text = { localization_key = SOV } }";
+    let frame = complete_frame();
+    let expand = |tags: &str| {
+        let (catalogue, _folder) = catalogue_with(scripted, "", &[("common/country_tags/zz.txt", tags)]);
+        let text = ScriptedText::new(&frame, &catalogue.localisation, catalogue.scripted_content().unwrap(), 2);
+        text.expand("[ZzReleased]")
+    };
+    assert_eq!(
+        expand("GER = \"countries/G.txt\"\nSOV = \"countries/S.txt\"\nZZD = \"countries/D.txt\"\n").as_deref(),
+        Ok("Soviet Union"),
+        "ZZD is a tag of the recorded content with no country at this hour, so it does not exist"
+    );
+    assert_eq!(
+        expand("GER = \"countries/G.txt\"\nSOV = \"countries/S.txt\"\n").as_deref(),
+        Ok("German Reich"),
+        "ZZD is no tag of the recorded content, so the game drops the unknown trigger and the empty condition holds"
+    );
+    let refused = expand("GER = \"countries/G.txt\"\nZZD = { file = x }\n").unwrap_err();
+    assert!(refused.contains("ZZD") && refused.contains("common/country_tags"), "the content's tags cannot be read, so whether ZZD exists is not guessed: {refused}");
+}
+
+#[test]
 fn promotions_tell_absence_from_a_recording_gap() {
     script_game::enter();
     let (catalogue, _folder) = catalogue(SCRIPTED, "");

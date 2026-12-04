@@ -518,6 +518,10 @@ impl SideThread {
         }
     }
 
+    pub fn export(&self, ask: viewer_layer_core::playhead_host::fixed_turn::ExportAsk) -> viewer_layer_core::playhead_host::fixed_turn::Exported {
+        lock(&self.shared.held).side.export(ask)
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn with_side_mut<T>(&self, change: impl FnOnce(&mut MapSide) -> T) -> T {
         change(&mut lock(&self.shared.held).side)

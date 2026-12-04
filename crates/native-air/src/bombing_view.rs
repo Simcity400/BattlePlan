@@ -1,5 +1,5 @@
 use dataset::State;
-use views::breakdown::{RingLook, ring};
+use views::breakdown::{FORM, NAMES_IN_RING, RingLook, laid_out};
 use views::common::COUNTRY;
 use views::{Beside, Choose, Family, OptionKind, OptionSpec, Options, Param, Population, Program, Read, View};
 use widget_breakdown::BreakdownModel;
@@ -13,7 +13,7 @@ pub const DIRECTION: OptionSpec = OptionSpec {
     kind: OptionKind::Choice { choices: &[("taken", "Suffered"), ("dealt", "Inflicted")], default: "taken" },
 };
 
-const OPTIONS: &[OptionSpec] = &[COUNTRY, DIRECTION];
+const OPTIONS: &[OptionSpec] = &[COUNTRY, DIRECTION, FORM, NAMES_IN_RING];
 const READS: &[Read] = &[Read { dataset: &BOMBING, params: &[("direction", Param::Option("direction"))] }];
 const CHOOSE: &str = "Choose a country to see its bombing damage.";
 const NONE: &str = "The recording holds no bombing damage for";
@@ -23,7 +23,7 @@ const INFLICTED: RingLook = RingLook { label: "Inflicted", choose: CHOOSE, none:
 
 fn bombing_ring(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
     let look = if options.choice(DIRECTION.name) == "dealt" { &INFLICTED } else { &SUFFERED };
-    ring(look, options, state, hour)
+    laid_out(look, options, state, hour)
 }
 
 pub static DEFAULT: View = View {

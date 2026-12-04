@@ -108,6 +108,7 @@ pub use entries::{
 mod properties;
 pub mod random;
 pub mod recorded_names;
+pub mod scoped;
 mod state_properties;
 
 const MAX_SCRIPTED_NESTING: usize = 10_000;

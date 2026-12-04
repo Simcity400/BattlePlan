@@ -226,6 +226,20 @@ fn bombing_view_projects_suffered_and_inflicted_rings_through_shared_breakdown()
     let inflicted = project(&inflicted_opts, &dealt[&2], &dealt[&2].population, &Beside::NONE, 2).unwrap();
     assert_eq!(inflicted.spec.0.label.as_ref(), "Inflicted");
     assert_eq!(inflicted.spec.0.whole, Value::known(Fixed::new(31_000_000, 7).unwrap()));
+
+    assert_eq!((suffered.spec.0.form, suffered.spec.0.names_in_ring), (widget_breakdown::Form::Ring, true), "the ring with names inside it by default");
+    for (form, chosen) in [("parts", widget_breakdown::Form::Parts), ("mosaic", widget_breakdown::Form::Mosaic)] {
+        let laid = bombing_view::DEFAULT
+            .options([
+                ("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR")))),
+                ("form".to_owned(), OptionValue::Choice(Arc::from(form))),
+                ("namesInRing".to_owned(), OptionValue::Toggle(false)),
+            ])
+            .unwrap();
+        let model = project(&laid, &taken[&2], &taken[&2].population, &Beside::NONE, 2).unwrap();
+        assert_eq!((model.spec.0.form, model.spec.0.names_in_ring), (chosen, false), "the {form} layout without names in the ring");
+        assert_eq!((model.spec.0.whole.clone(), model.rows.len()), (suffered.spec.0.whole.clone(), suffered.rows.len()), "the {form} layout draws the same parts");
+    }
 }
 
 #[test]

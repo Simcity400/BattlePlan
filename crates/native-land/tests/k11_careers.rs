@@ -530,6 +530,13 @@ fn general_career_dossier_and_timeline_views_host_follow_pick_step_and_handle_mi
     assert!(d25.rows.position(&RowKey::from("experience")).is_some());
     assert!(d25.rows.position(&RowKey::from("traits")).is_some());
     assert!(d25.rows.position(&RowKey::from(format!("training:{one}/x/0").as_str())).is_some());
+    let words = |t: &widget_core::model::Table, row: &str, col: &str| t.cell(t.position(&RowKey::from(row)).unwrap(), t.column(col).unwrap()).text().and_then(TextValue::text).map(|t| t.as_str().to_owned());
+    assert_eq!(words(&d25.rows, "leader", card_col::FIGURE).as_deref(), Some("7 won \u{b7} 2 lost \u{b7} 78% \u{b7} 1 unresolved"), "the header reads the battles fought without a result beside the won and lost");
+    assert_eq!(words(&d25.meters.rows, "record", widget_meter::col::NAME).as_deref(), Some("7 won \u{b7} 2 lost"), "the record names both outcomes");
+    let held = words(&d25.rows, "traits", &format!("{}0", card_col::ITEM)).unwrap();
+    assert!(held.contains("Alpha Knack") && held.contains("\u{b7} before "), "a trait held before its date says so: {held}");
+    let service = words(&d25.rows, "service", &format!("{}0", card_col::ITEM)).unwrap();
+    assert!(service.starts_with("Serving before "), "a service start only known as a lower bound says before, never since: {service}");
 
     let admiral_dossier = run_dossier(25, vec![("leader".into(), OptionValue::Row(Some(Arc::from(three.as_str()))))]).unwrap();
     let hero_labels: Vec<&str> = admiral_dossier.spec.0.heroes.iter().map(|h| &*h.label).collect();
@@ -547,7 +554,7 @@ fn general_career_dossier_and_timeline_views_host_follow_pick_step_and_handle_mi
     let Program::Timeline(tl_prog) = TIMELINE.program else { panic!("timeline is a timeline") };
     let window = history_window(&camp, Registration::Stream(&leader_commands::DATASET), &LEADER_COMMANDS.instance(LEADER_COMMANDS.defaults()));
     let run_tl = |h: i32, given: Vec<(String, OptionValue)>| {
-        let sides = [Side::Read(Arc::new(choice_states[&h].clone())), Side::Read(Arc::new(names_states[&h].clone()))];
+        let sides = [Side::Read(Arc::new(choice_states[&h].clone())), Side::Read(Arc::new(names_states[&h].clone())), Side::Read(Arc::new(career_states[&h].clone()))];
         let beside = Beside::new(TIMELINE.beside(), &sides);
         let opts = TIMELINE.options(given).unwrap();
         (tl_prog.project)(&opts, &Slice { window: Arc::clone(&window), through: h }, &beside, h)
@@ -555,9 +562,14 @@ fn general_career_dossier_and_timeline_views_host_follow_pick_step_and_handle_mi
 
     let t35 = run_tl(35, vec![("country".into(), OptionValue::Country(Some(Arc::from("K00"))))]).unwrap();
     let lane_keys: Vec<&str> = t35.lanes.rows().iter().map(|r| r.key.as_str()).collect();
-    assert_eq!(lane_keys, ["leader", "command", "traits"], "simplified timeline has leader heading, command spans and trait milestones only");
+    assert_eq!(lane_keys, ["leader", "command", "traits", "training"], "the timeline has the leader heading, command spans, trait milestones and the traits in training");
     let head = t35.lanes.position(&RowKey::from("leader")).unwrap();
     assert_eq!(t35.lanes.cell(head, L::Name.at()).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Varo Quill"));
+    let lane_text = |key: &str, at: L| t35.lanes.cell(t35.lanes.position(&RowKey::from(key)).unwrap(), at.at()).text().and_then(TextValue::text).map(|t| t.as_str().to_owned());
+    assert_eq!(lane_text("leader", L::Outcome).as_deref(), Some("10 fought \u{b7} 7 won \u{b7} 2 lost \u{b7} 1 unresolved \u{b7} 78%"), "the heading reads the battles fought, won, lost, unresolved and the decided win rate");
+    let standing = lane_text("leader", L::Sub).unwrap();
+    assert!(standing.starts_with("K00 \u{b7} ") && standing.contains("\u{2605} "), "the heading names the country, rank and skill: {standing}");
+    assert!(lane_text("training", L::Sub).is_some_and(|t| t.contains('%')), "the traits in training are listed with their progress");
     assert_eq!(t35.lanes.cell(head, L::Icon.at()), &Cell::Art(dataset::art::portrait(1, "gfx/leaders/K00/zz_varo.dds", "LD")));
 
     let cmd_runs: Vec<_> = t35.runs.rows().filter(|r| matches!(r.cells[R::Lane.at()], Cell::Key(ref k) if k.as_str() == "command")).collect();
@@ -575,7 +587,7 @@ fn general_career_dossier_and_timeline_views_host_follow_pick_step_and_handle_mi
 
     let opts = TIMELINE.options(vec![("country".into(), OptionValue::Country(Some(Arc::from("K00"))))]).unwrap();
     let mut stepped = run_tl(24, vec![("country".into(), OptionValue::Country(Some(Arc::from("K00"))))]).unwrap();
-    let sides35 = [Side::Read(Arc::new(choice_states[&35].clone())), Side::Read(Arc::new(names_states[&35].clone()))];
+    let sides35 = [Side::Read(Arc::new(choice_states[&35].clone())), Side::Read(Arc::new(names_states[&35].clone())), Side::Read(Arc::new(career_states[&35].clone()))];
     let beside35 = Beside::new(TIMELINE.beside(), &sides35);
     let mut gains = Vec::new();
     window.gains(Some(24), 35, |slice| gains.extend_from_slice(slice));

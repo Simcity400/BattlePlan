@@ -40,7 +40,7 @@ mod tests {
         lines.sort_unstable();
         assert_eq!(lines.len(), 2, "the campaign holds a run and a reload");
         assert_eq!(branches.len(), lines.len(), "both formats hold the same branches");
-        let (mut compared, mut scripted, mut changed) = (0, 0, std::collections::BTreeSet::new());
+        let (mut compared, mut scripted, mut unrecorded, mut changed) = (0, 0, 0, std::collections::BTreeSet::new());
         for (&branch, &tip) in branches.iter().zip(&lines) {
             let today = super::identities(&source, &load, branch);
             let mut joined = recording::Choices::default();
@@ -61,14 +61,25 @@ mod tests {
                     }
                     before = Some(was.clone());
                     compared += 1;
-                    if tag == "ZZE" && hour >= 10 {
-                        scripted += 1;
-                        assert!(matches!(&was.name, TextValue::Known(text) if text.as_str().ends_with(" Eland")), "today evaluates the scripted name at {hour}: {:?}", was.name);
-                        assert!(matches!(&now.name, TextValue::NotRecorded(reason) if reason.as_str().contains("ZZE") && reason.as_str().contains(recording_identities::NO_SCRIPTED_NAMES)), "a scripted name is refused by name at {hour}: {:?}", now.name);
-                        assert_eq!((&now.paint, &now.art), (&was.paint, &was.art), "{tag} at {hour}: the colour and flag do not depend on the name");
+                    assert_eq!(now, was, "branch {branch}, {tag} at hour {hour}");
+                    if hour < 10 {
                         continue;
                     }
-                    assert_eq!(now, was, "branch {branch}, {tag} at hour {hour}");
+                    let name = |text: &str| matches!(&now.name, TextValue::Known(shown) if shown.as_str() == text);
+                    match tag {
+                        "ZZE" => {
+                            scripted += 1;
+                            assert!(matches!(&now.name, TextValue::Known(text) if text.as_str().ends_with(" Eland") && !text.as_str().contains('[')), "the date expression is evaluated at {hour}: {:?}", now.name);
+                        }
+                        "ZZF" => assert!(name(if hour < 40 { "Bexmark Pact" } else { "Rexmark Pact" }), "another country's name is read across its rename at {hour}: {:?}", now.name),
+                        "ZZG" => assert!(name(if hour < 50 { "Waiting Gland" } else { "Free Gland" }), "the mod's scripted localisation is evaluated at {hour}: {:?}", now.name),
+                        "ZZH" => {
+                            unrecorded += 1;
+                            assert!(matches!(&now.name, TextValue::NotRecorded(reason) if reason.as_str().contains("ZZH") && reason.as_str().contains("CountryWars") && !reason.as_str().contains("Hland")), "an operand the recording does not hold refuses the name by key and operand at {hour}: {:?}", now.name);
+                            assert!(!matches!(now.paint, widget_core::model::Paint::Role(_)) && now.art.is_some(), "{tag} at {hour}: the colour and flag do not depend on the name");
+                        }
+                        _ => {}
+                    }
                 }
             }
             assert!(facts.identities.made());
@@ -85,8 +96,8 @@ mod tests {
         assert!(matches!(shown(30, "ZZA"), TextValue::Known(text) if text.as_str() == "Calm Zedland"), "the ideology names the moved country");
         assert!(matches!(shown(60, "ZZD"), TextValue::Known(text) if text.as_str() == "Dorland"), "the released country is named");
         assert!(["ZZA", "ZZB", "ZZC", "ZZD", "ZZE"].iter().all(|tag| changed.contains(tag)), "every country's identity changes in the campaign: {changed:?}");
-        assert!(scripted > 0);
-        eprintln!("compared {compared} (country, hour) pairs, {scripted} of them scripted names");
+        assert_eq!((scripted, unrecorded), (124, 124), "the date-named country's sampled pairs, and as many refused for an unrecorded operand");
+        eprintln!("compared {compared} (country, hour) pairs, {scripted} of them a date expression, {unrecorded} refused for an unrecorded operand");
         drop(source);
         let _ = std::fs::remove_dir_all(&root);
     }

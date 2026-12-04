@@ -1,9 +1,8 @@
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use dataset::commands::{ActorTimeline, Commands, Counts, HourCounts, Observation, Placement, Placements, Span, TimelineInput};
+use dataset::commands::{Commands, Placement, Placements};
 use replay::campaign::Replay;
-use replay::campaign::commands::{self, CountSeries, Index};
+use replay::campaign::commands::{self, Index};
 use replay_columnar::manifest::Status;
 use replay_data::rows::TableId;
 use replay_recording::cells::TableReader;
@@ -155,118 +154,15 @@ fn resolve_placements(recording: &Recording, stretches: &[(u32, i32, i32)], raws
     raws.iter().copied().zip(runs).collect()
 }
 
-fn convert_counts(counts: commands::Counts) -> Counts {
-    Counts {
-        orders: counts.orders,
-        paused_orders: counts.paused_orders,
-        unresolved: counts.unresolved,
-        unclassified: counts.unclassified,
-        paused_unresolved: counts.paused_unresolved,
+pub fn from_index(recording: &Recording, stretches: &[(u32, i32, i32)], index: &Index) -> Commands {
+    let span = recording_facts::commands::span_of(stretches);
+    if span.is_none() || recording_facts::commands::raws(index).is_empty() {
+        return recording_facts::commands::of_index(index, span, Arc::new(|_, _, _| Vec::new()));
     }
-}
-
-fn extract_counts(series: &CountSeries, lo: i32, hi: i32, out: &mut Vec<HourCounts>) {
-    if lo > hi {
-        return;
-    }
-    let (counts, incomplete) = series.range(lo, hi);
-    let counts = convert_counts(counts);
-    if counts.is_empty() && !incomplete {
-        return;
-    }
-    if lo == hi {
-        out.push(HourCounts { hour: lo, counts, incomplete });
-        return;
-    }
-    let mid = i32::try_from(i64::from(lo) + (i64::from(hi) - i64::from(lo)) / 2).unwrap_or(lo);
-    extract_counts(series, lo, mid, out);
-    extract_counts(series, mid + 1, hi, out);
-}
-
-pub(crate) fn from_index(recording: &Recording, stretches: &[(u32, i32, i32)], index: &Index) -> Commands {
-    let mut raws = BTreeSet::new();
-    for timeline in &index.timelines {
-        for history in timeline.actors.values() {
-            for obs in history {
-                if obs.country != 0 {
-                    raws.insert(obs.country);
-                }
-            }
-        }
-    }
-    let raws: Vec<u32> = raws.into_iter().collect();
-    let span = stretches.iter().filter(|&&(_, first, last)| first <= last).fold(None, |held: Option<(i32, i32)>, &(_, first, last)| Some(held.map_or((first, last), |(a, b)| (a.min(first), b.max(last)))));
-
-    let timelines: Vec<TimelineInput> = index
-        .timelines
-        .iter()
-        .map(|timeline| {
-            let (lo, hi) = timeline.hours;
-            let spans = timeline
-                .spans
-                .iter()
-                .map(|span| Span {
-                    from_qpc: span.from_qpc,
-                    to_qpc: span.to_qpc,
-                    hour: span.hour,
-                    paused: span.paused,
-                    complete: span.complete,
-                })
-                .collect();
-            let actors = timeline
-                .actors
-                .iter()
-                .map(|(&actor, history)| {
-                    let player_id = commands::player_id(timeline, actor, history);
-                    let departure = timeline.departures.get(&actor).copied().unwrap_or(u64::MAX);
-                    let observations = history
-                        .iter()
-                        .enumerate()
-                        .map(|(version, obs)| {
-                            let end_qpc = history
-                                .get(version + 1)
-                                .map_or(departure, |next| next.at_qpc)
-                                .min(departure);
-                            let tag = std::str::from_utf8(&obs.tag).ok().filter(|t| !t.is_empty()).map(str::to_owned);
-                            let name = commands::player_name(obs);
-                            let mut counts = Vec::new();
-                            if let Some(series) = timeline.counts.get(&(actor, version)) {
-                                extract_counts(series, lo, hi, &mut counts);
-                            }
-                            Observation {
-                                at_qpc: obs.at_qpc,
-                                end_qpc,
-                                country: obs.country,
-                                tag,
-                                name,
-                                counts,
-                            }
-                        })
-                        .collect();
-                    ActorTimeline { actor, player_id, observations }
-                })
-                .collect();
-            TimelineInput {
-                hours: timeline.hours,
-                session: timeline.session,
-                capture: timeline.capture,
-                world: timeline.world,
-                frequency: timeline.frequency,
-                spans,
-                actors,
-                unknown_hours: timeline.unknown_hours.iter().copied().collect(),
-                paused_unknown_hours: timeline.paused_unknown_hours.iter().copied().collect(),
-            }
-        })
-        .collect();
-
-    let Some(span) = span.filter(|_| !raws.is_empty()) else {
-        return Commands::new(index.analysis.recorded, timelines, resolve_placements(recording, stretches, &raws));
-    };
     let links = recording.selecting(&[TableId::CountryLinks]).map(Arc::new).map_err(|error| error.to_string());
     let tables = engine_executable::executable_tables::current();
     let stretches = stretches.to_vec();
-    Commands::windowed(index.analysis.recorded, timelines, span, move |from, to| engine_executable::executable_tables::scope(tables, || window_placements(&links, &stretches, &raws, from, to)))
+    recording_facts::commands::of_index(index, span, Arc::new(move |from, to, raws: &[u32]| engine_executable::executable_tables::scope(tables, || window_placements(&links, &stretches, raws, from, to))))
 }
 
 fn window_placements(links: &Result<Arc<Recording>, String>, stretches: &[(u32, i32, i32)], raws: &[u32], from: i32, to: i32) -> Placements {

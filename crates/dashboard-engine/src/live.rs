@@ -73,6 +73,7 @@ pub enum Refusal {
     Refused { name: &'static str, detail: Reason },
     Cancelled,
     Late,
+    Superseded,
 }
 
 pub const NOT_LIVE: &str = "not read live";
@@ -162,8 +163,15 @@ impl Live {
     }
 
     pub fn answer_by(&self, asks: &[Ask], generation: &Generation, deadline: Option<Instant>) -> Vec<Result<Answer, Refusal>> {
+        self.working(|| self.answered(asks, generation, deadline).into_iter().map(|(answer, _)| answer).collect())
+    }
+
+    fn working<T>(&self, work: impl FnOnce() -> T) -> T {
         let _working = self.work.lock().unwrap_or_else(PoisonError::into_inner);
-        self.answered(asks, generation, deadline).into_iter().map(|(answer, _)| answer).collect()
+        match &self.source {
+            Source::Old(_) => work(),
+            Source::Reader(on) => on.scoped(work),
+        }
     }
 
     fn answered(&self, asks: &[Ask], asked: &Generation, deadline: Option<Instant>) -> Vec<(Result<Answer, Refusal>, Option<Arc<State>>)> {
@@ -258,6 +266,11 @@ impl Live {
         held.iter().position(|((kept, at), _)| kept == instance && *at == shift).map(|at| held.remove(at).1).unwrap_or_default()
     }
 
+    #[cfg(test)]
+    pub(crate) fn kept_held(&self) -> usize {
+        self.windows.lock().unwrap_or_else(PoisonError::into_inner).iter().map(|(_, stock)| stock.kept_held()).sum()
+    }
+
     fn put_stock(&self, instance: Instance, shift: u32, stock: Stock) {
         let mut held = self.windows.lock().unwrap_or_else(PoisonError::into_inner);
         held.retain(|((kept, at), _)| !(*kept == instance && *at == shift));
@@ -268,8 +281,7 @@ impl Live {
     }
 
     pub fn windows(&self, asks: &[WindowAsk], generation: &Generation) -> Vec<Result<WindowAnswer, Refusal>> {
-        let _working = self.work.lock().unwrap_or_else(PoisonError::into_inner);
-        self.windowed(asks, generation)
+        self.working(|| self.windowed(asks, generation))
     }
 
     fn windowed(&self, asks: &[WindowAsk], generation: &Generation) -> Vec<Result<WindowAnswer, Refusal>> {
@@ -312,6 +324,18 @@ impl Live {
                     return Err(refused(UNREADABLE, format!("{} was asked of a line with no hours", ask.instance)));
                 };
                 let charted = match windowed {
+                    Windowed::Walked(dataset) => {
+                        let (_, _, shift) = crate::windows::shape(span, &ask.scope, ask.at.hour);
+                        let mut stock = self.take_stock(&ask.instance, shift);
+                        let mut source = crate::reader_windows::FromWalk { on, dataset, instance: &ask.instance, span };
+                        let charted = match crate::windows::chart(&mut source, &ask.instance, &ask.scope, ask.at.hour, &mut stock, &going) {
+                            Ok(Some(charted)) => Ok(charted),
+                            Ok(None) => Err(Refusal::Cancelled),
+                            Err(why) => Err(refused(UNREADABLE, why)),
+                        };
+                        self.put_stock(ask.instance.clone(), shift, stock);
+                        charted
+                    }
                     Windowed::Chart(series) => {
                         let cells = crate::reader_windows::Cells::of(series, &ask.instance).map_err(|why| refused(UNREADABLE, why))?;
                         let (_, _, shift) = crate::windows::shape(span, &ask.scope, ask.at.hour);
@@ -413,35 +437,38 @@ impl Live {
     }
 
     pub fn found(&self, instance: &Instance, request: &Request) -> Option<Found> {
-        let _working = self.work.lock().unwrap_or_else(PoisonError::into_inner);
         let (at, generation) = (self.at(request.hour), Generation::new(request.generation));
-        match &request.window {
+        self.working(|| match &request.window {
             Some(scope) => windowed_found(self.windowed(&[WindowAsk { instance: instance.clone(), at, scope: scope.clone() }], &generation).remove(0), request.hour),
             None => {
                 let (answer, gapped) = self.answered(&[Ask { instance: instance.clone(), at, sort: None, rows: None }], &generation, None).remove(0);
                 found(answer, gapped, request.hour)
             }
-        }
+        })
     }
 
     pub fn ask(&self, questions: &[Question], generation: &Generation) -> Vec<Reply> {
-        let _working = self.work.lock().unwrap_or_else(PoisonError::into_inner);
-        let tables: Vec<Ask> = questions.iter().filter(|q| q.request.window.is_none()).map(|q| Ask { instance: q.instance.clone(), at: q.at, sort: None, rows: None }).collect();
-        let mut tables = self.answered(&tables, generation, None).into_iter().map(|(answer, _)| answer);
-        questions
-            .iter()
-            .map(|q| match &q.request.window {
-                None => Reply::Table(tables.next().unwrap_or(Err(Refusal::Cancelled))),
-                Some(scope) => Reply::Window(self.windowed(&[WindowAsk { instance: q.instance.clone(), at: q.at, scope: scope.clone() }], generation).remove(0)),
-            })
-            .collect()
+        self.working(|| {
+            let tables: Vec<Ask> = questions.iter().filter(|q| q.request.window.is_none()).map(|q| Ask { instance: q.instance.clone(), at: q.at, sort: None, rows: None }).collect();
+            let mut tables = self.answered(&tables, generation, None).into_iter().map(|(answer, _)| answer);
+            questions
+                .iter()
+                .map(|q| match &q.request.window {
+                    None => Reply::Table(tables.next().unwrap_or(Err(Refusal::Cancelled))),
+                    Some(scope) => Reply::Window(self.windowed(&[WindowAsk { instance: q.instance.clone(), at: q.at, scope: scope.clone() }], generation).remove(0)),
+                })
+                .collect()
+        })
     }
 
     pub fn deliver(&self, asks: &[(Instance, Request)], wanted: &Wanted) -> Vec<Delivery> {
         if !asks.iter().any(|(_, request)| wanted.wants(request)) {
             return Vec::new();
         }
-        let _working = self.work.lock().unwrap_or_else(PoisonError::into_inner);
+        self.working(|| self.delivered(asks, wanted))
+    }
+
+    fn delivered(&self, asks: &[(Instance, Request)], wanted: &Wanted) -> Vec<Delivery> {
         let mut hours: Vec<(u64, i32)> = asks.iter().filter(|(_, request)| wanted.wants(request)).map(|(_, request)| (request.generation, request.hour)).collect();
         hours.sort_unstable();
         hours.dedup();
@@ -472,7 +499,7 @@ fn found(answer: Result<Answer, Refusal>, gapped: Option<Arc<State>>, hour: i32)
         Ok(Answer { at, state, .. }) => Some(Found::Reading { shows: at.hour, quality: Quality::Exact, content: Content::Table(state) }),
         Err(Refusal::Gap(gap)) => Some(match gapped {
             Some(state) => Found::Reading { shows: hour, quality: Quality::Exact, content: Content::Table(state) },
-            None => Found::Failed(gap.reason.to_string()),
+            None => Found::Gap(gap),
         }),
         Err(refusal) => refusal_found(refusal),
     }
@@ -481,17 +508,28 @@ fn found(answer: Result<Answer, Refusal>, gapped: Option<Arc<State>>, hour: i32)
 fn windowed_found(answer: Result<WindowAnswer, Refusal>, hour: i32) -> Option<Found> {
     match answer {
         Ok(answer) => Some(Found::Reading { shows: hour, quality: Quality::Exact, content: Content::Window(answer.slice) }),
-        Err(Refusal::Gap(gap)) => Some(Found::Failed(gap.reason.to_string())),
         Err(refusal) => refusal_found(refusal),
     }
 }
 
 pub(crate) fn refusal_found(refusal: Refusal) -> Option<Found> {
     match refusal {
-        Refusal::Gap(gap) => Some(Found::Failed(gap.reason.to_string())),
+        Refusal::Gap(gap) => Some(Found::Gap(gap)),
         Refusal::Outside { .. } => Some(Found::Outside),
         Refusal::Beyond { through } => Some(Found::Failed(format!("Hours after {through} are not recorded yet"))),
         Refusal::Refused { detail, .. } => Some(Found::Failed(detail.to_string())),
-        Refusal::Cancelled | Refusal::Late => None,
+        Refusal::Cancelled | Refusal::Late | Refusal::Superseded => None,
+    }
+}
+
+#[cfg(test)]
+mod superseded_tests {
+    use super::{Refusal, refusal_found};
+
+    #[test]
+    fn a_read_of_a_rewritten_revision_shows_no_error_and_waits_for_the_newest() {
+        assert!(refusal_found(Refusal::Superseded).is_none(), "the dashboard keeps its picture and asks again: no error sentence");
+        assert!(refusal_found(Refusal::Late).is_none(), "as it does for a late answer");
+        assert_eq!(crate::on_reader::refusal(recording::Refusal::Superseded), Refusal::Superseded, "the reader's refusal reaches the dashboard by name");
     }
 }

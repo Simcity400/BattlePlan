@@ -15,7 +15,7 @@ use widget_core::{Bound, Fixed, Format, Text, TextValue, Value};
 
 pub static OPERATIVES: Descriptor = Descriptor {
     name: "intelligence.operatives",
-    version: 2,
+    version: 3,
     title: "Operatives",
     shape: Shape::Table,
     key: "The roster country's TAG#slot and the operative's recorded id (TAG#slot/id); one row for every operative on a country's active roster at the hour that is neither disbanded nor killed",
@@ -47,6 +47,8 @@ pub static OPERATIVES: Descriptor = Descriptor {
         ColumnSpec::new("target", CellKind::Text, "The country the operative works in, as the census records it; empty where none is known").label("Target"),
         ColumnSpec::new("target-art", CellKind::Art, "The target country's recorded flag chain"),
         ColumnSpec::new("state", CellKind::Text, "Captured, Cooling down, On mission or In operation, from the recorded assignment").label("State"),
+        ColumnSpec::new("captor", CellKind::Text, "The name of the country holding a captured operative, from OperativeMemberships.capturer_country; empty for an operative not captured; not recorded naming why").label("Captured by"),
+        ColumnSpec::new("captured-on", CellKind::Text, "The day a captured operative was captured, from OperativeMemberships.captured_hour; empty for an operative not captured; not recorded naming why").label("Captured on"),
     ],
     cadence: Cadence::Hourly,
     content: true,
@@ -451,7 +453,24 @@ impl Operatives {
         }
     }
 
+    fn capture(member: &Member, holders: &Holders) -> [Cell; 2] {
+        if member.assignment != CAPTURED {
+            return [Cell::Empty, Cell::Empty];
+        }
+        let not = |why: &str| Cell::Text(TextValue::NotRecorded(reason(why)));
+        let captor = match member.capturer {
+            None => not(CAPTURER_NOT_RECORDED),
+            Some(id) => Self::roster_slot(holders, id).and_then(|slot| holders.country(slot)).map_or_else(|| not(CAPTURER_UNHELD), |country| country.cells[0].clone()),
+        };
+        let day = match member.captured_hour {
+            None | Some(NULL_CAPTURE_HOUR) => not(NO_CAPTURE_DATE),
+            Some(hour) => Text::new(widget_core::date::format_day(hour).as_str()).map_or_else(|_| not(NO_CAPTURE_DATE), |day| Cell::Text(TextValue::Known(day))),
+        };
+        [captor, day]
+    }
+
     fn roster_slot(holders: &Holders, roster: u32) -> Option<u32> {
+
         let holding = holders.holding();
         holding.slots_of_id(roster).find(|&s| holding.held(s))
     }
@@ -468,7 +487,7 @@ impl Operatives {
         let (target, target_art) = Self::target(holders, member.target);
         let traits = self.traits(member.id);
         let mission_text = self.mission_cell(&member, at_hour, holders, operations, tokens);
-        let cells = vec![
+        let mut cells = vec![
             Cell::Text(member.name.clone()),
             self.portrait(member.id, portraits),
             Cell::Value(match member.skill {
@@ -481,6 +500,7 @@ impl Operatives {
             target_art,
             Cell::Text(state(member.assignment)),
         ];
+        cells.extend(Self::capture(&member, holders));
         self.shown.set(key, RowKey::new(format!("{}/{}", country.key.as_str(), member.id)), cells);
     }
 

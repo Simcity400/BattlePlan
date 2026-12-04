@@ -68,6 +68,9 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 pub(crate) fn unreadable(error: &io::Error) -> Refused {
+    if let Some(refused @ recording_format::Refused::Superseded { .. }) = error.get_ref().and_then(|inner| inner.downcast_ref::<recording_format::Refused>()) {
+        return Refused::new(crate::SUPERSEDED, refused.to_string());
+    }
     if error.kind() == io::ErrorKind::InvalidData {
         return Refused::new("damaged", format!("The recording is damaged: {error}"));
     }
@@ -123,6 +126,10 @@ impl Reader {
 
     pub fn revision(&self) -> Revision {
         self.inner.revision
+    }
+
+    pub fn superseded(&self) -> bool {
+        self.inner.source.file().is_some_and(RecordingFile::superseded)
     }
 
     pub fn facts(&self) -> &Facts {

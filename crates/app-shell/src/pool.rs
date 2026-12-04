@@ -53,6 +53,8 @@ pub struct Pool<D: Send + 'static> {
     failing: u32,
     doing: Arc<Mutex<Vec<(u64, String)>>>,
     cpu: Arc<[AtomicU64]>,
+    waiter: platform::wait::Waiter,
+    clock: platform::wait::Monotonic,
 }
 
 pub const BACKGROUND: &str = "a background job";
@@ -61,11 +63,12 @@ impl<D: Send + 'static> Pool<D> {
     pub fn new(threads: usize, wake: Arc<dyn Fn() + Send + Sync>) -> std::io::Result<Self> {
         let (jobs, queue) = mpsc::channel::<Task<D>>();
         let (finished, done) = mpsc::channel();
+        let (waiter, ringer) = platform::wait::Waiter::new()?;
         let queue = Arc::new(Mutex::new(queue));
         let mut spawned = Vec::with_capacity(threads);
         let cpu: Arc<[AtomicU64]> = (0..threads.max(1)).map(|_| AtomicU64::new(0)).collect();
         for at in 0..threads.max(1) {
-            let (queue, finished, wake, cpu) = (Arc::clone(&queue), finished.clone(), Arc::clone(&wake), Arc::clone(&cpu));
+            let (queue, finished, wake, cpu, ringer) = (Arc::clone(&queue), finished.clone(), Arc::clone(&wake), Arc::clone(&cpu), ringer.clone());
             spawned.push(std::thread::Builder::new().name(format!("battleplan work {at}")).spawn(move || {
                 loop {
                     let waiting = queue.lock().unwrap_or_else(PoisonError::into_inner).try_recv();
@@ -83,11 +86,12 @@ impl<D: Send + 'static> Pool<D> {
                     if finished.send(done).is_err() {
                         return;
                     }
+                    ringer.ring();
                     wake();
                 }
             })?);
         }
-        Ok(Self { jobs: Some(jobs), done, threads: spawned, sent: 0, received: 0, failing: 0, doing: Arc::default(), cpu })
+        Ok(Self { jobs: Some(jobs), done, threads: spawned, sent: 0, received: 0, failing: 0, doing: Arc::default(), cpu, waiter, clock: platform::wait::Monotonic::new() })
     }
 
     pub fn run(&mut self, task: impl FnOnce() -> D + Send + 'static, failed: impl FnOnce(String) -> D + Send + 'static) {
@@ -144,7 +148,8 @@ impl<D: Send + 'static> Pool<D> {
     }
 
     pub fn wait_until(&mut self, deadline: std::time::Instant) -> Option<D> {
-        let one = self.done.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())).ok();
+        let done = &self.done;
+        let one = platform::wait::until(self.clock.at(deadline), &self.clock, &mut self.waiter, || done.try_recv().ok());
         self.received += u64::from(one.is_some());
         one
     }

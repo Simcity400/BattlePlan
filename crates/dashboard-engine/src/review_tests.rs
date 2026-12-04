@@ -23,11 +23,11 @@ fn army() -> Instance {
 }
 
 fn state(hour: i32) -> Arc<State> {
-    let mut table = Table::new(vec![Column::new("name", "name"), Column::new("paint", "paint"), Column::new("art", "art"), Column::new("battalions", "Battalions")]);
+    let mut table = Table::new(vec![Column::new("name", "name"), Column::new("paint", "paint"), Column::new("art", "art"), Column::new("battalions", "Battalions"), Column::new("manpower", "Fielded manpower")]);
     for (i, tag) in ["AAA", "BBB"].into_iter().enumerate() {
         let value = Value::known(Fixed::from(i64::from(hour % 97) + i as i64 * 10));
         let name = TextValue::from_option(Some(tag), Reason::new("no name").unwrap());
-        table.push(RowKey::from(tag), vec![Cell::Text(name), Cell::Paint(Paint::Series(i as u8)), Cell::Empty, Cell::Value(value)]).unwrap();
+        table.push(RowKey::from(tag), vec![Cell::Text(name), Cell::Paint(Paint::Series(i as u8)), Cell::Empty, Cell::Value(value.clone()), Cell::Value(value)]).unwrap();
     }
     Arc::new(State::new(table))
 }
@@ -250,7 +250,9 @@ fn item_9_an_ordinary_frame_never_calibrates_the_bench_clock() {
     let mut page = race_page();
     let mut store = Scripted { answer: |r: &Request| Found::Reading { shows: r.hour, quality: Quality::Exact, content: Content::Table(state(r.hour)) }, reads: 0 };
     let c = clock(10.0, 0.0, false, 0);
+    let before = platform::meter::thread_cpu_ns();
     page.read(&mut store, &c);
     page.update(&kit.cx(), &c, 0.0, Fades::NONE, |_, _| {});
-    assert!(!platform::meter::calibrated());
+    let spent = platform::meter::thread_cpu_ns().saturating_sub(before);
+    assert!(spent < 250_000_000, "an ordinary frame spent {spent} ns, as long as the bench clock's old calibration");
 }

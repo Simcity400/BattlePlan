@@ -10,6 +10,7 @@ use content_reader_key_names::unit_leader::Leaders;
 use content_reader_key_names::unit_leader::needs::SubUnitNeeds;
 use content_reader_layers::ResolvedLayers;
 use content_reader_localisation::localisation::Localisation;
+use content_reader_military::doctrines::{Database as Doctrines, Presentation as DoctrinePresentation};
 use content_reader_military::special_projects::Catalog as SpecialProjects;
 use content_reader_military::technology::{FolderDefinition, PresentationName};
 use content_reader_politics::decisions::Database as Decisions;
@@ -18,7 +19,7 @@ use content_reader_politics::faction_upgrades::Catalog as FactionUpgrades;
 use content_reader_script::localization_binding::BoundLocalization;
 use content_reader_politics::ideas::{Idea, IdeaCategory as AuthoredCategory, IdeaContent};
 use content_reader_script::sub_units::{SubUnit as UnitIndex, SubUnits};
-use dataset::definitions::{AdvisorRole as Advisor, CharacterInfo, Decision, FocusDetails, IconAsset, IdeaCategory, IdeaSlot, ResearchFolder, SpecialProjectInfo, SubUnit, TechnologyDetails, TokenOf};
+use dataset::definitions::{AdvisorRole as Advisor, CharacterInfo, Decision, DoctrineFolderInfo, FocusDetails, IconAsset, IdeaCategories, IdeaCategory, IdeaSlot, ResearchFolder, SpecialProjectInfo, SubUnit, TechnologyDetails, TokenOf};
 use engine_executable::executable_tables::{self, Tables};
 
 type Loaded<T> = OnceLock<Result<T, String>>;
@@ -189,9 +190,90 @@ pub struct Decoded {
     special_projects: Loaded<SpecialProjects>,
     faction_upgrades: Loaded<Arc<FactionUpgrades>>,
     faction_templates: Loaded<Arc<FactionTemplates>>,
+    doctrines: Loaded<Doctrines>,
+    factory_buildings: Loaded<Vec<dataset::definitions::FactoryBuilding>>,
 }
 
 impl Decoded {
+    pub fn factory_buildings(&self, from: &dyn Holder) -> Result<Vec<dataset::definitions::FactoryBuilding>, String> {
+        loaded(&self.factory_buildings, || {
+            let layers = from.layers()?;
+            let buildings = scoped(from, || content_reader_key_names::buildings::read(layers)).map_err(|error| format!("The recording's building definitions are unreadable: {error}"))?;
+            Ok(buildings
+                .declaration_order
+                .iter()
+                .filter(|token| !buildings.ambiguous_factory_types.contains(*token))
+                .filter_map(|token| buildings.factory_flags.get(token).map(|flags| (token, flags)))
+                .map(|(token, flags)| dataset::definitions::FactoryBuilding {
+                    name_key: token.clone(),
+                    military_production: flags.military(),
+                    naval_production: flags.naval(),
+                    general_production: flags.civilian(),
+                })
+                .filter(|building| building.military_production || building.naval_production || building.general_production)
+                .collect())
+        })
+        .cloned()
+    }
+
+    pub fn research_folders(&self, from: &dyn Holder) -> Result<Vec<ResearchFolder>, String> {
+        Ok(self.technologies(from)?.untriggered.clone())
+    }
+
+    pub fn idea_categories(&self, from: &dyn Holder) -> Result<IdeaCategories, String> {
+        let (categories, gap) = from.politics()?.ideas.tags.categories();
+        Ok(IdeaCategories { categories: categories.iter().map(idea_category_of).collect(), gap: gap.map(ToString::to_string) })
+    }
+
+    pub fn doctrines(&self, from: &dyn Holder) -> Result<&Doctrines, String> {
+        loaded(&self.doctrines, || {
+            let layers = from.layers()?;
+            scoped(from, || content_reader_military::doctrines::read(layers)).map_err(|error| format!("The recording's doctrine definitions are unreadable: {error}"))
+        })
+    }
+
+    pub fn doctrine_icon(&self, from: &dyn Holder, presentation: Result<Option<&DoctrinePresentation>, String>, token: &str) -> Result<Option<String>, String> {
+        match presentation {
+            Ok(Some(pres)) if !pres.icon.is_empty() => {
+                let sprite = text_of(&pres.icon, "Doctrine sprite")?;
+                match self.sprites(from)?.find(&sprite)? {
+                    Some(_) => Ok(Some(sprite)),
+                    None => Err(format!("doctrine {token}: sprite {sprite} is not declared in the recording's content")),
+                }
+            }
+            Ok(_) => Ok(None),
+            Err(why) => Err(why),
+        }
+    }
+
+    pub fn doctrine_folders(&self, from: &dyn Holder) -> Result<Vec<String>, String> {
+        let db = self.doctrines(from)?;
+        let _ = db.folder_presentation(b"")?;
+        let mut out = Vec::with_capacity(db.folder_order.len());
+        for token in &db.folder_order {
+            if let Some(pres) = db.folder_presentations.get(token) {
+                out.push(text_of(&pres.token, "Doctrine folder token")?);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn doctrine_folder(&self, from: &dyn Holder, token: &str) -> Result<Option<DoctrineFolderInfo>, String> {
+        let db = self.doctrines(from)?;
+        let exact = db.folder_exact(token.as_bytes());
+        let presentation = db.folder_presentation(token.as_bytes());
+        if matches!((&exact, &presentation), (Ok(None), Ok(None))) {
+            return Ok(None);
+        }
+        let name_key = match exact {
+            Ok(Some(entry)) if !entry.name.is_empty() => text_of(&entry.name, "Doctrine folder name key").map(Some),
+            Ok(_) => Ok(None),
+            Err(why) => Err(why),
+        };
+        let icon = self.doctrine_icon(from, presentation, token);
+        Ok(Some(DoctrineFolderInfo { name_key, icon }))
+    }
+
     pub fn technologies(&self, from: &dyn Holder) -> Result<&Technologies, String> {
         loaded(&self.technologies, || {
             let layers = from.layers()?;
@@ -718,6 +800,10 @@ mod source {
             refused()
         }
 
+        fn factory_buildings(&self) -> Result<Vec<FactoryBuilding>, String> {
+            self.decoded.factory_buildings(&*self.content)
+        }
+
         fn define_fixed5(&self, section: &str, name: &str) -> Result<i64, String> {
             self.decoded.define_fixed5(&*self.content, section, name)
         }
@@ -823,7 +909,7 @@ mod source {
         }
 
         fn idea_categories(&self) -> Result<IdeaCategories, String> {
-            refused()
+            self.decoded.idea_categories(&*self.content)
         }
 
         fn idea_category_info(&self, name: &str) -> Result<Option<IdeaCategory>, String> {
@@ -855,7 +941,7 @@ mod source {
         }
 
         fn research_folders(&self) -> Result<Vec<ResearchFolder>, String> {
-            refused()
+            self.decoded.research_folders(&*self.content)
         }
 
         fn technology_details(&self, token: &str, database_index: Option<u32>) -> Result<Option<TechnologyDetails>, String> {
@@ -863,11 +949,11 @@ mod source {
         }
 
         fn doctrine_folders(&self) -> Result<Vec<String>, String> {
-            refused()
+            self.decoded.doctrine_folders(&*self.content)
         }
 
-        fn doctrine_folder(&self, _token: &str) -> Result<Option<DoctrineFolderInfo>, String> {
-            refused()
+        fn doctrine_folder(&self, token: &str) -> Result<Option<DoctrineFolderInfo>, String> {
+            self.decoded.doctrine_folder(&*self.content, token)
         }
 
         fn doctrine_grand(&self, _token: &str) -> Result<Option<DoctrineChoice>, String> {

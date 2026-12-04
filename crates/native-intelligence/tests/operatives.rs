@@ -304,6 +304,9 @@ fn operatives_list_each_active_roster_with_name_portrait_skill_mission_target_an
     assert!(says(cell(h0, "KRR#0/2", "traits"), "No character is linked"));
     assert_eq!(cell(h0, "KRR#0/2", "mission"), &known("Held by Menn Directorate (47 days)"));
     assert_eq!(cell(h0, "KRR#0/2", "state"), &known("Captured"));
+    assert_eq!(cell(h0, "KRR#0/2", "captor"), &known("Menn Directorate"), "the country holding a captured operative");
+    assert_eq!(cell(h0, "KRR#0/2", "captured-on"), &known(&widget_core::date::format_day(0)), "the day it was captured");
+    assert_eq!((cell(h0, "KRR#0/1", "captor"), cell(h0, "KRR#0/1", "captured-on")), (&Cell::Empty, &Cell::Empty), "an operative not captured has neither");
 
     assert_eq!(cell(h0, "KRR#0/3", "name"), &known("Quill Marrow"), "a stored key is localised through the recording's names");
     assert_eq!(cell(h0, "KRR#0/3", "art"), &Cell::Empty, "a character of another category links no portrait");
@@ -355,7 +358,14 @@ fn operatives_roster_shows_the_chosen_countrys_operatives_sorted_by_skill() {
     assert_eq!(rows, ["KRR#0/1", "KRR#0/10", "KRR#0/2", "KRR#0/3"]);
     let skill = model.column("skill").unwrap();
     assert_eq!(model.spec().sort, Some((u16::try_from(skill).unwrap(), Direction::Descending)));
+    let tips = |key: &str| {
+        let row = model.rows().position(&RowKey::from(key)).unwrap();
+        model.rows().info(row).tips.iter().map(|tip| tip.label.to_string()).collect::<Vec<_>>()
+    };
+    assert_eq!(tips("KRR#0/2"), ["Captured by", "Captured on"], "a captured operative's hover names its captor and the day, and no target it does not have");
+    assert_eq!(tips("KRR#0/1"), ["Target"], "an operative at work names its target in the hover");
     let other = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("MNN"))))]).unwrap();
+
     assert_eq!(program(&other, &states[&0], &Population::default(), &Beside::NONE, 0).unwrap().len(), 4);
 }
 
@@ -365,7 +375,7 @@ fn operatives_are_a_function_of_the_recording_and_pinned() {
     let registration = Registration::Chain(&operatives::DATASET);
     let instance = OPERATIVES.instance(OPERATIVES.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[8, 17]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[8, 17], 2, "12017 bytes ac81d5eac3f27243fa56336401ecba10bfb050c3f8382c4dffcac274a2a40772");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[8, 17], 3, "12630 bytes bc77c46f346199a628a21bd4d5c6d28a7b500d6b83f264f0ed61ac427b730815");
 }
 
 fn pair_states() -> BTreeMap<i32, State> {
@@ -407,14 +417,19 @@ fn operative_pairs_count_working_operatives_abroad_by_spy_and_target() {
 fn who_spies_on_whom_pairs_are_bars_of_operatives_most_first() {
     let states = pair_states();
     let view = &who_spies_on_whom::PAIRS_VIEW;
-    let Program::Bars(bind) = view.program else { panic!("top pairs are bars") };
+    let Program::Stamped(views::Stamped::Bars(project)) = view.program else { panic!("top pairs are bars") };
     let options = view.options(Vec::new()).unwrap();
-    let model = widget_bars::project_population(&bind(&options), &states[&0].table, &widget_bars::Population::default(), 0).unwrap();
+    let model = project(&options, &states[&0], &Population::default(), &Beside::NONE, 0).unwrap();
     let order: Vec<&str> = model.rows.rows().iter().map(|r| r.key.as_str()).collect();
     assert_eq!(order[0], "KRR#0>MNN#1");
     assert_eq!(order.len(), 5);
     let short = model.rows.column(widget_bars::col::SHORT).unwrap();
     assert_eq!(model.rows.cell(0, short).text().and_then(TextValue::text).map(|t| t.as_str()), Some("KRR → MNN"), "a pair carries its tags as the label it draws where the names do not fit");
+    let mnn = view.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("MNN")]))]).unwrap();
+    let chosen = project(&mnn, &states[&0], &Population::default(), &Beside::NONE, 0).unwrap();
+    let pairs: Vec<&str> = chosen.rows.rows().iter().map(|r| r.key.as_str()).collect();
+    assert!(!pairs.is_empty() && pairs.iter().all(|key| key.split('>').any(|end| end == "MNN#1")), "the chosen country's pairs, as spy or as target: {pairs:?}");
+    assert!(pairs.len() < order.len(), "and no other pair");
 }
 
 #[test]

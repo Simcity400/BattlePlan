@@ -140,7 +140,7 @@ impl Descriptor {
         let mut out: BTreeMap<&'static str, Arc<str>> = self.params.iter().map(|p| (p.name, Arc::from(p.default))).collect();
         for (name, value) in given {
             let spec = self.params.iter().find(|p| p.name == name).ok_or_else(|| ParamError::Unknown { dataset: self.name, name: name.to_owned() })?;
-            if !spec.choices.contains(&value) {
+            if !spec.choices.is_empty() && !spec.choices.contains(&value) {
                 return Err(ParamError::Choice { dataset: self.name, name: spec.name, value: value.to_owned() });
             }
             out.insert(spec.name, Arc::from(value));

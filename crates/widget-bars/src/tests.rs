@@ -1164,6 +1164,17 @@ fn a_share_tooltip_prints_the_exact_share() {
     let alpha = tip.rows.iter().find(|r| r.label == "Alpha").expect("part row");
     assert!(matches!(&alpha.value, TipValue::Figure(e) if !e.contains("12.5")), "the row prints the share in the widget's digits: {:?}", alpha.value);
     assert!(alpha.exact.as_deref().is_some_and(|e| e.contains("12.5")), "and its exact row keeps the exact share: {alpha:?}");
+
+    let mut b = BarsBuilder::shares(1, "Total", Format::Integer, &two_parts());
+    b.status("Control");
+    b.share_row("r", who("Region", 1), known(8), [(Arc::from("a"), known(1)), (Arc::from("b"), known(7))]).status(TextValue::Known(widget_core::Text::new("Contested").unwrap()));
+    b.share_row("s", who("South", 2), known(8), [(Arc::from("a"), known(4)), (Arc::from("b"), known(4))]).status(TextValue::NotRecorded(reason("unread")));
+    let m = b.build().unwrap();
+    let l = layout_of(&kit, &m, None, 600.0, 200.0);
+    let tip = crate::tooltip(&m, &l, &BarTarget::Row(RowKey::from("r"))).unwrap();
+    assert_eq!((tip.rows[0].label.as_str(), &tip.rows[0].value), ("Control", &TipValue::Text("Contested".to_owned())), "a row's status leads its tooltip under the view's label: {:?}", tip.rows);
+    let tip = crate::tooltip(&m, &l, &BarTarget::Row(RowKey::from("s"))).unwrap();
+    assert!(tip.rows[0].label == "Control" && matches!(tip.rows[0].value, TipValue::NotRecorded(_)), "{:?}", tip.rows);
 }
 
 #[test]

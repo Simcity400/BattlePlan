@@ -1,37 +1,81 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use dataset::State;
-use views::series::{LABELS, OPTIONS, PART};
-use views::{Beside, Family, Options, Population, Program, Read, View};
+use dataset::rows::reason;
+use views::common::{COUNTRIES, FOLLOW, TOP};
+use views::series::{LABELS, PART};
+use views::{Beside, Family, OptionKind, OptionSpec, Options, Population, Program, Read, View};
 use widget_bars::{Bind, BarsModel};
-use widget_core::Format;
-use widget_core::model::{RowKey, Table, Valid};
+use widget_core::model::{Cell, Column, RowKey, Table, Valid};
+use widget_core::{Format, NumberFormat, Percent, Value};
 
-use crate::occupiers::{OCCUPIERS, RESISTANCE, RESISTED};
+use crate::occupation_trend::MEASURE;
+use crate::occupiers::{ABSENT, COMPLIANCE, COMPLIED, OCCUPIERS, RESISTANCE, RESISTED};
 
 const READS: &[Read] = &[Read { dataset: &OCCUPIERS, params: &[] }, LABELS];
+
+pub const RANK: OptionSpec = OptionSpec { name: "rank", label: "Rank both measures by", kind: OptionKind::Choice { choices: &[("resistance", "Resistance"), ("compliance", "Compliance")], default: "resistance" } };
+pub const DIGITS: OptionSpec = OptionSpec { name: "digits", label: "Decimals in chart labels", kind: OptionKind::Count { min: 0, max: 5, default: Some(2) } };
+const OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, MEASURE, RANK, DIGITS];
+const OTHER: &str = "other";
+
+pub fn format(options: &Options) -> Format {
+    match options.count(DIGITS.name).and_then(|digits| u8::try_from(digits).ok()) {
+        None | Some(2) => Format::Percent2,
+        Some(digits) => Format::Number(NumberFormat::new(digits).fixed().percent(Percent::Points)),
+    }
+}
+
+pub fn measures(options: &Options) -> (u32, Option<u32>) {
+    let ranked = if options.choice(RANK.name) == "compliance" { (COMPLIED, RESISTED) } else { (RESISTED, COMPLIED) };
+    match options.choice(MEASURE.name) {
+        "compliance" => (COMPLIED, None),
+        "both" => (ranked.0, Some(ranked.1)),
+        _ => (RESISTED, None),
+    }
+}
+
+fn label(part: u32) -> &'static str {
+    if part == COMPLIED { COMPLIANCE.label } else { RESISTANCE.label }
+}
+
+fn base(key: &RowKey) -> &str {
+    key.as_str().split_once(':').map_or(key.as_str(), |(base, _)| base)
+}
 
 fn race(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
     if let Some(why) = &state.missing {
         return Err(why.to_string());
     }
+    let (first, second) = measures(options);
     let table = &state.table;
-    let part_col = table.column(PART);
-    let mut filtered = Table::new(table.columns().to_vec());
-    for row in table.rows() {
-        if let Some(col) = part_col
-            && row.cells[col].int() != Some(i64::from(RESISTED))
-        {
+    let value = table.column(RESISTANCE.key).ok_or_else(|| format!("the dataset holds no column {:?}", RESISTANCE.key))?;
+    let part_of = |at: usize| table.column(PART).map_or(Some(i64::from(RESISTED)), |col| table.rows()[at].cells[col].int());
+    let mut columns = table.columns().to_vec();
+    columns[value].label = Arc::from(label(first));
+    columns.extend(second.map(|part| Column::new(OTHER, label(part))));
+    let others: HashMap<&str, &Cell> = match second {
+        Some(part) => (0..table.len()).filter(|&at| part_of(at) == Some(i64::from(part))).map(|at| (base(&table.rows()[at].key), &table.rows()[at].cells[value])).collect(),
+        None => HashMap::new(),
+    };
+    let mut filtered = Table::new(columns);
+    for (at, row) in table.rows().iter().enumerate() {
+        if part_of(at) != Some(i64::from(first)) {
             continue;
         }
-        let base = row.key.as_str().split_once(':').map_or(row.key.as_str(), |(base, _)| base);
-        let _ = filtered.push(RowKey::from(base), row.cells.clone());
+        let mut cells = row.cells.clone();
+        if second.is_some() {
+            cells.push(others.get(base(&row.key)).map_or_else(|| Cell::Value(Value::NotRecorded(reason(ABSENT))), |&cell| cell.clone()));
+        }
+        let _ = filtered.push(RowKey::from(base(&row.key)), cells);
     }
+    let measure = if second.is_some() { Bind::stacked_pair(RESISTANCE.key, OTHER) } else { Bind::race(RESISTANCE.key) };
     let bind = Bind {
         ranks: true,
-        format: Some(Format::Percent2),
-        label: Some(Arc::from(RESISTANCE.label)),
-        ..views::common::countries(Bind::race(RESISTANCE.key), options)
+        format: Some(format(options)),
+        label: Some(Arc::from(label(first))),
+        ..views::common::countries(measure, options)
     };
     let pop = widget_bars::Population {
         refused: population.refused.clone(),
@@ -118,5 +162,36 @@ mod tests {
         let dark_held = BTreeMap::from([(RECORDED, Held::Dark(Dark::Blind(Arc::from("OccupierTotals not recorded"))))]);
         let dark_state = label_state(&series_state(&OCCUPIERS, &dark_held), &beside);
         assert_eq!(project(&RACE.options(Vec::new()).unwrap(), &dark_state, &Population::default(), &beside, 10).unwrap_err(), "OccupierTotals not recorded");
+    }
+
+    #[test]
+    fn occupation_trend_race_shows_compliance_or_both_measures_ranked_by_the_chosen_one_at_the_chosen_decimals() {
+        let Program::Stamped(views::Stamped::Bars(project)) = RACE.program else { panic!("occupation trend race is BarsAt") };
+        let held = BTreeMap::from([
+            (part_key(0, RESISTED), Held::Value(1_250_000)),
+            (part_key(0, COMPLIED), Held::Value(4_000_000)),
+            (part_key(1, RESISTED), Held::Value(3_500_000)),
+            (part_key(1, COMPLIED), Held::Value(2_000_000)),
+        ]);
+        let sides = [Side::Read(countries_state())];
+        let beside = Beside::new(RACE.beside(), &sides);
+        let labeled = label_state(&series_state(&OCCUPIERS, &held), &beside);
+        let pop = dataset::rows::population(&labeled);
+        let options = |given: &[(&str, OptionValue)]| RACE.options(given.iter().map(|(name, value)| ((*name).to_owned(), value.clone()))).unwrap();
+        let choice = |value: &str| OptionValue::Choice(Arc::from(value));
+        let defaults = options(&[]);
+        assert_eq!((defaults.choice("measure"), defaults.choice("rank"), defaults.count("digits")), ("resistance", "resistance", Some(2)), "the old defaults");
+        let keys = |model: &BarsModel| model.rows.rows().iter().map(|r| r.key.as_str().to_owned()).collect::<Vec<_>>();
+        let complied = project(&options(&[("measure", choice("compliance"))]), &labeled, &pop, &beside, 10).unwrap();
+        assert_eq!(keys(&complied), ["Q00#0", "Q01#1"], "compliance ranks the occupiers by their average compliance");
+        let val_col = complied.rows.column(col::VALUE).unwrap();
+        assert_eq!(complied.rows.cell(0, val_col).value(), Some(&Value::known(Fixed::new(4_000_000, 5).unwrap())));
+        let both = project(&options(&[("measure", choice("both"))]), &labeled, &pop, &beside, 10).unwrap();
+        assert_eq!(keys(&both), ["Q01#1", "Q00#0"], "both measures, ranked by resistance by default");
+        let by_compliance = project(&options(&[("measure", choice("both")), ("rank", choice("compliance"))]), &labeled, &pop, &beside, 10).unwrap();
+        assert_eq!(keys(&by_compliance), ["Q00#0", "Q01#1"], "or by compliance when chosen");
+        let digits = project(&options(&[("digits", OptionValue::Count(Some(0)))]), &labeled, &pop, &beside, 10).unwrap();
+        assert_eq!(digits.spec.0.axis_format, super::format(&options(&[("digits", OptionValue::Count(Some(0)))])), "the chosen decimals format the labels");
+        assert_ne!(digits.spec.0.axis_format, both.spec.0.axis_format);
     }
 }

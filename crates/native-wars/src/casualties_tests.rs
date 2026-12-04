@@ -362,13 +362,26 @@ fn the_butterfly_and_the_race_rank_by_total_support_unknown_attackers_and_show_d
             vec![text("KBB"), Cell::Empty, Cell::Empty, text("KBB"), known(500), known(100), known(0), known(600), Cell::Empty],
         )
         .unwrap();
+    custom_table
+        .push(
+            RowKey::from("KCC#2"),
+            vec![text("KCC"), Cell::Empty, Cell::Empty, text("KCC"), known(300), known(0), known(1_000), known(300), Cell::Empty],
+        )
+        .unwrap();
     let custom = State::new(custom_table);
     let b_opts = crate::casualties::BUTTERFLY.options(Vec::new()).unwrap();
     let r_opts = crate::casualties::RACE.options(Vec::new()).unwrap();
     let b_rank = butterfly(&b_opts, &custom, &dataset::rows::population(&custom), &empty_beside, 10).unwrap();
     let r_rank = race(&r_opts, &custom, &dataset::rows::population(&custom), &empty_beside, 10).unwrap();
-    assert_eq!(keys(&b_rank.rows), ["KAA#0", "KBB#1"], "butterfly ranks by taken + dealt (9100 > 600)");
-    assert_eq!(keys(&r_rank.rows), ["KBB#1", "KAA#0"], "race ranks by taken (500 > 100)");
+    assert_eq!(keys(&b_rank.rows), ["KAA#0", "KBB#1", "KCC#2"], "butterfly ranks by taken + dealt (9100 > 600 > 300)");
+    assert_eq!(keys(&r_rank.rows), ["KBB#1", "KCC#2", "KAA#0"], "race ranks by taken (500 > 300 > 100)");
+    let unknown = |view: &'static View| view.options([("includeUnknown".to_owned(), OptionValue::Toggle(true))]).unwrap();
+    let b_unknown = butterfly(&unknown(&crate::casualties::BUTTERFLY), &custom, &dataset::rows::population(&custom), &empty_beside, 10).unwrap();
+    let r_unknown = race(&unknown(&crate::casualties::RACE), &custom, &dataset::rows::population(&custom), &empty_beside, 10).unwrap();
+    assert_eq!(keys(&b_unknown.rows), ["KAA#0", "KBB#1", "KCC#2"], "with unknown attackers shown the butterfly still ranks by attributed taken + dealt");
+    assert_eq!(keys(&r_unknown.rows), ["KBB#1", "KCC#2", "KAA#0"], "with unknown attackers shown the race still ranks by attributed taken");
+    let value = r_unknown.rows.column(widget_bars::col::VALUE).unwrap();
+    assert_eq!(r_unknown.rows.cell(1, value).value().and_then(Value::measured), Some(Fixed::from(1_300)), "and KCC's bar shows its taken with the unknown share added");
 }
 
 fn entry<'m>(model: &'m widget_heat::MatrixModel, row: &str, column: &str) -> &'m Entry {

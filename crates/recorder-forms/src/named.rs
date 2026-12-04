@@ -57,6 +57,7 @@ pub struct Naming {
     pub rest: &'static str,
     pub made: &'static [&'static str],
     pub resolver: Option<Resolver>,
+    pub children: bool,
 }
 
 const BREAKDOWN_PARTS: &str = "An enemy row is named by the hour the enemy last fought, and this row keeps no such hour";
@@ -85,6 +86,10 @@ const EVENT: &str = "An event's title, option, description and picture are named
 const CONSTRUCTION: &str = "A project's building and place are named by its building type token and state ids, which the recorder does not keep per row in this format";
 const SERVICE: &str = "A service record entry's title, picture and place come from its kind, medal token and province or state id, which the recorder does not keep per row in this format";
 const UNPLACED: &str = "This ace's country is not placed, and the reason is not kept in this format";
+const EQUIPMENT_PART: &str = "An equipment type, design or cause is named from its token, design or cause, which this row keeps none of";
+const PEACE: &str = "A peace settlement's countries and states are named by the tags that held its sides at the hour it was read and its states' recorded names, which this occurrence keeps none of";
+const FEED: &str = "A feed event's date, item and details are named from their kept keys: the event, decision, window, weapon, faction, project, state or province each names and, for a guarantee or strike dated before its session, who held its countries' tags then";
+const SPENT: &str = "A spending category, kind or item is named from its cause, tokens, definitions and target country, which this row keeps none of";
 
 fn every_row(_: &str) -> Row {
     Row::Country
@@ -106,6 +111,10 @@ fn owner_war_or_enemy(key: &str) -> Row {
     }
 }
 
+fn owner_or_part(key: &str) -> Row {
+    if key.contains('/') { Row::Resolved } else { Row::Country }
+}
+
 fn war_or_capitulation(key: &str) -> Row {
     if key.starts_with("c:") || key.starts_with("w:") { Row::Resolved } else { Row::Empty }
 }
@@ -115,12 +124,14 @@ const fn country(row: fn(&str) -> Row, refused: &'static str, part: Part, hour: 
 }
 
 const fn naming(dataset: &'static str, country: Option<Country>, rest: &'static str, made: &'static [&'static str]) -> Naming {
-    Naming { dataset, country, rest, made, resolver: None }
+    Naming { dataset, country, rest, made, resolver: None, children: false }
 }
 
 const fn resolved(naming: Naming, key: Option<&'static str>, columns: &'static [&'static str], resolve: Resolve) -> Naming {
     Naming { resolver: Some(Resolver { key, columns, resolve }), ..naming }
 }
+
+const PARTS: [&str; 3] = [dataset::NAME.key, dataset::PAINT.key, dataset::ART.key];
 
 pub const NAMINGS: &[Naming] = &[
     naming("wars.casualty-totals", country(every_row, "", Part::Key, When::Asked, true), "", &[]),
@@ -199,6 +210,14 @@ pub const NAMINGS: &[Naming] = &[
     resolved(naming("politics.event-choices", None, EVENT, &[]), Some("event"), &["event", "option", "description", "art"], native_politics::feed_logs::choices_named),
     resolved(naming("production.construction-log", None, CONSTRUCTION, &[]), Some("building"), &["building", "building-art", "place"], native_production::construction_log::named),
     resolved(naming("land.service-record", None, SERVICE, &[]), Some("title"), &["art", "title", "place"], native_land::service_record::named),
+    Naming {
+        children: true,
+        ..resolved(naming("diplomacy.peace-log", None, PEACE, &[]), Some("winner"), &["winner", "winner-art", "loser", "loser-art", "terms"], native_diplomacy::peace_log::named)
+    },
+    Naming { children: true, ..resolved(naming("politics.feed", None, FEED, &[]), Some("event"), &["date", "event", "art"], native_politics::feed::named) },
+    resolved(naming("politics.power-spending", country(owner_or_part, SPENT, Part::Key, When::Asked, true), SPENT, &[]), Some(dataset::NAME.key), &PARTS, native_politics::power_spending::named),
+    resolved(naming("production.repairs", country(owner_or_part, EQUIPMENT_PART, Part::Key, When::Asked, true), EQUIPMENT_PART, &[]), Some(dataset::NAME.key), &PARTS, native_production::repairs::named),
+    resolved(naming("production.losses", country(owner_or_part, EQUIPMENT_PART, Part::Key, When::Asked, true), EQUIPMENT_PART, &[]), Some(dataset::NAME.key), &PARTS, native_production::losses::named),
 ];
 
 pub fn naming_of(name: &str) -> Option<&'static Naming> {

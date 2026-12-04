@@ -335,6 +335,8 @@ impl Machine for Details {
         "closed", "shown" => "closed";
         "open", "shown" => "closed" ["closed"];
         "holding", "shown" => "closed" ["closed"];
+        "open", "shown" => "open";
+        "holding", "shown" => "holding";
         "holding", "transport" => "open";
     };
     const RESTING: &'static [&'static str] = &["closed", "open", "holding"];
@@ -397,7 +399,11 @@ impl Machine for Details {
                 if self.shown == shown {
                     return Outcome::Ignored(Ignored::Unchanged);
                 }
+                let followed = matches!((&self.shown, &shown), (Some(held), Some(next)) if held.recording == next.recording && held.branch == next.branch);
                 self.shown = shown;
+                if followed {
+                    return Outcome::none();
+                }
                 self.lease = false;
                 if self.windows.is_empty() {
                     return Outcome::none();

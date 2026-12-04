@@ -3,6 +3,7 @@ use std::io;
 
 use dataset::Descriptor;
 use dataset::log::{self, Birth, Child, Entry};
+use dataset::stream::Dark;
 use dataset::stream_out::Light;
 use recording::{AMENDED_CELLS, At, Choices, Generation, Line, Reader as LineReader, Refusal};
 use recording_format::{Cell as FileCell, ColumnKind, FormId, Hour, Key, RecordingFile, RunId, TableId};
@@ -133,14 +134,25 @@ pub fn amended_kinds(fields: &[Option<u16>], keyed: bool) -> Vec<ColumnKind> {
     kinds
 }
 
-pub fn child_fields(descriptor: &Descriptor, decl: &Decl) -> Vec<Option<u16>> {
-    if keyed(decl) { (0..descriptor.columns.len()).map(|at| u16::try_from(at).ok()).collect() } else { fields(descriptor, decl) }
+pub fn names_children(decl: &Decl) -> bool {
+    crate::named::naming_of(decl.name).is_some_and(|naming| naming.children)
 }
 
-pub fn child_kinds(child_fields: &[Option<u16>]) -> Vec<ColumnKind> {
+pub fn child_fields(descriptor: &Descriptor, decl: &Decl) -> Vec<Option<u16>> {
+    if keyed(decl) && !names_children(decl) { (0..descriptor.columns.len()).map(|at| u16::try_from(at).ok()).collect() } else { fields(descriptor, decl) }
+}
+
+pub fn child_kinds(child_fields: &[Option<u16>], keyed: bool) -> Vec<ColumnKind> {
     let mut kinds = vec![ColumnKind::Number, ColumnKind::Number];
     kinds.extend(child_fields.iter().flatten().map(|_| ColumnKind::Bytes));
+    if keyed {
+        kinds.push(ColumnKind::Bytes);
+    }
     kinds
+}
+
+pub fn child_row(id: u64, ordinal: usize) -> RowKey {
+    RowKey::new(format!("{id}/{ordinal}"))
 }
 
 fn kept_cells(fields: &[Option<u16>], cells: &[Cell]) -> Vec<Vec<u8>> {
@@ -235,6 +247,7 @@ pub(crate) struct LogWriter {
     fields: Vec<Option<u16>>,
     child_fields: Vec<Option<u16>>,
     keyed: bool,
+    keyed_children: bool,
     held: BTreeMap<(i32, u64), Held>,
     light: Light,
     name: &'static str,
@@ -248,7 +261,7 @@ fn invalid(what: String) -> io::Error {
 
 impl LogWriter {
     pub(crate) fn new(table: u32, children: u32, descriptor: &'static Descriptor, decl: &'static Decl) -> LogWriter {
-        LogWriter { table, children, fields: fields(descriptor, decl), child_fields: child_fields(descriptor, decl), keyed: keyed(decl), held: BTreeMap::new(), light: Light::Never, name: decl.name, inherit: None, counts: None }
+        LogWriter { table, children, fields: fields(descriptor, decl), child_fields: child_fields(descriptor, decl), keyed: keyed(decl), keyed_children: names_children(decl), held: BTreeMap::new(), light: Light::Never, name: decl.name, inherit: None, counts: None }
     }
 
     pub(crate) fn counted(mut self, counts: Option<u32>) -> LogWriter {
@@ -277,14 +290,16 @@ impl LogWriter {
         kept_cells(&self.fields, cells)
     }
 
-    fn child(&self, tables: &mut FormTables<'_>, row: u64, child: &Child) {
-        self.child_keyed(tables, Key::from(row), row, child);
+    fn child(&self, tables: &mut FormTables<'_>, row: u64, child: &Child, name: Option<&NameKey>) {
+        self.child_keyed(tables, Key::from(row), row, child, name);
     }
 
-    fn child_keyed(&self, tables: &mut FormTables<'_>, key: Key, row: u64, child: &Child) {
+    fn child_keyed(&self, tables: &mut FormTables<'_>, key: Key, row: u64, child: &Child, name: Option<&NameKey>) {
         let encoded = kept_cells(&self.child_fields, &child.cells);
         let mut file = vec![FileCell::number(row as i64), FileCell::number(i64::from(child.hour))];
         file.extend(encoded.iter().map(|bytes| FileCell::bytes(bytes)));
+        let name = self.keyed_children.then(|| key_bytes(name));
+        file.extend(name.iter().map(|bytes| FileCell::bytes(bytes)));
         tables.log(self.children).born(key, &file);
     }
 
@@ -343,8 +358,8 @@ impl LogWriter {
         };
         if let Some((origin, _)) = inherit.amended.get(&occurrence) {
             let key = ((Key::from(origin.run.0) + 1) << 64) | Key::from(origin.row);
-            for child in &amendment.children {
-                self.child_keyed(tables, key, origin.row, child);
+            for (ordinal, child) in amendment.children.iter().enumerate() {
+                self.child_keyed(tables, key, origin.row, child, Self::named(keys, &child_row(amendment.id, ordinal)));
             }
         }
         Ok((true, gained))
@@ -358,8 +373,8 @@ impl LogWriter {
         let name = self.keyed.then(|| key_bytes(Self::named(keys, &RowKey::new(birth.id.to_string()))));
         file.extend(name.iter().map(|bytes| FileCell::bytes(bytes)));
         let row = tables.log(self.table).born(Key::from(birth.id), &file);
-        for child in &birth.children {
-            self.child(tables, row, child);
+        for (ordinal, child) in birth.children.iter().enumerate() {
+            self.child(tables, row, child, Self::named(keys, &child_row(birth.id, ordinal)));
         }
         self.count(tables, &distinct(&birth.index));
         self.held.insert((hour, birth.id), Held { row, cells: birth.cells, index: birth.index });
@@ -390,8 +405,8 @@ impl LogWriter {
         if let Some(name) = Self::named(keys, &RowKey::new(amendment.id.to_string())).filter(|_| keyed) {
             log.amend(row, key_at, FileCell::bytes(&name.bytes()));
         }
-        for child in &amendment.children {
-            self.child(tables, row, child);
+        for (ordinal, child) in amendment.children.iter().enumerate() {
+            self.child(tables, row, child, Self::named(keys, &child_row(amendment.id, ordinal)));
         }
         self.count(tables, &gained);
         Ok(())
@@ -417,13 +432,22 @@ impl LogWriter {
             if let Some(standing) = standing(tables, &light) {
                 tables.log(self.table).standing(standing);
                 tables.log(self.children).standing(standing);
-                if let Some(counts) = &self.counts {
-                    tables.state(counts.table).standing(standing);
-                }
+            }
+            if let Some(counts) = self.counts.as_ref().filter(|_| counted(&light) != counted(&self.light))
+                && let Some(standing) = standing(tables, &counted(&light))
+            {
+                tables.state(counts.table).standing(standing);
             }
             self.light = light;
         }
         Ok(())
+    }
+}
+
+fn counted(light: &Light) -> Light {
+    match light {
+        Light::Dark(Dark::Blind(_)) => Light::Lit,
+        other => other.clone(),
     }
 }
 

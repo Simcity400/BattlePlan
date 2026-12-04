@@ -240,7 +240,7 @@ fn only_a_campaigns_own_unambiguous_unsaved_recording_stands_in_for_its_saved_on
     let bytes = recording(other).bytes().to_vec();
     fs::write(
         &fresh,
-        &bytes[..bytes.len() - recording_format::envelope::FOOTER_BYTES],
+        &bytes[..recording_format::header::HEADER_BYTES],
     )
     .unwrap();
     let mut prepared = PreparedCampaigns::load(&root, &session, |_| Ok(())).unwrap();

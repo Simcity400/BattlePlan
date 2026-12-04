@@ -279,6 +279,52 @@ pub fn record(path: &Path, writers: Writers, campaign_id: &[u8], segments: &[Vec
     }
 }
 
+struct Given(Option<Vec<u8>>);
+
+impl super::live::Host for Given {
+    fn admit(&mut self, _: &super::live::Asked) -> super::live::Admit {
+        super::live::Admit::Write
+    }
+
+    fn saves(&mut self) -> bool {
+        true
+    }
+
+    fn facts(&mut self, _: &replay_data::identity::Identity) -> Option<Vec<u8>> {
+        self.0.clone()
+    }
+}
+
+pub fn record_compacted_while_open(path: &Path, writers: Writers, campaign_id: &[u8], segments: &[Vec<Record>], facts: Option<Vec<u8>>, opened_after: usize, opened: &mut dyn FnMut()) -> io::Result<Vec<super::live::Compaction>> {
+    use super::live::{CODEC, Cycles, LiveWriter, Progress, Timing};
+    let journal = path.with_extension("journal");
+    let _ = std::fs::remove_dir_all(&journal);
+    write_journal(&journal, 0, campaign_id, segments, true)?;
+    let mut host = Given(facts);
+    let mut writer = LiveWriter::open_with(path, "fixture", 0, writers)?;
+    writer.compacting(Cycles::new(CODEC).timed(Timing::Inline));
+    let mut source = replay_journal::columnar_journal::Journal::open(&journal, 0);
+    source.start(writer.segments())?;
+    let taken = std::cell::Cell::new(0_usize);
+    let paused = writer.advance(&mut source, &mut host, &|| {
+        taken.set(taken.get() + 1);
+        taken.get() >= opened_after
+    })?;
+    if paused != Progress::Paused {
+        return Err(io::Error::other(format!("the fixture's journal ended before the recording was opened: {paused:?}")));
+    }
+    opened();
+    let progress = writer.advance(&mut source, &mut host, &|| false)?;
+    let compactions = writer.compactions();
+    drop(source);
+    drop(writer);
+    std::fs::remove_dir_all(&journal)?;
+    match progress {
+        Progress::Finished => Ok(compactions),
+        other => Err(io::Error::other(format!("the fixture's journal was not written to its end: {other:?}"))),
+    }
+}
+
 pub struct Written {
     recorded: super::recorded::Recorded,
     bytes: Vec<u8>,

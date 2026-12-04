@@ -200,6 +200,7 @@ pub struct ReaderFeed {
     engaged: Option<EngagedForm>,
     engaged_at: Option<Hour>,
     blocking: bool,
+    strict: bool,
     late: u64,
     late_run: u32,
 }
@@ -212,7 +213,7 @@ pub enum Fed {
 
 impl ReaderFeed {
     pub fn new(clock: Arc<ReaderClock>, tables: HourTables, branch: BranchId, engaged: Option<EngagedForm>) -> Self {
-        Self { clock, tables, branch, generation: Generation::new(0), engaged, engaged_at: None, blocking: false, late: 0, late_run: 0 }
+        Self { clock, tables, branch, generation: Generation::new(0), engaged, engaged_at: None, blocking: false, strict: false, late: 0, late_run: 0 }
     }
 
     pub fn clock(&self) -> &Arc<ReaderClock> {
@@ -239,6 +240,22 @@ impl ReaderFeed {
         std::mem::replace(&mut self.blocking, blocking)
     }
 
+    pub fn set_strict(&mut self, strict: bool) -> bool {
+        std::mem::replace(&mut self.strict, strict)
+    }
+
+    pub fn strict(&self) -> bool {
+        self.strict
+    }
+
+    pub fn place(&self, hour: Hour) -> recording::Place {
+        self.tables.reader().place(self.tables.line(), hour)
+    }
+
+    pub fn motion(&self, (layers, reads, ready): Moving<'_>, from: Hour, to: Hour) -> Result<MovedHours, String> {
+        super::at_hour::moves_between(layers, reads, ready, &self.tables, from, to, &self.generation, None).map_err(|unread| unreadable(to, &unread))
+    }
+
     pub fn declare(&mut self, mirrors: &mut Arc<Mirrors>, declared: &BTreeMap<usize, crate::layers::Read>) {
         self.tables.lend(mirrors);
         self.tables.declare(declared);
@@ -258,7 +275,7 @@ impl ReaderFeed {
     }
 
     fn fed(&mut self, head: Hour, applied: (Option<Hour>, u64), mirrors: &mut Arc<Mirrors>, notes: &mut dyn Notes, moving: Option<Moving<'_>>) -> Result<Fed, String> {
-        let deadline = (!self.blocking).then(|| Instant::now() + viewer_runtime::simulation_rate::interval());
+        let deadline = (!self.blocking && !self.strict).then(|| Instant::now() + viewer_runtime::simulation_rate::interval());
         let (decided, held) = self.clock.state(Instant::now());
         let (shown, epoch) = applied;
         let head = match held {
@@ -300,7 +317,11 @@ impl ReaderFeed {
             }
             Moved::Step { step, reset, .. } => {
                 let moved = match (moving, shown) {
-                    (Some((layers, reads, ready)), Some(from)) => super::at_hour::moves_between(layers, reads, ready, &self.tables, from, head, &self.generation, deadline).unwrap_or_default(),
+                    (Some((layers, reads, ready)), Some(from)) => match super::at_hour::moves_between(layers, reads, ready, &self.tables, from, head, &self.generation, deadline) {
+                        Ok(moved) => moved,
+                        Err(unread) if self.strict => return Err(unreadable(head, &unread)),
+                        Err(_) => MovedHours::default(),
+                    },
                     _ => MovedHours::default(),
                 };
                 Fed::Took { step, epoch, reset: Some(reset.into_iter().collect()), moved }

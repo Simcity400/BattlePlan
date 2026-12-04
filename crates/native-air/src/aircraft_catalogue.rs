@@ -58,6 +58,54 @@ impl RecordedDesigns {
     }
 }
 
+#[derive(Default)]
+pub struct DesignRows {
+    found: BTreeMap<(String, String), BTreeSet<String>>,
+}
+
+impl DesignRows {
+    pub fn note<'a>(&mut self, equipment: &str, entity: &[u8], names: impl IntoIterator<Item = &'a [u8]>) {
+        let Ok(model) = parser::text(entity) else { return };
+        if model.is_empty() {
+            return;
+        }
+        let labels = self.found.entry((equipment.to_owned(), model.to_owned())).or_default();
+        for name in names {
+            if let Ok(text) = parser::text(name) {
+                let trimmed = text.trim();
+                if !trimmed.is_empty() {
+                    labels.insert(trimmed.to_owned());
+                }
+            }
+        }
+    }
+
+    pub fn designs(
+        self,
+        recording_revision: String,
+        mods: BTreeMap<String, String>,
+        language: &str,
+        warnings: Vec<String>,
+    ) -> RecordedDesigns {
+        let designs = self
+            .found
+            .into_iter()
+            .map(|((equipment, model), variants)| RecordedDesign {
+                equipment,
+                model,
+                variants: variants.into_iter().collect(),
+            })
+            .collect();
+        RecordedDesigns {
+            recording_revision,
+            designs,
+            mods,
+            recorded_language: normalize_language(language),
+            warnings,
+        }
+    }
+}
+
 fn cancelled_error() -> io::Error {
     io::Error::new(io::ErrorKind::Interrupted, "Aircraft catalogue cancelled")
 }
@@ -79,7 +127,6 @@ pub fn scan_recording(
         .into_iter()
         .map(|recorded| (recorded.id, recorded.display_name))
         .collect();
-    let recorded_language = normalize_language(&identity.language);
     let recording_revision = recording_revision.into();
     let mut warnings = Vec::new();
 
@@ -93,13 +140,7 @@ pub fn scan_recording(
         Ok(cols) => cols,
         Err(why) => {
             warnings.push(format!("Recorded designs were not read: {why}"));
-            return Ok(RecordedDesigns {
-                recording_revision,
-                designs: Vec::new(),
-                mods,
-                recorded_language,
-                warnings,
-            });
+            return Ok(DesignRows::default().designs(recording_revision, mods, &identity.language, warnings));
         }
     };
     let display_col = recording
@@ -117,7 +158,7 @@ pub fn scan_recording(
     }
 
     let format = FormatVersion::read(recording.format()).ok();
-    let mut found: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
+    let mut found = DesignRows::default();
 
     for run in 0..recording.run_count() {
         if cancelled.load(Ordering::Acquire) {
@@ -177,12 +218,6 @@ pub fn scan_recording(
                 else {
                     continue;
                 };
-                let Ok(model) = parser::text(entity_bytes) else {
-                    continue;
-                };
-                if model.is_empty() {
-                    continue;
-                }
                 let kind = variants_view
                     .number(eq_col, slot)
                     .and_then(|number| u32::try_from(number).ok())
@@ -190,43 +225,18 @@ pub fn scan_recording(
                     .and_then(|lex_slot| lexical_view.text(literal_col, lex_slot))
                     .and_then(|id| lexical_view.string(id))
                     .and_then(|bytes| std::str::from_utf8(bytes).ok())
-                    .unwrap_or_default()
-                    .to_owned();
-                let labels = found.entry((kind, model.to_owned())).or_default();
-                for col in [display_col, variant_col].into_iter().flatten() {
-                    if let Some(bytes) = variants_view
-                        .text(col, slot)
-                        .and_then(|id| variants_view.string(id))
-                        .filter(|bytes| !bytes.is_empty())
-                        && let Ok(text) = parser::text(bytes)
-                    {
-                        let trimmed = text.trim();
-                        if !trimmed.is_empty() {
-                            labels.insert(trimmed.to_owned());
-                        }
-                    }
-                }
+                    .unwrap_or_default();
+                let names = [display_col, variant_col]
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|col| variants_view.text(col, slot).and_then(|id| variants_view.string(id)));
+                found.note(kind, entity_bytes, names);
             }
             scanned_state = true;
         }
     }
 
-    let designs = found
-        .into_iter()
-        .map(|((equipment, model), variants)| RecordedDesign {
-            equipment,
-            model,
-            variants: variants.into_iter().collect(),
-        })
-        .collect();
-
-    Ok(RecordedDesigns {
-        recording_revision,
-        designs,
-        mods,
-        recorded_language,
-        warnings,
-    })
+    Ok(found.designs(recording_revision, mods, &identity.language, warnings))
 }
 
 pub struct RecordingIndex {

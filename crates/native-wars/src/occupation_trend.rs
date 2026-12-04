@@ -1,21 +1,31 @@
-use views::common::COUNTRY;
-use views::series::{self, HOLDERS, Lines, Look, Names, OPTIONS, Parts};
+use views::common::{COUNTRIES, COUNTRY, FOLLOW, TOP};
+use views::series::{self, HOLDERS, Lines, Look, Names, Parts};
 use views::{Beside, Choose, Family, Gain, OptionKind, OptionSpec, Options, Program, Read, Slice, Stepping, View};
 use widget_core::Format;
 use widget_core::model::Valid;
 use widget_time_chart::{Role, TimeChartModel};
 
-use crate::occupiers::{ABSENT, COMPLIED, OCCUPIERS, RESISTANCE, RESISTED};
+use crate::occupation_trend_race::{DIGITS, RANK, format};
+use crate::occupiers::{ABSENT, COMPLIANCE, COMPLIED, OCCUPIERS, RESISTANCE, RESISTED};
 
 pub const LOOK: Look = Look { measure: "Average resistance", format: Format::Percent2, decimals: RESISTANCE.decimals, step: true, absent: ABSENT };
 pub const MIX_LOOK: Look = Look { measure: "Average resistance and compliance", ..LOOK };
 
+fn line_part(options: &Options) -> u32 {
+    crate::occupation_trend_race::measures(options).0
+}
+
+fn line_look(options: &Options) -> Look {
+    let measure = if line_part(options) == COMPLIED { COMPLIANCE.label } else { RESISTANCE.label };
+    Look { measure, format: format(options), ..LOOK }
+}
+
 fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
-    series::chart(&LOOK, &Lines::part(options, beside, RESISTED), slice, hour)
+    series::chart(&line_look(options), &Lines::part(options, beside, line_part(options)), slice, hour)
 }
 
 fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
-    series::step(&LOOK, &Lines::part(options, beside, RESISTED), slice, model, gains, hour)
+    series::step(&line_look(options), &Lines::part(options, beside, line_part(options)), slice, model, gains, hour)
 }
 
 pub static LINES: View = View {
@@ -26,9 +36,9 @@ pub static LINES: View = View {
     label: "Lines",
     family: Family::TimeChart,
     reads: &[Read { dataset: &OCCUPIERS, params: &[] }, HOLDERS],
-    options: OPTIONS,
+    options: &[TOP, FOLLOW, COUNTRIES, MEASURE, RANK, DIGITS, views::chart::follow(true), views::chart::days(21), views::chart::END_LABELS, views::chart::FROM, views::chart::TO, views::chart::LOG],
     choose: None,
-    program: Program::TimeChart(Stepping { project, step, trailing: |_| None }),
+    program: Program::TimeChart(Stepping { project, step, trailing: views::chart::trailing }),
 };
 
 pub const MEASURE: OptionSpec = OptionSpec { name: "measure", label: "Measure", kind: OptionKind::Choice { choices: &[("resistance", "Resistance"), ("compliance", "Compliance"), ("both", "Both")], default: "resistance" } };
@@ -37,21 +47,27 @@ const BY_COLUMN: Parts = Parts::lines(Names::Columns(&OCCUPIERS));
 const RESISTED_ONLY: Parts = Parts { drawn: &[(RESISTED, Role::Primary)], ..BY_COLUMN };
 const COMPLIED_ONLY: Parts = Parts { drawn: &[(COMPLIED, Role::Primary)], ..BY_COLUMN };
 const BOTH: Parts = Parts { drawn: &[(RESISTED, Role::Primary), (COMPLIED, Role::Comparison)], ..BY_COLUMN };
+const BOTH_BY_COMPLIANCE: Parts = Parts { drawn: &[(COMPLIED, Role::Primary), (RESISTED, Role::Comparison)], ..BY_COLUMN };
 
 fn parts(options: &Options) -> &'static Parts {
-    match options.choice(MEASURE.name) {
-        "compliance" => &COMPLIED_ONLY,
-        "both" => &BOTH,
+    match (options.choice(MEASURE.name), options.choice(RANK.name)) {
+        ("compliance", _) => &COMPLIED_ONLY,
+        ("both", "compliance") => &BOTH_BY_COMPLIANCE,
+        ("both", _) => &BOTH,
         _ => &RESISTED_ONLY,
     }
 }
 
+fn mix_look(options: &Options) -> Look {
+    Look { format: format(options), ..MIX_LOOK }
+}
+
 fn mix(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
-    series::chart(&MIX_LOOK, &Lines::parts(options, beside, parts(options)), slice, hour)
+    series::chart(&mix_look(options), &Lines::parts(options, beside, parts(options)), slice, hour)
 }
 
 fn mix_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
-    series::step(&MIX_LOOK, &Lines::parts(options, beside, parts(options)), slice, model, gains, hour)
+    series::step(&mix_look(options), &Lines::parts(options, beside, parts(options)), slice, model, gains, hour)
 }
 
 pub static MIX: View = View {
@@ -62,7 +78,7 @@ pub static MIX: View = View {
     label: "Mix",
     family: Family::TimeChart,
     reads: &[Read { dataset: &OCCUPIERS, params: &[] }, HOLDERS],
-    options: &[COUNTRY, MEASURE],
+    options: &[COUNTRY, MEASURE, RANK, DIGITS, views::chart::follow(false), views::chart::days(365), views::chart::END_LABELS, views::chart::FROM, views::chart::TO, views::chart::LOG],
     choose: Some(Choose { option: COUNTRY.name, prompt: "Choose a country to see its occupation trend" }),
-    program: Program::TimeChart(Stepping { project: mix, step: mix_step, trailing: |_| None }),
+    program: Program::TimeChart(Stepping { project: mix, step: mix_step, trailing: views::chart::trailing }),
 };
