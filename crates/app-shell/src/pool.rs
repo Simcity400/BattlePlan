@@ -29,9 +29,17 @@ pub fn is_frame_thread() -> bool {
     FRAME_THREAD.get()
 }
 
+static ON_FRAME: AtomicU64 = AtomicU64::new(0);
+
 #[track_caller]
 pub fn off_frame() {
-    debug_assert!(!is_frame_thread(), "{ON_THE_FRAME_THREAD}");
+    let on = is_frame_thread();
+    ON_FRAME.fetch_add(u64::from(on), Ordering::Relaxed);
+    debug_assert!(!on, "{ON_THE_FRAME_THREAD}");
+}
+
+pub fn touched_on_frame() -> u64 {
+    ON_FRAME.load(Ordering::Relaxed)
 }
 
 type Task<D> = Box<dyn FnOnce() -> D + Send>;

@@ -9,6 +9,7 @@ use app_state::app::{App, AppEffect, AppEvent, Location, Start};
 use app_state::input::{Delivery, InputEffect, InputEvent, Surface};
 use app_state::layout::GridMetrics;
 use app_state::leaving::{Leave, Leaving};
+use app_state::library::{Entry, LibraryEffect, LibraryEvent};
 use app_state::map::{Camera, CameraMode, MapEffect, MapEvent, MapSurface, ViewerChange};
 use app_state::notice::Restored;
 use app_state::pages::PagesEvent;
@@ -644,4 +645,109 @@ fn the_map_page_pop_out_controls_open_move_retry_restart_and_bring_back_the_one_
     assert_eq!(app.map_place(), Some(MapSurface::Page));
     run_chrome(&mut chrome, &app, None, Vec::new());
     assert!(!labelled(&chrome, IN_POPOUT) && button_id(&chrome, POP_OUT).is_some(), "the map plays on the Map page again");
+}
+
+fn playing_page(entries: usize, added_pages: usize) -> App {
+    let start = Start {
+        catalogue: app_shell::catalogue::build(),
+        pages: Restored::Missing,
+        settings: Restored::Missing,
+        session: Folders { recordings: Some(PathBuf::from("/recordings")), ..Folders::default() },
+        set_aside: Folders::default(),
+        notes: Restored::Missing,
+        updates_off: Some("test".into()),
+        content_ready: true,
+        launch: None,
+        built_in_themes: vec![app_state::settings::DEFAULT_THEME.to_owned()],
+        paths: PathSyntax::Unix,
+        grid: GridMetrics { row: 48.0, gap: 8.0 },
+    };
+    let (mut app, started) = App::new(start);
+    let listing = started
+        .iter()
+        .find_map(|effect| match effect {
+            AppEffect::Library(LibraryEffect::List { token, .. }) => Some(*token),
+            _ => None,
+        })
+        .expect("the library folder is listed");
+    let listed = (0..entries).map(|at| Entry { id: RecordingId(format!("campaign-{at}")), path: PathBuf::from(format!("/recordings/campaign-{at}.battleplan")), name: format!("Campaign {at}"), unread: None }).collect();
+    app.step(AppEvent::Library(LibraryEvent::Listed { token: listing, entries: listed }));
+    let loaded = app.step(AppEvent::Load(PathBuf::from("/recordings/alpha.battleplan"))).effects();
+    let (role, token) = loaded
+        .iter()
+        .find_map(|effect| match effect {
+            AppEffect::Campaign(role, CampaignEffect::Open { token, .. }) => Some((*role, *token)),
+            _ => None,
+        })
+        .expect("campaign open effect");
+    let mut recording = synthetic_recording("alpha");
+    recording.branches[0].extent = Extent { first: 0, last: 8_760 };
+    app.step(AppEvent::Campaign(role, CampaignEvent::Opened { token, recording }));
+    let first = app.pages().document().pages[0].id.clone();
+    for at in 0..added_pages {
+        app.step(AppEvent::Pages(PagesEvent::AddPage));
+        app.step(AppEvent::Pages(PagesEvent::Name(format!("Added {at}"))));
+        app.step(AppEvent::Pages(PagesEvent::Confirm));
+    }
+    app.step(AppEvent::Pages(PagesEvent::Show(first)));
+    app.step(AppEvent::Go(Location::Analytics));
+    app.step(AppEvent::Playback(PlaybackEvent::Seek(100)));
+    app.step(AppEvent::Playback(PlaybackEvent::Play));
+    app
+}
+
+fn settled(chrome: &mut Chrome, app: &App) -> app_shell::kept::Work {
+    let mut full = chrome.work();
+    for _ in 0..12 {
+        run_chrome(chrome, app, None, Vec::new());
+        if chrome.work().passes == 0 {
+            return full;
+        }
+        full = chrome.work();
+    }
+    panic!("the chrome never settled: {:?}", chrome.work());
+}
+
+fn triangles(painted: &[egui::ClippedPrimitive]) -> Vec<(egui::Rect, egui::TextureId, [egui::epaint::Vertex; 3])> {
+    painted
+        .iter()
+        .flat_map(|clipped| match &clipped.primitive {
+            egui::epaint::Primitive::Mesh(mesh) => mesh.indices.chunks(3).map(|at| (clipped.clip_rect, mesh.texture_id, [0, 1, 2].map(|corner| mesh.vertices[at[corner] as usize]))).collect::<Vec<_>>(),
+            egui::epaint::Primitive::Callback(_) => Vec::new(),
+        })
+        .collect()
+}
+
+#[test]
+fn a_frame_where_only_the_playhead_moved_redraws_the_date_and_the_cursor_alone_whatever_the_library_and_the_pages_hold() {
+    let mut playhead = Vec::new();
+    let mut full = Vec::new();
+    for (entries, added) in [(5, 0), (500, 0), (5, 11), (500, 11)] {
+        let mut chrome = offscreen_chrome();
+        let mut app = playing_page(entries, added);
+        full.push(settled(&mut chrome, &app));
+        let before = app.sample().expect("playing").hour();
+        let mut moved = None;
+        for _ in 0..240 {
+            app.step(AppEvent::Tick(1.0 / 60.0));
+            run_chrome(&mut chrome, &app, None, Vec::new());
+            assert_eq!(chrome.work().passes, 0, "a playing frame where nothing else changed runs no egui pass ({entries} entries, {added} pages added)");
+            if app.sample().expect("playing").hour() != before {
+                moved = Some(chrome.work());
+                break;
+            }
+        }
+        let moved = moved.expect("the playhead reached the next hour");
+        assert_eq!(moved.nodes, 2, "the date's label and the timeline's value are the accessibility sent");
+        playhead.push(moved);
+        let kept = triangles(chrome.painted());
+        run_chrome(&mut chrome, &app, None, vec![egui::Event::PointerGone]);
+        assert_eq!(chrome.work().passes, 1, "an input event runs the full pass");
+        let drawn = triangles(chrome.painted());
+        let first = kept.iter().zip(&drawn).position(|(kept, drawn)| kept != drawn);
+        assert!(kept.len() == drawn.len() && first.is_none(), "the kept frame draws what a full pass draws at that hour ({entries} entries, {added} pages added): {} against {} triangles, first difference {first:?}: {:?} against {:?}", kept.len(), drawn.len(), first.and_then(|at| kept.get(at)), first.and_then(|at| drawn.get(at)));
+    }
+    assert!(playhead.windows(2).all(|pair| pair[0] == pair[1]), "the same work at 5 and 500 library entries and with 11 more pages: {playhead:?}");
+    assert!(full[2].tessellated > full[0].tessellated, "a full pass grows with the pages listed, the playhead frame does not: {full:?}");
+    assert!(playhead[0].shaped <= 2 && playhead[0].tessellated < full[0].tessellated / 10, "{playhead:?} against a full pass {full:?}");
 }
