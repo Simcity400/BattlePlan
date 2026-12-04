@@ -61,5 +61,6 @@ pub mod focus;
 pub mod doctrines;
 pub mod land_battle;
 pub mod naval_battle;
+pub mod chart_markers;
 pub mod research;
 pub mod production_detail;
