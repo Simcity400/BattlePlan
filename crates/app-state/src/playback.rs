@@ -76,6 +76,8 @@ pub enum PlaybackEvent {
     #[serde(skip)]
     Open { branch: u64, extent: Extent, at: i32 },
     #[serde(skip)]
+    Follow { branch: u64, extent: Extent },
+    #[serde(skip)]
     Close,
     Play,
     Pause,
@@ -93,6 +95,7 @@ impl Kind for PlaybackEvent {
     fn kind(&self) -> &'static str {
         match self {
             PlaybackEvent::Open { .. } => "open",
+            PlaybackEvent::Follow { .. } => "follow",
             PlaybackEvent::Close => "close",
             PlaybackEvent::Play => "play",
             PlaybackEvent::Pause => "pause",
@@ -185,6 +188,9 @@ impl Machine for Playback {
         "playing", "tick" => "playing";
         "playing", "tick" => "paused";
         "scrubbing", "tick" => "scrubbing";
+        "paused", "follow" => "paused";
+        "playing", "follow" => "playing";
+        "scrubbing", "follow" => "scrubbing";
     };
     const RESTING: &'static [&'static str] = &["closed", "paused", "playing"];
 
@@ -199,6 +205,17 @@ impl Machine for Playback {
                     return Outcome::Refused(crate::Refusal(refused.0));
                 }
                 *self = Playback::Ready(next);
+                Outcome::none()
+            }
+            (_, PlaybackEvent::Follow { branch, extent }) if clock.sample().is_some_and(|sample| sample.branch == branch) => {
+                let mut next = clock;
+                let position = clock.sample().map_or(f64::from(extent.first), |sample| sample.position);
+                if let Err(refused) = next.open(branch, extent, position) {
+                    return Outcome::Refused(crate::Refusal(refused.0));
+                }
+                match self {
+                    Playback::Ready(held) | Playback::Scrubbing { clock: held, .. } => *held = next,
+                }
                 Outcome::none()
             }
             (_, PlaybackEvent::Close) if opened => {
