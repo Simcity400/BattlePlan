@@ -36,7 +36,7 @@ pub fn spec(endpoint: &str) -> Option<&'static Spec> {
     SPECS.iter().chain(&reader::SPECS).chain(&drill::SPECS).find(|spec| spec.endpoint == endpoint).or_else(|| game::spec(endpoint))
 }
 
-pub const NATIVE_ONLY: [&str; 14] = [
+pub const NATIVE_ONLY: [&str; 15] = [
     game::ENDPOINTS[0],
     game::ENDPOINTS[1],
     game::ENDPOINTS[2],
@@ -51,6 +51,7 @@ pub const NATIVE_ONLY: [&str; 14] = [
     reader::ENDPOINTS[4],
     drill::ENDPOINTS[0],
     drill::ENDPOINTS[1],
+    drill::ENDPOINTS[2],
 ];
 
 pub fn withheld(native: bool) -> &'static [&'static str] {

@@ -3333,6 +3333,13 @@ impl Shell {
                         MenuItem::Disabled => {}
                         MenuItem::Settings(placement) => self.act(AppEvent::Frames(app_state::frame::FramesEvent::Open(placement, app_state::frame::Popover::Settings))),
                     }
+                } else if let Some((open, from)) = self.app.details().windows().iter().find(|window| window.id == id).and_then(|window| Some((crate::details::drill::pick(&window.endpoint, self.details.facts(id)?, at)?, window.from))) {
+                    self.act(AppEvent::Details(DetailsEvent::Close(id)));
+                    let placement = match from {
+                        app_state::details::Origin::Widget { placement, .. } => Some(placement),
+                        _ => None,
+                    };
+                    self.open_detail(placement, open);
                 } else {
                     self.details.focus(id, Some(part));
                     self.act(AppEvent::Details(DetailsEvent::Raise(id)));
