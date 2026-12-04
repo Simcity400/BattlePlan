@@ -510,33 +510,6 @@ fn append(store: &mut Store, index: usize, declared: &[usize], log: &LogAt) -> i
     Ok(())
 }
 
-pub fn gapped(registration: Registration, instance: &Instance, facts: &Facts, hour: i32) -> Option<Arc<State>> {
-    match Folding::open(registration, instance, facts) {
-        Folding::Chain(mut fold) => {
-            fold.gap_at(hour, crate::drive::GAP);
-            fold.settle();
-            Some(fold.state())
-        }
-        Folding::Stream(_) | Folding::Off => None,
-    }
-}
-
-pub fn gapped_readings(registration: Registration, instance: &Instance, facts: &Facts, hour: i32) -> Option<BTreeMap<u64, Held>> {
-    let mut folding = match Folding::open(registration, instance, facts) {
-        Folding::Stream(mut stream) => {
-            stream.gap(hour, crate::drive::GAP);
-            Folding::Stream(stream)
-        }
-        Folding::Chain(_) | Folding::Off => return None,
-    };
-    let mut settled = Settled::default();
-    settled.hour(&mut folding, hour, true).ok()?;
-    match settled.fault {
-        Some(_) => None,
-        None => Some(settled.population.state.into_iter().filter(|(_, held)| *held != Held::Absent).collect()),
-    }
-}
-
 pub struct Formed {
     registration: Registration,
     decl: &'static Decl,
