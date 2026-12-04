@@ -23,11 +23,11 @@ fn army() -> Instance {
 }
 
 fn state(hour: i32) -> Arc<State> {
-    let mut table = Table::new(vec![Column::new("name", "name"), Column::new("paint", "paint"), Column::new("art", "art"), Column::new("battalions", "Battalions")]);
+    let mut table = Table::new(vec![Column::new("name", "name"), Column::new("paint", "paint"), Column::new("art", "art"), Column::new("battalions", "Battalions"), Column::new("manpower", "Fielded manpower")]);
     for (i, tag) in ["AAA", "BBB", "CCC"].into_iter().enumerate() {
         let value = Value::known(Fixed::from(i64::from(hour % 97) + i as i64 * 10));
         let name = TextValue::from_option(Some(tag), Reason::new("no name").unwrap());
-        table.push(RowKey::from(tag), vec![Cell::Text(name), Cell::Paint(Paint::Series(i as u8)), Cell::Empty, Cell::Value(value)]).unwrap();
+        table.push(RowKey::from(tag), vec![Cell::Text(name), Cell::Paint(Paint::Series(i as u8)), Cell::Empty, Cell::Value(value.clone()), Cell::Value(value)]).unwrap();
     }
     Arc::new(State::new(table))
 }
@@ -520,11 +520,11 @@ fn pointer_and_keys_reach_the_widget_the_host_names_and_its_state_outlives_a_new
 }
 
 fn army_parts(hour: i32) -> Arc<State> {
-    let mut table = Table::new(vec![Column::new("name", "name"), Column::new("paint", "paint"), Column::new("art", "art"), Column::new("battalions", "Battalions"), Column::new("part:infantry", "Infantry")]);
+    let mut table = Table::new(vec![Column::new("name", "name"), Column::new("paint", "paint"), Column::new("art", "art"), Column::new("battalions", "Battalions"), Column::new("part:infantry", "Infantry"), Column::new("manpower", "Fielded manpower")]);
     for (i, tag) in ["AAA", "BBB", "CCC"].into_iter().enumerate() {
         let value = |v: i64| Cell::Value(Value::known(Fixed::from(v)));
         let name = TextValue::from_option(Some(tag), Reason::new("no name").unwrap());
-        table.push(RowKey::from(tag), vec![Cell::Text(name), Cell::Paint(Paint::Series(i as u8)), Cell::Empty, value(i64::from(hour % 97) + i as i64 * 10), value(30 - i as i64 * 10)]).unwrap();
+        table.push(RowKey::from(tag), vec![Cell::Text(name), Cell::Paint(Paint::Series(i as u8)), Cell::Empty, value(i64::from(hour % 97) + i as i64 * 10), value(30 - i as i64 * 10), value(i64::from(hour % 97) + i as i64 * 10)]).unwrap();
     }
     Arc::new(State::new(table))
 }
@@ -1103,9 +1103,9 @@ fn the_army_table_and_the_race_agree_that_a_chosen_country_without_a_reading_is_
         Placement { key, view, options: view.options(chosen()).unwrap(), rect }
     };
     let mut page = Page::new(vec![at(1, "race"), at(2, "table")], timeline::Span::new(0, 5_000).unwrap()).unwrap();
-    let mut table = Table::new(vec![Column::new("name", "name"), Column::new("paint", "paint"), Column::new("art", "art"), Column::new("battalions", "Battalions"), Column::new("part:infantry", "Infantry")]);
+    let mut table = Table::new(vec![Column::new("name", "name"), Column::new("paint", "paint"), Column::new("art", "art"), Column::new("battalions", "Battalions"), Column::new("part:infantry", "Infantry"), Column::new("manpower", "Fielded manpower")]);
     let value = |v: i64| Cell::Value(Value::known(Fixed::from(v)));
-    table.push(RowKey::from("AAA"), vec![Cell::Text(TextValue::from_option(Some("AAA"), Reason::new("no name").unwrap())), Cell::Paint(Paint::Series(0)), Cell::Empty, value(12), value(12)]).unwrap();
+    table.push(RowKey::from("AAA"), vec![Cell::Text(TextValue::from_option(Some("AAA"), Reason::new("no name").unwrap())), Cell::Paint(Paint::Series(0)), Cell::Empty, value(12), value(12), value(12)]).unwrap();
     let only_aaa = Arc::new(State::new(table));
     let paused = clock(700.0, 0.0, false, 0);
     for request in page.requests(&paused) {
@@ -1185,7 +1185,7 @@ fn a_verdict_goes_with_the_answer_it_came_from() {
 }
 
 fn swapping(hour: i32) -> Arc<State> {
-    let mut table = Table::new(vec![Column::new("name", "name"), Column::new("paint", "paint"), Column::new("art", "art"), Column::new("battalions", "Battalions")]);
+    let mut table = Table::new(vec![Column::new("name", "name"), Column::new("paint", "paint"), Column::new("art", "art"), Column::new("battalions", "Battalions"), Column::new("manpower", "Fielded manpower")]);
     for (i, tag) in ["AAA", "BBB", "CCC"].into_iter().enumerate() {
         let value = match (tag, hour >= 101) {
             ("AAA", false) => 10,
@@ -1194,7 +1194,7 @@ fn swapping(hour: i32) -> Arc<State> {
             _ => 20,
         };
         let name = TextValue::from_option(Some(tag), Reason::new("no name").unwrap());
-        table.push(RowKey::from(tag), vec![Cell::Text(name), Cell::Paint(Paint::Series(i as u8)), Cell::Empty, Cell::Value(Value::known(Fixed::from(value)))]).unwrap();
+        table.push(RowKey::from(tag), vec![Cell::Text(name), Cell::Paint(Paint::Series(i as u8)), Cell::Empty, Cell::Value(Value::known(Fixed::from(value))), Cell::Value(Value::known(Fixed::from(value)))]).unwrap();
     }
     Arc::new(State::new(table))
 }
