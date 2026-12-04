@@ -10,6 +10,7 @@ use widget_core::model::{Cell, Valid};
 use widget_core::{Fixed, Format, TextValue, Value};
 use widget_time_chart::{TimeChartBuilder, TimeChartModel, Who};
 
+use crate::equipment_losses_months::{EQUIPMENT_LOSSES_MONTHS, LEDGER as EQUIPMENT_LEDGER, STACK as EQUIPMENT_STACK_PARAM};
 use crate::losses_month_totals::{AMOUNT, LOSSES_MONTH_TOTALS, MONTH, NAME, PART, SLOT, STACK};
 use crate::losses_months::{ABSENT, LOSSES_MONTHS};
 
@@ -17,6 +18,7 @@ pub const PROMPT: &str = "Choose a country to see its army losses.";
 const NO_HOLDERS: &str = "world.holders is not read beside this chart, so the chosen country's slot is not known.";
 const NOT_SERIES: &str = "This chart reads a series window, and its source answered another kind";
 const OTHER_KEY: &str = "other";
+const MISSING: &str = "Data missing";
 pub const PARTS_SHOWN: usize = 8;
 
 pub const MANPOWER_STACK: OptionSpec = OptionSpec {
@@ -89,23 +91,29 @@ fn add(a: &Value, b: &Value, decimals: u8, wrap: bool) -> Value {
     }
 }
 
-fn parts_of(spec: &MonthTable<'_>, state: &dataset::State, slot: u64, last: i32) -> (Vec<Part>, Vec<i32>) {
+fn parts_of(spec: &MonthTable<'_>, state: &dataset::State, slot: u64, last: i32) -> (Vec<Part>, Vec<i32>, bool) {
     let t = &state.table;
     let col = |key: &str| t.column(key);
     let (Some(slot_col), Some(month_col), Some(part_col), Some(name_col), Some(amount_col)) = (col(SLOT.key), col(MONTH.key), col(PART.key), col(NAME.key), col(AMOUNT.key)) else {
-        return (Vec::new(), Vec::new());
+        return (Vec::new(), Vec::new(), false);
     };
     let mut parts: BTreeMap<String, Part> = BTreeMap::new();
     let mut months: Vec<i32> = Vec::new();
+    let mut unread: BTreeMap<i32, Value> = BTreeMap::new();
     for row in 0..t.len() {
         if whole(t.cell(row, slot_col)).and_then(|s| u64::try_from(s).ok()) != Some(slot) {
             continue;
         }
         let Some(month) = whole(t.cell(row, month_col)).and_then(|m| i32::try_from(m).ok()).filter(|&m| m <= last) else { continue };
-        let Some(key) = t.cell(row, part_col).text().and_then(TextValue::text).map(|k| k.as_str().to_owned()) else { continue };
-        let name = t.cell(row, name_col).text().cloned().unwrap_or_else(|| TextValue::from_option(Some(key.as_str()), dataset::rows::reason(ABSENT)));
         let amount = t.cell(row, amount_col).value().cloned().unwrap_or_else(|| Value::NotRecorded(dataset::rows::reason(ABSENT)));
         months.push(month);
+        let Some(key) = t.cell(row, part_col).text().and_then(TextValue::text).map(|k| k.as_str().to_owned()) else {
+            if amount.exact().is_none() {
+                unread.insert(month, amount);
+            }
+            continue;
+        };
+        let name = t.cell(row, name_col).text().cloned().unwrap_or_else(|| TextValue::from_option(Some(key.as_str()), dataset::rows::reason(ABSENT)));
         parts.entry(key.clone()).or_insert_with(|| Part { key, name, months: BTreeMap::new() }).months.insert(month, amount);
     }
     months.sort_unstable();
@@ -133,8 +141,11 @@ fn parts_of(spec: &MonthTable<'_>, state: &dataset::State, slot: u64, last: i32)
         for &month in &months {
             part.months.entry(month).or_insert_with(|| zero.clone());
         }
+        for (&month, why) in &unread {
+            part.months.insert(month, why.clone());
+        }
     }
-    (ordered, months)
+    (ordered, months, !unread.is_empty())
 }
 
 pub fn month_bars(spec: &MonthTable<'_>, options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
@@ -164,9 +175,10 @@ pub fn month_bars(spec: &MonthTable<'_>, options: &Options, slice: &Slice, besid
         b.empty(ABSENT);
         return b.build().map_err(|e| e.to_string());
     };
-    let (parts, months) = parts_of(spec, state, slot, month_index(hour));
+    let (parts, months, unread) = parts_of(spec, state, slot, month_index(hour));
     let months: Vec<i32> = months.into_iter().filter(|&m| month_last_hour(m) >= first).collect();
-    b.empty(&series::nothing_of(spec.measure));
+    let nothing = series::nothing_of(spec.measure);
+    b.empty(if parts.is_empty() && unread { MISSING } else { &nothing });
     if months.is_empty() {
         return b.build().map_err(|e| e.to_string());
     }
@@ -201,4 +213,58 @@ pub static DEFAULT: View = View {
     options: &[COUNTRY, MANPOWER_STACK, TIME_AXIS],
     choose: Some(Choose { option: COUNTRY.name, prompt: PROMPT }),
     program: Program::TimeChart(Stepping { project, step, trailing: |_| None }),
+};
+
+pub const LEDGER: OptionSpec = OptionSpec {
+    name: EQUIPMENT_LEDGER.name,
+    label: "Ledger",
+    kind: OptionKind::Choice {
+        choices: &[("combat", "Lost in combat"), ("attrition", "Lost to attrition"), ("recovered", "Recovered"), ("enemy", "Enemy losses dealt")],
+        default: "combat",
+    },
+};
+
+pub const EQUIPMENT_STACK: OptionSpec = OptionSpec {
+    name: EQUIPMENT_STACK_PARAM.name,
+    label: "Stack",
+    kind: OptionKind::Choice { choices: &[("type", "By equipment type"), ("army-group", "By army group (current)")], default: "type" },
+};
+
+const fn equipment(measure: &'static str) -> MonthTable<'static> {
+    MonthTable { table: &EQUIPMENT_LOSSES_MONTHS, measure, fixed: None, format: Format::Decimal1, decimals: 5, wrap: false }
+}
+
+static LEDGERS: [(&str, MonthTable<'static>); 4] = [
+    ("combat", equipment("Lost in combat")),
+    ("attrition", equipment("Lost to attrition")),
+    ("recovered", equipment("Recovered")),
+    ("enemy", equipment("Enemy losses dealt")),
+];
+
+fn project_equipment(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+    let chosen = options.choice(LEDGER.name);
+    let spec = LEDGERS.iter().find(|(ledger, _)| *ledger == chosen).map_or(&LEDGERS[0].1, |(_, spec)| spec);
+    month_bars(spec, options, slice, beside, hour)
+}
+
+fn step_equipment(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, _: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+    *model = project_equipment(options, slice, beside, hour)?;
+    Ok(())
+}
+
+pub static EQUIPMENT: View = View {
+    kind: "army-losses-by-month",
+    view: "equipment",
+    title: "Army losses by month",
+    group: "Army",
+    label: "Equipment",
+    family: Family::TimeChart,
+    reads: &[
+        Read { dataset: &LOSSES_MONTHS, params: &[] },
+        HOLDERS,
+        Read { dataset: &EQUIPMENT_LOSSES_MONTHS, params: &[(EQUIPMENT_LEDGER.name, Param::Option(LEDGER.name)), (EQUIPMENT_STACK_PARAM.name, Param::Option(EQUIPMENT_STACK.name))] },
+    ],
+    options: &[COUNTRY, LEDGER, EQUIPMENT_STACK, TIME_AXIS],
+    choose: Some(Choose { option: COUNTRY.name, prompt: PROMPT }),
+    program: Program::TimeChart(Stepping { project: project_equipment, step: step_equipment, trailing: |_| None }),
 };

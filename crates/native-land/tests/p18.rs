@@ -11,12 +11,14 @@ use dataset::{Facts, Registration, State};
 use native_land::army_parts::{self, ARMY_PARTS, UNATTRIBUTED_PART, part_of};
 use native_land::army_parts_view;
 use native_land::losses_months::{self, AIR_PART, GROUND_PART, LOSSES_MONTHS, NAVY_PART, month_bucket};
+use native_land::equipment_losses_months::{self, EQUIPMENT_LOSSES_MONTHS};
 use native_land::losses_month_totals::{self, LOSSES_MONTH_TOTALS};
 use native_land::losses_months_view;
 use native_land::supply::{self, IN_SUPPLY_PART, NO_SUPPLY_PART, STRAINED_PART, SUPPLY};
 use native_land::supply_view;
 use replay_data::rows::{
-    ArmyMixRow, ArmyTotalRow, CombatLogGroupRow, CombatLogManpowerRow, CountryLinkRow, LexicalTokenRow, OrdersGroupRow, Recorded, SupplyHealthRow, TableId, TagHolderRow, TagNameRow,
+    ArmyMixRow, ArmyTotalRow, COMBAT_LOG_VARIANT_TYPE, CombatLogDroppedRow, CombatLogEnemyEquipmentRow, CombatLogEquipmentRow, CombatLogGroupRow, CombatLogManpowerRow, CombatLogMonthRow, CountryLinkRow,
+    LexicalTokenRow, OrdersGroupRow, Recorded, SliceReadRow, SupplyHealthRow, TableId, TagHolderRow, TagNameRow, VariantDefinitionRow,
 };
 use timeline::Span;
 use views::{Beside, OptionValue, Program, Side, Slice, View, Window};
@@ -682,4 +684,169 @@ fn army_losses_by_month_view_draws_each_months_bar_on_a_month_axis_by_source_or_
     assert_eq!(grouped.name(&RowKey::new(northern.clone())).and_then(TextValue::text).map(|t| t.as_str()), Some("Northern Group"));
     assert_eq!((bar(&grouped, &northern, jan_close), bar(&grouped, "unresolved", jan_close)), (Some(515), Some(205)));
     assert_eq!((bar(&grouped, &northern, hour), bar(&grouped, "unresolved", hour)), (Some(355), Some(0)), "a part with no row in a held month is zero, as the game's page sums it");
+}
+
+struct EquipmentDefs;
+
+impl dataset::definitions::DefinitionSource for EquipmentDefs {
+    fn idea(&self, _: &str) -> Result<Option<dataset::definitions::Idea>, String> {
+        Ok(None)
+    }
+
+    fn idea_category(&self, _: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    fn decision(&self, _: &str) -> Result<Option<dataset::definitions::Decision>, String> {
+        Ok(None)
+    }
+
+    fn focus(&self, _: &str) -> Result<Option<dataset::definitions::Focus>, String> {
+        Ok(None)
+    }
+
+    fn faction_template(&self, _: &str, _: &mut dataset::definitions::TokenOf<'_>) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    fn faction_goal(&self, _: &str, _: &mut dataset::definitions::TokenOf<'_>) -> Result<Option<dataset::definitions::Goal>, String> {
+        Ok(None)
+    }
+
+    fn leader_trait(&self, _: u32) -> Result<Option<dataset::definitions::LeaderTrait>, String> {
+        Ok(None)
+    }
+
+    fn operation(&self, _: &str) -> Result<Option<dataset::definitions::Operation>, String> {
+        Ok(None)
+    }
+
+    fn equipment_archetype(&self, token: &str) -> Result<Option<String>, String> {
+        Ok(match token {
+            "zq_rifle_1" => Some("zq_rifle".to_owned()),
+            "zq_truck_1" => Some("zq_truck".to_owned()),
+            _ => None,
+        })
+    }
+
+    fn digest(&self, hash: &mut dataset::definitions::Hasher) {
+        hash.update(b"p18-equipment-defs");
+    }
+}
+
+const JAN_DATE: i32 = LOSSES_JAN_END - 20;
+const LATE_FEB: i32 = LOSSES_FEB_START + 6;
+
+fn variant(id: u64) -> u64 {
+    id << 32 | u64::from(COMBAT_LOG_VARIANT_TYPE)
+}
+
+fn equipment_campaign() -> Campaign {
+    let recording = recording_with_derived(2, &[(TableId::CombatLogDropped, 5)], move |synthetic, _| {
+        snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }]);
+        snapshot(synthetic, TableId::TagHolders, &[holder("KRR", 0, 0, 100), holder("MNN", 1, 1, 101)]);
+        snapshot(synthetic, TableId::CountryLinks, &[CountryLinkRow { id: 100, canonical_slot: 0 }, CountryLinkRow { id: 101, canonical_slot: 1 }]);
+        snapshot(
+            synthetic,
+            TableId::OrdersGroups,
+            &[
+                OrdersGroupRow { handle: 1u64 << 32 | 1, country: 100, is_army_group: 0, parent: 3u64 << 32 | 1, ..OrdersGroupRow::default() },
+                OrdersGroupRow { handle: 2u64 << 32 | 1, country: 100, is_army_group: 0, parent: 9u64 << 32 | 1, ..OrdersGroupRow::default() },
+                OrdersGroupRow { handle: 3u64 << 32 | 1, country: 100, is_army_group: 1, name: Recorded::Value(Some(b"Northern Group".to_vec())), ..OrdersGroupRow::default() },
+            ],
+        );
+        snapshot(synthetic, TableId::CombatLogGroups, &[CombatLogGroupRow { country: 100, group: 1u64 << 32 | 1, ordinal: 0 }, CombatLogGroupRow { country: 100, group: 2u64 << 32 | 1, ordinal: 1 }]);
+        let header = |group: u32, kind: u8, ordinal: u32, date: i32| CombatLogMonthRow { country: 100, group, kind, ordinal, reason: 0, date, allow_zero: false };
+        snapshot(synthetic, TableId::CombatLogMonths, &[header(1, 0, 0, JAN_DATE), header(1, 0, 1, LOSSES_FEB_START), header(1, 5, 2, JAN_DATE), header(2, 0, 0, JAN_DATE), header(2, 0, 1, LATE_FEB)]);
+        let jan = game_model::calendar::month_index(JAN_DATE).rem_euclid(12) as u16;
+        let listed = |variant: u32, amount_raw: i64| CombatLogEquipmentRow { country: 100, group: 1, kind: 0, month: jan, variant, date: JAN_DATE, amount_raw };
+        snapshot(synthetic, TableId::CombatLogEquipment, &[listed(7, 150_000), listed(8, 250_000)]);
+        snapshot(synthetic, TableId::CombatLogDropped, &[CombatLogDroppedRow { country: 100, group: 2, kind: 0, month: jan, variant: 7, date: Recorded::Value(JAN_DATE), amount: Recorded::Value(100_000) }]);
+        snapshot(synthetic, TableId::CombatLogEnemyEquipment, &[CombatLogEnemyEquipmentRow { country: 100, group: 1, month: 2, ordinal: 0, variant: variant(9), amount_raw: 300_000 }]);
+        snapshot(synthetic, TableId::SliceReads, &[SliceReadRow { table: TableId::CombatLogEquipment.index() as u32, owner: 100, sample_hour: LOSSES_FEB_START }]);
+        let design = |id: u64, token: u32| VariantDefinitionRow { id: variant(id), equipment_token: token, ..VariantDefinitionRow::default() };
+        snapshot(synthetic, TableId::VariantDefinitions, &[design(7, 70), design(8, 80), design(9, 90)]);
+        snapshot(
+            synthetic,
+            TableId::LexicalTokens,
+            &[
+                LexicalTokenRow { token: 70, literal: b"zq_rifle_1".to_vec() },
+                LexicalTokenRow { token: 80, literal: b"zq_truck_1".to_vec() },
+                LexicalTokenRow { token: 90, literal: b"zq_tank_1".to_vec() },
+            ],
+        );
+    });
+    let mut names = dataset::Names::default();
+    names.insert("zq_rifle", "Rifles");
+    let facts = Facts { names: Arc::new(names), definitions: Arc::new(dataset::definitions::Definitions::with_source(Arc::new(EquipmentDefs))), ..Facts::default() };
+    Campaign { facts, recording, stretches: vec![(0, LOSSES_JAN_END, LOSSES_FEB_START + 7)], span: Span::new(LOSSES_JAN_END, LOSSES_FEB_START + 7).unwrap(), witnessed: BTreeMap::new() }
+}
+
+fn amount_at(state: &State, key: &str) -> Option<widget_core::Value> {
+    let at = state.table.column("amount")?;
+    state.table.row(&RowKey::new(key.to_owned()))?.cells[at].value().cloned()
+}
+
+fn items(units: i128) -> Option<widget_core::Value> {
+    Some(widget_core::Value::known(Fixed::new(units, 5).unwrap()))
+}
+
+#[test]
+fn land_equipment_losses_months_rolls_each_ledger_up_by_type_or_army_group_with_the_old_witness_rules() {
+    let campaign = equipment_campaign();
+    let (jan, feb) = (month_bucket(JAN_DATE), month_bucket(LOSSES_FEB_START));
+    let hour = LOSSES_FEB_START + 3;
+    let reg = Registration::Chain(&equipment_losses_months::DATASET);
+    let at = |ledger: &str, stack: &str| bake::testing::states(&campaign, reg, &EQUIPMENT_LOSSES_MONTHS.instance(EQUIPMENT_LOSSES_MONTHS.params([("ledger", ledger), ("stack", stack)]).unwrap()))[&hour].clone();
+
+    let combat = at("combat", "type");
+    assert!(combat.missing.is_none(), "{:?}", combat.missing);
+    let keys: Vec<&str> = combat.table.rows().iter().map(|row| row.key.as_str()).collect();
+    assert_eq!(keys.len(), 3, "{keys:?}");
+    assert_eq!(amount_at(&combat, &format!("s0/m{jan}/t:zq_rifle")), items(250_000), "a listed row and a kept dropped row of another army add up by type");
+    assert_eq!(amount_at(&combat, &format!("s0/m{jan}/t:zq_truck")), items(250_000));
+    assert_eq!(named(name_at(&combat, &format!("s0/m{jan}/t:zq_rifle"))), Some("Rifles".to_owned()));
+    assert_eq!(named(name_at(&combat, &format!("s0/m{jan}/t:zq_truck"))), Some("zq_truck".to_owned()), "a type with no localisation entry shows its key");
+    assert!(
+        matches!(amount_at(&combat, &format!("s0/m{feb}/")), Some(widget_core::Value::NotRecorded(why)) if why.as_str().contains("after their country's latest read")),
+        "one army's month written after the latest read makes the whole month not recorded, though another army's month was read empty"
+    );
+
+    let grouped = at("combat", "army-group");
+    let northern = format!("g{}", 3u64 << 32 | 1);
+    assert_eq!(amount_at(&grouped, &format!("s0/m{jan}/{northern}")), items(400_000));
+    assert_eq!(amount_at(&grouped, &format!("s0/m{jan}/unresolved")), items(100_000));
+
+    let enemy = at("enemy", "type");
+    assert_eq!(amount_at(&enemy, &format!("s0/m{jan}/unclassified")), items(300_000), "the enemy ledger reads the enemy rows of its month's ordinal");
+    assert!(matches!(name_at(&enemy, &format!("s0/m{jan}/unclassified")), Some(TextValue::NotRecorded(_))), "a design with no equipment type is unclassified, never guessed");
+    assert_eq!(enemy.table.rows().len(), 1);
+
+    assert_eq!(at("recovered", "type").table.rows().len(), 0, "a ledger with no month in the log lists nothing");
+    let attrition = at("attrition", "type");
+    assert!(attrition.missing.is_none());
+    assert_eq!(attrition.table.rows().len(), 0);
+}
+
+#[test]
+fn army_losses_by_month_equipment_view_draws_the_chosen_ledger_by_type_and_a_month_it_cannot_read_as_not_recorded() {
+    let view: &View = &losses_months_view::EQUIPMENT;
+    assert_eq!((view.kind, view.view, view.label), ("army-losses-by-month", "equipment", "Equipment"));
+    let Program::TimeChart(stepping) = view.program else { panic!("the equipment view is a time chart") };
+    let campaign = equipment_campaign();
+    let hour = LOSSES_FEB_START + 3;
+    let jan_close = game_model::calendar::month_last_hour(month_bucket(JAN_DATE));
+    let slice = campaign_slice(&losses_months_campaign(), hour);
+    let reg = Registration::Chain(&equipment_losses_months::DATASET);
+    let table = Arc::new(bake::testing::states(&campaign, reg, &EQUIPMENT_LOSSES_MONTHS.instance(EQUIPMENT_LOSSES_MONTHS.defaults()))[&hour].clone());
+    let sides = [Side::Read(Arc::new(dataset::testing::holders_of(&country_labels(), 0))), Side::Read(table)];
+    let beside = Beside::new(view.beside(), &sides);
+    let options = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR"))))]).unwrap();
+    assert_eq!((options.choice("ledger"), options.choice("stack"), options.choice("time")), ("combat", "type", "fold"), "the old defaults");
+    let model = (stepping.project)(&options, &slice, &beside, hour).unwrap();
+    assert_eq!(model.spec().months.map(|m| m.fold), Some(true));
+    let keys: Vec<&str> = model.keys().map(RowKey::as_str).collect();
+    assert_eq!(keys, ["t:zq_rifle", "t:zq_truck"]);
+    assert!(matches!(model.answer(&RowKey::new("t:zq_rifle"), jan_close), Some(Answer::At { value, .. }) if value.exact() == Fixed::new(250_000, 5).ok()));
+    assert!(matches!(model.answer(&RowKey::new("t:zq_truck"), hour), Some(Answer::Listed { value: widget_core::Value::NotRecorded(_), .. })), "February cannot be read, so every part of it is not recorded");
 }
