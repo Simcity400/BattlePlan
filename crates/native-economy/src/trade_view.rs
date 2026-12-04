@@ -6,7 +6,7 @@ use game_model::resources::DECIMALS;
 use views::common::COUNTRY;
 use views::common::COUNTRIES;
 use views::flow::{Chosen, FlowLook, SHOWN, between, chosen_flow};
-use views::matrix::{MatrixLook, Rank, matrix};
+use views::matrix::{MatrixLook, Ranking, ranked_matrix};
 use views::pairs;
 use views::series::{LABELS, Labels, OPTIONS};
 use views::{Beside, Choose, Family, Options, Population, Program, Read, Side, View};
@@ -22,9 +22,8 @@ pub const NO_COUNTRY: &str = "Choose a country to see its trade by partner and r
 
 const OUT_OF_RANGE: &str = "The recorded trade balance is out of range";
 const UNHELD: &str = "No country holds this tag at this hour.";
-const NO_FACTORIES: &str = "This view reads no factory totals (world.factories) to rank top countries.";
 const FLOW_READS: &[Read] = &[Read { dataset: &TRADE, params: &[] }, LABELS];
-const MATRIX_READS: &[Read] = &[Read { dataset: &TRADE, params: &[] }, LABELS, Read { dataset: &dataset::factories::FACTORIES, params: &[] }];
+const MATRIX_READS: &[Read] = &[Read { dataset: &TRADE, params: &[] }, LABELS];
 const TABLE_OPTIONS: &[views::OptionSpec] = &[COUNTRY];
 
 const FLOW_LOOK: FlowLook = FlowLook {
@@ -48,7 +47,7 @@ const MATRIX_LOOK: MatrixLook = MatrixLook {
     scale: trade_scale,
     unread: TRADE_UNREAD,
     unheld: UNHELD,
-    rank: Some(Rank { by: &dataset::factories::FACTORIES, column: "all.built", none: NO_FACTORIES }),
+    rank: None,
 };
 
 pub(crate) fn chosen_slot(options: &Options, beside: &Beside<'_>, prompt: &str) -> Result<(u64, TextValue), String> {
@@ -185,7 +184,7 @@ pub static FLOW_VIEW: View = View {
 };
 
 fn trade_matrix(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MatrixModel>, String> {
-    matrix(&MATRIX_LOOK, options, state, beside, hour)
+    ranked_matrix(&MATRIX_LOOK, Ranking::Traffic, options, state, beside, hour)
 }
 
 pub static TABLE_VIEW: View = View {
