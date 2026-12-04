@@ -69,13 +69,13 @@ fn matches_filter(filter: &str, state: Option<&str>, key: &str) -> bool {
     }
 }
 
-fn list_label(key: &str) -> Option<&'static str> {
-    if key.contains("/held#") {
-        Some("Held")
-    } else if key.contains("/completed#") {
-        Some("Completed")
+pub const HELD_IN: &str = "Held in";
+
+fn held_in(key: &str) -> Option<&'static str> {
+    if key.contains("/completed#") {
+        Some("The faction’s completed goals")
     } else if key.contains("/cancelled#") {
-        Some("Cancelled")
+        Some("The faction’s cancelled goals")
     } else {
         None
     }
@@ -153,8 +153,8 @@ fn goals(options: &Options, state: &State, _population: &Population, beside: &Be
         {
             tips.push(TipLine::text("Term", term_tv.clone()));
         }
-        if let Some(where_held) = list_label(row.key.as_str()) {
-            tips.push(TipLine::text("List", known_text(where_held)));
+        if let Some(list) = held_in(row.key.as_str()) {
+            tips.push(TipLine::text(HELD_IN, known_text(list)));
         }
         let mut out = b
             .row(row.key.as_str())
@@ -167,16 +167,10 @@ fn goals(options: &Options, state: &State, _population: &Population, beside: &Be
         if !tips.is_empty() {
             out = out.tips(tips);
         }
-        if let Some(col) = desc_col {
-            match t.cell(at, col) {
-                Cell::Text(TextValue::Known(desc)) => {
-                    out = out.tip_note(desc.as_str());
-                }
-                Cell::Text(TextValue::NotRecorded(why)) => {
-                    out = out.tip_note(why.as_str());
-                }
-                _ => {}
-            }
+        if let Some(col) = desc_col
+            && let Cell::Text(TextValue::Known(desc)) = t.cell(at, col)
+        {
+            out = out.tip_note(desc.as_str());
         }
         let _ = out;
     }
@@ -236,7 +230,11 @@ mod tests {
         assert!(full.rows().info(done0).muted, "completed goal is muted");
         assert_eq!(full.rows().info(held0).tip_note.as_deref(), Some("Unite every member under one banner."));
         assert!(full.rows().info(held0).tips.iter().any(|l| &*l.label == "Term"));
-        assert!(full.rows().info(held0).tips.iter().any(|l| &*l.label == "List"));
+        assert!(!full.rows().info(held0).tips.iter().any(|l| &*l.label == super::HELD_IN), "a held goal sits in its faction's slots, so it says no collection");
+        let held_in = full.rows().info(done0).tips.iter().find(|l| &*l.label == super::HELD_IN).map(|l| format!("{:?}", l.figure));
+        assert!(held_in.as_deref().is_some_and(|v| v.contains("The faction’s completed goals")), "a completed goal is held in the faction's completed goals: {held_in:?}");
+        let held1 = full.rows().position(&widget_core::model::RowKey::from(crate::faction_tests::pool_row(EMBER, "held#1").as_str())).unwrap();
+        assert_eq!(full.rows().info(held1).tip_note, None, "a goal with no recorded description has no note, never a sentence about what is missing");
 
         let mut in_prog = country(&tag(2));
         in_prog.push(("status".to_owned(), OptionValue::Choice(Arc::from("in-progress"))));

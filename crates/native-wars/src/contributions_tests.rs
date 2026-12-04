@@ -402,6 +402,9 @@ fn by_measure_shows_facing_sides_war_and_viewpoint_choice_ended_wars_and_as_of()
     let expected = game_model::war_overview::permyriad(i128::from(equipment(4)), i128::from(whole)).unwrap();
     assert_eq!(model.rows.cell(0, value).value().and_then(Value::measured), Some(Fixed::new(i128::from(expected), 4).unwrap()), "a member's share of the whole war's measure");
     assert!(model.spec.0.caption_right.as_deref().is_some_and(|text| text.contains("Realm 0") && text.contains("Realm 2")), "caption_right names both sides' shares: {:?}", model.spec.0.caption_right);
+    let fact = |label: &str| model.rows.columns().iter().position(|c| &*c.label == label).map(|at| model.rows.cell(0, at).value().cloned());
+    assert_eq!(fact("Attackers"), Some(Some(Value::known(Fixed::new(i128::from(equipment(4)), 5).unwrap()))), "the left bar's recorded amount is a hover fact beside its share");
+    assert!(matches!(fact("Defenders"), Some(Some(Value::Known(_)))), "and the right bar's, named by its side");
 
     let casualties = view.options([("measure".to_owned(), OptionValue::Choice(Arc::from("casualties")))]).unwrap();
     let model = project(&casualties, &hours[&40], &dataset::rows::population(&hours[&40]), &b40, 40).unwrap();

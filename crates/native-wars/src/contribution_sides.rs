@@ -52,7 +52,7 @@ fn table_who(member: &MemberRow) -> Who {
     who
 }
 
-fn raw_value(raw: i64, partial: Option<&str>) -> Value {
+pub(crate) fn raw_value(raw: i64, partial: Option<&str>) -> Value {
     match (fixed5(raw), partial) {
         (Value::Known(fixed), Some(why)) => Value::partial(fixed.get(), reason(why), Bound::Partial),
         (Value::Zero, Some(why)) => Value::partial(Fixed::integer(0), reason(why), Bound::Partial),
