@@ -1,9 +1,9 @@
 use dataset::State;
 use views::common::COUNTRY;
 use views::{Beside, Choose, Family, Options, Population, Program, Read, View};
-use widget_core::model::{Cell, Valid};
-use widget_core::{Direction, Format, Value};
-use widget_table::{Figure, Kind, TableBuilder, TableModel, Who};
+use widget_core::model::{Cell, Table, Valid};
+use widget_core::{Direction, Fixed, Format, Text, TextValue, Value};
+use widget_table::{Figure, Kind, TableBuilder, TableModel, TipLine, Who};
 
 use crate::chosen;
 use crate::equipment_view::fraction;
@@ -11,11 +11,18 @@ use crate::training::TRAINING_QUEUE;
 
 const CHOOSE: &str = "Choose a country to see its training queue.";
 const MISSING: &str = "The dataset holds no training queue";
+const PARALLEL: &str = "Parallel divisions in training";
+const WAVES: &str = "Serial waves remaining";
+const CONTINUOUS: &str = "Continuous";
+const PRIORITY: &str = "Equipment priority";
+const EXILE: &str = "Government in exile";
+const CLOSED: &str = "Closed";
+const YES: &str = "Yes";
 
 pub fn queue(options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, String> {
     let tag = chosen::tag(options, CHOOSE)?;
     let t = &state.table;
-    let c: Vec<usize> = ["country", "parent", "name", "counter", "divisions", "training", "equipment", "manpower", "needed", "priority", "ordinal"].iter().map(|key| t.column(key).ok_or_else(|| MISSING.to_owned())).collect::<Result<_, _>>()?;
+    let c: Vec<usize> = ["country", "parent", "name", "counter", "divisions", "training", "equipment", "manpower", "needed", "priority", "ordinal", "waves", "closed", "exile"].iter().map(|key| t.column(key).ok_or_else(|| MISSING.to_owned())).collect::<Result<_, _>>()?;
     let chosen_rows = chosen::rows(t, c[0], tag)?;
     let parent_of = |row: usize| chosen::text(t, row, c[1]).text().map(|p| p.as_str().to_owned());
     let place = |row: usize| (chosen::number(t, row, c[10]).is_none(), chosen::number(t, row, c[10]), t.rows()[row].key.as_str().to_owned());
@@ -34,7 +41,7 @@ pub fn queue(options: &Options, state: &State, population: &Population, hour: i3
     let training = b.figure("training", "Training", Format::Progress).absent(chosen::absent()).bars().id();
     let equipment = b.figure("equipment", "Equipment", Format::Progress).absent(chosen::absent()).bars().id();
     let manpower = b.figure_as("manpower", "Manpower", Format::Integer, Kind::OutOf).absent(chosen::absent()).id();
-    let priority = b.text("priority", "Priority").id();
+    let priority = b.text("priority", "Priority").hidden().id();
     b.sort(training, Direction::Descending);
     if let Some(why) = chosen::withheld(population, "training order") {
         b.warn(&why);
@@ -62,7 +69,8 @@ pub fn queue(options: &Options, state: &State, population: &Population, hour: i3
         let equip_bar = progress_bar(chosen::value(t, row, c[6]));
         let men = Figure::of(chosen::value(t, row, c[7])).out_of(chosen::value(t, row, c[8]));
         let prio = chosen::text(t, row, c[9]);
-        let mut r = b.row(t.rows()[row].key.as_str()).who(who, name).figure(training, train_bar).figure(equipment, equip_bar).figure(manpower, men).text(priority, prio);
+        let tips = if parent.is_none() { order_tips(t, row, &c, &prio) } else { Vec::new() };
+        let mut r = b.row(t.rows()[row].key.as_str()).who(who, name).figure(training, train_bar).figure(equipment, equip_bar).figure(manpower, men).text(priority, prio).tips(tips);
         match parent {
             Some(parent) => r = r.parent(&parent),
             None if first => {
@@ -74,6 +82,22 @@ pub fn queue(options: &Options, state: &State, population: &Population, hour: i3
         r.country(tag);
     }
     b.build().map_err(|e| e.to_string())
+}
+
+fn order_tips(t: &Table, row: usize, c: &[usize], priority: &TextValue) -> Vec<TipLine> {
+    let mut tips = vec![TipLine::value(PARALLEL, chosen::value(t, row, c[4]), Format::Integer).divider()];
+    tips.push(match chosen::value(t, row, c[11]) {
+        waves if waves.measured().is_some_and(Fixed::is_negative) => TipLine::text(WAVES, Text::new(CONTINUOUS).map_or_else(|_| TextValue::NotRecorded(chosen::absent()), TextValue::Known)),
+        waves => TipLine::value(WAVES, waves, Format::Integer),
+    });
+    tips.push(TipLine::text(PRIORITY, priority.clone()));
+    if let Cell::Text(exile) = t.cell(row, c[13]) {
+        tips.push(TipLine::text(EXILE, exile.clone()));
+    }
+    if chosen::number(t, row, c[12]).is_some_and(|closed| closed != 0) {
+        tips.push(TipLine::text(CLOSED, Text::new(YES).map_or_else(|_| TextValue::NotRecorded(chosen::absent()), TextValue::Known)));
+    }
+    tips
 }
 
 fn program(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {

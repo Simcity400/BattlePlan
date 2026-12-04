@@ -527,7 +527,8 @@ fn training_campaign() -> Campaign {
         icon500.subunits = vec![unit(7, 2)];
         snapshot(s, TableId::DivisionTemplateIcons, &[icon500]);
         let order = |handle: u64, country: u32, template: u64, ordinal: u32, priority: u32| DeploymentConveyorRow { handle, country, template, ordinal, amount: 1, priority, ..Default::default() };
-        snapshot(s, TableId::DeploymentConveyors, &[order(9001, KRR, 500, 1, 2), order(9002, SECOND_LINK, 501, 0, 0), order(9003, MNN, 501, 0, 1), order(9004, 999, 500, 2, 1)]);
+        let endless = DeploymentConveyorRow { amount: -1, closed: 1, exile_country: Some(MNN), ..order(9002, SECOND_LINK, 501, 0, 0) };
+        snapshot(s, TableId::DeploymentConveyors, &[order(9001, KRR, 500, 1, 2), endless, order(9003, MNN, 501, 0, 1), order(9004, 999, 500, 2, 1)]);
         if h != NO_LINES {
             let line = |handle: u64, conveyor: u64, ordinal: u32, training: i64, max: i64, name: &[u8], scripted: u8| DeploymentLineRow {
                 handle,
@@ -583,6 +584,10 @@ fn the_training_queue_lists_each_order_with_the_divisions_training_under_it() {
     assert_eq!(value(cell(h1, "o9001", "manpower")), &whole(1_500), "an order's manpower is its divisions' added");
     assert_eq!(value(cell(h1, "o9001", "needed")), &whole(500));
     assert_eq!(value(cell(h1, "o9001", "ordinal")), &whole(1));
+    assert_eq!((value(cell(h1, "o9001", "waves")), value(cell(h1, "o9001", "closed"))), (&whole(1), &Value::Zero), "an order's remaining waves and whether it is closed, as recorded");
+    assert!(matches!(cell(h1, "o9001", "exile"), Cell::Empty), "an order for no government in exile names none");
+    assert_eq!((value(cell(h1, "o9002", "waves")), value(cell(h1, "o9002", "closed"))), (&whole(-1), &whole(1)), "a repeating order keeps its recorded negative amount");
+    assert_eq!(text(cell(h1, "o9002", "exile")).as_deref(), Some("MNN"), "the government in exile is named by its country's tag");
     assert_eq!(text(cell(h1, "o9001/l1", "parent")).as_deref(), Some("o9001"));
     assert_eq!(text(cell(h1, "o9001/l1", "name")).as_deref(), Some("1st Zorr Foot"), "a generated division name is resolved from its template's name group");
     assert_eq!(text(cell(h1, "o9001/l2", "name")).as_deref(), Some("Iron Wolves"), "a division's own name is shown");
@@ -622,6 +627,15 @@ fn the_training_queue_table_shows_each_order_with_its_divisions_beneath() {
     let model = program(view)(&chosen(view, "KRR"), h1, &h1.population, &views::Beside::NONE, 1).unwrap();
     let keys: Vec<&str> = model.columns().iter().map(|c| &*c.key).collect();
     assert_eq!(keys[1..], ["division", "training", "equipment", "manpower", "priority"]);
+    let priority_look = &model.spec().looks[model.column("priority").unwrap()];
+    assert!(priority_look.hidden, "the priority is offered as a column but hidden by default, as the old table kept it in the row's hover");
+    let tips = |row: usize| model.rows().info(row).tips.iter().map(|t| (t.label.to_string(), t.figure.clone())).collect::<Vec<_>>();
+    let endless = tips(0);
+    let labels: Vec<&str> = endless.iter().map(|(l, _)| l.as_str()).collect();
+    assert_eq!(labels, ["Parallel divisions in training", "Serial waves remaining", "Equipment priority", "Government in exile", "Closed"], "an order's hover reads its divisions, waves, priority, exile and closed state");
+    assert!(matches!(&endless[1].1, widget_table::TipFigure::Text(TextValue::Known(t)) if t.as_str() == "Continuous"), "a repeating order trains continuously: {:?}", endless[1].1);
+    assert_eq!(tips(2).len(), 3, "an open order for no exile names neither");
+    assert!(tips(3).is_empty(), "a division's row carries no order details");
     let rows: Vec<&str> = (0..model.len()).map(|row| model.rows().key(row).as_str()).collect();
     assert_eq!(rows, ["o9002", "o9002/l3", "o9001", "o9001/l1", "o9001/l2"], "orders in queue order, each with its divisions beneath");
     assert!(model.rows().info(0).open, "the first order is open");
@@ -645,5 +659,5 @@ fn the_training_queue_is_a_function_of_the_recording_and_pinned() {
     bake::carried::check_dataset(&campaign, registration, &instance, &[3, 10]).unwrap();
     bake::shapes::property(&campaign, registration, &instance, 16).unwrap();
     bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[3, 10], 2, "7362 bytes ff4987ea18dc10d092e0f67b0010812607e48228cdac015ee344aace1068a40c");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[3, 10], 3, "8028 bytes 2559080abcc0a3274947f223bee2d975c80dbdab961672d328caafcad68dcc90");
 }
