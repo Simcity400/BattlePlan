@@ -213,6 +213,7 @@ fn every_sendable_event() -> Vec<AppEvent> {
             PagesEvent::BeginRename(page.clone()),
             PagesEvent::MovePage(page.clone(), Shift::Up),
             PagesEvent::MovePage(page.clone(), Shift::Down),
+            PagesEvent::MovePage(page.clone(), Shift::To(0)),
             PagesEvent::DeletePage(page),
             PagesEvent::ResetPages,
             PagesEvent::ChooseLayout(LayoutId(2)),

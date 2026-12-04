@@ -312,6 +312,10 @@ impl Map {
         self.showing().is_some_and(|held| held.same_history(next))
     }
 
+    pub(crate) fn keep_place(&mut self, place: Place) {
+        self.kept.place = Some(place);
+    }
+
     pub(crate) fn set_aircraft(&mut self, aircraft: Option<String>) {
         let camera = match &mut self.state {
             MapView::Closed { camera, .. } | MapView::Creating { camera, .. } | MapView::Ready { camera, .. } | MapView::Failed { camera, .. } => camera,

@@ -43,7 +43,6 @@ pub struct FailureDetail {
 pub const SCANNING: &str = crate::missing::BUSY;
 pub const EMPTY_FOLDER: &str = "No recordings in this folder yet.";
 pub const READ_AGAIN: &str = "Read the folder again";
-pub const OPEN_ALREADY: &str = "open";
 pub const HISTORY: &str = "Campaign history";
 pub const GOES_ON_FROM: &str = "Goes on from";
 pub const AS_RECORDED: &str = "As the recording decides";
@@ -64,6 +63,9 @@ pub const RECORDED_WITH: &str = "Recorded with";
 pub const OLDER_RECORDING: &str = "Older recording";
 pub const OPEN_FOLDER_SETTINGS: &str = "Open folder settings";
 pub const SETUP_NOTE: &str = "Choose your game folders to see flags and art";
+pub const CLEAR_SEARCH: &str = "Clear search";
+pub const SHOW_MORE: &str = "Show more";
+pub const OPEN_RECORDING: &str = "Open a recording…";
 
 pub fn no_match(query: &str) -> String {
     format!("No recordings match “{query}”.")
@@ -128,6 +130,7 @@ pub enum Act {
     RetryBake,
     RetryCountries,
     PickFolder(crate::settings_page::Folder),
+    PickRecording,
     DetectFolders,
     PickTheme,
     PickImage,
@@ -1176,12 +1179,33 @@ fn sidebar(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, search: &mut String,
         }
     }
     ui.add_space(c.sidebar_pad);
-    nav_group(ui, kit, CAMPAIGNS, None, None);
+    if nav_group(ui, kit, CAMPAIGNS, None, Some(OPEN_RECORDING)).added {
+        acts.push(Act::PickRecording);
+    }
     crate::library_controls::edit_line(ui, kit, app, acts);
-    let entered = search_row(ui, kit, search);
-    campaigns(ui, kit, app, shown.header, shown.recording, acts);
+    let (entered, field) = search_row(ui, kit, search);
+    let shelf_id = egui::Id::new("library shelf");
+    let shelf = ui.data(|data| data.get_temp::<usize>(shelf_id)).unwrap_or(app_state::library::FIRST_SHELF);
+    let mut found = find_campaigns(app, search, shelf);
+    if let Some(sole) = &found.sole {
+        ui.ctx().accesskit_node_builder(field, |node| {
+            node.set_description(sole.spoken());
+            node.set_keyboard_shortcut("Enter");
+        });
+    }
+    if entered && let Some(sole) = found.sole.take() {
+        acts.push(Act::app(match sole.enter {
+            app_state::library::Enter::Show(role) => AppEvent::Show(role),
+            app_state::library::Enter::Open(path) => AppEvent::Open(path),
+        }));
+        search.clear();
+        found = find_campaigns(app, search, shelf);
+    }
+    campaigns(ui, kit, app, &found.open, shown.header, shown.recording, acts);
     ui.add_space(c.sidebar_pad);
-    library(ui, kit, app, search, entered, acts);
+    if library(ui, kit, app, search, &found, acts) {
+        ui.data_mut(|data| data.insert_temp(shelf_id, shelf + app_state::library::MORE_SHELF));
+    }
     crate::library_controls::menus(ui.ctx(), kit, app, shown.header.map_or(&[][..], |header| &header.list), shown.country_flags, acts);
     let rest = (ui.min_rect().bottom() - below).max(0.0);
     if ui.data(|data| data.get_temp::<f32>(rest_id)).is_none_or(|was| (was - rest).abs() >= 1.0) {
@@ -1204,9 +1228,16 @@ fn pages(ui: &mut egui::Ui, kit: &Kit, app: &App, rest: Option<f32>, acts: &mut 
     let most = pages_room(ui.available_height(), rest, kit.c.nav_pages_height_ratio, kit.c.nav_row_height);
     egui::ScrollArea::vertical().id_salt("sidebar pages").max_height(most).auto_shrink([false, true]).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
-        for page in &document.pages {
+        let mut rows = Vec::with_capacity(document.pages.len());
+        let mut lifted = None;
+        for (at, page) in document.pages.iter().enumerate() {
             let on = app.location() == Location::Analytics && document.shown == page.id;
             let row = nav_row(ui, kit, crate::catalogue::page_icon(&page.id), &page.label, on);
+            let drag = ui.interact(row.rect, row.id.with("drag"), egui::Sense::drag());
+            if drag.dragged() || drag.drag_stopped() {
+                lifted = Some((at, drag.drag_stopped()));
+            }
+            rows.push(row.rect);
             if on && ctx.data_mut(|data| data.get_temp::<PageId>(menu.with("shown")).as_ref() != Some(&page.id)) {
                 ctx.data_mut(|data| data.insert_temp(menu.with("shown"), page.id.clone()));
                 row.scroll_to_me_animation(None, egui::style::ScrollAnimation::none());
@@ -1249,6 +1280,16 @@ fn pages(ui: &mut egui::Ui, kit: &Kit, app: &App, rest: Option<f32>, acts: &mut 
                 kit_ui::popover_open(&ctx, menu, Some(row.id));
             }
         }
+        if let (Some((from, dropped)), Some(pointer), Some(last)) = (lifted, ctx.pointer_interact_pos(), rows.last()) {
+            let gap = rows.iter().filter(|rect| rect.center().y < pointer.y).count();
+            let to = if gap > from { gap - 1 } else { gap };
+            if dropped && to != from {
+                acts.push(Act::app(AppEvent::Pages(PagesEvent::MovePage(document.pages[from].id.clone(), Shift::To(to)))));
+            } else if to != from {
+                let y = rows.get(gap).map_or(last.bottom(), |rect| rect.top());
+                ui.painter().hline(last.x_range(), y, egui::Stroke::new(kit.c.focus_stroke, kit.ink(kit.c.focus_line)));
+            }
+        }
     });
     if kit_ui::popover_is_open(&ctx, menu)
         && let Some((page, anchor)) = ctx.data(|data| data.get_temp::<(PageId, egui::Rect)>(menu.with("page")))
@@ -1257,11 +1298,38 @@ fn pages(ui: &mut egui::Ui, kit: &Kit, app: &App, rest: Option<f32>, acts: &mut 
     }
 }
 
-fn search_row(ui: &mut egui::Ui, kit: &Kit, search: &mut String) -> bool {
+fn library_folder(app: &App) -> Option<&std::path::Path> {
+    match app.library().state() {
+        Listing::NoFolder => None,
+        Listing::Reading { folder, .. } | Listing::Listed { folder, .. } | Listing::Failed { folder, .. } => Some(folder),
+    }
+}
+
+fn campaign_name(app: &App, slot: &app_state::session::Slot) -> String {
+    let name = slot.path().and_then(|path| path.file_stem()).map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
+    match slot.state() {
+        Campaign::Open { recording, .. } => app.notes().value().of(&recording.id).and_then(|notes| notes.name.clone()).unwrap_or(name),
+        _ => name,
+    }
+}
+
+fn find_campaigns(app: &App, search: &str, shelf: usize) -> app_state::library::Found {
+    let names: Vec<_> = app.campaigns().roles().map(|(role, slot)| (role, campaign_name(app, slot), slot.path().map(std::path::PathBuf::as_path))).collect();
+    let open: Vec<_> = names.iter().map(|(role, name, path)| (*role, name.as_str(), *path)).collect();
+    let entries = app.library().entries();
+    let labels = entry_labels(entries, library_folder(app));
+    let library: Vec<_> = labels.iter().map(String::as_str).zip(entries.iter().map(|entry| entry.path.as_path())).collect();
+    app_state::library::find(search, &open, &library, app.library().read_once(), shelf)
+}
+
+fn search_row(ui: &mut egui::Ui, kit: &Kit, search: &mut String) -> (bool, egui::Id) {
     let c = &kit.c;
     let (rect, row) = ui.allocate_exact_size(egui::vec2(ui.available_width(), c.nav_row_height), egui::Sense::click());
     let id = search_id();
     let focused = ui.memory(|memory| memory.has_focus(id));
+    if focused && !search.is_empty() && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        search.clear();
+    }
     let radius = kit.radius(c.control_radius);
     if row.hovered() || focused {
         ui.painter().rect_filled(rect, radius, kit.ink(c.row_hover_band));
@@ -1273,12 +1341,30 @@ fn search_row(ui: &mut egui::Ui, kit: &Kit, search: &mut String) -> bool {
         let key = ui.painter().layout_no_wrap(SEARCH_KEY.to_owned(), kit.font(c.nav_detail_font), kit.ink(c.quiet_ink));
         ui.painter().galley(egui::Align2::CENTER_CENTER.anchor_size(kbd.center(), key.size()).min, key, kit.ink(c.quiet_ink));
     }
+    let mut cleared = false;
+    if !search.is_empty() {
+        let clear = ui.interact(kbd, id.with("clear"), egui::Sense::click());
+        clear.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, CLEAR_SEARCH));
+        if clear.hovered() {
+            ui.painter().rect_filled(kbd, kit.radius(c.chip_radius), kit.ink(c.row_hover_band));
+        }
+        crate::icons::paint(ui.painter(), egui::Rect::from_center_size(kbd.center(), egui::Vec2::splat(c.nav_action_glyph_size)), crate::icons::Icon::Close, kit.ink(if clear.hovered() { c.row_ink } else { c.quiet_ink }));
+        if clear.has_focus() {
+            focus_inset(ui, kit, kbd, kit.radius(c.chip_radius));
+        }
+        if clear.clicked() {
+            search.clear();
+            cleared = true;
+        }
+    }
+    let holds_query = !search.is_empty();
     let x = rect.left() + c.nav_row_pad_x + c.nav_icon_size + c.nav_row_gap;
     let field_rect = egui::Rect::from_min_max(egui::pos2(x, rect.top()), egui::pos2(kbd.left() - kit.space(SpaceRole::Xs), rect.bottom()));
     let field = ui.put(
         field_rect,
         egui::TextEdit::singleline(search)
             .id(id)
+            .event_filter(egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, escape: holds_query, ..egui::EventFilter::default() })
             .frame(egui::Frame::NONE)
             .hint_text(kit.text(SEARCH, c.nav_font, c.quiet_ink))
             .font(kit.font(c.nav_font))
@@ -1287,19 +1373,19 @@ fn search_row(ui: &mut egui::Ui, kit: &Kit, search: &mut String) -> bool {
             .desired_width(field_rect.width()),
     );
     field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, SEARCH));
-    if row.clicked() {
+    if row.clicked() || cleared {
         field.request_focus();
     }
     if field.has_focus() {
         focus_inset(ui, kit, rect, radius);
     }
-    field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter))
+    (field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)), field.id)
 }
 
-fn campaigns(ui: &mut egui::Ui, kit: &Kit, app: &App, header: Option<&HeaderShown>, reader: Option<&crate::io::Reader>, acts: &mut Vec<Act>) {
+fn campaigns(ui: &mut egui::Ui, kit: &Kit, app: &App, found: &[app_state::session::Role], header: Option<&HeaderShown>, reader: Option<&crate::io::Reader>, acts: &mut Vec<Act>) {
     let shown = app.campaigns().shown_role();
     let several = app.campaigns().roles().count() > 1;
-    for (role, slot) in app.campaigns().roles() {
+    for (role, slot) in found.iter().filter_map(|role| app.campaigns().slot(*role).map(|slot| (*role, slot))) {
         let name = slot.path().and_then(|path| path.file_stem()).map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
         let folder = slot.path().and_then(|path| path.parent()).and_then(|parent| parent.file_name()).map(|name| name.to_string_lossy().into_owned());
         let label = match slot.state() {
@@ -1371,7 +1457,7 @@ fn campaigns(ui: &mut egui::Ui, kit: &Kit, app: &App, header: Option<&HeaderShow
     }
 }
 
-fn library(ui: &mut egui::Ui, kit: &Kit, app: &App, search: &str, entered: bool, acts: &mut Vec<Act>) {
+fn library(ui: &mut egui::Ui, kit: &Kit, app: &App, search: &str, found: &app_state::library::Found, acts: &mut Vec<Act>) -> bool {
     let c = &kit.c;
     let library = app.library();
     let (entries, problem, folder) = match library.state() {
@@ -1381,19 +1467,18 @@ fn library(ui: &mut egui::Ui, kit: &Kit, app: &App, search: &str, entered: bool,
         Listing::Failed { entries, why, folder } => (entries.as_slice(), Some(why.clone()), Some(folder)),
     };
     let open = app.settings().value().sidebar.library_open;
-    let heading = if entries.is_empty() { LIBRARY.to_owned() } else { format!("{LIBRARY} {}", entries.len()) };
-    if nav_group(ui, kit, &heading, Some(open), None).toggled {
-        acts.push(changed_settings(app, |settings| settings.sidebar.library_open = !open));
+    if !found.searching {
+        let unopened = entries.iter().filter(|entry| app.campaigns().holding(&entry.path).is_none()).count();
+        let heading = if unopened == 0 { LIBRARY.to_owned() } else { format!("{LIBRARY} {unopened}") };
+        if nav_group(ui, kit, &heading, Some(open), None).toggled {
+            acts.push(changed_settings(app, |settings| settings.sidebar.library_open = !open));
+        }
+        if !open {
+            return false;
+        }
     }
-    let query = search.trim().to_lowercase();
     let labels = entry_labels(entries, folder.map(std::path::PathBuf::as_path));
-    let matching: Vec<_> = entries.iter().zip(&labels).filter(|(_, label)| query.is_empty() || label.to_lowercase().contains(&query)).collect();
-    if entered && let [(only, _)] = matching.as_slice() {
-        acts.push(Act::app(AppEvent::Open(only.path.clone())));
-    }
-    if !open {
-        return;
-    }
+    let matching: Vec<_> = found.library.iter().filter_map(|at| entries.get(*at).zip(labels.get(*at))).collect();
     let quiet = |ui: &mut egui::Ui, text: String| {
         egui::Frame::new().inner_margin(Kit::margin(c.nav_row_pad_x, kit.space(SpaceRole::Xs))).show(ui, |ui| ui.label(kit.text(text, c.nav_detail_font, c.quiet_ink)));
     };
@@ -1409,7 +1494,7 @@ fn library(ui: &mut egui::Ui, kit: &Kit, app: &App, search: &str, entered: bool,
     if !troubled {
         if entries.is_empty() && library.unread().is_empty() {
             quiet(ui, EMPTY_FOLDER.to_owned());
-        } else if matching.is_empty() && !query.is_empty() {
+        } else if found.searching && found.open.is_empty() && matching.is_empty() {
             quiet(ui, no_match(search.trim()));
         }
     }
@@ -1429,15 +1514,12 @@ fn library(ui: &mut egui::Ui, kit: &Kit, app: &App, search: &str, entered: bool,
     egui::ScrollArea::vertical().id_salt("library").auto_shrink([false, true]).show_rows(ui, c.campaign_row_height, matching.len(), |ui, range| {
         ui.spacing_mut().item_spacing.y = 0.0;
         for (entry, label) in &matching[range] {
-            let holder = app.campaigns().holding(&entry.path);
-            let current = holder.is_some() && holder == app.campaigns().shown_role();
-            let text = if holder.is_some() && !current { format!("{label} · {OPEN_ALREADY}") } else { (*label).clone() };
             let folder = entry.path.parent().and_then(|parent| parent.file_name()).map(|name| name.to_string_lossy().into_owned());
             if crate::library_controls::renaming(ui.ctx(), &entry.path) {
                 crate::library_controls::rename_field(ui, kit, acts);
                 continue;
             }
-            let row = Two { lead: Lead::Icon(crate::icons::Icon::File), title: &text, spoken: None, detail: folder.as_deref(), current, dot: false, action: None };
+            let row = Two { lead: Lead::Icon(crate::icons::Icon::File), title: label, spoken: None, detail: folder.as_deref(), current: false, dot: false, action: None };
             let (response, _) = two_line_row(ui, kit, &row);
             let edit_row = crate::library_controls::Row {
                 path: entry.path.clone(),
@@ -1445,7 +1527,7 @@ fn library(ui: &mut egui::Ui, kit: &Kit, app: &App, search: &str, entered: bool,
                 recording: Some(entry.id.clone()).filter(|recording| !recording.0.is_empty()),
                 role: None,
                 failed: false,
-                opening: holder.is_some_and(|role| app.campaigns().slot(role).is_some_and(|slot| matches!(slot.state(), Campaign::Opening { .. }))),
+                opening: false,
                 open: false,
                 shown: false,
                 flagged: false,
@@ -1456,6 +1538,7 @@ fn library(ui: &mut egui::Ui, kit: &Kit, app: &App, search: &str, entered: bool,
             }
         }
     });
+    found.more && egui::Frame::new().inner_margin(Kit::margin(c.nav_row_pad_x, kit.space(SpaceRole::Xs))).show(ui, |ui| kit_ui::button(ui, kit, Kind::Quiet, Size::Small, SHOW_MORE).clicked()).inner
 }
 
 pub fn shown_campaign(name: &str) -> String {
@@ -2096,6 +2179,7 @@ pub fn detail_groups(notices: &[Notice]) -> Vec<(&'static str, Vec<String>)> {
             Notice::MapOnly { omits } => (MAP_AND_BATTLES_ONLY, omits.clone()),
             Notice::Mods { detail } => (MODS, detail.clone()),
             Notice::ArtMissing { detail } => (ART, detail.clone()),
+            Notice::EventLoss { .. } => continue,
         };
         match groups.iter_mut().find(|(held, _)| *held == title) {
             Some((_, lines)) if lines.contains(&line) => {}
@@ -2341,7 +2425,9 @@ fn page(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
         Campaign::Failed { why, .. } => Some(why.as_str()),
         _ => None,
     });
-    let no_library_action = matches!(app.library().state(), Listing::NoFolder).then_some((Some(crate::icons::Icon::Folder), CHOOSE_LIBRARY));
+    let no_folder = matches!(app.library().state(), Listing::NoFolder);
+    let no_library_action = Some(if no_folder { (Some(crate::icons::Icon::Folder), CHOOSE_LIBRARY) } else { (Some(crate::icons::Icon::File), OPEN_RECORDING) });
+    let no_campaign_act = if no_folder { Act::PickFolder(crate::settings_page::Folder::Recordings) } else { Act::PickRecording };
     if let (Some(why), Location::Map | Location::Analytics) = (failed, app.location()) {
         if kit_ui::empty_state(
             ui,
@@ -2409,7 +2495,7 @@ fn page(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
                     egui::Id::new("empty map no campaign"),
                     kit_ui::EmptyState { icon: crate::icons::Icon::Map, title: NO_CAMPAIGN, detail: NO_CAMPAIGN_DETAIL, action: no_library_action, error: false, dashed: false },
                 ) {
-                    acts.push(Act::PickFolder(crate::settings_page::Folder::Recordings));
+                    acts.push(no_campaign_act);
                 }
             }
             _ => {
@@ -2437,7 +2523,7 @@ fn page(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
                 egui::Id::new("empty analytics no campaign"),
                 kit_ui::EmptyState { icon: crate::icons::Icon::Grid, title: NO_CAMPAIGN, detail: NO_CAMPAIGN_DETAIL, action: no_library_action, error: false, dashed: false },
             ) {
-                acts.push(Act::PickFolder(crate::settings_page::Folder::Recordings));
+                acts.push(no_campaign_act);
             }
         }
         Location::Analytics => {}
@@ -2599,6 +2685,174 @@ mod tests {
         frame(vec![egui::Event::PointerMoved(at), press(true)]);
         let (_, acts) = frame(vec![press(false)]);
         assert!(acts.contains(&Act::app(AppEvent::Go(Location::Settings(app_state::app::Section::Folders)))), "the note opens Settings › Folders: {acts:?}");
+    }
+
+    fn listed_app(open: &[&str], library: &[&str]) -> App {
+        use app_state::library::{Entry, LibraryEffect};
+        use app_state::session::{CampaignEffect, Recording, RecordingId};
+        let mut settings = app_state::settings::Settings::default();
+        settings.folders.recordings = Some(std::path::PathBuf::from("/recordings"));
+        let (mut app, effects) = App::new(app_state::app::Start {
+            catalogue: crate::catalogue::build(),
+            pages: app_state::notice::Restored::Missing,
+            settings: app_state::notice::Restored::Read(settings),
+            notes: app_state::notice::Restored::Missing,
+            updates_off: None,
+            content_ready: true,
+            launch: None,
+            session: app_state::settings::Folders::default(),
+            set_aside: app_state::settings::Folders::default(),
+            built_in_themes: vec![app_state::settings::DEFAULT_THEME.to_owned()],
+            paths: app_state::settings::PathSyntax::Unix,
+            grid: app_state::layout::GridMetrics { row: 16.0, gap: 8.0 },
+        });
+        let token = effects.iter().find_map(|effect| match effect {
+            app_state::app::AppEffect::Library(LibraryEffect::List { token, .. }) => Some(*token),
+            _ => None,
+        });
+        let at = |name: &str| std::path::PathBuf::from(format!("/recordings/{name}.battleplan"));
+        let entries = library.iter().map(|name| Entry { id: RecordingId(format!("id-{name}")), path: at(name), name: (*name).to_owned(), unread: None }).collect();
+        assert!(app.step(AppEvent::Library(LibraryEvent::Listed { token: token.expect("the folder is read at start"), entries })).applied());
+        for name in open {
+            let effects = app.step(AppEvent::Open(at(name))).effects();
+            let (role, token) = effects
+                .iter()
+                .find_map(|effect| match effect {
+                    app_state::app::AppEffect::Campaign(role, CampaignEffect::Open { token, .. }) => Some((*role, *token)),
+                    _ => None,
+                })
+                .expect("an open request");
+            let branch = Branch { id: 0, extent: playback_clock::Extent { first: 0, last: 10 }, gaps: Vec::new(), fork: None, joins: Vec::new(), main: true };
+            let recording = Recording { id: RecordingId(format!("id-{name}")), revision: String::new(), path: at(name), name: (*name).to_owned(), player_slot: None, branches: vec![branch], notices: Vec::new() };
+            assert!(app.step(AppEvent::Campaign(role, CampaignEvent::Opened { token, recording })).applied());
+        }
+        app
+    }
+
+    #[test]
+    fn one_campaign_search_filters_both_lists_clears_and_enter_takes_the_sole_match() {
+        let (styled, ctx) = crate::popovers::tests::kit_and_context();
+        let kit = Kit::new(&styled.tokens, &styled.styles, true);
+        let runs: Vec<String> = (0..12).map(|at| format!("run {at:02}")).collect();
+        let mut library = vec!["alpha", "bravo", "charlie"];
+        library.extend(runs.iter().map(String::as_str));
+        let app = listed_app(&["charlie"], &library);
+        let (empty, unavailable, refused) = (BTreeMap::new(), BTreeMap::new(), crate::settings_page::DraftRefused::default());
+        let (game, mods) = (crate::map_settings::GameSettings::default(), crate::map_mods::Mods::default());
+        let shown = empty_shown(&app, &empty, &unavailable, &refused, crate::map_gear::Inputs { game: &game, countries: &[], mods: &mods });
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(260.0, 2400.0));
+        type Node = (String, Option<String>, Option<egui::Pos2>);
+        let frame = |search: &mut String, events: Vec<egui::Event>| -> (Vec<Node>, Vec<Act>) {
+            let mut acts = Vec::new();
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| sidebar(ui, &kit, &shown, search, &mut acts));
+            out.textures_delta.clear();
+            let nodes = out
+                .platform_output
+                .accesskit_update
+                .map(|update| {
+                    update
+                        .nodes
+                        .iter()
+                        .filter_map(|(_, node)| node.label().or(node.value()).map(|label| (label.to_owned(), node.description().map(str::to_owned), node.bounds().map(|at| egui::pos2(((at.x0 + at.x1) / 2.0) as f32, ((at.y0 + at.y1) / 2.0) as f32)))))
+                        .collect()
+                })
+                .unwrap_or_default();
+            (nodes, acts)
+        };
+        let has = |nodes: &[Node], label: &str| nodes.iter().any(|(at, ..)| at == label);
+        let mut search = String::new();
+        frame(&mut search, Vec::new());
+        let (all, _) = frame(&mut search, Vec::new());
+        assert!(has(&all, &shown_campaign("charlie")), "the open campaign is listed: {all:?}");
+        assert!(has(&all, "alpha") && has(&all, "bravo") && !has(&all, "charlie"), "the library lists only recordings not open: {all:?}");
+        assert!(has(&all, &format!("Collapse {LIBRARY} 14")), "its heading counts them");
+        assert!(has(&all, "run 07") && !has(&all, "run 08") && has(&all, SHOW_MORE), "ten first, then Show more: {all:?}");
+        let more = all.iter().find(|(label, ..)| label == SHOW_MORE).and_then(|(.., at)| *at).expect("Show more is drawn");
+        let click = |at: egui::Pos2, pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        frame(&mut search, vec![egui::Event::PointerMoved(more), click(more, true)]);
+        frame(&mut search, vec![click(more, false)]);
+        let (shelf, _) = frame(&mut search, Vec::new());
+        assert!(has(&shelf, "run 11") && !has(&shelf, SHOW_MORE), "Show more lists the rest: {shelf:?}");
+
+        search.push_str("char");
+        frame(&mut search, Vec::new());
+        let (char_found, _) = frame(&mut search, Vec::new());
+        assert!(has(&char_found, &shown_campaign("charlie")) && !has(&char_found, "alpha") && !has(&char_found, "bravo"), "one query filters both lists: {char_found:?}");
+        let field = char_found.iter().find(|(label, ..)| label == SEARCH).expect("the search field");
+        assert_eq!(field.1.as_deref(), Some("Press Enter to show charlie."), "the sole match is said on the field");
+        let clear = char_found.iter().find(|(label, ..)| label == CLEAR_SEARCH).and_then(|(.., at)| *at).expect("a filled search offers Clear search");
+        frame(&mut search, vec![egui::Event::PointerMoved(clear), click(clear, true)]);
+        frame(&mut search, vec![click(clear, false)]);
+        assert!(search.is_empty(), "Clear search empties the field");
+        assert!(ctx.memory(|memory| memory.has_focus(search_id())), "and gives it the keyboard");
+
+        search.push_str("zz");
+        frame(&mut search, Vec::new());
+        let (none, _) = frame(&mut search, Vec::new());
+        assert!(has(&none, &no_match("zz")), "nothing found says so: {none:?}");
+        frame(&mut search, vec![egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }]);
+        assert!(search.is_empty(), "Escape clears a filled search");
+
+        search.push_str("alp");
+        ctx.memory_mut(|memory| memory.request_focus(search_id()));
+        frame(&mut search, Vec::new());
+        let (_, acts) = frame(&mut search, vec![egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }]);
+        assert!(acts.contains(&Act::app(AppEvent::Open(std::path::PathBuf::from("/recordings/alpha.battleplan")))), "Enter opens the sole unopened match: {acts:?}");
+        assert!(search.is_empty(), "and empties the search");
+    }
+
+    #[test]
+    fn a_page_row_dragged_below_another_moves_the_page_there() {
+        let (styled, ctx) = crate::popovers::tests::kit_and_context();
+        let kit = Kit::new(&styled.tokens, &styled.styles, true);
+        let app = test_app(232);
+        let labels: Vec<String> = app.pages().document().pages.iter().map(|page| page.label.clone()).collect();
+        assert!(labels.len() >= 3, "the default pages: {labels:?}");
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(232.0, 1200.0));
+        let frame = |events: Vec<egui::Event>| {
+            let mut acts = Vec::new();
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| pages(ui, &kit, &app, None, &mut acts));
+            out.textures_delta.clear();
+            let centre = |label: &str| {
+                out.platform_output.accesskit_update.as_ref().and_then(|update| update.nodes.iter().find(|(_, node)| node.label() == Some(label)).and_then(|(_, node)| node.bounds())).map(|at| egui::pos2(((at.x0 + at.x1) / 2.0) as f32, ((at.y0 + at.y1) / 2.0) as f32))
+            };
+            let (first, third) = (centre(&labels[0]), centre(&labels[2]));
+            (first, third, acts)
+        };
+        frame(Vec::new());
+        let (Some(first), Some(third), _) = frame(Vec::new()) else { panic!("the page rows are drawn") };
+        let below = third + egui::vec2(0.0, 2.0);
+        let press = |at, pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        let mut acts = Vec::new();
+        for events in [vec![egui::Event::PointerMoved(first), press(first, true)], vec![egui::Event::PointerMoved(first + egui::vec2(0.0, 12.0))], vec![egui::Event::PointerMoved(below)], vec![press(below, false)]] {
+            acts.extend(frame(events).2);
+        }
+        let first_page = app.pages().document().pages[0].id.clone();
+        assert_eq!(acts, [Act::app(AppEvent::Pages(PagesEvent::MovePage(first_page, app_state::pages::Shift::To(2))))], "the first page dropped just below the third lands third");
+    }
+
+    #[test]
+    fn the_campaigns_heading_opens_a_recording_file() {
+        let (styled, ctx) = crate::popovers::tests::kit_and_context();
+        let kit = Kit::new(&styled.tokens, &styled.styles, true);
+        let app = listed_app(&[], &["alpha"]);
+        let (empty, unavailable, refused) = (BTreeMap::new(), BTreeMap::new(), crate::settings_page::DraftRefused::default());
+        let (game, mods) = (crate::map_settings::GameSettings::default(), crate::map_mods::Mods::default());
+        let shown = empty_shown(&app, &empty, &unavailable, &refused, crate::map_gear::Inputs { game: &game, countries: &[], mods: &mods });
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(260.0, 900.0));
+        let frame = |events: Vec<egui::Event>| {
+            let (mut search, mut acts) = (String::new(), Vec::new());
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| sidebar(ui, &kit, &shown, &mut search, &mut acts));
+            out.textures_delta.clear();
+            let open = out.platform_output.accesskit_update.and_then(|update| update.nodes.iter().find(|(_, node)| node.label() == Some(OPEN_RECORDING)).and_then(|(_, node)| node.bounds()));
+            (open.map(|at| egui::pos2(((at.x0 + at.x1) / 2.0) as f32, ((at.y0 + at.y1) / 2.0) as f32)), acts)
+        };
+        frame(Vec::new());
+        let at = frame(Vec::new()).0.expect("the Campaigns heading offers Open a recording…");
+        let click = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        frame(vec![egui::Event::PointerMoved(at), click(true)]);
+        let (_, acts) = frame(vec![click(false)]);
+        assert_eq!(acts, [Act::PickRecording], "it asks for a recording file");
     }
 
     #[test]

@@ -1,11 +1,14 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-pub const USAGE: &str = "battleplan [RECORDING] [--data DIR] [--recording FILE] [--library DIR] [--game DIR --user DIR] [--baker EXE] [--size WxH] [--scale S]
+pub const USAGE: &str = "battleplan [RECORDING] [--data DIR] [--recording FILE] [--library DIR] [--game DIR] [--user DIR] [--baker EXE] [--size WxH] [--scale S]
+                  [--branch N] [--hour H] [--camera X,Z,HEIGHT] [--diagnostics]
                   [--headless --script FILE [--shot PNG] [--snapshot JSON]]
 battleplan data ...
 battleplan render ... | battleplan export-video ... (battleplan render --help for their options)
 
+--branch, --hour and --camera open the recording in that history, at that game hour and with the map's camera there.
+--diagnostics shows the map's technical overlay for this run without saving it.
 --data names the folder that holds this run's settings, pages, caches and baked data; without it BattlePlan uses the user's own folder.
 A recording given while BattlePlan already runs on the same data folder opens in that window.";
 
@@ -23,7 +26,14 @@ pub struct Args {
     pub script: Option<PathBuf>,
     pub shot: Option<PathBuf>,
     pub snapshot: Option<PathBuf>,
+    pub branch: Option<u64>,
+    pub hour: Option<i32>,
+    pub camera: Option<[f32; 3]>,
+    pub diagnostics: bool,
 }
+
+pub const NO_FRACTION: &str = "playback rests on whole game hours, so a phase past the hour cannot be opened";
+pub const NO_FREE_CAMERA: &str = "--free-camera is not available: the map opens at a map camera given by --camera X,Z,HEIGHT";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Asked {
@@ -53,8 +63,8 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Asked, String> 
             "--data" => out.data = Some(value()?.into()),
             "--recording" => out.recording = Some(value()?.into()),
             "--library" => out.library = Some(value()?.into()),
-            "--game" => out.game = Some(value()?.into()),
-            "--user" => out.user = Some(value()?.into()),
+            "--game" | "--game-dir" => out.game = Some(value()?.into()),
+            "--user" | "--user-dir" => out.user = Some(value()?.into()),
             "--baker" => out.baker = Some(value()?.into()),
             "--script" => out.script = Some(value()?.into()),
             "--shot" => out.shot = Some(value()?.into()),
@@ -66,17 +76,37 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Asked, String> 
             }
             "--scale" => out.scale = Some(text(&flag, value()?)?.parse().map_err(|_| "--scale takes a number")?),
             "--headless" => out.headless = true,
+            "--diagnostics" => out.diagnostics = true,
+            "--branch" => out.branch = Some(text(&flag, value()?)?.parse().map_err(|_| "--branch takes a history number")?),
+            "--hour" => {
+                let hour = text(&flag, value()?)?;
+                if hour.contains('.') {
+                    return Err(format!("--hour takes a whole game hour: {NO_FRACTION}"));
+                }
+                out.hour = Some(hour.parse().map_err(|_| "--hour takes a whole game hour")?);
+            }
+            "--hour-fraction" => return Err(format!("--hour-fraction is not available: {NO_FRACTION}")),
+            "--free-camera" => return Err(NO_FREE_CAMERA.into()),
+            "--camera" => {
+                let camera = text(&flag, value()?)?;
+                let parts: Vec<f32> = camera.split(',').map(|part| part.trim().parse::<f32>()).collect::<Result<_, _>>().map_err(|_| "--camera takes X,Z,HEIGHT")?;
+                match parts[..] {
+                    [x, z, height] if parts.iter().all(|part| part.is_finite()) && height > 0.0 => out.camera = Some([x, z, height]),
+                    _ => return Err("--camera takes three numbers X,Z,HEIGHT with a height above zero".into()),
+                }
+            }
             "--help" | "-h" => return Ok(Asked::Help),
             other => return Err(format!("unknown argument {other}
 {USAGE}")),
         }
     }
+    if out.recording.is_none() && (out.branch.is_some() || out.hour.is_some() || out.camera.is_some()) {
+        return Err(format!("--branch, --hour and --camera need a recording
+{USAGE}"));
+    }
     if out.headless && out.script.is_none() {
         return Err(format!("--headless needs --script
 {USAGE}"));
-    }
-    if out.game.is_some() != out.user.is_some() {
-        return Err("--game and --user go together".into());
     }
     for path in [&out.data, &out.library, &out.game, &out.user].into_iter().flatten() {
         if !path.is_absolute() {
@@ -279,6 +309,8 @@ pub fn isolated_data(data: Option<&Path>, default: &platform::Folders) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsStr;
+
     use super::*;
 
     fn root(path: &str) -> PathBuf {
@@ -310,6 +342,42 @@ mod tests {
     fn unpaired(text: &str) -> OsString {
         use std::os::unix::ffi::OsStringExt;
         OsString::from_vec(text.bytes().chain([0xFF]).collect())
+    }
+
+    #[test]
+    fn launch_options_open_the_recording_at_a_history_hour_and_camera_and_name_what_they_cannot() {
+        let recording = root("/campaigns/one.battleplan");
+        let run = |args: &[&str]| parse(std::iter::once(recording.clone().into_os_string()).chain(args.iter().map(OsString::from)));
+        let Ok(Asked::Run(asked)) = run(&["--branch", "3", "--hour", "1200", "--camera", "2100.5,900,450", "--diagnostics"]) else { panic!("the map options parse") };
+        assert_eq!((asked.branch, asked.hour, asked.camera, asked.diagnostics), (Some(3), Some(1200), Some([2100.5, 900.0, 450.0]), true));
+        assert_eq!(run(&[]).map(|asked| matches!(asked, Asked::Run(args) if args.branch.is_none() && args.hour.is_none() && args.camera.is_none() && !args.diagnostics)), Ok(true), "none is on unless given");
+        for (args, said) in [
+            (&["--hour", "12.5"][..], NO_FRACTION),
+            (&["--hour-fraction", "0.5"][..], NO_FRACTION),
+            (&["--free-camera", "1,2,3,0,0"][..], NO_FREE_CAMERA),
+            (&["--camera", "1,2"][..], "X,Z,HEIGHT"),
+            (&["--camera", "1,2,0"][..], "above zero"),
+            (&["--branch", "main"][..], "history number"),
+        ] {
+            let refused = run(args).expect_err("refused by name");
+            assert!(refused.contains(said), "{args:?}: {refused}");
+        }
+        let alone = parse(["--hour".into(), "5".into()]).expect_err("a map option needs a recording");
+        assert!(alone.contains("need a recording"), "{alone}");
+    }
+
+    #[test]
+    fn the_game_and_user_folders_are_each_their_own_override_under_either_spelling() {
+        let (game, user) = (root("/games/hoi"), root("/documents/paradox"));
+        let run = |args: &[&OsStr]| match parse(args.iter().map(|arg| arg.to_os_string())) {
+            Ok(Asked::Run(args)) => Ok((args.game, args.user)),
+            other => Err(format!("{other:?}")),
+        };
+        assert_eq!(run(&["--game".as_ref(), game.as_os_str()]), Ok((Some(game.clone()), None)), "the game folder alone overrides only the game folder");
+        assert_eq!(run(&["--user".as_ref(), user.as_os_str()]), Ok((None, Some(user.clone()))), "the user folder alone overrides only the user folder");
+        assert_eq!(run(&["--game-dir".as_ref(), game.as_os_str(), "--user-dir".as_ref(), user.as_os_str()]), Ok((Some(game.clone()), Some(user.clone()))), "the old spellings are the same options");
+        let relative = parse(["--game-dir".into(), "games".into()]).expect_err("a folder is a full path under either spelling");
+        assert!(relative.contains("not a full path"), "{relative}");
     }
 
     #[test]

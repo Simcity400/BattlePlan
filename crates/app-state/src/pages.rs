@@ -33,6 +33,7 @@ pub enum PageTask {
 pub enum Shift {
     Up,
     Down,
+    To(usize),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -161,6 +162,10 @@ impl Pages {
 
     pub fn document(&self) -> &PagesDocument {
         &self.doc
+    }
+
+    pub fn at_defaults(&self) -> bool {
+        self.edits.is_empty() && self.doc == self.catalogue.document()
     }
 
     pub fn catalogue(&self) -> &Catalogue {
@@ -334,9 +339,11 @@ impl Pages {
                 let to = match shift {
                     Shift::Up => at.checked_sub(1),
                     Shift::Down => Some(at + 1).filter(|to| *to < doc.pages.len()),
+                    Shift::To(to) => Some(to).filter(|to| *to < doc.pages.len() && *to != at),
                 };
                 let Some(to) = to else { return Outcome::Ignored(Ignored::NotNow) };
-                doc.pages.swap(at, to);
+                let moved = doc.pages.remove(at);
+                doc.pages.insert(to, moved);
                 self.save(doc)
             }
             PagesEvent::DeletePage(page) => {

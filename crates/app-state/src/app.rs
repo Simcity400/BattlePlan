@@ -49,12 +49,34 @@ pub struct Start {
     pub notes: Restored<CampaignNotes>,
     pub updates_off: Option<String>,
     pub content_ready: bool,
-    pub launch: Option<PathBuf>,
+    pub launch: Option<Launch>,
     pub session: Folders,
     pub set_aside: Folders,
     pub built_in_themes: Vec<String>,
     pub paths: PathSyntax,
     pub grid: GridMetrics,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Launch {
+    pub recording: PathBuf,
+    pub branch: Option<u64>,
+    pub hour: Option<i32>,
+    pub camera: Option<crate::map::Place>,
+}
+
+impl From<PathBuf> for Launch {
+    fn from(recording: PathBuf) -> Self {
+        Launch { recording, ..Launch::default() }
+    }
+}
+
+pub fn no_launch_branch(branch: u64) -> String {
+    format!("This recording holds no history {branch}, so --branch is not used.")
+}
+
+pub fn no_launch_hour(branch: u64, hour: i32) -> String {
+    format!("History {branch} of this recording holds no hour {hour}, so --hour is not used.")
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -223,6 +245,7 @@ pub struct App {
     back: Location,
     resume: Option<(Role, crate::session::Place)>,
     assigning: Vec<(Role, PlacementId)>,
+    launch: Option<(Role, Launch)>,
     mint: Mint,
 }
 
@@ -286,6 +309,7 @@ impl App {
             back: Location::Map,
             resume: None,
             assigning: Vec::new(),
+            launch: None,
             mint: Mint::default(),
         };
         let mut effects = Vec::new();
@@ -294,7 +318,14 @@ impl App {
         }
         let last = app.notes.value().last.clone();
         match (start.launch, last) {
-            (Some(path), _) => effects.extend(app.step(AppEvent::Load(path)).effects()),
+            (Some(launch), _) => {
+                let loaded = app.step(AppEvent::Load(launch.recording.clone())).effects();
+                app.launch = loaded.iter().find_map(|effect| match effect {
+                    AppEffect::Campaign(role, CampaignEffect::Open { .. }) => Some((*role, launch.clone())),
+                    _ => None,
+                });
+                effects.extend(loaded);
+            }
             (None, Some(last)) => {
                 if !matches!(last.location, Location::Settings(_)) {
                     app.location = last.location;
@@ -737,7 +768,11 @@ impl App {
             return outcome;
         }
         let mut effects = outcome.effects();
-        effects.extend(self.restore(role));
+        let restored = self.restore(role);
+        if restored.is_empty() {
+            self.launched(role);
+        }
+        effects.extend(restored);
         Outcome::Applied(effects)
     }
 
@@ -1339,6 +1374,30 @@ impl App {
         }
     }
 
+    fn launched(&mut self, role: Role) {
+        let Some((_, launch)) = self.launch.as_mut().filter(|(held, _)| *held == role) else { return };
+        let (branch, hour) = (launch.branch.take(), launch.hour.take());
+        let raise = |notices: &mut Notices, about: &str, text: String| {
+            notices.step(NoticeEvent::Raise(Notice { about: crate::notice::About::Fact(about.to_owned()), text, dismissal: crate::notice::Dismissal::ByUser }));
+        };
+        if let Some(branch) = branch {
+            let held = self.campaigns.slot(role).and_then(Slot::shown).is_some_and(|(recording, _)| recording.branch(branch).is_some());
+            if held {
+                self.campaigns.step(role, CampaignEvent::ChooseBranch(branch));
+            } else {
+                raise(&mut self.notices, "launch branch", no_launch_branch(branch));
+            }
+        }
+        let Some(hour) = hour else { return };
+        let Some(shown) = self.campaigns.slot(role).and_then(Slot::shown).map(|(_, shown)| (shown.id, shown.extent)) else { return };
+        if (shown.1.first..=shown.1.last).contains(&hour) {
+            let header = self.resume.take().filter(|(held, _)| *held == role).and_then(|(_, place)| place.header);
+            self.resume = Some((role, crate::session::Place { hour, header }));
+        } else {
+            raise(&mut self.notices, "launch hour", no_launch_hour(shown.0, hour));
+        }
+    }
+
     fn remember(&mut self) -> Vec<AppEffect> {
         let shown = self.campaigns.shown_role().and_then(|role| self.campaigns.slot(role).map(|slot| (role, slot)));
         let mut next = self.notes.value().clone();
@@ -1634,6 +1693,12 @@ impl App {
             self.map.set_aircraft(aircraft.clone());
         }
         effects.extend(self.map.step(MapEvent::Shows(Some(showing))).effects().into_iter().map(|effect| AppEffect::Map(key, effect)));
+        if let Some((role, launch)) = &mut self.launch
+            && self.campaigns.shown_role() == Some(*role)
+            && let Some(place) = launch.camera.take()
+        {
+            self.map.keep_place(place);
+        }
         if wanted {
             let camera = crate::map::Camera { aircraft, ..self.map.camera().clone() };
             effects.extend(self.map.step(MapEvent::Camera(camera)).effects().into_iter().map(|effect| AppEffect::Map(key, effect)));

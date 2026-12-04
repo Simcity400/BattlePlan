@@ -64,7 +64,13 @@ fn folders(args: &Args, chosen: platform::Folders) -> Result<(Folders, app_state
 }
 
 fn overrides(args: &Args, set_aside: app_state::settings::Folders) -> Overrides {
-    Overrides { game: args.game.clone(), user: args.user.clone(), library: args.library.clone(), launch: args.recording.clone(), set_aside }
+    let launch = args.recording.clone().map(|recording| app_state::app::Launch {
+        recording,
+        branch: args.branch,
+        hour: args.hour,
+        camera: args.camera.map(|[x, z, height]| app_state::map::Place { x, z, height }),
+    });
+    Overrides { game: args.game.clone(), user: args.user.clone(), library: args.library.clone(), launch, diagnostics: args.diagnostics, set_aside }
 }
 
 fn hand_off(running: app_shell::instance::Running, args: &Args) -> Result<(), String> {

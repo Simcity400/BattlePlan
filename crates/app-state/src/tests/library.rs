@@ -145,3 +145,51 @@ fn a_flag_written_here_outlives_an_older_read_of_the_settings() {
     assert_eq!(edits.step(EditsEvent::Loaded(Flags::new())), Outcome::Ignored(Ignored::Unchanged), "a read that began before the write cannot undo it");
     assert_eq!(edits.flag(&recording), Some("GER"));
 }
+
+#[test]
+fn one_query_finds_open_campaigns_and_unopened_recordings_and_enter_takes_the_sole_match() {
+    use crate::library::{find, Enter, FIRST_SHELF, MORE_SHELF};
+    use crate::session::Role;
+    let germany = PathBuf::from("games/Germany 1936.battleplan");
+    let japan = PathBuf::from("games/Japan.battleplan");
+    let italy = PathBuf::from("games/Italy.battleplan");
+    let soviet = PathBuf::from("mods/Kaiserreich/Soviet.battleplan");
+    let runs: Vec<PathBuf> = (0..12).map(|at| PathBuf::from(format!("runs/Run {at}.battleplan"))).collect();
+    let open = [(Role(0), "Germany 1936", Some(germany.as_path())), (Role(1), "Japan", Some(japan.as_path()))];
+    let mut library = vec![("Germany 1936", germany.as_path()), ("Italy", italy.as_path()), ("Soviet", soviet.as_path())];
+    let names: Vec<String> = (0..12).map(|at| format!("Run {at}")).collect();
+    library.extend(names.iter().map(String::as_str).zip(runs.iter().map(PathBuf::as_path)));
+
+    let all = find("", &open, &library, true, FIRST_SHELF);
+    assert!(!all.searching);
+    assert_eq!(all.open, [Role(0), Role(1)], "with no query every open campaign is listed");
+    assert_eq!(all.library, (1..=FIRST_SHELF).collect::<Vec<_>>(), "the library lists only recordings not open, the first ten first");
+    assert!(all.more, "Show more is offered while recordings are left");
+    assert_eq!(all.sole, None);
+    let more = find("", &open, &library, true, FIRST_SHELF + MORE_SHELF);
+    assert_eq!((more.library.len(), more.more), (library.len() - 1, false), "Show more lists the rest");
+
+    let germ = find("  GERM ", &open, &library, true, FIRST_SHELF);
+    assert!(germ.searching);
+    assert_eq!((germ.open.as_slice(), germ.library.as_slice()), (&[Role(0)][..], &[][..]), "one query filters both lists, and an open recording is not listed twice");
+    let sole = germ.sole.expect("one match across both lists");
+    assert_eq!((sole.spoken(), sole.enter), ("Press Enter to show Germany 1936.".to_owned(), Enter::Show(Role(0))));
+
+    let ital = find("ital", &open, &library, true, FIRST_SHELF);
+    assert_eq!((ital.open.as_slice(), ital.library.as_slice()), (&[][..], &[1][..]));
+    let sole = ital.sole.expect("one unopened match");
+    assert_eq!((sole.spoken(), sole.enter), ("Press Enter to open Italy.".to_owned(), Enter::Open(PathBuf::from("games/Italy.battleplan"))));
+
+    assert_eq!(find("kaiser", &open, &library, true, FIRST_SHELF).library, [2], "a recording is found by its folder too");
+    let runs_found = find("run", &open, &library, true, 0);
+    assert_eq!((runs_found.library.len(), runs_found.more, runs_found.sole), (12, false, None), "a search lists every match whatever the shelf, and several matches have no sole one");
+    assert_eq!(find("ital", &open, &library, false, FIRST_SHELF).sole, None, "before the folder has been read once a sole match is not offered");
+    let mut reading = Library::default();
+    let [LibraryEffect::List { token, .. }] = &reading.step(LibraryEvent::SetFolder(folder(0))).effects()[..] else { panic!() };
+    assert!(!reading.read_once(), "the first read has listed nothing yet");
+    reading.step(LibraryEvent::Listed { token: *token, entries: entries(2) });
+    reading.step(LibraryEvent::Refresh);
+    assert!(reading.read_once(), "a read again keeps the listed recordings, so their sole match stays offered");
+    let none = find("zzz", &open, &library, true, FIRST_SHELF);
+    assert!(none.searching && none.open.is_empty() && none.library.is_empty() && none.sole.is_none());
+}
