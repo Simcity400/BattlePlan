@@ -12,11 +12,15 @@ use widget_core::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
 use widget_meter::{Figure, MeterBuilder, MeterModel, Who};
 
 use crate::doctrine::{
-    COL_ART, COL_BANK, COL_EFFECTIVE_DAILY, COL_FOLDER_ID, COL_FOLDER_NAME, COL_FOLDER_ORDINAL, COL_GRAND_NAME, COL_MASTERY, COL_MAX, COL_NEXT_REWARD,
+    COL_ART, COL_BANK, COL_COMPLETED, COL_DAILY, COL_EFFECTIVE_DAILY, COL_FOLDER_ID, COL_FOLDER_NAME, COL_FOLDER_ORDINAL, COL_GRAND_NAME, COL_MASTERY, COL_MAX, COL_NEXT_REWARD,
     COL_REWARD_COUNT, COL_REWARD_ORDINAL, COL_SUB_NAME, COL_TRACK_NAME, COL_TRACK_ORDINAL, COL_UNLOCKED, DOCTRINE, DOCTRINE_FOLDERS,
 };
 
 pub const CHOOSE: &str = "Choose a country to see its doctrines.";
+pub const UNITS_DAILY: &str = "Units\u{2019} daily gain";
+pub const BANKED: &str = "Banked mastery";
+pub const UNLOCKED: &str = "Unlocked rewards";
+pub const COMPLETED: &str = "Completed subdoctrines";
 
 pub static DOCTRINE_FOLDER_CHOICES: Choices = Choices {
     dataset: &DOCTRINE_FOLDERS,
@@ -48,7 +52,9 @@ struct Columns {
     unlocked: usize,
     mastery: usize,
     bank: usize,
+    daily: usize,
     effective: usize,
+    completed: Option<usize>,
     track_name: Option<usize>,
     art: Option<usize>,
     max: Option<usize>,
@@ -70,7 +76,9 @@ impl Columns {
             unlocked: at(COL_UNLOCKED)?,
             mastery: at(COL_MASTERY)?,
             bank: at(COL_BANK)?,
+            daily: at(COL_DAILY)?,
             effective: at(COL_EFFECTIVE_DAILY)?,
+            completed: state.table.column(COL_COMPLETED),
             track_name: state.table.column(COL_TRACK_NAME),
             art: state.table.column(COL_ART),
             max: state.table.column(COL_MAX),
@@ -127,6 +135,22 @@ fn daily_note(effective: &Value) -> Option<TextValue> {
     let fmt = Format::Number(NumberFormat::new(2).signed());
     let drawn = format_value(effective, &fmt, &FormatOptions::default()).ok()?.drawn;
     Some(known(&format!("{drawn} a day")))
+}
+
+fn figure_fact(value: Option<&Value>, format: &Format, suffix: &str) -> TextValue {
+    let Some(value) = value else {
+        return TextValue::NotRecorded(reason("This figure was not recorded"));
+    };
+    match (value.reason(), format_value(value, format, &FormatOptions::default())) {
+        (None, Ok(f)) => known(&format!("{}{suffix}", f.drawn)),
+        (Some(why), _) => TextValue::NotRecorded(why.clone()),
+        (None, Err(_)) => TextValue::NotRecorded(reason("This figure could not be formatted")),
+    }
+}
+
+fn named_list(names: &[TextValue]) -> Option<TextValue> {
+    let said: Vec<&str> = names.iter().filter_map(TextValue::text).map(|t| t.as_str()).collect();
+    (!said.is_empty()).then(|| known(&said.join(", ")))
 }
 
 fn bank_note(bank: &Value) -> Option<TextValue> {
@@ -300,20 +324,38 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
                 {
                     meter = meter.note(note);
                 }
+                let mut unlocked_names = Vec::new();
                 if let Some(mut ticks) = folder.rewards.remove(&t_ord) {
                     ticks.sort_by_key(|(ord, _, _)| *ord);
-                    for (_, at, label) in ticks {
+                    for (ord, at, label) in ticks {
+                        if i64::from(ord) < unlocked
+                            && let Some(name) = &label
+                        {
+                            unlocked_names.push(name.clone());
+                        }
                         meter = meter.threshold(at, label);
                     }
+                }
+                meter = meter
+                    .fact(UNITS_DAILY, figure_fact(cells[c.daily].value(), &Format::Number(NumberFormat::new(2).signed()), " a day"))
+                    .fact(BANKED, figure_fact(cells[c.bank].value(), &Format::Number(NumberFormat::new(2)), ""));
+                if let Some(names) = named_list(&unlocked_names) {
+                    meter = meter.fact(UNLOCKED, names);
+                }
+                if let Some(done) = c.completed.and_then(|col| cells[col].text()) {
+                    meter = meter.fact(COMPLETED, done.clone());
                 }
                 let _ = meter;
             } else {
                 let na = Value::NotApplicable(reason("No subdoctrine chosen"));
-                let meter = b.meter(key, Who::new(known("No subdoctrine chosen")), na.clone(), na).sub(track_label);
+                let mut meter = b.meter(key, Who::new(known("No subdoctrine chosen")), na.clone(), na).sub(track_label);
                 if let Some(bank) = cells[c.bank].value()
                     && let Some(note) = bank_note(bank)
                 {
-                    meter.note(note);
+                    meter = meter.note(note);
+                }
+                if let Some(done) = c.completed.and_then(|col| cells[col].text()) {
+                    meter.fact(COMPLETED, done.clone());
                 }
             }
         }
@@ -405,11 +447,21 @@ mod tests {
         assert_eq!(m.rows.cell(t0, tick2_col).value().and_then(Value::measured), Fixed::from_i64(35_000_000, 5).ok());
         assert_eq!(m.rows.cell(t0, tick2_label).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Deep Pursuit"));
         assert_eq!(m.rows.cell(t0, note_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("+0.55 a day"));
+        let fact = |row: usize, label: &str| {
+            let at = m.rows.columns().iter().position(|c| c.key.starts_with(col::FACT) && &*c.label == label)?;
+            m.rows.cell(row, at).text().and_then(TextValue::text).map(|t| t.as_str().to_owned())
+        };
+        assert_eq!(fact(t0, UNITS_DAILY).as_deref(), Some("+0.45 a day"), "the units' own gain beside the effective gain");
+        assert_eq!(fact(t0, BANKED).as_deref(), Some("0"), "banked mastery on an active track");
+        assert_eq!(fact(t0, UNLOCKED).as_deref(), Some("Rapid Advance, Encirclement"), "the two unlocked steps, by name");
+        assert_eq!(fact(t0, COMPLETED).as_deref(), Some("Flank Drill, zz_mod_sub"));
 
         let t1 = m.rows.position(&RowKey::from("KQA#0/f/0/t/1")).unwrap();
         assert_eq!(m.rows.cell(t1, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("No subdoctrine chosen"));
         assert_eq!(m.rows.cell(t1, sub_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Flank Wing"));
         assert_eq!(m.rows.cell(t1, note_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("34 banked"));
+        assert_eq!(fact(t1, COMPLETED).as_deref(), Some("Flank Drill, zz_mod_sub"), "an idle track names the folder's completed subdoctrines too");
+        assert_eq!(fact(t1, UNLOCKED), None);
 
         let t2 = m.rows.position(&RowKey::from("KQA#0/f/0/t/2")).unwrap();
         assert!(matches!(m.rows.cell(t2, max_col), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("absent")));

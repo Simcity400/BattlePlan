@@ -6,9 +6,10 @@ use views::common::{COUNTRIES, FOLLOW, TOP, contenders, countries};
 use views::series::{self, Lines, Look};
 use views::{Beside, Family, Gain, OptionKind, OptionSpec, Options, Population, Program, Read, Slice, Stepping, View};
 use widget_bars::{BarsModel, Bind, Parts, Population as BarsPopulation};
-use widget_core::model::{Cell, Table, Valid};
-use widget_core::{Direction, Fixed, Format, TextValue, Value};
-use widget_table::{Col, TableBuilder, TableModel, Who, kind};
+use dataset::factions::{FACTION, FACTION_NAME, FACTIONS};
+use widget_core::model::{Cell, RowKey, Table, Valid};
+use widget_core::{Direction, Fixed, Format, NumberFormat, TextValue, Value};
+use widget_table::{Col, GroupId, TableBuilder, TableModel, TipLine, Who, kind};
 use widget_time_chart::TimeChartModel;
 
 use crate::score::{ABSENT, PART_AIR, PART_ARMY, PART_INDUSTRY, PART_LAND, PART_NAVY, PART_TOTAL, SCORE, TOTAL};
@@ -31,10 +32,11 @@ pub const RANK_BY: OptionSpec = OptionSpec {
 };
 
 const SPLIT: OptionSpec = OptionSpec { name: "split", label: "Show score parts", kind: OptionKind::Toggle { default: true } };
+const BY_FACTION: OptionSpec = OptionSpec { name: "factions", label: "Sort by faction", kind: OptionKind::Toggle { default: false } };
 
 const LINE_OPTIONS: &[OptionSpec] = &[RANK_BY, TOP, FOLLOW, COUNTRIES];
 const RACE_OPTIONS: &[OptionSpec] = &[RANK_BY, SPLIT, TOP, FOLLOW, COUNTRIES];
-const TABLE_OPTIONS: &[OptionSpec] = &[RANK_BY, TOP, FOLLOW, COUNTRIES];
+const TABLE_OPTIONS: &[OptionSpec] = &[RANK_BY, BY_FACTION, TOP, FOLLOW, COUNTRIES];
 
 pub const LOOK: Look = Look { measure: "Total score", format: Format::Decimal1, decimals: TOTAL.decimals, step: true, absent: ABSENT };
 const ARMY_LOOK: Look = Look { measure: "Army score", format: Format::Decimal1, decimals: TOTAL.decimals, step: true, absent: ABSENT };
@@ -194,10 +196,103 @@ fn row_who(t: &Table, row: usize, name: Option<usize>, paint: Option<usize>, art
     who
 }
 
+const MULTIPLIERS_UNREAD: &str = "The score multipliers were not read beside the game scores";
+const MULTIPLIER_ABSENT: &str = "The recording holds no score multiplier at this hour";
+const FACTIONS_UNREAD: &str = "Faction membership was not read beside the game scores";
+const NO_FACTION: &str = "No faction";
+
+enum Faction {
+    Member { key: String, order: i64, name: TextValue },
+    Independent,
+    Unknown(String),
+}
+
+struct Members<'s> {
+    read: Result<(&'s State, usize, usize), String>,
+}
+
+impl<'s> Members<'s> {
+    fn of(beside: &Beside<'s>) -> Self {
+        let read = match beside.of(&FACTIONS) {
+            Some(views::Side::Read(state)) => match (&state.missing, state.table.column(FACTION.key), state.table.column(FACTION_NAME.key)) {
+                (Some(why), _, _) => Err(why.to_string()),
+                (None, Some(faction), Some(name)) => Ok((state.as_ref(), faction, name)),
+                _ => Err(FACTIONS_UNREAD.to_owned()),
+            },
+            Some(views::Side::Without(why)) => Err(why.to_string()),
+            None => Err(FACTIONS_UNREAD.to_owned()),
+        };
+        Members { read }
+    }
+
+    fn faction(&self, key: &str) -> Faction {
+        let (state, faction, name) = match &self.read {
+            Err(why) => return Faction::Unknown(why.clone()),
+            Ok(read) => *read,
+        };
+        let Some(row) = state.table.position(&RowKey::from(key)) else { return Faction::Independent };
+        let Cell::Text(TextValue::Known(id)) = state.table.cell(row, faction) else { return Faction::Independent };
+        let order = id.as_str().rsplit_once('#').and_then(|(_, n)| n.parse().ok()).unwrap_or(i64::MAX - 2);
+        let name = match state.table.cell(row, name) {
+            Cell::Text(text) => text.clone(),
+            _ => TextValue::from_option(Some(id.as_str()), reason(FACTIONS_UNREAD)),
+        };
+        Faction::Member { key: id.as_str().to_owned(), order, name }
+    }
+}
+
+fn faction_tip(faction: &Faction) -> TipLine {
+    let text = match faction {
+        Faction::Member { name, .. } => name.clone(),
+        Faction::Independent => TextValue::from_option(Some(NO_FACTION), reason(NO_FACTION)),
+        Faction::Unknown(why) => TextValue::NotRecorded(reason(why)),
+    };
+    TipLine { divider: true, ..TipLine::text("Faction", text) }
+}
+
+fn faction_group(b: &mut TableBuilder, faction: &Faction) -> GroupId {
+    match faction {
+        Faction::Member { key, order, name } => b.group(key, name.clone(), *order),
+        Faction::Independent => b.group("no-faction", TextValue::from_option(Some(NO_FACTION), reason(NO_FACTION)), i64::MAX),
+        Faction::Unknown(why) => b.group("faction-not-recorded", TextValue::NotRecorded(reason(why)), i64::MAX - 1),
+    }
+}
+
+fn multiplier_tips(beside: &Beside<'_>) -> Vec<TipLine> {
+    let read = match beside.of(&SCORE_MULTIPLIERS) {
+        Some(views::Side::Read(state)) => match &state.missing {
+            Some(why) => Err(why.to_string()),
+            None => Ok(state),
+        },
+        Some(views::Side::Without(why)) => Err(why.to_string()),
+        None => Err(MULTIPLIERS_UNREAD.to_owned()),
+    };
+    let format = Format::Number(NumberFormat::new(5));
+    COLUMNS
+        .iter()
+        .enumerate()
+        .map(|(at, &(key, label, _))| {
+            let value = match &read {
+                Err(why) => Value::NotRecorded(reason(why)),
+                Ok(state) => state
+                    .table
+                    .column(key)
+                    .filter(|_| !state.table.rows().is_empty())
+                    .and_then(|column| state.table.cell(0, column).value().cloned())
+                    .unwrap_or_else(|| Value::NotRecorded(reason(MULTIPLIER_ABSENT))),
+            };
+            TipLine { divider: at == 0, ..TipLine::value(format!("{label} multiplier"), value, format.clone()) }
+        })
+        .collect()
+}
+
 fn scores(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
     if let Some(why) = &state.missing {
         return Err(why.to_string());
     }
+    let tips = multiplier_tips(beside);
+    let members = Members::of(beside);
+    let grouped = options.toggle(BY_FACTION.name);
     let t = &state.table;
     let absent = reason(TABLE_ABSENT);
     let mut b = TableBuilder::new(hour);
@@ -232,19 +327,30 @@ fn scores(options: &Options, state: &State, population: &Population, beside: &Be
     let (name, paint, art) = (t.column(dataset::NAME.key), t.column(dataset::PAINT.key), t.column(dataset::ART.key));
     for &i in &found.rows {
         let key = t.rows()[i].key.as_str();
+        let faction = members.faction(key);
+        let group = grouped.then(|| faction_group(&mut b, &faction));
         let mut r = b.row(key).who(first, row_who(t, i, name, paint, art));
         for &(at, _, id) in &cols {
             r = r.value(id, t.cell(i, at).value().cloned().unwrap_or_else(|| Value::NotRecorded(absent.clone())));
         }
-        r.country(key.split_once('#').map_or(key, |(tag, _)| tag));
+        if let Some(group) = group {
+            r = r.group(group);
+        }
+        r.tips([faction_tip(&faction)].into_iter().chain(tips.iter().cloned()).collect()).country(key.split_once('#').map_or(key, |(tag, _)| tag));
     }
     for tag in &found.missing {
-        let none = reason(&format!("The recording holds no single row for {tag} at this hour."));
+        let none = format!("The recording holds no single row for {tag} at this hour.");
+        let faction = Faction::Unknown(none.clone());
+        let group = grouped.then(|| faction_group(&mut b, &faction));
+        let none = reason(&none);
         let mut r = b.row(tag).who(first, Who::new(TextValue::from_option(Some(&**tag), none.clone())));
         for &(_, _, id) in &cols {
             r = r.value(id, Value::NotRecorded(none.clone()));
         }
-        r.country(tag);
+        if let Some(group) = group {
+            r = r.group(group);
+        }
+        r.tips([faction_tip(&faction)].into_iter().chain(tips.iter().cloned()).collect()).country(tag);
     }
     if zeroed(beside) {
         b.empty(ZEROED, None);
@@ -261,7 +367,7 @@ pub static TABLE: View = View {
     group: "World",
     label: "Table",
     family: Family::Table,
-    reads: &[Read { dataset: &crate::game_scores::GAME_SCORES, params: &[] }, MULTIPLIERS],
+    reads: &[Read { dataset: &crate::game_scores::GAME_SCORES, params: &[] }, MULTIPLIERS, Read { dataset: &FACTIONS, params: &[] }],
     options: TABLE_OPTIONS,
     choose: None,
     program: Program::Stamped(views::Stamped::Table(scores)),

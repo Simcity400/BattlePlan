@@ -11,7 +11,7 @@ use widget_core::{Fixed, Format, Reason, Value};
 
 pub static ELECTIONS: Descriptor = Descriptor {
     name: "politics.elections",
-    version: 1,
+    version: 2,
     title: "Next elections",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag that holds elections or whose election eligibility is not recorded at the hour",
@@ -34,6 +34,9 @@ pub static ELECTIONS: Descriptor = Descriptor {
         )
         .label("Election")
         .unit("hour"),
+        ColumnSpec::new("interval", CellKind::Value, "Months between the country's elections, as the recording holds them; not recorded where the interval was not read")
+            .label("Election interval")
+            .unit("month"),
     ],
     cadence: Cadence::Hourly,
     content: true,
@@ -128,8 +131,14 @@ impl Elections {
         }
     }
 
-    fn cells_for(&self, id: u32) -> Option<[Cell; 2]> {
+    fn cells_for(&self, id: u32) -> Option<[Cell; 3]> {
         let reading = self.politics.get(&id)?;
+        let interval = Cell::Value(reading.interval.map_or_else(|| Value::NotRecorded(reason(INTERVAL_NOT_RECORDED)), |months| Value::known(Fixed::from(i64::from(months)))));
+        let [last, next] = self.dates_for(id, reading)?;
+        Some([last, next, interval])
+    }
+
+    fn dates_for(&self, id: u32, reading: &Reading) -> Option<[Cell; 2]> {
         let owned = self.owned.get(&id).copied();
         match (reading.has_elections, owned) {
             (Some(false), _) | (Some(true), Some(false)) => None,
@@ -194,14 +203,15 @@ impl Elections {
             return;
         };
         if whole || !self.shown.has(slot) {
-            let mut cells = Vec::with_capacity(FIGURES + 2);
+            let mut cells = Vec::with_capacity(FIGURES + 3);
             cells.extend(country.cells.iter().cloned());
             cells.extend(pair);
             self.shown.set(slot, country.key.clone(), cells);
         } else {
-            let [last, next] = pair;
+            let [last, next, interval] = pair;
             self.shown.set_cell(slot, FIGURES, last);
             self.shown.set_cell(slot, FIGURES + 1, next);
+            self.shown.set_cell(slot, FIGURES + 2, interval);
         }
     }
 }

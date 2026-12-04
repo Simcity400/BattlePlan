@@ -246,6 +246,42 @@ fn the_game_score_table_ranks_countries_by_total_and_shows_a_part_not_recorded_w
     let only = view.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("KCC")]))]).unwrap();
     let model = program(&only, &scores_state(), &views::Population::default(), &views::Beside::NONE, 9).unwrap();
     assert_eq!((model.len(), model.rows().key(0).as_str()), (1, "KCC#9"), "chosen countries replace the top rows");
+    let unread = &model.rows().info(0).tips;
+    assert!(matches!(&unread[0].figure, widget_table::TipFigure::Text(TextValue::NotRecorded(_))), "a faction not read is not recorded: {unread:?}");
+    assert!(unread[1..].iter().all(|line| matches!(&line.figure, widget_table::TipFigure::Value(widget_core::Value::NotRecorded(_), _))), "multipliers not read are not recorded, never one: {unread:?}");
+
+    let mut multipliers = dataset::Fold::shown(&crate::score_multipliers::Multipliers::new()).clone();
+    let raw = [100_000, 150_000, 50_000, 125_000, 0, 200_000];
+    multipliers.table.push(RowKey::from("multipliers"), raw.iter().map(|&r| Cell::Value(widget_core::Value::known(Fixed::new(r, 5).unwrap()))).collect()).unwrap();
+    let mut members = Table::new(vec![Column::new(dataset::factions::FACTION.key, ""), Column::new(dataset::factions::FACTION_NAME.key, "")]);
+    let known = |text: &str| Cell::Text(TextValue::from_option(Some(text), Reason::new("not recorded").unwrap()));
+    for (country, faction, name) in [("KAA#3", "faction#7", "Northern Pact"), ("KCC#9", "faction#7", "Northern Pact")] {
+        members.push(RowKey::from(country), vec![known(faction), known(name)]).unwrap();
+    }
+    let sides = [views::Side::Read(Arc::new(multipliers)), views::Side::Read(Arc::new(State::new(members)))];
+    let beside = views::Beside::new(view.beside(), &sides);
+    let model = program(&view.options(Vec::new()).unwrap(), &scores_state(), &views::Population::default(), &beside, 9).unwrap();
+    let tips = &model.rows().info(row_of(&model, "KAA#3")).tips;
+    let labels: Vec<&str> = tips.iter().map(|line| &*line.label).collect();
+    assert_eq!(labels, ["Faction", "Total score multiplier", "Army multiplier", "Navy multiplier", "Air multiplier", "Industry multiplier", "Land multiplier"], "the row tip gives the faction and the recorded multipliers, as the old tooltip did");
+    assert!(tips[0].divider && tips[1].divider && !tips[2].divider);
+    assert_eq!(tips[0].figure, widget_table::TipFigure::Text(TextValue::from_option(Some("Northern Pact"), Reason::new("not recorded").unwrap())), "the faction at the hour");
+    let values: Vec<Option<Fixed>> = tips[1..].iter().map(|line| match &line.figure { widget_table::TipFigure::Value(value, _) => value.measured(), widget_table::TipFigure::Text(_) => None }).collect();
+    assert_eq!(values, raw.map(|r| Some(Fixed::new(r, 5).unwrap())), "each multiplier as recorded, a zero one included");
+    let alone = &model.rows().info(row_of(&model, "KBB#5")).tips[0].figure;
+    assert!(matches!(alone, widget_table::TipFigure::Text(TextValue::Known(text)) if text.as_str() == "No faction"), "a country in no faction: {alone:?}");
+    assert!(model.rows().info(0).group.is_none(), "rows are not grouped until asked");
+
+    let by_faction = view.options([("factions".to_owned(), OptionValue::Toggle(true))]).unwrap();
+    let model = program(&by_faction, &scores_state(), &views::Population::default(), &beside, 9).unwrap();
+    let group = |key: &str| model.rows().info(row_of(&model, key)).group.map(|g| (&*model.spec().groups[usize::from(g)].key, model.spec().groups[usize::from(g)].order));
+    assert_eq!(group("KAA#3"), Some(("faction#7", 7)));
+    assert_eq!(group("KCC#9"), group("KAA#3"), "members of one faction share its group");
+    assert_eq!(group("KBB#5"), Some(("no-faction", i64::MAX)), "countries in no faction come last, as in the old table");
+}
+
+fn row_of(model: &widget_table::TableModel, key: &str) -> usize {
+    model.rows().position(&RowKey::from(key)).unwrap()
 }
 
 struct Hours {
@@ -317,7 +353,7 @@ fn labels() -> Arc<State> {
 const LINE_VIEWS: &[(&View, Option<&View>, u8)] = &[
     (&crate::lines::AIR_FORCE_LINES, None, 0),
     (&crate::lines::NAVY_LINES, Some(&crate::navy::RACE), crate::navy::DECIMALS),
-    (&crate::lines::NUCLEAR_LINES, Some(&crate::nuclear::RACE), 0),
+    (&crate::lines::NUCLEAR_LINES, None, 0),
     (&crate::lines::TERRITORY_LINES, Some(&crate::territory::RACE), 0),
     (&crate::lines::POLITICAL_POWER_LINES, None, 5),
 ];
@@ -363,6 +399,20 @@ fn every_country_line_view_and_its_race_name_the_countries_from_the_labels_and_s
         };
         assert_eq!(at, Some(Fixed::new(30, decimals).unwrap()), "{}: the stored number is read at the dataset's scale", view.kind);
     }
+
+    let power = &crate::lines::POLITICAL_POWER_LINES;
+    let Program::TimeChart(stepping) = power.program else { panic!("political power is a line chart") };
+    let beside = views::Beside::new(power.beside(), &sides);
+    let drawn = |options: Vec<(String, OptionValue)>| (stepping.project)(&power.options(options).unwrap(), &slice, &beside, 10).unwrap();
+    let kandor = || ("countries".to_owned(), OptionValue::Countries(vec![Arc::from("KAA")]));
+    let one = drawn(vec![kandor()]);
+    assert!(one.spec().area, "one country's political power is shaded by default");
+    assert_eq!(one.spec().format, widget_core::Format::Number(widget_core::NumberFormat::new(0)), "whole points by default, as the old chart showed");
+    let plain = drawn(vec![kandor(), ("area".to_owned(), OptionValue::Toggle(false)), ("decimals".to_owned(), OptionValue::Count(Some(2)))]);
+    assert!(!plain.spec().area, "Area fill switched off");
+    assert_eq!(plain.spec().format, widget_core::Format::Number(widget_core::NumberFormat::new(2)), "two decimals chosen");
+    let two = drawn(vec![("countries".to_owned(), OptionValue::Countries(vec![Arc::from("KAA"), Arc::from("KBB")]))]);
+    assert!(!two.spec().area, "area fill shades a single country's line only");
 }
 
 #[test]
@@ -371,7 +421,7 @@ fn nuclear_arsenal_race_projects_from_baked_series_and_countries_labels() {
     let view = &crate::nuclear::RACE;
     assert_eq!((view.kind, view.view, view.group), ("nuclear-arsenal", "race", "Research"));
     assert_eq!(view.hosted(), Ok(()));
-    let Program::Bars(bind_fn) = view.program else { panic!("nuclear-arsenal/race is a bars view") };
+    let Program::BarsAt(race) = view.program else { panic!("nuclear-arsenal/race is a per-hour bars view") };
 
     let ordinary = campaign(12, 120, ORDINARY);
     let nukes_reg = Registration::Stream(&crate::nuclear::DATASET);
@@ -395,13 +445,20 @@ fn nuclear_arsenal_race_projects_from_baked_series_and_countries_labels() {
         views::series::label_state(&raw, &beside)
     };
 
-    let options = view.options([("top".to_owned(), OptionValue::Count(Some(12)))]).unwrap();
-    let bind = bind_fn(&options);
-    let project = |hour: i32| {
+    let types_reg = Registration::Chain(&crate::nuclear_types::DATASET);
+    let types = bake::testing::states(&nuclear_mix_campaign(12, 120, ORDINARY, true), types_reg, &defaults(types_reg));
+    let project_with = |hour: i32, entries: Vec<(String, OptionValue)>| {
         let s = state_at(hour);
         let pop = dataset::rows::population(&s);
-        let bars_pop = widget_bars::Population { refused: pop.refused, unplaced: pop.unplaced, breakdown: pop.breakdown };
-        (s.clone(), widget_bars::project_population(&bind, &s.table, &bars_pop, hour))
+        let sides = [views::Side::Read(Arc::new(baked_countries[&hour].clone())), views::Side::Read(Arc::new(types[&hour].clone()))];
+        let options = view.options(entries).unwrap();
+        (s.clone(), race(&options, &s, &pop, &views::Beside::new(view.beside(), &sides), hour))
+    };
+    let top = || vec![("top".to_owned(), OptionValue::Count(Some(12)))];
+    let project = |hour: i32| {
+        let mut off = top();
+        off.push(("split".to_owned(), OptionValue::Toggle(false)));
+        project_with(hour, off)
     };
 
     let (s10, m10) = project(10);
@@ -425,6 +482,25 @@ fn nuclear_arsenal_race_projects_from_baked_series_and_countries_labels() {
     let s47 = state_at(47);
     assert!(s47.missing.is_some(), "gap hour 47 is refused with the darkness reason");
     assert!(s47.table.is_empty());
+
+    let (_, split) = project_with(10, top());
+    let split = split.unwrap();
+    let value = split.rows.column(widget_bars::col::VALUE).unwrap();
+    let flash = split.rows.columns().iter().position(|c| &*c.label == "Flash core").expect("a segment per weapon type, named from the recording");
+    let sun = split.rows.columns().iter().position(|c| &*c.label == "Sun core").expect("Sun core segment");
+    let k06 = split.rows.position(&RowKey::from("K06#6")).unwrap();
+    assert_eq!(split.rows.cell(k06, value).value(), Some(&widget_core::Value::known(Fixed::integer(2))), "the bar is still the recorded total");
+    let k11 = split.rows.position(&RowKey::from("K11#11")).unwrap();
+    assert_eq!((integer(split.rows.cell(k11, flash)), integer(split.rows.cell(k11, sun))), (Some(12), Some(0)), "split into its recorded weapon types");
+    let unnamed = split.rows.columns().iter().position(|c| &*c.label == crate::nuclear_types::UNNAMED).expect("a type the game does not name keeps its own segment");
+    assert_eq!(integer(split.rows.cell(k06, unnamed)), Some(4));
+    let (_, early) = project_with(25, top());
+    let early = early.unwrap();
+    let k04 = early.rows.position(&RowKey::from("K04#4")).expect("a total with no weapon-type rows still races");
+    let early_flash = early.rows.columns().iter().position(|c| &*c.label == "Flash core").unwrap();
+    assert!(not_recorded(early.rows.cell(k04, early_flash)).is_some(), "its types are not recorded, never zero");
+    let whole = project(10).1.unwrap();
+    assert!(whole.rows.columns().iter().all(|c| &*c.label != "Flash core"), "with the split off the bars are whole stockpiles");
 }
 
 fn part_of(state: &State, part: Option<&str>) -> Option<(String, Cell, Cell)> {
