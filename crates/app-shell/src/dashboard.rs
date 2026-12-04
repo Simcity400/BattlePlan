@@ -18,7 +18,8 @@ use widget_core::{Body, Ctx, FrameContent, Intent, Panel};
 
 pub const ASSIGNED: &str = "This widget reads another campaign. The native dashboard shows one campaign’s figures at a time, so it waits until that campaign is the shown one.";
 pub const LATE_FRAMES: u64 = 1;
-pub const UPDATE_BUDGET_NS: u64 = 500_000;
+pub const WEAKER: f64 = 4.0;
+pub const AFTER_UPDATE_NS: u64 = 1_000_000;
 pub const PROJECTION_THREADS: usize = 2;
 pub const NOT_BUILT: &str = "This widget’s family isn’t built in the native app yet. Its saved settings are retained.";
 
@@ -52,6 +53,52 @@ pub struct Widget {
     pub patches: u64,
     seen: u64,
     pub hidden: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Follows {
+    Player,
+    Country(String, u32),
+    Gone(String),
+}
+
+impl Follows {
+    fn of(followed: &app_state::country::Followed<'_>) -> Self {
+        match followed {
+            app_state::country::Followed::Player => Follows::Player,
+            app_state::country::Followed::Country { tag, slot } => Follows::Country((*tag).to_owned(), *slot),
+            app_state::country::Followed::Gone { tag } => Follows::Gone((*tag).to_owned()),
+        }
+    }
+
+    fn is(&self, followed: &app_state::country::Followed<'_>) -> bool {
+        match (self, followed) {
+            (Follows::Player, app_state::country::Followed::Player) => true,
+            (Follows::Country(held, held_slot), app_state::country::Followed::Country { tag, slot }) => held == tag && held_slot == slot,
+            (Follows::Gone(held), app_state::country::Followed::Gone { tag }) => held == tag,
+            _ => false,
+        }
+    }
+}
+
+struct Inputs {
+    follows: Vec<Follows>,
+    player: Option<String>,
+    countries: Option<Arc<[crate::header::Country]>>,
+    editing: bool,
+}
+
+pub struct Shown<'a> {
+    pub placements: &'a [Placement],
+    pub page: &'a PageId,
+    pub recording: &'a RecordingId,
+    pub role: app_state::session::Role,
+    pub branch: u64,
+    pub extent: Extent,
+    pub revision: u64,
+    pub player: Option<&'a str>,
+    pub countries: Option<&'a Arc<[crate::header::Country]>>,
+    pub editing: bool,
 }
 
 pub struct Asks {
@@ -92,6 +139,7 @@ pub struct Dashboard {
     hovered: Option<usize>,
     damaged: Vec<Damage>,
     spawn: Option<dashboard_engine::Spawn>,
+    inputs: Option<Inputs>,
 }
 
 fn subject(title: &str) -> Subject {
@@ -147,6 +195,11 @@ fn resolve(content: &Content, placement: &Placement, rect: Rect) -> (String, Res
         (Some((view, Err(why))), None) => lone(placement.title.clone().unwrap_or_else(|| view.title.to_owned()), why),
         (None, _) => lone(placement.title.clone().unwrap_or_else(|| placement.view.kind.clone()), NOT_BUILT.to_owned()),
     }
+}
+
+pub fn update_budget(frame_rate: f64, spent: u64) -> u64 {
+    let frame = (1e9 / frame_rate / WEAKER) as u64;
+    frame.saturating_sub(AFTER_UPDATE_NS).saturating_sub(spent)
 }
 
 pub fn aggregate(progress: &[(Instance, Progress)]) -> Progress {
@@ -267,6 +320,35 @@ impl Dashboard {
         Ok((engine, presentations, times))
     }
 
+    pub fn holds<'a>(&self, shown: &Shown<'_>, followed: impl Fn(&Placement) -> app_state::country::Followed<'a>) -> bool {
+        let (Some(content), Some(inputs)) = (self.content.as_ref(), self.inputs.as_ref()) else { return false };
+        let countries = match (inputs.countries.as_ref(), shown.countries) {
+            (Some(held), Some(now)) => Arc::ptr_eq(held, now) || **held == **now,
+            (None, None) => true,
+            _ => false,
+        };
+        content.placements == shown.placements
+            && content.page == *shown.page
+            && content.recording == *shown.recording
+            && (content.role, content.branch, content.extent, content.revision) == (shown.role, shown.branch, shown.extent, shown.revision)
+            && inputs.player.as_deref() == shown.player
+            && inputs.editing == shown.editing
+            && countries
+            && inputs.follows.len() == shown.placements.len()
+            && inputs.follows.iter().zip(shown.placements).all(|(held, placement)| held.is(&followed(placement)))
+    }
+
+    pub fn remember<'a>(&mut self, shown: &Shown<'_>, followed: impl Fn(&Placement) -> app_state::country::Followed<'a>) {
+        self.inputs = Some(Inputs { follows: shown.placements.iter().map(|placement| Follows::of(&followed(placement))).collect(), player: shown.player.map(str::to_owned), countries: shown.countries.map(Arc::clone), editing: shown.editing });
+    }
+
+    pub fn show_held(&mut self, rects: &BTreeMap<PlacementId, Rect>, area: Rect, height: f32, renderer: &mut Renderer) {
+        self.bottom = height;
+        self.area = area;
+        self.place(rects, renderer);
+        self.reveal();
+    }
+
     pub fn show(&mut self, content: Content, rects: &BTreeMap<PlacementId, Rect>, area: Rect, height: f32, renderer: &mut Renderer) -> Result<(), String> {
         self.bottom = height;
         self.area = area;
@@ -292,7 +374,6 @@ impl Dashboard {
         let (placements, presentations, times) = self.build(&content, rects, renderer)?;
         let mut page = Page::new(placements, span).map_err(|error| error.to_string())?;
         page.set_late(LATE_FRAMES);
-        page.set_budget(UPDATE_BUDGET_NS);
         page.set_spawn(self.spawn.clone());
         present(&mut page, presentations, times);
         self.page = Some(page);
@@ -460,7 +541,7 @@ impl Dashboard {
         }
     }
 
-    pub fn update(&mut self, cx: &Ctx<'_>, clock: &Clock, dt: f32, fades: Fades, reduced: bool, renderer: &mut Renderer) -> Result<(), String> {
+    pub fn update(&mut self, cx: &Ctx<'_>, clock: &Clock, dt: f32, fades: Fades, reduced: bool, budget: u64, renderer: &mut Renderer) -> Result<(), String> {
         let mut failed = None;
         let ids: Vec<(usize, WidgetId)> = self.widgets.iter().filter_map(|widget| match widget.drawn {
             Drawn::Engine(at) => Some((at, widget.id)),
@@ -468,8 +549,12 @@ impl Dashboard {
         }).collect();
         if let Some(page) = self.page.as_mut() {
             page.set_reduced(reduced);
+            page.set_budget(budget);
             let mut patched = Vec::new();
             let mut apply = |at: usize, patch: Patch| {
+                if patch.is_empty() {
+                    return;
+                }
                 if patch.bytes() > 0 {
                     patched.push(at);
                 }
