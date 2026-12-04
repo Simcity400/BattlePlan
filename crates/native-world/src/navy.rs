@@ -1,13 +1,16 @@
 use std::sync::Arc;
 
+use dataset::State;
+use dataset::catalogue::PART;
 use dataset::country_series::{CountrySeries, Key, Part};
 use dataset::fold::Input;
 use dataset::stream::StreamDataset;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Instance, ParamSpec, Shape};
 use replay_data::rows::TableId;
 use views::common::{COUNTRIES, FOLLOW, TOP};
-use views::{Family, OptionKind, OptionSpec, Options, Param, Program, Read, View};
-use widget_bars::Bind;
+use views::{Beside, Family, OptionKind, OptionSpec, Options, Param, Population, Program, Read, Side, View};
+use widget_bars::{BarsModel, Bind, Parts};
+use widget_core::model::{Cell, Table, Valid};
 
 pub const ABSENT: &str = "NavyTotals holds no row for this country at this hour";
 pub const DECIMALS: u8 = 5;
@@ -81,7 +84,7 @@ pub const SERIES: CountrySeries = CountrySeries { descriptor: &NAVY, inputs: INP
 
 pub static DATASET: StreamDataset = SERIES.dataset(|instance, _| series_for(instance).open());
 
-pub const OPTIONS: &[OptionSpec] = &[MEASURE, OWNERSHIP, TOP, FOLLOW, COUNTRIES];
+pub const OPTIONS: &[OptionSpec] = &[MEASURE, OWNERSHIP, crate::navy_classes::GROUPING, TOP, FOLLOW, COUNTRIES];
 pub const PARAMS: &[(&str, Param)] = &[(MEASURE_PARAM.name, Param::Option(MEASURE.name)), (OWNERSHIP_PARAM.name, Param::Option(OWNERSHIP.name))];
 
 pub struct Measured {
@@ -96,10 +99,40 @@ pub fn measured(options: &Options) -> Measured {
     }
 }
 
-fn race(o: &Options) -> Bind {
+fn race_bind(o: &Options) -> Bind {
     let m = measured(o);
-    Bind { ranks: true, label: Some(Arc::from(m.label)), unit: Some(Arc::from(m.unit)), ..views::common::countries(Bind::race(SHIPS.key), o) }
+    Bind { ranks: true, label: Some(Arc::from(m.label)), unit: Some(Arc::from(m.unit)), ..views::common::countries(Bind::race_with_parts(SHIPS.key, Parts::Prefix(PART.into())), o) }
 }
+
+fn with_classes(table: &Table, beside: &Beside<'_>) -> Table {
+    let Some(Side::Read(classes)) = beside.of(&crate::navy_classes::NAVY_CLASSES) else { return table.clone() };
+    if classes.missing.is_some() {
+        return table.clone();
+    }
+    let parts: Vec<usize> = classes.table.columns().iter().enumerate().filter(|(_, c)| c.key.starts_with(PART) && c.key.len() > PART.len()).map(|(i, _)| i).collect();
+    let mut columns = table.columns().to_vec();
+    columns.extend(parts.iter().map(|&i| classes.table.columns()[i].clone()));
+    let mut merged = Table::new(columns);
+    for row in table.rows() {
+        let theirs = classes.table.row(&row.key);
+        let mut cells = row.cells.clone();
+        cells.extend(parts.iter().map(|&i| theirs.map_or(Cell::Empty, |r| r.cells[i].clone())));
+        if merged.push(row.key.clone(), cells).is_err() {
+            return table.clone();
+        }
+    }
+    merged
+}
+
+fn race(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+    if let Some(why) = &state.missing {
+        return Err(why.to_string());
+    }
+    let population = widget_bars::Population { refused: population.refused.clone(), unplaced: population.unplaced, breakdown: population.breakdown.clone() };
+    widget_bars::project_population(&race_bind(options), &with_classes(&state.table, beside), &population, hour).map_err(|e| e.to_string())
+}
+
+const RACE_PARAMS: &[(&str, Param)] = &[PARAMS[0], PARAMS[1], (crate::navy_classes::GROUPING_PARAM.name, Param::Option(crate::navy_classes::GROUPING.name))];
 
 pub static RACE: View = View {
     kind: "navy-size",
@@ -108,8 +141,8 @@ pub static RACE: View = View {
     group: "Naval",
     label: "Race",
     family: Family::Bars,
-    reads: &[Read { dataset: &NAVY, params: PARAMS }, views::series::LABELS],
+    reads: &[Read { dataset: &NAVY, params: PARAMS }, views::series::LABELS, Read { dataset: &crate::navy_classes::NAVY_CLASSES, params: RACE_PARAMS }],
     options: OPTIONS,
     choose: None,
-    program: Program::Bars(race),
+    program: Program::BarsAt(race),
 };

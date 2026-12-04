@@ -361,14 +361,17 @@ const LINE_VIEWS: &[(&View, Option<&View>, u8)] = &[
 fn race_at_the_playhead(race: &'static View, lines: &View, decimals: u8) {
     use dataset::level::{Held, RECORDED};
     assert_eq!((race.kind, race.view, race.title, race.label, race.family), (lines.kind, "race", lines.title, "Race", views::Family::Bars), "{}: the race is a view of the line chart's kind", lines.kind);
-    assert_eq!(race.reads.iter().map(|read| read.dataset.name).collect::<Vec<_>>(), [lines.reads[0].dataset.name, "world.countries"], "{}: the race reads the line chart's series at the playhead, with the labels beside it", lines.kind);
+    assert_eq!(race.reads.iter().take(2).map(|read| read.dataset.name).collect::<Vec<_>>(), [lines.reads[0].dataset.name, "world.countries"], "{}: the race reads the line chart's series at the playhead, with the labels beside it", lines.kind);
     assert_eq!(race.hosted(), Ok(()), "{}", race.kind);
-    let Program::Bars(bind) = race.program else { panic!("{} race is a bars view", race.kind) };
     let held: BTreeMap<u64, Held> = [(RECORDED, Held::Value(1)), (3, Held::Value(30)), (5, Held::Value(20)), (9, Held::Value(10))].into();
     let sides = [views::Side::Read(labels())];
     let state = views::series::label_state(&views::series::state(race.reads[0].dataset, &held), &views::Beside::new(race.beside(), &sides));
     let options = race.options([("top".to_owned(), OptionValue::Count(Some(2)))]).unwrap();
-    let model = widget_bars::project_population(&bind(&options), &state.table, &widget_bars::Population::default(), 10).unwrap();
+    let model = match race.program {
+        Program::Bars(bind) => widget_bars::project_population(&bind(&options), &state.table, &widget_bars::Population::default(), 10).unwrap(),
+        Program::BarsAt(project) => project(&options, &state, &views::Population::default(), &views::Beside::new(race.beside(), &sides), 10).unwrap(),
+        _ => panic!("{} race is a bars view", race.kind),
+    };
     let keys: Vec<&str> = model.rows.rows().iter().map(|row| row.key.as_str()).collect();
     assert_eq!(keys, ["KAA#3", "KBB#5"], "{}: the two highest countries at the playhead, keyed by their labels", race.kind);
     let (value, name) = (model.rows.column(widget_bars::col::VALUE).unwrap(), model.rows.column(widget_bars::col::NAME).unwrap());
