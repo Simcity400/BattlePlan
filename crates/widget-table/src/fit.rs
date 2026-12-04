@@ -110,6 +110,17 @@ fn flag_names_width(model: &TableModel, column: usize, cx: &Ctx<'_>) -> f32 {
     if widest > 0.0 { st.flag_w + st.flag_gap + widest } else { 0.0 }
 }
 
+fn widest_drawn(model: &TableModel, column: usize, drawn: Option<&[usize]>, cx: &Ctx<'_>) -> f32 {
+    let st = &cx.styles.table;
+    let figure = cx.ty(st.figure_font);
+    let rows: Vec<usize> = drawn.map_or_else(|| (0..model.rows.len()).collect(), <[usize]>::to_vec);
+    let widest = rows
+        .iter()
+        .filter_map(|&row| crate::facts::compose(model, row, column, None).item(crate::facts::Field::Value).map(|item| cx.text.width(&item.text().drawn, &figure)))
+        .fold(0.0, f32::max);
+    (widest + st.cell_pad_x + st.cell_pad_x).ceil()
+}
+
 fn desired_content(model: &TableModel, column: usize, cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.table;
     let look = model.look(column);
@@ -255,6 +266,7 @@ pub fn fit(model: &TableModel, width: f32, sorted: Option<usize>, drawn: Option<
         .map(|&c| {
             let fitted = natural_with(model, c, sorted, names(c), cx) + if Some(c) == tree { lanes } else { 0.0 };
             let w = match set(c) {
+                Some(w) if model.look(c).kind == Kind::Figure => w.max(fitted).max(widest_drawn(model, c, drawn, cx)),
                 Some(w) if model.look(c).kind.numeric() => w.max(fitted),
                 Some(w) => w,
                 None => fitted,

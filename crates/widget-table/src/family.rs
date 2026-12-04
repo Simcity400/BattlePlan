@@ -305,7 +305,7 @@ pub fn reduce(model: &TableModel, l: &TableLayout, state: &TableState, input: &I
     let before = s.list.focus.clone();
     let (list, events) = s.list.reduce(input, &rows, &ListRules::of(cx));
     s.list = list;
-    if let Some(TableTarget::Head(_)) = s.list.focus {
+    if let Some(TableTarget::Head(_) | TableTarget::Edge(_)) = s.list.focus {
         s.list.focus = before.clone();
     }
     if s.list.focus != before

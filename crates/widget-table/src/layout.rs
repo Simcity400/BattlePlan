@@ -372,8 +372,7 @@ impl Rows<TableTarget> for TableRows<'_> {
     fn position(&self, target: &TableTarget) -> Option<usize> {
         let l = self.layout;
         let line = match target {
-            TableTarget::Head(k) => return l.heads.iter().any(|h| l.head_keys.get(h.column) == Some(k)).then_some(0),
-            TableTarget::Edge(_) => return None,
+            TableTarget::Head(k) | TableTarget::Edge(k) => return l.heads.iter().any(|h| l.head_keys.get(h.column) == Some(k)).then_some(0),
             TableTarget::Cell(_, c) if !l.fit.cols.iter().any(|col| l.head_keys.get(col.column) == Some(c)) => return None,
             TableTarget::Row(k) | TableTarget::Cell(k, _) | TableTarget::Toggle(k) => self.model.rows.position(k).and_then(|r| l.order.line_of(r))?,
             TableTarget::Group { pane, group } => l.special(&LineId::Group { pane: *pane, group: group.clone() })?,

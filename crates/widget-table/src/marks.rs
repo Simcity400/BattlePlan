@@ -206,10 +206,7 @@ fn chrome(model: &TableModel, l: &TableLayout, head_clips: &[(Rect, Rect)], cx: 
             for (k, (x, t)) in head.parts.iter().enumerate() {
                 out.b.text(key.child(("part", k)), Point::new(*x, h.y1 - t.descent - cx.hairline()), t, cx.ink(st.tertiary_ink));
             }
-            let column = model.columns()[head.column].key.clone();
-            out.area(TableTarget::Head(column.clone()), head.rect);
-            let grip = f32::midpoint(st.cell_pad_x, 0.0);
-            out.area(TableTarget::Edge(column), Rect::new(head.rect.x1 - grip, head.rect.y0, head.rect.x1 + grip, head.rect.y1));
+            out.area(TableTarget::Head(model.columns()[head.column].key.clone()), head.rect);
             let look = model.look(head.column);
             let label = match crate::layout::head_unit(&model.columns()[head.column].label, look.unit.as_deref()) {
                 Some(u) => format!("{} {u}", model.columns()[head.column].label),
@@ -236,6 +233,13 @@ fn chrome(model: &TableModel, l: &TableLayout, head_clips: &[(Rect, Rect)], cx: 
                 node = node.value(String::new(), said.join("; "));
             }
             out.b.node_in(node, table_key());
+        }
+        let grip = f32::midpoint(st.cell_pad_x, 0.0);
+        for (i, head) in l.heads.iter().enumerate() {
+            let pane = i / l.fit.cols.len().max(1);
+            let clip = head_clips.get(pane).map_or(ClipId::WIDGET, |&(fixed, moving)| out.b.clip(if head.scrolled { moving } else { fixed }));
+            out.b.set_clip(clip);
+            out.area(TableTarget::Edge(model.columns()[head.column].key.clone()), Rect::new(head.rect.x1 - grip, head.rect.y0, head.rect.x1 + grip, head.rect.y1));
         }
         out.b.set_clip(ClipId::WIDGET);
         out.b.rect(Key::of(("table", "head-rule")), Rect::new(h.x0, h.y1 - cx.hairline(), h.x1, h.y1), &RectStyle::fill(cx.ink(st.head_rule)));
