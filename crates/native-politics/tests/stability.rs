@@ -250,6 +250,25 @@ fn stability_view_shows_chosen_countrys_stability_and_war_support_in_percent_and
     assert_eq!((zoomed.spec().axis.min, zoomed.spec().axis.max), (None, None), "Zoom fits the axis to the data");
     assert_eq!(lines(&zoomed), lines(&model), "the scale never changes what is drawn");
 
+    assert_eq!(chosen.choice(views::chart::PLAYBACK), views::chart::RECENT, "the old chart followed playback in a recent window");
+    assert_eq!((stepping.trailing)(&chosen), Some(21 * 24), "of 21 days by default");
+    assert_eq!(model.spec().span, widget_time_chart::Span::Trailing { hours: 21 * 24 });
+    let grown = view
+        .options([
+            ("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR")))),
+            (views::chart::PLAYBACK.to_owned(), OptionValue::Choice(Arc::from(views::chart::GROW))),
+        ])
+        .unwrap();
+    assert_eq!((stepping.trailing)(&grown), None, "Grow to now reads every hour");
+    assert_eq!((stepping.project)(&grown, &slice_full, &beside, 10).unwrap().spec().span, widget_time_chart::Span::All);
+    let longer = view
+        .options([
+            ("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR")))),
+            (views::chart::days(0).name.to_owned(), OptionValue::Count(Some(90))),
+        ])
+        .unwrap();
+    assert_eq!((stepping.trailing)(&longer), Some(90 * 24), "the window length is the user's");
+
     let mut read_early = dataset::chart_read::read(&mut source, None, 0, 6, 0).unwrap();
     let early_gains: Vec<(i32, views::Gain)> = std::mem::take(&mut read_early.gains)
         .into_iter()
