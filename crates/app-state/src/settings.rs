@@ -97,6 +97,75 @@ impl Default for Typography {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum FontRole {
+    Interface,
+    Display,
+    Tables,
+    Diagnostics,
+}
+
+impl FontRole {
+    pub const ALL: [FontRole; 4] = [FontRole::Interface, FontRole::Display, FontRole::Tables, FontRole::Diagnostics];
+
+    pub fn sizes(self) -> Option<Range> {
+        match self {
+            FontRole::Interface => Some(INTERFACE_TEXT),
+            FontRole::Display => Some(HEADING_TEXT),
+            FontRole::Tables => None,
+            FontRole::Diagnostics => Some(DIAGNOSTICS_TEXT),
+        }
+    }
+
+    pub fn advanced(self) -> bool {
+        matches!(self, FontRole::Display | FontRole::Diagnostics)
+    }
+
+    pub fn monospace(self) -> bool {
+        self == FontRole::Diagnostics
+    }
+}
+
+impl Fonts {
+    pub fn get(&self, role: FontRole) -> &str {
+        match role {
+            FontRole::Interface => &self.interface,
+            FontRole::Display => &self.display,
+            FontRole::Tables => &self.tables,
+            FontRole::Diagnostics => &self.diagnostics,
+        }
+    }
+
+    fn slot(&mut self, role: FontRole) -> &mut String {
+        match role {
+            FontRole::Interface => &mut self.interface,
+            FontRole::Display => &mut self.display,
+            FontRole::Tables => &mut self.tables,
+            FontRole::Diagnostics => &mut self.diagnostics,
+        }
+    }
+}
+
+impl Typography {
+    pub fn size(&self, role: FontRole) -> Option<u8> {
+        match role {
+            FontRole::Interface => Some(self.interface_size),
+            FontRole::Display => Some(self.display_size),
+            FontRole::Tables => None,
+            FontRole::Diagnostics => Some(self.diagnostics_size),
+        }
+    }
+
+    fn size_slot(&mut self, role: FontRole) -> Option<&mut u8> {
+        match role {
+            FontRole::Interface => Some(&mut self.interface_size),
+            FontRole::Display => Some(&mut self.display_size),
+            FontRole::Tables => None,
+            FontRole::Diagnostics => Some(&mut self.diagnostics_size),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Icon {
     Named(String),
@@ -349,6 +418,55 @@ impl Settings {
             ImageUse::WidgetIcon(kind) => icon(&mut next.widget_icons, kind),
         }
         next
+    }
+
+    pub fn with_font(&self, role: FontRole, family: &str) -> Settings {
+        let mut next = self.clone();
+        *next.fonts.slot(role) = family.trim().to_owned();
+        next
+    }
+
+    pub fn with_size(&self, role: FontRole, size: u8) -> Settings {
+        let mut next = self.clone();
+        if let Some(slot) = next.typography.size_slot(role) {
+            *slot = size;
+        }
+        next
+    }
+
+    pub fn role_changed(&self, role: FontRole) -> bool {
+        !self.fonts.get(role).is_empty() || self.typography.size(role) != Typography::default().size(role)
+    }
+
+    pub fn with_role_reset(&self, role: FontRole) -> Settings {
+        let mut next = self.with_font(role, "");
+        if let (Some(slot), Some(size)) = (next.typography.size_slot(role), Typography::default().size(role)) {
+            *slot = size;
+        }
+        next
+    }
+
+    pub fn typography_changed(&self) -> bool {
+        self.fonts != Fonts::default() || Typography { advanced: false, ..self.typography } != Typography::default()
+    }
+
+    pub fn with_typography_reset(&self) -> Settings {
+        let mut next = self.clone();
+        next.fonts = Fonts::default();
+        next.typography = Typography { advanced: self.typography.advanced, ..Typography::default() };
+        next
+    }
+
+    pub fn drawn_families(&self) -> [Option<String>; 4] {
+        let own = |family: &str| (!family.is_empty()).then(|| family.to_owned());
+        let interface = own(&self.fonts.interface);
+        let inherit = |family: &str| own(family).or_else(|| interface.clone());
+        let diagnostics = if self.typography.advanced { own(&self.fonts.diagnostics) } else { None };
+        [interface.clone(), inherit(&self.fonts.display), inherit(&self.fonts.tables), diagnostics]
+    }
+
+    pub fn drawn_diagnostics_size(&self) -> u8 {
+        if self.typography.advanced { self.typography.diagnostics_size } else { Typography::default().diagnostics_size }
     }
 
     pub fn with_theme(&self, theme: Theme, replacing: Option<&str>) -> Settings {
