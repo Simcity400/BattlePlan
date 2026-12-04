@@ -1,5 +1,5 @@
 use dataset::State;
-use views::common::{COUNTRIES, FOLLOW, TOP};
+use views::common::{COUNTRIES, FOLLOW};
 use views::table::{Link, Shown, Subject, TableLook, linked};
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Population, Program, Read, View};
 use widget_core::{Direction, Value};
