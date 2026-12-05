@@ -215,6 +215,21 @@ fn crowded_markers_fall_back_to_ticks_gaps_band_and_close_end_labels_part() {
 }
 
 #[test]
+fn a_line_that_has_not_changed_for_months_still_has_its_end_label() {
+    let kit = Kit::new();
+    let play = H1936 + 400 * 24;
+    let mut b = TimeChartBuilder::lines(H1936, play, "States", Format::Integer);
+    b.line("ITA", who("Italy", 0)).readings([(H1936, known(90)), (play, known(108))]);
+    b.line("ENG", who("United Kingdom", 1)).readings([(H1936, known(83))]);
+    b.line("SOV", who("Soviet Union", 2)).readings([(H1936, known(150)), (H1936 + 30 * 24, known(187))]);
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &ChartState::default(), 800.0, 320.0);
+    let mut labelled: Vec<&str> = d.layout.labels.iter().map(|e| e.key.as_str()).collect();
+    labelled.sort_unstable();
+    assert_eq!(labelled, ["ENG", "ITA", "SOV"], "every line drawn to the playback date ends in its label, however long its value has held");
+}
+
+#[test]
 fn a_log_scale_leaves_a_gap_at_zero_or_below_and_stays_logarithmic() {
     let kit = Kit::new();
     let end = H1936 + 40 * 24;
