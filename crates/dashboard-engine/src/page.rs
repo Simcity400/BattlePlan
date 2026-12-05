@@ -130,8 +130,17 @@ struct Exactly {
     conflict: Vec<(u64, String)>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Hovered {
+    key: u64,
+    hour: i32,
+    source: SourceId,
+    given: bool,
+}
+
 pub struct Page {
     exactly: Option<Exactly>,
+    hovers: Vec<Hovered>,
     engine: Engine,
     widgets: Vec<Box<dyn Hosted>>,
     times: Vec<TimeBind>,
@@ -159,7 +168,7 @@ fn host(placement: Placement, source: SourceId) -> Box<dyn Hosted> {
         Program::Card(program) => Widget::boxed(PerHour::<Card>(program), placement, source),
         Program::Flow(program) => Widget::boxed(PerHour::<Flow>(program), placement, source),
         Program::HeatMatrix(program) => Widget::boxed(PerHour::<HeatMatrix>(program), placement, source),
-        Program::TimeChart(program) => Widget::boxed(Steps::<TimeChart>::zoomed(program, chart_zoom), placement, source),
+        Program::TimeChart(program) => Widget::boxed(Steps::<TimeChart> { stepping: program, zoom: chart_zoom, hover: |model, state| state.wanted(model), exact: |state, hour, read| Some(state.read(hour, read)) }, placement, source),
         Program::Timeline(program) => Widget::boxed(Steps::<Timeline>::new(program), placement, source),
         Program::HeatLanes(program) => Widget::boxed(Steps::<HeatLanes>::new(program), placement, source),
         Program::Log(program) => Widget::boxed(crate::hosted::Logs::new(program), placement, source),
@@ -281,7 +290,7 @@ impl Page {
     pub fn new(placements: Vec<Placement>, extent: timeline::Span) -> Result<Self, ViewError> {
         let mut engine = Engine::new();
         engine.set_extent(extent);
-        let mut page = Self { exactly: None, engine, widgets: Vec::new(), times: Vec::new(), due: Vec::new(), hidden: Vec::new(), reduced: false, sides: Vec::new(), window_sides: Vec::new(), refilter_all: true, beside_windows: false, budget: u64::MAX, frames: 0, pending: Vec::new(), costs: Vec::new(), spawn: None, measure: None };
+        let mut page = Self { exactly: None, hovers: Vec::new(), engine, widgets: Vec::new(), times: Vec::new(), due: Vec::new(), hidden: Vec::new(), reduced: false, sides: Vec::new(), window_sides: Vec::new(), refilter_all: true, beside_windows: false, budget: u64::MAX, frames: 0, pending: Vec::new(), costs: Vec::new(), spawn: None, measure: None };
         page.arrange(placements)?;
         Ok(page)
     }
@@ -339,7 +348,7 @@ impl Page {
     }
 
     fn settle(&mut self) {
-        let unseen: Vec<SourceId> = self.engine.live().filter(|&source| !self.widgets.iter().any(|w| w.source() == source || w.sides().contains(&source))).collect();
+        let unseen: Vec<SourceId> = self.engine.live().filter(|&source| !self.widgets.iter().any(|w| w.source() == source || w.sides().contains(&source)) && !self.hovers.iter().any(|h| h.source == source)).collect();
         for source in unseen {
             self.engine.release(source);
         }
@@ -455,7 +464,8 @@ impl Page {
                 .iter()
                 .filter(|w| !self.hidden.contains(&w.placement().key))
                 .any(|w| w.source() == source || (own && w.sides().contains(&source)) || self.offered_beside(w.sides(), source));
-            self.engine.quiet(source, !heard);
+            let hovered = self.hovers.iter().any(|h| h.source == source && !h.given);
+            self.engine.quiet(source, !heard && !hovered);
         }
     }
 
@@ -897,8 +907,57 @@ impl Page {
         Motion { playing: clock.playing, interval, reset: false }
     }
 
+    fn rehover(&mut self) {
+        let mut next: Vec<Hovered> = Vec::new();
+        for widget in self.widgets.iter().filter(|w| !self.hidden.contains(&w.placement().key)) {
+            let Some(hour) = widget.hover_hour() else { continue };
+            let key = widget.placement().key;
+            if let Some(held) = self.hovers.iter().find(|h| h.key == key && h.hour == hour) {
+                next.push(*held);
+                continue;
+            }
+            let Some(scope) = self.engine.scope(widget.source()).filter(|s| s.log.is_none()) else { continue };
+            let instance = self.engine.instance(widget.source()).clone();
+            let source = self.engine.source_bound(instance, Some(Scope { trailing: None, zoom: Some((hour, hour)), ..scope }), TimeBind::Pin(hour));
+            next.push(Hovered { key, hour, source, given: false });
+        }
+        if next != self.hovers {
+            self.hovers = next;
+            self.settle();
+        }
+    }
+
+    fn give_hovers(&mut self) {
+        let reason = |why: &str| widget_core::value::Reason::new(why).unwrap_or_else(|_| widget_core::value::Reason::from(UNREASONED));
+        for at in 0..self.hovers.len() {
+            let hovered = self.hovers[at];
+            if hovered.given {
+                continue;
+            }
+            let decision = self.engine.decide(hovered.source, false);
+            let read = match (&decision.body, &decision.now) {
+                (Body::Picture, Some(content)) => Ok(content.clone()),
+                (Body::NotRecorded { reason: Some(why), .. }, _) => Err(reason(why)),
+                (Body::NotRecorded { reason: None, span: Some(span) }, _) => Err(reason(&format!("{} \u{b7} {}", widget_core::missing::RECORDING_GAP, widget_core::date::format_hour_span(span.first, span.last)))),
+                (Body::NotRecorded { .. }, _) => Err(reason(UNREASONED)),
+                (Body::OutsideRecording { .. }, _) => Err(reason(OUTSIDE)),
+                (Body::Failed { .. }, _) => {
+                    self.hovers[at].given = true;
+                    continue;
+                }
+                _ => continue,
+            };
+            if let Some(widget) = self.widgets.iter_mut().find(|w| w.placement().key == hovered.key) {
+                widget.hover_read(hovered.hour, read.as_ref().map_err(Clone::clone));
+            }
+            self.hovers[at].given = true;
+        }
+    }
+
     fn update_with(&mut self, motion: Motion, dt: f32, admit: impl Fn(usize) -> bool, mut out: impl FnMut(usize, Patch), build: impl FnOnce(Vec<Task<'_>>, &[(SourceId, Reading)], u64) -> Vec<Done>) -> FrameStats {
         let began = now();
+        self.give_hovers();
+        self.rehover();
         let mut stats = FrameStats::default();
         let Motion { playing, interval, reset } = motion;
         let mut due = std::mem::take(&mut self.due);
