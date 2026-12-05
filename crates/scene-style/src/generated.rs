@@ -715,6 +715,8 @@ pub(crate) const GATE: GateDesign = GateDesign {
         Pairing { name: "timeChart.hoverChipInk", ink: Ink::Role(ColourRole::MarkRing), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[(ColourRole::TextPrimary, 1.0)])], opacity: 1.0 },
         Pairing { name: "timeChart.bandLabelInk", ink: Ink::Role(ColourRole::TextSecondary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "bars.rankInk", ink: Ink::Role(ColourRole::TextTertiary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowSelected, 1.0)])], opacity: 1.0 },
+        Pairing { name: "bars.rankUpMark", ink: Ink::Role(ColourRole::Positive), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowSelected, 1.0)])], opacity: 1.0 },
+        Pairing { name: "bars.rankDownMark", ink: Ink::Role(ColourRole::Negative), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowSelected, 1.0)])], opacity: 1.0 },
         Pairing { name: "bars.primaryInk", ink: Ink::Role(ColourRole::TextPrimary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowSelected, 1.0)])], opacity: 1.0 },
         Pairing { name: "bars.secondaryInk", ink: Ink::Role(ColourRole::TextSecondary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowSelected, 1.0)])], opacity: 1.0 },
         Pairing { name: "bars.negativeInk", ink: Ink::Role(ColourRole::TextNegative), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowSelected, 1.0)])], opacity: 1.0 },
@@ -1559,15 +1561,17 @@ pub(crate) const SPRING_OMEGA_SETTLE: f32 = 5.8;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FollowerRole {
     RankFollower,
+    RankCue,
     AxisFollower,
 }
 
 impl FollowerRole {
-    pub const COUNT: usize = 2;
-    pub const ALL: [Self; 2] = [Self::RankFollower, Self::AxisFollower];
+    pub const COUNT: usize = 3;
+    pub const ALL: [Self; 3] = [Self::RankFollower, Self::RankCue, Self::AxisFollower];
     pub const fn name(self) -> &'static str {
         match self {
             Self::RankFollower => "rank-follower",
+            Self::RankCue => "rank-cue",
             Self::AxisFollower => "axis-follower",
         }
     }
@@ -1576,6 +1580,7 @@ impl FollowerRole {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Followers {
     pub rank_follower: RankFollower,
+    pub rank_cue: RankCue,
     pub axis_follower: AxisFollower,
 }
 
@@ -1583,13 +1588,15 @@ impl Followers {
     pub(crate) fn scaled(self, ms: impl Fn(u32) -> u32) -> Self {
         Self {
             rank_follower: RankFollower { interval_count: self.rank_follower.interval_count, min_ms: ms(self.rank_follower.min_ms), max_ms: ms(self.rank_follower.max_ms) },
+            rank_cue: RankCue { show_ms: ms(self.rank_cue.show_ms), fade_ms: ms(self.rank_cue.fade_ms), jump_ms: ms(self.rank_cue.jump_ms), jump_hour_count: self.rank_cue.jump_hour_count },
             axis_follower: AxisFollower { grow_ratio: self.axis_follower.grow_ratio, shrink_ratio: self.axis_follower.shrink_ratio, shrink_delay_ms: ms(self.axis_follower.shrink_delay_ms) },
         }
     }
 }
 
 pub(crate) const FOLLOWERS: Followers = Followers {
-    rank_follower: RankFollower { interval_count: 2, min_ms: 120, max_ms: 400 },
+    rank_follower: RankFollower { interval_count: 2, min_ms: 120, max_ms: 520 },
+    rank_cue: RankCue { show_ms: 2600, fade_ms: 220, jump_ms: 260, jump_hour_count: 96 },
     axis_follower: AxisFollower { grow_ratio: 0.4, shrink_ratio: 0.18, shrink_delay_ms: 400 },
 };
 
@@ -1598,6 +1605,14 @@ pub struct RankFollower {
     pub interval_count: u32,
     pub min_ms: u32,
     pub max_ms: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RankCue {
+    pub show_ms: u32,
+    pub fade_ms: u32,
+    pub jump_ms: u32,
+    pub jump_hour_count: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1633,6 +1648,7 @@ pub struct FrameStyle {
     pub state_button_height: f32,
     pub held_opacity: f32,
     pub held_badge_delay_ms: u32,
+    pub held_dim_ms: u32,
     pub title_font: TypeRole,
     pub summary_font: TypeRole,
     pub summary_ink: ColourRole,
@@ -1725,6 +1741,8 @@ pub struct FrameStyle {
     pub view_menu_pad_left: f32,
     pub view_menu_pad_right: f32,
     pub view_menu_gap: f32,
+    pub measure_pad_x: f32,
+    pub measure_gap: f32,
     pub view_segment_pad: f32,
     pub view_segment_pad_x: f32,
     pub view_selected_edge: ColourRole,
@@ -1764,7 +1782,8 @@ impl FrameStyle {
             state_line_gap: scale.px(4.0),
             state_button_height: scale.px(26.0 * CONTROL_DENSITY_SCALE),
             held_opacity: 0.55,
-            held_badge_delay_ms: 400,
+            held_badge_delay_ms: 500,
+            held_dim_ms: 2000,
             title_font: TypeRole::Title,
             summary_font: TypeRole::Body,
             summary_ink: ColourRole::TextSecondary,
@@ -1857,6 +1876,8 @@ impl FrameStyle {
             view_menu_pad_left: scale.px(10.0),
             view_menu_pad_right: scale.px(6.0),
             view_menu_gap: scale.px(4.0),
+            measure_pad_x: scale.px(8.0),
+            measure_gap: scale.px(4.0),
             view_segment_pad: scale.px(2.0),
             view_segment_pad_x: scale.px(10.0),
             view_selected_edge: ColourRole::FillControlSelected,
@@ -2417,6 +2438,8 @@ pub struct BarsStyle {
     pub bar_height: ByDensity,
     pub bar_radius: RadiusRole,
     pub rank_width: f32,
+    pub rank_cue_width: f32,
+    pub rank_cue_size: f32,
     pub flag_w: f32,
     pub flag_h: f32,
     pub flag_gap: f32,
@@ -2429,6 +2452,11 @@ pub struct BarsStyle {
     pub value_font: TypeRole,
     pub rank_font: TypeRole,
     pub rank_ink: ColourRole,
+    pub rank_up_mark: ColourRole,
+    pub rank_down_mark: ColourRole,
+    pub lift_plate: ColourRole,
+    pub lift_pad_x: f32,
+    pub lift_radius: f32,
     pub rank_motion: FollowerRole,
     pub axis_motion: MotionRole,
     pub pad_bottom: f32,
@@ -2566,6 +2594,8 @@ impl BarsStyle {
             bar_height: ByDensity { compact: 10.0, normal: 12.0, comfortable: 12.0 }.at(scale),
             bar_radius: RadiusRole::Mark,
             rank_width: scale.px(20.0),
+            rank_cue_width: scale.px(14.0),
+            rank_cue_size: scale.px(8.0),
             flag_w: scale.px(20.0),
             flag_h: scale.px(13.0),
             flag_gap: scale.px(8.0),
@@ -2578,6 +2608,11 @@ impl BarsStyle {
             value_font: TypeRole::Data,
             rank_font: TypeRole::Micro,
             rank_ink: ColourRole::TextTertiary,
+            rank_up_mark: ColourRole::Positive,
+            rank_down_mark: ColourRole::Negative,
+            lift_plate: ColourRole::GlassPanelFlat,
+            lift_pad_x: scale.px(6.0),
+            lift_radius: scale.px(8.0),
             rank_motion: FollowerRole::RankFollower,
             axis_motion: MotionRole::Axis,
             pad_bottom: scale.px(1.0),
@@ -4080,6 +4115,23 @@ pub struct ChromeStyle {
     pub campaign_search_from_count: u32,
     pub time_popover_width: f32,
     pub view_popover_width: f32,
+    pub widget_menu_min_width: f32,
+    pub widget_countries_width: f32,
+    pub widget_settings_width: f32,
+    pub widget_menu_pad: f32,
+    pub widget_menu_row_height: f32,
+    pub widget_menu_row_pad_x: f32,
+    pub widget_menu_row_pad_y: f32,
+    pub widget_menu_row_gap: f32,
+    pub widget_menu_icon_size: f32,
+    pub widget_settings_row_height: f32,
+    pub widget_control_height: f32,
+    pub widget_control_pad_x: f32,
+    pub widget_tab_height: f32,
+    pub widget_tab_pad_x: f32,
+    pub widget_tab_track_pad: f32,
+    pub widget_heading_height: f32,
+    pub widget_action_size: f32,
     pub sub_popover_max_height: f32,
     pub sub_popover_scroll_height: f32,
     pub menu_pad: f32,
@@ -4551,6 +4603,23 @@ impl ChromeStyle {
             campaign_search_from_count: 6,
             time_popover_width: scale.px(296.0),
             view_popover_width: scale.px(172.0),
+            widget_menu_min_width: scale.px(150.0),
+            widget_countries_width: scale.px(212.0),
+            widget_settings_width: scale.px(236.0),
+            widget_menu_pad: scale.px(4.0),
+            widget_menu_row_height: scale.px(24.0),
+            widget_menu_row_pad_x: scale.px(7.0),
+            widget_menu_row_pad_y: scale.px(4.0),
+            widget_menu_row_gap: scale.px(7.0),
+            widget_menu_icon_size: scale.px(13.0),
+            widget_settings_row_height: scale.px(28.0),
+            widget_control_height: scale.px(24.0),
+            widget_control_pad_x: scale.px(9.0),
+            widget_tab_height: scale.px(20.0),
+            widget_tab_pad_x: scale.px(7.0),
+            widget_tab_track_pad: scale.px(2.0),
+            widget_heading_height: scale.px(32.0),
+            widget_action_size: scale.px(24.0),
             sub_popover_max_height: scale.px(300.0),
             sub_popover_scroll_height: scale.px(280.0),
             menu_pad: scale.px(6.0),
