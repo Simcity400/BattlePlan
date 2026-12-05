@@ -45,10 +45,10 @@ pub const PARTS_OF: &[(&str, &str)] = &[("battalions", "line"), ("support", "sup
 
 pub static ARMY: Descriptor = Descriptor {
     name: "land.army",
-    version: 11,
+    version: 12,
     title: "Army size by country",
     shape: Shape::Table,
-    key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag that the recording holds army totals for at the hour; the part columns are those the parts param names; the companion series keys each measure by (slot << 32) | measure (0 line battalions, 1 divisions, 2 manpower, 3 strength, 4 support companies, 5 equipment value in hundred-thousandths of IC)",
+    key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag that the recording holds army totals for at the hour; the part columns are those the parts param names; the companion series keys each measure by (slot << 32) | measure (0 line battalions, 1 divisions, 2 manpower, 3 strength, 4 support companies, 5 equipment value in hundred-thousandths of IC), and each part the slot holds of the measure the parts param names by (slot << 32) | the series id of the part column's key (2^31 and above)",
     columns: &[
         NAME,
         PAINT,
@@ -515,6 +515,7 @@ impl Army {
             for part in [PART_BATTALIONS, PART_DIVISIONS, PART_MANPOWER, PART_STRENGTH, PART_SUPPORT, PART_EQUIPMENT] {
                 self.series.gone(part_key(slot, part));
             }
+            self.series.parts(slot, Ok(Vec::new()));
             return;
         };
         let equipment = figures.equipment.clone().and_then(|raw| i64::try_from(raw).map_err(|_| Arc::from(TOO_LARGE)));
@@ -529,6 +530,22 @@ impl Army {
         for (part, reading) in readings {
             self.series.set(part_key(slot, part), series_reading(reading));
         }
+        if matches!(self.measure, Split::Without(_)) {
+            return;
+        }
+        let parts = figures.pieces.as_ref().map_err(Arc::clone).map(|pieces| {
+            pieces
+                .iter()
+                .map(|(key, value)| {
+                    let reading = match value {
+                        Some(raw) => i64::try_from(*raw).map_or_else(|_| crate::stream::Reading::Missing(Arc::from(TOO_LARGE)), crate::stream::Reading::Value),
+                        None => crate::stream::Reading::Missing(Arc::from(NOT_COUNTED)),
+                    };
+                    (key.as_str(), reading)
+                })
+                .collect()
+        });
+        self.series.parts(slot, parts);
     }
 
     fn piece_set(&mut self, holders: &Holders, inputs: &Inputs<'_>) -> Vec<Piece> {

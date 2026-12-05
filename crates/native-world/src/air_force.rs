@@ -6,7 +6,7 @@ use dataset::stream::StreamDataset;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Instance, ParamSpec, Shape};
 use replay_data::rows::TableId;
 use views::common::{COUNTRIES, FOLLOW, TOP};
-use views::{Family, OptionKind, OptionSpec, Options, Param, Program, Read, View};
+use views::{Family, OptionKind, OptionSpec, Options, Param, Program, Read, View, When};
 use widget_bars::{Bind, Parts};
 
 pub const ABSENT: &str = "AirForceTotals holds no row for this country at this hour";
@@ -31,7 +31,9 @@ pub const OWNERSHIP: OptionSpec = OptionSpec {
     label: "Count For",
     kind: OptionKind::Choice { choices: &[("roster", "Roster Owner"), ("effective", "Country It Fights For")], default: "roster" },
 };
-pub const SPLIT: OptionSpec = OptionSpec { name: "split", label: "Split Bars By Aircraft Type", kind: OptionKind::Toggle { default: false } };
+pub const WITH_PARTS: &[&str] = &["planes", "wings", "equipment"];
+pub const HAS_PARTS: When = When::one_of(MEASURE.name, WITH_PARTS);
+pub const SPLIT: OptionSpec = OptionSpec { name: "split", label: "Split Bars By Aircraft Type", kind: OptionKind::Toggle { default: false }.shown_when(HAS_PARTS) };
 pub const PARAMS: &[(&str, Param)] = &[("measure", Param::Option("measure")), ("ownership", Param::Option("ownership"))];
 pub const OPTIONS: &[OptionSpec] = &[MEASURE, OWNERSHIP, TOP, FOLLOW, COUNTRIES];
 pub const RACE_OPTIONS: &[OptionSpec] = &[MEASURE, OWNERSHIP, SPLIT, TOP, FOLLOW, COUNTRIES];

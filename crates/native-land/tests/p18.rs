@@ -2,13 +2,12 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use bake::testing::{Dark, Held};
-use dataset::army::{Groups, Part};
+use dataset::army::{ARMY, Groups, Part};
 use dataset::level::LEVELS;
 use dataset::stream::Reading;
 use dataset::stream_out::SeriesOut;
 use dataset::testing::{Campaign, holder, recording, recording_with_derived, snapshot};
 use dataset::{Facts, Registration, State};
-use native_land::army_parts::{self, ARMY_PARTS, UNATTRIBUTED_PART, part_of};
 use native_land::army_parts_view;
 use native_land::losses_months::{self, AIR_PART, GROUND_PART, LOSSES_MONTHS, NAVY_PART, month_bucket};
 use native_land::equipment_losses_months::{self, EQUIPMENT_LOSSES_MONTHS};
@@ -17,8 +16,8 @@ use native_land::losses_months_view;
 use native_land::supply::{self, IN_SUPPLY_PART, NO_SUPPLY_PART, STRAINED_PART, SUPPLY};
 use native_land::supply_view;
 use replay_data::rows::{
-    ArmyMixRow, ArmyTotalRow, COMBAT_LOG_VARIANT_TYPE, CombatLogDroppedRow, CombatLogEnemyEquipmentRow, CombatLogEquipmentRow, CombatLogGroupRow, CombatLogManpowerRow, CombatLogMonthRow, CountryLinkRow,
-    LexicalTokenRow, OrdersGroupRow, Recorded, SliceReadRow, SupplyHealthRow, TableId, TagHolderRow, TagNameRow, VariantDefinitionRow,
+    ArmyMixRow, ArmyTotalRow, COMBAT_LOG_VARIANT_TYPE, CombatLogDroppedRow, DivisionEquipmentCountRow, DivisionEquipmentDesignRow, VariantStatsRow, CombatLogEnemyEquipmentRow, CombatLogEquipmentRow, CombatLogGroupRow, CombatLogManpowerRow, CombatLogMonthRow, CountryLinkRow,
+    LexicalTokenRow, OrdersGroupRow, Recorded, SliceReadRow, SupplyHealthRow, TableId, TagNameRow, VariantDefinitionRow,
 };
 use timeline::Span;
 use views::{Beside, OptionValue, Program, Side, Slice, View, Window};
@@ -67,18 +66,6 @@ fn country_labels() -> Arc<State> {
     Arc::new(State::new(t))
 }
 
-fn part_labels(entries: &[(u32, &str, u8)]) -> Arc<State> {
-    let mut t = Table::new(ARMY_PARTS.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
-    for &(part, label, paint) in entries {
-        t.push(
-            RowKey::new(format!("#{part}")),
-            vec![Cell::Text(known(label)), Cell::Paint(Paint::Series(paint)), Cell::Empty, Cell::Text(known(label))],
-        )
-        .unwrap();
-    }
-    Arc::new(State::new(t))
-}
-
 fn make_slice(source: &mut Hours, from: i32, through: i32) -> (Slice, dataset::chart_read::Edge) {
     let mut read = dataset::chart_read::read(source, None, from, through, 0).unwrap();
     let edge = read.edge.clone();
@@ -96,189 +83,91 @@ fn make_slice(source: &mut Hours, from: i32, through: i32) -> (Slice, dataset::c
 }
 
 fn army_groups() -> Arc<Groups> {
-    let mut parts = BTreeMap::new();
-    parts.insert("zq_foot".to_owned(), Part { key: "zq_g_foot".to_owned(), label: "Foot troops".to_owned(), missing: None, support: Ok(false) });
-    parts.insert("zq_wheels".to_owned(), Part { key: "zq_g_wheels".to_owned(), label: "Wheeled troops".to_owned(), missing: None, support: Ok(false) });
-    let mut order = BTreeMap::new();
-    order.insert("zq_g_foot".to_owned(), 0);
-    order.insert("zq_g_wheels".to_owned(), 1);
+    let group = |key: &str, label: &str, support: bool| Part { key: key.to_owned(), label: label.to_owned(), missing: None, support: Ok(support) };
+    let parts = BTreeMap::from([
+        ("zq_foot".to_owned(), group("zq_g_foot", "Foot Troops", false)),
+        ("zq_wheels".to_owned(), group("zq_g_wheels", "Wheeled Troops", false)),
+        ("zq_eng".to_owned(), group("zq_g_support", "Support Troops", true)),
+    ]);
+    let order = BTreeMap::from([("zq_g_foot".to_owned(), 0), ("zq_g_wheels".to_owned(), 1), ("zq_g_support".to_owned(), 2)]);
     Arc::new(Groups::new(parts, order))
 }
 
-fn army_parts_campaign() -> Campaign {
+const WHEELS_LEAVE: u32 = 10;
+const UNRECONCILED: u32 = 6;
+const UNSPLIT: u32 = 7;
+
+fn army_campaign() -> Campaign {
     let recording = recording(1, |synthetic, hour| {
-        let names = vec![
-            TagNameRow { number: 0, tag: b"KRR".to_vec() },
-            TagNameRow { number: 1, tag: b"MNN".to_vec() },
-            TagNameRow { number: 2, tag: b"PQQ".to_vec() },
+        snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }]);
+        snapshot(synthetic, TableId::TagHolders, &[holder("KRR", 0, 0, 100), holder("MNN", 1, 1, 101)]);
+        let spelled = [(10, "zq_foot"), (11, "zq_wheels"), (12, "zq_eng"), (30, "zq_rifles"), (31, "zq_trucks")];
+        snapshot(synthetic, TableId::LexicalTokens, &spelled.map(|(token, literal)| LexicalTokenRow { token, literal: literal.as_bytes().to_vec() }));
+        let wheels = if hour < WHEELS_LEAVE { 4 } else { 0 };
+        let totals = [
+            ArmyTotalRow { slot: 0, owner_battalions: Recorded::Value(8 + wheels + 2 + i64::from(hour == UNRECONCILED)), owner_manpower: Recorded::Value(30_000), ..ArmyTotalRow::default() },
+            ArmyTotalRow { slot: 1, owner_battalions: Recorded::Value(8), owner_manpower: Recorded::Value(20_000), ..ArmyTotalRow::default() },
         ];
-        snapshot(synthetic, TableId::TagNames, &names);
-        if hour != 18 {
-            let slot0 = if hour >= 30 { holder("PQQ", 2, 0, 200) } else { holder("KRR", 0, 0, 100) };
-            let holders: Vec<TagHolderRow> = vec![slot0, holder("MNN", 1, 1, 101)];
-            snapshot(synthetic, TableId::TagHolders, &holders);
+        snapshot(synthetic, TableId::ArmyTotals, &totals);
+        let mut mix = vec![ArmyMixRow { slot: 0, attribution: 0, token: 10, battalions: 8 }, ArmyMixRow { slot: 0, attribution: 0, token: 12, battalions: 2 }];
+        if hour < WHEELS_LEAVE {
+            mix.push(ArmyMixRow { slot: 0, attribution: 0, token: 11, battalions: wheels });
         }
-        snapshot(
-            synthetic,
-            TableId::LexicalTokens,
-            &[
-                LexicalTokenRow { token: 10, literal: b"zq_foot".to_vec() },
-                LexicalTokenRow { token: 11, literal: b"zq_wheels".to_vec() },
-            ],
-        );
-        if hour != 15 {
-            let totals = vec![
-                ArmyTotalRow {
-                    slot: 0,
-                    owner_battalions: if hour == 5 { Recorded::NotRecorded } else { Recorded::Value(12 + i64::from(hour) / 4) },
-                    host_battalions: Recorded::Value(15),
-                    ..ArmyTotalRow::default()
-                },
-                ArmyTotalRow {
-                    slot: 1,
-                    owner_battalions: Recorded::Value(if hour == 8 { 5 } else { 8 }),
-                    host_battalions: Recorded::Value(8),
-                    ..ArmyTotalRow::default()
-                },
-            ];
-            snapshot(synthetic, TableId::ArmyTotals, &totals);
+        if hour != UNSPLIT {
+            mix.extend([ArmyMixRow { slot: 1, attribution: 0, token: 10, battalions: 6 }, ArmyMixRow { slot: 1, attribution: 0, token: 11, battalions: 2 }]);
         }
-        if hour != 16 {
-            let mut mix = vec![
-                ArmyMixRow { slot: 0, attribution: 0, token: 10, battalions: 8 },
-                ArmyMixRow { slot: 0, attribution: 0, token: 11, battalions: if hour == 6 { -1 } else { 4 } },
-                ArmyMixRow { slot: 0, attribution: 1, token: 10, battalions: 10 },
-                ArmyMixRow { slot: 0, attribution: 1, token: 11, battalions: 5 },
-            ];
-            if hour != 7 {
-                mix.push(ArmyMixRow { slot: 1, attribution: 0, token: 10, battalions: if hour == 8 { 9 } else { 8 } });
-                mix.push(ArmyMixRow { slot: 1, attribution: 1, token: 10, battalions: 8 });
-            }
-            snapshot(synthetic, TableId::ArmyMix, &mix);
-        }
+        snapshot(synthetic, TableId::ArmyMix, &mix);
+        let counts = [0, 1].map(|slot| DivisionEquipmentCountRow { slot, side: 0, divisions: Recorded::Value(2), unpooled: Recorded::Value(0), ..Default::default() });
+        snapshot(synthetic, TableId::DivisionEquipmentCounts, &counts);
+        let design = |slot: u32, archetype: u32, variant: u32, held: i64| DivisionEquipmentDesignRow { slot, side: 0, archetype: Some(archetype), variant: Some(variant), held: Recorded::Value(held) };
+        snapshot(synthetic, TableId::DivisionEquipmentByDesign, &[design(0, 30, 5, 100), design(0, 31, 6, 10), design(1, 30, 5, 20)]);
+        let cost = |variant: u32, raw: i64| {
+            let mut values = [None; 10];
+            values[VariantStatsRow::BUILD_COST_IC] = Some(raw);
+            VariantStatsRow { variant: (u64::from(variant) << 32) | u64::from(COMBAT_LOG_VARIANT_TYPE), values, ..Default::default() }
+        };
+        snapshot(synthetic, TableId::VariantStats, &[cost(5, 50_000), cost(6, 100_000)]);
     });
-    let facts = Facts { groups: army_groups(), ..Facts::default() };
-    Campaign { facts, recording, stretches: vec![(0, 0, 19), (0, 23, 40)], span: Span::new(0, 40).unwrap(), witnessed: BTreeMap::new() }
+    let mut names = dataset::Names::default();
+    names.insert("zq_rifles", "Rifles");
+    names.insert("zq_trucks", "Trucks");
+    let facts = Facts { groups: army_groups(), names: Arc::new(names), ..Facts::default() };
+    Campaign { facts, recording, stretches: vec![(0, 0, 12)], span: Span::new(0, 12).unwrap(), witnessed: BTreeMap::new() }
 }
 
-#[test]
-fn land_army_parts_splits_battalions_by_unit_group_with_unattributed_refusal_gap_and_host_param() {
-    let campaign = army_parts_campaign();
-    let reg = Registration::Chain(&army_parts::DATASET);
-    let owner = ARMY_PARTS.instance(ARMY_PARTS.defaults());
-    let host = ARMY_PARTS.instance(ARMY_PARTS.params([("count", "host")]).unwrap());
-    let read_owner = bake::testing::series(&campaign, reg, &owner);
-    let read_host = bake::testing::series(&campaign, reg, &host);
-    let key = views::series::part_key;
-    let foot = part_of("zq_g_foot");
-    let wheels = part_of("zq_g_wheels");
-
-    assert_eq!(read_owner.at(0, key(0, foot)), Held::Value(8));
-    assert_eq!(read_owner.at(0, key(0, wheels)), Held::Value(4));
-    assert_eq!(read_owner.at(0, key(0, UNATTRIBUTED_PART)), Held::Absent);
-
-    assert_eq!(read_owner.at(12, key(0, foot)), Held::Value(8));
-    assert_eq!(read_owner.at(12, key(0, wheels)), Held::Value(4));
-    assert_eq!(read_owner.at(12, key(0, UNATTRIBUTED_PART)), Held::Value(3));
-
-    assert!(matches!(read_owner.at(5, key(0, UNATTRIBUTED_PART)), Held::Missing(why) if why.contains("Battalions")));
-    assert!(matches!(read_owner.at(6, key(0, UNATTRIBUTED_PART)), Held::Missing(why) if why.contains("negative")));
-    assert!(matches!(read_owner.at(7, key(1, UNATTRIBUTED_PART)), Held::Missing(why) if why.contains("Part breakdown")));
-    assert!(matches!(read_owner.at(8, key(1, UNATTRIBUTED_PART)), Held::Missing(why) if why.contains("exceeds")));
-
-    assert!(matches!(read_owner.dark(15), Some(Dark::Blind(why)) if why.contains("Army totals")));
-    assert!(matches!(read_owner.dark(16), Some(Dark::Blind(why)) if why.contains("Army mix")));
-    assert!(matches!(read_owner.dark(18), Some(Dark::Blind(_))));
-    assert!(matches!(read_owner.dark(21), Some(Dark::Gap(_))));
-
-    assert_eq!(read_host.at(0, key(0, foot)), Held::Value(10));
-    assert_eq!(read_host.at(0, key(0, wheels)), Held::Value(5));
-
-    let states = bake::testing::states(&campaign, reg, &owner);
-    let at12 = &states[&12];
-    assert!(at12.missing.is_none());
-    let foot_row = at12.table.row(&RowKey::new(format!("#{foot}"))).expect("foot label row");
-    assert_eq!(foot_row.cells[0].text().and_then(TextValue::text).map(|t| t.as_str()), Some("Foot troops"));
-    let unattr_row = at12.table.row(&RowKey::from("#0")).expect("unattributed label row");
-    assert_eq!(unattr_row.cells[0].text().and_then(TextValue::text).map(|t| t.as_str()), Some("Unattributed"));
-    assert_eq!(foot_row.cells[1], Cell::Paint(Paint::Series(0)), "a unit group in the recorded order keeps its ordinal");
-    assert_eq!(unattr_row.cells[1], Cell::Paint(dataset::army::UNORDERED), "battalions no recorded group holds are neutral, never a colour picked by their part id");
+fn army_of(parts: &str) -> dataset::Instance {
+    ARMY.instance(ARMY.params([("parts", parts)]).unwrap())
 }
 
-#[test]
-fn land_army_parts_drops_stale_token_spelling_changed_during_refusal() {
-    let recording = recording(1, |synthetic, hour| {
-        snapshot(synthetic, TableId::TagHolders, &[holder("KRR", 0, 0, 100), holder("VNN", 1, 1, 101)]);
-        snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"VNN".to_vec() }]);
-        let literal_0: &[u8] = if hour == 0 { b"armour" } else { b"infantry" };
-        snapshot(synthetic, TableId::LexicalTokens, &[LexicalTokenRow { token: 0, literal: literal_0.to_vec() }, LexicalTokenRow { token: 1, literal: b"infantry".to_vec() }]);
-        snapshot(
-            synthetic,
-            TableId::ArmyTotals,
-            &[
-                ArmyTotalRow { slot: 0, owner_battalions: Recorded::Value(10), host_battalions: Recorded::Value(10), ..Default::default() },
-                ArmyTotalRow { slot: 1, owner_battalions: Recorded::Value(10), host_battalions: Recorded::Value(10), ..Default::default() },
-            ],
-        );
-        if hour != 1 {
-            snapshot(
-                synthetic,
-                TableId::ArmyMix,
-                &[
-                    ArmyMixRow { slot: 0, attribution: 0, token: 0, battalions: 3 },
-                    ArmyMixRow { slot: 1, attribution: 0, token: 1, battalions: 3 },
-                ],
-            );
-        }
-    });
-    let campaign = Campaign { facts: Facts::default(), recording, stretches: vec![(0, 0, 2)], span: Span::new(0, 2).unwrap(), witnessed: BTreeMap::new() };
-    let reg = Registration::Chain(&army_parts::DATASET);
-    let owner = ARMY_PARTS.instance(ARMY_PARTS.defaults());
-    bake::testing::check_dataset(&campaign, reg, &owner, &[1]).unwrap();
-    let states = bake::testing::states(&campaign, reg, &owner);
-    assert_eq!(states[&0].table.rows().len(), 3);
-    assert_eq!(states[&2].table.rows().len(), 2);
-    for row in states[&0].table.rows() {
-        assert_eq!(row.cells[1], Cell::Paint(dataset::army::UNORDERED), "{}: with no recorded group order every part is neutral", row.key.as_str());
-    }
+fn part_line(group: &str) -> String {
+    format!("part{}", dataset::parts::series_id(group))
 }
 
-#[test]
-fn land_army_parts_owner_stored_bytes_and_version_pin() {
-    let ordinary = army_parts_campaign();
-    let reg = Registration::Chain(&army_parts::DATASET);
-    let owner = ARMY_PARTS.instance(ARMY_PARTS.defaults());
-    bake::testing::check_dataset(&ordinary, reg, &owner, &CUTS).unwrap();
-    bake::testing::check_dataset(&bake::testing::fixed_campaign(), reg, &owner, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, reg, &owner, &CUTS, 3, "4953 bytes 239f5662ccaae412a732cfe263f2e6b6c6ee68389721bbcbd7c84a30c7bd4ea9");
-}
-
-#[test]
-fn land_army_parts_host_stored_bytes_and_version_pin() {
-    let ordinary = army_parts_campaign();
-    let reg = Registration::Chain(&army_parts::DATASET);
-    let host = ARMY_PARTS.instance(ARMY_PARTS.params([("count", "host")]).unwrap());
-    bake::testing::check_dataset(&ordinary, reg, &host, &CUTS).unwrap();
-    bake::testing::assert_pin(&ordinary, reg, &host, &CUTS, 3, "3837 bytes 1c18d5ab9d02f2092e6d290e27efe5d6ec3a0fff870e10ee17ff1d384c22368f");
-}
-
-#[test]
-fn army_breakdown_view_draws_stacked_unit_groups_and_steps() {
-    let view: &View = &army_parts_view::BREAKDOWN;
-    assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("army-size", "breakdown", "Army size", "Army", "Army breakdown"));
-    let Program::TimeChart(stepping) = view.program else { panic!("army breakdown is a time chart") };
-    let foot = part_of("zq_g_foot");
-    let wheels = part_of("zq_g_wheels");
-
-    let mut out = SeriesOut::new(army_parts::ABSENT);
-    let hours: Vec<(i32, Vec<u8>)> = (0..=10)
+fn replayed(campaign: &Campaign, parts: &str, last: i32) -> Hours {
+    let series = bake::testing::series(campaign, Registration::Chain(&dataset::army::DATASET), &army_of(parts));
+    let mut out = SeriesOut::new(dataset::army::ABSENT);
+    let hours: Vec<(i32, Vec<u8>)> = (0..=last)
         .map(|hour| {
             out.begin(hour);
-            out.lit();
-            let key = views::series::part_key;
-            out.set(key(0, foot), Reading::Value(10 + i64::from(hour)));
-            out.set(key(0, wheels), Reading::Value(4));
-            out.set(key(1, foot), Reading::Value(20));
+            match series.dark(hour) {
+                Some(dark) => out.dark(dark.clone()),
+                None => {
+                    out.lit();
+                    let held = series.keys(hour);
+                    let gone: Vec<u64> = out.keys().filter(|key| !held.contains_key(key)).collect();
+                    for key in gone {
+                        out.gone(key);
+                    }
+                    for (&key, reading) in held {
+                        match reading {
+                            Held::Value(value) => out.set(key, Reading::Value(*value)),
+                            Held::Missing(why) => out.set(key, Reading::Missing(Arc::clone(why))),
+                            Held::AtLeast(value, why) => out.set(key, Reading::AtLeast(*value, Arc::clone(why))),
+                            Held::Absent | Held::Dark(_) => out.gone(key),
+                        }
+                    }
+                }
+            }
             let mut bytes = Vec::new();
             if hour == 0 {
                 out.take(&mut Vec::new());
@@ -289,35 +178,78 @@ fn army_breakdown_view_draws_stacked_unit_groups_and_steps() {
             (hour, bytes)
         })
         .collect();
-    let chunk = Span::new(0, 10).unwrap();
+    let chunk = Span::new(0, last).unwrap();
     let levels = dataset::level::build(chunk, &hours).unwrap();
-    let mut source = Hours { chunks: vec![chunk], hours, levels };
-    let sides = [
-        Side::Read(Arc::new(dataset::testing::holders_of(&country_labels(), 0))),
-        Side::Read(part_labels(&[(foot, "Foot troops", 0), (wheels, "Wheeled troops", 1)])),
-    ];
-    let beside = Beside::new(view.beside(), &sides);
+    Hours { chunks: vec![chunk], hours, levels }
+}
 
-    let (slice_full, _) = make_slice(&mut source, 0, 10);
+#[test]
+fn land_army_keeps_each_part_of_its_measure_as_a_series_not_recorded_by_name_and_gone_once_the_country_holds_none() {
+    let campaign = army_campaign();
+    let reg = Registration::Chain(&dataset::army::DATASET);
+    let key = |slot: u64, part: &str| views::series::part_key(slot, dataset::parts::series_id(part));
+    let line = bake::testing::series(&campaign, reg, &army_of("line"));
+    assert_eq!(line.at(0, views::series::part_key(0, dataset::army::PART_BATTALIONS)), Held::Value(12), "the line battalion total is still its own series");
+    assert_eq!((line.at(0, key(0, "zq_g_foot")), line.at(0, key(0, "zq_g_wheels")), line.at(0, key(1, "zq_g_foot"))), (Held::Value(8), Held::Value(4), Held::Value(6)), "each unit group of a country's line battalions is a series beside the total");
+    assert_eq!(line.at(0, key(0, "zq_g_support")), Held::Absent, "support companies are no part of line battalions");
+    let unsplit = |slot: u64| views::series::part_key(slot, dataset::parts::UNSPLIT);
+    assert_eq!((line.at(0, unsplit(0)), line.at(UNRECONCILED as i32, key(0, "zq_g_foot"))), (Held::Absent, Held::Absent), "while a country's parts are known there is no Parts series, and while they are not no part is kept");
+    assert!(matches!(line.at(UNRECONCILED as i32, unsplit(0)), Held::Missing(why) if why.contains("reconcile")), "parts that do not add up to the total are not recorded, the Parts series saying why");
+    assert!(matches!(line.at(UNSPLIT as i32, unsplit(1)), Held::Missing(why) if why.contains("Part breakdown was not recorded")), "a country's parts are not recorded while its breakdown is not");
+    assert_eq!((line.at(UNSPLIT as i32, key(1, "zq_g_wheels")), line.at(UNSPLIT as i32 + 1, unsplit(1))), (Held::Absent, Held::Absent));
+    assert_eq!(line.at(UNSPLIT as i32 + 1, key(1, "zq_g_wheels")), Held::Value(2));
+    assert_eq!(line.at(WHEELS_LEAVE as i32, key(0, "zq_g_wheels")), Held::Absent, "a group the country no longer fields leaves, never kept as a zero");
+    let support = bake::testing::series(&campaign, reg, &army_of("support"));
+    assert_eq!((support.at(0, key(0, "zq_g_support")), support.at(0, key(0, "zq_g_foot"))), (Held::Value(2), Held::Absent), "support companies split into their own groups");
+    let equipment = bake::testing::series(&campaign, reg, &army_of("equipment"));
+    assert_eq!((equipment.at(0, key(0, "zq_rifles")), equipment.at(0, key(0, "zq_trucks"))), (Held::Value(5_000_000), Held::Value(1_000_000)), "the equipment value splits by equipment type, in hundred-thousandths of IC");
+    let none = bake::testing::series(&campaign, reg, &army_of("none"));
+    assert!(none.keys(0).keys().all(|&key| !dataset::parts::is_series_part(key as u32)), "a measure without parts keeps only the totals");
+    for parts in ["line", "equipment"] {
+        bake::testing::check_dataset(&campaign, reg, &army_of(parts), &[4, 9]).unwrap();
+    }
+}
+
+#[test]
+fn army_breakdown_follows_the_army_measure_names_its_parts_from_land_army_and_says_when_a_measure_has_none() {
+    let view: &View = &army_parts_view::BREAKDOWN;
+    assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("army-size", "breakdown", "Army size", "Army", "Army breakdown"));
+    let Program::TimeChart(stepping) = view.program else { panic!("army breakdown is a time chart") };
+    let campaign = army_campaign();
+    let reg = Registration::Chain(&dataset::army::DATASET);
+    let hour = 12;
+    let sides = |parts: &str| [Side::Read(Arc::new(dataset::testing::holders_of(&country_labels(), 0))), Side::Read(Arc::new(bake::testing::states(&campaign, reg, &army_of(parts))[&hour].clone()))];
+    let options = |measure: Option<&str>| {
+        let mut given = vec![("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR"))))];
+        given.extend(measure.map(|m| ("measure".to_owned(), OptionValue::Choice(Arc::from(m)))));
+        view.options(given).unwrap()
+    };
+    let read = |model: &Chart, key: &str, at: i32| match model.answer(&RowKey::new(key.to_owned()), at) {
+        Some(Answer::At { value, .. }) => value.measured(),
+        other => panic!("{key} at {at}: {other:?}"),
+    };
+    let named = |model: &Chart| model.keys().map(|k| model.name(k).and_then(TextValue::text).map_or_else(String::new, |t| t.as_str().to_owned())).collect::<Vec<_>>();
     let none = view.options(Vec::new()).unwrap();
-    assert!((stepping.project)(&none, &slice_full, &beside, 10).is_err());
+    let mut line_source = replayed(&campaign, "line", hour);
+    let line_sides = sides("line");
+    let (line_slice, _) = make_slice(&mut line_source, 0, hour);
+    let beside = Beside::new(view.beside(), &line_sides);
+    assert!((stepping.project)(&none, &line_slice, &beside, hour).is_err(), "it shows one chosen country");
 
-    let chosen = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR"))))]).unwrap();
-    let model = (stepping.project)(&chosen, &slice_full, &beside, 10).unwrap();
-    assert_eq!(model.spec().form, Form::Stacked);
-    assert_eq!(model.name(&RowKey::new(format!("part{foot}"))).and_then(TextValue::text).map(|t| t.as_str()), Some("Foot troops"));
-    assert_eq!(model.name(&RowKey::new(format!("part{wheels}"))).and_then(TextValue::text).map(|t| t.as_str()), Some("Wheeled troops"));
-    assert_eq!(
-        match model.answer(&RowKey::new(format!("part{foot}")), 10) {
-            Some(Answer::At { value, .. }) => value.measured(),
-            other => panic!("expected reading: {other:?}"),
-        },
-        Some(Fixed::integer(20))
-    );
-
-    let (slice_early, mut edge) = make_slice(&mut source, 0, 6);
-    let mut stepped = (stepping.project)(&chosen, &slice_early, &beside, 6).unwrap();
-    let appended = edge.append(&mut source, 10);
+    let lines = options(None);
+    assert_eq!(view.sources(&lines).unwrap()[0].to_string(), "land.army?count=owner&parts=line", "by default the breakdown is line battalions by unit group");
+    let model = (stepping.project)(&lines, &line_slice, &beside, hour).unwrap();
+    assert_eq!((model.spec().form, model.spec().measure.as_ref()), (Form::Stacked, "Line Battalions"));
+    let unsplit = format!("part{}", dataset::parts::UNSPLIT);
+    assert_eq!(model.keys().map(|k| k.as_str().to_owned()).collect::<Vec<_>>(), [part_line("zq_g_foot"), part_line("zq_g_wheels"), unsplit.clone()], "the country's unit groups in the order of land.army's columns, without support companies, then the hours its parts are not known");
+    assert_eq!(named(&model), ["Foot Troops", "Wheeled Troops", dataset::parts::UNSPLIT_NAME], "named from land.army's own part columns");
+    assert_eq!(read(&model, &part_line("zq_g_foot"), 0), Some(Fixed::integer(8)));
+    assert!(matches!(model.answer(&RowKey::new(unsplit), UNRECONCILED as i32), Some(Answer::Listed { value: widget_core::Value::NotRecorded(why), .. }) if why.as_str().contains("reconcile")), "an hour whose parts do not add up is not recorded, saying why");
+    assert!(matches!(model.answer(&RowKey::new(part_line("zq_g_foot")), UNRECONCILED as i32), Some(Answer::Absent { .. })), "and draws no group as if it were known");
+    assert!(matches!(model.answer(&RowKey::new(part_line("zq_g_wheels")), hour), Some(Answer::Absent { .. })), "a group the country no longer fields is absent, not zero");
+    let (early, mut edge) = make_slice(&mut line_source, 0, 8);
+    let mut stepped = (stepping.project)(&lines, &early, &beside, 8).unwrap();
+    let appended = edge.append(&mut line_source, hour);
     assert_eq!(appended.failed, None);
     let gains: Vec<(i32, views::Gain)> = appended
         .gains
@@ -330,9 +262,28 @@ fn army_breakdown_view_draws_stacked_unit_groups_and_steps() {
             (at, views::Gain::Series(g))
         })
         .collect();
-    assert!(slice_early.window.extend(10, gains.clone()));
-    (stepping.step)(&chosen, &Slice { window: slice_early.window, through: 10 }, &beside, &mut stepped, &gains, 10).unwrap();
-    assert_eq!(*stepped, *model);
+    assert!(early.window.extend(hour, gains.clone()));
+    (stepping.step)(&lines, &Slice { window: early.window, through: hour }, &beside, &mut stepped, &gains, hour).unwrap();
+    assert_eq!(*stepped, *model, "a step draws what a projection at the hour draws");
+
+    let (support_sides, support_slice) = (sides("support"), make_slice(&mut replayed(&campaign, "support", hour), 0, hour).0);
+    let model = (stepping.project)(&options(Some("support")), &support_slice, &Beside::new(view.beside(), &support_sides), hour).unwrap();
+    assert_eq!((model.spec().measure.as_ref(), named(&model)), ("Support Companies", vec!["Support Troops".to_owned(), dataset::parts::UNSPLIT_NAME.to_owned()]), "support companies by group, and the hour they do not add up");
+    assert_eq!(read(&model, &part_line("zq_g_support"), hour), Some(Fixed::integer(2)));
+
+    let (equipment_sides, equipment_slice) = (sides("equipment"), make_slice(&mut replayed(&campaign, "equipment", hour), 0, hour).0);
+    let model = (stepping.project)(&options(Some("equipment")), &equipment_slice, &Beside::new(view.beside(), &equipment_sides), hour).unwrap();
+    assert_eq!((model.spec().measure.as_ref(), named(&model)), ("Equipment Value", vec!["Rifles".to_owned(), "Trucks".to_owned()]), "the equipment value by equipment type");
+    assert_eq!(read(&model, &part_line("zq_rifles"), hour), Some(Fixed::integer(50)));
+
+    let (none_sides, none_slice) = (sides("none"), make_slice(&mut replayed(&campaign, "none", hour), 0, hour).0);
+    for (measure, label) in [("manpower", "Fielded Manpower"), ("divisions", "Divisions"), ("strength", "Strength")] {
+        let chosen = options(Some(measure));
+        assert_eq!(view.sources(&chosen).unwrap()[0].to_string(), "land.army?count=owner&parts=none");
+        let model = (stepping.project)(&chosen, &none_slice, &Beside::new(view.beside(), &none_sides), hour).unwrap();
+        assert_eq!(model.keys().count(), 0, "{measure}: no band is drawn");
+        assert_eq!(model.spec().empty.as_deref(), Some(army_parts_view::no_breakdown(label).as_str()), "{measure}: it says by name that it has no breakdown");
+    }
 }
 
 fn supply_campaign_with(derived: &[(TableId, u32)]) -> Campaign {

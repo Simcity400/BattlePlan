@@ -95,6 +95,10 @@ fn level(s: &Summary) -> Option<f32> {
     s.has_value().then_some(s.last)
 }
 
+fn held_none(s: &Summary) -> bool {
+    s.is_absent() && !s.is_missing()
+}
+
 fn date_label(hour: i32, yearly: bool) -> String {
     let Some(d) = game_base::calendar::game_date(hour) else { return widget_core::missing::DASH.to_owned() };
     if yearly { widget_core::date::year_tick(d.year) } else { widget_core::date::month_tick(d.month, Some(d.year)).unwrap_or_else(|| widget_core::date::year_tick(d.year)) }
@@ -150,13 +154,21 @@ pub fn layout(model: &TimeChartModel, state: &ChartState, body: Rect, cx: &Ctx<'
             for (i, s) in buf.iter().enumerate() {
                 match (values.get_mut(i), level(s)) {
                     (Some(Some(v)), Some(x)) => v[j] += x.max(0.0),
-                    (Some(slot), None) => *slot = None,
+                    (Some(slot), None) if !held_none(s) => *slot = None,
                     _ => {}
                 }
             }
         }
-        if parts.is_empty() {
-            values.iter_mut().for_each(|v| *v = None);
+        buf.clear();
+        if let Some(t) = model.trace(key) {
+            t.buckets(shift, b0, count, &mut buf);
+        }
+        for (i, slot) in values.iter_mut().enumerate() {
+            match buf.get(i).and_then(level) {
+                None => *slot = None,
+                Some(total) if parts.is_empty() && total != 0.0 => *slot = None,
+                Some(_) => {}
+            }
         }
         for v in values.iter_mut().flatten() {
             let mut sum = 0.0f32;
