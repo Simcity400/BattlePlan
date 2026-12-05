@@ -108,6 +108,14 @@ inputs = ["design/**", "crates/scene-style/src/generated.rs", "tools/design.py"]
 command = ["{python}", "tools/design.py", "check"]
 
 [[job]]
+name = "label-case"
+group = "linux"
+tier = "check"
+toolchain = "python"
+inputs = ["crates/**/*.rs", "tools/check-label-case.py"]
+command = ["{python}", "tools/check-label-case.py"]
+
+[[job]]
 name = "widget-literals"
 group = "linux"
 tier = "check"
