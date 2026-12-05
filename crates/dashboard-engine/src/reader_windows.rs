@@ -21,6 +21,7 @@ use crate::on_reader::{OnReader, refusal};
 use crate::windows::{Buckets, Charted, Coverage, Kind as PieceKind, Piece, Shut, pieces_of, shape, shown};
 
 pub const OUTPUT_NOT_STORED: &str = "stream output not stored";
+pub const NOT_OVER_TIME: &str = "not held over time";
 
 fn refused(name: &'static str, detail: String) -> Refusal {
     Refusal::Refused { name, detail: Arc::from(detail) }
@@ -82,6 +83,7 @@ pub(crate) fn windowed(registered: fn(&str) -> Option<Registration>, series: Ser
                     OUTPUT_NOT_STORED,
                     format!("{instance} is charted from its stream's output, which the recording does not store, so its windows are not read from this recording format"),
                 )),
+                (None, _, None) if registration.chain() && registration.streams() == Some(Kind::Series) => Err(refused(NOT_OVER_TIME, format!("{instance} is not read live as a window: the recording stores no chart series for this table"))),
                 (None, _, _) => Err(refused(NOT_LIVE, format!("{instance} is not read live as a window"))),
             },
         },

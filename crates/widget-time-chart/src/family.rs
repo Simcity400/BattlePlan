@@ -6,8 +6,8 @@ use widget_core::format::format_share_ratio;
 use widget_core::tooltip::{TipRow, TipValue, Tooltip};
 use widget_core::{Button, Ctx, Family, Fixed, Hit, Input, Intent, Nav, Out, Previous, TextValue, Value};
 
-use crate::facts::{Said, formatted, said_at, said_last};
-use crate::layout::{self, ChartLayout, ChartState, ChartTarget, Drag, Pin, Zoom};
+use crate::facts::{Said, formatted, said_at, said_hovered, said_last};
+use crate::layout::{self, ChartLayout, ChartState, ChartTarget, Drag, Exactly, Pin, Zoom};
 use crate::marks;
 use crate::model::{Answer, Composition, Form, Role, TimeChartModel, col};
 use widget_core::model::Paint;
@@ -452,6 +452,7 @@ fn composed(c: Composition) -> Option<&'static str> {
 }
 
 pub const TOTAL: &str = "Total";
+pub const RANGES: &str = "A range is the lowest and highest reading in the hours this column covers.";
 
 fn shares(said: &[(&RowKey, Said<'_>)]) -> Option<(Vec<Option<String>>, Fixed)> {
     let counts: Vec<Fixed> = said.iter().map(|(_, s)| s.measured.filter(|m| !m.is_negative())).collect::<Option<_>>()?;
@@ -478,6 +479,7 @@ fn fact_rows(model: &TimeChartModel, line: &str, hour: i32, indent: bool) -> imp
 
 pub const MONTH_TOTAL_UNREAD: &str = "A bar's reading in this month is not recorded.";
 pub const PART_UNREAD: &str = "A part of this layer is not recorded at this hour.";
+pub const PART_RANGED: &str = "This layer adds parts known here only as ranges; its value waits for the hour's exact readings.";
 
 fn part_rows(model: &TimeChartModel, key: &RowKey, hour: i32, (count, other): (usize, scene_style::ColourRole)) -> Vec<TipRow> {
     let parts: Vec<&RowKey> = model.parts_of(key).filter(|part| !matches!(model.answer(part, hour), None | Some(Answer::Absent { .. }))).collect();
@@ -504,20 +506,17 @@ fn part_rows(model: &TimeChartModel, key: &RowKey, hour: i32, (count, other): (u
     layers
         .into_iter()
         .filter_map(|(name, paint, keys)| {
-            let mut sum = Some(Fixed::ZERO);
-            let mut at = None;
-            for k in &keys {
-                let said = said_at(model, k, hour)?;
-                at = at.or(Some(said.at));
-                sum = sum.zip(said.measured).and_then(|(a, b)| a.checked_add(b).ok());
-            }
-            let value = match sum {
-                Some(v) if v == Fixed::ZERO => return None,
-                Some(v) => Value::known(v),
-                None => Value::NotRecorded(widget_core::value::Reason::new(PART_UNREAD).expect("fixed reason")),
+            let said: Vec<Said<'_>> = keys.iter().map(|k| said_at(model, k, hour)).collect::<Option<_>>()?;
+            let at = said.first().map(|s| s.at);
+            let sum = said.iter().try_fold(Fixed::ZERO, |a, s| s.measured.and_then(|b| a.checked_add(b).ok()));
+            let row = match (sum, said.as_slice()) {
+                (Some(v), _) if v == Fixed::ZERO => return None,
+                (Some(v), _) => TipRow::of(name, &formatted(&Value::known(v), model)),
+                (None, [one]) if one.range => TipRow::of(name, &one.text),
+                (None, _) if said.iter().any(|s| s.range) => TipRow::new(name, TipValue::Pending(widget_core::value::Reason::from(PART_RANGED))),
+                (None, _) => TipRow::of(name, &formatted(&Value::NotRecorded(widget_core::value::Reason::new(PART_UNREAD).expect("fixed reason")), model)),
             };
-            let row = TipRow::of(name, &formatted(&value, model)).swatch(paint);
-            Some(TipRow { indent: true, hour: at, ..row })
+            Some(TipRow { indent: true, hour: at, ..row.swatch(paint) })
         })
         .collect()
 }
@@ -552,8 +551,10 @@ pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) ->
         ChartTarget::Hour(h) if l.months.is_some() => month_tooltip(model, l, l.months.as_ref()?, *h),
         ChartTarget::Hour(h) => {
             let nearest = l.hover.as_ref().and_then(|x| x.nearest.as_ref());
+            let exact = Exactly::at(l.hover.as_ref().and_then(|x| x.exact.as_ref()), *h);
             let parted = model.spec().form == Form::Lines && model.has_parts();
-            let mut said: Vec<(&RowKey, Said<'_>)> = model.keys().filter(|key| model.role(key) != Role::Part).filter(|key| l.panels.is_none() || Some(*key) == nearest).filter_map(|key| Some((key, said_at(model, key, *h)?))).collect();
+            let mut said: Vec<(&RowKey, Said<'_>)> = model.keys().filter(|key| model.role(key) != Role::Part).filter(|key| l.panels.is_none() || Some(*key) == nearest).filter_map(|key| Some((key, said_hovered(model, exact, key, *h)?))).collect();
+            let ranged = said.iter().any(|(_, s)| s.range);
             if model.spec().form == Form::Lines {
                 said.sort_by(|a, b| b.1.measured.cmp(&a.1.measured));
             }
@@ -579,7 +580,11 @@ pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) ->
                 let focused = parted && Some(*key) == nearest;
                 rows.push(if focused { row.strong() } else { row });
                 if focused {
-                    rows.extend(part_rows(model, key, *h, l.parts));
+                    let parts = match exact.map(|e| &e.read) {
+                        Some(Ok(read)) if read.has_line(key) => part_rows(read, key, *h, l.parts),
+                        _ => part_rows(model, key, *h, l.parts),
+                    };
+                    rows.extend(parts);
                 }
                 rows.extend(fact_rows(model, key.as_str(), *h, true));
             }
@@ -587,7 +592,8 @@ pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) ->
                 rows.push(TipRow::of(TOTAL, &formatted(&Value::known(total), model)).strong());
             }
             rows.extend(fact_rows(model, "", *h, false));
-            Some(Tooltip::new(model.spec().measure.to_string(), Some(read.unwrap_or(*h)), rows, Rect::new(px, l.plot.y0, px + 1.0, l.plot.y1)))
+            let tip = Tooltip::new(model.spec().measure.to_string(), Some(read.unwrap_or(*h)), rows, Rect::new(px, l.plot.y0, px + 1.0, l.plot.y1));
+            Some(if ranged { tip.note(Some(RANGES.to_owned())) } else { tip })
         }
         ChartTarget::Legend(k) | ChartTarget::Label(k) => {
             let said = said_last(model, k)?;

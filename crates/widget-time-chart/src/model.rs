@@ -689,6 +689,14 @@ impl TimeChartModel {
         })
     }
 
+    pub fn summarised(&self, hour: i32) -> bool {
+        if hour < self.first() || hour > self.hour() || self.spec.0.months.is_some() || self.gap_at(hour).is_some() {
+            return false;
+        }
+        let Some(at) = self.series.offset(hour) else { return false };
+        self.partly_at(hour).is_some() || self.series.lines().iter().any(|line| line.history.prefix().is_some_and(|p| at < p.end()))
+    }
+
     pub(crate) fn coverage_extends(&self, earlier: &TimeChartModel) -> bool {
         let (a, b) = (&earlier.gaps, &self.gaps);
         let (Some(last), Some(first)) = (a.column(col::LAST), b.column(col::FIRST)) else { return false };

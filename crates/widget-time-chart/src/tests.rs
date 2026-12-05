@@ -2647,6 +2647,65 @@ fn a_held_partial_reading_of_thirty_is_reported_as_partial_thirty() {
     assert!(matches!(&held, TipValue::Partial { figure, .. } if figure == "30"), "a held partial 30 is a partial 30, never an figure zero: {held:?}");
 }
 
+fn summarised_factories() -> TimeChartModel {
+    use widget_core::model::series::{Exact, Summary, flag};
+    let held = |lo: i64, hi: i64| Summary { first: lo as f32, last: hi as f32, min: lo as f32, max: hi as f32, flags: flag::VALUE | flag::EXACT, ..Summary::EMPTY };
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 127, "Available", Format::Integer);
+    b.step().unit("Factories");
+    for (key, name, role, (lo, hi)) in [("GER", "German Reich", crate::Role::Primary, (184, 199)), ("GER~0", "Military", crate::Role::Part, (60, 70)), ("ITA", "Italy", crate::Role::Primary, (74, 77))] {
+        b.line(key, who(name, 0).role(role)).window(6, H1936, vec![held(lo, hi), held(hi, hi)], Some(Exact::new(0, vec![(lo, hi), (hi, hi)])), None);
+    }
+    b.build().unwrap().into_model()
+}
+
+fn read_at(at: i32, values: &[(&str, &str, crate::Role, i64)]) -> TimeChartModel {
+    let mut b = TimeChartBuilder::lines(at, at, "Available", Format::Integer);
+    b.step().unit("Factories");
+    for &(key, name, role, v) in values {
+        b.line(key, who(name, 0).role(role)).reading(at, known(v));
+    }
+    b.build().unwrap().into_model()
+}
+
+#[test]
+fn a_summarised_hover_asks_for_its_hour_and_shows_exact_values_once_they_arrive() {
+    let kit = Kit::new();
+    let m = summarised_factories();
+    let at = H1936 + 20;
+    let value = |tip: &widget_core::Tooltip, name: &str| tip.rows.iter().find(|r| r.label == name).map(|r| r.value.clone());
+    let hovered = ChartState { hover: Some(at), pointer_y: Some(30.0), ..ChartState::default() };
+    assert_eq!(hovered.wanted(&m), Some(at), "a column summary asks for the hovered hour");
+    let d = draw(&kit, &m, None, &hovered, 800.0, 320.0);
+    let tip = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(at)).unwrap();
+    assert_eq!(value(&tip, "German Reich"), Some(TipValue::Figure("184 – 199".into())), "until the hour arrives the column's range stays: {tip:?}");
+    assert_eq!(tip.note.as_deref(), Some(crate::RANGES), "and is marked as a range");
+    assert!(d.layout.hover.as_ref().is_some_and(|h| h.dots.is_empty()), "no point is placed on a range");
+
+    let read = read_at(at, &[("GER", "German Reich", crate::Role::Primary, 191), ("GER~0", "Military", crate::Role::Part, 65), ("ITA", "Italy", crate::Role::Primary, 75)]);
+    let arrived = hovered.read(at, Ok(read));
+    assert_eq!(arrived.wanted(&m), None, "an hour that arrived is not asked again");
+    let d = draw(&kit, &m, None, &arrived, 800.0, 320.0);
+    let tip = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(at)).unwrap();
+    let rows: Vec<(&str, TipValue, bool)> = tip.rows.iter().map(|r| (r.label.as_str(), r.value.clone(), r.indent)).collect();
+    assert_eq!(rows, [("German Reich", TipValue::Figure("191".into()), false), ("Military", TipValue::Figure("65".into()), true), ("Italy", TipValue::Figure("75".into()), false)], "every country's exact value, and the nearest one's parts: {tip:?}");
+    assert_eq!(tip.note, None, "no range is left to mark");
+    assert_eq!(tip.hour, Some(at), "the values are dated at the hovered hour");
+    assert_eq!(d.layout.hover.as_ref().and_then(|h| h.nearest.as_ref()).map(RowKey::as_str), Some("GER"), "the exact values place the pointer's nearest line");
+
+    let moved = ChartState { hover: Some(at + 1), ..arrived.clone() };
+    assert_eq!(moved.wanted(&m), Some(at + 1), "moving on asks for the new hour");
+    let d = draw(&kit, &m, None, &moved, 800.0, 320.0);
+    assert_eq!(value(&crate::tooltip(&m, &d.layout, &ChartTarget::Hour(at + 1)).unwrap(), "German Reich"), Some(TipValue::Figure("184 – 199".into())), "another hour's values are never shown for it");
+
+    let unread = hovered.read(at, Err(reason("The collector was not attached at this hour.")));
+    let d = draw(&kit, &m, None, &unread, 800.0, 320.0);
+    let tip = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(at)).unwrap();
+    assert_eq!(value(&tip, "Italy"), Some(TipValue::NotRecorded(reason("The collector was not attached at this hour."))), "an unrecorded hour says so with its reason: {tip:?}");
+
+    let exact = ChartState { hover: Some(H1936 + 127), ..ChartState::default() };
+    assert_eq!(exact.wanted(&parted(false)), None, "a chart that holds every hour asks for nothing");
+}
+
 #[test]
 fn a_wider_draw_bucket_keeps_the_valued_child_of_a_mixed_held_bucket() {
     use widget_core::model::series::{Summary, flag};

@@ -111,6 +111,7 @@ fn found(found: &Found) -> String {
         Found::Outside => "outside".to_owned(),
         Found::Gap(_) => "gap".to_owned(),
         Found::Failed(_) => "failed".to_owned(),
+        Found::NotOverTime(_) => "not over time".to_owned(),
         Found::Damaged { .. } => "damaged".to_owned(),
     }
 }
