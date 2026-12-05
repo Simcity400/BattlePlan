@@ -101,14 +101,15 @@ pub fn options(ui: &mut Ui, kit: &Kit, menu: &Menu, acts: &mut Vec<Act>, set: &d
             if step(ui, kit, UP, &move_up(label), at > 0).clicked() {
                 acts.push(put(menu.moved(&column.key, -1)));
             }
-            if let Some(names) = column.names {
+        });
+        if let Some(names) = column.names {
+            under(ui, kit, NAMES, |ui| {
                 let mut on = names;
                 if kit_ui::switch(ui, kit, &mut on, &names_switch(label)).changed() {
                     acts.push(put(menu.choices().named_as(&column.key, on)));
                 }
-                ui.label(kit.text(NAMES, TypeRole::Label, kit.c.overlay_quiet_ink));
-            }
-        });
+            });
+        }
     }
 }
 
@@ -119,8 +120,19 @@ fn step(ui: &mut Ui, kit: &Kit, caption: &str, name: &str, enabled: bool) -> egu
 }
 
 fn line(ui: &mut Ui, kit: &Kit, label: &str, controls: impl FnOnce(&mut Ui)) {
-    ui.horizontal(|ui| {
-        ui.label(kit.text(label, TypeRole::Body, kit.c.overlay_ink));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), controls);
+    row(ui, kit, 0.0, kit.text(label, TypeRole::Body, kit.c.overlay_ink), controls);
+}
+
+fn under(ui: &mut Ui, kit: &Kit, label: &str, controls: impl FnOnce(&mut Ui)) {
+    row(ui, kit, kit.c.menu_row_gap, kit.text(label, TypeRole::Label, kit.c.overlay_quiet_ink), controls);
+}
+
+fn row(ui: &mut Ui, kit: &Kit, indent: f32, label: egui::RichText, controls: impl FnOnce(&mut Ui)) {
+    ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), kit.c.row_height), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        controls(ui);
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.add_space(indent);
+            ui.add(egui::Label::new(label).truncate());
+        });
     });
 }

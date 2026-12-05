@@ -137,7 +137,7 @@ pub fn section(ui: &mut Ui, kit: &Kit, _app: &App, inputs: &Inputs<'_>, scoped: 
     let query_id = egui::Id::new(("visual mod search", format!("{:?}", scoped.scope)));
     let mut query = ui.data(|data| data.get_temp::<String>(query_id)).unwrap_or_default();
     ui.horizontal(|ui| {
-        if kit_ui::button_with_icon(ui, kit, false, Size::Small, Icon::Refresh, REFRESH).clicked() {
+        if kit_ui::button_with_icon(ui, kit, Kind::Secondary, Size::Small, Icon::Refresh, REFRESH).clicked() {
             acts.push(Act::RefreshVisualMods);
         }
         if !installed.is_empty() && kit_ui::field(ui, kit, &mut query, SEARCH, query_id.with("field")).changed() {
