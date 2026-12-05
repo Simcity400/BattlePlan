@@ -21,9 +21,9 @@ pub static LICENCES: Descriptor = Descriptor {
     shape: Shape::Table,
     key: "from>to: the licensing country's canonical slot and the licensee's, one row for every distinct pair with a production licence at the hour",
     columns: &[
-        ColumnSpec::new(FROM, CellKind::Value, "The licensing country's canonical slot through CountryLinks, matching the #slot suffix in world.countries").label("Licensed from"),
-        ColumnSpec::new(TO, CellKind::Value, "The licensee's canonical slot through CountryLinks, matching the #slot suffix in world.countries").label("Licensed to"),
-        ColumnSpec::new(COL_LICENCES, CellKind::Value, "Production licences the licensee holds from the licensing country").label("Licences").unit("licences"),
+        ColumnSpec::new(FROM, CellKind::Value, "The licensing country's canonical slot through CountryLinks, matching the #slot suffix in world.countries").label("Licensed From"),
+        ColumnSpec::new(TO, CellKind::Value, "The licensee's canonical slot through CountryLinks, matching the #slot suffix in world.countries").label("Licensed To"),
+        ColumnSpec::new(COL_LICENCES, CellKind::Value, "Production licences the licensee holds from the licensing country").label("Licences").unit("Licences"),
     ],
     cadence: Cadence::Hourly,
     content: false,

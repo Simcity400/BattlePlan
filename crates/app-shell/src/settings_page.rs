@@ -11,24 +11,24 @@ use crate::components::{self as kit_ui, Kind, Kit, MenuItem, Severity, Size};
 use crate::icons::Icon;
 
 pub const CHOOSE: &str = "Choose…";
-pub const IMPORT_THEME: &str = "Import a theme…";
+pub const IMPORT_THEME: &str = "Import a Theme…";
 pub const EXPORT_THEME: &str = "Export";
 pub const STORE_IMAGE: &str = "Use an image as the backdrop…";
-pub const NEW_THEME: &str = "New theme";
+pub const NEW_THEME: &str = "New Theme";
 pub const EDIT_THEME: &str = "Edit";
-pub const SAVE_THEME: &str = "Save theme";
-pub const CANCEL_THEME: &str = "Cancel editing";
+pub const SAVE_THEME: &str = "Save Theme";
+pub const CANCEL_THEME: &str = "Cancel Editing";
 pub const THEME_NAME: &str = "Theme name";
 pub const BUILT_IN: &str = "BattlePlan";
 pub const WORKING: &str = "Working on the file…";
 pub const CANCEL_FILE: &str = "Stop";
-pub const BACK: &str = "Back to the campaign";
+pub const BACK: &str = "Back to the Campaign";
 pub const SEARCH_SETTINGS: &str = "Search settings";
 pub const NO_SETTINGS_MATCH: &str = "No matching settings.";
-pub const DETECT_FOLDERS: &str = "Detect folders";
-pub const EXPORT_ENCODING: &str = "Export encoding";
-pub const ENCODER: &str = "Video encoder";
-pub const FFMPEG_PATH: &str = "FFmpeg program";
+pub const DETECT_FOLDERS: &str = "Detect Folders";
+pub const EXPORT_ENCODING: &str = "Export Encoding";
+pub const ENCODER: &str = "Video Encoder";
+pub const FFMPEG_PATH: &str = "FFmpeg Program";
 pub const ENCODERS_PROBING: &str = "Checking which encoders this computer has…";
 pub const WELCOME: &str = "Welcome to BattlePlan. Choose your game and Paradox user folders so country flags, portraits and map art can be drawn.";
 
@@ -44,9 +44,9 @@ impl Folder {
 
     pub fn label(self) -> &'static str {
         match self {
-            Folder::Game => "Game folder",
-            Folder::User => "Paradox user folder",
-            Folder::Recordings => "Recordings folder",
+            Folder::Game => "Game Folder",
+            Folder::User => "Paradox User Folder",
+            Folder::Recordings => "Recordings Folder",
         }
     }
 
@@ -118,54 +118,54 @@ pub struct SettingEntry {
 }
 
 const ENTRIES: &[SettingEntry] = &[
-    SettingEntry { id: "folders.game", section: Section::Folders, title: "Game folder", keywords: "install steam executable flags art hoi4" },
-    SettingEntry { id: "folders.user", section: Section::Folders, title: "Paradox user folder", keywords: "documents mods dlc user data" },
-    SettingEntry { id: "folders.detect", section: Section::Folders, title: "Detect folders", keywords: "auto locate scan steam" },
-    SettingEntry { id: "folders.recordings", section: Section::Folders, title: "Recordings folder", keywords: "library replays campaigns" },
-    SettingEntry { id: "appearance.dark_theme", section: Section::Appearance, title: "Dark scheme theme", keywords: "theme palette custom dark" },
-    SettingEntry { id: "appearance.light_theme", section: Section::Appearance, title: "Light scheme theme", keywords: "theme palette custom light" },
-    SettingEntry { id: "appearance.scheme", section: Section::Appearance, title: "Colour scheme", keywords: "dark light system mode color" },
+    SettingEntry { id: "folders.game", section: Section::Folders, title: "Game Folder", keywords: "install steam executable flags art hoi4" },
+    SettingEntry { id: "folders.user", section: Section::Folders, title: "Paradox User Folder", keywords: "documents mods dlc user data" },
+    SettingEntry { id: "folders.detect", section: Section::Folders, title: "Detect Folders", keywords: "auto locate scan steam" },
+    SettingEntry { id: "folders.recordings", section: Section::Folders, title: "Recordings Folder", keywords: "library replays campaigns" },
+    SettingEntry { id: "appearance.dark_theme", section: Section::Appearance, title: "Dark Scheme Theme", keywords: "theme palette custom dark" },
+    SettingEntry { id: "appearance.light_theme", section: Section::Appearance, title: "Light Scheme Theme", keywords: "theme palette custom light" },
+    SettingEntry { id: "appearance.scheme", section: Section::Appearance, title: "Colour Scheme", keywords: "dark light system mode color" },
     SettingEntry { id: "appearance.motion", section: Section::Appearance, title: "Motion", keywords: "animation reduced transitions" },
-    SettingEntry { id: "appearance.chart_motion", section: Section::Appearance, title: "Chart motion", keywords: "snappy smooth cinematic animation" },
-    SettingEntry { id: "appearance.frame_rate", section: Section::Appearance, title: "Playback frame rate", keywords: "fps 30 60 120 uncapped refresh" },
+    SettingEntry { id: "appearance.chart_motion", section: Section::Appearance, title: "Chart Motion", keywords: "snappy smooth cinematic animation" },
+    SettingEntry { id: "appearance.frame_rate", section: Section::Appearance, title: "Playback Frame Rate", keywords: "fps 30 60 120 uncapped refresh" },
     SettingEntry { id: "appearance.contrast", section: Section::Appearance, title: "Contrast", keywords: "readability text" },
     SettingEntry { id: "appearance.glass", section: Section::Appearance, title: "Glass", keywords: "blur translucency surface panel" },
-    SettingEntry { id: "appearance.chrome_glass", section: Section::Appearance, title: "Chrome glass", keywords: "sidebar header translucency" },
-    SettingEntry { id: "appearance.radius", section: Section::Appearance, title: "Corner radius", keywords: "rounded corners" },
+    SettingEntry { id: "appearance.chrome_glass", section: Section::Appearance, title: "Chrome Glass", keywords: "sidebar header translucency" },
+    SettingEntry { id: "appearance.radius", section: Section::Appearance, title: "Corner Radius", keywords: "rounded corners" },
     SettingEntry { id: "appearance.backdrop", section: Section::Appearance, title: "Backdrop", keywords: "ambient solid image background wallpaper" },
-    SettingEntry { id: "appearance.reset", section: Section::Appearance, title: "Reset appearance", keywords: "defaults restore" },
-    SettingEntry { id: "appearance.typography_advanced", section: Section::Appearance, title: "Advanced typography", keywords: "fonts typography headings diagnostics more" },
-    SettingEntry { id: "appearance.interface_font", section: Section::Appearance, title: "Interface font", keywords: "typography typeface text size menus labels controls" },
-    SettingEntry { id: "appearance.display_font", section: Section::Appearance, title: "Headings font", keywords: "typography typeface titles widget country names size" },
-    SettingEntry { id: "appearance.tables_font", section: Section::Appearance, title: "Tables font", keywords: "typography typeface data tables" },
-    SettingEntry { id: "appearance.diagnostics_font", section: Section::Appearance, title: "Diagnostics font", keywords: "typography monospace technical report size" },
-    SettingEntry { id: "appearance.word_wrap", section: Section::Appearance, title: "Word wrapping", keywords: "tables text lines wrap" },
-    SettingEntry { id: "appearance.reset_typography", section: Section::Appearance, title: "Reset typography", keywords: "fonts sizes defaults restore" },
-    SettingEntry { id: "appearance.pages", section: Section::Appearance, title: "Built-in pages and layouts", keywords: "reset analytics pages layouts defaults restore" },
-    SettingEntry { id: "map.game", section: Section::Graphics, title: "Game settings", keywords: "revert defaults graphics game follow" },
+    SettingEntry { id: "appearance.reset", section: Section::Appearance, title: "Reset Appearance", keywords: "defaults restore" },
+    SettingEntry { id: "appearance.typography_advanced", section: Section::Appearance, title: "Advanced Typography", keywords: "fonts typography headings diagnostics more" },
+    SettingEntry { id: "appearance.interface_font", section: Section::Appearance, title: "Interface Font", keywords: "typography typeface text size menus labels controls" },
+    SettingEntry { id: "appearance.display_font", section: Section::Appearance, title: "Headings Font", keywords: "typography typeface titles widget country names size" },
+    SettingEntry { id: "appearance.tables_font", section: Section::Appearance, title: "Tables Font", keywords: "typography typeface data tables" },
+    SettingEntry { id: "appearance.diagnostics_font", section: Section::Appearance, title: "Diagnostics Font", keywords: "typography monospace technical report size" },
+    SettingEntry { id: "appearance.word_wrap", section: Section::Appearance, title: "Word Wrapping", keywords: "tables text lines wrap" },
+    SettingEntry { id: "appearance.reset_typography", section: Section::Appearance, title: "Reset Typography", keywords: "fonts sizes defaults restore" },
+    SettingEntry { id: "appearance.pages", section: Section::Appearance, title: "Built-in Pages and Layouts", keywords: "reset analytics pages layouts defaults restore" },
+    SettingEntry { id: "map.game", section: Section::Graphics, title: "Game Settings", keywords: "revert defaults graphics game follow" },
     SettingEntry { id: "map.anti_aliasing", section: Section::Graphics, title: "Anti-aliasing", keywords: "msaa samples smooth edges" },
-    SettingEntry { id: "map.texture", section: Section::Graphics, title: "Texture quality", keywords: "textures high medium low" },
-    SettingEntry { id: "map.vsync", section: Section::Graphics, title: "Vertical sync", keywords: "vsync tear frame rate display" },
-    SettingEntry { id: "map.frame_limit", section: Section::Graphics, title: "Frame rate limit", keywords: "fps cap battery limit maps" },
-    SettingEntry { id: "map.interface_scale", section: Section::Graphics, title: "Interface scale %", keywords: "zoom ui size dpi" },
-    SettingEntry { id: "map.map_scale", section: Section::Graphics, title: "Map interface scale", keywords: "map zoom ui size match game" },
+    SettingEntry { id: "map.texture", section: Section::Graphics, title: "Texture Quality", keywords: "textures high medium low" },
+    SettingEntry { id: "map.vsync", section: Section::Graphics, title: "Vertical Sync", keywords: "vsync tear frame rate display" },
+    SettingEntry { id: "map.frame_limit", section: Section::Graphics, title: "Frame Rate Limit", keywords: "fps cap battery limit maps" },
+    SettingEntry { id: "map.interface_scale", section: Section::Graphics, title: "Interface Scale %", keywords: "zoom ui size dpi" },
+    SettingEntry { id: "map.map_scale", section: Section::Graphics, title: "Map Interface Scale", keywords: "map zoom ui size match game" },
     SettingEntry { id: "map.quality", section: Section::Graphics, title: "Quality", keywords: "resolution shaders reflections shadows day night cycle" },
     SettingEntry { id: "map.world", section: Section::Graphics, title: "World", keywords: "water borders rivers trees railways buildings sky weather explosions" },
-    SettingEntry { id: "map.labels", section: Section::Graphics, title: "Labels and tooltips", keywords: "country city names text tooltips" },
+    SettingEntry { id: "map.labels", section: Section::Graphics, title: "Labels and Tooltips", keywords: "country city names text tooltips" },
     SettingEntry { id: "map.units", section: Section::Graphics, title: "Units", keywords: "3d units counters icons nato arrows" },
-    SettingEntry { id: "map.counters", section: Section::Graphics, title: "Counters shown for", keywords: "players countries filter" },
+    SettingEntry { id: "map.counters", section: Section::Graphics, title: "Counters Shown For", keywords: "players countries filter" },
     SettingEntry { id: "map.plans", section: Section::Graphics, title: "Plans", keywords: "battle plans allied fronts" },
     SettingEntry { id: "map.advanced", section: Section::Graphics, title: "Advanced", keywords: "parts layers aircraft missions" },
     SettingEntry { id: "map.sound", section: Section::Graphics, title: "Sound", keywords: "volume music ambient voice audio" },
-    SettingEntry { id: "map.visual_mods", section: Section::Graphics, title: "Visual mods", keywords: "mods artwork fonts interface" },
-    SettingEntry { id: "map.fog", section: Section::Graphics, title: "Fog of war", keywords: "shroud visibility" },
-    SettingEntry { id: "map.diagnostics", section: Section::Graphics, title: "Technical overlay", keywords: "fps debug stats overlay diagnostics technical ctrl f3 problems" },
-    SettingEntry { id: "map.muted", section: Section::Graphics, title: "Mute map audio", keywords: "sound volume quiet" },
+    SettingEntry { id: "map.visual_mods", section: Section::Graphics, title: "Visual Mods", keywords: "mods artwork fonts interface" },
+    SettingEntry { id: "map.fog", section: Section::Graphics, title: "Fog of War", keywords: "shroud visibility" },
+    SettingEntry { id: "map.diagnostics", section: Section::Graphics, title: "Technical Overlay", keywords: "fps debug stats overlay diagnostics technical ctrl f3 problems" },
+    SettingEntry { id: "map.muted", section: Section::Graphics, title: "Mute Map Audio", keywords: "sound volume quiet" },
     SettingEntry { id: "export.encoder", section: Section::Graphics, title: ENCODER, keywords: "export video encoding media foundation ffmpeg mp4" },
     SettingEntry { id: "export.ffmpeg", section: Section::Graphics, title: FFMPEG_PATH, keywords: "export video ffmpeg path executable browse" },
     SettingEntry { id: "updates.channel", section: Section::Updates, title: "Updates", keywords: "version release channel check" },
     SettingEntry { id: "diagnostics.recording", section: Section::Diagnostics, title: "Recording", keywords: "campaign open branch" },
-    SettingEntry { id: "diagnostics.report", section: Section::Diagnostics, title: "Diagnostic report", keywords: "copy log support cache" },
+    SettingEntry { id: "diagnostics.report", section: Section::Diagnostics, title: "Diagnostic Report", keywords: "copy log support cache" },
 ];
 
 pub fn matching_settings(query: &str) -> Vec<&'static SettingEntry> {
@@ -220,7 +220,7 @@ fn settings_search_row(ui: &mut egui::Ui, kit: &Kit, query: &mut String, has_res
         ui.painter().galley(egui::Align2::CENTER_CENTER.anchor_size(trailing.center(), key.size()).min, key, kit.ink(c.quiet_ink));
     } else if !query.is_empty() {
         let clear = ui.interact(trailing, id.with("clear"), egui::Sense::click());
-        clear.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Clear settings search"));
+        clear.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Clear Settings Search"));
         let ink = if clear.hovered() || clear.has_focus() { kit.ink(c.row_ink) } else { kit.ink(c.quiet_ink) };
         crate::icons::paint(ui.painter(), egui::Rect::from_center_size(trailing.center(), egui::Vec2::splat(c.nav_chevron_size)), Icon::Close, ink);
         if clear.clicked() {
@@ -394,14 +394,14 @@ enum Backdrop {
 
 pub const BACKDROP_HINT: &str = "Behind the sidebar, the top bar and the pages. An image is kept but drawn as Ambient for now.";
 pub const RESET: &str = "Reset";
-pub const RESET_APPEARANCE: &str = "Reset appearance";
+pub const RESET_APPEARANCE: &str = "Reset Appearance";
 pub const RESET_APPEARANCE_HINT: &str = "Colour scheme, themes chosen, motion, frame rate, backdrop, contrast, glass and corners go back to their defaults. Your custom themes are kept.";
 pub const UNCAPPED: &str = "Uncapped";
-pub const ANALYTICS_PAGES: &str = "Analytics pages";
-pub const BUILT_IN_PAGES: &str = "Built-in pages and layouts";
+pub const ANALYTICS_PAGES: &str = "Analytics Pages";
+pub const BUILT_IN_PAGES: &str = "Built-in Pages and Layouts";
 pub const BUILT_IN_PAGES_HINT: &str = "Restores the built-in pages with their names, order and widget layouts, and removes pages you added. Open campaigns stay open.";
 pub const PAGES_AT_DEFAULTS: &str = "Your pages and layouts are the defaults.";
-pub const RESET_PAGES: &str = "Reset pages";
+pub const RESET_PAGES: &str = "Reset Pages";
 pub const RESET_PAGES_TITLE: &str = "Reset all analytics pages?";
 pub const RESET_PAGES_DETAIL: &str = "Pages you added and every layout change are removed, and the built-in pages return. This can’t be undone.";
 pub const CANCEL: &str = "Cancel";
@@ -746,8 +746,8 @@ fn themes(ui: &mut egui::Ui, kit: &Kit, app: &App, settings: &Settings, draft_re
     let mut out = Vec::new();
     panel_group(ui, kit, |ui| {
         for (index, (target_id, label, current, dark)) in [
-            ("appearance.dark_theme", "Dark scheme theme", &settings.appearance.dark_theme, true),
-            ("appearance.light_theme", "Light scheme theme", &settings.appearance.light_theme, false),
+            ("appearance.dark_theme", "Dark Scheme Theme", &settings.appearance.dark_theme, true),
+            ("appearance.light_theme", "Light Scheme Theme", &settings.appearance.light_theme, false),
         ]
         .into_iter()
         .enumerate()
@@ -915,12 +915,12 @@ fn appearance(ui: &mut egui::Ui, kit: &Kit, app: &App, settings: &Settings, (dra
     };
     let mut out = Vec::new();
     let mut pick_image = false;
-    block_heading(ui, kit, "Colour and motion", None);
+    block_heading(ui, kit, "Colour and Motion", None);
     panel_group(ui, kit, |ui| {
         choice_row(
             ui,
             kit,
-            RowMeta { target_id: "appearance.scheme", first: true, label: "Colour scheme", hint: Some("Follow the operating system or lock BattlePlan to light or dark mode.") },
+            RowMeta { target_id: "appearance.scheme", first: true, label: "Colour Scheme", hint: Some("Follow the operating system or lock BattlePlan to light or dark mode.") },
             look.scheme,
             &[(Scheme::System, "System"), (Scheme::Light, "Light"), (Scheme::Dark, "Dark")],
             |scheme| out.push(with(&|s| s.appearance.scheme = scheme)),
@@ -936,7 +936,7 @@ fn appearance(ui: &mut egui::Ui, kit: &Kit, app: &App, settings: &Settings, (dra
         choice_row(
             ui,
             kit,
-            RowMeta { target_id: "appearance.chart_motion", first: false, label: "Chart motion", hint: Some("How quickly charts ease between values while scrubbing or playing.") },
+            RowMeta { target_id: "appearance.chart_motion", first: false, label: "Chart Motion", hint: Some("How quickly charts ease between values while scrubbing or playing.") },
             look.chart_motion,
             &[(ChartMotion::Snappy, "Snappy"), (ChartMotion::Smooth, "Smooth"), (ChartMotion::Cinematic, "Cinematic")],
             |motion| out.push(with(&|s| s.appearance.chart_motion = motion)),
@@ -944,7 +944,7 @@ fn appearance(ui: &mut egui::Ui, kit: &Kit, app: &App, settings: &Settings, (dra
         choice_row(
             ui,
             kit,
-            RowMeta { target_id: "appearance.frame_rate", first: false, label: "Playback frame rate", hint: Some(FRAME_RATE_HINT) },
+            RowMeta { target_id: "appearance.frame_rate", first: false, label: "Playback Frame Rate", hint: Some(FRAME_RATE_HINT) },
             look.frame_rate,
             &[(FrameRate::Thirty, "30"), (FrameRate::Sixty, "60"), (FrameRate::HundredTwenty, "120"), (FrameRate::Uncapped, UNCAPPED)],
             |rate| out.push(with(&|s| s.appearance.frame_rate = rate)),
@@ -968,14 +968,14 @@ fn appearance(ui: &mut egui::Ui, kit: &Kit, app: &App, settings: &Settings, (dra
         );
     });
     ui.add_space(c.settings_block_gap);
-    block_heading(ui, kit, "Surface and glass", None);
+    block_heading(ui, kit, "Surface and Glass", None);
     let used = &kit.tokens.appearance;
     panel_group(ui, kit, |ui| {
         for (index, (target_id, label, hint, value, range, set, held)) in [
             ("appearance.contrast", "Contrast", Some("Overall contrast of text and hairlines."), look.contrast, app_state::settings::CONTRAST, (|s: &mut Settings, v: f32| s.appearance.contrast = v) as fn(&mut Settings, f32), None),
             ("appearance.glass", "Glass", Some("Translucency of cards and panels."), look.glass, app_state::settings::GLASS, |s, v| s.appearance.glass = v, Some(used.glass)),
-            ("appearance.chrome_glass", "Chrome glass", Some("Translucency of the sidebar and header."), look.chrome_glass, app_state::settings::CHROME_GLASS, |s, v| s.appearance.chrome_glass = v, Some(used.chrome_glass)),
-            ("appearance.radius", "Corner radius", Some("Roundness of panels and controls."), look.radius, app_state::settings::RADIUS, |s, v| s.appearance.radius = v, None),
+            ("appearance.chrome_glass", "Chrome Glass", Some("Translucency of the sidebar and header."), look.chrome_glass, app_state::settings::CHROME_GLASS, |s, v| s.appearance.chrome_glass = v, Some(used.chrome_glass)),
+            ("appearance.radius", "Corner Radius", Some("Roundness of panels and controls."), look.radius, app_state::settings::RADIUS, |s, v| s.appearance.radius = v, None),
         ]
         .into_iter()
         .enumerate()
@@ -1024,9 +1024,9 @@ pub const ADVANCED_HINT: &str = "Show the headings and diagnostics fonts.";
 pub const SEARCH_FONTS: &str = "Search fonts";
 pub const NO_FONTS: &str = "No fonts found.";
 pub const BUNDLED_FONT: &str = "Inter";
-pub const WORD_WRAP: &str = "Word wrapping";
+pub const WORD_WRAP: &str = "Word Wrapping";
 pub const WORD_WRAP_HINT: &str = "Wrap long text in tables and technical reports.";
-pub const RESET_TYPOGRAPHY: &str = "Reset typography";
+pub const RESET_TYPOGRAPHY: &str = "Reset Typography";
 pub const RESET_TYPOGRAPHY_HINT: &str = "Returns every font, text size and wrapping choice here to its default.";
 pub const SAMPLE_HEADING: &str = "Campaign overview";
 pub const SAMPLE_SUBHEADING: &str = "Research and production";
@@ -1044,10 +1044,10 @@ pub struct FontRow {
 }
 
 pub const FONT_ROWS: &[FontRow] = &[
-    FontRow { role: FontRole::Interface, target_id: "appearance.interface_font", label: "Interface font", hint: "Menus, labels and controls." },
-    FontRow { role: FontRole::Display, target_id: "appearance.display_font", label: "Headings font", hint: "Page headings, country names and widget titles." },
-    FontRow { role: FontRole::Tables, target_id: "appearance.tables_font", label: "Tables font", hint: "Data tables. Unless you choose one, tables use the interface font, as charts do." },
-    FontRow { role: FontRole::Diagnostics, target_id: "appearance.diagnostics_font", label: "Diagnostics font", hint: "Technical reports and recording diagnostics." },
+    FontRow { role: FontRole::Interface, target_id: "appearance.interface_font", label: "Interface Font", hint: "Menus, labels and controls." },
+    FontRow { role: FontRole::Display, target_id: "appearance.display_font", label: "Headings Font", hint: "Page headings, country names and widget titles." },
+    FontRow { role: FontRole::Tables, target_id: "appearance.tables_font", label: "Tables Font", hint: "Data tables. Unless you choose one, tables use the interface font, as charts do." },
+    FontRow { role: FontRole::Diagnostics, target_id: "appearance.diagnostics_font", label: "Diagnostics Font", hint: "Technical reports and recording diagnostics." },
 ];
 
 pub fn reset_role_label(row: &FontRow) -> String {
@@ -1379,7 +1379,7 @@ fn map(ui: &mut egui::Ui, kit: &Kit, app: &App, settings: &Settings, inputs: &cr
         settings_row(ui, kit, "map.anti_aliasing", true, |ui| gear::samples_row(ui, kit, &scoped, dashboard_core::map_settings::sample_counts().as_deref(), acts));
         settings_row(ui, kit, "map.texture", false, |ui| gear::texture_row(ui, kit, &scoped, acts));
         let mut vsync = map.vsync;
-        if switch_row(ui, kit, RowMeta { target_id: "map.vsync", first: false, label: "Vertical sync", hint: Some("Synchronises every map to the display to reduce tearing.") }, &mut vsync) {
+        if switch_row(ui, kit, RowMeta { target_id: "map.vsync", first: false, label: "Vertical Sync", hint: Some("Synchronises every map to the display to reduce tearing.") }, &mut vsync) {
             let mut next = settings.clone();
             next.map.vsync = vsync;
             out.push(next);
@@ -1394,8 +1394,8 @@ fn map(ui: &mut egui::Ui, kit: &Kit, app: &App, settings: &Settings, inputs: &cr
             out.push(next);
         }
         let scales = [
-            Some(("map.interface_scale", "Interface scale %", Some("Scale of the sidebar, header and settings."), map.interface_scale, app_state::settings::INTERFACE_SCALE, (|s: &mut Settings, v: u16| s.map.interface_scale = v) as fn(&mut Settings, u16))),
-            map.map_scale.map(|scale| ("map.map_scale", "Map interface scale %", Some("Size of counters, map icons, labels, combat bubbles, the combat window and map tooltips."), scale, app_state::settings::MAP_SCALE, (|s: &mut Settings, v: u16| s.map.map_scale = Some(v)) as fn(&mut Settings, u16))),
+            Some(("map.interface_scale", "Interface Scale %", Some("Scale of the sidebar, header and settings."), map.interface_scale, app_state::settings::INTERFACE_SCALE, (|s: &mut Settings, v: u16| s.map.interface_scale = v) as fn(&mut Settings, u16))),
+            map.map_scale.map(|scale| ("map.map_scale", "Map Interface Scale %", Some("Size of counters, map icons, labels, combat bubbles, the combat window and map tooltips."), scale, app_state::settings::MAP_SCALE, (|s: &mut Settings, v: u16| s.map.map_scale = Some(v)) as fn(&mut Settings, u16))),
         ];
         for (target_id, label, hint, value, range, set) in scales.into_iter().flatten() {
             let mut shown = f32::from(value);
@@ -1421,7 +1421,7 @@ fn map(ui: &mut egui::Ui, kit: &Kit, app: &App, settings: &Settings, inputs: &cr
         block_heading(ui, kit, group, None);
         let target = match *group {
             "World" => "map.world",
-            "Labels and tooltips" => "map.labels",
+            "Labels and Tooltips" => "map.labels",
             "Units" => "map.units",
             _ => "map.plans",
         };
@@ -1459,15 +1459,15 @@ fn map(ui: &mut egui::Ui, kit: &Kit, app: &App, settings: &Settings, inputs: &cr
         settings_row(ui, kit, "map.visual_mods", true, |ui| crate::map_mods::section(ui, kit, app, inputs, &scoped, acts));
     });
     ui.add_space(c.settings_block_gap);
-    block_heading(ui, kit, "Map view", None);
+    block_heading(ui, kit, "Map View", None);
     panel_group(ui, kit, |ui| {
         let mut fog = map.fog;
         if switch_row(ui, kit, RowMeta { target_id: "map.fog", first: true, label: gear::FOG_OF_WAR, hint: Some("Draw fog of war across unobserved territory, unless a campaign’s map says otherwise.") }, &mut fog) {
             acts.push(Act::app(AppEvent::MapChoice(MapScope::Global, MapChange::Fog(Some(fog)))));
         }
         for (target_id, label, hint, value, set) in [
-            ("map.diagnostics", "Technical overlay", Some(DIAGNOSTICS_OVERLAY_HINT), map.diagnostics, (|s: &mut Settings, v: bool| s.map.diagnostics = v) as fn(&mut Settings, bool)),
-            ("map.muted", "Mute map audio", Some("Silence the sound and music the map plays."), map.muted, |s, v| s.map.muted = v),
+            ("map.diagnostics", "Technical Overlay", Some(DIAGNOSTICS_OVERLAY_HINT), map.diagnostics, (|s: &mut Settings, v: bool| s.map.diagnostics = v) as fn(&mut Settings, bool)),
+            ("map.muted", "Mute Map Audio", Some("Silence the sound and music the map plays."), map.muted, |s, v| s.map.muted = v),
         ] {
             let mut on = value;
             if switch_row(ui, kit, RowMeta { target_id, first: false, label, hint }, &mut on) {
@@ -1482,7 +1482,7 @@ fn map(ui: &mut egui::Ui, kit: &Kit, app: &App, settings: &Settings, inputs: &cr
     }
 }
 
-pub const FRAME_LIMIT: &str = "Frame rate limit";
+pub const FRAME_LIMIT: &str = "Frame Rate Limit";
 pub const FRAME_LIMIT_HINT: &str = "Use 1–1000, or leave empty for no limit.";
 
 pub fn frame_limit(text: &str) -> Option<Option<u16>> {
@@ -1609,7 +1609,7 @@ fn encoding(ui: &mut egui::Ui, kit: &Kit, settings: &Settings, encoders: Option<
 fn updates(ui: &mut egui::Ui, kit: &Kit) {
     let c = &kit.c;
     section_header(ui, kit, "Updates", "Application version and release channel.");
-    block_heading(ui, kit, "Version and channel", None);
+    block_heading(ui, kit, "Version and Channel", None);
     panel_group(ui, kit, |ui| {
         settings_row(ui, kit, "updates.channel", true, |ui| {
             ui.horizontal(|ui| {
@@ -1635,7 +1635,7 @@ fn diagnostics_page(ui: &mut egui::Ui, kit: &Kit, app: &App, diagnostics: Option
                 };
                 crate::recording_diagnostics::rows(ui, kit, (role, recording, branch.id), row, acts);
             }
-            None => settings_row(ui, kit, "diagnostics.recording", true, |ui| row_label(ui, kit, "Open campaign", Some(crate::chrome::NO_CAMPAIGN))),
+            None => settings_row(ui, kit, "diagnostics.recording", true, |ui| row_label(ui, kit, "Open Campaign", Some(crate::chrome::NO_CAMPAIGN))),
         }
     });
     ui.add_space(c.settings_block_gap);

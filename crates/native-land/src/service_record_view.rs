@@ -25,7 +25,7 @@ pub const SHOW_OPTION: OptionSpec = OptionSpec {
     name: "show",
     label: "Show",
     kind: OptionKind::Choice {
-        choices: &[("both", "Career and awards"), ("career", "Career"), ("awards", "Awards")],
+        choices: &[("both", "Career and Awards"), ("career", "Career"), ("awards", "Awards")],
         default: "both",
     },
 };
@@ -192,7 +192,7 @@ pub fn service_record_table(options: &Options, page: &Page, beside: &Beside<'_>,
     if !serving {
         tips.push(TipLine::text("Removal", removed_text));
         if let Some(seen_hour) = last_seen {
-            tips.push(TipLine::text("Last seen", template::known(&format_day(seen_hour))));
+            tips.push(TipLine::text("Last Seen", template::known(&format_day(seen_hour))));
         }
     }
 
@@ -273,7 +273,7 @@ pub fn service_record_table(options: &Options, page: &Page, beside: &Beside<'_>,
 pub static DEFAULT: View = View {
     kind: "division-service-record",
     view: "default",
-    title: "Division service record",
+    title: "Division Service Record",
     group: "Army",
     label: "Log",
     family: Family::Table,

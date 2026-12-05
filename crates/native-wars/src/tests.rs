@@ -534,17 +534,17 @@ fn the_occupation_mix_draws_one_countrys_resistance_and_compliance_named_by_part
     assert!(project(&options(None, "resistance"), 7).is_err_and(|why| why.contains("no country is chosen")));
     assert!(project(&options(Some("KZZ"), "resistance"), 7).is_err_and(|why| why.contains("holds no country KZZ")), "a country the labels do not hold is named, never another country's lines");
     let resisted = project(&options(Some("KBB"), "resistance"), 7).unwrap();
-    assert_eq!(looks(&resisted), [(line(RESISTED), Some("Average resistance".to_owned()), Role::Primary)], "by default the chosen country's resistance, named by its part");
+    assert_eq!(looks(&resisted), [(line(RESISTED), Some("Average Resistance".to_owned()), Role::Primary)], "by default the chosen country's resistance, named by its part");
     assert_eq!(measured(&resisted, &line(RESISTED), 7), Some(Fixed::new(1_000_000, 5).unwrap()));
     let both = project(&options(Some("KBB"), "both"), 7).unwrap();
-    assert_eq!(looks(&both), [(line(RESISTED), Some("Average resistance".to_owned()), Role::Primary), (line(COMPLIED), Some("Average compliance".to_owned()), Role::Comparison)], "both parts of the one slot, compliance as the comparison; no other slot's parts");
+    assert_eq!(looks(&both), [(line(RESISTED), Some("Average Resistance".to_owned()), Role::Primary), (line(COMPLIED), Some("Average Compliance".to_owned()), Role::Comparison)], "both parts of the one slot, compliance as the comparison; no other slot's parts");
     assert_eq!(measured(&both, &line(COMPLIED), 7), Some(Fixed::new(9_000_000, 5).unwrap()));
     let by_compliance = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KBB")))), ("measure".to_owned(), OptionValue::Choice(Arc::from("both"))), ("rank".to_owned(), OptionValue::Choice(Arc::from("compliance")))]).unwrap();
     let swapped = project(&by_compliance, 7).unwrap();
-    assert_eq!(looks(&swapped), [(line(RESISTED), Some("Average resistance".to_owned()), Role::Comparison), (line(COMPLIED), Some("Average compliance".to_owned()), Role::Primary)], "ranking both by compliance makes compliance the primary line");
+    assert_eq!(looks(&swapped), [(line(RESISTED), Some("Average Resistance".to_owned()), Role::Comparison), (line(COMPLIED), Some("Average Compliance".to_owned()), Role::Primary)], "ranking both by compliance makes compliance the primary line");
     let complied = project(&options(Some("KBB"), "compliance"), 7).unwrap();
 
-    assert_eq!(looks(&complied), [(line(COMPLIED), Some("Average compliance".to_owned()), Role::Primary)]);
+    assert_eq!(looks(&complied), [(line(COMPLIED), Some("Average Compliance".to_owned()), Role::Primary)]);
     let missing = project(&options(Some("KCC"), "compliance"), 7).unwrap();
     assert!(matches!(missing.answer(&RowKey::new(line(COMPLIED)), 7), Some(widget_time_chart::Answer::Listed { value: widget_core::Value::NotRecorded(_), .. })), "a compliance not recorded stays missing, never zero");
     let mut played = played(&mut source, 7);
@@ -762,7 +762,7 @@ fn the_occupied_states_table_sorts_by_resistance_and_shows_owner_and_occupier_wi
     assert!(model.spec().warnings.iter().any(|w| w.contains("1 occupied state is not shown")), "the table says a state is missing: {:?}", model.spec().warnings);
     let row = model.rows().position(&RowKey::from("state#6")).unwrap();
     let tips: Vec<&str> = model.rows().info(row).tips.iter().map(|tip| &*tip.label).collect();
-    assert_eq!(tips, ["Resistance speed", "Compliance speed", "Required manpower", "Assigned manpower", "Garrison strength", "Occupied country"], "the old hover's readings, in its order");
+    assert_eq!(tips, ["Resistance Speed", "Compliance Speed", "Required Manpower", "Assigned Manpower", "Garrison Strength", "Occupied Country"], "the old hover's readings, in its order");
     let filtered = |tag: &str, role: &str| {
         let given = [("countries".to_owned(), OptionValue::Countries(vec![Arc::from(tag)])), ("role".to_owned(), OptionValue::Choice(Arc::from(role)))];
         let model = program(&view.options(given).unwrap(), &state, &dataset::rows::population(&state), &views::Beside::NONE, 7).unwrap();

@@ -414,7 +414,7 @@ fn head_name(model: &widget_heat::MatrixModel, row: &str) -> String {
 #[test]
 fn the_matrix_shows_departed_identities_between_touching_margin_bars_and_faction_axes() {
     let view = &crate::casualties_between::MATRIX;
-    assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("casualties-between", "matrix", "Casualties between countries", "Matrix", "Army"));
+    assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("casualties-between", "matrix", "Casualties Between Countries", "Matrix", "Army"));
     assert_eq!(view.hosted(), Ok(()));
     let Program::HeatMatrix(project) = view.program else { panic!("the matrix is a heat matrix") };
     let pairs = states(&casualty_pairs::DATASET);
@@ -473,7 +473,7 @@ fn the_matrix_shows_departed_identities_between_touching_margin_bars_and_faction
 #[test]
 fn by_opponent_shows_live_and_departed_opponents() {
     let view = &crate::casualties_between::OPPONENTS;
-    assert_eq!((view.kind, view.view, view.label, view.family), ("casualties-between", "opponents", "By opponent", views::Family::Bars));
+    assert_eq!((view.kind, view.view, view.label, view.family), ("casualties-between", "opponents", "By Opponent", views::Family::Bars));
     assert_eq!(view.hosted(), Ok(()));
     assert!(view.unbound(&view.options(Vec::new()).unwrap()).is_some(), "the view asks for a country first");
     let Program::BarsAt(project) = view.program else { panic!("by opponent is bars") };

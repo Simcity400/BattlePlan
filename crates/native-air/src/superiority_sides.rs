@@ -45,15 +45,15 @@ pub static SUPERIORITY_SIDES: Descriptor = Descriptor {
     shape: Shape::Table,
     key: "The strategic region's recorded id and the assigned war side's key (region>side), one row per active or unknown side in each active strategic region; its companion series is keyed by (region << 32) | (kind << 30) | id (kind 0 a faction's id, 1 a war leader's slot, 2 a country's slot, 3 the region's own refusal with id 0) and holds the side's friendly score in hundred-thousandths",
     columns: &[
-        ColumnSpec::new(COL_REGION, CellKind::Value, "The strategic region's recorded id").label("Region id"),
+        ColumnSpec::new(COL_REGION, CellKind::Value, "The strategic region's recorded id").label("Region ID"),
         ColumnSpec::new(COL_NAME, CellKind::Text, "The strategic region's localised name from the recording's strategic region definitions, or Region <id> as partial with why").label("Region"),
-        ColumnSpec::new(COL_SIDE, CellKind::Text, "The assigned war side's key (f:<faction>, w:<tag>, or c:<tag>)").label("Side key"),
+        ColumnSpec::new(COL_SIDE, CellKind::Text, "The assigned war side's key (f:<faction>, w:<tag>, or c:<tag>)").label("Side Key"),
         ColumnSpec::new(COL_SIDE_NAME, CellKind::Text, "The war side's display name (faction names joined with ' / ', coalition '<leader> and allies', or country name)").label("Side"),
         ColumnSpec::new(COL_SIDE_PAINT, CellKind::Paint, "The war side's colour from its colour faction or leading country").label("Colour"),
-        ColumnSpec::new(COL_SCORE, CellKind::Value, "The war side's friendly air superiority score in the region as read from its leader or coalition representative (hundred-thousandths)").label("Air score").unit("air score").decimals(5),
-        ColumnSpec::new(COL_FACTION, CellKind::Value, "The war side's anchor faction id when the side is faction-backed, or empty").label("Faction id"),
-        ColumnSpec::new(COL_EXCLUDED, CellKind::Value, "The number of war sides the game's composition leaves out of the comparison at this hour, the same on every row of the hour").label("Excluded sides"),
-        ColumnSpec::new(COL_SERIES, CellKind::Value, "The side's part of its companion series key, (kind << 30) | id, or empty when its id does not fit").label("Series side"),
+        ColumnSpec::new(COL_SCORE, CellKind::Value, "The war side's friendly air superiority score in the region as read from its leader or coalition representative (hundred-thousandths)").label("Air Score").unit("Air Score").decimals(5),
+        ColumnSpec::new(COL_FACTION, CellKind::Value, "The war side's anchor faction id when the side is faction-backed, or empty").label("Faction ID"),
+        ColumnSpec::new(COL_EXCLUDED, CellKind::Value, "The number of war sides the game's composition leaves out of the comparison at this hour, the same on every row of the hour").label("Excluded Sides"),
+        ColumnSpec::new(COL_SERIES, CellKind::Value, "The side's part of its companion series key, (kind << 30) | id, or empty when its id does not fit").label("Series Side"),
     ],
     cadence: Cadence::Hourly,
     content: true,
@@ -90,7 +90,7 @@ type RowId = (u32, u8, u64);
 
 pub static SIDE_CHOICES: Choices = Choices { dataset: &SUPERIORITY_SIDES, key: COL_SIDE, label: COL_SIDE_NAME, art: None, group: None, choose: "Choose sides", find: "Find a side", unset: Unset::Every };
 
-pub const SIDES_OPTION: OptionSpec = OptionSpec { name: "sides", label: "Sides compared", kind: OptionKind::Rows(&SIDE_CHOICES) };
+pub const SIDES_OPTION: OptionSpec = OptionSpec { name: "sides", label: "Sides Compared", kind: OptionKind::Rows(&SIDE_CHOICES) };
 
 pub const KIND_FACTION: u8 = 0;
 pub const KIND_WAR: u8 = 1;

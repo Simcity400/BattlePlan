@@ -183,7 +183,7 @@ fn bombing_damage_view_projects_butterfly_ranked_by_total_without_ratio_and_hand
     let view = &bombing_totals_view::DEFAULT;
     assert_eq!(
         (view.kind, view.view, view.title, view.label, view.group, view.family),
-        ("bombing-damage", "default", "Bombing damage", "Butterfly", "Air", Family::Bars)
+        ("bombing-damage", "default", "Bombing Damage", "Butterfly", "Air", Family::Bars)
     );
     assert_eq!(view.hosted(), Ok(()));
     let Program::Stamped(views::Stamped::Bars(project)) = view.program else { panic!("expected Program::BarsAt") };
@@ -196,10 +196,10 @@ fn bombing_damage_view_projects_butterfly_ranked_by_total_without_ratio_and_hand
     let pop0 = dataset::rows::population(h0);
     let m0 = project(&opts, h0, &pop0, &Beside::NONE, 0).unwrap();
     assert_eq!(m0.spec.0.form, Form::Paired);
-    assert_eq!(m0.spec.0.left_header.as_deref(), Some("Damage suffered"));
-    assert_eq!(m0.spec.0.right_header.as_deref(), Some("Damage inflicted"));
+    assert_eq!(m0.spec.0.left_header.as_deref(), Some("Damage Suffered"));
+    assert_eq!(m0.spec.0.right_header.as_deref(), Some("Damage Inflicted"));
     assert_eq!(m0.spec.0.readout_header, None);
-    assert_eq!(m0.spec.0.unit.as_deref(), Some("Building levels"));
+    assert_eq!(m0.spec.0.unit.as_deref(), Some("Building Levels"));
     assert_eq!(m0.spec.0.unranked, None);
     assert_eq!(bar_keys(&m0), vec!["MNN#1", "KRR#0"]);
     assert_eq!(bar_cell(&m0, "MNN#1", bars_col::LEFT), &Cell::Value(Value::known(Fixed::new(5_000_000, 7).unwrap())));

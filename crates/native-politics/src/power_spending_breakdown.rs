@@ -82,7 +82,7 @@ fn political_mosaic(options: &Options, state: &State, _: &Population, _: &Beside
 pub static DEFAULT: View = View {
     kind: "political-power-spending-breakdown",
     view: "default",
-    title: "Political power spending breakdown",
+    title: "Political Power Spending Breakdown",
     group: "Politics",
     label: "Ring",
     family: Family::Breakdown,
@@ -95,7 +95,7 @@ pub static DEFAULT: View = View {
 pub static PARTS: View = View {
     kind: "political-power-spending-breakdown",
     view: "parts",
-    title: "Political power spending breakdown",
+    title: "Political Power Spending Breakdown",
     group: "Politics",
     label: "Parts",
     family: Family::Breakdown,
@@ -108,7 +108,7 @@ pub static PARTS: View = View {
 pub static MOSAIC: View = View {
     kind: "political-power-spending-breakdown",
     view: "mosaic",
-    title: "Political power spending breakdown",
+    title: "Political Power Spending Breakdown",
     group: "Politics",
     label: "Mosaic",
     family: Family::Breakdown,

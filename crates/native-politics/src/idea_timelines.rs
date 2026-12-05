@@ -32,11 +32,11 @@ const NOT_READ: &str = "This timeline reads no idea names (politics.idea-names),
 
 pub const ENDED: OptionSpec = OptionSpec {
     name: "ended",
-    label: "Ended spirits",
+    label: "Ended Spirits",
     kind: OptionKind::Choice { choices: &[("shown", "Shown"), ("hidden", "Hidden")], default: "shown" },
 };
 
-pub const ICONS: OptionSpec = OptionSpec { name: "iconsOnBars", label: "Icons on bars", kind: OptionKind::Toggle { default: true } };
+pub const ICONS: OptionSpec = OptionSpec { name: "iconsOnBars", label: "Icons on Bars", kind: OptionKind::Toggle { default: true } };
 
 fn first_category(_country: &str, state: &State) -> Result<views::Followed<String>, String> {
     let mut best: Option<(i64, usize, &str)> = None;
@@ -547,7 +547,7 @@ fn step_ideas(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut
 pub static SPIRIT_HISTORY: View = View {
     kind: "spirit-history",
     view: "default",
-    title: "National spirits history",
+    title: "National Spirits History",
     group: "Politics",
     label: "Timeline",
     family: Family::Timeline,
@@ -560,7 +560,7 @@ pub static SPIRIT_HISTORY: View = View {
 pub static IDEA_TIMELINE: View = View {
     kind: "idea-timeline",
     view: "default",
-    title: "Idea timeline",
+    title: "Idea Timeline",
     group: "Politics",
     label: "Timeline",
     family: Family::Timeline,

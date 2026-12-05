@@ -17,11 +17,11 @@ use viewer::embed::reader_frames::Frames;
 
 pub const HEADER: f32 = app_state::details::HEADER;
 pub const FOLLOW: &str = "Follow";
-pub const FOLLOW_NAME: &str = "Follow playback";
+pub const FOLLOW_NAME: &str = "Follow Playback";
 pub const FOLLOWING: &str = "following playback";
 pub const PAUSED: &str = "held at its date";
 pub const READING: &str = crate::missing::BUSY;
-pub const WINDOW: &str = "Game window";
+pub const WINDOW: &str = "Game Window";
 pub const NO_FOLDERS: &str = "Choose the game and user folders in Settings: a game window draws with the installed game's art.";
 pub const NO_READER: &str = "The campaign reader isn’t ready yet.";
 pub const NOT_BAKED: &str = "The game window can’t be read until this campaign’s tables are built.";
@@ -51,9 +51,9 @@ pub const AGENCY: &str = native_intelligence::agency_comparison::DETAIL;
 pub const ENDPOINTS: [&str; 3] = [DESIGNER, ORGANISATION, AGENCY];
 
 pub const KINDS: &[Kind] = &[
-    Kind { spec: spec_of(DESIGNER, (960.0, 720.0)), title: "Equipment designer", read: through_reader, window: &games::equipment_designer::DESIGNER },
-    Kind { spec: spec_of(ORGANISATION, (960.0, 720.0)), title: "Military industrial organisation", read: through_reader, window: &games::industrial_organisation::ORGANISATION },
-    Kind { spec: spec_of(AGENCY, (880.0, 680.0)), title: "Intelligence agency", read: through_reader, window: &games::intelligence_agency::AGENCY },
+    Kind { spec: spec_of(DESIGNER, (960.0, 720.0)), title: "Equipment Designer", read: through_reader, window: &games::equipment_designer::DESIGNER },
+    Kind { spec: spec_of(ORGANISATION, (960.0, 720.0)), title: "Military-Industrial Organisation", read: through_reader, window: &games::industrial_organisation::ORGANISATION },
+    Kind { spec: spec_of(AGENCY, (880.0, 680.0)), title: "Intelligence Agency", read: through_reader, window: &games::intelligence_agency::AGENCY },
 ];
 
 fn through_reader(reading: &Reading<'_>, _cancel: &AtomicBool) -> Result<Facts, GameWindowError> {
@@ -703,7 +703,7 @@ impl Games {
                 held.note = Some(crate::missing::BUSY.to_owned());
             }
             Err(GameWindowError::Refused(why)) => {
-                crate::missing::met("Game window", &why, Some(reply.hour));
+                crate::missing::met("Game Window", &why, Some(reply.hour));
                 held.shown = None;
                 held.note = Some(crate::missing::DATA_MISSING.to_owned());
             }
@@ -1223,7 +1223,7 @@ mod tests {
         tab.tooltip = Some(GameWindowTooltip { title: "Policy".to_owned(), body: None, detail: Some("Needs a design team".to_owned()), missing: Vec::new() });
         assert!(!actionable(&tab));
         assert_eq!(region_value(&tab).as_deref(), Some("unavailable, Needs a design team"));
-        assert_eq!(region_name(&close, "Equipment designer"), "Close Equipment designer");
+        assert_eq!(region_name(&close, "Equipment Designer"), "Close Equipment Designer");
     }
 
     #[test]
@@ -1357,7 +1357,7 @@ mod tests {
         assert_eq!(games.get(id).unwrap().note(), Some(crate::missing::DATA_MISSING), "a refused window says its data is missing");
         assert_eq!(
             unheld.groups(),
-            [unheld::Group { cause: None, reason: "Hour 10 is not recorded on this branch".into(), data: vec![("Game window".into(), Some(10))] }],
+            [unheld::Group { cause: None, reason: "Hour 10 is not recorded on this branch".into(), data: vec![("Game Window".into(), Some(10))] }],
             "the refusal is named to the recording's details"
         );
         assert_eq!(games.get(id).unwrap().wanted(1.0), None, "a refused hour is not asked again");

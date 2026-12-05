@@ -19,27 +19,27 @@ pub const TAKEN: ColumnSpec = ColumnSpec::new(
     CellKind::Value,
     "Personnel casualties the country took from attackers the game recorded, land, naval and air, summed over every war relation it has been in",
 )
-.label("Casualties taken")
-.unit("casualties");
+.label("Casualties Taken")
+.unit("Casualties");
 
 pub const DEALT: ColumnSpec = ColumnSpec::new(
     "dealt",
     CellKind::Value,
     "Personnel casualties the country inflicted on its enemies, land, naval and air, summed over every war relation it has been in",
 )
-.label("Casualties dealt")
-.unit("casualties");
+.label("Casualties Dealt")
+.unit("Casualties");
 
-pub const UNKNOWN: ColumnSpec = ColumnSpec::new("unknown", CellKind::Value, "Personnel casualties the country took with no recorded attacker").label("Casualties from unknown attackers").unit("casualties");
+pub const UNKNOWN: ColumnSpec = ColumnSpec::new("unknown", CellKind::Value, "Personnel casualties the country took with no recorded attacker").label("Casualties From Unknown Attackers").unit("Casualties");
 
-pub const TOTAL: ColumnSpec = ColumnSpec::new("total", CellKind::Value, "Casualties dealt and taken together").label("Casualties dealt and taken").unit("casualties");
+pub const TOTAL: ColumnSpec = ColumnSpec::new("total", CellKind::Value, "Casualties dealt and taken together").label("Casualties Dealt and Taken").unit("Casualties");
 
 pub const LAST_HOUR: ColumnSpec = ColumnSpec::new(
     "last-hour",
     CellKind::Value,
     "The last game hour this country identity held a slot; empty while it still holds a slot at the hour",
 )
-.label("Last active hour");
+.label("Last Active Hour");
 
 pub static CASUALTY_TOTALS: Descriptor = Descriptor {
     name: "wars.casualty-totals",

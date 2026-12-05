@@ -100,7 +100,7 @@ fn names() -> Names {
     names.insert("zq_cannon_arch", "Zeqq Cannons");
     names.insert("zq_skiff_arch", "Zeqq Skiffs");
     names.insert("zq_glider_arch", "Zeqq Gliders");
-    names.insert("LEDGER_CHART_DAMAGED_CONVOYS", "Convoys sunk");
+    names.insert("LEDGER_CHART_DAMAGED_CONVOYS", "Convoys Sunk");
     names.insert("LEND_LEASE_DETAILS_EQUIPMENT_SUNK", "Lend-lease sunk");
     names.insert("COMBAT_LOG_EQ_LOST_ATTR_OTHER", "Attrition (other)");
     names
@@ -472,8 +472,8 @@ fn equipment_produced_series_lines_and_race_match_recorded_totals_and_follow_hol
 
     let lines = &produced_view::LINES;
     let race = &produced_view::RACE;
-    assert_eq!((lines.kind, lines.view, lines.title, lines.group, lines.label), ("equipment-produced", "lines", "Equipment produced", "Economy", "Lines"));
-    assert_eq!((race.kind, race.view, race.title, race.group, race.label), ("equipment-produced", "race", "Equipment produced", "Economy", "Race"));
+    assert_eq!((lines.kind, lines.view, lines.title, lines.group, lines.label), ("equipment-produced", "lines", "Equipment Produced", "Economy", "Lines"));
+    assert_eq!((race.kind, race.view, race.title, race.group, race.label), ("equipment-produced", "race", "Equipment Produced", "Economy", "Race"));
     assert_eq!(lines.hosted(), Ok(()));
     assert_eq!(race.hosted(), Ok(()));
     assert_eq!(lines.reads[1].dataset.name, "world.holders", "lines reads world.holders across time");
@@ -580,8 +580,8 @@ fn equipment_stockpile_table_and_time_lines_sum_variants_compute_logistics_and_n
 
     let bars = &stockpile_view::BARS;
     let time = &stockpile_view::TIME;
-    assert_eq!((bars.kind, bars.view, bars.title, bars.group, bars.label), ("equipment-stockpile", "bars", "Equipment stockpile", "Economy", "Table"));
-    assert_eq!((time.kind, time.view, time.title, time.group, time.label), ("equipment-stockpile", "time", "Equipment stockpile", "Economy", "Over time"));
+    assert_eq!((bars.kind, bars.view, bars.title, bars.group, bars.label), ("equipment-stockpile", "bars", "Equipment Stockpile", "Economy", "Table"));
+    assert_eq!((time.kind, time.view, time.title, time.group, time.label), ("equipment-stockpile", "time", "Equipment Stockpile", "Economy", "Over Time"));
     assert_eq!(bars.hosted(), Ok(()));
     assert_eq!(time.hosted(), Ok(()));
 
@@ -654,7 +654,7 @@ fn equipment_losses_accumulates_ships_splits_three_levels_and_supports_combat_lo
     let dest_states = bake::testing::states(&campaign, Registration::Chain(&losses::DATASET), &dest_inst);
 
     let view = &losses_view::DEFAULT;
-    assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("equipment-losses", "default", "Equipment losses", "Army", "Ring"));
+    assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("equipment-losses", "default", "Equipment Losses", "Army", "Ring"));
     assert_eq!(view.hosted(), Ok(()));
 
     let project = |state: &State, tag: Option<&str>, mode: &str, hour: i32| -> Result<Valid<BreakdownModel>, String> {
@@ -674,7 +674,7 @@ fn equipment_losses_accumulates_ships_splits_three_levels_and_supports_combat_lo
     assert!(project(&dest_states[&BASE_HOUR], None, "destruction", BASE_HOUR).unwrap_err().contains("Choose a country"));
     let m2 = project(&dest_states[&(BASE_HOUR + 2)], Some("KQA"), "destruction", BASE_HOUR + 2).unwrap();
     assert_eq!(m2.spec.0.form, Form::Ring);
-    assert_eq!(m2.spec.0.unit.as_deref(), Some("units"));
+    assert_eq!(m2.spec.0.unit.as_deref(), Some("Units"));
     assert_eq!(m2.spec.0.whole, Value::known(Fixed::new(15_900_000, 5).unwrap()), "120 land + 30 air + 5 convoys + 2 lend-lease + 2 ships (deduped) = 159 units");
     let ship_design = child_key(&child_key("sunk-ships", "t43"), "v14");
     assert_eq!(row_val(&m2, &ship_design), Value::known(Fixed::new(200_000, 5).unwrap()), "larger ship listing replaces smaller, never adds");

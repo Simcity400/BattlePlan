@@ -11,41 +11,41 @@ use crate::components::{self as kit_ui, AnchorRect, Kind, Kit, PopoverAlign, Pop
 use crate::icons::Icon;
 use crate::chrome::Act;
 
-pub const MAP_SETTINGS: &str = "Map settings";
-pub const FOG_OF_WAR: &str = "Fog of war";
-pub const CAMPAIGN_GRAPHICS: &str = "Campaign graphics";
-pub const WIDGET_GRAPHICS: &str = "Widget graphics";
+pub const MAP_SETTINGS: &str = "Map Settings";
+pub const FOG_OF_WAR: &str = "Fog of War";
+pub const CAMPAIGN_GRAPHICS: &str = "Campaign Graphics";
+pub const WIDGET_GRAPHICS: &str = "Widget Graphics";
 pub const ANTI_ALIASING: &str = "Anti-aliasing";
-pub const TEXTURE_QUALITY: &str = "Texture quality";
-pub const COUNTERS_SHOWN_FOR: &str = "Counters shown for";
+pub const TEXTURE_QUALITY: &str = "Texture Quality";
+pub const COUNTERS_SHOWN_FOR: &str = "Counters Shown For";
 pub const ADVANCED: &str = "Advanced";
 pub const PARTS_NOTE: &str = "Each part shows only while its main switch is on.";
 pub const SOUND: &str = "Sound";
 pub const SOUND_NOTE: &str = "Only the map you’re using plays sound and music, at these volumes.";
 pub const NOT_SAVED: &str = "Not saved";
 pub const SOME_CHANGED: &str = "Some settings changed here";
-pub const GAME_SETTINGS: &str = "Game settings";
-pub const REVERT_TO_GAME: &str = "Revert to game settings";
-pub const FOLLOWING_GAME: &str = "Following the game";
+pub const GAME_SETTINGS: &str = "Game Settings";
+pub const REVERT_TO_GAME: &str = "Revert to Game Settings";
+pub const FOLLOWING_GAME: &str = "Following the Game";
 pub const REVERT_TITLE: &str = "Revert to your game settings?";
 pub const REVERT: &str = "Revert";
 pub const RESET: &str = "Reset";
 pub const CANCEL: &str = "Cancel";
 pub const GAME_UNREAD: &str = "Couldn’t read your game’s graphics settings.";
 pub const NO_CAMPAIGN: &str = "Load a campaign to configure its map graphics and visual mods.";
-pub const ALL_COUNTRIES: &str = "All countries";
-pub const PLAYERS_ONLY: &str = "Players only";
-pub const CHOSEN_COUNTRIES: &str = "Chosen countries";
+pub const ALL_COUNTRIES: &str = "All Countries";
+pub const PLAYERS_ONLY: &str = "Players Only";
+pub const CHOSEN_COUNTRIES: &str = "Chosen Countries";
 pub const GAME_PARENT: &str = "the game settings";
 pub const GLOBAL_PARENT: &str = "global defaults";
 pub const CAMPAIGN_PARENT: &str = "campaign settings";
 
 pub const QUALITY: &[(Switch, &str)] = &[
-    (Switch::FullResolution, "Full map resolution"),
-    (Switch::HighGfxShaders, "High-quality shaders"),
-    (Switch::WaterReflections, "Water reflections"),
+    (Switch::FullResolution, "Full Map Resolution"),
+    (Switch::HighGfxShaders, "High-quality Shaders"),
+    (Switch::WaterReflections, "Water Reflections"),
     (Switch::Shadows, "Shadows"),
-    (Switch::DayNight, "Day/night cycle"),
+    (Switch::DayNight, "Day/Night Cycle"),
 ];
 
 pub struct Item {
@@ -61,95 +61,95 @@ const fn item(switch: Switch, label: &'static str) -> Item {
 pub const GROUPS: &[(&str, &[Item])] = &[
     ("World", &[
         item(Switch::Water, "Water"),
-        Item { switch: Switch::Borders, label: "Borders", parts: &[(Switch::LandBorders, "Land borders"), (Switch::SeaBorders, "Sea borders"), (Switch::DemilitarizedZones, "Demilitarised zones"), (Switch::StraitCrossings, "Strait crossings")] },
+        Item { switch: Switch::Borders, label: "Borders", parts: &[(Switch::LandBorders, "Land Borders"), (Switch::SeaBorders, "Sea Borders"), (Switch::DemilitarizedZones, "Demilitarised Zones"), (Switch::StraitCrossings, "Strait Crossings")] },
         item(Switch::Rivers, "Rivers"),
         item(Switch::Trees, "Trees"),
-        Item { switch: Switch::Railways, label: "Railways", parts: &[(Switch::Rails, "Rails"), (Switch::RailwayBridges, "Railway bridges"), (Switch::SupplyTrains, "Supply trains")] },
-        item(Switch::CitySprawl, "City sprawl"),
+        Item { switch: Switch::Railways, label: "Railways", parts: &[(Switch::Rails, "Rails"), (Switch::RailwayBridges, "Railway Bridges"), (Switch::SupplyTrains, "Supply Trains")] },
+        item(Switch::CitySprawl, "City Sprawl"),
         item(Switch::Buildings, "3D buildings"),
-        item(Switch::MapTable, "Map table"),
-        item(Switch::NuclearStrikes, "Nuclear strikes"),
-        item(Switch::BombardmentExplosions, "Bombardment explosions"),
-        item(Switch::MissileExplosions, "Missile explosions"),
-        item(Switch::Weather, "Weather effects"),
+        item(Switch::MapTable, "Map Table"),
+        item(Switch::NuclearStrikes, "Nuclear Strikes"),
+        item(Switch::BombardmentExplosions, "Bombardment Explosions"),
+        item(Switch::MissileExplosions, "Missile Explosions"),
+        item(Switch::Weather, "Weather Effects"),
         item(Switch::Sky, "Sky"),
     ]),
-    ("Labels and tooltips", &[
-        item(Switch::CountryNames, "Country names"),
-        item(Switch::CityNames, "City names"),
+    ("Labels and Tooltips", &[
+        item(Switch::CountryNames, "Country Names"),
+        item(Switch::CityNames, "City Names"),
         Item {
             switch: Switch::MapText,
-            label: "Floating map text",
+            label: "Floating Map Text",
             parts: &[
-                (Switch::TextFakeDivisions, "Fake divisions revealed"),
-                (Switch::TextRailwayGuns, "Railway guns overrun"),
-                (Switch::TextBombardments, "Shore bombardments"),
-                (Switch::TextGenerals, "Generals captured"),
-                (Switch::TextParadrops, "Paradrop landings"),
-                (Switch::TextResistance, "Resistance activity"),
-                (Switch::TextBuildings, "Building damage"),
+                (Switch::TextFakeDivisions, "Fake Divisions Revealed"),
+                (Switch::TextRailwayGuns, "Railway Guns Overrun"),
+                (Switch::TextBombardments, "Shore Bombardments"),
+                (Switch::TextGenerals, "Generals Captured"),
+                (Switch::TextParadrops, "Paradrop Landings"),
+                (Switch::TextResistance, "Resistance Activity"),
+                (Switch::TextBuildings, "Building Damage"),
             ],
         },
         item(Switch::Tooltips, "Tooltips"),
     ]),
     ("Units", &[
-        Item { switch: Switch::Units, label: "3D units", parts: &[(Switch::UnitFigures, "Unit figures"), (Switch::Aircraft, "Aircraft")] },
+        Item { switch: Switch::Units, label: "3D units", parts: &[(Switch::UnitFigures, "Unit Figures"), (Switch::Aircraft, "Aircraft")] },
         Item {
             switch: Switch::Counters,
-            label: "Counters and icons",
+            label: "Counters and Icons",
             parts: &[
-                (Switch::LandCounters, "Division counters"),
-                (Switch::RailwayGunCounters, "Railway-gun counters"),
-                (Switch::NavalCounters, "Naval counters"),
-                (Switch::PortCounters, "Ships in port"),
-                (Switch::BaseIcons, "Base icons"),
+                (Switch::LandCounters, "Division Counters"),
+                (Switch::RailwayGunCounters, "Railway-gun Counters"),
+                (Switch::NavalCounters, "Naval Counters"),
+                (Switch::PortCounters, "Ships in Port"),
+                (Switch::BaseIcons, "Base Icons"),
                 (Switch::TheatrePins, "Theatre pins"),
-                (Switch::LandCombatMarkers, "Land combat markers"),
-                (Switch::NavalMarkers, "Naval combat markers"),
-                (Switch::RaidIcons, "Raid icons"),
+                (Switch::LandCombatMarkers, "Land Combat Markers"),
+                (Switch::NavalMarkers, "Naval Combat Markers"),
+                (Switch::RaidIcons, "Raid Icons"),
             ],
         },
-        item(Switch::NatoCounters, "NATO counters"),
-        item(Switch::MovementArrows, "Selected unit arrows"),
+        item(Switch::NatoCounters, "NATO Counters"),
+        item(Switch::MovementArrows, "Selected Unit Arrows"),
     ]),
     ("Plans", &[
         Item {
             switch: Switch::BattlePlans,
-            label: "Battle plans",
+            label: "Battle Plans",
             parts: &[
-                (Switch::FrontLines, "Front lines"),
-                (Switch::OffensiveLines, "Offensive lines"),
-                (Switch::PlannedMovement, "Planned movement"),
-                (Switch::NavalInvasions, "Naval invasions"),
+                (Switch::FrontLines, "Front Lines"),
+                (Switch::OffensiveLines, "Offensive Lines"),
+                (Switch::PlannedMovement, "Planned Movement"),
+                (Switch::NavalInvasions, "Naval Invasions"),
                 (Switch::Paradrops, "Paradrops"),
-                (Switch::RaidPaths, "Raid paths"),
-                (Switch::PlanLabels, "Plan labels"),
+                (Switch::RaidPaths, "Raid Paths"),
+                (Switch::PlanLabels, "Plan Labels"),
             ],
         },
-        item(Switch::ShowAlliedPlans, "Allied battle plans"),
+        item(Switch::ShowAlliedPlans, "Allied Battle Plans"),
     ]),
 ];
 
-pub const AIR_MISSIONS_TITLE: &str = "Aircraft missions";
+pub const AIR_MISSIONS_TITLE: &str = "Aircraft Missions";
 pub const AIR_MISSIONS: &[(Switch, &str)] = &[
-    (Switch::AirPatrols, "Patrol flights"),
-    (Switch::AirReconnaissance, "Reconnaissance flights"),
-    (Switch::AirSupport, "Close air support flights"),
-    (Switch::AirBombing, "Bombing flights"),
-    (Switch::AirCombat, "Air combat"),
-    (Switch::AirKamikaze, "Kamikaze strikes"),
-    (Switch::AirSupply, "Air supply flights"),
+    (Switch::AirPatrols, "Patrol Flights"),
+    (Switch::AirReconnaissance, "Reconnaissance Flights"),
+    (Switch::AirSupport, "Close Air Support Flights"),
+    (Switch::AirBombing, "Bombing Flights"),
+    (Switch::AirCombat, "Air Combat"),
+    (Switch::AirKamikaze, "Kamikaze Strikes"),
+    (Switch::AirSupply, "Air Supply Flights"),
     (Switch::AirMissiles, "Missiles"),
 ];
 
 pub const SOUNDS: &[(Sound, &str)] = &[
-    (Sound::Master, "Master volume"),
-    (Sound::Ambient, "Ambient volume"),
-    (Sound::Units, "Unit volume"),
-    (Sound::Combat, "Combat volume"),
-    (Sound::Interface, "Interface volume"),
-    (Sound::Voice, "Voice volume"),
-    (Sound::Music, "Music volume"),
+    (Sound::Master, "Master Volume"),
+    (Sound::Ambient, "Ambient Volume"),
+    (Sound::Units, "Unit Volume"),
+    (Sound::Combat, "Combat Volume"),
+    (Sound::Interface, "Interface Volume"),
+    (Sound::Voice, "Voice Volume"),
+    (Sound::Music, "Music Volume"),
 ];
 
 pub const TEXTURES: &[(Texture, &str)] = &[(Texture::High, "High"), (Texture::Medium, "Medium"), (Texture::Low, "Low")];

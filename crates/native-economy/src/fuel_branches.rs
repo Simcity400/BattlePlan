@@ -14,7 +14,7 @@ pub const NO_REQUEST: &str = "This branch requested no fuel at this hour, so it 
 const OUT_OF_RANGE: &str = "The recorded fuel share is out of range";
 
 pub const SHARE: ColumnSpec = ColumnSpec::new("received-share", CellKind::Value, "The share of the fuel the branch requested that it received, in percent: received times a million over requested, rounded toward zero, as four decimals of a percent")
-    .label("Received share")
+    .label("Received Share")
     .unit("%")
     .decimals(SHARE_DECIMALS);
 

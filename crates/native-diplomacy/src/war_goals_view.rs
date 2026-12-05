@@ -19,7 +19,7 @@ pub const COST_NOT_RECORDED: &str = "The justification cost was not recorded";
 pub const PROGRESS_UNREAD: &str = "Justification progress was not recorded";
 pub const PAUSE_UNREAD: &str = "Whether the justification is paused was not recorded";
 
-pub const NAMES: OptionSpec = OptionSpec { name: "targetNames", label: "Show names", kind: OptionKind::Toggle { default: false } };
+pub const NAMES: OptionSpec = OptionSpec { name: "targetNames", label: "Show Names", kind: OptionKind::Toggle { default: false } };
 
 const OPTIONS: &[OptionSpec] = &[COUNTRY, NAMES];
 const READS: &[Read] = &[Read { dataset: &WAR_GOALS, params: &[] }, LABELS];
@@ -209,7 +209,7 @@ fn decorate<'a>(mut item: widget_card::ItemMut<'a>, row: &[Cell], c: &Columns, n
 pub static DEFAULT: View = View {
     kind: "war-goals",
     view: "default",
-    title: "War goals",
+    title: "War Goals",
     group: "Diplomacy",
     label: "Cards",
     family: Family::Card,
@@ -286,7 +286,7 @@ mod tests {
         let keys: Vec<&str> = owner.rows.rows().iter().map(|r| r.key.as_str()).collect();
         assert_eq!(keys, ["KQA#0/goal/1", "KQA#0/goal/0"], "a goal at war comes before a ready one");
         assert_eq!(mark(&owner, "KQA#0/goal/1"), Some(StateMark::Running));
-        assert_eq!(words(&owner, "KQA#0/goal/1", col::STATE).as_deref(), Some("At war"));
+        assert_eq!(words(&owner, "KQA#0/goal/1", col::STATE).as_deref(), Some("At War"));
         assert_eq!(words(&owner, "KQA#0/goal/1", col::TITLE).as_deref(), Some("Qarn Union binds Zedland"), "a kind whose name takes the actor and target is filled with both");
         assert_eq!(mark(&owner, "KQA#0/goal/0"), Some(StateMark::Waiting));
         assert_eq!(words(&owner, "KQA#0/goal/0", col::STATE).as_deref(), Some("Ready"));

@@ -22,10 +22,10 @@ pub struct FlowLook {
     pub unread: &'static str,
 }
 
-pub const SHOWN: OptionSpec = OptionSpec { name: "top", label: "Countries shown", kind: OptionKind::Count { min: 1, max: 1_500, default: None } };
+pub const SHOWN: OptionSpec = OptionSpec { name: "top", label: "Countries Shown", kind: OptionKind::Count { min: 1, max: 1_500, default: None } };
 
 pub const fn between(choices: &'static [(&'static str, &'static str); 2]) -> OptionSpec {
-    OptionSpec { name: "between", label: "With countries chosen, show", kind: OptionKind::Choice { choices, default: choices[0].0 } }
+    OptionSpec { name: "between", label: "With Countries Chosen, Show", kind: OptionKind::Choice { choices, default: choices[0].0 } }
 }
 
 #[derive(Clone, Debug, Default)]

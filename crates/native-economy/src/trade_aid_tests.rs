@@ -223,7 +223,7 @@ fn lend_lease_balance_view_sets_received_against_sent_for_the_chosen_measure() {
     let fuel = project(&BALANCE_VIEW.options([("measure".to_owned(), OptionValue::Choice(Arc::from("fuel")))]).unwrap());
     assert_eq!(side(&fuel, "KRR#0", bars_col::RIGHT), value(3_000_000, 5));
     assert_eq!(side(&fuel, "PQQ#2", bars_col::LEFT), value(3_000_000, 5));
-    assert_eq!((BALANCE_VIEW.kind, BALANCE_VIEW.view, BALANCE_VIEW.title, BALANCE_VIEW.group, BALANCE_VIEW.label), ("lend-lease-balance", "default", "Lend-lease balance", "Economy", "Bars"));
+    assert_eq!((BALANCE_VIEW.kind, BALANCE_VIEW.view, BALANCE_VIEW.title, BALANCE_VIEW.group, BALANCE_VIEW.label), ("lend-lease-balance", "default", "Lend-lease Balance", "Economy", "Bars"));
 }
 
 #[test]
@@ -268,7 +268,7 @@ fn licences_count_each_licensing_pair_and_flow_from_licensor_to_licensee() {
     assert_eq!(edges_with(vec![("top".to_owned(), OptionValue::Count(Some(1)))]).len(), 2, "Countries shown folds the rest into others but reads every licence");
     let refused = at(&states, LICENCES_GONE);
     assert!(program(&options, refused, &refused.population, &beside, hour(LICENCES_GONE)).is_err());
-    assert_eq!((LICENCES_VIEW.kind, LICENCES_VIEW.view, LICENCES_VIEW.title, LICENCES_VIEW.label), ("production-licences", "default", "Production licences", "Flow"));
+    assert_eq!((LICENCES_VIEW.kind, LICENCES_VIEW.view, LICENCES_VIEW.title, LICENCES_VIEW.label), ("production-licences", "default", "Production Licences", "Flow"));
 }
 
 #[test]
@@ -324,7 +324,7 @@ fn resources_over_time_draw_one_line_per_resource_of_the_chosen_country() {
     assert_eq!(line_value(&model, "part1", 8), Value::known(Fixed::new(500_000, 5).unwrap()));
     assert_eq!(line_value(&model, "part2", 8), Value::known(Fixed::new(-400_000, 5).unwrap()));
     assert!(matches!(line_value(&model, "part3", 8), Value::NotRecorded(_)), "a net not recorded stays missing");
-    assert_eq!((TIME_VIEW.kind, TIME_VIEW.view, TIME_VIEW.title, TIME_VIEW.label), ("resource-balance", "time", "Resource balance", "Over time"));
+    assert_eq!((TIME_VIEW.kind, TIME_VIEW.view, TIME_VIEW.title, TIME_VIEW.label), ("resource-balance", "time", "Resource Balance", "Over Time"));
 }
 
 #[test]

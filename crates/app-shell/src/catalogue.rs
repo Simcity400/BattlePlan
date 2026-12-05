@@ -421,7 +421,7 @@ pub fn switch(view: &ViewRef, title: &str) -> Option<widget_core::ViewSwitch> {
     })
 }
 
-pub const MAP_TITLE: &str = "Campaign map";
+pub const MAP_TITLE: &str = "Campaign Map";
 
 pub fn map_view() -> ViewRef {
     ViewRef { kind: "map".to_owned(), view: "default".to_owned() }
@@ -775,15 +775,15 @@ mod tests {
     fn the_page_order_does_not_depend_on_the_order_views_register_in() {
         let registered = [
             ("zeta", "Logistics", "Zeta", "Lines", "lines"),
-            ("army-size", "Army", "Army size", "Table", "table"),
-            ("nuclear-arsenal", "World", "Nuclear arsenal", "Lines", "lines"),
-            ("navy-size", "Naval", "Navy size", "Lines", "lines"),
+            ("army-size", "Army", "Army Size", "Table", "table"),
+            ("nuclear-arsenal", "World", "Nuclear Arsenal", "Lines", "lines"),
+            ("navy-size", "Naval", "Navy Size", "Lines", "lines"),
             ("unlisted", "Army", "Bridges", "Table", "table"),
             ("casualties", "Army", "Casualties", "Lines", "lines"),
             ("alpha", "Engineering", "Alpha", "Lines", "lines"),
-            ("army-size", "Army", "Army size", "Lines", "lines"),
-            ("game-score", "World", "Game score", "Table", "table"),
-            ("army-size", "Army", "Army size", "Race", "race"),
+            ("army-size", "Army", "Army Size", "Lines", "lines"),
+            ("game-score", "World", "Game Score", "Table", "table"),
+            ("army-size", "Army", "Army Size", "Race", "race"),
         ];
         let order = |views: &[(&'static str, &'static str, &'static str, &'static str, &'static str)]| {
             let mut sorted = views.to_vec();

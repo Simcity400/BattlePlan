@@ -55,7 +55,7 @@ impl ArmyMeasure {
         match self {
             Self::Battalions => "Line Battalions",
             Self::Support => "Support Companies",
-            Self::Manpower => "Fielded manpower",
+            Self::Manpower => "Fielded Manpower",
             Self::Divisions => "Divisions",
             Self::Strength => "Strength",
             Self::Equipment => "Equipment Value",
@@ -92,11 +92,11 @@ impl ArmyMeasure {
 
     pub fn unit(self) -> &'static str {
         match self {
-            Self::Battalions => "battalions",
-            Self::Support => "companies",
-            Self::Manpower => "people",
-            Self::Divisions => "divisions",
-            Self::Strength => "strength",
+            Self::Battalions => "Battalions",
+            Self::Support => "Companies",
+            Self::Manpower => "Manpower",
+            Self::Divisions => "Divisions",
+            Self::Strength => "Strength",
             Self::Equipment => "IC",
         }
     }

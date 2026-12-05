@@ -11,8 +11,8 @@ use crate::losses::{LOSSES, SOURCE};
 
 pub const LAND_SOURCE: OptionSpec = OptionSpec {
     name: "land-source",
-    label: "Land losses from",
-    kind: OptionKind::Choice { choices: &[("destruction", "Every destruction"), ("combat-log", "Game's Combat Log")], default: "destruction" },
+    label: "Land Losses From",
+    kind: OptionKind::Choice { choices: &[("destruction", "Every Destruction"), ("combat-log", "Game's Combat Log")], default: "destruction" },
 };
 
 const OPTIONS: &[OptionSpec] = &[COUNTRY, LAND_SOURCE];
@@ -81,7 +81,7 @@ fn losses_ring(options: &Options, state: &State, _: &Population, _: &Beside<'_>,
         .collect();
 
     let mut b = BreakdownBuilder::ring(hour, "Lost", format);
-    b.unit("units");
+    b.unit("Units");
     b.whole(whole.map_or_else(|| Value::NotRecorded(reason(NO_WHOLE)), value_of));
     if let Some(w) = whole.and_then(why).filter(|_| tops.is_empty()) {
         b.unsplit(w);
@@ -106,7 +106,7 @@ fn losses_ring(options: &Options, state: &State, _: &Population, _: &Beside<'_>,
 pub static DEFAULT: View = View {
     kind: "equipment-losses",
     view: "default",
-    title: "Equipment losses",
+    title: "Equipment Losses",
     group: "Army",
     label: "Ring",
     family: Family::Breakdown,

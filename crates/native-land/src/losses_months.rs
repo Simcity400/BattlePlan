@@ -25,7 +25,7 @@ pub const GROUND_COL: ColumnSpec = ColumnSpec::new(
     "Manpower lost to ground combat in the current calendar month across surviving armies (32-bit wrapping sum as the game computes it)",
 )
 .label("Ground")
-.unit("men");
+.unit("Casualties");
 
 pub const AIR_COL: ColumnSpec = ColumnSpec::new(
     "air",
@@ -33,7 +33,7 @@ pub const AIR_COL: ColumnSpec = ColumnSpec::new(
     "Manpower lost to air combat in the current calendar month across surviving armies (32-bit wrapping sum as the game computes it)",
 )
 .label("Air")
-.unit("men");
+.unit("Casualties");
 
 pub const NAVY_COL: ColumnSpec = ColumnSpec::new(
     "navy",
@@ -41,7 +41,7 @@ pub const NAVY_COL: ColumnSpec = ColumnSpec::new(
     "Manpower lost to naval combat in the current calendar month across surviving armies (32-bit wrapping sum as the game computes it)",
 )
 .label("Navy")
-.unit("men");
+.unit("Casualties");
 
 pub static LOSSES_MONTHS: Descriptor = Descriptor {
     name: "land.losses-months",

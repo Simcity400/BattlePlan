@@ -12,15 +12,15 @@ use widget_core::{Format, Value};
 
 use crate::casualty_totals::{self, IdentityBook, LAST_HOUR, Totals, casualties, one_record, put_why, why_of};
 
-pub const FROM: ColumnSpec = ColumnSpec::new(views::pairs::FROM, CellKind::Value, "The deterministic entity id of the country identity that dealt the casualties (ordinal << 32 | slot)").label("Dealt by");
-pub const TO: ColumnSpec = ColumnSpec::new(views::pairs::TO, CellKind::Value, "The deterministic entity id of the country identity that took them on a pair row; empty on a country identity's own row").label("Taken by");
+pub const FROM: ColumnSpec = ColumnSpec::new(views::pairs::FROM, CellKind::Value, "The deterministic entity id of the country identity that dealt the casualties (ordinal << 32 | slot)").label("Dealt By");
+pub const TO: ColumnSpec = ColumnSpec::new(views::pairs::TO, CellKind::Value, "The deterministic entity id of the country identity that took them on a pair row; empty on a country identity's own row").label("Taken By");
 pub const DEALT: ColumnSpec = ColumnSpec::new(
     "dealt",
     CellKind::Value,
     "On a pair row, the personnel casualties the first country dealt to the second, summed over every war relation between them since the stretch began, an ended one at its last recorded count; on a country's own row, not applicable: the two were not at war in this stretch",
 )
-.label("Casualties dealt")
-.unit("casualties");
+.label("Casualties Dealt")
+.unit("Casualties");
 pub const SLOT: ColumnSpec = ColumnSpec::new("slot", CellKind::Value, "On an owner row, the canonical holder slot of the country identity").label("Slot");
 
 pub static CASUALTY_PAIRS: Descriptor = Descriptor {

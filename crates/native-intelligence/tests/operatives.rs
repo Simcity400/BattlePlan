@@ -406,7 +406,7 @@ fn operatives_roster_shows_the_chosen_countrys_operatives_sorted_by_skill() {
         model.rows().info(row).tips.iter().map(|tip| tip.label.to_string()).collect::<Vec<_>>()
     };
     assert_eq!(keys[1..], ["item", "skill", "progress", "traits", "mission", "target", "state"], "the progress to the next skill follows the skill");
-    assert_eq!(tips("KRR#0/2"), ["Experience", "Days left", "Captured by", "Captured on"], "a captured operative's hover names its experience (not recorded: its skill was not), countdown, captor and the day, and no target it does not have");
+    assert_eq!(tips("KRR#0/2"), ["Experience", "Days Left", "Captured By", "Captured On"], "a captured operative's hover names its experience (not recorded: its skill was not), countdown, captor and the day, and no target it does not have");
     assert_eq!(tips("KRR#0/1"), ["Experience", "Target"], "an operative at work names its experience and target in the hover");
     let other = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("MNN"))))]).unwrap();
 

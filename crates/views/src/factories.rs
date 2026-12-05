@@ -142,7 +142,7 @@ pub static COUNTRY_VIEW: View = View {
     view: "country",
     title: "Factories",
     group: "Economy",
-    label: "One country",
+    label: "One Country",
     family: Family::Bars,
     reads: READS,
     options: &[COUNTRY, MODE],

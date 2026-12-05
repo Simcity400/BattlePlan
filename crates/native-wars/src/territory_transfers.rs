@@ -26,21 +26,21 @@ pub const READ_HOUR: ColumnSpec = ColumnSpec::new(
     CellKind::Value,
     "The game hour of the country's latest peace transfer read, at which its tag and identity were read",
 )
-.label("Read hour");
+.label("Read Hour");
 
 pub const GAINED: ColumnSpec = ColumnSpec::new(
     "gained",
     CellKind::Value,
     "States gained by this country in peace settlements observed through the hour; marked at least after any unobserved settlement, ownership or holder hour",
 )
-.label("States gained");
+.label("States Gained");
 
 pub const LOST: ColumnSpec = ColumnSpec::new(
     "lost",
     CellKind::Value,
     "States lost by this country in peace settlements observed through the hour; marked at least after any unobserved settlement, ownership or holder hour",
 )
-.label("States lost");
+.label("States Lost");
 
 pub const NET: ColumnSpec = ColumnSpec::new(
     "net",
@@ -54,7 +54,7 @@ pub const VICTORY_POINTS: ColumnSpec = ColumnSpec::new(
     CellKind::Value,
     "Net victory points of transferred states when every counted transfer's victory points are known through the hour; not recorded otherwise or after an unobserved hour",
 )
-.label("Victory points");
+.label("Victory Points");
 
 pub static TERRITORY_TRANSFERS: Descriptor = Descriptor {
     name: "wars.territory-transfers",

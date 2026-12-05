@@ -151,7 +151,7 @@ fn program(options: &Options, state: &State, population: &Population, _: &Beside
 pub static TABLE: View = View {
     kind: "training-queue",
     view: "default",
-    title: "Training queue",
+    title: "Training Queue",
     group: "Army",
     label: "Table",
     family: Family::Table,

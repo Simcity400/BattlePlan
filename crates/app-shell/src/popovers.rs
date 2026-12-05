@@ -22,15 +22,15 @@ use crate::icons::{self, Icon};
 
 pub const NO_COUNTRY_CHOICE: &str = "This view has no country choice.";
 pub const CAMPAIGN: &str = "Campaign";
-pub const DEFAULT_CAMPAIGN: &str = "Default campaign";
-pub const CURRENT_CAMPAIGN: &str = "Current campaign";
+pub const DEFAULT_CAMPAIGN: &str = "Default Campaign";
+pub const CURRENT_CAMPAIGN: &str = "Current Campaign";
 pub const OPEN_CAMPAIGNS: &str = "Open";
-pub const OPEN_ANOTHER: &str = "Open another recording";
+pub const OPEN_ANOTHER: &str = "Open Another Recording";
 pub const FIND_RECORDING: &str = "Find a recording";
 pub const NO_MATCHING_RECORDINGS: &str = "No matching recordings.";
 pub const ALL_OPEN: &str = "Every recording in your folder is already open.";
 pub const READING_FOLDER: &str = "Reading your recordings folder…";
-pub const CHOOSE_CAMPAIGN: &str = "Choose the widget’s campaign";
+pub const CHOOSE_CAMPAIGN: &str = "Choose the Widget’s Campaign";
 pub const NOT_LOADED: &str = "(not loaded)";
 
 pub fn campaign_label(app: &App, reads: Reads) -> String {
@@ -72,7 +72,7 @@ fn frames(event: FramesEvent) -> Act {
 
 pub fn popover_name(popover: Popover) -> &'static str {
     match popover {
-        Popover::Settings => "Widget settings",
+        Popover::Settings => "Widget Settings",
         Popover::Countries => "Countries",
         Popover::Time => "Time",
         Popover::View => "View",
@@ -240,8 +240,8 @@ pub fn page_actions(ctx: &egui::Context, kit: &Kit, app: &App, page: &PageId, id
     let only_page = document.pages.len() <= 1;
     let entries = [
         (PageAction::Rename, MenuItem::new(RENAME).icon(Icon::Edit).hint("F2")),
-        (PageAction::MoveUp, MenuItem::new("Move page up").icon(Icon::ChevronUp).disabled(index == 0)),
-        (PageAction::MoveDown, MenuItem::new("Move page down").icon(Icon::ChevronDown).disabled(index + 1 >= document.pages.len())),
+        (PageAction::MoveUp, MenuItem::new("Move Page Up").icon(Icon::ChevronUp).disabled(index == 0)),
+        (PageAction::MoveDown, MenuItem::new("Move Page Down").icon(Icon::ChevronDown).disabled(index + 1 >= document.pages.len())),
         (
             PageAction::Delete,
             MenuItem::new(DELETE_PAGE)
@@ -256,7 +256,7 @@ pub fn page_actions(ctx: &egui::Context, kit: &Kit, app: &App, page: &PageId, id
             MenuItem::new(RESET_PAGES)
                 .icon(Icon::Refresh)
                 .danger(true)
-                .confirm(Confirmation { title: "Reset all pages?", detail: "Every page returns to its default widgets.", action: "Reset all pages" }),
+                .confirm(Confirmation { title: "Reset all pages?", detail: "Every page returns to its default widgets.", action: "Reset All Pages" }),
         ),
     ];
     let actions: Vec<PageAction> = entries.iter().map(|(action, _)| *action).collect();
@@ -339,7 +339,7 @@ fn layout_popover(ctx: &egui::Context, kit: &Kit, app: &App, id: Id, anchor: Anc
     let c = &kit.c;
     let page = app.pages().document().shown();
     let edit = editing(app).is_some();
-    let config = PopoverConfig::new(id, anchor, "Saved layouts")
+    let config = PopoverConfig::new(id, anchor, "Saved Layouts")
         .align(PopoverAlign::End)
         .width(c.menu_width)
         .padding(Vec2::splat(c.menu_pad))
@@ -348,7 +348,7 @@ fn layout_popover(ctx: &egui::Context, kit: &Kit, app: &App, id: Id, anchor: Anc
         ui.spacing_mut().item_spacing.y = c.menu_item_gap;
         ui.horizontal(|ui| {
             ui.add_space(c.menu_row_pad_x);
-            kit_ui::group(ui, kit, "Saved layouts");
+            kit_ui::group(ui, kit, "Saved Layouts");
         });
         ui.add_space(c.menu_item_gap);
         let mut enabled_ids = Vec::new();
@@ -381,7 +381,7 @@ fn layout_popover(ctx: &egui::Context, kit: &Kit, app: &App, id: Id, anchor: Anc
         }
         kit_ui::menu_separator(ui, kit);
         let action_item = if edit {
-            MenuItem::new("Save layout…").icon(Icon::Check)
+            MenuItem::new("Save Layout…").icon(Icon::Check)
         } else {
             MenuItem::new(EDIT).icon(Icon::Edit)
         };
@@ -484,12 +484,12 @@ pub fn speed_menu(ui: &mut Ui, kit: &Kit, current: Speed, enabled: bool, narrow:
 
 fn speed_popover(ctx: &egui::Context, kit: &Kit, current: Speed, id: Id, anchor: AnchorRect, acts: &mut Vec<Act>) {
     let c = &kit.c;
-    let config = PopoverConfig::new(id, anchor, "Playback speed")
+    let config = PopoverConfig::new(id, anchor, "Playback Speed")
         .align(PopoverAlign::End)
         .width(c.speed_popover_width)
         .opener(kit_ui::popover_opener(ctx, id));
     let out = kit_ui::popover(ctx, kit, config, |ui, scope, kit| {
-        kit_ui::group(ui, kit, "Playback speed");
+        kit_ui::group(ui, kit, "Playback Speed");
         ui.add_space(c.popover_gap);
         let gap = c.popover_gap;
         let columns = (c.speed_column_count as usize).max(1);
@@ -669,7 +669,7 @@ fn undo_toast(ctx: &egui::Context, kit: &Kit, spots: &[Spot], grid: egui::Rect, 
 
 fn rename_page_modal(ctx: &egui::Context, kit: &Kit, label: &str, acts: &mut Vec<Act>) {
     kit_ui::modal(ctx, kit, "rename page", |ui, kit| {
-        kit_ui::heading(ui, kit, "Rename page");
+        kit_ui::heading(ui, kit, "Rename Page");
         let mut text = label.to_owned();
         let response = kit_ui::field(ui, kit, &mut text, NAME, Id::new("page name"));
         if !response.has_focus() && !response.lost_focus() && ui.memory(|memory| memory.focused().is_none()) {
@@ -714,7 +714,7 @@ fn confirm_modal(ctx: &egui::Context, kit: &Kit, title: &str, detail: &str, act:
 fn naming_modal(ctx: &egui::Context, kit: &Kit, app: &App, name: &str, acts: &mut Vec<Act>) {
     let current = app.pages().document().shown().layout().name.clone();
     kit_ui::modal(ctx, kit, "save layout", |ui, kit| {
-        kit_ui::heading(ui, kit, "Save layout");
+        kit_ui::heading(ui, kit, "Save Layout");
         let mut text = name.to_owned();
         let response = kit_ui::field(ui, kit, &mut text, NAME, Id::new("layout name"));
         if response.changed() {
@@ -794,10 +794,10 @@ fn catalogue_modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chose
         }
     }
 
-    kit_ui::modal_window(ctx, kit, "picker", "Add widgets", Vec2::new(width, height), |ui, kit| {
+    kit_ui::modal_window(ctx, kit, "picker", "Add Widgets", Vec2::new(width, height), |ui, kit| {
         ui.spacing_mut().item_spacing.y = 0.0;
         egui::Frame::new().inner_margin(Kit::insets(c.catalogue_header_pad_left, c.catalogue_pad, c.catalogue_pad, 0.0)).show(ui, |ui| {
-            let head = kit_ui::popover_heading(ui, kit, "Add widgets", PopoverHeadingActions { reset: None, delete: None, close: CLOSE_PICKER });
+            let head = kit_ui::popover_heading(ui, kit, "Add Widgets", PopoverHeadingActions { reset: None, delete: None, close: CLOSE_PICKER });
             if head.close {
                 close_now = true;
             }
@@ -829,10 +829,10 @@ fn catalogue_modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chose
                 egui::ScrollArea::vertical().id_salt("catalogue rail").max_height(body_h).show(ui, |ui| {
                     egui::Frame::new().inner_margin(Kit::insets(c.menu_row_pad_x, c.menu_row_pad_x, 0.0, c.catalogue_pad)).show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 1.0;
-                        if catalogue_rail_row(ui, kit, Icon::Grid, "All widgets", total_matching, filter == CatalogueFilter::All, true).clicked() {
+                        if catalogue_rail_row(ui, kit, Icon::Grid, "All Widgets", total_matching, filter == CatalogueFilter::All, true).clicked() {
                             filter = CatalogueFilter::All;
                         }
-                        if catalogue_rail_row(ui, kit, Icon::Check, "On this page", on_page_matching, filter == CatalogueFilter::OnPage, true).clicked() {
+                        if catalogue_rail_row(ui, kit, Icon::Check, "On This Page", on_page_matching, filter == CatalogueFilter::OnPage, true).clicked() {
                             filter = CatalogueFilter::OnPage;
                         }
                         kit_ui::menu_separator(ui, kit);
@@ -1045,7 +1045,7 @@ fn catalogue_card(ui: &mut Ui, kit: &Kit, entry: CatalogueCard<'_>, placed: usiz
         ui.painter().galley(egui::pos2(rect.center().x - f32::midpoint(note.size().x, 0.0), sub_y), note, note_ink);
         kit_ui::on_hover_tooltip(response.clone(), kit, why, false);
     } else if placed > 0 {
-        let placed_text = if placed > 1 { format!("On page ×{placed}") } else { "On page".to_owned() };
+        let placed_text = if placed > 1 { format!("On page ×{placed}") } else { "On Page".to_owned() };
         let note_ink = kit.ink(c.positive_ink);
         let note = ui.painter().layout_no_wrap(placed_text, kit.font(TypeRole::Micro), note_ink);
         ui.painter().galley(egui::pos2(rect.center().x - f32::midpoint(note.size().x, 0.0), sub_y), note, note_ink);
@@ -1135,7 +1135,7 @@ fn catalogue_details(ui: &mut Ui, kit: &Kit, catalogue: &app_state::layout::Cata
         ui.painter().rect_stroke(btn_rect, radius, Stroke::new(c.focus_stroke, kit.ink(c.focus_line)), StrokeKind::Outside);
     }
     let ink = kit.ink(c.primary_ink).gamma_multiply(alpha);
-    let text_galley = ui.painter().layout_no_wrap("Add to page".to_owned(), kit.font(c.button_font), ink);
+    let text_galley = ui.painter().layout_no_wrap("Add to Page".to_owned(), kit.font(c.button_font), ink);
     let total_w = c.popover_icon_slot + c.popover_gap + text_galley.size().x;
     let start_x = btn_rect.center().x - f32::midpoint(total_w, 0.0);
     icons::paint(ui.painter(), egui::Rect::from_center_size(egui::pos2(start_x + f32::midpoint(c.popover_icon_slot, 0.0), btn_rect.center().y), Vec2::splat(c.popover_icon_slot)), Icon::Plus, ink);
@@ -1277,7 +1277,7 @@ fn header_tooltips(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], ch
             return;
         }
         if let Some(rect) = spot.controls.menu.filter(|rect| rect.contains(pointer)) {
-            kit_ui::text_tooltip(ctx, kit, Id::new(("header tip", spot.placement.0, "menu")), "Widget settings", rect, false);
+            kit_ui::text_tooltip(ctx, kit, Id::new(("header tip", spot.placement.0, "menu")), "Widget Settings", rect, false);
             return;
         }
         if let Some(rect) = spot.controls.country.filter(|rect| rect.contains(pointer)) {
@@ -1288,7 +1288,7 @@ fn header_tooltips(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], ch
             }
         }
         if let Some(rect) = spot.controls.view_menu.filter(|rect| rect.contains(pointer)) {
-            let label = spot.controls.view_label.as_deref().unwrap_or("Switch view");
+            let label = spot.controls.view_label.as_deref().unwrap_or("Switch View");
             kit_ui::text_tooltip(ctx, kit, Id::new(("header tip", spot.placement.0, "view")), label, rect, false);
             return;
         }
@@ -1806,7 +1806,7 @@ fn apply_picker_action(action: crate::components::picker::PickerAction, multi: b
 fn multi_mode_bar(ui: &mut Ui, kit: &Kit, mode: MultiMode) -> Option<MultiMode> {
     let labels: Vec<&str> = MULTI_MODES.iter().map(|(_, label)| *label).collect();
     let at = MULTI_MODES.iter().position(|(each, _)| *each == mode);
-    seg_full(ui, kit, "Choose countries by", &labels, at).map(|chosen| MULTI_MODES[chosen].0).filter(|chosen| *chosen != mode)
+    seg_full(ui, kit, "Choose Countries By", &labels, at).map(|chosen| MULTI_MODES[chosen].0).filter(|chosen| *chosen != mode)
 }
 
 #[expect(clippy::too_many_arguments, reason = "the top countries tab writes the count shown and the country always shown")]
@@ -1848,7 +1848,7 @@ fn top_countries(ui: &mut Ui, kit: &Kit, placement: &Placement, entry: &ViewEntr
 }
 
 pub const RANKED: &str = "Ranked on the playback date.";
-pub const RANKED_BY: &str = "Ranked by";
+pub const RANKED_BY: &str = "Ranked By";
 pub const ON_THE_DATE: &str = "on the playback date.";
 
 #[expect(clippy::too_many_arguments, reason = "the always-shown country row draws its summary and its own country picker")]
@@ -2315,7 +2315,7 @@ pub const DATE_RANGE: &str = "Date Range…";
 pub const PIN_TO_NOW: &str = "Pin To Now";
 
 const TIME_MODES: &[(TimeKind, &str, &str)] = &[
-    (TimeKind::Follow, LIVE, "Follow the playback clock"),
+    (TimeKind::Follow, LIVE, "Follow the Playback Clock"),
     (TimeKind::Campaign, WHOLE_CAMPAIGN, "Show the whole campaign as it stood at the end"),
     (TimeKind::Pin, PIN_TO_A_DATE, "Hold one moment while playback moves on"),
     (TimeKind::Range, DATE_RANGE, "Show a fixed stretch of the campaign"),

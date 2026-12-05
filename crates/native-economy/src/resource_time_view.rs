@@ -11,7 +11,7 @@ use crate::resource_series::{ABSENT, NET, RESOURCE_SERIES};
 pub const PROMPT: &str = "Choose a country to see its resources over time";
 
 fn look() -> Look {
-    Look { measure: "Net a day", format: Format::Number(NumberFormat::new(2).signed()), decimals: NET.decimals, step: true, absent: ABSENT }
+    Look { measure: "Net a Day", format: Format::Number(NumberFormat::new(2).signed()), decimals: NET.decimals, step: true, absent: ABSENT }
 }
 
 const PARTS: Parts = Parts::lines(Names::Labels(&RESOURCE_NAMES));
@@ -27,9 +27,9 @@ fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid
 pub static TIME_VIEW: View = View {
     kind: "resource-balance",
     view: "time",
-    title: "Resource balance",
+    title: "Resource Balance",
     group: "Economy",
-    label: "Over time",
+    label: "Over Time",
     family: Family::TimeChart,
     reads: &[Read { dataset: &RESOURCE_SERIES, params: &[] }, HOLDERS, Read { dataset: &RESOURCE_NAMES, params: &[] }],
     options: PART_OPTIONS,

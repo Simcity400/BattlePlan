@@ -19,11 +19,11 @@ pub const PART_INDUSTRY: u32 = 4;
 pub const PART_LAND: u32 = 5;
 
 const fn part_col(key: &'static str, label: &'static str, meaning: &'static str) -> ColumnSpec {
-    ColumnSpec::new(key, CellKind::Value, meaning).label(label).unit("points").decimals(5)
+    ColumnSpec::new(key, CellKind::Value, meaning).label(label).unit("Points").decimals(5)
 }
 
 pub const PARTS: [ColumnSpec; 6] = [
-    part_col("total", "Total score", "The country's total game score in points; the recording holds hundred-thousandths of a point"),
+    part_col("total", "Total Score", "The country's total game score in points; the recording holds hundred-thousandths of a point"),
     part_col("army", "Army", "The country's army game score in points; the recording holds hundred-thousandths of a point"),
     part_col("navy", "Navy", "The country's navy game score in points; the recording holds hundred-thousandths of a point"),
     part_col("air", "Air", "The country's air game score in points; the recording holds hundred-thousandths of a point"),

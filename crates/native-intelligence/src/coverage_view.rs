@@ -15,16 +15,16 @@ const NO_FACTORIES: &str = "This view reads no factory totals (world.factories) 
 pub const MEASURE: OptionSpec = OptionSpec {
     name: "measure",
     label: "Measure",
-    kind: OptionKind::Choice { choices: &[("covered", "States covered"), ("strength", "Strength"), ("strongest", "Strongest state")], default: "covered" },
+    kind: OptionKind::Choice { choices: &[("covered", "States Covered"), ("strength", "Strength"), ("strongest", "Strongest State")], default: "covered" },
 };
 
 pub const BASIS: OptionSpec = OptionSpec {
     name: "basis",
     label: "Basis",
-    kind: OptionKind::Choice { choices: &[("controlled", "Controlled states"), ("core", "Core states")], default: "controlled" },
+    kind: OptionKind::Choice { choices: &[("controlled", "Controlled States"), ("core", "Core States")], default: "controlled" },
 };
 
-pub const TOP: OptionSpec = OptionSpec { name: "top", label: "Countries shown", kind: OptionKind::Count { min: 2, max: 1_500, default: Some(12) } };
+pub const TOP: OptionSpec = OptionSpec { name: "top", label: "Countries Shown", kind: OptionKind::Count { min: 2, max: 1_500, default: Some(12) } };
 
 const OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, MEASURE, BASIS];
 
@@ -93,7 +93,7 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
 pub static DEFAULT: View = View {
     kind: "intel-network-coverage",
     view: "default",
-    title: "Intel network coverage",
+    title: "Intel Network Coverage",
     group: "Intelligence",
     label: "Matrix",
     family: Family::HeatMatrix,

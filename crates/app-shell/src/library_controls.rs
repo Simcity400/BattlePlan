@@ -13,13 +13,13 @@ use crate::components::{self as kit_ui, AnchorRect, Kind, Kit, MenuItem, Size};
 use crate::icons::Icon;
 
 pub const RENAME: &str = "Rename";
-pub const CHANGE_FLAG: &str = "Change flag";
+pub const CHANGE_FLAG: &str = "Change Flag";
 pub const SHOWN_FLAG: &str = "Use the shown country’s flag";
 pub const UNLOAD: &str = "Unload";
-pub const CAMPAIGN_NAME: &str = "Campaign name";
-pub const CAMPAIGN_ACTIONS: &str = "Campaign actions";
-pub const CAMPAIGN_FLAG: &str = "Campaign flag";
-pub const FLAGS: &str = "Campaign flags";
+pub const CAMPAIGN_NAME: &str = "Campaign Name";
+pub const CAMPAIGN_ACTIONS: &str = "Campaign Actions";
+pub const CAMPAIGN_FLAG: &str = "Campaign Flag";
+pub const FLAGS: &str = "Campaign Flags";
 pub const NAME_REFUSED: &str = "Choose a name with a letter or number Windows allows in file names.";
 pub const NOT_A_RECORDING: &str = "Choose a BattlePlan recording to rename.";
 pub const RECORDER_SAVING: &str = "BattlePlan Recorder is saving into this folder. Try again in a moment.";

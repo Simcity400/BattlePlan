@@ -18,9 +18,9 @@ pub const COUNT: OptionSpec = OptionSpec { name: "count", label: "Count", kind: 
 pub const MEASURE: OptionSpec = OptionSpec {
     name: "measure",
     label: "Measure",
-    kind: OptionKind::Choice { choices: &[("day", "Per day"), ("week", "Per week"), ("month", "Per month"), ("total", "Since recording start")], default: "day" },
+    kind: OptionKind::Choice { choices: &[("day", "Per Day"), ("week", "Per Week"), ("month", "Per Month"), ("total", "Since Recording Start")], default: "day" },
 };
-pub const REFITS: OptionSpec = OptionSpec { name: "refits", label: "Count refitted ships", kind: OptionKind::Toggle { default: false } };
+pub const REFITS: OptionSpec = OptionSpec { name: "refits", label: "Count Refitted Ships", kind: OptionKind::Toggle { default: false } };
 
 pub static TYPE_CHOICES: Choices = Choices {
     dataset: &TYPES,
@@ -143,7 +143,7 @@ fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid
 pub static LINES: View = View {
     kind: "equipment-produced",
     view: "lines",
-    title: "Equipment produced",
+    title: "Equipment Produced",
     group: "Economy",
     label: "Lines",
     family: Family::TimeChart,
@@ -191,7 +191,7 @@ fn race(options: &Options, state: &State, population: &Population, beside: &Besi
 pub static RACE: View = View {
     kind: "equipment-produced",
     view: "race",
-    title: "Equipment produced",
+    title: "Equipment Produced",
     group: "Economy",
     label: "Race",
     family: Family::Bars,

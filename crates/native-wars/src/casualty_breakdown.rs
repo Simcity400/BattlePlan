@@ -26,8 +26,8 @@ pub const TAKEN_VALUE: ColumnSpec = ColumnSpec::new(
     CellKind::Value,
     "Personnel casualties taken by the owning country, broken down by war and attacking enemy",
 )
-.label("Casualties taken")
-.unit("casualties");
+.label("Casualties Taken")
+.unit("Casualties");
 
 pub const COLUMNS: [ColumnSpec; 9] = [OWNER, PART, PARENT, NAME, PAINT, ART, TAKEN_VALUE, COMPOSITION, LAST_HOUR];
 
@@ -900,7 +900,7 @@ pub const FORM: OptionSpec = OptionSpec {
 
 pub const NAMES_IN_RING: OptionSpec = OptionSpec {
     name: "namesInRing",
-    label: "Names in ring",
+    label: "Names in Ring",
     kind: OptionKind::Toggle { default: true },
 };
 
@@ -1048,14 +1048,14 @@ fn project_breakdown(options: &Options, state: &State, _: &views::Population, be
         if let Some(status_row) = (0..t.len()).find(|&r| cell_text(t, r, owner_col) == Some(STATUS_OWNER) && cell_text(t, r, part_col).is_none()) {
             let whole = t.cell(status_row, value_col).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(COUNTER_NOT_RECORDED)));
             let mut b = BreakdownBuilder::new(hour, form, "Lost", Format::Integer);
-            b.unit("casualties").names_in_ring(names_in_ring).whole(whole);
+            b.unit("Casualties").names_in_ring(names_in_ring).whole(whole);
             if let Some(note) = cell_text(t, status_row, comp_col) {
                 b.unsplit(note);
             }
             return b.build().map_err(|e| e.to_string());
         }
         let mut b = BreakdownBuilder::new(hour, form, "Lost", Format::Integer);
-        b.unit("casualties").names_in_ring(names_in_ring).empty(&format!("{tag} took no casualties in a recorded war relation by this hour."));
+        b.unit("Casualties").names_in_ring(names_in_ring).empty(&format!("{tag} took no casualties in a recorded war relation by this hour."));
         return b.build().map_err(|e| e.to_string());
     };
 
@@ -1105,7 +1105,7 @@ fn project_breakdown(options: &Options, state: &State, _: &views::Population, be
     parts.sort_by(|a, b| a.neutral.cmp(&b.neutral).then_with(|| sort_key(&a.value).cmp(&sort_key(&b.value))).then_with(|| a.key.cmp(&b.key)));
 
     let mut b = BreakdownBuilder::new(hour, form, "Lost", Format::Integer);
-    b.unit("casualties").names_in_ring(names_in_ring).whole(whole);
+    b.unit("Casualties").names_in_ring(names_in_ring).whole(whole);
     if let Some(why) = unsplit.as_deref() {
         b.unsplit(why);
     }
@@ -1154,7 +1154,7 @@ fn project_breakdown(options: &Options, state: &State, _: &views::Population, be
 pub static DEFAULT: View = View {
     kind: "casualties-breakdown",
     view: "default",
-    title: "Casualties breakdown",
+    title: "Casualties Breakdown",
     group: "Army",
     label: "Ring",
     family: Family::Breakdown,

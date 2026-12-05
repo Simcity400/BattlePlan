@@ -23,7 +23,7 @@ const READS: &[Read] = &[
 
 fn look() -> Look {
     Look {
-        measure: "Balance of power",
+        measure: "Balance of Power",
         format: Format::Number(NumberFormat::new(2).signed()),
         decimals: DECIMALS,
         step: true,
@@ -181,7 +181,7 @@ fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid
 pub static DEFAULT: View = View {
     kind: "balance-of-power",
     view: "default",
-    title: "Balance of power",
+    title: "Balance of Power",
     group: "Politics",
     label: "Lines",
     family: Family::TimeChart,

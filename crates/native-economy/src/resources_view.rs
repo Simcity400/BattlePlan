@@ -16,7 +16,7 @@ pub const NO_ROW: &str = "No row of this resource was recorded for this country 
 
 const NO_NAME: &str = "Resource name not recorded";
 const READS: &[Read] = &[Read { dataset: &RESOURCES, params: &[] }, LABELS];
-pub const HIDE_UNUSED: views::OptionSpec = views::OptionSpec { name: "hideEmpty", label: "Hide unused resources", kind: views::OptionKind::Toggle { default: false } };
+pub const HIDE_UNUSED: views::OptionSpec = views::OptionSpec { name: "hideEmpty", label: "Hide Unused Resources", kind: views::OptionKind::Toggle { default: false } };
 const OPTIONS: &[views::OptionSpec] = &[COUNTRY, HIDE_UNUSED];
 
 fn scaled(value: &Value) -> Option<i128> {
@@ -96,7 +96,7 @@ fn resource_bars(options: &Options, state: &State, population: &Population, besi
     let net_fmt = Format::Number(NumberFormat::new(2).signed());
     let flow_fmt = Format::Number(NumberFormat::new(2));
     let mut b = BarsBuilder::net(hour, "Net a day", net_fmt, ("In", "Out"), flow_fmt);
-    b.unit("per day");
+    b.unit("Units per Day");
     b.caption(country_name, Some(&summary(short, unrecorded)));
     if let Some(why) = &population.refused {
         b.warn(why.as_str());
@@ -110,7 +110,7 @@ fn resource_bars(options: &Options, state: &State, population: &Population, besi
 pub static BARS_VIEW: View = View {
     kind: "resource-balance",
     view: "bars",
-    title: "Resource balance",
+    title: "Resource Balance",
     group: "Economy",
     label: "Bars",
     family: Family::Bars,

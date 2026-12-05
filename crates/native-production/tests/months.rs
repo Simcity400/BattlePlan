@@ -274,7 +274,7 @@ fn the_months_views_are_stepped_stacked_charts_of_one_countrys_parts() {
         assert_eq!((view.kind, view.view, view.group, view.label), (kind, "months", "Economy", "By month"));
         assert_eq!(view.hosted(), Ok(()));
     }
-    assert_eq!((DOCKYARD_MONTHS.title, FACTORY_MONTHS.title), ("Dockyard spending", "Military factory spending"));
+    assert_eq!((DOCKYARD_MONTHS.title, FACTORY_MONTHS.title), ("Dockyard Spending", "Military Factory Spending"));
     let options = |view: &'static View, pairs: Vec<(String, OptionValue)>| view.options(pairs).unwrap();
     assert_eq!(DOCKYARD_MONTHS.sources(&options(&DOCKYARD_MONTHS, Vec::new())).unwrap()[0].to_string(), "production.spending-months?scope=dockyards");
     assert_eq!(FACTORY_MONTHS.sources(&options(&FACTORY_MONTHS, vec![("equipment".to_owned(), OptionValue::Choice(Arc::from("land")))])).unwrap()[0].to_string(), "production.spending-months?scope=land");

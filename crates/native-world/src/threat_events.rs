@@ -49,7 +49,7 @@ pub static THREAT_EVENTS: Descriptor = Descriptor {
         ColumnSpec::new("country", CellKind::Value, "The creator country's holder slot when the threat source was first recorded; not recorded with the reason when no single slot held its id, or not applicable when the source names no country").label("Country").indexed(),
         ColumnSpec::new("reason", CellKind::Text, "The game's recorded threat reason stripped of inline colour, flag and icon control codes").label("Event"),
         ColumnSpec::new("added", CellKind::Value, "Signed threat contribution added once its ramp ends, in percentage points (hundred-thousandths)").label("Adds").unit("%").decimals(FIXED5),
-        ColumnSpec::new("until", CellKind::Value, "The last game hour this threat source was listed before leaving ThreatSources; empty while still listed, or not recorded with the reason when it left during unrecorded hours").label("Listed until"),
+        ColumnSpec::new("until", CellKind::Value, "The last game hour this threat source was listed before leaving ThreatSources; empty while still listed, or not recorded with the reason when it left during unrecorded hours").label("Listed Until"),
     ],
     cadence: Cadence::Hourly,
     content: false,
@@ -499,7 +499,7 @@ pub fn events_table(_: &Options, page: &Page, beside: &Beside<'_>, hour: i32) ->
     let country = t.who("country", "Country").id();
     let event = t.text("reason", "Event").id();
     let added = t.figure("added", "Adds", added_fmt).id();
-    let until = t.text("until", "Listed until").id();
+    let until = t.text("until", "Listed Until").id();
     t.title(THREAT_EVENTS.title);
     for gap in &page.gaps {
         t.gap(gap.first, gap.last, reason(gap.dark.reason()));
@@ -530,9 +530,9 @@ pub fn events_table(_: &Options, page: &Page, beside: &Beside<'_>, hour: i32) ->
 pub static EVENTS: View = View {
     kind: "world-tension",
     view: "events",
-    title: "World tension",
+    title: "World Tension",
     group: "Diplomacy",
-    label: "Threat events",
+    label: "Threat Events",
     family: Family::Table,
     reads: READS,
     options: &[CHOSEN],
@@ -673,7 +673,7 @@ mod tests {
 
     #[test]
     fn world_tension_events_view_names_each_row_by_its_holder_at_birth_and_formats_signed_percent() {
-        assert_eq!((EVENTS.kind, EVENTS.view, EVENTS.title, EVENTS.label, EVENTS.group, EVENTS.family), ("world-tension", "events", "World tension", "Threat events", "Diplomacy", Family::Table));
+        assert_eq!((EVENTS.kind, EVENTS.view, EVENTS.title, EVENTS.label, EVENTS.group, EVENTS.family), ("world-tension", "events", "World Tension", "Threat Events", "Diplomacy", Family::Table));
         assert_eq!(EVENTS.hosted(), Ok(()));
         let campaign = campaign();
         let mut baked = bake::testing::log(&campaign, Registration::Stream(&DATASET), &instance());

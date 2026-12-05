@@ -5,13 +5,13 @@ use views::{Family, Program, Read, View};
 
 use crate::licences::{COL_LICENCES, LICENCES, UNREAD};
 
-const BETWEEN: views::OptionSpec = between(&[("touching", "Their licences with anyone"), ("between", "Only licences between them")]);
+const BETWEEN: views::OptionSpec = between(&[("touching", "Their Licences With Anyone"), ("between", "Only Licences Between Them")]);
 const LOOK: FlowLook = FlowLook { value: COL_LICENCES, parts: None, names: &dataset::countries::COUNTRIES, label: "Licences", headers: ("Licensed from", "Licensed to"), unread: UNREAD };
 
 pub static LICENCES_VIEW: View = View {
     kind: "production-licences",
     view: "default",
-    title: "Production licences",
+    title: "Production Licences",
     group: "Economy",
     label: "Flow",
     family: Family::Flow,

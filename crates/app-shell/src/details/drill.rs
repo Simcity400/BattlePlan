@@ -39,33 +39,33 @@ pub const NO_BRANCH: &str = "the branch is not in economy.fuel-consumers at this
 pub const FUEL_LABEL: &str = "Fuel";
 pub const CAPACITY_LABEL: &str = "Capacity";
 pub const FULL_LABEL: &str = "Full";
-pub const DAY_LABEL: &str = "Day read";
-pub const GAINED_LABEL: &str = "Gained (own production)";
+pub const DAY_LABEL: &str = "Day Read";
+pub const GAINED_LABEL: &str = "Gained (Own Production)";
 pub const OTHER_LABEL: &str = "Other";
 pub const BURNED_LABEL: &str = "Burned";
-pub const CONVERSION_LABEL: &str = "Hourly conversion difference";
+pub const CONVERSION_LABEL: &str = "Hourly Conversion Difference";
 pub const NET_LABEL: &str = "Net";
-pub const DEMAND_LABEL: &str = "Demand per day";
-pub const KNOWN_LABEL: &str = "Known demand per day";
-pub const POSITIVE_LABEL: &str = "Positive demand per day";
-pub const REQUESTED_LABEL: &str = "Requested per day";
-pub const RECEIVED_LABEL: &str = "Received per day";
-pub const SHARE_LABEL: &str = "Received share";
+pub const DEMAND_LABEL: &str = "Demand per Day";
+pub const KNOWN_LABEL: &str = "Known Demand per Day";
+pub const POSITIVE_LABEL: &str = "Positive Demand per Day";
+pub const REQUESTED_LABEL: &str = "Requested per Day";
+pub const RECEIVED_LABEL: &str = "Received per Day";
+pub const SHARE_LABEL: &str = "Received Share";
 pub const RECIPIENTS: &str = "recipients";
 pub const HISTORY_LABEL: &str = "History";
-pub const CONSUMERS_LABEL: &str = "Each consumer's demand";
+pub const CONSUMERS_LABEL: &str = "Each Consumer's Demand";
 
 pub const STABILITY_HISTORY: &str = "stability: the parts over time and the next or previous change are not read on the reader; the window's query is assembled at one hour";
 pub const NOT_DRAWN: &str = "none of the chart's countries is drawn at this hour";
 pub const NO_PARTS: &str = "No breakdown was recorded for this date";
 pub const STABILITY_TITLE: &str = "What makes up stability and war support";
 pub const CHOOSE_PROMPT: &str = "Choose a country from the drawn lines for this moment.";
-pub const MEASURE_LABELS: [&str; 2] = ["Stability", "War support"];
+pub const MEASURE_LABELS: [&str; 2] = ["Stability", "War Support"];
 
 pub fn title(endpoint: &str) -> Option<&'static str> {
     match endpoint {
         FUEL => Some("Fuel"),
-        BRANCH => Some("Fuel by branch"),
+        BRANCH => Some("Fuel by Branch"),
         STABILITY => Some(STABILITY_TITLE),
         NAVY => Some(super::navy::TITLE),
         _ => None,
@@ -103,7 +103,7 @@ pub(super) fn refused(label: &str, name: &str) -> TipRow {
 pub(super) const SHOWN: FormatOptions<'static> = FormatOptions { figure: None, compact: false };
 
 pub fn amount(value: &Value) -> TipValue {
-    format_value(value, &Format::Number(NumberFormat::new(2)), &SHOWN).map_or_else(|_| TipValue::NotRecorded(why(NO_ROW)), |formatted| TipValue::of(&formatted).unit(Some("fuel")))
+    format_value(value, &Format::Number(NumberFormat::new(2)), &SHOWN).map_or_else(|_| TipValue::NotRecorded(why(NO_ROW)), |formatted| TipValue::of(&formatted).unit(Some("Fuel")))
 }
 
 pub(super) fn label_text(text: Option<&TextValue>, fallback: &str) -> String {

@@ -456,7 +456,7 @@ fn decisions_and_event_choices_views_list_occurrences_with_countries_children_ga
         })
     };
     assert_eq!(tip(&model, bridge, "Lifecycle").as_deref(), Some("30-day timer \u{b7} 30 days left"), "a running decision's lifecycle line");
-    assert_eq!(tip(&model, bridge, "Content identity").as_deref(), Some("synth_dec_bridge"));
+    assert_eq!(tip(&model, bridge, "Content Identity").as_deref(), Some("synth_dec_bridge"));
     assert_eq!(tip(&model, bridge, "Failure observed"), None);
     let detail = model.rows().info(bridge).detail.clone().expect("a decision row opens the decision window");
     assert_eq!(&*detail.detail, native_politics::feed_log_views::DECISION_DETAIL);
@@ -487,7 +487,7 @@ fn decisions_and_event_choices_views_list_occurrences_with_countries_children_ga
     assert!(choice_countries.contains("Menn Directorate") && choice_countries.contains("Korr Republic"), "both receiver and sender flags shown: {choice_countries}");
     let detail = model.rows().info(flood).detail.clone().expect("an event row opens the event window");
     assert_eq!((&*detail.detail, native_politics::feed_log_views::parse_subject(&detail.subject).map(|(born, id, _)| (born, id))), (native_politics::feed_log_views::EVENT_DETAIL, Some((1, 0))));
-    assert_eq!(tip(&model, flood, "Content identity").as_deref(), Some("synth_event_flood"), "the event's token in its hover");
+    assert_eq!(tip(&model, flood, "Content Identity").as_deref(), Some("synth_event_flood"), "the event's token in its hover");
     let timing = info(&model, flood).tips.iter().find(|tip| &*tip.label == "Timing").map(|tip| tip.figure.clone());
     assert!(
         matches!(&timing, Some(widget_table::TipFigure::Text(TextValue::Known(t))) if t.as_str().contains("\u{2192} chosen") && t.as_str().ends_with("same day")),

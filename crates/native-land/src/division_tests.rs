@@ -210,8 +210,8 @@ fn the_template_table_lists_the_chosen_countrys_templates_in_roster_order_with_o
     assert_eq!(model.rows().info(3).parent.as_ref().map(RowKey::as_str), Some("obsolete"));
     assert!(model.spec().warnings.iter().any(|w| w.contains("1 template")), "{:?}", model.spec().warnings);
     let labels = |row: usize| model.rows().info(row).tips.iter().map(|t| t.label.to_string()).collect::<Vec<_>>();
-    assert_eq!(labels(1), ["Line battalions", "Support companies", "Locked", "Recruits regardless of manpower", "Accepts new equipment", "Accepts foreign equipment", "Manpower"], "a template's hover lists its units and settings");
-    assert_eq!(labels(3).last().map(String::as_str), Some("Obsolete since"), "an obsolete template's hover names when it was marked");
+    assert_eq!(labels(1), ["Line Battalions", "Support Companies", "Locked", "Recruits Regardless of Manpower", "Accepts New Equipment", "Accepts Foreign Equipment", "Manpower"], "a template's hover lists its units and settings");
+    assert_eq!(labels(3).last().map(String::as_str), Some("Obsolete Since"), "an obsolete template's hover names when it was marked");
     let host = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR")))), ("countFor".to_owned(), OptionValue::Choice(Arc::from("host")))]).unwrap();
     assert_eq!(view.sources(&host).unwrap()[0], host_templates(), "expeditionary forces count for the host when the option says so");
     assert_eq!(view.sources(&chosen(view, "KRR")).unwrap()[0], instance(&crate::templates::TEMPLATES), "and for their owner by default");
@@ -498,8 +498,8 @@ fn the_division_equipment_widget_has_two_views_that_show_the_chosen_countrys_tab
     let types = states(&campaign, &crate::equipment::DATASET);
     let templates = states(&campaign, &crate::template_equipment::DATASET);
     let (equipment, template) = (&crate::equipment_view::EQUIPMENT, &crate::equipment_view::TEMPLATE);
-    assert_eq!((equipment.kind, equipment.view, equipment.title, equipment.label), ("division-equipment", "equipment", "Division equipment", "By equipment"));
-    assert_eq!((template.kind, template.view, template.title, template.label), ("division-equipment", "template", "Division equipment", "By template"));
+    assert_eq!((equipment.kind, equipment.view, equipment.title, equipment.label), ("division-equipment", "equipment", "Division Equipment", "By Equipment"));
+    assert_eq!((template.kind, template.view, template.title, template.label), ("division-equipment", "template", "Division Equipment", "By Template"));
     let h1 = &types[&1];
     let model = program(equipment)(&chosen(equipment, "KRR"), h1, &h1.population, &views::Beside::NONE, 1).unwrap();
     let keys: Vec<&str> = model.columns().iter().map(|c| &*c.key).collect();
@@ -678,7 +678,7 @@ fn the_training_queue_table_shows_each_order_with_its_divisions_beneath() {
     let by_hour = states(&training_campaign(), &crate::training::DATASET);
     let h1 = &by_hour[&1];
     let view = &crate::training_view::TABLE;
-    assert_eq!((view.kind, view.view, view.title, view.label), ("training-queue", "default", "Training queue", "Table"));
+    assert_eq!((view.kind, view.view, view.title, view.label), ("training-queue", "default", "Training Queue", "Table"));
     let model = program(view)(&chosen(view, "KRR"), h1, &h1.population, &views::Beside::NONE, 1).unwrap();
     let keys: Vec<&str> = model.columns().iter().map(|c| &*c.key).collect();
     assert_eq!(keys[1..], ["division", "training", "equipment", "manpower", "priority"]);
@@ -687,7 +687,7 @@ fn the_training_queue_table_shows_each_order_with_its_divisions_beneath() {
     let tips = |row: usize| model.rows().info(row).tips.iter().map(|t| (t.label.to_string(), t.figure.clone())).collect::<Vec<_>>();
     let endless = tips(0);
     let labels: Vec<&str> = endless.iter().map(|(l, _)| l.as_str()).collect();
-    assert_eq!(labels, ["Parallel divisions in training", "Serial waves remaining", "Location", "Equipment priority", "Government in exile", "Closed"], "an order's hover reads its divisions, waves, location, priority, exile and closed state");
+    assert_eq!(labels, ["Parallel divisions in training", "Serial Waves Remaining", "Location", "Equipment priority", "Government in Exile", "Closed"], "an order's hover reads its divisions, waves, location, priority, exile and closed state");
     assert!(matches!(&endless[1].1, widget_table::TipFigure::Text(TextValue::Known(t)) if t.as_str() == "Continuous"), "a repeating order trains continuously: {:?}", endless[1].1);
     assert_eq!(tips(2).len(), 4, "an open order for no exile names neither");
     assert!(matches!(&tips(2)[2], (label, widget_table::TipFigure::Text(TextValue::Known(t))) if label == "Location" && t.as_str() == "Vorn Crossing"));

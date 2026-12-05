@@ -14,11 +14,11 @@ use crate::subjects::{SUBJECTS, overlord, subject};
 pub const ORDER: OptionSpec = OptionSpec {
     name: "order",
     label: "Overlords",
-    kind: OptionKind::Choice { choices: &[("first", "First subject"), ("subjects", "Most subjects"), ("name", "Name")], default: "first" },
+    kind: OptionKind::Choice { choices: &[("first", "First Subject"), ("subjects", "Most Subjects"), ("name", "Name")], default: "first" },
 };
 pub const ORDER_SUBJECTS: OptionSpec =
-    OptionSpec { name: "subjects", label: "Subjects", kind: OptionKind::Choice { choices: &[("since", "Date became subject"), ("name", "Name")], default: "since" } };
-pub const FORMER: OptionSpec = OptionSpec { name: "ended", label: "Former subjects", kind: OptionKind::Toggle { default: true } };
+    OptionSpec { name: "subjects", label: "Subjects", kind: OptionKind::Choice { choices: &[("since", "Date Became Subject"), ("name", "Name")], default: "since" } };
+pub const FORMER: OptionSpec = OptionSpec { name: "ended", label: "Former Subjects", kind: OptionKind::Toggle { default: true } };
 
 const NO_HOLDERS: &str = "This timeline reads no holder history (world.holders), so it cannot filter by country.";
 const UNREASONED: &str = "The recording gives no reason.";

@@ -15,11 +15,11 @@ pub const COVERAGE: &str = "Coverage";
 pub const RECORDED_THROUGHOUT: &str = "Recorded throughout";
 pub const NO_RECORDED_GAPS: &str = "No recorded gaps";
 pub const NO_RECORDED_TIME: &str = "No recorded time";
-pub const GAME_VERSION: &str = "Game version";
+pub const GAME_VERSION: &str = "Game Version";
 pub const SHOWING: &str = "Showing";
-pub const EVENTS_INCOMPLETE: &str = "Events incomplete";
-pub const EVENT_LOSSES: &str = "Event losses";
-pub const GAME_VERSION_NOTES: &str = "Game version notes";
+pub const EVENTS_INCOMPLETE: &str = "Events Incomplete";
+pub const EVENT_LOSSES: &str = "Event Losses";
+pub const GAME_VERSION_NOTES: &str = "Game Version Notes";
 pub const SHOW: &str = "Show";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -254,7 +254,7 @@ mod tests {
         let gapped = recording(vec![branch(1, true, None, (0, 2400), vec![(10, 19), (100, 129)]), branch(2, false, Some(50), (50, 400), Vec::new())], Vec::new());
         assert_eq!(status(&gapped), "2 gaps");
         let histories = coverage(&gapped, 2);
-        assert_eq!(histories.iter().map(|history| (history.title.as_str(), history.shown)).collect::<Vec<_>>(), [("Main history", false), (histories[1].title.as_str(), true)]);
+        assert_eq!(histories.iter().map(|history| (history.title.as_str(), history.shown)).collect::<Vec<_>>(), [("Main History", false), (histories[1].title.as_str(), true)]);
         assert!(histories[1].title.starts_with("Left behind "), "a history left behind by a load is named by where it was left: {histories:?}");
         assert!(histories[0].summary.starts_with("40 hours missing in 2 gaps · from "), "{histories:?}");
         assert_eq!(histories[0].gaps.len(), 2);

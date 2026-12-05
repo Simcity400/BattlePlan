@@ -9,11 +9,11 @@ use widget_core::model::{Cell, Column};
 use widget_core::{Fixed, Format, Value};
 
 const fn part(key: &'static str, label: &'static str, meaning: &'static str) -> ColumnSpec {
-    ColumnSpec::new(key, CellKind::Value, meaning).label(label).unit("points").decimals(5)
+    ColumnSpec::new(key, CellKind::Value, meaning).label(label).unit("Points").decimals(5)
 }
 
 pub const PARTS: [ColumnSpec; 6] = [
-    part("total", "Total score", "The country's total game score in points: army, navy and air scores times the total multiplier; the recording holds hundred-thousandths of a point"),
+    part("total", "Total Score", "The country's total game score in points: army, navy and air scores times the total multiplier; the recording holds hundred-thousandths of a point"),
     part("army", "Army", "The army score in points: the game's army count times the army multiplier"),
     part("navy", "Navy", "The navy score in points: the game's navy count times the navy multiplier"),
     part("air", "Air", "The air score in points: planes counted over the air bases the country can use, weighted by each wing's missions, times the air multiplier"),

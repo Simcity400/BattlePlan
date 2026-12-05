@@ -28,8 +28,8 @@ pub static TRADE: Descriptor = Descriptor {
     columns: &[
         ColumnSpec::new(FROM, CellKind::Value, "The exporting country's canonical holder slot, matching the #slot suffix in world.countries").label("Exporter"),
         ColumnSpec::new(TO, CellKind::Value, "The importing country's canonical holder slot on a pair row; empty on an owner's coverage row").label("Importer"),
-        ColumnSpec::new(COL_DELIVERED, CellKind::Value, "Total daily units delivered across all resources on a pair row (recorded in hundred-thousandths); zero on an owner's coverage row").label("Delivered").unit("per day").decimals(DECIMALS),
-        ColumnSpec::new(PART, CellKind::Value, "Daily units delivered of one resource (recorded in hundred-thousandths), labelled from the recording's own content and painted by its recorded resource id").label("Resource").unit("per day").decimals(DECIMALS).family(),
+        ColumnSpec::new(COL_DELIVERED, CellKind::Value, "Total daily units delivered across all resources on a pair row (recorded in hundred-thousandths); zero on an owner's coverage row").label("Delivered").unit("Units per Day").decimals(DECIMALS),
+        ColumnSpec::new(PART, CellKind::Value, "Daily units delivered of one resource (recorded in hundred-thousandths), labelled from the recording's own content and painted by its recorded resource id").label("Resource").unit("Units per Day").decimals(DECIMALS).family(),
     ],
     cadence: Cadence::Hourly,
     content: true,

@@ -367,7 +367,7 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
 pub static DEFAULT: View = View {
     kind: "doctrine-mastery",
     view: "default",
-    title: "Doctrine mastery",
+    title: "Doctrine Mastery",
     group: "Research",
     label: "Meters",
     family: Family::Meter,

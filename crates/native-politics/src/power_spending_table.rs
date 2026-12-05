@@ -173,7 +173,7 @@ fn project(spec: TableSpec, options: &Options, state: &State, population: &Popul
 
     let mut b = TableBuilder::new(hour);
     let picture_col = b.icons("art", "Artwork").pinned().unsortable().id();
-    let item_col = b.who("item", "Spent on").pinned().id();
+    let item_col = b.who("item", "Spent On").pinned().id();
     let spent_col = b.figure("spent", "Spent", Format::Number(NumberFormat::new(0))).unit(spec.unit).bars().id();
     let share_col = b.figure_as("share", "Share", Format::Number(NumberFormat::new(1).percent(Percent::Points)), Kind::Share).id();
     let date_col = b.date("last", "Last").id();
@@ -287,7 +287,7 @@ fn command_table(options: &Options, state: &State, population: &Population, _: &
 pub static POLITICAL: View = View {
     kind: "political-power-spending",
     view: "default",
-    title: "Political power spending",
+    title: "Political Power Spending",
     group: "Politics",
     label: "Table",
     family: Family::Table,
@@ -300,7 +300,7 @@ pub static POLITICAL: View = View {
 pub static COMMAND: View = View {
     kind: "command-power-spending",
     view: "default",
-    title: "Command power spending",
+    title: "Command Power Spending",
     group: "Politics",
     label: "Table",
     family: Family::Table,

@@ -15,9 +15,9 @@ use crate::mines::{COL_NAME, COL_REGION, COL_TOTAL, MINES, NEGATIVE_MINES, OVERF
 
 pub const ORDER: OptionSpec = OptionSpec {
     name: "order",
-    label: "Sort regions by",
+    label: "Sort Regions By",
     kind: OptionKind::Choice {
-        choices: &[("mines", "Most mines"), ("name", "Name")],
+        choices: &[("mines", "Most Mines"), ("name", "Name")],
         default: "mines",
     },
 };
@@ -222,7 +222,7 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
     });
 
     let mut b = BarsBuilder::shares(hour, "Mines", mines_format(), &part_specs);
-    b.unit("mines");
+    b.unit("Mines");
     if unranked && !by_name {
         b.unranked(UNRANKED_WHY);
     }
@@ -356,7 +356,7 @@ mod tests {
         let readout_col = only_kqa.rows.column(col::READOUT).unwrap();
         assert_eq!(only_kqa.rows.cell(0, readout_col), &Cell::Text(TextValue::Known(Text::new("6 mines").unwrap())));
 
-        let mut seas = Table::new(vec![Column::new("name", "Sea region")]);
+        let mut seas = Table::new(vec![Column::new("name", "Sea Region")]);
         seas.push(RowKey::from("15"), vec![Cell::Text(TextValue::Known(Text::new("Quiet Reach").unwrap()))]).unwrap();
         let sides = [Side::Read(Arc::new(countries_state())), Side::Read(Arc::new(State::new(seas)))];
         let beside = Beside::new(MINEFIELDS.beside(), &sides);

@@ -31,23 +31,23 @@ const READS: &[Read] = &[
 
 pub const RANK_BY: OptionSpec = OptionSpec {
     name: "rankBy",
-    label: "Rank by",
+    label: "Rank By",
     kind: OptionKind::Choice {
         choices: &[
             (FACTORIES, "Factories"),
-            (MANPOWER.key, "Fielded manpower"),
+            (MANPOWER.key, "Fielded Manpower"),
             (STATES.key, "States"),
-            (casualty_totals::DEALT.key, "Casualties dealt"),
-            (casualty_totals::TAKEN.key, "Casualties taken"),
+            (casualty_totals::DEALT.key, "Casualties Dealt"),
+            (casualty_totals::TAKEN.key, "Casualties Taken"),
             (PLANES.key, "Aircraft"),
             (SHIPS.key, "Ships"),
-            (FACTORIES_BUILT, "Factories built"),
-            (FACTORIES_TOPBAR, "Factories in top bar"),
-            (PRODUCED.key, "Equipment produced"),
-            (POLITICAL_POWER.key, "Political power"),
-            (COMMAND_POWER.key, "Command power"),
+            (FACTORIES_BUILT, "Factories Built"),
+            (FACTORIES_TOPBAR, "Factories in Top Bar"),
+            (PRODUCED.key, "Equipment Produced"),
+            (POLITICAL_POWER.key, "Political Power"),
+            (COMMAND_POWER.key, "Command Power"),
             (STABILITY.key, "Stability"),
-            (WAR_SUPPORT.key, "War support"),
+            (WAR_SUPPORT.key, "War Support"),
             (NUKES.key, "Nukes"),
         ],
         default: FACTORIES,
@@ -55,19 +55,19 @@ pub const RANK_BY: OptionSpec = OptionSpec {
 };
 
 const SHOW_FACTORIES: OptionSpec = OptionSpec { name: "showFactories", label: "Factories", kind: OptionKind::Toggle { default: true } };
-const SHOW_MANPOWER: OptionSpec = OptionSpec { name: "showManpower", label: "Fielded manpower", kind: OptionKind::Toggle { default: true } };
+const SHOW_MANPOWER: OptionSpec = OptionSpec { name: "showManpower", label: "Fielded Manpower", kind: OptionKind::Toggle { default: true } };
 const SHOW_STATES: OptionSpec = OptionSpec { name: "showStates", label: "States", kind: OptionKind::Toggle { default: true } };
-const SHOW_DEALT: OptionSpec = OptionSpec { name: "showDealt", label: "Casualties dealt", kind: OptionKind::Toggle { default: true } };
-const SHOW_TAKEN: OptionSpec = OptionSpec { name: "showTaken", label: "Casualties taken", kind: OptionKind::Toggle { default: true } };
+const SHOW_DEALT: OptionSpec = OptionSpec { name: "showDealt", label: "Casualties Dealt", kind: OptionKind::Toggle { default: true } };
+const SHOW_TAKEN: OptionSpec = OptionSpec { name: "showTaken", label: "Casualties Taken", kind: OptionKind::Toggle { default: true } };
 const SHOW_PLANES: OptionSpec = OptionSpec { name: "showPlanes", label: "Aircraft", kind: OptionKind::Toggle { default: true } };
 const SHOW_SHIPS: OptionSpec = OptionSpec { name: "showShips", label: "Ships", kind: OptionKind::Toggle { default: true } };
-const SHOW_FACTORIES_BUILT: OptionSpec = OptionSpec { name: "showFactoriesBuilt", label: "Factories built", kind: OptionKind::Toggle { default: false } };
-const SHOW_FACTORIES_TOPBAR: OptionSpec = OptionSpec { name: "showFactoriesTopbar", label: "Factories in top bar", kind: OptionKind::Toggle { default: false } };
-const SHOW_PRODUCED: OptionSpec = OptionSpec { name: "showEquipmentProduced", label: "Equipment produced", kind: OptionKind::Toggle { default: false } };
-const SHOW_POLITICAL_POWER: OptionSpec = OptionSpec { name: "showPoliticalPower", label: "Political power", kind: OptionKind::Toggle { default: false } };
-const SHOW_COMMAND_POWER: OptionSpec = OptionSpec { name: "showCommandPower", label: "Command power", kind: OptionKind::Toggle { default: false } };
+const SHOW_FACTORIES_BUILT: OptionSpec = OptionSpec { name: "showFactoriesBuilt", label: "Factories Built", kind: OptionKind::Toggle { default: false } };
+const SHOW_FACTORIES_TOPBAR: OptionSpec = OptionSpec { name: "showFactoriesTopbar", label: "Factories in Top Bar", kind: OptionKind::Toggle { default: false } };
+const SHOW_PRODUCED: OptionSpec = OptionSpec { name: "showEquipmentProduced", label: "Equipment Produced", kind: OptionKind::Toggle { default: false } };
+const SHOW_POLITICAL_POWER: OptionSpec = OptionSpec { name: "showPoliticalPower", label: "Political Power", kind: OptionKind::Toggle { default: false } };
+const SHOW_COMMAND_POWER: OptionSpec = OptionSpec { name: "showCommandPower", label: "Command Power", kind: OptionKind::Toggle { default: false } };
 const SHOW_STABILITY: OptionSpec = OptionSpec { name: "showStability", label: "Stability", kind: OptionKind::Toggle { default: false } };
-const SHOW_WAR_SUPPORT: OptionSpec = OptionSpec { name: "showWarSupport", label: "War support", kind: OptionKind::Toggle { default: false } };
+const SHOW_WAR_SUPPORT: OptionSpec = OptionSpec { name: "showWarSupport", label: "War Support", kind: OptionKind::Toggle { default: false } };
 const SHOW_NUKES: OptionSpec = OptionSpec { name: "showNukes", label: "Nukes", kind: OptionKind::Toggle { default: false } };
 
 const SCOREBOARD_OPTIONS: &[OptionSpec] = &[
