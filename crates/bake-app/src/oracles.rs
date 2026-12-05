@@ -19,7 +19,6 @@ where
 
 pub const ORACLES: &[Oracle] = &[
     entry::<dashboard_world::products::scalars::FactoriesByCountry>("world.factories"),
-    entry::<dashboard_land::products::army::ArmyByCountry>("land.army"),
     entry::<dashboard_politics::products::politics::elections_dataset::ElectionsByCountry>("politics.elections"),
 ];
 
@@ -69,15 +68,13 @@ mod tests {
         }
         let expanded: Vec<String> = instances().unwrap().into_iter().map(|instance| instance.to_string()).collect();
         assert!(expanded.contains(&"world.factories".to_owned()), "missing world.factories in {expanded:?}");
-        assert!(expanded.contains(&"land.army?count=owner".to_owned()), "missing land.army?count=owner in {expanded:?}");
-        assert!(expanded.contains(&"land.army?count=host".to_owned()), "missing land.army?count=host in {expanded:?}");
+        assert!(!expanded.iter().any(|instance| instance.starts_with("land.army")), "the old army product counts support companies as battalions, so it no longer answers land.army: {expanded:?}");
         assert!(expanded.contains(&"politics.elections".to_owned()), "missing politics.elections in {expanded:?}");
     }
 
     #[test]
     fn unknown_dataset_oracle_is_refused_by_name() {
         assert_eq!(lookup("world.factories").unwrap().name, "world.factories");
-        assert_eq!(lookup("land.army").unwrap().name, "land.army");
         assert_eq!(lookup("politics.elections").unwrap().name, "politics.elections");
         let why = lookup("no.such.dataset").err().expect("unknown dataset is refused").to_string();
         assert_eq!(why, "no old product answers no.such.dataset");

@@ -26,9 +26,7 @@ use ts_rs::TS;
 
 mod at_hour;
 mod breakdown;
-mod dataset;
 pub use at_hour::{ArmyAt, ArmyAtParams};
-pub use dataset::{ArmyByCountry, groups};
 pub use breakdown::{ArmyBreakdown, ArmyBreakdownParams, ArmyBreakdownReply};
 
 pub const SERIES: &str = "army-size";

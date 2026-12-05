@@ -599,7 +599,7 @@ fn localised_facts(names: dataset::Names, name: impl Fn(&str) -> widget_core::Te
     for (ordinal, literal) in (0u32..).zip(dataset::testing::LITERALS) {
         let key = format!("group:{literal}");
         let label = name(literal).text().map_or_else(String::new, |text| text.as_str().to_owned());
-        groups.parts.insert(literal.to_owned(), dataset::army::Part { key: key.clone(), label, missing: None });
+        groups.parts.insert(literal.to_owned(), dataset::army::Part { key: key.clone(), label, missing: None, support: Ok(false) });
         groups.order.insert(key, ordinal);
     }
     Facts { names: Arc::new(names), identities: Arc::new(identities), groups: Arc::new(groups), ..Facts::default() }
