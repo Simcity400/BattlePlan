@@ -53,7 +53,7 @@ pub trait Source: Send + Sync {
         false
     }
 
-    fn cursor(&self, run: RunId, column: ColumnId, entry: &EpochEntry, plane: &mut Plane, reuse: Option<Box<dyn Cursor>>) -> io::Result<Box<dyn Cursor>> {
+    fn cursor(&self, run: RunId, column: ColumnId, entry: &EpochEntry, plane: Option<&mut Plane>, reuse: Option<Box<dyn Cursor>>) -> io::Result<Box<dyn Cursor>> {
         let _ = (run, column, entry, plane, reuse);
         Err(io::Error::new(io::ErrorKind::Unsupported, "this source decodes whole epochs only"))
     }
