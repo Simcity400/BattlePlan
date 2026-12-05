@@ -831,7 +831,7 @@ pub fn header_country(ui: &mut egui::Ui, kit: &Kit, header: &HeaderShown, flags:
             .width(kit.c.header_picker_width)
             .padding(egui::Vec2::splat(kit.c.picker_pad))
             .opener(kit_ui::popover_opener(ui.ctx(), pop_id));
-        let out = kit_ui::popover(ui.ctx(), kit, config, |ui, scope| {
+        let out = kit_ui::popover(ui.ctx(), kit, config, |ui, scope, kit| {
             let picked = picker::picker(
                 ui,
                 kit,
@@ -1896,7 +1896,7 @@ fn history(ui: &mut egui::Ui, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
     }
     let labels = history_labels(&recording.branches);
     let title = format!("{HISTORY}: {}", labels.get(&branch.id).cloned().unwrap_or_default());
-    let response = ui.menu_button(kit.text(title.as_str(), kit.c.button_font, kit.c.button_ink), |ui| {
+    let response = kit_ui::menu_button(ui, kit, kit.text(title.as_str(), kit.c.button_font, kit.c.button_ink), |ui, kit| {
         ui.set_max_width(kit.c.notice_max_width);
         for other in &recording.branches {
             if kit_ui::row(ui, kit, other.id == branch.id, &history_row(other, &labels)).clicked() {
@@ -2091,7 +2091,7 @@ fn timeline_hover_readout(ctx: &egui::Context, kit: &Kit, id: egui::Id, text: &s
         .constrain(true)
         .interactable(false)
         .show(ctx, |ui| {
-            kit_ui::overlay(ui, kit, plate, |ui| {
+            kit_ui::floating(ui, kit, plate, |ui, kit| {
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                 ui.label(kit.text(text, c.timeline_hover_font, c.overlay_ink));
             });
@@ -2372,7 +2372,7 @@ fn recording_details(ui: &mut egui::Ui, kit: &Kit, notices: &[Notice], reader: O
     let line = |ui: &mut egui::Ui, text: &str| {
         ui.add(egui::Label::new(kit.text(text, TypeRole::Body, kit.c.quiet_ink)).wrap());
     };
-    let response = ui.menu_button(kit.text(label.as_str(), kit.c.button_font, kit.c.button_ink), |ui| {
+    let response = kit_ui::menu_button(ui, kit, kit.text(label.as_str(), kit.c.button_font, kit.c.button_ink), |ui, _| {
         ui.set_max_width(kit.c.notice_max_width);
         for (title, lines) in &groups {
             heading(ui, format!("{title} · {}", lines.len()));
@@ -2475,7 +2475,7 @@ fn notices(ui: &mut egui::Ui, shown: &Shown<'_>, kit: &Kit, acts: &mut Vec<Act>)
             }
         });
         if !rest.is_empty() {
-            ui.menu_button(kit.text(format!("{} {NOTICES_MORE}", rest.len()), kit.c.button_font, kit.c.button_ink), |ui| {
+            kit_ui::menu_button(ui, kit, kit.text(format!("{} {NOTICES_MORE}", rest.len()), kit.c.button_font, kit.c.button_ink), |ui, kit| {
                 ui.set_max_width(kit.c.notice_max_width);
                 for (text, tone, act) in rest {
                     let label = act.as_ref().map(|(label, _)| *label);
@@ -2662,7 +2662,7 @@ fn page(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
 }
 
 fn detail_modal(ctx: &egui::Context, kit: &Kit, (detail, wrap): (&FailureDetail, bool), acts: &mut Vec<Act>) {
-    kit_ui::modal(ctx, kit, "failure details", |ui| {
+    kit_ui::modal(ctx, kit, "failure details", |ui, kit| {
         kit_ui::heading(ui, kit, &format!("{} · {FAILURE_DETAILS}", detail.title));
         egui::ScrollArea::vertical().id_salt("failure details text").max_height(kit.c.picker_height).show(ui, |ui| {
             crate::settings_page::report(ui, kit, wrap, &detail.detail, egui::Id::new("failure details report"));

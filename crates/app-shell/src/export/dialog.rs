@@ -402,7 +402,7 @@ pub fn draw(ctx: &egui::Context, kit: &Kit, app: &App, shown: &Shown<'_>, viewpo
         },
         Exporting::Idle => return,
     };
-    kit_ui::modal(ctx, kit, "export", |ui| {
+    kit_ui::modal(ctx, kit, "export", |ui, kit| {
         kit_ui::heading(ui, kit, title);
         match state {
             Exporting::Idle => {}

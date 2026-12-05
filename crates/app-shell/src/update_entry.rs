@@ -77,7 +77,7 @@ pub fn draw(ui: &mut egui::Ui, kit: &Kit, at: egui::Rect, app: &App, acts: &mut 
     }
     let config = kit_ui::PopoverConfig::new(id, kit_ui::AnchorRect::of(button.rect), "Update").align(kit_ui::PopoverAlign::Start).opener(kit_ui::popover_opener(ui.ctx(), id));
     let mut close = false;
-    kit_ui::popover(ui.ctx(), kit, config, |ui, _| {
+    kit_ui::popover(ui.ctx(), kit, config, |ui, _, kit| {
         ui.label(kit.text(&shown.label, TypeRole::BodyStrong, c.overlay_ink));
         if let Some(detail) = &shown.detail {
             ui.add(egui::Label::new(kit.text(detail, TypeRole::Label, c.quiet_ink)).wrap());
