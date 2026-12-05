@@ -45,7 +45,7 @@ fn key() -> CacheKey {
 
 fn pass(cache: &Cache, span: Span, kill: Option<i32>) -> Option<Done> {
     let stop = AtomicBool::new(false);
-    let mut lanes = [Lane::new(key())];
+    let mut lanes = [Lane::new(key(), dataset::StateCodec::default())];
     let mut folds: Vec<Box<dyn dataset::Fold>> = vec![Box::new(Scripted::new(&COLUMNS, rows))];
     let mut feed = Hours { stop: kill.map(|at| (&stop, at)) };
     drive::produce_chains(cache, span, &mut lanes, &mut folds, &mut feed, &stop);
@@ -72,7 +72,7 @@ fn bake(cache: &Cache, span: Span, kills: &[u16]) {
 }
 
 fn read_all(cache: &Cache, span: Span) -> Vec<(timeline::Position, Arc<State>)> {
-    let mut cursor = cache.open(&key(), span, StateCodec).unwrap().unwrap();
+    let mut cursor = cache.open(&key(), span, StateCodec::default()).unwrap().unwrap();
     cursor.verify_chain().unwrap();
     (span.first()..=span.last())
         .map(|hour| {

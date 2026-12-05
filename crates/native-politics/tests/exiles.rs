@@ -376,6 +376,6 @@ fn politics_exiles_stored_bytes_and_version_pin() {
         &instance,
         &[8, 17],
         3,
-        "7128 bytes 5fa44708702cb3ca7647ef7c9f7d316c09dec7f3a49f69da5a81c9c04c57d52f",
+        "6386 bytes 2775bd286dd7f4805f23a283de3a2ba7e23fae9668543d4500d1e1dd8e336f31",
     );
 }

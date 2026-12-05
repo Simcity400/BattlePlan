@@ -183,7 +183,7 @@ pub(crate) fn plan_units(cache: &Cache, opened: &Opened, plan: &Plan, published:
 
 pub(crate) fn unsettled(cache: &Cache, keys: &dataset::UnitKeys, chunk: Span) -> Option<Option<dataset::Level>> {
     if let Some(key) = &keys.chain
-        && !cache.open(key, chunk, StateCodec).ok().flatten().is_some_and(|cursor| whole(cursor.frontier(), chunk))
+        && !cache.open(key, chunk, StateCodec::default()).ok().flatten().is_some_and(|cursor| whole(cursor.frontier(), chunk))
     {
         return Some(None);
     }
@@ -195,7 +195,7 @@ pub(crate) fn unsettled(cache: &Cache, keys: &dataset::UnitKeys, chunk: Span) ->
 
 fn scanned(cache: &Cache, recording: &Recording, registration: dataset::Registration, instance: &Instance, chunk: Span) -> bool {
     let keys = dataset::unit_keys(recording, registration, instance, chunk);
-    let chain = keys.chain.as_ref().is_none_or(|key| cache.open(key, chunk, StateCodec).ok().flatten().is_some_and(|mut cursor| cursor.scan_chain().is_ok_and(|f| whole(f, chunk))));
+    let chain = keys.chain.as_ref().is_none_or(|key| cache.open(key, chunk, StateCodec::of(instance.descriptor)).ok().flatten().is_some_and(|mut cursor| cursor.scan_chain().is_ok_and(|f| whole(f, chunk))));
     let stream = keys.streams.is_empty() || streams::verify_unit(cache, &keys.streams, chunk).is_ok_and(|checked| checked.into_iter().all(|ok| ok));
     chain && stream
 }
@@ -380,7 +380,7 @@ pub(crate) struct UnitLanes {
 pub(crate) fn unit_lanes(recording: &Recording, registration: dataset::Registration, instance: &Instance, chunk: Span, fold: usize) -> UnitLanes {
     let keys = dataset::unit_keys(recording, registration, instance, chunk);
     let chain = keys.chain.map(|key| {
-        let mut lane = drive::Lane::new(key);
+        let mut lane = drive::Lane::new(key, StateCodec::of(instance.descriptor));
         lane.fold = Some(fold);
         lane
     });
@@ -521,7 +521,7 @@ impl Publication {
             return Ok(());
         }
         for unit in units.iter().filter(|unit| matches!(unit.done, Some(Done::Baked | Done::Present))) {
-            let held = if unit.stream { cache.open_stream(unit.key, unit.chunk).map_err(io)?.is_some() } else { cache.open(unit.key, unit.chunk, StateCodec).map_err(io)?.is_some() };
+            let held = if unit.stream { cache.open_stream(unit.key, unit.chunk).map_err(io)?.is_some() } else { cache.open(unit.key, unit.chunk, StateCodec::default()).map_err(io)?.is_some() };
             if held {
                 variant.verified = true;
                 break;

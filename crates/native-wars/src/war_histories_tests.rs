@@ -292,7 +292,7 @@ fn the_war_histories_are_keyed_by_slot_a_function_of_the_recording_and_pinned() 
         bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
     }
     bake::testing::assert_pin(&campaign(ORDINARY), Registration::Stream(&HISTORY), &history_instance(), &CUTS, 1, "1067 bytes f6adf937a3bf52fb90764657193afec70e1b2212b8cab7688e397618bf3eca1e");
-    bake::testing::assert_pin(&campaign(ORDINARY), Registration::Chain(&LABELS), &labels_instance(), &CUTS, 1, "2574 bytes 7d0b1ef2541dfd4bc13248c19de2bf17fed2a1546258c0dd0dc5a499ccb1412a");
+    bake::testing::assert_pin(&campaign(ORDINARY), Registration::Chain(&LABELS), &labels_instance(), &CUTS, 1, "2768 bytes 19a04df2105c80179f0551904a9e99d3f3e5259401a0692bb590fe839778da7f");
 }
 
 fn gains(history: &bake::testing::HistoryHours, last: i32) -> Vec<(i32, Gain)> {

@@ -659,7 +659,7 @@ fn politics_idea_names_holds_the_bakes_property_and_its_pin() {
     bake::testing::check_dataset(&campaign, Registration::Chain(&NAMES_DATASET), &instance, &[4, 11]).unwrap();
     bake::carried::check_dataset(&campaign, Registration::Chain(&NAMES_DATASET), &instance, &[4, 11]).unwrap();
     bake::shapes::property(&campaign, Registration::Chain(&NAMES_DATASET), &instance, 16).unwrap();
-    bake::testing::assert_pin(&campaign, Registration::Chain(&NAMES_DATASET), &instance, &[4, 11], 1, "9563 bytes c249ec0a5964c40091d9a2eafded4ec28a7d3e2201cb250fa6bdb87d04fc9eac");
+    bake::testing::assert_pin(&campaign, Registration::Chain(&NAMES_DATASET), &instance, &[4, 11], 1, "9233 bytes 08b2b367cfca65f06ed9c3dc6bea3827241a8aed06c220979ec6c6754322fa3b");
 }
 
 #[test]
@@ -669,7 +669,7 @@ fn politics_active_ideas_holds_the_bakes_property_and_its_pin() {
     bake::testing::check_dataset(&campaign, Registration::Chain(&ACTIVE_DATASET), &instance, &[4, 11]).unwrap();
     bake::carried::check_dataset(&campaign, Registration::Chain(&ACTIVE_DATASET), &instance, &[4, 11]).unwrap();
     bake::shapes::property(&campaign, Registration::Chain(&ACTIVE_DATASET), &instance, 16).unwrap();
-    bake::testing::assert_pin(&campaign, Registration::Chain(&ACTIVE_DATASET), &instance, &[4, 11], 1, "9880 bytes de9d7f6dc0c59c68e3efe943feaee6e45c94d1653b0272d9174afa564a078878");
+    bake::testing::assert_pin(&campaign, Registration::Chain(&ACTIVE_DATASET), &instance, &[4, 11], 1, "9383 bytes 22984bfbcaf1c8db38bf36fbafd3b0f64ed456a8a9e7b893daa3ffdecaf43801");
 }
 
 #[test]
@@ -679,7 +679,7 @@ fn politics_idea_categories_holds_the_bakes_property_and_its_pin() {
     bake::testing::check_dataset(&campaign, Registration::Chain(&CATEGORIES_DATASET), &instance, &[4, 11]).unwrap();
     bake::carried::check_dataset(&campaign, Registration::Chain(&CATEGORIES_DATASET), &instance, &[4, 11]).unwrap();
     bake::shapes::property(&campaign, Registration::Chain(&CATEGORIES_DATASET), &instance, 16).unwrap();
-    bake::testing::assert_pin(&campaign, Registration::Chain(&CATEGORIES_DATASET), &instance, &[4, 11], 1, "3527 bytes d68a37784c951c70d43304272194b5d3ed08ca2ccc511368e989c52c32e154c9");
+    bake::testing::assert_pin(&campaign, Registration::Chain(&CATEGORIES_DATASET), &instance, &[4, 11], 1, "3688 bytes f96d7bb3cf7302cde44659ace522927771747b19d2058b24a28f36be0039cc6d");
 }
 
 thread_local! {

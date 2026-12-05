@@ -40,7 +40,7 @@ fn item_11_two_creators_of_one_timeline_never_fail_the_bake() {
                     let (cache, key, gate) = (&cache, &key, &gate);
                     scope.spawn(move || {
                         gate.wait();
-                        acquire(cache, key, span, || Arc::new(State::default())).map(|w| w.is_ok())
+                        acquire(cache, key, span, dataset::StateCodec::default(), || Arc::new(State::default())).map(|w| w.is_ok())
                     })
                 })
                 .collect();
@@ -81,13 +81,13 @@ fn item_15_a_comparison_cache_is_opened_without_writing() {
     let cache = Cache::new(&present.0, u64::MAX).unwrap();
     let span = Span::new(0, 23).unwrap();
     let key = CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("compare"), 1);
-    let Ok(Ok(writer)) = acquire(&cache, &key, span, || Arc::new(State::default())) else { panic!("a fresh timeline gets a writer") };
+    let Ok(Ok(writer)) = acquire(&cache, &key, span, dataset::StateCodec::default(), || Arc::new(State::default())) else { panic!("a fresh timeline gets a writer") };
     writer.close().unwrap();
     let path = cache.path(&key);
     let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
     std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_modified(old).unwrap();
     let other = crate::verify::other_cache_root(&present.0);
-    assert!(crate::verify::read_only(&other, &key, span).unwrap().is_some());
+    assert!(crate::verify::read_only(&other, &key, span, dataset::StateCodec::default()).unwrap().is_some());
     assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), old, "a comparison read touched the file");
 }
 
@@ -97,13 +97,13 @@ fn a_timeline_a_reader_holds_is_skipped_and_reported_never_a_failed_bake() {
     let cache = Cache::new(&root.0, u64::MAX).unwrap();
     let key = CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("readers"), 1);
     let old = Span::new(0, 23).unwrap();
-    let Ok(Ok(writer)) = acquire(&cache, &key, old, || Arc::new(State::default())) else { panic!("a fresh timeline gets a writer") };
+    let Ok(Ok(writer)) = acquire(&cache, &key, old, dataset::StateCodec::default(), || Arc::new(State::default())) else { panic!("a fresh timeline gets a writer") };
     writer.close().unwrap();
-    let reader = cache.open(&key, old, dataset::StateCodec).unwrap().expect("the reader opens the old timeline");
-    let result = acquire(&cache, &key, Span::new(0, 47).unwrap(), || Arc::new(State::default()));
+    let reader = cache.open(&key, old, dataset::StateCodec::default()).unwrap().expect("the reader opens the old timeline");
+    let result = acquire(&cache, &key, Span::new(0, 47).unwrap(), dataset::StateCodec::default(), || Arc::new(State::default()));
     assert!(matches!(result, Ok(Err(Skip::ReadersPresent))), "a timeline a reader holds must be skipped and reported");
     drop(reader);
-    assert!(matches!(acquire(&cache, &key, Span::new(0, 47).unwrap(), || Arc::new(State::default())), Ok(Ok(_))), "once the reader lets go the timeline is rebuilt");
+    assert!(matches!(acquire(&cache, &key, Span::new(0, 47).unwrap(), dataset::StateCodec::default(), || Arc::new(State::default())), Ok(Ok(_))), "once the reader lets go the timeline is rebuilt");
 }
 
 #[test]
@@ -125,7 +125,7 @@ fn item_r2_1_a_lost_creation_race_never_publishes_a_default_first_hour() {
                 let (cache, key, gate, made) = (&cache, &key, &gate, evaluated(n));
                 scope.spawn(move || {
                     gate.wait();
-                    if let Ok(Ok(writer)) = acquire(cache, key, span, move || made) {
+                    if let Ok(Ok(writer)) = acquire(cache, key, span, dataset::StateCodec::default(), move || made) {
                         writer.close().unwrap();
                     }
                 });
@@ -136,7 +136,7 @@ fn item_r2_1_a_lost_creation_race_never_publishes_a_default_first_hour() {
                 let _ = cache.discard(key);
             });
         });
-        if let Some(mut cursor) = cache.open(&key, span, dataset::StateCodec).unwrap() {
+        if let Some(mut cursor) = cache.open(&key, span, dataset::StateCodec::default()).unwrap() {
             cursor.seek(0).unwrap();
             let first = cursor.state().map(|s| (**s).clone());
             assert!(first == Some((*evaluated(1)).clone()) || first == Some((*evaluated(2)).clone()), "round {round}: the first hour is not a creator's evaluated state: {first:?}");
@@ -184,7 +184,7 @@ fn named(text: &str) -> Arc<State> {
 }
 
 fn fine_through(cache: &Cache, key: &CacheKey, span: Span) -> i32 {
-    cache.open(key, span, dataset::StateCodec).unwrap().expect("the timeline is published").frontier().fine_through
+    cache.open(key, span, dataset::StateCodec::default()).unwrap().expect("the timeline is published").frontier().fine_through
 }
 
 fn hourly(hour: i32) -> Vec<(u32, Vec<widget_core::model::Cell>)> {
@@ -196,7 +196,7 @@ fn fold() -> Box<dyn dataset::Fold> {
 }
 
 fn bake_one(cache: &Cache, key: &CacheKey, span: Span, stop: &AtomicBool, stop_at: Option<i32>) -> std::io::Result<Done> {
-    let mut lanes = [Lane::new(key.clone())];
+    let mut lanes = [Lane::new(key.clone(), dataset::StateCodec::default())];
     let mut folds = vec![fold()];
     let mut feed = Hours { stop: stop_at.map(|at| (stop, at)) };
     drive::produce_chains(cache, span, &mut lanes, &mut folds, &mut feed, stop);
@@ -219,7 +219,7 @@ fn item_r3_2_a_branch_with_no_hour_left_to_bake_completes_without_reading_on() {
         }
         assert_eq!(bake_one(&cache, &key, span, &AtomicBool::new(false), None).unwrap(), Done::Baked, "{name}");
         assert_eq!(fine_through(&cache, &key, span), span.last(), "{name}");
-        let mut cursor = cache.open(&key, span, dataset::StateCodec).unwrap().unwrap();
+        let mut cursor = cache.open(&key, span, dataset::StateCodec::default()).unwrap().unwrap();
         cursor.seek(span.last()).unwrap();
         assert_eq!(**cursor.state().unwrap(), state_of(&["name"], hourly, span.last()), "{name}");
     }
@@ -285,7 +285,7 @@ fn damaged_day(cache: &Cache, key: &CacheKey, span: Span) -> PathBuf {
 }
 
 fn reads_every_hour(cache: &Cache, key: &CacheKey, span: Span) {
-    let mut cursor = cache.open(key, span, dataset::StateCodec).unwrap().expect("the rebuilt timeline opens");
+    let mut cursor = cache.open(key, span, dataset::StateCodec::default()).unwrap().expect("the rebuilt timeline opens");
     cursor.verify_chain().expect("the rebuilt chain checks");
     for hour in span.first()..=span.last() {
         cursor.seek(hour).unwrap();
@@ -314,7 +314,7 @@ fn item_r3_10_a_variant_without_a_readable_timeline_never_hides_a_finished_one()
     let variant = |content: u8| dataset::Manifest { recording: crate::opened::recording(vec![9; 8], 1, &[(1, 0, 47)], Some(([content; 32], "english".into()))), span };
     let (a, b) = (variant(1), variant(2));
     let key_a = dataset::cache_key(&a.recording, &instance, span);
-    let Ok(Ok(writer)) = acquire(&cache, &key_a, span, || named("hour 0")) else { panic!("variant A gets a writer") };
+    let Ok(Ok(writer)) = acquire(&cache, &key_a, span, dataset::StateCodec::default(), || named("hour 0")) else { panic!("variant A gets a writer") };
     writer.close().unwrap();
     publish_one(&cache, &a, &key_a, span, &crate::Publication::default(), crate::Done::Baked);
     assert_eq!(dataset::read_manifests(&cache, &[9; 8]).unwrap(), std::slice::from_ref(&a));
@@ -322,7 +322,7 @@ fn item_r3_10_a_variant_without_a_readable_timeline_never_hides_a_finished_one()
     let published = crate::Publication::default();
     publish_one(&cache, &b, &key_b, span, &published, crate::Done::Baked);
     assert_eq!(dataset::read_manifests(&cache, &[9; 8]).unwrap(), std::slice::from_ref(&a), "variant B has no readable timeline yet, so A stays discoverable");
-    let Ok(Ok(writer)) = acquire(&cache, &key_b, span, || named("hour 0")) else { panic!("variant B gets a writer") };
+    let Ok(Ok(writer)) = acquire(&cache, &key_b, span, dataset::StateCodec::default(), || named("hour 0")) else { panic!("variant B gets a writer") };
     publish_one(&cache, &b, &key_b, span, &published, crate::Done::Baked);
     assert_eq!(dataset::published(&cache, &b).unwrap(), true, "once B's timeline is readable B is published");
     assert_eq!(dataset::published(&cache, &a).unwrap(), true, "beside A, which it does not touch");
@@ -366,12 +366,12 @@ fn item_r4_2_a_variant_skipped_for_corruption_never_displaces_a_good_manifest() 
     let variant = |content: u8| dataset::Manifest { recording: crate::opened::recording(vec![9; 8], 1, &[(1, 0, 47)], Some(([content; 32], "english".into()))), span };
     let (a, b) = (variant(1), variant(2));
     let key_a = dataset::cache_key(&a.recording, &instance, span);
-    let Ok(Ok(writer)) = acquire(&cache, &key_a, span, || named("hour 0")) else { panic!("variant A gets a writer") };
+    let Ok(Ok(writer)) = acquire(&cache, &key_a, span, dataset::StateCodec::default(), || named("hour 0")) else { panic!("variant A gets a writer") };
     writer.close().unwrap();
     publish_one(&cache, &a, &key_a, span, &crate::Publication::default(), crate::Done::Baked);
     let key_b = dataset::cache_key(&b.recording, &instance, span);
     damaged_day(&cache, &key_b, span);
-    let reader = cache.open(&key_b, span, dataset::StateCodec).unwrap().expect("a reader holds the damaged timeline");
+    let reader = cache.open(&key_b, span, dataset::StateCodec::default()).unwrap().expect("a reader holds the damaged timeline");
     let done = bake_one(&cache, &key_b, span, &AtomicBool::new(false), None).unwrap();
     assert_eq!(done, crate::Done::Skipped(Skip::ReadersPresent), "the damaged file cannot be removed while a reader holds it");
     publish_one(&cache, &b, &key_b, span, &crate::Publication::default(), done);
@@ -387,7 +387,7 @@ fn item_r4_3_a_stop_ends_verification_and_comparison_and_says_so() {
     let recording = crate::opened::recording(vec![9; 8], 1, &[(1, 0, 47)], None);
     let instance = dataset::catalogue::FACTORIES.instance(dataset::catalogue::FACTORIES.defaults());
     let key = dataset::cache_key(&recording, &instance, span);
-    let Ok(Ok(writer)) = acquire(&cache, &key, span, || named("hour 0")) else { panic!("a fresh timeline gets a writer") };
+    let Ok(Ok(writer)) = acquire(&cache, &key, span, dataset::StateCodec::default(), || named("hour 0")) else { panic!("a fresh timeline gets a writer") };
     writer.close().unwrap();
     let other = crate::verify::other_cache_root(&root.0);
     for (stop, expect_stopped) in [(false, false), (true, true)] {
@@ -415,7 +415,7 @@ fn completed_resume_verifies_before_publish() {
     let span = Span::new(0, 47).unwrap();
     let key = CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("resumed-complete"), 1);
     let stop = AtomicBool::new(false);
-    let mut lanes = [Lane::new(key.clone())];
+    let mut lanes = [Lane::new(key.clone(), dataset::StateCodec::default())];
     drive::produce_chains(&cache, span, &mut lanes, &mut vec![fold()], &mut Hours { stop: None }, &stop);
     lanes[0].writer.as_mut().expect("the pass holds its writer").commit().unwrap();
     drop(lanes[0].writer.take());
@@ -425,7 +425,7 @@ fn completed_resume_verifies_before_publish() {
     bytes[at] = b'H';
     std::fs::write(&path, &bytes).unwrap();
     assert_eq!(bake_one(&cache, &key, span, &stop, None).unwrap(), Done::Baked);
-    let mut cursor = cache.open(&key, span, dataset::StateCodec).unwrap().expect("the resumed unit opens");
+    let mut cursor = cache.open(&key, span, dataset::StateCodec::default()).unwrap().expect("the resumed unit opens");
     cursor.verify_chain().expect("a resumed unit that was never verified is checked before it is reported baked");
 }
 
@@ -440,7 +440,7 @@ fn healthy_sibling_cannot_publish_damaged_variant() {
     let (a, b) = (variant(1), variant(2));
     for (manifest, instance) in [(&a, &factories), (&b, &factories)] {
         let key = dataset::cache_key(&manifest.recording, instance, span);
-        let Ok(Ok(writer)) = acquire(&cache, &key, span, || named("hour 0")) else { panic!("a fresh timeline gets a writer") };
+        let Ok(Ok(writer)) = acquire(&cache, &key, span, dataset::StateCodec::default(), || named("hour 0")) else { panic!("a fresh timeline gets a writer") };
         writer.close().unwrap();
     }
     publish_one(&cache, &a, &dataset::cache_key(&a.recording, &factories, span), span, &crate::Publication::default(), Done::Baked);
@@ -461,7 +461,7 @@ fn day_end_can_be_the_first_hour() {
     let span = Span::new(23, 47).unwrap();
     let key = CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("first-day-end"), 1);
     assert_eq!(bake_one(&cache, &key, span, &AtomicBool::new(false), None).unwrap(), Done::Baked);
-    let mut cursor = cache.open(&key, span, dataset::StateCodec).unwrap().expect("the daily pass is stored");
+    let mut cursor = cache.open(&key, span, dataset::StateCodec::default()).unwrap().expect("the daily pass is stored");
     assert_eq!(cursor.frontier().coarse_through, Some(47), "both day ends are stored");
     cursor.verify_chain().unwrap();
     for hour in [23, 47] {
@@ -482,7 +482,7 @@ fn checks_distinguish_damage_from_missing() {
     let absent = crate::verify::verify_with(&recording, span, &cache, &instance, &never, |_, _, _| Ok(false)).unwrap();
     assert_eq!((absent.not_exact, absent.damaged, absent.first_difference.is_some()), (1, 0, false), "a unit never baked is missing, not damaged: {absent:?}");
     let key = dataset::cache_key(&recording, &instance, span);
-    let Ok(Ok(writer)) = acquire(&cache, &key, span, || named("hour 0")) else { panic!("a fresh timeline gets a writer") };
+    let Ok(Ok(writer)) = acquire(&cache, &key, span, dataset::StateCodec::default(), || named("hour 0")) else { panic!("a fresh timeline gets a writer") };
     writer.close().unwrap();
     let path = cache.path(&key);
     let mut bytes = std::fs::read(&path).unwrap();
@@ -519,7 +519,7 @@ fn variants(span: Span) -> (dataset::Manifest, dataset::Manifest) {
 fn published_a(cache: &Cache, a: &dataset::Manifest, span: Span) {
     let factories = dataset::catalogue::FACTORIES.instance(dataset::catalogue::FACTORIES.defaults());
     let key = dataset::cache_key(&a.recording, &factories, span);
-    let Ok(Ok(writer)) = acquire(cache, &key, span, || named("hour 0")) else { panic!("variant A gets a writer") };
+    let Ok(Ok(writer)) = acquire(cache, &key, span, dataset::StateCodec::default(), || named("hour 0")) else { panic!("variant A gets a writer") };
     writer.close().unwrap();
     publish_one(cache, a, &key, span, &crate::Publication::default(), Done::Baked);
     assert_eq!(dataset::read_manifests(cache, &[9; 8]).unwrap(), std::slice::from_ref(a));
@@ -541,9 +541,9 @@ fn damage_recovery_finds_holds_back_the_variant() {
     let at = bytes.windows(7).rposition(|window| window == b"hour 47").expect("the last hour's payload, which recovery reads");
     bytes[at] = b'H';
     std::fs::write(&path, &bytes).unwrap();
-    let reader = cache.open(&army_key, span, dataset::StateCodec).unwrap().expect("a reader holds the damaged unit");
+    let reader = cache.open(&army_key, span, dataset::StateCodec::default()).unwrap().expect("a reader holds the damaged unit");
     let stop = AtomicBool::new(false);
-    let mut lanes = [Lane::new(army_key.clone()), Lane::new(factories_key.clone())];
+    let mut lanes = [Lane::new(army_key.clone(), dataset::StateCodec::default()), Lane::new(factories_key.clone(), dataset::StateCodec::default())];
     drive::produce_chains(&cache, span, &mut lanes, &mut vec![fold(), fold()], &mut Hours { stop: None }, &stop);
     let outcomes: Vec<(CacheKey, bool, crate::Outcome)> = lanes
         .iter_mut()
@@ -572,7 +572,7 @@ fn damage_found_after_publication_takes_the_variant_back() {
     let factories = dataset::catalogue::FACTORIES.instance(dataset::catalogue::FACTORIES.defaults());
     let army = dataset::catalogue::ARMY.instance(dataset::catalogue::ARMY.defaults());
     let healthy = dataset::cache_key(&b.recording, &factories, span);
-    let Ok(Ok(writer)) = acquire(&cache, &healthy, span, || named("hour 0")) else { panic!("a fresh timeline gets a writer") };
+    let Ok(Ok(writer)) = acquire(&cache, &healthy, span, dataset::StateCodec::default(), || named("hour 0")) else { panic!("a fresh timeline gets a writer") };
     writer.close().unwrap();
     let unit = |instance: usize| Unit { instance, chunk: span, label: "test".into() };
     let publication = crate::Publication::default();
@@ -595,7 +595,7 @@ fn a_unit_is_counted_rebuilt_when_it_has_been_rebuilt() {
     let key = CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("rebuilt-count"), 1);
     damaged_day(&cache, &key, span);
     let stop = AtomicBool::new(false);
-    let mut lanes = [Lane::new(key.clone())];
+    let mut lanes = [Lane::new(key.clone(), dataset::StateCodec::default())];
     drive::produce_chains(&cache, span, &mut lanes, &mut vec![fold()], &mut Hours { stop: None }, &stop);
     assert!(matches!(drive::finish(&cache, span, &mut lanes[0]), Finished::Rebuild), "verification found the damage and removed the file");
     stop.store(true, Ordering::Relaxed);
@@ -607,7 +607,7 @@ fn a_unit_is_counted_rebuilt_when_it_has_been_rebuilt() {
 
 fn stored_unit(cache: &Cache, recording: &dataset::Recording, instance: &dataset::Instance, span: Span) -> std::path::PathBuf {
     let key = dataset::cache_key(recording, instance, span);
-    let Ok(Ok(writer)) = acquire(cache, &key, span, || named("hour 0")) else { panic!("a fresh timeline gets a writer") };
+    let Ok(Ok(writer)) = acquire(cache, &key, span, dataset::StateCodec::default(), || named("hour 0")) else { panic!("a fresh timeline gets a writer") };
     writer.close().unwrap();
     cache.path(&key)
 }
@@ -665,7 +665,7 @@ fn a_variant_taken_back_leaves_the_earlier_one_published() {
     let factories = dataset::catalogue::FACTORIES.instance(dataset::catalogue::FACTORIES.defaults());
     let army = dataset::catalogue::ARMY.instance(dataset::catalogue::ARMY.defaults());
     let healthy = dataset::cache_key(&b.recording, &factories, span);
-    let Ok(Ok(writer)) = acquire(&cache, &healthy, span, || named("hour 0")) else { panic!("a fresh timeline gets a writer") };
+    let Ok(Ok(writer)) = acquire(&cache, &healthy, span, dataset::StateCodec::default(), || named("hour 0")) else { panic!("a fresh timeline gets a writer") };
     writer.close().unwrap();
     let unit = |instance: usize| Unit { instance, chunk: span, label: "test".into() };
     let publication = crate::Publication::default();
@@ -683,10 +683,10 @@ fn one_pass_writes_both_the_hours_and_the_days() {
     let span = Span::new(5, 71).unwrap();
     let key = CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("one-pass"), 1);
     let stop = AtomicBool::new(false);
-    let mut lanes = [Lane::new(key.clone())];
+    let mut lanes = [Lane::new(key.clone(), dataset::StateCodec::default())];
     drive::produce_chains(&cache, span, &mut lanes, &mut vec![fold()], &mut Hours { stop: None }, &stop);
     assert!(matches!(drive::finish(&cache, span, &mut lanes[0]), Finished::Done(Ok(Done::Baked))));
-    let mut cursor = cache.open(&key, span, dataset::StateCodec).unwrap().expect("the unit is stored");
+    let mut cursor = cache.open(&key, span, dataset::StateCodec::default()).unwrap().expect("the unit is stored");
     assert_eq!((cursor.frontier().fine_through, cursor.frontier().coarse_through), (71, Some(71)), "one pass over the chunk wrote every hour and every day");
     cursor.verify_chain().expect("the day chain agrees with the hour chain at every day end");
 }
@@ -698,7 +698,7 @@ fn an_unchanged_stretch_commits_rarely() {
     let span = Span::new(0, 2015).unwrap();
     let key = CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("rare-commits"), 1);
     let still: crate::test_fold::Rows = |_| vec![(1, vec![crate::test_fold::text("still")])];
-    let mut lanes = [Lane::new(key)];
+    let mut lanes = [Lane::new(key, dataset::StateCodec::default())];
     let mut folds: Vec<Box<dyn dataset::Fold>> = vec![Box::new(Scripted::new(&["name"], still))];
     drive::produce_chains(&cache, span, &mut lanes, &mut folds, &mut Hours { stop: None }, &AtomicBool::new(false));
     let commits = lanes[0].writer.as_ref().expect("the lane holds its writer").stats().commits;
@@ -846,7 +846,7 @@ fn a_cell_the_fold_could_not_place_fails_its_unit_by_name() {
         let span = Span::new(0, 99).unwrap();
         let key = CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("misplaced"), 1);
         let stop = AtomicBool::new(false);
-        let mut lanes = [Lane::new(key.clone())];
+        let mut lanes = [Lane::new(key.clone(), dataset::StateCodec::default())];
         let mut folds: Vec<Box<dyn dataset::Fold>> = vec![Box::new(crate::test_fold::Mistaken::new(at, mistake))];
         drive::produce_chains(&cache, span, &mut lanes, &mut folds, &mut Hours { stop: None }, &stop);
         let done = match drive::finish(&cache, span, &mut lanes[0]) {
@@ -855,7 +855,7 @@ fn a_cell_the_fold_could_not_place_fails_its_unit_by_name() {
         };
         let why = done.expect_err("a unit whose fold could not place a cell is never baked").to_string();
         assert!(why.contains(dataset::MISPLACED) && why.contains(named) && why.contains(&format!("hour {at}")), "{named} at hour {at}: {why}");
-        let through = cache.open(&key, span, dataset::StateCodec).unwrap().map(|cursor| cursor.frontier().fine_through);
+        let through = cache.open(&key, span, dataset::StateCodec::default()).unwrap().map(|cursor| cursor.frontier().fine_through);
         assert!(through.is_none_or(|through| through < at), "{named}: nothing from hour {at} on is stored, through {through:?}");
     }
 }
@@ -874,10 +874,10 @@ fn verification_reports_a_fault_first_raised_by_the_day_take() {
     let chunk = dataset::chunks(Span::new(100, 147).unwrap())[0];
     let key = CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("day-fault"), 1);
     let stop = AtomicBool::new(false);
-    let mut lanes = [Lane::new(key.clone())];
+    let mut lanes = [Lane::new(key.clone(), dataset::StateCodec::default())];
     drive::produce_chains(&cache, chunk, &mut lanes, &mut vec![fold()], &mut Hours { stop: None }, &stop);
     assert!(matches!(drive::finish(&cache, chunk, &mut lanes[0]), Finished::Done(Ok(Done::Baked))));
-    let mut cursor = cache.open(&key, chunk, dataset::StateCodec).unwrap().unwrap();
+    let mut cursor = cache.open(&key, chunk, dataset::StateCodec::default()).unwrap().unwrap();
     let dataset = &crate::test_fold::FAULTS_AT_DAY;
     let instance = dataset.descriptor.instance(dataset.descriptor.defaults());
     let read = crate::verify::Recorded { frames: &frames, segments: &stretches, facts: &facts };
@@ -897,8 +897,8 @@ fn a_fold_fault_stops_its_series_before_the_bad_hour_even_if_the_chain_is_busy()
         let cache = Cache::new(&root.0, u64::MAX).unwrap();
         let key = dataset::cache_key(&recording, &instance, span);
         let keys = dataset::stream_keys(&recording, &instance, span);
-        let held = busy.then(|| acquire(&cache, &key, span, || Arc::new(State::default())).unwrap().unwrap());
-        let mut lanes = [Lane::new(key.clone())];
+        let held = busy.then(|| acquire(&cache, &key, span, dataset::StateCodec::default(), || Arc::new(State::default())).unwrap().unwrap());
+        let mut lanes = [Lane::new(key.clone(), dataset::StateCodec::default())];
         let mut streams = [crate::streams::StreamLane::new(0, keys.clone(), span)];
         let mut folds = [drive::Folding::Chain(Box::new(crate::test_fold::MistakenSeries::new(40)))];
         drive::produce(&cache, span, &mut lanes, &mut streams, &mut folds, &mut Hours { stop: None }, &AtomicBool::new(false));
@@ -982,7 +982,7 @@ fn discard_between_chain_and_stream_settlement_cannot_report_baked() {
     let recording = crate::opened::recording(vec![9; 8], 1, &[(1, 0, 47)], None);
     let instance = dataset::catalogue::FACTORIES.instance(dataset::catalogue::FACTORIES.defaults());
     let key = dataset::cache_key(&recording, &instance, span);
-    let mut lanes = [Lane::new(key.clone())];
+    let mut lanes = [Lane::new(key.clone(), dataset::StateCodec::default())];
     lanes[0].fold = Some(0);
     let mut streams = [crate::streams::StreamLane::new(0, dataset::stream_keys(&recording, &instance, span), span)];
     let mut folds = [drive::Folding::Chain(Box::new(crate::test_fold::MistakenSeries::new(i32::MAX)))];
@@ -1010,7 +1010,7 @@ fn compare_rejects_a_missing_daily_frontier_on_either_side() {
     let key = dataset::cache_key(&recording, &instance, span);
     for (side, days) in [(&mine, true), (&theirs, false)] {
         let cache = Cache::new(side, u64::MAX).unwrap();
-        let Ok(Ok(mut writer)) = acquire(&cache, &key, span, || named("hour 0")) else { panic!("a fresh timeline gets a writer") };
+        let Ok(Ok(mut writer)) = acquire(&cache, &key, span, dataset::StateCodec::default(), || named("hour 0")) else { panic!("a fresh timeline gets a writer") };
         for hour in 1..=47 {
             if days && span.day_end(span.day_of(hour)) == hour {
                 writer.append_day(span.day_of(hour), None).unwrap();
@@ -1034,7 +1034,7 @@ fn a_busy_stream_still_validates_hours_before_its_chain_writes() {
     let key = dataset::cache_key(&recording, &instance, span);
     let keys = dataset::stream_keys(&recording, &instance, span);
     let held = cache.stream_writer(&keys[0].1, span, &[]).unwrap();
-    let mut lanes = [Lane::new(key.clone())];
+    let mut lanes = [Lane::new(key.clone(), dataset::StateCodec::default())];
     lanes[0].fold = Some(0);
     let mut streams = [crate::streams::StreamLane::new(0, keys, span)];
     let mut folds = [drive::Folding::Chain(Box::new(crate::test_fold::RefusingSeries::new(40)))];
@@ -1044,7 +1044,7 @@ fn a_busy_stream_still_validates_hours_before_its_chain_writes() {
         Finished::Rebuild => panic!("a refusal is not damage to rebuild"),
     };
     assert!(why.contains("coverage") && why.contains("hour 40"), "the chain ends with its series' refusal: {why}");
-    let through = cache.open(&key, span, dataset::StateCodec).unwrap().map(|cursor| cursor.frontier().fine_through);
+    let through = cache.open(&key, span, dataset::StateCodec::default()).unwrap().map(|cursor| cursor.frontier().fine_through);
     assert!(through.is_none_or(|through| through < 40), "the chain stored hours from the refused hour on, through {through:?}");
     drop(held);
 }
@@ -1088,7 +1088,7 @@ fn a_fault_observed_in_warmup_withholds_the_chunk_at_its_original_hour() {
     let chunk = dataset::chunks(Span::new(4_300, 4_339).unwrap())[1];
     let recorded = crate::opened::recording(vec![9; 8], 1, &stretches, None);
     let key = dataset::cache_key(&recorded, &instance, chunk);
-    let mut lanes = [Lane::new(key.clone())];
+    let mut lanes = [Lane::new(key.clone(), dataset::StateCodec::default())];
     lanes[0].fold = Some(0);
     let mut folds = [drive::Folding::open(registration, &instance, &facts)];
     let mut feed = drive::Readers::new(&frames, &stretches, &[registration], &facts);
@@ -1098,7 +1098,7 @@ fn a_fault_observed_in_warmup_withholds_the_chunk_at_its_original_hour() {
         Finished::Rebuild => panic!("a fault is not damage to rebuild"),
     };
     assert!(why.contains(crate::test_fold::FLICKER) && why.contains("hour 4319"), "the fault is named with the warm-up hour it was seen at: {why}");
-    let through = cache.open(&key, chunk, dataset::StateCodec).unwrap().map(|cursor| cursor.frontier().fine_through);
+    let through = cache.open(&key, chunk, dataset::StateCodec::default()).unwrap().map(|cursor| cursor.frontier().fine_through);
     assert!(through.is_none_or(|through| through < chunk.first() + 1), "the chunk stored hours past its first: {through:?}");
 }
 

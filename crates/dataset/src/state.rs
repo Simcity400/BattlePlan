@@ -2,8 +2,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Debug;
 use std::sync::Arc;
 
-use widget_core::model::{Cell, Codec, CodecError, Column, Model as _, Reader, Row, RowKey, Table, TableDelta, Writer};
-use widget_core::{Fixed, Reason, Value};
+use widget_core::model::{Cell, Codec, CodecError, Column, Model as _, Paint, Reader, Row, RowKey, Table, TableDelta, Writer};
+use widget_core::{Fixed, Format, NumberFormat, Reason, Value};
+
+use crate::{ColumnSpec, Descriptor};
 
 use crate::handover::{self, StateKey};
 use crate::rows::Population;
@@ -122,9 +124,44 @@ fn take_row(r: &mut Reader<'_>, known: &mut Vec<Cell>, width: usize) -> Result<R
     Ok(Row { key, cells })
 }
 
-fn put_full(w: &mut Writer, state: &State) {
+const WORDED: u8 = 1;
+const SPEC_UNIT: u8 = 2;
+
+fn put_column(w: &mut Writer, spec: Option<&ColumnSpec>, column: &Column) {
+    let worded = spec.and_then(|spec| spec.worded(&column.key)).is_some_and(|label| *label == *column.label);
+    let unit = match (&column.format, spec.and_then(|spec| spec.unit)) {
+        (Format::Number(number), Some(unit)) if number.unit.as_deref() == Some(unit) => Some(Format::Number(NumberFormat { unit: None, ..number.clone() })),
+        _ => None,
+    };
+    w.str(&column.key);
+    w.u8(if worded { WORDED } else { 0 } | if unit.is_some() { SPEC_UNIT } else { 0 });
+    if !worded {
+        w.str(&column.label);
+    }
+    unit.as_ref().unwrap_or(&column.format).encode(w);
+    w.opt(&column.paint, |w, paint| paint.encode(w));
+}
+
+fn take_column(r: &mut Reader<'_>, specs: &[ColumnSpec]) -> Result<Column, CodecError> {
+    let key = r.str()?;
+    let flags = r.u8()?;
+    if flags & !(WORDED | SPEC_UNIT) != 0 {
+        return Err(CodecError::BadTag(flags));
+    }
+    let spec = specs.iter().find(|spec| spec.matches(&key));
+    let label = if flags & WORDED != 0 { spec.and_then(|spec| spec.worded(&key)).map_or_else(|| Arc::clone(&key), Arc::from) } else { r.str()? };
+    let format = match (Format::decode(r)?, flags & SPEC_UNIT != 0) {
+        (Format::Number(number), true) => Format::Number(NumberFormat { unit: spec.and_then(|spec| spec.unit).map(Arc::from), ..number }),
+        (_, true) => return Err(CodecError::BadNumber),
+        (format, false) => format,
+    };
+    let paint = r.opt(Paint::decode)?;
+    Ok(Column { key, label, format, paint })
+}
+
+fn put_full(w: &mut Writer, specs: &[ColumnSpec], state: &State) {
     let mut seen = Seen::new();
-    w.list(state.table.columns(), |w, c| c.encode(w));
+    w.list(state.table.columns(), |w, c| put_column(w, specs.iter().find(|spec| spec.matches(&c.key)), c));
     w.usize(state.table.len());
     for row in state.table.rows() {
         put_row(w, &mut seen, &row.key, &row.cells);
@@ -146,8 +183,8 @@ fn take_population(r: &mut Reader<'_>) -> Result<Population, CodecError> {
     Ok(Population { refused, unplaced, breakdown: r.opt(why)? })
 }
 
-fn take_full(r: &mut Reader<'_>) -> Result<State, CodecError> {
-    let columns = r.list(Column::decode)?;
+fn take_full(r: &mut Reader<'_>, specs: &[ColumnSpec]) -> Result<State, CodecError> {
+    let columns = r.list(|r| take_column(r, specs))?;
     let width = columns.len();
     let mut table = Table::new(columns);
     let mut known = Vec::new();
@@ -236,11 +273,11 @@ fn diff<'a>(base: &'a State, next: &'a State) -> Option<Delta<'a>> {
     Some(Delta { missing, population, removed, inserted, cells })
 }
 
-fn apply(state: &mut State, bytes: &[u8]) -> Result<(), CodecError> {
+fn apply(state: &mut State, specs: &[ColumnSpec], bytes: &[u8]) -> Result<(), CodecError> {
     let mut r = Reader::new(bytes);
     let flags = r.u8()?;
     if flags & RESET != 0 {
-        let full = take_full(&mut r)?;
+        let full = take_full(&mut r, specs)?;
         if !r.is_done() {
             return Err(CodecError::BadNumber);
         }
@@ -381,7 +418,25 @@ fn settle(state: &mut State, missing: Option<Option<Arc<str>>>, population: Opti
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-pub struct StateCodec;
+pub struct StateCodec {
+    columns: &'static [ColumnSpec],
+}
+
+impl StateCodec {
+    pub fn of(descriptor: &'static Descriptor) -> Self {
+        Self { columns: descriptor.columns }
+    }
+
+    pub fn settled<'a>(&self, state: &State, bytes: &'a [u8]) -> std::borrow::Cow<'a, [u8]> {
+        if bytes.first().is_none_or(|flags| flags & RESET == 0) {
+            return std::borrow::Cow::Borrowed(bytes);
+        }
+        let mut w = Writer::default();
+        w.u8(RESET);
+        put_full(&mut w, self.columns, state);
+        std::borrow::Cow::Owned(w.bytes)
+    }
+}
 
 fn codec_error(_: CodecError) -> timeline::CodecError {
     timeline::CodecError("dataset state does not decode")
@@ -392,13 +447,13 @@ impl timeline::Codec for StateCodec {
 
     fn encode_full(&mut self, state: &Arc<State>, out: &mut Vec<u8>) {
         let mut w = Writer { bytes: std::mem::take(out) };
-        put_full(&mut w, state);
+        put_full(&mut w, self.columns, state);
         *out = w.bytes;
     }
 
     fn decode_full(&mut self, bytes: &[u8]) -> Result<Arc<State>, timeline::CodecError> {
         let mut r = Reader::new(bytes);
-        let state = take_full(&mut r).map_err(codec_error)?;
+        let state = take_full(&mut r, self.columns).map_err(codec_error)?;
         if r.is_done() { Ok(Arc::new(state)) } else { Err(timeline::CodecError("dataset state has trailing bytes")) }
     }
 
@@ -408,14 +463,14 @@ impl timeline::Codec for StateCodec {
             Some(delta) => delta.encode(&mut w),
             None => {
                 w.u8(RESET);
-                put_full(&mut w, new);
+                put_full(&mut w, self.columns, new);
             }
         }
         *out = w.bytes;
     }
 
     fn apply_delta(&mut self, state: &mut Arc<State>, delta: &[u8]) -> Result<(), timeline::CodecError> {
-        apply(Arc::make_mut(state), delta).map_err(|_| timeline::CodecError("dataset state delta does not apply"))
+        apply(Arc::make_mut(state), self.columns, delta).map_err(|_| timeline::CodecError("dataset state delta does not apply"))
     }
 }
 
@@ -892,7 +947,7 @@ impl<K: Ord + Copy + Debug> Shown<K> {
             Some(start) => {
                 crate::fold::visit(self.ids.len());
                 w.u8(RESET);
-                put_full(&mut w, &self.state);
+                put_full(&mut w, &[], &self.state);
                 start != self.state
             }
             None => {
@@ -1066,7 +1121,7 @@ impl<K: Ord + Copy + Debug> Shown<K> {
         self.state = next;
         if let Some(w) = w {
             w.u8(RESET);
-            put_full(w, &self.state);
+            put_full(w, &[], &self.state);
         }
         changed
     }
@@ -1153,7 +1208,12 @@ impl<K: Ord + Copy + Debug + StateKey> Shown<K> {
             let (id, key, cells) = handover::read("table row", bytes, |r| Ok((K::take(r)?, RowKey::new(r.str()?), r.list(Cell::decode)?)))?;
             rows.push((id, handle, key, cells));
         }
-        let (columns, missing, population, next, fault) = header.ok_or_else(|| "the handed-over table holds no header".to_owned())?;
+        let (mut columns, missing, population, next, fault) = header.ok_or_else(|| "the handed-over table holds no header".to_owned())?;
+        for column in &mut columns {
+            if let Some(fresh) = self.state.table.columns().iter().find(|fresh| fresh.key == column.key) {
+                column.label = Arc::clone(&fresh.label);
+            }
+        }
         rows.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         let width = columns.len();
         let mut table = Table::new(columns);

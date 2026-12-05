@@ -433,10 +433,10 @@ fn dockyard_spending_adds_repairs_read_beside_and_says_when_they_are_not_baked()
 fn production_spending_stored_bytes_and_version_pins() {
     let campaign = campaign();
     for (dataset, params, version, digest) in [
-        (&spending::DATASET, vec![("scope", "military")], 4, "9928 bytes 0dae0691c4f7f148c285ef0b1af9056b6243a8640ef6aedbdcf8f641f3433705"),
-        (&spending::DATASET, vec![("scope", "dockyard-purposes")], 4, "7499 bytes efa065e0493572dc32841fc29e91ed598a9c53a7d6bd9270eecc724cd362a810"),
-        (&repairs::DATASET, vec![], 1, "7311 bytes cce4161ba648e1e5d3d5fad7f2fdbab3e3488051ffe8ea5894ae1efa4220a59f"),
-        (&construction::DATASET, vec![], 2, "7994 bytes 6ff93432d5cdf4b2bde24ced282db40420b5266b77c9e777ceb63ef4678f4abe"),
+        (&spending::DATASET, vec![("scope", "military")], 4, "9634 bytes d4af62f0acf4d5d157e7bad22616cd5443e3674ad9f652317774686625b0cfe6"),
+        (&spending::DATASET, vec![("scope", "dockyard-purposes")], 4, "7205 bytes ef5c4413477ff9468882bb6bb949ad8610fa003240aee6d5124315a9dfdcb246"),
+        (&repairs::DATASET, vec![], 1, "7402 bytes b2e8c261b91163f35d8324e4a847c76cec8a369c9dfda0f053aab4e6786137b9"),
+        (&construction::DATASET, vec![], 2, "7700 bytes 7c4a37d073a5e812110420c572d0b2b681c804a958520083c39d1af61d6e3751"),
     ] {
         let descriptor = dataset.descriptor;
         let instance = descriptor.instance(descriptor.params(params).unwrap());

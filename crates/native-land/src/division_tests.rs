@@ -232,7 +232,7 @@ fn templates_are_a_function_of_the_recording_and_pinned() {
     bake::testing::check_dataset(&campaign, registration, &instance, &[3, 10]).unwrap();
     bake::testing::check_dataset(&campaign, registration, &host_templates(), &[3, 10]).unwrap();
     bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[3, 10], 3, "10704 bytes 62bfac37e388743f0aeb0578cb71c957fbb0959fc4b1c14125472480ceba2bbf");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[3, 10], 3, "9157 bytes 3f621074ebec1f722f71e5a6b78eb5c3f3d5bf47edfbaed23880cadddc024559");
 }
 
 fn design_handle(id: u32) -> u64 {
@@ -535,8 +535,8 @@ fn the_division_equipment_widget_has_two_views_that_show_the_chosen_countrys_tab
 fn division_equipment_is_a_function_of_the_recording_and_pinned() {
     let campaign = equipment_campaign();
     for (dataset, version, digest) in [
-        (&crate::equipment::DATASET, 3, "16527 bytes ee83676d30882e86684eb9f708929a20b53675c0fc25f0a0676f5c7ea4262aa5"),
-        (&crate::template_equipment::DATASET, 2, "4002 bytes 3dfd6808f4d831c68c9bce992a23318723fb4dbf2fc07a06f2e045a15a198760"),
+        (&crate::equipment::DATASET, 3, "15680 bytes 0595b116215e5301feb04fc11b934c7007533ff9cf0cbf1be2a6446dbfeb8d23"),
+        (&crate::template_equipment::DATASET, 2, "3438 bytes 414622f1eee0434f43716c69466303b514d68357721396dfd5579144bd9ff53c"),
     ] {
         let registration = Registration::Chain(dataset);
         let instance = instance(dataset.descriptor);
@@ -717,5 +717,5 @@ fn the_training_queue_is_a_function_of_the_recording_and_pinned() {
     bake::carried::check_dataset(&campaign, registration, &instance, &[3, 10]).unwrap();
     bake::shapes::property(&campaign, registration, &instance, 16).unwrap();
     bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[3, 10], 5, "10220 bytes 9b6342203d3989ae5b7225940992166b94893cc2c2ae802f74af459787d4dd2c");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[3, 10], 5, "9149 bytes 46fbda610513ee4150b059e33bfa4a1f70f4eab54a986dfd2524e934d5b4dc7e");
 }

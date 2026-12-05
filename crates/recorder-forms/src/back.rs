@@ -1191,7 +1191,8 @@ impl Formed {
         let Carried::Table { .. } = &attrs.body else { return Err(damaged(name, "its attributes are a log")) };
         let attr_row = (0..).map_while(|at| attrs.body.row(at)).find(|(key, _)| *key == ATTR_KEY).ok_or_else(|| damaged(name, "no attributes row"))?.1;
         let columns: Vec<Column> = bytes_of(&attr_row[usize::from(ATTR_COLUMNS)]).ok_or_else(|| damaged(name, "no columns")).and_then(|bytes| cells::columns_of(bytes).map_err(|why| damaged(name, format!("{why:?}"))))?;
-        let columns = crate::named::labelled(name, columns, attr_row.get(usize::from(ATTR_LABELS)).and_then(bytes_of).unwrap_or_default(), facts).map_err(|why| damaged(name, why))?;
+        let mut columns = crate::named::labelled(name, columns, attr_row.get(usize::from(ATTR_LABELS)).and_then(bytes_of).unwrap_or_default(), facts).map_err(|why| damaged(name, why))?;
+        self.registration.descriptor().word(&mut columns);
         let missing = match &attr_row[usize::from(ATTR_MISSING)] {
             Cell::Missing(id) => Some(Arc::from(text(id.0).ok_or_else(|| damaged(name, "a refusal with no text"))?)),
             _ => None,

@@ -191,7 +191,7 @@ fn daily(campaign: &Campaign, dataset: &'static Dataset, instance: &Instance) ->
             let changed = folds[0].chain().take_day(&mut bytes);
             let state = held.get_or_insert_with(|| folds[0].chain().state());
             if changed && !first {
-                timeline::Codec::apply_delta(&mut StateCodec, state, &bytes).unwrap();
+                timeline::Codec::apply_delta(&mut StateCodec::of(dataset.descriptor), state, &bytes).unwrap();
             }
         }
         if let (Some(state), true) = (&held, day_end(campaign.span, hour)) {
@@ -269,7 +269,7 @@ pub(crate) fn job_units(cache: &Cache, campaign: &Campaign, units: &[(Registrati
         registered.push(*registration);
         folds.push(Folding::open(*registration, instance, &campaign.facts));
         if registration.chain() {
-            let mut lane = Lane::new(key(instance, chunk));
+            let mut lane = Lane::new(key(instance, chunk), StateCodec::of(instance.descriptor));
             lane.fold = Some(fold);
             lane.commit = commit;
             lanes.push(lane);
@@ -592,7 +592,7 @@ pub fn check_units(campaign: &Campaign, units: &[(Registration, Instance)], chun
     }
     for ((_, instance), states) in chains.iter().zip(&all) {
         for &chunk in &chunks {
-            let mut cursor = cache.open(&key(instance, chunk), chunk, StateCodec).unwrap().ok_or_else(|| format!("{instance} {}..{} is not stored", chunk.first(), chunk.last()))?;
+            let mut cursor = cache.open(&key(instance, chunk), chunk, StateCodec::of(instance.descriptor)).unwrap().ok_or_else(|| format!("{instance} {}..{} is not stored", chunk.first(), chunk.last()))?;
             cursor.verify_chain().map_err(|why| format!("{instance} {}..{}: the stored chain does not check: {why}", chunk.first(), chunk.last()))?;
             for hour in chunk.first()..=chunk.last() {
                 let position = cursor.seek(hour).unwrap();
@@ -658,7 +658,7 @@ pub fn check_units(campaign: &Campaign, units: &[(Registration, Instance)], chun
     Ok(())
 }
 
-struct Hashing(Rc<RefCell<(blake3::Hasher, u64)>>);
+struct Hashing(Rc<RefCell<(blake3::Hasher, u64)>>, StateCodec);
 
 impl Hashing {
     fn take(&self, kind: u8, bytes: &[u8]) {
@@ -674,21 +674,21 @@ impl timeline::Codec for Hashing {
     type State = Arc<State>;
 
     fn encode_full(&mut self, state: &Self::State, out: &mut Vec<u8>) {
-        StateCodec.encode_full(state, out);
+        self.1.encode_full(state, out);
     }
 
     fn decode_full(&mut self, bytes: &[u8]) -> Result<Self::State, timeline::CodecError> {
         self.take(0, bytes);
-        StateCodec.decode_full(bytes)
+        self.1.decode_full(bytes)
     }
 
     fn encode_delta(&mut self, base: &Self::State, new: &Self::State, out: &mut Vec<u8>) {
-        StateCodec.encode_delta(base, new, out);
+        self.1.encode_delta(base, new, out);
     }
 
     fn apply_delta(&mut self, state: &mut Self::State, delta: &[u8]) -> Result<(), timeline::CodecError> {
         self.take(1, delta);
-        StateCodec.apply_delta(state, delta)
+        self.1.apply_delta(state, delta)
     }
 }
 
@@ -703,14 +703,14 @@ pub fn stored_digest(campaign: &Campaign, registration: Registration, instance: 
     let held = Rc::new(RefCell::new((blake3::Hasher::new(), 0u64)));
     for &chunk in &chunks {
         if registration.chain() {
-            let mut cursor = cache.open(&key(instance, chunk), chunk, Hashing(Rc::clone(&held))).unwrap().expect("a stored chain");
+            let mut cursor = cache.open(&key(instance, chunk), chunk, Hashing(Rc::clone(&held), StateCodec::of(instance.descriptor))).unwrap().expect("a stored chain");
             cursor.verify_chain().unwrap();
         }
         if registration.streams().is_some() {
             for level in read_back(&cache, &stream_keys(instance, chunk), chunk) {
                 for (hour, bytes) in level {
-                    Hashing(Rc::clone(&held)).take(2, &hour.to_le_bytes());
-                    Hashing(Rc::clone(&held)).take(3, &bytes);
+                    Hashing(Rc::clone(&held), StateCodec::default()).take(2, &hour.to_le_bytes());
+                    Hashing(Rc::clone(&held), StateCodec::default()).take(3, &bytes);
                 }
             }
         }
@@ -777,7 +777,7 @@ pub fn states(campaign: &Campaign, registration: Registration, instance: &Instan
     }
     let mut out = BTreeMap::new();
     for &chunk in &chunks {
-        let mut cursor = cache.open(&key(instance, chunk), chunk, StateCodec).unwrap().expect("a stored chain");
+        let mut cursor = cache.open(&key(instance, chunk), chunk, StateCodec::of(instance.descriptor)).unwrap().expect("a stored chain");
         cursor.verify_chain().unwrap();
         for hour in chunk.first()..=chunk.last() {
             let position = if hour == chunk.first() { cursor.seek(hour) } else { cursor.step_to(hour) }.unwrap();

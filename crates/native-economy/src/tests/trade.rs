@@ -282,5 +282,5 @@ fn economy_trade_stored_bytes_and_version_pin() {
     let registration = Registration::Chain(&DATASET);
     let instance = TRADE.instance(TRADE.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[8, 17]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[8, 17], 1, "5990 bytes cc00813b12328582aa93dd993967255e202b86dd87a884923e42cf9c7b3b0460");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[8, 17], 1, "5700 bytes 3e19c34131f410cfad5b41f90557eb36df7d967e5ffdbc7c2d0c2db767d8e2a4");
 }

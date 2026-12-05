@@ -227,7 +227,7 @@ fn casualty_totals_are_keyed_by_slot_a_function_of_the_recording_and_pinned() {
     let ordinary = campaign(ORDINARY);
     bake::carried::check_dataset(&ordinary, registration, &defaults(registration), &CUTS).unwrap();
     bake::shapes::property(&ordinary, registration, &defaults(registration), 16).unwrap();
-    pinned(registration, 1, "32921 bytes 7ae73489681b761fb9dc18a873fe34a4a36cc387b1e77ce06edae97a7d79b112");
+    pinned(registration, 1, "32453 bytes 11686d3ab3e0ac2d84d350aac2229003a6dfe3c960d930c8fe42fa219723ce9e");
 }
 
 #[test]
@@ -266,7 +266,7 @@ fn casualty_pairs_are_a_running_total_a_function_of_the_recording_and_pinned() {
     let ordinary = campaign(ORDINARY);
     bake::carried::check_dataset(&ordinary, registration, &defaults(registration), &CUTS).unwrap();
     bake::shapes::property(&ordinary, registration, &defaults(registration), 16).unwrap();
-    pinned(registration, 1, "23923 bytes c12e12b3ed31de6af9c2550a8229d821aa8488a1ef4c00e764dec104eb786a1e");
+    pinned(registration, 1, "25190 bytes 5d9c7474e8a1c4776f74a8376ea7343ecc40b27eeb3e0c44157e94965abd653b");
 }
 
 #[test]

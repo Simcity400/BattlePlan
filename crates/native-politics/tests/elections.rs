@@ -299,6 +299,6 @@ fn politics_elections_stored_bytes_and_version_pin() {
         &instance,
         &[8, 17],
         2,
-        "6232 bytes 86268bdcc52110b5a48264a16a0cf9b6338165023e5f1237d4a564dd4a5b7142",
+        "6394 bytes fa1dc1da9f908562c30c59496438d2dcf1770f845508830465e6194a540121c2",
     );
 }

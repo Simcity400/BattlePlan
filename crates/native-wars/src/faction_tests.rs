@@ -339,7 +339,7 @@ fn faction_members_name_each_members_faction_hour_by_hour() {
 fn faction_members_are_keyed_by_slot_a_function_of_the_recording_and_pinned() {
     let registration = Registration::Chain(&crate::factions::DATASET);
     assert_eq!(stored(registration, Variant { ids: 8000 }), stored(registration, ORDINARY), "members are keyed by their slots, so other ids on the same slots store the same bytes");
-    pinned(registration, 2, "6241 bytes 3ade4239c3129d70a782942178f29157f6c251c9624e267d806792c7c1ec21e6");
+    pinned(registration, 2, "6038 bytes ac0f5d3f40aabc42808aa952382c5344769e9d880ef79e292f9c853667ffd6c2");
 }
 
 pub fn pool_row(faction: u64, rest: &str) -> String {
@@ -383,7 +383,7 @@ fn faction_pools_hold_each_factions_manpower_and_resources_hour_by_hour() {
 fn faction_pools_are_a_function_of_the_recording_and_pinned() {
     let registration = Registration::Chain(&crate::faction_pools::DATASET);
     assert_eq!(stored(registration, Variant { ids: 8000 }), stored(registration, ORDINARY), "contributors are named through their slots, so other ids on the same slots store the same bytes");
-    pinned(registration, 2, "15097 bytes 3ef86672b6679575ee6fce58c1c1905505d80046e0f6ce9c696416c18a78ddbf");
+    pinned(registration, 2, "14681 bytes f68a7c499d22f233021a3e4149e04802511bcb7d1ffaf411580cb95e7ad43be5");
 }
 
 pub fn members_side(hour: i32) -> Side {

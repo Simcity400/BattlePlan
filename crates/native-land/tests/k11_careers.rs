@@ -428,7 +428,7 @@ fn leader_choices_tracks_serving_and_retired_commanders_ranks_top_general_and_is
     bake::carried::check_dataset(&camp, reg, &inst, &CUTS).unwrap();
     bake::shapes::property(&camp, reg, &inst, 16).unwrap();
     bake::testing::check_dataset(&bake::testing::fixed_campaign(), reg, &inst, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&camp, reg, &inst, &CUTS, 1, "3692 bytes 6ccdcc6f3846332796518a6df53793e72ee6dd903d1568101e07072bd751f1b8");
+    bake::testing::assert_pin(&camp, reg, &inst, &CUTS, 1, "3292 bytes bbf7533f58505ab6c5c2eee93a7497f50f0040d3825fed35af77ec2ef372cdf3");
 }
 
 #[test]
@@ -464,7 +464,7 @@ fn leader_career_tracks_service_start_traits_dates_and_training_and_is_pinned() 
     bake::carried::check_dataset(&camp, reg, &inst, &CUTS).unwrap();
     bake::shapes::property(&camp, reg, &inst, 16).unwrap();
     bake::testing::check_dataset(&bake::testing::fixed_campaign(), reg, &inst, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&camp, reg, &inst, &CUTS, 1, "9777 bytes d5c04212727aaf0ba669b0b73abbbf8e1dee501a32080899975aa48237da85a8");
+    bake::testing::assert_pin(&camp, reg, &inst, &CUTS, 1, "9719 bytes 90160ef48969ded71ad24882c43f85b5f59dc3b77bd4a853c8a42d2ba7ed8a0d");
 }
 
 #[test]
@@ -485,7 +485,7 @@ fn leader_commands_and_names_track_command_spans_and_trait_milestones_and_are_pi
     bake::carried::check_dataset(&camp, names_reg, &names_inst, &CUTS).unwrap();
     bake::shapes::property(&camp, names_reg, &names_inst, 16).unwrap();
     bake::testing::check_dataset(&bake::testing::fixed_campaign(), names_reg, &names_inst, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&camp, names_reg, &names_inst, &CUTS, 1, "3296 bytes 63ef743ac598286f14ae71093d6050c8f29425ff4f7f903243d3717767de0671");
+    bake::testing::assert_pin(&camp, names_reg, &names_inst, &CUTS, 1, "3289 bytes 01a01091246bae9f76d9f1899836ea12587dd365bfb06bf3cbd4f9680f8624c0");
 }
 
 #[test]

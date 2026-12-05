@@ -138,11 +138,11 @@ fn stored(campaign: &Campaign, cache: &str, names: &[&str]) -> Vec<(String, i32,
         for chunk in dataset::chunks(campaign.opened.span) {
             let keys = dataset::unit_keys(&campaign.opened.recording, registration, &instance, chunk);
             if let Some(key) = &keys.chain {
-                let mut cursor = cache.open(key, chunk, dataset::StateCodec).unwrap().expect("a stored chain");
+                let mut cursor = cache.open(key, chunk, dataset::StateCodec::of(instance.descriptor)).unwrap().expect("a stored chain");
                 for hour in chunk.first()..=chunk.last() {
                     cursor.seek(hour).unwrap();
                     let mut bytes = Vec::new();
-                    timeline::Codec::encode_full(&mut dataset::StateCodec, cursor.state().unwrap(), &mut bytes);
+                    timeline::Codec::encode_full(&mut dataset::StateCodec::of(instance.descriptor), cursor.state().unwrap(), &mut bytes);
                     out.push((instance.to_string(), hour, bytes));
                 }
             }
