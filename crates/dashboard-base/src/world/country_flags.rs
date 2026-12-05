@@ -7,7 +7,7 @@ use dashboard_core::invalid;
 use content_reader_layers::content::diagnostics::Once as OnceLock;
 use content_reader_layers::{ResolveOptions, content::ResolvedContent};
 use content_reader_gui::flags::FlagSet;
-use crate::flags::{FlagCache, FlagFiles, FlagSearch, bounded, find_flag, flag_cells, resize, safe_flag_key};
+use crate::flags::{FlagCache, FlagFiles, FlagSearch, bounded, find_flag, flag_cells, safe_flag_key};
 use content_reader_image::Rgba8Image;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -798,7 +798,7 @@ impl FlagContext {
                     }
                 }
                 match search {
-                    FlagSearch::Found { asset, image, origin } => {
+                    FlagSearch::Found { asset, image, origin, .. } => {
                         if sets.first() == Some(&FlagSet::Medium)
                             && set == FlagSet::Normal
                             && reported_substitutions.insert(asset.clone())
@@ -868,7 +868,7 @@ impl FlagContext {
                 }
             };
             let (width, height) = bounded(image.width, image.height, MAX_FLAG_EDGE);
-            let image = resize(&image, width, height);
+            let image = content_reader_image::resample::resample(&image, width, height);
             let key = flag_key(&asset, &image.pixels);
             match dashboard_text::artwork::png_url(&image) {
                 Ok(png) => {

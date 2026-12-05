@@ -1,7 +1,7 @@
 use std::hash::Hash;
 use std::sync::Arc;
 
-use scene_marks::{ArtId, Color, Key, Point, Rect, RectStyle};
+use scene_marks::{ArtId, ArtSize, Color, Key, Point, Rect, RectStyle};
 use scene_style::TypeRole;
 
 use crate::ctx::{Ctx, baseline};
@@ -30,7 +30,11 @@ impl Art {
 }
 
 pub trait ArtAtlas {
-    fn sprite(&self, handle: &str) -> Option<ArtId>;
+    fn sprite(&self, handle: &str, size: ArtSize) -> Option<ArtId>;
+
+    fn shown(&self, handle: &str) -> bool {
+        self.sprite(handle, [1, 1]).is_some_and(|sprite| !self.placeholder(sprite))
+    }
 
     fn revision(&self) -> u64 {
         0
@@ -48,29 +52,37 @@ pub fn unshown(art: &Art, cx: &Ctx<'_>) -> Option<Arc<str>> {
     if let Some(why) = art.why_missing() {
         return Some(format!("{} ({why})", art.short).into());
     }
-    match cx.art.sprite(&art.handle) {
-        Some(sprite) if !cx.art.placeholder(sprite) => None,
-        _ => Some(art.short.clone()),
-    }
+    (!cx.art.shown(&art.handle)).then(|| art.short.clone())
+}
+
+pub fn pixels(rect: Rect) -> ArtSize {
+    [rect.width().round().max(1.0) as u32, rect.height().round().max(1.0) as u32]
+}
+
+pub fn snapped(rect: Rect) -> Rect {
+    let [width, height] = pixels(rect);
+    Rect::from_size(rect.x0.round(), rect.y0.round(), width as f32, height as f32)
 }
 
 pub struct NoArt;
 
 impl ArtAtlas for NoArt {
-    fn sprite(&self, _: &str) -> Option<ArtId> {
+    fn sprite(&self, _: &str, _: ArtSize) -> Option<ArtId> {
         None
     }
 }
 
 pub fn art<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, art: &Art, radius: f32, cx: &Ctx<'_>) {
     let edge = cx.hairline();
-    match cx.art.sprite(&art.handle).filter(|_| art.why_missing().is_none()) {
+    let size = pixels(rect);
+    let rect = snapped(rect);
+    match cx.art.sprite(&art.handle, size).filter(|_| art.why_missing().is_none()) {
         Some(sprite) => {
             out.b.art(key, rect, sprite, radius, Color::rgba(u8::MAX, u8::MAX, u8::MAX, u8::MAX));
         }
         None => {
             if art.why_missing().is_none() {
-                out.want_art(&art.handle);
+                out.want_art(&art.handle, size);
             }
             out.b.rect(key, rect, &RectStyle::fill(cx.ink(cx.styles.frame.art_band)).radius(radius));
             let label = cx.shape(&art.short, TypeRole::Micro, Some(rect.width()));

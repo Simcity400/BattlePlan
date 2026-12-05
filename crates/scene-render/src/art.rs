@@ -79,6 +79,8 @@ pub(crate) const MISSING_ART: u32 = 1 << 31;
 pub(crate) struct ArtAtlas {
     pub page: u32,
     pub layers: u32,
+    span: u32,
+    limit: u32,
     pub texture: wgpu::Texture,
     pub table: Vec<ArtGpu>,
     pub dirty: bool,
@@ -107,8 +109,30 @@ fn gpu(place: Place, width: u32, height: u32) -> ArtGpu {
 }
 
 impl ArtAtlas {
-    pub fn new(texture: wgpu::Texture, page: u32, layers: u32) -> Self {
-        ArtAtlas { page, layers, texture, table: Vec::new(), dirty: true, entries: Vec::new(), shelf: Shelf { x: 0, y: 0, row: 0, layer: 0 } }
+    pub fn new(texture: wgpu::Texture, page: u32, limit: u32) -> Self {
+        let layers = texture.depth_or_array_layers();
+        ArtAtlas { page, layers, span: layers, limit, texture, table: Vec::new(), dirty: true, entries: Vec::new(), shelf: Shelf { x: 0, y: 0, row: 0, layer: 0 } }
+    }
+
+    pub fn wanted_layers(&self) -> Option<u32> {
+        (self.span > self.layers).then_some(self.span)
+    }
+
+    pub fn grown(&mut self, queue: &wgpu::Queue, writes: &mut QueueWrites, texture: wgpu::Texture) {
+        self.texture = texture;
+        self.layers = self.texture.depth_or_array_layers();
+        for im in self.entries.iter().flatten().filter_map(|e| e.image.as_ref()) {
+            self.upload(queue, writes, im.place, im.padded_size(), &im.padded);
+        }
+    }
+
+    pub fn release(&mut self, id: u32) {
+        let i = id as usize;
+        if self.entries.get(i).is_some_and(Option::is_some) {
+            self.entries[i] = None;
+            self.table[i] = ArtGpu::default();
+            self.dirty = true;
+        }
     }
 
     pub fn known(&self, id: u32) -> bool {
@@ -128,6 +152,9 @@ impl ArtAtlas {
     }
 
     fn upload(&self, queue: &wgpu::Queue, writes: &mut QueueWrites, place: Place, (pw, ph): (u32, u32), padded: &[u8]) {
+        if place.layer >= self.layers {
+            return;
+        }
         queue.write_texture(
             wgpu::TexelCopyTextureInfo { texture: &self.texture, mip_level: 0, origin: wgpu::Origin3d { x: place.x, y: place.y, z: place.layer }, aspect: wgpu::TextureAspect::All },
             padded,
@@ -181,12 +208,16 @@ impl ArtAtlas {
         let size = (width + 2, height + 2);
         let same = self.entries.get(i).and_then(Option::as_ref).and_then(|e| e.image.as_ref()).filter(|im| (im.width, im.height) == (width, height)).map(|im| im.place);
         let mut shelf = self.shelf;
-        let place = match same.or_else(|| shelf.alloc(size, self.page, self.layers)) {
+        let place = match same.or_else(|| shelf.alloc(size, self.page, self.span)) {
             Some(p) => {
                 self.shelf = shelf;
                 p
             }
-            None => self.repack(queue, writes, id, size).ok_or(ArtError::AtlasFull)?,
+            None => {
+                let place = self.repack(queue, writes, id, size, self.span).or_else(|| self.repack(queue, writes, id, size, self.limit)).ok_or(ArtError::AtlasFull)?;
+                self.span = self.span.max(self.shelf.layer + 1);
+                place
+            }
         };
         self.upload(queue, writes, place, size, &padded);
         self.slot(i);
@@ -197,7 +228,7 @@ impl ArtAtlas {
         Ok(())
     }
 
-    fn repack(&mut self, queue: &wgpu::Queue, writes: &mut QueueWrites, id: u32, size: (u32, u32)) -> Option<Place> {
+    fn repack(&mut self, queue: &wgpu::Queue, writes: &mut QueueWrites, id: u32, size: (u32, u32), layers: u32) -> Option<Place> {
         let mut order: Vec<(u32, (u32, u32))> = self
             .entries
             .iter()
@@ -210,7 +241,7 @@ impl ArtAtlas {
         let mut shelf = Shelf { x: 0, y: 0, row: 0, layer: 0 };
         let mut places = Vec::with_capacity(order.len());
         for &(k, s) in &order {
-            places.push((k, shelf.alloc(s, self.page, self.layers)?));
+            places.push((k, shelf.alloc(s, self.page, layers)?));
         }
         self.shelf = shelf;
         let mut mine = None;

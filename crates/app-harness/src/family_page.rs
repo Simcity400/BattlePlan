@@ -252,7 +252,7 @@ pub fn subject(kind: Kind) -> Subject {
 pub struct Flags;
 
 impl ArtAtlas for Flags {
-    fn sprite(&self, handle: &str) -> Option<ArtId> {
+    fn sprite(&self, handle: &str, _: scene_marks::ArtSize) -> Option<ArtId> {
         handle.strip_prefix("flag:").and_then(|i| i.parse::<u32>().ok()).map(|i| ArtId(i + FLAG_BASE))
     }
 }

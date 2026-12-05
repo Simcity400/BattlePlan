@@ -594,7 +594,7 @@ impl<const D: u8> Family for Mutant<D> {
             out.area(4, Rect::new(20.0, 0.0, 30.0, 100.0));
         }
         if !Self::broken(l, Defect::LostRows) {
-            out.want_art(&std::sync::Arc::from("flag:mutant"));
+            out.want_art(&std::sync::Arc::from("flag:mutant"), [20, 13]);
         }
     }
 
@@ -835,7 +835,7 @@ fn declarations() -> Vec<(&'static str, Declare)> {
         ("stack", |out| {
             out.stack(Stack { axis: AxisKey(Key::of("y")), px: (100.0, 0.0), lane: (0.0, 100.0), gap: 2.0, opacity: 1.0, items: vec![StackItem { key: Key::of("label"), x: 5.0, anchor: Tween::new(3.0, 4.0), height: 10.0 }] });
         }),
-        ("want_art", |out| out.want_art(&Arc::from("flag:1"))),
+        ("want_art", |out| out.want_art(&Arc::from("flag:1"), [20, 13])),
         ("wake_after", |out| out.wake_after(250)),
         ("clock", |out| out.clock(7)),
     ]
@@ -1387,7 +1387,7 @@ fn a_dropped_group_leaves_no_declaration_behind() {
     out.b.rect(scene_marks::Key::of("bar"), Rect::new(0.0, 0.0, 4.0, 4.0), &fill);
     out.group(scene_marks::Key::of("g"), scene_marks::Stamp::fresh(), |out| {
         out.moving(Moving { key: row, x: 20.0, y: 0.0, offset: 0.0, glide: false, axis: None, opacity: 1.0 });
-        out.want_art(&std::sync::Arc::from("flag:dropped"));
+        out.want_art(&std::sync::Arc::from("flag:dropped"), [20, 13]);
         out.axis(Axis { key: axis, span: 200.0, target: 500.0, data: Tween::from(400.0) });
         out.b.rect(scene_marks::Key::of("bar"), Rect::new(0.0, 0.0, 4.0, 4.0), &fill);
     });
@@ -1407,10 +1407,10 @@ fn a_duplicate_group_key_neither_replaces_nor_relands_the_first_capture() {
     let mut scene = Scene::new();
     for step in 0..3 {
         out.begin();
-        out.group(scene_marks::Key::of("g"), stamp, |out| out.want_art(&std::sync::Arc::from("flag:first")));
-        out.group(scene_marks::Key::of("g"), stamp, |out| out.want_art(&std::sync::Arc::from("flag:second")));
+        out.group(scene_marks::Key::of("g"), stamp, |out| out.want_art(&std::sync::Arc::from("flag:first"), [20, 13]));
+        out.group(scene_marks::Key::of("g"), stamp, |out| out.want_art(&std::sync::Arc::from("flag:second"), [20, 13]));
         scene.reconcile_from(&mut out.b, Fades::NONE);
-        let art: Vec<&str> = out.picture().wants.art.iter().map(|a| &**a).collect();
+        let art: Vec<&str> = out.picture().wants.art.iter().map(|(a, _)| &**a).collect();
         assert_eq!(art, vec!["flag:first"], "step {step}");
     }
 }

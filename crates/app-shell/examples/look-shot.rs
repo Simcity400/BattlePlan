@@ -102,7 +102,7 @@ pub(crate) const ICON: u32 = 9000;
 const FLAG_BASE: u32 = 9100;
 
 impl ArtAtlas for Atlas {
-    fn sprite(&self, handle: &str) -> Option<ArtId> {
+    fn sprite(&self, handle: &str, _: scene_marks::ArtSize) -> Option<ArtId> {
         if handle == "look:icon" {
             return Some(ArtId(ICON));
         }
@@ -228,7 +228,7 @@ pub(crate) fn egui_layer(gpu: &Gpu, size: (u32, u32), tokens: &Tokens, styles: &
         raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(1.0);
         let out = ctx.run_ui(raw, |ui| {
             let c = ui.ctx().clone();
-            tooltip(&c, &kit, egui::Id::new("look tooltip"), tip, anchor, &|art| shown.get(&*art.handle).map(egui::TextureHandle::id));
+            tooltip(&c, &kit, egui::Id::new("look tooltip"), tip, anchor, &|art, _| shown.get(&*art.handle).map(egui::TextureHandle::id));
         });
         textures.append(out.textures_delta);
         last = Some((ctx.tessellate(out.shapes, out.pixels_per_point), out.pixels_per_point));

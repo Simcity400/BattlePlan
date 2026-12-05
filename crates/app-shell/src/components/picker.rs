@@ -13,6 +13,7 @@ use crate::icons::{self, Icon};
 const WANTED_ART_KEY: &str = "battleplan picker wanted art";
 const FLAG_REASONS_KEY: &str = "battleplan picker flag reasons";
 const COUNTRIES_STATUS_KEY: &str = "battleplan picker countries status";
+const HEADER_FLAG_KEY: &str = "battleplan header flag size";
 
 #[derive(Clone, Copy, Debug)]
 pub enum FlagLook<'a> {
@@ -93,7 +94,7 @@ struct PickerSession {
 #[derive(Clone, Debug, Default)]
 struct WantedArt {
     frame: u64,
-    handles: Vec<Arc<str>>,
+    handles: Vec<(Arc<str>, scene_marks::ArtSize)>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -102,8 +103,9 @@ struct CountriesStatus {
     error: Option<String>,
 }
 
-pub fn record_wanted_art(ctx: &egui::Context, handles: impl IntoIterator<Item = Arc<str>>) {
+pub fn record_wanted_art(ctx: &egui::Context, handles: impl IntoIterator<Item = Arc<str>>, size: Vec2) {
     let frame = ctx.cumulative_frame_nr();
+    let size = kit_ui::pixels(size, ctx.pixels_per_point());
     ctx.data_mut(|data| {
         let mut held = data.get_temp::<WantedArt>(Id::new(WANTED_ART_KEY)).unwrap_or_default();
         if held.frame != frame {
@@ -111,15 +113,19 @@ pub fn record_wanted_art(ctx: &egui::Context, handles: impl IntoIterator<Item = 
             held.frame = frame;
         }
         for handle in handles {
-            if !held.handles.contains(&handle) {
-                held.handles.push(handle);
+            if !held.handles.iter().any(|(held, at)| *held == handle && *at == size) {
+                held.handles.push((handle, size));
             }
         }
         data.insert_temp(Id::new(WANTED_ART_KEY), held);
     });
 }
 
-pub fn wanted_art(ctx: &egui::Context) -> Vec<Arc<str>> {
+pub fn header_flag_size(ctx: &egui::Context, kit: &Kit) -> Vec2 {
+    ctx.data(|data| data.get_temp::<Vec2>(Id::new(HEADER_FLAG_KEY))).unwrap_or(Vec2::new(kit.c.header_flag_width, kit.c.header_flag_height))
+}
+
+pub fn wanted_art(ctx: &egui::Context) -> Vec<(Arc<str>, scene_marks::ArtSize)> {
     let frame = ctx.cumulative_frame_nr();
     ctx.data(|data| {
         data.get_temp::<WantedArt>(Id::new(WANTED_ART_KEY))
@@ -145,9 +151,9 @@ pub fn countries_status(ctx: &egui::Context) -> (bool, Option<String>) {
     ctx.data(|data| data.get_temp::<CountriesStatus>(Id::new(COUNTRIES_STATUS_KEY)).map_or((false, None), |status| (status.pending, status.error)))
 }
 
-pub fn resolve_flag<'a>(ctx: &egui::Context, art: Option<&Arc<str>>, tag: &'a str, flags: &BTreeMap<Arc<str>, egui::TextureId>, reason_buf: &'a mut Option<String>) -> FlagLook<'a> {
+pub fn resolve_flag<'a>(ctx: &egui::Context, art: Option<&Arc<str>>, tag: &'a str, flags: &kit_ui::ArtTextures, size: Vec2, reason_buf: &'a mut Option<String>) -> FlagLook<'a> {
     match art {
-        Some(handle) => match flags.get(handle) {
+        Some(handle) => match flags.get(&kit_ui::art_key(handle, size, ctx.pixels_per_point())) {
             Some(&texture) => FlagLook::Loaded(texture),
             None => {
                 *reason_buf = flag_reason(ctx, handle);
@@ -241,6 +247,9 @@ pub fn header_trigger(ui: &mut Ui, kit: &Kit, trigger: HeaderTrigger<'_>) -> Res
     } else {
         Vec2::new(c.header_flag_width, c.header_flag_height)
     };
+    if trigger.flag.is_some() {
+        ui.ctx().data_mut(|data| data.insert_temp(Id::new(HEADER_FLAG_KEY), flag_size));
+    }
     let show_text = !(compact && full_bar);
     let show_chevron = show_text && !trigger.disabled;
     let height = if full_bar {
@@ -454,7 +463,7 @@ fn search_field(ui: &mut Ui, kit: &Kit, query: &mut String, placeholder: &str, l
     (response, cleared)
 }
 
-fn picker_row(ui: &mut Ui, kit: &Kit, picker_id: Id, entry: &PickerEntry<'_>, flags: &BTreeMap<Arc<str>, egui::TextureId>, active: bool, sole: bool) -> Response {
+fn picker_row(ui: &mut Ui, kit: &Kit, picker_id: Id, entry: &PickerEntry<'_>, flags: &kit_ui::ArtTextures, active: bool, sole: bool) -> Response {
     let c = &kit.c;
     let width = ui.available_width().max(c.popover_min_size);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, c.picker_row_height), Sense::hover());
@@ -491,7 +500,7 @@ fn picker_row(ui: &mut Ui, kit: &Kit, picker_id: Id, entry: &PickerEntry<'_>, fl
     if show_flag {
         let flag_rect = Rect::from_min_size(egui::pos2(left, rect.center().y - f32::midpoint(flag_size.y, 0.0)), flag_size);
         let mut reason_buf = None;
-        let look = resolve_flag(ui.ctx(), entry.art, entry.tag.unwrap_or(""), flags, &mut reason_buf);
+        let look = resolve_flag(ui.ctx(), entry.art, entry.tag.unwrap_or(""), flags, flag_size, &mut reason_buf);
         flag_tile(ui, kit, flag_rect, Kit::corner(c.flag_radius), look, false);
         left = flag_rect.right() + c.picker_row_gap;
     } else if let Some(icon) = entry.leading_icon {
@@ -548,7 +557,7 @@ fn picker_row(ui: &mut Ui, kit: &Kit, picker_id: Id, entry: &PickerEntry<'_>, fl
     }
 }
 
-pub fn picker(ui: &mut Ui, kit: &Kit, scope: &mut PopoverScope, config: PickerConfig<'_>, entries: &[PickerEntry<'_>], flags: &BTreeMap<Arc<str>, egui::TextureId>) -> Option<PickerAction> {
+pub fn picker(ui: &mut Ui, kit: &Kit, scope: &mut PopoverScope, config: PickerConfig<'_>, entries: &[PickerEntry<'_>], flags: &kit_ui::ArtTextures) -> Option<PickerAction> {
     let c = &kit.c;
     let row_height = c.picker_row_height;
     let frame_nr = ui.ctx().cumulative_frame_nr();
@@ -696,7 +705,7 @@ pub fn picker(ui: &mut Ui, kit: &Kit, scope: &mut PopoverScope, config: PickerCo
             ui.spacing_mut().item_spacing.y = 0.0;
             let overscan_start = range.start.saturating_sub(overscan);
             let overscan_end = (range.end + overscan).min(filtered.len());
-            record_wanted_art(ui.ctx(), filtered[overscan_start..overscan_end].iter().filter_map(|entry| entry.art.cloned()));
+            record_wanted_art(ui.ctx(), filtered[overscan_start..overscan_end].iter().filter_map(|entry| entry.art.cloned()), Vec2::new(c.picker_row_flag_width, c.picker_row_flag_height));
             for idx in range {
                 let entry = filtered[idx];
                 let is_active = state.list_focused && state.active == Some(idx);
@@ -714,11 +723,11 @@ pub fn picker(ui: &mut Ui, kit: &Kit, scope: &mut PopoverScope, config: PickerCo
     picked
 }
 
-pub fn chosen_list(ui: &mut Ui, kit: &Kit, salt: Id, chosen: &[ChosenCountry<'_>], flags: &BTreeMap<Arc<str>, egui::TextureId>) -> Option<String> {
+pub fn chosen_list(ui: &mut Ui, kit: &Kit, salt: Id, chosen: &[ChosenCountry<'_>], flags: &kit_ui::ArtTextures) -> Option<String> {
     if chosen.is_empty() {
         return None;
     }
-    record_wanted_art(ui.ctx(), chosen.iter().filter_map(|item| item.art.cloned()));
+    record_wanted_art(ui.ctx(), chosen.iter().filter_map(|item| item.art.cloned()), Vec2::new(kit.c.picker_chosen_flag_width, kit.c.picker_chosen_flag_height));
     let mut removed = None;
     ui.spacing_mut().item_spacing.y = kit.c.menu_item_gap;
     for item in chosen {
@@ -729,7 +738,7 @@ pub fn chosen_list(ui: &mut Ui, kit: &Kit, salt: Id, chosen: &[ChosenCountry<'_>
     removed
 }
 
-fn chosen_row(ui: &mut Ui, kit: &Kit, salt: Id, item: &ChosenCountry<'_>, flags: &BTreeMap<Arc<str>, egui::TextureId>) -> bool {
+fn chosen_row(ui: &mut Ui, kit: &Kit, salt: Id, item: &ChosenCountry<'_>, flags: &kit_ui::ArtTextures) -> bool {
     let c = &kit.c;
     let width = ui.available_width().max(c.popover_min_size);
     let (rect, row_resp) = ui.allocate_exact_size(Vec2::new(width, c.picker_chosen_row_height), Sense::hover());
@@ -741,7 +750,7 @@ fn chosen_row(ui: &mut Ui, kit: &Kit, salt: Id, item: &ChosenCountry<'_>, flags:
     let flag_rect = Rect::from_min_size(egui::pos2(rect.left() + c.picker_chosen_pad_x, rect.center().y - f32::midpoint(flag_size.y, 0.0)), flag_size);
     let mut reason_buf = None;
     let look = if item.present {
-        resolve_flag(ui.ctx(), item.art, item.tag, flags, &mut reason_buf)
+        resolve_flag(ui.ctx(), item.art, item.tag, flags, flag_size, &mut reason_buf)
     } else {
         FlagLook::Missing { tag: item.tag, reason: item.subtitle }
     };
@@ -1091,6 +1100,8 @@ mod tests {
         let out = run_frame(raw);
         let wanted = wanted_art(&ctx);
         assert!(!wanted.is_empty() && wanted.len() < 40, "virtual list requests only visible+overscan flags, got {}", wanted.len());
+        let row = kit_ui::pixels(Vec2::new(kit.c.picker_row_flag_width, kit.c.picker_row_flag_height), ctx.pixels_per_point());
+        assert!(wanted.iter().all(|(_, size)| *size == row), "each flag is asked for at its row's device size: {wanted:?}");
         let mut saw_not_recorded = false;
         let mut saw_hatch = false;
         fn scan(shape: &Shape, saw_not_recorded: &mut bool, saw_hatch: &mut bool, hatch_col: Color32) {

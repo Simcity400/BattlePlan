@@ -498,7 +498,7 @@ fn flags_and_art_ask_for_themselves_and_draw_the_named_placeholder() {
     let kit = Kit::new();
     let m = five();
     let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 400.0));
-    assert!(d.picture.wants.art.iter().any(|a| &**a == "flag:GER"));
+    assert!(d.picture.wants.art.iter().any(|(a, _)| &**a == "flag:GER"));
 }
 
 #[test]

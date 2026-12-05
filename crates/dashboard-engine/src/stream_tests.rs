@@ -1385,7 +1385,7 @@ fn a_chart_and_a_timeline_whose_lines_are_countries_ask_for_those_countries_flag
         drive(&mut page, &mut store, &kit, &clock);
     }
     let wants = |widget: usize| -> Vec<String> {
-        page.hosted(widget).wants().iter().map(ToString::to_string).collect()
+        page.hosted(widget).wants().iter().map(|(handle, _)| handle.to_string()).collect()
     };
     assert_eq!((page.hosted(0).body(), page.hosted(1).body()), (&Body::Picture, &Body::Picture));
     let chart_flags = wants(0);

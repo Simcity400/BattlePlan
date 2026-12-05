@@ -1,6 +1,4 @@
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use app_state::app::{App, AppEvent};
 use app_state::library::{EditsEvent, Finished, Flags, Job, Task};
@@ -164,7 +162,7 @@ pub fn rename_field(ui: &mut Ui, kit: &Kit, acts: &mut Vec<Act>) {
     ctx.data_mut(|data| data.insert_temp(rename_id(), renaming));
 }
 
-pub fn menus(ctx: &egui::Context, kit: &Kit, app: &App, countries: &[crate::header::Country], flags: &BTreeMap<Arc<str>, egui::TextureId>, acts: &mut Vec<Act>) {
+pub fn menus(ctx: &egui::Context, kit: &Kit, app: &App, countries: &[crate::header::Country], flags: &crate::components::ArtTextures, acts: &mut Vec<Act>) {
     if kit_ui::popover_is_open(ctx, menu_id())
         && let Some((row, anchor)) = ctx.data(|data| data.get_temp::<(Row, egui::Rect)>(menu_id()))
     {
@@ -198,7 +196,7 @@ pub fn menus(ctx: &egui::Context, kit: &Kit, app: &App, countries: &[crate::head
     }
 }
 
-fn flag_picker(ctx: &egui::Context, kit: &Kit, chosen: Option<&str>, anchor: AnchorRect, countries: &[crate::header::Country], flags: &BTreeMap<Arc<str>, egui::TextureId>, choose: &mut dyn FnMut(String)) {
+fn flag_picker(ctx: &egui::Context, kit: &Kit, chosen: Option<&str>, anchor: AnchorRect, countries: &[crate::header::Country], flags: &crate::components::ArtTextures, choose: &mut dyn FnMut(String)) {
     use crate::components::picker::{self, PickerAction, PickerConfig};
     let id = flag_popover_id();
     let entries: Vec<_> = countries.iter().map(|country| picker::country_entry(country, chosen == Some(country.tag.as_str()))).collect();
