@@ -23,55 +23,7 @@ pub struct Railway {
     pub cooldown: Option<i32>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RailwayAdjacency {
-    neighbors: Vec<Vec<u32>>,
-}
-
-impl RailwayAdjacency {
-    pub fn read(layers: &content_reader_layers::ResolvedLayers) -> io::Result<Self> {
-        let files = content_reader_key_names::terrain::read_default_map(layers)?;
-        let definitions = layers.read(&files.file("definitions")?)?;
-        let bitmap = layers.read(&files.file("provinces")?)?;
-        let authored = content_reader_map::movement::adjacency::read_authored(layers, &files)?;
-        Self::parse(&definitions, &bitmap, authored.as_deref())
-    }
-
-    pub fn parse(definitions: &[u8], bitmap: &[u8], authored: Option<&[u8]>) -> io::Result<Self> {
-        let mut definitions = content_reader_map::map::read_definitions(definitions)?;
-        let image = content_reader_map::map::decode_provinces_bmp(bitmap, &mut definitions)?;
-        Self::derive(
-            &image,
-            definitions.provinces.len(),
-            authored.unwrap_or_default(),
-        )
-    }
-
-    pub fn neighbors(&self, province: u32) -> Option<&[u32]> {
-        (province != 0)
-            .then(|| self.neighbors.get(province as usize).map(Vec::as_slice))
-            .flatten()
-    }
-
-    fn derive(
-        image: &content_reader_map::map::ProvinceImage,
-        count: usize,
-        authored: &[u8],
-    ) -> io::Result<Self> {
-        use content_reader_map::movement::adjacency;
-        let width = image.width as usize;
-        let ids: Vec<u32> = image
-            .province_ids
-            .chunks(width.max(1))
-            .rev()
-            .flatten()
-            .copied()
-            .collect();
-        let mut neighbors = adjacency::raster(width, image.height as usize, &ids, count)?;
-        adjacency::append_authored(&mut neighbors, &mut Default::default(), authored)?;
-        Ok(Self { neighbors })
-    }
-}
+pub use content_reader_save_core::RailwayAdjacency;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TheatreCountry {

@@ -11,7 +11,7 @@ doctest = false
 
 [dependencies]
 content-reader-defines.workspace = true
-content-reader-key-names.workspace = true
+content-reader-save-core.workspace = true
 content-reader-layers.workspace = true
 content-reader-map.workspace = true
 content-reader-parser.workspace = true
