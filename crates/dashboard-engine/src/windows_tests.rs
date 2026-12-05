@@ -343,3 +343,45 @@ fn a_recent_window_played_across_the_campaign_keeps_the_buckets_of_its_window_no
     assert_eq!(early.buckets, late.buckets, "a recent window keeps its width");
     assert!(late.kept <= early.kept + usize::try_from(late.buckets).unwrap() * lines, "after {} hours more played the recent chart keeps {} cells against {}: what it keeps does not grow with the hours played", hours[hours.len() - 1] - hours[steps.len() / 4], late.kept, early.kept);
 }
+
+#[test]
+fn a_step_that_does_not_fit_the_frame_is_projected_off_it_and_one_that_fits_is_made_in_it() {
+    type Queue = Arc<std::sync::Mutex<Vec<Box<dyn FnOnce() + Send>>>>;
+    let tokens = scene_style::Tokens::resolve(scene_style::Theme::built_in(scene_style::Mode::Dark), scene_style::Scale::ONE);
+    let styles = scene_style::FamilyStyles::at(scene_style::Scale::ONE);
+    let text = widget_core::testing::MonoMeasure { em: 0.55 };
+    let cx = widget_core::Ctx::new(&tokens, &styles, &text, 0);
+    let live = Live::new(Arc::new(Held1(air_forces())), catalogue::dataset, catalogue::recorded_series);
+    let view = &AIR_FORCE_LINES;
+    let placement = crate::page::Placement { key: 0, view, options: view.options(Vec::new()).unwrap(), rect: scene_marks::Rect::new(0.0, 0.0, 160.0, 300.0) };
+    let mut page = crate::page::Page::new(vec![placement], Span::new(0, HOURS - 1).unwrap()).unwrap();
+    let queue: Queue = Arc::default();
+    let held = Arc::clone(&queue);
+    page.set_spawn(Some(Arc::new(move |job| held.lock().unwrap().push(job))));
+    let run_all = |queue: &Queue| {
+        let jobs: Vec<_> = std::mem::take(&mut *queue.lock().unwrap());
+        let ran = jobs.len();
+        jobs.into_iter().for_each(|job| job());
+        ran
+    };
+    let mut generation = 0;
+    let mut show = |page: &mut crate::page::Page, hour: i32| {
+        generation += 1;
+        let at = crate::cadence::Clock { position: f64::from(hour), speed: 0.0, frame_rate: 60.0, playing: false, generation };
+        let asks: Vec<(dataset::Instance, Request)> = page.requests(&at).into_iter().map(|request| (page.engine().instance(request.source).clone(), request)).collect();
+        for delivery in live.deliver(&asks, &page.wanted()) {
+            page.deliver(delivery);
+        }
+        page.update(&cx, &at, 1.0 / 60.0, scene_marks::Fades::NONE, |_, _| {});
+        page.panel_of::<widget_time_chart::TimeChart>(0).and_then(|panel| panel.model()).map(|model| model.hour())
+    };
+    show(&mut page, 1_005);
+    assert_eq!(run_all(&queue), 1, "the first picture is projected off the frame thread");
+    assert_eq!(show(&mut page, 1_005), Some(1_005));
+    assert_eq!((show(&mut page, 1_006), run_all(&queue)), (Some(1_006), 0), "a step that fits what the frame has left is made in the frame");
+    page.set_budget(0);
+    assert_eq!(show(&mut page, 1_007), Some(1_006), "a step that does not fit the frame leaves it, and the picture stays while it is made");
+    assert_eq!(run_all(&queue), 1, "it is projected once, off the frame thread, so the frame never waits for it");
+    page.set_budget(u64::MAX);
+    assert_eq!(show(&mut page, 1_007), Some(1_007), "and is shown once it lands");
+}
