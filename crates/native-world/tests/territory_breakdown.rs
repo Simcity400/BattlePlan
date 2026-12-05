@@ -203,7 +203,7 @@ fn territory_regions_splits_world_by_country_and_strategic_region_reconciles_unr
     assert_eq!(name(h0, "world/KAA#0/10"), TextValue::Known(Text::new("Zeqq Northern Reach").unwrap()));
     assert_eq!(value(h0, "world/KBB#1"), &Value::known(Fixed::integer(1)), "1/3 + 2/3 = 1 exact state");
     assert!(matches!(value(h0, "world/KBB#1/10"), Value::Partial { value, bound: Bound::Partial, .. } if *value == Fixed::from_i64(333_333, 6).unwrap()), "1/3 state is rounded to 6 decimals as partial");
-    assert!(matches!(name(h0, "world/KBB#1/12"), TextValue::Partial { text, .. } if text.as_str() == "Region 12"), "unlocalised region is partial with its reason");
+    assert_eq!(name(h0, "world/KBB#1/12"), TextValue::Known(Text::new("zq_region_unlocalised").unwrap()), "unlocalised region shows its raw key, as the game shows it");
     assert!(matches!(name(h0, "world/KCC#2/99"), TextValue::Partial { text, reason, .. } if text.as_str() == "Region 99" && reason.as_str().contains("absent")), "unknown region is partial with its reason");
     assert_eq!(value(h0, "world/~unheld"), &Value::known(Fixed::from_i64(15, 1).unwrap()));
     assert_eq!(value(h0, "world/~unheld/11"), &Value::known(Fixed::from_i64(15, 1).unwrap()));

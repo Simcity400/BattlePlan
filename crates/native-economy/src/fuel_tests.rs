@@ -81,7 +81,7 @@ fn fuel_branches_hold_each_branchs_received_share_and_consumers_their_figures() 
     let keys: Vec<&str> = h0.table.rows().iter().map(|r| r.key.as_str()).collect();
     assert_eq!(keys, ["0/0", "0/1", "0/2", "0/4", "1/0", "branch#0", "branch#1", "branch#2", "branch#4"]);
     assert_eq!(cell(h0, "branch#0", "name"), &known("Zeqq land arm"));
-    assert!(!matches!(cell(h0, "branch#2", "name"), Cell::Text(TextValue::Known(_))), "a branch the localisation does not name is not given a name");
+    assert_eq!(cell(h0, "branch#2", "name"), &known("TOPBAR_NAVY"), "a branch the localisation does not name falls back to its raw key");
     assert!(says(cell(h0, "branch#4", "name"), BEYOND));
     assert_eq!(cell(h0, "0/0", REQUESTED), &value(1_000_000, 5));
     assert_eq!(cell(h0, "0/0", RECEIVED), &value(800_000, 5));
@@ -118,7 +118,7 @@ fn fuel_by_branch_bars_set_each_branchs_receipt_against_its_request() {
     let chosen = BARS_VIEW.options([("country".to_owned(), views::OptionValue::Country(Some(Arc::from("KRR")))), ("fuelDecimals".to_owned(), views::OptionValue::Count(Some(3)))]).unwrap();
     let three = program(&chosen, h0, &h0.population, &beside, 0).unwrap();
     assert_eq!(three.spec.0.axis_format, widget_core::Format::Number(widget_core::NumberFormat::new(3)), "Fuel decimals sets the places fuel is printed to");
-    assert_eq!(three.rows.cell(three.rows.position(&RowKey::from("0")).unwrap(), three.rows.column(bars_col::VALUE).unwrap()), &value(800_000, 5), "never the amount");
+    assert_eq!(three.rows.cell(three.rows.position(&RowKey::from(format!("{slot}/0").as_str())).unwrap(), three.rows.column(bars_col::VALUE).unwrap()), &value(800_000, 5), "never the amount");
 
     let none = program(&country(&BARS_VIEW, Some("PQQ")), h0, &h0.population, &beside, 0).unwrap();
     assert_eq!(none.rows.len(), 0);

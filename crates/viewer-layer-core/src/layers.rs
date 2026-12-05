@@ -473,7 +473,7 @@ pub enum Published {
 
 pub struct Fed<P> {
     handed: Option<Hour>,
-    handed_step: Option<std::sync::Weak<Step>>,
+    handed_step: Option<u64>,
     applied: Option<Hour>,
     composed: Option<Hour>,
     early: VecDeque<(Option<Hour>, viewer_runtime::landed::Landed<P>)>,
@@ -502,12 +502,13 @@ impl<P> Fed<P> {
     pub fn hand<'a>(&mut self, steps: &'a [Arc<Step>]) -> Vec<&'a Arc<Step>> {
         let mut out = Vec::with_capacity(steps.len());
         for step in steps {
-            let dup = self.handed_step.as_ref().is_some_and(|prev| prev.ptr_eq(&Arc::downgrade(step)));
+            let id = step.delivery_id();
+            let dup = self.handed_step == Some(id);
             if step.first() > step.last() || (!dup && self.handed.is_none_or(|handed| step.last() >= handed)) {
                 if step.first() <= step.last() {
                     self.handed = Some(step.last());
                 }
-                self.handed_step = Some(Arc::downgrade(step));
+                self.handed_step = Some(id);
                 out.push(step);
             }
         }

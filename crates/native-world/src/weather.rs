@@ -652,7 +652,7 @@ mod tests {
         assert_eq!(naval_model.lanes.rows().iter().map(|r| r.key.as_str().to_owned()).collect::<Vec<_>>(), [key(1, 10).to_string()], "only the chosen region, for the chosen modifier");
         assert_eq!(naval_model.lanes.cell(0, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Korval Highlands"));
         assert_eq!(tile_at(&naval_model, key(1, 10), 3), Some(Tile::Level(Value::known(Fixed::from_i64(-5_000, 3).unwrap()))));
-        bake::testing::assert_pin(&camp, reg, &inst, &[5, 11, 18], 1, "12099 bytes f7dd6b7c9699900b4dcd52e8bf722299d76f1281674ea135a015f9bb6c595826");
+        bake::testing::assert_pin(&camp, reg, &inst, &[5, 11, 18], 1, "11715 bytes 0cac7eb48c9485227f40f57851fa370c7279ff225ea7976ec52a184593639598");
     }
 
     #[test]

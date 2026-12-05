@@ -277,7 +277,7 @@ fn dockyard_production_and_factory_purposes_keep_their_own_designs() {
     let campaign = campaign();
     let naval = &scope(&campaign, "dockyards")[&2];
     assert_eq!(value(naval, "KRR#0/naval/t9/v1003"), &ic(700_000), "refits are left out of naval production");
-    assert!(matches!(name(naval, "KRR#0/naval/t9"), TextValue::NotRecorded(_)), "an unlocalised type is not recorded, never shown by its key");
+    assert_eq!(name(naval, "KRR#0/naval/t9"), TextValue::Known(Text::new("zq_hull_light").unwrap()), "an unlocalised type shows its key, as the game shows it");
     assert!(!keys(naval).iter().any(|k| k.contains("v1001") || k.contains("v1002")));
     let refitted = &states(&campaign, &spending::DATASET, &[("scope", "dockyards"), ("refits", "with")])[&2];
     assert_eq!(value(refitted, "KRR#0/naval/t9/v1003"), &ic(900_000), "counting refitted ships adds the refit lines to their design");

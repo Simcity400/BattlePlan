@@ -360,6 +360,7 @@ impl OnReader {
             let asked_rows = distinct.iter().zip(kept).map(|((registration, instance), kept)| Asked { registration: *registration, instance: (*instance).clone(), kept }).collect();
             Rows::plan(&mut pre, &mut batch, asked_rows, &self.facts, run, before.as_ref(), &reading)
         });
+        let hours_read = planned.as_ref().map_or(1, |plan| plan.hours().max(1));
         let mut work = Work::default();
         let planned = planned.map(|mut plan| {
             if !plan.has_seeds() {
@@ -378,7 +379,7 @@ impl OnReader {
         });
         let formed: Vec<(usize, Result<Formed, recording::Refusal>)> = forms.iter().map(|&(position, decl, registration)| (position, back::plan_form(&mut batch, &self.reader, &self.line, &reading, decl, registration, &asks[at[position]].instance))).collect();
         self.counting.batches.fetch_add(1, Ordering::Relaxed);
-        self.counting.hours_read.fetch_add(planned.as_ref().map_or(1, |plan| plan.as_ref().map_or(1, |plan| plan.hours().max(1))), Ordering::Relaxed);
+        self.counting.hours_read.fetch_add(hours_read, Ordering::Relaxed);
         let mut answers = batch.run(deadline);
         let assembled = planned.map(|plan| {
             guarded(|| {

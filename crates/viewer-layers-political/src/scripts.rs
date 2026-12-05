@@ -525,6 +525,7 @@ impl Scripts {
             (TableId::Politics, u64::MAX),
             (TableId::PoliticalParties, u64::MAX),
             (TableId::CountryAppearance, u64::MAX),
+            (TableId::CountryCommandPower, u64::MAX),
             (TableId::CountryCounterInputs, u64::MAX),
             (TableId::CountryStabilityInputs, u64::MAX),
             (TableId::FactionMembers, u64::MAX),

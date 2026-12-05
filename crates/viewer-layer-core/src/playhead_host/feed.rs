@@ -390,7 +390,7 @@ impl ReaderFeed {
     }
 
     fn has_deferred_budget(&self, scope: &Scope<'_>, deadline: Option<Instant>) -> bool {
-        !scope.deferred.is_empty() && self.clock.stride() <= 1 && self.deferred_cooldown == 0 && deadline.is_none_or(|until| Instant::now() + DEFERRED_MARGIN < until)
+        !scope.deferred.is_empty() && self.deferred_cooldown == 0 && deadline.is_none_or(|until| Instant::now() + DEFERRED_MARGIN < until)
     }
 
     #[expect(clippy::too_many_arguments, reason = "deferred catch-up updates the same frame step lists under the caller's deadline")]
@@ -411,6 +411,7 @@ impl ReaderFeed {
             }
             return;
         }
+        let stride = self.clock.stride();
         let cap = Instant::now() + DEFERRED_BUDGET;
         let deferred_deadline = Some(deadline.map_or(cap, |until| until.min(cap)));
         self.tables.lend(mirrors);
@@ -421,11 +422,16 @@ impl ReaderFeed {
                 steps.push(step);
                 reset.extend(extra_reset);
                 *behind = next_behind;
-                if scope.deferred.iter().any(|table| behind.contains(table)) {
+                if stride > 1 || scope.deferred.iter().any(|table| behind.contains(table)) {
                     self.deferred_cooldown = DEFERRED_COOLDOWN;
                 }
             }
-            Ok(Moved::Same) => *behind = self.tables.behind(),
+            Ok(Moved::Same) => {
+                *behind = self.tables.behind();
+                if stride > 1 {
+                    self.deferred_cooldown = DEFERRED_COOLDOWN;
+                }
+            }
             Ok(Moved::Whole { behind: next_behind }) => {
                 *behind = next_behind;
                 self.deferred_cooldown = DEFERRED_COOLDOWN;
@@ -436,6 +442,7 @@ impl ReaderFeed {
 
     fn fed(&mut self, head: Hour, applied: (Option<Hour>, u64), mirrors: &mut Arc<Mirrors>, notes: &mut dyn Notes, moving: Option<Moving<'_>>, scope: Option<Scope<'_>>) -> Result<Fed, String> {
         let (shown, epoch) = applied;
+        let deadline = (!self.blocking && !self.strict && shown.is_some()).then(|| Instant::now() + viewer_runtime::simulation_rate::interval());
         let (decided, held) = self.clock.state(Instant::now());
         let mut head = match held {
             Some(sought) if sought > head => return Ok(Fed::Nothing),
@@ -443,8 +450,7 @@ impl ReaderFeed {
             None => head,
         };
         let sought = held.is_some() || decided != epoch;
-        let deadline = (!self.blocking && !self.strict && !sought && shown.is_some()).then(|| Instant::now() + viewer_runtime::simulation_rate::interval());
-        let scope = scope.filter(|_| !self.blocking && !self.strict && shown.is_some());
+        let scope = scope.filter(|_| !sought && !self.blocking && !self.strict && shown.is_some());
         if sought {
             self.jump_target = Some(head);
             if let Some(ahead) = &self.ahead {
@@ -561,7 +567,7 @@ impl ReaderFeed {
         Ok(match moved {
             Moved::Same if sought => {
                 let behind = self.tables.behind();
-                let essential_behind = scope.as_ref().map_or(!behind.is_empty(), |scope| behind.iter().any(|table| scope.essential.contains(table)));
+                let essential_behind = !behind.is_empty();
                 let next_epoch = if essential_behind { epoch } else { self.clock.taken(decided, held) };
                 Fed::Took {
                     steps: vec![Arc::new(Step::made(next_epoch, head + 1, head, Vec::new(), Vec::new()))],
@@ -601,9 +607,7 @@ impl ReaderFeed {
                 let essential_behind = scope.as_ref().map_or(!behind.is_empty(), |scope| behind.iter().any(|table| scope.essential.contains(table)));
                 let same = shown == Some(head) && !sought;
                 let next_epoch = if same || essential_behind { epoch } else { self.clock.taken(decided, held) };
-                if !sought
-                    && let (Some(scope), Some(ahead)) = (scope.as_ref().filter(|_| !essential_behind), self.ahead.as_ref())
-                {
+                if let (Some(scope), Some(ahead)) = (scope.as_ref().filter(|_| !essential_behind), self.ahead.as_ref()) {
                     let essential_decl = self.essential_declared(scope.essential);
                     ahead.follow(self.tables.reader().revision(), self.tables.line().id, head, self.clock.stride(), &essential_decl, &moving_list);
                 }
@@ -635,9 +639,7 @@ impl ReaderFeed {
                     }
                 };
                 let mut steps = vec![step];
-                if !sought
-                    && let Some(scope) = scope.as_ref().filter(|_| !essential_behind)
-                {
+                if let Some(scope) = scope.as_ref().filter(|_| !essential_behind) {
                     if let Some(ahead) = self.ahead.as_ref() {
                         let essential_decl = self.essential_declared(scope.essential);
                         ahead.follow(self.tables.reader().revision(), self.tables.line().id, head, self.clock.stride(), &essential_decl, &moving_list);

@@ -332,6 +332,7 @@ impl HistoryOut {
                     presence.began = false;
                 }
             }
+            let mut closes: Vec<u64> = Vec::new();
             for &key in &said.absent {
                 if said.presented.contains_key(&key) {
                     continue;
@@ -340,8 +341,19 @@ impl HistoryOut {
                     if let Some(told) = &mut self.told {
                         told.open.entry(key).or_insert(Some(prev));
                     }
-                    self.out.push(&Record::Close { key });
+                    closes.push(key);
                 }
+            }
+            for (&key, &presence) in &said.presented {
+                if let Some(&prev) = self.before.open.get(&key)
+                    && !(!presence.began && presence.lane == prev.lane && presence.id == prev.id)
+                {
+                    closes.push(key);
+                }
+            }
+            closes.sort_unstable();
+            for key in closes {
+                self.out.push(&Record::Close { key });
             }
             if light_changed && let Some(record) = next_light.mark(&Arc::from("")) {
                 self.out.push(&record);
@@ -350,9 +362,6 @@ impl HistoryOut {
                 let prev = self.before.open.get(&key).copied();
                 let continues = matches!(prev, Some(carried) if !presence.began && presence.lane == carried.lane && presence.id == carried.id);
                 if !continues {
-                    if prev.is_some() {
-                        self.out.push(&Record::Close { key });
-                    }
                     self.out.push(&Record::Open { key, lane: presence.lane, id: presence.id, known: presence.began });
                 }
                 if let Some(told) = &mut self.told {

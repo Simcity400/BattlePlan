@@ -159,13 +159,13 @@ impl Cycles {
             }
             Timing::Background => {
                 let (urgent, stop) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
-                let (pace, spent, codec, budget, threads) = (Arc::clone(&self.pace), Arc::clone(&self.spent), self.codec, self.budget, self.threads);
+                let (pace, spent, codec, budget) = (Arc::clone(&self.pace), Arc::clone(&self.spent), self.codec, self.budget);
                 let (waiting, stopping) = (Arc::clone(&urgent), Arc::clone(&stop));
                 let thread = thread::Builder::new().name("recording compaction".to_owned()).spawn(move || {
                     pace.background();
                     let input = open_at_length(read, length)?;
                     let go_on = || !stopping.load(Ordering::Acquire) && pace.wait(&waiting) && !stopping.load(Ordering::Acquire);
-                    layout(&input, from, &Layout { codec, budget, threads, chains: CHAINS, pace: &go_on, spent: Some(&spent) })
+                    layout(&input, from, &Layout { codec, budget, threads: 1, chains: CHAINS, pace: &go_on, spent: Some(&spent) })
                 })?;
                 self.job = Some(Job { thread, urgent, stop });
                 self.unpublished = Some((writer.file().revision(), length));

@@ -841,13 +841,13 @@ impl Undo {
         self.hours.clear();
         self.ordinals.clear();
         self.states.clear();
-        self.words = Words::new(match &self.words {
-            Words::One(_) => Width::One,
-            Words::Two(_) => Width::Two,
-            Words::Four(_) => Width::Four,
-            Words::Eight(_) => Width::Eight,
-            Words::Var(_) => Width::Var,
-        });
+        match &mut self.words {
+            Words::One(v) => v.clear(),
+            Words::Two(v) => v.clear(),
+            Words::Four(v) => v.clear(),
+            Words::Eight(v) => v.clear(),
+            Words::Var(v) => v.clear(),
+        }
         self.heap.clear();
         self.reasons.clear();
         self.valid = true;
