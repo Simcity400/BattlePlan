@@ -2314,7 +2314,6 @@ impl Shell {
         let held_groups: BTreeMap<Role, crate::groups::Held> = grouped.iter().filter_map(|wanted| self.groups_of(*wanted).map(|held| (*wanted, held.clone()))).collect();
         let group_hours: Vec<Option<i32>> = placements.iter().map(|placement| self.group_hour(placement.reads, placement.time)).collect();
         let compared = self.compared_tracks(role);
-        let native = reader.native().is_some();
         let editing = crate::arrange::editing(&self.app).is_some();
         let shown = crate::dashboard::Shown {
             placements: &placements,
@@ -2330,7 +2329,6 @@ impl Shell {
             groups: &held_groups,
             group_hours,
             compared: compared.clone(),
-            native,
         };
         let followed = |placement: &app_state::layout::Placement| self.app.followed(self.app.role_for(placement.reads));
         if self.dashboard.holds(&shown, followed) {
@@ -2359,7 +2357,6 @@ impl Shell {
                 extent: branch.extent,
                 revision: self.revision,
                 compared,
-                native,
             };
             if let Err(why) = self.dashboard.show(content, &rects, area, arrangement.height * ppp, &mut self.renderer) {
                 self.post(About::Fact(DASHBOARD.into()), why, Dismissal::ByUser);
