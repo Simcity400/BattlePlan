@@ -478,7 +478,7 @@ pub(crate) const COLOUR_SOURCES: [[Source; 78]; 2] = [
         Source::Role { role: ColourRole::TextPrimary, alpha: Some(0.28) },
         Source::Role { role: ColourRole::TextPrimary, alpha: Some(0.5) },
         Source::Literal { srgb: Srgb8::new(235, 237, 241), alpha: 1.0, rule: Rule { keep: Keep::Hue(Anchor::Input(Input::Accent)), floor: Some(Floor { ratio: 12.0, on: FloorOn::Calm }), contrast: Some(Ends { soft: Colour::new(Srgb8::new(214, 219, 226), 1.0), strong: Colour::new(Srgb8::new(255, 255, 255), 1.0) }) } },
-        Source::Literal { srgb: Srgb8::new(167, 175, 187), alpha: 1.0, rule: Rule { keep: Keep::Hue(Anchor::Input(Input::Accent)), floor: Some(Floor { ratio: 6.0, on: FloorOn::Panels }), contrast: Some(Ends { soft: Colour::new(Srgb8::new(140, 148, 160), 1.0), strong: Colour::new(Srgb8::new(194, 202, 214), 1.0) }) } },
+        Source::Literal { srgb: Srgb8::new(196, 202, 211), alpha: 1.0, rule: Rule { keep: Keep::Hue(Anchor::Input(Input::Accent)), floor: Some(Floor { ratio: 6.0, on: FloorOn::Panels }), contrast: Some(Ends { soft: Colour::new(Srgb8::new(188, 194, 203), 1.0), strong: Colour::new(Srgb8::new(204, 210, 219), 1.0) }) } },
         Source::Literal { srgb: Srgb8::new(162, 174, 187), alpha: 1.0, rule: Rule { keep: Keep::Hue(Anchor::Input(Input::Accent)), floor: Some(Floor { ratio: 4.5, on: FloorOn::Panels }), contrast: Some(Ends { soft: Colour::new(Srgb8::new(86, 95, 107), 1.0), strong: Colour::new(Srgb8::new(160, 171, 183), 1.0) }) } },
         Source::Literal { srgb: Srgb8::new(17, 20, 26), alpha: 1.0, rule: Rule { keep: Keep::Hue(Anchor::Input(Input::Accent)), floor: Some(Floor { ratio: 4.5, on: FloorOn::Role(ColourRole::Accent) }), contrast: None } },
         Source::Input { input: Input::Accent, alpha: None },
