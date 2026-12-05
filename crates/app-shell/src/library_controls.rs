@@ -205,7 +205,7 @@ fn flag_picker(ctx: &egui::Context, kit: &Kit, chosen: Option<&str>, anchor: Anc
         .width(kit.c.header_picker_width)
         .padding(egui::Vec2::splat(kit.c.picker_pad))
         .opener(kit_ui::popover_opener(ctx, id));
-    let out = kit_ui::popover(ctx, kit, config, |ui, scope| {
+    let out = kit_ui::popover(ctx, kit, config, |ui, scope, kit| {
         kit_ui::group(ui, kit, CAMPAIGN_FLAG);
         let picked = picker::picker(
             ui,

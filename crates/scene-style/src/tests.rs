@@ -1127,6 +1127,25 @@ fn glass_follows_widget_surfaces_and_chrome_glass_the_app_s_own() {
 }
 
 #[test]
+fn floating_controls_draw_as_the_page_s_in_light_and_without_outlines_in_dark() {
+    let page = FamilyStyles::at(Scale::ONE).chrome;
+    let floating = page.floating();
+    let swapped = |c: &ChromeStyle| [c.button_band, c.tab_track_band, c.tab_selected_band, c.control_line, c.switch_band, c.switch_on_band, c.switch_line];
+    let custom = Theme::custom(ThemeInputs { accent: hex("#2f7d4f"), contrast: 90.0, ..ThemeInputs::reference(Mode::Light) }).expect("a green light theme derives");
+    for theme in [Theme::light(), &custom] {
+        let light = Tokens::resolve(theme, Scale::ONE);
+        for (on_page, on_menu) in swapped(&page).into_iter().zip(swapped(&floating)) {
+            assert_eq!(light.colour(on_menu), light.colour(on_page), "{on_menu:?} draws in a light menu as {on_page:?} draws on the page");
+        }
+    }
+    let dark = Tokens::resolve(Theme::dark(), Scale::ONE);
+    for line in [floating.control_line, floating.switch_line] {
+        assert_eq!(dark.colour(line).alpha, 0.0, "{line:?} draws no outline in a dark menu");
+    }
+    assert_eq!(dark.colour(floating.switch_on_band), dark.colour(ColourRole::LensTint), "a dark menu's switch is on in the accent tint");
+}
+
+#[test]
 fn a_flat_tint_changed_in_the_design_changes_what_chrome_glass_is_held_at() {
     let live = ModeDesign::live(Mode::Dark);
     let mut glass = GATE.glass;

@@ -1,6 +1,9 @@
 pub mod calendar;
 pub mod picker;
 
+use std::f32::consts::FRAC_PI_2;
+use std::sync::Arc;
+
 use egui::{Color32, CornerRadius, FontId, Margin, Response, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType};
 use scene_style::{ChromeStyle, ColourRole, FamilyStyles, RadiusRole, Tokens, TypeRole};
 use widget_core::{Art, TipValue, Tone, Tooltip};
@@ -366,7 +369,7 @@ pub fn overlay_plate(kit: &Kit, level: SurfaceLevel) -> egui::Frame {
     };
     egui::Frame::new()
         .fill(kit.ink(c.overlay_plate))
-        .stroke(Stroke::new(c.control_stroke, kit.ink(c.overlay_line)))
+        .stroke(Stroke::new(c.control_stroke, kit.ink(c.overlay_edge)))
         .corner_radius(radius)
         .shadow(shadow)
         .inner_margin(Kit::margin(pad_x, pad_y))
@@ -440,6 +443,10 @@ impl Kit {
         overlay_plate(self, SurfaceLevel::Overlay)
     }
 
+    pub fn floating(&self) -> Kit {
+        Kit { c: self.c.floating(), ..self.clone() }
+    }
+
     pub fn ground(&self) -> egui::Frame {
         egui::Frame::new().fill(self.ink(self.c.overlay_ground)).corner_radius(self.radius(self.c.overlay_radius))
     }
@@ -490,6 +497,51 @@ impl Kit {
 pub fn overlay<R>(ui: &mut Ui, kit: &Kit, frame: egui::Frame, add: impl FnOnce(&mut Ui) -> R) -> R {
     let ground = kit.ground().corner_radius(frame.corner_radius);
     ground.show(ui, |ui| frame.show(ui, add).inner).inner
+}
+
+pub fn floating<R>(ui: &mut Ui, kit: &Kit, frame: egui::Frame, add: impl FnOnce(&mut Ui, &Kit) -> R) -> R {
+    let on = kit.floating();
+    *ui.visuals_mut() = crate::style::visuals(&on.tokens, &on.c);
+    let shown = on.ground().corner_radius(frame.corner_radius).show(ui, |ui| frame.show(ui, |ui| add(ui, &on)).inner);
+    rim(ui.painter(), &on, shown.response.rect, frame.corner_radius);
+    shown.inner
+}
+
+pub fn menu_button<R>(ui: &mut Ui, kit: &Kit, title: RichText, add: impl FnOnce(&mut Ui, &Kit) -> R) -> egui::InnerResponse<Option<R>> {
+    let on = kit.floating();
+    ui.menu_button(title, |ui| {
+        *ui.visuals_mut() = crate::style::visuals(&on.tokens, &on.c);
+        let inner = add(ui, &on);
+        if let Some(rect) = ui.ctx().memory(|memory| memory.area_rect(ui.layer_id().id)) {
+            rim(&ui.ctx().layer_painter(ui.layer_id()), &on, rect, ui.visuals().menu_corner_radius);
+        }
+        inner
+    })
+}
+
+fn rim(painter: &egui::Painter, kit: &Kit, rect: egui::Rect, radius: CornerRadius) {
+    let c = &kit.c;
+    let ink = kit.ink(c.overlay_highlight);
+    if ink.a() == 0 {
+        return;
+    }
+    let half = f32::midpoint(c.control_stroke, 0.0);
+    let edge = rect.shrink(half);
+    let round = (f32::from(radius.nw) - half).clamp(0.0, f32::midpoint(edge.width().min(edge.height()), 0.0));
+    if round <= 0.0 {
+        painter.hline(edge.x_range(), edge.top(), Stroke::new(c.control_stroke, ink));
+        return;
+    }
+    let steps = round.ceil() as usize;
+    let at = |centre: f32, side: f32, step: usize| {
+        let turn = FRAC_PI_2 * step as f32 / steps as f32;
+        egui::pos2(centre + side * round * turn.cos(), edge.top() + round - round * turn.sin())
+    };
+    let left = (0..=steps).map(|step| at(edge.left() + round, -1.0, step));
+    let right = (0..=steps).rev().map(|step| at(edge.right() - round, 1.0, step));
+    let floor = edge.top() + round;
+    let fade = egui::epaint::ColorMode::UV(Arc::new(move |_, point: egui::Pos2| ink.gamma_multiply(((floor - point.y) / round).clamp(0.0, 1.0))));
+    painter.add(egui::epaint::PathShape::line(left.chain(right).collect(), egui::epaint::PathStroke { width: c.control_stroke, color: fade, kind: StrokeKind::Middle }));
 }
 
 fn focus_ring(ui: &Ui, kit: &Kit, rect: egui::Rect, radius: CornerRadius) {
@@ -643,7 +695,7 @@ pub fn popover_motion_out(ctx: &egui::Context, id: egui::Id, kit: &Kit) -> Optio
     Some((1.0 - eased, -kit.c.popover_out_offset * eased))
 }
 
-pub fn popover<R>(ctx: &egui::Context, kit: &Kit, config: PopoverConfig<'_>, add: impl FnOnce(&mut Ui, &mut PopoverScope) -> R) -> PopoverResponse<R> {
+pub fn popover<R>(ctx: &egui::Context, kit: &Kit, config: PopoverConfig<'_>, add: impl FnOnce(&mut Ui, &mut PopoverScope, &Kit) -> R) -> PopoverResponse<R> {
     let c = &kit.c;
     let frame_nr = ctx.cumulative_frame_nr();
     let now = ctx.input(|input| input.time);
@@ -693,7 +745,7 @@ pub fn popover<R>(ctx: &egui::Context, kit: &Kit, config: PopoverConfig<'_>, add
             }
             let max_w = (viewport.width() - c.popover_edge - c.popover_edge).max(c.popover_min_size);
             let max_h = config.max_height.unwrap_or_else(|| (viewport.height() - c.popover_edge - c.popover_edge).max(c.popover_min_size));
-            overlay(ui, kit, plate, |ui| {
+            floating(ui, kit, plate, |ui, kit| {
                 ui.set_max_width(max_w);
                 ui.set_max_height(max_h);
                 if let Some(width) = config.width {
@@ -703,7 +755,7 @@ pub fn popover<R>(ctx: &egui::Context, kit: &Kit, config: PopoverConfig<'_>, add
                     let inner_w = (min_width - f32::from(plate.inner_margin.left) - f32::from(plate.inner_margin.right)).max(c.popover_min_inner_width);
                     ui.set_min_width(inner_w.min(max_w));
                 }
-                add(ui, &mut scope)
+                add(ui, &mut scope, kit)
             })
         });
     let rect = area.response.rect;
@@ -998,7 +1050,7 @@ pub fn context_menu(ctx: &egui::Context, kit: &Kit, id: egui::Id, anchor: Anchor
     };
     let config = PopoverConfig::new(id, anchor, label).align(PopoverAlign::Start).width(menu_width).padding(Vec2::splat(c.menu_pad)).opener(popover_opener(ctx, id));
     let mut chosen = None;
-    let out = popover(ctx, kit, config, |ui, scope| {
+    let out = popover(ctx, kit, config, |ui, scope, kit| {
         if scope.just_opened {
             state = ContextConfirmState::default();
         }
@@ -1141,7 +1193,7 @@ fn text_tooltip_in(ctx: &egui::Context, kit: &Kit, id: egui::Id, text: &str, anc
         .interactable(false)
         .show(ctx, |ui| {
             ui.multiply_opacity(opacity);
-            overlay(ui, kit, plate, |ui| {
+            floating(ui, kit, plate, |ui, kit| {
                 ui.set_max_width(max_width - c.text_tooltip_pad_x - c.text_tooltip_pad_x);
                 ui.add(egui::Label::new(kit.text(text, TypeRole::Label, c.overlay_ink)).wrap());
             });
@@ -1243,10 +1295,10 @@ pub fn switch(ui: &mut Ui, kit: &Kit, on: &mut bool, label: &str) -> Response {
     response.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, true, *on, label));
     let radius = kit.radius(c.round_radius);
     let (fill, stroke) = if *on {
-        (kit.ink(c.primary_band), Stroke::NONE)
+        (kit.ink(c.switch_on_band), Stroke::NONE)
     } else {
-        let band = if response.hovered() || response.has_focus() { c.button_hover_band } else { c.button_press_band };
-        (kit.ink(band), Stroke::new(c.control_stroke, kit.ink(c.divider_line)))
+        let band = if response.hovered() || response.has_focus() { c.button_hover_band } else { c.switch_band };
+        (kit.ink(band), Stroke::new(c.control_stroke, kit.ink(c.switch_line)))
     };
     ui.painter().rect(rect, radius, fill, stroke, StrokeKind::Inside);
     let duration = if kit.reduced { 0.0 } else { kit.tokens.motion.hover.seconds() };
@@ -1335,18 +1387,18 @@ pub fn group(ui: &mut Ui, kit: &Kit, text: &str) -> Response {
     ui.label(kit.text(text, kit.c.group_font, kit.c.group_ink))
 }
 
-pub fn modal<R>(ctx: &egui::Context, kit: &Kit, id: &str, add: impl FnOnce(&mut Ui) -> R) -> egui::ModalResponse<R> {
+pub fn modal<R>(ctx: &egui::Context, kit: &Kit, id: &str, add: impl FnOnce(&mut Ui, &Kit) -> R) -> egui::ModalResponse<R> {
     let c = &kit.c;
     let frame = overlay_plate(kit, SurfaceLevel::Window).inner_margin(Kit::margin(c.modal_pad_x, c.modal_pad_y));
     egui::Modal::new(egui::Id::new(id)).frame(egui::Frame::NONE).backdrop_color(kit.faded(c.scrim_band, c.scrim_opacity)).show(ctx, |ui| {
-        overlay(ui, kit, frame, |ui| {
+        floating(ui, kit, frame, |ui, kit| {
             ui.set_max_width(c.modal_width);
-            add(ui)
+            add(ui, kit)
         })
     })
 }
 
-pub fn modal_window<R>(ctx: &egui::Context, kit: &Kit, id: &str, label: &str, size: Vec2, add: impl FnOnce(&mut Ui) -> R) -> egui::ModalResponse<R> {
+pub fn modal_window<R>(ctx: &egui::Context, kit: &Kit, id: &str, label: &str, size: Vec2, add: impl FnOnce(&mut Ui, &Kit) -> R) -> egui::ModalResponse<R> {
     let c = &kit.c;
     let frame = overlay_plate(kit, SurfaceLevel::Window);
     egui::Modal::new(egui::Id::new(id)).frame(egui::Frame::NONE).backdrop_color(kit.faded(c.scrim_band, c.scrim_opacity)).show(ctx, |ui| {
@@ -1356,11 +1408,11 @@ pub fn modal_window<R>(ctx: &egui::Context, kit: &Kit, id: &str, label: &str, si
                 node.set_label(label);
             });
         }
-        overlay(ui, kit, frame, |ui| {
+        floating(ui, kit, frame, |ui, kit| {
             ui.set_width(size.x);
             ui.set_min_size(size);
             ui.set_max_size(size);
-            add(ui)
+            add(ui, kit)
         })
     })
 }
@@ -1632,7 +1684,7 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
         .inner_margin(Kit::margin(c.tooltip_pad_x, c.tooltip_pad_y));
     let quiet = kit.ink(c.overlay_quiet_ink);
     egui::Area::new(id).order(egui::Order::Tooltip).fixed_pos(at).constrain(true).interactable(false).show(ctx, |ui| {
-        overlay(ui, kit, frame, |ui| {
+        floating(ui, kit, frame, |ui, kit| {
             ui.set_max_width(c.tooltip_max_width);
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
             ui.spacing_mut().item_spacing.y = c.tooltip_row_gap;
@@ -1830,8 +1882,8 @@ mod tests {
         let pop_id = egui::Id::new("test_popover");
         let mut out = ctx.run_ui(raw.clone(), |ui| {
             let _ = button(ui, &kit, Kind::Secondary, Size::Small, "Open");
-            let res = popover(ui.ctx(), &kit, PopoverConfig::new(pop_id, anchor, "Test").opener(Some(opener)), |ui, scope| {
-                let f = field(ui, &kit, &mut text, "Search", egui::Id::new("pop_field"));
+            let res = popover(ui.ctx(), &kit, PopoverConfig::new(pop_id, anchor, "Test").opener(Some(opener)), |ui, scope, kit| {
+                let f = field(ui, kit, &mut text, "Search", egui::Id::new("pop_field"));
                 scope.autofocus(&f);
                 field_id = Some(f.id);
             });
@@ -1840,8 +1892,8 @@ mod tests {
         out.textures_delta.clear();
         let mut out = ctx.run_ui(raw.clone(), |ui| {
             let _ = button(ui, &kit, Kind::Secondary, Size::Small, "Open");
-            let res = popover(ui.ctx(), &kit, PopoverConfig::new(pop_id, anchor, "Test").opener(Some(opener)), |ui, scope| {
-                let f = field(ui, &kit, &mut text, "Search", egui::Id::new("pop_field"));
+            let res = popover(ui.ctx(), &kit, PopoverConfig::new(pop_id, anchor, "Test").opener(Some(opener)), |ui, scope, kit| {
+                let f = field(ui, kit, &mut text, "Search", egui::Id::new("pop_field"));
                 scope.autofocus(&f);
             });
             assert!(!res.closed);
@@ -1860,8 +1912,8 @@ mod tests {
         let mut closed_reason = None;
         let mut out = ctx.run_ui(esc_input, |ui| {
             let _ = button(ui, &kit, Kind::Secondary, Size::Small, "Open");
-            let res = popover(ui.ctx(), &kit, PopoverConfig::new(pop_id, anchor, "Test").opener(Some(opener)), |ui, scope| {
-                let f = field(ui, &kit, &mut text, "Search", egui::Id::new("pop_field"));
+            let res = popover(ui.ctx(), &kit, PopoverConfig::new(pop_id, anchor, "Test").opener(Some(opener)), |ui, scope, kit| {
+                let f = field(ui, kit, &mut text, "Search", egui::Id::new("pop_field"));
                 scope.autofocus(&f);
             });
             closed_reason = res.close_reason;
