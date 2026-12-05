@@ -27,6 +27,7 @@ fn run() -> Result<(), String> {
     let mut darken: Option<(f32, f32)> = None;
     let mut bench: Option<usize> = None;
     let mut every: Option<usize> = None;
+    let mut seek: Option<(usize, f64)> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         let mut v = || args.next().unwrap_or_else(|| panic!("{a} needs a value"));
@@ -51,6 +52,11 @@ fn run() -> Result<(), String> {
             }
             "--bench" => bench = Some(v().parse().expect("batches")),
             "--every" => every = Some(v().parse().expect("frames between pictures")),
+            "--seek" => {
+                let s = v();
+                let (frame, hours) = s.split_once(',').expect("frame,hours");
+                seek = Some((frame.parse().expect("frame"), hours.parse().expect("hours")));
+            }
             "--text-sample" => sample = Some(if v() == "light" { Mode::Light } else { Mode::Dark }),
             "--crop" => {
                 let p: Vec<u32> = v().split(',').map(|x| x.parse().expect("crop")).collect();
@@ -122,6 +128,9 @@ fn run() -> Result<(), String> {
     let ids: Vec<_> = page.placements().into_iter().map(|p| off.renderer.add_widget(p).expect("a widget handle")).collect();
     let frames = (seconds * 60.0).round().max(1.0) as usize;
     for f in 0..frames {
+        if let Some((_, hours)) = seek.filter(|(at, _)| *at == f) {
+            page.seek(hours);
+        }
         off.renderer.set_clock((f + 1) as f64 / 60.0);
         page.step(1.0 / 60.0, &text, &mut |i, _, p| off.renderer.apply(ids[i], &p).expect("a widget patch applies"));
         if let Some(n) = every.filter(|n| *n > 0 && (f + 1) % n == 0) {

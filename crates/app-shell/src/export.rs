@@ -233,6 +233,7 @@ pub fn presented<'f, 'g>(
                 icon: Some(crate::catalogue::icon(&placement.view).art()),
                 country,
                 views: crate::catalogue::switch(&placement.view, display_title),
+                measure: crate::catalogue::measure_label(&placement.view, &placement.options).map(str::to_owned),
                 zoom: placement.zoom,
                 editing,
                 time_static,
