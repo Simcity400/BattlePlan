@@ -58,7 +58,8 @@ pub fn lift(art: f32, panel: f32, floor: f32) -> Option<f32> {
         return None;
     }
     let target = if panel < 0.2 { floor * (panel + 0.05) - 0.05 } else { (panel + 0.05) / floor - 0.05 };
-    Some(((target.clamp(0.0, 1.0) + 0.05) / (art + 0.05)).powf(1.0 / 2.2).clamp(0.2, 4.0))
+    let encode = |v: f32| if v <= 0.003_130_8 { 12.92 * v } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+    Some((encode(target.clamp(0.0, 1.0)) / encode(art.max(0.001))).clamp(0.2, 4.0))
 }
 
 pub fn contained(rect: Rect, [width, height]: ArtSize) -> Rect {
@@ -155,5 +156,41 @@ pub fn art<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, art: &Art, r
                 out.b.text(key.child("short"), Point::new(x, baseline(rect.y0, rect.height(), &label)), &label, cx.ink(cx.styles.frame.art_label_ink));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use scene_marks::Rect;
+
+    use super::{contained, lift, luminance_of};
+
+    fn contrast(a: f32, b: f32) -> f32 {
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    fn lifted(art: f32, k: f32) -> f32 {
+        let encoded = ((art.powf(1.0 / 2.4) * 1.055 - 0.055).max(0.0) * k).min(1.0);
+        ((encoded + 0.055) / 1.055).powf(2.4)
+    }
+
+    #[test]
+    fn art_too_faint_for_its_panel_is_lifted_just_enough_in_either_theme_and_legible_art_is_left_alone() {
+        let (dark, light) = (0.012, 0.92);
+        assert_eq!(lift(0.5, dark, 3.0), None, "art already legible on a dark panel is drawn as it is");
+        let k = lift(0.02, dark, 3.0).expect("dark art on a dark panel is lifted");
+        assert!(k > 1.0 && contrast(lifted(0.02, k), dark) >= 2.9, "lifted to about the floor: {k}");
+        let k = lift(0.85, light, 3.0).expect("pale art on a light panel is darkened");
+        assert!(k < 1.0 && contrast(lifted(0.85, k), light) >= 2.9, "lowered to about the floor: {k}");
+        assert_eq!(luminance_of(&[0, 0, 0, 0, 255, 255, 255, 255]), Some(1.0), "transparent pixels are not measured");
+        assert_eq!(luminance_of(&[9, 9, 9, 0]), None);
+    }
+
+    #[test]
+    fn art_keeps_its_true_shape_inside_its_box() {
+        let fitted = contained(Rect::new(0.0, 0.0, 40.0, 20.0), [64, 64]);
+        assert_eq!((fitted.width(), fitted.height(), fitted.x0), (20.0, 20.0, 10.0), "a square icon is centred, never stretched");
+        let wide = contained(Rect::new(0.0, 0.0, 40.0, 20.0), [120, 30]);
+        assert_eq!((wide.width(), wide.height()), (40.0, 10.0));
     }
 }
