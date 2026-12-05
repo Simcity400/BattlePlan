@@ -3283,3 +3283,33 @@ fn a_table_measures_and_draws_every_string_in_the_tables_family() {
     assert_eq!(seen, ["Tables"], "the table's names, figures, heads and notes all ask for the tables font");
     assert_eq!(cx.ty(scene_style::TypeRole::Body).family, scene_style::TypeFamily::Interface, "outside the table the context keeps its own family");
 }
+
+#[test]
+fn a_feed_scrolled_down_holds_still_when_newer_rows_arrive_and_offers_them_on_a_pill() {
+    let kit = Kit::new();
+    let feed = |newest: i32| {
+        let mut t = TableBuilder::log(newest, None);
+        let name = t.text("n", "Event").id();
+        for hour in 0..=newest {
+            t.row(&format!("e{hour}")).label(name, &format!("Event {hour}")).hour(hour);
+        }
+        t.build().unwrap().into_model()
+    };
+    let before = feed(40);
+    let mut state = TableState::default();
+    state.list.scroll = 200.0;
+    let first = draw(&kit, &before, None, &state, body(600.0, 300.0)).layout;
+    assert!(first.fresh.is_none(), "nothing new yet");
+    let settled = TableFamily::settle(&before, &first, &state);
+    let top = |l: &TableLayout, key: &str| l.placed(&RowKey::from(key)).map(|p| p.top - l.scroll);
+    let anchor = settled.anchor.as_ref().expect("a scrolled feed remembers the row at its top").key.clone();
+    let after = feed(42);
+    let second = draw(&kit, &after, None, &settled, body(600.0, 300.0)).layout;
+    assert_eq!(top(&second, anchor.as_str()), top(&first, anchor.as_str()), "the rows on screen hold still");
+    assert!(second.scroll > first.scroll && top(&first, anchor.as_str()).is_some(), "the list grew above the view");
+    assert!(second.fresh.is_some(), "a New Events pill offers the newer rows");
+    let mut back = TableFamily::settle(&after, &second, &settled);
+    back.list.scroll = 0.0;
+    let at_top = draw(&kit, &after, None, &back, body(600.0, 300.0)).layout;
+    assert!(at_top.fresh.is_none(), "at the top there is nothing to offer");
+}

@@ -747,7 +747,8 @@ fn event_feed_view_shows_country_events_world_news_and_merged_war_and_diplomacy_
     let folded = (0..model.len()).filter(|&r| model.rows().info(r).parent.as_ref().is_some_and(|p| p.as_str() == "3-3")).map(|r| widget_table::exact_text(&model, r, model.column("event").unwrap())).collect::<Vec<_>>();
     assert!(folded.iter().any(|d| d.contains("Evacuate the shore")), "the chosen option is a detail of its event: {folded:?}");
     assert!(who("6-7", "event").0.is_some_and(|t| t.contains("Sun Lance")), "a nuclear strike is a war moment named by its weapon");
-    assert!(tops.windows(2).all(|w| model.rows().info(at(w[0]).unwrap()).hour >= model.rows().info(at(w[1]).unwrap()).hour), "newest first: {tops:?}");
+    let shown = widget_table::sorted_keys(&model, &widget_table::TableState::default());
+    assert!(shown.windows(2).all(|w| model.rows().info(at(w[0].as_str()).unwrap()).hour >= model.rows().info(at(w[1].as_str()).unwrap()).hour), "newest first: {shown:?}");
     assert_eq!(model.spec().end_note.as_deref(), Some(format!("{} Events", tops.len()).as_str()));
     assert!(!model.spec().gaps.is_empty(), "the unread hours are placed");
 

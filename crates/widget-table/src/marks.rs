@@ -130,7 +130,7 @@ pub fn marks(model: &TableModel, l: &TableLayout, _state: &TableState, cx: &Ctx<
     for &i in &paint {
         let p = &l.placed[i];
         let opacity = if p.ghost { 0.0 } else { 1.0 };
-        slots[i] = out.moving(Moving { key: Key::of(("table", "line", &p.id)), x: 0.0, y: p.top, offset, glide: l.sort.is_some(), axis: None, opacity });
+        slots[i] = out.moving(Moving { key: Key::of(("table", "line", &p.id)), x: 0.0, y: p.top, offset, glide: l.sort.is_some() || spec.log.is_some(), axis: None, opacity });
     }
     let ranked = |p: &Placed| l.fit.rank_w > 0.0 && !p.ghost && p.kind == PlacedKind::Row && p.level == 1 && p.rank > 0;
     if l.fit.rank_w > 0.0 {
@@ -176,6 +176,14 @@ pub fn marks(model: &TableModel, l: &TableLayout, _state: &TableState, cx: &Ctx<
         out.group(base.child(("nodes", index)), p.stamp, |out| nodes(l, p, index, base, out));
     }
     out.b.set_clip(ClipId::WIDGET);
+    if let Some((rect, text)) = &l.fresh {
+        let key = Key::of(("table", "fresh"));
+        let st = &cx.styles.table;
+        out.b.rect(key, *rect, &RectStyle::fill(cx.ink(st.accent_mark)).radius(f32::midpoint(rect.height(), 0.0)));
+        out.b.text(key.child("text"), Point::new((rect.x0 + st.action_pad_x).round(), baseline(rect.y0, rect.height(), text)), text, cx.ink(scene_style::ColourRole::TextOnAccent));
+        out.area(TableTarget::Fresh, *rect);
+        out.b.node_in(Node::new(key, Role::Button, *rect).name(crate::layout::FRESH), table_key());
+    }
     out.still();
 }
 

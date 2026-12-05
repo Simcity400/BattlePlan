@@ -181,7 +181,7 @@ fn moments<'p>(page: &'p Page, shown: impl Fn(Class) -> bool) -> Vec<Moment<'p>>
         }),
         _ => true,
     });
-    out.sort_by(|a, b| b.hour.cmp(&a.hour));
+    out.sort_by_key(|m| m.hour);
     out
 }
 

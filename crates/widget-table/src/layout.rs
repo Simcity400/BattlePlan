@@ -28,6 +28,7 @@ pub enum TableTarget {
     Edge(Arc<str>),
     Group { pane: u16, group: Option<Arc<str>> },
     Gap { pane: u16, first: i32 },
+    Fresh,
 }
 
 impl TableTarget {
@@ -65,6 +66,19 @@ pub struct TableState {
     pub seen: Option<u64>,
     pub choices: Arc<Choices>,
     pub resizing: Option<Resize>,
+    pub anchor: Option<Anchor>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Anchor {
+    pub key: RowKey,
+    pub offset: f32,
+    pub scroll: f32,
+    pub newest: Option<i32>,
+}
+
+pub fn newest(model: &TableModel) -> Option<i32> {
+    (0..model.len()).filter(|&r| model.rows.info(r).parent.is_none()).filter_map(|r| model.rows.info(r).hour).max()
 }
 
 impl TableState {
@@ -318,6 +332,7 @@ pub struct TableLayout {
     pub sort: Option<(u16, Direction)>,
     pub nav: Vec<(usize, usize)>,
     pub foot: Option<Foot>,
+    pub fresh: Option<(Rect, ShapedText)>,
     pub density: Density,
     pub chrome: Stamp,
     pub head_keys: Vec<Arc<str>>,
@@ -401,6 +416,7 @@ impl Rows<TableTarget> for TableRows<'_> {
         let l = self.layout;
         let line = match target {
             TableTarget::Head(k) | TableTarget::Edge(k) => return l.heads.iter().any(|h| l.head_keys.get(h.column) == Some(k)).then_some(0),
+            TableTarget::Fresh => return l.fresh.is_some().then_some(0),
             TableTarget::Cell(_, c) if !l.fit.cols.iter().any(|col| l.head_keys.get(col.column) == Some(c)) => return None,
             TableTarget::Row(k) | TableTarget::Cell(k, _) | TableTarget::Toggle(k) => self.model.rows.position(k).and_then(|r| l.order.line_of(r))?,
             TableTarget::Group { pane, group } => l.special(&LineId::Group { pane: *pane, group: group.clone() })?,
@@ -674,7 +690,21 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         }
     };
     let extent = panes.iter().map(|p| p.geo.extent()).fold(0.0, f32::max);
-    let scroll = state.list.scroll.clamp(0.0, (extent - viewport).max(0.0));
+    let held = spec.log.and(state.anchor.as_ref()).filter(|a| a.scroll == state.list.scroll && state.list.scroll > 0.0).and_then(|a| {
+        let line = order.position(&LineId::Row(a.key.clone()))?;
+        panes.iter().find_map(|p| p.local(line).map(|i| p.geo.top(i))).map(|top| top + a.offset)
+    });
+    let scroll = held.unwrap_or(state.list.scroll).clamp(0.0, (extent - viewport).max(0.0));
+    let fresh = (spec.log.is_some() && scroll > 0.0)
+        .then(|| state.anchor.as_ref().and_then(|a| a.newest))
+        .flatten()
+        .filter(|&seen| newest(model).is_some_and(|now| now > seen))
+        .map(|_| {
+            let text = cx.shape(FRESH, TypeRole::Label, None);
+            let (w, h) = (text.width + st.action_pad_x + st.action_pad_x, st.action_height);
+            let x = (f32::midpoint(body.x0, body.x1) - f32::midpoint(w, 0.0)).round();
+            (Rect::from_size(x, rows_top + st.bar_gap, w, h), text)
+        });
     let mut nav = old.as_mut().map(|o| std::mem::take(&mut o.nav)).unwrap_or_default();
     nav.clear();
     for p in &panes {
@@ -785,6 +815,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         sort,
         nav,
         foot,
+        fresh,
         density: state.choices.density(model),
         chrome,
         head_keys: model.columns().iter().map(|c| c.key.clone()).collect(),
@@ -867,6 +898,8 @@ fn head_cell(model: &TableModel, c: &Col, pane_x: f32, h: Rect, sort: Option<(u1
     let rect = Rect::new(pane_x + c.x - shift, h.y0, pane_x + c.x + c.width - shift, h.y1);
     Head { column: c.column, rect, text, x: x.round(), unit, ink, sorted, sortable, parts, scrolled: !c.pinned }
 }
+
+pub const FRESH: &str = "New Events";
 
 pub const ROW: u16 = u16::MAX;
 pub const CELL: u16 = u16::MAX - 1;
