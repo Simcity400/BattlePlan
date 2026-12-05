@@ -357,10 +357,10 @@ impl Live {
                         charted
                     }
                     Windowed::Form(registration) => {
-                        let form = recorder_forms::windows::series_form(on.reader(), registration, &ask.instance).map_err(crate::on_reader::refusal)?;
+                        let (form, name) = recorder_forms::windows::series_form(on.reader(), registration, &ask.instance).map_err(crate::on_reader::refusal)?;
                         let (_, _, shift) = crate::windows::shape(span, &ask.scope, ask.at.hour);
                         let mut stock = self.take_stock(&ask.instance, shift);
-                        let mut source = crate::reader_windows::FromForm { on, name: ask.instance.to_string(), form, generation, span };
+                        let mut source = crate::reader_windows::FromForm { on, name, form, generation, span };
                         let charted = match crate::windows::chart(&mut source, &ask.instance, &ask.scope, ask.at.hour, &mut stock, &going) {
                             Ok(Some(charted)) => Ok(charted),
                             Ok(None) => Err(Refusal::Cancelled),
@@ -525,6 +525,7 @@ pub(crate) fn refusal_found(refusal: Refusal) -> Option<Found> {
         Refusal::Outside { .. } => Some(Found::Outside),
         Refusal::Beyond { through } => Some(Found::Failed(format!("Hours after {through} are not recorded yet"))),
         Refusal::Refused { name: crate::reader_windows::NOT_OVER_TIME, detail } => Some(Found::NotOverTime(detail.to_string())),
+        Refusal::Refused { name: recorder_forms::back::NOT_IN_FORMAT | recorder_forms::back::NAMES_UNRESOLVED | recorder_forms::windows::FILTER_NOT_STORED | crate::reader_windows::OUTPUT_NOT_STORED, detail } => Some(Found::NotShown(detail.to_string())),
         Refusal::Refused { detail, .. } => Some(Found::Failed(detail.to_string())),
         Refusal::Cancelled | Refusal::Late | Refusal::Superseded => None,
     }

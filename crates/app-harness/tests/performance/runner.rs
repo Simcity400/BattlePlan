@@ -270,6 +270,7 @@ pub fn body_kind(body: &Body) -> &'static str {
         Body::NotApplicable { .. } => "not_applicable",
         Body::Unavailable { .. } => "unavailable",
         Body::NotOverTime { .. } => "not_over_time",
+        Body::NotShown { .. } => "not_shown",
         Body::Refused { .. } => "refused",
         Body::Empty { .. } => "empty",
         Body::OutsideRecording { .. } => "outside_recording",
