@@ -1,8 +1,8 @@
+use widget_core::Format;
 use widget_core::model::Valid;
-use widget_core::{Format, NumberFormat};
 use widget_time_chart::TimeChartModel;
 
-use crate::army_size::{COUNT_FOR, MEASURE};
+use crate::army_size::{COUNT_FOR, MEASURE, measured};
 use crate::common::{COUNTRIES, FOLLOW, TOP};
 use crate::factories::{MODE, TYPES};
 use crate::series::{self, HOLDERS, Lines, Look};
@@ -11,10 +11,6 @@ use crate::{Beside, Family, Gain, OptionSpec, Options, Param, Program, Read, Sli
 const FACTORIES_AVAILABLE: Look = Look { measure: "Factories (available)", format: Format::Integer, decimals: 0, step: true, absent: dataset::factories::ABSENT };
 const FACTORIES_BUILT: Look = Look { measure: "Factories (built)", format: Format::Integer, decimals: 0, step: true, absent: dataset::factories::ABSENT };
 const FACTORIES_TOP_BAR: Look = Look { measure: "Factories (top bar)", format: Format::Integer, decimals: 0, step: true, absent: dataset::factories::ABSENT };
-
-const ARMY_BATTALIONS: Look = Look { measure: "Battalions", format: Format::Integer, decimals: 0, step: true, absent: dataset::army::ABSENT };
-const ARMY_DIVISIONS: Look = Look { measure: "Divisions", format: Format::Integer, decimals: 0, step: true, absent: dataset::army::ABSENT };
-const ARMY_MANPOWER: Look = Look { measure: "Fielded manpower", format: Format::Integer, decimals: 0, step: true, absent: dataset::army::ABSENT };
 
 const FACTORY_OPTIONS: &[OptionSpec] = &[MODE, TYPES, TOP, FOLLOW, COUNTRIES, crate::chart::follow(true), crate::chart::days(14), crate::chart::END_LABELS, crate::chart::FROM, crate::chart::TO, crate::chart::LOG];
 const ARMY_OPTIONS: &[OptionSpec] = &[MEASURE, COUNT_FOR, TOP, FOLLOW, COUNTRIES, crate::chart::follow(true), crate::chart::days(14), crate::chart::END_LABELS, crate::chart::FROM, crate::chart::TO, crate::chart::LOG];
@@ -29,12 +25,8 @@ fn factory_measure(options: &Options) -> (&'static Look, u32) {
 }
 
 fn army_measure(options: &Options) -> (Look, u32) {
-    match options.choice(MEASURE.name) {
-        "divisions" => (ARMY_DIVISIONS, dataset::army::PART_DIVISIONS),
-        "manpower" => (ARMY_MANPOWER, dataset::army::PART_MANPOWER),
-        "strength" => (Look { measure: "Strength", format: Format::Number(NumberFormat::new(2)), decimals: 5, step: true, absent: dataset::army::ABSENT }, dataset::army::PART_STRENGTH),
-        _ => (ARMY_BATTALIONS, dataset::army::PART_BATTALIONS),
-    }
+    let measured = measured(options);
+    (Look { measure: measured.label, format: measured.format, decimals: measured.decimals, step: true, absent: dataset::army::ABSENT }, measured.part)
 }
 
 fn factories(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {

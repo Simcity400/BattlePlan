@@ -97,8 +97,8 @@ fn make_slice(source: &mut Hours, from: i32, through: i32) -> (Slice, dataset::c
 
 fn army_groups() -> Arc<Groups> {
     let mut parts = BTreeMap::new();
-    parts.insert("zq_foot".to_owned(), Part { key: "zq_g_foot".to_owned(), label: "Foot troops".to_owned(), missing: None });
-    parts.insert("zq_wheels".to_owned(), Part { key: "zq_g_wheels".to_owned(), label: "Wheeled troops".to_owned(), missing: None });
+    parts.insert("zq_foot".to_owned(), Part { key: "zq_g_foot".to_owned(), label: "Foot troops".to_owned(), missing: None, support: Ok(false) });
+    parts.insert("zq_wheels".to_owned(), Part { key: "zq_g_wheels".to_owned(), label: "Wheeled troops".to_owned(), missing: None, support: Ok(false) });
     let mut order = BTreeMap::new();
     order.insert("zq_g_foot".to_owned(), 0);
     order.insert("zq_g_wheels".to_owned(), 1);

@@ -447,7 +447,7 @@ impl Plan {
         let mut groups = crate::army::Groups::default();
         for (ordinal, literal) in (0u32..).zip(&LITERALS[..2]) {
             let key = format!("group:{literal}");
-            groups.parts.insert((*literal).to_owned(), crate::army::Part { key: key.clone(), label: format!("{literal} group"), missing: None });
+            groups.parts.insert((*literal).to_owned(), crate::army::Part { key: key.clone(), label: format!("{literal} group"), missing: None, support: Ok(false) });
             groups.order.insert(key, ordinal);
         }
         crate::Facts { identities: std::sync::Arc::new(identities), groups: std::sync::Arc::new(groups), names: std::sync::Arc::new(crate::Names::default()), ..crate::Facts::default() }

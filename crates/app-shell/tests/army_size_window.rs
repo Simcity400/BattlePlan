@@ -96,9 +96,11 @@ fn an_army_size_window_reads_its_first_picture_once_through_its_own_reader_and_l
     for reading in &detail.measures {
         let column = match reading.measure {
             ArmyMeasure::Battalions => "battalions",
+            ArmyMeasure::Support => "support",
             ArmyMeasure::Divisions => "divisions",
             ArmyMeasure::Manpower => "manpower",
             ArmyMeasure::Strength => "strength",
+            ArmyMeasure::Equipment => "equipment",
         };
         let cell = state.table.cell(row, state.table.column(column).expect("the measure column"));
         assert_eq!(Some(&reading.value), cell.value(), "{column} equals the dashboard's land.army at hour {hour}");

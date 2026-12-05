@@ -290,18 +290,19 @@ fn the_subjects_history_opens_and_closes_a_run_per_pair_and_a_gap_ends_runs_unse
 
 #[test]
 fn the_two_state_datasets_emit_their_series_from_the_same_fold() {
+    let line = (0..4u8).flat_map(|slot| [Op::Total { slot, battalions: Some(Some(3 + slot)) }, Op::Mix { slot, token: slot % 2, battalions: Some(3 + slot) }]).collect();
     let hours = vec![
-        HourPlan::recorded(Vec::new()),
+        HourPlan::recorded(line),
         HourPlan::recorded(vec![Op::Total { slot: 0, battalions: Some(None) }, Op::Factories { slot: 1, military: Some(9) }]),
         HourPlan::recorded(vec![Op::Total { slot: 1, battalions: None }]).covered(TableId::CountryFactories, Coverage::NotRecorded),
     ];
-    let plan = Plan::new(vec![RunPlan::new(hours)]);
+    let plan = Plan { content: Some(dataset::testing::Content { renamed: 200, unknown: None }), ..Plan::new(vec![RunPlan::new(hours)]) };
     let army = dataset::Registration::Chain(&dataset::army::DATASET);
     let (seen, _) = seen_of(&plan, army, &defaults(army));
-    assert_eq!(part(&seen[0], 0), lit(&[(0, Held::Value(10)), (1, Held::Value(11)), (2, Held::Value(12)), (3, Held::Value(13))]), "army size per ArmyTotals slot");
+    assert_eq!(part(&seen[0], 0), lit(&[(0, Held::Value(3)), (1, Held::Value(4)), (2, Held::Value(5)), (3, Held::Value(6))]), "line battalions per ArmyTotals slot");
     let no_total = missing("battalions was not recorded at this hour");
-    assert_eq!(part(&seen[1], 0), lit(&[(0, no_total.clone()), (1, Held::Value(11)), (2, Held::Value(12)), (3, Held::Value(13))]), "a total not recorded is missing with its reason");
-    assert_eq!(part(&seen[2], 0), lit(&[(0, no_total), (2, Held::Value(12)), (3, Held::Value(13))]), "a slot with no row is absent");
+    assert_eq!(part(&seen[1], 0), lit(&[(0, no_total.clone()), (1, Held::Value(4)), (2, Held::Value(5)), (3, Held::Value(6))]), "a total not recorded is missing with its reason");
+    assert_eq!(part(&seen[2], 0), lit(&[(0, no_total), (2, Held::Value(5)), (3, Held::Value(6))]), "a slot with no row is absent");
     let factories = dataset::Registration::Chain(&dataset::factories::DATASET);
     let (seen, _) = seen_of(&plan, factories, &defaults(factories));
     assert_eq!(part(&seen[0], 2), lit(&[(0, Held::Value(5)), (1, Held::Value(6)), (2, Held::Value(7)), (3, Held::Value(8))]), "the top-bar factory count per holder slot");

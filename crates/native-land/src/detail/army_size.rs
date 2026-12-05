@@ -19,63 +19,92 @@ pub const UNRESOLVED_PART: &str = "The unit group could not be resolved from the
 pub enum ArmyMeasure {
     #[default]
     Battalions,
+    Support,
     Manpower,
     Divisions,
     Strength,
+    Equipment,
 }
 
 impl ArmyMeasure {
-    pub const ALL: [Self; 4] = [Self::Battalions, Self::Manpower, Self::Divisions, Self::Strength];
+    pub const ALL: [Self; 6] = [Self::Battalions, Self::Support, Self::Manpower, Self::Divisions, Self::Strength, Self::Equipment];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Battalions => "battalions",
+            Self::Support => "support",
             Self::Manpower => "manpower",
             Self::Divisions => "divisions",
             Self::Strength => "strength",
+            Self::Equipment => "equipment",
         }
     }
 
     pub fn parse(value: &str) -> Self {
         match value {
+            "support" => Self::Support,
             "manpower" => Self::Manpower,
             "divisions" => Self::Divisions,
             "strength" => Self::Strength,
+            "equipment" => Self::Equipment,
             _ => Self::Battalions,
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Battalions => "Battalions",
+            Self::Battalions => "Line Battalions",
+            Self::Support => "Support Companies",
             Self::Manpower => "Fielded manpower",
             Self::Divisions => "Divisions",
             Self::Strength => "Strength",
+            Self::Equipment => "Equipment Value",
         }
     }
 
     pub fn short_label(self) -> &'static str {
         match self {
             Self::Battalions => "Battalions",
+            Self::Support => "Support",
             Self::Manpower => "Manpower",
             Self::Divisions => "Divisions",
             Self::Strength => "Strength",
+            Self::Equipment => "Equipment",
         }
+    }
+
+    pub fn parts_heading(self) -> &'static str {
+        match self {
+            Self::Battalions => "Line Battalions By Unit Group",
+            Self::Support => "Support Companies By Unit Group",
+            Self::Equipment => "Equipment Value By Type",
+            Self::Manpower | Self::Divisions | Self::Strength => "Parts",
+        }
+    }
+
+    pub fn has_parts(self) -> bool {
+        matches!(self, Self::Battalions | Self::Support | Self::Equipment)
+    }
+
+    pub fn parts(self) -> &'static str {
+        dataset::army::PARTS_OF.iter().find(|(measure, _)| *measure == self.as_str()).map_or("none", |(_, parts)| parts)
     }
 
     pub fn unit(self) -> &'static str {
         match self {
             Self::Battalions => "battalions",
+            Self::Support => "companies",
             Self::Manpower => "people",
             Self::Divisions => "divisions",
             Self::Strength => "strength",
+            Self::Equipment => "IC",
         }
     }
 
     pub fn format(self) -> Format {
         match self {
             Self::Strength => Format::Number(NumberFormat::new(2)),
-            Self::Battalions | Self::Manpower | Self::Divisions => Format::Integer,
+            Self::Battalions | Self::Support | Self::Manpower | Self::Divisions | Self::Equipment => Format::Integer,
         }
     }
 }
@@ -161,7 +190,7 @@ pub struct ArmySizeDetail {
     pub country_paint: Option<Paint>,
     pub country_art: Option<Art>,
     pub state: ArmyForceState,
-    pub measures: [ArmyMeasureReading; 4],
+    pub measures: [ArmyMeasureReading; 6],
     pub parts_missing: Option<String>,
     pub parts: Vec<ArmyPartRow>,
 }
@@ -223,7 +252,7 @@ fn identity_from(table: &Table, row: usize, fallback_tag: &str) -> (String, Text
     (tag, name, paint, art)
 }
 
-fn missing_measures() -> [ArmyMeasureReading; 4] {
+fn missing_measures() -> [ArmyMeasureReading; 6] {
     ArmyMeasure::ALL.map(|measure| ArmyMeasureReading { measure, value: Value::NotRecorded(reason(MEASURE_NOT_RECORDED)) })
 }
 
@@ -361,7 +390,7 @@ pub fn build_army_size_detail(
 
     let (tag, name, paint, art) = identity_from(&state.table, row, &resolved_tag);
     let measures = ArmyMeasure::ALL.map(|m| ArmyMeasureReading { measure: m, value: value_of(&state.table, row, m.as_str()) });
-    let battalions_total = measures[0].value.measured();
+    let chosen_total = measures.iter().find(|reading| reading.measure == measure).and_then(|reading| reading.value.measured());
 
     let composition_missing = state.table.column(COMPOSITION.key).and_then(|c| match state.table.cell(row, c) {
         Cell::Text(TextValue::NotRecorded(why) | TextValue::NotApplicable(why) | TextValue::Pending(why)) => Some(why.as_str().to_owned()),
@@ -400,7 +429,7 @@ pub fn build_army_size_detail(
                     key: raw_key.to_owned(),
                     label,
                     paint: col.paint,
-                    share_permille: share_permille(&value, battalions_total),
+                    share_permille: share_permille(&value, chosen_total),
                     value,
                     unresolved,
                 },
@@ -416,7 +445,7 @@ pub fn build_army_size_detail(
     });
     let parts: Vec<ArmyPartRow> = parts.into_iter().map(|(_, part)| part).collect();
 
-    let force_state = if parts_missing.is_none() && parts.is_empty() && battalions_total == Some(Fixed::ZERO) {
+    let force_state = if parts_missing.is_none() && parts.is_empty() && chosen_total == Some(Fixed::ZERO) {
         ArmyForceState::EmptyForce
     } else {
         ArmyForceState::Recorded
