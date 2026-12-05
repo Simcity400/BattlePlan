@@ -50,6 +50,8 @@ struct Leaving {
 #[derive(Clone, Debug, Default)]
 pub struct Pose {
     glides: HashMap<Key, Follower>,
+    labels: HashMap<Key, Follower>,
+    stacked: HashSet<Key>,
     axes: HashMap<AxisKey, AxisFollower>,
     domains: HashMap<AxisKey, DomainFollower>,
     shown: HashMap<AxisKey, f32>,
@@ -164,12 +166,31 @@ impl Pose {
             let domain = p.y.and_then(|(k, _)| domains.get(&k).copied());
             scene.set_transform(p.key, p.transform(clock.fraction, domain));
         }
+        let mut glided = std::mem::take(&mut self.stacked);
+        glided.clear();
         for s in &picture.stacks {
             let Some(&domain) = domains.get(&s.axis) else { continue };
-            for (item, y) in s.items.iter().zip(s.place(clock.fraction, domain)) {
+            let wanted = s.wanted(clock.fraction, domain);
+            for ((item, y), w) in s.items.iter().zip(s.placed(&wanted)).zip(wanted) {
+                let y = if s.glide {
+                    let fresh = Follower { position: y, velocity: 0.0 };
+                    let before = self.labels.get(&item.key).copied().unwrap_or(fresh);
+                    let f = if snap || quick { fresh } else { spring.step(before, y, clock.dt) };
+                    moved |= before != f;
+                    self.labels.insert(item.key, f);
+                    glided.insert(item.key);
+                    f.position
+                } else {
+                    y
+                };
                 scene.set_transform(item.key, Transform { translate: Point::new(item.x, y), scale: Point::new(1.0, 1.0), opacity: s.opacity });
+                if let Some(leader) = item.leader {
+                    scene.set_transform(leader.key, leader.transform(w, y, s.opacity));
+                }
             }
         }
+        self.labels.retain(|k, _| glided.contains(k));
+        self.stacked = glided;
 
         let shown_before = !self.ranks.is_empty();
         let mut entering: HashMap<Key, f32> = HashMap::new();

@@ -546,6 +546,7 @@ pub struct Decision {
     pub waiting: Option<Arc<str>>,
     pub generation: Option<u64>,
     pub behind: bool,
+    pub playback: Option<i32>,
 }
 
 impl Engine {
@@ -1033,6 +1034,7 @@ impl Engine {
             waiting: source.waiting.clone(),
             generation: None,
             behind: false,
+            playback: None,
         };
         if self.outside {
             return Decision { body: Body::Unavailable { message: widget_core::missing::DASH.to_owned() }, chip: TimeChip::Reading { hour, spinner: false }, progress: None, waiting: None, generation: Some(generation), ..waiting };
@@ -1101,7 +1103,7 @@ impl Engine {
         let generation = if source.bind == TimeBind::Follow { self.generation } else { 0 };
         let chip = if source.bind == TimeBind::Follow { TimeChip::Live { playing } } else { source.fixed_chip(self.extent) };
         let hour = posed.hour();
-        let base = Decision { body: Body::Waiting, chip, now: None, next: None, hour, next_hour: None, at: hour, fraction: 0.0, progress: None, waiting: None, generation: None, behind: false };
+        let base = Decision { body: Body::Waiting, chip, now: None, next: None, hour, next_hour: None, at: hour, fraction: 0.0, progress: None, waiting: None, generation: None, behind: false, playback: None };
         let settled = |body: Body| Decision { body, generation: Some(generation), ..base.clone() };
         let dash = || settled(Body::Unavailable { message: widget_core::missing::DASH.to_owned() });
         let pose = match posed {
@@ -1155,6 +1157,7 @@ impl Engine {
             waiting: None,
             generation,
             behind: false,
+            playback: None,
         };
         let covers = extent.map(|e| widget_core::body::Span { first: e.first(), last: e.last() });
         match source.bind {
@@ -1172,6 +1175,7 @@ impl Engine {
         let Some(hour) = source.fixed_target(extent) else {
             return base(0, fixed_chip, Body::OutsideRecording { covers }, Some(0));
         };
+        let playback = (source.bind == TimeBind::Campaign).then(|| self.cadence.map(|c| c.hour)).flatten();
         let failed = |why: String| widget_core::body::Failure { reason: Some(why.clone()), detail: why };
         let waiting = Decision {
             body: Body::Waiting,
@@ -1186,6 +1190,7 @@ impl Engine {
             waiting: source.waiting.clone(),
             generation: None,
             behind: false,
+            playback: None,
         };
         let broken = |failure: widget_core::body::Failure| Decision {
             body: Body::Failed { failure, retry: widget_core::body::Retry::Local },
@@ -1234,6 +1239,7 @@ impl Engine {
                 waiting: None,
                 generation: Some(0),
                 behind: false,
+                playback,
             };
         }
         if source.answer(hour).is_some_and(|a| !matches!(a.answer, Answer::Retried)) {

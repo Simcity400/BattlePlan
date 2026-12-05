@@ -2337,9 +2337,11 @@ fn army_size_and_factories_views_select_all_measures_modes_and_attribution() {
         out.set(part_key(3, dataset::factories::PART_TOP_BAR), Stored::Value(16));
         out.set(part_key(3, dataset::factories::series_part("military+civilian", dataset::factories::PART_BUILT).unwrap()), Stored::Value(17));
         out.set(part_key(3, dataset::factories::series_part("naval", dataset::factories::PART_AVAILABLE).unwrap()), Stored::Value(2));
+        out.set(part_key(3, dataset::factories::series_part("military", dataset::factories::PART_AVAILABLE).unwrap()), Stored::Value(7));
+        out.set(part_key(3, dataset::factories::series_part("civilian", dataset::factories::PART_AVAILABLE).unwrap()), Stored::Value(4));
     });
     let fplayed = Played::open(&mut fac_src, 0, 10, 0);
-    for (mode, label, expected) in [("available", "Factories (available)", 13), ("built", "Factories (built)", 18), ("top-bar", "Factories (top bar)", 16)] {
+    for (mode, label, expected) in [("available", "Available", 13), ("built", "Built", 18), ("top-bar", "Top Bar", 16)] {
         let opts = fac_lines.options([("mode".to_owned(), OptionValue::Choice(Arc::from(mode)))]).unwrap();
         let model = (fac_step.project)(&opts, &fplayed.slice(10), &beside, 10).unwrap();
         assert_eq!(model.spec().measure.as_ref(), label);
@@ -2356,10 +2358,26 @@ fn army_size_and_factories_views_select_all_measures_modes_and_attribution() {
             other => panic!("unexpected factory {types} {mode} answer: {other:?}"),
         }
     }
+    let split = fac_lines.options([("split".to_owned(), OptionValue::Toggle(true)), ("endLabels".to_owned(), OptionValue::Toggle(true)), ("log".to_owned(), OptionValue::Toggle(true))]).unwrap();
+    let model = (fac_step.project)(&split, &fplayed.slice(10), &beside, 10).unwrap();
+    assert!(model.spec().split && !model.spec().end_labels && !model.spec().log, "Split hides End Labels and Log Scale: {:?}", model.spec());
+    let parts: Vec<(String, Option<Fixed>)> = model
+        .parts_of(&RowKey::from("KAA"))
+        .map(|k| {
+            let name = model.name(k).and_then(TextValue::text).map(|t| t.as_str().to_owned()).unwrap_or_default();
+            let value = match model.answer(k, 10) {
+                Some(widget_time_chart::Answer::At { value, .. }) => value.measured(),
+                _ => None,
+            };
+            (name, value)
+        })
+        .collect();
+    assert_eq!(parts, [("Military".to_owned(), Some(Fixed::integer(7))), ("Naval".to_owned(), Some(Fixed::integer(2))), ("Civilian".to_owned(), Some(Fixed::integer(4)))], "the country's parts follow its line, which keeps its tag");
+    assert!(model.keys().all(|k| k.as_str() == "KAA" || model.role(k) == widget_time_chart::Role::Part));
 }
 
 #[test]
-fn a_lines_view_hands_its_chart_options_to_the_chart_and_reads_its_recent_window_from_them() {
+fn a_lines_view_hands_its_chart_options_to_the_chart_and_reads_its_live_window_from_the_time_menu() {
     use crate::chart;
     use crate::series::part_key;
     let army_lines = find("army-size", "lines").unwrap();
@@ -2376,30 +2394,32 @@ fn a_lines_view_hands_its_chart_options_to_the_chart_and_reads_its_recent_window
     let spec_of = |options: &crate::Options| (army_step.project)(options, &played.slice(10), &beside, 10).unwrap().spec().clone();
 
     let defaults = army_lines.options(Vec::new()).unwrap();
-    assert_eq!((army_step.trailing)(&defaults), Some(14 * 24), "the old app's army lines followed a recent window of 14 days");
+    assert_eq!((army_step.trailing)(&defaults), None, "a new line chart grows from the campaign start");
     let spec = spec_of(&defaults);
-    assert_eq!(spec.span, widget_time_chart::Span::Trailing { hours: 14 * 24 });
+    assert_eq!(spec.span, widget_time_chart::Span::All);
     assert!(spec.end_labels && !spec.log && spec.axis.min.is_none() && spec.axis.max.is_none(), "{spec:?}");
+    assert_eq!(spec.unit.as_deref(), Some("Manpower"), "the unit sits at the plot's top left");
+
+    let windows: Vec<(&str, Option<u32>)> = chart::WINDOWS.iter().map(|(key, _)| (*key, (army_step.trailing)(&army_lines.options([(chart::WINDOW.name.to_owned(), OptionValue::Choice(Arc::from(*key)))]).unwrap()))).collect();
+    assert_eq!(windows, [(chart::START, None), (chart::YEAR, Some(365 * 24)), (chart::QUARTER, Some(92 * 24)), (chart::MONTH, Some(31 * 24))], "the time menu's Live windows");
 
     let set = army_lines
         .options([
-            (chart::PLAYBACK.to_owned(), OptionValue::Choice(Arc::from(chart::GROW))),
             (chart::END_LABELS.name.to_owned(), OptionValue::Toggle(false)),
             (chart::LOG.name.to_owned(), OptionValue::Toggle(true)),
+            (chart::AXIS.name.to_owned(), OptionValue::Choice(Arc::from(chart::CUSTOM))),
             (chart::FROM.name.to_owned(), OptionValue::Number(Some(-5))),
             (chart::TO.name.to_owned(), OptionValue::Number(Some(500))),
         ])
         .unwrap();
-    assert_eq!((army_step.trailing)(&set), None, "Grow to now reads the whole history");
     let spec = spec_of(&set);
-    assert_eq!(spec.span, widget_time_chart::Span::All);
     assert!(!spec.end_labels && spec.log, "{spec:?}");
     assert_eq!((spec.axis.min, spec.axis.max), (Some(Fixed::integer(-5)), Some(Fixed::integer(500))));
+    let auto = army_lines.options([(chart::FROM.name.to_owned(), OptionValue::Number(Some(-5)))]).unwrap();
+    assert_eq!(spec_of(&auto).axis.min, None, "an automatic value axis keeps no bound");
 
-    let thirty = army_lines.options([("days".to_owned(), OptionValue::Count(Some(30)))]).unwrap();
-    assert_eq!((army_step.trailing)(&thirty), Some(30 * 24));
     assert!(army_lines.options([(chart::FROM.name.to_owned(), OptionValue::Number(Some(2_000_000_000)))]).is_err(), "a bound outside the old app's range is refused");
-    assert!(army_lines.options([("days".to_owned(), OptionValue::Count(Some(3)))]).is_err(), "a window under seven days is refused");
+    assert!(army_lines.options([("days".to_owned(), OptionValue::Count(Some(30)))]).is_err(), "the window length left the settings for the time menu");
 }
 
 #[test]

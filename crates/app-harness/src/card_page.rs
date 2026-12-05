@@ -296,6 +296,7 @@ pub fn frame(kind: CardKind, playing: bool) -> FrameContent {
         editing: false,
         measure: None,
         busy: false,
+        window: None,
     }
 }
 

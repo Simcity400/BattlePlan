@@ -102,11 +102,27 @@ impl Projection {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Leader {
+    pub key: Key,
+    pub x: f32,
+    pub min: f32,
+}
+
+impl Leader {
+    pub fn transform(&self, wanted: f32, placed: f32, opacity: f32) -> Transform {
+        let rise = placed - wanted;
+        let shown = if rise.abs() > self.min { opacity } else { 0.0 };
+        Transform { translate: Point::new(self.x, wanted), scale: Point::new(1.0, rise), opacity: shown }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StackItem {
     pub key: Key,
     pub x: f32,
     pub anchor: Tween<f32>,
     pub height: f32,
+    pub leader: Option<Leader>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -116,16 +132,24 @@ pub struct Stack {
     pub lane: (f32, f32),
     pub gap: f32,
     pub opacity: f32,
+    pub glide: bool,
     pub items: Vec<StackItem>,
 }
 
 impl Stack {
-    pub fn place(&self, fraction: f32, domain: (f32, f32)) -> Vec<f32> {
+    pub fn wanted(&self, fraction: f32, domain: (f32, f32)) -> Vec<f32> {
         let (lo, hi) = domain;
         let sy = if hi > lo { (self.px.1 - self.px.0) / (hi - lo) } else { 0.0 };
-        let wanted: Vec<f32> = self.items.iter().map(|i| self.px.0 + (i.anchor.at(fraction) - lo) * sy).collect();
+        self.items.iter().map(|i| self.px.0 + (i.anchor.at(fraction) - lo) * sy).collect()
+    }
+
+    pub fn place(&self, fraction: f32, domain: (f32, f32)) -> Vec<f32> {
+        self.placed(&self.wanted(fraction, domain))
+    }
+
+    pub fn placed(&self, wanted: &[f32]) -> Vec<f32> {
         let heights: Vec<f32> = self.items.iter().map(|i| i.height).collect();
-        decollide(&wanted, &heights, self.lane, self.gap)
+        decollide(wanted, &heights, self.lane, self.gap)
     }
 }
 
