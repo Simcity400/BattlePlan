@@ -34,7 +34,10 @@ workspace = true
 # `cargo test --workspace` resolves for crates these tests build, so `cargo test -p`
 # builds them identically.
 [target.'cfg(all(windows))'.dev-dependencies]
+content-reader-country-names = { workspace = true, features = ["test-support"] }
+content-reader-division-names = { workspace = true, features = ["layer-fixtures", "test-support"] }
 content-reader-equipment-graphics = { workspace = true, features = ["test-support"] }
+content-reader-events = { workspace = true, features = ["test-support"] }
 content-reader-focus = { workspace = true, features = ["test-support"] }
 content-reader-gfx = { workspace = true, features = ["test-support"] }
 content-reader-gui = { workspace = true, features = ["test-support"] }
@@ -46,6 +49,7 @@ content-reader-politics = { workspace = true, features = ["test-support"] }
 content-reader-province-area = { workspace = true, features = ["test-support"] }
 content-reader-regions = { workspace = true, features = ["test-support"] }
 content-reader-states = { workspace = true, features = ["test-support"] }
+content-reader-wargoals = { workspace = true, features = ["test-support"] }
 dataset = { workspace = true, features = ["test-support"] }
 engagement-fold = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
@@ -59,7 +63,10 @@ unify-either = { workspace = true }
 unify-smallvec = { workspace = true }
 
 [target.'cfg(all(target_os = "linux"))'.dev-dependencies]
+content-reader-country-names = { workspace = true, features = ["test-support"] }
+content-reader-division-names = { workspace = true, features = ["layer-fixtures", "test-support"] }
 content-reader-equipment-graphics = { workspace = true, features = ["test-support"] }
+content-reader-events = { workspace = true, features = ["test-support"] }
 content-reader-focus = { workspace = true, features = ["test-support"] }
 content-reader-gfx = { workspace = true, features = ["test-support"] }
 content-reader-gui = { workspace = true, features = ["test-support"] }
@@ -71,6 +78,7 @@ content-reader-politics = { workspace = true, features = ["test-support"] }
 content-reader-province-area = { workspace = true, features = ["test-support"] }
 content-reader-regions = { workspace = true, features = ["test-support"] }
 content-reader-states = { workspace = true, features = ["test-support"] }
+content-reader-wargoals = { workspace = true, features = ["test-support"] }
 dataset = { workspace = true, features = ["test-support"] }
 engagement-fold = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }

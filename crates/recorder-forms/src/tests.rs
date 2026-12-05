@@ -1129,6 +1129,54 @@ fn a_chain_form_whose_fold_refused_an_hour_reads_not_recorded_there_with_its_rea
     assert!(refused > 0, "no generated hour refused a chain fold, so a refused hour's standing was never read");
 }
 
+fn packed_row(key: &str, name_key: Option<&dataset::keyed::NameKey>, cells: &[Cell]) -> Vec<u8> {
+    use widget_core::Codec as _;
+    let mut w = widget_core::model::Writer::default();
+    w.str(key);
+    w.opt(&name_key, |w, name_key| {
+        let bytes = name_key.bytes();
+        w.usize(bytes.len());
+        w.bytes.extend_from_slice(&bytes);
+    });
+    for cell in cells {
+        cell.encode(&mut w);
+    }
+    w.bytes
+}
+
+#[test]
+fn a_chain_form_written_one_packed_row_to_a_key_reads_back_each_row_with_its_rank_cells_and_name_key() {
+    let name = "air.aces";
+    let decl = crate::decl::decl_of(name).expect("a declared dataset");
+    let registration = registration(name).expect("a registered dataset");
+    let specs = registration.descriptor().columns;
+    let columns: Vec<Column> = specs.iter().map(|spec| Column::new(spec.key, spec.key)).collect();
+    let kept_at: Vec<usize> = (0..specs.len()).filter(|&at| kept(decl, &specs[at])).collect();
+    assert!(kept_at.len() < specs.len(), "{name} drops a column, so a packed row holds fewer cells than the table");
+    let name_key = dataset::keyed::NameKey::List(vec![dataset::keyed::NameKey::Code(3), dataset::keyed::NameKey::Id(41)]);
+    let rows = [("ENG:7", 5_i64, Some(&name_key)), ("GER:2", 2, None)];
+    let mut keys = Vec::new();
+    let mut held = Vec::new();
+    for (key, rank, name_key) in rows {
+        let cells: Vec<Cell> = kept_at.iter().map(|&at| Cell::Int(rank * 100 + at as i64)).collect();
+        keys.push(crate::chain::row_id(key));
+        held.push(recording::Cell::Value(recording::Scalar::Int(rank)));
+        held.push(recording::Cell::Value(recording::Scalar::Bytes(packed_row(key, name_key, &cells).into())));
+    }
+    let body = recording::Carried::Table { columns: 2, keys, cells: held };
+    let mut got = crate::back::form_rows(name, decl, registration, crate::named::naming_of(name), false, &body, &columns).unwrap_or_else(|why| panic!("the packed form reads: {why:?}"));
+    got.sort_by_key(|row| row.0);
+    let want: Vec<_> = rows
+        .iter()
+        .rev()
+        .map(|&(key, rank, name_key)| {
+            let cells: Vec<Cell> = (0..specs.len()).map(|at| if kept_at.contains(&at) { Cell::Int(rank * 100 + at as i64) } else { Cell::Empty }).collect();
+            (rank as u64, Some(RowKey::from(key)), cells, name_key.cloned())
+        })
+        .collect();
+    assert_eq!(got, want);
+}
+
 #[test]
 fn the_47_are_declared_once_each_and_every_live_one_is_registered() {
     let names: Vec<&str> = crate::decl::DECLS.iter().map(|decl| decl.name).collect();
