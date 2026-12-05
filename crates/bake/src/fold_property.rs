@@ -366,11 +366,11 @@ fn land_army_stored_bytes_and_version_pin() {
     check_dataset(&planned, registration, &owner, &[50, 120]).unwrap();
     check_dataset(&planned, registration, &host, &[50, 120]).unwrap();
     check_dataset(&planned, registration, &line, &[50, 120]).unwrap();
-    assert_pin(&planned, registration, &owner, &[50, 120], 11, "90759 bytes f1fe9b57a058c9e42c1be662cc3917420b4a92cd5839d4b7eb9ec0acdee7895e");
-    assert_pin(&planned, registration, &host, &[50, 120], 11, "74049 bytes 700a7b5cff931a5d7d9c9ff8a2248775b65f0ed58001cc2ce836d269a948f2fe");
-    assert_pin(&planned, registration, &line, &[50, 120], 11, "111968 bytes 52e48c6515bd8d094dbe7771cb52ad8ca956310e44093b79a47e787daec0665b");
-    assert_pin(&wide, registration, &owner, &[45], 11, "41085 bytes 6a4fa6cc254655c8499a0336f227ad7e1e732484fb5c07a3244848a9f33b0894");
-    assert_pin(&wide, registration, &host, &[45], 11, "39826 bytes 779db679018cc3511f779e22d90d998cef5af3b733d87544d8207dc25679c6b7");
+    assert_pin(&planned, registration, &owner, &[50, 120], 12, "90759 bytes f1fe9b57a058c9e42c1be662cc3917420b4a92cd5839d4b7eb9ec0acdee7895e");
+    assert_pin(&planned, registration, &host, &[50, 120], 12, "74049 bytes 700a7b5cff931a5d7d9c9ff8a2248775b65f0ed58001cc2ce836d269a948f2fe");
+    assert_pin(&planned, registration, &line, &[50, 120], 12, "114717 bytes 8e9df1592cb15978a6ad490f959db82532f9e12fe4054d874dc1439ecbd92800");
+    assert_pin(&wide, registration, &owner, &[45], 12, "41085 bytes 6a4fa6cc254655c8499a0336f227ad7e1e732484fb5c07a3244848a9f33b0894");
+    assert_pin(&wide, registration, &host, &[45], 12, "39826 bytes 779db679018cc3511f779e22d90d998cef5af3b733d87544d8207dc25679c6b7");
 }
 
 #[test]

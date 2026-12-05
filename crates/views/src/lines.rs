@@ -6,19 +6,18 @@ use widget_core::model::Valid;
 use widget_core::Format;
 use widget_time_chart::{Role, TimeChartModel};
 
-use crate::army_size::{COUNT_FOR, MEASURE, measured};
-use crate::chart::{AXIS, AXIS_FROM, AXIS_TO, END_LABELS, LOG, WINDOW};
+use crate::army_size::{COUNT_FOR, HAS_PARTS, MEASURE, has_parts, measured};
+use crate::chart::{AXIS, AXIS_FROM, AXIS_TO, SPLIT_END_LABELS, SPLIT_LOG, WINDOW};
 use crate::common::{COUNTRIES, FOLLOW, TOP};
 use crate::factories::{MODE, TYPES};
 use crate::series::{self, Drawn, HOLDERS, Lines, Look};
-use crate::{Beside, Family, Gain, OptionKind, OptionSpec, Options, Param, Program, Read, Slice, Stepping, View, When};
+use crate::{Beside, Family, Gain, OptionKind, OptionSpec, Options, Program, Read, Slice, Stepping, View};
 
 pub const FACTORY_SPLIT: OptionSpec = crate::chart::split("Split By Type");
-const SPLIT_END_LABELS: OptionSpec = OptionSpec { kind: END_LABELS.kind.shown_when(When::off(FACTORY_SPLIT.name)), ..END_LABELS };
-const SPLIT_LOG: OptionSpec = OptionSpec { kind: LOG.kind.shown_when(When::off(FACTORY_SPLIT.name)), ..LOG };
+pub const ARMY_SPLIT: OptionSpec = crate::chart::split_when("Split Into Parts", HAS_PARTS);
 
 const FACTORY_OPTIONS: &[OptionSpec] = &[MODE, TYPES, FACTORY_SPLIT, TOP, FOLLOW, COUNTRIES, WINDOW, SPLIT_END_LABELS, SPLIT_LOG, AXIS, AXIS_FROM, AXIS_TO];
-const ARMY_OPTIONS: &[OptionSpec] = &[MEASURE, COUNT_FOR, TOP, FOLLOW, COUNTRIES, WINDOW, END_LABELS, LOG, AXIS, AXIS_FROM, AXIS_TO];
+const ARMY_OPTIONS: &[OptionSpec] = &[MEASURE, COUNT_FOR, ARMY_SPLIT, TOP, FOLLOW, COUNTRIES, WINDOW, SPLIT_END_LABELS, SPLIT_LOG, AXIS, AXIS_FROM, AXIS_TO];
 
 const GROUP_LABELS: [&str; 3] = ["Military", "Naval", "Civilian"];
 pub const FACTORIES_UNIT: &str = "Factories";
@@ -73,9 +72,10 @@ fn factory_lines(options: &Options, beside: &Beside<'_>) -> Lines {
     lines.unit(FACTORIES_UNIT)
 }
 
-fn army_measure(options: &Options) -> (Look, u32, &'static str) {
+fn army_measure(options: &Options, beside: &Beside<'_>) -> (Look, Lines) {
     let measured = measured(options);
-    (Look { measure: measured.label, format: measured.format, decimals: measured.decimals, step: true, absent: dataset::army::ABSENT }, measured.part, measured.unit)
+    let lines = if has_parts(options) { Lines::split(options, beside, measured.part, &dataset::catalogue::ARMY) } else { Lines::part(options, beside, measured.part) };
+    (Look { measure: measured.label, format: measured.format, decimals: measured.decimals, step: true, absent: dataset::army::ABSENT }, lines.unit(measured.unit))
 }
 
 fn factories(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
@@ -87,13 +87,13 @@ fn factories_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: 
 }
 
 fn army(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
-    let (look, part, unit) = army_measure(options);
-    series::chart(&look, &Lines::part(options, beside, part).unit(unit), slice, hour)
+    let (look, lines) = army_measure(options, beside);
+    series::chart(&look, &lines, slice, hour)
 }
 
 fn army_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
-    let (look, part, unit) = army_measure(options);
-    series::step(&look, &Lines::part(options, beside, part).unit(unit), slice, model, gains, hour)
+    let (look, lines) = army_measure(options, beside);
+    series::step(&look, &lines, slice, model, gains, hour)
 }
 
 pub static FACTORY_LINES: View = View {
@@ -116,7 +116,7 @@ pub static ARMY_LINES: View = View {
     group: "Army",
     label: "Lines",
     family: Family::TimeChart,
-    reads: &[Read { dataset: &dataset::catalogue::ARMY, params: &[("count", Param::Option("countFor"))] }, HOLDERS],
+    reads: &[crate::army_size::READ, HOLDERS, crate::army_size::READ],
     options: ARMY_OPTIONS,
     choose: None,
     program: Program::TimeChart(Stepping { project: army, step: army_step, trailing: crate::chart::trailing }),

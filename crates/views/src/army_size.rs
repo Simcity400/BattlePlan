@@ -13,34 +13,34 @@ use crate::{Family, OptionKind, OptionSpec, Options, Param, Program, Read, View,
 
 pub const DETAIL: &str = "army:size";
 
-pub(crate) const COUNT_FOR: OptionSpec = OptionSpec {
+pub const COUNT_FOR: OptionSpec = OptionSpec {
     name: "countFor",
     label: "Expeditionary Forces Count For",
     kind: OptionKind::Choice { choices: &[("owner", "Owner"), ("host", "Host")], default: "owner" },
 };
-pub(crate) const MEASURE: OptionSpec = OptionSpec {
-    name: "measure",
-    label: crate::MEASURE,
-    kind: OptionKind::Choice {
-        choices: &[
-            ("manpower", "Fielded Manpower"),
-            ("divisions", "Divisions"),
-            ("battalions", "Line Battalions"),
-            ("support", "Support Companies"),
-            ("strength", "Strength"),
-            ("equipment", "Equipment Value"),
-        ],
-        default: "manpower",
-    },
-};
-const WITH_PARTS: &[&str] = &["battalions", "support", "equipment"];
-const BY_TYPE: OptionSpec = OptionSpec { name: "byType", label: "Split Bars Into Parts", kind: OptionKind::Toggle { default: false }.shown_when(When::one_of(MEASURE.name, WITH_PARTS)) };
+pub const MEASURES: &[(&str, &str)] = &[
+    ("manpower", "Fielded Manpower"),
+    ("divisions", "Divisions"),
+    ("battalions", "Line Battalions"),
+    ("support", "Support Companies"),
+    ("strength", "Strength"),
+    ("equipment", "Equipment Value"),
+];
+pub const MEASURE: OptionSpec = OptionSpec { name: "measure", label: crate::MEASURE, kind: OptionKind::Choice { choices: MEASURES, default: "manpower" } };
+pub const WITH_PARTS: &[&str] = &["battalions", "support", "equipment"];
+pub const HAS_PARTS: When = When::one_of(MEASURE.name, WITH_PARTS);
+const BY_TYPE: OptionSpec = OptionSpec { name: "byType", label: "Split Bars Into Parts", kind: OptionKind::Toggle { default: false }.shown_when(HAS_PARTS) };
 const OPTIONS: &[OptionSpec] = &[MEASURE, COUNT_FOR, TOP, FOLLOW, COUNTRIES];
 const RACE_OPTIONS: &[OptionSpec] = &[MEASURE, COUNT_FOR, BY_TYPE, TOP, FOLLOW, COUNTRIES];
-const READS: &[Read] = &[Read {
+pub const READ: Read = Read {
     dataset: &dataset::catalogue::ARMY,
     params: &[("count", Param::Option("countFor")), ("parts", Param::Choice { option: "measure", map: dataset::army::PARTS_OF, otherwise: "none" })],
-}];
+};
+const READS: &[Read] = &[READ];
+
+pub fn has_parts(options: &Options) -> bool {
+    WITH_PARTS.contains(&options.choice(MEASURE.name))
+}
 
 pub struct Measured {
     pub column: &'static str,

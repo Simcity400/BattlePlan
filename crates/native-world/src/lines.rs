@@ -34,22 +34,26 @@ macro_rules! lines {
 const GROWING: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, chart::follow(false), chart::days(365), chart::END_LABELS, chart::FROM, chart::TO, chart::LOG];
 
 pub const AIR_FORCE: Look = Look { measure: "Aircraft", format: Format::Integer, decimals: 0, step: true, absent: crate::air_force::ABSENT };
-const AIR_FORCE_OPTIONS: &[OptionSpec] = &[crate::air_force::MEASURE, crate::air_force::OWNERSHIP, TOP, FOLLOW, COUNTRIES, chart::WINDOW, chart::END_LABELS, chart::LOG, chart::AXIS, chart::AXIS_FROM, chart::AXIS_TO];
+pub const AIR_TOTAL: u32 = 0;
+pub const AIR_SPLIT: OptionSpec = chart::split_when("Split By Aircraft Type", crate::air_force::HAS_PARTS);
+const AIR_FORCE_OPTIONS: &[OptionSpec] = &[crate::air_force::MEASURE, crate::air_force::OWNERSHIP, AIR_SPLIT, TOP, FOLLOW, COUNTRIES, chart::WINDOW, chart::SPLIT_END_LABELS, chart::SPLIT_LOG, chart::AXIS, chart::AXIS_FROM, chart::AXIS_TO];
 
-fn air_force_look(options: &Options) -> (Look, &'static str) {
+fn air_force_lines(options: &Options, beside: &Beside<'_>) -> (Look, Lines) {
     let counted = crate::air_force::counted_by(options);
-    let decimals = if options.choice(crate::air_force::MEASURE.name) == "equipment" { crate::air_force_parts::VALUE_DECIMALS } else { AIR_FORCE.decimals };
-    (Look { measure: counted.label, decimals, ..AIR_FORCE }, counted.unit)
+    let measure = options.choice(crate::air_force::MEASURE.name);
+    let decimals = if measure == "equipment" { crate::air_force_parts::VALUE_DECIMALS } else { AIR_FORCE.decimals };
+    let lines = if crate::air_force::WITH_PARTS.contains(&measure) { Lines::split(options, beside, AIR_TOTAL, &crate::air_force_parts::AIR_FORCE_PARTS) } else { Lines::part(options, beside, AIR_TOTAL) };
+    (Look { measure: counted.label, decimals, ..AIR_FORCE }, lines.unit(counted.unit))
 }
 
 fn air_force(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
-    let (look, unit) = air_force_look(options);
-    series::chart(&look, &Lines::of(options, beside).unit(unit), slice, hour)
+    let (look, lines) = air_force_lines(options, beside);
+    series::chart(&look, &lines, slice, hour)
 }
 
 fn air_force_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
-    let (look, unit) = air_force_look(options);
-    series::step(&look, &Lines::of(options, beside).unit(unit), slice, model, gains, hour)
+    let (look, lines) = air_force_lines(options, beside);
+    series::step(&look, &lines, slice, model, gains, hour)
 }
 
 pub static AIR_FORCE_LINES: View = View {
@@ -59,7 +63,11 @@ pub static AIR_FORCE_LINES: View = View {
     group: "Air",
     label: "Lines",
     family: Family::TimeChart,
-    reads: &[Read { dataset: &crate::air_force_parts::AIR_FORCE_PARTS, params: crate::air_force::PARAMS }, HOLDERS],
+    reads: &[
+        Read { dataset: &crate::air_force_parts::AIR_FORCE_PARTS, params: crate::air_force::PARAMS },
+        HOLDERS,
+        Read { dataset: &crate::air_force_parts::AIR_FORCE_PARTS, params: crate::air_force::PARAMS },
+    ],
     options: AIR_FORCE_OPTIONS,
     choose: None,
     program: Program::TimeChart(Stepping { project: air_force, step: air_force_step, trailing: chart::trailing }),

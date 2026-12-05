@@ -252,15 +252,19 @@ fn a_log_scale_leaves_a_gap_at_zero_or_below_and_stays_logarithmic() {
     assert_eq!(l.unit.as_ref().map(|u| u.0.as_str()), None, "no unit, no unit row");
 }
 
+const PART_LEFT: i32 = H1936 + 20 * 24;
+
 fn parted(split: bool) -> TimeChartModel {
     let end = H1936 + 30 * 24;
     let mut b = TimeChartBuilder::lines(H1936, end, "Available", Format::Integer);
     b.step().unit("Factories").split(split);
     for (tag, name, parts) in [("ITA", "Italy", [20, 5, 15]), ("GER", "German Reich", [60, 10, 30])] {
         let total: i64 = parts.iter().sum();
-        b.line(tag, who(name, 0).art(Art::new(format!("flag:{tag}"), tag))).readings([(H1936, known(total)), (end, known(total))]);
+        let left = if tag == "GER" { total - parts[1] } else { total };
+        b.line(tag, who(name, 0).art(Art::new(format!("flag:{tag}"), tag))).readings([(H1936, known(total)), (PART_LEFT, known(left)), (end, known(left))]);
         for (k, (part, v)) in ["Military", "Naval", "Civilian"].into_iter().zip(parts).enumerate() {
-            b.line(&format!("{tag}~{k}"), who(part, k as u8).role(crate::Role::Part)).readings([(H1936, known(v)), (end, known(v))]);
+            let later = if tag == "GER" && k == 1 { Value::NotApplicable(reason("No row for this part at this hour")) } else { known(v) };
+            b.line(&format!("{tag}~{k}"), who(part, k as u8).role(crate::Role::Part)).readings([(H1936, known(v)), (PART_LEFT, later)]);
         }
     }
     b.build().unwrap().into_model()
@@ -275,7 +279,8 @@ fn split_draws_one_stacked_panel_per_country_on_one_scale_and_lines_draw_no_part
     assert_eq!(p.layers.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["Military", "Naval", "Civilian"], "one part legend for every panel");
     assert!(p.top >= 100.0 && p.top < 200.0, "one value scale, set by the largest total: {}", p.top);
     let ends: Vec<Vec<f32>> = p.panels.iter().map(|q| q.stacks.iter().rev().flatten().next().cloned().unwrap()).collect();
-    assert_eq!(ends, [vec![60.0, 70.0, 100.0], vec![20.0, 25.0, 40.0]], "each stack ends at its country's total");
+    assert_eq!(ends, [vec![60.0, 60.0, 90.0], vec![20.0, 25.0, 40.0]], "each stack ends at its country's total, a part the country no longer holds counting as none of it");
+    assert!(p.panels.iter().all(|q| q.stacks.iter().all(Option::is_some)), "a part that leaves never blanks the stack");
     assert!(p.panels[0].plot.height() == p.panels[1].plot.height() && p.panels[0].plot.y0 == p.panels[1].plot.y0, "panels of one row share their height");
     assert!(d.layout.lines.is_empty() && d.layout.labels.is_empty(), "no lines and no end labels while split");
     let lines = draw(&kit, &parted(false), None, &ChartState::default(), 800.0, 320.0);
@@ -295,6 +300,12 @@ fn hover_lists_every_country_by_value_and_the_nearest_one_s_parts_under_it() {
     assert_eq!(rows, [("German Reich", false, false), ("Italy", false, true), ("Military", true, false), ("Naval", true, false), ("Civilian", true, false)]);
     assert!(tip.rows[0].art.is_some(), "each country's row carries its flag");
     assert_eq!(d.layout.hover.as_ref().map(|h| h.dots.iter().map(|d| d.key.as_str()).collect::<Vec<_>>()), Some(vec!["ITA"]), "a dot marks the nearest line");
+    let late = PART_LEFT + 24;
+    let state = ChartState { hover: Some(late), line: Some(RowKey::from("GER")), ..ChartState::default() };
+    let d = draw(&kit, &m, None, &state, 800.0, 320.0);
+    let tip = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(late)).unwrap();
+    let labels: Vec<&str> = tip.rows.iter().map(|r| r.label.as_str()).collect();
+    assert_eq!(labels, ["German Reich", "Military", "Civilian", "Italy"], "a part the country no longer holds leaves its list, never shown as not recorded");
 }
 
 #[test]
