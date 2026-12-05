@@ -8,6 +8,7 @@ fn span<R: RowCodec>(rows: &[R], range: &Range<u128>) -> Range<usize> {
     rows.partition_point(|row| row.key() < range.start)
         ..rows.partition_point(|row| row.key() < range.end)
 }
+#[inline(never)]
 pub fn fits<R: RowCodec>(_old: &[R], fresh: &[R], ranges: &[Range<u128>]) -> bool {
     ranges.iter().all(|range| range.start < range.end)
         && ranges.windows(2).all(|pair| pair[0].end <= pair[1].start)
