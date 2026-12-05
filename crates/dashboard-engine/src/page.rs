@@ -263,7 +263,7 @@ fn side(decision: &Decision) -> Option<Sided> {
         Body::NotRecorded { reason, .. } => without(reason.as_deref().unwrap_or(UNREASONED)),
         Body::OutsideRecording { .. } => without(OUTSIDE),
         Body::Unavailable { message } => without(message),
-        Body::NotOverTime { detail } => without(detail),
+        Body::NotOverTime { detail } | Body::NotShown { detail } => without(detail),
         Body::Failed { failure, .. } => without(failure.reason.as_deref().unwrap_or(&failure.detail)),
         _ => None,
     }

@@ -125,6 +125,9 @@ pub enum Body {
     NotOverTime {
         detail: String,
     },
+    NotShown {
+        detail: String,
+    },
     Refused {
         refusal: Refusal,
     },
@@ -393,7 +396,7 @@ impl Body {
             Body::OutsideRecording { .. } => BodyKind::OutsideRecording,
             Body::NotRecorded { .. } => BodyKind::NotRecorded,
             Body::NotApplicable { .. } => BodyKind::NotApplicable,
-            Body::Unavailable { .. } | Body::NotOverTime { .. } => BodyKind::Unavailable,
+            Body::Unavailable { .. } | Body::NotOverTime { .. } | Body::NotShown { .. } => BodyKind::Unavailable,
             Body::Refused { .. } => BodyKind::Refused,
             Body::Failed { .. } => BodyKind::FailedRetry,
             Body::Empty { .. } => BodyKind::Empty,
@@ -672,6 +675,10 @@ impl StateText {
 }
 
 pub fn not_over_time(subject: &str) -> String {
+    format!("This recording doesn’t hold {} over time, so it has no line yet.", titled(subject))
+}
+
+fn titled(subject: &str) -> String {
     const SMALL: [&str; 11] = ["a", "an", "and", "by", "for", "in", "of", "on", "or", "the", "to"];
     let named: Vec<String> = subject
         .split_whitespace()
@@ -685,7 +692,7 @@ pub fn not_over_time(subject: &str) -> String {
             }
         })
         .collect();
-    format!("This recording doesn’t hold {} over time, so it has no line yet.", named.join(" "))
+    named.join(" ")
 }
 
 fn time_actions(subject: &Subject) -> Vec<Action> {
@@ -768,6 +775,11 @@ impl Body {
             },
             Body::NotOverTime { detail } => StateText {
                 title: Some(not_over_time(&subject.subject)),
+                actions: vec![Action::Details { technical: detail.clone() }],
+                ..StateText::default()
+            },
+            Body::NotShown { detail } => StateText {
+                title: Some(format!("This recording can’t show {}.", titled(&subject.subject))),
                 actions: vec![Action::Details { technical: detail.clone() }],
                 ..StateText::default()
             },
