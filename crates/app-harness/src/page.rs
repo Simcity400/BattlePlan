@@ -361,6 +361,7 @@ impl DemoPage {
             backdrop: BackdropSpec::ambient(&self.tokens.backdrop(), self.tokens.glass_saturation, blur * 2.0),
             tier: GlassTier::Full,
             text_gamma: text_gamma(),
+            glass: self.tokens.lens,
         }
     }
 

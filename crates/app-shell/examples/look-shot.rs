@@ -4,7 +4,7 @@ use std::sync::Arc;
 use app_harness::{FORMAT, Gpu, Offscreen, Shot};
 use app_shell::components::{Kit, tooltip};
 use scene_marks::{ArtId, Color, Fades, Point, Rect};
-use scene_render::{GlassTier, Layer, Placement, RendererOptions};
+use scene_render::{Layer, Placement, RendererOptions};
 use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
 use scene_text::TextSystem;
 use serde::Deserialize;
@@ -371,9 +371,7 @@ fn shoot_table(gpu: &Gpu, text: &Arc<TextSystem>, spec: &Spec, mode: Mode, state
     panel.pose(&cx, &Clock::still(0.0));
     let mut off = Offscreen::new(gpu, spec.size, RendererOptions::default(), text.clone());
     let look = app_harness::family_page::look(&tokens);
-    off.renderer.set_backdrop(look.backdrop);
-    off.renderer.set_tier(GlassTier::Full);
-    off.renderer.set_text_gamma(look.text_gamma.0, look.text_gamma.1);
+    look.dress(&mut off.renderer);
     let mut flags = Vec::new();
     let (fw, fh) = ((styles.table.flag_w * 2.0).round() as u32, (styles.table.flag_h * 2.0).round() as u32);
     for (i, r) in spec.rows.iter().enumerate() {
@@ -650,9 +648,7 @@ fn shoot_bars(gpu: &Gpu, text: &Arc<TextSystem>, spec: &Spec, mode: Mode, state:
     panel.pose(&cx, &Clock::still(0.0));
     let mut off = Offscreen::new(gpu, spec.size, RendererOptions::default(), text.clone());
     let look = app_harness::family_page::look(&tokens);
-    off.renderer.set_backdrop(look.backdrop);
-    off.renderer.set_tier(GlassTier::Full);
-    off.renderer.set_text_gamma(look.text_gamma.0, look.text_gamma.1);
+    look.dress(&mut off.renderer);
     let mut flags = Vec::new();
     let (fw, fh) = ((styles.bars.flag_w * 2.0).round() as u32, (styles.bars.flag_h * 2.0).round() as u32);
     for (i, r) in cfg.rows.iter().enumerate() {
@@ -721,7 +717,7 @@ mod time_chart {
 
     use app_harness::{Gpu, Offscreen, Shot};
     use scene_marks::{ArtId, Color, Fades, Point, Rect};
-    use scene_render::{GlassTier, Layer, Placement, RendererOptions};
+    use scene_render::{Layer, Placement, RendererOptions};
     use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
     use scene_text::TextSystem;
     use serde::Deserialize;
@@ -896,9 +892,7 @@ mod time_chart {
         panel.pose(&cx, &Clock::still(0.0));
         let mut off = Offscreen::new(gpu, spec.size, RendererOptions::default(), text.clone());
         let look = app_harness::family_page::look(&tokens);
-        off.renderer.set_backdrop(look.backdrop);
-        off.renderer.set_tier(GlassTier::Full);
-        off.renderer.set_text_gamma(look.text_gamma.0, look.text_gamma.1);
+        look.dress(&mut off.renderer);
         let mut flags = Vec::new();
         let (fw, fh) = ((styles.bars.flag_w * 2.0).round() as u32, (styles.bars.flag_h * 2.0).round() as u32);
         for (i, s) in spec.series.iter().enumerate() {

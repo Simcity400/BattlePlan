@@ -58,10 +58,7 @@ fn render_header(
     let total_h = (120.0 * scale).round();
     let total_w = (width * scale).round();
     let mut off = Offscreen::new(gpu, (total_w as u32, total_h as u32), RendererOptions::default(), text.clone());
-    let l = look(&tokens);
-    off.renderer.set_backdrop(l.backdrop);
-    off.renderer.set_tier(l.tier);
-    off.renderer.set_text_gamma(l.text_gamma.0, l.text_gamma.1);
+    look(&tokens).dress(&mut off.renderer);
     off.renderer.set_art(&gpu.queue, ArtId(0), "flag:tri", 40, 26, &tricolour()).expect("flag uploads");
     let id = off.renderer.add_widget(Placement { rect: Rect::new(0.0, 0.0, total_w, total_h), layer: Layer::Page }).expect("widget handle");
     let atlas = FlagAtlas;

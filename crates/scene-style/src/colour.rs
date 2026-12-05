@@ -83,6 +83,17 @@ impl Colour {
         Self { alpha, ..self }
     }
 
+    pub fn over(self, bottom: Self) -> Self {
+        let (a, b) = (f64::from(self.alpha), f64::from(bottom.alpha));
+        let alpha = a + b * (1.0 - a);
+        if alpha <= 0.0 {
+            return self.with_alpha(0.0);
+        }
+        let (top, under) = (self.srgb.encoded(), bottom.srgb.encoded());
+        let [r, g, bl] = [0, 1, 2].map(|i| ((top[i] * a + under[i] * b * (1.0 - a)) / alpha * 255.0).round().clamp(0.0, 255.0) as u8);
+        Self::new(Srgb8::new(r, g, bl), alpha as f32)
+    }
+
     pub fn premultiplied_linear(&self) -> [f32; 4] {
         let [r, g, b] = self.linear();
         [r * self.alpha, g * self.alpha, b * self.alpha, self.alpha]

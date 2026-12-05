@@ -587,6 +587,7 @@ impl Page {
         let device = run.device;
         let mut renderer = Renderer::new(&device.device, device.format, RendererOptions::default(), Arc::clone(&run.text)).map_err(|error| error.to_string())?;
         renderer.set_backdrop(BackdropSpec::ambient(&tokens.backdrop(), tokens.glass_saturation, 8.0));
+        renderer.set_faces(&tokens.lens);
         renderer.set_tier(GlassTier::Full);
         let page = ExactPage::of(content, rects, &mut renderer)?;
         let mut art = Art::default();

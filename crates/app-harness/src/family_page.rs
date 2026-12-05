@@ -459,7 +459,7 @@ pub fn fades(tokens: &Tokens, interval: f32) -> Fades {
 
 pub fn look(tokens: &Tokens) -> Look {
     let blur = tokens.blur.get(scene_style::BlurRole::Overlay);
-    Look { backdrop: BackdropSpec::ambient(&tokens.backdrop(), tokens.glass_saturation, blur * 2.0), tier: GlassTier::Full, text_gamma: text_gamma() }
+    Look { backdrop: BackdropSpec::ambient(&tokens.backdrop(), tokens.glass_saturation, blur * 2.0), tier: GlassTier::Full, text_gamma: text_gamma(), glass: tokens.lens }
 }
 
 pub fn flags(styles: &FamilyStyles, tokens: &Tokens) -> Vec<(ArtId, u32, u32, Vec<u8>)> {

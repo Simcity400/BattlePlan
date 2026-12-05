@@ -191,6 +191,7 @@ impl ApplicationHandler for App {
         let page = app_harness::open_page(self.opts.page);
         let mut renderer = Renderer::new(&device, format, RendererOptions::default(), text.clone()).expect("default renderer options suit the device");
         let look = page.look();
+        renderer.set_faces(&look.glass);
         renderer.set_backdrop(look.backdrop);
         renderer.set_tier(self.opts.tier);
         for (id, r) in page.ramps() {

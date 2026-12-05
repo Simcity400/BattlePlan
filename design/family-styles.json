@@ -50,8 +50,10 @@
   "hatchPitch": 5,
   "stateDiscOpacity": 0.16,
   "titleInk": "text-primary",
-  "chipBand": "fill-control",
-  "chipHoverBand": "fill-control-hover",
+  "chipBand": "header-chip",
+  "chipHoverBand": "header-chip-hover",
+  "gripHoverBand": "fill-control",
+  "menuHoverBand": "lens-hover-glow",
   "chipSelectedBand": "fill-control-selected",
   "chipInk": {
    "role": "text-primary",
@@ -78,7 +80,7 @@
   "menuMark": "text-secondary",
   "menuHoverMark": {
    "role": "text-primary",
-   "on": ["chipBand"]
+   "on": ["menuHoverBand"]
   },
   "chevronMark": {
    "role": "text-secondary",
@@ -163,7 +165,7 @@
   "gripHeight": 30,
   "gripHoverMark": {
    "role": "text-primary",
-   "on": ["chipBand"]
+   "on": ["gripHoverBand"]
   },
   "timeFont": "type-data",
   "chipRadius": "radius-round",
@@ -182,6 +184,8 @@
   "viewSegmentPadX": 10,
   "viewSelectedEdge": "fill-control-selected",
   "headerRule": "hairline-strong",
+  "panelEdge": "panel-rim",
+  "panelHighlight": "panel-rim-top",
   "timePadLeft": 9,
   "timePadRight": 8,
   "timeGap": 6,

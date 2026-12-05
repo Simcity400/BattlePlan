@@ -1,8 +1,8 @@
 use std::f32::consts::{FRAC_PI_2, PI};
 use std::hash::Hash;
 
-use scene_marks::{Color, Glass, GlassSource, Key, Node, Point, Rect, RectStyle, Role, Shadow, ShapedText};
-use scene_style::{FrameStyle, GlassSurface, GlassTier, RadiusRole, TypeRole};
+use scene_marks::{Color, Glass, GlassSource, Key, LensGlass, LensId, Node, Point, Rect, RectStyle, Role, Shadow, ShapedText, Through};
+use scene_style::{FrameStyle, GlassSurface, GlassTier, LensFaceRole, Mode, RadiusRole, TypeRole};
 
 use crate::art::{Art, art};
 use crate::ctx::{Ctx, baseline, mix};
@@ -511,6 +511,44 @@ fn place(content: &FrameContent, control: FrameControl, rect: Rect, st: &Stage, 
     }
 }
 
+fn chip<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, radius: f32, lifted: bool, cx: &Ctx<'_>) {
+    let f = &cx.styles.frame;
+    let panel = cx.tokens.colour(f.panel_tint);
+    match cx.tokens.mode {
+        Mode::Light => {
+            let g = &cx.tokens.lens;
+            for (i, layer) in g.face(LensFaceRole::Plain).shadow.iter().enumerate() {
+                out.b.shadow(key.child(("shadow", i)), rect, radius, &Shadow { dx: layer.x, dy: layer.y, blur: layer.blur, spread: layer.spread, color: layer.colour.into() });
+            }
+            let through = Through::frosted(cx.tokens.glass_saturation, 1.0).then(1.0, 1.0, panel.into()).then(g.frost.saturation, g.frost.brightness, Color::TRANSPARENT);
+            let lift = if lifted { g.hover.lift } else { 1.0 };
+            out.b.lens(
+                key,
+                rect,
+                radius,
+                &LensGlass { lens: LensId::face(LensFaceRole::Plain), flat_tint: g.flat.into(), frost: g.frost.blur, through, refracts: true, lift, fade: 0.0, source: GlassSource::Backdrop },
+            );
+        }
+        Mode::Dark => {
+            let fill = cx.tokens.colour(if lifted { f.chip_hover_band } else { f.chip_band });
+            let flat = cx.tokens.glass(GlassTier::Flat, GlassSurface::Panel).tint;
+            out.b.glass(
+                key,
+                rect,
+                radius,
+                &Glass {
+                    tint: fill.over(panel).into(),
+                    flat_tint: fill.over(flat).into(),
+                    highlight: cx.ink(f.panel_highlight),
+                    edge: cx.ink(f.panel_edge),
+                    edge_width: cx.hairline(),
+                    source: GlassSource::Backdrop,
+                },
+            );
+        }
+    }
+}
+
 pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Option<FrameControl>, _lit: bool, cx: &Ctx<'_>, out: &mut Out<T>) {
     let f = &cx.styles.frame;
     let panel = Rect::new(0.0, 0.0, l.width, l.height);
@@ -532,8 +570,8 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
         &Glass {
             tint: cx.tokens.colour(f.panel_tint).into(),
             flat_tint: flat.tint.into(),
-            highlight: full.highlight.into(),
-            edge: full.edge.into(),
+            highlight: cx.ink(f.panel_highlight),
+            edge: cx.ink(f.panel_edge),
             edge_width: full.edge_width,
             source: GlassSource::Backdrop,
         },
@@ -548,7 +586,7 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
     if let Some(g) = l.grip {
         let hovered = hover == Some(FrameControl::Grip);
         if hovered {
-            out.b.rect(Key::of(("frame", "grip", "wash")), g, &RectStyle::fill(cx.ink(f.chip_band)).radius(chip_radius));
+            out.b.rect(Key::of(("frame", "grip", "wash")), g, &RectStyle::fill(cx.ink(f.grip_hover_band)).radius(chip_radius));
         }
         let ink = if hovered { cx.ink(f.grip_hover_mark) } else { cx.ink(f.grip_mark) };
         icons::draw(out, Key::of(("frame", "grip")), g.centred(f.icon_size, f.icon_size), Icon::Grip, ink);
@@ -585,7 +623,7 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
         match &p.look {
             Look::Segments(segs) => {
                 let v = content.views.as_ref().expect("view switch");
-                out.b.rect(Key::of(("frame", "views")), p.rect, &RectStyle::fill(cx.ink(f.chip_band)).radius(chip_radius));
+                chip(out, Key::of(("frame", "views")), p.rect, chip_radius, false, cx);
                 let group = out.node(Node::new(Key::of(("frame", "views", "group")), Role::Group, p.rect).name(v.label.clone()));
                 let seg_radius = (chip_radius - f.view_segment_pad).max(0.0);
                 for (i, (r, label)) in segs.iter().zip(&v.choices).enumerate() {
@@ -615,9 +653,8 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
                 let is_static_time = p.control == FrameControl::Time && content.time.is_some_and(TimeChip::is_static);
                 let held = p.control == FrameControl::Time && content.time.is_some_and(|t| matches!(t.unwrapped(), TimeChip::Held { .. }));
                 if !is_static_time {
-                    let fill = if hovered || held { f.chip_hover_band } else { f.chip_band };
                     let pill_radius = cx.radius(f.chip_radius).min(f32::midpoint(p.rect.height(), 0.0));
-                    out.b.rect(key, p.rect, &RectStyle::fill(cx.ink(fill)).radius(pill_radius));
+                    chip(out, key, p.rect, pill_radius, hovered || held, cx);
                 }
                 let (pad_left, part_gap, chevron_gap) = match p.control {
                     FrameControl::Country => (
@@ -696,7 +733,8 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
             }
             Look::Menu => {
                 if hovered {
-                    out.b.rect(key.child("wash"), p.rect, &RectStyle::fill(cx.ink(f.chip_band)).radius(chip_radius));
+                    let round = cx.radius(f.chip_radius).min(f32::midpoint(p.rect.height().min(p.rect.width()), 0.0));
+                    out.b.rect(key.child("wash"), p.rect, &RectStyle::fill(cx.ink(f.menu_hover_band)).radius(round));
                 }
                 let ink = if hovered { f.menu_hover_mark } else { f.menu_mark };
                 icons::draw(out, key, p.rect.centred(f.icon_size, f.icon_size), Icon::Settings, cx.ink(ink));

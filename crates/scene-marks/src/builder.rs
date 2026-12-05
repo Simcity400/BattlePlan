@@ -69,6 +69,12 @@ pub struct RampId(pub u8);
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct LensId(pub u8);
 
+impl LensId {
+    pub const fn face(role: scene_style::LensFaceRole) -> Self {
+        LensId(role as u8)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Through {
     pub saturation: f32,
@@ -99,6 +105,7 @@ pub struct LensGlass {
     pub refracts: bool,
     pub lift: f32,
     pub fade: f32,
+    pub source: GlassSource,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -1500,9 +1507,13 @@ impl SceneBuilder {
         let frost = glass.frost.max(0.0);
         let t = &glass.through;
         let wash = t.wash.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+        let (live, sigma) = match glass.source {
+            GlassSource::Backdrop => (0.0, 0.0),
+            GlassSource::Live => (1.0, frost),
+        };
         self.push(Record {
             a: rect.to_array(),
-            f: [glass.lift, f32::from_bits(crate::record::glass::pack_halves(frost, t.gain)), 1.0, frost],
+            f: [glass.lift, f32::from_bits(crate::record::glass::pack_halves(frost, t.gain)), live, sigma],
             b: [radius, glass.fade.clamp(0.0, 1.0), t.saturation, f32::from_bits(packed)],
             kind: kind::GLASS,
             color: Color::rgba(wash[0], wash[1], wash[2], 255).0,

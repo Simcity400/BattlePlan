@@ -315,10 +315,7 @@ impl App {
         let demo = Demo::open(&self.opts.recording, &self.opts.cache, self.opts.size, self.opts.scale, self.opts.mode, self.opts.country.clone()).map_err(|e| e.to_string())?;
         let text = std::sync::Arc::new(TextSystem::new());
         let mut renderer = Renderer::new(&device, format, RendererOptions::default(), text.clone()).map_err(|e| e.to_string())?;
-        let look = demo.look();
-        renderer.set_backdrop(look.backdrop);
-        renderer.set_tier(look.tier);
-        renderer.set_text_gamma(look.text_gamma.0, look.text_gamma.1);
+        demo.look().dress(&mut renderer);
         let ids = demo.slots.iter().map(|s| renderer.add_widget(*s).expect("a widget handle")).collect();
         let start = hour_of(demo.span, self.opts.at.unwrap_or(At::Share(0.0)));
         Ok(State {

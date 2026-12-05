@@ -107,7 +107,7 @@ fn run() -> Result<(), String> {
     }
     let mut off = Offscreen::new(&gpu, cfg.size, RendererOptions::default(), text.clone());
     let look = page.look();
-    off.renderer.set_backdrop(look.backdrop);
+    look.dress(&mut off.renderer);
     off.renderer.set_tier(tier);
     let g = gamma.unwrap_or(look.text_gamma);
     off.renderer.set_text_gamma(g.0, g.1);
@@ -187,6 +187,7 @@ fn text_sample(gpu: &Gpu, text: &Arc<TextSystem>, mode: Mode, scale: f32, gamma:
         backdrop: BackdropSpec { canvas: bg, lights: Vec::new(), light_blur: 1.0, saturation: 1.0, live_margin: 0.0 },
         tier: scene_render::GlassTier::Full,
         text_gamma: gamma,
+        glass: scene_style::Tokens::resolve(scene_style::Theme::built_in(mode), scene_style::Scale::ONE).lens,
     };
     let placement = Placement { rect: Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32), layer: Layer::Page };
     let shot = app_harness::render_scenes(gpu, text, size, &look, &[], vec![(placement, b.finish())]);
