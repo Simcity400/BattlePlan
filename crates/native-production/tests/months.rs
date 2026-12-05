@@ -271,7 +271,7 @@ fn named_parts(view: &'static View, pairs: Vec<(String, OptionValue)>) -> Vec<St
 #[test]
 fn the_months_views_are_stepped_stacked_charts_of_one_countrys_parts() {
     for (view, kind) in [(&DOCKYARD_MONTHS, "dockyard-spending"), (&FACTORY_MONTHS, "military-factory-spending")] {
-        assert_eq!((view.kind, view.view, view.group, view.label), (kind, "months", "Economy", "By month"));
+        assert_eq!((view.kind, view.view, view.group, view.label), (kind, "months", "Economy", "By Month"));
         assert_eq!(view.hosted(), Ok(()));
     }
     assert_eq!((DOCKYARD_MONTHS.title, FACTORY_MONTHS.title), ("Dockyard Spending", "Military Factory Spending"));

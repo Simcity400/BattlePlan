@@ -7,7 +7,7 @@ use widget_time_chart::{Form, TimeChartModel};
 
 use crate::supply::{ABSENT, IN_SUPPLY_PART, NO_SUPPLY_PART, STRAINED_PART, SUPPLY};
 
-const LOOK: Look = Look { measure: "Supply health", format: Format::Integer, decimals: 0, step: true, absent: ABSENT };
+const LOOK: Look = Look { measure: "Supply Health", format: Format::Integer, decimals: 0, step: true, absent: ABSENT };
 
 const PAINTS: &[(u32, Paint)] = &[(IN_SUPPLY_PART, Paint::Role(ColourRole::StateGood)), (STRAINED_PART, Paint::Role(ColourRole::StateCaution)), (NO_SUPPLY_PART, Paint::Role(ColourRole::StateBad))];
 
@@ -34,7 +34,7 @@ fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid
 pub static DEFAULT: View = View {
     kind: "supply-health",
     view: "default",
-    title: "Supply health",
+    title: "Supply Health",
     group: "Army",
     label: "Lines",
     family: Family::TimeChart,

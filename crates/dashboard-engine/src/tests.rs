@@ -1787,7 +1787,7 @@ fn first_install(measured: bool) -> Vec<String> {
 fn a_table_s_first_build_after_its_projection_lands_measures_no_text_on_the_frame_thread() {
     let unmeasured = first_install(false);
     let measured = first_install(true);
-    let frame = ["Army size", "Live"];
+    let frame = ["Army Size", "Live"];
     assert!(unmeasured.iter().any(|t| !frame.contains(&t.as_str())), "without a measuring context the body's text is measured on the frame thread: {unmeasured:?}");
     assert!(measured.iter().all(|t| frame.contains(&t.as_str())), "the projection's job measured every text the body lays out and draws, so the frame thread measures only the frame's own title and time: {measured:?}");
 }
