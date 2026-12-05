@@ -102,10 +102,10 @@ fn every_holder_of_a_tag_is_its_own_row_keyed_by_its_slot() {
         }
         snapshot(synthetic, TableId::TagHolders, &holders);
         snapshot(synthetic, TableId::CountryFactories, &[factories(30, 4), factories(70, 9), factories(10, 2)]);
-        let totals = |slot: u32, n: i64| ArmyTotalRow { slot, owner_battalions: Recorded::Value(n), ..Default::default() };
+        let totals = |slot: u32, n: i64| ArmyTotalRow { slot, owner_divisions: Recorded::Value(n), ..Default::default() };
         snapshot(synthetic, TableId::ArmyTotals, &[totals(3, 40), totals(7, 90), totals(1, 20)]);
     });
-    for (dataset, column, three, seven) in [(&crate::factories::DATASET, "military.built", 4, 9), (&crate::army::DATASET, "battalions", 40, 90)] {
+    for (dataset, column, three, seven) in [(&crate::factories::DATASET, "military.built", 4, 9), (&crate::army::DATASET, "divisions", 40, 90)] {
         let states = drive(&held, dataset, &Facts::default(), &[], 6);
         let name = dataset.descriptor.name;
         assert_eq!(keys(&states[0]), ["AAA#3", "AAA#7", "BBB#1"], "{name}: both holders of AAA are rows, neither total is dropped");
@@ -286,9 +286,9 @@ fn why_a_breakdown_is_incomplete_is_kept_per_row_even_with_no_part_column() {
         snapshot(synthetic, TableId::ArmyTotals, &[ArmyTotalRow { slot: 7, owner_battalions: Recorded::Value(12), ..Default::default() }]);
         snapshot::<ArmyMixRow>(synthetic, TableId::ArmyMix, &[]);
     });
-    let state = &drive(&held, &crate::army::DATASET, &Facts::default(), &[], 2)[1];
+    let state = &drive(&held, &crate::army::DATASET, &Facts::default(), &[("parts", "line")], 2)[1];
     assert!(state.table.columns().iter().all(|c| !c.key.starts_with(crate::army::PART)), "no part column exists");
-    assert_eq!(cell(state, "AAA#7", "battalions"), &known(12), "the total stays known");
+    assert!(matches!(cell(state, "AAA#7", "battalions"), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("not recorded")), "line battalions are told apart only through the recorded mix: {:?}", cell(state, "AAA#7", "battalions"));
     assert!(matches!(cell(state, "AAA#7", "composition"), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("not recorded")), "{:?}", cell(state, "AAA#7", "composition"));
     assert!(crate::rows::population(state).breakdown.is_some_and(|why| why.as_str().contains("not recorded")), "the view is handed why the breakdown is missing");
 }
@@ -301,11 +301,11 @@ fn an_army_part_keeps_its_recorded_ordinal_paint_and_one_outside_the_recorded_or
         snapshot(synthetic, TableId::ArmyTotals, &[ArmyTotalRow { slot: 7, owner_battalions: Recorded::Value(12), ..Default::default() }]);
         snapshot(synthetic, TableId::ArmyMix, &[ArmyMixRow { slot: 7, attribution: 0, token: 10, battalions: 8 }, ArmyMixRow { slot: 7, attribution: 0, token: 11, battalions: 4 }]);
     });
-    let part = |key: &str, label: &str| crate::army::Part { key: key.to_owned(), label: label.to_owned(), missing: None };
+    let part = |key: &str, label: &str| crate::army::Part { key: key.to_owned(), label: label.to_owned(), missing: None, support: Ok(false) };
     let parts = std::collections::BTreeMap::from([("zq_foot".to_owned(), part("zq_g_foot", "Foot")), ("zq_wheels".to_owned(), part("zq_g_wheels", "Wheels"))]);
     let order = std::collections::BTreeMap::from([("zq_g_foot".to_owned(), 3)]);
     let facts = Facts { groups: Arc::new(crate::army::Groups::new(parts, order)), ..Facts::default() };
-    let state = &drive(&held, &crate::army::DATASET, &facts, &[], 1)[0];
+    let state = &drive(&held, &crate::army::DATASET, &facts, &[("parts", "line")], 1)[0];
     let paint = |key: &str| state.table.columns()[state.table.column(&format!("{}{key}", crate::army::PART)).unwrap_or_else(|| panic!("no part {key}"))].paint;
     assert_eq!(paint("zq_g_foot"), Some(widget_core::model::Paint::Series(3)), "a part in the recorded order keeps its ordinal");
     assert_eq!(paint("zq_g_wheels"), Some(crate::army::UNORDERED), "a part missing from the recorded order is neutral, never a colour picked by its place");
@@ -442,9 +442,6 @@ fn missing_operands_stay_missing() {
     given_away[2] = Some(i64::MIN);
     let counts = crate::factories::counts(&given_away);
     assert_eq!((counts[1], counts[2]), (Err(crate::factories::Missing::NotWhole), Err(crate::factories::Missing::NotWhole)), "a count given away past what the game shows is not a figure");
-    let (parts, why) = crate::army::split(Some(6), &[(0, None), (1, Some(2))], 2);
-    assert_eq!(parts, [None, Some(2)], "a part whose battalions were not recorded is not recorded; the others stay known");
-    assert!(why.is_some(), "and the row's composition says why");
 }
 
 #[test]
@@ -877,10 +874,66 @@ fn the_countries_table_keys_each_holder_by_slot_follows_a_holder_change_refuses_
     assert_eq!((keys(&states[6]), states[6].missing.is_none()), (vec!["AAA#3", "BBB#1"], true));
 }
 
+fn army_facts() -> Facts {
+    let part = |key: &str, label: &str, support: bool| crate::army::Part { key: key.to_owned(), label: label.to_owned(), missing: None, support: Ok(support) };
+    let parts = std::collections::BTreeMap::from([("zq_foot".to_owned(), part("group:zq_foot", "Foot", false)), ("zq_eng".to_owned(), part("group:zq_support", "Support", true))]);
+    let order = std::collections::BTreeMap::from([("group:zq_foot".to_owned(), 0), ("group:zq_support".to_owned(), 1)]);
+    Facts { groups: Arc::new(crate::army::Groups::new(parts, order)), ..Facts::default() }
+}
+
+fn tokens(synthetic: &mut replay_journal::synthetic::Synthetic, spelled: &[(u32, &str)]) {
+    snapshot(synthetic, TableId::LexicalTokens, &spelled.iter().map(|&(token, literal)| LexicalTokenRow { token, literal: literal.as_bytes().to_vec() }).collect::<Vec<_>>());
+}
+
 #[test]
-fn army_folds_divisions_manpower_and_strength_in_table_and_series_and_factories_emits_all_three_modes() {
+fn army_equipment_value_is_each_held_design_at_its_cost_at_the_hour_and_not_recorded_by_name_while_a_reading_is_missing() {
+    use replay_data::rows::{COMBAT_LOG_VARIANT_TYPE, DivisionEquipmentCountRow, DivisionEquipmentDesignRow, VariantStatsRow};
+    let cost = |variant: u32, raw: i64| {
+        let mut values = [None; 10];
+        values[VariantStatsRow::BUILD_COST_IC] = Some(raw);
+        VariantStatsRow { variant: (u64::from(variant) << 32) | u64::from(COMBAT_LOG_VARIANT_TYPE), values, ..Default::default() }
+    };
+    let design = |side: u8, variant: Option<u32>, held: i64| DivisionEquipmentDesignRow { slot: 7, side, archetype: Some(30), variant, held: Recorded::Value(held) };
+    let held = recording(6, |synthetic, hour| {
+        snapshot(synthetic, TableId::TagHolders, &[holder("AAA", 1, 7, 70)]);
+        tokens(synthetic, &[(30, "zq_rifles")]);
+        snapshot(synthetic, TableId::ArmyTotals, &[ArmyTotalRow { slot: 7, owner_divisions: Recorded::Value(2), host_divisions: Recorded::Value(1), ..Default::default() }]);
+        snapshot(synthetic, TableId::DivisionEquipmentCounts, &[DivisionEquipmentCountRow { slot: 7, side: 0, divisions: Recorded::Value(2), unpooled: Recorded::Value(i64::from(hour == 4)), ..Default::default() }]);
+        let mut designs = vec![design(0, Some(5), 100), design(0, Some(6), 50), design(1, Some(6), 1_000)];
+        if hour == 5 {
+            designs.push(design(0, None, 1));
+        }
+        snapshot(synthetic, TableId::DivisionEquipmentByDesign, &designs);
+        let mut stats = vec![cost(5, 50_000)];
+        match hour {
+            0 => stats.push(cost(6, 100_000)),
+            2 => {}
+            _ => stats.push(cost(6, 80_000)),
+        }
+        snapshot(synthetic, TableId::VariantStats, &stats);
+    });
+    let ic = |whole: i128| Cell::Value(Value::known(Fixed::new(whole * 100_000, crate::army::EQUIPMENT_DECIMALS).unwrap()));
+    let not_recorded = |state: &State, column: &str, says: &str| matches!(cell(state, "AAA#7", column), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains(says));
+    let owner = drive(&held, &crate::army::DATASET, &Facts::default(), &[], 6);
+    assert_eq!(cell(&owner[0], "AAA#7", "equipment"), &ic(100), "100 items at 0.5 IC and 50 at 1 IC");
+    assert_eq!(cell(&owner[1], "AAA#7", "equipment"), &ic(90), "a design's cost is read at the hour, so a cheaper design lowers the value");
+    assert!(not_recorded(&owner[2], "equipment", "design 6"), "a held design whose cost is not recorded leaves the value not recorded, naming it: {:?}", cell(&owner[2], "AAA#7", "equipment"));
+    assert_eq!(cell(&owner[3], "AAA#7", "equipment"), &ic(90));
+    assert!(not_recorded(&owner[4], "equipment", "1 division's equipment was not read"), "{:?}", cell(&owner[4], "AAA#7", "equipment"));
+    assert!(not_recorded(&owner[5], "equipment", "design is not recorded"), "{:?}", cell(&owner[5], "AAA#7", "equipment"));
+    let host = drive(&held, &crate::army::DATASET, &Facts::default(), &[("count", "host")], 1);
+    assert_eq!(cell(&host[0], "AAA#7", "equipment"), &ic(1_000), "expeditionary forces count for the host when asked");
+    let by_type = drive(&held, &crate::army::DATASET, &Facts::default(), &[("parts", "equipment")], 3);
+    assert_eq!(cell(&by_type[0], "AAA#7", "part:zq_rifles"), &ic(100), "the value splits by equipment type");
+    assert!(not_recorded(&by_type[2], "part:zq_rifles", "design 6"), "and its parts are not recorded with it");
+}
+
+#[test]
+fn army_folds_line_battalions_support_companies_divisions_manpower_and_strength_in_table_and_series_and_factories_emits_all_three_modes() {
     let held = recording(2, |synthetic, hour| {
         snapshot(synthetic, TableId::TagHolders, &[holder("AAA", 1, 7, 70)]);
+        tokens(synthetic, &[(10, "zq_foot"), (11, "zq_eng")]);
+        snapshot(synthetic, TableId::ArmyMix, &[ArmyMixRow { slot: 7, attribution: 0, token: 10, battalions: 20 + i64::from(hour) }, ArmyMixRow { slot: 7, attribution: 0, token: 11, battalions: 4 }]);
         snapshot(
             synthetic,
             TableId::ArmyTotals,
@@ -909,8 +962,21 @@ fn army_folds_divisions_manpower_and_strength_in_table_and_series_and_factories_
             }],
         );
     });
-    let owner_states = drive(&held, &crate::army::DATASET, &Facts::default(), &[], 2);
-    assert_eq!(cell(&owner_states[0], "AAA#7", "battalions"), &known(24));
+    let owner_states = drive(&held, &crate::army::DATASET, &army_facts(), &[("parts", "line")], 2);
+    assert_eq!((cell(&owner_states[0], "AAA#7", "battalions"), cell(&owner_states[0], "AAA#7", "support")), (&known(20), &known(4)), "battalions are line battalions; support companies are their own measure");
+    assert_eq!(cell(&owner_states[1], "AAA#7", "battalions"), &known(21));
+    assert_eq!(cell(&owner_states[0], "AAA#7", "part:group:zq_foot"), &known(20), "the unit-group parts of line battalions leave support companies out");
+    assert!(owner_states[0].table.column("part:group:zq_support").is_none());
+    let unclassed = drive(&held, &crate::army::DATASET, &Facts::default(), &[], 1);
+    for column in ["battalions", "support"] {
+        assert!(matches!(cell(&unclassed[0], "AAA#7", column), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("cannot be told apart") && why.as_str().contains("zq_foot")), "a sub-unit the content does not class leaves both not recorded, naming it: {:?}", cell(&unclassed[0], "AAA#7", column));
+    }
+    let support_states = drive(&held, &crate::army::DATASET, &army_facts(), &[("parts", "support")], 1);
+    assert_eq!(cell(&support_states[0], "AAA#7", "part:group:zq_support"), &known(4));
+    assert!(support_states[0].table.column("part:group:zq_foot").is_none(), "support companies split into their own groups");
+    let manpower_states = drive(&held, &crate::army::DATASET, &army_facts(), &[], 1);
+    assert!(manpower_states[0].table.columns().iter().all(|c| !c.key.starts_with(crate::army::PART)), "manpower, divisions and strength have no parts");
+    assert!(crate::rows::population(&manpower_states[0]).breakdown.is_some_and(|why| why.as_str().contains("per division")), "and the view is told why by name");
     assert_eq!(cell(&owner_states[0], "AAA#7", "divisions"), &known(3));
     assert_eq!(cell(&owner_states[0], "AAA#7", "manpower"), &known(25_000));
     assert_eq!(cell(&owner_states[0], "AAA#7", "strength"), &Cell::Value(Value::known(Fixed::new(1_250_000, 5).unwrap())));
@@ -919,7 +985,7 @@ fn army_folds_divisions_manpower_and_strength_in_table_and_series_and_factories_
     assert_eq!(cell(&host_states[0], "AAA#7", "manpower"), &known(19_000));
     assert!(matches!(cell(&host_states[0], "AAA#7", "strength"), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("strength")));
 
-    let mut army_fold = (crate::army::DATASET.open)(&crate::army::ARMY.instance(crate::army::ARMY.defaults()), &Facts::default());
+    let mut army_fold = (crate::army::DATASET.open)(&crate::army::ARMY.instance(crate::army::ARMY.defaults()), &army_facts());
     let readers: Vec<TableReader> = crate::army::DATASET
         .inputs
         .iter()
@@ -943,7 +1009,8 @@ fn army_folds_divisions_manpower_and_strength_in_table_and_series_and_factories_
     let mut state = crate::stream_replay::SeriesReplay::default();
     state.hour(0, &records, |_| {});
     let part = |p: u32| ((7u64) << 32) | u64::from(p);
-    assert_eq!(state.lines.get(&part(crate::army::PART_BATTALIONS)).map(|(r, _)| r), Some(&crate::stream::Reading::Value(24)));
+    assert_eq!(state.lines.get(&part(crate::army::PART_BATTALIONS)).map(|(r, _)| r), Some(&crate::stream::Reading::Value(20)));
+    assert_eq!(state.lines.get(&part(crate::army::PART_SUPPORT)).map(|(r, _)| r), Some(&crate::stream::Reading::Value(4)));
     assert_eq!(state.lines.get(&part(crate::army::PART_DIVISIONS)).map(|(r, _)| r), Some(&crate::stream::Reading::Value(3)));
     assert_eq!(state.lines.get(&part(crate::army::PART_MANPOWER)).map(|(r, _)| r), Some(&crate::stream::Reading::Value(25_000)));
     assert_eq!(state.lines.get(&part(crate::army::PART_STRENGTH)).map(|(r, _)| r), Some(&crate::stream::Reading::Value(1_250_000)));
