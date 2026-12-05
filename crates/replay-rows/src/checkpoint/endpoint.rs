@@ -216,7 +216,9 @@ fn apply_rows(
             return Err(invalid("endpoint row key differs from edit key"));
         }
     }
+    table.release_fresh();
     removed += table.keep_below(None, deleted);
+    table.release_source();
     if removed != deleted.len() {
         return Err(invalid("endpoint deletes an absent key"));
     }

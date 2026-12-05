@@ -100,6 +100,7 @@ pub(crate) trait Rows {
     fn fill_staged(&mut self) -> io::Result<()>;
     fn fresh_len(&self) -> usize;
     fn release_fresh(&mut self);
+    fn release_source(&mut self);
     fn fresh_keys(&self) -> io::Result<Vec<u128>>;
     fn fresh_key(&self) -> Option<u128>;
     fn push_fresh(&mut self);
@@ -235,6 +236,10 @@ impl<R: RowCodec> Rows for Table<'_, R> {
         self.fresh = Vec::new().into_iter();
     }
 
+    fn release_source(&mut self) {
+        self.source = Vec::new().into_iter();
+    }
+
     fn fresh_keys(&self) -> io::Result<Vec<u128>> {
         allocation::collect_vec(self.fresh.as_slice().iter().map(RowCodec::key))
     }
@@ -268,10 +273,13 @@ impl<R: RowCodec> Rows for Table<'_, R> {
         let below = |row: &R| limit.is_none_or(|limit| row.key() < limit);
         if self.validated.is_none() {
             let rows = self.source.as_slice();
-            let count = rows
-                .iter()
-                .position(|row| !below(row))
-                .unwrap_or(rows.len());
+            let count = match limit {
+                Some(_) => rows
+                    .iter()
+                    .position(|row| !below(row))
+                    .unwrap_or(rows.len()),
+                None => rows.len(),
+            };
             self.pass_count(count)
         } else {
             while self.shared.get(self.next).is_some_and(below) {
@@ -318,6 +326,8 @@ impl<R: RowCodec> Rows for Table<'_, R> {
     fn finish(&mut self) -> io::Result<()> {
         self.pass_below(None)?;
         self.out.extend(self.fresh.by_ref());
+        self.release_fresh();
+        self.release_source();
         mem::swap(&mut self.rows, &mut self.out);
         Ok(())
     }
@@ -460,6 +470,7 @@ fn merge(
             table.pass()?;
         }
     }
+    table.release_source();
     if deleted.next().is_some() {
         return Err(invalid("delta deletes an absent key"));
     }

@@ -193,6 +193,8 @@ fn held(previous: &Rows, deleted: &mut [u128]) {
 thread_local! {
     static DEFAULTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static REFUSE_AFTER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    static CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static ATTEMPTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -545,6 +547,7 @@ fn refuse_after(count: Option<usize>) {
 }
 
 fn refusing() -> bool {
+    ATTEMPTS.with(|attempts| attempts.set(attempts.get() + 1));
     REFUSE_AFTER.with(|refuse| match refuse.get() {
         Some(0) => true,
         Some(left) => {
@@ -555,8 +558,134 @@ fn refusing() -> bool {
     })
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub struct TraceRow {
+    pub key: u32,
+    pub text: Vec<u8>,
+}
+
+impl Default for TraceRow {
+    fn default() -> Self {
+        DEFAULTS.with(|count| count.set(count.get() + 1));
+        Self {
+            key: 0,
+            text: Vec::new(),
+        }
+    }
+}
+
+typed_codec!(TraceRow, 32, |row| row.key as u128,
+ |key| Self { key: key as u32, ..Default::default() },
+ { 0 => (text): Bytes }, |row| {
+    CHECKS.with(|count| count.set(count.get() + 1));
+    if row.text.is_empty() { return Err(invalid("trace text missing")); }
+    Ok(())
+});
+
+fn traces(rows: &[(u32, &[u8])]) -> Vec<TraceRow> {
+    rows.iter()
+        .map(|&(key, text)| TraceRow {
+            key,
+            text: text.to_vec(),
+        })
+        .collect()
+}
+
+fn trace_rows(result: io::Result<Vec<TraceRow>>) -> io::Result<Rows> {
+    result.map(|rows| rows.iter().map(|row| (row.key, row.text.clone())).collect())
+}
+
+fn trace_delta(key: u32, text: &[u8], before: Option<&[u8]>) -> DeltaRow {
+    let row = TraceRow {
+        key,
+        text: text.to_vec(),
+    };
+    let before = before.map(|text| TraceRow {
+        key,
+        text: text.to_vec(),
+    });
+    row.delta(before.as_ref()).unwrap().unwrap()
+}
+
+type Work<'a> = &'a mut dyn FnMut() -> io::Result<Rows>;
+
+#[derive(Debug, PartialEq)]
+struct Progress {
+    seen: Seen<Rows>,
+    checks: usize,
+    defaults: usize,
+    attempts: usize,
+}
+
+fn traced(work: Work<'_>, limit: Option<usize>) -> Progress {
+    for counter in [&CHECKS, &DEFAULTS, &ATTEMPTS] {
+        counter.with(|count| count.set(0));
+    }
+    refuse_after(limit);
+    let seen = observe(work);
+    refuse_after(None);
+    Progress {
+        seen,
+        checks: CHECKS.with(std::cell::Cell::get),
+        defaults: DEFAULTS.with(std::cell::Cell::get),
+        attempts: ATTEMPTS.with(std::cell::Cell::get),
+    }
+}
+
+fn sweep(name: &str, expected: Option<io::ErrorKind>, new: Work<'_>, old: Work<'_>) {
+    let free = traced(&mut *new, None);
+    assert_eq!(free, traced(&mut *old, None), "{name}: unrestricted");
+    match (&free.seen.result, expected) {
+        (Ok(Ok(_)), None) => {}
+        (Ok(Err((kind, _))), Some(expected)) if *kind == expected => {}
+        (other, _) => panic!("{name}: unrestricted outcome {other:?}"),
+    }
+    let mut injected = false;
+    for limit in 0..=free.attempts {
+        let refused = traced(&mut *new, Some(limit));
+        assert_eq!(
+            refused,
+            traced(&mut *old, Some(limit)),
+            "{name}: refusing after {limit}"
+        );
+        injected |= matches!(
+            refused.seen.result,
+            Ok(Err((io::ErrorKind::OutOfMemory, _)))
+        );
+    }
+    assert!(injected, "{name}: no allocation was refused");
+}
+
+impl crate::rows::SharedRow for TraceRow {
+    const KEY_ERROR: &'static str = "trace key exceeds its width";
+}
+
+type Owned =
+    fn(Vec<TraceRow>, &[DeltaRow], &[u128]) -> io::Result<(Vec<TraceRow>, Option<Vec<usize>>)>;
+
+fn owned(
+    previous: &[(u32, &[u8])],
+    changed: &[DeltaRow],
+    deleted: &[u128],
+    apply: Owned,
+) -> io::Result<Rows> {
+    trace_rows(apply(traces(previous), changed, deleted).map(|(rows, _)| rows))
+}
+
+fn shared_traces(rows: &[(u32, &[u8])]) -> Vec<std::sync::Arc<TraceRow>> {
+    traces(rows).into_iter().map(std::sync::Arc::new).collect()
+}
+
+fn shared_trace_rows(result: io::Result<Vec<std::sync::Arc<TraceRow>>>) -> io::Result<Rows> {
+    result.map(|rows| {
+        rows.iter()
+            .map(|row| (row.key, row.text.clone()))
+            .collect()
+    })
+}
+
 #[test]
-fn refused_allocations_leave_the_same_errors_and_counters() {
+fn refused_allocations_leave_the_same_errors_counters_and_progress() {
     struct Unhook;
     impl Drop for Unhook {
         fn drop(&mut self) {
@@ -568,111 +697,149 @@ fn refused_allocations_leave_the_same_errors_and_counters() {
     engine_allocation::set_stop_hook(Some(refusing));
     let previous: &[(u32, &[u8])] = &[(1, b"a"), (3, b"c"), (5, b"e"), (7, b"g"), (9, b"i")];
     let changed = [
-        counted_delta(2, b"b"),
-        counted_delta(3, b"z"),
-        counted_delta(4, b"d"),
-        counted_delta(8, b"h"),
+        trace_delta(2, b"b", None),
+        trace_delta(3, b"z", Some(b"c")),
+        trace_delta(4, b"d", None),
+        trace_delta(8, b"h", None),
     ];
     let given: &[(u32, &[u8])] = &[(2, b"b"), (3, b"z"), (4, b"d"), (8, b"h")];
+    let unsorted: &[(u32, &[u8])] = &[(4, b"d"), (2, b"b"), (8, b"h")];
+    for (name, changed, deleted, expected) in [
+        ("run merge", &changed[..], &[5, 7][..], None),
+        ("small edit", &changed[..1], &[5][..], None),
+        ("in place", &changed[1..2], &[][..], None),
+        (
+            "absent deletion",
+            &changed[..],
+            &[6][..],
+            Some(io::ErrorKind::InvalidData),
+        ),
+    ] {
+        sweep(
+            &format!("owned {name}"),
+            expected,
+            &mut || owned(previous, changed, deleted, apply_typed_at),
+            &mut || owned(previous, changed, deleted, reference::apply_typed_at),
+        );
+        let shared = traces(previous);
+        sweep(
+            &format!("shared {name}"),
+            expected,
+            &mut || trace_rows(apply_typed_shared(&shared, changed, deleted)),
+            &mut || trace_rows(reference::apply_typed_shared(&shared, changed, deleted)),
+        );
+        sweep(
+            &format!("validated shared {name}"),
+            expected,
+            &mut || trace_rows(apply_typed_shared_validated(&shared, changed, deleted)),
+            &mut || {
+                trace_rows(reference::apply_typed_shared_validated(
+                    &shared, changed, deleted,
+                ))
+            },
+        );
+    }
+    sweep(
+        "owned absent deletion with details",
+        Some(io::ErrorKind::InvalidData),
+        &mut || crate::codec::with_error_details(|| owned(previous, &[], &[2], apply_typed_at)),
+        &mut || {
+            crate::codec::with_error_details(|| {
+                owned(previous, &[], &[2], reference::apply_typed_at)
+            })
+        },
+    );
+    for (name, given, deleted, expected) in [
+        ("in place", given, &[5, 9][..], None),
+        ("merged", unsorted, &[5][..], None),
+        (
+            "merged absent deletion",
+            unsorted,
+            &[6][..],
+            Some(io::ErrorKind::InvalidData),
+        ),
+    ] {
+        sweep(
+            &format!("row changes {name}"),
+            expected,
+            &mut || {
+                crate::codec::with_error_details(|| {
+                    trace_rows(apply_changes_typed(
+                        traces(previous),
+                        traces(given),
+                        deleted,
+                    ))
+                })
+            },
+            &mut || {
+                crate::codec::with_error_details(|| {
+                    trace_rows(reference::apply_changes_typed(
+                        traces(previous),
+                        traces(given),
+                        deleted,
+                    ))
+                })
+            },
+        );
+    }
     let fresh: &[(u32, &[u8])] = &[(3, b"z"), (4, b"d")];
     let changes = [(3, 1, false), (4, 1, true)];
-    let mut outcomes = [0usize; 2];
-    for limit in 0..40 {
-        let refused = |work: &mut dyn FnMut() -> io::Result<Rows>| {
-            refuse_after(Some(limit));
-            let result = work();
-            refuse_after(None);
-            result
-        };
-        let runs: [[&mut dyn FnMut() -> io::Result<Rows>; 2]; 6] = [
-            [
-                &mut || {
-                    apply_typed(counted_rows(previous), &changed, &[5, 7]).map(|rows| plain(&rows))
-                },
-                &mut || {
-                    reference::apply_typed_at(counted_rows(previous), &changed, &[5, 7])
-                        .map(|(rows, _)| plain(&rows))
-                },
-            ],
-            [
-                &mut || {
-                    apply_typed(counted_rows(previous), &changed[..1], &[5])
-                        .map(|rows| plain(&rows))
-                },
-                &mut || {
-                    reference::apply_typed_at(counted_rows(previous), &changed[..1], &[5])
-                        .map(|(rows, _)| plain(&rows))
-                },
-            ],
-            [
-                &mut || delta_rows(apply_typed_shared(&counted_rows(previous), &changed, &[5])),
-                &mut || {
-                    delta_rows(reference::apply_typed_shared(
-                        &counted_rows(previous),
-                        &changed,
-                        &[5],
-                    ))
-                },
-            ],
-            [
-                &mut || {
-                    delta_rows(apply_typed_shared_validated(
-                        &counted_rows(previous),
-                        &changed,
-                        &[6],
-                    ))
-                },
-                &mut || {
-                    delta_rows(reference::apply_typed_shared_validated(
-                        &counted_rows(previous),
-                        &changed,
-                        &[6],
-                    ))
-                },
-            ],
-            [
-                &mut || {
-                    delta_rows(apply_changes_typed(
-                        counted_rows(previous),
-                        counted_rows(given),
-                        &[5, 9],
-                    ))
-                },
-                &mut || {
-                    delta_rows(reference::apply_changes_typed(
-                        counted_rows(previous),
-                        counted_rows(given),
-                        &[5, 9],
-                    ))
-                },
-            ],
-            [
-                &mut || {
-                    delta_rows(endpoint::apply(
-                        counted_rows(previous),
-                        counted_rows(fresh),
+    for (name, deleted, expected) in [
+        ("merged", &[7][..], None),
+        (
+            "absent deletion",
+            &[6][..],
+            Some(io::ErrorKind::InvalidData),
+        ),
+    ] {
+        sweep(
+            &format!("endpoint {name}"),
+            expected,
+            &mut || {
+                crate::codec::with_error_details(|| {
+                    trace_rows(endpoint::apply(
+                        traces(previous),
+                        traces(fresh),
                         edits(&changes),
-                        &[7],
+                        deleted,
                     ))
-                },
-                &mut || {
-                    delta_rows(reference::endpoint_apply(
-                        counted_rows(previous),
-                        counted_rows(fresh),
+                })
+            },
+            &mut || {
+                crate::codec::with_error_details(|| {
+                    trace_rows(reference::endpoint_apply(
+                        traces(previous),
+                        traces(fresh),
                         edits(&changes),
-                        &[7],
+                        deleted,
                     ))
-                },
-            ],
-        ];
-        for [new, old] in runs {
-            let new = observe(|| refused(new));
-            let old = observe(|| refused(old));
-            assert_eq!(new, old, "refusing after {limit} allocations");
-            outcomes[usize::from(matches!(new.result, Ok(Ok(_))))] += 1;
+                })
+            },
+        );
+    }
+    let patched: &[(u32, &[u8])] = &[(3, b"z")];
+    for (name, deleted) in [("patch", &[][..]), ("merged patch", &[7][..])] {
+        for alias in [0, 1] {
+            let apply = |apply: fn(
+                Vec<std::sync::Arc<TraceRow>>,
+                Vec<std::sync::Arc<TraceRow>>,
+                Vec<Edit>,
+                &[u128],
+            ) -> io::Result<Vec<std::sync::Arc<TraceRow>>>| {
+                let (previous, fresh) = (shared_traces(previous), shared_traces(patched));
+                let held = std::sync::Arc::clone(if alias == 0 { &previous[1] } else { &fresh[0] });
+                let result = apply(previous, fresh, edits(&[(3, 1, false)]), deleted);
+                drop(held);
+                shared_trace_rows(result)
+            };
+            sweep(
+                &format!("aliased {name} {alias}"),
+                None,
+                &mut || apply(endpoint::apply),
+                &mut || apply(reference::endpoint_apply),
+            );
         }
     }
-    assert!(outcomes[0] > 0 && outcomes[1] > 0, "{outcomes:?}");
 }
 
 proptest! {
