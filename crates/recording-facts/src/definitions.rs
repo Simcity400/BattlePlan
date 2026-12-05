@@ -860,7 +860,7 @@ impl Decoded {
     fn read<'d, T>(&self, from: &dyn Holder, held: &'d Loaded<T>, what: &str, read: impl FnOnce(&content_reader_layers::ResolvedLayers) -> std::io::Result<T>) -> Result<&'d T, String> {
         loaded(held, || {
             let layers = from.layers()?;
-            scoped(from, || read(layers)).map_err(|error| format!("The recording's {what} are unreadable: {error}"))
+            scripted(from, || read(layers))?.map_err(|error| format!("The recording's {what} are unreadable: {error}"))
         })
     }
 
@@ -1236,7 +1236,7 @@ impl Decoded {
     pub fn province_terrain(&self, from: &dyn Holder, province: u32) -> Result<Option<String>, String> {
         let by_province = loaded(&self.province_terrains, || {
             let layers = from.layers()?;
-            scoped(from, || {
+            scripted(from, || {
                 let (definitions, map) = content_reader_key_names::terrain::read(layers)?;
                 let provinces = content_reader_map::map::province_terrains(&layers.read(&map.file("definitions")?)?)?;
                 let categories: Vec<Vec<u8>> = definitions.categories.into_iter().map(|category| category.name).collect();
@@ -1249,7 +1249,7 @@ impl Decoded {
                     by_province.insert(province, entry);
                 }
                 Ok::<_, std::io::Error>(by_province)
-            })
+            })?
             .map_err(|error| format!("Land terrain unavailable: {error}"))
         })?;
         by_province.get(&province).cloned().transpose()

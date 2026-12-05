@@ -156,7 +156,7 @@ fn a_part_the_pack_does_not_hold_is_unavailable_with_its_reason_never_empty() {
 }
 
 #[test]
-fn a_faction_template_is_read_in_the_recording_s_own_tables_on_a_worker_with_none_in_scope() {
+fn definitions_are_read_in_the_recording_s_own_tables_on_a_worker_and_refused_by_name_without_its_registries() {
     struct Held {
         layers: content_reader_layers::ResolvedLayers,
         tables: Option<engine_executable::executable_tables::Tables>,
@@ -186,7 +186,29 @@ fn a_faction_template_is_read_in_the_recording_s_own_tables_on_a_worker_with_non
     let on_worker = |held: Held| std::thread::spawn(move || crate::definitions::Decoded::default().faction_template(&held, "zz_pact", &mut |_| Ok(None))).join();
     let read = on_worker(held(Some(content_reader_script::test_game::tables())));
     let without = on_worker(held(None));
+    let loaders = std::thread::spawn({
+        let held = held(None);
+        move || {
+            let decoded = crate::definitions::Decoded::default();
+            [
+                ("strategic regions", decoded.strategic_region(&held, 1).map(drop)),
+                ("terrain", decoded.terrain(&held, "zz_any").map(drop)),
+                ("states", decoded.state(&held, 1).map(drop)),
+                ("buildings", decoded.building(&held, "zz_any").map(drop)),
+                ("interface", decoded.gui_button_tooltip(&held, "zz_any", "zz_any").map(drop)),
+                ("medals", decoded.medal(&held, 0, "zz_any").map(drop)),
+                ("operations", decoded.operation(&held, "zz_any").map(drop)),
+                ("ideologies", decoded.ideology(&held, "zz_any").map(drop)),
+                ("power balances", decoded.power_balance(&held, "zz_any").map(drop)),
+                ("province terrain", decoded.province_terrain(&held, 1).map(drop)),
+            ]
+        }
+    })
+    .join();
     std::fs::remove_dir_all(&root).unwrap();
+    let loaders = loaders.expect("every definition loader without the recording's registries refuses, never a panic");
+    let unnamed: Vec<_> = loaders.iter().filter(|(_, read)| !read.as_ref().is_err_and(|why| why.starts_with(crate::definitions::NO_REGISTRIES))).collect();
+    assert!(unnamed.is_empty(), "these loaders read without the recording's registries instead of refusing by name: {unnamed:?}");
     let read = read.expect("a worker with no tables in scope reads the templates in the recording's own tables, never panicking");
     assert_eq!(read, Err("Faction template \"zz_pact\": no localisation in this test".to_owned()), "the template is found and only its name waits on the localisation");
     let without = without.expect("a recording with no tables is refused, never a panic");
