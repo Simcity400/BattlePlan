@@ -304,7 +304,7 @@ impl Default for Settings {
                 scheme: Scheme::Dark,
                 dark_theme: DEFAULT_THEME.into(),
                 light_theme: DEFAULT_THEME.into(),
-                contrast: 100.0,
+                contrast: 75.0,
                 glass: 78.0,
                 chrome_glass: 82.4,
                 radius: 8.0,

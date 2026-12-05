@@ -17,6 +17,8 @@ pub(crate) const REGIONS: usize = 4;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub(crate) struct BandGpu {
     pub rects: [[f32; 4]; REGIONS],
+    pub low: [f32; REGIONS],
+    pub high: [f32; REGIONS],
     pub count: u32,
     pub pad: [u32; 3],
 }
@@ -62,6 +64,26 @@ pub(crate) struct LightsGpu {
     pub rects: [[f32; 4]; 4],
     pub colours: [[f32; 4]; 4],
 }
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
+pub(crate) struct LensGpu {
+    pub fill_in: [f32; 4],
+    pub fill_out: [f32; 4],
+    pub fill_shape: [f32; 4],
+    pub lit: [f32; 4],
+    pub shade: [f32; 4],
+    pub ring: [f32; 4],
+    pub glow: [f32; 4],
+    pub sheen: [f32; 4],
+    pub sheen_shape: [f32; 4],
+    pub stops: [f32; 4],
+    pub bend: [f32; 4],
+    pub edge: [f32; 4],
+    pub extra: [f32; 4],
+}
+
+pub(crate) const LENSES: usize = 256;
 
 pub(crate) const TAPS: usize = 16;
 

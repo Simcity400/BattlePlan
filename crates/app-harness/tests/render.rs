@@ -1,7 +1,7 @@
 use app_harness::{FORMAT, Gpu, Look, Offscreen, Shot, golden};
 use scene_marks::{
-    Area, AreaPaint, ArtId, Build, Color, Corners, Fades, Glass, GlassSource, GradientStyle, Hatch, Key, Paint, Point, RampId, Rect,
-    RectStyle, Scene, SceneBuilder, Shadow, SlotId, TextMeasure, Transform, Tween,
+    Area, AreaPaint, ArtId, Build, Color, Corners, Fades, Glass, GlassSource, GradientStyle, Hatch, Key, LensGlass, LensId, Paint, Point, RampId, Rect,
+    RectStyle, Scene, SceneBuilder, Shadow, SlotId, TextMeasure, Through, Transform, Tween,
 };
 use scene_render::{ArtError, BackdropSpec, Buffer, GlassTier, Layer, OptionsError, PatchError, Placement, QueueWrites, RenderError, Renderer, RendererOptions, Target};
 use scene_style::{ColourRole, GlassSurface, Mode, RampKind, Scale, Theme, Tokens, TypeRole};
@@ -1633,6 +1633,99 @@ fn the_solid_tier_is_opaque_whatever_is_beneath_and_the_lite_tier_still_blurs_fo
     };
     let ((full_passes, full_targets), (lite_passes, lite_targets)) = (stacked(GlassTier::Full), stacked(GlassTier::Lite));
     assert!(lite_passes < full_passes && lite_targets < full_targets, "the lite tier takes one capture for every layer: {lite_passes} passes and {lite_targets} targets against {full_passes} and {full_targets}");
+}
+
+#[test]
+fn a_lens_bends_what_is_under_its_rim_inward_and_the_solid_tier_drops_the_backdrop() {
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let t = tokens(Mode::Light);
+    let clear = Color::TRANSPARENT;
+    let lens = scene_render::Lens {
+        fill: scene_render::LensFill { inner: clear, outer: clear, shape: scene_style::Ellipse { centre: [0.5, 0.5], radii: [1.0, 1.0] }, stops: [0.0, 1.0] },
+        specular: scene_render::Specular { lit: clear, shade: clear, offset: 0.0, spread: 0.0, blur: 0.0, ring: clear, ring_width: 0.0, glow: clear, glow_blur: 0.0 },
+        sheen: scene_render::Sheen { color: clear, shape: scene_style::Ellipse { centre: [0.0, 0.0], radii: [1.0, 1.0] }, reach: 1.0 },
+        bend: scene_render::Bend { bevel: 0.3, bevel_min: 4.0, strength: 0.42, strength_min: 6.0, strength_max: 22.0 },
+    };
+    let page = || {
+        let mut b = SceneBuilder::new();
+        b.rect(Key::of("ground"), Rect::new(0.0, 0.0, SIZE.0 as f32, SIZE.1 as f32), &RectStyle::fill(Color::hex(0xffffff)));
+        b.rect(Key::of("line"), Rect::new(37.0, 0.0, 41.0, SIZE.1 as f32), &RectStyle::fill(Color::hex(0x000000)));
+        b.finish()
+    };
+    let draw_through = |tier: GlassTier, refracts: bool, id: LensId, through: Through| {
+        let mut off = offscreen(&gpu, &t, tier, &text);
+        off.renderer.set_lens(LensId(0), &lens);
+        add_build(&mut off, Layer::Page, page());
+        let mut b = SceneBuilder::new();
+        b.lens(Key::of("lens"), Rect::new(30.0, 40.0, 130.0, 80.0), 20.0, &LensGlass { lens: id, flat_tint: Color::hex(0x808080), frost: 0.5, through, refracts, lift: 1.0, fade: 0.0 });
+        let overlay = off.renderer.add_widget(Placement { rect: Rect::new(0.0, 0.0, SIZE.0 as f32, SIZE.1 as f32), layer: Layer::Overlay }).expect("a widget handle");
+        let mut scene = Scene::new();
+        scene.reconcile(b.finish(), Fades::NONE);
+        let applied = off.renderer.apply(overlay, &scene.patch());
+        (applied, off.shot(&gpu))
+    };
+    let draw = |tier: GlassTier, refracts: bool, id: LensId| draw_through(tier, refracts, id, Through::frosted(1.0, 1.0));
+    let luma = |s: &Shot, x: u32, y: u32| pixel(s, x, y).iter().map(|&v| i32::from(v)).sum::<i32>();
+    let (_, straight) = draw(GlassTier::Full, false, LensId(0));
+    let (_, bent) = draw(GlassTier::Full, true, LensId(0));
+    assert!(luma(&bent, 33, 60) + 120 < luma(&straight, 33, 60), "the rim samples the line further in: {} against {}", luma(&bent, 33, 60), luma(&straight, 33, 60));
+    assert!(luma(&bent, 125, 60) + 120 > luma(&straight, 125, 60) && luma(&straight, 125, 60) > 700, "a white rim stays white");
+    assert_eq!(pixel(&bent, 80, 60), pixel(&straight, 80, 60), "the lens centre is not displaced");
+    let (_, solid) = draw(GlassTier::Solid, true, LensId(0));
+    let flat = |x: u32| pixel(&solid, x, 60).iter().all(|&v| v.abs_diff(0x80) <= 1);
+    assert!(flat(39) && flat(33) && flat(80), "the solid tier is the flat tint everywhere, with no backdrop to bend: {:?}", [39, 33, 80].map(|x| pixel(&solid, x, 60)));
+    let (refused, _) = draw(GlassTier::Full, true, LensId(7));
+    assert!(matches!(refused, Err(RenderError::Patch(PatchError::UnknownLens { lens: 7, .. }))), "a lens the renderer was never given is refused: {refused:?}");
+    let parent = Through::frosted(1.0, 0.5).then(1.0, 1.0, Color::rgba(255, 0, 0, 128));
+    let (_, nested) = draw_through(GlassTier::Full, false, LensId(0), parent);
+    let [r, g, b] = pixel(&nested, 80, 60);
+    assert!(r.abs_diff(192) <= 3 && g.abs_diff(64) <= 3 && b.abs_diff(64) <= 3, "a nested lens sees its parent's frost and fill over the white ground: {:?}", [r, g, b]);
+    let (_, flat_nested) = draw_through(GlassTier::Flat, false, LensId(0), parent);
+    assert!(pixel(&flat_nested, 80, 60).iter().all(|&v| v.abs_diff(0x80) <= 1), "the flat tier still never samples: {:?}", pixel(&flat_nested, 80, 60));
+}
+
+#[test]
+fn glass_on_one_layer_blurs_each_region_by_its_own_frost() {
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let t = tokens(Mode::Light);
+    let clear = Color::TRANSPARENT;
+    let lens = scene_render::Lens {
+        fill: scene_render::LensFill { inner: clear, outer: clear, shape: scene_style::Ellipse { centre: [0.5, 0.5], radii: [1.0, 1.0] }, stops: [0.0, 1.0] },
+        specular: scene_render::Specular { lit: clear, shade: clear, offset: 0.0, spread: 0.0, blur: 0.0, ring: clear, ring_width: 0.0, glow: clear, glow_blur: 0.0 },
+        sheen: scene_render::Sheen { color: clear, shape: scene_style::Ellipse { centre: [0.0, 0.0], radii: [1.0, 1.0] }, reach: 1.0 },
+        bend: scene_render::Bend::NONE,
+    };
+    let stripes = || {
+        let mut b = SceneBuilder::new();
+        b.rect(Key::of("ground"), Rect::new(0.0, 0.0, SIZE.0 as f32, SIZE.1 as f32), &RectStyle::fill(Color::hex(0xffffff)));
+        for i in 0..SIZE.0 / 8 {
+            let x = (i * 8) as f32;
+            b.rect(Key::of(("stripe", i)), Rect::new(x, 0.0, x + 4.0, SIZE.1 as f32), &RectStyle::fill(Color::hex(0x000000)));
+        }
+        b.finish()
+    };
+    let draw = |frost: [f32; 2]| {
+        let mut off = offscreen(&gpu, &t, GlassTier::Full, &text);
+        off.renderer.set_lens(LensId(0), &lens);
+        add_build(&mut off, Layer::Page, stripes());
+        let mut b = SceneBuilder::new();
+        for (k, (x0, f)) in [(16.0, frost[0]), (128.0, frost[1])].into_iter().enumerate() {
+            let glass = LensGlass { lens: LensId(0), flat_tint: Color::hex(0x808080), frost: f, through: Through::frosted(1.0, 1.0), refracts: false, lift: 1.0, fade: 0.0 };
+            b.lens(Key::of(("lens", k)), Rect::new(x0, 24.0, x0 + 80.0, 112.0), 0.0, &glass);
+        }
+        add_build(&mut off, Layer::Overlay, b.finish());
+        off.shot(&gpu)
+    };
+    let swing = |s: &Shot, x0: u32| {
+        let greens: Vec<u8> = (x0 + 24..x0 + 56).map(|x| pixel(s, x, 68)[1]).collect();
+        greens.iter().max().unwrap_or(&0) - greens.iter().min().unwrap_or(&0)
+    };
+    let (sharp, mixed, soft) = (draw([1.0, 1.0]), draw([1.0, 12.0]), draw([12.0, 12.0]));
+    assert!(swing(&mixed, 16).abs_diff(swing(&sharp, 16)) <= 4, "the lightly frosted lens keeps its own blur beside a heavier one: {} against {}", swing(&mixed, 16), swing(&sharp, 16));
+    assert!(swing(&mixed, 128).abs_diff(swing(&soft, 128)) <= 4, "the heavily frosted lens blurs as it does alone: {} against {}", swing(&mixed, 128), swing(&soft, 128));
+    assert!(swing(&mixed, 16) > swing(&mixed, 128) + 100, "the two regions are blurred apart: {} and {}", swing(&mixed, 16), swing(&mixed, 128));
 }
 
 #[test]

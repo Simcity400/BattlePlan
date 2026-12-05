@@ -1,4 +1,4 @@
-use scene_marks::record::{Record, flag, kind};
+use scene_marks::record::{Record, flag, glass, kind};
 use scene_marks::{Patch, Presented, Run};
 
 pub(crate) const BLANK: u32 = 0;
@@ -23,6 +23,7 @@ pub enum PatchError {
     UnknownGlyph { record: u32, glyph: u32 },
     UnknownArt { record: u32, art: u32 },
     UnknownRamp { record: u32, ramp: u8 },
+    UnknownLens { record: u32, lens: u8 },
     BeyondDevice { buffer: Buffer, required: u64, limit: u64 },
 }
 
@@ -31,6 +32,7 @@ pub(crate) struct Known<'a> {
     pub glyph_limit: u64,
     pub art: &'a dyn Fn(u32) -> bool,
     pub ramps: &'a [bool; 256],
+    pub lenses: &'a [bool; crate::gpu::LENSES],
 }
 
 fn check_runs(buffer: Buffer, runs: &[Run], payload: usize, len: usize) -> Result<(), PatchError> {
@@ -80,6 +82,10 @@ fn check_record(i: u32, r: &Record, slots: usize, known: &Known<'_>) -> Result<(
         kind::RECT if r.flags & flag::RAMP != 0 && !known.ramps[(r.color & 0xff) as usize] => {
             Err(PatchError::UnknownRamp { record: i, ramp: (r.color & 0xff) as u8 })
         }
+        kind::GLASS => match glass::lens_of(r.b[3].to_bits()) {
+            Some(lens) if !known.lenses[usize::from(lens)] => Err(PatchError::UnknownLens { record: i, lens }),
+            _ => Ok(()),
+        },
         _ => Ok(()),
     }
 }

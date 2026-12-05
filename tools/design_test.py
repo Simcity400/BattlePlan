@@ -100,6 +100,7 @@ class Design(unittest.TestCase):
                 for role, other in (("hairline", "grid"), ("grid", "hairline")):
                     roles[role].update(dark=f"={other}", light=f"={other}")
                     roles[role].pop("derive", None)
+                    roles[role].pop("contrast", None)
 
             self.edit(root, "tokens.json", cycle)
             code, out = run(root, "check")

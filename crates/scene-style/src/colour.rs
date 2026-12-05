@@ -67,7 +67,7 @@ pub struct Colour {
 }
 
 impl Colour {
-    pub fn new(srgb: Srgb8, alpha: f32) -> Self {
+    pub const fn new(srgb: Srgb8, alpha: f32) -> Self {
         Self { srgb, alpha }
     }
 
@@ -201,6 +201,17 @@ impl Oklch {
     pub fn srgb(self) -> Srgb8 {
         quantise(self.lab().linear().map(|v| v.clamp(0.0, 1.0)))
     }
+}
+
+pub(crate) fn blend(from: Colour, to: Colour, t: f64) -> Colour {
+    let (a, b) = (f64::from(from.alpha), f64::from(to.alpha));
+    let alpha = a + (b - a) * t;
+    if alpha <= 0.0 {
+        return Colour::new(to.srgb, 0.0);
+    }
+    let (x, y) = (from.srgb.encoded(), to.srgb.encoded());
+    let [r, g, bl] = [0, 1, 2].map(|i| ((x[i] * a * (1.0 - t) + y[i] * b * t) / alpha * 255.0).round().clamp(0.0, 255.0) as u8);
+    Colour::new(Srgb8::new(r, g, bl), alpha as f32)
 }
 
 pub(crate) fn over_encoded(top: Rgb, alpha: f64, bottom: Rgb) -> Rgb {

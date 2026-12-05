@@ -14,7 +14,7 @@ pub use appearance::{Appearance, ChartMotion};
 pub use colour::{Colour, HexError, Srgb8, contrast_ratio, pack_alpha};
 pub use gate::{GateReport, InkContrast, MarkContrast, PaletteReport, PendingFigure, SurfaceColours, WeakestMark};
 pub use generated::*;
-pub use glass::{Backdrop, GlassRecipe, GlassTier, Material, ShadowLayer};
+pub use glass::{Backdrop, Bevel, Ellipse, Frost, GlassRecipe, GlassTier, LensFace, LensHover, LensSpecular, LiquidGlass, Material, Refraction, ShadowLayer, Veil};
 pub use motion::{CubicBezier, Easing, Follower, Motion, Spring};
 pub use palette::{Palette, Ramp, RampKind, SERIES_SLOTS, Vision, delta_e};
 pub use scale::{ByDensity, Density, Scale, ScaleError};

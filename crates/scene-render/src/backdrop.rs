@@ -503,17 +503,17 @@ impl Live {
         had
     }
 
-    pub fn ensure(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat, regions: &[[u32; 4]], shape: BlurShape) -> bool {
-        let fits = |c: &Capture, r: &[u32; 4]| c.src.width() == r[2] - r[0] && c.src.height() == r[3] - r[1] && c.src.format() == format && c.blur.shape == shape;
+    pub fn ensure(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat, regions: &[([u32; 4], BlurShape)]) -> bool {
+        let fits = |c: &Capture, (r, shape): &([u32; 4], BlurShape)| c.src.width() == r[2] - r[0] && c.src.height() == r[3] - r[1] && c.src.format() == format && c.blur.shape == *shape;
         if self.captures.len() == regions.len() && self.captures.iter().zip(regions).all(|(c, r)| fits(c, r)) {
-            for (c, r) in self.captures.iter_mut().zip(regions) {
+            for (c, (r, _)) in self.captures.iter_mut().zip(regions) {
                 c.region = *r;
             }
             return false;
         }
         let mut old = std::mem::take(&mut self.captures);
-        for r in regions {
-            let reuse = old.iter().position(|c| fits(c, r));
+        for wanted @ (r, shape) in regions {
+            let reuse = old.iter().position(|c| fits(c, wanted));
             let capture = match reuse {
                 Some(i) => {
                     let mut c = old.swap_remove(i);
@@ -523,7 +523,7 @@ impl Live {
                 None => {
                     let src = texture(device, "scene live source", r[2] - r[0], r[3] - r[1], format, wgpu::TextureUsages::COPY_DST);
                     self.count.allocated(1);
-                    let blur = Blur::new(&self.chain, device, queue, &mut self.count, &src, shape);
+                    let blur = Blur::new(&self.chain, device, queue, &mut self.count, &src, *shape);
                     Capture { region: *r, src, blur }
                 }
             };
