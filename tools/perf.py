@@ -471,7 +471,7 @@ def launch(scenario, binary, profile):
 
 
 def executable(scenario, args):
-    profile = args.profile or (profile_of(args.binary) if args.binary else "ci")
+    profile = args.profile or (profile_of(args.binary) if args.binary else "dev")
     if profile is None:
         raise Refused(f"{scenario['scenario']}: the profile of {args.binary} is not in its path; pass --profile")
     return (args.binary or build(scenario, profile)), profile
@@ -548,7 +548,7 @@ def main(argv=None):
         sub = commands.add_parser(name, help=helptext)
         sub.add_argument("scenario")
         sub.add_argument("--binary", help="the built test executable (default: build it with cargo)")
-        sub.add_argument("--profile", help="the cargo profile of the executable (default: from its path, or ci when building)")
+        sub.add_argument("--profile", help="the cargo profile of the executable (default: from its path, or dev when building)")
         if name == "record":
             sub.add_argument("--out", required=True, help="where to write the report")
     compare = commands.add_parser("compare", help="compare one report with its budget, or two reports with each other")
