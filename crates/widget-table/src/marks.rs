@@ -3,8 +3,9 @@ use scene_style::{RadiusRole, TypeRole};
 use widget_core::art::art;
 use widget_core::body::{Body, Refusal, StateText};
 use widget_core::ctx::{Ctx, baseline};
-use widget_core::out::{Moving, Out};
-use widget_core::paint::{band, focus_ring, hatch};
+use widget_core::out::{Moving, Out, Ranked};
+use widget_core::paint::{band, focus_ring, hatch, shadow, triangle};
+use widget_core::pose::Lift;
 use widget_core::states::{Nothing, nothing};
 
 use crate::layout::{CELL, Mark, Placed, PlacedKind, ROW, TableLayout, TableState, TableTarget};
@@ -126,13 +127,45 @@ pub fn marks(model: &TableModel, l: &TableLayout, _state: &TableState, cx: &Ctx<
         (p.pane, p.row.map_or((1, p.line), |r| (0, r)))
     });
     let mut slots = vec![SlotId::NONE; l.placed.len()];
+    for &i in &paint {
+        let p = &l.placed[i];
+        let opacity = if p.ghost { 0.0 } else { 1.0 };
+        slots[i] = out.moving(Moving { key: Key::of(("table", "line", &p.id)), x: 0.0, y: p.top, offset, glide: l.sort.is_some(), axis: None, opacity });
+    }
+    let ranked = |p: &Placed| l.fit.rank_w > 0.0 && !p.ghost && p.kind == PlacedKind::Row && p.level == 1 && p.rank > 0;
+    if l.fit.rank_w > 0.0 {
+        paint.sort_by_key(|&i| {
+            let p = &l.placed[i];
+            if ranked(p) { out.lift(Key::of(("table", "line", &p.id)), p.rank) } else { Lift::Still }
+        });
+    }
+    let below = (l.extent <= l.viewport).then_some(l.scroll + l.viewport);
+    let bars = &cx.styles.bars;
     for i in paint {
         let p = &l.placed[i];
         let base = Key::of(("table", "line", &p.id));
-        let opacity = if p.ghost { 0.0 } else { 1.0 };
-        slots[i] = out.moving(Moving { key: base, x: 0.0, y: p.top, offset, glide: l.sort.is_some(), axis: None, opacity });
+        let cue = ranked(p).then(|| {
+            let (lift, up, down) = (base.child("lift"), base.child("up"), base.child("down"));
+            let cue = out.ranked(Ranked { row: base, with: (None, None), place: p.rank, enter: below, leave: below, reach: p.height, lift, up, down });
+            out.b.set_slot(cue.0);
+            let pane = &l.panes[p.pane];
+            let plate = Rect::new(pane.x, 0.0, pane.x + pane.width, p.height);
+            shadow(out, lift.child("shadow"), plate, bars.lift_radius, &cx.tokens.elevation.get(bars.lift_shadow));
+            out.b.rect(lift.child("plate"), plate, &RectStyle::fill(cx.tokens.colour(bars.lift_plate).with_alpha(1.0).into()).radius(bars.lift_radius));
+            (up, down, cue)
+        });
+        out.b.set_slot(slots[i]);
         let (fixed, moving) = (pinned.get(p.pane).copied().unwrap_or(body), scrolled.get(p.pane).copied().unwrap_or(body));
         out.group(base.child("group"), p.stamp, |out| row(p, base, fixed, moving, cx, out));
+        if let Some((up_key, down_key, (_, up, down))) = cue.filter(|_| l.fit.markers) {
+            let size = bars.rank_cue_size;
+            let x = l.panes[p.pane].x + cx.styles.table.rank_width + f32::midpoint(cx.styles.table.marker_width - size, 0.0);
+            let mark = Rect::from_size(x.round(), (f32::midpoint(p.height, 0.0) - f32::midpoint(size, 0.0)).round(), size, size);
+            out.b.set_slot(up);
+            triangle(out, up_key.child("mark"), mark, true, cx.ink(bars.rank_up_mark));
+            out.b.set_slot(down);
+            triangle(out, down_key.child("mark"), mark, false, cx.ink(bars.rank_down_mark));
+        }
     }
     out.b.set_clip(clip);
     for (p, &slot) in l.placed.iter().zip(&slots).filter(|(p, _)| !p.ghost) {
@@ -245,10 +278,17 @@ fn chrome(model: &TableModel, l: &TableLayout, head_clips: &[(Rect, Rect)], cx: 
         out.b.rect(Key::of(("table", "head-rule")), Rect::new(h.x0, h.y1 - cx.hairline(), h.x1, h.y1), &RectStyle::fill(cx.ink(st.head_rule)));
     }
 
-    if let Some((r, t)) = &l.end_note {
+    if let Some(foot) = &l.foot {
         let key = Key::of(("table", "end-note"));
-        out.b.text(key, Point::new(r.x0, baseline(r.y0, r.height(), t)), t, cx.ink(st.secondary_ink));
-        out.b.node_in(Node::new(key, Role::Label, *r).name(spec.end_note.as_deref().unwrap_or_default()), table_key());
+        let r = foot.rect;
+        let ink = cx.ink(st.tertiary_ink);
+        let x0 = r.x0 + st.row_margin_x + st.cell_pad_x;
+        out.b.text(key, Point::new(x0.round(), baseline(r.y0, r.height(), &foot.left)), &foot.left, ink);
+        if let Some(t) = &foot.right {
+            let x = r.x1 - st.row_margin_x - st.cell_pad_x - t.width;
+            out.b.text(key.child("unit"), Point::new(x.round(), baseline(r.y0, r.height(), t)), t, ink);
+        }
+        out.b.node_in(Node::new(key, Role::Label, r).name(foot.said.clone()), table_key());
     }
 }
 

@@ -157,6 +157,16 @@ impl<K> ColumnMut<'_, K> {
         self
     }
 
+    pub fn optional(mut self) -> Self {
+        self.look().optional = true;
+        self
+    }
+
+    pub fn short(mut self, label: &str) -> Self {
+        self.look().short = Some(label.into());
+        self
+    }
+
     pub fn unsortable(mut self) -> Self {
         self.look().sortable = false;
         self
@@ -243,6 +253,13 @@ impl<K> ColumnMut<'_, K> {
     pub fn absent_as(self, value: Value) -> Self {
         let i = self.col.index();
         self.b.absent[i] = Some(value);
+        self
+    }
+}
+
+impl ColumnMut<'_, kind::Flags> {
+    pub fn led(mut self) -> Self {
+        self.look().led = true;
         self
     }
 }
@@ -709,6 +726,16 @@ impl TableBuilder {
 
     pub fn end_note(&mut self, note: &str) -> &mut Self {
         self.spec.end_note = Some(note.into());
+        self
+    }
+
+    pub fn noun(&mut self, one: &str, many: &str) -> &mut Self {
+        self.spec.noun = Some((one.into(), many.into()));
+        self
+    }
+
+    pub fn foot_unit(&mut self, unit: &str) -> &mut Self {
+        self.spec.foot_unit = Some(unit.into());
         self
     }
 
