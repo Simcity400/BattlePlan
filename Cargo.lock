@@ -268,7 +268,6 @@ dependencies = [
  "log",
  "once_cell",
  "platform",
- "png",
  "pollster 1.0.1",
  "recorder-derive",
  "recorder-derive-framework",
