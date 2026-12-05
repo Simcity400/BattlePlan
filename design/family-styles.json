@@ -2134,7 +2134,6 @@
   "switchOnBand": "accent",
   "switchLine": "hairline",
   "menuSwitchBand": "menu-switch",
-  "menuSwitchOnBand": "menu-switch-on",
   "menuSwitchLine": "menu-switch-line",
   "searchFlashMs": 1600,
   "emptyIconTileSize": 44,

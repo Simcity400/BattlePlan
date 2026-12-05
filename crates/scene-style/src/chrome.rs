@@ -8,7 +8,6 @@ impl ChromeStyle {
             tab_selected_band: self.menu_selected_band,
             control_line: self.menu_control_line,
             switch_band: self.menu_switch_band,
-            switch_on_band: self.menu_switch_on_band,
             switch_line: self.menu_switch_line,
             ..self
         }
