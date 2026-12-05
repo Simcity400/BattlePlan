@@ -430,6 +430,7 @@ impl<F: Family> Panel<F> {
                     let previous = Previous { model, next: self.next.as_deref(), state: &before, body, layout };
                     F::relayout(model, self.next.as_deref(), &self.state, body, &body_cx, previous)
                 };
+                self.out.stand(self.pose.standings());
                 F::marks(model, &layout, &self.state, &body_cx, &mut self.out);
                 self.laid = Some(Laid { layout, state: self.state.clone(), body, inputs: None });
             }
