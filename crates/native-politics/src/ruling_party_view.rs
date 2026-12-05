@@ -49,8 +49,7 @@ pub fn markers(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     let LogWindow::Page(page) = series::log_window(beside, &GOVERNMENT_CHANGES, hour) else { return MarkerSet::default() };
     let labels = Labels::of(beside);
     let Some(tenancy) = labels.tenancy() else { return MarkerSet::default() };
-    let [country] = tenancy.countries(tag) else { return MarkerSet::default() };
-    let stints = tenancy.stints(*country, first, hour.max(first));
+    let stints: Vec<(u64, i32, i32)> = tenancy.countries(tag).iter().flat_map(|&country| tenancy.stints(country, first, hour.max(first))).collect();
     let parties = match beside.of(&PARTIES) {
         Some(Side::Read(state)) if state.missing.is_none() => Some(&state.table),
         _ => None,
@@ -58,8 +57,8 @@ pub fn markers(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     let mut out = Vec::new();
     for row in &page.rows {
         let cells = &row.occurrence.cells;
-        let (Some(Cell::Int(at)), Some(Cell::Int(slot))) = (cells.get(COL_DATE), cells.get(COL_COUNTRY)) else { continue };
-        let (Ok(at), Ok(slot)) = (i32::try_from(*at), u64::try_from(*slot)) else { continue };
+        let (Some(at), Some(slot)) = (cells.get(COL_DATE).and_then(series::int_cell), cells.get(COL_COUNTRY).and_then(series::int_cell)) else { continue };
+        let (Ok(at), Ok(slot)) = (i32::try_from(at), u64::try_from(slot)) else { continue };
         if at < first || at > hour || !stints.iter().any(|&(held, a, z)| held == slot && a <= at && at <= z) {
             continue;
         }

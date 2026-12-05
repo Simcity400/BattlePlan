@@ -368,7 +368,7 @@ fn ruling_party_view_shows_chosen_countrys_party_shares_named_from_content_and_s
 
     let change = |id: u64, at: i64, slot: i64, token: &str| dataset::log_read::Row {
         position: id,
-        occurrence: dataset::log::Occurrence::of(at as i32, dataset::log::Birth { id, index: vec![(1, slot as u64)], cells: vec![Cell::Int(at), Cell::Int(slot), Cell::Text(known(token))], children: Vec::new() }),
+        occurrence: dataset::log::Occurrence::of(at as i32, dataset::log::Birth { id, index: vec![(1, slot as u64)], cells: vec![Cell::Value(widget_core::Value::known(Fixed::from(at))), Cell::Value(widget_core::Value::known(Fixed::from(slot))), Cell::Text(known(token))], children: Vec::new() }),
     };
     let page = dataset::log_read::Page {
         hour: 10,
