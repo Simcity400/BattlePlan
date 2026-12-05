@@ -578,15 +578,16 @@ fn exact_rationals_scaled_percents_texts_widest_samples_and_decimal_options() {
     let share = Value::known(Ratio::new(1, 3).unwrap());
     let third = format_share_value(&share, &FormatOptions::default()).unwrap();
     assert_eq!(
-        (third.drawn.as_str(), third.exact.as_str()),
-        ("33%", "100/3%")
+        (third.drawn.as_str(), third.exact.as_str(), third.spoken.as_str()),
+        ("33%", "100/3%", "33%")
     );
+    let armour = Value::known(Ratio::new(41, 2774).unwrap());
+    assert_eq!(format_share_value(&armour, &FormatOptions::default()).unwrap().spoken, "1.4%");
     let half = Value::known(Ratio::new(1, 2).unwrap());
+    let eighth = Value::known(Ratio::new(1, 8).unwrap());
     assert_eq!(
-        format_share_value(&half, &FormatOptions::default())
-            .unwrap()
-            .exact,
-        "50%"
+        [&half, &eighth].map(|share| format_share_value(share, &FormatOptions::default()).unwrap()).map(|f| (f.exact, f.spoken)),
+        [("50%".to_owned(), "50%".to_owned()), ("12.5%".to_owned(), "12.5%".to_owned())]
     );
 
     let place = TextValue::from_option(Some("Brest"), reason("Name not localised"));

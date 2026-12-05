@@ -50,12 +50,14 @@ pub const fn show_as(default: &'static str) -> OptionSpec {
 }
 
 pub const SHOW_AS: &str = show_as(COUNT).name;
+pub const BAR_LABELS: OptionSpec = OptionSpec { name: "barLabels", label: "Labels On Bars", kind: OptionKind::Toggle { default: true } };
+pub const MIX_CHART: [OptionSpec; 2] = [show_as(SHARE), BAR_LABELS];
 pub const COUNT_AXIS: OptionSpec = OptionSpec { kind: AXIS.kind.shown_when(When::equal(SHOW_AS, COUNT)), ..AXIS };
 pub const AREA_CHART: [OptionSpec; 2] = [WINDOW, END_LABELS];
 pub const fn area_counts(default: &'static str) -> [OptionSpec; 6] {
     [WINDOW, show_as(default), END_LABELS, COUNT_AXIS, AXIS_FROM, AXIS_TO]
 }
-pub const CHART: &[&str] = &[SHOW_AS, END_LABELS.name, LOG.name, AXIS.name, FROM.name, TO.name];
+pub const CHART: &[&str] = &[SHOW_AS, BAR_LABELS.name, END_LABELS.name, LOG.name, AXIS.name, FROM.name, TO.name];
 
 pub const fn split(label: &'static str) -> OptionSpec {
     OptionSpec { name: "split", label, kind: OptionKind::Toggle { default: false } }

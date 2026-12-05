@@ -841,6 +841,13 @@ pub fn format_value(
     })
 }
 
+fn said_share(formatted: Formatted) -> Formatted {
+    match formatted.exact.contains('/') {
+        true => Formatted { spoken: formatted.drawn.clone(), ..formatted },
+        false => formatted,
+    }
+}
+
 pub fn format_share_value(
     value: &Value<Ratio>,
     options: &FormatOptions<'_>,
@@ -859,12 +866,12 @@ pub fn format_share_value(
     Ok(match value {
         Value::Known(known) => {
             let (drawn, exact) = texts(known.get())?;
-            figure(Look::Figure, drawn, exact, None)
+            said_share(figure(Look::Figure, drawn, exact, None))
         }
         Value::Zero => figure(Look::Zero, "0%".to_owned(), "0%".to_owned(), None),
         Value::Partial { value, reason, .. } => {
             let (drawn, exact) = texts(*value)?;
-            figure(Look::Figure, drawn, exact, Some((reason, options)))
+            said_share(figure(Look::Figure, drawn, exact, Some((reason, options))))
         }
         Value::NotRecorded(reason) => not_recorded(reason, options),
         Value::NotApplicable(reason) => not_applicable(reason),

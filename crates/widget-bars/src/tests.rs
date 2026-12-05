@@ -226,6 +226,48 @@ fn share_rows_label_parts_with_their_share_and_drop_the_count_column_when_small(
 }
 
 #[test]
+fn a_mix_folds_its_smallest_parts_into_other_ends_each_row_with_its_total_and_scales_by_count_when_asked() {
+    let kit = Kit::new();
+    let counts = [40, 30, 20, 15, 10, 8, 6, 1, 2];
+    let parts: Vec<PartSpec> = (0..counts.len()).map(|k| PartSpec::new(format!("p{k}"), format!("Part {k}"), Paint::Series(u8::try_from(k).unwrap()))).collect();
+    let model = |build: &dyn Fn(&mut BarsBuilder)| {
+        let mut b = BarsBuilder::shares(1, "Total", Format::Integer, &parts);
+        for (key, halved) in [("big", 1), ("small", 2)] {
+            let values: Vec<(Arc<str>, Value)> = counts.iter().enumerate().map(|(k, &n)| (Arc::from(format!("p{k}")), known(n / halved))).collect();
+            let whole = counts.iter().map(|&n| n / halved).sum::<i64>();
+            b.share_row(key, who(key, 0), known(whole), values);
+        }
+        build(&mut b);
+        b.build().unwrap()
+    };
+    let shares = model(&|_| {});
+    let l = layout_of(&kit, &shares, None, 640.0, 300.0);
+    let legend: Vec<String> = l.legend.as_ref().unwrap().1.iter().map(|e| e.label.clone()).collect();
+    assert_eq!(legend, ["Part 0", "Part 1", "Part 2", "Part 3", "Part 4", "Part 5", "Part 6", "Other"], "the seven largest keep their colour, the rest are Other");
+    assert!(l.legend.as_ref().unwrap().0.y1 <= l.rows_top, "the legend sits above the rows");
+    assert_eq!(l.foot.as_ref().map(|(_, unit)| unit.as_str()), None, "no unit was given");
+    let texts = |p: &crate::Placed| p.marks.iter().filter_map(|m| if let Mark::Text { text, .. } = m { Some(glyph_string(text)) } else { None }).collect::<Vec<_>>();
+    assert!(texts(&l.visible[0]).contains(&"132".to_owned()), "the row ends with its total: {:?}", texts(&l.visible[0]));
+    assert!(texts(&l.visible[0]).iter().any(|t| t.ends_with('%')), "a wide segment shows its share");
+    let tip = crate::tooltip(&shares, &l, &BarTarget::Row(RowKey::from("big"))).unwrap();
+    let other = tip.rows.iter().find(|r| r.label == "Other").expect("Other is one part in the hover");
+    assert!(matches!(&other.value, TipValue::Figure(f) if f.starts_with("3 (")), "{other:?}");
+    let reach = |l: &BarsLayout, i: usize| bar_rects(&l.visible[i]).iter().map(|r| r.from.x1).fold(0.0, f32::max);
+    assert_eq!((reach(&l, 0), reach(&l, 1)), (1.0, 1.0), "as shares every bar fills the track");
+    let counted = model(&|b| {
+        b.counted().unlabelled().unit("Battalions");
+    });
+    let l = layout_of(&kit, &counted, None, 640.0, 300.0);
+    assert_eq!((reach(&l, 0), reach(&l, 1)), (132.0, 65.0), "as counts each bar is as long as its total");
+    assert!(!texts(&l.visible[0]).iter().any(|t| t.ends_with('%')), "labels on bars are off");
+    assert_eq!(l.foot.as_ref().map(|(_, unit)| unit.as_str()), Some("Battalions"));
+    let shared = model(&|b| {
+        b.unit("Battalions");
+    });
+    assert_eq!(layout_of(&kit, &shared, None, 640.0, 300.0).foot.map(|(_, unit)| unit), Some("Share Of Battalions".to_owned()));
+}
+
+#[test]
 fn a_known_share_beside_an_unrecorded_part_fills_its_share_and_greys_the_rest() {
     let kit = Kit::new();
     let parts = [PartSpec::new("a", "A", Paint::Series(0)), PartSpec::new("b", "B", Paint::Series(1))];
@@ -268,7 +310,7 @@ fn stacked_parts_carry_inline_labels() {
     let m = b.build().unwrap();
     let d = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 480.0, 120.0));
     let dark = kit.cx().ink(ColourRole::SurfaceCanvas);
-    assert!(d.layout.visible[0].marks.iter().any(|m| matches!(m, Mark::Text { text, ink, .. } if glyph_string(text).contains("Supplied 72%") && *ink == dark)));
+    assert!(d.layout.visible[0].marks.iter().any(|m| matches!(m, Mark::Text { text, ink, .. } if glyph_string(text) == "72%" && *ink == dark)), "a segment shows its share alone");
 }
 
 #[test]

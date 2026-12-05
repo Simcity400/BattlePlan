@@ -47,6 +47,9 @@ pub struct Bind {
     pub info: Option<Arc<str>>,
     pub readout: Option<Arc<str>>,
     pub hatched: Vec<Arc<str>>,
+    pub counts: bool,
+    pub segment_labels: bool,
+    pub nothing: Option<Arc<str>>,
 }
 
 impl Bind {
@@ -71,6 +74,9 @@ impl Bind {
             info: None,
             readout: None,
             hatched: Vec::new(),
+            counts: false,
+            segment_labels: true,
+            nothing: None,
         }
     }
 
@@ -172,6 +178,9 @@ fn ambiguous(table: &Table, key: &RowKey, held: &[usize]) -> Value {
 }
 
 fn choose(bind: &Bind, table: &Table) -> Chosen {
+    if bind.nothing.is_some() {
+        return Chosen { picks: Vec::new(), followed: None };
+    }
     let mut seen: std::collections::HashSet<&RowKey> = std::collections::HashSet::new();
     let requested: Vec<&RowKey> = bind.only.iter().flatten().chain(bind.followed.as_ref()).filter(|key| seen.insert(*key)).collect();
     let mut qualified = None;
@@ -545,6 +554,15 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
     }
     if let Some(unit) = &bind.unit {
         builder.unit(unit);
+    }
+    if bind.counts {
+        builder.counted();
+    }
+    if !bind.segment_labels {
+        builder.unlabelled();
+    }
+    if let Some(why) = &bind.nothing {
+        builder.empty(why);
     }
     if let Some(followed) = &follow {
         builder.follow(followed.as_str());

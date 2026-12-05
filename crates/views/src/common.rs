@@ -64,6 +64,12 @@ pub fn contenders(options: &Options, table: &Table) -> Contenders {
     Contenders { rows, missing }
 }
 
+pub fn mixed(bind: Bind, options: &Options) -> Bind {
+    let counts = options.choice(crate::chart::SHOW_AS) == crate::chart::COUNT;
+    let segment_labels = options.toggle(crate::chart::BAR_LABELS.name);
+    Bind { counts, segment_labels, ..countries(bind, options) }
+}
+
 pub fn countries(mut bind: Bind, options: &Options) -> Bind {
     let chosen = options.countries(COUNTRIES.name);
     if chosen.is_empty() {

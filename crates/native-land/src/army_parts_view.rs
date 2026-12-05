@@ -1,4 +1,5 @@
 use views::army_size::{COUNT_FOR, MEASURES, READ, has_parts, measured};
+pub use views::army_size::no_breakdown;
 use views::common::COUNTRY;
 use views::series::{self, HOLDERS, Lines, Look, Names, Parts};
 use views::{Beside, Choose, Family, Gain, OptionKind, OptionSpec, Options, Program, Read, Slice, Stepping, View};
@@ -14,10 +15,6 @@ const OPTIONS: &[OptionSpec] = &[COUNTRY, MEASURE, COUNT_FOR, CHART[0], CHART[1]
 const READS: &[Read] = &[READ, HOLDERS, READ];
 
 const PARTS: Parts = Parts { names: Names::Family(&dataset::catalogue::ARMY), form: Form::Stacked, area: true, drawn: &[] };
-
-pub fn no_breakdown(measure: &str) -> String {
-    format!("{measure} has no breakdown: it is recorded per division, not per unit group or equipment type.")
-}
 
 fn breakdown(options: &Options, beside: &Beside<'_>) -> (Look, Lines) {
     let measured = measured(options);
