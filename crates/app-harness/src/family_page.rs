@@ -176,7 +176,7 @@ pub fn model(kind: Kind, hour: i32) -> Option<Valid<BarsModel>> {
 
 pub fn frame(kind: Kind, hour: i32, playing: bool) -> FrameContent {
     let (title, summary, icon) = match kind {
-        Kind::Race => ("Army size", "Ranked by divisions", widget_core::Icon::Shield),
+        Kind::Race => ("Army Size", "", widget_core::Icon::Shield),
         Kind::Need => ("Fuel by branch", "Against need", widget_core::Icon::Droplet),
         Kind::Shares => ("Air superiority by region", "Share of air wings", widget_core::Icon::Plane),
         Kind::Stacked => ("Supply", "Share of divisions", widget_core::Icon::Shield),
@@ -214,6 +214,8 @@ pub fn frame(kind: Kind, hour: i32, playing: bool) -> FrameContent {
         views: (kind == Kind::Race).then(|| ViewSwitch { label: format!("{title} view"), choices: vec!["Race".into(), "Mix".into()], current: 0 }),
         time: Some(time),
         editing: false,
+        measure: (kind == Kind::Race).then(|| "Divisions".into()),
+        busy: false,
     }
 }
 

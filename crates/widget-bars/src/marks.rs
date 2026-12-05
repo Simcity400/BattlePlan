@@ -2,8 +2,8 @@ use scene_marks::{ClipId, Key, Node, Point, Reach, Rect, RectStyle, Role, Tween}
 use scene_style::TypeRole;
 use widget_core::art::art;
 use widget_core::ctx::{Ctx, baseline, shifted};
-use widget_core::out::{Axis, AxisKey, Moving, Out};
-use widget_core::paint::{band, focus_ring, legend};
+use widget_core::out::{Axis, AxisKey, Moving, Out, Ranked};
+use widget_core::paint::{band, focus_ring, legend, triangle};
 use widget_core::states::{Nothing, nothing};
 
 use crate::layout::{BarTarget, BarsLayout, BarsState, Mark, Placed, Sign};
@@ -12,6 +12,16 @@ use crate::model::{BarsModel, Form};
 
 fn list_key() -> Key {
     Key::of(("bars", "list"))
+}
+
+struct Cue {
+    lift: Key,
+    up: Key,
+    down: Key,
+}
+
+fn cue_keys(row: &str) -> Cue {
+    Cue { lift: Key::of(("bars", "lift", row)), up: Key::of(("bars", "up", row)), down: Key::of(("bars", "down", row)) }
 }
 
 pub fn axis_key(i: usize) -> AxisKey {
@@ -51,7 +61,21 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
         out.node(Node::new(Key::of(("bars", "info")), Role::Label, *rect).name(line.to_string()));
     }
     let offset = l.rows_top - l.scroll;
+    let st = &cx.styles.bars;
+    let ranking = spec.ranks && spec.form == Form::Race;
+    let below = (l.extent <= l.viewport).then_some(l.scroll + l.viewport);
     for p in &l.visible {
+        let cue = (ranking && !p.section).then(|| {
+            let keys = cue_keys(p.key.as_str());
+            let bar = |ai: usize| (ai < l.axes.len() && p.axes & (1 << ai) != 0).then(|| p.ids.bar.child(ai));
+            let with = (bar(0), bar(1));
+            let place = u32::try_from(p.index).unwrap_or(u32::MAX);
+            let slots = out.ranked(Ranked { row: p.ids.slot, with, place, enter: below, leave: below, reach: p.height, lift: keys.lift, up: keys.up, down: keys.down });
+            out.b.set_slot(slots.0);
+            let plate = Rect::new((l.geo.left - st.lift_pad_x).max(l.body.x0), 0.0, (l.geo.right + st.lift_pad_x).min(l.body.x1), p.height);
+            out.b.rect(keys.lift.child("plate"), plate, &RectStyle::fill(cx.ink(st.lift_plate)).radius(st.lift_radius));
+            (keys, slots)
+        });
         let row_slot = out.moving(Moving { key: p.ids.slot, x: 0.0, y: p.top, offset, glide: true, axis: None, opacity: 1.0 });
         let mut bars = [None::<Key>, None];
         for (ai, a) in l.axes.iter().enumerate().take(bars.len()) {
@@ -66,6 +90,15 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
             out.group(p.ids.head, p.head_stamp, |out| head(p, cx, out));
         }
         out.group(p.ids.group, p.stamp, |out| row(l, p, &bars, cx, out));
+        if let Some((keys, (_, up, down))) = cue {
+            let size = st.rank_cue_size;
+            let x = l.geo.rank_x + st.rank_width + f32::midpoint(st.rank_cue_width - size, 0.0);
+            let mark = Rect::from_size(x.round(), (f32::midpoint(p.height, 0.0) - f32::midpoint(size, 0.0)).round(), size, size);
+            out.b.set_slot(up);
+            triangle(out, keys.up.child("mark"), mark, true, cx.ink(st.rank_up_mark));
+            out.b.set_slot(down);
+            triangle(out, keys.down.child("mark"), mark, false, cx.ink(st.rank_down_mark));
+        }
     }
     out.still();
     out.b.set_clip(ClipId::WIDGET);

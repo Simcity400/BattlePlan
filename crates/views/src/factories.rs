@@ -14,26 +14,26 @@ use crate::{Choose, Family, OptionKind, OptionSpec, Options, Program, Read, View
 
 pub(crate) const MODE: OptionSpec = OptionSpec {
     name: "mode",
-    label: "Count",
-    kind: OptionKind::Choice { choices: &[("available", "Available"), ("built", "Built"), ("top-bar", "Top bar")], default: "available" },
+    label: crate::MEASURE,
+    kind: OptionKind::Choice { choices: &[("available", "Available"), ("built", "Built"), ("top-bar", "Top Bar")], default: "available" },
 };
 pub(crate) const TYPES: OptionSpec = OptionSpec {
     name: "types",
-    label: "Factory types",
+    label: "Factory Types",
     kind: OptionKind::Choice {
         choices: &[
-            ("all", "All types"),
+            ("all", "All Types"),
             ("military", "Military"),
             ("naval", "Naval"),
             ("civilian", "Civilian"),
-            ("military+naval", concat!("Military", " and naval")),
-            ("military+civilian", concat!("Military", " and civilian")),
-            ("naval+civilian", concat!("Naval", " and civilian")),
+            ("military+naval", concat!("Military", " And Naval")),
+            ("military+civilian", concat!("Military", " And Civilian")),
+            ("naval+civilian", concat!("Naval", " And Civilian")),
         ],
         default: "all",
     },
 };
-const SPLIT: OptionSpec = OptionSpec { name: "split", label: "Split bars by type", kind: OptionKind::Toggle { default: false } };
+const SPLIT: OptionSpec = OptionSpec { name: "split", label: "Split Bars By Type", kind: OptionKind::Toggle { default: false } };
 const READS: &[Read] = &[Read { dataset: &dataset::catalogue::FACTORIES, params: &[] }];
 pub const DETAIL: &str = "economy:factory-parts";
 

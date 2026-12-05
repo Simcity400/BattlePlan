@@ -43,6 +43,32 @@ pub fn choices(view: &ViewRef, option: &str) -> Option<(&'static views::OptionSp
     Some((spec, spec.kind.choices()?))
 }
 
+pub fn labelled(view: &ViewRef, option: &str) -> Vec<(&'static str, &'static str)> {
+    let Some(spec) = find(view).and_then(|found| found.options.iter().find(|spec| spec.name == option)) else { return Vec::new() };
+    match spec.kind.plain() {
+        views::OptionKind::Choice { choices, .. } => choices.to_vec(),
+        _ => Vec::new(),
+    }
+}
+
+pub fn choice_label(view: &ViewRef, option: &str, choice: &str) -> Option<&'static str> {
+    labelled(view, option).into_iter().find(|(name, _)| *name == choice).map(|(_, label)| label)
+}
+
+pub fn measure(view: &ViewRef) -> Option<&'static views::OptionSpec> {
+    find(view)?.measure()
+}
+
+pub fn measure_label(view: &ViewRef, options: &std::collections::BTreeMap<String, OptionValue>) -> Option<&'static str> {
+    let spec = measure(view)?;
+    let chosen = match (options.get(spec.name), spec.kind.plain()) {
+        (Some(OptionValue::Choice(choice)), _) => choice.clone(),
+        (_, views::OptionKind::Choice { default, .. }) => default.to_owned(),
+        _ => return None,
+    };
+    choice_label(view, spec.name, &chosen)
+}
+
 pub fn view_ref(view: &views::View) -> ViewRef {
     ViewRef { kind: view.kind.to_owned(), view: view.view.to_owned() }
 }
@@ -469,6 +495,9 @@ fn spans_time(program: views::Program) -> bool {
 }
 
 pub fn time_kinds(view: &views::View) -> Vec<TimeKind> {
+    if view.ranked() {
+        return vec![TimeKind::Follow, TimeKind::Pin];
+    }
     let kind = old_kind(view);
     let mut kinds = vec![TimeKind::Follow];
     if !FOLLOW_AND_PIN.contains(&kind) {
@@ -597,12 +626,20 @@ mod tests {
     }
 
     #[test]
-    fn each_view_offers_its_old_widget_s_time_modes_and_date_range_where_the_old_app_did() {
+    fn each_view_offers_its_old_widget_s_time_modes_and_a_race_offers_only_live_and_a_pinned_date() {
         use app_state::layout::TimeKind::{Campaign, Follow, Pin, Range};
         let built = super::build();
         let times = |kind: &str, view: &str| built.views.iter().find(|entry| entry.view.kind == kind && entry.view.view == view).map(|entry| entry.times.clone()).unwrap_or_else(|| panic!("{kind}/{view} is catalogued"));
-        for (kind, view) in [("army-size", "race"), ("army-size", "mix"), ("casualties", "butterfly"), ("casualties", "race"), ("air-force-size", "race"), ("air-kills-losses", "paired"), ("air-kills-losses", "breakdown"), ("bombing-damage", "default"), ("navy-size", "race"), ("naval-losses", "mix"), ("naval-supremacy", "shares"), ("territory", "race"), ("territory", "share"), ("occupation-trend", "race"), ("occupation-reserve-manpower", "main"), ("decryption", "ciphers"), ("decryption", "matrix"), ("raid-tally", "race")] {
+        for (kind, view) in [("army-size", "mix"), ("army-size", "lines"), ("casualties", "butterfly"), ("air-force-size", "lines"), ("air-kills-losses", "paired"), ("air-kills-losses", "breakdown"), ("bombing-damage", "default"), ("naval-losses", "mix"), ("naval-supremacy", "shares"), ("territory", "share"), ("territory", "lines"), ("occupation-reserve-manpower", "main"), ("decryption", "ciphers"), ("decryption", "matrix")] {
             assert_eq!(times(kind, view), [Follow, Campaign, Pin, Range], "{kind}/{view}: the old time menu offered Date range");
+        }
+        for (kind, view) in [("army-size", "race"), ("factories", "race"), ("air-force-size", "race"), ("territory", "race"), ("casualties", "race"), ("navy-size", "race"), ("occupation-trend", "race"), ("raid-tally", "race")] {
+            assert_eq!(times(kind, view), [Follow, Pin], "{kind}/{view}: a race shows one moment, so a range or the whole campaign only ever showed its end");
+        }
+        let races: Vec<_> = catalogue::views().filter(|view| view.ranked()).collect();
+        assert!(races.len() >= 8, "the catalogue holds its races: {}", races.len());
+        for race in races {
+            assert_eq!(super::time_kinds(race), [Follow, Pin], "{}", race.id());
         }
         for (kind, view) in [("agency-comparison", "default"), ("air-missions", "default"), ("operatives-roster", "default"), ("air-superiority", "region")] {
             assert_eq!(times(kind, view), [Follow, Pin], "{kind}/{view}: the old time menu offered Live and Pinned only");
@@ -612,6 +649,22 @@ mod tests {
         for entry in &built.views {
             assert_eq!(entry.times[0], Follow, "{:?}: the old app's default time was Live", entry.view);
         }
+    }
+
+    #[test]
+    fn each_ranked_widget_names_its_measure_in_its_own_order_and_reads_the_label_of_the_chosen_one() {
+        use app_state::layout::{OptionValue, ViewRef};
+        let race = |kind: &str| ViewRef { kind: kind.into(), view: "race".into() };
+        let measures = |kind: &str| super::measure(&race(kind)).map(|spec| super::labelled(&race(kind), spec.name).into_iter().map(|(_, label)| label).collect::<Vec<_>>());
+        assert_eq!(measures("army-size"), Some(vec!["Fielded Manpower", "Divisions", "Battalions", "Strength"]));
+        assert_eq!(measures("factories"), Some(vec!["Available", "Built", "Top Bar"]));
+        assert_eq!(measures("air-force-size"), Some(vec!["Aircraft", "Air Wings"]));
+        assert_eq!(measures("territory"), Some(vec!["States", "Provinces", "Victory Points", "Map Area"]));
+        let none = std::collections::BTreeMap::new();
+        assert_eq!(["army-size", "factories", "air-force-size", "territory"].map(|kind| super::measure_label(&race(kind), &none)), [Some("Fielded Manpower"), Some("Available"), Some("Aircraft"), Some("States")], "an unset measure reads its default");
+        let chosen = std::collections::BTreeMap::from([("mode".to_owned(), OptionValue::Choice("top-bar".to_owned()))]);
+        assert_eq!(super::measure_label(&race("factories"), &chosen), Some("Top Bar"));
+        assert_eq!(super::measure(&ViewRef { kind: "army-size".into(), view: "mix".into() }), None, "a view without a measure has no dropdown");
     }
 
     #[test]
@@ -744,6 +797,9 @@ mod tests {
         let race = built.view(&app_state::layout::ViewRef { kind: "naval-losses".into(), view: "race".into() }).expect("the naval losses race is catalogued");
         let shown = |count: &str| Catalogue::shown(race, &std::collections::BTreeMap::from([("kind".to_owned(), OptionValue::Choice(count.to_owned()))])).iter().any(|option| option.name == "split");
         assert_eq!((shown("ships"), shown("convoys"), shown("both")), (false, false, true), "Split bars by kind is offered only while Count is Ships and convoys (V141.07)");
+        let army = built.view(&app_state::layout::ViewRef { kind: "army-size".into(), view: "race".into() }).expect("the army size race is catalogued");
+        let by_type = |measure: &str| Catalogue::shown(army, &std::collections::BTreeMap::from([("measure".to_owned(), OptionValue::Choice(measure.to_owned()))])).iter().any(|option| option.name == "byType");
+        assert_eq!(["manpower", "divisions", "battalions", "strength"].map(by_type), [false, false, true, false], "Battalions By Unit Group is offered only while the measure is Battalions");
         assert!(rules >= 3, "every rule of the catalogue is checked against each value of its option");
     }
 }

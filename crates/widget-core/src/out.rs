@@ -48,6 +48,25 @@ pub struct Moving {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ranked {
+    pub row: Key,
+    pub with: (Option<Key>, Option<Key>),
+    pub place: u32,
+    pub enter: Option<f32>,
+    pub leave: Option<f32>,
+    pub reach: f32,
+    pub lift: Key,
+    pub up: Key,
+    pub down: Key,
+}
+
+impl Ranked {
+    pub fn keys(&self) -> impl Iterator<Item = Key> {
+        [Some(self.row), self.with.0, self.with.1].into_iter().flatten()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pulse {
     pub key: Key,
     pub low: f32,
@@ -67,12 +86,14 @@ pub struct Wants {
 pub struct Picture<T> {
     pub targets: HashMap<Key, Target<T>>,
     pub moving: Vec<Moving>,
+    pub ranked: Vec<Ranked>,
     pub axes: Vec<Axis>,
     pub pulses: Vec<Pulse>,
     pub domains: Vec<Domain>,
     pub projections: Vec<Projection>,
     pub stacks: Vec<Stack>,
     pub wants: Wants,
+    pub hour: Option<i32>,
 }
 
 impl<T> Default for Picture<T> {
@@ -80,12 +101,14 @@ impl<T> Default for Picture<T> {
         Self {
             targets: HashMap::new(),
             moving: Vec::new(),
+            ranked: Vec::new(),
             axes: Vec::new(),
             pulses: Vec::new(),
             domains: Vec::new(),
             projections: Vec::new(),
             stacks: Vec::new(),
             wants: Wants::default(),
+            hour: None,
         }
     }
 }
@@ -99,6 +122,7 @@ impl<T: Clone> Picture<T> {
 #[derive(Clone, Debug)]
 enum Declaration {
     Moving(Moving),
+    Ranked(Ranked),
     Pulse(Pulse),
     Axis(Axis),
     Domain(Domain),
@@ -113,6 +137,7 @@ impl<T> Picture<T> {
     fn land(&mut self, dim: f32, d: Declaration) {
         match d {
             Declaration::Moving(m) => self.moving.push(Moving { opacity: m.opacity * dim, ..m }),
+            Declaration::Ranked(r) => self.ranked.push(r),
             Declaration::Pulse(p) => self.pulses.push(Pulse { low: p.low * dim, high: p.high * dim, ..p }),
             Declaration::Axis(a) => {
                 self.axes.retain(|x| x.key != a.key);
@@ -130,16 +155,27 @@ impl<T> Picture<T> {
                 }
             }
             Declaration::Wake(ms) => self.wants.wake_ms = Some(self.wants.wake_ms.map_or(ms, |m| m.min(ms))),
-            Declaration::Clock(_) => {}
+            Declaration::Clock(hour) => self.hour = Some(hour),
         }
     }
 
     fn mark(&self) -> Mark {
-        Mark { moving: self.moving.len(), pulses: self.pulses.len(), projections: self.projections.len(), stacks: self.stacks.len(), art: self.wants.art.len(), wake_ms: self.wants.wake_ms }
+        Mark {
+            moving: self.moving.len(),
+            ranked: self.ranked.len(),
+            pulses: self.pulses.len(),
+            projections: self.projections.len(),
+            stacks: self.stacks.len(),
+            art: self.wants.art.len(),
+            wake_ms: self.wants.wake_ms,
+            hour: self.hour,
+        }
     }
 
     fn undo(&mut self, mark: &Mark, replaced: impl Iterator<Item = Replaced<T>>) {
         self.moving.truncate(mark.moving);
+        self.ranked.truncate(mark.ranked);
+        self.hour = mark.hour;
         self.pulses.truncate(mark.pulses);
         self.projections.truncate(mark.projections);
         self.stacks.truncate(mark.stacks);
@@ -175,11 +211,13 @@ impl<T> Picture<T> {
 #[derive(Clone, Copy, Debug, Default)]
 struct Mark {
     moving: usize,
+    ranked: usize,
     pulses: usize,
     projections: usize,
     stacks: usize,
     art: usize,
     wake_ms: Option<u32>,
+    hour: Option<i32>,
 }
 
 #[derive(Clone, Debug)]
@@ -238,6 +276,8 @@ impl<T: Hash + Clone> Out<T> {
         self.b.clear();
         let p = &mut self.picture;
         p.moving.clear();
+        p.ranked.clear();
+        p.hour = None;
         p.axes.clear();
         p.pulses.clear();
         p.domains.clear();
@@ -408,6 +448,12 @@ impl<T: Hash + Clone> Out<T> {
         let slot = self.b.slot(moving.key, transform);
         self.b.set_slot(slot);
         slot
+    }
+
+    pub fn ranked(&mut self, ranked: Ranked) -> (SlotId, SlotId, SlotId) {
+        self.record(Declaration::Ranked(ranked));
+        let hidden = Transform::IDENTITY.with_opacity(0.0);
+        (self.b.slot(ranked.lift, hidden), self.b.slot(ranked.up, hidden), self.b.slot(ranked.down, hidden))
     }
 
     pub fn domain(&mut self, domain: Domain) {

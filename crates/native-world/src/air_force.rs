@@ -24,14 +24,14 @@ pub const OWNERSHIP_PARAM: ParamSpec = ParamSpec {
 pub const MEASURE: OptionSpec = OptionSpec {
     name: "measure",
     label: "Measure",
-    kind: OptionKind::Choice { choices: &[("planes", "Number of planes"), ("wings", "Number of wings")], default: "planes" },
+    kind: OptionKind::Choice { choices: &[("planes", "Aircraft"), ("wings", "Air Wings")], default: "planes" },
 };
 pub const OWNERSHIP: OptionSpec = OptionSpec {
     name: "ownership",
-    label: "Count for",
-    kind: OptionKind::Choice { choices: &[("roster", "Roster owner"), ("effective", "Country it fights for")], default: "roster" },
+    label: "Count For",
+    kind: OptionKind::Choice { choices: &[("roster", "Roster Owner"), ("effective", "Country It Fights For")], default: "roster" },
 };
-pub const SPLIT: OptionSpec = OptionSpec { name: "split", label: "Split bars by aircraft type", kind: OptionKind::Toggle { default: false } };
+pub const SPLIT: OptionSpec = OptionSpec { name: "split", label: "Split Bars By Aircraft Type", kind: OptionKind::Toggle { default: false } };
 pub const PARAMS: &[(&str, Param)] = &[("measure", Param::Option("measure")), ("ownership", Param::Option("ownership"))];
 pub const OPTIONS: &[OptionSpec] = &[MEASURE, OWNERSHIP, TOP, FOLLOW, COUNTRIES];
 pub const RACE_OPTIONS: &[OptionSpec] = &[MEASURE, OWNERSHIP, SPLIT, TOP, FOLLOW, COUNTRIES];
@@ -50,7 +50,7 @@ pub fn counted(measure: &str, ownership: &str) -> Counted {
         (false, true) => "effective_planes",
         (true, true) => "effective_wings",
     };
-    if wings { Counted { field, label: "Air wings", unit: "air wings" } } else { Counted { field, label: "Aircraft", unit: "aircraft" } }
+    if wings { Counted { field, label: "Air Wings", unit: "Air Wings" } } else { Counted { field, label: "Aircraft", unit: "Aircraft" } }
 }
 
 pub fn counted_by(options: &Options) -> Counted {

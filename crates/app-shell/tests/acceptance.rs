@@ -3638,11 +3638,8 @@ const SITES: &[(&str, &str, &str, &[&str])] = &[
     ("table_menu.rs", "step", PLATE, &[]),
     ("popovers.rs", "option_control", PLATE, &[]),
     ("popovers.rs", "choice_option", PLATE, &[]),
-    ("popovers.rs", "toggle_option", PLATE, &[]),
     ("popovers.rs", "count_option", PLATE, &[]),
     ("popovers.rs", "number_option", PLATE, &[]),
-    ("popovers.rs", "mode_tab", PLATE, &[]),
-    ("popovers.rs", "multi_countries", PLATE, &[]),
     ("popovers.rs", "group_choice", PLATE, &[]),
     ("popovers.rs", "countries", PLATE, &[]),
     ("popovers.rs", "time", PLATE, &[]),
@@ -3653,7 +3650,12 @@ const SITES: &[(&str, &str, &str, &[&str])] = &[
     ("components/picker.rs", "picker_row", PLATE, &[]),
     ("components/picker.rs", "picker", PLATE, &[]),
     ("components/picker.rs", "chosen_row", PLATE, &[]),
-    ("popovers.rs", "time_segmented", PLATE, &[]),
+    ("popovers.rs", "time_menu", PLATE, &[]),
+    ("popovers.rs", "measure_menu", PLATE, &[]),
+    ("popovers.rs", "setting_row", PLATE, &[]),
+    ("popovers.rs", "seg_full", PLATE, &[]),
+    ("popovers.rs", "top_countries", PLATE, &[]),
+    ("popovers.rs", "always_show", PLATE, &[]),
     ("components/calendar.rs", "date_time_picker", PLATE, &[]),
     ("components/calendar.rs", "date_time_trigger", CHROME, &[]),
     ("components/calendar.rs", "date_time_trigger", PLATE, &[]),
@@ -5191,7 +5193,7 @@ fn a_multi_country_widget_picker_shows_chosen_list_plus_n_chip_and_stays_open() 
             json!({ "snapshot": run.path("two.json") }),
             json!({ "press": "Remove Zedland" }), frames(2), json!("settle"), frames(2),
             json!({ "snapshot": run.path("removed.json") }),
-            json!({ "press": "All" }), frames(2), json!("settle"), frames(2),
+            json!({ "press": "Top" }), frames(2), json!("settle"), frames(2),
         ],
     ]);
     let end = run.play(steps, &[]);
@@ -5199,7 +5201,7 @@ fn a_multi_country_widget_picker_shows_chosen_list_plus_n_chip_and_stays_open() 
 
     let opened_snap = run.snapshot("opened.json");
     assert_eq!(opened_snap["popover"].as_u64(), Some(1));
-    assert!(find(&opened_snap, "Countries").is_some() && find(&opened_snap, "All").is_some());
+    assert!(find(&opened_snap, "Choose").is_some() && find(&opened_snap, "Top").is_some() && find(&opened_snap, "Groups").is_some(), "the countries menu offers Top, Choose and Groups");
 
     let one = run.snapshot("one.json");
     assert_eq!(one["popover"].as_u64(), Some(1), "multi-country popover stays open after picking one country");
@@ -5215,7 +5217,7 @@ fn a_multi_country_widget_picker_shows_chosen_list_plus_n_chip_and_stays_open() 
     assert!(find(&removed, "Remove Zedland").is_none() && find(&removed, "Remove Bexmark").is_some());
     assert_eq!(chip_value(&removed).as_deref(), Some("Bexmark"));
 
-    assert_eq!(chip_value(&end).as_deref(), Some("Top 10"), "switching to All clears the chosen countries");
+    assert_eq!(chip_value(&end).as_deref(), Some("Top 10"), "switching to Top clears the chosen countries");
 }
 
 #[test]
@@ -5227,8 +5229,8 @@ fn the_time_menu_sets_every_mode_persists_range_and_refuses_outside_dates() {
     let steps = script([
         opened(&recording),
         vec![app(json!({ "Frames": { "Open": [1, "Time"] } })), frames(2), json!({ "snapshot": run.path("open-live.json") })],
-        vec![json!({ "press": "Pinned" }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("pinned.json") })],
-        vec![json!({ "press": "Date range" }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("range.json") })],
+        vec![json!({ "press": "Pin To A Date…" }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("pinned.json") })],
+        vec![json!({ "press": "Date Range…" }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("range.json") })],
         vec![
             app(json!({ "Frames": { "Set": [1, { "Time": { "Range": { "from": 4, "to": 24 } } }] } })),
             frames(2),
@@ -5236,7 +5238,7 @@ fn the_time_menu_sets_every_mode_persists_range_and_refuses_outside_dates() {
             frames(2),
             json!({ "snapshot": run.path("range-set.json") }),
         ],
-        vec![json!({ "press": "Whole campaign" }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("campaign.json") })],
+        vec![json!({ "press": "Whole Campaign" }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("campaign.json") })],
         vec![app(json!({ "Frames": { "Open": [1, "Time"] } })), frames(2), json!({ "press": "Live" }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("back-live.json") })],
         vec![
             app(json!({ "Frames": { "Set": [1, { "Time": { "Pin": 9999 } }] } })),
@@ -5259,14 +5261,14 @@ fn the_time_menu_sets_every_mode_persists_range_and_refuses_outside_dates() {
     let end = run.play(steps, &[]);
     let open_live = run.snapshot("open-live.json");
     assert_eq!(open_live["popover"].as_u64(), Some(1));
-    assert!(find(&open_live, "Live").is_some() && find(&open_live, "Whole campaign").is_some() && find(&open_live, "Pinned").is_some() && find(&open_live, "Date range").is_some(), "{:?}", labels(&open_live));
+    assert!(find(&open_live, "Live").is_some() && find(&open_live, "Whole Campaign").is_some() && find(&open_live, "Pin To A Date…").is_some() && find(&open_live, "Date Range…").is_some(), "{:?}", labels(&open_live));
 
     let pinned = run.snapshot("pinned.json");
-    assert_eq!(pinned["popover"].as_u64(), Some(1), "choosing Pinned keeps the time popover open");
-    assert!(find(&pinned, "Pin to now").is_some(), "{:?}", labels(&pinned));
+    assert_eq!(pinned["popover"].as_u64(), Some(1), "choosing Pin To A Date keeps the time popover open");
+    assert!(find(&pinned, "Pin To Now").is_some(), "{:?}", labels(&pinned));
 
     let range = run.snapshot("range.json");
-    assert_eq!(range["popover"].as_u64(), Some(1), "choosing Date range keeps the time popover open");
+    assert_eq!(range["popover"].as_u64(), Some(1), "choosing Date Range keeps the time popover open");
     assert!(labels(&range).iter().any(|l| l.starts_with("From:")), "{:?}", labels(&range));
     assert!(labels(&range).iter().any(|l| l.starts_with("To:")), "{:?}", labels(&range));
 
@@ -5274,7 +5276,7 @@ fn the_time_menu_sets_every_mode_persists_range_and_refuses_outside_dates() {
     assert_eq!(widget(&range_set, 1)["body"], "picture");
 
     let campaign = run.snapshot("campaign.json");
-    assert!(campaign["popover"].is_null(), "choosing Whole campaign closes the time popover");
+    assert!(campaign["popover"].is_null(), "choosing Whole Campaign closes the time popover");
 
     let back_live = run.snapshot("back-live.json");
     assert!(back_live["popover"].is_null(), "choosing Live closes the time popover");

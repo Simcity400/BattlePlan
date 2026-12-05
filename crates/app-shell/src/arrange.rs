@@ -38,9 +38,9 @@ pub const NAME: &str = "Name";
 pub const SAVE: &str = "Save";
 pub const RESET_WIDGET: &str = "Reset widget";
 pub const REMOVE: &str = "Remove widget";
-pub const ADD_BELOW: &str = "Add below";
+pub const ADD_BELOW: &str = "Add Below";
 pub const TITLE: &str = "Title";
-pub const ZOOM: &str = "Zoom %";
+pub const ZOOM: &str = "Zoom";
 pub const NOT_AVAILABLE: &str = "Not available";
 pub const MOVE_OR_RESIZE: &str = "Move or resize";
 pub const MOVE: &str = "Move";
@@ -48,8 +48,6 @@ pub const RESIZE: &str = "Resize";
 pub const FOLLOW_HEADER: &str = "Follow header country";
 pub const CLEAR_COUNTRY: &str = "Clear";
 pub const CLEAR_COUNTRIES: &str = "Clear selection";
-pub const CHANGE_COUNTRY: &str = "Change country…";
-pub const CHANGE_COUNTRIES: &str = "Change countries…";
 pub const CHOICES: &str = "Choices";
 pub const NOT_READ_YET: &str = "The choices come with this widget’s reading of the hour; it has not been read yet.";
 pub const NOTHING_TO_CHOOSE: &str = "Nothing to choose at this hour.";
@@ -97,10 +95,12 @@ pub struct SpotControls {
     pub country: Option<egui::Rect>,
     pub time: Option<egui::Rect>,
     pub view_menu: Option<egui::Rect>,
+    pub measure: Option<egui::Rect>,
     pub icon: Option<egui::Rect>,
     pub country_label: Option<String>,
     pub time_label: Option<String>,
     pub view_label: Option<String>,
+    pub measure_label: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -393,6 +393,7 @@ fn card(ui: &mut Ui, kit: &Kit, app: &App, spot: &Spot, placement: &Placement, g
         (spot.controls.country, Popover::Countries, format!("{title}: choose countries")),
         (spot.controls.time, Popover::Time, format!("{title}: time, {}", spot.controls.time_label.as_deref().unwrap_or_default())),
         (spot.controls.view_menu, Popover::View, format!("{title} view: {}", spot.controls.view_label.as_deref().unwrap_or_default())),
+        (spot.controls.measure, Popover::Measure, format!("{title}: measure, {}", spot.controls.measure_label.as_deref().unwrap_or_default())),
     ];
     for (rect, popover, name) in controls {
         let Some(rect) = rect else { continue };

@@ -29,6 +29,8 @@ pub use dataset;
 pub use options::{Choices, CountryScope, Follow, FollowIn, Followed, Is, OptionError, OptionKind, OptionSpec, OptionValue, Options, Plain, Scoped, Unset, When};
 pub use window::{Base, Gain, LogAsk, Scope, Slice, Window};
 
+pub const MEASURE: &str = "Measure";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Family {
     Bars,
@@ -276,6 +278,14 @@ impl std::error::Error for ViewError {}
 impl View {
     pub fn id(&self) -> String {
         format!("{}/{}", self.kind, self.view)
+    }
+
+    pub fn measure(&self) -> Option<&'static OptionSpec> {
+        self.options.iter().find(|spec| spec.label == MEASURE && matches!(spec.kind, OptionKind::Choice { .. }))
+    }
+
+    pub fn ranked(&self) -> bool {
+        self.family == Family::Bars && self.view == "race"
     }
 
     pub fn options(&'static self, given: impl IntoIterator<Item = (String, OptionValue)>) -> Result<Options, ViewError> {

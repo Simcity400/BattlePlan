@@ -1,7 +1,7 @@
 use std::hash::Hash;
 
 use scene_marks::motion::Decimal;
-use scene_marks::{Color, Hatch, Key, Point, RampId, Rect, RectStyle, ShapedText};
+use scene_marks::{Area, AreaPaint, Color, Hatch, Key, Point, RampId, Rect, RectStyle, ShapedText};
 use scene_style::{ColourRole, RadiusRole, RampKind, StrokeRole};
 
 use crate::ctx::{Ctx, baseline};
@@ -32,6 +32,14 @@ pub fn hatch_in(cx: &Ctx<'_>, line: Color, radius: f32) -> Hatch {
 
 pub fn outline_in(cx: &Ctx<'_>, line: Color, radius: f32) -> RectStyle {
     RectStyle::fill(Color::TRANSPARENT).radius(radius).stroke(cx.hairline(), line)
+}
+
+pub fn triangle<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, up: bool, colour: Color) {
+    let (tip, base) = if up { (rect.y0, rect.y1) } else { (rect.y1, rect.y0) };
+    let mid = rect.centre().x;
+    let paint = AreaPaint::Solid(colour);
+    out.b.area(key.child("left"), Area { x0: rect.x0, x1: mid, top0: base, top1: tip, bottom: base }, &paint);
+    out.b.area(key.child("right"), Area { x0: mid, x1: rect.x1, top0: tip, top1: base, bottom: base }, &paint);
 }
 
 pub fn band<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, role: ColourRole, cx: &Ctx<'_>) {
