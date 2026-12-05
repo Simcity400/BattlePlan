@@ -27,6 +27,7 @@ pub const NO_SLOT: &str = "The idea fills no slot";
 pub const UNCATEGORISED: &str = "No idea category of the recording's content holds this slot";
 pub const SHARED_KEY: &str = "Two idea tokens share one key in this dataset, so neither is named";
 pub const NOT_UTF8: &str = "A held idea's token is not valid UTF-8";
+pub const UNNAMED: &str = "The recording's localisation holds no name for this idea";
 
 const IDEA_FIELDS: [&str; 1] = ["token"];
 const ADVISOR_FIELDS: [&str; 3] = ["character", "idea", "slot"];
@@ -82,12 +83,12 @@ pub const DESCRIPTION: ColumnSpec = ColumnSpec::new("description", CellKind::Tex
 
 pub static NAMES: Descriptor = Descriptor {
     name: "politics.idea-names",
-    version: 1,
+    version: 2,
     title: "Idea names",
     shape: Shape::Table,
     key: "#<idea> for the canonical entry, plus <TAG>/<idea> or <TAG>/<idea>@<character> where the holding country's look, art or advisor character differs from the canonical row",
     columns: &[
-        ColumnSpec::new("name", CellKind::Text, "The idea's or advisor character's name from the recording's own content, country appearance, characters and localisation; partial with the key naming why where required tables are missing"),
+        ColumnSpec::new("name", CellKind::Text, "The idea's or advisor character's name from the recording's own content, country appearance, characters and localisation; partial with the key naming why where required tables are missing; not recorded naming why where the localisation holds no name"),
         KIND,
         CATEGORY,
         SLOT,
@@ -116,7 +117,7 @@ pub const HELD_BEFORE: ColumnSpec = ColumnSpec::new("held-before", CellKind::Val
 
 pub static ACTIVE: Descriptor = Descriptor {
     name: "politics.active-ideas",
-    version: 1,
+    version: 2,
     title: "Ideas held",
     shape: Shape::Table,
     key: "The holder's TAG#slot, then /<idea>, the deterministic hash of the idea's token that keys politics.idea-names: one row for every idea the country holds at the hour",
@@ -232,6 +233,13 @@ fn partial(text: &str, why: &str) -> TextValue {
     }
 }
 
+fn named_by(names: &Names, key: &str) -> TextValue {
+    match names.text(key) {
+        TextValue::Known(text) if text.as_str() == key && matches!(names.get(key), Ok(None)) => TextValue::NotRecorded(reason(UNNAMED)),
+        text => text,
+    }
+}
+
 fn utf8_nonempty(raw: Option<&[u8]>) -> Result<Option<&str>, &'static str> {
     match raw {
         None | Some([]) => Ok(None),
@@ -305,12 +313,12 @@ fn resolve_category(names: &Names, definitions: &Definitions, slot: &str) -> (Op
 fn character_name_from_info(names: &Names, definitions: &Definitions, script_token: &str) -> TextValue {
     match definitions.character_info(script_token) {
         Ok(Some(info)) => match info.name_key {
-            Ok(Some(key)) => names.text(&key),
-            Ok(None) => names.text(script_token),
+            Ok(Some(key)) => named_by(names, &key),
+            Ok(None) => named_by(names, script_token),
             Err(why) => partial(script_token, &why),
         },
-        Ok(None) => names.text(script_token),
-        Err(why) if why == NOT_OPENED => names.text(script_token),
+        Ok(None) => named_by(names, script_token),
+        Err(why) if why == NOT_OPENED => named_by(names, script_token),
         Err(why) => partial(script_token, &why),
     }
 }
@@ -376,7 +384,7 @@ fn look_of(names: &Names, definitions: &Definitions, token: &str, seat: Option<&
         } else if let Ok(Some(idea)) = definitions.idea(token)
             && let Some(key) = idea.name_key.as_deref()
         {
-            names.text(key)
+            named_by(names, key)
         } else if let Some(why) = chars_refusal.or(tokens_refusal) {
             partial(token, &why)
         } else {
@@ -389,7 +397,7 @@ fn look_of(names: &Names, definitions: &Definitions, token: &str, seat: Option<&
     match definitions.idea(token) {
         Ok(Some(idea)) => {
             let name = match idea.name_key.as_deref() {
-                Some(key) => names.text(key),
+                Some(key) => named_by(names, key),
                 None => match country {
                     Some(ctx) => match &ctx.appearance {
                         Ok((cosmetic, name_tag, original)) => {
@@ -403,9 +411,9 @@ fn look_of(names: &Names, definitions: &Definitions, token: &str, seat: Option<&
                                 civil_war: None,
                             };
                             match definitions.idea_name(query) {
-                                Ok(Some(IdeaName::Key(key))) => names.text(&key),
+                                Ok(Some(IdeaName::Key(key))) => named_by(names, &key),
                                 Ok(Some(IdeaName::Generated(text))) => known(&text),
-                                Ok(None) => names.text(token),
+                                Ok(None) => named_by(names, token),
                                 Err(why) if why == NOT_OPENED => partial(token, NAMED_BY_COUNTRY),
                                 Err(why) => partial(token, &why),
                             }
@@ -456,7 +464,7 @@ fn look_of(names: &Names, definitions: &Definitions, token: &str, seat: Option<&
             Look { name, kind, category, slot, art, category_key, slot_key, description }
         }
         Ok(None) => Look {
-            name: names.text(token),
+            name: named_by(names, token),
             kind: TextValue::NotRecorded(reason(NOT_IN_CONTENT)),
             category: TextValue::NotRecorded(reason(NOT_IN_CONTENT)),
             slot: TextValue::NotRecorded(reason(NOT_IN_CONTENT)),
@@ -468,7 +476,7 @@ fn look_of(names: &Names, definitions: &Definitions, token: &str, seat: Option<&
         Err(why) => {
             let why = reason(&why);
             Look {
-                name: names.text(token),
+                name: named_by(names, token),
                 kind: TextValue::NotRecorded(why.clone()),
                 category: TextValue::NotRecorded(why.clone()),
                 slot: TextValue::NotRecorded(why.clone()),

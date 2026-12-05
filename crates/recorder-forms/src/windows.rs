@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -399,14 +399,50 @@ fn set(open: &mut Open, at: usize, value: i64) {
     }
 }
 
+fn presence(held: &Open, hour: i32) -> Presence {
+    Presence { lane: held.lane, id: held.id, began: held.began && held.from == i64::from(hour) }
+}
+
 fn declared(dark: Option<&Dark>, open: &BTreeMap<u64, Open>, hour: i32) -> Declared {
     match dark {
         Some(dark) => Declared { light: Light::Dark(dark.clone()), open: BTreeMap::new() },
-        None => Declared {
-            light: Light::Lit,
-            open: open.iter().map(|(&key, held)| (key, Presence { lane: held.lane, id: held.id, began: held.began && held.from == i64::from(hour) })).collect(),
-        },
+        None => Declared { light: Light::Lit, open: open.iter().map(|(&key, held)| (key, presence(held, hour))).collect() },
     }
+}
+
+fn emit(out: &mut Vec<(i32, Vec<Record>)>, before: &mut Option<Declared>, hour: i32, now: Declared) {
+    let records = match before {
+        None => seed(&now),
+        Some(held) => delta(held, &now),
+    };
+    if !records.is_empty() {
+        out.push((hour, records));
+    }
+    *before = Some(now);
+}
+
+fn moved(before: &mut Declared, open: &BTreeMap<u64, Open>, touched: &BTreeSet<u64>, hour: i32) -> Vec<Record> {
+    let mut records = Vec::new();
+    let mut opened = Vec::new();
+    for &key in touched {
+        let now = open.get(&key).map(|held| presence(held, hour));
+        let was = before.open.get(&key);
+        let continues = matches!((now, was), (Some(p), Some(held)) if !p.began && p.lane == held.lane && p.id == held.id);
+        if !continues && was.is_some() {
+            records.push(Record::Close { key });
+        }
+        match now {
+            Some(p) => {
+                if !continues {
+                    opened.push(Record::Open { key, lane: p.lane, id: p.id, known: p.began });
+                }
+                before.open.insert(key, p);
+            }
+            None => _ = before.open.remove(&key),
+        }
+    }
+    records.extend(opened);
+    records
 }
 
 pub fn history(reader: &Reader, line: &Line, generation: &Generation, name: &str, form: FormId, first: i32, through: i32) -> Result<Vec<(i32, Vec<Record>)>, Refusal> {
@@ -434,19 +470,9 @@ pub fn history(reader: &Reader, line: &Line, generation: &Generation, name: &str
     let mut answers = batch.run(None);
     let mut out: Vec<(i32, Vec<Record>)> = Vec::new();
     let mut before: Option<Declared> = None;
-    let mut emit = |hour: i32, now: Declared| {
-        let records = match &before {
-            None => seed(&now),
-            Some(held) => delta(held, &now),
-        };
-        if !records.is_empty() {
-            out.push((hour, records));
-        }
-        before = Some(now);
-    };
     for ((run, dark), asked) in standings.runs.iter().zip(&lights).zip(planned) {
         let Some((alive, values, moves)) = asked else {
-            emit(run.first, declared(dark.as_ref(), &BTreeMap::new(), run.first));
+            emit(&mut out, &mut before, run.first, declared(dark.as_ref(), &BTreeMap::new(), run.first));
             continue;
         };
         let alive = answers.take(alive)?;
@@ -459,7 +485,7 @@ pub fn history(reader: &Reader, line: &Line, generation: &Generation, name: &str
             }
             open.insert(key as u64, held);
         }
-        emit(run.first, declared(None, &open, run.first));
+        emit(&mut out, &mut before, run.first, declared(None, &open, run.first));
         let mut changes: Vec<(i32, usize, u64, Cell<'static>)> = Vec::new();
         for (at, slot) in moves.into_iter().enumerate() {
             match answers.take(slot)? {
@@ -471,8 +497,10 @@ pub fn history(reader: &Reader, line: &Line, generation: &Generation, name: &str
         let mut next = 0;
         while next < changes.len() {
             let hour = changes[next].0;
+            let mut touched = BTreeSet::new();
             while next < changes.len() && changes[next].0 == hour {
                 let (_, at, key, cell) = &changes[next];
+                touched.insert(*key);
                 match (*at, number(cell)) {
                     (0, None) if matches!(cell, Cell::Absent) => {
                         open.remove(key);
@@ -489,7 +517,11 @@ pub fn history(reader: &Reader, line: &Line, generation: &Generation, name: &str
                 }
                 next += 1;
             }
-            emit(hour, declared(None, &open, hour));
+            let Some(held) = before.as_mut() else { return Err(damaged(name, "its spans moved before any standing declared them")) };
+            let records = moved(held, &open, &touched, hour);
+            if !records.is_empty() {
+                out.push((hour, records));
+            }
         }
     }
     Ok(out)

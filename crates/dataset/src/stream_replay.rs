@@ -179,6 +179,50 @@ impl HistoryReplay {
 
     pub fn hour(&mut self, hour: i32, records: &[Record]) -> Vec<HistoryEvent> {
         let (said, seed) = Said::of(records);
+        let light = said.light.clone().unwrap_or_else(|| self.light.clone());
+        if seed || light != Light::Lit {
+            return self.whole(hour, &said, seed);
+        }
+        let mut closed = Vec::new();
+        let mut opened = Vec::new();
+        for key in said.absent.iter().chain(said.presented.keys()).copied().collect::<BTreeSet<u64>>() {
+            let now = said.presented.get(&key);
+            let held = self.open.get(&key).and_then(|&start| self.runs.get(&(start, key)));
+            let continues = matches!((now, held), (Some(p), Some(run)) if !p.began && p.lane == run.lane && p.id == run.id);
+            if continues {
+                continue;
+            }
+            if held.is_some() {
+                closed.push(key);
+            }
+            if let Some(&p) = now {
+                opened.push((key, p));
+            }
+        }
+        let mut events = Vec::with_capacity(closed.len() + opened.len() + 1);
+        for key in closed {
+            if let Some(start) = self.open.remove(&key)
+                && let Some(run) = self.runs.get_mut(&(start, key))
+            {
+                run.end = Some((hour - 1).max(run.start));
+                run.unseen = false;
+                events.push(HistoryEvent::Closed(*run));
+            }
+        }
+        if let Light::Dark(_) = self.light {
+            events.push(HistoryEvent::GapEnds { last: hour - 1 });
+        }
+        for (key, p) in opened {
+            let run = Run { key, lane: p.lane, start: hour, id: p.id, held_before: !p.began, end: None, unseen: false };
+            self.open.insert(key, hour);
+            self.runs.insert((hour, key), run);
+            events.push(HistoryEvent::Opened(run));
+        }
+        self.light = light;
+        events
+    }
+
+    fn whole(&mut self, hour: i32, said: &Said, seed: bool) -> Vec<HistoryEvent> {
         let before = self.declared();
         let now = if seed { said.declare(&Declared { light: before.light.clone(), open: BTreeMap::new() }) } else { said.declare(&before) };
         let seen = now.light == Light::Lit;
