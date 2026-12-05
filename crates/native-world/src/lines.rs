@@ -104,7 +104,7 @@ pub static NAVY_LINES: View = View {
 
 pub const NUCLEAR: Look = Look { measure: "Nuclear Weapons", format: Format::Integer, decimals: 0, step: true, absent: crate::nuclear::ABSENT };
 
-lines!(NUCLEAR_LINES, NUCLEAR, nuclear, nuclear_step, "nuclear-arsenal", "lines", "Nuclear arsenal", "World", "Lines", crate::nuclear::NUCLEAR, GROWING);
+lines!(NUCLEAR_LINES, NUCLEAR, nuclear, nuclear_step, "nuclear-arsenal", "lines", "Nuclear Arsenal", "World", "Lines", crate::nuclear::NUCLEAR, GROWING);
 
 pub const TERRITORY: Look = Look { measure: "States Controlled", format: Format::Integer, decimals: 0, step: true, absent: crate::territory::ABSENT };
 

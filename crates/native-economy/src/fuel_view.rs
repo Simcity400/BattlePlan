@@ -11,8 +11,8 @@ pub const PROMPT: &str = "Choose a country to see its fuel.";
 pub const DETAIL: &str = "economy:fuel";
 
 pub const CAPACITY: OptionSpec = OptionSpec { name: "capacity", label: "Capacity", kind: OptionKind::Toggle { default: true } };
-pub const AREA: OptionSpec = OptionSpec { name: "area", label: "Area fill", kind: OptionKind::Toggle { default: true } };
-pub const DECIMALS: OptionSpec = OptionSpec { name: "decimals", label: "Fuel decimals", kind: OptionKind::Count { min: 0, max: 5, default: Some(0) } };
+pub const AREA: OptionSpec = OptionSpec { name: "area", label: "Area Fill", kind: OptionKind::Toggle { default: true } };
+pub const DECIMALS: OptionSpec = OptionSpec { name: "decimals", label: "Fuel Decimals", kind: OptionKind::Count { min: 0, max: 5, default: Some(0) } };
 pub const OPTIONS: &[OptionSpec] = &[COUNTRIES, COUNTRY, CAPACITY, AREA, DECIMALS];
 
 const PARTS_BOTH_AREA: Parts = Parts { area: true, drawn: &[(FUEL_PART, Role::Primary), (CAPACITY_PART, Role::Ceiling)], ..Parts::lines(Names::Columns(&FUEL)) };
