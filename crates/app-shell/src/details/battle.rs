@@ -246,7 +246,7 @@ pub fn read_log(logs: &Logs, descriptor: &'static dataset::Descriptor, hour: i32
         dashboard_engine::Found::Reading { .. } => Err(NOT_A_LOG.to_owned()),
         dashboard_engine::Found::Nothing | dashboard_engine::Found::Outside => Err(NOT_BAKED.to_owned()),
         dashboard_engine::Found::Gap(gap) => Err(gap.reason.to_string()),
-        dashboard_engine::Found::Failed(why) | dashboard_engine::Found::NotOverTime(why) | dashboard_engine::Found::Damaged { why, .. } => Err(why),
+        dashboard_engine::Found::Failed(why) | dashboard_engine::Found::NotOverTime(why) | dashboard_engine::Found::NotShown(why) | dashboard_engine::Found::Damaged { why, .. } => Err(why),
     }
 }
 
