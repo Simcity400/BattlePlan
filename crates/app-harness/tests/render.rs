@@ -430,6 +430,43 @@ fn a_waving_slot_dims_by_the_renderer_clock_with_no_patch_and_two_renderers_agre
 }
 
 #[test]
+fn a_turning_arc_turns_by_the_renderer_clock_with_no_patch_and_keeps_its_host_drawing_while_shown() {
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let t = tokens(Mode::Dark);
+    let ink: Color = t.colour(ColourRole::TextPrimary).into();
+    let arc = |turn: f32| {
+        let mut b = SceneBuilder::new();
+        b.turning_arc(Key::of("spinner"), Point::new(60.0, 60.0), (16.0, 22.0), std::f32::consts::PI, turn, ink);
+        b.finish()
+    };
+    let mut off = offscreen(&gpu, &t, GlassTier::Full, &text);
+    let id = off.renderer.add_widget(full()).expect("a widget handle");
+    let mut scene = Scene::new();
+    scene.reconcile(arc(2.0), Fades::NONE);
+    off.renderer.apply(id, &scene.patch()).expect("the patch applies");
+    assert!(off.renderer.waving(), "the renderer knows a mark turns, so its host keeps drawing frames");
+    off.renderer.set_clock(0.0);
+    let start = off.shot(&gpu);
+    off.renderer.set_clock(0.5);
+    let quarter = off.shot(&gpu);
+    assert!(quarter != start, "a quarter turn on, with no patch applied, the arc has turned");
+    off.renderer.set_clock(1.0);
+    let half = off.shot(&gpu);
+    assert!(half != start && half != quarter, "and goes on turning");
+    off.renderer.set_clock(2.0);
+    assert!(off.shot(&gpu) == start, "a whole turn on it is back where it began");
+    scene.reconcile(arc(0.0), Fades::NONE);
+    off.renderer.apply(id, &scene.patch()).expect("the patch applies");
+    assert!(!off.renderer.waving(), "an arc written still no longer turns");
+    scene.reconcile(arc(2.0), Fades::NONE);
+    off.renderer.apply(id, &scene.patch()).expect("the patch applies");
+    scene.reconcile(SceneBuilder::new().finish(), Fades::NONE);
+    off.renderer.apply(id, &scene.patch()).expect("the patch applies");
+    assert!(!off.renderer.waving(), "an arc no longer drawn no longer keeps the host drawing");
+}
+
+#[test]
 fn the_flat_tier_bakes_no_blur_until_the_full_tier_needs_it() {
     let gpu = gpu();
     let text = Arc::new(TextSystem::bundled_only());

@@ -133,14 +133,22 @@ fn waving(s: &scene_marks::record::SlotRecord) -> i64 {
     i64::from(s.wave().is_some())
 }
 
+fn turning(r: &Record) -> i64 {
+    i64::from(r.kind == kind::SECTOR && r.b[3] > 0.0)
+}
+
 pub(crate) fn commit(m: &mut Presented, drawn: &mut Vec<u32>, touched: &mut Vec<u32>, p: &Patch) -> Lengths {
     let old = (m.pool.len(), m.order.len(), m.slots.len());
     let pool = p.pool_len.map_or(old.0, |n| n as usize);
     drawn.resize(drawn.len().max(old.0.max(pool)), 0);
+    let mut turned = 0i64;
+    let records = &m.pool;
     let mut count = |o: u32, up: bool| {
         if o != BLANK {
             let n = &mut drawn[o as usize];
             *n = if up { *n + 1 } else { *n - 1 };
+            let turns = records.get(o as usize).map_or(0, turning);
+            turned += if up { turns } else { -turns };
             touched.push(o);
         }
     };
@@ -161,10 +169,11 @@ pub(crate) fn commit(m: &mut Presented, drawn: &mut Vec<u32>, touched: &mut Vec<
         m.pool.resize(n as usize, Record::default());
     }
     for (i, r) in written(&p.record_runs, &p.records) {
-        m.pool[i as usize] = *r;
+        let before = std::mem::replace(&mut m.pool[i as usize], *r);
+        turned += (turning(r) - turning(&before)) * i64::from(drawn[i as usize]);
         touched.push(i);
     }
-    let mut waved = 0i64;
+    let mut waved = turned;
     if let Some(n) = p.slot_len {
         waved -= m.slots.get(n as usize..).unwrap_or_default().iter().map(waving).sum::<i64>();
         m.slots.resize(n as usize, scene_marks::record::SlotRecord::IDENTITY);
