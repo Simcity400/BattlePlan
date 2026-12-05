@@ -587,7 +587,7 @@ impl Page {
         let tokens = Tokens::resolve(&run.recipe.inputs.theme, scale);
         let styles = FamilyStyles::at(scale);
         let device = run.device;
-        let mut renderer = Renderer::new(&device.device, device.format, RendererOptions::default(), Arc::clone(&run.text)).map_err(|error| error.to_string())?;
+        let mut renderer = Renderer::new(&device.device, device.format, RendererOptions::default(), Arc::clone(&run.text)).map_err(|error| crate::shell::unstarted(&error))?;
         renderer.set_backdrop(BackdropSpec::ambient(&tokens.backdrop(), tokens.glass_saturation, 8.0));
         renderer.set_faces(&tokens.lens);
         renderer.set_tier(GlassTier::Full);

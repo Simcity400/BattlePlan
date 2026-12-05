@@ -105,7 +105,11 @@ pub enum OptionsError {
 
 impl std::fmt::Display for OptionsError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        std::fmt::Debug::fmt(self, f)
+        match *self {
+            OptionsError::BindingBeyondDevice { binding, required, limit } => write!(f, "its {binding} would take {required} bytes, more than the graphics device allows ({limit})"),
+            OptionsError::GlyphPage { page, max } => write!(f, "a {page}-pixel page for text is outside what the graphics device allows (1 to {max})"),
+            OptionsError::ArtPage { page, min, max } => write!(f, "a {page}-pixel page for pictures is outside what the graphics device allows ({min} to {max})"),
+        }
     }
 }
 

@@ -18,6 +18,10 @@ use widget_core::ArtAtlas;
 pub const NO_GAME_FOLDER: &str = "Choose the game folder in Settings to draw flags.";
 pub const ICON_EDGE: u32 = dashboard_base::products::artwork::ICON_EDGE;
 
+fn unplaced(error: scene_render::ArtError) -> String {
+    format!("The picture couldn’t be drawn: {error}.")
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Set {
     pub recording: PathBuf,
@@ -452,8 +456,8 @@ impl Art {
                 self.loaded += 1;
                 self.revision += 1;
             }
-            Err(scene_render::ArtError::AtlasFull) => self.crowd(handle, size, scene_render::ArtError::AtlasFull.to_string()),
-            Err(error) => self.withhold(handle, error.to_string()),
+            Err(error @ scene_render::ArtError::AtlasFull) => self.crowd(handle, size, unplaced(error)),
+            Err(error) => self.withhold(handle, unplaced(error)),
         }
     }
 

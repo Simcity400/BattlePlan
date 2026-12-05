@@ -12,7 +12,13 @@ pub enum ArtError {
 
 impl std::fmt::Display for ArtError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        std::fmt::Debug::fmt(self, f)
+        match *self {
+            ArtError::EmptyImage { width, height } => write!(f, "the picture is empty ({width} by {height} pixels)"),
+            ArtError::PixelBytes { expected, got } => write!(f, "the picture carries {got} bytes of pixels where its size needs {expected}"),
+            ArtError::LargerThanPage { width, height, page } => write!(f, "the picture is {width} by {height} pixels, larger than the {page}-pixel page pictures are kept on"),
+            ArtError::IdBeyondTable { id, limit } => write!(f, "picture {id} is past the {limit} pictures the renderer holds"),
+            ArtError::AtlasFull => f.write_str("the space kept for pictures is full"),
+        }
     }
 }
 
