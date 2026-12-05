@@ -520,6 +520,10 @@ impl<F: Family> Panel<F> {
         self.pose.due()
     }
 
+    pub fn hour(&self) -> Option<i32> {
+        self.out.picture().hour
+    }
+
     pub fn patch(&mut self) -> Patch {
         self.scene.patch()
     }
