@@ -10,9 +10,11 @@ Declare field position, field type and optional display step together in each ty
 
 The encoder walks ordered keys once. After validation, check equality before sizing any changed row's nested payloads. An unchanged table writes no change header or entries. Advisory reporting can collect edited positions and deleted keys without blocking encoding when that report cannot grow. Decoding can own the previous row to retain existing string and list allocations for unchanged fields. A typed application uses in-place edits when only a few keys change. With more insertions or deletions, it moves retained runs into a new table once. Order changes or absent claimed deletion keys use the merge path. If a key is both replaced and deleted, the replacement stands. A shared baseline clones only rows kept or changed, while a validated baseline revalidates the changed rows and their boundary order in acquisition order.
 
+The application drivers for typed deltas, row changes and endpoint edits compile once rather than once per row type. They run over an object-safe set of row primitives implemented generically for every row type, and each typed entry point only builds the table and calls the shared driver. A primitive searches, moves, clones or scans a whole run itself, so a driver makes a constant number of dynamic calls per changed row and none per untouched row. Listing changes and replacing certified ranges stay generic, because their cost is the row comparison, clone and splice that every row type needs anyway.
+
 List fields can reference native decoded values or checked wire bytes. Only constructing the owning row needs a list allocation. Older-layout and unrecorded-field fixtures exercise reader compatibility independently of current-assumption row constructors.
 
-[Typed fields and masks](../../crates/replay-rows/src/rows.rs) · [Nested value codecs](../../crates/replay-rows/src/value.rs)
+[Typed fields and masks](../../crates/replay-rows/src/rows.rs) · [Shared application drivers](../../crates/replay-rows/src/rows/edit.rs) · [Nested value codecs](../../crates/replay-rows/src/value.rs)
 
 ## Encode nested values independently of row framing
 

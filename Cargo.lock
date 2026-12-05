@@ -13031,6 +13031,7 @@ version = "0.1.0"
 dependencies = [
  "engine-allocation",
  "game-base",
+ "proptest",
  "replay-rows",
  "replay-spool",
  "serde",
