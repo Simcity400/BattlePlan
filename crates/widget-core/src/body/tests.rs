@@ -263,6 +263,10 @@ fn each_state_carries_the_words_the_interface_shows_today() {
     };
     assert_eq!(unavailable.title.as_deref(), Some("This widget’s family isn’t built in the native app yet."), "a state the user acts on keeps its plain sentence");
     assert_eq!((unavailable.detail, unavailable.actions), (None, Vec::new()));
+    let lacking = Body::NotOverTime { detail: "land.army?count=owner&parts=none is not read live as a window".into() }.text(&Subject { subject: "army size".into(), ..plain.clone() });
+    assert_eq!(lacking.title.as_deref(), Some("This recording doesn’t hold Army Size over time, so it has no line yet."), "what the recording lacks, named in Title Case and without its dataset key");
+    assert_eq!((lacking.detail, lacking.actions, lacking.alert), (None, vec![Action::Details { technical: "land.army?count=owner&parts=none is not read live as a window".into() }], false), "the key stays in Details, and nothing is offered to retry");
+    assert_eq!(super::not_over_time("balance of power"), "This recording doesn’t hold Balance of Power over time, so it has no line yet.");
     assert_eq!(none.title.as_deref(), Some(NOTHING_SHOWN), "not applicable is an empty state, never missing data");
     assert_eq!((none.detail, none.actions), (None, Vec::new()));
     assert!(recording.groups().is_empty(), "an empty state reports nothing to the collector");

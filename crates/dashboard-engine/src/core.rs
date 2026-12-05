@@ -176,6 +176,7 @@ pub enum Found {
     Outside,
     Gap(Gap),
     Failed(String),
+    NotOverTime(String),
     Damaged { chunk: timeline::Span, why: String, bake: u64 },
 }
 
@@ -289,6 +290,7 @@ pub(crate) enum Answer {
     Outside,
     Gap(Gap),
     Failed(String),
+    NotOverTime(String),
     Damaged(Damage),
     Retried,
 }
@@ -427,7 +429,7 @@ impl Source {
             }
             None => {}
         }
-        let failed = broken || answer.is_some_and(|a| matches!(a.answer, Answer::Failed(_) | Answer::Damaged(_)));
+        let failed = broken || answer.is_some_and(|a| matches!(a.answer, Answer::Failed(_) | Answer::NotOverTime(_) | Answer::Damaged(_)));
         if failed || self.verdict_for(hour, generation).is_some() {
             self.picture.take_if(|r| r.generation != generation);
         }
@@ -868,7 +870,7 @@ impl Engine {
             None | Some(Answer::Retried | Answer::Nothing) => Err(Exact::Waiting(hour)),
             Some(Answer::Failed(why)) => Err(Exact::Failed(why.clone())),
             Some(Answer::Damaged(damage)) => Err(Exact::Failed(damage.named())),
-            Some(Answer::Outside | Answer::Gap(_)) => Ok(false),
+            Some(Answer::Outside | Answer::Gap(_) | Answer::NotOverTime(_)) => Ok(false),
             Some(Answer::Reading(r)) if !r.is_exact() || r.generation != generation => Err(Exact::Waiting(hour)),
             Some(Answer::Reading(r)) => Ok(r.picture()),
         };
@@ -970,6 +972,7 @@ impl Engine {
             Found::Outside => Answer::Outside,
             Found::Gap(gap) => Answer::Gap(gap),
             Found::Failed(why) => Answer::Failed(why),
+            Found::NotOverTime(detail) => Answer::NotOverTime(detail),
             Found::Damaged { chunk, why, bake } => {
                 let damage = Damage { instance: source.instance.clone(), chunk };
                 match self.broken.iter_mut().find(|b| b.damage == damage) {
@@ -1046,6 +1049,7 @@ impl Engine {
         match source.answer(hour).map(|a| &a.answer) {
             Some(Answer::Failed(why)) => return broken(failed(why.clone()), &waiting),
             Some(Answer::Damaged(damage)) => return broken(self.failure(damage), &waiting),
+            Some(Answer::NotOverTime(detail)) => return Decision { body: Body::NotOverTime { detail: detail.clone() }, chip: TimeChip::Reading { hour, spinner: false }, progress: None, waiting: None, generation: Some(generation), ..waiting },
             _ => {}
         }
         match source.verdict_for(hour, generation) {
@@ -1114,6 +1118,7 @@ impl Engine {
         let failed = |failure: widget_core::body::Failure| settled(Body::Failed { failure, retry: widget_core::body::Retry::Local });
         match source.answer(hour).map(|a| &a.answer) {
             Some(Answer::Failed(why)) => return failed(widget_core::body::Failure { reason: Some(why.clone()), detail: why.clone() }),
+            Some(Answer::NotOverTime(detail)) => return settled(Body::NotOverTime { detail: detail.clone() }),
             Some(Answer::Damaged(damage)) => return failed(self.failure(damage)),
             Some(Answer::Outside) => return dash(),
             Some(Answer::Gap(gap)) => return settled(gapped(gap)),
@@ -1206,6 +1211,7 @@ impl Engine {
         match source.answer(hour).map(|a| &a.answer) {
             Some(Answer::Failed(why)) => return broken(failed(why.clone())),
             Some(Answer::Damaged(damage)) => return broken(self.failure(damage)),
+            Some(Answer::NotOverTime(detail)) => return base(hour, fixed_chip, Body::NotOverTime { detail: detail.clone() }, Some(0)),
             _ => {}
         }
         match source.verdict_for(hour, 0) {
