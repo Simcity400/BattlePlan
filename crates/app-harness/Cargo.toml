@@ -25,11 +25,11 @@ name = "dashboard-demo"
 name = "glass-shot"
 
 [dependencies]
+app-capture.workspace = true
 dashboard-engine.workspace = true
 dataset.workspace = true
 platform.workspace = true
 timeline.workspace = true
-video-export.workspace = true
 catalogue.workspace = true
 views.workspace = true
 scene-marks.workspace = true

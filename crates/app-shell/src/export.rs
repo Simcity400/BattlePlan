@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use app_harness::capture::{PollMode, ReadbackPoll, ReadbackSlot, RenderTarget};
+use app_capture::capture::{PollMode, ReadbackPoll, ReadbackSlot, RenderTarget};
 use app_state::export::{Framing, Job, Output, Phase, Progress, Target};
 use app_state::layout::{Catalogue, GridMetrics, Placement, PlacementId, TimeMode};
 use app_state::session::Role;
@@ -707,7 +707,7 @@ fn rgba(painter: &mut Painter, device: &Device, key: FrameKey, control: &Control
     Ok(shot.shot.rgba)
 }
 
-pub fn preview(run: &Run<'_>, target: PreviewTarget) -> Result<app_harness::Shot, String> {
+pub fn preview(run: &Run<'_>, target: PreviewTarget) -> Result<app_capture::Shot, String> {
     let plan = plan(run.recipe, run.reader)?;
     let mut painter = Painter::new(run)?;
     let mut last = None;
@@ -720,7 +720,7 @@ pub fn preview(run: &Run<'_>, target: PreviewTarget) -> Result<app_harness::Shot
     }
     let key = last.ok_or(EMPTY)?;
     let pixels = rgba(&mut painter, run.device, key, run.control, &mut Quiet).map_err(|stopped| stopped.why())?;
-    Ok(app_harness::Shot { width: run.recipe.size[0], height: run.recipe.size[1], rgba: pixels })
+    Ok(app_capture::Shot { width: run.recipe.size[0], height: run.recipe.size[1], rgba: pixels })
 }
 
 pub fn run(run: &Run<'_>, watch: &mut dyn Watch) -> Result<Finished, Stopped> {
@@ -748,12 +748,12 @@ fn picture(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, watch: &mut d
     watch.at(Stage::Encode, frame.key.frame_index);
     run.control.check()?;
     let [width, height] = run.recipe.size;
-    let shot = app_harness::Shot { width, height, rgba: pixels };
+    let shot = app_capture::Shot { width, height, rgba: pixels };
     shot.write_png(stage.path()).map_err(|error| Stopped::failed(format!("{} could not be written: {error}", stage.path().display())))?;
     watch.progress(Progress { frame: 1, frames: 1, hour: hour_of(&frame), phase: Phase::Finalising });
     let published = stage
         .publish(run.published, run.recipe.inputs.overwrite, &run.control.stop, |path| {
-            let read = app_harness::Shot::read_png(path).map_err(|error| format!("{} could not be read back: {error}", path.display()))?;
+            let read = app_capture::Shot::read_png(path).map_err(|error| format!("{} could not be read back: {error}", path.display()))?;
             if [read.width, read.height] == [width, height] && read.rgba == shot.rgba { Ok(()) } else { Err(format!("{} did not read back as the frame that was drawn", path.display())) }
         })
         .map_err(|why| run.control.stopped(why))?;

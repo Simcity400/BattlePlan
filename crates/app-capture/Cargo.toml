@@ -1,0 +1,23 @@
+[package]
+name = "app-capture"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+platform.workspace = true
+png.workspace = true
+scene-marks.workspace = true
+scene-render.workspace = true
+scene-style.workspace = true
+video-export.workspace = true
+wgpu = "30.0.1"
+
+[lints]
+workspace = true
+

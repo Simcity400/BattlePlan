@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use widget_core::model::Valid;
 use scene_marks::{ArtId, Fades, Patch, Point, Rect, RampId, Scene};
-use scene_render::{BackdropSpec, GlassTier, Layer, Placement};
+use scene_render::{Layer, Placement};
 use scene_style::{FamilyStyles, Mode, RampKind, Scale, Theme, Tokens};
 use scene_text::TextSystem;
 use widget_bars::{AxisChoice, Bars, BarsBuilder, BarsModel, PartSpec, Readout, Who};
@@ -13,9 +13,10 @@ use widget_core::{Art, ArtAtlas, Body, Clock, CountryChip, Ctx, Fixed, Format, F
 use widget_time_chart::TimeChart;
 
 pub use crate::family_charts::{CHARTS, Chart, Feed};
+pub use app_capture::{fades, look};
 use crate::Look;
 use crate::table_page::{TABLES, TableLive};
-use crate::page::{PageConfig, StepStats, flag_pixels, text_gamma};
+use crate::page::{PageConfig, StepStats, flag_pixels};
 
 pub const NAMES: [&str; 20] = [
     "Arvenia", "Belmar", "Cordia", "Dravia", "Estrel", "Falkmark", "Galdor", "Hesperine", "Ilvany", "Jessmar", "Kesprais Union", "Lorvane",
@@ -447,19 +448,6 @@ impl FamilyPage {
         }
         stats
     }
-}
-
-pub fn fades(tokens: &Tokens, interval: f32) -> Fades {
-    if interval >= 1.0 / 60.0 {
-        Fades { enter: tokens.motion.enter.seconds().min(interval), exit: tokens.motion.exit.seconds().min(interval) }
-    } else {
-        Fades::NONE
-    }
-}
-
-pub fn look(tokens: &Tokens) -> Look {
-    let blur = tokens.blur.get(scene_style::BlurRole::Overlay);
-    Look { backdrop: BackdropSpec::ambient(&tokens.backdrop(), tokens.glass_saturation, blur * 2.0), tier: GlassTier::Full, text_gamma: text_gamma() }
 }
 
 pub fn flags(styles: &FamilyStyles, tokens: &Tokens) -> Vec<(ArtId, u32, u32, Vec<u8>)> {

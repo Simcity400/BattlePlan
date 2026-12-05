@@ -70,6 +70,7 @@ unify-x11rb = { package = "x11rb", version = "0.13.2", default-features = false,
 playback-clock = { path = "crates/playback-clock" }
 app-state = { path = "crates/app-state" }
 app-shell = { path = "crates/app-shell" }
+app-capture = { path = "crates/app-capture" }
 video-export = { path = "crates/video-export" }
 scene-marks = { path = "crates/scene-marks" }
 scene-style = { path = "crates/scene-style" }
