@@ -57,7 +57,7 @@ A date change on merge keeps the same battle and its first observed place and da
 
 The air graph's channels, colours and scale come from recorded executable tables, and the daily air reader uses the latest pass that visited the viewed country at the selected hour. Report combat window table gaps only while a combat is selected. Refusals survive both render paths, and matching absent inputs never substitute authored examples or previous rows.
 
-[Window assets](../../crates/viewer-combat/src/assets.rs) · [Battle titles](../../crates/dashboard/src/products/battle_names.rs) · [Air history](../../crates/viewer-combat/src/air_menu/history.rs) · [Combat availability](../../crates/viewer-combat/src/availability.rs)
+[Window assets](../../crates/viewer-combat/src/assets.rs) · [Battle titles](../../crates/dashboard-battles/src/lib.rs) · [Air history](../../crates/viewer-combat/src/air_menu/history.rs) · [Combat availability](../../crates/viewer-combat/src/availability.rs)
 
 ## Coalesce combat window reads off the rendering thread
 

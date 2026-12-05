@@ -290,6 +290,7 @@ collector-workers = { path = "crates/collector-workers", default-features = fals
 blake3 = "1"
 bytemuck = "1"
 dashboard = { path = "crates/dashboard" }
+dashboard-battles = { path = "crates/dashboard-battles" }
 dashboard-world = { path = "crates/dashboard-world" }
 dashboard-wars = { path = "crates/dashboard-wars" }
 dashboard-production = { path = "crates/dashboard-production" }

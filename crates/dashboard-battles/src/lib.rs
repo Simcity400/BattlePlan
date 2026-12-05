@@ -1,3 +1,7 @@
+#[cfg(test)]
+#[global_allocator]
+static TEST_ALLOCATOR: engine_heap::Heap = engine_heap::Heap;
+
 use dashboard_base::{Source, catalogue::{self, Catalogue}, presentation::Cancel, products::{LoadContext, Product, read_ahead::{Preparation, Prepare}}, queries};
 use dashboard_naval::products::naval::battles::{battle_id, tail as naval};
 use dashboard_land::products::land_battles::tail as land;
@@ -53,7 +57,7 @@ impl Names {
         self.titles.get(id)
     }
 
-    pub(super) fn reading(&self, id: &str) -> BattleName {
+    pub fn reading(&self, id: &str) -> BattleName {
         match self.get(id) {
             Some(Ok(name)) => BattleName { name: Some(name.to_string()), missing: None },
             Some(Err(reason)) => BattleName::missing(reason.to_string()),
@@ -207,7 +211,7 @@ fn held(source: &Source, branch: u64, load: &LoadContext) -> Option<Arc<Build>> 
     (held.0 == generation).then(|| held.1.get(&branch).cloned()).flatten()
 }
 
-pub(super) fn prepare_for_rows(source: &Arc<Source>, branch: u64, load: &LoadContext) -> io::Result<Option<Arc<Preparation>>> {
+pub fn prepare_for_rows(source: &Arc<Source>, branch: u64, load: &LoadContext) -> io::Result<Option<Arc<Preparation>>> {
     let Some(build) = start(source, branch, load, false)? else { return Ok(None) };
     build.ready_for_rows.get_or_init(|| {
         let ready = Arc::<Preparation>::default();
@@ -217,7 +221,7 @@ pub(super) fn prepare_for_rows(source: &Arc<Source>, branch: u64, load: &LoadCon
     }).pending()
 }
 
-pub(super) fn for_rows(source: &Source, branch: u64, load: &LoadContext, cancelled: &AtomicBool) -> io::Result<Arc<Names>> {
+pub fn for_rows(source: &Source, branch: u64, load: &LoadContext, cancelled: &AtomicBool) -> io::Result<Arc<Names>> {
     if let Some(build) = held(source, branch, load) {
         build.ready.wait()?;
         return Ok(Arc::clone(build.names.get().expect("completed battle titles")));
@@ -256,6 +260,27 @@ pub fn read(source: &Source, branch: u64, load: &LoadContext, cancelled: &Atomic
     Ok(names)
 }
 
+#[cfg(any(test, feature = "test-support"))]
+fn named(key: Key, hour: i32, title: &str) -> (Battle, Result<String, String>) {
+    let date = match key { Key::Land(_, date, _) | Key::Naval(_, date) => date, Key::Report(_) => hour };
+    (
+        Battle { key, date, observed: hour, province: Some(1), port_strike: false, reports: Vec::new(), live_hours: None },
+        Ok(title.into()),
+    )
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn hold_titles(source: &Source, branch: u64, load: &LoadContext, land: &[(u64, i32, Result<&str, &str>)], naval: &[(u64, i32, Result<&str, &str>)]) {
+    let keys = land.iter().map(|&(id, start, title)| (Key::Land(id, start, None), start, title))
+        .chain(naval.iter().map(|&(id, start, title)| (Key::Naval(id, start), start, title)));
+    let battles = keys.map(|(key, hour, title)| (named(key, hour, "").0, title.map(Into::into).map_err(Into::into))).collect();
+    let build = Arc::<Build>::default();
+    assert!(build.names.set(Arc::new(number(battles))).is_ok());
+    build.ready.publish(Ok(()));
+    let generation = load.content.as_ref().expect("bound content").presentation.binding().generation;
+    *source.state::<Ahead>().lock().unwrap_or_else(PoisonError::into_inner) = Ahead(generation, HashMap::from([(branch, build)]));
+}
+
 #[derive(Deserialize)]
 #[cfg_attr(any(test, feature = "export-types"), derive(TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -264,15 +289,22 @@ pub struct BattleNamesParams {
     battles: Vec<String>,
 }
 
+#[cfg(any(test, feature = "test-support"))]
+impl BattleNamesParams {
+    pub fn new(branch_id: String, battles: Vec<String>) -> Self {
+        Self { branch_id, battles }
+    }
+}
+
 #[derive(Serialize)]
 #[cfg_attr(any(test, feature = "export-types"), derive(TS))]
 pub struct BattleName {
-    pub(super) name: Option<String>,
-    pub(super) missing: Option<String>,
+    pub name: Option<String>,
+    pub missing: Option<String>,
 }
 
 impl BattleName {
-    pub(super) fn missing(reason: String) -> Self {
+    pub fn missing(reason: String) -> Self {
         Self { name: None, missing: Some(reason) }
     }
 }
@@ -285,6 +317,13 @@ pub struct BattleNamesReply {
     #[cfg_attr(any(test, feature = "export-types"), ts(optional))]
     loading: Option<String>,
     warnings: Vec<String>,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl BattleNamesReply {
+    pub fn titles(&self) -> &BTreeMap<String, BattleName> {
+        &self.titles
+    }
 }
 
 dashboard_base::reply_warnings!(BattleNamesReply);
