@@ -201,7 +201,7 @@ fn equipment_fill(need: &[TrainingNeed]) -> Option<i128> {
 
 fn localised(cat: &Result<Arc<Catalogue>, String>, key: &str) -> Result<String, String> {
     let cat = cat.as_ref().map_err(Clone::clone)?;
-    cat.localised(key, View::Plain).ok_or_else(|| format!("{key} has no localised name")).and_then(|text| catalogue::plain_text(&text))
+    cat.localised(key, View::Plain).map_or_else(|| Ok(key.to_owned()), |text| catalogue::plain_text(&text))
 }
 
 fn unavailable(frame: &DecodedFrame, id: TableId) -> Option<String> {
@@ -258,7 +258,7 @@ impl Priorities {
                 Err(why) => return PriorityName::Fixed(Err(format!("Deployment priority name unavailable: {why}"))),
             };
             if cat.localisation.get(&key).is_none() {
-                return PriorityName::Fixed(Err(format!("{key} has no localised name")));
+                return PriorityName::Fixed(Ok(key));
             }
             if scripted && cat.localisation.localise(key.as_bytes()).is_ok_and(|text| text.contains('[')) {
                 return PriorityName::Scripted(key);

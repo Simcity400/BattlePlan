@@ -176,7 +176,7 @@ impl Content {
 
     pub fn localised(&self, key: &str) -> Result<String, String> {
         let cat = self.cat("Names")?;
-        cat.localised(key, View::Plain).ok_or_else(|| format!("{key} has no localised name")).and_then(|text| catalogue::plain_text(&text))
+        cat.localised(key, View::Plain).map_or_else(|| Ok(key.to_owned()), |text| catalogue::plain_text(&text))
     }
 
     pub fn template_name(&self, frame: &DecodedFrame, handle: u64) -> Result<String, String> {

@@ -652,8 +652,8 @@ pub(crate) fn resolve_event(definitions: &Definitions, names: &Names, token: &st
         Ok(Some(ev)) => {
             let title = match ev.title_key {
                 Ok(Some(key)) => names.text(&key),
-                Ok(None) => TextValue::NotRecorded(reason("The event has no title in the recording's content")),
-                Err(why) => TextValue::NotRecorded(reason(&why)),
+                Ok(None) => keyed(token),
+                Err(why) => partial(token, &why),
             };
             let description = match ev.description_key {
                 Ok(Some(key)) => Some(names.text(&key)),
@@ -683,14 +683,14 @@ pub(crate) fn resolve_event(definitions: &Definitions, names: &Names, token: &st
         Ok(None) => {
             let why = "This event is absent from the recording's content".to_owned();
             ResolvedEvent {
-                title: TextValue::NotRecorded(reason(&why)),
+                title: partial(token, &why),
                 description: Some(TextValue::NotRecorded(reason(&why))),
                 art: Cell::Empty,
                 options: Err(why),
             }
         }
         Err(why) => ResolvedEvent {
-            title: TextValue::NotRecorded(reason(&why)),
+            title: partial(token, &why),
             description: Some(TextValue::NotRecorded(reason(&why))),
             art: Cell::Empty,
             options: Err(why),
@@ -1086,6 +1086,10 @@ fn words(text: &str) -> Cell {
 
 fn absent(why: &str) -> Cell {
     Cell::Value(Value::NotApplicable(reason(why)))
+}
+
+fn keyed(key: &str) -> TextValue {
+    Text::new(key).map_or_else(|_| TextValue::NotRecorded(reason(NO_TOKEN)), TextValue::Known)
 }
 
 fn partial(text: &str, why: &str) -> TextValue {
@@ -1713,5 +1717,64 @@ impl Stream for FeedLog {
 
     fn closed(&mut self, out: &mut dyn FnMut(i32, u64)) {
         self.out.closed(out);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use dataset::definitions::{self, DefinitionSource, Definitions, Hasher, TokenOf};
+    use dataset::Names;
+    use widget_core::{Text, TextValue};
+
+    struct Untitled;
+
+    impl DefinitionSource for Untitled {
+        fn idea(&self, _: &str) -> Result<Option<definitions::Idea>, String> {
+            Ok(None)
+        }
+        fn idea_category(&self, _: &str) -> Result<Option<String>, String> {
+            Ok(None)
+        }
+        fn decision(&self, _: &str) -> Result<Option<definitions::Decision>, String> {
+            Ok(None)
+        }
+        fn focus(&self, _: &str) -> Result<Option<definitions::Focus>, String> {
+            Ok(None)
+        }
+        fn faction_template(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<String>, String> {
+            Ok(None)
+        }
+        fn faction_goal(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<definitions::Goal>, String> {
+            Ok(None)
+        }
+        fn leader_trait(&self, _: u32) -> Result<Option<definitions::LeaderTrait>, String> {
+            Ok(None)
+        }
+        fn operation(&self, _: &str) -> Result<Option<definitions::Operation>, String> {
+            Ok(None)
+        }
+        fn event(&self, token: &str) -> Result<Option<definitions::Event>, String> {
+            match token {
+                "zz_untitled.1" => Ok(Some(definitions::Event { title_key: Ok(None), description_key: Ok(None), picture: Ok(None), option_keys: Vec::new() })),
+                "zz_unnamed.2" => Ok(Some(definitions::Event { title_key: Ok(Some("zz_unnamed.2.t".to_owned())), description_key: Ok(None), picture: Ok(None), option_keys: Vec::new() })),
+                _ => Ok(None),
+            }
+        }
+        fn digest(&self, hash: &mut Hasher) {
+            hash.update(b"untitled");
+        }
+    }
+
+    #[test]
+    fn an_event_without_localisation_shows_its_title_key_and_one_without_a_title_its_event_id() {
+        let definitions = Definitions::with_source(Arc::new(Untitled));
+        let mut names = Names::default();
+        names.insert("zz_other.t", "Other");
+        let known = |text: &str| TextValue::Known(Text::new(text).unwrap());
+        assert_eq!(super::resolve_event(&definitions, &names, "zz_unnamed.2").title, known("zz_unnamed.2.t"), "a title key the localisation lacks is shown as the key");
+        assert_eq!(super::resolve_event(&definitions, &names, "zz_untitled.1").title, known("zz_untitled.1"), "an event with no title key is shown by its event id");
+        assert_eq!(super::resolve_event(&definitions, &names, "zz_gone.3").title.text().map(Text::as_str), Some("zz_gone.3"), "an event the content lacks is shown by its event id");
     }
 }
