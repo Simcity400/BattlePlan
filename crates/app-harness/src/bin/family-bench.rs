@@ -469,7 +469,7 @@ fn main() {
     reports.push(bench.measure("frame alone, full rebuild", seconds, |_, c| {
         let fl = wframe::layout(&content, size.0, size.1, true, &cx);
         let mut out: Out<()> = Out::new();
-        wframe::marks(&content, &fl, None, false, &cx, &mut out);
+        wframe::marks(&content, &fl, None, false, false, &cx, &mut out);
         frame_scene.reconcile(out.finish().0, Fades::NONE);
         let p = frame_scene.patch();
         note(c, &frame_scene, &p);

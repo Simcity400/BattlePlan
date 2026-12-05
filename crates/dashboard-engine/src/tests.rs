@@ -1585,7 +1585,7 @@ fn every_catalogued_view_draws_a_one_line_header_of_one_height_with_one_title_bo
             let content = crate::hosted::frame(view, None, Some(widget_core::TimeChip::Live { playing: false }), &presentation);
             let layout = widget_core::frame::layout(&content, 640.0, 320.0, true, &cx);
             let mut out: widget_core::Out<()> = widget_core::Out::new();
-            widget_core::frame::marks(&content, &layout, None, false, &cx, &mut out);
+            widget_core::frame::marks(&content, &layout, None, false, false, &cx, &mut out);
             let (build, _) = out.finish();
             let mut scene = scene_marks::Scene::new();
             scene.reconcile(build, Fades::NONE);
