@@ -169,6 +169,7 @@ pub struct View {
     pub pixels_per_point: f32,
     pub focused: bool,
     pub sample: Option<Sample>,
+    pub scrubbing: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -429,6 +430,7 @@ impl Map {
         viewport.native_pixels_per_point = Some(view.pixels_per_point);
         viewport.inner_rect = Some(rect);
         viewport.focused = Some(view.focused);
+        held.viewer.set_scrubbing(view.scrubbing);
         if let Some(sample) = view.sample {
             held.viewer.follow_sample(sample);
         }

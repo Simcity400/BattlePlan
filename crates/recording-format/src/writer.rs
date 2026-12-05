@@ -10,11 +10,11 @@ use crate::directory::{
     TableDelta, TableDir, TableSpec, YearPage, encode_run_list,
 };
 use crate::envelope::{Extent, SectionKind, footer, root_digest, section};
-use crate::epoch::{ChangeRun, encode_epoch, encode_part, encode_snapshot};
+use crate::epoch::{ChangeRun, encode_epoch, encode_part, encode_snapshot_bytes, encode_snapshot_numbers};
 use crate::facts::{FACT_TABLE, FactTable};
 use crate::forms::{FormDecl, SPAN_BEGAN, SPAN_FROM, SPAN_VALUES};
 use crate::header::header;
-use crate::ids::{Field, FormId, Hour, Key, Ordinal, RunId, TableId, year_of};
+use crate::ids::{Field, FormId, Hour, Key, Ordinal, RunId, StringId, TableId, year_of};
 use crate::keys::encode_keys;
 use crate::lexicon::LexiconWriter;
 use crate::log::{AmendWriter, LogBlockWriter};
@@ -41,15 +41,265 @@ fn put<S: Sink>(sink: &mut S, codec: Codec, raw: Vec<u8>) -> io::Result<Extent> 
     Ok(Extent { offset, stored: stored.len() as u32, raw: raw_length, codec, check: check(&stored) })
 }
 
-fn cell_at<'a>(kind: ColumnKind, numbers: &[i64], states: &[u8], bytes: &'a [Vec<u8>], ordinal: Ordinal) -> Cell<'a> {
+const EMPTY_SLOT: Ordinal = Ordinal::MAX;
+
+#[inline]
+fn hash_key(key: Key) -> usize {
+    let mut h = (key as u64) ^ ((key >> 64) as u64).wrapping_mul(0x9e3779b97f4a7c15);
+    h ^= h >> 30;
+    h = h.wrapping_mul(0xbf58476d1ce4e5b9);
+    h ^= h >> 27;
+    h = h.wrapping_mul(0x94d049bb133111eb);
+    (h ^ (h >> 31)) as usize
+}
+
+#[derive(Debug, Default)]
+struct OrdinalMap {
+    slots: Vec<Ordinal>,
+}
+
+impl OrdinalMap {
+    fn get(&self, keys: &[Key], key: Key) -> Option<Ordinal> {
+        let len = self.slots.len();
+        if len == 0 {
+            return None;
+        }
+        let mask = len - 1;
+        let mut at = hash_key(key) & mask;
+        loop {
+            let entry = self.slots[at];
+            if entry == EMPTY_SLOT {
+                return None;
+            }
+            if keys[entry as usize] == key {
+                return Some(entry);
+            }
+            at = (at + 1) & mask;
+        }
+    }
+
+    fn insert(&mut self, keys: &[Key], key: Key, ordinal: Ordinal) {
+        if self.slots.is_empty() || keys.len() * 10 >= self.slots.len() * 7 {
+            self.grow(keys);
+            return;
+        }
+        let mask = self.slots.len() - 1;
+        let mut at = hash_key(key) & mask;
+        while self.slots[at] != EMPTY_SLOT {
+            at = (at + 1) & mask;
+        }
+        self.slots[at] = ordinal;
+    }
+
+    fn grow(&mut self, keys: &[Key]) {
+        let needed = (keys.len().saturating_mul(2)).next_power_of_two().max(16);
+        self.slots.clear();
+        self.slots.resize(needed, EMPTY_SLOT);
+        let mask = needed - 1;
+        for (ordinal, &key) in keys.iter().enumerate() {
+            let mut at = hash_key(key) & mask;
+            while self.slots[at] != EMPTY_SLOT {
+                at = (at + 1) & mask;
+            }
+            self.slots[at] = ordinal as Ordinal;
+        }
+    }
+}
+
+#[derive(Debug)]
+enum NarrowNumbers {
+    Zero(usize),
+    I8(Vec<i8>),
+    I16(Vec<i16>),
+    I32(Vec<i32>),
+    I64(Vec<i64>),
+}
+
+impl NarrowNumbers {
+    fn resize(&mut self, len: usize) {
+        match self {
+            NarrowNumbers::Zero(n) => *n = len,
+            NarrowNumbers::I8(v) => v.resize(len, 0),
+            NarrowNumbers::I16(v) => v.resize(len, 0),
+            NarrowNumbers::I32(v) => v.resize(len, 0),
+            NarrowNumbers::I64(v) => v.resize(len, 0),
+        }
+    }
+
+    #[inline]
+    fn get(&self, at: usize) -> i64 {
+        match self {
+            NarrowNumbers::Zero(_) => 0,
+            NarrowNumbers::I8(v) => i64::from(v[at]),
+            NarrowNumbers::I16(v) => i64::from(v[at]),
+            NarrowNumbers::I32(v) => i64::from(v[at]),
+            NarrowNumbers::I64(v) => v[at],
+        }
+    }
+
+    fn set(&mut self, at: usize, value: i64) {
+        match self {
+            NarrowNumbers::Zero(n) => {
+                if value == 0 {
+                    return;
+                }
+                let len = *n;
+                if let Ok(v8) = i8::try_from(value) {
+                    let mut v = vec![0i8; len];
+                    v[at] = v8;
+                    *self = NarrowNumbers::I8(v);
+                } else if let Ok(v16) = i16::try_from(value) {
+                    let mut v = vec![0i16; len];
+                    v[at] = v16;
+                    *self = NarrowNumbers::I16(v);
+                } else if let Ok(v32) = i32::try_from(value) {
+                    let mut v = vec![0i32; len];
+                    v[at] = v32;
+                    *self = NarrowNumbers::I32(v);
+                } else {
+                    let mut v = vec![0i64; len];
+                    v[at] = value;
+                    *self = NarrowNumbers::I64(v);
+                }
+            }
+            NarrowNumbers::I8(v) => {
+                if let Ok(v8) = i8::try_from(value) {
+                    v[at] = v8;
+                } else if let Ok(v16) = i16::try_from(value) {
+                    let mut next: Vec<i16> = v.iter().map(|&x| i16::from(x)).collect();
+                    next[at] = v16;
+                    *self = NarrowNumbers::I16(next);
+                } else if let Ok(v32) = i32::try_from(value) {
+                    let mut next: Vec<i32> = v.iter().map(|&x| i32::from(x)).collect();
+                    next[at] = v32;
+                    *self = NarrowNumbers::I32(next);
+                } else {
+                    let mut next: Vec<i64> = v.iter().map(|&x| i64::from(x)).collect();
+                    next[at] = value;
+                    *self = NarrowNumbers::I64(next);
+                }
+            }
+            NarrowNumbers::I16(v) => {
+                if let Ok(v16) = i16::try_from(value) {
+                    v[at] = v16;
+                } else if let Ok(v32) = i32::try_from(value) {
+                    let mut next: Vec<i32> = v.iter().map(|&x| i32::from(x)).collect();
+                    next[at] = v32;
+                    *self = NarrowNumbers::I32(next);
+                } else {
+                    let mut next: Vec<i64> = v.iter().map(|&x| i64::from(x)).collect();
+                    next[at] = value;
+                    *self = NarrowNumbers::I64(next);
+                }
+            }
+            NarrowNumbers::I32(v) => {
+                if let Ok(v32) = i32::try_from(value) {
+                    v[at] = v32;
+                } else {
+                    let mut next: Vec<i64> = v.iter().map(|&x| i64::from(x)).collect();
+                    next[at] = value;
+                    *self = NarrowNumbers::I64(next);
+                }
+            }
+            NarrowNumbers::I64(v) => {
+                v[at] = value;
+            }
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct BytesArena {
+    spans: Vec<(u32, u32)>,
+    heap: Vec<u8>,
+    dead: usize,
+    missing: HashMap<Ordinal, StringId>,
+}
+
+impl BytesArena {
+    fn get(&self, at: usize) -> &[u8] {
+        let (offset, len) = self.spans[at];
+        if len == 0 {
+            return &[];
+        }
+        let start = offset as usize;
+        &self.heap[start..start + len as usize]
+    }
+
+    fn set(&mut self, states: &[u8], at: usize, value: &[u8]) -> (u64, u64) {
+        let (old_off, old_len) = self.spans[at];
+        if old_len > 0 {
+            if value.len() <= old_len as usize {
+                let start = old_off as usize;
+                self.heap[start..start + value.len()].copy_from_slice(value);
+                self.spans[at] = (old_off, value.len() as u32);
+                self.dead += old_len as usize - value.len();
+                return (u64::from(old_len), value.len() as u64);
+            }
+            self.dead += old_len as usize;
+        }
+        if value.is_empty() {
+            self.spans[at] = (0, 0);
+            return (u64::from(old_len), 0);
+        }
+        if self.heap.len().saturating_add(value.len()) > u32::MAX as usize || (self.dead > 65_536 && self.dead * 2 > self.heap.len()) {
+            self.spans[at] = (0, 0);
+            self.compact(states);
+        }
+        let offset = u32::try_from(self.heap.len()).expect("column bytes arena under 4 GiB");
+        self.heap.extend_from_slice(value);
+        self.spans[at] = (offset, u32::try_from(value.len()).expect("cell bytes under 4 GiB"));
+        (u64::from(old_len), value.len() as u64)
+    }
+
+    fn clear(&mut self, states: &[u8], at: usize) -> u64 {
+        let (_, old_len) = self.spans[at];
+        if old_len > 0 {
+            self.dead += old_len as usize;
+            self.spans[at] = (0, 0);
+            if self.dead > 65_536 && self.dead * 2 > self.heap.len() {
+                self.compact(states);
+            }
+        }
+        u64::from(old_len)
+    }
+
+    fn compact(&mut self, states: &[u8]) {
+        let live_bytes = self.heap.len().saturating_sub(self.dead);
+        let mut next = Vec::with_capacity(live_bytes);
+        for (at, span) in self.spans.iter_mut().enumerate() {
+            if states.get(at).copied() == Some(VALUE) && span.1 > 0 {
+                let start = span.0 as usize;
+                let new_off = next.len() as u32;
+                next.extend_from_slice(&self.heap[start..start + span.1 as usize]);
+                span.0 = new_off;
+            } else {
+                *span = (0, 0);
+            }
+        }
+        self.heap = next;
+        self.dead = 0;
+    }
+}
+
+#[derive(Debug)]
+enum ColumnValues {
+    Number(NarrowNumbers),
+    Bytes(BytesArena),
+}
+
+fn cell_at<'a>(values: &'a ColumnValues, states: &[u8], ordinal: Ordinal) -> Cell<'a> {
     let at = ordinal as usize;
     match states.get(at).map(|&state| State::from_bits(state)) {
         None | Some(State::Absent) => Cell::Absent,
-        Some(State::Value) => match kind {
-            ColumnKind::Number => Cell::Value(Value::Number(numbers[at])),
-            ColumnKind::Bytes => Cell::Value(Value::Bytes(&bytes[at])),
+        Some(State::Value) => match values {
+            ColumnValues::Number(numbers) => Cell::Value(Value::Number(numbers.get(at))),
+            ColumnValues::Bytes(arena) => Cell::Value(Value::Bytes(arena.get(at))),
         },
-        Some(State::Missing) => Cell::Missing(reason_of(numbers[at])),
+        Some(State::Missing) => match values {
+            ColumnValues::Number(numbers) => Cell::Missing(reason_of(numbers.get(at))),
+            ColumnValues::Bytes(arena) => Cell::Missing(arena.missing.get(&ordinal).copied().unwrap_or(StringId(0))),
+        },
         Some(State::Unrecorded) => Cell::Unrecorded,
     }
 }
@@ -69,9 +319,8 @@ struct OpenEpoch {
 struct ColumnWriter {
     kind: ColumnKind,
     rule: CloseRule,
-    numbers: Vec<i64>,
     states: Vec<u8>,
-    bytes: Vec<Vec<u8>>,
+    data: ColumnValues,
     values: u64,
     pending: Vec<(Ordinal, OwnedCell)>,
     open: Option<OpenEpoch>,
@@ -85,11 +334,15 @@ enum Piece {
 
 impl ColumnWriter {
     fn new(kind: ColumnKind, rule: CloseRule) -> ColumnWriter {
-        ColumnWriter { kind, rule, numbers: Vec::new(), states: Vec::new(), bytes: Vec::new(), values: 0, pending: Vec::new(), open: None, held: 0 }
+        let data = match kind {
+            ColumnKind::Number => ColumnValues::Number(NarrowNumbers::Zero(0)),
+            ColumnKind::Bytes => ColumnValues::Bytes(BytesArena::default()),
+        };
+        ColumnWriter { kind, rule, states: Vec::new(), data, values: 0, pending: Vec::new(), open: None, held: 0 }
     }
 
     fn current(&self, ordinal: Ordinal) -> Cell<'_> {
-        cell_at(self.kind, &self.numbers, &self.states, &self.bytes, ordinal)
+        cell_at(&self.data, &self.states, ordinal)
     }
 
     fn set(&mut self, ordinal: Ordinal, cell: Cell<'_>) {
@@ -100,15 +353,18 @@ impl ColumnWriter {
             Cell::Missing(_) | Cell::Unrecorded | Cell::Absent => true,
         };
         assert!(fits, "a {:?} value written to a {:?} column", cell, self.kind);
+        if self.pending.is_empty() && cell == self.current(ordinal) {
+            return;
+        }
         self.pending.push((ordinal, cell.owned()));
     }
 
     fn grow(&mut self, keys: usize) {
-        if self.numbers.len() < keys {
-            self.numbers.resize(keys, 0);
+        if self.states.len() < keys {
             self.states.resize(keys, ABSENT);
-            if self.kind == ColumnKind::Bytes {
-                self.bytes.resize(keys, Vec::new());
+            match &mut self.data {
+                ColumnValues::Number(numbers) => numbers.resize(keys),
+                ColumnValues::Bytes(arena) => arena.spans.resize(keys, (0, 0)),
             }
         }
     }
@@ -117,24 +373,50 @@ impl ColumnWriter {
         let at = ordinal as usize;
         self.grow(at + 1);
         let was = self.states[at] == VALUE;
-        let (state, number) = match cell {
-            OwnedCell::Number(value) => (VALUE, *value),
-            OwnedCell::Bytes(value) => {
-                self.held = self.held.saturating_sub(self.bytes[at].len() as u64) + value.len() as u64;
-                self.bytes[at].clear();
-                self.bytes[at].extend_from_slice(value);
-                (VALUE, 0)
+        let state = match (&mut self.data, cell) {
+            (ColumnValues::Number(numbers), OwnedCell::Number(value)) => {
+                numbers.set(at, *value);
+                VALUE
             }
-            OwnedCell::Missing(reason) => (State::Missing as u8, reason_slot(*reason)),
-            OwnedCell::Unrecorded => (State::Unrecorded as u8, 0),
-            OwnedCell::Absent => (ABSENT, 0),
+            (ColumnValues::Number(numbers), OwnedCell::Missing(reason)) => {
+                numbers.set(at, reason_slot(*reason));
+                State::Missing as u8
+            }
+            (ColumnValues::Number(numbers), OwnedCell::Unrecorded) => {
+                numbers.set(at, 0);
+                State::Unrecorded as u8
+            }
+            (ColumnValues::Number(numbers), OwnedCell::Absent) => {
+                numbers.set(at, 0);
+                ABSENT
+            }
+            (ColumnValues::Bytes(arena), OwnedCell::Bytes(value)) => {
+                let (old_len, new_len) = arena.set(&self.states, at, value);
+                self.held = self.held.saturating_sub(old_len) + new_len;
+                arena.missing.remove(&ordinal);
+                VALUE
+            }
+            (ColumnValues::Bytes(arena), OwnedCell::Missing(reason)) => {
+                let old_len = arena.clear(&self.states, at);
+                self.held = self.held.saturating_sub(old_len);
+                arena.missing.insert(ordinal, *reason);
+                State::Missing as u8
+            }
+            (ColumnValues::Bytes(arena), OwnedCell::Unrecorded) => {
+                let old_len = arena.clear(&self.states, at);
+                self.held = self.held.saturating_sub(old_len);
+                arena.missing.remove(&ordinal);
+                State::Unrecorded as u8
+            }
+            (ColumnValues::Bytes(arena), OwnedCell::Absent) => {
+                let old_len = arena.clear(&self.states, at);
+                self.held = self.held.saturating_sub(old_len);
+                arena.missing.remove(&ordinal);
+                ABSENT
+            }
+            _ => unreachable!("cell kind matches column kind"),
         };
-        if state != VALUE && self.kind == ColumnKind::Bytes {
-            self.held = self.held.saturating_sub(self.bytes[at].len() as u64);
-            self.bytes[at] = Vec::new();
-        }
         self.states[at] = state;
-        self.numbers[at] = number;
         match (was, state == VALUE) {
             (false, true) => self.values += 1,
             (true, false) => self.values -= 1,
@@ -148,7 +430,9 @@ impl ColumnWriter {
             return;
         }
         let mut pending = std::mem::take(&mut self.pending);
-        pending.sort_by_key(|&(ordinal, _)| ordinal);
+        if pending.len() > 1 && !pending.windows(2).all(|pair| pair[0].0 <= pair[1].0) {
+            pending.sort_by_key(|&(ordinal, _)| ordinal);
+        }
         let mut at = 0;
         while at < pending.len() {
             let mut end = at + 1;
@@ -156,7 +440,7 @@ impl ColumnWriter {
                 end += 1;
             }
             let (ordinal, cell) = &pending[end - 1];
-            let prior = cell_at(self.kind, &self.numbers, &self.states, &self.bytes, *ordinal);
+            let prior = cell_at(&self.data, &self.states, *ordinal);
             if prior != cell.as_cell() {
                 if let Some(open) = &mut self.open {
                     open.run.push(hour, *ordinal, cell.as_cell(), prior);
@@ -169,8 +453,11 @@ impl ColumnWriter {
     }
 
     fn open_at(&mut self, hour: Hour) {
-        let snapshot = encode_snapshot(self.kind, &self.numbers, &self.states, &self.bytes);
-        self.open = Some(OpenEpoch { first: hour, keys: self.numbers.len(), snapshot: Some(snapshot), run: ChangeRun::new(hour), written: hour, committed: 0, applied: 0 });
+        let snapshot = match &self.data {
+            ColumnValues::Number(numbers) => encode_snapshot_numbers(&self.states, |at| numbers.get(at)),
+            ColumnValues::Bytes(arena) => encode_snapshot_bytes(&self.states, &arena.spans, &arena.heap, &arena.missing),
+        };
+        self.open = Some(OpenEpoch { first: hour, keys: self.states.len(), snapshot: Some(snapshot), run: ChangeRun::new(hour), written: hour, committed: 0, applied: 0 });
     }
 
     fn settle(&mut self, hour: Hour, live: u64) -> Option<Piece> {
@@ -246,7 +533,7 @@ pub struct StateTable {
     index: u32,
     spec: TableSpec,
     keys: Vec<Key>,
-    ordinals: HashMap<Key, Ordinal>,
+    ordinals: OrdinalMap,
     flushed: u32,
     columns: Vec<ColumnWriter>,
     read: Option<usize>,
@@ -271,7 +558,7 @@ impl StateTable {
             index,
             spec,
             keys: Vec::new(),
-            ordinals: HashMap::new(),
+            ordinals: OrdinalMap::default(),
             flushed: 0,
             columns,
             read,
@@ -308,7 +595,7 @@ impl StateTable {
     }
 
     pub fn ordinal(&self, key: Key) -> Option<Ordinal> {
-        self.ordinals.get(&key).copied()
+        self.ordinals.get(&self.keys, key)
     }
 
     pub fn key(&self, ordinal: Ordinal) -> Option<Key> {
@@ -347,12 +634,12 @@ impl StateTable {
     }
 
     fn ordinal_of(&mut self, key: Key) -> Ordinal {
-        if let Some(&ordinal) = self.ordinals.get(&key) {
+        if let Some(ordinal) = self.ordinals.get(&self.keys, key) {
             return ordinal;
         }
         let ordinal = Ordinal::try_from(self.keys.len()).expect("fewer than 2^32 keys in one table of one run");
         self.keys.push(key);
-        self.ordinals.insert(key, ordinal);
+        self.ordinals.insert(&self.keys, key, ordinal);
         ordinal
     }
 
@@ -961,17 +1248,68 @@ impl<S: Sink> FileWriter<S> {
         self.place(at, pending)
     }
 
-    fn place(&mut self, at: usize, pending: Vec<Pending>) -> io::Result<()> {
-        for mut item in pending {
-            let raw = match &mut item {
+    fn place(&mut self, at: usize, mut pending: Vec<Pending>) -> io::Result<()> {
+        let codec = self.codec;
+        let mut raws: Vec<Option<Vec<u8>>> = pending
+            .iter_mut()
+            .map(|item| match item {
                 Pending::Epoch { piece: Piece::Head { raw, .. }, .. } => Some(std::mem::take(raw)),
                 Pending::Epoch { piece: Piece::Part { raw, .. }, .. } => raw.take(),
                 Pending::Keys { raw, .. } | Pending::Rows { raw, .. } | Pending::Amend { raw, .. } | Pending::Lexicon { raw } => {
                     Some(std::mem::take(raw))
                 }
-            };
-            let extent = match raw {
-                Some(raw) => Some(put(&mut self.sink, self.codec, raw)?),
+            })
+            .collect();
+        let compressed: Vec<Option<(u32, Codec, Vec<u8>)>> = if codec != Codec::Packed && raws.len() >= 8 {
+            let threads = std::thread::available_parallelism().map_or(1, usize::from).min(4);
+            let chunk = raws.len().div_ceil(threads);
+            let mut out: Vec<Option<(u32, Codec, Vec<u8>)>> = vec![None; raws.len()];
+            let mut err: Option<io::Error> = None;
+            std::thread::scope(|scope| {
+                let mut handles = Vec::new();
+                for (in_chunk, out_chunk) in raws.chunks_mut(chunk).zip(out.chunks_mut(chunk)) {
+                    handles.push(scope.spawn(move || -> io::Result<()> {
+                        for (raw, dst) in in_chunk.iter_mut().zip(out_chunk.iter_mut()) {
+                            if let Some(raw) = raw.take() {
+                                let raw_length = u32::try_from(raw.len()).map_err(|_| io::Error::other("a recording section of 4 GiB or more"))?;
+                                let (used, stored) = codec.compress(raw);
+                                *dst = Some((raw_length, used, stored));
+                            }
+                        }
+                        Ok(())
+                    }));
+                }
+                for handle in handles {
+                    if let Err(error) = handle.join().unwrap_or_else(|_| Err(io::Error::other("compression worker panicked")))
+                        && err.is_none()
+                    {
+                        err = Some(error);
+                    }
+                }
+            });
+            if let Some(error) = err {
+                return Err(error);
+            }
+            out
+        } else {
+            raws.into_iter()
+                .map(|raw| {
+                    raw.map(|raw| {
+                        let raw_length = u32::try_from(raw.len()).map_err(|_| io::Error::other("a recording section of 4 GiB or more"))?;
+                        let (used, stored) = codec.compress(raw);
+                        Ok((raw_length, used, stored))
+                    })
+                    .transpose()
+                })
+                .collect::<io::Result<Vec<_>>>()?
+        };
+        for (item, ready) in pending.into_iter().zip(compressed) {
+            let extent = match ready {
+                Some((raw_length, used, stored)) => {
+                    let offset = self.sink.len();
+                    self.sink.append(&stored)?;
+                    Some(Extent { offset, stored: stored.len() as u32, raw: raw_length, codec: used, check: check(&stored) })
+                }
                 None => None,
             };
             self.runs[at].place(item, extent);

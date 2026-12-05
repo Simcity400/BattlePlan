@@ -143,14 +143,22 @@ impl Cycle {
     }
 
     pub fn step(&mut self, sweep: &Sweep<'_, '_>) {
-        if self.pending == 0 {
+        self.step_count(sweep, sweep.batch);
+    }
+
+    pub fn step_all(&mut self, sweep: &Sweep<'_, '_>) {
+        self.step_count(sweep, self.pending);
+    }
+
+    fn step_count(&mut self, sweep: &Sweep<'_, '_>, limit: usize) {
+        if self.pending == 0 || limit == 0 {
             return;
         }
         if self.cursor >= self.len {
             self.cursor = 0;
         }
         let hour = sweep.hour();
-        let n = self.pending.min(sweep.batch);
+        let n = self.pending.min(limit);
         let rows: Vec<usize> = (0..n).map(|i| (self.cursor + i) % self.len).collect();
         let mut touched = BTreeSet::new();
         for (at, (evaluation, held)) in rows.iter().zip(sweep.evaluate(&rows)) {

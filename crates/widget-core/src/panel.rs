@@ -168,6 +168,10 @@ impl<F: Family> Panel<F> {
         }
     }
 
+    pub fn next(&self) -> Option<&Valid<F::Model>> {
+        self.next.as_ref()
+    }
+
     pub fn set_model(&mut self, model: Valid<F::Model>, next: Option<Valid<F::Model>>) -> Option<Valid<F::Model>> {
         let old = self.model.replace(model);
         let old_next = std::mem::replace(&mut self.next, next);

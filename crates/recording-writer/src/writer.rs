@@ -21,7 +21,7 @@ pub struct Cadence {
 }
 
 impl Cadence {
-    pub const RECORDING: Cadence = Cadence { hours: 24, bytes: 4 << 20 };
+    pub const RECORDING: Cadence = Cadence { hours: 168, bytes: 64 << 20 };
 }
 
 #[derive(Clone, Debug)]

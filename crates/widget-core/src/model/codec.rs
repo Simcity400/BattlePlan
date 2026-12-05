@@ -189,11 +189,16 @@ impl<'a> Reader<'a> {
         Ok(f32::from_bits(u32::from_le_bytes(b)))
     }
 
-    pub fn str(&mut self) -> Result<Arc<str>, CodecError> {
-        let n = self.usize()?;
+    pub fn raw(&mut self, n: usize) -> Result<&'a [u8], CodecError> {
         let end = self.at.checked_add(n).ok_or(CodecError::Truncated)?;
         let s = self.bytes.get(self.at..end).ok_or(CodecError::Truncated)?;
         self.at = end;
+        Ok(s)
+    }
+
+    pub fn str(&mut self) -> Result<Arc<str>, CodecError> {
+        let n = self.usize()?;
+        let s = self.raw(n)?;
         std::str::from_utf8(s).map(Arc::from).map_err(|_| CodecError::BadText)
     }
 

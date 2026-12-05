@@ -360,6 +360,9 @@ impl Orders {
     pub fn set_views(&self, store: &views::Store) -> io::Result<()> {
         let tables = if self.policy.may_lag() && (self.window || self.hidden) { Vec::new() } else { orders::memo_tables(false) };
         let reader = Arc::new(store.reader("orders", &tables.iter().copied().map(Need::every).collect::<Vec<Need>>()));
+        if self.policy.may_lag() {
+            reader.set_lagging(true);
+        }
         *self.rows.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::clone(&reader));
         let (shared, plans, maker) = (Arc::clone(&self.shared), Arc::clone(&self.plans), self.maker);
         let policy = self.policy;

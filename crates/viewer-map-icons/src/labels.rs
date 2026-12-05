@@ -395,7 +395,7 @@ pub struct LabelView {
     shown_dirty: Vec<bool>,
     projected: LabelReport,
     drawn: Batch,
-    report: LabelReport,
+    report: Arc<LabelReport>,
     texts: [BTreeMap<SlotId, String>; 2],
     written: [HashMap<u32, Written>; 2],
     painted: [viewer_native_gui::icon_windows::Painted<u32, [IconAnchor; 2]>; 2],
@@ -416,6 +416,10 @@ impl LabelView {
     }
 
     pub fn report(&self) -> &LabelReport {
+        &self.report
+    }
+
+    pub fn report_arc(&self) -> &Arc<LabelReport> {
         &self.report
     }
 
@@ -587,7 +591,7 @@ impl PreparedLabels {
             }
         }
         if view.pools[0].quiet() {
-            view.report = report;
+            view.report = Arc::new(report);
             return;
         }
         let labels = &view.labels;
@@ -636,7 +640,7 @@ impl PreparedLabels {
         view.shown_dirty.clear();
         view.shown_dirty.extend_from_slice(dirty);
         view.projected.clone_from(&self.report);
-        view.report = report;
+        view.report = Arc::new(report);
     }
 
     fn nothing_due(

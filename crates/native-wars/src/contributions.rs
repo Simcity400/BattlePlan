@@ -466,6 +466,10 @@ impl Fold for WarContributions {
         self.shown.shown()
     }
 
+    fn state(&self) -> std::sync::Arc<State> {
+        self.shown.state()
+    }
+
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         out(handover::key(FIELDS_PART, 0), self.scalars().as_slice());
         self.shown.export(handover::SHOWN, out) && self.active_wars.export(ACTIVE_PART, out, put_rows) && self.follow.export(FOLLOW_PART, out)

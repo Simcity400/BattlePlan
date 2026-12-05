@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use dataset::definitions::{Definitions, LEXICON, Lexicon, NOT_OPENED};
@@ -214,6 +214,7 @@ pub struct Doctrine {
     tracks: BTreeMap<(u32, u32, u32), TrackRow>,
     emitted: HashMap<u32, Vec<RowId>>,
     unplaced_slots: BTreeSet<u32>,
+    used_tokens: HashSet<u32>,
     refused: bool,
     seen_holders: u64,
 }
@@ -231,6 +232,7 @@ impl Doctrine {
             tracks: BTreeMap::new(),
             emitted: HashMap::new(),
             unplaced_slots: BTreeSet::new(),
+            used_tokens: HashSet::new(),
             refused: false,
             seen_holders: u64::MAX,
         }
@@ -242,6 +244,7 @@ impl Doctrine {
         self.tracks.clear();
         self.emitted.clear();
         self.unplaced_slots.clear();
+        self.used_tokens.clear();
         self.seen_holders = u64::MAX;
     }
 
@@ -327,7 +330,7 @@ impl Doctrine {
         }
     }
 
-    fn completed_names(&self, completed: &Result<Vec<u32>, String>, tokens: &In<'_>) -> Cell {
+    fn completed_names(&mut self, completed: &Result<Vec<u32>, String>, tokens: &In<'_>) -> Cell {
         let tokens_of = match completed {
             Ok(list) if list.is_empty() => return Cell::Empty,
             Ok(list) => list,
@@ -336,6 +339,7 @@ impl Doctrine {
         let mut said = Vec::with_capacity(tokens_of.len());
         let mut why: Option<String> = None;
         for &token in tokens_of {
+            self.used_tokens.insert(token);
             match spell_token(&self.lexicon, tokens, token) {
                 Ok(spelling) => {
                     let name = self.sub_name(spelling);
@@ -367,6 +371,7 @@ impl Doctrine {
         self.unplaced_slots.remove(&slot);
         let mut keys = Vec::new();
         for folder in folders {
+            self.used_tokens.insert(folder.folder_token);
             let (folder_id, folder_name, folder_art) = match spell_token(&self.lexicon, tokens, folder.folder_token) {
                 Ok(spelling) => {
                     let (name, art) = self.folder_name_and_art(spelling);
@@ -378,13 +383,16 @@ impl Doctrine {
                 }
             };
             let (grand_spelling, grand_cell, grand_art) = match folder.grand_token {
-                Some(tok) => match spell_token(&self.lexicon, tokens, tok) {
-                    Ok(spelling) => {
-                        let (name, art) = self.grand_name_and_art(spelling);
-                        (Some(spelling), Cell::Text(name), art)
+                Some(tok) => {
+                    self.used_tokens.insert(tok);
+                    match spell_token(&self.lexicon, tokens, tok) {
+                        Ok(spelling) => {
+                            let (name, art) = self.grand_name_and_art(spelling);
+                            (Some(spelling), Cell::Text(name), art)
+                        }
+                        Err(why) => (None, Cell::Text(TextValue::NotRecorded(reason(&why))), Cell::Empty),
                     }
-                    Err(why) => (None, Cell::Text(TextValue::NotRecorded(reason(&why))), Cell::Empty),
-                },
+                }
                 None => (None, Cell::Empty, Cell::Empty),
             };
             let folder_ord = Cell::Value(Value::known(Fixed::integer(i128::from(folder.ordinal))));
@@ -433,7 +441,9 @@ impl Doctrine {
                         Cell::Empty,
                         Cell::Empty,
                     ),
-                    Some(tok) => match spell_token(&self.lexicon, tokens, tok) {
+                    Some(tok) => {
+                        self.used_tokens.insert(tok);
+                        match spell_token(&self.lexicon, tokens, tok) {
                         Err(why) => {
                             let r = reason(&why);
                             (
@@ -508,7 +518,8 @@ impl Doctrine {
                                 )
                             }
                         },
-                    },
+                    }
+                    }
                 };
                 let id = RowId::Track(slot, folder.ordinal, track.ordinal);
                 let row_key = RowKey::new(format!("{}/f/{}/t/{}", country.key.as_str(), folder.ordinal, track.ordinal));
@@ -608,7 +619,16 @@ impl Fold for Doctrine {
         }
 
         let mut dirty: BTreeSet<u32> = BTreeSet::new();
-        let rebuild_all = listing || holders.whole() || holders.renamed() || folders_in.whole || tracks_in.whole || tokens.whole || tokens.moved || !tokens.quiet();
+        let tokens_dirty = tokens.whole
+            || tokens.moved
+            || (!tokens.quiet()
+                && tokens
+                    .deleted()
+                    .iter()
+                    .copied()
+                    .chain(tokens.touched())
+                    .any(|(_, key)| u32::try_from(key).is_ok_and(|token| self.used_tokens.contains(&token))));
+        let rebuild_all = listing || holders.whole() || holders.renamed() || folders_in.whole || tracks_in.whole || tokens_dirty;
 
         if listing || folders_in.whole {
             self.folders.clear();
@@ -716,6 +736,10 @@ impl Fold for Doctrine {
     fn shown(&self) -> &State {
         self.shown.shown()
     }
+
+    fn state(&self) -> std::sync::Arc<State> {
+        self.shown.state()
+    }
 }
 
 pub struct DoctrineFolders {
@@ -805,6 +829,10 @@ impl Fold for DoctrineFolders {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn state(&self) -> std::sync::Arc<State> {
+        self.shown.state()
     }
 }
 

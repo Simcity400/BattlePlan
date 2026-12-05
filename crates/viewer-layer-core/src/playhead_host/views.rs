@@ -200,7 +200,7 @@ pub struct Columns {
     pub touched: Result<Touched, Whole>,
     pub bound: usize,
     pub whole_read: bool,
-    pub spare: Option<(SharedView, Vec<(u128, u64)>)>,
+    pub spares: Vec<(SharedView, Vec<(u128, u64)>)>,
     pub costs: Costs,
     pub untold: bool,
     pub told: bool,
@@ -216,12 +216,12 @@ pub type Source<'a> = (&'a Mirror, &'a [Kind], bool);
 
 impl Columns {
     pub fn new() -> Self {
-        Self { stamp: 0, built: None, built_failure: None, rows: 0, touched: Err(Whole::First), bound: 0, whole_read: false, spare: None, costs: Costs::default(), untold: false, told: false, last_ns: 0 }
+        Self { stamp: 0, built: None, built_failure: None, rows: 0, touched: Err(Whole::First), bound: 0, whole_read: false, spares: Vec::new(), costs: Costs::default(), untold: false, told: false, last_ns: 0 }
     }
 
     pub fn arriving(&mut self) {
         (self.built, self.built_failure, self.touched) = (None, None, Err(Whole::First));
-        self.spare = None;
+        self.spares.clear();
         self.stamp += 1;
     }
 
@@ -241,7 +241,7 @@ impl Columns {
             && touched.is_empty()
             && holds_rows(previous)
         {
-            self.spare = None;
+            self.spares.clear();
             self.built = Some((self.stamp, previous.clone()));
             return previous.clone();
         }
@@ -280,7 +280,7 @@ impl Columns {
             reason: failure.format(),
         });
         (self.touched, self.untold) = (Err(Whole::First), false);
-        self.spare = None;
+        self.spares.clear();
         self.built_failure = Some(failure);
         self.built = Some((self.stamp, view.clone()));
         view
@@ -329,7 +329,7 @@ impl Columns {
         let (previous, touched) = match (previous, since) {
             (Some(previous), Ok(touched)) if holds_rows(&previous) => (previous, touched),
             (previous, since) => {
-                self.spare = None;
+                self.spares.clear();
                 let why = match (previous, since) {
                     (_, Err(why)) => why,
                     (None, _) => Whole::First,
@@ -342,19 +342,33 @@ impl Columns {
         let shared = previous.is_shared();
         let on_newest = self.costs.patching(touched.len(), if shared { rows } else { 0 });
         let mut made = view::Made::default();
-        if let Some((spare, since)) = self.spare.take().filter(|(spare, _)| !spare.is_shared()) {
+        let mut spares = std::mem::take(&mut self.spares);
+        let mut chosen: Option<(usize, f64)> = None;
+        let mut kept_spares: Vec<(SharedView, Vec<(u128, u64)>)> = Vec::with_capacity(spares.len());
+        for (spare, since) in spares.drain(..) {
             let anew = touched::merge(since.into_iter().chain(touched.iter().copied()).collect());
             let on_spare = self.costs.patching(anew.len(), 0);
-            if on_spare < on_newest && on_spare < rows as f64 {
-                let started = Instant::now();
-                let patched = spare.try_unwrap().map_err(|_| io::Error::other(format!("{table:?}'s spare is held"))).and_then(|held| self.patch(table, columns, held, &anew, from, &mut made));
-                if let Ok(view) = patched {
-                    Costs::learn(&mut self.costs.patch, started.elapsed(), made.rows);
-                    self.keep(previous, touched);
-                    return (view, made, Make::InPlace);
-                }
-                made = view::Made::default();
+            if on_spare >= rows as f64 {
+                continue;
             }
+            if !spare.is_shared() && on_spare < on_newest && chosen.is_none_or(|(_, best)| on_spare < best) {
+                chosen = Some((kept_spares.len(), on_spare));
+            }
+            kept_spares.push((spare, anew));
+        }
+        if let Some((at, _)) = chosen {
+            let (spare, anew) = kept_spares.remove(at);
+            self.spares = kept_spares;
+            let started = Instant::now();
+            let patched = spare.try_unwrap().map_err(|_| io::Error::other(format!("{table:?}'s spare is held"))).and_then(|held| self.patch(table, columns, held, &anew, from, &mut made));
+            if let Ok(view) = patched {
+                Costs::learn(&mut self.costs.patch, started.elapsed(), made.rows);
+                self.keep(previous, touched);
+                return (view, made, Make::InPlace);
+            }
+            made = view::Made::default();
+        } else {
+            self.spares = kept_spares;
         }
         if on_newest >= rows as f64 {
             self.keep(previous, touched);
@@ -393,7 +407,10 @@ impl Columns {
 
     pub fn keep(&mut self, view: SharedView, since: &[(u128, u64)]) {
         if view.is_shared() && self.costs.patching(since.len(), 0) < self.rows as f64 {
-            self.spare = Some((view, since.to_vec()));
+            if self.spares.len() >= FRAMES_KEPT {
+                self.spares.remove(0);
+            }
+            self.spares.push((view, since.to_vec()));
         }
     }
 }
@@ -611,7 +628,7 @@ impl Kept {
                 let from = (mirror, self.kinds.as_slice(), self.gap || mirror.in_gap());
                 if let (Some(source), Some(hour), false) = (&self.exact, mirror.head(), from.2) {
                     held.make_from(table, set.columns, from, order, made, |held, previous, since, order| {
-                        held.spare = None;
+                        held.spares.clear();
                         let why = since.err().unwrap_or(if previous.is_some() { Whole::Cost } else { Whole::First });
                         drop(previous);
                         let (view, built) = source.decoded(hour, set.columns, None, order);
@@ -933,7 +950,7 @@ impl Store {
     }
 
     pub fn reading(reading: super::at_hour::Reading) -> Self {
-        let values = reading.tables();
+        let values = reading.tables().with_follow(recording::Follow::Capped);
         let kinds = values.kinds().to_vec();
         let written = (0..TABLE_COUNT).map(|table| if kinds.get(table).is_none_or(Vec::is_empty) || !reading.holds(TableId::ALL[table]) { playhead::pages::TableWritten::Unwritten } else { playhead::pages::TableWritten::Written }).collect();
         Self::with_origin(Origin::Reader(reading), kinds, written, Arc::new(ScriptValues::reading(values)))
@@ -1776,6 +1793,10 @@ impl Stepped {
         }
     }
 
+    pub fn drains_playhead(&self) -> bool {
+        matches!(self, Self::Playhead(_))
+    }
+
     pub fn take_through(&mut self, hour: Hour, epoch: u64) -> Option<Hour> {
         match self {
             Self::Playhead(stepped) => stepped.take_through(hour, epoch),
@@ -1842,7 +1863,7 @@ impl RowsFrom {
     pub fn stepped(&self, tables: &[TableId]) -> io::Result<Stepped> {
         match self {
             Self::Playhead(entry) => Stepped::new(entry, tables),
-            Self::Reader(reading) => Ok(Stepped::reading(reading.tables(), tables)),
+            Self::Reader(reading) => Ok(Stepped::reading(reading.tables().with_follow(recording::Follow::Capped), tables)),
         }
     }
 }
@@ -2376,6 +2397,13 @@ impl Reader {
         }
     }
 
+    pub fn set_lagging(&self, lagging: bool) {
+        let mut readers = lock(&self.shared.readers);
+        if let Some(at) = Self::place(&readers, self.id) {
+            readers[at].lagging = lagging;
+        }
+    }
+
     pub fn ready(&self) {
         let mut readers = lock(&self.shared.readers);
         let woke = Self::place(&readers, self.id).is_some_and(|at| !std::mem::replace(&mut readers[at].ready, true));
@@ -2570,6 +2598,7 @@ pub struct AtHead {
     pace: Pace,
     asked: bool,
     now: bool,
+    lagging: bool,
 }
 
 impl std::fmt::Debug for AtHead {
@@ -2584,11 +2613,16 @@ impl AtHead {
     }
 
     pub fn with(name: &'static str, needs: &[Need], pace: Pace) -> Self {
-        Self { name, open: None, needs: needs.to_vec(), pace, asked: false, now: false }
+        Self { name, open: None, needs: needs.to_vec(), pace, asked: false, now: false, lagging: false }
     }
 
     pub fn keeps_its_answer(mut self) -> Self {
         self.now = true;
+        self
+    }
+
+    pub fn lagging(mut self) -> Self {
+        self.lagging = true;
         self
     }
 
@@ -2623,10 +2657,16 @@ impl AtHead {
         self.asked = true;
         let reader = match self.open.take() {
             Some(reader) if views.holds(&reader) => reader,
-            _ => match self.now {
-                true => views.reader_later(self.name, &self.needs, self.pace),
-                false => views.reader_through(self.name, &self.needs, self.pace),
-            },
+            _ => {
+                let reader = match self.now {
+                    true => views.reader_later(self.name, &self.needs, self.pace),
+                    false => views.reader_through(self.name, &self.needs, self.pace),
+                };
+                if self.lagging {
+                    reader.set_lagging(true);
+                }
+                reader
+            }
         };
         self.open.insert(reader)
     }

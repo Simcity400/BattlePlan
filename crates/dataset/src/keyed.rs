@@ -1,5 +1,5 @@
 use std::collections::{BTreeSet, HashMap};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, PoisonError, RwLock};
 
 use widget_core::model::{Cell, CodecError, Reader, RowKey, Writer};
 
@@ -251,17 +251,16 @@ impl Keyed {
 
 #[derive(Debug, Default)]
 pub struct Resolved {
-    held: Mutex<HashMap<(&'static str, Vec<u8>), Option<Arc<[Cell]>>>>,
+    held: RwLock<HashMap<&'static str, HashMap<NameKey, Option<Arc<[Cell]>>>>>,
 }
 
 impl Resolved {
     pub fn cells(&self, dataset: &'static str, key: &NameKey, resolve: impl FnOnce() -> Option<Vec<Cell>>) -> Option<Arc<[Cell]>> {
-        let at = (dataset, key.bytes());
-        if let Some(held) = self.held.lock().unwrap_or_else(PoisonError::into_inner).get(&at) {
+        if let Some(held) = self.held.read().unwrap_or_else(PoisonError::into_inner).get(dataset).and_then(|inner| inner.get(key)) {
             return held.clone();
         }
         let made: Option<Arc<[Cell]>> = resolve().map(Arc::from);
-        self.held.lock().unwrap_or_else(PoisonError::into_inner).insert(at, made.clone());
+        self.held.write().unwrap_or_else(PoisonError::into_inner).entry(dataset).or_default().insert(key.clone(), made.clone());
         made
     }
 }

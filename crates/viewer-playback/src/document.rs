@@ -597,7 +597,7 @@ pub struct PreparedOverlay {
     raids: Batch,
     native_raids: raids::PreparedRaids,
     icons: OverlayCounters,
-    label_report: LabelReport,
+    label_report: Arc<LabelReport>,
     raid_report: raids::RaidReport,
     native_intel: intel_icons::PreparedIntel,
     intel: Batch,
@@ -1056,13 +1056,13 @@ impl PreparedOverlay {
         time: f32,
     ) -> io::Result<(Batch, LabelReport, CounterReport, OverlayHits, raids::RaidReport)> {
         let mut batch = Batch::default();
-        let mut report = CounterReport::default();
+        let mut report = Arc::new(CounterReport::default());
         let mut hits = OverlayHits::default();
         self.draw_into(hour, camera, viewport, ui_scale, layers, time, &mut batch, &mut report, &mut hits)?;
         Ok((
             batch,
-            self.label_report.clone(),
-            report,
+            (*self.label_report).clone(),
+            (*report).clone(),
             hits,
             self.raid_report.clone(),
         ))
@@ -1183,7 +1183,7 @@ impl PreparedOverlay {
         layers: &OverlayLayers,
         time: f32,
         batch: &mut Batch,
-        report: &mut CounterReport,
+        report: &mut Arc<CounterReport>,
         hits: &mut OverlayHits,
     ) -> io::Result<()> {
         let display = &layers.counters;
@@ -1405,10 +1405,14 @@ impl PreparedOverlay {
         let intel_hits;
         (self.raids, raid_hits, self.raid_report) = raid_quads;
         (self.intel, intel_hits, self.intel_report) = intel_quads;
-        let (counters, counter_report) = self.icons.drawn();
-        report.assign(counter_report);
+        let (counters, counter_report) = self.icons.drawn_arc();
+        if !Arc::ptr_eq(report, counter_report) {
+            *report = Arc::clone(counter_report);
+        }
         let labels = label_view.drawn();
-        self.label_report.clone_from(label_view.report());
+        if !Arc::ptr_eq(&self.label_report, label_view.report_arc()) {
+            self.label_report = Arc::clone(label_view.report_arc());
+        }
         let raid_range = compose(
             batch,
             &OverlayParts {
@@ -1430,6 +1434,10 @@ impl PreparedOverlay {
     }
 
     pub fn label_report(&self) -> &LabelReport {
+        &self.label_report
+    }
+
+    pub fn label_report_arc(&self) -> &Arc<LabelReport> {
         &self.label_report
     }
 
@@ -3776,6 +3784,12 @@ impl OverlayTables {
         self.counters.warm_flags(assets);
     }
 
+    pub fn prepared_naval_dominance_sources(
+        &self,
+    ) -> Option<Arc<viewer_unit_reads::naval_dominance_sources::RegionalDominanceSourcesMap>> {
+        self.counters.prepared_naval_dominance_sources()
+    }
+
     pub fn naval_dominance_sources(
         &self,
     ) -> Arc<viewer_unit_reads::naval_dominance_sources::RegionalDominanceSourcesMap> {
@@ -4899,11 +4913,20 @@ impl<'a> Hour<'a> {
             } else {
                 viewer_aircraft::radar_symbols::Field::default()
             });
-            let empty_air = OverlayAir {
-                selected: Arc::new(Vec::new()),
-                rows: 0,
-                orders: Arc::new(self.air_orders(ours, &[], &[])),
-                ranges: Arc::new(self.air_ranges(ours, &[])),
+            let empty_air = if need.by_key && !need.shown.bases && !need.shown.units {
+                OverlayAir {
+                    selected: Arc::new(Vec::new()),
+                    rows: 0,
+                    orders: Arc::default(),
+                    ranges: Arc::default(),
+                }
+            } else {
+                OverlayAir {
+                    selected: Arc::new(Vec::new()),
+                    rows: 0,
+                    orders: Arc::new(self.air_orders(ours, &[], &[])),
+                    ranges: Arc::new(self.air_ranges(ours, &[])),
+                }
             };
             (radar, empty_air)
         });
@@ -5193,7 +5216,7 @@ impl<'a> Hour<'a> {
                 let _cost = replay_frame::cpu::scope("viewer", Some("labels"));
                 labels.project(&label_at);
             }
-            let label_report = labels.report.clone();
+            let label_report = Arc::new(labels.report.clone());
             let label_anchor = |province| hour.labels.anchors.get(&province).copied();
             let native_intel = intel_icons::prepare(
                 &hour.icons.intel,

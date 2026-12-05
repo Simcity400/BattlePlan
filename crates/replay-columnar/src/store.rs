@@ -2279,7 +2279,7 @@ pub struct Store {
     given: Vec<Flags>,
     scratch: Vec<u8>,
     list: Vec<u8>,
-    source: Option<Box<dyn StringSource + Send>>,
+    source: std::sync::Mutex<Option<Box<dyn StringSource + Send>>>,
     encoder: Option<crate::unit::Encoder>,
     moves: Vec<(usize, Vec<Option<u32>>)>,
     unwritten: Vec<u64>,
@@ -2307,7 +2307,7 @@ impl Store {
             given: vec![Flags::default(); count],
             scratch: Vec::new(),
             list: Vec::new(),
-            source: None,
+            source: std::sync::Mutex::new(None),
             encoder: None,
             moves: Vec::new(),
             unwritten: vec![0; count],
@@ -2373,7 +2373,7 @@ impl Store {
     }
 
     pub fn read_strings_from(&mut self, source: Box<dyn StringSource + Send>) {
-        self.source = Some(source);
+        *self.source.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(source);
     }
 
     pub fn status(&mut self, table: usize, status: Status, read: bool, sampled: Option<i32>, sectioned: bool) -> io::Result<()> {
@@ -2519,12 +2519,16 @@ impl Store {
         }
     }
 
+    pub fn clear_run_first(&mut self) {
+        self.run_first = None;
+    }
+
     fn restart(&mut self) {
         let kinds = std::mem::take(&mut self.kinds);
         let keeps = std::mem::take(&mut self.keeps);
         let previous = std::mem::take(&mut self.previous);
         let dropped = std::mem::take(&mut self.dropped);
-        let source = self.source.take();
+        let source = self.source.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).take();
         let encoder = self.encoder.take();
         let unwritten = std::mem::take(&mut self.unwritten);
         let logs = std::mem::take(&mut self.logs);
@@ -2532,7 +2536,7 @@ impl Store {
         self.previous = previous;
         self.dropped = dropped;
         self.set_logs(logs);
-        self.source = source;
+        *self.source.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner) = source;
         self.encoder = encoder;
         self.unwritten = unwritten;
     }
@@ -2550,7 +2554,7 @@ impl Store {
             }
         }
         self.whole = whole;
-        if let Some(source) = &mut self.source {
+        if let Some(source) = self.source.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner) {
             source.release();
         }
         {
@@ -2599,7 +2603,7 @@ impl Store {
             return Ok(());
         }
         let Store { strings, source, .. } = self;
-        match source {
+        match source.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner) {
             Some(source) => strings.named(id, &mut **source),
             None if id >= strings.next() => Err(invalid(format!("String {id} was never added"))),
             None => Err(invalid(format!("String {id} was let go of and no file is given to read it again"))),
@@ -2769,7 +2773,7 @@ impl Store {
             table.trim();
             table.let_go_index();
         }
-        if let Some(source) = &mut self.source {
+        if let Some(source) = self.source.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner) {
             source.release();
         }
     }
@@ -2798,9 +2802,9 @@ impl Store {
             table.trim();
         }
         self.strings.next = next;
-        if let Some(mut source) = self.source.take() {
+        if let Some(mut source) = self.source.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
             let held = (0..self.tables.len()).try_for_each(|table| self.hold_named(table, &mut *source));
-            self.source = Some(source);
+            *self.source.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(source);
             held?;
         }
         Ok(())

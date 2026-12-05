@@ -146,6 +146,10 @@ impl Reader {
         self.inner.source.runs().iter().any(|run| run.table(table).is_some())
     }
 
+    pub fn run_holds(&self, run: RunId, table: TableId) -> bool {
+        self.inner.source.runs().iter().find(|held| held.id == run).is_some_and(|held| held.table(table).is_some())
+    }
+
     pub fn line(&self, branch: BranchId, choices: &Choices) -> Result<Line, Refused> {
         let resolved = line::resolve(self.inner.source.runs(), branch, choices)?;
         let line = resolved.line.clone();
@@ -189,6 +193,24 @@ impl Reader {
             TableId::Form(form) | TableId::Carry(form) if &*table.title == name => Some(form),
             TableId::Recorded(_) | TableId::Form(_) | TableId::Carry(_) => None,
         })
+    }
+
+    pub fn log_amended(&self, line: &Line, table: TableId, hours: std::ops::RangeInclusive<Hour>) -> bool {
+        let (first, last) = (*hours.start(), *hours.end());
+        if first > last {
+            return false;
+        }
+        for stretch in line.stretches.iter() {
+            if stretch.last < first || stretch.first > last {
+                continue;
+            }
+            let lo = stretch.first.max(first);
+            let hi = stretch.last.min(last);
+            if self.inner.source.has_amendments(stretch.run, table, lo..=hi).unwrap_or(true) {
+                return true;
+            }
+        }
+        false
     }
 
     pub fn file(&self) -> Option<&RecordingFile> {

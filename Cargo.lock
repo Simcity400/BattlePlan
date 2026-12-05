@@ -10414,6 +10414,7 @@ dependencies = [
  "engine-executable",
  "engine-native-land",
  "fold-shapes",
+ "job-priority",
  "native-air",
  "native-diplomacy",
  "native-economy",
@@ -10427,6 +10428,7 @@ dependencies = [
  "native-wars",
  "native-world",
  "proptest",
+ "rayon",
  "recorder-derive-framework",
  "recording",
  "recording-format",
@@ -17188,6 +17190,7 @@ dependencies = [
 name = "widget-core"
 version = "0.1.0"
 dependencies = [
+ "foldhash 0.2.0",
  "game-base",
  "proptest",
  "scene-marks",

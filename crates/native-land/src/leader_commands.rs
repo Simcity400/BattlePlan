@@ -506,6 +506,10 @@ impl Fold for LeaderCommandNamesFold {
         self.shown.shown()
     }
 
+    fn state(&self) -> std::sync::Arc<State> {
+        self.shown.state()
+    }
+
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         out(handover::key(NAMES_SCALARS, 0), self.scalars().as_slice());
         self.shown.export(handover::SHOWN, out) && self.remembered.export(NAMES_REMEMBERED, out, put_named) && self.keyed.export(out)

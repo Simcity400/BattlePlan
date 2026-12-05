@@ -56,7 +56,7 @@ fn with_types(totals: &Table, types: &State) -> Table {
     let unread = Cell::Value(Value::NotRecorded(reason(types.missing.as_deref().unwrap_or(NO_TYPES))));
     for row in totals.rows() {
         let typed = types.table.position(&row.key).filter(|_| types.missing.is_none());
-        let mut cells = row.cells.clone();
+        let mut cells = row.cells.to_vec();
         cells.extend(parts.iter().map(|&c| typed.map_or_else(|| unread.clone(), |at| types.table.cell(at, c).clone())));
         let _ = joined.push(row.key.clone(), cells);
     }

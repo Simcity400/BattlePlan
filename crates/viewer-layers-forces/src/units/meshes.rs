@@ -159,6 +159,7 @@ impl Meshes {
         let keyed: Vec<TableId> = KEYED.into_iter().filter(|table| !absent.contains(table)).collect();
         let learned: Vec<TableId> = learned.iter().copied().filter(|table| tables.contains(table)).collect();
         let reader = Arc::new(store.telling("unit_meshes", &needs(&tables, &learned)));
+        reader.set_lagging(true);
         let declared = Arc::new(BTreeSet::new());
         for &table in &keyed {
             reader.declare_keyed(table, Arc::clone(&declared));

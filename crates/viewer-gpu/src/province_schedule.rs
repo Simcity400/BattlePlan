@@ -236,6 +236,7 @@ pub struct Schedule {
     admitted_against: super::camera::Hold,
     candidates_for: Option<(Camera, [u32; 2], u64, super::camera::Slack)>,
     admitted: ProvinceSet,
+    non_admitted: Vec<u32>,
     admitted_for: Option<(Camera, [u32; 2], u64)>,
     selected: BTreeSet<u32>,
     forced: BTreeMap<u32, u8>,
@@ -357,11 +358,34 @@ impl Schedule {
                     self.admitted.insert(id);
                 }
             }
+            self.non_admitted.clear();
+            for &(id, _) in provinces {
+                if !self.admitted.contains(id) {
+                    self.non_admitted.push(id);
+                }
+            }
             self.admitted_for = Some((camera, viewport, boxes));
         }
-        let admitted = std::mem::take(&mut self.admitted);
-        self.advance_admitted(provinces.iter().map(|&(id, _)| (id, admitted.contains(id))), steady);
-        self.admitted = admitted;
+        self.take_pending();
+        self.phase = (self.phase + 1) % 100;
+        self.in_view.clone_from(&self.admitted);
+        self.clean.remove_all(&self.admitted);
+        self.off_screen.clear();
+        for &id in &self.selected {
+            self.forced.insert(id, 2);
+        }
+        for i in 0..self.non_admitted.len() {
+            let id = self.non_admitted[i];
+            if self.dirty(id) {
+                if self.forced.contains_key(&id) {
+                    self.in_view.insert(id);
+                } else if steady || id % 100 == self.phase {
+                    self.off_screen.insert(id);
+                    self.clean.insert(id);
+                }
+            }
+        }
+        self.pending = true;
     }
 
     fn advance_admitted(&mut self, provinces: impl IntoIterator<Item = (u32, bool)>, steady: bool) {

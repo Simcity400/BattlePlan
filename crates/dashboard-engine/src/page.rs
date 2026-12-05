@@ -1,5 +1,5 @@
 use std::any::Any;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use scene_marks::{Fades, Patch, Point, Rect};
 use dataset::{Instance, Shape};
@@ -274,6 +274,15 @@ fn window_side(decision: &Decision) -> Option<WindowSided> {
 
 pub(crate) fn now() -> u64 {
     platform::meter::precise_thread_ns()
+}
+
+fn update_pool() -> Option<&'static rayon::ThreadPool> {
+    static POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        let threads = std::thread::available_parallelism().map_or(2, |n| n.get().clamp(2, 4));
+        rayon::ThreadPoolBuilder::new().num_threads(threads).thread_name(|at| format!("page-update {at}")).build().ok()
+    })
+    .as_ref()
 }
 
 impl Page {
@@ -732,15 +741,18 @@ impl Page {
         let Ctx { tokens, styles, revision, withheld, family, .. } = *cx;
         let Pool { text, art } = pool;
         let motion = self.motion(clock);
+        let workers = update_pool();
         self.update_with(motion, dt, admit, out, |tasks, due, _| {
-            tasks
-                .into_par_iter()
-                .map(|task| {
-                    let cx = Ctx { tokens, styles, text, art, revision, withheld, family };
-                    task.widget.set_room(u64::MAX);
-                    if task.admitted { task.run(&cx, fades, due) } else { task.defer(&cx) }
-                })
-                .collect()
+            let run_one = |task: Task<'_>| {
+                let cx = Ctx { tokens, styles, text, art, revision, withheld, family };
+                task.widget.set_room(u64::MAX);
+                if task.admitted { task.run(&cx, fades, due) } else { task.defer(&cx) }
+            };
+            let run_all = || tasks.into_par_iter().map(run_one).collect();
+            match workers {
+                Some(pool) => pool.install(run_all),
+                None => run_all(),
+            }
         })
     }
 
@@ -978,7 +990,21 @@ impl Page {
         }
         if !deferred.is_empty() {
             deferred.sort_unstable();
-            self.due = due.into_iter().filter(|(source, _)| deferred.binary_search(source).is_ok()).collect();
+            let mut keep = Vec::new();
+            let mut drop_list = Vec::new();
+            for item in due {
+                if deferred.binary_search(&item.0).is_ok() {
+                    keep.push(item);
+                } else {
+                    drop_list.push(item);
+                }
+            }
+            self.due = keep;
+            if !drop_list.is_empty() {
+                crate::retire::drop_bg(drop_list);
+            }
+        } else if !due.is_empty() {
+            crate::retire::drop_bg(due);
         }
         let shown: Vec<u64> = self.widgets.iter().map(|w| w.placement().key).filter(|key| !self.hidden.contains(key)).collect();
         self.pending.retain(|(key, _)| shown.contains(key));

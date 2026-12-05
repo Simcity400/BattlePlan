@@ -373,6 +373,10 @@ impl Fold for ClockFold {
         self.shown.shown()
     }
 
+    fn state(&self) -> std::sync::Arc<State> {
+        self.shown.state()
+    }
+
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         if !self.shown.export(handover::SHOWN, out) {
             return false;

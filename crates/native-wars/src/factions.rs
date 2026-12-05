@@ -207,6 +207,10 @@ impl Fold for Factions {
     fn shown(&self) -> &State {
         self.shown.shown()
     }
+
+    fn state(&self) -> std::sync::Arc<State> {
+        self.shown.state()
+    }
 }
 
 pub struct Membership<'s> {
@@ -401,6 +405,10 @@ impl Fold for FactionNames {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn state(&self) -> std::sync::Arc<State> {
+        self.shown.state()
     }
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {

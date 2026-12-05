@@ -351,6 +351,105 @@ pub struct CarriedAt {
     pub body: Carried,
 }
 
+#[derive(Clone, Debug)]
+pub struct CarriedView {
+    pub at: At,
+    pub form: FormId,
+    pub carry: Carry,
+    pub standing: Standing,
+    pub note: Option<Reason>,
+    pub(crate) body: CarriedViewBody,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum CarriedViewBody {
+    Planes {
+        keys: Arc<crate::cache::KeyMap>,
+        alive: Option<Arc<crate::plane::Plane>>,
+        columns: Vec<Arc<crate::plane::Plane>>,
+        width: usize,
+    },
+    Table {
+        columns: usize,
+        keys: Vec<Key>,
+        cells: Vec<Cell<'static>>,
+    },
+    Log,
+}
+
+impl CarriedView {
+    pub fn is_log(&self) -> bool {
+        matches!(self.body, CarriedViewBody::Log)
+    }
+
+    pub fn width(&self) -> usize {
+        match &self.body {
+            CarriedViewBody::Planes { width, .. } => *width,
+            CarriedViewBody::Table { columns, .. } => *columns,
+            CarriedViewBody::Log => 0,
+        }
+    }
+
+    pub fn unchanged_since(&self, hour: Hour) -> bool {
+        match &self.body {
+            CarriedViewBody::Planes { alive: Some(alive), columns, .. } => {
+                alive.touched_since(hour).is_some_and(<[u32]>::is_empty)
+                    && columns.iter().all(|col| col.touched_since(hour).is_some_and(<[u32]>::is_empty))
+            }
+            _ => false,
+        }
+    }
+
+    pub fn find_row(&self, key: Key) -> Option<Vec<Cell<'_>>> {
+        match &self.body {
+            CarriedViewBody::Planes { keys, alive: Some(alive), columns, width } => {
+                let ordinal = keys.ordinal(key)? as usize;
+                if alive.state(ordinal) != crate::plane::VALUE {
+                    return None;
+                }
+                let mut cells: Vec<Cell<'_>> = columns.iter().map(|col| col.cell(ordinal)).collect();
+                cells.resize(*width, Cell::Unrecorded);
+                Some(cells)
+            }
+            CarriedViewBody::Table { columns, keys, cells } => {
+                let at = keys.iter().position(|&k| k == key)?;
+                Some(cells[at * columns..(at + 1) * columns].to_vec())
+            }
+            _ => None,
+        }
+    }
+
+    pub fn for_each_row<E>(&self, mut f: impl FnMut(Key, &[Cell<'_>]) -> Result<(), E>) -> Result<(), E> {
+        match &self.body {
+            CarriedViewBody::Planes { keys, alive: Some(alive), columns, width } => {
+                let mut buf = Vec::with_capacity(*width);
+                for ordinal in 0..alive.len() {
+                    if alive.state(ordinal) != crate::plane::VALUE {
+                        continue;
+                    }
+                    let Some(key) = keys.key(ordinal) else { continue };
+                    buf.clear();
+                    for col in columns {
+                        buf.push(col.cell(ordinal));
+                    }
+                    while buf.len() < *width {
+                        buf.push(Cell::Unrecorded);
+                    }
+                    f(key, &buf)?;
+                }
+                Ok(())
+            }
+            CarriedViewBody::Table { columns, keys, cells } => {
+                for (at, &key) in keys.iter().enumerate() {
+                    f(key, &cells[at * columns..(at + 1) * columns])?;
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Carried {
     Table { columns: usize, keys: Vec<Key>, cells: Vec<Cell<'static>> },

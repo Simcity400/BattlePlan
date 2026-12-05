@@ -1103,7 +1103,8 @@ impl<S: Sink> FileWriter<S> {
         let mut order: Vec<(Extent, Kind)> = found.into_values().collect();
         order.sort_by_key(|(extent, _)| (region(extent), extent.offset));
         let mut map: HashMap<u64, Extent> = HashMap::new();
-        let mut out = Vec::new();
+        let mut meta: HashMap<u64, Vec<u8>> = HashMap::new();
+        let mut cursor = 0u64;
         let (mut finals_len, mut pieces_len) = (0u64, 0u64);
         let codec = self.codec;
         let remap = |extent: &mut Extent, map: &HashMap<u64, Extent>| {
@@ -1114,27 +1115,29 @@ impl<S: Sink> FileWriter<S> {
             }
         };
         for (extent, kind) in &order {
-            let offset = from + out.len() as u64;
+            let offset = from + cursor;
             let placed = match kind {
                 Kind::Data => {
-                    let mut stored = vec![0; extent.stored as usize];
-                    self.sink.read_at(extent.offset, &mut stored)?;
-                    out.extend_from_slice(&stored);
+                    cursor += u64::from(extent.stored);
                     Extent { offset, ..*extent }
                 }
                 Kind::Page => {
                     let mut page = YearPage::decode(&extent.read_from(&reader, length)?)?;
                     page_extents(&mut page, |held| remap(held, &map));
                     let (stored, raw, codec) = encoded(codec, page.encode())?;
-                    out.extend_from_slice(&stored);
-                    Extent { offset, stored: stored.len() as u32, raw, codec, check: check(&stored) }
+                    let placed = Extent { offset, stored: stored.len() as u32, raw, codec, check: check(&stored) };
+                    cursor += stored.len() as u64;
+                    meta.insert(extent.offset, stored);
+                    placed
                 }
                 Kind::Directory => {
                     let mut dir = RunDir::decode(&extent.read_from(&reader, length)?)?;
                     each_extent(&mut dir, |held| remap(held, &map));
                     let (stored, raw, codec) = encoded(codec, dir.encode())?;
-                    out.extend_from_slice(&stored);
-                    Extent { offset, stored: stored.len() as u32, raw, codec, check: check(&stored) }
+                    let placed = Extent { offset, stored: stored.len() as u32, raw, codec, check: check(&stored) };
+                    cursor += stored.len() as u64;
+                    meta.insert(extent.offset, stored);
+                    placed
                 }
                 Kind::Chunk => {
                     let body = named_body(&self.sink, extent)?;
@@ -1144,14 +1147,16 @@ impl<S: Sink> FileWriter<S> {
                         held
                     });
                     let (stored, raw, codec) = encoded(codec, section(SectionKind::Named, &chained_body(previous, chunk)))?;
-                    out.extend_from_slice(&stored);
-                    Extent { offset, stored: stored.len() as u32, raw, codec, check: check(&stored) }
+                    let placed = Extent { offset, stored: stored.len() as u32, raw, codec, check: check(&stored) };
+                    cursor += stored.len() as u64;
+                    meta.insert(extent.offset, stored);
+                    placed
                 }
             };
             map.insert(extent.offset, placed);
             match region(extent) {
-                0 => finals_len = out.len() as u64,
-                1 => pieces_len = out.len() as u64,
+                0 => finals_len = cursor,
+                1 => pieces_len = cursor,
                 _ => {}
             }
         }
@@ -1176,29 +1181,57 @@ impl<S: Sink> FileWriter<S> {
             run.page = None;
         }
         let new = Settled { settled: from + finals_len, pieces: from + pieces_len, hours: settled.hours, revision: self.revision + 1, moving: None };
-        let put_out = |raw: Vec<u8>, out: &mut Vec<u8>| -> io::Result<Extent> {
-            let offset = from + out.len() as u64;
+        let tail_start = from + cursor;
+        let mut tail = Vec::new();
+        let put_tail = |raw: Vec<u8>, tail: &mut Vec<u8>| -> io::Result<Extent> {
+            let offset = tail_start + tail.len() as u64;
             let (stored, raw, codec) = encoded(codec, raw)?;
-            out.extend_from_slice(&stored);
+            tail.extend_from_slice(&stored);
             Ok(Extent { offset, stored: stored.len() as u32, raw, codec, check: check(&stored) })
         };
-        named.push((SETTLED.to_owned(), put_out(section(SectionKind::Named, &new.encode()), &mut out)?));
+        named.push((SETTLED.to_owned(), put_tail(section(SectionKind::Named, &new.encode()), &mut tail)?));
         let mut directories = Vec::with_capacity(runs.len());
         for dir in &runs {
-            directories.push(put_out(dir.encode(), &mut out)?);
+            directories.push(put_tail(dir.encode(), &mut tail)?);
         }
-        let finished_list = if finished.is_empty() { None } else { Some(put_out(crate::directory::encode_run_list(&finished), &mut out)?) };
+        let finished_list = if finished.is_empty() { None } else { Some(put_tail(crate::directory::encode_run_list(&finished), &mut tail)?) };
         let open: Vec<RunRef> = self.runs.iter().zip(&directories).map(|(run, directory)| RunRef { run: run.run(), first: run.dir.start.first, through: run.through(), directory: Some(*directory), page: None }).collect();
         let root = crate::directory::Root { revision: self.revision + 1, facts: facts.clone(), forms: self.forms.clone(), finished: finished_list, open, named: named.clone() }.encode();
-        let root_at = from + out.len() as u64;
+        let root_at = tail_start + tail.len() as u64;
         let end = root_at + root.len() as u64 + crate::envelope::FOOTER_BYTES as u64;
         if end > dead {
             return Ok(None);
         }
+        let mut buf = Vec::new();
+        for (extent, kind) in &order {
+            let dest = map[&extent.offset].offset;
+            match kind {
+                Kind::Data => {
+                    let mut done = 0usize;
+                    let total = extent.stored as usize;
+                    while done < total {
+                        let chunk = (total - done).min(COPY_BYTES);
+                        buf.resize(chunk, 0);
+                        self.sink.read_at(extent.offset + done as u64, &mut buf)?;
+                        self.sink.write_at(dest + done as u64, &buf)?;
+                        done += chunk;
+                    }
+                }
+                Kind::Page | Kind::Directory | Kind::Chunk => {
+                    let stored = meta.remove(&extent.offset).expect("encoded metadata");
+                    let mut done = 0usize;
+                    while done < stored.len() {
+                        let chunk = (stored.len() - done).min(COPY_BYTES);
+                        self.sink.write_at(dest + done as u64, &stored[done..done + chunk])?;
+                        done += chunk;
+                    }
+                }
+            }
+        }
         let mut written = 0;
-        while written < out.len() {
-            let chunk = (out.len() - written).min(COPY_BYTES);
-            self.sink.write_at(from + written as u64, &out[written..written + chunk])?;
+        while written < tail.len() {
+            let chunk = (tail.len() - written).min(COPY_BYTES);
+            self.sink.write_at(tail_start + written as u64, &tail[written..written + chunk])?;
             written += chunk;
         }
         self.sink.sync()?;

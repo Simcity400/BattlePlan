@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use dataset::catalogue::PART;
@@ -149,6 +149,8 @@ pub struct AirForceParts {
     mix: HashMap<u32, BTreeMap<Option<u64>, Option<i64>>>,
     resolved: HashMap<Option<u64>, Arc<Part>>,
     variants: HashMap<Option<u64>, Arc<Part>>,
+    used_variants: HashSet<u64>,
+    used_tokens: HashSet<u32>,
     parts: Vec<Arc<Part>>,
     index: HashMap<String, usize>,
     total: usize,
@@ -182,6 +184,8 @@ impl AirForceParts {
             mix: HashMap::new(),
             resolved: HashMap::new(),
             variants: HashMap::new(),
+            used_variants: HashSet::new(),
+            used_tokens: HashSet::new(),
             parts: Vec::new(),
             index: HashMap::new(),
             total: fold::column(TableId::AirForceTotals, counted(if wings { "wings" } else { "planes" }, if effective { "effective" } else { "roster" }).field),
@@ -243,11 +247,16 @@ impl AirForceParts {
         let part = match variant {
             None => Part { key: UNIDENTIFIED_KEY.to_owned(), label: UNIDENTIFIED_LABEL.to_owned(), order: None },
             Some(id) => {
-                let spelling = definitions
+                self.used_variants.insert(id);
+                let token = definitions
                     .find(u128::from(id))
                     .and_then(|slot| definitions.number(self.archetype, slot))
                     .and_then(|token| u32::try_from(token).ok())
-                    .filter(|&token| token > 0)
+                    .filter(|&token| token > 0);
+                if let Some(tok) = token {
+                    self.used_tokens.insert(tok);
+                }
+                let spelling = token
                     .and_then(|token| tokens.find(u128::from(token)))
                     .and_then(|slot| tokens.text(self.literal, slot))
                     .filter(|bytes| !bytes.is_empty())
@@ -434,9 +443,29 @@ impl Fold for AirForceParts {
                 }
             }
         }
-        if definitions.whole || definitions.moved || !definitions.quiet() || tokens.whole || tokens.moved || !tokens.quiet() {
+        let defs_dirty = definitions.whole
+            || definitions.moved
+            || (!definitions.quiet()
+                && definitions
+                    .deleted()
+                    .iter()
+                    .copied()
+                    .chain(definitions.touched())
+                    .any(|(_, key)| u64::try_from(key).is_ok_and(|id| self.used_variants.contains(&id))));
+        let tokens_dirty = tokens.whole
+            || tokens.moved
+            || (!tokens.quiet()
+                && tokens
+                    .deleted()
+                    .iter()
+                    .copied()
+                    .chain(tokens.touched())
+                    .any(|(_, key)| u32::try_from(key).is_ok_and(|tok| self.used_tokens.contains(&tok))));
+        if defs_dirty || tokens_dirty {
             self.resolved.clear();
             self.variants.clear();
+            self.used_variants.clear();
+            self.used_tokens.clear();
             shape = true;
             all = true;
         }
@@ -534,5 +563,9 @@ impl Fold for AirForceParts {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn state(&self) -> std::sync::Arc<State> {
+        self.shown.state()
     }
 }

@@ -14,6 +14,8 @@ use crate::decl::{Decl, kept};
 
 pub const ROW: u32 = 0;
 pub const NAME: u32 = 1;
+pub const PACKED_RANK: u16 = 0;
+pub const PACKED_ROW: u16 = 1;
 pub const ATTR_COLUMNS: u16 = 0;
 pub const ATTR_MISSING: u16 = 1;
 pub const ATTR_POPULATION: u16 = 2;
@@ -135,6 +137,43 @@ impl Hour<'_> {
     }
 }
 
+pub(crate) fn pack_row(out: &mut Vec<u8>, key: &RowKey, name_key: Option<&NameKey>, columns: &[Option<u32>], cells: &[Cell]) {
+    use widget_core::Codec as _;
+    out.clear();
+    let mut w = widget_core::model::Writer { bytes: std::mem::take(out) };
+    w.str(key.as_str());
+    w.opt(&name_key, |w, nk| {
+        let bytes = nk.bytes();
+        w.usize(bytes.len());
+        w.bytes.extend_from_slice(&bytes);
+    });
+    for (col, id) in columns.iter().enumerate() {
+        if id.is_some() {
+            cells[col].encode(&mut w);
+        }
+    }
+    *out = w.bytes;
+}
+
+pub(crate) fn unpack_row(bytes: &[u8], kept_columns: &[usize], width: usize) -> Result<(RowKey, Vec<Cell>, Option<NameKey>), widget_core::model::CodecError> {
+    use widget_core::Codec as _;
+    let mut r = widget_core::model::Reader::new(bytes);
+    let key = RowKey::from(&*r.str()?);
+    let name_key = r.opt(|r| {
+        let len = r.usize()?;
+        let raw = r.raw(len)?;
+        NameKey::of(raw)
+    })?;
+    let mut cells = vec![Cell::Empty; width];
+    for &col in kept_columns {
+        cells[col] = Cell::decode(&mut r)?;
+    }
+    if !r.is_done() {
+        return Err(widget_core::model::CodecError::BadNumber);
+    }
+    Ok((key, cells, name_key))
+}
+
 pub(crate) struct ChainWriter {
     cells: u32,
     attrs: u32,
@@ -147,6 +186,7 @@ pub(crate) struct ChainWriter {
     ids: HashSet<Key>,
     fault: Option<String>,
     out: Vec<u8>,
+    pack_buf: Vec<u8>,
 }
 
 pub(crate) type Labels<'f> = dyn Fn() -> Vec<(Arc<str>, NameKey)> + 'f;
@@ -159,7 +199,7 @@ pub(crate) struct Keys<'k> {
 impl ChainWriter {
     pub(crate) fn new(cells: u32, attrs: u32, totals: bool, descriptor: &'static Descriptor, decl: &'static Decl) -> ChainWriter {
         let key = crate::named::naming_of(decl.name).and_then(crate::named::Naming::key).map(column_id);
-        ChainWriter { cells, attrs, totals, descriptor, decl, columns: Vec::new(), key, rows: Vec::new(), ids: HashSet::new(), fault: None, out: Vec::new() }
+        ChainWriter { cells, attrs, totals, descriptor, decl, columns: Vec::new(), key, rows: Vec::new(), ids: HashSet::new(), fault: None, out: Vec::new(), pack_buf: Vec::new() }
     }
 
     fn rekey(&self, hour: &mut Hour<'_>, keys: Option<&Keys<'_>>, born: &[usize]) {
@@ -251,9 +291,13 @@ impl ChainWriter {
             }
         } else {
             if self.fault.is_none() && keys.as_ref().is_some_and(|keys| !keys.changed.is_empty()) {
-                let mut hour = Hour { table: tables.state(self.cells), totals: self.totals, written: HashSet::new(), doomed: Vec::new() };
-                self.rekey(&mut hour, keys.as_ref(), &[]);
-                hour.settle();
+                if !self.totals {
+                    self.rekey_packed(tables, state, keys.as_ref());
+                } else {
+                    let mut hour = Hour { table: tables.state(self.cells), totals: self.totals, written: HashSet::new(), doomed: Vec::new() };
+                    self.rekey(&mut hour, keys.as_ref(), &[]);
+                    hour.settle();
+                }
             }
             return Ok(());
         }
@@ -261,7 +305,126 @@ impl ChainWriter {
         Ok(())
     }
 
+    fn rekey_packed(&mut self, tables: &mut FormTables<'_>, state: &State, keys: Option<&Keys<'_>>) {
+        let (Some(_), Some(keys)) = (self.key, keys) else { return };
+        let shown = state.table.rows();
+        let any_hit = keys.changed.iter().any(|rk| self.ids.contains(&row_id(rk.as_str())));
+        if !any_hit {
+            return;
+        }
+        let table = tables.state(self.cells);
+        let changed: HashSet<&str> = keys.changed.iter().map(RowKey::as_str).collect();
+        for (at, row) in self.rows.iter().enumerate() {
+            if changed.contains(row.key.as_str()) {
+                let name_key = keys.keyed.get(&row.key);
+                pack_row(&mut self.pack_buf, &row.key, name_key, &self.columns, &shown[at].cells);
+                let ordinal = table.born(row.id);
+                table.set(ordinal, PACKED_ROW, FileCell::bytes(&self.pack_buf));
+            }
+        }
+    }
+
+    fn apply_packed(&mut self, tables: &mut FormTables<'_>, state: &State, delta: &Changed, keys: Option<&Keys<'_>>) -> io::Result<()> {
+        let shown = state.table.rows();
+        let mut ids = Vec::with_capacity(delta.inserted.len());
+        for &at in &delta.inserted {
+            let row = shown.get(at).ok_or_else(|| invalid(format!("{}: an inserted row {at} is past the table", self.decl.name)))?;
+            ids.push(row_id(row.key.as_str()));
+        }
+        let table = tables.state(self.cells);
+        let mut doomed = Vec::with_capacity(delta.removed.len());
+        for &at in delta.removed.iter().rev() {
+            if at >= self.rows.len() {
+                return Err(invalid(format!("{}: a removed row {at} is past the rows written", self.decl.name)));
+            }
+            let row = self.rows.remove(at);
+            self.ids.remove(&row.id);
+            doomed.push(row.id);
+        }
+        let mut relabel = false;
+        for (&at, &id) in delta.inserted.iter().zip(&ids) {
+            if at > self.rows.len() {
+                return Err(invalid(format!("{}: an inserted row {at} is past the rows written", self.decl.name)));
+            }
+            if !self.ids.insert(id) {
+                self.shared(&format!("row {}", shown[at].key.as_str()), id);
+                for key in doomed {
+                    if let Some(ordinal) = table.ordinal(key).filter(|&ordinal| table.is_alive(ordinal)) {
+                        table.died(ordinal);
+                    }
+                }
+                return Ok(());
+            }
+            let low = at.checked_sub(1).map_or(0, |before| self.rows[before].rank);
+            let high = self.rows.get(at).map_or(u64::MAX, |after| after.rank);
+            let rank = low + (high - low) / 2;
+            relabel |= rank == low || rank == high;
+            self.rows.insert(at, Row { key: shown[at].key.clone(), id, rank });
+        }
+        if self.rows.len() != shown.len() {
+            return Err(invalid(format!("{}: {} rows written, {} shown", self.decl.name, self.rows.len(), shown.len())));
+        }
+        let mut written = HashSet::with_capacity(delta.inserted.len());
+        if relabel {
+            for (row, rank) in self.rows.iter_mut().zip(spread(shown.len())) {
+                row.rank = rank;
+            }
+            for row in &self.rows {
+                let ordinal = table.born(row.id);
+                table.set(ordinal, PACKED_RANK, FileCell::number(row.rank as i64));
+                written.insert(row.id);
+            }
+        }
+        let mut dirty: Vec<usize> = Vec::with_capacity(delta.inserted.len() + delta.cells.len());
+        for &at in &delta.inserted {
+            let row = &self.rows[at];
+            let ordinal = table.born(row.id);
+            if !relabel {
+                table.set(ordinal, PACKED_RANK, FileCell::number(row.rank as i64));
+            }
+            written.insert(row.id);
+            dirty.push(at);
+        }
+        for &(at, column) in &delta.cells {
+            if self.columns.get(column).is_some_and(Option::is_some) && at < self.rows.len() {
+                dirty.push(at);
+            }
+        }
+        if let (Some(_), Some(keys)) = (self.key, keys)
+            && !keys.changed.is_empty()
+            && keys.changed.iter().any(|rk| self.ids.contains(&row_id(rk.as_str())))
+        {
+            let changed: HashSet<&str> = keys.changed.iter().map(RowKey::as_str).collect();
+            for (at, row) in self.rows.iter().enumerate() {
+                if changed.contains(row.key.as_str()) {
+                    dirty.push(at);
+                }
+            }
+        }
+        dirty.sort_unstable();
+        dirty.dedup();
+        for at in dirty {
+            let row = &self.rows[at];
+            let name_key = self.key.and_then(|_| keys.and_then(|k| k.keyed.get(&row.key)));
+            pack_row(&mut self.pack_buf, &row.key, name_key, &self.columns, &shown[at].cells);
+            let ordinal = table.born(row.id);
+            table.set(ordinal, PACKED_ROW, FileCell::bytes(&self.pack_buf));
+            written.insert(row.id);
+        }
+        for key in doomed {
+            if !written.contains(&key)
+                && let Some(ordinal) = table.ordinal(key).filter(|&ordinal| table.is_alive(ordinal))
+            {
+                table.died(ordinal);
+            }
+        }
+        Ok(())
+    }
+
     fn apply(&mut self, tables: &mut FormTables<'_>, state: &State, delta: &Changed, keys: Option<&Keys<'_>>) -> io::Result<()> {
+        if !self.totals {
+            return self.apply_packed(tables, state, delta, keys);
+        }
         let shown = state.table.rows();
         let mut ids = Vec::with_capacity(delta.inserted.len());
         for &at in &delta.inserted {
@@ -329,6 +492,38 @@ impl ChainWriter {
         let columns = self.column_ids(state);
         let shown = state.table.rows();
         self.write_attrs(tables, state, Some(labels), true, true);
+        if !self.totals {
+            let old_ids: Vec<Key> = self.rows.iter().map(|row| row.id).collect();
+            self.columns = columns;
+            self.ids.clear();
+            let mut rows = Vec::with_capacity(shown.len());
+            for (row, rank) in shown.iter().zip(spread(shown.len())) {
+                let id = row_id(row.key.as_str());
+                if !self.ids.insert(id) {
+                    self.shared(&format!("row {}", row.key.as_str()), id);
+                }
+                rows.push(Row { key: row.key.clone(), id, rank });
+            }
+            self.rows = rows;
+            let table = tables.state(self.cells);
+            for id in old_ids {
+                if (self.fault.is_some() || !self.ids.contains(&id))
+                    && let Some(ordinal) = table.ordinal(id).filter(|&ordinal| table.is_alive(ordinal))
+                {
+                    table.died(ordinal);
+                }
+            }
+            if self.fault.is_none() {
+                for (row, cells) in self.rows.iter().zip(shown) {
+                    let name_key = self.key.and_then(|_| keys.and_then(|k| k.keyed.get(&row.key)));
+                    pack_row(&mut self.pack_buf, &row.key, name_key, &self.columns, &cells.cells);
+                    let ordinal = table.born(row.id);
+                    table.set(ordinal, PACKED_RANK, FileCell::number(row.rank as i64));
+                    table.set(ordinal, PACKED_ROW, FileCell::bytes(&self.pack_buf));
+                }
+            }
+            return Ok(());
+        }
         let mut hour = Hour { table: tables.state(self.cells), totals: self.totals, written: HashSet::new(), doomed: Vec::new() };
         for row in &self.rows {
             hour.kill_row(row, &self.columns, self.key);

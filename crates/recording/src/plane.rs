@@ -265,7 +265,13 @@ impl Plane {
     }
 
     pub(crate) fn touched_since(&self, hour: Hour) -> Option<&[u32]> {
-        self.touched.since.filter(|&(from, to)| from <= hour && hour <= to).map(|_| self.touched.ordinals.as_slice())
+        self.touched
+            .since
+            .filter(|&(from, to)| {
+                let (lo, hi) = if from <= to { (from, to) } else { (to, from) };
+                lo <= hour && hour <= hi
+            })
+            .map(|_| self.touched.ordinals.as_slice())
     }
 
     pub(crate) fn track_events(&mut self, since: Option<(Hour, Hour)>) {
@@ -545,6 +551,186 @@ impl Plane {
         }
     }
 
+    pub fn apply_with_undo(&mut self, changes: &Changes, range: Range<usize>, undo: &mut Undo) {
+        if range.is_empty() {
+            return;
+        }
+        if !undo.valid {
+            self.apply(changes, range);
+            return;
+        }
+        if let Some(top) = changes.ordinals[range.clone()].iter().copied().max() {
+            self.grow(top as usize + 1);
+        }
+        let states = &changes.states[range.clone()];
+        let ordinals = &changes.ordinals[range.clone()];
+        self.touched.note(ordinals);
+        if let Some(held) = self.events.as_mut().filter(|held| held.since.is_some()) {
+            held.changes.extend_range(changes, range.clone());
+        }
+        const MAX_UNDO_HEAP: usize = 8 << 20;
+        const MAX_UNDO_ENTRIES: usize = 1 << 20;
+        let is_var = matches!(changes.words, Words::Var(_));
+        for (at, (&ordinal, &state)) in ordinals.iter().zip(states).enumerate() {
+            let idx = ordinal as usize;
+            let old_state = self.states[idx];
+            if undo.valid {
+                if undo.ordinals.len() >= MAX_UNDO_ENTRIES {
+                    undo.invalidate();
+                } else {
+                    let entry_idx = undo.ordinals.len() as u32;
+                    undo.hours.push(changes.hours[range.start + at]);
+                    undo.ordinals.push(ordinal);
+                    undo.states.push(old_state);
+                    if old_state == MISSING {
+                        undo.reasons.push((entry_idx, self.reason(idx)));
+                    }
+                    if is_var {
+                        let old_bytes = if old_state == VALUE { self.bytes_at(idx) } else { &[] };
+                        if undo.heap.len().saturating_add(old_bytes.len()) > MAX_UNDO_HEAP {
+                            undo.invalidate();
+                        } else {
+                            let start = undo.heap.len() as u64;
+                            undo.heap.extend_from_slice(old_bytes);
+                            undo.words.push_span(Span { at: start, len: old_bytes.len() as u32 });
+                        }
+                    } else {
+                        undo.words.push(self.words.get(idx));
+                    }
+                }
+            }
+            self.states[idx] = state;
+            if state == VALUE {
+                if let Words::Var(from) = &changes.words {
+                    let bytes = changes.heap.get(from[range.start + at].range()).unwrap_or(&[]);
+                    self.set_bytes(idx, bytes);
+                } else {
+                    self.words.set(idx, changes.words.get(range.start + at));
+                }
+            }
+            if state == MISSING {
+                self.set_reason(ordinal, changes.reason(range.start + at));
+            } else if old_state == MISSING {
+                self.clear_reason(ordinal);
+            }
+        }
+    }
+
+    pub fn save_undo(&mut self, undo: &mut Undo, hour: Hour, ordinal: u32) {
+        if !undo.valid {
+            return;
+        }
+        const MAX_UNDO_HEAP: usize = 8 << 20;
+        const MAX_UNDO_ENTRIES: usize = 1 << 20;
+        if undo.ordinals.len() >= MAX_UNDO_ENTRIES {
+            undo.invalidate();
+            return;
+        }
+        let idx = ordinal as usize;
+        let old_state = self.states.get(idx).copied().unwrap_or(ABSENT);
+        let entry_idx = undo.ordinals.len() as u32;
+        undo.hours.push(hour);
+        undo.ordinals.push(ordinal);
+        undo.states.push(old_state);
+        if old_state == MISSING {
+            undo.reasons.push((entry_idx, self.reason(idx)));
+        }
+        if matches!(undo.words, Words::Var(_)) {
+            let old_bytes = if old_state == VALUE && idx < self.states.len() { self.bytes_at(idx) } else { &[] };
+            if undo.heap.len().saturating_add(old_bytes.len()) > MAX_UNDO_HEAP {
+                undo.invalidate();
+            } else {
+                let start = undo.heap.len() as u64;
+                undo.heap.extend_from_slice(old_bytes);
+                undo.words.push_span(Span { at: start, len: old_bytes.len() as u32 });
+            }
+        } else {
+            let word = if idx < self.states.len() { self.words.get(idx) } else { 0 };
+            undo.words.push(word);
+        }
+    }
+
+    pub fn save_undo_numbers(&mut self, undo: &mut Undo, hour: Hour, ordinals: &[u32]) {
+        if !undo.valid {
+            return;
+        }
+        for &ordinal in ordinals {
+            self.save_undo(undo, hour, ordinal);
+            if !undo.valid {
+                return;
+            }
+        }
+    }
+
+    fn revert_one(&mut self, undo: &mut Undo) {
+        let entry_idx = (undo.ordinals.len() - 1) as u32;
+        undo.hours.pop();
+        let ordinal = undo.ordinals.pop().expect("undo non-empty");
+        let old_state = undo.states.pop().expect("undo states aligned");
+        let idx = ordinal as usize;
+        let cur_state = self.states[idx];
+        self.states[idx] = old_state;
+        match &mut undo.words {
+            Words::Var(spans) => {
+                let span = spans.pop().expect("undo spans aligned");
+                if old_state == VALUE {
+                    let range = span.range();
+                    let bytes = undo.heap.get(range).unwrap_or(&[]);
+                    self.set_bytes(idx, bytes);
+                }
+                undo.heap.truncate(span.at as usize);
+            }
+            Words::One(v) => {
+                let word = u64::from(v.pop().expect("undo words aligned"));
+                if old_state == VALUE {
+                    self.words.set(idx, word);
+                }
+            }
+            Words::Two(v) => {
+                let word = u64::from(v.pop().expect("undo words aligned"));
+                if old_state == VALUE {
+                    self.words.set(idx, word);
+                }
+            }
+            Words::Four(v) => {
+                let word = u64::from(v.pop().expect("undo words aligned"));
+                if old_state == VALUE {
+                    self.words.set(idx, word);
+                }
+            }
+            Words::Eight(v) => {
+                let word = v.pop().expect("undo words aligned");
+                if old_state == VALUE {
+                    self.words.set(idx, word);
+                }
+            }
+        }
+        if old_state == MISSING {
+            if undo.reasons.last().is_some_and(|&(at, _)| at == entry_idx) {
+                let (_, reason) = undo.reasons.pop().expect("reason present");
+                self.set_reason(ordinal, reason);
+            }
+        } else if cur_state == MISSING {
+            self.clear_reason(ordinal);
+        }
+        self.touched.note(&[ordinal]);
+    }
+
+    pub fn revert(&mut self, undo: &mut Undo, target: usize) {
+        while undo.ordinals.len() > target {
+            self.revert_one(undo);
+        }
+    }
+
+    pub fn revert_to_hour(&mut self, undo: &mut Undo, target: Hour) -> usize {
+        let mut undone = 0;
+        while undo.hours.last().is_some_and(|&hour| hour > target) {
+            self.revert_one(undo);
+            undone += 1;
+        }
+        undone
+    }
+
     pub fn cell(&self, ordinal: usize) -> Cell<'_> {
         match self.state(ordinal) {
             VALUE => Cell::Value(self.scalar(ordinal)),
@@ -632,6 +818,68 @@ pub fn scalar<'a>(kind: Kind, word: u64, bytes: impl FnOnce() -> &'a [u8]) -> Sc
         Kind::OptionalI64 => Scalar::Int(word as i64),
         Kind::OptionalU64 => Scalar::Uint(word),
         Kind::Bytes | Kind::U32List | Kind::U64List | Kind::Opaque => Scalar::Bytes(Cow::Borrowed(bytes())),
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Undo {
+    hours: Vec<Hour>,
+    ordinals: Vec<u32>,
+    states: Vec<u8>,
+    words: Words,
+    heap: Vec<u8>,
+    reasons: Vec<(u32, u32)>,
+    pub valid: bool,
+}
+
+impl Undo {
+    pub fn new(kind: Kind) -> Self {
+        Self { hours: Vec::new(), ordinals: Vec::new(), states: Vec::new(), words: Words::new(width(kind)), heap: Vec::new(), reasons: Vec::new(), valid: true }
+    }
+
+    pub fn clear(&mut self) {
+        self.hours.clear();
+        self.ordinals.clear();
+        self.states.clear();
+        self.words = Words::new(match &self.words {
+            Words::One(_) => Width::One,
+            Words::Two(_) => Width::Two,
+            Words::Four(_) => Width::Four,
+            Words::Eight(_) => Width::Eight,
+            Words::Var(_) => Width::Var,
+        });
+        self.heap.clear();
+        self.reasons.clear();
+        self.valid = true;
+    }
+
+    pub fn invalidate(&mut self) {
+        self.hours = Vec::new();
+        self.ordinals = Vec::new();
+        self.states = Vec::new();
+        self.words = Words::new(match &self.words {
+            Words::One(_) => Width::One,
+            Words::Two(_) => Width::Two,
+            Words::Four(_) => Width::Four,
+            Words::Eight(_) => Width::Eight,
+            Words::Var(_) => Width::Var,
+        });
+        self.heap = Vec::new();
+        self.reasons = Vec::new();
+        self.valid = false;
+    }
+
+    pub fn held(&self) -> usize {
+        self.hours.capacity() * std::mem::size_of::<Hour>()
+            + self.ordinals.capacity() * 4
+            + self.states.capacity()
+            + self.words.bytes()
+            + self.heap.capacity()
+            + self.reasons.capacity() * 8
+    }
+
+    pub fn len(&self) -> usize {
+        self.ordinals.len()
     }
 }
 

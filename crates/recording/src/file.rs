@@ -8,7 +8,7 @@ use recording_format::ids::year_of;
 use recording_format::{Birth, ColumnKind, FACT_TABLE, FormDecl, FormKind, LogBlockEntry, RecordingFile, RunDir, Shape, TableDir};
 
 use crate::facts::{FactPack, Pack};
-use crate::plane::{ABSENT, Changes, MISSING, Plane, UNRECORDED, VALUE, Words};
+use crate::plane::{ABSENT, Changes, MISSING, Plane, UNRECORDED, Undo, VALUE, Words};
 use crate::source::{
     Amendment, Chunks, Cursor, Epoch, EpochEntry, Lexicon, LogRows, Mark, Marks, Parent, RunInfo, Segment, Source, TableInfo, YearPage, capture_of, kind_of,
 };
@@ -430,6 +430,31 @@ impl recording_format::EpochSink for Sink {
 struct PlaneSink<'a> {
     convert: &'a Convert,
     plane: &'a mut Plane,
+    undo: Option<&'a mut Undo>,
+}
+
+struct SkipSnapshot;
+
+impl recording_format::EpochSink for SkipSnapshot {
+    fn begin(&mut self, _kind: ColumnKind, _first: Hour, _through: Hour, _keys: usize, _changes: usize) -> Result<(), recording_format::Refused> {
+        Ok(())
+    }
+
+    fn snapshot(&mut self, _ordinal: u32, _cell: recording_format::Cell<'_>) -> Result<(), recording_format::Refused> {
+        Ok(())
+    }
+
+    fn part(&mut self, _after: Hour, _through: Hour, _changes: usize) -> Result<(), recording_format::Refused> {
+        Ok(())
+    }
+
+    fn change(&mut self, _hour: Hour, _ordinal: u32, _cell: recording_format::Cell<'_>) -> Result<(), recording_format::Refused> {
+        Ok(())
+    }
+
+    fn end(&mut self, _last: Hour) -> Result<(), recording_format::Refused> {
+        Ok(())
+    }
 }
 
 impl recording_format::EpochSink for PlaneSink<'_> {
@@ -449,6 +474,9 @@ impl recording_format::EpochSink for PlaneSink<'_> {
 
     fn change(&mut self, hour: Hour, ordinal: u32, cell: recording_format::Cell<'_>) -> Result<(), recording_format::Refused> {
         let at = ordinal as usize;
+        if let Some(undo) = self.undo.as_deref_mut() {
+            self.plane.save_undo(undo, hour, ordinal);
+        }
         match self.convert.read(cell).map_err(format_damage)? {
             Read::Number(word) => {
                 self.plane.put_word(at, word);
@@ -487,7 +515,7 @@ impl recording_format::EpochSink for PlaneSink<'_> {
 
     fn number_run(&mut self, groups: &[(Hour, usize)], ordinals: &[u32], states: &[u8], values: &[i64]) -> Result<(), recording_format::Refused> {
         match groups {
-            [(hour, _), ..] if self.convert.bulk(&self.plane.words) && !self.plane.recording_events() => self.numbers(*hour, ordinals, states, values),
+            [(hour, _), ..] if self.convert.bulk(&self.plane.words) && !self.plane.recording_events() && self.undo.is_none() => self.numbers(*hour, ordinals, states, values),
             _ => {
                 let mut at = 0;
                 for &(hour, held) in groups {
@@ -501,6 +529,9 @@ impl recording_format::EpochSink for PlaneSink<'_> {
 
     fn numbers(&mut self, hour: Hour, ordinals: &[u32], states: &[u8], values: &[i64]) -> Result<(), recording_format::Refused> {
         if self.convert.bulk(&self.plane.words) {
+            if let Some(undo) = self.undo.as_deref_mut() {
+                self.plane.save_undo_numbers(undo, hour, ordinals);
+            }
             match optional(self.convert.kind) {
                 true => {
                     self.plane.put_numbers(ordinals, states, values, optional_word, optional_missing);
@@ -608,14 +639,14 @@ impl Cursor for FileCursor {
     }
 
     fn restart(&mut self, plane: &mut Plane) -> io::Result<()> {
-        let mut sink = PlaneSink { convert: &self.convert, plane };
+        let mut sink = PlaneSink { convert: &self.convert, plane, undo: None };
         self.cursor.restart(&mut sink).map_err(|error| damaged_epoch(error, &self.title, self.cursor.first()))
     }
 
-    fn advance(&mut self, plane: &mut Plane, hour: Hour) -> io::Result<()> {
+    fn advance(&mut self, plane: &mut Plane, undo: Option<&mut Undo>, hour: Hour) -> io::Result<()> {
         #[cfg(test)]
         let before = self.cursor.decoded();
-        let mut sink = PlaneSink { convert: &self.convert, plane };
+        let mut sink = PlaneSink { convert: &self.convert, plane, undo };
         let advanced = self.cursor.advance(hour, &mut sink).map_err(|error| damaged_epoch(error, &self.title, self.cursor.first()));
         #[cfg(test)]
         crate::counts::decoded(self.cursor.decoded() - before);
@@ -689,7 +720,7 @@ impl Source for File {
         Ok(sink.held)
     }
 
-    fn cursor(&self, run: RunId, column: ColumnId, entry: &EpochEntry, plane: &mut Plane, reuse: Option<Box<dyn Cursor>>) -> io::Result<Box<dyn Cursor>> {
+    fn cursor(&self, run: RunId, column: ColumnId, entry: &EpochEntry, plane: &mut Plane, reuse: Option<Box<dyn Cursor>>, skip_snapshot: bool) -> io::Result<Box<dyn Cursor>> {
         let info = self.info(run, column.table)?;
         let kind = info.kind(column.field).ok_or_else(|| io::Error::other(format!("{:?} has no column {:?}", column.table, column.field)))?;
         let run_first = self.dir(run)?.start.first;
@@ -701,8 +732,12 @@ impl Source for File {
         held.convert = convert;
         held.title = Arc::clone(&info.title);
         let FileCursor { cursor, convert, .. } = &mut *held;
-        let mut sink = PlaneSink { convert, plane };
-        self.file.reopen(entry, cursor, &mut sink).map_err(|error| damaged_epoch(error, &info.title, entry.first))?;
+        if skip_snapshot {
+            self.file.reopen(entry, cursor, &mut SkipSnapshot).map_err(|error| damaged_epoch(error, &info.title, entry.first))?;
+        } else {
+            let mut sink = PlaneSink { convert, plane, undo: None };
+            self.file.reopen(entry, cursor, &mut sink).map_err(|error| damaged_epoch(error, &info.title, entry.first))?;
+        }
         Ok(held)
     }
 
@@ -772,6 +807,12 @@ impl Source for File {
             Bound::Inside(at) => decoded.iter().find(|rows| rows.first_row == held.log_blocks[at].first_row).map_or(held.log_blocks[at].first_row, |rows| bound_in(rows, if through { *hours.end() } else { *hours.start() }, through)),
         });
         Ok(low..high.max(low))
+    }
+
+    fn has_amendments(&self, run: RunId, table: TableId, hours: RangeInclusive<Hour>) -> io::Result<bool> {
+        let dir = self.dir(run)?;
+        let Some(held) = dir.table(table) else { return Ok(false) };
+        Ok(held.amendments.iter().any(|entry| entry.first <= *hours.end() && entry.last >= *hours.start()))
     }
 
     fn marks(&self, run: RunId) -> io::Result<Option<Marks>> {

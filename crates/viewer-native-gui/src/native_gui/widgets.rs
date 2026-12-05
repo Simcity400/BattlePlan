@@ -677,7 +677,7 @@ pub fn list_box_rows_as(
     };
     let at = list_box_place(element, list, smooth, bindings.viewport)
         .map_err(|refusal| vec![refusal])?;
-    let mut walk = Walk::new(resources, bindings);
+    let walk = Walk::new(resources, bindings);
     let mut bar = match walk.list_scrollbar(element, list, smooth) {
         Ok(bar) => bar,
         Err(refusal) => return Err(vec![refusal]),

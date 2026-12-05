@@ -19,13 +19,13 @@ pub const STEADY: usize = BUFFERS;
 
 pub const AHEAD: usize = 1;
 
-pub const MAX_LIVE_FRAMES: usize = 8;
+pub const MAX_LIVE_FRAMES: usize = 24;
 
-pub const MAX_LIVE_BYTES: u64 = 1536 * 1024 * 1024;
+pub const MAX_LIVE_BYTES: u64 = 2560 * 1024 * 1024;
 
-const SURPLUS_CAP: usize = STEADY + 2;
+const SURPLUS_CAP: usize = STEADY + 6;
 
-const SURPLUS_STREAK: u32 = 48;
+const SURPLUS_STREAK: u32 = 720;
 
 const STEADY_IDLE_STREAK: u32 = 4;
 
@@ -585,7 +585,7 @@ impl FramePool {
             self.surplus_streak.store(0, Ordering::Relaxed);
             return false;
         }
-        if self.len() >= STEADY || live > SURPLUS_CAP || self.live_bytes() > MAX_LIVE_BYTES {
+        if live > SURPLUS_CAP || self.live_bytes() > MAX_LIVE_BYTES {
             self.surplus_streak.store(0, Ordering::Relaxed);
             return true;
         }

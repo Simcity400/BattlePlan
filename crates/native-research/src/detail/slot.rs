@@ -1354,6 +1354,10 @@ impl Fold for SlotDetails {
     fn shown(&self) -> &State {
         self.shown.shown()
     }
+
+    fn state(&self) -> std::sync::Arc<State> {
+        self.shown.state()
+    }
 }
 
 fn text_state(cell: &Cell, fallback: &str) -> TextState {

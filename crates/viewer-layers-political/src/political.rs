@@ -1327,7 +1327,18 @@ impl Layer for Political {
         for changes in step.tables() {
             let restated = changes.status().is_some_and(|(status, _)| self.statuses.insert(changes.table(), status) != Some(status));
             let left = changes.status_left().or_else(|| restated.then(|| step.first()));
-            if let Some(hour) = left.filter(|_| matches!(TableId::ALL[changes.table()], TableId::Provinces | TableId::Countries | TableId::CountryLinks)) {
+            if let Some(hour) = left.filter(|_| {
+                matches!(
+                    TableId::ALL[changes.table()],
+                    TableId::Provinces
+                        | TableId::Countries
+                        | TableId::CountryLinks
+                        | TableId::Subjects
+                        | TableId::Autonomy
+                        | TableId::StateFlags
+                        | TableId::CountryAppearance
+                )
+            }) {
                 self.undated(hour);
             }
             let touched = |changes: &Changes, wanted: &[usize]| {
@@ -1979,6 +1990,14 @@ impl Political {
             return;
         }
         let hours = step.hours_of(table.index());
+        if hours.is_empty()
+            && step.last() > step.first()
+            && matches!(table, TableId::Subjects | TableId::Autonomy | TableId::CountryLinks | TableId::StateFlags | TableId::CountryAppearance)
+            && (!changes.deleted().is_empty() || !changes.inserted().is_empty() || changes.columns().iter().any(|written| !written.is_empty()))
+        {
+            self.undated(step.first());
+            return;
+        }
         match table {
             TableId::Subjects | TableId::Autonomy | TableId::CountryLinks => {
                 self.recoloured_at = self.recoloured_at.max(hours.iter().filter_map(Changes::head).max());
@@ -2176,10 +2195,20 @@ impl Political {
 
     fn read_hours(&mut self, step: &Step, changes: &Changes, mirror: &Mirror, columns: Columns) {
         let hours = step.hours_of(TableId::Provinces.index());
-        if hours.is_empty() || self.not_recorded.is_some() {
+        if self.not_recorded.is_some() {
             return;
         }
         let read = [columns.province_state.column, columns.province_owner.column, columns.province_controller.column];
+        if hours.is_empty() {
+            if step.last() > step.first()
+                && (!changes.deleted().is_empty()
+                    || !changes.inserted().is_empty()
+                    || changes.columns().iter().any(|written| !written.is_empty() && read.contains(&written.column())))
+            {
+                self.undated(step.first());
+            }
+            return;
+        }
         let lived: BTreeSet<u32> = changes.deleted().keys().unwrap_or_default().iter().chain(changes.inserted().keys().unwrap_or_default()).map(|&key| key as u32).collect();
         let mut written: Vec<(u32, usize, Option<u32>)> = Vec::new();
         for set in hours {

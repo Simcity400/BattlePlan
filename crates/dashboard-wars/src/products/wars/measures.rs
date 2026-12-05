@@ -82,6 +82,7 @@ fn parts(row: &WarContributionCountry, key: WarMeasureKey) -> (i64, i64) {
     (number(value), unknown)
 }
 
+#[cfg(test)]
 pub(crate) use game_model::war_overview::permyriad;
 
 fn side(tags: &[String], scores: &HashMap<&str, &WarContributionCountry>, key: WarMeasureKey, war_total: Option<i128>) -> WarMeasureSide {

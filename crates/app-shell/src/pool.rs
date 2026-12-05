@@ -42,8 +42,6 @@ pub fn touched_on_frame() -> u64 {
     ON_FRAME.load(Ordering::Relaxed)
 }
 
-type Task<D> = Box<dyn FnOnce() -> D + Send>;
-
 pub const PANICKED: &str = "a background job failed unexpectedly";
 pub const INJECTED: &str = "the script made this job fail";
 
@@ -54,16 +52,22 @@ pub fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
 
 pub struct Pool<D: Send + 'static> {
     jobs: Option<Sender<Task<D>>>,
-    done: Receiver<D>,
+    finished: Sender<Option<D>>,
+    done: Receiver<Option<D>>,
     threads: Vec<JoinHandle<()>>,
-    sent: u64,
+    sent: Arc<AtomicU64>,
+    active_lanes: Arc<AtomicU64>,
     received: u64,
     failing: u32,
     doing: Arc<Mutex<Vec<(u64, String)>>>,
     cpu: Arc<[AtomicU64]>,
     waiter: platform::wait::Waiter,
+    ringer: platform::wait::Ringer,
+    wake: Arc<dyn Fn() + Send + Sync>,
     clock: platform::wait::Monotonic,
 }
+
+type Task<D> = Box<dyn FnOnce() -> Option<D> + Send>;
 
 pub const BACKGROUND: &str = "a background job";
 
@@ -78,28 +82,34 @@ impl<D: Send + 'static> Pool<D> {
         for at in 0..threads.max(1) {
             let (queue, finished, wake, cpu, ringer) = (Arc::clone(&queue), finished.clone(), Arc::clone(&wake), Arc::clone(&cpu), ringer.clone());
             spawned.push(std::thread::Builder::new().name(format!("battleplan work {at}")).spawn(move || {
+                let mut trimmed = std::time::Instant::now();
                 loop {
                     let waiting = queue.lock().unwrap_or_else(PoisonError::into_inner).try_recv();
                     let task = match waiting {
                         Ok(task) => task,
                         Err(mpsc::TryRecvError::Disconnected) => return,
                         Err(mpsc::TryRecvError::Empty) => {
-                            engine_heap::return_freed();
+                            if trimmed.elapsed() >= std::time::Duration::from_secs(5) {
+                                engine_heap::return_freed();
+                                trimmed = std::time::Instant::now();
+                            }
                             let Ok(task) = queue.lock().unwrap_or_else(PoisonError::into_inner).recv() else { return };
                             task
                         }
                     };
                     let done = task();
                     cpu[at].store(platform::meter::thread_cpu_ns(), Ordering::Relaxed);
-                    if finished.send(done).is_err() {
-                        return;
+                    if let Some(done) = done {
+                        if finished.send(Some(done)).is_err() {
+                            return;
+                        }
+                        ringer.ring();
+                        wake();
                     }
-                    ringer.ring();
-                    wake();
                 }
             })?);
         }
-        Ok(Self { jobs: Some(jobs), done, threads: spawned, sent: 0, received: 0, failing: 0, doing: Arc::default(), cpu, waiter, clock: platform::wait::Monotonic::new() })
+        Ok(Self { jobs: Some(jobs), finished, done, threads: spawned, sent: Arc::new(AtomicU64::new(0)), active_lanes: Arc::new(AtomicU64::new(0)), received: 0, failing: 0, doing: Arc::default(), cpu, waiter, ringer, wake, clock: platform::wait::Monotonic::new() })
     }
 
     pub fn run(&mut self, task: impl FnOnce() -> D + Send + 'static, failed: impl FnOnce(String) -> D + Send + 'static) {
@@ -109,7 +119,7 @@ impl<D: Send + 'static> Pool<D> {
     pub fn run_named(&mut self, name: String, task: impl FnOnce() -> D + Send + 'static, failed: impl FnOnce(String) -> D + Send + 'static) {
         let injected = self.failing > 0;
         self.failing = self.failing.saturating_sub(1);
-        let (doing, id) = (Arc::clone(&self.doing), self.sent);
+        let (doing, id) = (Arc::clone(&self.doing), self.sent.load(Ordering::Relaxed));
         self.doing.lock().unwrap_or_else(PoisonError::into_inner).push((id, name));
         let guarded = move || {
             let done = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || if injected { Err(INJECTED.to_owned()) } else { Ok(task()) })) {
@@ -118,13 +128,45 @@ impl<D: Send + 'static> Pool<D> {
                 Err(payload) => failed(panic_text(payload.as_ref())),
             };
             doing.lock().unwrap_or_else(PoisonError::into_inner).retain(|(running, _)| *running != id);
-            done
+            Some(done)
         };
         if let Some(jobs) = &self.jobs
             && jobs.send(Box::new(guarded)).is_ok()
         {
-            self.sent += 1;
+            self.sent.fetch_add(1, Ordering::Relaxed);
         } else {
+            self.doing.lock().unwrap_or_else(PoisonError::into_inner).retain(|(queued, _)| *queued != id);
+        }
+    }
+
+    pub fn run_each(&mut self, name: String, task: impl FnOnce(&mut dyn FnMut(D)) + Send + 'static) {
+        let (doing, id) = (Arc::clone(&self.doing), self.sent.load(Ordering::Relaxed) ^ (1 << 63));
+        self.doing.lock().unwrap_or_else(PoisonError::into_inner).push((id, name));
+        let (finished, ringer, wake, sent, active) = (self.finished.clone(), self.ringer.clone(), Arc::clone(&self.wake), Arc::clone(&self.sent), Arc::clone(&self.active_lanes));
+        active.fetch_add(1, Ordering::Relaxed);
+        let guarded = move || {
+            let mut emit = |done: D| {
+                sent.fetch_add(1, Ordering::Release);
+                if finished.send(Some(done)).is_ok() {
+                    ringer.ring();
+                    wake();
+                } else {
+                    sent.fetch_sub(1, Ordering::Release);
+                }
+            };
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || task(&mut emit)));
+            doing.lock().unwrap_or_else(PoisonError::into_inner).retain(|(running, _)| *running != id);
+            active.fetch_sub(1, Ordering::AcqRel);
+            let _ = finished.send(None);
+            ringer.ring();
+            wake();
+            None
+        };
+        if let Some(jobs) = &self.jobs
+            && jobs.send(Box::new(guarded)).is_ok()
+        {
+        } else {
+            self.active_lanes.fetch_sub(1, Ordering::Relaxed);
             self.doing.lock().unwrap_or_else(PoisonError::into_inner).retain(|(queued, _)| *queued != id);
         }
     }
@@ -134,7 +176,7 @@ impl<D: Send + 'static> Pool<D> {
     }
 
     pub fn finished(&mut self) -> Vec<D> {
-        let out: Vec<D> = self.done.try_iter().collect();
+        let out: Vec<D> = self.done.try_iter().flatten().collect();
         self.received += out.len() as u64;
         out
     }
@@ -148,7 +190,9 @@ impl<D: Send + 'static> Pool<D> {
     }
 
     pub fn in_flight(&self) -> u64 {
-        self.sent - self.received
+        let active = self.active_lanes.load(Ordering::Acquire);
+        let sent = self.sent.load(Ordering::Acquire);
+        sent.saturating_sub(self.received) + active
     }
 
     pub fn doing(&self) -> Vec<String> {
@@ -157,16 +201,51 @@ impl<D: Send + 'static> Pool<D> {
 
     pub fn wait_until(&mut self, deadline: std::time::Instant) -> Option<D> {
         let done = &self.done;
-        let one = platform::wait::until(self.clock.at(deadline), &self.clock, &mut self.waiter, || done.try_recv().ok());
-        self.received += u64::from(one.is_some());
-        one
+        let active = &self.active_lanes;
+        let sent = &self.sent;
+        let received = self.received;
+        let one = platform::wait::until(self.clock.at(deadline), &self.clock, &mut self.waiter, || loop {
+            match done.try_recv() {
+                Ok(Some(item)) => return Some(Some(item)),
+                Ok(None) => continue,
+                Err(_) => {
+                    let live = active.load(Ordering::Acquire);
+                    let total = sent.load(Ordering::Acquire);
+                    return (live == 0 && total <= received).then_some(None);
+                }
+            }
+        });
+        let item = one.flatten();
+        self.received += u64::from(item.is_some());
+        item
     }
 
     pub fn wait_one(&mut self) -> Option<D> {
         off_frame();
-        let one = self.done.recv().ok();
-        self.received += u64::from(one.is_some());
-        one
+        loop {
+            if let Ok(item) = self.done.try_recv() {
+                if let Some(done) = item {
+                    self.received += 1;
+                    return Some(done);
+                }
+                continue;
+            }
+            if self.in_flight() == 0 {
+                return None;
+            }
+            match self.done.recv() {
+                Ok(Some(done)) => {
+                    self.received += 1;
+                    return Some(done);
+                }
+                Ok(None) => {
+                    if self.in_flight() == 0 {
+                        return None;
+                    }
+                }
+                Err(_) => return None,
+            }
+        }
     }
 }
 
