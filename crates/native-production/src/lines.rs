@@ -5,11 +5,12 @@ use dataset::definitions::Definitions;
 use dataset::designs::{self, Designs};
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Hour, Input, Seed, Stored};
 use dataset::rows::{Population, reason};
-use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape, Shown, State};
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
 use replay_data::rows::TableId;
 use widget_core::model::{Cell, Column, RowKey};
 use widget_core::{Bound, Fixed, Format, TextValue, Value};
 
+use crate::designs::{DESIGN_ART, DESIGN_NAME, EQUIPMENT, equipment_type};
 use crate::organisations::{OrgColumns, lookup_organisation, stirred};
 
 pub const ACTIVE: ColumnSpec = ColumnSpec::new("active", CellKind::Value, "Factories assigned to this production line (ProductionLines.active_factories)").label("Factories");
@@ -23,11 +24,11 @@ pub const COST: ColumnSpec = ColumnSpec::new("cost", CellKind::Value, "Industria
 pub const MIO: ColumnSpec = ColumnSpec::new("mio", CellKind::Text, "Assigned military industrial organisation name, or not applicable when none is assigned").label("MIO");
 pub const MIO_ART: ColumnSpec = ColumnSpec::new("mio-art", CellKind::Art, "Assigned military industrial organisation sprite handle").label("MIO Icon");
 
-const COLUMNS: [ColumnSpec; 12] = [NAME, ART, ACTIVE, MAX, REQUESTED, EFFICIENCY, OUTPUT, PRODUCED, PRIORITY, COST, MIO, MIO_ART];
+const COLUMNS: [ColumnSpec; 13] = [DESIGN_NAME, DESIGN_ART, EQUIPMENT, ACTIVE, MAX, REQUESTED, EFFICIENCY, OUTPUT, PRODUCED, PRIORITY, COST, MIO, MIO_ART];
 
 pub static LINES: Descriptor = Descriptor {
     name: "production.lines",
-    version: 1,
+    version: 2,
     title: "Production lines",
     shape: Shape::Table,
     key: "Owner tag, holder slot and line handle (TAG#slot/handle); one row for every production line running for a country at the hour",
@@ -35,10 +36,11 @@ pub static LINES: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused, naming the table, while who holds each tag, CountryLinks or ProductionLines is not complete. A line whose country has no recorded link or held tag is left out and counted in the population refusal. When ProductionLineOutput is incomplete, has no active rows for a line, or marks a row inexact, Produced is not recorded with that reason; when a line was not observed since creation, Produced is marked partial with the start date. Weekly output is not recorded when IC cost is not positive. Design and organisation names come from dataset::designs, IndustrialOrganisations, LexicalTokens and the recording's localisation",
+    missing: "The hour is refused, naming the table, while who holds each tag, CountryLinks or ProductionLines is not complete. A line whose country has no recorded link or held tag is left out and counted in the population refusal. When ProductionLineOutput is incomplete, has no active rows for a line, or marks a row inexact, Produced is not recorded with that reason; when a line was not observed since creation, Produced is marked partial with the start date. Weekly output is not recorded when IC cost is not positive. Design names, icons and equipment types come from dataset::designs, LexicalTokens and the recording's localisation, as production.designs reads them; organisation names from IndustrialOrganisations",
 };
 
 const FIRST: usize = HOLDER_TABLES.len();
+const DEFINITIONS: usize = FIRST;
 const LEXICAL: usize = FIRST + 1;
 const LINKS: usize = FIRST + 3;
 const PROD_LINES: usize = FIRST + designs::INPUTS.len();
@@ -151,6 +153,7 @@ struct LineColumns {
     out_exact: usize,
     link: usize,
     literal: usize,
+    equipment: usize,
 }
 
 impl LineColumns {
@@ -174,6 +177,7 @@ impl LineColumns {
             out_exact: c(TableId::ProductionLineOutput, "exact"),
             link: c(TableId::CountryLinks, "canonical_slot"),
             literal: c(TableId::LexicalTokens, "literal"),
+            equipment: c(TableId::VariantDefinitions, "equipment_token"),
         }
     }
 }
@@ -211,7 +215,7 @@ impl ProductionLines {
 
     fn rebuild(&mut self, at: &Hour<'_>) {
         let holders = at.holders();
-        let (lines, output, orgs, links, lexical) = (at.input(PROD_LINES), at.input(LINE_OUTPUT), at.input(ORGS), at.input(LINKS), at.input(LEXICAL));
+        let (lines, output, orgs, links, lexical, definitions) = (at.input(PROD_LINES), at.input(LINE_OUTPUT), at.input(ORGS), at.input(LINKS), at.input(LEXICAL), at.input(DEFINITIONS));
         let output_refusal = (!output.complete()).then(|| format!("Units made are not recorded at this hour: {}", output.refusal(TableId::ProductionLineOutput)));
         let mut by_line: BTreeMap<u64, OutputSummary> = BTreeMap::new();
         if output_refusal.is_none() {
@@ -246,6 +250,8 @@ impl ProductionLines {
             };
             let variant = lines.number(self.cols.variant, slot_row).unwrap_or(0) as u64;
             let design = self.designs.design(at, holders, variant);
+            let token_id = definitions.find(u128::from(variant)).and_then(|slot| definitions.number(self.cols.equipment, slot)).unwrap_or(0) as u32;
+            let equipment = equipment_type(&self.names, &lexical, self.cols.literal, token_id);
             let active = lines.number(self.cols.active, slot_row).map_or_else(|| Value::NotRecorded(reason(ACTIVE_MISSING)), |v| Value::known(Fixed::from(v)));
             let max = lines.number(self.cols.max, slot_row).map_or_else(|| Value::NotRecorded(reason(MAX_MISSING)), |v| Value::known(Fixed::from(v)));
             let requested = lines.number(self.cols.requested, slot_row).map_or_else(|| Value::NotRecorded(reason(REQUESTED_MISSING)), |v| Value::known(Fixed::from(v)));
@@ -311,6 +317,7 @@ impl ProductionLines {
             let cells = vec![
                 design.name_cell(),
                 design.art_cell(),
+                Cell::Text(equipment),
                 Cell::Value(active),
                 Cell::Value(max),
                 Cell::Value(requested),
@@ -350,7 +357,7 @@ impl Fold for ProductionLines {
                 return self.refuse(&why);
             }
         }
-        let moved = [PROD_LINES, LINE_OUTPUT, ORGS, LEXICAL, LINKS].iter().any(|&i| stirred(&at.input(i)));
+        let moved = [PROD_LINES, LINE_OUTPUT, ORGS, LEXICAL, LINKS, DEFINITIONS].iter().any(|&i| stirred(&at.input(i)));
         if !(self.refused || at.fresh || held || changed.all || !changed.variants.is_empty() || moved) {
             return;
         }

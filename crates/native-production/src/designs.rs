@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use dataset::designs::{self, Designs};
-use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Hour, Input, Seed, Stored};
+use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, reason};
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape, Shown, State};
 use replay_data::rows::TableId;
@@ -11,11 +11,13 @@ use widget_core::TextValue;
 
 use crate::organisations::{known_text, spell_token, stirred};
 
+pub const DESIGN_NAME: ColumnSpec = ColumnSpec::new(NAME.key, CellKind::Text, "The design's name at the hour, from the recording's own design definitions and localisation, or not recorded naming why");
+pub const DESIGN_ART: ColumnSpec = ColumnSpec::new(ART.key, CellKind::Art, "The design's icon as the game picks it at the hour: the recorded icon, else the equipment's fallback sprites and graphics pools; a named placeholder when no picture matches");
 pub const EQUIPMENT: ColumnSpec = ColumnSpec::new("equipment", CellKind::Text, "The design's underlying equipment type name from LexicalTokens and recorded localisation").label("Equipment");
 pub const CURRENT: &str = "Current";
 pub const STATE: ColumnSpec = ColumnSpec::new("state", CellKind::Text, "Whether the design is Current or Obsolete at this hour (VariantDefinitions.obsolete)").label("State");
 
-const COLUMNS: [ColumnSpec; 4] = [NAME, ART, EQUIPMENT, STATE];
+const COLUMNS: [ColumnSpec; 4] = [DESIGN_NAME, DESIGN_ART, EQUIPMENT, STATE];
 
 pub static DESIGNS: Descriptor = Descriptor {
     name: "production.designs",
@@ -66,6 +68,17 @@ pub static DATASET: Dataset = Dataset {
 
 const TYPE_MISSING: &str = "Equipment type not recorded";
 const UNPLACED: &str = "Some equipment designs could not be placed on a country because no tag holds their creator at this hour";
+
+pub(crate) fn equipment_type(names: &Names, lexical: &In<'_>, literal_col: usize, token_id: u32) -> TextValue {
+    if token_id == 0 {
+        return TextValue::NotRecorded(reason(TYPE_MISSING));
+    }
+    match spell_token(lexical, literal_col, token_id) {
+        Ok(Some(spelled)) => names.text(&spelled),
+        Ok(None) => TextValue::NotRecorded(reason(&format!("Lexical tokens lack equipment type token {token_id}"))),
+        Err(why) => TextValue::NotRecorded(reason(&why)),
+    }
+}
 
 fn table_columns() -> Vec<Column> {
     COLUMNS.iter().map(|spec| Column::new(spec.key, spec.label)).collect()
@@ -127,15 +140,7 @@ impl EquipmentDesigns {
             };
             let design = self.designs.design(at, holders, variant);
             let token_id = definitions.number(self.equipment_col, slot_row).unwrap_or(0) as u32;
-            let equipment = if token_id == 0 {
-                TextValue::NotRecorded(reason(TYPE_MISSING))
-            } else {
-                match spell_token(&lexical, self.literal_col, token_id) {
-                    Ok(Some(spelled)) => self.names.text(&spelled),
-                    Ok(None) => TextValue::NotRecorded(reason(&format!("Lexical tokens lack equipment type token {token_id}"))),
-                    Err(why) => TextValue::NotRecorded(reason(&why)),
-                }
-            };
+            let equipment = equipment_type(&self.names, &lexical, self.literal_col, token_id);
             let obsolete = extra.find(key).and_then(|s| extra.number(self.obsolete_col, s)).is_some_and(|v| v != 0);
             let state = known_text(if obsolete { "Obsolete" } else { CURRENT });
             let row_key = RowKey::new(format!("{}/{variant}", country.key.as_str()));
