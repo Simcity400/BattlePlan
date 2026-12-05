@@ -1252,9 +1252,10 @@ fn presentation_sets_custom_title_measure_country_chip_and_zoom_without_dropping
     let presentation = crate::Presentation {
         title: Some("Frontline Force".into()),
         icon: None,
-        country: Some(CountryChip { label: "Following".into(), art: None }),
+        country: Some(CountryChip { label: "Following".into(), art: None, count: None }),
         views: Some(ViewSwitch { label: "Frontline Force view".into(), choices: vec!["Race".into(), "Lines".into()], current: 0 }),
         measure: None,
+        window: None,
         zoom: 150,
         editing: true,
         time_static: false,
@@ -1526,7 +1527,7 @@ fn a_date_range_binds_an_instant_view_to_its_last_hour_clamped_to_the_recording_
 fn every_catalogued_view_draws_a_one_line_header_of_one_height_with_one_title_box() {
     let kit = Kit::new();
     let cx = kit.cx();
-    let chip = widget_core::CountryChip { label: "Arvenia · Pinned".into(), art: None };
+    let chip = widget_core::CountryChip { label: "Arvenia · Pinned".into(), art: None, count: None };
     let mut drawn: std::collections::BTreeMap<(u32, Vec<u32>), Vec<String>> = std::collections::BTreeMap::new();
     for view in ::catalogue::views() {
         for country in [None, Some(chip.clone())] {

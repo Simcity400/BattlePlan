@@ -209,6 +209,7 @@ pub fn frame(shape: Shape, playing: bool) -> FrameContent {
         editing: false,
         measure: None,
         busy: false,
+        window: None,
     }
 }
 

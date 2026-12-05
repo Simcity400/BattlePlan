@@ -259,6 +259,7 @@ pub fn frame(kind: MeterKind, playing: bool) -> FrameContent {
         editing: false,
         measure: None,
         busy: false,
+        window: None,
     }
 }
 

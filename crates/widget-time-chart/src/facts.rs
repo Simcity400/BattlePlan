@@ -149,7 +149,7 @@ pub fn data_extent(model: &TimeChartModel, window: (f32, f32), shift: u32) -> Op
     let b0 = (w0.floor() as u64).min(head) >> shift;
     let b1 = (w1.floor() as u64).min(head) >> shift;
     let (lo, hi) = (b0 << shift, ((b1 + 1) << shift).min(covered));
-    let lines: Vec<(&RowKey, Trace<'_>)> = model.keys().filter_map(|k| Some((k, model.trace(k)?))).collect();
+    let lines: Vec<(&RowKey, Trace<'_>)> = model.keys().filter(|k| model.role(k) != Role::Part).filter_map(|k| Some((k, model.trace(k)?))).collect();
     let ranges: Vec<Summary> = lines.iter().map(|(_, t)| t.range(lo, hi, shift)).collect();
     let valued = || ranges.iter().filter(|r| r.has_value());
     match model.spec().form {
@@ -215,6 +215,29 @@ pub fn data_extent(model: &TimeChartModel, window: (f32, f32), shift: u32) -> Op
         }
         Form::Share => valued().next().map(|_| (0.0, 1.0)),
     }
+}
+
+pub fn positive_extent(model: &TimeChartModel, window: (f32, f32), shift: u32) -> Option<(f64, f64)> {
+    let covered = model.covered();
+    let head = covered.checked_sub(1)?;
+    let (w0, w1) = (window.0.max(0.0), window.1.min(head as f32).max(window.0.max(0.0)));
+    let first = (w0.floor() as u64).min(head) >> shift;
+    let last = (w1.floor() as u64).min(head) >> shift;
+    let count = usize::try_from(last - first + 1).unwrap_or(0);
+    let mut sums = Vec::with_capacity(count);
+    let mut ext: Option<(f64, f64)> = None;
+    for key in model.keys().filter(|k| model.role(k) != Role::Part) {
+        let Some(trace) = model.trace(key) else { continue };
+        sums.clear();
+        trace.buckets(shift, first, count, &mut sums);
+        for s in sums.iter().filter(|s| s.has_value()) {
+            let shown = [s.drawn_min(), s.drawn_max(), s.first, s.last].into_iter().filter(|v| *v > 0.0).map(f64::from);
+            for v in shown {
+                ext = Some(ext.map_or((v, v), |(a, z)| (a.min(v), z.max(v))));
+            }
+        }
+    }
+    ext
 }
 
 pub fn centre(b: u64, shift: u32, head: f32) -> f32 {
@@ -309,9 +332,9 @@ pub fn glides(model: &TimeChartModel, next: &TimeChartModel, key: &RowKey) -> bo
 }
 
 pub fn bands_at(model: &TimeChartModel) -> Vec<Option<(f32, f32)>> {
-    let none = vec![None; model.keys().len()];
-    let mut values: Vec<Option<f64>> = Vec::with_capacity(model.keys().len());
-    for key in model.keys() {
+    let none = vec![None; model.keys().filter(|k| model.role(k) != Role::Part).count()];
+    let mut values: Vec<Option<f64>> = Vec::with_capacity(none.len());
+    for key in model.keys().filter(|k| model.role(k) != Role::Part) {
         if model.role(key) == Role::Ceiling {
             values.push(None);
             continue;

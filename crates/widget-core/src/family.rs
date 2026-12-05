@@ -17,6 +17,13 @@ pub trait Family {
     type Target: Clone + Eq + Hash + Debug;
     type Hover: Clone + Default + PartialEq + Debug;
 
+    const FADES_IN_PLAY: bool = true;
+
+    fn played(state: &mut Self::State, hour: Option<i32>) -> bool {
+        let _ = (state, hour);
+        false
+    }
+
     fn layout(model: &Self::Model, next: Option<&Self::Model>, state: &Self::State, body: Rect, cx: &Ctx<'_>) -> Self::Layout;
 
     fn relayout(

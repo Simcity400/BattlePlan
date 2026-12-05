@@ -31,11 +31,12 @@ pub enum Role {
     Comparison,
     Ceiling,
     Tail,
+    Part,
 }
 
 const FORMS: &[Form] = &[Form::Lines, Form::Stacked, Form::Share];
 const INTERPOLATIONS: &[Interpolation] = &[Interpolation::Linear, Interpolation::Step];
-const ROLES: &[Role] = &[Role::Primary, Role::Comparison, Role::Ceiling, Role::Tail];
+const ROLES: &[Role] = &[Role::Primary, Role::Comparison, Role::Ceiling, Role::Tail, Role::Part];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Months {
@@ -94,6 +95,7 @@ pub struct ChartSpec {
     pub log: bool,
     pub legend: bool,
     pub area: bool,
+    pub split: bool,
     pub followed: Option<RowKey>,
     pub first: Option<i32>,
     pub partly: Vec<(i32, i32)>,
@@ -172,9 +174,17 @@ impl Scale {
         }
     }
 
+    pub fn point(self, v: f32) -> Option<f32> {
+        (self == Scale::Linear || v > 0.0).then(|| self.y(v))
+    }
+
     pub fn summary(self, s: Summary) -> Summary {
         if self == Scale::Linear || !s.has_value() {
             return s;
+        }
+        if s.drawn_min() <= 0.0 {
+            use widget_core::model::series::flag;
+            return Summary { flags: (s.flags & !(flag::VALUE | flag::EXACT | flag::PARTIAL)) | flag::MISSING | flag::BREAK_BEFORE | flag::BREAK_AFTER, ..Summary::EMPTY };
         }
         let y = |v| self.y(v);
         Summary { first: y(s.first), last: y(s.last), min: y(s.min), max: y(s.max), partial_min: y(s.partial_min), partial_max: y(s.partial_max), flags: s.flags }
@@ -526,6 +536,15 @@ impl TimeChartModel {
 
     pub fn stroke(&self, line: &RowKey) -> u8 {
         self.looks.position(line).and_then(|i| self.looks.cell(i, LOOK_COLS.stroke).int()).and_then(|s| u8::try_from(s).ok()).unwrap_or(0)
+    }
+
+    pub fn parts_of(&self, line: &RowKey) -> impl Iterator<Item = &RowKey> + '_ {
+        let at = self.looks.position(line).map_or(self.looks.len(), |i| i + 1);
+        self.looks.rows()[at.min(self.looks.len())..].iter().map(|r| &r.key).take_while(|k| self.role(k) == Role::Part)
+    }
+
+    pub fn has_parts(&self) -> bool {
+        self.keys().any(|k| self.role(k) == Role::Part)
     }
 
     pub fn role(&self, line: &RowKey) -> Role {
@@ -1344,6 +1363,7 @@ impl TimeChartBuilder {
                 log: false,
                 legend: form != Form::Lines,
                 area: false,
+                split: false,
                 followed: None,
                 first: None,
                 partly: Vec::new(),
@@ -1469,6 +1489,11 @@ impl TimeChartBuilder {
 
     pub fn area(&mut self) -> &mut Self {
         self.spec.area = true;
+        self
+    }
+
+    pub fn split(&mut self, on: bool) -> &mut Self {
+        self.spec.split = on;
         self
     }
 
@@ -1831,6 +1856,7 @@ impl Codec for ChartSpec {
         w.bool(self.log);
         w.bool(self.legend);
         w.bool(self.area);
+        w.bool(self.split);
         w.opt(&self.followed, |w, k| k.encode(w));
         w.opt(&self.first, |w, h| w.i64(i64::from(*h)));
         w.list(&self.partly, |w, (a, z)| {
@@ -1864,6 +1890,7 @@ impl Codec for ChartSpec {
         let log = r.bool()?;
         let legend = r.bool()?;
         let area = r.bool()?;
+        let split = r.bool()?;
         let followed = r.opt(RowKey::decode)?;
         let first = r.opt(|r| i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber))?;
         let hour = |r: &mut Reader<'_>| i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber);
@@ -1875,7 +1902,7 @@ impl Codec for ChartSpec {
         let months = r.opt(|r| Ok(Months { fold: r.bool()? }))?;
         let detail = r.opt(Reader::str)?;
         let subject = r.opt(Reader::str)?;
-        Ok(ChartSpec { form, interpolation, measure, format, unit, span, axis, end_labels, log, legend, area, followed, first, partly, empty, bands, thresholds, facts, months, detail, subject })
+        Ok(ChartSpec { form, interpolation, measure, format, unit, span, axis, end_labels, log, legend, area, split, followed, first, partly, empty, bands, thresholds, facts, months, detail, subject })
     }
 }
 

@@ -1522,7 +1522,7 @@ fn territory_measures_and_rules_work_across_series_race_lines_and_share_with_res
     let Program::Bars(bind_fn) = race.program else { panic!("territory/race is Bars") };
     let race_opts = race.options([("measure".to_owned(), OptionValue::Choice(Arc::from("victoryPoints"))), ("rule".to_owned(), OptionValue::Choice(Arc::from("occupied")))]).unwrap();
     let bind = bind_fn(&race_opts);
-    assert_eq!(bind.label.as_deref(), Some("Victory points occupied"));
+    assert_eq!(bind.label.as_deref(), Some("Victory Points Occupied"));
     assert_eq!(bind.unit.as_deref(), Some("VP"));
 
     let lines = &crate::lines::TERRITORY_LINES;
@@ -1532,7 +1532,8 @@ fn territory_measures_and_rules_work_across_series_race_lines_and_share_with_res
     let sides = [views::Side::Read(Arc::new(dataset::testing::holders_of(&labels(), 0)))];
     let lines_opts = lines.options([("measure".to_owned(), OptionValue::Choice(Arc::from("area"))), ("rule".to_owned(), OptionValue::Choice(Arc::from("owned")))]).unwrap();
     let lines_model = (stepping.project)(&lines_opts, &s, &views::Beside::new(lines.beside(), &sides), 10).unwrap();
-    assert_eq!(lines_model.spec().measure.as_ref(), "Map area owned");
+    assert_eq!(lines_model.spec().measure.as_ref(), "Map Area Owned");
+    assert_eq!(lines_model.spec().unit.as_deref(), Some("Map Cells"), "the unit sits at the plot's top left");
 
     let share_reg = Registration::Chain(&crate::territory_share::DATASET);
     let occ_vp_params = crate::territory_share::TERRITORY_SHARE.params([("measure", "victoryPoints"), ("rule", "occupied")]).unwrap();
