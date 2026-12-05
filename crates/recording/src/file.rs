@@ -524,6 +524,38 @@ impl recording_format::EpochSink for PlaneSink<'_> {
     }
 }
 
+struct Held;
+
+impl recording_format::EpochSink for Held {
+    fn begin(&mut self, _kind: ColumnKind, _first: Hour, _through: Hour, _keys: usize, _changes: usize) -> Result<(), recording_format::Refused> {
+        Ok(())
+    }
+
+    fn snapshot(&mut self, _ordinal: u32, _cell: recording_format::Cell<'_>) -> Result<(), recording_format::Refused> {
+        Ok(())
+    }
+
+    fn snapshot_absent(&mut self, _from: u32, _count: usize) -> Result<(), recording_format::Refused> {
+        Ok(())
+    }
+
+    fn snapshot_numbers(&mut self, _states: &[u8], _numbers: &[i64]) -> Result<(), recording_format::Refused> {
+        Ok(())
+    }
+
+    fn part(&mut self, _after: Hour, _through: Hour, _changes: usize) -> Result<(), recording_format::Refused> {
+        Ok(())
+    }
+
+    fn change(&mut self, _hour: Hour, _ordinal: u32, _cell: recording_format::Cell<'_>) -> Result<(), recording_format::Refused> {
+        Ok(())
+    }
+
+    fn end(&mut self, _last: Hour) -> Result<(), recording_format::Refused> {
+        Ok(())
+    }
+}
+
 struct Points<'a> {
     convert: Convert,
     wanted: &'a [u32],
@@ -689,7 +721,7 @@ impl Source for File {
         Ok(sink.held)
     }
 
-    fn cursor(&self, run: RunId, column: ColumnId, entry: &EpochEntry, plane: &mut Plane, reuse: Option<Box<dyn Cursor>>) -> io::Result<Box<dyn Cursor>> {
+    fn cursor(&self, run: RunId, column: ColumnId, entry: &EpochEntry, plane: Option<&mut Plane>, reuse: Option<Box<dyn Cursor>>) -> io::Result<Box<dyn Cursor>> {
         let info = self.info(run, column.table)?;
         let kind = info.kind(column.field).ok_or_else(|| io::Error::other(format!("{:?} has no column {:?}", column.table, column.field)))?;
         let run_first = self.dir(run)?.start.first;
@@ -701,8 +733,11 @@ impl Source for File {
         held.convert = convert;
         held.title = Arc::clone(&info.title);
         let FileCursor { cursor, convert, .. } = &mut *held;
-        let mut sink = PlaneSink { convert, plane };
-        self.file.reopen(entry, cursor, &mut sink).map_err(|error| damaged_epoch(error, &info.title, entry.first))?;
+        let reopened = match plane {
+            Some(plane) => self.file.reopen(entry, cursor, &mut PlaneSink { convert, plane }),
+            None => self.file.reopen(entry, cursor, &mut Held),
+        };
+        reopened.map_err(|error| damaged_epoch(error, &info.title, entry.first))?;
         Ok(held)
     }
 
