@@ -489,14 +489,14 @@ mod tests {
             let (handle, facts, links) = run(job, || Ok(Arc::clone(&dashboard)));
             let handle = handle.expect("the window holds a handle on the reader");
             assert!(!std::ptr::eq(handle.live(), Arc::as_ptr(&dashboard)), "{}: the window's handle is its own", job.endpoint);
-            assert_eq!(handle.counts().batches, 1, "{} {}: one batch of the reader for the first picture", job.endpoint, job.subject);
+            assert_eq!(handle.counts().batches, 2, "{} {}: the hour before and the hour, a batch each, for the first picture", job.endpoint, job.subject);
             assert_ne!(facts.rows[0].label, crate::missing::DATA_MISSING, "{} {}: the window reads its country: {:?}", job.endpoint, job.subject, values(&facts));
             assert!(readers.loaded(job.id, job.ticket, Some(Arc::clone(&handle)), links));
             kept.push(handle);
         }
         assert!(reader.interest_held().len() > before.len(), "the windows' tables are the reader's interest while they are open");
         assert!(readers.follow(&details).is_empty(), "the same hour again asks nothing");
-        assert!(kept.iter().all(|handle| handle.counts().batches == 1), "nothing more was read for the same hour");
+        assert!(kept.iter().all(|handle| handle.counts().batches == 2), "nothing more was read for the same hour");
         drop((jobs, kept));
         for id in details.windows().iter().map(|window| window.id).collect::<Vec<_>>() {
             let _ = details.step(DetailsEvent::Close(id));
@@ -620,7 +620,7 @@ mod tests {
             let (handle, facts, links) = run(job, || Ok(Arc::clone(&dashboard)));
             let handle = handle.expect("the window holds a handle on the reader");
             assert!(!std::ptr::eq(handle.live(), Arc::as_ptr(&dashboard)), "{}: the window's handle is its own", job.subject);
-            assert_eq!(handle.counts().batches, 1, "{}: one batch of the reader for the first picture", job.subject);
+            assert_eq!(handle.counts().batches, 2, "{}: the hour before and the hour, a batch each, for the first picture", job.subject);
             assert_ne!(facts.rows[0].label, crate::missing::DATA_MISSING, "{}: the window reads its country: {:?}", job.subject, values(&facts));
             if job.subject == CHOOSER {
                 let chosen = pick(STABILITY, &facts, 2).expect("a chooser row opens its country's drill");
@@ -634,7 +634,7 @@ mod tests {
         }
         assert!(reader.interest_held().len() > before.len(), "the windows' tables are the reader's interest while they are open");
         assert!(readers.follow(&details).is_empty(), "the same hour again asks nothing");
-        assert!(kept.iter().all(|handle| handle.counts().batches == 1), "nothing more was read for the same hour");
+        assert!(kept.iter().all(|handle| handle.counts().batches == 2), "nothing more was read for the same hour");
         drop((jobs, kept));
         for id in details.windows().iter().map(|window| window.id).collect::<Vec<_>>() {
             let _ = details.step(DetailsEvent::Close(id));

@@ -603,6 +603,10 @@ impl<'r> Rows<'r> {
         Rows { plans, revision: at.revision, line: at.line, run, before, hour }
     }
 
+    pub fn seeds(&self) -> bool {
+        self.plans.iter().any(|plan| plan.before.is_some())
+    }
+
     pub fn hours(&self) -> u64 {
         let mut hours: Vec<i32> = self.plans.iter().flat_map(|plan| plan.before.iter().map(|(hour, _)| *hour).chain(plan.at.as_ref().map(|_| self.hour))).collect();
         hours.sort_unstable();
