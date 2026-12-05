@@ -8,6 +8,7 @@ use crate::pool::off_frame;
 pub const FOLLOW_PLAYER: &str = "Follow the player";
 pub const FIND_COUNTRY: &str = "Find a country";
 pub const SEARCH_COUNTRIES: &str = "Search countries or tags";
+pub const FIND_A_COUNTRY: &str = "Find A Country…";
 pub const LOADING_COUNTRIES: &str = "Loading countries…";
 pub const NO_CAMPAIGN_HEADER: &str = "No campaign";
 pub const CHOOSE_COUNTRY: &str = "Choose country";

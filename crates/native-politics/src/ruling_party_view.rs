@@ -1,38 +1,98 @@
+use dataset::rows::reason;
 use views::common::COUNTRY;
-use views::series::{self, HOLDERS, Lines, Look, Names, PART_OPTIONS, Parts};
-use views::{Beside, Choose, Family, Gain, Options, Program, Read, Slice, Stepping, View};
+use views::series::{self, HOLDERS, Labels, Lines, LogWindow, Look, MarkerEntry, MarkerSet, Names, Parts};
+use views::{Beside, Choose, Family, Gain, OptionSpec, Options, Program, Read, Side, Slice, Stepping, View};
 use widget_core::Format;
-use widget_core::model::Valid;
+use widget_core::model::{Cell, Paint, Table, Valid};
+use widget_core::{Bound, Text, TextValue};
 use widget_time_chart::{Form, TimeChartModel};
 
-use crate::parties::{ABSENT, PARTIES};
+use crate::government_changes::{self, COL_COUNTRY, COL_DATE, COL_IDEOLOGY, GOVERNMENT_CHANGES};
+use crate::parties::{ABSENT, PARTIES, TOKEN};
 
 const LOOK: Look = Look { measure: "Party popularity", format: Format::RecordedPercent, decimals: 5, step: true, absent: ABSENT };
 
 const PARTS: Parts = Parts { names: Names::Labels(&PARTIES), form: Form::Share, area: true, drawn: &[] };
 
-pub const GOVERNMENT_CHANGE: &str = "Government change markers: the recording keeps each government change (GovernmentChanges), which no dataset reads";
+pub const UNIT: &str = "Popularity";
+pub const NOT_LISTED: &str = "The parties table holds no ideology with this token at this hour, so the game's own key is shown";
 pub const ELECTION: &str = "Election markers: the recording keeps each country's last election (Politics.last_election), which no dataset keeps as a history; politics.elections holds the next election";
 pub const LEADER_CHANGE: &str = "Leader change markers: the recording keeps each country's leader (CountryAppearance.leader_character), which no dataset reads";
-pub const REFUSED: [&str; 3] = [GOVERNMENT_CHANGE, ELECTION, LEADER_CHANGE];
+pub const REFUSED: [&str; 2] = [ELECTION, LEADER_CHANGE];
+const RESTEPPED: &str = "A government change enters the chosen country's chart, so the chart is projected again";
+
+const OPTIONS: &[OptionSpec] = &[COUNTRY, views::chart::AREA_CHART[0], views::chart::AREA_CHART[1]];
 
 const READS: &[Read] = &[
     Read { dataset: &PARTIES, params: &[] },
     HOLDERS,
     Read { dataset: &PARTIES, params: &[] },
+    Read { dataset: &GOVERNMENT_CHANGES, params: &[] },
 ];
 
-fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+fn lines(options: &Options, beside: &Beside<'_>) -> Lines {
+    Lines::parts(options, beside, &PARTS).unit(UNIT)
+}
+
+fn party(parties: Option<&Table>, token: &str) -> (TextValue, Option<Paint>) {
+    let found = parties.and_then(|t| {
+        let (by, name, paint) = (t.column(TOKEN.key)?, t.column(dataset::NAME.key)?, t.column(dataset::PAINT.key)?);
+        let row = (0..t.len()).find(|&row| t.cell(row, by).text().and_then(TextValue::text).is_some_and(|text| text.as_str() == token))?;
+        Some((t.cell(row, name).text().cloned()?, t.cell(row, paint).paint()))
+    });
+    found.unwrap_or_else(|| (Text::new(token).map_or_else(|_| TextValue::NotRecorded(reason(NOT_LISTED)), |text| TextValue::Partial { text, reason: reason(NOT_LISTED), bound: Bound::Partial }), None))
+}
+
+pub fn markers(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> MarkerSet {
+    let first = slice.window.first;
+    let Some(tag) = series::single_country_tag(options) else { return MarkerSet::default() };
+    let LogWindow::Page(page) = series::log_window(beside, &GOVERNMENT_CHANGES, hour) else { return MarkerSet::default() };
+    let labels = Labels::of(beside);
+    let Some(tenancy) = labels.tenancy() else { return MarkerSet::default() };
+    let [country] = tenancy.countries(tag) else { return MarkerSet::default() };
+    let stints = tenancy.stints(*country, first, hour.max(first));
+    let parties = match beside.of(&PARTIES) {
+        Some(Side::Read(state)) if state.missing.is_none() => Some(&state.table),
+        _ => None,
+    };
+    let mut out = Vec::new();
+    for row in &page.rows {
+        let cells = &row.occurrence.cells;
+        let (Some(Cell::Int(at)), Some(Cell::Int(slot))) = (cells.get(COL_DATE), cells.get(COL_COUNTRY)) else { continue };
+        let (Ok(at), Ok(slot)) = (i32::try_from(*at), u64::try_from(*slot)) else { continue };
+        if at < first || at > hour || !stints.iter().any(|&(held, a, z)| held == slot && a <= at && at <= z) {
+            continue;
+        }
+        let (title, paint) = match cells.get(COL_IDEOLOGY).and_then(government_changes::token) {
+            Some(token) => party(parties, token),
+            None => (cells.get(COL_IDEOLOGY).and_then(Cell::text).cloned().unwrap_or_else(|| TextValue::NotRecorded(reason(government_changes::NO_IDEOLOGY))), None),
+        };
+        out.push(MarkerEntry { key: format!("government:{}", row.occurrence.id), hour: at, title, detail: None, art: None, paint });
+    }
+    let covered = page.gaps.iter().any(|run| run.first <= first && run.last >= hour) || page.light.is_some() && page.gaps.is_empty() && out.is_empty();
+    let gaps = if covered { Vec::new() } else { series::log_marker_gaps(&page) };
+    MarkerSet { markers: out, gaps }
+}
+
+fn charted(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
     if series::single_country_tag(options).is_some() {
         for refused in REFUSED {
             widget_core::missing::met(refused, None, None);
         }
     }
-    series::chart(&LOOK, &Lines::parts(options, beside, &PARTS), slice, hour)
+    let mut model = series::chart_marked(&LOOK, &lines(options, beside), slice, hour, &markers(options, slice, beside, hour))?.into_model();
+    model.spec.0.ruled = true;
+    model.spec.0.soft = true;
+    Valid::new(model).map_err(|e| e.to_string())
 }
 
 fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
-    series::step(&LOOK, &Lines::parts(options, beside, &PARTS), slice, model, gains, hour)
+    let held = model.markers.len();
+    let now = markers(options, slice, beside, hour);
+    if now.markers.len() != held {
+        return Err(RESTEPPED.to_owned());
+    }
+    series::step(&LOOK, &lines(options, beside), slice, model, gains, hour)
 }
 
 pub static DEFAULT: View = View {
@@ -43,7 +103,7 @@ pub static DEFAULT: View = View {
     label: "Lines",
     family: Family::TimeChart,
     reads: READS,
-    options: PART_OPTIONS,
+    options: OPTIONS,
     choose: Some(Choose { option: COUNTRY.name, prompt: "Choose a country to see its ruling party and popularity." }),
-    program: Program::TimeChart(Stepping { project, step, trailing: |_| None }),
+    program: Program::TimeChart(Stepping { project: charted, step, trailing: views::chart::trailing }),
 };
