@@ -24,8 +24,8 @@ const VALUE_SPEC: ColumnSpec = ColumnSpec::new(
     CellKind::Value,
     "Cumulative applied aircraft bombing damage in this stretch, in ten-millionths of a building level",
 )
-.label("Bombing damage")
-.unit("building levels")
+.label("Bombing Damage")
+.unit("Building Levels")
 .decimals(7);
 
 const COLUMNS: [ColumnSpec; 8] = parts::columns(VALUE_SPEC);

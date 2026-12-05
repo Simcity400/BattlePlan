@@ -227,8 +227,8 @@ fn losses_lines_view_draws_both_losses_per_country_ranks_by_one_and_steps() {
     let Program::TimeChart(stepping) = losses_view::LINES.program else { panic!("expected time chart") };
     let taken_opts = losses_view::LINES.options([]).unwrap();
     let taken_model = (stepping.project)(&taken_opts, &slice, &beside, 1).unwrap();
-    assert_eq!(taken_model.spec.0.measure.as_ref(), "Air kills & losses");
-    assert_eq!(losses_view::RANK_BY.label, "Rank by");
+    assert_eq!(taken_model.spec.0.measure.as_ref(), "Air Kills & Losses");
+    assert_eq!(losses_view::RANK_BY.label, "Rank By");
     let taken_keys: Vec<String> = taken_model.keys().map(|k| k.as_str().to_owned()).collect();
     assert_eq!(taken_keys, ["KRR~part0", "KRR~part1", "MNN~part0", "MNN~part1"], "a country through its slots draws its own losses and enemy losses together");
     let named = |model: &widget_time_chart::TimeChartModel, key: &str| (model.name(&RowKey::from(key)).and_then(TextValue::text).map(|t| t.as_str().to_owned()), model.role(&RowKey::from(key)), model.paint(&RowKey::from(key)));
@@ -343,7 +343,7 @@ fn bar_keys(model: &widget_bars::BarsModel) -> Vec<&str> {
 #[test]
 fn losses_breakdown_view_stacks_own_losses_by_cause_and_keeps_unproved_and_unattributed_honest() {
     let view = &losses_view::BREAKDOWN;
-    assert_eq!((view.kind, view.view, view.title, view.label, view.group, view.family), ("air-kills-losses", "breakdown", "Air kills & losses", "Loss causes", "Air", Family::Bars));
+    assert_eq!((view.kind, view.view, view.title, view.label, view.group, view.family), ("air-kills-losses", "breakdown", "Air Kills & Losses", "Loss Causes", "Air", Family::Bars));
     assert_eq!(view.hosted(), Ok(()));
     let Program::Stamped(views::Stamped::Bars(project)) = view.program else { panic!("expected a stamped bars program") };
 
@@ -388,11 +388,11 @@ fn losses_butterfly_and_paired_views_rank_by_measure_compute_ratio_and_keep_side
     let paired = &losses_view::PAIRED;
     assert_eq!(
         (butterfly.kind, butterfly.view, butterfly.title, butterfly.label, butterfly.group, butterfly.family),
-        ("air-kills-losses", "butterfly", "Air kills & losses", "Butterfly", "Air", Family::Bars)
+        ("air-kills-losses", "butterfly", "Air Kills & Losses", "Butterfly", "Air", Family::Bars)
     );
     assert_eq!(
         (paired.kind, paired.view, paired.title, paired.label, paired.group, paired.family),
-        ("air-kills-losses", "paired", "Air kills & losses", "Paired bars", "Air", Family::Bars)
+        ("air-kills-losses", "paired", "Air Kills & Losses", "Paired Bars", "Air", Family::Bars)
     );
     assert_eq!(butterfly.hosted(), Ok(()));
     assert_eq!(paired.hosted(), Ok(()));
@@ -407,8 +407,8 @@ fn losses_butterfly_and_paired_views_rank_by_measure_compute_ratio_and_keep_side
     let taken_opts = butterfly.options([]).unwrap();
     let b0 = butterfly_fn(&taken_opts, h0, &pop0, &Beside::NONE, 0).unwrap();
     assert_eq!(b0.spec.0.form, Form::Paired);
-    assert_eq!(b0.spec.0.left_header.as_deref(), Some("Own losses"));
-    assert_eq!(b0.spec.0.right_header.as_deref(), Some("Enemy losses"));
+    assert_eq!(b0.spec.0.left_header.as_deref(), Some("Own Losses"));
+    assert_eq!(b0.spec.0.right_header.as_deref(), Some("Enemy Losses"));
     assert_eq!(b0.spec.0.readout_header.as_deref(), Some("Ratio"));
     assert_eq!(b0.spec.0.unit.as_deref(), Some("Aircraft"));
     assert_eq!(b0.spec.0.unranked, None);
@@ -442,8 +442,8 @@ fn losses_butterfly_and_paired_views_rank_by_measure_compute_ratio_and_keep_side
 
     let p0 = paired_fn(&paired.options([]).unwrap(), h0, &pop0, &Beside::NONE, 0).unwrap();
     assert_eq!(p0.spec.0.form, Form::StackedPair);
-    assert_eq!(p0.spec.0.left_header.as_deref(), Some("Own losses"));
-    assert_eq!(p0.spec.0.right_header.as_deref(), Some("Enemy losses"));
+    assert_eq!(p0.spec.0.left_header.as_deref(), Some("Own Losses"));
+    assert_eq!(p0.spec.0.right_header.as_deref(), Some("Enemy Losses"));
     assert_eq!(p0.spec.0.unit.as_deref(), Some("Aircraft"));
     assert_eq!(bar_keys(&p0), vec!["KRR#0", "MNN#1"]);
     assert_eq!(bar_cell(&p0, "KRR#0", bars_col::LEFT), &Cell::Value(Value::known(Fixed::new(700_000, 5).unwrap())));

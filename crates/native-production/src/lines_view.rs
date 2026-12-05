@@ -44,7 +44,7 @@ fn lines_table(options: &Options, state: &State, _: &Population, _: &Beside<'_>,
 pub static DEFAULT: View = View {
     kind: "production-lines",
     view: "default",
-    title: "Production lines",
+    title: "Production Lines",
     group: "Economy",
     label: "Table",
     family: Family::Table,

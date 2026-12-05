@@ -14,15 +14,15 @@ use widget_core::{Bound, Fixed, Format, Text, TextValue, Value};
 
 pub const CALLSIGN: ColumnSpec = ColumnSpec::new("callsign", CellKind::Text, "The ace's recorded callsign, when non-empty").label("Callsign");
 pub const COUNTRY: ColumnSpec = ColumnSpec::new("country", CellKind::Text, "The ace's owning country name at this hour, from the recording's identities").label("Country");
-pub const COUNTRY_TAG: ColumnSpec = ColumnSpec::new("country-tag", CellKind::Text, "The owning country's tag and holder slot (TAG#slot)").label("Country tag");
+pub const COUNTRY_TAG: ColumnSpec = ColumnSpec::new("country-tag", CellKind::Text, "The owning country's tag and holder slot (TAG#slot)").label("Country Tag");
 pub const FLAG: ColumnSpec = ColumnSpec::new("flag", CellKind::Art, "The owning country's flag handle").label("Flag");
-pub const WING: ColumnSpec = ColumnSpec::new("wing", CellKind::Text, "The assigned air wing's recorded name, or No wing when unassigned").label("Air wing");
+pub const WING: ColumnSpec = ColumnSpec::new("wing", CellKind::Text, "The assigned air wing's recorded name, or No wing when unassigned").label("Air Wing");
 pub const AIRCRAFT: ColumnSpec = ColumnSpec::new("aircraft", CellKind::Text, "The assigned wing's aircraft design names in equipment order, or None when unassigned").label("Aircraft");
-pub const AIRCRAFT_ART: ColumnSpec = ColumnSpec::new("aircraft-art", CellKind::Art, "The assigned wing's first aircraft equipment icon handle").label("Aircraft icon");
-pub const SINCE: ColumnSpec = ColumnSpec::new("since", CellKind::Value, "The first game hour in this stretch the ace appeared in AirAces (an upper bound of when it became an ace)").label("Ace since").unit("hour");
+pub const AIRCRAFT_ART: ColumnSpec = ColumnSpec::new("aircraft-art", CellKind::Art, "The assigned wing's first aircraft equipment icon handle").label("Aircraft Icon");
+pub const SINCE: ColumnSpec = ColumnSpec::new("since", CellKind::Value, "The first game hour in this stretch the ace appeared in AirAces (an upper bound of when it became an ace)").label("Ace Since").unit("Hour");
 pub const STATUS: ColumnSpec = ColumnSpec::new("status", CellKind::Text, "Alive or Killed from AirAces.alive").label("Status");
-pub const KILLED_AT: ColumnSpec = ColumnSpec::new("killed", CellKind::Value, "The first game hour in this stretch the ace was read killed after a read that saw it alive; not recorded when it was first read killed").label("Killed").unit("hour");
-pub const KILLER: ColumnSpec = ColumnSpec::new("killer", CellKind::Text, "The killer ace and/or country when the ace is killed and recorded, the country named as it was at the first hour the ace was read killed").label("Killed by");
+pub const KILLED_AT: ColumnSpec = ColumnSpec::new("killed", CellKind::Value, "The first game hour in this stretch the ace was read killed after a read that saw it alive; not recorded when it was first read killed").label("Killed").unit("Hour");
+pub const KILLER: ColumnSpec = ColumnSpec::new("killer", CellKind::Text, "The killer ace and/or country when the ace is killed and recorded, the country named as it was at the first hour the ace was read killed").label("Killed By");
 
 pub static ACES: Descriptor = Descriptor {
     name: "air.aces",

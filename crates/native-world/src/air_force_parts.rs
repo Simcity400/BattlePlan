@@ -21,7 +21,7 @@ pub const PLANES: ColumnSpec = ColumnSpec::new(
     "The measure the measure param names, counted for the roster owner or for the country the wings fight for as the ownership param says: aircraft in the country's air wings, its air wings, the manpower its air wings hold (CountryDeployedManpower.air, recorded for the roster owner), or the IC value of its aircraft (the aircraft of each design times that design's recorded IC cost at the hour, in hundred-thousandths)",
 )
 .label("Aircraft")
-.unit("aircraft");
+.unit("Aircraft");
 
 pub const MEASURE_PARAM: ParamSpec = ParamSpec {
     name: "measure",
@@ -46,7 +46,7 @@ pub static AIR_FORCE_PARTS: Descriptor = Descriptor {
         PLANES,
         COMPOSITION,
         ColumnSpec::new(PART, CellKind::Value, "Aircraft of one equipment archetype, their IC value, or air wings whose recorded composition is of one archetype (a wing of several archetypes is a Mixed types part), labelled from the recording's own localisation; unidentified aircraft, unresolved variants and unresolved wing compositions remain separate; columns are ordered by the recording's sub-unit content order; manpower has no parts")
-            .unit("aircraft")
+            .unit("Aircraft")
             .family(),
     ],
     cadence: Cadence::Hourly,
@@ -99,7 +99,7 @@ impl Measured {
 pub static MIX: View = View {
     kind: "air-force-size",
     view: "mix",
-    title: "Air force size",
+    title: "Air Force Size",
     group: "Air",
     label: "Mix",
     family: Family::Bars,

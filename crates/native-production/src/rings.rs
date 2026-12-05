@@ -13,9 +13,9 @@ use crate::tree::{Sum, known_text};
 
 pub(crate) const GROUP: &str = "Economy";
 
-pub const FACTORIES: OptionSpec = OptionSpec { name: "factories", label: "Factories", kind: OptionKind::Choice { choices: &[("military", "Military factories"), ("dockyards", "Dockyards")], default: "military" } };
-pub const IC_DECIMALS: OptionSpec = OptionSpec { name: "icDecimals", label: "IC decimals", kind: OptionKind::Count { min: 0, max: 5, default: Some(0) } };
-pub const REFITS: OptionSpec = OptionSpec { name: "refits", label: "Count refitted ships", kind: OptionKind::Toggle { default: false } };
+pub const FACTORIES: OptionSpec = OptionSpec { name: "factories", label: "Factories", kind: OptionKind::Choice { choices: &[("military", "Military Factories"), ("dockyards", "Dockyards")], default: "military" } };
+pub const IC_DECIMALS: OptionSpec = OptionSpec { name: "icDecimals", label: "IC Decimals", kind: OptionKind::Count { min: 0, max: 5, default: Some(0) } };
+pub const REFITS: OptionSpec = OptionSpec { name: "refits", label: "Count Refitted Ships", kind: OptionKind::Toggle { default: false } };
 pub const EQUIPMENT: OptionSpec = OptionSpec { name: "equipment", label: "Equipment", kind: OptionKind::Choice { choices: &[("air", "Air"), ("land", "Land")], default: "air" } };
 
 pub(crate) const PRODUCTION_CHOOSE: &str = "Choose a country to see its production spending.";
@@ -98,7 +98,7 @@ fn dockyard(options: &Options, state: &State, _: &Population, beside: &Beside<'_
 pub static MILITARY_PRODUCTION: View = View {
     kind: "production-spending",
     view: "default",
-    title: "Military production spending",
+    title: "Military Production Spending",
     group: GROUP,
     label: "Ring",
     family: Family::Breakdown,
@@ -111,7 +111,7 @@ pub static MILITARY_PRODUCTION: View = View {
 pub static MILITARY_FACTORY: View = View {
     kind: "military-factory-spending",
     view: "ring",
-    title: "Military factory spending",
+    title: "Military Factory Spending",
     group: GROUP,
     label: "Ring",
     family: Family::Breakdown,
@@ -124,7 +124,7 @@ pub static MILITARY_FACTORY: View = View {
 pub static DOCKYARDS: View = View {
     kind: "dockyard-spending",
     view: "ring",
-    title: "Dockyard spending",
+    title: "Dockyard Spending",
     group: GROUP,
     label: "Ring",
     family: Family::Breakdown,
@@ -137,7 +137,7 @@ pub static DOCKYARDS: View = View {
 pub static CONSTRUCTION_SPENDING: View = View {
     kind: "construction-spending",
     view: "default",
-    title: "Construction spending",
+    title: "Construction Spending",
     group: GROUP,
     label: "Ring",
     family: Family::Breakdown,

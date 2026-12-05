@@ -43,7 +43,7 @@ fn organisations_table(options: &Options, state: &State, _: &Population, _: &Bes
 pub static DEFAULT: View = View {
     kind: "industrial-organisations",
     view: "default",
-    title: "Industrial organisations",
+    title: "Industrial Organisations",
     group: "Economy",
     label: "Table",
     family: Family::Table,

@@ -374,7 +374,7 @@ fn war_contributions_are_keyed_by_war_and_slot_a_function_of_the_recording_and_p
 #[test]
 fn by_measure_shows_facing_sides_war_and_viewpoint_choice_ended_wars_and_as_of() {
     let view = &MEASURE_VIEW;
-    assert_eq!((view.kind, view.view, view.title, view.label), ("war-contribution", "measure", "War contribution", "By measure"));
+    assert_eq!((view.kind, view.view, view.title, view.label), ("war-contribution", "measure", "War Contribution", "By Measure"));
     assert_eq!(view.hosted(), Ok(()));
     let Program::BarsAt(project) = view.program else { panic!("by measure is bars") };
     let hours = states(ORDINARY);
@@ -456,7 +456,7 @@ fn by_measure_shows_facing_sides_war_and_viewpoint_choice_ended_wars_and_as_of()
 #[test]
 fn sides_table_shows_two_panes_with_leads_ten_shares_totals_raw_tips_war_choice_and_as_of() {
     let view = &SIDES_VIEW;
-    assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("war-contribution", "sides", "War contribution", "Sides", "Diplomacy"));
+    assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("war-contribution", "sides", "War Contribution", "Sides", "Diplomacy"));
     assert_eq!(view.hosted(), Ok(()));
     let Program::Table(project) = view.program else { panic!("sides is a table") };
     let hours = states(ORDINARY);

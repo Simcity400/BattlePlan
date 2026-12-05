@@ -344,7 +344,7 @@ fn superiority_region_view_defaults_to_per_side_most_contested_with_state_labels
     assert_eq!(vp_keys, ["8", "7", "12"], "Most contested first: 8 (52.5%) before 7 (75%), unrecorded 12 last");
     let vp_readout = vp_contested.rows.column(col::READOUT).unwrap();
     assert_eq!(vp_contested.rows.cell(0, vp_readout), &known("Contested"));
-    assert_eq!(vp_contested.rows.cell(1, vp_readout), &known("Air superiority"));
+    assert_eq!(vp_contested.rows.cell(1, vp_readout), &known("Air Superiority"));
     assert!(matches!(vp_contested.rows.cell(2, vp_readout), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains(NEGATIVE_SCORE)));
 
     let vp_enemy = superiority_region::project(&vp_opts("KQB", "contested"), &view_hours[&0], &Population::default(), &beside, 0).unwrap();
@@ -423,7 +423,7 @@ fn superiority_region_view_defaults_to_per_side_most_contested_with_state_labels
     assert_eq!(per_side.spec.0.caption_right.as_deref().map(str::to_owned), (excluded_n > 0).then(|| format!("Excluded sides: {excluded_n}")));
 
     let theatre_regions = |missing: Option<&str>| {
-        let mut table = Table::new(vec![Column::new("theatre", "Air theatre")]);
+        let mut table = Table::new(vec![Column::new("theatre", "Air Theatre")]);
         table.push(RowKey::from("1/7"), vec![count(Some(1), None, None)]).unwrap();
         table.push(RowKey::from("2/8"), vec![count(Some(2), None, None)]).unwrap();
         let mut state = State::new(table);
@@ -436,7 +436,7 @@ fn superiority_region_view_defaults_to_per_side_most_contested_with_state_labels
             Side::Read(Arc::new(side_hours[&0].clone())),
             Side::Read(Arc::new(State::new(Table::new(vec![Column::new("name", "Region")])))),
             Side::Read(Arc::new(wings_hours[&0].clone())),
-            Side::Read(Arc::new(State::new(Table::new(vec![Column::new("name", "Air theatre")])))),
+            Side::Read(Arc::new(State::new(Table::new(vec![Column::new("name", "Air Theatre")])))),
             Side::Read(theatre_regions(missing)),
         ]
     };
@@ -687,9 +687,9 @@ fn superiority_timeline_follows_a_country_changing_slot_with_gaps_missing_and_st
     superiority_timeline::step(&pinned_opts, &played.slice(76), &pinned_beside, &mut pinned_stepped, &late_gains, 76).unwrap();
     assert_eq!(*pinned_stepped, *superiority_timeline::project(&pinned_opts, &played.slice(76), &pinned_beside, 76).unwrap(), "a pinned timeline steps like a fresh projection");
 
-    let mut members = Table::new(vec![Column::new("theatre", "Air theatre")]);
+    let mut members = Table::new(vec![Column::new("theatre", "Air Theatre")]);
     members.push(RowKey::from("1/8"), vec![count(Some(1), None, None)]).unwrap();
-    let theatre_sides = [sides[0].clone(), sides[1].clone(), Side::Read(Arc::new(State::new(Table::new(vec![Column::new("name", "Region")])))), Side::Read(Arc::new(State::new(Table::new(vec![Column::new("name", "Air theatre")])))), Side::Read(Arc::new(State::new(members)))];
+    let theatre_sides = [sides[0].clone(), sides[1].clone(), Side::Read(Arc::new(State::new(Table::new(vec![Column::new("name", "Region")])))), Side::Read(Arc::new(State::new(Table::new(vec![Column::new("name", "Air Theatre")])))), Side::Read(Arc::new(State::new(members)))];
     let theatre_beside = Beside::new(TIMELINE.beside(), &theatre_sides);
     let theatre_opts = TIMELINE.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KQA")))), ("theatres".to_owned(), OptionValue::Rows(vec![Arc::from("1")]))]).unwrap();
     let mut in_theatre = superiority_timeline::project(&theatre_opts, &played.slice(73), &theatre_beside, 73).unwrap();
@@ -752,7 +752,7 @@ fn superiority_sides_timeline_shares_every_side_per_region_filters_sides_and_the
     let beside_of = |theatres: Option<Arc<State>>| {
         let mut sides = vec![Side::Read(holders_table(&[])), Side::Read(Arc::clone(&table)), Side::Read(Arc::new(State::new(Table::new(vec![Column::new("name", "Region")]))))];
         if let Some(regions) = theatres {
-            sides.push(Side::Read(Arc::new(State::new(Table::new(vec![Column::new("name", "Air theatre")])))));
+            sides.push(Side::Read(Arc::new(State::new(Table::new(vec![Column::new("name", "Air Theatre")])))));
             sides.push(Side::Read(regions));
         }
         sides
@@ -789,7 +789,7 @@ fn superiority_sides_timeline_shares_every_side_per_region_filters_sides_and_the
     assert_eq!(tile_at(&filtered, "7", 10), Some(parts(&[(lone_side, 10_000)])), "shares are of the compared sides only");
     assert!(filtered.spec.0.categories.iter().all(|c| *c.key == *lone_side.to_string()), "a side not compared is not drawn");
 
-    let mut members = Table::new(vec![Column::new("theatre", "Air theatre")]);
+    let mut members = Table::new(vec![Column::new("theatre", "Air Theatre")]);
     members.push(RowKey::from("1/8"), vec![count(Some(1), None, None)]).unwrap();
     let in_theatre = beside_of(Some(Arc::new(State::new(members))));
     let theatre_beside = Beside::new(SIDES_TIMELINE.beside(), &in_theatre);

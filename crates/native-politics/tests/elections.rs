@@ -219,9 +219,9 @@ fn next_elections_view_derives_days_and_term_served_and_propagates_not_recorded(
         Column::new("paint", "paint"),
         Column::new("art", "art"),
         Column::new("tag", "tag"),
-        Column::new("last", "Last election"),
+        Column::new("last", "Last Election"),
         Column::new("next", "Election"),
-        Column::new("interval", "Election interval"),
+        Column::new("interval", "Election Interval"),
     ]);
     let text = |s: &str| Cell::Text(TextValue::Known(Text::new(s).unwrap()));
     let months = |n: i64| Cell::Value(Value::known(Fixed::from(n)));
@@ -258,7 +258,7 @@ fn next_elections_view_derives_days_and_term_served_and_propagates_not_recorded(
     let later = program(&options, &state, &Population::default(), &Beside::NONE, hour_a + 13).unwrap();
     assert_eq!(later.rows().cell(row_a("KRR#0"), term_col), model_a.rows().cell(row_a("KRR#0"), term_col), "term served runs from the start of the shown day, as the old table counted it, so the bar does not move within a day");
     let interval = |key: &str| match model_a.rows().cell(row_a(key), 0) {
-        TableCell::Info(info) => info.tips.iter().find(|tip| &*tip.label == "Election interval").map(|tip| tip.figure.clone()),
+        TableCell::Info(info) => info.tips.iter().find(|tip| &*tip.label == "Election Interval").map(|tip| tip.figure.clone()),
         other => panic!("no row info: {other:?}"),
     };
     let every = |words: &str| Some(widget_table::TipFigure::Text(TextValue::Known(Text::new(words).unwrap())));

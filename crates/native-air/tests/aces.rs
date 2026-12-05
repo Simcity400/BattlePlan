@@ -318,7 +318,7 @@ fn aces_view_projects_columns_sorts_by_since_warns_and_filters_by_country() {
         assert_eq!(model.column(key).is_some(), shown, "the default columns are the ace, country, air wing and ace since; {key} is {}", if shown { "one" } else { "in the hover" });
     }
     let tips: Vec<&str> = filtered.rows().info(0).tips.iter().map(|line| &*line.label).collect();
-    for label in ["Aircraft", "Became an ace", "Status"] {
+    for label in ["Aircraft", "Became an Ace", "Status"] {
         assert!(tips.contains(&label), "the hover gives {label}: {tips:?}");
     }
     let mennish = aces_view::DEFAULT.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("MNN")]))]).unwrap();
@@ -326,8 +326,8 @@ fn aces_view_projects_columns_sorts_by_since_warns_and_filters_by_country() {
     let lines: Vec<(String, Option<String>)> = killed.rows().info(0).tips.iter().map(|line| (line.label.to_string(), match &line.figure { widget_table::TipFigure::Text(text) => text.text().map(|t| t.as_str().to_owned()), widget_table::TipFigure::Value(..) => None })).collect();
     let at = |label: &str| lines.iter().position(|(l, _)| l == label).unwrap_or_else(|| panic!("no {label} line: {lines:?}"));
     assert_eq!(lines[at("Killed")].1.as_deref(), Some(widget_core::date::format_day(4).as_str()), "the hover dates the death");
-    assert_eq!(lines[at("Killed by")].1.as_deref(), Some("Vorr, Trell (Korrland)"));
-    assert!(at("Status") < at("Killed") && at("Killed") < at("Killed by"));
+    assert_eq!(lines[at("Killed By")].1.as_deref(), Some("Vorr, Trell (Korrland)"));
+    assert!(at("Status") < at("Killed") && at("Killed") < at("Killed By"));
 }
 
 #[test]

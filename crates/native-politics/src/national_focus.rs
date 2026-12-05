@@ -179,7 +179,7 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
 pub static DEFAULT: View = View {
     kind: "national-focus",
     view: "default",
-    title: "National focus",
+    title: "National Focus",
     group: "Politics",
     label: "Cards",
     family: Family::Card,

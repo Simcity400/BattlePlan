@@ -15,7 +15,7 @@ use crate::casualty_totals::{CASUALTY_TOTALS, DEALT, LAST_HOUR, NOT_SUMMED, TAKE
 
 pub const INCLUDE_UNKNOWN: OptionSpec = OptionSpec {
     name: "includeUnknown",
-    label: "Include casualties from unknown attackers",
+    label: "Include Casualties From Unknown Attackers",
     kind: OptionKind::Toggle { default: false },
 };
 
@@ -286,7 +286,7 @@ fn project(butterfly: bool, options: &Options, state: &State, population: &Popul
     } else {
         BarsBuilder::race(hour, TAKEN.label, Format::Integer)
     };
-    b.unit("casualties");
+    b.unit("Casualties");
     if let Some(why) = &unranked {
         b.unranked(why);
     }

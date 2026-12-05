@@ -592,7 +592,7 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
 pub static DEFAULT: View = View {
     kind: "research",
     view: "default",
-    title: "Research history",
+    title: "Research History",
     group: "Research",
     label: "Timeline",
     family: Family::Timeline,

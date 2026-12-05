@@ -28,7 +28,7 @@ pub const WAR_SUPPORT_COL: ColumnSpec = ColumnSpec::new(
     CellKind::Value,
     "The country's war support in percent; the recording holds hundred-thousandths of a fraction (thousandths of a percent)",
 )
-.label("War support")
+.label("War Support")
 .unit("%")
 .decimals(3);
 

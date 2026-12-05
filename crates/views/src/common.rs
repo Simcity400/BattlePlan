@@ -17,10 +17,10 @@ pub const CHOSEN: &str = "chosen";
 pub const SCOPE: OptionSpec = OptionSpec {
     name: "scope",
     label: "Countries",
-    kind: OptionKind::Choice { choices: &[(SELECTED, "Selected country"), (EVERY, "Every country"), (CHOSEN, "Chosen countries")], default: SELECTED },
+    kind: OptionKind::Choice { choices: &[(SELECTED, "Selected Country"), (EVERY, "Every Country"), (CHOSEN, "Chosen Countries")], default: SELECTED },
 };
 pub const SCOPED_COUNTRY: OptionSpec = OptionSpec { kind: COUNTRY.kind.shown_when(When::equal(SCOPE.name, SELECTED)), ..COUNTRY };
-pub const SCOPED_COUNTRIES: OptionSpec = OptionSpec { label: "Chosen countries", kind: COUNTRIES.kind.shown_when(When::equal(SCOPE.name, CHOSEN)), ..COUNTRIES };
+pub const SCOPED_COUNTRIES: OptionSpec = OptionSpec { label: "Chosen Countries", kind: COUNTRIES.kind.shown_when(When::equal(SCOPE.name, CHOSEN)), ..COUNTRIES };
 
 pub fn scope<'o>(options: &'o Options, choose: &str) -> Result<CountryScope<'o>, String> {
     let chosen = options.countries(COUNTRIES.name);

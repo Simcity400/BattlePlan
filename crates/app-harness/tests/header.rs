@@ -130,7 +130,7 @@ fn header_states_render_cleanly_at_every_theme_and_scale() {
                 title: "Scoreboard".into(),
                 icon: Some(Icon::Table.art()),
                 summary: Some("12 countries".into()),
-                country: Some(CountryChip { label: "All countries".into(), art: Some(Icon::Globe.art()), count: None }),
+                country: Some(CountryChip { label: "All Countries".into(), art: Some(Icon::Globe.art()), count: None }),
                 views: None,
                 time: Some(TimeChip::Pinned { hour: Some(sep_1939) }),
                 editing: false,
@@ -148,7 +148,7 @@ fn header_states_render_cleanly_at_every_theme_and_scale() {
                 title: "Scoreboard".into(),
                 icon: Some(Icon::Table.art()),
                 summary: Some("12 countries".into()),
-                country: Some(CountryChip { label: "All countries".into(), art: Some(Icon::Globe.art()), count: None }),
+                country: Some(CountryChip { label: "All Countries".into(), art: Some(Icon::Globe.art()), count: None }),
                 views: None,
                 time: Some(TimeChip::Pinned { hour: Some(sep_1939) }),
                 editing: false,
@@ -163,7 +163,7 @@ fn header_states_render_cleanly_at_every_theme_and_scale() {
         (
             "range-viewmenu_wide",
             FrameContent {
-                title: "Political power spending".into(),
+                title: "Political Power Spending".into(),
                 icon: Some(Icon::Sunburst.art()),
                 summary: None,
                 country: None,
@@ -185,7 +185,7 @@ fn header_states_render_cleanly_at_every_theme_and_scale() {
         (
             "range-viewmenu_narrow",
             FrameContent {
-                title: "Political power spending".into(),
+                title: "Political Power Spending".into(),
                 icon: Some(Icon::Sunburst.art()),
                 summary: None,
                 country: None,
@@ -207,7 +207,7 @@ fn header_states_render_cleanly_at_every_theme_and_scale() {
         (
             "plain-loading_wide",
             FrameContent {
-                title: "Faction pooled strength".into(),
+                title: "Faction Pooled Strength".into(),
                 icon: Some(Icon::ChartBars.art()),
                 summary: None,
                 country: None,
@@ -225,7 +225,7 @@ fn header_states_render_cleanly_at_every_theme_and_scale() {
         (
             "plain-loading_narrow",
             FrameContent {
-                title: "Faction pooled strength".into(),
+                title: "Faction Pooled Strength".into(),
                 icon: Some(Icon::ChartBars.art()),
                 summary: None,
                 country: None,
@@ -243,7 +243,7 @@ fn header_states_render_cleanly_at_every_theme_and_scale() {
         (
             "live-multi-refused_wide",
             FrameContent {
-                title: "Air superiority".into(),
+                title: "Air Superiority".into(),
                 icon: Some(Icon::Plane.art()),
                 summary: None,
                 country: Some(CountryChip { label: "Arvenia +2".into(), art: Some(flag.clone()), count: None }),
@@ -261,7 +261,7 @@ fn header_states_render_cleanly_at_every_theme_and_scale() {
         (
             "live-multi-refused_narrow",
             FrameContent {
-                title: "Air superiority".into(),
+                title: "Air Superiority".into(),
                 icon: Some(Icon::Plane.art()),
                 summary: None,
                 country: Some(CountryChip { label: "Arvenia +2".into(), art: Some(flag.clone()), count: None }),

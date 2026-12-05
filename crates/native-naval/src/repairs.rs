@@ -17,10 +17,10 @@ pub const PARENT: ColumnSpec = ColumnSpec::new("parent", CellKind::Text, "Empty 
 pub const NAME: ColumnSpec = ColumnSpec::new("name", CellKind::Text, "On a port's row, the port's name as the game gives it; on a ship's row, the ship's own recorded name, or else its design's name, partial with the reason; empty on the country's row").label("Port");
 pub const ART: ColumnSpec = ColumnSpec::new("art", CellKind::Art, "On a ship's row, the icon of its design, drawn from the installed game");
 pub const STRENGTH: ColumnSpec = ColumnSpec::new("strength", CellKind::Value, "On a ship's row, its strength as a share of its maximum, in percentage points, two decimals; not applicable elsewhere").label("Strength").unit("%").decimals(2);
-pub const PRIORITY: ColumnSpec = ColumnSpec::new("priority", CellKind::Value, "On a port's row, its repair priority as the game numbers it; not applicable elsewhere").label("Repair priority");
-pub const DOCKYARDS: ColumnSpec = ColumnSpec::new("dockyards", CellKind::Value, "On a port's row, the dockyards repairing there; on the country's row, the repair dockyards it has in use; not applicable on a ship's row").label("Dockyards").unit("repairing");
-pub const LIMIT: ColumnSpec = ColumnSpec::new("limit", CellKind::Value, "On the country's row, the most dockyards it allows to repair; empty elsewhere").label("Repair limit").unit("dockyards");
-pub const WAITING: ColumnSpec = ColumnSpec::new("waiting", CellKind::Value, "On a port's row, the ships queued there (a ship queued twice counts twice); on the country's row, the distinct ships queued at its ports; empty on a ship's row").label("Ships waiting").unit("ships");
+pub const PRIORITY: ColumnSpec = ColumnSpec::new("priority", CellKind::Value, "On a port's row, its repair priority as the game numbers it; not applicable elsewhere").label("Repair Priority");
+pub const DOCKYARDS: ColumnSpec = ColumnSpec::new("dockyards", CellKind::Value, "On a port's row, the dockyards repairing there; on the country's row, the repair dockyards it has in use; not applicable on a ship's row").label("Dockyards").unit("Dockyards");
+pub const LIMIT: ColumnSpec = ColumnSpec::new("limit", CellKind::Value, "On the country's row, the most dockyards it allows to repair; empty elsewhere").label("Repair Limit").unit("Dockyards");
+pub const WAITING: ColumnSpec = ColumnSpec::new("waiting", CellKind::Value, "On a port's row, the ships queued there (a ship queued twice counts twice); on the country's row, the distinct ships queued at its ports; empty on a ship's row").label("Ships Waiting").unit("Ships");
 
 pub const COLUMNS: [ColumnSpec; 16] = [
     COUNTRY,

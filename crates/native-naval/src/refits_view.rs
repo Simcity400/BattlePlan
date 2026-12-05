@@ -23,7 +23,7 @@ pub fn table(options: &Options, state: &State, population: &Population, hour: i3
     let ship = columns(t, &SHIP_KEYS, MISSING)?;
     let rows = tree(t, &chosen(t, c[0], tag)?, c[1], |_| true);
     let mut b = TableBuilder::new(hour);
-    let name = b.who("name", "Refit to").pinned().id();
+    let name = b.who("name", "Refit To").pinned().id();
     let progress = b.figure("progress", "Progress", Format::Progress).absent(absent()).bars().id();
     let strength = b.figure("strength", "Strength", Format::Progress).absent(absent()).bars().id();
     let dockyards = b.figure("dockyards", "Dockyards", Format::Integer).absent(absent()).id();

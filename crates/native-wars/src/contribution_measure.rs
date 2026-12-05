@@ -18,16 +18,16 @@ use crate::war_choice::{MemberRow, SelectedWar, UNREAD, WAR_OPTION, as_of_text, 
 pub const DETAIL: &str = "wars:contributor";
 
 pub const MEASURES: [(&str, &str); 10] = [
-    ("equipment-damage", "Equipment destroyed"),
-    ("occupation", "Territory occupied"),
-    ("air-damage", "Air damage"),
-    ("strategic-bombing", "Strategic bombing"),
-    ("ship-damage", "Naval damage"),
-    ("convoy-damage", "Convoy raiding"),
-    ("casualties", "Casualties inflicted"),
-    ("lend-lease-sent", "Lend-lease sent"),
-    ("lend-lease-received", "Lend-lease received"),
-    ("participation", "War participation"),
+    ("equipment-damage", "Equipment Destroyed"),
+    ("occupation", "Territory Occupied"),
+    ("air-damage", "Air Damage"),
+    ("strategic-bombing", "Strategic Bombing"),
+    ("ship-damage", "Naval Damage"),
+    ("convoy-damage", "Convoy Raiding"),
+    ("casualties", "Casualties Inflicted"),
+    ("lend-lease-sent", "Lend-lease Sent"),
+    ("lend-lease-received", "Lend-lease Received"),
+    ("participation", "War Participation"),
 ];
 
 pub const MEASURE_INDEX: [usize; 10] = [
@@ -191,9 +191,9 @@ pub fn measure(options: &Options, state: &State, _: &Population, beside: &Beside
 pub static MEASURE_VIEW: View = View {
     kind: "war-contribution",
     view: "measure",
-    title: "War contribution",
+    title: "War Contribution",
     group: "Diplomacy",
-    label: "By measure",
+    label: "By Measure",
     family: Family::Bars,
     reads: crate::war_choice::READS,
     options: &[COUNTRY, WAR_OPTION, MEASURE],

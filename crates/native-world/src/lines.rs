@@ -59,7 +59,7 @@ fn air_force_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: 
 pub static AIR_FORCE_LINES: View = View {
     kind: "air-force-size",
     view: "lines",
-    title: "Air force size",
+    title: "Air Force Size",
     group: "Air",
     label: "Lines",
     family: Family::TimeChart,
@@ -73,8 +73,8 @@ pub static AIR_FORCE_LINES: View = View {
     program: Program::TimeChart(Stepping { project: air_force, step: air_force_step, trailing: chart::trailing }),
 };
 
-pub const NAVY: Look = Look { measure: "Number of ships", format: Format::Integer, decimals: crate::navy::DECIMALS, step: true, absent: crate::navy::ABSENT };
-pub const NAVY_STRENGTH: Look = Look { measure: "Current hull strength (HP)", format: Format::Integer, decimals: crate::navy::DECIMALS, step: true, absent: crate::navy::ABSENT };
+pub const NAVY: Look = Look { measure: "Number of Ships", format: Format::Integer, decimals: crate::navy::DECIMALS, step: true, absent: crate::navy::ABSENT };
+pub const NAVY_STRENGTH: Look = Look { measure: "Current Hull Strength (HP)", format: Format::Integer, decimals: crate::navy::DECIMALS, step: true, absent: crate::navy::ABSENT };
 const NAVY_OPTIONS: &[OptionSpec] = &[crate::navy::MEASURE, crate::navy::OWNERSHIP, TOP, FOLLOW, COUNTRIES, chart::follow(true), chart::days(14), chart::END_LABELS, chart::FROM, chart::TO, chart::LOG];
 
 fn navy_look(options: &Options) -> &'static Look {
@@ -92,7 +92,7 @@ fn navy_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut 
 pub static NAVY_LINES: View = View {
     kind: "navy-size",
     view: "lines",
-    title: "Navy size",
+    title: "Navy Size",
     group: "Naval",
     label: "Lines",
     family: Family::TimeChart,
@@ -102,11 +102,11 @@ pub static NAVY_LINES: View = View {
     program: Program::TimeChart(Stepping { project: navy, step: navy_step, trailing: chart::trailing }),
 };
 
-pub const NUCLEAR: Look = Look { measure: "Nuclear weapons", format: Format::Integer, decimals: 0, step: true, absent: crate::nuclear::ABSENT };
+pub const NUCLEAR: Look = Look { measure: "Nuclear Weapons", format: Format::Integer, decimals: 0, step: true, absent: crate::nuclear::ABSENT };
 
 lines!(NUCLEAR_LINES, NUCLEAR, nuclear, nuclear_step, "nuclear-arsenal", "lines", "Nuclear arsenal", "World", "Lines", crate::nuclear::NUCLEAR, GROWING);
 
-pub const TERRITORY: Look = Look { measure: "States controlled", format: Format::Integer, decimals: 0, step: true, absent: crate::territory::ABSENT };
+pub const TERRITORY: Look = Look { measure: "States Controlled", format: Format::Integer, decimals: 0, step: true, absent: crate::territory::ABSENT };
 
 const TERRITORY_OPTIONS: &[OptionSpec] = &[crate::territory::MEASURE, crate::territory::RULE, TOP, FOLLOW, COUNTRIES, chart::WINDOW, chart::END_LABELS, chart::LOG, chart::AXIS, chart::AXIS_FROM, chart::AXIS_TO];
 
@@ -144,9 +144,9 @@ pub static TERRITORY_LINES: View = View {
     program: Program::TimeChart(Stepping { project: territory, step: territory_step, trailing: chart::trailing }),
 };
 
-pub const POLITICAL_POWER: Look = Look { measure: "Political power", format: Format::Decimal1, decimals: crate::political_power::POINTS.decimals, step: true, absent: crate::political_power::ABSENT };
+pub const POLITICAL_POWER: Look = Look { measure: "Political Power", format: Format::Decimal1, decimals: crate::political_power::POINTS.decimals, step: true, absent: crate::political_power::ABSENT };
 
-pub const AREA: OptionSpec = OptionSpec { name: "area", label: "Area fill", kind: OptionKind::Toggle { default: true } };
+pub const AREA: OptionSpec = OptionSpec { name: "area", label: "Area Fill", kind: OptionKind::Toggle { default: true } };
 pub const POWER_DECIMALS: OptionSpec = OptionSpec { name: "decimals", label: "Decimals", kind: OptionKind::Count { min: 0, max: 5, default: Some(0) } };
 const POLITICAL_POWER_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, chart::follow(false), chart::days(365), AREA, chart::END_LABELS, POWER_DECIMALS, chart::FROM, chart::TO, chart::LOG];
 
@@ -178,7 +178,7 @@ fn political_power_step(options: &Options, slice: &Slice, beside: &Beside<'_>, m
 pub static POLITICAL_POWER_LINES: View = View {
     kind: "political-power",
     view: "default",
-    title: "Political power",
+    title: "Political Power",
     group: "Politics",
     label: "Lines",
     family: Family::TimeChart,

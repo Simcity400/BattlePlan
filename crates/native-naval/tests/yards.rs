@@ -283,17 +283,17 @@ fn refits_list_each_line_with_its_design_progress_and_dockyards_and_the_ships_on
     assert_eq!(model.spec().sort, Some((u16::try_from(progress).unwrap(), widget_core::Direction::Descending)));
     assert!(matches!(model.rows().cell(1, progress), TableCell::Figure(f) if matches!(f.value, Value::NotApplicable(_))));
     assert!(model.spec().warnings.iter().any(|w| w.contains(refits::UNPLACED)));
-    assert_eq!(tips(&model, 0), [("Work done", "1 IC".to_owned()), ("Cost", "4 IC".to_owned()), ("Remaining cost", "3 IC".to_owned()), ("Ships", "2".to_owned())]);
+    assert_eq!(tips(&model, 0), [("Work Done", "1 IC".to_owned()), ("Cost", "4 IC".to_owned()), ("Remaining Cost", "3 IC".to_owned()), ("Ships", "2".to_owned())]);
     assert_eq!(
         tips(&model, 1),
         [
             ("Name", ships::OWN_NAME.to_owned()),
-            ("Hull strength", "0.5".to_owned()),
-            ("Maximum hull strength", "2".to_owned()),
+            ("Hull Strength", "0.5".to_owned()),
+            ("Maximum Hull Strength", "2".to_owned()),
             ("Design", "Zeqq Sloop".to_owned()),
             ("Class", "Zeqq frigate".to_owned()),
-            ("Task force", "Harrow Squadron".to_owned()),
-            ("Repair policy", "Zq mend early".to_owned()),
+            ("Task Force", "Harrow Squadron".to_owned()),
+            ("Repair Policy", "Zq mend early".to_owned()),
         ]
     );
 }
@@ -342,13 +342,13 @@ fn repairs_list_each_ports_priority_and_dockyards_with_the_ships_waiting_and_nam
     assert_eq!(cell(&by_hour[&8], "KRR#0/p7001/q0", "strength"), &points(6_500));
 
     let view = &repairs_view::TABLE;
-    assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("dockyards-and-repairs", "default", "Dockyards & repairs", "Table", "Navy"));
+    assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("dockyards-and-repairs", "default", "Dockyards & Repairs", "Table", "Navy"));
     let model = project(view, h0, "KRR", 0);
     assert_eq!(keys(&model), ["KRR#0/p7001", "KRR#0/p7001/q0", "KRR#0/p7001/q1", "KRR#0/p7002", "KRR#0/p7002/q0"], "each port with its queue beneath, the country's own row left out");
     assert_eq!(model.spec().title.as_deref(), Some("2 ships waiting · 4 / 9 repair dockyards in use"));
     let priority = model.column("priority").unwrap();
     assert_eq!(model.spec().sort, Some((u16::try_from(priority).unwrap(), widget_core::Direction::Descending)));
-    assert_eq!(tips(&model, 0), [("Repair policy", "Zq yard first".to_owned()), ("Ships waiting", "2".to_owned())]);
+    assert_eq!(tips(&model, 0), [("Repair Policy", "Zq yard first".to_owned()), ("Ships Waiting", "2".to_owned())]);
     assert_eq!(tips(&model, 2)[0], ("Name", ships::DESIGN_NAME.to_owned()));
     assert_eq!(tips(&model, 2)[4], ("Class", "—".to_owned()), "a class the recording does not hold is a dash");
     let fen = project(view, h0, "MNN", 0);

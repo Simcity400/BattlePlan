@@ -14,7 +14,7 @@ use widget_timeline::{Gap, Since, TimelineBuilder, TimelineDelta, TimelineModel,
 
 use crate::civil_wars::{CIVIL_WARS, civil_war_a, civil_war_b};
 
-pub const ENDED: OptionSpec = OptionSpec { name: "ended", label: "Ended civil wars", kind: OptionKind::Toggle { default: true } };
+pub const ENDED: OptionSpec = OptionSpec { name: "ended", label: "Ended Civil Wars", kind: OptionKind::Toggle { default: true } };
 pub const OUTCOME_NOT_RECORDED: &str = "Civil war outcome is not recorded: annexation events are not read by this history stream yet";
 
 const OPTIONS: &[OptionSpec] = &[COUNTRIES, ENDED];
@@ -298,7 +298,7 @@ fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid
 pub static DEFAULT: View = View {
     kind: "civil-wars",
     view: "default",
-    title: "Civil wars",
+    title: "Civil Wars",
     group: "Politics",
     label: "Timeline",
     family: Family::Timeline,

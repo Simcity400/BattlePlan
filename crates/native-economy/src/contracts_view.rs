@@ -36,7 +36,7 @@ fn contracts_table(options: &Options, state: &State, population: &Population, _:
 pub static CONTRACTS_VIEW: View = View {
     kind: "international-market",
     view: "contracts",
-    title: "International market",
+    title: "International Market",
     group: "Economy",
     label: "Contracts",
     family: Family::Table,

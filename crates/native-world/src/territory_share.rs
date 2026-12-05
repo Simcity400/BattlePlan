@@ -20,7 +20,7 @@ pub const UNHELD: &str = "unheld";
 pub const REST_OF_WORLD: &str = "~rest";
 const WORLD_SLOT: u32 = TerritoryTotalRow::WORLD;
 
-const STATES: ColumnSpec = ColumnSpec::new(VALUE, CellKind::Value, "Territory measure: by the country on a part, by the whole world on the whole").label("States controlled").unit("states");
+const STATES: ColumnSpec = ColumnSpec::new(VALUE, CellKind::Value, "Territory measure: by the country on a part, by the whole world on the whole").label("States Controlled").unit("States");
 
 const COLUMNS: [ColumnSpec; 8] = parts::columns(STATES);
 
@@ -232,7 +232,7 @@ impl Fold for TerritoryShare {
 
 const UNHELD_NAME: &str = "Held by no country";
 const REST_NAME: &str = "Rest of the world";
-const SHARE_TOP: OptionSpec = OptionSpec { name: "top", label: "Countries shown", kind: OptionKind::Count { min: 1, max: 1_500, default: Some(10) } };
+const SHARE_TOP: OptionSpec = OptionSpec { name: "top", label: "Countries Shown", kind: OptionKind::Count { min: 1, max: 1_500, default: Some(10) } };
 
 pub const fn period(measure: &str, rule: &str) -> &'static str {
     let occupied = matches!(rule.as_bytes(), b"occupied");

@@ -251,7 +251,7 @@ fn research_specs_are_registered_and_slot_window_renders_modifiers_bonuses_grant
     assert!(text_bag.iter().any(|s| s.contains("Royal Optic Academy")), "shows modifier source: {text_bag:?}");
     assert!(text_bag.iter().any(|s| s.contains("Prism Breakthrough Bonus")), "shows applied bonus: {text_bag:?}");
     assert!(text_bag.iter().any(|s| s.contains("Optics Research Grant")), "shows country grant: {text_bag:?}");
-    let effects = text_bag.iter().position(|s| s == "Technology effects").expect("the effects section is shown");
+    let effects = text_bag.iter().position(|s| s == "Technology Effects").expect("the effects section is shown");
     assert_eq!(text_bag.get(effects + 1).map(String::as_str), Some(DATA_MISSING), "technology effects are refused by name and show Data missing: {text_bag:?}");
 }
 
@@ -281,7 +281,7 @@ fn a_slot_window_shows_its_technologys_effects_and_each_link_opens_a_window_kept
     bench.sync();
     let access = bench.windows.access(&bench.details, 1.0);
     let text_bag = bag(&access[0]);
-    let at = text_bag.iter().position(|s| s == "Technology effects").expect("the effects section is shown");
+    let at = text_bag.iter().position(|s| s == "Technology Effects").expect("the effects section is shown");
     assert_eq!(text_bag.get(at + 1).map(String::as_str), Some("Unlocks equipment:"), "the technology's effects follow their heading: {text_bag:?}");
     assert!(!text_bag[at..].iter().any(|s| s == DATA_MISSING), "effects read from the recording are shown, not refused: {text_bag:?}");
     let links: Vec<_> = access[0].nodes.iter().filter(|node| node.role == egui::accesskit::Role::Link).collect();
@@ -331,13 +331,13 @@ fn older_recording_with_absent_operands_shows_a_dash_never_zero_and_no_reason() 
 
     let access = bench.windows.access(&bench.details, 1.0);
     let nodes = &access[0].nodes;
-    for row in ["Remaining", "Daily rate", "Saved credit"] {
+    for row in ["Remaining", "Daily Rate", "Saved Credit"] {
         let node = nodes.iter().find(|n| n.name == row).unwrap_or_else(|| panic!("{row} row"));
         assert_eq!(node.value.as_deref(), Some(DASH), "a missing {row} is a dash, never zero and never a reason");
     }
     let text_bag = bag(&access[0]);
     assert!(!text_bag.iter().any(|s| s.contains("not recorded") || s.contains("were not") || s.contains("Not recorded")), "no sentence explains a missing value: {text_bag:?}");
-    for section in ["Speed modifiers", "Applied bonuses", "Country research grants"] {
+    for section in ["Speed Modifiers", "Applied Bonuses", "Country Research Grants"] {
         let at = text_bag.iter().position(|s| s == section).unwrap_or_else(|| panic!("{section} section"));
         assert_eq!(text_bag.get(at + 1).map(String::as_str), Some(DATA_MISSING), "{section} with nothing recorded says Data missing once");
     }

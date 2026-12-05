@@ -19,11 +19,11 @@ pub const TEMPLATE: ColumnSpec = ColumnSpec::new("template", CellKind::Text, "On
 pub const COUNTER: ColumnSpec = ColumnSpec::new("counter", CellKind::Art, "On a division's row, its template counter; on an award row, the medal's sprite and frame from the recording's medal definitions");
 pub const COUNTRY: ColumnSpec = ColumnSpec::new("country", CellKind::Text, "The tag of the country that owns the division (its expeditionary owner when lent), as world.countries shows it").label("Country");
 pub const FLAG: ColumnSpec = ColumnSpec::new("flag", CellKind::Art, "The flag of the country that owns the division").label("Flag");
-pub const MEDALS: ColumnSpec = ColumnSpec::new("medals", CellKind::Value, "On a division's row, the recorded medal total of its history; on an award row, how many times that medal was awarded").label("Medals").unit("medals");
+pub const MEDALS: ColumnSpec = ColumnSpec::new("medals", CellKind::Value, "On a division's row, the recorded medal total of its history; on an award row, how many times that medal was awarded").label("Medals").unit("Medals");
 pub const EXPERIENCE: ColumnSpec = ColumnSpec::new("experience", CellKind::Value, "Manpower-normalised division experience, fixed-point with five decimals").label("Experience").decimals(5);
 pub const LEVEL_NAME: ColumnSpec = ColumnSpec::new("level-name", CellKind::Text, "The division's in-game experience level name from NMilitary.UNIT_EXP_LEVELS and localisation").label("Level");
-pub const KILLED: ColumnSpec = ColumnSpec::new("enemy-killed", CellKind::Value, "Enemy men the division killed in the battles the recording holds, rounded to whole men").label("Enemy killed").unit("men");
-pub const CASUALTIES: ColumnSpec = ColumnSpec::new("casualties", CellKind::Value, "The game's count of the men the division has lost, as its panel shows Casualties taken").label("Casualties taken").unit("men");
+pub const KILLED: ColumnSpec = ColumnSpec::new("enemy-killed", CellKind::Value, "Enemy men the division killed in the battles the recording holds, rounded to whole men").label("Enemy Killed").unit("Casualties");
+pub const CASUALTIES: ColumnSpec = ColumnSpec::new("casualties", CellKind::Value, "The game's count of the men the division has lost, as its panel shows Casualties taken").label("Casualties Taken").unit("Casualties");
 
 pub const COLUMNS: [ColumnSpec; 11] = [PARENT, NAME, TEMPLATE, COUNTER, COUNTRY, FLAG, MEDALS, EXPERIENCE, LEVEL_NAME, KILLED, CASUALTIES];
 

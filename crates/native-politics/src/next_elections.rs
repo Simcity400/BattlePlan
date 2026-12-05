@@ -113,7 +113,7 @@ fn elections_table(options: &Options, state: &State, population: &Population, _:
 pub static DEFAULT: View = View {
     kind: "next-elections",
     view: "default",
-    title: "Next elections",
+    title: "Next Elections",
     group: "Politics",
     label: "Table",
     family: Family::Table,

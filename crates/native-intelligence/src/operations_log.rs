@@ -23,7 +23,7 @@ pub static OPERATIONS_LOG: Descriptor = Descriptor {
     columns: &[
         ColumnSpec::new("date", CellKind::Value, "The game hour of the operation's current milestone: first seen while preparing, execution start while running, completion hour when completed, or disappearance hour when ended").label("Date"),
         ColumnSpec::new("operation", CellKind::Text, "The operation's name from Operations/OperationCompletions definition_token, LexicalTokens, content operation definitions and localisation; partial or not recorded naming why").label("Operation"),
-        ColumnSpec::new("art", CellKind::Art, "The operation's recorded map icon sprite handle when declared in recorded content; empty otherwise").label("Operation icon"),
+        ColumnSpec::new("art", CellKind::Art, "The operation's recorded map icon sprite handle when declared in recorded content; empty otherwise").label("Operation Icon"),
         ColumnSpec::new("owner", CellKind::Value, "The owning country's canonical holder slot; not recorded naming why when unrecorded or unheld; indexed by the slot it had when the operation was born").label("Owner").indexed(),
         ColumnSpec::new("target", CellKind::Value, "The target country's canonical holder slot; not recorded naming why when unrecorded or unheld; indexed by the slot it had when the operation was born").label("Target").indexed(),
         ColumnSpec::new("status", CellKind::Text, "Preparing, Running, Completed, Ended, or not recorded naming why when operations or completions were blind").label("Status"),

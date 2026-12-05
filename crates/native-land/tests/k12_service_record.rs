@@ -339,7 +339,7 @@ fn service_record_log_emits_battles_career_awards_events_and_filters_by_mode() {
 #[test]
 fn division_service_record_view_hosts_prompts_renders_summary_row_and_handles_gone_division() {
     let view: &View = &service_record_view::DEFAULT;
-    assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("division-service-record", "default", "Division service record", "Army", "Log"));
+    assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("division-service-record", "default", "Division Service Record", "Army", "Log"));
     assert_eq!(view.choose.as_ref().map(|c| (c.option, c.prompt)), Some((DIVISION_OPTION.name, CHOOSE)));
     view.hosted().expect("division-service-record must pass hosted() checks");
 
@@ -389,7 +389,7 @@ fn division_service_record_view_hosts_prompts_renders_summary_row_and_handles_go
         TableCell::Status(st) => assert_eq!(st.word.text().map(Text::as_str), Some("Destroyed")),
         other => panic!("expected destroyed status: {other:?}"),
     }
-    assert!(model.rows().info(0).tips.iter().any(|t| &*t.label == "Last seen"));
+    assert!(model.rows().info(0).tips.iter().any(|t| &*t.label == "Last Seen"));
     assert_eq!(model.spec().gaps.len(), 2);
 
     let opt_awards = pick_701("awards");

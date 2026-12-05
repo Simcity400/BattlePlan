@@ -236,7 +236,7 @@ fn politics_stability_tracks_stability_and_war_support_per_holder_slot_with_miss
     assert_eq!(read.at(5, key(0, WAR_SUPPORT_PART)), Held::Value(36_250));
 
     assert_eq!(read.at(8, key(0, STABILITY_PART)), Held::Value(54_000));
-    assert!(matches!(read.at(8, key(0, WAR_SUPPORT_PART)), Held::Missing(why) if why.contains("War support")));
+    assert!(matches!(read.at(8, key(0, WAR_SUPPORT_PART)), Held::Missing(why) if why.contains("War Support")));
 
     assert!(matches!(read.dark(16), Some(Dark::Blind(why)) if why.contains("Country stability")));
     assert!(matches!(read.dark(18), Some(Dark::Blind(_))));
@@ -262,7 +262,7 @@ fn politics_stability_stored_bytes_and_version_pin() {
 #[test]
 fn stability_view_shows_chosen_countrys_stability_and_war_support_in_percent_and_steps() {
     let view: &View = &stability_view::DEFAULT;
-    assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("stability", "default", "Stability & War support", "Politics", "Lines"));
+    assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("stability", "default", "Stability & War Support", "Politics", "Lines"));
     let Program::TimeChart(stepping) = view.program else { panic!("stability is a time chart") };
 
     let mut out = SeriesOut::new(ABSENT);
@@ -316,7 +316,7 @@ fn stability_view_shows_chosen_countrys_stability_and_war_support_in_percent_and
     let roles: Vec<(String, Role)> = model.keys().map(|k| (k.as_str().to_owned(), model.role(k))).collect();
     assert_eq!(roles, [(line(0, STABILITY_PART), Role::Primary), (line(0, WAR_SUPPORT_PART), Role::Primary)]);
     assert_eq!(model.name(&RowKey::new(line(0, STABILITY_PART))).and_then(TextValue::text).map(|t| t.as_str()), Some("Stability"));
-    assert_eq!(model.name(&RowKey::new(line(0, WAR_SUPPORT_PART))).and_then(TextValue::text).map(|t| t.as_str()), Some("War support"));
+    assert_eq!(model.name(&RowKey::new(line(0, WAR_SUPPORT_PART))).and_then(TextValue::text).map(|t| t.as_str()), Some("War Support"));
     assert_eq!(
         match model.answer(&RowKey::new(line(0, STABILITY_PART)), 10) {
             Some(Answer::At { value, .. }) => value.measured(),

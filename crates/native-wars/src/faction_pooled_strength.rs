@@ -218,7 +218,7 @@ fn resources(options: &Options, state: &State, _: &Population, beside: &Beside<'
 pub static MANPOWER_VIEW: View = View {
     kind: "faction-pooled-strength",
     view: "manpower",
-    title: "Faction pooled strength",
+    title: "Faction Pooled Strength",
     group: "Diplomacy",
     label: "Manpower",
     family: Family::Bars,
@@ -231,7 +231,7 @@ pub static MANPOWER_VIEW: View = View {
 pub static RESOURCES_VIEW: View = View {
     kind: "faction-pooled-strength",
     view: "resources",
-    title: "Faction pooled strength",
+    title: "Faction Pooled Strength",
     group: "Diplomacy",
     label: "Resources",
     family: Family::Bars,

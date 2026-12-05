@@ -144,7 +144,7 @@ fn doctrine(options: &Options, state: &State, _: &Population, beside: &Beside<'_
 pub static RESEARCH_VIEW: View = View {
     kind: "faction-pooled-strength",
     view: "research",
-    title: "Faction pooled strength",
+    title: "Faction Pooled Strength",
     group: "Diplomacy",
     label: "Research",
     family: Family::Bars,
@@ -157,7 +157,7 @@ pub static RESEARCH_VIEW: View = View {
 pub static DOCTRINE_VIEW: View = View {
     kind: "faction-pooled-strength",
     view: "doctrine",
-    title: "Faction pooled strength",
+    title: "Faction Pooled Strength",
     group: "Diplomacy",
     label: "Doctrine",
     family: Family::Bars,

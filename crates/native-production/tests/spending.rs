@@ -370,7 +370,7 @@ fn the_four_rings_are_separate_widgets_with_three_levels_in_ic() {
     let ids: Vec<String> = four.iter().map(|v| v.id()).collect();
     assert_eq!(ids, ["production-spending/default", "military-factory-spending/ring", "dockyard-spending/ring", "construction-spending/default"]);
     let titles: Vec<&str> = four.iter().map(|v| v.title).collect();
-    assert_eq!(titles, ["Military production spending", "Military factory spending", "Dockyard spending", "Construction spending"]);
+    assert_eq!(titles, ["Military Production Spending", "Military Factory Spending", "Dockyard Spending", "Construction Spending"]);
     assert!(four.iter().all(|v| v.group == "Economy" && v.label == "Ring"));
     assert_eq!(rings::MILITARY_PRODUCTION.sources(&options(&rings::MILITARY_PRODUCTION, &[("factories", OptionValue::Choice(Arc::from("dockyards")))])).unwrap()[0].to_string(), "production.spending?refits=without&scope=dockyards");
     assert_eq!(rings::MILITARY_FACTORY.sources(&options(&rings::MILITARY_FACTORY, &[])).unwrap()[0].to_string(), "production.spending?refits=without&scope=air");

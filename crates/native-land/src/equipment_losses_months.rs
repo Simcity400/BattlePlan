@@ -19,7 +19,7 @@ pub const AMOUNT: ColumnSpec = ColumnSpec::new(
     "Equipment the part counts in the month in the chosen ledger across the country's surviving armies, as the game's combat log holds it at the hour, at the recorded five decimals; on a row with an empty part, zero for a month the log holds with nothing in the ledger, or not recorded when the month cannot be read",
 )
 .label("Equipment")
-.unit("items")
+.unit("Items")
 .decimals(5);
 
 pub const COLUMNS: [ColumnSpec; 5] = [SLOT, MONTH, PART, NAME, AMOUNT];

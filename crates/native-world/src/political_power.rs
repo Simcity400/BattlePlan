@@ -6,7 +6,7 @@ use replay_data::rows::TableId;
 
 pub const ABSENT: &str = "Countries holds no row for this country at this hour";
 
-pub const POINTS: ColumnSpec = ColumnSpec::new("points", CellKind::Value, "The country's political power in points; the recording holds hundred-thousandths of a point").label("Political power").unit("points").decimals(5);
+pub const POINTS: ColumnSpec = ColumnSpec::new("points", CellKind::Value, "The country's political power in points; the recording holds hundred-thousandths of a point").label("Political Power").unit("Points").decimals(5);
 
 pub static POLITICAL_POWER: Descriptor = Descriptor {
     name: "politics.political-power",

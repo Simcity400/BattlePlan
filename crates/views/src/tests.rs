@@ -41,7 +41,7 @@ fn an_option_feeds_the_dataset_key_and_bad_values_are_refused_by_name() {
         assert_eq!(race.sources(&chosen).unwrap()[0].params.get("parts"), Some(parts), "{measure} reads the parts it splits into, and measures without parts share one instance");
     }
     let Program::Bars(bind) = race.program else { panic!("the army race is a plain binding") };
-    assert_eq!(bind(&owner).label.as_deref(), Some("Fielded manpower"), "an unset measure is the recorded fielded manpower, as the old view chose it");
+    assert_eq!(bind(&owner).label.as_deref(), Some("Fielded Manpower"), "an unset measure is the recorded fielded manpower, as the old view chose it");
     let lines = find("army-size", "lines").unwrap();
     assert_eq!(lines.options(Vec::new()).unwrap().choice("measure"), "manpower", "the army lines start on fielded manpower too");
     assert!(matches!(race.options([("countFor".to_owned(), OptionValue::Choice(Arc::from("both")))]), Err(ViewError::Option(_))));
@@ -2261,7 +2261,7 @@ fn army_size_and_factories_views_select_all_measures_modes_and_attribution() {
         Column::new("battalions", "Battalions"),
         Column::new("support", "Support Companies"),
         Column::new("divisions", "Divisions"),
-        Column::new("manpower", "Fielded manpower"),
+        Column::new("manpower", "Fielded Manpower"),
         Column::new("strength", "Strength").format(widget_core::Format::Number(widget_core::NumberFormat::new(2))),
         Column::new("equipment", "Equipment Value"),
         Column::new("part:infantry", "Infantry"),
@@ -2706,10 +2706,10 @@ fn time_chart_hosts_companion_log_and_steps_markers_and_overlay() {
 #[test]
 fn an_option_shown_by_another_reads_its_default_while_hidden_and_a_view_refuses_a_rule_it_cannot_keep() {
     use crate::{OptionKind, OptionSpec, Options, When};
-    const KIND: OptionSpec = OptionSpec { name: "kind", label: "Count", kind: OptionKind::Choice { choices: &[("ships", "Ships"), ("convoys", "Convoys"), ("both", "Ships and convoys")], default: "both" } };
-    const SPLIT: OptionSpec = OptionSpec { name: "split", label: "Split bars by kind", kind: OptionKind::Toggle { default: false }.shown_when(When::equal("kind", "both")) };
+    const KIND: OptionSpec = OptionSpec { name: "kind", label: "Count", kind: OptionKind::Choice { choices: &[("ships", "Ships"), ("convoys", "Convoys"), ("both", "Ships and Convoys")], default: "both" } };
+    const SPLIT: OptionSpec = OptionSpec { name: "split", label: "Split Bars by Kind", kind: OptionKind::Toggle { default: false }.shown_when(When::equal("kind", "both")) };
     const NAMES: OptionSpec = OptionSpec { name: "names", label: "Names in bars", kind: OptionKind::Toggle { default: true }.shown_when(When::on("split")) };
-    const WINDOW: OptionSpec = OptionSpec { name: "days", label: "Window length in days", kind: OptionKind::Count { min: 7, max: 3650, default: Some(14) }.shown_when(When::one_of("kind", &["ships", "convoys"])) };
+    const WINDOW: OptionSpec = OptionSpec { name: "days", label: "Window Length in Days", kind: OptionKind::Count { min: 7, max: 3650, default: Some(14) }.shown_when(When::one_of("kind", &["ships", "convoys"])) };
     const LEGEND: OptionSpec = OptionSpec { name: "legend", label: "Legend", kind: OptionKind::Toggle { default: true }.shown_when(When::off("split")) };
     static SCHEMA: [OptionSpec; 5] = [KIND, SPLIT, NAMES, WINDOW, LEGEND];
     let of = |given: &[(&str, OptionValue)]| Options::of(&SCHEMA, given.iter().map(|(name, value)| ((*name).to_owned(), value.clone()))).unwrap();
@@ -2744,7 +2744,7 @@ fn an_option_shown_by_another_reads_its_default_while_hidden_and_a_view_refuses_
 fn named_facts_give_each_line_one_fact_per_slot_its_parts_name_and_a_step_equals_a_projection() {
     use crate::series::{Look, Named, part_key};
     static COLLABORATION: Named = Named { from: 1 << 20, label: "Country collaboration", format: widget_core::Format::Percent2, decimals: 5 };
-    const LOOK: Look = Look { measure: "Average resistance", format: widget_core::Format::Percent2, decimals: 5, step: true, absent: NO_ROW };
+    const LOOK: Look = Look { measure: "Average Resistance", format: widget_core::Format::Percent2, decimals: 5, step: true, absent: NO_ROW };
     let source_of = |last: i32| {
         series_hours(0, last, |hour, out| {
             out.lit();

@@ -8,22 +8,22 @@ use replay_data::rows::{ProducedValueRow, TableId, TerritoryTotalRow};
 use widget_core::model::{Cell, Column};
 use widget_core::{Fixed, Format, Value};
 
-pub const MANPOWER: ColumnSpec = ColumnSpec::new("manpower", CellKind::Value, "Manpower in the field, attributed to each division's owner").label("Fielded manpower").unit("people");
-pub const STATES: ColumnSpec = ColumnSpec::new("states", CellKind::Value, "States the country owns").label("States").unit("states");
-pub const PLANES: ColumnSpec = ColumnSpec::new("planes", CellKind::Value, "Aircraft on the country's roster").label("Aircraft").unit("planes");
-pub const SHIPS: ColumnSpec = ColumnSpec::new("ships", CellKind::Value, "Ships on the country's roster").label("Ships").unit("ships");
+pub const MANPOWER: ColumnSpec = ColumnSpec::new("manpower", CellKind::Value, "Manpower in the field, attributed to each division's owner").label("Fielded Manpower").unit("Manpower");
+pub const STATES: ColumnSpec = ColumnSpec::new("states", CellKind::Value, "States the country owns").label("States").unit("States");
+pub const PLANES: ColumnSpec = ColumnSpec::new("planes", CellKind::Value, "Aircraft on the country's roster").label("Aircraft").unit("Planes");
+pub const SHIPS: ColumnSpec = ColumnSpec::new("ships", CellKind::Value, "Ships on the country's roster").label("Ships").unit("Ships");
 pub const PRODUCED: ColumnSpec = ColumnSpec::new(
     "produced",
     CellKind::Value,
     "Equipment units produced since the recording began, refits excluded (ProducedValues.units_without_refits on the country's WHOLE row, summed over the ids its slot holds)",
 )
-.label("Equipment produced")
-.unit("units");
-pub const POLITICAL_POWER: ColumnSpec = ColumnSpec::new("political-power", CellKind::Value, "The country's political power in points; the recording holds hundred-thousandths of a point").label("Political power").unit("points").decimals(5);
-pub const COMMAND_POWER: ColumnSpec = ColumnSpec::new("command-power", CellKind::Value, "The country's command power in points; the recording holds hundred-thousandths of a point").label("Command power").unit("points").decimals(5);
+.label("Equipment Produced")
+.unit("Units");
+pub const POLITICAL_POWER: ColumnSpec = ColumnSpec::new("political-power", CellKind::Value, "The country's political power in points; the recording holds hundred-thousandths of a point").label("Political Power").unit("Points").decimals(5);
+pub const COMMAND_POWER: ColumnSpec = ColumnSpec::new("command-power", CellKind::Value, "The country's command power in points; the recording holds hundred-thousandths of a point").label("Command Power").unit("Points").decimals(5);
 pub const STABILITY: ColumnSpec = ColumnSpec::new("stability", CellKind::Value, "The country's stability in percent; the recording holds thousandths of a percent").label("Stability").unit("%").decimals(3);
-pub const WAR_SUPPORT: ColumnSpec = ColumnSpec::new("war-support", CellKind::Value, "The country's war support in percent; the recording holds thousandths of a percent").label("War support").unit("%").decimals(3);
-pub const NUKES: ColumnSpec = ColumnSpec::new("nukes", CellKind::Value, "Nuclear weapons the country holds").label("Nukes").unit("nukes");
+pub const WAR_SUPPORT: ColumnSpec = ColumnSpec::new("war-support", CellKind::Value, "The country's war support in percent; the recording holds thousandths of a percent").label("War Support").unit("%").decimals(3);
+pub const NUKES: ColumnSpec = ColumnSpec::new("nukes", CellKind::Value, "Nuclear weapons the country holds").label("Nukes").unit("Nukes");
 
 pub const MEASURES: [ColumnSpec; 10] = [MANPOWER, STATES, PLANES, SHIPS, PRODUCED, POLITICAL_POWER, COMMAND_POWER, STABILITY, WAR_SUPPORT, NUKES];
 

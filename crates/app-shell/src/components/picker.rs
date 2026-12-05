@@ -445,7 +445,7 @@ fn search_field(ui: &mut Ui, kit: &Kit, query: &mut String, placeholder: &str, l
             if has_text {
                 let clear_rect = Rect::from_center_size(egui::pos2(outer_rect.right() - c.popover_compact_pad - f32::midpoint(c.picker_clear_size, 0.0), outer_rect.center().y), Vec2::splat(c.picker_clear_size));
                 let clear_resp = ui.interact(clear_rect, id.with("clear"), Sense::click());
-                clear_resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Clear search"));
+                clear_resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Clear Search"));
                 if clear_resp.hovered() {
                     ui.painter().rect_filled(clear_rect, radius, kit.ink(c.row_hover_band));
                 }
@@ -547,7 +547,7 @@ fn picker_row(ui: &mut Ui, kit: &Kit, picker_id: Id, entry: &PickerEntry<'_>, fl
         }
         None => {
             if let Some(why) = entry.name_missing {
-                crate::missing::met("Country names", why, None);
+                crate::missing::met("Country Names", why, None);
             }
             let fallback = entry.tag.unwrap_or(entry.key);
             let code_galley = ui.painter().layout_no_wrap(fallback.to_owned(), kit.font(TypeRole::BodyStrong), primary_ink);
@@ -867,14 +867,14 @@ mod tests {
         ctx.enable_accesskit();
         ctx.set_fonts(crate::style::fonts());
         ctx.set_global_style(crate::style::egui_style(&kit.tokens, &FamilyStyles::at(Scale::new(1.0).unwrap()), true));
-        let entries = [unset_entry("Follow the player", Icon::Globe, true)];
+        let entries = [unset_entry("Follow the Player", Icon::Globe, true)];
         let flags = BTreeMap::new();
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
         let why = "Couldn’t read the recording’s countries: the file is busy";
         let run = |events: Vec<egui::Event>, retry: bool| -> (Option<PickerAction>, Vec<(String, egui::accesskit::Rect)>) {
             let mut chosen = None;
             let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
-                let config = kit_ui::PopoverConfig::new(Id::new("failed picker"), kit_ui::AnchorRect::of(Rect::from_min_size(egui::pos2(16.0, 16.0), Vec2::new(120.0, 32.0))), "Choose country").width(kit.c.header_picker_width);
+                let config = kit_ui::PopoverConfig::new(Id::new("failed picker"), kit_ui::AnchorRect::of(Rect::from_min_size(egui::pos2(16.0, 16.0), Vec2::new(120.0, 32.0))), "Choose Country").width(kit.c.header_picker_width);
                 let _ = kit_ui::popover(ui.ctx(), &kit, config, |ui, scope, kit| {
                     chosen = picker(
                         ui,
@@ -926,7 +926,7 @@ mod tests {
             crate::header::Country { tag: "ZZB".into(), slot: 1, name: Some("Bexmark".into()), name_missing: None, art: None },
             crate::header::Country { tag: "ZZA".into(), slot: 2, name: Some("Zedland".into()), name_missing: None, art: None },
         ];
-        let entries: Vec<PickerEntry<'_>> = std::iter::once(unset_entry("Follow the player", Icon::Globe, true))
+        let entries: Vec<PickerEntry<'_>> = std::iter::once(unset_entry("Follow the Player", Icon::Globe, true))
             .chain(countries.iter().map(|c| country_entry(c, false)))
             .collect();
         let flags = BTreeMap::new();
@@ -939,7 +939,7 @@ mod tests {
         let run_frame = |input: egui::RawInput| -> Option<PickerAction> {
             let mut chosen = None;
             let mut out = ctx.run_ui(input, |ui| {
-                let config = kit_ui::PopoverConfig::new(pop_id, anchor, "Choose country").width(kit.c.header_picker_width);
+                let config = kit_ui::PopoverConfig::new(pop_id, anchor, "Choose Country").width(kit.c.header_picker_width);
                 let _ = kit_ui::popover(ui.ctx(), &kit, config, |ui, scope, kit| {
                     chosen = picker(
                         ui,
@@ -1068,7 +1068,7 @@ mod tests {
         };
         let run_frame = |input: egui::RawInput| {
             let mut out = ctx.run_ui(input, |ui| {
-                let config = kit_ui::PopoverConfig::new(pop_id, anchor, "Choose country").width(kit.c.header_picker_width);
+                let config = kit_ui::PopoverConfig::new(pop_id, anchor, "Choose Country").width(kit.c.header_picker_width);
                 let _ = kit_ui::popover(ui.ctx(), &kit, config, |ui, scope, kit| {
                     let _ = picker(
                         ui,

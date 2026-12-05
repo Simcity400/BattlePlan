@@ -11,7 +11,7 @@ use crate::icons::Icon;
 use crate::map_gear::{Inputs, Scoped};
 use crate::chrome::Act;
 
-pub const VISUAL_MODS: &str = "Visual mods";
+pub const VISUAL_MODS: &str = "Visual Mods";
 pub const SEARCH: &str = "Search installed mods";
 pub const REFRESH: &str = "Refresh";
 pub const READING: &str = "Reading installed mods…";
@@ -20,10 +20,10 @@ pub const NO_FOLDERS: &str = "Choose your game and Paradox user folders to see i
 pub const NONE_FOUND: &str = "No installed mods found.";
 pub const NONE_MATCH: &str = "No matching installed mods.";
 pub const GONE: &str = "No longer installed";
-pub const SHOW_NONE: &str = "Show no visual mods";
+pub const SHOW_NONE: &str = "Show No Visual Mods";
 pub const SHOW_NONE_TITLE: &str = "Show no visual mods?";
-pub const SHOW_NONE_ACTION: &str = "Show none";
-pub const RESET_MODS: &str = "Reset mods";
+pub const SHOW_NONE_ACTION: &str = "Show None";
+pub const RESET_MODS: &str = "Reset Mods";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Folders {

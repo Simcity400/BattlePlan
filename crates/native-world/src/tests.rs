@@ -135,7 +135,7 @@ fn navy_size_is_a_function_of_the_recording_and_pinned() {
     assert_eq!(chosen(&[]).said(Some(12), || None), Said::Value(1_200_000), "a ship count is held in hundred-thousandths, so it reads whole beside a hull strength");
     assert_eq!(chosen(&[("measure", "strength")]).said(Some(1_234_567), || None), Said::Value(1_234_567), "a hull strength is held as recorded");
     let race = crate::navy::RACE.options([("measure".to_owned(), OptionValue::Choice(std::sync::Arc::from("strength")))]).unwrap();
-    assert_eq!(crate::navy::measured(&race).label, "Current hull strength (HP)");
+    assert_eq!(crate::navy::measured(&race).label, "Current Hull Strength (HP)");
     pinned(Registration::Stream(&crate::navy::DATASET), 2, "7284 bytes 60efc77994a5341446c886e03b2072d0de8a0d45086051de36331b2b4880856c");
 }
 
@@ -1213,7 +1213,7 @@ fn navy_classes_names_ship_classes_checks_reconciliation_and_is_pinned() {
     let roles_k00 = roles10.table.position(&RowKey::from("K00#0")).unwrap();
     assert_eq!((integer(roles10.table.cell(roles_k00, roles_col("part:type:2"))), integer(roles10.table.cell(roles_k00, roles_col("part:type:5")))), (Some(12), Some(6)));
     let mix = &crate::navy_classes::MIX;
-    assert!(mix.options.iter().any(|spec| spec.name == "grouping" && spec.label == "Group by"), "the mix offers the old Group by choice");
+    assert!(mix.options.iter().any(|spec| spec.name == "grouping" && spec.label == "Group By"), "the mix offers the old Group by choice");
     let by_role = mix.options([("grouping".to_owned(), views::OptionValue::Choice("type".into()))]).unwrap();
     assert_eq!(mix.sources(&by_role).unwrap()[0], descriptor.instance(descriptor.params([("grouping", "type")]).unwrap()), "Role reads the dataset grouped by role");
     let at15 = &states[&15];
@@ -1456,12 +1456,12 @@ fn world_score_series_emits_all_six_domains_keyed_by_holder_slot_and_projects_li
     let s = slice(&mut source, 10);
     let sides = [views::Side::Read(Arc::new(dataset::testing::holders_of(&labels(), 0)))];
     for (rank_by, expected_top, expected_measure, expected_val) in [
-        ("total", "KBB", "Total score", 500_000),
-        ("army", "KAA", "Army score", 500_000),
-        ("navy", "KBB", "Navy score", 600_000),
-        ("air", "KCC", "Air score", 700_000),
-        ("industry", "KCC", "Industry score", 800_000),
-        ("land", "KCC", "Land score", 900_000),
+        ("total", "KBB", "Total Score", 500_000),
+        ("army", "KAA", "Army Score", 500_000),
+        ("navy", "KBB", "Navy Score", 600_000),
+        ("air", "KCC", "Air Score", 700_000),
+        ("industry", "KCC", "Industry Score", 800_000),
+        ("land", "KCC", "Land Score", 900_000),
     ] {
         let options = view.options([("rankBy".to_owned(), OptionValue::Choice(Arc::from(rank_by))), ("top".to_owned(), OptionValue::Count(Some(1)))]).unwrap();
         let model = (stepping.project)(&options, &s, &views::Beside::new(view.beside(), &sides), 10).unwrap();
@@ -1494,7 +1494,7 @@ fn game_score_race_and_table_rank_by_every_domain_split_total_and_exclude_zero_u
     let default_model = race_fn(&race.options(Vec::new()).unwrap(), &state, &views::Population::default(), &views::Beside::NONE, 9).unwrap();
     let keys: Vec<&str> = default_model.rows.rows().iter().map(|r| r.key.as_str()).collect();
     assert_eq!(keys, ["KBB#5", "KAA#3", "KCC#9"], "zero-score unchosen KDD#12 is excluded");
-    assert_eq!(default_model.spec.0.unit.as_deref(), Some("points"));
+    assert_eq!(default_model.spec.0.unit.as_deref(), Some("Points"));
     let part_cols: Vec<&str> = default_model.rows.columns().iter().filter(|c| c.key.starts_with(widget_bars::col::PART)).map(|c| &*c.label).collect();
     assert_eq!(part_cols, ["Army", "Navy", "Air"], "total score defaults to three-part split");
 

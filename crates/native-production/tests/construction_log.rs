@@ -222,7 +222,7 @@ fn labels(campaign: &Campaign, hour: i32) -> State {
 #[test]
 fn the_construction_log_view_lists_projects_newest_first_with_their_owner_gaps_and_a_count() {
     assert_eq!(CONSTRUCTION_LOG.hosted(), Ok(()));
-    assert_eq!((CONSTRUCTION_LOG.kind, CONSTRUCTION_LOG.view, CONSTRUCTION_LOG.title, CONSTRUCTION_LOG.group), ("construction-log", "default", "Construction log", "Economy"));
+    assert_eq!((CONSTRUCTION_LOG.kind, CONSTRUCTION_LOG.view, CONSTRUCTION_LOG.title, CONSTRUCTION_LOG.group), ("construction-log", "default", "Construction Log", "Economy"));
     let campaign = campaign();
     let mut baked = bake::testing::log(&campaign, Registration::Stream(&DATASET), &instance());
     let page = baked.page(9, all());

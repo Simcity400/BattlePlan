@@ -385,7 +385,7 @@ pub fn header_date_picker(ui: &mut Ui, kit: &Kit, sample: Option<Sample>, extent
         value: sample.map(|s| s.hour()),
         other_value: None,
         bounds: bounds.as_ref(),
-        commit_label: "Go to date",
+        commit_label: "Go to Date",
         require_armed: true,
         muted_icon: true,
         width: kit.c.header_date_width,
@@ -700,7 +700,7 @@ fn calendar_nav(ui: &mut Ui, kit: &Kit, base_id: Id, bounds: &CalendarBounds, st
         ui.spacing_mut().item_spacing.x = nav_gap;
         let mut paged_prev = false;
         let can_prev = state.view_month > first_month;
-        let prev = calendar_arrow_button(ui, kit, Icon::ChevronLeft, "Previous month", can_prev);
+        let prev = calendar_arrow_button(ui, kit, Icon::ChevronLeft, "Previous Month", can_prev);
         if can_prev && prev.clicked() {
             state.view_month -= 1;
             let (y, _) = month_at(state.view_month);
@@ -774,7 +774,7 @@ fn calendar_nav(ui: &mut Ui, kit: &Kit, base_id: Id, bounds: &CalendarBounds, st
         }
 
         let can_next = state.view_month < last_month;
-        let next = calendar_arrow_button(ui, kit, Icon::ChevronRight, "Next month", can_next);
+        let next = calendar_arrow_button(ui, kit, Icon::ChevronRight, "Next Month", can_next);
         if can_next && next.clicked() {
             state.view_month += 1;
             let (y, _) = month_at(state.view_month);
@@ -785,7 +785,7 @@ fn calendar_nav(ui: &mut Ui, kit: &Kit, base_id: Id, bounds: &CalendarBounds, st
 
     if state.month_menu_open {
         let sub_id = base_id.with("calendar month menu");
-        let sub_cfg = PopoverConfig::new(sub_id, AnchorRect::of(month_rect), "Choose month")
+        let sub_cfg = PopoverConfig::new(sub_id, AnchorRect::of(month_rect), "Choose Month")
             .align(PopoverAlign::Start)
             .width(c.calendar_month_menu_width)
             .max_height(c.calendar_month_menu_max_height)
@@ -1116,7 +1116,7 @@ fn calendar_time_row(ui: &mut Ui, kit: &Kit, base_id: Id, bounds: &CalendarBound
         && let Some(day_start) = engine_hour(GameDate { hour: 1, ..date })
     {
         let sub_id = base_id.with("calendar hour menu");
-        let sub_cfg = PopoverConfig::new(sub_id, AnchorRect::of(hour_rect), "Choose hour")
+        let sub_cfg = PopoverConfig::new(sub_id, AnchorRect::of(hour_rect), "Choose Hour")
             .align(PopoverAlign::End)
             .width(c.calendar_hour_menu_width)
             .max_height(c.calendar_hour_menu_max_height)
@@ -1176,12 +1176,12 @@ fn calendar_footer(ui: &mut Ui, kit: &Kit, bounds: &CalendarBounds, state: &Pick
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = kit.c.calendar_footer_gap;
             if let Some(first) = bounds.first_recorded_hour()
-                && calendar_shortcut_button(ui, kit, "First date", "Select the first available date").clicked()
+                && calendar_shortcut_button(ui, kit, "First Date", "Select the first available date").clicked()
             {
                 out.shortcut = Some(first);
             }
             if let Some(last) = bounds.last_recorded_hour()
-                && calendar_shortcut_button(ui, kit, "Last date", "Select the last available date").clicked()
+                && calendar_shortcut_button(ui, kit, "Last Date", "Select the last available date").clicked()
             {
                 out.shortcut = Some(last);
             }
@@ -1294,7 +1294,7 @@ mod tests {
                     value: Some(h(1939, 1, 15, 1)),
                     other_value: None,
                     bounds: Some(&bounds),
-                    commit_label: "Go to date",
+                    commit_label: "Go to Date",
                     require_armed: true,
                     muted_icon: true,
                     width: kit.c.header_date_width,
@@ -1319,7 +1319,7 @@ mod tests {
                     value: Some(h(1939, 1, 15, 1)),
                     other_value: None,
                     bounds: Some(&bounds),
-                    commit_label: "Go to date",
+                    commit_label: "Go to Date",
                     require_armed: true,
                     muted_icon: true,
                     width: kit.c.header_date_width,
@@ -1346,7 +1346,7 @@ mod tests {
             value: Some(h(1939, 1, 15, 1)),
             other_value: None,
             bounds: Some(&bounds),
-            commit_label: "Go to date",
+            commit_label: "Go to Date",
             require_armed: true,
             muted_icon: true,
             width: kit.c.header_date_width,
@@ -1370,7 +1370,7 @@ mod tests {
                     value: Some(h(1939, 1, 15, 1)),
                     other_value: None,
                     bounds: Some(&bounds),
-                    commit_label: "Go to date",
+                    commit_label: "Go to Date",
                     require_armed: true,
                     muted_icon: true,
                     width: kit.c.header_date_width,

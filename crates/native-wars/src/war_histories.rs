@@ -16,7 +16,7 @@ use widget_timeline::{Gap, Since, TimelineBuilder, TimelineModel, Until};
 use crate::contributions::WAR;
 use crate::war_history::{self, CAPITULATION_ROW, DEFENDER, HOUR, INSTIGATOR, KIND, LABEL, PARTICIPANTS, SLOT, VIEWPOINT, VIEWPOINT_ATTACKS, WAR_LABELS, WAR_ROW};
 
-pub const COLOUR: OptionSpec = OptionSpec { name: "colour", label: "Colour", kind: OptionKind::Choice { choices: &[("war", "By war"), ("side", "By side")], default: "war" } };
+pub const COLOUR: OptionSpec = OptionSpec { name: "colour", label: "Colour", kind: OptionKind::Choice { choices: &[("war", "By War"), ("side", "By Side")], default: "war" } };
 
 const READS: &[Read] = &[Read { dataset: &PARTICIPANTS, params: &[] }, HOLDERS, Read { dataset: &WAR_LABELS, params: &[] }];
 const NOT_HISTORY: &str = "This timeline reads a history window, and its source answered another kind";
@@ -487,7 +487,7 @@ fn step_countries(options: &Options, slice: &Slice, beside: &Beside<'_>, model: 
 pub static GANTT: View = View {
     kind: "wars",
     view: "gantt",
-    title: "Wars timeline",
+    title: "Wars Timeline",
     group: "Diplomacy",
     label: "Wars",
     family: Family::Timeline,
@@ -500,7 +500,7 @@ pub static GANTT: View = View {
 pub static COUNTRIES: View = View {
     kind: "wars",
     view: "countries",
-    title: "Wars timeline",
+    title: "Wars Timeline",
     group: "Diplomacy",
     label: "Countries",
     family: Family::Timeline,

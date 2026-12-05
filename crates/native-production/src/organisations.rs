@@ -17,8 +17,8 @@ pub const SIZE: ColumnSpec = ColumnSpec::new("size", CellKind::Value, "The indus
 pub const FUNDS: ColumnSpec = ColumnSpec::new("funds", CellKind::Value, "The industrial organisation's funds, truncated to whole units from hundred-thousandths (IndustrialOrganisationDetails.state.funds_raw)").label("Funds");
 pub const TRAITS: ColumnSpec = ColumnSpec::new("traits", CellKind::Value, "Count of unlocked traits (IndustrialOrganisationDetails.unlocked)").label("Traits");
 pub const POLICY: ColumnSpec = ColumnSpec::new("policy", CellKind::Text, "The selected policy's localised name from LexicalTokens and recorded localisation, or None when no policy is selected").label("Policy");
-pub const POINTS: ColumnSpec = ColumnSpec::new("points", CellKind::Value, "Unspent trait points (IndustrialOrganisationDetails.state.points)").label("Unspent points");
-pub const COOLDOWN: ColumnSpec = ColumnSpec::new("cooldown", CellKind::Value, "Whole days remaining before the policy may change again (IndustrialOrganisationDetails.state.cooldown_hour)").label("Cooldown").unit("days");
+pub const POINTS: ColumnSpec = ColumnSpec::new("points", CellKind::Value, "Unspent trait points (IndustrialOrganisationDetails.state.points)").label("Unspent Points");
+pub const COOLDOWN: ColumnSpec = ColumnSpec::new("cooldown", CellKind::Value, "Whole days remaining before the policy may change again (IndustrialOrganisationDetails.state.cooldown_hour)").label("Cooldown").unit("Days");
 
 const COLUMNS: [ColumnSpec; 8] = [NAME, ART, SIZE, FUNDS, TRAITS, POLICY, POINTS, COOLDOWN];
 

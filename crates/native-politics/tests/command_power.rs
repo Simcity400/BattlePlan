@@ -209,7 +209,7 @@ fn command_power_view_shows_chosen_countrys_value_and_ceiling_roles_and_steps() 
     let model = (stepping.project)(&chosen, &slice_full, &beside, 10).unwrap();
     let roles: Vec<(String, Role)> = model.keys().map(|k| (k.as_str().to_owned(), model.role(k))).collect();
     assert_eq!(roles, [(line(0, VALUE_PART), Role::Primary), (line(0, CEILING_PART), Role::Ceiling)]);
-    assert_eq!(model.name(&RowKey::new(line(0, VALUE_PART))).and_then(TextValue::text).map(|t| t.as_str()), Some("Command power"));
+    assert_eq!(model.name(&RowKey::new(line(0, VALUE_PART))).and_then(TextValue::text).map(|t| t.as_str()), Some("Command Power"));
     assert_eq!(model.name(&RowKey::new(line(0, CEILING_PART))).and_then(TextValue::text).map(|t| t.as_str()), Some("Maximum"));
     assert_eq!(
         match model.answer(&RowKey::new(line(0, VALUE_PART)), 10) {
@@ -229,9 +229,9 @@ fn command_power_view_shows_chosen_countrys_value_and_ceiling_roles_and_steps() 
     assert_eq!(
         drawn,
         [
-            ("KRR~part0".to_owned(), Some("Korr Republic · Command power".to_owned()), Role::Primary, Paint::Series(0)),
+            ("KRR~part0".to_owned(), Some("Korr Republic · Command Power".to_owned()), Role::Primary, Paint::Series(0)),
             ("KRR~part1".to_owned(), Some("Korr Republic · Maximum".to_owned()), Role::Ceiling, Paint::Series(0)),
-            ("MNN~part0".to_owned(), Some("Menn Directorate · Command power".to_owned()), Role::Primary, Paint::Series(1)),
+            ("MNN~part0".to_owned(), Some("Menn Directorate · Command Power".to_owned()), Role::Primary, Paint::Series(1)),
             ("MNN~part1".to_owned(), Some("Menn Directorate · Maximum".to_owned()), Role::Ceiling, Paint::Series(1)),
         ],
         "chosen countries are compared, each with its command power and its ceiling in its own colour"

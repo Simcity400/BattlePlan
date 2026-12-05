@@ -17,7 +17,7 @@ use crate::autonomy::{
 pub static READS: &[Read] = &[Read { dataset: &AUTONOMY_LEVELS, params: &[] }, LABELS];
 pub const ROLE: OptionSpec = OptionSpec {
     name: "countriesAre",
-    label: "The countries chosen are",
+    label: "The Countries Chosen Are",
     kind: OptionKind::Choice { choices: &[("overlords", "Overlords"), ("subjects", "Subjects")], default: "overlords" },
 };
 

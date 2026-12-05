@@ -20,7 +20,7 @@ const MISSING_CELL: &str = "The division log holds no reading here";
 pub const EVENTS: OptionSpec = OptionSpec {
     name: "events",
     label: "Divisions",
-    kind: OptionKind::Choice { choices: &[("both", "Created and lost"), ("created", "Created"), ("lost", "Lost and transferred")], default: "both" },
+    kind: OptionKind::Choice { choices: &[("both", "Created and Lost"), ("created", "Created"), ("lost", "Lost and Transferred")], default: "both" },
 };
 
 pub const OBSERVED: &str = "Observed";
@@ -148,7 +148,7 @@ pub fn division_log_table(_options: &Options, page: &Page, beside: &Beside<'_>, 
 pub static DEFAULT: View = View {
     kind: "division-log",
     view: "default",
-    title: "Division log",
+    title: "Division Log",
     group: "Army",
     label: "Log",
     family: Family::Table,

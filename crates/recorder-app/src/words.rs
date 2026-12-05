@@ -74,7 +74,7 @@ pub fn omitted_text(omitted: Option<&OmittedLoads>) -> Option<String> {
 }
 
 pub fn recording_name(name: Option<&str>) -> String {
-    name.unwrap_or("New recording").to_owned()
+    name.unwrap_or("New Recording").to_owned()
 }
 
 pub fn first_sentence(text: &str) -> (String, String) {
@@ -592,7 +592,7 @@ pub fn update_tooltip(state: Option<&UpdateState>) -> String {
     if state.status == Status::UpToDate {
         return format!("Up to date · {}", state.current_version);
     }
-    "Check for updates".into()
+    "Check for Updates".into()
 }
 
 pub fn update_news(state: Option<&UpdateState>) -> bool {
@@ -613,8 +613,8 @@ pub fn update_button_label(state: Option<&UpdateState>) -> String {
     match update_action(state) {
         Some(Action::Install) => restart_label(state).into(),
         Some(Action::Download) => "Download".into(),
-        _ if state.is_some_and(|state| state.status == Status::UpToDate) => "Check again".into(),
-        _ => "Check for updates".into(),
+        _ if state.is_some_and(|state| state.status == Status::UpToDate) => "Check Again".into(),
+        _ => "Check for Updates".into(),
     }
 }
 
@@ -825,7 +825,7 @@ mod tests {
     #[test]
     fn a_recording_is_named_by_its_file_or_a_placeholder_and_its_questions_name_the_session() {
         assert_eq!(recording_name(Some("Kestrel Union 1936–1943")), "Kestrel Union 1936–1943");
-        assert_eq!(recording_name(None), "New recording");
+        assert_eq!(recording_name(None), "New Recording");
         assert_eq!(head(&Snapshot { recording: None, continued: false, saved_bytes: None, ..recording() }).sizes.as_deref(), Some("1.2 GB this session"));
         assert_eq!(stop_question(Some("Kestrel Union 1936–1943"), Some(0), (2 * 60 + 14) * 60_000), "Save this session of Kestrel Union 1936–1943 (2 h 14 min)?");
         assert_eq!(stop_question(None, Some(0), 5 * 60_000), "Save this session (5 min)?");

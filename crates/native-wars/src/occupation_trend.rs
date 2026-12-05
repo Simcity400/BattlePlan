@@ -10,8 +10,8 @@ use crate::occupiers::{ABSENT, COMPLIANCE, COMPLIED, HELD, OCCUPIERS, RESISTANCE
 
 pub const FACTS: &[series::Fact] = &[series::Fact { part: HELD, label: STATES.label, format: Format::Integer, decimals: 0 }];
 
-pub const LOOK: Look = Look { measure: "Average resistance", format: Format::Percent2, decimals: RESISTANCE.decimals, step: true, absent: ABSENT };
-pub const MIX_LOOK: Look = Look { measure: "Average resistance and compliance", ..LOOK };
+pub const LOOK: Look = Look { measure: "Average Resistance", format: Format::Percent2, decimals: RESISTANCE.decimals, step: true, absent: ABSENT };
+pub const MIX_LOOK: Look = Look { measure: "Average Resistance and Compliance", ..LOOK };
 
 fn line_look(options: &Options) -> Look {
     let measure = match crate::occupation_trend_race::measures(options) {
@@ -41,7 +41,7 @@ fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid
 pub static LINES: View = View {
     kind: "occupation-trend",
     view: "lines",
-    title: "Occupation trend",
+    title: "Occupation Trend",
     group: "Occupation",
     label: "Lines",
     family: Family::TimeChart,
@@ -83,7 +83,7 @@ fn mix_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
 pub static MIX: View = View {
     kind: "occupation-trend",
     view: "mix",
-    title: "Occupation trend",
+    title: "Occupation Trend",
     group: "Occupation",
     label: "Mix",
     family: Family::TimeChart,

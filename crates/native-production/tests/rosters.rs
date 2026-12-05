@@ -355,7 +355,7 @@ fn production_lines_dataset_and_view_compute_rates_outputs_mios_refusals_and_rek
     assert!(h26.table.position(&RowKey::new(format!("KQA#1/{LINE_A}"))).is_some(), "re-keys line row when KQA moves to slot 1");
 
     let view = &lines_view::DEFAULT;
-    assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("production-lines", "default", "Production lines", "Economy", "Table"));
+    assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("production-lines", "default", "Production Lines", "Economy", "Table"));
     assert!(project(view, None, h0, BASE_HOUR).unwrap_err().contains("Choose a country"));
     let model = project(view, Some("KQA"), h0, BASE_HOUR).unwrap();
     let keys = widget_table::sorted_keys(&model, &TableState::default());
@@ -396,7 +396,7 @@ fn equipment_designs_dataset_and_view_track_obsolete_state_types_and_refusals() 
     assert!(h3.missing.as_deref().is_some_and(|m| m.contains("Variant definitions")));
 
     let view = &designs_view::DEFAULT;
-    assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("equipment-designs", "default", "Equipment designs", "Economy", "Table"));
+    assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("equipment-designs", "default", "Equipment Designs", "Economy", "Table"));
     assert!(project(view, None, h2, BASE_HOUR + 2).unwrap_err().contains("Choose a country"));
     let model = project(view, Some("KQA"), h2, BASE_HOUR + 2).unwrap();
     let keys = widget_table::sorted_keys(&model, &TableState::default());
@@ -455,7 +455,7 @@ fn industrial_organisations_dataset_and_view_track_details_policies_cooldowns_an
     assert!(matches!(cell(h5, &foundry_key, organisations::SIZE.key), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("Industrial organisation details")));
 
     let view = &organisations_view::DEFAULT;
-    assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("industrial-organisations", "default", "Industrial organisations", "Economy", "Table"));
+    assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("industrial-organisations", "default", "Industrial Organisations", "Economy", "Table"));
     assert!(project(view, None, h0, BASE_HOUR).unwrap_err().contains("Choose a country"));
     let model = project(view, Some("KQA"), h0, BASE_HOUR).unwrap();
     let keys = widget_table::sorted_keys(&model, &TableState::default());

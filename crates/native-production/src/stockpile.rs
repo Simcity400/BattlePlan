@@ -22,13 +22,13 @@ pub const STORED: ColumnSpec = ColumnSpec::new("stored", CellKind::Value, "Total
     .label("Stored")
     .decimals(5);
 pub const PRODUCED: ColumnSpec = ColumnSpec::new("produced", CellKind::Value, "Daily units produced by military production lines for this equipment type (sum of speed_raw * 100,000 / cost_raw, five decimals)")
-    .label("Produced / day")
+    .label("Produced / Day")
     .decimals(5);
 pub const NEED: ColumnSpec = ColumnSpec::new("need", CellKind::Value, "Daily equipment need from LogisticsEquipment (available_raw or stock_raw.max(0) minus balance_raw, five decimals)")
-    .label("Need / day")
+    .label("Need / Day")
     .decimals(5);
 pub const BALANCE: ColumnSpec = ColumnSpec::new("balance", CellKind::Value, "Daily equipment surplus or shortage from LogisticsEquipment.balance_raw (five decimals)")
-    .label("Balance / day")
+    .label("Balance / Day")
     .decimals(5);
 
 const COLUMNS: [ColumnSpec; 6] = [NAME, ART, STORED, PRODUCED, NEED, BALANCE];

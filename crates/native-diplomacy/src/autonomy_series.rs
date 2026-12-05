@@ -14,7 +14,7 @@ pub const NO_SCORE: &str = "The subject's autonomy score or bounds are not recor
 pub const OUT_OF_RANGE: &str = "The subject's autonomy progress is out of range";
 pub const UNREADABLE: &str = "Subjects holds a relation whose start, end or cancellation is not recorded at this hour";
 
-pub const PROGRESS: ColumnSpec = ColumnSpec::new("progress", CellKind::Value, "Progress from the lower score bound of the subject's current autonomy tier to its upper bound, in percent points (100 is the upper bound), from Autonomy's score and bounds as recorded").label("Within level").unit("%").decimals(3);
+pub const PROGRESS: ColumnSpec = ColumnSpec::new("progress", CellKind::Value, "Progress from the lower score bound of the subject's current autonomy tier to its upper bound, in percent points (100 is the upper bound), from Autonomy's score and bounds as recorded").label("Within Level").unit("%").decimals(3);
 
 pub static AUTONOMY: Descriptor = Descriptor {
     name: "diplomacy.autonomy",

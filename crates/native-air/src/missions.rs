@@ -10,27 +10,27 @@ use replay_data::rows::TableId;
 use widget_core::model::{Cell, Column, RowKey};
 use widget_core::{Bound, Fixed, Format, Text, TextValue, Value};
 
-pub const WINGS: ColumnSpec = ColumnSpec::new("wings", CellKind::Value, "Registered air wings of this country flying in this strategic region").label("Wings").unit("wings");
+pub const WINGS: ColumnSpec = ColumnSpec::new("wings", CellKind::Value, "Registered air wings of this country flying in this strategic region").label("Wings").unit("Wings");
 
 const MISSION_SPECS: [ColumnSpec; MISSION_COUNT] = [
-    ColumnSpec::new("m0", CellKind::Value, "Aircraft flying air mission 1 in this region").label("Air mission 1").unit("aircraft"),
-    ColumnSpec::new("m1", CellKind::Value, "Aircraft flying air mission 2 in this region").label("Air mission 2").unit("aircraft"),
-    ColumnSpec::new("m2", CellKind::Value, "Aircraft flying air mission 3 in this region").label("Air mission 3").unit("aircraft"),
-    ColumnSpec::new("m3", CellKind::Value, "Aircraft flying air mission 4 in this region").label("Air mission 4").unit("aircraft"),
-    ColumnSpec::new("m4", CellKind::Value, "Aircraft flying air mission 5 in this region").label("Air mission 5").unit("aircraft"),
-    ColumnSpec::new("m5", CellKind::Value, "Aircraft flying air mission 6 in this region").label("Air mission 6").unit("aircraft"),
-    ColumnSpec::new("m6", CellKind::Value, "Aircraft flying air mission 7 in this region").label("Air mission 7").unit("aircraft"),
-    ColumnSpec::new("m7", CellKind::Value, "Aircraft flying air mission 8 in this region").label("Air mission 8").unit("aircraft"),
-    ColumnSpec::new("m8", CellKind::Value, "Aircraft flying air mission 9 in this region").label("Air mission 9").unit("aircraft"),
-    ColumnSpec::new("m9", CellKind::Value, "Aircraft flying air mission 10 in this region").label("Air mission 10").unit("aircraft"),
-    ColumnSpec::new("m10", CellKind::Value, "Aircraft flying air mission 11 in this region").label("Air mission 11").unit("aircraft"),
-    ColumnSpec::new("m11", CellKind::Value, "Aircraft flying air mission 12 in this region").label("Air mission 12").unit("aircraft"),
-    ColumnSpec::new("m12", CellKind::Value, "Aircraft flying air mission 13 in this region").label("Air mission 13").unit("aircraft"),
-    ColumnSpec::new("m13", CellKind::Value, "Aircraft flying air mission 14 in this region").label("Air mission 14").unit("aircraft"),
-    ColumnSpec::new("m14", CellKind::Value, "Aircraft flying air mission 15 in this region").label("Air mission 15").unit("aircraft"),
-    ColumnSpec::new("m15", CellKind::Value, "Aircraft flying air mission 16 in this region").label("Air mission 16").unit("aircraft"),
-    ColumnSpec::new("m16", CellKind::Value, "Aircraft flying air mission 17 in this region").label("Air mission 17").unit("aircraft"),
-    ColumnSpec::new("m17", CellKind::Value, "Aircraft flying air mission 18 in this region").label("Air mission 18").unit("aircraft"),
+    ColumnSpec::new("m0", CellKind::Value, "Aircraft flying air mission 1 in this region").label("Air Mission 1").unit("Aircraft"),
+    ColumnSpec::new("m1", CellKind::Value, "Aircraft flying air mission 2 in this region").label("Air Mission 2").unit("Aircraft"),
+    ColumnSpec::new("m2", CellKind::Value, "Aircraft flying air mission 3 in this region").label("Air Mission 3").unit("Aircraft"),
+    ColumnSpec::new("m3", CellKind::Value, "Aircraft flying air mission 4 in this region").label("Air Mission 4").unit("Aircraft"),
+    ColumnSpec::new("m4", CellKind::Value, "Aircraft flying air mission 5 in this region").label("Air Mission 5").unit("Aircraft"),
+    ColumnSpec::new("m5", CellKind::Value, "Aircraft flying air mission 6 in this region").label("Air Mission 6").unit("Aircraft"),
+    ColumnSpec::new("m6", CellKind::Value, "Aircraft flying air mission 7 in this region").label("Air Mission 7").unit("Aircraft"),
+    ColumnSpec::new("m7", CellKind::Value, "Aircraft flying air mission 8 in this region").label("Air Mission 8").unit("Aircraft"),
+    ColumnSpec::new("m8", CellKind::Value, "Aircraft flying air mission 9 in this region").label("Air Mission 9").unit("Aircraft"),
+    ColumnSpec::new("m9", CellKind::Value, "Aircraft flying air mission 10 in this region").label("Air Mission 10").unit("Aircraft"),
+    ColumnSpec::new("m10", CellKind::Value, "Aircraft flying air mission 11 in this region").label("Air Mission 11").unit("Aircraft"),
+    ColumnSpec::new("m11", CellKind::Value, "Aircraft flying air mission 12 in this region").label("Air Mission 12").unit("Aircraft"),
+    ColumnSpec::new("m12", CellKind::Value, "Aircraft flying air mission 13 in this region").label("Air Mission 13").unit("Aircraft"),
+    ColumnSpec::new("m13", CellKind::Value, "Aircraft flying air mission 14 in this region").label("Air Mission 14").unit("Aircraft"),
+    ColumnSpec::new("m14", CellKind::Value, "Aircraft flying air mission 15 in this region").label("Air Mission 15").unit("Aircraft"),
+    ColumnSpec::new("m15", CellKind::Value, "Aircraft flying air mission 16 in this region").label("Air Mission 16").unit("Aircraft"),
+    ColumnSpec::new("m16", CellKind::Value, "Aircraft flying air mission 17 in this region").label("Air Mission 17").unit("Aircraft"),
+    ColumnSpec::new("m17", CellKind::Value, "Aircraft flying air mission 18 in this region").label("Air Mission 18").unit("Aircraft"),
 ];
 
 pub const COLUMNS: [ColumnSpec; 2 + MISSION_COUNT] = [

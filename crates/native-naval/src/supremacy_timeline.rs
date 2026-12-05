@@ -462,7 +462,7 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
 pub static TIMELINE: View = View {
     kind: "naval-supremacy",
     view: "timeline",
-    title: "Naval supremacy",
+    title: "Naval Supremacy",
     group: "Navy",
     label: "Timeline",
     family: Family::HeatLanes,
@@ -693,7 +693,7 @@ mod tests {
         assert_eq!(lane_keys_73, ["7", "9", "12"]);
 
         let mut played = Played::open(&mut source, 0, 68, 4);
-        let mut seas = Table::new(vec![Column::new("name", "Sea region")]);
+        let mut seas = Table::new(vec![Column::new("name", "Sea Region")]);
         seas.push(RowKey::from("20"), vec![known("Abyss Gate")]).unwrap();
         let sides = [Side::Read(countries_state(&[(4, "KQA", "Zedland"), (5, "KQB", "Bexmark")])), Side::Read(supremacy_names(&[(7, "Outer Reef")])), Side::Read(Arc::new(State::new(seas)))];
         let beside = Beside::new(TIMELINE.beside(), &sides);

@@ -217,7 +217,7 @@ fn raid_tally_lines_keep_a_count_after_a_break_at_least_with_its_reason_and_say_
 #[test]
 fn raid_tally_lines_read_the_chosen_count() {
     let view = &raid_tally::LINES;
-    assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("raid-tally", "lines", "Raid tally", "Lines", "Intelligence"));
+    assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("raid-tally", "lines", "Raid Tally", "Lines", "Intelligence"));
     assert!(view.reads[0].params.is_empty(), "one raids instance holds both counts");
     assert_eq!(view.options(Vec::new()).unwrap().choice("count"), "both", "the old default draws launches and successes together");
 }

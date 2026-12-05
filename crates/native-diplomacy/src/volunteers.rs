@@ -28,7 +28,7 @@ pub static VOLUNTEERS: Descriptor = Descriptor {
         ColumnSpec::new(COL_TO, CellKind::Value, "The hosting country's canonical holder slot on a pair row; empty on a sender coverage row").label("To"),
         ColumnSpec::new(COL_DIVISIONS, CellKind::Value, "Total volunteer and expeditionary divisions sent from this sender to this host, or not recorded when either channel is not recorded").label("Divisions"),
         ColumnSpec::new(COL_VOLUNTEERS, CellKind::Value, "Volunteer divisions sent from this sender to this host").label("Volunteers"),
-        ColumnSpec::new(COL_EXPEDITIONARIES, CellKind::Value, "Expeditionary divisions sent from this sender to this host").label("Expeditionary forces"),
+        ColumnSpec::new(COL_EXPEDITIONARIES, CellKind::Value, "Expeditionary divisions sent from this sender to this host").label("Expeditionary Forces"),
     ],
     cadence: Cadence::Hourly,
     content: false,

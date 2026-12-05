@@ -24,15 +24,15 @@ pub const PARTS_SHOWN: usize = 8;
 pub const MANPOWER_STACK: OptionSpec = OptionSpec {
     name: STACK.name,
     label: "Stack",
-    kind: OptionKind::Choice { choices: &[("source", "By source (Ground, Air, Navy)"), ("army-group", "By army group (current)")], default: "source" },
+    kind: OptionKind::Choice { choices: &[("source", "By Source (Ground, Air, Navy)"), ("army-group", "By Army Group (Current)")], default: "source" },
 };
 
 pub const DETAIL: &str = "army:losses-month";
 
 pub const TIME_AXIS: OptionSpec = OptionSpec {
     name: "time",
-    label: "Time axis",
-    kind: OptionKind::Choice { choices: &[("fold", "Fold unrecorded months"), ("true", "True time")], default: "fold" },
+    label: "Time Axis",
+    kind: OptionKind::Choice { choices: &[("fold", "Fold Unrecorded Months"), ("true", "True Time")], default: "fold" },
 };
 
 pub struct MonthTable<'a> {
@@ -44,7 +44,7 @@ pub struct MonthTable<'a> {
     pub wrap: bool,
 }
 
-const MANPOWER: MonthTable<'static> = MonthTable { table: &LOSSES_MONTH_TOTALS, measure: "Manpower lost", fixed: Some(&["ground", "air", "navy"]), format: Format::Integer, decimals: 0, wrap: true };
+const MANPOWER: MonthTable<'static> = MonthTable { table: &LOSSES_MONTH_TOTALS, measure: "Manpower Lost", fixed: Some(&["ground", "air", "navy"]), format: Format::Integer, decimals: 0, wrap: true };
 
 fn read_of(slice: &Slice) -> Result<&ChartRead, String> {
     match &slice.window.base {
@@ -211,7 +211,7 @@ fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid
 pub static DEFAULT: View = View {
     kind: "army-losses-by-month",
     view: "default",
-    title: "Army losses by month",
+    title: "Army Losses by Month",
     group: "Army",
     label: "Manpower",
     family: Family::TimeChart,
@@ -225,7 +225,7 @@ pub const LEDGER: OptionSpec = OptionSpec {
     name: EQUIPMENT_LEDGER.name,
     label: "Ledger",
     kind: OptionKind::Choice {
-        choices: &[("combat", "Lost in combat"), ("attrition", "Lost to attrition"), ("recovered", "Recovered"), ("enemy", "Enemy losses dealt")],
+        choices: &[("combat", "Lost in Combat"), ("attrition", "Lost to Attrition"), ("recovered", "Recovered"), ("enemy", "Enemy Losses Dealt")],
         default: "combat",
     },
 };
@@ -233,7 +233,7 @@ pub const LEDGER: OptionSpec = OptionSpec {
 pub const EQUIPMENT_STACK: OptionSpec = OptionSpec {
     name: EQUIPMENT_STACK_PARAM.name,
     label: "Stack",
-    kind: OptionKind::Choice { choices: &[("type", "By equipment type"), ("army-group", "By army group (current)")], default: "type" },
+    kind: OptionKind::Choice { choices: &[("type", "By Equipment Type"), ("army-group", "By Army Group (Current)")], default: "type" },
 };
 
 const fn equipment(measure: &'static str) -> MonthTable<'static> {
@@ -261,7 +261,7 @@ fn step_equipment(options: &Options, slice: &Slice, beside: &Beside<'_>, model: 
 pub static EQUIPMENT: View = View {
     kind: "army-losses-by-month",
     view: "equipment",
-    title: "Army losses by month",
+    title: "Army Losses by Month",
     group: "Army",
     label: "Equipment",
     family: Family::TimeChart,
