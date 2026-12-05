@@ -349,7 +349,7 @@ pub fn glides(model: &TimeChartModel, next: &TimeChartModel, key: &RowKey) -> bo
     matches!(here, Some(Answer::At { .. })) && next.answer(key, at) == here && matches!(next.answer(key, na), Some(Answer::At { .. })) && next.change_hour(key, at, true).is_none_or(|c| c >= na)
 }
 
-pub fn bands_at(model: &TimeChartModel, hour: i32) -> Vec<Option<(f32, f32)>> {
+pub fn bands_at(model: &TimeChartModel, hour: i32, drawn: bool) -> Vec<Option<(f32, f32)>> {
     let none = vec![None; model.keys().filter(|k| model.role(k) != Role::Part).count()];
     let mut values: Vec<Option<f64>> = Vec::with_capacity(none.len());
     for key in model.keys().filter(|k| model.role(k) != Role::Part) {
@@ -361,6 +361,7 @@ pub fn bands_at(model: &TimeChartModel, hour: i32) -> Vec<Option<(f32, f32)>> {
             Some(Answer::At { value: Value::Partial { .. }, .. }) => return none,
             Some(Answer::At { value, .. }) => values.push(value.measured().map(|m| f64::from(m.plotted()))),
             Some(Answer::Absent { .. }) | None => values.push(None),
+            Some(Answer::Held { sum, .. }) if drawn => values.push(crate::model::ending(&sum).map(f64::from)),
             Some(Answer::Listed { .. } | Answer::Dark { .. } | Answer::Held { .. }) => return none,
         }
     }

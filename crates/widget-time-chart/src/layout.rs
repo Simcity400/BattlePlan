@@ -366,7 +366,7 @@ pub fn axis_key(epoch: u64) -> AxisKey {
 fn fills_at(model: &TimeChartModel, lines: &[LinePlace], hour: i32, y_px: impl Fn(f32) -> f32, cx: &Ctx<'_>) -> Vec<(f32, f32, Color)> {
     let panel = cx.ink(scene_style::ColourRole::GlassPanelFlat);
     let opacity = cx.styles.time_chart.stack_fill_opacity;
-    bands_at(model, hour)
+    bands_at(model, hour, true)
         .into_iter()
         .zip(lines)
         .filter_map(|(band, line)| {
@@ -673,7 +673,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let mut labels: Vec<EndLabel> = Vec::new();
     let in_view = window.1 >= head;
     if spec.end_labels && in_view && spec.months.is_none() {
-        let bands = bands_at(model, model.hour());
+        let bands = bands_at(model, model.hour(), false);
         let shares = if spec.form == Form::Share { crate::facts::share_texts(model) } else { Vec::new() };
         for (i, k) in keys.iter().enumerate() {
             if model.role(k) == Role::Tail {
