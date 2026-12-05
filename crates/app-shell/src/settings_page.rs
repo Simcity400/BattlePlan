@@ -1096,7 +1096,7 @@ fn font_menu(ui: &mut egui::Ui, kit: &Kit, row: &FontRow, (settings, installed):
     }
     let query_id = id.with("query");
     let config = kit_ui::PopoverConfig::new(id, kit_ui::AnchorRect::of(trigger.rect), row.label).align(kit_ui::PopoverAlign::End).width(c.menu_width).opener(kit_ui::popover_opener(ui.ctx(), id));
-    kit_ui::popover(ui.ctx(), kit, config, |ui, scope| {
+    kit_ui::popover(ui.ctx(), kit, config, |ui, scope, kit| {
         let mut query = ui.data(|data| data.get_temp::<String>(query_id)).unwrap_or_default();
         let search = kit_ui::field(ui, kit, &mut query, SEARCH_FONTS, query_id.with("field"));
         scope.autofocus(&search);
@@ -1152,7 +1152,7 @@ fn size_menu(ui: &mut egui::Ui, kit: &Kit, row: &FontRow, settings: &Settings, o
         return;
     }
     let config = kit_ui::PopoverConfig::new(id, kit_ui::AnchorRect::of(trigger.rect), &label).align(kit_ui::PopoverAlign::End).opener(kit_ui::popover_opener(ui.ctx(), id));
-    kit_ui::popover(ui.ctx(), kit, config, |ui, scope| {
+    kit_ui::popover(ui.ctx(), kit, config, |ui, scope, kit| {
         let sizes: Vec<u8> = ((*range.start() as u8)..=(*range.end() as u8)).collect();
         let mut ids = Vec::new();
         egui::ScrollArea::vertical().id_salt(id.with("list")).max_height(kit.c.picker_height).show(ui, |ui| {
@@ -1661,7 +1661,7 @@ pub fn prompt(ctx: &egui::Context, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
     match app.leaving() {
         app_state::leaving::Leaving::Asking { .. } => {
             let Some(prompt) = app.prompt() else { return };
-            kit_ui::modal(ctx, kit, "leave prompt", |ui| {
+            kit_ui::modal(ctx, kit, "leave prompt", |ui, kit| {
                 kit_ui::heading(ui, kit, prompt.title);
                 ui.label(kit.text(&prompt.detail, TypeRole::Body, kit.c.overlay_quiet_ink));
                 ui.horizontal_wrapped(|ui| {
@@ -1679,7 +1679,7 @@ pub fn prompt(ctx: &egui::Context, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
         }
         app_state::leaving::Leaving::Finishing { .. } => {
             let Some(prompt) = app.prompt() else { return };
-            kit_ui::modal(ctx, kit, "leave finishing", |ui| {
+            kit_ui::modal(ctx, kit, "leave finishing", |ui, kit| {
                 kit_ui::heading(ui, kit, prompt.title);
                 ui.label(kit.text(&prompt.detail, TypeRole::Body, kit.c.overlay_quiet_ink));
                 if kit_ui::button(ui, kit, Kind::Secondary, Size::Regular, prompt.keep).clicked() {

@@ -209,6 +209,7 @@ impl PanelWindow {
                 out = view::draw(ui, kit, model, now, pictures);
                 ui.min_rect().height()
             });
+            kit.rim(&ui.ctx().layer_painter(response.response.layer_id), response.response.rect);
             let margins = frame.total_margin().sum().y;
             used = (response.inner + margins).ceil();
         });

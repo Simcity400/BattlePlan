@@ -875,10 +875,10 @@ mod tests {
             let mut chosen = None;
             let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
                 let config = kit_ui::PopoverConfig::new(Id::new("failed picker"), kit_ui::AnchorRect::of(Rect::from_min_size(egui::pos2(16.0, 16.0), Vec2::new(120.0, 32.0))), "Choose country").width(kit.c.header_picker_width);
-                let _ = kit_ui::popover(ui.ctx(), &kit, config, |ui, scope| {
+                let _ = kit_ui::popover(ui.ctx(), &kit, config, |ui, scope, kit| {
                     chosen = picker(
                         ui,
-                        &kit,
+                        kit,
                         scope,
                         PickerConfig {
                             id: Id::new("failed picker body"),
@@ -940,10 +940,10 @@ mod tests {
             let mut chosen = None;
             let mut out = ctx.run_ui(input, |ui| {
                 let config = kit_ui::PopoverConfig::new(pop_id, anchor, "Choose country").width(kit.c.header_picker_width);
-                let _ = kit_ui::popover(ui.ctx(), &kit, config, |ui, scope| {
+                let _ = kit_ui::popover(ui.ctx(), &kit, config, |ui, scope, kit| {
                     chosen = picker(
                         ui,
-                        &kit,
+                        kit,
                         scope,
                         PickerConfig {
                             id: pop_id.with("body"),
@@ -1069,10 +1069,10 @@ mod tests {
         let run_frame = |input: egui::RawInput| {
             let mut out = ctx.run_ui(input, |ui| {
                 let config = kit_ui::PopoverConfig::new(pop_id, anchor, "Choose country").width(kit.c.header_picker_width);
-                let _ = kit_ui::popover(ui.ctx(), &kit, config, |ui, scope| {
+                let _ = kit_ui::popover(ui.ctx(), &kit, config, |ui, scope, kit| {
                     let _ = picker(
                         ui,
-                        &kit,
+                        kit,
                         scope,
                         PickerConfig {
                             id: pop_id.with("body"),

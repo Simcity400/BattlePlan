@@ -449,7 +449,7 @@ pub fn date_time_picker(ui: &mut Ui, kit: &Kit, config: DatePickerConfig<'_>, pa
         let mut committed_now = None;
         let mut child_popup_hit = false;
 
-        let pop = kit_ui::popover(ui.ctx(), kit, pop_cfg, |ui, cal_scope| {
+        let pop = kit_ui::popover(ui.ctx(), kit, pop_cfg, |ui, cal_scope, kit| {
             let (first_month, last_month) = (bounds.first_month().unwrap_or(0), bounds.last_month().unwrap_or(0));
             state.view_month = state.view_month.clamp(first_month, last_month);
 
@@ -792,7 +792,7 @@ fn calendar_nav(ui: &mut Ui, kit: &Kit, base_id: Id, bounds: &CalendarBounds, st
             .padding(Vec2::splat(c.popover_compact_pad))
             .opener(Some(month_trigger_id))
             .order(Order::Foreground);
-        let sub = kit_ui::popover(ui.ctx(), kit, sub_cfg, |ui, sub_scope| {
+        let sub = kit_ui::popover(ui.ctx(), kit, sub_cfg, |ui, sub_scope, kit| {
             egui::ScrollArea::vertical().id_salt(sub_id).max_height(c.calendar_month_menu_scroll_height).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
                 for (i, name) in MONTH_NAMES.iter().enumerate() {
@@ -962,7 +962,7 @@ fn calendar_grid(
                 } else if response.hovered() || response.has_focus() {
                     kit.ink(c.row_hover_band)
                 } else if in_range {
-                    kit.ink(c.tab_selected_band)
+                    kit.ink(c.range_band)
                 } else {
                     Color32::TRANSPARENT
                 };
@@ -1123,7 +1123,7 @@ fn calendar_time_row(ui: &mut Ui, kit: &Kit, base_id: Id, bounds: &CalendarBound
             .padding(Vec2::splat(c.popover_compact_pad))
             .opener(Some(hour_trigger_id))
             .order(Order::Foreground);
-        let sub = kit_ui::popover(ui.ctx(), kit, sub_cfg, |ui, sub_scope| {
+        let sub = kit_ui::popover(ui.ctx(), kit, sub_cfg, |ui, sub_scope, kit| {
             egui::ScrollArea::vertical().id_salt(sub_id).max_height(c.calendar_hour_menu_scroll_height).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
                 for h in 1..=LAST_HOUR {

@@ -712,7 +712,7 @@ pub fn trigger(ui: &mut Ui, kit: &Kit, camera: &Camera, view: &View<'_>, acts: &
     }
 }
 
-fn popover_plate(ctx: &egui::Context, kit: &Kit, anchor: Rect, width: f32, add: impl FnOnce(&mut Ui)) -> Rect {
+fn popover_plate(ctx: &egui::Context, kit: &Kit, anchor: Rect, width: f32, add: impl FnOnce(&mut Ui, &Kit)) -> Rect {
     let screen = ctx.content_rect();
     let pad = kit.space(SpaceRole::Sm);
     let clamped_width = width.min((screen.width() - pad - pad).max(kit.c.menu_width));
@@ -724,10 +724,10 @@ fn popover_plate(ctx: &egui::Context, kit: &Kit, anchor: Rect, width: f32, add: 
         .fixed_pos(Pos2::new(x, y))
         .constrain(true)
         .show(ctx, |ui| {
-            kit_ui::overlay(ui, kit, kit.overlay(), |ui| {
+            kit_ui::floating(ui, kit, kit.overlay(), |ui, kit| {
                 ui.set_width(clamped_width);
                 ui.set_max_height(max_height);
-                add(ui);
+                add(ui, kit);
             });
         });
     inner.response.rect
@@ -754,7 +754,7 @@ pub fn popover(ctx: &egui::Context, kit: &Kit, camera: &Camera, view: &View<'_>,
     {
         acts.push(Act::Aircraft(Action::Origin(None)));
     }
-    let rect = popover_plate(ctx, kit, anchor, kit.c.aircraft_popover_width, |ui| {
+    let rect = popover_plate(ctx, kit, anchor, kit.c.aircraft_popover_width, |ui, kit| {
         header_bar(ui, kit, camera, acts);
         if let Some(page) = &meta
             && !page.origins.is_empty()

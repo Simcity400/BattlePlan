@@ -543,7 +543,7 @@ fn popover(ctx: &egui::Context, kit: &Kit, app: &App, inputs: &Inputs<'_>, id: e
     let c = &kit.c;
     let height = (ctx.content_rect().height() - anchor.rect.bottom() - c.popover_edge - c.popover_edge).max(c.popover_min_size);
     let config = PopoverConfig::new(id, anchor, MAP_SETTINGS).align(PopoverAlign::End).width(c.popover_width).max_height(height).opener(kit_ui::popover_opener(ctx, id));
-    let out = kit_ui::popover(ctx, kit, config, |ui, _scope| {
+    let out = kit_ui::popover(ctx, kit, config, |ui, _scope, kit| {
         kit_ui::group(ui, kit, MAP_SETTINGS);
         ui.add_space(c.popover_gap);
         let Some(scope) = app.map_scope(MapSurface::Page) else {

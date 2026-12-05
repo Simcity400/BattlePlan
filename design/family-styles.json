@@ -1778,7 +1778,7 @@
   "buttonPressBand": "fill-press",
   "buttonInk": {
    "role": "text-primary",
-   "on": ["chrome+buttonBand", "chrome+buttonHoverBand", "chrome+buttonPressBand", "chrome", "chrome+overlayPlate+buttonBand", "chrome+overlayPlate+buttonHoverBand", "chrome+overlayPlate+buttonPressBand", "backdrop+buttonBand", "backdrop+buttonHoverBand", "backdrop+buttonPressBand", "backdrop+overlayPlate+buttonBand", "backdrop+overlayPlate+buttonHoverBand", "backdrop+overlayPlate+buttonPressBand", "backdrop+overlayGround+overlayPlate+buttonBand", "backdrop+overlayGround+overlayPlate+buttonHoverBand", "backdrop+overlayGround+overlayPlate+buttonPressBand", "panel", "panel+buttonBand", "panel+buttonHoverBand", "panel+buttonPressBand"]
+   "on": ["chrome+buttonBand", "chrome+buttonHoverBand", "chrome+buttonPressBand", "chrome", "chrome+overlayPlate+buttonBand", "chrome+overlayPlate+buttonHoverBand", "chrome+overlayPlate+buttonPressBand", "backdrop+buttonBand", "backdrop+buttonHoverBand", "backdrop+buttonPressBand", "backdrop+overlayPlate+buttonBand", "backdrop+overlayPlate+buttonHoverBand", "backdrop+overlayPlate+buttonPressBand", "backdrop+overlayGround+overlayPlate+buttonBand", "backdrop+overlayGround+overlayPlate+buttonHoverBand", "backdrop+overlayGround+overlayPlate+buttonPressBand", "backdrop+overlayGround+overlayPlate+menuControlBand", "panel", "panel+buttonBand", "panel+buttonHoverBand", "panel+buttonPressBand"]
   },
   "primaryBand": "accent",
   "primaryInk": {
@@ -1787,7 +1787,7 @@
   },
   "quietInk": {
    "role": "text-secondary",
-   "on": ["chrome", "chrome+buttonBand", "chrome+rowHoverBand", "chrome+rowSelectedBand", "chrome+overlayPlate", "chrome+overlayPlate+buttonBand", "backdrop", "backdrop+buttonBand", "backdrop+overlayPlate", "backdrop+overlayPlate+buttonBand", "backdrop+overlayGround+overlayPlate", "backdrop+overlayGround+overlayPlate+buttonBand", "panel", "panel+buttonBand", "panel+buttonHoverBand"]
+   "on": ["chrome", "chrome+buttonBand", "chrome+rowHoverBand", "chrome+rowSelectedBand", "chrome+overlayPlate", "chrome+overlayPlate+buttonBand", "backdrop", "backdrop+buttonBand", "backdrop+overlayPlate", "backdrop+overlayPlate+buttonBand", "backdrop+overlayGround+overlayPlate", "backdrop+overlayGround+overlayPlate+buttonBand", "backdrop+overlayGround+overlayPlate+menuControlBand", "panel", "panel+buttonBand", "panel+buttonHoverBand"]
   },
   "dangerBand": {"role": "negative", "opacity": "dangerOpacity"},
   "dangerInk": {
@@ -1795,6 +1795,7 @@
    "on": ["backdrop+overlayPlate+dangerBand", "backdrop+overlayGround+overlayPlate+dangerBand", "panel+dangerBand"]
   },
   "controlLine": "hairline-strong",
+  "menuControlLine": "menu-control-line",
   "dividerLine": "hairline",
   "rowHoverBand": "row-hover",
   "rowSelectedBand": "row-selected",
@@ -1804,21 +1805,26 @@
   },
   "tabTrackBand": "fill-control",
   "tabSelectedBand": "accent-soft",
+  "menuControlBand": "menu-control",
+  "menuSelectedBand": "menu-control-selected",
+  "rangeBand": "accent-soft",
   "tabInk": {
    "role": "text-secondary",
-   "on": ["chrome+tabTrackBand", "backdrop+tabTrackBand", "backdrop+overlayGround+overlayPlate+tabTrackBand", "panel+tabTrackBand"]
+   "on": ["chrome+tabTrackBand", "backdrop+tabTrackBand", "backdrop+overlayGround+overlayPlate+tabTrackBand", "backdrop+overlayGround+overlayPlate+menuControlBand", "panel+tabTrackBand"]
   },
   "tabSelectedInk": {
    "role": "text-primary",
-   "on": ["chrome+tabTrackBand+tabSelectedBand", "backdrop+tabTrackBand+tabSelectedBand", "backdrop+overlayGround+overlayPlate+tabTrackBand+tabSelectedBand", "panel+tabTrackBand+tabSelectedBand"]
+   "on": ["chrome+tabTrackBand+tabSelectedBand", "backdrop+tabTrackBand+tabSelectedBand", "backdrop+overlayGround+overlayPlate+tabTrackBand+tabSelectedBand", "backdrop+overlayGround+overlayPlate+menuControlBand+menuSelectedBand", "panel+tabTrackBand+tabSelectedBand"]
   },
   "groupInk": {
    "role": "text-secondary",
    "on": ["chrome", "backdrop", "backdrop+overlayPlate", "backdrop+overlayGround+overlayPlate", "panel"]
   },
-  "overlayPlate": "glass-overlay-flat",
+  "overlayPlate": "menu-plate",
   "overlayGround": "surface-canvas",
   "overlayLine": "glass-edge",
+  "overlayEdge": "panel-rim",
+  "overlayHighlight": "panel-rim-top",
   "overlayInk": {
    "role": "text-primary",
    "on": ["chrome", "chrome+placeholderBand", "backdrop", "backdrop+placeholderBand", "backdrop+overlayPlate", "backdrop+overlayGround+overlayPlate", "panel", "panel+placeholderBand"]
@@ -2124,6 +2130,12 @@
   "switchKnobSize": 14,
   "switchKnobInset": 3,
   "switchKnobTint": "fill-ink-light",
+  "switchBand": "fill-press",
+  "switchOnBand": "accent",
+  "switchLine": "hairline",
+  "menuSwitchBand": "menu-switch",
+  "menuSwitchOnBand": "menu-switch-on",
+  "menuSwitchLine": "menu-switch-line",
   "searchFlashMs": 1600,
   "emptyIconTileSize": 44,
   "emptyIconSize": 21,

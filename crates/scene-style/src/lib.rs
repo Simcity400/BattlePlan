@@ -1,4 +1,5 @@
 mod appearance;
+mod chrome;
 mod colour;
 mod gate;
 mod generated;
