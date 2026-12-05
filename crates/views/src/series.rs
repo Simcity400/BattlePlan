@@ -862,9 +862,12 @@ impl Lines {
     fn drawn_part(&self, part: u32) -> Option<(Role, Option<String>)> {
         match &self.keys {
             Keys::Each { parts, names, .. } => Some((parts.role(part).unwrap_or(Role::Primary), self.part_label(parts, names, part))),
-            Keys::Ranked { rank, .. } if *rank == part => Some((Role::Primary, None)),
-            Keys::Ranked { .. } if self.family_part(part) => Some((Role::Part, self.family.as_ref().and_then(|f| f.look(part).0.text().map(|t| t.as_str().to_owned())))),
-            Keys::Ranked { drawn, .. } => drawn.iter().find(|d| d.0 == part).map(|d| (d.1, Some(d.2.to_owned()))),
+            Keys::Ranked { drawn, rank } => drawn
+                .iter()
+                .find(|d| d.0 == part)
+                .map(|d| (d.1, Some(d.2.to_owned())))
+                .or_else(|| (*rank == part).then_some((Role::Primary, None)))
+                .or_else(|| self.family_part(part).then(|| (Role::Part, self.family.as_ref().and_then(|f| f.look(part).0.text().map(|t| t.as_str().to_owned()))))),
             Keys::Paired { first, .. } if part == *first => Some((Role::Primary, None)),
             Keys::Paired { second, names, .. } if part == *second => Some((Role::Comparison, names.columns.get(usize::try_from(part).unwrap_or(usize::MAX)).map(|c| if c.label.is_empty() { c.key.to_owned() } else { c.label.to_owned() }))),
             _ => None,
@@ -894,7 +897,7 @@ impl Lines {
     }
 
     fn ranked_id(&self, country: &str, part: u32) -> Arc<str> {
-        let plain = matches!(&self.keys, Keys::Ranked { rank, .. } if *rank == part);
+        let plain = matches!(&self.keys, Keys::Ranked { drawn, rank } if drawn.iter().find(|d| d.0 == part).map_or(*rank == part, |d| d.1 == Role::Primary && d.2.is_empty()));
         if plain { Arc::from(country) } else { Arc::from(format!("{country}~part{part}")) }
     }
 
