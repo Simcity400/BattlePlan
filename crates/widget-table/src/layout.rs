@@ -6,7 +6,7 @@ use scene_style::{ColourRole, Density, TableStyle, TypeRole};
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::date::format_date_range;
 use widget_core::missing::RECORDING_GAP;
-use widget_core::model::{Paint, RowKey};
+use widget_core::model::RowKey;
 use widget_core::stamp;
 use widget_core::value::Direction;
 use widget_core::{Art, ListState, Previous, Rows, Shown, Text};
@@ -177,7 +177,6 @@ pub struct RowCx {
     pub cell_focus: Option<usize>,
     pub show_date: bool,
     pub rule: bool,
-    pub paint: Option<Paint>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -266,6 +265,35 @@ impl PaneGeo {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct Foot {
+    pub rect: Rect,
+    pub left: ShapedText,
+    pub right: Option<ShapedText>,
+    pub said: String,
+}
+
+pub fn foot_words(model: &TableModel, order: &Ordered, sorted: Option<usize>, top: Option<u32>) -> (String, Option<String>) {
+    let spec = model.spec();
+    let unit = spec.foot_unit.clone().or_else(|| sorted.and_then(|c| model.look(c).unit.clone())).map(|u| u.to_string());
+    if let Some(note) = &spec.end_note {
+        return (note.to_string(), unit);
+    }
+    let rows = order.lines.iter().filter(|l| l.is_row() && l.level == 1 && !model.rows.info(l.row as usize).total).count();
+    let country = crate::choices::country_column(model).is_some();
+    let (one, many) = match &spec.noun {
+        Some((one, many)) => (one.to_string(), many.to_string()),
+        None if country => ("Country".to_owned(), "Countries".to_owned()),
+        None => ("Row".to_owned(), "Rows".to_owned()),
+    };
+    let words = match top.map(|t| t as usize).filter(|&t| t < rows) {
+        Some(t) => format!("Top {t} Of {rows} {many}"),
+        None if rows == 1 => format!("1 {one}"),
+        None => format!("{rows} {many}"),
+    };
+    (words, unit)
+}
+
 #[derive(Clone, Debug)]
 pub struct TableLayout {
     pub body: Rect,
@@ -289,7 +317,7 @@ pub struct TableLayout {
     pub placed: Vec<Placed>,
     pub sort: Option<(u16, Direction)>,
     pub nav: Vec<(usize, usize)>,
-    pub end_note: Option<(Rect, ShapedText)>,
+    pub foot: Option<Foot>,
     pub density: Density,
     pub chrome: Stamp,
     pub head_keys: Vec<Arc<str>>,
@@ -591,7 +619,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         y += st.column_head_height;
         r
     });
-    let end_note_h = if spec.end_note.is_some() { st.end_note_height } else { 0.0 };
+    let end_note_h = if model.is_empty() { 0.0 } else { st.end_note_height };
     let rows_top = y;
     let viewport = (body.y1 - rows_top - end_note_h).max(1.0);
     let base = row_height(model, &state.choices, st);
@@ -599,7 +627,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     let kept_chrome = match old.as_mut() {
         Some(o) if chrome_kept => {
             let titles: Vec<_> = o.panes.iter_mut().map(|p| p.title.take()).collect();
-            Some((std::mem::take(&mut o.heads), o.end_note.take(), titles, o.chrome))
+            Some((std::mem::take(&mut o.heads), o.foot.take(), titles, o.chrome))
         }
         _ => None,
     };
@@ -611,12 +639,20 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         let x = body.x0 + p as f32 * (pane_w + gutter);
         panes.push(PaneGeo { index: p, x, width: pane_w, lines: range, pick, geo, ghost, title: None });
     }
-    let (heads, end_note, chrome) = match kept_chrome {
-        Some((heads, end_note, titles, chrome)) => {
+    let foot = (!model.is_empty()).then(|| {
+        let (left, right) = foot_words(model, &order, sorted, top_n);
+        let rect = Rect::new(body.x0, body.y1 - end_note_h, body.x1, body.y1);
+        let right_t = right.as_ref().map(|u| cx.shape(u, TypeRole::Label, Some(f32::midpoint(body.width(), 0.0))));
+        let room = (body.width() - right_t.as_ref().map_or(0.0, |t| t.width + st.bar_gap) - st.cell_pad_x - st.cell_pad_x).max(0.0);
+        let said = right.as_ref().map_or_else(|| left.clone(), |u| format!("{left}, {u}"));
+        Foot { rect, left: cx.shape(&left, TypeRole::Label, Some(room)), right: right_t, said }
+    });
+    let (heads, chrome) = match kept_chrome {
+        Some((heads, kept_foot, titles, chrome)) => {
             for (p, t) in panes.iter_mut().zip(titles) {
                 p.title = t;
             }
-            (heads, end_note, chrome)
+            (heads, if kept_foot == foot { chrome } else { Stamp::fresh() })
         }
         None => {
             for p in &mut panes {
@@ -634,8 +670,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
                     }
                 }
             }
-            let end_note = spec.end_note.as_ref().map(|n| (Rect::new(body.x0, body.y1 - end_note_h, body.x1, body.y1), cx.shape(n, TypeRole::Label, Some(body.width()))));
-            (heads, end_note, Stamp::fresh())
+            (heads, Stamp::fresh())
         }
     };
     let extent = panes.iter().map(|p| p.geo.extent()).fold(0.0, f32::max);
@@ -749,7 +784,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         placed,
         sort,
         nav,
-        end_note,
+        foot,
         density: state.choices.density(model),
         chrome,
         head_keys: model.columns().iter().map(|c| c.key.clone()).collect(),
@@ -801,8 +836,9 @@ fn head_cell(model: &TableModel, c: &Col, pane_x: f32, h: Rect, sort: Option<(u1
             widget_core::missing::met_as(&part.label, reason.as_str(), reason.cause(), Some(model.hour));
         }
     }
-    let text = cx.shape(&col.label, st.head_font, Some((x1 - x0 - arrow).max(0.0)));
-    let ink = cx.ink(st.primary_ink);
+    let room = (x1 - x0 - if sorted.is_some() { arrow } else { 0.0 }).max(0.0);
+    let text = cx.shape(crate::fit::head_label(model, c.column, room, cx), st.head_font, Some(room));
+    let ink = if sorted.is_some() { cx.ink(st.primary_ink) } else { cx.ink(st.tertiary_ink) };
     let lead = if sorted.is_some() { arrow } else { 0.0 };
     let x = if c.end { x1 - text.width } else { x0 + lead };
     let unit = head_unit(&col.label, look.unit.as_deref()).map(|u| {
@@ -1078,7 +1114,6 @@ fn row_cx(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, height: f32, ghost: boo
         cell_focus,
         show_date,
         rule,
-        paint: cells::row_paint(model, row),
     }
 }
 
@@ -1125,20 +1160,6 @@ fn row_own(g: &Step<'_, '_>, r: &RowCx, line: usize, p: &mut Placed) {
         let text = cx.shape(&format!("{:\u{2007}>digits$}", l.rank), st.rank_font, None);
         let x = x0 + st.rank_width - f32::midpoint(st.cell_pad_x, 0.0) - text.width;
         p.marks.push((ROW, Mark::Text { origin: Point::new(x.round(), baseline(0.0, height, &text)), text, ink: cx.ink(st.rank_ink) }));
-        if let Some(next) = r.next_rank.filter(|&n| n > 0 && n != l.rank) {
-            let up = next < l.rank;
-            let delta = l.rank.abs_diff(next);
-            let colour = if up { cx.ink(st.positive_mark) } else { cx.ink(st.negative_mark) };
-            let ink = if up { cx.ink(st.positive_ink) } else { cx.ink(st.negative_ink) };
-            let s = st.marker_size;
-            let mx = x0 + st.rank_width + f32::midpoint(s, 0.0);
-            let my = f32::midpoint(height, 0.0);
-            let (tip, foot) = if up { (my - f32::midpoint(s, 0.0), my + f32::midpoint(s, 0.0)) } else { (my + f32::midpoint(s, 0.0), my - f32::midpoint(s, 0.0)) };
-            p.marks.push((ROW, Mark::Line { from: Point::new(mx - f32::midpoint(s, 0.0), foot), to: Point::new(mx, tip), width: cx.hairline() + cx.hairline(), colour }));
-            p.marks.push((ROW, Mark::Line { from: Point::new(mx, tip), to: Point::new(mx + f32::midpoint(s, 0.0), foot), width: cx.hairline() + cx.hairline(), colour }));
-            let t = cx.shape(&delta.to_string(), TypeRole::Micro, None);
-            p.marks.push((ROW, Mark::Text { origin: Point::new((mx + s).round(), baseline(0.0, height, &t)), text: t, ink }));
-        }
     }
     for c in &g.fit.cols {
         let shift = if c.pinned { 0.0 } else { g.scroll_x };
@@ -1185,7 +1206,6 @@ fn cell_out(g: &Step<'_, '_>, r: &RowCx, line: usize, ci: usize, c: &Col) -> Cel
         show_date: r.show_date,
         hover: r.hovered,
         sorted: g.sorted == Some(c.column),
-        paint: r.paint,
         density: g.state.choices.density(model),
         cx,
         marks: Vec::new(),
