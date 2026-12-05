@@ -80,10 +80,13 @@ fn race(o: &Options) -> Bind {
     Bind { ranks: true, hatched, detail: Some(Arc::from(DETAIL)), ..countries(Bind::new(measure), o) }
 }
 
+const UNIT: &str = "Factories";
+
 fn mix(o: &Options) -> Bind {
+    let unit = Some(Arc::from(UNIT));
     match damaged(o, true) {
-        Some((parts, hatched)) => Bind { hatched, detail: Some(Arc::from(DETAIL)), ..countries(Bind::shares(&total(o), parts), o) },
-        None => Bind { detail: Some(Arc::from(DETAIL)), ..countries(Bind::shares(&total(o), groups(o)), o) },
+        Some((parts, hatched)) => Bind { hatched, unit, detail: Some(Arc::from(DETAIL)), ..crate::common::mixed(Bind::shares(&total(o), parts), o) },
+        None => Bind { unit, detail: Some(Arc::from(DETAIL)), ..crate::common::mixed(Bind::shares(&total(o), groups(o)), o) },
     }
 }
 
@@ -108,7 +111,7 @@ pub static MIX: View = View {
     label: "Mix",
     family: Family::Bars,
     reads: READS,
-    options: &[MODE, TYPES, TOP, FOLLOW, COUNTRIES],
+    options: &[MODE, TYPES, TOP, FOLLOW, COUNTRIES, crate::chart::MIX_CHART[0], crate::chart::MIX_CHART[1]],
     choose: None,
     program: Program::Bars(mix),
 };

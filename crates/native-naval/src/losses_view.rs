@@ -40,7 +40,7 @@ pub const SPLIT: OptionSpec = OptionSpec {
 
 const LINES_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, KIND, ATTRIBUTION, PERIOD, views::chart::follow(true), views::chart::days(14), views::chart::END_LABELS, views::chart::FROM, views::chart::TO, views::chart::LOG];
 const RACE_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, KIND, ATTRIBUTION, PERIOD, SPLIT];
-const MIX_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, KIND, ATTRIBUTION, PERIOD];
+const MIX_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, KIND, ATTRIBUTION, PERIOD, views::chart::MIX_CHART[0], views::chart::MIX_CHART[1]];
 
 const LINES_READS: &[Read] = &[Read { dataset: &LOSSES, params: &[(PERIOD_PARAM.name, Param::Option(PERIOD.name))] }, HOLDERS];
 const RACE_READS: &[Read] = &[Read { dataset: &LOSSES, params: &[(PERIOD_PARAM.name, Param::Option(PERIOD.name))] }];
@@ -127,7 +127,7 @@ fn mix_bind(options: &Options) -> Bind {
         label: Some(Arc::from(measure)),
         unit: Some(Arc::from(unit_of(kind))),
         info: Some(Arc::from(NOTE)),
-        ..countries(Bind::shares(whole, parts), options)
+        ..views::common::mixed(Bind::shares(whole, parts), options)
     }
 }
 

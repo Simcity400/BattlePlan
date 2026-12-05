@@ -366,6 +366,24 @@ fn a_race_saved_on_a_date_range_or_the_whole_campaign_before_version_2_reads_pin
 }
 
 #[test]
+fn a_bars_mix_saved_on_a_date_range_or_the_whole_campaign_before_version_3_reads_pinned_to_the_range_end_or_live() {
+    use crate::document::{Document, Stored};
+    let catalogue = catalogue();
+    let at = |kind: &str, view: &str, id: u32, time: TimeMode| Placement { view: ViewRef { kind: kind.into(), view: view.into() }, time, ..catalogue.placement(&self::view("bars"), PlacementId(id), None).unwrap() };
+    let mut doc = catalogue.document();
+    doc.pages[0].layouts[0].placements = vec![
+        at("army-size", "mix", 1, TimeMode::Range { from: 100, to: 900 }),
+        at("navy-size", "mix", 2, TimeMode::Campaign),
+        at("occupation-trend", "mix", 3, TimeMode::Range { from: 100, to: 900 }),
+        at("army-size", "lines", 4, TimeMode::Campaign),
+    ];
+    let written = serde_json::to_string(&Stored(doc)).unwrap().replacen(&format!("\"version\":{}", crate::layout::PagesDocument::VERSION), "\"version\":2", 1);
+    let read = serde_json::from_str::<Stored<crate::layout::PagesDocument>>(&written).unwrap().0;
+    let times: Vec<TimeMode> = read.pages[0].layouts[0].placements.iter().map(|p| p.time).collect();
+    assert_eq!(times, [TimeMode::Pin(900), TimeMode::Follow, TimeMode::Range { from: 100, to: 900 }, TimeMode::Campaign], "a bars mix shows one moment; the occupation trend mix and the lines draw time and keep it");
+}
+
+#[test]
 fn a_placement_whose_view_is_gone_or_retired_is_named_unavailable() {
     let catalogue = catalogue();
     let mut placement = catalogue.placement(&view("bars"), PlacementId(1), None).unwrap();

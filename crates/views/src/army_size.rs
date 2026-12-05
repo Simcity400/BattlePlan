@@ -31,6 +31,8 @@ pub const WITH_PARTS: &[&str] = &["battalions", "support", "equipment"];
 pub const HAS_PARTS: When = When::one_of(MEASURE.name, WITH_PARTS);
 const BY_TYPE: OptionSpec = OptionSpec { name: "byType", label: "Split Bars Into Parts", kind: OptionKind::Toggle { default: false }.shown_when(HAS_PARTS) };
 const OPTIONS: &[OptionSpec] = &[MEASURE, COUNT_FOR, TOP, FOLLOW, COUNTRIES];
+const MIX_MEASURE: OptionSpec = OptionSpec { kind: OptionKind::Choice { choices: MEASURES, default: "battalions" }, ..MEASURE };
+const MIX_OPTIONS: &[OptionSpec] = &[MIX_MEASURE, COUNT_FOR, TOP, FOLLOW, COUNTRIES, crate::chart::MIX_CHART[0], crate::chart::MIX_CHART[1]];
 const RACE_OPTIONS: &[OptionSpec] = &[MEASURE, COUNT_FOR, BY_TYPE, TOP, FOLLOW, COUNTRIES];
 pub const READ: Read = Read {
     dataset: &dataset::catalogue::ARMY,
@@ -40,6 +42,10 @@ const READS: &[Read] = &[READ];
 
 pub fn has_parts(options: &Options) -> bool {
     WITH_PARTS.contains(&options.choice(MEASURE.name))
+}
+
+pub fn no_breakdown(measure: &str) -> String {
+    format!("{measure} has no breakdown: it is recorded per division, not per unit group or equipment type.")
 }
 
 pub struct Measured {
@@ -75,7 +81,8 @@ fn race(o: &Options) -> Bind {
 
 fn mix(o: &Options) -> Bind {
     let measured = measured(o);
-    labelled(Bind::shares(measured.column, Parts::Prefix(Arc::from(PART))), &measured, o)
+    let nothing = (!has_parts(o)).then(|| Arc::from(no_breakdown(measured.label)));
+    Bind { nothing, ..crate::common::mixed(labelled(Bind::shares(measured.column, Parts::Prefix(Arc::from(PART))), &measured, o), o) }
 }
 
 pub static RACE: View = View {
@@ -99,7 +106,7 @@ pub static MIX: View = View {
     label: "Mix",
     family: Family::Bars,
     reads: READS,
-    options: OPTIONS,
+    options: MIX_OPTIONS,
     choose: None,
     program: Program::Bars(mix),
 };

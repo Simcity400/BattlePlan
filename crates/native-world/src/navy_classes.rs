@@ -31,7 +31,7 @@ pub const GROUPING: OptionSpec = OptionSpec {
 };
 
 const MIX_PARAMS: &[(&str, Param)] = &[crate::navy::PARAMS[0], crate::navy::PARAMS[1], (GROUPING_PARAM.name, Param::Option(GROUPING.name))];
-const MIX_OPTIONS: &[OptionSpec] = &[crate::navy::MEASURE, crate::navy::OWNERSHIP, GROUPING, views::common::TOP, views::common::FOLLOW, views::common::COUNTRIES];
+const MIX_OPTIONS: &[OptionSpec] = &[crate::navy::MEASURE, crate::navy::OWNERSHIP, GROUPING, views::common::TOP, views::common::FOLLOW, views::common::COUNTRIES, views::chart::MIX_CHART[0], views::chart::MIX_CHART[1]];
 
 pub static NAVY_CLASSES: Descriptor = Descriptor {
     name: "naval.navy-classes",
@@ -91,7 +91,7 @@ pub static MIX: View = View {
 
 fn mix(o: &Options) -> Bind {
     let m = crate::navy::measured(o);
-    Bind { detail: Some(Arc::from(crate::navy::DETAIL)), label: Some(Arc::from(m.label)), unit: Some(Arc::from(m.unit)), ..views::common::countries(Bind::shares(SHIPS.key, Parts::Prefix(PART.into())), o) }
+    Bind { detail: Some(Arc::from(crate::navy::DETAIL)), label: Some(Arc::from(m.label)), unit: Some(Arc::from(m.unit)), ..views::common::mixed(Bind::shares(SHIPS.key, Parts::Prefix(PART.into())), o) }
 }
 
 const NOT_COUNTED: &str = "The ships of a class were not recorded at this hour";
