@@ -7,7 +7,9 @@ use widget_core::model::RowKey;
 use widget_core::model::series::{Summary, flag};
 use widget_core::model::Darkness;
 use widget_core::tooltip::{TipRow, TipValue};
-use widget_core::{Fact, Formatted, Shown, TextValue, Value};
+use widget_core::fixed::Ratio;
+use widget_core::format::format_share_ratio;
+use widget_core::{Fact, Fixed, Formatted, Shown, TextValue, Value};
 
 use crate::model::{Answer, Form, Interpolation, Role, TimeChartModel, Trace};
 use widget_core::value::Reason;
@@ -369,3 +371,38 @@ pub fn bands_at(model: &TimeChartModel) -> Vec<Option<(f32, f32)>> {
         })
         .collect()
 }
+
+pub fn stacked_now(model: &TimeChartModel) -> Option<Vec<(RowKey, Fixed)>> {
+    let mut out = Vec::new();
+    for key in model.keys().filter(|k| !matches!(model.role(k), Role::Part | Role::Ceiling)) {
+        match model.answer(key, model.hour()) {
+            Some(Answer::At { value, .. }) => out.push((key.clone(), value.exact()?)),
+            Some(Answer::Absent { .. }) | None => {}
+            Some(Answer::Listed { .. } | Answer::Dark { .. } | Answer::Held { .. }) => return None,
+        }
+    }
+    Some(out)
+}
+
+pub fn stack_total(model: &TimeChartModel) -> Value {
+    let unread = || Value::NotRecorded(Reason::new(STACK_UNREAD).expect("fixed reason"));
+    let Some(values) = stacked_now(model) else { return unread() };
+    values.iter().try_fold(Fixed::ZERO, |sum, (_, v)| sum.checked_add(*v).ok()).map_or_else(unread, Value::known)
+}
+
+pub fn share_texts(model: &TimeChartModel) -> Vec<(RowKey, String)> {
+    let Some(values) = stacked_now(model) else { return Vec::new() };
+    if values.iter().any(|(_, v)| v.is_negative()) {
+        return Vec::new();
+    }
+    let Some(total) = values.iter().try_fold(Fixed::ZERO, |sum, (_, v)| sum.checked_add(*v).ok()) else { return Vec::new() };
+    values
+        .into_iter()
+        .filter_map(|(key, v)| {
+            let ratio = Ratio::of(v, total).ok().flatten()?;
+            Some((key, format_share_ratio(ratio.numerator(), ratio.denominator()).ok()?))
+        })
+        .collect()
+}
+
+pub const STACK_UNREAD: &str = "A layer of this stack is not recorded at this hour, so its total is not known.";

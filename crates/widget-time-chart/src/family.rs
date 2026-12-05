@@ -463,6 +463,19 @@ fn shares(said: &[(&RowKey, Said<'_>)]) -> Option<(Vec<Option<String>>, Fixed)> 
     Some((parts, total))
 }
 
+fn stack_sum(model: &TimeChartModel, said: &[(&RowKey, Said<'_>)]) -> Value {
+    let layers = said.iter().filter(|(key, _)| model.role(key) != Role::Ceiling);
+    let mut total = Some(Fixed::ZERO);
+    for (key, s) in layers {
+        match s.measured {
+            Some(v) => total = total.and_then(|sum| sum.checked_add(v).ok()),
+            None if !matches!(model.answer(key, s.at), Some(Answer::Absent { .. })) => total = None,
+            None => {}
+        }
+    }
+    total.map_or_else(|| Value::NotRecorded(widget_core::value::Reason::new(crate::facts::STACK_UNREAD).expect("fixed reason")), Value::known)
+}
+
 fn with_share(row: TipRow, share: &str) -> TipRow {
     let value = match row.value {
         TipValue::Figure(figure) => TipValue::Figure(format!("{share} \u{b7} {figure}")),
@@ -574,17 +587,23 @@ pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) ->
                 widget_core::missing::met(why, None, Some(*h));
             }
             let read = lines.first().and_then(|r| r.hour).filter(|&at| lines.iter().all(|r| r.hour == Some(at)));
-            let mut rows = Vec::with_capacity(lines.len());
-            for ((key, _), row) in said.iter().zip(lines) {
+            let stacked = model.spec().form != Form::Lines;
+            let mut rows = Vec::with_capacity(lines.len() + 1);
+            if stacked {
+                let total = match &shares {
+                    Some((_, total)) => Value::known(*total),
+                    None => stack_sum(model, &said),
+                };
+                rows.push(TipRow::of(TOTAL, &formatted(&total, model)).strong());
+            }
+            let ordered: Vec<(&(&RowKey, Said<'_>), TipRow)> = if stacked { said.iter().zip(lines).rev().collect() } else { said.iter().zip(lines).collect() };
+            for ((key, _), row) in ordered {
                 let focused = parted && Some(*key) == nearest;
                 rows.push(if focused { row.strong() } else { row });
                 if focused {
                     rows.extend(part_rows(model, key, *h, l.parts));
                 }
                 rows.extend(fact_rows(model, key.as_str(), *h, true));
-            }
-            if let Some((_, total)) = shares {
-                rows.push(TipRow::of(TOTAL, &formatted(&Value::known(total), model)).strong());
             }
             rows.extend(fact_rows(model, "", *h, false));
             Some(Tooltip::new(model.spec().measure.to_string(), Some(read.unwrap_or(*h)), rows, Rect::new(px, l.plot.y0, px + 1.0, l.plot.y1)))

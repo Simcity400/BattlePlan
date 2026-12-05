@@ -404,11 +404,11 @@ fn a_share_hover_gives_each_part_its_share_and_count_and_reads_the_total_even_wh
     let figure = |s: &str| TipValue::Figure(s.into());
     assert_eq!(
         values(&tip),
-        [("No supply".into(), figure("10% \u{b7} 1")), ("Strained".into(), figure("30% \u{b7} 3")), ("In supply".into(), figure("60% \u{b7} 6")), (crate::family::TOTAL.into(), figure("10"))],
-        "each part reads its share and its count together, then the total"
+        [(crate::family::TOTAL.into(), figure("10")), ("In supply".into(), figure("60% \u{b7} 6")), ("Strained".into(), figure("30% \u{b7} 3")), ("No supply".into(), figure("10% \u{b7} 1"))],
+        "the total first, then each part from the top of the stack down, reading its share and its count together"
     );
     let zero = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(H1936 + 15)).unwrap();
-    assert_eq!(values(&zero), [("No supply".into(), figure("0")), ("Strained".into(), figure("0")), ("In supply".into(), figure("0")), (crate::family::TOTAL.into(), figure("0"))], "a zero total is read as zero, with no share");
+    assert_eq!(values(&zero), [(crate::family::TOTAL.into(), figure("0")), ("In supply".into(), figure("0")), ("Strained".into(), figure("0")), ("No supply".into(), figure("0"))], "a zero total is read as zero, with no share");
 }
 
 #[test]
@@ -2069,6 +2069,24 @@ fn share_end_labels_follow_the_column_they_label() {
     b.line("B", who("B", 1)).reading(H1936 + 100, Value::partial(Fixed::integer(10), reason("2 states unread"), Bound::AtLeast));
     let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 600.0, 300.0);
     assert!(d.layout.labels.is_empty(), "a withheld column has no band to anchor on: {:?}", d.layout.labels.iter().map(|e| e.anchor).collect::<Vec<_>>());
+
+    let mut b = TimeChartBuilder::share(H1936, H1936 + 100, "Factories", Format::Integer);
+    b.unit("Factories");
+    b.line("A", who("A", 0)).reading(H1936 + 100, known(30));
+    b.line("B", who("B", 1)).reading(H1936 + 100, known(10));
+    let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 600.0, 300.0);
+    let printed: Vec<&str> = d.layout.labels.iter().map(|e| e.printed.as_str()).collect();
+    assert_eq!(printed, ["75%", "25%"], "a share chart's end labels read each band's share");
+    assert_eq!(d.layout.unit.as_ref().map(|u| u.0.as_str()), Some("Share Of Factories"));
+    assert!(d.layout.legend.is_none(), "end labels name the bands, so no legend");
+
+    let mut b = TimeChartBuilder::stacked(H1936, H1936 + 100, "Factories", Format::Integer);
+    b.unit("Factories");
+    b.line("A", who("A", 0)).reading(H1936 + 100, known(1200));
+    b.line("B", who("B", 1)).reading(H1936 + 100, known(34));
+    let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 600.0, 300.0);
+    assert_eq!(d.layout.unit.as_ref().map(|u| u.0.as_str()), Some("Factories \u{b7} Total 1,234"), "a stacked chart's unit row reads its total");
+    assert_eq!(d.layout.labels.len(), 2);
 }
 
 #[test]
@@ -2427,6 +2445,7 @@ fn icon_markers_get_their_space_in_time_order_whatever_order_they_arrive_in() {
 fn a_legend_never_takes_the_plot_and_its_overflow_can_be_reached() {
     let kit = Kit::new();
     let mut b = TimeChartBuilder::stacked(H1936, H1936 + 100, "Factories", Format::Integer);
+    b.end_labels(false);
     for e in 0..40 {
         b.line(&format!("C{e:02}"), who(&format!("A country with a long name, number {e}"), (e % 20) as u8)).reading(H1936, known(10));
     }

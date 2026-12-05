@@ -106,6 +106,8 @@ pub struct ChartSpec {
     pub months: Option<Months>,
     pub detail: Option<Arc<str>>,
     pub subject: Option<Arc<str>>,
+    pub ruled: bool,
+    pub soft: bool,
 }
 
 pub mod col {
@@ -1346,9 +1348,9 @@ impl TimeChartBuilder {
                 unit: None,
                 span: Span::All,
                 axis: AxisRule::default(),
-                end_labels: form == Form::Lines,
+                end_labels: true,
                 log: false,
-                legend: form != Form::Lines,
+                legend: false,
                 area: false,
                 split: false,
                 followed: None,
@@ -1361,6 +1363,8 @@ impl TimeChartBuilder {
                 months: None,
                 detail: None,
                 subject: None,
+                ruled: false,
+                soft: false,
             },
             origin,
             hour,
@@ -1476,6 +1480,21 @@ impl TimeChartBuilder {
 
     pub fn area(&mut self) -> &mut Self {
         self.spec.area = true;
+        self
+    }
+
+    pub fn subject(&mut self, subject: &str) -> &mut Self {
+        self.spec.subject = Some(subject.into());
+        self
+    }
+
+    pub fn ruled(&mut self) -> &mut Self {
+        self.spec.ruled = true;
+        self
+    }
+
+    pub fn soft(&mut self) -> &mut Self {
+        self.spec.soft = true;
         self
     }
 
@@ -1860,6 +1879,8 @@ impl Codec for ChartSpec {
         w.opt(&self.months, |w, m| w.bool(m.fold));
         w.opt(&self.detail, |w, s| w.str(s));
         w.opt(&self.subject, |w, s| w.str(s));
+        w.bool(self.ruled);
+        w.bool(self.soft);
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -1889,7 +1910,9 @@ impl Codec for ChartSpec {
         let months = r.opt(|r| Ok(Months { fold: r.bool()? }))?;
         let detail = r.opt(Reader::str)?;
         let subject = r.opt(Reader::str)?;
-        Ok(ChartSpec { form, interpolation, measure, format, unit, span, axis, end_labels, log, legend, area, split, followed, first, partly, empty, bands, thresholds, facts, months, detail, subject })
+        let ruled = r.bool()?;
+        let soft = r.bool()?;
+        Ok(ChartSpec { form, interpolation, measure, format, unit, span, axis, end_labels, log, legend, area, split, followed, first, partly, empty, bands, thresholds, facts, months, detail, subject, ruled, soft })
     }
 }
 
