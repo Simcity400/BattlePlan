@@ -723,6 +723,7 @@ mod time_chart {
     use serde::Deserialize;
     use widget_core::body::Subject;
     use widget_core::model::Paint;
+    use widget_core::model::series::{Exact, Summary, flag};
     use widget_core::value::Reason;
     use widget_core::{Art, Body, Clock, Ctx, Fixed, Format, FrameContent, Panel, TimeChip, Value, ViewSwitch};
     use widget_time_chart::{Darkness, TimeChart, TimeChartBuilder, Who};
@@ -760,6 +761,8 @@ mod time_chart {
         markers: Vec<Marker>,
         #[serde(default)]
         gap: Option<(i32, i32)>,
+        #[serde(default)]
+        held_shift: Option<u32>,
         states: Vec<State>,
     }
 
@@ -799,6 +802,53 @@ mod time_chart {
         Reason::new(s).expect("a reason")
     }
 
+    fn fixed(hundredths: i64) -> Fixed {
+        Fixed::from_i64(hundredths, 2).expect("a fixture value")
+    }
+
+    type Held = (Vec<Summary>, Exact, Option<(i32, Value)>, Vec<(i32, Value)>);
+
+    fn held(raw: &[(i32, i64)], origin: i32, hour: i32, shift: u32) -> Held {
+        let size = 1i32 << shift;
+        let edge = origin + (hour - origin) / size * size;
+        let mut sorted = raw.to_vec();
+        sorted.sort_by_key(|&(at, _)| at);
+        let (mut next, mut now): (usize, Option<i64>) = (0, None);
+        let mut value_at = |at: i32| {
+            while let Some(&(_, v)) = sorted.get(next).filter(|&&(h, _)| h <= at) {
+                now = Some(v);
+                next += 1;
+            }
+            now
+        };
+        let (mut sums, mut units) = (Vec::new(), Vec::new());
+        for start in (origin..edge).step_by(usize::try_from(size).unwrap_or(1)) {
+            let hours: Vec<Option<i64>> = (start..start + size).map(&mut value_at).collect();
+            let valued: Vec<i64> = hours.iter().flatten().copied().collect();
+            let (Some(&first), Some(&last), Some(&lo), Some(&hi)) = (valued.first(), valued.last(), valued.iter().min(), valued.iter().max()) else {
+                sums.push(Summary { flags: flag::ABSENT | flag::BREAK_BEFORE | flag::BREAK_AFTER, ..Summary::EMPTY });
+                units.push((0, 0));
+                continue;
+            };
+            let mut flags = flag::VALUE | flag::EXACT;
+            if valued.len() < hours.len() {
+                flags |= flag::ABSENT;
+            }
+            if hours.first().is_some_and(Option::is_none) {
+                flags |= flag::BREAK_BEFORE;
+            }
+            if hours.last().is_some_and(Option::is_none) {
+                flags |= flag::BREAK_AFTER;
+            }
+            let at = |v: i64| fixed(v).plotted();
+            sums.push(Summary { first: at(first), last: at(last), min: at(lo), max: at(hi), flags, ..Summary::EMPTY });
+            units.push((lo, hi));
+        }
+        let enter = (edge > origin).then(|| value_at(edge - 1).map(|v| (edge - 1, Value::known(fixed(v))))).flatten();
+        let after = sorted.iter().filter(|&&(at, _)| at >= edge).map(|&(at, v)| (at, Value::known(fixed(v)))).collect();
+        (sums, Exact::new(2, units), enter, after)
+    }
+
     fn model(spec: &Spec, missing: bool) -> Result<widget_core::model::Valid<widget_time_chart::TimeChartModel>, String> {
         let hour = spec.origin + spec.days * DAY;
         let format = if spec.percent { Format::WholePercent } else { Format::Integer };
@@ -834,6 +884,7 @@ mod time_chart {
             }
             let holes: &[(i32, i32)] = if missing { &s.holes } else { &[] };
             let mut readings: Vec<(i32, Value)> = holes.iter().map(|(a, _)| (spec.origin + a * DAY, Value::NotRecorded(reason("Not recorded for this country.")))).collect();
+            let mut raw: Vec<(i32, i64)> = Vec::new();
             let hidden = |hour: i32| {
                 let day = hour.div_euclid(DAY);
                 gap.is_some_and(|(a, z)| (a..=z).contains(&day)) || holes.iter().any(|(a, z)| (*a..=*z).contains(&day))
@@ -841,6 +892,7 @@ mod time_chart {
             let mut push = |hour: i32, hundredths: i64| {
                 if !hidden(hour) {
                     readings.push((spec.origin + hour, Value::known(Fixed::from_i64(hundredths, 2).expect("a fixture value"))));
+                    raw.push((spec.origin + hour, hundredths));
                 }
             };
             for (i, &(day, v)) in s.points.iter().enumerate() {
@@ -854,7 +906,15 @@ mod time_chart {
                     None => push(day * DAY, v * 100),
                 }
             }
-            b.line(&s.key, who).readings(readings);
+            match spec.held_shift {
+                Some(shift) if holes.is_empty() && gap.is_none() => {
+                    let (sums, exact, enter, after) = held(&raw, spec.origin, hour, shift);
+                    b.line(&s.key, who).window(shift, spec.origin, sums, Some(exact), enter).readings(after);
+                }
+                _ => {
+                    b.line(&s.key, who).readings(readings);
+                }
+            }
         }
         for m in &spec.markers {
             b.marker(&m.key, spec.origin + m.day * DAY, &m.title).art(Art::new(format!("look:{}", m.flag), spec.series.get(m.flag).map(|s| s.key.clone()).unwrap_or_default()));

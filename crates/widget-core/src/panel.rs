@@ -95,6 +95,7 @@ struct FrameInputs {
     shows: bool,
     hover: Option<FrameControl>,
     lit: bool,
+    reduced: bool,
 }
 
 pub struct Panel<F: Family> {
@@ -128,6 +129,7 @@ pub struct Panel<F: Family> {
     steady: Option<TimeChip>,
     held_for: f32,
     playing: bool,
+    reduced: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -171,6 +173,7 @@ impl<F: Family> Panel<F> {
             steady: None,
             held_for: 0.0,
             playing: false,
+            reduced: false,
         }
     }
 
@@ -397,16 +400,16 @@ impl<F: Family> Panel<F> {
         let held = self.held(cx);
         let presented = presented(&self.frame, self.steady, self.playing, held);
         let unchanged = self.frame_inputs.as_ref().is_some_and(|f| {
-            f.content == *presented && f.size == self.size && f.shows == shows && f.hover == self.hover && f.lit == self.lit()
+            f.content == *presented && f.size == self.size && f.shows == shows && f.hover == self.hover && f.lit == self.lit() && f.reduced == self.reduced
         });
         if !unchanged || self.frame_layout.is_none() {
             self.frame_layout = Some(frame::layout(&presented, self.size.0, self.size.1, shows, cx));
-            self.frame_inputs = Some(FrameInputs { content: presented.clone().into_owned(), size: self.size, shows, hover: self.hover, lit: self.lit() });
+            self.frame_inputs = Some(FrameInputs { content: presented.clone().into_owned(), size: self.size, shows, hover: self.hover, lit: self.lit(), reduced: self.reduced });
             self.frame_stamp = Stamp::fresh();
         }
         let fl = self.frame_layout.as_ref().expect("frame layout");
-        let (hover, lit) = (self.hover, self.lit());
-        self.out.group(Key::of("frame"), self.frame_stamp, |out| frame::marks(&presented, fl, hover, lit, cx, out));
+        let (hover, lit, reduced) = (self.hover, self.lit(), self.reduced);
+        self.out.group(Key::of("frame"), self.frame_stamp, |out| frame::marks(&presented, fl, hover, lit, reduced, cx, out));
         drop(presented);
         let body = fl.body;
         self.out.begin_body(states::opacity(state_body, held, &body_cx));
@@ -462,11 +465,11 @@ impl<F: Family> Panel<F> {
             self.out.forget();
             self.out.begin();
             self.frame_layout = Some(frame::layout(&self.frame, self.size.0, self.size.1, false, cx));
-            self.frame_inputs = Some(FrameInputs { content: self.frame.clone(), size: self.size, shows: false, hover: self.hover, lit: self.lit() });
+            self.frame_inputs = Some(FrameInputs { content: self.frame.clone(), size: self.size, shows: false, hover: self.hover, lit: self.lit(), reduced: self.reduced });
             self.frame_stamp = Stamp::fresh();
             let fl = self.frame_layout.as_ref().expect("frame layout");
-            let (content, hover, lit) = (&self.frame, self.hover, self.lit());
-            self.out.group(Key::of("frame"), self.frame_stamp, |out| frame::marks(content, fl, hover, lit, cx, out));
+            let (content, hover, lit, reduced) = (&self.frame, self.hover, self.lit(), self.reduced);
+            self.out.group(Key::of("frame"), self.frame_stamp, |out| frame::marks(content, fl, hover, lit, reduced, cx, out));
             self.out.begin_body(states::opacity(&failed, HeldLook::default(), cx));
             let text = failed.text(&self.subject);
             states::marks(&failed, &text, fl.body, cx, &mut self.out);
@@ -492,7 +495,8 @@ impl<F: Family> Panel<F> {
         let before = self.held(cx);
         self.held_for = if matches!(self.body, Body::Held { .. }) { self.held_for + clock.dt } else { 0.0 };
         self.playing = clock.playing;
-        self.dirty |= self.held(cx) != before;
+        self.dirty |= self.held(cx) != before || self.reduced != clock.reduced;
+        self.reduced = clock.reduced;
         let rest = Rested { fraction: clock.fraction, interval: clock.interval, playing: clock.playing, reduced: clock.reduced };
         if !clock.reset && self.rested == Some(rest) && self.scene.is_settled() {
             return false;

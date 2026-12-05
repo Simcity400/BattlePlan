@@ -65,7 +65,7 @@ fn render_header(
     let cx = Ctx::new(&tokens, &styles, text.as_ref(), ctx_revision(mode, scale)).with_art(&atlas);
     let layout = frame::layout(content, total_w, total_h, true, &cx);
     let mut out: Out<()> = Out::new();
-    frame::marks(content, &layout, hover, lit, &cx, &mut out);
+    frame::marks(content, &layout, hover, lit, false, &cx, &mut out);
     let (build, _) = out.finish();
     let mut scene = Scene::new();
     scene.reconcile(build, Fades::NONE);

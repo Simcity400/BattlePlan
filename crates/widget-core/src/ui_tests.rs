@@ -100,7 +100,7 @@ fn the_view_switch_is_segments_for_two_or_three_views_a_menu_for_four_or_a_narro
     assert!(switch(&with(&["Race"]), 900.0).is_none(), "a single view draws no switch");
     let l = frame::layout(&three, 900.0, 300.0, true, &cx);
     let mut out: Out<()> = Out::new();
-    frame::marks(&three, &l, None, true, &cx, &mut out);
+    frame::marks(&three, &l, None, true, false, &cx, &mut out);
     let (build, _) = out.finish();
     let mut scene = Scene::new();
     scene.reconcile(build, Fades::NONE);
@@ -128,7 +128,7 @@ fn frame_controls_carry_hit_targets_and_spoken_names_that_map_to_actions() {
     let c = content();
     let l = frame::layout(&c, 900.0, 300.0, true, &cx);
     let mut out: Out<()> = Out::new();
-    frame::marks(&c, &l, None, true, &cx, &mut out);
+    frame::marks(&c, &l, None, true, false, &cx, &mut out);
     let (build, picture) = out.finish();
     let mut scene = Scene::new();
     scene.reconcile(build, Fades::NONE);
@@ -983,6 +983,16 @@ fn a_held_widget_keeps_its_time_chip_spins_after_half_a_second_and_dims_only_whe
     panel.rebuild(&cx, Fades::NONE);
     assert_eq!(time(&panel), "Army size: time, Live, reading", "the Live chip spins");
     assert_eq!(panel.scene().transform(body).unwrap().opacity, 1.0, "not dimmed yet");
+    let arcs = |panel: &Panel<Dot>| panel.scene().draw_list().into_iter().map(|(record, _)| record).filter(|record| record.kind == scene_marks::record::kind::SECTOR).collect::<Vec<_>>();
+    let turning = arcs(&panel).into_iter().find(|arc| arc.b[3] > 0.0).expect("the spinner turns");
+    let shape = |arc: &scene_marks::record::Record| (arc.a, [arc.b[0], arc.b[1], arc.b[2]], arc.color);
+    panel.pose(&cx, &Clock { dt: 0.0, reduced: true, ..paused });
+    panel.rebuild(&cx, Fades::NONE);
+    let still = arcs(&panel);
+    assert!(still.iter().all(|arc| arc.b[3] == 0.0) && still.iter().any(|arc| shape(arc) == shape(&turning)), "under reduced motion the spinner is drawn still, where it starts: {still:?}");
+    panel.pose(&cx, &Clock { dt: 0.0, ..paused });
+    panel.rebuild(&cx, Fades::NONE);
+    assert!(arcs(&panel).iter().any(|arc| arc.b[3] == turning.b[3] && shape(arc) == shape(&turning)), "and turns again when motion is back");
     panel.pose(&cx, &Clock { dt: dim - spin, ..paused });
     panel.rebuild(&cx, Fades::NONE);
     assert_eq!(panel.scene().transform(body).unwrap().opacity, f.held_opacity, "paused and held for two seconds, the picture dims");
@@ -1193,7 +1203,7 @@ fn every_frame_hit_has_a_node_and_the_selection_and_summary_are_spoken() {
     c.title = "Army size of every country in the whole wide campaign".into();
     let l = frame::layout(&c, 900.0, 300.0, true, &cx);
     let mut out: Out<()> = Out::new();
-    frame::marks(&c, &l, None, true, &cx, &mut out);
+    frame::marks(&c, &l, None, true, false, &cx, &mut out);
     let mut scene = Scene::new();
     scene.reconcile(out.finish().0, Fades::NONE);
     let nodes = scene.semantics();
@@ -1204,7 +1214,7 @@ fn every_frame_hit_has_a_node_and_the_selection_and_summary_are_spoken() {
     assert!(spoken("Arvenia"), "the country selection is in the tree");
     let l = frame::layout(&content(), 900.0, 300.0, true, &cx);
     let mut out: Out<()> = Out::new();
-    frame::marks(&content(), &l, None, true, &cx, &mut out);
+    frame::marks(&content(), &l, None, true, false, &cx, &mut out);
     let mut scene = Scene::new();
     scene.reconcile(out.finish().0, Fades::NONE);
     assert!(scene.semantics().iter().any(|n| n.name.contains("Ranked by divisions")), "the summary is in the tree");
