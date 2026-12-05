@@ -34,6 +34,25 @@ fn a_settings_document_holding_dropped_appearance_fields_restores_without_them()
 }
 
 #[test]
+fn a_contrast_of_100_saved_before_version_2_reads_as_75_and_a_100_chosen_since_is_kept() {
+    use crate::document::{Document, Stored};
+    let at = |contrast: f32| Settings { appearance: crate::settings::Appearance { contrast, ..Settings::default().appearance }, ..Settings::default() };
+    let written = |value: &Settings, version: u32| serde_json::to_string(&Stored(value.clone())).unwrap().replacen(&format!("\"version\":{}", Settings::VERSION), &format!("\"version\":{version}"), 1);
+    let read = |text: &str| serde_json::from_str::<Stored<Settings>>(text).unwrap().0;
+    assert_eq!(read(&written(&at(100.0), 1)), Settings::default(), "the old default of 100 becomes the new default of 75");
+    assert_eq!(read(&written(&at(90.0), 1)).appearance.contrast, 90.0, "any other saved contrast is kept");
+    let mut slot = Persisted::loaded(read(&written(&at(100.0), 1)));
+    let [SaveEffect::Write { document, .. }] = &slot.step(SaveEvent::Change(at(100.0))).effects()[..] else { panic!("choosing 100 again writes") };
+    let saved = serde_json::to_string(document).unwrap();
+    assert!(saved.starts_with("{\"version\":2,"), "{saved}");
+    assert_eq!(read(&saved).appearance.contrast, 100.0, "a 100 chosen after the change is kept");
+    let restored = crate::notice::restored::<Settings>(Ok(crate::notice::Version { version: 1 }), || serde_json::from_str(&written(&at(100.0), 1)).map_err(|e| e.to_string()));
+    assert_eq!(restored, crate::notice::Restored::Read(Settings::default()), "the start-up restore reads version 1");
+    let older = crate::notice::restored::<Settings>(Ok(crate::notice::Version { version: 0 }), || unreachable!("version 0 is refused before it is read"));
+    assert_eq!(older, crate::notice::Restored::Unreadable(crate::notice::Unreadable::UnknownVersion(0)));
+}
+
+#[test]
 fn settings_writes_keep_the_newest_value_refuse_bad_ones_and_never_stick() {
     Explore::<Persisted<Settings>> {
         seed: 0x5e77_1495,
