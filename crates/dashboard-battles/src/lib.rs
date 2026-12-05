@@ -3,7 +3,7 @@
 static TEST_ALLOCATOR: engine_heap::Heap = engine_heap::Heap;
 
 use dashboard_base::{Source, catalogue::{self, Catalogue}, presentation::Cancel, products::{LoadContext, Product, read_ahead::{Preparation, Prepare}}, queries};
-use dashboard_naval::products::naval::battles::{battle_id, tail as naval};
+use dashboard_naval_battles::{battle_id, tail as naval};
 use dashboard_land::products::land_battles::tail as land;
 use dashboard_query::{Query, read::Keys};
 use dashboard_world::products::place_names::{Content, PlaceHistory};

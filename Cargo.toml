@@ -297,6 +297,7 @@ dashboard-production = { path = "crates/dashboard-production" }
 dashboard-politics = { path = "crates/dashboard-politics" }
 dashboard-players = { path = "crates/dashboard-players" }
 dashboard-naval = { path = "crates/dashboard-naval" }
+dashboard-naval-battles = { path = "crates/dashboard-naval-battles" }
 dashboard-land = { path = "crates/dashboard-land" }
 dashboard-economy = { path = "crates/dashboard-economy" }
 dashboard-air = { path = "crates/dashboard-air" }

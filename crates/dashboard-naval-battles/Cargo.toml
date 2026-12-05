@@ -1,0 +1,36 @@
+[package]
+name = "dashboard-naval-battles"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+
+[features]
+export-types = ["dashboard-base/export-types", "dashboard-land/export-types", "dashboard-world/export-types"]
+
+[dependencies]
+dashboard-base = { workspace = true }
+dashboard-core = { workspace = true }
+dashboard-declare = { workspace = true }
+dashboard-follow = { path = "../dashboard-follow" }
+dashboard-land = { workspace = true }
+dashboard-query = { workspace = true }
+dashboard-text = { workspace = true }
+dashboard-world = { workspace = true }
+replay-columnar = { workspace = true }
+replay-data = { workspace = true }
+replay-lanes = { workspace = true }
+serde = { workspace = true, features = ["derive", "rc"] }
+serde_json = { workspace = true }
+ts-rs = "11.1"
+
+[dev-dependencies]
+engine-heap = { workspace = true }
+
+[lints]
+workspace = true
+

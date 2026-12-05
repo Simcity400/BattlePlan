@@ -10,14 +10,14 @@ license.workspace = true
 doctest = false
 
 [features]
-export-types = ["dashboard-base/export-types", "dashboard-land/export-types", "dashboard-naval/export-types", "dashboard-world/export-types"]
+export-types = ["dashboard-base/export-types", "dashboard-land/export-types", "dashboard-naval-battles/export-types", "dashboard-world/export-types"]
 test-support = []
 
 [dependencies]
 dashboard-base = { workspace = true }
 dashboard-core = { workspace = true }
 dashboard-land = { workspace = true }
-dashboard-naval = { workspace = true }
+dashboard-naval-battles = { workspace = true }
 dashboard-query = { workspace = true }
 dashboard-text = { workspace = true }
 dashboard-world = { workspace = true }
