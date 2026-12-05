@@ -819,7 +819,7 @@ fn pose_glides_rows_settles_on_seek_and_never_lets_the_axis_clip() {
 #[test]
 fn a_ranked_row_cues_its_change_of_place_slides_in_and_out_and_a_jump_settles_without_a_cue() {
     use crate::out::Ranked;
-    use crate::pose::{cue_opacity, jumped, seconds};
+    use crate::pose::{Lift, Travel, cue_opacity, jumped, seconds};
     use scene_marks::{Color, Key, RectStyle};
     let k = kit();
     let cue = k.tokens.followers.rank_cue;
@@ -867,7 +867,7 @@ fn a_ranked_row_cues_its_change_of_place_slides_in_and_out_and_a_jump_settles_wi
     }
     assert!(opacity(&scene, row("b").child("up")) > 0.0 && opacity(&scene, row("b").child("down")) == 0.0, "b shows only its up cue");
     assert!(opacity(&scene, row("a").child("down")) > 0.0 && opacity(&scene, row("a").child("up")) == 0.0, "a shows only its down cue");
-    assert!(opacity(&scene, row("b").child("lift")) > 0.0, "a row that changed place moves on its lifted plate");
+    assert_eq!([opacity(&scene, row("b").child("lift")), opacity(&scene, row("a").child("lift"))], [1.0, 1.0], "both crossing rows ride on opaque plates, so neither prints over the other");
     assert!(pose.due() == Some(0.0), "a cue fading in needs the next frame");
     let mut held = 0.0;
     while held < show {
@@ -886,15 +886,22 @@ fn a_ranked_row_cues_its_change_of_place_slides_in_and_out_and_a_jump_settles_wi
     assert!(y(&scene, "c") > 20.0 + 1.0, "a row joining the ranking slides in from below: {}", y(&scene, "c"));
     assert_eq!(pose.cue(row("c")), None, "a row joining is not cued");
     let leaving = y(&scene, "a");
-    for _ in 0..10 {
+    let mut behind = 0;
+    for _ in 0..30 {
         shown(&mut scene, &mut pose, 12, &[("b", 0), ("c", 1)], &tick, fades);
+        if (y(&scene, "a") - y(&scene, "c")).abs() < 20.0 {
+            behind += 1;
+            assert_eq!(opacity(&scene, row("a")), 0.0, "a row leaving hides while it passes a row of the ranking, so its fading text never prints over another");
+        }
     }
+    assert!(behind > 0, "the leaving row crossed the joining one");
     assert!(y(&scene, "a") > leaving + 1.0, "a row leaving the ranking slides out below: {} after {leaving}", y(&scene, "a"));
 
     let still = shown(&mut scene, &mut pose, 12, &[("b", 0), ("c", 1)], &Clock::still(0.0), Fades::NONE);
     pose.apply(&still, &Clock::still(0.0), &k.tokens, &mut scene);
     let jumped_to = shown(&mut scene, &mut pose, 13 + hours, &[("b", 1), ("c", 0)], &tick, Fades::NONE);
     assert_eq!((pose.cue(row("b")), pose.cue(row("c"))), (None, None), "a jump changes places without a cue");
+    assert_eq!(opacity(&scene, row("c").child("lift")), 1.0, "but its rows still move on their plates");
     let mut settled = 0.0;
     while settled < quick + tick.dt {
         pose.apply(&jumped_to, &tick, &k.tokens, &mut scene);
@@ -906,6 +913,45 @@ fn a_ranked_row_cues_its_change_of_place_slides_in_and_out_and_a_jump_settles_wi
     scene.reconcile(b, Fades::NONE);
     pose.apply(&p, &tick, &k.tokens, &mut scene);
     assert_eq!(y(&scene, "d"), 40.0, "in a list too long to show whole, a row scrolled into view does not slide in");
+    let (b, p) = rows(15 + hours, &[("d", 0), ("b", 1)], None);
+    scene.reconcile(b, Fades { enter: 0.0, exit: 1.0 });
+    let mut passed = 0;
+    for _ in 0..30 {
+        pose.apply(&p, &tick, &k.tokens, &mut scene);
+        assert_eq!(y(&scene, "c"), 0.0, "a row gone from view fades where it was");
+        if y(&scene, "d") < 20.0 {
+            passed += 1;
+            assert_eq!(opacity(&scene, row("c")), 0.0, "and hides while a row of the list passes it");
+        }
+    }
+    assert!(passed > 0);
+
+    let mut scene = Scene::new();
+    let mut pose = Pose::new();
+    shown(&mut scene, &mut pose, 20, &[("x", 0), ("y", 1), ("z", 2)], &Clock::still(0.0), Fades::NONE);
+    let crossing = shown(&mut scene, &mut pose, 21, &[("z", 0), ("y", 1), ("x", 2), ("p", 3), ("q", 4)], &tick, Fades::NONE);
+    assert_eq!([opacity(&scene, row("p")), opacity(&scene, row("q"))], [0.0, 1.0], "of two rows joining together from below, the one drawn beneath hides while they overlap");
+    for _ in 0..6 {
+        pose.apply(&crossing, &tick, &k.tokens, &mut scene);
+    }
+    assert_eq!(opacity(&scene, row("y").child("lift")), 1.0, "a row that keeps its place is lifted while others cross it");
+    let lift = |pose: &Pose, name: &'static str| pose.standings().find(|(key, _)| *key == row(name)).map(|(_, s)| s.lift);
+    let moving = |places, rising| Some(Lift::Moving(Travel { places, rising }));
+    assert_eq!([lift(&pose, "x"), lift(&pose, "y"), lift(&pose, "z"), lift(&pose, "p")], [moving(2, false), Some(Lift::Still), moving(2, true), Some(Lift::Entering)]);
+    let mut out: Out<()> = Out::new();
+    out.stand(pose.standings());
+    let mut drawn = [("z", 0), ("y", 1), ("x", 2), ("p", 3)];
+    drawn.sort_by_key(|&(name, place)| out.lift(row(name), place));
+    assert_eq!(drawn.map(|(name, _)| name), ["p", "y", "x", "z"], "a joining row draws beneath the still rows, the movers above them, a riser over a faller of the same distance");
+    assert_eq!(out.lift(row("y"), 0), Lift::Moving(Travel { places: 1, rising: true }), "a row about to move lifts before its first frame");
+    assert_eq!(out.lift(row("new"), 5), Lift::Entering, "a row new to the ranking joins it");
+    let mut settled = 0.0;
+    while settled < show {
+        pose.apply(&crossing, &tick, &k.tokens, &mut scene);
+        settled += tick.dt;
+    }
+    assert_eq!([lift(&pose, "x"), lift(&pose, "z"), lift(&pose, "p")], [Some(Lift::Still); 3], "a row that has arrived is still again");
+    assert_eq!(["x", "y", "z"].map(|name| opacity(&scene, row(name).child("lift"))), [0.0; 3], "and every plate is down");
 }
 
 #[test]

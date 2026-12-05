@@ -262,7 +262,8 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut 
             let ro = a.y;
             quad = vec4f(c - vec2f(ro + 1.0), c + vec2f(ro + 1.0));
             o.g0 = vec4f(c, a.x, ro);
-            o.g1 = vec4f(a.z, a.w, r.b.z, 0.0);
+            let turned = select(0.0, fract(u.clock / r.b.w) * 6.2831853, r.b.w > 0.0);
+            o.g1 = vec4f(a.z + turned, a.w + turned, r.b.z, 0.0);
         }
         case 8u: {
             let rr = sort_rect(org + xf(s, a.xy), org + xf(s, a.zw));

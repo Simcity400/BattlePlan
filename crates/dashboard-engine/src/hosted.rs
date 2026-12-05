@@ -1378,8 +1378,8 @@ where
         if let Some(generation) = generation {
             self.kept.take_if(|k| k.generation < generation);
             if self.presented != Some(generation) {
+                self.cut |= self.presented.is_none() || self.panel.hour().is_none();
                 self.presented = Some(generation);
-                self.cut = true;
             }
         }
         let frame = frame(self.placement.view, Some(&decision), Some(chip), &self.presentation);
