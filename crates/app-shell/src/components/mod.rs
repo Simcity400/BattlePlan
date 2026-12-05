@@ -444,6 +444,44 @@ impl Kit {
         egui::Frame::new().fill(self.ink(self.c.overlay_ground)).corner_radius(self.radius(self.c.overlay_radius))
     }
 
+    pub fn compact(&self) -> Kit {
+        let mut kit = self.clone();
+        let c = &mut kit.c;
+        c.menu_row_min_height = c.widget_menu_row_height;
+        c.menu_row_pad_x = c.widget_menu_row_pad_x;
+        c.menu_row_pad_y = c.widget_menu_row_pad_y;
+        c.menu_row_gap = c.widget_menu_row_gap;
+        c.menu_icon_size = c.widget_menu_icon_size;
+        c.menu_pad = c.widget_menu_pad;
+        c.popover_pad = c.widget_menu_pad;
+        c.popover_compact_pad = c.widget_menu_pad;
+        c.picker_pad = c.widget_menu_pad;
+        c.picker_row_height = c.widget_menu_row_height;
+        c.picker_search_height = c.widget_control_height;
+        c.picker_mode_tab_height = c.widget_tab_height;
+        c.field_height = c.widget_control_height;
+        c.field_pad_x = c.widget_control_pad_x;
+        c.button_small_height = c.widget_control_height;
+        c.button_small_pad_x = c.widget_control_pad_x;
+        c.row_height = c.widget_settings_row_height;
+        c.tab_height = c.widget_tab_height;
+        c.tab_pad_x = c.widget_tab_pad_x;
+        c.tab_track_pad = c.widget_tab_track_pad;
+        c.popover_heading_height = c.widget_heading_height;
+        c.popover_action_size = c.widget_action_size;
+        c.popover_reset_height = c.widget_control_height;
+        kit
+    }
+
+    pub fn menu_width<'a>(&self, ctx: &egui::Context, labels: impl IntoIterator<Item = &'a str>, icons: bool) -> f32 {
+        let c = &self.c;
+        let font = self.font(TypeRole::Body);
+        let widest = labels.into_iter().map(|label| ctx.fonts_mut(|fonts| fonts.layout_no_wrap(label.to_owned(), font.clone(), Color32::PLACEHOLDER).size().x)).fold(0.0, f32::max);
+        let slot = c.menu_icon_size + c.menu_row_gap;
+        let row = c.menu_row_pad_x + if icons { slot } else { 0.0 } + widest + slot + c.menu_row_pad_x;
+        (row + c.menu_pad + c.menu_pad).ceil().max(c.widget_menu_min_width)
+    }
+
     pub fn track(&self) -> egui::Frame {
         egui::Frame::new().fill(self.ink(self.c.tab_track_band)).corner_radius(self.radius(self.c.chip_radius)).inner_margin(Self::margin(self.c.tab_track_pad, self.c.tab_track_pad))
     }

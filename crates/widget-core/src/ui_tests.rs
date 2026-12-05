@@ -37,6 +37,8 @@ fn content() -> FrameContent {
         views: Some(ViewSwitch { label: "Army size view".into(), choices: vec!["Race".into(), "Mix".into()], current: 0 }),
         time: Some(TimeChip::Live { playing: true }),
         editing: false,
+        measure: None,
+        busy: false,
     }
 }
 
@@ -813,6 +815,142 @@ fn pose_glides_rows_settles_on_seek_and_never_lets_the_axis_clip() {
     assert_eq!(scene.transform(key).unwrap().translate.y, 10.0, "a seek snaps");
 }
 
+#[test]
+fn a_ranked_row_cues_its_change_of_place_slides_in_and_out_and_a_jump_settles_without_a_cue() {
+    use crate::out::Ranked;
+    use crate::pose::{cue_opacity, jumped, seconds};
+    use scene_marks::{Color, Key, RectStyle};
+    let k = kit();
+    let cue = k.tokens.followers.rank_cue;
+    let (show, fade, quick) = (seconds(cue.show_ms), seconds(cue.fade_ms), seconds(cue.jump_ms));
+    let hours = i32::try_from(cue.jump_hour_count).expect("a jump is a few days");
+    assert!(!jumped(Some(10), Some(10 + hours), cue.jump_hour_count) && jumped(Some(10), Some(11 + hours), cue.jump_hour_count));
+    assert!(jumped(Some(500), Some(10), cue.jump_hour_count) && !jumped(None, Some(10), cue.jump_hour_count), "a seek back is a jump; a first reading is not");
+    assert_eq!([cue_opacity(0.0, show, fade), cue_opacity(fade, show, fade), cue_opacity(show, show, fade), cue_opacity(show + fade, show, fade)], [0.0, 1.0, 1.0, 0.0]);
+    let row = |name: &'static str| Key::of(("row", name));
+    let rows = |hour: i32, places: &[(&'static str, u32)], slide: Option<f32>| {
+        let mut out: Out<()> = Out::new();
+        out.clock(hour);
+        for &(name, place) in places {
+            let key = row(name);
+            let (lift, up, down) = out.ranked(Ranked { row: key, with: (None, None), place, enter: slide, leave: slide, reach: 20.0, lift: key.child("lift"), up: key.child("up"), down: key.child("down") });
+            for slot in [lift, up, down] {
+                out.b.set_slot(slot);
+                out.b.rect(key.child(("mark", slot)), Rect::new(0.0, 0.0, 10.0, 10.0), &RectStyle::fill(Color::TRANSPARENT));
+            }
+            out.moving(Moving { key, x: 0.0, y: place as f32 * 20.0, offset: 0.0, glide: true, axis: None, opacity: 1.0 });
+            out.b.rect(key.child("bar"), Rect::new(0.0, 0.0, 10.0, 10.0), &RectStyle::fill(Color::TRANSPARENT));
+        }
+        out.finish()
+    };
+    let tick = Clock { dt: 1.0 / 60.0, fraction: 0.0, interval: 1.0, playing: true, reduced: false, reset: false };
+    let mut scene = Scene::new();
+    let mut pose = Pose::new();
+    let shown = |scene: &mut Scene, pose: &mut Pose, hour: i32, places: &[(&'static str, u32)], clock: &Clock, fades: Fades| {
+        let (b, p) = rows(hour, places, Some(100.0));
+        scene.reconcile(b, fades);
+        pose.apply(&p, clock, &k.tokens, scene);
+        p
+    };
+    let y = |scene: &Scene, name: &'static str| scene.transform(row(name)).unwrap().translate.y;
+    let opacity = |scene: &Scene, key: Key| scene.transform(key).map_or(0.0, |t| t.opacity);
+
+    shown(&mut scene, &mut pose, 10, &[("a", 0), ("b", 1)], &Clock::still(0.0), Fades::NONE);
+    assert_eq!((pose.cue(row("a")), pose.cue(row("b"))), (None, None), "the first ranking shown cues nothing");
+
+    let swapped = shown(&mut scene, &mut pose, 11, &[("a", 1), ("b", 0)], &tick, Fades::NONE);
+    assert_eq!(pose.cue(row("b")).map(|c| c.up), Some(true), "b rose");
+    assert_eq!(pose.cue(row("a")).map(|c| c.up), Some(false), "a fell");
+    for _ in 0..6 {
+        pose.apply(&swapped, &tick, &k.tokens, &mut scene);
+    }
+    assert!(opacity(&scene, row("b").child("up")) > 0.0 && opacity(&scene, row("b").child("down")) == 0.0, "b shows only its up cue");
+    assert!(opacity(&scene, row("a").child("down")) > 0.0 && opacity(&scene, row("a").child("up")) == 0.0, "a shows only its down cue");
+    assert!(opacity(&scene, row("b").child("lift")) > 0.0, "a row that changed place moves on its lifted plate");
+    assert!(pose.due() == Some(0.0), "a cue fading in needs the next frame");
+    let mut held = 0.0;
+    while held < show {
+        pose.apply(&swapped, &tick, &k.tokens, &mut scene);
+        held += tick.dt;
+    }
+    assert!((y(&scene, "b") - 0.0).abs() < 1.0 && opacity(&scene, row("b").child("lift")) < 0.1, "the row has arrived and its plate is down");
+    for _ in 0..((fade / tick.dt).ceil() as usize + 2) {
+        pose.apply(&swapped, &tick, &k.tokens, &mut scene);
+    }
+    assert_eq!((pose.cue(row("a")), pose.cue(row("b"))), (None, None), "the cue fades out after its time");
+    assert_eq!(opacity(&scene, row("b").child("up")), 0.0);
+
+    let fades = Fades { enter: 0.0, exit: 1.0 };
+    shown(&mut scene, &mut pose, 12, &[("b", 0), ("c", 1)], &tick, fades);
+    assert!(y(&scene, "c") > 20.0 + 1.0, "a row joining the ranking slides in from below: {}", y(&scene, "c"));
+    assert_eq!(pose.cue(row("c")), None, "a row joining is not cued");
+    let leaving = y(&scene, "a");
+    for _ in 0..10 {
+        shown(&mut scene, &mut pose, 12, &[("b", 0), ("c", 1)], &tick, fades);
+    }
+    assert!(y(&scene, "a") > leaving + 1.0, "a row leaving the ranking slides out below: {} after {leaving}", y(&scene, "a"));
+
+    let still = shown(&mut scene, &mut pose, 12, &[("b", 0), ("c", 1)], &Clock::still(0.0), Fades::NONE);
+    pose.apply(&still, &Clock::still(0.0), &k.tokens, &mut scene);
+    let jumped_to = shown(&mut scene, &mut pose, 13 + hours, &[("b", 1), ("c", 0)], &tick, Fades::NONE);
+    assert_eq!((pose.cue(row("b")), pose.cue(row("c"))), (None, None), "a jump changes places without a cue");
+    let mut settled = 0.0;
+    while settled < quick + tick.dt {
+        pose.apply(&jumped_to, &tick, &k.tokens, &mut scene);
+        settled += tick.dt;
+    }
+    assert!((y(&scene, "b") - 20.0).abs() < 1.0 && (y(&scene, "c") - 0.0).abs() < 1.0, "after a jump the rows settle within the jump time: {} {}", y(&scene, "b"), y(&scene, "c"));
+
+    let (b, p) = rows(14 + hours, &[("b", 1), ("c", 0), ("d", 2)], None);
+    scene.reconcile(b, Fades::NONE);
+    pose.apply(&p, &tick, &k.tokens, &mut scene);
+    assert_eq!(y(&scene, "d"), 40.0, "in a list too long to show whole, a row scrolled into view does not slide in");
+}
+
+#[test]
+fn a_held_widget_keeps_its_time_chip_spins_after_half_a_second_and_dims_only_when_paused_after_two() {
+    use crate::pose::seconds;
+    use crate::states::{HeldLook, held_look};
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let f = &k.styles.frame;
+    let (spin, dim) = (seconds(f.held_badge_delay_ms), seconds(f.held_dim_ms));
+    assert_eq!(held_look(spin * 0.9, false, f), HeldLook { spinner: false, dimmed: false }, "a brief hold looks like nothing happened");
+    assert_eq!(held_look(spin, false, f), HeldLook { spinner: true, dimmed: false }, "after about half a second the chip spins");
+    assert_eq!(held_look(dim, false, f), HeldLook { spinner: true, dimmed: true }, "paused, it dims after about two seconds");
+    assert_eq!(held_look(dim * 10.0, true, f), HeldLook { spinner: true, dimmed: false }, "it never dims during playback");
+
+    let body = scene_marks::Key::of("body");
+    let time = |panel: &Panel<Dot>| panel.semantics().into_iter().map(|node| node.name).find(|name| name.starts_with("Army size: time, ")).unwrap_or_default();
+    let mut panel: Panel<Dot> = Panel::new(content(), subject(), (600.0, 400.0));
+    panel.set_body(Body::Picture);
+    panel.set_model(unit(), None);
+    panel.rebuild(&cx, Fades::NONE);
+    panel.set_frame(FrameContent { time: Some(TimeChip::Held { hour: 5 }), ..content() });
+    panel.set_body(Body::Held { since: 5 });
+    panel.rebuild(&cx, Fades::NONE);
+    assert_eq!(time(&panel), "Army size: time, Live", "a held widget keeps its Live chip");
+    assert_eq!(panel.scene().transform(body).unwrap().opacity, 1.0);
+    let paused = Clock { dt: spin, fraction: 0.0, interval: f32::INFINITY, playing: false, reduced: false, reset: false };
+    panel.pose(&cx, &paused);
+    panel.rebuild(&cx, Fades::NONE);
+    assert_eq!(time(&panel), "Army size: time, Live, reading", "the Live chip spins");
+    assert_eq!(panel.scene().transform(body).unwrap().opacity, 1.0, "not dimmed yet");
+    panel.pose(&cx, &Clock { dt: dim - spin, ..paused });
+    panel.rebuild(&cx, Fades::NONE);
+    assert_eq!(panel.scene().transform(body).unwrap().opacity, f.held_opacity, "paused and held for two seconds, the picture dims");
+    panel.pose(&cx, &Clock { playing: true, ..paused });
+    panel.rebuild(&cx, Fades::NONE);
+    assert_eq!(panel.scene().transform(body).unwrap().opacity, 1.0, "playback never dims");
+    panel.set_body(Body::Picture);
+    panel.set_frame(content());
+    panel.pose(&cx, &paused);
+    panel.set_body(Body::Held { since: 6 });
+    panel.set_frame(FrameContent { time: Some(TimeChip::Held { hour: 6 }), ..content() });
+    panel.rebuild(&cx, Fades::NONE);
+    assert_eq!(time(&panel), "Army size: time, Live", "a new hold starts again");
+}
+
 type Declare = fn(&mut Out<u8>);
 
 fn declarations() -> Vec<(&'static str, Declare)> {
@@ -838,6 +976,9 @@ fn declarations() -> Vec<(&'static str, Declare)> {
         ("want_art", |out| out.want_art(&Arc::from("flag:1"), [20, 13])),
         ("wake_after", |out| out.wake_after(250)),
         ("clock", |out| out.clock(7)),
+        ("ranked", |out| {
+            out.ranked(crate::out::Ranked { row: Key::of("m"), with: (None, None), place: 2, enter: Some(90.0), leave: Some(90.0), reach: 20.0, lift: Key::of("lift"), up: Key::of("up"), down: Key::of("down") });
+        }),
     ]
 }
 
@@ -891,6 +1032,8 @@ fn every_declaration_through_out_survives_a_kept_group() {
     assert_eq!(a.projections, b.projections, "project");
     assert_eq!(a.stacks, b.stacks, "stack");
     assert_eq!(a.wants, b.wants, "want_art, wake_after");
+    assert_eq!(a.ranked, b.ranked, "ranked");
+    assert_eq!(a.hour, b.hour, "clock");
     scene.reconcile_from(&mut kept.b, Fades::NONE);
     assert_eq!(scene.last_reconcile().groups_kept, 1);
     let mut full = Scene::new();

@@ -1235,7 +1235,7 @@ fn reduced_motion_snaps_a_rank_swap_during_playback() {
 }
 
 #[test]
-fn presentation_sets_custom_title_country_chip_and_zoom_without_dropping_view_switch_labels() {
+fn presentation_sets_custom_title_measure_country_chip_and_zoom_without_dropping_view_switch_labels() {
     use widget_bars::Bars;
     use widget_core::{CountryChip, ViewSwitch};
     let kit = Kit::new();
@@ -1249,19 +1249,18 @@ fn presentation_sets_custom_title_country_chip_and_zoom_without_dropping_view_sw
     let base_zoom = page.panel_of::<Bars>(0).unwrap().zoom();
     assert_eq!(base_zoom, 1.0);
 
-    page.set_presentation(
-        0,
-        crate::Presentation {
-            title: Some("Frontline Force".into()),
-            icon: None,
-            country: Some(CountryChip { label: "Following".into(), art: None }),
-            views: Some(ViewSwitch { label: "Frontline Force view".into(), choices: vec!["Race".into(), "Lines".into()], current: 0 }),
-            zoom: 150,
-            editing: true,
-            time_static: false,
-            table: None,
-        },
-    );
+    let presentation = crate::Presentation {
+        title: Some("Frontline Force".into()),
+        icon: None,
+        country: Some(CountryChip { label: "Following".into(), art: None }),
+        views: Some(ViewSwitch { label: "Frontline Force view".into(), choices: vec!["Race".into(), "Lines".into()], current: 0 }),
+        measure: None,
+        zoom: 150,
+        editing: true,
+        time_static: false,
+        table: None,
+    };
+    page.set_presentation(0, presentation.clone());
     page.update(&kit.cx(), &at, 1.0 / 60.0, Fades::NONE, |_, _| {});
     let frame = page.hosted(0).frame();
     assert!(frame.editing, "an edited layout draws each header's grip");
@@ -1273,6 +1272,13 @@ fn presentation_sets_custom_title_country_chip_and_zoom_without_dropping_view_sw
     let semantics = page.hosted(0).semantics();
     let lines = semantics.iter().find(|n| n.role == scene_marks::Role::Button && n.name == "Lines").expect("view switch button");
     assert_eq!(page.activate(0, &kit.cx(), lines.key), vec![widget_core::Intent::SetView(1)]);
+
+    page.set_presentation(0, crate::Presentation { measure: Some("Fielded Manpower".into()), ..presentation });
+    page.update(&kit.cx(), &at, 1.0 / 60.0, Fades::NONE, |_, _| {});
+    assert_eq!(page.hosted(0).frame().measure.as_deref(), Some("Fielded Manpower"), "the measure sits beside the title");
+    let semantics = page.hosted(0).semantics();
+    let measure = semantics.iter().find(|n| n.role == scene_marks::Role::Button && n.name == "Frontline Force: measure, Fielded Manpower").expect("the measure is a button beside the title");
+    assert_eq!(page.activate(0, &kit.cx(), measure.key), vec![widget_core::Intent::Control(widget_core::FrameControl::Measure)], "it opens the measure menu");
 }
 
 #[test]

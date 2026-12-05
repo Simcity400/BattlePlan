@@ -252,6 +252,7 @@ pub trait Page {
     fn flags(&self) -> Vec<(scene_marks::ArtId, u32, u32, Vec<u8>)>;
     fn placements(&self) -> Vec<Placement>;
     fn step(&mut self, dt: f64, text: &TextSystem, out: &mut dyn FnMut(usize, &Placement, scene_marks::Patch)) -> page::StepStats;
+    fn seek(&mut self, _hours: f64) {}
 }
 
 impl Page for page::DemoPage {
@@ -289,6 +290,9 @@ impl Page for family_page::FamilyPage {
     }
     fn step(&mut self, dt: f64, text: &TextSystem, out: &mut dyn FnMut(usize, &Placement, scene_marks::Patch)) -> page::StepStats {
         family_page::FamilyPage::step(self, dt, text, out)
+    }
+    fn seek(&mut self, hours: f64) {
+        self.hour += hours;
     }
 }
 

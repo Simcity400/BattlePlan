@@ -234,8 +234,19 @@ fn alone(title: &str, presentation: &dashboard_engine::Presentation, why: String
     held(title, presentation, Body::Unavailable { message: why }, rect)
 }
 
+fn time_chip(time: app_state::layout::TimeMode) -> widget_core::TimeChip {
+    use app_state::layout::TimeMode;
+    use widget_core::TimeChip;
+    match time {
+        TimeMode::Follow => TimeChip::Live { playing: false },
+        TimeMode::Campaign => TimeChip::Campaign,
+        TimeMode::Pin(hour) => TimeChip::Pinned { hour: Some(hour) },
+        TimeMode::Range { from, to } => TimeChip::Range { span: Some((from, to)) },
+    }
+}
+
 fn held(title: &str, presentation: &dashboard_engine::Presentation, body: Body, rect: Rect) -> Panel<Bars> {
-    let frame = FrameContent { title: title.to_owned(), icon: presentation.icon.clone(), summary: None, country: None, views: None, time: None, editing: presentation.editing };
+    let frame = FrameContent { title: title.to_owned(), icon: presentation.icon.clone(), editing: presentation.editing, ..FrameContent::default() };
     let mut panel = Panel::new(frame, subject(title), (rect.width(), rect.height()));
     panel.set_zoom(f32::from(presentation.zoom) / 100.0);
     panel.set_body(body);
@@ -277,7 +288,11 @@ fn resolve(content: &Content, placement: &Placement, rect: Rect) -> (String, Res
     let elsewhere = matches!(part_of(content, placement), Some(None));
     let titled = |view: &dashboard_engine::Placement| placement.title.clone().unwrap_or_else(|| view.view.title.to_owned());
     let lone = |title: String, why: String| {
-        let panel = alone(&title, &presentation, why, rect);
+        let unsupported = why == app_state::layout::UNSUPPORTED_TIME;
+        let mut panel = alone(&title, &presentation, why, rect);
+        if unsupported {
+            panel.set_frame(FrameContent { time: Some(time_chip(placement.time)), ..panel.frame().clone() });
+        }
         (title, Resolved::Alone(Box::new(panel)))
     };
     match (built, content.unavailable.get(&placement.id)) {
@@ -407,6 +422,10 @@ impl Dashboard {
 
     fn hosted(&self, at: usize) -> Option<&dyn dashboard_engine::Hosted> {
         self.page_of(&self.widgets.get(at)?.drawn).map(|(page, index)| page.hosted(index))
+    }
+
+    pub fn due(&self) -> Option<f32> {
+        self.page.iter().chain(self.parts.iter().map(|part| &part.page)).filter_map(Page::due).reduce(f32::min)
     }
 
     pub fn parts(&self) -> usize {

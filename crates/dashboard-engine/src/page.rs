@@ -490,6 +490,10 @@ impl Page {
         &*self.widgets[widget]
     }
 
+    pub fn due(&self) -> Option<f32> {
+        self.widgets.iter().filter(|w| !self.hidden.contains(&w.placement().key)).filter_map(|w| w.due()).reduce(f32::min)
+    }
+
     pub fn beside_of(&self, widget: usize, dataset: &dataset::Descriptor) -> Option<(&Side, Option<i32>)> {
         let hosted = &self.widgets[widget];
         let at = hosted.placement().view.sides().iter().position(|read| read.dataset.name == dataset.name)?;
