@@ -623,13 +623,13 @@ impl Page {
         let handles = self.art.wanted(self.page.wanted_art());
         self.art.register(&mut self.renderer, queue);
         let any = !handles.is_empty() || self.art.placeholders != before;
-        for handle in handles {
+        for (handle, size) in handles {
             let result = match &self.loader {
-                Some(loader) => crate::art::dispatch(&**loader, &handle),
+                Some(loader) => crate::art::dispatch(&**loader, &handle, size),
                 None => Err(dashboard_base::flags::Unavailable { reason: crate::art::NO_GAME_FOLDER.to_owned() }),
             };
             let token = self.art.token();
-            self.art.reply(ArtDone::Loaded { token, handle, result, cpu_ns: 0 }, &mut self.renderer, queue);
+            self.art.reply(ArtDone::Loaded { token, handle, size, result, cpu_ns: 0 }, &mut self.renderer, queue);
         }
         any
     }

@@ -181,7 +181,7 @@ fn the_kit_holds_facts_two_identical_panels_could_both_get_wrong() {
 struct Placeholder;
 
 impl widget_core::ArtAtlas for Placeholder {
-    fn sprite(&self, _: &str) -> Option<scene_marks::ArtId> {
+    fn sprite(&self, _: &str, _: scene_marks::ArtSize) -> Option<scene_marks::ArtId> {
         Some(scene_marks::ArtId(1))
     }
 
@@ -193,7 +193,7 @@ impl widget_core::ArtAtlas for Placeholder {
 struct Placed;
 
 impl widget_core::ArtAtlas for Placed {
-    fn sprite(&self, _: &str) -> Option<scene_marks::ArtId> {
+    fn sprite(&self, _: &str, _: scene_marks::ArtSize) -> Option<scene_marks::ArtId> {
         Some(scene_marks::ArtId(2))
     }
 }

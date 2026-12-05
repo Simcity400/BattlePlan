@@ -1071,6 +1071,33 @@ fn a_failed_art_placement_changes_nothing() {
 }
 
 #[test]
+fn the_art_atlas_grows_within_its_budget_and_releases_only_art_no_widget_draws() {
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let t = tokens(Mode::Dark);
+    let page = 16 * 16 * 4;
+    let two = RendererOptions { art_page: 16, art_budget: 2 * page, ..RendererOptions::default() };
+    let mut off = Offscreen::new(&gpu, SIZE, two, text);
+    off.renderer.set_backdrop(look(&t, GlassTier::Full).backdrop);
+    let q = &gpu.queue;
+    assert_eq!(off.renderer.memory().gpu.art_atlas, page as u64, "the atlas starts with one layer");
+    off.renderer.set_art(q, ArtId(0), "a", 14, 14, &[255; 784]).expect("a fills the first layer");
+    off.renderer.set_art(q, ArtId(1), "b", 14, 14, &[255; 784]).expect("b takes a second layer within the budget");
+    assert_eq!(off.renderer.set_art(q, ArtId(2), "c", 14, 14, &[255; 784]), Err(ArtError::AtlasFull), "the budget holds two layers");
+    let id = off.renderer.add_widget(full()).expect("a widget handle");
+    let mut b = SceneBuilder::new();
+    b.art(Key::of("b"), Rect::new(10.0, 10.0, 24.0, 24.0), ArtId(1), 0.0, Color::hex(0xffffff));
+    let mut scene = Scene::new();
+    scene.reconcile(b.finish(), Fades::NONE);
+    off.renderer.apply(id, &scene.patch()).expect("the patch applies");
+    let drawn = off.shot(&gpu);
+    assert_eq!(off.renderer.memory().gpu.art_atlas, 2 * page as u64, "the second layer is made when the frame is drawn");
+    assert_eq!(off.renderer.release_art(&[ArtId(0), ArtId(1), ArtId(2)]), [ArtId(0), ArtId(2)], "art a widget draws is kept");
+    off.renderer.set_art(q, ArtId(2), "c", 14, 14, &[255; 784]).expect("c takes the space a gave back");
+    assert!(off.shot(&gpu) == drawn, "the kept picture draws the same after the atlas repacks");
+}
+
+#[test]
 fn what_fits_is_rounded_down_and_fixed_bindings_are_checked_at_construction() {
     let text = Arc::new(TextSystem::bundled_only());
     let odd = Gpu::with_limits(wgpu::Limits { max_storage_buffer_binding_size: 100_003, ..wgpu::Limits::default() }).expect("a device with an odd binding limit");

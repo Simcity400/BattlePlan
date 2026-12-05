@@ -7,6 +7,17 @@ use widget_core::{Art, TipValue, Tone, Tooltip};
 
 use crate::icons::{self, Icon};
 
+pub type ArtTextures = std::collections::BTreeMap<(std::sync::Arc<str>, scene_marks::ArtSize), egui::TextureId>;
+
+pub fn pixels(size: Vec2, pixels_per_point: f32) -> scene_marks::ArtSize {
+    let size = size * pixels_per_point;
+    [size.x.round().max(1.0) as u32, size.y.round().max(1.0) as u32]
+}
+
+pub fn art_key(handle: &std::sync::Arc<str>, size: Vec2, pixels_per_point: f32) -> (std::sync::Arc<str>, scene_marks::ArtSize) {
+    (std::sync::Arc::clone(handle), pixels(size, pixels_per_point))
+}
+
 #[derive(Clone, Debug)]
 pub struct Kit {
     pub c: ChromeStyle,
@@ -1529,12 +1540,12 @@ fn tip_value(kit: &Kit, value: &TipValue, tone: Tone) -> RichText {
     }
 }
 
-fn picture(ui: &mut Ui, kit: &Kit, art: &Art, size: Vec2, shown: &dyn Fn(&Art) -> Option<egui::TextureId>) {
+fn picture(ui: &mut Ui, kit: &Kit, art: &Art, size: Vec2, shown: &dyn Fn(&Art, Vec2) -> Option<egui::TextureId>) {
     let c = &kit.c;
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let radius = CornerRadius::same(1);
     let quiet = kit.ink(c.overlay_quiet_ink);
-    match shown(art) {
+    match shown(art, size) {
         Some(texture) => {
             ui.painter().add(egui::epaint::RectShape::filled(rect, radius, Color32::WHITE).with_texture(texture, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0))));
         }
@@ -1571,7 +1582,7 @@ fn tip_row(ui: &Ui, kit: &Kit, tip: &Tooltip, row: &widget_core::TipRow) -> Row 
     Row { value_width: value.iter().map(|v| size(v).x).fold(0.0, f32::max), label_width: measured.x, line: measured.y, marks, label, value }
 }
 
-pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anchor: egui::Rect, shown: &dyn Fn(&Art) -> Option<egui::TextureId>) {
+pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anchor: egui::Rect, shown: &dyn Fn(&Art, Vec2) -> Option<egui::TextureId>) {
     let c = &kit.c;
     let at = match ctx.pointer_hover_pos().filter(|p| anchor.contains(*p)) {
         Some(p) => p + Vec2::splat(c.tooltip_offset),

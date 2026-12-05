@@ -816,19 +816,7 @@ fn atlas_index(set: FlagSet) -> usize {
 
 fn resize_flag(image: &Rgba8Image, max_edge: u32) -> Rgba8Image {
     let (width, height) = scaled_size(image.width, image.height, max_edge);
-    let mut pixels = Vec::with_capacity((width * height * 4) as usize);
-    for y in 0..height {
-        for x in 0..width {
-            let at = (((y * image.height / height) * image.width + x * image.width / width) * 4)
-                as usize;
-            pixels.extend_from_slice(&image.pixels[at..at + 4]);
-        }
-    }
-    Rgba8Image {
-        width,
-        height,
-        pixels,
-    }
+    content_reader_image::resample::resample(image, width, height)
 }
 
 pub fn resolve_flag_pixels(

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::hash::Hash;
 use std::sync::Arc;
 
-use scene_marks::{Build, GroupEnd, Key, KeyMap, Node, NodeId, Point, Reach, Rect, SceneBuilder, SlotId, Stamp, Transform, Tween};
+use scene_marks::{ArtSize, Build, GroupEnd, Key, KeyMap, Node, NodeId, Point, Reach, Rect, SceneBuilder, SlotId, Stamp, Transform, Tween};
 
 use crate::body::Action;
 use crate::frame::FrameControl;
@@ -59,7 +59,7 @@ pub struct Pulse {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Wants {
-    pub art: Vec<Arc<str>>,
+    pub art: Vec<(Arc<str>, ArtSize)>,
     pub wake_ms: Option<u32>,
 }
 
@@ -104,7 +104,7 @@ enum Declaration {
     Domain(Domain),
     Projection(Projection),
     Stack(Stack),
-    Art(Arc<str>),
+    Art(Arc<str>, ArtSize),
     Wake(u32),
     Clock(i32),
 }
@@ -124,9 +124,9 @@ impl<T> Picture<T> {
             }
             Declaration::Projection(p) => self.projections.push(Projection { opacity: p.opacity * dim, ..p }),
             Declaration::Stack(s) => self.stacks.push(Stack { opacity: s.opacity * dim, ..s }),
-            Declaration::Art(h) => {
-                if !self.wants.art.contains(&h) {
-                    self.wants.art.push(h);
+            Declaration::Art(handle, size) => {
+                if !self.wants.art.iter().any(|(held, at)| *held == handle && *at == size) {
+                    self.wants.art.push((handle, size));
                 }
             }
             Declaration::Wake(ms) => self.wants.wake_ms = Some(self.wants.wake_ms.map_or(ms, |m| m.min(ms))),
@@ -456,8 +456,8 @@ impl<T: Hash + Clone> Out<T> {
         }
     }
 
-    pub fn want_art(&mut self, handle: &Arc<str>) {
-        self.record(Declaration::Art(handle.clone()));
+    pub fn want_art(&mut self, handle: &Arc<str>, size: ArtSize) {
+        self.record(Declaration::Art(handle.clone(), size));
     }
 
     pub fn wake_after(&mut self, ms: u32) {

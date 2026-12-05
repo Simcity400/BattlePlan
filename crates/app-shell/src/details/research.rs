@@ -179,14 +179,6 @@ impl Held {
         self.handle.as_ref()
     }
 
-    pub fn art_handle(&self) -> Option<&str> {
-        match &self.data {
-            LoadState::Ready(Data::Slot(detail, _)) => detail.art_handle.as_deref(),
-            LoadState::Ready(Data::Doctrine(detail)) => detail.art_handle.as_deref(),
-            _ => None,
-        }
-    }
-
     pub fn focus_next(&mut self, back: bool) -> bool {
         let order: Vec<Hit> = std::iter::once(Hit::Close).chain((0..link_count(self)).map(Hit::Link)).collect();
         let at = self.focus.and_then(|focus| order.iter().position(|hit| *hit == focus));
@@ -206,6 +198,7 @@ struct Laid {
     nodes: Vec<crate::access::Node>,
     body: Rect,
     content: f32,
+    wants: Vec<(Arc<str>, scene_marks::ArtSize)>,
 }
 
 #[derive(Default)]
@@ -282,8 +275,14 @@ impl ResearchWindows {
         held.version += 1;
     }
 
-    pub fn wanted_art(&self) -> Vec<Arc<str>> {
-        self.held.values().filter_map(|held| held.art_handle().map(Arc::from)).collect()
+    pub fn wanted_art(&self) -> Vec<(Arc<str>, scene_marks::ArtSize)> {
+        let mut out: Vec<(Arc<str>, scene_marks::ArtSize)> = Vec::new();
+        for want in self.held.values().filter_map(|held| held.laid.as_ref()).flat_map(|laid| &laid.wants) {
+            if !out.contains(want) {
+                out.push(want.clone());
+            }
+        }
+        out
     }
 
     #[expect(clippy::too_many_arguments, reason = "one pass over every research detail window: state, viewport, renderer, tokens, text and art atlas")]
@@ -520,6 +519,7 @@ struct Composer<'a> {
     y: f32,
     seq: u64,
     links: Vec<(Rect, usize)>,
+    wants: Vec<(Arc<str>, scene_marks::ArtSize)>,
 }
 
 impl<'a> Composer<'a> {
@@ -759,8 +759,14 @@ impl<'a> Composer<'a> {
         let text_w = (self.width - tile - gap).max(title_style.size);
         let y0 = self.y;
 
-        let sprite = art_handle.and_then(|handle| self.art.sprite(handle)).filter(|&id| !self.art.placeholder(id));
         let art_rect = Rect::new(self.left, y0, self.left + tile, y0 + tile);
+        let size = widget_core::art::pixels(art_rect);
+        let art_rect = widget_core::art::snapped(art_rect);
+        let found = art_handle.and_then(|handle| self.art.sprite(handle, size));
+        if let (None, Some(handle)) = (found, art_handle) {
+            self.wants.push((Arc::from(handle), size));
+        }
+        let sprite = found.filter(|&id| !self.art.placeholder(id));
         if self.visible(art_rect.y0, art_rect.y1) {
             let rad = self.tokens.radius.get(RadiusRole::Control);
             let hair = self.tokens.stroke.get(StrokeRole::Hairline).max(1.0);
@@ -1253,6 +1259,7 @@ fn lay(held: &Held, size: (f32, f32), ppp: f32, tokens: &Tokens, text: &dyn Text
         y: start_y,
         seq: 0,
         links: Vec::new(),
+        wants: Vec::new(),
     };
 
     match &held.data {
@@ -1268,6 +1275,7 @@ fn lay(held: &Held, size: (f32, f32), ppp: f32, tokens: &Tokens, text: &dyn Text
     }
 
     let links = std::mem::take(&mut composer.links);
+    let wants = std::mem::take(&mut composer.wants);
     let content = (composer.y - start_y + pad + pad).max(0.0);
     for (rect, at) in links {
         if let Some(rect) = meet(rect, body) {
@@ -1289,5 +1297,5 @@ fn lay(held: &Held, size: (f32, f32), ppp: f32, tokens: &Tokens, text: &dyn Text
     }
 
     b.set_clip(scene_marks::ClipId::WIDGET);
-    (b.finish(), Laid { hits, nodes, body, content })
+    (b.finish(), Laid { hits, nodes, body, content, wants })
 }

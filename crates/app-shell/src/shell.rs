@@ -61,6 +61,12 @@ pub const THEME: &str = "theme";
 pub const PROGRESS_FRAMES: u64 = 30;
 pub const PROGRESS_SECONDS: f64 = 1.0;
 const INITIAL_FLAG_PREFETCH: usize = 20;
+const CHROME_ART_FRAMES: u64 = 60;
+
+struct ChromeArt {
+    shown: Option<Result<egui::TextureHandle, String>>,
+    used: u64,
+}
 
 pub struct Folders {
     pub data: PathBuf,
@@ -180,8 +186,8 @@ pub enum Done {
     Countries { scope: CountryScope, result: Result<Arc<[crate::header::Country]>, String> },
     Moved { role: Role, event: CampaignEvent },
     FoldersChecked { token: Token, refused: Option<String> },
-    ChromeArt { source: u64, art: Arc<str>, result: Result<dashboard_base::flags::Image, String> },
-    HeaderShield { source: u64, art: Arc<str>, result: Result<dashboard_base::flags::Image, String> },
+    ChromeArt { source: u64, art: Arc<str>, size: scene_marks::ArtSize, result: Result<dashboard_base::flags::Image, String> },
+    HeaderShield { source: u64, art: Arc<str>, size: scene_marks::ArtSize, result: Result<dashboard_base::flags::Image, String> },
     Aircraft(crate::details::aircraft::JobResult),
     BattleLinked { id: app_state::details::DetailId, result: Result<Result<game_model::battle_link::BattleSelection, String>, String> },
     SinkingResolved { id: app_state::details::DetailId, result: Result<crate::details::battle::SinkingResolution, String> },
@@ -401,7 +407,7 @@ pub struct Shell {
     scratch: Option<PathBuf>,
     watch_failed: Option<PathBuf>,
     pub(crate) countries_requests: u64,
-    chrome_art: BTreeMap<(u64, Arc<str>), Option<Result<egui::TextureHandle, String>>>,
+    chrome_art: BTreeMap<(u64, Arc<str>, scene_marks::ArtSize), ChromeArt>,
     pub(crate) header_shield: crate::shield_flag::HeaderShield,
     pub(crate) releases: Vec<u32>,
     pub(crate) presses: Vec<u32>,
@@ -1201,6 +1207,7 @@ impl Shell {
         self.deadline = f64::INFINITY;
         self.window_ppp = input.pixels_per_point;
         self.pixels_per_point = input.pixels_per_point * zoom(self.app.settings().value());
+        self.art.rescale(self.pixels_per_point);
         self.restyle(input.pixels_per_point);
         if !self.visible {
             self.visible = true;
@@ -1336,6 +1343,7 @@ impl Shell {
         let export_summary = self.export_summary.as_ref().and_then(|(_, summary)| summary.clone());
         let encoders = self.encoders_shown();
         let map = (!self.app.map().closed()).then(|| self.app.map().state().clone());
+        self.sweep_chrome_art();
         let mut header = self.header_shown();
         let recording_presets = self
             .app
@@ -1617,13 +1625,13 @@ impl Shell {
         self.art.register(&mut self.renderer, &queue);
         if let Some(loader) = self.art.loader() {
             let token = self.art.token();
-            for handle in wanted {
+            for (handle, size) in wanted {
                 let (loader, failed) = (Arc::clone(&loader), Arc::clone(&handle));
                 self.pool.run(move || {
                     let started = platform::meter::thread_cpu_ns();
-                    let result = crate::art::dispatch(&*loader, &handle);
-                    Done::Art(crate::art::Done::Loaded { token, handle, result, cpu_ns: platform::meter::thread_cpu_ns().saturating_sub(started) })
-                }, move |why| Done::Art(crate::art::Done::Loaded { token, handle: failed, result: Err(dashboard_base::flags::Unavailable { reason: why }), cpu_ns: 0 }));
+                    let result = crate::art::dispatch(&*loader, &handle, size);
+                    Done::Art(crate::art::Done::Loaded { token, handle, size, result, cpu_ns: platform::meter::thread_cpu_ns().saturating_sub(started) })
+                }, move |why| Done::Art(crate::art::Done::Loaded { token, handle: failed, size, result: Err(dashboard_base::flags::Unavailable { reason: why }), cpu_ns: 0 }));
             }
         }
     }
@@ -1738,8 +1746,11 @@ impl Shell {
         }
         .map(|(tag, slot)| list.iter().find(|country| country.tag == tag).cloned().unwrap_or(crate::header::Country { tag, slot, name: None, name_missing: None, art: None }));
         let shown_art = chosen.as_ref().or(player.as_ref()).filter(|_| !pending).map(|country| country.art.clone());
+        let kit = self.chrome.kit();
+        let header_size = crate::components::pixels(crate::components::picker::header_flag_size(self.chrome.context(), kit), self.pixels_per_point);
+        let campaign_size = crate::components::pixels(egui::vec2(kit.c.campaign_flag_width, kit.c.campaign_flag_height), self.pixels_per_point);
         let shield = match &shown_art {
-            Some(Some(art)) => self.header_shield(art),
+            Some(Some(art)) => self.header_shield(art, header_size),
             None if pending => None,
             None | Some(None) => {
                 self.header_shield.clear();
@@ -1748,55 +1759,66 @@ impl Shell {
         };
         let flag = match shown_art {
             None => None,
-            Some(Some(art)) => self.chrome_texture(&art),
+            Some(Some(art)) => self.chrome_texture(&art, header_size),
             Some(None) if self.art.loader().is_none() => Some(Err(crate::art::NO_GAME_FOLDER.to_owned())),
             Some(None) => Some(Err(crate::header::NO_FLAG.to_owned())),
         };
         let chosen_flag = self.app.campaigns().shown().and_then(|(recording, _)| self.app.edits().flag(&recording.id)).map(str::to_owned);
-        let campaign_flag = chosen_flag.and_then(|tag| list.iter().find(|country| country.tag == tag).and_then(|country| country.art.clone())).and_then(|art| self.chrome_texture(&art)).and_then(Result::ok);
+        let campaign_flag = chosen_flag.and_then(|tag| list.iter().find(|country| country.tag == tag).and_then(|country| country.art.clone())).and_then(|art| self.chrome_texture(&art, campaign_size)).and_then(Result::ok);
         Some(crate::chrome::HeaderShown { role, chosen, player, gone, pending, error: failed_here, flag, campaign_flag, shield, flag_reasons: BTreeMap::new(), list })
     }
 
-    fn header_shield(&mut self, art: &Arc<str>) -> Option<crate::shield_flag::Shield> {
+    fn header_shield(&mut self, art: &Arc<str>, size: scene_marks::ArtSize) -> Option<crate::shield_flag::Shield> {
         let source = self.art.token();
-        if self.header_shield.want(source, art) {
+        if self.header_shield.want(source, art, size) {
             match self.art.loader() {
                 Some(loader) => {
                     let (art, failed) = (Arc::clone(art), Arc::clone(art));
-                    self.pool.run(move || Done::HeaderShield { source, result: loader.shield(&art).map_err(|unavailable| unavailable.reason), art }, move |why| Done::HeaderShield { source, art: failed, result: Err(why) });
+                    self.pool.run(move || Done::HeaderShield { source, size, result: loader.shield(&art).map(|image| crate::shield_flag::fit(image, size)).map_err(|unavailable| unavailable.reason), art }, move |why| Done::HeaderShield { source, art: failed, size, result: Err(why) });
                 }
-                None if self.art.without_folders() => self.header_shield_done(source, Arc::clone(art), Err(crate::art::NO_GAME_FOLDER.to_owned())),
+                None if self.art.without_folders() => self.header_shield_done(source, Arc::clone(art), size, Err(crate::art::NO_GAME_FOLDER.to_owned())),
                 None => self.header_shield.clear(),
             }
         }
         self.header_shield.shown()
     }
 
-    fn header_shield_done(&mut self, source: u64, art: Arc<str>, result: Result<dashboard_base::flags::Image, String>) {
-        if let Some(why) = self.header_shield.finish(self.chrome.context(), source, &art, result) {
+    fn header_shield_done(&mut self, source: u64, art: Arc<str>, size: scene_marks::ArtSize, result: Result<dashboard_base::flags::Image, String>) {
+        if let Some(why) = self.header_shield.finish(self.chrome.context(), source, &art, size, result) {
             *self.art.reasons.entry(why).or_default() += 1;
         }
         self.redraw = true;
     }
 
-    fn chrome_texture(&mut self, art: &Arc<str>) -> Option<Result<egui::TextureId, String>> {
-        let source = self.art.token();
-        self.chrome_art.retain(|(from, _), _| *from == source);
-        let key = (source, Arc::clone(art));
-        if let Some(shown) = self.chrome_art.get(&key) {
-            return shown.as_ref().map(|result| result.as_ref().map(egui::TextureHandle::id).map_err(Clone::clone));
+    fn sweep_chrome_art(&mut self) {
+        let (source, frame) = (self.art.token(), self.counts.frames);
+        self.chrome_art.retain(|(from, ..), held| *from == source && held.used.saturating_add(CHROME_ART_FRAMES) >= frame);
+    }
+
+    fn chrome_texture(&mut self, art: &Arc<str>, size: scene_marks::ArtSize) -> Option<Result<egui::TextureId, String>> {
+        let (source, frame) = (self.art.token(), self.counts.frames);
+        let key = (source, Arc::clone(art), size);
+        if let Some(held) = self.chrome_art.get_mut(&key) {
+            held.used = frame;
+            return held.shown.as_ref().map(|result| result.as_ref().map(egui::TextureHandle::id).map_err(Clone::clone));
         }
         let Some(loader) = self.art.loader() else { return Some(Err(crate::art::NO_GAME_FOLDER.to_owned())) };
-        self.chrome_art.insert(key, None);
+        self.chrome_art.insert(key, ChromeArt { shown: None, used: frame });
         let (art, failed) = (Arc::clone(art), Arc::clone(art));
-        self.pool.run(move || Done::ChromeArt { source, result: crate::art::dispatch(&*loader, &art).map_err(|unavailable| unavailable.reason), art }, move |why| Done::ChromeArt { source, art: failed, result: Err(why) });
+        self.pool.run(move || Done::ChromeArt { source, size, result: crate::art::dispatch(&*loader, &art, size).map_err(|unavailable| unavailable.reason), art }, move |why| Done::ChromeArt { source, art: failed, size, result: Err(why) });
         None
     }
 
-    fn tooltip_art(&mut self, tooltips: &[(widget_core::Tooltip, egui::Rect)]) -> BTreeMap<Arc<str>, egui::TextureId> {
-        let handles: std::collections::BTreeSet<Arc<str>> = tooltips.iter().flat_map(|(tip, _)| tip.art.iter().chain(tip.rows.iter().filter_map(|row| row.art.as_ref()))).map(|art| Arc::clone(&art.handle)).collect();
-        handles.into_iter().filter_map(|handle| match self.chrome_texture(&handle) {
-            Some(Ok(texture)) => Some((handle, texture)),
+    fn tooltip_art(&mut self, tooltips: &[(widget_core::Tooltip, egui::Rect)]) -> crate::components::ArtTextures {
+        let c = &self.chrome.kit().c;
+        let (flag, row) = (egui::vec2(c.tooltip_flag_width, c.tooltip_flag_height), egui::vec2(c.tooltip_row_flag_width, c.tooltip_row_flag_height));
+        let ppp = self.pixels_per_point;
+        let wanted: std::collections::BTreeSet<(Arc<str>, scene_marks::ArtSize)> = tooltips
+            .iter()
+            .flat_map(|(tip, _)| tip.art.iter().map(move |art| crate::components::art_key(&art.handle, flag, ppp)).chain(tip.rows.iter().filter_map(|row| row.art.as_ref()).map(move |art| crate::components::art_key(&art.handle, row, ppp))))
+            .collect();
+        wanted.into_iter().filter_map(|(handle, size)| match self.chrome_texture(&handle, size) {
+            Some(Ok(texture)) => Some(((handle, size), texture)),
             _ => None,
         }).collect()
     }
@@ -1839,7 +1861,7 @@ impl Shell {
         Some(crate::arrange::RowChoices { placement, options, groups, hour, within })
     }
 
-    fn country_flags(&mut self, header: Option<&crate::chrome::HeaderShown>, rows: Option<&crate::arrange::RowChoices>) -> (BTreeMap<Arc<str>, egui::TextureId>, BTreeMap<Arc<str>, String>) {
+    fn country_flags(&mut self, header: Option<&crate::chrome::HeaderShown>, rows: Option<&crate::arrange::RowChoices>) -> (crate::components::ArtTextures, BTreeMap<Arc<str>, String>) {
         let widget_open = matches!(self.app.frames(), app_state::frame::Frames::Open { popover: app_state::frame::Popover::Countries, .. });
         let header_open = header.is_some_and(|header| crate::components::popover_is_open(self.chrome.context(), crate::chrome::header_country_popover_id(header.role)))
             || crate::components::popover_is_open(self.chrome.context(), crate::library_controls::flag_popover_id());
@@ -1847,6 +1869,8 @@ impl Shell {
             return (BTreeMap::new(), BTreeMap::new());
         }
         let mut handles = crate::components::picker::wanted_art(self.chrome.context());
+        let c = &self.chrome.kit().c;
+        let row = crate::components::pixels(egui::vec2(c.picker_row_flag_width, c.picker_row_flag_height), self.pixels_per_point);
         if handles.is_empty() {
             let countries = header.into_iter().flat_map(|header| header.list.iter().filter_map(|country| country.art.clone()).take(INITIAL_FLAG_PREFETCH));
             let chosen = rows
@@ -1854,14 +1878,14 @@ impl Shell {
                 .flat_map(|rows| rows.options.values())
                 .filter_map(|listed| listed.as_ref().ok())
                 .flat_map(|listed| listed.iter().filter_map(|row| row.art.as_ref().map(|art| Arc::clone(&art.handle))).take(INITIAL_FLAG_PREFETCH));
-            handles.extend(countries.chain(chosen));
+            handles.extend(countries.chain(chosen).map(|handle| (handle, row)));
         }
         let mut loaded = BTreeMap::new();
         let mut reasons = BTreeMap::new();
-        for handle in handles {
-            match self.chrome_texture(&handle) {
+        for (handle, size) in handles {
+            match self.chrome_texture(&handle, size) {
                 Some(Ok(texture)) => {
-                    loaded.insert(handle, texture);
+                    loaded.insert((handle, size), texture);
                 }
                 Some(Err(why)) => {
                     reasons.insert(handle, why);
@@ -2063,11 +2087,13 @@ impl Shell {
             }
         }
         let mut flags = BTreeMap::new();
+        let c = &self.chrome.kit().c;
+        let size = crate::components::pixels(egui::vec2(c.aircraft_flag_width, c.aircraft_flag_height), self.pixels_per_point);
         for tag in self.aircraft.visible_country_tags() {
             let handle = header
                 .and_then(|header| header.list.iter().find(|country| country.tag == tag).and_then(|country| country.art.clone()))
                 .unwrap_or_else(|| dataset::art::flag([tag.as_str()], tag.as_str()).handle);
-            if let Some(shown) = self.chrome_texture(&handle) {
+            if let Some(shown) = self.chrome_texture(&handle, size) {
                 flags.insert(tag, shown);
             }
         }
@@ -5067,11 +5093,16 @@ impl Shell {
                 self.redraw = true;
             }
             Done::ChromeArt { source, .. } if source != self.art.token() => {}
-            Done::HeaderShield { source, art, result } => self.header_shield_done(source, art, result),
-            Done::ChromeArt { source, art, result } => {
-                let shown = result.map(|image| self.chrome.context().load_texture(format!("flag {source} {art}"), egui::ColorImage::from_rgba_unmultiplied([image.width as usize, image.height as usize], &image.rgba), egui::TextureOptions::LINEAR));
-                self.chrome_art.insert((source, art), Some(shown));
-                self.redraw = true;
+            Done::HeaderShield { source, art, size, result } => self.header_shield_done(source, art, size, result),
+            Done::ChromeArt { source, art, size, result } => {
+                if let Ok(Some(note)) = result.as_ref().map(|image| image.fallback.as_ref()) {
+                    *self.art.fallbacks.entry(note.clone()).or_default() += 1;
+                }
+                let context = self.chrome.context().clone();
+                if let Some(held) = self.chrome_art.get_mut(&(source, Arc::clone(&art), size)) {
+                    held.shown = Some(result.map(|image| context.load_texture(format!("flag {source} {art} {}x{}", size[0], size[1]), egui::ColorImage::from_rgba_unmultiplied([image.width as usize, image.height as usize], &image.rgba), egui::TextureOptions::LINEAR)));
+                    self.redraw = true;
+                }
             }
             Done::Aircraft(result) => {
                 if self.aircraft.finish(result) {

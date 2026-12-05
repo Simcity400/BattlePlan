@@ -1,4 +1,3 @@
-use std::sync::Arc;
 
 use dataset::rows::reason;
 use dataset::stream_replay::{HistoryReplay, Run};
@@ -178,29 +177,6 @@ pub struct CommanderDossier {
 }
 
 impl CommanderDossier {
-    pub fn wanted_art(&self) -> Vec<Arc<str>> {
-        let mut out = Vec::new();
-        let mut push = |art: &Art| {
-            if art.why_missing().is_none() && !out.contains(&art.handle) {
-                out.push(Arc::clone(&art.handle));
-            }
-        };
-        if let Some(portrait) = &self.portrait {
-            push(portrait);
-        }
-        if let Some(flag) = &self.flag {
-            push(flag);
-        }
-        if let TraitsRead::Available(traits) = &self.traits {
-            for item in traits {
-                if let Some(art) = &item.art {
-                    push(art);
-                }
-            }
-        }
-        out
-    }
-
     pub fn adjacent(&self, delta: isize) -> Option<&str> {
         if self.choices.len() <= 1 {
             return None;
