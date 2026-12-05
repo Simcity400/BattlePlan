@@ -63,7 +63,8 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
     }
     let offset = l.rows_top - l.scroll;
     let st = &cx.styles.bars;
-    let ranking = spec.ranks && spec.form == Form::Race;
+    let ranking = spec.ranks && spec.form == Form::Race || spec.form == Form::Shares;
+    let cued = spec.form == Form::Race;
     let below = (l.extent <= l.viewport).then_some(l.scroll + l.viewport);
     let place = |p: &Placed| u32::try_from(p.index).unwrap_or(u32::MAX);
     let mut slots = Vec::with_capacity(l.visible.len());
@@ -106,7 +107,7 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
             out.group(p.ids.head, p.head_stamp, |out| head(p, cx, out));
         }
         out.group(p.ids.group, p.stamp, |out| row(l, p, &bars, cx, out));
-        if let Some((keys, (_, up, down))) = cue {
+        if let Some((keys, (_, up, down))) = cue.filter(|_| cued) {
             let size = st.rank_cue_size;
             let x = l.geo.rank_x + st.rank_width + f32::midpoint(st.rank_cue_width - size, 0.0);
             let mark = Rect::from_size(x.round(), (f32::midpoint(p.height, 0.0) - f32::midpoint(size, 0.0)).round(), size, size);
@@ -120,7 +121,15 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
     out.b.set_clip(ClipId::WIDGET);
 
     if let Some((rect, entries)) = &l.legend {
-        out.group(Key::of(("bars", "legend-group")), l.chrome, |out| legend(out, Key::of(("bars", "legend")), *rect, entries, spec.unit.as_deref(), cx));
+        let note = spec.unit.as_deref().filter(|_| spec.form != Form::Shares);
+        out.group(Key::of(("bars", "legend-group")), l.chrome, |out| legend(out, Key::of(("bars", "legend")), *rect, entries, note, cx));
+    }
+    if let Some((rect, unit)) = &l.foot {
+        out.group(Key::of(("bars", "foot-group")), l.chrome, |out| {
+            let ls = &cx.styles.legend;
+            let t = cx.fit_label(unit, ls.font, rect.width());
+            out.b.text(Key::of(("bars", "foot")), Point::new((rect.x1 - t.width).round(), baseline(rect.y0, rect.height(), &t)), &t, cx.ink(ls.ink));
+        });
     }
 }
 
