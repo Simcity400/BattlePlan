@@ -14,6 +14,8 @@ use crate::decl::{Decl, kept};
 
 pub const ROW: u32 = 0;
 pub const NAME: u32 = 1;
+pub const PACKED_RANK: u16 = 0;
+pub const PACKED_ROW: u16 = 1;
 pub const ATTR_COLUMNS: u16 = 0;
 pub const ATTR_MISSING: u16 = 1;
 pub const ATTR_POPULATION: u16 = 2;
@@ -133,6 +135,24 @@ impl Hour<'_> {
             }
         }
     }
+}
+
+pub(crate) fn unpack_row(bytes: &[u8], kept_columns: &[usize], width: usize) -> Result<(RowKey, Vec<Cell>, Option<NameKey>), widget_core::model::CodecError> {
+    use widget_core::Codec as _;
+    let mut r = widget_core::model::Reader::new(bytes);
+    let key = RowKey::from(&*r.str()?);
+    let name_key = r.opt(|r| {
+        let len = r.usize()?;
+        NameKey::of(r.raw(len)?)
+    })?;
+    let mut cells = vec![Cell::Empty; width];
+    for &column in kept_columns {
+        cells[column] = Cell::decode(&mut r)?;
+    }
+    if !r.is_done() {
+        return Err(widget_core::model::CodecError::BadNumber);
+    }
+    Ok((key, cells, name_key))
 }
 
 pub(crate) struct ChainWriter {
