@@ -330,6 +330,7 @@ impl Default for Settings {
 
 pub type Range = std::ops::RangeInclusive<f32>;
 pub const CONTRAST: Range = 50.0..=100.0;
+const CONTRAST_DEFAULT_BEFORE_VERSION_2: f32 = 100.0;
 pub const GLASS: Range = 40.0..=100.0;
 pub const CHROME_GLASS: Range = 40.0..=100.0;
 pub const RADIUS: Range = 0.0..=18.0;
@@ -352,7 +353,15 @@ fn within(value: f32, range: Range, what: &str) -> Result<(), Refusal> {
 
 impl Document for Settings {
     const NAME: &'static str = "settings";
-    const VERSION: u32 = 1;
+    const VERSION: u32 = 2;
+    const OLDEST: u32 = 1;
+
+    fn upgraded(mut self, from: u32) -> Self {
+        if from < 2 && self.appearance.contrast == CONTRAST_DEFAULT_BEFORE_VERSION_2 {
+            self.appearance.contrast = Settings::default().appearance.contrast;
+        }
+        self
+    }
 
     fn check(&self) -> Result<(), Refusal> {
         let look = &self.appearance;
