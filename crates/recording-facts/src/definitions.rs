@@ -848,7 +848,8 @@ impl Decoded {
     }
 
     fn goals(&self, from: &dyn Holder) -> Result<Arc<Goals>, String> {
-        content_reader_politics::faction_goals::cached(from.layers()?)
+        let layers = from.layers()?;
+        scoped(from, || content_reader_politics::faction_goals::cached(layers))
     }
 
     fn regions(&self, from: &dyn Holder) -> Result<&StrategicRegions, String> {
