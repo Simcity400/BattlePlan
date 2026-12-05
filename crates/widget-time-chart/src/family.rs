@@ -453,8 +453,8 @@ fn composed(c: Composition) -> Option<&'static str> {
 
 pub const TOTAL: &str = "Total";
 
-fn shares(said: &[(&RowKey, Said<'_>)]) -> Option<(Vec<Option<String>>, Fixed)> {
-    let counts: Vec<Fixed> = said.iter().map(|(_, s)| s.measured.filter(|m| !m.is_negative())).collect::<Option<_>>()?;
+fn shares(model: &TimeChartModel, said: &[(&RowKey, Said<'_>)], hour: i32) -> Option<(Vec<Option<String>>, Fixed)> {
+    let counts: Vec<Fixed> = said.iter().map(|(key, _)| layer_value(model, key, hour).filter(|m| !m.is_negative())).collect::<Option<_>>()?;
     let total = counts.iter().try_fold(Fixed::ZERO, |sum, &c| sum.checked_add(c).ok())?;
     let parts = counts
         .iter()
@@ -463,15 +463,20 @@ fn shares(said: &[(&RowKey, Said<'_>)]) -> Option<(Vec<Option<String>>, Fixed)> 
     Some((parts, total))
 }
 
-fn stack_sum(model: &TimeChartModel, said: &[(&RowKey, Said<'_>)]) -> Value {
+fn layer_value(model: &TimeChartModel, key: &RowKey, hour: i32) -> Option<Fixed> {
+    match model.answer(key, hour) {
+        Some(Answer::At { value, .. }) => value.exact(),
+        Some(Answer::Held { exact: Some((lo, hi)), .. }) if lo == hi => Some(lo),
+        Some(Answer::Absent { .. }) => Some(Fixed::ZERO),
+        _ => None,
+    }
+}
+
+fn stack_sum(model: &TimeChartModel, said: &[(&RowKey, Said<'_>)], hour: i32) -> Value {
     let layers = said.iter().filter(|(key, _)| model.role(key) != Role::Ceiling);
     let mut total = Some(Fixed::ZERO);
-    for (key, s) in layers {
-        match s.measured {
-            Some(v) => total = total.and_then(|sum| sum.checked_add(v).ok()),
-            None if !matches!(model.answer(key, s.at), Some(Answer::Absent { .. })) => total = None,
-            None => {}
-        }
+    for (key, _) in layers {
+        total = total.zip(layer_value(model, key, hour)).and_then(|(sum, v)| sum.checked_add(v).ok());
     }
     total.map_or_else(|| Value::NotRecorded(widget_core::value::Reason::new(crate::facts::STACK_UNREAD).expect("fixed reason")), Value::known)
 }
@@ -570,7 +575,7 @@ pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) ->
             if model.spec().form == Form::Lines {
                 said.sort_by(|a, b| b.1.measured.cmp(&a.1.measured));
             }
-            let shares = (model.spec().form == Form::Share).then(|| shares(&said)).flatten();
+            let shares = (model.spec().form == Form::Share).then(|| shares(model, &said, *h)).flatten();
             let lines: Vec<TipRow> = said
                 .iter()
                 .enumerate()
@@ -592,7 +597,7 @@ pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) ->
             if stacked {
                 let total = match &shares {
                     Some((_, total)) => Value::known(*total),
-                    None => stack_sum(model, &said),
+                    None => stack_sum(model, &said, *h),
                 };
                 rows.push(TipRow::of(TOTAL, &formatted(&total, model)).strong());
             }
