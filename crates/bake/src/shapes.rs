@@ -337,7 +337,6 @@ fn feed(campaign: &Campaign, registration: Registration, instance: &Instance, st
 }
 
 pub fn fold(campaign: &Campaign, registration: Registration, instance: &Instance, stretches: &[(u32, i32, i32)], hours: RangeInclusive<i32>) -> Hours {
-    let first = *hours.start();
     match registration.streams().filter(|_| !registration.chain()) {
         None => {
             let mut states = Vec::new();
@@ -347,21 +346,31 @@ pub fn fold(campaign: &Campaign, registration: Registration, instance: &Instance
             });
             Hours::Chain(states)
         }
-        Some(kind) => {
-            let mut bytes = Vec::new();
-            feed(campaign, registration, instance, stretches, hours, |hour, fold| {
-                let mut out = Vec::new();
-                if hour == first {
-                    fold.stream_take(&mut Vec::new());
-                    fold.stream_seed(&mut out);
-                } else {
-                    fold.stream_take(&mut out);
-                }
-                bytes.push((hour, out));
-            });
-            replay(kind, &bytes)
-        }
+        Some(kind) => streamed(campaign, registration, instance, stretches, hours, kind),
     }
+}
+
+pub fn series(campaign: &Campaign, registration: Registration, instance: &Instance, stretches: &[(u32, i32, i32)], hours: RangeInclusive<i32>) -> Hours {
+    streamed(campaign, registration, instance, stretches, hours, Kind::Series)
+}
+
+fn streamed(campaign: &Campaign, registration: Registration, instance: &Instance, stretches: &[(u32, i32, i32)], hours: RangeInclusive<i32>, kind: Kind) -> Hours {
+    let first = *hours.start();
+    let mut bytes = Vec::new();
+    feed(campaign, registration, instance, stretches, hours, |hour, fold| {
+        let mut out = Vec::new();
+        if hour == first {
+            fold.stream_take(&mut Vec::new());
+            fold.stream_seed(&mut out);
+        } else {
+            fold.stream_take(&mut out);
+        }
+        if registration.chain() {
+            fold.chain().take(&mut Vec::new());
+        }
+        bytes.push((hour, out));
+    });
+    replay(kind, &bytes)
 }
 
 pub fn chain_faults(campaign: &Campaign, registration: Registration, instance: &Instance, stretches: &[(u32, i32, i32)], hours: RangeInclusive<i32>) -> Vec<Option<String>> {

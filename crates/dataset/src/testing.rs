@@ -444,13 +444,20 @@ impl Plan {
             identities.push(tag, first, crate::Identity { name: name(format!("{tag} land")), paint, art: None });
             identities.push(tag, within(content.renamed), crate::Identity { name: name(format!("{tag} union")), paint, art: None });
         }
+        crate::Facts { identities: std::sync::Arc::new(identities), groups: std::sync::Arc::new(self.groups()), names: std::sync::Arc::new(crate::Names::default()), ..crate::Facts::default() }
+    }
+
+    pub fn groups(&self) -> crate::army::Groups {
         let mut groups = crate::army::Groups::default();
+        if self.content.is_none() {
+            return groups;
+        }
         for (ordinal, literal) in (0u32..).zip(&LITERALS[..2]) {
             let key = format!("group:{literal}");
             groups.parts.insert((*literal).to_owned(), crate::army::Part { key: key.clone(), label: format!("{literal} group"), missing: None, support: Ok(false) });
             groups.order.insert(key, ordinal);
         }
-        crate::Facts { identities: std::sync::Arc::new(identities), groups: std::sync::Arc::new(groups), names: std::sync::Arc::new(crate::Names::default()), ..crate::Facts::default() }
+        groups
     }
 }
 

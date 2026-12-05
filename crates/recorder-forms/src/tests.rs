@@ -52,7 +52,7 @@ fn finish(writer: &mut FileWriter<Vec<u8>>, forms: &mut RecordedForms, run: RunI
 }
 
 fn record(plan: &Plan, covering: &Covering, stop: Option<(usize, bool)>, carried: Option<bool>) -> Recorded {
-    record_with(&Facts::default(), plan, covering, stop, carried)
+    record_with(&Facts { groups: Arc::new(plan.groups()), ..Facts::default() }, plan, covering, stop, carried)
 }
 
 fn record_with(facts: &Facts, plan: &Plan, covering: &Covering, stop: Option<(usize, bool)>, carried: Option<bool>) -> Recorded {
@@ -508,7 +508,12 @@ fn check(recorded: &Recorded) -> Result<BTreeSet<&'static str>, TestCaseError> {
             }
             let from = if branch { recorded.stretches[0].first } else { stretch.first };
             let earlier: Vec<(u32, i32, i32)> = recorded.stretches.iter().filter(|held| held.first <= stretch.first && (branch || held.run == stretch.run)).map(|held| (held.campaign, held.first, held.last)).collect();
-            let own = bake::shapes::fold(&recorded.campaign, dataset.registration, &dataset.instance, &earlier, from..=stretch.last);
+            let charted = charted_over_time(&dataset.registration);
+            let own = match charted {
+                true => bake::shapes::series(&recorded.campaign, dataset.registration, &dataset.instance, &earlier, from..=stretch.last),
+                false => bake::shapes::fold(&recorded.campaign, dataset.registration, &dataset.instance, &earlier, from..=stretch.last),
+            };
+            let form = if charted { format!("{name}{}", crate::SERIES) } else { name.to_owned() };
             if branch && stretch.run != recorded.stretches[0].run && real_at(&own, (stretch.first - from) as usize) {
                 seeded.insert(dataset.decl.name);
             }
@@ -529,8 +534,8 @@ fn check(recorded: &Recorded) -> Result<BTreeSet<&'static str>, TestCaseError> {
                         }
                     },
                     Hours::Series(lines) => {
-                        let table = table_of(&file, &dir, name).expect("the series is declared");
-                        let (light, got) = if branch { series_on_line(&reader, &reader_at(&reader, &line, hour), stretch.run, name) } else { series_at(&file, &dir, &lexicon, table, hour) };
+                        let table = table_of(&file, &dir, &form).expect("the series is declared");
+                        let (light, got) = if branch { series_on_line(&reader, &reader_at(&reader, &line, hour), stretch.run, &form) } else { series_at(&file, &dir, &lexicon, table, hour) };
                         let (want_light, want) = &lines[at];
                         prop_assert_eq!(&got, want, "{} at hour {}", name, hour);
                         prop_assert_eq!(dark_of(light), dark_of(want_light.0.clone()), "{} light at hour {}", name, hour);
@@ -571,6 +576,28 @@ proptest! {
     fn a_stop_and_a_load_at_any_hour_continue_to_the_same_bytes(plan in plans(), seed in any::<u64>(), stop in 1usize..60) {
         stopped_and_loaded(&plan, seed, stop)?;
     }
+}
+
+#[test]
+fn every_chain_table_charted_over_time_writes_its_series_and_reads_it_back_as_the_bakes() {
+    let charted: Vec<Registration> = crate::registrations().filter(charted_over_time).collect();
+    let mut held: BTreeMap<String, usize> = charted.iter().flat_map(|registration| crate::instances(registration.descriptor())).map(|instance| (format!("{}{}", crate::form_name(&instance), crate::SERIES), 0)).collect();
+    assert!(held.len() >= charted.len(), "every chain table charted over time has an instance the recorder writes: {held:?}");
+    for (case, (plan, seed)) in cases((plans(), any::<u64>())) {
+        let recorded = record(&plan, &covering(seed), None, None);
+        check(&recorded).unwrap_or_else(|why| panic!("case {case}: {why}"));
+        let Ok(file) = RecordingFile::open(Arc::new(recorded.bytes.clone())) else { continue };
+        for stretch in &recorded.stretches {
+            let dir = file.run_dir(stretch.run).expect("the run directory reads");
+            let lexicon = file.lexicon(&dir).expect("the lexicon reads");
+            for (name, lines) in &mut held {
+                let table = table_of(&file, &dir, name).unwrap_or_else(|| panic!("case {case}: {name} is not written in run {}", stretch.run.0));
+                *lines += (stretch.first..=stretch.last).filter(|&hour| !series_at(&file, &dir, &lexicon, table, hour).1.is_empty()).count();
+            }
+        }
+    }
+    let empty: Vec<&String> = held.iter().filter(|(_, lines)| **lines == 0).map(|(name, _)| name).collect();
+    assert!(empty.is_empty(), "these series held no line at any hour of any case, so their read-back compared nothing: {empty:?}");
 }
 
 struct EveryKeyLocalised;
@@ -1177,14 +1204,18 @@ fn a_chain_form_written_one_packed_row_to_a_key_reads_back_each_row_with_its_ran
     assert_eq!(got, want);
 }
 
+fn charted_over_time(registration: &Registration) -> bool {
+    registration.chain() && registration.streams() == Some(dataset::Kind::Series) && matches!(crate::back::route(*registration), crate::back::Route::Rows)
+}
+
 #[test]
-fn the_47_are_declared_once_each_and_every_live_one_is_registered() {
+fn every_form_is_declared_once_and_every_live_one_is_registered() {
     let names: Vec<&str> = crate::decl::DECLS.iter().map(|decl| decl.name).collect();
-    assert_eq!(names.len(), 47);
+    assert_eq!(names.len(), 49);
     let mut unique = names.clone();
     unique.sort_unstable();
     unique.dedup();
-    assert_eq!(unique.len(), 47);
+    assert_eq!(unique.len(), 49);
     for decl in crate::decl::DECLS {
         assert!(registration(decl.name).is_some(), "{} is not registered by any native crate", decl.name);
     }
@@ -1193,12 +1224,20 @@ fn the_47_are_declared_once_each_and_every_live_one_is_registered() {
         assert!(names.contains(name), "{name} has a proven form but no declaration");
     }
     let streams: BTreeSet<&str> = crate::decl::STREAMS.iter().map(|decl| decl.name).collect();
-    assert_eq!((crate::decl::STREAMS.len(), streams.len()), (19, 19), "the 19 streams are declared once each");
+    assert_eq!((crate::decl::STREAMS.len(), streams.len()), (18, 18), "the 18 streams are declared once each");
     for decl in crate::decl::STREAMS {
         let registration = registration(decl.name).unwrap_or_else(|| panic!("{} is not registered by any native crate", decl.name));
-        assert!(!names.contains(&decl.name), "{} is declared among the 47 and the streams", decl.name);
+        assert!(!names.contains(&decl.name), "{} is declared among the forms and the streams", decl.name);
         assert_eq!(registration.seed(), dataset::Seed::HourBefore, "{} is a stream the app reads at an hour", decl.name);
         assert!(matches!(crate::back::route(registration), crate::back::Route::Rows), "{} is still answered from rows until the reader reads its form", decl.name);
+    }
+    let charted: Vec<&str> = crate::registrations().filter(charted_over_time).map(Registration::name).collect();
+    assert!(charted.contains(&"land.army"), "the army is a chain table charted over time: {charted:?}");
+    let unwritten: Vec<&&str> = charted.iter().filter(|name| crate::decl::written_of(name).is_none()).collect();
+    assert!(unwritten.is_empty(), "these chain tables are charted over time and the recorder writes no series of them: {unwritten:?}");
+    for decl in crate::decl::CHAIN_SERIES {
+        assert!(charted.contains(&decl.name), "{} writes only its series, but is not a chain table the dashboard reads at an hour and charts over time", decl.name);
+        assert!(!names.contains(&decl.name) && !streams.contains(decl.name), "{} is declared twice", decl.name);
     }
 }
 
@@ -1348,7 +1387,7 @@ const LIGHT_ONLY: [&str; 2] = ["diplomacy.peace-log", "land.division-log"];
 fn handed_over(plan: &Plan, covering: &Covering, stop: usize) -> Vec<Proof> {
     let facts = Facts::default();
     let mut proofs = Vec::new();
-    for decl in crate::decl::written().filter(|decl| decl.not_live.is_none()) {
+    for decl in crate::decl::written().filter(|decl| decl.not_live.is_none() && decl.shape != crate::decl::Shape::Series) {
         let registration = registration(decl.name).unwrap_or_else(|| panic!("{} is not registered", decl.name));
         for instance in crate::instances(registration.descriptor()) {
             proofs.push(Proof { name: decl.name, registration, instance, unbroken: Lane::new(registration, &facts), resumed: Lane::new(registration, &facts), kept: None, reached: false, real: false, continuing: false, born_after: false, failure: None });
@@ -1477,7 +1516,7 @@ fn a_fold_handed_over_at_any_hour_continues_as_if_unbroken_and_names_what_each_h
 fn every_live_fold_hands_over_its_state() {
     let facts = Facts::default();
     let mut silent = BTreeSet::new();
-    for decl in crate::decl::written().filter(|decl| decl.not_live.is_none()) {
+    for decl in crate::decl::written().filter(|decl| decl.not_live.is_none() && decl.shape != crate::decl::Shape::Series) {
         let registration = registration(decl.name).expect("a registered dataset");
         for instance in crate::instances(registration.descriptor()) {
             if Folding::open(registration, &instance, &facts).records().is_none() {
@@ -1487,3 +1526,4 @@ fn every_live_fold_hands_over_its_state() {
     }
     assert!(silent.is_empty(), "{} live folds keep no state they can hand over: {silent:?}", silent.len());
 }
+

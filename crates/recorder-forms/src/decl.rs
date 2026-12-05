@@ -7,6 +7,7 @@ pub enum Shape {
     Spans,
     Points,
     Counts,
+    Series,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -79,6 +80,7 @@ pub const DECLS: &[Decl] = &[
     decl("production.spending-months", Shape::Total, Carry::None, &[]),
     decl("production.produced", Shape::Total, Carry::Local, &[]),
     decl("world.threat-events", Shape::Log, Carry::Concatenate, &[]),
+    decl("politics.government-changes", Shape::Log, Carry::Local, &[]),
 ];
 
 pub const STREAMS: &[Decl] = &[
@@ -102,12 +104,28 @@ pub const STREAMS: &[Decl] = &[
     decl("land.division-log", Shape::Counts, Carry::Local, &[]),
 ];
 
+pub const CHAIN_SERIES: &[Decl] = &[
+    decl("land.army", Shape::Series, Carry::Local, &[]),
+    decl("world.factories", Shape::Series, Carry::Local, &[]),
+    decl("air.force-parts", Shape::Series, Carry::Local, &[]),
+    decl("air.losses", Shape::Series, Carry::Local, &[]),
+    decl("air.superiority", Shape::Series, Carry::Local, &[]),
+    decl("air.superiority-sides", Shape::Series, Carry::Local, &[]),
+    decl("naval.convoys", Shape::Series, Carry::Local, &[]),
+    decl("naval.supremacy", Shape::Series, Carry::Local, &[]),
+    decl("politics.parties", Shape::Series, Carry::Local, &[]),
+    decl("politics.power-balance", Shape::Series, Carry::Local, &[]),
+    decl("production.stockpile", Shape::Series, Carry::Local, &[]),
+    decl("world.weather", Shape::Series, Carry::Local, &[]),
+    decl("world.weather-modifiers", Shape::Series, Carry::Local, &[]),
+];
+
 pub fn decl_of(name: &str) -> Option<&'static Decl> {
     DECLS.iter().find(|decl| decl.name == name)
 }
 
 pub fn written() -> impl Iterator<Item = &'static Decl> {
-    DECLS.iter().chain(STREAMS)
+    DECLS.iter().chain(STREAMS).chain(CHAIN_SERIES)
 }
 
 pub fn written_of(name: &str) -> Option<&'static Decl> {
