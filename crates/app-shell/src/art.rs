@@ -661,26 +661,30 @@ mod tests {
         let other = dataset::art::flag(["ZZB"], "ZZB").handle;
         let lost = dataset::art::flag(["ZZC"], "ZZC").handle;
         let want = |handle: &Arc<str>, size: ArtSize| vec![(Arc::clone(handle), size)];
+        let arrive = |art: &mut Art, handle: &Arc<str>, size: ArtSize, placed: Result<ArtId, scene_render::ArtError>| {
+            art.asked.remove(&(Arc::clone(handle), size));
+            art.settle(Arc::clone(handle), size, placed);
+        };
         let mut art = Art { loader: Some(Arc::new(Stub)), ..Art::default() };
         art.rescale(1.0);
 
         assert_eq!(art.wanted(want(&flag, SIZE)), want(&flag, SIZE));
-        art.settle(Arc::clone(&flag), SIZE, Err(scene_render::ArtError::AtlasFull));
+        arrive(&mut art, &flag, SIZE, Err(scene_render::ArtError::AtlasFull));
         let standing = art.sprite(&flag, SIZE).expect("a placeholder stands in while the atlas is full");
         assert!(art.placeholder(standing) && !art.shown(&flag));
         assert_eq!(art.wanted(want(&flag, [32, 21])), want(&flag, [32, 21]), "a full atlas is not a content fact: the flag is still asked at other sizes");
         assert!(art.wanted(want(&flag, SIZE)).is_empty(), "no retry before the renderer releases space");
 
-        art.settle(Arc::clone(&other), SIZE, Ok(ArtId(90)));
+        arrive(&mut art, &other, SIZE, Ok(ArtId(90)));
         art.freed(HashSet::from([ArtId(90)]));
         assert_eq!(art.wanted(want(&flag, SIZE)), want(&flag, SIZE), "a released picture makes room, so the flag is asked again");
         assert_eq!(art.sprite(&flag, SIZE), Some(standing), "the placeholder stays drawn while the retry is in flight");
-        art.settle(Arc::clone(&flag), SIZE, Ok(ArtId(91)));
+        arrive(&mut art, &flag, SIZE, Ok(ArtId(91)));
         assert_eq!(art.sprite(&flag, SIZE), Some(ArtId(91)));
         assert!(!art.placeholder(ArtId(91)) && art.shown(&flag) && art.retired.contains(&standing));
 
         assert_eq!(art.wanted(want(&other, SIZE)), want(&other, SIZE));
-        art.settle(Arc::clone(&other), SIZE, Err(scene_render::ArtError::AtlasFull));
+        arrive(&mut art, &other, SIZE, Err(scene_render::ArtError::AtlasFull));
         art.freed(HashSet::from([standing]));
         assert!(art.wanted(want(&other, SIZE)).is_empty(), "releasing a placeholder frees no atlas space, so nothing is retried");
 
@@ -692,7 +696,7 @@ mod tests {
         art.rescale(2.0);
         assert_eq!(art.sprite(&flag, [40, 26]), Some(ArtId(91)), "a new scale keeps the old size drawn until the new one arrives");
         assert_eq!(art.wanted(want(&flag, [40, 26])), want(&flag, [40, 26]));
-        art.settle(Arc::clone(&flag), [40, 26], Ok(ArtId(92)));
+        arrive(&mut art, &flag, [40, 26], Ok(ArtId(92)));
         assert_eq!(art.sprite(&flag, [40, 26]), Some(ArtId(92)));
         assert!(art.retired.contains(&ArtId(91)), "the old size is released once the new one is drawn");
     }
