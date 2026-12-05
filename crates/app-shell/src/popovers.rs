@@ -344,7 +344,7 @@ fn layout_popover(ctx: &egui::Context, kit: &Kit, app: &App, id: Id, anchor: Anc
         .width(c.menu_width)
         .padding(Vec2::splat(c.menu_pad))
         .opener(kit_ui::popover_opener(ctx, id));
-    let out = kit_ui::popover(ctx, kit, config, |ui, scope| {
+    let out = kit_ui::popover(ctx, kit, config, |ui, scope, kit| {
         ui.spacing_mut().item_spacing.y = c.menu_item_gap;
         ui.horizontal(|ui| {
             ui.add_space(c.menu_row_pad_x);
@@ -488,7 +488,7 @@ fn speed_popover(ctx: &egui::Context, kit: &Kit, current: Speed, id: Id, anchor:
         .align(PopoverAlign::End)
         .width(c.speed_popover_width)
         .opener(kit_ui::popover_opener(ctx, id));
-    let out = kit_ui::popover(ctx, kit, config, |ui, scope| {
+    let out = kit_ui::popover(ctx, kit, config, |ui, scope, kit| {
         kit_ui::group(ui, kit, "Playback speed");
         ui.add_space(c.popover_gap);
         let gap = c.popover_gap;
@@ -653,7 +653,7 @@ fn undo_toast(ctx: &egui::Context, kit: &Kit, spots: &[Spot], grid: egui::Rect, 
     let title = spots.iter().find(|spot| spot.placement == placement).map(|spot| spot.title.clone()).unwrap_or_default();
     let at = egui::pos2(grid.center().x, grid.bottom() - kit.c.button_height - kit.space(scene_style::SpaceRole::Xl));
     egui::Area::new(Id::new("undo toast")).order(Order::Foreground).pivot(egui::Align2::CENTER_TOP).fixed_pos(at).show(ctx, |ui| {
-        kit_ui::overlay(ui, kit, kit_ui::overlay_plate(kit, SurfaceLevel::Overlay), |ui| {
+        kit_ui::floating(ui, kit, kit_ui::overlay_plate(kit, SurfaceLevel::Overlay), |ui, kit| {
             ui.horizontal(|ui| {
                 ui.label(kit.text(format!("“{title}” was reset."), TypeRole::Body, kit.c.overlay_ink));
                 let seconds = left.ceil().max(0.0) as u32;
@@ -668,7 +668,7 @@ fn undo_toast(ctx: &egui::Context, kit: &Kit, spots: &[Spot], grid: egui::Rect, 
 }
 
 fn rename_page_modal(ctx: &egui::Context, kit: &Kit, label: &str, acts: &mut Vec<Act>) {
-    kit_ui::modal(ctx, kit, "rename page", |ui| {
+    kit_ui::modal(ctx, kit, "rename page", |ui, kit| {
         kit_ui::heading(ui, kit, "Rename page");
         let mut text = label.to_owned();
         let response = kit_ui::field(ui, kit, &mut text, NAME, Id::new("page name"));
@@ -694,7 +694,7 @@ fn rename_page_modal(ctx: &egui::Context, kit: &Kit, label: &str, acts: &mut Vec
 }
 
 fn confirm_modal(ctx: &egui::Context, kit: &Kit, title: &str, detail: &str, act: &str, acts: &mut Vec<Act>) {
-    kit_ui::modal(ctx, kit, title, |ui| {
+    kit_ui::modal(ctx, kit, title, |ui, kit| {
         kit_ui::heading(ui, kit, title);
         ui.label(kit.text(detail, TypeRole::Body, kit.c.overlay_quiet_ink));
         ui.horizontal(|ui| {
@@ -713,7 +713,7 @@ fn confirm_modal(ctx: &egui::Context, kit: &Kit, title: &str, detail: &str, act:
 
 fn naming_modal(ctx: &egui::Context, kit: &Kit, app: &App, name: &str, acts: &mut Vec<Act>) {
     let current = app.pages().document().shown().layout().name.clone();
-    kit_ui::modal(ctx, kit, "save layout", |ui| {
+    kit_ui::modal(ctx, kit, "save layout", |ui, kit| {
         kit_ui::heading(ui, kit, "Save layout");
         let mut text = name.to_owned();
         let response = kit_ui::field(ui, kit, &mut text, NAME, Id::new("layout name"));
@@ -794,7 +794,7 @@ fn catalogue_modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chose
         }
     }
 
-    kit_ui::modal_window(ctx, kit, "picker", "Add widgets", Vec2::new(width, height), |ui| {
+    kit_ui::modal_window(ctx, kit, "picker", "Add widgets", Vec2::new(width, height), |ui, kit| {
         ui.spacing_mut().item_spacing.y = 0.0;
         egui::Frame::new().inner_margin(Kit::insets(c.catalogue_header_pad_left, c.catalogue_pad, c.catalogue_pad, 0.0)).show(ui, |ui| {
             let head = kit_ui::popover_heading(ui, kit, "Add widgets", PopoverHeadingActions { reset: None, delete: None, close: CLOSE_PICKER });
@@ -1207,7 +1207,7 @@ fn widget_popover(ctx: &egui::Context, kit: &Kit, app: &App, spot: &Spot, placem
             base.align(PopoverAlign::Start).width(kit.menu_width(ctx, measures.iter().map(|(_, label)| *label).chain([popover_name(popover)]), false))
         }
     };
-    let out = kit_ui::popover(ctx, kit, config, |ui, scope| {
+    let out = kit_ui::popover(ctx, kit, config, |ui, scope, kit| {
         let Some(entry) = shown else {
             let head = kit_ui::popover_heading(ui, kit, popover_name(popover), PopoverHeadingActions { reset: None, delete: editing(app).is_some().then_some(REMOVE), close: CLOSE });
             if head.delete {
@@ -1526,7 +1526,7 @@ fn settings(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, entry: &Vi
             .max_height(c.sub_popover_max_height)
             .padding(Vec2::splat(c.menu_pad))
             .opener(Some(add_below_btn.id));
-        let sub = kit_ui::popover(ui.ctx(), kit, sub_config, |ui, sub_scope| {
+        let sub = kit_ui::popover(ui.ctx(), kit, sub_config, |ui, sub_scope, kit| {
             egui::ScrollArea::vertical().max_height(c.sub_popover_scroll_height).show(ui, |ui| {
                 for other in &app.pages().catalogue().views {
                     let row = kit_ui::menu_row(ui, kit, &MenuItem::new(&view_name(other)).icon(crate::catalogue::icon(&other.view)));
@@ -1609,7 +1609,7 @@ fn choice_option(ui: &mut Ui, kit: &Kit, label: &str, choices: &[(&str, &str)], 
     let width = kit.menu_width(ui.ctx(), choices.iter().map(|(_, shown)| *shown), false);
     let config = PopoverConfig::new(menu_id, AnchorRect::of(button.rect), label).align(PopoverAlign::End).width(width).padding(Vec2::splat(c.menu_pad)).opener(Some(button.id));
     let mut out = None;
-    let sub = kit_ui::popover(ui.ctx(), kit, config, |ui, sub_scope| {
+    let sub = kit_ui::popover(ui.ctx(), kit, config, |ui, sub_scope, kit| {
         ui.spacing_mut().item_spacing.y = c.menu_item_gap;
         for (name, shown) in choices {
             let checked = *name == current;
@@ -2747,7 +2747,7 @@ fn campaign_field(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, scop
         .max_height(c.sub_popover_max_height)
         .padding(Vec2::splat(c.menu_pad))
         .opener(Some(button.id));
-    let sub = kit_ui::popover(ui.ctx(), kit, config, |ui, sub_scope| {
+    let sub = kit_ui::popover(ui.ctx(), kit, config, |ui, sub_scope, kit| {
         let name = |recording: &app_state::session::Recording| app.notes().value().name(recording).to_owned();
         let hint = app.campaigns().shown().map_or_else(|| CURRENT_CAMPAIGN.to_owned(), |(recording, _)| format!("Now {}", name(recording)));
         let shown = placement.reads == Reads::Shown;

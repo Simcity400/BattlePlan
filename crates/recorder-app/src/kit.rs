@@ -123,7 +123,7 @@ impl Kit {
     pub fn new(theme: &Theme, reduced: bool) -> Self {
         let unit = Scale::new(1.0).expect("one is a usable scale");
         let tokens = Tokens::resolve(theme, unit);
-        Self { c: FamilyStyles::at(unit).chrome, tokens, reduced }
+        Self { c: FamilyStyles::at(unit).chrome.floating(), tokens, reduced }
     }
 
     pub fn ink(&self, role: ColourRole) -> Color32 {
@@ -167,9 +167,10 @@ impl Kit {
         visuals.warn_fg_color = ink(ColourRole::TextWarning);
         visuals.error_fg_color = ink(ColourRole::TextNegative);
         let plate = ink(c.overlay_plate);
+        let grounded = tokens.colour(c.overlay_plate).over(tokens.colour(c.overlay_ground));
         visuals.panel_fill = plate;
-        visuals.window_fill = plate;
-        visuals.window_stroke = Stroke::new(line, ink(c.overlay_line));
+        visuals.window_fill = Color32::from_rgba_unmultiplied(grounded.srgb.r, grounded.srgb.g, grounded.srgb.b, scene_style::pack_alpha(grounded.alpha));
+        visuals.window_stroke = Stroke::new(line, ink(c.overlay_edge));
         visuals.window_corner_radius = self.radius(c.overlay_radius);
         visuals.menu_corner_radius = self.radius(c.overlay_radius);
         visuals.extreme_bg_color = ink(c.button_band);
@@ -221,8 +222,16 @@ impl Kit {
     pub fn panel(&self) -> egui::Frame {
         egui::Frame::new()
             .fill(self.ink(self.c.overlay_plate))
-            .stroke(Stroke::new(self.c.control_stroke, self.ink(self.c.overlay_line)))
+            .stroke(Stroke::new(self.c.control_stroke, self.ink(self.c.overlay_edge)))
             .inner_margin(margin(self.space(SpaceRole::Lg), self.space(SpaceRole::Md)))
+    }
+
+    pub fn rim(&self, painter: &egui::Painter, rect: egui::Rect) {
+        let c = &self.c;
+        let edge = Stroke::new(c.control_stroke, self.ink(c.overlay_highlight));
+        if edge.color.a() > 0 {
+            painter.hline(rect.x_range(), rect.top() + f32::midpoint(c.control_stroke, 0.0), edge);
+        }
     }
 
     pub fn track(&self) -> egui::Frame {

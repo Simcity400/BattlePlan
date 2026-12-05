@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use app_state::settings::{Motion, Settings};
 use egui::{CornerRadius, FontFamily, FontId, Margin, Stroke, TextStyle};
-use scene_style::{ColourRole, FamilyStyles, Mode, Scale, SpaceRole, Srgb8, Theme, ThemeInputs, Tokens, TypeFamily, TypeRole, TypeStyle};
+use scene_style::{ChromeStyle, ColourRole, FamilyStyles, Mode, Scale, SpaceRole, Srgb8, Theme, ThemeInputs, Tokens, TypeFamily, TypeRole, TypeStyle};
 
 pub use crate::components::colour;
 
@@ -125,11 +125,9 @@ pub fn typography(settings: &Settings) -> scene_style::Typography {
     }
 }
 
-pub fn egui_style(tokens: &Tokens, styles: &FamilyStyles, reduced: bool) -> egui::Style {
-    let c = &styles.chrome;
+pub fn visuals(tokens: &Tokens, c: &ChromeStyle) -> egui::Visuals {
     let ink = |role| colour(tokens, role);
     let line = c.control_stroke;
-    let mut style = egui::Style::default();
     let mut visuals = if tokens.mode == Mode::Dark { egui::Visuals::dark() } else { egui::Visuals::light() };
     visuals.override_text_color = Some(ink(ColourRole::TextPrimary));
     visuals.weak_text_color = Some(ink(c.quiet_ink));
@@ -138,8 +136,8 @@ pub fn egui_style(tokens: &Tokens, styles: &FamilyStyles, reduced: bool) -> egui
     visuals.error_fg_color = ink(ColourRole::TextNegative);
     let chrome = chrome_fill(tokens);
     visuals.panel_fill = chrome;
-    visuals.window_fill = ink(c.overlay_plate);
-    visuals.window_stroke = Stroke::new(line, ink(c.overlay_line));
+    visuals.window_fill = paint(tokens.colour(c.overlay_plate).over(tokens.colour(c.overlay_ground)));
+    visuals.window_stroke = Stroke::new(line, ink(c.overlay_edge));
     visuals.window_corner_radius = radius(tokens, c.overlay_radius);
     visuals.menu_corner_radius = radius(tokens, c.overlay_radius);
     visuals.extreme_bg_color = ink(c.button_band);
@@ -168,7 +166,12 @@ pub fn egui_style(tokens: &Tokens, styles: &FamilyStyles, reduced: bool) -> egui
     visuals.widgets.active.bg_stroke = Stroke::new(c.focus_stroke, ink(c.focus_line));
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(line, ink(c.divider_line));
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(line, ink(c.quiet_ink));
-    style.visuals = visuals;
+    visuals
+}
+
+pub fn egui_style(tokens: &Tokens, styles: &FamilyStyles, reduced: bool) -> egui::Style {
+    let c = &styles.chrome;
+    let mut style = egui::Style { visuals: visuals(tokens, c), ..egui::Style::default() };
     style.text_styles = [
         (TextStyle::Small, font_id(tokens, c.group_font)),
         (TextStyle::Body, font_id(tokens, TypeRole::Body)),
@@ -197,11 +200,14 @@ pub fn egui_style(tokens: &Tokens, styles: &FamilyStyles, reduced: bool) -> egui
     style
 }
 
+fn paint(colour: scene_style::Colour) -> egui::Color32 {
+    egui::Color32::from_rgba_unmultiplied(colour.srgb.r, colour.srgb.g, colour.srgb.b, scene_style::pack_alpha(colour.alpha))
+}
+
 pub fn chrome_fill(tokens: &Tokens) -> egui::Color32 {
     let surface = scene_style::GlassSurface::Chrome;
     let tier = if tokens.material(surface).solid { scene_style::GlassTier::Solid } else { scene_style::GlassTier::Flat };
-    let tint = tokens.glass(tier, surface).tint;
-    egui::Color32::from_rgba_unmultiplied(tint.srgb.r, tint.srgb.g, tint.srgb.b, scene_style::pack_alpha(tint.alpha))
+    paint(tokens.glass(tier, surface).tint)
 }
 
 pub fn theme_mode(settings: &Settings, system_dark: bool) -> Mode {
