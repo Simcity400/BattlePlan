@@ -145,6 +145,14 @@ pub(crate) fn ratio_encoded(a: Rgb, b: Rgb) -> f64 {
     (x.max(y) + 0.05) / (x.min(y) + 0.05)
 }
 
+pub fn relative_luminance(colour: Srgb8) -> f32 {
+    luminance_encoded(colour.encoded()) as f32
+}
+
+pub fn mark_floor() -> f32 {
+    crate::generated::GATE.marks as f32
+}
+
 pub fn contrast_ratio(a: Srgb8, b: Srgb8) -> f32 {
     ratio_encoded(a.encoded(), b.encoded()) as f32
 }
