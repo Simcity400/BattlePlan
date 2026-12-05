@@ -6,9 +6,8 @@ use std::{io, mem};
 pub(crate) struct Table<'a, R> {
     pub(crate) rows: Vec<R>,
     pub(crate) out: Vec<R>,
-    pub(crate) fresh: Vec<R>,
+    pub(crate) fresh: std::vec::IntoIter<R>,
     pub(crate) source: std::vec::IntoIter<R>,
-    taken: usize,
     shared: &'a [R],
     validated: Option<bool>,
     next: usize,
@@ -25,9 +24,8 @@ impl<'a, R> Table<'a, R> {
         Self {
             rows,
             out: Vec::new(),
-            fresh,
+            fresh: fresh.into_iter(),
             source: Vec::new().into_iter(),
-            taken: 0,
             shared,
             validated,
             next: 0,
@@ -35,12 +33,8 @@ impl<'a, R> Table<'a, R> {
         }
     }
 
-    pub(crate) fn take_fresh(&mut self) -> R
-    where
-        R: Default,
-    {
-        self.taken += 1;
-        mem::take(&mut self.fresh[self.taken - 1])
+    pub(crate) fn take_fresh(&mut self) -> R {
+        self.fresh.next().expect("a given row is present")
     }
 }
 
@@ -101,10 +95,11 @@ pub(crate) trait Rows {
     fn replace_fresh(&mut self, position: usize);
     fn remove(&mut self, position: usize);
     fn reserve(&mut self, additional: usize) -> io::Result<()>;
-    fn insert_staged(&mut self, index: usize, position: usize);
+    fn insert_staged(&mut self, gone: &[usize]);
     fn remove_all(&mut self, positions: &[usize]);
     fn fill_staged(&mut self) -> io::Result<()>;
     fn fresh_len(&self) -> usize;
+    fn release_fresh(&mut self);
     fn fresh_keys(&self) -> io::Result<Vec<u128>>;
     fn fresh_key(&self) -> Option<u128>;
     fn push_fresh(&mut self);
@@ -192,9 +187,17 @@ impl<R: RowCodec> Rows for Table<'_, R> {
         allocation::reserve(&mut self.rows, additional)
     }
 
-    fn insert_staged(&mut self, index: usize, position: usize) {
-        let row = mem::take(&mut self.staged[index].1);
-        self.rows.insert(position, row);
+    fn insert_staged(&mut self, gone: &[usize]) {
+        let mut removed = gone.iter().peekable();
+        let mut removed_before = 0;
+        for (earlier, (position, row)) in mem::take(&mut self.staged).into_iter().enumerate() {
+            while removed.next_if(|&&gone| gone < position).is_some() {
+                removed_before += 1;
+            }
+            let position = position - removed_before + earlier;
+            measurement::count(Counter::ShiftedRows, self.rows.len() - position);
+            self.rows.insert(position, row);
+        }
     }
 
     fn remove_all(&mut self, positions: &[usize]) {
@@ -207,18 +210,19 @@ impl<R: RowCodec> Rows for Table<'_, R> {
     }
 
     fn fill_staged(&mut self) -> io::Result<()> {
+        let inserted = mem::take(&mut self.staged);
         let rows = &mut self.rows;
-        let (mut read, holes) = (rows.len(), self.staged.len());
+        let (mut read, holes) = (rows.len(), inserted.len());
         allocation::resize_default(rows, allocation::add(read, holes)?)?;
         let mut write = rows.len();
-        for (position, row) in self.staged.iter_mut().rev() {
-            while read > *position {
+        for (position, row) in inserted.into_iter().rev() {
+            while read > position {
                 read -= 1;
                 write -= 1;
                 rows.swap(read, write);
             }
             write -= 1;
-            rows[write] = mem::take(row);
+            rows[write] = row;
         }
         Ok(())
     }
@@ -227,12 +231,16 @@ impl<R: RowCodec> Rows for Table<'_, R> {
         self.fresh.len()
     }
 
+    fn release_fresh(&mut self) {
+        self.fresh = Vec::new().into_iter();
+    }
+
     fn fresh_keys(&self) -> io::Result<Vec<u128>> {
-        allocation::collect_vec(self.fresh[self.taken..].iter().map(RowCodec::key))
+        allocation::collect_vec(self.fresh.as_slice().iter().map(RowCodec::key))
     }
 
     fn fresh_key(&self) -> Option<u128> {
-        self.fresh.get(self.taken).map(RowCodec::key)
+        self.fresh.as_slice().first().map(RowCodec::key)
     }
 
     fn push_fresh(&mut self) {
@@ -257,15 +265,21 @@ impl<R: RowCodec> Rows for Table<'_, R> {
     }
 
     fn pass_below(&mut self, limit: Option<u128>) -> io::Result<()> {
-        let rows = self.source_rows();
-        let count = match limit {
-            Some(limit) => rows
+        let below = |row: &R| limit.is_none_or(|limit| row.key() < limit);
+        if self.validated.is_none() {
+            let rows = self.source.as_slice();
+            let count = rows
                 .iter()
-                .position(|row| row.key() >= limit)
-                .unwrap_or(rows.len()),
-            None => rows.len(),
-        };
-        self.pass_count(count)
+                .position(|row| !below(row))
+                .unwrap_or(rows.len());
+            self.pass_count(count)
+        } else {
+            while self.shared.get(self.next).is_some_and(below) {
+                let row = self.take()?;
+                self.out.push(row);
+            }
+            Ok(())
+        }
     }
 
     fn pass_to(&mut self, end: usize) -> io::Result<()> {
@@ -303,7 +317,7 @@ impl<R: RowCodec> Rows for Table<'_, R> {
 
     fn finish(&mut self) -> io::Result<()> {
         self.pass_below(None)?;
-        self.out.extend(self.fresh.drain(self.taken..));
+        self.out.extend(self.fresh.by_ref());
         mem::swap(&mut self.rows, &mut self.out);
         Ok(())
     }
@@ -356,17 +370,7 @@ fn apply_at(
         table.remove(position);
     }
     table.reserve(inserted)?;
-    let mut removed = gone.iter().peekable();
-    let mut removed_before = 0;
-    let places = at.iter().filter_map(|found| found.err());
-    for (earlier, position) in places.enumerate() {
-        while removed.next_if(|&&gone| gone < position).is_some() {
-            removed_before += 1;
-        }
-        let place = position - removed_before + earlier;
-        measurement::count(Counter::ShiftedRows, table.len() - place);
-        table.insert_staged(earlier, place);
-    }
+    table.insert_staged(&gone);
     let mut positions = allocation::vec(changed.len())?;
     let mut from = 0;
     for delta in changed {
@@ -514,6 +518,7 @@ fn apply_changes(table: &mut dyn Rows, deleted: &[u128]) -> io::Result<()> {
             }
         }
     }
+    table.release_fresh();
     if !gone.is_empty() {
         table.remove_all(&gone);
     }

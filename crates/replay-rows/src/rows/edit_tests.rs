@@ -190,6 +190,491 @@ fn held(previous: &Rows, deleted: &mut [u128]) {
     }
 }
 
+thread_local! {
+    static DEFAULTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static REFUSE_AFTER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct SlotRow {
+    pub slot: u32,
+    pub text: Vec<u8>,
+}
+
+impl Default for SlotRow {
+    fn default() -> Self {
+        DEFAULTS.with(|count| count.set(count.get() + 1));
+        Self {
+            slot: 0,
+            text: Vec::new(),
+        }
+    }
+}
+
+typed_codec!(SlotRow, 32, |row| row.slot as u128,
+ |key| Self { slot: key as u32, ..Default::default() },
+ { 0 => (slot): U32, 1 => (text): Bytes }, |row| {
+    if row.text.is_empty() { return Err(invalid("slot text missing")); }
+    Ok(())
+});
+
+fn slots(rows: &[(u32, &[u8])]) -> Vec<SlotRow> {
+    rows.iter()
+        .map(|&(slot, text)| SlotRow {
+            slot,
+            text: text.to_vec(),
+        })
+        .collect()
+}
+
+fn slot_rows(result: io::Result<Vec<SlotRow>>) -> io::Result<Rows> {
+    result.map(|rows| {
+        rows.iter()
+            .map(|row| (row.slot, row.text.clone()))
+            .collect()
+    })
+}
+
+fn counted_rows(rows: &[(u32, &[u8])]) -> Vec<CountedRow> {
+    rows.iter()
+        .map(|&(key, text)| CountedRow {
+            key,
+            text: text.to_vec(),
+        })
+        .collect()
+}
+
+fn same<T: PartialEq + std::fmt::Debug>(
+    new: impl FnOnce() -> io::Result<T>,
+    old: impl FnOnce() -> io::Result<T>,
+) -> Seen<T> {
+    let defaults = |work: &mut dyn FnMut()| {
+        DEFAULTS.with(|count| count.set(0));
+        work();
+        DEFAULTS.with(std::cell::Cell::get)
+    };
+    let (mut new, mut old) = (Some(new), Some(old));
+    let (mut new_seen, mut old_seen) = (None, None);
+    let new_defaults = defaults(&mut || new_seen = Some(observe(new.take().unwrap())));
+    let old_defaults = defaults(&mut || old_seen = Some(observe(old.take().unwrap())));
+    let (new_seen, old_seen) = (new_seen.unwrap(), old_seen.unwrap());
+    assert_eq!(new_seen, old_seen);
+    assert_eq!(new_defaults, old_defaults, "default rows constructed");
+    new_seen
+}
+
+fn slot_delta(slot: u32, text: &[u8], before: Option<&[u8]>) -> DeltaRow {
+    let row = SlotRow {
+        slot,
+        text: text.to_vec(),
+    };
+    let before = before.map(|text| SlotRow {
+        slot,
+        text: text.to_vec(),
+    });
+    row.delta(before.as_ref()).unwrap().unwrap()
+}
+
+fn counted_delta(key: u32, text: &[u8]) -> DeltaRow {
+    let mut delta = CountedRow {
+        key: 0,
+        text: vec![1],
+    }
+    .delta(None)
+    .unwrap()
+    .unwrap();
+    delta.key = u128::from(key);
+    delta.values = u32::try_from(text.len()).unwrap().to_le_bytes().to_vec();
+    delta.values.extend_from_slice(text);
+    if !text.is_empty() {
+        let row = CountedRow {
+            key,
+            text: text.to_vec(),
+        };
+        assert_eq!(Some(&delta), row.delta(None).unwrap().as_ref());
+    }
+    delta
+}
+
+fn slot_edits(
+    previous: &[(u32, &[u8])],
+    fresh: &[(u32, &[u8])],
+    changes: &[(u128, u64, bool)],
+    deleted: &[u128],
+) -> Seen<Rows> {
+    same(
+        || {
+            slot_rows(endpoint::apply(
+                slots(previous),
+                slots(fresh),
+                edits(changes),
+                deleted,
+            ))
+        },
+        || {
+            slot_rows(reference::endpoint_apply(
+                slots(previous),
+                slots(fresh),
+                edits(changes),
+                deleted,
+            ))
+        },
+    )
+}
+
+fn failure(seen: &Seen<Rows>) -> &str {
+    match &seen.result {
+        Ok(Err((_, message))) => message,
+        other => panic!("expected an error, saw {other:?}"),
+    }
+}
+
+#[test]
+fn moved_rows_construct_no_default_rows_the_generic_drivers_did_not() {
+    let seen = slot_edits(
+        &[(1, b"a"), (2, b"b"), (3, b"c")],
+        &[(2, b"x")],
+        &[(2, 3, true)],
+        &[3],
+    );
+    assert_eq!(
+        seen.result,
+        Ok(Ok(vec![(1, b"a".to_vec()), (2, b"x".to_vec())]))
+    );
+    let rows: &[(u32, &[u8])] = &[(1, b"a"), (3, b"c"), (5, b"e"), (7, b"g")];
+    let changed: &[(u32, &[u8])] = &[(2, b"b"), (3, b"z"), (4, b"d"), (6, b"f"), (8, b"h")];
+    for deleted in [&[][..], &[5][..]] {
+        let seen = same(
+            || slot_rows(apply_changes_typed(slots(rows), slots(changed), deleted)),
+            || {
+                slot_rows(reference::apply_changes_typed(
+                    slots(rows),
+                    slots(changed),
+                    deleted,
+                ))
+            },
+        );
+        assert!(matches!(seen.result, Ok(Ok(_))));
+    }
+    let changed = [slot_delta(2, b"b", None)];
+    for deleted in [&[][..], &[3][..]] {
+        let seen = same(
+            || {
+                apply_typed_at(slots(rows), &changed, deleted)
+                    .and_then(|(rows, at)| slot_rows(Ok(rows)).map(|rows| (rows, at)))
+            },
+            || {
+                reference::apply_typed_at(slots(rows), &changed, deleted)
+                    .and_then(|(rows, at)| slot_rows(Ok(rows)).map(|rows| (rows, at)))
+            },
+        );
+        assert!(matches!(seen.result, Ok(Ok(_))));
+    }
+}
+
+#[test]
+fn shared_application_returns_the_first_invalid_baseline_row() {
+    let previous = counted_rows(&[(1, b"a"), (2, b""), (3, b"c"), (4, b""), (9, b"i")]);
+    let changed = [counted_delta(6, b"f")];
+    for deleted in [&[][..], &[9][..]] {
+        let seen = same(
+            || delta_rows(apply_typed_shared(&previous, &changed, deleted)),
+            || delta_rows(reference::apply_typed_shared(&previous, &changed, deleted)),
+        );
+        assert_eq!(
+            seen.result,
+            Ok(Err((
+                io::ErrorKind::InvalidData,
+                "synthetic missing text".into()
+            )))
+        );
+        same(
+            || delta_rows(apply_typed_shared_validated(&previous, &changed, deleted)),
+            || {
+                delta_rows(reference::apply_typed_shared_validated(
+                    &previous, &changed, deleted,
+                ))
+            },
+        );
+    }
+}
+
+#[test]
+fn endpoint_refusals_match_the_generic_driver() {
+    let counted = |deleted: &[u128]| {
+        same(
+            || {
+                delta_rows(endpoint::apply(
+                    counted_rows(&[(1, b"a")]),
+                    counted_rows(&[(1, b"b")]),
+                    edits(&[(1, 1, false)]),
+                    deleted,
+                ))
+            },
+            || {
+                delta_rows(reference::endpoint_apply(
+                    counted_rows(&[(1, b"a")]),
+                    counted_rows(&[(1, b"b")]),
+                    edits(&[(1, 1, false)]),
+                    deleted,
+                ))
+            },
+        )
+    };
+    assert_eq!(
+        failure(&counted(&[1 << 40])),
+        "endpoint deleted key exceeds table width"
+    );
+    let previous: &[(u32, &[u8])] = &[(2, b"a"), (4, b"d")];
+    assert_eq!(
+        failure(&slot_edits(previous, &[(2, b"x")], &[(2, 2, true)], &[4])),
+        "endpoint insertion requires every field"
+    );
+    assert_eq!(
+        slot_edits(previous, &[(2, b"x")], &[(2, 2, false)], &[]).result,
+        Ok(Ok(vec![(2, b"x".to_vec()), (4, b"d".to_vec())]))
+    );
+    for deleted in [&[][..], &[4][..]] {
+        assert_eq!(
+            failure(&slot_edits(
+                previous,
+                &[(2, b"")],
+                &[(2, 2, false)],
+                deleted
+            )),
+            "slot text missing"
+        );
+        assert_eq!(
+            failure(&slot_edits(
+                previous,
+                &[(7, b"x")],
+                &[(2, 1, false)],
+                deleted
+            )),
+            "endpoint row key differs from edit key"
+        );
+    }
+}
+
+#[test]
+fn delta_refusals_match_the_generic_drivers() {
+    let validated = |result: io::Result<(Vec<CountedRow>, Option<Vec<usize>>)>| {
+        result.and_then(|(rows, at)| {
+            match at {
+                Some(at) => validate_typed_at(&rows, &at)?,
+                None => validate_typed(&rows)?,
+            }
+            Ok(plain(&rows))
+        })
+    };
+    let previous: &[(u32, &[u8])] = &[(1, b"a"), (2, b"b"), (4, b"d")];
+    let emptied = [counted_delta(2, b"")];
+    let many = [
+        counted_delta(2, b""),
+        counted_delta(3, b"c"),
+        counted_delta(5, b"e"),
+    ];
+    for changed in [&emptied[..], &many[..]] {
+        for deleted in [&[][..], &[4][..], &[9][..]] {
+            let seen = same(
+                || validated(apply_typed_at(counted_rows(previous), changed, deleted)),
+                || {
+                    validated(reference::apply_typed_at(
+                        counted_rows(previous),
+                        changed,
+                        deleted,
+                    ))
+                },
+            );
+            let expected = if deleted == [9] {
+                "delta deletes an absent key"
+            } else {
+                "synthetic missing text"
+            };
+            assert_eq!(failure(&seen), expected);
+            let previous = counted_rows(previous);
+            let seen = same(
+                || delta_rows(apply_typed_shared_validated(&previous, changed, deleted)),
+                || {
+                    delta_rows(reference::apply_typed_shared_validated(
+                        &previous, changed, deleted,
+                    ))
+                },
+            );
+            assert_eq!(failure(&seen), expected);
+        }
+    }
+    let previous: &[(u32, &[u8])] = &[(1, b"a"), (3, b"c")];
+    let partial = slot_delta(5, b"z", Some(b"y"));
+    assert_eq!(partial.mask, 2);
+    let alone = [partial.clone()];
+    let among = [
+        slot_delta(2, b"b", None),
+        partial,
+        slot_delta(6, b"f", None),
+    ];
+    for changed in [&alone[..], &among[..]] {
+        for deleted in [&[][..], &[3][..], &[8][..]] {
+            let at = |result: io::Result<(Vec<SlotRow>, Option<Vec<usize>>)>| {
+                result.and_then(|(rows, at)| slot_rows(Ok(rows)).map(|rows| (rows, at)))
+            };
+            let seen = same(
+                || at(apply_typed_at(slots(previous), changed, deleted)),
+                || at(reference::apply_typed_at(slots(previous), changed, deleted)),
+            );
+            assert!(matches!(seen.result, Ok(Err(_))));
+            let previous = slots(previous);
+            same(
+                || slot_rows(apply_typed_shared(&previous, changed, deleted)),
+                || slot_rows(reference::apply_typed_shared(&previous, changed, deleted)),
+            );
+            same(
+                || slot_rows(apply_typed_shared_validated(&previous, changed, deleted)),
+                || {
+                    slot_rows(reference::apply_typed_shared_validated(
+                        &previous, changed, deleted,
+                    ))
+                },
+            );
+        }
+    }
+}
+
+fn refuse_after(count: Option<usize>) {
+    REFUSE_AFTER.with(|refuse| refuse.set(count));
+}
+
+fn refusing() -> bool {
+    REFUSE_AFTER.with(|refuse| match refuse.get() {
+        Some(0) => true,
+        Some(left) => {
+            refuse.set(Some(left - 1));
+            false
+        }
+        None => false,
+    })
+}
+
+#[test]
+fn refused_allocations_leave_the_same_errors_and_counters() {
+    struct Unhook;
+    impl Drop for Unhook {
+        fn drop(&mut self) {
+            refuse_after(None);
+            engine_allocation::set_stop_hook(None);
+        }
+    }
+    let _unhook = Unhook;
+    engine_allocation::set_stop_hook(Some(refusing));
+    let previous: &[(u32, &[u8])] = &[(1, b"a"), (3, b"c"), (5, b"e"), (7, b"g"), (9, b"i")];
+    let changed = [
+        counted_delta(2, b"b"),
+        counted_delta(3, b"z"),
+        counted_delta(4, b"d"),
+        counted_delta(8, b"h"),
+    ];
+    let given: &[(u32, &[u8])] = &[(2, b"b"), (3, b"z"), (4, b"d"), (8, b"h")];
+    let fresh: &[(u32, &[u8])] = &[(3, b"z"), (4, b"d")];
+    let changes = [(3, 1, false), (4, 1, true)];
+    let mut outcomes = [0usize; 2];
+    for limit in 0..40 {
+        let refused = |work: &mut dyn FnMut() -> io::Result<Rows>| {
+            refuse_after(Some(limit));
+            let result = work();
+            refuse_after(None);
+            result
+        };
+        let runs: [[&mut dyn FnMut() -> io::Result<Rows>; 2]; 6] = [
+            [
+                &mut || {
+                    apply_typed(counted_rows(previous), &changed, &[5, 7]).map(|rows| plain(&rows))
+                },
+                &mut || {
+                    reference::apply_typed_at(counted_rows(previous), &changed, &[5, 7])
+                        .map(|(rows, _)| plain(&rows))
+                },
+            ],
+            [
+                &mut || {
+                    apply_typed(counted_rows(previous), &changed[..1], &[5])
+                        .map(|rows| plain(&rows))
+                },
+                &mut || {
+                    reference::apply_typed_at(counted_rows(previous), &changed[..1], &[5])
+                        .map(|(rows, _)| plain(&rows))
+                },
+            ],
+            [
+                &mut || delta_rows(apply_typed_shared(&counted_rows(previous), &changed, &[5])),
+                &mut || {
+                    delta_rows(reference::apply_typed_shared(
+                        &counted_rows(previous),
+                        &changed,
+                        &[5],
+                    ))
+                },
+            ],
+            [
+                &mut || {
+                    delta_rows(apply_typed_shared_validated(
+                        &counted_rows(previous),
+                        &changed,
+                        &[6],
+                    ))
+                },
+                &mut || {
+                    delta_rows(reference::apply_typed_shared_validated(
+                        &counted_rows(previous),
+                        &changed,
+                        &[6],
+                    ))
+                },
+            ],
+            [
+                &mut || {
+                    delta_rows(apply_changes_typed(
+                        counted_rows(previous),
+                        counted_rows(given),
+                        &[5, 9],
+                    ))
+                },
+                &mut || {
+                    delta_rows(reference::apply_changes_typed(
+                        counted_rows(previous),
+                        counted_rows(given),
+                        &[5, 9],
+                    ))
+                },
+            ],
+            [
+                &mut || {
+                    delta_rows(endpoint::apply(
+                        counted_rows(previous),
+                        counted_rows(fresh),
+                        edits(&changes),
+                        &[7],
+                    ))
+                },
+                &mut || {
+                    delta_rows(reference::endpoint_apply(
+                        counted_rows(previous),
+                        counted_rows(fresh),
+                        edits(&changes),
+                        &[7],
+                    ))
+                },
+            ],
+        ];
+        for [new, old] in runs {
+            let new = observe(|| refused(new));
+            let old = observe(|| refused(old));
+            assert_eq!(new, old, "refusing after {limit} allocations");
+            outcomes[usize::from(matches!(new.result, Ok(Ok(_))))] += 1;
+        }
+    }
+    assert!(outcomes[0] > 0 && outcomes[1] > 0, "{outcomes:?}");
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(1024))]
 
