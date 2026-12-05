@@ -74,7 +74,7 @@ WHOLE_MAX = {"u16": 2**16 - 1, "u32": 2**32 - 1}
 RENDERER_LIGHTS = 2
 BACKDROP = "backdrop"
 RENDERER_RAMP_STOPS = 16
-ROLE_KINDS = {"colour": "ColourRole", "type": "TypeRole", "radius": "RadiusRole", "stroke": "StrokeRole", "motion": "MotionRole", "follower": "FollowerRole"}
+ROLE_KINDS = {"colour": "ColourRole", "type": "TypeRole", "radius": "RadiusRole", "stroke": "StrokeRole", "motion": "MotionRole", "follower": "FollowerRole", "elevation": "ElevationRole"}
 RUST_RESERVED = {
     "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern", "false", "fn", "for",
     "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref", "return", "self", "Self", "static",
