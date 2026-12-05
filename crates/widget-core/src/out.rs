@@ -6,6 +6,7 @@ use scene_marks::{ArtSize, Build, GroupEnd, Key, KeyMap, Node, NodeId, Point, Re
 
 use crate::body::Action;
 use crate::frame::FrameControl;
+use crate::pose::{Lift, Standing, Travel};
 use crate::project::{Domain, Projection, Stack};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -246,6 +247,7 @@ pub struct Out<T> {
     replaced: Vec<Replaced<T>>,
     step: u32,
     touched: usize,
+    standings: HashMap<Key, Standing>,
 }
 
 impl<T: Hash + Clone> Default for Out<T> {
@@ -269,6 +271,7 @@ impl<T: Hash + Clone> Out<T> {
             replaced: Vec::new(),
             step: 0,
             touched: 0,
+            standings: HashMap::new(),
         }
     }
 
@@ -294,6 +297,20 @@ impl<T: Hash + Clone> Out<T> {
         }
         self.step = self.step.wrapping_add(1);
         self.touched = 0;
+    }
+
+    pub(crate) fn stand(&mut self, standings: impl Iterator<Item = (Key, Standing)>) {
+        self.standings.clear();
+        self.standings.extend(standings);
+    }
+
+    pub fn lift(&self, row: Key, place: u32) -> Lift {
+        match self.standings.get(&row) {
+            Some(s) if s.place != place => Lift::Moving(Travel::between(s.place, place)),
+            Some(s) => s.lift,
+            None if self.standings.is_empty() => Lift::Still,
+            None => Lift::Entering,
+        }
     }
 
     pub fn forget(&mut self) {

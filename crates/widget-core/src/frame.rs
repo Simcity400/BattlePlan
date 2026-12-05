@@ -774,13 +774,7 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
                         Some(Mark::Spinner) => {
                             let c = r.centre();
                             let outer = f32::midpoint(r.width(), 0.0);
-                            if content.busy {
-                                out.pulse(Pulse { key: key.child("busy"), low: f.busy_low_opacity, high: 1.0, period: crate::pose::seconds(f.busy_period_ms), phase: 0.0, only_playing: false });
-                            }
-                            out.b.sector(key.child("spinner"), c, (outer - f.spinner_stroke, outer), (0.0, PI + FRAC_PI_2), 0.0, cx.ink(f.spinner_mark));
-                            if content.busy {
-                                out.still();
-                            }
+                            out.b.turning_arc(key.child("spinner"), c, (outer - f.spinner_stroke, outer), PI + FRAC_PI_2, crate::pose::seconds(f.spinner_turn_ms), cx.ink(f.spinner_mark));
                         }
                         _ => {}
                     }

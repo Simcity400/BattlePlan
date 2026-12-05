@@ -26,6 +26,7 @@
   "liveDotSize": 7,
   "spinnerSize": 10,
   "spinnerStroke": 1.5,
+  "spinnerTurnMs": 800,
   "chevronSize": 12,
   "chevronStroke": 1.25,
   "menuDotSize": 3,
@@ -624,6 +625,7 @@
    "on": ["panel", "hoverBand", "selectedBand"]
   },
   "liftPlate": "glass-panel-flat",
+  "liftShadow": "elevation-lifted-row",
   "liftPadX": 6,
   "liftRadius": 8,
   "rankMotion": "rank-follower",

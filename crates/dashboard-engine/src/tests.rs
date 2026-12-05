@@ -1230,8 +1230,58 @@ fn reduced_motion_snaps_a_rank_swap_during_playback() {
         settled.rebuild(&kit.cx(), Fades::NONE);
         settled.pose(&kit.cx(), &widget_core::Clock { dt: 1.0 / 60.0, fraction: 0.0, interval: 1.0 / 60.0, playing: true, reduced: true, reset: true });
         let records = |p: &widget_core::Panel<Bars>| p.scene().draw_list().into_iter().map(|(r, s)| (scene_marks::record::Record { slot: 0, clip: 0, ..r }, s)).collect::<Vec<_>>();
-        assert!(records(panel) == records(&settled), "{motion:?}: under reduced motion the swapped rows are at their new places on the next frame");
+        let mut left = records(&settled);
+        let same = records(panel).into_iter().all(|drawn| left.iter().position(|at| *at == drawn).map(|i| left.swap_remove(i)).is_some()) && left.is_empty();
+        assert!(same, "{motion:?}: under reduced motion the swapped rows are at their new places on the next frame, whichever draws on top");
     }
+}
+
+#[test]
+fn a_seek_past_a_jump_settles_the_ranks_in_about_a_quarter_second_without_a_cue() {
+    use scene_marks::{Key, Node, Role};
+    use widget_bars::Bars;
+    let kit = Kit::new();
+    let mut page = Page::new(vec![placement("army-size", "race", Rect::new(0.0, 0.0, 480.0, 300.0))], timeline::Span::new(0, 5_000).unwrap()).unwrap();
+    let dt = 1.0 / 60.0;
+    let show = |page: &mut Page, at: &Clock| {
+        for request in page.requests(at) {
+            let shows = request.hour;
+            page.deliver(Delivery { request, found: Found::Reading { shows, quality: Quality::Exact, content: Content::Table(swapping(shows)) } });
+        }
+        page.update(&kit.cx(), at, dt, Fades::NONE, |_, _| {});
+    };
+    let rows = |nodes: Vec<Node>| nodes.into_iter().filter(|n| n.role == Role::ListItem).map(|n| (n.name, n.bounds.y0)).collect::<Vec<_>>();
+    let cued = |page: &Page| {
+        let scene = page.panel_of::<Bars>(0).unwrap().scene();
+        ["AAA", "BBB", "CCC"].iter().any(|row| ["up", "down"].iter().any(|cue| scene.transform(Key::of(("bars", *cue, *row))).is_some_and(|t| t.opacity > 0.0)))
+    };
+    let before = clock(98.0, 0.0, false, 0);
+    for _ in 0..3 {
+        show(&mut page, &before);
+    }
+    let after = clock(400.0, 0.0, false, 1);
+    show(&mut page, &after);
+    let panel = page.panel_of::<Bars>(0).unwrap();
+    assert_eq!(panel.model().map(|m| m.hour), Some(400), "the reading the seek asked for is drawn");
+    let mut settled = widget_core::Panel::<Bars>::new(panel.frame().clone(), panel.subject().clone(), panel.size());
+    settled.set_model(panel.model().unwrap().clone(), None);
+    settled.set_body(panel.body().clone());
+    settled.rebuild(&kit.cx(), Fades::NONE);
+    settled.pose(&kit.cx(), &widget_core::Clock::still(0.0));
+    let target = rows(settled.semantics());
+    assert_eq!(target.first().map(|(name, _)| name.as_str()), Some("AAA"), "AAA leads after the seek");
+    assert_ne!(rows(page.hosted(0).semantics()), target, "a seek does not snap: the rows set off for their new places");
+    let quick = widget_core::pose::seconds(kit.tokens.followers.rank_cue.jump_ms);
+    let mut waited = dt;
+    while waited < quick + dt {
+        assert!(!cued(&page), "a seek past a jump shows no cue");
+        show(&mut page, &after);
+        waited += dt;
+    }
+    let landed = rows(page.hosted(0).semantics());
+    let near = landed.iter().zip(&target).all(|((a, y), (b, at))| a == b && (y - at).abs() <= 1.0);
+    assert!(near, "within the jump time the rows reach their new places: {landed:?} for {target:?}");
+    assert!(!cued(&page));
 }
 
 #[test]

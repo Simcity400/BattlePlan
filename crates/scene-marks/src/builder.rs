@@ -1438,6 +1438,13 @@ impl SceneBuilder {
         self.push(Record { a, f, b: [center.x, center.y, gap, 0.0], kind: kind::SECTOR, flags: two, color: color.0, ..Record::default() });
     }
 
+    pub fn turning_arc(&mut self, key: Key, center: Point, radii: (f32, f32), sweep: f32, turn: f32, color: Color) {
+        self.begin(key);
+        let a = [radii.0, radii.1, 0.0, sweep];
+        let turn = if turn.is_finite() && turn > 0.0 { turn } else { 0.0 };
+        self.push(Record { a, f: a, b: [center.x, center.y, 0.0, turn], kind: kind::SECTOR, color: color.0, ..Record::default() });
+    }
+
     pub fn hatch(&mut self, key: Key, rect: impl Into<Tween<Rect>>, hatch: &Hatch) {
         let t = rect.into();
         self.begin(key);
