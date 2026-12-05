@@ -301,6 +301,35 @@ fn the_pages_document_round_trips_and_refuses_an_unknown_version() {
 }
 
 #[test]
+fn a_race_saved_on_a_date_range_or_the_whole_campaign_before_version_2_reads_pinned_to_the_range_end_or_live() {
+    use crate::document::{Document, Stored};
+    use crate::layout::PagesDocument;
+    let catalogue = catalogue();
+    let race = ViewRef { kind: "army-size".into(), view: "race".into() };
+    let placed = |id: u32, view: &ViewRef, time: TimeMode| Placement { view: view.clone(), time, ..catalogue.placement(&self::view("bars"), PlacementId(id), None).unwrap() };
+    let saved = [
+        (TimeMode::Range { from: 100, to: 900 }, TimeMode::Pin(900)),
+        (TimeMode::Campaign, TimeMode::Follow),
+        (TimeMode::Pin(40), TimeMode::Pin(40)),
+        (TimeMode::Follow, TimeMode::Follow),
+    ];
+    let mut doc = catalogue.document();
+    doc.pages[0].layouts[0].placements = saved.iter().zip(1..).map(|((time, _), id)| placed(id, &race, *time)).collect();
+    doc.pages[1].layouts[0].placements = vec![placed(1, &race, TimeMode::Campaign), placed(2, &view("chart"), TimeMode::Range { from: 100, to: 900 }), placed(3, &view("chart"), TimeMode::Campaign)];
+    let written = |version: u32| serde_json::to_string(&Stored(doc.clone())).unwrap().replacen(&format!("\"version\":{}", PagesDocument::VERSION), &format!("\"version\":{version}"), 1);
+    let read = |text: &str| serde_json::from_str::<Stored<PagesDocument>>(text).unwrap().0;
+    let times = |doc: &PagesDocument, page: usize| doc.pages[page].layouts[0].placements.iter().map(|p| p.time).collect::<Vec<_>>();
+
+    let upgraded = read(&written(1));
+    assert_eq!(times(&upgraded, 0), saved.map(|(_, now)| now), "a race keeps its picture: a range shows its end, the whole campaign shows the playback date");
+    assert_eq!(times(&upgraded, 1), [TimeMode::Follow, TimeMode::Range { from: 100, to: 900 }, TimeMode::Campaign], "on every page, and only races change");
+    assert!(upgraded.check().is_ok());
+    assert_eq!(read(&written(PagesDocument::VERSION)), doc, "a document saved since is read as it was, so the change runs once");
+    let rewritten = serde_json::to_string(&Stored(upgraded)).unwrap();
+    assert!(rewritten.starts_with(&format!("{{\"version\":{},", PagesDocument::VERSION)), "{rewritten}");
+}
+
+#[test]
 fn a_placement_whose_view_is_gone_or_retired_is_named_unavailable() {
     let catalogue = catalogue();
     let mut placement = catalogue.placement(&view("bars"), PlacementId(1), None).unwrap();

@@ -677,9 +677,26 @@ impl PagesDocument {
     }
 }
 
+const RACE: &str = "race";
+
 impl Document for PagesDocument {
     const NAME: &'static str = "pages and layouts";
-    const VERSION: u32 = 1;
+    const VERSION: u32 = 2;
+    const OLDEST: u32 = 1;
+
+    fn upgraded(mut self, from: u32) -> Self {
+        if from < 2 {
+            let placements = self.pages.iter_mut().flat_map(|page| &mut page.layouts).flat_map(|layout| &mut layout.placements);
+            for placement in placements.filter(|placement| placement.view.view == RACE) {
+                placement.time = match placement.time {
+                    TimeMode::Range { to, .. } => TimeMode::Pin(to),
+                    TimeMode::Campaign => TimeMode::Follow,
+                    time => time,
+                };
+            }
+        }
+        self
+    }
 
     fn check(&self) -> Result<(), Refusal> {
         let broken = |what: &str| Err(Refusal(format!("The pages and layouts document is inconsistent: {what}.")));
