@@ -308,6 +308,7 @@ struct Laid {
     nodes: Vec<crate::access::Node>,
     body: Rect,
     content_height: f32,
+    wants: Vec<(Arc<str>, [u32; 2])>,
 }
 
 pub struct Held {
@@ -563,15 +564,11 @@ impl Leaders {
         accepted
     }
 
-    pub fn wanted_art(&self) -> Vec<Arc<str>> {
-        let mut out = Vec::new();
-        for &id in self.held.keys() {
-            if let Some(dossier) = self.dossier(id) {
-                for handle in dossier.wanted_art() {
-                    if !out.contains(&handle) {
-                        out.push(handle);
-                    }
-                }
+    pub fn wanted_art(&self) -> Vec<(Arc<str>, [u32; 2])> {
+        let mut out: Vec<(Arc<str>, [u32; 2])> = Vec::new();
+        for want in self.held.values().filter_map(|held| held.laid.as_ref()).flat_map(|laid| &laid.wants) {
+            if !out.contains(want) {
+                out.push(want.clone());
             }
         }
         out
@@ -865,11 +862,14 @@ fn draw_art(
     atlas: &dyn ArtAtlas,
     tokens: &Tokens,
     text: &dyn TextMeasure,
-) {
-    let sprite = art.filter(|a| a.why_missing().is_none()).and_then(|a| atlas.sprite(&a.handle));
-    match sprite {
+) -> Option<(Arc<str>, [u32; 2])> {
+    let size = widget_core::art::pixels(rect);
+    let rect = widget_core::art::snapped(rect);
+    let wanted = art.filter(|a| a.why_missing().is_none());
+    match wanted.and_then(|a| atlas.sprite(&a.handle, size)) {
         Some(id) => {
             b.art(k, rect, id, radius, Color::rgba(u8::MAX, u8::MAX, u8::MAX, u8::MAX));
+            None
         }
         None => {
             let stroke = tokens.space.get(SpaceRole::Hair);
@@ -890,6 +890,7 @@ fn draw_art(
                 &shaped,
                 tokens.colour(ColourRole::TextSecondary).into(),
             );
+            wanted.map(|a| (Arc::clone(&a.handle), size))
         }
     }
 }
@@ -1048,6 +1049,7 @@ fn lay(
 ) -> Laid {
     let ink = |role: ColourRole| -> Color { tokens.colour(role).into() };
     let c = &styles.chrome;
+    let mut wants: Vec<(Arc<str>, [u32; 2])> = Vec::new();
     let (w, h) = size;
     let pad = tokens.space.get(SpaceRole::Sm);
     let gap = tokens.space.get(SpaceRole::Xs);
@@ -1302,7 +1304,7 @@ fn lay(
             let portrait_w = c.dossier_portrait_width;
             let portrait_h = c.dossier_portrait_height;
             let portrait_rect = Rect::new(inner_x, y, inner_x + portrait_w, y + portrait_h);
-            draw_art(&mut b, Key::of("leader dossier portrait"), portrait_rect, dossier.portrait.as_ref(), "LD", radius, art, tokens, text);
+            wants.extend(draw_art(&mut b, Key::of("leader dossier portrait"), portrait_rect, dossier.portrait.as_ref(), "LD", radius, art, tokens, text));
             let portrait_value = dossier.portrait.as_ref().filter(|_| dossier.portrait_missing.is_none()).map(|a| a.short.to_string());
             nodes.push(crate::access::Node {
                 key: Key::of("leader dossier portrait"),
@@ -1367,7 +1369,7 @@ fn lay(
             if let Some(flag) = &dossier.flag {
                 let flag_y = my + half((row_h - flag_h).max(0.0));
                 let flag_rect = Rect::new(meta_x, flag_y, meta_x + flag_w, flag_y + flag_h);
-                draw_art(&mut b, Key::of("leader dossier flag"), flag_rect, Some(flag), &flag.short, tokens.space.get(SpaceRole::Hair), art, tokens, text);
+                wants.extend(draw_art(&mut b, Key::of("leader dossier flag"), flag_rect, Some(flag), &flag.short, tokens.space.get(SpaceRole::Hair), art, tokens, text));
                 country_x = flag_rect.x1 + gap;
             }
             let (country_text, country_missing) = text_shown("Commander country", &dossier.country);
@@ -1698,7 +1700,7 @@ fn lay(
                         if let Some(tart) = &item.art {
                             let iy = y + half((row_h - icon_size).max(0.0));
                             let irect = Rect::new(inner_x, iy, inner_x + icon_size, iy + icon_size);
-                            draw_art(&mut b, Key::of(("leader dossier trait art", i)), irect, Some(tart), &tart.short, tokens.space.get(SpaceRole::Hair), art, tokens, text);
+                            wants.extend(draw_art(&mut b, Key::of(("leader dossier trait art", i)), irect, Some(tart), &tart.short, tokens.space.get(SpaceRole::Hair), art, tokens, text));
                             text_x = irect.x1 + gap;
                         }
                         let shaped_name = text.shape(&tname, &body_style, Some((date_x - text_x - gap).max(0.0)));
@@ -1786,5 +1788,5 @@ fn lay(
 
     let content_height = (y - content_start + pad + pad).max(0.0);
     b.set_clip(ClipId::WIDGET);
-    Laid { build: b.finish(), hits, nodes, body, content_height }
+    Laid { build: b.finish(), hits, nodes, body, content_height, wants }
 }

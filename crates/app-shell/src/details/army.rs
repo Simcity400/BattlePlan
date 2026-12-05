@@ -189,6 +189,7 @@ struct Laid {
     nodes: Vec<crate::access::Node>,
     body: Rect,
     content_height: f32,
+    wants: Vec<(Arc<str>, [u32; 2])>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -459,18 +460,11 @@ impl Army {
         accepted
     }
 
-    pub fn wanted_art(&self) -> Vec<Arc<str>> {
-        let mut out = Vec::new();
-        for &id in self.held.keys() {
-            let art = match self.loaded_of(id).map(Arc::as_ref) {
-                Some(Loaded::Size(detail)) => detail.country_art.as_ref(),
-                None => None,
-            };
-            if let Some(art) = art
-                && art.why_missing().is_none()
-                && !out.contains(&art.handle)
-            {
-                out.push(Arc::clone(&art.handle));
+    pub fn wanted_art(&self) -> Vec<(Arc<str>, [u32; 2])> {
+        let mut out: Vec<(Arc<str>, [u32; 2])> = Vec::new();
+        for want in self.held.values().filter_map(|held| held.laid.as_ref()).flat_map(|laid| &laid.wants) {
+            if !out.contains(want) {
+                out.push(want.clone());
             }
         }
         out
@@ -733,11 +727,14 @@ fn draw_art(
     atlas: &dyn ArtAtlas,
     tokens: &Tokens,
     text: &dyn TextMeasure,
-) {
-    let sprite = art.filter(|a| a.why_missing().is_none()).and_then(|a| atlas.sprite(&a.handle));
-    match sprite {
+) -> Option<(Arc<str>, [u32; 2])> {
+    let size = widget_core::art::pixels(rect);
+    let rect = widget_core::art::snapped(rect);
+    let wanted = art.filter(|a| a.why_missing().is_none());
+    match wanted.and_then(|a| atlas.sprite(&a.handle, size)) {
         Some(id) => {
             b.art(k, rect, id, radius, Color::rgba(u8::MAX, u8::MAX, u8::MAX, u8::MAX));
+            None
         }
         None => {
             let stroke = tokens.space.get(SpaceRole::Hair);
@@ -758,6 +755,7 @@ fn draw_art(
                 &shaped,
                 tokens.colour(ColourRole::TextSecondary).into(),
             );
+            wanted.map(|a| (Arc::clone(&a.handle), size))
         }
     }
 }
@@ -900,7 +898,7 @@ fn lay_size(
     let flag_rect = Rect::new(pad, half(header_h - flag_h).max(0.0), pad + flag_w, half(header_h + flag_h));
     let country_art = detail_ref.and_then(|d| d.country_art.as_ref());
     let fallback_tag = detail_ref.map_or(subject.as_str(), |d| d.tag.as_str());
-    draw_art(&mut b, Key::of("army size flag"), flag_rect, country_art, fallback_tag, tokens.radius.get(styles.chrome.chip_radius), art, tokens, text);
+    let wants: Vec<(Arc<str>, [u32; 2])> = draw_art(&mut b, Key::of("army size flag"), flag_rect, country_art, fallback_tag, tokens.radius.get(styles.chrome.chip_radius), art, tokens, text).into_iter().collect();
 
     let title_x = flag_rect.x1 + gap;
     let title_text = window_title(held, read);
@@ -1144,5 +1142,5 @@ fn lay_size(
 
     b.set_clip(ClipId::WIDGET);
     let content_height = (y - start_y).max(0.0);
-    Laid { build: b.finish(), hits, nodes, body, content_height }
+    Laid { build: b.finish(), hits, nodes, body, content_height, wants }
 }

@@ -136,7 +136,7 @@ pub struct RendererOptions {
 
 impl Default for RendererOptions {
     fn default() -> Self {
-        Self { glyph_page: 1024, glyph_budget: 8 << 20, art_page: 1024, art_budget: 8 << 20 }
+        Self { glyph_page: 1024, glyph_budget: 8 << 20, art_page: 1024, art_budget: 32 << 20 }
     }
 }
 
@@ -574,7 +574,7 @@ impl Renderer {
         });
         let atlas = GlyphAtlas::new(options.glyph_page, (u64::from(glyph_layers) * glyph_page_bytes) as usize, text.clone());
         let glyph_texture = array_texture(device, "scene glyph atlas", options.glyph_page, glyph_layers, wgpu::TextureFormat::R8Unorm);
-        let art_texture = array_texture(device, "scene art atlas", options.art_page, art_layers, wgpu::TextureFormat::Rgba8Unorm);
+        let art_texture = array_texture(device, "scene art atlas", options.art_page, 1, wgpu::TextureFormat::Rgba8Unorm);
         let art = ArtAtlas::new(art_texture, options.art_page, art_layers);
         let backdrop = Backdrop::new(device, format);
         let band_uniform = || {
@@ -824,6 +824,24 @@ impl Renderer {
         }
         self.gens[0] += 1;
         self.art.set(queue, &mut self.writes, id.0, name, width, height, rgba)
+    }
+
+    pub fn release_art(&mut self, ids: &[ArtId]) -> Vec<ArtId> {
+        if ids.is_empty() {
+            return Vec::new();
+        }
+        let held: std::collections::HashSet<u32> = self
+            .live_widgets()
+            .flat_map(|w| w.mirror.pool.iter().zip(&w.drawn).filter(|(r, drawn)| **drawn > 0 && r.kind == kind::ART).map(|(r, _)| r.color2))
+            .collect();
+        let released: Vec<ArtId> = ids.iter().copied().filter(|id| !held.contains(&id.0)).collect();
+        for id in &released {
+            self.art.release(id.0);
+        }
+        if !released.is_empty() {
+            self.gens[0] += 1;
+        }
+        released
     }
 
     pub fn art_name(&self, id: ArtId) -> Option<&str> {
@@ -1168,6 +1186,11 @@ impl Renderer {
                 }
             }
             self.glyph_dirty.clear();
+        }
+        if let Some(layers) = self.art.wanted_layers() {
+            let texture = array_texture(device, "scene art atlas", self.art.page, layers, wgpu::TextureFormat::Rgba8Unorm);
+            self.art.grown(queue, &mut self.writes, texture);
+            self.bind = None;
         }
         if self.art.dirty {
             if self.art_table.ensure(device, (self.art.table.len().max(1) * 32) as u64, self.limits.storage(32)) {

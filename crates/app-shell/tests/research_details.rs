@@ -234,8 +234,10 @@ fn research_specs_are_registered_and_slot_window_renders_modifiers_bonuses_grant
     assert_eq!(bench.windows.get(id).map(|held| held.data.clone()), Some(LoadState::Asked));
 
     bench.windows.loaded(id, Ok(Data::Slot(Box::new(full_slot_detail()), Box::new(Err(Missing::Refused("effects".into()))))));
-    assert_eq!(bench.windows.wanted_art(), vec![Arc::<str>::from("sprite/1/0/GFX_zz_optic_relay_medium")]);
+    assert!(bench.windows.wanted_art().is_empty(), "nothing is asked for before the window is drawn");
     bench.sync();
+    let tile = (bench.tokens.space.get(scene_style::SpaceRole::Xxxl) + bench.tokens.space.get(scene_style::SpaceRole::Lg)).round() as u32;
+    assert_eq!(bench.windows.wanted_art(), vec![(Arc::<str>::from("sprite/1/0/GFX_zz_optic_relay_medium"), [tile, tile])], "the drawn tile asks for its art at its device size");
     bench.renderer.prepare(bench.gpu.device(), bench.gpu.queue());
 
     let census = bench.windows.census();
@@ -373,8 +375,8 @@ fn doctrine_window_renders_steps_thresholds_and_shows_a_dash_where_mastery_is_mi
         ]),
     };
     bench.windows.loaded(id, Ok(Data::Doctrine(Box::new(full))));
-    assert_eq!(bench.windows.wanted_art(), vec![Arc::<str>::from("sprite/1/0/GFX_zz_sub_flank")]);
     bench.sync();
+    assert_eq!(bench.windows.wanted_art().into_iter().map(|(handle, _)| handle).collect::<Vec<_>>(), vec![Arc::<str>::from("sprite/1/0/GFX_zz_sub_flank")]);
 
     let access = bench.windows.access(&bench.details, 1.0);
     assert_eq!(access[0].title, "Flank Drill");

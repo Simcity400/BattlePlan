@@ -435,7 +435,7 @@ fn every_missing_state_the_reading_can_report_changes_the_scene_and_a_partial_on
     assert_eq!(known_fold.layout.fixed.legend.as_ref().and_then(|l| l.2.clone()), unsure_fold.layout.fixed.legend.as_ref().and_then(|l| l.2.clone()));
     struct Missing;
     impl ArtAtlas for Missing {
-        fn sprite(&self, _: &str) -> Option<scene_marks::ArtId> {
+        fn sprite(&self, _: &str, _: [u32; 2]) -> Option<scene_marks::ArtId> {
             None
         }
     }

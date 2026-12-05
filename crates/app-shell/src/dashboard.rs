@@ -631,13 +631,13 @@ impl Dashboard {
         }
     }
 
-    pub fn wanted_art(&self) -> Vec<std::sync::Arc<str>> {
-        let mut out: Vec<std::sync::Arc<str>> = Vec::new();
+    pub fn wanted_art(&self) -> Vec<(std::sync::Arc<str>, [u32; 2])> {
+        let mut out: Vec<(std::sync::Arc<str>, [u32; 2])> = Vec::new();
         for widget in self.widgets.iter().filter(|widget| !widget.hidden) {
             let Some((page, index)) = self.page_of(&widget.drawn) else { continue };
-            for handle in page.hosted(index).wants() {
-                if !out.contains(handle) {
-                    out.push(std::sync::Arc::clone(handle));
+            for want in page.hosted(index).wants() {
+                if !out.contains(want) {
+                    out.push(want.clone());
                 }
             }
         }
@@ -1180,13 +1180,13 @@ impl Export {
         self.page.exact_answer(question, reply)
     }
 
-    pub fn wanted_art(&self) -> Vec<Arc<str>> {
-        let mut out: Vec<Arc<str>> = Vec::new();
+    pub fn wanted_art(&self) -> Vec<(Arc<str>, [u32; 2])> {
+        let mut out: Vec<(Arc<str>, [u32; 2])> = Vec::new();
         for widget in &self.widgets {
             let Drawn::Engine(index) = widget.drawn else { continue };
-            for handle in self.page.hosted(index).wants() {
-                if !out.contains(handle) {
-                    out.push(Arc::clone(handle));
+            for want in self.page.hosted(index).wants() {
+                if !out.contains(want) {
+                    out.push(want.clone());
                 }
             }
         }
@@ -1240,7 +1240,7 @@ impl Export {
         let mut art = Vec::new();
         for widget in &self.widgets {
             let Drawn::Engine(index) = widget.drawn else { continue };
-            for handle in self.page.hosted(index).wants().iter().filter(|handle| cx.art.sprite(handle).is_none()) {
+            for (handle, _) in self.page.hosted(index).wants().iter().filter(|(handle, size)| cx.art.sprite(handle, *size).is_none()) {
                 art.push(readiness::Waiting { placement: PlacementKey(widget.key), on: Wait::Art(Arc::clone(handle)) });
             }
         }
