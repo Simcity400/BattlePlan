@@ -106,7 +106,7 @@ fn exiles_table(options: &Options, state: &State, population: &Population, _: &B
 pub static DEFAULT: View = View {
     kind: "governments-in-exile",
     view: "default",
-    title: "Exiled Governments",
+    title: "Governments In Exile",
     group: "Politics",
     label: "Table",
     family: Family::Table,

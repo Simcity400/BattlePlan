@@ -727,7 +727,7 @@ fn politics_power_spending_political_stored_bytes_and_version_pin() {
         &instance,
         &[4, 11],
         3,
-        "20100 bytes f7a85dec73bc8a03727afc85f9b9490cb3b0b47ec0a622c2ce0204e93135b141",
+        "19396 bytes c3ff0868a67850a8182c9510fdd31bf175b58903958e0c9fe99a1c4171dea8bb",
     );
 }
 
@@ -799,7 +799,7 @@ fn politics_power_spending_command_stored_bytes_and_version_pin() {
         &instance,
         &[4, 11],
         3,
-        "6340 bytes a833d92ab41ddce55a5e4054a53118b13cf1f42fb6c95f703bbb455d501d867b",
+        "5892 bytes 71c0f89061b80e811f9de00d4c4c955cb62de993de7bf9d130ed591cdc19e89b",
     );
 }
 

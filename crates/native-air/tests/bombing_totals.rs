@@ -244,5 +244,5 @@ fn bombing_totals_dataset_is_a_function_of_the_recording_and_pinned() {
     let reg = Registration::Chain(&bombing_totals::DATASET);
     let instance = BOMBING_TOTALS.instance(BOMBING_TOTALS.defaults());
     check_dataset(&campaign, reg, &instance, &[3, 7]).unwrap();
-    assert_pin(&campaign, reg, &instance, &[3, 7], 1, "6053 bytes 79fa3eecdaec82db05fd93b48ef42c15e6e50ac277c1bac63c1dd631d1bc80ef");
+    assert_pin(&campaign, reg, &instance, &[3, 7], 1, "5694 bytes ad52395ee52a8d48331fa38bf092241ff6db16699576acb6fd7774d2d6958dc8");
 }

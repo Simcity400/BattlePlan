@@ -61,7 +61,7 @@ pub static ARMY: Descriptor = Descriptor {
         ColumnSpec::new("strength", CellKind::Value, "Army strength (HP) counted for the country; the recording holds hundred-thousandths").label("Strength").unit("Strength").decimals(5),
         ColumnSpec::new("equipment", CellKind::Value, "The equipment the country's divisions hold, valued at IC: the items of each design times that design's recorded IC cost at the hour, summed; foreign, captured and licensed designs at their own cost; no stockpile and no divisions still training").label("Equipment Value").unit("IC").decimals(5),
         COMPOSITION,
-        ColumnSpec::new(PART, CellKind::Value, "One part of the measure the parts param names: line battalions or support companies of one unit group, labelled with the recorded content's group name and painted at its recorded content ordinal, or the equipment value of one equipment type, labelled through the recording's localisation").family(),
+        ColumnSpec::new(PART, CellKind::Value, "One part of the measure the parts param names: line battalions or support companies of one unit group, labelled with the recorded content's group name and painted at its recorded content ordinal, or the equipment value of one equipment type, labelled through the recording's localisation").family().words(part_words),
     ],
     cadence: Cadence::Hourly,
     content: true,
@@ -200,6 +200,10 @@ const NOT_HELD: &str = "The items a division holds of a design were not recorded
 const TOO_LARGE: &str = "The equipment value does not fit a number the table can show";
 const UNCLASSIFIED_KEY: &str = ":unclassified";
 const UNCLASSIFIED_LABEL: &str = "Unclassified Equipment";
+
+fn part_words(key: &str) -> Option<String> {
+    (key.strip_prefix(PART)? == UNCLASSIFIED_KEY).then(|| UNCLASSIFIED_LABEL.to_owned())
+}
 const TYPE_UNNAMED: &str = "Equipment type name unavailable";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

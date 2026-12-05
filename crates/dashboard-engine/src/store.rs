@@ -506,7 +506,7 @@ impl Store {
             (None, Some(i)) if pool.len() >= CURSORS => i,
             _ => {
                 let cache_key = dataset::cache_key(&self.recording, instance, self.chunks[chunk]);
-                let Some(cursor) = self.cache.open(&cache_key, self.chunks[chunk], StateCodec)? else { return Ok(None) };
+                let Some(cursor) = self.cache.open(&cache_key, self.chunks[chunk], StateCodec::of(instance.descriptor))? else { return Ok(None) };
                 let pool = self.cursors.entry(key.clone()).or_default();
                 pool.push(cursor);
                 pool.len() - 1
@@ -762,7 +762,7 @@ impl Store {
         let mut fine = span.last();
         let mut coarse = Some(span.last());
         let mut complete = true;
-        let chain = keys.chain.as_ref().map(|chain_key| match self.cache.open(chain_key, span, StateCodec) {
+        let chain = keys.chain.as_ref().map(|chain_key| match self.cache.open(chain_key, span, StateCodec::of(instance.descriptor)) {
             Ok(Some(cursor)) => {
                 let f = cursor.frontier();
                 fine = f.fine_through;

@@ -366,11 +366,11 @@ fn land_army_stored_bytes_and_version_pin() {
     check_dataset(&planned, registration, &owner, &[50, 120]).unwrap();
     check_dataset(&planned, registration, &host, &[50, 120]).unwrap();
     check_dataset(&planned, registration, &line, &[50, 120]).unwrap();
-    assert_pin(&planned, registration, &owner, &[50, 120], 12, "90759 bytes f1fe9b57a058c9e42c1be662cc3917420b4a92cd5839d4b7eb9ec0acdee7895e");
-    assert_pin(&planned, registration, &host, &[50, 120], 12, "74049 bytes 700a7b5cff931a5d7d9c9ff8a2248775b65f0ed58001cc2ce836d269a948f2fe");
-    assert_pin(&planned, registration, &line, &[50, 120], 12, "114717 bytes 8e9df1592cb15978a6ad490f959db82532f9e12fe4054d874dc1439ecbd92800");
-    assert_pin(&wide, registration, &owner, &[45], 12, "41085 bytes 6a4fa6cc254655c8499a0336f227ad7e1e732484fb5c07a3244848a9f33b0894");
-    assert_pin(&wide, registration, &host, &[45], 12, "39826 bytes 779db679018cc3511f779e22d90d998cef5af3b733d87544d8207dc25679c6b7");
+    assert_pin(&planned, registration, &owner, &[50, 120], 12, "88533 bytes fe10438222d22d80f287b707f6f643e5c25574f2b9547f512471659d9d08b827");
+    assert_pin(&planned, registration, &host, &[50, 120], 12, "72907 bytes f726b4776fb74dcc3ac76f53ea5ee63a71248aaf47d99beca5664db0cb4b0ce2");
+    assert_pin(&planned, registration, &line, &[50, 120], 12, "109713 bytes fae96737d3116bdfefef7cfee597a54f7d085ae5a6913fa9e910cb932a427b0e");
+    assert_pin(&wide, registration, &owner, &[45], 12, "40661 bytes 11679ff54d331b9b311c7b670c2804a23510d1238c7162d4327a92270202dc5a");
+    assert_pin(&wide, registration, &host, &[45], 12, "39402 bytes 436bf15e13989823d5d60cdfb32c42c26fb631cb2e8264dd1e769beca04e8ec4");
 }
 
 #[test]
@@ -380,8 +380,8 @@ fn world_factories_stored_bytes_and_version_pin() {
     let registration = Registration::Chain(&dataset::factories::DATASET);
     let instance = dataset::factories::FACTORIES.instance(dataset::factories::FACTORIES.defaults());
     check_dataset(&planned, registration, &instance, &[50, 120]).unwrap();
-    assert_pin(&planned, registration, &instance, &[50, 120], 13, "103439 bytes 6a0b89d1072e4c78c16e2efe8f9526e4fdcbe2568906c0c44e3d09d299a48cf8");
-    assert_pin(&wide, registration, &instance, &[45], 13, "210983 bytes 4082d0ad852cad7d8454c4e4d0255ec8858b08ee59c14d46e9d48461a878b1fd");
+    assert_pin(&planned, registration, &instance, &[50, 120], 13, "102059 bytes 724a912816ad2e1a179d16451c9d7f606249d9e1a8ad856cbf1d4203e307f2f2");
+    assert_pin(&wide, registration, &instance, &[45], 13, "209759 bytes ad5e5a8ed298eab6a9295bea398af59d3cce3e24f02859d9da6ded0518e469ca");
 }
 
 #[test]
@@ -391,8 +391,8 @@ fn world_countries_stored_bytes_and_version_pin() {
     let registration = Registration::Chain(&dataset::countries::DATASET);
     let instance = dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults());
     check_dataset(&planned, registration, &instance, &[50, 120]).unwrap();
-    assert_pin(&planned, registration, &instance, &[50, 120], 1, "12739 bytes 664103e54882ef03772c2b899aa01d84950b3ea6e7434d8a14236b75961cc00a");
-    assert_pin(&wide, registration, &instance, &[45], 1, "13421 bytes 2dad8ba1a7b1eb23a0ad24c887b5f037210c2238b973474ba702d40193fce0b3");
+    assert_pin(&planned, registration, &instance, &[50, 120], 1, "12718 bytes e1f56da2daf086c4f90705131e77855f7f54213cddd772a381b1516f7f6290ed");
+    assert_pin(&wide, registration, &instance, &[45], 1, "13361 bytes 5d70a872444374df5c9789d29e86db16151958d9950763696e1a69cb80511eb8");
 }
 
 fn alone(campaign: &Campaign, dataset: &'static Dataset, instance: &Instance) -> Vec<State> {
@@ -447,13 +447,13 @@ fn a_killed_job_resumes_over_a_committed_prefix() {
     let units = all_units();
     job_units(&cache, &campaign, &units, chunk, Some(chunk.first() + 20), 4).unwrap();
     for (_, instance) in instances() {
-        let cursor = cache.open(&key(&instance, chunk), chunk, StateCodec).unwrap().expect("the killed unit is stored");
+        let cursor = cache.open(&key(&instance, chunk), chunk, StateCodec::default()).unwrap().expect("the killed unit is stored");
         let through = cursor.frontier().fine_through;
         assert!(through >= chunk.first() + 4 && through < chunk.last(), "{instance}: the kill left a committed prefix to resume over, through {through}");
     }
     job_units(&cache, &campaign, &units, chunk, None, 4).unwrap();
     for ((dataset, instance), hour) in instances().into_iter().flat_map(|unit| campaign.hours().map(move |hour| (unit.clone(), hour))) {
-        let mut cursor = cache.open(&key(&instance, chunk), chunk, StateCodec).unwrap().unwrap();
+        let mut cursor = cache.open(&key(&instance, chunk), chunk, StateCodec::default()).unwrap().unwrap();
         cursor.seek(hour).unwrap();
         assert_eq!(**cursor.state().unwrap(), seeded(&campaign, dataset, &instance, hour), "{instance} hour {hour}");
     }

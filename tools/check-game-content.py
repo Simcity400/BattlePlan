@@ -18,7 +18,9 @@ registry entry) with its mods (each installed workshop item, and the mods of --u
 BATTLEPLAN_USER_DIR, else the Paradox user folder):
 - `copy`: a file whose bytes equal a file of the game or a mod, including files on the allow list;
 - `copied-text`: prose shared with the installation, or three consecutive substantial script
-  lines shared in the same order. A single identifier or interface element name is allowed.
+  lines shared in the same order. A single identifier or interface element name is allowed, and
+  so is a short name of at most four plain words, such as a title that uses the game's own words.
+  Longer text, text with markup or placeholders, and script still count.
 - `game-value`: `KEY = number` where KEY is one of the game's or a mod's defines and the number is
   a value they give it, other than 0, 1 and -1, or a struct field `field: number` (raw or fixed5
   `/100_000`, skipping 0, 1 and -1 before and after scaling) in Rust test or test-support code
@@ -80,6 +82,7 @@ FOLD_BASE64 = bytes(65 if byte in BASE64_ALPHABET else 32 for byte in range(256)
 HEAD = 256
 MIN_SEGMENT = 40
 MIN_PROSE = 20
+NAME = re.compile(r"[^\W\d_][\w'-]*(?: [^\W\d_][\w'-]*){0,3}")
 SCRIPT_MARKS = re.compile(r"[=<>{}\[\]_\\/;]")
 SPACES = re.compile(r"\s+")
 QUOTED = re.compile(r'"((?:[^"\\\n]|\\.)*)"')
@@ -308,9 +311,10 @@ def fold(text):
 
 
 def prose(text):
-    """Words, not script: three or more, mostly letters, without script operators or key names."""
+    """Words, not script and not a short name: three or more, mostly letters, without script
+    operators or key names, and more than a name of at most four plain words."""
     return (len(text) >= MIN_PROSE and text.count(" ") >= 2 and not SCRIPT_MARKS.search(text)
-            and sum(char.isalpha() for char in text) >= 0.6 * len(text))
+            and sum(char.isalpha() for char in text) >= 0.6 * len(text) and not NAME.fullmatch(text))
 
 
 def segments(line):

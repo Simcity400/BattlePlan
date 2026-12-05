@@ -650,7 +650,7 @@ fn a_unit_the_reader_finds_damaged_is_answered_as_damage_naming_its_hours_and_re
         State::new(table)
     };
     let write = |cache: &timeline::Cache| {
-        let mut writer = cache.writer(&key, chunk, || dataset::StateCodec, || Arc::new(State::default())).unwrap();
+        let mut writer = cache.writer(&key, chunk, || dataset::StateCodec::of(instance.descriptor), || Arc::new(State::default())).unwrap();
         for hour in chunk.first() + 1..chunk.first() + 24 {
             writer.append_hour(hour, Some(&Arc::new(named(hour)))).unwrap();
         }
@@ -1033,7 +1033,7 @@ fn write_unit(cache: &timeline::Cache, key: &timeline::CacheKey, chunk: timeline
         table.push(RowKey::from("AAA"), vec![Cell::Text(TextValue::from_option(Some(format!("hour {hour}").as_str()), Reason::new("no name").unwrap()))]).unwrap();
         State::new(table)
     };
-    let mut writer = cache.writer(key, chunk, || dataset::StateCodec, || Arc::new(State::default())).unwrap();
+    let mut writer = cache.writer(key, chunk, || dataset::StateCodec::default(), || Arc::new(State::default())).unwrap();
     for hour in chunk.first() + 1..chunk.first() + 24 {
         writer.append_hour(hour, Some(&Arc::new(named(hour)))).unwrap();
     }

@@ -58,7 +58,7 @@ fn a_named_country_baked_with_no_folders_shows_its_recorded_name() {
     let baked = bake::bake(&opened, &cache, &plan, &|_| {}, &std::sync::atomic::AtomicBool::new(false));
     assert!(matches!(baked.ended, bake::Ended::Complete), "{:?}", baked.ended);
     let chunk = dataset::chunks(opened.span)[0];
-    let mut cursor = cache.open(&dataset::cache_key(&opened.recording, &instance, chunk), chunk, dataset::StateCodec).unwrap().expect("the unit is stored");
+    let mut cursor = cache.open(&dataset::cache_key(&opened.recording, &instance, chunk), chunk, dataset::StateCodec::of(instance.descriptor)).unwrap().expect("the unit is stored");
     let mut cell = |hour: i32, key: &str, column: &str| {
         cursor.seek(hour).unwrap();
         let state = cursor.state().unwrap();
@@ -104,7 +104,7 @@ fn a_bake_under_other_joins_is_never_served_for_this_chain() {
     let manifest = |opened: &bake::Opened| dataset::published(&cache, &dataset::Manifest { recording: opened.recording.clone(), span: opened.span }).unwrap();
     let military = |recording: &dataset::Recording, hour: i32| {
         let chunk = dataset::chunks(through_second.span)[0];
-        let mut cursor = cache.open(&dataset::cache_key(recording, &instance, chunk), chunk, dataset::StateCodec).unwrap().expect("the unit is stored");
+        let mut cursor = cache.open(&dataset::cache_key(recording, &instance, chunk), chunk, dataset::StateCodec::of(instance.descriptor)).unwrap().expect("the unit is stored");
         cursor.seek(hour).unwrap();
         let state = cursor.state().unwrap();
         let row = state.table.position(&RowKey::from("ZZA#7")).unwrap();
@@ -338,7 +338,7 @@ fn a_baked_unit_is_stale_when_control_records_change() {
     let read_hour = |opened: &bake::Opened, hour: i32| {
         let chunk = dataset::chunks(opened.span)[0];
         let mut cursor = cache
-            .open(&dataset::cache_key(&opened.recording, &instance, chunk), chunk, dataset::StateCodec)
+            .open(&dataset::cache_key(&opened.recording, &instance, chunk), chunk, dataset::StateCodec::of(instance.descriptor))
             .unwrap()
             .expect("players.clock unit is stored");
         cursor.seek(hour).unwrap();

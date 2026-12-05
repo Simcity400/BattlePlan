@@ -140,7 +140,7 @@ fn exact(sourced: &bake_app::Sourced, cache: &timeline::Cache, args: &[String]) 
             equal += u32::from(found.is_empty());
             exceptions.extend(found);
             if let Some(at) = dataset::chunk_of(&chunks, hour)
-                && let Ok(Some(mut cursor)) = cache.open(&dataset::cache_key(&opened.recording, instance, chunks[at]), chunks[at], dataset::StateCodec)
+                && let Ok(Some(mut cursor)) = cache.open(&dataset::cache_key(&opened.recording, instance, chunks[at]), chunks[at], dataset::StateCodec::of(instance.descriptor))
                 && cursor.seek(hour).is_ok_and(|position| position.quality == timeline::Quality::Exact)
                 && let Some(baked) = cursor.state()
             {

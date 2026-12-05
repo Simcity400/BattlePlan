@@ -476,15 +476,15 @@ fn check_and_pin(dataset: &'static dataset::fold::Dataset, version: u32, digest:
 
 #[test]
 fn production_lines_stored_bytes_and_version_pin() {
-    check_and_pin(&lines::DATASET, 1, "10587 bytes 9eb1ec0eea3cb610cd5d8cc1f147502d55e92399fbfbdb0411746e85959017fd");
+    check_and_pin(&lines::DATASET, 1, "10735 bytes d9e0b5c0300b45782085d2f7dcaac5e720e485ba070cc65343ce709ea6902c3e");
 }
 
 #[test]
 fn production_designs_stored_bytes_and_version_pin() {
-    check_and_pin(&designs::DATASET, 1, "6155 bytes 29bd2b73083be07ad53a04a8184fed36025a381038d7b604760a02513d435f18");
+    check_and_pin(&designs::DATASET, 1, "5966 bytes 4ba7581e18bc442a0103846348815f9c1c472f51df043007eb4fe9a16089e5b9");
 }
 
 #[test]
 fn production_organisations_stored_bytes_and_version_pin() {
-    check_and_pin(&organisations::DATASET, 1, "7849 bytes f9c66b563b2b4a6f74bb9d64158c0889be76deab0567f4f716be72ab2ae2a49e");
+    check_and_pin(&organisations::DATASET, 1, "7449 bytes 6326d6ae51bcd54098590c69bc7d44ccea608f28529dbe36d741d03273d26fff");
 }
