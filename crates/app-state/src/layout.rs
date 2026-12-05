@@ -719,22 +719,33 @@ impl PagesDocument {
 }
 
 const RACE: &str = "race";
+const MIX: &str = "mix";
+const MIXED_BARS: &[&str] = &["army-size", "factories", "air-force-size", "navy-size", "nuclear-arsenal", "naval-losses"];
+
+impl PagesDocument {
+    fn at_one_moment(&mut self, shows_one: impl Fn(&ViewRef) -> bool) {
+        let placements = self.pages.iter_mut().flat_map(|page| &mut page.layouts).flat_map(|layout| &mut layout.placements);
+        for placement in placements.filter(|placement| shows_one(&placement.view)) {
+            placement.time = match placement.time {
+                TimeMode::Range { to, .. } => TimeMode::Pin(to),
+                TimeMode::Campaign => TimeMode::Follow,
+                time => time,
+            };
+        }
+    }
+}
 
 impl Document for PagesDocument {
     const NAME: &'static str = "pages and layouts";
-    const VERSION: u32 = 2;
+    const VERSION: u32 = 3;
     const OLDEST: u32 = 1;
 
     fn upgraded(mut self, from: u32) -> Self {
         if from < 2 {
-            let placements = self.pages.iter_mut().flat_map(|page| &mut page.layouts).flat_map(|layout| &mut layout.placements);
-            for placement in placements.filter(|placement| placement.view.view == RACE) {
-                placement.time = match placement.time {
-                    TimeMode::Range { to, .. } => TimeMode::Pin(to),
-                    TimeMode::Campaign => TimeMode::Follow,
-                    time => time,
-                };
-            }
+            self.at_one_moment(|view| view.view == RACE);
+        }
+        if from < 3 {
+            self.at_one_moment(|view| view.view == MIX && MIXED_BARS.contains(&view.kind.as_str()));
         }
         self
     }

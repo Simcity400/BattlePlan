@@ -104,10 +104,17 @@ pub static MIX: View = View {
     label: "Mix",
     family: Family::Bars,
     reads: &[Read { dataset: &AIR_FORCE_PARTS, params: PARAMS }],
-    options: crate::air_force::OPTIONS,
+    options: crate::air_force::MIX_OPTIONS,
     choose: None,
-    program: Program::Bars(|o| Bind { unit: Some(Arc::from(counted_by(o).unit)), ..views::common::countries(Bind::shares(PLANES.key, Parts::Prefix(PART.into())), o) }),
+    program: Program::Bars(mix),
 };
+
+pub const NO_PARTS: &str = "Manpower has no breakdown: it is recorded as one figure for the whole air force, not per aircraft type.";
+
+fn mix(o: &views::Options) -> Bind {
+    let nothing = (!crate::air_force::WITH_PARTS.contains(&o.choice(crate::air_force::MEASURE.name))).then(|| Arc::from(NO_PARTS));
+    Bind { nothing, unit: Some(Arc::from(counted_by(o).unit)), ..views::common::mixed(Bind::shares(PLANES.key, Parts::Prefix(PART.into())), o) }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Part {

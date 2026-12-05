@@ -2299,7 +2299,14 @@ fn army_size_and_factories_views_select_all_measures_modes_and_attribution() {
     let Program::Bars(mix_bind) = mix_view.program else { panic!("army-size/mix is Bars") };
     let mix_opts = mix_view.options(Vec::new()).unwrap();
     let mix_model = widget_bars::project(&mix_bind(&mix_opts), &army_state.table, 5).unwrap();
-    assert_eq!(cell_of(&mix_model, "KBB#5", widget_bars::col::WHOLE).measured(), Some(Fixed::integer(50_000)), "the mix follows the chosen measure, fielded manpower by default");
+    assert_eq!(cell_of(&mix_model, "KAA#3", widget_bars::col::WHOLE).measured(), Some(Fixed::integer(40)), "the mix follows the chosen measure, line battalions by default");
+    assert_eq!(mix_model.rows.rows()[0].key.as_str(), "KAA#3", "rows run by their total");
+    let counted = widget_bars::project(&mix_bind(&mix_view.options([("showAs".to_owned(), OptionValue::Choice(Arc::from("count"))), ("barLabels".to_owned(), OptionValue::Toggle(false))]).unwrap()), &army_state.table, 5).unwrap();
+    assert!(!mix_model.spec.0.counts && mix_model.spec.0.segment_labels, "a new mix shows shares with labels on its bars");
+    assert!(counted.spec.0.counts && !counted.spec.0.segment_labels, "Show As Count and Labels On Bars reach the bars");
+    let manpower = widget_bars::project(&mix_bind(&mix_view.options([("measure".to_owned(), OptionValue::Choice(Arc::from("manpower")))]).unwrap()), &army_state.table, 5).unwrap();
+    assert_eq!((manpower.rows.len(), manpower.spec.0.empty.as_deref()), (0, Some(crate::army_size::no_breakdown("Fielded Manpower").as_str())), "a measure without parts says so by name instead of drawing grey bars");
+    assert_eq!(crate::unoffered(mix_view, "manpower"), Some(crate::NO_PARTS));
     let support_mix = widget_bars::project(&mix_bind(&mix_view.options([("measure".to_owned(), OptionValue::Choice(Arc::from("support")))]).unwrap()), &army_state.table, 5).unwrap();
     assert_eq!(cell_of(&support_mix, "KAA#3", widget_bars::col::WHOLE).measured(), Some(Fixed::integer(9)), "and counts support companies when they are chosen");
     let mix_action_col = mix_model.rows.column(widget_bars::col::ACTION).unwrap();
