@@ -149,5 +149,5 @@ fn economy_lend_lease_stored_bytes_and_version_pin() {
     let registration = Registration::Chain(&DATASET);
     let instance = LEND_LEASE.instance(LEND_LEASE.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[8, 17]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[8, 17], 1, "11803 bytes bd4dd352650c9889725b095a942672041f97a0aeebe315b915116a7087cf2330");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[8, 17], 1, "12563 bytes 501dd6b302f53b16c9afb6afea4f6b2e96700ac01ff16bb694dd9387c69b20c2");
 }

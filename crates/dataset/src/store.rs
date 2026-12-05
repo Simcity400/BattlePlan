@@ -63,7 +63,7 @@ impl Recording {
     }
 }
 
-pub const BAKE_EPOCH: u32 = 4;
+pub const BAKE_EPOCH: u32 = 5;
 
 const IDENTITY_DOMAIN: &[u8] = b"battleplan-recording-revision/v3";
 
@@ -216,7 +216,7 @@ pub fn frontier(cache: &timeline::Cache, recording: &Recording, registration: cr
     let keys = unit_keys(recording, registration, instance, chunk);
     let mut out = timeline::Frontier { fine_through: chunk.last(), coarse_through: Some(chunk.last()) };
     if let Some(key) = &keys.chain {
-        let Some(cursor) = cache.open(key, chunk, crate::StateCodec)? else { return Ok(None) };
+        let Some(cursor) = cache.open(key, chunk, crate::StateCodec::of(instance.descriptor))? else { return Ok(None) };
         out = cursor.frontier();
     }
     if !keys.streams.is_empty() {

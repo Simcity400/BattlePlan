@@ -47,8 +47,12 @@ pub fn part(attribution: u8, kind: u8) -> u32 {
 
 pub const LOST_COL: ColumnSpec = ColumnSpec::new("lost", CellKind::Value, "Ships and convoys the country lost in the selected period").label("Lost").unit("Ships and Convoys");
 pub const SUNK_COL: ColumnSpec = ColumnSpec::new("sunk", CellKind::Value, "Enemy ships and convoys the country sank in the selected period").label("Sunk By").unit("Ships and Convoys");
-pub const LOST_PARTS: ColumnSpec = ColumnSpec::new("lost:", CellKind::Value, "The country's losses of one kind, lost:ships or lost:convoys, in the selected period").family();
-pub const SUNK_PARTS: ColumnSpec = ColumnSpec::new("sunk:", CellKind::Value, "Enemy losses of one kind the country inflicted, sunk:ships or sunk:convoys, in the selected period").family();
+pub const LOST_PARTS: ColumnSpec = ColumnSpec::new("lost:", CellKind::Value, "The country's losses of one kind, lost:ships or lost:convoys, in the selected period").family().words(part_words);
+pub const SUNK_PARTS: ColumnSpec = ColumnSpec::new("sunk:", CellKind::Value, "Enemy losses of one kind the country inflicted, sunk:ships or sunk:convoys, in the selected period").family().words(part_words);
+
+fn part_words(key: &str) -> Option<String> {
+    COLUMN_KEYS.iter().find(|(column, _)| *column == key).map(|(_, label)| (*label).to_owned())
+}
 
 pub static LOSSES: Descriptor = Descriptor {
     name: "naval.losses",

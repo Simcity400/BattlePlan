@@ -188,7 +188,7 @@ fn game_scores_are_keyed_by_the_holder_slot_a_function_of_the_recording_and_pinn
     let registration = Registration::Chain(&crate::game_scores::DATASET);
     rekeyed_by_holder_slot(registration);
     assert_ne!(stored(registration, Variant { stray: false, ..ORDINARY }), stored(registration, ORDINARY), "a score whose id no slot holds is counted as not placed, so the table can say its ranking is incomplete");
-    pinned(registration, 1, "28926 bytes c8181043d623e79a8ae8b2acfa17b3db831dd69f1cf57323006ea7a0bf4467fa");
+    pinned(registration, 1, "28436 bytes 00ea75ede8d6882455de8f5e537b5d0b5ff70f2068f56e428d4aaae1cf27c677");
 }
 
 fn not_recorded(cell: &Cell) -> Option<String> {
@@ -549,7 +549,7 @@ fn territory_share_is_the_world_whole_and_each_countrys_part_a_function_of_the_r
     let recorded = &blind[&fixed.stretches[0].1];
     assert!(recorded.missing.as_deref().is_some_and(|why| why.starts_with("Territory totals are not known at this hour")), "missing TerritoryTotals refuses the hour by name: {:?}", recorded.missing);
     rekeyed_by_holder_slot(registration);
-    pinned(registration, 1, "12046 bytes ac332351113d12b21329dac4f94a6328ca8c4d19b1c7053dbae6fa238384a323");
+    pinned(registration, 1, "12864 bytes 5a9c8e0ce0dc51302501e6d266876ffb3b08f137e6cf56c56963057bd77b928d");
 }
 
 fn share_state(rows: &[(Option<&str>, &str, Option<i64>)]) -> State {
@@ -856,7 +856,7 @@ fn air_force_parts_groups_variants_by_archetype_checks_reconciliation_and_is_pin
     assert_eq!(rekeyed, bake::testing::stored_digest(&ordinary, registration, &instance, &[33, 70]), "air.force-parts is keyed by holder slot");
     bake::testing::check_dataset(&ordinary, registration, &instance, &[33, 70]).unwrap();
     bake::testing::check_dataset(&fixed, registration, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, registration, &instance, &[33, 70], 4, "28275 bytes cd56944f710d96c1ac6ff57a9ef6ac50ecf36d969af727f8f2db8a83684520ba");
+    bake::testing::assert_pin(&ordinary, registration, &instance, &[33, 70], 4, "27377 bytes 4e285bcae243f15bb89fb08c2c81a0da76bf4b446aa21a39b2f5049de1c01895");
 }
 
 #[test]
@@ -1236,7 +1236,7 @@ fn navy_classes_names_ship_classes_checks_reconciliation_and_is_pinned() {
     assert_eq!(rekeyed, bake::testing::stored_digest(&ordinary, registration, &instance, &[33, 70]), "naval.navy-classes is keyed by holder slot");
     bake::testing::check_dataset(&ordinary, registration, &instance, &[33, 70]).unwrap();
     bake::testing::check_dataset(&fixed, registration, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, registration, &instance, &[33, 70], 4, "15966 bytes d5033053005c529f6ab6c5883aaded0dd8f14bdfa96a198b4d616ec90b7f12cb");
+    bake::testing::assert_pin(&ordinary, registration, &instance, &[33, 70], 4, "15354 bytes f20c59f77a75d28febd426fab49826136eb0a978ca47d5be75b5bb45e5a41a3a");
 }
 
 #[test]
@@ -1367,7 +1367,7 @@ fn nuclear_types_groups_by_ordinal_keys_by_holder_slot_and_is_pinned() {
     assert_ne!(no_stray, base, "a stray country id changes Population.unplaced");
     bake::testing::check_dataset(&ordinary, registration, &instance, &[33, 70]).unwrap();
     bake::testing::check_dataset(&fixed, registration, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, registration, &instance, &[33, 70], 1, "12310 bytes f44420a0df5c0384b0ab0bf710e06a4717aa03717299e17a229200241224c4fa");
+    bake::testing::assert_pin(&ordinary, registration, &instance, &[33, 70], 1, "11848 bytes 1aa5956e88cd53fa982ade5775dfe21bd07115a9e21dd4e47f95ae26094f9f50");
 }
 
 #[test]

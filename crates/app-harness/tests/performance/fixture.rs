@@ -461,7 +461,7 @@ fn write_chain_unit(cache: &Cache, recording: &Recording, instance: &Instance, c
         }
     };
     let initial = Arc::new(state_at(chunk.first()));
-    let mut writer = cache.writer(&key, chunk, || StateCodec, || Arc::clone(&initial)).expect("open chain writer");
+    let mut writer = cache.writer(&key, chunk, || StateCodec::of(descriptor), || Arc::clone(&initial)).expect("open chain writer");
     let mut current = initial;
     for hour in (chunk.first() + 1)..=chunk.last() {
         let changed = match descriptor.name {

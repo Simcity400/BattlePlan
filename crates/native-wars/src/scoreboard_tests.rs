@@ -148,7 +148,7 @@ fn the_scoreboard_is_keyed_by_slot_a_function_of_the_recording_and_pinned() {
     let ordinary = campaign(ORDINARY);
     bake::testing::check_dataset(&ordinary, registration, &instance, &CUTS).unwrap();
     bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, registration, &instance, &CUTS, 2, "18926 bytes ca47f6f48172403f26aaf4846092e8a33576b3a3ac8a42b06494b699be599df6");
+    bake::testing::assert_pin(&ordinary, registration, &instance, &CUTS, 2, "18944 bytes ade7af3bfcf87dbf926b5ab0d7ac2e4c4f93408ddbc8f42744b9d9f7fd769f74");
 }
 
 fn figure(model: &widget_table::TableModel, row: &str, column: &str) -> Option<Value> {

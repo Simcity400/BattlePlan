@@ -895,6 +895,6 @@ mod tests {
         let reg = Registration::Chain(&DATASET);
         let instance = CONVOYS.instance(CONVOYS.defaults());
         bake::testing::check_dataset(&campaign, reg, &instance, &[24, 48]).unwrap();
-        bake::testing::assert_pin(&campaign, reg, &instance, &[24, 48], 1, "3615 bytes 367e508fe853bebd6e49ac804431e5955acb1554642dd95a07ec8cdd8650e3d1");
+        bake::testing::assert_pin(&campaign, reg, &instance, &[24, 48], 1, "3483 bytes f68876198d7970c0d25f27d887088b593c40206f6d2d21da9b6b20c83540e8c8");
     }
 }

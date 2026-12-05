@@ -47,7 +47,8 @@ pub static AIR_FORCE_PARTS: Descriptor = Descriptor {
         COMPOSITION,
         ColumnSpec::new(PART, CellKind::Value, "Aircraft of one equipment archetype, their IC value, or air wings whose recorded composition is of one archetype (a wing of several archetypes is a Mixed types part), labelled from the recording's own localisation; unidentified aircraft, unresolved variants and unresolved wing compositions remain separate; columns are ordered by the recording's sub-unit content order; manpower has no parts")
             .unit("Aircraft")
-            .family(),
+            .family()
+            .words(part_words),
     ],
     cadence: Cadence::Hourly,
     content: true,
@@ -130,6 +131,18 @@ pub(crate) const UNIDENTIFIED_KEY: &str = ":not-identified";
 pub(crate) const UNIDENTIFIED_LABEL: &str = "Other / not identified";
 pub(crate) const MIXED_KEY: &str = ":mixed/";
 pub(crate) const MIXED_LABEL: &str = "Mixed types: ";
+
+fn part_words(key: &str) -> Option<String> {
+    let part = key.strip_prefix(PART)?;
+    let words = if part == UNIDENTIFIED_KEY {
+        UNIDENTIFIED_LABEL
+    } else if part.starts_with(":variant/") || part.starts_with(":composition/") {
+        UNAVAILABLE
+    } else {
+        return None;
+    };
+    Some(words.to_owned())
+}
 pub const MANPOWER_FIGHTS_FOR: &str = "Air force manpower is recorded for the country whose roster holds the wings, not for the country they fight for";
 pub const MANPOWER_PARTS: &str = "Air force manpower is recorded per country, not per aircraft type, so it has no parts";
 const NO_MANPOWER_ROW: &str = "CountryDeployedManpower holds no row for this country at this hour";

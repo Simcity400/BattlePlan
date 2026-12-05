@@ -72,7 +72,7 @@ fn job(cache: &Cache, campaign: &Campaign, units: &[(Registration, Instance)], c
         for &unit in here {
             let (registration, instance) = &units[unit];
             if registration.chain() {
-                let mut lane = Lane::new(key(instance, *chunk));
+                let mut lane = Lane::new(key(instance, *chunk), StateCodec::of(instance.descriptor));
                 lane.fold = Some(unit);
                 lane.commit = commit;
                 lanes.push(lane);
@@ -145,7 +145,7 @@ pub fn check(campaign: &Campaign, units: &[(Registration, Instance)], carrying: 
             Registration::Chain(dataset) => {
                 let states = hourly(campaign, dataset, instance);
                 for &chunk in &chunks {
-                    let mut cursor = cache.open(&key(instance, chunk), chunk, StateCodec).unwrap().ok_or_else(|| format!("{instance} {}..{} is not stored", chunk.first(), chunk.last()))?;
+                    let mut cursor = cache.open(&key(instance, chunk), chunk, StateCodec::of(instance.descriptor)).unwrap().ok_or_else(|| format!("{instance} {}..{} is not stored", chunk.first(), chunk.last()))?;
                     cursor.verify_chain().map_err(|why| format!("{instance} {}..{}: the stored chain does not check: {why}", chunk.first(), chunk.last()))?;
                     for hour in chunk.first()..=chunk.last() {
                         cursor.seek(hour).unwrap();

@@ -81,12 +81,12 @@ enum Stored {
     Held(Box<Cursor<StateCodec>>),
 }
 
-fn stored(cache: &Cache, key: &timeline::CacheKey, chunk: Span) -> io::Result<Stored> {
-    stored_at(&cache.path(key), key, chunk)
+fn stored(cache: &Cache, key: &timeline::CacheKey, chunk: Span, codec: StateCodec) -> io::Result<Stored> {
+    stored_at(&cache.path(key), key, chunk, codec)
 }
 
-fn stored_at(path: &std::path::Path, key: &timeline::CacheKey, chunk: Span) -> io::Result<Stored> {
-    match Cursor::open(path, key, chunk, StateCodec) {
+fn stored_at(path: &std::path::Path, key: &timeline::CacheKey, chunk: Span, codec: StateCodec) -> io::Result<Stored> {
+    match Cursor::open(path, key, chunk, codec) {
         Ok(cursor) => Ok(Stored::Held(Box::new(cursor))),
         Err(timeline::Error::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(Stored::Absent),
         Err(timeline::Error::InUse) => Ok(Stored::Absent),
@@ -101,8 +101,8 @@ fn other_path(other: &ReadOnly, key: &timeline::CacheKey) -> std::path::PathBuf 
     other.root.join("timelines").join(format!("v{}", timeline::FORMAT_VERSION)).join(key.recording_dir()).join(key.file_name())
 }
 
-fn held(cache: &Cache, key: &timeline::CacheKey, chunk: Span, out: &mut Verified) -> io::Result<Option<Cursor<StateCodec>>> {
-    Ok(match stored(cache, key, chunk)? {
+fn held(cache: &Cache, key: &timeline::CacheKey, chunk: Span, codec: StateCodec, out: &mut Verified) -> io::Result<Option<Cursor<StateCodec>>> {
+    Ok(match stored(cache, key, chunk, codec)? {
         Stored::Held(cursor) => Some(*cursor),
         Stored::Absent => {
             out.not_exact += 1;
@@ -333,7 +333,7 @@ pub(crate) fn verify_with(recording: &Recording, span: Span, cache: &Cache, inst
             return Ok(out);
         }
         let key = dataset::cache_key(recording, instance, chunk);
-        let Some(mut cursor) = held(cache, &key, chunk, &mut out)? else { continue };
+        let Some(mut cursor) = held(cache, &key, chunk, StateCodec::of(instance.descriptor), &mut out)? else { continue };
         if let Err(why) = cursor.verify_chain() {
             out.first_difference.get_or_insert((chunk.first(), format!("the stored chain does not check: {why}")));
             continue;
@@ -385,7 +385,7 @@ pub fn sampled(recording: &Recording, span: Span, cache: &Cache, instance: &Inst
         }
         let Some(at) = dataset::chunk_of(&chunks, hour) else { continue };
         let key = dataset::cache_key(recording, instance, chunks[at]);
-        let Some(mut cursor) = held(cache, &key, chunks[at], &mut out)? else { continue };
+        let Some(mut cursor) = held(cache, &key, chunks[at], StateCodec::of(instance.descriptor), &mut out)? else { continue };
         let position = cursor.seek(hour).map_err(|e| io::Error::other(e.to_string()))?;
         if position.quality != Quality::Exact {
             out.not_exact += 1;
@@ -447,8 +447,8 @@ pub(crate) fn compare_chains(recording: &Recording, span: Span, cache: &Cache, o
             out.stopped = true;
             return Ok(out);
         }
-        let a = held(cache, &key, chunk, &mut out)?;
-        let b = match stored_at(&other_path(other, &key), &key, chunk)? {
+        let a = held(cache, &key, chunk, StateCodec::of(instance.descriptor), &mut out)?;
+        let b = match stored_at(&other_path(other, &key), &key, chunk, StateCodec::of(instance.descriptor))? {
             Stored::Held(cursor) => Some(*cursor),
             Stored::Absent => {
                 out.not_exact += 1;
@@ -496,8 +496,8 @@ pub fn other_cache_root(path: &std::path::Path) -> ReadOnly {
     ReadOnly { root: path.to_path_buf() }
 }
 
-pub fn read_only(other: &ReadOnly, key: &timeline::CacheKey, span: timeline::Span) -> io::Result<Option<timeline::Cursor<StateCodec>>> {
-    Ok(match stored_at(&other_path(other, key), key, span)? {
+pub fn read_only(other: &ReadOnly, key: &timeline::CacheKey, span: timeline::Span, codec: StateCodec) -> io::Result<Option<timeline::Cursor<StateCodec>>> {
+    Ok(match stored_at(&other_path(other, key), key, span, codec)? {
         Stored::Held(cursor) => Some(*cursor),
         Stored::Absent | Stored::Damaged(_) => None,
     })

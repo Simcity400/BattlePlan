@@ -161,7 +161,7 @@ fn fuel_by_branch_over_time_draws_one_countrys_received_share_per_branch() {
 #[test]
 fn fuel_datasets_stored_bytes_and_version_pins() {
     let campaign = campaign();
-    let pins: [(Registration, &str); 2] = [(Registration::Stream(&fuel_branches::DATASET), "3883 bytes f66d2546a4474e0ef32526c88da772689328e958f62b17f1f878a3910da0bb89"), (Registration::Chain(&fuel_consumers::DATASET), "3896 bytes 039789409c265d85c36e6e94385f5ca2d6388a48e699e280dea44e5612d3496d")];
+    let pins: [(Registration, &str); 2] = [(Registration::Stream(&fuel_branches::DATASET), "3883 bytes f66d2546a4474e0ef32526c88da772689328e958f62b17f1f878a3910da0bb89"), (Registration::Chain(&fuel_consumers::DATASET), "4069 bytes 9e50fc72ff99f1affd15029efdda7db6669ffb856f8098cba6b83118334ea51f")];
     for (registration, _) in pins {
         let descriptor = registration.descriptor();
         let instance = descriptor.instance(descriptor.defaults());

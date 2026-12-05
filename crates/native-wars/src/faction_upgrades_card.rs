@@ -321,7 +321,7 @@ mod tests {
         bake::carried::check_dataset(&camp, registration, &instance, &CUTS).unwrap();
         bake::shapes::property(&camp, registration, &instance, 16).unwrap();
         bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
-        bake::testing::assert_pin(&camp, registration, &instance, &CUTS, 1, "6387 bytes 6687a45bd9e7c0230ca797953b2e4fc8d543a9c11d8243bffb2d093865ddc62d");
+        bake::testing::assert_pin(&camp, registration, &instance, &CUTS, 1, "6794 bytes 493fd7da469050a5d989725c650816ff22cb6c87d4d3286c7ba7a5646c3e7646");
     }
 
     #[test]

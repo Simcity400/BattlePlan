@@ -56,7 +56,7 @@ fn drive_gapped(recording: &Recording, dataset: &'static Dataset, facts: &Facts,
         let changed = fold.take(&mut bytes);
         visits.push(fold::VISITS.with(std::cell::Cell::get) - start);
         if changed {
-            timeline::Codec::apply_delta(&mut StateCodec, &mut held, &bytes).unwrap();
+            timeline::Codec::apply_delta(&mut StateCodec::default(), &mut held, &bytes).unwrap();
         }
         assert_eq!(*held, *fold.shown(), "hour {hour}: the fold's own deltas rebuild what it shows");
         out.push(fold.shown().clone());
@@ -350,7 +350,7 @@ fn the_dataset_codec_reaches_every_state_alike_by_any_route() {
         rows.push((100 + u32::try_from(step).unwrap(), step));
         states.push(Arc::new(table(&rows)));
     }
-    timeline::check_routes(&mut StateCodec, &states).unwrap();
+    timeline::check_routes(&mut StateCodec::default(), &states).unwrap();
 }
 
 #[test]
@@ -485,12 +485,12 @@ fn a_damaged_cell_delta_changes_nothing() {
     let base = Arc::new(table(&[(1, 10), (2, 20), (3, 30)]));
     let next = Arc::new(table(&[(1, 11), (2, 20), (3, 33)]));
     let mut bytes = Vec::new();
-    timeline::Codec::encode_delta(&mut StateCodec, &base, &next, &mut bytes);
+    timeline::Codec::encode_delta(&mut StateCodec::default(), &base, &next, &mut bytes);
     let mut held = Arc::clone(&base);
-    timeline::Codec::apply_delta(&mut StateCodec, &mut held, &bytes).unwrap();
+    timeline::Codec::apply_delta(&mut StateCodec::default(), &mut held, &bytes).unwrap();
     assert_eq!(held, next);
     let mut held = Arc::clone(&base);
-    assert!(timeline::Codec::apply_delta(&mut StateCodec, &mut held, &bytes[..bytes.len() - 1]).is_err(), "a cut delta is refused");
+    assert!(timeline::Codec::apply_delta(&mut StateCodec::default(), &mut held, &bytes[..bytes.len() - 1]).is_err(), "a cut delta is refused");
     assert_eq!(held, base, "and changes nothing");
 }
 
@@ -504,17 +504,17 @@ fn a_role_painted_state_stores_each_role_by_name_and_keeps_a_role_it_does_not_kn
     table.push(RowKey::new("BBB"), vec![Cell::Paint(unknown), known(4)]).unwrap();
     let base = Arc::new(State::new(table));
     let mut full = Vec::new();
-    timeline::Codec::encode_full(&mut StateCodec, &base, &mut full);
+    timeline::Codec::encode_full(&mut StateCodec::default(), &base, &mut full);
     for name in [scene_style::ColourRole::Missing.name(), "a-role-from-a-newer-design"] {
         assert!(full.windows(name.len()).any(|at| at == name.as_bytes()), "{name} is stored by its name");
     }
-    assert_eq!(timeline::Codec::decode_full(&mut StateCodec, &full).unwrap(), base, "the unit decodes whole, the unknown role with it");
+    assert_eq!(timeline::Codec::decode_full(&mut StateCodec::default(), &full).unwrap(), base, "the unit decodes whole, the unknown role with it");
     let mut next = (*base).clone();
     next.table.set(0, 0, Cell::Paint(unknown));
     next.table.set(1, 0, Cell::Paint(missing));
     let next = Arc::new(next);
     let mut delta = Vec::new();
-    timeline::Codec::encode_delta(&mut StateCodec, &base, &next, &mut delta);
+    timeline::Codec::encode_delta(&mut StateCodec::default(), &base, &next, &mut delta);
     assert_eq!(applied(&base, &delta), *next);
 }
 
@@ -530,7 +530,7 @@ fn shown_rows(ids: &[u32]) -> crate::Shown<u32> {
 
 fn applied(before: &State, bytes: &[u8]) -> State {
     let mut held = Arc::new(before.clone());
-    timeline::Codec::apply_delta(&mut StateCodec, &mut held, bytes).unwrap();
+    timeline::Codec::apply_delta(&mut StateCodec::default(), &mut held, bytes).unwrap();
     (*held).clone()
 }
 
@@ -764,12 +764,12 @@ fn a_rejected_cell_delta_preserves_its_missing_reason_and_population() {
     next.population = crate::rows::Population { unplaced: 2, ..crate::rows::Population::default() };
     let (base, next) = (Arc::new(base), Arc::new(next));
     let mut bytes = Vec::new();
-    timeline::Codec::encode_delta(&mut StateCodec, &base, &next, &mut bytes);
+    timeline::Codec::encode_delta(&mut StateCodec::default(), &base, &next, &mut bytes);
     let mut held = Arc::clone(&base);
-    timeline::Codec::apply_delta(&mut StateCodec, &mut held, &bytes).unwrap();
+    timeline::Codec::apply_delta(&mut StateCodec::default(), &mut held, &bytes).unwrap();
     assert_eq!(held, next, "the whole delta applies");
     let mut held = Arc::clone(&base);
-    assert!(timeline::Codec::apply_delta(&mut StateCodec, &mut held, &bytes[..bytes.len() - 1]).is_err(), "a delta cut in its last cell is refused");
+    assert!(timeline::Codec::apply_delta(&mut StateCodec::default(), &mut held, &bytes[..bytes.len() - 1]).is_err(), "a delta cut in its last cell is refused");
     assert_eq!(held, base, "and leaves the reason, the population and the cells as they were");
 }
 

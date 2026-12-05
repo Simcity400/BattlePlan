@@ -215,5 +215,5 @@ fn missions_dataset_is_a_function_of_the_recording_and_pinned() {
     let reg = Registration::Chain(&missions::DATASET);
     let instance = MISSIONS.instance(MISSIONS.defaults());
     check_dataset(&campaign, reg, &instance, &[3, 6]).unwrap();
-    assert_pin(&campaign, reg, &instance, &[3, 6], 2, "4187 bytes 780fcf2dae1b027e42e772f5b999d1dc20b4b7646bf0fbea9151a47ae1d0d2f3");
+    assert_pin(&campaign, reg, &instance, &[3, 6], 2, "2873 bytes 753cff63104de97b40d6ba662a99edb907ac5891f87f1ed0b76563b8467b4e6f");
 }

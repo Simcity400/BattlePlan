@@ -273,7 +273,7 @@ fn territory_regions_stored_bytes_and_version_pin() {
     let reg_ds = Registration::Chain(&territory_breakdown::DATASET);
     let inst = territory_breakdown::TERRITORY_REGIONS.instance(territory_breakdown::TERRITORY_REGIONS.defaults());
     bake::testing::check_dataset(&campaign, reg_ds, &inst, &[2, 6]).unwrap();
-    bake::testing::assert_pin(&campaign, reg_ds, &inst, &[2, 6], 1, "4878 bytes 58ee834b17ad190614352f41341793fe4294dd19b13605d6d3afd0da1e575c0c");
+    bake::testing::assert_pin(&campaign, reg_ds, &inst, &[2, 6], 1, "4548 bytes 6acc3b0981c00623d3f9ef65f261d213d0a2bd6c79321948ea49653922c8080d");
 }
 
 fn measure_breakdown_campaign() -> Campaign {

@@ -43,7 +43,12 @@ pub const CAUSE_COL: ColumnSpec = ColumnSpec::new(
 )
 .unit("Aircraft")
 .decimals(5)
-.family();
+.family()
+.words(cause_words);
+
+fn cause_words(key: &str) -> Option<String> {
+    key.strip_prefix(CAUSE_PREFIX)?.parse().ok().map(crate::choices::cause_label)
+}
 
 pub const REGIONS_PARAM: ParamSpec = ParamSpec {
     name: "regions",

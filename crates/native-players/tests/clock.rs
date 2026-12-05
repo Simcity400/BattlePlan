@@ -248,7 +248,7 @@ fn players_clock_pin_v1() {
         &inst,
         &[3, 6],
         2,
-        "3057 bytes 44551bef0dd343dc448db9b22ff44f76734a4dac949cf64a15b44a82fad77528",
+        "2833 bytes 0795a362c6e30602d6cc409a1f50805481a5d12c637650f105d749597b7f5712",
     );
 }
 
