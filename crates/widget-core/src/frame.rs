@@ -541,6 +541,7 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
     let root = Key::of(("frame", "region"));
     out.b.node(Node::new(root, Role::Region, panel).name(content.title.clone()));
     out.set_root(root);
+    out.b.rect(Key::of(("frame", "header", "rule")), Rect::new(0.0, f.header_height - cx.hairline(), l.width, f.header_height), &RectStyle::fill(cx.ink(f.header_rule)));
     let header = (0.0, f.header_height);
     let chip_radius = cx.radius(RadiusRole::Chip);
     let node_of = |control: FrameControl| Key::of(("hit", crate::out::Target::<T>::Frame(control)));
