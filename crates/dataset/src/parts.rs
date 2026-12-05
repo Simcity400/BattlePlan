@@ -11,6 +11,26 @@ pub const PAINT: ColumnSpec = ColumnSpec::new("paint", CellKind::Paint, "The par
 pub const ART: ColumnSpec = ColumnSpec::new("art", CellKind::Art, "The part's art, when the recording names one");
 pub const VALUE: &str = "value";
 
+pub const SERIES_FROM: u32 = 1 << 31;
+pub const UNSPLIT: u32 = SERIES_FROM;
+pub const UNSPLIT_NAME: &str = "Parts";
+pub const SHARED_ID: &str = "Two parts share one series key at this hour, so neither can be told apart";
+
+pub const fn is_series_part(part: u32) -> bool {
+    part >= SERIES_FROM
+}
+
+pub fn series_id(key: &str) -> u32 {
+    let mut hash: u32 = 0x811C_9DC5;
+    for &byte in key.as_bytes() {
+        hash = (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193);
+    }
+    match SERIES_FROM | (hash & (SERIES_FROM - 1)) {
+        UNSPLIT => UNSPLIT + 1,
+        id => id,
+    }
+}
+
 pub const fn columns(value: ColumnSpec) -> [ColumnSpec; 8] {
     [OWNER, PART, PARENT, NAME, PAINT, ART, value, COMPOSITION]
 }

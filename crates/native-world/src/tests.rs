@@ -351,7 +351,6 @@ fn labels() -> Arc<State> {
 }
 
 const LINE_VIEWS: &[(&View, Option<&View>, u8)] = &[
-    (&crate::lines::AIR_FORCE_LINES, None, 0),
     (&crate::lines::NAVY_LINES, Some(&crate::navy::RACE), crate::navy::DECIMALS),
     (&crate::lines::NUCLEAR_LINES, None, 0),
     (&crate::lines::TERRITORY_LINES, Some(&crate::territory::RACE), 0),
@@ -857,7 +856,7 @@ fn air_force_parts_groups_variants_by_archetype_checks_reconciliation_and_is_pin
     assert_eq!(rekeyed, bake::testing::stored_digest(&ordinary, registration, &instance, &[33, 70]), "air.force-parts is keyed by holder slot");
     bake::testing::check_dataset(&ordinary, registration, &instance, &[33, 70]).unwrap();
     bake::testing::check_dataset(&fixed, registration, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, registration, &instance, &[33, 70], 3, "21753 bytes 22cb1477a44825efb806d8ad4dfe2130b1db77679868f34676505c526a6e3eea");
+    bake::testing::assert_pin(&ordinary, registration, &instance, &[33, 70], 4, "28275 bytes cd56944f710d96c1ac6ff57a9ef6ac50ecf36d969af727f8f2db8a83684520ba");
 }
 
 #[test]
@@ -994,6 +993,80 @@ fn air_force_size_views_pass_the_chosen_count_and_the_race_splits_bars_by_aircra
     let unsplit = chosen(race, false);
     let model = widget_bars::project_population(&bind(&unsplit), &at10.table, &widget_bars::Population::default(), 10).unwrap();
     assert!(model.rows.columns().iter().all(|c| &*c.label != "Skyblade"), "the race binds only its total unless split");
+    let manpower = race.options([("measure".to_owned(), OptionValue::Choice(Arc::from("manpower"))), ("split".to_owned(), OptionValue::Toggle(true))]).unwrap();
+    assert!(!manpower.toggle("split"), "manpower has no parts, so the race offers no split");
+}
+
+#[test]
+fn air_force_lines_split_each_country_by_aircraft_type_for_every_measure_with_parts() {
+    let view = &crate::lines::AIR_FORCE_LINES;
+    let Program::TimeChart(stepping) = view.program else { panic!("air-force-size/lines is a line chart") };
+    let registration = Registration::Chain(&crate::air_force_parts::DATASET);
+    let campaign = air_mix_campaign(12, 120, ORDINARY, true);
+    let hour = 10;
+    let mut countries = Table::new(dataset::countries::COUNTRIES.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
+    for (key, name, paint) in [("K00#0", "Kay Zero", 0), ("K07#7", "Kay Seven", 1)] {
+        let known = |text: &str| TextValue::from_option(Some(text), Reason::new("not recorded").unwrap());
+        countries.push(RowKey::from(key), vec![Cell::Text(known(name)), Cell::Paint(Paint::Series(paint)), Cell::Empty, Cell::Text(known(&key[..3]))]).unwrap();
+    }
+    let holders = Arc::new(dataset::testing::holders_of(&State::new(countries), 0));
+    let draw = |given: Vec<(&str, OptionValue)>| {
+        let mut given: Vec<(String, OptionValue)> = given.into_iter().map(|(name, value)| (name.to_owned(), value)).collect();
+        given.push(("countries".to_owned(), OptionValue::Countries(vec![Arc::from("K00"), Arc::from("K07")])));
+        let options = view.options(given).unwrap();
+        let instance = view.sources(&options).unwrap().remove(0);
+        let mut read = bake::testing::chart(&campaign, registration, &instance, 0, hour, 0);
+        let gains: Vec<(i32, views::Gain)> = std::mem::take(&mut read.gains)
+            .into_iter()
+            .map(|g| {
+                let at = match &g {
+                    dataset::chart_read::Gain::Hour { hour, .. } => *hour,
+                    dataset::chart_read::Gain::Closed { bucket } => i32::try_from(*bucket + 1).unwrap_or(i32::MAX),
+                };
+                (at, views::Gain::Series(g))
+            })
+            .collect();
+        let slice = views::Slice { window: views::Window::new(views::Base::Series(Box::new(read)), 0, hour, gains), through: hour };
+        let sides = [views::Side::Read(Arc::clone(&holders)), views::Side::Read(Arc::new(bake::testing::states(&campaign, registration, &instance).remove(&hour).unwrap()))];
+        (stepping.project)(&options, &slice, &views::Beside::new(view.beside(), &sides), hour).unwrap()
+    };
+    let parts = |model: &widget_time_chart::TimeChartModel, tag: &str| {
+        model
+            .parts_of(&RowKey::from(tag))
+            .map(|k| {
+                let name = model.name(k).and_then(TextValue::text).map_or_else(String::new, |t| t.as_str().to_owned());
+                let value = match model.answer(k, hour) {
+                    Some(widget_time_chart::Answer::Listed { value: widget_core::Value::NotRecorded(why), .. }) => Err(why.as_str().to_owned()),
+                    Some(widget_time_chart::Answer::At { value, .. }) => value.measured().ok_or_else(|| format!("{value:?}")),
+                    other => Err(format!("{other:?}")),
+                };
+                (name, model.paint(k), value)
+            })
+            .collect::<Vec<_>>()
+    };
+    let split = |measure: &str| vec![("measure", OptionValue::Choice(Arc::from(measure))), ("split", OptionValue::Toggle(true))];
+
+    let planes = draw(split("planes"));
+    assert!(planes.spec().split && planes.spec().measure.as_ref() == "Aircraft", "{:?}", planes.spec());
+    assert_eq!(
+        parts(&planes, "K00"),
+        [("Skyblade".to_owned(), Paint::Series(0), Ok(Fixed::integer(20))), ("Cloudram".to_owned(), Paint::Series(1), Ok(Fixed::integer(10)))],
+        "a country's aircraft by type under its line, the largest type across the chart first, named from the recording's localisation"
+    );
+    let k07 = parts(&planes, "K07");
+    assert_eq!((k07[0].0.as_str(), &k07[0].2), ("Skyblade", &Ok(Fixed::integer(10))));
+    assert!(matches!(&k07[1], (name, _, Err(why)) if name == "Cloudram" && why.contains("not recorded")), "a type whose aircraft were not recorded is not recorded, saying why: {k07:?}");
+
+    let wings = draw(split("wings"));
+    assert_eq!(parts(&wings, "K00").into_iter().map(|(name, _, value)| (name, value)).collect::<Vec<_>>(), [("Skyblade".to_owned(), Ok(Fixed::integer(2))), ("Mixed types: Skyblade / Cloudram".to_owned(), Ok(Fixed::integer(1)))], "air wings split by the aircraft types they fly");
+
+    let value = draw(split("equipment"));
+    assert_eq!(parts(&value, "K00").into_iter().map(|(name, _, value)| (name, value)).collect::<Vec<_>>(), [("Skyblade".to_owned(), Ok(Fixed::integer(28))), ("Cloudram".to_owned(), Ok(Fixed::integer(5)))], "the equipment value splits by aircraft type");
+    let k07 = parts(&value, "K07");
+    assert!(matches!(k07.as_slice(), [(name, _, Err(why))] if name == dataset::parts::UNSPLIT_NAME && why.contains("not recorded")), "a country whose value is not recorded lists its parts as not recorded, saying why: {k07:?}");
+
+    let manpower = draw(split("manpower"));
+    assert!(!manpower.spec().split && !manpower.has_parts(), "manpower has no parts, so it offers no Split and lists none");
 }
 
 fn navy_mix_campaign(count: u32, hours: u32, variant: Variant, include_classes: bool) -> Campaign {

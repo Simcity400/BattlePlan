@@ -985,7 +985,7 @@ fn army_folds_line_battalions_support_companies_divisions_manpower_and_strength_
     assert_eq!(cell(&host_states[0], "AAA#7", "manpower"), &known(19_000));
     assert!(matches!(cell(&host_states[0], "AAA#7", "strength"), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("strength")));
 
-    let mut army_fold = (crate::army::DATASET.open)(&crate::army::ARMY.instance(crate::army::ARMY.defaults()), &army_facts());
+    let mut army_fold = (crate::army::DATASET.open)(&crate::army::ARMY.instance(crate::army::ARMY.params([("parts", "line")]).unwrap()), &army_facts());
     let readers: Vec<TableReader> = crate::army::DATASET
         .inputs
         .iter()
@@ -1014,6 +1014,10 @@ fn army_folds_line_battalions_support_companies_divisions_manpower_and_strength_
     assert_eq!(state.lines.get(&part(crate::army::PART_DIVISIONS)).map(|(r, _)| r), Some(&crate::stream::Reading::Value(3)));
     assert_eq!(state.lines.get(&part(crate::army::PART_MANPOWER)).map(|(r, _)| r), Some(&crate::stream::Reading::Value(25_000)));
     assert_eq!(state.lines.get(&part(crate::army::PART_STRENGTH)).map(|(r, _)| r), Some(&crate::stream::Reading::Value(1_250_000)));
+    let group = |key: &str| part(crate::parts::series_id(key));
+    assert_eq!(state.lines.get(&group("group:zq_foot")).map(|(r, _)| r), Some(&crate::stream::Reading::Value(20)), "each unit group of line battalions is a series beside the totals, keyed by its part column's key");
+    assert!(!state.lines.contains_key(&group("group:zq_support")), "support companies are no part of line battalions");
+    assert_eq!(state.lines.keys().filter(|&&key| crate::parts::is_series_part(key as u32)).count(), 1);
     drop(readers);
 
     let mut fac_fold = (crate::factories::DATASET.open)(&crate::factories::FACTORIES.instance(crate::factories::FACTORIES.defaults()), &Facts::default());

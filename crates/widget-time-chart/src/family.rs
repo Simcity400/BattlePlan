@@ -484,7 +484,7 @@ pub const MONTH_TOTAL_UNREAD: &str = "A bar's reading in this month is not recor
 pub const PART_UNREAD: &str = "A part of this layer is not recorded at this hour.";
 
 fn part_rows(model: &TimeChartModel, key: &RowKey, hour: i32, (count, other): (usize, scene_style::ColourRole)) -> Vec<TipRow> {
-    let parts: Vec<&RowKey> = model.parts_of(key).collect();
+    let parts: Vec<&RowKey> = model.parts_of(key).filter(|part| !matches!(model.answer(part, hour), None | Some(Answer::Absent { .. }))).collect();
     let mut named: Vec<(String, Paint, Vec<&RowKey>)> = Vec::new();
     for part in &parts {
         let name = crate::facts::name_of(model.name(part)).drawn;

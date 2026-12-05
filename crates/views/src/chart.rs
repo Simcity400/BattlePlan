@@ -47,6 +47,12 @@ pub const fn split(label: &'static str) -> OptionSpec {
 }
 
 pub const SPLIT: &str = split("").name;
+pub const SPLIT_END_LABELS: OptionSpec = OptionSpec { kind: END_LABELS.kind.shown_when(When::off(SPLIT)), ..END_LABELS };
+pub const SPLIT_LOG: OptionSpec = OptionSpec { kind: LOG.kind.shown_when(When::off(SPLIT)), ..LOG };
+
+pub const fn split_when(label: &'static str, when: When) -> OptionSpec {
+    OptionSpec { kind: split(label).kind.shown_when(when), ..split(label) }
+}
 
 pub fn window_days(window: &str) -> Option<u32> {
     WINDOW_DAYS.iter().find(|(key, _)| *key == window).map(|(_, days)| *days)

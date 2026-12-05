@@ -282,7 +282,7 @@ pub fn shown(schema: &[OptionSpec], values: &[(&'static str, OptionValue)]) -> V
     let mut shown = vec![true; schema.len()];
     for (at, spec) in schema.iter().enumerate() {
         let Some(when) = spec.kind.when() else { continue };
-        shown[at] = schema[..at].iter().position(|by| by.name == when.option).is_some_and(|by| shown[by] && values.get(by).is_some_and(|(_, value)| when.holds(value)));
+        shown[at] = schema[..at].iter().position(|by| by.name == when.option).is_some_and(|by| if shown[by] { values.get(by).is_some_and(|(_, value)| when.holds(value)) } else { when.holds(&schema[by].default_value()) });
     }
     shown
 }
