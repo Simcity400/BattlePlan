@@ -1083,7 +1083,7 @@ fn an_empty_timeline_says_so() {
 struct NoSprites;
 
 impl ArtAtlas for NoSprites {
-    fn sprite(&self, _: &str, _: [u32; 2]) -> Option<scene_marks::ArtId> {
+    fn sprite(&self, _: &str, _: scene_marks::ArtSize) -> Option<scene_marks::ArtId> {
         None
     }
 }
@@ -1177,7 +1177,7 @@ fn every_missing_state_the_reading_reports_draws_differently_and_a_partial_one_d
 struct AllSprites;
 
 impl ArtAtlas for AllSprites {
-    fn sprite(&self, _: &str, _: [u32; 2]) -> Option<scene_marks::ArtId> {
+    fn sprite(&self, _: &str, _: scene_marks::ArtSize) -> Option<scene_marks::ArtId> {
         Some(scene_marks::ArtId(1))
     }
 }

@@ -94,7 +94,7 @@ struct PickerSession {
 #[derive(Clone, Debug, Default)]
 struct WantedArt {
     frame: u64,
-    handles: Vec<(Arc<str>, [u32; 2])>,
+    handles: Vec<(Arc<str>, scene_marks::ArtSize)>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -125,7 +125,7 @@ pub fn header_flag_size(ctx: &egui::Context, kit: &Kit) -> Vec2 {
     ctx.data(|data| data.get_temp::<Vec2>(Id::new(HEADER_FLAG_KEY))).unwrap_or(Vec2::new(kit.c.header_flag_width, kit.c.header_flag_height))
 }
 
-pub fn wanted_art(ctx: &egui::Context) -> Vec<(Arc<str>, [u32; 2])> {
+pub fn wanted_art(ctx: &egui::Context) -> Vec<(Arc<str>, scene_marks::ArtSize)> {
     let frame = ctx.cumulative_frame_nr();
     ctx.data(|data| {
         data.get_temp::<WantedArt>(Id::new(WANTED_ART_KEY))

@@ -63,6 +63,8 @@ enum NodeUse {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct ArtId(pub u32);
 
+pub type ArtSize = [u32; 2];
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct RampId(pub u8);
 

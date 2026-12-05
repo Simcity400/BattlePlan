@@ -1009,7 +1009,7 @@ struct Sprites {
 }
 
 impl widget_core::ArtAtlas for Sprites {
-    fn sprite(&self, handle: &str, _: [u32; 2]) -> Option<scene_marks::ArtId> {
+    fn sprite(&self, handle: &str, _: scene_marks::ArtSize) -> Option<scene_marks::ArtId> {
         (self.published.get() && handle == "flag:GER").then_some(scene_marks::ArtId(1))
     }
 
@@ -1913,7 +1913,7 @@ fn art_that_is_not_shown_is_a_placeholder_and_never_a_sentence() {
     assert_eq!(shown_as(&m, &l, "USA", "art"), None, "a row without art says nothing about it");
     struct Placeholder;
     impl widget_core::ArtAtlas for Placeholder {
-        fn sprite(&self, _: &str, _: [u32; 2]) -> Option<scene_marks::ArtId> {
+        fn sprite(&self, _: &str, _: scene_marks::ArtSize) -> Option<scene_marks::ArtId> {
             Some(scene_marks::ArtId(1))
         }
         fn placeholder(&self, sprite: scene_marks::ArtId) -> bool {
@@ -1922,7 +1922,7 @@ fn art_that_is_not_shown_is_a_placeholder_and_never_a_sentence() {
     }
     struct Placed;
     impl widget_core::ArtAtlas for Placed {
-        fn sprite(&self, _: &str, _: [u32; 2]) -> Option<scene_marks::ArtId> {
+        fn sprite(&self, _: &str, _: scene_marks::ArtSize) -> Option<scene_marks::ArtId> {
             Some(scene_marks::ArtId(2))
         }
     }

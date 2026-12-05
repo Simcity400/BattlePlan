@@ -23,7 +23,7 @@ const BADGE_BASE: u32 = 9200;
 struct Atlas;
 
 impl ArtAtlas for Atlas {
-    fn sprite(&self, handle: &str, _: [u32; 2]) -> Option<ArtId> {
+    fn sprite(&self, handle: &str, _: scene_marks::ArtSize) -> Option<ArtId> {
         if handle == "look:icon" {
             return Some(ArtId(ICON));
         }

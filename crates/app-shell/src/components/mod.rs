@@ -7,14 +7,14 @@ use widget_core::{Art, TipValue, Tone, Tooltip};
 
 use crate::icons::{self, Icon};
 
-pub type ArtTextures = std::collections::BTreeMap<(std::sync::Arc<str>, [u32; 2]), egui::TextureId>;
+pub type ArtTextures = std::collections::BTreeMap<(std::sync::Arc<str>, scene_marks::ArtSize), egui::TextureId>;
 
-pub fn pixels(size: Vec2, pixels_per_point: f32) -> [u32; 2] {
+pub fn pixels(size: Vec2, pixels_per_point: f32) -> scene_marks::ArtSize {
     let size = size * pixels_per_point;
     [size.x.round().max(1.0) as u32, size.y.round().max(1.0) as u32]
 }
 
-pub fn art_key(handle: &std::sync::Arc<str>, size: Vec2, pixels_per_point: f32) -> (std::sync::Arc<str>, [u32; 2]) {
+pub fn art_key(handle: &std::sync::Arc<str>, size: Vec2, pixels_per_point: f32) -> (std::sync::Arc<str>, scene_marks::ArtSize) {
     (std::sync::Arc::clone(handle), pixels(size, pixels_per_point))
 }
 

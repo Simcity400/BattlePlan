@@ -479,13 +479,13 @@ struct NoSprites;
 struct AllSprites;
 
 impl ArtAtlas for AllSprites {
-    fn sprite(&self, _: &str, _: [u32; 2]) -> Option<scene_marks::ArtId> {
+    fn sprite(&self, _: &str, _: scene_marks::ArtSize) -> Option<scene_marks::ArtId> {
         Some(scene_marks::ArtId(1))
     }
 }
 
 impl ArtAtlas for NoSprites {
-    fn sprite(&self, _: &str, _: [u32; 2]) -> Option<scene_marks::ArtId> {
+    fn sprite(&self, _: &str, _: scene_marks::ArtSize) -> Option<scene_marks::ArtId> {
         None
     }
 }

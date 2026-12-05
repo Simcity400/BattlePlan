@@ -428,7 +428,7 @@ fn cipher_pairs_name_both_sides_in_compact_rows() {
 struct NoSprites;
 
 impl ArtAtlas for NoSprites {
-    fn sprite(&self, _: &str, _: [u32; 2]) -> Option<scene_marks::ArtId> {
+    fn sprite(&self, _: &str, _: scene_marks::ArtSize) -> Option<scene_marks::ArtId> {
         None
     }
 }
