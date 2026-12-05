@@ -29,20 +29,20 @@ use super::{Census, Spec};
 use crate::headless::draw::PixelClip;
 
 pub const DETAIL: &str = native_land::detail::leaders::DETAIL;
-pub const TITLE: &str = "General career";
+pub const TITLE: &str = "General Career";
 pub const SIZE: (f32, f32) = (440.0, 560.0);
 pub const SPEC: Spec = Spec { endpoint: DETAIL, size: SIZE, fit: Fit::Anchored, pauses: false, facts: false };
 
 pub const FOLLOW_NEAR_HOURS: i32 = 45 * 24;
 
 pub const FOLLOW_LABEL: &str = "Follow";
-pub const FOLLOW_NAME: &str = "Follow playback";
+pub const FOLLOW_NAME: &str = "Follow Playback";
 pub const PIN_LABEL: &str = "Pin";
-pub const PIN_NAME: &str = "Pin as widget";
+pub const PIN_NAME: &str = "Pin as Widget";
 pub const CLOSE_NAME: &str = "Close";
-pub const PREV_NAME: &str = "Previous commander";
-pub const NEXT_NAME: &str = "Next commander";
-pub const TRY_AGAIN: &str = "Try again";
+pub const PREV_NAME: &str = "Previous Commander";
+pub const NEXT_NAME: &str = "Next Commander";
+pub const TRY_AGAIN: &str = "Try Again";
 
 pub const READING_DOSSIER: &str = BUSY;
 pub const NOT_BAKED: &str = "The commander’s dossier can’t be read until this campaign’s tables are built.";
@@ -1254,7 +1254,7 @@ fn lay(
             y += row_h;
         }
         Some(Read::Missing(why) | Read::Unsupported(why)) => {
-            crate::missing::met("Commander dossier", why, None);
+            crate::missing::met("Commander Dossier", why, None);
             let shaped = text.shape(DATA_MISSING, &body_style, Some(inner_w));
             b.text(Key::of("leader dossier missing"), Point::new(inner_x, baseline(y, row_h, &shaped)), &shaped, ink(ColourRole::TextSecondary));
             nodes.push(crate::access::Node {
@@ -1319,7 +1319,7 @@ fn lay(
             let meta_x = portrait_rect.x1 + pad;
             let meta_w = (inner_x + inner_w - meta_x).max(0.0);
             let mut my = y;
-            let (name_text, name_missing) = text_shown("Commander name", &dossier.name);
+            let (name_text, name_missing) = text_shown("Commander Name", &dossier.name);
             let shaped_name = text.shape(&name_text, &strong_style, Some(meta_w));
             b.text(
                 Key::of("leader dossier name"),
@@ -1338,7 +1338,7 @@ fn lay(
             });
             my += row_h;
 
-            let (rank_text, rank_missing) = text_shown("Commander rank", &dossier.rank);
+            let (rank_text, rank_missing) = text_shown("Commander Rank", &dossier.rank);
             let skill_text = match (whole_of(&dossier.skill), whole_of(&dossier.max_skill)) {
                 (Some(s), Some(m)) => format!("★ {s} / {m}"),
                 (Some(s), None) => format!("★ {s}"),
@@ -1357,7 +1357,7 @@ fn lay(
                 parent: None,
                 role: egui::accesskit::Role::ListItem,
                 actionable: false,
-                name: "Rank and skill".to_owned(),
+                name: "Rank and Skill".to_owned(),
                 value: Some(rank_line),
                 bounds: Rect::new(meta_x, my, meta_x + meta_w, my + row_h),
             });
@@ -1372,7 +1372,7 @@ fn lay(
                 wants.extend(draw_art(&mut b, Key::of("leader dossier flag"), flag_rect, Some(flag), &flag.short, tokens.space.get(SpaceRole::Hair), art, tokens, text));
                 country_x = flag_rect.x1 + gap;
             }
-            let (country_text, country_missing) = text_shown("Commander country", &dossier.country);
+            let (country_text, country_missing) = text_shown("Commander Country", &dossier.country);
             let shaped_country = text.shape(&country_text, &body_style, Some((meta_x + meta_w - country_x).max(0.0)));
             b.text(
                 Key::of("leader dossier country"),
@@ -1491,7 +1491,7 @@ fn lay(
             y += section_gap;
 
             let combat_start = y;
-            let shaped_cb_lbl = text.shape("Combat record", &section_style, Some(inner_w));
+            let shaped_cb_lbl = text.shape("Combat Record", &section_style, Some(inner_w));
             let (cb_summary, cb_sub, cb_missing) = match (whole_of(&dossier.combat.fought), whole_of(&dossier.combat.won), whole_of(&dossier.combat.lost)) {
                 (Some(f), Some(w_cnt), Some(l_cnt)) => {
                     let decided = w_cnt.saturating_add(l_cnt);
@@ -1512,7 +1512,7 @@ fn lay(
                 }
                 _ => {
                     if let Some(why) = dossier.combat.fought.reason().or_else(|| dossier.combat.won.reason()).or_else(|| dossier.combat.lost.reason()) {
-                        crate::missing::met("Combat record", why.as_str(), None);
+                        crate::missing::met("Combat Record", why.as_str(), None);
                     }
                     (DASH.to_owned(), None, true)
                 }
@@ -1546,7 +1546,7 @@ fn lay(
                 parent: None,
                 role: egui::accesskit::Role::ListItem,
                 actionable: false,
-                name: "Combat record".to_owned(),
+                name: "Combat Record".to_owned(),
                 value: Some(match cb_sub.as_deref() {
                     Some(sub) => format!("{cb_summary}, {sub}"),
                     None => cb_summary,
@@ -1577,7 +1577,7 @@ fn lay(
             b.text(Key::of("leader dossier assignments head"), Point::new(inner_x, baseline(y, row_h, &shaped_asg)), &shaped_asg, ink(ColourRole::TextSecondary));
             y += row_h;
             if let Some(why) = &dossier.assignments.current_missing {
-                crate::missing::met("Current assignment", why.as_str(), None);
+                crate::missing::met("Current Assignment", why.as_str(), None);
                 let miss_start = y;
                 let shaped_m = text.shape(DASH, &body_style, Some(inner_w));
                 b.text(Key::of("leader dossier assignments miss"), Point::new(inner_x, baseline(y, row_h, &shaped_m)), &shaped_m, ink(ColourRole::TextTertiary));
@@ -1587,7 +1587,7 @@ fn lay(
                     parent: None,
                     role: egui::accesskit::Role::ListItem,
                     actionable: false,
-                    name: "Current assignment".to_owned(),
+                    name: "Current Assignment".to_owned(),
                     value: Some(DASH.to_owned()),
                     bounds: Rect::new(inner_x, miss_start, inner_x + inner_w, y),
                 });
@@ -1599,7 +1599,7 @@ fn lay(
                     parent: None,
                     role: egui::accesskit::Role::ListItem,
                     actionable: false,
-                    name: "Current assignment".to_owned(),
+                    name: "Current Assignment".to_owned(),
                     value: Some("Unassigned".to_owned()),
                     bounds: Rect::new(inner_x, y, inner_x + inner_w, y + row_h),
                 });
@@ -1628,7 +1628,7 @@ fn lay(
                 }
             }
             if !dossier.assignments.past.is_empty() {
-                let shaped_past = text.shape("Earlier assignments", &label_style, Some(inner_w));
+                let shaped_past = text.shape("Earlier Assignments", &label_style, Some(inner_w));
                 b.text(Key::of("leader dossier past asg head"), Point::new(inner_x, baseline(y, row_h, &shaped_past)), &shaped_past, ink(ColourRole::TextTertiary));
                 y += row_h;
                 for (i, entry) in dossier.assignments.past.iter().enumerate() {
@@ -1727,12 +1727,12 @@ fn lay(
             }
             y += section_gap;
 
-            let shaped_tn = text.shape("Traits in training", &section_style, Some(inner_w));
+            let shaped_tn = text.shape("Traits in Training", &section_style, Some(inner_w));
             b.text(Key::of("leader dossier training head"), Point::new(inner_x, baseline(y, row_h, &shaped_tn)), &shaped_tn, ink(ColourRole::TextSecondary));
             y += row_h;
             match &dossier.training {
                 TrainingRead::Missing(why) => {
-                    crate::missing::met("Traits in training", why.as_str(), None);
+                    crate::missing::met("Traits in Training", why.as_str(), None);
                     let start = y;
                     let shaped_m = text.shape(DASH, &body_style, Some(inner_w));
                     b.text(Key::of("leader dossier training miss"), Point::new(inner_x, baseline(y, row_h, &shaped_m)), &shaped_m, ink(ColourRole::TextTertiary));
@@ -1742,7 +1742,7 @@ fn lay(
                         parent: None,
                         role: egui::accesskit::Role::ListItem,
                         actionable: false,
-                        name: "Traits in training".to_owned(),
+                        name: "Traits in Training".to_owned(),
                         value: Some(DASH.to_owned()),
                         bounds: Rect::new(inner_x, start, inner_x + inner_w, y),
                     });
@@ -1755,7 +1755,7 @@ fn lay(
                         parent: None,
                         role: egui::accesskit::Role::ListItem,
                         actionable: false,
-                        name: "Traits in training".to_owned(),
+                        name: "Traits in Training".to_owned(),
                         value: Some("No traits in training".to_owned()),
                         bounds: Rect::new(inner_x, y, inner_x + inner_w, y + row_h),
                     });
@@ -1763,7 +1763,7 @@ fn lay(
                 }
                 TrainingRead::Available(items) => {
                     for (i, item) in items.iter().enumerate() {
-                        let (tname, _) = text_shown("Traits in training", &item.name);
+                        let (tname, _) = text_shown("Traits in Training", &item.name);
                         draw_xp_meter(
                             &mut b,
                             &mut nodes,

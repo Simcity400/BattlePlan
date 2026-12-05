@@ -311,7 +311,7 @@ pub fn live_window(playback: Option<&str>, days: Option<u32>) -> &'static str {
     }
 }
 
-pub const NEW_PAGE: &str = "New page";
+pub const NEW_PAGE: &str = "New Page";
 pub const DEFAULT_LAYOUT: &str = "Default";
 pub const UNSUPPORTED_TIME: &str = "This widget doesn’t offer that time mode. Choose one from its time menu.";
 pub const UNOFFERED: &str = "That value isn’t one this widget offers.";

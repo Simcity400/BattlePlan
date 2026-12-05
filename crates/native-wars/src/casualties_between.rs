@@ -28,9 +28,9 @@ const NO_NAME: &str = "The recording holds no name for this country.";
 
 pub const BETWEEN: OptionSpec = OptionSpec {
     name: "between",
-    label: "With countries chosen, show",
+    label: "With Countries Chosen, Show",
     kind: OptionKind::Choice {
-        choices: &[("touching", "Their casualties with anyone"), ("between", "Only casualties between them")],
+        choices: &[("touching", "Their Casualties With Anyone"), ("between", "Only Casualties Between Them")],
         default: "touching",
     },
 };
@@ -444,7 +444,7 @@ pub fn opponents(options: &Options, state: &State, _: &Population, _: &Beside<'_
 
     let (dealt_totals, _) = totals_by_entity(&read.pairs);
     let mut b = BarsBuilder::butterfly(hour, TAKEN_SIDE, DEALT_SIDE, Format::Integer);
-    b.unit("casualties");
+    b.unit("Casualties");
     if let Some(total_dealt) = dealt_totals.get(&subject).and_then(Value::measured)
         && let Ok(text) = Text::new(format!("Dealt in total: {}", format_integer(total_dealt.trunc())))
     {
@@ -468,7 +468,7 @@ pub fn opponents(options: &Options, state: &State, _: &Population, _: &Beside<'_
 pub static MATRIX: View = View {
     kind: "casualties-between",
     view: "matrix",
-    title: "Casualties between countries",
+    title: "Casualties Between Countries",
     group: "Army",
     label: "Matrix",
     family: Family::HeatMatrix,
@@ -481,9 +481,9 @@ pub static MATRIX: View = View {
 pub static OPPONENTS: View = View {
     kind: "casualties-between",
     view: "opponents",
-    title: "Casualties between countries",
+    title: "Casualties Between Countries",
     group: "Army",
-    label: "By opponent",
+    label: "By Opponent",
     family: Family::Bars,
     reads: OPPONENT_READS,
     options: &[COUNTRY],

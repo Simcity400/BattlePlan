@@ -29,7 +29,7 @@ fn bombing_ring(options: &Options, state: &State, _: &Population, _: &Beside<'_>
 pub static DEFAULT: View = View {
     kind: "bombing-damage-breakdown",
     view: "default",
-    title: "Bombing damage breakdown",
+    title: "Bombing Damage Breakdown",
     group: "Air",
     label: "Ring",
     family: Family::Breakdown,

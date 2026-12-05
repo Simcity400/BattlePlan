@@ -442,7 +442,7 @@ fn territory_transfers_are_a_function_of_the_recording_carried_and_pinned() {
 #[test]
 fn territory_transfers_view_shows_columns_sorting_filters_empty_and_partial_states() {
     let view = &TABLE;
-    assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("territory-transfers", "default", "Territory transfers", "Table", "Diplomacy"));
+    assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("territory-transfers", "default", "Territory Transfers", "Table", "Diplomacy"));
     assert_eq!(view.hosted(), Ok(()));
     let Program::Stamped(views::Stamped::Table(program)) = view.program else { panic!("territory transfers is a table") };
 

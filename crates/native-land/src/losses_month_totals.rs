@@ -25,8 +25,8 @@ pub const AMOUNT: ColumnSpec = ColumnSpec::new(
     CellKind::Value,
     "Manpower the part lost in the month across the country's surviving armies, as the game's combat log holds it at the hour (32-bit wrapping sum as the game computes it)",
 )
-.label("Manpower lost")
-.unit("men");
+.label("Manpower Lost")
+.unit("Casualties");
 
 pub const COLUMNS: [ColumnSpec; 5] = [SLOT, MONTH, PART, NAME, AMOUNT];
 

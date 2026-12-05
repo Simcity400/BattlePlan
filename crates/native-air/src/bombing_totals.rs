@@ -13,8 +13,8 @@ pub const TAKEN_COL: ColumnSpec = ColumnSpec::new(
     CellKind::Value,
     "Cumulative applied aircraft bombing damage suffered across all buildings and states, in ten-millionths of a building level",
 )
-.label("Damage suffered")
-.unit("building levels")
+.label("Damage Suffered")
+.unit("Building Levels")
 .decimals(7);
 
 pub const DEALT_COL: ColumnSpec = ColumnSpec::new(
@@ -22,8 +22,8 @@ pub const DEALT_COL: ColumnSpec = ColumnSpec::new(
     CellKind::Value,
     "Cumulative applied aircraft bombing damage inflicted across all buildings and states, in ten-millionths of a building level",
 )
-.label("Damage inflicted")
-.unit("building levels")
+.label("Damage Inflicted")
+.unit("Building Levels")
 .decimals(7);
 
 pub const TOTAL_COL: ColumnSpec = ColumnSpec::new(
@@ -31,8 +31,8 @@ pub const TOTAL_COL: ColumnSpec = ColumnSpec::new(
     CellKind::Value,
     "Sum of aircraft bombing damage suffered and inflicted, in ten-millionths of a building level",
 )
-.label("Total damage")
-.unit("building levels")
+.label("Total Damage")
+.unit("Building Levels")
 .decimals(7);
 
 pub static BOMBING_TOTALS: Descriptor = Descriptor {

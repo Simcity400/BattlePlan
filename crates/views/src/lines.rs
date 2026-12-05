@@ -112,7 +112,7 @@ pub static FACTORY_LINES: View = View {
 pub static ARMY_LINES: View = View {
     kind: "army-size",
     view: "lines",
-    title: "Army size",
+    title: "Army Size",
     group: "Army",
     label: "Lines",
     family: Family::TimeChart,

@@ -59,7 +59,7 @@ pub static PROJECTS: Descriptor = Descriptor {
     key: "The country's TAG#slot, raw owner id and local project id (TAG#slot/p/{owner}/{local}), or TAG#slot when the country's special projects were not read at this hour",
     columns: &[
         ColumnSpec::new(COL_OWNER, CellKind::Value, "The project's raw owner country id; empty on a country-level refusal row").label("Owner"),
-        ColumnSpec::new(COL_LOCAL, CellKind::Value, "The project's local id within its owner; empty on a country-level refusal row").label("Project id"),
+        ColumnSpec::new(COL_LOCAL, CellKind::Value, "The project's local id within its owner; empty on a country-level refusal row").label("Project ID"),
         ColumnSpec::new(COL_DEFINITION, CellKind::Value, "The project's lexical definition token id").label("Definition"),
         ColumnSpec::new(COL_STATE, CellKind::Text, "Running, Paused, Completed, Cancelled, Unknown, or not recorded when projects were not read at this date").label("State"),
         ColumnSpec::new(COL_NAME, CellKind::Text, "The project's name from the recording's names fact, trying TAG_token then token, or partial/not recorded naming why").label("Project"),

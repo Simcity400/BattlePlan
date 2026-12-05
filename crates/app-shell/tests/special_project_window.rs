@@ -70,7 +70,7 @@ fn a_special_project_window_reads_once_through_its_own_reader_opens_technology_a
     let _ = details.step(DetailsEvent::Open(Opening {
         endpoint: projects::PROJECT.into(),
         subject: format!("running:{key}"),
-        title: "Special project".into(),
+        title: "Special Project".into(),
         from: Origin::Widget { placement: PlacementId(1), key: 1 },
         source: Some(Area::new(120.0, 140.0, 180.0, 32.0)),
         size: spec.size,

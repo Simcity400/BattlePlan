@@ -76,8 +76,8 @@ pub const KIND: ColumnSpec = ColumnSpec::new("kind", CellKind::Text, "Law, Advis
 pub const CATEGORY: ColumnSpec = ColumnSpec::new("category", CellKind::Text, "The localised name of the idea category holding the idea's slot or advisor seat; not recorded naming why").label("Category");
 pub const SLOT: ColumnSpec = ColumnSpec::new("slot", CellKind::Text, "The localised name of the slot or advisor seat the idea fills, as the recording's content names the idea's group or the recording names the seat; not applicable for an idea filling no slot").label("Slot");
 pub const ART: ColumnSpec = ColumnSpec::new("art", CellKind::Art, "The idea's sprite or advisor's small portrait from the recording's own content; empty where none is declared").label("Icon");
-pub const CATEGORY_KEY: ColumnSpec = ColumnSpec::new("category-key", CellKind::Text, "The authored idea-category token holding the idea or advisor seat; not recorded naming why").label("Category key");
-pub const SLOT_KEY: ColumnSpec = ColumnSpec::new("slot-key", CellKind::Text, "The authored slot or advisor-seat token the idea fills; not applicable for an idea filling no slot").label("Slot key");
+pub const CATEGORY_KEY: ColumnSpec = ColumnSpec::new("category-key", CellKind::Text, "The authored idea-category token holding the idea or advisor seat; not recorded naming why").label("Category Key");
+pub const SLOT_KEY: ColumnSpec = ColumnSpec::new("slot-key", CellKind::Text, "The authored slot or advisor-seat token the idea fills; not applicable for an idea filling no slot").label("Slot Key");
 pub const DESCRIPTION: ColumnSpec = ColumnSpec::new("description", CellKind::Text, "The localised description of the idea from the recording's own content; empty where none is authored").label("Description");
 
 pub static NAMES: Descriptor = Descriptor {
@@ -112,7 +112,7 @@ pub static NAMES_DATASET: Dataset = Dataset {
 };
 
 pub const SINCE: ColumnSpec = ColumnSpec::new("since", CellKind::Value, "The game hour the country was first seen holding the idea, unbroken by a session gap").label("Since");
-pub const HELD_BEFORE: ColumnSpec = ColumnSpec::new("held-before", CellKind::Value, "1 where the holding's start was not seen, because the country already held the idea at the stretch's first hour or when its ideas were first read after hours they were not, so it was held before its since hour; else 0").label("Held before");
+pub const HELD_BEFORE: ColumnSpec = ColumnSpec::new("held-before", CellKind::Value, "1 where the holding's start was not seen, because the country already held the idea at the stretch's first hour or when its ideas were first read after hours they were not, so it was held before its since hour; else 0").label("Held Before");
 
 pub static ACTIVE: Descriptor = Descriptor {
     name: "politics.active-ideas",
@@ -145,9 +145,9 @@ pub static CATEGORIES: Descriptor = Descriptor {
     columns: &[
         ColumnSpec::new("name", CellKind::Text, "The localised name of the idea category on category rows; empty on slot rows so choices list only categories").label("Category"),
         ColumnSpec::new("parent", CellKind::Text, "The parent category token on slot rows; empty on category rows").label("Parent"),
-        ColumnSpec::new("slot", CellKind::Text, "The authored slot token on slot rows; empty on category rows").label("Slot key"),
+        ColumnSpec::new("slot", CellKind::Text, "The authored slot token on slot rows; empty on category rows").label("Slot Key"),
         ColumnSpec::new("slot-name", CellKind::Text, "The localised name of the slot on slot rows; empty on category rows").label("Slot"),
-        ColumnSpec::new("character", CellKind::Value, "1 on character-advisor slots, 0 on ordinary idea slots; empty on category rows").label("Character slot"),
+        ColumnSpec::new("character", CellKind::Value, "1 on character-advisor slots, 0 on ordinary idea slots; empty on category rows").label("Character Slot"),
         ColumnSpec::new("seats", CellKind::Value, "Number of authored seats in this slot on slot rows; empty on category rows").label("Seats"),
         ColumnSpec::new("order", CellKind::Value, "Declaration order within the recording's content").label("Order"),
     ],

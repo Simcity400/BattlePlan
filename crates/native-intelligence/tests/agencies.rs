@@ -320,9 +320,9 @@ fn agency_comparison_view_shows_columns_options_and_withheld_defense() {
         Column::new("agency", "Agency"),
         Column::new("upgrades", "Upgrades").format(Format::Integer),
         Column::new("defense", "Spy Shield"),
-        Column::new("active", "Active operatives").format(Format::Integer),
-        Column::new("maximum", "Maximum operatives").format(Format::Integer),
-        Column::new("defense-level", "Counter-intelligence level").format(Format::Amount),
+        Column::new("active", "Active Operatives").format(Format::Integer),
+        Column::new("maximum", "Maximum Operatives").format(Format::Integer),
+        Column::new("defense-level", "Counter-intelligence Level").format(Format::Amount),
         Column::new("status", "Agency"),
     ]);
     table

@@ -21,7 +21,7 @@ pub const VIEW: &str = "View";
 const NOT_A_READING: &str = "The log holds no reading here";
 const HOURS_PER_DAY: i64 = 24;
 
-pub const ARTWORK: OptionSpec = OptionSpec { name: "art", label: "Game artwork", kind: OptionKind::Toggle { default: true } };
+pub const ARTWORK: OptionSpec = OptionSpec { name: "art", label: "Game Artwork", kind: OptionKind::Toggle { default: true } };
 
 const DECISION_READS: &[Read] = &[Read { dataset: &DECISIONS, params: &[] }, LABELS];
 const CHOICE_READS: &[Read] = &[Read { dataset: &CHOICES, params: &[] }, LABELS];
@@ -286,7 +286,7 @@ pub fn decisions_table(options: &Options, page: &Page, beside: &Beside<'_>, hour
     let countries = t.flags("countries", "Countries").id();
     let place = t.text("place", "Place").id();
     let state = t.status("status", "Status").id();
-    let left = t.figure_as("left", "Days left", Format::Integer, Kind::Track).id();
+    let left = t.figure_as("left", "Days Left", Format::Integer, Kind::Track).id();
     let spent = t.text("cost", "Cost").id();
     let view = t.action("view", VIEW).id();
     t.title(DECISIONS.title);
@@ -441,7 +441,7 @@ pub static DECISIONS_VIEW: View = View {
 pub static CHOICES_VIEW: View = View {
     kind: "event-choices",
     view: "default",
-    title: "Event choices",
+    title: "Event Choices",
     group: "Politics",
     label: "Table",
     family: Family::Table,

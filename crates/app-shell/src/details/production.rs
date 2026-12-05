@@ -28,8 +28,8 @@ pub const PRODUCED_SPEC: Spec = Spec { endpoint: PRODUCED, size: PRODUCED_SIZE, 
 pub const LINE_SPEC: Spec = Spec { endpoint: LINE, size: LINE_SIZE, fit: Fit::Anchored, pauses: false, facts: false };
 
 pub const HEADER: f32 = app_state::details::HEADER;
-pub const PRODUCED_TITLE: &str = "Equipment produced";
-pub const LINE_TITLE: &str = "Production line";
+pub const PRODUCED_TITLE: &str = "Equipment Produced";
+pub const LINE_TITLE: &str = "Production Line";
 pub const CLOSE: &str = "Close";
 pub const ENDPOINTS: [&str; 2] = [PRODUCED, LINE];
 
@@ -740,7 +740,7 @@ fn lay_window(fallback_title: &str, held: &Held, size: (f32, f32), ppp: f32, tok
         Kind::Produced { measure, from_hour, .. } => {
             let period = match (*measure, from_hour) {
                 (ProducedMeasure::Total, Some(start)) => format!("From {}", widget_core::date::format_date_time(*start)),
-                _ => MEASURES.iter().find(|(m, _, _)| m == measure).map_or("Since recording start", |(_, full, _)| *full).to_owned(),
+                _ => MEASURES.iter().find(|(m, _, _)| m == measure).map_or("Since Recording Start", |(_, full, _)| *full).to_owned(),
             };
             format!("{date_text} · {period}")
         }
@@ -776,7 +776,7 @@ fn lay_window(fallback_title: &str, held: &Held, size: (f32, f32), ppp: f32, tok
                 &mut b,
                 refit_rect,
                 refit_label,
-                "Include refit output",
+                "Include Refit Output",
                 Hit::ToggleRefits,
                 *refits,
                 held.focus == Some(Hit::ToggleRefits),

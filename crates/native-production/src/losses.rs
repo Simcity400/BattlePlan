@@ -28,7 +28,7 @@ pub const SOURCE: ParamSpec = ParamSpec {
 const LOST: ColumnSpec = ColumnSpec::new(parts::VALUE, CellKind::Value, "Equipment units lost since the stretch began counting (EquipmentLossTotals.total and ShipLosses.count, five decimals)")
     .label("Lost")
     .decimals(5)
-    .unit("units");
+    .unit("Units");
 
 const COLUMNS: [ColumnSpec; 8] = parts::columns(LOST);
 

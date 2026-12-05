@@ -281,7 +281,7 @@ pub const FORM: OptionSpec = OptionSpec {
     kind: OptionKind::Choice { choices: &[("ring", "Ring"), ("parts", "Parts"), ("mosaic", "Mosaic")], default: "ring" },
 };
 
-pub const NAMES_IN_RING: OptionSpec = OptionSpec { name: "namesInRing", label: "Names in ring", kind: OptionKind::Toggle { default: true } };
+pub const NAMES_IN_RING: OptionSpec = OptionSpec { name: "namesInRing", label: "Names in Ring", kind: OptionKind::Toggle { default: true } };
 
 pub fn form_of(options: &Options) -> Form {
     match options.choice(FORM.name) {

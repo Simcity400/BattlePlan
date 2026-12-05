@@ -16,7 +16,7 @@ pub const DETAIL: &str = "naval:management";
 pub const ABSENT: &str = "NavyTotals holds no row for this country at this hour";
 pub const DECIMALS: u8 = 5;
 
-pub const SHIPS: ColumnSpec = ColumnSpec::new("ships", CellKind::Value, "The chosen navy measure, ships or current hull strength (HP), counted for the chosen country: the one holding the fleet, or the one the fleet is assigned to; held in hundred-thousandths, so a ship count is whole").label("Ships").unit("ships").decimals(DECIMALS);
+pub const SHIPS: ColumnSpec = ColumnSpec::new("ships", CellKind::Value, "The chosen navy measure, ships or current hull strength (HP), counted for the chosen country: the one holding the fleet, or the one the fleet is assigned to; held in hundred-thousandths, so a ship count is whole").label("Ships").unit("Ships").decimals(DECIMALS);
 
 pub const MEASURE_PARAM: ParamSpec = ParamSpec {
     name: "measure",
@@ -35,13 +35,13 @@ pub const OWNERSHIP_PARAM: ParamSpec = ParamSpec {
 pub const MEASURE: OptionSpec = OptionSpec {
     name: "measure",
     label: "Measure",
-    kind: OptionKind::Choice { choices: &[("ships", "Number of ships"), ("strength", "Current hull strength (HP)")], default: "ships" },
+    kind: OptionKind::Choice { choices: &[("ships", "Number of Ships"), ("strength", "Current Hull Strength (HP)")], default: "ships" },
 };
 
 pub const OWNERSHIP: OptionSpec = OptionSpec {
     name: "ownership",
-    label: "Count fleets for",
-    kind: OptionKind::Choice { choices: &[("roster", "Country holding the fleet"), ("logical", "Assigned country")], default: "roster" },
+    label: "Count Fleets For",
+    kind: OptionKind::Choice { choices: &[("roster", "Country Holding the Fleet"), ("logical", "Assigned Country")], default: "roster" },
 };
 
 pub static NAVY: Descriptor = Descriptor {
@@ -92,8 +92,8 @@ pub struct Measured {
 
 pub fn measured(options: &Options) -> Measured {
     match options.choice(MEASURE.name) {
-        "strength" => Measured { label: "Current hull strength (HP)", unit: "HP" },
-        _ => Measured { label: "Number of ships", unit: "ships" },
+        "strength" => Measured { label: "Current Hull Strength (HP)", unit: "HP" },
+        _ => Measured { label: "Number of Ships", unit: "Ships" },
     }
 }
 
@@ -135,7 +135,7 @@ const RACE_PARAMS: &[(&str, Param)] = &[PARAMS[0], PARAMS[1], (crate::navy_class
 pub static RACE: View = View {
     kind: "navy-size",
     view: "race",
-    title: "Navy size",
+    title: "Navy Size",
     group: "Naval",
     label: "Race",
     family: Family::Bars,

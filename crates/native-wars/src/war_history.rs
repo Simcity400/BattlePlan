@@ -52,7 +52,7 @@ pub const VIEWPOINT_ATTACKS: ColumnSpec = ColumnSpec::new(
     CellKind::Value,
     "War rows: 1 when the recording client's side holds the instigator of the war relation the war is represented by, 0 when it defends",
 )
-.label("Recording client attacks");
+.label("Recording Client Attacks");
 pub const INSTIGATOR: ColumnSpec = ColumnSpec::new("instigator", CellKind::Value, "War rows: the canonical holder slot of the instigator of the war relation the war is represented by").label("Instigator");
 pub const DEFENDER: ColumnSpec = ColumnSpec::new("defender", CellKind::Value, "War rows: the canonical holder slot of the other country of the war relation the war is represented by").label("Defender");
 pub const SLOT: ColumnSpec = ColumnSpec::new("slot", CellKind::Value, "Capitulation rows: the capitulated country's canonical holder slot").label("Slot");

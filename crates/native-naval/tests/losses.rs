@@ -231,10 +231,10 @@ fn naval_losses_lines_draw_the_chosen_count_for_each_country() {
     let beside = Beside::new(&reads, &sides);
 
     let view = &losses_view::LINES;
-    assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("naval-losses", "lines", "Naval losses", "Lines", "Navy"));
+    assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("naval-losses", "lines", "Naval Losses", "Lines", "Navy"));
     let Program::TimeChart(stepping) = view.program else { panic!("expected a time chart") };
     let both_lost = (stepping.project)(&view.options([]).unwrap(), &slice, &beside, 1).unwrap();
-    assert_eq!(both_lost.spec.0.measure.as_ref(), "Ships and convoys lost");
+    assert_eq!(both_lost.spec.0.measure.as_ref(), "Ships and Convoys Lost");
     let keys: Vec<String> = both_lost.keys().map(|k| k.as_str().to_owned()).collect();
     assert_eq!(keys, ["KRR".to_owned(), "MNN".to_owned()], "a line is a country through its slots");
 
@@ -242,7 +242,7 @@ fn naval_losses_lines_draw_the_chosen_count_for_each_country() {
         .options([("kind".to_owned(), OptionValue::Choice(Arc::from("convoys"))), ("attribution".to_owned(), OptionValue::Choice(Arc::from("sunkBy")))])
         .unwrap();
     let convoys_sunk = (stepping.project)(&chosen, &slice, &beside, 1).unwrap();
-    assert_eq!(convoys_sunk.spec.0.measure.as_ref(), "Convoys sunk by");
+    assert_eq!(convoys_sunk.spec.0.measure.as_ref(), "Convoys Sunk By");
     let keys: Vec<String> = convoys_sunk.keys().map(|k| k.as_str().to_owned()).collect();
     assert_eq!(keys, ["KRR".to_owned(), "MNN".to_owned()]);
 }
@@ -496,7 +496,7 @@ fn naval_losses_race_and_lines_wire_period_kind_attribution_and_split() {
 
     let race = &losses_view::RACE;
     race.hosted().unwrap();
-    assert_eq!((race.kind, race.view, race.title, race.label, race.group), ("naval-losses", "race", "Naval losses", "Race", "Navy"));
+    assert_eq!((race.kind, race.view, race.title, race.label, race.group), ("naval-losses", "race", "Naval Losses", "Race", "Navy"));
     let lines = &losses_view::LINES;
     lines.hosted().unwrap();
 
@@ -517,8 +517,8 @@ fn naval_losses_race_and_lines_wire_period_kind_attribution_and_split() {
     let Program::Bars(bind_fn) = race.program else { panic!("expected bars program") };
     let split_model = project_population(&bind_fn(&month_opts), &by_hour[&(FEB + 1)].table, &bar_pop(&by_hour[&(FEB + 1)]), FEB + 1).unwrap();
     let value_col = split_model.rows.column(widget_bars::col::VALUE).unwrap();
-    assert_eq!(split_model.rows.columns()[value_col].label.as_ref(), "Ships and convoys lost");
-    assert_eq!(split_model.spec.0.unit.as_deref(), Some("ships and convoys"));
+    assert_eq!(split_model.rows.columns()[value_col].label.as_ref(), "Ships and Convoys Lost");
+    assert_eq!(split_model.spec.0.unit.as_deref(), Some("Ships and Convoys"));
     assert_eq!(split_model.spec.0.info.as_deref(), Some(losses_view::NOTE), "the race carries the old sinking note as its information line");
     let split_labels: Vec<&str> = split_model
         .rows
@@ -538,8 +538,8 @@ fn naval_losses_race_and_lines_wire_period_kind_attribution_and_split() {
         .unwrap();
     let sunk_model = project_population(&bind_fn(&ships_sunk_opts), &by_hour[&(FEB + 1)].table, &bar_pop(&by_hour[&(FEB + 1)]), FEB + 1).unwrap();
     let sunk_col = sunk_model.rows.column(widget_bars::col::VALUE).unwrap();
-    assert_eq!(sunk_model.rows.columns()[sunk_col].label.as_ref(), "Ships sunk by");
-    assert_eq!(sunk_model.spec.0.unit.as_deref(), Some("ships"));
+    assert_eq!(sunk_model.rows.columns()[sunk_col].label.as_ref(), "Ships Sunk By");
+    assert_eq!(sunk_model.spec.0.unit.as_deref(), Some("Ships"));
 }
 
 #[test]
@@ -616,7 +616,7 @@ fn naval_sunk_classes_canonicalises_orders_reconciles_and_projects_mix_in_runnin
 
     let mix = &losses_view::MIX;
     mix.hosted().unwrap();
-    assert_eq!((mix.kind, mix.view, mix.title, mix.label, mix.group), ("naval-losses", "mix", "Naval losses", "Mix", "Navy"));
+    assert_eq!((mix.kind, mix.view, mix.title, mix.label, mix.group), ("naval-losses", "mix", "Naval Losses", "Mix", "Navy"));
     let Program::Bars(bind_fn) = mix.program else { panic!("expected bars program for mix") };
 
     let mix_both = mix.options([]).unwrap();
@@ -624,7 +624,7 @@ fn naval_sunk_classes_canonicalises_orders_reconciles_and_projects_mix_in_runnin
     assert_eq!((mix_sources[0].params.get("attribution"), mix_sources[0].params.get("period")), (Some("lost"), Some("running")));
     let both_model = project_population(&bind_fn(&mix_both), &h_feb1.table, &bar_pop(h_feb1), FEB + 1).unwrap();
     let both_whole = both_model.rows.column(widget_bars::col::WHOLE).unwrap();
-    assert_eq!(both_model.rows.columns()[both_whole].label.as_ref(), "Ships and convoys lost");
+    assert_eq!(both_model.rows.columns()[both_whole].label.as_ref(), "Ships and Convoys Lost");
     assert_eq!(both_model.spec.0.info.as_deref(), Some(losses_view::NOTE), "the mix carries the old sinking note as its information line");
     let both_parts: Vec<&str> = both_model
         .rows
@@ -638,7 +638,7 @@ fn naval_sunk_classes_canonicalises_orders_reconciles_and_projects_mix_in_runnin
     let mix_ships = mix.options([("kind".to_owned(), OptionValue::Choice(Arc::from("ships")))]).unwrap();
     let ships_model = project_population(&bind_fn(&mix_ships), &h_feb1.table, &bar_pop(h_feb1), FEB + 1).unwrap();
     let ships_whole = ships_model.rows.column(widget_bars::col::WHOLE).unwrap();
-    assert_eq!(ships_model.rows.columns()[ships_whole].label.as_ref(), "Ships lost");
+    assert_eq!(ships_model.rows.columns()[ships_whole].label.as_ref(), "Ships Lost");
     let ships_parts: Vec<&str> = ships_model
         .rows
         .columns()
@@ -652,7 +652,7 @@ fn naval_sunk_classes_canonicalises_orders_reconciles_and_projects_mix_in_runnin
     let mix_convoys = mix.options([("kind".to_owned(), OptionValue::Choice(Arc::from("convoys")))]).unwrap();
     let convoys_model = project_population(&bind_fn(&mix_convoys), &h_feb1.table, &bar_pop(h_feb1), FEB + 1).unwrap();
     let convoys_whole = convoys_model.rows.column(widget_bars::col::WHOLE).unwrap();
-    assert_eq!(convoys_model.rows.columns()[convoys_whole].label.as_ref(), "Convoys lost");
+    assert_eq!(convoys_model.rows.columns()[convoys_whole].label.as_ref(), "Convoys Lost");
     let convoys_parts: Vec<&str> = convoys_model
         .rows
         .columns()

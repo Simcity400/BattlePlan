@@ -13,14 +13,14 @@ use widget_core::{Fixed, Format};
 pub const DETAILS_TAB: &str = "Details";
 pub const COURSE_UNREAD: &str = "The battle’s course couldn’t be read.";
 pub const READING_COURSE: &str = BUSY;
-pub const TRY_AGAIN: &str = "Try again";
+pub const TRY_AGAIN: &str = "Try Again";
 pub const ATTACKER_ROLE: &str = "Attacker";
 pub const DEFENDER_ROLE: &str = "Defender";
 pub const TERRAIN_LABEL: &str = "Terrain";
 pub const RESULT_LABEL: &str = "Result";
 pub const CASUALTIES_CHART: &str = "Casualties";
 pub const DIVISIONS_CHART: &str = "Divisions";
-pub const EQUIPMENT_HEADING: &str = "Equipment lost by design";
+pub const EQUIPMENT_HEADING: &str = "Equipment Lost by Design";
 pub const NO_EQUIPMENT_LOST: &str = "No equipment lost";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -194,7 +194,7 @@ pub fn lay_sides(
             None => match course {
                 CourseState::Wanted | CourseState::Loading => (BUSY.to_owned(), true),
                 CourseState::Missing(why) => {
-                    crate::missing::met("Battle course", why, Some(local_hour));
+                    crate::missing::met("Battle Course", why, Some(local_hour));
                     (DASH.to_owned(), true)
                 }
                 CourseState::Failed(_) => (DASH.to_owned(), true),
@@ -220,7 +220,7 @@ pub fn lay_sides(
                     figure_display("Divisions", &s.divisions, format_u32, None, local_hour),
                     figure_display("Men", &s.men, format_int, None, local_hour),
                     figure_display("Casualties", &s.casualties, format_int, None, local_hour),
-                    figure_display("IC lost", &s.ic_fixed5, format_ic_whole, Some(format_exact_fixed5), local_hour),
+                    figure_display("IC Lost", &s.ic_fixed5, format_ic_whole, Some(format_exact_fixed5), local_hour),
                 ]
             }
             None => {
@@ -233,7 +233,7 @@ pub fn lay_sides(
                     ("Divisions", shown.to_owned(), None, true),
                     ("Men", shown.to_owned(), None, true),
                     ("Casualties", shown.to_owned(), None, true),
-                    ("IC lost", shown.to_owned(), None, true),
+                    ("IC Lost", shown.to_owned(), None, true),
                 ]
             }
         };
@@ -778,7 +778,7 @@ fn draw_eq_row(
         None => whole,
     };
     if let Some(why) = &item.name_missing {
-        crate::missing::met("Equipment design names", why, None);
+        crate::missing::met("Equipment Design Names", why, None);
     }
     let name = if item.name_missing.is_some() { DASH } else { item.name.as_str() };
     let name_str = if item.designs > 1 { format!("{name} ({} designs)", item.designs) } else { name.to_owned() };

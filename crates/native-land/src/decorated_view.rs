@@ -148,7 +148,7 @@ fn program(options: &Options, state: &State, population: &Population, _: &Beside
 pub static TABLE: View = View {
     kind: "most-decorated-divisions",
     view: "default",
-    title: "Most decorated divisions",
+    title: "Most Decorated Divisions",
     group: "Army",
     label: "Table",
     family: Family::Table,

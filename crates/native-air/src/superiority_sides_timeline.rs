@@ -445,9 +445,9 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
 pub static SIDES_TIMELINE: View = View {
     kind: "air-superiority",
     view: "timeline-sides",
-    title: "Air superiority",
+    title: "Air Superiority",
     group: "Air",
-    label: "Timeline by side",
+    label: "Timeline by Side",
     family: Family::HeatLanes,
     reads: READS,
     options: OPTIONS,

@@ -11,7 +11,7 @@ use widget_bars::Bind;
 
 pub const ABSENT: &str = "TerritoryTotals holds no row for this country at this hour";
 
-pub const STATES: ColumnSpec = ColumnSpec::new("states", CellKind::Value, "Territory measure counted for the country").label("States controlled").unit("states");
+pub const STATES: ColumnSpec = ColumnSpec::new("states", CellKind::Value, "Territory measure counted for the country").label("States Controlled").unit("States");
 
 pub const MEASURE_PARAM: ParamSpec = ParamSpec {
     name: "measure",

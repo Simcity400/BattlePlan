@@ -238,7 +238,7 @@ fn territory_regions_splits_world_by_country_and_strategic_region_reconciles_unr
 #[test]
 fn territory_breakdown_view_projects_world_countries_and_regions_through_shared_mapping() {
     let view = &territory_breakdown::DEFAULT;
-    assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("territory-breakdown", "default", "Territory breakdown", "Diplomacy", "Parts"));
+    assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("territory-breakdown", "default", "Territory Breakdown", "Diplomacy", "Parts"));
     assert!(native_world::VIEWS.iter().any(|v| v.id() == view.id()), "territory-breakdown/default is registered");
     assert_eq!(view.hosted(), Ok(()));
 
@@ -253,7 +253,7 @@ fn territory_breakdown_view_projects_world_countries_and_regions_through_shared_
     let ring = Options::of(view.options, [("form".to_owned(), views::OptionValue::Choice("ring".into()))]).unwrap();
     assert_eq!(program(&ring, &by_hour[&0], &Population::default(), &Beside::NONE, 0).unwrap().spec.0.form, Form::Ring);
     assert_eq!(model.spec.0.label.as_ref(), "Controlled");
-    assert_eq!(model.spec.0.unit.as_deref(), Some("states"));
+    assert_eq!(model.spec.0.unit.as_deref(), Some("States"));
     assert_eq!(model.spec.0.whole, Value::known(Fixed::from_i64(85, 1).unwrap()));
     let val_col = model.rows.column(col::VALUE).unwrap();
     let at = |key: &str| {

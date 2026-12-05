@@ -258,7 +258,7 @@ fn espionage_log_view_projects_dates_flags_operation_art_live_progress_and_filte
 
     let view = &operations_log_view::DEFAULT;
     assert_eq!(view.hosted(), Ok(()));
-    assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("espionage-log", "default", "Espionage operations", "Table", "Intelligence"));
+    assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("espionage-log", "default", "Espionage Operations", "Table", "Intelligence"));
     let Program::Log(program) = view.program else { panic!("espionage-log is Program::Log") };
     let opts = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR#0"))))]).unwrap();
     assert_eq!((program.filter)(&opts), Some(Filter::one(operations_log::OWNER as u8, 0)), "the chosen country is matched as the owner by default");
@@ -425,7 +425,7 @@ fn raid_log_view_projects_dates_flags_type_place_preparation_status_and_filter()
 
     let view = &raid_log_view::DEFAULT;
     assert_eq!(view.hosted(), Ok(()));
-    assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("raid-log", "default", "Raid log", "Table", "Intelligence"));
+    assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("raid-log", "default", "Raid Log", "Table", "Intelligence"));
     let Program::Stamped(views::Stamped::Log(program)) = view.program else { panic!("raid-log is a stamped log") };
     let opts = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("PQQ#2"))))]).unwrap();
     assert_eq!((program.filter)(&opts), Some(Filter::one(raid_log::COUNTRY as u8, 2)));

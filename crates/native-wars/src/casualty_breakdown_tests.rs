@@ -281,7 +281,7 @@ fn note_of(model: &widget_breakdown::BreakdownModel, row: &str) -> Option<String
 
 #[test]
 fn casualty_breakdown_attributes_wars_ended_relations_ungrouped_and_departed_identities() {
-    assert_eq!((DEFAULT.kind, DEFAULT.view, DEFAULT.title, DEFAULT.label, DEFAULT.group), ("casualties-breakdown", "default", "Casualties breakdown", "Ring", "Army"));
+    assert_eq!((DEFAULT.kind, DEFAULT.view, DEFAULT.title, DEFAULT.label, DEFAULT.group), ("casualties-breakdown", "default", "Casualties Breakdown", "Ring", "Army"));
     assert_eq!(DEFAULT.hosted(), Ok(()));
     assert!(DEFAULT.unbound(&DEFAULT.options(Vec::new()).unwrap()).is_some(), "view asks for a country first");
 

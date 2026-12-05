@@ -8,7 +8,7 @@ use crate::faction_strength::ABSENT;
 use crate::faction_strength_race::{OPTIONS, READS, chosen};
 use crate::factions::FACTION_NAMES;
 
-pub const LOOK: Look = Look { measure: "Available factories", format: Format::Integer, decimals: 0, step: true, absent: ABSENT };
+pub const LOOK: Look = Look { measure: "Available Factories", format: Format::Integer, decimals: 0, step: true, absent: ABSENT };
 
 fn look(options: &Options) -> Look {
     Look { measure: chosen(options).label, ..LOOK }
@@ -33,7 +33,7 @@ fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid
 pub static LINES: View = View {
     kind: "faction-strength",
     view: "lines",
-    title: "Faction strength",
+    title: "Faction Strength",
     group: "Diplomacy",
     label: "Lines",
     family: Family::TimeChart,

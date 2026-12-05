@@ -15,7 +15,7 @@ use widget_core::{Fixed, Format, NumberFormat, Reason, TextValue, Value};
 
 use crate::air_force_parts::{Part, localised_label, sort_parts, split};
 
-pub const SHIPS: ColumnSpec = ColumnSpec::new("ships", CellKind::Value, "The chosen navy measure, ships or current hull strength (HP, in hundred-thousandths), counted for the chosen country: the one holding the fleet, or the one the fleet is assigned to").label("Ships").unit("ships");
+pub const SHIPS: ColumnSpec = ColumnSpec::new("ships", CellKind::Value, "The chosen navy measure, ships or current hull strength (HP, in hundred-thousandths), counted for the chosen country: the one holding the fleet, or the one the fleet is assigned to").label("Ships").unit("Ships");
 
 pub const GROUPING_PARAM: ParamSpec = ParamSpec {
     name: "grouping",
@@ -26,8 +26,8 @@ pub const GROUPING_PARAM: ParamSpec = ParamSpec {
 
 pub const GROUPING: OptionSpec = OptionSpec {
     name: "grouping",
-    label: "Group by",
-    kind: OptionKind::Choice { choices: &[("class", "Ship class"), ("type", "Role")], default: "class" },
+    label: "Group By",
+    kind: OptionKind::Choice { choices: &[("class", "Ship Class"), ("type", "Role")], default: "class" },
 };
 
 const MIX_PARAMS: &[(&str, Param)] = &[crate::navy::PARAMS[0], crate::navy::PARAMS[1], (GROUPING_PARAM.name, Param::Option(GROUPING.name))];
@@ -47,7 +47,7 @@ pub static NAVY_CLASSES: Descriptor = Descriptor {
         SHIPS,
         COMPOSITION,
         ColumnSpec::new(PART, CellKind::Value, "The chosen measure for one ship class, or for one role (the classes sharing the recorded content's unit categories, named by each category joined with \" / \"), labelled from the recording's own localisation; classes without a recorded spelling, and classes whose role the content does not give, remain separate; columns are ordered by the recording's sub-unit content order")
-            .unit("ships")
+            .unit("Ships")
             .family(),
     ],
     cadence: Cadence::Hourly,
@@ -79,7 +79,7 @@ pub static DATASET: Dataset = Dataset {
 pub static MIX: View = View {
     kind: "navy-size",
     view: "mix",
-    title: "Navy size",
+    title: "Navy Size",
     group: "Navy",
     label: "Mix",
     family: Family::Bars,

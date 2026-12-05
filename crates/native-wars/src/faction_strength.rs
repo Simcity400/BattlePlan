@@ -16,8 +16,8 @@ pub const OVERFLOW: &str = "The faction's total does not fit a number the chart 
 pub const TERRITORY_MISSING: &str = "The faction's territory was not recorded at this hour: a member's territory, or who belongs to the faction, was not recorded";
 
 pub const FACTORIES: ColumnSpec = ColumnSpec::new("factories", CellKind::Value, "With measure factories, the faction's members' factories under the chosen count, summed over its members at the hour: count free gives each member's built factories less damaged ones and those given away, and for civilian factories less those withheld for consumer goods, contracts, special projects, licences and trade; count built gives every built factory, damaged ones included; count topBar gives built factories less damaged ones and those given away, as the game's top bar does; with measure territory, the faction's territory under the chosen territory measure and rule, as FactionTotals sums it over its members")
-    .label("Available factories")
-    .unit("factories");
+    .label("Available Factories")
+    .unit("Factories");
 
 pub const MEASURE_PARAM: ParamSpec = ParamSpec {
     name: "measure",
@@ -78,20 +78,20 @@ pub struct Measure {
 pub const fn measure(measure: &str, count: &str, territory: &str, rule: &str) -> Measure {
     let owned = matches!(rule.as_bytes(), b"owned");
     let (count, factories) = match count.as_bytes() {
-        b"built" => (Count::Built, "Built factories"),
-        b"topBar" => (Count::TopBar, "Top bar factories"),
-        _ => (Count::Free, "Available factories"),
+        b"built" => (Count::Built, "Built Factories"),
+        b"topBar" => (Count::TopBar, "Top Bar Factories"),
+        _ => (Count::Free, "Available Factories"),
     };
     let (field, label, unit) = match (measure.as_bytes(), territory.as_bytes(), owned) {
-        (b"territory", b"provinces", false) => ("controlled_provinces", "Provinces controlled", "provinces"),
-        (b"territory", b"provinces", true) => ("owned_provinces", "Provinces owned", "provinces"),
-        (b"territory", b"victoryPoints", false) => ("controlled_victory_points", "Victory points controlled", "VP"),
-        (b"territory", b"victoryPoints", true) => ("owned_victory_points", "Victory points owned", "VP"),
-        (b"territory", b"area", false) => ("controlled_area", "Map area controlled", "map cells"),
-        (b"territory", b"area", true) => ("owned_area", "Map area owned", "map cells"),
-        (b"territory", _, false) => ("controlled_states", "States controlled", "states"),
-        (b"territory", _, true) => ("owned_states", "States owned", "states"),
-        _ => return Measure { field: None, count, label: factories, unit: "factories" },
+        (b"territory", b"provinces", false) => ("controlled_provinces", "Provinces Controlled", "Provinces"),
+        (b"territory", b"provinces", true) => ("owned_provinces", "Provinces Owned", "Provinces"),
+        (b"territory", b"victoryPoints", false) => ("controlled_victory_points", "Victory Points Controlled", "VP"),
+        (b"territory", b"victoryPoints", true) => ("owned_victory_points", "Victory Points Owned", "VP"),
+        (b"territory", b"area", false) => ("controlled_area", "Map Area Controlled", "Map Cells"),
+        (b"territory", b"area", true) => ("owned_area", "Map Area Owned", "Map Cells"),
+        (b"territory", _, false) => ("controlled_states", "States Controlled", "States"),
+        (b"territory", _, true) => ("owned_states", "States Owned", "States"),
+        _ => return Measure { field: None, count, label: factories, unit: "Factories" },
     };
     Measure { field: Some(field), count, label, unit }
 }

@@ -7,7 +7,7 @@ use replay_data::rows::TableId;
 use widget_core::model::{Cell, Column, RowKey};
 use widget_core::{Fixed, Format, Value};
 
-pub const WINGS: ColumnSpec = ColumnSpec::new("wings", CellKind::Value, "Air wings whose mission is in this strategic region").label("Air wings").unit("wings");
+pub const WINGS: ColumnSpec = ColumnSpec::new("wings", CellKind::Value, "Air wings whose mission is in this strategic region").label("Air Wings").unit("Wings");
 
 pub static REGION_WINGS: Descriptor = Descriptor {
     name: "air.region-wings",

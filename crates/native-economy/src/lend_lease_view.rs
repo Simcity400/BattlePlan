@@ -35,7 +35,7 @@ fn lend_lease_table(options: &Options, state: &State, population: &Population, _
 pub static LEND_LEASE_VIEW: View = View {
     kind: "lend-lease-agreements",
     view: "default",
-    title: "Lend-lease agreements",
+    title: "Lend-lease Agreements",
     group: "Economy",
     label: "Table",
     family: Family::Table,

@@ -13,15 +13,15 @@ use widget_core::{Bound, Fixed, Format, TextValue, Value};
 use crate::organisations::{OrgColumns, lookup_organisation, stirred};
 
 pub const ACTIVE: ColumnSpec = ColumnSpec::new("active", CellKind::Value, "Factories assigned to this production line (ProductionLines.active_factories)").label("Factories");
-pub const MAX: ColumnSpec = ColumnSpec::new("max", CellKind::Value, "Maximum factories assignable to this production line (ProductionLines.max_factories)").label("Max factories");
+pub const MAX: ColumnSpec = ColumnSpec::new("max", CellKind::Value, "Maximum factories assignable to this production line (ProductionLines.max_factories)").label("Max Factories");
 pub const REQUESTED: ColumnSpec = ColumnSpec::new("requested", CellKind::Value, "Factories requested for this production line (ProductionLines.requested_factories)").label("Requested");
 pub const EFFICIENCY: ColumnSpec = ColumnSpec::new("efficiency", CellKind::Value, "Production efficiency rounded to whole percent ((efficiency_raw + 16384) >> 15)").label("Efficiency").unit("%");
-pub const OUTPUT: ColumnSpec = ColumnSpec::new("output", CellKind::Value, "Weekly output in units (speed_raw * 700,000 / cost_raw, five decimals)").label("Output / week").decimals(5);
+pub const OUTPUT: ColumnSpec = ColumnSpec::new("output", CellKind::Value, "Weekly output in units (speed_raw * 700,000 / cost_raw, five decimals)").label("Output / Week").decimals(5);
 pub const PRODUCED: ColumnSpec = ColumnSpec::new("produced", CellKind::Value, "Units delivered by active runs of this line (ProductionLineOutput.units)").label("Produced");
 pub const PRIORITY: ColumnSpec = ColumnSpec::new("priority", CellKind::Value, "One-based queue priority (ProductionLines.priority + 1)").label("Priority");
 pub const COST: ColumnSpec = ColumnSpec::new("cost", CellKind::Value, "Industrial capacity cost per unit in hundred-thousandths (ProductionLines.cost_raw)").label("IC").decimals(5).unit("IC");
 pub const MIO: ColumnSpec = ColumnSpec::new("mio", CellKind::Text, "Assigned military industrial organisation name, or not applicable when none is assigned").label("MIO");
-pub const MIO_ART: ColumnSpec = ColumnSpec::new("mio-art", CellKind::Art, "Assigned military industrial organisation sprite handle").label("MIO icon");
+pub const MIO_ART: ColumnSpec = ColumnSpec::new("mio-art", CellKind::Art, "Assigned military industrial organisation sprite handle").label("MIO Icon");
 
 const COLUMNS: [ColumnSpec; 12] = [NAME, ART, ACTIVE, MAX, REQUESTED, EFFICIENCY, OUTPUT, PRODUCED, PRIORITY, COST, MIO, MIO_ART];
 

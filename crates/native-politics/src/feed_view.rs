@@ -141,9 +141,9 @@ pub fn feed_table(_: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> R
 pub static DEFAULT: View = View {
     kind: "event-feed",
     view: "default",
-    title: "Event feed",
+    title: "Event Feed",
     group: "Overview",
-    label: "Event feed table",
+    label: "Event Feed Table",
     family: Family::Table,
     reads: READS,
     options: &[COUNTRIES],

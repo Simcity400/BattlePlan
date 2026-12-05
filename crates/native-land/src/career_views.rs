@@ -642,7 +642,7 @@ fn step_timeline(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &
 pub static TIMELINE: View = View {
     kind: "general-career",
     view: "timeline",
-    title: "General career",
+    title: "General Career",
     group: "Army",
     label: "Timeline",
     family: Family::Timeline,
@@ -655,7 +655,7 @@ pub static TIMELINE: View = View {
 pub static DOSSIER: View = View {
     kind: "general-career",
     view: "dossier",
-    title: "General career",
+    title: "General Career",
     group: "Army",
     label: "Dossier",
     family: Family::Card,

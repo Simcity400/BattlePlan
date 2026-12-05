@@ -159,7 +159,7 @@ impl Draw<'_> {
                     self.act(Act::Disclose(Some(problem.detail.clone())));
                 }
             }
-            if files && self.button(ui, Kind::Quiet, "Show files", true) {
+            if files && self.button(ui, Kind::Quiet, "Show Files", true) {
                 self.act(Act::ShowFiles);
             }
         });
@@ -195,7 +195,7 @@ impl Draw<'_> {
                 ui.add(egui::Label::new(self.kit.text(detail, TypeRole::Label, self.kit.c.quiet_ink)).wrap().selectable(true));
             }
             if let Some(retry) = retry
-                && self.button(ui, Kind::Secondary, "Try again", enabled)
+                && self.button(ui, Kind::Secondary, "Try Again", enabled)
             {
                 self.act(retry);
             }
@@ -358,7 +358,7 @@ impl Draw<'_> {
             }
         }
         self.footer(ui, |draw, ui| {
-            if draw.button(ui, Kind::Quiet, "Open recordings folder", true) {
+            if draw.button(ui, Kind::Quiet, "Open Recordings Folder", true) {
                 draw.act(Act::Folder);
             }
         });
@@ -439,7 +439,7 @@ impl Draw<'_> {
                 }
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if self.button(ui, Kind::Quiet, "Show in folder", true) {
+                if self.button(ui, Kind::Quiet, "Show in Folder", true) {
                     self.act(Act::Reveal(row.path.clone()));
                 }
                 if words::compress_offered(self.model.settings.as_ref().map(|view| &view.settings), row) {
@@ -455,9 +455,9 @@ impl Draw<'_> {
     fn record(&mut self, ui: &mut Ui) {
         let model = self.model;
         let Some(view) = &model.settings else { return };
-        self.top(ui, View::Settings, "What to record");
+        self.top(ui, View::Settings, "What to Record");
         self.error_notice(ui);
-        kit::group(ui, self.kit, "Capture mode");
+        kit::group(ui, self.kit, "Capture Mode");
         let fixed = words::capture_mode_fixed(&model.snapshot);
         let mode = model.snapshot.capture_mode.and_then(CaptureMode::from_name).unwrap_or(view.settings.capture_mode);
         for (value, title, text, tag) in [
@@ -485,13 +485,13 @@ impl Draw<'_> {
         self.top(ui, View::Main, "Settings");
         self.error_notice(ui);
         kit::group(ui, self.kit, "Recording");
-        if let Some(on) = self.switch(ui, "Auto record", Some("Records each campaign when it loads."), settings.record_every_campaign) {
+        if let Some(on) = self.switch(ui, "Auto Record", Some("Records each campaign when it loads."), settings.record_every_campaign) {
             self.act(Act::Settings(SettingsPatch { record_every_campaign: Some(on), ..SettingsPatch::default() }));
         }
-        if let Some(on) = self.switch(ui, "Auto save", Some("Saves when you load another campaign or close the game."), settings.auto_save) {
+        if let Some(on) = self.switch(ui, "Auto Save", Some("Saves when you load another campaign or close the game."), settings.auto_save) {
             self.act(Act::Settings(SettingsPatch { auto_save: Some(on), ..SettingsPatch::default() }));
         }
-        self.row(ui, "What to record", |draw, ui| {
+        self.row(ui, "What to Record", |draw, ui| {
             let opens = kit::button(ui, draw.kit, Kind::Secondary, &format!("{} ›", words::what_to_record(settings)), true);
             draw.focus(&opens, Focus::Opens(View::Record));
             if opens.clicked() {
@@ -505,23 +505,23 @@ impl Draw<'_> {
         });
         kit::quiet(ui, self.kit, words::COMPRESSION_NOTE);
         if settings.compression == Compression::Low {
-            if let Some(on) = self.switch(ui, "Auto compress", Some(words::AUTO_COMPRESS_NOTE), settings.auto_compress) {
+            if let Some(on) = self.switch(ui, "Auto Compress", Some(words::AUTO_COMPRESS_NOTE), settings.auto_compress) {
                 self.act(Act::Settings(SettingsPatch { auto_compress: Some(on), ..SettingsPatch::default() }));
             }
         } else {
-            self.row(ui, "Auto compress", |draw, ui| kit::quiet(ui, draw.kit, "Low only"));
+            self.row(ui, "Auto Compress", |draw, ui| kit::quiet(ui, draw.kit, "Low only"));
             ui.indent("auto-compress-high", |ui| kit::quiet(ui, self.kit, words::AUTO_COMPRESS_HIGH));
         }
         ui.add_space(self.kit.space(SpaceRole::Sm));
         kit::group(ui, self.kit, "Folders");
-        self.row(ui, "Recordings folder", |draw, ui| {
+        self.row(ui, "Recordings Folder", |draw, ui| {
             if draw.button(ui, Kind::Secondary, BROWSE, true) {
                 draw.act(Act::SaveFolder);
             }
             let name = words::folder_name(&view.effective_save_folder);
             kit::quiet(ui, draw.kit, &short(ui, draw.kit, &name, 120.0)).on_hover_text(&view.effective_save_folder);
         });
-        self.row(ui, "Paradox user folder", |draw, ui| {
+        self.row(ui, "Paradox User Folder", |draw, ui| {
             if draw.button(ui, Kind::Secondary, BROWSE, true) {
                 draw.act(Act::UserFolder(true));
             }
@@ -539,7 +539,7 @@ impl Draw<'_> {
             }
         });
         ui.add_space(self.kit.space(SpaceRole::Sm));
-        kit::group(ui, self.kit, "Start automatically");
+        kit::group(ui, self.kit, "Start Automatically");
         if let Some(on) = self.switch(ui, "With Windows", None, view.start_with_windows) {
             self.act(Act::Settings(SettingsPatch { start_with_windows: Some(on), ..SettingsPatch::default() }));
         }
@@ -581,7 +581,7 @@ impl Draw<'_> {
         self.row(ui, "Channel", |draw, ui| match state {
             Some(state) if state.enabled => {
                 let locked = words::channel_locked(Some(state), model.update_pending);
-                if let Some(channel) = kit::tabs(ui, draw.kit, "Update channel", state.channel, &[(Channel::Stable, "Stable"), (Channel::Nightly, "Nightly")], !locked) {
+                if let Some(channel) = kit::tabs(ui, draw.kit, "Update Channel", state.channel, &[(Channel::Stable, "Stable"), (Channel::Nightly, "Nightly")], !locked) {
                     draw.act(Act::UpdateChannel(channel));
                 }
             }
@@ -772,11 +772,11 @@ impl Draw<'_> {
             {
                 ui.add_space(self.kit.space(SpaceRole::Sm));
                 kit::group(ui, self.kit, "This campaign");
-                if let Some(record) = self.switch(ui, "Auto record", None, words::records_automatically(&view.settings, campaign)) {
+                if let Some(record) = self.switch(ui, "Auto Record", None, words::records_automatically(&view.settings, campaign)) {
                     self.act(Act::Campaign(campaign.clone(), Some(record), None));
                 }
                 self.row(ui, "Next time it loads", |draw, ui| {
-                    if let Some(next) = kit::tabs(ui, draw.kit, "Next time it loads", words::next_load(&view.settings, campaign), &[(NextLoad::Continue, "Continue"), (NextLoad::NewFile, "New file")], true) {
+                    if let Some(next) = kit::tabs(ui, draw.kit, "Next time it loads", words::next_load(&view.settings, campaign), &[(NextLoad::Continue, "Continue"), (NextLoad::NewFile, "New File")], true) {
                         draw.act(Act::Campaign(campaign.clone(), None, Some(next)));
                     }
                 });

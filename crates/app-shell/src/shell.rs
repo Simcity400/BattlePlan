@@ -247,7 +247,7 @@ impl crate::export::Watch for Progressing {
     }
 }
 
-pub const EXPORT: &str = "Video export";
+pub const EXPORT: &str = "Video Export";
 pub const NOT_OPEN: &str = "The recording to export is no longer open";
 
 enum Installed {
@@ -470,9 +470,9 @@ enum MenuItem {
 }
 
 pub const MENU: &str = "menu";
-pub const JUMP_TO: &str = "Jump to";
+pub const JUMP_TO: &str = "Jump To";
 pub const OUTSIDE_BRANCH: &str = "Outside this branch’s recorded dates";
-pub const WIDGET_SETTINGS: &str = "Widget settings";
+pub const WIDGET_SETTINGS: &str = "Widget Settings";
 const MENU_SIZE: (f32, f32) = (260.0, 120.0);
 
 fn restored<T: Document>(path: &Path) -> Restored<T> {

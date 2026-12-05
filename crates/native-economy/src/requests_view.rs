@@ -29,7 +29,7 @@ fn requests_table(options: &Options, state: &State, population: &Population, _: 
 pub static REQUESTS_VIEW: View = View {
     kind: "international-market",
     view: "requests",
-    title: "International market",
+    title: "International Market",
     group: "Economy",
     label: "Requests",
     family: Family::Table,

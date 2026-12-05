@@ -63,7 +63,7 @@ pub fn sinkings_table(_options: &Options, page: &Page, beside: &Beside<'_>, hour
     let countries = t.flags("countries", "Killer and victim").id();
     let ship = t.who("ship", "Ship").id();
     let class = t.text("class", "Class").id();
-    let sea_zone = t.text("sea_zone", "Sea zone").id();
+    let sea_zone = t.text("sea_zone", "Sea Zone").id();
     let cause = t.text("cause", "Cause").id();
     t.title(SINKINGS_LOG.title);
 
@@ -111,7 +111,7 @@ pub fn sinkings_table(_options: &Options, page: &Page, beside: &Beside<'_>, hour
 pub static SHIPS_SUNK: View = View {
     kind: "ships-sunk",
     view: "default",
-    title: "Ships sunk",
+    title: "Ships Sunk",
     group: "Navy",
     label: "Log",
     family: Family::Table,

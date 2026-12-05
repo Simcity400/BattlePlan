@@ -2012,13 +2012,13 @@ mod tests {
             MenuItem::new("Delete").icon(Icon::Trash).danger(true).confirm(Confirmation {
                 title: "Delete page?",
                 detail: "Removed.",
-                action: "Delete page",
+                action: "Delete Page",
             }),
         ];
         let anchor = AnchorRect::at(egui::pos2(100.0, 100.0));
         let id = egui::Id::new("test_ctx_menu");
         let mut out = ctx.run_ui(raw.clone(), |ui| {
-            let res = context_menu(ui.ctx(), &kit, id, anchor, "Page actions", &items);
+            let res = context_menu(ui.ctx(), &kit, id, anchor, "Page Actions", &items);
             assert!(!res.closed);
         });
         out.textures_delta.clear();
@@ -2038,14 +2038,14 @@ mod tests {
         });
         let mut first_closed = true;
         let mut out = ctx.run_ui(esc_input.clone(), |ui| {
-            let res = context_menu(ui.ctx(), &kit, id, anchor, "Page actions", &items);
+            let res = context_menu(ui.ctx(), &kit, id, anchor, "Page Actions", &items);
             first_closed = res.closed;
         });
         out.textures_delta.clear();
         assert!(!first_closed, "first Escape backs out of confirm step instead of closing menu");
         let mut second_closed = false;
         let mut out = ctx.run_ui(esc_input, |ui| {
-            let res = context_menu(ui.ctx(), &kit, id, anchor, "Page actions", &items);
+            let res = context_menu(ui.ctx(), &kit, id, anchor, "Page Actions", &items);
             second_closed = res.closed;
         });
         out.textures_delta.clear();

@@ -24,33 +24,33 @@ fn zeroed(beside: &Beside<'_>) -> bool {
 
 pub const RANK_BY: OptionSpec = OptionSpec {
     name: "rankBy",
-    label: "Rank by",
+    label: "Rank By",
     kind: OptionKind::Choice {
-        choices: &[("total", "Total score"), ("army", "Army"), ("navy", "Navy"), ("air", "Air"), ("industry", "Industry"), ("land", "Land")],
+        choices: &[("total", "Total Score"), ("army", "Army"), ("navy", "Navy"), ("air", "Air"), ("industry", "Industry"), ("land", "Land")],
         default: "total",
     },
 };
 
-const SPLIT: OptionSpec = OptionSpec { name: "split", label: "Show score parts", kind: OptionKind::Toggle { default: true } };
-const BY_FACTION: OptionSpec = OptionSpec { name: "factions", label: "Sort by faction", kind: OptionKind::Toggle { default: false } };
+const SPLIT: OptionSpec = OptionSpec { name: "split", label: "Show Score Parts", kind: OptionKind::Toggle { default: true } };
+const BY_FACTION: OptionSpec = OptionSpec { name: "factions", label: "Sort by Faction", kind: OptionKind::Toggle { default: false } };
 
 const LINE_OPTIONS: &[OptionSpec] = &[RANK_BY, TOP, FOLLOW, COUNTRIES];
 const RACE_OPTIONS: &[OptionSpec] = &[RANK_BY, SPLIT, TOP, FOLLOW, COUNTRIES];
 const TABLE_OPTIONS: &[OptionSpec] = &[RANK_BY, BY_FACTION, TOP, FOLLOW, COUNTRIES];
 
-pub const LOOK: Look = Look { measure: "Total score", format: Format::Decimal1, decimals: TOTAL.decimals, step: true, absent: ABSENT };
-const ARMY_LOOK: Look = Look { measure: "Army score", format: Format::Decimal1, decimals: TOTAL.decimals, step: true, absent: ABSENT };
-const NAVY_LOOK: Look = Look { measure: "Navy score", format: Format::Decimal1, decimals: TOTAL.decimals, step: true, absent: ABSENT };
-const AIR_LOOK: Look = Look { measure: "Air score", format: Format::Decimal1, decimals: TOTAL.decimals, step: true, absent: ABSENT };
-const INDUSTRY_LOOK: Look = Look { measure: "Industry score", format: Format::Decimal1, decimals: TOTAL.decimals, step: true, absent: ABSENT };
-const LAND_LOOK: Look = Look { measure: "Land score", format: Format::Decimal1, decimals: TOTAL.decimals, step: true, absent: ABSENT };
+pub const LOOK: Look = Look { measure: "Total Score", format: Format::Decimal1, decimals: TOTAL.decimals, step: true, absent: ABSENT };
+const ARMY_LOOK: Look = Look { measure: "Army Score", format: Format::Decimal1, decimals: TOTAL.decimals, step: true, absent: ABSENT };
+const NAVY_LOOK: Look = Look { measure: "Navy Score", format: Format::Decimal1, decimals: TOTAL.decimals, step: true, absent: ABSENT };
+const AIR_LOOK: Look = Look { measure: "Air Score", format: Format::Decimal1, decimals: TOTAL.decimals, step: true, absent: ABSENT };
+const INDUSTRY_LOOK: Look = Look { measure: "Industry Score", format: Format::Decimal1, decimals: TOTAL.decimals, step: true, absent: ABSENT };
+const LAND_LOOK: Look = Look { measure: "Land Score", format: Format::Decimal1, decimals: TOTAL.decimals, step: true, absent: ABSENT };
 
 const TABLE_ABSENT: &str = "The recording holds no score for this country at this hour.";
 const TABLE_MISSING: &str = "The dataset holds no game scores";
 const NO_NAME: &str = "The recording holds no name for this country.";
 
 const COLUMNS: [(&str, &str, &str); 6] = [
-    ("total", "Total score", "Army, navy and air scores times the total multiplier; industry and land are not in it."),
+    ("total", "Total Score", "Army, navy and air scores times the total multiplier; industry and land are not in it."),
     ("army", "Army", "The game's army count times the army multiplier."),
     ("navy", "Navy", "The game's navy count times the navy multiplier."),
     ("air", "Air", "Planes counted over the air bases the country can use, weighted by each wing's missions, times the air multiplier."),
@@ -76,7 +76,7 @@ fn score_key(options: &Options) -> (&'static str, &'static str) {
         "air" => ("air", "Air"),
         "industry" => ("industry", "Industry"),
         "land" => ("land", "Land"),
-        _ => ("total", "Total score"),
+        _ => ("total", "Total Score"),
     }
 }
 
@@ -99,9 +99,9 @@ fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid
 pub static LINES: View = View {
     kind: "game-score",
     view: "lines",
-    title: "Game score",
+    title: "Game Score",
     group: "World",
-    label: "Lines over time",
+    label: "Lines Over Time",
     family: Family::TimeChart,
     reads: &[Read { dataset: &SCORE, params: &[] }, views::series::HOLDERS, MULTIPLIERS],
     options: LINE_OPTIONS,
@@ -145,7 +145,7 @@ fn race(options: &Options, state: &State, population: &Population, beside: &Besi
     let bind = Bind {
         ranks: true,
         label: Some(Arc::from(label)),
-        unit: Some(Arc::from("points")),
+        unit: Some(Arc::from("Points")),
         format: Some(Format::Integer),
         ..countries(base, options)
     };
@@ -162,7 +162,7 @@ fn race(options: &Options, state: &State, population: &Population, beside: &Besi
 pub static RACE: View = View {
     kind: "game-score",
     view: "race",
-    title: "Game score",
+    title: "Game Score",
     group: "World",
     label: "Race",
     family: Family::Bars,
@@ -363,7 +363,7 @@ fn scores(options: &Options, state: &State, population: &Population, beside: &Be
 pub static TABLE: View = View {
     kind: "game-score",
     view: "table",
-    title: "Game score",
+    title: "Game Score",
     group: "World",
     label: "Table",
     family: Family::Table,

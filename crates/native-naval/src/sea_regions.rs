@@ -18,7 +18,7 @@ pub static SEA_REGIONS: Descriptor = Descriptor {
     title: "Recorded sea regions",
     shape: Shape::Table,
     key: "The sea region's recorded strategic region id; one row for every region WeatherRegions holds at the hour that the recording's strategic region definitions do not name as land",
-    columns: &[ColumnSpec::new("name", CellKind::Text, "The sea region's localised name from the recording's strategic region definitions, or Region <id> as partial with why").label("Sea region")],
+    columns: &[ColumnSpec::new("name", CellKind::Text, "The sea region's localised name from the recording's strategic region definitions, or Region <id> as partial with why").label("Sea Region")],
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
@@ -45,7 +45,7 @@ pub static SEA_CHOICES: Choices = Choices {
     unset: Unset::Every,
 };
 
-pub const PICKED_SEA_REGIONS: OptionSpec = OptionSpec { name: "regions", label: "Sea regions", kind: OptionKind::Rows(&SEA_CHOICES) };
+pub const PICKED_SEA_REGIONS: OptionSpec = OptionSpec { name: "regions", label: "Sea Regions", kind: OptionKind::Rows(&SEA_CHOICES) };
 
 pub fn picked(options: &Options) -> Vec<u32> {
     let mut out: Vec<u32> = Vec::new();

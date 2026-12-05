@@ -29,7 +29,7 @@ fn inventory_table(options: &Options, state: &State, population: &Population, _:
 pub static INVENTORY_VIEW: View = View {
     kind: "international-market",
     view: "inventory",
-    title: "International market",
+    title: "International Market",
     group: "Economy",
     label: "Inventory",
     family: Family::Table,

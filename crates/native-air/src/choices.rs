@@ -84,8 +84,8 @@ pub static CAUSE_CHOICES: Choices = Choices {
     unset: Unset::Every,
 };
 
-pub const REGIONS: OptionSpec = OptionSpec { name: "regions", label: "Air regions", kind: OptionKind::Rows(&REGION_CHOICES) };
-pub const CAUSES: OptionSpec = OptionSpec { name: "causes", label: "Loss causes", kind: OptionKind::Rows(&CAUSE_CHOICES) };
+pub const REGIONS: OptionSpec = OptionSpec { name: "regions", label: "Air Regions", kind: OptionKind::Rows(&REGION_CHOICES) };
+pub const CAUSES: OptionSpec = OptionSpec { name: "causes", label: "Loss Causes", kind: OptionKind::Rows(&CAUSE_CHOICES) };
 
 pub fn cause_label(cause: u32) -> String {
     match cause_name(cause) {

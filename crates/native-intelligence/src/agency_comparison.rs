@@ -12,13 +12,13 @@ pub const DETAIL: &str = "game:intelligence-agency";
 pub const SUBJECT: &str = "agency:";
 pub const LINK: Link = Link { detail: DETAIL, subject: Subject::Cell(COUNTRY_ID, |cell| cell.value().and_then(Value::exact).and_then(|id| u32::try_from(id.trunc()).ok()).map(|id| format!("{SUBJECT}{id}"))) };
 
-pub const TOP: OptionSpec = OptionSpec { name: "top", label: "Countries shown", kind: OptionKind::Count { min: 1, max: 1_500, default: None } };
+pub const TOP: OptionSpec = OptionSpec { name: "top", label: "Countries Shown", kind: OptionKind::Count { min: 1, max: 1_500, default: None } };
 pub const RANK: OptionSpec = OptionSpec {
     name: "rank",
-    label: "Top countries by",
-    kind: OptionKind::Choice { choices: &[("defense", "Counter-intelligence"), ("active", "Active operatives"), ("maximum", "Maximum operatives")], default: "defense" },
+    label: "Top Countries By",
+    kind: OptionKind::Choice { choices: &[("defense", "Counter-intelligence"), ("active", "Active Operatives"), ("maximum", "Maximum Operatives")], default: "defense" },
 };
-pub const UNCREATED: OptionSpec = OptionSpec { name: "uncreated", label: "Include agencies not created", kind: OptionKind::Toggle { default: false } };
+pub const UNCREATED: OptionSpec = OptionSpec { name: "uncreated", label: "Include Agencies Not Created", kind: OptionKind::Toggle { default: false } };
 const OPTIONS: &[OptionSpec] = &[TOP, RANK, UNCREATED, FOLLOW, COUNTRIES];
 const TIPS: &[&str] = &["status"];
 const OPERATIVES: Shown = Shown::OutOf { value: "active", of: "maximum", label: Some("Operatives"), tips: &[] };
@@ -81,7 +81,7 @@ fn agencies_table(options: &Options, state: &State, population: &Population, _: 
 pub static DEFAULT: View = View {
     kind: "agency-comparison",
     view: "default",
-    title: "Agency comparison",
+    title: "Agency Comparison",
     group: "Intelligence",
     label: "Table",
     family: Family::Table,

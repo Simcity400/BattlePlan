@@ -22,10 +22,10 @@ const DEFAULT_MIN_RAW: i64 = -100_000;
 const DEFAULT_MAX_RAW: i64 = 100_000;
 
 pub const TOKEN: ColumnSpec = ColumnSpec::new("token", CellKind::Text, "The recorded power balance token").label("Token");
-pub const LEFT: ColumnSpec = ColumnSpec::new("left", CellKind::Text, "The balance's left side name from the recording's content definitions and localisation").label("Left side");
-pub const RIGHT: ColumnSpec = ColumnSpec::new("right", CellKind::Text, "The balance's right side name from the recording's content definitions and localisation").label("Right side");
-pub const MIN: ColumnSpec = ColumnSpec::new("min", CellKind::Value, "The balance axis lower bound in hundred-thousandths, at most -100,000").label("Axis min").decimals(5);
-pub const MAX: ColumnSpec = ColumnSpec::new("max", CellKind::Value, "The balance axis upper bound in hundred-thousandths, at least 100,000").label("Axis max").decimals(5);
+pub const LEFT: ColumnSpec = ColumnSpec::new("left", CellKind::Text, "The balance's left side name from the recording's content definitions and localisation").label("Left Side");
+pub const RIGHT: ColumnSpec = ColumnSpec::new("right", CellKind::Text, "The balance's right side name from the recording's content definitions and localisation").label("Right Side");
+pub const MIN: ColumnSpec = ColumnSpec::new("min", CellKind::Value, "The balance axis lower bound in hundred-thousandths, at most -100,000").label("Axis Min").decimals(5);
+pub const MAX: ColumnSpec = ColumnSpec::new("max", CellKind::Value, "The balance axis upper bound in hundred-thousandths, at least 100,000").label("Axis Max").decimals(5);
 pub const RANGES: ColumnSpec = ColumnSpec::new("ranges", CellKind::Text, "Authored range bounds and names in authored order (min..max=name per line)").label("Ranges");
 
 pub static POWER_BALANCE: Descriptor = Descriptor {

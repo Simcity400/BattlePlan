@@ -20,8 +20,8 @@ pub const POINTS: ColumnSpec = ColumnSpec::new(
     CellKind::Value,
     "The country's command power in points; the recording holds hundred-thousandths of a point",
 )
-.label("Command power")
-.unit("points")
+.label("Command Power")
+.unit("Points")
 .decimals(5);
 
 pub const MAXIMUM: ColumnSpec = ColumnSpec::new(
@@ -30,7 +30,7 @@ pub const MAXIMUM: ColumnSpec = ColumnSpec::new(
     "The country's command power ceiling in points; the recording holds hundred-thousandths of a point",
 )
 .label("Maximum")
-.unit("points")
+.unit("Points")
 .decimals(5);
 
 pub static COMMAND_POWER: Descriptor = Descriptor {

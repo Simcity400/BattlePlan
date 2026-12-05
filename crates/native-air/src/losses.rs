@@ -23,8 +23,8 @@ pub const TAKEN_COL: ColumnSpec = ColumnSpec::new(
     CellKind::Value,
     "Own aircraft lost across all regions and causes, in hundred-thousandths of an aircraft",
 )
-.label("Own losses")
-.unit("aircraft")
+.label("Own Losses")
+.unit("Aircraft")
 .decimals(5);
 
 pub const DEALT_COL: ColumnSpec = ColumnSpec::new(
@@ -32,8 +32,8 @@ pub const DEALT_COL: ColumnSpec = ColumnSpec::new(
     CellKind::Value,
     "Enemy aircraft destroyed across all regions and causes, in hundred-thousandths of an aircraft",
 )
-.label("Enemy losses")
-.unit("aircraft")
+.label("Enemy Losses")
+.unit("Aircraft")
 .decimals(5);
 
 pub const CAUSE_COL: ColumnSpec = ColumnSpec::new(
@@ -41,7 +41,7 @@ pub const CAUSE_COL: ColumnSpec = ColumnSpec::new(
     CellKind::Value,
     "Own aircraft lost to one recorded cause, labelled with its proved name or unproved cause id, in hundred-thousandths of an aircraft",
 )
-.unit("aircraft")
+.unit("Aircraft")
 .decimals(5)
 .family();
 

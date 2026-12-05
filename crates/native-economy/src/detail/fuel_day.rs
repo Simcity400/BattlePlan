@@ -67,7 +67,7 @@ const OUT_OF_RANGE: &str = "The recorded fuel figure is out of range";
 const UNHELD: &str = "Some fuel rows belong to a country that holds no tag at this hour; they are left out";
 
 const fn value(key: &'static str, label: &'static str, about: &'static str) -> ColumnSpec {
-    ColumnSpec::new(key, CellKind::Value, about).label(label).unit("fuel")
+    ColumnSpec::new(key, CellKind::Value, about).label(label).unit("Fuel")
 }
 
 const fn label(at: usize) -> ColumnSpec {
@@ -83,8 +83,8 @@ pub static FUEL_DAY: Descriptor = Descriptor {
     columns: &[
         ColumnSpec::new(NAME.key, CellKind::Text, "A recipient's recorded name, through the recording's localisation (its own text where no entry exists); empty on a country row").label("Name"),
         ColumnSpec::new(KIND, CellKind::Value, "0 on a country row; 1 on a recipient row").label("Row"),
-        ColumnSpec::new(READ_HOUR, CellKind::Value, "The hour the day was read: its 24 hourly updates end there").label("Day read"),
-        ColumnSpec::new(LEFT_OUT, CellKind::Value, "0 kept; 1 counted in another day; 2 not updated while no states were owned; 3 ownership not recorded; 4 the day's figures not recorded; 5 no day").label("Left out"),
+        ColumnSpec::new(READ_HOUR, CellKind::Value, "The hour the day was read: its 24 hourly updates end there").label("Day Read"),
+        ColumnSpec::new(LEFT_OUT, CellKind::Value, "0 kept; 1 counted in another day; 2 not updated while no states were owned; 3 ownership not recorded; 4 the day's figures not recorded; 5 no day").label("Left Out"),
         value(FUEL, "Fuel", "The tank at the hour: CountryFuel.current_raw over 32,768"),
         value(CAPACITY, "Capacity", "The tank's capacity: CountryFuel.maximum_raw over 32,768"),
         value(GAINED, "Gained", "Own fuel gain of the day: FuelDays.gained over 100,000"),

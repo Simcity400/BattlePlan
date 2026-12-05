@@ -341,7 +341,7 @@ fn lane_text(model: &TimelineModel, key: &str, column: L) -> Option<String> {
 fn the_wars_timeline_shows_each_war_with_its_sides_outcome_and_capitulations_and_each_countrys_wars() {
     for view in [&GANTT, &COUNTRIES] {
         assert_eq!(view.hosted(), Ok(()));
-        assert_eq!((view.kind, view.title, view.group), ("wars", "Wars timeline", "Diplomacy"));
+        assert_eq!((view.kind, view.title, view.group), ("wars", "Wars Timeline", "Diplomacy"));
     }
     assert_eq!((GANTT.view, GANTT.label, COUNTRIES.view, COUNTRIES.label), ("gantt", "Wars", "countries", "Countries"));
     let camp = campaign(ORDINARY);

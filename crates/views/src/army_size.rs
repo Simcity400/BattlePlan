@@ -81,7 +81,7 @@ fn mix(o: &Options) -> Bind {
 pub static RACE: View = View {
     kind: "army-size",
     view: "race",
-    title: "Army size",
+    title: "Army Size",
     group: "Army",
     label: "Race",
     family: Family::Bars,
@@ -94,7 +94,7 @@ pub static RACE: View = View {
 pub static MIX: View = View {
     kind: "army-size",
     view: "mix",
-    title: "Army size",
+    title: "Army Size",
     group: "Army",
     label: "Mix",
     family: Family::Bars,
@@ -135,7 +135,7 @@ fn army_table(options: &Options, state: &State, population: &crate::Population, 
 pub static TABLE: View = View {
     kind: "army-size",
     view: "table",
-    title: "Army size",
+    title: "Army Size",
     group: "Army",
     label: "Table",
     family: Family::Table,

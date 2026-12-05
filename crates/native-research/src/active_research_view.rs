@@ -209,7 +209,7 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
 pub static DEFAULT: View = View {
     kind: "active-research",
     view: "default",
-    title: "Active research",
+    title: "Active Research",
     group: "Research",
     label: "Meters",
     family: Family::Meter,

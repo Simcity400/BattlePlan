@@ -113,38 +113,38 @@ macro_rules! factory_columns {
             ART,
             TAG,
             $(
-                ColumnSpec::new(concat!($group, ".built"), CellKind::Value, "Factories of the group built, damaged ones included").label(DASH).unit("factories"),
-                ColumnSpec::new(concat!($group, ".available"), CellKind::Value, "Factories of the group left after damage, factories given away and, for civilian, consumer goods, trade, projects, licences and contracts").label(DASH).unit("factories"),
-                ColumnSpec::new(concat!($group, ".top-bar"), CellKind::Value, "The top bar's count for the group: built less damaged and given away").label(DASH).unit("factories"),
-                ColumnSpec::new(concat!($group, ".damaged"), CellKind::Value, "Factories of the group damaged").label(DASH).unit("factories"),
+                ColumnSpec::new(concat!($group, ".built"), CellKind::Value, "Factories of the group built, damaged ones included").label(DASH).unit("Factories"),
+                ColumnSpec::new(concat!($group, ".available"), CellKind::Value, "Factories of the group left after damage, factories given away and, for civilian, consumer goods, trade, projects, licences and contracts").label(DASH).unit("Factories"),
+                ColumnSpec::new(concat!($group, ".top-bar"), CellKind::Value, "The top bar's count for the group: built less damaged and given away").label(DASH).unit("Factories"),
+                ColumnSpec::new(concat!($group, ".damaged"), CellKind::Value, "Factories of the group damaged").label(DASH).unit("Factories"),
             )*
-            ColumnSpec::new("all.built", CellKind::Value, "Factories of every group built").label("Factories").unit("factories"),
-            ColumnSpec::new("all.available", CellKind::Value, "Factories of every group available").label("Factories").unit("factories"),
-            ColumnSpec::new("all.top-bar", CellKind::Value, "The top bar's count summed over the groups").label("Factories").unit("factories"),
+            ColumnSpec::new("all.built", CellKind::Value, "Factories of every group built").label("Factories").unit("Factories"),
+            ColumnSpec::new("all.available", CellKind::Value, "Factories of every group available").label("Factories").unit("Factories"),
+            ColumnSpec::new("all.top-bar", CellKind::Value, "The top bar's count summed over the groups").label("Factories").unit("Factories"),
             $(
-                ColumnSpec::new(concat!($pair, ".built"), CellKind::Value, "Factories of the two groups built").label("Factories").unit("factories"),
-                ColumnSpec::new(concat!($pair, ".available"), CellKind::Value, "Factories of the two groups available").label("Factories").unit("factories"),
-                ColumnSpec::new(concat!($pair, ".top-bar"), CellKind::Value, "The top bar's count summed over the two groups").label("Factories").unit("factories"),
-            )*
-            $(
-                ColumnSpec::new(concat!($group, ".intact"), CellKind::Value, "Factories of the group built and not damaged: built less damaged").label(DASH).unit("factories"),
-            )*
-            ColumnSpec::new("all.damaged", CellKind::Value, "Factories of every group damaged").label("Damaged").unit("factories"),
-            ColumnSpec::new("all.intact", CellKind::Value, "Factories of every group built and not damaged").label("Undamaged").unit("factories"),
-            $(
-                ColumnSpec::new(concat!($pair, ".damaged"), CellKind::Value, "Factories of the two groups damaged").label("Damaged").unit("factories"),
-                ColumnSpec::new(concat!($pair, ".intact"), CellKind::Value, "Factories of the two groups built and not damaged").label("Undamaged").unit("factories"),
+                ColumnSpec::new(concat!($pair, ".built"), CellKind::Value, "Factories of the two groups built").label("Factories").unit("Factories"),
+                ColumnSpec::new(concat!($pair, ".available"), CellKind::Value, "Factories of the two groups available").label("Factories").unit("Factories"),
+                ColumnSpec::new(concat!($pair, ".top-bar"), CellKind::Value, "The top bar's count summed over the two groups").label("Factories").unit("Factories"),
             )*
             $(
-                ColumnSpec::new(concat!($group, ".received"), CellKind::Value, "Factories of the group received from subjects and from other countries, counted in its available and top bar counts").label("Received").unit("factories"),
+                ColumnSpec::new(concat!($group, ".intact"), CellKind::Value, "Factories of the group built and not damaged: built less damaged").label(DASH).unit("Factories"),
+            )*
+            ColumnSpec::new("all.damaged", CellKind::Value, "Factories of every group damaged").label("Damaged").unit("Factories"),
+            ColumnSpec::new("all.intact", CellKind::Value, "Factories of every group built and not damaged").label("Undamaged").unit("Factories"),
+            $(
+                ColumnSpec::new(concat!($pair, ".damaged"), CellKind::Value, "Factories of the two groups damaged").label("Damaged").unit("Factories"),
+                ColumnSpec::new(concat!($pair, ".intact"), CellKind::Value, "Factories of the two groups built and not damaged").label("Undamaged").unit("Factories"),
             )*
             $(
-                ColumnSpec::new(concat!($pair, ".received"), CellKind::Value, "Factories of the two groups received from subjects and from other countries").label("Received").unit("factories"),
+                ColumnSpec::new(concat!($group, ".received"), CellKind::Value, "Factories of the group received from subjects and from other countries, counted in its available and top bar counts").label("Received").unit("Factories"),
             )*
-            ColumnSpec::new("all.received", CellKind::Value, "Factories of every group received from subjects and from other countries").label("Received").unit("factories"),
             $(
-                ColumnSpec::new(concat!($group, ".own-available"), CellKind::Value, "The group's available factories less those it received: its part of the available count beside the Received part").label(DASH).unit("factories"),
-                ColumnSpec::new(concat!($group, ".own-top-bar"), CellKind::Value, "The group's top bar count less the factories it received: its part of the top bar count beside the Received part").label(DASH).unit("factories"),
+                ColumnSpec::new(concat!($pair, ".received"), CellKind::Value, "Factories of the two groups received from subjects and from other countries").label("Received").unit("Factories"),
+            )*
+            ColumnSpec::new("all.received", CellKind::Value, "Factories of every group received from subjects and from other countries").label("Received").unit("Factories"),
+            $(
+                ColumnSpec::new(concat!($group, ".own-available"), CellKind::Value, "The group's available factories less those it received: its part of the available count beside the Received part").label(DASH).unit("Factories"),
+                ColumnSpec::new(concat!($group, ".own-top-bar"), CellKind::Value, "The group's top bar count less the factories it received: its part of the top bar count beside the Received part").label(DASH).unit("Factories"),
             )*
         ]
     };
