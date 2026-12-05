@@ -402,9 +402,9 @@ impl Chrome {
         let mut redrawn = Vec::new();
         for (at, piece) in held.pieces.iter().enumerate() {
             let drawn = piece.piece.draw(ctx, now);
-            work.shaped += u32::try_from(drawn.texts.len()).unwrap_or(u32::MAX);
+            work.shaped += u32::try_from(crate::kept::texts(&drawn.shapes).count()).unwrap_or(u32::MAX);
             if drawn.shapes != piece.shapes || drawn.node != piece.node {
-                if !seen.knows(crate::kept::glyphs(frame.pixels_per_point * frame.zoom, &drawn.texts)) {
+                if !seen.knows(crate::kept::glyphs(&drawn.shapes)) {
                     return None;
                 }
                 redrawn.push((at, drawn));
@@ -626,7 +626,7 @@ impl Chrome {
                     let start = primitives.len();
                     primitives.extend(self.ctx.tessellate(drawn_shapes.iter().cloned().map(|shape| egui::epaint::ClippedShape { clip_rect: clip, shape }).collect(), ppp));
                     let drawn = piece.draw(&self.ctx, now);
-                    self.seen.learn(crate::kept::glyphs(pixels_per_point * zoom, &drawn.texts));
+                    self.seen.learn(crate::kept::glyphs(&drawn.shapes));
                     if let Some((id, _)) = &drawn.node
                         && let Some(node) = output.platform_output.accesskit_update.as_ref().and_then(|update| update.nodes.iter().find(|(at, _)| *at == id.accesskit_id()))
                     {
