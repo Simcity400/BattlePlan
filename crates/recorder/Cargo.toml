@@ -76,6 +76,7 @@ workspace = true
 content-reader-country-names = { workspace = true, features = ["test-support"] }
 content-reader-division-names = { workspace = true, features = ["layer-fixtures", "test-support"] }
 content-reader-equipment-graphics = { workspace = true, features = ["test-support"] }
+content-reader-events = { workspace = true, features = ["test-support"] }
 content-reader-focus = { workspace = true, features = ["test-support"] }
 content-reader-gfx = { workspace = true, features = ["test-support"] }
 content-reader-gui = { workspace = true, features = ["test-support"] }
@@ -89,6 +90,7 @@ content-reader-regions = { workspace = true, features = ["test-support"] }
 content-reader-scripted-localisation = { workspace = true, features = ["test-support"] }
 content-reader-settings = { workspace = true, features = ["test-support"] }
 content-reader-states = { workspace = true, features = ["test-support"] }
+content-reader-wargoals = { workspace = true, features = ["test-support"] }
 content-reader-weather = { workspace = true, features = ["test-support"] }
 dashboard-core = { workspace = true, features = ["test-support"] }
 dataset = { workspace = true, features = ["test-support"] }
@@ -110,6 +112,7 @@ unify-winapi-util = { workspace = true }
 content-reader-country-names = { workspace = true, features = ["test-support"] }
 content-reader-division-names = { workspace = true, features = ["layer-fixtures", "test-support"] }
 content-reader-equipment-graphics = { workspace = true, features = ["test-support"] }
+content-reader-events = { workspace = true, features = ["test-support"] }
 content-reader-focus = { workspace = true, features = ["test-support"] }
 content-reader-gfx = { workspace = true, features = ["test-support"] }
 content-reader-gui = { workspace = true, features = ["test-support"] }
@@ -123,6 +126,7 @@ content-reader-regions = { workspace = true, features = ["test-support"] }
 content-reader-scripted-localisation = { workspace = true, features = ["test-support"] }
 content-reader-settings = { workspace = true, features = ["test-support"] }
 content-reader-states = { workspace = true, features = ["test-support"] }
+content-reader-wargoals = { workspace = true, features = ["test-support"] }
 content-reader-weather = { workspace = true, features = ["test-support"] }
 dashboard-core = { workspace = true, features = ["test-support"] }
 dataset = { workspace = true, features = ["test-support"] }

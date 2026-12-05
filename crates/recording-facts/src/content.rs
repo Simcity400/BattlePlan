@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
+use content_reader_events::events::LazyEvents;
 use content_reader_layers::ResolvedLayers;
 use content_reader_layers::content::facts::{Pack, PackSource};
 use content_reader_layers::content::{ResolveOptions, ResolvedContent, playback};
@@ -32,11 +33,12 @@ pub(crate) struct Content {
     localisation: OnceLock<Result<Arc<Localisation>, String>>,
     politics: OnceLock<Result<(Arc<IdeaCatalogue>, Arc<CharacterCatalogue>), String>>,
     stack: OnceLock<Result<Arc<crate::RecordedStack>, String>>,
+    events: OnceLock<LazyEvents>,
 }
 
 impl Content {
     pub(crate) fn new(pack: Arc<Vec<u8>>, identity: Identity) -> Self {
-        Self { pack, identity, opened: OnceLock::new(), localisation: OnceLock::new(), politics: OnceLock::new(), stack: OnceLock::new() }
+        Self { pack, identity, opened: OnceLock::new(), localisation: OnceLock::new(), politics: OnceLock::new(), stack: OnceLock::new(), events: OnceLock::new() }
     }
 
     fn opened(&self) -> Result<&Opened, String> {
@@ -139,5 +141,10 @@ impl Holder for Content {
             .as_ref()
             .map_err(Clone::clone)?;
         Ok(Politics { ideas: &ideas.ideas, characters: &characters.characters })
+    }
+
+    fn events(&self) -> Result<&LazyEvents, String> {
+        let opened = self.opened()?;
+        Ok(self.events.get_or_init(|| LazyEvents::from_content(Arc::clone(&opened.content))))
     }
 }
