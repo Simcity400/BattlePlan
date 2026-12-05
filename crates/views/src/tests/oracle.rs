@@ -191,14 +191,15 @@ fn sound(truth: &Truth, m: &TimeChartModel, how: &str) -> Vec<String> {
     }
     for hour in m.first()..=m.hour() {
         let Some(Composition::Exact) = m.held_column(hour) else { continue };
-        let span = KEYS.iter().find_map(|key| match m.answer(&RowKey::new(key.to_string()), hour) {
-            Some(Answer::Held { first, last, .. }) => Some((first, last)),
-            _ => None,
-        });
-        let Some((a, z)) = span else { continue };
-        for k in 0..KEYS.len() {
-            if (a..=z).any(|h| truth.at(h, k) != truth.at(a, k)) {
-                wrong.push(format!("{how}: the held column at {hour} is exact, and key {} changes in {a}..={z}", KEYS[k]));
+        for (k, key) in KEYS.iter().enumerate() {
+            let Some(Answer::Held { last, sum, .. }) = m.answer(&RowKey::new(key.to_string()), hour) else { continue };
+            let drawn = (sum.has_value() && !sum.breaks_after()).then_some(sum.last);
+            let truth = match truth.at(last, k) {
+                Fact::Value(v) => Some(*v as f32),
+                _ => None,
+            };
+            if drawn != truth {
+                wrong.push(format!("{how}: the held column at {hour} draws key {key} as {drawn:?}, and the truth at its end hour {last} is {truth:?}"));
             }
         }
     }

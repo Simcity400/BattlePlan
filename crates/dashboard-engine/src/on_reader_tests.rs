@@ -970,7 +970,7 @@ fn every_listed_dataset_reads_through_the_reader_as_it_reads_today_at_every_hour
 }
 
 #[test]
-fn a_dataset_asked_at_an_hour_never_visited_costs_one_batch_and_folds_no_hour_it_did_not_read() {
+fn a_dataset_asked_at_an_hour_never_visited_reads_two_hours_a_batch_each_and_folds_no_hour_it_did_not_read() {
     let mut runner = TestRunner::deterministic();
     let strategy = plans().prop_map(recorded_whole).prop_filter("a stretch longer than two hours", |plan| plan.runs.iter().any(|run| run.hours.len() > 8));
     let plan = strategy.new_tree(&mut runner).expect("a generated plan").current();
@@ -983,8 +983,8 @@ fn a_dataset_asked_at_an_hour_never_visited_costs_one_batch_and_folds_no_hour_it
     let answers = live.answer(&[Ask { instance: factories, at: live.at(last), sort: None, rows: None }], &Generation::new(1));
     assert!(answers[0].is_ok(), "the last hour of the longest stretch reads: {:?}", answers[0].as_ref().err());
     let after = on.counts();
-    assert_eq!(after.batches - before.batches, 1, "one batch answers the hour");
-    assert_eq!(after.hours_read - before.hours_read, 2, "the batch reads the hour and the hour before it");
+    assert_eq!(after.batches - before.batches, 2, "the hour before is read in one batch and the hour in a second, so each followed column holds one plane");
+    assert_eq!(after.hours_read - before.hours_read, 2, "the batches read the hour and the hour before it");
     assert_eq!(after.hours_fed - before.hours_fed, after.hours_read - before.hours_read, "no hour is folded that the batch did not read");
     let distance = last - first;
     assert!(distance > 2, "today's fold reaches back {distance} hours to the stretch's start; through the reader it reaches back none");
@@ -1452,7 +1452,7 @@ fn following_an_hour_places_and_writes_only_what_it_changed_and_answers_as_a_fre
                 read.iter().map(|work| work.applied).sum::<u64>()
             );
         }
-        assert!(follows.iter().all(|work| work.built == 0 && work.stepped == 2), "{countries} countries: every followed hour steps both datasets and rebuilds neither");
+        assert!(follows.iter().all(|work| work.built == 0 && work.stepped == 2 && work.batches == 0), "{countries} countries: every followed hour steps both datasets from the hour shown, rebuilds neither and runs no batch for the hour before");
         assert!(legs.iter().filter(|(leg, _)| *leg == Leg::Stride).all(|(_, work)| work.built == 0 && work.stepped == 2), "{countries} countries: a stride of a day steps both datasets and rebuilds neither");
         assert!(legs.iter().any(|(leg, work)| *leg == Leg::Back && work.stepped > 0), "{countries} countries: a drag back steps the kept datasets");
         assert!(legs.iter().any(|(leg, work)| *leg == Leg::Branch && work.built > 0), "{countries} countries: the first hour after a load is built fresh");

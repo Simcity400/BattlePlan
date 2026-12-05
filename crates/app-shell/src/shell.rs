@@ -57,6 +57,24 @@ pub type Pixels = [u32; 2];
 fn rebuilding(damage: &dashboard_engine::Damage) -> String {
     format!("rebuild {} {}..{}", damage.instance, damage.chunk.first(), damage.chunk.last())
 }
+
+fn undrawn(what: &str, why: &app_harness::capture::CaptureError) -> String {
+    use app_harness::capture::CaptureError;
+    eprintln!("battleplan: {what} {}: {why:?}", crate::dashboard::UNDRAWN);
+    let plain = match why {
+        CaptureError::EmptyDimensions { .. } => "the window has no area to draw in",
+        CaptureError::DimensionBeyondDevice { .. } | CaptureError::BufferBeyondDevice { .. } => "the window is larger than the graphics device can draw",
+        CaptureError::DeviceLost(_) => "the graphics device was lost",
+        CaptureError::InvalidLayout(_) | CaptureError::Overflow(_) => "its layers could not be laid out",
+        CaptureError::OddNv12Dimensions { .. } | CaptureError::StagingTooSmall { .. } | CaptureError::EmptyBuffer | CaptureError::UnsupportedTextureFormat(_) | CaptureError::MissingCopySrc | CaptureError::SlotBusy(_) | CaptureError::SlotRetired | CaptureError::Poll(_) | CaptureError::Map(_) => "its picture could not be copied",
+    };
+    format!("{what} {}: {plain}.", crate::dashboard::UNDRAWN)
+}
+
+pub(crate) fn unstarted(error: &scene_render::OptionsError) -> String {
+    eprintln!("battleplan: drawing couldn’t be set up: {error:?}");
+    format!("Drawing couldn’t be set up: {error}.")
+}
 pub const THEME: &str = "theme";
 pub const PROGRESS_FRAMES: u64 = 30;
 pub const PROGRESS_SECONDS: f64 = 1.0;
@@ -616,7 +634,7 @@ impl Shell {
             chrome.refont(&look.families);
             text.choose(look.families.clone());
         }
-        let renderer = Renderer::new(gpu.device(), gpu.format, RendererOptions::default(), Arc::clone(&text)).map_err(|error| error.to_string())?;
+        let renderer = Renderer::new(gpu.device(), gpu.format, RendererOptions::default(), Arc::clone(&text)).map_err(|error| unstarted(&error))?;
         let map_wake = Arc::clone(&wake);
         let mut map = crate::map::MapView::new(Arc::new(move |_: Duration| map_wake()));
         map.restyle(&styled.logical, &styled.logical_styles);
@@ -1129,7 +1147,7 @@ impl Shell {
         self.chrome.replace_device(gpu.device(), gpu.format);
         self.chrome_art.clear();
         self.header_shield.clear();
-        self.renderer = Renderer::new(gpu.device(), gpu.format, RendererOptions::default(), Arc::clone(&self.text)).map_err(|error| error.to_string())?;
+        self.renderer = Renderer::new(gpu.device(), gpu.format, RendererOptions::default(), Arc::clone(&self.text)).map_err(|error| unstarted(&error))?;
         self.details.forget();
         self.battles.forget();
         self.games.forget();
@@ -2500,7 +2518,7 @@ impl Shell {
         let passes = DrawPasses { canvas_clear: Some(self.tokens.colour(scene_style::ColourRole::SurfaceCanvas)), renderers: vec![&mut self.renderer], layers };
         let drawn = DrawLayout::screen(size, self.pixels_per_point).and_then(|layout| crate::headless::draw::draw_frame(&device, &queue, &DrawTarget { texture: target, layout, frame: app_harness::capture::FrameKey::screen(self.counts.frames) }, passes));
         if let Err(why) = drawn {
-            self.post(About::Fact(FRAME.into()), format!("The frame couldn’t be drawn: {why:?}"), Dismissal::ByUser);
+            self.post(About::Fact(FRAME.into()), undrawn("The frame", &why), Dismissal::ByUser);
         }
     }
 
@@ -2600,7 +2618,7 @@ impl Shell {
             let drawn = DrawLayout::screen(frame.size, frame.pixels_per_point).and_then(|layout| crate::headless::draw::draw_frame(&device, &queue, &DrawTarget { texture, layout, frame: app_harness::capture::FrameKey::screen(self.counts.frames) }, passes));
             match drawn {
                 Ok(_) => output.drawn = true,
-                Err(why) => self.post(About::Fact(FRAME.into()), format!("The pop-out map couldn’t be drawn: {why:?}"), Dismissal::ByUser),
+                Err(why) => self.post(About::Fact(FRAME.into()), undrawn("The pop-out map", &why), Dismissal::ByUser),
             }
         }
         output

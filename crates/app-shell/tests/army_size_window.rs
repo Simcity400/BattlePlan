@@ -75,9 +75,10 @@ fn an_army_size_window_reads_its_first_picture_once_through_its_own_reader_and_l
     assert_eq!(wanted.len(), 1, "the window asks for its first picture");
     let live = Arc::new(app_shell::details::reading::Handle::over(&shared).expect("a new-format recording gives a window its own reader"));
     let on = Arc::clone(live.live().reader().expect("read through the recording's reader"));
-    let batches = on.counts().batches;
+    let (batches, hours) = (on.counts().batches, on.counts().hours_read);
     let read = army::read_detail(live.live(), &wanted[0].kind);
-    assert_eq!(on.counts().batches - batches, 1, "the army and the countries at the hour are one batch of the reader");
+    let first = (on.counts().batches - batches, on.counts().hours_read - hours);
+    assert_eq!(first, (2, 2), "the army and the countries are read together, the hour before in one batch and the hour in a second, so each followed column holds one plane");
     let opened_interest = reader.interest_held();
     assert!(opened_interest.len() > before.len(), "the open window holds its interest in the recording's tables");
     assert!(window.loaded(id, wanted[0].ticket, read, Some(Arc::clone(&live))));
@@ -87,7 +88,7 @@ fn an_army_size_window_reads_its_first_picture_once_through_its_own_reader_and_l
     window.sync(&details, view, &mut renderer, &tokens, &styles, &*text, &NoArt, 1.0, 1).expect("the window draws");
     assert_eq!(window.census().targets, 0, "the window keeps no colour target");
     assert!(window.follow(&details, None, &mut renderer).is_empty(), "the same hour asks the reader nothing again");
-    assert_eq!(on.counts().batches - batches, 1);
+    assert_eq!(on.counts().batches - batches, first.0);
 
     let Some(Read::Ready(loaded)) = window.read_of(id) else { panic!("the window read its army: {:?}", window.read_of(id).map(|_| ())) };
     let Loaded::Size(detail) = loaded.as_ref();

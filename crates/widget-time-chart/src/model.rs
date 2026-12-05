@@ -286,15 +286,10 @@ pub enum Composition {
     Missing,
     Negative,
     ZeroTotal,
-    Varies,
-    Incomplete,
 }
 
-fn steady(v: &Summary) -> bool {
-    if !v.has_value() {
-        return !v.is_missing() && !v.is_partial();
-    }
-    v.whole() && !v.is_partial() && v.first == v.last && v.min == v.max && v.first == v.min
+pub(crate) fn ending(v: &Summary) -> Option<f32> {
+    (v.has_value() && !v.breaks_after()).then_some(v.last)
 }
 
 pub fn linked(model: widget_core::model::Valid<TimeChartModel>, detail: &str, subject: Option<&str>) -> Result<widget_core::model::Valid<TimeChartModel>, widget_core::model::Refusal> {
@@ -304,7 +299,7 @@ pub fn linked(model: widget_core::model::Valid<TimeChartModel>, detail: &str, su
     widget_core::model::Valid::new(model)
 }
 
-pub fn composition(col: &[Summary], share: bool, known: bool, held: bool) -> Option<Composition> {
+pub fn composition(col: &[Summary], share: bool, known: bool) -> Option<Composition> {
     if !known && col.iter().any(|v| !v.is_empty()) {
         return Some(Composition::Dark);
     }
@@ -314,17 +309,13 @@ pub fn composition(col: &[Summary], share: bool, known: bool, held: bool) -> Opt
     if col.iter().any(Summary::is_partial) {
         return Some(Composition::Partial);
     }
-    if share && col.iter().any(|v| v.has_value() && v.last < 0.0) {
+    let ends = col.iter().filter_map(ending);
+    if share && ends.clone().any(|v| v < 0.0) {
         return Some(Composition::Negative);
     }
-    let total: f64 = if share { col.iter().filter(|v| v.has_value()).map(|v| f64::from(v.last)).sum() } else { 1.0 };
-    let valued = col.iter().any(Summary::has_value);
-    if share && valued && total <= 0.0 {
+    let valued = ends.clone().next().is_some();
+    if share && valued && ends.map(f64::from).sum::<f64>() <= 0.0 {
         return Some(Composition::ZeroTotal);
-    }
-    if held && valued && !col.iter().all(steady) {
-        let whole = col.iter().all(|v| if v.has_value() { v.whole() } else { steady(v) });
-        return Some(if whole { Composition::Varies } else { Composition::Incomplete });
     }
     valued.then_some(Composition::Exact)
 }
@@ -373,10 +364,6 @@ impl TimeChartModel {
 
     pub fn floor(&self) -> u32 {
         self.series.shift()
-    }
-
-    pub fn held_end(&self) -> u64 {
-        self.series.lines().iter().filter_map(|l| l.history.prefix().map(|p| p.end())).max().unwrap_or(0)
     }
 
     pub fn trace(&self, key: &RowKey) -> Option<Trace<'_>> {
@@ -437,7 +424,7 @@ impl TimeChartModel {
             });
         }
         let (first, last) = span?;
-        composition(&col, self.spec().form == Form::Share, self.known(first, last), true)
+        composition(&col, self.spec().form == Form::Share, self.known(first, last))
     }
 
     pub fn shows(&self, key: &RowKey, lo: i32, hi: i32) -> bool {
