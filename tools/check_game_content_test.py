@@ -156,11 +156,17 @@ class Text(unittest.TestCase):
         self.assertIn(LONG, cgc.segments(LONG.replace(' ', '   ')))
 
     def test_a_short_string_of_words_counts_but_a_short_line_of_code_does_not(self):
-        self.assertEqual(cgc.segments('label: "Made-up Banner Text Here",'), {"Made-up Banner Text Here"})
+        self.assertEqual(cgc.segments('label: "Made-up Banner Text Here Too",'), {"Made-up Banner Text Here Too"})
         self.assertEqual(cgc.segments(' key:0 "$NAME|H$ made-up factor: $VAL$"'), {"$NAME|H$ made-up factor: $VAL$"})
         self.assertEqual(cgc.segments("from shapes import Square"), set())
         self.assertEqual(cgc.segments('"float4 made : UP_NAME_HERE;"'), set())
         self.assertEqual(cgc.segments('"x = made up words here"'), set())
+
+    def test_a_title_of_at_most_four_plain_words_is_a_name_not_copied_text(self):
+        self.assertNotIn("Made-up Banner Text Here", cgc.segments('title: "Made-up Banner Text Here",'))
+        self.assertNotIn("Invented Councils Of Ministers", cgc.segments('title: "Invented Councils Of Ministers",'))
+        self.assertIn("Invented Councils Of The Realm", cgc.segments('title: "Invented Councils Of The Realm",'))
+        self.assertIn("Invented Councils: Of Ministers", cgc.segments('title: "Invented Councils: Of Ministers",'))
 
 
 class Values(unittest.TestCase):
