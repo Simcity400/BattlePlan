@@ -22,8 +22,8 @@ pub const MANPOWER: ColumnSpec = ColumnSpec::new(
     CellKind::Value,
     "Foreign garrison manpower in persons held in reserve by the holder country from one source country: the sum of that source's positive entries",
 )
-.label("Reserve manpower")
-.unit("manpower");
+.label("Reserve Manpower")
+.unit("Manpower");
 
 pub static OCCUPATION_RESERVE: Descriptor = Descriptor {
     name: "wars.occupation-reserve",

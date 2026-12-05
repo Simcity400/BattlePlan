@@ -16,13 +16,13 @@ use crate::theatres::{THEATRE_REGIONS, THEATRES, THEATRES_OPTION, regions_of_cho
 
 pub const TOP_REGIONS: OptionSpec = OptionSpec {
     name: "top",
-    label: "Number of regions",
+    label: "Number of Regions",
     kind: OptionKind::Count { min: 1, max: 1_500, default: Some(10) },
 };
 
 pub const RATIO: OptionSpec = OptionSpec {
     name: "ratio",
-    label: "Ratio column",
+    label: "Ratio Column",
     kind: OptionKind::Toggle { default: true },
 };
 
@@ -190,7 +190,7 @@ pub fn project(options: &Options, state: &State, population: &Population, beside
 pub static DEFAULT: View = View {
     kind: "air-statistics",
     view: "default",
-    title: "Air statistics",
+    title: "Air Statistics",
     group: "Air",
     label: "Butterfly",
     family: Family::Bars,

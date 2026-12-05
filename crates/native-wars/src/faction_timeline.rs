@@ -17,14 +17,14 @@ use crate::factions::{FACTION_NAMES, name_runs};
 
 pub const DETAIL: &str = "wars:faction";
 
-pub const ENDED: OptionSpec = OptionSpec { name: "ended", label: "Dissolved factions and former members", kind: OptionKind::Toggle { default: true } };
+pub const ENDED: OptionSpec = OptionSpec { name: "ended", label: "Dissolved Factions and Former Members", kind: OptionKind::Toggle { default: true } };
 pub const ORDER: OptionSpec = OptionSpec {
     name: "order",
     label: "Factions",
-    kind: OptionKind::Choice { choices: &[("founded", "Date founded"), ("members", "Most members"), ("name", "Name")], default: "founded" },
+    kind: OptionKind::Choice { choices: &[("founded", "Date Founded"), ("members", "Most Members"), ("name", "Name")], default: "founded" },
 };
 pub const MEMBERS: OptionSpec =
-    OptionSpec { name: "members", label: "Members", kind: OptionKind::Choice { choices: &[("joined", "Date joined"), ("name", "Name")], default: "joined" } };
+    OptionSpec { name: "members", label: "Members", kind: OptionKind::Choice { choices: &[("joined", "Date Joined"), ("name", "Name")], default: "joined" } };
 
 const OPTIONS: &[OptionSpec] = &[COUNTRIES, ORDER, MEMBERS, ENDED];
 const READS: &[Read] = &[Read { dataset: &FACTION_HISTORY, params: &[] }, HOLDERS, Read { dataset: &FACTION_NAMES, params: &[] }];

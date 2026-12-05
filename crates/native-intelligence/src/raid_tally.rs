@@ -12,9 +12,9 @@ pub const COUNT: OptionSpec = OptionSpec { name: "count", label: "Count", kind: 
 const OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, COUNT, views::chart::follow(false), views::chart::days(365), views::chart::END_LABELS, views::chart::FROM, views::chart::TO, views::chart::LOG];
 const READS: &[Read] = &[Read { dataset: &RAIDS, params: &[] }, HOLDERS];
 
-const LAUNCHED: Look = Look { measure: "Raids launched", format: Format::Integer, decimals: 0, step: true, absent: ABSENT };
-const SUCCEEDED: Look = Look { measure: "Raids succeeded", format: Format::Integer, decimals: 0, step: true, absent: ABSENT };
-const BOTH: Look = Look { measure: "Raids launched and succeeded", format: Format::Integer, decimals: 0, step: true, absent: ABSENT };
+const LAUNCHED: Look = Look { measure: "Raids Launched", format: Format::Integer, decimals: 0, step: true, absent: ABSENT };
+const SUCCEEDED: Look = Look { measure: "Raids Succeeded", format: Format::Integer, decimals: 0, step: true, absent: ABSENT };
+const BOTH: Look = Look { measure: "Raids Launched and Succeeded", format: Format::Integer, decimals: 0, step: true, absent: ABSENT };
 
 fn drawn(options: &Options, beside: &Beside<'_>) -> (&'static Look, Lines) {
     match options.choice(COUNT.name) {
@@ -37,7 +37,7 @@ fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid
 pub static LINES: View = View {
     kind: "raid-tally",
     view: "lines",
-    title: "Raid tally",
+    title: "Raid Tally",
     group: "Intelligence",
     label: "Lines",
     family: Family::TimeChart,

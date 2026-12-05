@@ -23,22 +23,22 @@ pub const MEASURE: OptionSpec = OptionSpec {
 
 pub const COUNT: OptionSpec = OptionSpec {
     name: "count",
-    label: "Factory count",
-    kind: OptionKind::Choice { choices: &[("free", "Available"), ("built", "Built"), ("topBar", "Top bar")], default: "free" },
+    label: "Factory Count",
+    kind: OptionKind::Choice { choices: &[("free", "Available"), ("built", "Built"), ("topBar", "Top Bar")], default: "free" },
 };
 
 pub const TERRITORY_MEASURE: OptionSpec = OptionSpec {
     name: "territoryMeasure",
-    label: "Territory measure",
+    label: "Territory Measure",
     kind: OptionKind::Choice {
-        choices: &[("states", "States"), ("provinces", "Provinces"), ("victoryPoints", "Victory points"), ("area", "Map area")],
+        choices: &[("states", "States"), ("provinces", "Provinces"), ("victoryPoints", "Victory Points"), ("area", "Map Area")],
         default: "states",
     },
 };
 
 pub const RULE: OptionSpec = OptionSpec {
     name: "rule",
-    label: "Territory rule",
+    label: "Territory Rule",
     kind: OptionKind::Choice { choices: &[("controlled", "Controlled"), ("owned", "Owned")], default: "controlled" },
 };
 
@@ -102,7 +102,7 @@ fn race(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
 pub static RACE: View = View {
     kind: "faction-strength",
     view: "race",
-    title: "Faction strength",
+    title: "Faction Strength",
     group: "Diplomacy",
     label: "Race",
     family: Family::Bars,
@@ -130,7 +130,7 @@ mod tests {
     #[test]
     fn faction_strength_race_ranks_factions_by_available_factories_and_names_them() {
         assert_eq!(RACE.hosted(), Ok(()));
-        assert_eq!((RACE.kind, RACE.view, RACE.title, RACE.group, RACE.label), ("faction-strength", "race", "Faction strength", "Diplomacy", "Race"));
+        assert_eq!((RACE.kind, RACE.view, RACE.title, RACE.group, RACE.label), ("faction-strength", "race", "Faction Strength", "Diplomacy", "Race"));
         let Program::Stamped(views::Stamped::Bars(project)) = RACE.program else { panic!("faction strength race is BarsAt") };
 
         let registration = Registration::Stream(&crate::faction_strength::DATASET);

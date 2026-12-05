@@ -30,12 +30,12 @@ pub const DESIGN_NAME: &str = "Its design's name";
 pub const STRENGTH_DECIMALS: u8 = 5;
 
 pub const SOURCE: ColumnSpec = ColumnSpec::new("name_source", CellKind::Text, "On a ship's row, where its name comes from: the game's own name for it, or its design's name").label("Name");
-pub const HULL: ColumnSpec = ColumnSpec::new("hull", CellKind::Value, "On a ship's row, its current hull strength as the game holds it").label("Hull strength").decimals(STRENGTH_DECIMALS);
-pub const MAXIMUM: ColumnSpec = ColumnSpec::new("maximum", CellKind::Value, "On a ship's row, its maximum hull strength").label("Maximum hull strength").decimals(STRENGTH_DECIMALS);
+pub const HULL: ColumnSpec = ColumnSpec::new("hull", CellKind::Value, "On a ship's row, its current hull strength as the game holds it").label("Hull Strength").decimals(STRENGTH_DECIMALS);
+pub const MAXIMUM: ColumnSpec = ColumnSpec::new("maximum", CellKind::Value, "On a ship's row, its maximum hull strength").label("Maximum Hull Strength").decimals(STRENGTH_DECIMALS);
 pub const DESIGN: ColumnSpec = ColumnSpec::new("design", CellKind::Text, "On a ship's row, the name of its design").label("Design");
 pub const CLASS: ColumnSpec = ColumnSpec::new("class", CellKind::Text, "On a ship's row, its ship class, from the recording's localisation").label("Class");
-pub const TASK_FORCE: ColumnSpec = ColumnSpec::new("task_force", CellKind::Text, "On a ship's row, the name of the task force it serves in").label("Task force");
-pub const POLICY: ColumnSpec = ColumnSpec::new("policy", CellKind::Text, "The repair policy, from the recording's localisation: a ship's task force's policy on its row, a port's policy on its row").label("Repair policy");
+pub const TASK_FORCE: ColumnSpec = ColumnSpec::new("task_force", CellKind::Text, "On a ship's row, the name of the task force it serves in").label("Task Force");
+pub const POLICY: ColumnSpec = ColumnSpec::new("policy", CellKind::Text, "The repair policy, from the recording's localisation: a ship's task force's policy on its row, a port's policy on its row").label("Repair Policy");
 
 pub const COLUMNS: [ColumnSpec; 7] = [SOURCE, HULL, MAXIMUM, DESIGN, CLASS, TASK_FORCE, POLICY];
 

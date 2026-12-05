@@ -122,7 +122,7 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
 pub static DEFAULT: View = View {
     kind: "faction-upgrades",
     view: "default",
-    title: "Faction upgrades & rules",
+    title: "Faction Upgrades & Rules",
     group: "Diplomacy",
     label: "Cards",
     family: Family::Card,
@@ -327,7 +327,7 @@ mod tests {
     #[test]
     fn faction_upgrades_card_builds_rules_and_upgrades_sections_with_since_dates() {
         assert_eq!(DEFAULT.hosted(), Ok(()));
-        assert_eq!((DEFAULT.kind, DEFAULT.view, DEFAULT.title, DEFAULT.group, DEFAULT.label), ("faction-upgrades", "default", "Faction upgrades & rules", "Diplomacy", "Cards"));
+        assert_eq!((DEFAULT.kind, DEFAULT.view, DEFAULT.title, DEFAULT.group, DEFAULT.label), ("faction-upgrades", "default", "Faction Upgrades & Rules", "Diplomacy", "Cards"));
         assert!(DEFAULT.unbound(&DEFAULT.options(Vec::new()).unwrap()).is_some());
 
         let camp = campaign();

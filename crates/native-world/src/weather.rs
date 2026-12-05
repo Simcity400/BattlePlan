@@ -298,9 +298,9 @@ fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid
 pub static DEFAULT: View = View {
     kind: "weather-by-region",
     view: "default",
-    title: "Weather by region",
+    title: "Weather by Region",
     group: "Air",
-    label: "Heat lanes",
+    label: "Heat Lanes",
     family: Family::HeatLanes,
     reads: READS,
     options: OPTIONS,
@@ -496,7 +496,7 @@ mod tests {
 
     #[test]
     fn weather_by_region_view_projects_named_category_lanes_and_steps_identically() {
-        assert_eq!((DEFAULT.kind, DEFAULT.view, DEFAULT.title, DEFAULT.label, DEFAULT.group, DEFAULT.family), ("weather-by-region", "default", "Weather by region", "Heat lanes", "Air", Family::HeatLanes));
+        assert_eq!((DEFAULT.kind, DEFAULT.view, DEFAULT.title, DEFAULT.label, DEFAULT.group, DEFAULT.family), ("weather-by-region", "default", "Weather by Region", "Heat Lanes", "Air", Family::HeatLanes));
         assert_eq!(DEFAULT.hosted(), Ok(()));
 
         let camp = campaign(true);

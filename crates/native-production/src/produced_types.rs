@@ -13,7 +13,7 @@ use crate::organisations::{known_text, spell_token, stirred};
 use crate::produced::{REFITS, UNIT_SCALE};
 
 pub const TOKEN: ColumnSpec = ColumnSpec::new("token", CellKind::Text, "The recorded token of the equipment type's name, as decimal text; the part of production.produced's series keys that names the type").label("Type");
-pub const UNITS: ColumnSpec = ColumnSpec::new("units", CellKind::Value, "Units of the type delivered since the recording began counting, every country together (sum of ProducedValues.units or units_without_refits), five decimals").label("Units delivered").decimals(5);
+pub const UNITS: ColumnSpec = ColumnSpec::new("units", CellKind::Value, "Units of the type delivered since the recording began counting, every country together (sum of ProducedValues.units or units_without_refits), five decimals").label("Units Delivered").decimals(5);
 
 const COLUMNS: [ColumnSpec; 4] = [TOKEN, NAME, ART, UNITS];
 

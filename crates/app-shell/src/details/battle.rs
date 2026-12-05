@@ -27,22 +27,22 @@ pub const TAB: f32 = 72.0;
 pub const DAY: i32 = 24;
 pub const PLAY_SECONDS: f64 = 12.0;
 
-pub const LAND_TITLE: &str = "Land battle";
-pub const NAVAL_TITLE: &str = "Naval battle";
-pub const SINKING_TITLE: &str = "Ship sunk";
+pub const LAND_TITLE: &str = "Land Battle";
+pub const NAVAL_TITLE: &str = "Naval Battle";
+pub const SINKING_TITLE: &str = "Ship Sunk";
 pub const NOT_A_BATTLE: &str = "That row names no battle the window can open.";
 pub const MAP_OTHER_WINDOW: &str = "The map is showing the battle in the window above. Raise this window to show it here.";
 pub const MAP_LENT: &str = "The map is showing a battle in its window.";
 pub const MAP_WAITS: &str = "The battle map waits for the campaign’s map to open.";
 pub const MAP_PLACE: &str = crate::missing::LOCATION_UNKNOWN;
-pub const BATTLE_TIME: &str = "Battle time";
+pub const BATTLE_TIME: &str = "Battle Time";
 pub const PLAY: &str = "Play";
 pub const PAUSE: &str = "Pause";
-pub const CLOSE: &str = "Close battle viewer";
+pub const CLOSE: &str = "Close Battle Viewer";
 pub const BATTLE_TAB: &str = "Battle";
 pub const MAP_TAB: &str = "Map";
 pub const DETAILS_TAB: &str = land_battle::DETAILS_TAB;
-pub const BATTLE_WINDOW: &str = "Battle window";
+pub const BATTLE_WINDOW: &str = "Battle Window";
 pub const NOT_BAKED: &str = "The battle can't be found until this campaign's tables are built.";
 pub const NOT_A_LOG: &str = "The battle links were not read as a log";
 pub const LAND_COURSE_MISSING: &str = "The recording has no course rows for this battle at this date.";
@@ -1374,7 +1374,7 @@ fn lay(look: &Look<'_>, size: (f32, f32), ppp: f32, tokens: &Tokens, text: &dyn 
         nodes.push(crate::access::Node { key: key(Hit::Body), parent: None, role: egui::accesskit::Role::Group, actionable: false, name: BATTLE_WINDOW.to_owned(), value: note, bounds: body });
     }
     if unlinked_sinking {
-        let line = "Recorded sinking facts".to_owned();
+        let line = "Recorded Sinking Facts".to_owned();
         let shaped = text.shape(&line, &label_style, Some((w - (pad + pad)).max(0.0)));
         b.text(key(Hit::Notes), Point::new(pad, widget_core::ctx::baseline(notes_line.y0, notes_line.height(), &shaped)), &shaped, ink(ColourRole::TextTertiary));
         nodes.push(crate::access::Node { key: key(Hit::Notes), parent: None, role: egui::accesskit::Role::Label, actionable: false, name: line, value: None, bounds: notes_line });

@@ -52,17 +52,17 @@ pub const BAD_SUBJECT: &str = "the window's subject does not name a row";
 pub const NO_READER: &str = "the recording is not open on a reader";
 pub const NOT_HISTORY: &str = "the dataset did not answer a history window";
 
-pub const OTHER_DESIGNS: &str = "Other designs";
-pub const FACTORY: &str = "Factory assignment";
+pub const OTHER_DESIGNS: &str = "Other Designs";
+pub const FACTORY: &str = "Factory Assignment";
 pub const SUBSIDIES_LABEL: &str = "Subsidies";
-pub const BALANCE_LABEL: &str = "Subsidy balance";
-pub const ACCESS_LABEL: &str = "Automatically send market access";
-pub const LISTED: &str = "Listed inventory";
-pub const PRICE_LEVEL: &str = "Price level";
-pub const SCOPE_LABEL: &str = "Region and date range";
-pub const RESERVE_HELD: &str = "Reserve manpower held";
-pub const NEGATIVE: &str = "Negative entries";
-pub const ENTRIES_LABEL: &str = "Entries in recorded order";
+pub const BALANCE_LABEL: &str = "Subsidy Balance";
+pub const ACCESS_LABEL: &str = "Automatically Send Market Access";
+pub const LISTED: &str = "Listed Inventory";
+pub const PRICE_LEVEL: &str = "Price Level";
+pub const SCOPE_LABEL: &str = "Region and Date Range";
+pub const RESERVE_HELD: &str = "Reserve Manpower Held";
+pub const NEGATIVE: &str = "Negative Entries";
+pub const ENTRIES_LABEL: &str = "Entries in Recorded Order";
 pub const COUNTRY: &str = "Country";
 pub const FROM: &str = "From";
 pub const KIND: &str = "Kind";
@@ -71,17 +71,17 @@ pub const DESCRIPTION: &str = "Description";
 pub const CHOICE: &str = "Choice";
 pub const CHOSEN: &str = "Chosen";
 pub const OPTIONS_LABEL: &str = "Options";
-pub const OFFERED_LABEL: &str = "Offered options";
+pub const OFFERED_LABEL: &str = "Offered Options";
 pub const EFFECTS_LABEL: &str = "Effects";
-pub const KEY_LABEL: &str = "Content identity";
+pub const KEY_LABEL: &str = "Content Identity";
 pub const TARGET: &str = "Target";
 pub const CATEGORY: &str = "Category";
 pub const STARTED: &str = "Started";
 pub const STATUS: &str = "Status";
 pub const TIMER: &str = "Timer";
-pub const TIME_LEFT: &str = "Time left";
-pub const PP_COST: &str = "PP cost";
-pub const CP_COST: &str = "CP cost";
+pub const TIME_LEFT: &str = "Time Left";
+pub const PP_COST: &str = "PP Cost";
+pub const CP_COST: &str = "CP Cost";
 pub const HISTORY: &str = "History";
 pub const MISSION_LABEL: &str = "Mission state";
 pub const PLACE_LABEL: &str = "Place";
@@ -102,13 +102,13 @@ pub fn title(endpoint: &str) -> Option<&'static str> {
         return Some(super::factory_parts::TITLE);
     }
     Some(match kind(endpoint)? {
-        MARKET => "Market details",
-        AIR => "Aircraft loss causes",
-        RESERVE => "Occupation reserve",
+        MARKET => "Market Details",
+        AIR => "Aircraft Loss Causes",
+        RESERVE => "Occupation Reserve",
         EVENT => "Event",
         war_windows::FACTION => "Faction",
-        war_windows::CONTRIBUTOR => "War contribution",
-        war_windows::LOSSES => "Army losses by month",
+        war_windows::CONTRIBUTOR => "War Contribution",
+        war_windows::LOSSES => "Army Losses by Month",
         DECISION => "Decision",
         other => return super::drill::title(other),
     })
@@ -870,13 +870,13 @@ mod tests {
         let designs: Vec<(&str, bool)> = facts.rows.iter().filter(|row| row.indent && row.label != PRICE_LEVEL).map(|row| (row.label.as_str(), row.strong)).collect();
         assert_eq!(designs, [("Rifle", false), ("Truck", true)], "every design the seller lists, the clicked one marked, and no other seller's");
 
-        let mut air = Table::new(vec![Column::new(dataset::NAME.key, "Name"), Column::new("taken", "Own losses"), Column::new("cause:1", "Shot down"), Column::new("cause:3", "Cause 3 (unproved)")]);
+        let mut air = Table::new(vec![Column::new(dataset::NAME.key, "Name"), Column::new("taken", "Own Losses"), Column::new("cause:1", "Shot down"), Column::new("cause:3", "Cause 3 (unproved)")]);
         air.push(RowKey::new("ZZA#7"), vec![text("Zedland"), known(7), known(3), known(4)]).unwrap();
         let facts = read(&Fake { tables: vec![(native_air::losses::LOSSES.name, Arc::new(State::new(air)))], page: None, runs: Vec::new() }, AIR, "ZZA#7", 20);
         let causes: Vec<&str> = facts.rows.iter().filter(|row| row.indent).map(|row| row.label.as_str()).collect();
         assert_eq!(causes, ["Cause 3 (unproved)", "Shot down"], "causes most first");
 
-        let mut reserve = Table::new(vec![Column::new(views::series::KEY, "Key"), Column::new("manpower", "Reserve manpower")]);
+        let mut reserve = Table::new(vec![Column::new(views::series::KEY, "Key"), Column::new("manpower", "Reserve Manpower")]);
         for (key, value) in [(2_i64, 1300), (3, -200), ((1 << 32) | 4, 500)] {
             reserve.push(RowKey::new(key.to_string()), vec![Cell::Int(key), known(value)]).unwrap();
         }
@@ -919,7 +919,7 @@ mod tests {
 
         let names = state(&FACTION_NAMES, vec![("faction#7", vec![text("Iron Pact"), text("faction#7"), Cell::Empty]), ("faction#7/at/0", vec![text("Old Pact"), text("faction#7"), known(3)]), ("faction#7/at/1", vec![text("Iron Pact"), text("faction#7"), known(9)])]);
         let goal = |faction: &str, name: &str, state_text: &str, term: &str| vec![text(faction), text(name), known(40), text(state_text), Cell::Empty, text(term), Cell::Empty];
-        let goals = state(&FACTION_GOALS, vec![("faction#7/held#0", goal("faction#7", "Hold the Line", "In progress", "Short term")), ("faction#7/completed#0", goal("faction#7", "Founding", "Completed", "Long term")), ("faction#8/held#0", goal("faction#8", "Elsewhere", "In progress", "Short term")), ("faction#7/manifest", vec![text("faction#7"), text("Unity Charter"), Cell::Empty, Cell::Empty, Cell::Empty, text("Long term"), Cell::Empty]), ("faction#8/manifest", vec![text("faction#8"), Cell::Text(TextValue::NotApplicable(why(native_wars::faction_goals::NO_MANIFEST))), Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty])]);
+        let goals = state(&FACTION_GOALS, vec![("faction#7/held#0", goal("faction#7", "Hold the Line", "In Progress", "Short term")), ("faction#7/completed#0", goal("faction#7", "Founding", "Completed", "Long term")), ("faction#8/held#0", goal("faction#8", "Elsewhere", "In Progress", "Short term")), ("faction#7/manifest", vec![text("faction#7"), text("Unity Charter"), Cell::Empty, Cell::Empty, Cell::Empty, text("Long term"), Cell::Empty]), ("faction#8/manifest", vec![text("faction#8"), Cell::Text(TextValue::NotApplicable(why(native_wars::faction_goals::NO_MANIFEST))), Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty])]);
         let pools = state(&FACTION_POOLS, vec![("faction#7/resource#0", vec![text("faction#7"), text("resources"), text("Steel"), Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, known(12)])]);
         let fake = Fake {
             tables: vec![(FACTION_NAMES.name, names), (FACTION_GOALS.name, goals), (FACTION_POOLS.name, pools), (dataset::countries::COUNTRIES.name, Arc::clone(&countries))],
@@ -978,8 +978,8 @@ mod tests {
         assert_eq!(row_of(&facts, war_windows::WAR).as_deref(), Some("Zedland against Bexmark"));
         assert_eq!(row_of(&facts, war_windows::SIDE).as_deref(), Some("Attackers"), "the side as the measure view titles it");
         assert_eq!(row_of(&facts, war_windows::STATUS).as_deref(), Some(war_windows::ONGOING));
-        assert!(row_of(&facts, "Equipment destroyed").is_some_and(|value| value.contains("75")), "three of the war's four equipment points: {:?}", values(&facts));
-        assert!(facts.rows.iter().any(|row| row.label == "Equipment destroyed" && row.exact.is_some()), "the recorded score is kept beside the share");
+        assert!(row_of(&facts, "Equipment Destroyed").is_some_and(|value| value.contains("75")), "three of the war's four equipment points: {:?}", values(&facts));
+        assert!(facts.rows.iter().any(|row| row.label == "Equipment Destroyed" && row.exact.is_some()), "the recorded score is kept beside the share");
         assert_eq!(row_of(&facts, war_windows::JOINED), Some(widget_core::date::format_date_time(10)));
         assert!(row_of(&facts, war_windows::LEFT).is_none() && row_of(&facts, war_windows::CAPITULATED).is_none());
         assert!(named_refusal(&facts, war_windows::BY_HOUR_LABEL, war_windows::BY_HOUR));

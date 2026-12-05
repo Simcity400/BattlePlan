@@ -8,20 +8,20 @@ use crate::options::{OptionKind, OptionSpec, OptionValue, Options, When};
 
 pub const GROW: &str = "Grow to now";
 pub const RECENT: &str = "Recent window";
-const MODES: &[(&str, &str)] = &[(GROW, GROW), (RECENT, RECENT)];
+const MODES: &[(&str, &str)] = &[(GROW, "Grow to Now"), (RECENT, "Recent Window")];
 const BOUND: i64 = 1_000_000_000;
 
 pub const fn follow(recent: bool) -> OptionSpec {
-    OptionSpec { name: "playback", label: "While following playback", kind: OptionKind::Choice { choices: MODES, default: if recent { RECENT } else { GROW } } }
+    OptionSpec { name: "playback", label: "While Following Playback", kind: OptionKind::Choice { choices: MODES, default: if recent { RECENT } else { GROW } } }
 }
 
 pub const fn days(default: u32) -> OptionSpec {
-    OptionSpec { name: "days", label: "Window length in days", kind: OptionKind::Count { min: 7, max: 3650, default: Some(default) } }
+    OptionSpec { name: "days", label: "Window Length in Days", kind: OptionKind::Count { min: 7, max: 3650, default: Some(default) } }
 }
 
 pub const END_LABELS: OptionSpec = OptionSpec { name: "endLabels", label: "End Labels", kind: OptionKind::Toggle { default: true } };
-pub const FROM: OptionSpec = OptionSpec { name: "from", label: "Value axis from", kind: OptionKind::Number { min: -BOUND, max: BOUND } };
-pub const TO: OptionSpec = OptionSpec { name: "to", label: "Value axis to", kind: OptionKind::Number { min: -BOUND, max: BOUND } };
+pub const FROM: OptionSpec = OptionSpec { name: "from", label: "Value Axis From", kind: OptionKind::Number { min: -BOUND, max: BOUND } };
+pub const TO: OptionSpec = OptionSpec { name: "to", label: "Value Axis To", kind: OptionKind::Number { min: -BOUND, max: BOUND } };
 pub const LOG: OptionSpec = OptionSpec { name: "log", label: "Log Scale", kind: OptionKind::Toggle { default: false } };
 
 pub const PLAYBACK: &str = follow(true).name;

@@ -36,7 +36,7 @@ const FLOW_LOOK: FlowLook = FlowLook {
 };
 
 fn trade_scale() -> Scale {
-    Scale::sequential(Format::Number(NumberFormat::new(DECIMALS))).unit("per day")
+    Scale::sequential(Format::Number(NumberFormat::new(DECIMALS))).unit("Units per Day")
 }
 
 const MATRIX_LOOK: MatrixLook = MatrixLook {
@@ -94,7 +94,7 @@ fn partner_who(labels: &Labels, slot: u64) -> Who {
     }
 }
 
-const BETWEEN: views::OptionSpec = between(&[("touching", "Their trade with anyone"), ("between", "Only trade between them")]);
+const BETWEEN: views::OptionSpec = between(&[("touching", "Their Trade With Anyone"), ("between", "Only Trade Between Them")]);
 
 fn trade_flow(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<FlowModel>, String> {
     chosen_flow(&FLOW_LOOK, &Chosen::of(options), state, beside, hour)
@@ -174,7 +174,7 @@ fn trade_table(options: &Options, state: &State, population: &Population, beside
 pub static FLOW_VIEW: View = View {
     kind: "trade-flows",
     view: "flow",
-    title: "Trade flows",
+    title: "Trade Flows",
     group: "Economy",
     label: "Flow",
     family: Family::Flow,
@@ -191,7 +191,7 @@ fn trade_matrix(options: &Options, state: &State, _: &Population, beside: &Besid
 pub static TABLE_VIEW: View = View {
     kind: "trade-flows",
     view: "table",
-    title: "Trade flows",
+    title: "Trade Flows",
     group: "Economy",
     label: "Table",
     family: Family::Table,
@@ -204,7 +204,7 @@ pub static TABLE_VIEW: View = View {
 pub static MATRIX_VIEW: View = View {
     kind: "trade-flows",
     view: "matrix",
-    title: "Trade flows",
+    title: "Trade Flows",
     group: "Economy",
     label: "Matrix",
     family: Family::HeatMatrix,

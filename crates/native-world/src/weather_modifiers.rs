@@ -402,7 +402,7 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
 pub static MODIFIERS_VIEW: View = View {
     kind: "weather-by-region",
     view: "modifiers",
-    title: "Weather by region",
+    title: "Weather by Region",
     group: "Air",
     label: "Modifiers",
     family: Family::HeatLanes,

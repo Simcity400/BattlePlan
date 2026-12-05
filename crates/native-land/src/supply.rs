@@ -21,8 +21,8 @@ pub const NO_SUPPLY_COL: ColumnSpec = ColumnSpec::new(
     CellKind::Value,
     "Divisions without supply counted for the country at this hour",
 )
-.label("No supply")
-.unit("divisions");
+.label("No Supply")
+.unit("Divisions");
 
 pub const STRAINED_COL: ColumnSpec = ColumnSpec::new(
     "strained",
@@ -30,15 +30,15 @@ pub const STRAINED_COL: ColumnSpec = ColumnSpec::new(
     "Divisions with strained supply counted for the country at this hour",
 )
 .label("Strained")
-.unit("divisions");
+.unit("Divisions");
 
 pub const IN_SUPPLY_COL: ColumnSpec = ColumnSpec::new(
     "in-supply",
     CellKind::Value,
     "Divisions in supply counted for the country at this hour",
 )
-.label("In supply")
-.unit("divisions");
+.label("In Supply")
+.unit("Divisions");
 
 pub static SUPPLY: Descriptor = Descriptor {
     name: "land.supply",

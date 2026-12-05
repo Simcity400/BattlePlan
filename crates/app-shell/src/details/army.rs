@@ -25,17 +25,17 @@ use crate::headless::draw::PixelClip;
 
 pub const SIZE_DETAIL: &str = views::army_size::DETAIL;
 
-pub const SIZE_TITLE: &str = "Army breakdown";
+pub const SIZE_TITLE: &str = "Army Breakdown";
 
 pub const SIZE_SPEC: Spec = Spec { endpoint: SIZE_DETAIL, size: (400.0, 440.0), fit: Fit::Anchored, pauses: false, facts: false };
 
 pub const FOLLOW_NEAR_HOURS: i32 = 45 * 24;
 
 pub const FOLLOW_LABEL: &str = "Follow";
-pub const FOLLOW_NAME: &str = "Follow playback";
+pub const FOLLOW_NAME: &str = "Follow Playback";
 pub const CLOSE_NAME: &str = "Close";
-pub const SCOPE_NAME: &str = "Switch owned or hosted forces";
-pub const TRY_AGAIN: &str = "Try again";
+pub const SCOPE_NAME: &str = "Switch Owned or Hosted Forces";
+pub const TRY_AGAIN: &str = "Try Again";
 
 const DESCRIPTOR_SIZE: &str = "land.army-size-detail";
 

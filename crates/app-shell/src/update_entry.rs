@@ -7,7 +7,7 @@ use crate::chrome::Act;
 use crate::components::{self as kit_ui, Kind, Kit, Size};
 use crate::icons::Icon;
 
-pub const TRY_AGAIN: &str = "Try again";
+pub const TRY_AGAIN: &str = "Try Again";
 pub const DOWNLOAD: &str = "Download";
 pub const RESTART: &str = "Restart";
 pub const LATER: &str = "Later";

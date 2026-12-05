@@ -34,7 +34,7 @@ fn campaign_clock(options: &Options, state: &State, population: &Population, _: 
 pub static DEFAULT: View = View {
     kind: "campaign-clock",
     view: "default",
-    title: "Campaign clock",
+    title: "Campaign Clock",
     group: "Overview",
     label: "Table",
     family: Family::Table,

@@ -20,13 +20,13 @@ use crate::theatres::{THEATRE_REGIONS, THEATRES, THEATRES_OPTION, regions_of_cho
 pub const MODE: OptionSpec = OptionSpec {
     name: "mode",
     label: "Comparison",
-    kind: OptionKind::Choice { choices: &[("sides", "Per side"), ("viewpoint", "Country viewpoint")], default: "sides" },
+    kind: OptionKind::Choice { choices: &[("sides", "Per Side"), ("viewpoint", "Country Viewpoint")], default: "sides" },
 };
 
 pub const ORDER: OptionSpec = OptionSpec {
     name: "order",
-    label: "Sort regions by",
-    kind: OptionKind::Choice { choices: &[("contested", "Most contested first"), ("active", "Most active"), ("name", "Name")], default: "contested" },
+    label: "Sort Regions By",
+    kind: OptionKind::Choice { choices: &[("contested", "Most Contested First"), ("active", "Most Active"), ("name", "Name")], default: "contested" },
 };
 
 pub const READS: &[Read] = &[
@@ -289,7 +289,7 @@ fn project_viewpoint(options: &Options, state: &State, population: &Population, 
     let enemy_paint = if friendly_paint == Paint::Series(1) { Paint::Series(2) } else { Paint::Series(1) };
     let parts = [PartSpec::new(PART_FRIENDLY, viewer.label, friendly_paint), PartSpec::new(PART_ENEMY, ENEMIES, enemy_paint)];
     let mut b = BarsBuilder::shares(hour, "Air superiority score", Format::Number(NumberFormat::new(2)), &parts);
-    b.unit("air score").empty("No active air regions at this date.");
+    b.unit("Air Score").empty("No active air regions at this date.");
     b.readout_header("State").noted();
     if let Some(why) = &population.refused {
         b.unranked(why.as_str());
@@ -537,7 +537,7 @@ fn project_sides(options: &Options, beside: &Beside<'_>, hour: i32, theatres: Op
     });
 
     let mut b = BarsBuilder::shares(hour, "Air superiority score", Format::Number(NumberFormat::new(2)), &part_specs);
-    b.unit("air score").empty("No active air regions at this date.");
+    b.unit("Air Score").empty("No active air regions at this date.");
     b.readout_header("State").noted();
     if let Some(gone) = &kept.gone {
         b.warn(gone);
@@ -568,9 +568,9 @@ pub fn project(options: &Options, state: &State, population: &Population, beside
 pub static REGION: View = View {
     kind: "air-superiority",
     view: "region",
-    title: "Air superiority",
+    title: "Air Superiority",
     group: "Air",
-    label: "By region",
+    label: "By Region",
     family: Family::Bars,
     reads: READS,
     options: OPTIONS,

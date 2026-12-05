@@ -15,24 +15,24 @@ use crate::components::{self as kit_ui, Kind, Kit, Severity, Size};
 use crate::missing::RECORDING_GAP;
 
 pub const SEARCH: &str = "Find a campaign";
-pub const TIMELINE: &str = "Campaign timeline";
+pub const TIMELINE: &str = "Campaign Timeline";
 pub const NO_CAMPAIGN: &str = "No campaign open";
 pub const NO_CAMPAIGN_DETAIL: &str = "Choose a campaign from the library in the sidebar to explore it hour by hour.";
 pub const OPENING: &str = "Opening the campaign";
 pub const OPENING_DETAIL: &str = "The map appears here as soon as it’s ready.";
-pub const TRY_AGAIN: &str = "Try again";
+pub const TRY_AGAIN: &str = "Try Again";
 pub const DISMISS: &str = "Dismiss";
 pub const NOTICES_MORE: &str = "more notices";
 pub const NO_LIBRARY: &str = "No recordings folder is chosen. Choose the folder your recordings are saved in.";
-pub const CHOOSE_LIBRARY: &str = "Choose recordings folder";
+pub const CHOOSE_LIBRARY: &str = "Choose Recordings Folder";
 pub const PREPARING: &str = "Preparing this campaign’s data in the background";
-pub const PREVIOUS_HOUR: &str = "Previous hour";
-pub const NEXT_HOUR: &str = "Next hour";
+pub const PREVIOUS_HOUR: &str = "Previous Hour";
+pub const NEXT_HOUR: &str = "Next Hour";
 pub const PLAY: &str = "Play";
 pub const PAUSE: &str = "Pause";
-pub const FAILURE_DETAILS: &str = "Failure details";
-pub const COPY_DETAILS: &str = "Copy details";
-pub const CLOSE_DETAILS: &str = "Close details";
+pub const FAILURE_DETAILS: &str = "Failure Details";
+pub const COPY_DETAILS: &str = "Copy Details";
+pub const CLOSE_DETAILS: &str = "Close Details";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FailureDetail {
@@ -42,30 +42,30 @@ pub struct FailureDetail {
 
 pub const SCANNING: &str = crate::missing::BUSY;
 pub const EMPTY_FOLDER: &str = "No recordings in this folder yet.";
-pub const READ_AGAIN: &str = "Read the folder again";
-pub const HISTORY: &str = "Campaign history";
+pub const READ_AGAIN: &str = "Read the Folder Again";
+pub const HISTORY: &str = "Campaign History";
 pub const GOES_ON_FROM: &str = "Goes on from";
 pub const AS_RECORDED: &str = "As the recording decides";
 pub const NOT_OPENED: &str = "This campaign couldn’t be opened";
 pub const EMPTY_PAGE: &str = "This page has no widgets yet";
 pub const EMPTY_PAGE_DETAIL: &str = "Add widgets, or reset the page to its default arrangement from Edit.";
-pub const ADD_WIDGETS: &str = "Add widgets";
+pub const ADD_WIDGETS: &str = "Add Widgets";
 pub const GAME_FOLDER_NOTICE: &str = "No game folder is set. Choose your game folder to draw country flags and map art.";
 pub const USER_FOLDER_NOTICE: &str = "No Paradox user folder is set. Choose your Paradox user folder to draw mod flags and art.";
-pub const RECORDING_DETAILS: &str = "Recording details";
-pub const GAME_VERSION_UNVERIFIED: &str = "Game version unverified";
-pub const RECORDING_DAMAGE: &str = "Recording damage";
-pub const PARTIAL_RECORDING: &str = "Partial recording";
-pub const MAP_AND_BATTLES_ONLY: &str = "Map and battles only";
+pub const RECORDING_DETAILS: &str = "Recording Details";
+pub const GAME_VERSION_UNVERIFIED: &str = "Game Version Unverified";
+pub const RECORDING_DAMAGE: &str = "Recording Damage";
+pub const PARTIAL_RECORDING: &str = "Partial Recording";
+pub const MAP_AND_BATTLES_ONLY: &str = "Map and Battles Only";
 pub const MODS: &str = "Mods";
 pub const ART: &str = "Art";
-pub const RECORDED_WITH: &str = "Recorded with";
+pub const RECORDED_WITH: &str = "Recorded With";
 pub const OLDER_RECORDING: &str = "Older recording";
-pub const OPEN_FOLDER_SETTINGS: &str = "Open folder settings";
+pub const OPEN_FOLDER_SETTINGS: &str = "Open Folder Settings";
 pub const SETUP_NOTE: &str = "Choose your game folders to see flags and art";
-pub const CLEAR_SEARCH: &str = "Clear search";
-pub const SHOW_MORE: &str = "Show more";
-pub const OPEN_RECORDING: &str = "Open a recording…";
+pub const CLEAR_SEARCH: &str = "Clear Search";
+pub const SHOW_MORE: &str = "Show More";
+pub const OPEN_RECORDING: &str = "Open a Recording…";
 
 pub fn no_match(query: &str) -> String {
     format!("No recordings match “{query}”.")
@@ -80,7 +80,7 @@ pub fn history_labels(branches: &[Branch]) -> BTreeMap<u64, String> {
     let names: Vec<String> = branches
         .iter()
         .map(|branch| match (branch.main, branch.fork) {
-            (true, _) => "Main history".to_owned(),
+            (true, _) => "Main History".to_owned(),
             (false, Some(fork)) => format!("Left behind {}", format_day(fork)),
             (false, None) => format!("Separate, from {}", format_day(branch.extent.first)),
         })
@@ -778,7 +778,7 @@ pub fn header_country(ui: &mut egui::Ui, kit: &Kit, header: &HeaderShown, flags:
             Some(name) => (name, None, None),
             None => {
                 if let Some(why) = &country.name_missing {
-                    crate::missing::met("Country names", why, None);
+                    crate::missing::met("Country Names", why, None);
                 }
                 (country.tag.as_str(), None, None)
             }
@@ -826,7 +826,7 @@ pub fn header_country(ui: &mut egui::Ui, kit: &Kit, header: &HeaderShown, flags:
         } else {
             Vec::new()
         };
-        let config = kit_ui::PopoverConfig::new(pop_id, kit_ui::AnchorRect::of(trigger.rect), "Choose country")
+        let config = kit_ui::PopoverConfig::new(pop_id, kit_ui::AnchorRect::of(trigger.rect), "Choose Country")
             .align(kit_ui::PopoverAlign::Start)
             .width(kit.c.header_picker_width)
             .padding(egui::Vec2::splat(kit.c.picker_pad))
@@ -873,14 +873,14 @@ pub fn header_country(ui: &mut egui::Ui, kit: &Kit, header: &HeaderShown, flags:
 }
 
 pub const SETTINGS: &str = "Settings";
-pub const CAMPAIGN_MAP: &str = "Campaign map";
+pub const CAMPAIGN_MAP: &str = "Campaign Map";
 pub const ANALYTICS: &str = "Analytics";
 pub const CAMPAIGNS: &str = "Campaigns";
 pub const LIBRARY: &str = "Library";
-pub const HIDE_SIDEBAR: &str = "Hide sidebar";
+pub const HIDE_SIDEBAR: &str = "Hide Sidebar";
 pub const KEEP_SIDEBAR: &str = "Keep the sidebar shown";
-pub const RESIZE_SIDEBAR: &str = "Resize sidebar";
-pub const PAGE_ACTIONS: &str = "Page actions";
+pub const RESIZE_SIDEBAR: &str = "Resize Sidebar";
+pub const PAGE_ACTIONS: &str = "Page Actions";
 const SEARCH_KEY: &str = "/";
 
 fn rail_id() -> egui::Id {
@@ -1869,8 +1869,8 @@ fn transport(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, medium: bool, narr
     acts.extend(chosen);
 }
 
-pub const MUTE: &str = "Mute map audio";
-pub const UNMUTE: &str = "Unmute map audio";
+pub const MUTE: &str = "Mute Map Audio";
+pub const UNMUTE: &str = "Unmute Map Audio";
 pub const MUTE_FAILED: &str = "Couldn’t change map audio";
 
 fn mute(ui: &mut egui::Ui, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
@@ -2003,9 +2003,9 @@ fn play_button(ui: &mut egui::Ui, kit: &Kit, playing: bool, enabled: bool) -> eg
     kit_ui::on_hover_tooltip(response, kit, name, false)
 }
 
-pub const RECORDING_GAPS: &str = "Recording gaps";
+pub const RECORDING_GAPS: &str = "Recording Gaps";
 pub const PLAYBACK: &str = "Playback";
-pub const PLAYBACK_CONTROLS: &str = "Playback controls";
+pub const PLAYBACK_CONTROLS: &str = "Playback Controls";
 pub const PLAYBACK_HELP: &str = "Dates are in the shown campaign’s game calendar. A date picked in the calendar is a draft until Go to date, or Enter on a day. Only views following playback move with these controls.";
 
 fn named_group(ui: &egui::Ui, label: &str, description: Option<&str>) {
@@ -2039,7 +2039,7 @@ fn playback(ui: &mut egui::Ui, kit: &Kit, state: &PlaybackState<'_>, history: &m
                     value: state.sample.map(|sample| sample.hour()),
                     other_value: None,
                     bounds: bounds.as_ref(),
-                    commit_label: "Go to date",
+                    commit_label: "Go to Date",
                     require_armed: true,
                     muted_icon: true,
                     width: c.header_date_medium_width,

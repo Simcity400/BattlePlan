@@ -30,8 +30,8 @@ const TIPS: &[&str] = &["resistance-speed", "compliance-speed", "required-manpow
 
 pub const ROLE: OptionSpec = OptionSpec {
     name: "role",
-    label: "Filter by",
-    kind: OptionKind::Choice { choices: &[("occupier", "Occupier"), ("occupied", "Occupied country")], default: "occupier" },
+    label: "Filter By",
+    kind: OptionKind::Choice { choices: &[("occupier", "Occupier"), ("occupied", "Occupied Country")], default: "occupier" },
 };
 
 const OPTIONS: &[OptionSpec] = &[COUNTRIES, ROLE];
@@ -68,7 +68,7 @@ fn states(options: &Options, state: &State, population: &Population, _: &Beside<
 pub static TABLE: View = View {
     kind: "occupied-states",
     view: "default",
-    title: "Occupied states",
+    title: "Occupied States",
     group: "Occupation",
     label: "Table",
     family: Family::Table,

@@ -386,7 +386,7 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
 pub static HISTORY_VIEW: View = View {
     kind: "special-projects",
     view: "history",
-    title: "Special projects",
+    title: "Special Projects",
     group: "Research",
     label: "History",
     family: Family::Timeline,

@@ -37,7 +37,7 @@ fn designs_table(options: &Options, state: &State, _: &Population, _: &Beside<'_
 pub static DEFAULT: View = View {
     kind: "equipment-designs",
     view: "default",
-    title: "Equipment designs",
+    title: "Equipment Designs",
     group: "Economy",
     label: "Table",
     family: Family::Table,

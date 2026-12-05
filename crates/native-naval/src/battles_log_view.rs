@@ -46,11 +46,11 @@ fn side_tips(label: &str, who: Option<TextValue>, side: &SideCells<'_>) -> Vec<T
     if show_convoys {
         out.push(TipLine::value("Convoys", convoys, Format::Integer).indent());
     }
-    out.push(TipLine::value("Ships sunk", value(side.sunk), Format::Integer).indent());
+    out.push(TipLine::value("Ships Sunk", value(side.sunk), Format::Integer).indent());
     if show_convoys {
         out.push(TipLine::value("Convoys sunk", convoys_sunk, Format::Integer).indent());
     }
-    out.push(TipLine::value("IC lost", value(side.ic), Format::Number(NumberFormat::new(1))).indent());
+    out.push(TipLine::value("IC Lost", value(side.ic), Format::Number(NumberFormat::new(1))).indent());
     out
 }
 const MISSING_CELL: &str = "The naval battles log holds no reading here";
@@ -169,8 +169,8 @@ pub fn battles_table(_options: &Options, page: &Page, beside: &Beside<'_>, hour:
     let kind = t.mark("kind", "Type").id();
     let countries = t.flags("countries", "Countries").id();
     let battle = t.text("battle", "Battle").id();
-    let ships_sunk = t.pair("ships_sunk", "Ships sunk", Format::Integer, ("Atk", "Def")).id();
-    let ic_lost = t.pair("ic_lost", "IC lost", Format::Number(NumberFormat::new(1)), ("Atk", "Def")).id();
+    let ships_sunk = t.pair("ships_sunk", "Ships Sunk", Format::Integer, ("Atk", "Def")).id();
+    let ic_lost = t.pair("ic_lost", "IC Lost", Format::Number(NumberFormat::new(1)), ("Atk", "Def")).id();
     let ships = t.pair("ships", "Ships", Format::Integer, ("Atk", "Def")).id();
     let result = t.status("result", "Result").id();
     t.title(BATTLES_LOG.title);
@@ -252,7 +252,7 @@ pub fn battles_table(_options: &Options, page: &Page, beside: &Beside<'_>, hour:
 pub static NAVAL_BATTLES: View = View {
     kind: "naval-battles",
     view: "default",
-    title: "Naval battles",
+    title: "Naval Battles",
     group: "Navy",
     label: "Log",
     family: Family::Table,
@@ -356,7 +356,7 @@ mod tests {
         assert!(matches!(model.rows().cell(0, kind_col), widget_table::TableCell::Mark(widget_table::MarkCell::Art(art)) if art.handle.ends_with(KIND_SPRITE)), "every naval battle row carries the naval battle mark");
         let tips = &model.rows().info(0).tips;
         let labels: Vec<&str> = tips.iter().map(|line| &*line.label).collect();
-        assert_eq!(labels, ["Attacker", "Ships", "Ships sunk", "IC lost", "Defender", "Ships", "Ships sunk", "IC lost"], "each side's readings, convoys left out where a side had none");
+        assert_eq!(labels, ["Attacker", "Ships", "Ships Sunk", "IC Lost", "Defender", "Ships", "Ships Sunk", "IC Lost"], "each side's readings, convoys left out where a side had none");
         assert!(matches!(&tips[0].figure, widget_table::TipFigure::Text(TextValue::Known(name)) if name.as_str() == "Aldenmark"));
         assert_eq!(tips[1].figure, widget_table::TipFigure::Value(Value::known(Fixed::integer(2)), Format::Integer));
         assert_eq!(tips[6].figure, widget_table::TipFigure::Value(Value::known(Fixed::integer(1)), Format::Integer));

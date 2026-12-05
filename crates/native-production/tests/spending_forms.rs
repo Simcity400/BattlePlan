@@ -109,10 +109,10 @@ fn ic(units: i64) -> Value {
 #[test]
 fn spending_mosaic_and_parts_views_match_their_rings_in_id_shape_and_values() {
     let cases: &[(&'static View, &str, &str, &str, &str, Form)] = &[
-        (&spending_forms::DOCKYARDS_MOSAIC, "dockyard-spending", "mosaic", "Dockyard spending", "Mosaic", Form::Mosaic),
-        (&spending_forms::DOCKYARDS_PARTS, "dockyard-spending", "parts", "Dockyard spending", "Parts", Form::Parts),
-        (&spending_forms::MILITARY_FACTORY_MOSAIC, "military-factory-spending", "mosaic", "Military factory spending", "Mosaic", Form::Mosaic),
-        (&spending_forms::MILITARY_FACTORY_PARTS, "military-factory-spending", "parts", "Military factory spending", "Parts", Form::Parts),
+        (&spending_forms::DOCKYARDS_MOSAIC, "dockyard-spending", "mosaic", "Dockyard Spending", "Mosaic", Form::Mosaic),
+        (&spending_forms::DOCKYARDS_PARTS, "dockyard-spending", "parts", "Dockyard Spending", "Parts", Form::Parts),
+        (&spending_forms::MILITARY_FACTORY_MOSAIC, "military-factory-spending", "mosaic", "Military Factory Spending", "Mosaic", Form::Mosaic),
+        (&spending_forms::MILITARY_FACTORY_PARTS, "military-factory-spending", "parts", "Military Factory Spending", "Parts", Form::Parts),
     ];
     for &(view, kind, view_id, title, label, _) in cases {
         assert_eq!((view.kind, view.view, view.title, view.group, view.label), (kind, view_id, title, "Economy", label));

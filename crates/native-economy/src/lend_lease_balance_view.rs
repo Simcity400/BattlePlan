@@ -9,7 +9,7 @@ pub const MEASURE: OptionSpec = OptionSpec { name: "measure", label: "Measure", 
 pub static BALANCE_VIEW: View = View {
     kind: "lend-lease-balance",
     view: "default",
-    title: "Lend-lease balance",
+    title: "Lend-lease Balance",
     group: "Economy",
     label: "Bars",
     family: Family::Bars,

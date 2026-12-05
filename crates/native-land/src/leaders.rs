@@ -33,9 +33,9 @@ pub const ATTACK: ColumnSpec = figure("attack", "Attack", "The commander's attac
 pub const DEFENSE: ColumnSpec = figure("defense", "Defense", "The commander's defense skill");
 pub const THIRD: ColumnSpec = figure("third", "Planning", "The third skill: planning for an army commander, maneuvering for a navy commander");
 pub const FOURTH: ColumnSpec = figure("fourth", "Logistics", "The fourth skill: logistics for an army commander, coordination for a navy commander");
-pub const WON: ColumnSpec = figure("won", "Battles won", "Battles the commander won among those the recorder saw it fight in this run of the recording, counted from the run's first hour").unit("battles");
-pub const LOST: ColumnSpec = figure("lost", "Battles lost", "Battles the commander lost among those the recorder saw it fight in this run of the recording, counted from the run's first hour").unit("battles");
-pub const FOUGHT: ColumnSpec = figure("fought", "Battles fought", "Battles the recorder saw the commander fight in this run of the recording, counted from the run's first hour, whether or not their result is known").unit("battles");
+pub const WON: ColumnSpec = figure("won", "Battles won", "Battles the commander won among those the recorder saw it fight in this run of the recording, counted from the run's first hour").unit("Battles");
+pub const LOST: ColumnSpec = figure("lost", "Battles lost", "Battles the commander lost among those the recorder saw it fight in this run of the recording, counted from the run's first hour").unit("Battles");
+pub const FOUGHT: ColumnSpec = figure("fought", "Battles fought", "Battles the recorder saw the commander fight in this run of the recording, counted from the run's first hour, whether or not their result is known").unit("Battles");
 
 pub const TRAIT_DATE: ColumnSpec = figure("trait-date", "Trait date", "On a trait row, the hour the trait was gained, or the first hour it was seen held, from LeaderTraitDates; empty when the recording dates it nowhere");
 pub const TRAIT_GAIN: ColumnSpec = figure("trait-gain", "Trait gained", "On a trait row, how the trait date was read: 0 held before it, 1 gained at it, 2 first observed at it; empty when the recording dates the trait nowhere");

@@ -213,7 +213,7 @@ fn land_army_keeps_each_part_of_its_measure_as_a_series_not_recorded_by_name_and
 #[test]
 fn army_breakdown_follows_the_army_measure_names_its_parts_from_land_army_and_says_when_a_measure_has_none() {
     let view: &View = &army_parts_view::BREAKDOWN;
-    assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("army-size", "breakdown", "Army size", "Army", "Army breakdown"));
+    assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("army-size", "breakdown", "Army Size", "Army", "Army Breakdown"));
     let Program::TimeChart(stepping) = view.program else { panic!("army breakdown is a time chart") };
     let campaign = army_campaign();
     let reg = Registration::Chain(&dataset::army::DATASET);
@@ -395,9 +395,9 @@ fn supply_health_view_draws_share_bands_and_steps() {
     let chosen = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR"))))]).unwrap();
     let model = (stepping.project)(&chosen, &slice_full, &beside, 10).unwrap();
     assert_eq!(model.spec().form, Form::Share);
-    assert_eq!(model.name(&RowKey::new("part0")).and_then(TextValue::text).map(|t| t.as_str()), Some("No supply"));
+    assert_eq!(model.name(&RowKey::new("part0")).and_then(TextValue::text).map(|t| t.as_str()), Some("No Supply"));
     assert_eq!(model.name(&RowKey::new("part1")).and_then(TextValue::text).map(|t| t.as_str()), Some("Strained"));
-    assert_eq!(model.name(&RowKey::new("part2")).and_then(TextValue::text).map(|t| t.as_str()), Some("In supply"));
+    assert_eq!(model.name(&RowKey::new("part2")).and_then(TextValue::text).map(|t| t.as_str()), Some("In Supply"));
     assert_eq!(
         match model.answer(&RowKey::new("part2"), 10) {
             Some(Answer::At { value, .. }) => value.measured(),
@@ -592,7 +592,7 @@ fn bar(model: &Chart, key: &str, at: i32) -> Option<i64> {
 #[test]
 fn army_losses_by_month_view_draws_each_months_bar_on_a_month_axis_by_source_or_army_group() {
     let view: &View = &losses_months_view::DEFAULT;
-    assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("army-losses-by-month", "default", "Army losses by month", "Army", "Manpower"));
+    assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("army-losses-by-month", "default", "Army Losses by Month", "Army", "Manpower"));
     let Program::TimeChart(stepping) = view.program else { panic!("army losses by month is a time chart") };
     let campaign = losses_months_campaign();
     let hour = LOSSES_FEB_START + 2;

@@ -11,7 +11,7 @@ use widget_bars::{Bind, Parts};
 
 pub const ABSENT: &str = "AirForceTotals holds no row for this country at this hour";
 
-pub const PLANES: ColumnSpec = ColumnSpec::new("planes", CellKind::Value, "Aircraft in the country's air wings, or its air wings when the measure is wings, counted for the roster owner or for the country the wings fight for as the ownership param says").label("Aircraft").unit("aircraft");
+pub const PLANES: ColumnSpec = ColumnSpec::new("planes", CellKind::Value, "Aircraft in the country's air wings, or its air wings when the measure is wings, counted for the roster owner or for the country the wings fight for as the ownership param says").label("Aircraft").unit("Aircraft");
 
 pub const MEASURE_PARAM: ParamSpec = ParamSpec { name: "measure", choices: &["planes", "wings"], default: "planes", meaning: "Whether the count is of aircraft in air wings or of air wings" };
 pub const OWNERSHIP_PARAM: ParamSpec = ParamSpec {
@@ -118,7 +118,7 @@ fn race(options: &Options) -> Bind {
 pub static RACE: View = View {
     kind: "air-force-size",
     view: "race",
-    title: "Air force size",
+    title: "Air Force Size",
     group: "Air",
     label: "Race",
     family: Family::Bars,

@@ -24,7 +24,7 @@ pub const FUEL_COL: ColumnSpec = ColumnSpec::new(
     "The country's fuel stockpile in fuel units; the recording holds 1/32,768ths of a fuel unit",
 )
 .label("Fuel")
-.unit("fuel")
+.unit("Fuel")
 .binary(FUEL_SCALE_BITS);
 
 pub const CAPACITY_COL: ColumnSpec = ColumnSpec::new(
@@ -33,7 +33,7 @@ pub const CAPACITY_COL: ColumnSpec = ColumnSpec::new(
     "The country's fuel storage capacity in fuel units; the recording holds 1/32,768ths of a fuel unit",
 )
 .label("Capacity")
-.unit("fuel")
+.unit("Fuel")
 .binary(FUEL_SCALE_BITS);
 
 pub static FUEL: Descriptor = Descriptor {

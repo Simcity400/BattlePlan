@@ -157,7 +157,7 @@ fn missions_dataset_records_regional_counts_localised_labels_unplaced_refusals_r
     assert!(h0.population.refused.is_some());
     assert_eq!(h0.table.columns()[h0.table.column("m0").unwrap()].label.as_ref(), "Sky Cover");
     assert_eq!(h0.table.columns()[h0.table.column("m1").unwrap()].label.as_ref(), "Ground Strike");
-    assert_eq!(h0.table.columns()[h0.table.column("m4").unwrap()].label.as_ref(), "Air mission 5");
+    assert_eq!(h0.table.columns()[h0.table.column("m4").unwrap()].label.as_ref(), "Air Mission 5");
 
     assert_eq!(cell(h0, "KRR#0/42", dataset::NAME.key), &Cell::Text(TextValue::Known(Text::new("High Ridge").unwrap())));
     assert!(matches!(

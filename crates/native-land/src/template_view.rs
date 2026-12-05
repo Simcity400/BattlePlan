@@ -13,7 +13,7 @@ use crate::templates::TEMPLATES;
 
 pub const COUNT_FOR: OptionSpec = OptionSpec {
     name: "countFor",
-    label: "Expeditionary forces count for",
+    label: "Expeditionary Forces Count For",
     kind: OptionKind::Choice { choices: &[("owner", "Owner"), ("host", "Host")], default: "owner" },
 };
 
@@ -29,14 +29,14 @@ enum Status {
 }
 
 const DETAILS: [(&str, &str); 8] = [
-    ("line", "Line battalions"),
-    ("support", "Support companies"),
+    ("line", "Line Battalions"),
+    ("support", "Support Companies"),
     ("locked", "Locked"),
-    ("recruits", "Recruits regardless of manpower"),
-    ("new-equipment", "Accepts new equipment"),
-    ("foreign-equipment", "Accepts foreign equipment"),
+    ("recruits", "Recruits Regardless of Manpower"),
+    ("new-equipment", "Accepts New Equipment"),
+    ("foreign-equipment", "Accepts Foreign Equipment"),
     ("manpower", "Manpower"),
-    ("obsolete-since", "Obsolete since"),
+    ("obsolete-since", "Obsolete Since"),
 ];
 const YES: &str = "Yes";
 const NO: &str = "No";
@@ -80,7 +80,7 @@ pub fn templates(options: &Options, state: &State, population: &Population, hour
     let who = b.who("template", "Template").pinned().hint("Sorted by the game\u{2019}s roster order").id();
     let fielded_col = b.figure("fielded", "Fielded", Format::Integer).absent(chosen::absent()).id();
     let battalions_col = b.text("battalions", "Battalions").id();
-    let width_col = b.figure("width", "Base combat width", Format::Width).absent(chosen::absent()).id();
+    let width_col = b.figure("width", "Base Combat Width", Format::Width).absent(chosen::absent()).id();
     let priority_col = b.text("priority", "Priority").id();
     b.product_order();
     if let Some(why) = chosen::withheld(population, "template") {
@@ -143,7 +143,7 @@ fn program(options: &Options, state: &State, population: &Population, _: &Beside
 pub static TABLE: View = View {
     kind: "division-template",
     view: "default",
-    title: "Division template",
+    title: "Division Template",
     group: "Army",
     label: "Table",
     family: Family::Table,

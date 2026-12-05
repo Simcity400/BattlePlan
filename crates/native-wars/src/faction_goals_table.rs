@@ -42,7 +42,7 @@ pub const GOALS_FILTER: OptionSpec = OptionSpec {
     name: "status",
     label: "Status",
     kind: OptionKind::Choice {
-        choices: &[("all", "All"), ("in-progress", "In progress"), ("completed", "Completed")],
+        choices: &[("all", "All"), ("in-progress", "In Progress"), ("completed", "Completed")],
         default: "all",
     },
 };
@@ -183,7 +183,7 @@ fn goals(options: &Options, state: &State, _population: &Population, beside: &Be
 pub static TABLE: View = View {
     kind: "faction-goals",
     view: "default",
-    title: "Faction goals",
+    title: "Faction Goals",
     group: "Diplomacy",
     label: "Table",
     family: Family::Table,

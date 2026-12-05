@@ -492,8 +492,8 @@ fn leader_commands_and_names_track_command_spans_and_trait_milestones_and_are_pi
 fn general_career_dossier_and_timeline_views_host_follow_pick_step_and_handle_missing() {
     assert_eq!(DOSSIER.hosted(), Ok(()));
     assert_eq!(TIMELINE.hosted(), Ok(()));
-    assert_eq!((DOSSIER.kind, DOSSIER.view, DOSSIER.title, DOSSIER.group, DOSSIER.label), ("general-career", "dossier", "General career", "Army", "Dossier"));
-    assert_eq!((TIMELINE.kind, TIMELINE.view, TIMELINE.title, TIMELINE.group, TIMELINE.label), ("general-career", "timeline", "General career", "Army", "Timeline"));
+    assert_eq!((DOSSIER.kind, DOSSIER.view, DOSSIER.title, DOSSIER.group, DOSSIER.label), ("general-career", "dossier", "General Career", "Army", "Dossier"));
+    assert_eq!((TIMELINE.kind, TIMELINE.view, TIMELINE.title, TIMELINE.group, TIMELINE.label), ("general-career", "timeline", "General Career", "Army", "Timeline"));
     assert!(DOSSIER.unbound(&DOSSIER.options(Vec::new()).unwrap()).is_some());
     assert!(TIMELINE.unbound(&TIMELINE.options(Vec::new()).unwrap()).is_some());
 

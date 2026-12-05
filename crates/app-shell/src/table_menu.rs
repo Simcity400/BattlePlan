@@ -6,22 +6,22 @@ use widget_table::{BarsMode, Choices, Density, Menu};
 use crate::chrome::Act;
 use crate::components::{self as kit_ui, Kind, Kit, Size};
 
-pub const BARS: &str = "Bars behind figures";
-pub const ROW_HEIGHT: &str = "Row height";
-pub const FIT_ALL: &str = "Fit all columns";
-pub const RESET_WIDTHS: &str = "Reset widths";
+pub const BARS: &str = "Bars Behind Figures";
+pub const ROW_HEIGHT: &str = "Row Height";
+pub const FIT_ALL: &str = "Fit All Columns";
+pub const RESET_WIDTHS: &str = "Reset Widths";
 pub const COLUMNS: &str = "Columns";
-pub const RESET_ORDER: &str = "Reset to default order";
+pub const RESET_ORDER: &str = "Reset to Default Order";
 pub const RANK: &str = "Rank";
 pub const NAMES: &str = "Names";
 pub const UP: &str = "Up";
 pub const DOWN: &str = "Down";
 
-pub const BARS_CHOICES: [(BarsMode, &str); 3] = [(BarsMode::All, "Every column"), (BarsMode::Sorted, "Sorted column"), (BarsMode::Off, "Off")];
+pub const BARS_CHOICES: [(BarsMode, &str); 3] = [(BarsMode::All, "Every Column"), (BarsMode::Sorted, "Sorted Column"), (BarsMode::Off, "Off")];
 pub const ROW_HEIGHTS: [(Density, &str); 3] = [(Density::Compact, "Compact"), (Density::Normal, "Default"), (Density::Comfortable, "Comfortable")];
 
 pub fn rank_switch(shown: bool) -> &'static str {
-    if shown { "Hide Rank column" } else { "Show Rank column" }
+    if shown { "Hide Rank Column" } else { "Show Rank Column" }
 }
 
 pub fn column_switch(label: &str, shown: bool) -> String {

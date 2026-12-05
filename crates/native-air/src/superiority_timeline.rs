@@ -18,7 +18,7 @@ use crate::theatres::{THEATRE_REGIONS, THEATRES, THEATRES_OPTION, regions_of_cho
 
 pub const TOP_REGIONS: OptionSpec = OptionSpec {
     name: "top",
-    label: "Most active regions shown",
+    label: "Most Active Regions Shown",
     kind: OptionKind::Count { min: 1, max: 1_500, default: Some(7) },
 };
 
@@ -485,7 +485,7 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
 pub static TIMELINE: View = View {
     kind: "air-superiority",
     view: "timeline",
-    title: "Air superiority",
+    title: "Air Superiority",
     group: "Air",
     label: "Timeline",
     family: Family::HeatLanes,

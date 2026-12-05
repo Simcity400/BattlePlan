@@ -146,7 +146,7 @@ pub fn raid_log_table(_options: &Options, page: &Page, beside: &Beside<'_>, hour
 pub static DEFAULT: View = View {
     kind: "raid-log",
     view: "default",
-    title: "Raid log",
+    title: "Raid Log",
     group: "Intelligence",
     label: "Table",
     family: Family::Table,

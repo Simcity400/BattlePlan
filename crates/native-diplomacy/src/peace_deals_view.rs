@@ -84,7 +84,7 @@ pub fn peace_table(_: &Options, page: &Page, _: &Beside<'_>, hour: i32) -> Resul
 pub static DEFAULT: View = View {
     kind: "peace-deals",
     view: "default",
-    title: "Peace deals",
+    title: "Peace Deals",
     group: "Diplomacy",
     label: "Table",
     family: Family::Table,

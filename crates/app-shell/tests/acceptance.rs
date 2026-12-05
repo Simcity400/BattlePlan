@@ -177,7 +177,7 @@ fn an_opened_recording_shows_its_dashboard_page_with_every_widget_in_a_named_sta
         }
     }
     let labels = labels(&end);
-    for wanted in [app_shell::chrome::TIMELINE, "Play", "Campaign map", fixture::LABEL] {
+    for wanted in [app_shell::chrome::TIMELINE, "Play", "Campaign Map", fixture::LABEL] {
         assert!(labels.iter().any(|label| label == wanted), "the accessibility tree names {wanted}: {labels:?}");
     }
     assert!(std::fs::metadata(&shot).unwrap().len() > 0);
@@ -660,13 +660,13 @@ fn the_settings_pages_are_views_of_the_settings_machine_and_a_chosen_folder_is_l
     let typed = folder.to_string_lossy().into_owned();
     let steps = script([
         vec![frames(1), json!({ "press": "Settings" }), frames(2), json!({ "snapshot": run.path("folders.json") })],
-        vec![json!({ "press": "Recordings folder" }), frames(1), json!({ "text": typed }), frames(1), json!({ "key": { "name": "Enter" } }), frames(2), json!("settle"), frames(2), json!("settle"), frames(2)],
+        vec![json!({ "press": "Recordings Folder" }), frames(1), json!({ "text": typed }), frames(1), json!({ "key": { "name": "Enter" } }), frames(2), json!("settle"), frames(2), json!("settle"), frames(2)],
         vec![json!({ "press": "Appearance" }), frames(2), json!({ "press": "Light" }), frames(2), json!("settle"), frames(1)],
     ]);
     let end = run.play(steps, &[]);
     let folders = run.snapshot("folders.json");
     assert_eq!(folders["app"]["location"], json!({ "Settings": "Folders" }));
-    for field in ["Game folder", "Paradox user folder", "Recordings folder", app_shell::settings_page::CHOOSE] {
+    for field in ["Game Folder", "Paradox User Folder", "Recordings Folder", app_shell::settings_page::CHOOSE] {
         assert!(find(&folders, field).is_some(), "the folders page offers {field}");
     }
     assert_eq!(end["app"]["settings"]["folders"]["recordings"].as_str().map(|p| p.replace('\\', "/")), Some(typed.replace('\\', "/")));
@@ -682,7 +682,7 @@ fn the_settings_pages_are_views_of_the_settings_machine_and_a_chosen_folder_is_l
 #[test]
 fn a_typed_folder_that_is_not_a_full_path_is_refused_by_the_machine() {
     let run = Run::new("relative");
-    let steps = script([vec![frames(1), json!({ "press": "Settings" }), frames(2), json!({ "press": "Recordings folder" }), frames(1), json!({ "text": "recordings" }), frames(1), json!({ "key": { "name": "Enter" } }), frames(2)]]);
+    let steps = script([vec![frames(1), json!({ "press": "Settings" }), frames(2), json!({ "press": "Recordings Folder" }), frames(1), json!({ "text": "recordings" }), frames(1), json!({ "key": { "name": "Enter" } }), frames(2)]]);
     let end = run.play(steps, &[]);
     assert_eq!(end["app"]["settings"]["folders"]["recordings"], Value::Null, "nothing was kept: {:#}", end["app"]["settings"]["folders"]);
     assert!(notices(&end).iter().any(|text| text.contains("recordings")), "the refusal names the path: {:#}", end["app"]["notices"]);
@@ -3073,7 +3073,7 @@ fn opening_a_recording_leaves_a_protected_cache_tree_untouched() {
 fn a_folder_committed_in_the_text_field_cannot_make_its_profile_unopenable() {
     let run = Run::new("typed-folder");
     let typed = run.dir.to_string_lossy().into_owned();
-    let steps = script([vec![frames(1), json!({ "press": "Settings" }), frames(2), json!({ "press": "Recordings folder" }), frames(1), json!({ "text": typed }), frames(1), json!({ "key": { "name": "Enter" } }), frames(2), json!("settle"), frames(2)]]);
+    let steps = script([vec![frames(1), json!({ "press": "Settings" }), frames(2), json!({ "press": "Recordings Folder" }), frames(1), json!({ "text": typed }), frames(1), json!({ "key": { "name": "Enter" } }), frames(2), json!("settle"), frames(2)]]);
     let end = run.play(steps, &[]);
     assert!(end["documents"]["settings"]["folders"]["recordings"].is_null(), "a typed folder that holds the data folder is not saved: {:#}", end["documents"]["settings"]);
     assert!(notices(&end).iter().any(|text| text.contains(app_shell::publish::DATA_INSIDE)), "it is refused by name: {:?}", notices(&end));
@@ -3475,22 +3475,22 @@ const APPEARANCE_CONTROLS: [(&str, fn(&mut app_state::settings::Settings), &str,
     use app_state::settings::{BackdropKind, ChartMotion, FrameRate, Motion, Scheme};
     use scene_style::{GlassSurface, Mode};
     [
-        ("Dark scheme theme", |s| s.appearance.dark_theme = "probe".into(), "the dark theme built, or its refusal by name", Driven::By(|s| Some(format!("{:?}", app_shell::style::theme(s, Mode::Dark).map(|t| *t.inputs()))))),
-        ("Light scheme theme", |s| s.appearance.light_theme = "probe".into(), "the light theme built, or its refusal by name", Driven::By(|s| Some(format!("{:?}", app_shell::style::theme(s, Mode::Light).map(|t| *t.inputs()))))),
-        ("Colour scheme", |s| s.appearance.scheme = Scheme::Light, "the mode drawn", Driven::By(|s| Some(format!("{:?}", app_shell::style::theme_mode(s, true))))),
+        ("Dark Scheme Theme", |s| s.appearance.dark_theme = "probe".into(), "the dark theme built, or its refusal by name", Driven::By(|s| Some(format!("{:?}", app_shell::style::theme(s, Mode::Dark).map(|t| *t.inputs()))))),
+        ("Light Scheme Theme", |s| s.appearance.light_theme = "probe".into(), "the light theme built, or its refusal by name", Driven::By(|s| Some(format!("{:?}", app_shell::style::theme(s, Mode::Light).map(|t| *t.inputs()))))),
+        ("Colour Scheme", |s| s.appearance.scheme = Scheme::Light, "the mode drawn", Driven::By(|s| Some(format!("{:?}", app_shell::style::theme_mode(s, true))))),
         ("Motion", |s| s.appearance.motion = Motion::Reduced, "whether motion is cut", Driven::By(|s| Some(app_shell::style::reduced(s, false).to_string()))),
-        ("Chart motion", |s| s.appearance.chart_motion = ChartMotion::Cinematic, "the chart durations and followers", Driven::By(|s| tokens_of(s, Mode::Dark).map(|t| chart_motion_drives(&t)))),
-        ("Playback frame rate", |s| s.appearance.frame_rate = FrameRate::Uncapped, "the dashboard clock's frame rate (shell::frame_rate)", Driven::Source(include_str!("../src/shell.rs"), "settings.appearance.frame_rate")),
+        ("Chart Motion", |s| s.appearance.chart_motion = ChartMotion::Cinematic, "the chart durations and followers", Driven::By(|s| tokens_of(s, Mode::Dark).map(|t| chart_motion_drives(&t)))),
+        ("Playback Frame Rate", |s| s.appearance.frame_rate = FrameRate::Uncapped, "the dashboard clock's frame rate (shell::frame_rate)", Driven::Source(include_str!("../src/shell.rs"), "settings.appearance.frame_rate")),
         ("Backdrop", |s| s.appearance.backdrop.kind = BackdropKind::Ambient, "the backdrop's lights (shell::dress)", Driven::Source(include_str!("../src/shell.rs"), "appearance.backdrop.kind")),
         ("Contrast", |s| s.appearance.contrast = 90.0, "the theme's colours", Driven::By(|s| tokens_of(s, Mode::Dark).map(|t| format!("{:?}", t.colour)))),
         ("Glass", |s| s.appearance.glass = 92.0, "the panel and overlay glass tints and blurs", Driven::By(|s| tokens_of(s, Mode::Dark).map(|t| glass_drives(&t, &[GlassSurface::Panel, GlassSurface::Overlay])))),
-        ("Chrome glass", |s| s.appearance.chrome_glass = 95.0, "the chrome glass tint and blur", Driven::By(|s| tokens_of(s, Mode::Dark).map(|t| glass_drives(&t, &[GlassSurface::Chrome])))),
-        ("Corner radius", |s| s.appearance.radius = 12.0, "the radii", Driven::By(|s| tokens_of(s, Mode::Dark).map(|t| format!("{:?}", t.radius)))),
+        ("Chrome Glass", |s| s.appearance.chrome_glass = 95.0, "the chrome glass tint and blur", Driven::By(|s| tokens_of(s, Mode::Dark).map(|t| glass_drives(&t, &[GlassSurface::Chrome])))),
+        ("Corner Radius", |s| s.appearance.radius = 12.0, "the radii", Driven::By(|s| tokens_of(s, Mode::Dark).map(|t| format!("{:?}", t.radius)))),
         ("Advanced", |s| s.typography.advanced = true, "whether the diagnostics family and size apply (Settings::drawn_families)", Driven::Source(include_str!("../../app-state/src/settings.rs"), "if self.typography.advanced")),
         ("Interface font size", |s| s.typography.interface_size = 20, "the interface type sizes", Driven::By(|s| tokens_of(s, Mode::Dark).map(|t| format!("{:?}", t.type_scale.body)))),
-        ("Interface font", |s| s.fonts.interface = "Probe Sans".into(), "the family the chrome and the widgets draw the interface in", Driven::By(|s| Some(format!("{:?}", app_shell::style::Look::of(s, (true, false), 1.0).families[0])))),
-        ("Tables font", |s| s.fonts.tables = "Probe Mono".into(), "the family the table widgets draw in", Driven::By(|s| Some(format!("{:?}", app_shell::style::Look::of(s, (true, false), 1.0).families[2])))),
-        ("Word wrapping", |s| s.typography.word_wrap = false, "the technical reports' layout (settings_page::report)", Driven::Source(include_str!("../src/settings_page.rs"), "typography.word_wrap")),
+        ("Interface Font", |s| s.fonts.interface = "Probe Sans".into(), "the family the chrome and the widgets draw the interface in", Driven::By(|s| Some(format!("{:?}", app_shell::style::Look::of(s, (true, false), 1.0).families[0])))),
+        ("Tables Font", |s| s.fonts.tables = "Probe Mono".into(), "the family the table widgets draw in", Driven::By(|s| Some(format!("{:?}", app_shell::style::Look::of(s, (true, false), 1.0).families[2])))),
+        ("Word Wrapping", |s| s.typography.word_wrap = false, "the technical reports' layout (settings_page::report)", Driven::Source(include_str!("../src/settings_page.rs"), "typography.word_wrap")),
     ]
 };
 
@@ -4044,7 +4044,7 @@ fn a_widget_with_selected_country_tags_excludes_other_countries() {
     run.play(script(steps), &[]);
     for placement in &placements {
         let shown = run.snapshot(&format!("countries{placement}.json"));
-        for unread in ["Follow the map", "All countries", "Players", "Chosen countries (tags)"] {
+        for unread in ["Follow the map", "All Countries", "Players", "Chosen countries (tags)"] {
             assert!(find(&shown, unread).is_none(), "widget {placement} offers “{unread}”, a country choice the figures never read");
         }
     }
@@ -4189,8 +4189,8 @@ fn typing_a_slash_in_a_folder_or_popover_field_keeps_keyboard_focus() {
     let recording = run.recording("campaign");
     fixture::install(&run);
     let focused = |snapshot: &Value| snapshot["accessibility"].as_array().unwrap().iter().find(|n| n["focused"] == true).map(|n| n["label"].as_str().unwrap_or("").to_owned());
-    let end = run.play(script([vec![frames(1), json!({ "press": "Settings" }), frames(2), json!({ "press": "Recordings folder" }), frames(2), json!({ "text": "/" }), json!({ "key": { "name": "Slash" } }), frames(2)]]), &[]);
-    assert_eq!(focused(&end).as_deref(), Some("Recordings folder"), "the slash stays in the folder field: {:#}", end["app"]["input"]);
+    let end = run.play(script([vec![frames(1), json!({ "press": "Settings" }), frames(2), json!({ "press": "Recordings Folder" }), frames(2), json!({ "text": "/" }), json!({ "key": { "name": "Slash" } }), frames(2)]]), &[]);
+    assert_eq!(focused(&end).as_deref(), Some("Recordings Folder"), "the slash stays in the folder field: {:#}", end["app"]["input"]);
     let probe = run.play(script([opened(&recording)]), &[]);
     let placement = probe["app"]["page"]["widgets"][0]["placement"].as_u64().unwrap();
     let end = run.play(script([opened(&recording), vec![app(json!({ "Frames": { "Open": [placement, "Settings"] } })), frames(2), json!({ "press": app_shell::arrange::TITLE }), frames(2), json!({ "text": "/" }), json!({ "key": { "name": "Slash" } }), frames(2)]]), &[]);
@@ -4201,8 +4201,8 @@ fn typing_a_slash_in_a_folder_or_popover_field_keeps_keyboard_focus() {
 fn shortcuts_follow_the_actual_text_field_after_a_caret_click_or_button_focus() {
     let run = Run::new("caret-click");
     let focused = |snapshot: &Value| snapshot["accessibility"].as_array().unwrap().iter().find(|n| n["focused"] == true).map(|n| n["label"].as_str().unwrap_or("").to_owned());
-    let end = run.play(script([vec![frames(1), json!({ "press": "Settings" }), frames(2), json!({ "press": "Recordings folder" }), frames(2), json!({ "press": "Recordings folder" }), frames(2), json!({ "text": "/" }), json!({ "key": { "name": "Slash" } }), frames(2)]]), &[]);
-    assert_eq!(focused(&end).as_deref(), Some("Recordings folder"), "a caret click inside the focused field keeps the slash in it: {:#}", end["app"]["input"]);
+    let end = run.play(script([vec![frames(1), json!({ "press": "Settings" }), frames(2), json!({ "press": "Recordings Folder" }), frames(2), json!({ "press": "Recordings Folder" }), frames(2), json!({ "text": "/" }), json!({ "key": { "name": "Slash" } }), frames(2)]]), &[]);
+    assert_eq!(focused(&end).as_deref(), Some("Recordings Folder"), "a caret click inside the focused field keeps the slash in it: {:#}", end["app"]["input"]);
     let end = run.play(script([vec![frames(1), json!({ "key": { "name": "Tab" } }), frames(2), json!({ "snapshot": run.path("button.json") }), json!({ "key": { "name": "Slash" } }), frames(2)]]), &[]);
     let button = run.snapshot("button.json");
     let on = button["accessibility"].as_array().unwrap().iter().find(|n| n["focused"] == true).map(|n| n["role"].as_str().unwrap_or("").to_owned());
@@ -4269,7 +4269,7 @@ fn centre(snapshot: &Value, label: &str) -> (f64, f64) {
 fn a_click_counts_where_it_happened_when_the_pointer_moves_on_in_the_same_batch() {
     let run = Run::new("click-then-move");
     let probe = run.play(script([vec![app(json!({ "Go": "Map" })), frames(2)]]), &[]);
-    let (settings, map) = (centre(&probe, "Settings"), centre(&probe, "Campaign map"));
+    let (settings, map) = (centre(&probe, "Settings"), centre(&probe, "Campaign Map"));
     let end = run.play(script([vec![app(json!({ "Go": "Map" })), frames(2), json!({ "click": { "x": settings.0, "y": settings.1 } }), json!({ "move": { "x": map.0, "y": map.1 } }), frames(2)]]), &[]);
     assert!(end["app"]["location"].to_string().contains("Settings"), "the click on Settings opens Settings although the pointer moved on to Campaign map in the same batch: {}", end["app"]["location"]);
 }
@@ -4278,7 +4278,7 @@ fn a_click_counts_where_it_happened_when_the_pointer_moves_on_in_the_same_batch(
 fn a_press_dragged_off_a_control_and_released_on_another_in_one_batch_clicks_neither() {
     let run = Run::new("press-drag-release");
     let probe = run.play(script([vec![app(json!({ "Go": "Map" })), frames(2)]]), &[]);
-    let (settings, map) = (centre(&probe, "Settings"), centre(&probe, "Campaign map"));
+    let (settings, map) = (centre(&probe, "Settings"), centre(&probe, "Campaign Map"));
     let end = run.play(script([vec![app(json!({ "Go": "Map" })), frames(2), json!({ "down": { "x": map.0, "y": map.1 } }), json!({ "up": { "x": settings.0, "y": settings.1 } }), frames(2)]]), &[]);
     assert_eq!(end["app"]["location"], json!("Map"), "a press on Campaign map released on Settings does not open Settings");
 }
@@ -4567,7 +4567,7 @@ fn choosing_a_country_from_the_prompt_draws_the_tile_and_unknown_countries_say_s
         .as_array()
         .unwrap()
         .iter()
-        .find(|n| n["role"] == "Button" && n["label"] == "Choose country")
+        .find(|n| n["role"] == "Button" && n["label"] == "Choose Country")
         .expect("Choose country button in accessibility tree");
     let actions: Vec<&str> = a11y_choose["actions"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
     assert!(actions.contains(&"Click"), "Choose country exposes Click action in AccessKit: {actions:?}");
@@ -4579,7 +4579,7 @@ fn choosing_a_country_from_the_prompt_draws_the_tile_and_unknown_countries_say_s
         .as_array()
         .unwrap()
         .iter()
-        .find(|n| n["role"] == "Button" && n["name"] == "Choose country")
+        .find(|n| n["role"] == "Button" && n["name"] == "Choose Country")
         .expect("Choose country button in widget semantics");
     let b: Vec<f64> = choose["shown"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
     let (cx, cy) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
@@ -4589,7 +4589,7 @@ fn choosing_a_country_from_the_prompt_draws_the_tile_and_unknown_countries_say_s
         opened(&recording),
         vec![
             frames(2), json!("settle"), frames(2),
-            json!({ "a11y-click": "Choose country" }), frames(2),
+            json!({ "a11y-click": "Choose Country" }), frames(2),
             json!({ "snapshot": run.path("a11y_opened.json") }),
             json!({ "key": { "name": "Escape" } }), frames(2),
             json!({ "click": { "x": widget_bounds[0] + 16.0, "y": widget_bounds[1] + 80.0 } }), frames(1),
@@ -4791,16 +4791,16 @@ fn failure_details_open_readable_and_copyable_from_a_failed_widget() {
             frames(2), json!("settle"), frames(2), json!("settle"), frames(2),
             json!({ "click": { "x": dx, "y": dy } }), frames(2),
             json!({ "snapshot": run.path("modal.json") }),
-            json!({ "press": "Copy details" }), frames(2),
-            json!({ "press": "Close details" }), frames(2),
+            json!({ "press": "Copy Details" }), frames(2),
+            json!({ "press": "Close Details" }), frames(2),
         ],
     ]);
     let end = run.play(steps, &["--baker", &missing_baker]);
     let modal = run.snapshot("modal.json");
-    assert!(find(&modal, "Copy details").is_some(), "clicking Details opens the failure detail modal");
+    assert!(find(&modal, "Copy Details").is_some(), "clicking Details opens the failure detail modal");
     let copied = end["copied"].as_str().expect("Copy details copies the technical detail");
     assert!(!copied.trim().is_empty(), "copied failure detail is non-empty");
-    assert!(find(&end, "Copy details").is_none(), "Close details dismisses the modal");
+    assert!(find(&end, "Copy Details").is_none(), "Close details dismisses the modal");
 }
 
 #[test]
@@ -5089,7 +5089,7 @@ fn a_faction_chosen_from_the_recording_draws_its_goals_is_named_when_gone_by_the
         vec![json!({ "snapshot": run.path("unchosen.json") })],
         vec![app(json!({ "Header": [0, { "Pick": { "tag": "ZZA", "slot": 7 } }] })), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("following.json") })],
         vec![app(json!({ "Header": [0, "Follow"] })), frames(2), json!("settle"), frames(2)],
-        vec![json!({ "a11y-click": "Choose country" }), frames(2), json!({ "snapshot": run.path("opened.json") })],
+        vec![json!({ "a11y-click": "Choose Country" }), frames(2), json!({ "snapshot": run.path("opened.json") })],
         vec![json!({ "press": "Find a faction" }), frames(1), json!({ "text": "bex" }), frames(2), json!({ "snapshot": run.path("searched.json") })],
         vec![json!({ "press": "Bexmark Compact" }), frames(2), json!("settle"), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("chosen.json") })],
         at(40),

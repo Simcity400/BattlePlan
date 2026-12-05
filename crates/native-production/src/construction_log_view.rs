@@ -121,7 +121,7 @@ pub fn construction_table(_: &Options, page: &Page, beside: &Beside<'_>, hour: i
 pub static CONSTRUCTION_LOG: View = View {
     kind: "construction-log",
     view: "default",
-    title: "Construction log",
+    title: "Construction Log",
     group: "Economy",
     label: "Table",
     family: Family::Table,

@@ -26,9 +26,9 @@ const NO_REGION: u32 = TerritoryRegionTotalRow::NO_REGION;
 const WORLD_SLOT: u32 = TerritoryTotalRow::WORLD;
 
 const STATES: ColumnSpec = ColumnSpec::new(VALUE, CellKind::Value, "States controlled, split across strategic regions by exact share of each state")
-    .label("States controlled")
+    .label("States Controlled")
     .decimals(2)
-    .unit("states");
+    .unit("States");
 
 const COLUMNS: [ColumnSpec; 8] = parts::columns(STATES);
 
@@ -692,7 +692,7 @@ fn project(options: &Options, state: &State, _: &views::Population, _: &Beside<'
 pub static DEFAULT: View = View {
     kind: "territory-breakdown",
     view: "default",
-    title: "Territory breakdown",
+    title: "Territory Breakdown",
     group: "Diplomacy",
     label: "Parts",
     family: Family::Breakdown,

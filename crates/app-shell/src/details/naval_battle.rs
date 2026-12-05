@@ -17,12 +17,12 @@ pub const DETAIL_UNREAD: &str = "The naval battle’s details couldn’t be read
 pub const READING_DETAIL: &str = BUSY;
 pub const READING_SINKING: &str = BUSY;
 pub const BATTLE_NOT_AVAILABLE: &str = "Battle not available";
-pub const TRY_AGAIN: &str = "Try again";
+pub const TRY_AGAIN: &str = "Try Again";
 pub const ATTACKER_ROLE: &str = "Attacker";
 pub const DEFENDER_ROLE: &str = "Defender";
-pub const ATTACKING_FLEETS: &str = "Attacking fleets";
-pub const DEFENDING_FLEETS: &str = "Defending fleets";
-pub const NAMED_SHIPS_LOST: &str = "Named ships lost";
+pub const ATTACKING_FLEETS: &str = "Attacking Fleets";
+pub const DEFENDING_FLEETS: &str = "Defending Fleets";
+pub const NAMED_SHIPS_LOST: &str = "Named Ships Lost";
 pub const SINKING_HEADING: &str = "Sinking";
 pub const RESULT_LABEL: &str = "Result";
 
@@ -244,7 +244,7 @@ pub fn lay_sides(
             None => match detail {
                 DetailState::Wanted | DetailState::Loading => (BUSY.to_owned(), true),
                 DetailState::Missing(why) => {
-                    crate::missing::met("Naval battle details", why, Some(local_hour));
+                    crate::missing::met("Naval Battle Details", why, Some(local_hour));
                     (DASH.to_owned(), true)
                 }
                 DetailState::Failed(_) => (DASH.to_owned(), true),
@@ -268,9 +268,9 @@ pub fn lay_sides(
                 [
                     figure_display("Ships", &s.ships, format_u32, None, local_hour),
                     figure_display("Convoys", &s.convoys, format_u32, None, local_hour),
-                    figure_display("Ships sunk", &s.ships_sunk, format_u32, None, local_hour),
-                    figure_display("Convoys sunk", &s.convoys_sunk, format_u32, None, local_hour),
-                    figure_display("IC lost", &s.ic_fixed5, format_ic_whole, Some(format_exact_fixed5), local_hour),
+                    figure_display("Ships Sunk", &s.ships_sunk, format_u32, None, local_hour),
+                    figure_display("Convoys Sunk", &s.convoys_sunk, format_u32, None, local_hour),
+                    figure_display("IC Lost", &s.ic_fixed5, format_ic_whole, Some(format_exact_fixed5), local_hour),
                 ]
             }
             None => {
@@ -282,9 +282,9 @@ pub fn lay_sides(
                 [
                     ("Ships", shown.to_owned(), None, true),
                     ("Convoys", shown.to_owned(), None, true),
-                    ("Ships sunk", shown.to_owned(), None, true),
-                    ("Convoys sunk", shown.to_owned(), None, true),
-                    ("IC lost", shown.to_owned(), None, true),
+                    ("Ships Sunk", shown.to_owned(), None, true),
+                    ("Convoys Sunk", shown.to_owned(), None, true),
+                    ("IC Lost", shown.to_owned(), None, true),
                 ]
             }
         };
@@ -494,7 +494,7 @@ pub fn lay_unlinked_sinking(
             ("Ship", ship_v, ship_miss),
             ("Class", cls_v, cls_miss),
             ("Date", widget_core::date::format_date_time(summary.sink_hour), false),
-            ("Sea zone", zone_v, zone_miss),
+            ("Sea Zone", zone_v, zone_miss),
             ("Cause", cause_v, cause_miss),
             ("Victim", vic_v, vic_miss),
             ("Killer", kil_v, kil_miss),

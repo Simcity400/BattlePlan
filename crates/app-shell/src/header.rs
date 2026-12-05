@@ -5,13 +5,13 @@ use widget_core::TextValue;
 
 use crate::pool::off_frame;
 
-pub const FOLLOW_PLAYER: &str = "Follow the player";
+pub const FOLLOW_PLAYER: &str = "Follow the Player";
 pub const FIND_COUNTRY: &str = "Find a country";
 pub const SEARCH_COUNTRIES: &str = "Search countries or tags";
 pub const LOADING_COUNTRIES: &str = "Loading countries…";
 pub const NO_CAMPAIGN_HEADER: &str = "No campaign";
-pub const CHOOSE_COUNTRY: &str = "Choose country";
-pub const HEADER: &str = "Header country";
+pub const CHOOSE_COUNTRY: &str = "Choose Country";
+pub const HEADER: &str = "Header Country";
 pub const PLAYER: &str = "The player";
 pub const NO_FLAG: &str = "This country has no recorded flag";
 

@@ -20,9 +20,9 @@ use crate::components::{self as kit_ui, Kind, Kit, Size};
 use crate::icons::Icon;
 
 pub const AIRCRAFT: &str = "Aircraft";
-pub const FREE_CAMERA_LABEL: &str = "Free camera";
+pub const FREE_CAMERA_LABEL: &str = "Free Camera";
 pub const FREE_CAMERA: &str = "Flying as a free camera. Choose an aircraft to pilot it.";
-pub const CHOOSE_AIRCRAFT: &str = "Choose the aircraft to fly";
+pub const CHOOSE_AIRCRAFT: &str = "Choose the Aircraft to Fly";
 pub const SEARCH_PLACEHOLDER: &str = "Search aircraft, equipment or country";
 pub const SEARCH_LABEL: &str = "Search aircraft";
 pub const ORIGINS_LABEL: &str = "Where the aircraft come from";
@@ -34,12 +34,12 @@ pub const NO_AIRCRAFT: &str = "There are no aircraft to list.";
 pub const NO_ANIMATION: &str = "No animation";
 pub const CANT_BE_FLOWN: &str = "Can’t be flown";
 pub const EJECT_LABEL: &str = "Go back to the free camera";
-pub const EJECT_TOOLTIP: &str = "Back to the free camera";
+pub const EJECT_TOOLTIP: &str = "Back to the Free Camera";
 pub const CLOSE_LABEL: &str = "Close the aircraft list";
 pub const CLOSE_TOOLTIP: &str = "Close";
 pub const CLICK_TO_EJECT: &str = "Click again to go back to the free camera";
 pub const NO_GAME_FOLDERS: &str = "Choose the game and user folders in Settings to list aircraft from your current game installation.";
-pub const AIRCRAFT_LIST: &str = "Aircraft list";
+pub const AIRCRAFT_LIST: &str = "Aircraft List";
 
 pub fn trigger_id() -> Id {
     Id::new("aircraft_picker_trigger")

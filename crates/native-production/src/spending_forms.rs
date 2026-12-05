@@ -44,7 +44,7 @@ fn building_parts(options: &Options, state: &State, _: &Population, _: &Beside<'
 pub static PRODUCTION_PARTS: View = View {
     kind: "production-spending",
     view: "parts",
-    title: "Military production spending",
+    title: "Military Production Spending",
     group: GROUP,
     label: "Parts",
     family: Family::Breakdown,
@@ -57,7 +57,7 @@ pub static PRODUCTION_PARTS: View = View {
 pub static PRODUCTION_MOSAIC: View = View {
     kind: "production-spending",
     view: "mosaic",
-    title: "Military production spending",
+    title: "Military Production Spending",
     group: GROUP,
     label: "Mosaic",
     family: Family::Breakdown,
@@ -70,7 +70,7 @@ pub static PRODUCTION_MOSAIC: View = View {
 pub static CONSTRUCTION_PARTS: View = View {
     kind: "construction-spending",
     view: "parts",
-    title: "Construction spending",
+    title: "Construction Spending",
     group: GROUP,
     label: "Parts",
     family: Family::Breakdown,
@@ -83,7 +83,7 @@ pub static CONSTRUCTION_PARTS: View = View {
 pub static CONSTRUCTION_MOSAIC: View = View {
     kind: "construction-spending",
     view: "mosaic",
-    title: "Construction spending",
+    title: "Construction Spending",
     group: GROUP,
     label: "Mosaic",
     family: Family::Breakdown,
@@ -96,7 +96,7 @@ pub static CONSTRUCTION_MOSAIC: View = View {
 pub static DOCKYARDS_MOSAIC: View = View {
     kind: "dockyard-spending",
     view: "mosaic",
-    title: "Dockyard spending",
+    title: "Dockyard Spending",
     group: GROUP,
     label: "Mosaic",
     family: Family::Breakdown,
@@ -109,7 +109,7 @@ pub static DOCKYARDS_MOSAIC: View = View {
 pub static DOCKYARDS_PARTS: View = View {
     kind: "dockyard-spending",
     view: "parts",
-    title: "Dockyard spending",
+    title: "Dockyard Spending",
     group: GROUP,
     label: "Parts",
     family: Family::Breakdown,
@@ -122,7 +122,7 @@ pub static DOCKYARDS_PARTS: View = View {
 pub static MILITARY_FACTORY_MOSAIC: View = View {
     kind: "military-factory-spending",
     view: "mosaic",
-    title: "Military factory spending",
+    title: "Military Factory Spending",
     group: GROUP,
     label: "Mosaic",
     family: Family::Breakdown,
@@ -135,7 +135,7 @@ pub static MILITARY_FACTORY_MOSAIC: View = View {
 pub static MILITARY_FACTORY_PARTS: View = View {
     kind: "military-factory-spending",
     view: "parts",
-    title: "Military factory spending",
+    title: "Military Factory Spending",
     group: GROUP,
     label: "Parts",
     family: Family::Breakdown,

@@ -41,7 +41,7 @@ pub static TECHNOLOGIES: Descriptor = Descriptor {
         PAINT,
         ART,
         ColumnSpec::new(COL_TOKEN, CellKind::Text, "The raw recorded technology token").label("Token"),
-        ColumnSpec::new(COL_FOLDER_KEY, CellKind::Text, "The authored research folder key from the recording's content definitions").label("Folder key"),
+        ColumnSpec::new(COL_FOLDER_KEY, CellKind::Text, "The authored research folder key from the recording's content definitions").label("Folder Key"),
         ColumnSpec::new(COL_FOLDER_NAME, CellKind::Text, "The localised research folder name from the recording's content definitions").label("Folder"),
     ],
     cadence: Cadence::Hourly,

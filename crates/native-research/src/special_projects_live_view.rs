@@ -223,7 +223,7 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
 pub static LIVE: View = View {
     kind: "special-projects",
     view: "live",
-    title: "Special projects",
+    title: "Special Projects",
     group: "Research",
     label: "Current",
     family: Family::Card,

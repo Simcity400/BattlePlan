@@ -209,7 +209,7 @@ fn players_clock_handles_fractional_ticks_unknown_pause_overlaps_and_absent_comm
 
 #[test]
 fn campaign_clock_view_projects_formatted_table_and_refuses_withheld_hours() {
-    assert_eq!((DEFAULT.kind, DEFAULT.view, DEFAULT.title, DEFAULT.group, DEFAULT.label), ("campaign-clock", "default", "Campaign clock", "Overview", "Table"));
+    assert_eq!((DEFAULT.kind, DEFAULT.view, DEFAULT.title, DEFAULT.group, DEFAULT.label), ("campaign-clock", "default", "Campaign Clock", "Overview", "Table"));
     assert_eq!(DEFAULT.hosted(), Ok(()));
     let Program::Stamped(views::Stamped::Table(project)) = DEFAULT.program else {
         panic!("campaign-clock/default must be a table view");

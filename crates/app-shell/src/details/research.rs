@@ -26,8 +26,8 @@ pub const SLOT_SPEC: Spec = Spec { endpoint: SLOT, size: SLOT_SIZE, fit: Fit::An
 pub const DOCTRINE_SPEC: Spec = Spec { endpoint: DOCTRINE, size: DOCTRINE_SIZE, fit: Fit::Anchored, pauses: false, facts: false };
 
 pub const HEADER: f32 = app_state::details::HEADER;
-pub const SLOT_TITLE: &str = "Research slot";
-pub const DOCTRINE_TITLE: &str = "Doctrine mastery";
+pub const SLOT_TITLE: &str = "Research Slot";
+pub const DOCTRINE_TITLE: &str = "Doctrine Mastery";
 pub const CLOSE: &str = "Close";
 pub const ARTWORK_NOTE: &str = "Artwork from current installation";
 pub const REWARDS_NOT_READ: &str = "doctrine reward descriptions are not read through the recording’s reader";
@@ -850,8 +850,8 @@ impl<'a> Composer<'a> {
 
 fn grant_kind_label(kind: GrantKind) -> &'static str {
     match kind {
-        GrantKind::Speed => "Speed bonus",
-        GrantKind::Cost => "Cost reduction",
+        GrantKind::Speed => "Speed Bonus",
+        GrantKind::Cost => "Cost Reduction",
     }
 }
 
@@ -888,7 +888,7 @@ fn draw_slot(c: &mut Composer<'_>, detail: &SlotDetail, effects: &Effects, focus
     }
     c.hero(detail.art_handle.as_deref(), &heading, &heading, &subtitle, &meta);
 
-    c.section("Progress & estimate");
+    c.section("Progress & Estimate");
     let frac = detail.progress_percent_thousandths.map(|pct| (pct as f32) / 100_000.0);
     c.progress_bar(frac, &[]);
     match detail.progress_percent_thousandths {
@@ -907,12 +907,12 @@ fn draw_slot(c: &mut Composer<'_>, detail: &SlotDetail, effects: &Effects, focus
         None => c.kv_row("Remaining", DASH, missing_ink, None, 0.0),
     }
     match detail.rate_raw {
-        Some(rate) => c.kv_row("Daily rate", &format!("{} / day", format_fixed5(rate, 2)), primary, None, 0.0),
-        None => c.kv_row("Daily rate", DASH, missing_ink, None, 0.0),
+        Some(rate) => c.kv_row("Daily Rate", &format!("{} / day", format_fixed5(rate, 2)), primary, None, 0.0),
+        None => c.kv_row("Daily Rate", DASH, missing_ink, None, 0.0),
     }
     match detail.base_cost_raw {
-        Some(cost) => c.kv_row("Base cost", &format!("{} days", format_fixed5(cost, 1)), primary, None, 0.0),
-        None => c.kv_row("Base cost", DASH, missing_ink, None, 0.0),
+        Some(cost) => c.kv_row("Base Cost", &format!("{} days", format_fixed5(cost, 1)), primary, None, 0.0),
+        None => c.kv_row("Base Cost", DASH, missing_ink, None, 0.0),
     }
     match detail.saved_credit_raw {
         Some(credit) => {
@@ -923,23 +923,23 @@ fn draw_slot(c: &mut Composer<'_>, detail: &SlotDetail, effects: &Effects, focus
                 (Some(banked), None) if banked > 0 => Some(format!("{} banked", format_days_fixed5(banked))),
                 _ => None,
             };
-            c.kv_row("Saved credit", &format_days_fixed5(credit), primary, detail_note.as_deref(), 0.0);
+            c.kv_row("Saved Credit", &format_days_fixed5(credit), primary, detail_note.as_deref(), 0.0);
         }
-        None => c.kv_row("Saved credit", DASH, missing_ink, None, 0.0),
+        None => c.kv_row("Saved Credit", DASH, missing_ink, None, 0.0),
     }
 
-    c.section("Speed modifiers");
+    c.section("Speed Modifiers");
     match &detail.modifiers {
         Ok(mods) => draw_modifier_breakdown(c, mods, detail.penalty_raw, detail.ahead_days, detail.floored, primary, positive, negative, indent),
         Err(_) => c.missing(),
     }
 
-    c.section("Applied bonuses");
+    c.section("Applied Bonuses");
     match &detail.applied_bonuses {
         Ok(list) if list.is_empty() => c.wrapped("No research bonus is applied to this slot.", TypeRole::Label, secondary, 0.0),
         Ok(list) => {
             for bonus in list {
-                let title = bonus.name.as_deref().or(bonus.token.as_deref()).unwrap_or("Research bonus");
+                let title = bonus.name.as_deref().or(bonus.token.as_deref()).unwrap_or("Research Bonus");
                 let mut parts = Vec::new();
                 if let Some(sp) = bonus.speed_bonus_raw {
                     parts.push(format!("{} speed", format_signed_percent_fixed5(sp)));
@@ -957,7 +957,7 @@ fn draw_slot(c: &mut Composer<'_>, detail: &SlotDetail, effects: &Effects, focus
         Err(_) => c.missing(),
     }
 
-    c.section("Country research grants");
+    c.section("Country Research Grants");
     if detail.grants.unavailable.is_some() {
         c.missing();
     } else if detail.grants.grants.is_empty() {
@@ -968,7 +968,7 @@ fn draw_slot(c: &mut Composer<'_>, detail: &SlotDetail, effects: &Effects, focus
         }
     }
 
-    c.section("Technology effects");
+    c.section("Technology Effects");
     match effects {
         Ok(shown) => draw_effects(c, shown, focus, primary, secondary),
         Err(_) => c.missing(),
@@ -1014,12 +1014,12 @@ fn draw_modifier_breakdown(
     } else {
         primary
     };
-    c.kv_row("Total speed bonus", &format_signed_percent_fixed5(mods.total_bonus_raw), total_col, None, 0.0);
+    c.kv_row("Total Speed Bonus", &format_signed_percent_fixed5(mods.total_bonus_raw), total_col, None, 0.0);
     let penalty = penalty_raw.unwrap_or(0);
     let days_ahead = ahead_days.unwrap_or(0);
     if penalty != 0 || days_ahead > 0 {
         let note = (days_ahead > 0).then(|| format!("{days_ahead} days ahead of year {}", mods.year));
-        c.kv_row("Ahead-of-time penalty", &format!("-{}", format_percent_fixed5(penalty.abs())), negative, note.as_deref(), 0.0);
+        c.kv_row("Ahead-of-time Penalty", &format!("-{}", format_percent_fixed5(penalty.abs())), negative, note.as_deref(), 0.0);
     }
     for comp in &mods.components {
         let col = if comp.raw > 0 {
@@ -1043,11 +1043,11 @@ fn draw_modifier_breakdown(
         }
     }
     let floor_note = floored.then_some("Effective speed is clamped to this floor");
-    c.kv_row("Minimum speed floor", &format_percent_fixed5(mods.minimum_speed_raw), primary, floor_note, 0.0);
+    c.kv_row("Minimum Speed Floor", &format_percent_fixed5(mods.minimum_speed_raw), primary, floor_note, 0.0);
 }
 
 fn draw_grant(c: &mut Composer<'_>, grant: &ResearchGrant, primary: Color, positive: Color, tertiary: Color, indent: f32) {
-    let name = grant.name.as_deref().unwrap_or(if grant.token.is_empty() { "Research grant" } else { grant.token.as_str() });
+    let name = grant.name.as_deref().unwrap_or(if grant.token.is_empty() { "Research Grant" } else { grant.token.as_str() });
     let mut parts = vec![grant_kind_label(grant.kind).to_owned()];
     if let Some(sp) = grant.speed_bonus_raw {
         parts.push(format_signed_percent_fixed5(sp));
@@ -1120,36 +1120,36 @@ fn draw_doctrine(c: &mut Composer<'_>, detail: &DoctrineTrackDetail) {
         (Err(_), _) => c.kv_row("Mastery", DASH, missing_ink, None, 0.0),
     }
     match (&detail.unlocked_count, &detail.steps) {
-        (Ok(u), Ok(steps)) => c.kv_row("Unlocked steps", &format!("{u} of {}", steps.len()), primary, None, 0.0),
-        (Ok(u), Err(_)) => c.kv_row("Unlocked steps", &u.to_string(), primary, None, 0.0),
-        (Err(_), _) => c.kv_row("Unlocked steps", DASH, missing_ink, None, 0.0),
+        (Ok(u), Ok(steps)) => c.kv_row("Unlocked Steps", &format!("{u} of {}", steps.len()), primary, None, 0.0),
+        (Ok(u), Err(_)) => c.kv_row("Unlocked Steps", &u.to_string(), primary, None, 0.0),
+        (Err(_), _) => c.kv_row("Unlocked Steps", DASH, missing_ink, None, 0.0),
     }
     match &detail.remaining_for_next_fixed5 {
         Ok(Some(rem)) => c.kv_row("Next step needs", &format!("{} more mastery", format_mastery_fixed5(*rem)), primary, None, 0.0),
-        Ok(None) => c.kv_row("Next step", "All steps unlocked", positive, None, 0.0),
-        Err(_) => c.kv_row("Next step", DASH, missing_ink, None, 0.0),
+        Ok(None) => c.kv_row("Next Step", "All steps unlocked", positive, None, 0.0),
+        Err(_) => c.kv_row("Next Step", DASH, missing_ink, None, 0.0),
     }
     match &detail.effective_daily_fixed5 {
         Ok(eff) => {
             let sign = if *eff > 0 { "+" } else { "" };
             let col = if *eff > 0 { positive } else { primary };
-            c.kv_row("Effective daily gain", &format!("{sign}{} / day", format_mastery_fixed5(*eff)), col, None, 0.0);
+            c.kv_row("Effective Daily Gain", &format!("{sign}{} / day", format_mastery_fixed5(*eff)), col, None, 0.0);
         }
-        Err(_) => c.kv_row("Effective daily gain", DASH, missing_ink, None, 0.0),
+        Err(_) => c.kv_row("Effective Daily Gain", DASH, missing_ink, None, 0.0),
     }
     match &detail.daily_fixed5 {
         Ok(daily) => {
             let sign = if *daily > 0 { "+" } else { "" };
-            c.kv_row("Units’ daily gain", &format!("{sign}{} / day", format_mastery_fixed5(*daily)), primary, None, 0.0);
+            c.kv_row("Units’ Daily Gain", &format!("{sign}{} / day", format_mastery_fixed5(*daily)), primary, None, 0.0);
         }
-        Err(_) => c.kv_row("Units’ daily gain", DASH, missing_ink, None, 0.0),
+        Err(_) => c.kv_row("Units’ Daily Gain", DASH, missing_ink, None, 0.0),
     }
     match &detail.bank_fixed5 {
-        Ok(bank) => c.kv_row("Banked mastery", &format_mastery_fixed5(*bank), primary, None, 0.0),
-        Err(_) => c.kv_row("Banked mastery", DASH, missing_ink, None, 0.0),
+        Ok(bank) => c.kv_row("Banked Mastery", &format_mastery_fixed5(*bank), primary, None, 0.0),
+        Err(_) => c.kv_row("Banked Mastery", DASH, missing_ink, None, 0.0),
     }
 
-    c.section("Mastery steps");
+    c.section("Mastery Steps");
     match &detail.steps {
         Err(_) => c.missing(),
         Ok(steps) => {

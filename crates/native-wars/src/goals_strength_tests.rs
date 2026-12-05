@@ -116,9 +116,9 @@ fn faction_territory_reads_the_recorded_faction_totals_under_the_chosen_measure_
     assert_eq!(crate::faction_strength_race::RACE.hosted(), Ok(()));
     assert_eq!(crate::faction_strength_lines::LINES.hosted(), Ok(()));
     let options = crate::faction_strength_race::RACE.options([("measure".to_owned(), views::OptionValue::Choice(std::sync::Arc::from("territory")))]).unwrap();
-    assert_eq!(crate::faction_strength_race::chosen(&options), crate::faction_strength::Measure { field: Some("controlled_states"), count: crate::faction_strength::Count::Free, label: "States controlled", unit: "states" });
+    assert_eq!(crate::faction_strength_race::chosen(&options), crate::faction_strength::Measure { field: Some("controlled_states"), count: crate::faction_strength::Count::Free, label: "States Controlled", unit: "States" });
     let counted = |count: &str| crate::faction_strength_race::chosen(&crate::faction_strength_race::RACE.options([("count".to_owned(), views::OptionValue::Choice(std::sync::Arc::from(count)))]).unwrap());
-    assert_eq!([counted("free").label, counted("built").label, counted("topBar").label], ["Available factories", "Built factories", "Top bar factories"], "the factory count names the measure");
+    assert_eq!([counted("free").label, counted("built").label, counted("topBar").label], ["Available Factories", "Built Factories", "Top Bar Factories"], "the factory count names the measure");
     assert_eq!(crate::faction_strength_race::RACE.options(Vec::new()).unwrap().choice("count"), "free", "available factories by default");
     let built_instance = FACTION_STRENGTH.instance(FACTION_STRENGTH.params([("count", "built")]).unwrap());
     let sources = crate::faction_strength_race::RACE.sources(&crate::faction_strength_race::RACE.options([("count".to_owned(), views::OptionValue::Choice(std::sync::Arc::from("built")))]).unwrap()).unwrap();

@@ -94,7 +94,7 @@ fn race(options: &Options, state: &State, population: &Population, _: &Beside<'_
 pub static RACE: View = View {
     kind: "raid-tally",
     view: "race",
-    title: "Raid tally",
+    title: "Raid Tally",
     group: "Intelligence",
     label: "Race",
     family: Family::Bars,

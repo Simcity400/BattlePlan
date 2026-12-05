@@ -152,7 +152,7 @@ fn who_spies_on_whom_matrix_shows_operative_pairs_unknown_targets_and_unheld_tag
 
     let view = &who_spies_on_whom_matrix::MATRIX_VIEW;
     assert_eq!(view.hosted(), Ok(()));
-    assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("who-spies-on-whom", "matrix", "Who spies on whom", "Matrix", "Intelligence"));
+    assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("who-spies-on-whom", "matrix", "Who Spies on Whom", "Matrix", "Intelligence"));
     let Program::Stamped(views::Stamped::HeatMatrix(project)) = view.program else { panic!("matrix view is HeatMatrix") };
     let mut agencies = Table::new(native_intelligence::agencies::AGENCIES.columns.iter().map(|c| Column::new(c.key, c.label).format(Format::Integer)).collect());
     let agency = |active: i64, maximum: i64, status: Cell| {
@@ -230,7 +230,7 @@ fn raid_tally_race_ranks_countries_by_chosen_count_from_the_raids_series() {
     let countries = bake::testing::states(&campaign, Registration::Chain(&dataset::countries::DATASET), &dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults()));
     let view = &raid_tally_race::RACE;
     assert_eq!(view.hosted(), Ok(()));
-    assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("raid-tally", "race", "Raid tally", "Race", "Intelligence"));
+    assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("raid-tally", "race", "Raid Tally", "Race", "Intelligence"));
     let Program::Stamped(views::Stamped::Bars(project)) = view.program else { panic!("raid-tally/race is stamped bars") };
     assert!(view.reads[0].params.is_empty(), "one raids instance holds both counts");
 
@@ -431,7 +431,7 @@ fn decryption_ciphers_and_matrix_project_sections_progress_and_unheld_tags() {
 
     let matrix_view = &decryption_views::MATRIX;
     assert_eq!(matrix_view.hosted(), Ok(()));
-    assert_eq!((matrix_view.kind, matrix_view.view, matrix_view.title, matrix_view.label, matrix_view.group), ("decryption", "matrix", "Decryption", "Who reads whom", "Intelligence"));
+    assert_eq!((matrix_view.kind, matrix_view.view, matrix_view.title, matrix_view.label, matrix_view.group), ("decryption", "matrix", "Decryption", "Who Reads Whom", "Intelligence"));
     let Program::Stamped(views::Stamped::HeatMatrix(project_matrix)) = matrix_view.program else { panic!("matrix is HeatMatrix") };
     let m_beside = Beside::new(matrix_view.beside(), &sides);
     let m_opts = matrix_view.options([]).unwrap();
@@ -534,7 +534,7 @@ fn coverage_dataset_and_matrix_handle_all_measures_bases_refusals_and_ranking() 
     let factories = factories_state(&[(0, "KRR", 50), (1, "MNN", 30), (2, "PQQ", 10)]);
     let view = &coverage_view::DEFAULT;
     assert_eq!(view.hosted(), Ok(()));
-    assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("intel-network-coverage", "default", "Intel network coverage", "Matrix", "Intelligence"));
+    assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("intel-network-coverage", "default", "Intel Network Coverage", "Matrix", "Intelligence"));
     assert_eq!(view.options(Vec::new()).unwrap().count("top"), Some(12), "the old matrix opens on twelve countries");
     assert!(view.options([("top".to_owned(), OptionValue::Count(Some(1)))]).is_err(), "and shows at least two");
     let Program::Stamped(views::Stamped::HeatMatrix(project)) = view.program else { panic!("coverage is HeatMatrix") };
@@ -548,7 +548,7 @@ fn coverage_dataset_and_matrix_handle_all_measures_bases_refusals_and_ranking() 
     let i = m1.rows.position(&RowKey::from("KRR#0")).unwrap();
     let tips = widget_heat::cell_tips(&m1, i, "MNN#1");
     let labels: Vec<&str> = tips.iter().map(|r| r.label.as_str()).collect();
-    assert_eq!(labels, ["Controlled states", "Controlled strength", "Core strength", "Strongest state"], "a cell's hover gives every other measure of the pair");
+    assert_eq!(labels, ["Controlled States", "Controlled Strength", "Core Strength", "Strongest State"], "a cell's hover gives every other measure of the pair");
     assert_eq!(tips[0].value, TipValue::Figure("4".into()));
 
     let strength = view.options([("measure".to_owned(), OptionValue::Choice("strength".into())), ("basis".to_owned(), OptionValue::Choice("controlled".into()))]).unwrap();

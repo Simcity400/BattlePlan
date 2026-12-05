@@ -16,11 +16,11 @@ use crate::paired_bars::{self, PairedSpec};
 pub const MEASURE: OptionSpec = OptionSpec {
     name: "measure",
     label: "Measure",
-    kind: OptionKind::Choice { choices: &[("taken", "Own losses"), ("dealt", "Enemy losses")], default: "taken" },
+    kind: OptionKind::Choice { choices: &[("taken", "Own Losses"), ("dealt", "Enemy Losses")], default: "taken" },
 };
 
 pub const DETAIL: &str = "air:loss-causes";
-pub const RANK_BY: OptionSpec = OptionSpec { name: MEASURE.name, label: "Rank by", kind: MEASURE.kind };
+pub const RANK_BY: OptionSpec = OptionSpec { name: MEASURE.name, label: "Rank By", kind: MEASURE.kind };
 
 const OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, MEASURE, REGIONS, CAUSES];
 const LINES_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, RANK_BY, REGIONS, CAUSES, views::chart::follow(true), views::chart::days(21), views::chart::END_LABELS, views::chart::FROM, views::chart::TO, views::chart::LOG];
@@ -31,7 +31,7 @@ const CAUSE_ROWS: Read = Read { dataset: &LOSS_CAUSES, params: &[] };
 const READS: &[Read] = &[FILTERED, HOLDERS, REGION_ROWS, CAUSE_ROWS];
 const BAR_READS: &[Read] = &[FILTERED, REGION_ROWS, CAUSE_ROWS];
 
-static LOOK: Look = Look { measure: "Air kills & losses", format: Format::Integer, decimals: 5, step: true, absent: ABSENT };
+static LOOK: Look = Look { measure: "Air Kills & Losses", format: Format::Integer, decimals: 5, step: true, absent: ABSENT };
 
 pub const DRAWN: &[Drawn] = &[(DEALT_PART, Role::Primary, DEALT_COL.label), (TAKEN_PART, Role::Comparison, TAKEN_COL.label)];
 
@@ -95,7 +95,7 @@ fn breakdown(options: &Options, state: &State, population: &Population, _: &Besi
 pub static LINES: View = View {
     kind: "air-kills-losses",
     view: "lines",
-    title: "Air kills & losses",
+    title: "Air Kills & Losses",
     group: "Air",
     label: "Lines",
     family: Family::TimeChart,
@@ -108,7 +108,7 @@ pub static LINES: View = View {
 pub static BUTTERFLY: View = View {
     kind: "air-kills-losses",
     view: "butterfly",
-    title: "Air kills & losses",
+    title: "Air Kills & Losses",
     group: "Air",
     label: "Butterfly",
     family: Family::Bars,
@@ -121,9 +121,9 @@ pub static BUTTERFLY: View = View {
 pub static PAIRED: View = View {
     kind: "air-kills-losses",
     view: "paired",
-    title: "Air kills & losses",
+    title: "Air Kills & Losses",
     group: "Air",
-    label: "Paired bars",
+    label: "Paired Bars",
     family: Family::Bars,
     reads: BAR_READS,
     options: OPTIONS,
@@ -134,9 +134,9 @@ pub static PAIRED: View = View {
 pub static BREAKDOWN: View = View {
     kind: "air-kills-losses",
     view: "breakdown",
-    title: "Air kills & losses",
+    title: "Air Kills & Losses",
     group: "Air",
-    label: "Loss causes",
+    label: "Loss Causes",
     family: Family::Bars,
     reads: BAR_READS,
     options: BREAKDOWN_OPTIONS,

@@ -155,7 +155,7 @@ pub fn ledger_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i
 pub static LEDGER_VIEW: View = View {
     kind: "market-ledger",
     view: "default",
-    title: "Market ledger",
+    title: "Market Ledger",
     group: "Economy",
     label: "Ledger",
     family: Family::Table,

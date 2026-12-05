@@ -47,7 +47,7 @@ pub static CONVOYS: Descriptor = Descriptor {
     columns: &[
         ColumnSpec::new(COL_VIEWER, CellKind::Value, "The country's canonical holder slot (matching #slot in world.countries)").label("Country"),
         ColumnSpec::new(COL_REGION, CellKind::Value, "The sea region's recorded strategic region id").label("Region"),
-        ColumnSpec::new(COL_NAME, CellKind::Text, "The sea region's localised name from the recording's strategic region definitions, or Region <id> as partial with why").label("Sea region"),
+        ColumnSpec::new(COL_NAME, CellKind::Text, "The sea region's localised name from the recording's strategic region definitions, or Region <id> as partial with why").label("Sea Region"),
         ColumnSpec::new(COL_EFFICIENCY, CellKind::Value, "Convoy efficiency in the sea region in percent (0..=100%), from RegionalConvoyEfficiency or proven 100% where active convoy routes cross the region").label("Efficiency").unit("%").decimals(PERCENT_DECIMALS),
     ],
     cadence: Cadence::Hourly,

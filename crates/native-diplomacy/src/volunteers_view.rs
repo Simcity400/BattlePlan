@@ -16,7 +16,7 @@ pub const LOOK: FlowLook = FlowLook {
     unread: NOT_RECORDED,
 };
 
-const BETWEEN: OptionSpec = between(&[("touching", "Their forces with anyone"), ("between", "Only forces between them")]);
+const BETWEEN: OptionSpec = between(&[("touching", "Their Forces With Anyone"), ("between", "Only Forces Between Them")]);
 
 pub static READS: &[Read] = &[Read { dataset: &VOLUNTEERS, params: &[] }, LABELS];
 
@@ -27,7 +27,7 @@ fn project(options: &Options, state: &dataset::State, _: &Population, beside: &B
 pub static DEFAULT: View = View {
     kind: "volunteers",
     view: "default",
-    title: "Volunteers & expeditionaries",
+    title: "Volunteers & Expeditionaries",
     group: "Diplomacy",
     label: "Flow",
     family: Family::Flow,

@@ -18,7 +18,7 @@ fn project(options: &Options, state: &State, population: &Population, _: &Beside
         rank_col: TOTAL_COL.key,
         left_label: TAKEN_COL.label,
         right_label: DEALT_COL.label,
-        unit: "Building levels",
+        unit: "Building Levels",
         format: Format::Number(NumberFormat::new(2)),
         stacked: false,
         ratio: false,
@@ -30,7 +30,7 @@ fn project(options: &Options, state: &State, population: &Population, _: &Beside
 pub static DEFAULT: View = View {
     kind: "bombing-damage",
     view: "default",
-    title: "Bombing damage",
+    title: "Bombing Damage",
     group: "Air",
     label: "Butterfly",
     family: Family::Bars,

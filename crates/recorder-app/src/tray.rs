@@ -98,7 +98,7 @@ pub fn menu(tray: &Tray) -> [Entry; 3] {
 fn label(item: Item) -> &'static str {
     match item {
         Item::Open => "Open",
-        Item::Start => "Start recording",
+        Item::Start => "Start Recording",
         Item::Save => "Save",
         Item::Discard => "Discard",
         Item::Quit => "Quit",
@@ -265,7 +265,7 @@ fn choose(hwnd: HWND, tray: &Tray, at: POINT) -> Option<Item> {
                 Entry::Stop => {
                     append(stop, Item::Save, true);
                     append(stop, Item::Discard, true);
-                    let text = wide("Stop recording");
+                    let text = wide("Stop Recording");
                     AppendMenuW(menu, MF_STRING | MF_POPUP, stop as usize, text.as_ptr());
                     attached = true;
                 }
