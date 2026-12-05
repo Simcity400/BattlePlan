@@ -35,10 +35,17 @@ const GROWING: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, chart::follow(false), c
 
 pub const AIR_FORCE: Look = Look { measure: "Aircraft", format: Format::Integer, decimals: 0, step: true, absent: crate::air_force::ABSENT };
 const AIR_WINGS: Look = Look { measure: "Air wings", ..AIR_FORCE };
+const AIR_MANPOWER: Look = Look { measure: "Manpower", ..AIR_FORCE };
+const AIR_VALUE: Look = Look { measure: "Equipment Value", decimals: crate::air_force_parts::VALUE_DECIMALS, ..AIR_FORCE };
 const AIR_FORCE_OPTIONS: &[OptionSpec] = &[crate::air_force::MEASURE, crate::air_force::OWNERSHIP, TOP, FOLLOW, COUNTRIES, chart::follow(true), chart::days(14), chart::END_LABELS, chart::FROM, chart::TO, chart::LOG];
 
 fn air_force_look(options: &Options) -> &'static Look {
-    if options.choice(crate::air_force::MEASURE.name) == "wings" { &AIR_WINGS } else { &AIR_FORCE }
+    match options.choice(crate::air_force::MEASURE.name) {
+        "wings" => &AIR_WINGS,
+        "manpower" => &AIR_MANPOWER,
+        "equipment" => &AIR_VALUE,
+        _ => &AIR_FORCE,
+    }
 }
 
 fn air_force(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
@@ -56,7 +63,7 @@ pub static AIR_FORCE_LINES: View = View {
     group: "Air",
     label: "Lines",
     family: Family::TimeChart,
-    reads: &[Read { dataset: &crate::air_force::AIR_FORCE, params: crate::air_force::PARAMS }, HOLDERS],
+    reads: &[Read { dataset: &crate::air_force_parts::AIR_FORCE_PARTS, params: crate::air_force::PARAMS }, HOLDERS],
     options: AIR_FORCE_OPTIONS,
     choose: None,
     program: Program::TimeChart(Stepping { project: air_force, step: air_force_step, trailing: chart::trailing }),

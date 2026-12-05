@@ -213,7 +213,7 @@ fn cell<'a>(state: &'a State, key: &str, column: &str) -> &'a Cell {
 }
 
 const FACTORIES: &str = "world.factories";
-const ARMY: &str = "land.army?count=owner";
+const ARMY: &str = "land.army?count=owner&parts=line";
 
 #[test]
 fn catalogue_enumeration_covers_every_registered_dataset_and_its_parameter_choices() {
@@ -223,8 +223,8 @@ fn catalogue_enumeration_covers_every_registered_dataset_and_its_parameter_choic
             assert!(listed.contains(&instance.to_string()), "{instance} is missing from the property's catalogued units");
         }
     }
-    assert!(listed.contains(&"land.army?count=owner".to_owned()));
-    assert!(listed.contains(&"land.army?count=host".to_owned()));
+    assert!(listed.contains(&"land.army?count=owner&parts=none".to_owned()));
+    assert!(listed.contains(&"land.army?count=host&parts=equipment".to_owned()));
     assert!(listed.contains(&"world.factories".to_owned()));
     assert!(listed.contains(&"world.countries".to_owned()));
     assert!(listed.contains(&"world.score".to_owned()));
@@ -289,10 +289,11 @@ fn gap_clears_pending_daily_rows() {
 fn new_run_uses_its_own_names() {
     let first = RunPlan { tags: [0, 1, 2], tokens: [0, 1], ..RunPlan::new(vec![HourPlan::recorded(Vec::new()); 3]) };
     let second = RunPlan { tags: [1, 0, 2], tokens: [2, 2], ..RunPlan::new(vec![HourPlan::recorded(Vec::new()); 3]) };
-    let plan = Plan::new(vec![first, second]);
+    let plan = Plan { content: Some(dataset::testing::Content { renamed: 200, unknown: None }), ..Plan::new(vec![first, second]) };
     let army = states_of(&plan, ARMY);
     assert!(army[4].table.position(&RowKey::from("BBB#0")).is_some(), "in the second run tag number 0 is BBB");
-    assert!(army[4].table.column("part:unknown:artillery").is_some() && army[4].table.column("part:unknown:infantry").is_none(), "in the second run token 0 is artillery");
+    assert!(army[1].table.column("part:group:infantry").is_some() && army[4].table.column("part:group:infantry").is_none(), "in the second run token 0 is no longer infantry");
+    assert!(not_recorded_naming(cell(&army[4], "BBB#0", "battalions"), "artillery"), "it is artillery, which the content does not class: {:?}", cell(&army[4], "BBB#0", "battalions"));
     check(&plan, &[], (false, 0, 0)).unwrap();
 }
 
@@ -314,9 +315,9 @@ fn army_shape_tracks_coverage() {
         HourPlan::gap(),
         HourPlan::recorded(Vec::new()),
     ];
-    let plan = Plan::new(vec![RunPlan::new(hours)]);
+    let plan = Plan { content: Some(dataset::testing::Content { renamed: 200, unknown: None }), ..Plan::new(vec![RunPlan::new(hours)]) };
     let army = states_of(&plan, ARMY);
-    assert_eq!(cell(&army[1], "AAA#0", "part:unknown:infantry"), &Cell::Value(Value::known(widget_core::Fixed::from(6))), "once the mix is complete the breakdown is recorded");
+    assert_eq!(cell(&army[1], "AAA#0", "part:group:infantry"), &Cell::Value(Value::known(widget_core::Fixed::from(6))), "once the mix is complete the breakdown is recorded");
     check(&plan, &[], (false, 0, 0)).unwrap();
 }
 
@@ -361,12 +362,15 @@ fn land_army_stored_bytes_and_version_pin() {
     let registration = Registration::Chain(&dataset::army::DATASET);
     let owner = dataset::army::ARMY.instance(dataset::army::ARMY.defaults());
     let host = dataset::army::ARMY.instance(dataset::army::ARMY.params([("count", "host")]).unwrap());
+    let line = dataset::army::ARMY.instance(dataset::army::ARMY.params([("parts", "line")]).unwrap());
     check_dataset(&planned, registration, &owner, &[50, 120]).unwrap();
     check_dataset(&planned, registration, &host, &[50, 120]).unwrap();
-    assert_pin(&planned, registration, &owner, &[50, 120], 10, "73725 bytes e95a4ffad59940cf66c6b18141c6484f47fbce6f503af5f8cb9c7f424b3eeb06");
-    assert_pin(&planned, registration, &host, &[50, 120], 10, "43668 bytes da543d77564777f91ea1f7088b50d3e8706f94113e4f0ca36fce5112056afe33");
-    assert_pin(&wide, registration, &owner, &[45], 10, "53491 bytes 48ce05c3c40c47f3fac999078d868d6e452d3d51c16b7119937ae1e945ad9fc8");
-    assert_pin(&wide, registration, &host, &[45], 10, "35866 bytes aa11ca513abe350729eb3c4849c7b2f47ffea7eaf5bd48e67a69deec5142ecd6");
+    check_dataset(&planned, registration, &line, &[50, 120]).unwrap();
+    assert_pin(&planned, registration, &owner, &[50, 120], 11, "90759 bytes f1fe9b57a058c9e42c1be662cc3917420b4a92cd5839d4b7eb9ec0acdee7895e");
+    assert_pin(&planned, registration, &host, &[50, 120], 11, "74049 bytes 700a7b5cff931a5d7d9c9ff8a2248775b65f0ed58001cc2ce836d269a948f2fe");
+    assert_pin(&planned, registration, &line, &[50, 120], 11, "111968 bytes 52e48c6515bd8d094dbe7771cb52ad8ca956310e44093b79a47e787daec0665b");
+    assert_pin(&wide, registration, &owner, &[45], 11, "41085 bytes 6a4fa6cc254655c8499a0336f227ad7e1e732484fb5c07a3244848a9f33b0894");
+    assert_pin(&wide, registration, &host, &[45], 11, "39826 bytes 779db679018cc3511f779e22d90d998cef5af3b733d87544d8207dc25679c6b7");
 }
 
 #[test]
@@ -376,8 +380,8 @@ fn world_factories_stored_bytes_and_version_pin() {
     let registration = Registration::Chain(&dataset::factories::DATASET);
     let instance = dataset::factories::FACTORIES.instance(dataset::factories::FACTORIES.defaults());
     check_dataset(&planned, registration, &instance, &[50, 120]).unwrap();
-    assert_pin(&planned, registration, &instance, &[50, 120], 12, "75615 bytes 69c0f3520e80220eacd13757cce5fa095a5ba3880ad4e2268e83e11817b41d52");
-    assert_pin(&wide, registration, &instance, &[45], 12, "157875 bytes d4366478b285aaad2d1fd81422b1dce0add2ced2437a5a60f018cad3a57098bf");
+    assert_pin(&planned, registration, &instance, &[50, 120], 13, "103439 bytes 6a0b89d1072e4c78c16e2efe8f9526e4fdcbe2568906c0c44e3d09d299a48cf8");
+    assert_pin(&wide, registration, &instance, &[45], 13, "210983 bytes 4082d0ad852cad7d8454c4e4d0255ec8858b08ee59c14d46e9d48461a878b1fd");
 }
 
 #[test]
@@ -565,46 +569,54 @@ fn switching_factory_readings_replaces_every_figure_in_the_slot() {
     check(&plan, &[], (false, 0, 0)).unwrap();
 }
 
+fn grouped(hours: Vec<HourPlan>) -> Plan {
+    let mut hours = hours;
+    hours[0].ops.extend((0..2).map(|slot| Op::Total { slot, battalions: Some(Some(3)) }));
+    Plan { content: Some(dataset::testing::Content { renamed: 200, unknown: None }), ..Plan::new(vec![RunPlan::new(hours)]) }
+}
+
+fn not_recorded_naming(cell: &Cell, what: &str) -> bool {
+    matches!(cell, Cell::Value(Value::NotRecorded(why)) if why.as_str().contains(what))
+}
+
 #[test]
 fn a_rewritten_mix_token_moves_its_battalions_at_the_recorded_hour() {
-    let hours = vec![HourPlan::recorded(Vec::new()), HourPlan::recorded(vec![Op::Spell { token: 0, literal: 1 }]), HourPlan::recorded(Vec::new())];
-    let plan = Plan::new(vec![RunPlan::new(hours)]);
+    let plan = grouped(vec![HourPlan::recorded(Vec::new()), HourPlan::recorded(vec![Op::Spell { token: 0, literal: 1 }]), HourPlan::recorded(Vec::new())]);
     let army = states_of(&plan, ARMY);
-    assert!(army[0].table.column("part:unknown:infantry").is_some(), "token 0 is infantry at first");
+    assert!(army[0].table.column("part:group:infantry").is_some(), "token 0 is infantry at first");
     for at in [1, 2] {
-        assert!(army[at].table.column("part:unknown:infantry").is_none(), "hour {at}: token 0 is spelled armour now, so no row is counted as infantry");
-        assert_eq!(cell(&army[at], "AAA#0", "part:unknown:armour"), &Cell::Value(Value::known(widget_core::Fixed::from(3))), "hour {at}: slot 0's three battalions moved with the spelling");
+        assert!(army[at].table.column("part:group:infantry").is_none(), "hour {at}: token 0 is spelled armour now, so no row is counted as infantry");
+        assert_eq!(cell(&army[at], "AAA#0", "part:group:armour"), &Cell::Value(Value::known(widget_core::Fixed::from(3))), "hour {at}: slot 0's three battalions moved with the spelling");
     }
     check(&plan, &[], (false, 0, 0)).unwrap();
 }
 
 #[test]
-fn an_unavailable_dictionary_preserves_the_battalion_total_and_withholds_its_group() {
-    let hours = vec![HourPlan::recorded(Vec::new()), HourPlan::recorded(Vec::new()).covered(TableId::LexicalTokens, Coverage::Unavailable), HourPlan::recorded(Vec::new())];
-    let plan = Plan::new(vec![RunPlan::new(hours)]);
+fn an_unavailable_dictionary_leaves_line_battalions_not_recorded_by_name_and_withholds_their_groups() {
+    let plan = grouped(vec![HourPlan::recorded(Vec::new()), HourPlan::recorded(Vec::new()).covered(TableId::LexicalTokens, Coverage::Unavailable), HourPlan::recorded(Vec::new())]);
     let army = states_of(&plan, ARMY);
     let known = |n: i64| Cell::Value(Value::known(widget_core::Fixed::from(n)));
-    assert_eq!(cell(&army[1], "AAA#0", "battalions"), &known(10), "the total stays known");
-    assert!(army[1].table.column("part:unknown:infantry").is_none(), "no battalion is assigned to a group whose spelling is not witnessed");
-    assert_eq!(cell(&army[1], "AAA#0", "part:unknown:Unresolved sub-unit token 0"), &known(3), "the raw token keeps its battalions, unresolved by name");
-    assert!(army[2].table.column("part:unknown:infantry").is_some(), "the group comes back with the dictionary");
+    assert_eq!(cell(&army[0], "AAA#0", "battalions"), &known(3));
+    assert!(not_recorded_naming(cell(&army[1], "AAA#0", "battalions"), "Unresolved sub-unit token 0"), "a sub-unit whose spelling is not witnessed cannot be told a line battalion: {:?}", cell(&army[1], "AAA#0", "battalions"));
+    assert!(army[1].table.column("part:group:infantry").is_none(), "no battalion is assigned to a group whose spelling is not witnessed");
+    assert_eq!(cell(&army[2], "AAA#0", "battalions"), &known(3), "line battalions come back with the dictionary");
+    assert!(army[2].table.column("part:group:infantry").is_some(), "and so does the group");
     check(&plan, &[], (false, 0, 0)).unwrap();
 }
 
 #[test]
 fn truncated_dictionary_groups_only_the_tokens_witnessed_this_hour() {
     let truncated = || HourPlan::recorded(Vec::new()).covered(TableId::LexicalTokens, Coverage::Truncated);
-    let plan = Plan::new(vec![RunPlan::new(vec![HourPlan::recorded(Vec::new()), truncated(), truncated(), HourPlan::recorded(Vec::new())])]);
+    let plan = grouped(vec![HourPlan::recorded(Vec::new()), truncated(), truncated(), HourPlan::recorded(Vec::new())]);
     let army = states_of(&plan, ARMY);
     let known = |n: i64| Cell::Value(Value::known(widget_core::Fixed::from(n)));
-    assert_eq!(cell(&army[1], "AAA#0", "battalions"), &known(10), "the total stays known");
-    assert!(army[1].table.column("part:unknown:infantry").is_none(), "hour 1 witnesses only token 1, so token 0's battalions are named by no group");
-    assert_eq!(cell(&army[1], "AAA#0", "part:unknown:Unresolved sub-unit token 0"), &known(3), "token 0 keeps its battalions, unresolved by name");
-    assert_eq!(cell(&army[1], "BBB#1", "part:unknown:armour"), &known(3), "token 1 is witnessed at hour 1");
-    assert!(army[2].table.column("part:unknown:armour").is_none(), "hour 2 is read only in part with the same count, but witnesses token 0 instead");
-    assert_eq!(cell(&army[2], "BBB#1", "part:unknown:Unresolved sub-unit token 1"), &known(3), "token 1 is unresolved at hour 2");
-    assert_eq!(cell(&army[2], "AAA#0", "part:unknown:infantry"), &known(3), "token 0 is witnessed at hour 2");
-    assert!(army[3].table.column("part:unknown:infantry").is_some() && army[3].table.column("part:unknown:armour").is_some(), "both groups come back with the whole dictionary");
+    assert!(not_recorded_naming(cell(&army[1], "AAA#0", "battalions"), "Unresolved sub-unit token 0"), "hour 1 witnesses only token 1, so token 0 is named by no sub-unit");
+    assert!(army[1].table.column("part:group:infantry").is_none(), "and its battalions are named by no group");
+    assert_eq!((cell(&army[1], "BBB#1", "battalions"), cell(&army[1], "BBB#1", "part:group:armour")), (&known(3), &known(3)), "token 1 is witnessed at hour 1");
+    assert!(army[2].table.column("part:group:armour").is_none(), "hour 2 is read only in part with the same count, but witnesses token 0 instead");
+    assert!(not_recorded_naming(cell(&army[2], "BBB#1", "battalions"), "Unresolved sub-unit token 1"), "token 1 is unresolved at hour 2");
+    assert_eq!(cell(&army[2], "AAA#0", "part:group:infantry"), &known(3), "token 0 is witnessed at hour 2");
+    assert!(army[3].table.column("part:group:infantry").is_some() && army[3].table.column("part:group:armour").is_some(), "both groups come back with the whole dictionary");
     check(&plan, &[], (false, 0, 0)).unwrap();
 }
 

@@ -35,7 +35,25 @@ const ALL_AT: usize = 12;
 const PAIRS_AT: usize = 15;
 const INTACT_AT: usize = PAIRS_AT + 3 * MODES;
 const HURT_AT: usize = INTACT_AT + 3;
-const COUNTS: usize = HURT_AT + 2 * 4;
+const RECEIVED_AT: usize = HURT_AT + 2 * 4;
+const OWN_AT: usize = RECEIVED_AT + FACTORY_TYPES.len();
+const COUNTS: usize = OWN_AT + 3 * 2;
+const RECEIVED_PART_AT: u32 = 3 * FACTORY_TYPES.len() as u32;
+const OWN_PART_AT: u32 = RECEIVED_PART_AT + FACTORY_TYPES.len() as u32;
+
+const fn own_at(group: usize, mode: usize) -> usize {
+    OWN_AT + group * 2 + mode - 1
+}
+
+pub fn received_part(types: &str) -> Option<u32> {
+    let at = FACTORY_TYPES.iter().position(|(key, _)| *key == types)?;
+    Some(RECEIVED_PART_AT + at as u32)
+}
+
+pub fn own_part(group: &str, part: u32) -> Option<u32> {
+    let at = FACTORY_GROUPS.iter().position(|key| *key == group)?;
+    (part == PART_AVAILABLE || part == PART_TOP_BAR).then(|| OWN_PART_AT + (at * 2) as u32 + part - 1)
+}
 
 const fn hurt_at(types: usize) -> (usize, usize) {
     match types {
@@ -63,8 +81,8 @@ pub fn series_part(types: &str, part: u32) -> Option<u32> {
     Some(series_part_of(at, mode))
 }
 
-const SERIES_PARTS: [(u32, usize); 3 * FACTORY_TYPES.len()] = {
-    let mut out = [(0, 0); 3 * FACTORY_TYPES.len()];
+const SERIES_PARTS: [(u32, usize); 4 * FACTORY_TYPES.len() + 6] = {
+    let mut out = [(0, 0); 4 * FACTORY_TYPES.len() + 6];
     let mut types = 0;
     while types < FACTORY_TYPES.len() {
         let mut mode = 0;
@@ -72,7 +90,13 @@ const SERIES_PARTS: [(u32, usize); 3 * FACTORY_TYPES.len()] = {
             out[types * MODES + mode] = (series_part_of(types, mode), count_at(types, mode));
             mode += 1;
         }
+        out[MODES * FACTORY_TYPES.len() + types] = (RECEIVED_PART_AT + types as u32, RECEIVED_AT + types);
         types += 1;
+    }
+    let mut own = 0;
+    while own < 6 {
+        out[4 * FACTORY_TYPES.len() + own] = (OWN_PART_AT + own as u32, OWN_AT + own);
+        own += 1;
     }
     out
 };
@@ -111,16 +135,27 @@ macro_rules! factory_columns {
                 ColumnSpec::new(concat!($pair, ".damaged"), CellKind::Value, "Factories of the two groups damaged").label("Damaged").unit("factories"),
                 ColumnSpec::new(concat!($pair, ".intact"), CellKind::Value, "Factories of the two groups built and not damaged").label("Undamaged").unit("factories"),
             )*
+            $(
+                ColumnSpec::new(concat!($group, ".received"), CellKind::Value, "Factories of the group received from subjects and from other countries, counted in its available and top bar counts").label("Received").unit("factories"),
+            )*
+            $(
+                ColumnSpec::new(concat!($pair, ".received"), CellKind::Value, "Factories of the two groups received from subjects and from other countries").label("Received").unit("factories"),
+            )*
+            ColumnSpec::new("all.received", CellKind::Value, "Factories of every group received from subjects and from other countries").label("Received").unit("factories"),
+            $(
+                ColumnSpec::new(concat!($group, ".own-available"), CellKind::Value, "The group's available factories less those it received: its part of the available count beside the Received part").label(DASH).unit("factories"),
+                ColumnSpec::new(concat!($group, ".own-top-bar"), CellKind::Value, "The group's top bar count less the factories it received: its part of the top bar count beside the Received part").label(DASH).unit("factories"),
+            )*
         ]
     };
 }
 
 pub static FACTORIES: Descriptor = Descriptor {
     name: "world.factories",
-    version: 12,
+    version: 13,
     title: "Factories by country",
     shape: Shape::Table,
-    key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag that the recording holds factory counts for at the hour; the companion series keys each count of each set of factory types by (slot << 32) | part: the counts of every group together are parts 0 (built), 1 (available) and 2 (top-bar); each other set follows in FACTORY_TYPES order, three parts each from part 3; every set's damaged and undamaged (built less damaged) counts follow the other columns, the groups' own damaged counts beside their other counts",
+    key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag that the recording holds factory counts for at the hour; the companion series keys each count of each set of factory types by (slot << 32) | part: the counts of every group together are parts 0 (built), 1 (available) and 2 (top-bar); each other set follows in FACTORY_TYPES order, three parts each from part 3; every set's damaged and undamaged (built less damaged) counts follow the other columns, the groups' own damaged counts beside their other counts; each set's received factories follow, as parts 21 to 27 in FACTORY_TYPES order, then each group's available and top bar counts less what it received, as parts 28 to 33",
     columns: factory_columns!("military", "naval", "civilian"; "military+naval", "military+civilian", "naval+civilian"),
     cadence: Cadence::Hourly,
     content: true,
@@ -128,12 +163,14 @@ pub static FACTORIES: Descriptor = Descriptor {
     missing: "A count the recording does not hold is not recorded; a total over groups is not recorded when any group is not",
 };
 
-const FIELDS: [&str; 17] = [
+const FIELDS: [&str; 23] = [
     "military_total_raw", "military_damaged_raw", "military_to_overlord", "military_to_others",
     "naval_total_raw", "naval_damaged_raw", "naval_to_overlord", "naval_to_others",
     "civilian_total_raw", "civilian_damaged_raw", "civilian_to_overlord", "civilian_to_others",
     "consumer_goods", "contract_payments", "special_projects", "license_imports", "trade_imports",
+    "military_from_subjects", "military_from_others", "naval_from_subjects", "naval_from_others", "civilian_from_subjects", "civilian_from_others",
 ];
+const RECEIVED_FIELDS: usize = 17;
 
 pub static DATASET: Dataset = Dataset {
     descriptor: &FACTORIES,
@@ -158,7 +195,7 @@ fn missing_reason(missing: Missing) -> &'static str {
     }
 }
 
-pub(crate) type Reading = [Option<i64>; 17];
+pub(crate) type Reading = [Option<i64>; 23];
 pub(crate) type Counts = [Result<i64, Missing>; COUNTS];
 
 fn sum(values: impl IntoIterator<Item = Result<i64, Missing>>) -> Result<i64, Missing> {
@@ -196,6 +233,18 @@ pub(crate) fn counts(reading: &Reading) -> Counts {
             (Ok(built), Ok(damaged)) => built.checked_sub(damaged).ok_or(Missing::NotWhole),
             (Err(missing), _) | (_, Err(missing)) => Err(missing),
         };
+    }
+    let received = |group: usize| sum([0, 1].map(|at| reading[RECEIVED_FIELDS + group * 2 + at].ok_or(Missing::NotRecorded)));
+    for (types, (_, groups)) in FACTORY_TYPES.iter().enumerate() {
+        out[RECEIVED_AT + types] = sum(groups.iter().map(|&group| received(group)));
+    }
+    for group in 0..3 {
+        for mode in 1..MODES {
+            out[own_at(group, mode)] = match (out[group * GROUP_FIGURES + mode], received(group)) {
+                (Ok(count), Ok(received)) => count.checked_sub(received).ok_or(Missing::NotWhole),
+                (Err(missing), _) | (_, Err(missing)) => Err(missing),
+            };
+        }
     }
     out
 }
@@ -236,6 +285,7 @@ fn labelled(names: &Names, definitions: &Definitions) -> Vec<Column> {
         if let Some((at, mode)) = FACTORY_GROUPS.iter().enumerate().find_map(|(at, group)| column.key.strip_prefix(group).filter(|mode| mode.starts_with('.')).map(|mode| (at, mode))) {
             column.label = match mode {
                 ".damaged" if *labels[at] != *DASH => Arc::from(format!("Damaged {}", labels[at])),
+                ".received" => Arc::clone(&column.label),
                 _ => Arc::clone(&labels[at]),
             };
         }
@@ -247,7 +297,7 @@ pub struct Factories {
     columns: Vec<Column>,
     shown: Shown<u32>,
     readings: HashMap<u32, Counts>,
-    fields: [usize; 17],
+    fields: [usize; 23],
     refused: bool,
     unplaced: Option<(u32, Option<Reason>)>,
     seen: u64,

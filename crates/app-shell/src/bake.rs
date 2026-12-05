@@ -390,19 +390,19 @@ mod tests {
         let shown = [placed("factories", "race", 1, None), placed("army-size", "race", 2, Some("host")), placed("army-size", "mix", 3, Some("host"))];
         let elsewhere = [placed("army-size", "table", 4, None), placed("army-size", "lines", 5, None)];
         let wants = wants(&shown, &elsewhere);
-        assert_eq!(wants.first, ["world.factories", "land.army?count=host"], "the shown page's instances, in placement order, each once");
-        assert_eq!(wants.also, BTreeSet::from(["land.army?count=host".to_owned()]), "only placed instances that no default run bakes are added");
+        assert_eq!(wants.first, ["world.factories", "land.army?count=host&parts=none"], "the shown page's instances, in placement order, each once");
+        assert_eq!(wants.also, BTreeSet::from(["land.army?count=host&parts=none".to_owned()]), "only placed instances that no default run bakes are added");
         let root = std::env::temp_dir();
         let asked = order(&Baker::worker(root.join("battleplan.exe")), &root.join("r.battleplan"), 7, None, &root.join("data"), &root.join("viewer"), &BTreeMap::new(), &wants);
         assert_eq!(after(&asked.args, "--first"), wants.first, "the bake folds the shown page's instances over every chunk before the rest");
-        assert_eq!(after(&asked.args, "--also"), ["land.army?count=host"], "a placed instance no default run bakes is named beside the defaults, shown first or not");
+        assert_eq!(after(&asked.args, "--also"), ["land.army?count=host&parts=none"], "a placed instance no default run bakes is named beside the defaults, shown first or not");
         assert!(after(&asked.args, "--dataset").is_empty(), "no instance is named alone, so the bake plans every default beside these and its run is full");
 
         let elsewhere = [placed("army-size", "race", 6, Some("host"))];
         let wants = self::wants(&shown[..1], &elsewhere);
-        assert_eq!((wants.first.clone(), wants.also.clone()), (vec!["world.factories".to_owned()], BTreeSet::from(["land.army?count=host".to_owned()])), "an instance placed on another page is baked too, after the shown page");
+        assert_eq!((wants.first.clone(), wants.also.clone()), (vec!["world.factories".to_owned()], BTreeSet::from(["land.army?count=host&parts=none".to_owned()])), "an instance placed on another page is baked too, after the shown page");
         let asked = order(&Baker::worker(root.join("battleplan.exe")), &root.join("r.battleplan"), 7, None, &root.join("data"), &root.join("viewer"), &BTreeMap::new(), &wants);
-        assert_eq!(after(&asked.args, "--also"), ["land.army?count=host"]);
+        assert_eq!(after(&asked.args, "--also"), ["land.army?count=host&parts=none"]);
 
         let mut navy = placed("generals", "default", 7, None);
         navy.options.insert("leaders".into(), app_state::layout::OptionValue::Choice("navy".into()));

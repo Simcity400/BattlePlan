@@ -105,26 +105,30 @@ pub fn key(hit: Hit) -> Key {
     }
 }
 
-const FOCUS_ORDER: [Hit; 8] = [
+const FOCUS_ORDER: [Hit; 10] = [
     Hit::Close,
     Hit::Follow,
     Hit::Scope,
-    Hit::Measure(ArmyMeasure::Battalions),
-    Hit::Measure(ArmyMeasure::Manpower),
-    Hit::Measure(ArmyMeasure::Divisions),
-    Hit::Measure(ArmyMeasure::Strength),
+    Hit::Measure(ArmyMeasure::ALL[0]),
+    Hit::Measure(ArmyMeasure::ALL[1]),
+    Hit::Measure(ArmyMeasure::ALL[2]),
+    Hit::Measure(ArmyMeasure::ALL[3]),
+    Hit::Measure(ArmyMeasure::ALL[4]),
+    Hit::Measure(ArmyMeasure::ALL[5]),
     Hit::Retry,
 ];
 
-const ALL_HITS: [Hit; 9] = [
+const ALL_HITS: [Hit; 11] = [
     Hit::Title,
     Hit::Follow,
     Hit::Close,
     Hit::Scope,
-    Hit::Measure(ArmyMeasure::Battalions),
-    Hit::Measure(ArmyMeasure::Manpower),
-    Hit::Measure(ArmyMeasure::Divisions),
-    Hit::Measure(ArmyMeasure::Strength),
+    Hit::Measure(ArmyMeasure::ALL[0]),
+    Hit::Measure(ArmyMeasure::ALL[1]),
+    Hit::Measure(ArmyMeasure::ALL[2]),
+    Hit::Measure(ArmyMeasure::ALL[3]),
+    Hit::Measure(ArmyMeasure::ALL[4]),
+    Hit::Measure(ArmyMeasure::ALL[5]),
     Hit::Retry,
 ];
 
@@ -163,7 +167,7 @@ fn refused(refusal: Refusal) -> String {
 
 pub fn read_detail(live: &Live, kind: &WantedKind) -> Read<Loaded> {
     let WantedKind::Size { subject, hour, measure, scope } = kind;
-    let params = match dataset::army::ARMY.params([("count", scope.as_str())]) {
+    let params = match dataset::army::ARMY.params([("count", scope.as_str()), ("parts", measure.parts())]) {
         Ok(params) => params,
         Err(why) => return Read::Failed(why.to_string()),
     };
@@ -934,6 +938,10 @@ fn lay_size(
     for m in ArmyMeasure::ALL {
         let label = m.short_label();
         let pw = button_width(label, styles.chrome.button_small_pad_x, btn_h, tokens, text);
+        if pill_x > pad && pill_x + pw > w - pad {
+            pill_x = pad;
+            top += btn_h + gap;
+        }
         let pill_rect = Rect::new(pill_x, top, (pill_x + pw).min(w - pad), top + btn_h);
         draw_button(&mut b, &mut hits, &mut nodes, Hit::Measure(m), pill_rect, label, m.label(), *measure == m, false, held.focus == Some(Hit::Measure(m)), radius, tokens, styles, text);
         pill_x = pill_rect.x1 + gap;
@@ -1056,7 +1064,7 @@ fn lay_size(
                         b.rect(Key::of("army size divider"), Rect::new(pad, y, w - pad, y + tokens.space.get(SpaceRole::Hair)), &RectStyle::fill(ink(ColourRole::Hairline)));
                         y += gap;
 
-                        let heading = text.shape("Battalions by unit group", &title_style, Some(content_w));
+                        let heading = text.shape(detail.measure.parts_heading(), &title_style, Some(content_w));
                         b.text(Key::of("army size parts heading"), Point::new(pad, baseline(y, row_h, &heading)), &heading, ink(ColourRole::TextPrimary));
                         y += row_h;
 
@@ -1065,8 +1073,13 @@ fn lay_size(
                             b.text(Key::of("army size zero force"), Point::new(pad, baseline(y, row_h, &shaped)), &shaped, ink(ColourRole::TextSecondary));
                             y += row_h;
                         } else if let Some(why) = &detail.parts_missing {
-                            widget_core::missing::met(why, None, Some(*hour));
-                            let shaped = text.shape(DATA_MISSING, &body_style, Some(content_w));
+                            let said = if detail.measure.has_parts() {
+                                widget_core::missing::met(why, None, Some(*hour));
+                                DATA_MISSING
+                            } else {
+                                why.as_str()
+                            };
+                            let shaped = text.shape(said, &body_style, Some(content_w));
                             b.text(Key::of("army size parts missing"), Point::new(pad, baseline(y, row_h, &shaped)), &shaped, ink(ColourRole::TextSecondary));
                             y += row_h;
                         } else {

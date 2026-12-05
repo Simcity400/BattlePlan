@@ -799,7 +799,11 @@ mod tests {
         assert_eq!((shown("ships"), shown("convoys"), shown("both")), (false, false, true), "Split bars by kind is offered only while Count is Ships and convoys (V141.07)");
         let army = built.view(&app_state::layout::ViewRef { kind: "army-size".into(), view: "race".into() }).expect("the army size race is catalogued");
         let by_type = |measure: &str| Catalogue::shown(army, &std::collections::BTreeMap::from([("measure".to_owned(), OptionValue::Choice(measure.to_owned()))])).iter().any(|option| option.name == "byType");
-        assert_eq!(["manpower", "divisions", "battalions", "strength"].map(by_type), [false, false, true, false], "Battalions By Unit Group is offered only while the measure is Battalions");
+        assert_eq!(
+            ["manpower", "divisions", "battalions", "support", "strength", "equipment"].map(by_type),
+            [false, false, true, true, false, true],
+            "Split Bars Into Parts is offered only while the measure has parts"
+        );
         assert!(rules >= 3, "every rule of the catalogue is checked against each value of its option");
     }
 }

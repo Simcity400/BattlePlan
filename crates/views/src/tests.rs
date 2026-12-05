@@ -33,9 +33,13 @@ fn registration_enumerates_every_declared_view_and_each_reads_a_registered_datas
 fn an_option_feeds_the_dataset_key_and_bad_values_are_refused_by_name() {
     let race = find("army-size", "race").unwrap();
     let host = race.options([("countFor".to_owned(), OptionValue::Choice(Arc::from("host")))]).unwrap();
-    assert_eq!(race.sources(&host).unwrap()[0].to_string(), "land.army?count=host");
+    assert_eq!(race.sources(&host).unwrap()[0].to_string(), "land.army?count=host&parts=none");
     let owner = race.options(Vec::new()).unwrap();
-    assert_eq!(race.sources(&owner).unwrap()[0].to_string(), "land.army?count=owner");
+    assert_eq!(race.sources(&owner).unwrap()[0].to_string(), "land.army?count=owner&parts=none");
+    for (measure, parts) in [("battalions", "line"), ("support", "support"), ("equipment", "equipment"), ("divisions", "none"), ("strength", "none")] {
+        let chosen = race.options([("measure".to_owned(), OptionValue::Choice(Arc::from(measure)))]).unwrap();
+        assert_eq!(race.sources(&chosen).unwrap()[0].params.get("parts"), Some(parts), "{measure} reads the parts it splits into, and measures without parts share one instance");
+    }
     let Program::Bars(bind) = race.program else { panic!("the army race is a plain binding") };
     assert_eq!(bind(&owner).label.as_deref(), Some("Fielded manpower"), "an unset measure is the recorded fielded manpower, as the old view chose it");
     let lines = find("army-size", "lines").unwrap();
@@ -63,6 +67,13 @@ fn factories() -> State {
         columns.push(Column::new(format!("{g}.damaged"), format!("Damaged {g}")));
         columns.push(Column::new(format!("{g}.intact"), g));
     }
+    for g in sets {
+        columns.push(Column::new(format!("{g}.received"), "Received"));
+    }
+    for (g, label) in RENAMED.into_iter().take(3) {
+        columns.push(Column::new(format!("{g}.own-available"), label));
+        columns.push(Column::new(format!("{g}.own-top-bar"), label));
+    }
     let mut t = Table::new(columns);
     let n = |v: i64| Cell::Value(Value::known(Fixed::integer(i128::from(v))));
     for (tag, base) in [("AAA", 10), ("BBB", 30), ("CCC", 20)] {
@@ -81,6 +92,13 @@ fn factories() -> State {
         for (built, damaged) in built.into_iter().zip([1, 1, 1, 3, 2, 2, 2]) {
             cells.push(n(damaged));
             cells.push(n(built - damaged));
+        }
+        for received in [1, 0, 2, 3, 1, 3, 2] {
+            cells.push(n(received));
+        }
+        for (g, received) in [(1, 1), (2, 0), (3, 2)] {
+            cells.push(n(base * g + 2 - received));
+            cells.push(n(base * g + 3 - received));
         }
         t.push(RowKey::from(tag), cells).unwrap();
     }
@@ -144,9 +162,10 @@ fn split_bars_by_type_keep_the_factory_count_as_bar_length_and_keep_ranks() {
     let ranks: Vec<_> = (0..split.rows.len()).map(|i| split.rows.cell(i, rank).int()).collect();
     assert_eq!(ranks, [Some(1), Some(2), Some(3)]);
     let parts = parts_of(&split);
-    assert_eq!(parts.len(), 3);
-    assert_eq!(part_labels(&split), ["Foundry \u{b7} Works", widget_core::missing::DASH, "Mill"], "split bars name each part by the recorded label");
-    assert_eq!(cell_of(&split, "BBB", &parts[0]).measured(), Some(Fixed::integer(32)), "each part is sized by its own amount");
+    assert_eq!(parts.len(), 4);
+    assert_eq!(part_labels(&split), ["Foundry \u{b7} Works", widget_core::missing::DASH, "Mill", "Received"], "split bars name each part by the recorded label, with the factories received as a part of their own");
+    assert_eq!(cell_of(&split, "BBB", &parts[0]).measured(), Some(Fixed::integer(31)), "each part is sized by its own amount: a type less what it received");
+    assert_eq!(cell_of(&split, "BBB", &parts[3]).measured(), Some(Fixed::integer(3)), "the Received part is every type's received factories");
 }
 
 #[test]
@@ -158,14 +177,16 @@ fn the_factory_types_filter_counts_and_splits_only_the_chosen_types() {
     assert_eq!(keys, ["BBB", "CCC", "AAA"]);
     let split = bound("factories", "race", types("naval+civilian", vec![("split".to_owned(), OptionValue::Toggle(true))]), &factories());
     let parts = parts_of(&split);
-    assert_eq!(parts.len(), 2, "split bars split into the chosen types only");
-    assert_eq!((cell_of(&split, "AAA", &parts[0]).measured(), cell_of(&split, "AAA", &parts[1]).measured()), (Some(Fixed::integer(22)), Some(Fixed::integer(32))));
+    assert_eq!(parts, ["part:naval.own-available", "part:civilian.own-available", "part:naval+civilian.received"], "split bars split into the chosen types only, and what those types received");
+    assert_eq!(parts.iter().map(|part| cell_of(&split, "AAA", part).measured()).collect::<Vec<_>>(), [Some(Fixed::integer(22)), Some(Fixed::integer(30)), Some(Fixed::integer(2))]);
     assert_eq!(cell_of(&split, "AAA", widget_bars::col::VALUE).measured(), Some(Fixed::integer(54)));
+    let top_bar = bound("factories", "race", types("military", vec![("split".to_owned(), OptionValue::Toggle(true)), ("mode".to_owned(), OptionValue::Choice(Arc::from("top-bar")))]), &factories());
+    assert_eq!(parts_of(&top_bar), ["part:military.own-top-bar", "part:military.received"], "the top bar splits the same way");
     let mix = bound("factories", "mix", types("naval", Vec::new()), &factories());
-    assert_eq!(parts_of(&mix).len(), 1);
+    assert_eq!(parts_of(&mix).len(), 2);
     assert_eq!(cell_of(&mix, "CCC", widget_bars::col::WHOLE).measured(), Some(Fixed::integer(42)), "the mix's whole is the chosen type's count");
     let every = bound("factories", "mix", Vec::new(), &factories());
-    assert_eq!((parts_of(&every).len(), cell_of(&every, "CCC", widget_bars::col::WHOLE).measured()), (3, Some(Fixed::integer(82))), "all types stay the default");
+    assert_eq!((parts_of(&every).len(), cell_of(&every, "CCC", widget_bars::col::WHOLE).measured()), (4, Some(Fixed::integer(82))), "all types stay the default");
     assert!(every.spec.0.hatched.is_empty(), "only built factories have damaged parts");
     let built = |view: &str, more: Vec<(String, OptionValue)>| bound("factories", view, types("military+civilian", [vec![("mode".to_owned(), OptionValue::Choice(Arc::from("built")))], more].concat()), &factories());
     assert_eq!(parts_of(&race), ["part:military+civilian.intact", "part:military+civilian.damaged"], "built bars split into undamaged and damaged factories");
@@ -186,14 +207,14 @@ fn the_factory_types_filter_counts_and_splits_only_the_chosen_types() {
 #[test]
 fn one_negative_factory_count_withholds_only_that_countrys_breakdown() {
     let mut state = factories();
-    let naval = state.table.column("naval.available").unwrap();
+    let naval = state.table.column("naval.own-available").unwrap();
     let bbb = state.table.position(&RowKey::from("BBB")).unwrap();
     state.table.set(bbb, naval, Cell::Value(Value::known(Fixed::integer(-2))));
     let mix = bound("factories", "mix", Vec::new(), &state);
     let parts = parts_of(&mix);
-    assert_eq!(part_labels(&mix), ["Foundry \u{b7} Works", widget_core::missing::DASH, "Mill"], "the mix names each part by the recorded label");
+    assert_eq!(part_labels(&mix), ["Foundry \u{b7} Works", widget_core::missing::DASH, "Mill", "Received"], "the mix names each part by the recorded label");
     assert_eq!(cell_of(&mix, "AAA", &parts[1]).measured(), Some(Fixed::integer(22)), "other countries keep their breakdown");
-    assert_eq!(cell_of(&mix, "CCC", &parts[0]).measured(), Some(Fixed::integer(22)));
+    assert_eq!(cell_of(&mix, "CCC", &parts[0]).measured(), Some(Fixed::integer(21)));
     assert_eq!(cell_of(&mix, "BBB", widget_bars::col::WHOLE).measured(), Some(Fixed::integer(122)), "the country's own total stays as recorded");
     for p in &parts {
         let v = cell_of(&mix, "BBB", p);
@@ -253,7 +274,8 @@ fn the_army_table_is_one_row_per_country_with_its_total_and_parts_sorted_by_the_
     let view = find("army-size", "table").unwrap();
     assert_eq!(view.family, crate::Family::Table);
     let Program::Stamped(crate::Stamped::Table(program)) = view.program else { panic!("the army table is a table program") };
-    let model = program(&view.options(Vec::new()).unwrap(), &army(), &crate::Population::default(), &crate::Beside::NONE, 9).unwrap();
+    let battalions = view.options([("measure".to_owned(), OptionValue::Choice(Arc::from("battalions")))]).unwrap();
+    let model = program(&battalions, &army(), &crate::Population::default(), &crate::Beside::NONE, 9).unwrap();
     assert_eq!(model.hour(), 9);
     let keys: Vec<&str> = model.columns().iter().map(|c| &*c.key).collect();
     assert_eq!(keys[1..], ["country", "battalions", "part:infantry", "part:armour"]);
@@ -263,13 +285,14 @@ fn the_army_table_is_one_row_per_country_with_its_total_and_parts_sorted_by_the_
     assert_eq!(model.rows().cell(row("BBB"), total).value().and_then(Value::measured), Some(Fixed::integer(33)));
     assert!(model.rows().cell(row("AAA"), armour).value().is_some_and(|v| v.measured().is_none()), "a part the recording lacks is not recorded, never zero");
     assert_eq!(model.len(), 3);
-    let only = view.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("CCC")]))]).unwrap();
+    let only = view.options([("measure".to_owned(), OptionValue::Choice(Arc::from("battalions"))), ("countries".to_owned(), OptionValue::Countries(vec![Arc::from("CCC")]))]).unwrap();
     let model = program(&only, &army(), &crate::Population::default(), &crate::Beside::NONE, 9).unwrap();
     assert_eq!(model.rows().key(0).as_str(), "CCC#2", "a chosen country keeps its holder rows");
     assert_eq!(model.len(), 1);
     let mut bare = army();
     bare.table = Table::new(vec![Column::new("name", "name")]);
-    assert!(program(&view.options(Vec::new()).unwrap(), &bare, &crate::Population::default(), &crate::Beside::NONE, 9).unwrap_err().contains("no battalion totals"));
+    assert!(program(&battalions, &bare, &crate::Population::default(), &crate::Beside::NONE, 9).unwrap_err().contains("no line battalion counts"));
+    assert!(program(&view.options(Vec::new()).unwrap(), &army(), &crate::Population::default(), &crate::Beside::NONE, 9).unwrap_err().contains("no fielded manpower"), "the table shows the chosen measure, never battalions in its place");
 }
 
 struct Hours {
@@ -2236,17 +2259,19 @@ fn army_size_and_factories_views_select_all_measures_modes_and_attribution() {
         Column::new("paint", "paint"),
         Column::new("art", "art"),
         Column::new("battalions", "Battalions"),
+        Column::new("support", "Support Companies"),
         Column::new("divisions", "Divisions"),
         Column::new("manpower", "Fielded manpower"),
         Column::new("strength", "Strength").format(widget_core::Format::Number(widget_core::NumberFormat::new(2))),
+        Column::new("equipment", "Equipment Value"),
         Column::new("part:infantry", "Infantry"),
         Column::new("part:armour", "Armour"),
     ]);
     let n = |v: i64| Cell::Value(Value::known(Fixed::integer(i128::from(v))));
     let s = |v: i64| Cell::Value(Value::known(Fixed::new(i128::from(v), 5).unwrap()));
     let nm = |t: &str| Cell::Text(TextValue::from_option(Some(t), Reason::new("no name").unwrap()));
-    army_table.push(RowKey::from("KAA#3"), vec![nm("Kandor"), Cell::Paint(Paint::Series(0)), Cell::Empty, n(40), n(4), n(30_000), s(900_000), n(30), n(10)]).unwrap();
-    army_table.push(RowKey::from("KBB#5"), vec![nm("Brelen"), Cell::Paint(Paint::Series(1)), Cell::Empty, n(20), n(6), n(50_000), s(1_500_000), n(15), n(5)]).unwrap();
+    army_table.push(RowKey::from("KAA#3"), vec![nm("Kandor"), Cell::Paint(Paint::Series(0)), Cell::Empty, n(40), n(9), n(4), n(30_000), s(900_000), s(70_000_000), n(30), n(10)]).unwrap();
+    army_table.push(RowKey::from("KBB#5"), vec![nm("Brelen"), Cell::Paint(Paint::Series(1)), Cell::Empty, n(20), n(12), n(6), n(50_000), s(1_500_000), s(40_000_000), n(15), n(5)]).unwrap();
     let army_state = State::new(army_table);
 
     let race_view = find("army-size", "race").unwrap();
@@ -2256,6 +2281,8 @@ fn army_size_and_factories_views_select_all_measures_modes_and_attribution() {
         ("divisions", "KBB#5", Fixed::integer(6)),
         ("manpower", "KBB#5", Fixed::integer(50_000)),
         ("strength", "KBB#5", Fixed::new(1_500_000, 5).unwrap()),
+        ("support", "KBB#5", Fixed::integer(12)),
+        ("equipment", "KAA#3", Fixed::integer(700)),
     ] {
         let opts = race_view.options([("measure".to_owned(), OptionValue::Choice(Arc::from(measure)))]).unwrap();
         let model = widget_bars::project(&race_bind(&opts), &army_state.table, 5).unwrap();
@@ -2272,12 +2299,15 @@ fn army_size_and_factories_views_select_all_measures_modes_and_attribution() {
     let Program::Bars(mix_bind) = mix_view.program else { panic!("army-size/mix is Bars") };
     let mix_opts = mix_view.options(Vec::new()).unwrap();
     let mix_model = widget_bars::project(&mix_bind(&mix_opts), &army_state.table, 5).unwrap();
+    assert_eq!(cell_of(&mix_model, "KBB#5", widget_bars::col::WHOLE).measured(), Some(Fixed::integer(50_000)), "the mix follows the chosen measure, fielded manpower by default");
+    let support_mix = widget_bars::project(&mix_bind(&mix_view.options([("measure".to_owned(), OptionValue::Choice(Arc::from("support")))]).unwrap()), &army_state.table, 5).unwrap();
+    assert_eq!(cell_of(&support_mix, "KAA#3", widget_bars::col::WHOLE).measured(), Some(Fixed::integer(9)), "and counts support companies when they are chosen");
     let mix_action_col = mix_model.rows.column(widget_bars::col::ACTION).unwrap();
     assert_eq!(mix_model.rows.cell(0, mix_action_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some(crate::army_size::DETAIL));
 
     let army_lines = find("army-size", "lines").unwrap();
     let host_opts = army_lines.options([("countFor".to_owned(), OptionValue::Choice(Arc::from("host"))), ("measure".to_owned(), OptionValue::Choice(Arc::from("strength")))]).unwrap();
-    assert_eq!(army_lines.sources(&host_opts).unwrap()[0].to_string(), "land.army?count=host");
+    assert_eq!(army_lines.sources(&host_opts).unwrap()[0].to_string(), "land.army?count=host&parts=none", "the lines read every measure's series from one instance");
     let Program::TimeChart(army_step) = army_lines.program else { panic!("army-size/lines is TimeChart") };
     let mut army_src = series_hours(0, 10, |hour, out| {
         out.lit();

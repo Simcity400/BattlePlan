@@ -326,6 +326,9 @@ fn a_declared_breakdown_with_no_part_columns_is_a_missing_breakdown() {
     let refused = Population { breakdown: Some(Reason::new("The composition table is unavailable at this hour.").unwrap()), ..Population::default() };
     let model = project_population(&Bind::shares("battalions", Parts::Prefix(Arc::from("part:"))), &army(), &refused, 0).unwrap();
     assert_eq!(model.spec.0.unsplit.as_deref(), Some("The composition table is unavailable at this hour."), "a breakdown-level refusal arrives as data");
+    let partless = Population { breakdown: Some(Reason::new("Fielded manpower is recorded per division, not per unit group.").unwrap()), ..Population::default() };
+    let model = project_population(&Bind::race_with_parts("battalions", Parts::Prefix(Arc::from("part:"))), &t, &partless, 0).unwrap();
+    assert_eq!(model.spec.0.unsplit.as_deref(), Some("Fielded manpower is recorded per division, not per unit group."), "a split race of a measure without parts says why by name");
 }
 
 fn fronts() -> Table {

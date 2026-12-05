@@ -4,7 +4,7 @@ use std::sync::Arc;
 use dataset::stream::Reading;
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Registration, State};
-use replay_data::rows::{AirForcePartRow, AirForceTotalRow, AirForceWingKindRow, AirForceWingSignatureRow,CountryGameScoreRow, CountryNukeTotalRow, CountryRow, LexicalTokenRow, NavyClassRow, NavyTotalRow, NukeRow, Recorded, TableId, TagHolderRow, TagNameRow, TerritoryTotalRow, VariantDefinitionRow};
+use replay_data::rows::{AirForcePartRow, AirForceTotalRow, AirForceWingKindRow, AirForceWingSignatureRow, CountryDeployedManpowerRow, CountryGameScoreRow, CountryNukeTotalRow, CountryRow, LexicalTokenRow, NavyClassRow, NavyTotalRow, NukeRow, Recorded, TableId, TagHolderRow, TagNameRow, TerritoryTotalRow, VariantDefinitionRow, VariantStatsRow};
 use timeline::Span;
 use views::{OptionValue, Program, View};
 use widget_core::model::{Cell, Column, Paint, RowKey, Table};
@@ -773,6 +773,14 @@ fn air_mix_campaign(count: u32, hours: u32, variant: Variant, include_parts: boo
                 AirForceWingSignatureRow { number: 2, variants: AirForceWingSignatureRow::encode(&[101, 103]) },
             ];
             snapshot(synthetic, TableId::AirForceWingSignatures, &signatures);
+            let deployed: Vec<CountryDeployedManpowerRow> = (0..count).filter(|&slot| slot != 2).map(|slot| CountryDeployedManpowerRow { slot, air: Recorded::Value(1_000 + i32::try_from(slot).unwrap()), ..Default::default() }).collect();
+            snapshot(synthetic, TableId::CountryDeployedManpower, &deployed);
+            let cost = |variant: u64, raw: i64| {
+                let mut values = [None; 10];
+                values[VariantStatsRow::BUILD_COST_IC] = Some(raw);
+                VariantStatsRow { variant, values, ..Default::default() }
+            };
+            snapshot(synthetic, TableId::VariantStats, &[cost(101, 100_000), cost(102, 200_000), cost(103, 50_000)]);
         }
     });
     let last = i32::try_from(hours).unwrap() - 1;
@@ -849,7 +857,7 @@ fn air_force_parts_groups_variants_by_archetype_checks_reconciliation_and_is_pin
     assert_eq!(rekeyed, bake::testing::stored_digest(&ordinary, registration, &instance, &[33, 70]), "air.force-parts is keyed by holder slot");
     bake::testing::check_dataset(&ordinary, registration, &instance, &[33, 70]).unwrap();
     bake::testing::check_dataset(&fixed, registration, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, registration, &instance, &[33, 70], 2, "17731 bytes 03faa8249b559042762b0ddb1ce02172635823261e2bfb36a668bec0b641a48b");
+    bake::testing::assert_pin(&ordinary, registration, &instance, &[33, 70], 3, "21753 bytes 22cb1477a44825efb806d8ad4dfe2130b1db77679868f34676505c526a6e3eea");
 }
 
 #[test]
@@ -923,6 +931,38 @@ fn air_force_parts_count_wings_or_planes_for_the_roster_owner_or_the_country_the
     assert_eq!(integer(&cell(&planes, "K00#0", "planes")), Some(99), "the aircraft fighting for the country");
     assert_eq!(integer(&cell(&planes, "K00#0", "part:zq_cloudram")), Some(99), "the aircraft parts of the chosen ownership");
     assert_eq!(cell(&planes, "K00#0", "composition"), Cell::Empty);
+}
+
+#[test]
+fn air_force_manpower_and_equipment_value_are_read_per_country_and_say_by_name_why_one_is_not_recorded() {
+    let registration = Registration::Chain(&crate::air_force_parts::DATASET);
+    let mix = air_mix_campaign(12, 120, ORDINARY, true);
+    for (measure, ownership) in [("manpower", "roster"), ("manpower", "effective"), ("equipment", "roster")] {
+        bake::testing::check_dataset(&mix, registration, &air_force_instance(measure, ownership), &[33, 70]).unwrap();
+    }
+    let read = |campaign: &Campaign, measure: &str, ownership: &str| bake::testing::states(campaign, registration, &air_force_instance(measure, ownership)).remove(&10).unwrap();
+    let cell = |state: &State, row: &str, column: &str| {
+        let at = state.table.column(column).unwrap_or_else(|| panic!("missing column {column}"));
+        state.table.cell(state.table.position(&RowKey::from(row)).unwrap_or_else(|| panic!("missing row {row}")), at).clone()
+    };
+    let says = |state: &State, row: &str, what: &str| not_recorded(&cell(state, row, "planes")).is_some_and(|why| why.contains(what));
+
+    let manpower = read(&mix, "manpower", "roster");
+    assert_eq!(integer(&cell(&manpower, "K00#0", "planes")), Some(1_000), "the air force's manpower, as CountryDeployedManpower.air records it");
+    assert!(says(&manpower, "K02#2", "CountryDeployedManpower holds no row"));
+    assert!(manpower.table.columns().iter().all(|c| !c.key.starts_with(dataset::catalogue::PART)), "manpower has no parts");
+    assert_eq!(manpower.population.breakdown.as_ref().map(|why| why.as_str()), Some(crate::air_force_parts::MANPOWER_PARTS), "and the views are told why by name");
+    assert!(says(&read(&mix, "manpower", "effective"), "K00#0", crate::air_force_parts::MANPOWER_FIGHTS_FOR));
+    let older = read(&air_mix_campaign(12, 24, ORDINARY, false), "manpower", "roster");
+    assert!(says(&older, "K00#0", "Air force manpower is not recorded at this hour"), "a recording without CountryDeployedManpower says so: {:?}", cell(&older, "K00#0", "planes"));
+
+    let value = read(&mix, "equipment", "roster");
+    assert_eq!(integer(&cell(&value, "K00#0", "planes")), Some(33), "12 aircraft at 1 IC, 8 at 2 IC and 10 at 0.5 IC");
+    assert_eq!((integer(&cell(&value, "K00#0", "part:zq_skyblade")), integer(&cell(&value, "K00#0", "part:zq_cloudram"))), (Some(28), Some(5)), "the value splits by aircraft type");
+    assert!(says(&value, "K06#6", crate::air_force_parts::UNIDENTIFIED_DESIGN), "an unidentified design makes the total not recorded");
+    assert!(says(&value, "K07#7", "not recorded"), "an aircraft count that is not recorded leaves the value not recorded");
+    assert!(says(&value, "K08#8", "IC cost of design 104"), "a design whose cost is not recorded is named: {:?}", cell(&value, "K08#8", "planes"));
+    assert!(says(&value, "K05#5", "reconcile"), "aircraft that do not reconcile with the total are not valued");
 }
 
 #[test]

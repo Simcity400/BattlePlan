@@ -375,7 +375,7 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
             let mut b = if split { BarsBuilder::race_with_parts(hour, &label, format, &declared) } else { BarsBuilder::race(hour, &label, format) };
             b.empty(&format!("No {} at this date.", label.to_lowercase()));
             if split && columns.is_empty() {
-                b.unsplit(NO_PARTS);
+                b.unsplit(population.breakdown.as_ref().map_or(NO_PARTS, Reason::as_str));
             }
             let need = match &bind.measure {
                 Measure::Need { need, .. } => Some(column(need)?),

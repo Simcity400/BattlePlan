@@ -24,7 +24,7 @@ pub const OWNERSHIP_PARAM: ParamSpec = ParamSpec {
 pub const MEASURE: OptionSpec = OptionSpec {
     name: "measure",
     label: "Measure",
-    kind: OptionKind::Choice { choices: &[("planes", "Aircraft"), ("wings", "Air Wings")], default: "planes" },
+    kind: OptionKind::Choice { choices: &[("planes", "Aircraft"), ("wings", "Air Wings"), ("manpower", "Manpower"), ("equipment", "Equipment Value")], default: "planes" },
 };
 pub const OWNERSHIP: OptionSpec = OptionSpec {
     name: "ownership",
@@ -50,7 +50,12 @@ pub fn counted(measure: &str, ownership: &str) -> Counted {
         (false, true) => "effective_planes",
         (true, true) => "effective_wings",
     };
-    if wings { Counted { field, label: "Air Wings", unit: "Air Wings" } } else { Counted { field, label: "Aircraft", unit: "Aircraft" } }
+    match measure {
+        "wings" => Counted { field, label: "Air Wings", unit: "Air Wings" },
+        "manpower" => Counted { field, label: "Manpower", unit: "Manpower" },
+        "equipment" => Counted { field, label: "Equipment Value", unit: "IC" },
+        _ => Counted { field, label: "Aircraft", unit: "Aircraft" },
+    }
 }
 
 pub fn counted_by(options: &Options) -> Counted {

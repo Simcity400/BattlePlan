@@ -51,6 +51,7 @@ pub enum Param {
     Option(&'static str),
     Rows(&'static str),
     Toggle { option: &'static str, on: &'static str, off: &'static str },
+    Choice { option: &'static str, map: &'static [(&'static str, &'static str)], otherwise: &'static str },
 }
 
 pub fn rows_param(keys: &[Arc<str>]) -> String {
@@ -368,6 +369,7 @@ impl View {
                             Param::Option(o) => std::borrow::Cow::Borrowed(options.choice(o)),
                             Param::Rows(o) => std::borrow::Cow::Owned(rows_param(options.rows(o))),
                             Param::Toggle { option, on, off } => std::borrow::Cow::Borrowed(if options.toggle(option) { *on } else { *off }),
+                            Param::Choice { option, map, otherwise } => std::borrow::Cow::Borrowed(map.iter().find(|(from, _)| *from == options.choice(option)).map_or(*otherwise, |(_, to)| *to)),
                         };
                         (*name, value)
                     })
