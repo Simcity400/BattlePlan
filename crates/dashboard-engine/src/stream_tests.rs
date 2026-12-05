@@ -2711,3 +2711,53 @@ fn same_hour_seek_reuses_series_and_history_windows() {
     let s_back = read(&mut store, &scores(), 600, 3);
     assert!(!Arc::ptr_eq(&s3, &s_back), "seeking behind window.read opens a fresh window");
 }
+
+#[test]
+fn a_hovered_summary_reads_its_one_hour_and_the_tooltip_gives_each_line_its_exact_value() {
+    let branch = Span::new(60_000, 60_000 + 2 * YEAR).unwrap();
+    let root = Root::new("hover-exact", branch);
+    root.write(&scores(), &series(branch, 3, &[]), branch.last(), true);
+    let mut store = root.store();
+    let kit = Kit::new();
+    let mut page = page(&[(&CHART, Rect::new(0.0, 0.0, 640.0, 300.0))], branch);
+    let clock = Clock { position: f64::from(branch.last()), speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
+    for _ in 0..3 {
+        drive(&mut page, &mut store, &kit, &clock);
+    }
+    assert_eq!(page.hosted(0).body(), &Body::Picture);
+    let figures = |page: &Page| -> (Vec<Option<i64>>, Option<String>) {
+        let tip = page.hosted(0).tooltip().expect("a hovered chart has a tooltip");
+        let mut values: Vec<Option<i64>> = tip.rows.iter().map(|r| match &r.value { widget_core::TipValue::Figure(f) => f.replace(',', "").parse().ok(), _ => None }).collect();
+        values.sort_unstable();
+        (values, tip.note)
+    };
+    let hover = |page: &mut Page, x: f32| {
+        page.input(0, &kit.cx(), crate::page::Input::Move(scene_marks::Point::new(x, 200.0)));
+        page.update(&kit.cx(), &clock, 1.0 / 60.0, Fades::NONE, |_, _| {});
+        page.panel_of::<TimeChart>(0).unwrap().state().hover.expect("the pointer is over the plot")
+    };
+    let at = hover(&mut page, 300.0);
+    let (ranges, note) = figures(&page);
+    assert!(ranges.iter().any(Option::is_none) && note.as_deref() == Some(widget_time_chart::RANGES), "before the hour arrives the columns' ranges show, marked as ranges: {ranges:?} {note:?}");
+    assert_eq!(page.sources().count(), 2, "one small read for the hovered hour");
+    for _ in 0..3 {
+        drive(&mut page, &mut store, &kit, &clock);
+    }
+    let mut expected: Vec<Option<i64>> = (0..3).map(|key| Some(score(key, at))).collect();
+    if at.rem_euclid(500) < 40 {
+        expected[2] = None;
+    }
+    expected.sort_unstable();
+    assert_eq!(figures(&page), (expected, None), "every line's exact value at hour {at}");
+    assert_eq!(page.sources().count(), 1, "the hour's read is let go once it has been given");
+
+    let next = hover(&mut page, 420.0);
+    assert_ne!(next, at);
+    let replaced = hover(&mut page, 460.0);
+    assert_ne!(replaced, next);
+    assert_eq!(page.sources().count(), 2, "moving on replaces the read, never piles them up");
+    for _ in 0..3 {
+        drive(&mut page, &mut store, &kit, &clock);
+    }
+    assert_eq!(figures(&page).1, None, "the new hour's values arrive");
+}
