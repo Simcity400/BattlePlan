@@ -79,6 +79,7 @@ fn a_saved_line_chart_s_playback_window_becomes_the_nearest_live_window_rounding
             ("days".to_owned(), OptionValue::Count(days)),
             ("from".to_owned(), OptionValue::Number(from)),
             ("to".to_owned(), OptionValue::Number(None)),
+            ("values".to_owned(), OptionValue::Choice("share".into())),
         ]);
         p
     };
@@ -89,6 +90,7 @@ fn a_saved_line_chart_s_playback_window_becomes_the_nearest_live_window_rounding
     for ((playback, days, want), p) in cases.iter().zip(placements) {
         assert_eq!(p.options.get("window"), Some(&OptionValue::Choice((*want).into())), "{playback} of {days:?} days");
         assert!(!p.options.contains_key("playback") && !p.options.contains_key("days"), "the old keys leave the widget");
+        assert!(!p.options.contains_key("values"), "an option the view no longer offers leaves the widget");
         assert!(built.unavailable(p).is_none(), "the migrated widget shows: {p:?}");
     }
     assert_eq!(placements[0].options.get("axis"), Some(&OptionValue::Choice("custom".into())), "a saved bound keeps the value axis custom");

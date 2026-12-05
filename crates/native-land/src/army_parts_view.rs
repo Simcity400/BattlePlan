@@ -7,7 +7,9 @@ use widget_time_chart::{Form, TimeChartModel};
 
 pub const MEASURE: OptionSpec = OptionSpec { kind: OptionKind::Choice { choices: MEASURES, default: "battalions" }, ..views::army_size::MEASURE };
 
-const OPTIONS: &[OptionSpec] = &[COUNTRY, MEASURE, COUNT_FOR, views::chart::FROM, views::chart::TO];
+const CHART: [OptionSpec; 6] = views::chart::area_counts(views::chart::COUNT);
+
+const OPTIONS: &[OptionSpec] = &[COUNTRY, MEASURE, COUNT_FOR, CHART[0], CHART[1], CHART[2], CHART[3], CHART[4], CHART[5]];
 
 const READS: &[Read] = &[READ, HOLDERS, READ];
 
@@ -20,7 +22,7 @@ pub fn no_breakdown(measure: &str) -> String {
 fn breakdown(options: &Options, beside: &Beside<'_>) -> (Look, Lines) {
     let measured = measured(options);
     let look = Look { measure: measured.label, format: measured.format, decimals: measured.decimals, step: true, absent: dataset::army::ABSENT };
-    let lines = Lines::parts(options, beside, &PARTS);
+    let lines = Lines::parts(options, beside, &PARTS).unit(measured.unit);
     (look, if has_parts(options) { lines } else { lines.nothing(&no_breakdown(measured.label)) })
 }
 
@@ -44,5 +46,5 @@ pub static BREAKDOWN: View = View {
     reads: READS,
     options: OPTIONS,
     choose: Some(Choose { option: COUNTRY.name, prompt: "Choose a country to see its army breakdown." }),
-    program: Program::TimeChart(Stepping { project, step, trailing: |_| None }),
+    program: Program::TimeChart(Stepping { project, step, trailing: views::chart::trailing }),
 };

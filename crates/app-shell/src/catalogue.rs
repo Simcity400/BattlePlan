@@ -59,6 +59,10 @@ pub fn measure(view: &ViewRef) -> Option<&'static views::OptionSpec> {
     find(view)?.measure()
 }
 
+pub fn unoffered(view: &ViewRef, measure: &str) -> Option<&'static str> {
+    find(view).and_then(|found| views::unoffered(found, measure))
+}
+
 pub fn measure_label(view: &ViewRef, options: &std::collections::BTreeMap<String, OptionValue>) -> Option<&'static str> {
     let spec = measure(view)?;
     let chosen = match (options.get(spec.name), spec.kind.plain()) {
@@ -703,15 +707,15 @@ mod tests {
         use app_state::layout::{OptionValue, ViewRef};
         let race = |kind: &str| ViewRef { kind: kind.into(), view: "race".into() };
         let measures = |kind: &str| super::measure(&race(kind)).map(|spec| super::labelled(&race(kind), spec.name).into_iter().map(|(_, label)| label).collect::<Vec<_>>());
-        assert_eq!(measures("army-size"), Some(vec!["Fielded Manpower", "Divisions", "Battalions", "Strength"]));
+        assert_eq!(measures("army-size"), Some(vec!["Fielded Manpower", "Divisions", "Line Battalions", "Support Companies", "Strength", "Equipment Value"]));
         assert_eq!(measures("factories"), Some(vec!["Available", "Built", "Top Bar"]));
-        assert_eq!(measures("air-force-size"), Some(vec!["Aircraft", "Air Wings"]));
+        assert_eq!(measures("air-force-size"), Some(vec!["Aircraft", "Air Wings", "Manpower", "Equipment Value"]));
         assert_eq!(measures("territory"), Some(vec!["States", "Provinces", "Victory Points", "Map Area"]));
         let none = std::collections::BTreeMap::new();
         assert_eq!(["army-size", "factories", "air-force-size", "territory"].map(|kind| super::measure_label(&race(kind), &none)), [Some("Fielded Manpower"), Some("Available"), Some("Aircraft"), Some("States")], "an unset measure reads its default");
         let chosen = std::collections::BTreeMap::from([("mode".to_owned(), OptionValue::Choice("top-bar".to_owned()))]);
         assert_eq!(super::measure_label(&race("factories"), &chosen), Some("Top Bar"));
-        assert_eq!(super::measure(&ViewRef { kind: "army-size".into(), view: "mix".into() }), None, "a view without a measure has no dropdown");
+        assert_eq!(super::measure(&ViewRef { kind: "ruling-party".into(), view: "default".into() }), None, "a view without a measure has no dropdown");
     }
 
     #[test]

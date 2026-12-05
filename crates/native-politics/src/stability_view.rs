@@ -51,6 +51,8 @@ const READS: &[Read] = &[
     stability_markers::READS[2],
     stability_markers::READS[3],
     stability_markers::READS[4],
+    stability_markers::READS[5],
+    stability_markers::READS[6],
 ];
 
 fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {

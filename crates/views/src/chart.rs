@@ -40,7 +40,22 @@ pub const AXIS: OptionSpec = OptionSpec { name: "axis", label: "Value Axis", kin
 pub const AXIS_FROM: OptionSpec = OptionSpec { name: FROM.name, label: "From", kind: FROM.kind.shown_when(When::equal(AXIS.name, CUSTOM)) };
 pub const AXIS_TO: OptionSpec = OptionSpec { name: TO.name, label: "To", kind: TO.kind.shown_when(When::equal(AXIS.name, CUSTOM)) };
 pub const LINES_CHART: [OptionSpec; 6] = [WINDOW, END_LABELS, LOG, AXIS, AXIS_FROM, AXIS_TO];
-pub const CHART: &[&str] = &[END_LABELS.name, LOG.name, AXIS.name, FROM.name, TO.name];
+
+pub const COUNT: &str = "count";
+pub const SHARE: &str = "share";
+pub const SHOW_AS_CHOICES: &[(&str, &str)] = &[(COUNT, "Count"), (SHARE, "Share")];
+
+pub const fn show_as(default: &'static str) -> OptionSpec {
+    OptionSpec { name: "showAs", label: "Show As", kind: OptionKind::Choice { choices: SHOW_AS_CHOICES, default } }
+}
+
+pub const SHOW_AS: &str = show_as(COUNT).name;
+pub const COUNT_AXIS: OptionSpec = OptionSpec { kind: AXIS.kind.shown_when(When::equal(SHOW_AS, COUNT)), ..AXIS };
+pub const AREA_CHART: [OptionSpec; 2] = [WINDOW, END_LABELS];
+pub const fn area_counts(default: &'static str) -> [OptionSpec; 6] {
+    [WINDOW, show_as(default), END_LABELS, COUNT_AXIS, AXIS_FROM, AXIS_TO]
+}
+pub const CHART: &[&str] = &[SHOW_AS, END_LABELS.name, LOG.name, AXIS.name, FROM.name, TO.name];
 
 pub const fn split(label: &'static str) -> OptionSpec {
     OptionSpec { name: "split", label, kind: OptionKind::Toggle { default: false } }
@@ -71,6 +86,7 @@ pub struct Asked {
     pub to: Option<i64>,
     pub split: bool,
     pub unit: Option<Arc<str>>,
+    pub share: Option<bool>,
 }
 
 impl Asked {
@@ -80,7 +96,21 @@ impl Asked {
             _ => None,
         };
         let split = options.toggle(SPLIT);
-        Asked { trailing: trailing(options), end_labels: toggle(&END_LABELS).map(|on| on && !split), log: toggle(&LOG).unwrap_or(false) && !split, from: options.number(FROM.name), to: options.number(TO.name), split, unit: None }
+        let share = match options.get(SHOW_AS) {
+            Some(OptionValue::Choice(shown)) => Some(&**shown == SHARE),
+            _ => None,
+        };
+        let custom = share != Some(true);
+        Asked {
+            trailing: trailing(options),
+            end_labels: toggle(&END_LABELS).map(|on| on && !split),
+            log: toggle(&LOG).unwrap_or(false) && !split,
+            from: options.number(FROM.name).filter(|_| custom),
+            to: options.number(TO.name).filter(|_| custom),
+            split,
+            unit: None,
+            share,
+        }
     }
 
     pub fn apply(&self, b: &mut TimeChartBuilder) {

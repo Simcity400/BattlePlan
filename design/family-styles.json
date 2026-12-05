@@ -490,7 +490,8 @@
   "dimOpacity": 0.3,
   "secondaryOpacity": 0.65,
   "stackFillOpacity": 0.92,
-  "stackEdge": 1.25,
+  "stackEdge": 0.75,
+  "stackRule": "mark-ring",
   "reuseDash": 2,
   "reuseGap": 2,
   "hoverHalo": 3.4,
@@ -568,7 +569,11 @@
   "panelNameInk": "text-secondary",
   "panelSampleGap": 2,
   "leaderBendRatio": 0.35,
-  "leaderGap": 2
+  "leaderGap": 2,
+  "softTint": "soft-tint",
+  "softRatio": 0.36,
+  "ruleStroke": 1,
+  "ruleLabelGap": 4
  },
  "bars": {
   "padX": 12,
