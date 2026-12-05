@@ -214,6 +214,7 @@ impl Dual {
 enum Today {
     Folded,
     Walked,
+    Charted,
     Baked,
     Named,
     Refused,
@@ -223,6 +224,7 @@ fn today(registration: Registration) -> Today {
     match (back::route(registration), registration) {
         (Route::Rows, Registration::Chain(_)) => Today::Folded,
         (Route::Rows, Registration::Stream(stream)) if stream.kind == Kind::Series => Today::Walked,
+        (Route::Form(_), Registration::Stream(stream)) if stream.kind == Kind::Series => Today::Charted,
         (Route::Form(_), _) if registration.chain() && recorder_forms::named::naming_of(registration.name()).is_some() => Today::Named,
         (Route::Form(decl), _) if registration.chain() && back::names_resolve(decl, registration).is_ok() => Today::Baked,
         (Route::Walked, _) => Today::Baked,
@@ -241,6 +243,24 @@ fn asks(live: &Live, listed: &[(Registration, Instance, Today)], hour: i32) -> V
 fn walked(old: &Campaign, registration: Registration, instance: &Instance, hour: i32) -> Option<Arc<State>> {
     let Registration::Stream(stream) = registration else { return None };
     dataset::live::walk(&old.recording, &old.stretches, &old.facts, stream, instance, hour, hour).ok().map(|walked| views::series::state(instance.descriptor, &walked.state))
+}
+
+fn charted_at(charts: &bake::testing::Charts, instance: &Instance, hour: i32) -> Arc<State> {
+    let read = charts.read(hour, hour, 0);
+    let mut held = read.entered.clone();
+    for gain in &read.gains {
+        if let dataset::chart_read::Gain::Hour { hour: at, changes } = gain
+            && *at <= hour
+        {
+            for (line, now) in changes {
+                match now {
+                    dataset::level::Held::Absent => held.remove(line),
+                    now => held.insert(*line, now.clone()),
+                };
+            }
+        }
+    }
+    views::series::state(instance.descriptor, &held)
 }
 
 fn union(prior: &bake::shapes::Rows, local: &bake::shapes::Rows) -> bake::shapes::Rows {
@@ -441,11 +461,14 @@ struct Unfilled {
 }
 
 const CONTENT_ONLY: &str = "a list read only from the recording's content definitions, which the generated campaign does not record";
+const NEVER_LIT: &str = "a series the generated campaign leaves dark at every hour, so it is never charted either (NEVER_CHARTED)";
 
-const NEVER_FILLED: [Unfilled; 3] = [
+const NEVER_FILLED: [Unfilled; 5] = [
     Unfilled { dataset: "politics.idea-categories", reason: CONTENT_ONLY },
     Unfilled { dataset: "research.folders", reason: CONTENT_ONLY },
     Unfilled { dataset: "research.doctrine-folders", reason: CONTENT_ONLY },
+    Unfilled { dataset: "production.spending-months?scope=air", reason: NEVER_LIT },
+    Unfilled { dataset: "production.spending-months?scope=land", reason: NEVER_LIT },
 ];
 
 const NEVER_CHARTED: [&str; 14] = [
@@ -812,6 +835,7 @@ fn every_listed_dataset_reads_through_the_reader_as_it_reads_today_at_every_hour
         joined += usize::from(old.stretches.len() > 1);
         let old_live = dual.old_live();
         let (on, new_live) = dual.on_reader(None);
+        let charts: Vec<Option<bake::testing::Charts>> = listed.iter().map(|(registration, instance, how)| (*how == Today::Charted).then(|| bake::testing::charts(old, *registration, instance))).collect();
         let baked: Vec<Option<BTreeMap<i32, State>>> = listed.iter().map(|(registration, instance, how)| matches!(how, Today::Baked | Today::Named).then(|| baked(old, *registration, instance, carried))).collect();
         let mut note = |name: String, hour: i32, what: String| {
             let held = diffs.entry(name).or_insert_with(|| (0, format!("case {case} hour {hour}: {what}")));
@@ -856,6 +880,12 @@ fn every_listed_dataset_reads_through_the_reader_as_it_reads_today_at_every_hour
                         (_, Err(Refusal::Gap(got))) if same_gap(got) => None,
                         (Some(state), Ok(answer)) if *state == *answer.state => None,
                         (want, got) => Some(format!("walked today {:?}, through the reader {:?}", want.is_some(), got.as_ref().err())),
+                    },
+                    Today::Charted if matches!(back::route(*registration), Route::Form(decl) if recorder_forms::carried(decl, *registration) && !carried) && old.stretches.first().is_some_and(|&(_, first, last)| !(first..=last).contains(&hour)) => None,
+                    Today::Charted => match (charts[at].as_ref().map(|charts| charted_at(charts, instance, hour)).inspect(|state| fill(&mut filled, &name, Some(&**state))), new) {
+                        (_, Err(Refusal::Gap(got))) if same_gap(got) => None,
+                        (Some(state), Ok(answer)) if *state == *answer.state => None,
+                        (want, got) => Some(format!("charted today {:?}, through the reader {:?}", want.is_some(), got.as_ref().err())),
                     },
                     Today::Baked => match (baked[at].as_ref().and_then(|states| states.get(&hour)).inspect(|state| fill(&mut filled, &name, Some(*state))), new) {
                         (None, Err(Refusal::Gap(got))) if same_gap(got) => None,
@@ -933,6 +963,12 @@ fn every_listed_dataset_reads_through_the_reader_as_it_reads_today_at_every_hour
     for (kind, names) in &by_kind {
         println!("WINDOWS {kind:?}: {} {names:?}", names.len());
     }
+    let unread_series: Vec<String> = listed
+        .iter()
+        .filter(|(registration, instance, _)| registration.chain() && registration.streams() == Some(Kind::Series) && matches!(back::route(*registration), Route::Form(_)) && window_today(*registration, instance) == WindowToday::Refused)
+        .map(|(_, instance, _)| instance.to_string())
+        .collect();
+    assert!(unread_series.is_empty(), "these chain tables are written with their series, and their windows are refused: {unread_series:?}");
     for (name, held) in &shown {
         println!("SHOWN {name}: charted buckets, spanned hours or paged occurrences with children holding a value {}, missing with a reason {}, dark with a reason {}", held.values, held.missing, held.dark);
     }

@@ -62,6 +62,7 @@ pub(crate) fn windowed(registered: fn(&str) -> Option<Registration>, series: Ser
             (Some(Kind::History), None) => Ok(Windowed::Spans(registration)),
             (Some(Kind::Series), None) => Ok(Windowed::Form(registration)),
             (Some(Kind::History | Kind::Series), Some(_)) => Err(refused(NOT_LIVE, format!("{instance} is not a log, and the view asked for a page of one"))),
+            (None, None) if registration.streams() == Some(Kind::Series) => Ok(Windowed::Form(registration)),
             (None, _) => Err(refused(NOT_LIVE, format!("{instance} is read at an hour, not as a window"))),
         },
         Route::Rows => match celled(registration, series(instance)).filter(|_| scope.log.is_none()) {
