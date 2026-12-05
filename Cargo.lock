@@ -213,9 +213,44 @@ dependencies = [
 ]
 
 [[package]]
+name = "app-capture"
+version = "0.1.0"
+dependencies = [
+ "content-reader-key-names",
+ "content-reader-map",
+ "content-reader-province-area",
+ "content-reader-regions",
+ "dataset",
+ "engine-executable",
+ "engine-native-land",
+ "lock_api",
+ "log",
+ "naga",
+ "once_cell",
+ "parking_lot",
+ "platform",
+ "png",
+ "recorder-derive-framework",
+ "replay-derive",
+ "replay-frame",
+ "replay-identity",
+ "replay-recording",
+ "scene-marks",
+ "scene-render",
+ "scene-style",
+ "skrifa",
+ "test-unify",
+ "thiserror 2.0.20",
+ "video-export",
+ "wgpu",
+ "windows",
+]
+
+[[package]]
 name = "app-harness"
 version = "0.1.0"
 dependencies = [
+ "app-capture",
  "bake",
  "catalogue",
  "content-reader-gui",
@@ -255,7 +290,6 @@ dependencies = [
  "timeline",
  "tracing",
  "uuid",
- "video-export",
  "views",
  "wgpu",
  "widget-bars",
@@ -281,6 +315,7 @@ dependencies = [
 name = "app-shell"
 version = "0.1.0"
 dependencies = [
+ "app-capture",
  "app-harness",
  "app-state",
  "app-update",
@@ -4417,10 +4452,25 @@ dependencies = [
  "content-reader-layers",
  "content-reader-map",
  "content-reader-parser",
+ "content-reader-save-core",
  "content-reader-script",
  "content-reader-states",
  "engine-allocation",
  "replay-data",
+ "replay-identity",
+ "smallvec",
+ "test-unify",
+]
+
+[[package]]
+name = "content-reader-save-core"
+version = "0.1.0"
+dependencies = [
+ "content-reader-key-names",
+ "content-reader-layers",
+ "content-reader-map",
+ "engine-allocation",
+ "engine-executable",
  "replay-identity",
  "smallvec",
  "test-unify",
@@ -5025,7 +5075,7 @@ dependencies = [
  "dashboard-battles",
  "dashboard-core",
  "dashboard-land",
- "dashboard-naval",
+ "dashboard-naval-battles",
  "dashboard-query",
  "dashboard-text",
  "dashboard-world",
@@ -5199,7 +5249,7 @@ dependencies = [
  "content-reader-politics",
  "content-reader-province-area",
  "content-reader-raids",
- "content-reader-save",
+ "content-reader-save-core",
  "content-reader-script",
  "content-reader-state-categories",
  "content-reader-wargoals",
@@ -5503,6 +5553,7 @@ dependencies = [
  "dashboard-follow",
  "dashboard-land",
  "dashboard-naval",
+ "dashboard-naval-battles",
  "dashboard-query",
  "dashboard-text",
  "dashboard-world",
@@ -5537,6 +5588,55 @@ dependencies = [
  "uuid",
  "wgpu",
  "widget-core",
+ "winapi-util",
+ "windows",
+ "windows-core",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "dashboard-naval-battles"
+version = "0.1.0"
+dependencies = [
+ "content-reader-gui",
+ "content-reader-map",
+ "content-reader-mesh",
+ "content-reader-politics",
+ "dashboard-base",
+ "dashboard-core",
+ "dashboard-declare",
+ "dashboard-follow",
+ "dashboard-land",
+ "dashboard-naval-battles",
+ "dashboard-query",
+ "dashboard-text",
+ "dashboard-world",
+ "dataset",
+ "engagement-fold",
+ "engine-executable",
+ "engine-heap",
+ "engine-native-land",
+ "getrandom 0.4.3",
+ "log",
+ "once_cell",
+ "recorder-derive",
+ "replay",
+ "replay-capture-spool",
+ "replay-columnar",
+ "replay-data",
+ "replay-derive",
+ "replay-files",
+ "replay-identity",
+ "replay-lanes",
+ "replay-tools",
+ "serde",
+ "serde_json",
+ "shader-pipeline",
+ "smallvec",
+ "test-unify",
+ "ts-rs",
+ "uuid",
+ "wgpu",
  "winapi-util",
  "windows",
  "windows-core",
@@ -5857,7 +5957,6 @@ dependencies = [
  "content-reader-province-area",
  "content-reader-raids",
  "content-reader-regions",
- "content-reader-save",
  "content-reader-script",
  "content-reader-scripted-localisation",
  "content-reader-settings",
@@ -15296,7 +15395,7 @@ dependencies = [
  "content-reader-politics",
  "content-reader-province-area",
  "content-reader-regions",
- "content-reader-save",
+ "content-reader-save-core",
  "content-reader-script",
  "content-reader-states",
  "content-reader-unit-path",
