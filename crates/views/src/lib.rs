@@ -30,6 +30,14 @@ pub use options::{Choices, CountryScope, Follow, FollowIn, Followed, Is, OptionE
 pub use window::{Base, Gain, LogAsk, Scope, Slice, Window};
 
 pub const MEASURE: &str = "Measure";
+pub const NO_PARTS: &str = "No Parts";
+
+const PARTS_ONLY: &[(&str, &str, &[&str])] = &[("army-size", "breakdown", army_size::WITH_PARTS)];
+
+pub fn unoffered(view: &View, choice: &str) -> Option<&'static str> {
+    let (.., with) = PARTS_ONLY.iter().find(|(kind, name, _)| *kind == view.kind && *name == view.view)?;
+    (!with.contains(&choice)).then_some(NO_PARTS)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Family {

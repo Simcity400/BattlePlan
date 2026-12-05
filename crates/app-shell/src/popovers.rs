@@ -1355,7 +1355,8 @@ fn measure_menu(ui: &mut Ui, kit: &Kit, placement: &Placement, scope: &mut Popov
     };
     let mut enabled_ids = Vec::new();
     let mut focus_target = None;
-    for (name, label) in crate::catalogue::labelled(&placement.view, spec.name) {
+    let (offered, unoffered): (Vec<(&str, &str)>, Vec<(&str, &str)>) = crate::catalogue::labelled(&placement.view, spec.name).into_iter().partition(|(name, _)| crate::catalogue::unoffered(&placement.view, name).is_none());
+    for (name, label) in offered {
         let checked = name == current;
         let response = kit_ui::menu_row(ui, kit, &MenuItem::new(label).checked(checked).reserve_icon_slot(false));
         enabled_ids.push(response.id);
@@ -1368,6 +1369,13 @@ fn measure_menu(ui: &mut Ui, kit: &Kit, placement: &Placement, scope: &mut Popov
             }
             scope.close();
         }
+    }
+    if !unoffered.is_empty() {
+        kit_ui::menu_separator(ui, kit);
+    }
+    for (name, label) in unoffered {
+        let hint = crate::catalogue::unoffered(&placement.view, name).unwrap_or_default();
+        kit_ui::menu_row(ui, kit, &MenuItem::new(label).hint(hint).disabled(true).checked(name == current).reserve_icon_slot(false));
     }
     if let Some(target) = focus_target {
         scope.autofocus(&target);
@@ -1820,7 +1828,7 @@ fn top_countries(ui: &mut Ui, kit: &Kit, placement: &Placement, entry: &ViewEntr
                 (_, OptionKind::Count { default, .. }) => *default,
                 _ => None,
             };
-            let counts = views::common::TOP_CHOICES;
+            let counts = crate::catalogue::find(&placement.view).and_then(|view| view.options.iter().find(|spec| spec.name == views::common::TOP.name)).map_or(views::common::TOP_CHOICES, views::common::top_choices);
             let labels: Vec<String> = counts.iter().map(u32::to_string).chain([ALL_COUNTRIES.to_owned()]).collect();
             let shown: Vec<&str> = labels.iter().map(String::as_str).collect();
             let at = match current {
@@ -2174,7 +2182,7 @@ fn countries(ui: &mut Ui, kit: &Kit, placement: &Placement, entry: &ViewEntry, c
                     PickerConfig {
                         id: Id::new(("widget country picker", placement.id.0, option.name.as_str())),
                         search_label: crate::header::FIND_COUNTRY,
-                        search_placeholder: crate::header::SEARCH_COUNTRIES,
+                        search_placeholder: crate::header::FIND_A_COUNTRY,
                         max_height: per_height,
                         multi: false,
                         loading: pending && chooser.list.is_empty(),
