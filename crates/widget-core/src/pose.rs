@@ -28,12 +28,39 @@ pub struct Cue {
     pub age: f32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Travel {
+    pub places: u32,
+    pub rising: bool,
+}
+
+impl Travel {
+    pub fn between(from: u32, to: u32) -> Self {
+        Self { places: from.abs_diff(to), rising: to < from }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Lift {
+    Entering,
+    Still,
+    Moving(Travel),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Standing {
+    pub place: u32,
+    pub lift: Lift,
+}
+
 #[derive(Clone, Debug)]
 struct Placing {
     place: u32,
     cue: Option<Cue>,
+    lift: Lift,
     leave: Option<f32>,
     offset: f32,
+    reach: f32,
     follower: Follower,
     slots: Vec<(Key, Transform)>,
 }
@@ -43,8 +70,18 @@ struct Leaving {
     row: Key,
     to: f32,
     offset: f32,
+    reach: f32,
     follower: Follower,
     slots: Vec<(Key, Transform)>,
+}
+
+struct Shown {
+    ranked: Ranked,
+    at: Transform,
+    span: (f32, f32),
+    lit: f32,
+    up: bool,
+    lift: Lift,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -72,6 +109,23 @@ pub fn jumped(from: Option<i32>, to: Option<i32>, hours: u32) -> bool {
     matches!((from, to), (Some(a), Some(b)) if a.abs_diff(b) > hours)
 }
 
+fn overlaps(a: (f32, f32), b: (f32, f32)) -> bool {
+    a.0 < b.1 && b.0 < a.1
+}
+
+fn crossing(spans: &[(f32, f32)]) -> Vec<bool> {
+    let mut by_top: Vec<usize> = (0..spans.len()).collect();
+    by_top.sort_by(|&a, &b| spans[a].0.total_cmp(&spans[b].0));
+    let mut crossed = vec![false; spans.len()];
+    let mut reach = f32::NEG_INFINITY;
+    for (k, &i) in by_top.iter().enumerate() {
+        let (top, bottom) = spans[i];
+        crossed[i] = top < reach || by_top.get(k + 1).is_some_and(|&j| spans[j].0 < bottom);
+        reach = reach.max(bottom);
+    }
+    crossed
+}
+
 impl Pose {
     pub fn new() -> Self {
         Self::default()
@@ -87,6 +141,10 @@ impl Pose {
 
     pub fn cue(&self, row: Key) -> Option<Cue> {
         self.ranks.get(&row).and_then(|p| p.cue)
+    }
+
+    pub fn standings(&self) -> impl Iterator<Item = (Key, Standing)> + '_ {
+        self.ranks.iter().map(|(row, p)| (*row, Standing { place: p.place, lift: p.lift }))
     }
 
     pub fn due(&self) -> Option<f32> {
@@ -233,8 +291,10 @@ impl Pose {
         let snap = clock.reduced || clock.reset;
         let cue = tokens.followers.rank_cue;
         let (show, fade) = (seconds(cue.show_ms), seconds(cue.fade_ms));
+        let shown_before = !self.ranks.is_empty();
         let mut moved = false;
         let mut next = HashMap::with_capacity(picture.ranked.len());
+        let mut shown = Vec::with_capacity(picture.ranked.len());
         for r in &picture.ranked {
             let before = self.ranks.remove(&r.row);
             let cued = if quiet {
@@ -246,41 +306,65 @@ impl Pose {
                     None => None,
                 }
             };
-            let Some(&(row, target, offset)) = posed.get(&r.row) else { continue };
-            let distance = (row.translate.y - (offset + target).round()).abs();
-            let lift = if cued.is_some() && r.reach > 0.0 { (distance / r.reach).min(1.0) } else { 0.0 };
+            let Some(&(at, target, offset)) = posed.get(&r.row) else { continue };
+            let landed = (at.translate.y - (offset + target).round()).abs() < 1.0;
+            let lift = match &before {
+                _ if snap || landed => Lift::Still,
+                Some(p) if p.place != r.place => Lift::Moving(Travel::between(p.place, r.place)),
+                Some(p) => p.lift,
+                None if shown_before && r.enter.is_some() => Lift::Entering,
+                None => Lift::Still,
+            };
+            moved |= cued.is_some() || lift != Lift::Still;
             let lit = cued.map_or(0.0, |c| cue_opacity(c.age, show, fade));
-            let up = cued.is_some_and(|c| c.up);
-            let at = |opacity: f32| Transform { translate: row.translate, scale: Point::new(1.0, 1.0), opacity: row.opacity * opacity };
-            let marks = [(r.lift, at(lift)), (r.up, at(if up { lit } else { 0.0 })), (r.down, at(if up { 0.0 } else { lit }))];
-            for (key, t) in marks {
-                scene.set_transform(key, t);
-            }
-            moved |= cued.is_some();
-            let slots = r.keys().filter_map(|key| posed.get(&key).map(|(t, ..)| (key, *t))).chain(marks).collect();
+            let span = (at.translate.y, at.translate.y + r.reach);
+            shown.push(Shown { ranked: *r, at, span, lit, up: cued.is_some_and(|c| c.up), lift });
             let follower = self.glides.get(&r.row).copied().unwrap_or(Follower { position: target, velocity: 0.0 });
-            next.insert(r.row, Placing { place: r.place, cue: cued, leave: r.leave, offset, follower, slots });
+            next.insert(r.row, Placing { place: r.place, cue: cued, lift, leave: r.leave, offset, reach: r.reach, follower, slots: Vec::new() });
         }
         if snap {
             self.leaving.clear();
         } else {
-            self.leaving.extend(self.ranks.drain().filter_map(|(row, p)| p.leave.map(|to| Leaving { row, to, offset: p.offset, follower: p.follower, slots: p.slots })));
+            self.leaving.extend(self.ranks.drain().map(|(row, p)| Leaving { row, to: p.leave.unwrap_or(p.follower.position), offset: p.offset, reach: p.reach, follower: p.follower, slots: p.slots }));
         }
-        self.ranks = next;
-        let ranked = &self.ranks;
         self.leaving.retain_mut(|l| {
-            if ranked.contains_key(&l.row) {
+            if next.contains_key(&l.row) {
                 return false;
             }
             l.follower = spring.step(l.follower, l.to, clock.dt);
             let y = (l.offset + l.follower.position).round();
+            let under = shown.iter().any(|s| overlaps(s.span, (y, y + l.reach)));
             let mut alive = false;
             for (key, t) in &l.slots {
-                alive |= scene.set_transform(*key, Transform { translate: Point::new(t.translate.x, y), ..*t });
+                let opacity = if under { 0.0 } else { t.opacity };
+                alive |= scene.set_transform(*key, Transform { translate: Point::new(t.translate.x, y), opacity, ..*t });
             }
             moved |= alive;
             alive
         });
+        let spans: Vec<(f32, f32)> = shown.iter().map(|s| s.span).collect();
+        let crossed = crossing(&spans);
+        for (i, s) in shown.iter().enumerate() {
+            let r = &s.ranked;
+            let hidden = s.lift == Lift::Entering && shown[i + 1..].iter().any(|above| above.lift == Lift::Entering && overlaps(s.span, above.span));
+            let lifted = s.lift != Lift::Still || crossed[i];
+            let at = |opacity: f32| Transform { translate: s.at.translate, scale: Point::new(1.0, 1.0), opacity: if hidden { 0.0 } else { s.at.opacity * opacity } };
+            let marks = [(r.lift, at(if lifted { 1.0 } else { 0.0 })), (r.up, at(if s.up { s.lit } else { 0.0 })), (r.down, at(if s.up { 0.0 } else { s.lit }))];
+            for (key, t) in marks {
+                scene.set_transform(key, t);
+            }
+            let mut slots: Vec<(Key, Transform)> = r.keys().filter_map(|key| posed.get(&key).map(|(t, ..)| (key, *t))).collect();
+            if hidden {
+                for &(key, t) in &slots {
+                    scene.set_transform(key, Transform { opacity: 0.0, ..t });
+                }
+            }
+            slots.extend(marks);
+            if let Some(p) = next.get_mut(&r.row) {
+                p.slots = slots;
+            }
+        }
+        self.ranks = next;
         moved
     }
 }

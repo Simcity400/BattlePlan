@@ -1230,7 +1230,9 @@ fn reduced_motion_snaps_a_rank_swap_during_playback() {
         settled.rebuild(&kit.cx(), Fades::NONE);
         settled.pose(&kit.cx(), &widget_core::Clock { dt: 1.0 / 60.0, fraction: 0.0, interval: 1.0 / 60.0, playing: true, reduced: true, reset: true });
         let records = |p: &widget_core::Panel<Bars>| p.scene().draw_list().into_iter().map(|(r, s)| (scene_marks::record::Record { slot: 0, clip: 0, ..r }, s)).collect::<Vec<_>>();
-        assert!(records(panel) == records(&settled), "{motion:?}: under reduced motion the swapped rows are at their new places on the next frame");
+        let mut left = records(&settled);
+        let same = records(panel).into_iter().all(|drawn| left.iter().position(|at| *at == drawn).map(|i| left.swap_remove(i)).is_some()) && left.is_empty();
+        assert!(same, "{motion:?}: under reduced motion the swapped rows are at their new places on the next frame, whichever draws on top");
     }
 }
 

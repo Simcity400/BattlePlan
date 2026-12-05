@@ -3,7 +3,8 @@ use scene_style::TypeRole;
 use widget_core::art::art;
 use widget_core::ctx::{Ctx, baseline, shifted};
 use widget_core::out::{Axis, AxisKey, Moving, Out, Ranked};
-use widget_core::paint::{band, focus_ring, legend, triangle};
+use widget_core::paint::{band, focus_ring, legend, shadow, triangle};
+use widget_core::pose::Lift;
 use widget_core::states::{Nothing, nothing};
 
 use crate::layout::{BarTarget, BarsLayout, BarsState, Mark, Placed, Sign};
@@ -64,18 +65,9 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
     let st = &cx.styles.bars;
     let ranking = spec.ranks && spec.form == Form::Race;
     let below = (l.extent <= l.viewport).then_some(l.scroll + l.viewport);
+    let place = |p: &Placed| u32::try_from(p.index).unwrap_or(u32::MAX);
+    let mut slots = Vec::with_capacity(l.visible.len());
     for p in &l.visible {
-        let cue = (ranking && !p.section).then(|| {
-            let keys = cue_keys(p.key.as_str());
-            let bar = |ai: usize| (ai < l.axes.len() && p.axes & (1 << ai) != 0).then(|| p.ids.bar.child(ai));
-            let with = (bar(0), bar(1));
-            let place = u32::try_from(p.index).unwrap_or(u32::MAX);
-            let slots = out.ranked(Ranked { row: p.ids.slot, with, place, enter: below, leave: below, reach: p.height, lift: keys.lift, up: keys.up, down: keys.down });
-            out.b.set_slot(slots.0);
-            let plate = Rect::new((l.geo.left - st.lift_pad_x).max(l.body.x0), 0.0, (l.geo.right + st.lift_pad_x).min(l.body.x1), p.height);
-            out.b.rect(keys.lift.child("plate"), plate, &RectStyle::fill(cx.ink(st.lift_plate)).radius(st.lift_radius));
-            (keys, slots)
-        });
         let row_slot = out.moving(Moving { key: p.ids.slot, x: 0.0, y: p.top, offset, glide: true, axis: None, opacity: 1.0 });
         let mut bars = [None::<Key>, None];
         for (ai, a) in l.axes.iter().enumerate().take(bars.len()) {
@@ -85,6 +77,30 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
                 bars[ai] = Some(key);
             }
         }
+        out.b.set_slot(row_slot);
+        out.b.node_in(row_node(l, p), list_key());
+        slots.push((row_slot, bars));
+    }
+    let mut order: Vec<usize> = (0..l.visible.len()).collect();
+    if ranking {
+        order.sort_by_key(|&i| {
+            let p = &l.visible[i];
+            if p.section { Lift::Still } else { out.lift(p.ids.slot, place(p)) }
+        });
+    }
+    for i in order {
+        let p = &l.visible[i];
+        let (row_slot, bars) = slots[i];
+        let cue = (ranking && !p.section).then(|| {
+            let keys = cue_keys(p.key.as_str());
+            let with = (bars[0], bars[1]);
+            let slots = out.ranked(Ranked { row: p.ids.slot, with, place: place(p), enter: below, leave: below, reach: p.height, lift: keys.lift, up: keys.up, down: keys.down });
+            out.b.set_slot(slots.0);
+            let plate = Rect::new((l.geo.left - st.lift_pad_x).max(l.body.x0), 0.0, (l.geo.right + st.lift_pad_x).min(l.body.x1), p.height);
+            shadow(out, keys.lift.child("shadow"), plate, st.lift_radius, &cx.tokens.elevation.get(st.lift_shadow));
+            out.b.rect(keys.lift.child("plate"), plate, &RectStyle::fill(cx.tokens.colour(st.lift_plate).with_alpha(1.0).into()).radius(st.lift_radius));
+            (keys, slots)
+        });
         out.b.set_slot(row_slot);
         if p.head > 0 {
             out.group(p.ids.head, p.head_stamp, |out| head(p, cx, out));
@@ -214,6 +230,13 @@ fn head(p: &Placed, cx: &Ctx<'_>, out: &mut Out<BarTarget>) {
     }
 }
 
+fn row_node(l: &BarsLayout, p: &Placed) -> Node {
+    let rect = Rect::new(l.body.x0, 0.0, l.body.x1, p.height);
+    let role = if p.section { Role::Label } else { Role::ListItem };
+    let node = Node::new(Key::of(("bars", "node", p.key.as_str())), role, rect).name(p.spoken.name.clone());
+    if p.section { node } else { node.value(p.spoken.printed.clone(), p.spoken.spoken.clone()) }
+}
+
 fn row(l: &BarsLayout, p: &Placed, bars: &[Option<Key>], cx: &Ctx<'_>, out: &mut Out<BarTarget>) {
     let rk = p.key.as_str();
     let mut n = p.head as u32;
@@ -227,13 +250,6 @@ fn row(l: &BarsLayout, p: &Placed, bars: &[Option<Key>], cx: &Ctx<'_>, out: &mut
     for (target, rect) in &p.areas {
         out.area(target.clone(), *rect);
     }
-    let rect = Rect::new(l.body.x0, 0.0, l.body.x1, p.height);
-    let role = if p.section { Role::Label } else { Role::ListItem };
-    let mut node = Node::new(Key::of(("bars", "node", rk)), role, rect).name(p.spoken.name.clone());
-    if !p.section {
-        node = node.value(p.spoken.printed.clone(), p.spoken.spoken.clone());
-    }
-    out.b.node_in(node, list_key());
     let rows = Rect::new(l.body.x0, l.rows_top, l.body.x1, l.rows_top + l.viewport);
 
     for (ai, key) in bars.iter().enumerate().take(l.axes.len()) {
