@@ -823,6 +823,16 @@ mod tests {
             }),
             Some(Fixed::from_i64(-250_000, FIXED5).unwrap())
         );
+        let coarse = dataset::chart_read::read(&mut series_source(400), None, 0, 399, 4).unwrap();
+        let coarse = Slice { window: Window::new(Base::Series(Box::new(coarse)), 0, 399, Vec::new()), through: 399 };
+        let held = stack_project(&one, &coarse, &beside, 399).unwrap();
+        let other = |hour: i32| match held.answer(&RowKey::from(series::OTHER_KEY), hour) {
+            Some(widget_time_chart::Answer::At { value, .. }) => value.measured().map(|v| (v, v)),
+            Some(widget_time_chart::Answer::Held { exact, .. }) => exact,
+            _ => None,
+        };
+        let less = Fixed::from_i64(-250_000, FIXED5).unwrap();
+        assert_eq!((other(40), other(250)), (Some((less, less)), Some((less, less))), "Other keeps its history in a window read as columns");
         let threat_page = dataset::log_read::Page {
             hour: 9,
             ask: dataset::log_read::Ask { offset: 0, limit: u32::MAX, filter: None },

@@ -1284,6 +1284,24 @@ const NOT_SERIES: &str = "This chart reads a series window, and its source answe
 const UNREASONED: &str = "The recording gives no reason.";
 pub const VARIES: &str = "The recording gives more than one reason in these hours; a finer read shows each.";
 
+fn stacked_sum(parts: &[(Summary, (i64, i64))]) -> (Summary, (i64, i64)) {
+    let valued: Vec<&(Summary, (i64, i64))> = parts.iter().filter(|(sum, _)| !(sum.is_absent() && !sum.has_value())).collect();
+    if valued.iter().any(|(sum, _)| !sum.has_value()) {
+        return (Summary { flags: flag::MISSING | BREAKS, ..Summary::EMPTY }, (0, 0));
+    }
+    if valued.is_empty() {
+        return (parts.first().map_or(Summary::EMPTY, |(sum, _)| *sum), (0, 0));
+    }
+    let exact = valued.iter().all(|(sum, _)| sum.is_exact() && !sum.is_partial());
+    let breaks = valued.iter().fold(0, |flags, (sum, _)| flags | (sum.flags & BREAKS));
+    let total = |f: fn(&Summary) -> f32| valued.iter().map(|(sum, _)| f(sum)).sum::<f32>();
+    let (first, last, min, max) = (total(|s| s.first), total(|s| s.last), total(Summary::drawn_min), total(Summary::drawn_max));
+    let flags = flag::VALUE | breaks | if exact { flag::EXACT } else { flag::PARTIAL };
+    let sum = if exact { Summary { first, last, min, max, flags, ..Summary::EMPTY } } else { Summary { first, last, partial_min: min, partial_max: max, flags, ..Summary::EMPTY } };
+    let extent = valued.iter().fold((0i64, 0i64), |(lo, hi), (_, (a, z))| (lo.saturating_add(*a), hi.saturating_add(*z)));
+    (sum, if exact { extent } else { (0, 0) })
+}
+
 pub fn line_key(key: u64) -> String {
     key.to_string()
 }
@@ -1711,11 +1729,39 @@ impl Window<'_, '_> {
             return;
         }
         let overlap = segs.windows(2).any(|w| w[1].1 <= w[0].2);
-        if overlap {
+        if overlap && bucketed {
+            self.summed_window(b, key, who, segs, readings);
+        } else if overlap {
             b.line(key, who).readings(settled(readings));
         } else {
             self.line(b, key, who, segs);
         }
+    }
+
+    fn summed_window(&mut self, b: &mut TimeChartBuilder, key: &str, who: Who, segs: &[(u64, i32, i32)], readings: Vec<(i32, Value)>) {
+        let (look, scale, read, first) = (self.look, self.scale, self.read, self.first);
+        let (shift, origin, edge) = (read.shift, origin(read), edge(read));
+        let mut sums: Vec<Summary> = Vec::with_capacity(read.closed.len());
+        let mut extremes: Vec<(i64, i64)> = Vec::with_capacity(read.closed.len());
+        for i in 0..read.closed.len() {
+            let at = read.first + i as i64;
+            let (s, e) = (i32::try_from(bucket_start(at, shift)).unwrap_or(i32::MIN).max(first), i32::try_from(bucket_start(at + 1, shift) - 1).unwrap_or(i32::MAX));
+            let covering: Vec<u64> = segs.iter().filter(|(_, a, z)| *a <= s && *z >= e).map(|&(key, ..)| key).collect();
+            if covering.is_empty() {
+                let crossed = segs.iter().any(|(_, a, z)| *a <= e && *z >= s);
+                sums.push(if crossed { Summary { flags: flag::MISSING | BREAKS, ..Summary::EMPTY } } else { held(None, scale) });
+                extremes.push((0, 0));
+                continue;
+            }
+            let parts: Vec<(Summary, (i64, i64))> = covering.iter().map(|&key| self.closed.summed(i, key)).collect();
+            let (sum, extent) = stacked_sum(&parts);
+            sums.push(sum);
+            extremes.push(extent);
+        }
+        let entered: Vec<Value> = segs.iter().filter(|(_, a, z)| *a <= edge - 1 && *z >= edge - 1).filter_map(|(key, ..)| read.entered.get(key)).map(|held| value_scaled(look, scale, held)).collect();
+        let enter = (!entered.is_empty()).then(|| (edge - 1, Value::sum(entered.iter()).unwrap_or_else(|_| Value::NotRecorded(reason(UNSUMMED)))));
+        let after: Vec<(i32, Value)> = readings.into_iter().filter(|(h, _)| *h >= edge).collect();
+        b.line(key, who).window(shift, origin, sums, Some(Exact::scaled(scale, extremes)), enter).readings(settled(after));
     }
 
     fn ends(&self, segs: &[(u64, i32, i32)], z: i32) -> bool {
