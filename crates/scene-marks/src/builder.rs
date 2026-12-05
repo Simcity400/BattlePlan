@@ -1342,10 +1342,14 @@ impl SceneBuilder {
     }
 
     pub fn art(&mut self, key: Key, rect: Rect, art: ArtId, radius: f32, tint: Color) {
+        self.art_lifted(key, rect, art, radius, tint, 0.0);
+    }
+
+    pub fn art_lifted(&mut self, key: Key, rect: Rect, art: ArtId, radius: f32, tint: Color, lift: f32) {
         self.begin(key);
         self.push(Record {
             a: rect.to_array(),
-            b: [radius, 0.0, 0.0, 0.0],
+            b: [radius, lift, 0.0, 0.0],
             kind: kind::ART,
             color: tint.0,
             color2: art.0,

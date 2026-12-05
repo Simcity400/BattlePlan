@@ -2,7 +2,7 @@ use std::hash::Hash;
 use std::sync::Arc;
 
 use scene_marks::{ArtId, ArtSize, Color, Key, Point, Rect, RectStyle};
-use scene_style::TypeRole;
+use scene_style::{ColourRole, TypeRole};
 
 use crate::ctx::{Ctx, baseline};
 use crate::out::Out;
@@ -29,6 +29,47 @@ impl Art {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ArtLook {
+    pub size: ArtSize,
+    pub luminance: f32,
+    pub opaque: bool,
+}
+
+impl ArtLook {
+    pub fn of(size: ArtSize, rgba: &[u8]) -> Option<Self> {
+        let luminance = luminance_of(rgba)?;
+        Some(Self { size, luminance, opaque: rgba.chunks_exact(4).all(|px| px[3] == u8::MAX) })
+    }
+}
+
+pub fn luminance_of(rgba: &[u8]) -> Option<f32> {
+    let decode = |c: u8| {
+        let v = f32::from(c) / 255.0;
+        if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    let (sum, n) = rgba.chunks_exact(4).filter(|px| px[3] > 128).fold((0.0f32, 0u32), |(sum, n), px| (sum + 0.2126 * decode(px[0]) + 0.7152 * decode(px[1]) + 0.0722 * decode(px[2]), n + 1));
+    (n > 0).then(|| sum / n as f32)
+}
+
+pub fn lift(art: f32, panel: f32, floor: f32) -> Option<f32> {
+    let ratio = (art.max(panel) + 0.05) / (art.min(panel) + 0.05);
+    if ratio >= floor {
+        return None;
+    }
+    let target = if panel < 0.2 { floor * (panel + 0.05) - 0.05 } else { (panel + 0.05) / floor - 0.05 };
+    Some(((target.clamp(0.0, 1.0) + 0.05) / (art + 0.05)).powf(1.0 / 2.2).clamp(0.2, 4.0))
+}
+
+pub fn contained(rect: Rect, [width, height]: ArtSize) -> Rect {
+    if width == 0 || height == 0 || rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return rect;
+    }
+    let scale = (rect.width() / width as f32).min(rect.height() / height as f32);
+    let (w, h) = (width as f32 * scale, height as f32 * scale);
+    Rect::from_size(rect.centre().x - f32::midpoint(w, 0.0), rect.centre().y - f32::midpoint(h, 0.0), w, h)
+}
+
 pub trait ArtAtlas {
     fn sprite(&self, handle: &str, size: ArtSize) -> Option<ArtId>;
 
@@ -44,6 +85,16 @@ pub trait ArtAtlas {
         let _ = sprite;
         false
     }
+
+    fn look(&self, sprite: ArtId) -> Option<ArtLook> {
+        let _ = sprite;
+        None
+    }
+}
+
+fn panel_luminance(cx: &Ctx<'_>) -> f32 {
+    let panel = cx.tokens.colour(ColourRole::GlassPanel).over(cx.tokens.colour(ColourRole::SurfaceCanvas));
+    scene_style::relative_luminance(panel.srgb)
 }
 
 pub const ART_UNSHOWN: &str = "picture not available";
@@ -76,12 +127,25 @@ pub fn art<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, art: &Art, r
     let edge = cx.hairline();
     let size = pixels(rect);
     let rect = snapped(rect);
-    match cx.art.sprite(&art.handle, size).filter(|_| art.why_missing().is_none()) {
-        Some(sprite) => {
-            out.b.art(key, rect, sprite, radius, Color::rgba(u8::MAX, u8::MAX, u8::MAX, u8::MAX));
-        }
+    let sprite = cx.art.sprite(&art.handle, size).filter(|_| art.why_missing().is_none());
+    match sprite.filter(|&sprite| !cx.art.placeholder(sprite)) {
+        Some(sprite) => match cx.art.look(sprite) {
+            Some(look) => {
+                let fitted = contained(rect, look.size);
+                let lifted = lift(look.luminance, panel_luminance(cx), scene_style::mark_floor()).unwrap_or(0.0);
+                let radius = radius.min(f32::midpoint(fitted.height(), 0.0));
+                out.b.art_lifted(key, fitted, sprite, radius, Color::rgba(u8::MAX, u8::MAX, u8::MAX, u8::MAX), lifted);
+                if look.opaque {
+                    out.b.rect(key.child("edge"), fitted, &RectStyle::fill(Color::TRANSPARENT).radius(radius).stroke(edge, cx.ink(cx.styles.frame.art_edge)));
+                }
+            }
+            None => {
+                out.b.art(key, rect, sprite, radius, Color::rgba(u8::MAX, u8::MAX, u8::MAX, u8::MAX));
+                out.b.rect(key.child("edge"), rect, &RectStyle::fill(Color::TRANSPARENT).radius(radius).stroke(edge, cx.ink(cx.styles.frame.art_edge)));
+            }
+        },
         None => {
-            if art.why_missing().is_none() {
+            if sprite.is_none() && art.why_missing().is_none() {
                 out.want_art(&art.handle, size);
             }
             out.b.rect(key, rect, &RectStyle::fill(cx.ink(cx.styles.frame.art_band)).radius(radius));
@@ -92,5 +156,4 @@ pub fn art<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, art: &Art, r
             }
         }
     }
-    out.b.rect(key.child("edge"), rect, &RectStyle::fill(Color::TRANSPARENT).radius(radius).stroke(edge, cx.ink(cx.styles.frame.art_edge)));
 }

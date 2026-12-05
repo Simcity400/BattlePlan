@@ -13,7 +13,7 @@ use content_reader_layers::content::{ResolvedContent, facts::Pack};
 use replay::campaign::recorded::Recorded;
 use dataset::art::EquipmentIcon;
 use scene_marks::{ArtId, ArtSize};
-use widget_core::ArtAtlas;
+use widget_core::{ArtAtlas, ArtLook};
 
 pub const NO_GAME_FOLDER: &str = "Choose the game folder in Settings to draw flags.";
 pub const ICON_EDGE: u32 = dashboard_base::products::artwork::ICON_EDGE;
@@ -59,7 +59,13 @@ pub fn dispatch(loader: &dyn Loader, handle: &str, size: ArtSize) -> Result<Imag
         dataset::art::Handle::TextIcon(name) => loader.text_icon(name, ICON_EDGE),
         dataset::art::Handle::Template { custom, unit } => loader.template(custom, unit, ICON_EDGE),
     }?;
-    Ok(if icon.width > size[0] || icon.height > size[1] { icon.sized(size) } else { icon })
+    let natural = [icon.width, icon.height];
+    Ok(if icon.width > size[0] || icon.height > size[1] { icon.sized(contained(natural, size)) } else { icon })
+}
+
+fn contained([width, height]: ArtSize, [room_w, room_h]: ArtSize) -> ArtSize {
+    let scale = (f64::from(room_w) / f64::from(width.max(1))).min(f64::from(room_h) / f64::from(height.max(1)));
+    [((f64::from(width) * scale).round() as u32).max(1), ((f64::from(height) * scale).round() as u32).max(1)]
 }
 
 type Build = Box<dyn Fn() -> std::io::Result<Arc<Catalogue>> + Send + Sync>;
@@ -210,6 +216,7 @@ pub struct Art {
     missing: HashMap<Arc<str>, ArtId>,
     crowded: HashMap<Arc<str>, Vec<Crowded>>,
     blanks: HashSet<ArtId>,
+    looks: HashMap<ArtId, ArtLook>,
     asked: HashSet<(Arc<str>, ArtSize)>,
     retired: Vec<ArtId>,
     free: Vec<ArtId>,
@@ -247,6 +254,10 @@ impl ArtAtlas for Art {
 
     fn placeholder(&self, sprite: ArtId) -> bool {
         self.missing.values().any(|id| *id == sprite) || self.crowded.values().flatten().any(|crowded| crowded.id == sprite)
+    }
+
+    fn look(&self, sprite: ArtId) -> Option<ArtLook> {
+        self.looks.get(&sprite).copied()
     }
 }
 
@@ -487,6 +498,7 @@ impl Art {
         }
         let mut pictures = false;
         for id in &released {
+            self.looks.remove(id);
             pictures |= !self.blanks.remove(id);
         }
         if pictures && !self.crowded.is_empty() {
@@ -543,6 +555,9 @@ impl Art {
                             }
                             let id = self.id();
                             let placed = self.place(renderer, queue, id, &image).map(|()| id);
+                            if let Some(look) = placed.is_ok().then(|| ArtLook::of([image.width, image.height], &image.rgba)).flatten() {
+                                self.looks.insert(id, look);
+                            }
                             if placed.is_err() {
                                 self.free.extend(renderer.release_art(&[id]));
                             }
