@@ -63,6 +63,13 @@ fn factories() -> State {
         columns.push(Column::new(format!("{g}.damaged"), format!("Damaged {g}")));
         columns.push(Column::new(format!("{g}.intact"), g));
     }
+    for g in sets {
+        columns.push(Column::new(format!("{g}.received"), "Received"));
+    }
+    for (g, label) in RENAMED.into_iter().take(3) {
+        columns.push(Column::new(format!("{g}.own-available"), label));
+        columns.push(Column::new(format!("{g}.own-top-bar"), label));
+    }
     let mut t = Table::new(columns);
     let n = |v: i64| Cell::Value(Value::known(Fixed::integer(i128::from(v))));
     for (tag, base) in [("AAA", 10), ("BBB", 30), ("CCC", 20)] {
@@ -81,6 +88,13 @@ fn factories() -> State {
         for (built, damaged) in built.into_iter().zip([1, 1, 1, 3, 2, 2, 2]) {
             cells.push(n(damaged));
             cells.push(n(built - damaged));
+        }
+        for received in [1, 0, 2, 3, 1, 3, 2] {
+            cells.push(n(received));
+        }
+        for (g, received) in [(1, 1), (2, 0), (3, 2)] {
+            cells.push(n(base * g + 2 - received));
+            cells.push(n(base * g + 3 - received));
         }
         t.push(RowKey::from(tag), cells).unwrap();
     }
@@ -144,9 +158,10 @@ fn split_bars_by_type_keep_the_factory_count_as_bar_length_and_keep_ranks() {
     let ranks: Vec<_> = (0..split.rows.len()).map(|i| split.rows.cell(i, rank).int()).collect();
     assert_eq!(ranks, [Some(1), Some(2), Some(3)]);
     let parts = parts_of(&split);
-    assert_eq!(parts.len(), 3);
-    assert_eq!(part_labels(&split), ["Foundry \u{b7} Works", widget_core::missing::DASH, "Mill"], "split bars name each part by the recorded label");
-    assert_eq!(cell_of(&split, "BBB", &parts[0]).measured(), Some(Fixed::integer(32)), "each part is sized by its own amount");
+    assert_eq!(parts.len(), 4);
+    assert_eq!(part_labels(&split), ["Foundry \u{b7} Works", widget_core::missing::DASH, "Mill", "Received"], "split bars name each part by the recorded label, with the factories received as a part of their own");
+    assert_eq!(cell_of(&split, "BBB", &parts[0]).measured(), Some(Fixed::integer(31)), "each part is sized by its own amount: a type less what it received");
+    assert_eq!(cell_of(&split, "BBB", &parts[3]).measured(), Some(Fixed::integer(3)), "the Received part is every type's received factories");
 }
 
 #[test]
@@ -158,9 +173,11 @@ fn the_factory_types_filter_counts_and_splits_only_the_chosen_types() {
     assert_eq!(keys, ["BBB", "CCC", "AAA"]);
     let split = bound("factories", "race", types("naval+civilian", vec![("split".to_owned(), OptionValue::Toggle(true))]), &factories());
     let parts = parts_of(&split);
-    assert_eq!(parts.len(), 2, "split bars split into the chosen types only");
-    assert_eq!((cell_of(&split, "AAA", &parts[0]).measured(), cell_of(&split, "AAA", &parts[1]).measured()), (Some(Fixed::integer(22)), Some(Fixed::integer(32))));
+    assert_eq!(parts, ["part:naval.own-available", "part:civilian.own-available", "part:naval+civilian.received"], "split bars split into the chosen types only, and what those types received");
+    assert_eq!(parts.iter().map(|part| cell_of(&split, "AAA", part).measured()).collect::<Vec<_>>(), [Some(Fixed::integer(22)), Some(Fixed::integer(30)), Some(Fixed::integer(2))]);
     assert_eq!(cell_of(&split, "AAA", widget_bars::col::VALUE).measured(), Some(Fixed::integer(54)));
+    let top_bar = bound("factories", "race", types("military", vec![("split".to_owned(), OptionValue::Toggle(true)), ("mode".to_owned(), OptionValue::Choice(Arc::from("top-bar")))]), &factories());
+    assert_eq!(parts_of(&top_bar), ["part:military.own-top-bar", "part:military.received"], "the top bar splits the same way");
     let mix = bound("factories", "mix", types("naval", Vec::new()), &factories());
     assert_eq!(parts_of(&mix).len(), 1);
     assert_eq!(cell_of(&mix, "CCC", widget_bars::col::WHOLE).measured(), Some(Fixed::integer(42)), "the mix's whole is the chosen type's count");
@@ -186,12 +203,12 @@ fn the_factory_types_filter_counts_and_splits_only_the_chosen_types() {
 #[test]
 fn one_negative_factory_count_withholds_only_that_countrys_breakdown() {
     let mut state = factories();
-    let naval = state.table.column("naval.available").unwrap();
+    let naval = state.table.column("naval.own-available").unwrap();
     let bbb = state.table.position(&RowKey::from("BBB")).unwrap();
     state.table.set(bbb, naval, Cell::Value(Value::known(Fixed::integer(-2))));
     let mix = bound("factories", "mix", Vec::new(), &state);
     let parts = parts_of(&mix);
-    assert_eq!(part_labels(&mix), ["Foundry \u{b7} Works", widget_core::missing::DASH, "Mill"], "the mix names each part by the recorded label");
+    assert_eq!(part_labels(&mix), ["Foundry \u{b7} Works", widget_core::missing::DASH, "Mill", "Received"], "the mix names each part by the recorded label");
     assert_eq!(cell_of(&mix, "AAA", &parts[1]).measured(), Some(Fixed::integer(22)), "other countries keep their breakdown");
     assert_eq!(cell_of(&mix, "CCC", &parts[0]).measured(), Some(Fixed::integer(22)));
     assert_eq!(cell_of(&mix, "BBB", widget_bars::col::WHOLE).measured(), Some(Fixed::integer(122)), "the country's own total stays as recorded");

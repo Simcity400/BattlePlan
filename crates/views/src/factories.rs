@@ -48,7 +48,12 @@ fn total(o: &Options) -> String {
 const BUILT: &str = "built";
 
 fn groups(o: &Options) -> Parts {
-    Parts::Columns(chosen(o).iter().map(|&g| Arc::from(format!("{}.{}", FACTORY_GROUPS[g], o.choice(MODE.name)))).collect())
+    let mode = o.choice(MODE.name);
+    if mode == BUILT {
+        return Parts::Columns(chosen(o).iter().map(|&g| Arc::from(format!("{}.{mode}", FACTORY_GROUPS[g]))).collect());
+    }
+    let own = chosen(o).iter().map(|&g| Arc::from(format!("{}.own-{mode}", FACTORY_GROUPS[g])));
+    Parts::Columns(own.chain([Arc::from(format!("{}.received", o.choice(TYPES.name)))]).collect())
 }
 
 fn damaged(o: &Options, split: bool) -> Option<(Parts, Vec<Arc<str>>)> {

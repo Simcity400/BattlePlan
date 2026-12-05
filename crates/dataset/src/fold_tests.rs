@@ -408,7 +408,7 @@ fn keys_in_order(state: &State) -> Vec<String> {
 
 #[test]
 fn missing_operands_stay_missing() {
-    let mut reading: crate::factories::Reading = [Some(0); 17];
+    let mut reading: crate::factories::Reading = [Some(0); 23];
     reading[0] = Some(10 * 100_000);
     reading[1] = None;
     let counts = crate::factories::counts(&reading);
@@ -421,7 +421,7 @@ fn missing_operands_stay_missing() {
         assert_eq!(counts[at], Err(crate::factories::Missing::NotRecorded), "{figure} is made from the damage, which was not recorded");
     }
     assert_eq!((counts[25], counts[33], counts[34]), (Ok(0), Ok(0), Ok(0)), "naval and civilian damage stay known");
-    let mut hurt: crate::factories::Reading = [Some(0); 17];
+    let mut hurt: crate::factories::Reading = [Some(0); 23];
     hurt[0] = Some(10 * 100_000);
     hurt[1] = Some(3 * 100_000);
     hurt[4] = Some(4 * 100_000);
@@ -430,7 +430,15 @@ fn missing_operands_stay_missing() {
     assert_eq!((counts[3], counts[24], counts[25]), (Ok(3), Ok(7), Ok(3)), "a group's undamaged factories are its built less its damaged");
     assert_eq!((counts[27], counts[28]), (Ok(4), Ok(10)), "every group's damaged and undamaged together");
     assert_eq!((counts[29], counts[30], counts[31], counts[32]), (Ok(4), Ok(10), Ok(3), Ok(7)), "each pair's damaged and undamaged");
-    let mut given_away: crate::factories::Reading = [Some(0); 17];
+    hurt[17] = Some(2);
+    hurt[18] = Some(1);
+    let counts = crate::factories::counts(&hurt);
+    assert_eq!((counts[35], counts[38], counts[41]), (Ok(3), Ok(3), Ok(3)), "factories received from subjects and from others are the group's, each pair's and every group's Received part");
+    assert_eq!((counts[1], counts[42], counts[43]), (Ok(7), Ok(4), Ok(4)), "the group's own part is its available and top bar counts less what it received");
+    hurt[17] = None;
+    let counts = crate::factories::counts(&hurt);
+    assert_eq!((counts[1], counts[35], counts[42]), (Ok(7), Err(crate::factories::Missing::NotRecorded), Err(crate::factories::Missing::NotRecorded)), "a received count not recorded leaves the Received part and the own part not recorded, never the count");
+    let mut given_away: crate::factories::Reading = [Some(0); 23];
     given_away[2] = Some(i64::MIN);
     let counts = crate::factories::counts(&given_away);
     assert_eq!((counts[1], counts[2]), (Err(crate::factories::Missing::NotWhole), Err(crate::factories::Missing::NotWhole)), "a count given away past what the game shows is not a figure");
