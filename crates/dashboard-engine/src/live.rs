@@ -524,6 +524,7 @@ pub(crate) fn refusal_found(refusal: Refusal) -> Option<Found> {
         Refusal::Gap(gap) => Some(Found::Gap(gap)),
         Refusal::Outside { .. } => Some(Found::Outside),
         Refusal::Beyond { through } => Some(Found::Failed(format!("Hours after {through} are not recorded yet"))),
+        Refusal::Refused { name: crate::reader_windows::NOT_OVER_TIME, detail } => Some(Found::NotOverTime(detail.to_string())),
         Refusal::Refused { detail, .. } => Some(Found::Failed(detail.to_string())),
         Refusal::Cancelled | Refusal::Late | Refusal::Superseded => None,
     }
