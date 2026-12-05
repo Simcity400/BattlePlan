@@ -11,9 +11,9 @@ it; they run cargo.
 tools/setup_worktree.py queues each new worktree's commit and runs `start`, which starts the warmer
 detached unless one already runs. The warmer builds every queued commit and the tip of the default
 branch and of each ref in the `watch` file (one per line). By default it builds what an agent's first
-commands need: the type-check lane and the test targets of the desktop app's tree. A line
-`workspace` in the `lanes` file adds the whole workspace's type-check and targets, a line `release`
-the desktop app's release build. It builds in a clean checkout of its own beside the other
+commands need: the type-check lane, the test targets of the desktop app's tree and the desktop
+app's release build. A line `workspace` in the `lanes` file adds the whole workspace's type-check
+and targets. It builds in a clean checkout of its own beside the other
 worktrees, which nobody edits, records each lane of each commit's tree so the same content is never
 built twice, and never retries a tree with a failed lane. Before each lane it stands aside while
 the game lock exists or any build through the cache is live, and it refuses a shell that sets a
@@ -47,7 +47,6 @@ LONG_WAIT = 3600
 APP_TREE = "{app tree}"
 OPTIONAL = {
     "workspace": "the whole workspace's type-check and targets",
-    "release": "the desktop app's release build",
 }
 LIVE_ROW = re.compile(r"^(?P<command>.*?)\s+(?P<state>\S+)\s+\d+\s+\d+\s+\d+\s+\d+\s*$")
 CARGO_ENV = {"MBX_SCHEDULER_PRIORITY": "low", "MBX_LEARNED_INCREMENTAL": "0"}
@@ -290,9 +289,9 @@ class Lane:
 LANES = (
     Lane("type-check, app", None, ("clippy", APP_TREE, "--all-targets", "--no-deps", "--keep-going")),
     Lane("test targets, app", None, ("build", APP_TREE, "--all-targets", "--keep-going")),
+    Lane("release, app", None, ("build", "--release", "-p", APP)),
     Lane("type-check, workspace", "workspace", ("clippy", "--workspace", "--all-targets", "--no-deps", "--keep-going")),
     Lane("targets, workspace", "workspace", ("build", "--workspace", "--all-targets", "--keep-going")),
-    Lane("release, app", "release", ("build", "--release", "-p", APP)),
 )
 
 
